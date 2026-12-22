@@ -3,15 +3,48 @@
 mod cargo;
 mod utility;
 use super::*;
+use crate::world::mesh::asset;
+
+// The rail shop follows the original track, the foundry follows the newer
+// chimney line. Service pipes and the flight harness use these same axes.
+#[derive(Clone, Copy)]
+pub(super) struct Shop {
+    center: Vec3,
+    yaw: f32,
+}
+
+impl Shop {
+    fn build(self, s: &mut Scene, bays: u16, paint: Paint, foundry: bool) {
+        s.group(Vec3::ZERO, self.center, self.yaw, |s| {
+            works(s, bays, paint, foundry);
+        });
+    }
+
+    fn south_wall(self, x: f32) -> f32 {
+        self.center.y + ((x - self.center.x) * self.yaw.sin() - 12.5) / self.yaw.cos()
+    }
+
+    #[cfg(test)]
+    pub(super) fn lane(self, length: f32) -> ([f32; 3], [f32; 3]) {
+        let v = Quat::from_rotation_z(self.yaw) * Vec3::X * length;
+        let mid = self.center + Vec3::Z * 9.84;
+        ((mid - v).into(), (mid + v).into())
+    }
+}
+
+pub(super) const RAIL: Shop = Shop {
+    center: vec3(-125., 81.68, 0.),
+    yaw: 0.146,
+};
+pub(super) const FOUNDRY: Shop = Shop {
+    center: vec3(74., 89.31, 0.),
+    yaw: -0.216,
+};
 
 pub(super) fn build(s: &mut Scene) {
-    for (x, y, n, paint) in [
-        (-125., 78., 6, BRICK),
-        (-33., 89., 4, LIGHT_BRICK),
-        (74., 87., 5, BRICK),
-    ] {
-        works(s, x, y, n, paint);
-    }
+    RAIL.build(s, 6, BRICK, false);
+    works_link(s);
+    FOUNDRY.build(s, 5, [0.488, 0.273, 0.203, 18.], true);
     offices(s);
     footbridge(s);
     utility::build(s);
@@ -19,28 +52,67 @@ pub(super) fn build(s: &mut Scene) {
     verge(s);
 }
 
-// Each workshop has open ends under a row of northlight roofs. The
-// width follows the module count so the interior is continuous.
-fn works(s: &mut Scene, x: f32, y: f32, n: u16, paint: Paint) {
+fn works_link(s: &mut Scene) {
+    // The later machine shop attaches directly to the enclosed footbridge.
+    s.group(Vec3::ZERO, vec3(-33., 89., 0.), 0., |s| {
+        works(s, 4, LIGHT_BRICK, false)
+    });
+}
+
+fn works(s: &mut Scene, n: u16, paint: Paint, foundry: bool) {
+    let (x, y) = (0., 0.);
     let width = f32::from(n) * 9.;
     let west = x - width * 0.5;
+    if foundry {
+        foundry_roof(s, width);
+    }
     let pitch = 0.5_f32.atan();
     let w = 9. * 1.25_f32.sqrt();
     for bay in 0..n {
         let xx = west + f32::from(bay) * 9. + 4.5;
-        let roof = vec3(xx, y, 19.41);
-        let q = Quat::from_rotation_y(pitch);
-        s.obb(roof, vec3(w + 0.12, 26., 0.21), q, ROOF);
-        for j in -5..=5_i16 {
-            s.batch.oriented(
-                roof + vec3(0., 2.34 * f32::from(j), 0.127),
-                vec3(w, 0.071, 0.078),
-                q,
-                ZINC,
+        let patina = 0.907 + 0.145 * (xx * 2.834).sin();
+        if !foundry {
+            let roof = vec3(xx, y, 19.41);
+            let q = Quat::from_rotation_y(pitch);
+            s.obb(roof, vec3(w + 0.12, 26., 0.21), q, weathered(ROOF, patina));
+            for j in -5..=5_i16 {
+                s.batch.oriented(
+                    roof + vec3(0., 2.34 * f32::from(j), 0.127),
+                    vec3(w, 0.071, 0.078),
+                    q,
+                    ZINC,
+                );
+            }
+            if bay % 3 != 1 {
+                mullions(s, vec3(xx - 4.5, y, 19.37), 25., 4.51, false, 16, SEA_GREEN);
+            }
+            let gutter = vec3(xx - 4.5, y, 17.22);
+            if bay % 3 == 1 {
+                for sign in [-1., 1.] {
+                    let frame = gutter + Vec3::Y * sign * 11.94;
+                    girder(s, frame, frame + Vec3::Z * 4.44, 0.154, IRON);
+                    for i in 1..=4_u16 {
+                        let p =
+                            frame - Vec3::Y * sign * (f32::from(i) - 0.5) * 1.07 + Vec3::Z * 2.15;
+                        s.trim(
+                            p.into(),
+                            [0.144, 1.065, 4.29],
+                            if i == 2 {
+                                ZINC
+                            } else {
+                                weathered(SEA_GREEN, 0.9 + 0.095 * f32::from(i))
+                            },
+                        );
+                    }
+                }
+            }
+            pipe(
+                s,
+                gutter - Vec3::Y * 12.98,
+                gutter + Vec3::Y * 12.98,
+                0.286,
+                IRON,
             );
-        }
-        if bay % 3 != 1 {
-            mullions(s, vec3(xx - 4.5, y, 19.37), 25., 4.51, false, 16, SEA_GREEN);
         }
         s.solid([xx - 4.5, y, 17.15], [0.236, 25.9, 0.26], TEAL);
         for sign in [-1., 1.] {
@@ -58,19 +130,48 @@ fn works(s: &mut Scene, x: f32, y: f32, n: u16, paint: Paint) {
                     if h == 17. { IRON } else { LIGHT_BRICK },
                 );
             }
-            // Infill follows the sawtooth instead of blocking the roof exit.
-            for j in 0..9_u16 {
-                let height = (8.5 - f32::from(j)) * 0.5;
-                s.solid(
-                    [xx - 4. + f32::from(j), wall, 17.14 + height * 0.5],
-                    [1., 0.29, height],
-                    SEA_GREEN,
-                );
+            if (bay + u16::from(sign > 0.)) % 3 == 1 {
+                let board = vec3(xx - 1.29, wall + sign * 0.17, 14.48);
+                s.batch
+                    .block(board, vec3(1.235, 0.077, 2.035), weathered(OAK, patina));
+                for z in [-0.76, 0.77] {
+                    s.batch.block(
+                        board + vec3(0., sign * 0.06, z),
+                        vec3(1.34, 0.072, 0.112),
+                        OAK,
+                    );
+                }
             }
-            let top = footing + Vec3::Z * 14.64;
-            girder(s, top, vec3(xx + 4.5, wall, 17.14), 0.176, TEAL);
+            if !foundry {
+                // Infill follows the sawtooth instead of blocking the roof exit.
+                for j in 0..9_u16 {
+                    let height = (8.5 - f32::from(j)) * 0.5;
+                    s.solid(
+                        [xx - 4. + f32::from(j), wall, 17.14 + height * 0.5],
+                        [1., 0.29, height],
+                        weathered(SEA_GREEN, patina),
+                    );
+                }
+                let top = footing + Vec3::Z * 14.64;
+                girder(s, top, vec3(xx + 4.5, wall, 17.14), 0.176, TEAL);
+                let down = footing + vec3(0., 0.193 * sign, 10.47);
+                let low = footing + vec3(0.52, 0.44 * sign, 10.19);
+                wire(s, down, low, 0.198, ZINC);
+            }
             let rail = footing + vec3(0.52, 0.44 * sign, 0.);
             wire(s, rail, rail + Vec3::Z * 10.19, 0.169, ZINC);
+            for h in [0.6, 3.8, 7.26, 9.78] {
+                column(s, rail + Vec3::Z * h, 0.108, 0.124, IRON);
+            }
+            if sign < 0. {
+                let mount = rail + vec3(0., -0.153, 8.978);
+                let next = mount + Vec3::X * 9.;
+                catenary(s, mount, next, 0.22 + 0.71 * patina, 0.042, RUBBER);
+                let lamp = mount + vec3(0.144, -0.515, -0.124);
+                wire(s, mount, lamp, 0.062, IRON);
+                column(s, lamp, 0.307, 0.134, TEAL);
+                column(s, lamp - Vec3::Z * 0.076, 0.218, 0.072, WARM);
+            }
             s.trim([xx, wall + sign * 0.43, 17.13], [9., 0.36, 0.23], IRON);
         }
         s.solid([xx - 4.5, y, 16.64], [0.278, 25.51, 0.4], SEA_GREEN);
@@ -128,16 +229,37 @@ fn works(s: &mut Scene, x: f32, y: f32, n: u16, paint: Paint) {
         for j in 0..n {
             let x0 = west + 4.5 + f32::from(j) * 9.;
             let y0 = y + side * 9.36;
-            s.solid([x0, y0, 7.49], [7.83, 2.98, 0.98], IRON);
-            if j % 3 == 0 {
-                for k in -2..=2_i16 {
-                    let p = vec3(x0, y0 + 0.55 * f32::from(k), 8.248);
-                    pipe(s, p - Vec3::X * 3.79, p + Vec3::X * 3.79, 0.53, RUST);
+            let p = vec3(x0, y0, 7.);
+            let angle = ((x0 + side * 7.61) * 3.1).cos() * 0.13;
+            match (j + n + 3 * u16::from(side > 0.)) % 7 {
+                0 | 4 => {
+                    let rot = Quat::from_rotation_z(angle);
+                    asset::on_base(s, asset::PLATES_ID, p, Vec3::splat(0.884), rot);
                 }
-            } else {
-                s.solid([x0, y0, 8.59], [7.11, 2.85, 1.22], OAK);
-                for dx in [-2.7, -1., 1., 2.7] {
-                    s.trim([x0 + dx, y0, 8.59], [0.114, 2.87, 1.24], IRON);
+                1 => {}
+                2 | 5 => {
+                    for dx in [-2.14, 0.11, 2.31] {
+                        s.solid([x0 + dx, y0, 7.274], [0.267, 2.96, 0.548], OAK);
+                    }
+                    for k in -2..=2_i16 {
+                        let p = vec3(x0, y0 + 0.55 * f32::from(k), 7.813);
+                        let len = 3.447 + (f32::from(k) * 2.87 + x0).cos() * 0.355;
+                        pipe(s, p - Vec3::X * len, p + Vec3::X * len, 0.53, RUST);
+                        for d in [-1., 1.] {
+                            let end = p + Vec3::X * d * len;
+                            wire(s, end, end + Vec3::X * d * 0.013, 0.451, RUBBER);
+                        }
+                    }
+                }
+                _ => {
+                    let scale = Vec3::splat(0.93);
+                    asset::on_base(
+                        s,
+                        asset::REEL_ID,
+                        p,
+                        scale,
+                        Quat::from_rotation_z(angle + 0.29),
+                    );
                 }
             }
         }
@@ -146,6 +268,69 @@ fn works(s: &mut Scene, x: f32, y: f32, n: u16, paint: Paint) {
             [width - 0.1, 0.131, 0.011],
             YELLOW,
         );
+    }
+}
+
+fn foundry_roof(s: &mut Scene, width: f32) {
+    let height = 5.2;
+    let angle = (height / 12.5_f32).atan();
+    for sign in [-1., 1.] {
+        let roof = vec3(0., sign * 6.25, 17.14 + height * 0.5);
+        let q = Quat::from_rotation_x(-sign * angle);
+        let run = 13.012 / angle.cos();
+        s.obb(
+            roof,
+            vec3(width + 1.79, run, 0.251),
+            q,
+            [0.468, 0.291, 0.19, 19.],
+        );
+        for i in -18..=18_i16 {
+            let at = roof + vec3(f32::from(i) * 1.272, 0., 0.172);
+            s.batch.oriented(at, vec3(0.059, run, 0.111), q, IRON);
+        }
+        let end = Vec3::X * sign * width * 0.5;
+        s.batch.gable(
+            end + Vec3::Z * 19.74,
+            vec3(0.462, 25., height),
+            Quat::IDENTITY,
+            BRICK,
+        );
+        for j in 0..10_u16 {
+            let t = (f32::from(j) + 0.5) * 0.1;
+            s.collider(
+                end + Vec3::Z * (17.14 + t * height),
+                vec3(0.462, 25. * (1. - t), 0.52),
+            );
+        }
+    }
+    for (x, rise, extent) in [(-14.18, 3.12, 12.58), (2.43, 2.36, 9.57)] {
+        let z = 22.26 + rise;
+        s.solid(
+            [x, 0., z - rise * 0.5 - 0.45],
+            [extent, 4.33, rise + 0.9],
+            TEAL,
+        );
+        s.solid([x, 0., z], [extent + 1.29, 5.34, 0.247], IRON);
+        for sign in [-1., 1.] {
+            for i in 1..7_u16 {
+                let p = vec3(x, sign * 2.321, z - 0.286 * f32::from(i));
+                s.batch.oriented(
+                    p,
+                    vec3(extent - 0.54, 0.411, 0.082),
+                    Quat::from_rotation_x(-sign * 0.558),
+                    ZINC,
+                );
+            }
+        }
+    }
+    for (x, h) in [(12.45, 8.1), (16.71, 7.11), (19.16, 7.12)] {
+        let foot = vec3(x, -3.69, 20.33);
+        let top = foot + Vec3::Z * h;
+        pipe(s, foot, top, 0.889, IRON);
+        for dz in [0., 1.22, h - 0.71] {
+            column(s, top - Vec3::Z * dz, 0.526, 0.189, ZINC);
+        }
+        column(s, top + Vec3::Z * 0.105, 0.381, 0.042, RUBBER);
     }
 }
 

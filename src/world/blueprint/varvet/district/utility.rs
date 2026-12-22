@@ -57,7 +57,14 @@ pub(super) fn build(s: &mut Scene) {
             // Each pipe takes its own lane on the cross-over.
             let delta = vec3((y - 59.34) * 1.59, 0., 0.);
             let elbow = p + delta;
-            let finish = vec3(elbow.x, endpoint, start.z);
+            let wall = if x == -130. {
+                RAIL.south_wall(elbow.x)
+            } else if x == 75. {
+                FOUNDRY.south_wall(elbow.x)
+            } else {
+                endpoint
+            };
+            let finish = vec3(elbow.x, wall, start.z);
             s.batch.sphere(elbow, Vec3::splat(2. * r), tint);
             pipe(s, elbow, finish, 2. * r, tint);
             for offset in [2., 5.] {

@@ -170,6 +170,8 @@ mod tests {
             ([-93., -33., 6.], [106., -33., 6.]),
             ([-134., -149., 3.], [-134., -79., 3.]),
             ([-151., 35., 8.3], [-107., 35., 8.3]),
+            district::RAIL.lane(35.),
+            district::FOUNDRY.lane(28.),
             // Follow the launch into the repair berth or skim below the wharf.
             (launch_lane(4., 0., 3.17), launch_lane(54., 0., 3.17)),
             (launch_lane(11., 5.84, 0.73), launch_lane(46., 5.84, 0.73)),
