@@ -18,13 +18,26 @@ scripts/compile-model target/workboat.glb art/workboat.fmp target/workboat.obj
 TT_WORLD=varvet cargo fly --gallery tug
 ```
 
+The [hook block](hoist.py), [lifting chain](sling.py) and [plate stock](plates.py) share the same source geometry in the hall, on the quay and in Studio. In the [crane assembly](../src/world/blueprint/varvet/cranes.rs) the four cables meet the machined grooves 536 mm below the top of the block. The chain hangs from its own master link. Every bundle of plates rests on a separate row of wooden bearers.
+
+```sh
+for model in hoist sling plates; do
+    python3 "art/$model.py"
+    scripts/compile-model "target/$model.glb" "art/$model.fmp"
+done
+TT_WORLD=varvet cargo fly --gallery hoist
+TT_WORLD=varvet cargo fly --gallery stock
+```
+
+Use `tube` with `bezier` for bent pipes, hardware and variable-section forgings. Supply a counterclockwise convex outline to `plate` for machined bevels with a separate cut edge. [Decals](finish.py) places opaque wear marks and cut stencils directly in a surface frame. Reusing the existing finishes batches these triangles with the parent model. Give each layer at least one near vertex cell of separation and check both detail levels at a grazing angle.
+
 ## Export another object
 
 1. Model in metres, with Z up in Blender. Apply any shear before export. The importer composes the node hierarchy and converts glTF's Y-up axes back to Z up. It centres the assembled bounds before placement.
 2. Assign material base colors. A name ending in `@N` selects a [surface tag](../src/world/blueprint.rs), such as `Pine@17`, `Brick@18`, `Glass@15` or `Rubber@7`. Untagged finishes use emissive, metal and roughness factors. The importer rejects image maps, sparse accessors, animation, skinning, morphs and non-triangle primitives.
 3. Add separate box and cylinder meshes named `COLLIDER_box_01`, `COLLIDER_cylinder_01`, etc. Their local extents and node transforms generate collision shapes. Keep a cylinder's shaft along local Z in Blender. Leave out collision nodes for small, passable details.
 4. Export the active scene to GLB 2.0 with normals. Separate glTF with relative `.bin` buffers under the same directory also works. Run `scripts/compile-model target/source.glb art/name.fmp`.
-5. Append a named entry to [the model catalog](../src/world/mesh/asset.rs) following the tractor example. Preserve catalog order for saved scenes. Rebuild Studio and use `workspace world; palette Tractor; place 5 4; focus` with the new name. The same catalog and proxy transforms drive authored worlds and Studio.
+5. Append a named row to [the model catalog](../src/world/mesh/asset.rs). Preserve catalog order for saved scenes. Call `asset::on_base` with the support point, scale and orientation, or `asset::place` with centre, size and orientation. Rebuild Studio and use `workspace world; palette Tractor; place 5 4; focus` with the new name. The same catalog and proxy transforms drive authored worlds and Studio.
 
 ## Data path
 

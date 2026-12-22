@@ -128,11 +128,7 @@ pub(super) fn build(source: &[Source], size: Triple) -> Result<Vec<Part>, String
             if far.triangles.is_empty() {
                 far = reduce(g, edge / 1427., &shell)?;
             }
-            Ok(Part {
-                paint: g.paint,
-                near,
-                far,
-            })
+            Ok(Part::new(g.paint, near, far))
         })
         .collect()
 }

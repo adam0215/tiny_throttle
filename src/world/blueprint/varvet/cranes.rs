@@ -153,40 +153,41 @@ fn gantry(s: &mut Scene, x: f32) {
         1.07,
         RUST,
     );
-    pulley(s, vec3(x, y, 56.59), 23.);
+    pulley(
+        s,
+        vec3(x, y, 56.59),
+        23.,
+        Quat::IDENTITY,
+        Quat::from_rotation_z(0.041),
+        1.46,
+    );
 }
 
-// A reeved lifting block, including the safety stripes and the hook.
-fn pulley(s: &mut Scene, top: Vec3, bottom: f32) {
-    let foot = vec3(top.x, top.y, bottom);
-    for side in [-1., 1.] {
-        for dy in [-0.58, 0.58] {
-            let off = vec3(side * 0.46, dy, 0.);
-            wire(s, foot + off + Vec3::Z * 1.47, top + off, 0.071, IRON);
+// Tie four wire-rope falls to the actual sheave grooves. A yawing block is
+// free to twist a little relative to the drum. Fairleads stay on its axis.
+pub(super) fn pulley(
+    s: &mut Scene,
+    top: Vec3,
+    bottom: f32,
+    drum_axis: Quat,
+    yaw: Quat,
+    scale: f32,
+) {
+    use crate::world::mesh::asset;
+    let base = vec3(top.x, top.y, bottom);
+    let span = asset::on_base(s, asset::HOIST_ID, base, Vec3::splat(scale), yaw);
+    for sign in [-1., 1.] {
+        for side in [-1., 1.] {
+            let slot = vec3(0.15 * sign, 0.5 * side, -0.536) * scale;
+            let tangent = base + Vec3::Z * span.z + yaw * slot;
+            let above = top + drum_axis * vec3(0.52 * sign, 0.548 * side, -0.031) * scale;
+            wire(s, tangent, above, 0.05 * scale, [0.425, 0.462, 0.49, 10.]);
+            let delta = above - tangent;
+            let unit = delta.normalize() * scale;
+            let guide = tangent + delta * 0.929;
+            wire(s, guide, guide + unit * 0.177, 0.107 * scale, IRON);
+            wire(s, guide, guide + unit * 0.053, 0.121 * scale, CRANE);
         }
-        let pivot = foot + vec3(side * 0.63, 0., 1.878);
-        wire(
-            s,
-            pivot - Vec3::X * 0.063,
-            pivot + Vec3::X * 0.063,
-            0.78,
-            IRON,
-        );
-    }
-    s.solid((foot + Vec3::Z * 1.89).into(), [1.16, 1.77, 1.38], YELLOW);
-    for dy in [-0.46, 0., 0.46] {
-        s.batch.oriented(
-            foot + vec3(0., dy, 1.94),
-            vec3(1.19, 0.23, 1.32),
-            Quat::from_rotation_x(0.29),
-            IRON,
-        );
-    }
-    column(s, foot + Vec3::Z * 1.05, 0.24, 0.54, IRON);
-    let at = |t: f32| foot + vec3(0., 0.44 + 0.44 * t.cos(), 0.53 + 0.44 * t.sin());
-    for i in 0..8_u16 {
-        let t = PI + 0.459 * f32::from(i);
-        wire(s, at(t), at(t + 0.473), 0.196, IRON);
     }
 }
 
@@ -324,5 +325,5 @@ fn luffing_crane(s: &mut Scene, p: Vec3, yaw: f32, elevation: f32, paint: Paint)
     }
     pipe(s, head - across * 1.42, head + across * 1.42, 2.56, IRON);
     column(s, head + Vec3::Z * 1.48, 0.131, 0.422, BEACON);
-    pulley(s, head, head.z - 18.);
+    pulley(s, head, head.z - 18., rotation, rotation, 1.19);
 }

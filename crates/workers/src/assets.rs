@@ -37,8 +37,37 @@ pub struct Mesh {
 #[derive(Debug, PartialEq)]
 pub struct Part {
     pub paint: [f32; 4],
+    /// Bounds of both levels. Derive these once on import so instancing and
+    /// profile upload share an identical local frame without vertex scans.
+    pub center: Triple,
+    pub size: Triple,
     pub near: Mesh,
     pub far: Mesh,
+}
+
+impl Part {
+    fn new(paint: [f32; 4], near: Mesh, far: Mesh) -> Self {
+        let mut bounds = math::Bounds::default();
+        for vertex in near.vertices.iter().chain(&far.vertices) {
+            bounds.extend(vertex.point);
+        }
+        // A millimetre-thin stencil can sit several metres from zero.
+        // Enclose both ends using the centre rounded to the GPU precision.
+        let center = bounds.center();
+        let mut size = bounds.size();
+        let lo = math::sub(center, bounds.min);
+        let hi = math::sub(bounds.max, center);
+        for ((extent, a), b) in size.iter_mut().zip(lo).zip(hi) {
+            *extent = extent.max(2. * a.max(b));
+        }
+        Self {
+            paint,
+            center,
+            size,
+            near,
+            far,
+        }
+    }
 }
 
 #[derive(Debug, PartialEq)]
@@ -87,11 +116,9 @@ impl Pack {
             {
                 return Err(INVALID);
             }
-            model.parts.push(Part {
-                paint,
-                near: data.mesh(size)?,
-                far: data.mesh(size)?,
-            });
+            model
+                .parts
+                .push(Part::new(paint, data.mesh(size)?, data.mesh(size)?));
         }
         for _ in 0..shapes {
             let round = data.count(1)? != 0;
@@ -261,9 +288,8 @@ fn cross([x, y, z]: Triple, [u, v, w]: Triple) -> Triple {
     [y * w - z * v, z * u - x * w, x * v - y * u]
 }
 
-#[cfg(feature = "studio")]
 mod math {
-    use super::{Triple, dot};
+    use super::Triple;
 
     pub(super) fn add([x, y, z]: Triple, [u, v, w]: Triple) -> Triple {
         [x + u, y + v, z + w]
@@ -273,8 +299,9 @@ mod math {
         [x - u, y - v, z - w]
     }
 
+    #[cfg(feature = "studio")]
     pub(super) fn unit(v: Triple) -> Option<Triple> {
-        let length = dot(v, v).sqrt();
+        let length = super::dot(v, v).sqrt();
         (length.is_finite() && length > 1e-12).then(|| v.map(|x| x / length))
     }
 

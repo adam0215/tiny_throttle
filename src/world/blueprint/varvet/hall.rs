@@ -1,6 +1,7 @@
 //! A 96 × 40 m plate shop. The workshop uses 12 m bays. The portals in
 //! opposite walls, the gap in the monitors and the split crane rails all
 //! stay open even when viewed along a line through several bays.
+mod rigging;
 use super::*;
 
 pub(super) fn build(s: &mut Scene) {
@@ -345,41 +346,12 @@ fn crane(s: &mut Scene, x: f32, y: f32, bottom: f32) {
             s.trim([xx, yy, 22.11], [1.1, 1.58, 0.86], CRANE);
         }
     }
-    s.solid([x, y, 23.96], [4.12, 4., 0.56], IRON);
-    s.solid([x, y, 24.69], [2.5, 2.34, 0.92], SEA_GREEN);
+    rigging::trolley(s, x, y, bottom);
     s.solid([x, 4.08, 20.45], [2.36, 2.61, 2.33], CRANE);
     for dx in [-1.12, 1.12] {
         s.trim([x + dx, 4.08, 20.68], [0.16, 2.11, 1.49], GLASS);
     }
     s.trim([x, 5.32, 20.68], [2.08, 0.19, 1.49], GLASS);
-    for side in [-1., 1.] {
-        for dy in [-0.34, 0.34] {
-            wire(
-                s,
-                vec3(x + side * 0.61, y + dy, 23.69),
-                vec3(x + side * 0.225, y + dy, bottom + 1.12),
-                0.055,
-                IRON,
-            );
-        }
-    }
-    s.solid([x, y, bottom + 1.06], [0.63, 1.15, 0.77], YELLOW);
-    for sign in [-1., 1.] {
-        let p = vec3(x + sign * 0.35, y, bottom + 1.09);
-        wire(s, p - Vec3::X * 0.05, p + Vec3::X * 0.05, 0.43, IRON);
-    }
-    column(s, vec3(x, y, bottom + 0.53), 0.151, 0.4, IRON);
-    for i in 0..7_u16 {
-        let p = |a: f32| {
-            vec3(
-                x,
-                y + 0.27 + 0.27 * a.cos(),
-                bottom + 0.302 + 0.27 * a.sin(),
-            )
-        };
-        let t = f32::from(i) * 0.47;
-        wire(s, p(PI + t), p(PI + t + 0.47), 0.117, IRON);
-    }
 }
 
 fn floor(s: &mut Scene) {
@@ -398,27 +370,7 @@ fn floor(s: &mut Scene) {
             s.trim([x, track + side * 0.97, 7.006], [1.12, 0.14, 0.013], CREAM);
         }
     }
-    // Plate stock on wooden dunnage, high enough for a low skim.
-    for (x, y, n) in [
-        (-34., 6., 6_u16),
-        (-9., 36., 12),
-        (3., 6., 7),
-        (26., 32., 4),
-        (48., 7., 9),
-    ] {
-        for dx in [-3., 0., 3.] {
-            s.trim([x + dx, y, 7.12], [0.35, 3.8, 0.24], OAK);
-        }
-        for i in 0..n {
-            s.trim(
-                [x + f32::from(i % 3) * 0.15, y, 7.306 + f32::from(i) * 0.14],
-                [8.53, 3.74, 0.132],
-                if i % 3 == 0 { RUST } else { IRON },
-            );
-        }
-        let h = 0.24 + f32::from(n) * 0.14;
-        s.collider(vec3(x + 0.12, y, 7. + h * 0.5), vec3(8.76, 3.74, h));
-    }
+    rigging::stock(s);
 }
 
 fn mezzanine(s: &mut Scene) {

@@ -12,26 +12,32 @@ pub(in crate::world) struct Model {
     pub(in crate::world) pack: Embedded,
 }
 
-pub(in crate::world) static TRACTOR: Model = Model {
-    title: "Tractor",
-    pack: Embedded::new(|| {
-        Pack::decode(include_bytes!("../../../art/tractor.fmp"))
-            .unwrap_or_else(|_| unreachable!("verified tractor pack"))
-    }),
-};
+// Save files store the catalogue order. Append entries to preserve references
+// to the same meshes in existing scenes.
+macro_rules! catalog {
+    ($($model:ident, $id:ident, $title:ident, $pack:literal;)*) => {
+        enum Order { $($title,)* }
+        $(
+            pub(in crate::world) static $model: Model = Model {
+                title: stringify!($title),
+                pack: Embedded::new(|| {
+                    Pack::decode(include_bytes!(concat!("../../../art/", $pack, ".fmp")))
+                        .unwrap_or_else(|_| unreachable!(concat!("verified ", $pack, " pack")))
+                }),
+            };
+            pub(in crate::world) const $id: usize = Order::$title as usize;
+        )*
+        pub(in crate::world) const CATALOG: &[&Model] = &[$(&$model,)*];
+    };
+}
 
-pub(in crate::world) const TRACTOR_ID: usize = 0;
-
-pub(in crate::world) static TUGBOAT: Model = Model {
-    title: "Tugboat",
-    pack: Embedded::new(|| {
-        Pack::decode(include_bytes!("../../../art/workboat.fmp"))
-            .unwrap_or_else(|_| unreachable!("verified tugboat pack"))
-    }),
-};
-
-pub(in crate::world) const TUGBOAT_ID: usize = 1;
-pub(in crate::world) const CATALOG: &[&Model] = &[&TRACTOR, &TUGBOAT];
+catalog! {
+    TRACTOR, TRACTOR_ID, Tractor, "tractor";
+    TUGBOAT, TUGBOAT_ID, Tugboat, "workboat";
+    HOIST, HOIST_ID, Hoist, "hoist";
+    PLATES, PLATES_ID, Plates, "plates";
+    SLING, SLING_ID, Sling, "sling";
+}
 
 pub(super) fn part(model: u16, group: u16) -> Option<&'static Part> {
     CATALOG
@@ -41,22 +47,12 @@ pub(super) fn part(model: u16, group: u16) -> Option<&'static Part> {
         .get(usize::from(group))
 }
 
-fn bounds(part: &Part) -> (Vec3, Vec3) {
-    let (lo, hi) = part.near.vertices.iter().chain(&part.far.vertices).fold(
-        (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY)),
-        |(lo, hi), v| {
-            let p = Vec3::from_array(v.point);
-            (lo.min(p), hi.max(p))
-        },
-    );
-    ((lo + hi) * 0.5, (hi - lo).max(Vec3::splat(0.001)))
-}
-
 pub(super) fn append(profiles: &mut Profiles, model: u16, group: u16, near: bool) {
     let Some(part) = part(model, group) else {
         unreachable!("registered material group")
     };
-    let (center, size) = bounds(part);
+    let center = Vec3::from_array(part.center);
+    let size = Vec3::from_array(part.size);
     let mesh = if near { &part.near } else { &part.far };
     let base =
         u16::try_from(profiles.vertices.len()).unwrap_or_else(|_| unreachable!("local profile"));
@@ -78,6 +74,24 @@ pub(super) fn append(profiles: &mut Profiles, model: u16, group: u16, near: bool
         .extend(mesh.triangles.iter().flatten().map(|&id| base + id));
 }
 
+/// Place the bottom centre of the compiled bounds on a physical support.
+/// Return the scaled dimensions for cables, contacts and stacked parts.
+pub(in crate::world) fn on_base(
+    scene: &mut Scene,
+    id: usize,
+    base: Vec3,
+    scale: Vec3,
+    rotation: Quat,
+) -> Vec3 {
+    let Some(model) = CATALOG.get(id) else {
+        unreachable!("registered scenery asset");
+    };
+    let size = Vec3::from_array(model.pack.size) * scale;
+    let centre = base + rotation * Vec3::Z * (size.z * 0.5);
+    place(scene, id, centre, size, rotation);
+    size
+}
+
 pub(in crate::world) fn place(scene: &mut Scene, id: usize, center: Vec3, size: Vec3, rot: Quat) {
     let Some(model) = CATALOG.get(id) else {
         return;
@@ -85,7 +99,8 @@ pub(in crate::world) fn place(scene: &mut Scene, id: usize, center: Vec3, size: 
     let scale = size / Vec3::from_array(model.pack.size);
     let id = u16::try_from(id).unwrap_or_else(|_| unreachable!("catalog capacity"));
     for (part, number) in model.pack.parts.iter().zip(0_u16..) {
-        let (origin, span) = bounds(part);
+        let origin = Vec3::from_array(part.center);
+        let span = Vec3::from_array(part.size);
         scene.batch.add(Surface {
             center: center + rot * (scale * origin),
             size: span * scale,
@@ -120,25 +135,21 @@ mod tests {
     use std::collections::BTreeSet;
 
     #[test]
-    fn studio_reuses_meshes_and_moves_contact_shapes_with_each_copy() -> Result<(), &'static str> {
-        let kind = editor::kind("Tractor").ok_or("palette")?;
-        let (_, [w, d, h]) = editor::preset(kind);
+    fn cached_group_frames_enclose_both_levels_for_the_whole_catalog() {
         let mut scene = Scene::default();
-        scene.place(&[
-            editor::Object {
-                kind,
-                bounds: [0., 0., h * 0.5, w, d, h],
-                yaw: 0.,
-            },
-            editor::Object {
-                kind,
-                bounds: [10., 0., h * 0.5, w, d, h],
-                yaw: 90.,
-            },
-        ]);
-        assert_eq!(scene.fixtures.len(), 2 * TRACTOR.pack.proxies.len());
+        for (id, model) in CATALOG.iter().enumerate() {
+            let at = Vec3::new(0., 0., 7.);
+            let size = on_base(&mut scene, id, at, Vec3::ONE, Quat::IDENTITY);
+            assert_eq!(size, Vec3::from_array(model.pack.size));
+        }
         let keys: BTreeSet<_> = scene.batch.surfaces().map(|s| s.shape).collect();
-        assert_eq!(keys.len(), TRACTOR.pack.parts.len());
+        assert_eq!(
+            keys.len(),
+            CATALOG
+                .iter()
+                .map(|model| model.pack.parts.len())
+                .sum::<usize>()
+        );
         for key in keys {
             for near in [true, false] {
                 let mut local = Profiles::default();
@@ -159,6 +170,49 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn rotated_plate_packs_rest_on_the_floor_and_leave_the_gaps_open() {
+        let mut scene = Scene::default();
+        let base = Vec3::new(-8., 7., 2.);
+        let rot = Quat::from_rotation_z(-0.74);
+        let size = on_base(&mut scene, PLATES_ID, base, Vec3::ONE, rot);
+        for f in &scene.fixtures {
+            let bounds = f.bounds();
+            assert!(bounds.min[2] >= base.z - 1e-4);
+            assert!(bounds.max[2] <= base.z + size.z + 1e-4);
+        }
+        let site = Site::build(&scene);
+        let course = site.course(&scene.obstacles);
+        // Cross the open area between the bearers. Ten centimetres above
+        // the floor clears the timbers at midspan, thirty meets a plate.
+        for (height, clear) in [(0.1, true), (0.3, false), (1.33, true)] {
+            let p = |y| (base + rot * Vec3::new(0., y, height)).to_array();
+            assert_eq!(course.clearance(p(-2.7), p(2.7), 0.02) == 1., clear);
+        }
+    }
+
+    #[test]
+    fn studio_reuses_meshes_and_moves_contact_shapes_with_each_copy() -> Result<(), &'static str> {
+        let kind = editor::kind("Tractor").ok_or("palette")?;
+        let (_, [w, d, h]) = editor::preset(kind);
+        let mut scene = Scene::default();
+        scene.place(&[
+            editor::Object {
+                kind,
+                bounds: [0., 0., h * 0.5, w, d, h],
+                yaw: 0.,
+            },
+            editor::Object {
+                kind,
+                bounds: [10., 0., h * 0.5, w, d, h],
+                yaw: 90.,
+            },
+        ]);
+        assert_eq!(scene.fixtures.len(), 2 * TRACTOR.pack.proxies.len());
+        let keys: BTreeSet<_> = scene.batch.surfaces().map(|s| s.shape).collect();
+        assert_eq!(keys.len(), TRACTOR.pack.parts.len());
         let site = Site::build(&scene);
         let course = site.course(&scene.obstacles);
         // From the side the cab is narrow, from the rear it extends over

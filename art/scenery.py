@@ -149,6 +149,83 @@ def rod(mat, a, b, radius, segments=10):
     cylinder(mat, mul(add(a, b), 0.5), sub(b, a), radius, length(sub(b, a)), segments)
 
 
+def bezier(start, *spans):
+    """Cubic chain. Extra coordinates such as the shaft radius follow the curve."""
+    yield start
+    for a, b, end, count in spans:
+        for i in range(1, count + 1):
+            t = i / count
+            u = 1 - t
+            yield add(mul(start, u**3), mul(a, 3*u*u*t), mul(b, 3*u*t*t), mul(end, t**3))
+        start = end
+
+
+def tube(mat, samples, segments=10, *, closed=False, aspect=1.):
+    """Sweep (x,y,z,radius) samples using a minimally twisting local frame."""
+    points = list(samples)
+    rings = []
+    for i, (*p, radius) in enumerate(points):
+        a = points[i-1] if closed or i else points[0]
+        b = points[(i+1) % len(points)] if closed or i+1 < len(points) else points[-1]
+        w = unit(sub(b[:3], a[:3]))
+        if i == 0:
+            u, v, _ = frame(w)
+        else:
+            v = unit(cross(w, u))
+            u = cross(v, w)
+        ring = [
+            add(p, mul(u, radius * cos(phi)), mul(v, radius * aspect * sin(phi)))
+            for phi in (tau * j / segments for j in range(segments))
+        ]
+        rings.append(ring)
+    normals = []
+    for i, ring in enumerate(rings):
+        before = rings[i-1] if closed or i else rings[0]
+        after = rings[(i+1) % len(rings)] if closed or i+1 < len(rings) else rings[-1]
+        normals.append([
+            unit(cross(sub(ring[(j+1) % segments], ring[j-1]), sub(after[j], before[j])))
+            for j in range(segments)
+        ])
+    for i in range(0 if closed else 1, len(rings)):
+        for j in range(segments):
+            indices = ((i-1, j-1), (i-1, j), (i, j), (i, j-1))
+            parts[mat].face(
+                [rings[m][n] for m, n in indices],
+                [normals[m][n] for m, n in indices],
+            )
+    if not closed:
+        parts[mat].face(rings[0][::-1])
+        parts[mat].face(rings[-1])
+
+
+def plate(mat, p, outline, thickness, axes=(X, Y, Z), *, bevel=0., edge=None, lip=None):
+    """Extrude a convex CCW outline. Offset each edge at the mitre for uniform wear."""
+    def inward(a, b):
+        dx, dy = sub(b, a)
+        return unit((-dy, dx))
+
+    def inset(i):
+        a = inward(outline[i-1], outline[i])
+        b = inward(outline[i], outline[(i+1) % len(outline)])
+        return add(outline[i], mul(add(a, b), bevel / (1 + a[0]*b[0] + a[1]*b[1])))
+
+    h = thickness / 2
+    if bevel:
+        assert 0 < bevel < h
+        roof = [inset(i) for i in range(len(outline))]
+        levels = [(-h, roof), (bevel-h, outline), (h-bevel, outline), (h, roof)]
+        finishes = (lip or edge or mat, edge or mat, lip or edge or mat)
+    else:
+        levels = [(-h, outline), (h, outline)]
+        finishes = (edge or mat,)
+    rings = [[add(p, oriented(axes, (x, y, z))) for x, y in path] for z, path in levels]
+    for surface, a, b in zip(finishes, rings, rings[1:]):
+        for j in range(len(a)):
+            parts[surface].face((a[j-1], a[j], b[j], b[j-1]))
+    parts[mat].face(rings[0][::-1])
+    parts[mat].face(rings[-1])
+
+
 def loft(mat, p, sections, radius, axes=(X, Y, Z)):
     """Rounded rectangular sections (height, half width, half depth, offset y)."""
     rings = []
