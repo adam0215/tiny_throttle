@@ -1,0 +1,38 @@
+// The 16×16 projected cell table stores one-based indices in a 3×3 atlas.
+// A zero entry samples the global atlas alone.
+@group(0) @binding(19) var detail_shadow:texture_depth_2d;
+@group(0) @binding(21) var<uniform> shadow_cells:array<vec4u,64>;
+
+fn penumbra_filter(depth:texture_depth_2d,uv:vec2f,z:f32,softness:f32,scale:f32,min_width:f32)->f32{
+    var visible=textureSampleCompareLevel(depth,filtering,uv,z);
+    if softness>0. {
+        let dim=textureDimensions(depth);
+        let blocker=textureLoad(depth,vec2i(uv*vec2f(dim)),0);
+        let w=clamp((z-blocker)*409.*0.00465,min_width,0.24)*softness*scale/vec2f(216.,184.);
+        let a=vec2f(0.91,0.38)*w;
+        let b=vec2f(-0.38,0.91)*w;
+        visible=(visible*2.+textureSampleCompareLevel(depth,filtering,uv+a,z)
+            +textureSampleCompareLevel(depth,filtering,uv-a,z)
+            +textureSampleCompareLevel(depth,filtering,uv+b,z)
+            +textureSampleCompareLevel(depth,filtering,uv-b,z))/6.;
+    }
+    return visible;
+}
+
+fn penumbra_visibility(uv:vec2f,z:f32,softness:f32)->f32 {
+    let cell=min(vec2u(uv*16.),vec2u(15u));
+    let index=cell.x+16u*cell.y;
+    let address=shadow_cells[index>>2u][index&3u];
+    if address==0u {
+        return penumbra_filter(atlas,uv,z-0.000055,softness,1.,0.044);
+    }
+    let slot=address-1u;
+    let lane=vec2f(vec2u(slot%3u,slot/3u));
+    let local=fract(uv*16.)-0.5;
+    let coord=(lane+0.5+local*0.88)/3.;
+    let detail=penumbra_filter(detail_shadow,coord,z-0.000018,min(softness,2.),16.*0.88/3.,0.015);
+    let edge=max(abs(local.x),abs(local.y));
+    if edge<=0.465 {return detail;}
+    let coarse=penumbra_filter(atlas,uv,z-0.000055,softness,1.,0.044);
+    return mix(detail,coarse,smoothstep(0.465,0.5,edge));
+}

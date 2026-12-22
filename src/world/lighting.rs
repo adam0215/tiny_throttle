@@ -33,11 +33,11 @@ impl Uniforms {
 
 pub(super) fn layout(device: &Device) -> BindGroupLayout {
     use TextureViewDimension as View;
-    let entries = (0..=15)
+    let entries = (0..=21)
         .map(|binding| {
-            let depth = matches!(binding, 1 | 3 | 13);
+            let depth = matches!(binding, 1 | 3 | 13 | 19);
             let ty = match binding {
-                0 => BindingType::Buffer {
+                0 | 18 | 21 => BindingType::Buffer {
                     ty: BufferBindingType::Uniform,
                     has_dynamic_offset: false,
                     min_binding_size: None,
@@ -51,7 +51,7 @@ pub(super) fn layout(device: &Device) -> BindGroupLayout {
                         TextureSampleType::Float { filterable: true }
                     },
                     view_dimension: match binding {
-                        5 | 6 | 12 => View::D3,
+                        5 | 6 | 12 | 16 => View::D3,
                         8 => View::D2Array,
                         10 => View::CubeArray,
                         11 => View::Cube,
@@ -84,6 +84,7 @@ pub(super) struct Maps {
     pub key: TextureView,
     pub silhouette: TextureView,
     pub tiles: TextureView,
+    pub decals: TextureView,
     pub material: [TextureView; 2],
     pub sky: Option<([u32; 7], TextureView)>,
     pub scene: Geometry,
@@ -106,6 +107,15 @@ impl Maps {
             &self.shader,
             &self.uniform,
             &self.scene,
+            high,
+        );
+        let detail = super::penumbra::bake(
+            device,
+            queue,
+            &self.shader,
+            &self.scene,
+            lights,
+            &data.shadow_interest,
             high,
         );
         let sampler = |label, compare: Option<CompareFunction>, address, anisotropy_clamp| {
@@ -148,7 +158,7 @@ impl Maps {
         }
         let (_, sky) = self.sky.get_or_insert_with(|| (signature, capture.sky()));
         let probes = capture.probes(sky);
-        let floor_sun = capture.floor(&self.uniform);
+        let floor_sun = capture.floor(&self.uniform, &detail);
         let upload = |label, dims, dimension, bytes: &[u8]| {
             device
                 .create_texture_with_data(
@@ -187,8 +197,25 @@ impl Maps {
             TextureDimension::D2,
             &data.floor,
         );
+        let bricks = upload(
+            "Adaptive bricks",
+            data.brick_dims,
+            TextureDimension::D3,
+            &data.bricks,
+        );
+        let charts = upload(
+            "Directional charts",
+            [data.chart_size, data.chart_size, 1],
+            TextureDimension::D2,
+            &data.charts,
+        );
         let [surface, tony] = &self.material;
         use BindingResource::{Sampler as S, TextureView as T};
+        let clusters = device.create_buffer_init(&util::BufferInitDescriptor {
+            label: Some("Reflection cluster masks"),
+            usage: BufferUsages::UNIFORM,
+            contents: bytemuck::cast_slice(&environment::clusters(lights.probes)),
+        });
         let resources = [
             self.uniform.as_entire_binding(),
             T(&shadows),
@@ -206,6 +233,12 @@ impl Maps {
             T(&self.silhouette),
             T(&floor_sun),
             T(&self.tiles),
+            T(&bricks),
+            T(&charts),
+            clusters.as_entire_binding(),
+            T(&detail.atlas),
+            T(&self.decals),
+            detail.table.as_entire_binding(),
         ];
         let entries = (0..)
             .zip(resources)

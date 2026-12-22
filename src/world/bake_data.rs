@@ -54,6 +54,7 @@ pub struct Bake {
     pub floor_size: u32,
     pub brick_dims: [u32; 3],
     pub bricks: Vec<u8>,
+    pub(super) shadow_interest: Vec<glam::Vec4>,
     pub chart_size: u32,
     pub charts: Vec<u8>,
     pub irradiance: Vec<u8>,
@@ -205,7 +206,23 @@ fn generate(scene: &Scene, sun: Vec3, quality: Quality, cache: Option<&Cache>) -
         bytes: direction.len() + irradiance.len() + floor.len() + near_light.len() + faces.len(),
         ..stages.report
     };
+    // Rank projected cells by small fittings and luminous gate strips.
+    // The full geometry is still drawn for every crop to retain distant casters.
+    let shadow_interest = surfaces
+        .iter()
+        .map(|s| {
+            let weight = if s.paint[3] == 2. {
+                10.
+            } else if s.size.min_element() < 0.1 {
+                1.
+            } else {
+                0.35
+            };
+            s.center.extend(weight)
+        })
+        .collect();
     Bake {
+        shadow_interest,
         dims: [grid.width, grid.width, grid.layers],
         floor_size: grid.floor,
         brick_dims: bricks.dims,

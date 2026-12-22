@@ -38,7 +38,7 @@ fn face(tex: &Texture, index: u32, level: u32) -> TextureView {
     })
 }
 
-fn color(view: &TextureView) -> Option<RenderPassColorAttachment<'_>> {
+pub(super) fn color(view: &TextureView) -> Option<RenderPassColorAttachment<'_>> {
     Some(RenderPassColorAttachment {
         view,
         resolve_target: None,
@@ -50,7 +50,7 @@ fn color(view: &TextureView) -> Option<RenderPassColorAttachment<'_>> {
     })
 }
 
-fn group(
+pub(super) fn group(
     device: &Device,
     p: &RenderPipeline,
     resources: &[(u32, BindingResource<'_>)],
@@ -120,7 +120,7 @@ impl Capture<'_> {
         })
     }
 
-    pub(super) fn floor(&self, uniform: &Buffer) -> TextureView {
+    pub(super) fn floor(&self, uniform: &Buffer, detail: &super::penumbra::Detail) -> TextureView {
         let size = if self.quality { 3072 } else { 1536 };
         resolve(
             self.device,
@@ -133,6 +133,8 @@ impl Capture<'_> {
                 (0, uniform.as_entire_binding()),
                 (1, BindingResource::TextureView(self.atlas)),
                 (2, BindingResource::Sampler(self.comparison)),
+                (19, BindingResource::TextureView(&detail.atlas)),
+                (21, detail.table.as_entire_binding()),
             ],
         )
     }

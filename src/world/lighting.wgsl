@@ -31,7 +31,9 @@ fn agx(c:vec3f)->vec3f {
     return pow(saturate(outset*y),vec3f(2.2));
 }
 
-fn output_light(hdr:vec3f)->vec4f {
+fn output_light(hdr:vec3f)->vec4f {return vec4f(max(hdr,vec3f(0.)),1.);}
+
+fn tonemap(hdr:vec3f)->vec4f {
     let c=max(hdr*flight.key.a,vec3f(0.));
     var linear=neutral(c);
     if select(TONE,flight.air.w,LIVE)==1. {linear=agx(c);}
@@ -73,19 +75,7 @@ fn static_shadow(p:vec3f,n:vec3f,softness:f32)->f32{
     let edge=max(abs(uvz.x),abs(uvz.y));
     if edge>=1. {return 1.;}
     let uv=uvz.xy*vec2f(0.5,-0.5)+0.5;
-    let z=uvz.z-0.000055;
-    var visible=textureSampleCompareLevel(atlas,filtering,uv,z);
-    if softness>0. {
-        let dim=textureDimensions(atlas);
-        let blocker=textureLoad(atlas,vec2i(uv*vec2f(dim)),0);
-        let w=clamp((z-blocker)*409.*0.00465,0.044,0.24)*softness/vec2f(216.,184.);
-        let a=vec2f(0.91,0.38)*w;
-        let b=vec2f(-0.38,0.91)*w;
-        visible=(visible*2.+textureSampleCompareLevel(atlas,filtering,uv+a,z)
-            +textureSampleCompareLevel(atlas,filtering,uv-a,z)
-            +textureSampleCompareLevel(atlas,filtering,uv+b,z)
-            +textureSampleCompareLevel(atlas,filtering,uv-b,z))/6.;
-    }
+    let visible=penumbra_visibility(uv,uvz.z,softness);
     return mix(visible,1.,smoothstep(0.965,1.,edge));
 }
 
