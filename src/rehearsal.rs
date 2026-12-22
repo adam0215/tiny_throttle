@@ -170,8 +170,7 @@ pub(super) fn run(benchmark: bool) -> Result<(), Error> {
     let startup = Instant::now();
     let instance = wgpu::Instance::default();
     let adapter = pollster::block_on(instance.request_adapter(&Default::default()))?;
-    let mut renderer = Renderer::new(&adapter, FORMAT, [WIDTH, HEIGHT])?;
-    renderer.world.set_studio(settings);
+    let mut renderer = Renderer::new(&adapter, FORMAT, [WIDTH, HEIGHT], settings)?;
     let target = target(&renderer.device);
     let view = target.create_view(&Default::default());
     gpu_ready(&instance, &renderer.queue, startup);

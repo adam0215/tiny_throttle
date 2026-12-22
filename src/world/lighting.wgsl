@@ -34,8 +34,8 @@ fn agx(c:vec3f)->vec3f {
 fn output_light(hdr:vec3f)->vec4f {
     let c=max(hdr*flight.key.a,vec3f(0.));
     var linear=neutral(c);
-    if flight.air.w==1. {linear=agx(c);}
-    if flight.air.w==2. {
+    if select(TONE,flight.air.w,LIVE)==1. {linear=agx(c);}
+    if select(TONE,flight.air.w,LIVE)==2. {
         linear=textureSampleLevel(tony,linear_filter,(c/(c+1.))*(47./48.)+0.5/48.,0.).rgb;
     }
     if flight.sun.w==0. {linear=pow(max(linear,vec3f(0.)),vec3f(1./2.2));}
@@ -65,7 +65,7 @@ fn sun_space(delta:vec3f)->vec3f{
 }
 
 fn airframe_visibility(p:vec3f)->f32 {
-    if flight.switches.x!=0u {return 1.;}
+    if choices().x!=0u {return 1.;}
     let s=sun_space(p-flight.body[3].xyz);
     if max(abs(s.x),abs(s.y))>=1. || s.z<0.5 || s.z>0.54 {return 1.;}
     let uv=s.xy*vec2f(0.5,-0.5)+0.5;
@@ -151,7 +151,7 @@ fn shade(p:vec3f,n:vec3f,v:vec3f,base:vec3f,rough:f32,metal:f32,coat:f32,indirec
 }
 
 fn inspect_surface(p:vec3f,base:vec3f,n:vec3f,rough:f32,gi:vec3f,sun:f32,far:bool)->vec4f{
-    switch flight.switches.y {
+    switch choices().y {
         case 1u:{return vec4f(base,1.);}
         case 2u:{return vec4f(0.5*n+0.5,1.);}
         case 3u:{return vec4f(vec3f(rough),1.);}

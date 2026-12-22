@@ -56,9 +56,9 @@ fn prefilter(i:Mip) -> @location(0) vec4f {
 // Pick one room from the floor plan. One lookup in a room's interior, two
 // only in the transition band. Correct for the distance to the room walls.
 fn radiance(p:vec3f,r:vec3f,rough:f32) -> vec3f {
-    if flight.switches.z==0u {return vec3f(0.);}
+    if choices().z==0u {return vec3f(0.);}
     let lod=clamp(rough*5.7,0.,6.);
-    if flight.switches.z==1u {
+    if choices().z==1u {
         return textureSampleLevel(local_env,linear_filter,r,0, lod).rgb;
     }
     let lane=select(0u,5u,p.x>30.);
@@ -67,10 +67,10 @@ fn radiance(p:vec3f,r:vec3f,rough:f32) -> vec3f {
     if p.y< -14. {id=select(2u,select(4u,3u,p.y< -34.),p.x>15.);}
     let delta=p-flight.probes[id].xyz;
     let inside=id!=lane;
-    let box=select(vec3f(22.,11.,10.),select(vec3f(10.,6.,2.25),vec3f(2.,6.,12.),id==4u),inside);
+    let box=select(vec3f(19.,11.,10.),select(vec3f(10.,6.,2.25),vec3f(2.,6.,12.),id==4u),inside);
     let metric=abs(delta)/box;
     let edge=max(max(metric.x,metric.y),metric.z);
-    let weight=1.-smoothstep(0.74,1.2,edge);
+    let weight=1.-smoothstep(0.72,1.,edge);
     let t=(box-sign(r)*delta)/max(abs(r),vec3f(1e-5));
     let corrected=delta+r*max(min(min(t.x,t.y),t.z),0.05);
     if weight>0.999 {

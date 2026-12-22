@@ -54,8 +54,7 @@ pub(crate) fn run() -> Result<(), Error> {
         required_features: features,
         ..Default::default()
     }))?;
-    let mut world = World::new(&device, &queue, FORMAT, WIDTH, HEIGHT);
-    world.set_studio(settings);
+    let mut world = World::flight(&device, &queue, FORMAT, WIDTH, HEIGHT, settings);
     let mut hud = Hud::new(&device, &queue, FORMAT)?;
     let metrics = Metrics::default();
     let texture = target(&device);

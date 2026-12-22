@@ -25,13 +25,14 @@ impl Renderer {
         adapter: &wgpu::Adapter,
         format: wgpu::TextureFormat,
         [w, h]: [u32; 2],
+        lighting: tiny_throttle::world::StudioSettings,
     ) -> Result<Self, Error> {
         let (device, queue) =
             pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
                 required_features: tiny_throttle::world::optional_features(adapter),
                 ..Default::default()
             }))?;
-        let world = World::new(&device, &queue, format, w, h);
+        let world = World::flight(&device, &queue, format, w, h, lighting);
         let hud = Hud::new(&device, &queue, format)?;
         Ok(Self {
             device,
@@ -95,7 +96,7 @@ pub(super) fn play(test: bool) -> Result<(), Error> {
         .find(|f| f.has_srgb_suffix())
         .ok_or("Missing sRGB surface")?;
     config.desired_maximum_frame_latency = 1;
-    let mut renderer = Renderer::new(&adapter, config.format, [w, h])?;
+    let mut renderer = Renderer::new(&adapter, config.format, [w, h], Default::default())?;
     surface.configure(&renderer.device, &config);
 
     let (mut store, settings) = if test {

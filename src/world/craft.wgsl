@@ -93,7 +93,7 @@ fn finish(s: Surface) -> @location(0) vec4f {
         let coverage=min(0.71,0.099/max(radius,0.08))*(1.-smoothstep(0.86,1.,radius));
         return vec4f(display(base*0.86).rgb,coverage);
     }
-    let swatch=flight.switches.x==0u && flight.finish.w>=0. && kind==1.;
+    let swatch=choices().x==0u && flight.finish.w>=0. && kind==1.;
     if swatch {base=flight.finish.rgb;}
     let metal=kind==2. || kind==9. || (swatch && flight.texture.x>0.5);
     if kind==9. {

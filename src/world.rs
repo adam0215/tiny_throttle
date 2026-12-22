@@ -117,8 +117,32 @@ impl World {
         width: u32,
         height: u32,
     ) -> Self {
+        Self::build(device, queue, format, width, height, None)
+    }
+
+    /// Flight and reproducible rehearsals can fold out the unused inspection
+    /// branches. The live editor keeps one shader with uniform-driven switches.
+    pub fn flight(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        format: wgpu::TextureFormat,
+        width: u32,
+        height: u32,
+        settings: StudioSettings,
+    ) -> Self {
+        Self::build(device, queue, format, width, height, Some(settings))
+    }
+
+    fn build(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        format: wgpu::TextureFormat,
+        width: u32,
+        height: u32,
+        fixed: Option<StudioSettings>,
+    ) -> Self {
         let start = std::time::Instant::now();
-        let settings = StudioSettings::default();
+        let settings = fixed.unwrap_or_default();
         let assets = frottle_workers::bake::prepare(move || {
             let scene = blueprint::Scene::new();
             let baked =
@@ -131,8 +155,18 @@ impl World {
         } else {
             "alias LightRgb = vec3f;"
         };
+        let variant = format!(
+            "const LIVE = {}; const PRESET = vec4u({}u, {}u, {}u, {}u); const TONE = {}.;",
+            fixed.is_none(),
+            settings.mode,
+            settings.debug,
+            settings.reflection,
+            u32::from(settings.stochastic),
+            settings.tone
+        );
         let source = [
             precision,
+            &variant,
             include_str!("world/blueprint.wgsl"),
             include_str!("world/lighting.wgsl"),
             include_str!("world/atmosphere.wgsl"),

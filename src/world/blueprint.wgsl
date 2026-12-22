@@ -24,6 +24,10 @@ struct Flight {
 @group(0) @binding(1) var atlas: texture_depth_2d;
 @group(0) @binding(2) var filtering: sampler_comparison;
 
+fn choices()->vec4u {
+    return select(PRESET,flight.switches,LIVE);
+}
+
 fn display(color: vec3f) -> vec4f {
     let c = saturate(color);
     return vec4f(select(c, c*c, flight.sun.w > 0.5), 1.);
@@ -142,7 +146,7 @@ fn paint(s:Surface)->@location(0) vec4f{
     let dist=length(view);
     let ray=normalize(view);
     let tag=s.color.w;
-    let sample_mode=flight.switches.x==1u;
+    let sample_mode=choices().x==1u;
     let id=select(select(u32(tag),0u,tag>10.),flight.selected.x,sample_mode);
     let edit=flight.finish.w>=0. && id==flight.selected.x;
     let params=flight.palette[min(id,10u)];
@@ -194,7 +198,7 @@ fn paint(s:Surface)->@location(0) vec4f{
         indirect=bounce(s.point+face_n*0.12,n);
         indirect*=0.68+0.32*smoothstep(0.,0.36,s.point.z);
     }
-    if flight.switches.y!=0u && flight.switches.y!=7u {
+    if choices().y!=0u && choices().y!=7u {
         return inspect_surface(s.point,base,n,rough,indirect,sun,s.local.z>1.);
     }
     var lit=shade(s.point,n,-ray,base,rough,metal,coat,indirect,sun);
@@ -268,7 +272,7 @@ fn runway(p:vec2f,v:vec3f)->vec3f{
     let y=vec4f(1.4,1.4,-1.4,-1.4);
 
     var amount=0.;
-    if flight.switches.w==0u {
+    if choices().w==0u {
         amount=dot(weights(p,x,y),vec4f(1.));
     } else {
         let q=weights(center,x,y)+vec4f(0.00001);
@@ -332,7 +336,7 @@ fn ground(p:vec2f,aa:vec2f,ray:vec3f,distance:f32,dx:vec2f,dy:vec2f) -> vec3f {
     let base=floor_color*floor_color*variation*(1.-joint*0.64);
     let rough=clamp(select(0.41,flight.finish.w,edit)+0.085*ink+paint*0.19
         +(grain.z-0.5)*0.19+(broad.z-0.5)*0.13+0.12*joint,0.17,0.92);
-    if flight.switches.y!=0u && flight.switches.y!=7u {
+    if choices().y!=0u && choices().y!=7u {
         return inspect_surface(point,base,n,rough,indirect,sun,distance>45.).rgb;
     }
     let metal=select(0.,flight.texture.x,edit);
@@ -385,7 +389,7 @@ fn landscape(i:Background) -> @location(0) vec4f {
     let dx=dpdx(p);
     let dy=dpdy(p);
     let aa=max(sqrt(dx*dx+dy*dy),vec2f(0.00001));
-    if flight.switches.x==1u {return display(mix(vec3f(0.16,0.19,0.23),vec3f(0.48,0.54,0.62),0.5+0.5*ray.z));}
+    if choices().x==1u {return display(mix(vec3f(0.16,0.19,0.23),vec3f(0.48,0.54,0.62),0.5+0.5*ray.z));}
     if ray.z>=0. {
         let sky=textureSampleLevel(dome,linear_filter,ray,0.).rgb;
         let delta=length(ray-flight.sun.xyz);
