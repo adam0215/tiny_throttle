@@ -26,6 +26,12 @@ The 5-inch quad weighs an estimated **694 g** in flight. Its 620 g base includes
 
 The control loop runs at 500 Hz. The default roll, pitch and yaw limits are 850, 850 and 650 °/s. Settings → Controller adjusts **Throttle mid** (level hover at 30% of upward travel after the deadzone) and **Throttle expo** (25% by default, higher values give finer control near hover). The initial FPV tilt is 25°. Contact speed along the surface normal determines whether a collision triggers a three-second respawn. The picture dims with signal interference until respawn. X skips the wait.
 
+## Precision Lab
+
+Blueprint keeps the original flight lines and 74 collision shapes. The scenery uses coated steel, epoxy, glass, illuminated gates and a layered mountain skyline. Local reflections use a single corrected cubemap inside each zone and blend into the shared map at its edges. The six captures contain fixed scenery. Moving aircraft cast a separate shadow.
+
+The simulator builds lighting locally on startup. It keeps independent quick and final caches in `~/Library/Caches/Tiny Throttle/Lighting`. Sun edits reuse the visibility field and floor contacts. Surface mipmaps have their own cache. Metal regenerates the captures on launch. In Studio, geometry edits reuse the sky when lighting and quality match. [Studio controls](crates/studio/README.md) include material previews, placement, lighting and A/B comparisons.
+
 ## Development
 
 Inspect the freestyle model with `cargo studio`. [Frottle Studio](crates/studio/README.md) supports live model reload, CLI control and Metal captures.
@@ -39,7 +45,11 @@ Use rustup, Xcode command line tools, Python 3.11+ and Homebrew. Rustup reads th
 | Tick-level actuator and pose trace | `cargo lab trace scenarios/freestyle.json` |
 | Metal screenshots under target/ | `cargo fly --capture` |
 | Temporary 180-frame SDL3 window with sound and camera switch | `cargo fly --window-test` |
+| GPU timestamps and paired stage costs | `cargo fly --profile` |
+| Alternating runway light measurements, three runs each | `scripts/check-lighting` |
 | Unpaced Metal benchmark | `cargo fly --bench && cargo lab budget target/frames.json` |
+
+For offscreen runs, prefix the command with `TT_REFLECTION=0` (off), `1` (single) or `2` (local). `TT_TONE=0/1/2` selects Khronos Neutral, an AgX approximation or [Tony McMapface](https://github.com/h3r2tic/tony-mc-mapface). `TT_STOCHASTIC=1` selects a fixed importance sample per runway tile (the flight default). Use `0` for the filtered sum. `TT_DEBUG=1` through `8` shows albedo, normals, roughness, indirect lighting, sunlight, probes, collision shapes or LOD. Example command `TT_TONE=2 cargo fly --capture`.
 
 The game renders at the window’s native pixel density. The offscreen benchmark flies through four gates, turns and returns. It discards 60 warmup frames and records 600 consecutive completions at 2560 × 1440 with 4× MSAA, waiting for the GPU after each submission. It covers physics, view, HUD and rendering. The window test separately measures 120 paced intervals after warmup. Neither measures physical input-to-photon delay.
 

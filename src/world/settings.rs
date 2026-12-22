@@ -43,7 +43,7 @@ impl Default for StudioSettings {
             indirect: 1.,
             softness: 1.,
             reflection: 2,
-            stochastic: false,
+            stochastic: true,
             tone: 0,
             debug: 0,
         }

@@ -5,6 +5,13 @@
 - Reuse the unit meshes in `mesh.rs`. Cylinders start along local Z and accept nonuniform scale and rotation. Static instances automatically enter the sun bake. Append moving parts separately so their shadows stay out of the atlas.
 - Check the launch lane with `cargo test --features native --lib world::`. Add `-- --include-ignored` on a Mac with Metal to exercise the bake and draw passes.
 
+## Lighting
+
+- Change authored defaults in `settings.rs`. Flight specializes its shader at launch. Studio keeps live uniforms. Test both with `cargo fly --capture` and `cargo studio proof 'workspace lighting; bake final'`.
+- Keep `Uniforms` and WGSL `Flight` in sync. Bindings live in `lighting.rs`. Use `blueprint.wgsl` for paint and floor markings, `lighting.wgsl` for light transport and `environment.rs` for offline render passes. Perspective depth is reversed. Shadow comparisons use conventional depth.
+- `bake_data.rs` resolves visibility, bounce, contacts and the floor composite independently. Bump the relevant stage key on algorithm changes and check downstream keys. Height samples follow a quadratic distribution with local supersampling near transitions. Keep grid extents aligned with WGSL `field_uv`.
+- Run `cargo fly --profile` for paired GPU timings. Run `scripts/check-lighting` without concurrent builds for six budget checks. Use `scripts/check-astc` with an external astcenc to evaluate material packing.
+
 ## Aircraft
 
 - Run `cargo studio render -38 23 1.22` for a repeatable comparison in `target/model.png`. Use `cargo studio get` and `cargo studio capture` to check a live reload. [Studio commands](../../crates/studio/README.md).

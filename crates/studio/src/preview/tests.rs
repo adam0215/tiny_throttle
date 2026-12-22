@@ -52,7 +52,7 @@ fn commands_are_absolute_and_invalid_input_preserves_the_view() -> Result<(), St
 #[test]
 fn edit_script_is_atomic_and_round_trips_scene_settings() -> Result<(), String> {
     let mut p = Preview::default();
-    p.command("workspace material; material steel; set wear 0.6; workspace world; place 4 3 2 2 2 4; sun 54 11; set temperature 4200; reflection single; debug normals; stochastic on")?;
+    p.command("workspace material; material steel; set wear 0.6; workspace world; place 4 3 2 2 2 4; sun 54 11; set temperature 4200; reflection single; debug normals; stochastic off")?;
     let before = p;
     assert!(
         p.command("set temperature 5500; place 8 8 1 4 4 -2")

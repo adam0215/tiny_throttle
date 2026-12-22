@@ -1,5 +1,5 @@
 //! Reproducible, HUD-free art checks. Render through the same pipeline as flight.
-use crate::world::{View, World};
+use crate::world::{StudioSettings, View, World};
 use glam::{Mat4, Vec3, camera::rh::view};
 
 #[test]
@@ -10,7 +10,7 @@ fn capture_lab() -> Result<(), Box<dyn std::error::Error>> {
     let (device, queue) = pollster::block_on(adapter.request_device(&Default::default()))?;
     let format = wgpu::TextureFormat::Rgba8UnormSrgb;
     let (width, height) = (1600, 900);
-    let world = World::new(&device, &queue, format, width, height);
+    let mut world = World::new(&device, &queue, format, width, height);
     let texture = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("Precision Lab inspection"),
         size: wgpu::Extent3d {
@@ -43,10 +43,30 @@ fn capture_lab() -> Result<(), Box<dyn std::error::Error>> {
             time: 0.,
             rpm: [0.; 4],
         };
-        let mut encoder = device.create_command_encoder(&Default::default());
-        world.draw(&queue, &mut encoder, &target, &camera);
-        queue.submit([encoder.finish()]);
-        let image = crate::readback::rgba(&instance, &device, &queue, &texture)?;
+        let render = |world: &World| {
+            let mut encoder = device.create_command_encoder(&Default::default());
+            world.draw(&queue, &mut encoder, &target, &camera);
+            queue.submit([encoder.finish()]);
+            crate::readback::rgba(&instance, &device, &queue, &texture)
+        };
+        let image = render(&world)?;
+        if name == "launch" {
+            let defaults = StudioSettings::default();
+            world.set_studio(StudioSettings {
+                stochastic: !defaults.stochastic,
+                ..defaults
+            });
+            let alternate = render(&world)?;
+            let peak = image
+                .iter()
+                .zip(alternate)
+                .map(|(a, b)| a.abs_diff(b))
+                .max()
+                .unwrap_or_default();
+            assert!((1..=12).contains(&peak), "runway light A/B peak {peak}/255");
+            world.set_studio(defaults);
+            assert!(render(&world)? == image, "a still camera must not shimmer");
+        }
         frottle_workers::write_capture(&format!("target/lab-{name}.png"), width, height, &image)?;
     }
     Ok(())

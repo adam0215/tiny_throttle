@@ -1,0 +1,16 @@
+#!/bin/sh
+# Pair both light paths on the same poses. Reverse the order in the middle
+# so thermal throttling or shader warmup can affect either path.
+set -eu
+cd "$(dirname "$0")/.."
+cargo build --locked --features native --bin tiny_throttle
+cargo build --locked -p frottle-lab
+mkdir -p target/lighting
+status=0
+for trial in a0 a1 b1 b0 c0 c1; do
+    echo "$trial"
+    TT_STOCHASTIC=${trial#?} TT_REFLECTION=2 TT_TONE=0 TT_DEBUG=0 cargo fly --bench
+    cp target/frames.json "target/lighting/$trial.json"
+    cargo lab budget "target/lighting/$trial.json" || status=1
+done
+exit "$status"
