@@ -252,6 +252,7 @@ impl Site {
             parts: &self.parts,
             cells: &self.cells,
             terrain: HeightField::new(&self.heights, Self::GRID, self.pitch),
+            water: None,
             sea: matches!(self.place, Place::Skaret | Place::Varvet),
         }
     }

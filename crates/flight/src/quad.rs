@@ -1,4 +1,5 @@
 //! One acro tick. Host and headless replays use identical state and inputs.
+use core::time::Duration;
 use glam::{Quat, Vec3};
 
 use crate::{
@@ -16,6 +17,8 @@ pub struct Quad {
     motors: Motors,
     crashed: bool,
     impact: f32,
+    water_impact: f32,
+    elapsed: Duration,
 }
 
 impl Quad {
@@ -45,7 +48,21 @@ impl Quad {
             motors: Motors::default(),
             crashed: false,
             impact: 0.,
+            water_impact: 0.,
+            elapsed: Duration::ZERO,
         }
+    }
+
+    /// New vehicle in the same world. Waves continue across respawns.
+    pub fn respawn(&mut self, position: [f32; 3], yaw_radians: f32) {
+        *self = Self {
+            elapsed: self.elapsed,
+            ..Self::new(position, yaw_radians)
+        };
+    }
+
+    pub fn elapsed_s(&self) -> f32 {
+        self.elapsed.as_secs_f32()
     }
 
     /// Advance exactly one 500 Hz tick. A crash cuts power until respawn.
@@ -54,6 +71,8 @@ impl Quad {
     }
 
     pub fn step_in(&mut self, input: Input, tune: &Tune, course: Course<'_>) {
+        let course = course.at_time(self.elapsed_s());
+        self.elapsed = self.elapsed.saturating_add(STEP);
         let start = self.body.position;
         let local = self.body.orientation.conjugate() * self.body.velocity;
         let up = self.body.orientation * Vec3::Z;
@@ -88,9 +107,10 @@ impl Quad {
         // origin for the camera, collision geometry and launch points.
         self.body.position += old_offset - self.body.orientation * Freestyle::CENTRE_M;
         self.omega += delta;
-        self.impact = resolve_course(&mut self.body, start, course);
-        self.crashed |= self.impact >= CRASH_MPS
-            || (course.sea && self.body.position.z <= Freestyle::HEIGHT_TO_GROUND_M + 0.0002);
+        let contacts = resolve_course(&mut self.body, start, course);
+        self.impact = contacts.impact;
+        self.water_impact = contacts.water.unwrap_or(0.);
+        self.crashed |= self.impact >= CRASH_MPS || contacts.water.is_some();
         if self.crashed && self.impact > 0. {
             self.omega *= 0.9;
         }
@@ -138,6 +158,11 @@ impl Quad {
     /// Highest approach speed along a contact normal during the last tick.
     pub fn impact_mps(&self) -> f32 {
         self.impact
+    }
+
+    /// Relative approach speed along the free-surface normal.
+    pub fn water_impact_mps(&self) -> f32 {
+        self.water_impact
     }
 }
 

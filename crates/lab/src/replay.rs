@@ -1,6 +1,6 @@
 //! Parse once, replay fixed ticks, compare observations at segment boundaries.
 use crate::Result;
-use frottle_flight::{Body, Control, Input, Obstacle, Quad, Tune};
+use frottle_flight::{Body, Control, Course, Input, Obstacle, Quad, Tune, WaterCell, WaterField};
 use frottle_frame::{Bounds, Instance, InstanceId};
 use serde::Deserialize;
 use serde_json::json;
@@ -10,12 +10,45 @@ use serde_json::json;
 struct Scenario {
     name: String,
     quad: Option<Setup>,
+    water: Option<Water>,
     position_m: [f32; 3],
     #[serde(default)]
     velocity_mps: [f32; 3],
     #[serde(default)]
     boxes: Vec<BoxSpec>,
     segments: Vec<Segment>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Water {
+    level_m: f32,
+    depth_m: f32,
+    amplitude: f32,
+    #[serde(default)]
+    current_mps: [f32; 2],
+    #[serde(default)]
+    reflected: f32,
+}
+
+impl Water {
+    fn patch(&self) -> Result<[WaterCell; 4]> {
+        if !self.level_m.is_finite()
+            || !(0. ..=10000.).contains(&self.depth_m)
+            || !(0. ..=1.).contains(&self.amplitude)
+            || !(0. ..=1.).contains(&self.reflected)
+            || !self.current_mps.iter().all(|v| v.is_finite())
+        {
+            return Err("invalid water level, depth, amplitude, reflection or current".into());
+        }
+        Ok([WaterCell {
+            depth_m: self.depth_m,
+            amplitude: self.amplitude,
+            current_mps: self.current_mps,
+            reflected: self.reflected,
+            ..WaterCell::default()
+        }; 4])
+    }
 }
 
 #[derive(Deserialize)]
@@ -85,6 +118,7 @@ struct Expected {
     rpm: Option<[f32; 4]>,
     crashed: Option<bool>,
     peak_impact_mps: Option<f32>,
+    water_impact_mps: Option<f32>,
     /// World direction of the drone's local +Z axis.
     up: Option<[f32; 3]>,
     forward: Option<[f32; 3]>,
@@ -117,6 +151,7 @@ impl Expected {
             || self.rpm.is_some()
             || self.crashed.is_some()
             || self.peak_impact_mps.is_some()
+            || self.water_impact_mps.is_some()
         {
             let craft = quad.ok_or("quad expectations require a quad setup")?;
             checked = true;
@@ -148,6 +183,15 @@ impl Expected {
                 return Err(
                     format!("tick {tick}: expected peak impact {expected}, got {peak}").into(),
                 );
+            }
+            if let Some(expected) = self.water_impact_mps
+                && (craft.water_impact_mps() - expected).abs() > self.tolerance
+            {
+                return Err(format!(
+                    "tick {tick}: expected water impact {expected}, got {}",
+                    craft.water_impact_mps()
+                )
+                .into());
             }
         }
         for (field, expected, actual) in [
@@ -204,7 +248,7 @@ impl Expected {
 
 fn telemetry(
     quad: Option<&Quad>,
-    boxes: &[Obstacle],
+    course: Course<'_>,
     peak: f32,
     first: &[Option<u32>],
 ) -> (&'static str, serde_json::Value) {
@@ -217,7 +261,8 @@ fn telemetry(
             "body_rates_dps": quad.body_rates_dps(), "rpm": quad.rpm(),
             "airflow": quad.airflow(),
             "impact_mps": quad.impact_mps(), "peak_impact_mps": peak,
-            "height_agl_m": quad.height_agl_m(boxes), "crashed": quad.crashed()
+            "water_impact_mps":quad.water_impact_mps(),
+            "height_agl_m": course.at_time(quad.elapsed_s()).height(quad.position_m()), "crashed": quad.crashed()
         }),
     )
 }
@@ -258,6 +303,15 @@ pub(super) fn run(bytes: &[u8], trace: bool) -> Result<()> {
         }
     }
 
+    let mut course = Course::flat(&boxes);
+    let cells;
+    if let Some(water) = scenario.water {
+        if quad.is_none() {
+            return Err("water requires a quad setup".into());
+        }
+        cells = water.patch()?;
+        course.water = WaterField::new(&cells, 2, 1., water.level_m);
+    }
     let mut tick = 0_u32;
     let mut first = vec![None; objects.len()];
     let mut peak = 0_f32;
@@ -283,7 +337,7 @@ pub(super) fn run(bytes: &[u8], trace: bool) -> Result<()> {
         for _ in 0..segment.ticks {
             tick += 1;
             if let (Some(craft), Some(settings)) = (&mut quad, &tune) {
-                craft.step(sticks, settings, &boxes);
+                craft.step_in(sticks, settings, course);
                 peak = peak.max(craft.impact_mps());
                 body = craft.body();
             } else {
@@ -299,7 +353,7 @@ pub(super) fn run(bytes: &[u8], trace: bool) -> Result<()> {
                 return Err(format!("non-finite state at tick {tick}").into());
             }
             if trace {
-                let (key, data) = telemetry(quad.as_ref(), &boxes, peak, &first);
+                let (key, data) = telemetry(quad.as_ref(), course, peak, &first);
                 let sample = json!({"tick":tick, "position_m":body.position_m(),
                     "velocity_mps":body.velocity_mps(), "orientation_xyzw":body.orientation_xyzw(),
                     (key):data
@@ -321,7 +375,7 @@ pub(super) fn run(bytes: &[u8], trace: bool) -> Result<()> {
             .into());
         }
     }
-    let (key, data) = telemetry(quad.as_ref(), &boxes, peak, &first);
+    let (key, data) = telemetry(quad.as_ref(), course, peak, &first);
     let summary = json!({"ok":true, "name":scenario.name, "ticks":tick,
         "position_m":body.position_m(), "velocity_mps":body.velocity_mps(),
         "orientation_xyzw":body.orientation_xyzw(), (key):data});

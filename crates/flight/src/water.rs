@@ -1,0 +1,254 @@
+//! Low-frequency free surface shared by the fixed-step simulation, audio and
+//! the coastal shader. Micro-ripple normal maps never participate in contact.
+use glam::{Vec2, Vec3};
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct WaterCell {
+    /// Signed distance from the bed to mean level. Dry land is negative.
+    pub depth_m: f32,
+    pub amplitude: f32,
+    pub current_mps: [f32; 2],
+    pub phase_m: f32,
+    pub reflected: f32,
+    pub shore_m: f32,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct WaterSample {
+    pub height_m: f32,
+    /// Partial derivatives of height with respect to world x and y.
+    pub slope: [f32; 2],
+    pub velocity_mps: [f32; 3],
+    pub current_mps: [f32; 2],
+    /// Local time derivative of elevation at a fixed point.
+    pub rise_mps: f32,
+    pub depth_m: f32,
+    pub amplitude: f32,
+    pub shore_m: f32,
+    pub breaking: f32,
+}
+
+impl WaterSample {
+    pub(crate) fn normal(self) -> Vec3 {
+        (-Vec2::from_array(self.slope)).extend(1.).normalize()
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct WaterField<'a> {
+    rows: &'a [WaterCell],
+    width: usize,
+    pitch: f32,
+    pub(crate) level_m: f32,
+    pub(crate) time: f32,
+}
+
+impl<'a> WaterField<'a> {
+    pub fn new(rows: &'a [WaterCell], width: usize, pitch: f32, level_m: f32) -> Option<Self> {
+        (width >= 2
+            && width.checked_mul(width) == Some(rows.len())
+            && pitch.is_finite()
+            && pitch > 0.
+            && level_m.is_finite())
+        .then_some(Self {
+            rows,
+            width,
+            pitch,
+            level_m,
+            time: 0.,
+        })
+    }
+
+    pub fn sample(self, x: f32, y: f32, seconds: f32) -> WaterSample {
+        let p = Vec2::new(x, y);
+        let edge = (self.width - 1) as f32;
+        let uv = p / self.pitch + 0.5 * edge;
+        let at = uv.clamp(Vec2::ZERO, Vec2::splat(edge));
+        let [ix, iy] = at
+            .floor()
+            .as_uvec2()
+            .to_array()
+            .map(|n| (n as usize).min(self.width - 2));
+        let [u, v] = (at - Vec2::new(ix as f32, iy as f32)).to_array();
+        let k = ix + iy * self.width;
+        let cells = [k, k + 1, k + self.width, k + self.width + 1]
+            .map(|i| self.rows.get(i).copied().unwrap_or_default());
+        let derivative = Vec2::select(uv.cmpeq(at), Vec2::splat(self.pitch.recip()), Vec2::ZERO);
+        let filter = |value: fn(WaterCell) -> f32| {
+            let [a, b, c, d] = cells.map(value);
+            let mixed = d - c - b + a;
+            let f = a + u * (b - a) + v * (c - a + u * mixed);
+            (
+                f,
+                derivative * Vec2::new(b - a + v * mixed, c - a + u * mixed),
+            )
+        };
+        let (phase, shift) = filter(|c| c.phase_m);
+        let (gain, fade) = filter(|c| c.amplitude);
+        let (echo, echo_gradient) = filter(|c| c.reflected);
+        let shore = filter(|c| c.shore_m).0;
+        let current = Vec2::new(
+            filter(|c| c.current_mps[0]).0,
+            filter(|c| c.current_mps[1]).0,
+        );
+        let mut h = 0.;
+        let mut slope = Vec2::ZERO;
+        let mut rise = 0.;
+        let mut drift = Vec2::ZERO;
+        let wind = Vec2::new(0.8, 0.6);
+        for (dir, k, amplitude, offset, gradient) in [
+            (wind, 1.31, 0.033, 0., Vec2::ZERO),
+            (Vec2::new(-0.385, 0.923), 2.93, 0.012, 3.1, Vec2::ZERO),
+            (-wind, 1.31, 0.033 * echo, 0., 0.033 * echo_gradient),
+        ] {
+            // Deep-water gravity dispersion. Follow the same two travelling
+            // swells and one reflected component as the drawn geometry.
+            let omega = Vec2::splat(9.81 * k).sqrt().x;
+            let angle = k * (p.dot(dir) + phase) - omega * (seconds + offset);
+            let [cos, sin] = Vec2::from_angle(angle).to_array();
+            h += amplitude * sin;
+            rise -= amplitude * omega * cos;
+            drift += dir * (amplitude * omega * sin);
+            slope += (dir + shift) * (amplitude * k * cos) + gradient * sin;
+        }
+        let depth = filter(|c| c.depth_m).0 + h * gain;
+        slope = slope * gain + fade * h;
+        rise *= gain;
+        let flow = current + drift * gain;
+        let t = (shore / 2.4).clamp(0., 1.);
+        let edge = 1. - t * t * (3. - 2. * t);
+        let strength = (slope.length() * 5. + rise.abs() * 1.5) * edge * (0.6 + 0.4 * echo);
+        WaterSample {
+            height_m: self.level_m + h * gain,
+            slope: slope.into(),
+            // The moving particle must remain on the graph z = h(x,y,t).
+            velocity_mps: flow.extend(rise + flow.dot(slope)).into(),
+            current_mps: current.into(),
+            rise_mps: rise,
+            depth_m: depth,
+            amplitude: gain,
+            shore_m: shore,
+            breaking: if depth > 0. {
+                strength.clamp(0., 1.)
+            } else {
+                0.
+            },
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Course, HeightField, Input, Quad, STEP, Tune};
+
+    #[test]
+    fn analytic_derivatives_include_the_spatial_variation_of_the_shore() -> Result<(), &'static str>
+    {
+        let cells = [0.2, 0.4, 0.95, 0.65].map(|a| WaterCell {
+            depth_m: 3. + a,
+            amplitude: a,
+            phase_m: a * 0.43,
+            reflected: a * 0.75,
+            current_mps: [0.31, -0.6],
+            shore_m: 0.23,
+        });
+        let field = WaterField::new(&cells, 2, 2., 0.).ok_or("surface")?;
+        let (x, y, t) = (0.23, -0.49, 0.76);
+        let sample = field.sample(x, y, t);
+        let h = |dx, dy, dt| field.sample(x + dx, y + dy, t + dt).height_m;
+        let e = 0.001;
+        let [sx, sy] = sample.slope;
+        for (calculated, delta) in [
+            (sx, h(e, 0., 0.) - h(-e, 0., 0.)),
+            (sy, h(0., e, 0.) - h(0., -e, 0.)),
+            (sample.rise_mps, h(0., 0., e) - h(0., 0., -e)),
+        ] {
+            assert!((calculated - delta / (2. * e)).abs() < 0.00005);
+        }
+        let [u, v, w] = sample.velocity_mps;
+        let moving = (h(u * e, v * e, e) - h(-u * e, -v * e, -e)) / (2. * e);
+        assert!((w - moving).abs() < 0.00005);
+        assert!((sample.depth_m - 3. - sample.amplitude - sample.height_m).abs() < 0.00001);
+        assert!(sample.breaking > 0.);
+        Ok(())
+    }
+
+    #[test]
+    fn swept_camera_and_height_follow_crests_and_troughs_at_the_selected_instant()
+    -> Result<(), &'static str> {
+        let cells = [WaterCell {
+            amplitude: 1.,
+            depth_m: 4.,
+            shore_m: 30.,
+            ..WaterCell::default()
+        }; 4];
+        let field = WaterField::new(&cells, 2, 2., 0.).ok_or("sea")?;
+        let ocean = Course {
+            sea: true,
+            water: Some(field),
+            ..Course::default()
+        };
+        for x in [-2., 1.] {
+            for time in [0., 1.4, 27.5] {
+                let z = field.sample(x, 0., time).height_m;
+                let course = ocean.at_time(time);
+                assert!((course.height([x, 0., 1.]) - (1. - z)).abs() < 0.000001);
+                let t = course.clearance([x, 0., 1.], [x, 0., -1.], 0.);
+                assert!((t - (1. - z) * 0.5).abs() < 0.000001);
+            }
+        }
+        assert!(ocean.height([-2., 0., 1.]) > 1.035);
+        assert!(ocean.height([1., 0., 1.]) < 0.965);
+        assert_eq!(field.sample(-2., 0., 0.).breaking, 0.);
+        Ok(())
+    }
+
+    #[test]
+    fn a_dry_bank_below_the_stream_datum_is_not_flooded() -> Result<(), &'static str> {
+        let cells = [WaterCell {
+            amplitude: 1.,
+            depth_m: -20.,
+            ..WaterCell::default()
+        }; 4];
+        let field = WaterField::new(&cells, 2, 1., 10.).ok_or("dry")?;
+        let course = Course {
+            water: Some(field),
+            terrain: HeightField::new(&[8.; 4], 2, 1.),
+            ..Course::default()
+        };
+        let mut quad = Quad::new([0., 0., 8.15], 0.);
+        for _ in 0..150 {
+            quad.step_in(Input::default(), &Tune::default(), course);
+        }
+        assert!(!quad.crashed());
+        assert!((quad.position_m()[2] - 8.0451).abs() < 0.001);
+        assert_eq!(field.sample(0., 0., 0.).breaking, 0.);
+        Ok(())
+    }
+
+    #[test]
+    fn respawning_keeps_world_time_and_resets_contact_energy() -> Result<(), &'static str> {
+        let cells = [WaterCell {
+            amplitude: 1.,
+            depth_m: 0.75,
+            ..WaterCell::default()
+        }; 4];
+        let field = WaterField::new(&cells, 2, 1., 10.).ok_or("stream")?;
+        let course = Course {
+            water: Some(field),
+            ..Course::default()
+        };
+        let mut quad = Quad::new([3.6, 0., 10.02104], 0.);
+        quad.step_in(Input::default(), &Tune::default(), course);
+        assert!(!quad.crashed());
+        quad.step_in(Input::default(), &Tune::default(), course);
+        assert!(quad.crashed());
+        assert!((0.149..0.155).contains(&quad.water_impact_mps()));
+        quad.respawn([0., 0., 15.], 0.);
+        assert_eq!(quad.elapsed_s(), 2. * STEP.as_secs_f32());
+        assert_eq!(quad.water_impact_mps(), 0.);
+        assert!(!quad.crashed());
+        Ok(())
+    }
+}

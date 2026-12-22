@@ -1,0 +1,23 @@
+{
+  "name": "rising-wave-meets-idle-prop",
+  "quad": {},
+  "water": {
+    "level_m": 10,
+    "depth_m": 0.75,
+    "amplitude": 1,
+    "current_mps": [0.2, -0.8]
+  },
+  "position_m": [3.6, 0, 10.02104],
+  "segments": [
+    {
+      "ticks": 1,
+      "throttle": 0,
+      "expect": {"crashed": false, "water_impact_mps": 0}
+    },
+    {
+      "ticks": 1,
+      "throttle": 0,
+      "expect": {"crashed": true, "water_impact_mps": 0.151, "tolerance": 0.003}
+    }
+  ]
+}

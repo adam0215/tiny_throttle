@@ -26,13 +26,16 @@ pub(crate) struct Session {
     previous: Pose,
     rig: Rig,
     filtered_airflow: [f32; 2],
-    time: f32,
     awaiting_idle: bool,
     saving: bool,
 }
 
+fn launch(s: Settings) -> ([f32; 3], f32) {
+    s.spawn.unwrap_or((s.place().launch(s.start), 0.))
+}
+
 fn spawn(s: Settings) -> Quad {
-    let (position, yaw) = s.spawn.unwrap_or((s.place().launch(s.start), 0.));
+    let (position, yaw) = launch(s);
     Quad::new(position, yaw)
 }
 
@@ -49,7 +52,6 @@ impl Session {
             previous: Pose::from(&quad),
             rig: Rig::default(),
             filtered_airflow: [0.; 2],
-            time: 0.,
             crash: 0.,
             notice: None,
             save_hold: 0.,
@@ -91,8 +93,13 @@ impl Session {
         })
     }
 
-    fn reset(&mut self) {
-        self.quad = spawn(self.settings);
+    fn respawn(&mut self) {
+        let (position, yaw) = launch(self.settings);
+        self.quad.respawn(position, yaw);
+        self.reset_controls();
+    }
+
+    fn reset_controls(&mut self) {
         self.previous = Pose::from(&self.quad);
         self.clock = Clock::default();
         self.rig = Rig::default();
@@ -106,6 +113,7 @@ impl Session {
     }
 
     fn set_spawn(&mut self, course: Course<'_>) {
+        let course = course.at_time(self.quad.elapsed_s());
         let pose = Pose::from(&self.quad);
         let mut p = pose.position;
         p.z = p.z.max(0.12);
@@ -138,11 +146,11 @@ impl Session {
         if let Some(menu) = &mut self.menu {
             match menu.handle(key, &mut self.settings, raw) {
                 Action::Depart => {
-                    self.reset();
+                    self.quad = spawn(self.settings);
+                    self.reset_controls();
                     self.menu = None;
                     self.started = true;
                     self.height = 0.12;
-                    self.time = 0.;
                 }
                 Action::Fly => {
                     self.menu = None;
@@ -158,7 +166,7 @@ impl Session {
             return true;
         }
         if key & X != 0 {
-            self.reset();
+            self.respawn();
         }
         let elapsed = dt.as_secs_f32().min(0.1);
         self.sticks = buttons.sticks;
@@ -193,7 +201,7 @@ impl Session {
         if self.crash > 0. {
             self.crash -= elapsed;
             if self.crash <= 0. {
-                self.reset();
+                self.respawn();
             }
         }
         if self.awaiting_idle {
@@ -215,13 +223,14 @@ impl Session {
             for (level, load) in self.filtered_airflow.iter_mut().zip(self.quad.airflow()) {
                 *level = (*level + attack * (load - *level)).min(load);
             }
-            self.time += step.as_secs_f32();
             self.impact = self.impact.max(self.quad.impact_mps());
             if self.crash == 0. && self.quad.crashed() {
                 self.crash = RESPAWN_SECONDS;
             }
         }
-        self.height = course.height(self.quad.position_m());
+        self.height = course
+            .at_time(self.quad.elapsed_s())
+            .height(self.quad.position_m());
         true
     }
 
@@ -248,15 +257,20 @@ impl Session {
             view.showcase = true;
             return view;
         }
+        // The visual pose interpolates between the same two simulation
+        // instants as the rendered water and the camera boom sweep.
+        let time = (self.quad.elapsed_s()
+            - (1. - self.clock.alpha()) * frottle_flight::STEP.as_secs_f32())
+        .max(0.);
         let mut view = self.rig.view(
             camera,
             pose,
-            obstacles,
+            obstacles.at_time(time),
             aspect,
             if self.menu.is_some() { 0. } else { dt },
         );
         view.rpm = self.quad.rpm();
-        view.time = self.time;
+        view.time = time;
         view
     }
 }

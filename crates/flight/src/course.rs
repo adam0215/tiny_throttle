@@ -1,6 +1,6 @@
 //! Static contact data is built once outside the kernel. A short list of
 //! contiguous clusters keeps the steady-state sweep independent of map area.
-use crate::Obstacle;
+use crate::{Obstacle, WaterField, WaterSample};
 use glam::{Quat, Vec2, Vec3};
 
 #[derive(Clone, Copy, Debug)]
@@ -140,7 +140,9 @@ pub struct Course<'a> {
     pub parts: &'a [Fixture],
     pub cells: &'a [Cell],
     pub terrain: Option<HeightField<'a>>,
+    /// Smooth sea at zero for courses without a sampled water field.
     pub sea: bool,
+    pub water: Option<WaterField<'a>>,
 }
 
 impl<'a> Course<'a> {
@@ -151,14 +153,48 @@ impl<'a> Course<'a> {
         }
     }
 
-    pub(crate) fn land(self, p: Vec3) -> (f32, Vec3) {
+    /// Lock height, camera and placement queries to one instant. The aircraft
+    /// supplies its own fixed-step time in `Quad::step_in`.
+    pub fn at_time(mut self, seconds: f32) -> Self {
+        if let Some(field) = self.water.as_mut() {
+            field.time = if seconds.is_finite() { seconds } else { 0. };
+        }
+        self
+    }
+
+    pub(crate) fn ground(self, p: Vec3) -> Option<(f32, Vec3)> {
         if let Some(field) = self.terrain {
             let (z, n) = field.sample(p.x, p.y);
-            if z >= 0. {
-                return (z, n.into());
-            }
+            return Some((z, n.into()));
         }
-        (0., Vec3::Z)
+        if self.sea || self.water.is_some() {
+            return None;
+        }
+        Some((0., Vec3::Z))
+    }
+
+    pub(crate) fn surface(self, p: Vec3, dt: f32) -> Option<WaterSample> {
+        if let Some(field) = self.water {
+            let wave = field.sample(p.x, p.y, field.time + dt);
+            return (wave.depth_m > 0.).then_some(wave);
+        }
+        if self.sea {
+            return Some(WaterSample {
+                depth_m: f32::MAX,
+                ..WaterSample::default()
+            });
+        }
+        None
+    }
+
+    pub(crate) fn land(self, p: Vec3) -> (f32, Vec3) {
+        let dry = self.ground(p);
+        if let Some(sample) = self.surface(p, 0.)
+            && dry.is_none_or(|(z, _)| z < sample.height_m)
+        {
+            return (sample.height_m, sample.normal());
+        }
+        dry.unwrap_or((0., Vec3::Z))
     }
 
     pub(crate) fn nearby(self, low: Vec3, high: Vec3, mut visit: impl FnMut(&Fixture)) {

@@ -31,6 +31,7 @@ Add `"quad": {}` at the scenario root for the playable quad, including motor res
 - [Coast](coast.json) cuts power from 20 m/s. Integrating `dv/dt = −0.28588v − 0.015886v²` along the level nose gives 24.85 m of travel in two seconds. Vertical motion follows free fall with quadratic drag.
 - [Freestyle](freestyle.json) asks for 720°/s at zero throttle for 250 ticks. Half a second gives one complete roll. Check the up vector after the controller settles.
 - [Scrape](scrape.json) dives at 35 m/s but approaches a vertical wall at only 1 m/s. Only the normal component should count towards a crash.
+- [Rising crest](crest.json) starts 21.04 mm above mean level. At X = 3.6 m the wave and projected rotor support reach 20.94 mm after 2 ms and 21.22 mm after 4 ms. Gravity drops the centre by 0.02 and 0.08 mm. Contact therefore occurs on tick two at about 0.112 + 0.039 = 0.151 m/s along the surface normal.
 - [Camera clearance](camera-clearance.json) checks the top corner at 47 + 19 × (sin 25° + cos 25°) ≈ 72.25 mm. At 2 m/s upward the remaining 5.75 mm gap closes on the second 2 ms tick.
 - [Crash](crash.json) hits the same wall head on at 10 m/s. A full throttle command after impact must still yield a half-second free fall of 1.2145 m with quadratic drag.
 - [Ground effect](ground-effect.json) starts on a raised deck at hover power. After spin-up, roughly 1 m/s² of extra acceleration for 0.44 s should lift the quad about 10 cm above its resting position. The 74 g camera shifts the centre of mass 4.37 mm forward. The front pair supplies `(75 + 4.37) / 150` of the lift, giving 11,063 RPM in front and 10,436 RPM at the rear.
@@ -39,3 +40,5 @@ Add `"quad": {}` at the scenario root for the playable quad, including motor res
 Quad segments can also assert `body_rates_dps`, `rpm`, `crashed` and `peak_impact_mps`. The peak is the highest normal approach speed within the segment. Motor order is front-left, front-right, rear-left, rear-right. The trace also reports `height_agl_m` and last-tick `impact_mps`. Use `first_contact_tick` only with the ideal centre-point model.
 
 The two `quad.airflow` values describe rotor wake exposure weighted by propeller load and braking power from thrust opposing motion. Both range from zero to one. The second reaches one at a thrust of one aircraft weight opposing 30 m/s.
+
+The optional `water` block gives the quad a uniform patch of moving water. Specify `level_m`, `depth_m` and `amplitude` from zero to one. Supply `current_mps` in X and Y or `reflected` from zero to one to change the current or reflected wave strength. Assert `water_impact_mps` on the contact tick to distinguish a water entry from a solid impact.

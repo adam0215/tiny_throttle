@@ -6,6 +6,7 @@ mod course;
 mod motion;
 mod propulsion;
 mod quad;
+mod water;
 
 pub use acro::{Gains, Input, Tune};
 pub use contact::Obstacle;
@@ -13,6 +14,7 @@ pub use course::{Cell, Course, Fixture, HeightField};
 pub use motion::{Body, Control, GRAVITY};
 pub use propulsion::Freestyle;
 pub use quad::Quad;
+pub use water::{WaterCell, WaterField, WaterSample};
 
 use core::time::Duration;
 

@@ -1,7 +1,7 @@
 //! Continuous contact against the blueprint solids and the infinite ground.
 use glam::{Quat, Vec3};
 
-use crate::{Body, Course, Fixture, Freestyle};
+use crate::{Body, Course, Fixture, Freestyle, STEP};
 
 #[derive(Clone, Copy, Debug)]
 pub struct Obstacle {
@@ -44,7 +44,7 @@ pub(super) fn height_over(position: Vec3, course: Course<'_>) -> f32 {
             surface = top;
         }
     }
-    let down = Vec3::NEG_Z * position.z.max(0.);
+    let down = Vec3::NEG_Z * (position.z - surface).max(0.);
     course.nearby(position + down, position, |part| {
         if let Some(hit) = part.sweep(position, down, Vec3::ZERO, Vec3::ZERO) {
             surface = surface.max(position.z + down.z * hit.time);
@@ -154,7 +154,11 @@ impl Course<'_> {
             }
         });
         let mut previous = p.z - self.land(p).0 - radius;
-        let n = if self.terrain.is_some() { 20u16 } else { 1u16 };
+        let n = if self.terrain.is_some() || self.water.is_some() {
+            20u16
+        } else {
+            1u16
+        };
         for i in 1..=n {
             let x = f32::from(i) / f32::from(n);
             let point = p + x * delta;
@@ -179,7 +183,7 @@ struct Hit {
 impl Hit {
     fn ground(start: Vec3, delta: Vec3, q: Quat, course: Course<'_>) -> Option<Self> {
         let end = start + delta;
-        let (height, n) = course.land(end);
+        let (height, n) = course.ground(end)?;
         let align = Quat::from_rotation_arc(n, Vec3::Z);
         let support = extents(align * q).0.z;
         let remaining = (end.z - height) * n.z - support;
@@ -252,13 +256,90 @@ impl Hit {
     }
 }
 
+#[derive(Default)]
+pub(super) struct Contacts {
+    pub impact: f32,
+    pub water: Option<f32>,
+}
+
+/// Evaluate in space and time, including a stationary aircraft hit by a
+/// rising crest. Test the actual prop and camera support along the normal.
+/// A point on a wave can move past mean level in either direction.
+fn water_hit(
+    course: Course<'_>,
+    start: Vec3,
+    delta: Vec3,
+    q: Quat,
+    remaining: f32,
+) -> Option<(Hit, Vec3)> {
+    let level = if let Some(field) = course.water {
+        field.level_m
+    } else if course.sea {
+        0.
+    } else {
+        return None;
+    };
+    // At most 78 mm of swell plus the projected five-inch airframe.
+    if start.z.min(start.z + delta.z) > level + 0.35 {
+        return None;
+    }
+    let inspect = |t: f32| {
+        let p = start + delta * t;
+        let dt = STEP.as_secs_f32() * (1. - remaining * (1. - t));
+        let wave = course.surface(p, dt)?;
+        if course.ground(p).is_some_and(|(z, _)| z >= wave.height_m) {
+            return None;
+        }
+        let normal = wave.normal();
+        let support = extents(Quat::from_rotation_arc(normal, Vec3::Z) * q).0.z;
+        let depth = support - (p.z - wave.height_m) * normal.z;
+        (depth >= 0.).then_some((
+            Hit {
+                time: t,
+                normal,
+                depth,
+            },
+            Vec3::from_array(wave.velocity_mps),
+        ))
+    };
+    if let Some(hit) = inspect(0.) {
+        return Some(hit);
+    }
+    // 12.5 cm maximum spacing resolves the 2.14 m cross-swell. Typical
+    // 500 Hz steps need a midpoint and endpoint. Refine only on entry.
+    let count = Vec3::splat(delta.truncate().length() * 8.)
+        .ceil()
+        .as_uvec3()
+        .x
+        .clamp(2, 512);
+    let mut lo = 0.;
+    for i in 1..=count {
+        let mut hi = i as f32 / count as f32;
+        if let Some(mut contact) = inspect(hi) {
+            for _ in 0..8 {
+                let mid = 0.5 * (lo + hi);
+                if let Some(hit) = inspect(mid) {
+                    contact = hit;
+                    hi = mid;
+                } else {
+                    lo = mid;
+                }
+            }
+            return Some(contact);
+        }
+        lo = hi;
+    }
+    None
+}
+
 /// Resolve the earliest face, then sweep the remaining tangent displacement.
 /// Three independent face normals can stop motion at a corner.
-pub(super) fn resolve_course(body: &mut Body, start: Vec3, course: Course<'_>) -> f32 {
+pub(super) fn resolve_course(body: &mut Body, start: Vec3, course: Course<'_>) -> Contacts {
     let (below, above) = extents(body.orientation);
     let mut delta = body.position - start;
     let mut position = start;
-    let mut impact = 0_f32;
+    let mut contacts = Contacts::default();
+    let mut remaining = 1.;
     for _ in 0..3 {
         let end = position + delta;
         let low = position.min(end) - below;
@@ -285,22 +366,41 @@ pub(super) fn resolve_course(body: &mut Body, start: Vec3, course: Course<'_>) -
             }
         }
 
+        let mut water_velocity = None;
+        if let Some((hit, velocity)) =
+            water_hit(course, position, delta, body.orientation, remaining)
+            && first.as_ref().is_none_or(|old| hit.time <= old.time)
+        {
+            first = Some(hit);
+            water_velocity = Some(velocity);
+        }
         let Some(hit) = first else {
             position = end;
             break;
         };
         let n = hit.normal;
-        let incoming = (-body.velocity.dot(n)).max(0.);
-        impact = impact.max(incoming);
+        let carrier = water_velocity.unwrap_or(Vec3::ZERO);
+        let incoming = (carrier - body.velocity).dot(n).max(0.);
+        contacts.impact = contacts.impact.max(incoming);
+        remaining *= 1. - hit.time;
 
         position += delta * hit.time + n * (hit.depth + SKIN_M);
         body.velocity += n * incoming;
+        if water_velocity.is_some() {
+            contacts.water = Some(contacts.water.unwrap_or(0.).max(incoming));
+            let relative = body.velocity - carrier;
+            let dt = remaining * STEP.as_secs_f32();
+            // Quadratic drag bleeds tangential speed relative to the flow.
+            body.velocity = carrier + relative / (1. + dt * relative.length() * 1.8);
+            delta = body.velocity * dt;
+            continue;
+        }
         let friction = (FRICTION * incoming / body.velocity.length().max(1e-5)).min(1.);
         body.velocity *= 1. - friction;
         delta = (delta - n * delta.dot(n).min(0.)) * ((1. - hit.time) * (1. - friction));
     }
     body.position = position;
-    impact
+    contacts
 }
 
 #[cfg(test)]
@@ -311,6 +411,29 @@ mod tests {
         min: [0., -5., 0.],
         max: [0.002, 5., 30.],
     };
+
+    #[test]
+    fn crest_between_two_clear_endpoints_counts_as_an_entry() -> Result<(), &'static str> {
+        let cells = [crate::WaterCell {
+            depth_m: 1.,
+            amplitude: 1.,
+            ..Default::default()
+        }; 4];
+        let field = crate::WaterField::new(&cells, 2, 1., 0.).ok_or("wave")?;
+        let course = Course {
+            water: Some(field),
+            ..Course::default()
+        };
+        let start = Vec3::new(0.5, 0., 0.087);
+        let travel = Vec3::X * 1.5;
+        for p in [start, start + travel] {
+            assert!(water_hit(course, p, Vec3::ZERO, Quat::IDENTITY, 1.).is_none());
+        }
+        let (hit, _) =
+            water_hit(course, start, travel, Quat::IDENTITY, 1.).ok_or("missed crest")?;
+        assert!((0.1..0.5).contains(&hit.time));
+        Ok(())
+    }
 
     #[test]
     fn camera_touches_first_when_flipped() {
@@ -329,7 +452,10 @@ mod tests {
             velocity: Vec3::new(1., 0., -40.),
             orientation: Quat::from_rotation_y(-core::f32::consts::FRAC_PI_2),
         };
-        assert_eq!(resolve_course(&mut body, start, Course::flat(&[WALL])), 1.);
+        assert_eq!(
+            resolve_course(&mut body, start, Course::flat(&[WALL])).impact,
+            1.
+        );
         assert!(body.velocity.z < -39.7);
         assert!(body.position.x <= -Freestyle::HEIGHT_TO_GROUND_M);
     }
@@ -343,7 +469,7 @@ mod tests {
             orientation: Quat::IDENTITY,
         };
         assert_eq!(
-            resolve_course(&mut body, start, Course::flat(&[WALL])),
+            resolve_course(&mut body, start, Course::flat(&[WALL])).impact,
             300.
         );
         assert!(body.position.x < 0.);
