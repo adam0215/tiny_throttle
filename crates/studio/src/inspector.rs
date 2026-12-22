@@ -33,7 +33,6 @@ pub(crate) struct Inspector {
 impl Inspector {
     pub(crate) fn reloaded(&mut self, p: &Preview) {
         self.baked_sun = Some([p.settings.azimuth, p.settings.elevation]);
-        self.readout.quality = Some(Bake::Quick);
     }
 
     pub(crate) fn sync(
@@ -57,23 +56,17 @@ impl Inspector {
         let probes = self.probes.unwrap_or(tiny_throttle::world::PROBES) != p.probes;
         let changed = geometry || probes;
         self.readout.placing = changed && dragging;
-        if changed && !dragging {
-            if geometry {
-                world.place(device, queue, p.placement.objects());
-            }
-            if probes {
-                world.set_probes(device, queue, p.probes);
-                self.probes = Some(p.probes);
-            }
+        if !self.readout.placing && (changed || p.bake.is_some()) {
+            let bake = p.bake.take().unwrap_or(Bake::Quick);
+            world.update_scene(
+                device,
+                queue,
+                p.placement.objects(),
+                p.probes,
+                bake == Bake::Final,
+            );
             self.applied = p.placement;
-            self.readout.quality = Some(Bake::Quick);
-            *baked_sun = sun;
-            if p.bake == Some(Bake::Quick) {
-                p.bake = None;
-            }
-        }
-        if let Some(bake) = p.bake.take() {
-            world.bake(device, queue, bake == Bake::Final);
+            self.probes = Some(p.probes);
             self.readout.quality = Some(bake);
             *baked_sun = sun;
         }

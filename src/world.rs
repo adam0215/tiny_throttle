@@ -123,6 +123,7 @@ pub struct World {
     placements: Vec<editor::Object>,
     settings: StudioSettings,
     stats: BakeStats,
+    quality: bake_data::Quality,
     craft: Craft,
     aircraft: wgpu::RenderPipeline,
     cast: wgpu::RenderPipeline,
@@ -147,7 +148,7 @@ impl World {
         width: u32,
         height: u32,
     ) -> Self {
-        Self::build(device, queue, format, width, height, None, EMBEDDED)
+        Self::build(device, queue, format, [width, height], None, EMBEDDED, None)
     }
 
     /// Flight and reproducible rehearsals can fold out the unused inspection
@@ -164,10 +165,10 @@ impl World {
             device,
             queue,
             format,
-            width,
-            height,
+            [width, height],
             Some(settings),
             EMBEDDED,
+            None,
         )
     }
 
@@ -203,19 +204,21 @@ impl World {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         format: wgpu::TextureFormat,
-        width: u32,
-        height: u32,
+        [width, height]: [u32; 2],
         fixed: Option<StudioSettings>,
         body: &str,
+        previous: Option<&Self>,
     ) -> Self {
         let start = std::time::Instant::now();
-        let settings = fixed.unwrap_or_default();
+        let settings = previous.map(|w| w.settings).or(fixed).unwrap_or_default();
+        let quality = previous.map_or(bake_data::Quality::Quality, |w| w.quality);
+        let placements = previous.map(|w| w.placements.clone()).unwrap_or_default();
         let assets = frottle_workers::bake::prepare(move || {
-            let scene = blueprint::Scene::new();
-            let baked =
-                bake_data::for_scene(&scene, settings.sun(), bake_data::Quality::Quality, true);
+            let mut scene = blueprint::Scene::new();
+            scene.place(&placements);
+            let baked = bake_data::for_scene(&scene, settings.sun(), quality, true);
             let wear = decals::bake(&scene);
-            (scene, baked, surfaces::detail(), wear)
+            (scene, baked, surfaces::detail(), wear, placements)
         });
         let half = device.features().contains(wgpu::Features::SHADER_F16);
         let shader = Self::shader(device, fixed, body);
@@ -232,7 +235,7 @@ impl World {
         let hills = pass("ridge", "peaks");
         let cast = pipeline(device, &shader, "cast_key", None, None);
         let cast_sun = pipeline(device, &shader, "cast_sun", None, None);
-        let (scene, baked, (detail, hit), wear) = assets.finish();
+        let (scene, baked, (detail, hit), wear, placements) = assets.finish();
 
         let collisions = Geometry::upload(device, scene.collision_batch());
         let mut sample = mesh::Batch::default();
@@ -258,6 +261,10 @@ impl World {
             ],
             ..Uniforms::zeroed()
         };
+        if let Some(old) = previous {
+            lighting.prop = old.lighting.prop;
+            lighting.probes = old.lighting.probes;
+        }
         lighting.set_sun(settings);
         lighting.tune(settings);
         let uniform = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -316,7 +323,8 @@ impl World {
             data,
             swatch,
             collisions,
-            placements: Vec::new(),
+            placements,
+            quality,
             settings,
             stats,
             craft: Craft::new(device, &Model::freestyle()),
@@ -353,34 +361,21 @@ impl World {
         }
         drop(candidate);
         let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
-        let [width, height] = self.dimensions;
-        let mut next = Self::build(device, queue, self.format, width, height, None, source);
+        let mut next = Self::build(
+            device,
+            queue,
+            self.format,
+            self.dimensions,
+            None,
+            source,
+            Some(self),
+        );
         if let Some(error) = pollster::block_on(scope.pop()) {
             return Err(error.to_string());
         }
-        next.lighting.probes = self.lighting.probes;
-        next.lighting.prop = self.lighting.prop;
-        next.set_studio(self.settings);
-        next.place(device, queue, &self.placements);
         std::mem::swap(&mut self.craft, &mut next.craft);
         *self = next;
         Ok(())
-    }
-
-    pub fn set_probes(
-        &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        probes: [[f32; 4]; 6],
-    ) {
-        if self.lighting.probes != probes
-            && probes
-                .iter()
-                .all(|p| p.iter().all(|x| x.is_finite()) && p[3] > 0.)
-        {
-            self.lighting.probes = probes;
-            self.bake(device, queue, false);
-        }
     }
 
     pub fn set_profile_mask(&mut self, mask: u8) {
@@ -408,37 +403,39 @@ impl World {
         self.stats
     }
 
-    pub fn place(
+    /// One commit per Studio gesture or command batch, including a final
+    /// bake requested in the same edit as geometry and probe changes.
+    pub fn update_scene(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         placements: &[editor::Object],
-    ) {
-        self.placements = placements.to_vec();
-        let mut scene = blueprint::Scene::new();
-        scene.place(placements);
-        self.collisions = Geometry::upload(device, scene.collision_batch());
-        self.maps.decals = decals::atlas(device, queue, &scene);
-        self.maps.scene = Geometry::upload(device, scene.batch);
-        self.obstacles = scene.obstacles;
-        self.bake(device, queue, false);
-    }
-
-    pub fn bake(
-        &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
+        probes: [[f32; 4]; 6],
         final_quality: bool,
     ) -> BakeStats {
-        let mut scene = blueprint::Scene::new();
-        scene.place(&self.placements);
         let start = std::time::Instant::now();
+        let mut scene = blueprint::Scene::new();
+        scene.place(placements);
+        if probes
+            .iter()
+            .all(|p| p.iter().all(|x| x.is_finite()) && p[3] > 0.)
+        {
+            self.lighting.probes = probes;
+        }
         let quality = if final_quality {
             bake_data::Quality::Quality
         } else {
             bake_data::Quality::Quick
         };
         let data = bake_data::for_scene(&scene, self.settings.sun(), quality, true);
+        if self.placements != placements {
+            self.placements = placements.to_vec();
+            self.collisions = Geometry::upload(device, scene.collision_batch());
+            self.maps.decals = decals::atlas(device, queue, &scene);
+            self.maps.scene = Geometry::upload(device, scene.batch);
+            self.obstacles = scene.obstacles;
+        }
+        self.quality = quality;
         self.lighting.set_sun(self.settings);
         self.maps.terrain = terrain::Terrain::new(device, self.lighting);
         self.data = self.maps.bind(device, queue, self.lighting, &data);
