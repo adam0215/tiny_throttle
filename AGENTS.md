@@ -39,6 +39,7 @@ The game uses the window’s native pixel density. The offscreen benchmark rende
 | --- | --- |
 | Prepare and verify lighting caches | `cargo fly --bake final` or `cargo fly --bake quick 32 16` (azimuth and elevation in degrees) |
 | Capture FPV, chase, menu and crash views | `cargo fly --capture` |
+| Reproject a fixed eye through subpixel shifts, yaw and roll | `TT_WORLD=skaret cargo fly --stability tide` or any gallery shot. JSON lines report 8-bit luma error and the share beyond all four neighbouring taps by more than 8 levels. The residual PNG marks these excursions in red and resampling error in green. |
 | Profile GPU stages | `cargo fly --profile` |
 | Compare runway light sampling over six runs | `scripts/check-lighting` |
 | Repeat ten laps on one device | `TT_LAPS=10 cargo fly --bench && cargo lab budget target/frames.json` |

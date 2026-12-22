@@ -2,6 +2,7 @@
 pub(crate) mod listen;
 pub(crate) mod locations;
 pub(crate) mod profile;
+pub(crate) mod stability;
 use crate::{
     Error,
     controls::{A, Buttons, Y},
