@@ -76,6 +76,19 @@ impl Session {
         Vec3::from(self.quad.velocity_mps()).length()
     }
 
+    /// Frozen physics must not feed stale RPM or wake to the devices. On
+    /// impact keep the contact pulse and motor spin-down, but stop airflow cues.
+    pub(crate) fn airflow(&self) -> Option<[f32; 2]> {
+        if self.menu.is_some() || self.awaiting_idle {
+            return None;
+        }
+        Some(if self.quad.crashed() {
+            [0.; 2]
+        } else {
+            self.quad.airflow()
+        })
+    }
+
     fn reset(&mut self) {
         self.quad = spawn(self.settings);
         self.previous = Pose::from(&self.quad);
@@ -336,5 +349,35 @@ mod tests {
         key(&mut s, 0);
         s.update(Duration::from_millis(16), throttle, None, &[]);
         assert!(s.quad.rpm().iter().all(|v| *v > 0.));
+    }
+
+    #[test]
+    fn loaded_descent_feedback_stops_when_paused_or_waiting_for_idle() -> Result<(), &'static str> {
+        let mut s = Session::new(Settings::default());
+        let body = frottle_flight::Body::new([0., 0., 20.], [0., 0., -8.]).ok_or("body")?;
+        s.quad = Quad::from_body(body);
+        key(&mut s, A);
+        key(&mut s, 0);
+        assert_eq!(
+            s.airflow(),
+            Some([0.; 2]),
+            "a fall alone does not load the props"
+        );
+        let mut powered = Buttons::default();
+        powered.input.throttle = 0.30;
+        for _ in 0..30 {
+            s.update(Duration::from_millis(16), powered, None, &[]);
+        }
+        let [wake, brake] = s.airflow().ok_or("missing feedback")?;
+        assert!(wake > 0.8 && brake > 0.1);
+        key(&mut s, MENU);
+        assert!(s.airflow().is_none());
+        key(&mut s, A);
+        assert_eq!(s.airflow(), Some([wake, brake]));
+        s.pause(Some("Controller disconnected"));
+        key(&mut s, A);
+        s.update(Duration::from_millis(16), powered, None, &[]);
+        assert!(s.airflow().is_none());
+        Ok(())
     }
 }

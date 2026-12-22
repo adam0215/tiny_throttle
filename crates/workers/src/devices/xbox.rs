@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::sync::atomic::Ordering;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -92,10 +93,10 @@ fn read_usb(pad: &mut Input<'_>) -> rusb::Result<()> {
             Err(Error::Timeout | Error::Interrupted) => {}
             Err(error) => return Err(error),
         }
-        let strength = f32::from_bits(shared.rumble.swap(0, Ordering::Relaxed));
-        if strength > 0.0 {
+        let [low, high, requested, _] = shared.rumble.swap(0, Ordering::Relaxed).to_le_bytes();
+        if requested != 0 {
             // Unsupported feedback must never disconnect a working controller.
-            let _ = device.write_interrupt(output, &pulse(strength, sequence), POLL);
+            let _ = device.write_interrupt(output, &pulse([low, high], sequence), POLL);
             sequence = sequence.wrapping_add(1).max(1);
         }
     }
@@ -116,29 +117,48 @@ fn decode(packet: &[u8], sampled_at: Instant) -> Option<Pad> {
     })
 }
 
-fn pulse(strength: f32, sequence: u8) -> [u8; 13] {
+/// Keep continuous feedback below 25 USB writes per second. Impacts bypass
+/// the limiter and own a full pulse so airflow cannot erase a contact.
+pub(super) fn vibration(
+    next: &Cell<Option<Instant>>,
+    now: Instant,
+    impact_mps: f32,
+    [wash, brake]: [f32; 2],
+    gain: f32,
+) -> Option<[u8; 2]> {
+    if !gain.is_finite() || gain <= 0. {
+        return next.take().map(|_| [0; 2]);
+    }
+    let power = |value: f32| {
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "GIP amplitude fits 0..=100"
+        )]
+        let scaled = (value.clamp(0., 1.) * gain.min(1.) * 100.).round() as u8;
+        scaled
+    };
+    if impact_mps > 1. {
+        let hit = power(impact_mps / 6.);
+        next.set(Some(now + Duration::from_millis(80)));
+        return Some([hit, hit / 2]);
+    }
+    if next.get().is_some_and(|deadline| now < deadline) {
+        return None;
+    }
+    // Braking loads the heavier grip motor. Wake loads the faster one.
+    let low = power(0.52 * brake + 0.12 * wash);
+    let high = power(0.55 * wash + 0.08 * brake);
+    if low == 0 && high == 0 {
+        return None;
+    }
+    next.set(Some(now + Duration::from_millis(40)));
+    Some([low, high])
+}
+
+fn pulse([low, high]: [u8; 2], sequence: u8) -> [u8; 13] {
     // Xbox GIP wired rumble. Grip motors only, finite duration, no repeats.
-    #[expect(
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        reason = "GIP amplitude fits 0..=100"
-    )]
-    let power = (strength.clamp(0.0, 1.0) * 100.0).round() as u8;
-    [
-        0x09,
-        0,
-        sequence,
-        9,
-        0,
-        0x0f,
-        0,
-        0,
-        power,
-        power / 2,
-        8,
-        0,
-        0,
-    ]
+    [0x09, 0, sequence, 9, 0, 0x0f, 0, 0, low, high, 8, 0, 0]
 }
 
 #[cfg(test)]
@@ -163,6 +183,7 @@ mod tests {
             shared: shared.clone(),
             reports: reader.into(),
             latest: None.into(),
+            next_pulse: Cell::default(),
             sound: command_writer_and_reader().0.into(),
             workers: [None, None],
         };
@@ -192,7 +213,36 @@ mod tests {
         assert_eq!(host.pad().map(|p| p.buttons), Some(0x10));
         assert_eq!(host.presses(), 0);
         assert_eq!(shared.rumble.load(Ordering::Relaxed), 0);
-        assert_eq!(pulse(2.0, 5), [9, 0, 5, 9, 0, 15, 0, 0, 100, 50, 8, 0, 0]);
+        host.rumble(0., [1., 0.], 0.5);
+        assert!(shared.rumble.load(Ordering::Relaxed) != 0);
+        host.silence();
+        assert_eq!(
+            shared.rumble.load(Ordering::Relaxed).to_le_bytes(),
+            [0, 0, 1, 0]
+        );
+        assert_eq!(
+            pulse([100, 50], 5),
+            [9, 0, 5, 9, 0, 15, 0, 0, 100, 50, 8, 0, 0]
+        );
         Ok(())
+    }
+
+    #[test]
+    fn wake_braking_and_contact_drive_distinct_finite_pulses() {
+        let start = Instant::now();
+        let next = Cell::default();
+        let sample = |ms, hit, flow, gain| {
+            vibration(&next, start + Duration::from_millis(ms), hit, flow, gain)
+        };
+        assert_eq!(sample(0, 0., [0., 0.], 1.), None);
+        let wash = sample(0, 0., [1., 0.], 1.);
+        assert!(matches!(wash, Some([low, high]) if low < high));
+        assert_eq!(sample(20, 0., [0., 1.], 1.), None);
+        let brake = sample(40, 0., [0., 1.], 1.);
+        assert!(matches!(brake, Some([low, high]) if low > high));
+        assert_eq!(sample(43, 9., [1., 1.], 0.5), Some([50, 25]));
+        assert_eq!(sample(110, 0., [1., 1.], 1.), None);
+        assert_eq!(sample(111, 6., [1., 1.], 0.), Some([0; 2]));
+        assert_eq!(sample(150, 6., [1., 1.], 0.), None);
     }
 }

@@ -303,7 +303,7 @@ impl Parameter {
             Fov => ("Horizontal FOV", &mut c.fov, 80., 140., 1., "°"),
             Motor => ("Motors", &mut s.motors, 0., 1., 0.05, "%"),
             Wind => ("Air noise", &mut s.wind, 0., 1., 0.05, "%"),
-            Rumble => ("Impact vibration", &mut s.rumble, 0., 1., 0.05, "%"),
+            Rumble => ("Vibration", &mut s.rumble, 0., 1., 0.05, "%"),
             ThrottleMid => (
                 "Throttle mid",
                 &mut s.throttle_mid,

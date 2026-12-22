@@ -36,6 +36,7 @@ pub struct Devices {
     reports: RefCell<CommandReader<Option<Pad>>>,
     latest: Cell<Option<Pad>>,
     sound: RefCell<CommandWriter<audio::Mix>>,
+    next_pulse: Cell<Option<Instant>>,
     workers: [Option<JoinHandle<()>>; 2],
 }
 
@@ -57,6 +58,7 @@ impl Devices {
             reports: RefCell::new(reports),
             latest: Cell::new(None),
             sound: RefCell::new(sound),
+            next_pulse: Cell::new(None),
             workers,
         }
     }
@@ -67,6 +69,7 @@ impl Devices {
     pub fn pad(&self) -> Option<Pad> {
         if self.shared.disconnected.swap(false, Ordering::Acquire) {
             self.latest.set(None);
+            self.next_pulse.set(None);
             return None;
         }
         if let Some(report) = self.reports.borrow_mut().read() {
@@ -81,12 +84,23 @@ impl Devices {
         self.shared.presses.swap(0, Ordering::Relaxed)
     }
 
-    /// Request a brief impact pulse, with normalized strength. Only the USB worker writes.
-    pub fn rumble(&self, strength: f32) {
-        if self.latest.get().is_some() && strength.is_finite() {
-            self.shared
-                .rumble
-                .store(strength.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
+    /// Stop both feedback paths even when no further frames will be submitted.
+    pub fn silence(&self) {
+        self.sound.borrow_mut().write(audio::Mix::default());
+        self.rumble(0., [0.; 2], 0.);
+    }
+
+    /// Airflow is normalized [loaded wake, thrust braking]. Impacts take priority.
+    pub fn rumble(&self, impact_mps: f32, airflow: [f32; 2], gain: f32) {
+        if self.latest.get().is_none() {
+            return;
+        }
+        if let Some([low, high]) =
+            xbox::vibration(&self.next_pulse, Instant::now(), impact_mps, airflow, gain)
+        {
+            // The request bit distinguishes an explicit stop from an empty slot.
+            let request = u32::from_le_bytes([low, high, 1, 0]);
+            self.shared.rumble.store(request, Ordering::Relaxed);
         }
     }
 
@@ -98,6 +112,7 @@ impl Devices {
         motor_volume: f32,
         wind_volume: f32,
         third_person: bool,
+        airflow: [f32; 2],
     ) {
         self.sound.borrow_mut().write(audio::Mix::new(
             rpm,
@@ -105,6 +120,7 @@ impl Devices {
             motor_volume,
             wind_volume,
             third_person,
+            airflow,
         ));
     }
 

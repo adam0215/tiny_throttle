@@ -131,7 +131,7 @@ pub(super) fn play(test: bool) -> Result<(), Error> {
                     focused = false;
                     controls.reset();
                     session.pause(None);
-                    devices.sound([0.; 4], 0., 0., 0., false);
+                    devices.silence();
                     dirty = true;
                 }
                 Event::Window {
@@ -183,7 +183,7 @@ pub(super) fn play(test: bool) -> Result<(), Error> {
             controls.reset();
             presses = 0;
             if !connected || session.menu.is_none() {
-                devices.sound([0.; 4], 0., 0., 0., false);
+                devices.silence();
                 session.pause(Some(if connected {
                     "Controller connected"
                 } else {
@@ -311,22 +311,23 @@ pub(super) fn play(test: bool) -> Result<(), Error> {
         {
             db.update(s);
         }
-        if let Some(menu) = &session.menu {
-            devices.sound([0.; 4], 0., 0., 0., false);
-            renderer
-                .hud
-                .menu(&renderer.queue, menu.panel(s, session.started))?;
-        } else {
+        if let Some(airflow) = session.airflow() {
             devices.sound(
                 session.quad.rpm(),
                 session.speed(),
                 s.motors,
                 s.wind,
                 s.camera.chase,
+                airflow,
             );
-            if session.impact > 1. {
-                devices.rumble((session.impact / 6.).min(1.) * s.rumble);
-            }
+            devices.rumble(session.impact, airflow, s.rumble);
+        } else {
+            devices.silence();
+        }
+        if let Some(menu) = &session.menu {
+            renderer
+                .hud
+                .menu(&renderer.queue, menu.panel(s, session.started))?;
         }
         renderer.render(
             &mut session,
