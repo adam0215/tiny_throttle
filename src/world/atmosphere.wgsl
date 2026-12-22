@@ -1,96 +1,90 @@
-// Baked once into a linear HDR cubemap. All patterns use world directions
-// or projected horizontal planes, so no longitude or cube-face seam appears.
-fn atmo_clouds(ray: vec3f, clear: vec3f, toward: f32) -> vec3f {
-    let wind = mat2x2f(0.82,0.572,-0.572,0.82);
-    let uv = wind * ray.xy / (ray.z + 0.125);
-    let veil = uv * vec2f(0.82,4.7);
-    let stream = noise(veil + 0.48 * noise(uv * 2.8));
-    let ice = smoothstep(0.54,0.89,0.68*stream + 0.32*noise(veil*2.7));
-    let high = mix(clear, vec3f(0.80,0.85,0.97) + 0.34*flight.key.rgb*toward,
-                   0.28*ice*smoothstep(0.03,0.4,ray.z));
-
-    // Broad banks, ragged margins and warm, thin sun-facing edges.
-    let p = uv * vec2f(1.62,2.38) + vec2f(5.22,1.73);
-    let curl = noise(p*1.6);
-    let q = p + vec2f(0.43,-0.25)*curl;
-    let base = noise(q);
-    let grain = noise(4.3*(wind*q));
-    let bank = 0.53*base + 0.23*curl + 0.15*grain + 0.09*noise(q*10.8 + grain);
-    let coverage = smoothstep(0.535,0.697,bank) * smoothstep(0.04,0.23,ray.z);
-    let shade = noise(q + (wind*flight.sun.xy)*0.18);
-    let edge = saturate(0.50 + 2.9*(base - shade) + 1.8*(0.62-bank));
-    let silver = edge * (0.32 + 0.77*toward*toward);
-    let cloud = vec3f(0.34,0.43,0.57) + flight.key.rgb*(0.27 + silver + 0.16*grain);
-    return mix(high,cloud,0.93*coverage);
+// Single scattering in a spherical atmosphere. Kilometres, optical depth
+// along the sun path and view path. Evaluated only on sky bake.
+const EARTH=6371.;
+const BETA_R=vec3f(0.005802,0.013558,0.0331);
+const BETA_M=vec3f(0.003996);
+fn particles(h:f32)->vec2f {
+    return exp(-max(h,0.)/vec2f(8.,1.2));
+}
+fn boundary(p:vec3f,d:vec3f)->f32 {
+    let b=dot(p,d);
+    return sqrt(max(0.,b*b+(EARTH+80.)*(EARTH+80.)-dot(p,p)))-b;
+}
+fn extinction(depth:vec2f)->vec3f {
+    return exp(-BETA_R*depth.x-BETA_M*1.11*depth.y);
+}
+fn scattered(ray:vec3f,sun:vec3f)->vec3f {
+    let eye=vec3f(0.,0.,EARTH+0.9);
+    let extent=boundary(eye,ray);
+    var view=vec2f(0.);
+    var gas=vec3f(0.);
+    var aerosol=vec3f(0.);
+    for(var i=0;i<12;i++){
+        // Quadratic steps resolve the thin aerosol layer near the observer.
+        let a=f32(i)/12.;
+        let b=a+1./12.;
+        let p=eye+ray*(extent*0.5*(a*a+b*b));
+        let mass=particles(length(p)-EARTH)*(extent*(b*b-a*a));
+        let path=boundary(p,sun);
+        var beam=vec2f(0.);
+        for(var j=0;j<5;j++){
+            let u=f32(j)/5.;
+            let v=u+0.2;
+            beam+=particles(length(p+sun*(0.5*path*(u*u+v*v)))-EARTH)*(path*(v*v-u*u));
+        }
+        let trans=extinction(view+mass*0.5+beam);
+        gas+=mass.x*trans;
+        aerosol+=mass.y*trans;
+        view+=mass;
+    }
+    let mu=dot(ray,sun);
+    let g=0.76;
+    let rayleigh=0.0596831*(1.+mu*mu);
+    let mie=0.0795775*(1.-g*g)/pow(max(0.001,1.+g*g-2.*g*mu),1.5);
+    return 17.*(gas*BETA_R*rayleigh+aerosol*BETA_M*mie)+vec3f(0.035,0.066,0.11);
 }
 
-fn atmo_stone(p: vec2f) -> f32 {
-    let shoulder = noise(p*5.7 + 7.3);
-    let ridge = 1. - abs(2.*noise(p*10.4-0.31*shoulder) - 1.);
-    return 0.043 + 0.105*shoulder + 0.055*ridge + 0.027*noise(p*32.) +
-           0.011*noise(p*77.) + 0.004*noise(p*190.);
+// Continuous three-dimensional density sampled through a 1.1 km layer.
+// Integrate direct illumination through the same density for self-shadowing.
+fn weather(p:vec3f)->f32 {
+    let plane=p.xy*0.56+vec2f(3.2,1.1);
+    let z=p.z*3.1;
+    let slice=floor(z);
+    let phase=vec2f(4.27,8.16);
+    let m=mix(noise(plane*2.7+slice*phase),noise(plane*2.7+(slice+1.)*phase),smoothstep(0.,1.,fract(z)));
+    let bank=0.62*noise(plane)+0.23*m+0.15*noise(plane*8.+m+z);
+    let shape=saturate(1.-abs(p.z-2.55)*1.82);
+    return smoothstep(0.52,0.74,bank+0.12*shape)*shape;
 }
-
-fn atmo_horizon(ray: vec3f, sky_color: vec3f, mist: vec3f) -> vec3f {
-    let p = normalize(ray.xy);
-    let tangent = vec2f(-p.y,p.x);
-    let h = ray.z;
-    let crest = atmo_stone(p);
-    var result = sky_color;
-    if h < crest + 0.003 {
-        // A displaced ridge gradient and folded rock faces break up snow lines.
-        let slope = (atmo_stone(p+tangent*0.004)-crest)*165.;
-        let strata = p*62. + vec2f(29.,-23.)*h;
-        let fold = noise(strata);
-        let scree = noise(strata*2.4 + vec2f(1.,-1.)*h*93.);
-        let facet = slope + 1.7*(fold-0.5) + 0.47*(scree-0.5);
-        let normal = normalize(vec3f(-p-tangent*facet,1.2));
-        let facing = saturate(dot(normal,flight.sun.xyz));
-        let line_height = 0.123 + 0.031*fold + 0.017*scree + 0.012*abs(facet);
-        let snow = smoothstep(line_height-0.005,line_height+0.006,h);
-        let rock = vec3f(0.065,0.092,0.14)*(0.72+0.38*scree);
-        let stone = mix(rock,vec3f(0.43,0.55,0.74),snow);
-        let lit = stone + flight.key.rgb * facing * mix(0.18,0.88,snow);
-        let distance_fog = 0.71 - smoothstep(0.055,0.19,h)*0.24;
-        let peaks = mix(lit,mist,distance_fog);
-        result = mix(result,peaks,1.-smoothstep(crest-0.002,crest+0.002,h));
+fn cloud_layer(ray:vec3f,clear:vec3f)->vec3f {
+    if ray.z<0.042 {return clear;}
+    let sun=flight.sun.xyz;
+    let step=1.1/(16.*ray.z);
+    var trans=1.;
+    var result=vec3f(0.);
+    for(var i=0;i<16;i++){
+        let p=ray*(2./ray.z+step*(f32(i)+0.5));
+        let water=weather(p);
+        if water>0.001 {
+            var tau=0.;
+            for(var k=0;k<4;k++){
+                tau+=weather(p+sun*(0.09+0.19*f32(k)));
+            }
+            let opacity=1.-exp(-water*step*4.6);
+            let edge=pow(saturate(dot(ray,sun)),8.);
+            let light=vec3f(0.32,0.39,0.51)+flight.key.rgb*(0.82+1.5*edge)*exp(-tau*0.85);
+            result+=trans*opacity*light;
+            trans*=1.-opacity;
+        }
     }
-
-    if h < 0.14 {
-        let hill = 0.021+0.067*noise(p*6.8+3.1)+0.029*noise(p*17.)+0.014*noise(p*55.);
-        let valley = noise(p*32.+h*30.);
-        let ridges = vec3f(0.060,0.111,0.164) * (0.74+0.5*valley);
-        let air = 0.59 - 0.23*smoothstep(0.01,0.11,h);
-        result = mix(result,mix(ridges,mist,air),1.-smoothstep(hill-0.002,hill+0.002,h));
-    }
-    if h < 0.084 {
-        let canopy = 0.008+0.041*noise(p*5.2-9.)+0.018*noise(p*23.)+0.006*noise(p*86.);
-        let crowns = 0.009*noise(p*240.);
-        let treeline = canopy+crowns;
-        let dark = vec3f(0.025,0.076,0.086)*(0.72+0.45*noise(p*140.+h*23.));
-        let pines = mix(dark,mist,0.20+0.13*noise(p*16.));
-        result = mix(result,pines,1.-smoothstep(treeline-0.0016,treeline+0.0016,h));
-    }
-    return mix(mist,result,smoothstep(0.,0.034,h));
+    return mix(clear,clear*trans+result,smoothstep(0.042,0.22,ray.z));
 }
 
 @fragment
 fn atmosphere(i: Background) -> @location(0) vec4f {
-    let ray = normalize(i.ray);
-    let mu = dot(ray,flight.sun.xyz);
-    let toward = saturate(mu);
-    let dawn = 1.-smoothstep(0.08,0.58,flight.sun.z);
-    let gold = dawn*(0.13+0.87*toward*toward);
-    let mist = mix(vec3f(0.53,0.68,0.84),vec3f(1.18,0.72,0.42),gold);
-    if ray.z <= 0. { return vec4f(mist,1.); }
-
-    let zenith = vec3f(0.087,0.266,0.568) * (1.-0.17*dawn);
-    let scatter = exp(-3.2*ray.z);
-    let clear = mix(zenith,mist,scatter) + vec3f(0.034,0.059,0.085)*(1.+mu*mu);
-    let sky_color = atmo_clouds(ray,clear,toward);
-    // Mie aureole only. The solar disc is drawn by the live sky shader.
-    let halo = flight.key.rgb*(0.25*pow(toward,9.)+0.85*pow(toward,135.));
-    let lit = sky_color + halo;
-    if ray.z > 0.25 { return vec4f(lit,1.); }
-    return vec4f(atmo_horizon(ray,lit,mist),1.);
+    let ray=normalize(i.ray);
+    let mist=airlight(ray);
+    if ray.z<=0. {return vec4f(mist,1.);}
+    let sky=cloud_layer(ray,scattered(ray,flight.sun.xyz));
+    return vec4f(mix(mist,sky,smoothstep(0.,0.19,ray.z)),1.);
 }

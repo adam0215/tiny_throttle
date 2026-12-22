@@ -53,30 +53,38 @@ fn prefilter(i:Mip) -> @location(0) vec4f {
     return vec4f(sum/16.,1.);
 }
 
-// Pick one room from the floor plan. One lookup in a room's interior, two
-// only in the transition band. Correct for the distance to the room walls.
+@group(0) @binding(18) var<uniform> regions:array<vec4u,432>;
+
+fn local_probe(p:vec3f,r:vec3f,id:u32,lod:f32) -> vec4f {
+    let delta=p-flight.probes[id].xyz;
+    let lane=id==0u || id==5u;
+    let box=flight.probes[id].w*select(select(vec3f(10.,6.,2.25),vec3f(2.,6.,12.),id==4u),vec3f(19.,11.,10.),lane);
+    let metric=abs(delta)/box;
+    let weight=1.-smoothstep(0.72,1.,max(max(metric.x,metric.y),metric.z));
+    if weight<=0. {return vec4f(0.);}
+    let t=(box-sign(r)*delta)/max(abs(r),vec3f(1e-5));
+    let corrected=delta+r*max(min(min(t.x,t.y),t.z),0.05);
+    return vec4f(textureSampleLevel(local_env,linear_filter,corrected,id,lod).rgb,1.)*weight;
+}
+
 fn radiance(p:vec3f,r:vec3f,rough:f32) -> vec3f {
     if choices().z==0u {return vec3f(0.);}
     let lod=clamp(rough*5.7,0.,6.);
-    if choices().z==1u {
-        return textureSampleLevel(local_env,linear_filter,r,0, lod).rgb;
+    var sum=vec4f(0.);
+    if choices().z==2u {
+        let cell=vec3u(clamp(floor((p+vec3f(80.,96.,0.))*0.125),vec3f(0.),vec3f(23.,23.,11.)));
+        let k=cell.x+24u*(cell.y+24u*cell.z);
+        var mask=(regions[k>>4u][(k>>2u)&3u]>>((k&3u)*8u))&63u;
+        if mask!=0u {
+            sum=local_probe(p,r,countTrailingZeros(mask),lod);
+            mask=mask&(mask-1u);
+            if mask==0u && sum.w>=1. {return sum.rgb;}
+            while mask!=0u {
+                sum+=local_probe(p,r,countTrailingZeros(mask),lod);
+                mask=mask&(mask-1u);
+            }
+            if sum.w>=1. {return sum.rgb/sum.w;}
+        }
     }
-    let lane=select(0u,5u,p.x>30.);
-    var id=lane;
-    if p.y>12. {id=1u;}
-    if p.y< -14. {id=select(2u,select(4u,3u,p.y< -34.),p.x>15.);}
-    let delta=p-flight.probes[id].xyz;
-    let inside=id!=lane;
-    let box=select(vec3f(19.,11.,10.),select(vec3f(10.,6.,2.25),vec3f(2.,6.,12.),id==4u),inside);
-    let metric=abs(delta)/box;
-    let edge=max(max(metric.x,metric.y),metric.z);
-    let weight=1.-smoothstep(0.72,1.,edge);
-    let t=(box-sign(r)*delta)/max(abs(r),vec3f(1e-5));
-    let corrected=delta+r*max(min(min(t.x,t.y),t.z),0.05);
-    if weight>0.999 {
-        return textureSampleLevel(local_env,linear_filter,corrected,id,lod).rgb;
-    }
-    let distant=textureSampleLevel(local_env,linear_filter,r,0,lod).rgb;
-    if weight<=0.001{return distant;}
-    return mix(distant,textureSampleLevel(local_env,linear_filter,corrected,id,lod).rgb,weight);
+    return sum.rgb+(1.-sum.w)*textureSampleLevel(local_env,linear_filter,r,0,lod).rgb;
 }

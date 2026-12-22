@@ -1,9 +1,12 @@
 //! Static geometry and sun visibility are uploaded once. Flight only updates the camera and craft.
 pub mod bake_data;
+mod decals;
 mod environment;
 mod lighting;
+mod penumbra;
 mod settings;
 mod surfaces;
+mod terrain;
 pub use settings::{BakeStats, StudioSettings};
 mod blueprint;
 mod mesh;
@@ -15,7 +18,29 @@ use std::cell::Cell;
 use std::f32::consts::TAU;
 use wgpu::util::DeviceExt;
 
+pub use blueprint::editor;
 pub use mesh::Model;
+pub const PROBES: [[f32; 4]; 6] = environment::CENTERS;
+
+macro_rules! shader_files {
+    ($($name:literal),+) => {
+        pub const SHADERS: &[&str] = &[$($name),+];
+        const EMBEDDED: &str = concat!($(include_str!(concat!("world/", $name)), "\n"),+);
+    };
+}
+shader_files!(
+    "blueprint.wgsl",
+    "lighting.wgsl",
+    "transport.wgsl",
+    "atmosphere.wgsl",
+    "environment.wgsl",
+    "craft.wgsl",
+    "materials.wgsl",
+    "terrain.wgsl",
+    "bloom.wgsl",
+    "penumbra.wgsl",
+    "decals.wgsl"
+);
 
 pub struct View {
     pub showcase: bool,
@@ -93,7 +118,7 @@ pub struct World {
     caster: wgpu::BindGroup,
     swatch: Geometry,
     collisions: Geometry,
-    placements: Vec<[f32; 6]>,
+    placements: Vec<editor::Object>,
     settings: StudioSettings,
     stats: BakeStats,
     craft: Craft,
@@ -103,8 +128,11 @@ pub struct World {
     depth: wgpu::TextureView,
     color: wgpu::TextureView,
     format: wgpu::TextureFormat,
+    dimensions: [u32; 2],
     solid: wgpu::RenderPipeline,
     horizon: wgpu::RenderPipeline,
+    hills: wgpu::RenderPipeline,
+    terrain: terrain::Terrain,
     lighting: Uniforms,
     rotors: Cell<Rotors>,
 }
@@ -117,7 +145,7 @@ impl World {
         width: u32,
         height: u32,
     ) -> Self {
-        Self::build(device, queue, format, width, height, None)
+        Self::build(device, queue, format, width, height, None, EMBEDDED)
     }
 
     /// Flight and reproducible rehearsals can fold out the unused inspection
@@ -130,26 +158,24 @@ impl World {
         height: u32,
         settings: StudioSettings,
     ) -> Self {
-        Self::build(device, queue, format, width, height, Some(settings))
+        Self::build(
+            device,
+            queue,
+            format,
+            width,
+            height,
+            Some(settings),
+            EMBEDDED,
+        )
     }
 
-    fn build(
+    fn shader(
         device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        format: wgpu::TextureFormat,
-        width: u32,
-        height: u32,
         fixed: Option<StudioSettings>,
-    ) -> Self {
-        let start = std::time::Instant::now();
-        let settings = fixed.unwrap_or_default();
-        let assets = frottle_workers::bake::prepare(move || {
-            let scene = blueprint::Scene::new();
-            let baked =
-                bake_data::for_scene(&scene, settings.sun(), bake_data::Quality::Quality, true);
-            (scene, baked, surfaces::detail())
-        });
+        body: &str,
+    ) -> wgpu::ShaderModule {
         let half = device.features().contains(wgpu::Features::SHADER_F16);
+        let settings = fixed.unwrap_or_default();
         let precision = if half {
             "enable f16; alias LightRgb = vec3<f16>;"
         } else {
@@ -164,20 +190,32 @@ impl World {
             u32::from(settings.stochastic),
             settings.tone
         );
-        let source = [
-            precision,
-            &variant,
-            include_str!("world/blueprint.wgsl"),
-            include_str!("world/lighting.wgsl"),
-            include_str!("world/atmosphere.wgsl"),
-            include_str!("world/environment.wgsl"),
-            include_str!("world/craft.wgsl"),
-        ]
-        .join("\n");
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let source = [precision, &variant, body].join("\n");
+        device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Precision Lab"),
             source: wgpu::ShaderSource::Wgsl(source.into()),
+        })
+    }
+
+    fn build(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        format: wgpu::TextureFormat,
+        width: u32,
+        height: u32,
+        fixed: Option<StudioSettings>,
+        body: &str,
+    ) -> Self {
+        let start = std::time::Instant::now();
+        let settings = fixed.unwrap_or_default();
+        let assets = frottle_workers::bake::prepare(move || {
+            let scene = blueprint::Scene::new();
+            let baked =
+                bake_data::for_scene(&scene, settings.sun(), bake_data::Quality::Quality, true);
+            (scene, baked, surfaces::detail())
         });
+        let half = device.features().contains(wgpu::Features::SHADER_F16);
+        let shader = Self::shader(device, fixed, body);
         let layout = lighting::layout(device);
         let shared = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("Precision Lab"),
@@ -188,6 +226,7 @@ impl World {
         let aircraft = pass("craft", "finish");
         let solid = pass("mesh", "paint");
         let horizon = pass("screen", "landscape");
+        let hills = pass("ridge", "peaks");
         let cast = pipeline(device, &shader, "cast_key", None, None);
         let cast_sun = pipeline(device, &shader, "cast_sun", None, None);
         let (scene, baked, (detail, hit)) = assets.finish();
@@ -197,6 +236,7 @@ impl World {
         sample.sphere(Vec3::ZERO, Vec3::splat(1.2), [0.8; 4]);
         sample.block(Vec3::new(0., 0., -0.66), Vec3::new(2.6, 2.6, 0.1), [0.8; 4]);
         let swatch = Geometry::upload(device, sample);
+        let decals = decals::atlas(device, queue, &scene);
         let geometry = Geometry::upload(device, scene.batch);
         let mut lighting = Uniforms {
             sun: [0., 0., 1., f32::from(format.has_srgb_suffix())],
@@ -241,6 +281,7 @@ impl World {
             )
         };
         let mut maps = lighting::Maps {
+            decals,
             tiles: environment::runway(device, queue, &shader, &uniform),
             layout,
             uniform,
@@ -281,10 +322,59 @@ impl World {
             lighting,
             rotors: Cell::default(),
             solid,
+            hills,
+            terrain: terrain::Terrain::new(device, lighting),
             horizon,
             depth: frame_attachment(device, width, height, wgpu::TextureFormat::Depth32Float),
             color: frame_attachment(device, width, height, format),
             format,
+            dimensions: [width, height],
+        }
+    }
+
+    /// Studio validates a replacement off the draw path. A rejected edit leaves
+    /// both the active pipelines and all scene state intact.
+    pub fn reload_shader(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        source: &str,
+    ) -> Result<(), String> {
+        let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let candidate = Self::shader(device, None, source);
+        if let Some(error) = pollster::block_on(scope.pop()) {
+            let info = pollster::block_on(candidate.get_compilation_info());
+            return Err(format!("{error}\n{:#?}", info.messages));
+        }
+        drop(candidate);
+        let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let [width, height] = self.dimensions;
+        let mut next = Self::build(device, queue, self.format, width, height, None, source);
+        if let Some(error) = pollster::block_on(scope.pop()) {
+            return Err(error.to_string());
+        }
+        next.lighting.probes = self.lighting.probes;
+        next.lighting.prop = self.lighting.prop;
+        next.set_studio(self.settings);
+        next.place(device, queue, &self.placements);
+        std::mem::swap(&mut self.craft, &mut next.craft);
+        *self = next;
+        Ok(())
+    }
+
+    pub fn set_probes(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        probes: [[f32; 4]; 6],
+    ) {
+        if self.lighting.probes != probes
+            && probes
+                .iter()
+                .all(|p| p.iter().all(|x| x.is_finite()) && p[3] > 0.)
+        {
+            self.lighting.probes = probes;
+            self.bake(device, queue, false);
         }
     }
 
@@ -313,11 +403,17 @@ impl World {
         self.stats
     }
 
-    pub fn place(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, placements: &[[f32; 6]]) {
+    pub fn place(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        placements: &[editor::Object],
+    ) {
         self.placements = placements.to_vec();
         let mut scene = blueprint::Scene::new();
         scene.place(placements);
         self.collisions = Geometry::upload(device, scene.collision_batch());
+        self.maps.decals = decals::atlas(device, queue, &scene);
         self.maps.scene = Geometry::upload(device, scene.batch);
         self.obstacles = scene.obstacles;
         self.bake(device, queue, false);
@@ -339,6 +435,7 @@ impl World {
         };
         let data = bake_data::for_scene(&scene, self.settings.sun(), quality, true);
         self.lighting.set_sun(self.settings);
+        self.terrain = terrain::Terrain::new(device, self.lighting);
         self.data = self.maps.bind(device, queue, self.lighting, &data);
         self.stats = BakeStats {
             elapsed_ms: start.elapsed().as_secs_f32() * 1000.,
@@ -349,6 +446,7 @@ impl World {
     }
 
     pub fn resize(&mut self, device: &wgpu::Device, width: u32, height: u32) {
+        self.dimensions = [width, height];
         self.depth = frame_attachment(device, width, height, wgpu::TextureFormat::Depth32Float);
         self.color = frame_attachment(device, width, height, self.format);
     }
@@ -473,6 +571,11 @@ impl World {
         }
         // Infinite plane and sky only shade pixels left uncovered by the scene.
         if self.profile_mask & 2 != 0 {
+            if !view.showcase && self.settings.mode != 1 && self.settings.debug == 0 {
+                pass.set_pipeline(&self.hills);
+                pass.set_bind_group(0, &self.data, &[]);
+                self.terrain.draw(&mut pass);
+            }
             pass.set_pipeline(&self.horizon);
             pass.set_bind_group(0, &self.data, &[]);
             pass.draw(0..3, 0..1);
@@ -592,6 +695,7 @@ fn pipeline(
     let buffers = mesh::layouts();
     let aircraft = matches!(vertex, "craft" | "cast_key" | "cast_sun");
     let parts = [Some(mesh::model::layout())];
+    let hills = [Some(terrain::layout())];
     let targets = [fragment.map(|(_, format)| wgpu::ColorTargetState {
         format,
         blend: aircraft.then_some(wgpu::BlendState::ALPHA_BLENDING),
@@ -606,6 +710,8 @@ fn pipeline(
             compilation_options: Default::default(),
             buffers: if screen {
                 &[]
+            } else if vertex == "ridge" {
+                &hills
             } else if aircraft {
                 &parts
             } else {
@@ -613,7 +719,7 @@ fn pipeline(
             },
         },
         primitive: wgpu::PrimitiveState {
-            cull_mode: Some(if capture && !screen {
+            cull_mode: (vertex != "ridge").then_some(if capture && !screen {
                 wgpu::Face::Front
             } else {
                 wgpu::Face::Back

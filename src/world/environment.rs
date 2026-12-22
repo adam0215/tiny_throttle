@@ -5,12 +5,12 @@ use glam::{Mat4, Vec3, camera::lh};
 use wgpu::{util::DeviceExt, *};
 
 pub(super) const CENTERS: [[f32; 4]; 6] = [
-    [11., 0., 3., 0.],
-    [12., 23., 2., 0.],
-    [-12., -27., 2., 0.],
-    [38., -46., 2., 0.],
-    [40., -22., 9., 0.],
-    [49., 0., 2., 0.],
+    [11., 0., 3., 1.],
+    [12., 23., 2., 1.],
+    [-12., -27., 2., 1.],
+    [38., -46., 2., 1.],
+    [40., -22., 9., 1.],
+    [49., 0., 2., 1.],
 ];
 
 fn cube(device: &Device, label: &str, size: u32, layers: u32, levels: u32) -> Texture {
@@ -184,7 +184,7 @@ impl Capture<'_> {
         let background = self.pipeline("screen", "capture_background");
         let filter = self.pipeline("reduce", "prefilter");
         let mut encoder = self.device.create_command_encoder(&Default::default());
-        for (index, [x, y, z, _]) in (0u32..).zip(CENTERS) {
+        for (index, [x, y, z, _]) in (0u32..).zip(self.lights.probes) {
             for side in 0..6 {
                 let camera = self.camera(side, Vec3::new(x, y, z));
                 let mesh = group(
@@ -305,4 +305,45 @@ fn resolve(
     }
     queue.submit([encoder.finish()]);
     output
+}
+
+// A bit per probe in each 8 m cluster. Kept in a separate immutable uniform
+// because flight camera updates should never upload the spatial index.
+pub(super) fn clusters(probes: [[f32; 4]; 6]) -> Vec<u32> {
+    let mut keys = vec![0u32; 24 * 24 * 12 / 4];
+    for (id, [x, y, z, scale]) in (0u32..).zip(probes) {
+        let half = match id {
+            0 | 5 => Vec3::new(19., 11., 10.),
+            4 => Vec3::new(2., 6., 12.),
+            _ => Vec3::new(10., 6., 2.25),
+        } * scale;
+        let center = Vec3::new(x, y, z);
+        for (index, word) in keys.iter_mut().enumerate() {
+            for lane in 0..4 {
+                let k = index * 4 + lane;
+                let cell = Vec3::new((k % 24) as f32, (k / 24 % 24) as f32, (k / 576) as f32) * 8.
+                    + Vec3::new(-76., -92., 4.);
+                if (center - cell).abs().cmple(half + 4.).all() {
+                    *word |= 1 << (id + 8 * u32::try_from(lane).unwrap_or_default());
+                }
+            }
+        }
+    }
+    keys
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn moving_and_resizing_one_probe_changes_only_its_bit() {
+        let mut probes = CENTERS;
+        let original = clusters(probes);
+        probes[1] = [62., 38., 2., 2.];
+        let edited = clusters(probes);
+        assert!(original != edited);
+        for (a, b) in original.into_iter().zip(edited) {
+            assert_eq!((a ^ b) & !0x02020202, 0);
+        }
+    }
 }

@@ -49,7 +49,7 @@ fn craft(i: CraftVertex) -> Surface {
         if i.swatch.w == 3. || i.swatch.w == 7. {
             let blurred = flight.rpm[id] >= 2400.;
             if blurred != (i.swatch.w == 7.) {
-                return Surface(vec4f(0.,0.,-1.,1.),p,n,i.swatch,p,n);
+                return Surface(vec4f(0.,0.,-1.,1.),p,n,i.swatch,p,n,0u);
             }
             let delta = p.xy-i.rotor.xy;
             local = vec3f(delta / flight.prop.y,flight.rpm[id]);
@@ -63,7 +63,7 @@ fn craft(i: CraftVertex) -> Surface {
     }
     let world = flight.body * vec4f(0.001*p,1.);
     let normal = (flight.body * vec4f(n,0.)).xyz;
-    return Surface(flight.vp*world,world.xyz,normal,i.swatch,local,i.normal);
+    return Surface(flight.vp*world,world.xyz,normal,i.swatch,local,i.normal,0u);
 }
 
 // Strip lights reflected by a rough surface. The two axes control the

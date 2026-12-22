@@ -48,6 +48,7 @@ struct Instance {
     @location(4) z: vec4f,
     @location(5) color: vec4f,
     @location(6) bevel: vec4f,
+    @location(7) id: u32,
 
 }
 
@@ -55,9 +56,17 @@ fn transform(i: Instance) -> mat4x3f {
     return transpose(mat3x4f(i.x,i.y,i.z));
 }
 
+fn edge_width(size:vec3f, tag:f32) -> f32 {
+    // Soft boots, rolled lips, powder coat and sawn metal have distinct radii.
+    let metal = tag==3. || tag==5. || tag==10.;
+    let soft = tag==7. || tag==16.;
+    let radius = select(select(0.012,0.004,metal),0.022,soft || tag==6.);
+    let fraction = select(0.16,0.30,soft);
+    return min(radius,min(size.x,min(size.y,size.z))*fraction);
+}
+
 fn position(i:Instance, size:vec3f) -> vec3f {
-    let edge = min(0.018,min(size.x,min(size.y,size.z))*0.16);
-    return i.p + i.bevel.xyz * edge / size;
+    return i.p + i.bevel.xyz * edge_width(size,i.color.w) / size;
 }
 
 @vertex
@@ -74,6 +83,25 @@ struct Surface {
     @location(2) color: vec4f,
     @location(3) local: vec3f,
     @location(4) size: vec3f,
+    @location(5) @interpolate(flat) id: u32,
+}
+
+// For reduced profiles reconstruct a fillet from the local distance to the
+// two free edges. Screen derivatives map the slope back into world space,
+// including on arbitrarily rotated parts, without a tangent stream.
+fn distant_normal(s:Surface) -> vec3f {
+    let n=normalize(s.normal);
+    let local=s.local-vec3f(0.,0.,2.);
+    let d=max((0.5-abs(local))*s.size,vec3f(0.));
+    let r=edge_width(s.size,s.color.w);
+    let inset=max(vec3f(r)-d,vec3f(0.));
+    let depth=dot(inset,inset)/(2.*max(r,0.00001));
+    let du=cross(dpdy(s.point),n);
+    let dv=cross(n,dpdx(s.point));
+    let det=dot(dpdx(s.point),du);
+    let gradient=du*dpdx(depth)+dv*dpdy(depth);
+    let k=select(-1.,1.,det>=0.)/max(abs(det),0.0000001);
+    return select(n,normalize(n+gradient*k),s.local.z>1.);
 }
 
 @vertex
@@ -85,7 +113,7 @@ fn mesh(i: Instance) -> Surface {
     let p = m * vec4f(local,1.);
     let n = m * vec4f(i.normal / select(size*size,size,i.bevel.w>0.5),0.);
     let clip = flight.vp * vec4f(p,1.);
-    return Surface(clip,p,normalize(n),i.color,local+vec3f(0.,0.,select(0.,2.,i.bevel.w<0.)),size);
+    return Surface(clip,p,normalize(n),i.color,local+vec3f(0.,0.,select(0.,2.,i.bevel.w<0.)),size,i.id);
 }
 
 // Compact stencil numerals for the four tower faces.
@@ -141,7 +169,7 @@ fn mist(color:vec3f,ray:vec3f,d:f32)->vec3f{
 
 @fragment
 fn paint(s:Surface)->@location(0) vec4f{
-    let face_n=normalize(s.normal);
+    let face_n=distant_normal(s);
     let view=s.point-flight.eye_showcase.xyz;
     let dist=length(view);
     let ray=normalize(view);
@@ -195,7 +223,7 @@ fn paint(s:Surface)->@location(0) vec4f{
     var indirect=vec3f(0.4,0.52,0.67)+n.z*0.18;
     if !sample_mode {
         sun=direct_shadow(s.point,face_n);
-        indirect=bounce(s.point+face_n*0.12,n);
+        indirect=static_bounce(s.point,face_n,n,s.local,s.id);
         indirect*=0.68+0.32*smoothstep(0.,0.36,s.point.z);
     }
     if choices().y!=0u && choices().y!=7u {
@@ -337,12 +365,13 @@ fn ground(p:vec2f,aa:vec2f,ray:vec3f,distance:f32,dx:vec2f,dy:vec2f) -> vec3f {
     let indirect=vec3f(0.39,0.54,0.76)*(0.29+0.71*gi.a)+gi.rgb*1.36;
     let point=vec3f(p,0.);
     let sun=floor_shadow(point,uv);
-    let bump=(grain.xy-0.5)*0.047+(broad.xy-0.5)*0.009;
+    let decal=floor_decal(p,dx,dy);
+    let bump=decal.xy+(grain.xy-0.5)*0.047+(broad.xy-0.5)*0.009;
     let n=normalize(vec3f(bump*select(1.,flight.texture.y,edit),1.));
     let variation=0.91+0.14*tile_value+wear*((grain.w-0.5)*0.42+(broad.w-0.5)*0.3);
-    let base=floor_color*floor_color*variation*(1.-joint*0.64);
+    let base=floor_color*floor_color*decal.w*variation*(1.-joint*0.64);
     let rough=clamp(select(0.41,flight.finish.w,edit)+0.085*ink+paint*0.19
-        +(grain.z-0.5)*0.19+(broad.z-0.5)*0.13+0.12*joint,0.17,0.92);
+        +(grain.z-0.5)*0.19+(broad.z-0.5)*0.13+0.12*joint+decal.z,0.17,0.92);
     if choices().y!=0u && choices().y!=7u {
         return inspect_surface(point,base,n,rough,indirect,sun,distance>45.).rgb;
     }
