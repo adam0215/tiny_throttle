@@ -125,22 +125,24 @@ impl World {
                 bake_data::for_scene(&scene, settings.sun(), bake_data::Quality::Quality, true);
             (scene, baked, surfaces::detail())
         });
+        let half = device.features().contains(wgpu::Features::SHADER_F16);
+        let precision = if half {
+            "enable f16; alias LightRgb = vec3<f16>;"
+        } else {
+            "alias LightRgb = vec3f;"
+        };
+        let source = [
+            precision,
+            include_str!("world/blueprint.wgsl"),
+            include_str!("world/lighting.wgsl"),
+            include_str!("world/atmosphere.wgsl"),
+            include_str!("world/environment.wgsl"),
+            include_str!("world/craft.wgsl"),
+        ]
+        .join("\n");
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Precision Lab"),
-            source: wgpu::ShaderSource::Wgsl(
-                concat!(
-                    include_str!("world/blueprint.wgsl"),
-                    "\n",
-                    include_str!("world/lighting.wgsl"),
-                    include_str!("world/atmosphere.wgsl"),
-                    "\n",
-                    "\n",
-                    include_str!("world/environment.wgsl"),
-                    "\n",
-                    include_str!("world/craft.wgsl")
-                )
-                .into(),
-            ),
+            source: wgpu::ShaderSource::Wgsl(source.into()),
         });
         let layout = lighting::layout(device);
         let shared = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -221,7 +223,7 @@ impl World {
             stages: baked.report.stages + 1,
         };
         eprintln!(
-            "Blueprint {} · materials cached {hit} · GPU work submitted at {:.1} ms",
+            "Blueprint {} · half RGB {half} · materials cached {hit} · GPU work submitted at {:.1} ms",
             baked.report, stats.elapsed_ms
         );
         Self {

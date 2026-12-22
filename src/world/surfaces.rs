@@ -6,6 +6,10 @@ use wgpu::{
     util::{DeviceExt, TextureDataOrder},
 };
 
+// github.com/h3r2tic/tony-mc-mapface @ 0f249d366c9e960aa9828818786a6d5900fd85d9
+const TONY: &[u8; 148 + 48 * 48 * 48 * 4] = include_bytes!("color/tony.dds");
+const TONY_FORMAT: TextureFormat = TextureFormat::Rgb9e5Ufloat;
+
 const RES: u32 = 256;
 const LEVELS: u32 = 9;
 const LAYERS: u32 = 5;
@@ -134,9 +138,6 @@ pub(super) fn maps(
             )
             .create_view(&Default::default())
     };
-    // DDS DX10 R11G11B10_FLOAT, upstream MIT LUT by Tomasz Stachowiak.
-    // github.com/h3r2tic/tony-mc-mapface @ 0f249d366c9e960aa9828818786a6d5900fd85d9
-    let dds: &[u8; 148 + 48 * 48 * 48 * 4] = include_bytes!("color/tony.dds");
     [
         upload(
             "Material microstructure",
@@ -149,16 +150,35 @@ pub(super) fn maps(
         upload(
             "Tony McMapface",
             super::extent([48, 48, 48]),
-            TextureFormat::Rg11b10Ufloat,
+            TONY_FORMAT,
             TextureDimension::D3,
             1,
-            dds.split_at(148).1,
+            TONY.split_at(148).1,
         ),
     ]
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn lut_matches_dx10_shared_exponent_header() {
+        let header = super::TONY;
+        assert_eq!(header.get(84..88), Some(b"DX10".as_slice()));
+        // DXGI_FORMAT_R9G9B9E5_SHAREDEXP
+        assert_eq!(header.get(128..132), Some(67u32.to_le_bytes().as_slice()));
+        assert_eq!(super::TONY_FORMAT, super::TextureFormat::Rgb9e5Ufloat);
+    }
+
+    /// The offline ASTC experiment consumes exactly the bytes passed to Metal.
+    #[test]
+    #[ignore = "scripts/check-astc supplies the external encoder"]
+    fn export_astc_input() -> std::io::Result<()> {
+        let output = super::Cache::at("target/astc-test".into());
+        let (data, _) = super::detail();
+        assert_eq!(data.len(), super::BYTES);
+        output.write(0, 1, &data)
+    }
+
     #[test]
     fn layer_major_mips_fit_cache_slot() {
         assert_eq!(

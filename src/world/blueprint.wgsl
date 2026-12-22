@@ -115,6 +115,26 @@ fn airlight(ray:vec3f)->vec3f{
     return mix(vec3f(0.53,0.68,0.84),vec3f(1.18,0.72,0.42),gold);
 }
 
+// The three open decks are the only places where the camera can fly
+// through alternating sunlight and shade. Reuse the static sun atlas there.
+fn mist(color:vec3f,ray:vec3f,d:f32)->vec3f{
+    var haze=airlight(ray);
+    let eye=flight.eye_showcase.xyz;
+    let id=select(select(2u,3u,eye.x>15.),1u,eye.y>0.);
+    let offset=eye-flight.probes[id].xyz;
+    let box=abs(offset)/vec3f(16.,13.,13.);
+    let inside=1.-smoothstep(0.65,1.,max(box.x,max(box.y,box.z)));
+    let facing=smoothstep(0.3,1.,dot(ray,flight.sun.xyz));
+    if inside*facing>0. {
+        let span=min(d,14.);
+        let step=ray*(span*0.25);
+        var sun=0.;
+        for(var i=0;i<4;i++){sun+=visibility(eye+step*(f32(i)+0.5));}
+        haze+=flight.key.rgb*(inside*facing*sun*0.35*span/max(d,0.01));
+    }
+    return mix(color,haze,room_mist(ray,d));
+}
+
 @fragment
 fn paint(s:Surface)->@location(0) vec4f{
     let face_n=normalize(s.normal);
@@ -187,7 +207,7 @@ fn paint(s:Surface)->@location(0) vec4f{
         let h=normalize(flight.sun.xyz-ray);
         lit+=flight.key.rgb*(sun*0.16)*pow(saturate(1.-abs(dot(h,axis))),12.);
     }
-    return output_light(mix(lit,airlight(ray),room_mist(ray,dist)));
+    return output_light(mist(lit,ray,dist));
 }
 
 struct Background {
@@ -246,16 +266,19 @@ fn runway(p:vec2f,v:vec3f)->vec3f{
     let x=vec4f(flight.lamps[i/4u][i%4u],flight.lamps[j/4u][j%4u],
                 flight.lamps[i/4u][i%4u],flight.lamps[j/4u][j%4u]);
     let y=vec4f(1.4,1.4,-1.4,-1.4);
-    let w=weights(p,x,y);
+
     var amount=0.;
     if flight.switches.w==0u {
-        amount=dot(w,vec4f(1.));
+        amount=dot(weights(p,x,y),vec4f(1.));
     } else {
         let q=weights(center,x,y)+vec4f(0.00001);
         let total=dot(q,vec4f(1.));
         let sample=hash(tile)*total;
         let index=u32(sample>=q.x)+u32(sample>=q.x+q.y)+u32(sample>=q.x+q.y+q.z);
-        amount=w[index]*total/q[index];
+        let delta=p-vec2f(x[index],y[index]);
+        let r2=dot(delta,delta);
+        let window=saturate(1.-r2/7.84);
+        amount=window*window*total/((r2+0.035)*q[index]);
     }
     let grazing=1.-saturate(v.z);
     return vec3f(0.002,0.008,0.013)*amount*(0.46+0.54*grazing*grazing);
@@ -271,7 +294,11 @@ fn ground(p:vec2f,aa:vec2f,ray:vec3f,distance:f32,dx:vec2f,dy:vec2f) -> vec3f {
     let tile_value = hash(floor(p/5.));
     let edit=flight.selected.x==8u && flight.finish.w>=0.;
     let scale=select(1.,flight.texture.z,edit);
-    let grain=textureSampleGrad(grain_maps,detail_filter,p*scale,3,dx*scale,dy*scale);
+    var grain=vec4f(0.5);
+    if distance<45. {
+        let sample=textureSampleGrad(grain_maps,detail_filter,p*scale,3,dx*scale,dy*scale);
+        grain=mix(sample,grain,smoothstep(28.,45.,distance));
+    }
     let broad=textureSampleGrad(grain_maps,detail_filter,p*0.071,2,dx*0.071,dy*0.071);
     let wear=select(0.25,flight.texture.w,edit);
     let epoxy=select(vec3f(0.118,0.35,0.605),flight.finish.rgb,edit);
@@ -310,7 +337,7 @@ fn ground(p:vec2f,aa:vec2f,ray:vec3f,distance:f32,dx:vec2f,dy:vec2f) -> vec3f {
     }
     let metal=select(0.,flight.texture.x,edit);
     let lit=shade(point,n,-ray,base,rough,metal,0.7,indirect,sun)+runway(p,-ray);
-    return mix(lit,airlight(ray),room_mist(ray,distance));
+    return mist(lit,ray,distance);
 }
 
 // A separate still backdrop for the hangar portrait. No work during flight.

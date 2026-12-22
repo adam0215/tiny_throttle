@@ -120,8 +120,12 @@ fn shade(p:vec3f,n:vec3f,v:vec3f,base:vec3f,rough:f32,metal:f32,coat:f32,indirec
     let f=fresnel(nv,f0);
     let env=radiance(p,reflect(-v,n),rough);
     let glint=coat*0.07*pow(nh,280.);
-    let diffuse=(1.-metal)*base*(1.-f);
-    return diffuse*(indirect+direct)+direct*(spec+glint)+env*f*(1.-0.62*rough);
+    // Keep view vectors, shadow depths and the GGX denominator in full
+    // precision. Only mix bounded RGB radiance at the narrower width.
+    let diffuse=LightRgb((1.-metal)*base)*LightRgb(1.-f);
+    let specular=LightRgb(spec+glint)*LightRgb(direct);
+    let reflected=LightRgb(env)*LightRgb(f*(1.-0.62*rough));
+    return vec3f(diffuse*(LightRgb(indirect)+LightRgb(direct))+specular+reflected);
 }
 
 fn inspect_surface(p:vec3f,base:vec3f,n:vec3f,rough:f32,gi:vec3f,sun:f32,far:bool)->vec4f{
