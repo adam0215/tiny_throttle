@@ -4,7 +4,7 @@ use crate::{
     menu::{Action, Menu, Settings, quick_camera},
     world::View,
 };
-use frottle_flight::{Clock, Obstacle, Quad};
+use frottle_flight::{Clock, Course, Quad};
 use glam::Vec3;
 use std::time::Duration;
 
@@ -32,7 +32,7 @@ pub(crate) struct Session {
 }
 
 fn spawn(s: Settings) -> Quad {
-    let (position, yaw) = s.spawn.unwrap_or(([0., 0., 0.12], 0.));
+    let (position, yaw) = s.spawn.unwrap_or((s.place().launch(s.start), 0.));
     Quad::new(position, yaw)
 }
 
@@ -58,7 +58,7 @@ impl Session {
             dropped: Duration::ZERO,
             awaiting_idle: true,
             saving: false,
-            height: quad.position_m()[2],
+            height: 0.12,
         }
     }
     pub(crate) fn pause(&mut self, reason: Option<&'static str>) {
@@ -105,16 +105,17 @@ impl Session {
         self.notice = None;
     }
 
-    fn set_spawn(&mut self, boxes: &[Obstacle]) {
+    fn set_spawn(&mut self, course: Course<'_>) {
         let pose = Pose::from(&self.quad);
         let mut p = pose.position;
         p.z = p.z.max(0.12);
         // Level respawn needs horizontal clearance even when saved while banked.
-        if boxes.iter().any(|b| {
-            let lo = Vec3::from(b.min) - Vec3::new(0.22, 0.22, 0.044);
-            let hi = Vec3::from(b.max) + Vec3::new(0.22, 0.22, 0.044);
-            p.cmpge(lo).all() && p.cmple(hi).all()
-        }) {
+        if course.height(p.into()) < 0.043
+            || course.clearance(p.into(), p.into(), 0.043) < 1.
+            || [Vec3::X, Vec3::Y, Vec3::NEG_X, Vec3::NEG_Y]
+                .into_iter()
+                .any(|d| course.clearance(p.into(), (p + d * 0.2).into(), 0.035) < 1.)
+        {
             self.notice = Some(("Move clear of obstacles", 1.5));
         } else {
             self.settings.spawn = Some((p.into(), pose.yaw()));
@@ -128,7 +129,7 @@ impl Session {
         dt: Duration,
         buttons: Buttons,
         raw: Option<[f32; 4]>,
-        boxes: &[Obstacle],
+        course: Course<'_>,
     ) -> bool {
         use controls::{A, DOWN, LEFT, MENU, RIGHT, UP, VIEW, X, Y};
         let key = buttons.pressed;
@@ -136,6 +137,13 @@ impl Session {
         self.dropped = Duration::ZERO;
         if let Some(menu) = &mut self.menu {
             match menu.handle(key, &mut self.settings, raw) {
+                Action::Depart => {
+                    self.reset();
+                    self.menu = None;
+                    self.started = true;
+                    self.height = 0.12;
+                    self.time = 0.;
+                }
                 Action::Fly => {
                     self.menu = None;
                     self.started = true;
@@ -177,7 +185,7 @@ impl Session {
         if self.saving {
             self.save_hold += elapsed;
             if self.save_hold >= 1. {
-                self.set_spawn(boxes);
+                self.set_spawn(course);
                 self.saving = false;
                 self.save_hold = 0.;
             }
@@ -200,7 +208,7 @@ impl Session {
         self.dropped = steps.dropped;
         for step in steps {
             self.previous = Pose::from(&self.quad);
-            self.quad.step(buttons.input, &tune, boxes);
+            self.quad.step_in(buttons.input, &tune, course);
             // Both cues follow sustained load on the physics clock. Release
             // immediately when the props unload, even between display frames.
             let attack = step.as_secs_f32() / 0.060;
@@ -213,11 +221,11 @@ impl Session {
                 self.crash = RESPAWN_SECONDS;
             }
         }
-        self.height = self.quad.height_agl_m(boxes);
+        self.height = course.height(self.quad.position_m());
         true
     }
 
-    pub(crate) fn view(&mut self, aspect: f32, obstacles: &[Obstacle], dt: f32) -> View {
+    pub(crate) fn view(&mut self, aspect: f32, obstacles: Course<'_>, dt: f32) -> View {
         let pose = self
             .previous
             .blend(Pose::from(&self.quad), self.clock.alpha());
@@ -257,6 +265,7 @@ impl Session {
 mod tests {
     use super::*;
     use controls::{A, MENU, UP, X, Y};
+    use frottle_flight::Obstacle;
     fn key(s: &mut Session, k: u16) {
         s.update(
             Duration::from_millis(16),
@@ -266,9 +275,38 @@ mod tests {
                 ..Buttons::default()
             },
             None,
-            &[],
+            Course::default(),
         );
     }
+    #[test]
+    fn select_three_worlds_and_return_to_saved_blueprint() {
+        use controls::DOWN;
+        let mut s = Session::new(Settings {
+            spawn: Some(([5., 6., 3.], 0.)),
+            ..Settings::default()
+        });
+        for place in [
+            crate::world::Place::Varvet,
+            crate::world::Place::Appelbacken,
+            crate::world::Place::Skaret,
+        ] {
+            key(&mut s, DOWN);
+            key(&mut s, A);
+            for _ in 1..place as u8 {
+                key(&mut s, DOWN);
+            }
+            for item in [A, DOWN, A] {
+                key(&mut s, item);
+            }
+            assert!(s.menu.is_none());
+            assert_eq!(s.settings.place(), place);
+            assert_eq!(s.quad.position_m(), place.launch(1));
+            key(&mut s, MENU);
+        }
+        s.settings.launch(crate::world::Place::Blueprint, 0);
+        assert_eq!(spawn(s.settings).position_m(), [5., 6., 3.]);
+    }
+
     #[test]
     fn pause_preserves_motion_and_cameras_are_independent() {
         let mut s = Session::new(Settings::default());
@@ -280,7 +318,12 @@ mod tests {
         assert_eq!(s.settings.camera.boom, 19.);
         key(&mut s, MENU);
         let z = s.quad.position_m();
-        s.update(Duration::from_secs(60), Buttons::default(), None, &[]);
+        s.update(
+            Duration::from_secs(60),
+            Buttons::default(),
+            None,
+            Course::default(),
+        );
         key(&mut s, A);
         assert_eq!(z, s.quad.position_m());
         key(&mut s, 0);
@@ -324,7 +367,7 @@ mod tests {
             ..Default::default()
         };
         for _ in 0..80 {
-            s.update(Duration::from_millis(16), hold, None, &[]);
+            s.update(Duration::from_millis(16), hold, None, Course::default());
         }
         assert!(s.settings.spawn.is_none(), "Resume must not start a hold");
         s.quad = Quad::new([2., 3., 1.], 0.5);
@@ -332,11 +375,11 @@ mod tests {
             min: [1., 2., 0.],
             max: [3., 4., 2.],
         };
-        s.set_spawn(&[obstacle]);
+        s.set_spawn(Course::flat(&[obstacle]));
         assert!(s.settings.spawn.is_none());
         key(&mut s, A);
         for _ in 0..70 {
-            s.update(Duration::from_millis(16), hold, None, &[]);
+            s.update(Duration::from_millis(16), hold, None, Course::default());
         }
         let ([x, y, _], yaw) = s.settings.spawn.unwrap_or_default();
         assert_eq!([x, y], [2., 3.]);
@@ -353,10 +396,10 @@ mod tests {
         key(&mut s, A);
         let mut throttle = Buttons::default();
         throttle.input.throttle = 1.;
-        s.update(Duration::from_millis(16), throttle, None, &[]);
+        s.update(Duration::from_millis(16), throttle, None, Course::default());
         assert_eq!(s.quad.rpm(), [0.; 4]);
         key(&mut s, 0);
-        s.update(Duration::from_millis(16), throttle, None, &[]);
+        s.update(Duration::from_millis(16), throttle, None, Course::default());
         assert!(s.quad.rpm().iter().all(|v| *v > 0.));
     }
 
@@ -375,12 +418,12 @@ mod tests {
         let mut powered = Buttons::default();
         powered.input.throttle = 0.30;
         for _ in 0..3 {
-            s.update(Duration::from_millis(16), powered, None, &[]);
+            s.update(Duration::from_millis(16), powered, None, Course::default());
         }
         assert!(s.quad.airflow()[0] > 0.8);
         assert!(s.airflow().ok_or("missing feedback")?[0] < 0.6);
         for _ in 3..30 {
-            s.update(Duration::from_millis(16), powered, None, &[]);
+            s.update(Duration::from_millis(16), powered, None, Course::default());
         }
         let [wake, brake] = s.airflow().ok_or("missing feedback")?;
         assert!(wake > 0.8 && brake > 0.1);
@@ -390,7 +433,7 @@ mod tests {
         assert_eq!(s.airflow(), Some([wake, brake]));
         s.pause(Some("Controller disconnected"));
         key(&mut s, A);
-        s.update(Duration::from_millis(16), powered, None, &[]);
+        s.update(Duration::from_millis(16), powered, None, Course::default());
         assert!(s.airflow().is_none());
         Ok(())
     }

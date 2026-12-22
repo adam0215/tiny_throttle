@@ -411,8 +411,12 @@ mod tests {
                 ..Default::default()
             };
             metrics.begin(dt, None);
-            s.update(dt, buttons, None, &boxes);
-            black_box(s.view(16. / 9., &boxes, dt.as_secs_f32()));
+            s.update(dt, buttons, None, frottle_flight::Course::flat(&boxes));
+            black_box(s.view(
+                16. / 9.,
+                frottle_flight::Course::flat(&boxes),
+                dt.as_secs_f32(),
+            ));
             canvas.layout(&s, &metrics);
             black_box(&canvas.batch);
         };

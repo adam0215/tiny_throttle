@@ -1,6 +1,5 @@
 use crate::world::View;
-use frottle_flight::{Obstacle, Quad};
-use frottle_frame::Bounds;
+use frottle_flight::{Course, Quad};
 use glam::{Mat4, Quat, Vec3};
 use serde::{Deserialize, Serialize};
 
@@ -65,7 +64,7 @@ impl Rig {
         &mut self,
         camera: Camera,
         pose: Pose,
-        obstacles: &[Obstacle],
+        obstacles: Course<'_>,
         aspect: f32,
         dt: f32,
     ) -> View {
@@ -102,21 +101,8 @@ impl Rig {
     }
 }
 
-fn clearance(center: Vec3, back: Vec3, distance: f32, obstacles: &[Obstacle]) -> f32 {
-    let end = center + back * distance;
-    let mut limit = distance;
-    if end.z < 0.018 {
-        limit = (center.z - 0.018) / (-back.z);
-    }
-    for b in obstacles {
-        let Some(bounds) = Bounds::new(b.min.map(|x| x - 0.018), b.max.map(|x| x + 0.018)) else {
-            continue;
-        };
-        if let Some(t) = bounds.entry(center.into(), end.into()) {
-            limit = limit.min(distance * t);
-        }
-    }
-    limit.max(0.)
+fn clearance(center: Vec3, back: Vec3, distance: f32, obstacles: Course<'_>) -> f32 {
+    distance * obstacles.clearance(center.into(), (center + back * distance).into(), 0.018)
 }
 
 #[cfg(test)]
@@ -124,12 +110,12 @@ mod tests {
     use super::*;
     #[test]
     fn boom_stops_at_wall_and_retracts_above_ground() {
-        let wall = Obstacle {
+        let wall = frottle_flight::Obstacle {
             min: [-1., -1., 0.],
             max: [-0.5, 1., 2.],
         };
-        assert!((clearance(Vec3::Z, Vec3::NEG_X, 2., &[wall]) - 0.482).abs() < 0.001);
-        assert!(clearance(Vec3::Z, Vec3::NEG_Z, 2., &[]) < 1.);
+        assert!((clearance(Vec3::Z, Vec3::NEG_X, 2., Course::flat(&[wall])) - 0.482).abs() < 0.001);
+        assert!(clearance(Vec3::Z, Vec3::NEG_Z, 2., Course::default()) < 1.);
     }
 
     #[test]
@@ -142,7 +128,7 @@ mod tests {
             chase: true,
             ..Camera::default()
         };
-        let v = Rig::default().view(c, pose, &[], 1.6, 0.);
+        let v = Rig::default().view(c, pose, Course::default(), 1.6, 0.);
         assert!(v.eye.z < 5.);
         assert!(v.vp.project_point3(pose.position).truncate().length() < 0.001);
         assert!((v.eye.distance(pose.position) - c.distance).abs() < 0.001);

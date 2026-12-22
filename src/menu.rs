@@ -1,9 +1,11 @@
 //! Input, limits, labels and slider ranges share one item definition.
+use crate::world::Place;
 use crate::{
     camera::Camera,
     controls::{self, Calibration},
 };
 use frottle_flight::Tune;
+type Spawn = Option<([f32; 3], f32)>;
 use frottle_overlay::{Panel, Row};
 use serde::{Deserialize, Serialize};
 
@@ -24,7 +26,10 @@ pub(crate) struct Settings {
     pub wind: f32,
     pub rumble: f32,
     pub calibration: Calibration,
-    pub spawn: Option<([f32; 3], f32)>,
+    pub spawn: Spawn,
+    pub location: u8,
+    pub start: u8,
+    pub saved_starts: [Spawn; 4],
 }
 
 impl Default for Settings {
@@ -46,11 +51,31 @@ impl Default for Settings {
             rumble: 0.5,
             calibration: Calibration::default(),
             spawn: None,
+            location: 0,
+            start: 0,
+            saved_starts: [None; 4],
         }
     }
 }
 
 impl Settings {
+    pub(crate) fn place(&self) -> Place {
+        Place::from_id(self.location)
+    }
+
+    pub(crate) fn launch(&mut self, place: Place, start: u8) {
+        if let Some(slot) = self.saved_starts.get_mut(usize::from(self.location)) {
+            *slot = self.spawn;
+        }
+        self.location = place as u8;
+        self.start = start.min(2);
+        self.spawn = self
+            .saved_starts
+            .get(usize::from(self.location))
+            .copied()
+            .flatten();
+    }
+
     pub(crate) fn tune(self) -> Tune {
         Tune {
             rates: self.rates,
@@ -74,10 +99,14 @@ impl Settings {
                 }
             }
         }
-        if self.spawn.is_some_and(|(p, y)| {
-            !y.is_finite() || p.iter().any(|v| !v.is_finite() || v.abs() > 100_000.)
-        }) {
-            self.spawn = None;
+        self.location = self.place() as u8;
+        self.start = self.start.min(2);
+        for spawn in self.saved_starts.iter_mut().chain([&mut self.spawn]) {
+            if spawn.is_some_and(|(p, y)| {
+                !y.is_finite() || p.iter().any(|v| !v.is_finite() || v.abs() > 100_000.)
+            }) {
+                *spawn = None;
+            }
         }
     }
 }
@@ -86,6 +115,8 @@ impl Settings {
 pub(crate) enum Page {
     #[default]
     Home,
+    Worlds,
+    Launch(Place),
     Settings,
     Rates,
     Camera,
@@ -98,6 +129,7 @@ pub(crate) enum Page {
 #[derive(Clone, Copy)]
 enum Item {
     Play,
+    Depart(u8),
     Open(Page),
     Quit,
     Defaults,
@@ -161,7 +193,21 @@ impl Page {
     fn items(self) -> &'static [Item] {
         use Axis::{Pitch, Roll, Yaw};
         match self {
-            Self::Home => &[Play, Open(Self::Settings), Open(Self::Help), Quit],
+            Self::Home => &[
+                Play,
+                Open(Self::Worlds),
+                Open(Self::Settings),
+                Open(Self::Help),
+                Quit,
+            ],
+            Self::Worlds => &[
+                Open(Self::Launch(Place::Varvet)),
+                Open(Self::Launch(Place::Appelbacken)),
+                Open(Self::Launch(Place::Skaret)),
+                Open(Self::Launch(Place::Blueprint)),
+                Back,
+            ],
+            Self::Launch(_) => &[Depart(0), Depart(1), Depart(2), Back],
             Self::Settings => &[
                 Open(Self::Rates),
                 Open(Self::Camera),
@@ -228,6 +274,8 @@ impl Page {
     fn title(self) -> &'static str {
         match self {
             Self::Home => "Tiny Throttle",
+            Self::Worlds => "Worlds",
+            Self::Launch(p) => p.name(),
             Self::Settings => "Settings",
             Self::Rates => "Actual rates",
             Self::Camera => "Camera",
@@ -354,6 +402,14 @@ impl Item {
                 let (name, toggle) = switch.bind(&mut s);
                 (name, if *toggle { "On" } else { "Off" })
             }
+            Depart(i) => (
+                s.place()
+                    .launch_names()
+                    .get(usize::from(i))
+                    .copied()
+                    .unwrap_or_default(),
+                "",
+            ),
             Play => (if started { "Resume" } else { "Fly" }, ""),
             Quit => ("Quit", ""),
             Open(Page::Reset) => ("Restore defaults", ""),
@@ -382,6 +438,7 @@ impl Item {
 pub(crate) enum Action {
     Stay,
     Fly,
+    Depart,
     Quit,
 }
 
@@ -401,7 +458,10 @@ impl Menu {
             .unwrap_or(Back)
     }
 
-    pub(crate) fn panel(&self, s: Settings, started: bool) -> Panel {
+    pub(crate) fn panel(&self, mut s: Settings, started: bool) -> Panel {
+        if let Page::Launch(p) = self.page {
+            s.location = p as u8;
+        }
         Panel {
             title: if started && self.page == Page::Home {
                 "Paused"
@@ -445,7 +505,8 @@ impl Menu {
                 return Action::Fly;
             }
             let parent = match self.page {
-                Page::Home | Page::Settings | Page::Help => Page::Home,
+                Page::Home | Page::Worlds | Page::Settings | Page::Help => Page::Home,
+                Page::Launch(_) => Page::Worlds,
                 Page::Rates | Page::Camera | Page::Display | Page::Input | Page::Reset => {
                     Page::Settings
                 }
@@ -471,6 +532,13 @@ impl Menu {
                 *value = if confirm { !*value } else { key & RIGHT != 0 };
             }
             Play => return Action::Fly,
+            Depart(index) => {
+                if let Page::Launch(place) = self.page {
+                    s.launch(place, index);
+                    s.spawn = None;
+                    return Action::Depart;
+                }
+            }
             Quit => return Action::Quit,
             Open(p) => {
                 self.page = p;
@@ -481,7 +549,10 @@ impl Menu {
                 };
             }
             Defaults => {
-                *s = Settings::default();
+                *s = Settings {
+                    location: s.location,
+                    ..Settings::default()
+                };
                 *self = Self::default();
                 self.message = Some("Default settings restored.");
             }
@@ -525,7 +596,7 @@ mod tests {
         let mut menu = Menu::default();
         let mut settings = Settings::default();
         let [roll, pitch, yaw] = settings.rates;
-        for key in [DOWN, A, A, DOWN, RIGHT] {
+        for key in [DOWN, DOWN, A, A, DOWN, RIGHT] {
             menu.handle(key, &mut settings, None);
         }
         assert_eq!(settings.tune().rates, [roll, pitch + 25., yaw]);
@@ -550,7 +621,7 @@ mod tests {
             ..Settings::default()
         };
         let mut settings = changed;
-        for key in [DOWN, A, UP, UP, A, A] {
+        for key in [DOWN, DOWN, A, UP, UP, A, A] {
             menu.handle(key, &mut settings, None);
         }
         assert!(settings == changed);

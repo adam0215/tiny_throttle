@@ -132,10 +132,10 @@ pub(crate) fn run() -> Result<(), Error> {
 
     let mut samples = Vec::with_capacity(ROWS);
     for frame in 0..WARMUP + SAMPLES {
-        fly(&mut session, frame, world.boxes())?;
+        fly(&mut session, frame, world.course())?;
         let view = session.view(
             WIDTH as f32 / HEIGHT as f32,
-            world.boxes(),
+            world.course(),
             STEP.as_secs_f32(),
         );
         let index = frame.saturating_sub(WARMUP);

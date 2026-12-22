@@ -51,7 +51,7 @@ impl Renderer {
         dt: Duration,
     ) {
         let [w, h] = self.size;
-        let view = session.view(w as f32 / h as f32, self.world.boxes(), dt.as_secs_f32());
+        let view = session.view(w as f32 / h as f32, self.world.course(), dt.as_secs_f32());
         let mut encoder = self.device.create_command_encoder(&Default::default());
         self.world.draw(&self.queue, &mut encoder, target, &view);
         self.hud.draw(
@@ -100,9 +100,6 @@ pub(super) fn play(test: bool) -> Result<(), Error> {
     // release can cost a complete refresh even when the GPU finishes early.
     let low_latency = std::env::var_os("TT_LOW_LATENCY").as_deref() == Some("1".as_ref());
     config.desired_maximum_frame_latency = if low_latency { 1 } else { 2 };
-    let mut renderer = Renderer::new(&adapter, config.format, [w, h], Default::default())?;
-    surface.configure(&renderer.device, &config);
-
     let (mut store, settings) = if test {
         (None, Settings::default())
     } else {
@@ -110,6 +107,14 @@ pub(super) fn play(test: bool) -> Result<(), Error> {
         (Some(store), settings)
     };
     let mut session = Session::new(settings);
+    let mut renderer = Renderer::new(
+        &adapter,
+        config.format,
+        [w, h],
+        session.settings.place().lighting(),
+    )?;
+    surface.configure(&renderer.device, &config);
+    let mut loading: Option<frottle_workers::bake::Preparation<World>> = None;
     let mut controls = Controls::default();
     let mut fullscreen = false;
     let mut connected = false;
@@ -186,6 +191,21 @@ pub(super) fn play(test: bool) -> Result<(), Error> {
                 } => controls.key(k, false),
                 _ => {}
             }
+        }
+        // Scene preparation runs while the previous menu frame stays visible.
+        // Keep pumping Cocoa events. Never integrate time spent loading.
+        if let Some(task) = loading.take() {
+            if !task.ready() {
+                loading = Some(task);
+                sdl3::timer::delay(6);
+                continue;
+            }
+            renderer.world = task.finish();
+            controls.reset();
+            previous = Instant::now();
+            last_input = previous;
+            dirty = true;
+            let _ = devices.presses();
         }
         let pad = devices.pad();
         let owner = devices.controller_owner();
@@ -311,7 +331,7 @@ pub(super) fn play(test: bool) -> Result<(), Error> {
         if measure {
             renderer.metrics.begin(dt, pad.map(|p| p.sampled_at));
         }
-        if !session.update(dt, buttons, pad.map(|p| p.axes), renderer.world.boxes()) {
+        if !session.update(dt, buttons, pad.map(|p| p.axes), renderer.world.course()) {
             break;
         }
         if measure {
@@ -322,6 +342,19 @@ pub(super) fn play(test: bool) -> Result<(), Error> {
             && let Some(db) = &mut store
         {
             db.update(s);
+        }
+        if s.place() != renderer.world.place() {
+            devices.silence();
+            let device = renderer.device.clone();
+            let queue = renderer.queue.clone();
+            let format = config.format;
+            let [w, h] = renderer.size;
+            loading = Some(frottle_workers::bake::prepare(move || {
+                World::flight(&device, &queue, format, w, h, s.place().lighting())
+            }));
+            // The previous drawable still contains the launch choice. Drop
+            // this acquired surface without drawing one tick of the old map.
+            continue;
         }
         if let Some(airflow) = session.airflow() {
             devices.sound(

@@ -7,7 +7,7 @@ use crate::{
     menu::Settings,
     session::Session,
 };
-use frottle_flight::{Input, Obstacle};
+use frottle_flight::{Course, Input};
 use glam::{Quat, Vec3};
 use std::time::{Duration, Instant};
 use tiny_throttle::world::{
@@ -101,7 +101,7 @@ fn pilot(frame: usize, s: &Session) -> Buttons {
     }
 }
 
-fn fly(s: &mut Session, frame: usize, boxes: &[Obstacle]) -> Result<(), Error> {
+fn fly(s: &mut Session, frame: usize, boxes: Course<'_>) -> Result<(), Error> {
     if frame == ENTER_CHASE {
         s.settings.camera.boom = 2.;
         s.settings.camera.distance = 0.85;
@@ -283,7 +283,7 @@ pub(super) fn run(benchmark: bool) -> Result<(), Error> {
         if !benchmark && frame == 4 {
             s.settings.camera.tilt = Settings::default().camera.tilt;
         }
-        fly(&mut s, frame, renderer.world.boxes())?;
+        fly(&mut s, frame, renderer.world.course())?;
         if benchmark || matches!(frame, 2 | 3 | FPV | CHASE) {
             renderer.render(&mut s, &view, STEP);
         }
@@ -319,10 +319,10 @@ pub(super) fn run(benchmark: bool) -> Result<(), Error> {
                 ..Default::default()
             },
             None,
-            renderer.world.boxes(),
+            renderer.world.course(),
         );
         for _ in 0..100 {
-            drop.update(STEP, Buttons::default(), None, renderer.world.boxes());
+            drop.update(STEP, Buttons::default(), None, renderer.world.course());
         }
         if !drop.quad.crashed() {
             return Err("Expected impact during capture".into());
@@ -366,7 +366,7 @@ mod tests {
                     Duration::from_secs_f32(1. / 60.),
                     window_input(frame, grounded),
                     None,
-                    &boxes,
+                    Course::flat(&boxes),
                 );
             }
             assert!(session.settings.camera.chase);
@@ -389,7 +389,7 @@ mod tests {
         let obstacles = crate::world::test_obstacles();
         let mut gates = [12., 28., 44., 60.].into_iter().peekable();
         for frame in 0..WARMUP + SAMPLES {
-            fly(&mut s, frame, &obstacles)?;
+            fly(&mut s, frame, Course::flat(&obstacles))?;
             let [x, y, z] = s.quad.position_m();
             if gates.peek().is_some_and(|gate| x >= *gate) {
                 gates.next();
@@ -399,7 +399,7 @@ mod tests {
             if frame == FPV || frame == CHASE {
                 assert!(s.notice.is_none());
                 assert_eq!(s.settings.camera.chase, frame == CHASE);
-                let view = s.view(16. / 9., &obstacles, STEP.as_secs_f32());
+                let view = s.view(16. / 9., Course::flat(&obstacles), STEP.as_secs_f32());
                 let (gate, half_width, height) = if frame == FPV {
                     (28., 2.5, 4.)
                 } else {

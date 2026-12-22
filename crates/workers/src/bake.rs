@@ -20,6 +20,10 @@ pub fn prepare<T: Send + 'static>(build: impl FnOnce() -> T + Send + 'static) ->
 }
 
 impl<T> Preparation<T> {
+    pub fn ready(&self) -> bool {
+        self.0.is_finished()
+    }
+
     pub fn finish(self) -> T {
         match self.0.join() {
             Ok(value) => value,
