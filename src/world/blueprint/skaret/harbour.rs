@@ -4,6 +4,7 @@ use super::*;
 
 mod boats;
 mod dining;
+mod landing;
 
 /// Local X runs along the boards. Edges and bearer beams matter from below.
 fn jetty(s: &mut Scene, site: Site, len: f32, width: f32, bays: u16) {
@@ -330,4 +331,5 @@ pub(super) fn build(s: &mut Scene) {
     lobster_pot(s, Site::new(vec3(-69.62, 0.937, 1.4), 0.26));
     dining::terrace(s);
     boats::mooring(s);
+    landing::build(s);
 }

@@ -59,6 +59,26 @@ pub(super) fn elevation(x: f32, y: f32) -> f32 {
             height = height.max(crest - 5.);
         }
     }
+    // A jointed shelf of gneiss lies just below the old footpath. The
+    // central channel remains submerged and can be crossed under the span.
+    if (-101.0..-56.).contains(&x) && (-45.0..-4.).contains(&y) {
+        for (u, v, rx, ry, crown) in [
+            (-74.8, -12.41, 8.64, 5.73, 0.83),
+            (-70.56, -18.29, 5.13, 3.78, 0.59),
+            (-83.31, -34.24, 8.44, 5.13, 0.77),
+            (-78.58, -36.96, 4.985, 2.665, 0.409),
+            (-64.6, -16.2, 4.731, 3.58, 1.156),
+            (-86.62, -18.31, 5.978, 3.194, 0.532),
+        ] {
+            let dx = x - u;
+            let dy = y - v;
+            let a = (dx * 0.925 - dy * 0.38) / rx;
+            let b = (dy * 0.925 + dx * 0.38) / ry;
+            let seam = (a * a + b * b + 0.031 * slab).max(0.);
+            let rock = crown - 0.773 * seam - 1.865 * seam * seam + 0.176 * joint + 0.091 * slab;
+            height = height.max(rock);
+        }
+    }
     let fissure = (x - 128. - 1.77 * (y * 0.125).sin()).abs();
     if fissure < 7. && y < 32. {
         let cut = smooth((fissure - 1.03) / 5.97) * smooth((32. - y) / 8.);

@@ -197,6 +197,37 @@ fn yacht(s: &mut Scene, at: Site) {
     at.trim(s, vec3(-3.129, 0., 0.681), vec3(1.412, 1.849, 0.377), BLUE);
 }
 
+pub(super) fn tender(s: &mut Scene, at: Site, length: f32, color: Paint) {
+    let beam = length * 0.373;
+    hull(s, at, length, beam, color);
+    for (t, r) in [(-0.219, 0.63), (-0.013, 0.78), (0.236, 0.65)] {
+        at.trim(
+            s,
+            vec3(t * length, 0., 0.381),
+            vec3(0.255, r * beam, 0.084),
+            tint(WOOD, 1.22),
+        );
+    }
+    for side in [-1., 1.] {
+        at.rod(
+            s,
+            vec3(-length * 0.29, side * 0.44, 0.508),
+            vec3(length * 0.274, side * 0.193, 0.522),
+            0.072,
+            WOOD,
+        );
+        at.rod(
+            s,
+            vec3(-length * 0.35, side * 0.47, 0.512),
+            vec3(-length * 0.246, side * 0.43, 0.51),
+            0.113,
+            SNOW,
+        );
+        let fender = at.at(vec3(-0.28, side * beam * 0.525, 0.30));
+        s.batch.sphere(fender, vec3(0.178, 0.178, 0.415), LIME);
+    }
+}
+
 pub(super) fn mooring(s: &mut Scene) {
     fishing(s, Site::new(vec3(-40., -9.558, 0.), 0.104), PINE);
     fishing(s, Site::new(vec3(17., -10.113, 0.), PI + 0.08), BLUE);
@@ -225,6 +256,22 @@ pub(super) fn mooring(s: &mut Scene) {
             0.078,
             TAR,
         );
+    }
+    for (x, y, yaw, len, color) in [
+        (-33.38, -9.41, 1.926, 4.395, WOOD),
+        (-29.94, -8.843, 1.701, 4.187, tint(SNOW, 0.81)),
+        (-25.78, -8.512, 1.36, 3.907, PINE),
+        (64.46, -10.376, 1.682, 4.762, BLUE),
+        (68.26, -9.628, 1.977, 4.198, RED),
+    ] {
+        let at = Site::new(vec3(x, y, 0.), yaw);
+        tender(s, at, len, color);
+        let stem = at.at(vec3(0.482 * len, 0., 0.618));
+        let tie = vec3(stem.x + 0.714, -5.451, 1.875);
+        let slack = (stem + tie) * 0.5 - Vec3::Z * 0.164;
+        let rope = Site::new(Vec3::ZERO, 0.);
+        rope.rod(s, stem, slack, 0.024, TAR);
+        rope.rod(s, slack, tie, 0.024, TAR);
     }
     for (x, y, yaw) in [
         (52., -32., 0.313),
