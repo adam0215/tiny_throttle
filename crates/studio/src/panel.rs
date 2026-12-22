@@ -449,7 +449,7 @@ impl Control {
             || (self == Recall(false) && a.is_none())
             || (self == Recall(true) && b.is_none())
             || (self == Undo && !p.history.available())
-            || (self == Add && p.placement.objects().len() == 24)
+            || (self == Add && p.placement.full())
     }
 }
 
@@ -681,6 +681,23 @@ mod tests {
             });
             assert_eq!(count, place.shots().len());
         }
+    }
+
+    #[test]
+    fn add_tracks_the_placement_limit_and_undo_reopens_it() -> Result<(), String> {
+        let mut p = Preview::default();
+        p.command("workspace world")?;
+        while !Add.disabled(&p) {
+            p.command("place Block 0 0")?;
+        }
+        let full = p;
+        assert!(p.command("place Gate 1 1").is_err());
+        assert_eq!(p, full);
+        p.command("undo")?;
+        assert!(!Add.disabled(&p));
+        p.command("place Gate 3 4")?;
+        assert!(Add.disabled(&p));
+        Ok(())
     }
 
     #[test]

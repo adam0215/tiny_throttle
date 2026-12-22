@@ -1,6 +1,7 @@
 use tiny_throttle::world::editor::{self, Object};
 
-const CAPACITY: usize = 24;
+const CAPACITY: usize = 32;
+
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
 pub(crate) struct Placement {
     solids: [Object; CAPACITY],
@@ -72,6 +73,10 @@ impl History {
 }
 
 impl Placement {
+    pub(crate) fn full(&self) -> bool {
+        self.count == CAPACITY
+    }
+
     pub(crate) fn objects(&self) -> &[Object] {
         self.solids.split_at(self.count).0
     }
@@ -81,7 +86,7 @@ impl Placement {
         *self
             .solids
             .get_mut(self.count)
-            .ok_or("Placement limit reached (24)")? = Object {
+            .ok_or_else(|| format!("Placement limit reached ({CAPACITY})"))? = Object {
             kind: self.palette,
             bounds: [x, y, h * 0.5, w, d, h],
             yaw: 0.,
