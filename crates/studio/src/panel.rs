@@ -33,6 +33,7 @@ pub(crate) enum Control {
     Fly,
     Palette,
     Choice(usize),
+    Group(usize),
     Add,
     Delete,
     Probes,
@@ -63,6 +64,32 @@ pub(crate) struct Panel {
     pub readout: Readout,
 }
 
+// Keep a full-size hit target for every choice. Library modules live on
+// the first page, followed by one or more pages of compiled models.
+const PAGE: usize = 3 * 8;
+const MODULE_PAGES: usize = editor::IMPORTS.div_ceil(PAGE);
+const PAGES: usize = MODULE_PAGES + (editor::COUNT - editor::IMPORTS).div_ceil(PAGE);
+
+fn palette_page(index: usize) -> usize {
+    if index < editor::IMPORTS {
+        index / PAGE
+    } else {
+        MODULE_PAGES + (index - editor::IMPORTS) / PAGE
+    }
+}
+
+fn page_items(page: usize) -> std::ops::Range<usize> {
+    let (first, end) = if page < MODULE_PAGES {
+        (page * PAGE, editor::IMPORTS)
+    } else {
+        (
+            editor::IMPORTS + (page - MODULE_PAGES) * PAGE,
+            editor::COUNT,
+        )
+    };
+    first..(first + PAGE).min(end)
+}
+
 impl Panel {
     /// Camera movement and rotating blades do not invalidate cached typography.
     pub(crate) fn same_layout(self, other: Self) -> bool {
@@ -79,6 +106,7 @@ impl Panel {
             && a.probes == b.probes
             && a.editing_probes == b.editing_probes
             && a.palette_open == b.palette_open
+            && a.palette_page == b.palette_page
             && a.history.available() == b.history.available()
             && a.profile == b.profile
             && a.camera.preset == b.camera.preset
@@ -187,17 +215,19 @@ impl Panel {
             }
         }
         if self.preview.palette_open {
-            let count = if self.preview.workspace == W::Material {
-                MATERIALS.len() + 1
+            let (items, y) = if self.preview.workspace == W::Material {
+                (0..MATERIALS.len() + 1, 182.)
             } else {
-                editor::COUNT
+                let page = self.preview.palette_page;
+                let first = page.saturating_sub(1).min(PAGES.saturating_sub(3));
+                let groups = [Group(first), Group(first + 1), Group(first + 2)];
+                row(175., groups.split_at(PAGES.min(3)).0);
+                (page_items(page), 211.)
             };
-            for start in (0..count).step_by(3) {
+            let end = items.end;
+            for (r, start) in items.step_by(3).enumerate() {
                 let choices = [Choice(start), Choice(start + 1), Choice(start + 2)];
-                row(
-                    182. + (start / 3) as f32 * 30.,
-                    choices.split_at((count - start).min(3)).0,
-                );
+                row(y + r as f32 * 30., choices.split_at((end - start).min(3)).0);
             }
         }
         row(
@@ -252,7 +282,11 @@ impl Control {
                 p.camera.free = !p.camera.free;
             }
             SaveScene | LoadScene => frottle_workers::studio::file_action(self == SaveScene),
-            Palette => p.palette_open = !p.palette_open,
+            Palette => {
+                p.palette_open = !p.palette_open;
+                p.palette_page = palette_page(p.placement.palette);
+            }
+            Group(i) => p.palette_page = i,
             Choice(i) => {
                 if p.workspace == Workspace::Material {
                     if let Ok(id) = u32::try_from(i)
@@ -352,6 +386,8 @@ impl Control {
                 MATERIALS.get(i).copied().unwrap_or("Authored")
             }
             Choice(i) => editor::preset(i).0,
+            Group(i) if i < MODULE_PAGES => "Structures",
+            Group(_) => "Models",
             Add => "Add",
             Undo => "Undo",
             Delete => "Delete",
@@ -434,6 +470,7 @@ impl Control {
             };
         }
         matches!(self, Tab(w) if w == p.workspace)
+            || matches!(self, Group(i) if i == p.palette_page)
             || (self == Palette && p.palette_open)
             || matches!(self, View(v) if Some(v) == p.camera.preset)
             || matches!(self, Sample(s) if s == p.sample)
@@ -573,6 +610,16 @@ pub(crate) fn layout(s: &Panel, _: &mut Cx<Panel>) -> El {
                 );
             }
             let mut caption = id.caption(&p).to_owned();
+            if let Group(i) = id {
+                let (index, pages) = if i < MODULE_PAGES {
+                    (i, MODULE_PAGES)
+                } else {
+                    (i - MODULE_PAGES, PAGES - MODULE_PAGES)
+                };
+                if pages > 1 {
+                    caption = format!("{caption} {}", index + 1);
+                }
+            }
             if matches!(id, Shot(_))
                 && let Some(first) = caption.get_mut(..1)
             {
@@ -681,6 +728,39 @@ mod tests {
             });
             assert_eq!(count, place.shots().len());
         }
+    }
+
+    #[test]
+    fn every_module_is_selectable_and_reopening_returns_to_its_group() {
+        let mut panel = Panel::default();
+        panel.preview.switch(Workspace::World, Subject::World);
+        Palette.apply(&mut panel.preview, 0.);
+        let mut count = 0;
+        for page in 0..PAGES {
+            let mut next = None;
+            panel.cells(|id, x, y, w| {
+                if id == Group(page) {
+                    next = panel.hit(x + w * 0.5, y + 14.);
+                }
+            });
+            assert_eq!(next, Some(Group(page)));
+            Group(page).apply(&mut panel.preview, 0.);
+            panel.cells(|id, x, y, w| {
+                if let Choice(i) = id {
+                    assert_eq!(i, count);
+                    assert!(y + 29. < 466.);
+                    assert_eq!(panel.hit(x + w * 0.5, y + 14.), Some(id));
+                    let mut p = panel.preview;
+                    id.apply(&mut p, 0.);
+                    assert!(!p.palette_open);
+                    Palette.apply(&mut p, 0.);
+                    assert_eq!(p.palette_page, page);
+                    assert_eq!(p.placement.palette, i);
+                    count += 1;
+                }
+            });
+        }
+        assert_eq!(count, editor::COUNT);
     }
 
     #[test]

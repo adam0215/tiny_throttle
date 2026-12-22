@@ -24,7 +24,8 @@ impl Object {
     }
 }
 
-const IMPORTS: usize = MODULES.len() + 1;
+/// First compiled mesh in the placement palette.
+pub const IMPORTS: usize = MODULES.len() + 1;
 pub const COUNT: usize = IMPORTS + asset::CATALOG.len();
 
 pub fn preset(kind: usize) -> (&'static str, [f32; 3]) {
