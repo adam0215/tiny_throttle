@@ -35,6 +35,24 @@ TT_WORLD=varvet cargo fly --gallery stock
 
 Use `tube` with `bezier` for bent pipes, hardware and variable-section forgings. Supply a counterclockwise convex outline to `plate` for machined bevels with a separate cut edge. [Decals](finish.py) places opaque wear marks and cut stencils directly in a surface frame. Reusing the existing finishes batches these triangles with the parent model. Give each layer at least one near vertex cell of separation and check both detail levels at a grazing angle.
 
+## Coastal fleet
+
+The [snipa](fishing.py), [net cutter](fiskare.py) and [sloop](seglare.py) use
+one section builder for hull planking, camber, cap rails and tapered contacts.
+Set each draft in metres below mean water and keep the deployment height in
+[boats.rs](../src/world/blueprint/skaret/harbour/boats.rs) in sync. The first
+material controls the hull finish. Trim, spars, rigging and gear stay separate.
+
+```sh
+python3 art/fishing.py
+python3 art/fiskare.py
+python3 art/seglare.py
+for model in snipa fiskare seglare; do
+    scripts/compile-model "target/$model.glb" "art/$model.fmp"
+done
+TT_WORLD=skaret cargo fly --gallery cutter
+```
+
 ## Export another object
 
 1. Model in metres, with Z up in Blender. Apply any shear before export. The importer composes the node hierarchy and converts glTF's Y-up axes back to Z up. It centres the assembled bounds before placement.

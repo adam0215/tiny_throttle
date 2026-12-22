@@ -41,6 +41,9 @@ catalog! {
     FORKLIFT, FORKLIFT_ID, Forklift, "forklift";
     CONTAINER, CONTAINER_ID, Container, "container";
     REEL, REEL_ID, Reel, "reel";
+    FISKARE, FISKARE_ID, Fiskare, "fiskare";
+    SNIPA, SNIPA_ID, Snipa, "snipa";
+    SEGLARE, SEGLARE_ID, Seglare, "seglare";
 }
 
 pub(super) fn part(model: u16, group: u16) -> Option<&'static Part> {
