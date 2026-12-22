@@ -168,3 +168,110 @@ fn undo_restores_selection_order_and_rotated_geometry() -> Result<(), String> {
     assert_eq!(p.placement, before);
     Ok(())
 }
+
+#[test]
+fn saves_every_location_and_recalls_bookmarks_across_them() -> Result<(), String> {
+    let mut scene = Preview::default();
+    scene.command("world Äppelbacken; launch 2; tour 2; bookmark save a; place Gate -132 54; probe 6 -108 54 41 1.7; sun 115 18")?;
+    let orchard = scene.snapshot();
+    let orchard_eye = scene.view([1280., 720.]).eye;
+    scene.command("world skaret; launch 3; shot harbour; bookmark save b; place Beam 201 120 3.2; probe 2 -38 3 2 1.1")?;
+    let coast = scene.snapshot();
+    scene.command(
+        "world varvet; launch 2; shot dock; workspace lighting; set exposure 1.8; probes on",
+    )?;
+    let script = scene.export();
+    assert!(script.len() < 65_536);
+    let mut copy = Preview::default();
+    copy.command(&script)?;
+    assert_eq!(copy.workspace, Workspace::Lighting);
+    assert_eq!(copy.settings, scene.settings);
+    assert_eq!(copy.probes, Place::Varvet.probes());
+    assert_eq!(copy.launch_title(), "Assembly hall");
+    copy.command("bookmark recall a")?;
+    assert_eq!(copy.settings, orchard.settings);
+    assert_eq!(copy.probes, orchard.probes);
+    assert_eq!(copy.placement, orchard.placement);
+    assert_eq!(copy.launch_title(), "Orchard");
+    assert!(
+        copy.view([1280., 720.])
+            .eye
+            .abs_diff_eq(orchard_eye, 0.0001)
+    );
+    copy.command("bookmark recall b")?;
+    assert_eq!(copy.settings, coast.settings);
+    assert_eq!(copy.probes, coast.probes);
+    assert_eq!(copy.placement, coast.placement);
+    assert_eq!(copy.launch_title(), "Village");
+    copy.command("probe reset")?;
+    assert_eq!(copy.probes, Place::Skaret.probes());
+    assert_eq!(copy.time, 4.);
+    Ok(())
+}
+
+#[test]
+fn gameplay_and_editor_cameras_frame_the_same_point_at_the_same_time() -> Result<(), String> {
+    let mut p = Preview::default();
+    for place in Place::ALL {
+        p.command(&format!("world {}", place.slug()))?;
+        for &(name, eye, target, fov) in place.shots() {
+            p.command(&format!("shot {name}"))?;
+            let frame = p.view([1920., 1080.]);
+            assert!(frame.eye.abs_diff_eq(Vec3::from_array(eye), 0.0001));
+            assert_eq!(frame.time, 4.);
+            let center = frame.vp.project_point3(Vec3::from_array(target));
+            assert!(
+                center.truncate().length() < 0.0001,
+                "{place:?} {name} {center}"
+            );
+            let f = 2. * (0.52_f32.tan() / p.camera.zoom).atan();
+            assert!((f - fov).abs() < 0.0001);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn switches_keep_independent_undo_and_reject_invalid_timelines_atomically() -> Result<(), String> {
+    let mut p = Preview::default();
+    p.command("world Skäret; place 5 0 2; place 6 0 2; world varvet; place Deck 15 24 6; world skaret; undo")?;
+    assert_eq!(p.placement.objects().len(), 1);
+    p.command("world VARVET; undo")?;
+    assert!(p.placement.objects().is_empty());
+    let saved = p;
+    for command in [
+        "world missing",
+        "world skaret; launch 0",
+        "world skaret; launch 4",
+        "tour NaN",
+        "world skaret; shot quay; tour 12.1",
+        "shot barn",
+    ] {
+        assert!(p.command(command).is_err());
+        assert_eq!(p, saved);
+    }
+    p.command("world skaret; launch 1; tour on")?;
+    p.advance(3.);
+    let quarter = p.view([1920., 1080.]);
+    p.command("tour 3")?;
+    assert_eq!(p.view([1920., 1080.]).eye, quarter.eye);
+    assert!((quarter.eye.z - 0.74).abs() < 0.0001);
+    p.command("tour on")?;
+    p.advance(19.);
+    assert_eq!(p.time, 12.);
+    assert!(!p.playing);
+    Ok(())
+}
+
+#[test]
+fn backdrop_translates_camera_and_airframe_to_the_world_launch() -> Result<(), String> {
+    let mut p = Preview::default();
+    p.command("scene varvet")?;
+    let scene = p.view([1024., 720.]);
+    assert!(!scene.showcase);
+    let pos = scene.body.transform_point3(Vec3::ZERO);
+    let anchor = Vec3::from_array(Place::Varvet.launch(0));
+    assert!(pos.abs_diff_eq(anchor + Vec3::Z * 1.33, 0.0001));
+    assert!(scene.vp.project_point3(pos).truncate().length() < 0.0001);
+    Ok(())
+}

@@ -67,12 +67,13 @@ fn run() -> Result<(), Error> {
     loop {
         let now = Instant::now();
         let elapsed = now - previous;
+        dirty |= input.panel.preview.playing;
         input.panel.preview.advance(elapsed.as_secs_f32());
         previous = now;
         let old = input.panel;
         for event in events.poll_iter() {
             dirty |= matches!(event, sdl3::event::Event::Window { .. });
-            if !input.event(event, window.size()) {
+            if !input.event_at(event, window.size(), world.course()) {
                 return Ok(());
             }
         }
@@ -98,6 +99,16 @@ fn run() -> Result<(), Error> {
                     None
                 }
                 Action::Command(cmd) => Some(p.command(&cmd)),
+                Action::Scenery(data) => Some(
+                    world
+                        .stage_scenery(&data)
+                        .map(|()| {
+                            p.bake = Some(stats.readout.quality.unwrap_or(preview::Bake::Quick));
+                            revision += 1;
+                            dirty = true;
+                        })
+                        .map_err(String::from),
+                ),
                 Action::Shader(source) => {
                     let result = world.reload_shader(&device, &queue, &source);
                     stats.readout.shader_error = result.is_err();

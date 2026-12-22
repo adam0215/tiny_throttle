@@ -34,6 +34,44 @@ impl Preview {
         let pitch = |v: &str| number(v, -90., 90.).map(f32::to_radians);
         match command.split_whitespace().collect::<Vec<_>>().as_slice() {
             ["get"] => (),
+            ["world", name] => {
+                let place = Place::named(name)
+                    .ok_or("Expected blueprint, varvet, appelbacken or skaret")?;
+                self.set_world(place);
+                if self.subject() != Subject::World {
+                    self.switch(Workspace::World, self.sample);
+                }
+            }
+            ["shot", name] => {
+                let shots = self.settings.place.shots();
+                let &view = shots
+                    .iter()
+                    .find(|s| s.0.eq_ignore_ascii_case(name))
+                    .ok_or_else(|| {
+                        format!(
+                            "Expected one of {}",
+                            shots.iter().map(|s| s.0).collect::<Vec<_>>().join(", ")
+                        )
+                    })?;
+                self.shot(view);
+            }
+            ["launch", index] => {
+                let slot = index
+                    .parse::<usize>()
+                    .ok()
+                    .and_then(|n| n.checked_sub(1))
+                    .ok_or("Expected a launch point from 1 to 3")?;
+                self.go_to_start(slot)?;
+            }
+            ["tour", run @ ("on" | "off")] => self.play(toggle(run)?),
+            ["tour", seconds] => {
+                self.stop_tour();
+                self.seek(number(seconds, 0., environments::LENGTH)?);
+            }
+            ["time", seconds] => {
+                self.stop_tour();
+                self.time = number(seconds, 0., 86400.)?;
+            }
             ["workspace", name] => {
                 let workspace = match *name {
                     "model" => Workspace::Model,
@@ -54,6 +92,7 @@ impl Preview {
                 });
             }
             ["orbit", a, e] => {
+                self.stop_tour();
                 self.camera.preset = None;
                 self.camera.yaw = yaw(a)?;
                 self.camera.elevation = pitch(e)?;
@@ -63,6 +102,7 @@ impl Preview {
                 self.camera.focus = Vec3::new(meters(x)?, meters(y)?, meters(z)?)
             }
             ["fly", x, y, z, a, e] => {
+                self.stop_tour();
                 if self.subject() != Subject::World {
                     self.switch(Workspace::World, self.sample);
                 }
@@ -80,20 +120,17 @@ impl Preview {
             }
             ["zoom", scale] => self.camera.zoom = number(scale, 0.52, 5.)?,
             ["scene", "studio"] => self.blueprint = false,
-            ["scene", "blueprint"] => self.blueprint = true,
+            ["scene", name] => {
+                self.set_world(Place::named(name).ok_or("Unknown backdrop")?);
+                self.blueprint = true;
+            }
             ["rpm", speed] => Slider::set(self, "Speed", speed)?,
             ["diameter", mm] => Slider::set(self, "Diameter", mm)?,
             ["phase", degrees] => {
                 self.phase = number(degrees, 0., 360.)?.to_radians();
                 self.rpm = 0.;
             }
-            ["material", "authored"] => {
-                let default = StudioSettings::default();
-                self.settings.roughness = default.roughness;
-                self.settings.material = default.material;
-                self.settings.tint = default.tint;
-                self.settings.metallic = default.metallic;
-            }
+            ["material", "authored"] => self.authored(),
             ["material", name] => {
                 self.settings.select_material(index(name, &MATERIALS)?);
             }
@@ -118,8 +155,10 @@ impl Preview {
             }
             ["bloom", value] => self.settings.bloom = f32::from(toggle(value)?),
             ["probe", "reset"] => {
-                if let Some((value, default)) =
-                    self.probes.get_mut(self.probe).zip(PROBES.get(self.probe))
+                if let Some((value, default)) = self
+                    .probes
+                    .get_mut(self.probe)
+                    .zip(self.settings.place.probes().get(self.probe))
                 {
                     *value = *default;
                 }
@@ -174,6 +213,12 @@ impl Preview {
                 for (field, v) in fields.into_iter().zip(values) {
                     Slider::set(self, field, v)?;
                 }
+                if values.len() == 2
+                    && let Some(obj) = self.placement.selected_mut()
+                {
+                    let [x, y, z, _, _, _] = &mut obj.bounds;
+                    *z += self.settings.place.ground(*x, *y).max(0.);
+                }
             }
             ["select", slot] => {
                 let index = slot
@@ -204,80 +249,32 @@ impl Preview {
     }
 
     pub(crate) fn export(&self) -> String {
-        let s = self.settings;
         let mut text = String::from("reset\n");
-        if s.roughness >= 0. {
-            let [r, g, b] = s.tint;
-            let _ = writeln!(
-                text,
-                "material {}\ntint {r} {g} {b}\nset roughness {}\nset metallic {}",
-                label(&MATERIALS, s.material),
-                s.roughness,
-                s.metallic
-            );
-        }
-        for (field, value) in [
-            ("normal", s.normal),
-            ("scale", s.scale),
-            ("wear", s.wear),
-            ("temperature", s.temperature),
-            ("indirect", s.indirect),
-            ("softness", s.softness),
-            ("fog", s.fog),
-            ("bloom", s.bloom),
-            ("exposure", s.exposure),
-        ] {
-            let _ = writeln!(text, "set {field} {value}");
-        }
-        let _ = writeln!(
-            text,
-            "sun {} {}\ntone {}\nreflection {}\nstochastic {}\ndebug {}\nprofile {}",
-            s.azimuth,
-            s.elevation,
-            label(&TONES, s.tone),
-            label(&REFLECTIONS, s.reflection),
-            on(s.stochastic),
-            label(&DEBUG, s.debug),
-            on(self.profile)
-        );
-        for (i, [x, y, z, r]) in self.probes.into_iter().enumerate() {
-            let _ = writeln!(text, "probe {} {x} {y} {z} {r}", i + 1);
-        }
-        let _ = writeln!(
-            text,
-            "probe {}\nprobes {}",
-            self.probe + 1,
-            on(self.editing_probes)
-        );
-        for obj in self.placement.objects() {
-            let [x, y, z, w, d, h] = obj.bounds;
-            let _ = writeln!(
-                text,
-                "place {} {x} {y} {z} {w} {d} {h} {}",
-                editor::preset(obj.kind).0,
-                obj.yaw
-            );
-        }
-        let _ = writeln!(text, "palette {}", editor::preset(self.placement.palette).0);
-        if !self.placement.objects().is_empty() {
-            let _ = writeln!(text, "select {}", self.placement.selected + 1);
-        }
-        let _ = writeln!(
-            text,
-            "scene {}\ndiameter {}\nphase {}\nrpm {}",
-            self.scene(),
-            self.diameter,
-            self.phase.to_degrees(),
-            self.rpm
-        );
+        // Bookmarks can refer to a different environment. Replay them first
+        // so their cameras cannot overwrite each world's working view.
         for (slot, saved) in ["a", "b"].into_iter().zip(self.saved) {
             if let Some(saved) = saved {
+                let _ = writeln!(text, "world {}", saved.place.slug());
                 emit_camera(&mut text, saved.workspace, saved.subject, saved.camera);
                 let _ = writeln!(text, "bookmark save {slot}");
             }
         }
+        for draft in self.drafts.iter().flatten().copied() {
+            draft.emit(&mut text);
+        }
+        self.snapshot().emit(&mut text);
+        let _ = writeln!(
+            text,
+            "scene {}\ndiameter {}\nphase {}\nrpm {}\nprobes {}\nprofile {}",
+            self.scene(),
+            self.diameter,
+            self.phase.to_degrees(),
+            self.rpm,
+            on(self.editing_probes),
+            on(self.profile)
+        );
         emit_camera(&mut text, self.workspace, self.subject(), self.camera);
-        if s.roughness < 0. {
+        if self.settings.roughness < 0. {
             text.push_str("material authored\n");
         }
         text.push_str("bake quick\n");
@@ -286,7 +283,7 @@ impl Preview {
 
     fn scene(&self) -> &'static str {
         if self.blueprint {
-            "blueprint"
+            self.settings.place.slug()
         } else {
             "studio"
         }
@@ -304,6 +301,15 @@ impl Preview {
             self.rpm,
             self.diameter,
             self.phase.to_degrees()
+        );
+        let _ = write!(
+            text,
+            r#","world":"{}","launch":{},"launch_name":"{}","time":{},"playing":{}"#,
+            s.place.slug(),
+            self.launch + 1,
+            self.launch_title(),
+            self.time,
+            self.playing
         );
         let _ = write!(
             text,
@@ -363,6 +369,73 @@ impl Preview {
         }
         text.push_str("]}");
         text
+    }
+}
+
+impl environments::Draft {
+    fn emit(self, text: &mut String) {
+        let s = self.settings;
+        let _ = writeln!(
+            text,
+            "world {}\nlaunch {}\ntime {}",
+            s.place.slug(),
+            self.launch + 1,
+            self.time
+        );
+        if s.roughness >= 0. {
+            let [r, g, b] = s.tint;
+            let _ = writeln!(
+                text,
+                "material {}\ntint {r} {g} {b}\nset roughness {}\nset metallic {}",
+                label(&MATERIALS, s.material),
+                s.roughness,
+                s.metallic
+            );
+        }
+        for (field, value) in [
+            ("normal", s.normal),
+            ("scale", s.scale),
+            ("wear", s.wear),
+            ("temperature", s.temperature),
+            ("indirect", s.indirect),
+            ("softness", s.softness),
+            ("fog", s.fog),
+            ("bloom", s.bloom),
+            ("exposure", s.exposure),
+        ] {
+            let _ = writeln!(text, "set {field} {value}");
+        }
+        let _ = writeln!(
+            text,
+            "sun {} {}\ntone {}\nreflection {}\nstochastic {}\ndebug {}",
+            s.azimuth,
+            s.elevation,
+            label(&TONES, s.tone),
+            label(&REFLECTIONS, s.reflection),
+            on(s.stochastic),
+            label(&DEBUG, s.debug),
+        );
+        for (i, [x, y, z, r]) in self.probes.into_iter().enumerate() {
+            let _ = writeln!(text, "probe {} {x} {y} {z} {r}", i + 1);
+        }
+        let _ = writeln!(text, "probe {}", self.probe + 1);
+        for obj in self.placement.objects() {
+            let [x, y, z, w, d, h] = obj.bounds;
+            let _ = writeln!(
+                text,
+                "place {} {x} {y} {z} {w} {d} {h} {}",
+                editor::preset(obj.kind).0,
+                obj.yaw
+            );
+        }
+        let _ = writeln!(text, "palette {}", editor::preset(self.placement.palette).0);
+        if !self.placement.objects().is_empty() {
+            let _ = writeln!(text, "select {}", self.placement.selected + 1);
+        }
+        emit_camera(text, Workspace::World, Subject::World, self.camera);
+        if s.roughness < 0. {
+            text.push_str("material authored\n");
+        }
     }
 }
 

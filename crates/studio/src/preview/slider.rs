@@ -43,10 +43,20 @@ pub(crate) struct Binding<'a> {
     pub unit: &'static str,
 }
 
+pub(crate) fn horizontal_limit(place: tiny_throttle::world::Place) -> f32 {
+    use tiny_throttle::world::Place;
+    match place {
+        Place::Blueprint => 100.,
+        Place::Appelbacken => 512.,
+        Place::Varvet | Place::Skaret => 256.,
+    }
+}
+
 impl Slider {
     pub(crate) fn bind(self, p: &mut Preview) -> Option<Binding<'_>> {
         let s = &mut p.settings;
         let [red, green, blue] = &mut s.tint;
+        let span = horizontal_limit(s.place);
         let (name, value, low, high, unit) = match self {
             Speed => ("Speed", &mut p.rpm, 0., MAX_RPM, " RPM"),
             Diameter => ("Diameter", &mut p.diameter, MIN_MM, STOCK_MM, " mm"),
@@ -58,7 +68,7 @@ impl Slider {
             Normal => ("Normal", &mut s.normal, 0., 2., ""),
             Scale => ("Scale", &mut s.scale, 0.1, 8., "×"),
             Wear => ("Wear", &mut s.wear, 0., 1., ""),
-            Azimuth => ("Azimuth", &mut s.azimuth, -180., 180., "°"),
+            Azimuth => ("Azimuth", &mut s.azimuth, -180., 360., "°"),
             Elevation => ("Elevation", &mut s.elevation, 2., 89., "°"),
             Temperature => ("Temperature", &mut s.temperature, 2000., 10000., " K"),
             Exposure => ("Exposure", &mut s.exposure, 0.1, 4., "×"),
@@ -76,22 +86,22 @@ impl Slider {
             ProbeX => (
                 "Probe-X",
                 p.probes.get_mut(p.probe)?.first_mut()?,
-                -100.,
-                100.,
+                -span,
+                span,
                 " m",
             ),
             ProbeY => (
                 "Probe-Y",
                 p.probes.get_mut(p.probe)?.get_mut(1)?,
-                -100.,
-                100.,
+                -span,
+                span,
                 " m",
             ),
             ProbeZ => (
                 "Probe-Z",
                 p.probes.get_mut(p.probe)?.get_mut(2)?,
                 0.1,
-                60.,
+                120.,
                 " m",
             ),
             Radius => (
@@ -104,22 +114,22 @@ impl Slider {
             X => (
                 "X",
                 p.placement.selected_mut()?.bounds.first_mut()?,
-                -100.,
-                100.,
+                -span,
+                span,
                 " m",
             ),
             Y => (
                 "Y",
                 p.placement.selected_mut()?.bounds.get_mut(1)?,
-                -100.,
-                100.,
+                -span,
+                span,
                 " m",
             ),
             Z => (
                 "Z",
                 p.placement.selected_mut()?.bounds.get_mut(2)?,
                 0.,
-                60.,
+                120.,
                 " m",
             ),
             Width => (

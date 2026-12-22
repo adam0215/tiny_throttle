@@ -1,7 +1,7 @@
 use frottle_flight::Freestyle;
 use glam::{Mat4, Vec3, camera::rh::view};
 use std::f32::consts::{FRAC_PI_2, TAU};
-use tiny_throttle::world::{StudioSettings, View};
+use tiny_throttle::world::{Place, StudioSettings, View};
 
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
 pub(crate) enum Angle {
@@ -114,7 +114,7 @@ const DISTANCE: f32 = 44.;
 pub(crate) const MIN_MM: f32 = 76.;
 pub(crate) const MAX_RPM: f32 = 360.;
 pub(crate) const STOCK_MM: f32 = (Freestyle::PROP_RADIUS_M * 2000.).round();
-pub(crate) const MATERIALS: [&str; 13] = [
+pub(crate) const MATERIALS: [&str; 26] = [
     "Enamel",
     "Orange",
     "LED",
@@ -128,6 +128,19 @@ pub(crate) const MATERIALS: [&str; 13] = [
     "Zinc",
     "Glass",
     "Opal",
+    "Wood",
+    "Brick",
+    "Patina",
+    "Asphalt",
+    "Rock",
+    "Leaves",
+    "Tiles",
+    "Plaster",
+    "Gravel",
+    "Boards",
+    "Grass",
+    "Cobbles",
+    "Water",
 ];
 pub(crate) const DEBUG: [&str; 9] = [
     "Shaded",
@@ -179,6 +192,7 @@ impl Subject {
     }
 }
 
+mod environments;
 mod placement;
 pub(crate) use placement::{History, Placement};
 use tiny_throttle::world::{PROBES, editor};
@@ -191,6 +205,7 @@ pub(crate) enum Bake {
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) struct Bookmark {
+    place: Place,
     camera: Camera,
     workspace: Workspace,
     subject: Subject,
@@ -208,6 +223,10 @@ pub(crate) struct Look {
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) struct Preview {
+    drafts: [Option<environments::Draft>; Place::ALL.len()],
+    pub launch: usize,
+    pub time: f32,
+    pub playing: bool,
     pub workspace: Workspace,
     pub sample: Subject,
     pub settings: StudioSettings,
@@ -216,6 +235,7 @@ pub(crate) struct Preview {
     pub probes: [[f32; 4]; 6],
     pub probe: usize,
     pub editing_probes: bool,
+    pub palette_open: bool,
     pub camera: Camera,
     model: Camera,
     swatch: Camera,
@@ -235,6 +255,10 @@ impl Default for Preview {
     fn default() -> Self {
         let camera = Angle::ThreeQuarter.into();
         Self {
+            drafts: [None; Place::ALL.len()],
+            launch: 0,
+            time: 0.,
+            playing: false,
             workspace: Workspace::Model,
             sample: Subject::Swatch,
             settings: StudioSettings::default(),
@@ -243,6 +267,7 @@ impl Default for Preview {
             probes: PROBES,
             probe: 0,
             editing_probes: false,
+            palette_open: false,
             camera,
             model: camera,
             swatch: camera,
@@ -277,12 +302,24 @@ impl Preview {
     }
     pub(crate) fn switch(&mut self, workspace: Workspace, sample: Subject) {
         *self.stored_camera() = self.camera;
+        self.palette_open = false;
         self.workspace = workspace;
         self.sample = sample;
         self.camera = *self.stored_camera();
+        if self.subject() != Subject::World {
+            self.stop_tour();
+        }
         if workspace == Workspace::Material && self.settings.roughness < 0. {
             self.settings.select_material(self.settings.material);
         }
+    }
+
+    pub(crate) fn authored(&mut self) {
+        let default = StudioSettings::default();
+        self.settings.roughness = default.roughness;
+        self.settings.material = default.material;
+        self.settings.tint = default.tint;
+        self.settings.metallic = default.metallic;
     }
 
     pub(crate) fn gpu(&self) -> StudioSettings {
@@ -295,15 +332,41 @@ impl Preview {
         settings
     }
     pub(crate) fn preset(&mut self, angle: Angle) {
-        self.camera = Camera::preset(angle, self.subject());
+        self.stop_tour();
+        self.camera = if self.subject() == Subject::World {
+            environments::overview(self.settings.place, angle)
+        } else {
+            Camera::preset(angle, self.subject())
+        };
     }
 
     pub(crate) fn view(&self, size: [f32; 2]) -> View {
-        self.camera.view(size, self.subject(), self.blueprint)
+        let mut view = self.camera.view(size, self.subject(), self.blueprint);
+        view.time = self.time;
+        if self.subject() == Subject::Model && self.blueprint {
+            let at = self
+                .settings
+                .place
+                .starts()
+                .get(self.launch)
+                .copied()
+                .unwrap_or_default();
+            let offset = Vec3::from_array(at);
+            view.eye += offset;
+            view.vp *= Mat4::from_translation(-offset);
+            view.body = Mat4::from_translation(offset) * view.body;
+        }
+        view
     }
 
     pub(crate) fn advance(&mut self, seconds: f32) {
         self.phase = (self.phase + seconds * self.rpm * TAU / 60.) % TAU;
+        if self.playing {
+            self.seek(self.time + seconds);
+            if self.time >= environments::LENGTH {
+                self.stop_tour();
+            }
+        }
     }
 
     pub(crate) fn focus_block(&mut self) -> Result<(), String> {
@@ -363,17 +426,20 @@ impl Preview {
 
     pub(crate) fn bookmark(&mut self, second: bool, save: bool) -> Result<(), String> {
         let subject = self.subject();
+        self.stop_tour();
         let [a, b] = &mut self.saved;
         let slot = if second { b } else { a };
         if save {
             *slot = Some(Bookmark {
+                place: self.settings.place,
                 camera: self.camera,
                 workspace: self.workspace,
                 subject,
             });
         } else {
             let saved = slot.ok_or("Save this camera first")?;
-            if saved.subject != subject {
+            self.set_world(saved.place);
+            if saved.subject != subject || saved.workspace != self.workspace {
                 let target = if saved.workspace == Workspace::Material {
                     saved.subject
                 } else {
@@ -395,7 +461,7 @@ impl Preview {
     }
 }
 
-pub(crate) const HELP: &str = "cargo studio [get | workspace model|material|world|lighting | view three-quarter|front|side|top | orbit YAW ELEVATION | zoom FACTOR | fly X Y Z YAW PITCH | bookmark save|recall a|b | scene studio|blueprint | rpm SPEED | diameter MM | phase DEGREES | material NAME | sample swatch|model|world | tint R G B | set PARAMETER VALUE | sun AZIMUTH ELEVATION | tone neutral|agx|tony | stochastic on|off | reflection off|single|local | palette NAME | place [NAME] X Y Z W D H [YAW] | select INDEX | focus | delete | undo | clear | probe INDEX [X Y Z RADIUS] | bloom on|off | shaders | export | debug MODE | profile on|off | bake quick|final | reference | compare | save | load | reload | capture | render [SCRIPT] | proof [SCRIPT] | reset | quit]";
+pub(crate) const HELP: &str = "cargo studio [get | world blueprint|varvet|appelbacken|skaret | shot NAME | launch 1|2|3 | tour on|off|SECONDS | time SECONDS | workspace model|material|world|lighting | view three-quarter|front|side|top | orbit YAW ELEVATION | zoom FACTOR | fly X Y Z YAW PITCH | bookmark save|recall a|b | scene studio|WORLD | rpm SPEED | diameter MM | phase DEGREES | material NAME | sample swatch|model|world | tint R G B | set PARAMETER VALUE | sun AZIMUTH ELEVATION | tone neutral|agx|tony | stochastic on|off | reflection off|single|local | palette NAME | place [NAME] X Y Z W D H [YAW] | select INDEX | focus | delete | undo | clear | probe INDEX [X Y Z RADIUS] | bloom on|off | shaders | export | debug MODE | profile on|off | bake quick|final | reference | compare | save | load | reload | scenery | capture | render [SCRIPT] | proof [SCRIPT] | reset | quit]";
 
 fn number(input: &str, low: f32, high: f32) -> Result<f32, String> {
     input
@@ -417,7 +483,7 @@ pub(crate) fn label(names: &[&'static str], id: u32) -> &'static str {
     names.get(id as usize).copied().unwrap_or("-")
 }
 mod slider;
-pub(crate) use slider::Slider;
+pub(crate) use slider::{Slider, horizontal_limit};
 
 mod script;
 

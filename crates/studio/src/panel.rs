@@ -4,7 +4,7 @@ use crate::{
     preview::{Angle, Bake, DEBUG, MATERIALS, Preview, Slider, Subject, TONES, Workspace, label},
 };
 use rune::{Color, Cx, El, Family, el, row, text};
-use tiny_throttle::world::{PROBES, editor};
+use tiny_throttle::world::editor;
 
 pub(crate) const WIDTH_PX: u32 = 336;
 pub(crate) const HEIGHT_PX: u32 = 626;
@@ -26,8 +26,13 @@ pub(crate) enum Control {
     Profile,
     Sample(Subject),
     Material(bool),
+    Environment,
+    Launch,
+    Tour,
+    Shot(usize),
     Fly,
     Palette,
+    Choice(usize),
     Add,
     Delete,
     Probes,
@@ -67,10 +72,13 @@ impl Panel {
             && a.workspace == b.workspace
             && a.sample == b.sample
             && a.settings == b.settings
+            && a.launch == b.launch
+            && a.playing == b.playing
             && a.placement == b.placement
             && a.probe == b.probe
             && a.probes == b.probes
             && a.editing_probes == b.editing_probes
+            && a.palette_open == b.palette_open
             && a.history.available() == b.history.available()
             && a.profile == b.profile
             && a.camera.preset == b.camera.preset
@@ -115,11 +123,13 @@ impl Panel {
                 row(246., &[Scene]);
             }
             W::Material => {
-                sliders(
-                    189.,
-                    &[Red, Green, Blue, Roughness, Metallic, Normal, Scale, Wear],
-                );
-                row(108., &[Material(false), Material(true)]);
+                if !self.preview.palette_open {
+                    sliders(
+                        189.,
+                        &[Red, Green, Blue, Roughness, Metallic, Normal, Scale, Wear],
+                    );
+                }
+                row(108., &[Material(false), Palette, Material(true)]);
                 row(
                     146.,
                     &[
@@ -130,13 +140,23 @@ impl Panel {
                 );
             }
             W::World => {
-                if !self.preview.placement.objects().is_empty() {
+                if !self.preview.palette_open && !self.preview.placement.objects().is_empty() {
                     sliders(226., &[X, Y, Z, Width, Depth, Height, Yaw]);
                 }
-                row(104., &[Fly, ToggleDebug(7), ToggleDebug(8)]);
+                row(104., &[Environment, Launch, Tour]);
                 row(136., &[Palette, Add, Undo]);
-                if !self.preview.placement.objects().is_empty() {
-                    row(168., &[Block(false), Focus, Delete, Block(true)]);
+                if !self.preview.palette_open {
+                    row(197., &[Fly, ToggleDebug(7), ToggleDebug(8)]);
+                    if self.preview.placement.objects().is_empty() {
+                        row(168., &[View(Angle::ThreeQuarter), View(Angle::Top)]);
+                        for (n, shots) in self.preview.settings.place.shots().chunks(2).enumerate()
+                        {
+                            let pair = [Shot(2 * n), Shot(2 * n + 1)];
+                            row(258. + 32. * n as f32, pair.split_at(shots.len()).0);
+                        }
+                    } else {
+                        row(168., &[Block(false), Focus, Delete, Block(true)]);
+                    }
                 }
             }
             W::Lighting => {
@@ -162,6 +182,20 @@ impl Panel {
                 }
                 row(104., &[Tone, BloomOn, Probes]);
                 row(409., &[BakeScene(Bake::Quick), BakeScene(Bake::Final)]);
+            }
+        }
+        if self.preview.palette_open {
+            let count = if self.preview.workspace == W::Material {
+                MATERIALS.len() + 1
+            } else {
+                editor::COUNT
+            };
+            for start in (0..count).step_by(3) {
+                let choices = [Choice(start), Choice(start + 1), Choice(start + 2)];
+                row(
+                    182. + (start / 3) as f32 * 30.,
+                    choices.split_at((count - start).min(3)).0,
+                );
             }
         }
         row(
@@ -200,23 +234,51 @@ impl Control {
                 let id = (p.settings.material + if next { 1 } else { count - 1 }) % count;
                 p.settings.select_material(id);
             }
-            Fly => p.camera.free = !p.camera.free,
+            Environment => p.next_world(),
+            Launch => {
+                let index = (p.launch + 1) % p.settings.place.starts().len();
+                let _ = p.go_to_start(index);
+            }
+            Tour => p.play(!p.playing),
+            Shot(i) => {
+                if let Some(&shot) = p.settings.place.shots().get(i) {
+                    p.shot(shot);
+                }
+            }
+            Fly => {
+                p.stop_tour();
+                p.camera.free = !p.camera.free;
+            }
             SaveScene | LoadScene => frottle_workers::studio::file_action(self == SaveScene),
-            Palette => p.placement.palette = (p.placement.palette + 1) % editor::COUNT,
+            Palette => p.palette_open = !p.palette_open,
+            Choice(i) => {
+                if p.workspace == Workspace::Material {
+                    if let Ok(id) = u32::try_from(i)
+                        && i < MATERIALS.len()
+                    {
+                        p.settings.select_material(id);
+                    } else {
+                        p.authored();
+                    }
+                } else {
+                    p.placement.palette = i;
+                }
+                p.palette_open = false;
+            }
             Add => {
-                let offset = p.placement.objects().len() as f32;
-                let _ = p.placement.add(
-                    &mut p.history,
-                    4. + 4. * (offset % 8.),
-                    4. + 4. * (offset / 8.).floor(),
-                );
+                p.palette_open = false;
+                p.add_near_view();
             }
             Undo => p.history.undo(&mut p.placement),
             Delete => p.placement.remove(&mut p.history),
             Probes => p.editing_probes = !p.editing_probes,
             Probe(next) => p.probe = (p.probe + if next { 1 } else { 5 }) % 6,
             ResetProbe => {
-                if let Some((value, default)) = p.probes.get_mut(p.probe).zip(PROBES.get(p.probe)) {
+                if let Some((value, default)) = p
+                    .probes
+                    .get_mut(p.probe)
+                    .zip(p.settings.place.probes().get(p.probe))
+                {
                     *value = *default;
                 }
             }
@@ -253,7 +315,7 @@ impl Control {
             View(Angle::Top) => "Top",
             Scene => {
                 if p.blueprint {
-                    "Scene    /    Blueprint"
+                    p.settings.place.name()
                 } else {
                     "Scene    /    Studio"
                 }
@@ -262,6 +324,16 @@ impl Control {
             Sample(Subject::Swatch) => "Swatch",
             Material(false) => "‹   Previous",
             Material(true) => "Next    ›",
+            Environment => p.settings.place.name(),
+            Shot(i) => p.settings.place.shots().get(i).map_or("", |s| s.0),
+            Launch => p.launch_title(),
+            Tour => {
+                if p.playing {
+                    "Pause tour"
+                } else {
+                    "Tour"
+                }
+            }
             Fly => {
                 if p.camera.free {
                     "Free flight"
@@ -272,7 +344,12 @@ impl Control {
             ToggleDebug(6) => "Probe field",
             ToggleDebug(7) => "Collision",
             ToggleDebug(_) => "LOD",
+            Palette if p.workspace == Workspace::Material => "Finishes",
             Palette => editor::preset(p.placement.palette).0,
+            Choice(i) if p.workspace == Workspace::Material => {
+                MATERIALS.get(i).copied().unwrap_or("Authored")
+            }
+            Choice(i) => editor::preset(i).0,
             Add => "Add",
             Undo => "Undo",
             Delete => "Delete",
@@ -343,11 +420,24 @@ impl Control {
     }
 
     fn active(self, p: &Preview) -> bool {
+        if let Choice(i) = self {
+            return if p.workspace == Workspace::Material {
+                if p.settings.roughness < 0. {
+                    i == MATERIALS.len()
+                } else {
+                    i == p.settings.material as usize
+                }
+            } else {
+                i == p.placement.palette
+            };
+        }
         matches!(self, Tab(w) if w == p.workspace)
+            || (self == Palette && p.palette_open)
             || matches!(self, View(v) if Some(v) == p.camera.preset)
             || matches!(self, Sample(s) if s == p.sample)
             || matches!(self, ToggleDebug(id) if id == p.settings.debug)
-            || (self == Fly && p.camera.free)
+            || (self == Fly && p.camera.free && !p.playing)
+            || (self == Tour && p.playing)
             || (self == Profile && p.profile)
     }
 
@@ -380,8 +470,19 @@ pub(crate) fn layout(s: &Panel, _: &mut Cx<Panel>) -> El {
     let mut p = s.preview;
     let heading = match p.workspace {
         Workspace::Model => "FREESTYLE".to_owned(),
+        Workspace::Material if p.settings.roughness < 0. => "AUTHORED".to_owned(),
         Workspace::Material => label(&MATERIALS, p.settings.material).to_uppercase(),
-        Workspace::World => "PRECISION LAB".to_owned(),
+        Workspace::World
+            if let Some(selected) = p.placement.objects().get(p.placement.selected) =>
+        {
+            format!(
+                "{} {} / {}",
+                editor::preset(selected.kind).0.to_uppercase(),
+                p.placement.selected + 1,
+                p.placement.objects().len()
+            )
+        }
+        Workspace::World => p.settings.place.name().to_uppercase(),
         Workspace::Lighting if p.editing_probes => format!("PROBE {} / 6", p.probe + 1),
         Workspace::Lighting => "SUN & SKY".to_owned(),
     };
@@ -452,7 +553,15 @@ pub(crate) fn layout(s: &Panel, _: &mut Cx<Panel>) -> El {
         } else {
             if matches!(
                 id,
-                Debug | Tone | Reflection | Scene | Stochastic | Fly | Palette | Probes
+                Debug
+                    | Tone
+                    | Reflection
+                    | Scene
+                    | Stochastic
+                    | Fly
+                    | Palette
+                    | Probes
+                    | Environment
             ) {
                 panel = panel.child(
                     text("›")
@@ -461,12 +570,13 @@ pub(crate) fn layout(s: &Panel, _: &mut Cx<Panel>) -> El {
                         .absolute(x + w - 16., y + 5.),
                 );
             }
-            panel = panel.child(
-                text(id.caption(&p))
-                    .font(font)
-                    .color(ink)
-                    .absolute(x + 7., y + 5.),
-            );
+            let mut caption = id.caption(&p).to_owned();
+            if matches!(id, Shot(_))
+                && let Some(first) = caption.get_mut(..1)
+            {
+                first.make_ascii_uppercase();
+            }
+            panel = panel.child(text(caption).font(font).color(ink).absolute(x + 7., y + 5.));
         }
     }
     let r = s.readout;
@@ -483,26 +593,18 @@ pub(crate) fn layout(s: &Panel, _: &mut Cx<Panel>) -> El {
             );
         }
     }
-    if p.workspace == Workspace::World {
-        let count = p.placement.objects().len();
-        let selection = if count == 0 {
-            "Right-click to place".into()
-        } else {
-            format!(
-                "{} {} of {}",
-                p.placement
-                    .objects()
-                    .get(p.placement.selected)
-                    .map_or("", |o| editor::preset(o.kind).0),
-                p.placement.selected + 1,
-                count
-            )
-        };
+    if p.workspace == Workspace::World && !p.palette_open && p.placement.objects().is_empty() {
         panel = panel.child(
-            text(format!("{selection}     ·     {} colliders", r.objects))
+            text("CAMERAS")
                 .font(small)
                 .color(muted)
-                .absolute(INSET + 8., 201.),
+                .absolute(INSET + 8., 236.),
+        );
+        panel = panel.child(
+            text(format!("{} colliders", r.objects))
+                .font(small)
+                .color(muted)
+                .absolute(INSET + 8., 432.),
         );
     }
     let status = if r.shader_error {
@@ -556,7 +658,7 @@ mod tests {
         }
         assert_eq!(p.settings.material, 0);
         Material(false).apply(&mut p, 0.);
-        assert_eq!(label(&MATERIALS, p.settings.material), "Opal");
+        assert_eq!(label(&MATERIALS, p.settings.material), "Water");
         Ok(())
     }
 
@@ -573,6 +675,8 @@ mod tests {
             Add.apply(&mut s.preview, 0.);
             for editing in [false, true] {
                 s.preview.editing_probes = editing;
+                s.preview.palette_open =
+                    editing && matches!(workspace, Workspace::World | Workspace::Material);
                 s.cells(|c, x, y, w| {
                     assert_eq!(s.hit(x + w * 0.5, y + 14.), Some(c));
                     assert!(x >= 0. && x + w <= WIDTH && y >= 0. && y + 29. <= HEIGHT);

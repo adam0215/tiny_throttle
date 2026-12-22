@@ -108,7 +108,7 @@ impl Guides {
                 let Some(&[x, y, z, scale]) = p.probes.get(p.probe) else {
                     return;
                 };
-                let half = tiny_throttle::world::probe_half_extents(p.probe, scale);
+                let half = p.settings.place.probe_half_extents(p.probe, scale);
                 Mat4::from_scale_rotation_translation(half, Quat::IDENTITY, Vec3::new(x, y, z))
             }
             Workspace::World => {

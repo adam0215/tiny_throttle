@@ -2,6 +2,7 @@ use crate::{
     panel::{Control, HEIGHT, Panel, WIDTH},
     preview::{Angle, Preview, Subject, Workspace},
 };
+use frottle_flight::Course;
 use sdl3::{
     event::{Event, WindowEvent},
     keyboard::{Keycode, Scancode},
@@ -29,7 +30,8 @@ impl Input {
 
     pub(crate) fn travel(&mut self, dt: f32) {
         let p = &mut self.panel.preview;
-        if p.camera.free && p.subject() == Subject::World {
+        if p.camera.free && p.subject() == Subject::World && self.motion.iter().any(|&v| v) {
+            p.stop_tour();
             let [w, s, a, d, q, e, shift] = self.motion.map(f32::from);
             let step = dt.min(0.06) * if shift > 0. { 32. } else { 9. };
             p.camera
@@ -47,14 +49,24 @@ impl Input {
         }
     }
 
-    fn pick(p: &mut Preview, x: f32, y: f32, width: f32, height: f32, place: bool) {
+    fn pick(
+        p: &mut Preview,
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
+        place: bool,
+        course: Course<'_>,
+    ) {
         let v = p.view([width, height]);
-        let near = v.vp.inverse().project_point3(glam::Vec3::new(
-            2. * x / width - 1.,
-            1. - 2. * y / height,
-            0.5,
-        ));
-        let ray = (near - v.eye).normalize_or_zero();
+        let near = (v.vp * glam::Mat4::from_translation(v.eye))
+            .inverse()
+            .project_point3(glam::Vec3::new(
+                2. * x / width - 1.,
+                1. - 2. * y / height,
+                0.5,
+            ));
+        let ray = near.normalize_or_zero();
         if !place {
             let nearest = p
                 .placement
@@ -71,13 +83,42 @@ impl Input {
         if ray.z >= -0.001 || v.eye.z <= 0. {
             return;
         }
-        let ground = v.eye - ray * (v.eye.z / ray.z);
-        if ground.is_finite() && ground.abs().max_element() <= 100. {
-            let _ = p.placement.add(&mut p.history, ground.x, ground.y);
+        // A short sequence of swept rays handles the terrain height field
+        // and existing structures without tunnelling through the foreground.
+        let mut start = v.eye;
+        for _ in 0..64 {
+            let end = start + ray * 16.;
+            let hit = course.clearance(start.into(), end.into(), 0.);
+            if hit < 1. {
+                let mut ground = start.lerp(end, hit);
+                ground.z = ground.z.max(0.);
+                let bound = crate::preview::horizontal_limit(p.settings.place);
+                if ground.is_finite()
+                    && ground.truncate().abs().max_element() <= bound
+                    && (0. ..=90.).contains(&ground.z)
+                {
+                    let _ = p.add_at(ground);
+                }
+                return;
+            }
+            if end.z < 0. {
+                return;
+            }
+            start = end;
         }
     }
 
-    pub(crate) fn event(&mut self, event: Event, (w, h): (u32, u32)) -> bool {
+    #[cfg(test)]
+    fn event(&mut self, event: Event, size: (u32, u32)) -> bool {
+        self.event_at(event, size, Course::default())
+    }
+
+    pub(crate) fn event_at(
+        &mut self,
+        event: Event,
+        (w, h): (u32, u32),
+        course: Course<'_>,
+    ) -> bool {
         let left = w as f32 - WIDTH;
         let top = (h as f32 - HEIGHT) * 0.5;
         if let Event::KeyDown {
@@ -132,11 +173,12 @@ impl Input {
                 ..
             } => {
                 if x < left {
+                    p.stop_tour();
                     if clicks == 2 {
                         p.preset(Angle::ThreeQuarter);
                     } else {
                         if p.workspace == Workspace::World {
-                            Self::pick(p, x, y, left, h as f32, false);
+                            Self::pick(p, x, y, left, h as f32, false, course);
                         } else if p.workspace == Workspace::Lighting && p.editing_probes {
                             crate::guides::pick(p, [left, h as f32], glam::Vec2::new(x, y));
                         }
@@ -158,13 +200,16 @@ impl Input {
                 y,
                 ..
             } if x < left && p.workspace == Workspace::World => {
-                Self::pick(p, x, y, left, h as f32, true)
+                Self::pick(p, x, y, left, h as f32, true, course)
             }
             Event::MouseButtonDown {
                 mouse_btn: MouseButton::Middle,
                 x,
                 ..
-            } if x < left => self.drag = Some(Drag::Pan),
+            } if x < left => {
+                p.stop_tour();
+                self.drag = Some(Drag::Pan)
+            }
             Event::MouseButtonUp { .. } => self.drag = None,
             Event::MouseMotion { x, xrel, yrel, .. } => {
                 self.panel.hover = hover;
@@ -191,7 +236,10 @@ impl Input {
                 repeat: false,
                 ..
             } => match k {
-                Keycode::F if p.subject() == Subject::World => p.camera.free = !p.camera.free,
+                Keycode::F if p.subject() == Subject::World => Control::Fly.apply(p, 0.),
+                Keycode::M if p.subject() == Subject::World => p.next_world(),
+                Keycode::L if p.subject() == Subject::World => Control::Launch.apply(p, 0.),
+                Keycode::T if p.subject() == Subject::World => p.play(!p.playing),
                 Keycode::P => p.profile = !p.profile,
                 Keycode::Tab => p.compare(),
                 Keycode::R | Keycode::_1 => p.preset(Angle::ThreeQuarter),

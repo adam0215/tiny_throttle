@@ -54,7 +54,7 @@ impl Inspector {
         // During drag, update the ruler, then bake once on release.
         let geometry = self.applied.objects() != p.placement.objects();
         let probes = self.probes.unwrap_or(tiny_throttle::world::PROBES) != p.probes;
-        let changed = geometry || probes;
+        let changed = geometry || probes || world.place() != p.settings.place;
         self.readout.placing = changed && dragging;
         if !self.readout.placing && (changed || p.bake.is_some()) {
             let bake = p.bake.take().unwrap_or(Bake::Quick);
@@ -71,7 +71,8 @@ impl Inspector {
             *baked_sun = sun;
         }
         self.readout.stale = *baked_sun != sun;
-        self.readout.objects = world.boxes().len();
+        let course = world.course();
+        self.readout.objects = course.boxes.len() + course.parts.len();
         self.readout.bake = world.stats();
         if self.profiling != p.profile {
             self.profiling = p.profile;

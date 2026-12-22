@@ -105,9 +105,10 @@ fn failed_shader_edit_preserves_pixels_and_accepts_repair() -> Result<(), Error>
     let format = wgpu::TextureFormat::Bgra8UnormSrgb;
     let mut world = World::new(&device, &queue, format, 320, 192);
     let mut p = Preview::default();
-    p.command("workspace world; place Gate 3 6; probe 3 6 8 4 1.4")?;
-    crate::inspector::Inspector::default().sync(&mut world, &device, &queue, false, &mut p);
-    let count = world.boxes().len();
+    p.command("world skaret; shot quay; place Gate -56 6 4.8; probe 3 6 8 4 1.4")?;
+    let mut inspector = crate::inspector::Inspector::default();
+    inspector.sync(&mut world, &device, &queue, false, &mut p);
+    let count = world.course().parts.len();
     let image = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("Shader reload regression"),
         size: wgpu::Extent3d {
@@ -123,6 +124,7 @@ fn failed_shader_edit_preserves_pixels_and_accepts_repair() -> Result<(), Error>
         view_formats: &[],
         texture_binding_view_dimension: None,
     });
+    let view = p.view([320., 192.]);
     let pixels = |world: &World| {
         let mut encoder = device.create_command_encoder(&Default::default());
         let viewport = [320., 192.];
@@ -130,7 +132,7 @@ fn failed_shader_edit_preserves_pixels_and_accepts_repair() -> Result<(), Error>
             &queue,
             &mut encoder,
             &image.create_view(&Default::default()),
-            &p.view(viewport),
+            &view,
             0.,
             viewport,
         );
@@ -138,13 +140,67 @@ fn failed_shader_edit_preserves_pixels_and_accepts_repair() -> Result<(), Error>
         tiny_throttle::readback::rgba(&instance, &device, &queue, &image)
     };
     let before = pixels(&world)?;
+    assert!(world.stage_scenery(&[]).is_err());
+    assert!(pixels(&world)? == before);
+    world.stage_scenery(&World::export_scenery())?;
+    p.bake = Some(crate::preview::Bake::Quick);
+    inspector.sync(&mut world, &device, &queue, false, &mut p);
+    assert!(pixels(&world)? == before);
     let source =
         frottle_workers::studio::shader_source(std::path::Path::new("../../src/world"), SHADERS)?;
     let broken = format!("{source}\n@fragment fn incomplete(");
     assert!(world.reload_shader(&device, &queue, &broken).is_err());
     assert!(pixels(&world)? == before);
     world.reload_shader(&device, &queue, &source)?;
-    assert_eq!(world.boxes().len(), count);
+    assert_eq!(world.place(), tiny_throttle::world::Place::Skaret);
+    assert_eq!(world.course().parts.len(), count);
     assert!(pixels(&world)? == before);
+    Ok(())
+}
+
+#[test]
+#[ignore = "Uses a Metal device to upload all four environments"]
+fn world_switch_replaces_colliders_and_keeps_all_tours_clear() -> Result<(), Error> {
+    use tiny_throttle::world::{Place, optional_features};
+    let instance = wgpu::Instance::default();
+    let adapter = pollster::block_on(instance.request_adapter(&Default::default()))?;
+    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        required_features: optional_features(&adapter),
+        ..Default::default()
+    }))?;
+    let mut world = World::new(
+        &device,
+        &queue,
+        wgpu::TextureFormat::Bgra8UnormSrgb,
+        320,
+        192,
+    );
+    let mut preview = Preview::default();
+    let mut inspector = crate::inspector::Inspector::default();
+    for place in Place::ALL {
+        preview.command(&format!("world {}", place.slug()))?;
+        inspector.sync(&mut world, &device, &queue, false, &mut preview);
+        assert_eq!(world.place(), place);
+        assert_eq!(preview.probes, place.probes());
+        let course = world.course();
+        assert_eq!(
+            inspector.readout.objects,
+            course.boxes.len() + course.parts.len()
+        );
+        for i in 0..3 {
+            preview.go_to_start(i)?;
+            let mut last = preview.view([320., 192.]).eye;
+            for step in 1..=144_u16 {
+                preview.seek(f32::from(step) / 12.);
+                let now = preview.view([320., 192.]).eye;
+                assert_eq!(
+                    course.clearance(last.into(), now.into(), 0.09),
+                    1.,
+                    "{place:?} launch {i} ran into geometry from {last:?} to {now:?}"
+                );
+                last = now;
+            }
+        }
+    }
     Ok(())
 }

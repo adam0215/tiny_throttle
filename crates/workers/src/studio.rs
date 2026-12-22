@@ -64,6 +64,7 @@ pub fn send(command: &str) -> io::Result<String> {
 pub enum Action {
     Command(String),
     Model(Vec<u8>),
+    Scenery(Vec<u8>),
     Shader(String),
 }
 
@@ -79,42 +80,79 @@ fn dispatch(tx: &Sender<Request>, action: Action) -> Result<String, String> {
     result.recv_timeout(TIMEOUT).map_err(|e| e.to_string())?
 }
 
-fn compile_model(tx: &Sender<Request>) -> Result<String, String> {
-    let build = Command::new(env!("CARGO"))
-        .args([
-            "run",
-            "--offline",
-            "--locked",
-            "--quiet",
-            "-j1",
-            "-p",
-            "frottle-studio",
-            "--example",
-            "model",
-        ])
-        .output()
-        .map_err(|e| e.to_string())?;
-    if !build.status.success() {
-        return Err(String::from_utf8_lossy(&build.stderr).into_owned());
-    }
-    dispatch(tx, Action::Model(build.stdout))
+#[derive(Clone, Copy)]
+enum Source {
+    Model,
+    Scenery,
 }
 
-fn modified() -> Option<SystemTime> {
-    let files = fs::read_dir("src/world/mesh")
-        .ok()
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|entry| entry.path())
-        .filter(|p| p.extension().is_some_and(|ext| ext == "rs"));
-    files
-        .chain([
-            "src/world/mesh.rs".into(),
-            "crates/studio/examples/model.rs".into(),
-        ])
-        .filter_map(|path| fs::metadata(path).ok()?.modified().ok())
-        .max()
+impl Source {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Model => "model",
+            Self::Scenery => "scenery",
+        }
+    }
+
+    fn modified(self) -> Option<SystemTime> {
+        let files = match self {
+            Self::Model => [
+                "src/world/mesh",
+                "src/world/mesh.rs",
+                "crates/studio/examples/model.rs",
+            ],
+            Self::Scenery => [
+                "src/world/blueprint",
+                "src/world/blueprint.rs",
+                "crates/studio/examples/scenery.rs",
+            ],
+        };
+        files.into_iter().map(Path::new).filter_map(modified).max()
+    }
+
+    fn compile(self, tx: &Sender<Request>) -> Result<String, String> {
+        let build = Command::new(env!("CARGO"))
+            .args([
+                "run",
+                "--offline",
+                "--locked",
+                "--quiet",
+                "-j1",
+                "-p",
+                "frottle-studio",
+                "--example",
+                self.name(),
+            ])
+            .output()
+            .map_err(|e| e.to_string())?;
+        if !build.status.success() {
+            return Err(String::from_utf8_lossy(&build.stderr).into_owned());
+        }
+        dispatch(
+            tx,
+            match self {
+                Self::Model => Action::Model(build.stdout),
+                Self::Scenery => Action::Scenery(build.stdout),
+            },
+        )
+    }
+}
+
+fn modified(path: &Path) -> Option<SystemTime> {
+    let meta = fs::symlink_metadata(path).ok()?;
+    if meta.is_dir() {
+        // The parent directory's timestamp also changes on deletion.
+        fs::read_dir(path)
+            .ok()?
+            .flatten()
+            .filter_map(|entry| modified(&entry.path()))
+            .chain(meta.modified().ok())
+            .max()
+    } else if meta.is_file() && path.extension().is_some_and(|ext| ext == "rs") {
+        meta.modified().ok()
+    } else {
+        None
+    }
 }
 
 pub fn file_action(save: bool) {
@@ -161,7 +199,8 @@ fn serve(mut stream: UnixStream, tx: &Sender<Request>, shaders: &[&str]) -> io::
         return Ok(());
     }
     let result = match command.as_str() {
-        "reload" => compile_model(tx),
+        "reload" => Source::Model.compile(tx),
+        "scenery" => Source::Scenery.compile(tx),
         "shaders" => reload_shader(tx, shaders),
         "save" => dispatch(tx, Action::Command("export".into())).and_then(|text| {
             fs::write(SCENE, text).map_err(|e| e.to_string())?;
@@ -191,7 +230,7 @@ pub fn start(shaders: &'static [&'static str]) -> io::Result<Receiver<Request>> 
     let (tx, rx) = mpsc::channel();
     let watch = tx.clone();
     thread::spawn(move || {
-        let mut last = modified();
+        let mut sources = [Source::Model, Source::Scenery].map(|s| (s, s.modified()));
         let mut shader_times = shader_revision(shaders);
         let edit_time = || fs::metadata(EDIT).ok()?.modified().ok();
         let mut edited = edit_time();
@@ -222,14 +261,17 @@ pub fn start(shaders: &'static [&'static str]) -> io::Result<Receiver<Request>> 
                     }
                 }
             }
-            let next = modified();
-            if next != last && next.is_some() {
-                last = next;
+            for (source, last) in &mut sources {
+                let next = source.modified();
+                if next == *last || next.is_none() {
+                    continue;
+                }
+                *last = next;
                 thread::sleep(Duration::from_millis(180));
-                if modified() == last {
-                    match compile_model(&watch) {
+                if source.modified() == *last {
+                    match source.compile(&watch) {
                         Ok(state) => eprintln!("Reloaded {state}"),
-                        Err(e) => eprintln!("Keeping previous model. {e}"),
+                        Err(e) => eprintln!("Keeping previous {}. {e}", source.name()),
                     }
                 }
             }
