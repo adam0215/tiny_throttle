@@ -205,7 +205,21 @@ fn gpu_ready(instance: &wgpu::Instance, queue: &wgpu::Queue, startup: Instant) {
     );
 }
 
+fn laps(value: Option<&str>) -> Result<usize, Error> {
+    let count = option("TT_LAPS", value, 1, 120)?;
+    if count == 0 {
+        return Err("TT_LAPS must be positive".into());
+    }
+    Ok(usize::try_from(count)?)
+}
+
 pub(super) fn run(benchmark: bool) -> Result<(), Error> {
+    let runs = if benchmark {
+        let raw = std::env::var_os("TT_LAPS");
+        laps(raw.as_deref().map(|v| v.to_str().unwrap_or("")))?
+    } else {
+        1
+    };
     let settings = settings()?;
     let startup = Instant::now();
     let instance = wgpu::Instance::default();
@@ -233,14 +247,20 @@ pub(super) fn run(benchmark: bool) -> Result<(), Error> {
         capture(&instance, &renderer, &target, "target/rates.png")?;
         s.menu = Some(crate::menu::Menu::default());
     }
-    let mut samples = Vec::with_capacity(SAMPLES);
+    let mut samples = Vec::with_capacity(SAMPLES * runs);
     let mut previous = Instant::now();
     let frames = if benchmark {
         WARMUP + SAMPLES
     } else {
         CHASE + 1
     };
-    for frame in 0..frames {
+    // Keep the same device, caches and targets hot. Replay the lead-in on
+    // every lap so all measured sections cover identical camera poses.
+    for step in 0..frames * runs {
+        let frame = step % frames;
+        if frame == 0 && step != 0 {
+            s = Session::new(Settings::default());
+        }
         if !benchmark && frame == 3 {
             s.settings.camera.tilt = 0.;
         }
@@ -297,7 +317,8 @@ pub(super) fn run(benchmark: bool) -> Result<(), Error> {
     if benchmark {
         frottle_workers::write_samples("target/frames.json", &samples)?;
         println!(
-            "{SAMPLES} completed offscreen frames at {WIDTH}x{HEIGHT}, serial GPU completion. Run cargo lab budget target/frames.json"
+            "{} completed offscreen frames at {WIDTH}x{HEIGHT}, serial GPU completion. Run cargo lab budget target/frames.json",
+            samples.len()
         );
     }
     Ok(())
@@ -318,6 +339,15 @@ fn capture(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sustained_run_is_bounded_and_opt_in() -> Result<(), Error> {
+        assert_eq!(laps(None)?, 1);
+        assert_eq!(laps(Some("10"))?, 10);
+        assert!(laps(Some("0")).is_err());
+        assert!(laps(Some("121")).is_err());
+        Ok(())
+    }
 
     #[test]
     fn through_the_opening_gates() -> Result<(), Error> {

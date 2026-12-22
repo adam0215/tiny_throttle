@@ -28,7 +28,9 @@ The control loop runs at 500 Hz. The default roll, pitch and yaw limits are 850,
 
 ## Precision Lab
 
-Blueprint keeps the original flight lines and 74 collision shapes. The scenery uses coated steel, epoxy, glass, illuminated gates and a layered mountain skyline. Local reflections use a single corrected cubemap inside each zone and blend into the shared map at its edges. The six captures contain fixed scenery. Moving aircraft cast a separate shadow.
+Blueprint keeps the original flight lines and 74 collision shapes. The scenery uses coated steel, epoxy, glass, illuminated gates and a layered mountain skyline. A spatial index selects one parallax-corrected reflection where possible and blends overlapping volumes. Six static captures include the lit terrain and sky. Adaptive irradiance bricks refine the volume near geometry, while stationary surfaces use directional charts and a separate contact bake. The aircraft casts its silhouette on the floor and structures. Fast rotors use time-averaged coverage.
+
+The renderer resolves the 4× multisampled scene in linear RGBA16F. Three downsampled bloom levels feed the display transform before the HUD. Material controls and the selected tone curve are shared between the game and Studio’s Blueprint preview.
 
 The simulator builds lighting locally on startup. It keeps independent quick and final caches in `~/Library/Caches/Tiny Throttle/Lighting`. Sun edits reuse the visibility field and floor contacts. Surface mipmaps have their own cache. Metal regenerates the captures on launch. In Studio, geometry edits reuse the sky when lighting and quality match. [Studio controls](crates/studio/README.md) include material previews, placement, lighting and A/B comparisons.
 
@@ -43,15 +45,16 @@ Use rustup, Xcode command line tools, Python 3.11+ and Homebrew. Rustup reads th
 | Full local suite without a graphics device | `scripts/check` |
 | Flight recordings and expected outcomes | `cargo lab check` |
 | Tick-level actuator and pose trace | `cargo lab trace scenarios/freestyle.json` |
+| Prepare and verify CPU lighting and surface caches | `cargo fly --bake final` or `cargo fly --bake quick 32 16` (azimuth and elevation in degrees) |
 | Metal screenshots under target/ | `cargo fly --capture` |
 | Temporary 180-frame SDL3 window with sound and camera switch | `cargo fly --window-test` |
 | GPU timestamps and paired stage costs | `cargo fly --profile` |
 | Alternating runway light measurements, three runs each | `scripts/check-lighting` |
 | Unpaced Metal benchmark | `cargo fly --bench && cargo lab budget target/frames.json` |
 
-For offscreen runs, prefix the command with `TT_REFLECTION=0` (off), `1` (single) or `2` (local). `TT_TONE=0/1/2` selects Khronos Neutral, an AgX approximation or [Tony McMapface](https://github.com/h3r2tic/tony-mc-mapface). `TT_STOCHASTIC=1` selects a fixed importance sample per runway tile (the flight default). Use `0` for the filtered sum. `TT_DEBUG=1` through `8` shows albedo, normals, roughness, indirect lighting, sunlight, probes, collision shapes or LOD. Example command `TT_TONE=2 cargo fly --capture`.
+For offscreen runs, use `TT_BLOOM=0` to skip the halo passes. Prefix the command with `TT_REFLECTION=0` (off), `1` (single) or `2` (local). `TT_TONE=0/1/2` selects Khronos Neutral, an analytic AgX variant or [Tony McMapface](https://github.com/h3r2tic/tony-mc-mapface). `TT_STOCHASTIC=1` selects a fixed importance sample per runway tile (the flight default). Use `0` for the filtered sum. `TT_DEBUG=1` through `8` shows albedo, normals, roughness, indirect lighting, sunlight, probes, collision shapes or LOD. Example command `TT_TONE=2 cargo fly --capture`.
 
-The game renders at the window’s native pixel density. The offscreen benchmark flies through four gates, turns and returns. It discards 60 warmup frames and records 600 consecutive completions at 2560 × 1440 with 4× MSAA, waiting for the GPU after each submission. It covers physics, view, HUD and rendering. The window test separately measures 120 paced intervals after warmup. Neither measures physical input-to-photon delay.
+The game renders at the window’s native pixel density. The offscreen benchmark flies through four gates, turns and returns. It discards 60 warmup frames and records 600 consecutive completions at 2560 × 1440 with 4× MSAA, waiting for the GPU after each submission. It covers physics, view, HUD and rendering. `TT_LAPS=10 cargo fly --bench` replays ten laps on the same renderer, with the same warmup per lap and 6,000 measured frames. The allowed range is 1–120. The window test separately measures 120 paced intervals after warmup. Neither measures physical input-to-photon delay.
 
 The internal target requires mean and p95 below 14.29 ms (70 FPS). The public goal is 60 FPS. Compare optimized builds on the same display and thermal conditions. The in-game diagnostics show the last 120 frame intervals, simulation and CPU submission times, sampled queue completion including callback delay, latest USB report age and discarded simulation time. A stationary controller can go a long time without a new report.
 
