@@ -1,0 +1,13 @@
+{
+  "name": "thread-gap-and-hit-thin-wall",
+  "position_m": [0, 0, 2],
+  "velocity_mps": [50, 0, 0],
+  "boxes": [
+    {"id": 1, "min_m": [1, -3, 0], "max_m": [2, -0.5, 5]},
+    {"id": 2, "min_m": [1, 0.5, 0], "max_m": [2, 3, 5]},
+    {"id": 3, "min_m": [3.04, -3, 0], "max_m": [3.05, 3, 5], "first_contact_tick": 31}
+  ],
+  "segments": [
+    {"ticks": 32, "throttle": 0.25, "expect": {"position_m": [3.2, 0, 2], "tolerance": 0.0001}}
+  ]
+}

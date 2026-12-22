@@ -1,0 +1,12 @@
+{
+  "name": "yaw-while-hovering",
+  "position_m": [0, 0, 2],
+  "segments": [
+    {
+      "ticks": 250,
+      "throttle": 0.25,
+      "rates_dps": [0, 0, 180],
+      "expect": {"forward": [0, 1, 0], "up": [0, 0, 1], "position_m": [0, 0, 2], "tolerance": 0.0001}
+    }
+  ]
+}
