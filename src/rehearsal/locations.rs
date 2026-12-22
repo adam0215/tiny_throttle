@@ -1,0 +1,65 @@
+//! Named views give art reviews the same rays in game, Studio and regression runs.
+use super::{Error, FORMAT, HEIGHT, Renderer, WIDTH, capture, gpu_ready, target};
+use crate::world::{Place, Shot, View};
+use glam::{Mat4, Vec3, camera::rh::view};
+use std::time::Instant;
+
+pub(super) fn selected() -> Result<Place, Error> {
+    match std::env::var("TT_WORLD") {
+        Ok(name) => Place::named(&name).ok_or_else(|| {
+            format!("Unknown world {name:?}. Choose blueprint, varvet, appelbacken or skaret.")
+                .into()
+        }),
+        Err(std::env::VarError::NotPresent) => Ok(Place::Blueprint),
+        Err(e) => Err(e.into()),
+    }
+}
+
+fn camera(shot: Shot, time: f32) -> View {
+    let (_, from, to, fov) = shot;
+    let eye = Vec3::from_array(from);
+    View {
+        eye,
+        showcase: false,
+        fpv: true,
+        vp: View::projection(fov, WIDTH as f32 / HEIGHT as f32)
+            * view::look_at_mat4(eye, to.into(), Vec3::Z),
+        body: Mat4::from_translation(eye - Vec3::X * 3.),
+        time,
+        rpm: [0.; 4],
+    }
+}
+
+pub(crate) fn gallery() -> Result<(), Error> {
+    let settings = super::settings()?;
+    let place = settings.place;
+    let requested = std::env::args().nth(2);
+    let start = Instant::now();
+    let instance = wgpu::Instance::default();
+    let adapter = pollster::block_on(instance.request_adapter(&Default::default()))?;
+    let r = Renderer::new(&adapter, FORMAT, [WIDTH, HEIGHT], settings)?;
+    let target = target(&r.device);
+    let view = target.create_view(&Default::default());
+    gpu_ready(&instance, &r.queue, start);
+    let mut frames = 0;
+    for &shot in place.shots() {
+        if requested.as_ref().is_some_and(|name| name != shot.0) {
+            continue;
+        }
+        let mut encoder = r.device.create_command_encoder(&Default::default());
+        r.world
+            .draw(&r.queue, &mut encoder, &view, &camera(shot, 4.));
+        r.queue.submit([encoder.finish()]);
+        capture(
+            &instance,
+            &r,
+            &target,
+            &format!("target/{}-{}.png", place.slug(), shot.0),
+        )?;
+        frames += 1;
+    }
+    if frames == 0 {
+        return Err(format!("Unknown view {requested:?} for {}", place.name()).into());
+    }
+    Ok(())
+}

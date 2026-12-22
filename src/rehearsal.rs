@@ -1,4 +1,5 @@
 //! Explicit, offscreen verification only. The interactive loop never waits for readback.
+pub(crate) mod locations;
 pub(crate) mod profile;
 use crate::{
     Error,
@@ -57,7 +58,10 @@ fn pilot(frame: usize, s: &Session) -> Buttons {
             ..Buttons::default()
         };
     }
-    let [_, y, z] = s.quad.position_m();
+    let [_, mut y, mut z] = s.quad.position_m();
+    let [_, y0, z0] = s.settings.place().launch(s.settings.start);
+    y -= y0;
+    z -= z0 - 0.12;
     let [vx, vy, vz] = s.quad.velocity_mps();
     let rotation = Quat::from_array(s.quad.orientation_xyzw());
     let up = rotation * Vec3::Z;
@@ -101,6 +105,13 @@ fn pilot(frame: usize, s: &Session) -> Buttons {
     }
 }
 
+fn flight_session(place: crate::world::Place) -> Session {
+    let mut settings = Settings::default();
+    // The promenade offers a full-speed two-way line at ordinary FPV height.
+    settings.launch(place, u8::from(place == crate::world::Place::Skaret));
+    Session::new(settings)
+}
+
 fn fly(s: &mut Session, frame: usize, boxes: Course<'_>) -> Result<(), Error> {
     if frame == ENTER_CHASE {
         s.settings.camera.boom = 2.;
@@ -111,14 +122,14 @@ fn fly(s: &mut Session, frame: usize, boxes: Course<'_>) -> Result<(), Error> {
     if s.quad.crashed() || (frame >= WARMUP && s.height < 0.5) {
         return Err(format!("Flight interrupted at frame {frame}, x={x:.2} m").into());
     }
-    if frame == RETURN_TO_FPV && x <= 60. {
+    if frame == RETURN_TO_FPV && x <= s.settings.place().launch(s.settings.start)[0] + 60. {
         return Err("Flight did not reach the fourth gate".into());
     }
     Ok(())
 }
 
 fn bake_settings(args: &[String]) -> Result<(Quality, StudioSettings), Error> {
-    let mut settings = StudioSettings::default();
+    let mut settings = locations::selected()?.lighting();
     let (quality, sun) = match args {
         [] => (Quality::Quality, &[][..]),
         [level, sun @ ..] if level == "quick" => (Quality::Quick, sun),
@@ -174,7 +185,7 @@ fn settings() -> Result<StudioSettings, Error> {
             max,
         )
     };
-    let defaults = StudioSettings::default();
+    let defaults = locations::selected()?.lighting();
     let selected = StudioSettings {
         reflection: read("TT_REFLECTION", defaults.reflection, 2)?,
         bloom: f32::from(read("TT_BLOOM", 1, 1)? == 1),
@@ -244,7 +255,7 @@ pub(super) fn run(benchmark: bool) -> Result<(), Error> {
     let target = target(&renderer.device);
     let view = target.create_view(&Default::default());
     gpu_ready(&instance, &renderer.queue, startup);
-    let mut s = Session::new(Settings::default());
+    let mut s = flight_session(settings.place);
     if !benchmark && let Some(menu) = &s.menu {
         renderer
             .hud
@@ -275,7 +286,7 @@ pub(super) fn run(benchmark: bool) -> Result<(), Error> {
     for step in 0..frames * runs {
         let frame = step % frames;
         if frame == 0 && step != 0 {
-            s = Session::new(Settings::default());
+            s = flight_session(settings.place);
         }
         if !benchmark && frame == 3 {
             s.settings.camera.tilt = 0.;
@@ -308,8 +319,9 @@ pub(super) fn run(benchmark: bool) -> Result<(), Error> {
         }
     }
     if !benchmark {
+        let [x, y, z] = settings.place.launch(s.settings.start);
         let mut drop = Session::new(Settings {
-            spawn: Some(([0., 0., 6.], 0.)),
+            spawn: Some(([x, y, z + 5.88], 0.)),
             ..Default::default()
         });
         drop.update(
@@ -332,6 +344,10 @@ pub(super) fn run(benchmark: bool) -> Result<(), Error> {
     }
     if benchmark {
         frottle_workers::write_samples("target/frames.json", &samples)?;
+        frottle_workers::write_samples(
+            &format!("target/{}-frames.json", settings.place.slug()),
+            &samples,
+        )?;
         println!(
             "{} completed offscreen frames at {WIDTH}x{HEIGHT}, serial GPU completion. Run cargo lab budget target/frames.json",
             samples.len()
@@ -380,6 +396,19 @@ mod tests {
         assert_eq!(laps(Some("10"))?, 10);
         assert!(laps(Some("0")).is_err());
         assert!(laps(Some("121")).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn loaded_worlds_keep_the_rehearsal_line_open() -> Result<(), Error> {
+        for place in crate::world::Place::ALL {
+            let course = crate::world::TestSite::for_place(place);
+            let mut s = flight_session(place);
+            for tick in 0..WARMUP + SAMPLES {
+                fly(&mut s, tick, course.course())
+                    .map_err(|e| format!("{} {:?}: {e}", place.name(), s.quad.position_m()))?;
+            }
+        }
         Ok(())
     }
 

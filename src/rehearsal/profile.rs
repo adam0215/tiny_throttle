@@ -1,8 +1,6 @@
 //! Offscreen only. Re-render each sampled pose in seven configurations, rotating
 //! their order to avoid giving the same stage the coldest cache every time.
-use super::{
-    Error, FORMAT, HEIGHT, SAMPLES, STEP, Session, Settings, WARMUP, WIDTH, fly, settings, target,
-};
+use super::{Error, FORMAT, HEIGHT, SAMPLES, STEP, WARMUP, WIDTH, fly, settings, target};
 use crate::{hud::Hud, metrics::Metrics};
 use std::time::Instant;
 use tiny_throttle::world::{World, optional_features};
@@ -120,7 +118,7 @@ pub(crate) fn run() -> Result<(), Error> {
     let texture = target(&device);
     let target = texture.create_view(&Default::default());
     super::gpu_ready(&instance, &queue, startup);
-    let mut session = Session::new(Settings::default());
+    let mut session = super::flight_session(settings.place);
 
     let period = f64::from(queue.get_timestamp_period());
     let timers = (features.contains(wgpu::Features::TIMESTAMP_QUERY) && period > 0.)
