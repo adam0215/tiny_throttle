@@ -68,6 +68,8 @@ pub(super) fn render(args: &str) -> Result<(), Error> {
                 hover: None,
                 readout: stats.readout,
             },
+            viewport,
+            panel_width,
         )?;
         layer.draw(
             &mut encoder,

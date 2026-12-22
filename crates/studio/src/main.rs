@@ -1,3 +1,4 @@
+mod guides;
 mod input;
 mod inspector;
 mod layer;
@@ -150,9 +151,9 @@ fn run() -> Result<(), Error> {
             surface.configure(&device, &config);
             world.resize(&device, width, height);
         }
-        layer.update(&queue, input.panel)?;
         let panel_width = (panel::WIDTH * width as f32 / window.size().0 as f32).round();
         let viewport = [width as f32 - panel_width, height as f32];
+        layer.update(&queue, input.panel, viewport, panel_width)?;
         let view = p.view(viewport);
         let draw = |texture: &wgpu::Texture| {
             let target = texture.create_view(&Default::default());

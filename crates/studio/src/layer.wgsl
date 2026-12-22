@@ -19,3 +19,15 @@ struct Vertex {
     let pixel = textureSampleLevel(panel, filtering, uv, 0.);
     return vec4f(mix(vec3f(0.005,0.009,0.015),pixel.rgb,pixel.a),1.);
 }
+
+struct Guide {
+    @builtin(position) clip:vec4f,
+    @location(0) accent:f32,
+}
+@vertex fn guide(@location(0) clip:vec4f,@location(1) accent:f32)->Guide {
+    return Guide(clip,accent);
+}
+@fragment fn highlight(i:Guide)->@location(0) vec4f {
+    if i.accent==0. {return vec4f(0.85,0.96,1.,1.);}
+    return vec4f(1.,0.46,0.055,i.accent);
+}

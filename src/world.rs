@@ -20,6 +20,7 @@ use std::f32::consts::TAU;
 use wgpu::util::DeviceExt;
 
 pub use blueprint::editor;
+pub use environment::probe_half_extents;
 pub use mesh::Model;
 pub const PROBES: [[f32; 4]; 6] = environment::CENTERS;
 
@@ -608,8 +609,8 @@ impl World {
     }
 }
 
-// The scene resolves directly into the drawable. Multisample color and depth
-// live only for this pass on tile-based GPUs. Only the baked shadow map persists.
+// Multisample color and depth live only for this pass on tile-based GPUs.
+// Only the linear resolve is needed by bloom and tone mapping.
 fn frame_attachment(
     device: &wgpu::Device,
     width: u32,

@@ -137,6 +137,8 @@ impl Input {
                     } else {
                         if p.workspace == Workspace::World {
                             Self::pick(p, x, y, left, h as f32, false);
+                        } else if p.workspace == Workspace::Lighting && p.editing_probes {
+                            crate::guides::pick(p, [left, h as f32], glam::Vec2::new(x, y));
                         }
                         self.drag = Some(Drag::Orbit);
                     }
@@ -304,6 +306,22 @@ mod tests {
         assert_eq!(input.panel.preview.placement.objects().len(), 1);
         input.event(down(1100., 205.), size);
         assert!(input.panel.preview.placement.objects().is_empty());
+    }
+
+    #[test]
+    fn click_selects_projected_probe() -> Result<(), String> {
+        let mut input = Input::default();
+        let p = &mut input.panel.preview;
+        p.command("workspace lighting; probes on; probe 3")?;
+        let size = [1180. - WIDTH, 720.];
+        let [x, y, z, _] = p.probes[0];
+        let ndc = p.view(size).vp.project_point3(glam::Vec3::new(x, y, z));
+        input.event(
+            down((1. + ndc.x) * size[0] * 0.5, (1. - ndc.y) * size[1] * 0.5),
+            (1180, 720),
+        );
+        assert_eq!(input.panel.preview.probe, 0);
+        Ok(())
     }
 
     #[test]

@@ -8,8 +8,8 @@ Drag to orbit, middle-drag to pan and scroll or pinch to zoom. Double-click or p
 
 - **Model** inspects the airframe. Use **B** to switch between the studio and Blueprint. The low RPM range makes individual blades easy to follow.
 - **Material** previews a finish on a sphere and slab, the airframe or the world. Start with a material, then adjust its tint, roughness, metallic response, normal strength, scale and wear.
-- **World** accepts up to 24 modules. Click the palette name to cycle through them, then **Add** or right-click the ground. Click a placed module to select it by its oriented bounds. Use **Prev** and **Next** for overlapping selections. Edit position, dimensions and yaw with the sliders. Releasing a drag triggers one quick bake. **Undo** rolls back one placement, deletion or transform at a time. Press **F** to fly, drag to aim, move with **WASD**, descend with **Q**, ascend with **E** and hold **Left Shift** for speed.
-- **Lighting** controls the sun, colour temperature, exposure, fog, indirect light, shadows, bloom and tone mapping. Open **Probes** to edit the position and influence radius of each reflection probe, switch reflection modes or change stochastic local lights. A sun angle change leaves the static maps stale until **Quick bake** or **Final bake**. Use Quick to iterate and Final to inspect the result.
+- **World** accepts up to 24 modules. Click the palette name to cycle through them, then **Add** or right-click the ground. Click a placed module to select it by its oriented bounds. Use **Prev** and **Next** for overlapping selections. Edit position, dimensions and yaw with the sliders. The orange outline follows the selected object during a drag. Releasing it triggers one quick bake. **Undo** rolls back one placement, deletion or transform at a time. Press **F** to fly, drag to aim, move with **WASD**, descend with **Q**, ascend with **E** and hold **Left Shift** for speed.
+- **Lighting** controls the sun, colour temperature, exposure, fog, indirect light, shadows, bloom and tone mapping. Open **Probes** to edit the position and influence radius of each reflection probe, switch reflection modes or change stochastic local lights. Click a diamond in the viewport to select a probe. Its orange box marks the outer limit of its local influence. The guides only appear in the inspector and `proof` captures. A sun angle change leaves the static maps stale until **Quick bake** or **Final bake**. Use Quick to iterate and Final to inspect the result.
 
 **Save 1** and **Save 2** remember views. Use **Set A** to pin the current setup, change the scene, then press **Tab** to compare variants from the same camera. **P** enables continuous redraw. The panel reports presentation intervals and CPU submission time in 30-frame batches against the 14.29 ms frame budget. Profiling needs a live window.
 
@@ -75,7 +75,7 @@ The [module library](../../src/world/blueprint/library.rs) supplies the palette 
 
 ## Live shader edits
 
-Save any WGSL file listed in [the renderer](../../src/world.rs) to validate and install a replacement. Run `cargo studio shaders` for a synchronous rebuild. A rejected edit leaves the previous pipeline active. Check the launching terminal for details and `get` for `shader_error`. The Metal regression runs without an open editor.
+Save any WGSL file listed in [the renderer](../../src/world.rs) to validate and install a replacement. Run `cargo studio shaders` for a synchronous rebuild. A rejected edit leaves the previous pipeline active. Successful reloads retain the current camera, model, placements, probes and bake quality. Check the launching terminal for details and `get` for `shader_error`. The Metal regression runs without an open editor.
 
 ```sh
 cargo test -p frottle-studio --bin frottle-studio -- failed_shader_edit --ignored

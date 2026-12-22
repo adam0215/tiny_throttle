@@ -4,6 +4,7 @@ use rune::{Env, Runtime};
 
 pub(crate) struct Layer {
     runtime: Runtime<Panel>,
+    guides: crate::guides::Guides,
     last: Option<Panel>,
     texture: wgpu::Texture,
     pipeline: wgpu::RenderPipeline,
@@ -78,6 +79,7 @@ impl Layer {
         });
         Self {
             runtime,
+            guides: crate::guides::Guides::new(device, format, &shader),
             last: None,
             texture,
             pipeline,
@@ -85,7 +87,15 @@ impl Layer {
         }
     }
 
-    pub(crate) fn update(&mut self, queue: &wgpu::Queue, panel: Panel) -> Result<(), String> {
+    pub(crate) fn update(
+        &mut self,
+        queue: &wgpu::Queue,
+        panel: Panel,
+        viewport: [f32; 2],
+        panel_width: f32,
+    ) -> Result<(), String> {
+        self.guides
+            .update(queue, &panel.preview, viewport, panel_width / WIDTH);
         // An orbit, zoom or spinning propeller does not change the panel text.
         if self.last.is_some_and(|last| last.same_layout(panel)) {
             return Ok(());
@@ -137,6 +147,15 @@ impl Layer {
             ..Default::default()
         });
         let size = target.texture().size();
+        pass.set_viewport(
+            0.,
+            0.,
+            size.width as f32 - width,
+            size.height as f32,
+            0.,
+            1.,
+        );
+        self.guides.draw(&mut pass);
         pass.set_viewport(
             size.width as f32 - width,
             0.,

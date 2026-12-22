@@ -317,16 +317,21 @@ fn resolve(
     output
 }
 
+pub fn probe_half_extents(id: usize, scale: f32) -> Vec3 {
+    let half = match id {
+        0 | 5 => Vec3::new(19., 11., 10.),
+        4 => Vec3::new(2., 6., 12.),
+        _ => Vec3::new(10., 6., 2.25),
+    };
+    half * scale
+}
+
 // A bit per probe in each 8 m cluster. Kept in a separate immutable uniform
 // because flight camera updates should never upload the spatial index.
 pub(super) fn clusters(probes: [[f32; 4]; 6]) -> Vec<u32> {
     let mut keys = vec![0u32; 24 * 24 * 12 / 4];
     for (id, [x, y, z, scale]) in (0u32..).zip(probes) {
-        let half = match id {
-            0 | 5 => Vec3::new(19., 11., 10.),
-            4 => Vec3::new(2., 6., 12.),
-            _ => Vec3::new(10., 6., 2.25),
-        } * scale;
+        let half = probe_half_extents(id as usize, scale);
         let center = Vec3::new(x, y, z);
         for (index, word) in keys.iter_mut().enumerate() {
             for lane in 0..4 {
