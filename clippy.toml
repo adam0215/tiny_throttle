@@ -1,0 +1,24 @@
+# Resolved by Clippy, including renamed imports. Only tt-workers may block.
+disallowed-methods = [
+    "std::fs::read", "std::fs::read_to_string", "std::fs::read_dir",
+    "std::fs::write", "std::fs::metadata", "std::fs::canonicalize",
+    "std::fs::File::open", "std::fs::File::create", "std::fs::OpenOptions::open",
+    "std::path::Path::exists", "std::path::Path::metadata", "std::path::Path::is_file",
+    "std::path::Path::is_dir", "std::io::Read::read", "std::io::Read::read_exact",
+    "std::io::Write::write_all", "std::io::Stdin::read_line",
+    "std::thread::sleep", "std::thread::park", "std::thread::park_timeout",
+    "std::thread::spawn", "std::thread::JoinHandle::join",
+    "std::sync::mpsc::Receiver::recv", "std::sync::mpsc::Receiver::recv_timeout",
+    "std::sync::mpsc::SyncSender::send", "std::sync::Barrier::wait",
+    "std::sync::Mutex::lock", "std::sync::RwLock::read", "std::sync::RwLock::write",
+    "std::sync::Condvar::wait", "std::sync::Condvar::wait_timeout",
+    "std::sync::OnceLock::wait", "std::sync::OnceLock::get_or_init",
+    { path = "rune::Image::wait", allow-invalid = true },
+    { path = "sdl3::EventPump::wait_event", allow-invalid = true },
+    { path = "sdl3::EventPump::wait_event_timeout", allow-invalid = true },
+    { path = "wgpu::Device::poll", allow-invalid = true },
+]
+disallowed-types = [
+    "std::fs::File", "std::fs::OpenOptions", "std::process::Command",
+    "std::net::TcpStream", "std::net::TcpListener", "std::net::UdpSocket",
+]
