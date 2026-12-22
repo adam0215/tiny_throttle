@@ -69,9 +69,7 @@ pub(super) fn bounce(
             let source = grid.nearest(nearest + normal * step * 0.65);
             let visibility = sky.get(source).map_or(1., |v| f32::from(*v) / 255.);
             let weight = falloff * solid.radius / (solid.radius + d);
-            // Palette colours are display-referred. Linear albedo keeps orange
-            // and blue spill saturated instead of reflecting near-white light.
-            let tint = (solid.color * solid.color).min(Vec3::ONE) * weight;
+            let tint = solid.color.min(Vec3::ONE) * weight;
             let daylight = if depth.visible(nearest) {
                 Vec3::new(0.12, 0.09, 0.065) * normal.dot(sun).max(0.)
             } else {

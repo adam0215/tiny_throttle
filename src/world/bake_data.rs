@@ -168,10 +168,10 @@ fn generate(scene: &Scene, sun: Vec3, quality: Quality, cache: Option<&Cache>) -
     shapes.write_u32(grid.width);
     shapes.write_u32(grid.layers);
     let mut floor_key = DefaultHasher::new();
-    floor_key.write(b"contact-v1");
+    floor_key.write(b"contact-v2");
     floor_key.write_u32(grid.floor);
     let mut material = DefaultHasher::new();
-    material.write(b"diffuse-v4");
+    material.write(b"diffuse-v5");
     for solid in &solids {
         let extent = [solid.lo.to_array(), solid.hi.to_array()];
         let geometry = bytemuck::bytes_of(&extent);

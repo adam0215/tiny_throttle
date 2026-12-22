@@ -142,7 +142,14 @@ impl Solid {
         Some(Self {
             lo: surface.center - half,
             hi: surface.center + half,
-            color: Vec3::new(r, g, b),
+            // Decode once per source. Match linear_rgb in materials.wgsl.
+            color: Vec3::from_array([r, g, b].map(|c| {
+                if c <= 0.04045 {
+                    c / 12.92
+                } else {
+                    ((c + 0.055) / 1.055).powf(2.4)
+                }
+            })),
             lamp,
             radius,
         })

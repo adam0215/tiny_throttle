@@ -154,3 +154,21 @@ fn directional_chart_resolves_a_washer_without_darkening_the_opposite_face()
     assert!(r > 150);
     Ok(())
 }
+
+#[test]
+fn decode_display_swatches_before_baking_diffuse_light() {
+    let mut scene = Scene::default();
+    scene
+        .batch
+        .block(Vec3::ZERO, Vec3::ONE, [0.5, 0.02, 1., 1.]);
+    let solid = scene
+        .batch
+        .surfaces()
+        .find_map(Solid::new)
+        .unwrap_or_else(|| unreachable!());
+    assert!(
+        solid
+            .color
+            .abs_diff_eq(Vec3::new(0.214041, 0.001548, 1.), 0.00001)
+    );
+}
