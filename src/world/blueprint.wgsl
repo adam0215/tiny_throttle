@@ -22,6 +22,8 @@ struct Flight {
     location:vec4f,
     water:vec4f,
     scatter:vec4f,
+    dust:vec4f,
+    volume:vec4f,
 }
 
 @group(0) @binding(0) var<uniform> flight: Flight;
@@ -79,6 +81,9 @@ fn position(i:Instance, size:vec3f) -> vec3f {
 fn shadow(i: Instance) -> @builtin(position) vec4f {
     let m = transform(i);
     let size = vec3f(length(m[0]),length(m[1]),length(m[2]));
+    // Architectural glass filters skylight. Opaque frame members retain
+    // their shadows. Panes still have physical collision surfaces.
+    if flight.location.x>0. && i.color.w==15. {return vec4f(0.,0.,2.,1.);}
     return flight.light * vec4f(m*vec4f(position(i,size),1.), 1.);
 }
 
@@ -157,6 +162,13 @@ fn airlight(ray:vec3f)->vec3f{
 // through alternating sunlight and shade. Reuse the static sun atlas there.
 fn mist(color:vec3f,ray:vec3f,d:f32)->vec3f{
     var haze=airlight(ray);
+    if flight.location.x>0. {
+        var transmitted=mix(color,haze,room_mist(ray,d));
+        if flight.dust.w*flight.volume.w>0. {
+            transmitted=shafts(ray,d,transmitted);
+        }
+        return transmitted;
+    }
     let eye=flight.eye_showcase.xyz;
     let id=select(select(2u,3u,eye.x>15.),1u,eye.y>0.);
     let offset=eye-flight.probes[id].xyz;

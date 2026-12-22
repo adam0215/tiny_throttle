@@ -15,12 +15,12 @@ const TONY_FORMAT: TextureFormat = TextureFormat::Rgb9e5Ufloat;
 
 const RES: u32 = 256;
 const LEVELS: u32 = 9;
-const LAYERS: u32 = 8;
+const LAYERS: u32 = 9;
 const BYTES: usize = ((RES * RES * 4 - 1) / 3 * 4 * LAYERS) as usize;
 
 pub(super) fn detail() -> (Vec<u8>, bool) {
     const SLOT: u32 = 500;
-    const VERSION: u64 = 5;
+    const VERSION: u64 = 6;
     let cache = Cache::local();
     if let Some(data) = cache.as_ref().and_then(|c| c.read(SLOT, VERSION, BYTES)) {
         return (data, true);
@@ -38,7 +38,7 @@ fn bake() -> Vec<u8> {
     let mut data = Vec::with_capacity(BYTES);
     let mut pixels = Vec::with_capacity((RES * RES) as usize);
     let mut reduced = Vec::with_capacity((RES * RES / 4) as usize);
-    for layer in 0..LAYERS {
+    for layer in 0..LAYERS - 1 {
         pixels.clear();
         let mut push = |p: [u8; 4]| {
             data.extend(p);
@@ -75,6 +75,7 @@ fn bake() -> Vec<u8> {
             std::mem::swap(&mut pixels, &mut reduced);
         }
     }
+    data.extend(super::water::waves());
     data
 }
 
@@ -292,7 +293,7 @@ mod tests {
         );
         assert_eq!(bytes.len(), super::BYTES);
         let mut pixels = bytes.as_chunks::<4>().0;
-        for _ in 0..super::LAYERS {
+        for _ in 0..super::LAYERS - 1 {
             let (base, rest) = pixels.split_at((RES * RES) as usize);
             pixels = rest;
             for lod in 1..LEVELS {
@@ -325,7 +326,10 @@ mod tests {
                 }
             }
         }
-        assert!(pixels.is_empty());
+        assert_eq!(
+            bytemuck::cast_slice::<_, u8>(pixels),
+            crate::world::water::waves()
+        );
     }
 
     #[test]

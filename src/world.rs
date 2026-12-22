@@ -3,6 +3,7 @@ pub mod bake_data;
 mod bloom;
 mod decals;
 mod environment;
+mod haze;
 mod land;
 mod lighting;
 mod penumbra;
@@ -50,6 +51,7 @@ shader_files!(
     "regional.wgsl",
     "foliage.wgsl",
     "water.wgsl",
+    "haze.wgsl",
     "decals.wgsl"
 );
 
@@ -96,6 +98,8 @@ struct Uniforms {
     location: [f32; 4],
     water: [f32; 4],
     scatter: [f32; 4],
+    dust: [f32; 4],
+    volume: [f32; 4],
 }
 
 // Integrate only the elapsed simulation interval. Multiplying the latest RPM
@@ -156,6 +160,7 @@ pub struct World {
     ocean: wgpu::RenderPipeline,
     lighting: Uniforms,
     rotors: Cell<Rotors>,
+    eye: Cell<haze::Eye>,
 }
 
 impl World {
@@ -317,6 +322,7 @@ impl World {
         };
         let mut maps = lighting::Maps {
             water: None,
+            haze: None,
             land: land::Land::upload(device, &site),
             terrain: terrain::Terrain::new(device, lighting),
             scans: (fixed.is_none() || settings.place != Place::Blueprint)
@@ -369,6 +375,7 @@ impl World {
             needs_shadow: Cell::new(true),
             lighting,
             rotors: Cell::default(),
+            eye: Cell::default(),
             solid,
             foliage,
             hills,
@@ -563,7 +570,32 @@ impl World {
         } else {
             (view.vp * Mat4::from_translation(view.eye)).inverse()
         };
+        let mut eye = self.eye.get();
+        let cover = eye.adapt(view, self.site.place, self.course());
+        self.eye.set(eye);
+        let mut key = self.lighting.key;
+        key[3] *= 1. + 0.77 * cover;
+        let mut volume = self.lighting.volume;
+        let centre = Vec3::from_array(
+            self.lighting
+                .dust
+                .first_chunk::<3>()
+                .copied()
+                .unwrap_or_default(),
+        );
+        let delta = (view.eye - centre).abs()
+            - Vec3::from_array(volume.first_chunk::<3>().copied().unwrap_or_default());
+        volume[3] = (1. - delta.max_element().max(0.) / 42.).clamp(0., 1.);
+        if view.showcase
+            || self.settings.debug != 0
+            || self.settings.mode == 1
+            || self.profile_mask & 1 == 0
+        {
+            volume[3] = 0.;
+        }
         let uniforms = Uniforms {
+            key,
+            volume,
             vp: view.vp.to_cols_array(),
             rays: rays.to_cols_array(),
             body: view.body.to_cols_array(),
@@ -604,6 +636,12 @@ impl World {
             shadows.set_pipeline(&self.cast_sun);
             shadows.set_bind_group(0, &self.caster, &[]);
             self.craft.draw(&mut shadows, false);
+        }
+        if volume[3] > 0.
+            && self.lighting.dust[3] > 0.
+            && let Some(haze) = &self.maps.haze
+        {
+            haze.render(encoder);
         }
         let scenery = !view.showcase && self.settings.mode != 1 && self.settings.debug == 0;
         if scenery
@@ -828,6 +866,7 @@ fn pipeline(
                 "atmosphere"
                     | "prefilter"
                     | "resolve_floor"
+                    | "shaft_field"
                     | "tile_lights"
                     | "extract"
                     | "spread"

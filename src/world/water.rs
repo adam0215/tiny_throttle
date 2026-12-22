@@ -31,7 +31,6 @@ const RIPPLE: u32 = 256;
 pub(super) struct Water {
     pub image: TextureView,
     pub bed: TextureView,
-    pub ripples: TextureView,
     depth: TextureView,
     indices: Buffer,
     scene: Mirror,
@@ -123,7 +122,7 @@ fn channel(v: f32) -> u8 {
 // An integer spectrum makes the two moving ripple layers tile exactly.
 // Pack slope and curvature separately, keeping unresolved slope energy
 // available for specular widening at the lower mip levels.
-fn waves() -> Vec<u8> {
+pub(super) fn waves() -> Vec<u8> {
     let mut f = vec![[0_f32; 3]; (RIPPLE * RIPPLE) as usize];
     let angle = std::f32::consts::TAU / RIPPLE as f32;
     for (j, (x, y)) in [
@@ -236,20 +235,12 @@ impl Water {
             TextureUsages::TRANSIENT_ATTACHMENT,
         );
         let bed = upload(info, "Shore and post distances", 1026, 1, &site.shore.atlas);
-        let ripples = upload(
-            info,
-            "Short-wave slopes and energy",
-            RIPPLE,
-            RIPPLE.ilog2() + 1,
-            &waves(),
-        );
         let build = |name| Mirror::new(info, uniform, name);
         Some(Self {
             image,
             depth,
             indices,
             bed,
-            ripples,
             size: [width, height],
             settings,
             scene: build("mirror_model"),

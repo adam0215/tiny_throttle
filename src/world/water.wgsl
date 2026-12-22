@@ -108,17 +108,17 @@ fn ocean(@builtin(vertex_index) id:u32)->Swell{
 
 fn short_waves(p:vec2f,dx:vec2f,dy:vec2f)->vec4f{
     let t=flight.location.y;
-    let a=textureSampleGrad(runway_tiles,detail_filter,p*0.116+vec2f(0.012,-0.030)*t,dx*0.116,dy*0.116);
+    let a=textureSampleGrad(grain_maps,detail_filter,p*0.116+vec2f(0.012,-0.030)*t,8,dx*0.116,dy*0.116);
     let r=mat2x2f(0.135,0.204,-0.204,0.135);
-    let b=textureSampleGrad(runway_tiles,detail_filter,r*p+vec2f(-0.032,-0.027)*t,r*dx,r*dy);
+    let b=textureSampleGrad(grain_maps,detail_filter,r*p+vec2f(-0.032,-0.027)*t,8,r*dx,r*dy);
     return vec4f((a.xy-0.5)+(b.yx-0.5)*vec2f(0.63,-0.63),a.z+b.z-1.,a.w+b.w);
 }
 
 fn light_web(p:vec2f,dx:vec2f,dy:vec2f)->f32{
     let time=flight.location.y*0.083;
     let q=p*0.16;
-    let a=textureSampleGrad(runway_tiles,detail_filter,q+vec2f(time,0.),dx*0.16,dy*0.16);
-    let b=textureSampleGrad(runway_tiles,detail_filter,q.yx+0.36-vec2f(0.,time),dx.yx*0.16,dy.yx*0.16);
+    let a=textureSampleGrad(grain_maps,detail_filter,q+vec2f(time,0.),8,dx*0.16,dy*0.16);
+    let b=textureSampleGrad(grain_maps,detail_filter,q.yx+0.36-vec2f(0.,time),8,dx.yx*0.16,dy.yx*0.16);
     let focus=abs(a.b-b.b);
     return (1.-smoothstep(0.,0.11,focus))*(1.-saturate((a.a+b.a)*1.8));
 }

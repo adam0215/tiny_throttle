@@ -44,6 +44,9 @@ impl Uniforms {
             self.water = [0.; 4];
             self.scatter = [0.; 4];
         }
+        let (dust, extent) = settings.place.airborne();
+        self.dust = dust;
+        self.volume = Vec3::from_array(extent).extend(0.).to_array();
         self.light = light.to_cols_array();
         self.sun = sun.extend(self.sun[3]).to_array();
     }
@@ -124,6 +127,7 @@ pub(super) struct Maps {
     pub sky: Option<([u32; 7], TextureView)>,
     pub scene: Geometry,
     pub terrain: super::terrain::Terrain,
+    pub haze: Option<super::haze::Haze>,
     pub water: Option<super::water::Water>,
     pub land: Option<super::land::Land>,
     pub shader: ShaderModule,
@@ -199,6 +203,7 @@ impl Maps {
             self.sky = None;
         }
         let (_, sky) = self.sky.get_or_insert_with(|| (signature, capture.sky()));
+        self.haze = (lights.dust[3] > 0.).then(|| super::haze::Haze::new(&capture, &self.uniform));
         self.water = super::water::Water::new(&capture, &self.uniform, site);
         let floor_sun = self.water.as_ref().map_or_else(
             || capture.floor(&self.uniform, &detail),
@@ -287,9 +292,9 @@ impl Maps {
             T(&self.silhouette),
             T(&floor_sun),
             T(self
-                .water
+                .haze
                 .as_ref()
-                .map_or(&self.tiles, |water| &water.ripples)),
+                .map_or(&self.tiles, |volume| &volume.light)),
             T(&bricks),
             T(&charts),
             clusters.as_entire_binding(),
