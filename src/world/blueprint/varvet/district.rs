@@ -252,28 +252,36 @@ fn verge(s: &mut Scene) {
         };
         for i in 0..span {
             let u = f32::from(i);
-            let dry = 0.5 + 0.5 * (u * 11.538).cos();
+            let phase = u * 7.38 + x * 1.18;
+            let dry = 0.5 + 0.5 * (phase * 2.538).cos();
             let p = vec3(
-                x + l * u / f32::from(span),
-                y + 0.391 * (u * 7.38).cos(),
+                x + l * (u + 0.42 * phase.sin()) / f32::from(span),
+                y + 0.371 * phase.cos(),
                 7.,
             );
-            if (u * 2.71).sin() > 0.48 {
-                s.batch
-                    .sphere(p + Vec3::Z * 0.047, vec3(0.24, 0.18, 0.17), SLIP);
+            if (phase * 0.86).sin() > 0.66 {
+                let size = vec3(0.23, 0.14, 0.16) * (0.32 + dry);
+                s.batch.sphere(
+                    p + Vec3::Z * size.z * 0.29,
+                    size,
+                    weathered(SLIP, 0.6 + dry),
+                );
                 continue;
             }
             let color = [
-                0.35 + 0.32 * dry,
-                0.42 + 0.221 * dry,
-                0.178 + 0.13 * dry,
+                0.255 + 0.32 * dry,
+                0.341 + 0.159 * dry,
+                0.138 + 0.103 * dry,
                 27.,
             ];
-            for sign in [-1., 1.] {
-                let q = Quat::from_rotation_y(sign * (0.14 + 0.73 * dry));
-                s.batch.oriented(
-                    p + vec3(0.05 * sign, 0., 0.124),
-                    vec3(0.078, 0.082, 0.269 + dry * 0.31),
+            for j in 0..if phase.sin() < 0.32 { 2_u16 } else { 1 } {
+                let angle = phase + 1.62 * f32::from(j);
+                let q = Quat::from_rotation_z(angle) * Quat::from_rotation_y(0.22 * angle.sin());
+                let base = p + vec3(0.24 * angle.sin(), 0.173 * angle.cos(), 0.);
+                let height = 0.349 + 0.16 * (angle * 8.53).sin();
+                s.batch.tuft(
+                    base + q * Vec3::Z * (height * 0.5),
+                    vec3(0.489 + 0.14 * angle.cos(), 0.394, height),
                     q,
                     color,
                 );

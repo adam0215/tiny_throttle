@@ -31,6 +31,7 @@ impl Profiles {
             Shape::Gable => self.gable(),
             Shape::Crown => self.crown(near),
             Shape::Bough => self.bough(near),
+            Shape::Tuft => return start..start,
             Shape::Leaves => self.leaves(near),
             Shape::Needles => self.needles(near),
             Shape::Imported(model, group) => {

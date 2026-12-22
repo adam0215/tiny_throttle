@@ -59,36 +59,108 @@ pub(super) fn build(s: &mut Scene) {
     }
 }
 
+// Match the two triangular faces under a root. On a bank the analytic
+// height can differ materially from the rendered chord between two samples.
+fn bank(x: f32, y: f32) -> Vec3 {
+    let p = vec2(x, y);
+    let at = (p * 0.5).floor() * 2.;
+    let uv = (p - at) * 0.5;
+    let a = ground(at.x, at.y);
+    let b = ground(at.x + 2., at.y);
+    let c = ground(at.x, at.y + 2.);
+    let d = ground(at.x + 2., at.y + 2.);
+    let slope = if uv.x >= uv.y {
+        vec2(b - a, d - b)
+    } else {
+        vec2(d - c, c - a)
+    };
+    p.extend(a + slope.dot(uv))
+}
+
 fn creek(s: &mut Scene) {
     let mut seed = Seed(237);
-    for _ in 0..297 {
-        let y = seed.range(-193., 219.);
-        if y.abs() < 5. {
-            continue;
-        }
-        let side = if seed.range(0., 1.) > 0.5 { 1. } else { -1. };
-        let x = stream(y) + side * seed.range(3.2, 5.7);
-        let rock = earth(x, y);
-        let size = seed.range(0.35, 1.89);
-        s.batch.crown(
-            rock,
-            vec3(size * 0.86, size, size * 0.8),
-            tint(LICHEN, seed.range(0.68, 1.08)),
-        );
-        if size > 1.15 {
-            s.collider(rock, vec3(size * 0.57, size * 0.73, size * 0.66));
-        }
-        if y.abs() < 48. {
-            for j in -2_i16..=2 {
-                let root = rock + vec3(0., 0.23 * f32::from(j), 0.);
-                let h = seed.range(0.56, 1.05);
-                s.batch.oriented(
-                    root + Vec3::Z * h * 0.4,
-                    vec3(0.042, 0.037, h),
-                    Quat::from_rotation_y(seed.range(-0.26, 0.46)),
-                    [0.59, 0.55, 0.27, 27.],
+    for side in [-1., 1.] {
+        let mut y = -184.;
+        while y < 192. {
+            y += seed.range(0.39, 1.694);
+            if y.abs() < 4.25 {
+                continue;
+            }
+            let x = stream(y) + side * seed.range(2.654, 6.192);
+            let foot = bank(x, y);
+            let cluster = (y * 0.437 + side * 2.).sin();
+            if cluster > -0.624 {
+                let w = seed.range(0.214, 1.623);
+                let outcrop = vec3(w * seed.range(0.72, 1.16), w, w * seed.range(0.451, 0.819));
+                s.batch
+                    .crown(foot, outcrop, tint(LICHEN, seed.range(0.627, 1.131)));
+                if w > 0.71 {
+                    s.collider(foot, outcrop * vec3(0.691, 0.774, 0.693));
+                }
+            }
+            if cluster < 0.24 && y.abs() < 108. {
+                let h = seed.range(0.618, 1.556);
+                s.batch.crown(
+                    foot + Vec3::Z * h * 0.276,
+                    vec3(h * 1.196, h * 1.63, h),
+                    [0.315, 0.368, 0.117, 22.],
                 );
             }
+            if y.abs() > 84. {
+                continue;
+            }
+            for _ in 0..5 {
+                let x = stream(y) + side * seed.range(2.227, 4.914);
+                let p = bank(x, y + seed.range(-0.541, 0.629));
+                if p.z < WATER - 0.18 {
+                    continue;
+                }
+                let h = seed.range(0.346, 0.837);
+                let lean = Quat::from_rotation_y(side * seed.range(-0.284, 0.042));
+                s.batch.tuft(
+                    p + lean * Vec3::Z * h * 0.5,
+                    vec3(0.623, 0.511, h),
+                    lean,
+                    tint([0.457, 0.449, 0.165, 27.], seed.range(0.829, 1.262)),
+                );
+                if p.z < WATER + 0.464 && seed.range(0., 1.) > 0.442 {
+                    let head = p + lean * Vec3::Z * (h + 0.243);
+                    rod(s, p, head, 0.019, [0.409, 0.431, 0.131, 27.]);
+                    s.batch.cylinder(
+                        head,
+                        vec3(0.041, 0.041, 0.205),
+                        lean,
+                        [0.348, 0.196, 0.131, 17.],
+                    );
+                }
+            }
+        }
+    }
+
+    // One bank has been coppiced. Leave the opposite bank open for a low
+    // entry under the bridge and an upward turn into the oak forks.
+    for y in [-31.6, -21.58, -9.6, 17.4, 28.28, 30.77, 51.48] {
+        let sign = if y > 0. { 1. } else { -1. };
+        let base = bank(stream(y) + sign * 5.973, y);
+        for j in -2..=2i16 {
+            let shoot = base
+                + vec3(
+                    seed.range(-1.298, 1.037),
+                    f32::from(j) * 0.794,
+                    seed.range(2.032, 4.417),
+                );
+            limb(
+                s,
+                base - Vec3::Z * 0.29,
+                shoot,
+                seed.range(0.124, 0.271),
+                BARK,
+            );
+            s.batch.crown(
+                shoot,
+                vec3(2.231, 2.528, 3.376),
+                tint([0.428, 0.453, 0.169, 22.], seed.range(0.65, 1.136)),
+            );
         }
     }
 }

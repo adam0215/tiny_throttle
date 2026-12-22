@@ -110,8 +110,8 @@ fn pad(p: Vec2, center: Vec2, half: Vec2, skirt: f32) -> f32 {
 }
 
 pub(super) fn stream(y: f32) -> f32 {
-    let bend = (y * 0.048).sin() * 5. + (y * 0.026).sin() * 8.;
-    96. + bend * smooth((y.abs() - 3.) / 30.)
+    let bend = (y * 0.051).sin() * 6.218 + (y * 0.028).sin() * 7.821 + (y * 0.189).sin() * 1.882;
+    96. + bend * smooth((y.abs() - 6.) / 24.)
 }
 
 // The same function supplies the render and collision meshes. Four terraces
@@ -131,7 +131,9 @@ pub(super) fn ground(x: f32, y: f32) -> f32 {
     z = mix(z, PADDOCK, pad(p, vec2(-74., -167.), vec2(136., 87.), 36.));
 
     let d = (x - stream(y)).abs();
-    let bed = WATER - 0.75 + 3.2 * smooth((d - 1.5) / 5.2);
+    let erosion = smooth((y.abs() - 3.) / 12.)
+        * (0.573 * (y * 0.134 + x * 0.122).cos() + 0.349 * (x * 0.84 - y * 0.396).sin());
+    let bed = WATER - 0.872 + 3.331 * smooth((d - 1.42 + erosion) / 5.28);
     let reach = mix(54., 13., smooth((-y - 24.) / 54.));
     mix(bed, z, smooth((d - 9.) / reach))
 }
@@ -192,8 +194,15 @@ pub(super) fn biome(x: f32, y: f32) -> [f32; 4] {
     let gravel = vec3(0.595, 0.50, 0.395) + Vec3::splat(variation * 0.055);
     let rgb = turf.lerp(stubble, field).lerp(gravel, worn);
     let mown = pad(p, vec2(-74., -167.), vec2(136., 87.), 10.);
-    rgb.extend((1. - worn) * (1. - field * 0.6) * (1. - mown * 0.84))
-        .to_array()
+    let garden = pad(
+        FARMHOUSE.local(p),
+        vec2(-10., -24.),
+        vec2(13.71, 12.41),
+        2.72,
+    );
+    let growth =
+        (1. - 0.188 * orchard) * (1. - 0.434 * garden) * (1. - field * 0.52) * (1. - mown * 0.666);
+    rgb.extend((1. - worn) * growth).to_array()
 }
 
 fn earth(x: f32, y: f32) -> Vec3 {

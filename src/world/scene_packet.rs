@@ -50,6 +50,7 @@ impl From<Surface> for Painted {
             Shape::Leaves => (7, [0; 2]),
             Shape::Needles => (8, [0; 2]),
             Shape::Bough => (9, [0; 2]),
+            Shape::Tuft => (10, [0; 2]),
         };
         Self {
             pose: Pose {
@@ -78,6 +79,7 @@ impl Painted {
             7 => Shape::Leaves,
             8 => Shape::Needles,
             9 => Shape::Bough,
+            10 => Shape::Tuft,
             _ => return Err(INVALID),
         };
         let [r, g, b, tag] = self.paint;

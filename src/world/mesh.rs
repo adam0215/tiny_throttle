@@ -88,6 +88,7 @@ enum Shape {
     Gable,
     Crown,
     Bough,
+    Tuft,
     Imported(u16, u16),
     // Keep coverage-tested geometry after solid objects for depth rejection.
     Leaves,
@@ -191,6 +192,20 @@ impl Batch {
         });
     }
 
+    /// An authored tuft for a gap in masonry or a bank above the heightfield.
+    /// Keep a normal centre transform for Studio. The meadow pass anchors
+    /// the sprig at the centre of its bottom face.
+    pub(super) fn tuft(&mut self, center: Vec3, size: Vec3, rotation: Quat, paint: [f32; 4]) {
+        self.add(Surface {
+            center,
+            size,
+            rotation,
+            paint,
+            cylinder: false,
+            shape: Shape::Tuft,
+        });
+    }
+
     fn clump(&mut self, shape: Shape, center: Vec3, size: Vec3, paint: [f32; 4]) {
         // Break up silhouettes without requiring one mesh per tree.
         let mut rotation = Quat::from_rotation_z(center.x * 0.671 + center.y * 1.711 + center.z);
@@ -229,6 +244,10 @@ mod rotor;
 pub use model::Model;
 
 impl Surface {
+    pub(super) fn is_tuft(self) -> bool {
+        self.shape == Shape::Tuft
+    }
+
     fn part(self, id: u32) -> Part<Instance> {
         let payload = Instance::new(self.center, self.size, self.rotation, self.paint, id);
         let half = Vec3::from_array(
@@ -257,7 +276,7 @@ impl Surface {
             Shape::Bough => width * 48.,
             Shape::Hex => width * 125.,
             Shape::Sphere => width * 46.,
-            Shape::Gable => 0.,
+            Shape::Gable | Shape::Tuft => 0.,
             Shape::Imported(..) => (width * 24.).clamp(35., 160.),
             Shape::Crown => (width * 23.).clamp(12., 100.),
             Shape::Leaves | Shape::Needles => (width * 16.).clamp(7., 88.),
@@ -326,6 +345,9 @@ impl Geometry {
         // profile, independent of how many models a level contains.
         let mut instances = BTreeMap::<_, Vec<_>>::new();
         for (s, id) in batch.surfaces().zip(0_u32..) {
+            if s.is_tuft() {
+                continue;
+            }
             instances.entry(s.shape).or_default().push(s.part(id));
         }
         let mut profiles = profiles::Profiles::default();

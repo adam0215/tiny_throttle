@@ -137,6 +137,21 @@ impl Mask {
     }
 
     fn grass(&mut self) {
+        // The stems behind the fan only show their seed heads above the
+        // leaves. Stagger the pairs so a close pass resolves each spikelet.
+        for i in 0..6u16 {
+            let x = 128. + vary(i + 56) * 102.;
+            let root = vec2(x, -7.);
+            let tip = vec2(x + vary(i + 33) * 36., 214. + vary(i + 12) * 33.);
+            let stem = (tip - root).normalize();
+            self.stroke(root, tip, 2.37, 0.694, false);
+            for j in 0..12u16 {
+                let base = tip - stem * (f32::from(j) * 2.519 + 5.61);
+                let wing = if j % 2 == 0 { -1. } else { 1. };
+                let grain = base + stem * 8.86 + stem.perp() * wing * 3.987;
+                self.stroke(base, grain, 1.857, 0.889 + 0.103 * vary(j), true);
+            }
+        }
         for i in 0..45u16 {
             let x = vary(i);
             let start = vec2(128. + x * 93., -23.);

@@ -6,6 +6,7 @@ mod environment;
 mod haze;
 mod land;
 mod lighting;
+mod meadow;
 mod penumbra;
 mod scans;
 mod settings;
@@ -50,6 +51,7 @@ shader_files!(
     "penumbra.wgsl",
     "regional.wgsl",
     "foliage.wgsl",
+    "meadow.wgsl",
     "water.wgsl",
     "haze.wgsl",
     "decals.wgsl"
@@ -157,6 +159,8 @@ pub struct World {
     horizon: wgpu::RenderPipeline,
     hills: wgpu::RenderPipeline,
     earth: wgpu::RenderPipeline,
+    grass: wgpu::RenderPipeline,
+    cover: Option<meadow::Meadow>,
     ocean: wgpu::RenderPipeline,
     lighting: Uniforms,
     rotors: Cell<Rotors>,
@@ -245,7 +249,16 @@ impl World {
             let baked = bake_data::for_scene(&scene, settings.sun(), quality, true);
             let wear = decals::bake(&scene);
             let site = blueprint::Site::build(&scene);
-            (scene, baked, surfaces::detail(), wear, placements, site)
+            let seeds = meadow::Seeds::bake(&site, &scene);
+            (
+                scene,
+                baked,
+                surfaces::detail(),
+                wear,
+                placements,
+                site,
+                seeds,
+            )
         });
         let half = device.features().contains(wgpu::Features::SHADER_F16);
         let shader = Self::shader(device, fixed, body);
@@ -262,10 +275,12 @@ impl World {
         let horizon = pass("screen", "landscape");
         let hills = pass("ridge", "peaks");
         let earth = pass("relief", "soil");
+        let grass = pass("meadow", "grass");
         let ocean = pass("ocean", "sea_surface");
         let cast = pipeline(device, &shader, "cast_key", None, None);
         let cast_sun = pipeline(device, &shader, "cast_sun", None, None);
-        let (scene, baked, (detail, hit), wear, placements, site) = assets.finish();
+        let (scene, baked, (detail, hit), wear, placements, site, seeds) = assets.finish();
+        let cover = seeds.upload(device);
 
         let collisions = Geometry::upload(device, scene.collision_batch());
         let mut sample = mesh::Batch::default();
@@ -381,6 +396,8 @@ impl World {
             foliage,
             hills,
             earth,
+            grass,
+            cover,
             ocean,
             horizon,
             depth: frame_attachment(device, width, height, wgpu::TextureFormat::Depth32Float),
@@ -479,6 +496,7 @@ impl World {
         {
             self.revisions.dirty = false;
             self.site = blueprint::Site::build(&scene);
+            self.cover = meadow::Seeds::bake(&self.site, &scene).upload(device);
             self.maps.land = land::Land::upload(device, &self.site);
             self.lighting.location[0] = f32::from(self.settings.place as u8);
             self.maps.sky = None;
@@ -718,6 +736,11 @@ impl World {
                     pass.set_bind_group(0, &self.data, &[]);
                     water.ocean(&mut pass);
                 }
+                if let Some(cover) = &self.cover {
+                    pass.set_pipeline(&self.grass);
+                    pass.set_bind_group(0, &self.data, &[]);
+                    cover.draw(&mut pass, view);
+                }
                 pass.set_pipeline(&self.hills);
                 pass.set_bind_group(0, &self.data, &[]);
                 self.maps.terrain.draw(&mut pass);
@@ -848,6 +871,7 @@ fn pipeline(
     let parts = [Some(mesh::model::layout())];
     let hills = [Some(terrain::layout())];
     let earth = [Some(land::layout())];
+    let vegetation = [Some(meadow::layout())];
     let targets = [fragment.map(|(_, format)| wgpu::ColorTargetState {
         format,
         blend: aircraft.then_some(wgpu::BlendState::ALPHA_BLENDING),
@@ -866,6 +890,8 @@ fn pipeline(
                 &earth
             } else if vertex == "ridge" {
                 &hills
+            } else if vertex == "meadow" {
+                &vegetation
             } else if aircraft {
                 &parts
             } else {
@@ -873,7 +899,7 @@ fn pipeline(
             },
         },
         primitive: wgpu::PrimitiveState {
-            cull_mode: (vertex != "ridge").then_some(if capture && !screen {
+            cull_mode: (!matches!(vertex, "ridge" | "meadow")).then_some(if capture && !screen {
                 wgpu::Face::Front
             } else {
                 wgpu::Face::Back

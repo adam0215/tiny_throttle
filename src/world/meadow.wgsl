@@ -1,0 +1,103 @@
+struct Planting {
+    @location(0) bed:vec3f,
+    @location(1) height:vec4f,
+    @location(2) tint:vec4f,
+    @location(3) bits:vec2u,
+}
+
+struct Sward {
+    @builtin(position) clip:vec4f,
+    @location(0) world:vec3f,
+    @location(1) uv:vec2f,
+    @location(2) colour:vec3f,
+    @location(3) @interpolate(flat) layer:u32,
+}
+
+// Identical diagonal to HeightField::sample and Land::patch.
+fn planted(i:Planting,uv:vec2f)->vec3f {
+    let h=i.height;
+    let rise=select(vec2f(h.w-h.z,h.z-h.x),vec2f(h.y-h.x,h.w-h.y),uv.x>=uv.y);
+    return vec3f(i.bed.xy+uv*i.bed.z,h.x+dot(uv,rise));
+}
+
+@vertex
+fn meadow(i:Planting,@builtin(vertex_index) v:u32)->Sward{
+    let empty=Sward(vec4f(0.,0.,-1.,1.),vec3f(0.),vec2f(0.),vec3f(0.),0u);
+    let authored=i.bed.z<0.;
+    let pebble=v>=80u;
+    let group=select(v>>2u,24u,pebble);
+    let fine=group>=4u;
+    let slot=(group*13u+(i.bits.x>>24u))&15u;
+    if (i.bits.y&(1u<<slot))==0u {return empty;}
+    var h=i.bits.x^(slot*0x85ebca77u);
+    h=(h^(h>>16u))*0x7feb352du;
+    h=(h^(h>>15u))*0x846ca68bu;
+    let r=unpack4x8unorm(h^(h>>16u));
+    let age=unpack4x8unorm(h*0x45d9f3bu);
+    if !authored && !pebble && r.w>i.tint.a*1.14-0.123 {return empty;}
+    if pebble && r.x>0.827-0.61*i.tint.a {return empty;}
+    let offset=(vec2f(vec2u(slot&3u,slot>>2u))+0.136+r.xy*0.728)*0.25;
+    let root=select(planted(i,offset),vec3f(i.bed.xy,i.height.x),authored);
+    if (i.bits.y&65536u)!=0u && root.z<mean_level()+0.055 {return empty;}
+    let here=root-flight.eye_showcase.xyz;
+    let y=vec3f(flight.vp[0].y,flight.vp[1].y,flight.vp[2].y);
+    let projected=dot(here,here)/max(dot(y,y),0.012);
+    let extent=select(39.,select(15.6,8.9,group>=16u),fine)*(0.778+0.222*r.z);
+    let fade=1.-smoothstep(extent*extent*0.373,extent*extent,projected);
+    if fade==0. {return empty;}
+
+    if pebble {
+        let corners=array<vec2f,5>(vec2f(-0.88,-1.),vec2f(1.,-0.73),vec2f(0.73,1.),vec2f(-1.,0.74),vec2f(-0.19,0.158));
+        let footprint=corners[v-80u]*vec2f(0.013+0.059*r.y,0.018+0.043*r.z)*fade;
+        var p=planted(i,offset+footprint/i.bed.z);
+        p.z+=select(-0.009,(0.022+0.043*r.w)*fade,v==84u);
+        let rock=mix(vec3f(0.098,0.079,0.068),vec3f(0.293,0.271,0.218),age.x);
+        return Sward(flight.vp*vec4f(p,1.),p,vec2f(0.),rock,0u);
+    }
+
+    let uv=vec2f(f32(((v+1u)>>1u)&1u),f32((v>>1u)&1u));
+    let panicle=age.x<0.223;
+    let direction=age.y*6.283185+select(0.,1.571,group>=16u);
+    let side=vec2f(cos(direction),sin(direction));
+    let density=i.tint.a*i.tint.a;
+    let pitch=clamp(i.bed.z*0.5,0.631,1.);
+    let spread=select(pitch*(0.348+0.342*r.z),-i.bed.z,authored);
+    let tuft=0.921+0.173*sin(dot(root.xy,vec2f(0.922,1.083)));
+    let height=(0.094+0.206*density)*(0.46+age.z*0.916)*select(1.,1.396,panicle)*tuft;
+    let growth=select(vec3f(side.yx*vec2f(-1.,1.)*(r.w-0.5)*height,height),i.height.yzw,authored);
+    let phase=flight.location.y;
+    let gust=sin(dot(root.xy,vec2f(0.533,0.287))+phase*1.843);
+    let flutter=sin(dot(root.xy,vec2f(1.817,-1.973))+phase*2.761);
+    let wind=vec2f(0.108*gust,0.041*flutter+0.09)*growth.z;
+    let sway=growth+vec3f(wind,0.);
+    let p=root+(sway*uv.y+vec3f(side*spread*(uv.x-0.5),0.))*fade-vec3f(0.,0.,0.026);
+    let wheat=vec3f(0.756,0.642,0.329);
+    let tint=mix(i.tint.rgb,wheat,select(age.w*0.145,0.388,panicle));
+    let colour=tint*tint*(0.29+0.811*uv.y)*(0.787+0.319*age.z);
+    let leaf=vec2f(select(uv.x,1.-uv.x,r.x>0.5),uv.y);
+    return Sward(flight.vp*vec4f(p,1.),p,leaf,colour,7u);
+}
+
+@fragment
+fn grass(s:Sward)->@location(0) vec4f{
+    let dx=dpdx(s.uv);
+    let dy=dpdy(s.uv);
+    let flat=cross(dpdy(s.world),dpdx(s.world));
+    let sun=visibility(s.world+vec3f(0.,0.,0.046));
+    let sky=vec3f(0.363,0.434,0.478);
+    var n=vec3f(0.,0.,1.);
+    var alpha=1.;
+    var tint=s.colour;
+    if s.layer==0u {
+        n=normalize(flat*select(-1.,1.,flat.z>=0.));
+    }else{
+        let cut=textureSampleGrad(grain_maps,linear_filter,s.uv,s.layer,dx,dy);
+        let leaf=cut.rgb/max(cut.a,0.011);
+        alpha=saturate(cut.a*1.269);
+        n=normalize(vec3f(leaf.xy*2.-1.,0.817));
+        tint*=leaf.z*1.664;
+    }
+    let light=saturate(dot(n,flight.sun.xyz)*0.798 + 0.175);
+    let lit=tint*(sky+flight.key.rgb*(sun*1.983*light));
+    return vec4f(lit,alpha);
+}
