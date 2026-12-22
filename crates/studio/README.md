@@ -54,7 +54,7 @@ For live edits, write commands to `target/studio.edit` while Studio is open. Sep
 | `scene studio`, `scene blueprint` | Choose the model backdrop |
 | `diameter MM`, `rpm SPEED`, `phase DEGREES` | Set diameter (76–127 mm), speed (0–360 RPM) or stop at a repeatable angle (0–360°) |
 | `sample swatch` | Inspect swatch, model or world |
-| `material steel` | Select enamel, orange, LED, steel, lacquer, aluminium, concrete, rubber, epoxy, reflective or zinc. Use authored to clear the override |
+| `material steel` | Select enamel, orange, LED, steel, lacquer, aluminium, concrete, rubber, epoxy, reflective, zinc, glass or opal. Use authored to clear the override |
 | `tint R G B`, `set wear VALUE` | Set RGB components in 0–1 or edit roughness, metallic, normal, scale or wear |
 | `palette Gate`, `place X Y` | Select a module and place it on the ground at its authored size |
 | `place NAME X Y Z W D H YAW` | Set centre and local full dimensions in metres, yaw in degrees. Omit yaw for 0°. Omit the name to use the selected palette entry |

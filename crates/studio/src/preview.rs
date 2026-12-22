@@ -114,7 +114,7 @@ const DISTANCE: f32 = 44.;
 pub(crate) const MIN_MM: f32 = 76.;
 pub(crate) const MAX_RPM: f32 = 360.;
 pub(crate) const STOCK_MM: f32 = (Freestyle::PROP_RADIUS_M * 2000.).round();
-pub(crate) const MATERIALS: [&str; 11] = [
+pub(crate) const MATERIALS: [&str; 13] = [
     "Enamel",
     "Orange",
     "LED",
@@ -126,6 +126,8 @@ pub(crate) const MATERIALS: [&str; 11] = [
     "Epoxy",
     "Reflective",
     "Zinc",
+    "Glass",
+    "Opal",
 ];
 pub(crate) const DEBUG: [&str; 9] = [
     "Shaded",

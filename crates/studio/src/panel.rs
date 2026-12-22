@@ -196,7 +196,8 @@ impl Control {
             Adjust(slider) => slider.apply(p, (x - INSET - 8.) / BAR),
             Sample(s) => p.switch(Workspace::Material, s),
             Material(next) => {
-                let id = (p.settings.material + if next { 1 } else { 10 }) % 11;
+                let count = u32::try_from(MATERIALS.len()).unwrap_or(1);
+                let id = (p.settings.material + if next { 1 } else { count - 1 }) % count;
                 p.settings.select_material(id);
             }
             Fly => p.camera.free = !p.camera.free,
@@ -542,6 +543,23 @@ pub(crate) fn layout(s: &Panel, _: &mut Cx<Panel>) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn material_buttons_and_cli_share_the_renderer_palette() -> Result<(), String> {
+        let mut p = Preview::default();
+        p.switch(Workspace::Material, Subject::Swatch);
+        for name in MATERIALS {
+            let mut copy = Preview::default();
+            copy.command(&format!("material {name}"))?;
+            assert_eq!(copy.settings.material, p.settings.material);
+            assert_eq!(label(&MATERIALS, p.settings.material), name);
+            Material(true).apply(&mut p, 0.);
+        }
+        assert_eq!(p.settings.material, 0);
+        Material(false).apply(&mut p, 0.);
+        assert_eq!(label(&MATERIALS, p.settings.material), "Opal");
+        Ok(())
+    }
+
     #[test]
     fn all_visible_controls_have_distinct_hits() {
         for workspace in [

@@ -54,7 +54,7 @@ impl Default for StudioSettings {
 
 impl StudioSettings {
     pub fn select_material(&mut self, material: u32) {
-        self.material = material.min(10);
+        self.material = material.min(12);
         (self.tint, self.roughness, self.metallic) = match self.material {
             1 => ([1., 0.45, 0.13], 0.30, 0.),
             2 => ([0.67, 1., 1.], 0.23, 0.),
@@ -66,6 +66,8 @@ impl StudioSettings {
             8 => ([0.12, 0.36, 0.62], 0.39, 0.),
             9 => ([0.89, 0.95, 0.99], 0.54, 0.),
             10 => ([0.63, 0.67, 0.7], 0.48, 0.78),
+            11 => ([0.095, 0.22, 0.31], 0.125, 0.),
+            12 => ([0.87, 0.94, 1.], 0.36, 0.),
             _ => ([0.26, 0.53, 0.84], 0.36, 0.),
         };
     }
