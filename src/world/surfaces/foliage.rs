@@ -20,6 +20,8 @@ pub(super) fn mask(layer: u32) -> Vec<[u8; 4]> {
         5 => m.broadleaf(),
         6 => m.spruce(),
         7 => m.grass(),
+        9 => m.tree(false),
+        10 => m.tree(true),
         _ => unreachable!("foliage layer"),
     }
     m.pixels
@@ -136,6 +138,47 @@ impl Mask {
         }
     }
 
+    // Two world-space cuts through a whole tree are enough to break up
+    // a distant skyline. Branch tips merge into the filtered mip chain.
+    fn tree(&mut self, birch: bool) {
+        let root = vec2(128., 1.);
+        let top = vec2(126., if birch { 226. } else { 249. });
+        self.stroke(root, top, 4.1, 0.32, false);
+        for i in 0..72u16 {
+            let sign = if i % 2 == 0 { 1. } else { -1. };
+            let t = 0.112 + f32::from(i) * 0.01235;
+            let stem = root.lerp(top, t);
+            let arm = if birch {
+                let width = (1. - ((t - 0.488) * 1.84).powi(2)).max(0.).sqrt();
+                vec2(
+                    (88. + vary(i) * 18.) * width,
+                    54. - t * 43. + vary(i + 6) * 22.,
+                )
+            } else {
+                vec2(
+                    (1. - t).powf(0.66) * (99. + 18. * vary(i)),
+                    33. * t - 17. + vary(i + 93) * 10.,
+                )
+            };
+            let end = stem + arm * vec2(sign, 1.);
+            self.stroke(stem, end, 1.9, 0.42, false);
+            for j in 0..21u16 {
+                let key = i * 21 + j;
+                let origin = stem.lerp(end, (f32::from(j) + 0.4) / 21.);
+                let offset = vec2(12. * vary(key), 14. * vary(key + 6));
+                let tip = origin
+                    + offset
+                    + if birch {
+                        vec2(4. * sign, 8.)
+                    } else {
+                        vec2((1. - t) * 11. * sign, t * 9.)
+                    };
+                let light = 0.47 + 0.20 * t + 0.20 * vary(key + 13);
+                self.stroke(origin, tip, if birch { 6.1 } else { 4.7 }, light, true);
+            }
+        }
+    }
+
     fn grass(&mut self) {
         // The stems behind the fan only show their seed heads above the
         // leaves. Stagger the pairs so a close pass resolves each spikelet.
@@ -178,7 +221,7 @@ impl Mask {
 mod tests {
     #[test]
     fn silhouettes_retain_gaps_and_premultiplied_edges() {
-        for layer in 5..=7 {
+        for layer in [5, 6, 7, 9, 10] {
             let mask = super::mask(layer);
             let mut covered = 0.;
             for [r, g, b, a] in mask {

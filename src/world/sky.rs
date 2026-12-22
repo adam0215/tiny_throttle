@@ -1,7 +1,7 @@
 //! A single photographed hemisphere supplies the cubemap, reflections and
 //! first-band diffuse irradiance. The original 4K HDR never ships with the game.
 use super::Place;
-use glam::{Vec3, Vec4, vec3};
+use glam::{Vec3, Vec4};
 use std::f32::consts::{FRAC_2_PI, TAU};
 use wgpu::{
     util::{DeviceExt, TextureDataOrder},
@@ -36,7 +36,7 @@ fn panorama(place: Place) -> Option<Panorama> {
         Place::Skaret => include_bytes!("skies/kloppenheim_06.sky"),
     };
     let (meta, data) = source.split_at(8);
-    let [b'F', b'S', b'K', b'1', a, b, c, d] = *meta else {
+    let [b'F', b'S', b'K', b'2', a, b, c, d] = *meta else {
         unreachable!("invalid sky header")
     };
     let (blocks, small) = data.split_at(BLOCKS);
@@ -72,7 +72,7 @@ pub(super) fn upload(device: &Device, queue: &Queue, place: Place) -> TextureVie
         .create_texture_with_data(
             queue,
             &TextureDescriptor {
-                label: Some("Sky radiance and logarithmic gain"),
+                label: Some("Logarithmic sky radiance"),
                 size: super::extent([width, height, 1]),
                 dimension: TextureDimension::D2,
                 format,
@@ -108,15 +108,14 @@ impl Panorama {
         let y = glam::Vec2::splat(v.max(0.)).as_uvec2().x as usize;
         let read = |row: usize| {
             let at = x + row.min(HEIGHT - 1) * WIDTH;
-            let [r, g, b, e] = self
+            let [r, g, b, _] = self
                 .small
                 .as_chunks::<4>()
                 .0
                 .get(at)
                 .copied()
                 .unwrap_or_default();
-            let rgb = vec3(f32::from(r), f32::from(g), f32::from(b)) / 255.;
-            rgb * rgb * (1.125 * (3. * f32::from(e) / 255.).exp2())
+            Vec3::from_array([r, g, b].map(|c| ((f32::from(c) * (6. / 255.)).exp2() - 1.) / 7.))
         };
         read(y).lerp(read(y + 1), v.max(0.).fract())
     }

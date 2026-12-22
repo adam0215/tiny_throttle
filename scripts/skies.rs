@@ -100,12 +100,11 @@ fn expose(pixels: &mut [Rgb]) -> f32 {
     angle.sin()
 }
 
-// A shared logarithmic scale above 1.125 keeps clear skies in a single
-// ASTC plane without discarding the much brighter lining of a cloud.
+// Keep the full codebook for chromaticity and luminance around the sun.
+// The compressed range 0..1 maps to scene-linear radiance 0..9.
 fn encode(p: [f32; 3]) -> [u8; 4] {
-    let gain = (p.into_iter().fold(0., f32::max) / 1.125).max(1.);
-    let [r, g, b] = p.map(|v| (v / (gain * 1.125)).sqrt());
-    [r, g, b, gain.log2() / 3.].map(|v| (255. * v).round() as u8)
+    let [r, g, b] = p.map(|v| ((1. + 7. * v).log2() * (255. / 6.)).round() as u8);
+    [r, g, b, 255]
 }
 
 fn compress(
@@ -170,10 +169,10 @@ fn main() -> Result<()> {
     let mut pixels = hemisphere(Path::new(&input))?;
     let z = expose(&mut pixels);
     let path = Path::new(&output);
-    let mut sky = Vec::from(*b"FSK1");
+    let mut sky = Vec::from(*b"FSK2");
     sky.extend(z.to_le_bytes());
-    // Each level averages scene-linear energy before packing to RGB and
-    // a shared exposure. The fourth also supplies CPU irradiance quadrature.
+    // Each level averages scene-linear energy before packing to log RGB.
+    // The fourth also supplies CPU irradiance quadrature.
     for width in [4096, 2048, 1024, 512] {
         compress(&pixels, width, &encoder, path, &mut sky)?;
         if width == 512 {

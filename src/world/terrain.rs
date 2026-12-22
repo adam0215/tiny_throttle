@@ -17,9 +17,10 @@ pub(super) struct Terrain {
 }
 
 pub(super) fn layout() -> VertexBufferLayout<'static> {
-    const ATTRIBUTES: [VertexAttribute; 2] = vertex_attr_array![0=>Float32x3,1=>Float32x3];
+    const ATTRIBUTES: [VertexAttribute; 3] =
+        vertex_attr_array![0=>Float32x3,1=>Float32x3,2=>Float32x2];
     VertexBufferLayout {
-        array_stride: 24,
+        array_stride: 32,
         step_mode: VertexStepMode::Vertex,
         attributes: &ATTRIBUTES,
     }
@@ -27,7 +28,7 @@ pub(super) fn layout() -> VertexBufferLayout<'static> {
 
 impl Terrain {
     pub(super) fn new(device: &Device, lights: Uniforms, place: Place) -> Self {
-        let vertex = |vertices: &[[f32; 6]]| {
+        let vertex = |vertices: &[[f32; 8]]| {
             device.create_buffer_init(&util::BufferInitDescriptor {
                 label: Some("Horizon radiance"),
                 contents: bytemuck::cast_slice(vertices),

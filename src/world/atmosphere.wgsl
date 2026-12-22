@@ -121,7 +121,7 @@ fn atmosphere(i: Background) -> @location(0) vec4f {
         let dy=continuous(dpdy(uv));
         if ray.z<=0. {return vec4f(mist,1.);}
         let pixel=textureSampleGrad(panorama,detail_filter,uv,dx,dy);
-        let captured=1.125*pixel.rgb*pixel.rgb*exp2(3.*pixel.a);
+        let captured=(exp2(6.*pixel.rgb)-1.)/7.;
         let clear=scattered(ray,flight.sun.xyz);
         // Preserve the cloud contour beside a hot sun. The first lobe is
         // close forward scatter from aerosols. The second is the wider veil.

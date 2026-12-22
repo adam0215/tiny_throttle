@@ -2,21 +2,41 @@ struct Horizon {
     @builtin(position) clip:vec4f,
     @location(0) point:vec3f,
     @location(1) radiance:vec3f,
+    @location(2) canopy:vec2f,
 }
 
 @vertex
-fn ridge(@location(0) p:vec3f,@location(1) rgb:vec3f)->Horizon{
+fn ridge(@location(0) p:vec3f,@location(1) rgb:vec3f,@location(2) canopy:vec2f)->Horizon{
     var shade=1.;
     if flight.location.x==0. {
         let sun=flight.sun.xyz;
         let shadow=weather(vec3f(p.xy*0.001+sun.xy*((2.55-p.z*0.001)/max(0.05,sun.z)),2.55));
         shade=1.-shadow*0.29;
     }
-    return Horizon(flight.vp*vec4f(p,1.),p,rgb*shade);
+    return Horizon(flight.vp*vec4f(p,1.),p,rgb*shade,canopy);
 }
 
 @fragment
 fn peaks(i:Horizon)->@location(0) vec4f {
+    let dx=dpdx(i.canopy);
+    let dy=dpdy(i.canopy);
+    if i.canopy.x>1. {
+        let uv=vec2f(fract(i.canopy.x),i.canopy.y);
+        let mask=textureSampleGrad(grain_maps,linear_filter,uv,u32(i.canopy.x),dx,dy);
+        if mask.a<0.015 {return vec4f(0.);}
+        var tree=i;
+        tree.radiance*=1.81*mask.b/mask.a;
+        return vec4f(horizon_light(tree).rgb,saturate(mask.a*1.14));
+    }
+    return horizon_light(i);
+}
+
+@fragment
+fn capture_peaks(i:Horizon)->@location(0) vec4f {
+    return horizon_light(i);
+}
+
+fn horizon_light(i:Horizon)->vec4f {
     let v=i.point-flight.eye_showcase.xyz;
     let ray=normalize(v);
     if flight.location.x>0. {

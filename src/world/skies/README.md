@@ -12,7 +12,7 @@ Sergej Majboroda photographed Industrial Sunset and Evening Road 01. Greg Zaal p
 
 Keep the three source files in a local directory with their original filenames. Run `scripts/pack-skies INPUT_DIRECTORY PATH_TO_ASTCENC` from the workspace root with Rust and astcenc 5.7.1. The script caches each encoded panorama under `target/sky-cache` based on its content, encoder version and packing code. Flight and Studio use the checked-in sky files directly.
 
-Each file stores the measured sun elevation, four 8×8 ASTC mip levels from 4096 × 1024 down to 512 × 128, and a 512 × 128 RGBA fallback. The fourth channel carries a shared logarithmic exposure. Each mip averages linear radiance before encoding. The fallback also feeds a CPU integral of diffuse sky light against the first four real spherical harmonics.
+Each file stores the measured sun elevation, four 8×8 ASTC mip levels from 4096 × 1024 down to 512 × 128, and a 512 × 128 RGBA fallback. Logarithmic RGB stores scene-linear values from zero to nine, avoiding a shared exponent across colourful clouds. Each mip averages linear radiance before encoding. The fallback also feeds a CPU integral of diffuse sky light against the first four real spherical harmonics.
 
 The sun starts on the central meridian. A monotone mapping moves it to the authored elevation without tilting the horizon. Both the diffuse integral and the cubemap bake apply the same mapping. The camera, reflection probes and water sample the same linear HDR cube. A separate directional key supplies the solar disc and cast shadows.
 

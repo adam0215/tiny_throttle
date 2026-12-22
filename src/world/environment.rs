@@ -219,7 +219,7 @@ impl Capture<'_> {
             .map(|patches| (patches, self.pipeline("relief", "capture_ground")));
         // The flight terrain shader writes linear HDR into the main pass.
         // Reuse it and its baked vertex colours before sky and roughness filtering.
-        let hills = self.pipeline("ridge", "peaks");
+        let hills = self.pipeline("ridge", "capture_peaks");
         let background = self.pipeline("screen", "capture_background");
         let filter = self.pipeline("reduce", "prefilter");
         let mut encoder = self.device.create_command_encoder(&Default::default());

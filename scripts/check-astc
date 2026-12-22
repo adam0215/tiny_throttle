@@ -11,7 +11,7 @@ import time
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "target/astc-test"
-LAYERS = ["grain", "brushed", "concrete", "resin", "trim", "broadleaf", "spruce", "grass", "waves"]
+LAYERS = ["grain", "brushed", "concrete", "resin", "trim", "broadleaf", "spruce", "grass", "waves", "fir_tree", "birch_tree"]
 CHANNELS = ["slope_x", "slope_y", "roughness", "coverage"]
 # KTX 1, little-endian GL_RGBA8, single level. Linear data, including alpha.
 KTX = struct.Struct("<12s14I")

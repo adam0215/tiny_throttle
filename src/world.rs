@@ -950,7 +950,7 @@ fn pipeline(
             stencil: Default::default(),
         }),
         multisample: wgpu::MultisampleState {
-            alpha_to_coverage_enabled: matches!(vertex, "branch" | "meadow") && !capture,
+            alpha_to_coverage_enabled: matches!(vertex, "branch" | "meadow" | "ridge") && !capture,
             count: if fragment.is_some() && !capture {
                 SAMPLES
             } else {

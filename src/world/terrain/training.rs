@@ -14,7 +14,7 @@ fn ridge(angle: f32, t: f32, range: f32, peak: f32) -> Vec3 {
     vec3(x * radius, y * radius, z)
 }
 
-pub(super) fn facets(sun: Vec3, light: Vec3) -> Vec<[f32; 6]> {
+pub(super) fn facets(sun: Vec3, light: Vec3) -> Vec<[f32; 8]> {
     const N: u16 = 384;
     let mut vertices = Vec::new();
     let mut triangle = |a: Vec3, b: Vec3, c: Vec3, tree: bool| {
@@ -31,7 +31,7 @@ pub(super) fn facets(sun: Vec3, light: Vec3) -> Vec<[f32; 6]> {
         };
         let rgb = base * (vec3(0.57, 0.72, 0.94) + light * 1.5 * n.dot(sun).max(0.));
         for v in [a, b, c] {
-            vertices.push([v.x, v.y, v.z, rgb.x, rgb.y, rgb.z]);
+            vertices.push([v.x, v.y, v.z, rgb.x, rgb.y, rgb.z, 0., 0.]);
         }
     };
     let angle = |i: u16| f32::from(i % N) * std::f32::consts::TAU / f32::from(N);

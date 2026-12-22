@@ -9,7 +9,7 @@ use std::f32::consts::TAU;
 
 #[derive(Default)]
 pub(super) struct Mesh {
-    pub vertices: Vec<[f32; 6]>,
+    pub vertices: Vec<[f32; 8]>,
     pub indices: Vec<u32>,
     pub ground: u32,
 }
@@ -37,10 +37,11 @@ fn point(k: u16, n: u16, r: f32) -> Vec2 {
 }
 
 impl Mesh {
-    fn push(&mut self, p: Vec3, c: Vec3) -> u32 {
+    fn push(&mut self, p: Vec3, c: Vec3, uv: Vec2) -> u32 {
         let id =
             u32::try_from(self.vertices.len()).unwrap_or_else(|_| unreachable!("finite horizon"));
-        self.vertices.push([p.x, p.y, p.z, c.x, c.y, c.z]);
+        self.vertices
+            .push([p.x, p.y, p.z, c.x, c.y, c.z, uv.x, uv.y]);
         id
     }
 
@@ -60,7 +61,7 @@ impl Mesh {
                     region.light(pos, &soil)
                 };
                 Station {
-                    id: self.push(at, light),
+                    id: self.push(at, light, Vec2::ZERO),
                     at,
                     density: soil.wood,
                 }
@@ -87,7 +88,7 @@ impl Mesh {
         let seed = a.id.wrapping_mul(47) ^ b.id.wrapping_mul(731) ^ c.id;
         // Projected area sets density. Each crown is rooted on the actual
         // triangle, not on a second lookup of the continuous hills beneath it.
-        let rate = normal.z.abs() * 0.5 * density / (54. + range * 0.0019);
+        let rate = normal.z.abs() * 0.5 * density / (42. + range * 0.0012);
         for i in 0..4 {
             let seed = seed + 17 * i;
             if rate < i as f32 + hash(seed) {
@@ -132,29 +133,33 @@ impl Mesh {
             } else {
                 0.83
             };
-        let radius = height * (0.29 + 0.25 * value(4) + if birch { 0.22 } else { 0. });
+        let radius = height * (0.25 + 0.12 * value(4) + if birch { 0.21 } else { 0. });
         let green = vec3(0.028, 0.059, 0.035)
             .lerp(vec3(0.13, 0.145, 0.044), if birch { value(5) } else { 0. });
         let tint = green * (0.73 + value(7) * 0.63);
-        let slant = vec3(-0.15 + 0.29 * value(8), 0.17 - 0.31 * value(9), 1.) * height;
-        let root_id = self.push(root - Vec3::Z, green * 0.28);
+        let slant = vec3(-0.064 + 0.13 * value(8), 0.072 - 0.145 * value(9), 1.) * height;
         let sky = region.ambient(Vec3::Z);
-        let tip = self.push(root + slant, tint * (sky + region.key * 0.82));
-        let shoulders: [u32; 5] = std::array::from_fn(|i| {
-            let id = u32::try_from(i).unwrap_or_default();
-            let (y, x) = ((i as f32 * 0.2 + value(2) + value(id + 23) * 0.073) * TAU).sin_cos();
-            let outward = vec3(x, y, 0.);
-            let spread = 0.73 + 0.38 * value(40 + id);
-            let level = if birch { 0.69 } else { 0.38 };
-            let pos = root + slant * (level + 0.22 * value(64 + id)) + outward * radius * spread;
-            let sun = (outward.dot(region.sun) + 0.28 * region.sun.z).max(0.);
-            self.push(pos, tint * (sky * 0.52 + region.key * sun))
-        });
-        for (a, b) in shoulders
-            .into_iter()
-            .zip(shoulders.into_iter().cycle().skip(1))
-        {
-            self.indices.extend([root_id, a, b, tip, b, a]);
+        let base = root - Vec3::Z;
+        let tip = root + slant;
+        let angle = value(11) * TAU;
+        let pattern = if birch { 10. } else { 9. };
+        // The two cuts share a trunk, and stay fixed when the camera rolls.
+        // Integer U selects the layer. Fractional UVs address its mip chain.
+        let left = pattern + 0.001;
+        let right = pattern + 0.999;
+        let root_id = self.push(base, tint * sky * 0.32, vec2(pattern + 0.5, 0.));
+        let axis = Vec2::from_angle(angle);
+        for direction in [axis, axis.perp()] {
+            let axis = direction.extend(0.);
+            let offset = axis * radius;
+            let sun = axis.dot(region.sun);
+            let edge = |side: f32| tint * (sky * 0.94 + region.key * (0.52 + side * 0.39 * sun));
+            let a = self.push(base - offset, tint * sky * 0.31, vec2(left, 0.));
+            let b = self.push(tip - offset, edge(-1.), vec2(left, 1.));
+            let c = self.push(tip + offset, edge(1.), vec2(right, 1.));
+            let d = self.push(base + offset, tint * sky * 0.31, vec2(right, 0.));
+            self.indices
+                .extend([root_id, a, b, root_id, b, c, root_id, c, d]);
         }
     }
 
@@ -234,7 +239,7 @@ mod tests {
             } else {
                 256.
             };
-            assert!(terrain.vertices.iter().all(|&[x, y, z, r, g, b]| {
+            assert!(terrain.vertices.iter().all(|&[x, y, z, r, g, b, ..]| {
                 x.abs().max(y.abs()) >= margin && (-6.0..161.).contains(&z) && r.min(g).min(b) >= 0.
             }));
             assert!(
@@ -252,7 +257,7 @@ mod tests {
                     .unwrap_or_default();
                 vec3(x, y, z)
             };
-            let trees = stands.as_chunks::<30>().0;
+            let trees = stands.as_chunks::<18>().0;
             println!(
                 "{}: {} horizon vertices, {} triangles, {} crown groups",
                 place.name(),
