@@ -6,6 +6,18 @@ Fly a five-inch quad through the gates, towers and open decks of Blueprint. Prac
 
 ![First-person flight through the illuminated gates of Blueprint](media/blueprint.png)
 
+## Drone and flight controller
+
+The 6S quad’s simulated flight controller runs at 500 Hz. Betaflight-style Actual Rates map stick inputs to roll, pitch and yaw rates. A PID loop with feedforward controls all four motors. Air Mode preserves steering at zero throttle.
+
+## Flight physics
+
+The simulation models motor spin-up, directional drag, prop wash and ground effect. You can skim a wall during a fast dive because only the velocity perpendicular to the wall counts towards a crash.
+
+## Graphics
+
+The Metal renderer concentrates baked light probes near structures. Parallax-corrected reflections shift as you fly past, and the quad casts a moving shadow down to the spinning propellers.
+
 ## Run
 
 Install the Xcode Command Line Tools, [rustup](https://rustup.rs/) and [Homebrew](https://brew.sh/). The first launch builds the game from source.
