@@ -20,6 +20,8 @@ An Acro freestyle simulator for Apple Silicon. Fly Blueprint with **[Tiny Thrott
 
 The USB worker targets the wired Xbox One controller with ID `045e:02dd`. Leave the sticks at rest when connecting. The first neutral report provides a center estimate. Settings → Controller also saves manual centers. Keyboard flight takes over when disconnected. Restore defaults resets the launch position as well as all settings. SQLite stores them in `~/Library/Application Support/Tiny Throttle/pilot.sqlite`.
 
+If another app holds the Xbox USB interface, the home menu names it. Leave the game running while the other app releases the controller. Tiny Throttle retries automatically. You can reopen Chrome once the game has the controller.
+
 The 5-inch quad weighs an estimated **694 g** in flight. Its 620 g base includes the 6S pack and 1850 KV motors. The top-mounted GoPro HERO5 Session is modelled as a 74 g cube, 38 mm on each side. Its forward mount shifts the centre of mass, changes rotational inertia and makes the front motors spin faster in level flight. The model assumes constant pack voltage, unlimited capacity and still air. Aerodynamic coefficients are estimates.
 
 The control loop runs at 500 Hz. The default roll, pitch and yaw limits are 850, 850 and 650 °/s. Settings → Controller adjusts **Throttle mid** (level hover at 30% of upward travel after the deadzone) and **Throttle expo** (25% by default, higher values give finer control near hover). The initial FPV tilt is 25°. Contact speed along the surface normal determines whether a collision triggers a three-second respawn. The picture dims with signal interference until respawn. X skips the wait.

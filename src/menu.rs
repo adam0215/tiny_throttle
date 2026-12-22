@@ -409,7 +409,7 @@ impl Menu {
                 self.page.title()
             },
             home: self.page == Page::Home,
-            message: self.message,
+            message: self.message.map(String::from),
             rows: self
                 .page
                 .items()

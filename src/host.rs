@@ -62,6 +62,8 @@ impl Renderer {
 }
 
 pub(super) fn play(test: bool) -> Result<(), Error> {
+    // Claim a free controller while the window and Metal pipelines start up.
+    let devices = Devices::start();
     let sdl = sdl3::init()?;
     let video = sdl.video()?;
     let mut window = video
@@ -100,9 +102,9 @@ pub(super) fn play(test: bool) -> Result<(), Error> {
     };
     let mut session = Session::new(settings);
     let mut controls = Controls::default();
-    let devices = Devices::start();
     let mut fullscreen = false;
     let mut connected = false;
+    let mut controller_owner = None;
     let mut focused = true;
     let mut dirty = true;
     let mut previous = Instant::now();
@@ -177,6 +179,11 @@ pub(super) fn play(test: bool) -> Result<(), Error> {
             }
         }
         let pad = devices.pad();
+        let owner = devices.controller_owner();
+        if controller_owner != owner {
+            controller_owner = owner;
+            dirty = true;
+        }
         let mut presses = devices.presses();
         if connected != pad.is_some() {
             connected = pad.is_some();
@@ -189,6 +196,10 @@ pub(super) fn play(test: bool) -> Result<(), Error> {
                 } else {
                     "Controller disconnected"
                 }));
+            } else if let Some(menu) = &mut session.menu
+                && menu.message == Some("Controller disconnected")
+            {
+                menu.message = None;
             }
             dirty = true;
         }
@@ -325,9 +336,13 @@ pub(super) fn play(test: bool) -> Result<(), Error> {
             devices.silence();
         }
         if let Some(menu) = &session.menu {
-            renderer
-                .hud
-                .menu(&renderer.queue, menu.panel(s, session.started))?;
+            let mut panel = menu.panel(s, session.started);
+            if panel.home
+                && let Some(owner) = controller_owner
+            {
+                panel.message = Some(format!("Controller in use by {}", owner.name()));
+            }
+            renderer.hud.menu(&renderer.queue, panel)?;
         }
         renderer.render(
             &mut session,

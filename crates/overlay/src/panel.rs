@@ -6,7 +6,7 @@ use rune::{Color, Cx, El, Env, Family, Runtime, el, text};
 pub struct Panel {
     pub title: &'static str,
     pub home: bool,
-    pub message: Option<&'static str>,
+    pub message: Option<String>,
     pub rows: Vec<Row>,
     pub selected: usize,
 }
@@ -123,8 +123,13 @@ fn view(s: &Panel, _: &mut Cx<Panel>) -> El {
         }
         y += stride;
     }
-    if let Some(message) = s.message {
-        panel = panel.child(text(message).font(small).color(white).absolute(14., 598.));
+    if let Some(message) = &s.message {
+        panel = panel.child(
+            text(message.clone())
+                .font(small)
+                .color(white)
+                .absolute(14., 598.),
+        );
     }
     panel
 }
