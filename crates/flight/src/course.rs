@@ -1,0 +1,261 @@
+//! Static contact data is built once outside the kernel. A short list of
+//! contiguous clusters keeps the steady-state sweep independent of map area.
+use crate::Obstacle;
+use glam::{Quat, Vec2, Vec3};
+
+#[derive(Clone, Copy, Debug)]
+pub struct Fixture {
+    pub(crate) min: Vec3,
+    pub(crate) max: Vec3,
+    pub(crate) origin: Vec3,
+    pub(crate) half: Vec3,
+    pub(crate) inverse: Quat,
+    pub(crate) round: bool,
+}
+
+impl Fixture {
+    pub fn new(
+        center: [f32; 3],
+        size: [f32; 3],
+        rotation: [f32; 4],
+        cylinder: bool,
+    ) -> Option<Self> {
+        let q = Quat::from_array(rotation);
+        let half = Vec3::from_array(size) * 0.5;
+        let origin = Vec3::from_array(center);
+        if !q.is_normalized()
+            || !half.is_finite()
+            || half.min_element() <= 0.
+            || !origin.is_finite()
+        {
+            return None;
+        }
+        let extent = (q * Vec3::X).abs() * half.x
+            + (q * Vec3::Y).abs() * half.y
+            + (q * Vec3::Z).abs() * half.z;
+        Some(Self {
+            min: origin - extent,
+            max: origin + extent,
+            origin,
+            half,
+            inverse: q.conjugate(),
+            round: cylinder,
+        })
+    }
+
+    pub fn bounds(self) -> Obstacle {
+        Obstacle {
+            min: self.min.into(),
+            max: self.max.into(),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct Cell {
+    min: Vec3,
+    max: Vec3,
+    start: usize,
+    end: usize,
+}
+
+impl Cell {
+    pub fn cover(start: usize, parts: &[Fixture]) -> Self {
+        let mut min = Vec3::splat(f32::INFINITY);
+        let mut max = -min;
+        for f in parts {
+            min = min.min(f.min);
+            max = max.max(f.max);
+        }
+        Self {
+            min,
+            max,
+            start,
+            end: start.saturating_add(parts.len()),
+        }
+    }
+}
+
+/// Samples are row-major, centred at (0,0). The diagonal and triangle
+/// interpolation must match the terrain index buffer, including at the seam.
+#[derive(Clone, Copy)]
+pub struct HeightField<'a> {
+    rows: &'a [f32],
+    width: usize,
+    pitch: f32,
+}
+
+impl<'a> HeightField<'a> {
+    pub fn new(rows: &'a [f32], width: usize, pitch: f32) -> Option<Self> {
+        (width >= 2
+            && width.checked_mul(width) == Some(rows.len())
+            && pitch.is_finite()
+            && pitch > 0.)
+            .then_some(Self { rows, width, pitch })
+    }
+
+    pub fn sample(self, x: f32, y: f32) -> (f32, [f32; 3]) {
+        let size = (self.width - 1) as f32;
+        let uv = Vec2::new(x, y) / self.pitch + size * 0.5;
+        let pos = uv.clamp(Vec2::ZERO, Vec2::splat(size));
+        let [ix, iy] = pos
+            .floor()
+            .as_uvec2()
+            .to_array()
+            .map(|n| (n as usize).min(self.width - 2));
+        let [u, v] = (pos - Vec2::new(ix as f32, iy as f32)).to_array();
+        let k = ix + iy * self.width;
+        let height = |i: usize| self.rows.get(i).copied().unwrap_or_default();
+        let (a, b, c, d) = (
+            height(k),
+            height(k + 1),
+            height(k + self.width),
+            height(k + self.width + 1),
+        );
+        let (dx, dy) = if u >= v {
+            (b - a, d - b)
+        } else {
+            (d - c, c - a)
+        };
+        let z = a + dx * u + dy * v;
+        let n = Vec3::new(-dx, -dy, self.pitch).normalize();
+        (z, n.into())
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+pub struct Course<'a> {
+    pub boxes: &'a [Obstacle],
+    pub parts: &'a [Fixture],
+    pub cells: &'a [Cell],
+    pub terrain: Option<HeightField<'a>>,
+    pub sea: bool,
+}
+
+impl<'a> Course<'a> {
+    pub fn flat(boxes: &'a [Obstacle]) -> Self {
+        Self {
+            boxes,
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn land(self, p: Vec3) -> (f32, Vec3) {
+        if let Some(field) = self.terrain {
+            let (z, n) = field.sample(p.x, p.y);
+            if z >= 0. {
+                return (z, n.into());
+            }
+        }
+        (0., Vec3::Z)
+    }
+
+    pub(crate) fn nearby(self, low: Vec3, high: Vec3, mut visit: impl FnMut(&Fixture)) {
+        let mut scan = |parts: &[Fixture]| {
+            for part in parts {
+                if part.min.cmple(high).all() && part.max.cmpge(low).all() {
+                    visit(part);
+                }
+            }
+        };
+        if self.cells.is_empty() {
+            scan(self.parts);
+        } else {
+            for cell in self.cells {
+                if cell.min.cmple(high).all()
+                    && cell.max.cmpge(low).all()
+                    && let Some(items) = self.parts.get(cell.start..cell.end)
+                {
+                    scan(items);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn both_triangles_share_the_same_diagonal() -> Result<(), &'static str> {
+        let field = HeightField::new(&[1., 2., 3., 5.], 2, 2.).ok_or("grid")?;
+        assert_eq!(field.sample(0., 0.).0, 3.);
+        assert_eq!(field.sample(1., 0.).0, 3.5);
+        assert_eq!(field.sample(0., 1.).0, 4.);
+        assert_eq!(field.sample(3., 3.).0, 5.);
+        assert!(HeightField::new(&[0.], 2, 1.).is_none());
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod replays {
+    use super::*;
+    use crate::{Body, HeightField, Input, Quad, Tune};
+    #[test]
+    fn boom_under_a_stilt_house_and_through_the_corner_of_a_round_pier() -> Result<(), &'static str>
+    {
+        let pile =
+            Fixture::new([1., 0., 1.], [1., 1., 2.], Quat::IDENTITY.into(), true).ok_or("pile")?;
+        let deck = Fixture::new([0., 0., 2.1], [5., 5., 0.2], Quat::IDENTITY.into(), false)
+            .ok_or("deck")?;
+        let parts = [pile, deck];
+        let cells = [Cell::cover(0, &parts)];
+        let course = Course {
+            parts: &parts,
+            cells: &cells,
+            ..Course::default()
+        };
+        // At y=0.4 the circular section is 0.6 wide. A box would hit at x=0.5.
+        let t = course.clearance([0., 0.4, 1.], [2., 0.4, 1.], 0.);
+        assert!((t - 0.35).abs() < 0.0001);
+        assert!((course.clearance([-1., 0., 1.], [-1., 0., 3.], 0.) - 0.5).abs() < 0.0001);
+        assert_eq!(course.height([-1., 0., 1.]), 1.);
+        assert!((course.height([-1., 0., 3.]) - 0.8).abs() < 0.0001);
+        Ok(())
+    }
+
+    #[test]
+    fn slide_along_an_oblique_railing_preserves_tangent_velocity() -> Result<(), &'static str> {
+        let q = Quat::from_rotation_z(0.61);
+        let post = Fixture::new([0., 0., 5.], [0.2, 12., 1.], q.into(), false).ok_or("rail")?;
+        let course = Course {
+            parts: &[post],
+            ..Course::default()
+        };
+        let p = q * Vec3::new(-0.26, 0., 5.);
+        let v = q * Vec3::new(1., 32., 0.);
+        let mut quad = Quad::from_body(Body::new(p.into(), v.into()).ok_or("state")?);
+        let mut impact = 0_f32;
+        for _ in 0..10 {
+            quad.step_in(Input::default(), &Tune::default(), course);
+            impact = impact.max(quad.impact_mps());
+        }
+        let velocity = q.conjugate() * Vec3::from_array(quad.velocity_mps());
+        assert!((0.7..1.3).contains(&impact), "{impact}");
+        assert!(!quad.crashed() && velocity.y > 30.);
+        Ok(())
+    }
+
+    #[test]
+    fn slope_contact_and_sea_entry_have_different_outcomes() -> Result<(), &'static str> {
+        let field = HeightField::new(&[1., 2., 1., 2.], 2, 10.).ok_or("terrain")?;
+        for sea in [false, true] {
+            let course = Course {
+                sea,
+                terrain: (!sea).then_some(field),
+                ..Course::default()
+            };
+            let mut quad = Quad::new([0., 0., if sea { 0.15 } else { 1.65 }], 0.);
+            for _ in 0..140 {
+                quad.step_in(Input::default(), &Tune::default(), course);
+            }
+            assert_eq!(quad.crashed(), sea);
+            assert!(course.height(quad.position_m()) > 0.);
+            if !sea {
+                assert!(quad.position_m()[0] < 0.);
+            }
+        }
+        Ok(())
+    }
+}

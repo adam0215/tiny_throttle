@@ -2,12 +2,14 @@
 #![no_std]
 mod acro;
 mod contact;
+mod course;
 mod motion;
 mod propulsion;
 mod quad;
 
 pub use acro::{Gains, Input, Tune};
 pub use contact::Obstacle;
+pub use course::{Cell, Course, Fixture, HeightField};
 pub use motion::{Body, Control, GRAVITY};
 pub use propulsion::Freestyle;
 pub use quad::Quad;

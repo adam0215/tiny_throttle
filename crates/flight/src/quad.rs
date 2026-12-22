@@ -2,9 +2,9 @@
 use glam::{Quat, Vec3};
 
 use crate::{
-    Body, Control, Freestyle, Input, Obstacle, STEP, Tune,
+    Body, Control, Course, Freestyle, Input, Obstacle, STEP, Tune,
     acro::Controller,
-    contact::{CRASH_MPS, height_above, resolve},
+    contact::{CRASH_MPS, height_over, resolve_course},
     propulsion::{Motors, drag_n},
 };
 
@@ -50,6 +50,10 @@ impl Quad {
 
     /// Advance exactly one 500 Hz tick. A crash cuts power until respawn.
     pub fn step(&mut self, input: Input, tune: &Tune, boxes: &[Obstacle]) {
+        self.step_in(input, tune, Course::flat(boxes));
+    }
+
+    pub fn step_in(&mut self, input: Input, tune: &Tune, course: Course<'_>) {
         let start = self.body.position;
         let local = self.body.orientation.conjugate() * self.body.velocity;
         let up = self.body.orientation * Vec3::Z;
@@ -70,7 +74,7 @@ impl Quad {
         };
         let (lift, torque) =
             self.motors
-                .step(throttle, request, local, height_above(start, boxes), up.z);
+                .step(throttle, request, local, height_over(start, course), up.z);
 
         let angular_accel = inertia.inverse() * (torque - precession - angular_drag);
         let delta = angular_accel * STEP.as_secs_f32();
@@ -84,8 +88,9 @@ impl Quad {
         // origin for the camera, collision geometry and launch points.
         self.body.position += old_offset - self.body.orientation * Freestyle::CENTRE_M;
         self.omega += delta;
-        self.impact = resolve(&mut self.body, start, boxes);
-        self.crashed |= self.impact >= CRASH_MPS;
+        self.impact = resolve_course(&mut self.body, start, course);
+        self.crashed |= self.impact >= CRASH_MPS
+            || (course.sea && self.body.position.z <= Freestyle::HEIGHT_TO_GROUND_M + 0.0002);
         if self.crashed && self.impact > 0. {
             self.omega *= 0.9;
         }
@@ -101,7 +106,7 @@ impl Quad {
 
     /// Vertical distance from the centre to the nearest surface below.
     pub fn height_agl_m(&self, boxes: &[Obstacle]) -> f32 {
-        height_above(self.body.position, boxes)
+        height_over(self.body.position, Course::flat(boxes))
     }
 
     pub fn velocity_mps(&self) -> [f32; 3] {
