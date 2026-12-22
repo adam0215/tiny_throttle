@@ -8,25 +8,25 @@ pub(super) fn build(s: &mut Scene) {
     creek(s);
     bridge(s);
     for (a, b) in [
-        ((-45., -35.), (-45., -5.)),
-        ((-45., 5.), (-45., 30.)),
-        ((-127., 34.), (-7., 34.)),
-        ((5., 34.), (46., 34.)),
-        ((-116., 96.), (-64., 96.)),
-        ((-47., 96.), (18., 96.)),
-        ((43., -46.), (43., -14.)),
-        ((-149., 32.), (-149., 48.)),
-        ((-149., 60.), (-149., 110.)),
+        ((-47.81, -36.), (-44.12, -5.2)),
+        ((-43.77, 5.), (-44.68, 31.7)),
+        ((-128., 30.97), (-7., 34.)),
+        ((5., 34.), (46., 37.18)),
+        ((-116., 101.), (-64., 96.)),
+        ((-47., 95.48), (18., 93.37)),
+        ((43., -46.), (46.17, -14.)),
+        ((-152., 32.), (-149., 48.)),
+        ((-149., 60.), (-153., 110.)),
     ] {
         paddock(s, vec2(a.0, a.1), vec2(b.0, b.1));
     }
     for (a, b) in [
-        ((-125., -29.), (-55., -29.)),
-        ((-53., -43.), (12., -43.)),
-        ((49., -33.), (49., -6.)),
-        ((48., 5.), (48., 26.)),
-        ((-55., 21.), (-13., 21.)),
-        ((128., -82.), (128., -18.)),
+        ((-125., -32.73), (-55., -28.42)),
+        ((-53., -46.6), (12., -42.37)),
+        ((49.4, -33.), (51.51, -6.)),
+        ((51.91, 5.), (48., 26.)),
+        ((-55., 21.), (-13., 25.56)),
+        ((134., -82.), (129., -18.)),
     ] {
         dry_stone(s, vec2(a.0, a.1), vec2(b.0, b.1));
     }
@@ -246,59 +246,105 @@ fn bale(s: &mut Scene, foot: Vec3, angle: f32) {
     }
 }
 
+// Follow the local ridge between survey marks. A buckled section changes
+// both the visible rail and its physical contact normal.
+fn boundary(a: Vec2, b: Vec2, d: f32) -> Vec3 {
+    let v = (b - a).normalize();
+    let fade = smooth(d.min(a.distance(b) - d) * 0.277);
+    let at = a + v * d;
+    let bend =
+        (at.x * 0.166 + at.y * 0.234).sin() * 0.691 + (at.y * 0.317 - at.x * 0.279).cos() * 0.415;
+    let p = at + v.perp() * bend * fade;
+    bank(p.x, p.y)
+}
+
 fn paddock(s: &mut Scene, a: Vec2, b: Vec2) {
-    let mut last = earth(a.x, a.y);
+    let mut last = boundary(a, b, 0.);
+    let mut seed = Seed(a.x.to_bits().rotate_left(11) ^ b.y.to_bits());
     let mut d: f32 = 0.;
     let length = a.distance(b);
+    let mut last_height = 1.103;
     loop {
-        let p = a.lerp(b, d / length);
-        let at = earth(p.x, p.y);
-        s.solid((at + Vec3::Z * 0.622).into(), [0.13, 0.13, 1.419], SILVER);
+        let at = boundary(a, b, d);
+        let height = seed.range(1.014, 1.173);
+        let lean = Quat::from_rotation_x(seed.range(-0.066, 0.071));
+        let grain = tint(SILVER, seed.range(0.82, 1.08));
+        s.obb(
+            at + Vec3::Z * (height * 0.54),
+            vec3(0.126, 0.127, height + 0.298),
+            lean,
+            grain,
+        );
         if d > 0. {
-            for h in [0.47, 1.13] {
-                let mid = (last + at) * 0.5 + Vec3::Z * h;
-                let q = Quat::from_rotation_arc(Vec3::X, (at - last).normalize());
-                s.obb(mid, vec3(at.distance(last), 0.076, 0.13), q, SILVER);
+            let brace = d < 3.64 || d == length;
+            for (f, g) in [(0.427, 0.427), (1., 1.), (0.427, 1.)] {
+                if f != g && !brace {
+                    continue;
+                }
+                let from = last + Vec3::Z * (f * last_height);
+                let to = at + Vec3::Z * (g * height);
+                let q = Quat::from_rotation_arc(Vec3::X, (to - from).normalize());
+                s.obb(
+                    (from + to) * 0.5,
+                    vec3(from.distance(to), 0.079, 0.118),
+                    q,
+                    grain,
+                );
             }
         }
         if d == length {
             break;
         }
         last = at;
-        d = (d + 3.).min(length);
+        last_height = height;
+        d += seed.range(2.62, 3.54);
+        if length - d < 1.5 {
+            d = length;
+        }
     }
 }
 
 fn dry_stone(s: &mut Scene, a: Vec2, b: Vec2) {
-    let mut seed = Seed(198);
+    let mut seed = Seed(a.y.to_bits().rotate_left(13) ^ b.x.to_bits());
     let mut d = 0.;
-    let v = (b - a).normalize();
     let len = a.distance(b);
     while d < len {
-        let l = (len - d).min(1.17);
-        let p = a + v * (d + 0.5 * l);
-        let at = earth(p.x, p.y);
-        let q = Quat::from_rotation_z(v.to_angle());
-        let h = seed.range(0.64, 0.82);
+        let mut next = d + seed.range(0.994, 1.508);
+        if len - next < 0.585 {
+            next = len;
+        }
+        let from = boundary(a, b, d);
+        let to = boundary(a, b, next);
+        let at = (from + to) * 0.5;
+        let q = Quat::from_rotation_arc(Vec3::X, (to - from).normalize());
+        let span = from.distance(to);
+        let h = seed.range(0.59, 0.816);
         s.obb(
             at + Vec3::Z * 0.218,
-            vec3(l, 0.486, h),
+            vec3(span + 0.008, seed.range(0.488, 0.583), h),
             q,
             tint(SHALE, seed.range(0.73, 1.08)),
         );
-        for i in 0_i16..3 {
-            let x = f32::from(i - 1) * 0.336;
-            let y = seed.range(-0.085, 0.085);
-            let block = at + q * vec3(x, y, h - 0.087);
-            s.batch.oriented(
+        let stones = if span < 1.149 { 2_i16 } else { 3 };
+        let unit = span / f32::from(stones);
+        for i in 0..stones {
+            let x = (f32::from(i) + 0.5) * unit - span * 0.5;
+            let block = at + q * vec3(x, seed.range(-0.085, 0.085), h - 0.085);
+            let rot = q
+                * Quat::from_rotation_y(seed.range(-0.23, 0.23))
+                * Quat::from_rotation_z(seed.range(-0.36, 0.36));
+            s.obb(
                 block,
-                vec3(0.46, 0.6, 0.348),
-                q * Quat::from_rotation_y(seed.range(-0.31, 0.31))
-                    * Quat::from_rotation_z(seed.range(-0.36, 0.36)),
+                vec3(
+                    unit + 0.055,
+                    seed.range(0.42, 0.61),
+                    seed.range(0.246, 0.421),
+                ),
+                rot,
                 tint(LICHEN, seed.range(0.74, 1.13)),
             );
         }
-        d += l;
+        d = next;
     }
 }
 

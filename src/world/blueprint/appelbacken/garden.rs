@@ -3,6 +3,7 @@
 use super::*;
 
 mod domestic;
+mod workshop;
 
 const OCHRE: Paint = [0.83, 0.62, 0.305, 26.];
 const LEAF: Paint = [0.29, 0.41, 0.14, 22.];
@@ -208,7 +209,7 @@ fn veranda(s: &mut Scene, p: Vec3) {
 
 fn garage(s: &mut Scene) {
     let p = vec3(15., -25., YARD);
-    s.solid((p + vec3(0., -3.76, 1.84)).into(), [12., 0.19, 3.68], FALU);
+    workshop::build(s, p);
     for side in [-1., 1.] {
         s.solid(
             (p + vec3(6. * side, 0., 1.84)).into(),
@@ -235,6 +236,15 @@ fn garage(s: &mut Scene) {
             Quat::from_rotation_z(FRAC_PI_2),
             FALU,
         );
+        // Inscribe the contacts in the gable so a dive along the eaves can
+        // skim the roof without hitting a rectangular volume above the slope.
+        for n in 0..14_i16 {
+            let t = f32::from(n) / 14.;
+            s.collider(
+                p + vec3(0., 3.75 * side, 3.724 + t * 2.1),
+                vec3(12. * (1. - t) - 0.42, 0.21, 0.151),
+            );
+        }
         s.batch.block(
             p + vec3(0., side * 3.74, 3.63),
             vec3(12.1, 0.31, 0.24),
@@ -246,7 +256,7 @@ fn garage(s: &mut Scene) {
             OXBLOOD,
         );
         if side < 0. {
-            for x in [-3.6, -1.6, 1.6, 3.6] {
+            for x in [-3.6, -1.6] {
                 s.batch.block(
                     p + vec3(x, side * 3.64, 2.21),
                     vec3(0.14, 0.19, 2.85),

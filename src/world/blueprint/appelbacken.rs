@@ -167,14 +167,12 @@ fn dirt(p: Vec2) -> f32 {
     );
     let q = FARMHOUSE.local(p);
     let path = (1. - smooth(((q.x + 9.).abs() + shoulders - 0.54) / 1.5)) * lane(-20., -0.93, q.y);
-    let turn = pad(
-        GARAGE.local(p),
-        vec2(15., -18.),
-        vec2(5., 5.23),
-        4.1 + shoulders,
-    );
+    let service = GARAGE.local(p);
+    let turn = pad(service, vec2(15., -18.), vec2(5., 5.23), 4.1 + shoulders);
+    let exit = ruts(service.x - 17.76 + shoulders + 0.34 * (service.y * 0.49).sin())
+        * lane(-44., -21., service.y);
     let pass = ruts(p.y + 14. + 0.311 * (p.x - 4.)) * lane(-9., 15., p.x);
-    yard.max(turn).max(road).max(path).max(pass)
+    yard.max(turn).max(road).max(path).max(pass).max(exit)
 }
 
 pub(super) fn biome(x: f32, y: f32) -> [f32; 4] {
@@ -293,7 +291,9 @@ mod tests {
         let veranda = |x| FARMHOUSE.world(x, -17.7).extend(25.87).to_array();
         clear(veranda(-28.), veranda(6.));
         let bay = |y| GARAGE.world(17.2, y).extend(25.49).to_array();
-        clear(bay(-13.1), bay(-27.9));
+        clear(bay(-13.1), bay(-35.9));
+        let bench = |y| GARAGE.world(12., y).extend(24.85).to_array();
+        assert!(course.clearance(bench(-23.), bench(-31.), 0.22) < 0.74);
         let counter = |x, y| press::STALL.world(x, y).extend(25.73).to_array();
         clear(counter(-2.87, 0.1), counter(2.87, 0.1));
         clear(counter(0., -3.), counter(0., 0.25));
