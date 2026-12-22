@@ -88,6 +88,7 @@ pub(super) struct Capture<'a> {
     pub queue: &'a Queue,
     pub shader: &'a ShaderModule,
     pub geometry: &'a Geometry,
+    pub terrain: &'a super::terrain::Terrain,
     pub lights: Uniforms,
     pub atlas: &'a TextureView,
     pub sampler: &'a Sampler,
@@ -183,6 +184,9 @@ impl Capture<'_> {
             TextureUsages::TRANSIENT_ATTACHMENT,
         );
         let solid = self.pipeline("mesh", "capture_surface");
+        // The flight terrain shader writes linear HDR into the main pass.
+        // Reuse it and its baked vertex colours before sky and roughness filtering.
+        let hills = self.pipeline("ridge", "peaks");
         let background = self.pipeline("screen", "capture_background");
         let filter = self.pipeline("reduce", "prefilter");
         let mut encoder = self.device.create_command_encoder(&Default::default());
@@ -198,6 +202,7 @@ impl Capture<'_> {
                         (2, BindingResource::Sampler(self.comparison)),
                     ],
                 );
+                let terrain = group(self.device, &hills, &[(0, camera.as_entire_binding())]);
                 let horizon = group(
                     self.device,
                     &background,
@@ -217,6 +222,9 @@ impl Capture<'_> {
                 pass.set_pipeline(&solid);
                 pass.set_bind_group(0, &mesh, &[]);
                 self.geometry.draw(&mut pass);
+                pass.set_pipeline(&hills);
+                pass.set_bind_group(0, &terrain, &[]);
+                self.terrain.draw(&mut pass);
                 pass.set_pipeline(&background);
                 pass.set_bind_group(0, &horizon, &[]);
                 pass.draw(0..3, 0..1);

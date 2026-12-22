@@ -88,6 +88,7 @@ pub(super) struct Maps {
     pub material: [TextureView; 2],
     pub sky: Option<([u32; 7], TextureView)>,
     pub scene: Geometry,
+    pub terrain: super::terrain::Terrain,
     pub shader: ShaderModule,
 }
 
@@ -144,6 +145,7 @@ impl Maps {
             queue,
             shader: &self.shader,
             geometry: &self.scene,
+            terrain: &self.terrain,
             lights,
             atlas: &shadows,
             sampler: &linear,
