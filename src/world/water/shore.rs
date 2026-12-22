@@ -24,6 +24,8 @@ struct Shoreline {
     depth: f32,
     structure: f32,
     shelter: f32,
+    obstruction_top: f32,
+    overhang_base: f32,
     distance: f32,
 }
 
@@ -80,6 +82,11 @@ fn mark(field: &mut [Shoreline], pitch: f32, level: f32, f: &Fixture) {
             if bottom <= 0.06 && d.z.abs() < half.z + 0.12 {
                 cell.structure = cell.structure.max(cover);
                 cell.distance = cell.distance.min(edge.abs());
+                cell.obstruction_top = cell
+                    .obstruction_top
+                    .max((center.z + extent.z - level) * cover);
+            } else if bottom > 0.06 && cover > 0.2 {
+                cell.overhang_base = cell.overhang_base.min(bottom);
             }
             cell.shelter = cell.shelter.max(cover * (1. - bottom.max(0.) * 0.092));
         }
@@ -142,6 +149,7 @@ fn response(field: &[Shoreline], k: usize, pitch: f32, s: Settings) -> [u8; 8] {
     let mut swell = 0.;
     let mut cross = 0.;
     let mut echo = 0.;
+    let mut open = 0.;
     let x = k % EDGE;
     let y = k / EDGE;
     for (dx, dy) in [
@@ -172,6 +180,7 @@ fn response(field: &[Shoreline], k: usize, pitch: f32, s: Settings) -> [u8; 8] {
             };
             light = light.min(1. - obstruction * (1. - r as f32 / 32.));
         }
+        open += light;
         let facing = axis.dot(Vec2::new(-0.8, -0.6));
         swell += light * facing.max(0.).powi(3);
         cross += light * axis.dot(Vec2::new(0.385, -0.923)).max(0.).powi(3);
@@ -181,8 +190,25 @@ fn response(field: &[Shoreline], k: usize, pitch: f32, s: Settings) -> [u8; 8] {
     let impact = (1. - c.distance / 5.).max(0.);
     let shallow = (1. - c.depth / 1.26).clamp(0., 1.);
     let damping = 1. - c.structure * 0.65 - c.shelter * 0.23;
-    let amplitude = s.wind * (0.14 + 0.86 * exposure) * damping * (1. - shallow * 0.19);
-    let phase = 0.31 * impact + 0.14 * (swell - cross) + 0.43 * shallow;
+    // An opening to windward alone cannot sustain an ocean swell in a
+    // basin. Short fetch across the wave front attenuates coherent trains.
+    // The bank is also a phase screen. Use metre-scale group variation
+    // here so camera, audio and impact tests see exactly the same motion.
+    let p = pos(k, pitch);
+    let spreading = (open * 0.125_f32).powi(2);
+    let bay = 0.18 + 0.82 * spreading;
+    let group = (p.x * 0.095 + p.y * 0.193).sin();
+    let turn = (p.x * 0.308 - p.y * 0.081).cos();
+    let skew = (p.x * 0.23 + p.y * 0.261 + 2. * turn).sin();
+    let spread = 0.78 + 0.15 * group - 0.069 * turn;
+    let amplitude =
+        s.wind * (0.14 + 0.86 * exposure) * damping * (1. - shallow * 0.19) * bay * spread;
+    let phase = 0.22 * impact
+        + 0.11 * (swell - cross)
+        + 0.32 * shallow
+        + 0.29 * group
+        + 0.22 * turn
+        + 0.17 * skew;
     let reflection = 0.32 * echo * (0.27 + 0.73 * impact);
     let gradient = slope(field, k, pitch, |c| c.distance).normalize_or_zero();
     let mut drift = Vec2::from_array(s.drift);
@@ -214,7 +240,9 @@ fn tiles(field: &[Shoreline], pitch: f32, s: Settings, region: u32) -> Vec<[u8; 
             let rows = y..(y + TILE).min(EDGE);
             let cols = x..(x + TILE).min(EDGE);
             let mut key = DefaultHasher::new();
-            key.write(b"shore-4");
+            key.write(b"shore-5");
+            key.write_usize(x);
+            key.write_usize(y);
             for f in [s.level, s.wind, s.drift[0], s.drift[1], pitch] {
                 key.write_u32(f.to_bits());
             }
@@ -266,6 +294,7 @@ impl Shore {
         let mut field = vec![Shoreline::default(); AREA];
         for (i, c) in field.iter_mut().enumerate() {
             let p = pos(i, site.pitch);
+            c.overhang_base = 16.;
             c.depth = site.heights.get(i).map_or(5., |z| s.level - z);
             if let Some(bank) = s.channel
                 && (p.x - bank(p.y)).abs() > 9.
@@ -316,8 +345,8 @@ impl Shore {
                     [
                         channel(dir.x * 0.5 + 0.5),
                         channel(dir.y * 0.5 + 0.5),
-                        channel(c.depth * 0.35),
-                        channel(c.shelter - c.structure),
+                        channel(c.obstruction_top / 16.),
+                        channel(c.overhang_base / 16.),
                     ],
                 ),
             ];

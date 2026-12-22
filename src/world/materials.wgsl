@@ -44,8 +44,22 @@ fn shade(p:vec3f,n:vec3f,v:vec3f,base:vec3f,rough:f32,metal:f32,coat:f32,brush:f
     let a=max(rough*rough,0.018);
     let spec=smith(nv,nl,a)*distribution(n,h,nh,a,brush)*fresnel(vh,f0);
     let direct=flight.key.rgb*(sun*nl*1.72);
-    let f=fresnel(nv,f0);
-    let env=radiance(p,reflect(-v,n),rough);
+    // An unresolved distribution of facet directions never reaches the
+    // perfect mirror limit at grazing incidence. This also keeps rough
+    // surfaces from losing all diffuse response around their silhouettes.
+    let f=f0+(fresnel(nv,f0)-f0)*(1.-rough);
+
+    // A broad nonmetal lobe converges towards the cosine convolution
+    // already stored for this surface. Transition continuously to it before
+    // retiring the local probe walks. Preserve glossy and conductive lobes.
+    var env=vec3f(0.);
+    if choices().z!=0u {
+        let diffuse_lobe=smoothstep(0.52,0.735,rough)*(1.-saturate(metal*8.));
+        env=indirect*0.68;
+        if diffuse_lobe<1. {
+            env=mix(radiance(p,reflect(-v,n),rough),env,diffuse_lobe);
+        }
+    }
     let diffuse=LightRgb((1.-metal)*base)*LightRgb(1.-f);
     let reflected=LightRgb(env)*LightRgb(f*(1.-0.62*rough));
     let under=vec3f(diffuse*(LightRgb(indirect)+LightRgb(direct))+reflected)+direct*spec;

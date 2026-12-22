@@ -12,7 +12,7 @@ fn mean_level()->f32{return flight.water.x;}
 
 fn reflect_geometry(p:vec3f,n:vec3f,tint:vec3f,h:f32)->Mirrored{
     let clip=flight.vp*vec4f(p.xy,2.*h-p.z,1.);
-    return Mirrored(clip,p,tint,n,p.z-h);
+    return Mirrored(vec4f(clip.xy*MIRROR_APERTURE,clip.zw),p,tint,n,p.z-h);
 }
 
 fn reflect_model(i:Instance,h:f32)->Mirrored{
@@ -37,7 +37,8 @@ fn reflection_radiance(i:Mirrored)->@location(0) vec4f{
     if i.above<0.015 {discard;}
     let n=normalize(i.normal);
     let key=visibility(i.point+n*0.068)*saturate(dot(n,flight.sun.xyz));
-    let sky=vec3f(0.30,0.40,0.50)*(0.98+0.65*n.z);
+    let basis=vec4f(1.,n);
+    let sky=0.78*max(vec3f(0.04),vec3f(dot(basis,flight.skylight[0]),dot(basis,flight.skylight[1]),dot(basis,flight.skylight[2])));
     let delta=i.point-flight.eye_showcase.xyz;
     let color=linear_rgb(i.tint)*(sky+flight.key.rgb*(1.72*key));
     return vec4f(mix(color,airlight(normalize(delta)),room_mist(normalize(delta),length(delta))),1.);
@@ -45,14 +46,20 @@ fn reflection_radiance(i:Mirrored)->@location(0) vec4f{
 
 // Sky is a separate continuous field. Use it where the reflected scene runs
 // off screen, including around the border of distorted reflection samples.
-fn planar_light(p:vec3f,r:vec3f,slope:vec2f,quay:bool)->vec3f{
+fn planar_light(p:vec3f,r:vec3f,quay:bool)->vec3f{
     let h=select(mean_level(),flight.water.w,quay);
-    let clip=flight.vp*vec4f(p.xy,h,1.);
-    let uv=0.5+vec2f(0.5,-0.5)*clip.xy/max(0.001,clip.w);
-    let tilt=(flight.vp*vec4f(slope,0.,0.)).xy;
-    let q=uv+vec2f(0.43,-0.43)*tilt*min(1.,clip.w*0.18);
     let sky=textureSampleLevel(dome,linear_filter,r,0.).rgb;
     if choices().z==0u || flight.location.z<2. || (!quay && flight.location.w<=0.) {return sky;}
+    // Project the perturbation in world space. A screen-space shift changes
+    // its length on roll, and fading to sky inside the screen reveals a band.
+    let surface=vec3f(p.xy,h);
+    let to_eye=flight.eye_showcase.xyz-surface;
+    let ray=normalize(-to_eye);
+    let bent=vec3f(r.xy,-r.z)-ray;
+    let march=length(to_eye);
+    let reach=march*(4.7/(4.7+march));
+    let clip=flight.vp*vec4f(surface+reach*bent,1.);
+    let q=0.5+vec2f(0.5,-0.5)*MIRROR_APERTURE*clip.xy/max(0.001,clip.w);
     let w=(1.-smoothstep(0.477,0.5,max(abs(q.x-0.5),abs(q.y-0.5))))*select(flight.location.w,1.,quay);
     let t=textureSampleLevel(floor_sun,linear_filter,
         vec2f(q.x,(q.y+f32(quay))*select(1.,0.5,flight.water.w> -90.)),0.);
@@ -169,8 +176,16 @@ fn water_light(p:vec3f,slope:vec2f,dx:vec2f,dy:vec2f)->vec3f{
     let sample=short_waves(p.xy-current_shift,dx,dy);
     let footprint=max(length(dx),length(dy));
     let swell=mix(slope,train(p.xy,time,field).xy,smoothstep(4.,12.,dist))*(1.-smoothstep(0.35,1.45,footprint));
-    let calm=0.16+0.84*field.x;
-    var bend=sample.xy*0.132*calm+swell;
+    let calm=0.083+0.917*field.x;
+    let channel=shore_sample(p.xy,vec2f(1.));
+    let bank=channel.xy*2.-1.;
+    let reach=field.w*16.;
+    // An incident wave and a weaker dispersive wake at nearby wet edges.
+    // Both are local slopes, below the bandwidth of the contact surface.
+    let edge=1.-smoothstep(0.12,2.4,reach);
+    let wash_phase=reach*11.7+time*5.61+sample.z*1.72;
+    let eddy=(bank+current*0.3)*sin(wash_phase)*edge*0.021*(field.x+length(current));
+    var bend=sample.xy*0.096*calm+swell+eddy;
     let offset=p-flight.body[3].xyz;
     let radius=length(offset.xy);
     if radius<1.6 && abs(offset.z)<1.1 && choices().x==0u {
@@ -182,26 +197,26 @@ fn water_light(p:vec3f,slope:vec2f,dx:vec2f,dy:vec2f)->vec3f{
     let n=normalize(vec3f(-bend,1.));
     let r=reflect(ray,n);
     let reflectance=fresnel(dot(-ray,n),vec3f(0.0204));
-    let mirror=planar_light(p,r,bend,false);
+    let mirror=planar_light(p,r,false);
     let incident=direct_shadow(p,vec3f(0.,0.,1.));
-    let sea=flight.scatter.rgb;
+    let sea=flight.scatter.rgb*(1.-0.65*flow.w);
     var body=sea;
     if bed.x<4.4 {
         let refracted=refract(ray,n,0.7502);
         let hit=trace_bed(p,refracted,bed);
         let transmittance=exp(-vec3f(1.38,0.72,0.56)*hit.z);
         let bottom=textureSampleGrad(decal_map,detail_filter,hit.xy*0.32,8,dx*0.32,dy*0.32);
-        let light=light_web(hit.xy,dx,dy);
+        let light=light_web(hit.xy+swell*hit.z,dx,dy);
         let lit=visibility(vec3f(hit.xy,mean_level()+0.03));
         let rock=linear_rgb(bottom.rgb)*vec3f(0.90,1.17,1.19)*(0.47+lit*(0.35+light*1.85));
         body=mix(sea,rock,transmittance);
     }
     let half=normalize(flight.sun.xyz-ray);
-    let broadening=0.057*calm*smoothstep(0.25,1.4,footprint);
-    let rough=0.031+0.087*sample.a*calm+broadening;
+    let broadening=0.057*calm*smoothstep(0.12,1.,footprint);
+    let rough=0.025+0.077*sample.a*calm+broadening;
     let sun=distribution(n,half,saturate(dot(n,half)),rough,0.);
-    let spark=flight.key.rgb*min(8.,sun*0.043)*incident;
-    let lit=body*(vec3f(0.28,0.46,0.55)+flight.key.rgb*incident);
+    let spark=flight.key.rgb*min(6.,sun*0.025)*incident;
+    let lit=body*(vec3f(0.25,0.39,0.48)+flight.key.rgb*incident*0.77);
     let color=mix(lit,mirror,reflectance)+spark;
     var foam=0.;
     if field.w<0.2 && dist<110. {

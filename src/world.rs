@@ -214,7 +214,8 @@ impl World {
             "alias LightRgb = vec3f;"
         };
         let variant = format!(
-            "const LIVE = {}; const REGIONAL = {}; const PRESET = vec4u({}u, {}u, {}u, {}u); const TONE = {}.;",
+            "const MIRROR_APERTURE = {}; const LIVE = {}; const REGIONAL = {}; const PRESET = vec4u({}u, {}u, {}u, {}u); const TONE = {}.;",
+            water::APERTURE,
             fixed.is_none(),
             settings.place != Place::Blueprint,
             settings.mode,

@@ -167,6 +167,14 @@ fn regional(s:Surface,face:vec3f,id:u32,edit:bool,sample_mode:bool)->vec4f{
         tint=mix(tint,bare*a.tint,worn);
         metal*=1.-worn;
         rough=mix(rough,0.83,worn);
+        if steel && !edit {
+            // Oxide insulates bare metal. Only truly exposed alloy returns
+            // the bright narrow lobe, especially in grazing skylight.
+            let scale_rust=smoothstep(0.075,0.53,a.tint.r-a.tint.b);
+            metal*=0.80-0.64*scale_rust;
+            rough=max(rough,0.51+0.21*scale_rust+0.09*(1.-a.ao));
+            a.slope*=0.58;
+        }
     }
     if id==14u {
         let grout=smoothstep(0.22,0.49,a.tint.b-a.tint.r+0.43*(1.-a.ao));
@@ -205,10 +213,20 @@ fn regional(s:Surface,face:vec3f,id:u32,edit:bool,sample_mode:bool)->vec4f{
         damp=wet;
     }
     let bump=select(0.88,1.22,organic || id==6u || id==16u)*strength*(1.-0.98*wet);
-    let n=from_slope(face,basis,a.slope*bump);
+    let detail_n=from_slope(face,basis,a.slope*bump);
+    // Normals facing away from the pilot should not become pinpricks of
+    // sky. Fade perturbations close to the geometric horizon.
+    let g=smoothstep(0.,0.35,-dot(face,ray));
+    let n=normalize(mix(face,detail_n,0.24+0.76*g));
     rough=clamp(mix(rough-0.14*damp,0.096,wet)+0.24*curvature,0.078,0.98);
     let base=linear_rgb(min(tint,vec3f(1.)))*(1.-damp*0.27)*(1.-wet*0.24);
     gi*=(0.24+0.76*a.ao)*clamp(1.+0.26*(a.height-0.5),0.81,1.11);
+    // Narrow members can straddle two dark volume cells while still
+    // receiving fill from the floor. Bound that second bounce by the SH
+    // irradiance and modulate it by cavity visibility.
+    let ceiling=0.36*vec3f(flight.skylight[0].x,flight.skylight[1].x,flight.skylight[2].x);
+    let fill=ceiling*(0.78-0.26*face.z)*a.ao;
+    gi+=max(fill-gi,vec3f(0.))*0.74;
     if choices().y!=0u && choices().y!=7u {
         return inspect_surface(p,base,n,rough,gi,sun,s.local.z>1.);
     }
@@ -219,6 +237,10 @@ fn regional(s:Surface,face:vec3f,id:u32,edit:bool,sample_mode:bool)->vec4f{
         let wrap=saturate(light*0.68+0.39);
         let through=0.72*pow(1.-transmission,3.)*saturate(-light)+0.12;
         lit=base*(gi+flight.key.rgb*(sun*(1.71*wrap+through)));
+    }else if is_glass {
+        let f=fresnel(dot(-ray,n),vec3f(0.045));
+        let reflection=radiance(p,reflect(ray,n),rough);
+        lit=mix(base*gi,reflection,f+0.18*(1.-f))+base*gi*0.34;
     }else{
         // The puddle has one air interface. Its specular reflection comes
         // from the planar pass, which also includes nearby occluders.
@@ -230,14 +252,9 @@ fn regional(s:Surface,face:vec3f,id:u32,edit:bool,sample_mode:bool)->vec4f{
         }
     }
     if puddles && wet>0.001 && !sample_mode {
-        let mirror=planar_light(p,reflect(ray,n),n.xy*0.31,true);
+        let mirror=planar_light(p,reflect(ray,n),true);
         let film=fresnel(dot(-ray,n),vec3f(0.0204));
         lit=mix(lit,mirror,film*wet);
-    }
-    if is_glass {
-        let f=fresnel(dot(-ray,n),vec3f(0.045));
-        let reflection=radiance(p,reflect(ray,n),rough);
-        lit=mix(lit,reflection,f+0.16*(1.-f))+base*gi*0.27;
     }
     if id==12u || id==2u {lit+=base*1.72;}
     if sample_mode {return output_light(lit);}

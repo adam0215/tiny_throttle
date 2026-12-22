@@ -26,6 +26,9 @@ pub(super) struct Settings {
     pub body: [f32; 3],
 }
 
+// Extend the mirror frustum to cover distorted edge samples on a bank.
+// The same aperture is applied by reflect_geometry and planar_light.
+pub(super) const APERTURE: f32 = 0.88;
 const EDGE: u32 = 144;
 const RIPPLE: u32 = 256;
 
@@ -304,7 +307,7 @@ impl Water {
                 * Mat4::from_scale(Vec3::new(1., 1., -1.));
             View {
                 eye: flip.transform_point3(eye.eye),
-                vp: eye.vp * flip,
+                vp: Mat4::from_scale(Vec3::new(APERTURE, APERTURE, 1.)) * eye.vp * flip,
                 ..*eye
             }
         };
