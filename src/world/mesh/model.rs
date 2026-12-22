@@ -1,7 +1,7 @@
 //! Indexed aircraft meshes. The exporter builds them once in millimetres.
-//! The FPV draw range ends after the front two motor assemblies.
+//! The FPV draw range starts at the front propellers.
 use bytemuck::{Pod, Zeroable};
-use glam::Vec3;
+
 use wgpu::util::DeviceExt;
 
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -96,7 +96,7 @@ pub(in crate::world) struct Craft {
 }
 
 impl Craft {
-    pub(in crate::world) fn new(device: &wgpu::Device, model: &Model, scale: f32) -> Self {
+    pub(in crate::world) fn new(device: &wgpu::Device, model: &Model) -> Self {
         let upload = |usage, contents| {
             device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("Freestyle"),
@@ -104,23 +104,11 @@ impl Craft {
                 usage,
             })
         };
-        let mut scaled;
-        let vertices = if scale == 1. {
-            &model.vertices
-        } else {
-            scaled = model.vertices.clone();
-            for point in &mut scaled {
-                let [x, y, spin] = point.rotor;
-                if spin != 0. && point.finish[3] == super::airframe::BLADE[3] {
-                    let p = Vec3::from(point.position);
-                    let pivot = Vec3::new(x, y, p.z);
-                    point.position = (pivot + (p - pivot) * scale).into();
-                }
-            }
-            &scaled
-        };
         Self {
-            vertices: upload(wgpu::BufferUsages::VERTEX, bytemuck::cast_slice(vertices)),
+            vertices: upload(
+                wgpu::BufferUsages::VERTEX,
+                bytemuck::cast_slice(&model.vertices),
+            ),
             indices: upload(
                 wgpu::BufferUsages::INDEX,
                 bytemuck::cast_slice(&model.indices),
@@ -133,13 +121,14 @@ impl Craft {
     pub(in crate::world) fn draw(&self, pass: &mut wgpu::RenderPass<'_>, fpv: bool) {
         pass.set_vertex_buffer(0, self.vertices.slice(..));
         pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
-        pass.draw_indexed(0..if fpv { self.front } else { self.count }, 0, 0..1);
+        pass.draw_indexed(if fpv { self.front } else { 0 }..self.count, 0, 0..1);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use glam::Vec3;
     #[test]
     fn live_mesh_has_a_valid_front_range_and_rejects_bad_indices() -> Result<(), &'static str> {
         let model = Model::freestyle();
@@ -156,8 +145,22 @@ mod tests {
             "{} vertices, {} triangles, {} in FPV",
             model.vertices.len(),
             model.indices.len() / 3,
-            model.front / 3
+            (model.indices.len() - model.front as usize) / 3
         );
+        let visible = model
+            .indices
+            .get(model.front as usize..)
+            .ok_or("missing FPV range")?;
+        for i in visible {
+            let p = model.vertices.get(*i as usize).ok_or("invalid index")?;
+            let [x, y, _] = p.rotor;
+            assert!(x > 0. && matches!(p.finish[3], 3. | 7.));
+            let radius = Vec3::from(p.position).truncate().distance(glam::vec2(x, y));
+            assert!(
+                radius <= frottle_flight::Freestyle::PROP_RADIUS_M * 1000. + 0.05,
+                "{radius}"
+            );
+        }
         data.pop();
         assert!(Model::decode(&data).is_err());
         data.push(255);

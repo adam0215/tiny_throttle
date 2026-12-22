@@ -31,6 +31,8 @@ struct Uniforms {
     eye_showcase: [f32; 4],
     sun: [f32; 4],
     phase: [f32; 4],
+    rpm: [f32; 4],
+    prop: [f32; 4],
 }
 
 // Integrate only the elapsed simulation interval. Multiplying the latest RPM
@@ -89,6 +91,7 @@ impl World {
         let lighting = Uniforms {
             sun: sun.extend(f32::from(format.has_srgb_suffix())).to_array(),
             light: light.to_cols_array(),
+            prop: [1., frottle_flight::Freestyle::PROP_RADIUS_M * 1000., 0., 0.],
             ..Uniforms::zeroed()
         };
         let uniforms = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -143,7 +146,7 @@ impl World {
         Self {
             obstacles: scene.obstacles,
             geometry,
-            craft: Craft::new(device, &Model::freestyle(), 1.),
+            craft: Craft::new(device, &Model::freestyle()),
             aircraft,
             aircraft_data,
             uniforms,
@@ -169,8 +172,12 @@ impl World {
     }
 
     /// Only model edits need a new batch. Scenery and its baked shadows stay fixed.
-    pub fn set_model(&mut self, device: &wgpu::Device, model: &Model, prop_scale: f32) {
-        self.craft = Craft::new(device, model, prop_scale);
+    pub fn set_model(&mut self, device: &wgpu::Device, model: &Model) {
+        self.craft = Craft::new(device, model);
+    }
+
+    pub fn set_prop_scale(&mut self, scale: f32) {
+        self.lighting.prop[0] = scale;
     }
 
     pub fn draw(
@@ -222,6 +229,7 @@ impl World {
                 .extend(if studio { 2. } else { f32::from(view.showcase) })
                 .to_array(),
             phase,
+            rpm: view.rpm,
             ..self.lighting
         };
         queue.write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&uniforms));

@@ -48,9 +48,33 @@ impl Builder {
         self.ring(c + 6.6 * Z, I, 3.92, 2.35, 1.37, GUN);
         self.disc(c + 7. * Z, I, 2.32, 1.94, TITANIUM);
         self.turn(c + 8. * Z, I, 1.45, 0.08, 6, RUBBER);
+        self.rotor = [0.; 3];
+    }
+
+    pub(super) fn propeller(&mut self, c: Vec3, index: u16) {
+        let sign = if index == 0 || index == 3 { 1. } else { -1. };
+        self.rotor = [c.x, c.y, (1. + f32::from(index)) * sign];
         for k in 0u16..3 {
             let theta = f32::from(k) * TAU / 3. + 0.34 + f32::from(index) * 1.23;
             self.blade(c - Z * 0.8, Quat::from_rotation_z(theta), sign);
+        }
+        // The spinning envelope is visible from both sides. The vertex shader
+        // selects it once the shutter interval spans a third of a revolution.
+        let [r, g, b, _] = BLADE;
+        for side in [-1., 1.] {
+            self.loft(64, 5, [r, g, b, 7.], |i, j| {
+                let t = if side > 0. {
+                    1. - f32::from(j) / 5.
+                } else {
+                    f32::from(j) / 5.
+                };
+                let radius = 6. + t * (Freestyle::PROP_RADIUS_M * 1000. - 6.);
+                let h = 0.25 + 1.6 * (1. - t);
+                (
+                    c + radial(i, 64) * radius + Z * (-0.3 - 1.6 * t.powi(4) + side * h),
+                    Z * side,
+                )
+            });
         }
         self.rotor = [0.; 3];
     }
@@ -64,7 +88,8 @@ impl Builder {
                 (3.3 + 4.3 * (t * 3.).min(1.) - 2.1 * t * t) * (1. - t.powi(10)).max(0.).sqrt();
             let x = angle.cos();
             let camber = 0.76 * (1. - x * x);
-            let thickness = 0.19 + 0.98 * (1. - t).powi(3) + 0.25 * (1. - t);
+            let thickness =
+                (0.19 + 0.98 * (1. - t).powi(3) + 0.25 * (1. - t)) * (1. - t.powi(24)).sqrt();
             let pitch = sign * (0.66 - 0.47 * t);
             let foil = Quat::from_rotation_x(pitch)
                 * vec3(
@@ -72,12 +97,17 @@ impl Builder {
                     x * chord,
                     camber + angle.sin() * thickness * (1. + 0.37 * x * sign),
                 );
-            vec3(r, -sign * 7.7 * t.powi(3), 1.3 * t - 2.6 * t.powi(4)) + foil
+            let sweep = -sign * 7.7 * t.powi(3);
+            vec3(
+                (r * r - sweep * sweep).sqrt(),
+                sweep,
+                1.3 * t - 2.6 * t.powi(4),
+            ) + foil
         };
         self.loft(16, 26, BLADE, |i, j| {
             let a = TAU * f32::from(i) / 16.;
-            let t = (f32::from(j) / 26. * 1.55).sin();
-            let chord = section(t, a + 0.01) - section(t, a - 0.01);
+            let t = (f32::from(j) / 26. * std::f32::consts::FRAC_PI_2).sin();
+            let chord = section(t.min(0.999), a + 0.01) - section(t.min(0.999), a - 0.01);
             let span = section((t + 0.001).min(1.), a) - section(t - 0.001, a);
             let n = chord.cross(span).normalize();
             (hub + azimuth * section(t, a), azimuth * n)

@@ -113,7 +113,10 @@ fn run() -> Result<(), Error> {
             world.resize(&device, width, height);
         }
         if applied != Some(p.diameter) {
-            world.set_model(&device, &model, p.diameter / STOCK_MM);
+            if applied.is_none() {
+                world.set_model(&device, &model);
+            }
+            world.set_prop_scale(p.diameter / STOCK_MM);
             applied = Some(p.diameter);
         }
         layer.update(&queue, input.panel)?;

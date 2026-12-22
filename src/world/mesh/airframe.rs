@@ -11,14 +11,14 @@ pub(super) const Z: Vec3 = Vec3::Z;
 // RGB swatches plus the surface class in craft.wgsl.
 pub(super) const RUBBER: Finish = [0.076, 0.082, 0.094, 0.];
 pub(super) const PLASTIC: Finish = [0.16, 0.17, 0.19, 0.];
-pub(super) const RED: Finish = [0.91, 0.042, 0.078, 0.];
+pub(super) const RED: Finish = [0.78, 0.058, 0.082, 0.];
 pub(super) const CARBON: Finish = [0.205, 0.225, 0.245, 1.];
 pub(super) const TITANIUM: Finish = [0.68, 0.7, 0.74, 2.];
 pub(super) const GUN: Finish = [0.235, 0.26, 0.30, 2.];
 pub(super) const COPPER: Finish = [0.98, 0.435, 0.112, 2.];
 pub(super) const BRASS: Finish = [0.91, 0.64, 0.215, 2.];
 pub(super) const ANODIZED: Finish = [0.81, 0.066, 0.095, 2.];
-pub(super) const BLADE: Finish = [0.89, 0.043, 0.099, 3.];
+pub(super) const BLADE: Finish = [0.74, 0.035, 0.088, 3.];
 pub(super) const STRAP: Finish = [0.145, 0.15, 0.172, 4.];
 pub(super) const GLASS: Finish = [0.15, 0.34, 0.57, 5.];
 pub(super) const OPTIC: Finish = [0.031, 0.067, 0.135, 6.];
@@ -30,9 +30,6 @@ impl Model {
         let mut b = Builder::default();
         for (index, center) in motors() {
             b.motor(center, index);
-            if index == 1 {
-                b.mesh.front = u32::try_from(b.mesh.indices.len()).unwrap_or_default();
-            }
         }
         for (_, center) in motors() {
             b.arm(center);
@@ -41,14 +38,21 @@ impl Model {
         b.avionics();
         b.power();
         b.cameras();
+        // Keep the only geometry in front of the FPV lens in one draw range.
+        for (index, center) in motors().rev() {
+            if index == 1 {
+                b.mesh.front = u32::try_from(b.mesh.indices.len()).unwrap_or_default();
+            }
+            b.propeller(center, index);
+        }
         b.mesh
     }
 }
 
-fn motors() -> impl Iterator<Item = (u16, Vec3)> {
+fn motors() -> impl DoubleEndedIterator<Item = (u16, Vec3)> {
     let x = Freestyle::ARM_X_M * 1000.;
     let y = Freestyle::ARM_Y_M * 1000.;
-    (0u16..).zip([
+    (0u16..4).zip([
         vec3(x, y, 0.),
         vec3(x, -y, 0.),
         vec3(-x, y, 0.),
@@ -161,6 +165,11 @@ impl Builder {
     }
 
     fn avionics(&mut self) {
+        for x in [-55.6, -26.4, -14.6, 14.6] {
+            for y in [-14.6, 14.6] {
+                self.disc(vec3(x, y, -9.), I, 1.3, 25., BRASS);
+            }
+        }
         let pcb = [0.032, 0.16, 0.15, 0.];
         // ESC, flight controller and video transmitter.
         for (x, z) in [(0., -17.), (0., -7.), (-41., -12.)] {
@@ -191,11 +200,8 @@ impl Builder {
                 }
             }
         }
-        for (i, color) in [RED, BRASS, PLASTIC, RUBBER]
-            .into_iter()
-            .zip(0u16..)
-            .map(|(c, i)| (f32::from(i), c))
-        {
+        for (slot, color) in (0u16..).zip([RED, BRASS, PLASTIC, RUBBER]) {
+            let i = f32::from(slot);
             self.hose(
                 [
                     vec3(-42., -12., -11. + i),
@@ -244,7 +250,13 @@ impl Builder {
                 [0.236, 0.247, 0.26, 0.],
             );
         }
-        self.slab(p + Z * 18.6, I, vec3(70., 33., 1.6), 2., GUN);
+        self.slab(
+            p + Z * 18.6,
+            I,
+            vec3(70., 33., 1.6),
+            2.,
+            [0.2, 0.22, 0.25, 8.],
+        );
         for x in [-46., -4.] {
             // Rounded, closed webbing around the battery cross section.
             let q = Quat::from_rotation_y(std::f32::consts::FRAC_PI_2);

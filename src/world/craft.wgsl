@@ -11,9 +11,20 @@ struct CraftVertex {
 fn craft(i: CraftVertex) -> Surface {
     var p = i.position;
     var n = i.normal;
+    var local = i.position;
     let shaft = abs(i.rotor.z);
     if shaft > 0. {
-        let angle = flight.phase[min(u32(shaft)-1u,3u)] * sign(i.rotor.z);
+        let id = min(u32(shaft)-1u,3u);
+        let angle = flight.phase[id] * sign(i.rotor.z);
+        if i.swatch.w == 3. || i.swatch.w == 7. {
+            let blurred = flight.rpm[id] >= 2400.;
+            if blurred != (i.swatch.w == 7.) {
+                return Surface(vec4f(0.,0.,-1.,1.),p,n,i.swatch,p,n);
+            }
+            let delta = p.xy-i.rotor.xy;
+            local = vec3f(delta / flight.prop.y,flight.rpm[id]);
+            p = vec3f(i.rotor.xy+delta*flight.prop.x,p.z);
+        }
         let a = vec2f(cos(angle),sin(angle));
         let spin = mat2x2f(a,vec2f(-a.y,a.x));
         p = vec3f(spin * (p.xy-i.rotor.xy) + i.rotor.xy, p.z);
@@ -21,7 +32,7 @@ fn craft(i: CraftVertex) -> Surface {
     }
     let world = flight.body * vec4f(0.001*p,1.);
     let normal = (flight.body * vec4f(n,0.)).xyz;
-    return Surface(flight.vp*world,world.xyz,normal,i.swatch,i.position,i.normal);
+    return Surface(flight.vp*world,world.xyz,normal,i.swatch,local,i.normal);
 }
 
 // Strip lights reflected by a rough surface. The two axes control the
@@ -45,6 +56,12 @@ fn finish(s: Surface) -> @location(0) vec4f {
     let fade = 1.-smoothstep(0.33,1.35,length(fwidth(uv)));
     let variance = min(0.13,0.07*length(fwidth(n)));
     var base = s.color.rgb;
+    if kind==7. {
+        // Time-averaged coverage of three chords around each annulus.
+        let radius=length(s.local.xy);
+        let coverage=min(0.71,0.099/max(radius,0.08))*(1.-smoothstep(0.86,1.,radius));
+        return vec4f(display(base*0.86).rgb,coverage);
+    }
     let metal = kind==2.;
     let clear = kind==5.;
     let optic = kind==6.;
@@ -94,5 +111,6 @@ fn finish(s: Surface) -> @location(0) vec4f {
         let reflection=spec*0.85+env*0.22+vec3f(0.08,0.18,0.26)*grazing;
         return vec4f(display(reflection).rgb,clamp(0.12+0.72*grazing+0.6*length(spec),0.,0.92));
     }
-    return display(rgb);
+    let opacity=select(1.,1.-0.68*smoothstep(600.,2400.,s.local.z),prop);
+    return vec4f(display(rgb).rgb,opacity);
 }

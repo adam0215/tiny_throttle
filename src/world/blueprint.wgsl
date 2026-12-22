@@ -7,6 +7,8 @@ struct Flight {
     eye_showcase: vec4f,
     sun: vec4f,
     phase: vec4f,
+    rpm: vec4f,
+    prop: vec4f,
 }
 
 @group(0) @binding(0) var<uniform> flight: Flight;

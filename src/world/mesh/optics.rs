@@ -29,12 +29,17 @@ impl Builder {
                 Quat::from_rotation_x(-side * FRAC_PI_2),
                 2.6,
             );
-            self.rod(
-                vec3(32., side * 12., 7.),
-                vec3(48., side * 12., 21.),
-                3.8,
+            let hinge = Quat::from_rotation_x(FRAC_PI_2);
+            let pivot = vec3(39., side * 14., 16.);
+            self.slab(
+                pivot + vec3(3., 0., 4.),
+                hinge * Quat::from_rotation_z(-0.49),
+                vec3(13., 17., 4.),
+                4.,
                 RED,
             );
+            self.disc(pivot, hinge, 5.4, 4.2, RED);
+            self.disc(pivot + Vec3::Y * side * 2.35, hinge, 4.1, 0.64, TITANIUM);
         }
         let center = Vec3::from(Freestyle::CAMERA_CENTER_M) * 1000.;
         let side = Freestyle::CAMERA_SIDE_M * 1000.;
