@@ -152,9 +152,18 @@ impl Land {
     }
 
     pub(super) fn draw(&self, pass: &mut RenderPass<'_>, view: Option<&View>) {
+        self.draw_patches(pass, view, false);
+    }
+
+    pub(super) fn mirror(&self, pass: &mut RenderPass<'_>, view: &View) {
+        self.draw_patches(pass, Some(view), true);
+    }
+
+    fn draw_patches(&self, pass: &mut RenderPass<'_>, view: Option<&View>, coarse: bool) {
         pass.set_index_buffer(self.indices.slice(..), IndexFormat::Uint32);
         pass.set_vertex_buffer(0, self.vertices.slice(..));
         let [near, far] = &self.levels;
+        let near = if coarse { far } else { near };
         if let Some(view) = view {
             let frustum = Frustum::new(view.vp.transpose().to_cols_array_2d(), view.eye.into());
             let mut offsets = [0; (TILES * TILES) as usize];

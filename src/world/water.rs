@@ -7,6 +7,7 @@ use super::{
     environment::{Capture, group},
     extent,
     land::Land,
+    mesh::reflections::Silhouettes,
     pipeline, texture,
 };
 use glam::{Mat4, Vec2, Vec3};
@@ -34,8 +35,9 @@ pub(super) struct Water {
     depth: TextureView,
     indices: Buffer,
     scene: Mirror,
+    silhouettes: Silhouettes,
     relief: Option<Mirror>,
-    quay: Option<Mirror>,
+    quay: Option<(Mirror, Silhouettes)>,
     size: [u32; 2],
     settings: Settings,
 }
@@ -256,8 +258,14 @@ impl Water {
             size: [width, height],
             settings,
             scene: build("mirror_model"),
+            silhouettes: Silhouettes::new(info.device, info.geometry, settings.level),
             relief: info.land.map(|_| build("relief_mirror")),
-            quay: (settings.wet_deck.is_some()).then(|| build("mirror_quay")),
+            quay: settings.wet_deck.map(|z| {
+                (
+                    build("mirror_quay"),
+                    Silhouettes::new(info.device, info.geometry, z),
+                )
+            }),
         })
     }
 
@@ -283,27 +291,29 @@ impl Water {
             depth_stencil_attachment: Some(Depth::Camera.attachment(&self.depth)),
             ..Default::default()
         });
-        pass.set_viewport(0., 0., w as f32, h as f32, 0., 1.);
-        self.scene.set(&mut pass);
-        geometry.draw_coarse(&mut pass);
-        if let (Some(r), Some(land)) = (&self.relief, land) {
-            let height = self.settings.level;
+        let reflected = |height: f32| {
             let flip = Mat4::from_translation(Vec3::Z * (2. * height))
                 * Mat4::from_scale(Vec3::new(1., 1., -1.));
-            let reflected = View {
+            View {
                 eye: flip.transform_point3(eye.eye),
                 vp: eye.vp * flip,
                 ..*eye
-            };
+            }
+        };
+        let camera = reflected(self.settings.level);
+        pass.set_viewport(0., 0., w as f32, h as f32, 0., 1.);
+        self.scene.set(&mut pass);
+        self.silhouettes.draw(&mut pass, geometry, &camera);
+        if let (Some(r), Some(land)) = (&self.relief, land) {
             r.set(&mut pass);
-            land.draw(&mut pass, Some(&reflected));
+            land.mirror(&mut pass, &camera);
         }
-        if let Some(q) = &self.quay
-            && eye.eye.z > self.settings.wet_deck.unwrap_or_default()
+        if let (Some((q, deck)), Some(z)) = (&self.quay, self.settings.wet_deck)
+            && eye.eye.z > z
         {
             pass.set_viewport(0., h as f32, w as f32, h as f32, 0., 1.);
             q.set(&mut pass);
-            geometry.draw_coarse(&mut pass);
+            deck.draw(&mut pass, geometry, &reflected(z));
         }
     }
 

@@ -12,6 +12,7 @@ pub(super) mod asset;
 pub(super) mod contact;
 mod optimize;
 mod profiles;
+pub(super) mod reflections;
 #[path = "scene_packet.rs"]
 pub(super) mod scene_packet;
 use wgpu::util::DeviceExt;
@@ -440,9 +441,7 @@ impl Geometry {
         self.draw_all(pass, false);
     }
 
-    /// The water pass reuses the same immutable instance buffer. It only
-    /// advances through the coarse index ranges, so no CPU compaction or
-    /// secondary instance upload is needed for the mirror camera.
+    /// Omnidirectional captures see all static instances with coarse profiles.
     pub(super) fn draw_coarse(&self, pass: &mut wgpu::RenderPass<'_>) {
         self.draw_all(pass, true);
     }

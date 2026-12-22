@@ -95,6 +95,30 @@ impl Frustum {
             .sum()
     }
 
+    fn visible(&self, node: &Cluster) -> bool {
+        self.distance_squared(node.bounds) <= self.zoom_squared * node.limit_m * node.limit_m
+            && self.intersects(node.bounds)
+    }
+
+    /// Coalesce visible cluster runs for immutable secondary views. Unlike
+    /// compacting, this deliberately retains the hidden members of a visible
+    /// cluster to avoid an extra per-frame buffer upload.
+    pub fn ranges<'a>(
+        &'a self,
+        clusters: &'a [Cluster],
+        count: usize,
+    ) -> impl Iterator<Item = core::ops::Range<usize>> + 'a {
+        let mut remaining = clusters.iter().enumerate();
+        core::iter::from_fn(move || {
+            let (start, _) = remaining.find(|(_, c)| self.visible(c))?;
+            let first = start.saturating_mul(Cluster::WIDTH);
+            let end = remaining
+                .find(|(_, c)| !self.visible(c))
+                .map_or(count, |(i, _)| i.saturating_mul(Cluster::WIDTH).min(count));
+            (first < end).then_some(first..end)
+        })
+    }
+
     /// Compact visible instances into caller storage. The first count is detailed,
     /// followed by the second count of distant instances. Capacity covers all
     /// source instances, so a change of camera can never overrun a valid buffer.
@@ -121,11 +145,7 @@ impl Frustum {
         let parts = clusters
             .iter()
             .zip(groups)
-            .filter(|(node, _)| {
-                self.distance_squared(node.bounds)
-                    <= self.zoom_squared * node.limit_m * node.limit_m
-                    && self.intersects(node.bounds)
-            })
+            .filter(|(node, _)| self.visible(node))
             .flat_map(|(_, members)| members);
         self.compact(parts, source.len(), storage)
     }
@@ -176,6 +196,21 @@ mod tests {
             ],
             [0.; 3],
         )
+    }
+
+    #[test]
+    fn secondary_view_merges_runs_and_clips_the_final_partial_cluster() {
+        let nodes = [true, true, false, false, true].map(|inside| Cluster {
+            bounds: Bounds::around([if inside { 4. } else { -4. }, 0., 0.], 0.5)
+                .unwrap_or_else(|| unreachable!()),
+            limit_m: 50.,
+        });
+        let f = camera();
+        let mut runs = f.ranges(&nodes, 131);
+        assert_eq!(runs.next(), Some(0..64));
+        assert_eq!(runs.next(), Some(128..131));
+        assert_eq!(runs.next(), None);
+        assert_eq!(f.ranges(&nodes, 27).next(), Some(0..27));
     }
 
     #[test]
