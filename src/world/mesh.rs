@@ -4,13 +4,14 @@ use bytemuck::{Pod, Zeroable};
 use frottle_frame::{Bounds, Frustum, Part};
 use glam::{Mat4, Quat, Vec3};
 use std::{cell::RefCell, ops::Range};
+mod optimize;
 mod profiles;
 use wgpu::util::DeviceExt;
 
 const VERTEX: [wgpu::VertexAttribute; 3] =
     wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 6=> Float32x4];
-const INSTANCE: [wgpu::VertexAttribute; 4] = wgpu::vertex_attr_array![
-    2 => Float32x4, 3 => Float32x4, 4 => Float32x4, 5 => Float32x4
+const INSTANCE: [wgpu::VertexAttribute; 5] = wgpu::vertex_attr_array![
+    2 => Float32x4, 3 => Float32x4, 4 => Float32x4, 5 => Float32x4, 7 => Uint32
 ];
 
 pub(super) fn layouts() -> [Option<wgpu::VertexBufferLayout<'static>>; 2] {
@@ -51,10 +52,11 @@ impl Vertex {
 struct Instance {
     rows: [[f32; 4]; 3],
     paint: [f32; 4],
+    id: u32,
 }
 
 impl Instance {
-    fn new(center: Vec3, size: Vec3, rotation: Quat, paint: [f32; 4]) -> Self {
+    fn new(center: Vec3, size: Vec3, rotation: Quat, paint: [f32; 4], id: u32) -> Self {
         let transform = Mat4::from_scale_rotation_translation(size, rotation, center).transpose();
         Self {
             rows: [
@@ -63,6 +65,7 @@ impl Instance {
                 transform.z_axis.to_array(),
             ],
             paint,
+            id,
         }
     }
 }
@@ -72,6 +75,7 @@ enum Shape {
     Block,
     Cylinder,
     Sphere,
+    Hex,
 }
 
 #[derive(Clone, Copy)]
@@ -90,6 +94,10 @@ pub(super) struct Batch {
 }
 
 impl Batch {
+    pub(super) fn add(&mut self, surface: Surface) {
+        self.surfaces.push(surface);
+    }
+
     pub(super) fn surfaces(&self) -> impl Iterator<Item = Surface> + '_ {
         self.surfaces.iter().copied()
     }
@@ -99,7 +107,7 @@ impl Batch {
     }
 
     pub(super) fn oriented(&mut self, center: Vec3, size: Vec3, rotation: Quat, paint: [f32; 4]) {
-        self.surfaces.push(Surface {
+        self.add(Surface {
             center,
             size,
             rotation,
@@ -110,7 +118,7 @@ impl Batch {
     }
 
     pub(super) fn cylinder(&mut self, center: Vec3, size: Vec3, rotation: Quat, paint: [f32; 4]) {
-        self.surfaces.push(Surface {
+        self.add(Surface {
             center,
             size,
             rotation,
@@ -120,8 +128,19 @@ impl Batch {
         });
     }
 
+    pub(super) fn hex(&mut self, center: Vec3, size: Vec3, rotation: Quat, paint: [f32; 4]) {
+        self.add(Surface {
+            center,
+            size,
+            rotation,
+            paint,
+            cylinder: true,
+            shape: Shape::Hex,
+        });
+    }
+
     pub(super) fn sphere(&mut self, center: Vec3, size: Vec3, paint: [f32; 4]) {
-        self.surfaces.push(Surface {
+        self.add(Surface {
             center,
             size,
             rotation: Quat::IDENTITY,
@@ -140,8 +159,8 @@ mod rotor;
 pub use model::Model;
 
 impl Surface {
-    fn part(self) -> Part<Instance> {
-        let payload = Instance::new(self.center, self.size, self.rotation, self.paint);
+    fn part(self, id: u32) -> Part<Instance> {
+        let payload = Instance::new(self.center, self.size, self.rotation, self.paint, id);
         let half = Vec3::from_array(
             payload
                 .rows
@@ -165,6 +184,7 @@ impl Surface {
         let detail_m = match self.shape {
             Shape::Block => (self.size.min_element() * 0.16).min(0.018) * 1700.,
             Shape::Cylinder => width * 70.,
+            Shape::Hex => width * 125.,
             Shape::Sphere => width * 160.,
         };
         Part {
@@ -200,18 +220,19 @@ pub(super) struct Geometry {
     indices: wgpu::Buffer,
     all: wgpu::Buffer,
     visible: wgpu::Buffer,
-    groups: [Group; 3],
+    groups: [Group; 4],
     scratch: RefCell<Box<[Instance]>>,
 }
 
 impl Geometry {
     pub(super) fn upload(device: &wgpu::Device, batch: Batch) -> Self {
         let mut profiles = profiles::Profiles::default();
-        let groups = [Shape::Block, Shape::Cylinder, Shape::Sphere].map(|shape| {
+        let groups = [Shape::Block, Shape::Cylinder, Shape::Sphere, Shape::Hex].map(|shape| {
             let parts: Vec<_> = batch
                 .surfaces()
-                .filter(|s| s.shape == shape)
-                .map(Surface::part)
+                .zip(0_u32..)
+                .filter(|(s, _)| s.shape == shape)
+                .map(|(s, id)| s.part(id))
                 .collect();
             let indices = [true, false].map(|near| {
                 if parts.is_empty() {
@@ -319,7 +340,12 @@ mod tests {
     #[test]
     fn launch_culls_offscreen_parts_and_compacts_both_levels_without_allocating() {
         let scene = crate::world::blueprint::Scene::new();
-        let parts: Vec<_> = scene.batch.surfaces().map(Surface::part).collect();
+        let parts: Vec<_> = scene
+            .batch
+            .surfaces()
+            .zip(0_u32..)
+            .map(|(s, id)| s.part(id))
+            .collect();
         let mut storage = vec![Instance::zeroed(); parts.len()];
         let eye = Vec3::new(0., 0., 1.5);
         let vp = crate::world::View::projection(1.35, 16. / 9.)

@@ -108,6 +108,10 @@ impl Scene {
             for dy in [-5., 5.] {
                 let base = vec3(x + dx, y + dy, 0.);
                 self.collider(base + Vec3::Z * h * 0.5, vec3(0.6, 0.6, h));
+                if dx == 0. {
+                    self.column(base, 0.6, h - 0.16);
+                    continue;
+                }
                 self.post(base, 0.6, 0.6, h - 0.16);
                 self.batch
                     .block(base + Vec3::Z * 0.91, vec3(0.612, 0.61, 0.34), SIGNAL);
@@ -175,6 +179,7 @@ impl Scene {
                     9.2,
                     0.13,
                 );
+                self.spotlight(ceiling + vec3(side * 7.9, 0., -0.279), side * 0.26);
                 for dx in [-4.5, 4.5] {
                     let light = ceiling + vec3(dx, side * 3., -0.16);
                     self.strip(light, Quat::from_rotation_x(std::f32::consts::PI), 6., 0.18);
@@ -203,6 +208,7 @@ impl Scene {
     pub(super) fn practice_block(&mut self, x: f32, y: f32, d: f32) {
         let center = vec3(x, y, d * 0.5);
         self.solid(center.into(), [d; 3], ENAMEL);
+        self.vent(center + vec3(0., -0.5 * d - 0.020, -0.17 * d));
         self.wrap(center.with_z(0.091), d + 0.026, d + 0.026, 0.182, STEEL);
         self.wrap(center.with_z(d * 0.815), d + 0.023, d + 0.023, 0.052, LIGHT);
         self.wrap(center.with_z(d - 0.047), d + 0.02, d + 0.02, 0.094, WHITE);

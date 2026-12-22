@@ -9,13 +9,22 @@ pub(super) struct Profiles {
     pub indices: Vec<u16>,
 }
 
+fn corner_id(corners: &[(Vec3, Vec3, u16)], p: Vec3, n: Vec3) -> u16 {
+    corners
+        .iter()
+        .find(|&&(point, normal, _)| point == p && normal == n)
+        .map(|&(_, _, id)| id)
+        .unwrap_or_else(|| unreachable!("missing cube corner"))
+}
+
 impl Profiles {
     pub(super) fn profile(&mut self, shape: Shape, near: bool) -> Range<u32> {
         let start = self.index_count();
         let first = self.vertices.len();
         match shape {
             Shape::Block => self.block(near),
-            Shape::Cylinder => self.cylinder(if near { 20 } else { 8 }),
+            Shape::Cylinder => self.cylinder(if near { 24 } else { 8 }),
+            Shape::Hex => self.hex(near),
             Shape::Sphere => self.sphere(if near { 56 } else { 16 }),
         }
         if !near {
@@ -24,6 +33,12 @@ impl Profiles {
                 vertex.bevel[3] = -1.;
             }
         }
+        let vertices = self.vertices.split_at_mut(first).1;
+        let indices = self.indices.split_at_mut(start as usize).1;
+        if near && shape == Shape::Block {
+            super::optimize::weighted(vertices, indices.as_chunks::<3>().0, first);
+        }
+        super::optimize::reorder(vertices, indices, first);
         start..self.index_count()
     }
 
@@ -46,7 +61,7 @@ impl Profiles {
     // Each face owns four vertices. Bevel triangles reuse those same vertices,
     // preserving flat faces and interpolating normals only across the chamfer.
     fn block(&mut self, bevel: bool) {
-        let mut corners = Vec::with_capacity(24);
+        let mut corners = Vec::with_capacity(48);
         for (u, v) in [(Vec3::X, Vec3::Y), (Vec3::Y, Vec3::Z), (Vec3::Z, Vec3::X)] {
             for sign in [-1., 1.] {
                 let v = v * sign;
@@ -66,13 +81,8 @@ impl Profiles {
         if !bevel {
             return;
         }
-        let id = |corner: Vec3, n: Vec3| {
-            corners
-                .iter()
-                .find(|&&(p, f, _)| p == corner && f == n)
-                .map(|&(_, _, i)| i)
-                .unwrap_or_else(|| unreachable!("missing cube corner"))
-        };
+        // A shared 45-degree sample on each fillet gives a true rounded
+        // silhouette. The spherical octants reuse every boundary vertex.
         for (u, v) in [(Vec3::X, Vec3::Y), (Vec3::Y, Vec3::Z), (Vec3::Z, Vec3::X)] {
             for sx in [-1., 1.] {
                 for sy in [-1., 1.] {
@@ -81,7 +91,15 @@ impl Profiles {
                     let tangent = a.cross(b);
                     let lo = a + b - tangent;
                     let hi = a + b + tangent;
-                    self.quad(id(lo, a), id(lo, b), id(hi, b), id(hi, a));
+                    for p in [lo, hi] {
+                        let n = (a + b).normalize();
+                        let mut v = Vertex::new(p * 0.5, n);
+                        v.bevel = (n - p).extend(1.).to_array();
+                        corners.push((p, a + b, self.vertex(v)));
+                    }
+                    let id = |p, n| corner_id(&corners, p, n);
+                    self.quad(id(lo, a), id(lo, a + b), id(hi, a + b), id(hi, a));
+                    self.quad(id(lo, a + b), id(lo, b), id(hi, b), id(hi, a + b));
                 }
             }
         }
@@ -89,16 +107,47 @@ impl Profiles {
             for sy in [-1., 1.] {
                 for sz in [-1., 1.] {
                     let p = Vec3::new(sx, sy, sz);
-                    let x = id(p, Vec3::X * sx);
-                    let y = id(p, Vec3::Y * sy);
-                    let z = id(p, Vec3::Z * sz);
-                    self.indices.extend(if sx * sy * sz > 0. {
-                        [x, y, z]
-                    } else {
-                        [x, z, y]
-                    });
+                    let (x, y, z) = (Vec3::X * sx, Vec3::Y * sy, Vec3::Z * sz);
+                    let mut v = Vertex::new(p * 0.5, p.normalize());
+                    v.bevel = (p.normalize() - p).extend(1.).to_array();
+                    let pole = self.vertex(v);
+                    let loop_ids =
+                        [x, x + y, y, y + z, z, z + x].map(|n| corner_id(&corners, p, n));
+                    for (&a, &b) in loop_ids.iter().zip(loop_ids.iter().cycle().skip(1)) {
+                        self.indices.extend(if sx * sy * sz > 0. {
+                            [pole, a, b]
+                        } else {
+                            [pole, b, a]
+                        });
+                    }
                 }
             }
+        }
+    }
+
+    fn hex(&mut self, near: bool) {
+        let top = self.vertex(Vertex::new(Vec3::Z * 0.5, Vec3::Z));
+        let base = self.vertex(Vertex::new(Vec3::NEG_Z * 0.5, Vec3::NEG_Z));
+        for i in 0..6 {
+            let a = Self::circle(i, 6) * 0.5;
+            let b = Self::circle((i + 1) % 6, 6) * 0.5;
+            let normal = (a + b).normalize();
+            let low = Vec3::NEG_Z * 0.5;
+            let crest = Vec3::Z * if near { 0.31 } else { 0.5 };
+            let [u, v, w, x] = [a + low, b + low, b + crest, a + crest]
+                .map(|p| self.vertex(Vertex::new(p, normal)));
+            self.quad(u, v, w, x);
+            let mut radius = 1.;
+            if near {
+                radius = 0.82;
+                let bevel = (normal + Vec3::Z).normalize();
+                let [u, v, w, x] = [a + crest, b + crest, b * radius - low, a * radius - low]
+                    .map(|p| self.vertex(Vertex::new(p, bevel)));
+                self.quad(u, v, w, x);
+            }
+            let [c, d] = [a, b].map(|r| self.vertex(Vertex::new(r * radius - low, Vec3::Z)));
+            let [e, f] = [a, b].map(|r| self.vertex(Vertex::new(r + low, Vec3::NEG_Z)));
+            self.indices.extend([top, c, d, base, f, e]);
         }
     }
 
@@ -169,7 +218,7 @@ mod tests {
     use super::*;
     #[test]
     fn all_profiles_have_outward_non_degenerate_triangles() {
-        for shape in [Shape::Block, Shape::Cylinder, Shape::Sphere] {
+        for shape in [Shape::Block, Shape::Cylinder, Shape::Sphere, Shape::Hex] {
             for near in [true, false] {
                 let mut mesh = Profiles::default();
                 mesh.profile(shape, near);

@@ -1,18 +1,22 @@
 //! Reusable steelwork. Keep structural envelopes aligned with the flight boxes.
 //! The signs of direction vectors specify the exposed face for fittings.
-use super::{ALUMINIUM, CONCRETE, GLASS, LIGHT, Paint, RUBBER, SIGNAL, STEEL, Scene, WHITE, ZINC};
+use super::{ALUMINIUM, CONCRETE, LIGHT, Paint, RUBBER, SIGNAL, STEEL, Scene, WHITE, ZINC};
 use glam::{Quat, Vec3, vec3};
 
 impl Scene {
     pub(super) fn bolt(&mut self, at: Vec3, axis: Vec3) {
         let q = Quat::from_rotation_arc(Vec3::Z, axis);
-        // Flat washer, round head and inset black drive.
+        // Flat washer, chamfered hex head and dark drive recess.
         for (z, d, h, p) in [
             (0.003, 0.067, 0.006, STEEL),
             (0.013, 0.045, 0.015, ZINC),
             (0.0208, 0.017, 0.001, RUBBER),
         ] {
-            self.batch.cylinder(at + axis * z, vec3(d, d, h), q, p);
+            if p == STEEL {
+                self.batch.cylinder(at + axis * z, vec3(d, d, h), q, p);
+            } else {
+                self.batch.hex(at + axis * z, vec3(d, d, h), q, p);
+            }
         }
     }
 
@@ -40,6 +44,13 @@ impl Scene {
             self.batch
                 .block(mid + outer * Vec3::X, vec3(flange, width, h), WHITE);
             for cross in [-1., 1.] {
+                // Exposed weld bead at the web/flange joint, behind the foot plate.
+                self.batch.cylinder(
+                    mid + vec3(side * (depth * 0.5 - flange - 0.003), cross * 0.035, 0.),
+                    vec3(0.013, 0.013, h - 0.024),
+                    Quat::IDENTITY,
+                    ZINC,
+                );
                 self.bolt(
                     base + vec3(
                         side * (depth * 0.5 - 0.134),
@@ -93,7 +104,7 @@ impl Scene {
                 0.033,
                 span,
                 width * 0.12,
-                GLASS,
+                super::fixtures::OPAL,
             );
             part(
                 self,
@@ -165,6 +176,14 @@ impl Scene {
                 vec3(0.72, 0.478, 0.63),
                 SIGNAL,
             );
+            for sign in [-1., 1.] {
+                self.batch.oriented(
+                    base + vec3(sign * 0.245, 0., height - 0.771),
+                    vec3(0.035, 0.157, 0.292),
+                    Quat::from_rotation_y(sign * 0.32),
+                    ZINC,
+                );
+            }
             self.batch.block(
                 base + Vec3::Z * (height - 0.698),
                 vec3(0.713, 0.474, 0.036),

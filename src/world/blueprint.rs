@@ -1,6 +1,11 @@
 //! Metres, Z up. Every solid comes from the same extents as its collision proxy.
 //! Trim is surface decoration only. Keep the centre line clear for the first takeoff.
 mod architecture;
+mod fixtures;
+mod library;
+use library::MODULES;
+#[path = "editor.rs"]
+pub mod editor;
 #[cfg(all(test, feature = "native"))]
 mod inspection;
 mod structure;
@@ -80,20 +85,8 @@ impl Scene {
             scene.rail(y);
         }
         scene.runway_lights();
-        scene.drains();
+        scene.ground_inlays();
         scene
-    }
-
-    pub(super) fn place(&mut self, placements: &[[f32; 6]]) {
-        for &[x, y, z, w, d, h] in placements {
-            let at = [x, y, z];
-            let size = [w, d, h];
-            if at.into_iter().all(f32::is_finite)
-                && size.into_iter().all(|v| v.is_finite() && v > 0.)
-            {
-                self.solid(at, size, WHITE);
-            }
-        }
     }
 
     pub(super) fn collision_batch(&self) -> Batch {
@@ -142,22 +135,6 @@ impl Scene {
 
     fn trim(&mut self, at: [f32; 3], size: [f32; 3], color: Paint) {
         self.batch.block(at.into(), size.into(), color);
-    }
-
-    fn drains(&mut self) {
-        for x in [6., 20., 36., 52.] {
-            for y in [-3.35, 3.35] {
-                self.trim([x, y, 0.001], [1.23, 0.22, 0.002], ZINC);
-                self.trim([x, y, 0.002], [1.18, 0.17, 0.002], RUBBER);
-                for i in -8_i16..=8 {
-                    self.trim(
-                        [x + f32::from(i) * 0.067, y, 0.003],
-                        [0.026, 0.18, 0.003],
-                        STEEL,
-                    );
-                }
-            }
-        }
     }
 }
 
