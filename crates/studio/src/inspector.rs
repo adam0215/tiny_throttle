@@ -14,6 +14,7 @@ pub(crate) struct Readout {
     pub quality: Option<Bake>,
     pub stale: bool,
     pub placing: bool,
+    pub shader_error: bool,
     pub samples: usize,
 }
 
@@ -21,6 +22,7 @@ pub(crate) struct Readout {
 pub(crate) struct Inspector {
     pub readout: Readout,
     applied: Placement,
+    probes: Option<[[f32; 4]; 6]>,
     baked_sun: Option<[f32; 2]>,
     profiling: bool,
     frames: [f32; 30],
@@ -29,6 +31,11 @@ pub(crate) struct Inspector {
 }
 
 impl Inspector {
+    pub(crate) fn reloaded(&mut self, p: &Preview) {
+        self.baked_sun = Some([p.settings.azimuth, p.settings.elevation]);
+        self.readout.quality = Some(Bake::Quick);
+    }
+
     pub(crate) fn sync(
         &mut self,
         world: &mut World,
@@ -46,10 +53,18 @@ impl Inspector {
         });
         // A placement rebuilds collision data and triggers its own quick bake.
         // During drag, update the ruler, then bake once on release.
-        let changed = self.applied.boxes() != p.placement.boxes();
+        let geometry = self.applied.objects() != p.placement.objects();
+        let probes = self.probes.unwrap_or(tiny_throttle::world::PROBES) != p.probes;
+        let changed = geometry || probes;
         self.readout.placing = changed && dragging;
         if changed && !dragging {
-            world.place(device, queue, p.placement.boxes());
+            if geometry {
+                world.place(device, queue, p.placement.objects());
+            }
+            if probes {
+                world.set_probes(device, queue, p.probes);
+                self.probes = Some(p.probes);
+            }
             self.applied = p.placement;
             self.readout.quality = Some(Bake::Quick);
             *baked_sun = sun;
@@ -101,7 +116,7 @@ impl Inspector {
             Some(Bake::Final) => "final",
             None => "startup",
         };
-        state.push_str(&format!(r#","colliders":{},"bake":"{quality}","stale":{},"bake_ms":{},"cache_hits":{},"stages":{},"samples":{},"fps":{},"p95_ms":{},"cpu_ms":{},"budget_ms":14.286}}"#,r.objects,r.stale,b.elapsed_ms,b.hits,b.stages,r.samples,r.fps,r.frame_p95,r.cpu_ms));
+        state.push_str(&format!(r#","shader_error":{},"colliders":{},"bake":"{quality}","stale":{},"bake_ms":{},"cache_hits":{},"stages":{},"samples":{},"fps":{},"p95_ms":{},"cpu_ms":{},"budget_ms":14.286}}"#,r.shader_error,r.objects,r.stale,b.elapsed_ms,b.hits,b.stages,r.samples,r.fps,r.frame_p95,r.cpu_ms));
         state
     }
 }

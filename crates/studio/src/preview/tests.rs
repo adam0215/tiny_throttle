@@ -93,7 +93,7 @@ fn saved_camera_slots_and_selected_block_replay_across_workspaces() -> Result<()
     restored.command(&p.export())?;
     assert_eq!(restored.placement, p.placement);
     assert_eq!(
-        restored.placement.boxes().first(),
+        restored.placement.objects().first().map(|o| &o.bounds),
         Some(&[1., 4., 2., 4., 4., 5.])
     );
     restored.command("bookmark recall a")?;
@@ -114,11 +114,57 @@ fn saved_camera_slots_and_selected_block_replay_across_workspaces() -> Result<()
 fn comparison_swaps_geometry_and_sun_and_invalidates_the_bake() -> Result<(), String> {
     let mut p = Preview::default();
     p.command("workspace lighting; reference; place 3 3 1 2 2 2; sun 22 17; compare")?;
-    assert!(p.placement.boxes().is_empty());
+    assert!(p.placement.objects().is_empty());
     assert_eq!(p.settings.azimuth, StudioSettings::default().azimuth);
     assert_eq!(p.bake, Some(Bake::Quick));
     p.command("compare")?;
-    assert_eq!(p.placement.boxes().len(), 1);
+    assert_eq!(p.placement.objects().len(), 1);
     assert_eq!(p.settings.azimuth, 22.);
+    Ok(())
+}
+
+#[test]
+fn palette_transforms_and_probes_replay_without_losing_small_parts() -> Result<(), String> {
+    let mut p = Preview::default();
+    p.command("workspace lighting; probes on; probe 3 6 8 4 1.4; set bloom 0.6")?;
+    for id in 0..editor::COUNT {
+        let name = editor::preset(id).0;
+        p.command(&format!("place {name} 2 4; set yaw 24"))?;
+    }
+    let mut copy = Preview::default();
+    copy.command(&p.export())?;
+    assert_eq!(copy.placement, p.placement);
+    assert_eq!(copy.probes, p.probes);
+    assert_eq!(copy.probe, p.probe);
+    assert_eq!(copy.settings, p.settings);
+    assert!(copy.editing_probes);
+    for invalid in [
+        "probe 0",
+        "probe 7",
+        "probe 1 4 3 2 0",
+        "place unknown 3 4",
+        "set yaw NaN",
+    ] {
+        let before = copy;
+        assert!(copy.command(invalid).is_err());
+        assert_eq!(copy, before);
+    }
+    copy.command("reference; probe reset; bloom off; compare")?;
+    assert_eq!(copy.probes, p.probes);
+    assert_eq!(copy.settings.bloom, p.settings.bloom);
+    Ok(())
+}
+
+#[test]
+fn undo_restores_selection_order_and_rotated_geometry() -> Result<(), String> {
+    let mut p = Preview::default();
+    p.command("place Gate 4 7; place Tower 10 5; select 1")?;
+    let before = p.placement;
+    p.command("set yaw -30; delete; undo")?;
+    assert_eq!(p.placement.objects().first().map(|o| o.yaw), Some(-30.));
+    p.command("undo")?;
+    assert_eq!(p.placement, before);
+    p.command("clear; undo; undo")?;
+    assert_eq!(p.placement, before);
     Ok(())
 }

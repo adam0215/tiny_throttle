@@ -23,7 +23,7 @@ pub(crate) struct Input {
 
 impl Input {
     pub(crate) fn placing(&self) -> bool {
-        self.panel.preview.workspace == Workspace::World
+        (self.panel.preview.workspace == Workspace::World || self.panel.preview.editing_probes)
             && matches!(self.drag, Some(Drag::Slider(_)))
     }
 
@@ -47,7 +47,7 @@ impl Input {
         }
     }
 
-    fn drop_block(p: &mut Preview, x: f32, y: f32, width: f32, height: f32) {
+    fn pick(p: &mut Preview, x: f32, y: f32, width: f32, height: f32, place: bool) {
         let v = p.view([width, height]);
         let near = v.vp.inverse().project_point3(glam::Vec3::new(
             2. * x / width - 1.,
@@ -55,12 +55,25 @@ impl Input {
             0.5,
         ));
         let ray = (near - v.eye).normalize_or_zero();
+        if !place {
+            let nearest = p
+                .placement
+                .objects()
+                .iter()
+                .enumerate()
+                .filter_map(|(i, obj)| obj.hit(v.eye, ray).map(|distance| (i, distance)))
+                .min_by(|a, b| a.1.total_cmp(&b.1));
+            if let Some((index, _)) = nearest {
+                let _ = p.placement.select(index);
+            }
+            return;
+        }
         if ray.z >= -0.001 || v.eye.z <= 0. {
             return;
         }
         let ground = v.eye - ray * (v.eye.z / ray.z);
         if ground.is_finite() && ground.abs().max_element() <= 100. {
-            let _ = p.placement.add([ground.x, ground.y, 1.5, 3., 3., 3.]);
+            let _ = p.placement.add(&mut p.history, ground.x, ground.y);
         }
     }
 
@@ -114,6 +127,7 @@ impl Input {
             Event::MouseButtonDown {
                 mouse_btn: MouseButton::Left,
                 x,
+                y,
                 clicks,
                 ..
             } => {
@@ -121,9 +135,15 @@ impl Input {
                     if clicks == 2 {
                         p.preset(Angle::ThreeQuarter);
                     } else {
+                        if p.workspace == Workspace::World {
+                            Self::pick(p, x, y, left, h as f32, false);
+                        }
                         self.drag = Some(Drag::Orbit);
                     }
                 } else if let Some(control) = hover {
+                    if p.workspace == Workspace::World && matches!(control, Control::Adjust(_)) {
+                        p.history.remember(&p.placement);
+                    }
                     control.apply(p, x - left);
                     if matches!(control, Control::Adjust(_)) {
                         self.drag = Some(Drag::Slider(control));
@@ -136,7 +156,7 @@ impl Input {
                 y,
                 ..
             } if x < left && p.workspace == Workspace::World => {
-                Self::drop_block(p, x, y, left, h as f32)
+                Self::pick(p, x, y, left, h as f32, true)
             }
             Event::MouseButtonDown {
                 mouse_btn: MouseButton::Middle,
@@ -281,9 +301,22 @@ mod tests {
             *mouse_btn = MouseButton::Right;
         }
         input.event(click, size);
-        assert_eq!(input.panel.preview.placement.boxes().len(), 1);
+        assert_eq!(input.panel.preview.placement.objects().len(), 1);
         input.event(down(1100., 205.), size);
-        assert!(input.panel.preview.placement.boxes().is_empty());
+        assert!(input.panel.preview.placement.objects().is_empty());
+    }
+
+    #[test]
+    fn click_selects_nearest_rotated_module() -> Result<(), String> {
+        let mut input = Input::default();
+        input
+            .panel
+            .preview
+            .command("fly 0 0 3 0 0; place Gate 3 0 3 1 6 6 45; place Deck 28 0")?;
+        assert_eq!(input.panel.preview.placement.selected, 1);
+        input.event(down(422., 360.), (1180, 720));
+        assert_eq!(input.panel.preview.placement.selected, 0);
+        Ok(())
     }
 
     #[test]

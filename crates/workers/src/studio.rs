@@ -64,6 +64,7 @@ pub fn send(command: &str) -> io::Result<String> {
 pub enum Action {
     Command(String),
     Model(Vec<u8>),
+    Shader(String),
 }
 
 pub struct Request {
@@ -116,7 +117,40 @@ fn modified() -> Option<SystemTime> {
         .max()
 }
 
-fn serve(mut stream: UnixStream, tx: &Sender<Request>) -> io::Result<()> {
+pub fn file_action(save: bool) {
+    thread::spawn(move || match send(if save { "save" } else { "load" }) {
+        Ok(reply) => eprintln!("{reply}"),
+        Err(error) => eprintln!("Studio scene: {error}"),
+    });
+}
+
+fn shader_revision(names: &[&str]) -> Vec<Option<SystemTime>> {
+    names
+        .iter()
+        .map(|name| {
+            fs::metadata(Path::new("src/world").join(name))
+                .ok()?
+                .modified()
+                .ok()
+        })
+        .collect()
+}
+
+pub fn shader_source(base: &Path, names: &[&str]) -> io::Result<String> {
+    let mut source = String::new();
+    for name in names {
+        source.push_str(&fs::read_to_string(base.join(name))?);
+        source.push('\n');
+    }
+    Ok(source)
+}
+
+fn reload_shader(tx: &Sender<Request>, names: &[&str]) -> Result<String, String> {
+    let source = shader_source(Path::new("src/world"), names).map_err(|e| e.to_string())?;
+    dispatch(tx, Action::Shader(source))
+}
+
+fn serve(mut stream: UnixStream, tx: &Sender<Request>, shaders: &[&str]) -> io::Result<()> {
     stream.set_read_timeout(Some(Duration::from_secs(2)))?;
     stream.set_write_timeout(Some(Duration::from_secs(2)))?;
     let command = match read_edit(&mut stream) {
@@ -128,6 +162,7 @@ fn serve(mut stream: UnixStream, tx: &Sender<Request>) -> io::Result<()> {
     }
     let result = match command.as_str() {
         "reload" => compile_model(tx),
+        "shaders" => reload_shader(tx, shaders),
         "save" => dispatch(tx, Action::Command("export".into())).and_then(|text| {
             fs::write(SCENE, text).map_err(|e| e.to_string())?;
             Ok(SCENE.into())
@@ -143,7 +178,7 @@ fn serve(mut stream: UnixStream, tx: &Sender<Request>) -> io::Result<()> {
     }
 }
 
-pub fn start() -> io::Result<Receiver<Request>> {
+pub fn start(shaders: &'static [&'static str]) -> io::Result<Receiver<Request>> {
     fs::create_dir_all("target")?;
     let socket = Path::new(SOCKET);
     if fs::symlink_metadata(socket).is_ok_and(|m| m.file_type().is_socket())
@@ -157,6 +192,7 @@ pub fn start() -> io::Result<Receiver<Request>> {
     let watch = tx.clone();
     thread::spawn(move || {
         let mut last = modified();
+        let mut shader_times = shader_revision(shaders);
         let edit_time = || fs::metadata(EDIT).ok()?.modified().ok();
         let mut edited = edit_time();
         loop {
@@ -175,6 +211,17 @@ pub fn start() -> io::Result<Receiver<Request>> {
                     }
                 }
             }
+            let times = shader_revision(shaders);
+            if times != shader_times {
+                shader_times = times;
+                thread::sleep(Duration::from_millis(120));
+                if shader_revision(shaders) == shader_times {
+                    match reload_shader(&watch, shaders) {
+                        Ok(state) => eprintln!("Updated shaders {state}"),
+                        Err(e) => eprintln!("Keeping previous shaders. {e}"),
+                    }
+                }
+            }
             let next = modified();
             if next != last && next.is_some() {
                 last = next;
@@ -190,7 +237,7 @@ pub fn start() -> io::Result<Receiver<Request>> {
     });
     thread::spawn(move || {
         for stream in listener.incoming().flatten() {
-            if let Err(e) = serve(stream, &tx) {
+            if let Err(e) = serve(stream, &tx, shaders) {
                 eprintln!("Studio client: {e}");
             }
         }

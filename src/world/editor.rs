@@ -10,6 +10,19 @@ pub struct Object {
     pub yaw: f32,
 }
 
+impl Object {
+    /// Pick the module as one unit, including its openings. Test the same
+    /// axis-aligned sweep as flight after moving the ray to local space.
+    pub fn hit(&self, eye: Vec3, ray: Vec3) -> Option<f32> {
+        let [x, y, z, w, d, h] = self.bounds;
+        let half = Vec3::new(w, d, h) * 0.5;
+        let inverse = Quat::from_rotation_z(-self.yaw.to_radians());
+        let start = inverse * (eye - Vec3::new(x, y, z));
+        let end = start + inverse * ray * 1000.;
+        frottle_frame::Bounds::new((-half).into(), half.into())?.entry(start.into(), end.into())
+    }
+}
+
 pub const COUNT: usize = MODULES.len() + 1;
 
 pub fn preset(kind: usize) -> (&'static str, [f32; 3]) {

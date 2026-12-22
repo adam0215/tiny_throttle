@@ -4,6 +4,7 @@ use crate::{
     preview::{Angle, Bake, DEBUG, MATERIALS, Preview, Slider, Subject, TONES, Workspace, label},
 };
 use rune::{Color, Cx, El, Family, el, row, text};
+use tiny_throttle::world::{PROBES, editor};
 
 pub(crate) const WIDTH_PX: u32 = 336;
 pub(crate) const HEIGHT_PX: u32 = 626;
@@ -26,7 +27,15 @@ pub(crate) enum Control {
     Sample(Subject),
     Material(bool),
     Fly,
+    Palette,
     Add,
+    Delete,
+    Probes,
+    Probe(bool),
+    ResetProbe,
+    BloomOn,
+    SaveScene,
+    LoadScene,
     Undo,
     Focus,
     Block(bool),
@@ -59,6 +68,10 @@ impl Panel {
             && a.sample == b.sample
             && a.settings == b.settings
             && a.placement == b.placement
+            && a.probe == b.probe
+            && a.probes == b.probes
+            && a.editing_probes == b.editing_probes
+            && a.history.available() == b.history.available()
             && a.profile == b.profile
             && a.camera.preset == b.camera.preset
             && a.camera.free == b.camera.free
@@ -117,31 +130,38 @@ impl Panel {
                 );
             }
             W::World => {
-                if !self.preview.placement.boxes().is_empty() {
-                    sliders(249., &[X, Y, Z, Width, Depth, Height]);
+                if !self.preview.placement.objects().is_empty() {
+                    sliders(226., &[X, Y, Z, Width, Depth, Height, Yaw]);
                 }
-                row(108., &[Fly, ToggleDebug(7), ToggleDebug(8)]);
-                row(149., &[Add, Undo]);
-                if !self.preview.placement.boxes().is_empty() {
-                    row(211., &[Block(false), Focus, Block(true)]);
+                row(104., &[Fly, ToggleDebug(7), ToggleDebug(8)]);
+                row(136., &[Palette, Add, Undo]);
+                if !self.preview.placement.objects().is_empty() {
+                    row(168., &[Block(false), Focus, Delete, Block(true)]);
                 }
             }
             W::Lighting => {
-                sliders(
-                    108.,
-                    &[
-                        Azimuth,
-                        Elevation,
-                        Temperature,
-                        Exposure,
-                        Fog,
-                        Indirect,
-                        Softness,
-                    ],
-                );
-                row(337., &[Tone, Reflection]);
-                row(369., &[Stochastic]);
-                row(408., &[BakeScene(Bake::Quick), BakeScene(Bake::Final)]);
+                if self.preview.editing_probes {
+                    sliders(191., &[ProbeX, ProbeY, ProbeZ, Radius]);
+                    row(139., &[Probe(false), ResetProbe, Probe(true)]);
+                    row(338., &[ToggleDebug(6), Reflection]);
+                    row(371., &[Stochastic]);
+                } else {
+                    sliders(
+                        138.,
+                        &[
+                            Azimuth,
+                            Elevation,
+                            Temperature,
+                            Exposure,
+                            Fog,
+                            Indirect,
+                            Softness,
+                            Bloom,
+                        ],
+                    );
+                }
+                row(104., &[Tone, BloomOn, Probes]);
+                row(409., &[BakeScene(Bake::Quick), BakeScene(Bake::Final)]);
             }
         }
         row(
@@ -149,7 +169,7 @@ impl Panel {
             &[Save(false), Recall(false), Save(true), Recall(true)],
         );
         row(501., &[Pin, Compare, Reset]);
-        row(548., &[Profile]);
+        row(548., &[Profile, SaveScene, LoadScene]);
     }
 
     pub(crate) fn hit(&self, x: f32, y: f32) -> Option<Control> {
@@ -180,18 +200,26 @@ impl Control {
                 p.settings.select_material(id);
             }
             Fly => p.camera.free = !p.camera.free,
+            SaveScene | LoadScene => frottle_workers::studio::file_action(self == SaveScene),
+            Palette => p.placement.palette = (p.placement.palette + 1) % editor::COUNT,
             Add => {
-                let offset = p.placement.boxes().len() as f32;
-                let _ = p.placement.add([
+                let offset = p.placement.objects().len() as f32;
+                let _ = p.placement.add(
+                    &mut p.history,
                     4. + 4. * (offset % 8.),
                     4. + 4. * (offset / 8.).floor(),
-                    1.5,
-                    3.,
-                    3.,
-                    3.,
-                ]);
+                );
             }
-            Undo => p.placement.undo(),
+            Undo => p.history.undo(&mut p.placement),
+            Delete => p.placement.remove(&mut p.history),
+            Probes => p.editing_probes = !p.editing_probes,
+            Probe(next) => p.probe = (p.probe + if next { 1 } else { 5 }) % 6,
+            ResetProbe => {
+                if let Some((value, default)) = p.probes.get_mut(p.probe).zip(PROBES.get(p.probe)) {
+                    *value = *default;
+                }
+            }
+            BloomOn => p.settings.bloom = f32::from(p.settings.bloom == 0.),
             Block(next) => p.placement.cycle(next),
             Focus => {
                 let _ = p.focus_block();
@@ -240,16 +268,38 @@ impl Control {
                     "Orbit"
                 }
             }
+            ToggleDebug(6) => "Probe field",
             ToggleDebug(7) => "Collision",
             ToggleDebug(_) => "LOD",
-            Add => "Add block",
-            Undo => "Undo block",
+            Palette => editor::preset(p.placement.palette).0,
+            Add => "Add",
+            Undo => "Undo",
+            Delete => "Delete",
+            Probes => {
+                if p.editing_probes {
+                    "Sun & sky"
+                } else {
+                    "Probes"
+                }
+            }
+            Probe(false) => "‹   Previous",
+            Probe(true) => "Next   ›",
+            ResetProbe => "Reset",
+            BloomOn => {
+                if p.settings.bloom == 0. {
+                    "Bloom off"
+                } else {
+                    "Bloom on"
+                }
+            }
+            SaveScene => "Save scene",
+            LoadScene => "Load scene",
             Focus => "Focus",
             Block(next) => {
                 if next {
                     "Next   ›"
                 } else {
-                    "‹   Previous"
+                    "‹   Prev"
                 }
             }
             Tone => label(&TONES, p.settings.tone),
@@ -282,9 +332,9 @@ impl Control {
             Reset => "Reset all",
             Profile => {
                 if p.profile {
-                    "Pause profiler"
+                    "Pause"
                 } else {
-                    "Profile frame time"
+                    "Profile"
                 }
             }
             Adjust(_) => "",
@@ -305,8 +355,8 @@ impl Control {
         (self == Compare && p.reference.is_none())
             || (self == Recall(false) && a.is_none())
             || (self == Recall(true) && b.is_none())
-            || (self == Undo && p.placement.boxes().is_empty())
-            || (self == Add && p.placement.boxes().len() == 24)
+            || (self == Undo && !p.history.available())
+            || (self == Add && p.placement.objects().len() == 24)
     }
 }
 
@@ -331,6 +381,7 @@ pub(crate) fn layout(s: &Panel, _: &mut Cx<Panel>) -> El {
         Workspace::Model => "FREESTYLE".to_owned(),
         Workspace::Material => label(&MATERIALS, p.settings.material).to_uppercase(),
         Workspace::World => "PRECISION LAB".to_owned(),
+        Workspace::Lighting if p.editing_probes => format!("PROBE {} / 6", p.probe + 1),
         Workspace::Lighting => "SUN & SKY".to_owned(),
     };
     let mut panel = el().key("inspector").size(WIDTH, HEIGHT).fill(dark);
@@ -398,7 +449,10 @@ pub(crate) fn layout(s: &Panel, _: &mut Cx<Panel>) -> El {
                     );
             }
         } else {
-            if matches!(id, Debug | Tone | Reflection | Scene | Stochastic | Fly) {
+            if matches!(
+                id,
+                Debug | Tone | Reflection | Scene | Stochastic | Fly | Palette | Probes
+            ) {
                 panel = panel.child(
                     text("›")
                         .font(font)
@@ -429,20 +483,30 @@ pub(crate) fn layout(s: &Panel, _: &mut Cx<Panel>) -> El {
         }
     }
     if p.workspace == Workspace::World {
-        let count = p.placement.boxes().len();
+        let count = p.placement.objects().len();
         let selection = if count == 0 {
-            "No blocks placed".into()
+            "Right-click to place".into()
         } else {
-            format!("Block {} of {}", p.placement.selected + 1, count)
+            format!(
+                "{} {} of {}",
+                p.placement
+                    .objects()
+                    .get(p.placement.selected)
+                    .map_or("", |o| editor::preset(o.kind).0),
+                p.placement.selected + 1,
+                count
+            )
         };
         panel = panel.child(
             text(format!("{selection}     ·     {} colliders", r.objects))
                 .font(small)
                 .color(muted)
-                .absolute(INSET + 8., 185.),
+                .absolute(INSET + 8., 201.),
         );
     }
-    let status = if r.placing {
+    let status = if r.shader_error {
+        "WGSL error    ·    Previous shaders active".into()
+    } else if r.placing {
         "Release to rebuild shadows".into()
     } else if p.profile && r.samples > 0 {
         format!(
@@ -458,16 +522,10 @@ pub(crate) fn layout(s: &Panel, _: &mut Cx<Panel>) -> El {
             None => "Bake",
         };
         format!(
-            "{quality}   {:.1} ms     ·     {}/{} cached",
+            "{quality}   {:.1} ms    ·    {}/{} cached    ·    14.29 ms target",
             r.bake.elapsed_ms, r.bake.hits, r.bake.stages
         )
     };
-    panel = panel.child(
-        text("14.29 ms target")
-            .font(small)
-            .color(if p.profile { dark } else { faint })
-            .absolute(WIDTH - INSET - 106., 553.),
-    );
     let cost = if p.profile && r.samples > 0 && (r.frame_p95 > 1000. / 70. || r.fps < 70.) {
         Color::srgb(0xff9a5c)
     } else {
@@ -495,10 +553,13 @@ mod tests {
             let mut s = Panel::default();
             s.preview.switch(workspace, Subject::Swatch);
             Add.apply(&mut s.preview, 0.);
-            s.cells(|c, x, y, w| {
-                assert_eq!(s.hit(x + w * 0.5, y + 14.), Some(c));
-                assert!(x >= 0. && x + w <= WIDTH && y >= 0. && y + 29. <= HEIGHT);
-            });
+            for editing in [false, true] {
+                s.preview.editing_probes = editing;
+                s.cells(|c, x, y, w| {
+                    assert_eq!(s.hit(x + w * 0.5, y + 14.), Some(c));
+                    assert!(x >= 0. && x + w <= WIDTH && y >= 0. && y + 29. <= HEIGHT);
+                });
+            }
         }
     }
 

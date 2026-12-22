@@ -27,7 +27,7 @@ fn main() -> Result<(), Error> {
 }
 
 fn run() -> Result<(), Error> {
-    let requests = studio::start()?;
+    let requests = studio::start(tiny_throttle::world::SHADERS)?;
     let sdl = sdl3::init()?;
     let video = sdl.video()?;
     let mut window = video
@@ -97,6 +97,16 @@ fn run() -> Result<(), Error> {
                     None
                 }
                 Action::Command(cmd) => Some(p.command(&cmd)),
+                Action::Shader(source) => {
+                    let result = world.reload_shader(&device, &queue, &source);
+                    stats.readout.shader_error = result.is_err();
+                    if result.is_ok() {
+                        dirty = true;
+                        revision += 1;
+                        stats.reloaded(p);
+                    }
+                    Some(result)
+                }
                 Action::Model(data) => Some(
                     Model::decode(&data)
                         .map(|new| {

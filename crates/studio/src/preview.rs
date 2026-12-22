@@ -177,53 +177,9 @@ impl Subject {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Debug, Default)]
-pub(crate) struct Placement {
-    solids: [[f32; 6]; 24],
-    count: usize,
-    pub selected: usize,
-}
-
-impl Placement {
-    pub(crate) fn boxes(&self) -> &[[f32; 6]] {
-        self.solids.split_at(self.count).0
-    }
-    pub(crate) fn add(&mut self, value: [f32; 6]) -> Result<(), String> {
-        *self
-            .solids
-            .get_mut(self.count)
-            .ok_or("Placement limit reached (24)")? = value;
-        self.selected = self.count;
-        self.count += 1;
-        Ok(())
-    }
-    pub(crate) fn undo(&mut self) {
-        if let Some(i) = self.count.checked_sub(1) {
-            self.count = i;
-            self.selected = i.saturating_sub(1);
-        }
-    }
-    pub(crate) fn selected_mut(&mut self) -> Option<&mut [f32; 6]> {
-        self.solids
-            .split_at_mut(self.count)
-            .0
-            .get_mut(self.selected)
-    }
-
-    pub(crate) fn select(&mut self, index: usize) -> Result<(), String> {
-        if index >= self.count {
-            return Err("No such block".into());
-        }
-        self.selected = index;
-        Ok(())
-    }
-
-    pub(crate) fn cycle(&mut self, next: bool) {
-        if self.count != 0 {
-            self.selected = (self.selected + if next { 1 } else { self.count - 1 }) % self.count;
-        }
-    }
-}
+mod placement;
+pub(crate) use placement::{History, Placement};
+use tiny_throttle::world::{PROBES, editor};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) enum Bake {
@@ -242,6 +198,8 @@ pub(crate) struct Bookmark {
 pub(crate) struct Look {
     settings: StudioSettings,
     placement: Placement,
+    probes: [[f32; 4]; 6],
+    history: History,
     diameter: f32,
     blueprint: bool,
 }
@@ -252,6 +210,10 @@ pub(crate) struct Preview {
     pub sample: Subject,
     pub settings: StudioSettings,
     pub placement: Placement,
+    pub history: History,
+    pub probes: [[f32; 4]; 6],
+    pub probe: usize,
+    pub editing_probes: bool,
     pub camera: Camera,
     model: Camera,
     swatch: Camera,
@@ -275,6 +237,10 @@ impl Default for Preview {
             sample: Subject::Swatch,
             settings: StudioSettings::default(),
             placement: Placement::default(),
+            history: History::default(),
+            probes: PROBES,
+            probe: 0,
+            editing_probes: false,
             camera,
             model: camera,
             swatch: camera,
@@ -341,10 +307,10 @@ impl Preview {
     pub(crate) fn focus_block(&mut self) -> Result<(), String> {
         let [x, y, z, w, d, h] = self
             .placement
-            .boxes()
+            .objects()
             .get(self.placement.selected)
-            .copied()
-            .ok_or("Select a block first")?;
+            .map(|s| s.bounds)
+            .ok_or("Select an object first")?;
         if self.subject() != Subject::World {
             self.switch(Workspace::World, self.sample);
         }
@@ -366,6 +332,8 @@ impl Preview {
         self.reference = Some(Look {
             settings: self.settings,
             placement: self.placement,
+            history: self.history,
+            probes: self.probes,
             diameter: self.diameter,
             blueprint: self.blueprint,
         });
@@ -377,6 +345,8 @@ impl Preview {
         if let Some(other) = &mut self.reference {
             let sun = (self.settings.azimuth, self.settings.elevation);
             std::mem::swap(&mut self.settings, &mut other.settings);
+            std::mem::swap(&mut self.probes, &mut other.probes);
+            std::mem::swap(&mut self.history, &mut other.history);
             std::mem::swap(&mut self.placement, &mut other.placement);
             std::mem::swap(&mut self.diameter, &mut other.diameter);
             std::mem::swap(&mut self.blueprint, &mut other.blueprint);
@@ -423,7 +393,7 @@ impl Preview {
     }
 }
 
-pub(crate) const HELP: &str = "cargo studio [get | workspace model|material|world|lighting | view three-quarter|front|side|top | orbit YAW ELEVATION | zoom FACTOR | fly X Y Z YAW PITCH | bookmark save|recall a|b | scene studio|blueprint | rpm SPEED | diameter MM | phase DEGREES | material NAME | sample swatch|model|world | tint R G B | set PARAMETER VALUE | sun AZIMUTH ELEVATION | tone neutral|agx|tony | stochastic on|off | reflection off|single|local | place X Y Z W D H | select INDEX | focus | undo | clear | debug MODE | profile on|off | bake quick|final | reference | compare | save | load | reload | capture | render [SCRIPT] | proof [SCRIPT] | reset | quit]";
+pub(crate) const HELP: &str = "cargo studio [get | workspace model|material|world|lighting | view three-quarter|front|side|top | orbit YAW ELEVATION | zoom FACTOR | fly X Y Z YAW PITCH | bookmark save|recall a|b | scene studio|blueprint | rpm SPEED | diameter MM | phase DEGREES | material NAME | sample swatch|model|world | tint R G B | set PARAMETER VALUE | sun AZIMUTH ELEVATION | tone neutral|agx|tony | stochastic on|off | reflection off|single|local | palette NAME | place [NAME] X Y Z W D H [YAW] | select INDEX | focus | delete | undo | clear | probe INDEX [X Y Z RADIUS] | bloom on|off | shaders | export | debug MODE | profile on|off | bake quick|final | reference | compare | save | load | reload | capture | render [SCRIPT] | proof [SCRIPT] | reset | quit]";
 
 fn number(input: &str, low: f32, high: f32) -> Result<f32, String> {
     input

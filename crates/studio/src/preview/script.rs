@@ -109,7 +109,44 @@ impl Preview {
             ["tint", r, g, b] => {
                 self.settings.tint = [number(r, 0., 1.)?, number(g, 0., 1.)?, number(b, 0., 1.)?]
             }
-            ["set", name, v] => Slider::set(self, name, v)?,
+            ["set", name, v] => {
+                let previous = self.placement;
+                Slider::set(self, name, v)?;
+                if previous != self.placement {
+                    self.history.remember(&previous);
+                }
+            }
+            ["bloom", value] => self.settings.bloom = f32::from(toggle(value)?),
+            ["probe", "reset"] => {
+                if let Some((value, default)) =
+                    self.probes.get_mut(self.probe).zip(PROBES.get(self.probe))
+                {
+                    *value = *default;
+                }
+            }
+            ["probes", value] => self.editing_probes = toggle(value)?,
+            ["probe", slot, values @ ..] => {
+                self.probe = slot
+                    .parse::<usize>()
+                    .ok()
+                    .and_then(|n| n.checked_sub(1))
+                    .filter(|&n| n < self.probes.len())
+                    .ok_or("Expected a probe number from 1 to 6")?;
+                match values {
+                    [] => (),
+                    [x, y, z, r] => {
+                        for (name, value) in [
+                            ("Probe-X", x),
+                            ("Probe-Y", y),
+                            ("Probe-Z", z),
+                            ("Radius", r),
+                        ] {
+                            Slider::set(self, name, value)?;
+                        }
+                    }
+                    _ => return Err("Expected probe INDEX [X Y Z RADIUS]".into()),
+                }
+            }
             ["sun", a, e] => {
                 Slider::set(self, "Azimuth", a)?;
                 Slider::set(self, "Elevation", e)?;
@@ -117,16 +154,24 @@ impl Preview {
             ["tone", name] => self.settings.tone = index(name, &TONES)?,
             ["reflection", name] => self.settings.reflection = index(name, &REFLECTIONS)?,
             ["stochastic", v] => self.settings.stochastic = toggle(v)?,
-            ["place", x, y, z, w, d, h] => {
-                self.placement.add([0.; 6])?;
-                for (field, v) in [
-                    ("X", x),
-                    ("Y", y),
-                    ("Z", z),
-                    ("Width", w),
-                    ("Depth", d),
-                    ("Height", h),
-                ] {
+            ["palette", name] => {
+                self.placement.palette = editor::kind(name).ok_or("Unknown module")?
+            }
+            ["place", args @ ..] => {
+                let values = if let [name, tail @ ..] = args
+                    && let Some(kind) = editor::kind(name)
+                {
+                    self.placement.palette = kind;
+                    tail
+                } else {
+                    args
+                };
+                self.placement.add(&mut self.history, 0., 0.)?;
+                let fields = ["X", "Y", "Z", "Width", "Depth", "Height", "Yaw"];
+                if !matches!(values.len(), 2 | 3 | 6 | 7) {
+                    return Err("Expected place [NAME] X Y [Z [W D H [YAW]]]".into());
+                }
+                for (field, v) in fields.into_iter().zip(values) {
                     Slider::set(self, field, v)?;
                 }
             }
@@ -135,12 +180,17 @@ impl Preview {
                     .parse::<usize>()
                     .ok()
                     .and_then(|n| n.checked_sub(1))
-                    .ok_or("Expected a block number starting at 1")?;
+                    .ok_or("Expected an object number starting at 1")?;
                 self.placement.select(index)?;
             }
             ["focus"] => self.focus_block()?,
-            ["undo"] => self.placement.undo(),
-            ["clear"] => self.placement = Placement::default(),
+            ["undo"] => self.history.undo(&mut self.placement),
+            ["delete"] => self.placement.remove(&mut self.history),
+            ["clear"] => {
+                while !self.placement.objects().is_empty() {
+                    self.placement.remove(&mut self.history);
+                }
+            }
             ["debug", name] => self.settings.debug = index(name, &DEBUG)?,
             ["profile", v] => self.profile = toggle(v)?,
             ["bake", "quick"] => self.bake = Some(Bake::Quick),
@@ -174,6 +224,7 @@ impl Preview {
             ("indirect", s.indirect),
             ("softness", s.softness),
             ("fog", s.fog),
+            ("bloom", s.bloom),
             ("exposure", s.exposure),
         ] {
             let _ = writeln!(text, "set {field} {value}");
@@ -189,10 +240,26 @@ impl Preview {
             label(&DEBUG, s.debug),
             on(self.profile)
         );
-        for [x, y, z, w, d, h] in self.placement.boxes() {
-            let _ = writeln!(text, "place {x} {y} {z} {w} {d} {h}");
+        for (i, [x, y, z, r]) in self.probes.into_iter().enumerate() {
+            let _ = writeln!(text, "probe {} {x} {y} {z} {r}", i + 1);
         }
-        if !self.placement.boxes().is_empty() {
+        let _ = writeln!(
+            text,
+            "probe {}\nprobes {}",
+            self.probe + 1,
+            on(self.editing_probes)
+        );
+        for obj in self.placement.objects() {
+            let [x, y, z, w, d, h] = obj.bounds;
+            let _ = writeln!(
+                text,
+                "place {} {x} {y} {z} {w} {d} {h} {}",
+                editor::preset(obj.kind).0,
+                obj.yaw
+            );
+        }
+        let _ = writeln!(text, "palette {}", editor::preset(self.placement.palette).0);
+        if !self.placement.objects().is_empty() {
             let _ = writeln!(text, "select {}", self.placement.selected + 1);
         }
         let _ = writeln!(
@@ -269,11 +336,32 @@ impl Preview {
         );
         let _ = write!(
             text,
-            r#","debug":"{}","profile":{},"placements":{:?}}}"#,
+            r#","debug":"{}","profile":{},"bloom":{},"probe":{},"probes":{:?},"palette":"{}","selected":{},"placements":["#,
             label(&DEBUG, s.debug),
             self.profile,
-            self.placement.boxes()
+            s.bloom,
+            self.probe + 1,
+            self.probes,
+            editor::preset(self.placement.palette).0,
+            if self.placement.objects().is_empty() {
+                0
+            } else {
+                self.placement.selected + 1
+            },
         );
+        for (i, obj) in self.placement.objects().iter().enumerate() {
+            if i != 0 {
+                text.push(',');
+            }
+            let _ = write!(
+                text,
+                r#"{{"kind":"{}","bounds":{:?},"yaw":{}}}"#,
+                editor::preset(obj.kind).0,
+                obj.bounds,
+                obj.yaw
+            );
+        }
+        text.push_str("]}");
         text
     }
 }
