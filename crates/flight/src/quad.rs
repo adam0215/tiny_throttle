@@ -117,6 +117,11 @@ impl Quad {
         self.motors.rpm.to_array()
     }
 
+    /// Last tick's loaded prop wash and opposing thrust power, each in [0, 1].
+    pub fn airflow(&self) -> [f32; 2] {
+        self.motors.airflow
+    }
+
     pub fn crashed(&self) -> bool {
         self.crashed
     }
@@ -140,6 +145,25 @@ mod tests {
         for _ in 0..ticks {
             quad.step(input, &Tune::default(), &[]);
         }
+    }
+
+    #[test]
+    fn wash_requires_loaded_rotors_and_braking_requires_opposing_thrust() {
+        let mut quad = Quad::new([0., 0., 30.], 0.);
+        quad.body.velocity = Vec3::NEG_Z * 8.;
+        run(&mut quad, 10, 0., Vec3::ZERO);
+        assert_eq!(quad.airflow(), [0., 0.]);
+        run(&mut quad, 100, Freestyle::HOVER_STICK, Vec3::ZERO);
+        let [wash, brake] = quad.airflow();
+        assert!((0.95..=1.).contains(&wash));
+        assert!((0.18..0.32).contains(&brake));
+        quad.body.velocity = Vec3::new(20., 0., -8.);
+        run(&mut quad, 1, Freestyle::HOVER_STICK, Vec3::ZERO);
+        let [wash, brake] = quad.airflow();
+        assert!(wash < 0.05 && brake > 0.2);
+        quad.body.velocity = Vec3::Z * 8.;
+        run(&mut quad, 1, Freestyle::HOVER_STICK, Vec3::ZERO);
+        assert_eq!(quad.airflow(), [0., 0.]);
     }
 
     #[test]

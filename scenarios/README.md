@@ -36,3 +36,5 @@ Add `"quad": {}` at the scenario root for the playable quad, including motor res
 - [Propwash](propwash.json) descends into the wake at 8 m/s. Estimated average lift is 90% of weight at hover power. With an initial spin-up loss of 0.22 m/s, solving `dv/dt = 0.1g − 0.02569v²` for downward speed gives about 7.91 m/s at 0.5 s. Undisturbed lift would give about 7.44 m/s.
 
 Quad segments can also assert `body_rates_dps`, `crashed` and `peak_impact_mps`. The peak is the highest normal approach speed within the segment. The trace reports these and `height_agl_m`, last-tick `impact_mps` and motor `rpm` in front-left, front-right, rear-left, rear-right order. Use `first_contact_tick` only with the ideal centre-point model.
+
+The two `quad.airflow` values describe rotor wake exposure weighted by propeller load and braking power from thrust opposing motion. Both range from zero to one. The second reaches one at a thrust of one aircraft weight opposing 30 m/s.

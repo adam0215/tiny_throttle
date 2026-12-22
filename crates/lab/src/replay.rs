@@ -198,6 +198,7 @@ fn telemetry(
         "quad",
         json!({
             "body_rates_dps": quad.body_rates_dps(), "rpm": quad.rpm(),
+            "airflow": quad.airflow(),
             "impact_mps": quad.impact_mps(), "peak_impact_mps": peak,
             "height_agl_m": quad.height_agl_m(boxes), "crashed": quad.crashed()
         }),

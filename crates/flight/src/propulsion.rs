@@ -1,7 +1,7 @@
 //! One SI model drives the mixer, dynamics, telemetry and sound.
 use glam::{Vec3, Vec4};
 
-use crate::STEP;
+use crate::{GRAVITY, STEP};
 
 /// Nominal 5-inch freestyle build. Loaded RPM and coefficients are estimates.
 /// The 6S pack holds nominal voltage indefinitely in the training world.
@@ -50,6 +50,7 @@ fn mix(collective: f32, torque_nm: Vec3) -> (Vec4, bool) {
 pub(super) struct Motors {
     pub rpm: Vec4,
     pub saturated: bool,
+    pub airflow: [f32; 2],
     wake: Vec4,
     seed: u32,
 }
@@ -70,15 +71,24 @@ impl Motors {
         self.rpm += (target - self.rpm) * (dt / (Freestyle::SPIN_UP_S + dt));
 
         let force = self.rpm * self.rpm * Freestyle::THRUST_N_PER_RPM2;
-        let wash = self.prop_wash(local_velocity);
+        let (wash, exposure) = self.prop_wash(local_velocity);
         let lift = force * wash * ground_effect(height, upright);
+        let thrust_n = lift.element_sum();
+
+        // Wake exposure fades as the rotors unload. Negative thrust power
+        // measures braking, scaled to one aircraft weight opposing 30 m/s.
+        let weight = Freestyle::MASS_KG * GRAVITY;
+        self.airflow = [
+            exposure * (force.element_sum() / weight).min(1.),
+            (-local_velocity.z * thrust_n / (30. * weight)).clamp(0., 1.),
+        ];
         let moments = Vec3::new(ROLL.dot(lift), PITCH.dot(lift), YAW.dot(lift));
-        (lift.element_sum(), moments * Freestyle::TORQUE_ARMS)
+        (thrust_n, moments * Freestyle::TORQUE_ARMS)
     }
 
     /// Descending into the slipstream spoils lift unevenly. Lateral motion
     /// leaves the wake. Filter seeded noise so each replay is reproducible.
-    fn prop_wash(&mut self, v: Vec3) -> Vec4 {
+    fn prop_wash(&mut self, v: Vec3) -> (Vec4, f32) {
         let descent = (-v.z - 1.5).clamp(0., 5.) * 0.2;
         let sideways_squared = v.x * v.x + v.y * v.y;
         let exposure = descent / (1. + sideways_squared / 16.);
@@ -91,7 +101,7 @@ impl Motors {
             f32::from(first) * (2. / 255.) - 1.
         }));
         self.wake += (noise - self.wake) * 0.18;
-        Vec4::ONE + exposure * (0.32 * self.wake - 0.10)
+        (Vec4::ONE + exposure * (0.32 * self.wake - 0.10), exposure)
     }
 }
 
@@ -129,11 +139,11 @@ mod tests {
     #[test]
     fn wash_is_local_to_descending_flow_and_ground_lift_is_local_to_floor() {
         let mut motors = Motors::default();
-        assert_eq!(motors.prop_wash(Vec3::Z * 10.), Vec4::ONE);
-        let wash = motors.prop_wash(Vec3::NEG_Z * 8.);
+        assert_eq!(motors.prop_wash(Vec3::Z * 10.), (Vec4::ONE, 0.));
+        let (wash, _) = motors.prop_wash(Vec3::NEG_Z * 8.);
         assert!(wash.max_element() < 1.);
         assert!(wash.min_element() < wash.max_element());
-        assert!(motors.prop_wash(Vec3::new(20., 0., -8.)).min_element() > 0.99);
+        assert!(motors.prop_wash(Vec3::new(20., 0., -8.)).0.min_element() > 0.99);
         assert!(ground_effect(0.05, 1.) > 1.1);
         assert_eq!(ground_effect(0.05, -1.), 1.);
         assert_eq!(ground_effect(1., 1.), 1.);
