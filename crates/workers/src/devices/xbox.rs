@@ -261,22 +261,22 @@ mod tests {
     #[test]
     fn identifies_only_the_owner_of_the_xbox_input_interface() {
         let registry = r#"
-        +-o Controller@01140000
+        +-o Controller@01000000
             "UsbExclusiveOwner" = "pid 1, Unrelated"
           +-o IOUSBHostInterface@0
               "idProduct" = 733
-              "UsbExclusiveOwner" = "pid 80369, Google Chrome"
+              "UsbExclusiveOwner" = "pid 42, Example Browser"
               "bInterfaceNumber" = 0
               "idVendor" = 1118
           +-o IOUSBHostInterface@1
               "UsbExclusiveOwner" = "pid 2, Audio"
         "#;
         let owner = interface_owner(registry);
-        assert_eq!(owner.as_ref().map(Owner::name), Some("Google Chrome"));
+        assert_eq!(owner.as_ref().map(Owner::name), Some("Example Browser"));
         assert_eq!(interface_owner(&registry.replace("733", "734")), None);
         assert_eq!(interface_owner(&registry.replace("1118", "1119")), None);
         assert_eq!(
-            interface_owner(&registry.replace("pid 80369, Google Chrome", "")),
+            interface_owner(&registry.replace("pid 42, Example Browser", "")),
             None
         );
     }
@@ -301,11 +301,11 @@ mod tests {
         let now = Instant::now();
         input
             .reports
-            .write(Report::Busy(Owner::new("Google Chrome")));
+            .write(Report::Busy(Owner::new("Example Browser")));
         assert!(host.pad().is_none());
         assert_eq!(
             host.controller_owner().as_ref().map(Owner::name),
-            Some("Google Chrome")
+            Some("Example Browser")
         );
         assert_eq!(host.presses(), 0);
         input.reports.write(Report::Offline);

@@ -1,8 +1,8 @@
 # Tiny Throttle
 
-Build an original FPV simulator for this Apple Silicon Mac. Start with one row and its closest test. Local instructions live next to their code. Never create a directory named `docs`. Keep `references/` local and out of builds.
+Tiny Throttle targets macOS on Apple Silicon. Start with the relevant entry point and its focused check. Keep technical notes beside the code. Never create a directory named `docs`. Keep `references/` local and out of builds.
 
-Frottle Engine packages use `frottle-` in Cargo and `frottle_` in Rust. Keep the engine name internal. The game is Tiny Throttle and its package and binary are `tiny_throttle`.
+Use `frottle-` for engine packages and `frottle_` for their Rust imports. Keep the game title Tiny Throttle and the package and binary name `tiny_throttle`.
 
 | Change | Entry point | Fast check |
 | --- | --- | --- |
@@ -29,3 +29,20 @@ Frottle Engine packages use `frottle-` in Cargo and `frottle_` in Rust. Keep the
 - Run `scripts/check` before handoff. Preserve failures and add a reproducer before fixing them. Report measured scope, including anything that needs a live device or playtest.
 
 The dependency allowlist lives in `scripts/check-boundaries`. Update policy and its negative tests together when an architecture change is intentional.
+
+## Graphics checks
+
+The game uses the window’s native pixel density. The offscreen benchmark renders at 2560 × 1440 with 4× MSAA. Each lap discards 60 warmup frames and measures 600 frames, including simulation, rendering, HUD and GPU completion. The mean and p95 must each fit 14.29 ms. The frame budget excludes physical input and display latency.
+
+| Check | Command |
+| --- | --- |
+| Prepare and verify lighting caches | `cargo fly --bake final` or `cargo fly --bake quick 32 16` (azimuth and elevation in degrees) |
+| Capture FPV, chase, menu and crash views | `cargo fly --capture` |
+| Profile GPU stages | `cargo fly --profile` |
+| Compare runway light sampling over six runs | `scripts/check-lighting` |
+| Repeat ten laps on one device | `TT_LAPS=10 cargo fly --bench && cargo lab budget target/frames.json` |
+| Test the presentation surface and audio | `cargo fly --window-test` |
+
+The window test uses scripted inputs and samples 120 paced intervals after warmup. Set `TT_GROUNDED=1` for the stationary chase view. Set `TT_LOW_LATENCY=1` to compare two Metal drawables against the default three.
+
+Offscreen options include `TT_BLOOM=0`, `TT_REFLECTION=0/1/2` (off, single, local), `TT_TONE=0/1/2` (Khronos Neutral, analytic AgX, Tony McMapface), and `TT_STOCHASTIC=0/1` (filtered sum, fixed importance sample). `TT_DEBUG=1` through `8` shows albedo, normals, roughness, indirect lighting, sunlight, probes, collision shapes or LOD.
