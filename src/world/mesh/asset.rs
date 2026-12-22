@@ -37,6 +37,8 @@ catalog! {
     HOIST, HOIST_ID, Hoist, "hoist";
     PLATES, PLATES_ID, Plates, "plates";
     SLING, SLING_ID, Sling, "sling";
+    LAUNCH, LAUNCH_ID, Launch, "launch";
+    FORKLIFT, FORKLIFT_ID, Forklift, "forklift";
 }
 
 pub(super) fn part(model: u16, group: u16) -> Option<&'static Part> {

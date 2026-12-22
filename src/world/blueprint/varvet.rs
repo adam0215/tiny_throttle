@@ -1,5 +1,6 @@
 //! Varvet. Quay level is seven metres above the harbour. The old hull
 //! assembly shed and the dry dock share the same east–west slipway axis.
+mod boatyard;
 mod cranes;
 mod district;
 mod dock;
@@ -46,6 +47,7 @@ const MOSS: Paint = [0.36, 0.425, 0.21, 22.];
 
 pub(super) fn build(s: &mut Scene) {
     quays::build(s);
+    boatyard::build(s);
     hall::build(s);
     dock::build(s);
     entrance::build(s);
@@ -157,6 +159,9 @@ mod tests {
     fn through_lines_are_clear_with_half_a_metre_of_margin() -> Result<(), &'static str> {
         let mut scene = Scene::default();
         build(&mut scene);
+        let launch_lane = |x, y, z| {
+            (boatyard::ORIGIN + Quat::from_rotation_z(boatyard::YAW) * vec3(x, y, z)).to_array()
+        };
         let routes = [
             ([-91., -4., 8.], [118., -4., 8.]),
             ([-58., 20., 9.], [86., 20., 9.]),
@@ -165,6 +170,10 @@ mod tests {
             ([-93., -33., 6.], [106., -33., 6.]),
             ([-134., -149., 3.], [-134., -79., 3.]),
             ([-151., 35., 8.3], [-107., 35., 8.3]),
+            // Follow the launch into the repair berth or skim below the wharf.
+            (launch_lane(4., 0., 3.17), launch_lane(54., 0., 3.17)),
+            (launch_lane(11., 5.84, 0.73), launch_lane(46., 5.84, 0.73)),
+            (launch_lane(8., -5.84, 0.73), launch_lane(51., -5.84, 0.73)),
             // Clearance below both bascule leaves and between their tips.
             ([116., -33., 1.1], [215., -33., 1.1]),
             ([160., -33., 0.8], [160., -33., 34.]),

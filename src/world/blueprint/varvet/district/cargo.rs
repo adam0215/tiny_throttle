@@ -68,8 +68,21 @@ pub(super) fn build(s: &mut Scene) {
             );
         }
     }
-    for (x, y) in [(-54., 4.7), (38., -62.4), (62., 35.), (-33., 62.)] {
-        forklift(s, vec3(x, y, 7.));
+    for (x, y, yaw) in [
+        (-53.92, 4.217, -0.695),
+        (37.21, -62.08, 2.346),
+        (62.71, 34.58, -1.773),
+        (-33.51, 62.36, 0.346),
+        (-19.51, 33.231, 0.121),
+    ] {
+        use crate::world::mesh::asset;
+        asset::on_base(
+            s,
+            asset::FORKLIFT_ID,
+            vec3(x, y, 7.),
+            Vec3::ONE,
+            Quat::from_rotation_z(yaw),
+        );
     }
     for (x, y, n) in [
         (-79., -10.14, 3_u16),
@@ -134,85 +147,4 @@ fn container(s: &mut Scene, p: Vec3, paint: Paint) {
             CREAM,
         );
     }
-}
-
-fn forklift(s: &mut Scene, p: Vec3) {
-    let block =
-        |s: &mut Scene, at: Vec3, size: Vec3, paint: Paint| s.batch.block(p + at, size, paint);
-    s.collider(p + vec3(0., 0., 1.21), vec3(2.94, 1.61, 2.42));
-    block(s, vec3(-0.15, 0., 0.562), vec3(2.68, 1.31, 0.72), CRANE);
-    block(s, vec3(-0.99, 0., 1.043), vec3(0.99, 1.41, 0.562), CRANE);
-    block(s, vec3(-1.48, 0., 0.478), vec3(0.18, 1.48, 0.339), IRON);
-    block(s, vec3(0., 0., 2.419), vec3(1.744, 1.439, 0.101), IRON);
-    for side in [-1., 1.] {
-        for dx in [-0.984, 0.806] {
-            let radius = if dx > 0. { 0.459 } else { 0.353 };
-            let axle = p + vec3(dx, side * 0.69, radius);
-            wire(
-                s,
-                axle - Vec3::Y * 0.179,
-                axle + Vec3::Y * 0.179,
-                radius * 2.,
-                RUBBER,
-            );
-            wire(
-                s,
-                axle - Vec3::Y * 0.19,
-                axle + Vec3::Y * 0.19,
-                radius * 1.15,
-                ROOF,
-            );
-            wire(
-                s,
-                axle - Vec3::Y * 0.214,
-                axle + Vec3::Y * 0.214,
-                radius * 0.64,
-                IRON,
-            );
-        }
-        for dx in [-0.756, 0.669] {
-            block(
-                s,
-                vec3(dx, side * 0.619, 1.62),
-                vec3(0.095, 0.091, 1.59),
-                IRON,
-            );
-        }
-        block(
-            s,
-            vec3(1.426, side * 0.495, 1.45),
-            vec3(0.196, 0.175, 2.9),
-            IRON,
-        );
-        block(
-            s,
-            vec3(2.287, side * 0.393, 0.136),
-            vec3(1.63, 0.153, 0.079),
-            IRON,
-        );
-        block(
-            s,
-            vec3(1.538, side * 0.393, 0.594),
-            vec3(0.088, 0.153, 1.),
-            IRON,
-        );
-        block(
-            s,
-            vec3(-1.502, side * 0.492, 1.),
-            vec3(0.041, 0.17, 0.108),
-            RED,
-        );
-    }
-    block(s, vec3(1.426, 0., 2.824), vec3(0.207, 1.332, 0.151), IRON);
-    column(s, p + vec3(-0.473, 0., 2.583), 0.103, 0.262, YELLOW);
-    block(s, vec3(-0.16, 0., 1.16), vec3(0.61, 0.576, 0.086), RUBBER);
-    block(s, vec3(-0.46, 0., 1.411), vec3(0.113, 0.574, 0.57), RUBBER);
-    wire(
-        s,
-        p + vec3(0.46, 0., 0.91),
-        p + vec3(0.34, 0., 1.43),
-        0.092,
-        IRON,
-    );
-    column(s, p + vec3(0.34, 0., 1.43), 0.2, 0.052, RUBBER);
 }
