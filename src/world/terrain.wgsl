@@ -98,27 +98,28 @@ fn soil(i:Field)->@location(0) vec4f{
     }
     if lawn>0. {
         let turf=sample_scan(5u,uv,rot*px.xy,rot*py.xy);
-        let blend=smoothstep(0.,1.,lawn+0.40*lawn*(1.-lawn)*(turf.tint.r-scan.tint.r));
+        let blend=smoothstep(0.,1.,lawn+1.23*lawn*(1.-lawn)*(turf.height-scan.height));
         scan=mix_scan(scan,turf,blend);
     }
     // A second, oblique projection breaks up periodic silhouettes without
     // introducing a stochastic choice into fast flight.
     let broad=textureSampleGrad(decal_map,detail_filter,p.xy*0.048,select(22,8,coast),px.xy*0.048,py.xy*0.048);
     let grain=0.74+0.32*variation+0.29*(broad.g-0.32);
-    let wet=select(0.,1.-smoothstep(0.06,0.81,p.z+0.54*(detail-0.6)),coast);
+    let film=film_at(p,0.76,detail+0.2*(0.5-scan.height));
+    let wet=film.x*0.71+film.y*0.29;
     let moss=wet*smoothstep(0.32,0.74,weathering+0.18*detail);
     let tint=mix(i.tint.rgb,vec3f(0.29,0.32,0.155),moss*0.74);
     let color=tint*mix(vec3f(1.),scan.tint,0.87)*grain;
     let n=normalize(face+vec3f(scan.slope.x,scan.slope.y,0.)*(0.91-0.32*wet));
     let sun=direct_shadow(p,face);
     let gi=bounce(p+face*0.24,n)*(0.31+0.69*scan.ao)*foot_light(p,face);
-    let base=linear_rgb(min(color,vec3f(1.)))*(1.-wet*0.35);
+    let base=linear_rgb(min(color,vec3f(1.)))*(1.-film.y*0.36);
     let rough=mix(scan.rough,0.21,wet);
     if choices().y!=0u {
         return inspect_surface(p,base,n,rough,gi,sun,dist>76.);
     }
     let light=flight.key.rgb*(sun*1.72*saturate(dot(n,flight.sun.xyz)));
-    var lit=base*(gi+light);
+    var lit=base*(gi+light+reflected_web(p,face,px,py,dist));
     if wet>0. {
         let reflected=textureSampleLevel(dome,linear_filter,reflect(ray,n),0.).rgb;
         lit=mix(lit,reflected,wet*0.77*fresnel(-dot(n,ray),vec3f(0.037)));

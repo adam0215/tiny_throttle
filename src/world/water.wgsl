@@ -130,6 +130,62 @@ fn light_web(p:vec2f,dx:vec2f,dy:vec2f)->f32{
     return (1.-smoothstep(0.,0.11,focus))*(1.-saturate((a.a+b.a)*1.8));
 }
 
+// A height interval on each footprint distinguishes solid hulls from
+// overhanging decks. Both block light, but only the former displace water.
+fn water_path(p:vec3f)->f32{
+    let span=shore_sample(p.xy,vec2f(1.)).zw*16.;
+    let z=p.z-mean_level();
+    let bottom=max(span.x,-bed_at(p.xy).x);
+    return smoothstep(-0.02,0.12,z-bottom)*smoothstep(0.,0.19,span.y-z);
+}
+
+// Evaluate the reflected solar path backwards. Reject a dry, shaded or
+// occluded source before evaluating the animated caustic. The height term
+// in the Jacobian keeps the projected mesh stable on vertical receivers.
+fn reflected_web(p:vec3f,n:vec3f,dx:vec3f,dy:vec3f,d:f32)->vec3f{
+    let z=p.z-mean_level();
+    if flight.location.z<1. || z<0. || z>3.9 || d>55. || n.z>0.72 {return vec3f(0.);}
+    let sun=flight.sun.xyz;
+    let incoming=vec3f(sun.xy,-sun.z);
+    let incidence=dot(incoming,n);
+    if incidence<=0. || sun.z<0.065 {return vec3f(0.);}
+    let gradient=sun.xy/sun.z;
+    let q=p.xy+gradient*z;
+    let field=shore_gain(q);
+    if field.x<0.012 || bed_at(q).x<=0. {return vec3f(0.);}
+    let lift=vec3f(q,mean_level()+0.062);
+    var visible=visibility(lift)*(1.-channel_at(q).z);
+    if visible<=0. {return vec3f(0.);}
+    let end=p+n*0.07;
+    visible*=water_path(mix(lift,end,0.28))*water_path(mix(lift,end,0.62))*water_path(mix(lift,end,0.86));
+    if visible<=0. {return vec3f(0.);}
+    let wave=train(q,flight.location.y,field);
+    let bend=wave.xy*(2.5+z)-gradient*wave.z;
+    let focus=light_web(q+bend,dx.xy+gradient*dx.z,dy.xy+gradient*dy.z);
+    let fade=(1.-smoothstep(1.45,3.9,z))*(1.-smoothstep(34.,55.,d));
+    let flux=incidence*visible*fade*(0.024+focus*field.x*1.48)/(1.+z*0.62);
+    return flight.key.rgb*vec3f(0.63,0.89,1.)*flux;
+}
+
+// Reconstruct the recent wet front from the same deterministic train as
+// the flight kernel. Capillary uptake and evaporation differ by substrate.
+fn film_at(p:vec3f,wick:f32,grain:f32)->vec2f{
+    let z=p.z-mean_level();
+    if flight.location.z<1. || abs(z)>0.88 {return vec2f(0.);}
+    let f=shore_gain(p.xy);
+    if bed_at(p.xy).x< -0.92 {return vec2f(0.);}
+    let t=flight.location.y;
+    let now=train(p.xy,t,f).z;
+    let last=train(p.xy,t-0.42,f).z;
+    let prior=train(p.xy,t-1.11,f).z;
+    let high=max(now,max(last-0.011,prior-0.027));
+    let contact=0.018+0.061*f.x+0.03*grain;
+    let film=1.-smoothstep(contact,contact+0.044,z-high);
+    let capillary=0.05+wick*(0.211+0.154*f.x)+0.117*grain;
+    let damp=1.-smoothstep(0.018,capillary,z-high*0.49);
+    return vec2f(film,damp);
+}
+
 // Solve z(t) + depth(xy(t)) = 0 against the static height field. Bound
 // every correction and fall back at vertical banks and opaque obstacles.
 fn trace_bed(p:vec3f,ray:vec3f,bed:vec3f)->vec3f{

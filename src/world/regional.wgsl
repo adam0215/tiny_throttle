@@ -209,8 +209,10 @@ fn regional(s:Surface,face:vec3f,id:u32,edit:bool,sample_mode:bool)->vec4f{
         wet=smoothstep(0.606,0.704,pool);
         damp=smoothstep(0.48,0.64,pool);
     }else if flight.water.y>0. && abs(p.z-mean_level())<0.8 && !sample_mode {
-        wet=1.-smoothstep(0.08,0.47,p.z-mean_level()+0.21*(patina-0.45));
-        damp=wet;
+        let porous=select(0.52,0.94,painted || id==13u || id==6u);
+        let film=film_at(p,select(porous,0.16,metallic>0.4),patina-a.height*0.19);
+        wet=film.x;
+        damp=film.y;
     }
     let bump=select(0.88,1.22,organic || id==6u || id==16u)*strength*(1.-0.98*wet);
     let detail_n=from_slope(face,basis,a.slope*bump);
@@ -258,6 +260,7 @@ fn regional(s:Surface,face:vec3f,id:u32,edit:bool,sample_mode:bool)->vec4f{
     }
     if id==12u || id==2u {lit+=base*1.72;}
     if sample_mode {return output_light(lit);}
+    lit+=base*reflected_web(p,face,px,py,d);
     return output_light(mist(lit,ray,d));
 }
 
