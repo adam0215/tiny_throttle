@@ -20,6 +20,15 @@ fn planted(i:Planting,uv:vec2f)->vec3f {
     return vec3f(i.bed.xy+uv*i.bed.z,h.x+dot(uv,rise));
 }
 
+// Fixed in metres, so the two neighbours on a field margin converge on the
+// same height and species mix. Preserve a narrow worn groove down the centre.
+fn crop(i:Planting,uv:vec2f)->f32{
+    let g=vec4f((vec4u(i.bits.y)>>vec4u(16u,20u,24u,28u))&vec4u(15u))*(1./15.);
+    let edge=mix(mix(g.x,g.y,uv.x),mix(g.z,g.w,uv.x),uv.y);
+    let d=abs(2.*uv-1.);
+    return mix(edge,i.tint.a,1.-max(d.x,d.y));
+}
+
 @vertex
 fn meadow(i:Planting,@builtin(vertex_index) v:u32)->Sward{
     let empty=Sward(vec4f(0.,0.,-1.,1.),vec3f(0.),vec2f(0.),vec3f(0.),0u);
@@ -34,11 +43,12 @@ fn meadow(i:Planting,@builtin(vertex_index) v:u32)->Sward{
     h=(h^(h>>15u))*0x846ca68bu;
     let r=unpack4x8unorm(h^(h>>16u));
     let age=unpack4x8unorm(h*0x45d9f3bu);
-    if !authored && !pebble && r.w>i.tint.a*1.14-0.123 {return empty;}
-    if pebble && r.x>0.827-0.61*i.tint.a {return empty;}
-    let offset=(vec2f(vec2u(slot&3u,slot>>2u))+0.136+r.xy*0.728)*0.25;
+    let offset=(vec2f(vec2u(slot&3u,slot>>2u))+0.047+r.xy*0.906)*0.25;
+    let cover=crop(i,offset);
+    if !authored && !pebble && r.w>cover*1.18-0.146 {return empty;}
+    if pebble && r.x>0.827-0.61*cover {return empty;}
     let root=select(planted(i,offset),vec3f(i.bed.xy,i.height.x),authored);
-    if (i.bits.y&65536u)!=0u && root.z<mean_level()+0.055 {return empty;}
+    if (i.bits.x&0x80000000u)!=0u && root.z<mean_level()+0.055 {return empty;}
     let here=root-flight.eye_showcase.xyz;
     let y=vec3f(flight.vp[0].y,flight.vp[1].y,flight.vp[2].y);
     let projected=dot(here,here)/max(dot(y,y),0.012);
@@ -56,21 +66,23 @@ fn meadow(i:Planting,@builtin(vertex_index) v:u32)->Sward{
     }
 
     let uv=vec2f(f32(((v+1u)>>1u)&1u),f32((v>>1u)&1u));
-    let panicle=age.x<0.223;
+    let panicle=age.x<0.215*cover;
     let direction=age.y*6.283185+select(0.,1.571,group>=16u);
     let side=vec2f(cos(direction),sin(direction));
-    let density=i.tint.a*i.tint.a;
+    let density=cover*cover;
     let pitch=clamp(i.bed.z*0.5,0.631,1.);
-    let spread=select(pitch*(0.348+0.342*r.z),-i.bed.z,authored);
-    let tuft=0.921+0.173*sin(dot(root.xy,vec2f(0.922,1.083)));
-    let height=(0.094+0.206*density)*(0.46+age.z*0.916)*select(1.,1.396,panicle)*tuft;
+    let spread=select(pitch*(0.17+0.28*cover+0.233*r.z),-i.bed.z,authored);
+    let tuft=0.971+0.224*sin(dot(root.xy,vec2f(0.722,0.983))+sin(root.y*1.871-root.x*1.172));
+    let height=(0.063+0.254*density)*(0.48+age.z*0.885)*select(1.,1.423,panicle)*tuft;
     let growth=select(vec3f(side.yx*vec2f(-1.,1.)*(r.w-0.5)*height,height),i.height.yzw,authored);
     let phase=flight.location.y;
     let gust=sin(dot(root.xy,vec2f(0.533,0.287))+phase*1.843);
     let flutter=sin(dot(root.xy,vec2f(1.817,-1.973))+phase*2.761);
     let wind=vec2f(0.108*gust,0.041*flutter+0.09)*growth.z;
     let sway=growth+vec3f(wind,0.);
-    let p=root+(sway*uv.y+vec3f(side*spread*(uv.x-0.5),0.))*fade-vec3f(0.,0.,0.026);
+    let flare=mix(0.748,1.181,uv.y);
+    let tilt=(uv.x-0.5)*(r.x-0.5)*height*uv.y*0.977;
+    let p=root+(sway*uv.y+vec3f(side*spread*(uv.x-0.5)*flare,tilt))*fade-vec3f(0.,0.,0.023);
     let wheat=vec3f(0.756,0.642,0.329);
     let tint=mix(i.tint.rgb,wheat,select(age.w*0.145,0.388,panicle));
     let colour=tint*tint*(0.29+0.811*uv.y)*(0.787+0.319*age.z);
@@ -83,7 +95,6 @@ fn grass(s:Sward)->@location(0) vec4f{
     let dx=dpdx(s.uv);
     let dy=dpdy(s.uv);
     let flat=cross(dpdy(s.world),dpdx(s.world));
-    let sun=visibility(s.world+vec3f(0.,0.,0.046));
     let sky=vec3f(0.363,0.434,0.478);
     var n=vec3f(0.,0.,1.);
     var alpha=1.;
@@ -92,11 +103,13 @@ fn grass(s:Sward)->@location(0) vec4f{
         n=normalize(flat*select(-1.,1.,flat.z>=0.));
     }else{
         let cut=textureSampleGrad(grain_maps,linear_filter,s.uv,s.layer,dx,dy);
-        let leaf=cut.rgb/max(cut.a,0.011);
+        if cut.a<0.019 {return vec4f(0.);}
+        let leaf=cut.rgb/cut.a;
         alpha=saturate(cut.a*1.269);
         n=normalize(vec3f(leaf.xy*2.-1.,0.817));
         tint*=leaf.z*1.664;
     }
+    let sun=visibility(s.world+vec3f(0.,0.,0.046));
     let light=saturate(dot(n,flight.sun.xyz)*0.798 + 0.175);
     let lit=tint*(sky+flight.key.rgb*(sun*1.983*light));
     return vec4f(lit,alpha);

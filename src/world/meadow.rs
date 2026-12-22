@@ -14,12 +14,13 @@ use std::cell::RefCell;
 use wgpu::{util::DeviceExt, *};
 
 const EDGE: usize = Site::GRID - 1;
-const TILE: usize = 8;
+const TILE: usize = 4;
 const CLOSE: f32 = 16.;
 const RANGE: f32 = 40.;
 const DETAIL: u32 = 20 * 6 + 12;
 const DISTANT: u32 = 4 * 6;
 const ALL: u32 = 0xffff;
+const TIDAL: u32 = 1 << 31;
 
 #[derive(Clone, Copy, Pod, Zeroable)]
 #[repr(C)]
@@ -27,8 +28,8 @@ struct Bed {
     origin_pitch: [f32; 3],
     elevation: [f32; 4],
     pigment: [u8; 4],
-    seed: u32,
-    live: u32,
+    seed: u32, // MSB marks tidal ground.
+    live: u32, // Occupancy in the low word, four corner growths in the high word.
 }
 
 pub(super) fn layout() -> VertexBufferLayout<'static> {
@@ -49,6 +50,32 @@ pub(super) fn layout() -> VertexBufferLayout<'static> {
 )]
 fn pigment(rgba: [f32; 4]) -> [u8; 4] {
     rgba.map(|x| (x.clamp(0., 1.) * 255.).round() as u8)
+}
+
+// Encode the biome at terrain vertices once. Adjacent beds agree on each edge,
+// while the full-precision centre sample retains narrow gullies and wheel ruts.
+fn corners(site: &Site) -> Vec<u8> {
+    let mut density = Vec::with_capacity(Site::GRID * Site::GRID);
+    let metres = |n: usize| (n as f32 - 256.) * site.pitch;
+    for y in 0..Site::GRID {
+        for x in 0..Site::GRID {
+            let growth = site.place.biome(metres(x), metres(y))[3];
+            let q = pigment([growth, 0., 0., 0.])[0];
+            density.push(q.saturating_add(8) / 17);
+        }
+    }
+    density
+}
+
+fn sow(grid: &[u8], x: usize, y: usize) -> u32 {
+    let start = y * Site::GRID + x;
+    [0, 1, Site::GRID, Site::GRID + 1]
+        .into_iter()
+        .rev()
+        .fold(0, |packed, offset| {
+            let growth = grid.get(start + offset).copied().unwrap_or_default();
+            (packed << 4) | u32::from(growth)
+        })
 }
 
 fn occupancy(site: &Site, field: HeightField<'_>) -> Vec<u32> {
@@ -136,8 +163,8 @@ impl Seeds {
                 origin_pitch: root.with_z(-width).to_array(),
                 elevation: [root.z, axis.x, axis.y, axis.z],
                 pigment: pigment([r, g, b, 1.]),
-                seed: root.x.to_bits().rotate_left(11) ^ root.y.to_bits(),
-                live: ALL,
+                seed: (root.x.to_bits().rotate_left(11) ^ root.y.to_bits()) & !TIDAL,
+                live: u32::MAX,
             });
         }
         seeds.patch(start, lo, hi, true);
@@ -165,6 +192,7 @@ impl Seeds {
 
     fn cover(&mut self, site: &Site, field: HeightField<'_>) {
         let live = occupancy(site, field);
+        let growth = corners(site);
         let waterline = site.place.water().map_or(f32::NEG_INFINITY, |w| w.level);
         let pitch = site.pitch;
         let xy = |x: usize, y: usize| vec2(x as f32 - 256., y as f32 - 256.) * pitch;
@@ -211,7 +239,8 @@ impl Seeds {
                             ^ u32::try_from(y)
                                 .unwrap_or_default()
                                 .wrapping_mul(0x95d3acfb);
-                        if rgba[3] < 0.087 && (seed >> 28) > 4 {
+                        let corners = sow(&growth, x, y);
+                        if rgba[3] < 0.087 && corners == 0 && (seed >> 28) > 4 {
                             continue;
                         }
                         low = low.min(a);
@@ -220,8 +249,8 @@ impl Seeds {
                             origin_pitch: p.extend(pitch).into(),
                             elevation: h,
                             pigment: pigment(rgba),
-                            seed,
-                            live: bits | (u32::from(tidal) << 16),
+                            seed: (seed & !TIDAL) | if tidal { TIDAL } else { 0 },
+                            live: bits | (corners << 16),
                         });
                     }
                 }
@@ -281,17 +310,30 @@ impl Meadow {
         }
         pass.set_index_buffer(self.indices.slice(..), IndexFormat::Uint16);
         pass.set_vertex_buffer(0, self.vertices.slice(..));
-        for (i, &[first, last, explicit]) in scratch.iter().take(near + far).enumerate() {
-            let count = if explicit != 0 {
-                12
-            } else if i < near {
-                DETAIL
-            } else {
-                DISTANT
-            };
-            pass.draw_indexed(0..count, 0, first..last);
+        let (close, distant) = scratch.split_at(near);
+        for (ranges, count) in [(close, DETAIL), (distant.split_at(far).0, DISTANT)] {
+            for [first, last, explicit] in merged(ranges) {
+                let end = if explicit == 0 { count } else { 12 };
+                pass.draw_indexed(0..end, 0, first..last);
+            }
         }
     }
+}
+
+// Frustum compaction fills the far partition backwards. Join either ordering
+// without sorting or retaining hidden beds across an occluded row.
+fn merged(ranges: &[[u32; 3]]) -> impl Iterator<Item = [u32; 3]> {
+    let mut remaining = ranges.iter().copied().peekable();
+    std::iter::from_fn(move || {
+        let [mut start, mut end, kind] = remaining.next()?;
+        while let Some([a, b, _]) =
+            remaining.next_if(|&[a, b, k]| kind == k && (b == start || a == end))
+        {
+            start = start.min(a);
+            end = end.max(b);
+        }
+        Some([start, end, kind])
+    })
 }
 
 #[cfg(test)]
@@ -299,6 +341,27 @@ mod tests {
     use super::*;
     use crate::world::Place;
     use glam::camera::rh::view;
+
+    #[test]
+    fn adjacent_patches_reuse_boundaries_and_contiguous_draws() {
+        let mut line = vec![0; Site::GRID + 3];
+        for (i, v) in line.iter_mut().enumerate() {
+            *v = u8::try_from(i % 16).unwrap_or_default();
+        }
+        assert_eq!(sow(&line, 0, 0), 0x2110);
+        assert_eq!(sow(&line, 1, 0), 0x3221);
+        let tiles = [
+            [2, 4, 0],
+            [4, 7, 0],
+            [7, 9, 1],
+            [9, 10, 1],
+            [14, 15, 0],
+            [12, 14, 0],
+        ];
+        let expected = [[2, 7, 0], [7, 10, 1], [12, 15, 0]];
+        let allocation = allocation_counter::measure(|| assert!(merged(&tiles).eq(expected)));
+        assert_eq!(allocation.count_total, 0);
+    }
 
     #[test]
     fn planted_sites_clear_the_barn_floor_and_track() -> Result<(), &'static str> {

@@ -142,16 +142,20 @@ fn dirt(p: Vec2) -> f32 {
     if p.x < -165. || p.x > 184. || p.y < -102. || p.y > 103. {
         return 0.;
     }
-    let shoulders = (p.x * 0.723 + p.y * 0.41).sin() * 0.17;
-    let ruts = |distance: f32| 1. - smooth(((distance.abs() - 0.91).abs() - 0.251) / 1.67);
+    let shoulders =
+        (p.x * 0.723 + p.y * 0.41).sin() * 0.177 + (p.y * 1.173 - p.x * 0.312).cos() * 0.137;
+    let ruts = |distance: f32| {
+        let tyre = (distance.abs() - 0.934).abs();
+        1. - smooth((tyre - 0.241) / (1.472 + 0.67 * shoulders))
+    };
     let lane = |from: f32, to: f32, x: f32| smooth((x - from) / 6.) * smooth((to - x) / 9.);
     let crossing = (p.x * 0.043).sin() * 2.97 * smooth(((p.x - 96.).abs() - 7.) / 22.);
     let track = ruts(p.y - crossing + shoulders) * lane(-109., 172., p.x);
     let drive_x = -31. + (p.y * 0.069).sin() * 4.9;
     let drive = ruts(p.x - drive_x + shoulders) * lane(-99., 6., p.y);
-    let orchard = ruts(p.y - 54. + 0.68 * (p.x * 0.096).sin()) * lane(-144., 2., p.x);
+    let orchard = ruts(p.y - 54. + 0.86 * (p.x * 0.096).sin() + shoulders) * lane(-144., 2., p.x);
     let north = ruts(p.x + 58. + (p.y * 0.119).sin() * 2.8) * lane(-5., 97., p.y);
-    let road = track.max(drive).max(0.66 * orchard).max(0.72 * north);
+    let road = track.max(drive).max(0.845 * orchard).max(0.753 * north);
     if p.x.abs() > 44. || p.y.abs() > 46. {
         return road;
     }
@@ -175,8 +179,13 @@ fn dirt(p: Vec2) -> f32 {
 
 pub(super) fn biome(x: f32, y: f32) -> [f32; 4] {
     let p = vec2(x, y);
-    let variation = (x * 0.042 + y * 0.023).cos() * 0.4 + (y * 0.07 - x * 0.11).sin() * 0.25;
-    let mowing = (y * 1.047 + x * 0.12).cos();
+    let rolls = (x * 0.042 + y * 0.023).cos();
+    let variation = rolls * 0.47 + (y * 0.07 - x * 0.11).sin() * 0.33;
+    // Swaths bend and change width as the tractor follows the ridge. Short
+    // patches and dry heads remain in distinct clumps between mowing passes.
+    let mowing = (y * 0.87 + x * 0.144 + rolls * 1.711 + variation).cos();
+    let bur = (x * 0.29 - y * 0.351 + mowing).cos() + (y * 0.271 + x * 0.488).sin();
+    let dry = smooth(0.29 + variation * 0.923 + 0.233 * bur);
     let orchard = pad(p, vec2(-68., 66.), vec2(62., 26.), 12.);
     let field = pad(p, vec2(216., -90.), vec2(72., 125.), 6.).max(pad(
         p,
@@ -185,10 +194,11 @@ pub(super) fn biome(x: f32, y: f32) -> [f32; 4] {
         8.,
     ));
     let stubble = vec3(0.69, 0.535, 0.265) + Vec3::splat(0.055 * (x * 0.89).cos());
-    let turf = vec3(0.47, 0.50, 0.22)
-        + vec3(0.092, 0.066, 0.03) * variation
-        + vec3(-0.097, -0.035, -0.04) * orchard
-        + Vec3::splat(0.018 * mowing);
+    let turf = vec3(0.441, 0.486, 0.222)
+        + vec3(0.054, 0.048, 0.026) * variation
+        + vec3(0.122, 0.042, 0.039) * dry
+        + vec3(-0.069, -0.048, -0.037) * orchard
+        + Vec3::splat(0.023 * mowing);
     let bank = 1. - smooth(((x - stream(y)).abs() - 3.) / 3.);
     let worn = dirt(p).max(bank);
     let gravel = vec3(0.595, 0.50, 0.395) + Vec3::splat(variation * 0.055);
@@ -200,9 +210,12 @@ pub(super) fn biome(x: f32, y: f32) -> [f32; 4] {
         vec2(13.71, 12.41),
         2.72,
     );
-    let growth =
-        (1. - 0.188 * orchard) * (1. - 0.434 * garden) * (1. - field * 0.52) * (1. - mown * 0.666);
-    rgb.extend((1. - worn) * growth).to_array()
+    let growth = (1. - 0.105 * orchard)
+        * (1. - 0.381 * garden)
+        * (1. - field * 0.43)
+        * (1. - mown * 0.627)
+        * (0.979 - 0.117 * dry + 0.104 * bur + 0.098 * mowing);
+    rgb.extend(((1. - worn) * growth).clamp(0., 1.)).to_array()
 }
 
 fn earth(x: f32, y: f32) -> Vec3 {
