@@ -32,6 +32,10 @@ impl Place {
                 ("hall", [-29., 20., 11.], [26., 23., 13.], 1.18),
                 ("cranes", [-128., -83., 56.], [0., -13., 9.], 0.87),
                 ("slipway", [126., -122., 37.], [22., -23., 10.], 0.81),
+                ("inlet", [181., -38., 7.], [134., -32., 7.], 0.94),
+                ("boatyard", [-67., -139., 9.], [-101., -109., 4.], 0.86),
+                ("works", [-167., 48., 29.], [-62., 88., 11.], 0.95),
+                ("welding", [-32., 15., 9.], [-11., 6., 10.], 0.99),
                 ("threshold", [-56., 18., 7.68], [-38., 25., 10.], 1.12),
             ],
             Place::Appelbacken => &[
@@ -47,6 +51,8 @@ impl Place {
                 ("pier", [-66., -3., 2.7], [-24., 2., 3.], 0.96),
                 ("piles", [-48., 0., 0.66], [-23., 0., 0.65], 1.17),
                 ("quay", [-68., 6.8, 3.3], [15., 5., 5.], 1.08),
+                ("sheds", [-49., -23., 2.15], [-29., -2., 3.4], 0.77),
+                ("tide", [-59., -9., 0.15], [-29., -3., 2.25], 0.93),
                 ("harbour", [-63., -58., 27.], [0., 12., 6.], 0.88),
                 ("street", [-9., 25., 3.55], [58., 25., 4.], 1.06),
                 ("sound", [128., -26., 7.], [128., 14., 6.], 1.14),
@@ -129,6 +135,37 @@ impl Place {
         };
         s
     }
+    pub(in crate::world) fn water(self) -> Option<crate::world::water::Settings> {
+        use crate::world::water::Settings;
+        match self {
+            Self::Blueprint => None,
+            Self::Varvet => Some(Settings {
+                level: 0.,
+                wind: 0.72,
+                drift: [0.02, 0.07],
+                wet_deck: Some(7.),
+                channel: None,
+                body: [0.018, 0.05, 0.063],
+            }),
+            Self::Skaret => Some(Settings {
+                level: 0.,
+                wind: 1.,
+                drift: [0.048, 0.036],
+                wet_deck: None,
+                channel: None,
+                body: [0.009, 0.065, 0.089],
+            }),
+            Self::Appelbacken => Some(Settings {
+                level: 10.,
+                wind: 0.21,
+                drift: [0., -0.58],
+                wet_deck: None,
+                channel: Some(appelbacken::stream),
+                body: [0.043, 0.069, 0.035],
+            }),
+        }
+    }
+
     pub fn ground(self, x: f32, y: f32) -> f32 {
         match self {
             Self::Skaret => skaret::ground(x, y),
@@ -161,6 +198,43 @@ impl Scene {
         scene
     }
 
+    /// Apply one site transform to structure, fittings and all contact shapes.
+    /// Use the building's footing or a hinge in the pier as the pivot.
+    pub(in crate::world::blueprint) fn group(
+        &mut self,
+        pivot: Vec3,
+        offset: Vec3,
+        yaw: f32,
+        build: impl FnOnce(&mut Scene),
+    ) {
+        let q = Quat::from_rotation_z(yaw);
+        let point = |p: Vec3| pivot + offset + q * (p - pivot);
+        let mut group = Self {
+            place: self.place,
+            ..Self::default()
+        };
+        build(&mut group);
+        for mut part in group.batch.surfaces() {
+            part.center = point(part.center);
+            part.rotation = (q * part.rotation).normalize();
+            self.batch.add(part);
+        }
+        for b in group.obstacles {
+            let lo = Vec3::from_array(b.min);
+            let hi = Vec3::from_array(b.max);
+            self.fixture(point((lo + hi) * 0.5), hi - lo, q, false);
+        }
+        for f in group.fixtures {
+            let (origin, size, r, round) = f.pose();
+            self.fixture(
+                point(origin.into()),
+                size.into(),
+                (q * Quat::from_array(r)).normalize(),
+                round,
+            );
+        }
+    }
+
     pub(in crate::world::blueprint) fn obb(&mut self, c: Vec3, size: Vec3, q: Quat, paint: Paint) {
         self.fixture(c, size, q, false);
         self.batch.oriented(c, size, q, paint);
@@ -185,6 +259,7 @@ impl Scene {
 
 #[derive(Default)]
 pub(in crate::world) struct Site {
+    pub shore: crate::world::water::Shore,
     pub parts: Vec<Fixture>,
     cells: Vec<Cell>,
     pub heights: Vec<f32>,
@@ -233,13 +308,16 @@ impl Site {
                 }
             }
         }
-        Self {
+        let mut site = Self {
+            shore: Default::default(),
             parts,
             cells,
             heights,
             pitch,
             place,
-        }
+        };
+        site.shore = crate::world::water::Shore::build(&site);
+        site
     }
 
     pub(in crate::world) fn course<'a>(&'a self, boxes: &'a [Obstacle]) -> Course<'a> {
@@ -252,7 +330,9 @@ impl Site {
             parts: &self.parts,
             cells: &self.cells,
             terrain: HeightField::new(&self.heights, Self::GRID, self.pitch),
-            water: None,
+            water: self.place.water().and_then(|s| {
+                frottle_flight::WaterField::new(&self.shore.cells, Self::GRID, self.pitch, s.level)
+            }),
             sea: matches!(self.place, Place::Skaret | Place::Varvet),
         }
     }

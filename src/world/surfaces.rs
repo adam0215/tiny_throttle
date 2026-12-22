@@ -7,18 +7,20 @@ use wgpu::{
     util::{DeviceExt, TextureDataOrder},
 };
 
+mod foliage;
+
 // github.com/h3r2tic/tony-mc-mapface @ 0f249d366c9e960aa9828818786a6d5900fd85d9
 const TONY: &[u8; 148 + 48 * 48 * 48 * 4] = include_bytes!("color/tony.dds");
 const TONY_FORMAT: TextureFormat = TextureFormat::Rgb9e5Ufloat;
 
 const RES: u32 = 256;
 const LEVELS: u32 = 9;
-const LAYERS: u32 = 5;
+const LAYERS: u32 = 8;
 const BYTES: usize = ((RES * RES * 4 - 1) / 3 * 4 * LAYERS) as usize;
 
 pub(super) fn detail() -> (Vec<u8>, bool) {
     const SLOT: u32 = 500;
-    const VERSION: u64 = 4;
+    const VERSION: u64 = 5;
     let cache = Cache::local();
     if let Some(data) = cache.as_ref().and_then(|c| c.read(SLOT, VERSION, BYTES)) {
         return (data, true);
@@ -38,11 +40,19 @@ fn bake() -> Vec<u8> {
     let mut reduced = Vec::with_capacity((RES * RES / 4) as usize);
     for layer in 0..LAYERS {
         pixels.clear();
-        for y in 0..RES {
-            for x in 0..RES {
-                let p = texel(layer, x, y);
-                data.extend(p);
-                pixels.push(UVec4::from_array(p.map(u32::from)));
+        let mut push = |p: [u8; 4]| {
+            data.extend(p);
+            pixels.push(UVec4::from_array(p.map(u32::from)));
+        };
+        if layer >= 5 {
+            for p in foliage::mask(layer) {
+                push(p);
+            }
+        } else {
+            for y in 0..RES {
+                for x in 0..RES {
+                    push(texel(layer, x, y));
+                }
             }
         }
         for level in 1..LEVELS {

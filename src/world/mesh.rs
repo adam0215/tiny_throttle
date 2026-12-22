@@ -86,6 +86,9 @@ enum Shape {
     Gable,
     Crown,
     Imported(u16, u16),
+    // Keep coverage-tested geometry after solid objects for depth rejection.
+    Leaves,
+    Needles,
 }
 
 #[derive(Clone, Copy)]
@@ -159,7 +162,21 @@ impl Batch {
             shape: Shape::Gable,
         });
     }
+
     pub(super) fn crown(&mut self, center: Vec3, size: Vec3, paint: [f32; 4]) {
+        let shape = if paint[3] == 22. {
+            Shape::Leaves
+        } else {
+            Shape::Crown
+        };
+        self.clump(shape, center, size, paint);
+    }
+
+    pub(super) fn conifer(&mut self, center: Vec3, size: Vec3, paint: [f32; 4]) {
+        self.clump(Shape::Needles, center, size, paint);
+    }
+
+    fn clump(&mut self, shape: Shape, center: Vec3, size: Vec3, paint: [f32; 4]) {
         // Break up silhouettes without requiring one mesh per tree.
         let rotation = Quat::from_rotation_z(center.x * 0.671 + center.y * 1.711 + center.z);
         self.add(Surface {
@@ -168,9 +185,10 @@ impl Batch {
             rotation,
             paint,
             cylinder: true,
-            shape: Shape::Crown,
+            shape,
         });
     }
+
     pub(super) fn sphere(&mut self, center: Vec3, size: Vec3, paint: [f32; 4]) {
         self.add(Surface {
             center,
@@ -221,6 +239,7 @@ impl Surface {
             Shape::Gable => 0.,
             Shape::Imported(..) => (width * 24.).clamp(35., 160.),
             Shape::Crown => (width * 23.).clamp(12., 100.),
+            Shape::Leaves | Shape::Needles => (width * 16.).clamp(7., 88.),
         };
         Part {
             bounds,
@@ -249,6 +268,7 @@ fn spatial_key(instance: &Instance) -> u32 {
 }
 
 struct Group {
+    foliage: bool,
     clusters: Vec<Cluster>,
     parts: Vec<Part<Instance>>,
     levels: [(Range<u32>, i32); 2],
@@ -304,6 +324,7 @@ impl Geometry {
                 parts.sort_unstable_by_key(|item| spatial_key(&item.payload));
                 let clusters = Cluster::build(&parts).collect();
                 Group {
+                    foliage: matches!(shape, Shape::Leaves | Shape::Needles),
                     clusters,
                     parts,
                     levels,
@@ -359,6 +380,7 @@ impl Geometry {
         queue: &wgpu::Queue,
         pass: &mut wgpu::RenderPass<'_>,
         view: &super::View,
+        foliage: &wgpu::RenderPipeline,
     ) {
         let f = Frustum::new(view.vp.transpose().to_cols_array_2d(), view.eye.to_array());
         let mut scratch = self.scratch.borrow_mut();
@@ -383,7 +405,12 @@ impl Geometry {
         );
         self.bind(pass, &self.visible);
         let mut offset = 0;
+        let mut masked = false;
         for group in &self.groups {
+            if group.foliage && !masked {
+                pass.set_pipeline(foliage);
+                masked = true;
+            }
             group.draw(pass, &mut offset, group.visible.get());
         }
     }

@@ -82,23 +82,14 @@ impl Scene {
                 let max = Vec3::from_array(obstacle.max);
                 let center = at + rotation * ((min + max) * 0.5);
                 let span = max - min;
-                let x = rotation * Vec3::X * span.x;
-                let y = rotation * Vec3::Y * span.y;
-                // The flight kernel accepts axis-aligned proxies. Split long,
-                // oblique rails so their enclosing box cannot seal an opening.
-                let (long, short) = if span.x > span.y { (x, y) } else { (y, x) };
-                let steps = if long.x.abs().min(long.y.abs()) < 0.001 {
-                    1
-                } else {
-                    (1_u16..16)
-                        .find(|&n| long.length() <= f32::from(n) * short.length())
-                        .unwrap_or(16)
-                };
-                let step = long / f32::from(steps);
-                let extent = step.abs() + short.abs() + Vec3::Z * span.z;
-                for i in 0..steps {
-                    let offset = (f32::from(i) + 0.5) * step - long * 0.5;
-                    self.collider(center + offset, extent);
+                // Quarter turns still fit a single axis-aligned box. Oblique
+                // rails retain their exact face normal for sliding contact.
+                if yaw % 90. == 0. {
+                    self.collider(center, (rotation * span).abs());
+                } else if let Some(part) =
+                    frottle_flight::Fixture::new(center.into(), span.into(), rotation.into(), false)
+                {
+                    self.fixtures.push(part);
                 }
             }
         }
@@ -127,6 +118,24 @@ mod tests {
                 .surfaces()
                 .all(|s| s.center == Vec3::new(4., 7., 3.))
         );
+    }
+
+    #[test]
+    fn oblique_rail_does_not_close_the_gap_along_its_long_face() {
+        let mut scene = Scene::default();
+        scene.place(&[Object {
+            kind: 0,
+            bounds: [0., 0., 3., 20., 0.2, 1.],
+            yaw: 32.,
+        }]);
+        assert!(scene.obstacles.is_empty());
+        assert_eq!(scene.fixtures.len(), 1);
+        let site = super::super::Site::build(&scene);
+        let course = site.course(&scene.obstacles);
+        let q = Quat::from_rotation_z(32_f32.to_radians());
+        let at = |x, y| (q * Vec3::new(x, y, 3.)).to_array();
+        assert_eq!(course.clearance(at(-11., 0.22), at(11., 0.22), 0.1), 1.);
+        assert!(course.clearance(at(1., 1.), at(1., -1.), 0.1) < 0.41);
     }
 
     #[test]

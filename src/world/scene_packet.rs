@@ -47,6 +47,8 @@ impl From<Surface> for Painted {
             Shape::Gable => (4, [0; 2]),
             Shape::Crown => (5, [0; 2]),
             Shape::Imported(model, group) => (6, [model, group]),
+            Shape::Leaves => (7, [0; 2]),
+            Shape::Needles => (8, [0; 2]),
         };
         Self {
             pose: Pose {
@@ -72,6 +74,8 @@ impl Painted {
             4 => Shape::Gable,
             5 => Shape::Crown,
             6 if asset::part(model, group).is_some() => Shape::Imported(model, group),
+            7 => Shape::Leaves,
+            8 => Shape::Needles,
             _ => return Err(INVALID),
         };
         let [r, g, b, tag] = self.paint;
@@ -89,7 +93,12 @@ impl Painted {
             paint: self.paint,
             cylinder: matches!(
                 shape,
-                Shape::Cylinder | Shape::Crown | Shape::Hex | Shape::Imported(..)
+                Shape::Cylinder
+                    | Shape::Crown
+                    | Shape::Leaves
+                    | Shape::Needles
+                    | Shape::Hex
+                    | Shape::Imported(..)
             ),
             shape,
         })

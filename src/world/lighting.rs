@@ -30,6 +30,20 @@ impl Uniforms {
                 2.8 * span,
             ) * glam::camera::rh::view::look_at_mat4(focus + sun * (1.4 * span), focus, Vec3::Z)
         };
+        if let Some(s) = settings.place.water() {
+            self.water = [
+                s.level,
+                if s.channel.is_some() { 2. } else { 1. },
+                s.wind,
+                s.wet_deck.unwrap_or(-100.),
+            ];
+            self.scatter = Vec3::from_array(s.body)
+                .extend(f32::from(s.channel.is_some()))
+                .to_array();
+        } else {
+            self.water = [0.; 4];
+            self.scatter = [0.; 4];
+        }
         self.light = light.to_cols_array();
         self.sun = sun.extend(self.sun[3]).to_array();
     }
@@ -82,7 +96,7 @@ pub(super) fn layout(device: &Device) -> BindGroupLayout {
             BindGroupLayoutEntry {
                 binding,
                 ty,
-                visibility: if binding == 0 {
+                visibility: if matches!(binding, 0 | 7 | 4) {
                     ShaderStages::VERTEX_FRAGMENT
                 } else {
                     ShaderStages::FRAGMENT
@@ -110,6 +124,7 @@ pub(super) struct Maps {
     pub sky: Option<([u32; 7], TextureView)>,
     pub scene: Geometry,
     pub terrain: super::terrain::Terrain,
+    pub water: Option<super::water::Water>,
     pub land: Option<super::land::Land>,
     pub shader: ShaderModule,
 }
@@ -121,6 +136,7 @@ impl Maps {
         queue: &Queue,
         lights: Uniforms,
         data: &bake_data::Bake,
+        site: &super::blueprint::Site,
     ) -> BindGroup {
         let high = data.report.quality == bake_data::Quality::Quality;
         queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&lights));
@@ -183,7 +199,11 @@ impl Maps {
             self.sky = None;
         }
         let (_, sky) = self.sky.get_or_insert_with(|| (signature, capture.sky()));
-        let floor_sun = capture.floor(&self.uniform, &detail);
+        self.water = super::water::Water::new(&capture, &self.uniform, site);
+        let floor_sun = self.water.as_ref().map_or_else(
+            || capture.floor(&self.uniform, &detail),
+            |water| water.image.clone(),
+        );
         let upload = |label, dims, dimension, bytes: &[u8]| {
             device
                 .create_texture_with_data(
@@ -217,11 +237,16 @@ impl Maps {
             &data.direction,
         );
         let probes = capture.probes(sky, &data.reflections, &gi, &bent);
-        let floor = upload(
-            "Floor bounce",
-            [data.floor_size, data.floor_size, 1],
-            TextureDimension::D2,
-            &data.floor,
+        let floor = self.water.as_ref().map_or_else(
+            || {
+                upload(
+                    "Floor bounce",
+                    [data.floor_size, data.floor_size, 1],
+                    TextureDimension::D2,
+                    &data.floor,
+                )
+            },
+            |water| water.bed.clone(),
         );
         let bricks = upload(
             "Adaptive bricks",
@@ -261,7 +286,10 @@ impl Maps {
             T(tony),
             T(&self.silhouette),
             T(&floor_sun),
-            T(&self.tiles),
+            T(self
+                .water
+                .as_ref()
+                .map_or(&self.tiles, |water| &water.ripples)),
             T(&bricks),
             T(&charts),
             clusters.as_entire_binding(),

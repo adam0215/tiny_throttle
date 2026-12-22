@@ -20,6 +20,8 @@ struct Flight {
     lamps:array<vec4f,2>,
     effects:vec4f,
     location:vec4f,
+    water:vec4f,
+    scatter:vec4f,
 }
 
 @group(0) @binding(0) var<uniform> flight: Flight;
@@ -68,7 +70,9 @@ fn edge_width(size:vec3f, tag:f32) -> f32 {
 }
 
 fn position(i:Instance, size:vec3f) -> vec3f {
-    return i.p + i.bevel.xyz * edge_width(size,i.color.w) / size;
+    // Imported models and foliage use this lane for exposure and UVs.
+    let displacement=select(i.bevel.xyz,vec3f(0.),abs(i.bevel.w)>=2.);
+    return i.p + displacement * edge_width(size,i.color.w) / size;
 }
 
 @vertex
@@ -468,6 +472,7 @@ fn landscape(i:Background) -> @location(0) vec4f {
         return output_light(sky+flight.key.rgb*(10.*(1.-smoothstep(0.008,0.010,delta))+0.79*exp(-26.*delta)));
     }
     if flight.effects.y>0. {return vec4f(0.);}
+    if flight.location.x>0. {return output_light(airlight(ray));}
     if distance>800. { return output_light(airlight(ray)); }
     return output_light(ground(p,aa,ray,distance,dx,dy));
 }

@@ -1,0 +1,333 @@
+//! Reflected silhouettes, shallow-water transmission and wind ripples. The
+//! reflection shares a slot with Blueprint's static floor shadow, never the
+//! active color target. All buffers and mip chains are immutable during flight.
+use super::{
+    Depth, Geometry, View,
+    blueprint::Site,
+    environment::{Capture, group},
+    extent,
+    land::Land,
+    pipeline, texture,
+};
+use glam::{Mat4, Vec2, Vec3};
+use wgpu::{
+    util::{DeviceExt, TextureDataOrder},
+    *,
+};
+
+#[derive(Clone, Copy)]
+pub(super) struct Settings {
+    pub level: f32,
+    pub wind: f32,
+    pub drift: [f32; 2],
+    pub wet_deck: Option<f32>,
+    pub channel: Option<fn(f32) -> f32>,
+    pub body: [f32; 3],
+}
+
+const EDGE: u32 = 144;
+const RIPPLE: u32 = 256;
+
+pub(super) struct Water {
+    pub image: TextureView,
+    pub bed: TextureView,
+    pub ripples: TextureView,
+    depth: TextureView,
+    indices: Buffer,
+    scene: Mirror,
+    relief: Option<Mirror>,
+    quay: Option<Mirror>,
+    size: [u32; 2],
+    settings: Settings,
+}
+struct Mirror {
+    pipeline: RenderPipeline,
+    group: BindGroup,
+}
+
+impl Mirror {
+    fn new(info: &Capture<'_>, uniform: &Buffer, vertex: &str) -> Self {
+        let p = pipeline(
+            info.device,
+            info.shader,
+            vertex,
+            Some(("reflection_radiance", TextureFormat::Rgba16Float)),
+            None,
+        );
+        let bindings = group(
+            info.device,
+            &p,
+            &[
+                (0, uniform.as_entire_binding()),
+                (1, BindingResource::TextureView(info.atlas)),
+                (2, BindingResource::Sampler(info.comparison)),
+            ],
+        );
+        Self {
+            pipeline: p,
+            group: bindings,
+        }
+    }
+
+    fn set(&self, pass: &mut RenderPass<'_>) {
+        pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(0, &self.group, &[]);
+    }
+}
+
+fn grid() -> Vec<u16> {
+    let mut result = Vec::with_capacity((EDGE * EDGE * 6) as usize);
+    let stride = EDGE + 1;
+    for row in 0..EDGE {
+        for col in 0..EDGE {
+            let a = row * stride + col;
+            let b = a + stride;
+            for i in [a, a + 1, b + 1, a, b + 1, b] {
+                result.push(u16::try_from(i).unwrap_or_else(|_| unreachable!("145 squared fits")));
+            }
+        }
+    }
+    result
+}
+
+fn upload(info: &Capture<'_>, label: &str, size: u32, levels: u32, bytes: &[u8]) -> TextureView {
+    info.device
+        .create_texture_with_data(
+            info.queue,
+            &TextureDescriptor {
+                label: Some(label),
+                size: extent([size, size, 1]),
+                mip_level_count: levels,
+                sample_count: 1,
+                dimension: TextureDimension::D2,
+                format: TextureFormat::Rgba8Unorm,
+                usage: TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+                texture_binding_view_dimension: None,
+            },
+            TextureDataOrder::LayerMajor,
+            bytes,
+        )
+        .create_view(&Default::default())
+}
+
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "Clamped UNORM channels"
+)]
+fn channel(v: f32) -> u8 {
+    (v.clamp(0., 1.) * 255.).round() as u8
+}
+
+// An integer spectrum makes the two moving ripple layers tile exactly.
+// Pack slope and curvature separately, keeping unresolved slope energy
+// available for specular widening at the lower mip levels.
+fn waves() -> Vec<u8> {
+    let mut f = vec![[0_f32; 3]; (RIPPLE * RIPPLE) as usize];
+    let angle = std::f32::consts::TAU / RIPPLE as f32;
+    for (j, (x, y)) in [
+        (2, 3),
+        (6, -3),
+        (1, 8),
+        (10, 7),
+        (9, -14),
+        (-6, 21),
+        (11, 27),
+        (22, -19),
+        (32, 11),
+        (27, 40),
+        (-29, 46),
+        (48, 57),
+        (76, -43),
+        (19, 87),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let dir = Vec2::new(x as f32, y as f32).normalize();
+        let weight = 0.105 / (1. + j as f32 * 0.058);
+        let phases: Vec<_> = (0..RIPPLE)
+            .map(|k| (k as f32 * angle * x as f32 + j as f32 * 1.918).sin_cos())
+            .collect();
+        for (row, data) in f
+            .as_chunks_mut::<{ RIPPLE as usize }>()
+            .0
+            .iter_mut()
+            .enumerate()
+        {
+            let (s, c) = (angle * row as f32 * y as f32).sin_cos();
+            for ([u, v, k], &(a, b)) in data.iter_mut().zip(&phases) {
+                let slope = weight * (b * c - a * s);
+                *u += dir.x * slope;
+                *v += dir.y * slope;
+                *k += (a * c + b * s) * weight;
+            }
+        }
+    }
+    let mut result = Vec::new();
+    let mut layer: Vec<_> = f
+        .into_iter()
+        .map(|[x, y, z]| [x, y, z, x * x + y * y])
+        .collect();
+    for size in (0..=RIPPLE.ilog2()).rev() {
+        for &[x, y, z, e] in &layer {
+            result.extend([
+                channel(0.5 + x),
+                channel(0.5 + y),
+                channel(0.5 + z),
+                channel((e - x * x - y * y) * 9.),
+            ]);
+        }
+        let edge = 1_usize << size;
+        let mut next = Vec::with_capacity(layer.len() / 4);
+        for rows in layer.chunks_exact(2 * edge) {
+            let (top, bottom) = rows.split_at(edge);
+            for (a, b) in top.as_chunks::<2>().0.iter().zip(bottom.as_chunks::<2>().0) {
+                let mut texel = [0_f32; 4];
+                for v in a.iter().chain(b) {
+                    for (dst, src) in texel.iter_mut().zip(v) {
+                        *dst += 0.25 * src;
+                    }
+                }
+                next.push(texel);
+            }
+        }
+        layer = next;
+    }
+    result
+}
+
+mod shore;
+pub(super) use shore::Shore;
+
+impl Water {
+    pub(super) fn new(info: &Capture<'_>, uniform: &Buffer, site: &Site) -> Option<Self> {
+        let settings = site.place.water()?;
+        let (width, height) = if settings.channel.is_some() {
+            (576, 324)
+        } else {
+            (960, 540)
+        };
+        let total = if settings.wet_deck.is_some() {
+            2 * height
+        } else {
+            height
+        };
+        let indices = info.device.create_buffer_init(&util::BufferInitDescriptor {
+            label: Some("Ocean ring indices"),
+            contents: bytemuck::cast_slice(&grid()),
+            usage: BufferUsages::INDEX,
+        });
+        let image = texture(
+            info.device,
+            width,
+            total,
+            TextureFormat::Rgba16Float,
+            1,
+            TextureUsages::TEXTURE_BINDING,
+        );
+        let depth = texture(
+            info.device,
+            width,
+            total,
+            TextureFormat::Depth32Float,
+            1,
+            TextureUsages::TRANSIENT_ATTACHMENT,
+        );
+        let bed = upload(info, "Shore and post distances", 1026, 1, &site.shore.atlas);
+        let ripples = upload(
+            info,
+            "Short-wave slopes and energy",
+            RIPPLE,
+            RIPPLE.ilog2() + 1,
+            &waves(),
+        );
+        let build = |name| Mirror::new(info, uniform, name);
+        Some(Self {
+            image,
+            depth,
+            indices,
+            bed,
+            ripples,
+            size: [width, height],
+            settings,
+            scene: build("mirror_model"),
+            relief: info.land.map(|_| build("relief_mirror")),
+            quay: (settings.wet_deck.is_some()).then(|| build("mirror_quay")),
+        })
+    }
+
+    pub(super) fn reflect(
+        &self,
+        encoder: &mut CommandEncoder,
+        geometry: &Geometry,
+        land: Option<&Land>,
+        eye: &View,
+    ) {
+        let [w, h] = self.size;
+        let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
+            label: Some("Reflected shoreline and quay"),
+            color_attachments: &[Some(RenderPassColorAttachment {
+                view: &self.image,
+                resolve_target: None,
+                depth_slice: None,
+                ops: Operations {
+                    load: LoadOp::Clear(Color::TRANSPARENT),
+                    store: StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: Some(Depth::Camera.attachment(&self.depth)),
+            ..Default::default()
+        });
+        pass.set_viewport(0., 0., w as f32, h as f32, 0., 1.);
+        self.scene.set(&mut pass);
+        geometry.draw_coarse(&mut pass);
+        if let (Some(r), Some(land)) = (&self.relief, land) {
+            let height = self.settings.level;
+            let flip = Mat4::from_translation(Vec3::Z * (2. * height))
+                * Mat4::from_scale(Vec3::new(1., 1., -1.));
+            let reflected = View {
+                eye: flip.transform_point3(eye.eye),
+                vp: eye.vp * flip,
+                ..*eye
+            };
+            r.set(&mut pass);
+            land.draw(&mut pass, Some(&reflected));
+        }
+        if let Some(q) = &self.quay
+            && eye.eye.z > self.settings.wet_deck.unwrap_or_default()
+        {
+            pass.set_viewport(0., h as f32, w as f32, h as f32, 0., 1.);
+            q.set(&mut pass);
+            geometry.draw_coarse(&mut pass);
+        }
+    }
+
+    pub(super) fn ocean(&self, pass: &mut RenderPass<'_>) {
+        pass.set_index_buffer(self.indices.slice(..), IndexFormat::Uint16);
+        pass.draw_indexed(0..EDGE * EDGE * 6, 0, 0..1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn slope_mips_retain_energy_and_damp_distant_glints() {
+        let bytes = waves();
+        let pixels: u32 = (0..=RIPPLE.ilog2()).map(|i| (RIPPLE >> i).pow(2)).sum();
+        assert_eq!(bytes.len(), pixels as usize * 4);
+        let Some([x, y, _, variance]) = bytes.last_chunk::<4>() else {
+            unreachable!()
+        };
+        assert!(x.abs_diff(128) <= 1 && y.abs_diff(128) <= 1 && *variance > 25);
+    }
+
+    #[test]
+    fn ocean_indices_stay_inside_shared_grid() {
+        let data = grid();
+        assert_eq!(data.len(), (EDGE * EDGE * 6) as usize);
+        assert!(data.iter().all(|i| u32::from(*i) < (EDGE + 1).pow(2)));
+    }
+}

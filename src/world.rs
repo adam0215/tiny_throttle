@@ -10,6 +10,7 @@ mod scans;
 mod settings;
 mod surfaces;
 mod terrain;
+mod water;
 pub use settings::{BakeStats, StudioSettings};
 mod blueprint;
 mod mesh;
@@ -47,6 +48,8 @@ shader_files!(
     "bloom.wgsl",
     "penumbra.wgsl",
     "regional.wgsl",
+    "foliage.wgsl",
+    "water.wgsl",
     "decals.wgsl"
 );
 
@@ -91,6 +94,8 @@ struct Uniforms {
     lamps: [[f32; 4]; 2],
     effects: [f32; 4],
     location: [f32; 4],
+    water: [f32; 4],
+    scatter: [f32; 4],
 }
 
 // Integrate only the elapsed simulation interval. Multiplying the latest RPM
@@ -144,9 +149,11 @@ pub struct World {
     format: wgpu::TextureFormat,
     dimensions: [u32; 2],
     solid: wgpu::RenderPipeline,
+    foliage: wgpu::RenderPipeline,
     horizon: wgpu::RenderPipeline,
     hills: wgpu::RenderPipeline,
     earth: wgpu::RenderPipeline,
+    ocean: wgpu::RenderPipeline,
     lighting: Uniforms,
     rotors: Cell<Rotors>,
 }
@@ -245,9 +252,11 @@ impl World {
         let pass = |v, f| pipeline(device, &shader, v, Some((f, bloom::HDR)), Some(&shared));
         let aircraft = pass("craft", "finish");
         let solid = pass("mesh", "paint");
+        let foliage = pass("branch", "foliage");
         let horizon = pass("screen", "landscape");
         let hills = pass("ridge", "peaks");
         let earth = pass("relief", "soil");
+        let ocean = pass("ocean", "sea_surface");
         let cast = pipeline(device, &shader, "cast_key", None, None);
         let cast_sun = pipeline(device, &shader, "cast_sun", None, None);
         let (scene, baked, (detail, hit), wear, placements, site) = assets.finish();
@@ -307,6 +316,7 @@ impl World {
             )
         };
         let mut maps = lighting::Maps {
+            water: None,
             land: land::Land::upload(device, &site),
             terrain: terrain::Terrain::new(device, lighting),
             scans: (fixed.is_none() || settings.place != Place::Blueprint)
@@ -323,7 +333,7 @@ impl World {
             material: surfaces::maps(device, queue, &detail),
             sky: None,
         };
-        let data = maps.bind(device, queue, lighting, &baked);
+        let data = maps.bind(device, queue, lighting, &baked, &site);
         let stats = BakeStats {
             elapsed_ms: start.elapsed().as_secs_f32() * 1000.,
             hits: baked.report.hits + u32::from(hit),
@@ -360,8 +370,10 @@ impl World {
             lighting,
             rotors: Cell::default(),
             solid,
+            foliage,
             hills,
             earth,
+            ocean,
             horizon,
             depth: frame_attachment(device, width, height, wgpu::TextureFormat::Depth32Float),
             color: frame_attachment(device, width, height, bloom::HDR),
@@ -453,7 +465,10 @@ impl World {
             bake_data::Quality::Quick
         };
         let data = bake_data::for_scene(&scene, self.settings.sun(), quality, true);
-        if self.revisions.dirty || self.placements != placements || self.site.place != self.settings.place {
+        if self.revisions.dirty
+            || self.placements != placements
+            || self.site.place != self.settings.place
+        {
             self.revisions.dirty = false;
             self.site = blueprint::Site::build(&scene);
             self.maps.land = land::Land::upload(device, &self.site);
@@ -468,7 +483,9 @@ impl World {
         self.quality = quality;
         self.lighting.set_sun(self.settings);
         self.maps.terrain = terrain::Terrain::new(device, self.lighting);
-        self.data = self.maps.bind(device, queue, self.lighting, &data);
+        self.data = self
+            .maps
+            .bind(device, queue, self.lighting, &data, &self.site);
         self.stats = BakeStats {
             elapsed_ms: start.elapsed().as_secs_f32() * 1000.,
             hits: data.report.hits,
@@ -588,8 +605,16 @@ impl World {
             shadows.set_bind_group(0, &self.caster, &[]);
             self.craft.draw(&mut shadows, false);
         }
+        let scenery = !view.showcase && self.settings.mode != 1 && self.settings.debug == 0;
+        if scenery
+            && self.profile_mask & 2 != 0
+            && self.settings.reflection != 0
+            && let Some(water) = &self.maps.water
+        {
+            water.reflect(encoder, &self.maps.scene, self.maps.land.as_ref(), view);
+        }
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("Blueprint"),
+            label: Some("Opaque scene"),
             timestamp_writes: self.stamps(0),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                 view: &self.color,
@@ -617,7 +642,9 @@ impl World {
             } else if self.settings.debug == 7 {
                 self.collisions.draw(&mut pass);
             } else {
-                self.maps.scene.draw_visible(queue, &mut pass, view);
+                self.maps
+                    .scene
+                    .draw_visible(queue, &mut pass, view, &self.foliage);
             }
         }
         // Infinite plane and sky only shade pixels left uncovered by the scene.
@@ -627,6 +654,11 @@ impl World {
                     pass.set_pipeline(&self.earth);
                     pass.set_bind_group(0, &self.data, &[]);
                     land.draw(&mut pass, Some(view));
+                }
+                if let Some(water) = &self.maps.water {
+                    pass.set_pipeline(&self.ocean);
+                    pass.set_bind_group(0, &self.data, &[]);
+                    water.ocean(&mut pass);
                 }
                 pass.set_pipeline(&self.hills);
                 pass.set_bind_group(0, &self.data, &[]);
@@ -770,7 +802,7 @@ fn pipeline(
             module: shader,
             entry_point: Some(vertex),
             compilation_options: Default::default(),
-            buffers: if screen {
+            buffers: if screen || vertex == "ocean" {
                 &[]
             } else if matches!(vertex, "relief" | "hill_shadow" | "relief_mirror") {
                 &earth
@@ -819,6 +851,7 @@ fn pipeline(
             stencil: Default::default(),
         }),
         multisample: wgpu::MultisampleState {
+            alpha_to_coverage_enabled: matches!(vertex, "branch" | "meadow") && !capture,
             count: if fragment.is_some() && !capture {
                 SAMPLES
             } else {

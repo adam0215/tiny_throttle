@@ -184,7 +184,8 @@ mod tests {
         let course = terrain.course(&scene.obstacles);
         let water = course.height([-49., 0., 0.713]);
         let deck = course.height([-48.9, -4.82, 1.992]);
-        assert!((water - 0.713).abs() < 0.003);
+        let surface = course.water.map_or(0., |w| w.sample(-49., 0., 0.).height_m);
+        assert!((water - (0.713 - surface)).abs() < 0.003);
         assert!((deck - 0.192).abs() < 0.003);
         assert!(course.clearance([-49., 0., 0.5], [-49., 0., 2.8], 0.18) < 0.5);
         assert!(course.clearance([-54., 0., 0.5], [-54., 0., 2.8], 0.18) > 0.99);

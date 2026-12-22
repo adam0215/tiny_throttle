@@ -63,7 +63,7 @@ fn regional(s:Surface,face:vec3f,id:u32,edit:bool,sample_mode:bool)->vec4f{
     let leaf=id==18u;
     let painted=id==22u;
     let is_glass=id==11u || id==25u;
-    let puddles=flight.location.x==1. && (id==16u || id==6u) && face.z>0.85;
+    let puddles=flight.water.w> -90. && abs(p.z-flight.water.w)<0.17 && (id==16u || id==6u) && face.z>0.85;
     let organic=leaf || id==17u || id==23u;
     let scan=array<u32,26>(7,7,7,2,7,2,10,3,10,7,2,10,7,0,1,2,3,4,5,6,7,8,0,5,9,10)[id];
     // Use physical dimensions for repeated construction modules. World space
@@ -121,8 +121,8 @@ fn regional(s:Surface,face:vec3f,id:u32,edit:bool,sample_mode:bool)->vec4f{
     if puddles {
         let pool=patina*0.54+noise(p.xy*vec2f(0.33,0.72))*0.31+0.15*a.tint.g;
         wet=0.28+0.72*smoothstep(0.53,0.66,pool);
-    }else if (flight.location.x==3. || flight.location.x==1.) && !sample_mode {
-        wet=1.-smoothstep(0.08,0.47,p.z+0.21*(patina-0.45));
+    }else if flight.water.y>0. && abs(p.z-mean_level())<0.8 && !sample_mode {
+        wet=1.-smoothstep(0.08,0.47,p.z-mean_level()+0.21*(patina-0.45));
     }
     let bump=select(0.62,0.92,organic)*strength*(1.-0.96*wet);
     let n=from_slope(face,dx,dy,px,py,a.slope*bump);
@@ -141,6 +141,11 @@ fn regional(s:Surface,face:vec3f,id:u32,edit:bool,sample_mode:bool)->vec4f{
         lit=base*(gi+flight.key.rgb*(sun*(1.71*wrap+through)));
     }else{
         lit=shade(p,n,-ray,base,rough,metal,wet*0.65,0.,gi,sun);
+    }
+    if puddles && wet>0.38 && !sample_mode {
+        let mirror=planar_light(p,reflect(ray,n),n.xy*0.31,true);
+        let film=fresnel(dot(-ray,n),vec3f(0.04));
+        lit=mix(lit,mirror,film*wet);
     }
     if is_glass {
         let f=fresnel(dot(-ray,n),vec3f(0.045));

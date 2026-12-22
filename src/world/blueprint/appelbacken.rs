@@ -63,7 +63,7 @@ fn pad(p: Vec2, center: Vec2, half: Vec2, skirt: f32) -> f32 {
     1. - smooth(d.length() / skirt)
 }
 
-fn stream(y: f32) -> f32 {
+pub(super) fn stream(y: f32) -> f32 {
     let bend = (y * 0.048).sin() * 5. + (y * 0.026).sin() * 8.;
     96. + bend * smooth((y.abs() - 3.) / 30.)
 }

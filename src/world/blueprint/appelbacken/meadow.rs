@@ -2,7 +2,6 @@
 //! level they leave openings where existing farm tracks cross each boundary.
 use super::*;
 
-const RIPPLE: Paint = [0.18, 0.30, 0.29, 29.];
 const LICHEN: Paint = [0.49, 0.49, 0.39, 21.];
 
 pub(super) fn build(s: &mut Scene) {
@@ -61,16 +60,6 @@ pub(super) fn build(s: &mut Scene) {
 }
 
 fn creek(s: &mut Scene) {
-    // Each slab extends into the banks. This shares one horizontal datum
-    // with collision, even where the centreline bends towards the bridge.
-    for i in -64_i16..64 {
-        let y = f32::from(i) * 8.;
-        let a = vec2(stream(y), y);
-        let b = vec2(stream(y + 8.), y + 8.);
-        let mid = (a + b) * 0.5;
-        let width = 8. + (b.x - a.x).abs();
-        s.solid([mid.x, mid.y, WATER - 0.66], [width, 8., 1.32], RIPPLE);
-    }
     let mut seed = Seed(237);
     for _ in 0..297 {
         let y = seed.range(-193., 219.);

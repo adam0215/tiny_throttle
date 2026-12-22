@@ -3,6 +3,8 @@ use super::{Shape, Vertex};
 use glam::Vec3;
 use std::ops::Range;
 
+mod foliage;
+
 #[derive(Default)]
 pub(super) struct Profiles {
     pub vertices: Vec<Vertex>,
@@ -28,6 +30,8 @@ impl Profiles {
             Shape::Sphere => self.sphere(if near { 32 } else { 12 }),
             Shape::Gable => self.gable(),
             Shape::Crown => self.crown(near),
+            Shape::Leaves => self.leaves(near),
+            Shape::Needles => self.needles(near),
             Shape::Imported(model, group) => {
                 super::asset::append(self, model, group, near);
                 return start..self.index_count();
@@ -36,7 +40,7 @@ impl Profiles {
         if !near {
             // Reserve negative w for the inspector. Only positive w deforms the profile.
             for vertex in self.vertices.iter_mut().skip(first) {
-                vertex.bevel[3] = -1.;
+                vertex.bevel[3] = -vertex.bevel[3].max(1.);
             }
         }
         let vertices = self.vertices.split_at_mut(first).1;
@@ -265,6 +269,8 @@ mod tests {
             Shape::Hex,
             Shape::Gable,
             Shape::Crown,
+            Shape::Leaves,
+            Shape::Needles,
         ] {
             for near in [true, false] {
                 let base = mesh.vertices.len();
@@ -283,12 +289,30 @@ mod tests {
                         };
                         let normal = Vec3::from_array(v.normal);
                         assert!(normal.is_normalized());
-                        assert!(normal.dot(Vec3::from_array(v.position)) > 0.);
+                        if shape != Shape::Needles {
+                            assert!(normal.dot(Vec3::from_array(v.position)) > 0.);
+                        }
                         assert_eq!(v.bevel[3] < 0., !near);
-                        Vec3::from_array(v.position)
-                            + Vec3::from_array([v.bevel[0], v.bevel[1], v.bevel[2]]) * 0.03
+                        let point = Vec3::from_array(v.position);
+                        assert!(point.abs().max_element() <= 0.50001);
+                        if v.bevel[3].abs() >= 2. {
+                            point
+                        } else {
+                            point + Vec3::from_array([v.bevel[0], v.bevel[1], v.bevel[2]]) * 0.03
+                        }
                     });
-                    assert!((b - a).cross(c - a).dot(a) > 0.);
+                    let area = (b - a).cross(c - a);
+                    if shape == Shape::Needles {
+                        // Each whorl has its own centre, so test its cap
+                        // winding relative to the axis of the trunk.
+                        let pole = face.iter().find_map(|&id| {
+                            let v = mesh.vertices.get(usize::from(id))?;
+                            (v.position[0] == 0. && v.position[1] == 0.).then_some(v.normal[2])
+                        });
+                        assert!(pole.is_some_and(|n| n * area.z > 0.));
+                    } else {
+                        assert!(area.dot(a) > 0.);
+                    }
                 }
                 assert_eq!(next, mesh.vertices.len(), "unused profile vertices");
             }

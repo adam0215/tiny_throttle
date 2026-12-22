@@ -1,0 +1,222 @@
+// The reflected camera shares the actual camera's FOV, pitch and roll. A
+// surface at z = h projects to the same pixel in both views before distortion.
+struct Mirrored {
+    @builtin(position) clip:vec4f,
+    @location(0) point:vec3f,
+    @location(1) tint:vec3f,
+    @location(2) normal:vec3f,
+    @location(3) above:f32,
+}
+
+fn mean_level()->f32{return flight.water.x;}
+
+fn reflect_geometry(p:vec3f,n:vec3f,tint:vec3f,h:f32)->Mirrored{
+    let clip=flight.vp*vec4f(p.xy,2.*h-p.z,1.);
+    return Mirrored(clip,p,tint,n,p.z-h);
+}
+
+fn reflect_model(i:Instance,h:f32)->Mirrored{
+    let m=transform(i);
+    let s=vec3f(length(m[0]),length(m[1]),length(m[2]));
+    let p=m*vec4f(i.p,1.);
+    let n=normalize(m*vec4f(i.normal/(s*s),0.));
+    return reflect_geometry(p,n,i.color.rgb,h);
+}
+
+@vertex
+fn mirror_model(i:Instance)->Mirrored{return reflect_model(i,mean_level());}
+@vertex
+fn mirror_quay(i:Instance)->Mirrored{return reflect_model(i,flight.water.w);}
+@vertex
+fn relief_mirror(i:GroundVertex)->Mirrored{
+    return reflect_geometry(i.position,i.normal,i.tint.rgb,mean_level());
+}
+
+@fragment
+fn reflection_radiance(i:Mirrored)->@location(0) vec4f{
+    if i.above<0.015 {discard;}
+    let n=normalize(i.normal);
+    let key=visibility(i.point+n*0.068)*saturate(dot(n,flight.sun.xyz));
+    let sky=vec3f(0.30,0.40,0.50)*(0.98+0.65*n.z);
+    let delta=i.point-flight.eye_showcase.xyz;
+    let color=linear_rgb(i.tint)*(sky+flight.key.rgb*(1.72*key));
+    return vec4f(mix(color,airlight(normalize(delta)),room_mist(normalize(delta),length(delta))),1.);
+}
+
+// Sky is a separate continuous field. Use it where the reflected scene runs
+// off screen, including around the border of distorted reflection samples.
+fn planar_light(p:vec3f,r:vec3f,slope:vec2f,quay:bool)->vec3f{
+    let h=select(mean_level(),flight.water.w,quay);
+    let clip=flight.vp*vec4f(p.xy,h,1.);
+    let uv=0.5+vec2f(0.5,-0.5)*clip.xy/max(0.001,clip.w);
+    let tilt=(flight.vp*vec4f(slope,0.,0.)).xy;
+    let q=uv+vec2f(0.43,-0.43)*tilt*min(1.,clip.w*0.18);
+    let sky=textureSampleLevel(dome,linear_filter,r,0.).rgb;
+    if choices().z==0u {return sky;}
+    let w=1.-smoothstep(0.477,0.5,max(abs(q.x-0.5),abs(q.y-0.5)));
+    let t=textureSampleLevel(floor_sun,linear_filter,
+        vec2f(q.x,(q.y+f32(quay))*select(1.,0.5,flight.water.w> -90.)),0.);
+    return sky*(1.-t.a*w)+t.rgb*w;
+}
+
+struct Swell {
+    @builtin(position) clip:vec4f,
+    @location(0) point:vec3f,
+    @location(1) slope:vec2f,
+}
+
+fn shore_sample(p:vec2f,layer:vec2f)->vec4f{
+    let uv=clamp(p/flight.water.y+256.,vec2f(0.),vec2f(512.));
+    return textureSampleLevel(ground_light,linear_filter,(uv+0.5+513.*layer)/1026.,0.);
+}
+
+fn bed_at(p:vec2f)->vec3f{
+    let data=shore_sample(p,vec2f(0.));
+    return vec3f(16.*(data.r+data.g/255.)-8.,(data.ba-0.5)*4.);
+}
+fn shore_gain(p:vec2f)->vec4f{return shore_sample(p,vec2f(1.,0.));}
+fn channel_at(p:vec2f)->vec4f{return shore_sample(p,vec2f(0.,1.));}
+
+fn crest(q:vec2f,axis:vec2f,k:f32,a:f32,t:f32,shift:f32)->vec3f{
+    let phase=k*(dot(q,axis)+shift)-sqrt(9.81*k)*t;
+    return a*vec3f(axis*k*cos(phase),sin(phase));
+}
+
+// Same modes and phase as frottle_flight::WaterField. Only the display
+// removes high-frequency displacement as it falls below mesh resolution.
+fn train(p:vec2f,t:f32,shape:vec4f)->vec3f{
+    let shift=2.*shape.y-1.;
+    let primary=crest(p,vec2f(0.8,0.6),1.31,0.033,t,shift);
+    let cross_wave=crest(p,vec2f(-0.385,0.923),2.93,0.012,t+3.1,shift);
+    let echo=crest(p,vec2f(-0.8,-0.6),1.31,0.033*shape.z,t,shift);
+    return (primary+cross_wave+echo)*shape.x;
+}
+
+@vertex
+fn ocean(@builtin(vertex_index) id:u32)->Swell{
+    let cell=vec2f(f32(id%145u),f32(id/145u))-72.;
+    let axis=cell/72.;
+    let r2=axis*axis;
+    let offset=0.18*cell+axis*r2*(44.+1750.*r2*r2*r2);
+    let xy=flight.eye_showcase.xy+offset;
+    let field=shore_gain(xy);
+    let wave=train(xy,flight.location.y,field);
+    let amp=1.-smoothstep(7.,23.,length(offset));
+    let p=vec3f(xy,mean_level()+wave.z*amp);
+    return Swell(flight.vp*vec4f(p,1.),p,wave.xy*amp);
+}
+
+fn short_waves(p:vec2f,dx:vec2f,dy:vec2f)->vec4f{
+    let t=flight.location.y;
+    let a=textureSampleGrad(runway_tiles,detail_filter,p*0.116+vec2f(0.012,-0.030)*t,dx*0.116,dy*0.116);
+    let r=mat2x2f(0.135,0.204,-0.204,0.135);
+    let b=textureSampleGrad(runway_tiles,detail_filter,r*p+vec2f(-0.032,-0.027)*t,r*dx,r*dy);
+    return vec4f((a.xy-0.5)+(b.yx-0.5)*vec2f(0.63,-0.63),a.z+b.z-1.,a.w+b.w);
+}
+
+fn light_web(p:vec2f,dx:vec2f,dy:vec2f)->f32{
+    let time=flight.location.y*0.083;
+    let q=p*0.16;
+    let a=textureSampleGrad(runway_tiles,detail_filter,q+vec2f(time,0.),dx*0.16,dy*0.16);
+    let b=textureSampleGrad(runway_tiles,detail_filter,q.yx+0.36-vec2f(0.,time),dx.yx*0.16,dy.yx*0.16);
+    let focus=abs(a.b-b.b);
+    return (1.-smoothstep(0.,0.11,focus))*(1.-saturate((a.a+b.a)*1.8));
+}
+
+// Solve z(t) + depth(xy(t)) = 0 against the static height field. Bound
+// every correction and fall back at vertical banks and opaque obstacles.
+fn trace_bed(p:vec3f,ray:vec3f,bed:vec3f)->vec3f{
+    let z=p.z-mean_level();
+    let guess=max(0.,bed.x+z)/max(0.35,-ray.z);
+    var t=guess;
+    var field=bed_at(p.xy+ray.xy*t);
+    for(var step=0;step<2;step++){
+        let residual=z+ray.z*t+field.x;
+        let derivative=ray.z+dot(ray.xy,field.yz);
+        if derivative> -0.17 || abs(residual)<0.012 {break;}
+        t=clamp(t-clamp(residual/derivative,-1.2,1.2),0.,6.);
+        field=bed_at(p.xy+ray.xy*t);
+    }
+    let error=abs(z+ray.z*t+field.x);
+    let hit=p.xy+ray.xy*t;
+    let blocked=channel_at(mix(hit,p.xy,0.5)).z;
+    let trust=(1.-smoothstep(0.035,0.21,error))*(1.-smoothstep(0.15,0.66,blocked));
+    return vec3f(mix(p.xy,hit,trust),mix(guess,t,trust));
+}
+
+// Breakers leave a tail. Reconstruct three earlier samples along the
+// current, so time and energy remain continuous across camera and LOD cuts.
+fn wash(p:vec2f,t:f32,field:vec4f,drift:vec2f)->f32{
+    let f=train(p,t,field);
+    let last=train(p-drift*0.49,t-0.49,field);
+    let old=train(p-drift*1.17,t-1.17,field);
+    let slope=length(f.xy)+0.4*length(last.xy);
+    let rise=max(0.,f.z-last.z)+0.58*max(0.,last.z-old.z);
+    let force=4.8*slope+4.*rise+length(drift)*0.27;
+    return smoothstep(0.17,0.66,force)*(1.-smoothstep(0.,2.8,16.*field.w));
+}
+
+fn water_light(p:vec3f,slope:vec2f,dx:vec2f,dy:vec2f)->vec3f{
+    let delta=p-flight.eye_showcase.xyz;
+    let dist=length(delta);
+    let ray=normalize(delta);
+    let field=shore_gain(p.xy);
+    let flow=channel_at(p.xy);
+    let current=flow.xy*2.-1.;
+    let bed=bed_at(p.xy);
+    let time=flight.location.y;
+    let current_shift=current*(1.9*sin(time*0.41));
+    let sample=short_waves(p.xy-current_shift,dx,dy);
+    let footprint=max(length(dx),length(dy));
+    let swell=mix(slope,train(p.xy,time,field).xy,smoothstep(4.,12.,dist))*(1.-smoothstep(0.35,1.45,footprint));
+    let calm=0.16+0.84*field.x;
+    var bend=sample.xy*0.132*calm+swell;
+    let offset=p-flight.body[3].xyz;
+    let radius=length(offset.xy);
+    if radius<1.6 && abs(offset.z)<1.1 && choices().x==0u {
+        let thrust=saturate(dot(flight.rpm,flight.rpm)*2.1e-10);
+        let pressure=thrust*saturate(flight.body[2].z)*(1.-smoothstep(0.02,1.04,-offset.z));
+        let wake=(1.-smoothstep(0.14,1.4,radius))*sin(radius*39.-time*23.);
+        bend+=offset.xy*(0.14*wake*pressure);
+    }
+    let n=normalize(vec3f(-bend,1.));
+    let r=reflect(ray,n);
+    let reflectance=fresnel(dot(-ray,n),vec3f(0.0204));
+    let mirror=planar_light(p,r,bend,false);
+    let incident=direct_shadow(p,vec3f(0.,0.,1.));
+    let sea=flight.scatter.rgb;
+    var body=sea;
+    if bed.x<4.4 {
+        let refracted=refract(ray,n,0.7502);
+        let hit=trace_bed(p,refracted,bed);
+        let transmittance=exp(-vec3f(1.38,0.72,0.56)*hit.z);
+        let bottom=textureSampleGrad(decal_map,detail_filter,hit.xy*0.32,8,dx*0.32,dy*0.32);
+        let light=light_web(hit.xy,dx,dy);
+        let lit=visibility(vec3f(hit.xy,mean_level()+0.03));
+        let rock=linear_rgb(bottom.rgb)*vec3f(0.90,1.17,1.19)*(0.47+lit*(0.35+light*1.85));
+        body=mix(sea,rock,transmittance);
+    }
+    let half=normalize(flight.sun.xyz-ray);
+    let broadening=0.057*calm*smoothstep(0.25,1.4,footprint);
+    let rough=0.031+0.087*sample.a*calm+broadening;
+    let sun=distribution(n,half,saturate(dot(n,half)),rough,0.);
+    let spark=flight.key.rgb*min(8.,sun*0.043)*incident;
+    let lit=body*(vec3f(0.28,0.46,0.55)+flight.key.rgb*incident);
+    let color=mix(lit,mirror,reflectance)+spark;
+    var foam=0.;
+    if field.w<0.2 && dist<110. {
+        let power=wash(p.xy,time,field,current);
+        foam=smoothstep(0.36,0.94,power+sample.z*0.68)*power;
+        foam*=1.-smoothstep(60.,110.,dist);
+    }
+    let bubbles=vec3f(0.65,0.76,0.73)*(0.28+0.65*incident);
+    return mist(mix(color,bubbles,foam),ray,dist);
+}
+
+@fragment
+fn sea_surface(i:Swell)->@location(0) vec4f{
+    let dx=dpdx(i.point.xy);
+    let dy=dpdy(i.point.xy);
+    if flight.scatter.a>0. && (bed_at(i.point.xy).x< -1. || abs(i.point.y)>512.){discard;}
+    return output_light(water_light(i.point,i.slope,dx,dy));
+}
