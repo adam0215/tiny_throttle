@@ -179,6 +179,7 @@ impl Canvas {
 }
 
 pub(crate) struct Hud {
+    pub(crate) profile_queries: Option<wgpu::QuerySet>,
     canvas: Canvas,
     layer: frottle_overlay::MenuLayer,
     atlas: wgpu::Texture,
@@ -311,6 +312,7 @@ impl Hud {
             height: 0.,
         };
         Ok(Self {
+            profile_queries: None,
             canvas,
             layer: frottle_overlay::MenuLayer::default(),
             atlas,
@@ -350,6 +352,13 @@ impl Hud {
         queue.write_buffer(&self.instances, 0, bytemuck::cast_slice(batch));
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("Overlay"),
+            timestamp_writes: self.profile_queries.as_ref().map(|query_set| {
+                wgpu::RenderPassTimestampWrites {
+                    query_set,
+                    beginning_of_pass_write_index: Some(4),
+                    end_of_pass_write_index: Some(5),
+                }
+            }),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                 view: target,
                 resolve_target: None,

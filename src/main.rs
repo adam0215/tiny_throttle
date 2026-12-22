@@ -31,9 +31,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some("--smoke") => {}
         Some("--capture") => return rehearsal::run(false),
         Some("--bench") => return rehearsal::run(true),
+        Some("--profile") => return rehearsal::profile::run(),
         Some("--window-test") => return host::play(true),
         None => return host::play(false),
-        Some(_) => return Err("Use --smoke, --window-test, --capture or --bench".into()),
+        Some(_) => {
+            return Err("Use --smoke, --window-test, --capture, --profile or --bench".into());
+        }
     }
     smoke().map_err(Into::into)
 }

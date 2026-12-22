@@ -1,4 +1,5 @@
 //! Explicit, offscreen verification only. The interactive loop never waits for readback.
+pub(crate) mod profile;
 use crate::{
     Error,
     controls::{A, Buttons, Y},
@@ -9,9 +10,11 @@ use crate::{
 use frottle_flight::{Input, Obstacle};
 use glam::{Quat, Vec3};
 use std::time::{Duration, Instant};
+use tiny_throttle::world::StudioSettings;
 
 const WIDTH: u32 = 2560;
 const HEIGHT: u32 = 1440;
+const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 const STEP: Duration = Duration::from_micros(14_286);
 
 const WARMUP: usize = 60;
@@ -95,12 +98,44 @@ fn fly(s: &mut Session, frame: usize, boxes: &[Obstacle]) -> Result<(), Error> {
     Ok(())
 }
 
-pub(super) fn run(benchmark: bool) -> Result<(), Error> {
-    let instance = wgpu::Instance::default();
-    let adapter = pollster::block_on(instance.request_adapter(&Default::default()))?;
-    let format = wgpu::TextureFormat::Rgba8UnormSrgb;
-    let mut renderer = Renderer::new(&adapter, format, [WIDTH, HEIGHT])?;
-    let target = renderer.device.create_texture(&wgpu::TextureDescriptor {
+fn option(name: &str, value: Option<&str>, fallback: u32, max: u32) -> Result<u32, Error> {
+    let Some(value) = value else {
+        return Ok(fallback);
+    };
+    value
+        .parse()
+        .ok()
+        .filter(|v| *v <= max)
+        .ok_or_else(|| format!("{name} expects 0..={max}, got {value:?}").into())
+}
+
+fn settings() -> Result<StudioSettings, Error> {
+    let read = |key, default, max| {
+        let raw = std::env::var_os(key);
+        option(
+            key,
+            raw.as_deref().map(|v| v.to_str().unwrap_or("")),
+            default,
+            max,
+        )
+    };
+    let defaults = StudioSettings::default();
+    let selected = StudioSettings {
+        reflection: read("TT_REFLECTION", defaults.reflection, 2)?,
+        tone: read("TT_TONE", defaults.tone, 2)?,
+        stochastic: read("TT_STOCHASTIC", u32::from(defaults.stochastic), 1)? == 1,
+        debug: read("TT_DEBUG", defaults.debug, 8)?,
+        ..defaults
+    };
+    eprintln!(
+        "Reflection {} · tone {} · stochastic {} · debug {}",
+        selected.reflection, selected.tone, selected.stochastic, selected.debug
+    );
+    Ok(selected)
+}
+
+fn target(device: &wgpu::Device) -> wgpu::Texture {
+    device.create_texture(&wgpu::TextureDescriptor {
         label: Some("Rehearsal"),
         size: wgpu::Extent3d {
             width: WIDTH,
@@ -110,12 +145,36 @@ pub(super) fn run(benchmark: bool) -> Result<(), Error> {
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
-        format,
+        format: FORMAT,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
         view_formats: &[],
         texture_binding_view_dimension: None,
-    });
+    })
+}
+
+// Flush deferred texture uploads as well as submitted GPU bakes. This fence
+// belongs only in rehearsal, before any warmup or measured flight frames.
+fn gpu_ready(instance: &wgpu::Instance, queue: &wgpu::Queue, startup: Instant) {
+    let fence = Instant::now();
+    queue.submit([]);
+    instance.poll_all(true);
+    eprintln!(
+        "Renderer startup to GPU ready {:.2} ms · final wait {:.2} ms",
+        startup.elapsed().as_secs_f64() * 1000.,
+        fence.elapsed().as_secs_f64() * 1000.
+    );
+}
+
+pub(super) fn run(benchmark: bool) -> Result<(), Error> {
+    let settings = settings()?;
+    let startup = Instant::now();
+    let instance = wgpu::Instance::default();
+    let adapter = pollster::block_on(instance.request_adapter(&Default::default()))?;
+    let mut renderer = Renderer::new(&adapter, FORMAT, [WIDTH, HEIGHT])?;
+    renderer.world.set_studio(settings);
+    let target = target(&renderer.device);
     let view = target.create_view(&Default::default());
+    gpu_ready(&instance, &renderer.queue, startup);
     let mut s = Session::new(Settings::default());
     if !benchmark && let Some(menu) = &s.menu {
         renderer
@@ -255,6 +314,16 @@ mod tests {
         assert_eq!(gates.count(), 0);
         let [vx, _, _] = s.quad.velocity_mps();
         assert!(vx < -12.);
+        Ok(())
+    }
+
+    #[test]
+    fn overrides_reject_values_outside_the_shader_modes() -> Result<(), Error> {
+        assert_eq!(option("TT_TONE", None, 2, 2)?, 2);
+        assert_eq!(option("TT_TONE", Some("0"), 2, 2)?, 0);
+        for value in ["-1", "3", "1.5", ""] {
+            assert!(option("TT_TONE", Some(value), 2, 2).is_err());
+        }
         Ok(())
     }
 }
