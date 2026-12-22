@@ -12,6 +12,16 @@ use std::time::Instant;
 
 use kira::command::{CommandReader, CommandWriter, command_writer_and_reader};
 
+// Make short, moderate wake encounters audible and tactile. This curve
+// preserves silence and full scale and never feeds back into the dynamics.
+fn feedback(level: f32) -> f32 {
+    if !level.is_finite() {
+        return 0.;
+    }
+    let x = level.clamp(0., 1.);
+    2. * x / (1. + x)
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Pad {
     /// LX, LY, RX, RY in -1..1 with positive Y up. No deadzone applied.

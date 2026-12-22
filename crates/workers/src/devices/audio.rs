@@ -59,8 +59,8 @@ impl Mix {
         // Preserve the ordinary wind bed. Split the remaining peak headroom
         // between a low wake rumble and the brighter rush during braking.
         let wind_gain = limit(speed / 40., 1.) * 0.28;
-        let wash_gain = limit(wash, 1.) * 0.34;
-        let brake_gain = limit(brake, 1.) * 0.17;
+        let wash_gain = super::feedback(wash) * 0.34;
+        let brake_gain = super::feedback(brake) * 0.17;
         let scale = limit(wind, 1.) * if chase { 0.46 } else { 1. };
         let airflow_scale =
             scale * ((0.45 - wind_gain) / (wash_gain + brake_gain).max(0.01)).min(1.);

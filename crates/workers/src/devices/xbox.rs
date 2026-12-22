@@ -147,6 +147,7 @@ pub(super) fn vibration(
         return None;
     }
     // Braking loads the heavier grip motor. Wake loads the faster one.
+    let [wash, brake] = [wash, brake].map(super::feedback);
     let low = power(0.52 * brake + 0.12 * wash);
     let high = power(0.55 * wash + 0.08 * brake);
     if low == 0 && high == 0 {
@@ -244,5 +245,11 @@ mod tests {
         assert_eq!(sample(110, 0., [1., 1.], 1.), None);
         assert_eq!(sample(111, 6., [1., 1.], 0.), Some([0; 2]));
         assert_eq!(sample(150, 6., [1., 1.], 0.), None);
+        // A quarter-scale wake (powerloop) should reach the fast grip motor
+        // at the default gain, with plenty of room for a deeper descent.
+        assert!(matches!(
+            sample(200, 0., [0.25, 0.], 0.5),
+            Some([_, 10..=20])
+        ));
     }
 }
