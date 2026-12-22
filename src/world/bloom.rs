@@ -2,7 +2,41 @@
 use super::{environment::group, lighting::Maps, pipeline, texture};
 use wgpu::*;
 
-pub(super) const HDR: TextureFormat = TextureFormat::Rgba16Float;
+const PACKED: TextureFormat = TextureFormat::Rg11b10Ufloat;
+const RENDER: Features = Features::RG11B10UFLOAT_RENDERABLE;
+
+// The scene and its halo contain non-negative radiance only. Coverage and
+// source-alpha blending happen inside the multisampled pass. Neither needs
+// a fourth channel in the resolved texture.
+pub(super) fn feature(adapter: &Adapter) -> Features {
+    if std::env::var("TT_HDR").as_deref() == Ok("16") || !adapter.features().contains(RENDER) {
+        return Features::empty();
+    }
+    if supported(adapter.get_texture_format_features(PACKED)) {
+        RENDER
+    } else {
+        Features::empty()
+    }
+}
+
+fn supported(format: TextureFormatFeatures) -> bool {
+    use TextureFormatFeatureFlags as Flags;
+    format.allowed_usages.contains(
+        TextureUsages::RENDER_ATTACHMENT
+            | TextureUsages::TRANSIENT_ATTACHMENT
+            | TextureUsages::TEXTURE_BINDING,
+    ) && format.flags.contains(
+        Flags::MULTISAMPLE_X4 | Flags::MULTISAMPLE_RESOLVE | Flags::FILTERABLE | Flags::BLENDABLE,
+    )
+}
+
+pub(super) fn format(device: &Device) -> TextureFormat {
+    if device.features().contains(RENDER) {
+        PACKED
+    } else {
+        TextureFormat::Rgba16Float
+    }
+}
 
 struct Stage {
     output: TextureView,
@@ -12,6 +46,7 @@ pub(super) struct Chain {
     pub scene: TextureView,
     bright: RenderPipeline,
     blur: RenderPipeline,
+    gather: RenderPipeline,
     finish: RenderPipeline,
     stages: [Stage; 3],
     inputs: BindGroup,
@@ -21,16 +56,18 @@ impl Chain {
     pub(super) fn new(
         device: &Device,
         maps: &Maps,
-        format: TextureFormat,
+        target: TextureFormat,
         width: u32,
         height: u32,
     ) -> Self {
         use BindingResource::{Sampler as S, TextureView as T};
+        let hdr = format(device);
         let make =
             |fragment, fmt| pipeline(device, &maps.shader, "reduce", Some((fragment, fmt)), None);
-        let bright = make("extract", HDR);
-        let blur = make("spread", HDR);
-        let finish = make("composite", format);
+        let bright = make("extract", hdr);
+        let blur = make("spread", hdr);
+        let gather = make("gather", hdr);
+        let finish = make("composite", target);
         let sampler = device.create_sampler(&SamplerDescriptor {
             mag_filter: FilterMode::Linear,
             min_filter: FilterMode::Linear,
@@ -41,7 +78,7 @@ impl Chain {
                 device,
                 width.div_ceil(ratio),
                 height.div_ceil(ratio),
-                HDR,
+                hdr,
                 1,
                 TextureUsages::TEXTURE_BINDING,
             )
@@ -53,7 +90,7 @@ impl Chain {
         };
         let a = step(&bright, 4, &scene);
         let b = step(&blur, 8, &a.output);
-        let c = step(&blur, 16, &b.output);
+        let c = step(&gather, 8, &b.output);
         let [_, tony] = &maps.material;
         let inputs = group(
             device,
@@ -63,14 +100,14 @@ impl Chain {
                 (4, S(&sampler)),
                 (12, T(tony)),
                 (22, T(&scene)),
-                (23, T(&b.output)),
-                (24, T(&c.output)),
+                (23, T(&c.output)),
             ],
         );
         Self {
             scene,
             bright,
             blur,
+            gather,
             finish,
             stages: [a, b, c],
             inputs,
@@ -96,7 +133,7 @@ impl Chain {
             pass.draw(0..3, 0..1);
         };
         if enabled {
-            for (p, s) in [&self.bright, &self.blur, &self.blur]
+            for (p, s) in [&self.bright, &self.blur, &self.gather]
                 .into_iter()
                 .zip(&self.stages)
             {
@@ -104,5 +141,39 @@ impl Chain {
             }
         }
         draw(target, &self.finish, &self.inputs, stamps);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn packed_radiance_requires_four_sample_resolve_and_filtered_blending() {
+        use TextureFormatFeatureFlags as Flags;
+        let caps = PACKED.guaranteed_format_features(RENDER);
+        assert!(supported(caps));
+        assert!(!supported(
+            PACKED.guaranteed_format_features(Features::empty())
+        ));
+        for flag in [
+            Flags::MULTISAMPLE_X4,
+            Flags::MULTISAMPLE_RESOLVE,
+            Flags::FILTERABLE,
+            Flags::BLENDABLE,
+        ] {
+            let mut reduced = caps;
+            reduced.flags.remove(flag);
+            assert!(!supported(reduced));
+        }
+        for usage in [
+            TextureUsages::TRANSIENT_ATTACHMENT,
+            TextureUsages::RENDER_ATTACHMENT,
+            TextureUsages::TEXTURE_BINDING,
+        ] {
+            let mut reduced = caps;
+            reduced.allowed_usages.remove(usage);
+            assert!(!supported(reduced));
+        }
     }
 }

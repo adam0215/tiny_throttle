@@ -1,8 +1,7 @@
 // Quarter resolution bright pass, then two scales of separable bilinear blur.
 // Tone mapping runs once on the resolved linear image, before Rune and HUD.
 @group(0) @binding(22) var hdr_image:texture_2d<f32>;
-@group(0) @binding(23) var halo_near:texture_2d<f32>;
-@group(0) @binding(24) var halo_wide:texture_2d<f32>;
+@group(0) @binding(23) var halo:texture_2d<f32>;
 
 fn bloom_uv(i:Mip)->vec2f {
     return i.uv*vec2f(0.5,-0.5)+0.5;
@@ -25,15 +24,23 @@ fn extract(i:Mip)->@location(0) vec4f {
 fn spread(i:Mip)->@location(0) vec4f {
     return vec4f(cross_filter(bloom_uv(i),1.25),1.);
 }
+// Merge the two lobes on the 1/8 grid. The wide lobe previously used
+// +/-1.25 taps followed by a half-size reconstruction. A bilinear tap
+// one texel plus f from centre has variance 1+3f. Choosing f=5/12
+// preserves 1.75 + (2^2-1)/6, including the removed reconstruction.
+@fragment
+fn gather(i:Mip)->@location(0) vec4f {
+    let near=textureLoad(hdr_image,vec2i(i.clip.xy),0).rgb;
+    let wide=cross_filter(bloom_uv(i),17./12.);
+    return vec4f(near*0.047+wide*0.034,1.);
+}
 @fragment
 fn composite(i:Mip)->@location(0) vec4f {
     let uv=bloom_uv(i);
     var c=textureLoad(hdr_image,vec2i(i.clip.xy),0).rgb;
     if flight.eye_showcase.w>0. || choices().y!=0u {return vec4f(c,1.);}
     if flight.effects.x>0. {
-        let near=textureSampleLevel(halo_near,linear_filter,uv,0.).rgb;
-        let wide=textureSampleLevel(halo_wide,linear_filter,uv,0.).rgb;
-        c+=flight.effects.x*(near*0.047+wide*0.034);
+        c+=flight.effects.x*textureSampleLevel(halo,linear_filter,uv,0.).rgb;
     }
     return tonemap(c);
 }

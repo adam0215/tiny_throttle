@@ -128,7 +128,8 @@ impl Rotors {
 const SAMPLES: u32 = 4;
 
 pub fn optional_features(adapter: &wgpu::Adapter) -> wgpu::Features {
-    adapter.features() & (wgpu::Features::SHADER_F16 | wgpu::Features::TEXTURE_COMPRESSION_ASTC)
+    (adapter.features() & (wgpu::Features::SHADER_F16 | wgpu::Features::TEXTURE_COMPRESSION_ASTC))
+        | bloom::feature(adapter)
 }
 
 pub struct World {
@@ -272,7 +273,8 @@ impl World {
             bind_group_layouts: &[Some(&layout)],
             ..Default::default()
         });
-        let pass = |v, f| pipeline(device, &shader, v, Some((f, bloom::HDR)), Some(&shared));
+        let hdr = bloom::format(device);
+        let pass = |v, f| pipeline(device, &shader, v, Some((f, hdr)), Some(&shared));
         let aircraft = pass("craft", "finish");
         let solid = pass("mesh", "paint");
         let finishes = (fixed.is_none() || settings.place != Place::Blueprint)
@@ -368,7 +370,7 @@ impl World {
             stages: baked.report.stages + 1,
         };
         eprintln!(
-            "{} {} · half RGB {half} · materials cached {hit} · GPU work submitted at {:.1} ms",
+            "{} {} · {hdr:?} · half RGB {half} · materials cached {hit} · GPU work submitted at {:.1} ms",
             settings.place.name(),
             baked.report,
             stats.elapsed_ms
@@ -408,7 +410,7 @@ impl World {
             ocean,
             horizon,
             depth: frame_attachment(device, width, height, wgpu::TextureFormat::Depth32Float),
-            color: frame_attachment(device, width, height, bloom::HDR),
+            color: frame_attachment(device, width, height, hdr),
             format,
             dimensions: [width, height],
         }
@@ -531,7 +533,7 @@ impl World {
     pub fn resize(&mut self, device: &wgpu::Device, width: u32, height: u32) {
         self.dimensions = [width, height];
         self.depth = frame_attachment(device, width, height, wgpu::TextureFormat::Depth32Float);
-        self.color = frame_attachment(device, width, height, bloom::HDR);
+        self.color = frame_attachment(device, width, height, bloom::format(device));
         self.glow = bloom::Chain::new(device, &self.maps, self.format, width, height);
     }
 
@@ -930,6 +932,7 @@ fn pipeline(
                     | "tile_lights"
                     | "extract"
                     | "spread"
+                    | "gather"
                     | "composite",
                 _
             ))

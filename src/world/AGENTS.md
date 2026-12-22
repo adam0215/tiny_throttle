@@ -10,6 +10,7 @@
 - Change authored defaults in `settings.rs`. Flight specializes its shader at launch. Studio keeps live uniforms. Test both with `cargo fly --capture` and `cargo studio proof 'workspace lighting; bake final'`.
 - Keep `Uniforms` and WGSL `Flight` in sync. Bindings live in `lighting.rs`. Use `blueprint.wgsl` for paint and floor markings, `materials.wgsl` for shared BRDFs, `transport.wgsl` for baked illumination, `environment.rs` for probe captures and `bloom.rs` for linear resolve and display. Mirror new shader files in `shader_files!` so Studio watches the same source as flight. Perspective depth is reversed. Shadow comparisons use conventional depth.
 - `bake_data.rs` resolves visibility, bounce, contacts and the floor composite independently. Bump the relevant stage key on algorithm changes and check downstream keys. Height samples follow a quadratic distribution. Refined bricks use explicit indirection near geometry. Keep grid extents aligned with WGSL `field_uv`.
+- With 4× MSAA the scene resolves to RG11B10 unsigned HDR if the adapter supports filtering, blending and multisample resolve. Set `TT_HDR=16` to compare against the RGBA16F fallback. Check the same gallery view and the GPU bloom and post tail in each mode.
 - Run `cargo fly --profile` for paired GPU timings. Run `scripts/check-lighting` without concurrent builds for six budget checks. Use `scripts/check-astc` with an external astcenc to evaluate material packing.
 
 ## Aircraft
