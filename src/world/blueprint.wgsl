@@ -249,40 +249,47 @@ fn grid(p:vec2f, aa:vec2f, spacing:f32, width:f32) -> f32 {
     return max(lines.x,lines.y);
 }
 
-// Floor lights are ordered in pairs. Only the two neighbouring pairs can
-// contribute within the 2.8 m cutoff. Anchor the proposal to 8 cm world tiles
-// so a moving camera never changes the sample at a point on the runway.
-fn weights(p:vec2f,x:vec4f,y:vec4f)->vec4f{
-    let dx=p.x-x;
-    let dy=p.y-y;
-    let r2=dx*dx+dy*dy;
-    let window=saturate(1.-r2/7.84);
-    return window*window/(r2+0.035);
-}
+@group(0) @binding(15) var runway_tiles:texture_2d<f32>;
 
-fn runway(p:vec2f,v:vec3f)->vec3f{
-    if p.x<0. || p.x>31. || abs(p.y)>4.2 {return vec3f(0.);}
-    let tile=floor(p*12.5);
-    let center=(tile+0.5)*0.08;
-    let pair=clamp(select(p.x/3.-1.,p.x/4.,p.x>=12.),0.,6.);
-    let i=u32(pair);
+// Only the two neighbouring pairs can reach a tile within the 2.8 m cutoff.
+// Resolve the light list just once in floor space. A stationary sample gives
+// stable sub-tile illumination even during a fast roll without frame history.
+const RUNWAY_SPAN=vec2f(32.,9.);
+const RUNWAY_ORIGIN=vec2f(0.,-4.5);
+
+@fragment
+fn tile_lights(s:Mip)->@location(0) vec4f{
+    let p=RUNWAY_ORIGIN+(s.uv*vec2f(0.5,-0.5)+0.5)*RUNWAY_SPAN;
+    let i=u32(clamp(select(p.x/3.-1.,p.x/4.,p.x>=12.),0.,6.));
     let j=i+1u;
     let x=vec4f(flight.lamps[i/4u][i%4u],flight.lamps[j/4u][j%4u],
                 flight.lamps[i/4u][i%4u],flight.lamps[j/4u][j%4u]);
     let y=vec4f(1.4,1.4,-1.4,-1.4);
+    let dx=p.x-x;
+    let dy=p.y-y;
+    let r2=dx*dx+dy*dy;
+    let window=saturate(1.-r2/7.84);
+    let w=window*window/(r2+0.035);
+    // Keep positive probability at the cutoff and bound inverse PDF in f16.
+    let q=w+vec4f(0.001);
+    let total=dot(q,vec4f(1.));
+    let sample=hash(s.clip.xy)*total;
+    let k=u32(sample>=q.x)+u32(sample>=q.x+q.y)+u32(sample>=q.x+q.y+q.z);
+    return vec4f(x[k],y[k],total/q[k],dot(w,vec4f(1.)));
+}
 
+fn runway(p:vec2f,v:vec3f)->vec3f{
+    let uv=(p-RUNWAY_ORIGIN)/RUNWAY_SPAN;
+    if any(abs(uv-0.5)>=vec2f(0.5)) {return vec3f(0.);}
     var amount=0.;
     if choices().w==0u {
-        amount=dot(weights(p,x,y),vec4f(1.));
+        amount=textureSampleLevel(runway_tiles,linear_filter,uv,0.).w;
     } else {
-        let q=weights(center,x,y)+vec4f(0.00001);
-        let total=dot(q,vec4f(1.));
-        let sample=hash(tile)*total;
-        let index=u32(sample>=q.x)+u32(sample>=q.x+q.y)+u32(sample>=q.x+q.y+q.z);
-        let delta=p-vec2f(x[index],y[index]);
+        let tile=textureLoad(runway_tiles,vec2i(uv*vec2f(textureDimensions(runway_tiles))),0);
+        let delta=p-tile.xy;
         let r2=dot(delta,delta);
         let window=saturate(1.-r2/7.84);
-        amount=window*window*total/((r2+0.035)*q[index]);
+        amount=window*window*tile.z/(r2+0.035);
     }
     let grazing=1.-saturate(v.z);
     return vec3f(0.002,0.008,0.013)*amount*(0.46+0.54*grazing*grazing);

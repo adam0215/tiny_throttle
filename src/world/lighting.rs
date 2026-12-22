@@ -33,7 +33,7 @@ impl Uniforms {
 
 pub(super) fn layout(device: &Device) -> BindGroupLayout {
     use TextureViewDimension as View;
-    let entries = (0..=14)
+    let entries = (0..=15)
         .map(|binding| {
             let depth = matches!(binding, 1 | 3 | 13);
             let ty = match binding {
@@ -83,6 +83,7 @@ pub(super) struct Maps {
     pub uniform: Buffer,
     pub key: TextureView,
     pub silhouette: TextureView,
+    pub tiles: TextureView,
     pub material: [TextureView; 2],
     pub sky: Option<([u32; 7], TextureView)>,
     pub scene: Geometry,
@@ -204,6 +205,7 @@ impl Maps {
             T(tony),
             T(&self.silhouette),
             T(&floor_sun),
+            T(&self.tiles),
         ];
         let entries = (0..)
             .zip(resources)

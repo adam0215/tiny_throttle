@@ -241,6 +241,7 @@ impl World {
             )
         };
         let mut maps = lighting::Maps {
+            tiles: environment::runway(device, queue, &shader, &uniform),
             layout,
             uniform,
             shader,
@@ -621,7 +622,10 @@ fn pipeline(
         },
         depth_stencil: (!matches!(
             fragment,
-            Some(("atmosphere" | "prefilter" | "resolve_floor", _))
+            Some((
+                "atmosphere" | "prefilter" | "resolve_floor" | "tile_lights",
+                _
+            ))
         ))
         .then_some(wgpu::DepthStencilState {
             format: wgpu::TextureFormat::Depth32Float,

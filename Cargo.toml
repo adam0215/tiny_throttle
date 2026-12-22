@@ -103,3 +103,14 @@ opt-level = 2
 
 [profile.dev.package.fdeflate]
 opt-level = 2
+
+# The Finder launcher also uses this profile. Optimize visibility tests and
+# Metal command encoding without imposing full workspace LTO on each edit.
+[profile.dev.package.frottle-frame]
+opt-level = 3
+
+[profile.dev.package.wgpu-core]
+opt-level = 2
+
+[profile.dev.package.wgpu-hal]
+opt-level = 2

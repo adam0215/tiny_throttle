@@ -122,44 +122,19 @@ impl Capture<'_> {
 
     pub(super) fn floor(&self, uniform: &Buffer) -> TextureView {
         let size = if self.quality { 3072 } else { 1536 };
-        let format = TextureFormat::R8Unorm;
-        let floor = texture(
+        resolve(
             self.device,
-            size,
-            size,
-            format,
-            1,
-            TextureUsages::TEXTURE_BINDING,
-        );
-        let shader = pipeline(
-            self.device,
+            self.queue,
             self.shader,
-            "reduce",
-            Some(("resolve_floor", format)),
-            None,
-        );
-        let bind = group(
-            self.device,
-            &shader,
+            "resolve_floor",
+            [size, size],
+            TextureFormat::R8Unorm,
             &[
                 (0, uniform.as_entire_binding()),
                 (1, BindingResource::TextureView(self.atlas)),
                 (2, BindingResource::Sampler(self.comparison)),
             ],
-        );
-        let mut encoder = self.device.create_command_encoder(&Default::default());
-        {
-            let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
-                label: Some("Filter sunlight on epoxy"),
-                color_attachments: &[color(&floor)],
-                ..Default::default()
-            });
-            pass.set_pipeline(&shader);
-            pass.set_bind_group(0, &bind, &[]);
-            pass.draw(0..3, 0..1);
-        }
-        self.queue.submit([encoder.finish()]);
-        floor
+        )
     }
 
     pub(super) fn sky(&self) -> TextureView {
@@ -278,4 +253,56 @@ impl Capture<'_> {
             ..Default::default()
         })
     }
+}
+
+// Sun and camera edits both reuse the same 6.25 cm runway tiles.
+pub(super) fn runway(
+    device: &Device,
+    queue: &Queue,
+    shader: &ShaderModule,
+    uniform: &Buffer,
+) -> TextureView {
+    resolve(
+        device,
+        queue,
+        shader,
+        "tile_lights",
+        [512, 144],
+        TextureFormat::Rgba16Float,
+        &[(0, uniform.as_entire_binding())],
+    )
+}
+
+fn resolve(
+    device: &Device,
+    queue: &Queue,
+    shader: &ShaderModule,
+    fragment: &str,
+    [width, height]: [u32; 2],
+    format: TextureFormat,
+    entries: &[(u32, BindingResource<'_>)],
+) -> TextureView {
+    let output = texture(
+        device,
+        width,
+        height,
+        format,
+        1,
+        TextureUsages::TEXTURE_BINDING,
+    );
+    let pipeline = pipeline(device, shader, "reduce", Some((fragment, format)), None);
+    let bind = group(device, &pipeline, entries);
+    let mut encoder = device.create_command_encoder(&Default::default());
+    {
+        let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
+            label: Some(fragment),
+            color_attachments: &[color(&output)],
+            ..Default::default()
+        });
+        pass.set_pipeline(&pipeline);
+        pass.set_bind_group(0, &bind, &[]);
+        pass.draw(0..3, 0..1);
+    }
+    queue.submit([encoder.finish()]);
+    output
 }
