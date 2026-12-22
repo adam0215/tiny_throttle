@@ -62,6 +62,9 @@ pub struct World {
     craft: Craft,
     aircraft: wgpu::RenderPipeline,
     aircraft_data: wgpu::BindGroup,
+    key_shadow: wgpu::TextureView,
+    cast: wgpu::RenderPipeline,
+    needs_shadow: Cell<bool>,
     uniforms: wgpu::Buffer,
     depth: wgpu::TextureView,
     color: wgpu::TextureView,
@@ -91,7 +94,12 @@ impl World {
         let lighting = Uniforms {
             sun: sun.extend(f32::from(format.has_srgb_suffix())).to_array(),
             light: light.to_cols_array(),
-            prop: [1., frottle_flight::Freestyle::PROP_RADIUS_M * 1000., 0., 0.],
+            prop: [
+                1.,
+                frottle_flight::Freestyle::PROP_RADIUS_M * 1000.,
+                f32::from(frottle_flight::Freestyle::CELLS),
+                f32::from(frottle_flight::Freestyle::CAPACITY_MAH),
+            ],
             ..Uniforms::zeroed()
         };
         let uniforms = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -118,25 +126,43 @@ impl World {
             mag_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
+        let key_shadow = texture(
+            device,
+            1536,
+            1536,
+            wgpu::TextureFormat::Depth32Float,
+            1,
+            wgpu::TextureUsages::TEXTURE_BINDING,
+        );
+        let cast = pipeline(device, &shader, "cast_key", None);
         let pass = |vertex, fragment| {
             let pipeline = pipeline(device, &shader, vertex, Some((fragment, format)));
+            let entries = [
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: uniforms.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&shadows),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::Sampler(&filter),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::TextureView(&key_shadow),
+                },
+            ];
             let bindings = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some(vertex),
                 layout: &pipeline.get_bind_group_layout(0),
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: uniforms.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::TextureView(&shadows),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 2,
-                        resource: wgpu::BindingResource::Sampler(&filter),
-                    },
-                ],
+                entries: if vertex == "craft" {
+                    &entries
+                } else {
+                    &entries[..3]
+                },
             });
             (pipeline, bindings)
         };
@@ -149,6 +175,9 @@ impl World {
             craft: Craft::new(device, &Model::freestyle()),
             aircraft,
             aircraft_data,
+            cast,
+            key_shadow,
+            needs_shadow: Cell::new(true),
             uniforms,
             lighting,
             rotors: Cell::default(),
@@ -174,6 +203,7 @@ impl World {
     /// Only model edits need a new batch. Scenery and its baked shadows stay fixed.
     pub fn set_model(&mut self, device: &wgpu::Device, model: &Model) {
         self.craft = Craft::new(device, model);
+        self.needs_shadow.set(true);
     }
 
     pub fn set_prop_scale(&mut self, scale: f32) {
@@ -232,6 +262,17 @@ impl World {
             rpm: view.rpm,
             ..self.lighting
         };
+        // The studio key light is fixed relative to the frame. Orbiting, changing
+        // the diameter and advancing the rotors all reuse the same shadow map.
+        if view.showcase && self.needs_shadow.replace(false) {
+            let mut shadows = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("Aircraft self-shadow"),
+                depth_stencil_attachment: Some(attachment(&self.key_shadow, wgpu::StoreOp::Store)),
+                ..Default::default()
+            });
+            shadows.set_pipeline(&self.cast);
+            self.craft.draw(&mut shadows, false);
+        }
         queue.write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&uniforms));
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("Blueprint"),
@@ -332,7 +373,7 @@ fn pipeline(
 ) -> wgpu::RenderPipeline {
     let screen = vertex == "screen";
     let buffers = mesh::layouts();
-    let aircraft = vertex == "craft";
+    let aircraft = matches!(vertex, "craft" | "cast_key");
     let parts = [Some(mesh::model::layout())];
     let targets = [fragment.map(|(_, format)| wgpu::ColorTargetState {
         format,

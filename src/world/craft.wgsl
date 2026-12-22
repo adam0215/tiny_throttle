@@ -7,6 +7,36 @@ struct CraftVertex {
     @location(3) rotor: vec3f,
 }
 
+@group(0) @binding(3) var key_shadow: texture_depth_2d;
+
+const KEY = vec3f(0.49,-0.5,0.76);
+
+fn key_space(p: vec3f) -> vec3f {
+    let light = normalize(KEY);
+    let right = normalize(cross(vec3f(0.,0.,1.),light));
+    let up = cross(light,right);
+    return vec3f(dot(p,right)/196.,dot(p,up)/196.,0.5-dot(p,light)/392.);
+}
+
+@vertex
+fn cast_key(i: CraftVertex) -> @builtin(position) vec4f {
+    if i.swatch.w==3. || i.swatch.w==5. || i.swatch.w==7. {return vec4f(0.,0.,-1.,1.);}
+    return vec4f(key_space(i.position),1.);
+}
+
+fn key_visibility(p: vec3f) -> f32 {
+    let k=key_space(p);
+    let uv=k.xy*vec2f(0.5,-0.5)+0.5;
+    var total=0.;
+    for(var i=0u;i<9u;i++) {
+        let f=f32(i);
+        let angle=f*2.4;
+        let delta=vec2f(cos(angle),sin(angle))*sqrt(f)*0.00155;
+        total+=textureSampleCompareLevel(key_shadow,filtering,uv+delta,k.z-0.0025);
+    }
+    return total/9.;
+}
+
 @vertex
 fn craft(i: CraftVertex) -> Surface {
     var p = i.position;
@@ -25,6 +55,7 @@ fn craft(i: CraftVertex) -> Surface {
             local = vec3f(delta / flight.prop.y,flight.rpm[id]);
             p = vec3f(i.rotor.xy+delta*flight.prop.x,p.z);
         }
+        if i.swatch.w==9. { local = p-vec3f(i.rotor.xy,0.); }
         let a = vec2f(cos(angle),sin(angle));
         let spin = mat2x2f(a,vec2f(-a.y,a.x));
         p = vec3f(spin * (p.xy-i.rotor.xy) + i.rotor.xy, p.z);
@@ -62,7 +93,36 @@ fn finish(s: Surface) -> @location(0) vec4f {
         let coverage=min(0.71,0.099/max(radius,0.08))*(1.-smoothstep(0.86,1.,radius));
         return vec4f(display(base*0.86).rgb,coverage);
     }
-    let metal = kind==2.;
+    let metal = kind==2. || kind==9.;
+    if kind==9. {
+        // Anodized motor bell with lathed relief and a laser-etched index.
+        let a = atan2(s.local.y,s.local.x);
+        let ring = abs(s.local.z+10.2);
+        let tick = fract(16.*a/3.141593+0.07*s.local.z);
+        let mark = smoothstep(0.5,0.6,tick)*(1.-smoothstep(0.8,1.,ring));
+        base *= 0.96 + 0.04*sin(25.*s.local.z)*fade;
+        base += vec3f(0.5,0.51,0.54)*mark*fade;
+    }
+    if kind==8. && face.z>0.8 {
+        // Pad print on the pack. The cells and capacity come from Freestyle.
+        let xy = vec2f(-s.local.y,s.local.x+25.);
+        let label = abs(xy.x)<14. && abs(xy.y)<13.;
+        if label {
+            base=vec3f(0.065,0.074,0.085);
+            let d=xy-vec2f(0.,1.);
+            let number=u32(flight.prop.w);
+            let index=u32(clamp(floor(2.+d.x/6.),0.,3.));
+            let value=(number/array<u32,4>(1000u,100u,10u,1u)[index])%10u;
+            let unit=vec2f((d.x-6.*(f32(index)-1.5))/5.3,d.y/5.5);
+            if abs(unit.y)<0.85 && abs(unit.x)<0.5 {
+                base+=vec3f(0.86)*digit(unit,value);
+            }
+            if xy.y>7. && xy.y<10. && abs(xy.x)<11. {base=vec3f(0.77,0.06,0.1);}
+            if xy.y< -6. && xy.y> -9. && abs(xy.x)<11. {
+                base+=vec3f(0.49)*step(0.12,fract((xy.x+11.)*flight.prop.z/22.));
+            }
+        }
+    }
     let clear = kind==5.;
     let optic = kind==6.;
     let prop = kind==3.;
@@ -85,7 +145,7 @@ fn finish(s: Surface) -> @location(0) vec4f {
     }
     if clear || optic || prop {blur=0.004;}
     let r = reflect(-v,n);
-    let key = normalize(vec3f(0.49,-0.5,0.76));
+    let key = normalize(KEY);
     let edge = normalize(vec3f(-0.74,0.38,0.49));
     let soft = blur+variance;
     let warm = vec3f(1.,0.87,0.73);
@@ -94,23 +154,33 @@ fn finish(s: Surface) -> @location(0) vec4f {
         + strip(r,normalize(vec3f(0.19,0.97,0.18)),soft)*vec3f(0.85,0.93,1.)*0.68;
     let grazing = pow(1.-saturate(dot(n,v)),4.);
     let studio = flight.eye_showcase.w>0.;
-    let lit = select(visibility(s.point+n*0.012),1.,studio);
+    var lit = 1.;
+    if !studio {
+        lit=visibility(s.point+n*0.012);
+    } else if !prop && !clear {
+        let local = transpose(mat3x3f(flight.body[0].xyz,flight.body[1].xyz,flight.body[2].xyz))*(s.point-flight.body[3].xyz)*1000.;
+        lit=key_visibility(local);
+    }
     let direct = saturate(dot(n,select(flight.sun.xyz,key,studio)))*lit;
     let diffuse = vec3f(0.31,0.34,0.41)+n.z*0.16+0.71*direct*warm+0.61*saturate(dot(n,edge))*cool;
     let env = vec3f(0.18,0.23,0.3)+0.27*smoothstep(-0.1,0.6,r.z);
-    let spec = light/(1.+8.*soft);
+    let side = strip(r,normalize(vec3f(0.99,-0.18,0.04)),soft*0.72);
+    let spec = (light+side*vec3f(0.79,0.85,0.97)*0.72)/(1.+8.*soft);
     var rgb = base*diffuse + (0.18+0.53*grazing)*spec + grazing*env*0.53;
     if metal {
-        rgb=base*(env+spec*1.3+0.23*diffuse)+grazing*(0.25+spec)*0.48;
+        let horizon = exp(-12.*abs(r.z+0.15));
+        rgb=base*(env+spec*1.55+0.31*diffuse+0.22*horizon)+grazing*(0.25+spec)*0.48;
     }
     if prop {
-        rgb=base*(0.36+0.72*diffuse)+spec*0.54+grazing*vec3f(0.64,0.33,0.31);
+        rgb=base*(0.24+0.81*diffuse)+spec*0.43+grazing*vec3f(0.68,0.25,0.26);
     }
     if optic {rgb=base+vec3f(0.1,0.3,0.6)*grazing+spec*0.12;}
     if clear {
-        let reflection=spec*0.85+env*0.22+vec3f(0.08,0.18,0.26)*grazing;
-        return vec4f(display(reflection).rgb,clamp(0.12+0.72*grazing+0.6*length(spec),0.,0.92));
+        let coating=mix(vec3f(0.21,0.65,0.94),vec3f(0.62,0.21,0.85),saturate(0.55+r.z));
+        let reflection=spec*0.46+env*0.31+coating*(0.13+0.51*grazing);
+        return vec4f(display(reflection).rgb,clamp(0.11+0.62*grazing+0.33*length(spec),0.,0.74));
     }
+    rgb *= 0.66+0.34*lit;
     let opacity=select(1.,1.-0.68*smoothstep(600.,2400.,s.local.z),prop);
     return vec4f(display(rgb).rgb,opacity);
 }

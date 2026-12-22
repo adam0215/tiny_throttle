@@ -31,7 +31,7 @@ impl Builder {
         }
         let sign = if index == 0 || index == 3 { 1. } else { -1. };
         self.rotor = [c.x, c.y, (1. + f32::from(index)) * sign];
-        self.ring(c - 13.6 * Z, I, 13.85, 11.9, 11.6, GUN);
+        self.ring(c - 13.6 * Z, I, 13.85, 11.9, 11.6, [0.26, 0.28, 0.3, 9.]);
         self.ring(c - 8.3 * Z, I, 13.96, 12.4, 1.35, ANODIZED);
         self.ring(c - 18. * Z, I, 13.91, 13.1, 0.38, TITANIUM);
         for k in 0..7 {

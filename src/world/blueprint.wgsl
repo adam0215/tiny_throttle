@@ -76,7 +76,7 @@ fn mesh(i: Instance) -> Surface {
 
 // Compact stencil numerals for the four tower faces.
 fn digit(p: vec2f, number: u32) -> f32 {
-    let bits = array<u32,5>(63u,6u,91u,79u,102u)[number];
+    let bits = array<u32,10>(63u,6u,91u,79u,102u,109u,125u,7u,127u,111u)[number];
     let horizontal = abs(p.x) < 0.27;
     let band = select(select(6u,0u,p.y>0.35),3u,p.y < -0.35);
     let vertical = select(select(4u,5u,p.y>0.),select(2u,1u,p.y>0.),p.x>0.);
