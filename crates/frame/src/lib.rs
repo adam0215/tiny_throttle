@@ -1,6 +1,8 @@
 //! Conservative world-space culling before GPU encoding. Buffers belong to the caller.
 #![no_std]
 #![forbid(clippy::arithmetic_side_effects)]
+mod frustum;
+pub use frustum::{Frustum, Part};
 mod sweep;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
