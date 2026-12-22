@@ -76,7 +76,8 @@ impl World {
         width: u32,
         height: u32,
     ) -> Self {
-        let scene = blueprint::Scene::new();
+        let mut scene = blueprint::Scene::new();
+        scene.batch.quad();
         let geometry = Geometry::upload(device, scene.batch);
         let sun = Vec3::new(1.0, 0.62, 0.34).normalize();
         let center = Vec3::new(12., 0., 8.);
@@ -152,7 +153,7 @@ impl World {
 
     /// Only model edits need a new batch. Scenery and its baked shadows stay fixed.
     pub fn set_model(&mut self, device: &wgpu::Device, model: &Model, prop_scale: f32) {
-        let mut batch = blueprint::Scene::scenery().batch;
+        let mut batch = blueprint::Scene::new().batch;
         model.append_to(&mut batch, prop_scale);
         self.geometry = Geometry::upload(device, batch);
     }

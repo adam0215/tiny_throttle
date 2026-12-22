@@ -104,7 +104,7 @@ impl Preview {
     }
 }
 
-pub(crate) const HELP: &str = "cargo studio [get | view three-quarter|front|side|top | orbit YAW_DEG ELEVATION_DEG | zoom 0.52..5 | scene studio|blueprint | rpm 0..360 | diameter 76..127 | phase 0..360 | reset | reload | capture | quit]";
+pub(crate) const HELP: &str = "cargo studio [render [YAW ELEVATION ZOOM] | get | view three-quarter|front|side|top | orbit YAW_DEG ELEVATION_DEG | zoom 0.52..5 | scene studio|blueprint | rpm 0..360 | diameter 76..127 | phase 0..360 | reset | reload | capture | quit]";
 
 fn number(input: &str, low: f32, high: f32) -> Result<f32, String> {
     input

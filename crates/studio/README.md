@@ -6,7 +6,9 @@ Drag to orbit. Scroll or pinch to zoom. Double-click the model or press **R** to
 
 ## Agent workflow
 
-Keep the window open. From the same checkout, use `cargo studio get` or call the already built executable directly. The latter also works while a Rust edit fails to compile.
+Use `cargo studio render -40 24 1.2` to render a 1920 × 1440 proof of the current code to `target/model.png` without opening a window. Omit all three numbers for the default view. This also tests shader changes before restarting the editor.
+
+For live changes, keep the window open. From the same checkout, use `cargo studio get` or call the already built executable directly. The latter also works while a Rust edit fails to compile.
 
 ```sh
 studio=target/debug/frottle-studio

@@ -2,6 +2,7 @@ mod input;
 mod layer;
 mod panel;
 mod preview;
+mod rehearsal;
 
 use frottle_workers::studio::{self, Action};
 use input::Input;
@@ -16,6 +17,8 @@ fn main() -> Result<(), Error> {
     let command = std::env::args().skip(1).collect::<Vec<_>>().join(" ");
     match command.as_str() {
         "" => run()?,
+        "render" => rehearsal::render(&command)?,
+        s if s.starts_with("render ") => rehearsal::render(s)?,
         "--help" | "help" => println!("{HELP}"),
         _ => println!("{}", studio::send(&command)?),
     }

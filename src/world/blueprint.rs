@@ -20,12 +20,6 @@ pub(super) struct Scene {
 
 impl Scene {
     pub(super) fn new() -> Self {
-        let mut scene = Self::scenery();
-        scene.batch.quad();
-        scene
-    }
-
-    pub(super) fn scenery() -> Self {
         let mut scene = Self::default();
         for (x, y, w, h) in [
             (12., 0., 8., 5.5),
