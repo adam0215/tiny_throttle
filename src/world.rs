@@ -1,4 +1,7 @@
 //! Static geometry and sun visibility are uploaded once. Flight only updates the camera and craft.
+pub mod bake_data;
+mod settings;
+pub use settings::{BakeStats, StudioSettings};
 mod blueprint;
 mod mesh;
 
@@ -59,6 +62,11 @@ const SAMPLES: u32 = 4;
 pub struct World {
     obstacles: Vec<frottle_flight::Obstacle>,
     geometry: Geometry,
+    swatch: Geometry,
+    collisions: Geometry,
+    placements: Vec<[f32; 6]>,
+    settings: StudioSettings,
+    stats: BakeStats,
     craft: Craft,
     aircraft: wgpu::RenderPipeline,
     aircraft_data: wgpu::BindGroup,
@@ -86,8 +94,13 @@ impl World {
         height: u32,
     ) -> Self {
         let scene = blueprint::Scene::new();
+        let collisions = Geometry::upload(device, scene.collision_batch());
+        let mut sample = mesh::Batch::default();
+        sample.sphere(Vec3::ZERO, Vec3::splat(1.2), [0.8; 4]);
+        sample.block(Vec3::new(0., 0., -0.66), Vec3::new(2.6, 2.6, 0.1), [0.8; 4]);
+        let swatch = Geometry::upload(device, sample);
         let geometry = Geometry::upload(device, scene.batch);
-        let sun = Vec3::new(1.0, 0.62, 0.34).normalize();
+        let sun = StudioSettings::default().sun();
         let center = Vec3::new(12., 0., 8.);
         let light = glam::camera::rh::proj::directx::orthographic(-108., 108., -92., 92., 1., 410.)
             * glam::camera::rh::view::look_at_mat4(center + sun * 200., center, Vec3::Z);
@@ -172,6 +185,11 @@ impl World {
         Self {
             obstacles: scene.obstacles,
             geometry,
+            swatch,
+            collisions,
+            placements: Vec::new(),
+            settings: StudioSettings::default(),
+            stats: BakeStats::default(),
             craft: Craft::new(device, &Model::freestyle()),
             aircraft,
             aircraft_data,
@@ -189,6 +207,45 @@ impl World {
             color: frame_attachment(device, width, height, format),
             format,
         }
+    }
+
+    pub fn set_studio(&mut self, settings: StudioSettings) {
+        self.settings = settings;
+    }
+
+    pub fn stats(&self) -> BakeStats {
+        self.stats
+    }
+
+    pub fn place(&mut self, device: &wgpu::Device, _queue: &wgpu::Queue, placements: &[[f32; 6]]) {
+        self.placements = placements.to_vec();
+        let mut scene = blueprint::Scene::new();
+        scene.place(placements);
+        self.collisions = Geometry::upload(device, scene.collision_batch());
+        self.geometry = Geometry::upload(device, scene.batch);
+        self.obstacles = scene.obstacles;
+    }
+
+    pub fn bake(
+        &mut self,
+        _device: &wgpu::Device,
+        _queue: &wgpu::Queue,
+        final_quality: bool,
+    ) -> BakeStats {
+        let mut scene = blueprint::Scene::new();
+        scene.place(&self.placements);
+        let quality = if final_quality {
+            bake_data::Quality::Quality
+        } else {
+            bake_data::Quality::Quick
+        };
+        let data = bake_data::for_scene(&scene, self.settings.sun(), quality, true);
+        self.stats = BakeStats {
+            elapsed_ms: data.report.elapsed.as_secs_f32() * 1000.,
+            hits: data.report.hits,
+            stages: data.report.stages,
+        };
+        self.stats
     }
 
     pub fn resize(&mut self, device: &wgpu::Device, width: u32, height: u32) {
@@ -294,12 +351,21 @@ impl World {
         if !view.showcase {
             pass.set_pipeline(&self.solid);
             pass.set_bind_group(0, &self.solid_data, &[]);
-            self.geometry.draw(&mut pass);
+            if self.settings.mode == 1 {
+                self.swatch.draw(&mut pass);
+            } else if self.settings.debug == 7 {
+                self.collisions.draw(&mut pass);
+            } else {
+                self.geometry.draw_visible(queue, &mut pass, view);
+            }
         }
         // Infinite plane and sky only shade pixels left uncovered by the scene.
         pass.set_pipeline(&self.horizon);
         pass.set_bind_group(0, &self.horizon_data, &[]);
         pass.draw(0..3, 0..1);
+        if self.settings.mode != 0 {
+            return;
+        }
         pass.set_pipeline(&self.aircraft);
         pass.set_bind_group(0, &self.aircraft_data, &[]);
         self.craft.draw(&mut pass, view.fpv && !view.showcase);

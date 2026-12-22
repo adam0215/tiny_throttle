@@ -43,6 +43,7 @@ struct Instance {
     @location(3) y: vec4f,
     @location(4) z: vec4f,
     @location(5) color: vec4f,
+    @location(6) bevel: vec4f,
 
 }
 
@@ -50,9 +51,16 @@ fn transform(i: Instance) -> mat4x3f {
     return transpose(mat3x4f(i.x,i.y,i.z));
 }
 
+fn position(i:Instance, size:vec3f) -> vec3f {
+    let edge = min(0.018,min(size.x,min(size.y,size.z))*0.16);
+    return i.p + i.bevel.xyz * edge / size;
+}
+
 @vertex
 fn shadow(i: Instance) -> @builtin(position) vec4f {
-    return flight.light * vec4f(transform(i)*vec4f(i.p,1.), 1.);
+    let m = transform(i);
+    let size = vec3f(length(m[0]),length(m[1]),length(m[2]));
+    return flight.light * vec4f(m*vec4f(position(i,size),1.), 1.);
 }
 
 struct Surface {
@@ -67,11 +75,13 @@ struct Surface {
 @vertex
 fn mesh(i: Instance) -> Surface {
     let m = transform(i);
-    let p = m * vec4f(i.p,1.);
+
     let size = vec3f(length(m[0]),length(m[1]),length(m[2]));
-    let n = m * vec4f(i.normal / (size*size),0.);
+    let local = position(i,size);
+    let p = m * vec4f(local,1.);
+    let n = m * vec4f(i.normal / select(size*size,size,i.bevel.w>0.5),0.);
     let clip = flight.vp * vec4f(p,1.);
-    return Surface(clip,p,normalize(n),i.color,i.p,size);
+    return Surface(clip,p,normalize(n),i.color,local,size);
 }
 
 // Compact stencil numerals for the four tower faces.
