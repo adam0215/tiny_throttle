@@ -125,7 +125,7 @@ pub(super) struct Maps {
     pub scans: Option<TextureView>,
     pub decals: TextureView,
     pub material: [TextureView; 2],
-    pub sky: Option<([u32; 8], TextureView)>,
+    pub sky: Option<((super::sky::Key, bool), TextureView)>,
     pub scene: Geometry,
     pub terrain: super::terrain::Terrain,
     pub haze: Option<super::haze::Haze>,
@@ -197,9 +197,7 @@ impl Maps {
             comparison: &pcf,
             quality: high,
         };
-        let [x, y, z, _] = lights.sun;
-        let [r, g, b, _] = lights.key;
-        let signature = [x, y, z, r, g, b, f32::from(high), lights.location[0]].map(f32::to_bits);
+        let signature = (super::sky::key(site.place, &lights), high);
         if self.sky.as_ref().is_some_and(|(key, _)| *key != signature) {
             self.sky = None;
         }

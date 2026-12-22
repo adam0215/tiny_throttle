@@ -284,7 +284,7 @@ impl Capture<'_> {
                 }
                 pass.set_pipeline(&hills);
                 pass.set_bind_group(0, &terrain, &[]);
-                self.terrain.draw(&mut pass);
+                self.terrain.probe(&mut pass);
                 pass.set_pipeline(&background);
                 pass.set_bind_group(0, &horizon, &[]);
                 pass.draw(0..3, 0..1);

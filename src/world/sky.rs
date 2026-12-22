@@ -8,6 +8,15 @@ use wgpu::{
     *,
 };
 
+/// The exposure control runs after resolve. Editing it or moving a local
+/// reflection volume leaves the sky and horizon radiance cacheable.
+pub(super) type Key = (Place, [u32; 6]);
+pub(super) fn key(place: Place, lights: &super::Uniforms) -> Key {
+    let [x, y, z, _] = lights.sun;
+    let [r, g, b, _] = lights.key;
+    (place, [x, y, z, r, g, b].map(f32::to_bits))
+}
+
 const BLOCKS: usize = 1_048_576 + 262_144 + 65_536 + 16_384;
 const WIDTH: usize = 512;
 const HEIGHT: usize = 128;
@@ -167,6 +176,30 @@ pub(super) fn field(place: Place, sun: Vec3) -> [[f32; 4]; 4] {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_place_or_incident_light_replaces_the_backdrop() {
+        use bytemuck::Zeroable;
+        let mut settings = Place::Varvet.lighting();
+        let mut lighting = super::super::Uniforms::zeroed();
+        lighting.set_sun(settings);
+        lighting.tune(settings);
+        let baseline = key(settings.place, &lighting);
+        settings.exposure *= 1.3;
+        settings.fog = 0.82;
+        lighting.tune(settings);
+        lighting.probes = Place::Skaret.probes();
+        assert_eq!(baseline, key(settings.place, &lighting));
+        assert_ne!(baseline, key(Place::Skaret, &lighting));
+        settings.azimuth += 8.;
+        lighting.set_sun(settings);
+        assert_ne!(baseline, key(settings.place, &lighting));
+        settings.azimuth -= 8.;
+        settings.temperature += 200.;
+        lighting.set_sun(settings);
+        lighting.tune(settings);
+        assert_ne!(baseline, key(settings.place, &lighting));
+    }
+
     #[test]
     fn horizon_and_zenith_are_anchored_as_the_solar_elevation_changes() {
         for place in Place::ALL {

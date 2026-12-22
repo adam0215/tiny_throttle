@@ -123,9 +123,15 @@ fn atmosphere(i: Background) -> @location(0) vec4f {
         let pixel=textureSampleGrad(panorama,detail_filter,uv,dx,dy);
         let captured=1.125*pixel.rgb*pixel.rgb*exp2(3.*pixel.a);
         let clear=scattered(ray,flight.sun.xyz);
-        let transmission=mix(0.75,0.91,smoothstep(0.,0.35,ray.z));
-        let cloud=mix(clear,captured,transmission);
-        return vec4f(mix(mist,cloud,smoothstep(0.,0.094,ray.z)),1.);
+        // Preserve the cloud contour beside a hot sun. The first lobe is
+        // close forward scatter from aerosols. The second is the wider veil.
+        let angle2=max(0.,2.-2.*dot(ray,flight.sun.xyz));
+        let aureole=10./(1.+4200.*angle2)+0.43/(1.+112.*angle2);
+        let beam=mix(vec3f(1.,0.94,0.86),flight.key.rgb,0.55);
+        let transmission=mix(0.68,0.89,smoothstep(0.,0.29,ray.z));
+        let cloud=clear*0.095+captured*transmission;
+        let open=mix(mist,cloud,smoothstep(0.,0.112,ray.z));
+        return vec4f(open+beam*(aureole*smoothstep(0.,0.032,ray.z)),1.);
     }
     if ray.z<=0. {return vec4f(mist,1.);}
     let sky=cloud_layer(ray,scattered(ray,flight.sun.xyz));

@@ -8,6 +8,8 @@ The three upper hemispheres come from [Poly Haven](https://polyhaven.com/license
 | Äppelbacken | [Evening Road 01](https://polyhaven.com/a/evening_road_01_puresky) | [HDR](https://dl.polyhaven.org/file/ph-assets/HDRIs/hdr/4k/evening_road_01_puresky_4k.hdr) |
 | Skäret | [Kloppenheim 06](https://polyhaven.com/a/kloppenheim_06_puresky) | [HDR](https://dl.polyhaven.org/file/ph-assets/HDRIs/hdr/4k/kloppenheim_06_puresky_4k.hdr) |
 
+Sergej Majboroda photographed Industrial Sunset and Evening Road 01. Greg Zaal photographed Kloppenheim 06. Jarod Guest prepared the sky-only versions.
+
 Keep the three source files in a local directory with their original filenames. Run `scripts/pack-skies INPUT_DIRECTORY PATH_TO_ASTCENC` from the workspace root with Rust and astcenc 5.7.1. The script caches each encoded panorama under `target/sky-cache` based on its content, encoder version and packing code. Flight and Studio use the checked-in sky files directly.
 
 Each file stores the measured sun elevation, four 8×8 ASTC mip levels from 4096 × 1024 down to 512 × 128, and a 512 × 128 RGBA fallback. The fourth channel carries a shared logarithmic exposure. Each mip averages linear radiance before encoding. The fallback also feeds a CPU integral of diffuse sky light against the first four real spherical harmonics.

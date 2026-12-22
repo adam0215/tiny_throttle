@@ -343,7 +343,7 @@ impl World {
             water: None,
             haze: None,
             land: land::Land::upload(device, &site),
-            terrain: terrain::Terrain::new(device, lighting),
+            terrain: terrain::Terrain::new(device, lighting, settings.place),
             scans: (fixed.is_none() || settings.place != Place::Blueprint)
                 .then(|| scans::upload(device, queue)),
             swatch_data: None,
@@ -502,7 +502,6 @@ impl World {
             self.cover = meadow::Seeds::bake(&self.site, &scene).upload(device);
             self.maps.land = land::Land::upload(device, &self.site);
             self.lighting.location[0] = f32::from(self.settings.place as u8);
-            self.maps.sky = None;
             self.placements = placements.to_vec();
             self.collisions = Geometry::upload(device, scene.collision_batch());
             self.maps.decals = decals::atlas(device, queue, &scene);
@@ -511,7 +510,9 @@ impl World {
         }
         self.quality = quality;
         self.lighting.set_sun(self.settings);
-        self.maps.terrain = terrain::Terrain::new(device, self.lighting);
+        self.maps
+            .terrain
+            .refresh(device, self.lighting, self.settings.place);
         self.data = self
             .maps
             .bind(device, queue, self.lighting, &data, &self.site);

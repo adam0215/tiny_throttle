@@ -1,20 +1,35 @@
-struct Alpine {
+struct Horizon {
     @builtin(position) clip:vec4f,
     @location(0) point:vec3f,
     @location(1) radiance:vec3f,
 }
 
 @vertex
-fn ridge(@location(0) p:vec3f,@location(1) rgb:vec3f)->Alpine{
-    let sun=flight.sun.xyz;
-    let shadow=weather(vec3f(p.xy*0.001+sun.xy*((2.55-p.z*0.001)/max(0.05,sun.z)),2.55));
-    return Alpine(flight.vp*vec4f(p,1.),p,rgb*(1.-shadow*0.29));
+fn ridge(@location(0) p:vec3f,@location(1) rgb:vec3f)->Horizon{
+    var shade=1.;
+    if flight.location.x==0. {
+        let sun=flight.sun.xyz;
+        let shadow=weather(vec3f(p.xy*0.001+sun.xy*((2.55-p.z*0.001)/max(0.05,sun.z)),2.55));
+        shade=1.-shadow*0.29;
+    }
+    return Horizon(flight.vp*vec4f(p,1.),p,rgb*shade);
 }
 
 @fragment
-fn peaks(i: Alpine)->@location(0) vec4f {
+fn peaks(i:Horizon)->@location(0) vec4f {
     let v=i.point-flight.eye_showcase.xyz;
     let ray=normalize(v);
+    if flight.location.x>0. {
+        // Match the near-field extinction at the mesh join. Beyond it,
+        // haze grows linearly in optical depth to preserve successive ridges.
+        let d=length(v);
+        let local=room_mist(ray,min(462.,d));
+        let distant=exp(-0.00158*max(0.,d-462.)*flight.air.x);
+        let fog=1.-(1.-local)*distant;
+        let grain=noise(i.point.xy*0.113+i.point.zz*vec2f(0.142,0.038));
+        let shade=1.+(grain-0.5)*0.43*(1.-smoothstep(680.,1450.,d));
+        return output_light(mix(i.radiance*shade,airlight(ray),fog));
+    }
     let fog=1.-exp(-length(v)*0.00115*flight.air.x);
     let rock=i.point.xy*0.27+i.point.z*vec2f(0.1,0.035);
     let strata=noise(rock)+0.47*noise(rock*3.43);
