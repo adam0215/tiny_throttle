@@ -56,6 +56,28 @@ impl Grid {
         ))
     }
 
+    /// Match the GPU's normalized linear sampler, including edge clamping.
+    pub(super) fn interpolate(self, p: Vec3, mut accum: impl FnMut(usize, f32)) {
+        let w = self.width as f32;
+        let h = self.layers as f32;
+        let q = (p - ORIGIN).max(Vec3::ZERO);
+        let point = (Vec3::new(q.x * w / SPAN, q.y * w / SPAN, (q.z / HEIGHT).sqrt() * h) - 0.5)
+            .clamp(Vec3::ZERO, Vec3::new(w, w, h) - 1.);
+        let f = point.fract();
+        let lower = point.as_uvec3();
+        let upper = point.ceil().as_uvec3();
+        for (z, tz) in [(lower.z, 1. - f.z), (upper.z, f.z)] {
+            for (y, ty) in [(lower.y, 1. - f.y), (upper.y, f.y)] {
+                for (x, tx) in [(lower.x, 1. - f.x), (upper.x, f.x)] {
+                    accum(
+                        (x + self.width * (y + self.width * z)) as usize,
+                        tx * ty * tz,
+                    );
+                }
+            }
+        }
+    }
+
     pub(super) fn nearest(self, p: Vec3) -> usize {
         let c = self.coords(p);
         (c.x + self.width * (c.y + self.width * c.z)) as usize
@@ -143,7 +165,6 @@ pub(super) fn pack(rgb: Vec3, alpha: f32) -> [u8; 4] {
 
 pub(super) fn visibility(grid: Grid, solids: &[Solid]) -> Vec<u8> {
     let mut moments = vec![Vec4::ZERO; grid.probes()];
-    let mut refined = vec![false; grid.probes()];
     for solid in solids.iter().filter(|s| !s.lamp) {
         let reach = (solid.radius * 2. + 2.).min(12.);
         grid.stamp(solid, reach, |i, p, step| {
@@ -155,9 +176,6 @@ pub(super) fn visibility(grid: Grid, solids: &[Solid]) -> Vec<u8> {
                 return;
             }
             if distance < 0.85 * step.max_element() {
-                if let Some(flag) = refined.get_mut(i) {
-                    *flag = true;
-                }
                 let offset = step * 0.25;
                 for x in [-offset.x, offset.x] {
                     for y in [-offset.y, offset.y] {
@@ -171,7 +189,7 @@ pub(super) fn visibility(grid: Grid, solids: &[Solid]) -> Vec<u8> {
             }
         });
     }
-    let mut bytes = Vec::with_capacity(grid.probes() * 5 + 4);
+    let mut bytes = Vec::with_capacity(grid.probes() * 5);
     let mut sky = Vec::with_capacity(grid.probes());
     for block in moments {
         let bent = (Vec3::Z + block.truncate() * 0.8).normalize_or_zero();
@@ -181,9 +199,7 @@ pub(super) fn visibility(grid: Grid, solids: &[Solid]) -> Vec<u8> {
         let [_, _, _, a] = pack(Vec3::ZERO, visible);
         sky.push(a);
     }
-    let count = refined.into_iter().map(u32::from).sum::<u32>();
     bytes.extend(sky);
-    bytes.extend(count.to_le_bytes());
     bytes
 }
 

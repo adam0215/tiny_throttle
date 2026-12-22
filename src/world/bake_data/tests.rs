@@ -16,7 +16,7 @@ fn lighting_covers_the_volume_and_recessed_lamps() -> Result<(), &'static str> {
     assert_eq!(bake.irradiance.len(), 4 * grid.probes());
     assert_eq!(bake.direction.len(), 4 * grid.probes());
     assert_eq!(bake.floor.len(), 4 * grid.pixels());
-    assert!((1..grid.probes()).contains(&bake.report.refined));
+    assert!((1..bake.report.probes).contains(&bake.report.refined));
     let inside = grid.nearest(Vec3::new(12., 23., 1.));
     let open = grid.nearest(Vec3::new(-65., 44., 1.));
     let [_, _, _, covered] = texel(&bake.irradiance, inside)?;
@@ -46,10 +46,13 @@ fn cache_reuses_visibility_and_contact_after_sun_change() -> std::io::Result<()>
         "cold {} / cached {} / changed {}",
         first.report, same.report, changed.report
     );
-    assert_eq!(same.report.hits, 4);
-    assert_eq!(changed.report.hits, 2);
+    assert_eq!(same.report.hits, 7);
+    assert_eq!(changed.report.hits, 3);
     assert_eq!(first.irradiance, same.irradiance);
     assert_eq!(first.floor, same.floor);
+    assert!(first.charts == same.charts);
+    assert!(first.bricks == same.bricks);
+    assert!(first.charts != changed.charts);
     assert_eq!(first.direction, changed.direction);
     assert!(first.irradiance != changed.irradiance);
     assert!(first.floor != changed.floor);
@@ -63,6 +66,7 @@ fn quality_bake_is_repeatable() {
     let b = bake(sun, Quality::Quality, false);
     println!("{}", a.report);
     assert!(a.report.probes > Grid::new(Quality::Quick).probes());
+    assert!(a.charts == b.charts && a.bricks == b.bricks);
     assert!(a.irradiance == b.irradiance && a.direction == b.direction && a.floor == b.floor);
 }
 
@@ -79,4 +83,67 @@ fn overhead_slab_blocks_bounced_sun_on_the_ground_only_below_it() {
     assert!(!depth.visible(Vec3::ZERO));
     assert!(depth.visible(Vec3::X * 4.));
     assert!(depth.visible(Vec3::Z * 4.5));
+}
+
+#[test]
+fn atlas_recovers_the_same_sample_on_both_sides_of_a_brick_boundary() -> Result<(), &'static str> {
+    let mut scene = Scene::default();
+    scene
+        .batch
+        .block(Vec3::new(0., 2., 2.), Vec3::splat(1.), [1.; 4]);
+    for (quality, n) in [(Quality::Quick, 4u8), (Quality::Quality, 8u8)] {
+        let data = for_scene(&scene, Vec3::Z, quality, false);
+        let [w, h, _] = data.brick_dims;
+        // Split down X=0, Y in [0,4], Z in [0,4]. No other cells touch the 1.2m support.
+        assert_eq!(data.report.refined, 2 * (usize::from(n) + 1).pow(3));
+        assert_eq!(texel(&data.charts, 0)?, [0; 4]);
+        let sample = |cell: usize, local_x: u8| -> Result<[u8; 4], &'static str> {
+            let [x, y, z, intervals] = texel(&data.charts, cell + 48 * 24)?;
+            assert_eq!(intervals, n);
+            let edge = u32::from(intervals) + 1;
+            let x = u32::from(x) * edge + u32::from(local_x);
+            let y = u32::from(y) * edge + u32::from(n / 2);
+            let z = u32::from(z) * edge + u32::from(n / 2);
+            texel(&data.bricks, (x + w * (y + h * z)) as usize)
+        };
+        let left = sample(19, n)?;
+        assert_eq!(left, sample(20, 0)?);
+        let [_, _, _, near] = left;
+        let [_, _, _, far] = sample(20, n)?;
+        assert!(near > 40 && far == 0);
+    }
+    Ok(())
+}
+
+#[test]
+fn directional_chart_resolves_a_washer_without_darkening_the_opposite_face()
+-> Result<(), &'static str> {
+    let mut scene = Scene::default();
+    scene
+        .batch
+        .block(Vec3::new(0., 0., 1.), Vec3::new(0.5, 0.5, 0.048), [1.; 4]);
+    let bare = for_scene(&scene, Vec3::Z, Quality::Quality, false);
+    scene.batch.cylinder(
+        Vec3::new(0., 0., 1.027),
+        Vec3::new(0.067, 0.067, 0.006),
+        glam::Quat::IDENTITY,
+        [1.; 4],
+    );
+    let with = for_scene(&scene, Vec3::Z, Quality::Quality, false);
+    let at = |b: &Bake, side: usize, dx: u32| -> Result<[u8; 4], &'static str> {
+        let desc = u32::from_le_bytes(texel(&b.charts, bricks::CELLS + 4 + side)?);
+        let w = 1 + ((desc >> 22) & 31);
+        let h = 1 + (desc >> 27);
+        let x = (desc & 2047) + w + w / 2 + dx;
+        let y = ((desc >> 11) & 2047) + h / 2;
+        texel(&b.charts, (y * b.chart_size + x) as usize)
+    };
+    let [_, _, _, a] = at(&bare, 1, 0)?;
+    let [_, _, _, b] = at(&with, 1, 0)?;
+    let [_, _, _, c] = at(&with, 1, 7)?;
+    assert!(b + 70 < a && c == a);
+    assert_eq!(at(&bare, 0, 0)?, at(&with, 0, 0)?);
+    let [r, _, _, _] = at(&with, 1, 1)?;
+    assert!(r > 150);
+    Ok(())
 }

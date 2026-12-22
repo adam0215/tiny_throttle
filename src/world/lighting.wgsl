@@ -48,16 +48,6 @@ fn field_weight(uv:vec2f)->f32{
     return 1.-smoothstep(0.445,0.495,max(d.x,d.y));
 }
 
-fn bounce(p:vec3f,n:vec3f)->vec3f {
-    let coord=vec3f(field_uv(p.xy),sqrt(max(0.,p.z)/48.));
-    let gi=textureSampleLevel(irradiance,linear_filter,coord,0.);
-    let b=textureSampleLevel(bent,linear_filter,coord,0.);
-    let weight=field_weight(coord.xy)*(1.-smoothstep(0.90,1.,coord.z));
-    let hemisphere=mix(vec3f(0.065,0.139,0.26),vec3f(0.53,0.68,0.90),0.5+0.5*n.z);
-    let sky=(0.22+0.78*gi.a)*(0.42+0.58*b.a)*(0.91+0.14*dot(n,b.rgb*2.-1.));
-    return mix(hemisphere,hemisphere*sky+gi.rgb*1.65,weight*flight.air.y);
-}
-
 fn sun_space(delta:vec3f)->vec3f{
     let axis=normalize(cross(vec3f(0.,0.,1.),flight.sun.xyz));
     let up=cross(flight.sun.xyz,axis);

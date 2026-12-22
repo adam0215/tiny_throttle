@@ -1,0 +1,252 @@
+//! Per-face lightmaps. Adjacent equal-sized charts store incoming light and
+//! first-order directional visibility. Texel centres span the closed face
+//! interval, keeping even the bevel samples inside their own rectangle.
+use super::{
+    super::mesh::Surface,
+    Quality, bricks,
+    field::{Grid, pack},
+};
+use glam::{Vec2, Vec3, Vec4};
+
+struct Face {
+    key: usize,
+    center: Vec3,
+    n: Vec3,
+    u: Vec3,
+    v: Vec3,
+    size: Vec2,
+    w: u32,
+    h: u32,
+    x: u32,
+    y: u32,
+}
+
+impl Face {
+    fn visit(&self, mut write: impl FnMut(usize, Vec3)) {
+        let start =
+            self.center + self.n * 0.12 - 0.5 * (self.u * self.size.x + self.v * self.size.y);
+        let du = self.u * (self.size.x / (self.w - 1) as f32);
+        let dv = self.v * (self.size.y / (self.h - 1) as f32);
+        for y in 0..self.h {
+            for x in 0..self.w {
+                write(
+                    (x + self.w * y) as usize,
+                    start + du * x as f32 + dv * y as f32,
+                );
+            }
+        }
+    }
+
+    fn descriptor(&self) -> [u8; 4] {
+        (self.x | self.y << 11 | (self.w - 1) << 22 | (self.h - 1) << 27).to_le_bytes()
+    }
+
+    fn contact(&self, other: &Surface, moments: &mut [Vec4]) {
+        let delta = other.center - self.center;
+        let half = 0.5 * other.size.abs();
+        let bounds = |d: Vec3| (other.rotation.conjugate() * d).abs().dot(half);
+        let w = delta.dot(self.n);
+        let depth = bounds(self.n);
+        let reach = (depth * 2. + 0.045).min(0.35);
+        if w + depth < 0.0005 || w - depth >= reach {
+            return;
+        }
+        let offset = Vec2::new(delta.dot(self.u), delta.dot(self.v));
+        let span = Vec2::new(bounds(self.u), bounds(self.v));
+        let pitch = self.size / Vec2::new((self.w - 1) as f32, (self.h - 1) as f32);
+        let center = (offset + 0.5 * self.size) / pitch;
+        let radius = (span + reach) / pitch;
+        let lo = (center - radius).max(Vec2::ZERO).as_uvec2();
+        let hi = (center + radius + 1.)
+            .max(Vec2::ZERO)
+            .as_uvec2()
+            .min(glam::UVec2::new(self.w, self.h));
+        let separation = (w - depth).max(0.);
+        for y in lo.y..hi.y {
+            for x in lo.x..hi.x {
+                let v = (Vec2::new(x as f32, y as f32) - center) * pitch;
+                let gap = if other.cylinder && (other.rotation * Vec3::Z).dot(self.n).abs() > 0.99 {
+                    v.length() - span.max_element()
+                } else {
+                    (v.abs() - span).max(Vec2::ZERO).length()
+                };
+                let d = separation.max(gap);
+                if d >= reach {
+                    continue;
+                }
+                let amount = (1. - d / reach).powi(2) * 0.82;
+                let dir = (self.u * v.x + self.v * v.y).normalize_or_zero();
+                if let Some(pixel) = moments.get_mut((x + self.w * y) as usize) {
+                    *pixel += dir.extend(1.) * amount;
+                }
+            }
+        }
+    }
+}
+
+pub(super) struct Layout {
+    pub size: u32,
+    pub texels: usize,
+    faces: Vec<Face>,
+}
+
+impl Layout {
+    pub(super) fn new(surfaces: &[Surface], quality: Quality) -> Self {
+        let size = if quality == Quality::Quick {
+            1024
+        } else {
+            2048
+        };
+        let mut faces = Vec::new();
+        let mut texels = 0;
+        for (i, s) in surfaces.iter().enumerate() {
+            if s.cylinder || s.size.max_element() < 0.1 {
+                continue;
+            }
+            let [x, y, z] = s.size.abs().to_array();
+            for (axis, (n, u, v, depth, width, height)) in [
+                (Vec3::X, Vec3::Y, Vec3::Z, x, y, z),
+                (Vec3::Y, Vec3::X, Vec3::Z, y, x, z),
+                (Vec3::Z, Vec3::X, Vec3::Y, z, x, y),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                if width.min(height) < 0.04 {
+                    continue;
+                }
+                let extent = Vec2::new(width, height);
+                // Small fittings and anchor plates need centimetre-scale AO.
+                let density = if extent.max_element() <= 0.9 {
+                    40.
+                } else {
+                    10.
+                };
+                let pixels = (extent * density * (size as f32 / 2048.) + 1.)
+                    .clamp(Vec2::splat(2.), Vec2::splat(32.))
+                    .as_uvec2();
+                for (side, sign) in [-1., 1.].into_iter().enumerate() {
+                    let n = (s.rotation * n) * sign;
+                    faces.push(Face {
+                        key: bricks::CELLS + i * 6 + axis * 2 + side,
+                        center: s.center + n * depth * 0.5,
+                        n,
+                        u: s.rotation * u,
+                        v: s.rotation * v,
+                        size: extent,
+                        w: pixels.x,
+                        h: pixels.y,
+                        x: 0,
+                        y: 0,
+                    });
+                }
+            }
+        }
+        // Descending-height shelves. Oversize Studio scenes fall back to
+        // volume sampling for any faces which do not fit the bounded atlas.
+        faces.sort_unstable_by_key(|f| std::cmp::Reverse(f.h));
+        let header = bricks::CELLS + surfaces.len() * 6;
+        let mut y = u32::try_from(header).unwrap_or(u32::MAX).div_ceil(size);
+        let mut x = 0;
+        let mut height = 0;
+        faces.retain_mut(|f| {
+            if x + 2 * f.w > size {
+                x = 0;
+                y += height;
+                height = 0;
+            }
+            if y + f.h > size {
+                return false;
+            }
+            f.x = x;
+            f.y = y;
+            height = height.max(f.h);
+            x += 2 * f.w;
+            texels += (f.w * f.h) as usize;
+            true
+        });
+        Self {
+            size,
+            texels,
+            faces,
+        }
+    }
+
+    pub(super) fn occlusion(&self, surfaces: &[Surface]) -> Vec<u8> {
+        let mut result = Vec::with_capacity(self.texels * 4);
+        let mut moments = Vec::new();
+        for face in &self.faces {
+            let count = (face.w * face.h) as usize;
+            moments.clear();
+            moments.resize(count, Vec4::ZERO);
+            let half = 0.5 * (face.u.abs() * face.size.x + face.v.abs() * face.size.y) + 0.36;
+            for (i, s) in surfaces.iter().enumerate() {
+                if i == (face.key - bricks::CELLS) / 6 {
+                    continue;
+                }
+                let distance = (s.center - face.center).abs() - half;
+                if distance.max_element() > 0.5 * s.size.abs().element_sum() {
+                    continue;
+                }
+                face.contact(s, &mut moments);
+            }
+            for b in &moments {
+                result.extend(pack(0.5 + 0.5 * b.truncate() / (1. + b.w), 1. / (1. + b.w)));
+            }
+        }
+        result
+    }
+
+    pub(super) fn build(
+        &self,
+        grid: Grid,
+        indirect: &[u8],
+        bent: &[u8],
+        contact: &[u8],
+        bricks: &bricks::Layout,
+    ) -> Vec<u8> {
+        let mut pixels = vec![0; (self.size * self.size * 4) as usize];
+        bricks.write_table(&mut pixels);
+        let atlas = pixels.as_chunks_mut::<4>().0;
+        let mut offset = 0;
+        for f in &self.faces {
+            if let Some(slot) = atlas.get_mut(f.key) {
+                *slot = f.descriptor();
+            }
+            f.visit(|i, p| {
+                let at = (f.y as usize + i / f.w as usize) * self.size as usize
+                    + f.x as usize
+                    + i % f.w as usize;
+                let effects = read(contact, offset + i);
+                let mut light = Vec4::ZERO;
+                let mut direction = Vec4::ZERO;
+                grid.interpolate(p, |idx, t| {
+                    light += read(indirect, idx) * t;
+                    direction += read(bent, idx) * t;
+                });
+                let visibility = direction.w;
+                let axis = (direction.truncate() * 2. - 1. + (effects.truncate() * 2. - 1.) * 1.4)
+                    .normalize_or_zero();
+                let ao = effects.w * (0.42 + 0.58 * visibility);
+                if let Some(texel) = atlas.get_mut(at) {
+                    *texel = pack(light.truncate(), light.w);
+                }
+                if let Some(texel) = atlas.get_mut(at + f.w as usize) {
+                    *texel = pack(0.5 + axis * 0.5, ao);
+                }
+            });
+            offset += (f.w * f.h) as usize;
+        }
+        pixels
+    }
+}
+
+fn read(data: &[u8], idx: usize) -> Vec4 {
+    let rgba = data
+        .as_chunks::<4>()
+        .0
+        .get(idx)
+        .copied()
+        .unwrap_or_default();
+    Vec4::from_array(rgba.map(f32::from)) / 255.
+}

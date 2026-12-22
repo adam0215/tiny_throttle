@@ -1,5 +1,7 @@
 //! Static indirect light fields for the game and Studio. All bake work is
 //! confined to scene preparation. Textures are RGBA8 linear, X fastest.
+mod bricks;
+mod charts;
 mod field;
 mod light;
 mod sun;
@@ -50,6 +52,10 @@ impl fmt::Display for Report {
 pub struct Bake {
     pub dims: [u32; 3],
     pub floor_size: u32,
+    pub brick_dims: [u32; 3],
+    pub bricks: Vec<u8>,
+    pub chart_size: u32,
+    pub charts: Vec<u8>,
     pub irradiance: Vec<u8>,
     pub direction: Vec<u8>,
     pub floor: Vec<u8>,
@@ -108,7 +114,19 @@ fn generate(scene: &Scene, sun: Vec3, quality: Quality, cache: Option<&Cache>) -
         },
     };
     let grid = Grid::new(quality);
-    let solids: Vec<_> = scene.batch.surfaces().filter_map(Solid::new).collect();
+    let surfaces: Vec<_> = scene.batch.surfaces().collect();
+    let solids: Vec<_> = surfaces.iter().copied().filter_map(Solid::new).collect();
+    let bricks = bricks::Layout::new(&solids, quality);
+    let charts = charts::Layout::new(&surfaces, quality);
+    let mut contacts = DefaultHasher::new();
+    contacts.write(b"directional-face-ao-v1");
+    contacts.write_u32(charts.size);
+    for s in &surfaces {
+        contacts.write(bytemuck::bytes_of(&s.center.to_array()));
+        contacts.write(bytemuck::bytes_of(&s.size.to_array()));
+        contacts.write(bytemuck::bytes_of(&s.rotation.to_array()));
+        contacts.write_u8(u8::from(s.cylinder));
+    }
 
     // Geometry changes invalidate all stages. Material edits and sun changes
     // reuse the directional field. Only local geometry and lamps affect contact.
@@ -120,7 +138,7 @@ fn generate(scene: &Scene, sun: Vec3, quality: Quality, cache: Option<&Cache>) -
     floor_key.write(b"contact-v1");
     floor_key.write_u32(grid.floor);
     let mut material = DefaultHasher::new();
-    material.write(b"diffuse-v2");
+    material.write(b"diffuse-v3");
     for solid in &solids {
         let extent = [solid.lo.to_array(), solid.hi.to_array()];
         let geometry = bytemuck::bytes_of(&extent);
@@ -150,16 +168,10 @@ fn generate(scene: &Scene, sun: Vec3, quality: Quality, cache: Option<&Cache>) -
 
     let count = grid.probes();
     let floor_bytes = grid.pixels() * 4;
-    let mut direction = stages.resolve(1, shapes.finish(), 5 * count + 4, || {
+    let mut direction = stages.resolve(1, shapes.finish(), 5 * count, || {
         field::visibility(grid, &solids)
     });
-    let mut sky = direction.split_off(4 * count);
-    let refined = sky
-        .get(count..)
-        .and_then(|bytes| bytes.try_into().ok())
-        .map(u32::from_le_bytes)
-        .unwrap_or_default();
-    sky.truncate(count);
+    let sky = direction.split_off(4 * count);
     let irradiance = stages.resolve(2, material.finish(), 4 * count, || {
         light::bounce(grid, &solids, &sky, sun, quality)
     });
@@ -169,16 +181,37 @@ fn generate(scene: &Scene, sun: Vec3, quality: Quality, cache: Option<&Cache>) -
     let floor = stages.resolve(4, composite.finish(), floor_bytes, || {
         light::compose(grid, &irradiance, contact)
     });
+    let mut local = DefaultHasher::new();
+    local.write(b"near-field-v1");
+    local.write_u64(material.finish());
+    local.write_u32(bricks.intervals);
+    let near_light = stages.resolve(5, local.finish(), bricks.size(), || {
+        bricks.build(grid, &solids, &irradiance)
+    });
+    let occlusion = stages.resolve(6, contacts.finish(), charts.texels * 4, || {
+        charts.occlusion(&surfaces)
+    });
+    local.write_u64(contacts.finish());
+    let faces = stages.resolve(
+        7,
+        local.finish(),
+        (charts.size * charts.size * 4) as usize,
+        || charts.build(grid, &irradiance, &direction, &occlusion, &bricks),
+    );
     let report = Report {
         elapsed: start.elapsed(),
-        probes: count,
-        refined: refined as usize,
-        bytes: direction.len() + irradiance.len() + floor.len(),
+        probes: count + bricks.used,
+        refined: bricks.used,
+        bytes: direction.len() + irradiance.len() + floor.len() + near_light.len() + faces.len(),
         ..stages.report
     };
     Bake {
         dims: [grid.width, grid.width, grid.layers],
         floor_size: grid.floor,
+        brick_dims: bricks.dims,
+        bricks: near_light,
+        chart_size: charts.size,
+        charts: faces,
         irradiance,
         direction,
         floor,

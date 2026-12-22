@@ -1,0 +1,50 @@
+@group(0) @binding(16) var fine_light:texture_3d<f32>;
+@group(0) @binding(17) var charts:texture_2d<f32>;
+
+// Fixed prefix of the 2D lightmap stores one address per 4 m cell,
+// followed by six face descriptors per instance in authoring order.
+fn transport_address(index:u32)->vec4f {
+    let edge=textureDimensions(charts).x;
+    return textureLoad(charts,vec2i(vec2u(index%edge,index/edge)),0);
+}
+
+fn transport_light(gi:vec4f,b:vec4f,n:vec3f,weight:f32)->vec3f {
+    let hemisphere=mix(vec3f(0.065,0.139,0.26),vec3f(0.53,0.68,0.90),0.5+0.5*n.z);
+    let sky=(0.22+0.78*gi.a)*(0.91+0.14*dot(n,b.rgb*2.-1.));
+    return mix(hemisphere,(hemisphere*sky+gi.rgb*1.65)*b.a,weight*flight.air.y);
+}
+
+fn bounce(p:vec3f,n:vec3f)->vec3f {
+    let coord=vec3f(field_uv(p.xy),sqrt(max(0.,p.z)/48.));
+    let gi=textureSampleLevel(irradiance,linear_filter,coord,0.);
+    let b=textureSampleLevel(bent,linear_filter,coord,0.);
+    let weight=field_weight(coord.xy)*(1.-smoothstep(0.90,1.,coord.z));
+    let cell=vec3f(coord.xy*48.,max(p.z,0.)*0.25);
+    let at=vec3u(clamp(cell,vec3f(0.),vec3f(47.,47.,11.)));
+    let brick=round(transport_address(at.x+48u*(at.y+48u*at.z))*255.);
+    var local=vec4f(0.);
+    if brick.w>0. {
+        let uvw=brick.xyz*(brick.w+1.)+fract(cell)*brick.w+0.5;
+        local=textureSampleLevel(fine_light,linear_filter,uvw/vec3f(textureDimensions(fine_light)),0.);
+    }
+    let occlusion=(0.42+0.58*b.a)*(1.-local.a);
+    return transport_light(vec4f(gi.rgb+local.rgb*0.5,gi.a),vec4f(b.rgb,occlusion),n,weight);
+}
+
+fn static_bounce(p:vec3f,face_n:vec3f,n:vec3f,local:vec3f,id:u32)->vec3f {
+    let a=abs(local);
+    let axis=select(select(2u,1u,a.y>a.z),0u,a.x>max(a.y,a.z));
+    let key=27648u+id*6u+axis*2u+u32(local[axis]>0.);
+    let desc=pack4x8unorm(transport_address(key));
+    if desc==0u || local.z>1. || choices().y==7u {
+        return bounce(p+face_n*0.12,n);
+    }
+    let pixel=vec2f(vec2u(desc,desc>>11u)&vec2u(2047u));
+    let span=vec2f(vec2u(desc>>22u,desc>>27u)&vec2u(31u));
+    let uv=select(select(local.xy,local.xz,axis==1u),local.yz,axis==0u);
+    let texel=pixel+0.5+saturate(uv+0.5)*span;
+    let dim=vec2f(textureDimensions(charts));
+    let gi=textureSampleLevel(charts,linear_filter,texel/dim,0.);
+    let dir=textureSampleLevel(charts,linear_filter,(texel+vec2f(span.x+1.,0.))/dim,0.);
+    return transport_light(gi,dir,n,1.);
+}
