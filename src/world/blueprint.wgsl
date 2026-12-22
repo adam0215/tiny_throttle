@@ -188,7 +188,7 @@ fn paint(s:Surface)->@location(0) vec4f{
     let layer=select(brush,2u,id==6u || id==10u);
     let dx=dpdx(uv);
     let dy=dpdy(uv);
-    let variance=length(fwidth(face_n));
+    let curvature=length(fwidth(face_n));
     let aa=max(fwidth(surface),vec2f(0.001));
     // Clamp a single trim row to the narrow side of each panel, with a
     // four-texel guard before the next row. Align it to the part, not the lab.
@@ -221,6 +221,7 @@ fn paint(s:Surface)->@location(0) vec4f{
     let micro=(detail.xy-0.5)*select(0.052,0.14,id==6u)+(trim.xy-0.5)*0.45;
     let perturb=select(select(vec3f(micro,0.),vec3f(micro.x,0.,micro.y),a.y>a.z),vec3f(0.,micro),a.x>max(a.y,a.z));
     let n=normalize(face_n+perturb*select(1.,flight.texture.y,edit));
+    let variance=curvature+min(0.35,length(fwidth(n-face_n))*2.5);
     let face=vec2f(select(s.local.y*n.x,-s.local.x*n.y,a.y>0.5),s.local.z-select(0.,2.,s.local.z>1.));
     let scale=vec2f(select(s.size.y,s.size.x,a.y>0.5),s.size.z);
     let edge=(0.5-abs(face))*scale;

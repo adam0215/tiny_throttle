@@ -21,14 +21,22 @@ fn neutral(c:vec3f)->vec3f{
     return mix(color*(mapped/peak),vec3f(mapped),1.-1./(1.+0.15*(peak-mapped)));
 }
 
+// Analytic AgX base transform. Use the Rec.2020 rotated primaries from
+// Blender's OCIO config and a two-sided sigmoid, without a display LUT.
+// Mid grey is ten stops above the floor, 6.5 below the ceiling. Each half
+// has slope 2.4 at grey and reaches its endpoint at the exposure limits.
 fn agx(c:vec3f)->vec3f {
-    // Rec.709 approximation, log2 exposure range -12.47 .. 4.03 stops.
-    let inset=mat3x3f(vec3f(0.84248,0.04233,0.04237),vec3f(0.07843,0.87847,0.07843),vec3f(0.07922,0.07917,0.87914));
-    let outset=mat3x3f(vec3f(1.19688,-0.05290,-0.05297),vec3f(-0.09802,1.15190,-0.09804),vec3f(-0.09903,-0.09896,1.15107));
-    let x=saturate((log2(max(inset*c,vec3f(0.00001)))+12.47393)/16.5);
-    let x2=x*x;
-    let y=x2*x2*(15.5*x2-40.14*x+31.96)+x2*(-6.868*x+0.4298)+0.1191*x-0.00232;
-    return pow(saturate(outset*y),vec3f(2.2));
+    let inset=mat3x3f(vec3f(0.544815,0.140417,0.088810),
+                      vec3f(0.373787,0.754138,0.178872),
+                      vec3f(0.081398,0.105445,0.732318));
+    let outset=mat3x3f(vec3f(1.964887,-0.299313,-0.164353),
+                       vec3f(-0.855988,1.326398,-0.238184),
+                       vec3f(-0.108899,-0.027085,1.402537));
+    let ev=clamp(log2(max(inset*c,vec3f(1e-6)))+2.473931,vec3f(-10.),vec3f(6.5));
+    let x=ev/16.5;
+    let k=select(vec3f(8.739079),vec3f(6.147197),x>vec3f(0.));
+    let curve=0.489437+2.4*x*pow(1.+k*abs(x)*sqrt(abs(x)),vec3f(-2./3.));
+    return saturate(outset*pow(max(curve,vec3f(0.)),vec3f(2.4)));
 }
 
 fn output_light(hdr:vec3f)->vec4f {return vec4f(max(hdr,vec3f(0.)),1.);}
