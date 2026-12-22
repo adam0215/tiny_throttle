@@ -79,31 +79,30 @@ impl Scene {
         }
     }
 
-    pub(super) fn grate(&mut self, c: Vec3) {
-        self.batch
-            .block(c - Vec3::Z * 0.018, vec3(2.4, 1.2, 0.009), RUBBER);
+    pub(super) fn grate(&mut self, c: Vec3, depth: f32) {
+        let scale = vec3(1., 1., depth / 0.045);
+        let mut piece = |p: Vec3, size: Vec3, paint| {
+            self.batch.block(c + p * scale, size * scale, paint);
+        };
+        piece(-Vec3::Z * 0.018, vec3(2.4, 1.2, 0.009), RUBBER);
         for side in [-1., 1.] {
-            self.batch.block(
-                c + Vec3::X * (side * 1.168),
-                vec3(0.064, 1.2, 0.045),
-                ALUMINIUM,
-            );
-            self.batch.block(
-                c + Vec3::Y * (side * 0.568),
+            piece(Vec3::X * (side * 1.168), vec3(0.064, 1.2, 0.045), ALUMINIUM);
+            piece(
+                Vec3::Y * (side * 0.568),
                 vec3(2.272, 0.064, 0.045),
                 ALUMINIUM,
             );
         }
         for i in -10_i16..=10 {
-            self.batch.block(
-                c + vec3(f32::from(i) * 0.108, 0., 0.005),
+            piece(
+                vec3(f32::from(i) * 0.108, 0., 0.005),
                 vec3(0.026, 1.073, 0.034),
                 ZINC,
             );
         }
         for i in -4_i16..=4 {
-            self.batch.block(
-                c + vec3(0., f32::from(i) * 0.118, 0.),
+            piece(
+                vec3(0., f32::from(i) * 0.118, 0.),
                 vec3(2.275, 0.018, 0.026),
                 STEEL,
             );
@@ -126,13 +125,13 @@ impl Scene {
 
     pub(super) fn ground_inlays(&mut self) {
         for side in [-1., 1.] {
-            self.grate(vec3(5., side * 4.68, -0.018));
+            self.grate(vec3(5., side * 4.68, 0.003), 0.006);
             for x in [6., 20., 36., 52.] {
                 self.drain(vec3(x, side * 3.35, 0.0025));
             }
             // Stainless joint lips and inset cats' eyes align with the long straight.
             for x in [12., 28., 44., 60.] {
-                let p = vec3(x, side * 1.37, 0.);
+                let p = vec3(x, side * 1.95, 0.);
                 self.batch
                     .block(p + Vec3::Z * 0.003, vec3(0.184, 0.127, 0.006), ZINC);
                 for sign in [-1., 1.] {
@@ -170,6 +169,26 @@ impl Scene {
                 Quat::from_rotation_y(FRAC_PI_2),
                 RUBBER,
             );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn inlays_stay_above_the_floor_and_clear_of_runway_lenses() {
+        let mut scene = Scene::default();
+        scene.ground_inlays();
+        assert!(scene.obstacles.is_empty());
+        for detail in scene.batch.surfaces() {
+            for x in super::super::LAMPS.into_iter().flatten() {
+                let offset = detail.center - vec3(x, 1.4 * detail.center.y.signum(), 0.);
+                let distance = offset.truncate().length() - detail.size.truncate().length() * 0.5;
+                assert!(distance > 0.125, "covered lens at {x} m");
+            }
+            assert!(detail.center.z + detail.size.z * 0.5 > 0., "buried trim");
         }
     }
 }

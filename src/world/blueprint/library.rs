@@ -45,7 +45,7 @@ impl Scene {
             }
             "Drain" => local.drain(pivot),
             "Pillar" => local.column(Vec3::ZERO, native.x, native.z),
-            "Grate" => local.grate(pivot),
+            "Grate" => local.grate(pivot, native.z),
             "Vent" => local.vent(pivot),
             "Spot" => local.spotlight(pivot, 0.),
             "Channel" => local.channel(pivot),

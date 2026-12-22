@@ -58,8 +58,8 @@ impl Profiles {
         self.indices.extend([a, b, c, a, c, d]);
     }
 
-    // Each face owns four vertices. Bevel triangles reuse those same vertices,
-    // preserving flat faces and interpolating normals only across the chamfer.
+    // Each face owns four vertices. Rounded profiles share its boundary
+    // with an intermediate ring on each edge and a pole on each corner.
     fn block(&mut self, bevel: bool) {
         let mut corners = Vec::with_capacity(48);
         for (u, v) in [(Vec3::X, Vec3::Y), (Vec3::Y, Vec3::Z), (Vec3::Z, Vec3::X)] {
@@ -218,22 +218,33 @@ mod tests {
     use super::*;
     #[test]
     fn all_profiles_have_outward_non_degenerate_triangles() {
+        let mut mesh = Profiles::default();
         for shape in [Shape::Block, Shape::Cylinder, Shape::Sphere, Shape::Hex] {
             for near in [true, false] {
-                let mut mesh = Profiles::default();
-                mesh.profile(shape, near);
-                let (faces, rest) = mesh.indices.as_chunks::<3>();
+                let base = mesh.vertices.len();
+                let range = mesh.profile(shape, near);
+                let indices = mesh.indices.split_at(range.start as usize).1;
+                let (faces, rest) = indices.as_chunks::<3>();
                 assert!(rest.is_empty() && !faces.is_empty());
+                let mut next = base;
                 for face in faces {
                     let [a, b, c] = face.map(|id| {
-                        let Some(v) = mesh.vertices.get(usize::from(id)) else {
+                        let index = usize::from(id);
+                        assert!((base..=next).contains(&index), "first-use order");
+                        next += usize::from(index == next);
+                        let Some(v) = mesh.vertices.get(index) else {
                             unreachable!()
                         };
+                        let normal = Vec3::from_array(v.normal);
+                        assert!(normal.is_normalized());
+                        assert!(normal.dot(Vec3::from_array(v.position)) > 0.);
+                        assert_eq!(v.bevel[3] < 0., !near);
                         Vec3::from_array(v.position)
                             + Vec3::from_array([v.bevel[0], v.bevel[1], v.bevel[2]]) * 0.03
                     });
                     assert!((b - a).cross(c - a).dot(a) > 0.);
                 }
+                assert_eq!(next, mesh.vertices.len(), "unused profile vertices");
             }
         }
     }
