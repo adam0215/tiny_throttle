@@ -1,0 +1,101 @@
+#!/usr/bin/env python3
+"""Build a layer-major GPU texture array from local Poly Haven CC0 exports."""
+import argparse
+import hashlib
+from pathlib import Path
+import struct
+import subprocess
+import tempfile
+
+import numpy as np
+from PIL import Image
+
+ROOT = Path(__file__).resolve().parents[1]
+OUT = ROOT / 'src/world/scans'
+NAMES = (
+    "weathered_brown_planks", "brick_wall_02", "rusty_metal_02", "asphalt_02",
+    "rock_face_03", "leafy_grass", "roof_tiles", "rough_plaster_broken",
+    "brown_mud_leaves_01", "cobblestone_floor_05", "concrete_floor_02", "forrest_ground_01",
+)
+KTX = struct.Struct("<12s14I")
+MAGIC = b"\xabKTX 11\xbb\r\n\x1a\n"
+
+
+def encode(encoder, work, pixels):
+    source, result = work / 'source.ktx', work / 'layer.astc'
+    size = len(pixels)
+    header = KTX.pack(MAGIC, 0x04030201, 0x1401, 1, 0x1908, 0x8058, 0x1908,
+                      size, size, 0, 0, 1, 1, 0, pixels.nbytes)
+    source.write_bytes(header + pixels.tobytes())
+    subprocess.run([encoder, '-cl', source, result, '8x8', '-medium', '-j', '2', '-silent'],
+                   check=True)
+    data = result.read_bytes()[16:]
+    if len(data) != ((size + 7) // 8) ** 2 * 16:
+        raise ValueError(f'Bad ASTC payload for {size}')
+    return data
+
+
+def maps(folder, name, key):
+    def read(channel):
+        source = folder / f'{name}_{channel}.jpg'
+        key.update(source.read_bytes())
+        with Image.open(source) as image:
+            if image.size != (1024, 1024):
+                raise ValueError(f'Need 1k input for {source}')
+            return np.asarray(image.convert('RGB'), dtype=np.float32) / 255.
+    albedo, normal, arm = (read(channel) for channel in ('diff', 'nor_gl', 'arm'))
+    # Diffuse mips are averaged in linear light. Convert to display space
+    # only when packing, keeping occlusion independent of the transfer curve.
+    color = np.dstack((albedo ** 2.2, arm[..., 0]))
+    surface = np.dstack((normal[..., :2], arm[..., 1:] ))
+    return color, surface
+
+
+def chain(plane, diffuse):
+    while True:
+        packed = plane.copy()
+        if diffuse:
+            packed[..., :3] **= (1. / 2.2)
+        yield np.rint(packed.clip(0., 1.) * 255).astype(np.uint8)
+        if len(plane) == 1:
+            break
+        tiles = plane.reshape(len(plane)//2, 2, len(plane)//2, 2, 4)
+        plane = tiles.mean(axis=(1,3))
+        if not diffuse:
+            # Convert disappearing slope energy to microfacet roughness.
+            variance = tiles[..., :2].var(axis=(1, 3)).sum(axis=-1)
+            plane[..., 2] = np.sqrt(plane[..., 2]**2 + 2. * variance).clip(0., 1.)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('folder', type=Path)
+    parser.add_argument('--encoder', default='astcenc')
+    args = parser.parse_args()
+    target = ROOT / 'target/surface-cache'
+    target.mkdir(parents=True, exist_ok=True)
+    version = subprocess.check_output([args.encoder, '-version']).splitlines()[0]
+    outputs = [bytearray(), bytearray()]
+    with tempfile.TemporaryDirectory(dir=target) as scratch:
+        for name in NAMES:
+            key = hashlib.sha256(Path(__file__).read_bytes() + version)
+            planes = maps(args.folder, name, key)
+            files = [target / (key.hexdigest() + suffix) for suffix in ('.blocks', '.rgba')]
+            if not all(p.is_file() for p in files):
+                blocks, fallback = bytearray(), bytearray()
+                for index, plane in enumerate(planes):
+                    for pixels in chain(plane, index == 0):
+                        blocks.extend(encode(args.encoder, Path(scratch), pixels))
+                        if len(pixels) <= 64:
+                            fallback.extend(pixels.tobytes())
+                files[0].write_bytes(blocks)
+                files[1].write_bytes(fallback)
+            for out, path in zip(outputs, files, strict=True):
+                out.extend(path.read_bytes())
+            print(name, flush=True)
+    for data, name in zip(outputs, ['coast.blocks', 'coast.rgba'], strict=True):
+        (OUT / name).write_bytes(data)
+
+
+if __name__ == '__main__':
+    main()
