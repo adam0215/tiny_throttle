@@ -174,7 +174,7 @@ fn noise(p: vec2f) -> f32 {
                mix(hash(i+vec2f(0.,1.)),hash(i+1.),f.x),f.y);
 }
 
-fn sky(ray: vec3f, mist: vec3f) -> vec3f {
+fn clouds(ray: vec3f, mist: vec3f) -> vec3f {
     let dot_sun = saturate(dot(ray,flight.sun.xyz));
     let gradient = pow(saturate(ray.z),0.65);
     var c = mix(mist,vec3f(0.09,0.33,0.66),gradient);
@@ -183,16 +183,27 @@ fn sky(ray: vec3f, mist: vec3f) -> vec3f {
     let cloud_light = mix(vec3f(0.95,0.96,1.),vec3f(1.,0.9,0.76),dot_sun);
     c = mix(c,cloud_light,0.48*smoothstep(0.46,0.84,puff)*smoothstep(0.,0.2,ray.z));
     c += vec3f(1.,0.73,0.39) * (0.25*pow(dot_sun,16.) + 0.48*pow(dot_sun,170.));
-    c = mix(c,vec3f(1.,1.,0.91),smoothstep(0.99946,0.99961,dot_sun));
-    if ray.z<0.21 {
-        let ridge = normalize(ray.xy);
-        let high = 0.028+0.106*noise(ridge*7.) + 0.045*noise(ridge*23.) + 0.015*noise(ridge*84.);
+    return mix(c,vec3f(1.,1.,0.91),smoothstep(0.99946,0.99961,dot_sun));
+}
+
+fn sky(ray: vec3f, mist: vec3f) -> vec3f {
+    // Noise is in [0,1]. Above the sum of each ridge's amplitudes it is invisible.
+    if ray.z >= 0.194 { return clouds(ray,mist); }
+    let ridge = normalize(ray.xy);
+    let near_color = mist*vec3f(0.64,0.74,0.86);
+    let fade = smoothstep(0.,0.08,ray.z);
+    var near_weight = 0.;
+    if ray.z < 0.094 {
         let low = 0.012+0.059*noise(ridge*13.) + 0.017*noise(ridge*48.) + 0.006*noise(ridge*156.);
-        c = mix(c,mist*vec3f(0.82,0.86,0.94),1.-smoothstep(high-0.002,high,ray.z));
-        c = mix(c,mist*vec3f(0.64,0.74,0.86),1.-smoothstep(low-0.002,low,ray.z));
-        c = mix(mist,c,smoothstep(0.,0.08,ray.z));
+        if ray.z <= low-0.002 { return mix(mist,near_color,fade); }
+        near_weight = 1.-smoothstep(low-0.002,low,ray.z);
     }
-    return c;
+    let high = 0.028+0.106*noise(ridge*7.) + 0.045*noise(ridge*23.) + 0.015*noise(ridge*84.);
+    var c = mist*vec3f(0.82,0.86,0.94);
+    if ray.z > high-0.002 {
+        c = mix(clouds(ray,mist),c,1.-smoothstep(high-0.002,high,ray.z));
+    }
+    return mix(mist,mix(c,near_color,near_weight),fade);
 }
 
 fn grid(p:vec2f, aa:vec2f, spacing:f32, width:f32) -> f32 {
@@ -212,15 +223,22 @@ fn ground(p:vec2f, aa:vec2f) -> vec3f {
     var floor_color = vec3f(0.11,0.33,0.59) + vec3f(0.055*tile_value);
     let ink = 0.16*thin + 0.31*regular + 0.66*major + 0.44*ticks;
     floor_color = mix(floor_color,vec3f(0.54,0.9,1.),saturate(ink));
-    // Launch pad concentric survey rings and dashed centreline.
-    let radius = length(p);
+    // Keep launch markings local, including their antialiased edges.
     let width = max(aa.x,aa.y)*0.5;
-    let ring = line(radius-1.6,0.045,width) + line(radius-1.8,0.012,width);
     let axis = abs(p.y);
-    let lane = line(axis-1.4,0.022,aa.y)*smoothstep(0.4,0.43,fract(p.x*0.5));
-    let chevron = line(fract((p.x+axis*0.7)/5.)-0.5,0.035,aa.x/5.)*(1.-smoothstep(0.32,0.38,axis));
-    let paint = max(ring,select(0.,max(lane,chevron),p.x>1.8 && p.x<64.));
-    floor_color = mix(floor_color,vec3f(0.92,0.97,1.),saturate(paint)*(1.-smoothstep(0.12,0.9,width)));
+    if width < 0.9 && axis < 3.25 && p.x > -3. && p.x < 64. {
+        var paint = 0.;
+        if p.x < 3. {
+            let radius = length(p);
+            paint = line(radius-1.6,0.045,width) + line(radius-1.8,0.012,width);
+        }
+        if p.x > 1.8 {
+            let lane = line(axis-1.4,0.022,aa.y)*smoothstep(0.4,0.43,fract(p.x*0.5));
+            let chevron = line(fract((p.x+axis*0.7)/5.)-0.5,0.035,aa.x/5.)*(1.-smoothstep(0.32,0.38,axis));
+            paint = max(paint,max(lane,chevron));
+        }
+        floor_color = mix(floor_color,vec3f(0.92,0.97,1.),saturate(paint)*(1.-smoothstep(0.12,0.9,width)));
+    }
     let sun = visibility(vec3f(p,0.));
     let body = flight.body[3].xyz;
     let hit = body.xy - flight.sun.xy * body.z / flight.sun.z;
