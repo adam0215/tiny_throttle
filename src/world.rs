@@ -4,7 +4,7 @@ mod mesh;
 
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec3};
-use mesh::Geometry;
+use mesh::{Geometry, model::Craft};
 use std::cell::Cell;
 use std::f32::consts::TAU;
 use wgpu::util::DeviceExt;
@@ -13,6 +13,7 @@ pub use mesh::Model;
 
 pub struct View {
     pub showcase: bool,
+    pub fpv: bool,
     pub vp: Mat4,
     pub eye: Vec3,
     pub body: Mat4,
@@ -56,6 +57,9 @@ const SAMPLES: u32 = 4;
 pub struct World {
     obstacles: Vec<frottle_flight::Obstacle>,
     geometry: Geometry,
+    craft: Craft,
+    aircraft: wgpu::RenderPipeline,
+    aircraft_data: wgpu::BindGroup,
     uniforms: wgpu::Buffer,
     depth: wgpu::TextureView,
     color: wgpu::TextureView,
@@ -76,8 +80,7 @@ impl World {
         width: u32,
         height: u32,
     ) -> Self {
-        let mut scene = blueprint::Scene::new();
-        scene.batch.quad();
+        let scene = blueprint::Scene::new();
         let geometry = Geometry::upload(device, scene.batch);
         let sun = Vec3::new(1.0, 0.62, 0.34).normalize();
         let center = Vec3::new(12., 0., 8.);
@@ -93,7 +96,17 @@ impl World {
             contents: bytemuck::bytes_of(&lighting),
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
-        let shader = device.create_shader_module(wgpu::include_wgsl!("world/blueprint.wgsl"));
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("Blueprint and aircraft"),
+            source: wgpu::ShaderSource::Wgsl(
+                concat!(
+                    include_str!("world/blueprint.wgsl"),
+                    "\n",
+                    include_str!("world/craft.wgsl")
+                )
+                .into(),
+            ),
+        });
         let shadows = bake(device, queue, &shader, &uniforms, &geometry);
         let filter = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("Shadow PCF"),
@@ -124,11 +137,15 @@ impl World {
             });
             (pipeline, bindings)
         };
+        let (aircraft, aircraft_data) = pass("craft", "finish");
         let (solid, solid_data) = pass("mesh", "paint");
         let (horizon, horizon_data) = pass("screen", "landscape");
         Self {
             obstacles: scene.obstacles,
             geometry,
+            craft: Craft::new(device, &Model::freestyle(), 1.),
+            aircraft,
+            aircraft_data,
             uniforms,
             lighting,
             rotors: Cell::default(),
@@ -153,9 +170,7 @@ impl World {
 
     /// Only model edits need a new batch. Scenery and its baked shadows stay fixed.
     pub fn set_model(&mut self, device: &wgpu::Device, model: &Model, prop_scale: f32) {
-        let mut batch = blueprint::Scene::new().batch;
-        model.append_to(&mut batch, prop_scale);
-        self.geometry = Geometry::upload(device, batch);
+        self.craft = Craft::new(device, model, prop_scale);
     }
 
     pub fn draw(
@@ -227,13 +242,18 @@ impl World {
         if let Some([width, height]) = viewport {
             pass.set_viewport(0., 0., width, height, 0., 1.);
         }
-        pass.set_pipeline(&self.solid);
-        pass.set_bind_group(0, &self.solid_data, &[]);
-        self.geometry.draw(&mut pass, true);
+        if !view.showcase {
+            pass.set_pipeline(&self.solid);
+            pass.set_bind_group(0, &self.solid_data, &[]);
+            self.geometry.draw(&mut pass);
+        }
         // Infinite plane and sky only shade pixels left uncovered by the scene.
         pass.set_pipeline(&self.horizon);
         pass.set_bind_group(0, &self.horizon_data, &[]);
         pass.draw(0..3, 0..1);
+        pass.set_pipeline(&self.aircraft);
+        pass.set_bind_group(0, &self.aircraft_data, &[]);
+        self.craft.draw(&mut pass, view.fpv && !view.showcase);
     }
 }
 
@@ -304,7 +324,13 @@ fn pipeline(
 ) -> wgpu::RenderPipeline {
     let screen = vertex == "screen";
     let buffers = mesh::layouts();
-    let targets = [fragment.map(|(_, format)| format.into())];
+    let aircraft = vertex == "craft";
+    let parts = [Some(mesh::model::layout())];
+    let targets = [fragment.map(|(_, format)| wgpu::ColorTargetState {
+        format,
+        blend: aircraft.then_some(wgpu::BlendState::ALPHA_BLENDING),
+        write_mask: wgpu::ColorWrites::ALL,
+    })];
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some(vertex),
         layout: None,
@@ -312,7 +338,13 @@ fn pipeline(
             module: shader,
             entry_point: Some(vertex),
             compilation_options: Default::default(),
-            buffers: if screen { &[] } else { &buffers },
+            buffers: if screen {
+                &[]
+            } else if aircraft {
+                &parts
+            } else {
+                &buffers
+            },
         },
         primitive: wgpu::PrimitiveState {
             cull_mode: Some(wgpu::Face::Back),
@@ -382,7 +414,7 @@ fn bake(
         });
         pass.set_pipeline(&pipeline);
         pass.set_bind_group(0, &data, &[]);
-        geometry.draw(&mut pass, false);
+        geometry.draw(&mut pass);
     }
     queue.submit([encoder.finish()]);
     shadow
@@ -419,6 +451,7 @@ fn render_offscreen() -> Result<(), Box<dyn std::error::Error>> {
     let eye = Vec3::new(-1.5, 0., 1.4);
     let camera = View {
         showcase: false,
+        fpv: false,
         vp: directx::perspective(1.2, 640. / 360., 0.007, 1200.)
             * view::look_to_mat4(eye, Vec3::X, Vec3::Z),
         eye,

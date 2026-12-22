@@ -80,7 +80,7 @@ impl Rig {
             (center + back * length, aim, 82_f32)
         } else {
             self.extended = None;
-            let mount = Vec3::new(0.049, 0., 0.032);
+            let mount = Vec3::from(crate::world::Model::FPV_MOUNT_M);
             (
                 center + pose.rotation * mount,
                 pose.rotation * Quat::from_rotation_y(-camera.tilt.to_radians()),
@@ -92,6 +92,7 @@ impl Rig {
             * glam::camera::rh::view::look_to_mat4(eye, aim * Vec3::X, aim * Vec3::Z);
         View {
             showcase: false,
+            fpv: !camera.chase,
             vp,
             eye,
             body: Mat4::from_rotation_translation(pose.rotation, center),

@@ -63,6 +63,7 @@ impl Camera {
         let fov = 2. * (half_height / 0.62).atan();
         View {
             showcase: !blueprint,
+            fpv: false,
             vp: directx::perspective(fov, aspect, 0.007, 1200.)
                 * view::look_at_mat4(eye, center, up),
             eye,

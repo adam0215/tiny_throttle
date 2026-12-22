@@ -41,7 +41,7 @@ struct Instance {
     @location(3) y: vec4f,
     @location(4) z: vec4f,
     @location(5) color: vec4f,
-    @location(6) pivot: vec3f,
+
 }
 
 fn transform(i: Instance) -> mat4x3f {
@@ -65,26 +65,10 @@ struct Surface {
 @vertex
 fn mesh(i: Instance) -> Surface {
     let m = transform(i);
-    var p = m * vec4f(i.p,1.);
+    let p = m * vec4f(i.p,1.);
     let size = vec3f(length(m[0]),length(m[1]),length(m[2]));
-    var n = m * vec4f(i.normal / (size*size),0.);
-    if i.color.w >= 3. && i.color.w < 8. {
-        if i.color.w >= 4. {
-            let index = u32(i.color.w) - 4u;
-            let sign = select(-1.,1.,index == 0u || index == 3u);
-            let phase = flight.phase[index] * sign;
-            let a = vec2f(cos(phase),sin(phase));
-            let spin = mat2x2f(a,vec2f(-a.y,a.x));
-            p = vec3f(spin * (p.xy-i.pivot.xy) + i.pivot.xy, p.z);
-            n = vec3f(spin * n.xy,n.z);
-        }
-        p = (flight.body * vec4f(p,1.)).xyz;
-        n = (flight.body * vec4f(n,0.)).xyz;
-    }
-    var clip = flight.vp * vec4f(p,1.);
-    if flight.eye_showcase.w > 0. && (i.color.w < 3. || i.color.w >= 8.) {
-        clip = vec4f(0.,0.,-1.,1.);
-    }
+    let n = m * vec4f(i.normal / (size*size),0.);
+    let clip = flight.vp * vec4f(p,1.);
     return Surface(clip,p,normalize(n),i.color,i.p,size);
 }
 
@@ -133,20 +117,6 @@ fn paint(s: Surface) -> @location(0) vec4f {
     color *= 0.73 + 0.27*smoothstep(0.,0.65,p.z);
     if tag == 1. { color = mix(color,s.color.rgb,0.5); }
     if tag == 2. { color = s.color.rgb; }
-    if tag>=3. && tag<8. {
-        color += (0.18 + 0.1*direct) * s.color.rgb;
-        color += 0.5*pow(saturate(dot(reflect(ray,n),flight.sun.xyz)),24.);
-    }
-    if flight.eye_showcase.w > 0. {
-        let warm = normalize(vec3f(0.9,-0.36,0.28));
-        let glint = pow(saturate(dot(reflect(ray,n),warm)),12.);
-        let cool = saturate(dot(n,normalize(vec3f(-0.6,0.42,0.85))));
-        let edge_light = pow(1.-saturate(-dot(ray,n)),2.);
-        let light = vec3f(0.28,0.34,0.42) + vec3f(0.62,0.78,1.)*cool;
-        let amber = vec3f(1.,0.61,0.31);
-        color = s.color.rgb * (light + amber*saturate(dot(n,warm)));
-        color += amber * (edge_light*0.55 + glint*0.6);
-    }
     return display(mix(color,haze(ray),fog(length(view))));
 }
 

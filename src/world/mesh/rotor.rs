@@ -1,0 +1,86 @@
+use super::{
+    airframe::{ANODIZED, BLADE, COPPER, GUN, I, RUBBER, TITANIUM, Z},
+    forms::{Builder, radial},
+};
+use frottle_flight::Freestyle;
+use glam::{Quat, Vec3, vec3};
+use std::f32::consts::TAU;
+
+impl Builder {
+    pub(super) fn motor(&mut self, c: Vec3, index: u16) {
+        self.disc(c - 22.8 * Z, I, 13.2, 2.4, GUN);
+        self.disc(c - 16. * Z, I, 7.6, 11., GUN);
+        // Twelve fixed, wound stator teeth under the open rotating bell.
+        for tooth in 0..12 {
+            let axis = radial(tooth, 12);
+            let across = Z.cross(axis);
+            let p = c + axis * 8.6 - Z * 15.3;
+            for k in -2i16..=2 {
+                let center = p + axis * (f32::from(k) * 0.82);
+                self.loft(6, 14, COPPER, |i, j| {
+                    let a = radial(j, 14);
+                    let n = across * a.x + Z * a.y;
+                    let wire = radial(i, 6);
+                    let out = axis * wire.x + n * wire.y;
+                    (
+                        center + across * a.x * 1.93 + Z * a.y * 4.85 + out * 0.49,
+                        out,
+                    )
+                });
+            }
+        }
+        let sign = if index == 0 || index == 3 { 1. } else { -1. };
+        self.rotor = [c.x, c.y, (1. + f32::from(index)) * sign];
+        self.ring(c - 13.6 * Z, I, 13.85, 11.9, 11.6, GUN);
+        self.ring(c - 8.3 * Z, I, 13.96, 12.4, 1.35, ANODIZED);
+        self.ring(c - 18. * Z, I, 13.91, 13.1, 0.38, TITANIUM);
+        for k in 0..7 {
+            let a = radial(k, 7);
+            let q =
+                Quat::from_rotation_z(a.y.atan2(a.x) + 0.26 * sign) * Quat::from_rotation_y(0.28);
+            self.slab(c + 8.8 * a - Z * 6.92, q, vec3(10., 2.55, 1.55), 1., GUN);
+        }
+        self.disc(c - Z * 6., I, 5.75, 4., GUN);
+        self.disc(c - Z * 3.86, I, 5.8, 0.66, TITANIUM);
+        self.disc(c - Z * 0.8, I, 6.6, 5.8, ANODIZED);
+        self.disc(c + 2.52 * Z, I, 5.48, 0.95, GUN);
+        self.turn(c + 4.65 * Z, I, 4.7, 3.8, 6, TITANIUM);
+        self.ring(c + 6.6 * Z, I, 3.92, 2.35, 1.37, GUN);
+        self.disc(c + 7. * Z, I, 2.32, 1.94, TITANIUM);
+        self.turn(c + 8. * Z, I, 1.45, 0.08, 6, RUBBER);
+        for k in 0u16..3 {
+            let theta = f32::from(k) * TAU / 3. + 0.34 + f32::from(index) * 1.23;
+            self.blade(c - Z * 0.8, Quat::from_rotation_z(theta), sign);
+        }
+        self.rotor = [0.; 3];
+    }
+
+    fn blade(&mut self, hub: Vec3, azimuth: Quat, sign: f32) {
+        let radius = Freestyle::PROP_RADIUS_M * 1000.;
+        // Airfoil sections along a swept span. Cosine spacing rounds the tip.
+        let section = |t: f32, angle: f32| {
+            let r = 4.5 + (radius - 4.5) * t;
+            let chord =
+                (3.3 + 4.3 * (t * 3.).min(1.) - 2.1 * t * t) * (1. - t.powi(10)).max(0.).sqrt();
+            let x = angle.cos();
+            let camber = 0.76 * (1. - x * x);
+            let thickness = 0.19 + 0.98 * (1. - t).powi(3) + 0.25 * (1. - t);
+            let pitch = sign * (0.66 - 0.47 * t);
+            let foil = Quat::from_rotation_x(pitch)
+                * vec3(
+                    0.,
+                    x * chord,
+                    camber + angle.sin() * thickness * (1. + 0.37 * x * sign),
+                );
+            vec3(r, -sign * 7.7 * t.powi(3), 1.3 * t - 2.6 * t.powi(4)) + foil
+        };
+        self.loft(16, 26, BLADE, |i, j| {
+            let a = TAU * f32::from(i) / 16.;
+            let t = (f32::from(j) / 26. * 1.55).sin();
+            let chord = section(t, a + 0.01) - section(t, a - 0.01);
+            let span = section((t + 0.001).min(1.), a) - section(t - 0.001, a);
+            let n = chord.cross(span).normalize();
+            (hub + azimuth * section(t, a), azimuth * n)
+        });
+    }
+}
