@@ -73,13 +73,8 @@ fn lane(s: &mut Scene) {
         s.solid([x, 8.666, 1.872], [3.32, 0.352, 0.149], GRANITE);
         s.solid([x, 8.951, 2.029], [3.302, 0.336, 0.154], GRANITE);
     }
-    s.solid([0., 25., 2.139], [155., 4.673, 0.162], SETTS);
+    street::paving(s);
     for side in [-1., 1.] {
-        s.solid(
-            [0., 25. + side * 2.36, 2.162],
-            [155., 0.217, 0.254],
-            GRANITE,
-        );
         s.solid(
             [5. + side * 2.26, 17.598, 2.151],
             [0.155, 10.476, 0.22],
@@ -146,7 +141,8 @@ fn fence(s: &mut Scene, at: Site, length: f32, count: u16) {
 }
 
 fn garden(s: &mut Scene, x: f32, paint: Paint) {
-    let base = Site::new(vec3(x, 29.873, 2.27), 0.);
+    let curb = street::at(x);
+    let base = curb.shifted(vec3(0., 4.938, 0.05), 0.041 * (x * 0.4).sin());
     base.box_at(s, vec3(0., 0., -0.125), vec3(10.941, 4.419, 0.24), GARDEN);
     for sign in [-1., 1.] {
         fence(
@@ -160,7 +156,7 @@ fn garden(s: &mut Scene, x: f32, paint: Paint) {
     for n in 0..15u16 {
         let p = bed.at(vec3(
             0.26 * f32::from(n) - 1.847,
-            0.,
+            0.11 * (f32::from(n) * 3.23).cos(),
             0.373 + 0.117 * (f32::from(n) * 1.48).sin(),
         ));
         s.batch
@@ -176,31 +172,32 @@ fn garden(s: &mut Scene, x: f32, paint: Paint) {
 pub(super) fn build(s: &mut Scene) {
     lane(s);
     gatehouse(s);
-    for (id, (x, y, yaw, paint)) in (0u16..).zip([
-        (-70., 17.415, 0.069, LIME),
-        (-50.89, 17.285, -0.021, RED),
-        (-39., 17.531, 0.07, SNOW),
-        (-23., 17.56, -0.119, BLUE),
-        (-8.04, 17.471, 0.06, LIME),
-        (20., 17.395, -0.091, SAGE),
-        (32., 17.539, 0.021, SNOW),
-        (48., 17.367, -0.025, OCHRE),
-        (60., 17.416, 0.021, LIME),
-        (72.14, 17.669, 0.136, RED),
+    // Lots follow the property boundaries on the cut terrace, with a
+    // pair of shallow cottages making room for the bend and the wash line.
+    for (id, (x, y, yaw, depth, width, eaves, paint)) in (0u16..).zip([
+        (-69.18, 17.65, 0.151, 7.98, 8.67, 5.621, LIME),
+        (-51.63, 16.91, -0.164, 7.37, 6.78, 3.74, RED),
+        (-39.21, 17.19, 0.087, 8.42, 7.38, 4.06, SNOW),
+        (-23.86, 17.84, -0.203, 7.63, 8.26, 3.26, BLUE),
+        (-7.81, 17.42, 0.065, 8.43, 7.17, 5.843, LIME),
+        (19.69, 17.16, -0.178, 7.74, 6.23, 3.761, SAGE),
+        (31.08, 17.64, 0.132, 8.16, 8.31, 3.611, SNOW),
+        (48.71, 18.12, -0.061, 9.02, 7.72, 4.593, OCHRE),
+        (59.18, 17.12, -0.151, 7.23, 6.81, 5.42, LIME),
+        (73.14, 17.66, 0.237, 7.98, 7.25, 3.433, RED),
     ]) {
         let p = Site::new(vec3(x, y, 2.598), FRAC_PI_2 + yaw);
-        let z = if id % 4 == 0 { 5.621 } else { 3.509 };
-        buildings::cottage(s, p, vec3(8.315, 7.56, z), paint, id + 1);
+        buildings::cottage(s, p, vec3(depth, width, eaves), paint, id + 1);
     }
     // Gardens alternate with the landings of stone stairs up to the ridge.
     for (id, (x, paint)) in (0u16..).zip([
-        (-55., LIME),
-        (-39., OCHRE),
+        (-55.72, LIME),
+        (-40.1, OCHRE),
         (-24., RED),
         (-4., SNOW),
         (21., LIME),
         (49., SAGE),
-        (59., OXIDE),
+        (60.66, OXIDE),
     ]) {
         garden(
             s,
@@ -212,12 +209,19 @@ pub(super) fn build(s: &mut Scene) {
             },
         );
         let site = Site::new(
-            vec3(x, 36.918, 4.928),
-            FRAC_PI_2 + 0.043 * (x * 0.114).sin(),
+            vec3(x, 36.874 + 0.72 * (x * 0.42).cos(), 4.928),
+            FRAC_PI_2 + 0.209 * (x * 0.217).sin(),
         );
-        buildings::cottage(s, site, vec3(9.49, 7.268, 3.515), paint, id + 12);
+        let width = 7.26 + 0.713 * (x * 0.536).cos();
+        let height = 3.85 + 0.52 * (x * 0.341).sin();
+        buildings::cottage(s, site, vec3(9.49, width, height), paint, id + 12);
         // Dry-stone foundation with a stepped approach from the garden.
-        site.box_at(s, vec3(0., 0., -1.674), vec3(9.587, 7.452, 3.314), GRANITE);
+        site.box_at(
+            s,
+            vec3(0., 0., -1.674),
+            vec3(9.587, width + 0.184, 3.314),
+            GRANITE,
+        );
         for j in 0..11u16 {
             let dy = 2.664 + f32::from(j) * 0.281;
             site.box_at(

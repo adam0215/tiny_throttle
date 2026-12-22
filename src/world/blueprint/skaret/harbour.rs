@@ -179,6 +179,7 @@ fn painted_row(s: &mut Scene) {
 
             buildings::shed(s, facade, vec3(len, w, h), paint, serial);
             let edge = 4.94 - len - 1.984;
+            boats::alongside(s, serial, Site::new(vec3(x, edge, 1.8), 0.), dz);
             cleat(s, Site::new(vec3(x - 1.9, edge + 0.21, 1.8), 0.));
             if serial % 3 == 0 {
                 ladder(s, Site::new(vec3(x + 1.47, edge, 1.8), 0.));

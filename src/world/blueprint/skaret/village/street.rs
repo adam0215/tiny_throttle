@@ -1,5 +1,65 @@
 use super::*;
 
+// Kinks at the boat ramps and the cut below the chapel. Keep a straight
+// runout opposite the archway where the three lanes share a level crossing.
+const LINE: [(f32, f32); 13] = [
+    (-78., 26.19),
+    (-65.1, 25.63),
+    (-53.4, 24.06),
+    (-40.3, 24.54),
+    (-31., 25.32),
+    (-23.2, 26.18),
+    (-14.2, 25.),
+    (9.5, 25.),
+    (20.2, 23.97),
+    (35.7, 25.12),
+    (47.63, 26.38),
+    (62.56, 24.41),
+    (77.5, 25.53),
+];
+
+pub(super) fn at(x: f32) -> Site {
+    let &[a, b] = LINE
+        .array_windows()
+        .find(|[_, b]| x <= b.0)
+        .unwrap_or_else(|| unreachable!("address beyond the end of the lane"));
+    let slope = (b.1 - a.1) / (b.0 - a.0);
+    Site::new(vec3(x, a.1 + (x - a.0) * slope, 2.22), slope.atan())
+}
+
+pub(super) fn paving(s: &mut Scene) {
+    for (i, &[a, b]) in (0u16..).zip(LINE.array_windows()) {
+        let run = at((a.0 + b.0) * 0.5);
+        let length = (b.0 - a.0).hypot(b.1 - a.1);
+        // Slight steps keep the overlapping inside corners from z-fighting.
+        let z = f32::from(i % 2) * 0.003;
+        run.box_at(
+            s,
+            Vec3::Z * (z - 0.081),
+            vec3(length + 0.67, 4.673, 0.162),
+            SETTS,
+        );
+        for side in [-1., 1.] {
+            run.box_at(
+                s,
+                vec3(0., side * 2.36, z - 0.058),
+                vec3(length + 0.676, 0.217, 0.254),
+                GRANITE,
+            );
+            let grate = run.shifted(vec3(-0.31 * length, side * 2.049, z), 0.);
+            grate.trim(s, Vec3::Z * 0.004, vec3(0.624, 0.372, 0.011), CABLE);
+            for slot in 0..8u16 {
+                grate.trim(
+                    s,
+                    vec3(0.079 * f32::from(slot) - 0.278, 0., 0.014),
+                    vec3(0.043, 0.371, 0.012),
+                    IRON,
+                );
+            }
+        }
+    }
+}
+
 fn laundry(s: &mut Scene, site: Site) {
     for x in [-2.84, 2.84] {
         site.pile(s, vec3(x, 0., -0.121), vec3(x, 0., 2.124), 0.073, TAR);
@@ -139,11 +199,20 @@ pub(super) fn props(s: &mut Scene) {
         Site::new(vec3(40.218, 15.804, 2.21), FRAC_PI_2 + 0.04),
         OXIDE,
     );
-    for x in [-61., -33., -14., 13., 26., 51., 72.] {
-        let lamp = Site::new(vec3(x, 26.857, 2.22), 0.);
-        lamp.pile(s, Vec3::ZERO, Vec3::Z * 3.34, 0.096, SLATE);
-        lamp.rod(s, Vec3::Z * 3.32, Vec3::Z * 3.759, 0.287, LAMP);
-        lamp.trim(s, Vec3::Z * 3.767, vec3(0.477, 0.477, 0.076), SLATE);
-        lamp.trim(s, Vec3::Z * 3.831, vec3(0.324, 0.324, 0.105), SLATE);
+    for (x, post) in [
+        (-61., 3.32),
+        (-33.38, 3.461),
+        (-14., 3.31),
+        (13., 3.78),
+        (26.63, 3.33),
+        (51., 3.58),
+        (72.26, 3.39),
+    ] {
+        let lamp = at(x).shifted(vec3(0., 2.14, 0.), 0.);
+        lamp.pile(s, Vec3::ZERO, Vec3::Z * post, 0.096, SLATE);
+        let cap = lamp.shifted(Vec3::Z * post, 0.);
+        cap.rod(s, -Vec3::Z * 0.02, Vec3::Z * 0.419, 0.287, LAMP);
+        cap.trim(s, Vec3::Z * 0.427, vec3(0.477, 0.477, 0.076), SLATE);
+        cap.trim(s, Vec3::Z * 0.491, vec3(0.324, 0.324, 0.105), SLATE);
     }
 }

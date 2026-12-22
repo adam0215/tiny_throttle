@@ -228,6 +228,27 @@ pub(super) fn tender(s: &mut Scene, at: Site, length: f32, color: Paint) {
     }
 }
 
+/// Register the painter at the actual deck fitting. The boats float at the
+/// common datum even where a carpenter has shimmed an individual platform.
+pub(super) fn alongside(s: &mut Scene, serial: u16, edge: Site, raised: f32) {
+    let (offset, gap, yaw, len, color) = match serial {
+        2 => (2.16, 3.93, 1.99, 4.395, WOOD),
+        3 => (0.193, 3.48, 1.74, 4.187, tint(SNOW, 0.81)),
+        4 => (-2.32, 3.75, 1.24, 3.907, PINE),
+        13 => (-1.88, 3.76, 1.724, 4.762, BLUE),
+        _ => return,
+    };
+    let boat = edge.shifted(vec3(offset, -gap, -edge.origin.z - raised), yaw);
+    tender(s, boat, len, color);
+    let stem = boat.at(vec3(0.482 * len, 0., 0.618));
+    let tie = edge.at(vec3(offset * 0.5, 0.21, 0.09));
+    cleat(s, edge.shifted(vec3(offset * 0.5, 0.21, 0.), 0.));
+    let slack = (stem + tie) * 0.5 - Vec3::Z * 0.164;
+    let rope = Site::new(Vec3::ZERO, 0.);
+    rope.rod(s, stem, slack, 0.024, TAR);
+    rope.rod(s, slack, tie, 0.024, TAR);
+}
+
 pub(super) fn mooring(s: &mut Scene) {
     fishing(s, Site::new(vec3(-40., -9.558, 0.), 0.104), PINE);
     fishing(s, Site::new(vec3(17., -10.113, 0.), PI + 0.08), BLUE);
@@ -256,22 +277,6 @@ pub(super) fn mooring(s: &mut Scene) {
             0.078,
             TAR,
         );
-    }
-    for (x, y, yaw, len, color) in [
-        (-33.38, -9.41, 1.926, 4.395, WOOD),
-        (-29.94, -8.843, 1.701, 4.187, tint(SNOW, 0.81)),
-        (-25.78, -8.512, 1.36, 3.907, PINE),
-        (64.46, -10.376, 1.682, 4.762, BLUE),
-        (68.26, -9.628, 1.977, 4.198, RED),
-    ] {
-        let at = Site::new(vec3(x, y, 0.), yaw);
-        tender(s, at, len, color);
-        let stem = at.at(vec3(0.482 * len, 0., 0.618));
-        let tie = vec3(stem.x + 0.714, -5.451, 1.875);
-        let slack = (stem + tie) * 0.5 - Vec3::Z * 0.164;
-        let rope = Site::new(Vec3::ZERO, 0.);
-        rope.rod(s, stem, slack, 0.024, TAR);
-        rope.rod(s, slack, tie, 0.024, TAR);
     }
     for (x, y, yaw) in [
         (52., -32., 0.313),
