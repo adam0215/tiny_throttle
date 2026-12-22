@@ -1,0 +1,13 @@
+{
+  "name": "hover-power-in-a-vertical-descent",
+  "quad": {},
+  "position_m": [0, 0, 20],
+  "velocity_mps": [0, 0, -8],
+  "segments": [
+    {
+      "ticks": 250,
+      "throttle": 0.3,
+      "expect": {"velocity_mps": [0, 0, -7.91], "tolerance": 0.18, "crashed": false}
+    }
+  ]
+}

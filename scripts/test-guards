@@ -51,10 +51,17 @@ with tempfile.TemporaryDirectory() as tmp:
     run("scripts/check-paths", reject="forbidden path")
 
     run("scripts/check-boundaries")
+    inject("crates/studio/Cargo.toml",
+           'rusqlite = "0.44"',
+           "scripts/check-boundaries", reject="frottle-studio cannot depend on rusqlite")
     inject("crates/frame/Cargo.toml",
            """[target.'cfg(windows)'.dependencies]
-hidden = { package = "tt-workers", path = "../workers" }""",
-           "scripts/check-boundaries", reject="cannot depend on tt-workers")
+hidden = { package = "frottle-workers", path = "../workers" }""",
+           "scripts/check-boundaries", reject="cannot depend on frottle-workers")
+    inject("Cargo.toml",
+           """[target.'cfg(windows)'.dependencies]
+db = { package = "rusqlite", version = "0.44" }""",
+           "scripts/check-boundaries", reject="cannot depend on rusqlite")
     inject("crates/frame/src/lib.rs", "extern crate alloc;",
            "scripts/check-realtime", reject="global memory allocator")
     inject("crates/flight/src/lib.rs", "extern crate std;",
@@ -64,6 +71,6 @@ hidden = { package = "tt-workers", path = "../workers" }""",
     sleep = """use std::thread::sleep as pause;
 pub fn wait() { pause(core::time::Duration::ZERO); }"""
     lint = ["cargo", "clippy", "--locked", "--lib", "-p"]
-    inject("crates/workers/src/lib.rs", sleep, *lint, "tt-workers")
+    inject("crates/workers/src/lib.rs", sleep, *lint, "frottle-workers")
     inject("crates/overlay/src/lib.rs", "extern crate std;\n" + sleep,
-           *lint, "tt-overlay", reject="disallowed method")
+           *lint, "frottle-overlay", reject="disallowed method")

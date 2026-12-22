@@ -1,5 +1,5 @@
 [package]
-name = "tt-lab"
+name = "frottle-lab"
 version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true
@@ -9,7 +9,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-tt-flight.workspace = true
-tt-frame.workspace = true
+frottle-flight.workspace = true
+frottle-frame.workspace = true
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

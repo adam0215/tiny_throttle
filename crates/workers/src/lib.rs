@@ -1,6 +1,11 @@
 //! Blocking device reads, asset preparation and audio setup belong here.
 //! Publish the latest complete sample instead of queueing obsolete control input.
 
+#[cfg(feature = "native")]
+mod devices;
+#[cfg(feature = "native")]
+pub use devices::{Devices, Pad};
+
 use std::sync::atomic::{AtomicU64, Ordering};
 
 #[derive(Default)]
@@ -65,4 +70,25 @@ mod tests {
         assert!(!sticks.publish_xbox(&[32, 0, 1, 14]));
         assert_eq!(sticks.latest(), [i16::MIN, i16::MAX, -1, 0]);
     }
+}
+
+#[cfg(feature = "native")]
+mod storage;
+#[cfg(feature = "native")]
+pub use storage::{Store, hud_font, write_samples};
+
+#[cfg(feature = "studio")]
+pub mod studio;
+
+#[cfg(any(feature = "studio", feature = "native"))]
+pub fn write_capture(
+    name: &str,
+    width: u32,
+    height: u32,
+    rgba: &[u8],
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mut png = png::Encoder::new(std::fs::File::create(name)?, width, height);
+    png.set_color(png::ColorType::Rgba);
+    png.write_header()?.write_image_data(rgba)?;
+    Ok(())
 }

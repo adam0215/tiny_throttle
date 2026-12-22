@@ -45,7 +45,7 @@ pub struct CapacityExceeded;
 /// The visible slice keeps scratch borrowed until the consumer finishes.
 ///
 /// ```compile_fail
-/// use tt_frame::{Bounds, InstanceId, visible};
+/// use frottle_frame::{Bounds, InstanceId, visible};
 /// fn encode(view: Bounds) {
 ///     let mut scratch = [InstanceId(0); 4];
 ///     let ids = visible(view, &[], &mut scratch);

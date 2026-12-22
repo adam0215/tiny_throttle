@@ -1,20 +1,59 @@
 //! Parse once, replay fixed ticks, compare observations at segment boundaries.
 use crate::Result;
+use frottle_flight::{Body, Control, Input, Obstacle, Quad, Tune};
+use frottle_frame::{Bounds, Instance, InstanceId};
 use serde::Deserialize;
 use serde_json::json;
-use tt_flight::{Body, Control};
-use tt_frame::{Bounds, Instance, InstanceId};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Scenario {
     name: String,
+    quad: Option<Setup>,
     position_m: [f32; 3],
     #[serde(default)]
     velocity_mps: [f32; 3],
     #[serde(default)]
     boxes: Vec<BoxSpec>,
     segments: Vec<Segment>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Setup {
+    rates_dps: Option<[f32; 3]>,
+    center_dps: Option<[f32; 3]>,
+    expo: Option<[f32; 3]>,
+    throttle_mid: Option<f32>,
+    throttle_expo: Option<f32>,
+}
+
+impl Setup {
+    fn tune(self) -> Result<Tune> {
+        let defaults = Tune::default();
+        let tune = Tune {
+            rates: self.rates_dps.unwrap_or(defaults.rates),
+            center: self.center_dps.unwrap_or(defaults.center),
+            expo: self.expo.unwrap_or(defaults.expo),
+            throttle_mid: self.throttle_mid.unwrap_or(defaults.throttle_mid),
+            throttle_expo: self.throttle_expo.unwrap_or(defaults.throttle_expo),
+            ..defaults
+        };
+        for ((rate, center), expo) in tune.rates.into_iter().zip(tune.center).zip(tune.expo) {
+            if !(0.0..=2000.).contains(&rate)
+                || !(0.0..=rate).contains(&center)
+                || !(0.0..=1.).contains(&expo)
+            {
+                return Err("invalid quad rates, centre sensitivity or expo".into());
+            }
+        }
+        if !(Tune::MID_RANGE.0..=Tune::MID_RANGE.1).contains(&tune.throttle_mid)
+            || !(Tune::EXPO_RANGE.0..=Tune::EXPO_RANGE.1).contains(&tune.throttle_expo)
+        {
+            return Err("invalid throttle mid or expo".into());
+        }
+        Ok(tune)
+    }
 }
 
 #[derive(Deserialize)]
@@ -32,8 +71,8 @@ struct BoxSpec {
 struct Segment {
     ticks: u32,
     throttle: f32,
-    #[serde(default)]
-    rates_dps: [f32; 3],
+    rates_dps: Option<[f32; 3]>,
+    axes: Option<[f32; 3]>,
     expect: Option<Expected>,
 }
 
@@ -42,6 +81,9 @@ struct Segment {
 struct Expected {
     position_m: Option<[f32; 3]>,
     velocity_mps: Option<[f32; 3]>,
+    body_rates_dps: Option<[f32; 3]>,
+    crashed: Option<bool>,
+    peak_impact_mps: Option<f32>,
     /// World direction of the drone's local +Z axis.
     up: Option<[f32; 3]>,
     forward: Option<[f32; 3]>,
@@ -58,16 +100,49 @@ struct View {
 }
 
 impl Expected {
-    fn verify(&self, tick: u32, body: Body, objects: &[Instance]) -> Result<()> {
+    fn verify(
+        &self,
+        tick: u32,
+        body: Body,
+        objects: &[Instance],
+        quad: Option<&Quad>,
+        peak: f32,
+    ) -> Result<()> {
         if !self.tolerance.is_finite() || self.tolerance < 0. {
             return Err("expected a nonnegative finite tolerance".into());
         }
         let mut checked = false;
+        if self.body_rates_dps.is_some() || self.crashed.is_some() || self.peak_impact_mps.is_some()
+        {
+            let craft = quad.ok_or("quad expectations require a quad setup")?;
+            checked = true;
+            if let Some(expected) = self.crashed
+                && craft.crashed() != expected
+            {
+                return Err(format!(
+                    "tick {tick}: expected crashed={expected}, got {}",
+                    craft.crashed()
+                )
+                .into());
+            }
+            if let Some(expected) = self.peak_impact_mps
+                && (peak - expected).abs() > self.tolerance
+            {
+                return Err(
+                    format!("tick {tick}: expected peak impact {expected}, got {peak}").into(),
+                );
+            }
+        }
         for (field, expected, actual) in [
             ("position_m", self.position_m, body.position_m()),
             ("velocity_mps", self.velocity_mps, body.velocity_mps()),
             ("up", self.up, body.up()),
             ("forward", self.forward, body.forward()),
+            (
+                "body_rates_dps",
+                self.body_rates_dps,
+                quad.map_or([0.; 3], Quad::body_rates_dps),
+            ),
         ] {
             if let Some(target) = expected {
                 checked = true;
@@ -89,8 +164,8 @@ impl Expected {
             let bounds =
                 Bounds::around(body.position_m(), view.radius_m).ok_or("invalid view radius")?;
             let mut scratch = vec![InstanceId::default(); objects.len()];
-            let visible =
-                tt_frame::visible(bounds, objects, &mut scratch).map_err(|_| "view overflow")?;
+            let visible = frottle_frame::visible(bounds, objects, &mut scratch)
+                .map_err(|_| "view overflow")?;
             if !visible
                 .iter()
                 .map(|id| id.0)
@@ -110,16 +185,40 @@ impl Expected {
     }
 }
 
+fn telemetry(
+    quad: Option<&Quad>,
+    boxes: &[Obstacle],
+    peak: f32,
+    first: &[Option<u32>],
+) -> (&'static str, serde_json::Value) {
+    let Some(quad) = quad else {
+        return ("first_contact_ticks", json!(first));
+    };
+    (
+        "quad",
+        json!({
+            "body_rates_dps": quad.body_rates_dps(), "rpm": quad.rpm(),
+            "impact_mps": quad.impact_mps(), "peak_impact_mps": peak,
+            "height_agl_m": quad.height_agl_m(boxes), "crashed": quad.crashed()
+        }),
+    )
+}
+
 pub(super) fn run(bytes: &[u8], trace: bool) -> Result<()> {
     let scenario: Scenario = serde_json::from_slice(bytes)?;
     if scenario.name.trim().is_empty() || scenario.segments.is_empty() {
         return Err("supply a name and at least one segment".into());
     }
-    if scenario.boxes.is_empty() && scenario.segments.iter().all(|s| s.expect.is_none()) {
-        return Err("no assertions: supply an expectation or a map".into());
+    if (scenario.boxes.is_empty() || scenario.quad.is_some())
+        && scenario.segments.iter().all(|s| s.expect.is_none())
+    {
+        return Err("no assertions: supply an expectation".into());
     }
 
     let mut body = Body::new(scenario.position_m, scenario.velocity_mps).ok_or("invalid spawn")?;
+    let tune = scenario.quad.map(Setup::tune).transpose()?;
+    let mut quad = tune.map(|_| Quad::from_body(body));
+    let mut boxes = Vec::new();
     let mut objects = Vec::new();
     let mut ids = std::collections::BTreeSet::new();
     for spec in &scenario.boxes {
@@ -130,38 +229,68 @@ pub(super) fn run(bytes: &[u8], trace: bool) -> Result<()> {
             id: InstanceId(spec.id),
             bounds: Bounds::new(spec.min_m, spec.max_m).ok_or("invalid box")?,
         });
+        if quad.is_some() {
+            if spec.first_contact_tick.is_some() {
+                return Err("use peak_impact_mps or crashed with a quad".into());
+            }
+            boxes.push(Obstacle {
+                min: spec.min_m,
+                max: spec.max_m,
+            });
+        }
     }
 
     let mut tick = 0_u32;
     let mut first = vec![None; objects.len()];
+    let mut peak = 0_f32;
     for segment in scenario.segments {
         if segment.ticks == 0 || segment.ticks > 1_000_000 - tick {
             return Err("expected 1..=1000000 ticks in total and nonempty segments".into());
         }
-        let input = Control::new(segment.throttle, segment.rates_dps).ok_or("invalid controls")?;
+        if (quad.is_none() && segment.axes.is_some())
+            || (quad.is_some() && segment.rates_dps.is_some())
+        {
+            return Err("use axes for a quad and rates_dps for ideal motion".into());
+        }
+        let input = Control::new(segment.throttle, segment.rates_dps.unwrap_or_default())
+            .ok_or("invalid controls")?;
+        let sticks = Input {
+            throttle: segment.throttle,
+            axes: segment.axes.unwrap_or_default(),
+        };
+        if !sticks.axes.iter().all(|v| v.abs() <= 1.) {
+            return Err("stick axes must be in [-1, 1]".into());
+        }
+        peak = 0.;
         for _ in 0..segment.ticks {
             tick += 1;
-            let from = body.position_m();
-            body.step(input);
+            if let (Some(craft), Some(settings)) = (&mut quad, &tune) {
+                craft.step(sticks, settings, &boxes);
+                peak = peak.max(craft.impact_mps());
+                body = craft.body();
+            } else {
+                let from = body.position_m();
+                body.step(input);
+                for (object, contact) in objects.iter().zip(&mut first) {
+                    if contact.is_none() && object.bounds.entry(from, body.position_m()).is_some() {
+                        *contact = Some(tick);
+                    }
+                }
+            }
             if !body.is_finite() {
                 return Err(format!("non-finite state at tick {tick}").into());
             }
-            for (object, contact) in objects.iter().zip(&mut first) {
-                if contact.is_none() && object.bounds.entry(from, body.position_m()).is_some() {
-                    *contact = Some(tick);
-                }
-            }
             if trace {
-                println!(
-                    "{}",
-                    json!({"tick":tick, "position_m":body.position_m(),
+                let (key, data) = telemetry(quad.as_ref(), &boxes, peak, &first);
+                let sample = json!({"tick":tick, "position_m":body.position_m(),
                     "velocity_mps":body.velocity_mps(), "orientation_xyzw":body.orientation_xyzw(),
-                    "first_contact_ticks":first})
-                );
+                    (key):data
+                });
+                println!("{sample}");
             }
         }
         if let Some(expected) = segment.expect {
-            expected.verify(tick, body, &objects)?;
+            expected.verify(tick, body, &objects, quad.as_ref(), peak)?;
         }
     }
 
@@ -174,11 +303,10 @@ pub(super) fn run(bytes: &[u8], trace: bool) -> Result<()> {
             .into());
         }
     }
-    println!(
-        "{}",
-        json!({"ok":true, "name":scenario.name, "ticks":tick,
+    let (key, data) = telemetry(quad.as_ref(), &boxes, peak, &first);
+    let summary = json!({"ok":true, "name":scenario.name, "ticks":tick,
         "position_m":body.position_m(), "velocity_mps":body.velocity_mps(),
-        "orientation_xyzw":body.orientation_xyzw(), "first_contact_ticks":first})
-    );
+        "orientation_xyzw":body.orientation_xyzw(), (key):data});
+    println!("{summary}");
     Ok(())
 }

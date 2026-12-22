@@ -41,10 +41,15 @@ lto = "thin"
 codegen-units = 1
 
 [workspace.dependencies]
-tt-flight = { path = "crates/flight" }
-tt-frame = { path = "crates/frame" }
-tt-overlay = { path = "crates/overlay" }
-tt-workers = { path = "crates/workers" }
+sdl3 = { version = "0.23", features = ["raw-window-handle", "use-pkg-config"] }
+wgpu = { version = "31", default-features = false, features = ["std", "metal", "wgsl"] }
+glam = { version = "0.34" }
+pollster = { version = "0.4" }
+rune = { git = "https://github.com/anomalyco/rune", rev = "d58f7ea879c0fd0757fbf0556172a854e539e528", default-features = false, features = ["cpu-boot", "accessibility", "metal-backend", "retained-paint", "text-edit", "layer-effects", "embedded-fonts", "svg"] }
+frottle-flight = { path = "crates/flight" }
+frottle-frame = { path = "crates/frame" }
+frottle-overlay = { path = "crates/overlay" }
+frottle-workers = { path = "crates/workers" }
 
 [package]
 name = "tiny_throttle"
@@ -57,15 +62,37 @@ publish.workspace = true
 workspace = true
 
 [features]
-native = ["dep:sdl3", "dep:wgpu", "tt-overlay/native", "tt-workers/native"]
+graphics = [
+    "dep:bytemuck", "dep:glam", "dep:pollster", "dep:raw-window-handle",
+    "dep:sdl3", "dep:send_wrapper", "dep:wgpu",
+]
+native = [
+    "graphics", "dep:arrayvec", "dep:fontdue", "dep:serde",
+    "frottle-overlay/native", "frottle-workers/native",
+]
 
 [dependencies]
-tt-flight.workspace = true
-tt-frame.workspace = true
-tt-overlay.workspace = true
-tt-workers.workspace = true
-sdl3 = { version = "0.23", features = ["raw-window-handle", "use-pkg-config"], optional = true }
-wgpu = { version = "31", default-features = false, features = ["std", "metal", "wgsl"], optional = true }
+frottle-flight.workspace = true
+frottle-frame.workspace = true
+frottle-overlay.workspace = true
+frottle-workers.workspace = true
+sdl3 = { workspace = true, optional = true }
+wgpu = { workspace = true, optional = true }
+
+glam = { workspace = true, optional = true }
+bytemuck = { version = "1.25", optional = true, features = ["derive"] }
+send_wrapper = { version = "0.6", optional = true }
+raw-window-handle = { version = "0.6", optional = true }
+arrayvec = { version = "0.7", optional = true }
+serde = { version = "1", optional = true, features = ["derive"] }
+pollster = { workspace = true, optional = true }
+fontdue = { version = "0.9", optional = true }
 
 [dev-dependencies]
 allocation-counter = "0.8"
+
+[profile.dev.package.tiny_throttle]
+opt-level = 2
+
+[profile.dev.package.frottle-flight]
+opt-level = 2

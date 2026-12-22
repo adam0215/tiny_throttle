@@ -46,3 +46,10 @@ mod tests {
         assert_eq!(Overlay::Visible.draw(&mut paint), Some(1));
     }
 }
+
+#[cfg(feature = "native")]
+extern crate alloc;
+#[cfg(feature = "native")]
+mod panel;
+#[cfg(feature = "native")]
+pub use panel::{MenuLayer, Panel, Row};

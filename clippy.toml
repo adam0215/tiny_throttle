@@ -1,4 +1,4 @@
-# Resolved by Clippy, including renamed imports. Only tt-workers may block.
+# Resolved by Clippy, including renamed imports. Only frottle-workers may block.
 disallowed-methods = [
     "std::fs::read", "std::fs::read_to_string", "std::fs::read_dir",
     "std::fs::write", "std::fs::metadata", "std::fs::canonicalize",

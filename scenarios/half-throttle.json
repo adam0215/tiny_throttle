@@ -1,0 +1,12 @@
+{
+  "name": "half-stick-punch-from-rest",
+  "quad": {},
+  "position_m": [0, 0, 60],
+  "segments": [
+    {
+      "ticks": 125,
+      "throttle": 0.5,
+      "expect": {"velocity_mps": [0, 0, 3.1], "tolerance": 0.1, "crashed": false}
+    }
+  ]
+}

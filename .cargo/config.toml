@@ -1,2 +1,7 @@
 [alias]
-lab = "run --locked --quiet -p tt-lab --"
+studio = "run --locked --quiet -p frottle-studio --"
+fly = "run --locked --quiet --features native --"
+lab = "run --locked --quiet -p frottle-lab --"
+
+[build]
+jobs = 3

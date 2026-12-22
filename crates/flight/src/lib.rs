@@ -1,8 +1,16 @@
 //! Fixed simulation time. The caller supplies elapsed time, never an arbitrary physics delta.
 #![no_std]
+mod acro;
+mod contact;
 mod motion;
+mod propulsion;
+mod quad;
 
+pub use acro::{Gains, Input, Tune};
+pub use contact::Obstacle;
 pub use motion::{Body, Control, GRAVITY};
+pub use propulsion::Freestyle;
+pub use quad::Quad;
 
 use core::time::Duration;
 
@@ -18,8 +26,8 @@ pub struct Clock {
 /// Only Clock can issue steps. Consuming a batch prevents accidental double integration.
 ///
 /// ```compile_fail
-/// let mut clock = tt_flight::Clock::default();
-/// let batch = clock.advance(tt_flight::STEP);
+/// let mut clock = frottle_flight::Clock::default();
+/// let batch = clock.advance(frottle_flight::STEP);
 /// for _ in batch {}
 /// for _ in batch {}
 /// ```
@@ -32,6 +40,11 @@ pub struct Steps {
 }
 
 impl Clock {
+    /// Blend from the previous to the current fixed step at display time.
+    pub fn alpha(&self) -> f32 {
+        self.remainder.as_secs_f32() / STEP.as_secs_f32()
+    }
+
     pub fn advance(&mut self, elapsed: Duration) -> Steps {
         let total = self.remainder.saturating_add(elapsed);
         let budget = STEP.saturating_mul(u32::from(MAX_STEPS));
@@ -71,6 +84,15 @@ mod tests {
             .into_iter()
             .flat_map(|ms| clock.advance(Duration::from_millis(ms)));
         assert!(ticks.eq([STEP; 20]));
+    }
+
+    #[test]
+    fn interpolation_stays_between_ticks() {
+        let mut clock = Clock::default();
+        assert_eq!(clock.advance(Duration::from_millis(3)).count(), 1);
+        assert_eq!(clock.alpha(), 0.5);
+        assert_eq!(clock.advance(Duration::from_millis(1)).count(), 1);
+        assert_eq!(clock.alpha(), 0.);
     }
 
     #[test]

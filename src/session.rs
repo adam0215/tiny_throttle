@@ -1,0 +1,340 @@
+use crate::{
+    camera::{Pose, Rig},
+    controls::{self, Buttons},
+    menu::{Action, Menu, Settings, quick_camera},
+    world::View,
+};
+use frottle_flight::{Clock, Obstacle, Quad};
+use glam::Vec3;
+use std::time::Duration;
+
+pub(crate) const RESPAWN_SECONDS: f32 = 3.;
+
+pub(crate) struct Session {
+    pub settings: Settings,
+    pub menu: Option<Menu>,
+    pub started: bool,
+    pub quad: Quad,
+    pub crash: f32,
+    pub save_hold: f32,
+    pub notice: Option<(&'static str, f32)>,
+    pub sticks: [f32; 4],
+    pub impact: f32,
+    pub dropped: Duration,
+    pub height: f32,
+    clock: Clock,
+    previous: Pose,
+    rig: Rig,
+    time: f32,
+    awaiting_idle: bool,
+    saving: bool,
+}
+
+fn spawn(s: Settings) -> Quad {
+    let (position, yaw) = s.spawn.unwrap_or(([0., 0., 0.12], 0.));
+    Quad::new(position, yaw)
+}
+
+impl Session {
+    pub(crate) fn new(mut settings: Settings) -> Self {
+        settings.validate();
+        let quad = spawn(settings);
+        Self {
+            settings,
+            menu: Some(Menu::default()),
+            started: false,
+            quad,
+            clock: Clock::default(),
+            previous: Pose::from(&quad),
+            rig: Rig::default(),
+            time: 0.,
+            crash: 0.,
+            notice: None,
+            save_hold: 0.,
+            sticks: [0.; 4],
+            impact: 0.,
+            dropped: Duration::ZERO,
+            awaiting_idle: true,
+            saving: false,
+            height: quad.position_m()[2],
+        }
+    }
+    pub(crate) fn pause(&mut self, reason: Option<&'static str>) {
+        if reason.is_some() {
+            self.awaiting_idle = true;
+        }
+        if self.menu.is_none() || reason.is_some() {
+            self.menu = Some(Menu {
+                message: reason,
+                ..Menu::default()
+            });
+        }
+        self.saving = false;
+        self.save_hold = 0.;
+    }
+    pub(crate) fn speed(&self) -> f32 {
+        Vec3::from(self.quad.velocity_mps()).length()
+    }
+
+    fn reset(&mut self) {
+        self.quad = spawn(self.settings);
+        self.previous = Pose::from(&self.quad);
+        self.clock = Clock::default();
+        self.rig = Rig::default();
+        self.height = self.quad.position_m()[2];
+        self.crash = 0.;
+        self.awaiting_idle = true;
+        self.save_hold = 0.;
+        self.saving = false;
+        self.notice = None;
+    }
+
+    fn set_spawn(&mut self, boxes: &[Obstacle]) {
+        let pose = Pose::from(&self.quad);
+        let mut p = pose.position;
+        p.z = p.z.max(0.12);
+        // Level respawn needs horizontal clearance even when saved while banked.
+        if boxes.iter().any(|b| {
+            let lo = Vec3::from(b.min) - Vec3::new(0.22, 0.22, 0.044);
+            let hi = Vec3::from(b.max) + Vec3::new(0.22, 0.22, 0.044);
+            p.cmpge(lo).all() && p.cmple(hi).all()
+        }) {
+            self.notice = Some(("Move clear of obstacles", 1.5));
+        } else {
+            self.settings.spawn = Some((p.into(), pose.yaw()));
+            self.notice = Some(("Spawn saved", 1.5));
+        }
+    }
+
+    // Consume UI edges before stepping. A resume frame never inherits paused time.
+    pub(crate) fn update(
+        &mut self,
+        dt: Duration,
+        buttons: Buttons,
+        raw: Option<[f32; 4]>,
+        boxes: &[Obstacle],
+    ) -> bool {
+        use controls::{A, DOWN, LEFT, MENU, RIGHT, UP, VIEW, X, Y};
+        let key = buttons.pressed;
+        self.impact = 0.;
+        self.dropped = Duration::ZERO;
+        if let Some(menu) = &mut self.menu {
+            match menu.handle(key, &mut self.settings, raw) {
+                Action::Fly => {
+                    self.menu = None;
+                    self.started = true;
+                }
+                Action::Quit => return false,
+                Action::Stay => {}
+            }
+            return true;
+        }
+        if key & MENU != 0 {
+            self.pause(None);
+            return true;
+        }
+        if key & X != 0 {
+            self.reset();
+        }
+        let elapsed = dt.as_secs_f32().min(0.1);
+        self.sticks = buttons.sticks;
+        self.notice = self
+            .notice
+            .and_then(|(text, t)| (t > elapsed).then_some((text, t - elapsed)));
+        if key & VIEW != 0 {
+            self.settings.hud = !self.settings.hud;
+        }
+        if key & Y != 0 {
+            self.settings.camera.chase = !self.settings.camera.chase;
+        }
+        if key & (Y | UP | DOWN) != 0 || (self.settings.camera.chase && key & (LEFT | RIGHT) != 0) {
+            quick_camera(&mut self.settings, key);
+            self.notice = Some(("Camera", 1.5));
+        }
+        if key & A != 0 {
+            self.saving = true;
+        }
+        if buttons.held & A == 0 || self.quad.crashed() {
+            self.saving = false;
+            self.save_hold = 0.;
+        }
+        if self.saving {
+            self.save_hold += elapsed;
+            if self.save_hold >= 1. {
+                self.set_spawn(boxes);
+                self.saving = false;
+                self.save_hold = 0.;
+            }
+        }
+        if self.crash > 0. {
+            self.crash -= elapsed;
+            if self.crash <= 0. {
+                self.reset();
+            }
+        }
+        if self.awaiting_idle {
+            if buttons.input.throttle > 0.02 {
+                self.notice = Some(("THROTTLE LOCK", 0.15));
+                return true;
+            }
+            self.awaiting_idle = false;
+        }
+        let tune = self.settings.tune();
+        let steps = self.clock.advance(dt);
+        self.dropped = steps.dropped;
+        for step in steps {
+            self.previous = Pose::from(&self.quad);
+            self.quad.step(buttons.input, &tune, boxes);
+            self.time += step.as_secs_f32();
+            self.impact = self.impact.max(self.quad.impact_mps());
+            if self.crash == 0. && self.quad.crashed() {
+                self.crash = RESPAWN_SECONDS;
+            }
+        }
+        self.height = self.quad.height_agl_m(boxes);
+        true
+    }
+
+    pub(crate) fn view(&mut self, aspect: f32, obstacles: &[Obstacle], dt: f32) -> View {
+        let pose = self
+            .previous
+            .blend(Pose::from(&self.quad), self.clock.alpha());
+        let camera = self.settings.camera;
+        if !self.started {
+            let lens = crate::camera::Camera {
+                tilt: 0.,
+                fov: 51.,
+                ..Default::default()
+            };
+            let overview = Pose {
+                position: Vec3::new(-0.74, 0., 1.4),
+                rotation: glam::Quat::IDENTITY,
+            };
+            let mut view = self.rig.view(lens, overview, obstacles, aspect, 0.);
+            let angle = glam::Quat::from_rotation_z(2.42)
+                * glam::Quat::from_rotation_y(0.65)
+                * glam::Quat::from_rotation_x(0.04);
+            view.body = glam::Mat4::from_rotation_translation(angle, Vec3::new(0., -0.14, 1.435));
+            view.showcase = true;
+            return view;
+        }
+        let mut view = self.rig.view(
+            camera,
+            pose,
+            obstacles,
+            aspect,
+            if self.menu.is_some() { 0. } else { dt },
+        );
+        view.rpm = self.quad.rpm();
+        view.time = self.time;
+        view
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use controls::{A, MENU, UP, X, Y};
+    fn key(s: &mut Session, k: u16) {
+        s.update(
+            Duration::from_millis(16),
+            Buttons {
+                pressed: k,
+                held: k,
+                ..Buttons::default()
+            },
+            None,
+            &[],
+        );
+    }
+    #[test]
+    fn pause_preserves_motion_and_cameras_are_independent() {
+        let mut s = Session::new(Settings::default());
+        key(&mut s, A);
+        key(&mut s, UP);
+        key(&mut s, Y);
+        key(&mut s, UP);
+        assert_eq!(s.settings.camera.tilt, 26.);
+        assert_eq!(s.settings.camera.boom, 19.);
+        key(&mut s, MENU);
+        let z = s.quad.position_m();
+        s.update(Duration::from_secs(60), Buttons::default(), None, &[]);
+        key(&mut s, A);
+        assert_eq!(z, s.quad.position_m());
+        key(&mut s, 0);
+        assert_ne!(z, s.quad.position_m());
+    }
+
+    #[test]
+    fn crash_timer_can_be_skipped_and_freezes_in_menu() {
+        let mut s = Session::new(Settings {
+            spawn: Some(([0., 0., 8.], 0.)),
+            ..Settings::default()
+        });
+        key(&mut s, A);
+        for _ in 0..110 {
+            key(&mut s, 0);
+        }
+        let t = s.crash;
+        assert!(t > 2.);
+        key(&mut s, MENU);
+        for _ in 0..200 {
+            key(&mut s, 0);
+        }
+        assert_eq!(s.crash, t);
+        key(&mut s, A);
+        key(&mut s, X);
+        assert!(!s.quad.crashed());
+        assert!(s.height > 7.);
+        for _ in 0..280 {
+            key(&mut s, 0);
+        }
+        assert!(!s.quad.crashed());
+        assert!(s.height > 6.);
+    }
+
+    #[test]
+    fn hold_saves_a_level_spawn_only_when_clear() {
+        let mut s = Session::new(Settings::default());
+        key(&mut s, A);
+        let hold = Buttons {
+            held: A,
+            ..Default::default()
+        };
+        for _ in 0..80 {
+            s.update(Duration::from_millis(16), hold, None, &[]);
+        }
+        assert!(s.settings.spawn.is_none(), "Resume must not start a hold");
+        s.quad = Quad::new([2., 3., 1.], 0.5);
+        let obstacle = Obstacle {
+            min: [1., 2., 0.],
+            max: [3., 4., 2.],
+        };
+        s.set_spawn(&[obstacle]);
+        assert!(s.settings.spawn.is_none());
+        key(&mut s, A);
+        for _ in 0..70 {
+            s.update(Duration::from_millis(16), hold, None, &[]);
+        }
+        let ([x, y, _], yaw) = s.settings.spawn.unwrap_or_default();
+        assert_eq!([x, y], [2., 3.]);
+        assert!((yaw - 0.5).abs() < 0.001);
+        assert_eq!(spawn(s.settings).velocity_mps(), [0.; 3]);
+    }
+
+    #[test]
+    fn disconnect_requires_idle_before_rearming() {
+        let mut s = Session::new(Settings::default());
+        key(&mut s, A);
+        key(&mut s, 0);
+        s.pause(Some("Controller disconnected"));
+        key(&mut s, A);
+        let mut throttle = Buttons::default();
+        throttle.input.throttle = 1.;
+        s.update(Duration::from_millis(16), throttle, None, &[]);
+        assert_eq!(s.quad.rpm(), [0.; 4]);
+        key(&mut s, 0);
+        s.update(Duration::from_millis(16), throttle, None, &[]);
+        assert!(s.quad.rpm().iter().all(|v| *v > 0.));
+    }
+}

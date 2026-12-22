@@ -1,0 +1,166 @@
+mod input;
+mod layer;
+mod panel;
+mod preview;
+
+use frottle_workers::studio::{self, Action};
+use input::Input;
+use layer::Layer;
+use preview::{HELP, STOCK_MM};
+use std::time::Instant;
+use tiny_throttle::world::{Model, World};
+
+type Error = Box<dyn std::error::Error>;
+
+fn main() -> Result<(), Error> {
+    let command = std::env::args().skip(1).collect::<Vec<_>>().join(" ");
+    match command.as_str() {
+        "" => run()?,
+        "--help" | "help" => println!("{HELP}"),
+        _ => println!("{}", studio::send(&command)?),
+    }
+    Ok(())
+}
+
+fn run() -> Result<(), Error> {
+    let requests = studio::start()?;
+    let sdl = sdl3::init()?;
+    let video = sdl.video()?;
+    let mut window = video
+        .window("Frottle Studio", 1180, 720)
+        .high_pixel_density()
+        .position_centered()
+        .resizable()
+        .build()?;
+    window.set_minimum_size(760, 560)?;
+    let mut events = sdl.event_pump()?;
+    let instance = wgpu::Instance::default();
+    let mut surface = tiny_throttle::surface(&instance, &window)?;
+    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+        compatible_surface: Some(&surface),
+        ..Default::default()
+    }))?;
+    let (device, queue) = pollster::block_on(adapter.request_device(&Default::default()))?;
+    let (w, h) = window.size_in_pixels();
+    let mut config = surface
+        .get_default_config(&adapter, w, h)
+        .ok_or("Unsupported Metal surface")?;
+    config.format = wgpu::TextureFormat::Bgra8UnormSrgb;
+    config.desired_maximum_frame_latency = 1;
+    surface.configure(&device, &config);
+    let mut world = World::new(&device, &queue, config.format, w, h);
+    let mut layer = Layer::new(&device, config.format);
+    let mut input = Input::default();
+    let mut model = Model::freestyle();
+    let mut revision = 0;
+    let mut applied = Some(STOCK_MM);
+    let mut dirty = true;
+    let mut previous = Instant::now();
+
+    loop {
+        let now = Instant::now();
+        input.panel.preview.advance((now - previous).as_secs_f32());
+        previous = now;
+        let old = input.panel;
+        for event in events.poll_iter() {
+            dirty |= matches!(event, sdl3::event::Event::Window { .. });
+            if !input.event(event, window.size()) {
+                return Ok(());
+            }
+        }
+        let mut capture = None;
+        if let Ok(request) = requests.try_recv() {
+            let p = &mut input.panel.preview;
+            let response = match request.action {
+                Action::Command(cmd) if cmd == "quit" => {
+                    let _ = request.reply.send(Ok("Closed".into()));
+                    return Ok(());
+                }
+                Action::Command(cmd) if cmd == "capture" => {
+                    capture = Some(request.reply.clone());
+                    None
+                }
+                Action::Command(cmd) => Some(p.command(&cmd)),
+                Action::Model(data) => Some(
+                    Model::decode(&data)
+                        .map(|new| {
+                            model = new;
+                            revision += 1;
+                            applied = None;
+                            dirty = true;
+                        })
+                        .map_err(String::from),
+                ),
+            };
+            if let Some(result) = response {
+                let _ = request.reply.send(result.map(|()| p.state(revision)));
+            }
+        }
+        let p = input.panel.preview;
+        dirty |= input.panel != old || p.rpm > 0.;
+        let (width, height) = window.size_in_pixels();
+        if width == 0 || height == 0 || (!dirty && capture.is_none()) {
+            sdl3::timer::delay(24);
+            continue;
+        }
+        if (width, height) != (config.width, config.height) {
+            config.width = width;
+            config.height = height;
+            surface.configure(&device, &config);
+            world.resize(&device, width, height);
+        }
+        if applied != Some(p.diameter) {
+            world.set_model(&device, &model, p.diameter / STOCK_MM);
+            applied = Some(p.diameter);
+        }
+        layer.update(&queue, input.panel)?;
+        let panel_width = (panel::WIDTH * width as f32 / window.size().0 as f32).round();
+        let viewport = [width as f32 - panel_width, height as f32];
+        let view = p.camera.view(viewport, p.blueprint);
+        let draw = |texture: &wgpu::Texture| {
+            let target = texture.create_view(&Default::default());
+            let mut encoder = device.create_command_encoder(&Default::default());
+            world.preview(&queue, &mut encoder, &target, &view, p.phase, viewport);
+            layer.draw(&mut encoder, &target, panel_width);
+            queue.submit([encoder.finish()]);
+        };
+
+        if let Some(reply) = capture {
+            let image = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("Studio capture"),
+                size: wgpu::Extent3d {
+                    width,
+                    height,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: config.format,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+                view_formats: &[],
+                texture_binding_view_dimension: None,
+            });
+            draw(&image);
+            let path = "target/studio.png";
+            let result = tiny_throttle::readback::rgba(&instance, &device, &queue, &image)
+                .and_then(|pixels| frottle_workers::write_capture(path, width, height, &pixels));
+            let _ = reply.send(result.map(|()| path.into()).map_err(|e| e.to_string()));
+            continue;
+        }
+        use wgpu::CurrentSurfaceTexture as Current;
+        match surface.get_current_texture() {
+            Current::Success(frame) | Current::Suboptimal(frame) => {
+                draw(&frame.texture);
+                queue.present(frame);
+                dirty = false;
+            }
+            Current::Lost | Current::Outdated => {
+                surface = tiny_throttle::surface(&instance, &window)?;
+                surface.configure(&device, &config);
+            }
+            Current::Occluded | Current::Timeout => sdl3::timer::delay(50),
+            Current::Validation => return Err("Metal surface validation failed".into()),
+        }
+    }
+}

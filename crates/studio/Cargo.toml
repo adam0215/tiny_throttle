@@ -1,0 +1,20 @@
+[package]
+name = "frottle-studio"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+tiny_throttle = { path = "../..", features = ["graphics"] }
+frottle-workers = { workspace = true, features = ["studio"] }
+frottle-flight.workspace = true
+frottle-overlay = { workspace = true, features = ["native"] }
+glam.workspace = true
+pollster.workspace = true
+rune.workspace = true
+sdl3.workspace = true
+wgpu.workspace = true

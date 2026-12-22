@@ -8,7 +8,7 @@ rustfmt --edition 2024 --check scripts/no-heap.rs
 scripts/check-realtime
 cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
 cargo test --locked --workspace --all-features
-cargo run --locked --features native
+cargo run --locked --features native -- --smoke
 cargo lab check
 cargo test --locked --release --test frame_budget -- --ignored --nocapture
 scripts/test-guards

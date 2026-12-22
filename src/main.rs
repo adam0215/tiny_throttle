@@ -1,14 +1,47 @@
-//! A hardware-independent smoke test until the window host is ready.
+#[cfg(feature = "native")]
+mod hud;
+#[cfg(feature = "native")]
+type Error = Box<dyn std::error::Error>;
+#[cfg(feature = "native")]
+mod camera;
+#[cfg(feature = "native")]
+mod controls;
+#[cfg(feature = "native")]
+mod menu;
+#[cfg(feature = "native")]
+mod metrics;
+#[cfg(feature = "native")]
+mod session;
+#[cfg(feature = "native")]
+use tiny_throttle::world;
 #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
 compile_error!("Tiny Throttle targets Apple Silicon Macs.");
 
+use frottle_frame::{Bounds, Instance, InstanceId};
 use std::time::Duration;
-use tt_frame::{Bounds, Instance, InstanceId};
 
-fn main() -> Result<(), &'static str> {
-    let ticks = tt_flight::Clock::default().advance(Duration::from_secs(1) / 60);
-    let sticks = tt_workers::Sticks::default();
-    let menu = tt_overlay::Overlay::default();
+#[cfg(feature = "native")]
+mod host;
+#[cfg(feature = "native")]
+mod rehearsal;
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(feature = "native")]
+    match std::env::args().nth(1).as_deref() {
+        Some("--smoke") => {}
+        Some("--capture") => return rehearsal::run(false),
+        Some("--bench") => return rehearsal::run(true),
+        Some("--window-test") => return host::play(true),
+        None => return host::play(false),
+        Some(_) => return Err("Use --smoke, --window-test, --capture or --bench".into()),
+    }
+    smoke().map_err(Into::into)
+}
+
+fn smoke() -> Result<(), &'static str> {
+    let ticks = frottle_flight::Clock::default().advance(Duration::from_secs(1) / 60);
+    let sticks = frottle_workers::Sticks::default();
+    let menu = frottle_overlay::Overlay::default();
 
     let bounds = Bounds::new([-1.; 3], [1.; 3]).ok_or("invalid bounds")?;
     let scene = [Instance {
@@ -16,7 +49,7 @@ fn main() -> Result<(), &'static str> {
         bounds,
     }];
     let mut buffer = [InstanceId::default(); 1];
-    let ids = tt_frame::visible(bounds, &scene, &mut buffer).map_err(|_| "frame overflow")?;
+    let ids = frottle_frame::visible(bounds, &scene, &mut buffer).map_err(|_| "frame overflow")?;
 
     println!(
         "Tiny Throttle · synthetic frame · {} steps · {} visible · menu {} · sticks {:?}",
@@ -33,7 +66,7 @@ fn main() -> Result<(), &'static str> {
                 wgpu::Instance::enabled_backend_features().bits() == wgpu::Backends::METAL.bits()
             )
         };
-        let usb = tt_workers::probe_native()?;
+        let usb = frottle_workers::probe_native()?;
         println!(
             "SDL {} · wgpu Metal · libusb {}.{}.{}",
             sdl3::version::version(),

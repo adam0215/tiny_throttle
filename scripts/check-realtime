@@ -6,7 +6,7 @@ import subprocess
 import tempfile
 
 root = Path(__file__).resolve().parents[1]
-kernels = ("tt-flight", "tt-frame")
+kernels = ("frottle-flight", "frottle-frame")
 with tempfile.TemporaryDirectory() as tmp:
     for profile in ("dev", "release"):
         args = ["cargo", "build", "--locked", "--profile", profile, "--lib", "--message-format=json"]

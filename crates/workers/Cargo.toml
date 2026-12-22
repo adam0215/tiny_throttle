@@ -1,5 +1,5 @@
 [package]
-name = "tt-workers"
+name = "frottle-workers"
 version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true
@@ -9,10 +9,15 @@ publish.workspace = true
 workspace = true
 
 [features]
-native = ["dep:rusb", "dep:kira", "dep:rapier3d", "dep:gltf"]
+studio = ["dep:png"]
+native = ["dep:rusqlite", "dep:serde", "dep:serde_json", "dep:png", "dep:rusb", "dep:kira", "dep:rapier3d", "dep:gltf"]
 
 [dependencies]
 rusb = { version = "0.9", features = ["vendored"], optional = true }
 kira = { version = "0.12", default-features = false, features = ["cpal", "wav", "pcm"], optional = true }
 rapier3d = { version = "0.36", optional = true }
 gltf = { version = "1.4", default-features = false, features = ["utils", "names"], optional = true }
+rusqlite = { version = "0.44", optional = true }
+serde = { version = "1", optional = true }
+serde_json = { version = "1", optional = true }
+png = { version = "0.18", optional = true }

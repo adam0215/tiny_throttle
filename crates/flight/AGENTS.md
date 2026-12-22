@@ -1,0 +1,14 @@
+# Flight kernel
+
+`Quad::step` in `src/quad.rs` advances the playable aircraft and `cargo lab` by one fixed tick. `Body::step` in `motion.rs` integrates both physical and ideal controls.
+
+| Change | Edit | Focused check |
+| --- | --- | --- |
+| Stick curve, Actual Rates or PID | `src/acro.rs` | `cargo lab check scenarios/freestyle.json` |
+| Airframe constants, mixer, motors or airflow | `src/propulsion.rs` | `cargo test -p frottle-flight` |
+| Contact response and surface height | `src/contact.rs` | `cargo lab check scenarios/scrape.json` |
+| Fixed clock and interpolation | `src/lib.rs` | `cargo test -p frottle-flight` |
+
+Local +X is forward, +Y left, +Z up. A positive rotation banks right, pitches nose down or yaws left respectively. Dynamics use SI units and radians. Pilot settings and telemetry use degrees per second. Keep motor order front-left, front-right, rear-left, rear-right across graphics and audio.
+
+Keep the crate free of std, alloc and platform code. Add a fixed-input lab replay with a physical expectation for a change players can feel.

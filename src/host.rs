@@ -1,0 +1,366 @@
+//! All window and Metal work runs on the macOS main thread.
+use crate::{
+    Error, controls::Controls, hud::Hud, menu::Settings, metrics::Metrics, session::Session,
+    world::World,
+};
+use frottle_workers::{Devices, Store};
+use sdl3::{
+    event::{Event, WindowEvent},
+    keyboard::Keycode,
+};
+use std::time::{Duration, Instant};
+use tiny_throttle::surface;
+
+pub(super) struct Renderer {
+    pub device: wgpu::Device,
+    pub queue: wgpu::Queue,
+    pub world: World,
+    pub hud: Hud,
+    pub metrics: Metrics,
+    size: [u32; 2],
+}
+
+impl Renderer {
+    pub(super) fn new(
+        adapter: &wgpu::Adapter,
+        format: wgpu::TextureFormat,
+        [w, h]: [u32; 2],
+    ) -> Result<Self, Error> {
+        let (device, queue) = pollster::block_on(adapter.request_device(&Default::default()))?;
+        let world = World::new(&device, &queue, format, w, h);
+        let hud = Hud::new(&device, &queue, format)?;
+        Ok(Self {
+            device,
+            queue,
+            world,
+            hud,
+            metrics: Metrics::default(),
+            size: [w, h],
+        })
+    }
+
+    pub(super) fn render(
+        &mut self,
+        session: &mut Session,
+        target: &wgpu::TextureView,
+        dt: Duration,
+    ) {
+        let [w, h] = self.size;
+        let view = session.view(w as f32 / h as f32, self.world.boxes(), dt.as_secs_f32());
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        self.world.draw(&self.queue, &mut encoder, target, &view);
+        self.hud.draw(
+            &self.queue,
+            &mut encoder,
+            target,
+            session,
+            &self.metrics,
+            self.size,
+        );
+        self.queue.submit([encoder.finish()]);
+    }
+}
+
+pub(super) fn play(test: bool) -> Result<(), Error> {
+    let sdl = sdl3::init()?;
+    let video = sdl.video()?;
+    let mut window = video
+        .window("Tiny Throttle", 1280, 720)
+        .high_pixel_density()
+        .position_centered()
+        .resizable()
+        .build()?;
+    window.set_minimum_size(800, 500)?;
+    let mut events = sdl.event_pump()?;
+    let instance = wgpu::Instance::default();
+    let mut surface = surface(&instance, &window)?;
+    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+        compatible_surface: Some(&surface),
+        ..Default::default()
+    }))?;
+    let (w, h) = window.size_in_pixels();
+    let mut config = surface
+        .get_default_config(&adapter, w, h)
+        .ok_or("Unsupported Metal surface")?;
+    config.format = surface
+        .get_capabilities(&adapter)
+        .formats
+        .into_iter()
+        .find(|f| f.has_srgb_suffix())
+        .ok_or("Missing sRGB surface")?;
+    config.desired_maximum_frame_latency = 1;
+    let mut renderer = Renderer::new(&adapter, config.format, [w, h])?;
+    surface.configure(&renderer.device, &config);
+
+    let (mut store, settings) = if test {
+        (None, Settings::default())
+    } else {
+        let (store, settings) = Store::open()?;
+        (Some(store), settings)
+    };
+    let mut session = Session::new(settings);
+    let mut controls = Controls::default();
+    let devices = Devices::start();
+    let mut fullscreen = false;
+    let mut connected = false;
+    let mut focused = true;
+    let mut dirty = true;
+    let mut previous = Instant::now();
+    let start = previous;
+    let mut last_input = previous;
+    let mut rendered = 0_u64;
+    let mut intervals = [Duration::ZERO; 120];
+
+    'game: loop {
+        let old = session.settings;
+        for event in events.poll_iter() {
+            #[expect(
+                clippy::wildcard_enum_match_arm,
+                reason = "Ignore unrelated SDL event families such as touch, pen and file drop"
+            )]
+            match event {
+                Event::Quit { .. }
+                | Event::Window {
+                    win_event: WindowEvent::CloseRequested,
+                    ..
+                } => break 'game,
+                Event::Window {
+                    win_event: WindowEvent::FocusLost | WindowEvent::Minimized,
+                    ..
+                } => {
+                    focused = false;
+                    controls.reset();
+                    session.pause(None);
+                    devices.sound([0.; 4], 0., 0., 0., false);
+                    dirty = true;
+                }
+                Event::Window {
+                    win_event: WindowEvent::FocusGained,
+                    ..
+                } => {
+                    focused = true;
+                    dirty = true;
+                }
+                Event::Window {
+                    win_event: WindowEvent::LeaveFullscreen,
+                    ..
+                } => {
+                    fullscreen = false;
+                    session.settings.fullscreen = false;
+                    dirty = true;
+                }
+                Event::Window {
+                    win_event: WindowEvent::EnterFullscreen,
+                    ..
+                } => {
+                    fullscreen = true;
+                    session.settings.fullscreen = true;
+                    dirty = true;
+                }
+                Event::Window { .. } => dirty = true,
+                Event::KeyDown {
+                    keycode: Some(k),
+                    repeat: false,
+                    ..
+                } if focused => {
+                    if k == Keycode::F {
+                        session.settings.fullscreen = !session.settings.fullscreen;
+                        dirty = true;
+                    } else {
+                        controls.key(k, true);
+                    }
+                }
+                Event::KeyUp {
+                    keycode: Some(k), ..
+                } => controls.key(k, false),
+                _ => {}
+            }
+        }
+        let pad = devices.pad();
+        let mut presses = devices.presses();
+        if connected != pad.is_some() {
+            connected = pad.is_some();
+            controls.reset();
+            presses = 0;
+            if !connected || session.menu.is_none() {
+                devices.sound([0.; 4], 0., 0., 0., false);
+                session.pause(Some(if connected {
+                    "Controller connected"
+                } else {
+                    "Controller disconnected"
+                }));
+            }
+            dirty = true;
+        }
+        if let Some(db) = &mut store {
+            db.flush();
+        }
+        let paused = session.menu.is_some();
+        let now = Instant::now();
+        let mut buttons = controls.sample(
+            pad,
+            presses,
+            &session.settings.calibration,
+            (now - last_input).as_secs_f32(),
+            paused && focused,
+        );
+        last_input = now;
+        if !focused {
+            buttons = Default::default();
+        }
+        if test {
+            if start.elapsed() > Duration::from_secs(8) {
+                return Err("Window test timed out".into());
+            }
+            if rendered >= 180 {
+                break;
+            }
+            if rendered == 1 {
+                buttons.pressed = crate::controls::A;
+            }
+            if rendered == 38 {
+                buttons.pressed = crate::controls::Y;
+            }
+            if rendered > 4 {
+                buttons.input.throttle = 0.48;
+            }
+        }
+        if paused && !dirty && buttons.pressed == 0 {
+            // No frame is in progress. Sleep only in the paused event loop.
+            sdl3::timer::delay(if focused { 8 } else { 50 });
+            continue;
+        }
+        let (width, height) = window.size_in_pixels();
+        if width == 0 || height == 0 {
+            sdl3::timer::delay(50);
+            continue;
+        }
+        if [width, height] != renderer.size {
+            config.width = width;
+            config.height = height;
+            surface.configure(&renderer.device, &config);
+            renderer.world.resize(&renderer.device, width, height);
+            renderer.size = [width, height];
+        }
+        use wgpu::CurrentSurfaceTexture as Current;
+        let output = match surface.get_current_texture() {
+            Current::Success(frame) | Current::Suboptimal(frame) => frame,
+            Current::Lost | Current::Outdated => {
+                surface = self::surface(&instance, &window)?;
+                surface.configure(&renderer.device, &config);
+                continue;
+            }
+            Current::Occluded | Current::Timeout => {
+                sdl3::timer::delay(16);
+                continue;
+            }
+            Current::Validation => return Err("Metal surface validation failed".into()),
+        };
+        // Surface acquisition can wait for vsync. Sample the freshest USB
+        // report afterwards so motion never pays an extra display interval.
+        let pad = if connected && !paused && focused && !test {
+            if let Some(latest) = devices.pad() {
+                let fresh = controls.sample(
+                    Some(latest),
+                    devices.presses(),
+                    &session.settings.calibration,
+                    0.,
+                    false,
+                );
+                buttons = crate::controls::Buttons {
+                    pressed: fresh.pressed | buttons.pressed,
+                    ..fresh
+                };
+                Some(latest)
+            } else {
+                connected = false;
+                controls.reset();
+                session.pause(Some("Controller disconnected"));
+                buttons = Default::default();
+                None
+            }
+        } else {
+            pad
+        };
+        let now = Instant::now();
+        let dt = if paused {
+            Duration::ZERO
+        } else {
+            now.duration_since(previous)
+        };
+        previous = now;
+        if test
+            && rendered >= 60
+            && let Some(slot) = intervals.get_mut(usize::try_from(rendered - 60)?)
+        {
+            *slot = dt;
+        }
+        let measure = !paused && session.settings.debug;
+        if measure {
+            renderer.metrics.begin(dt, pad.map(|p| p.sampled_at));
+        }
+        if !session.update(dt, buttons, pad.map(|p| p.axes), renderer.world.boxes()) {
+            break;
+        }
+        if measure {
+            renderer.metrics.simulated(now.elapsed(), session.dropped);
+        }
+        let s = session.settings;
+        if old != s
+            && let Some(db) = &mut store
+        {
+            db.update(s);
+        }
+        if let Some(menu) = &session.menu {
+            devices.sound([0.; 4], 0., 0., 0., false);
+            renderer
+                .hud
+                .menu(&renderer.queue, menu.panel(s, session.started))?;
+        } else {
+            devices.sound(
+                session.quad.rpm(),
+                session.speed(),
+                s.motors,
+                s.wind,
+                s.camera.chase,
+            );
+            if session.impact > 1. {
+                devices.rumble((session.impact / 6.).min(1.) * s.rumble);
+            }
+        }
+        renderer.render(
+            &mut session,
+            &output.texture.create_view(&Default::default()),
+            dt,
+        );
+        if measure {
+            renderer.metrics.submitted(&renderer.queue);
+        }
+        renderer.queue.present(output);
+        rendered += 1;
+        dirty = false;
+        if fullscreen != s.fullscreen {
+            window.set_fullscreen(s.fullscreen)?;
+            fullscreen = s.fullscreen;
+            dirty = true;
+        }
+    }
+    if test {
+        let audio = devices.audio_available();
+        intervals.sort_unstable();
+        let mean = intervals.iter().sum::<Duration>() / 120;
+        println!(
+            "Window {w}x{h} · {:.1} FPS · frame p95 {:?}",
+            1. / mean.as_secs_f32(),
+            intervals[113]
+        );
+        println!(
+            "{rendered} window frames · Xbox {connected} · audio {audio} · altitude {:.2} m",
+            session.height
+        );
+    }
+    if let Some(db) = store {
+        db.finish();
+    }
+    Ok(())
+}

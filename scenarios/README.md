@@ -16,3 +16,23 @@ Copy the closest JSON file here. The suite discovers every top-level JSON file i
 - [View](view.json) checks IDs in scene order inside a camera-centered cube. Its half-width is `radius_m`. This is a conservative spatial query before projection.
 
 Each `expect` applies at the end of its segment. Compare any combination of `position_m`, `velocity_mps`, `forward`, `up` and `view`. Absolute tolerance applies per numeric component and defaults to zero. Add segments for intermediate checks. Unknown fields, duplicate IDs, invalid controls and missing assertions fail the run.
+
+## Freestyle simulation
+
+```sh
+cargo lab check scenarios/freestyle.json scenarios/scrape.json
+cargo lab trace scenarios/freestyle.json > /tmp/roll.jsonl
+```
+
+Add `"quad": {}` at the scenario root for the playable quad, including motor response, PID, drag and solid collisions. Set `rates_dps`, `center_dps` or `expo` inside `quad` to override the defaults. Each triple is in roll, pitch, yaw order. Segment `axes` are normalized sticks from −1 to +1. Positive means right roll, nose down and left yaw. Omitted axes are centred. Throttle is the positive half of the calibrated stick. The optional scalars `throttle_mid` and `throttle_expo` default to 0.30 and 0.25. Mid is the level hover point once the motors spin up.
+
+- [Powerloop](powerloop.json) enters the Blueprint decks at 23 m/s, punches past the far edge, reverses direction, clears the 13.5 m roof and returns under the first floor. The replay uses the three slabs along the open centre aisle.
+- [Half throttle](half-throttle.json) starts at rest. About 28% of full thrust at half stick and 24 ms of effective spin-up loss give `(0.28 × 8.94 × 0.226 − 0.25) × g ≈ 3.1 m/s` upward before drag.
+- [Coast](coast.json) cuts power from 20 m/s. Integrating `dv/dt = −0.32v − 0.01778v²` along the level nose gives 23.75 m of travel in two seconds. Vertical motion follows free fall with quadratic drag.
+- [Freestyle](freestyle.json) asks for 720°/s at zero throttle for 250 ticks. Half a second gives one complete roll. Check the up vector after the controller settles.
+- [Scrape](scrape.json) dives at 35 m/s but approaches a vertical wall at only 1 m/s. Only the normal component should count towards a crash.
+- [Crash](crash.json) hits the same wall head on at 10 m/s. A full throttle command after impact must still yield a half-second free fall of 1.213 m with quadratic drag.
+- [Ground effect](ground-effect.json) starts on a raised deck at hover power. After spin-up, roughly 1 m/s² of extra acceleration for 0.44 s should lift the quad about 10 cm above its resting position.
+- [Propwash](propwash.json) descends into the wake at 8 m/s. Estimated average lift is 90% of weight at hover power. With an initial spin-up loss of 0.22 m/s, solving `dv/dt = 0.1g − 0.02569v²` for downward speed gives about 7.91 m/s at 0.5 s. Undisturbed lift would give about 7.44 m/s.
+
+Quad segments can also assert `body_rates_dps`, `crashed` and `peak_impact_mps`. The peak is the highest normal approach speed within the segment. The trace reports these and `height_agl_m`, last-tick `impact_mps` and motor `rpm` in front-left, front-right, rear-left, rear-right order. Use `first_contact_tick` only with the ideal centre-point model.

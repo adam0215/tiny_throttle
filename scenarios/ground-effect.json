@@ -1,0 +1,15 @@
+{
+  "name": "hover-power-lifts-from-deck",
+  "quad": {},
+  "position_m": [0, 0, 2.045],
+  "boxes": [
+    {"id": 1, "min_m": [-4, -4, 0], "max_m": [4, 4, 2]}
+  ],
+  "segments": [
+    {
+      "ticks": 250,
+      "throttle": 0.3,
+      "expect": {"position_m": [0, 0, 2.14], "tolerance": 0.04, "crashed": false}
+    }
+  ]
+}

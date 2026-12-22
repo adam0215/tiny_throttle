@@ -1,0 +1,168 @@
+//! A transparent Rune layer, uploaded only on navigation and value changes.
+use alloc::{string::String, vec::Vec};
+use rune::{Color, Cx, El, Env, Family, Runtime, el, text};
+
+#[derive(Default)]
+pub struct Panel {
+    pub title: &'static str,
+    pub home: bool,
+    pub message: Option<&'static str>,
+    pub rows: Vec<Row>,
+    pub selected: usize,
+}
+
+pub struct Row {
+    pub name: &'static str,
+    pub value: String,
+    pub progress: Option<f32>,
+}
+
+pub struct MenuLayer(Runtime<Panel>);
+
+impl Default for MenuLayer {
+    fn default() -> Self {
+        Self(Runtime::new(
+            Panel::default(),
+            view,
+            (640., 640.),
+            Env::new(true, 2.),
+        ))
+    }
+}
+
+impl MenuLayer {
+    pub fn paint(
+        &mut self,
+        panel: Panel,
+        upload: impl FnOnce(u32, u32, &[u8]),
+    ) -> Result<(), String> {
+        self.0.update(move |state, tx| {
+            tx.instant();
+            *state = panel;
+        });
+        self.0.frame(0.);
+        self.0.capture_subtree_pixels("panel")?.with_rgba(upload);
+        Ok(())
+    }
+}
+
+fn view(s: &Panel, _: &mut Cx<Panel>) -> El {
+    let k = super::menu_theme(true);
+    let mut title = k.ty.body_medium;
+    title.family = Family::Named("DIN Condensed");
+    title.size = if s.home { 84. } else { 58. };
+    title.line_height = title.size * 1.1;
+    title.weight = 700.;
+    title.tracking = 0.2;
+    let mut item = title;
+    item.size = if s.home { 33. } else { 25. };
+    item.line_height = item.size * 1.1;
+    item.tracking = 0.6;
+    let mut small = k.ty.ui_medium;
+    small.size = 16.;
+    small.line_height = 20.;
+    let white = Color::WHITE;
+    let dark = Color {
+        r: 0.005,
+        g: 0.012,
+        b: 0.02,
+        a: 1.,
+    };
+
+    let mut panel = el().key("panel").size(640., 640.).child(
+        text(s.title.to_uppercase())
+            .font(title)
+            .color(white)
+            .absolute(12., if s.home { 58. } else { 32. }),
+    );
+    let mut y = if s.home { 241. } else { 119. };
+    let stride = if s.home { 54. } else { 46. };
+    for (i, row) in s.rows.iter().enumerate() {
+        let selected = i == s.selected;
+        let ink = if selected { dark } else { white };
+        let w = if s.home { 248. } else { 552. };
+        if selected {
+            panel = panel.child(el().absolute(0., y).size(w, stride - 2.).fill(white));
+        }
+        let baseline = y + (stride - 2. - item.line_height) * 0.5;
+        panel = panel.child(
+            text(row.name.to_uppercase())
+                .font(item)
+                .color(ink)
+                .absolute(14., baseline),
+        );
+        if !row.value.is_empty() {
+            let x = if row.progress.is_some() { 448. } else { 350. };
+            panel = panel.child(
+                text(row.value.clone())
+                    .font(small)
+                    .color(ink)
+                    .absolute(x, y + (stride - 22.) * 0.5),
+            );
+        }
+        if let Some(progress) = row.progress {
+            let x = 230.;
+            let track = 184.;
+            let cy = y + stride * 0.5 - 1.;
+            panel = panel
+                .child(
+                    el().absolute(x, cy - 1.)
+                        .size(track, 2.)
+                        .fill(Color { a: 0.32, ..ink }),
+                )
+                .child(
+                    el().absolute(x, cy - 1.)
+                        .size(track * progress, 2.)
+                        .fill(ink),
+                )
+                .child(
+                    el().absolute(x + track * progress - 2., cy - 8.)
+                        .size(4., 16.)
+                        .fill(ink),
+                );
+        }
+        y += stride;
+    }
+    if let Some(message) = s.message {
+        panel = panel.child(text(message).font(small).color(white).absolute(14., 598.));
+    }
+    panel
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn selection_moves_immediately_without_a_background() -> Result<(), String> {
+        let mut layer = MenuLayer::default();
+        for selected in [0, 1] {
+            let mut drawn = false;
+            layer.paint(
+                Panel {
+                    home: true,
+                    title: "Tiny Throttle",
+                    rows: ["Fly", "Settings"]
+                        .map(|name| Row {
+                            name,
+                            value: String::new(),
+                            progress: None,
+                        })
+                        .into(),
+                    selected,
+                    message: None,
+                },
+                |w, h, bytes| {
+                    assert_eq!((w, h), (1280, 1280));
+                    let alpha =
+                        |x: usize, y: usize| bytes.get((y * 2 * 1280 + x * 2) * 4 + 3).copied();
+                    assert_eq!(alpha(230, 260 + 54 * selected), Some(255));
+                    assert_eq!(alpha(230, 260 + 54 * (1 - selected)), Some(0));
+                    assert_eq!(alpha(560, 230), Some(0));
+                    drawn = true;
+                },
+            )?;
+            assert!(drawn);
+        }
+        Ok(())
+    }
+}

@@ -1,0 +1,150 @@
+//! Studio's local control socket and model compiler. Neither runs on the render thread.
+use std::{
+    fs,
+    io::{self, Read, Write},
+    net::Shutdown,
+    os::unix::{
+        fs::{FileTypeExt, PermissionsExt},
+        net::{UnixListener, UnixStream},
+    },
+    path::Path,
+    process::Command,
+    sync::mpsc::{self, Receiver, Sender},
+    thread,
+    time::{Duration, SystemTime},
+};
+
+const SOCKET: &str = "target/frottle-studio.sock";
+const TIMEOUT: Duration = Duration::from_secs(90);
+
+pub fn export(bytes: &[u8]) -> io::Result<()> {
+    io::stdout().write_all(bytes)
+}
+
+pub fn send(command: &str) -> io::Result<String> {
+    let mut socket = UnixStream::connect(SOCKET).map_err(|e| {
+        io::Error::other(format!("Start cargo studio in this checkout first ({e})"))
+    })?;
+    socket.set_read_timeout(Some(TIMEOUT))?;
+    socket.write_all(command.as_bytes())?;
+    socket.shutdown(Shutdown::Write)?;
+    let mut response = String::new();
+    socket.read_to_string(&mut response)?;
+    match response.strip_prefix("OK ") {
+        Some(text) => Ok(text.to_owned()),
+        None => Err(io::Error::other(response)),
+    }
+}
+
+pub enum Action {
+    Command(String),
+    Model(Vec<u8>),
+}
+
+pub struct Request {
+    pub action: Action,
+    pub reply: Sender<Result<String, String>>,
+}
+
+fn dispatch(tx: &Sender<Request>, action: Action) -> Result<String, String> {
+    let (reply, result) = mpsc::channel();
+    tx.send(Request { action, reply })
+        .map_err(|e| e.to_string())?;
+    result.recv_timeout(TIMEOUT).map_err(|e| e.to_string())?
+}
+
+fn compile_model(tx: &Sender<Request>) -> Result<String, String> {
+    let build = Command::new(env!("CARGO"))
+        .args([
+            "run",
+            "--offline",
+            "--locked",
+            "--quiet",
+            "-j1",
+            "-p",
+            "frottle-studio",
+            "--example",
+            "model",
+        ])
+        .output()
+        .map_err(|e| e.to_string())?;
+    if !build.status.success() {
+        return Err(String::from_utf8_lossy(&build.stderr).into_owned());
+    }
+    dispatch(tx, Action::Model(build.stdout))
+}
+
+fn modified() -> Option<SystemTime> {
+    let files = fs::read_dir("src/world/mesh")
+        .ok()
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|p| p.extension().is_some_and(|ext| ext == "rs"));
+    files
+        .chain([
+            "src/world/mesh.rs".into(),
+            "crates/studio/examples/model.rs".into(),
+        ])
+        .filter_map(|path| fs::metadata(path).ok()?.modified().ok())
+        .max()
+}
+
+fn serve(mut stream: UnixStream, tx: &Sender<Request>) -> io::Result<()> {
+    stream.set_read_timeout(Some(Duration::from_secs(2)))?;
+    stream.set_write_timeout(Some(Duration::from_secs(2)))?;
+    let mut command = String::new();
+    (&mut stream).take(1024).read_to_string(&mut command)?;
+    if command.is_empty() {
+        return Ok(());
+    }
+    let result = if command == "reload" {
+        compile_model(tx)
+    } else {
+        dispatch(tx, Action::Command(command))
+    };
+    match result {
+        Ok(s) => write!(stream, "OK {s}"),
+        Err(e) => write!(stream, "{e}"),
+    }
+}
+
+pub fn start() -> io::Result<Receiver<Request>> {
+    fs::create_dir_all("target")?;
+    let socket = Path::new(SOCKET);
+    if fs::symlink_metadata(socket).is_ok_and(|m| m.file_type().is_socket())
+        && UnixStream::connect(socket).is_err_and(|e| e.kind() == io::ErrorKind::ConnectionRefused)
+    {
+        fs::remove_file(socket)?;
+    }
+    let listener = UnixListener::bind(socket)?;
+    fs::set_permissions(socket, fs::Permissions::from_mode(0o600))?;
+    let (tx, rx) = mpsc::channel();
+    let watch = tx.clone();
+    thread::spawn(move || {
+        let mut last = modified();
+        loop {
+            thread::sleep(Duration::from_millis(400));
+            let next = modified();
+            if next != last && next.is_some() {
+                last = next;
+                thread::sleep(Duration::from_millis(180));
+                if modified() == last {
+                    match compile_model(&watch) {
+                        Ok(state) => eprintln!("Reloaded {state}"),
+                        Err(e) => eprintln!("Keeping previous model. {e}"),
+                    }
+                }
+            }
+        }
+    });
+    thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            if let Err(e) = serve(stream, &tx) {
+                eprintln!("Studio client: {e}");
+            }
+        }
+    });
+    Ok(rx)
+}

@@ -1,0 +1,260 @@
+//! Explicit, offscreen verification only. The interactive loop never waits for readback.
+use crate::{
+    Error,
+    controls::{A, Buttons, Y},
+    host::Renderer,
+    menu::Settings,
+    session::Session,
+};
+use frottle_flight::{Input, Obstacle};
+use glam::{Quat, Vec3};
+use std::time::{Duration, Instant};
+
+const WIDTH: u32 = 2560;
+const HEIGHT: u32 = 1440;
+const STEP: Duration = Duration::from_micros(14_286);
+
+const WARMUP: usize = 60;
+const SAMPLES: usize = 600;
+const FPV: usize = 158;
+const ENTER_CHASE: usize = 175;
+const CHASE: usize = 310;
+const RETURN_TO_FPV: usize = 350;
+
+// Steer with ordinary Mode 2 inputs. Feedback keeps this recording useful as
+// the craft tune evolves. There is no pose, velocity or motor override.
+fn pilot(frame: usize, s: &Session) -> Buttons {
+    let pressed = match frame {
+        0 => A,
+        ENTER_CHASE | RETURN_TO_FPV => Y,
+        _ => 0,
+    };
+    if frame < 4 {
+        return Buttons {
+            pressed,
+            ..Buttons::default()
+        };
+    }
+    let [_, y, z] = s.quad.position_m();
+    let [vx, vy, vz] = s.quad.velocity_mps();
+    let rotation = Quat::from_array(s.quad.orientation_xyzw());
+    let up = rotation * Vec3::Z;
+    let forward = rotation * Vec3::X;
+
+    // Ease off just before the fourth gate, then climb, brake and turn back.
+    let speed = match frame {
+        285..312 => 10.,
+        0..285 | 312..355 => 15.,
+        355..480 => 0.,
+        _ => -15.,
+    };
+    let height = if (355..465).contains(&frame) {
+        4.
+    } else {
+        1.55
+    };
+    let tilt = (2.3 * speed + 5. * (speed - vx)).clamp(-57., 57.);
+    let target_up = Vec3::new(tilt.to_radians().tan(), -0.5 * y - 0.4 * vy, 1.).normalize();
+    let local = rotation.conjugate() * target_up;
+    let roll = (-local.y * 1.8).clamp(-0.75, 0.75);
+    let pitch = (local.x * 1.8).clamp(-0.75, 0.75);
+    let yaw = match frame {
+        ..415 => 0.,
+        415..428 => std::f32::consts::FRAC_PI_2,
+        _ => std::f32::consts::PI,
+    };
+    let error = yaw - forward.y.atan2(forward.x);
+    let turn = (error.sin().atan2(error.cos()) * 1.5).clamp(-0.85, 0.85);
+
+    let trim = s.settings.throttle_mid + 0.25 * (1. - up.z) + 0.026 * (vx / 15.).powi(2);
+    let throttle = (trim + 0.12 * (height - z) - 0.058 * vz).clamp(0.10, 0.85);
+    Buttons {
+        pressed,
+        input: Input {
+            throttle,
+            axes: [roll, pitch, turn],
+        },
+        sticks: [-turn, throttle, roll, pitch],
+        ..Buttons::default()
+    }
+}
+
+fn fly(s: &mut Session, frame: usize, boxes: &[Obstacle]) -> Result<(), Error> {
+    if frame == ENTER_CHASE {
+        s.settings.camera.boom = 2.;
+        s.settings.camera.distance = 0.85;
+    }
+    s.update(STEP, pilot(frame, s), None, boxes);
+    let [x, _, _] = s.quad.position_m();
+    if s.quad.crashed() || (frame >= WARMUP && s.height < 0.5) {
+        return Err(format!("Flight interrupted at frame {frame}, x={x:.2} m").into());
+    }
+    if frame == RETURN_TO_FPV && x <= 60. {
+        return Err("Flight did not reach the fourth gate".into());
+    }
+    Ok(())
+}
+
+pub(super) fn run(benchmark: bool) -> Result<(), Error> {
+    let instance = wgpu::Instance::default();
+    let adapter = pollster::block_on(instance.request_adapter(&Default::default()))?;
+    let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+    let mut renderer = Renderer::new(&adapter, format, [WIDTH, HEIGHT])?;
+    let target = renderer.device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("Rehearsal"),
+        size: wgpu::Extent3d {
+            width: WIDTH,
+            height: HEIGHT,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    });
+    let view = target.create_view(&Default::default());
+    let mut s = Session::new(Settings::default());
+    if !benchmark && let Some(menu) = &s.menu {
+        renderer
+            .hud
+            .menu(&renderer.queue, menu.panel(s.settings, false))?;
+        renderer.render(&mut s, &view, STEP);
+        capture(&instance, &renderer, &target, "target/blueprint.png")?;
+        let rates = crate::menu::Menu {
+            page: crate::menu::Page::Rates,
+            ..Default::default()
+        };
+        renderer
+            .hud
+            .menu(&renderer.queue, rates.panel(s.settings, false))?;
+        s.menu = Some(rates);
+        renderer.render(&mut s, &view, STEP);
+        capture(&instance, &renderer, &target, "target/rates.png")?;
+        s.menu = Some(crate::menu::Menu::default());
+    }
+    let mut samples = Vec::with_capacity(SAMPLES);
+    let mut previous = Instant::now();
+    let frames = if benchmark {
+        WARMUP + SAMPLES
+    } else {
+        CHASE + 1
+    };
+    for frame in 0..frames {
+        if !benchmark && frame == 3 {
+            s.settings.camera.tilt = 0.;
+        }
+        if !benchmark && frame == 4 {
+            s.settings.camera.tilt = Settings::default().camera.tilt;
+        }
+        fly(&mut s, frame, renderer.world.boxes())?;
+        if benchmark || matches!(frame, 2 | 3 | FPV | CHASE) {
+            renderer.render(&mut s, &view, STEP);
+        }
+        if benchmark {
+            instance.poll_all(true);
+            let now = Instant::now();
+            if frame >= WARMUP {
+                samples.push(u64::try_from((now - previous).as_nanos())?);
+            }
+            previous = now;
+        } else {
+            let path = match frame {
+                3 => Some("target/zero.png"),
+                2 => Some("target/launch.png"),
+                FPV => Some("target/fpv.png"),
+                CHASE => Some("target/chase.png"),
+                _ => None,
+            };
+            if let Some(path) = path {
+                capture(&instance, &renderer, &target, path)?;
+            }
+        }
+    }
+    if !benchmark {
+        let mut drop = Session::new(Settings {
+            spawn: Some(([0., 0., 6.], 0.)),
+            ..Default::default()
+        });
+        drop.update(
+            STEP,
+            Buttons {
+                pressed: A,
+                ..Default::default()
+            },
+            None,
+            renderer.world.boxes(),
+        );
+        for _ in 0..100 {
+            drop.update(STEP, Buttons::default(), None, renderer.world.boxes());
+        }
+        if !drop.quad.crashed() {
+            return Err("Expected impact during capture".into());
+        }
+        renderer.render(&mut drop, &view, STEP);
+        capture(&instance, &renderer, &target, "target/crash.png")?;
+    }
+    if benchmark {
+        frottle_workers::write_samples("target/frames.json", &samples)?;
+        println!(
+            "{SAMPLES} completed offscreen frames at {WIDTH}x{HEIGHT}, serial GPU completion. Run cargo lab budget target/frames.json"
+        );
+    }
+    Ok(())
+}
+
+fn capture(
+    instance: &wgpu::Instance,
+    r: &Renderer,
+    target: &wgpu::Texture,
+    path: &str,
+) -> Result<(), Error> {
+    let rgba = tiny_throttle::readback::rgba(instance, &r.device, &r.queue, target)?;
+    frottle_workers::write_capture(path, WIDTH, HEIGHT, &rgba)?;
+    println!("{path}");
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn through_the_opening_gates() -> Result<(), Error> {
+        let mut s = Session::new(Settings::default());
+        let obstacles = crate::world::test_obstacles();
+        let mut gates = [12., 28., 44., 60.].into_iter().peekable();
+        for frame in 0..WARMUP + SAMPLES {
+            fly(&mut s, frame, &obstacles)?;
+            let [x, y, z] = s.quad.position_m();
+            if gates.peek().is_some_and(|gate| x >= *gate) {
+                gates.next();
+                assert!(y.abs() < 0.1 && (0.5..2.7).contains(&z));
+                assert!((12. ..18.).contains(&s.speed()));
+            }
+            if frame == FPV || frame == CHASE {
+                assert!(s.notice.is_none());
+                assert_eq!(s.settings.camera.chase, frame == CHASE);
+                let view = s.view(16. / 9., &obstacles, STEP.as_secs_f32());
+                let (gate, half_width, height) = if frame == FPV {
+                    (28., 2.5, 4.)
+                } else {
+                    (60., 1.75, 3.)
+                };
+                for side in [-half_width, half_width] {
+                    let top = view.vp.project_point3(Vec3::new(gate, side, height));
+                    assert!(
+                        top.truncate().abs().max_element() < 1. && (0. ..1.).contains(&top.z),
+                        "{frame} {top:?}"
+                    );
+                }
+            }
+        }
+        assert_eq!(gates.count(), 0);
+        let [vx, _, _] = s.quad.velocity_mps();
+        assert!(vx < -12.);
+        Ok(())
+    }
+}

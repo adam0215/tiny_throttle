@@ -1,27 +1,44 @@
 # Tiny Throttle
 
-An FPV simulator in development for Apple Silicon. The current executable runs a synthetic frame. Flight, input and geometry can be tested without a window or controller.
+An Acro freestyle simulator for Apple Silicon. Fly Blueprint with **[Tiny Throttle.command](Tiny%20Throttle.command)** or run `cargo fly`. The start screen uses the flight model's geometry. The game freezes on focus loss or controller disconnect.
 
-## Local setup
+## Controls
 
-Use rustup, Xcode command line tools, Python 3.11+ and Homebrew. Rustup reads the stable channel and components from `rust-toolchain.toml`.
+| Action | Xbox One USB | Keyboard |
+| --- | --- | --- |
+| Navigate, select, back | Either stick or D-pad, A, B | Arrows, Enter, Backspace |
+| Throttle | Left stick, upper half | W / S to adjust, Shift to cut |
+| Yaw | Left stick horizontal | A / D |
+| Pitch and roll | Right stick | I / K and J / L |
+| Camera | Y | Y |
+| Camera tilt, chase arm length | D-pad up/down, left/right | Arrows |
+| Toggle HUD | View | V |
+| Respawn | X | X |
+| Save launch position and heading | Hold A for one second | Hold Space |
+| Pause | Menu | Esc |
+| Fullscreen | Settings → Display & sound | F |
 
-```sh
-brew install sdl3 pkgconf
-git config --local core.hooksPath .githooks
-cargo lab check
-cargo run --features native
-scripts/check
-```
+The USB worker targets the wired Xbox One controller with ID `045e:02dd`. Leave the sticks at rest when connecting. The first neutral report provides a center estimate. Settings → Controller also saves manual centers. Keyboard flight takes over when disconnected. Restore defaults resets the launch position as well as all settings. SQLite stores them in `~/Library/Application Support/Tiny Throttle/pilot.sqlite`.
+
+The 5-inch quad uses an estimated 620 g airframe, 1850 KV motors and a constant 6S pack. It has no battery depletion, wind or voltage sag. The control loop runs at 500 Hz. The default roll, pitch and yaw limits are 850, 850 and 650 °/s. Settings → Controller adjusts **Throttle mid** (level hover at 30% of upward travel after the deadzone) and **Throttle expo** (25% by default, higher values give finer control near hover). The initial FPV tilt is 25°. Contact speed along the surface normal determines whether a collision triggers a three-second respawn. The picture dims with signal interference until respawn. X skips the wait.
+
+## Development
+
+Inspect the freestyle model with `cargo studio`. [Frottle Studio](crates/studio/README.md) supports live model reload, CLI control and Metal captures.
+
+Use rustup, Xcode command line tools, Python 3.11+ and Homebrew. Rustup reads the toolchain and components from `rust-toolchain.toml`. Install SDL3 with `brew install sdl3 pkgconf` and enable the local hooks with `git config --local core.hooksPath .githooks`. Cargo uses three build jobs by default.
+
+| Check | Command |
+| --- | --- |
+| Full local suite without a graphics device | `scripts/check` |
+| Flight recordings and expected outcomes | `cargo lab check` |
+| Tick-level actuator and pose trace | `cargo lab trace scenarios/freestyle.json` |
+| Metal screenshots under target/ | `cargo fly --capture` |
+| Temporary 180-frame SDL3 window with sound and camera switch | `cargo fly --window-test` |
+| Unpaced Metal benchmark | `cargo fly --bench && cargo lab budget target/frames.json` |
+
+The game renders at the window’s native pixel density. The offscreen benchmark flies through four gates, turns and returns. It discards 60 warmup frames and records 600 consecutive completions at 2560 × 1440 with 4× MSAA, waiting for the GPU after each submission. It covers physics, view, HUD and rendering. The window test separately measures 120 paced intervals after warmup. Neither measures physical input-to-photon delay.
+
+The internal target requires mean and p95 below 14.29 ms (70 FPS). The public goal is 60 FPS. Compare optimized builds on the same display and thermal conditions. The in-game diagnostics show the last 120 frame intervals, simulation and CPU submission times, sampled queue completion including callback delay, latest USB report age and discarded simulation time. A stationary controller can go a long time without a new report.
 
 [Agent guide](AGENTS.md) · [Headless scenarios](scenarios/README.md)
-
-The native feature builds SDL3, wgpu with Metal and WGSL, Rune, RuneKit, libusb, glTF, Rapier and Kira. The lab runs without that feature. The native startup probe checks library integration without opening devices. There is no playable renderer yet.
-
-## Performance on the M1 MacBook Air
-
-Target **70 FPS internally** (14.29 ms) for margin above the **60 FPS public goal** (16.67 ms). Use an optimized build and record resolution, scene, thermal state and frame pacing. Measure uncapped completed frames for headroom. Separately test presentation at display refresh. A 60 Hz presentation cap cannot demonstrate 70 FPS.
-
-`cargo lab budget frames.json` reads a JSON array of at least 600 positive intervals in nanoseconds after warmup. Use end-to-end frame completions including GPU work. Both mean and p95 must meet the internal budget. The report also gives the public result. The command evaluates supplied measurements and does not capture them.
-
-`scripts/check` separately requires zero measured allocations on the test thread after warmup and a CPU p95 below 500 µs for 10,000 candidate objects. This test excludes GPU work, presentation, hardware reads and visible menus.

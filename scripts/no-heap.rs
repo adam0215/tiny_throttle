@@ -3,8 +3,8 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
-extern crate tt_flight;
-extern crate tt_frame;
+extern crate frottle_flight;
+extern crate frottle_frame;
 
 #[panic_handler]
 fn panic(_: &core::panic::PanicInfo<'_>) -> ! {

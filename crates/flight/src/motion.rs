@@ -1,5 +1,5 @@
 //! Reference model at the rate-controller output. SI units, right-handed, Z up.
-//! Perfect body rates, no motor lag, drag or collision response.
+//! The lab can also inject ideal rates and thrust to isolate integration errors.
 use glam::{Quat, Vec3};
 
 use crate::STEP;
@@ -9,7 +9,7 @@ const MAX_THRUST: f32 = 4.0 * GRAVITY;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Control {
-    thrust: f32,
+    acceleration_local: Vec3,
     rotation: Quat,
 }
 
@@ -20,18 +20,25 @@ impl Control {
             return None;
         }
         let radians = Vec3::from_array(rates_dps.map(f32::to_radians));
-        Some(Self {
-            thrust: throttle * MAX_THRUST,
+        Some(Self::from_dynamics(
+            Vec3::Z * (throttle * MAX_THRUST),
+            radians,
+        ))
+    }
+
+    pub(crate) fn from_dynamics(acceleration_local: Vec3, radians: Vec3) -> Self {
+        Self {
+            acceleration_local,
             rotation: Quat::from_scaled_axis(radians * STEP.as_secs_f32()),
-        })
+        }
     }
 }
 
 #[derive(Clone, Copy, Debug)]
 pub struct Body {
-    position: Vec3,
-    velocity: Vec3,
-    orientation: Quat,
+    pub(crate) position: Vec3,
+    pub(crate) velocity: Vec3,
+    pub(crate) orientation: Quat,
 }
 
 impl Body {
@@ -49,7 +56,7 @@ impl Body {
     pub fn step(&mut self, control: Control) {
         let dt = STEP.as_secs_f32();
         self.orientation = (self.orientation * control.rotation).normalize();
-        let acceleration = self.orientation * Vec3::Z * control.thrust - Vec3::Z * GRAVITY;
+        let acceleration = self.orientation * control.acceleration_local - Vec3::Z * GRAVITY;
         self.position += (self.velocity + acceleration * (0.5 * dt)) * dt;
         self.velocity += acceleration * dt;
     }
