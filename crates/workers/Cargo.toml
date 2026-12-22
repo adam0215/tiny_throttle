@@ -1,0 +1,18 @@
+[package]
+name = "tt-workers"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+native = ["dep:rusb", "dep:kira", "dep:rapier3d", "dep:gltf"]
+
+[dependencies]
+rusb = { version = "0.9", features = ["vendored"], optional = true }
+kira = { version = "0.12", default-features = false, features = ["cpal", "wav", "pcm"], optional = true }
+rapier3d = { version = "0.36", optional = true }
+gltf = { version = "1.4", default-features = false, features = ["utils", "names"], optional = true }
