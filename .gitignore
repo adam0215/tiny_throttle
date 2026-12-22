@@ -1,3 +1,22 @@
+# Build output, local scenes and captures
 /target/
-/references/
+references/
 .DS_Store
+*.log
+*.sqlite
+*.sqlite-*
+*.db
+*.db-*
+
+# Local tooling and credentials
+.idea/
+.vscode/
+.codex/
+.agents/
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx

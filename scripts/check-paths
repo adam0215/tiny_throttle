@@ -9,11 +9,18 @@ def git(*args):
     return subprocess.check_output(["git", *args])
 
 
+LOCAL_DIRS = {b"docs", b"references", b"target", b".codex", b".agents", b".idea", b".vscode"}
+LOCAL_SUFFIXES = (b".pem", b".key", b".p12", b".pfx", b".log", b".sqlite", b".db")
+
+
 def tracked(label, paths):
     for path in paths.split(b"\0"):
-        parts = path.lower().split(b"/")
-        if b"docs" in parts[:-1] or parts[0] == b"references":
-            sys.exit(f"{label}: forbidden path {path!r}. Keep guidance beside the code and references local.")
+        *folders, name = path.lower().split(b"/")
+        env = name == b".env" or (name.startswith(b".env.") and name != b".env.example")
+        database = b".sqlite-" in name or b".db-" in name
+        if (LOCAL_DIRS.intersection(folders) or name in {b".ds_store", b"references"}
+                or env or database or name.endswith(LOCAL_SUFFIXES)):
+            sys.exit(f"{label}: forbidden path {path!r}. Keep local files out of Git.")
 
 
 def outgoing(old, new):
@@ -39,4 +46,4 @@ else:
             directories[:] = [d for d in directories if d not in {".git", "target"}]
         for directory in directories:
             if directory.lower() == "docs":
-                sys.exit(f"{parent}/{directory} is forbidden. Use AGENTS.md or a local README.md.")
+                sys.exit(f"{parent}/{directory} is forbidden. Keep guidance next to the code.")

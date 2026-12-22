@@ -45,10 +45,16 @@ with tempfile.TemporaryDirectory() as tmp:
     (work / "Docs").mkdir()
     run("scripts/check-paths", reject="is forbidden")
     (work / "Docs").rmdir()
-    (work / "references").mkdir()
-    (work / "references/test").touch()
-    run("git", "add", "-f", "references/test")
-    run("scripts/check-paths", reject="forbidden path")
+    (work / ".env.example").touch()
+    run("git", "add", ".env.example")
+    run("scripts/check-paths")
+    for path in ("references/test", "local/References/preview.png", ".env.local",
+                 "target/studio.scene", "pilot.sqlite-wal", ".codex/state", "local.key"):
+        (work / path).parent.mkdir(exist_ok=True, parents=True)
+        (work / path).touch()
+        run("git", "add", "-f", path)
+        run("scripts/check-paths", reject="forbidden path")
+        run("git", "rm", "--cached", "-q", "--", path)
 
     run("scripts/check-boundaries")
     inject("crates/studio/Cargo.toml",
