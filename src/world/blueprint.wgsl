@@ -9,6 +9,14 @@ struct Flight {
     phase: vec4f,
     rpm: vec4f,
     prop: vec4f,
+    key:vec4f,
+    air:vec4f,
+    switches:vec4u,
+    finish:vec4f,
+    texture:vec4f,
+    selected:vec4u,
+    probes:array<vec4f,6>,
+    palette:array<vec4f,11>,
 }
 
 @group(0) @binding(0) var<uniform> flight: Flight;
@@ -25,15 +33,6 @@ fn visibility(position: vec3f) -> f32 {
     let uv = p.xy * vec2f(0.5,-0.5) + 0.5;
     let lit = textureSampleCompareLevel(atlas,filtering,uv,p.z - 0.00006);
     return mix(lit,1.,smoothstep(0.97,1.,max(abs(p.x),abs(p.y))));
-}
-
-fn haze(ray: vec3f) -> vec3f {
-    let glow = pow(saturate(dot(ray, flight.sun.xyz)), 5.);
-    return mix(vec3f(0.64,0.82,0.96),vec3f(1.,0.8,0.59),glow);
-}
-
-fn fog(distance: f32) -> f32 {
-    return 1. - exp(-0.0028 * distance - 0.000012 * distance * distance);
 }
 
 struct Instance {
@@ -81,7 +80,7 @@ fn mesh(i: Instance) -> Surface {
     let p = m * vec4f(local,1.);
     let n = m * vec4f(i.normal / select(size*size,size,i.bevel.w>0.5),0.);
     let clip = flight.vp * vec4f(p,1.);
-    return Surface(clip,p,normalize(n),i.color,local,size);
+    return Surface(clip,p,normalize(n),i.color,local+vec3f(0.,0.,select(0.,2.,i.bevel.w<0.)),size);
 }
 
 // Compact stencil numerals for the four tower faces.
@@ -99,49 +98,95 @@ fn line(d: f32, radius: f32, aa: f32) -> f32 {
     return 1. - smoothstep(max(0.,radius-aa),radius+aa,abs(d));
 }
 
+fn painted_surface(p:vec3f,n:vec3f)->vec2f {
+    let a=abs(n);
+    return select(select(p.xy,p.xz,a.y>a.z),p.yz,a.x>max(a.y,a.z));
+}
+
+fn room_mist(ray:vec3f,d:f32)->f32{
+    let h=max(0.,flight.eye_showcase.z+0.5*ray.z*d);
+    let density=0.00155+0.0019*exp(-h/13.);
+    return 1.-exp(-d*(density+0.000009*d)*flight.air.x);
+}
+
+fn airlight(ray:vec3f)->vec3f{
+    let gold=(1.-smoothstep(0.08,0.58,flight.sun.z))*(0.13+0.87*pow(saturate(dot(ray,flight.sun.xyz)),2.));
+    return mix(vec3f(0.53,0.68,0.84),vec3f(1.18,0.72,0.42),gold);
+}
+
 @fragment
-fn paint(s: Surface) -> @location(0) vec4f {
-    let n = normalize(s.normal);
-    let p = s.point;
-    let view = p - flight.eye_showcase.xyz;
-    let ray = normalize(view);
-    let tag = s.color.w;
-    let direct = saturate(dot(n,flight.sun.xyz));
-    let lit = visibility(p + n*0.015);
-    let face = vec2f(select(s.local.y*n.x,-s.local.x*n.y,abs(n.y)>0.5),s.local.z);
-    let scale = vec2f(select(s.size.y,s.size.x,abs(n.y)>0.5),s.size.z);
-    let edge = (0.5-abs(face))*scale;
-    let aa = max(fwidth(p.z),0.002);
-    var color = s.color.rgb;
-    if tag >= 11. && abs(n.z)<0.5 {
-        let q = (face + vec2f(0.,-0.5))*scale + vec2f(0.,5.8);
-        let id = digit(q*0.29+vec2f(0.5,0.),0u)+digit(q*0.29-vec2f(0.5,0.),u32(tag)-10u);
-        let seams = line(fract(p.z/3.)-0.5,0.006,aa/3.) + line(fract(q.x/2.)-0.5,0.009,aa/2.);
-        color = mix(color - vec3f(seams*0.06),vec3f(0.99),id);
-    }
-    if tag < 1. && abs(n.z)<0.5 && min(scale.x,scale.y)>1. {
-        color += 0.16 * line(min(edge.x,edge.y)-0.07,0.018,aa);
-    }
-    let bounce = vec3f(0.62,0.73,0.84) + vec3f(0.17,0.14,0.13)*n.z;
-    let lighting = bounce + vec3f(0.64,0.43,0.24)*lit*direct;
-    let rim = pow(1.-saturate(-dot(ray,n)),4.);
-    color = color * lighting + rim * vec3f(0.14,0.16,0.17);
-    color *= 0.73 + 0.27*smoothstep(0.,0.65,p.z);
-    if tag == 1. { color = mix(color,s.color.rgb,0.5); }
-    if tag == 2. { color = s.color.rgb; }
-    // Long sky reflections on steel decking, a tighter glaze on gate posts.
-    if tag==3. || tag==4. {
-        let reflected=reflect(ray,n);
-        let highlight=saturate(dot(reflected,flight.sun.xyz));
-        if tag==3. {
-            let sky_light=smoothstep(-0.15,0.65,reflected.z);
-            color+=vec3f(0.08,0.13,0.19)*sky_light*(0.35+0.65*rim);
-            color+=vec3f(0.35,0.27,0.19)*lit*pow(highlight,32.);
-        } else {
-            color+=vec3f(0.21,0.16,0.1)*lit*pow(highlight,98.);
+fn paint(s:Surface)->@location(0) vec4f{
+    let face_n=normalize(s.normal);
+    let view=s.point-flight.eye_showcase.xyz;
+    let dist=length(view);
+    let ray=normalize(view);
+    let tag=s.color.w;
+    let sample_mode=flight.switches.x==1u;
+    let id=select(select(u32(tag),0u,tag>10.),flight.selected.x,sample_mode);
+    let edit=flight.finish.w>=0. && id==flight.selected.x;
+    let params=flight.palette[min(id,10u)];
+    let glass=tag==15.;
+    let surface=painted_surface(s.point,face_n);
+    let uv=surface*select(1.,flight.texture.z,edit);
+    let brush=u32(id==5u || id==3u);
+    let layer=select(brush,2u,id==6u || id==10u);
+    let dx=dpdx(uv);
+    let dy=dpdy(uv);
+    let variance=length(fwidth(face_n));
+    let aa=max(fwidth(surface),vec2f(0.001));
+    var detail=vec4f(0.5);
+    var trim=vec4f(0.5,0.5,0.5,1.);
+    if dist<48. {
+        detail=textureSampleGrad(grain_maps,detail_filter,uv,layer,dx,dy);
+        if layer==1u && min(s.size.z,max(s.size.x,s.size.y))>0.3 {
+            trim=textureSampleGrad(grain_maps,detail_filter,uv*2.,4,dx*2.,dy*2.);
         }
     }
-    return display(mix(color,haze(ray),fog(length(view))));
+    let wear=select(0.25,flight.texture.w,edit);
+    var color=select(s.color.rgb,flight.finish.rgb,edit);
+    var rough=select(params.x,flight.finish.w,edit);
+    let metal=select(params.y,flight.texture.x,edit);
+    let a=abs(face_n);
+    let micro=(detail.xy-0.5)*select(0.052,0.14,id==6u)+(trim.xy-0.5)*0.45;
+    let perturb=select(select(vec3f(micro,0.),vec3f(micro.x,0.,micro.y),a.y>a.z),vec3f(0.,micro),a.x>max(a.y,a.z));
+    let n=normalize(face_n+perturb*select(1.,flight.texture.y,edit));
+    let face=vec2f(select(s.local.y*n.x,-s.local.x*n.y,a.y>0.5),s.local.z-select(0.,2.,s.local.z>1.));
+    let scale=vec2f(select(s.size.y,s.size.x,a.y>0.5),s.size.z);
+    let edge=(0.5-abs(face))*scale;
+    let border=max(0.,min(edge.x,edge.y));
+    let ink=1.-smoothstep(0.001,0.009+aa.y,border);
+    if tag>=11. && tag<15. && a.z<0.5 && !sample_mode {
+        let q=(face+vec2f(0.,-0.5))*scale+vec2f(0.,5.8);
+        let letter=digit(q*0.29+vec2f(0.5,0.),0u)+digit(q*0.29-vec2f(0.5,0.),u32(tag)-10u);
+        let seams=grid(surface,aa,2.0,0.013);
+        color=mix(color*(1.-0.49*seams),vec3f(0.96,0.98,1.),letter);
+        rough+=0.12*letter;
+    }
+    if glass && !edit {rough=0.125;}
+    let coat=select(0.,1.,id==1u || id==4u || glass);
+    rough=clamp(rough+(detail.z-0.5)*0.18+0.3*variance-0.07*ink,0.13,0.96);
+    let base=color*color*(1.+wear*(detail.w-0.5)*0.46)*trim.w;
+    var sun=1.;
+    var indirect=vec3f(0.4,0.52,0.67)+n.z*0.18;
+    if !sample_mode {
+        sun=direct_shadow(s.point,face_n);
+        indirect=bounce(s.point+face_n*0.12,n);
+        indirect*=0.68+0.32*smoothstep(0.,0.36,s.point.z);
+    }
+    if flight.switches.y!=0u && flight.switches.y!=7u {
+        return inspect_surface(s.point,base,n,rough,indirect,sun,s.local.z>1.);
+    }
+    var lit=shade(s.point,n,-ray,base,rough,metal,coat,indirect,sun);
+    if id==2u {
+        let edge_light=smoothstep(0.,0.018,border);
+        lit=base*(1.55+0.75*edge_light)+lit*0.13;
+    }
+    if id==5u {
+        let axis=select(vec3f(1.,0.,0.),vec3f(0.,0.,1.),a.z<0.5);
+        let h=normalize(flight.sun.xyz-ray);
+        lit+=flight.key.rgb*(sun*0.16)*pow(saturate(1.-abs(dot(h,axis))),12.);
+    }
+    return output_light(mix(lit,airlight(ray),room_mist(ray,dist)));
 }
 
 struct Background {
@@ -168,78 +213,67 @@ fn noise(p: vec2f) -> f32 {
                mix(hash(i+vec2f(0.,1.)),hash(i+1.),f.x),f.y);
 }
 
-fn clouds(ray: vec3f, mist: vec3f) -> vec3f {
-    let dot_sun = saturate(dot(ray,flight.sun.xyz));
-    let gradient = pow(saturate(ray.z),0.65);
-    var c = mix(mist,vec3f(0.09,0.33,0.66),gradient);
-    let cloud = ray.xy * vec2f(1.7,4.2) / max(ray.z+0.07,0.07);
-    let puff = noise(cloud)*0.68 + noise(cloud*3.)*0.23 + noise(cloud*8.)*0.09;
-    let cloud_light = mix(vec3f(0.95,0.96,1.),vec3f(1.,0.9,0.76),dot_sun);
-    c = mix(c,cloud_light,0.48*smoothstep(0.46,0.84,puff)*smoothstep(0.,0.2,ray.z));
-    c += vec3f(1.,0.73,0.39) * (0.25*pow(dot_sun,16.) + 0.48*pow(dot_sun,170.));
-    return mix(c,vec3f(1.,1.,0.91),smoothstep(0.99946,0.99961,dot_sun));
-}
-
-fn sky(ray: vec3f, mist: vec3f) -> vec3f {
-    // Noise is in [0,1]. Above the sum of each ridge's amplitudes it is invisible.
-    if ray.z >= 0.194 { return clouds(ray,mist); }
-    let ridge = normalize(ray.xy);
-    let near_color = mist*vec3f(0.64,0.74,0.86);
-    let fade = smoothstep(0.,0.08,ray.z);
-    var near_weight = 0.;
-    if ray.z < 0.094 {
-        let low = 0.012+0.059*noise(ridge*13.) + 0.017*noise(ridge*48.) + 0.006*noise(ridge*156.);
-        if ray.z <= low-0.002 { return mix(mist,near_color,fade); }
-        near_weight = 1.-smoothstep(low-0.002,low,ray.z);
-    }
-    let high = 0.028+0.106*noise(ridge*7.) + 0.045*noise(ridge*23.) + 0.015*noise(ridge*84.);
-    var c = mist*vec3f(0.82,0.86,0.94);
-    if ray.z > high-0.002 {
-        c = mix(clouds(ray,mist),c,1.-smoothstep(high-0.002,high,ray.z));
-    }
-    return mix(mist,mix(c,near_color,near_weight),fade);
-}
-
 fn grid(p:vec2f, aa:vec2f, spacing:f32, width:f32) -> f32 {
-    let d = abs(fract(p / spacing + 0.5)-0.5) * spacing;
-    let spread = max(aa,vec2f(width));
-    let ink = (1.-smoothstep(vec2f(0.),spread,d)) * width/spread;
-    return max(ink.x,ink.y);
+    let footprint=aa/spacing;
+    let w=width/spacing;
+    let draw=clamp(footprint,vec2f(w),vec2f(0.5));
+    let d=abs(fract(p/spacing+0.5)-0.5)*2.;
+    let spread=1.5*footprint;
+    let coverage=(1.-smoothstep(draw-spread,draw+spread,d))*w/draw;
+    let lines=mix(coverage,vec2f(w),saturate(footprint*2.-1.));
+    return max(lines.x,lines.y);
 }
 
-fn ground(p:vec2f, aa:vec2f) -> vec3f {
-    let thin = grid(p,aa,0.2,0.002);
-    let regular = grid(p,aa,1.,0.014);
-    let major = grid(p,aa,5.,0.038);
-    let d = abs(fract(p/5.+0.5)-0.5)*5.;
-    let ticks = 1.-smoothstep(0.07,0.12,max(d.x,d.y));
+fn ground(p:vec2f,aa:vec2f,ray:vec3f,distance:f32,dx:vec2f,dy:vec2f) -> vec3f {
+    let width=max(aa.x,aa.y)*0.5;
+    let regular=grid(p,aa,1.,0.011);
+    let major=grid(p,aa,5.,0.040);
+    let thin=grid(p,aa,0.2,0.0025);
+    let d=abs(fract(p/5.+0.5)-0.5)*5.;
+    let ticks=1.-smoothstep(0.07,0.12,max(d.x,d.y));
     let tile_value = hash(floor(p/5.));
-    var floor_color = vec3f(0.11,0.33,0.59) + vec3f(0.055*tile_value);
-    let ink = 0.16*thin + 0.31*regular + 0.66*major + 0.44*ticks;
-    floor_color = mix(floor_color,vec3f(0.54,0.9,1.),saturate(ink));
-    // Keep launch markings local, including their antialiased edges.
-    let width = max(aa.x,aa.y)*0.5;
-    let axis = abs(p.y);
-    if width < 0.9 && axis < 3.25 && p.x > -3. && p.x < 64. {
-        var paint = 0.;
-        if p.x < 3. {
-            let radius = length(p);
-            paint = line(radius-1.6,0.045,width) + line(radius-1.8,0.012,width);
+    let edit=flight.selected.x==8u && flight.finish.w>=0.;
+    let scale=select(1.,flight.texture.z,edit);
+    let grain=textureSampleGrad(grain_maps,detail_filter,p*scale,3,dx*scale,dy*scale);
+    let broad=textureSampleGrad(grain_maps,detail_filter,p*0.071,2,dx*0.071,dy*0.071);
+    let wear=select(0.25,flight.texture.w,edit);
+    let epoxy=select(vec3f(0.118,0.35,0.605),flight.finish.rgb,edit);
+    let joint=grid(p-vec2f(0.050),aa,5.,0.018);
+    let ink=saturate(0.085*thin+0.23*regular+0.58*major+0.52*ticks);
+    var floor_color=mix(epoxy,vec3f(0.57,0.8,0.93),ink);
+    let axis=abs(p.y);
+    var paint=0.;
+    if width<0.9 && axis<3.25 && p.x> -3. && p.x<64. {
+        if p.x<3. {
+            let radius=length(p);
+            paint=line(radius-1.6,0.045,width)+line(radius-1.8,0.012,width);
         }
-        if p.x > 1.8 {
-            let lane = line(axis-1.4,0.022,aa.y)*smoothstep(0.4,0.43,fract(p.x*0.5));
-            let chevron = line(fract((p.x+axis*0.7)/5.)-0.5,0.035,aa.x/5.)*(1.-smoothstep(0.32,0.38,axis));
-            paint = max(paint,max(lane,chevron));
+        if p.x>1.8 {
+            let lane=line(axis-1.4,0.022,aa.y)*smoothstep(0.4,0.43,fract(p.x*0.5));
+            let chevron=line(fract((p.x+axis*0.7)/5.)-0.5,0.035,aa.x/5.)*(1.-smoothstep(0.32,0.38,axis));
+            paint=max(paint,max(lane,chevron));
         }
-        floor_color = mix(floor_color,vec3f(0.92,0.97,1.),saturate(paint)*(1.-smoothstep(0.12,0.9,width)));
+        paint=saturate(paint)*(1.-smoothstep(0.12,0.9,width));
+        floor_color=mix(floor_color,vec3f(0.92,0.97,1.),paint);
     }
-    let sun = visibility(vec3f(p,0.));
-    let body = flight.body[3].xyz;
-    let hit = body.xy - flight.sun.xy * body.z / flight.sun.z;
-    let soft = 0.1+0.05*body.z;
-    let shadow = (1.-smoothstep(soft*0.3,soft*1.6,length(p-hit)))*exp(-body.z*0.42);
-    floor_color *= (0.57+0.43*sun)*(1.-0.5*shadow);
-    return floor_color;
+    let uv=field_uv(p);
+    let light=textureSampleLevel(ground_light,linear_filter,uv,0.);
+    let gi=mix(vec4f(0.,0.,0.,1.),light,field_weight(uv)*flight.air.y);
+    let indirect=vec3f(0.39,0.54,0.76)*(0.29+0.71*gi.a)+gi.rgb*1.36;
+    let point=vec3f(p,0.);
+    let sun=direct_shadow(point,vec3f(0.,0.,1.));
+    let bump=(grain.xy-0.5)*0.047+(broad.xy-0.5)*0.009;
+    let n=normalize(vec3f(bump*select(1.,flight.texture.y,edit),1.));
+    let variation=0.91+0.14*tile_value+wear*((grain.w-0.5)*0.42+(broad.w-0.5)*0.3);
+    let base=floor_color*floor_color*variation*(1.-joint*0.64);
+    let rough=clamp(select(0.41,flight.finish.w,edit)+0.085*ink+paint*0.19
+        +(grain.z-0.5)*0.19+(broad.z-0.5)*0.13+0.12*joint,0.17,0.92);
+    if flight.switches.y!=0u && flight.switches.y!=7u {
+        return inspect_surface(point,base,n,rough,indirect,sun,distance>45.).rgb;
+    }
+    let metal=select(0.,flight.texture.x,edit);
+    let lit=shade(point,n,-ray,base,rough,metal,0.7,indirect,sun);
+    return mix(lit,airlight(ray),room_mist(ray,distance));
 }
 
 // A separate still backdrop for the hangar portrait. No work during flight.
@@ -282,11 +316,17 @@ fn landscape(i:Background) -> @location(0) vec4f {
     let ray = normalize(i.ray);
     if flight.eye_showcase.w > 0. {return display(dusk(ray));}
     let eye = flight.eye_showcase.xyz;
-    let mist = haze(ray);
     let distance = max(eye.z,0.001) / max(-ray.z,0.00001);
     let p = eye.xy+ray.xy*distance;
-    let aa = max(fwidth(p),vec2f(0.00001));
-    if ray.z>=0. { return display(sky(ray,mist)); }
-    if distance>800. { return display(mist); }
-    return display(mix(ground(p,aa),mist,fog(distance)));
+    let dx=dpdx(p);
+    let dy=dpdy(p);
+    let aa=max(sqrt(dx*dx+dy*dy),vec2f(0.00001));
+    if flight.switches.x==1u {return display(mix(vec3f(0.16,0.19,0.23),vec3f(0.48,0.54,0.62),0.5+0.5*ray.z));}
+    if ray.z>=0. {
+        let sky=textureSampleLevel(dome,linear_filter,ray,0.).rgb;
+        let delta=length(ray-flight.sun.xyz);
+        return output_light(sky+flight.key.rgb*(10.*(1.-smoothstep(0.008,0.010,delta))+0.79*exp(-26.*delta)));
+    }
+    if distance>800. { return output_light(airlight(ray)); }
+    return output_light(ground(p,aa,ray,distance,dx,dy));
 }

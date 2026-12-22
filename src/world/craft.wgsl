@@ -93,7 +93,9 @@ fn finish(s: Surface) -> @location(0) vec4f {
         let coverage=min(0.71,0.099/max(radius,0.08))*(1.-smoothstep(0.86,1.,radius));
         return vec4f(display(base*0.86).rgb,coverage);
     }
-    let metal = kind==2. || kind==9.;
+    let swatch=flight.switches.x==0u && flight.finish.w>=0. && kind==1.;
+    if swatch {base=flight.finish.rgb;}
+    let metal=kind==2. || kind==9. || (swatch && flight.texture.x>0.5);
     if kind==9. {
         // Anodized motor bell with lathed relief and a laser-etched index.
         let a = atan2(s.local.y,s.local.x);
@@ -147,7 +149,7 @@ fn finish(s: Surface) -> @location(0) vec4f {
     let r = reflect(-v,n);
     let key = normalize(KEY);
     let edge = normalize(vec3f(-0.74,0.38,0.49));
-    let soft = blur+variance;
+    let soft = select(blur,flight.finish.w*flight.finish.w,swatch)+variance;
     let warm = vec3f(1.,0.87,0.73);
     let cool = vec3f(0.64,0.79,1.);
     let light = strip(r,key,soft)*warm+strip(r,edge,soft)*cool*1.35
@@ -180,7 +182,27 @@ fn finish(s: Surface) -> @location(0) vec4f {
         let reflection=spec*0.46+env*0.31+coating*(0.13+0.51*grazing);
         return vec4f(display(reflection).rgb,clamp(0.11+0.62*grazing+0.33*length(spec),0.,0.74));
     }
+    if !studio {
+        let sky=bounce(s.point,n);
+        let ibl=radiance(s.point,r,clamp(soft+0.28,0.1,1.));
+        rgb*=sqrt(max(vec3f(0.085),sky+flight.key.rgb*direct));
+        rgb+=ibl*(0.055+0.15*grazing);
+    }
     rgb *= 0.66+0.34*lit;
     let opacity=select(1.,1.-0.68*smoothstep(600.,2400.,s.local.z),prop);
     return vec4f(display(rgb).rgb,opacity);
+}
+
+@vertex
+fn cast_sun(i:CraftVertex)->@builtin(position) vec4f {
+    if i.swatch.w==5. || i.swatch.w==7. {return vec4f(0.,0.,-1.,1.);}
+    var p=i.position;
+    if abs(i.rotor.z)>0. {
+        let index=u32(abs(i.rotor.z))-1u;
+        if i.swatch.w==3. && flight.rpm[index]>2400. {return vec4f(0.,0.,-1.,1.);}
+        let angle=flight.phase[index]*sign(i.rotor.z);
+        let axis=vec2f(cos(angle),sin(angle));
+        p=vec3f(mat2x2f(axis,vec2f(-axis.y,axis.x))*(p.xy-i.rotor.xy)+i.rotor.xy,p.z);
+    }
+    return vec4f(sun_space((flight.body*vec4f(p*0.001,0.)).xyz),1.);
 }

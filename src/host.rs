@@ -26,7 +26,11 @@ impl Renderer {
         format: wgpu::TextureFormat,
         [w, h]: [u32; 2],
     ) -> Result<Self, Error> {
-        let (device, queue) = pollster::block_on(adapter.request_device(&Default::default()))?;
+        let (device, queue) =
+            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+                required_features: tiny_throttle::world::optional_features(adapter),
+                ..Default::default()
+            }))?;
         let world = World::new(&device, &queue, format, w, h);
         let hud = Hud::new(&device, &queue, format)?;
         Ok(Self {

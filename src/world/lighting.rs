@@ -1,0 +1,216 @@
+use super::{Geometry, StudioSettings, Uniforms, bake_data, environment, extent};
+use glam::Vec3;
+use wgpu::{
+    util::{DeviceExt, TextureDataOrder},
+    *,
+};
+
+impl Uniforms {
+    pub(super) fn set_sun(&mut self, settings: StudioSettings) {
+        let sun = settings.sun();
+        let center = Vec3::new(12., 0., 8.);
+        let light = glam::camera::rh::proj::directx::orthographic(-108., 108., -92., 92., 1., 410.)
+            * glam::camera::rh::view::look_at_mat4(center + sun * 200., center, Vec3::Z);
+        self.light = light.to_cols_array();
+        self.sun = sun.extend(self.sun[3]).to_array();
+    }
+
+    pub(super) fn tune(&mut self, s: StudioSettings) {
+        let warmth = ((6500. - s.temperature) / 4000.).clamp(-0.5, 1.);
+        self.key = [
+            1. - 0.33 * (-warmth).max(0.),
+            1. - 0.37 * warmth.abs(),
+            1. - 0.78 * warmth.max(0.),
+            s.exposure,
+        ];
+        self.air = [s.fog, s.indirect, s.softness, s.tone as f32];
+        self.switches = [s.mode, s.debug, s.reflection, u32::from(s.stochastic)];
+        self.finish = Vec3::from_array(s.tint).extend(s.roughness).to_array();
+        self.texture = [s.metallic, s.normal, s.scale, s.wear];
+        self.selected = [s.material, 0, 0, 0];
+    }
+}
+
+pub(super) fn layout(device: &Device) -> BindGroupLayout {
+    use TextureViewDimension as View;
+    let entries = (0..=13)
+        .map(|binding| {
+            let depth = matches!(binding, 1 | 3 | 13);
+            let ty = match binding {
+                0 => BindingType::Buffer {
+                    ty: BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                2 => BindingType::Sampler(SamplerBindingType::Comparison),
+                4 | 9 => BindingType::Sampler(SamplerBindingType::Filtering),
+                _ => BindingType::Texture {
+                    sample_type: if depth {
+                        TextureSampleType::Depth
+                    } else {
+                        TextureSampleType::Float { filterable: true }
+                    },
+                    view_dimension: match binding {
+                        5 | 6 | 12 => View::D3,
+                        8 => View::D2Array,
+                        10 => View::CubeArray,
+                        11 => View::Cube,
+                        _ => View::D2,
+                    },
+                    multisampled: false,
+                },
+            };
+            BindGroupLayoutEntry {
+                binding,
+                ty,
+                visibility: if binding == 0 {
+                    ShaderStages::VERTEX_FRAGMENT
+                } else {
+                    ShaderStages::FRAGMENT
+                },
+                count: None,
+            }
+        })
+        .collect::<Vec<_>>();
+    device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+        label: Some("Precision Lab"),
+        entries: &entries,
+    })
+}
+
+pub(super) struct Maps {
+    pub layout: BindGroupLayout,
+    pub uniform: Buffer,
+    pub key: TextureView,
+    pub silhouette: TextureView,
+    pub material: [TextureView; 2],
+    pub sky: Option<([u32; 7], TextureView)>,
+    pub scene: Geometry,
+    pub shader: ShaderModule,
+}
+
+impl Maps {
+    pub(super) fn bind(
+        &mut self,
+        device: &Device,
+        queue: &Queue,
+        lights: Uniforms,
+        data: &bake_data::Bake,
+    ) -> BindGroup {
+        let high = data.report.quality == bake_data::Quality::Quality;
+        queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&lights));
+        let shadows = super::bake(
+            device,
+            queue,
+            &self.shader,
+            &self.uniform,
+            &self.scene,
+            high,
+        );
+        let sampler = |label, compare: Option<CompareFunction>, address, anisotropy_clamp| {
+            device.create_sampler(&SamplerDescriptor {
+                label: Some(label),
+                compare,
+                address_mode_u: address,
+                address_mode_v: address,
+                min_filter: FilterMode::Linear,
+                mag_filter: FilterMode::Linear,
+                mipmap_filter: MipmapFilterMode::Linear,
+                anisotropy_clamp,
+                ..Default::default()
+            })
+        };
+        let pcf = sampler(
+            "Sun penumbra",
+            Some(CompareFunction::LessEqual),
+            AddressMode::ClampToEdge,
+            1,
+        );
+        let linear = sampler("Radiance", None, AddressMode::ClampToEdge, 1);
+        let tiled = sampler("Detail", None, AddressMode::Repeat, 4);
+        let capture = environment::Capture {
+            device,
+            queue,
+            shader: &self.shader,
+            geometry: &self.scene,
+            lights,
+            atlas: &shadows,
+            sampler: &linear,
+            comparison: &pcf,
+            quality: high,
+        };
+        let [x, y, z, _] = lights.sun;
+        let [r, g, b, _] = lights.key;
+        let signature = [x, y, z, r, g, b, f32::from(high)].map(f32::to_bits);
+        if self.sky.as_ref().is_some_and(|(key, _)| *key != signature) {
+            self.sky = None;
+        }
+        let (_, sky) = self.sky.get_or_insert_with(|| (signature, capture.sky()));
+        let probes = capture.probes(sky);
+        let upload = |label, dims, dimension, bytes: &[u8]| {
+            device
+                .create_texture_with_data(
+                    queue,
+                    &TextureDescriptor {
+                        label: Some(label),
+                        size: extent(dims),
+                        mip_level_count: 1,
+                        sample_count: 1,
+                        dimension,
+                        format: TextureFormat::Rgba8Unorm,
+                        usage: TextureUsages::TEXTURE_BINDING,
+                        view_formats: &[],
+                        texture_binding_view_dimension: None,
+                    },
+                    TextureDataOrder::LayerMajor,
+                    bytes,
+                )
+                .create_view(&Default::default())
+        };
+        let gi = upload(
+            "Irradiance",
+            data.dims,
+            TextureDimension::D3,
+            &data.irradiance,
+        );
+        let bent = upload(
+            "Bent normals",
+            data.dims,
+            TextureDimension::D3,
+            &data.direction,
+        );
+        let floor = upload(
+            "Floor bounce",
+            [data.floor_size, data.floor_size, 1],
+            TextureDimension::D2,
+            &data.floor,
+        );
+        let [surface, tony] = &self.material;
+        use BindingResource::{Sampler as S, TextureView as T};
+        let resources = [
+            self.uniform.as_entire_binding(),
+            T(&shadows),
+            S(&pcf),
+            T(&self.key),
+            S(&linear),
+            T(&gi),
+            T(&bent),
+            T(&floor),
+            T(surface),
+            S(&tiled),
+            T(&probes),
+            T(sky),
+            T(tony),
+            T(&self.silhouette),
+        ];
+        let entries = (0..)
+            .zip(resources)
+            .map(|(binding, resource)| BindGroupEntry { binding, resource })
+            .collect::<Vec<_>>();
+        device.create_bind_group(&BindGroupDescriptor {
+            label: Some("Precision Lab"),
+            layout: &self.layout,
+            entries: &entries,
+        })
+    }
+}

@@ -1,6 +1,9 @@
 //! Static geometry and sun visibility are uploaded once. Flight only updates the camera and craft.
 pub mod bake_data;
+mod environment;
+mod lighting;
 mod settings;
+mod surfaces;
 pub use settings::{BakeStats, StudioSettings};
 mod blueprint;
 mod mesh;
@@ -36,6 +39,14 @@ struct Uniforms {
     phase: [f32; 4],
     rpm: [f32; 4],
     prop: [f32; 4],
+    key: [f32; 4],
+    air: [f32; 4],
+    switches: [u32; 4],
+    finish: [f32; 4],
+    texture: [f32; 4],
+    selected: [u32; 4],
+    probes: [[f32; 4]; 6],
+    palette: [[f32; 4]; 11],
 }
 
 // Integrate only the elapsed simulation interval. Multiplying the latest RPM
@@ -59,9 +70,18 @@ impl Rotors {
 
 const SAMPLES: u32 = 4;
 
+pub fn optional_features(adapter: &wgpu::Adapter) -> wgpu::Features {
+    adapter.features() & (wgpu::Features::SHADER_F16 | wgpu::Features::TEXTURE_COMPRESSION_ASTC)
+}
+
 pub struct World {
+    profile_mask: u8,
+    queries: Option<wgpu::QuerySet>,
     obstacles: Vec<frottle_flight::Obstacle>,
-    geometry: Geometry,
+    maps: lighting::Maps,
+    data: wgpu::BindGroup,
+    cast_sun: wgpu::RenderPipeline,
+    caster: wgpu::BindGroup,
     swatch: Geometry,
     collisions: Geometry,
     placements: Vec<[f32; 6]>,
@@ -69,18 +89,13 @@ pub struct World {
     stats: BakeStats,
     craft: Craft,
     aircraft: wgpu::RenderPipeline,
-    aircraft_data: wgpu::BindGroup,
-    key_shadow: wgpu::TextureView,
     cast: wgpu::RenderPipeline,
     needs_shadow: Cell<bool>,
-    uniforms: wgpu::Buffer,
     depth: wgpu::TextureView,
     color: wgpu::TextureView,
     format: wgpu::TextureFormat,
     solid: wgpu::RenderPipeline,
-    solid_data: wgpu::BindGroup,
     horizon: wgpu::RenderPipeline,
-    horizon_data: wgpu::BindGroup,
     lighting: Uniforms,
     rotors: Cell<Rotors>,
 }
@@ -93,20 +108,59 @@ impl World {
         width: u32,
         height: u32,
     ) -> Self {
-        let scene = blueprint::Scene::new();
+        let start = std::time::Instant::now();
+        let settings = StudioSettings::default();
+        let assets = frottle_workers::bake::prepare(move || {
+            let scene = blueprint::Scene::new();
+            let baked =
+                bake_data::for_scene(&scene, settings.sun(), bake_data::Quality::Quality, true);
+            (scene, baked, surfaces::detail())
+        });
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("Precision Lab"),
+            source: wgpu::ShaderSource::Wgsl(
+                concat!(
+                    include_str!("world/blueprint.wgsl"),
+                    "\n",
+                    include_str!("world/lighting.wgsl"),
+                    include_str!("world/atmosphere.wgsl"),
+                    "\n",
+                    "\n",
+                    include_str!("world/environment.wgsl"),
+                    "\n",
+                    include_str!("world/craft.wgsl")
+                )
+                .into(),
+            ),
+        });
+        let layout = lighting::layout(device);
+        let shared = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("Precision Lab"),
+            bind_group_layouts: &[Some(&layout)],
+            ..Default::default()
+        });
+        let pass = |v, f| pipeline(device, &shader, v, Some((f, format)), Some(&shared));
+        let aircraft = pass("craft", "finish");
+        let solid = pass("mesh", "paint");
+        let horizon = pass("screen", "landscape");
+        let cast = pipeline(device, &shader, "cast_key", None, None);
+        let cast_sun = pipeline(device, &shader, "cast_sun", None, None);
+        let (scene, baked, (detail, hit)) = assets.finish();
+
         let collisions = Geometry::upload(device, scene.collision_batch());
         let mut sample = mesh::Batch::default();
         sample.sphere(Vec3::ZERO, Vec3::splat(1.2), [0.8; 4]);
         sample.block(Vec3::new(0., 0., -0.66), Vec3::new(2.6, 2.6, 0.1), [0.8; 4]);
         let swatch = Geometry::upload(device, sample);
         let geometry = Geometry::upload(device, scene.batch);
-        let sun = StudioSettings::default().sun();
-        let center = Vec3::new(12., 0., 8.);
-        let light = glam::camera::rh::proj::directx::orthographic(-108., 108., -92., 92., 1., 410.)
-            * glam::camera::rh::view::look_at_mat4(center + sun * 200., center, Vec3::Z);
-        let lighting = Uniforms {
-            sun: sun.extend(f32::from(format.has_srgb_suffix())).to_array(),
-            light: light.to_cols_array(),
+        let mut lighting = Uniforms {
+            sun: [0., 0., 1., f32::from(format.has_srgb_suffix())],
+            probes: environment::CENTERS,
+            palette: std::array::from_fn(|i| {
+                let mut m = settings;
+                m.select_material(u32::try_from(i).unwrap_or_default());
+                [m.roughness, m.metallic, 0., 0.]
+            }),
             prop: [
                 1.,
                 frottle_flight::Freestyle::PROP_RADIUS_M * 1000.,
@@ -115,133 +169,132 @@ impl World {
             ],
             ..Uniforms::zeroed()
         };
-        let uniforms = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        lighting.set_sun(settings);
+        lighting.tune(settings);
+        let uniform = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("Flight uniforms"),
             contents: bytemuck::bytes_of(&lighting),
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("Blueprint and aircraft"),
-            source: wgpu::ShaderSource::Wgsl(
-                concat!(
-                    include_str!("world/blueprint.wgsl"),
-                    "\n",
-                    include_str!("world/craft.wgsl")
-                )
-                .into(),
-            ),
+        let caster = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Moving shadow"),
+            layout: &cast_sun.get_bind_group_layout(0),
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: uniform.as_entire_binding(),
+            }],
         });
-        let shadows = bake(device, queue, &shader, &uniforms, &geometry);
-        let filter = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("Shadow PCF"),
-            compare: Some(wgpu::CompareFunction::LessEqual),
-            min_filter: wgpu::FilterMode::Linear,
-            mag_filter: wgpu::FilterMode::Linear,
-            ..Default::default()
-        });
-        let key_shadow = texture(
-            device,
-            1536,
-            1536,
-            wgpu::TextureFormat::Depth32Float,
-            1,
-            wgpu::TextureUsages::TEXTURE_BINDING,
-        );
-        let cast = pipeline(device, &shader, "cast_key", None);
-        let pass = |vertex, fragment| {
-            let pipeline = pipeline(device, &shader, vertex, Some((fragment, format)));
-            let entries = [
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: uniforms.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::TextureView(&shadows),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::Sampler(&filter),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: wgpu::BindingResource::TextureView(&key_shadow),
-                },
-            ];
-            let bindings = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some(vertex),
-                layout: &pipeline.get_bind_group_layout(0),
-                entries: if vertex == "craft" {
-                    &entries
-                } else {
-                    &entries[..3]
-                },
-            });
-            (pipeline, bindings)
+        let shadow = |size| {
+            texture(
+                device,
+                size,
+                size,
+                wgpu::TextureFormat::Depth32Float,
+                1,
+                wgpu::TextureUsages::TEXTURE_BINDING,
+            )
         };
-        let (aircraft, aircraft_data) = pass("craft", "finish");
-        let (solid, solid_data) = pass("mesh", "paint");
-        let (horizon, horizon_data) = pass("screen", "landscape");
+        let mut maps = lighting::Maps {
+            layout,
+            uniform,
+            shader,
+            key: shadow(1536),
+            silhouette: shadow(256),
+            scene: geometry,
+            material: surfaces::maps(device, queue, &detail),
+            sky: None,
+        };
+        let data = maps.bind(device, queue, lighting, &baked);
+        let stats = BakeStats {
+            elapsed_ms: start.elapsed().as_secs_f32() * 1000.,
+            hits: baked.report.hits + u32::from(hit),
+            stages: baked.report.stages + 1,
+        };
+        eprintln!(
+            "Blueprint {} · materials cached {hit} · GPU work submitted at {:.1} ms",
+            baked.report, stats.elapsed_ms
+        );
         Self {
+            profile_mask: 7,
+            queries: None,
             obstacles: scene.obstacles,
-            geometry,
+            maps,
+            data,
             swatch,
             collisions,
             placements: Vec::new(),
-            settings: StudioSettings::default(),
-            stats: BakeStats::default(),
+            settings,
+            stats,
             craft: Craft::new(device, &Model::freestyle()),
             aircraft,
-            aircraft_data,
             cast,
-            key_shadow,
+            cast_sun,
+            caster,
             needs_shadow: Cell::new(true),
-            uniforms,
             lighting,
             rotors: Cell::default(),
             solid,
-            solid_data,
             horizon,
-            horizon_data,
             depth: frame_attachment(device, width, height, wgpu::TextureFormat::Depth32Float),
             color: frame_attachment(device, width, height, format),
             format,
         }
     }
 
+    pub fn set_profile_mask(&mut self, mask: u8) {
+        self.profile_mask = mask;
+    }
+    pub fn set_profile_queries(&mut self, queries: Option<wgpu::QuerySet>) {
+        self.queries = queries;
+    }
+    fn stamps(&self, start: u32) -> Option<wgpu::RenderPassTimestampWrites<'_>> {
+        self.queries
+            .as_ref()
+            .map(|query_set| wgpu::RenderPassTimestampWrites {
+                query_set,
+                beginning_of_pass_write_index: Some(start),
+                end_of_pass_write_index: Some(start + 1),
+            })
+    }
+
     pub fn set_studio(&mut self, settings: StudioSettings) {
         self.settings = settings;
+        self.lighting.tune(settings);
     }
 
     pub fn stats(&self) -> BakeStats {
         self.stats
     }
 
-    pub fn place(&mut self, device: &wgpu::Device, _queue: &wgpu::Queue, placements: &[[f32; 6]]) {
+    pub fn place(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, placements: &[[f32; 6]]) {
         self.placements = placements.to_vec();
         let mut scene = blueprint::Scene::new();
         scene.place(placements);
         self.collisions = Geometry::upload(device, scene.collision_batch());
-        self.geometry = Geometry::upload(device, scene.batch);
+        self.maps.scene = Geometry::upload(device, scene.batch);
         self.obstacles = scene.obstacles;
+        self.bake(device, queue, false);
     }
 
     pub fn bake(
         &mut self,
-        _device: &wgpu::Device,
-        _queue: &wgpu::Queue,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
         final_quality: bool,
     ) -> BakeStats {
         let mut scene = blueprint::Scene::new();
         scene.place(&self.placements);
+        let start = std::time::Instant::now();
         let quality = if final_quality {
             bake_data::Quality::Quality
         } else {
             bake_data::Quality::Quick
         };
         let data = bake_data::for_scene(&scene, self.settings.sun(), quality, true);
+        self.lighting.set_sun(self.settings);
+        self.data = self.maps.bind(device, queue, self.lighting, &data);
         self.stats = BakeStats {
-            elapsed_ms: data.report.elapsed.as_secs_f32() * 1000.,
+            elapsed_ms: start.elapsed().as_secs_f32() * 1000.,
             hits: data.report.hits,
             stages: data.report.stages,
         };
@@ -324,15 +377,30 @@ impl World {
         if view.showcase && self.needs_shadow.replace(false) {
             let mut shadows = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("Aircraft self-shadow"),
-                depth_stencil_attachment: Some(attachment(&self.key_shadow, wgpu::StoreOp::Store)),
+                depth_stencil_attachment: Some(attachment(&self.maps.key, wgpu::StoreOp::Store)),
                 ..Default::default()
             });
             shadows.set_pipeline(&self.cast);
             self.craft.draw(&mut shadows, false);
         }
-        queue.write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&uniforms));
+        queue.write_buffer(&self.maps.uniform, 0, bytemuck::bytes_of(&uniforms));
+        if !view.showcase && self.settings.mode == 0 && self.profile_mask & 4 != 0 {
+            let mut shadows = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("Airframe silhouette"),
+                timestamp_writes: self.stamps(2),
+                depth_stencil_attachment: Some(attachment(
+                    &self.maps.silhouette,
+                    wgpu::StoreOp::Store,
+                )),
+                ..Default::default()
+            });
+            shadows.set_pipeline(&self.cast_sun);
+            shadows.set_bind_group(0, &self.caster, &[]);
+            self.craft.draw(&mut shadows, false);
+        }
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("Blueprint"),
+            timestamp_writes: self.stamps(0),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                 view: &self.color,
                 resolve_target: Some(target),
@@ -348,26 +416,28 @@ impl World {
         if let Some([width, height]) = viewport {
             pass.set_viewport(0., 0., width, height, 0., 1.);
         }
-        if !view.showcase {
+        if !view.showcase && self.profile_mask & 1 != 0 {
             pass.set_pipeline(&self.solid);
-            pass.set_bind_group(0, &self.solid_data, &[]);
+            pass.set_bind_group(0, &self.data, &[]);
             if self.settings.mode == 1 {
                 self.swatch.draw(&mut pass);
             } else if self.settings.debug == 7 {
                 self.collisions.draw(&mut pass);
             } else {
-                self.geometry.draw_visible(queue, &mut pass, view);
+                self.maps.scene.draw_visible(queue, &mut pass, view);
             }
         }
         // Infinite plane and sky only shade pixels left uncovered by the scene.
-        pass.set_pipeline(&self.horizon);
-        pass.set_bind_group(0, &self.horizon_data, &[]);
-        pass.draw(0..3, 0..1);
-        if self.settings.mode != 0 {
+        if self.profile_mask & 2 != 0 {
+            pass.set_pipeline(&self.horizon);
+            pass.set_bind_group(0, &self.data, &[]);
+            pass.draw(0..3, 0..1);
+        }
+        if self.settings.mode != 0 || self.profile_mask & 4 == 0 {
             return;
         }
         pass.set_pipeline(&self.aircraft);
-        pass.set_bind_group(0, &self.aircraft_data, &[]);
+        pass.set_bind_group(0, &self.data, &[]);
         self.craft.draw(&mut pass, view.fpv && !view.showcase);
     }
 }
@@ -388,6 +458,14 @@ fn frame_attachment(
         SAMPLES,
         wgpu::TextureUsages::TRANSIENT_ATTACHMENT,
     )
+}
+
+fn extent([width, height, depth_or_array_layers]: [u32; 3]) -> wgpu::Extent3d {
+    wgpu::Extent3d {
+        width,
+        height,
+        depth_or_array_layers,
+    }
 }
 
 fn texture(
@@ -436,10 +514,12 @@ fn pipeline(
     shader: &wgpu::ShaderModule,
     vertex: &str,
     fragment: Option<(&str, wgpu::TextureFormat)>,
+    layout: Option<&wgpu::PipelineLayout>,
 ) -> wgpu::RenderPipeline {
-    let screen = vertex == "screen";
+    let screen = matches!(vertex, "screen" | "reduce");
+    let capture = fragment.is_some_and(|(_, f)| f == wgpu::TextureFormat::Rgba16Float);
     let buffers = mesh::layouts();
-    let aircraft = matches!(vertex, "craft" | "cast_key");
+    let aircraft = matches!(vertex, "craft" | "cast_key" | "cast_sun");
     let parts = [Some(mesh::model::layout())];
     let targets = [fragment.map(|(_, format)| wgpu::ColorTargetState {
         format,
@@ -448,7 +528,7 @@ fn pipeline(
     })];
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some(vertex),
-        layout: None,
+        layout,
         vertex: wgpu::VertexState {
             module: shader,
             entry_point: Some(vertex),
@@ -462,26 +542,36 @@ fn pipeline(
             },
         },
         primitive: wgpu::PrimitiveState {
-            cull_mode: Some(wgpu::Face::Back),
+            cull_mode: Some(if capture && !screen {
+                wgpu::Face::Front
+            } else {
+                wgpu::Face::Back
+            }),
             ..Default::default()
         },
-        depth_stencil: Some(wgpu::DepthStencilState {
-            format: wgpu::TextureFormat::Depth32Float,
-            depth_write_enabled: Some(!screen),
-            depth_compare: Some(wgpu::CompareFunction::LessEqual),
-            bias: if fragment.is_none() {
-                wgpu::DepthBiasState {
-                    constant: 2,
-                    slope_scale: 1.6,
-                    clamp: 0.,
-                }
-            } else {
-                Default::default()
+        depth_stencil: (!matches!(fragment, Some(("atmosphere" | "prefilter", _)))).then_some(
+            wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth32Float,
+                depth_write_enabled: Some(!screen),
+                depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                bias: if fragment.is_none() {
+                    wgpu::DepthBiasState {
+                        constant: 2,
+                        slope_scale: 1.6,
+                        clamp: 0.,
+                    }
+                } else {
+                    Default::default()
+                },
+                stencil: Default::default(),
             },
-            stencil: Default::default(),
-        }),
+        ),
         multisample: wgpu::MultisampleState {
-            count: if fragment.is_some() { SAMPLES } else { 1 },
+            count: if fragment.is_some() && !capture {
+                SAMPLES
+            } else {
+                1
+            },
             ..Default::default()
         },
         fragment: fragment.map(|(entry, _)| wgpu::FragmentState {
@@ -501,8 +591,12 @@ fn bake(
     shader: &wgpu::ShaderModule,
     uniforms: &wgpu::Buffer,
     geometry: &Geometry,
+    high: bool,
 ) -> wgpu::TextureView {
-    let size = device.limits().max_texture_dimension_2d.min(3072);
+    let size = device
+        .limits()
+        .max_texture_dimension_2d
+        .min(if high { 4096 } else { 2048 });
     let shadow = texture(
         device,
         size,
@@ -511,7 +605,7 @@ fn bake(
         1,
         wgpu::TextureUsages::TEXTURE_BINDING,
     );
-    let pipeline = pipeline(device, shader, "shadow", None);
+    let pipeline = pipeline(device, shader, "shadow", None, None);
     let data = device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("Bake shadows"),
         layout: &pipeline.get_bind_group_layout(0),
