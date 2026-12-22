@@ -39,3 +39,30 @@ debug = 0
 [profile.release]
 lto = "thin"
 codegen-units = 1
+
+[workspace.dependencies]
+tt-flight = { path = "crates/flight" }
+tt-frame = { path = "crates/frame" }
+tt-overlay = { path = "crates/overlay" }
+tt-workers = { path = "crates/workers" }
+
+[package]
+name = "tiny_throttle"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+native = ["dep:sdl3", "dep:wgpu", "tt-overlay/native", "tt-workers/native"]
+
+[dependencies]
+tt-flight.workspace = true
+tt-frame.workspace = true
+tt-overlay.workspace = true
+tt-workers.workspace = true
+sdl3 = { version = "0.23", features = ["raw-window-handle", "use-pkg-config"], optional = true }
+wgpu = { version = "31", default-features = false, features = ["std", "metal", "wgsl"], optional = true }
