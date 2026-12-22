@@ -1,0 +1,120 @@
+//! CPU-only stereo proof of the benchmark flight or an isolated gallery ambience.
+//! The live session sends exactly these mixer updates to its speaker callback.
+use super::{Error, SAMPLES, STEP, WARMUP, flight_session, fly, locations};
+use crate::{session::acoustics::Acoustics, world::TestSite};
+use frottle_workers::{AudioMix, write_audio};
+
+pub(crate) fn run() -> Result<(), Error> {
+    let place = locations::selected()?;
+    let mut args = std::env::args().skip(2);
+    let point = args
+        .next()
+        .map(|name| {
+            place
+                .shots()
+                .iter()
+                .copied()
+                .find(|shot| shot.0 == name)
+                .ok_or_else(|| format!("Unknown view {name:?} for {}", place.name()))
+        })
+        .transpose()?;
+    if args.next().is_some() {
+        return Err("Use --listen [SHOT]".into());
+    }
+    let site = TestSite::for_place(place);
+    let mut session = flight_session(place);
+    let mut listener = Acoustics::default();
+    let mut updates = Vec::with_capacity(WARMUP + SAMPLES + 5);
+    for frame in 0..WARMUP + SAMPLES {
+        let mix = if let Some(point) = point {
+            let view = locations::camera(point, frame as f32 * STEP.as_secs_f32());
+            let field = listener.listen(
+                &view,
+                site.course(),
+                place,
+                false,
+                session.settings.ambience,
+                0.,
+            );
+            AudioMix::default().with_field(field)
+        } else {
+            fly(&mut session, frame, site.course())?;
+            session.view(16. / 9., site.course(), STEP.as_secs_f32());
+            session.audio_mix()
+        };
+        updates.push(mix);
+    }
+    updates.extend([AudioMix::default(); 5]);
+    let take = point.map_or("flight", |v| v.0);
+    let path = format!("target/{}-{take}.wav", place.slug());
+    let report = write_audio(&path, &updates, STEP)?;
+    let [l, r] = report.rms;
+    println!(
+        "{path} · 48 kHz stereo · {} samples · peak {:.5} · RMS {l:.5} L {r:.5} R",
+        report.frames, report.peak
+    );
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::world::Place;
+    use frottle_workers::Ambient;
+
+    #[test]
+    fn deployed_soundscapes_follow_the_baked_courses_without_hot_path_allocations()
+    -> Result<(), Error> {
+        use Ambient::{Lap, Rigging, Shore, Stream, Thrush};
+        for (place, checks) in [
+            (Place::Skaret, [("piles", Lap), ("sound", Shore)]),
+            (
+                Place::Appelbacken,
+                [("orchard", Thrush), ("stream", Stream)],
+            ),
+            (Place::Varvet, [("hall", Rigging), ("tug", Rigging)]),
+        ] {
+            let site = TestSite::for_place(place);
+            for (name, voice) in checks {
+                let mut listener = Acoustics::default();
+                let mut peak = 0_f32;
+                let &shot = place
+                    .shots()
+                    .iter()
+                    .find(|shot| shot.0 == name)
+                    .ok_or("Missing acoustic test point")?;
+                let usage = allocation_counter::measure(|| {
+                    for i in 0..60 {
+                        let view = locations::camera(shot, i as f32 * 0.067);
+                        let field = listener.listen(&view, site.course(), place, true, 1., 0.);
+                        let [l, r] = field.level(voice);
+                        peak = peak.max(l.max(r));
+                    }
+                });
+                assert_eq!(usage.count_total, 0);
+                assert!(peak > 0.005, "{place:?} {name} lost {voice:?}");
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn exposed_water_breaks_in_short_bursts_without_a_flying_quad() {
+        let place = Place::Skaret;
+        let site = TestSite::for_place(place);
+        let mut listener = Acoustics::default();
+        let mut count = 0;
+        for i in 0..500 {
+            let view = locations::camera(
+                ("crest", [-25., -67., 1.], [-20., -65., 1.], 1.),
+                i as f32 * 0.05,
+            );
+            let field = listener.listen(&view, site.course(), place, false, 0.25, 0.);
+            count += usize::from(field.level(Ambient::Splash) != [0.; 2]);
+        }
+        assert!(
+            (1..150).contains(&count),
+            "splash audible for {count} of 500 samples"
+        );
+    }
+}

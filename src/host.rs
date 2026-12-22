@@ -356,14 +356,8 @@ pub(super) fn play(test: bool) -> Result<(), Error> {
             // this acquired surface without drawing one tick of the old map.
             continue;
         }
-        if let Some(airflow) = session.airflow() {
-            devices.sound(
-                session.quad.rpm(),
-                s.motors,
-                s.wind,
-                s.camera.chase,
-                airflow,
-            );
+        let feedback = session.airflow();
+        if let Some(airflow) = feedback {
             devices.rumble(session.impact, airflow, s.rumble);
         } else {
             devices.silence();
@@ -382,6 +376,10 @@ pub(super) fn play(test: bool) -> Result<(), Error> {
             &output.texture.create_view(&Default::default()),
             dt,
         );
+        // The listener follows the actual camera, including a retracted boom.
+        if feedback.is_some() {
+            devices.sound(session.audio_mix());
+        }
         if measure {
             renderer.metrics.submitted(&renderer.queue);
         }

@@ -1,5 +1,7 @@
 //! Metres, Z up. Every solid comes from the same extents as its collision proxy.
 //! Trim is surface decoration only. Keep the centre line clear for the first takeoff.
+#[cfg(feature = "native")]
+mod ambience;
 mod appelbacken;
 mod architecture;
 #[path = "places.rs"]

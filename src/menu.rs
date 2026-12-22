@@ -24,6 +24,7 @@ pub(crate) struct Settings {
     pub fullscreen: bool,
     pub motors: f32,
     pub wind: f32,
+    pub ambience: f32,
     pub rumble: f32,
     pub calibration: Calibration,
     pub spawn: Spawn,
@@ -48,6 +49,7 @@ impl Default for Settings {
             fullscreen: false,
             motors: 0.38,
             wind: 0.24,
+            ambience: 0.25,
             rumble: 0.5,
             calibration: Calibration::default(),
             spawn: None,
@@ -152,6 +154,7 @@ enum Parameter {
     Fov,
     Motor,
     Wind,
+    Ambience,
     Rumble,
     Zone,
     ThrottleMid,
@@ -253,6 +256,7 @@ impl Page {
                 Toggle(Debug),
                 Adjust(Motor),
                 Adjust(Wind),
+                Adjust(Ambience),
                 Back,
             ],
             Self::Help => &[
@@ -351,6 +355,7 @@ impl Parameter {
             Fov => ("Horizontal FOV", &mut c.fov, 80., 140., 1., "°"),
             Motor => ("Motors", &mut s.motors, 0., 1., 0.05, "%"),
             Wind => ("Air noise", &mut s.wind, 0., 1., 0.05, "%"),
+            Ambience => ("Ambience", &mut s.ambience, 0., 1., 0.05, "%"),
             Rumble => ("Vibration", &mut s.rumble, 0., 1., 0.05, "%"),
             ThrottleMid => (
                 "Throttle mid",
@@ -631,6 +636,29 @@ mod tests {
         }
         assert!(settings == Settings::default());
         assert!(matches!(menu.current(), Play));
+    }
+
+    #[test]
+    fn ambience_can_be_muted_without_changing_air_or_rotor_levels() {
+        let mut settings = Settings::default();
+        let mut menu = Menu::default();
+        for key in [DOWN, DOWN, A, DOWN, DOWN, DOWN, A, UP, UP] {
+            menu.handle(key, &mut settings, None);
+        }
+        assert_eq!(menu.current().row(settings, true).name, "Ambience");
+        for _ in 0..22 {
+            menu.handle(LEFT, &mut settings, None);
+        }
+        assert!(
+            settings
+                == Settings {
+                    ambience: 0.,
+                    ..Settings::default()
+                }
+        );
+        settings.ambience = f32::NAN;
+        settings.validate();
+        assert_eq!(settings.ambience, Settings::default().ambience);
     }
 
     #[test]

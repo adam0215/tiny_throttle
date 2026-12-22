@@ -6,7 +6,10 @@ pub mod bake;
 #[cfg(feature = "native")]
 mod devices;
 #[cfg(feature = "native")]
-pub use devices::{ControllerOwner, Devices, Pad};
+pub use devices::{
+    Ambient, AudioMix, AudioReport, ControllerOwner, Devices, Pad, Reflection, SoundField,
+    write_audio,
+};
 
 use std::sync::atomic::{AtomicU64, Ordering};
 

@@ -2,6 +2,7 @@
 //! channels exchange whole values through preallocated triple buffers.
 
 mod audio;
+pub use audio::{Ambient, AudioReport, Mix as AudioMix, Reflection, SoundField, write_audio};
 mod xbox;
 pub use xbox::Owner as ControllerOwner;
 
@@ -136,22 +137,8 @@ impl Devices {
         }
     }
 
-    /// Motor order is front left, front right, rear left, rear right. Volumes are linear 0..1.
-    pub fn sound(
-        &self,
-        rpm: [f32; 4],
-        motor_volume: f32,
-        wind_volume: f32,
-        third_person: bool,
-        airflow: [f32; 2],
-    ) {
-        self.sound.borrow_mut().write(audio::Mix::new(
-            rpm,
-            motor_volume,
-            wind_volume,
-            third_person,
-            airflow,
-        ));
+    pub fn sound(&self, mix: AudioMix) {
+        self.sound.borrow_mut().write(mix);
     }
 
     #[must_use]

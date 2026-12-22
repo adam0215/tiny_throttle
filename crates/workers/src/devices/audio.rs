@@ -10,6 +10,11 @@ use kira::sound::{Sound, SoundData};
 use kira::{AudioManager, DefaultBackend, Frame};
 
 use super::Shared;
+mod proof;
+mod space;
+mod voices;
+pub use proof::{AudioReport, write_audio};
+pub use space::{Ambient, Reflection, SoundField};
 
 pub(super) fn run(shared: &Shared, changes: CommandReader<Mix>) {
     while !shared.stop.load(Ordering::Acquire) {
@@ -28,19 +33,29 @@ pub(super) fn run(shared: &Shared, changes: CommandReader<Mix>) {
 }
 
 #[derive(Default, Clone, Copy)]
-pub(super) struct Mix {
+pub struct Mix {
     shaft_hz: [f32; 4],
     motor_gain: f32,
     wash_gain: f32,
     brake_gain: f32,
+    ambience: f32,
+    field: SoundField,
 }
 
 impl Mix {
     fn silent(&self) -> bool {
-        self.motor_gain + self.wash_gain + self.brake_gain == 0.
+        self.motor_gain + self.wash_gain + self.brake_gain + self.ambience == 0.
     }
 
-    pub(super) fn new(
+    #[must_use]
+    pub fn with_field(mut self, field: SoundField) -> Self {
+        self.ambience = f32::from(field.audible());
+        self.field = field;
+        self
+    }
+
+    /// Motor order is front left, front right, rear left, rear right. Volumes are linear 0..1.
+    pub fn new(
         rpm: [f32; 4],
         motors: f32,
         wind: f32,
@@ -61,6 +76,7 @@ impl Mix {
             motor_gain: limit(motors, 1.0) * if chase { 0.13 } else { 0.20 },
             wash_gain: 0.18 * wash * scale,
             brake_gain: 0.085 * brake * scale,
+            ..Self::default()
         }
     }
 }
@@ -74,6 +90,9 @@ struct Synth {
     noise: u32,
     wash: Frame,
     brake: Frame,
+    reflections: space::Returns,
+    voices: voices::Voices,
+    playing: bool,
 }
 
 impl Synth {
@@ -87,6 +106,9 @@ impl Synth {
             noise: 0xcafe_babe,
             wash: Frame::ZERO,
             brake: Frame::ZERO,
+            reflections: space::Returns::default(),
+            voices: voices::Voices::default(),
+            playing: false,
         }
     }
 
@@ -102,6 +124,8 @@ impl Synth {
         if let Some(update) = self.changes.read() {
             self.target = update;
             self.since_update = 0.0;
+            self.reflections.set(&update.field, dt);
+            self.voices.set(&update.field, dt);
         }
         // A brief ramp on pause avoids discontinuities and reaches silence within 50 ms.
         let ramp = if self.target.silent() { 0.003 } else { 0.008 };
@@ -112,7 +136,7 @@ impl Synth {
         for frame in out {
             self.since_update += dt;
             // Silence on a suspended window, even if the host stops submitting frames.
-            if self.since_update > 0.25 {
+            if self.since_update > 0.25 && !self.target.silent() {
                 self.target = Mix::default();
             }
             let smooth = |now: &mut f32, target: f32| {
@@ -124,11 +148,17 @@ impl Synth {
             smooth(&mut self.current.motor_gain, self.target.motor_gain);
             smooth(&mut self.current.wash_gain, self.target.wash_gain);
             smooth(&mut self.current.brake_gain, self.target.brake_gain);
+            smooth(&mut self.current.ambience, self.target.ambience);
             if self.current.silent() {
+                if self.playing {
+                    self.reflections.reset();
+                    self.voices.reset();
+                    self.playing = false;
+                }
                 *frame = Frame::ZERO;
                 continue;
             }
-
+            self.playing = true;
             let mut motors = Frame::ZERO;
             let pan = [(1.0, 0.36), (0.36, 1.0), (0.85, 0.40), (0.40, 0.85)];
             for (((phase, hz), target), (l, r)) in self
@@ -150,7 +180,10 @@ impl Synth {
                 let amplitude = (*hz / 540.0).min(1.0).sqrt();
                 motors += Frame::new(l, r) * (amplitude * tone);
             }
-            *frame = motors * self.current.motor_gain;
+            *frame = (motors + self.reflections.reflect(motors)) * self.current.motor_gain;
+            if self.current.ambience > 0. {
+                *frame += self.voices.sample(dt) * self.current.ambience;
+            }
             if self.current.wash_gain + self.current.brake_gain == 0. {
                 continue;
             }

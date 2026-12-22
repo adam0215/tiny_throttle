@@ -15,7 +15,7 @@ pub(super) fn selected() -> Result<Place, Error> {
     }
 }
 
-fn camera(shot: Shot, time: f32) -> View {
+pub(super) fn camera(shot: Shot, time: f32) -> View {
     let (_, from, to, fov) = shot;
     let eye = Vec3::from_array(from);
     View {

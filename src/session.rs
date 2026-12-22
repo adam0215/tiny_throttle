@@ -5,8 +5,10 @@ use crate::{
     world::View,
 };
 use frottle_flight::{Clock, Course, Quad};
+use frottle_workers::{AudioMix, SoundField};
 use glam::Vec3;
 use std::time::Duration;
+pub(crate) mod acoustics;
 
 pub(crate) const RESPAWN_SECONDS: f32 = 3.;
 
@@ -20,6 +22,9 @@ pub(crate) struct Session {
     pub notice: Option<(&'static str, f32)>,
     pub sticks: [f32; 4],
     pub impact: f32,
+    sound: SoundField,
+    acoustics: acoustics::Acoustics,
+    water_impact: f32,
     pub dropped: Duration,
     pub height: f32,
     clock: Clock,
@@ -57,6 +62,9 @@ impl Session {
             save_hold: 0.,
             sticks: [0.; 4],
             impact: 0.,
+            sound: SoundField::default(),
+            acoustics: acoustics::Acoustics::default(),
+            water_impact: 0.,
             dropped: Duration::ZERO,
             awaiting_idle: true,
             saving: false,
@@ -64,6 +72,8 @@ impl Session {
         }
     }
     pub(crate) fn pause(&mut self, reason: Option<&'static str>) {
+        self.sound = SoundField::default();
+        self.acoustics.invalidate();
         if reason.is_some() {
             self.awaiting_idle = true;
         }
@@ -93,6 +103,14 @@ impl Session {
         })
     }
 
+    pub(crate) fn audio_mix(&self) -> AudioMix {
+        let s = self.settings;
+        self.airflow().map_or_else(AudioMix::default, |flow| {
+            AudioMix::new(self.quad.rpm(), s.motors, s.wind, s.camera.chase, flow)
+                .with_field(self.sound)
+        })
+    }
+
     fn respawn(&mut self) {
         let (position, yaw) = launch(self.settings);
         self.quad.respawn(position, yaw);
@@ -100,6 +118,9 @@ impl Session {
     }
 
     fn reset_controls(&mut self) {
+        self.sound = SoundField::default();
+        self.acoustics = acoustics::Acoustics::default();
+        self.water_impact = 0.;
         self.previous = Pose::from(&self.quad);
         self.clock = Clock::default();
         self.rig = Rig::default();
@@ -142,6 +163,7 @@ impl Session {
         use controls::{A, DOWN, LEFT, MENU, RIGHT, UP, VIEW, X, Y};
         let key = buttons.pressed;
         self.impact = 0.;
+        self.water_impact = 0.;
         self.dropped = Duration::ZERO;
         if let Some(menu) = &mut self.menu {
             match menu.handle(key, &mut self.settings, raw) {
@@ -224,6 +246,7 @@ impl Session {
                 *level = (*level + attack * (load - *level)).min(load);
             }
             self.impact = self.impact.max(self.quad.impact_mps());
+            self.water_impact = self.water_impact.max(self.quad.water_impact_mps());
             if self.crash == 0. && self.quad.crashed() {
                 self.crash = RESPAWN_SECONDS;
             }
@@ -271,6 +294,16 @@ impl Session {
         );
         view.rpm = self.quad.rpm();
         view.time = time;
+        if self.airflow().is_some() {
+            self.sound = self.acoustics.listen(
+                &view,
+                obstacles,
+                self.settings.place(),
+                self.settings.motors > 0.,
+                self.settings.ambience,
+                self.water_impact,
+            );
+        }
         view
     }
 }
@@ -319,6 +352,37 @@ mod tests {
         }
         s.settings.launch(crate::world::Place::Blueprint, 0);
         assert_eq!(spawn(s.settings).position_m(), [5., 6., 3.]);
+    }
+
+    #[test]
+    fn water_entry_survives_substeps_and_disconnect_clears_the_field() {
+        use crate::world::{Place, TestSite};
+        use frottle_workers::Ambient;
+        let site = TestSite::for_place(Place::Skaret);
+        let mut session = Session::new(Settings {
+            location: Place::Skaret as u8,
+            spawn: Some(([-59., -9., 2.8], 0.)),
+            ..Settings::default()
+        });
+        key(&mut session, A);
+        for _ in 0..130 {
+            session.update(
+                Duration::from_millis(16),
+                Buttons::default(),
+                None,
+                site.course(),
+            );
+            session.view(16. / 9., site.course(), 0.016);
+            if session.water_impact > 1.2 {
+                break;
+            }
+        }
+        assert!(session.water_impact > 1.2);
+        assert_ne!(session.sound.level(Ambient::Splash), [0.; 2]);
+        session.pause(Some("Controller disconnected"));
+        session.view(16. / 9., site.course(), 0.016);
+        assert_eq!(session.sound, SoundField::default());
+        assert!(session.airflow().is_none());
     }
 
     #[test]

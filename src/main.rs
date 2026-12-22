@@ -29,6 +29,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(feature = "native")]
     match std::env::args().nth(1).as_deref() {
         Some("--smoke") => {}
+        Some("--listen") => return rehearsal::listen::run(),
         Some("--gallery") => return rehearsal::locations::gallery(),
         Some("--capture") => return rehearsal::run(false),
         Some("--bake") => return rehearsal::prewarm(),
@@ -37,7 +38,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some("--window-test") => return host::play(true),
         None => return host::play(false),
         Some(_) => {
-            return Err("Use --smoke, --window-test, --gallery [SHOT], --capture, --bake [quick|final] [AZIMUTH ELEVATION], --profile or --bench".into());
+            return Err("Use --smoke, --window-test, --gallery [SHOT], --listen [SHOT], --capture, --bake [quick|final] [AZIMUTH ELEVATION], --profile or --bench".into());
         }
     }
     smoke().map_err(Into::into)

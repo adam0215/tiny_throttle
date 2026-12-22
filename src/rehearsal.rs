@@ -1,4 +1,5 @@
 //! Explicit, offscreen verification only. The interactive loop never waits for readback.
+pub(crate) mod listen;
 pub(crate) mod locations;
 pub(crate) mod profile;
 use crate::{
