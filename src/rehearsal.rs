@@ -27,6 +27,22 @@ const ENTER_CHASE: usize = 175;
 const CHASE: usize = 310;
 const RETURN_TO_FPV: usize = 350;
 
+// Keep real stick drift, held buttons and menu repeat out of the replay.
+pub(super) fn window_input(frame: u64, grounded: bool) -> Buttons {
+    let mut buttons = Buttons {
+        pressed: match frame {
+            1 => A,
+            38 => Y,
+            _ => 0,
+        },
+        ..Buttons::default()
+    };
+    if frame > 4 && !grounded {
+        buttons.input.throttle = 0.48;
+    }
+    buttons
+}
+
 // Steer with ordinary Mode 2 inputs. Feedback keeps this recording useful as
 // the craft tune evolves. There is no pose, velocity or motor override.
 fn pilot(frame: usize, s: &Session) -> Buttons {
@@ -339,6 +355,24 @@ fn capture(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn window_rehearsal_arms_before_takeoff_and_switches_camera() {
+        for grounded in [false, true] {
+            let mut session = Session::new(Settings::default());
+            let boxes = crate::world::test_obstacles();
+            for frame in 0..180 {
+                session.update(
+                    Duration::from_secs_f32(1. / 60.),
+                    window_input(frame, grounded),
+                    None,
+                    &boxes,
+                );
+            }
+            assert!(session.settings.camera.chase);
+            assert_eq!(session.height < 1., grounded);
+        }
+    }
 
     #[test]
     fn sustained_run_is_bounded_and_opt_in() -> Result<(), Error> {

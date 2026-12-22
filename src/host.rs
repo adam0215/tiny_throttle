@@ -67,6 +67,7 @@ impl Renderer {
 }
 
 pub(super) fn play(test: bool) -> Result<(), Error> {
+    let grounded = test && std::env::var_os("TT_GROUNDED").as_deref() == Some("1".as_ref());
     // Claim a free controller while the window and Metal pipelines start up.
     let devices = Devices::start();
     let sdl = sdl3::init()?;
@@ -95,7 +96,10 @@ pub(super) fn play(test: bool) -> Result<(), Error> {
         .into_iter()
         .find(|f| f.has_srgb_suffix())
         .ok_or("Missing sRGB surface")?;
-    config.desired_maximum_frame_latency = 1;
+    // Give the compositor a spare drawable. With only two drawables a late
+    // release can cost a complete refresh even when the GPU finishes early.
+    let low_latency = std::env::var_os("TT_LOW_LATENCY").as_deref() == Some("1".as_ref());
+    config.desired_maximum_frame_latency = if low_latency { 1 } else { 2 };
     let mut renderer = Renderer::new(&adapter, config.format, [w, h], Default::default())?;
     surface.configure(&renderer.device, &config);
 
@@ -194,7 +198,7 @@ pub(super) fn play(test: bool) -> Result<(), Error> {
             connected = pad.is_some();
             controls.reset();
             presses = 0;
-            if !connected || session.menu.is_none() {
+            if !test && (!connected || session.menu.is_none()) {
                 devices.silence();
                 session.pause(Some(if connected {
                     "Controller connected"
@@ -231,15 +235,7 @@ pub(super) fn play(test: bool) -> Result<(), Error> {
             if rendered >= 180 {
                 break;
             }
-            if rendered == 1 {
-                buttons.pressed = crate::controls::A;
-            }
-            if rendered == 38 {
-                buttons.pressed = crate::controls::Y;
-            }
-            if rendered > 4 {
-                buttons.input.throttle = 0.48;
-            }
+            buttons = crate::rehearsal::window_input(rendered, grounded);
         }
         if paused && !dirty && buttons.pressed == 0 {
             // No frame is in progress. Sleep only in the paused event loop.
@@ -378,6 +374,9 @@ pub(super) fn play(test: bool) -> Result<(), Error> {
             "{rendered} window frames · Xbox {connected} · audio {audio} · altitude {:.2} m",
             session.height
         );
+        if rendered != 180 || !session.settings.camera.chase || (!grounded && session.height < 1.) {
+            return Err("Window test did not complete the scripted flight".into());
+        }
     }
     if let Some(db) = store {
         db.finish();
