@@ -7,8 +7,8 @@ use glam::{Quat, Vec3};
 type Paint = [f32; 4];
 
 const ENAMEL: Paint = [0.26, 0.53, 0.84, 0.];
-const STEEL: Paint = [0.18, 0.32, 0.54, 0.];
-const PORCELAIN: Paint = [0.82, 0.91, 0.98, 0.];
+const STEEL: Paint = [0.18, 0.32, 0.54, 3.];
+const PORCELAIN: Paint = [0.82, 0.91, 0.98, 4.];
 const SIGNAL: Paint = [1., 0.45, 0.13, 1.];
 const LIGHT: Paint = [0.67, 1., 1., 2.];
 

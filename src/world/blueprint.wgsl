@@ -119,6 +119,18 @@ fn paint(s: Surface) -> @location(0) vec4f {
     color *= 0.73 + 0.27*smoothstep(0.,0.65,p.z);
     if tag == 1. { color = mix(color,s.color.rgb,0.5); }
     if tag == 2. { color = s.color.rgb; }
+    // Long sky reflections on steel decking, a tighter glaze on gate posts.
+    if tag==3. || tag==4. {
+        let reflected=reflect(ray,n);
+        let highlight=saturate(dot(reflected,flight.sun.xyz));
+        if tag==3. {
+            let sky_light=smoothstep(-0.15,0.65,reflected.z);
+            color+=vec3f(0.08,0.13,0.19)*sky_light*(0.35+0.65*rim);
+            color+=vec3f(0.35,0.27,0.19)*lit*pow(highlight,32.);
+        } else {
+            color+=vec3f(0.21,0.16,0.1)*lit*pow(highlight,98.);
+        }
+    }
     return display(mix(color,haze(ray),fog(length(view))));
 }
 

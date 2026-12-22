@@ -54,9 +54,7 @@ fn run() -> Result<(), Error> {
     let mut world = World::new(&device, &queue, config.format, w, h);
     let mut layer = Layer::new(&device, config.format);
     let mut input = Input::default();
-    let mut model = Model::freestyle();
     let mut revision = 0;
-    let mut applied = Some(STOCK_MM);
     let mut dirty = true;
     let mut previous = Instant::now();
 
@@ -87,9 +85,8 @@ fn run() -> Result<(), Error> {
                 Action::Model(data) => Some(
                     Model::decode(&data)
                         .map(|new| {
-                            model = new;
+                            world.set_model(&device, &new);
                             revision += 1;
-                            applied = None;
                             dirty = true;
                         })
                         .map_err(String::from),
@@ -112,13 +109,7 @@ fn run() -> Result<(), Error> {
             surface.configure(&device, &config);
             world.resize(&device, width, height);
         }
-        if applied != Some(p.diameter) {
-            if applied.is_none() {
-                world.set_model(&device, &model);
-            }
-            world.set_prop_scale(p.diameter / STOCK_MM);
-            applied = Some(p.diameter);
-        }
+        world.set_prop_scale(p.diameter / STOCK_MM);
         layer.update(&queue, input.panel)?;
         let panel_width = (panel::WIDTH * width as f32 / window.size().0 as f32).round();
         let viewport = [width as f32 - panel_width, height as f32];

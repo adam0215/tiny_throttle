@@ -36,8 +36,8 @@ studio=target/debug/frottle-studio
 
 ## Editing the model
 
-Edit [Batch::quad](../../src/world/mesh.rs). Studio watches this file, Rust files directly under `src/world/mesh/` and [the exporter](examples/model.rs). Saving runs Cargo offline with a single build job and executes the exporter in this checkout. Only use this in a trusted working tree.
+Start at [Model::freestyle](../../src/world/mesh/airframe.rs). Studio watches Rust files directly under `src/world/mesh/`, [mesh.rs](../../src/world/mesh.rs) and [the exporter](examples/model.rs). Saving runs Cargo offline with a single build job and executes the exporter in this checkout. Only use this in a trusted working tree.
 
-The exporter sends box and cylinder instances to the existing renderer. A successful reload increments `revision` and keeps the camera and local adjustments. Wait for the revision to change before capturing, or use `reload` for a synchronous check. Compiler errors appear in the launching terminal. Changes to shaders, unit mesh vertices, the binary layout or the editor require restarting Studio.
+The exporter sends indexed triangles, surface classes, shaft pivots and the FPV draw range. The editor validates each packet before replacing the GPU buffers. A successful reload increments `revision`, preserves the view and invalidates the aircraft shadow map. Adjusting diameter only changes a uniform. Use `reload` for a synchronous check. Compiler errors appear in the launching terminal.
 
-To add another craft, give it a batch builder beside `quad` and expose its moving parts through [Model](../../src/world/mesh/model.rs). Keep scenery out of that batch so the static shadow map stays valid.
+Shader, packet layout and editor changes require a restart. Test those with `cargo studio render` first. The model uses millimetres. See [the geometry guide](../../src/world/AGENTS.md) for units and draw order.

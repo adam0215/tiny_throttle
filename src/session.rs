@@ -227,7 +227,7 @@ impl Session {
             let angle = glam::Quat::from_rotation_z(2.42)
                 * glam::Quat::from_rotation_y(0.65)
                 * glam::Quat::from_rotation_x(0.04);
-            view.body = glam::Mat4::from_rotation_translation(angle, Vec3::new(0., -0.14, 1.435));
+            view.body = glam::Mat4::from_rotation_translation(angle, Vec3::new(0., -0.14, 1.369));
             view.showcase = true;
             return view;
         }
