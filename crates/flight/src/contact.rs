@@ -25,7 +25,9 @@ fn extents(q: Quat) -> (Vec3, Vec3) {
         + disc * Freestyle::PROP_RADIUS_M
         + up * Freestyle::HEIGHT_TO_GROUND_M;
     let offset = q * Vec3::from_array(Freestyle::CAMERA_CENTER_M);
-    let cube = (forward + left + up) * (0.5 * Freestyle::CAMERA_SIDE_M);
+    let mount = q * Quat::from_rotation_y(-Freestyle::CAMERA_TILT_DEG.to_radians());
+    let cube = ((mount * Vec3::X).abs() + left + (mount * Vec3::Z).abs())
+        * (0.5 * Freestyle::CAMERA_SIDE_M);
     (base.max(cube - offset), base.max(cube + offset))
 }
 
@@ -174,7 +176,7 @@ mod tests {
     fn camera_touches_first_when_flipped() {
         let (below, above) = extents(Quat::IDENTITY);
         assert_eq!(below.z, Freestyle::HEIGHT_TO_GROUND_M);
-        assert!((above.z - 0.066).abs() < 1e-6);
+        assert!((above.z - 0.07225).abs() < 1e-6);
         let (inverted, _) = extents(Quat::from_rotation_x(core::f32::consts::PI));
         assert!((inverted.z - above.z).abs() < 1e-6);
     }

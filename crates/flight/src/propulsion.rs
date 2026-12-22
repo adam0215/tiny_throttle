@@ -12,6 +12,7 @@ impl Freestyle {
     pub const FRAME_AND_PACK_KG: f32 = 0.620;
     pub const CAMERA_KG: f32 = 0.074;
     pub const CAMERA_CENTER_M: [f32; 3] = [0.041, 0., 0.047];
+    pub const CAMERA_TILT_DEG: f32 = 25.;
     pub const CAMERA_SIDE_M: f32 = 0.038;
     pub const MASS_KG: f32 = Self::FRAME_AND_PACK_KG + Self::CAMERA_KG;
     pub const ARM_X_M: f32 = 0.075;

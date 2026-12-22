@@ -1,0 +1,13 @@
+{
+  "name": "tilted-session-grazes-ceiling",
+  "quad": {},
+  "position_m": [0, 0, 1],
+  "velocity_mps": [0, 0, 2],
+  "boxes": [
+    {"id": 1, "min_m": [-1, -1, 1.078], "max_m": [1, 1, 1.1]}
+  ],
+  "segments": [
+    {"ticks": 1, "throttle": 0, "expect": {"peak_impact_mps": 0}},
+    {"ticks": 1, "throttle": 0, "expect": {"peak_impact_mps": 1.96, "tolerance": 0.02, "crashed": false}}
+  ]
+}

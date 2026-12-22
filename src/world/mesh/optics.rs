@@ -9,7 +9,7 @@ use std::f32::consts::FRAC_PI_2;
 
 impl Builder {
     pub(super) fn cameras(&mut self) {
-        let q = Quat::from_rotation_y(-25_f32.to_radians());
+        let q = Quat::from_rotation_y(-Freestyle::CAMERA_TILT_DEG.to_radians());
         let axis = q * Quat::from_rotation_y(FRAC_PI_2);
         let fpv = Vec3::from(Model::FPV_MOUNT_M) * 1000.;
         let sensor = fpv - q * Vec3::X * 17.;
