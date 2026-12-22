@@ -18,6 +18,7 @@ struct Flight {
     probes:array<vec4f,6>,
     palette:array<vec4f,11>,
     lamps:array<vec4f,2>,
+    effects:vec4f,
 }
 
 @group(0) @binding(0) var<uniform> flight: Flight;
@@ -431,6 +432,7 @@ fn landscape(i:Background) -> @location(0) vec4f {
         let delta=length(ray-flight.sun.xyz);
         return output_light(sky+flight.key.rgb*(10.*(1.-smoothstep(0.008,0.010,delta))+0.79*exp(-26.*delta)));
     }
+    if flight.effects.y>0. {return vec4f(0.);}
     if distance>800. { return output_light(airlight(ray)); }
     return output_light(ground(p,aa,ray,distance,dx,dy));
 }

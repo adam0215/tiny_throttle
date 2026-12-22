@@ -1,5 +1,6 @@
 //! Static geometry and sun visibility are uploaded once. Flight only updates the camera and craft.
 pub mod bake_data;
+mod bloom;
 mod decals;
 mod environment;
 mod lighting;
@@ -81,6 +82,7 @@ struct Uniforms {
     probes: [[f32; 4]; 6],
     palette: [[f32; 4]; 11],
     lamps: [[f32; 4]; 2],
+    effects: [f32; 4],
 }
 
 // Integrate only the elapsed simulation interval. Multiplying the latest RPM
@@ -127,6 +129,7 @@ pub struct World {
     needs_shadow: Cell<bool>,
     depth: wgpu::TextureView,
     color: wgpu::TextureView,
+    glow: bloom::Chain,
     format: wgpu::TextureFormat,
     dimensions: [u32; 2],
     solid: wgpu::RenderPipeline,
@@ -212,7 +215,8 @@ impl World {
             let scene = blueprint::Scene::new();
             let baked =
                 bake_data::for_scene(&scene, settings.sun(), bake_data::Quality::Quality, true);
-            (scene, baked, surfaces::detail())
+            let wear = decals::bake(&scene);
+            (scene, baked, surfaces::detail(), wear)
         });
         let half = device.features().contains(wgpu::Features::SHADER_F16);
         let shader = Self::shader(device, fixed, body);
@@ -222,21 +226,21 @@ impl World {
             bind_group_layouts: &[Some(&layout)],
             ..Default::default()
         });
-        let pass = |v, f| pipeline(device, &shader, v, Some((f, format)), Some(&shared));
+        let pass = |v, f| pipeline(device, &shader, v, Some((f, bloom::HDR)), Some(&shared));
         let aircraft = pass("craft", "finish");
         let solid = pass("mesh", "paint");
         let horizon = pass("screen", "landscape");
         let hills = pass("ridge", "peaks");
         let cast = pipeline(device, &shader, "cast_key", None, None);
         let cast_sun = pipeline(device, &shader, "cast_sun", None, None);
-        let (scene, baked, (detail, hit)) = assets.finish();
+        let (scene, baked, (detail, hit), wear) = assets.finish();
 
         let collisions = Geometry::upload(device, scene.collision_batch());
         let mut sample = mesh::Batch::default();
         sample.sphere(Vec3::ZERO, Vec3::splat(1.2), [0.8; 4]);
         sample.block(Vec3::new(0., 0., -0.66), Vec3::new(2.6, 2.6, 0.1), [0.8; 4]);
         let swatch = Geometry::upload(device, sample);
-        let decals = decals::atlas(device, queue, &scene);
+        let decals = decals::upload(device, queue, &wear);
         let geometry = Geometry::upload(device, scene.batch);
         let mut lighting = Uniforms {
             sun: [0., 0., 1., f32::from(format.has_srgb_suffix())],
@@ -302,7 +306,9 @@ impl World {
             "Blueprint {} · half RGB {half} · materials cached {hit} · GPU work submitted at {:.1} ms",
             baked.report, stats.elapsed_ms
         );
+        let glow = bloom::Chain::new(device, &maps, format, width, height);
         Self {
+            glow,
             profile_mask: 7,
             queries: None,
             obstacles: scene.obstacles,
@@ -326,7 +332,7 @@ impl World {
             terrain: terrain::Terrain::new(device, lighting),
             horizon,
             depth: frame_attachment(device, width, height, wgpu::TextureFormat::Depth32Float),
-            color: frame_attachment(device, width, height, format),
+            color: frame_attachment(device, width, height, bloom::HDR),
             format,
             dimensions: [width, height],
         }
@@ -448,7 +454,8 @@ impl World {
     pub fn resize(&mut self, device: &wgpu::Device, width: u32, height: u32) {
         self.dimensions = [width, height];
         self.depth = frame_attachment(device, width, height, wgpu::TextureFormat::Depth32Float);
-        self.color = frame_attachment(device, width, height, self.format);
+        self.color = frame_attachment(device, width, height, bloom::HDR);
+        self.glow = bloom::Chain::new(device, &self.maps, self.format, width, height);
     }
 
     pub fn boxes(&self) -> &[frottle_flight::Obstacle] {
@@ -514,6 +521,12 @@ impl World {
                 .extend(if studio { 2. } else { f32::from(view.showcase) })
                 .to_array(),
             phase,
+            effects: [
+                self.settings.bloom,
+                f32::from(self.profile_mask & 16 != 0),
+                0.,
+                0.,
+            ],
             rpm: view.rpm,
             ..self.lighting
         };
@@ -545,7 +558,7 @@ impl World {
             timestamp_writes: self.stamps(0),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                 view: &self.color,
-                resolve_target: Some(target),
+                resolve_target: Some(&self.glow.scene),
                 depth_slice: None,
                 ops: wgpu::Operations {
                     load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
@@ -580,12 +593,22 @@ impl World {
             pass.set_bind_group(0, &self.data, &[]);
             pass.draw(0..3, 0..1);
         }
-        if self.settings.mode != 0 || self.profile_mask & 4 == 0 {
+        if self.settings.mode == 0 && self.profile_mask & 4 != 0 {
+            pass.set_pipeline(&self.aircraft);
+            pass.set_bind_group(0, &self.data, &[]);
+            self.craft.draw(&mut pass, view.fpv && !view.showcase);
+        }
+        drop(pass);
+        if self.profile_mask & 32 != 0 {
             return;
         }
-        pass.set_pipeline(&self.aircraft);
-        pass.set_bind_group(0, &self.data, &[]);
-        self.craft.draw(&mut pass, view.fpv && !view.showcase);
+        let enabled = !view.showcase && self.settings.debug == 0 && self.settings.bloom > 0.;
+        let stamps = if self.profile_mask == 7 {
+            self.stamps(6)
+        } else {
+            None
+        };
+        self.glow.encode(encoder, target, enabled, stamps);
     }
 }
 
@@ -686,12 +709,7 @@ fn pipeline(
         Depth::Camera
     };
     let screen = matches!(vertex, "screen" | "reduce");
-    let capture = fragment.is_some_and(|(_, f)| {
-        matches!(
-            f,
-            wgpu::TextureFormat::Rgba16Float | wgpu::TextureFormat::R8Unorm
-        )
-    });
+    let capture = fragment.is_some() && layout.is_none();
     let buffers = mesh::layouts();
     let aircraft = matches!(vertex, "craft" | "cast_key" | "cast_sun");
     let parts = [Some(mesh::model::layout())];
@@ -729,7 +747,13 @@ fn pipeline(
         depth_stencil: (!matches!(
             fragment,
             Some((
-                "atmosphere" | "prefilter" | "resolve_floor" | "tile_lights",
+                "atmosphere"
+                    | "prefilter"
+                    | "resolve_floor"
+                    | "tile_lights"
+                    | "extract"
+                    | "spread"
+                    | "composite",
                 _
             ))
         ))
