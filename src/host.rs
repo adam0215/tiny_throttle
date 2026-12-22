@@ -325,7 +325,6 @@ pub(super) fn play(test: bool) -> Result<(), Error> {
         if let Some(airflow) = session.airflow() {
             devices.sound(
                 session.quad.rpm(),
-                session.speed(),
                 s.motors,
                 s.wind,
                 s.camera.chase,

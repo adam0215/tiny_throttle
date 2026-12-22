@@ -13,14 +13,16 @@ use std::time::Instant;
 
 use kira::command::{CommandReader, CommandWriter, command_writer_and_reader};
 
-// Make short, moderate wake encounters audible and tactile. This curve
-// preserves silence and full scale and never feeds back into the dynamics.
-fn feedback(level: f32) -> f32 {
+// Air loads are independent. Two moderate loads cannot combine to trigger a cue.
+const FEEL_ONSET: f32 = 0.60;
+const SOUND_ONSET: f32 = 0.85;
+
+fn feedback(level: f32, onset: f32) -> f32 {
     if !level.is_finite() {
         return 0.;
     }
-    let x = level.clamp(0., 1.);
-    2. * x / (1. + x)
+    let x = ((level - onset) / (1. - onset)).clamp(0., 1.);
+    x * x * (3. - 2. * x)
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -138,7 +140,6 @@ impl Devices {
     pub fn sound(
         &self,
         rpm: [f32; 4],
-        speed_mps: f32,
         motor_volume: f32,
         wind_volume: f32,
         third_person: bool,
@@ -146,7 +147,6 @@ impl Devices {
     ) {
         self.sound.borrow_mut().write(audio::Mix::new(
             rpm,
-            speed_mps,
             motor_volume,
             wind_volume,
             third_person,

@@ -25,6 +25,7 @@ pub(crate) struct Session {
     clock: Clock,
     previous: Pose,
     rig: Rig,
+    filtered_airflow: [f32; 2],
     time: f32,
     awaiting_idle: bool,
     saving: bool,
@@ -47,6 +48,7 @@ impl Session {
             clock: Clock::default(),
             previous: Pose::from(&quad),
             rig: Rig::default(),
+            filtered_airflow: [0.; 2],
             time: 0.,
             crash: 0.,
             notice: None,
@@ -85,7 +87,7 @@ impl Session {
         Some(if self.quad.crashed() {
             [0.; 2]
         } else {
-            self.quad.airflow()
+            self.filtered_airflow
         })
     }
 
@@ -94,6 +96,7 @@ impl Session {
         self.previous = Pose::from(&self.quad);
         self.clock = Clock::default();
         self.rig = Rig::default();
+        self.filtered_airflow = [0.; 2];
         self.height = self.quad.position_m()[2];
         self.crash = 0.;
         self.awaiting_idle = true;
@@ -198,6 +201,12 @@ impl Session {
         for step in steps {
             self.previous = Pose::from(&self.quad);
             self.quad.step(buttons.input, &tune, boxes);
+            // Both cues follow sustained load on the physics clock. Release
+            // immediately when the props unload, even between display frames.
+            let attack = step.as_secs_f32() / 0.060;
+            for (level, load) in self.filtered_airflow.iter_mut().zip(self.quad.airflow()) {
+                *level = (*level + attack * (load - *level)).min(load);
+            }
             self.time += step.as_secs_f32();
             self.impact = self.impact.max(self.quad.impact_mps());
             if self.crash == 0. && self.quad.crashed() {
@@ -365,7 +374,12 @@ mod tests {
         );
         let mut powered = Buttons::default();
         powered.input.throttle = 0.30;
-        for _ in 0..30 {
+        for _ in 0..3 {
+            s.update(Duration::from_millis(16), powered, None, &[]);
+        }
+        assert!(s.quad.airflow()[0] > 0.8);
+        assert!(s.airflow().ok_or("missing feedback")?[0] < 0.6);
+        for _ in 3..30 {
             s.update(Duration::from_millis(16), powered, None, &[]);
         }
         let [wake, brake] = s.airflow().ok_or("missing feedback")?;

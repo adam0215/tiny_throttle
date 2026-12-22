@@ -31,19 +31,17 @@ pub(super) fn run(shared: &Shared, changes: CommandReader<Mix>) {
 pub(super) struct Mix {
     shaft_hz: [f32; 4],
     motor_gain: f32,
-    wind_gain: f32,
     wash_gain: f32,
     brake_gain: f32,
 }
 
 impl Mix {
     fn silent(&self) -> bool {
-        self.motor_gain + self.wind_gain + self.wash_gain + self.brake_gain == 0.
+        self.motor_gain + self.wash_gain + self.brake_gain == 0.
     }
 
     pub(super) fn new(
         rpm: [f32; 4],
-        speed: f32,
         motors: f32,
         wind: f32,
         chase: bool,
@@ -56,20 +54,13 @@ impl Mix {
                 0.0
             }
         };
-        // Preserve the ordinary wind bed. Split the remaining peak headroom
-        // between a low wake rumble and the brighter rush during braking.
-        let wind_gain = limit(speed / 40., 1.) * 0.28;
-        let wash_gain = super::feedback(wash) * 0.34;
-        let brake_gain = super::feedback(brake) * 0.17;
+        let [wash, brake] = [wash, brake].map(|level| super::feedback(level, super::SOUND_ONSET));
         let scale = limit(wind, 1.) * if chase { 0.46 } else { 1. };
-        let airflow_scale =
-            scale * ((0.45 - wind_gain) / (wash_gain + brake_gain).max(0.01)).min(1.);
         Self {
             shaft_hz: rpm.map(|v| limit(v, 60_000.0) / 60.0),
             motor_gain: limit(motors, 1.0) * if chase { 0.13 } else { 0.20 },
-            wind_gain: wind_gain * scale,
-            wash_gain: wash_gain * airflow_scale,
-            brake_gain: brake_gain * airflow_scale,
+            wash_gain: 0.18 * wash * scale,
+            brake_gain: 0.085 * brake * scale,
         }
     }
 }
@@ -81,7 +72,6 @@ struct Synth {
     since_update: f32,
     phase: [f32; 4],
     noise: u32,
-    wind: Frame,
     wash: Frame,
     brake: Frame,
 }
@@ -95,7 +85,6 @@ impl Synth {
             since_update: 0.0,
             phase: [0.0, 1.7, 4.1, 5.2],
             noise: 0xcafe_babe,
-            wind: Frame::ZERO,
             wash: Frame::ZERO,
             brake: Frame::ZERO,
         }
@@ -118,7 +107,6 @@ impl Synth {
         let ramp = if self.target.silent() { 0.003 } else { 0.008 };
         let slew = (dt / ramp).min(1.0);
         let filter = |hz: f32| (dt * TAU * hz).min(1.0);
-        let wind_filter = filter(720.);
         let wash_filter = filter(170.);
         let brake_filter = filter(2200.);
         for frame in out {
@@ -134,7 +122,6 @@ impl Synth {
                 }
             };
             smooth(&mut self.current.motor_gain, self.target.motor_gain);
-            smooth(&mut self.current.wind_gain, self.target.wind_gain);
             smooth(&mut self.current.wash_gain, self.target.wash_gain);
             smooth(&mut self.current.brake_gain, self.target.brake_gain);
             if self.current.silent() {
@@ -163,14 +150,14 @@ impl Synth {
                 let amplitude = (*hz / 540.0).min(1.0).sqrt();
                 motors += Frame::new(l, r) * (amplitude * tone);
             }
+            *frame = motors * self.current.motor_gain;
+            if self.current.wash_gain + self.current.brake_gain == 0. {
+                continue;
+            }
             let air = Frame::new(self.noise(), self.noise());
-            self.wind += (air - self.wind) * wind_filter;
             self.wash += (air - self.wash) * wash_filter;
             self.brake += (air - self.brake) * brake_filter;
-            *frame = motors * self.current.motor_gain
-                + self.wind * self.current.wind_gain
-                + self.wash * self.current.wash_gain
-                + self.brake * self.current.brake_gain;
+            *frame += self.wash * self.current.wash_gain + self.brake * self.current.brake_gain;
         }
     }
 }
@@ -212,7 +199,7 @@ mod tests {
             let mut synth = Synth::new(reader);
             let mut out = [Frame::ZERO; 4800];
             let values = std::array::from_fn(|i| if i == index { rpm } else { 0.0 });
-            updates.write(Mix::new(values, 0.0, 1.0, 0.0, false, [0.; 2]));
+            updates.write(Mix::new(values, 1.0, 0.0, false, [0.; 2]));
             synth.render(&mut out, DT);
             synth.render(&mut out, DT);
 
@@ -241,7 +228,6 @@ mod tests {
 
         updates.write(Mix::new(
             [f32::NAN, 1e9, 28000.0, 15000.0],
-            95.0,
             2.0,
             1.0,
             false,
@@ -262,13 +248,27 @@ mod tests {
     }
 
     #[test]
+    fn fast_flight_and_moderate_tricks_leave_the_motors_alone() {
+        let air = |flow| Mix::new([12_000.; 4], 0., 1., false, flow);
+        assert!(air([0.; 2]).silent());
+        assert!(air([0.8; 2]).silent());
+        for flow in [[0.92, 0.], [0., 0.92]] {
+            let mix = air(flow);
+            assert!(!mix.silent());
+            assert!(mix.wash_gain + mix.brake_gain < 0.1);
+        }
+        let peak = air([1.; 2]);
+        assert!(peak.wash_gain + peak.brake_gain < 0.3);
+    }
+
+    #[test]
     fn braking_has_more_high_frequency_energy_than_wake_and_both_follow_air_volume() {
         let render = |flow, wind| {
             let (mut updates, reader) = command_writer_and_reader();
             let mut synth = Synth::new(reader);
             let mut out = [Frame::ZERO; 2400];
-            // Isolate each layer, keeping ordinary speed noise and motor tone silent.
-            updates.write(Mix::new([12_000.; 4], 0., 0., wind, false, flow));
+            // Isolate each layer by muting the motors.
+            updates.write(Mix::new([12_000.; 4], 0., wind, false, flow));
             synth.render(&mut out, DT);
             let (mut energy, mut changes, mut last) = (0., 0., 0.);
             for frame in out {
