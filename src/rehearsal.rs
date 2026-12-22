@@ -10,7 +10,10 @@ use crate::{
 use frottle_flight::{Input, Obstacle};
 use glam::{Quat, Vec3};
 use std::time::{Duration, Instant};
-use tiny_throttle::world::StudioSettings;
+use tiny_throttle::world::{
+    StudioSettings,
+    bake_data::{self, Quality},
+};
 
 const WIDTH: u32 = 2560;
 const HEIGHT: u32 = 1440;
@@ -95,6 +98,42 @@ fn fly(s: &mut Session, frame: usize, boxes: &[Obstacle]) -> Result<(), Error> {
     if frame == RETURN_TO_FPV && x <= 60. {
         return Err("Flight did not reach the fourth gate".into());
     }
+    Ok(())
+}
+
+fn bake_settings(args: &[String]) -> Result<(Quality, StudioSettings), Error> {
+    let mut settings = StudioSettings::default();
+    let (quality, sun) = match args {
+        [] => (Quality::Quality, &[][..]),
+        [level, sun @ ..] if level == "quick" => (Quality::Quick, sun),
+        [level, sun @ ..] if level == "final" => (Quality::Quality, sun),
+        _ => return Err("Use --bake [quick|final] [AZIMUTH ELEVATION]".into()),
+    };
+    match sun {
+        [] => {}
+        [azimuth, elevation] => {
+            settings.azimuth = azimuth.parse()?;
+            settings.elevation = elevation.parse()?;
+            if !settings.azimuth.is_finite() || !(2.0..=89.9).contains(&settings.elevation) {
+                return Err(
+                    "Expected finite azimuth and elevation between 2 and 89.9 degrees".into(),
+                );
+            }
+        }
+        _ => return Err("Provide both azimuth and elevation in degrees".into()),
+    }
+    Ok((quality, settings))
+}
+
+pub(super) fn prewarm() -> Result<(), Error> {
+    let args: Vec<_> = std::env::args().skip(2).collect();
+    let (quality, settings) = bake_settings(&args)?;
+    let [first, hot] = bake_data::prewarm(quality, settings)?;
+    println!(
+        "CPU lighting and materials · sun {}° / {}° · {first}",
+        settings.azimuth, settings.elevation
+    );
+    println!("Verified cache · {hot}");
     Ok(())
 }
 
@@ -313,6 +352,25 @@ mod tests {
         assert_eq!(gates.count(), 0);
         let [vx, _, _] = s.quad.velocity_mps();
         assert!(vx < -12.);
+        Ok(())
+    }
+
+    #[test]
+    fn bake_defaults_match_flight_and_reject_invalid_angles() -> Result<(), Error> {
+        assert_eq!(
+            bake_settings(&[])?,
+            (Quality::Quality, StudioSettings::default())
+        );
+        let (quality, s) = bake_settings(&["quick".into(), "70".into(), "12".into()])?;
+        assert_eq!(quality, Quality::Quick);
+        assert_eq!([s.azimuth, s.elevation], [70., 12.]);
+        for args in [
+            ["final", "0", "0"],
+            ["bad", "1", "2"],
+            ["quick", "NaN", "10"],
+        ] {
+            assert!(bake_settings(&args.map(String::from)).is_err());
+        }
         Ok(())
     }
 

@@ -86,6 +86,7 @@ impl Face {
 
 pub(super) struct Layout {
     pub size: u32,
+    pub height: u32,
     pub texels: usize,
     faces: Vec<Face>,
 }
@@ -97,6 +98,7 @@ impl Layout {
         } else {
             2048
         };
+        let limit = Vec2::splat(if quality == Quality::Quick { 16. } else { 32. });
         let mut faces = Vec::new();
         let mut texels = 0;
         for (i, s) in surfaces.iter().enumerate() {
@@ -123,7 +125,7 @@ impl Layout {
                     10.
                 };
                 let pixels = (extent * density * (size as f32 / 2048.) + 1.)
-                    .clamp(Vec2::splat(2.), Vec2::splat(32.))
+                    .clamp(Vec2::splat(2.), limit)
                     .as_uvec2();
                 for (side, sign) in [-1., 1.].into_iter().enumerate() {
                     let n = (s.rotation * n) * sign;
@@ -167,6 +169,7 @@ impl Layout {
         });
         Self {
             size,
+            height: (y + height).min(size),
             texels,
             faces,
         }
@@ -227,7 +230,7 @@ impl Layout {
         contact: &[u8],
         bricks: &bricks::Layout,
     ) -> Vec<u8> {
-        let mut pixels = vec![0; (self.size * self.size * 4) as usize];
+        let mut pixels = vec![0; (self.size * self.height * 4) as usize];
         bricks.write_table(&mut pixels);
         let atlas = pixels.as_chunks_mut::<4>().0;
         let mut offset = 0;
@@ -271,4 +274,32 @@ fn read(data: &[u8], idx: usize) -> Vec4 {
         .copied()
         .unwrap_or_default();
     Vec4::from_array(rgba.map(f32::from)) / 255.
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::world::blueprint::Scene;
+
+    #[test]
+    fn both_presets_fit_all_eligible_blueprint_faces() {
+        let scene = Scene::new();
+        let geometry: Vec<_> = scene.batch.surfaces().collect();
+        let eligible: usize = geometry
+            .iter()
+            .filter(|s| !s.cylinder && s.size.max_element() >= 0.1)
+            .map(|s| {
+                let [x, y, z] = s.size.to_array();
+                [x.min(y), y.min(z), z.min(x)]
+                    .into_iter()
+                    .filter(|&w| w >= 0.04)
+                    .count()
+                    * 2
+            })
+            .sum();
+        for quality in [Quality::Quick, Quality::Quality] {
+            let layout = Layout::new(&geometry, quality);
+            assert_eq!(layout.faces.len(), eligible, "{quality:?}");
+        }
+    }
 }

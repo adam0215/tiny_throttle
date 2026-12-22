@@ -205,7 +205,7 @@ impl Maps {
         );
         let charts = upload(
             "Directional charts",
-            [data.chart_size, data.chart_size, 1],
+            [data.chart_size, data.chart_height, 1],
             TextureDimension::D2,
             &data.charts,
         );

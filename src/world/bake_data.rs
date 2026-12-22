@@ -56,11 +56,42 @@ pub struct Bake {
     pub bricks: Vec<u8>,
     pub(super) shadow_interest: Vec<glam::Vec4>,
     pub chart_size: u32,
+    pub chart_height: u32,
     pub charts: Vec<u8>,
     pub irradiance: Vec<u8>,
     pub direction: Vec<u8>,
     pub floor: Vec<u8>,
     pub report: Report,
+}
+
+/// Prewarm the same CPU assets as the renderer and verify them from disk.
+/// The GPU's sun maps, environment captures and shader pipelines remain tied
+/// to the active Metal device and are prepared when the renderer starts.
+pub fn prewarm(
+    quality: Quality,
+    settings: super::StudioSettings,
+) -> Result<[Report; 2], &'static str> {
+    let reports = frottle_workers::bake::prepare(move || {
+        std::array::from_fn(|_| {
+            let start = Instant::now();
+            let baked = bake(settings.sun(), quality, true);
+            let mut report = baked.report;
+            let (material, hit) = super::surfaces::detail();
+            report.hits += u32::from(hit);
+            report.stages += 1;
+            report.elapsed = start.elapsed();
+            report.bytes += material.len();
+            report
+        })
+    })
+    .finish();
+    let [_, hot] = reports;
+    if hot.hits != hot.stages {
+        return Err(
+            "Could not verify the lighting cache. Check the user cache directory and any concurrent scene edits.",
+        );
+    }
+    Ok(reports)
 }
 
 pub fn bake(sun: Vec3, quality: Quality, cached: bool) -> Bake {
@@ -83,7 +114,7 @@ impl Stages<'_> {
         slot: u32,
         key: u64,
         size: usize,
-        build: impl FnOnce() -> Vec<u8>,
+        build: impl FnOnce(&mut Self) -> Vec<u8>,
     ) -> Vec<u8> {
         self.report.stages += 1;
         let slot = if self.report.quality == Quality::Quick {
@@ -95,7 +126,7 @@ impl Stages<'_> {
             self.report.hits += 1;
             return data;
         }
-        let bytes = build();
+        let bytes = build(self);
         debug_assert_eq!(bytes.len(), size);
         if let Some(cache) = self.cache {
             // The game can always run with an unwritable or absent cache.
@@ -122,6 +153,7 @@ fn generate(scene: &Scene, sun: Vec3, quality: Quality, cache: Option<&Cache>) -
     let mut contacts = DefaultHasher::new();
     contacts.write(b"directional-face-ao-v2");
     contacts.write_u32(charts.size);
+    contacts.write_u32(charts.height);
     for s in &surfaces {
         contacts.write(bytemuck::bytes_of(&s.center.to_array()));
         contacts.write(bytemuck::bytes_of(&s.size.to_array()));
@@ -169,35 +201,40 @@ fn generate(scene: &Scene, sun: Vec3, quality: Quality, cache: Option<&Cache>) -
 
     let count = grid.probes();
     let floor_bytes = grid.pixels() * 4;
-    let mut direction = stages.resolve(1, shapes.finish(), 5 * count, || {
+    let mut direction = stages.resolve(1, shapes.finish(), 5 * count, |_| {
         field::visibility(grid, &solids)
     });
     let sky = direction.split_off(4 * count);
-    let irradiance = stages.resolve(2, material.finish(), 4 * count, || {
+    let irradiance = stages.resolve(2, material.finish(), 4 * count, |_| {
         light::bounce(grid, &solids, &sky, sun, quality)
     });
-    let contact = stages.resolve(3, floor_key.finish(), floor_bytes, || {
-        field::floor(grid, &solids)
-    });
-    let floor = stages.resolve(4, composite.finish(), floor_bytes, || {
+    // A cached composite already contains the intermediate contact term.
+    // Only read that file when the sun or incident light actually changed.
+    let floor = stages.resolve(4, composite.finish(), floor_bytes, |stages| {
+        let contact = stages.resolve(3, floor_key.finish(), floor_bytes, |_| {
+            field::floor(grid, &solids)
+        });
         light::compose(grid, &irradiance, contact)
     });
     let mut local = DefaultHasher::new();
     local.write(b"near-field-v1");
     local.write_u64(material.finish());
     local.write_u32(bricks.intervals);
-    let near_light = stages.resolve(5, local.finish(), bricks.size(), || {
+    let near_light = stages.resolve(5, local.finish(), bricks.size(), |_| {
         bricks.build(grid, &solids, &irradiance)
     });
-    let occlusion = stages.resolve(6, contacts.finish(), charts.texels * 4, || {
-        charts.occlusion(&surfaces)
-    });
+    local.write(b"packed-atlas-v2");
     local.write_u64(contacts.finish());
     let faces = stages.resolve(
         7,
         local.finish(),
-        (charts.size * charts.size * 4) as usize,
-        || charts.build(grid, &irradiance, &direction, &occlusion, &bricks),
+        (charts.size * charts.height * 4) as usize,
+        |stages| {
+            let occlusion = stages.resolve(6, contacts.finish(), charts.texels * 4, |_| {
+                charts.occlusion(&surfaces)
+            });
+            charts.build(grid, &irradiance, &direction, &occlusion, &bricks)
+        },
     );
     let report = Report {
         elapsed: start.elapsed(),
@@ -228,6 +265,7 @@ fn generate(scene: &Scene, sun: Vec3, quality: Quality, cache: Option<&Cache>) -
         brick_dims: bricks.dims,
         bricks: near_light,
         chart_size: charts.size,
+        chart_height: charts.height,
         charts: faces,
         irradiance,
         direction,

@@ -30,12 +30,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     match std::env::args().nth(1).as_deref() {
         Some("--smoke") => {}
         Some("--capture") => return rehearsal::run(false),
+        Some("--bake") => return rehearsal::prewarm(),
         Some("--bench") => return rehearsal::run(true),
         Some("--profile") => return rehearsal::profile::run(),
         Some("--window-test") => return host::play(true),
         None => return host::play(false),
         Some(_) => {
-            return Err("Use --smoke, --window-test, --capture, --profile or --bench".into());
+            return Err("Use --smoke, --window-test, --capture, --bake [quick|final] [AZIMUTH ELEVATION], --profile or --bench".into());
         }
     }
     smoke().map_err(Into::into)

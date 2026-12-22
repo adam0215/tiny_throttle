@@ -46,7 +46,14 @@ fn cache_reuses_visibility_and_contact_after_sun_change() -> std::io::Result<()>
         "cold {} / cached {} / changed {}",
         first.report, same.report, changed.report
     );
-    assert_eq!(same.report.hits, 7);
+    assert_eq!(first.report.stages, 7);
+    assert_eq!(same.report.hits, 5);
+    assert_eq!(same.report.stages, 5);
+    assert_eq!(changed.report.stages, 7);
+    assert_eq!(
+        first.charts.len(),
+        (first.chart_size * first.chart_height * 4) as usize
+    );
     assert_eq!(changed.report.hits, 3);
     assert_eq!(first.irradiance, same.irradiance);
     assert_eq!(first.floor, same.floor);
