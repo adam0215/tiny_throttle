@@ -8,15 +8,24 @@ Fly a five-inch quad through the gates, towers and open decks of Blueprint. Prac
 
 ## Drone and flight controller
 
-The 6S quad’s simulated flight controller runs at 500 Hz. Betaflight-style Actual Rates map stick inputs to roll, pitch and yaw rates. A PID loop with feedforward controls all four motors. Air Mode preserves steering at zero throttle.
+- **6S freestyle quad** — Four 1,850 KV motors spin up independently. The 74 g action camera shifts the centre of mass forward and changes rotational inertia.
+- **Betaflight-style Actual Rates** — Tune centre sensitivity, maximum rotation speed and expo for roll, pitch and yaw.
+- **500 Hz PID loop with feedforward** — Feedforward responds to stick changes while gyro feedback corrects errors in angular velocity.
+- **Air Mode** — The motor mixer preserves roll, pitch and yaw control even at zero throttle.
 
 ## Flight physics
 
-The simulation models motor spin-up, directional drag, prop wash and ground effect. You can skim a wall during a fast dive because only the velocity perpendicular to the wall counts towards a crash.
+- **Prop wash** — Descending into the quad’s own wake disrupts lift unevenly across the four rotors. Flying sideways reduces the effect.
+- **Ground effect** — An upright quad gains lift within two propeller diameters of the surface below it.
+- **Directional drag** — Air resistance varies with speed and the quad’s orientation, so a dive feels different from a sideways slide.
+- **Impact velocity** — You can skim a wall during a fast dive. Only the speed into the wall counts towards a crash.
 
 ## Graphics
 
-The Metal renderer concentrates baked light probes near structures. Parallax-corrected reflections shift as you fly past, and the quad casts a moving shadow down to the spinning propellers.
+- **Adaptive probe volumes** — The final lighting bake refines a coarse grid with probes spaced 50 cm apart near structures.
+- **Parallax-corrected reflection probes** — A spatial index selects which of six local cubemaps to sample. The renderer skips blending when a single probe fully covers a pixel.
+- **Directional lightmaps and bent normals** — Static surfaces store bounced light and the directions from which ambient light can reach them.
+- **Dynamic rotor shadows** — Slow blades cast individual shadows. At high RPM, the renderer estimates how much sunlight the spinning blades block.
 
 ## Run
 
