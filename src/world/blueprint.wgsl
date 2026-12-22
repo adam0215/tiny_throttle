@@ -16,7 +16,7 @@ struct Flight {
     texture:vec4f,
     selected:vec4u,
     probes:array<vec4f,6>,
-    palette:array<vec4f,13>,
+    palette:array<vec4f,26>,
     lamps:array<vec4f,2>,
     effects:vec4f,
     location:vec4f,
@@ -181,6 +181,9 @@ fn paint(s:Surface)->@location(0) vec4f{
     let material=select(select(u32(tag),0u,tag>10.),u32(max(0.,tag-4.)),tag>=15.);
     let id=select(material,flight.selected.x,sample_mode);
     let edit=flight.finish.w>=0. && id==flight.selected.x;
+    if (sample_mode && id>=13u) || (!sample_mode && flight.location.x>0.) {
+        return regional(s,face_n,min(id,25u),edit,sample_mode);
+    }
     let params=flight.palette[min(id,12u)];
     let glass=id==11u;
     let surface=painted_surface(s.point,face_n);

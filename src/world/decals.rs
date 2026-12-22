@@ -254,6 +254,9 @@ fn unorm(value: f32) -> u8 {
 }
 
 pub(super) fn bake(scene: &Scene) -> Vec<u8> {
+    if scene.place != super::Place::Blueprint {
+        return Vec::new();
+    }
     let mut sheet = Sheet::new();
     sheet.footprints(scene);
     sheet.details();
@@ -273,6 +276,16 @@ pub(super) fn upload(
     queue: &wgpu::Queue,
     bytes: &[u8],
 ) -> wgpu::TextureView {
+    if bytes.is_empty() {
+        return super::texture(
+            device,
+            1,
+            1,
+            wgpu::TextureFormat::Rgba8Unorm,
+            1,
+            wgpu::TextureUsages::TEXTURE_BINDING,
+        );
+    }
     device
         .create_texture_with_data(
             queue,
@@ -290,7 +303,10 @@ pub(super) fn upload(
             TextureDataOrder::LayerMajor,
             bytes,
         )
-        .create_view(&Default::default())
+        .create_view(&wgpu::TextureViewDescriptor {
+            dimension: Some(wgpu::TextureViewDimension::D2Array),
+            ..Default::default()
+        })
 }
 
 #[cfg(test)]

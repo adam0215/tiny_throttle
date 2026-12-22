@@ -52,7 +52,10 @@ fn tonemap(hdr:vec3f)->vec4f {
     return vec4f(linear,1.);
 }
 
-fn field_uv(p:vec2f)->vec2f {return (p+vec2f(80.,96.))/192.;}
+fn field_uv(p:vec2f)->vec2f {
+    let area=field_span();
+    return (p-area.xy)/area.z;
+}
 fn field_weight(uv:vec2f)->f32{
     let d=abs(uv-0.5);
     return 1.-smoothstep(0.445,0.495,max(d.x,d.y));
@@ -135,7 +138,7 @@ fn inspect_surface(p:vec3f,base:vec3f,n:vec3f,rough:f32,gi:vec3f,sun:f32,far:boo
         case 4u:{return vec4f(gi,1.);}
         case 5u:{return vec4f(vec3f(sun),1.);}
         case 6u:{
-            let uvw=vec3f(field_uv(p.xy),sqrt(max(0.,p.z)/48.));
+            let uvw=vec3f(field_uv(p.xy),sqrt(max(0.,p.z)/field_height()));
             let cell=abs(fract(uvw*vec3f(textureDimensions(irradiance)))-0.5);
             let density=textureSampleLevel(bent,linear_filter,uvw,0.).a;
             return vec4f(mix(vec3f(1.,0.22,0.02),vec3f(0.04,0.38,0.7),density)*(1.-0.6*step(0.46,max(cell.x,cell.y))),1.);

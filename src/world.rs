@@ -3,8 +3,10 @@ pub mod bake_data;
 mod bloom;
 mod decals;
 mod environment;
+mod land;
 mod lighting;
 mod penumbra;
+mod scans;
 mod settings;
 mod surfaces;
 mod terrain;
@@ -20,6 +22,9 @@ use std::f32::consts::TAU;
 use wgpu::util::DeviceExt;
 
 pub use blueprint::{Place, editor};
+/// Gallery label, eye and target in metres, vertical field of view in radians.
+pub type Shot = (&'static str, [f32; 3], [f32; 3], f32);
+
 pub use environment::probe_half_extents;
 pub use mesh::Model;
 pub const PROBES: [[f32; 4]; 6] = environment::CENTERS;
@@ -41,6 +46,7 @@ shader_files!(
     "terrain.wgsl",
     "bloom.wgsl",
     "penumbra.wgsl",
+    "regional.wgsl",
     "decals.wgsl"
 );
 
@@ -81,7 +87,7 @@ struct Uniforms {
     texture: [f32; 4],
     selected: [u32; 4],
     probes: [[f32; 4]; 6],
-    palette: [[f32; 4]; 13],
+    palette: [[f32; 4]; 26],
     lamps: [[f32; 4]; 2],
     effects: [f32; 4],
     location: [f32; 4],
@@ -113,6 +119,7 @@ pub fn optional_features(adapter: &wgpu::Adapter) -> wgpu::Features {
 }
 
 pub struct World {
+    revisions: mesh::scene_packet::Revisions,
     profile_mask: u8,
     queries: Option<wgpu::QuerySet>,
     obstacles: Vec<frottle_flight::Obstacle>,
@@ -139,6 +146,7 @@ pub struct World {
     solid: wgpu::RenderPipeline,
     horizon: wgpu::RenderPipeline,
     hills: wgpu::RenderPipeline,
+    earth: wgpu::RenderPipeline,
     lighting: Uniforms,
     rotors: Cell<Rotors>,
 }
@@ -216,8 +224,10 @@ impl World {
         let settings = previous.map(|w| w.settings).or(fixed).unwrap_or_default();
         let quality = previous.map_or(bake_data::Quality::Quality, |w| w.quality);
         let placements = previous.map(|w| w.placements.clone()).unwrap_or_default();
+        let revisions = previous.map(|w| w.revisions.clone()).unwrap_or_default();
+        let source = revisions.clone();
         let assets = frottle_workers::bake::prepare(move || {
-            let mut scene = blueprint::Scene::at(settings.place);
+            let mut scene = source.scene(settings.place);
             scene.place(&placements);
             let baked = bake_data::for_scene(&scene, settings.sun(), quality, true);
             let wear = decals::bake(&scene);
@@ -237,6 +247,7 @@ impl World {
         let solid = pass("mesh", "paint");
         let horizon = pass("screen", "landscape");
         let hills = pass("ridge", "peaks");
+        let earth = pass("relief", "soil");
         let cast = pipeline(device, &shader, "cast_key", None, None);
         let cast_sun = pipeline(device, &shader, "cast_sun", None, None);
         let (scene, baked, (detail, hit), wear, placements, site) = assets.finish();
@@ -296,7 +307,11 @@ impl World {
             )
         };
         let mut maps = lighting::Maps {
+            land: land::Land::upload(device, &site),
             terrain: terrain::Terrain::new(device, lighting),
+            scans: (fixed.is_none() || settings.place != Place::Blueprint)
+                .then(|| scans::upload(device, queue)),
+            swatch_data: None,
             decals,
             tiles: environment::runway(device, queue, &shader, &uniform),
             layout,
@@ -322,6 +337,7 @@ impl World {
         );
         let glow = bloom::Chain::new(device, &maps, format, width, height);
         Self {
+            revisions,
             glow,
             profile_mask: 7,
             queries: None,
@@ -345,6 +361,7 @@ impl World {
             rotors: Cell::default(),
             solid,
             hills,
+            earth,
             horizon,
             depth: frame_attachment(device, width, height, wgpu::TextureFormat::Depth32Float),
             color: frame_attachment(device, width, height, bloom::HDR),
@@ -422,7 +439,7 @@ impl World {
         final_quality: bool,
     ) -> BakeStats {
         let start = std::time::Instant::now();
-        let mut scene = blueprint::Scene::at(self.settings.place);
+        let mut scene = self.revisions.scene(self.settings.place);
         scene.place(placements);
         if probes
             .iter()
@@ -436,8 +453,10 @@ impl World {
             bake_data::Quality::Quick
         };
         let data = bake_data::for_scene(&scene, self.settings.sun(), quality, true);
-        if self.placements != placements || self.site.place != self.settings.place {
+        if self.revisions.dirty || self.placements != placements || self.site.place != self.settings.place {
+            self.revisions.dirty = false;
             self.site = blueprint::Site::build(&scene);
+            self.maps.land = land::Land::upload(device, &self.site);
             self.lighting.location[0] = f32::from(self.settings.place as u8);
             self.maps.sky = None;
             self.placements = placements.to_vec();
@@ -591,6 +610,9 @@ impl World {
             pass.set_pipeline(&self.solid);
             pass.set_bind_group(0, &self.data, &[]);
             if self.settings.mode == 1 {
+                if let Some(data) = &self.maps.swatch_data {
+                    pass.set_bind_group(0, data, &[]);
+                }
                 self.swatch.draw(&mut pass);
             } else if self.settings.debug == 7 {
                 self.collisions.draw(&mut pass);
@@ -601,6 +623,11 @@ impl World {
         // Infinite plane and sky only shade pixels left uncovered by the scene.
         if self.profile_mask & 2 != 0 {
             if !view.showcase && self.settings.mode != 1 && self.settings.debug == 0 {
+                if let Some(land) = &self.maps.land {
+                    pass.set_pipeline(&self.earth);
+                    pass.set_bind_group(0, &self.data, &[]);
+                    land.draw(&mut pass, Some(view));
+                }
                 pass.set_pipeline(&self.hills);
                 pass.set_bind_group(0, &self.data, &[]);
                 self.maps.terrain.draw(&mut pass);
@@ -730,6 +757,7 @@ fn pipeline(
     let aircraft = matches!(vertex, "craft" | "cast_key" | "cast_sun");
     let parts = [Some(mesh::model::layout())];
     let hills = [Some(terrain::layout())];
+    let earth = [Some(land::layout())];
     let targets = [fragment.map(|(_, format)| wgpu::ColorTargetState {
         format,
         blend: aircraft.then_some(wgpu::BlendState::ALPHA_BLENDING),
@@ -744,6 +772,8 @@ fn pipeline(
             compilation_options: Default::default(),
             buffers: if screen {
                 &[]
+            } else if matches!(vertex, "relief" | "hill_shadow" | "relief_mirror") {
+                &earth
             } else if vertex == "ridge" {
                 &hills
             } else if aircraft {
@@ -813,6 +843,7 @@ fn bake(
     shader: &wgpu::ShaderModule,
     uniforms: &wgpu::Buffer,
     geometry: &Geometry,
+    ground: Option<&land::Land>,
     high: bool,
 ) -> wgpu::TextureView {
     let size = device
@@ -827,6 +858,18 @@ fn bake(
         1,
         wgpu::TextureUsages::TEXTURE_BINDING,
     );
+    let hills = ground.map(|land| {
+        let p = pipeline(device, shader, "hill_shadow", None, None);
+        let b = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Terrain shadow"),
+            layout: &p.get_bind_group_layout(0),
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: uniforms.as_entire_binding(),
+            }],
+        });
+        (land, p, b)
+    });
     let pipeline = pipeline(device, shader, "shadow", None, None);
     let data = device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("Bake shadows"),
@@ -849,6 +892,11 @@ fn bake(
             geometry.draw(&mut pass);
         } else {
             geometry.draw_coarse(&mut pass);
+        }
+        if let Some((land, p, b)) = &hills {
+            pass.set_pipeline(p);
+            pass.set_bind_group(0, b, &[]);
+            land.draw(&mut pass, None);
         }
     }
     queue.submit([encoder.finish()]);
@@ -926,4 +974,23 @@ fn reverse_depth_keeps_camera_clearance_and_resolves_distant_trim() {
     assert!(depth(1200.) > 0.);
     let ray = vp.inverse().project_point3(Vec3::new(0., 0., 0.5));
     assert!(ray.normalize().abs_diff_eq(Vec3::NEG_Z, 1e-6));
+}
+
+/// CPU-only map snapshot for deterministic flight tests without a Metal device.
+pub struct TestSite {
+    boxes: Vec<frottle_flight::Obstacle>,
+    site: blueprint::Site,
+}
+impl TestSite {
+    pub fn for_place(place: Place) -> Self {
+        let scene = blueprint::Scene::at(place);
+        let site = blueprint::Site::build(&scene);
+        Self {
+            boxes: scene.obstacles,
+            site,
+        }
+    }
+    pub fn course(&self) -> frottle_flight::Course<'_> {
+        self.site.course(&self.boxes)
+    }
 }

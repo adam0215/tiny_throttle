@@ -24,6 +24,10 @@ pub(super) fn ground(x: f32, y: f32) -> f32 {
     foreshore::elevation(x, y)
 }
 
+pub(super) fn biome(x: f32, y: f32) -> Paint {
+    foreshore::biome(x, y)
+}
+
 pub(super) fn build(s: &mut Scene) {
     harbour::build(s);
     village::build(s);

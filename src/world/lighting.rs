@@ -71,7 +71,7 @@ pub(super) fn layout(device: &Device) -> BindGroupLayout {
                     },
                     view_dimension: match binding {
                         5 | 6 | 12 | 16 => View::D3,
-                        8 => View::D2Array,
+                        8 | 20 => View::D2Array,
                         10 => View::CubeArray,
                         11 => View::Cube,
                         _ => View::D2,
@@ -103,11 +103,14 @@ pub(super) struct Maps {
     pub key: TextureView,
     pub silhouette: TextureView,
     pub tiles: TextureView,
+    pub swatch_data: Option<BindGroup>,
+    pub scans: Option<TextureView>,
     pub decals: TextureView,
     pub material: [TextureView; 2],
     pub sky: Option<([u32; 7], TextureView)>,
     pub scene: Geometry,
     pub terrain: super::terrain::Terrain,
+    pub land: Option<super::land::Land>,
     pub shader: ShaderModule,
 }
 
@@ -127,6 +130,7 @@ impl Maps {
             &self.shader,
             &self.uniform,
             &self.scene,
+            self.land.as_ref(),
             high,
         );
         let detail = super::penumbra::bake(
@@ -165,6 +169,7 @@ impl Maps {
             shader: &self.shader,
             geometry: &self.scene,
             terrain: &self.terrain,
+            land: self.land.as_ref(),
             lights,
             atlas: &shadows,
             sampler: &linear,
@@ -178,7 +183,6 @@ impl Maps {
             self.sky = None;
         }
         let (_, sky) = self.sky.get_or_insert_with(|| (signature, capture.sky()));
-        let probes = capture.probes(sky);
         let floor_sun = capture.floor(&self.uniform, &detail);
         let upload = |label, dims, dimension, bytes: &[u8]| {
             device
@@ -212,6 +216,7 @@ impl Maps {
             TextureDimension::D3,
             &data.direction,
         );
+        let probes = capture.probes(sky, &data.reflections, &gi, &bent);
         let floor = upload(
             "Floor bounce",
             [data.floor_size, data.floor_size, 1],
@@ -235,7 +240,10 @@ impl Maps {
         let clusters = device.create_buffer_init(&util::BufferInitDescriptor {
             label: Some("Reflection cluster masks"),
             usage: BufferUsages::UNIFORM,
-            contents: bytemuck::cast_slice(&environment::clusters(lights.probes)),
+            contents: bytemuck::cast_slice(&environment::clusters(
+                lights.probes,
+                &data.reflections,
+            )),
         });
         let resources = [
             self.uniform.as_entire_binding(),
@@ -261,14 +269,33 @@ impl Maps {
             T(&self.decals),
             detail.table.as_entire_binding(),
         ];
-        let entries = (0..)
+        let mut entries = (0..)
             .zip(resources)
             .map(|(binding, resource)| BindGroupEntry { binding, resource })
             .collect::<Vec<_>>();
-        device.create_bind_group(&BindGroupDescriptor {
-            label: Some("Precision Lab"),
-            layout: &self.layout,
-            entries: &entries,
-        })
+        let bind = |entries: &[BindGroupEntry<'_>]| {
+            device.create_bind_group(&BindGroupDescriptor {
+                label: Some("Scene and lighting"),
+                layout: &self.layout,
+                entries,
+            })
+        };
+        // The lab needs its floor decal. Other scenes use that texture slot
+        // for the material library, keeping the count at 16 on base M1.
+        self.swatch_data = None;
+        if let Some(scans) = &self.scans {
+            if lights.location[0] == 0. {
+                let lab = bind(&entries);
+                if let Some(slot) = entries.get_mut(20) {
+                    slot.resource = T(scans);
+                }
+                self.swatch_data = Some(bind(&entries));
+                return lab;
+            }
+            if let Some(slot) = entries.get_mut(20) {
+                slot.resource = T(scans);
+            }
+        }
+        bind(&entries)
     }
 }

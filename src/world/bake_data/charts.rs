@@ -3,7 +3,7 @@
 //! interval, keeping even the bevel samples inside their own rectangle.
 use super::{
     super::mesh::Surface,
-    Quality, bricks,
+    Quality, Volume, bricks,
     field::{Grid, pack},
 };
 use glam::{Vec2, Vec3, Vec4};
@@ -89,11 +89,12 @@ pub(super) struct Layout {
     pub height: u32,
     pub texels: usize,
     faces: Vec<Face>,
+    volume: Volume,
 }
 
 impl Layout {
-    pub(super) fn new(surfaces: &[Surface], quality: Quality) -> Self {
-        let size = if quality == Quality::Quick {
+    pub(super) fn new(surfaces: &[Surface], quality: Quality, volume: Volume) -> Self {
+        let size = if quality == Quality::Quick && volume.span <= 192. {
             1024
         } else {
             2048
@@ -130,7 +131,7 @@ impl Layout {
                 for (side, sign) in [-1., 1.].into_iter().enumerate() {
                     let n = (s.rotation * n) * sign;
                     faces.push(Face {
-                        key: bricks::CELLS + i * 6 + axis * 2 + side,
+                        key: volume.count() + i * 6 + axis * 2 + side,
                         center: s.center + n * depth * 0.5,
                         n,
                         u: s.rotation * u,
@@ -144,10 +145,34 @@ impl Layout {
                 }
             }
         }
+        let header = volume.count() + surfaces.len() * 6;
+        if volume.span > 192. {
+            // Reserve descriptor space first, then rescale all faces together.
+            // This avoids dropping entire neighbourhoods at the end of a scene.
+            let rows = if quality == Quality::Quick {
+                1024
+            } else {
+                2048
+            };
+            let room = (size as usize * rows).saturating_sub(header) as f32 * 0.90;
+            for _ in 0..4 {
+                let used: usize = faces.iter().map(|f| 2 * (f.w * f.h) as usize).sum();
+                if (used as f32) <= room {
+                    break;
+                }
+                let factor = (room / (used as f32)).sqrt();
+                for f in &mut faces {
+                    let dims = (Vec2::new(f.w as f32, f.h as f32) * factor)
+                        .max(Vec2::splat(2.))
+                        .as_uvec2();
+                    f.w = dims.x;
+                    f.h = dims.y;
+                }
+            }
+        }
         // Descending-height shelves. Oversize Studio scenes fall back to
         // volume sampling for any faces which do not fit the bounded atlas.
         faces.sort_unstable_by_key(|f| std::cmp::Reverse(f.h));
-        let header = bricks::CELLS + surfaces.len() * 6;
         let mut y = u32::try_from(header).unwrap_or(u32::MAX).div_ceil(size);
         let mut x = 0;
         let mut height = 0;
@@ -172,6 +197,7 @@ impl Layout {
             height: (y + height).min(size),
             texels,
             faces,
+            volume,
         }
     }
 
@@ -179,17 +205,14 @@ impl Layout {
         let mut result = Vec::with_capacity(self.texels * 4);
         // Use the same spatial partition as the near field. A long beam may
         // occupy many cells but contributes at most once to each receiver.
-        let mut bins = vec![Vec::new(); bricks::CELLS];
+        let mut bins = bricks::Bins::new(self.volume);
         for (i, s) in surfaces.iter().enumerate() {
             let half = ((s.rotation * Vec3::X).abs() * s.size.x
                 + (s.rotation * Vec3::Y).abs() * s.size.y
                 + (s.rotation * Vec3::Z).abs() * s.size.z)
                 * 0.5;
-            bricks::visit(s.center - half, s.center + half, |id| {
-                if let Some(bin) = bins.get_mut(id) {
-                    bin.push(i);
-                }
-            });
+            self.volume
+                .visit(s.center - half, s.center + half, |id| bins.add(id, i));
         }
         let mut seen = vec![0; surfaces.len()];
         let mut moments = Vec::new();
@@ -198,23 +221,24 @@ impl Layout {
             moments.clear();
             moments.resize(count, Vec4::ZERO);
             let half = 0.5 * (face.u.abs() * face.size.x + face.v.abs() * face.size.y) + 0.36;
-            bricks::visit(face.center - half, face.center + half, |id| {
-                let Some(bin) = bins.get(id) else {
-                    return;
-                };
-                for &i in bin {
-                    let Some(stamp) = seen.get_mut(i) else {
-                        continue;
+            self.volume
+                .visit(face.center - half, face.center + half, |id| {
+                    let Some(bin) = bins.at(id) else {
+                        return;
                     };
-                    if *stamp == face.key || i == (face.key - bricks::CELLS) / 6 {
-                        continue;
+                    for &i in bin {
+                        let Some(stamp) = seen.get_mut(i) else {
+                            continue;
+                        };
+                        if *stamp == face.key || i == (face.key - self.volume.count()) / 6 {
+                            continue;
+                        }
+                        *stamp = face.key;
+                        if let Some(s) = surfaces.get(i) {
+                            face.contact(s, &mut moments);
+                        }
                     }
-                    *stamp = face.key;
-                    if let Some(s) = surfaces.get(i) {
-                        face.contact(s, &mut moments);
-                    }
-                }
-            });
+                });
             for b in &moments {
                 result.extend(pack(0.5 + 0.5 * b.truncate() / (1. + b.w), 1. / (1. + b.w)));
             }
@@ -298,7 +322,11 @@ mod tests {
             })
             .sum();
         for quality in [Quality::Quick, Quality::Quality] {
-            let layout = Layout::new(&geometry, quality);
+            let layout = Layout::new(
+                &geometry,
+                quality,
+                Volume::new(crate::world::Place::Blueprint),
+            );
             assert_eq!(layout.faces.len(), eligible, "{quality:?}");
         }
     }

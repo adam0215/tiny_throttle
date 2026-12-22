@@ -1,6 +1,10 @@
 //! Rasterize static surroundings at load time. Each local capture keeps all its
 //! roughness levels in one cube array so ordinary pixels need one IBL lookup.
-use super::{Depth, Geometry, Uniforms, extent, pipeline, texture};
+use super::{
+    Depth, Geometry, Uniforms,
+    bake_data::{LIMIT, Reflections},
+    extent, pipeline, texture,
+};
 use glam::{Mat4, Vec3, camera::lh};
 use wgpu::{util::DeviceExt, *};
 
@@ -89,6 +93,7 @@ pub(super) struct Capture<'a> {
     pub shader: &'a ShaderModule,
     pub geometry: &'a Geometry,
     pub terrain: &'a super::terrain::Terrain,
+    pub land: Option<&'a super::land::Land>,
     pub lights: Uniforms,
     pub atlas: &'a TextureView,
     pub sampler: &'a Sampler,
@@ -170,9 +175,15 @@ impl Capture<'_> {
         })
     }
 
-    pub(super) fn probes(&self, sky: &TextureView) -> TextureView {
+    pub(super) fn probes(
+        &self,
+        sky: &TextureView,
+        plan: &Reflections,
+        gi: &TextureView,
+        bent: &TextureView,
+    ) -> TextureView {
         let size = if self.quality { 128 } else { 64 };
-        let count = u32::try_from(CENTERS.len()).unwrap_or_default();
+        let count = u32::try_from(CENTERS.len() + plan.auto.len()).unwrap_or_default();
         let levels = 7;
         let probes = cube(self.device, "Specular radiance", size, count, levels);
         let depth = texture(
@@ -184,24 +195,33 @@ impl Capture<'_> {
             TextureUsages::TRANSIENT_ATTACHMENT,
         );
         let solid = self.pipeline("mesh", "capture_surface");
+        let land = self
+            .land
+            .map(|patches| (patches, self.pipeline("relief", "capture_ground")));
         // The flight terrain shader writes linear HDR into the main pass.
         // Reuse it and its baked vertex colours before sky and roughness filtering.
         let hills = self.pipeline("ridge", "peaks");
         let background = self.pipeline("screen", "capture_background");
         let filter = self.pipeline("reduce", "prefilter");
         let mut encoder = self.device.create_command_encoder(&Default::default());
-        for (index, [x, y, z, _]) in (0u32..).zip(self.lights.probes) {
+        for (index, (position, _)) in (0u32..).zip(plan.list(self.lights.probes)) {
             for side in 0..6 {
-                let camera = self.camera(side, Vec3::new(x, y, z));
-                let mesh = group(
-                    self.device,
-                    &solid,
-                    &[
-                        (0, camera.as_entire_binding()),
-                        (1, BindingResource::TextureView(self.atlas)),
-                        (2, BindingResource::Sampler(self.comparison)),
-                    ],
-                );
+                let camera = self.camera(side, position);
+                let diffuse = |pipeline: &RenderPipeline| {
+                    group(
+                        self.device,
+                        pipeline,
+                        &[
+                            (0, camera.as_entire_binding()),
+                            (1, BindingResource::TextureView(self.atlas)),
+                            (2, BindingResource::Sampler(self.comparison)),
+                            (4, BindingResource::Sampler(self.sampler)),
+                            (5, BindingResource::TextureView(gi)),
+                            (6, BindingResource::TextureView(bent)),
+                        ],
+                    )
+                };
+                let mesh = diffuse(&solid);
                 let terrain = group(self.device, &hills, &[(0, camera.as_entire_binding())]);
                 let horizon = group(
                     self.device,
@@ -221,7 +241,28 @@ impl Capture<'_> {
                 });
                 pass.set_pipeline(&solid);
                 pass.set_bind_group(0, &mesh, &[]);
-                self.geometry.draw(&mut pass);
+                if plan.place == crate::world::Place::Blueprint && self.quality {
+                    self.geometry.draw(&mut pass);
+                } else {
+                    // A 128px cube face cannot resolve distant fillets or
+                    // individual leaves. Keep the same instance silhouettes.
+                    self.geometry.draw_coarse(&mut pass);
+                }
+                if let Some((patches, earth)) = &land {
+                    let local_view = super::View {
+                        vp: projection(side, position).0,
+                        eye: position,
+                        body: Mat4::IDENTITY,
+                        showcase: false,
+                        fpv: false,
+                        time: 0.,
+                        rpm: [0.; 4],
+                    };
+                    let ground = diffuse(earth);
+                    pass.set_pipeline(earth);
+                    pass.set_bind_group(0, &ground, &[]);
+                    patches.draw(&mut pass, Some(&local_view));
+                }
                 pass.set_pipeline(&hills);
                 pass.set_bind_group(0, &terrain, &[]);
                 self.terrain.draw(&mut pass);
@@ -326,20 +367,45 @@ pub fn probe_half_extents(id: usize, scale: f32) -> Vec3 {
     half * scale
 }
 
-// A bit per probe in each 8 m cluster. Kept in a separate immutable uniform
-// because flight camera updates should never upload the spatial index.
-pub(super) fn clusters(probes: [[f32; 4]; 6]) -> Vec<u32> {
-    let mut keys = vec![0u32; 24 * 24 * 12 / 4];
-    for (id, [x, y, z, scale]) in (0u32..).zip(probes) {
-        let half = probe_half_extents(id as usize, scale);
-        let center = Vec3::new(x, y, z);
-        for (index, word) in keys.iter_mut().enumerate() {
-            for lane in 0..4 {
-                let k = index * 4 + lane;
-                let cell = Vec3::new((k % 24) as f32, (k / 24 % 24) as f32, (k / 576) as f32) * 8.
-                    + Vec3::new(-76., -92., 4.);
-                if (center - cell).abs().cmple(half + 4.).all() {
-                    *word |= 1 << (id + 8 * u32::try_from(lane).unwrap_or_default());
+// Two 12-bit masks per word. Store the projection boxes in this immutable
+// buffer too. Even the largest layout fits under a 16 KiB uniform limit.
+pub(super) fn clusters(probes: [[f32; 4]; 6], plan: &Reflections) -> Vec<u32> {
+    let mut keys = vec![0u32; LIMIT * 8 + 24 * 24 * 12 / 2];
+    let (header, cells) = keys.split_at_mut(LIMIT * 8);
+    let extent = plan.volume.extent();
+    let spacing = Vec3::new(
+        extent.x / 24.,
+        extent.y / 24.,
+        (extent.z * 2.).max(96.) / 12.,
+    );
+    let origin = plan.volume.origin;
+    let first = origin + spacing * 0.5;
+    for (id, (center, half)) in (0u32..).zip(plan.list(probes)) {
+        let Some(record) = header.as_chunks_mut::<8>().0.get_mut(id as usize) else {
+            break;
+        };
+        let [x, y, z] = center.to_array();
+        let [u, v, w] = half.to_array();
+        *record = [x, y, z, 1., u, v, w, 0.].map(f32::to_bits);
+        let maximum = glam::UVec3::new(23, 23, 11);
+        let from = ((center - half - origin) / spacing)
+            .max(Vec3::ZERO)
+            .as_uvec3()
+            .min(maximum);
+        let to = ((center + half - origin) / spacing)
+            .max(Vec3::ZERO)
+            .as_uvec3()
+            .min(maximum);
+        for z in from.z..=to.z {
+            for y in from.y..=to.y {
+                for x in from.x..=to.x {
+                    let at = first + spacing * glam::UVec3::new(x, y, z).as_vec3();
+                    if (center - at).abs().cmple(half + spacing * 0.5).all() {
+                        let k = x + 24 * (y + 24 * z);
+                        if let Some(word) = cells.get_mut((k / 2) as usize) {
+                            *word |= 1 << (id + 16 * (k % 2));
+                        }
+                    }
                 }
             }
         }
@@ -350,15 +416,44 @@ pub(super) fn clusters(probes: [[f32; 4]; 6]) -> Vec<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::world::{Place, blueprint::Scene};
     #[test]
     fn moving_and_resizing_one_probe_changes_only_its_bit() {
         let mut probes = CENTERS;
-        let original = clusters(probes);
+        let scene = Scene::new();
+        let surfaces = scene.batch.surfaces().collect::<Vec<_>>();
+        let plan = Reflections::plan(Place::Blueprint, &surfaces);
+        let original = clusters(probes, &plan);
         probes[1] = [62., 38., 2., 2.];
-        let edited = clusters(probes);
+        let edited = clusters(probes, &plan);
         assert!(original != edited);
-        for (a, b) in original.into_iter().zip(edited) {
-            assert_eq!((a ^ b) & !0x02020202, 0);
+        for (a, b) in original.into_iter().zip(edited).skip(LIMIT * 8) {
+            assert_eq!((a ^ b) & !0x00020002, 0);
+        }
+    }
+
+    #[test]
+    fn automatic_captures_fill_uncovered_reflective_neighbourhoods() {
+        for place in [Place::Varvet, Place::Appelbacken, Place::Skaret] {
+            let scene = Scene::at(place);
+            let surfaces = scene.batch.surfaces().collect::<Vec<_>>();
+            let plan = Reflections::plan(place, &surfaces);
+            assert!(!plan.auto.is_empty());
+            assert!(plan.auto.len() + CENTERS.len() <= LIMIT);
+            let data = clusters(place.probes(), &plan);
+            assert!(data.len() * 4 <= 16384);
+            let mut active = 0;
+            for k in data.into_iter().skip(LIMIT * 8) {
+                active |= (k >> 16) | (k & 65535);
+            }
+            assert_eq!(
+                active.count_ones() as usize,
+                plan.auto.len() + CENTERS.len()
+            );
+            assert_eq!(plan.auto, Reflections::plan(place, &surfaces).auto);
+            for p in &plan.auto {
+                assert!(p.z > place.ground(p.x, p.y));
+            }
         }
     }
 }

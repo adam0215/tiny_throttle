@@ -20,7 +20,16 @@ pub(super) fn elevation(x: f32, y: f32) -> f32 {
     let shoulders = 1. - smooth((x.abs() - 92. + fault * 1.6) / 52.);
     let rise = 29. * high * (0.78 + 0.22 * (x * 0.037 + 0.91).cos());
     let hill = 2.16 + 9.5 * terrace + rise + fault * (1.9 * high + middle + 0.12 * terrace);
-    let mut height = -5. + (hill + 5.) * shelf * shoulders;
+    // Glacial polish runs along the bedding plane. Leave the two walking
+    // terraces and the lighthouse foundation flat where they were cut out.
+    let bed = x * 0.743 - y * 0.331 + fault * 0.824;
+    let joint = (x * 0.178 + y * 0.32 - 0.483 * fault).cos();
+    let slab = 1.94 * (0.271 * bed).sin() + 0.81 * joint + 0.32 * bed.sin()
+        - 0.76 * (1. - (3.4 * joint.abs()).min(1.));
+    let inland = high * 0.81 + middle * 0.49;
+    let mut height = -5. + (hill + 5. + inland * slab) * shelf * shoulders;
+    let polished = smooth(((x - 116.).abs() + (y + 108.).abs() - 13.) / 8.)
+        * smooth(((x + 119.).abs() + (y - 4.).abs() - 3.) / 7.);
     for (cx, cy, rx, ry, h) in [
         (-118., 6., 28., 43., 23.),
         (-133., -48., 21., 41., 14.),
@@ -43,7 +52,10 @@ pub(super) fn elevation(x: f32, y: f32) -> f32 {
         let v = (y - cy) / ry;
         let q = u * u + v * v;
         if q < 1.5 {
-            let crest = (h + 5.) * (1. - q) + fault * 1.24;
+            let shear = smooth(q * 2.) * polished;
+            let contour = q + shear * (0.225 * u * v + 0.087 * (v - u) * fault);
+            let crest =
+                (h + 5.) * (1. - contour) + fault * 1.24 + slab * polished * (0.686 + shear * 0.66);
             height = height.max(crest - 5.);
         }
     }
@@ -54,6 +66,24 @@ pub(super) fn elevation(x: f32, y: f32) -> f32 {
         height -= (height + 5.) * (weight - cut);
     }
     height.max(-5.)
+}
+
+/// Lichen stains follow fractures in the granite. Turf concentrates on the
+/// sheltered inland shelf and in the gaps between low slabs.
+pub(super) fn biome(x: f32, y: f32) -> Paint {
+    let z = elevation(x, y);
+    let wave = (0.112 * x + 0.247 * y).sin() + 0.54 * (0.287 * x - 0.054 * y).cos();
+    let seam = (0.743 * x - 0.331 * y + wave).sin();
+    let fracture = (0.73 * x + 1.17 * y + 0.113 * z).cos();
+    let lee = smooth((y - 19.) / 19.) * (1. - smooth((x.abs() - 67.) / 49.));
+    let tide = smooth((z - 0.08) / 1.48);
+    let grass = tide * smooth(0.65 * wave + 0.226 * seam + 0.076 * fracture + 1.18 * lee - 0.523);
+    let rose = vec3(0.62, 0.521, 0.459) + vec3(0.042, 0.029, 0.022) * seam;
+    let vein = vec3(0.46, 0.459, 0.47) + Vec3::splat(0.069 * fracture);
+    let granite = rose.lerp(vein, smooth(0.533 * wave - 0.246 * seam + 0.48));
+    let heather = vec3(0.386, 0.431, 0.181) + vec3(0.062, 0.016, 0.035) * wave;
+    let rgb = granite * (0.653 + 0.347 * tide);
+    rgb.lerp(heather, grass).extend(grass).into()
 }
 
 pub(super) fn apple(s: &mut Scene, foot: Vec3, phase: f32) {

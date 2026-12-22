@@ -105,6 +105,14 @@ impl Scene {
             let max = Vec3::from_array(b.max);
             batch.block((min + max) * 0.5, max - min, SIGNAL);
         }
+        for fixture in &self.fixtures {
+            let (at, size, rotation, round) = fixture.pose();
+            if round {
+                batch.cylinder(at.into(), size.into(), Quat::from_array(rotation), SIGNAL);
+            } else {
+                batch.oriented(at.into(), size.into(), Quat::from_array(rotation), SIGNAL);
+            }
+        }
         batch
     }
 
@@ -150,6 +158,28 @@ impl Scene {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn collision_inspection_preserves_the_angle_and_shape_of_every_fixture() {
+        let mut scene = Scene::default();
+        let q = Quat::from_rotation_y(0.39);
+        let beam = Vec3::new(0.4, 0.4, 6.);
+        scene.obb(Vec3::X, beam, q, WHITE);
+        scene.pillar(Vec3::Y, beam, q, WHITE);
+        let debug = scene.collision_batch();
+        let mut surfaces = debug.surfaces();
+        for (center, round) in [(Vec3::X, false), (Vec3::Y, true)] {
+            let Some(s) = surfaces.next() else {
+                unreachable!()
+            };
+            assert_eq!(s.center, center);
+            assert_eq!(s.rotation, q);
+            assert_eq!(s.cylinder, round);
+            assert_eq!(s.size, beam);
+        }
+        assert!(surfaces.next().is_none());
+    }
+
     #[test]
     fn recessed_lights_create_no_collision_surfaces() {
         let mut scene = Scene::default();

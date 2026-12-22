@@ -11,6 +11,8 @@ use std::{
 pub(super) mod asset;
 mod optimize;
 mod profiles;
+#[path = "scene_packet.rs"]
+pub(super) mod scene_packet;
 use wgpu::util::DeviceExt;
 
 const VERTEX: [wgpu::VertexAttribute; 3] =

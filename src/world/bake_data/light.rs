@@ -4,6 +4,7 @@ use super::{
     Quality,
     field::{Grid, Solid, pack},
 };
+use crate::world::Place;
 use glam::Vec3;
 
 struct Link {
@@ -20,26 +21,44 @@ pub(super) fn bounce(
     quality: Quality,
 ) -> Vec<u8> {
     let count = grid.probes();
-    let depth = super::sun::Sun::raster(sun, grid.floor, solids);
+    let depth = super::sun::Sun::raster(sun, grid.floor, solids, grid.volume);
     let mut links = Vec::new();
     let mut weights = vec![0f32; count];
     let mut light = Vec::with_capacity(count);
-    let floor = Vec3::new(0.012, 0.030, 0.058);
     let width = grid.width as usize;
     let mut floor_light = Vec::with_capacity(width * width);
     for y in 0..width {
         for x in 0..width {
-            let at = grid.ground(x, y);
-            let visible = sky.get(y * width + x).map_or(1., |v| f32::from(*v) / 255.);
+            let mut at = grid.ground(x, y);
+            let floor = match grid.place {
+                Place::Blueprint => Vec3::new(0.012, 0.030, 0.058),
+                Place::Varvet => Vec3::new(0.009, 0.021, 0.030),
+                place @ (Place::Appelbacken | Place::Skaret) => {
+                    at.z = place.ground(at.x, at.y);
+                    if at.z < 0. {
+                        at.z = 0.;
+                        Vec3::new(0.009, 0.021, 0.030)
+                    } else {
+                        let [r, g, b, _] = place.biome(at.x, at.y);
+                        let c = Vec3::new(r, g, b);
+                        c * c * 0.157
+                    }
+                }
+            };
+            let visible = sky
+                .get(grid.nearest(at))
+                .map_or(1., |v| f32::from(*v) / 255.);
             let direct = if depth.visible(at) { sun.z.max(0.) } else { 0. };
-            floor_light.push(floor * (0.48 + 0.32 * visible + 0.45 * direct));
+            floor_light.push((at.z, floor * (0.48 + 0.32 * visible + 0.45 * direct)));
         }
     }
     for layer in 0..grid.layers {
-        let z = 48. * ((layer as f32 + 0.5) / grid.layers as f32).powi(2);
-        // Blue floor bounce fades above the environment.
-        let fade = 1. / (1. + z * 0.16);
-        light.extend(floor_light.iter().map(|tint| *tint * fade));
+        let z = grid.volume.height * ((layer as f32 + 0.5) / grid.layers as f32).powi(2);
+        light.extend(
+            floor_light
+                .iter()
+                .map(|(h, tint)| *tint / (1. + (z - h).abs() * 0.16)),
+        );
     }
 
     for solid in solids {
@@ -51,7 +70,7 @@ pub(super) fn bounce(
         grid.stamp(solid, reach, |i, p, step| {
             let nearest = solid.closest(p);
             let d = p.distance(nearest);
-            if d >= reach {
+            if d >= reach || (!solid.lamp && d < 0.01) {
                 return;
             }
             let Some(target) = light.get_mut(i) else {
@@ -68,7 +87,7 @@ pub(super) fn bounce(
             let normal = (p - nearest) / d.max(0.01);
             let source = grid.nearest(nearest + normal * step * 0.65);
             let visibility = sky.get(source).map_or(1., |v| f32::from(*v) / 255.);
-            let weight = falloff * solid.radius / (solid.radius + d);
+            let weight = falloff * solid.radius * solid.opacity / (solid.radius + d);
             let tint = solid.color.min(Vec3::ONE) * weight;
             let daylight = if depth.visible(nearest) {
                 Vec3::new(0.12, 0.09, 0.065) * normal.dot(sun).max(0.)
@@ -77,7 +96,7 @@ pub(super) fn bounce(
             };
             let ambient = Vec3::new(0.024, 0.032, 0.044);
             *target += tint * (daylight + ambient) * visibility;
-            if weight > 0.01 {
+            if weight > 0.01 && source != i {
                 if let Some(total) = weights.get_mut(i) {
                     *total += weight;
                 }

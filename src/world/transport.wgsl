@@ -1,3 +1,18 @@
+// Matches bake_data/volume.rs. Coordinates are metres in all maps.
+fn field_span() -> vec3f {
+    let coast=select(vec3f(-208.,-208.,416.),vec3f(-400.,-400.,800.),flight.location.x==2.);
+    return select(coast,vec3f(-80.,-96.,192.),flight.location.x==0.);
+}
+
+fn field_height() -> f32 {
+    return select(select(80.,96.,flight.location.x==2.),48.,flight.location.x==0.);
+}
+
+fn brick_count() -> vec3u {
+    let edge=u32(field_span().z)/4u;
+    return vec3u(edge,edge,u32(field_height())/4u);
+}
+
 @group(0) @binding(16) var fine_light:texture_3d<f32>;
 @group(0) @binding(17) var charts:texture_2d<f32>;
 
@@ -15,13 +30,14 @@ fn transport_light(gi:vec4f,b:vec4f,n:vec3f,weight:f32)->vec3f {
 }
 
 fn bounce(p:vec3f,n:vec3f)->vec3f {
-    let coord=vec3f(field_uv(p.xy),sqrt(max(0.,p.z)/48.));
+    let coord=vec3f(field_uv(p.xy),sqrt(max(0.,p.z)/field_height()));
     let gi=textureSampleLevel(irradiance,linear_filter,coord,0.);
     let b=textureSampleLevel(bent,linear_filter,coord,0.);
     let weight=field_weight(coord.xy)*(1.-smoothstep(0.90,1.,coord.z));
-    let cell=vec3f(coord.xy*48.,max(p.z,0.)*0.25);
-    let at=vec3u(clamp(cell,vec3f(0.),vec3f(47.,47.,11.)));
-    let brick=round(transport_address(at.x+48u*(at.y+48u*at.z))*255.);
+    let dims=brick_count();
+    let cell=vec3f(coord.xy*vec2f(dims.xy),max(p.z,0.)*0.25);
+    let at=vec3u(clamp(cell,vec3f(0.),vec3f(dims)-1.));
+    let brick=round(transport_address(at.x+dims.x*(at.y+dims.y*at.z))*255.);
     var local=vec4f(0.);
     if brick.w>0. {
         let uvw=brick.xyz*(brick.w+1.)+fract(cell)*brick.w+0.5;
@@ -36,7 +52,8 @@ fn static_bounce(p:vec3f,face_n:vec3f,n:vec3f,tagged:vec3f,id:u32)->vec3f {
     let local=tagged-vec3f(0.,0.,select(0.,2.,tagged.z>1.));
     let a=abs(local);
     let axis=select(select(2u,1u,a.y>a.z),0u,a.x>max(a.y,a.z));
-    let key=27648u+id*6u+axis*2u+u32(local[axis]>0.);
+    let dims=brick_count();
+    let key=dims.x*dims.y*dims.z+id*6u+axis*2u+u32(local[axis]>0.);
     let desc=pack4x8unorm(transport_address(key));
     if desc==0u || choices().y==7u {
         return bounce(p+face_n*0.12,n);

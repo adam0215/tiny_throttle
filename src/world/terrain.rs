@@ -88,7 +88,29 @@ impl Terrain {
     pub(super) fn new(device: &Device, lights: super::Uniforms) -> Self {
         let [x, y, z, _] = lights.sun;
         let [r, g, b, _] = lights.key;
-        let vertices = facets(vec3(x, y, z), vec3(r, g, b));
+        let mut vertices = facets(vec3(x, y, z), vec3(r, g, b));
+        if lights.location[0] > 0. {
+            let field = lights.location[0] == 2.;
+            for [x, y, z, r, g, b] in &mut vertices {
+                let distance = x.hypot(*y);
+                let scale = if field { 2.15 } else { 1.72 };
+                *x *= scale;
+                *y *= scale;
+                *z *= if field {
+                    0.72
+                } else if distance > 430. {
+                    0.165
+                } else {
+                    0.51
+                };
+                if field {
+                    *z += 16.;
+                }
+                *r *= 0.86;
+                *g *= 1.08;
+                *b *= 0.85;
+            }
+        }
         let buffer = device.create_buffer_init(&util::BufferInitDescriptor {
             label: Some("Alpine ridges and trees"),
             contents: bytemuck::cast_slice(&vertices),

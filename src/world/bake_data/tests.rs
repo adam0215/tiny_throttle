@@ -80,13 +80,17 @@ fn quality_bake_is_repeatable() {
 #[test]
 fn overhead_slab_blocks_bounced_sun_on_the_ground_only_below_it() {
     let slab = Solid {
+        center: Vec3::new(0., 0., 4.25),
+        half: Vec3::new(3., 4., 0.25),
+        rotation: glam::Quat::IDENTITY,
+        opacity: 1.,
         lo: Vec3::new(-3., -4., 4.),
         hi: Vec3::new(3., 4., 4.5),
         color: Vec3::ONE,
         lamp: false,
         radius: 6.,
     };
-    let depth = sun::Sun::raster(Vec3::Z, 512, &[slab]);
+    let depth = sun::Sun::raster(Vec3::Z, 512, &[slab], Grid::new(Quality::Quick).volume);
     assert!(!depth.visible(Vec3::ZERO));
     assert!(depth.visible(Vec3::X * 4.));
     assert!(depth.visible(Vec3::Z * 4.5));
@@ -171,4 +175,42 @@ fn decode_display_swatches_before_baking_diffuse_light() {
             .color
             .abs_diff_eq(Vec3::new(0.214041, 0.001548, 1.), 0.00001)
     );
+}
+
+#[test]
+#[ignore = "Measure uncached full-sized worlds apart from the hot build"]
+fn rehearse_all_field_sizes() {
+    use crate::world::Place;
+    for place in [Place::Varvet, Place::Appelbacken, Place::Skaret] {
+        let scene = Scene::at(place);
+        let sun = place.lighting().sun();
+        let data = for_scene(&scene, sun, Quality::Quality, false);
+        let volume = Volume::new(place);
+        let prefix = volume.count() + 6 * scene.batch.surfaces().count();
+        eprintln!(
+            "{} {} · brick dims {:?}, atlas {}×{}",
+            place.name(),
+            data.report,
+            data.brick_dims,
+            data.chart_size,
+            data.chart_height
+        );
+        assert!(data.chart_size <= 2048 && data.chart_height <= 2048);
+        assert!(data.charts.len() >= 4 * prefix);
+        assert!(data.brick_dims.into_iter().max().is_some_and(|d| d <= 2048));
+        assert!(data.bricks.len() < 100 * 1024 * 1024);
+        for at in place.starts() {
+            let at = Vec3::from_array(at);
+            let mut found = false;
+            volume.visit(at - 0.18, at + 0.18, |id| {
+                found |= data
+                    .charts
+                    .as_chunks::<4>()
+                    .0
+                    .get(id)
+                    .is_some_and(|v| v[3] == 8);
+            });
+            assert!(found, "no local refinement around {} {at}", place.name());
+        }
+    }
 }

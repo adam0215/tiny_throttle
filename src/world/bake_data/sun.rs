@@ -1,34 +1,33 @@
 //! Orthographic depth raster for the incoming light on bounce surfaces.
 //! This is deliberately coarser than the direct-light GPU shadow map.
-use super::field::Solid;
+use super::{Volume, field::Solid};
 use glam::{Vec2, Vec3};
-
-const SPAN: f32 = 304.;
 
 pub(super) struct Sun {
     toward: Vec3,
     right: Vec3,
     up: Vec3,
     size: u32,
+    span: f32,
     depth: Vec<f32>,
 }
 
 impl Sun {
-    pub(super) fn raster(toward: Vec3, size: u32, solids: &[Solid]) -> Self {
+    pub(super) fn raster(toward: Vec3, size: u32, solids: &[Solid], volume: Volume) -> Self {
         let right = toward.cross(Vec3::Z).try_normalize().unwrap_or(Vec3::X);
         let mut map = Self {
             toward,
             right,
             up: right.cross(toward),
             size,
+            span: 304_f32.max(volume.span * 1.415),
             depth: vec![f32::NEG_INFINITY; (size * size) as usize],
         };
-        for s in solids.iter().filter(|s| !s.lamp) {
-            let center = 0.5 * (s.hi + s.lo);
-            let half = 0.5 * (s.hi - s.lo);
-            let x = Vec3::X * half.x;
-            let y = Vec3::Y * half.y;
-            let z = Vec3::Z * half.z;
+        for s in solids.iter().filter(|s| !s.lamp && s.opacity >= 0.3) {
+            let center = s.center;
+            let x = s.rotation * Vec3::X * s.half.x;
+            let y = s.rotation * Vec3::Y * s.half.y;
+            let z = s.rotation * Vec3::Z * s.half.z;
             for (normal, u, v) in [(x, y, z), (y, z, x), (z, x, y)] {
                 let facing = toward.dot(normal);
                 if facing.abs() > 0.0001 {
@@ -40,7 +39,7 @@ impl Sun {
     }
 
     fn offset(&self, p: Vec3) -> Vec2 {
-        Vec2::new(self.right.dot(p), self.up.dot(p)) * (self.size as f32 / SPAN)
+        Vec2::new(self.right.dot(p), self.up.dot(p)) * (self.size as f32 / self.span)
     }
 
     fn pixel(&self, p: Vec3) -> Vec2 {
@@ -79,7 +78,7 @@ impl Sun {
             return true;
         }
         let cell = uv.as_uvec2();
-        let bias = SPAN / self.size as f32;
+        let bias = self.span / self.size as f32;
         self.depth
             .get((cell.y * self.size + cell.x) as usize)
             .is_none_or(|d| *d <= self.toward.dot(point) + bias)

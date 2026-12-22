@@ -22,3 +22,91 @@ fn peaks(i: Alpine)->@location(0) vec4f {
     let slope=i.radiance*(0.78+0.31*strata)+frost*0.17*strata;
     return output_light(mix(slope,airlight(ray),fog));
 }
+
+struct GroundVertex {
+    @location(0) position:vec3f,
+    @location(1) normal:vec3f,
+    @location(2) tint:vec4f,
+}
+struct Field {
+    @builtin(position) clip:vec4f,
+    @location(0) point:vec3f,
+    @location(1) normal:vec3f,
+    @location(2) tint:vec4f,
+}
+@vertex
+fn relief(i:GroundVertex)->Field{
+    return Field(flight.vp*vec4f(i.position,1.),i.position,i.normal,i.tint);
+}
+@vertex
+fn hill_shadow(i:GroundVertex)->@builtin(position) vec4f{
+    return flight.light*vec4f(i.position,1.);
+}
+// The same metres drive the near and far tiles. Preserve continuous mip
+// gradients across mixture boundaries and project onto steep faces only.
+fn stone(p:vec3f,n:vec3f,px:vec3f,py:vec3f)->Sampled{
+    let w=n*n*n*n;
+    var a=sample_scan(4u,p.xy,px.xy,py.xy);
+    if w.x+w.y>0.001 {
+        let b=sample_scan(4u,p.yz,px.yz,py.yz);
+        let c=sample_scan(4u,p.xz,px.xz,py.xz);
+        let clad=mix_scan(b,c,w.y/(w.x+w.y));
+        a=mix_scan(a,clad,(w.x+w.y)/(w.x+w.y+w.z));
+    }
+    return a;
+}
+
+@fragment
+fn soil(i:Field)->@location(0) vec4f{
+    let p=i.point;
+    let px=dpdx(p);
+    let py=dpdy(p);
+    let face=normalize(i.normal);
+    let delta=p-flight.eye_showcase.xyz;
+    let dist=length(delta);
+    let ray=normalize(delta);
+    let coast=flight.location.x==3.;
+    let weathering=noise(p.xy*0.047+p.z*0.05);
+    let detail=noise(p.xy*0.53+p.z*0.17);
+    let variation=0.56*weathering+0.44*detail;
+    let boundary=i.tint.a+0.37*(detail-0.5);
+    let lawn=clamp(boundary*1.52-0.19,0.,1.);
+    let rot=mat2x2f(0.61,0.27,-0.27,0.61);
+    let uv=rot*p.xy;
+    var scan=Sampled(vec3f(1.),1.,vec2f(0.),0.86,0.);
+    if lawn<1. {
+        if coast {
+            scan=stone(p,face,px,py);
+        }else{
+            scan=sample_scan(8u,p.xy,px.xy,py.xy);
+        }
+    }
+    if lawn>0. {
+        let turf=sample_scan(5u,uv,rot*px.xy,rot*py.xy);
+        let blend=smoothstep(0.,1.,lawn+0.40*lawn*(1.-lawn)*(turf.tint.r-scan.tint.r));
+        scan=mix_scan(scan,turf,blend);
+    }
+    // A second, oblique projection breaks up periodic silhouettes without
+    // introducing a stochastic choice into fast flight.
+    let broad=textureSampleGrad(decal_map,detail_filter,p.xy*0.048,select(22,8,coast),px.xy*0.048,py.xy*0.048);
+    let grain=0.74+0.32*variation+0.29*(broad.g-0.32);
+    let wet=select(0.,1.-smoothstep(0.06,0.81,p.z+0.54*(detail-0.6)),coast);
+    let moss=wet*smoothstep(0.32,0.74,weathering+0.18*detail);
+    let tint=mix(i.tint.rgb,vec3f(0.29,0.32,0.155),moss*0.74);
+    let color=tint*mix(vec3f(1.),scan.tint,0.87)*grain;
+    let n=normalize(face+vec3f(scan.slope.x,scan.slope.y,0.)*(0.91-0.32*wet));
+    let sun=direct_shadow(p,face);
+    let gi=bounce(p+face*0.24,n)*(0.31+0.69*scan.ao);
+    let base=linear_rgb(min(color,vec3f(1.)))*(1.-wet*0.35);
+    let rough=mix(scan.rough,0.21,wet);
+    if choices().y!=0u {
+        return inspect_surface(p,base,n,rough,gi,sun,dist>76.);
+    }
+    let light=flight.key.rgb*(sun*1.72*saturate(dot(n,flight.sun.xyz)));
+    var lit=base*(gi+light);
+    if wet>0. {
+        let reflected=textureSampleLevel(dome,linear_filter,reflect(ray,n),0.).rgb;
+        lit=mix(lit,reflected,wet*0.77*fresnel(-dot(n,ray),vec3f(0.037)));
+    }
+    return output_light(mist(lit,ray,dist));
+}

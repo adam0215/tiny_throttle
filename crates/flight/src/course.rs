@@ -49,6 +49,17 @@ impl Fixture {
             max: self.max.into(),
         }
     }
+
+    /// Recover the authored shape for inspection. Bounds alone discard
+    /// orientation and can turn a narrow opening into a solid wall.
+    pub fn pose(&self) -> ([f32; 3], [f32; 3], [f32; 4], bool) {
+        (
+            self.origin.into(),
+            (2. * self.half).into(),
+            self.inverse.conjugate().into(),
+            self.round,
+        )
+    }
 }
 
 #[derive(Clone, Copy)]

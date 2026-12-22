@@ -4,6 +4,10 @@ mod bricks;
 mod charts;
 mod field;
 mod light;
+mod reflections;
+mod volume;
+pub(super) use reflections::{LIMIT, Reflections};
+use volume::Volume;
 mod sun;
 use super::blueprint::Scene;
 use field::{Grid, Solid};
@@ -50,6 +54,7 @@ impl fmt::Display for Report {
 }
 
 pub struct Bake {
+    pub(super) reflections: Reflections,
     pub dims: [u32; 3],
     pub floor_size: u32,
     pub brick_dims: [u32; 3],
@@ -148,13 +153,14 @@ fn generate(scene: &Scene, sun: Vec3, quality: Quality, cache: Option<&Cache>) -
             ..Report::default()
         },
     };
-    let grid = Grid::new(quality);
+    let grid = Grid::for_place(scene.place, quality);
     let surfaces: Vec<_> = scene.batch.surfaces().collect();
     let solids: Vec<_> = surfaces.iter().copied().filter_map(Solid::new).collect();
-    let bricks = bricks::Layout::new(&solids, quality);
-    let charts = charts::Layout::new(&surfaces, quality);
+    let bricks = bricks::Layout::new(&solids, quality, grid);
+    let charts = charts::Layout::new(&surfaces, quality, grid.volume);
     let mut contacts = DefaultHasher::new();
-    contacts.write(b"directional-face-ao-v2");
+    contacts.write(b"directional-face-ao-v3");
+    contacts.write_u32(grid.volume.span.to_bits());
     contacts.write_u32(charts.size);
     contacts.write_u32(charts.height);
     for s in &surfaces {
@@ -167,27 +173,27 @@ fn generate(scene: &Scene, sun: Vec3, quality: Quality, cache: Option<&Cache>) -
     // Geometry changes invalidate all stages. Material edits and sun changes
     // reuse the directional field. Only local geometry and lamps affect contact.
     let mut shapes = DefaultHasher::new();
-    shapes.write(b"probe-layout-v2");
+    shapes.write(b"probe-layout-v5");
+    shapes.write_u32(grid.volume.span.to_bits());
+    shapes.write_u32(grid.volume.height.to_bits());
     shapes.write_u32(grid.width);
     shapes.write_u32(grid.layers);
     let mut floor_key = DefaultHasher::new();
-    floor_key.write(b"contact-v2");
+    floor_key.write(b"contact-v4");
     floor_key.write_u32(grid.floor);
     let mut material = DefaultHasher::new();
-    material.write(b"diffuse-v5");
+    material.write(b"diffuse-v7");
     for solid in &solids {
-        let extent = [solid.lo.to_array(), solid.hi.to_array()];
-        let geometry = bytemuck::bytes_of(&extent);
         let color = solid.color.to_array();
         if !solid.lamp {
-            shapes.write(geometry);
+            solid.hash_shape(&mut shapes);
             shapes.write_u32(solid.radius.to_bits());
         }
-        material.write(geometry);
+        solid.hash_shape(&mut material);
         material.write_u8(u8::from(solid.lamp));
         material.write(bytemuck::bytes_of(&color));
         if solid.lo.z < field::FLOOR_REACH {
-            floor_key.write(geometry);
+            solid.hash_shape(&mut floor_key);
             floor_key.write_u8(u8::from(solid.lamp));
             if solid.lamp {
                 floor_key.write(bytemuck::bytes_of(&color));
@@ -204,8 +210,8 @@ fn generate(scene: &Scene, sun: Vec3, quality: Quality, cache: Option<&Cache>) -
 
     let count = grid.probes();
     let floor_bytes = grid.pixels() * 4;
-    let mut direction = stages.resolve(1, shapes.finish(), 5 * count, |_| {
-        field::visibility(grid, &solids)
+    let mut direction = stages.resolve(1, shapes.finish(), 5 * count, |stages| {
+        field::visibility(grid, &solids, stages)
     });
     let sky = direction.split_off(4 * count);
     let irradiance = stages.resolve(2, material.finish(), 4 * count, |_| {
@@ -220,13 +226,14 @@ fn generate(scene: &Scene, sun: Vec3, quality: Quality, cache: Option<&Cache>) -
         light::compose(grid, &irradiance, contact)
     });
     let mut local = DefaultHasher::new();
-    local.write(b"near-field-v1");
+    local.write(b"near-field-v4");
     local.write_u64(material.finish());
     local.write_u32(bricks.intervals);
+    local.write(bytemuck::bytes_of(&scene.place.starts()));
     let near_light = stages.resolve(5, local.finish(), bricks.size(), |_| {
         bricks.build(grid, &solids, &irradiance)
     });
-    local.write(b"packed-atlas-v2");
+    local.write(b"packed-atlas-v3");
     local.write_u64(contacts.finish());
     let faces = stages.resolve(
         7,
@@ -262,6 +269,7 @@ fn generate(scene: &Scene, sun: Vec3, quality: Quality, cache: Option<&Cache>) -
         })
         .collect();
     Bake {
+        reflections: Reflections::plan(scene.place, &surfaces),
         shadow_interest,
         dims: [grid.width, grid.width, grid.layers],
         floor_size: grid.floor,
