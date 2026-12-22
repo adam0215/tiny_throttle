@@ -40,7 +40,7 @@ fn tonemap(hdr:vec3f)->vec4f {
     if select(TONE,flight.air.w,LIVE)==2. {
         linear=textureSampleLevel(tony,linear_filter,(c/(c+1.))*(47./48.)+0.5/48.,0.).rgb;
     }
-    if flight.sun.w==0. {linear=pow(max(linear,vec3f(0.)),vec3f(1./2.2));}
+    if flight.sun.w==0. {linear=srgb(linear);}
     return vec4f(linear,1.);
 }
 
@@ -56,6 +56,26 @@ fn sun_space(delta:vec3f)->vec3f{
     return vec3f(dot(delta,axis)/0.28,dot(delta,up)/0.28,0.5-dot(delta,flight.sun.xyz)/300.);
 }
 
+fn rotor_coverage(radius:f32)->f32 {
+    return min(0.71,0.099/max(radius,0.08))*(1.-smoothstep(0.86,1.,radius));
+}
+
+// Project the receiver back onto the real rotor plane. Only the spinning
+// envelopes need fractional transmission. Slow blades use the depth map.
+fn rotor_transmission(delta:vec3f)->f32 {
+    let normal=flight.body[2].xyz;
+    let denom=dot(normal,flight.sun.xyz);
+    if abs(denom)<0.001 {return 1.;}
+    let t= -dot(delta,normal)/denom;
+    if t<0. {return 1.;}
+    let p=delta+t*flight.sun.xyz;
+    let xy=vec2f(dot(p,flight.body[0].xyz),dot(p,flight.body[1].xyz));
+    let index=2u*u32(xy.x<0.)+u32(xy.y<0.);
+    if flight.rpm[index]<2400. {return 1.;}
+    let radius=length(abs(xy)-flight.effects.zw)/(0.001*flight.prop.y*flight.prop.x);
+    return 1.-rotor_coverage(radius);
+}
+
 fn airframe_visibility(p:vec3f)->f32 {
     if choices().x!=0u {return 1.;}
     let s=sun_space(p-flight.body[3].xyz);
@@ -67,7 +87,7 @@ fn airframe_visibility(p:vec3f)->f32 {
         let offset=(vec2f(f32(k%2),f32(k/2))-0.5)*blur;
         a+=textureSampleCompareLevel(silhouette,filtering,uv+offset,s.z-0.000015);
     }
-    return mix(0.25*a,1.,smoothstep(0.501,0.54,s.z));
+    return mix(0.25*a*rotor_transmission(p-flight.body[3].xyz),1.,smoothstep(0.501,0.54,s.z));
 }
 
 fn static_shadow(p:vec3f,n:vec3f,softness:f32)->f32{
@@ -97,37 +117,6 @@ fn floor_shadow(p:vec3f,uv:vec2f)->f32{
         return direct_shadow(p,vec3f(0.,0.,1.));
     }
     return textureSampleLevel(floor_sun,linear_filter,uv,0.).x*airframe_visibility(p);
-}
-
-fn fresnel(c:f32,f0:vec3f)->vec3f{
-    let t=1.-saturate(c);
-    return f0+(1.-f0)*t*t*t*t*t;
-}
-
-// Cook-Torrance with Schlick visibility. Roughness is widened by the footprint
-// of the surface normal so that fine highlights survive minification.
-fn shade(p:vec3f,n:vec3f,v:vec3f,base:vec3f,rough:f32,metal:f32,coat:f32,indirect:vec3f,sun:f32)->vec3f{
-    let l=flight.sun.xyz;
-    let h=normalize(v+l);
-    let nl=saturate(dot(n,l));
-    let nv=max(dot(n,v),0.025);
-    let nh=saturate(dot(n,h));
-    let f0=mix(vec3f(0.04),base,metal);
-    let a=rough*rough;
-    let d=nh*nh*(a*a-1.)+1.;
-    let k=0.5*a;
-    let vis=0.25/((nv*(1.-k)+k)*(nl*(1.-k)+k));
-    let spec=vis*a*a/max(d*d,0.00001)*fresnel(dot(h,v),f0);
-    let direct=flight.key.rgb*(sun*nl*1.72);
-    let f=fresnel(nv,f0);
-    let env=radiance(p,reflect(-v,n),rough);
-    let glint=coat*0.07*pow(nh,280.);
-    // Keep view vectors, shadow depths and the GGX denominator in full
-    // precision. Only mix bounded RGB radiance at the narrower width.
-    let diffuse=LightRgb((1.-metal)*base)*LightRgb(1.-f);
-    let specular=LightRgb(spec+glint)*LightRgb(direct);
-    let reflected=LightRgb(env)*LightRgb(f*(1.-0.62*rough));
-    return vec3f(diffuse*(LightRgb(indirect)+LightRgb(direct))+specular+reflected);
 }
 
 fn inspect_surface(p:vec3f,base:vec3f,n:vec3f,rough:f32,gi:vec3f,sun:f32,far:bool)->vec4f{

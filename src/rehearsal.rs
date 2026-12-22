@@ -161,6 +161,7 @@ fn settings() -> Result<StudioSettings, Error> {
     let defaults = StudioSettings::default();
     let selected = StudioSettings {
         reflection: read("TT_REFLECTION", defaults.reflection, 2)?,
+        bloom: f32::from(read("TT_BLOOM", 1, 1)? == 1),
         tone: read("TT_TONE", defaults.tone, 2)?,
         stochastic: read("TT_STOCHASTIC", u32::from(defaults.stochastic), 1)? == 1,
         debug: read("TT_DEBUG", defaults.debug, 8)?,

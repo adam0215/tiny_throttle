@@ -16,5 +16,9 @@ fn peaks(i: Alpine)->@location(0) vec4f {
     let v=i.point-flight.eye_showcase.xyz;
     let ray=normalize(v);
     let fog=1.-exp(-length(v)*0.00115*flight.air.x);
-    return output_light(mix(i.radiance,airlight(ray),fog));
+    let rock=i.point.xy*0.27+i.point.z*vec2f(0.1,0.035);
+    let strata=noise(rock)+0.47*noise(rock*3.43);
+    let frost=smoothstep(80.,160.,i.point.z+24.*strata);
+    let slope=i.radiance*(0.78+0.31*strata)+frost*0.17*strata;
+    return output_light(mix(slope,airlight(ray),fog));
 }

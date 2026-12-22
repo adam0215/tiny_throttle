@@ -16,7 +16,7 @@ struct Flight {
     texture:vec4f,
     selected:vec4u,
     probes:array<vec4f,6>,
-    palette:array<vec4f,11>,
+    palette:array<vec4f,13>,
     lamps:array<vec4f,2>,
     effects:vec4f,
 }
@@ -31,7 +31,7 @@ fn choices()->vec4u {
 
 fn display(color: vec3f) -> vec4f {
     let c = saturate(color);
-    return vec4f(select(c, c*c, flight.sun.w > 0.5), 1.);
+    return vec4f(select(c, linear_rgb(c), flight.sun.w > 0.5), 1.);
 }
 
 fn visibility(position: vec3f) -> f32 {
@@ -176,10 +176,12 @@ fn paint(s:Surface)->@location(0) vec4f{
     let ray=normalize(view);
     let tag=s.color.w;
     let sample_mode=choices().x==1u;
-    let id=select(select(u32(tag),0u,tag>10.),flight.selected.x,sample_mode);
+    // Tags 11–14 are numbered towers, 15 and 16 carry the optical finishes.
+    let material=select(select(u32(tag),0u,tag>10.),u32(max(0.,tag-4.)),tag>=15.);
+    let id=select(material,flight.selected.x,sample_mode);
     let edit=flight.finish.w>=0. && id==flight.selected.x;
-    let params=flight.palette[min(id,10u)];
-    let glass=tag==15.;
+    let params=flight.palette[min(id,12u)];
+    let glass=id==11u;
     let surface=painted_surface(s.point,face_n);
     let uv=surface*select(1.,flight.texture.z,edit);
     let brush=u32(id==5u || id==3u);
@@ -188,12 +190,27 @@ fn paint(s:Surface)->@location(0) vec4f{
     let dy=dpdy(uv);
     let variance=length(fwidth(face_n));
     let aa=max(fwidth(surface),vec2f(0.001));
+    // Clamp a single trim row to the narrow side of each panel, with a
+    // four-texel guard before the next row. Align it to the part, not the lab.
+    let local=s.local-vec3f(0.,0.,select(0.,2.,s.local.z>1.));
+    let plane=painted_surface(local,face_n);
+    let extent=painted_surface(s.size,face_n);
+    let across=extent.x<extent.y;
+    let size=select(extent,extent.yx,across);
+    let section=select(plane,plane.yx,across);
+    let strip=select(select(0.,1.,id==3u),select(2.,3.,id==10u),id==5u || id==10u);
+    let u=section.x*size.x/max(4.*size.y,0.12);
+    let band=vec2f(u,(strip+0.5+section.y*0.875)*0.25);
+    let du=dpdx(band);
+    let dv=dpdy(band);
+    let footprint=max(length(du),length(dv))*256.;
     var detail=vec4f(0.5);
     var trim=vec4f(0.5,0.5,0.5,1.);
     if dist<48. {
         detail=textureSampleGrad(grain_maps,detail_filter,uv,layer,dx,dy);
-        if layer==1u && min(s.size.z,max(s.size.x,s.size.y))>0.3 {
-            trim=textureSampleGrad(grain_maps,detail_filter,uv*2.,4,dx*2.,dy*2.);
+        if (brush!=0u || id==10u || id==4u) && size.x>0.3 && size.y<0.7 && footprint<9. {
+            let map=textureSampleGrad(grain_maps,detail_filter,band,4,du,dv);
+            trim=mix(vec4f(select(map.xy,map.yx,across),map.zw),trim,smoothstep(4.,9.,footprint));
         }
     }
     let wear=select(0.25,flight.texture.w,edit);
@@ -216,10 +233,13 @@ fn paint(s:Surface)->@location(0) vec4f{
         color=mix(color*(1.-0.49*seams),vec3f(0.96,0.98,1.),letter);
         rough+=0.12*letter;
     }
-    if glass && !edit {rough=0.125;}
+    let flake=select(0.,detail.w-0.5,id==10u);
+    if id==6u || id==10u {
+        color*=1.+wear*(0.29*(noise(surface*0.73)-0.5)+0.48*flake);
+    }
     let coat=select(0.,1.,id==1u || id==4u || glass);
-    rough=clamp(rough+(detail.z-0.5)*0.18+0.3*variance-0.07*ink,0.13,0.96);
-    let base=color*color*(1.+wear*(detail.w-0.5)*0.46)*trim.w;
+    rough=clamp(rough+(detail.z-0.5)*0.18+(trim.z-0.5)+0.3*variance-0.07*ink,0.095,0.96);
+    let base=linear_rgb(color)*(1.+wear*(detail.w-0.5)*0.46)*trim.w;
     var sun=1.;
     var indirect=vec3f(0.4,0.52,0.67)+n.z*0.18;
     if !sample_mode {
@@ -230,16 +250,23 @@ fn paint(s:Surface)->@location(0) vec4f{
     if choices().y!=0u && choices().y!=7u {
         return inspect_surface(s.point,base,n,rough,indirect,sun,s.local.z>1.);
     }
-    var lit=shade(s.point,n,-ray,base,rough,metal,coat,indirect,sun);
+    var lit=shade(s.point,n,-ray,base,rough,metal,coat,0.74*f32(brush),indirect,sun);
     if id==2u {
         let edge_light=smoothstep(0.,0.018,border);
         lit=base*(1.55+0.75*edge_light)+lit*0.13;
     }
-    if id==5u {
-        let axis=select(vec3f(1.,0.,0.),vec3f(0.,0.,1.),a.z<0.5);
-        let h=normalize(flight.sun.xyz-ray);
-        lit+=flight.key.rgb*(sun*0.16)*pow(saturate(1.-abs(dot(h,axis))),12.);
+    if glass {
+        // Thin tinted cover over an opaque fixture. Use transmitted probe
+        // radiance without a second scene pass or screen-space disocclusions.
+        let through=refract(ray,n,0.658);
+        let transmit=1.-fresnel(dot(-ray,n),vec3f(0.043)).x;
+        lit+=transmit*radiance(s.point,through,rough)*(0.13+0.61*base);
     }
+    if id==12u {
+        let thickness=smoothstep(0.,0.028,border);
+        lit=lit*0.21+base*(0.81+1.06*thickness+0.33*saturate(dot(n,-ray)));
+    }
+    if id==9u {lit+=base*flight.key.rgb*(sun*beads(-ray)*1.45);}
     return output_light(mist(lit,ray,dist));
 }
 
@@ -363,21 +390,24 @@ fn ground(p:vec2f,aa:vec2f,ray:vec3f,distance:f32,dx:vec2f,dy:vec2f) -> vec3f {
     let uv=field_uv(p);
     let light=textureSampleLevel(ground_light,linear_filter,uv,0.);
     let gi=mix(vec4f(0.,0.,0.,1.),light,field_weight(uv)*flight.air.y);
-    let indirect=vec3f(0.39,0.54,0.76)*(0.29+0.71*gi.a)+gi.rgb*1.36;
+    let gap=flight.body[3].xyz-vec3f(p,0.);
+    let contact=select(0.,0.48*saturate(1.-dot(gap,gap)*24.),choices().x==0u);
+    let indirect=(vec3f(0.39,0.54,0.76)*(0.29+0.71*gi.a)+gi.rgb*1.36)*(1.-contact);
     let point=vec3f(p,0.);
     let sun=floor_shadow(point,uv);
     let decal=floor_decal(p,dx,dy);
     let bump=decal.xy+(grain.xy-0.5)*0.047+(broad.xy-0.5)*0.009;
     let n=normalize(vec3f(bump*select(1.,flight.texture.y,edit),1.));
     let variation=0.91+0.14*tile_value+wear*((grain.w-0.5)*0.42+(broad.w-0.5)*0.3);
-    let base=floor_color*floor_color*decal.w*variation*(1.-joint*0.64);
+    let base=linear_rgb(floor_color)*decal.w*variation*(1.-joint*0.64);
     let rough=clamp(select(0.41,flight.finish.w,edit)+0.085*ink+paint*0.19
         +(grain.z-0.5)*0.19+(broad.z-0.5)*0.13+0.12*joint+decal.z,0.17,0.92);
     if choices().y!=0u && choices().y!=7u {
         return inspect_surface(point,base,n,rough,indirect,sun,distance>45.).rgb;
     }
     let metal=select(0.,flight.texture.x,edit);
-    let lit=shade(point,n,-ray,base,rough,metal,0.7,indirect,sun)+runway(p,-ray);
+    let lit=shade(point,n,-ray,base,rough,metal,0.34,0.,indirect,sun)+runway(p,-ray)
+        +flight.key.rgb*(paint*sun*beads(-ray));
     return mist(lit,ray,distance);
 }
 

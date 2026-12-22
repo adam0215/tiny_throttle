@@ -59,10 +59,11 @@ fn weather(p:vec3f)->f32 {
 fn cloud_layer(ray:vec3f,clear:vec3f)->vec3f {
     if ray.z<0.042 {return clear;}
     let sun=flight.sun.xyz;
-    let step=1.1/(16.*ray.z);
+    let count=select(18,36,ray.z<0.31);
+    let step=1.1/(f32(count)*ray.z);
     var trans=1.;
     var result=vec3f(0.);
-    for(var i=0;i<16;i++){
+    for(var i=0;i<count;i++){
         let p=ray*(2./ray.z+step*(f32(i)+0.5));
         let water=weather(p);
         if water>0.001 {

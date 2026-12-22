@@ -80,7 +80,7 @@ struct Uniforms {
     texture: [f32; 4],
     selected: [u32; 4],
     probes: [[f32; 4]; 6],
-    palette: [[f32; 4]; 11],
+    palette: [[f32; 4]; 13],
     lamps: [[f32; 4]; 2],
     effects: [f32; 4],
 }
@@ -135,7 +135,6 @@ pub struct World {
     solid: wgpu::RenderPipeline,
     horizon: wgpu::RenderPipeline,
     hills: wgpu::RenderPipeline,
-    terrain: terrain::Terrain,
     lighting: Uniforms,
     rotors: Cell<Rotors>,
 }
@@ -285,6 +284,7 @@ impl World {
             )
         };
         let mut maps = lighting::Maps {
+            terrain: terrain::Terrain::new(device, lighting),
             decals,
             tiles: environment::runway(device, queue, &shader, &uniform),
             layout,
@@ -329,7 +329,6 @@ impl World {
             rotors: Cell::default(),
             solid,
             hills,
-            terrain: terrain::Terrain::new(device, lighting),
             horizon,
             depth: frame_attachment(device, width, height, wgpu::TextureFormat::Depth32Float),
             color: frame_attachment(device, width, height, bloom::HDR),
@@ -441,7 +440,7 @@ impl World {
         };
         let data = bake_data::for_scene(&scene, self.settings.sun(), quality, true);
         self.lighting.set_sun(self.settings);
-        self.terrain = terrain::Terrain::new(device, self.lighting);
+        self.maps.terrain = terrain::Terrain::new(device, self.lighting);
         self.data = self.maps.bind(device, queue, self.lighting, &data);
         self.stats = BakeStats {
             elapsed_ms: start.elapsed().as_secs_f32() * 1000.,
@@ -524,8 +523,8 @@ impl World {
             effects: [
                 self.settings.bloom,
                 f32::from(self.profile_mask & 16 != 0),
-                0.,
-                0.,
+                frottle_flight::Freestyle::ARM_X_M,
+                frottle_flight::Freestyle::ARM_Y_M,
             ],
             rpm: view.rpm,
             ..self.lighting
@@ -587,7 +586,7 @@ impl World {
             if !view.showcase && self.settings.mode != 1 && self.settings.debug == 0 {
                 pass.set_pipeline(&self.hills);
                 pass.set_bind_group(0, &self.data, &[]);
-                self.terrain.draw(&mut pass);
+                self.maps.terrain.draw(&mut pass);
             }
             pass.set_pipeline(&self.horizon);
             pass.set_bind_group(0, &self.data, &[]);

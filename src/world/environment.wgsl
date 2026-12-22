@@ -5,8 +5,8 @@ fn capture_surface(s: Surface) -> @location(0) vec4f {
     let n=normalize(s.normal);
     let sunlight=visibility(s.point+n*0.024)*saturate(dot(n,flight.sun.xyz));
     let diffuse=vec3f(0.39,0.5,0.64)*(0.8+0.38*n.z)+flight.key.rgb*sunlight*1.6;
-    let base=s.color.rgb*s.color.rgb;
-    return vec4f(select(base*diffuse,base*2.7,s.color.w==2.),1.);
+    let base=linear_rgb(s.color.rgb);
+    return vec4f(select(base*diffuse,base*2.7,s.color.w==2. || s.color.w==16.),1.);
 }
 
 @fragment

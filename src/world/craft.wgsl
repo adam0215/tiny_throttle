@@ -83,17 +83,17 @@ fn finish(s: Surface) -> @location(0) vec4f {
     var n = normalize(s.normal);
     let face = abs(s.size);
     let p = select(select(s.local.xz,s.local.yz,face.x>face.y),s.local.xy,face.z>=max(face.x,face.y));
-    let uv = vec2f(p.x+p.y,p.y-p.x)*0.43;
+    let swatch=choices().x==0u && flight.finish.w>=0. && kind==1.;
+    let uv = vec2f(p.x+p.y,p.y-p.x)*0.43*select(1.,flight.texture.z,swatch);
     let fade = 1.-smoothstep(0.33,1.35,length(fwidth(uv)));
     let variance = min(0.13,0.07*length(fwidth(n)));
     var base = s.color.rgb;
     if kind==7. {
         // Time-averaged coverage of three chords around each annulus.
         let radius=length(s.local.xy);
-        let coverage=min(0.71,0.099/max(radius,0.08))*(1.-smoothstep(0.86,1.,radius));
+        let coverage=rotor_coverage(radius);
         return vec4f(display(base*0.86).rgb,coverage);
     }
-    let swatch=choices().x==0u && flight.finish.w>=0. && kind==1.;
     if swatch {base=flight.finish.rgb;}
     let metal=kind==2. || kind==9. || (swatch && flight.texture.x>0.5);
     if kind==9. {
@@ -136,10 +136,10 @@ fn finish(s: Surface) -> @location(0) vec4f {
         let fiber = select(w.x,w.y,crosswise);
         let tow = sin(6.283185*fiber);
         let shine = select(0.83,1.13,crosswise)+0.12*tow+0.07*sin(31.41593*fiber);
-        base *= mix(1.,shine,fade);
+        base *= mix(1.,shine,fade)*select(1.,1.+flight.texture.w*0.19*tow*fade,swatch);
         if kind==1. {
             let axis = select(flight.body[0].xyz,flight.body[1].xyz,crosswise);
-            n = normalize(n+axis*(0.058*tow*fade));
+            n = normalize(n+axis*(0.058*tow*fade*select(1.,flight.texture.y,swatch)));
             blur=0.052;
         } else {
             blur=0.26;
@@ -150,20 +150,31 @@ fn finish(s: Surface) -> @location(0) vec4f {
     let key = normalize(KEY);
     let edge = normalize(vec3f(-0.74,0.38,0.49));
     let soft = select(blur,flight.finish.w*flight.finish.w,swatch)+variance;
+    let opacity=select(1.,1.-0.68*smoothstep(600.,2400.,s.local.z),prop);
+    if flight.eye_showcase.w==0. {
+        let rough=clamp(sqrt(soft),0.12,0.92);
+        let metallic=select(f32(metal),flight.texture.x,swatch);
+        let coat=select(0.,0.74,kind==1. || clear || prop || optic);
+        let sun=static_shadow(s.point,n,flight.air.z);
+        let rgb=shade(s.point,n,v,linear_rgb(base),rough,metallic,coat,
+                      select(0.,0.65,kind==9.),bounce(s.point,n),sun);
+        if clear {
+            let film=fresnel(dot(v,n),vec3f(0.12)).x;
+            return vec4f(rgb+vec3f(0.02,0.06,0.13),min(0.85,film+0.33*length(rgb)));
+        }
+        return vec4f(rgb,opacity);
+    }
     let warm = vec3f(1.,0.87,0.73);
     let cool = vec3f(0.64,0.79,1.);
     let light = strip(r,key,soft)*warm+strip(r,edge,soft)*cool*1.35
         + strip(r,normalize(vec3f(0.19,0.97,0.18)),soft)*vec3f(0.85,0.93,1.)*0.68;
     let grazing = pow(1.-saturate(dot(n,v)),4.);
-    let studio = flight.eye_showcase.w>0.;
     var lit = 1.;
-    if !studio {
-        lit=visibility(s.point+n*0.012);
-    } else if !prop && !clear {
+    if !prop && !clear {
         let local = transpose(mat3x3f(flight.body[0].xyz,flight.body[1].xyz,flight.body[2].xyz))*(s.point-flight.body[3].xyz)*1000.;
         lit=key_visibility(local);
     }
-    let direct = saturate(dot(n,select(flight.sun.xyz,key,studio)))*lit;
+    let direct = saturate(dot(n,key))*lit;
     let diffuse = vec3f(0.31,0.34,0.41)+n.z*0.16+0.71*direct*warm+0.61*saturate(dot(n,edge))*cool;
     let env = vec3f(0.18,0.23,0.3)+0.27*smoothstep(-0.1,0.6,r.z);
     let side = strip(r,normalize(vec3f(0.99,-0.18,0.04)),soft*0.72);
@@ -182,14 +193,7 @@ fn finish(s: Surface) -> @location(0) vec4f {
         let reflection=spec*0.46+env*0.31+coating*(0.13+0.51*grazing);
         return vec4f(display(reflection).rgb,clamp(0.11+0.62*grazing+0.33*length(spec),0.,0.74));
     }
-    if !studio {
-        let sky=bounce(s.point,n);
-        let ibl=radiance(s.point,r,clamp(soft+0.28,0.1,1.));
-        rgb*=sqrt(max(vec3f(0.085),sky+flight.key.rgb*direct));
-        rgb+=ibl*(0.055+0.15*grazing);
-    }
     rgb *= 0.66+0.34*lit;
-    let opacity=select(1.,1.-0.68*smoothstep(600.,2400.,s.local.z),prop);
     return vec4f(display(rgb).rgb,opacity);
 }
 
@@ -199,7 +203,10 @@ fn cast_sun(i:CraftVertex)->@builtin(position) vec4f {
     var p=i.position;
     if abs(i.rotor.z)>0. {
         let index=u32(abs(i.rotor.z))-1u;
-        if i.swatch.w==3. && flight.rpm[index]>2400. {return vec4f(0.,0.,-1.,1.);}
+        if i.swatch.w==3. {
+            if flight.rpm[index]>=2400. {return vec4f(0.,0.,-1.,1.);}
+            p=vec3f(i.rotor.xy+(p.xy-i.rotor.xy)*flight.prop.x,p.z);
+        }
         let angle=flight.phase[index]*sign(i.rotor.z);
         let axis=vec2f(cos(angle),sin(angle));
         p=vec3f(mat2x2f(axis,vec2f(-axis.y,axis.x))*(p.xy-i.rotor.xy)+i.rotor.xy,p.z);
