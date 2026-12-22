@@ -1,0 +1,42 @@
+#!/usr/bin/env python3
+"""Reject forbidden directories in the working tree, index and outgoing Git trees."""
+import os
+import subprocess
+import sys
+
+
+def git(*args):
+    return subprocess.check_output(["git", *args])
+
+
+def tracked(label, paths):
+    for path in paths.split(b"\0"):
+        parts = path.lower().split(b"/")
+        if b"docs" in parts[:-1] or parts[0] == b"references":
+            sys.exit(f"{label}: forbidden path {path!r}. Keep guidance beside the code and references local.")
+
+
+def outgoing(old, new):
+    if not new.strip("0"):
+        return
+    args = [new]
+    if old.strip("0") and subprocess.run(
+        ["git", "cat-file", "-e", old], stderr=subprocess.DEVNULL
+    ).returncode == 0:
+        args.append("^" + old)
+    for sha in git("rev-list", *args).decode().splitlines():
+        tracked(sha, git("ls-tree", "-rz", "--name-only", sha))
+
+
+if sys.argv[1:] == ["--push"]:
+    for line in sys.stdin:
+        _, new, _, old = line.split()
+        outgoing(old, new)
+else:
+    tracked("index", git("ls-files", "-z"))
+    for parent, directories, _ in os.walk("."):
+        if parent == ".":
+            directories[:] = [d for d in directories if d not in {".git", "target"}]
+        for directory in directories:
+            if directory.lower() == "docs":
+                sys.exit(f"{parent}/{directory} is forbidden. Use AGENTS.md or a local README.md.")

@@ -1,0 +1,35 @@
+#!/usr/bin/env python3
+"""Link Cargo's actual production libraries into a freestanding artifact."""
+import json
+from pathlib import Path
+import subprocess
+import tempfile
+
+root = Path(__file__).resolve().parents[1]
+kernels = ("tt-flight", "tt-frame")
+with tempfile.TemporaryDirectory() as tmp:
+    for profile in ("dev", "release"):
+        args = ["cargo", "build", "--locked", "--profile", profile, "--lib", "--message-format=json"]
+        for name in kernels:
+            args += ["-p", name]
+        artifacts = subprocess.run(args, cwd=root, stdout=subprocess.PIPE)
+        libraries = {}
+        for msg in map(json.loads, artifacts.stdout.splitlines()):
+            if msg["reason"] == "compiler-message":
+                print(msg["message"]["rendered"])
+            if msg["reason"] == "compiler-artifact" and "lib" in msg["target"]["kind"]:
+                libraries[msg["target"]["name"]] = Path(msg["filenames"][0])
+
+        if artifacts.returncode:
+            raise SystemExit(artifacts.returncode)
+
+        link = ["rustc", "--edition=2024", "-Cpanic=abort", "--crate-type=staticlib",
+                "scripts/no-heap.rs", "--out-dir", tmp]
+        for path in libraries.values():
+            link += ["-L", f"dependency={path.parent}"]
+        for name in kernels:
+            crate = name.replace("-", "_")
+            lib = libraries[crate]
+            link += ["--extern", f"{crate}={lib}"]
+        if subprocess.run(link, cwd=root).returncode:
+            raise SystemExit(f"{profile}: flight and frame must link without std or alloc. Pass borrowed buffers.")

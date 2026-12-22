@@ -1,0 +1,6 @@
+#!/bin/sh
+set -eu
+scripts/check-paths
+scripts/check-boundaries
+scripts/check-realtime
+exec cargo clippy --locked --workspace --all-targets -- -D warnings

@@ -1,0 +1,69 @@
+#!/usr/bin/env python3
+"""Deliberately break a private copy. Never touch the developer's checkout or index."""
+from pathlib import Path
+import os
+import shutil
+import subprocess
+import tempfile
+
+
+def run(*args, reject=None):
+    result = subprocess.run(args, cwd=work, stdout=subprocess.PIPE,
+                            stderr=subprocess.STDOUT, text=True)
+    if reject is None and result.returncode == 0:
+        return
+    if reject and result.returncode and reject in result.stdout:
+        print(f"Blocked: {reject}")
+        return
+    raise SystemExit(f"Unexpected result from {args}, expected {reject or 'success'}\n{result.stdout}")
+
+
+def inject(path, code, *args, reject=None):
+    source = work / path
+    old = source.read_text()
+    source.write_text(old + "\n" + code + "\n")
+    try:
+        run(*args, reject=reject)
+    finally:
+        source.write_text(old)
+
+
+with tempfile.TemporaryDirectory() as tmp:
+    work = Path(tmp)
+    # Hooks inherit Git paths from the invoking repository, including GIT_INDEX_FILE.
+    for key in subprocess.check_output(["git", "rev-parse", "--local-env-vars"], text=True).splitlines():
+        os.environ.pop(key, None)
+    os.environ["CARGO_TARGET_DIR"] = str(work / "target")
+    os.environ["CARGO_NET_OFFLINE"] = "true"
+    for file in ("Cargo.toml", "Cargo.lock", "clippy.toml", "rust-toolchain.toml"):
+        shutil.copy(file, work)
+    for folder in ("crates", "scripts", "src"):
+        shutil.copytree(folder, work / folder)
+
+    run("git", "init", "-q")
+    run("scripts/check-paths")
+    (work / "Docs").mkdir()
+    run("scripts/check-paths", reject="is forbidden")
+    (work / "Docs").rmdir()
+    (work / "references").mkdir()
+    (work / "references/test").touch()
+    run("git", "add", "-f", "references/test")
+    run("scripts/check-paths", reject="forbidden path")
+
+    run("scripts/check-boundaries")
+    inject("crates/frame/Cargo.toml",
+           """[target.'cfg(windows)'.dependencies]
+hidden = { package = "tt-workers", path = "../workers" }""",
+           "scripts/check-boundaries", reject="cannot depend on tt-workers")
+    inject("crates/frame/src/lib.rs", "extern crate alloc;",
+           "scripts/check-realtime", reject="global memory allocator")
+    inject("crates/flight/src/lib.rs", "extern crate std;",
+           "scripts/check-realtime", reject="panic_impl")
+
+    # A renamed import should not escape name resolution. The worker is our positive control.
+    sleep = """use std::thread::sleep as pause;
+pub fn wait() { pause(core::time::Duration::ZERO); }"""
+    lint = ["cargo", "clippy", "--locked", "--lib", "-p"]
+    inject("crates/workers/src/lib.rs", sleep, *lint, "tt-workers")
+    inject("crates/overlay/src/lib.rs", "extern crate std;\n" + sleep,
+           *lint, "tt-overlay", reject="disallowed method")
