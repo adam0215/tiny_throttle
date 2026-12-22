@@ -1,6 +1,7 @@
 //! Tileable material layers. Each lookup returns XY slope, micro-roughness and coverage.
 //! Generate once on an asset thread, with per-layer, per-mip filtering before upload.
 use frottle_workers::bake::Cache;
+use glam::{UVec4, Vec2, Vec3, vec2, vec3};
 use wgpu::{
     TextureDimension, TextureFormat,
     util::{DeviceExt, TextureDataOrder},
@@ -13,42 +14,58 @@ const TONY_FORMAT: TextureFormat = TextureFormat::Rgb9e5Ufloat;
 const RES: u32 = 256;
 const LEVELS: u32 = 9;
 const LAYERS: u32 = 5;
-const BYTES: usize = 349_524 * LAYERS as usize;
+const BYTES: usize = ((RES * RES * 4 - 1) / 3 * 4 * LAYERS) as usize;
 
 pub(super) fn detail() -> (Vec<u8>, bool) {
     const SLOT: u32 = 500;
-    const VERSION: u64 = 3;
+    const VERSION: u64 = 4;
     let cache = Cache::local();
     if let Some(data) = cache.as_ref().and_then(|c| c.read(SLOT, VERSION, BYTES)) {
         return (data, true);
     }
-    let mut data = Vec::with_capacity(BYTES);
-    for layer in 0..LAYERS {
-        let mut size = RES;
-        for _ in 0..LEVELS {
-            let footprint = RES / size;
-            for y in 0..size {
-                for x in 0..size {
-                    let mut sum = [0_u32; 4];
-                    for j in 0..footprint {
-                        for i in 0..footprint {
-                            let p = texel(layer, x * footprint + i, y * footprint + j);
-                            for (a, b) in sum.iter_mut().zip(p) {
-                                *a += u32::from(b);
-                            }
-                        }
-                    }
-                    let area = footprint * footprint;
-                    data.extend(sum.map(|a| u8::try_from((a + area / 2) / area).unwrap_or(255)));
-                }
-            }
-            size /= 2;
-        }
-    }
+    let data = bake();
     if let Some(cache) = cache {
         let _ = cache.write(SLOT, VERSION, &data);
     }
     (data, false)
+}
+
+// Evaluate each material texel once. Keep integer sums between levels so even
+// the 1x1 tail matches a single box filter of the original UNORM8 layer.
+fn bake() -> Vec<u8> {
+    let mut data = Vec::with_capacity(BYTES);
+    let mut pixels = Vec::with_capacity((RES * RES) as usize);
+    let mut reduced = Vec::with_capacity((RES * RES / 4) as usize);
+    for layer in 0..LAYERS {
+        pixels.clear();
+        for y in 0..RES {
+            for x in 0..RES {
+                let p = texel(layer, x, y);
+                data.extend(p);
+                pixels.push(UVec4::from_array(p.map(u32::from)));
+            }
+        }
+        for level in 1..LEVELS {
+            let size = (RES >> (level - 1)) as usize;
+            let shift = level * 2;
+            let half = 1 << (shift - 1);
+            reduced.clear();
+            for rows in pixels.chunks_exact(2 * size) {
+                let (top, bottom) = rows.split_at(size);
+                for ([a, b], [c, d]) in top.as_chunks::<2>().0.iter().zip(bottom.as_chunks::<2>().0)
+                {
+                    let sum = *a + *b + *c + *d;
+                    reduced.push(sum);
+                    data.extend(
+                        sum.to_array()
+                            .map(|n| u8::try_from((n + half) >> shift).unwrap_or(255)),
+                    );
+                }
+            }
+            std::mem::swap(&mut pixels, &mut reduced);
+        }
+    }
+    data
 }
 
 fn noise(x: u32, y: u32) -> f32 {
@@ -67,7 +84,6 @@ fn texel(layer: u32, x: u32, y: u32) -> [u8; 4] {
     let a = noise(x, y);
     let b = noise(x + 11, y + 17);
     let c = noise(x / 4, y / 4);
-    let (u, v) = (x as f32 / 256., y as f32 / 256.);
     let grain = noise(x / 64, y);
     let mut channels = [a, b, 0.5 + a * 0.55 + c * 0.22, 0.5 + b * 0.4];
     match layer {
@@ -94,23 +110,91 @@ fn texel(layer: u32, x: u32, y: u32) -> [u8; 4] {
                 0.5 + 0.2 * b + scrape,
             ];
         }
-        4 => {
-            let d = glam::Vec2::new(u - 0.5, v - 0.5);
-            let r = d.length();
-            let groove = (1. - (r - 0.105).abs() * 72.).max(0.);
-            let slot = (1. - (v - 0.045).abs() * 60.).max(0.);
-            let bevel = d.normalize_or_zero() * groove * 0.49;
-            channels = [
-                bevel.x,
-                bevel.y + slot * 0.3,
-                0.47 + groove * 0.35,
-                1. - 0.79 * groove - 0.52 * slot,
-            ];
-        }
+        4 => channels = trim(x, y),
         _ => {}
     }
     let [nx, ny, r, l] = channels;
     [nx + 0.5, ny + 0.5, r, l].map(|v| (v.clamp(0., 1.) * 255.).round() as u8)
+}
+
+// Layer 4: repeat along U, four 256×64 strips along V. Leave a neutral
+// four-pixel gutter on each side so early mip levels cannot bleed.
+fn trim(x: u32, y: u32) -> [f32; 4] {
+    let p = vec2(x as f32 + 0.5, (y % 64) as f32 - 31.5);
+    let material = |p: Vec2| {
+        let neutral = vec3(0., 0.5, 1.);
+        let fade = ((27. - p.y.abs()) * 0.5).clamp(0., 1.);
+        neutral.lerp(profile(y / 64, p), fade)
+    };
+    // Sample the same height field on each side of the texel. Keep signed
+    // gradients: shallow stamped recesses and raised rails catch opposite light.
+    let slope = |axis| (material(p - axis).x - material(p + axis).x) * 0.5;
+    let m = material(p);
+    [slope(Vec2::X), slope(Vec2::Y), m.y, m.z]
+}
+
+/// Returns height in texels, roughness and albedo multiplier.
+fn profile(strip: u32, p: Vec2) -> Vec3 {
+    let repeat = |width: f32| p.x.rem_euclid(width) - width * 0.5;
+    let line = |d: f32, radius: f32| (radius + 0.5 - d.abs()).clamp(0., 1.);
+    let y = p.y.abs();
+    match strip {
+        0 => {
+            // Folded sheet with a countersink, polished head and hex drive.
+            let d = vec2(repeat(128.), p.y).abs();
+            let r = d.length();
+            let socket = d.x.max(d.dot(vec2(0.5, 0.866)));
+            let head = line(r, 7.);
+            let cut = line(r - 8., 1.15) + line(socket, 2.85);
+            let lip = line(y - 21., 1.2);
+            let groove = line(y - 17.5, 0.95);
+            vec3(
+                0.48 * head + 0.85 * lip - 0.78 * cut - 0.56 * groove,
+                0.5 - 0.16 * head + 0.28 * cut + 0.15 * groove,
+                1. - 0.74 * cut - 0.37 * groove - 0.08 * head,
+            )
+        }
+        1 => {
+            // Stamped louvers. The upper and lower lips have different depths.
+            let x = repeat(32.) + p.y * 0.16;
+            let d = vec2(x, (y - 12.).max(0.)).length();
+            let opening = line(d, 4.);
+            let rim = line(d - 6., 1.85);
+            let lift = ((x + 8.) / 16.).clamp(0., 1.);
+            vec3(
+                rim * lift - 0.91 * opening,
+                0.5 + 0.26 * opening - 0.17 * rim,
+                1. - 0.82 * opening - rim * (0.25 - 0.2 * lift),
+            )
+        }
+        2 => {
+            // Interlocking aluminium covers. A rounded slot surrounds a latch.
+            let x = repeat(256.).abs();
+            let seam = line(x - 116., 1.);
+            let recess = line(y - 24., 1.);
+            let d = vec2(((x - 90.).abs() - 6.).max(0.), y).length();
+            let slot = line(d, 4.);
+            let bevel = line(d - 5., 1.);
+            let bar = line(x - 90., 1.5) * line(y, 3.);
+            vec3(
+                0.62 * bevel + bar - 0.96 * slot - 0.75 * seam - 0.5 * recess,
+                0.5 + 0.19 * (slot + seam) - 0.11 * bevel - 0.16 * bar,
+                1. - 0.49 * seam - 0.37 * recess - 0.78 * slot + 0.55 * bar,
+            )
+        }
+        _ => {
+            // A recessed rubber gasket, flanked by overlapping weld beads.
+            let gasket = line(y, 5.);
+            let rail = line(y - 12., 3.5);
+            let d = vec2(repeat(8.) * 0.65, y - 18.).length();
+            let bead = (1. - d / 4.).max(0.);
+            vec3(
+                0.55 * rail + 1.33 * bead - 0.72 * gasket,
+                0.5 + 0.25 * gasket - 0.18 * rail + 0.1 * bead,
+                1. - 0.74 * gasket - 0.12 * rail - 0.21 * bead,
+            )
+        }
+    }
 }
 
 pub(super) fn maps(
@@ -160,6 +244,80 @@ pub(super) fn maps(
 
 #[cfg(test)]
 mod tests {
+    use super::{LEVELS, RES};
+
+    #[test]
+    fn trim_strips_have_clean_gutters_and_independent_surface_response() {
+        let neutral = [128, 128, 128, 255];
+        for strip in 0..4 {
+            let y = strip * 64;
+            for row in [0, 3, 60, 63] {
+                assert!((0..RES).all(|x| super::texel(4, x, y + row) == neutral));
+            }
+            let mut min = [255; 4];
+            let mut max = [0; 4];
+            for row in y..y + 64 {
+                for x in 0..RES {
+                    for ((a, b), c) in min.iter_mut().zip(&mut max).zip(super::texel(4, x, row)) {
+                        *a = c.min(*a);
+                        *b = c.max(*b);
+                    }
+                }
+            }
+            assert!(
+                max.into_iter().zip(min).all(|(a, b)| a - b > 24),
+                "strip {strip}"
+            );
+        }
+    }
+
+    #[test]
+    fn mip_chain_matches_a_single_box_filter_of_the_base_layer() {
+        let start = std::time::Instant::now();
+        let bytes = super::bake();
+        eprintln!(
+            "Cold microstructure bake {:?}, {} bytes",
+            start.elapsed(),
+            bytes.len()
+        );
+        assert_eq!(bytes.len(), super::BYTES);
+        let mut pixels = bytes.as_chunks::<4>().0;
+        for _ in 0..super::LAYERS {
+            let (base, rest) = pixels.split_at((RES * RES) as usize);
+            pixels = rest;
+            for lod in 1..LEVELS {
+                let width = (RES >> lod) as usize;
+                let side = 1 << lod;
+                let (mip, rest) = pixels.split_at(width * width);
+                pixels = rest;
+                // Include one interior footprint and one on the repeat seam.
+                for i in [width / 2, width - 1] {
+                    let mut sum = [0_u32; 4];
+                    for row in base
+                        .as_chunks::<{ RES as usize }>()
+                        .0
+                        .iter()
+                        .skip(i * side)
+                        .take(side)
+                    {
+                        for sample in row.iter().skip(i * side).take(side) {
+                            for (a, &b) in sum.iter_mut().zip(sample) {
+                                *a += u32::from(b);
+                            }
+                        }
+                    }
+                    let count = 1 << (2 * lod);
+                    let expected = sum.map(|n| (n + count / 2) / count);
+                    assert_eq!(
+                        mip.get(i * width + i).map(|p| p.map(u32::from)),
+                        Some(expected)
+                    );
+                }
+            }
+        }
+        assert!(pixels.is_empty());
+    }
+
     #[test]
     fn lut_matches_dx10_shared_exponent_header() {
         let header = super::TONY;
