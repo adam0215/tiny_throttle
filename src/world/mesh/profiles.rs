@@ -30,6 +30,7 @@ impl Profiles {
             Shape::Sphere => self.sphere(if near { 32 } else { 12 }),
             Shape::Gable => self.gable(),
             Shape::Crown => self.crown(near),
+            Shape::Bough => self.bough(near),
             Shape::Leaves => self.leaves(near),
             Shape::Needles => self.needles(near),
             Shape::Imported(model, group) => {
@@ -269,6 +270,7 @@ mod tests {
             Shape::Hex,
             Shape::Gable,
             Shape::Crown,
+            Shape::Bough,
             Shape::Leaves,
             Shape::Needles,
         ] {

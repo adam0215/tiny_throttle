@@ -1,6 +1,8 @@
 //! The garden is laid out around a gravel walk. The veranda has a clear
-//! east–west passage above the handrail, continuing through the orchard gate.
+//! crossing above the handrail, continuing through the orchard gate.
 use super::*;
+
+mod domestic;
 
 const OCHRE: Paint = [0.83, 0.62, 0.305, 26.];
 const LEAF: Paint = [0.29, 0.41, 0.14, 22.];
@@ -27,6 +29,7 @@ fn plot(s: &mut Scene) {
         pickets(s, earth(a.0, a.1), earth(b.0, b.1));
     }
     flowerbeds(s);
+    domestic::build(s);
     woodpile(s, vec3(-9., -30.4, YARD));
 }
 
@@ -263,8 +266,13 @@ fn garage(s: &mut Scene) {
 fn pickets(s: &mut Scene, a: Vec3, b: Vec3) {
     let d = b - a;
     let q = Quat::from_rotation_arc(Vec3::X, d.normalize());
+    let mut seed = Seed(a.x.to_bits().rotate_left(11) ^ a.y.to_bits());
+    // The openings between individual pales are narrower than a propeller.
+    // Keep a single contact strip instead of hundreds of tiny overlapping ones.
+    let width = d.abs() + Vec3::splat(0.11);
+    s.collider((a + b) * 0.5 + Vec3::Z * 0.565, width.with_z(0.975));
     for z in [0.27, 0.81] {
-        s.obb(
+        s.batch.oriented(
             (a + b) * 0.5 + Vec3::Z * z,
             vec3(d.length(), 0.075, 0.082),
             q,
@@ -282,15 +290,23 @@ fn pickets(s: &mut Scene, a: Vec3, b: Vec3) {
                 LINSEED,
             );
         } else {
+            let repair = seed.range(0., 1.) < 0.029;
+            let lean = seed.range(-0.027, 0.036);
+            let height = seed.range(0.912, 0.989);
+            let pale = if repair {
+                SILVER
+            } else {
+                tint(LINSEED, seed.range(0.843, 1.))
+            };
             s.batch.oriented(
-                foot + 0.55 * Vec3::Z + q * Vec3::Y * 0.058,
-                vec3(0.103, 0.046, 0.96),
-                q,
-                LINSEED,
+                foot + (height * 0.5 + 0.068) * Vec3::Z + q * Vec3::Y * 0.058,
+                vec3(0.103, 0.046, height),
+                q * Quat::from_rotation_y(lean),
+                pale,
             );
         }
         i += 1;
-        along += 0.203;
+        along += seed.range(0.196, 0.21);
     }
 }
 

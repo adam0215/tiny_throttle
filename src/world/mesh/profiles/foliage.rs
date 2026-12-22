@@ -13,6 +13,43 @@ fn shoot(i: u16, count: u16) -> Vec3 {
 }
 
 impl Profiles {
+    /// Interrupted fluting and irregular rings catch a narrow rim light.
+    /// Both ends keep their axis so adjoining branches meet across LODs.
+    pub(super) fn bough(&mut self, near: bool) {
+        let (sides, rings) = if near { (12u16, 5u16) } else { (6, 2) };
+        let mut previous = Vec::new();
+        for index in 0..=rings {
+            let t = f32::from(index) / f32::from(rings);
+            let bow = 4. * t * (1. - t);
+            let center = vec3(0.046 * bow, 0.032 * (t * TAU).sin(), t - 0.5);
+            let mut ring = Vec::new();
+            for i in 0..sides {
+                let u = TAU * f32::from(i) / f32::from(sides) + t * 0.117;
+                let axis = vec3(u.cos(), u.sin(), 0.);
+                let furrow = (u * 5. + t * 2.67).sin();
+                let radius = 0.471 - 0.219 * t + 0.028 * furrow;
+                let normal = axis + Vec3::Z * 0.127 + axis.cross(Vec3::Z) * (furrow * 0.263);
+                ring.push(self.vertex(Vertex::new(center + axis * radius, normal.normalize())));
+            }
+            if index == 0 || index == rings {
+                let dir = Vec3::Z * (t * 2. - 1.);
+                let cap = self.vertex(Vertex::new(center, dir));
+                for (&a, &b) in ring.iter().zip(ring.iter().cycle().skip(1)) {
+                    self.indices
+                        .extend(if index == 0 { [cap, b, a] } else { [cap, a, b] });
+                }
+            }
+            for ((&a, &b), (&c, &d)) in previous
+                .iter()
+                .zip(previous.iter().cycle().skip(1))
+                .zip(ring.iter().zip(ring.iter().cycle().skip(1)))
+            {
+                self.quad(a, b, d, c);
+            }
+            previous = ring;
+        }
+    }
+
     // Use the vertex occlusion channel shared with imported assets. Light
     // reaches the terminal buds more easily than the interior of a crown.
     fn leaflet(&mut self, p: Vec3, n: Vec3, exposure: f32, uv_layer: Vec3) -> u16 {
@@ -37,33 +74,34 @@ impl Profiles {
 
     pub(super) fn leaves(&mut self, near: bool) {
         let first = self.vertices.len();
-        self.sphere(8);
+        self.sphere(6);
         for vertex in self.vertices.iter_mut().skip(first) {
             let v = Vec3::from_array(vertex.normal);
             let folds = (v.x * 17. + v.y * 23. + v.z * 16.).cos();
-            let radius = if near { 0.263 } else { 0.296 };
-            vertex.position = (v * (radius + 0.053 * folds)).into();
+            let radius = if near { 0.249 } else { 0.285 };
+            vertex.position = (v * (radius + 0.067 * folds)).into();
             vertex.bevel[3] = if near { 2.744 } else { 2.846 };
         }
 
         // Two interlaced spirals. Omit the interior shoots in the reduced
         // profile, widening the remaining leaves to retain projected area.
-        for i in 0..64u16 {
-            if !near && i % 2 != 0 {
+        for i in 0..48u16 {
+            if !near && i % 3 != 0 {
                 continue;
             }
             let seed = f32::from(i);
-            let axis = shoot(i, 64);
+            let axis = shoot(i, 48);
             let (sin, cos) = (seed * 7.526).sin_cos();
             let tangent = axis.any_orthonormal_vector();
             let along = tangent * sin + axis.cross(tangent) * cos;
             let across = axis.cross(along);
-            let reach = 0.39 + 0.042 * (seed * 2.731).sin() + 0.018 * cos;
+            let lobe = (axis.dot(vec3(5.11, 2.4, -3.87))).cos();
+            let reach = 0.372 + 0.047 * lobe + 0.032 * cos;
             let stem = axis * 0.194 - along * 0.117;
             let drift = along * (0.157 + 0.043 * seed.cos());
             let end = axis * reach + drift;
             let mid = axis * (reach - 0.055) + drift * 0.137;
-            let spread = across * if near { 0.153 + 0.028 * sin } else { 0.206 };
+            let spread = across * if near { 0.181 + 0.026 * sin } else { 0.229 };
             let normal = axis - along * 0.44 + Vec3::Z * 0.17;
             let light = 1. + 0.137 * (seed * 32.741).sin();
             let anchor = self.leaflet(stem, axis, 0.657, vec3(0.5, 0., 5.));
@@ -88,13 +126,13 @@ impl Profiles {
     pub(super) fn needles(&mut self, near: bool) {
         // Each whorl has its own pitch and off-centre points of growth. Deep
         // overlapping skirts keep the understorey dark from below.
-        for tier in 0..7u16 {
-            let t = f32::from(tier) / 7.;
+        for tier in 0..6u16 {
+            let t = f32::from(tier) / 6.;
             let base = -0.423 + t * 0.909;
             let apex = (base + 0.343 - 0.136 * t).min(0.5);
             let radius = 0.425 * (1. - t * 0.871);
             let phase = t * 9.378;
-            let count: u16 = if near { 24 } else { 8 };
+            let count: u16 = if near { 18 } else { 6 };
             let tip = self.leaflet(Vec3::Z * apex, Vec3::Z, 1.05, vec3(0.5, 0., 6.));
             let base_vertex = self.leaflet(Vec3::Z * base, Vec3::NEG_Z, 0.59, vec3(0.5, 0., 6.));
             let mut skirt = Vec::new();

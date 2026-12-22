@@ -262,6 +262,27 @@ impl Scene {
         self.fixture(c, size, q, true);
         self.batch.cylinder(c, size, q, paint);
     }
+    /// Scale from the lowest ring. A second contact segment follows the
+    /// narrowing crowns of trunks wide enough to matter to the quad.
+    pub(in crate::world::blueprint) fn bough(
+        &mut self,
+        center: Vec3,
+        size: Vec3,
+        q: Quat,
+        paint: Paint,
+    ) {
+        if size.x > 0.483 {
+            for (shift, scale) in [(-0.25, 0.873), (0.25, 0.614)] {
+                let c = center + q * Vec3::Z * shift * size.z;
+                let part = (size * scale).with_z(size.z * 0.5);
+                self.fixture(c, part, q, true);
+            }
+        } else {
+            self.fixture(center, (size * 0.771).with_z(size.z), q, true);
+        }
+        self.batch.bough(center, size, q, paint);
+    }
+
     fn fixture(&mut self, c: Vec3, size: Vec3, q: Quat, cylinder: bool) {
         let Some(fixture) = Fixture::new(c.into(), size.into(), q.into(), cylinder) else {
             unreachable!("invalid authored collider {c} {size} {q}")

@@ -85,6 +85,7 @@ enum Shape {
     Hex,
     Gable,
     Crown,
+    Bough,
     Imported(u16, u16),
     // Keep coverage-tested geometry after solid objects for depth rejection.
     Leaves,
@@ -176,9 +177,26 @@ impl Batch {
         self.clump(Shape::Needles, center, size, paint);
     }
 
+    pub(super) fn bough(&mut self, center: Vec3, size: Vec3, rotation: Quat, paint: [f32; 4]) {
+        let twist = Quat::from_rotation_z(center.dot(Vec3::new(0.792, -0.371, 0.563)));
+        self.add(Surface {
+            center,
+            size,
+            rotation: rotation * twist,
+            paint,
+            cylinder: true,
+            shape: Shape::Bough,
+        });
+    }
+
     fn clump(&mut self, shape: Shape, center: Vec3, size: Vec3, paint: [f32; 4]) {
         // Break up silhouettes without requiring one mesh per tree.
-        let rotation = Quat::from_rotation_z(center.x * 0.671 + center.y * 1.711 + center.z);
+        let mut rotation = Quat::from_rotation_z(center.x * 0.671 + center.y * 1.711 + center.z);
+        if matches!(shape, Shape::Leaves | Shape::Needles) {
+            let bend = if shape == Shape::Leaves { 0.498 } else { 0.087 };
+            let lean = bend * (center.y * 0.713 + center.x * 1.879).sin();
+            rotation *= Quat::from_rotation_x(lean);
+        }
         self.add(Surface {
             center,
             size,
@@ -234,6 +252,7 @@ impl Surface {
         let detail_m = match self.shape {
             Shape::Block => (self.size.min_element() * 0.16).min(0.018) * 1700.,
             Shape::Cylinder => width * 70.,
+            Shape::Bough => width * 48.,
             Shape::Hex => width * 125.,
             Shape::Sphere => width * 46.,
             Shape::Gable => 0.,
