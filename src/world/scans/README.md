@@ -1,7 +1,7 @@
 # Surface scans
 
 The GPU texture arrays are derived from [Poly Haven's CC0 materials](https://polyhaven.com/license).
-In layer order, each pair holds sRGB albedo and ambient occlusion, then tangent normal XY, roughness and metallic response.
+In layer order, each pair holds sRGB albedo and ambient occlusion, then tangent normal XY, roughness and normalized height. Metallic response comes from the finish.
 
 - [weathered brown planks](https://polyhaven.com/a/weathered_brown_planks)
 - [brick wall 02](https://polyhaven.com/a/brick_wall_02)
@@ -16,4 +16,4 @@ In layer order, each pair holds sRGB albedo and ambient occlusion, then tangent 
 - [concrete floor 02](https://polyhaven.com/a/concrete_floor_02)
 - [forrest ground 01](https://polyhaven.com/a/forrest_ground_01)
 
-Flight and Studio read the included arrays directly. To rebuild with Python, Pillow, NumPy and astcenc 5.7.1, export the 1K JPG diffuse, OpenGL normal and ARM maps as `{asset}_{diff,nor_gl,arm}.jpg` under a local folder. Run `scripts/pack-surfaces FOLDER --encoder PATH_TO_ASTCENC`. Changed surfaces are compressed separately. The 64-pixel fallback uses the same mip chain.
+Flight and Studio read the included arrays directly. To rebuild with Python, Pillow, NumPy and astcenc 5.7.1, export the 1K JPG diffuse, OpenGL normal, ARM and displacement maps as `{asset}_{diff,nor_gl,arm,disp}.jpg` under a local folder. Run `scripts/pack-surfaces FOLDER --encoder PATH_TO_ASTCENC`. Changed surfaces are compressed separately. The 64-pixel fallback uses the same mip chain.

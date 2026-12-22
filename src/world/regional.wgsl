@@ -14,7 +14,7 @@ struct Sampled {
     ao:f32,
     slope:vec2f,
     rough:f32,
-    metal:f32,
+    height:f32,
 }
 
 fn sample_scan(k:u32,st:vec2f,dx:vec2f,dy:vec2f)->Sampled{
@@ -28,18 +28,44 @@ fn sample_scan(k:u32,st:vec2f,dx:vec2f,dy:vec2f)->Sampled{
 
 fn mix_scan(a:Sampled,b:Sampled,w:f32)->Sampled{
     return Sampled(mix(a.tint,b.tint,w),mix(a.ao,b.ao,w),mix(a.slope,b.slope,w),
-                   mix(a.rough,b.rough,w),mix(a.metal,b.metal,w));
+                   mix(a.rough,b.rough,w),mix(a.height,b.height,w));
 }
 
-// Reconstruct the cotangent frame from actual projected metres so the normal
-// map follows rotated planks and sloping roofs, including mirrored instances.
-fn from_slope(n:vec3f,du:vec2f,dv:vec2f,p:vec3f,q:vec3f,slope:vec2f)->vec3f{
+// Signed reciprocal basis maps a world-space displacement back to this
+// face's texture coordinates, including reversed and rotated panels.
+struct ReliefFrame {
+    u:vec3f,
+    v:vec3f,
+}
+fn relief_frame(n:vec3f,du:vec2f,dv:vec2f,p:vec3f,q:vec3f)->ReliefFrame{
     let a=cross(q,n);
     let b=cross(n,p);
-    let t=a*du.x+b*dv.x;
-    let v=a*du.y+b*dv.y;
-    let scale=inverseSqrt(max(1.e-19,max(dot(t,t),dot(v,v))));
-    return normalize(n-(t*slope.x+v*slope.y)*scale);
+    let det=dot(p,a);
+    let inv=sign(det)/max(abs(det),1.e-14);
+    return ReliefFrame((a*du.x+b*dv.x)*inv,(a*du.y+b*dv.y)*inv);
+}
+fn projected(f:ReliefFrame,dir:vec3f)->vec2f{
+    return vec2f(dot(f.u,dir),dot(f.v,dir));
+}
+fn from_slope(n:vec3f,f:ReliefFrame,slope:vec2f)->vec3f{
+    let inv=inverseSqrt(max(1.e-12,max(dot(f.u,f.u),dot(f.v,f.v))));
+    return normalize(n+(f.u*slope.x-f.v*slope.y)*inv);
+}
+
+const RELIEF_M=array<f32,12>(0.016,0.036,0.0045,0.014,0.065,0.022,0.053,0.018,0.032,0.058,0.013,0.026);
+
+fn height_at(k:u32,st:vec2f,dx:vec2f,dy:vec2f)->f32{
+    let scale=SCANS[k].w;
+    return textureSampleGrad(decal_map,detail_filter,st*scale,k*2u+1u,dx*scale,dy*scale).w;
+}
+
+// Two bounded steps approximate the crossing with the local height field.
+// Keep the original footprint for all reads, so changes in sample count or
+// near-horizon occlusion cannot jump to a different mip.
+fn surface_uv(k:u32,st:vec2f,dx:vec2f,dy:vec2f,shift:vec2f)->vec2f{
+    let h=height_at(k,st,dx,dy)-0.5;
+    let h2=height_at(k,st+shift*h,dx,dy)-0.5;
+    return st+shift*(0.39*h+0.61*h2);
 }
 
 fn regional(s:Surface,face:vec3f,id:u32,edit:bool,sample_mode:bool)->vec4f{
@@ -91,17 +117,32 @@ fn regional(s:Surface,face:vec3f,id:u32,edit:bool,sample_mode:bool)->vec4f{
         sun=direct_shadow(p,face);
         gi=static_bounce(p,face,face,s.local,s.id);
     }
-    var a=Sampled(vec3f(1.),1.,vec2f(0.),roughness,0.);
+    let basis=relief_frame(face,dx,dy,px,py);
+    let depth=RELIEF_M[scan]*strength;
+    let relief=depth*(1.-smoothstep(0.52,2.4,footprint/max(depth,0.00001)))*(1.-smoothstep(6.,16.,d));
+    var a=Sampled(vec3f(1.),1.,vec2f(0.),roughness,0.5);
     if !is_glass && id!=2u && id!=12u {
-        a=sample_scan(scan,uv,dx,dy);
+        var st=uv;
+        if relief>0.0001 {
+            let eye=projected(basis,-ray)/max(0.30,-dot(ray,face));
+            st=surface_uv(scan,uv,dx,dy,eye*relief);
+        }
+        a=sample_scan(scan,st,dx,dy);
+        let nl=dot(face,flight.sun.xyz);
+        if relief>0.0001 && sun>0.02 && nl>0. {
+            let advance=projected(basis,flight.sun.xyz)*depth*0.54;
+            let block=height_at(scan,st+advance,dx,dy)-a.height-0.54*nl;
+            sun*=1.-0.74*smoothstep(0.015,0.19,block)*relief/depth;
+        }
     }
     let patina=noise(p.xy*0.127+p.z*vec2f(-0.175,0.211));
     let shade_var=1.+(patina-0.5)*wear*0.43;
     let variation=select(0.39,select(0.91,0.53,painted || steel),id>=13u || id==6u);
     var tint=color*mix(vec3f(1.),a.tint,variation)*shade_var;
-    var metal=max(metallic,a.metal*0.45);
+    var metal=metallic;
     var rough=roughness+(a.rough-0.66)*0.38;
     var wet=0.;
+    var damp=0.;
     let rim=(0.5-abs(local))*extent;
     let edge=max(0.,min(max(rim.x,rim.y),min(max(rim.x,rim.z),max(rim.y,rim.z))));
     if steel || painted {
@@ -118,17 +159,43 @@ fn regional(s:Surface,face:vec3f,id:u32,edit:bool,sample_mode:bool)->vec4f{
         let grout=smoothstep(0.22,0.49,a.tint.b-a.tint.r+0.43*(1.-a.ao));
         tint=mix(tint,vec3f(0.61,0.56,0.51)*a.tint,grout*0.79);
     }
+    if id==6u || id==16u {
+        // Exposed aggregate is much smaller than the parent scan. Project
+        // its slopes back with the inverse rotation instead of adding XY.
+        let close=1.-smoothstep(0.002,0.019,footprint);
+        if close>0. {
+            let r=mat2x2f(1.38,1.18,-1.18,1.38);
+            let grit=textureSampleGrad(decal_map,detail_filter,r*uv,7,r*dx,r*dy);
+            let aggregate=grit.w-0.5;
+            a.slope+=transpose(r)*(grit.xy-0.5)*(close*0.78);
+            tint*=1.+close*0.28*aggregate;
+            rough+=close*0.25*(grit.z-0.6);
+        }
+        rough=max(rough,0.79+0.12*(patina-0.5));
+        if face.z>0.93 && id==6u && min(extent.x,extent.y)>5. {
+            let size=vec2f(6.14,4.52);
+            let joint=(fract((p.xy+vec2f(0.71,0.83))/size+0.5)-0.5)*size;
+            let width=0.005+0.012*(1.-a.height);
+            let aa=max(footprint,0.002);
+            let channel=(1.-smoothstep(vec2f(width-aa),vec2f(width+aa),abs(joint)))*min(1.,width/aa);
+            tint*=1.-0.43*max(channel.x,channel.y);
+            a.slope-=sign(joint)*channel*0.51;
+        }
+    }
     if puddles {
-        let pool=patina*0.54+noise(p.xy*vec2f(0.33,0.72))*0.31+0.15*a.tint.g;
-        wet=0.28+0.72*smoothstep(0.53,0.66,pool);
+        let pool=patina*0.49+noise(p.xy*vec2f(0.33,0.72))*0.31+0.20*(1.-a.height);
+        // Capillary staining extends outside the optically flat part.
+        wet=smoothstep(0.606,0.704,pool);
+        damp=smoothstep(0.48,0.64,pool);
     }else if flight.water.y>0. && abs(p.z-mean_level())<0.8 && !sample_mode {
         wet=1.-smoothstep(0.08,0.47,p.z-mean_level()+0.21*(patina-0.45));
+        damp=wet;
     }
-    let bump=select(0.62,0.92,organic)*strength*(1.-0.96*wet);
-    let n=from_slope(face,dx,dy,px,py,a.slope*bump);
-    rough=clamp(mix(rough,0.09,wet)+0.24*curvature,0.078,0.98);
-    let base=linear_rgb(min(tint,vec3f(1.)))*(1.-wet*0.47);
-    gi*=0.35+0.65*a.ao;
+    let bump=select(0.88,1.22,organic || id==6u || id==16u)*strength*(1.-0.98*wet);
+    let n=from_slope(face,basis,a.slope*bump);
+    rough=clamp(mix(rough-0.14*damp,0.096,wet)+0.24*curvature,0.078,0.98);
+    let base=linear_rgb(min(tint,vec3f(1.)))*(1.-damp*0.27)*(1.-wet*0.24);
+    gi*=(0.24+0.76*a.ao)*clamp(1.+0.26*(a.height-0.5),0.81,1.11);
     if choices().y!=0u && choices().y!=7u {
         return inspect_surface(p,base,n,rough,gi,sun,s.local.z>1.);
     }
@@ -140,11 +207,18 @@ fn regional(s:Surface,face:vec3f,id:u32,edit:bool,sample_mode:bool)->vec4f{
         let through=0.72*pow(1.-transmission,3.)*saturate(-light)+0.12;
         lit=base*(gi+flight.key.rgb*(sun*(1.71*wrap+through)));
     }else{
-        lit=shade(p,n,-ray,base,rough,metal,wet*0.65,0.,gi,sun);
+        // The puddle has one air interface. Its specular reflection comes
+        // from the planar pass, which also includes nearby occluders.
+        let direct=flight.key.rgb*(sun*1.72*saturate(dot(n,flight.sun.xyz)));
+        if puddles && wet>=0.985 {
+            lit=base*(gi+direct);
+        }else{
+            lit=shade(p,n,-ray,base,rough,metal,0.,0.,gi,sun);
+        }
     }
-    if puddles && wet>0.38 && !sample_mode {
+    if puddles && wet>0.001 && !sample_mode {
         let mirror=planar_light(p,reflect(ray,n),n.xy*0.31,true);
-        let film=fresnel(dot(-ray,n),vec3f(0.04));
+        let film=fresnel(dot(-ray,n),vec3f(0.0204));
         lit=mix(lit,mirror,film*wet);
     }
     if is_glass {

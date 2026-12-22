@@ -43,11 +43,27 @@ def maps(folder, name, key):
             if image.size != (1024, 1024):
                 raise ValueError(f'Need 1k input for {source}')
             return np.asarray(image.convert('RGB'), dtype=np.float32) / 255.
-    albedo, normal, arm = (read(channel) for channel in ('diff', 'nor_gl', 'arm'))
+    albedo, normal, arm, disp = (read(channel) for channel in ('diff', 'nor_gl', 'arm', 'disp'))
+    height = disp[..., :1]
+    # Normalize scan ranges before block encoding. A fixed per-material depth
+    # in metres is applied in the shader. Block precision is most valuable
+    # for the small slopes in brushed metal, timber and unfinished concrete.
+    contrast = max(0.055, float(height.std()))
+    height = 0.5 + (height - height.mean()) * (0.155 / contrast)
+    slopes = normal[..., :2] - 0.5
+    strength = min(3.55, max(1., 0.104 / max(0.01, float(slopes.std()))))
+    slopes = slopes * strength
+    # Highlight fine cavities in the horizon field. Broad occlusion still
+    # comes from scene lighting and contact maps.
+    neighbours = sum(np.roll(height, i, axis) for axis in (0, 1)
+                     for i in (-4, -1, 1, 4)) / 8.
+    cavity = (1. + 0.95 * (height - neighbours)).clip(0.50, 1.08)
+    arm[..., :1] = (arm[..., :1] * cavity).clip(0., 1.)
+
     # Diffuse mips are averaged in linear light. Convert to display space
     # only when packing, keeping occlusion independent of the transfer curve.
     color = np.dstack((albedo ** 2.2, arm[..., 0]))
-    surface = np.dstack((normal[..., :2], arm[..., 1:] ))
+    surface = np.dstack((0.5 + slopes, arm[..., 1:2], height)).clip(0., 1.)
     return color, surface
 
 
