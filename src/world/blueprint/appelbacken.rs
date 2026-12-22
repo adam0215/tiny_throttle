@@ -102,7 +102,8 @@ fn dirt(p: Vec2) -> f32 {
     let path = (1. - smooth(((p.x + 9.).abs() - 0.6) / 1.5))
         * smooth((p.y + 21.) / 4.)
         * (1. - smooth(p.y + 5.));
-    yard.max(track).max(drive).max(path)
+    let turn = pad(p, vec2(13., -16.), vec2(7., 4.), 3.2);
+    yard.max(track).max(drive).max(path).max(turn)
 }
 
 pub(super) fn biome(x: f32, y: f32) -> [f32; 4] {

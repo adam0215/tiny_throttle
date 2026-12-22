@@ -1,6 +1,7 @@
 //! Studio instantiates the same modules as flight. A local frame keeps the
 //! transform identical for all visible parts and their collision proxies.
 use super::{MODULES, Quat, Scene, Vec3, WHITE};
+use crate::world::mesh::asset;
 
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
 pub struct Object {
@@ -23,9 +24,16 @@ impl Object {
     }
 }
 
-pub const COUNT: usize = MODULES.len() + 1;
+const IMPORTS: usize = MODULES.len() + 1;
+pub const COUNT: usize = IMPORTS + asset::CATALOG.len();
 
 pub fn preset(kind: usize) -> (&'static str, [f32; 3]) {
+    if let Some(model) = kind
+        .checked_sub(IMPORTS)
+        .and_then(|id| asset::CATALOG.get(id))
+    {
+        return (model.title, model.pack.size);
+    }
     kind.checked_sub(1)
         .and_then(|id| MODULES.get(id).copied())
         .unwrap_or(("Block", [3.; 3]))
@@ -53,13 +61,17 @@ impl Scene {
             {
                 continue;
             }
+            let rotation = Quat::from_rotation_z(yaw.to_radians());
+            if let Some(id) = kind.checked_sub(IMPORTS) {
+                asset::place(self, id, at, size, rotation);
+                continue;
+            }
             let mut local = Self::default();
             if let Some(id) = kind.checked_sub(1).and_then(|id| u32::try_from(id).ok()) {
                 local.module(id, Vec3::ZERO, size);
             } else {
                 local.solid([0.; 3], size.to_array(), WHITE);
             }
-            let rotation = Quat::from_rotation_z(yaw.to_radians());
             for mut part in local.batch.surfaces() {
                 part.center = at + rotation * part.center;
                 part.rotation = rotation * part.rotation;

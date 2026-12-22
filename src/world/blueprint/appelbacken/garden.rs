@@ -4,7 +4,7 @@ use super::*;
 
 const OCHRE: Paint = [0.83, 0.62, 0.305, 26.];
 const LEAF: Paint = [0.29, 0.41, 0.14, 22.];
-const HORSE: Paint = [0.77, 0.19, 0.08, 3.];
+
 const PLINTH: Paint = [0.515, 0.49, 0.455, 21.];
 
 pub(super) fn build(s: &mut Scene) {
@@ -22,7 +22,7 @@ pub(super) fn build(s: &mut Scene) {
         pickets(s, earth(a.0, a.1), earth(b.0, b.1));
     }
     flowerbeds(s);
-    tractor(s, vec3(15., -16., YARD));
+    tractor(s, vec3(7., -16., YARD));
     woodpile(s, vec3(-9., -30.4, YARD));
     basket(s, vec3(-13., 7., YARD));
     basket(s, vec3(-11.72, 7.24, YARD));
@@ -334,74 +334,11 @@ fn flowerbeds(s: &mut Scene) {
     }
 }
 
-fn tractor(s: &mut Scene, p: Vec3) {
-    s.collider(p + vec3(0., 0., 0.91), vec3(1.18, 3.49, 1.45));
-    s.collider(p + vec3(0., -0.69, 2.), vec3(1.39, 1.28, 1.48));
-    s.batch
-        .block(p + vec3(0., 0., 0.69), vec3(0.87, 3.53, 0.56), IRON);
-    s.batch
-        .block(p + vec3(0., 0.71, 1.18), vec3(1.08, 1.99, 0.81), HORSE);
-    s.batch
-        .block(p + vec3(0., 1.69, 1.18), vec3(0.87, 0.13, 0.72), TAR);
-    s.batch
-        .block(p + vec3(0., -0.69, 1.99), vec3(1.39, 1.29, 1.35), GLASS);
-    s.batch
-        .block(p + vec3(0., -0.69, 2.73), vec3(1.58, 1.53, 0.146), LINSEED);
-    s.batch
-        .block(p + vec3(0., -0.69, 1.29), vec3(1.39, 1.41, 0.58), HORSE);
-    s.batch.cylinder(
-        p + vec3(0.37, 0.665, 2.06),
-        vec3(0.095, 0.095, 1.04),
-        Quat::IDENTITY,
-        IRON,
-    );
-    for i in -5_i16..=5 {
-        s.batch.block(
-            p + vec3(0., 1.762, 1.18 + 0.061 * f32::from(i)),
-            vec3(0.814, 0.021, 0.023),
-            ZINC,
-        );
-    }
-    for side in [-1., 1.] {
-        for y in [-1.29, -0.45, -0.105] {
-            s.batch
-                .block(p + vec3(side * 0.69, y, 2.07), vec3(0.067, 0.107, 1.2), TAR);
-        }
-        s.batch.block(
-            p + vec3(side * 0.9, -1.01, 1.67),
-            vec3(0.51, 1.39, 0.12),
-            HORSE,
-        );
-        s.batch.cylinder(
-            p + vec3(side * 0.574, 1.48, 1.22),
-            vec3(0.218, 0.218, 0.267),
-            Quat::from_rotation_x(FRAC_PI_2),
-            LINSEED,
-        );
-        for (y, radius) in [(-1.04, 0.754), (1.224, 0.502)] {
-            let center = p + vec3(side * 0.877, y, radius);
-            let q = Quat::from_rotation_y(FRAC_PI_2);
-            s.pillar(center, vec3(2. * radius, 2. * radius, 0.46), q, RUBBER);
-            for (d, depth, paint) in [
-                (1.26, 0.48, LINSEED),
-                (0.91, 0.493, HORSE),
-                (0.39, 0.568, IRON),
-            ] {
-                s.batch
-                    .cylinder(center, vec3(radius * d, radius * d, depth), q, paint);
-            }
-            for i in 0_i16..21 {
-                let angle = TAU * f32::from(i) / 21.;
-                let wheel = Quat::from_rotation_x(angle);
-                s.batch.oriented(
-                    center + wheel * Vec3::Z * radius,
-                    vec3(0.448, 0.086, 0.075),
-                    wheel * Quat::from_rotation_z(side * 0.32),
-                    RUBBER,
-                );
-            }
-        }
-    }
+fn tractor(s: &mut Scene, foot: Vec3) {
+    use crate::world::mesh::asset;
+    let size = Vec3::from_array(asset::TRACTOR.pack.size);
+    let at = foot + Vec3::Z * (size.z * 0.5);
+    asset::place(s, asset::TRACTOR_ID, at, size, Quat::from_rotation_z(0.39));
 }
 
 fn woodpile(s: &mut Scene, p: Vec3) {

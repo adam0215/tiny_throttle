@@ -28,6 +28,10 @@ impl Profiles {
             Shape::Sphere => self.sphere(if near { 32 } else { 12 }),
             Shape::Gable => self.gable(),
             Shape::Crown => self.crown(near),
+            Shape::Imported(model, group) => {
+                super::asset::append(self, model, group, near);
+                return start..self.index_count();
+            }
         }
         if !near {
             // Reserve negative w for the inspector. Only positive w deforms the profile.

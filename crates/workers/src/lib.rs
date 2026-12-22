@@ -1,6 +1,7 @@
 //! Blocking device reads, asset preparation and audio setup belong here.
 //! Publish the latest complete sample instead of queueing obsolete control input.
 
+pub mod assets;
 pub mod bake;
 #[cfg(feature = "native")]
 mod devices;

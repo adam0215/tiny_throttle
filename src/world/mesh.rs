@@ -8,6 +8,7 @@ use std::{
     collections::BTreeMap,
     ops::Range,
 };
+pub(super) mod asset;
 mod optimize;
 mod profiles;
 use wgpu::util::DeviceExt;
@@ -82,6 +83,7 @@ enum Shape {
     Hex,
     Gable,
     Crown,
+    Imported(u16, u16),
 }
 
 #[derive(Clone, Copy)]
@@ -215,6 +217,7 @@ impl Surface {
             Shape::Hex => width * 125.,
             Shape::Sphere => width * 46.,
             Shape::Gable => 0.,
+            Shape::Imported(..) => (width * 24.).clamp(35., 160.),
             Shape::Crown => (width * 23.).clamp(12., 100.),
         };
         Part {
