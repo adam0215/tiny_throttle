@@ -19,6 +19,7 @@ struct Flight {
     palette:array<vec4f,13>,
     lamps:array<vec4f,2>,
     effects:vec4f,
+    location:vec4f,
 }
 
 @group(0) @binding(0) var<uniform> flight: Flight;
@@ -112,9 +113,9 @@ fn mesh(i: Instance) -> Surface {
     let size = vec3f(length(m[0]),length(m[1]),length(m[2]));
     let local = position(i,size);
     let p = m * vec4f(local,1.);
-    let n = m * vec4f(i.normal / select(size*size,size,i.bevel.w>0.5),0.);
+    let n = m * vec4f(i.normal / select(size*size,size,i.bevel.w>0.5 && i.bevel.w<1.5),0.);
     let clip = flight.vp * vec4f(p,1.);
-    return Surface(clip,p,normalize(n),i.color,local+vec3f(0.,0.,select(0.,2.,i.bevel.w<0.)),size,i.id);
+    return Surface(clip,p,normalize(n),vec4f(i.color.rgb * select(1.,abs(i.bevel.w)-2.,abs(i.bevel.w)>=2.),i.color.w),local+vec3f(0.,0.,select(0.,2.,i.bevel.w<0.)),size,i.id);
 }
 
 // Compact stencil numerals for the four tower faces.

@@ -1,6 +1,13 @@
 //! Metres, Z up. Every solid comes from the same extents as its collision proxy.
 //! Trim is surface decoration only. Keep the centre line clear for the first takeoff.
+mod appelbacken;
 mod architecture;
+#[path = "places.rs"]
+mod places;
+mod skaret;
+mod varvet;
+pub use places::Place;
+pub(super) use places::Site;
 mod fixtures;
 mod library;
 use library::MODULES;
@@ -29,6 +36,8 @@ const LIGHT: Paint = [0.67, 1., 1., 2.];
 
 #[derive(Default)]
 pub(super) struct Scene {
+    pub place: Place,
+    pub fixtures: Vec<frottle_flight::Fixture>,
     pub obstacles: Vec<Obstacle>,
     pub batch: Batch,
 }

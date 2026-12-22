@@ -11,6 +11,25 @@ impl Uniforms {
         let center = Vec3::new(12., 0., 8.);
         let light = glam::camera::rh::proj::directx::orthographic(-108., 108., -92., 92., 1., 410.)
             * glam::camera::rh::view::look_at_mat4(center + sun * 200., center, Vec3::Z);
+        let light = if settings.place == super::Place::Blueprint {
+            light
+        } else {
+            let span = match settings.place {
+                super::Place::Appelbacken => 380.,
+                super::Place::Skaret => 208.,
+                super::Place::Varvet => 245.,
+                super::Place::Blueprint => 108.,
+            };
+            let focus = Vec3::new(0., 0., 18.);
+            glam::camera::rh::proj::directx::orthographic(
+                -span,
+                span,
+                -span * 0.58,
+                span * 0.58,
+                1.,
+                2.8 * span,
+            ) * glam::camera::rh::view::look_at_mat4(focus + sun * (1.4 * span), focus, Vec3::Z)
+        };
         self.light = light.to_cols_array();
         self.sun = sun.extend(self.sun[3]).to_array();
     }

@@ -1,0 +1,250 @@
+use super::*;
+
+mod street;
+
+const SETTS: Paint = [0.549, 0.526, 0.492, 28.];
+const GARDEN: Paint = [0.409, 0.491, 0.211, 27.];
+
+/// Bridge a clear 5 m archway with an inhabited upper floor. Set the windows
+/// back from its cheeks so the public lane reads clearly from the water.
+fn gatehouse(s: &mut Scene) {
+    let gate = Site::new(vec3(5., 17.65, 2.22), FRAC_PI_2);
+    for side in [-1., 1.] {
+        let flank = gate.shifted(Vec3::Y * side * 4.64, 0.);
+        flank.box_at(s, Vec3::Z * 1.467, vec3(7.46, 4.223, 3.376), GRANITE);
+        for end in [-1., 1.] {
+            buildings::sash(
+                s,
+                flank.shifted(vec3(end * 3.731, 0., 1.476), if end < 0. { 0. } else { PI }),
+                1.519,
+                1.68,
+            );
+        }
+        for y in [-3.23, 0., 3.23] {
+            gate.trim(
+                s,
+                vec3(y, side * 2.514, 1.508),
+                vec3(0.183, 0.138, 3.119),
+                TAR,
+            );
+        }
+    }
+    let top = gate.shifted(vec3(0., 0., 3.167), -FRAC_PI_2);
+    top.box_at(s, Vec3::Z * 1.635, vec3(13.697, 7.605, 3.284), LIME);
+    buildings::roof(
+        s,
+        top.shifted(Vec3::Z * 3.27, 0.),
+        vec3(13.697, 7.605, 2.69),
+        LIME,
+        ROOF,
+    );
+    for side in [-1., 1.] {
+        for x in [-5.19, -2.61, 0., 2.61, 5.19] {
+            buildings::sash(
+                s,
+                top.shifted(vec3(x, side * 3.805, 1.676), -side * FRAC_PI_2),
+                1.335,
+                1.747,
+            );
+        }
+        let end = top.shifted(
+            vec3(side * 6.849, 0., 3.937),
+            if side < 0. { 0. } else { PI },
+        );
+        buildings::sash(s, end, 1.031, 1.293);
+        top.trim(
+            s,
+            vec3(side * 6.138, 0., -0.123),
+            vec3(0.225, 7.67, 0.26),
+            TAR,
+        );
+    }
+    for y in [-2.7, 0., 2.7] {
+        top.trim(s, vec3(0., y, -0.113), vec3(5.11, 0.167, 0.232), WOOD);
+        top.trim(s, vec3(0., y, -0.255), vec3(0.518, 0.151, 0.079), LAMP);
+    }
+}
+
+fn lane(s: &mut Scene) {
+    // Landing with a stone curb at the inshore end of the wooden planks.
+    s.solid([0., 10.624, 1.57], [172., 3.625, 1.299], SETTS);
+    s.solid([0., 8.874, 0.145], [172., 0.298, 3.81], GRANITE);
+    for x in [-78., -56., -33., 5., 39., 68.] {
+        s.solid([x, 8.666, 1.872], [3.32, 0.352, 0.149], GRANITE);
+        s.solid([x, 8.951, 2.029], [3.302, 0.336, 0.154], GRANITE);
+    }
+    s.solid([0., 25., 2.139], [155., 4.673, 0.162], SETTS);
+    for side in [-1., 1.] {
+        s.solid(
+            [0., 25. + side * 2.36, 2.162],
+            [155., 0.217, 0.254],
+            GRANITE,
+        );
+        s.solid(
+            [5. + side * 2.26, 17.598, 2.151],
+            [0.155, 10.476, 0.22],
+            GRANITE,
+        );
+    }
+    for (x, w) in [(5., 4.52), (-31., 3.2), (40., 2.91)] {
+        s.solid([x, 17.556, 2.153], [w, 10.42, 0.152], SETTS);
+    }
+    // A continuous paved incline with the same profile as the granite beneath.
+    for i in 0..21i16 {
+        let one = 27.36 + 2. * f32::from(i);
+        let x = 5. + 3.6 * ((one - 27.36) * 0.094).sin();
+        let other = one + 2.;
+        let end = 5. + 3.6 * ((other - 27.36) * 0.094).sin();
+        let a = vec3(x, one, ground(x, one));
+        let b = vec3(end, other, ground(end, other));
+        let q = Quat::from_rotation_arc(Vec3::Y, (b - a).normalize());
+        let d = (b - a).length();
+        let at = (a + b) * 0.5 - Vec3::Z * 0.075;
+        s.obb(at, vec3(3.218, d + 0.568, 0.36), q, SETTS);
+        for sign in [-1., 1.] {
+            s.batch.oriented(
+                at + q * vec3(sign * 1.62, 0., 0.075),
+                vec3(0.213, d + 0.61, 0.359),
+                q,
+                GRANITE,
+            );
+        }
+    }
+    for x in [-67., -13., 36., 67.] {
+        for step in 0..63i16 {
+            let y = 30.12 + 0.526 * f32::from(step);
+            let z = ground(x, y + 0.28);
+            s.solid([x, y, z - 0.128], [2.12, 0.535, 0.454], GRANITE);
+        }
+        for sign in [-1., 1.] {
+            let rx = x + sign * 1.05;
+            for k in 0..7i16 {
+                let y = 30.12 + 4.734 * f32::from(k);
+                let a = vec3(rx, y, ground(rx, y) + 1.074);
+                let b = vec3(rx, y + 4.734, ground(rx, y + 4.734) + 1.074);
+                let rail = Site::new(Vec3::ZERO, 0.);
+                rail.pile(s, a - 1.144 * Vec3::Z, a, 0.061, ZINC);
+                rail.pile(s, a, b, 0.069, ZINC);
+            }
+        }
+    }
+}
+
+fn fence(s: &mut Scene, at: Site, length: f32, count: u16) {
+    for h in [0.219, 0.647] {
+        at.box_at(s, Vec3::Z * h, vec3(length, 0.069, 0.105), SNOW);
+    }
+    for n in 0..=count {
+        let x = (f32::from(n) / f32::from(count) - 0.5) * length;
+        if n % 8 == 0 || n == count {
+            at.box_at(s, vec3(x, 0., 0.498), vec3(0.109, 0.114, 0.999), LIME);
+            at.trim(s, vec3(x, 0., 1.013), vec3(0.148, 0.139, 0.037), SNOW);
+        } else {
+            at.trim(s, vec3(x, 0.071, 0.453), vec3(0.114, 0.065, 0.845), SNOW);
+        }
+    }
+}
+
+fn garden(s: &mut Scene, x: f32, paint: Paint) {
+    let base = Site::new(vec3(x, 29.873, 2.27), 0.);
+    base.box_at(s, vec3(0., 0., -0.125), vec3(10.941, 4.419, 0.24), GARDEN);
+    for sign in [-1., 1.] {
+        fence(
+            s,
+            base.shifted(vec3(3.428 * sign, -2.121, 0.), 0.),
+            4.19,
+            16,
+        );
+    }
+    let bed = base.shifted(vec3(-3.416, -1.747, 0.), 0.);
+    for n in 0..15u16 {
+        let p = bed.at(vec3(
+            0.26 * f32::from(n) - 1.847,
+            0.,
+            0.373 + 0.117 * (f32::from(n) * 1.48).sin(),
+        ));
+        s.batch
+            .crown(p, vec3(0.444, 0.749, 0.827), [0.251, 0.394, 0.089, 22.]);
+        for offset in [-0.102, 0.095] {
+            let top = p + vec3(offset, -0.197, 0.313 + offset);
+            s.batch.crown(top, Vec3::splat(0.175), paint);
+        }
+    }
+    foreshore::apple(s, base.at(vec3(3.397, 0.346, 0.)), x);
+}
+
+pub(super) fn build(s: &mut Scene) {
+    lane(s);
+    gatehouse(s);
+    for (id, (x, y, yaw, paint)) in (0u16..).zip([
+        (-70., 17.415, 0.069, LIME),
+        (-50.89, 17.285, -0.021, RED),
+        (-39., 17.531, 0.07, SNOW),
+        (-23., 17.56, -0.119, BLUE),
+        (-8.04, 17.471, 0.06, LIME),
+        (20., 17.395, -0.091, SAGE),
+        (32., 17.539, 0.021, SNOW),
+        (48., 17.367, -0.025, OCHRE),
+        (60., 17.416, 0.021, LIME),
+        (72.14, 17.669, 0.136, RED),
+    ]) {
+        let p = Site::new(vec3(x, y, 2.598), FRAC_PI_2 + yaw);
+        let z = if id % 4 == 0 { 5.621 } else { 3.509 };
+        buildings::cottage(s, p, vec3(8.315, 7.56, z), paint, id + 1);
+    }
+    // Gardens alternate with the landings of stone stairs up to the ridge.
+    for (id, (x, paint)) in (0u16..).zip([
+        (-55., LIME),
+        (-39., OCHRE),
+        (-24., RED),
+        (-4., SNOW),
+        (21., LIME),
+        (49., SAGE),
+        (59., OXIDE),
+    ]) {
+        garden(
+            s,
+            x,
+            if id % 2 == 0 {
+                [0.812, 0.293, 0.366, 22.]
+            } else {
+                [0.712, 0.534, 0.791, 22.]
+            },
+        );
+        let site = Site::new(
+            vec3(x, 36.918, 4.928),
+            FRAC_PI_2 + 0.043 * (x * 0.114).sin(),
+        );
+        buildings::cottage(s, site, vec3(9.49, 7.268, 3.515), paint, id + 12);
+        // Dry-stone foundation with a stepped approach from the garden.
+        site.box_at(s, vec3(0., 0., -1.674), vec3(9.587, 7.452, 3.314), GRANITE);
+        for j in 0..11u16 {
+            let dy = 2.664 + f32::from(j) * 0.281;
+            site.box_at(
+                s,
+                vec3(-dy - 2.37, 0., -0.344 - f32::from(j) * 0.219),
+                vec3(0.295, 1.892, 0.22),
+                WOOD,
+            );
+        }
+    }
+    for (id, (x, y, heading, paint)) in (0u16..).zip([
+        (-78., 56., 1.389, BLUE),
+        (-59., 69., 1.4, SNOW),
+        (-45., 72., 0.348, RED),
+        (-23., 68., 1.673, LIME),
+        (-4., 75., 0.06, LIME),
+        (13., 68., 1.685, OCHRE),
+        (50., 64., 1.34, SNOW),
+        (78., 67., 2.16, RED),
+        (73., 43., 1.69, BLUE),
+    ]) {
+        let site = Site::new(vec3(x, y, ground(x, y) + 1.007), heading);
+        if y < 60. {
+            site.box_at(s, vec3(0., 0., -1.868), vec3(10., 7.498, 3.657), GRANITE);
+        }
+        buildings::cottage(s, site, vec3(9.782, 7.283, 3.626), paint, id + 21);
+    }
+    buildings::chapel(s, vec3(36., 76., ground(36., 76.) + 1.689));
+    street::props(s);
+}

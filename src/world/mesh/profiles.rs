@@ -25,7 +25,9 @@ impl Profiles {
             Shape::Block => self.block(near),
             Shape::Cylinder => self.cylinder(if near { 24 } else { 8 }),
             Shape::Hex => self.hex(near),
-            Shape::Sphere => self.sphere(if near { 56 } else { 16 }),
+            Shape::Sphere => self.sphere(if near { 32 } else { 12 }),
+            Shape::Gable => self.gable(),
+            Shape::Crown => self.crown(near),
         }
         if !near {
             // Reserve negative w for the inspector. Only positive w deforms the profile.
@@ -42,7 +44,7 @@ impl Profiles {
         start..self.index_count()
     }
 
-    fn index_count(&self) -> u32 {
+    pub(super) fn index_count(&self) -> u32 {
         u32::try_from(self.indices.len())
             .unwrap_or_else(|_| unreachable!("unit mesh exceeds 32-bit index count"))
     }
@@ -178,6 +180,39 @@ impl Profiles {
         }
     }
 
+    fn gable(&mut self) {
+        let roof = Vec3::Z * 0.5;
+        let left = Vec3::Y * 0.5 - roof;
+        let right = -Vec3::Y * 0.5 - roof;
+        let far = Vec3::X * 0.5;
+        for (u, v) in [(right, left), (left, roof), (roof, right)] {
+            let n = (v - u).cross(Vec3::X).normalize();
+            let [a, b, c, d] =
+                [u - far, v - far, v + far, u + far].map(|p| self.vertex(Vertex::new(p, n)));
+            self.quad(a, b, c, d);
+        }
+        for sign in [1., -1.] {
+            let [a, b, c] = [
+                right * Vec3::new(1., sign, 1.),
+                left * Vec3::new(1., sign, 1.),
+                roof,
+            ]
+            .map(|p| self.vertex(Vertex::new(p + far * sign, Vec3::X * sign)));
+            self.indices.extend([a, b, c]);
+        }
+    }
+
+    fn crown(&mut self, near: bool) {
+        let first = self.vertices.len();
+        self.sphere(if near { 16 } else { 8 });
+        for v in self.vertices.iter_mut().skip(first) {
+            let n = Vec3::from_array(v.normal);
+            let d = (n.x * 22. + n.y * 15. + n.z * 6.).sin() * (n.y * 13. + n.z * 18.).cos();
+            v.position = (n * (0.446 + 0.054 * d)).into();
+            v.normal = (n + Vec3::new(d, 0., 0.3) * 0.3).normalize().into();
+        }
+    }
+
     fn sphere(&mut self, count: u16) {
         let mut previous: Vec<u16> = Vec::new();
         let bottom = self.vertex(Vertex::new(Vec3::NEG_Z * 0.5, Vec3::NEG_Z));
@@ -219,7 +254,14 @@ mod tests {
     #[test]
     fn all_profiles_have_outward_non_degenerate_triangles() {
         let mut mesh = Profiles::default();
-        for shape in [Shape::Block, Shape::Cylinder, Shape::Sphere, Shape::Hex] {
+        for shape in [
+            Shape::Block,
+            Shape::Cylinder,
+            Shape::Sphere,
+            Shape::Hex,
+            Shape::Gable,
+            Shape::Crown,
+        ] {
             for near in [true, false] {
                 let base = mesh.vertices.len();
                 let range = mesh.profile(shape, near);

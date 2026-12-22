@@ -3,6 +3,7 @@ use glam::Vec3;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct StudioSettings {
+    pub place: super::Place,
     pub mode: u32,
     pub material: u32,
     pub tint: [f32; 3],
@@ -28,6 +29,7 @@ pub struct StudioSettings {
 impl Default for StudioSettings {
     fn default() -> Self {
         Self {
+            place: super::Place::Blueprint,
             mode: 0,
             material: 0,
             tint: [1.; 3],

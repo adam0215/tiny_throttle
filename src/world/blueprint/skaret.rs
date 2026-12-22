@@ -1,0 +1,188 @@
+//! Bohuslän. +X follows the quay, +Y climbs inland. Datum is mean sea level.
+//! Hulls, decking and the tide line all use the same zero.
+use super::{GLASS, Paint, Quat, Scene, Vec3, ZINC};
+use glam::vec3;
+use std::f32::consts::{FRAC_PI_2, PI, TAU};
+
+mod buildings;
+mod foreshore;
+mod harbour;
+mod village;
+
+pub(super) const STARTS: [[f32; 3]; 3] = [[-65., 0., 1.4], [-76., 6.8, 1.8], [-9., 25., 2.22]];
+
+pub(super) const PROBES: [[f32; 4]; 6] = [
+    [-61., -1., 3., 1.],
+    [-38., 0., 0.75, 1.],
+    [-5., 8., 4., 1.],
+    [36., -8., 3.5, 1.],
+    [5., 27., 5., 1.],
+    [92., -13., 3., 1.],
+];
+
+pub(super) fn ground(x: f32, y: f32) -> f32 {
+    foreshore::elevation(x, y)
+}
+
+pub(super) fn build(s: &mut Scene) {
+    harbour::build(s);
+    village::build(s);
+    foreshore::build(s);
+}
+
+const RED: Paint = [0.61, 0.165, 0.115, 26.];
+const OXIDE: Paint = [0.47, 0.12, 0.095, 26.];
+const OCHRE: Paint = [0.87, 0.61, 0.29, 26.];
+const LIME: Paint = [0.89, 0.845, 0.735, 26.];
+const BLUE: Paint = [0.41, 0.61, 0.69, 26.];
+const PINE: Paint = [0.13, 0.31, 0.28, 26.];
+const SAGE: Paint = [0.56, 0.65, 0.55, 26.];
+const SNOW: Paint = [0.93, 0.925, 0.87, 26.];
+const CHALK: Paint = [0.82, 0.8, 0.72, 24.];
+const WOOD: Paint = [0.54, 0.446, 0.345, 17.];
+const TAR: Paint = [0.24, 0.188, 0.154, 17.];
+const DECK: Paint = [0.58, 0.534, 0.45, 17.];
+const SLATE: Paint = [0.18, 0.206, 0.23, 3.];
+const IRON: Paint = [0.245, 0.252, 0.265, 19.];
+const COPPER: Paint = [0.23, 0.38, 0.355, 19.];
+const ROOF: Paint = [0.68, 0.291, 0.172, 23.];
+const CLAY: Paint = [0.525, 0.214, 0.133, 23.];
+const GRANITE: Paint = [0.55, 0.49, 0.44, 21.];
+const LAMP: Paint = [1., 0.81, 0.51, 2.];
+const CABLE: Paint = [0.15, 0.147, 0.139, 7.];
+const BUOY: Paint = [0.99, 0.275, 0.066, 0.];
+
+/// Construction frame. Local +X follows the ridge, local -X faces the street.
+/// Use a full collision proxy for the envelope and individual rails and posts
+/// wherever a pilot can pass between them.
+#[derive(Clone, Copy)]
+struct Site {
+    origin: Vec3,
+    yaw: Quat,
+}
+
+impl Site {
+    fn new(origin: Vec3, yaw: f32) -> Self {
+        Self {
+            origin,
+            yaw: Quat::from_rotation_z(yaw),
+        }
+    }
+
+    fn at(self, point: Vec3) -> Vec3 {
+        self.origin + self.yaw * point
+    }
+
+    fn shifted(self, point: Vec3, turn: f32) -> Self {
+        Self {
+            origin: self.at(point),
+            yaw: self.yaw * Quat::from_rotation_z(turn),
+        }
+    }
+
+    fn box_at(self, s: &mut Scene, center: Vec3, size: Vec3, paint: Paint) {
+        s.obb(self.at(center), size, self.yaw, paint);
+    }
+
+    fn trim(self, s: &mut Scene, center: Vec3, size: Vec3, paint: Paint) {
+        s.batch.oriented(self.at(center), size, self.yaw, paint);
+    }
+
+    fn rod(self, s: &mut Scene, a: Vec3, b: Vec3, width: f32, paint: Paint) {
+        let v = b - a;
+        s.batch.cylinder(
+            self.at((a + b) * 0.5),
+            vec3(width, width, v.length()),
+            self.yaw * Quat::from_rotation_arc(Vec3::Z, v.normalize()),
+            paint,
+        );
+    }
+
+    fn pile(self, s: &mut Scene, a: Vec3, b: Vec3, width: f32, paint: Paint) {
+        let v = b - a;
+        s.pillar(
+            self.at((a + b) * 0.5),
+            vec3(width, width, v.length()),
+            self.yaw * Quat::from_rotation_arc(Vec3::Z, v.normalize()),
+            paint,
+        );
+    }
+}
+
+fn tint([r, g, b, tag]: Paint, scale: f32) -> Paint {
+    [
+        (r * scale).min(1.),
+        (g * scale).min(1.),
+        (b * scale).min(1.),
+        tag,
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::world::blueprint::{Place, Site as Terrain};
+    use frottle_frame::Bounds;
+
+    #[test]
+    fn keep_the_lines_clear_of_both_collider_and_trim() -> Result<(), &'static str> {
+        let scene = Scene::at(Place::Skaret);
+        let terrain = Terrain::build(&scene);
+        let course = terrain.course(&scene.obstacles);
+        for [x, y, z] in STARTS {
+            let at = [x, y, z + 0.12];
+            let h = course.height(at);
+            assert!(
+                (h - 0.12).abs() < 0.005,
+                "{at:?} launches {h} m above surface"
+            );
+            assert_eq!(course.clearance(at, [x, y, z + 1.6], 0.08), 1.);
+        }
+        let count = scene.batch.surfaces().count();
+        eprintln!(
+            "Skäret has {count} surfaces and {} fixtures",
+            terrain.parts.len()
+        );
+        let pad = 0.183;
+        for (start, end) in [
+            ([-62., 0., 0.74], [77., 0., 0.74]),
+            ([-76., 6.8, 2.788], [80., 6.8, 2.788]),
+            ([-75., 25., 3.2], [71., 25., 3.2]),
+            ([5., -16., 3.64], [5., 28., 3.64]),
+            ([128., -42., 5.], [128., 21., 5.]),
+        ] {
+            for part in scene.batch.surfaces() {
+                let half = part.size * 0.5 + Vec3::splat(pad);
+                let bounds = Bounds::new((-half).into(), half.into()).ok_or("invalid part")?;
+                let local = |v: Vec3| (part.rotation.conjugate() * (v - part.center)).to_array();
+                assert!(
+                    bounds
+                        .entry(local(start.into()), local(end.into()))
+                        .is_none(),
+                    "{start:?} → {end:?} obstructed at {:?} by {:?}",
+                    part.center,
+                    part.size
+                );
+            }
+            assert_eq!(
+                course.clearance(start, end, pad),
+                1.,
+                "blocked {start:?} → {end:?}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn propulsion_clearance_changes_at_the_shed_and_the_water() {
+        let scene = Scene::at(Place::Skaret);
+        let terrain = Terrain::build(&scene);
+        let course = terrain.course(&scene.obstacles);
+        let water = course.height([-49., 0., 0.713]);
+        let deck = course.height([-48.9, -4.82, 1.992]);
+        assert!((water - 0.713).abs() < 0.003);
+        assert!((deck - 0.192).abs() < 0.003);
+        assert!(course.clearance([-49., 0., 0.5], [-49., 0., 2.8], 0.18) < 0.5);
+        assert!(course.clearance([-54., 0., 0.5], [-54., 0., 2.8], 0.18) > 0.99);
+    }
+}

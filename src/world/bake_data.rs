@@ -74,7 +74,7 @@ pub fn prewarm(
     let reports = frottle_workers::bake::prepare(move || {
         std::array::from_fn(|_| {
             let start = Instant::now();
-            let baked = bake(settings.sun(), quality, true);
+            let baked = for_scene(&Scene::at(settings.place), settings.sun(), quality, true);
             let mut report = baked.report;
             let (material, hit) = super::surfaces::detail();
             report.hits += u32::from(hit);
@@ -104,6 +104,7 @@ pub(super) fn for_scene(scene: &Scene, sun: Vec3, quality: Quality, cached: bool
 }
 
 struct Stages<'a> {
+    base: u32,
     cache: Option<&'a Cache>,
     report: Report,
 }
@@ -117,11 +118,12 @@ impl Stages<'_> {
         build: impl FnOnce(&mut Self) -> Vec<u8>,
     ) -> Vec<u8> {
         self.report.stages += 1;
-        let slot = if self.report.quality == Quality::Quick {
-            slot
-        } else {
-            slot + 100
-        };
+        let slot = self.base
+            + if self.report.quality == Quality::Quick {
+                slot
+            } else {
+                slot + 100
+            };
         if let Some(data) = self.cache.and_then(|cache| cache.read(slot, key, size)) {
             self.report.hits += 1;
             return data;
@@ -139,6 +141,7 @@ impl Stages<'_> {
 fn generate(scene: &Scene, sun: Vec3, quality: Quality, cache: Option<&Cache>) -> Bake {
     let start = Instant::now();
     let mut stages = Stages {
+        base: u32::from(scene.place as u8) * 1000,
         cache,
         report: Report {
             quality,

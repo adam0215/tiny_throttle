@@ -3,7 +3,11 @@ use bytemuck::{Pod, Zeroable};
 
 use frottle_frame::{Bounds, Cluster, Frustum, Part};
 use glam::{Mat4, Quat, Vec3};
-use std::{cell::RefCell, ops::Range};
+use std::{
+    cell::{Cell, RefCell},
+    collections::BTreeMap,
+    ops::Range,
+};
 mod optimize;
 mod profiles;
 use wgpu::util::DeviceExt;
@@ -70,12 +74,14 @@ impl Instance {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
 enum Shape {
     Block,
     Cylinder,
     Sphere,
     Hex,
+    Gable,
+    Crown,
 }
 
 #[derive(Clone, Copy)]
@@ -139,6 +145,28 @@ impl Batch {
         });
     }
 
+    pub(super) fn gable(&mut self, center: Vec3, size: Vec3, rotation: Quat, paint: [f32; 4]) {
+        self.add(Surface {
+            center,
+            size,
+            rotation,
+            paint,
+            cylinder: false,
+            shape: Shape::Gable,
+        });
+    }
+    pub(super) fn crown(&mut self, center: Vec3, size: Vec3, paint: [f32; 4]) {
+        // Break up silhouettes without requiring one mesh per tree.
+        let rotation = Quat::from_rotation_z(center.x * 0.671 + center.y * 1.711 + center.z);
+        self.add(Surface {
+            center,
+            size,
+            rotation,
+            paint,
+            cylinder: true,
+            shape: Shape::Crown,
+        });
+    }
     pub(super) fn sphere(&mut self, center: Vec3, size: Vec3, paint: [f32; 4]) {
         self.add(Surface {
             center,
@@ -185,7 +213,9 @@ impl Surface {
             Shape::Block => (self.size.min_element() * 0.16).min(0.018) * 1700.,
             Shape::Cylinder => width * 70.,
             Shape::Hex => width * 125.,
-            Shape::Sphere => width * 160.,
+            Shape::Sphere => width * 46.,
+            Shape::Gable => 0.,
+            Shape::Crown => (width * 23.).clamp(12., 100.),
         };
         Part {
             bounds,
@@ -196,7 +226,7 @@ impl Surface {
     }
 }
 
-// Ten bits per axis at 25 cm resolution cover the authored lab. Clamping
+// Ten bits per axis at metre resolution cover the largest flight area. Clamping
 // distant editor objects affects sorting efficiency only, never visibility.
 fn spatial_key(instance: &Instance) -> u32 {
     fn spread(x: u32) -> u32 {
@@ -206,7 +236,7 @@ fn spatial_key(instance: &Instance) -> u32 {
         (v | (v << 2)) & 0x0924_9249
     }
     let p = Vec3::from_array(instance.rows.map(|[_, _, _, v]| v));
-    let [x, y, z] = (p * 4. + 512.)
+    let [x, y, z] = (p + 512.)
         .clamp(Vec3::ZERO, Vec3::splat(1023.))
         .as_uvec3()
         .to_array();
@@ -216,17 +246,18 @@ fn spatial_key(instance: &Instance) -> u32 {
 struct Group {
     clusters: Vec<Cluster>,
     parts: Vec<Part<Instance>>,
-    indices: [Range<u32>; 2],
+    levels: [(Range<u32>, i32); 2],
+    visible: Cell<[usize; 2]>,
 }
 
 impl Group {
     fn draw(&self, pass: &mut wgpu::RenderPass<'_>, offset: &mut u32, counts: [usize; 2]) {
-        for (indices, count) in self.indices.iter().zip(counts) {
+        for ((indices, base_vertex), count) in self.levels.iter().zip(counts) {
             if count != 0 {
                 let end = *offset
                     + u32::try_from(count)
                         .unwrap_or_else(|_| unreachable!("bounded instance buffer"));
-                pass.draw_indexed(indices.clone(), 0, *offset..end);
+                pass.draw_indexed(indices.clone(), *base_vertex, *offset..end);
                 *offset = end;
             }
         }
@@ -238,35 +269,43 @@ pub(super) struct Geometry {
     indices: wgpu::Buffer,
     all: wgpu::Buffer,
     visible: wgpu::Buffer,
-    groups: [Group; 4],
+    groups: Vec<Group>,
     scratch: RefCell<Box<[Instance]>>,
 }
 
 impl Geometry {
     pub(super) fn upload(device: &wgpu::Device, batch: Batch) -> Self {
+        // A single pass preserves authored IDs for lighting while grouping
+        // repeated assets by mesh. Base vertices keep indices local to each
+        // profile, independent of how many models a level contains.
+        let mut instances = BTreeMap::<_, Vec<_>>::new();
+        for (s, id) in batch.surfaces().zip(0_u32..) {
+            instances.entry(s.shape).or_default().push(s.part(id));
+        }
         let mut profiles = profiles::Profiles::default();
-        let groups = [Shape::Block, Shape::Cylinder, Shape::Sphere, Shape::Hex].map(|shape| {
-            let mut parts: Vec<_> = batch
-                .surfaces()
-                .zip(0_u32..)
-                .filter(|(s, _)| s.shape == shape)
-                .map(|(s, id)| s.part(id))
-                .collect();
-            let indices = [true, false].map(|near| {
-                if parts.is_empty() {
-                    0..0
-                } else {
-                    profiles.profile(shape, near)
+        let groups: Vec<_> = instances
+            .into_iter()
+            .map(|(shape, mut parts)| {
+                let levels = [true, false].map(|near| {
+                    let mut local = profiles::Profiles::default();
+                    local.profile(shape, near);
+                    let base = i32::try_from(profiles.vertices.len())
+                        .unwrap_or_else(|_| unreachable!("vertex buffer capacity"));
+                    let first = profiles.index_count();
+                    profiles.vertices.extend(local.vertices);
+                    profiles.indices.extend(local.indices);
+                    (first..profiles.index_count(), base)
+                });
+                parts.sort_unstable_by_key(|item| spatial_key(&item.payload));
+                let clusters = Cluster::build(&parts).collect();
+                Group {
+                    clusters,
+                    parts,
+                    levels,
+                    visible: Cell::new([0; 2]),
                 }
-            });
-            parts.sort_unstable_by_key(|item| spatial_key(&item.payload));
-            let clusters = Cluster::build(&parts).collect();
-            Group {
-                clusters,
-                parts,
-                indices,
-            }
-        });
+            })
+            .collect();
         let mut scratch: Box<[_]> = groups
             .iter()
             .flat_map(|group| group.parts.iter().map(|p| p.payload))
@@ -319,14 +358,14 @@ impl Geometry {
         let f = Frustum::new(view.vp.transpose().to_cols_array_2d(), view.eye.to_array());
         let mut scratch = self.scratch.borrow_mut();
         let mut remaining = &mut scratch[..];
-        let counts = self.groups.each_ref().map(|group| {
+        for group in &self.groups {
             let count = f
                 .collect_clustered(&group.parts, &group.clusters, remaining)
                 .unwrap_or_else(|_| unreachable!("one scratch slot per instance"));
             let [near, far] = count;
             remaining = std::mem::take(&mut remaining).split_at_mut(near + far).1;
-            count
-        });
+            group.visible.set(count);
+        }
         let free = remaining.len();
         let used = scratch.len() - free;
         if used == 0 {
@@ -339,20 +378,36 @@ impl Geometry {
         );
         self.bind(pass, &self.visible);
         let mut offset = 0;
-        for (group, count) in self.groups.iter().zip(counts) {
-            group.draw(pass, &mut offset, count);
+        for group in &self.groups {
+            group.draw(pass, &mut offset, group.visible.get());
         }
     }
 
     /// The static shadow bake always sees the full resolution profiles.
     pub(super) fn draw(&self, pass: &mut wgpu::RenderPass<'_>) {
-        if self.groups.iter().all(|group| group.parts.is_empty()) {
+        self.draw_all(pass, false);
+    }
+
+    /// The water pass reuses the same immutable instance buffer. It only
+    /// advances through the coarse index ranges, so no CPU compaction or
+    /// secondary instance upload is needed for the mirror camera.
+    pub(super) fn draw_coarse(&self, pass: &mut wgpu::RenderPass<'_>) {
+        self.draw_all(pass, true);
+    }
+
+    fn draw_all(&self, pass: &mut wgpu::RenderPass<'_>, coarse: bool) {
+        if self.groups.is_empty() {
             return;
         }
         self.bind(pass, &self.all);
         let mut offset = 0;
         for group in &self.groups {
-            group.draw(pass, &mut offset, [group.parts.len(), 0]);
+            let counts = if coarse {
+                [0, group.parts.len()]
+            } else {
+                [group.parts.len(), 0]
+            };
+            group.draw(pass, &mut offset, counts);
         }
     }
 }

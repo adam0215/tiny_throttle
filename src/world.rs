@@ -19,7 +19,7 @@ use std::cell::Cell;
 use std::f32::consts::TAU;
 use wgpu::util::DeviceExt;
 
-pub use blueprint::editor;
+pub use blueprint::{Place, editor};
 pub use environment::probe_half_extents;
 pub use mesh::Model;
 pub const PROBES: [[f32; 4]; 6] = environment::CENTERS;
@@ -84,6 +84,7 @@ struct Uniforms {
     palette: [[f32; 4]; 13],
     lamps: [[f32; 4]; 2],
     effects: [f32; 4],
+    location: [f32; 4],
 }
 
 // Integrate only the elapsed simulation interval. Multiplying the latest RPM
@@ -115,6 +116,7 @@ pub struct World {
     profile_mask: u8,
     queries: Option<wgpu::QuerySet>,
     obstacles: Vec<frottle_flight::Obstacle>,
+    site: blueprint::Site,
     maps: lighting::Maps,
     data: wgpu::BindGroup,
     cast_sun: wgpu::RenderPipeline,
@@ -215,11 +217,12 @@ impl World {
         let quality = previous.map_or(bake_data::Quality::Quality, |w| w.quality);
         let placements = previous.map(|w| w.placements.clone()).unwrap_or_default();
         let assets = frottle_workers::bake::prepare(move || {
-            let mut scene = blueprint::Scene::new();
+            let mut scene = blueprint::Scene::at(settings.place);
             scene.place(&placements);
             let baked = bake_data::for_scene(&scene, settings.sun(), quality, true);
             let wear = decals::bake(&scene);
-            (scene, baked, surfaces::detail(), wear, placements)
+            let site = blueprint::Site::build(&scene);
+            (scene, baked, surfaces::detail(), wear, placements, site)
         });
         let half = device.features().contains(wgpu::Features::SHADER_F16);
         let shader = Self::shader(device, fixed, body);
@@ -236,7 +239,7 @@ impl World {
         let hills = pass("ridge", "peaks");
         let cast = pipeline(device, &shader, "cast_key", None, None);
         let cast_sun = pipeline(device, &shader, "cast_sun", None, None);
-        let (scene, baked, (detail, hit), wear, placements) = assets.finish();
+        let (scene, baked, (detail, hit), wear, placements, site) = assets.finish();
 
         let collisions = Geometry::upload(device, scene.collision_batch());
         let mut sample = mesh::Batch::default();
@@ -247,7 +250,8 @@ impl World {
         let geometry = Geometry::upload(device, scene.batch);
         let mut lighting = Uniforms {
             sun: [0., 0., 1., f32::from(format.has_srgb_suffix())],
-            probes: environment::CENTERS,
+            probes: settings.place.probes(),
+            location: [settings.place as u8 as f32, 0., 0., 0.],
             lamps: blueprint::LAMPS,
             palette: std::array::from_fn(|i| {
                 let mut m = settings;
@@ -311,14 +315,17 @@ impl World {
             stages: baked.report.stages + 1,
         };
         eprintln!(
-            "Blueprint {} · half RGB {half} · materials cached {hit} · GPU work submitted at {:.1} ms",
-            baked.report, stats.elapsed_ms
+            "{} {} · half RGB {half} · materials cached {hit} · GPU work submitted at {:.1} ms",
+            settings.place.name(),
+            baked.report,
+            stats.elapsed_ms
         );
         let glow = bloom::Chain::new(device, &maps, format, width, height);
         Self {
             glow,
             profile_mask: 7,
             queries: None,
+            site,
             obstacles: scene.obstacles,
             maps,
             data,
@@ -415,7 +422,7 @@ impl World {
         final_quality: bool,
     ) -> BakeStats {
         let start = std::time::Instant::now();
-        let mut scene = blueprint::Scene::new();
+        let mut scene = blueprint::Scene::at(self.settings.place);
         scene.place(placements);
         if probes
             .iter()
@@ -429,7 +436,10 @@ impl World {
             bake_data::Quality::Quick
         };
         let data = bake_data::for_scene(&scene, self.settings.sun(), quality, true);
-        if self.placements != placements {
+        if self.placements != placements || self.site.place != self.settings.place {
+            self.site = blueprint::Site::build(&scene);
+            self.lighting.location[0] = f32::from(self.settings.place as u8);
+            self.maps.sky = None;
             self.placements = placements.to_vec();
             self.collisions = Geometry::upload(device, scene.collision_batch());
             self.maps.decals = decals::atlas(device, queue, &scene);
@@ -453,6 +463,14 @@ impl World {
         self.depth = frame_attachment(device, width, height, wgpu::TextureFormat::Depth32Float);
         self.color = frame_attachment(device, width, height, bloom::HDR);
         self.glow = bloom::Chain::new(device, &self.maps, self.format, width, height);
+    }
+
+    pub fn place(&self) -> Place {
+        self.site.place
+    }
+
+    pub fn course(&self) -> frottle_flight::Course<'_> {
+        self.site.course(&self.obstacles)
     }
 
     pub fn boxes(&self) -> &[frottle_flight::Obstacle] {
@@ -518,6 +536,7 @@ impl World {
                 .extend(if studio { 2. } else { f32::from(view.showcase) })
                 .to_array(),
             phase,
+            location: [self.lighting.location[0], view.time, 0., 0.],
             effects: [
                 self.settings.bloom,
                 f32::from(self.profile_mask & 16 != 0),
@@ -826,7 +845,11 @@ fn bake(
         });
         pass.set_pipeline(&pipeline);
         pass.set_bind_group(0, &data, &[]);
-        geometry.draw(&mut pass);
+        if high {
+            geometry.draw(&mut pass);
+        } else {
+            geometry.draw_coarse(&mut pass);
+        }
     }
     queue.submit([encoder.finish()]);
     shadow
