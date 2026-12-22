@@ -311,3 +311,30 @@ impl Geometry {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use glam::camera::rh::{proj::directx, view};
+    #[test]
+    fn launch_culls_offscreen_parts_and_compacts_both_levels_without_allocating() {
+        let scene = crate::world::blueprint::Scene::new();
+        let parts: Vec<_> = scene.batch.surfaces().map(Surface::part).collect();
+        let mut storage = vec![Instance::zeroed(); parts.len()];
+        let eye = Vec3::new(0., 0., 1.5);
+        let vp = directx::perspective(1.35, 16. / 9., 0.007, 1200.)
+            * view::look_to_mat4(eye, Vec3::X, Vec3::Z);
+        let mut counts = [0; 2];
+        let allocations = allocation_counter::measure(|| {
+            let f = Frustum::new(vp.transpose().to_cols_array_2d(), eye.to_array());
+            counts = f.collect(&parts, &mut storage).unwrap_or_default();
+        });
+        let [near, far] = counts;
+        eprintln!(
+            "{} profiles, {near} detailed, {far} simplified",
+            parts.len()
+        );
+        assert_eq!(allocations.count_total, 0);
+        assert!(near > 0 && far > 0 && near + far < parts.len());
+    }
+}

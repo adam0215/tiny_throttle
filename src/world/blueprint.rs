@@ -1,7 +1,9 @@
 //! Metres, Z up. Every solid comes from the same extents as its collision proxy.
 //! Trim is surface decoration only. Keep the centre line clear for the first takeoff.
+mod architecture;
 #[cfg(all(test, feature = "native"))]
 mod inspection;
+mod structure;
 use super::mesh::Batch;
 use frottle_flight::Obstacle;
 use glam::{Quat, Vec3};
@@ -10,7 +12,12 @@ type Paint = [f32; 4];
 
 const ENAMEL: Paint = [0.26, 0.53, 0.84, 0.];
 const STEEL: Paint = [0.18, 0.32, 0.54, 3.];
-const PORCELAIN: Paint = [0.82, 0.91, 0.98, 4.];
+const WHITE: Paint = [0.91, 0.93, 0.96, 4.];
+const ALUMINIUM: Paint = [0.78, 0.81, 0.85, 5.];
+const CONCRETE: Paint = [0.68, 0.71, 0.74, 6.];
+const RUBBER: Paint = [0.11, 0.15, 0.19, 7.];
+const ZINC: Paint = [0.63, 0.67, 0.70, 10.];
+const GLASS: Paint = [0.095, 0.22, 0.31, 15.];
 const SIGNAL: Paint = [1., 0.45, 0.13, 1.];
 const LIGHT: Paint = [0.67, 1., 1., 2.];
 
@@ -66,16 +73,13 @@ impl Scene {
             (44., 36., 3.),
             (50., 42., 7.),
         ] {
-            scene.solid([x, y, d * 0.5], [d, d, d], ENAMEL);
-            scene.trim([x, y, d * 0.8], [d + 0.012, d + 0.012, 0.07], LIGHT);
+            scene.practice_block(x, y, d);
         }
         for y in [-12., -15.] {
-            for x in [15., 23.] {
-                scene.solid([x, y, 0.7], [0.2, 0.2, 1.4], STEEL);
-            }
-            scene.solid([19., y, 1.5], [10., 0.22, 0.2], SIGNAL);
+            scene.rail(y);
         }
         scene.runway_lights();
+        scene.drains();
         scene
     }
 
@@ -86,7 +90,7 @@ impl Scene {
             if at.into_iter().all(f32::is_finite)
                 && size.into_iter().all(|v| v.is_finite() && v > 0.)
             {
-                self.solid(at, size, PORCELAIN);
+                self.solid(at, size, WHITE);
             }
         }
     }
@@ -118,7 +122,12 @@ impl Scene {
         for x in [3., 6., 9., 12., 16., 20., 24., 28.] {
             for y in [-1.4, 1.4] {
                 // Both the surround and the lens sit within 4 mm of the ground.
-                for (diameter, height, paint) in [(0.23, 0.002, STEEL), (0.15, 0.004, LIGHT)] {
+                for (diameter, height, paint) in [
+                    (0.25, 0.001, RUBBER),
+                    (0.216, 0.002, ALUMINIUM),
+                    (0.178, 0.003, GLASS),
+                    (0.137, 0.004, LIGHT),
+                ] {
                     self.batch.cylinder(
                         Vec3::new(x, y, height * 0.5),
                         Vec3::new(diameter, diameter, height),
@@ -134,71 +143,19 @@ impl Scene {
         self.batch.block(at.into(), size.into(), color);
     }
 
-    fn gate(&mut self, x: f32, y: f32, width: f32, height: f32) {
-        for side in [-1., 1.] {
-            let post = y + side * (width * 0.5 + 0.23);
-            self.solid([x, post, height * 0.5], [0.7, 0.46, height], PORCELAIN);
-            self.trim(
-                [x, post, height * 0.88],
-                [0.73, 0.48, height * 0.24],
-                SIGNAL,
-            );
-            self.trim([x, post, 0.35], [0.72, 0.47, 0.7], STEEL);
-            for z in [0.84, 1.06, 1.28] {
-                self.trim([x, post, z], [0.72, 0.47, 0.11], SIGNAL);
+    fn drains(&mut self) {
+        for x in [6., 20., 36., 52.] {
+            for y in [-3.35, 3.35] {
+                self.trim([x, y, 0.001], [1.23, 0.22, 0.002], ZINC);
+                self.trim([x, y, 0.002], [1.18, 0.17, 0.002], RUBBER);
+                for i in -8_i16..=8 {
+                    self.trim(
+                        [x + f32::from(i) * 0.067, y, 0.003],
+                        [0.026, 0.18, 0.003],
+                        STEEL,
+                    );
+                }
             }
-            self.trim(
-                [x, post - side * 0.23, height * 0.58],
-                [0.32, 0.03, height * 0.79],
-                LIGHT,
-            );
-        }
-        self.solid([x, y, height + 0.22], [0.72, width + 0.92, 0.44], SIGNAL);
-        self.trim([x, y, height + 0.18], [0.73, width * 0.4, 0.055], LIGHT);
-    }
-
-    fn tower(&mut self, x: f32, y: f32, h: f32, n: f32) {
-        let mut panel = ENAMEL;
-        panel[3] = 10. + n;
-        self.solid([x, y, h * 0.5], [7., 9., h], panel);
-        for side in [-1., 1.] {
-            for t in [-1., 1.] {
-                self.trim(
-                    [x + t * 3.47, y + side * 4.48, h * 0.5],
-                    [0.15, 0.15, h],
-                    PORCELAIN,
-                );
-            }
-        }
-        for (z, w, paint) in [
-            (h - 0.7, 1.3, SIGNAL),
-            (h - 1.6, 0.15, LIGHT),
-            (2., 0.4, STEEL),
-        ] {
-            self.trim([x, y, z], [7.12, 9.1, w], paint);
-        }
-        for z in [3., 6., 9., 12., 15.] {
-            self.trim([x, y, z], [7.1, 9.1, 0.14], STEEL);
-        }
-    }
-
-    fn deck(&mut self, x: f32, y: f32, levels: u16) {
-        let h = f32::from(levels) * 4.5;
-        for dx in [-9., 0., 9.] {
-            for dy in [-5., 5.] {
-                self.solid([x + dx, y + dy, h * 0.5], [0.6, 0.6, h], PORCELAIN);
-                self.trim([x + dx, y + dy, 1.1], [0.62, 0.62, 0.6], SIGNAL);
-            }
-        }
-        for level in 1..=levels {
-            let z = f32::from(level) * 4.5;
-            self.solid([x, y, z - 0.23], [20., 12., 0.46], STEEL);
-            self.trim(
-                [x, y, z - 0.17],
-                [20.03, 12.03, 0.2],
-                if level == levels { SIGNAL } else { ENAMEL },
-            );
-            self.trim([x, y, z - 0.33], [20.03, 12.03, 0.046], LIGHT);
         }
     }
 }
@@ -214,9 +171,35 @@ mod tests {
     }
 
     #[test]
+    fn visual_details_keep_the_straight_and_power_loop_gaps_open() -> Result<(), &'static str> {
+        let scene = Scene::new();
+        // Sweep across all rendered profiles too. This catches trim accidentally
+        // placed through an opening, even when the collision mesh stayed intact.
+        for part in scene.batch.surfaces() {
+            let half = part.size * 0.5;
+            let bounds = frottle_frame::Bounds::new((-half).into(), half.into())
+                .ok_or("invalid primitive dimensions")?;
+            let local = |p: Vec3| (part.rotation.conjugate() * (p - part.center)).to_array();
+            for (a, b) in [
+                ([0., 0., 1.5], [64., 0., 1.5]),
+                ([7.5, 12., 2.], [7.5, 34., 2.]),
+                ([16.5, 12., 6.5], [16.5, 34., 6.5]),
+                ([40., -22., 42.], [40., -22., 0.2]),
+            ] {
+                assert!(
+                    bounds.entry(local(a.into()), local(b.into())).is_none(),
+                    "blocked by {:?}",
+                    part.center
+                );
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn level_starts_with_an_unobstructed_three_metre_lane() {
         let scene = Scene::new();
-        assert!(scene.obstacles.len() > 60);
+        assert_eq!(scene.obstacles.len(), 74);
         for obstacle in scene.obstacles {
             let min = Vec3::from_array(obstacle.min);
             let max = Vec3::from_array(obstacle.max);
