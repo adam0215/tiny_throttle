@@ -96,7 +96,7 @@ fn soil(i:Field)->@location(0) vec4f{
     let color=tint*mix(vec3f(1.),scan.tint,0.87)*grain;
     let n=normalize(face+vec3f(scan.slope.x,scan.slope.y,0.)*(0.91-0.32*wet));
     let sun=direct_shadow(p,face);
-    let gi=bounce(p+face*0.24,n)*(0.31+0.69*scan.ao);
+    let gi=bounce(p+face*0.24,n)*(0.31+0.69*scan.ao)*foot_light(p,face);
     let base=linear_rgb(min(color,vec3f(1.)))*(1.-wet*0.35);
     let rough=mix(scan.rough,0.21,wet);
     if choices().y!=0u {

@@ -68,6 +68,19 @@ fn surface_uv(k:u32,st:vec2f,dx:vec2f,dy:vec2f,shift:vec2f)->vec2f{
     return st+shift*(0.39*h+0.61*h2);
 }
 
+// Premultiplying support elevation by visibility keeps filtered contact
+// heights stable at the edge of a footprint and over blank texels.
+fn foot_light(p:vec3f,n:vec3f)->vec3f{
+    let uv=p.xy*4./1026.+0.5;
+    if n.z<0.44 || any(abs(uv-0.5)>vec2f(0.499)) {return vec3f(1.);}
+    let a=textureSampleLevel(ground_light,linear_filter,vec2f(uv.x,0.5+uv.y*0.5),0.);
+    let height=dot(a.xy,vec2f(256.,1.))*(64./257.)/max(a.z,0.001)-4.;
+    let gap=height-p.z;
+    let shade=a.z*smoothstep(-0.15,-0.025,gap)*(1.-smoothstep(0.,0.71,gap));
+    let warm=a.w-0.5*a.z;
+    return vec3f(1.)-shade*(vec3f(0.77)-vec3f(0.18,0.035,-0.15)*warm);
+}
+
 fn regional(s:Surface,face:vec3f,id:u32,edit:bool,sample_mode:bool)->vec4f{
     let p=s.point;
     let delta=p-flight.eye_showcase.xyz;
@@ -115,7 +128,7 @@ fn regional(s:Surface,face:vec3f,id:u32,edit:bool,sample_mode:bool)->vec4f{
     var gi=vec3f(0.48,0.56,0.70)+0.23*face.z;
     if !sample_mode {
         sun=direct_shadow(p,face);
-        gi=static_bounce(p,face,face,s.local,s.id);
+        gi=static_bounce(p,face,face,s.local,s.id)*foot_light(p,face);
     }
     let basis=relief_frame(face,dx,dy,px,py);
     let depth=RELIEF_M[scan]*strength;

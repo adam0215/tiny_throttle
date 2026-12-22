@@ -89,14 +89,14 @@ fn grid() -> Vec<u16> {
     result
 }
 
-fn upload(info: &Capture<'_>, label: &str, size: u32, levels: u32, bytes: &[u8]) -> TextureView {
+fn upload(info: &Capture<'_>, label: &str, size: u32, bytes: &[u8]) -> TextureView {
     info.device
         .create_texture_with_data(
             info.queue,
             &TextureDescriptor {
                 label: Some(label),
-                size: extent([size, size, 1]),
-                mip_level_count: levels,
+                size: extent([size, 2 * size, 1]),
+                mip_level_count: 1,
                 sample_count: 1,
                 dimension: TextureDimension::D2,
                 format: TextureFormat::Rgba8Unorm,
@@ -234,7 +234,19 @@ impl Water {
             1,
             TextureUsages::TRANSIENT_ATTACHMENT,
         );
-        let bed = upload(info, "Shore and post distances", 1026, 1, &site.shore.atlas);
+        // Ground contacts and water fields have disjoint footprints in the
+        // same binding. Both are sampled only at the base level.
+        const SIDE: usize = super::mesh::contact::SIZE;
+        let mut atlas = site.shore.atlas.clone();
+        let offset = atlas.len();
+        atlas.resize(offset + SIDE * SIDE * 4, 0);
+        info.geometry.contact_atlas(atlas.split_at_mut(offset).1);
+        let bed = upload(
+            info,
+            "Shore, wake and ground contact",
+            u32::try_from(SIDE).ok()?,
+            &atlas,
+        );
         let build = |name| Mirror::new(info, uniform, name);
         Some(Self {
             image,

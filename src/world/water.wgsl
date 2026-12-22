@@ -67,7 +67,7 @@ struct Swell {
 
 fn shore_sample(p:vec2f,layer:vec2f)->vec4f{
     let uv=clamp(p/flight.water.y+256.,vec2f(0.),vec2f(512.));
-    return textureSampleLevel(ground_light,linear_filter,(uv+0.5+513.*layer)/1026.,0.);
+    return textureSampleLevel(ground_light,linear_filter,(uv+0.5+513.*layer)/vec2f(1026.,2052.),0.);
 }
 
 fn bed_at(p:vec2f)->vec3f{

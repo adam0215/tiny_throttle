@@ -9,6 +9,7 @@ use std::{
     ops::Range,
 };
 pub(super) mod asset;
+pub(super) mod contact;
 mod optimize;
 mod profiles;
 #[path = "scene_packet.rs"]
