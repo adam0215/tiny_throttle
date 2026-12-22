@@ -1,15 +1,16 @@
 use crate::{
     panel::{Control, HEIGHT, Panel, WIDTH},
-    preview::{Angle, Preview},
+    preview::{Angle, Preview, Subject, Workspace},
 };
 use sdl3::{
     event::{Event, WindowEvent},
-    keyboard::Keycode,
+    keyboard::{KeyboardState, Keycode, Scancode},
     mouse::MouseButton,
 };
 
 enum Drag {
     Orbit,
+    Pan,
     Slider(Control),
 }
 
@@ -20,9 +21,51 @@ pub(crate) struct Input {
 }
 
 impl Input {
+    pub(crate) fn travel(&mut self, keys: KeyboardState, dt: f32) {
+        use Scancode::*;
+        let p = &mut self.panel.preview;
+        if p.camera.free && p.subject() == Subject::World {
+            let down = |k| f32::from(keys.is_scancode_pressed(k));
+            let step = dt.min(0.06)
+                * if keys.is_scancode_pressed(LShift) {
+                    32.
+                } else {
+                    9.
+                };
+            p.camera.move_local(
+                (down(D) - down(A)) * step,
+                (down(W) - down(S)) * step,
+                (down(E) - down(Q)) * step,
+            );
+        }
+    }
+
+    fn drop_block(p: &mut Preview, x: f32, y: f32, width: f32, height: f32) {
+        let v = p.view([width, height]);
+        let near = v.vp.inverse().project_point3(glam::Vec3::new(
+            2. * x / width - 1.,
+            1. - 2. * y / height,
+            0.5,
+        ));
+        let ray = (near - v.eye).normalize_or_zero();
+        if ray.z >= -0.001 || v.eye.z <= 0. {
+            return;
+        }
+        let ground = v.eye - ray * (v.eye.z / ray.z);
+        if ground.is_finite() && ground.abs().max_element() <= 100. {
+            let _ = p.placement.add([ground.x, ground.y, 1.5, 3., 3., 3.]);
+        }
+    }
+
     pub(crate) fn event(&mut self, event: Event, (w, h): (u32, u32)) -> bool {
         let left = w as f32 - WIDTH;
         let top = (h as f32 - HEIGHT) * 0.5;
+        let hover =
+            if let Event::MouseButtonDown { x, y, .. } | Event::MouseMotion { x, y, .. } = &event {
+                self.panel.hit(*x - left, *y - top)
+            } else {
+                None
+            };
         let p = &mut self.panel.preview;
         #[expect(
             clippy::wildcard_enum_match_arm,
@@ -52,7 +95,6 @@ impl Input {
             Event::MouseButtonDown {
                 mouse_btn: MouseButton::Left,
                 x,
-                y,
                 clicks,
                 ..
             } => {
@@ -62,23 +104,39 @@ impl Input {
                     } else {
                         self.drag = Some(Drag::Orbit);
                     }
-                } else if let Some(control) = Control::hit(x - left, y - top) {
+                } else if let Some(control) = hover {
                     control.apply(p, x - left);
-                    if matches!(control, Control::Speed | Control::Diameter) {
+                    if matches!(control, Control::Adjust(_)) {
                         self.drag = Some(Drag::Slider(control));
                     }
                 }
             }
-            Event::MouseButtonUp {
-                mouse_btn: MouseButton::Left,
+            Event::MouseButtonDown {
+                mouse_btn: MouseButton::Right,
+                x,
+                y,
                 ..
-            } => self.drag = None,
-            Event::MouseMotion {
-                x, y, xrel, yrel, ..
-            } => {
-                self.panel.hover = Control::hit(x - left, y - top);
+            } if x < left && p.workspace == Workspace::World => {
+                Self::drop_block(p, x, y, left, h as f32)
+            }
+            Event::MouseButtonDown {
+                mouse_btn: MouseButton::Middle,
+                x,
+                ..
+            } if x < left => self.drag = Some(Drag::Pan),
+            Event::MouseButtonUp { .. } => self.drag = None,
+            Event::MouseMotion { x, xrel, yrel, .. } => {
+                self.panel.hover = hover;
                 match self.drag {
                     Some(Drag::Orbit) => p.camera.orbit(xrel, yrel),
+                    Some(Drag::Pan) => {
+                        let speed = match p.subject() {
+                            Subject::Model => 0.0005,
+                            Subject::Swatch => 0.003,
+                            Subject::World => 0.065,
+                        };
+                        p.camera.move_local(-xrel * speed, 0., yrel * speed);
+                    }
                     Some(Drag::Slider(control)) => control.apply(p, x - left),
                     None => (),
                 }
@@ -92,6 +150,9 @@ impl Input {
                 repeat: false,
                 ..
             } => match k {
+                Keycode::F if p.subject() == Subject::World => p.camera.free = !p.camera.free,
+                Keycode::P => p.profile = !p.profile,
+                Keycode::Tab => p.compare(),
                 Keycode::R | Keycode::_1 => p.camera = Angle::ThreeQuarter.into(),
                 Keycode::_2 => p.camera = Angle::Front.into(),
                 Keycode::_3 => p.camera = Angle::Side.into(),
@@ -140,7 +201,7 @@ mod tests {
     fn pinch_zoom_and_double_click_change_only_the_camera() {
         let mut input = Input::default();
         let size = (1180, 720);
-        input.event(down(1020., 360.), size);
+        input.event(down(1020., 307.), size);
         assert!(input.panel.preview.blueprint);
         let before = input.panel.preview;
         input.event(
@@ -164,7 +225,7 @@ mod tests {
     fn orbit_and_slider_keep_their_drag_target_across_the_boundary() {
         let mut input = Input::default();
         let size = (1180, 720);
-        input.event(down(900., 450.), size);
+        input.event(down(810., 450.), size);
         input.event(motion(1080.), size);
         assert_eq!(input.panel.preview.camera.preset, None);
         assert_eq!(input.panel.preview.rpm, 0.);
@@ -181,12 +242,28 @@ mod tests {
             },
             size,
         );
-        input.event(down(1060., 450.), size);
+        input.event(down(1012., 370.), size);
         assert_eq!(input.panel.preview.rpm, 180.);
         input.event(motion(800.), size);
         assert_eq!(input.panel.preview.rpm, 0.);
         assert_eq!(input.panel.preview.camera, camera);
-        input.event(down(1000., 580.), size);
+        input.event(down(1110., 562.), size);
         assert_eq!(input.panel.preview, Preview::default());
+    }
+
+    #[test]
+    fn ground_pick_places_a_visible_block_and_undo_removes_it() {
+        let mut input = Input::default();
+        let size = (1180, 720);
+        input.event(down(1030., 120.), size);
+        assert_eq!(input.panel.preview.workspace, Workspace::World);
+        let mut click = down(422., 360.);
+        if let Event::MouseButtonDown { mouse_btn, .. } = &mut click {
+            *mouse_btn = MouseButton::Right;
+        }
+        input.event(click, size);
+        assert_eq!(input.panel.preview.placement.boxes().len(), 1);
+        input.event(down(1100., 205.), size);
+        assert!(input.panel.preview.placement.boxes().is_empty());
     }
 }

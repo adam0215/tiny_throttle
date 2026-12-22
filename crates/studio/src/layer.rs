@@ -21,8 +21,8 @@ impl Layer {
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("Rune inspector"),
             size: wgpu::Extent3d {
-                width: 480,
-                height: 1096,
+                width: panel::WIDTH_PX * 2,
+                height: panel::HEIGHT_PX * 2,
                 depth_or_array_layers: 1,
             },
             mip_level_count: 1,
@@ -87,14 +87,7 @@ impl Layer {
 
     pub(crate) fn update(&mut self, queue: &wgpu::Queue, panel: Panel) -> Result<(), String> {
         // An orbit, zoom or spinning propeller does not change the panel text.
-        if self.last.is_some_and(|last| {
-            let (a, b) = (last.preview, panel.preview);
-            last.hover == panel.hover
-                && a.camera.preset == b.camera.preset
-                && a.blueprint == b.blueprint
-                && a.diameter == b.diameter
-                && a.rpm == b.rpm
-        }) {
+        if self.last.is_some_and(|last| last.same_layout(panel)) {
             return Ok(());
         }
         self.runtime.update(move |state, tx| {

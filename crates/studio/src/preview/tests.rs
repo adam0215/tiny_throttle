@@ -1,0 +1,86 @@
+use super::*;
+
+#[test]
+fn presets_keep_all_rotor_discs_visible() {
+    for angle in [Angle::ThreeQuarter, Angle::Front, Angle::Side, Angle::Top] {
+        for size in [[520., 900.], [940., 720.], [1450., 560.]] {
+            let v = Camera::from(angle).view(size, Subject::Model, false);
+            for x in [-0.075, 0.075] {
+                for y in [-0.084, 0.084] {
+                    for i in 0..36 {
+                        let (sin, cos) = (i as f32 * TAU / 36.).sin_cos();
+                        let tip = Vec3::new(x + 0.0635 * cos, y + 0.0635 * sin, 0.02);
+                        let ndc = (v.vp * v.body).project_point3(tip);
+                        assert!(
+                            ndc.is_finite() && ndc.truncate().abs().max_element() < 1.,
+                            "{angle:?} {size:?} {ndc}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn commands_are_absolute_and_invalid_input_preserves_the_view() -> Result<(), String> {
+    let mut p = Preview::default();
+    p.command("orbit 90 -90")?;
+    p.command("zoom 2")?;
+    p.command("rpm 60")?;
+    p.advance(0.25);
+    assert!((p.phase - FRAC_PI_2).abs() < 1e-5);
+    p.command("phase 45")?;
+    p.advance(1.);
+    assert!((p.phase - FRAC_PI_2 * 0.5).abs() < 1e-5);
+    let before = p;
+    for cmd in [
+        "orbit 30 NaN",
+        "rpm -1",
+        "zoom inf",
+        "diameter 0",
+        "scene x",
+    ] {
+        assert!(p.command(cmd).is_err());
+        assert_eq!(p, before);
+    }
+    p.command("reset")?;
+    assert_eq!(p, Preview::default());
+    Ok(())
+}
+
+#[test]
+fn edit_script_is_atomic_and_round_trips_scene_settings() -> Result<(), String> {
+    let mut p = Preview::default();
+    p.command("workspace material; material steel; set wear 0.6; workspace world; place 4 3 2 2 2 4; sun 54 11; set temperature 4200; reflection single; debug normals; stochastic on")?;
+    let before = p;
+    assert!(
+        p.command("set temperature 5500; place 8 8 1 4 4 -2")
+            .is_err()
+    );
+    assert_eq!(p, before);
+    let mut restored = Preview::default();
+    restored.command(&p.export())?;
+    assert_eq!(restored.settings, p.settings);
+    assert_eq!(restored.placement, p.placement);
+    assert_eq!(restored.workspace, p.workspace);
+    Ok(())
+}
+
+#[test]
+fn free_look_keeps_eye_fixed_and_comparison_preserves_camera() -> Result<(), String> {
+    let mut p = Preview::default();
+    p.command("fly 4 7 3 45 12; bookmark save a; reference; set exposure 1.8")?;
+    let eye = Vec3::new(4., 7., 3.);
+    p.camera.orbit(120., 22.);
+    let view = p.view([960., 720.]);
+    assert!(view.eye.abs_diff_eq(eye, 0.0001));
+    let before = p.camera;
+    p.command("workspace lighting; compare")?;
+    assert_eq!(p.settings.exposure, 1.);
+    assert_eq!(before, p.camera);
+    p.command("compare; bookmark recall a")?;
+    assert_eq!(p.settings.exposure, 1.8);
+    assert_ne!(before, p.camera);
+    Ok(())
+}

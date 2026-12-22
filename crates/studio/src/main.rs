@@ -1,4 +1,5 @@
 mod input;
+mod inspector;
 mod layer;
 mod panel;
 mod preview;
@@ -7,7 +8,7 @@ mod rehearsal;
 use frottle_workers::studio::{self, Action};
 use input::Input;
 use layer::Layer;
-use preview::{HELP, STOCK_MM};
+use preview::HELP;
 use std::time::Instant;
 use tiny_throttle::world::{Model, World};
 
@@ -17,8 +18,8 @@ fn main() -> Result<(), Error> {
     let command = std::env::args().skip(1).collect::<Vec<_>>().join(" ");
     match command.as_str() {
         "" => run()?,
-        "render" => rehearsal::render(&command)?,
-        s if s.starts_with("render ") => rehearsal::render(s)?,
+        "render" | "proof" => rehearsal::render(&command)?,
+        s if s.starts_with("render ") || s.starts_with("proof ") => rehearsal::render(s)?,
         "--help" | "help" => println!("{HELP}"),
         _ => println!("{}", studio::send(&command)?),
     }
@@ -35,7 +36,7 @@ fn run() -> Result<(), Error> {
         .position_centered()
         .resizable()
         .build()?;
-    window.set_minimum_size(760, 560)?;
+    window.set_minimum_size(840, 640)?;
     let mut events = sdl.event_pump()?;
     let instance = wgpu::Instance::default();
     let mut surface = tiny_throttle::surface(&instance, &window)?;
@@ -54,13 +55,15 @@ fn run() -> Result<(), Error> {
     let mut world = World::new(&device, &queue, config.format, w, h);
     let mut layer = Layer::new(&device, config.format);
     let mut input = Input::default();
+    let mut stats = inspector::Inspector::default();
     let mut revision = 0;
     let mut dirty = true;
     let mut previous = Instant::now();
 
     loop {
         let now = Instant::now();
-        input.panel.preview.advance((now - previous).as_secs_f32());
+        let elapsed = now - previous;
+        input.panel.preview.advance(elapsed.as_secs_f32());
         previous = now;
         let old = input.panel;
         for event in events.poll_iter() {
@@ -69,7 +72,11 @@ fn run() -> Result<(), Error> {
                 return Ok(());
             }
         }
+        if window.has_input_focus() {
+            input.travel(events.keyboard_state(), elapsed.as_secs_f32());
+        }
         let mut capture = None;
+        let mut reply_after_sync = None;
         if let Ok(request) = requests.try_recv() {
             let p = &mut input.panel.preview;
             let response = match request.action {
@@ -80,6 +87,10 @@ fn run() -> Result<(), Error> {
                 Action::Command(cmd) if cmd == "capture" => {
                     capture = Some(request.reply.clone());
                     None
+                }
+                Action::Command(cmd) if cmd == "export" => {
+                    let _ = request.reply.send(Ok(p.export()));
+                    continue;
                 }
                 Action::Command(cmd) => Some(p.command(&cmd)),
                 Action::Model(data) => Some(
@@ -93,11 +104,24 @@ fn run() -> Result<(), Error> {
                 ),
             };
             if let Some(result) = response {
-                let _ = request.reply.send(result.map(|()| p.state(revision)));
+                reply_after_sync = Some((request.reply, result));
             }
         }
+        stats.sync(
+            &mut world,
+            &device,
+            &queue,
+            &old.preview,
+            &mut input.panel.preview,
+        );
+        input.panel.readout = stats.readout;
         let p = input.panel.preview;
-        dirty |= input.panel != old || p.rpm > 0.;
+        if let Some((reply, result)) = reply_after_sync {
+            let _ = reply.send(result.map(|()| stats.report(&p, revision)));
+        }
+        dirty |= input.panel != old
+            || p.profile
+            || (p.rpm > 0. && p.subject() == preview::Subject::Model);
         let (width, height) = window.size_in_pixels();
         if width == 0 || height == 0 || (!dirty && capture.is_none()) {
             sdl3::timer::delay(24);
@@ -109,11 +133,10 @@ fn run() -> Result<(), Error> {
             surface.configure(&device, &config);
             world.resize(&device, width, height);
         }
-        world.set_prop_scale(p.diameter / STOCK_MM);
         layer.update(&queue, input.panel)?;
         let panel_width = (panel::WIDTH * width as f32 / window.size().0 as f32).round();
         let viewport = [width as f32 - panel_width, height as f32];
-        let view = p.camera.view(viewport, p.blueprint);
+        let view = p.view(viewport);
         let draw = |texture: &wgpu::Texture| {
             let target = texture.create_view(&Default::default());
             let mut encoder = device.create_command_encoder(&Default::default());
@@ -148,7 +171,11 @@ fn run() -> Result<(), Error> {
         use wgpu::CurrentSurfaceTexture as Current;
         match surface.get_current_texture() {
             Current::Success(frame) | Current::Suboptimal(frame) => {
+                let start = Instant::now();
                 draw(&frame.texture);
+                if p.profile && old.preview.profile {
+                    stats.frame(elapsed, start.elapsed());
+                }
                 queue.present(frame);
                 dirty = false;
             }

@@ -15,7 +15,25 @@ use std::{
 };
 
 const SOCKET: &str = "target/frottle-studio.sock";
+const SCENE: &str = "target/studio.scene";
+const EDIT: &str = "target/studio.edit";
 const TIMEOUT: Duration = Duration::from_secs(90);
+
+fn read_script(path: &str) -> io::Result<String> {
+    let mut text = String::new();
+    fs::File::open(path)?
+        .take(65_537)
+        .read_to_string(&mut text)?;
+    if text.len() > 65_536 {
+        return Err(io::Error::other("Studio edit exceeds 64 KiB"));
+    }
+    // Files are data edits, never socket instructions like capture or quit.
+    Ok(format!("apply {text}"))
+}
+
+pub fn saved_scene() -> io::Result<String> {
+    read_script(SCENE)
+}
 
 pub fn export(bytes: &[u8]) -> io::Result<()> {
     io::stdout().write_all(bytes)
@@ -99,10 +117,16 @@ fn serve(mut stream: UnixStream, tx: &Sender<Request>) -> io::Result<()> {
     if command.is_empty() {
         return Ok(());
     }
-    let result = if command == "reload" {
-        compile_model(tx)
-    } else {
-        dispatch(tx, Action::Command(command))
+    let result = match command.as_str() {
+        "reload" => compile_model(tx),
+        "save" => dispatch(tx, Action::Command("export".into())).and_then(|text| {
+            fs::write(SCENE, text).map_err(|e| e.to_string())?;
+            Ok(SCENE.into())
+        }),
+        "load" => saved_scene()
+            .map_err(|e| e.to_string())
+            .and_then(|text| dispatch(tx, Action::Command(text))),
+        _ => dispatch(tx, Action::Command(command)),
     };
     match result {
         Ok(s) => write!(stream, "OK {s}"),
@@ -124,8 +148,24 @@ pub fn start() -> io::Result<Receiver<Request>> {
     let watch = tx.clone();
     thread::spawn(move || {
         let mut last = modified();
+        let edit_time = || fs::metadata(EDIT).ok()?.modified().ok();
+        let mut edited = edit_time();
         loop {
             thread::sleep(Duration::from_millis(400));
+            let edit = edit_time();
+            if edit != edited {
+                edited = edit;
+                if edit.is_some() {
+                    thread::sleep(Duration::from_millis(120));
+                    if edit_time() == edit
+                        && let Err(error) = read_script(EDIT)
+                            .map_err(|e| e.to_string())
+                            .and_then(|text| dispatch(&watch, Action::Command(text)))
+                    {
+                        eprintln!("Keeping previous preview. {error}");
+                    }
+                }
+            }
             let next = modified();
             if next != last && next.is_some() {
                 last = next;
