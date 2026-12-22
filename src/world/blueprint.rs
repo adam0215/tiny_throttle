@@ -1,5 +1,7 @@
 //! Metres, Z up. Every solid comes from the same extents as its collision proxy.
 //! Trim is surface decoration only. Keep the centre line clear for the first takeoff.
+#[cfg(all(test, feature = "native"))]
+mod inspection;
 use super::mesh::Batch;
 use frottle_flight::Obstacle;
 use glam::{Quat, Vec3};
@@ -75,6 +77,28 @@ impl Scene {
         }
         scene.runway_lights();
         scene
+    }
+
+    pub(super) fn place(&mut self, placements: &[[f32; 6]]) {
+        for &[x, y, z, w, d, h] in placements {
+            let at = [x, y, z];
+            let size = [w, d, h];
+            if at.into_iter().all(f32::is_finite)
+                && size.into_iter().all(|v| v.is_finite() && v > 0.)
+            {
+                self.solid(at, size, PORCELAIN);
+            }
+        }
+    }
+
+    pub(super) fn collision_batch(&self) -> Batch {
+        let mut batch = Batch::default();
+        for b in &self.obstacles {
+            let min = Vec3::from_array(b.min);
+            let max = Vec3::from_array(b.max);
+            batch.block((min + max) * 0.5, max - min, SIGNAL);
+        }
+        batch
     }
 
     fn solid(&mut self, at: [f32; 3], size: [f32; 3], color: Paint) {

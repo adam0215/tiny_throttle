@@ -1,10 +1,14 @@
 //! Shared unit meshes. Every instance stores three affine rows and a material.
 use bytemuck::{Pod, Zeroable};
 
+use frottle_frame::{Bounds, Frustum, Part};
 use glam::{Mat4, Quat, Vec3};
+use std::{cell::RefCell, ops::Range};
+mod profiles;
 use wgpu::util::DeviceExt;
 
-const VERTEX: [wgpu::VertexAttribute; 2] = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3];
+const VERTEX: [wgpu::VertexAttribute; 3] =
+    wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 6=> Float32x4];
 const INSTANCE: [wgpu::VertexAttribute; 4] = wgpu::vertex_attr_array![
     2 => Float32x4, 3 => Float32x4, 4 => Float32x4, 5 => Float32x4
 ];
@@ -29,6 +33,7 @@ pub(super) fn layouts() -> [Option<wgpu::VertexBufferLayout<'static>>; 2] {
 struct Vertex {
     position: [f32; 3],
     normal: [f32; 3],
+    bevel: [f32; 4],
 }
 
 impl Vertex {
@@ -36,50 +41,9 @@ impl Vertex {
         Self {
             position: position.to_array(),
             normal: normal.to_array(),
+            bevel: [0.; 4],
         }
     }
-}
-
-fn cube() -> Vec<Vertex> {
-    let mut vertices = Vec::new();
-    for (u, v) in [(Vec3::X, Vec3::Y), (Vec3::Y, Vec3::Z), (Vec3::Z, Vec3::X)] {
-        for sign in [-1., 1.] {
-            let v = sign * v;
-            let n = u.cross(v);
-            for (x, y) in [
-                (-1., -1.),
-                (1., -1.),
-                (1., 1.),
-                (-1., -1.),
-                (1., 1.),
-                (-1., 1.),
-            ] {
-                vertices.push(Vertex::new((n + u * x + v * y) * 0.5, n));
-            }
-        }
-    }
-    vertices
-}
-
-fn cylinder() -> Vec<Vertex> {
-    let mut vertices = Vec::new();
-    let axis = |step: u16| {
-        let (y, x) = (f32::from(step) * std::f32::consts::TAU / 16.).sin_cos();
-        Vec3::new(x, y, 0.)
-    };
-    for step in 0..16 {
-        let a = axis(step);
-        let b = axis(step + 1);
-        for (n, z) in [(a, -1.), (b, -1.), (b, 1.), (a, -1.), (b, 1.), (a, 1.)] {
-            vertices.push(Vertex::new((n + Vec3::Z * z) * 0.5, n));
-        }
-        for (n, u, v) in [(Vec3::Z, a, b), (Vec3::NEG_Z, b, a)] {
-            for p in [Vec3::ZERO, u, v] {
-                vertices.push(Vertex::new((n + p) * 0.5, n));
-            }
-        }
-    }
-    vertices
 }
 
 #[repr(C)]
@@ -103,21 +67,68 @@ impl Instance {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Shape {
+    Block,
+    Cylinder,
+    Sphere,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Surface {
+    pub center: Vec3,
+    pub size: Vec3,
+    pub rotation: Quat,
+    pub paint: [f32; 4],
+    pub cylinder: bool,
+    shape: Shape,
+}
+
 #[derive(Default)]
 pub(super) struct Batch {
-    buildings: Vec<Instance>,
-    fixtures: Vec<Instance>,
+    surfaces: Vec<Surface>,
 }
 
 impl Batch {
+    pub(super) fn surfaces(&self) -> impl Iterator<Item = Surface> + '_ {
+        self.surfaces.iter().copied()
+    }
+
     pub(super) fn block(&mut self, center: Vec3, size: Vec3, paint: [f32; 4]) {
-        self.buildings
-            .push(Instance::new(center, size, Quat::IDENTITY, paint));
+        self.oriented(center, size, Quat::IDENTITY, paint);
+    }
+
+    pub(super) fn oriented(&mut self, center: Vec3, size: Vec3, rotation: Quat, paint: [f32; 4]) {
+        self.surfaces.push(Surface {
+            center,
+            size,
+            rotation,
+            paint,
+            cylinder: false,
+            shape: Shape::Block,
+        });
     }
 
     pub(super) fn cylinder(&mut self, center: Vec3, size: Vec3, rotation: Quat, paint: [f32; 4]) {
-        self.fixtures
-            .push(Instance::new(center, size, rotation, paint));
+        self.surfaces.push(Surface {
+            center,
+            size,
+            rotation,
+            paint,
+            cylinder: true,
+            shape: Shape::Cylinder,
+        });
+    }
+
+    pub(super) fn sphere(&mut self, center: Vec3, size: Vec3, paint: [f32; 4]) {
+        self.surfaces.push(Surface {
+            center,
+            size,
+            rotation: Quat::IDENTITY,
+            paint,
+            cylinder: false,
+            shape: Shape::Sphere,
+        });
     }
 }
 
@@ -128,53 +139,175 @@ mod optics;
 mod rotor;
 pub use model::Model;
 
-struct Primitives {
-    vertices: wgpu::Buffer,
-    instances: wgpu::Buffer,
-    count: u32,
-    copies: u32,
-}
-
-impl Primitives {
-    fn upload(device: &wgpu::Device, vertices: &[Vertex], instances: &[Instance]) -> Self {
-        let buffer = |contents| {
-            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("Blueprint instance batch"),
-                contents,
-                usage: wgpu::BufferUsages::VERTEX,
-            })
+impl Surface {
+    fn part(self) -> Part<Instance> {
+        let payload = Instance::new(self.center, self.size, self.rotation, self.paint);
+        let half = Vec3::from_array(
+            payload
+                .rows
+                .map(|[a, b, c, _]| (a.abs() + b.abs() + c.abs()) * 0.5),
+        );
+        let bounds = Bounds::new(
+            (self.center - half).to_array(),
+            (self.center + half).to_array(),
+        )
+        .unwrap_or_else(|| unreachable!("finite authored geometry"));
+        let [mut x, mut y, mut z] = self.size.to_array();
+        if x > y {
+            std::mem::swap(&mut x, &mut y);
+        }
+        if y > z {
+            std::mem::swap(&mut y, &mut z);
+        }
+        // Two dimensions below half a pixel can retire together. Keep long,
+        // narrow silhouettes by sorting on the middle dimension, not thickness.
+        let width = x.max(y);
+        let detail_m = match self.shape {
+            Shape::Block => (self.size.min_element() * 0.16).min(0.018) * 1700.,
+            Shape::Cylinder => width * 70.,
+            Shape::Sphere => width * 160.,
         };
-        Self {
-            vertices: buffer(bytemuck::cast_slice(vertices)),
-            instances: buffer(bytemuck::cast_slice(instances)),
-
-            count: u32::try_from(vertices.len()).unwrap_or_default(),
-            copies: u32::try_from(instances.len()).unwrap_or_default(),
+        Part {
+            bounds,
+            detail_m,
+            limit_m: (width * 1600.).clamp(10., 800.),
+            payload,
         }
     }
+}
 
-    fn draw(&self, pass: &mut wgpu::RenderPass<'_>) {
-        pass.set_vertex_buffer(0, self.vertices.slice(..));
-        pass.set_vertex_buffer(1, self.instances.slice(..));
-        pass.draw(0..self.count, 0..self.copies);
+struct Group {
+    parts: Vec<Part<Instance>>,
+    indices: [Range<u32>; 2],
+}
+
+impl Group {
+    fn draw(&self, pass: &mut wgpu::RenderPass<'_>, offset: &mut u32, counts: [usize; 2]) {
+        for (indices, count) in self.indices.iter().zip(counts) {
+            if count != 0 {
+                let end = *offset
+                    + u32::try_from(count)
+                        .unwrap_or_else(|_| unreachable!("bounded instance buffer"));
+                pass.draw_indexed(indices.clone(), 0, *offset..end);
+                *offset = end;
+            }
+        }
     }
 }
 
 pub(super) struct Geometry {
-    boxes: Primitives,
-    cylinders: Primitives,
+    vertices: wgpu::Buffer,
+    indices: wgpu::Buffer,
+    all: wgpu::Buffer,
+    visible: wgpu::Buffer,
+    groups: [Group; 3],
+    scratch: RefCell<Box<[Instance]>>,
 }
 
 impl Geometry {
     pub(super) fn upload(device: &wgpu::Device, batch: Batch) -> Self {
+        let mut profiles = profiles::Profiles::default();
+        let groups = [Shape::Block, Shape::Cylinder, Shape::Sphere].map(|shape| {
+            let parts: Vec<_> = batch
+                .surfaces()
+                .filter(|s| s.shape == shape)
+                .map(Surface::part)
+                .collect();
+            let indices = [true, false].map(|near| {
+                if parts.is_empty() {
+                    0..0
+                } else {
+                    profiles.profile(shape, near)
+                }
+            });
+            Group { parts, indices }
+        });
+        let mut scratch: Box<[_]> = groups
+            .iter()
+            .flat_map(|group| group.parts.iter().map(|p| p.payload))
+            .collect();
+        if scratch.is_empty() {
+            scratch = Box::new([Instance::zeroed()]);
+        }
+        let buffer = |contents, usage| {
+            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("Precision Lab instances"),
+                contents,
+                usage,
+            })
+        };
+        let all = buffer(bytemuck::cast_slice(&scratch), wgpu::BufferUsages::VERTEX);
+        let visible = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Visible Precision Lab instances"),
+            size: all.size(),
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         Self {
-            boxes: Primitives::upload(device, &cube(), &batch.buildings),
-            cylinders: Primitives::upload(device, &cylinder(), &batch.fixtures),
+            vertices: buffer(
+                bytemuck::cast_slice(&profiles.vertices),
+                wgpu::BufferUsages::VERTEX,
+            ),
+            indices: buffer(
+                bytemuck::cast_slice(&profiles.indices),
+                wgpu::BufferUsages::INDEX,
+            ),
+            groups,
+            all,
+            visible,
+            scratch: RefCell::new(scratch),
         }
     }
 
+    fn bind(&self, pass: &mut wgpu::RenderPass<'_>, instances: &wgpu::Buffer) {
+        pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint16);
+        pass.set_vertex_buffer(0, self.vertices.slice(..));
+        pass.set_vertex_buffer(1, instances.slice(..));
+    }
+
+    pub(super) fn draw_visible(
+        &self,
+        queue: &wgpu::Queue,
+        pass: &mut wgpu::RenderPass<'_>,
+        view: &super::View,
+    ) {
+        let f = Frustum::new(view.vp.transpose().to_cols_array_2d(), view.eye.to_array());
+        let mut scratch = self.scratch.borrow_mut();
+        let mut remaining = &mut scratch[..];
+        let counts = self.groups.each_ref().map(|group| {
+            let count = f
+                .collect(&group.parts, remaining)
+                .unwrap_or_else(|_| unreachable!("one scratch slot per instance"));
+            let [near, far] = count;
+            remaining = std::mem::take(&mut remaining).split_at_mut(near + far).1;
+            count
+        });
+        let free = remaining.len();
+        let used = scratch.len() - free;
+        if used == 0 {
+            return;
+        }
+        queue.write_buffer(
+            &self.visible,
+            0,
+            bytemuck::cast_slice(scratch.split_at(used).0),
+        );
+        self.bind(pass, &self.visible);
+        let mut offset = 0;
+        for (group, count) in self.groups.iter().zip(counts) {
+            group.draw(pass, &mut offset, count);
+        }
+    }
+
+    /// The static shadow bake always sees the full resolution profiles.
     pub(super) fn draw(&self, pass: &mut wgpu::RenderPass<'_>) {
-        self.boxes.draw(pass);
-        self.cylinders.draw(pass);
+        if self.groups.iter().all(|group| group.parts.is_empty()) {
+            return;
+        }
+        self.bind(pass, &self.all);
+        let mut offset = 0;
+        for group in &self.groups {
+            group.draw(pass, &mut offset, [group.parts.len(), 0]);
+        }
     }
 }
