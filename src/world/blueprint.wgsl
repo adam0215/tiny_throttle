@@ -325,7 +325,7 @@ fn ground(p:vec2f,aa:vec2f,ray:vec3f,distance:f32,dx:vec2f,dy:vec2f) -> vec3f {
     let gi=mix(vec4f(0.,0.,0.,1.),light,field_weight(uv)*flight.air.y);
     let indirect=vec3f(0.39,0.54,0.76)*(0.29+0.71*gi.a)+gi.rgb*1.36;
     let point=vec3f(p,0.);
-    let sun=direct_shadow(point,vec3f(0.,0.,1.));
+    let sun=floor_shadow(point,uv);
     let bump=(grain.xy-0.5)*0.047+(broad.xy-0.5)*0.009;
     let n=normalize(vec3f(bump*select(1.,flight.texture.y,edit),1.));
     let variation=0.91+0.14*tile_value+wear*((grain.w-0.5)*0.42+(broad.w-0.5)*0.3);

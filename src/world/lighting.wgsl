@@ -9,6 +9,8 @@
 @group(0) @binding(12) var tony:texture_3d<f32>;
 @group(0) @binding(13) var silhouette:texture_depth_2d;
 
+@group(0) @binding(14) var floor_sun:texture_2d<f32>;
+
 fn neutral(c:vec3f)->vec3f{
     // Khronos PBR Neutral shoulder and highlight desaturation.
     let low=min(min(c.r,c.g),c.b);
@@ -76,17 +78,17 @@ fn airframe_visibility(p:vec3f)->f32 {
     return mix(0.25*a,1.,smoothstep(0.501,0.54,s.z));
 }
 
-fn direct_shadow(p:vec3f,n:vec3f)->f32{
+fn static_shadow(p:vec3f,n:vec3f,softness:f32)->f32{
     let uvz=(flight.light*vec4f(p+n*0.012,1.)).xyz;
     let edge=max(abs(uvz.x),abs(uvz.y));
     if edge>=1. {return 1.;}
     let uv=uvz.xy*vec2f(0.5,-0.5)+0.5;
     let z=uvz.z-0.000055;
     var visible=textureSampleCompareLevel(atlas,filtering,uv,z);
-    if flight.air.z>0. {
+    if softness>0. {
         let dim=textureDimensions(atlas);
         let blocker=textureLoad(atlas,vec2i(uv*vec2f(dim)),0);
-        let w=clamp((z-blocker)*409.*0.00465,0.044,0.24)*flight.air.z/vec2f(216.,184.);
+        let w=clamp((z-blocker)*409.*0.00465,0.044,0.24)*softness/vec2f(216.,184.);
         let a=vec2f(0.91,0.38)*w;
         let b=vec2f(-0.38,0.91)*w;
         visible=(visible*2.+textureSampleCompareLevel(atlas,filtering,uv+a,z)
@@ -94,7 +96,27 @@ fn direct_shadow(p:vec3f,n:vec3f)->f32{
             +textureSampleCompareLevel(atlas,filtering,uv+b,z)
             +textureSampleCompareLevel(atlas,filtering,uv-b,z))/6.;
     }
-    return mix(visible,1.,smoothstep(0.965,1.,edge))*airframe_visibility(p);
+    return mix(visible,1.,smoothstep(0.965,1.,edge));
+}
+
+fn direct_shadow(p:vec3f,n:vec3f)->f32{
+    return static_shadow(p,n,flight.air.z)*airframe_visibility(p);
+}
+
+// Resolve the PCF kernel once for the largest receiver. The moving silhouette
+// stays independent and Studio can still scrub penumbra width live.
+@fragment
+fn resolve_floor(i:Mip)->@location(0) f32{
+    let uv=i.uv*vec2f(0.5,-0.5)+0.5;
+    let p=vec3f(uv*192.-vec2f(80.,96.),0.);
+    return static_shadow(p,vec3f(0.,0.,1.),1.);
+}
+
+fn floor_shadow(p:vec3f,uv:vec2f)->f32{
+    if flight.air.z!=1. || any(abs(uv-0.5)>vec2f(0.499)) {
+        return direct_shadow(p,vec3f(0.,0.,1.));
+    }
+    return textureSampleLevel(floor_sun,linear_filter,uv,0.).x*airframe_visibility(p);
 }
 
 fn fresnel(c:f32,f0:vec3f)->vec3f{

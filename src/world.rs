@@ -548,7 +548,12 @@ fn pipeline(
         Depth::Camera
     };
     let screen = matches!(vertex, "screen" | "reduce");
-    let capture = fragment.is_some_and(|(_, f)| f == wgpu::TextureFormat::Rgba16Float);
+    let capture = fragment.is_some_and(|(_, f)| {
+        matches!(
+            f,
+            wgpu::TextureFormat::Rgba16Float | wgpu::TextureFormat::R8Unorm
+        )
+    });
     let buffers = mesh::layouts();
     let aircraft = matches!(vertex, "craft" | "cast_key" | "cast_sun");
     let parts = [Some(mesh::model::layout())];
@@ -580,23 +585,25 @@ fn pipeline(
             }),
             ..Default::default()
         },
-        depth_stencil: (!matches!(fragment, Some(("atmosphere" | "prefilter", _)))).then_some(
-            wgpu::DepthStencilState {
-                format: wgpu::TextureFormat::Depth32Float,
-                depth_write_enabled: Some(!screen),
-                depth_compare: Some(depth.comparison()),
-                bias: if fragment.is_none() {
-                    wgpu::DepthBiasState {
-                        constant: 2,
-                        slope_scale: 1.6,
-                        clamp: 0.,
-                    }
-                } else {
-                    Default::default()
-                },
-                stencil: Default::default(),
+        depth_stencil: (!matches!(
+            fragment,
+            Some(("atmosphere" | "prefilter" | "resolve_floor", _))
+        ))
+        .then_some(wgpu::DepthStencilState {
+            format: wgpu::TextureFormat::Depth32Float,
+            depth_write_enabled: Some(!screen),
+            depth_compare: Some(depth.comparison()),
+            bias: if fragment.is_none() {
+                wgpu::DepthBiasState {
+                    constant: 2,
+                    slope_scale: 1.6,
+                    clamp: 0.,
+                }
+            } else {
+                Default::default()
             },
-        ),
+            stencil: Default::default(),
+        }),
         multisample: wgpu::MultisampleState {
             count: if fragment.is_some() && !capture {
                 SAMPLES

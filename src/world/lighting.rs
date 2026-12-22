@@ -33,7 +33,7 @@ impl Uniforms {
 
 pub(super) fn layout(device: &Device) -> BindGroupLayout {
     use TextureViewDimension as View;
-    let entries = (0..=13)
+    let entries = (0..=14)
         .map(|binding| {
             let depth = matches!(binding, 1 | 3 | 13);
             let ty = match binding {
@@ -147,6 +147,7 @@ impl Maps {
         }
         let (_, sky) = self.sky.get_or_insert_with(|| (signature, capture.sky()));
         let probes = capture.probes(sky);
+        let floor_sun = capture.floor(&self.uniform);
         let upload = |label, dims, dimension, bytes: &[u8]| {
             device
                 .create_texture_with_data(
@@ -202,6 +203,7 @@ impl Maps {
             T(sky),
             T(tony),
             T(&self.silhouette),
+            T(&floor_sun),
         ];
         let entries = (0..)
             .zip(resources)

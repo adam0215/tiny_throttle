@@ -120,6 +120,48 @@ impl Capture<'_> {
         })
     }
 
+    pub(super) fn floor(&self, uniform: &Buffer) -> TextureView {
+        let size = if self.quality { 3072 } else { 1536 };
+        let format = TextureFormat::R8Unorm;
+        let floor = texture(
+            self.device,
+            size,
+            size,
+            format,
+            1,
+            TextureUsages::TEXTURE_BINDING,
+        );
+        let shader = pipeline(
+            self.device,
+            self.shader,
+            "reduce",
+            Some(("resolve_floor", format)),
+            None,
+        );
+        let bind = group(
+            self.device,
+            &shader,
+            &[
+                (0, uniform.as_entire_binding()),
+                (1, BindingResource::TextureView(self.atlas)),
+                (2, BindingResource::Sampler(self.comparison)),
+            ],
+        );
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        {
+            let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
+                label: Some("Filter sunlight on epoxy"),
+                color_attachments: &[color(&floor)],
+                ..Default::default()
+            });
+            pass.set_pipeline(&shader);
+            pass.set_bind_group(0, &bind, &[]);
+            pass.draw(0..3, 0..1);
+        }
+        self.queue.submit([encoder.finish()]);
+        floor
+    }
+
     pub(super) fn sky(&self) -> TextureView {
         let sky = cube(
             self.device,
