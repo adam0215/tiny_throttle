@@ -4,6 +4,7 @@ mod bricks;
 mod charts;
 mod field;
 mod light;
+mod partitions;
 mod reflections;
 mod volume;
 pub(super) use reflections::{LIMIT, Reflections};
@@ -182,7 +183,9 @@ fn generate(scene: &Scene, sun: Vec3, quality: Quality, cache: Option<&Cache>) -
     floor_key.write(b"contact-v4");
     floor_key.write_u32(grid.floor);
     let mut material = DefaultHasher::new();
-    material.write(b"diffuse-v7");
+    material.write(b"diffuse-v8");
+    let columns = light::columns(grid);
+    material.write(bytemuck::cast_slice(&columns));
     for solid in &solids {
         let color = solid.color.to_array();
         if !solid.lamp {
@@ -215,7 +218,7 @@ fn generate(scene: &Scene, sun: Vec3, quality: Quality, cache: Option<&Cache>) -
     });
     let sky = direction.split_off(4 * count);
     let irradiance = stages.resolve(2, material.finish(), 4 * count, |_| {
-        light::bounce(grid, &solids, &sky, sun, quality)
+        light::bounce(grid, &columns, &solids, &sky, sun, quality)
     });
     // A cached composite already contains the intermediate contact term.
     // Only read that file when the sun or incident light actually changed.
@@ -226,14 +229,14 @@ fn generate(scene: &Scene, sun: Vec3, quality: Quality, cache: Option<&Cache>) -
         light::compose(grid, &irradiance, contact)
     });
     let mut local = DefaultHasher::new();
-    local.write(b"near-field-v4");
+    local.write(b"near-field-v5");
     local.write_u64(material.finish());
     local.write_u32(bricks.intervals);
     local.write(bytemuck::bytes_of(&scene.place.starts()));
     let near_light = stages.resolve(5, local.finish(), bricks.size(), |_| {
         bricks.build(grid, &solids, &irradiance)
     });
-    local.write(b"packed-atlas-v3");
+    local.write(b"packed-atlas-v4");
     local.write_u64(contacts.finish());
     let faces = stages.resolve(
         7,

@@ -13,8 +13,38 @@ struct Link {
     tint: Vec3,
 }
 
+// Terrain does not enter the solid list. Feed the exact reflecting columns
+// into the material key as well as the solver, so sculpting or repainting
+// terrain cannot silently leave the old bounced colour in the cache.
+pub(super) fn columns(grid: Grid) -> Vec<[f32; 4]> {
+    let width = grid.width as usize;
+    let mut surface = Vec::with_capacity(width * width);
+    for y in 0..width {
+        for x in 0..width {
+            let p = grid.ground(x, y);
+            let floor = match grid.place {
+                Place::Blueprint => [0.012, 0.030, 0.058, 0.],
+                Place::Varvet => [0.009, 0.021, 0.030, 0.],
+                place @ (Place::Appelbacken | Place::Skaret) => {
+                    let z = place.ground(p.x, p.y);
+                    if z < 0. {
+                        [0.009, 0.021, 0.030, 0.]
+                    } else {
+                        let [r, g, b, _] = place.biome(p.x, p.y);
+                        let c = Vec3::new(r, g, b);
+                        (c * c * 0.157).extend(z).to_array()
+                    }
+                }
+            };
+            surface.push(floor);
+        }
+    }
+    surface
+}
+
 pub(super) fn bounce(
     grid: Grid,
+    columns: &[[f32; 4]],
     solids: &[Solid],
     sky: &[u8],
     sun: Vec3,
@@ -22,29 +52,16 @@ pub(super) fn bounce(
 ) -> Vec<u8> {
     let count = grid.probes();
     let depth = super::sun::Sun::raster(sun, grid.floor, solids, grid.volume);
+    let panels = super::partitions::Partitions::new(grid.volume, solids);
     let mut links = Vec::new();
     let mut weights = vec![0f32; count];
     let mut light = Vec::with_capacity(count);
     let width = grid.width as usize;
     let mut floor_light = Vec::with_capacity(width * width);
-    for y in 0..width {
-        for x in 0..width {
-            let mut at = grid.ground(x, y);
-            let floor = match grid.place {
-                Place::Blueprint => Vec3::new(0.012, 0.030, 0.058),
-                Place::Varvet => Vec3::new(0.009, 0.021, 0.030),
-                place @ (Place::Appelbacken | Place::Skaret) => {
-                    at.z = place.ground(at.x, at.y);
-                    if at.z < 0. {
-                        at.z = 0.;
-                        Vec3::new(0.009, 0.021, 0.030)
-                    } else {
-                        let [r, g, b, _] = place.biome(at.x, at.y);
-                        let c = Vec3::new(r, g, b);
-                        c * c * 0.157
-                    }
-                }
-            };
+    for (y, row) in columns.chunks_exact(width).enumerate() {
+        for (x, &[r, g, b, z]) in row.iter().enumerate() {
+            let at = grid.ground(x, y) + Vec3::Z * z;
+            let floor = Vec3::new(r, g, b);
             let visible = sky
                 .get(grid.nearest(at))
                 .map_or(1., |v| f32::from(*v) / 255.);
@@ -62,8 +79,9 @@ pub(super) fn bounce(
     }
 
     for solid in solids {
+        let lamp_size = solid.half.max_element().min(1.8);
         let reach = if solid.lamp {
-            3.
+            3. + 2. * lamp_size
         } else {
             (solid.radius + 3.).min(7.)
         };
@@ -73,12 +91,16 @@ pub(super) fn bounce(
             if d >= reach || (!solid.lamp && d < 0.01) {
                 return;
             }
+            if panels.blocked(p, nearest) {
+                return;
+            }
             let Some(target) = light.get_mut(i) else {
                 return;
             };
             let falloff = (1. - d / reach).powi(2);
             if solid.lamp {
-                *target += solid.color * (0.13 * falloff / (1. + 2. * d * d));
+                let flux = 0.13 + 0.23 * lamp_size;
+                *target += solid.color * (flux * falloff / (1. + 1.4 * d * d));
                 return;
             }
 

@@ -67,6 +67,76 @@ fn cache_reuses_visibility_and_contact_after_sun_change() -> std::io::Result<()>
 }
 
 #[test]
+fn local_geometry_edits_reuse_unaffected_columns_and_match_a_cold_bake() -> std::io::Result<()> {
+    let root = std::env::temp_dir().join(format!("frottle-tiles-{}", std::process::id()));
+    let cache = Cache::at(root.clone());
+    let mut scene = Scene {
+        place: crate::world::Place::Varvet,
+        ..Scene::default()
+    };
+    scene
+        .batch
+        .block(Vec3::new(26., 26., 2.0), Vec3::new(0.6, 2., 4.), [1.; 4]);
+    let run = |s: &Scene| generate(s, Vec3::Z, Quality::Quick, Some(&cache));
+    let first = run(&scene).report;
+    scene
+        .batch
+        .block(Vec3::new(28., 29., 2.), Vec3::ONE, [1.; 4]);
+    let changed = run(&scene);
+    let regenerated = generate(&scene, Vec3::Z, Quality::Quick, None);
+    let same = run(&scene).report;
+    assert_eq!(first.stages, 71);
+    assert_eq!(changed.report.hits, 63);
+    assert_eq!(same.hits, same.stages);
+    assert!(changed.direction == regenerated.direction);
+    assert!(changed.irradiance == regenerated.irradiance);
+    assert!(changed.charts == regenerated.charts);
+    assert!(changed.bricks == regenerated.bricks);
+    std::fs::remove_dir_all(root)
+}
+
+#[test]
+fn a_wall_thinner_than_the_probe_spacing_blocks_lamp_spill() {
+    let grid = Grid::new(Quality::Quick);
+    let mut scene = Scene::default();
+    scene.batch.block(
+        Vec3::new(0., 1., 2.),
+        Vec3::new(0.15, 5., 5.),
+        [0.8, 0.8, 0.8, 18.],
+    );
+    let gather = |s: &Scene| {
+        let solids: Vec<_> = s.batch.surfaces().filter_map(Solid::new).collect();
+        light::bounce(
+            grid,
+            &light::columns(grid),
+            &solids,
+            &vec![255; grid.probes()],
+            Vec3::Z,
+            Quality::Quick,
+        )
+    };
+    let off = gather(&scene);
+    scene.batch.block(
+        Vec3::new(0.65, 1., 2.),
+        Vec3::splat(0.08),
+        [1., 0.1, 0., 2.],
+    );
+    let on = gather(&scene);
+    let read = |tex: &[u8], sign: f32| {
+        let point = Vec3::new(sign * 0.195, 1., 2.);
+        let mut red = 0.;
+        let weight = grid.interpolate(point, Vec3::X * sign, |idx, t| {
+            if let Ok([r, _, _, _]) = texel(tex, idx) {
+                red += f32::from(r) * t;
+            }
+        });
+        red / weight
+    };
+    assert!(read(&on, 1.) > read(&off, 1.) + 10.);
+    assert!((read(&on, -1.) - read(&off, -1.)).abs() < 0.01);
+}
+
+#[test]
 fn quality_bake_is_repeatable() {
     let sun = Vec3::new(1., 0.62, 0.34);
     let a = bake(sun, Quality::Quality, false);

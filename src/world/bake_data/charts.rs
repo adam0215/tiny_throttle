@@ -269,10 +269,12 @@ impl Layout {
                 let effects = read(contact, offset + i);
                 let mut light = Vec4::ZERO;
                 let mut direction = Vec4::ZERO;
-                grid.interpolate(p, |idx, t| {
+                let weight = grid.interpolate(p, f.n, |idx, t| {
                     light += read(indirect, idx) * t;
                     direction += read(bent, idx) * t;
                 });
+                light /= weight;
+                direction /= weight;
                 let visibility = direction.w;
                 let axis = (direction.truncate() * 2. - 1. + (effects.truncate() * 2. - 1.) * 1.4)
                     .normalize_or_zero();

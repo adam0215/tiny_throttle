@@ -37,6 +37,12 @@ impl Volume {
         self.cells().element_product() as usize
     }
 
+    pub(super) fn index_at(self, p: Vec3) -> usize {
+        let c = self.cell(p);
+        let d = self.cells();
+        (c.x + d.x * (c.y + d.y * c.z)) as usize
+    }
+
     pub(super) fn visit(self, min: Vec3, max: Vec3, mut action: impl FnMut(usize)) {
         if max.cmplt(self.origin).any() || min.cmpgt(self.origin + self.extent()).any() {
             return;
@@ -207,6 +213,7 @@ impl Layout {
         let mut tex = vec![0; self.size()];
         let [width, height, _] = self.dims;
         let rgb = indirect.as_chunks::<4>().0;
+        let panels = super::partitions::Partitions::new(grid.volume, solids);
         let terrain = matches!(
             grid.place,
             crate::world::Place::Appelbacken | crate::world::Place::Skaret
@@ -256,7 +263,9 @@ impl Layout {
                             let d = d2.sqrt();
                             let gain = (1. - d / REACH).powi(2);
                             if s.lamp {
-                                delta += (s.color * (0.14 * gain)).extend(0.);
+                                if !panels.blocked(p, nearest) {
+                                    delta += (s.color * (0.14 * gain)).extend(0.);
+                                }
                             } else {
                                 let [r, g, b, _] =
                                     rgb.get(grid.nearest(nearest)).copied().unwrap_or_default();

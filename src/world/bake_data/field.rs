@@ -66,8 +66,15 @@ impl Grid {
         ))
     }
 
-    /// Match the GPU's normalized linear sampler, including edge clamping.
-    pub(super) fn interpolate(self, p: Vec3, mut accum: impl FnMut(usize, f32)) {
+    /// Gather a trilinear footprint on the exposed side of a receiver. The
+    /// caller normalizes by the surviving weight, so a thin shell never mixes
+    /// a dark interior with the sunlit probes behind the surface.
+    pub(super) fn interpolate(
+        self,
+        p: Vec3,
+        normal: Vec3,
+        mut accum: impl FnMut(usize, f32),
+    ) -> f32 {
         let w = self.width as f32;
         let h = self.layers as f32;
         let q = (p - self.volume.origin).max(Vec3::ZERO);
@@ -80,16 +87,28 @@ impl Grid {
         let f = point.fract();
         let lower = point.as_uvec3();
         let upper = point.ceil().as_uvec3();
+        let step = self.volume.span / w;
+        let mut total = 0.;
+        let plane = normal.dot(q) - 0.12;
         for (z, tz) in [(lower.z, 1. - f.z), (upper.z, f.z)] {
+            let nz = normal.z * self.volume.height * ((z as f32 + 0.5) / h).powi(2);
             for (y, ty) in [(lower.y, 1. - f.y), (upper.y, f.y)] {
+                let nyz = normal.y * (y as f32 + 0.5) * step + nz;
                 for (x, tx) in [(lower.x, 1. - f.x), (upper.x, f.x)] {
-                    accum(
-                        (x + self.width * (y + self.width * z)) as usize,
-                        tx * ty * tz,
-                    );
+                    if normal.x * (x as f32 + 0.5) * step + nyz < plane {
+                        continue;
+                    }
+                    let weight = tx * ty * tz;
+                    total += weight;
+                    accum((x + self.width * (y + self.width * z)) as usize, weight);
                 }
             }
         }
+        if total < 0.00001 {
+            accum(self.nearest(p), 1.);
+            total += 1.;
+        }
+        total
     }
 
     pub(super) fn ground(self, x: usize, y: usize) -> Vec3 {
