@@ -17,6 +17,7 @@ struct Flight {
     selected:vec4u,
     probes:array<vec4f,6>,
     palette:array<vec4f,11>,
+    lamps:array<vec4f,2>,
 }
 
 @group(0) @binding(0) var<uniform> flight: Flight;
@@ -197,7 +198,7 @@ struct Background {
 @vertex
 fn screen(@builtin(vertex_index) i: u32) -> Background {
     let ndc = vec2f(f32(i&1u),f32(i>>1u))*4.-1.;
-    return Background(vec4f(ndc,1.,1.),(flight.rays*vec4f(ndc,0.5,1.)).xyz);
+    return Background(vec4f(ndc,0.,1.),(flight.rays*vec4f(ndc,0.5,1.)).xyz);
 }
 
 fn hash(p: vec2f) -> f32 {
@@ -222,6 +223,42 @@ fn grid(p:vec2f, aa:vec2f, spacing:f32, width:f32) -> f32 {
     let coverage=(1.-smoothstep(draw-spread,draw+spread,d))*w/draw;
     let lines=mix(coverage,vec2f(w),saturate(footprint*2.-1.));
     return max(lines.x,lines.y);
+}
+
+// Floor lights are ordered in pairs. Only the two neighbouring pairs can
+// contribute within the 2.8 m cutoff. Anchor the proposal to 8 cm world tiles
+// so a moving camera never changes the sample at a point on the runway.
+fn weights(p:vec2f,x:vec4f,y:vec4f)->vec4f{
+    let dx=p.x-x;
+    let dy=p.y-y;
+    let r2=dx*dx+dy*dy;
+    let window=saturate(1.-r2/7.84);
+    return window*window/(r2+0.035);
+}
+
+fn runway(p:vec2f,v:vec3f)->vec3f{
+    if p.x<0. || p.x>31. || abs(p.y)>4.2 {return vec3f(0.);}
+    let tile=floor(p*12.5);
+    let center=(tile+0.5)*0.08;
+    let pair=clamp(select(p.x/3.-1.,p.x/4.,p.x>=12.),0.,6.);
+    let i=u32(pair);
+    let j=i+1u;
+    let x=vec4f(flight.lamps[i/4u][i%4u],flight.lamps[j/4u][j%4u],
+                flight.lamps[i/4u][i%4u],flight.lamps[j/4u][j%4u]);
+    let y=vec4f(1.4,1.4,-1.4,-1.4);
+    let w=weights(p,x,y);
+    var amount=0.;
+    if flight.switches.w==0u {
+        amount=dot(w,vec4f(1.));
+    } else {
+        let q=weights(center,x,y)+vec4f(0.00001);
+        let total=dot(q,vec4f(1.));
+        let sample=hash(tile)*total;
+        let index=u32(sample>=q.x)+u32(sample>=q.x+q.y)+u32(sample>=q.x+q.y+q.z);
+        amount=w[index]*total/q[index];
+    }
+    let grazing=1.-saturate(v.z);
+    return vec3f(0.002,0.008,0.013)*amount*(0.46+0.54*grazing*grazing);
 }
 
 fn ground(p:vec2f,aa:vec2f,ray:vec3f,distance:f32,dx:vec2f,dy:vec2f) -> vec3f {
@@ -272,7 +309,7 @@ fn ground(p:vec2f,aa:vec2f,ray:vec3f,distance:f32,dx:vec2f,dy:vec2f) -> vec3f {
         return inspect_surface(point,base,n,rough,indirect,sun,distance>45.).rgb;
     }
     let metal=select(0.,flight.texture.x,edit);
-    let lit=shade(point,n,-ray,base,rough,metal,0.7,indirect,sun);
+    let lit=shade(point,n,-ray,base,rough,metal,0.7,indirect,sun)+runway(p,-ray);
     return mix(lit,airlight(ray),room_mist(ray,distance));
 }
 

@@ -27,6 +27,14 @@ pub struct View {
     pub rpm: [f32; 4],
 }
 
+impl View {
+    /// Preserve millimetre-scale joints at the far end of the course while
+    /// keeping the 7 mm near plane clear of the physical camera housing.
+    pub fn projection(vertical_fov: f32, aspect: f32) -> Mat4 {
+        glam::camera::rh::proj::directx::perspective_infinite_reverse(vertical_fov, aspect, 0.007)
+    }
+}
+
 #[derive(Clone, Copy, Pod, Zeroable)]
 #[repr(C)]
 struct Uniforms {
@@ -47,6 +55,7 @@ struct Uniforms {
     selected: [u32; 4],
     probes: [[f32; 4]; 6],
     palette: [[f32; 4]; 11],
+    lamps: [[f32; 4]; 2],
 }
 
 // Integrate only the elapsed simulation interval. Multiplying the latest RPM
@@ -156,6 +165,7 @@ impl World {
         let mut lighting = Uniforms {
             sun: [0., 0., 1., f32::from(format.has_srgb_suffix())],
             probes: environment::CENTERS,
+            lamps: blueprint::LAMPS,
             palette: std::array::from_fn(|i| {
                 let mut m = settings;
                 m.select_material(u32::try_from(i).unwrap_or_default());
@@ -377,7 +387,7 @@ impl World {
         if view.showcase && self.needs_shadow.replace(false) {
             let mut shadows = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("Aircraft self-shadow"),
-                depth_stencil_attachment: Some(attachment(&self.maps.key, wgpu::StoreOp::Store)),
+                depth_stencil_attachment: Some(Depth::Shadow.attachment(&self.maps.key)),
                 ..Default::default()
             });
             shadows.set_pipeline(&self.cast);
@@ -388,10 +398,7 @@ impl World {
             let mut shadows = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("Airframe silhouette"),
                 timestamp_writes: self.stamps(2),
-                depth_stencil_attachment: Some(attachment(
-                    &self.maps.silhouette,
-                    wgpu::StoreOp::Store,
-                )),
+                depth_stencil_attachment: Some(Depth::Shadow.attachment(&self.maps.silhouette)),
                 ..Default::default()
             });
             shadows.set_pipeline(&self.cast_sun);
@@ -410,7 +417,7 @@ impl World {
                     store: wgpu::StoreOp::Discard,
                 },
             })],
-            depth_stencil_attachment: Some(attachment(&self.depth, wgpu::StoreOp::Discard)),
+            depth_stencil_attachment: Some(Depth::Camera.attachment(&self.depth)),
             ..Default::default()
         });
         if let Some([width, height]) = viewport {
@@ -495,17 +502,34 @@ fn texture(
         .create_view(&Default::default())
 }
 
-fn attachment(
-    view: &wgpu::TextureView,
-    store: wgpu::StoreOp,
-) -> wgpu::RenderPassDepthStencilAttachment<'_> {
-    wgpu::RenderPassDepthStencilAttachment {
-        view,
-        depth_ops: Some(wgpu::Operations {
-            load: wgpu::LoadOp::Clear(1.),
-            store,
-        }),
-        stencil_ops: None,
+// Reverse depth for perspective views. Orthographic shadow maps retain
+// conventional depth to match comparison sampling and positive bias.
+enum Depth {
+    Camera,
+    Shadow,
+}
+
+impl Depth {
+    fn attachment(self, view: &wgpu::TextureView) -> wgpu::RenderPassDepthStencilAttachment<'_> {
+        let (clear, store) = match self {
+            Self::Camera => (0., wgpu::StoreOp::Discard),
+            Self::Shadow => (1., wgpu::StoreOp::Store),
+        };
+        wgpu::RenderPassDepthStencilAttachment {
+            view,
+            depth_ops: Some(wgpu::Operations {
+                load: wgpu::LoadOp::Clear(clear),
+                store,
+            }),
+            stencil_ops: None,
+        }
+    }
+
+    fn comparison(self) -> wgpu::CompareFunction {
+        match self {
+            Self::Camera => wgpu::CompareFunction::GreaterEqual,
+            Self::Shadow => wgpu::CompareFunction::LessEqual,
+        }
     }
 }
 
@@ -516,6 +540,11 @@ fn pipeline(
     fragment: Option<(&str, wgpu::TextureFormat)>,
     layout: Option<&wgpu::PipelineLayout>,
 ) -> wgpu::RenderPipeline {
+    let depth = if fragment.is_none() {
+        Depth::Shadow
+    } else {
+        Depth::Camera
+    };
     let screen = matches!(vertex, "screen" | "reduce");
     let capture = fragment.is_some_and(|(_, f)| f == wgpu::TextureFormat::Rgba16Float);
     let buffers = mesh::layouts();
@@ -553,7 +582,7 @@ fn pipeline(
             wgpu::DepthStencilState {
                 format: wgpu::TextureFormat::Depth32Float,
                 depth_write_enabled: Some(!screen),
-                depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                depth_compare: Some(depth.comparison()),
                 bias: if fragment.is_none() {
                     wgpu::DepthBiasState {
                         constant: 2,
@@ -618,7 +647,7 @@ fn bake(
     {
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("Bake shadows"),
-            depth_stencil_attachment: Some(attachment(&shadow, wgpu::StoreOp::Store)),
+            depth_stencil_attachment: Some(Depth::Shadow.attachment(&shadow)),
             ..Default::default()
         });
         pass.set_pipeline(&pipeline);
@@ -633,7 +662,7 @@ fn bake(
 #[test]
 #[ignore = "requires a Metal device"]
 fn render_offscreen() -> Result<(), Box<dyn std::error::Error>> {
-    use glam::camera::rh::{proj::directx, view};
+    use glam::camera::rh::view;
     let instance = wgpu::Instance::default();
     let adapter = pollster::block_on(instance.request_adapter(&Default::default()))?;
     let (device, queue) = pollster::block_on(adapter.request_device(&Default::default()))?;
@@ -661,8 +690,7 @@ fn render_offscreen() -> Result<(), Box<dyn std::error::Error>> {
     let camera = View {
         showcase: false,
         fpv: false,
-        vp: directx::perspective(1.2, 640. / 360., 0.007, 1200.)
-            * view::look_to_mat4(eye, Vec3::X, Vec3::Z),
+        vp: View::projection(1.2, 640. / 360.) * view::look_to_mat4(eye, Vec3::X, Vec3::Z),
         eye,
         body: Mat4::from_translation(Vec3::Z),
         time: 1.,
@@ -688,4 +716,17 @@ fn accelerating_rotors_do_not_move_while_paused() {
 
 pub fn test_obstacles() -> Vec<frottle_flight::Obstacle> {
     blueprint::Scene::new().obstacles
+}
+
+#[cfg(test)]
+#[test]
+fn reverse_depth_keeps_camera_clearance_and_resolves_distant_trim() {
+    let vp = View::projection(1.2, 16. / 9.);
+    let depth = |distance: f32| vp.project_point3(Vec3::NEG_Z * distance).z;
+    assert!((depth(0.007) - 1.).abs() < 1e-6);
+    assert!(depth(0.001) > 1.);
+    assert!(depth(80.) > depth(80.001));
+    assert!(depth(1200.) > 0.);
+    let ray = vp.inverse().project_point3(Vec3::new(0., 0., 0.5));
+    assert!(ray.normalize().abs_diff_eq(Vec3::NEG_Z, 1e-6));
 }

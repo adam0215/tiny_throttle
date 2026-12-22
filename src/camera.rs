@@ -88,7 +88,7 @@ impl Rig {
             )
         };
         let vfov = 2. * ((horizontal.to_radians() * 0.5).tan() / aspect).atan();
-        let vp = glam::camera::rh::proj::directx::perspective(vfov, aspect, 0.007, 1200.)
+        let vp = View::projection(vfov, aspect)
             * glam::camera::rh::view::look_to_mat4(eye, aim * Vec3::X, aim * Vec3::Z);
         View {
             showcase: false,

@@ -1,9 +1,6 @@
 //! Reproducible, HUD-free art checks. Render through the same pipeline as flight.
 use crate::world::{View, World};
-use glam::{
-    Mat4, Vec3,
-    camera::rh::{proj::directx, view},
-};
+use glam::{Mat4, Vec3, camera::rh::view};
 
 #[test]
 #[ignore = "requires Metal and writes reference frames in target/"]
@@ -41,8 +38,7 @@ fn capture_lab() -> Result<(), Box<dyn std::error::Error>> {
             eye,
             showcase: false,
             fpv: true,
-            vp: directx::perspective(vfov, 16. / 9., 0.007, 1200.)
-                * view::look_at_mat4(eye, aim.into(), Vec3::Z),
+            vp: View::projection(vfov, 16. / 9.) * view::look_at_mat4(eye, aim.into(), Vec3::Z),
             body: Mat4::from_translation(eye - Vec3::X),
             time: 0.,
             rpm: [0.; 4],

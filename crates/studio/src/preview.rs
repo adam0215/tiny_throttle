@@ -1,8 +1,5 @@
 use frottle_flight::Freestyle;
-use glam::{
-    Mat4, Vec3,
-    camera::rh::{proj::directx, view},
-};
+use glam::{Mat4, Vec3, camera::rh::view};
 use std::f32::consts::{FRAC_PI_2, TAU};
 use tiny_throttle::world::{StudioSettings, View};
 
@@ -90,8 +87,7 @@ impl Camera {
         View {
             showcase: target == Subject::Model && !blueprint,
             fpv: false,
-            vp: directx::perspective(fov, aspect, 0.007, 1200.)
-                * view::look_at_mat4(eye, eye - direction, up),
+            vp: View::projection(fov, aspect) * view::look_at_mat4(eye, eye - direction, up),
             eye,
             body: Mat4::from_translation(Vec3::Z * 1.45),
             time: 0.,

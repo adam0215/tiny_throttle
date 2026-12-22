@@ -19,6 +19,7 @@ const RUBBER: Paint = [0.11, 0.15, 0.19, 7.];
 const ZINC: Paint = [0.63, 0.67, 0.70, 10.];
 const GLASS: Paint = [0.095, 0.22, 0.31, 15.];
 const SIGNAL: Paint = [1., 0.45, 0.13, 1.];
+pub(super) const LAMPS: [[f32; 4]; 2] = [[3., 6., 9., 12.], [16., 20., 24., 28.]];
 const LIGHT: Paint = [0.67, 1., 1., 2.];
 
 #[derive(Default)]
@@ -119,7 +120,7 @@ impl Scene {
     }
 
     fn runway_lights(&mut self) {
-        for x in [3., 6., 9., 12., 16., 20., 24., 28.] {
+        for x in LAMPS.into_iter().flatten() {
             for y in [-1.4, 1.4] {
                 // Both the surround and the lens sit within 4 mm of the ground.
                 for (diameter, height, paint) in [

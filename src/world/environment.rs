@@ -1,6 +1,6 @@
 //! Rasterize static surroundings at load time. Each local capture keeps all its
 //! roughness levels in one cube array so ordinary pixels need one IBL lookup.
-use super::{Geometry, Uniforms, attachment, extent, pipeline, texture};
+use super::{Depth, Geometry, Uniforms, extent, pipeline, texture};
 use glam::{Mat4, Vec3, camera::lh};
 use wgpu::{util::DeviceExt, *};
 
@@ -78,7 +78,7 @@ fn projection(face: u32, eye: Vec3) -> (Mat4, Mat4) {
         4 => (Vec3::Z, Vec3::Y),
         _ => (Vec3::NEG_Z, Vec3::Y),
     };
-    let vp = lh::proj::directx::perspective(std::f32::consts::FRAC_PI_2, 1., 0.08, 500.)
+    let vp = lh::proj::directx::perspective_infinite_reverse(std::f32::consts::FRAC_PI_2, 1., 0.08)
         * lh::view::look_to_mat4(Vec3::ZERO, front, up);
     (vp * Mat4::from_translation(-eye), vp.inverse())
 }
@@ -192,7 +192,7 @@ impl Capture<'_> {
                 let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
                     label: Some("Local reflection"),
                     color_attachments: &[color(&view)],
-                    depth_stencil_attachment: Some(attachment(&depth, StoreOp::Discard)),
+                    depth_stencil_attachment: Some(Depth::Camera.attachment(&depth)),
                     ..Default::default()
                 });
                 pass.set_pipeline(&solid);
