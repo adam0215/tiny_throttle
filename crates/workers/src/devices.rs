@@ -3,6 +3,7 @@
 
 mod audio;
 mod xbox;
+pub use xbox::Owner as ControllerOwner;
 
 use std::cell::{Cell, RefCell};
 use std::sync::Arc;
@@ -32,6 +33,13 @@ pub struct Pad {
     pub sampled_at: Instant,
 }
 
+#[derive(Clone, Copy)]
+enum Report {
+    Offline,
+    Busy(ControllerOwner),
+    Sample(Pad),
+}
+
 #[derive(Default)]
 struct Shared {
     stop: AtomicBool,
@@ -43,8 +51,8 @@ struct Shared {
 
 pub struct Devices {
     shared: Arc<Shared>,
-    reports: RefCell<CommandReader<Option<Pad>>>,
-    latest: Cell<Option<Pad>>,
+    reports: RefCell<CommandReader<Report>>,
+    latest: Cell<Report>,
     sound: RefCell<CommandWriter<audio::Mix>>,
     next_pulse: Cell<Option<Instant>>,
     workers: [Option<JoinHandle<()>>; 2],
@@ -66,7 +74,7 @@ impl Devices {
         Self {
             shared,
             reports: RefCell::new(reports),
-            latest: Cell::new(None),
+            latest: Cell::new(Report::Offline),
             sound: RefCell::new(sound),
             next_pulse: Cell::new(None),
             workers,
@@ -78,14 +86,26 @@ impl Devices {
     #[must_use]
     pub fn pad(&self) -> Option<Pad> {
         if self.shared.disconnected.swap(false, Ordering::Acquire) {
-            self.latest.set(None);
+            self.latest.set(Report::Offline);
             self.next_pulse.set(None);
             return None;
         }
         if let Some(report) = self.reports.borrow_mut().read() {
             self.latest.set(report);
         }
-        self.latest.get()
+        match self.latest.get() {
+            Report::Sample(pad) => Some(pad),
+            Report::Offline | Report::Busy(_) => None,
+        }
+    }
+
+    /// The app holding the USB interface, from the last pad poll.
+    #[must_use]
+    pub fn controller_owner(&self) -> Option<ControllerOwner> {
+        match self.latest.get() {
+            Report::Busy(owner) => Some(owner),
+            Report::Offline | Report::Sample(_) => None,
+        }
     }
 
     /// Consume rising edges since the last call, including taps shorter than a frame.
@@ -102,7 +122,7 @@ impl Devices {
 
     /// Airflow is normalized [loaded wake, thrust braking]. Impacts take priority.
     pub fn rumble(&self, impact_mps: f32, airflow: [f32; 2], gain: f32) {
-        if self.latest.get().is_none() {
+        if !matches!(self.latest.get(), Report::Sample(_)) {
             return;
         }
         if let Some([low, high]) =

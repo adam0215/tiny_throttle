@@ -6,25 +6,100 @@ use std::time::{Duration, Instant};
 use kira::command::CommandWriter;
 use rusb::{Direction, Error, TransferType};
 
-use super::{Pad, Shared};
+use super::{Pad, Report, Shared};
 use crate::Sticks;
 
 const XBOX_ONE: (u16, u16) = (0x045e, 0x02dd);
 const POWER_ON: [u8; 5] = [0x05, 0x20, 0x01, 0x01, 0x00];
 const POLL: Duration = Duration::from_millis(12);
 
-pub(super) fn run(shared: &Shared, reports: CommandWriter<Option<Pad>>) {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Owner([u8; 32]);
+
+impl Owner {
+    fn new(name: &str) -> Self {
+        let mut bytes = [0; 32];
+        let name = name.split_at(name.floor_char_boundary(bytes.len())).0;
+        if let Some(prefix) = bytes.get_mut(..name.len()) {
+            prefix.copy_from_slice(name.as_bytes());
+        }
+        Self(bytes)
+    }
+
+    #[must_use]
+    pub fn name(&self) -> &str {
+        std::str::from_utf8(&self.0)
+            .unwrap_or_default()
+            .trim_end_matches('\0')
+    }
+}
+
+// Read only the input interface. A client on the device or headset alone
+// doesn't prevent us from reading the sticks.
+fn interface_owner(registry: &str) -> Option<Owner> {
+    registry.split("+-o ").find_map(|node| {
+        let property = |key: &str| {
+            node.lines().find_map(|line| {
+                let (field, value) = line.split_once(" = ")?;
+                (field.split('"').nth(1)? == key).then(|| value.trim_matches('"'))
+            })
+        };
+        if !node.starts_with("IOUSBHostInterface@")
+            || property("bInterfaceNumber")? != "0"
+            || property("idVendor")?.parse::<u16>().ok()? != XBOX_ONE.0
+            || property("idProduct")?.parse::<u16>().ok()? != XBOX_ONE.1
+        {
+            return None;
+        }
+        let (_, name) = property("UsbExclusiveOwner")?.split_once(", ")?;
+        (!name.is_empty()).then(|| Owner::new(name))
+    })
+}
+
+fn current_owner() -> Option<Owner> {
+    let output = std::process::Command::new("/usr/sbin/ioreg")
+        .args(["-r", "-n", "Controller", "-d", "2", "-l", "-w0"])
+        .output()
+        .ok()?;
+    interface_owner(std::str::from_utf8(&output.stdout).ok()?)
+}
+
+pub(super) fn run(shared: &Shared, reports: CommandWriter<Report>) {
     let mut input = Input {
         shared,
         reports,
         held: None,
     };
+    let mut previous = None;
     while !shared.stop.load(Ordering::Acquire) {
-        let result = read_usb(&mut input);
+        let Err(error) = read_usb(&mut input) else {
+            break;
+        };
         if input.held.is_some() {
             input.disconnect();
-            if let Err(error) = result {
-                eprintln!("Xbox USB disconnected: {error}");
+            previous = None;
+        }
+        if previous != Some(error) && error != Error::NoDevice {
+            eprintln!("Xbox USB: {error}");
+        }
+        previous = Some(error);
+        if matches!(error, Error::Access | Error::Busy) {
+            // A failed macOS interface claim can leave a USB client behind.
+            // Wait for the owner to release it before trying another claim.
+            let mut last = None;
+            while !shared.stop.load(Ordering::Acquire)
+                && let Some(owner) = current_owner()
+            {
+                if last != Some(owner) {
+                    eprintln!("Xbox controller in use by {}", owner.name());
+                    input.reports.write(Report::Busy(owner));
+                    last = Some(owner);
+                }
+                thread::park_timeout(Duration::from_secs(2));
+            }
+            if last.is_some() {
+                input.reports.write(Report::Offline);
+                continue;
             }
         }
         thread::park_timeout(Duration::from_millis(750));
@@ -33,7 +108,7 @@ pub(super) fn run(shared: &Shared, reports: CommandWriter<Option<Pad>>) {
 
 struct Input<'a> {
     shared: &'a Shared,
-    reports: CommandWriter<Option<Pad>>,
+    reports: CommandWriter<Report>,
     held: Option<u16>,
 }
 
@@ -48,12 +123,12 @@ impl Input<'_> {
                 .presses
                 .fetch_or(report.buttons & !held, Ordering::Relaxed);
         }
-        self.reports.write(Some(report));
+        self.reports.write(Report::Sample(report));
     }
 
     fn disconnect(&mut self) {
         self.held = None;
-        self.reports.write(None);
+        self.reports.write(Report::Offline);
         self.shared.presses.store(0, Ordering::Relaxed);
         self.shared.disconnected.store(true, Ordering::Release);
     }
@@ -61,7 +136,14 @@ impl Input<'_> {
 
 fn read_usb(pad: &mut Input<'_>) -> rusb::Result<()> {
     let shared = pad.shared;
-    let device = rusb::open_device_with_vid_pid(XBOX_ONE.0, XBOX_ONE.1).ok_or(Error::NoDevice)?;
+    let device = rusb::devices()?
+        .iter()
+        .find(|dev| {
+            dev.device_descriptor()
+                .is_ok_and(|d| (d.vendor_id(), d.product_id()) == XBOX_ONE)
+        })
+        .ok_or(Error::NoDevice)?
+        .open()?;
     let config = device.device().config_descriptor(0)?;
     if device.active_configuration()? != config.number() {
         device.set_active_configuration(config.number())?;
@@ -177,13 +259,36 @@ mod tests {
     }
 
     #[test]
+    fn identifies_only_the_owner_of_the_xbox_input_interface() {
+        let registry = r#"
+        +-o Controller@01140000
+            "UsbExclusiveOwner" = "pid 1, Unrelated"
+          +-o IOUSBHostInterface@0
+              "idProduct" = 733
+              "UsbExclusiveOwner" = "pid 80369, Google Chrome"
+              "bInterfaceNumber" = 0
+              "idVendor" = 1118
+          +-o IOUSBHostInterface@1
+              "UsbExclusiveOwner" = "pid 2, Audio"
+        "#;
+        let owner = interface_owner(registry);
+        assert_eq!(owner.as_ref().map(Owner::name), Some("Google Chrome"));
+        assert_eq!(interface_owner(&registry.replace("733", "734")), None);
+        assert_eq!(interface_owner(&registry.replace("1118", "1119")), None);
+        assert_eq!(
+            interface_owner(&registry.replace("pid 80369, Google Chrome", "")),
+            None
+        );
+    }
+
+    #[test]
     fn short_taps_survive_a_frame_but_not_disconnect() -> Result<(), &'static str> {
         let shared = Arc::new(Shared::default());
         let (reports, reader) = command_writer_and_reader();
         let host = Devices {
             shared: shared.clone(),
             reports: reader.into(),
-            latest: None.into(),
+            latest: Report::Offline.into(),
             next_pulse: Cell::default(),
             sound: command_writer_and_reader().0.into(),
             workers: [None, None],
@@ -194,6 +299,18 @@ mod tests {
             held: None,
         };
         let now = Instant::now();
+        input
+            .reports
+            .write(Report::Busy(Owner::new("Google Chrome")));
+        assert!(host.pad().is_none());
+        assert_eq!(
+            host.controller_owner().as_ref().map(Owner::name),
+            Some("Google Chrome")
+        );
+        assert_eq!(host.presses(), 0);
+        input.reports.write(Report::Offline);
+        assert!(host.pad().is_none());
+        assert_eq!(host.controller_owner(), None);
         input.publish(&packet(0), now);
         input.publish(&packet(0x410), now);
         input.publish(&packet(0), now);

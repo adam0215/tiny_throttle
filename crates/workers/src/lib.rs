@@ -4,7 +4,7 @@
 #[cfg(feature = "native")]
 mod devices;
 #[cfg(feature = "native")]
-pub use devices::{Devices, Pad};
+pub use devices::{ControllerOwner, Devices, Pad};
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
