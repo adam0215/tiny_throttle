@@ -149,10 +149,12 @@ impl Panel {
                     row(197., &[Fly, ToggleDebug(7), ToggleDebug(8)]);
                     if self.preview.placement.objects().is_empty() {
                         row(168., &[View(Angle::ThreeQuarter), View(Angle::Top)]);
-                        for (n, shots) in self.preview.settings.place.shots().chunks(2).enumerate()
-                        {
-                            let pair = [Shot(2 * n), Shot(2 * n + 1)];
-                            row(258. + 32. * n as f32, pair.split_at(shots.len()).0);
+                        let shots = self.preview.settings.place.shots();
+                        let columns = if shots.len() > 10 { 3 } else { 2 };
+                        for (n, buttons) in shots.chunks(columns).enumerate() {
+                            let index = columns * n;
+                            let cells = [Shot(index), Shot(index + 1), Shot(index + 2)];
+                            row(256. + 30. * n as f32, cells.split_at(buttons.len()).0);
                         }
                     } else {
                         row(168., &[Block(false), Focus, Delete, Block(true)]);
@@ -604,7 +606,7 @@ pub(crate) fn layout(s: &Panel, _: &mut Cx<Panel>) -> El {
             text(format!("{} colliders", r.objects))
                 .font(small)
                 .color(muted)
-                .absolute(INSET + 8., 432.),
+                .absolute(INSET + 8., 438.),
         );
     }
     let status = if r.shader_error {
@@ -625,7 +627,7 @@ pub(crate) fn layout(s: &Panel, _: &mut Cx<Panel>) -> El {
             None => "Bake",
         };
         format!(
-            "{quality}   {:.1} ms    ·    {}/{} cached    ·    14.29 ms target",
+            "{quality}  {:.0} ms   ·   {}/{} cached   ·   14.29 ms",
             r.bake.elapsed_ms, r.bake.hits, r.bake.stages
         )
     };
@@ -660,6 +662,25 @@ mod tests {
         Material(false).apply(&mut p, 0.);
         assert_eq!(label(&MATERIALS, p.settings.material), "Water");
         Ok(())
+    }
+
+    #[test]
+    fn every_gallery_button_is_clear_of_the_footer_and_can_be_selected() {
+        for place in tiny_throttle::world::Place::ALL {
+            let mut s = Panel::default();
+            s.preview.switch(Workspace::World, Subject::World);
+            s.preview.set_world(place);
+            let mut count = 0;
+            s.cells(|c, x, y, w| {
+                if let Shot(index) = c {
+                    assert_eq!(index, count);
+                    assert!(y + 29. <= 438. && w > 70.);
+                    assert_eq!(s.hit(x + w * 0.5, y + 14.), Some(c));
+                    count += 1;
+                }
+            });
+            assert_eq!(count, place.shots().len());
+        }
     }
 
     #[test]

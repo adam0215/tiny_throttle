@@ -145,7 +145,7 @@ impl Capture<'_> {
         )
     }
 
-    pub(super) fn sky(&self) -> TextureView {
+    pub(super) fn sky(&self, place: super::Place) -> TextureView {
         let sky = cube(
             self.device,
             "Atmosphere",
@@ -153,11 +153,30 @@ impl Capture<'_> {
             1,
             1,
         );
+        let source = super::sky::upload(self.device, self.queue, place);
+        let sample = self.device.create_sampler(&SamplerDescriptor {
+            label: Some("Sky longitude and latitude"),
+            address_mode_u: AddressMode::Repeat,
+            address_mode_v: AddressMode::ClampToEdge,
+            mag_filter: FilterMode::Linear,
+            min_filter: FilterMode::Linear,
+            mipmap_filter: MipmapFilterMode::Linear,
+            anisotropy_clamp: 4,
+            ..Default::default()
+        });
         let shader = self.pipeline("screen", "atmosphere");
         let mut encoder = self.device.create_command_encoder(&Default::default());
         for side in 0..6 {
             let camera = self.camera(side, Vec3::ZERO);
-            let bind = group(self.device, &shader, &[(0, camera.as_entire_binding())]);
+            let bind = group(
+                self.device,
+                &shader,
+                &[
+                    (0, camera.as_entire_binding()),
+                    (9, BindingResource::Sampler(&sample)),
+                    (25, BindingResource::TextureView(&source)),
+                ],
+            );
             let view = face(&sky, side, 0);
             let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
                 label: Some("Bake sky"),

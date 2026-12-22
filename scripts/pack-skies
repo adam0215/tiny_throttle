@@ -1,0 +1,19 @@
+#!/bin/sh
+# Usage   scripts/pack-skies path/to/hdr-folder [path/to/astcenc]
+set -eu
+cd "$(dirname "$0")/.."
+encoder=${2:-astcenc}
+folder=${1:?Supply the local directory of 4K Radiance panoramas}
+cache=target/sky-cache
+mkdir -p "$cache" src/world/skies
+rustc --edition 2024 -O scripts/skies.rs -o "$cache/pack"
+for name in industrial_sunset evening_road_01 kloppenheim_06; do
+    input=$folder/${name}_puresky_4k.hdr
+    test -f "$input" || { echo "Missing $input" >&2; exit 1; }
+    key=$( { cat scripts/skies.rs "$input"; "$encoder" -version; } | shasum -a 256 | cut -d' ' -f1)
+    output=$cache/$key.sky
+    if ! test -s "$output"; then
+        "$cache/pack" "$input" "$encoder" "$output"
+    fi
+    cp "$output" "src/world/skies/$name.sky"
+done

@@ -49,6 +49,7 @@ impl Uniforms {
         self.volume = Vec3::from_array(extent).extend(0.).to_array();
         self.light = light.to_cols_array();
         self.sun = sun.extend(self.sun[3]).to_array();
+        self.skylight = super::sky::field(settings.place, sun);
     }
 
     pub(super) fn tune(&mut self, s: StudioSettings) {
@@ -124,7 +125,7 @@ pub(super) struct Maps {
     pub scans: Option<TextureView>,
     pub decals: TextureView,
     pub material: [TextureView; 2],
-    pub sky: Option<([u32; 7], TextureView)>,
+    pub sky: Option<([u32; 8], TextureView)>,
     pub scene: Geometry,
     pub terrain: super::terrain::Terrain,
     pub haze: Option<super::haze::Haze>,
@@ -198,11 +199,13 @@ impl Maps {
         };
         let [x, y, z, _] = lights.sun;
         let [r, g, b, _] = lights.key;
-        let signature = [x, y, z, r, g, b, f32::from(high)].map(f32::to_bits);
+        let signature = [x, y, z, r, g, b, f32::from(high), lights.location[0]].map(f32::to_bits);
         if self.sky.as_ref().is_some_and(|(key, _)| *key != signature) {
             self.sky = None;
         }
-        let (_, sky) = self.sky.get_or_insert_with(|| (signature, capture.sky()));
+        let (_, sky) = self
+            .sky
+            .get_or_insert_with(|| (signature, capture.sky(site.place)));
         self.haze = (lights.dust[3] > 0.).then(|| super::haze::Haze::new(&capture, &self.uniform));
         self.water = super::water::Water::new(&capture, &self.uniform, site);
         let floor_sun = self.water.as_ref().map_or_else(

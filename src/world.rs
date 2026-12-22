@@ -10,6 +10,7 @@ mod meadow;
 mod penumbra;
 mod scans;
 mod settings;
+mod sky;
 mod surfaces;
 mod terrain;
 mod water;
@@ -102,6 +103,7 @@ struct Uniforms {
     scatter: [f32; 4],
     dust: [f32; 4],
     volume: [f32; 4],
+    skylight: [[f32; 4]; 4],
 }
 
 // Integrate only the elapsed simulation interval. Multiplying the latest RPM

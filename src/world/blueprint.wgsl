@@ -24,6 +24,7 @@ struct Flight {
     scatter:vec4f,
     dust:vec4f,
     volume:vec4f,
+    skylight:array<vec4f,4>,
 }
 
 @group(0) @binding(0) var<uniform> flight: Flight;
@@ -481,6 +482,12 @@ fn landscape(i:Background) -> @location(0) vec4f {
     if ray.z>=0. {
         let sky=textureSampleLevel(dome,linear_filter,ray,0.).rgb;
         let delta=length(ray-flight.sun.xyz);
+        if flight.location.x>0. {
+            // The halo is in the captured radiance. Keep only the 0.53°
+            // solar disc analytic so it stays sharp through a camera roll.
+            let disc=1.-smoothstep(0.0038,0.0055,delta);
+            return output_light(sky+flight.key.rgb*(12.*disc));
+        }
         return output_light(sky+flight.key.rgb*(10.*(1.-smoothstep(0.008,0.010,delta))+0.79*exp(-26.*delta)));
     }
     if flight.effects.y>0. {return vec4f(0.);}

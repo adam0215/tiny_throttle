@@ -19,12 +19,9 @@ Choose **World** and click the location name or press **M** to cycle through Blu
 
 Press **L** to cycle through the three launch points. **T** plays or pauses a twelve-second pass through the selected lane. Each location keeps its own camera, placements, undo history, sun, material, time and six reflection probes. The world does a quick bake when you switch.
 
-| Location | Camera names |
-| --- | --- |
-| Blueprint | launch, tower |
-| Varvet | quay, dock, hall, cranes, slipway, threshold |
-| Äppelbacken | barn, orchard, circuit, yard, stream, house |
-| Skäret | pier, piles, quay, harbour, street, sound, islets |
+The [shared gallery](../../src/world/places.rs) lists all named camera angles. `TT_WORLD=skaret cargo fly --listen pier` writes 48 kHz stereo ambience from the same camera. Omit the camera name for a complete flight with motors and early reflections.
+
+**Sun & Sky** bakes a [photographic sky](../../src/world/skies/README.md) for each outdoor location. The azimuth and elevation controls move the bright region, diffuse fill and reflections together. Blueprint keeps its procedural cloud deck.
 
 ## Render without opening a window
 
@@ -36,6 +33,7 @@ cargo studio render 'world skaret; shot harbour; time 3'
 cargo studio proof 'world varvet; launch 2; tour 5.25'
 cargo studio proof 'world appelbacken; shot barn; workspace lighting; probes on'
 cargo studio proof 'workspace world; place Tractor 5 4 1.5 2.4 4 3 -23; focus'
+cargo studio proof 'world skaret; place Tugboat 38 -50 5.186 20.887 7.762 13.932 8; focus'
 cargo studio proof 'workspace material; material steel; set wear 0.6'
 cargo studio proof 'workspace world; place Gate 5 4 3 0.8 9 6 -23; focus; debug collision'
 cargo studio proof 'workspace lighting; probes on; probe 3 6 8 4 1.4; set bloom 0.6'

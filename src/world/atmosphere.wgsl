@@ -81,10 +81,52 @@ fn cloud_layer(ray:vec3f,clear:vec3f)->vec3f {
     return mix(clear,clear*trans+result,smoothstep(0.042,0.22,ray.z));
 }
 
+// These inputs are visible only to the six cube-face bakes. Flight,
+// probe captures and water sample the resolved scene-linear cubemap.
+@group(0) @binding(25) var panorama:texture_2d<f32>;
+
+fn solar_chart(ray:vec3f)->vec2f {
+    let source=flight.skylight[3];
+    let heading=ray.xy/max(length(ray.xy),0.000001);
+    let front=dot(heading,source.xy);
+    let right=dot(heading,vec2f(source.y,-source.x));
+    let azimuth=atan2(right,front+0.000001);
+
+    // Monotone latitude retargeting. Match the solar centre and preserve
+    // both poles of the photographed hemisphere without tilting the sea.
+    let z=saturate(ray.z);
+    let solar=clamp(flight.sun.z,0.001,0.999999);
+    let delta=z-solar;
+    let limit=select(vec2f(source.z,solar),vec2f(1.-source.z,1.-solar),delta>=0.);
+    let slope=mix(source.w,limit.x/limit.y,abs(delta)/limit.y);
+    let warped=source.z+delta*slope;
+    let facing=max(0.,front);
+    let t=mix(z,warped,facing*facing);
+    return vec2f(0.5+0.5/4096.+azimuth*0.15915494,1.-asin(saturate(t))*0.63661977);
+}
+
+fn continuous(d:vec2f)->vec2f {
+    // atan2 jumps by one texture width behind the sun. The seam needs
+    // the local filter footprint on both sides, even at grazing incidence.
+    return vec2f(d.x-round(d.x),d.y);
+}
+
 @fragment
 fn atmosphere(i: Background) -> @location(0) vec4f {
     let ray=normalize(i.ray);
     let mist=airlight(ray);
+    if flight.location.x>0. {
+        let uv=solar_chart(ray);
+        let dx=continuous(dpdx(uv));
+        let dy=continuous(dpdy(uv));
+        if ray.z<=0. {return vec4f(mist,1.);}
+        let pixel=textureSampleGrad(panorama,detail_filter,uv,dx,dy);
+        let captured=1.125*pixel.rgb*pixel.rgb*exp2(3.*pixel.a);
+        let clear=scattered(ray,flight.sun.xyz);
+        let transmission=mix(0.75,0.91,smoothstep(0.,0.35,ray.z));
+        let cloud=mix(clear,captured,transmission);
+        return vec4f(mix(mist,cloud,smoothstep(0.,0.094,ray.z)),1.);
+    }
     if ray.z<=0. {return vec4f(mist,1.);}
     let sky=cloud_layer(ray,scattered(ray,flight.sun.xyz));
     return vec4f(mix(mist,sky,smoothstep(0.,0.19,ray.z)),1.);

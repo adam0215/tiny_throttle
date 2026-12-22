@@ -24,7 +24,8 @@ fn transport_address(index:u32)->vec4f {
 }
 
 fn transport_light(gi:vec4f,b:vec4f,n:vec3f,weight:f32)->vec3f {
-    let hemisphere=mix(vec3f(0.065,0.139,0.26),vec3f(0.53,0.68,0.90),0.5+0.5*n.z);
+    let basis=vec4f(1.,n);
+    let hemisphere=max(vec3f(0.025),vec3f(dot(flight.skylight[0],basis),dot(flight.skylight[1],basis),dot(flight.skylight[2],basis)));
     let sky=(0.22+0.78*gi.a)*(0.91+0.14*dot(n,b.rgb*2.-1.));
     return mix(hemisphere,(hemisphere*sky+gi.rgb*1.65)*b.a,weight*flight.air.y);
 }
