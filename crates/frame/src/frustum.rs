@@ -69,7 +69,7 @@ impl Frustum {
         }
     }
 
-    fn intersects(&self, bounds: Bounds) -> bool {
+    pub fn intersects(&self, bounds: Bounds) -> bool {
         let [x0, y0, z0] = bounds.min;
         let [x1, y1, z1] = bounds.max;
         // Reject only when the most positive corner lies outside the plane.

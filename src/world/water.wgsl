@@ -52,8 +52,8 @@ fn planar_light(p:vec3f,r:vec3f,slope:vec2f,quay:bool)->vec3f{
     let tilt=(flight.vp*vec4f(slope,0.,0.)).xy;
     let q=uv+vec2f(0.43,-0.43)*tilt*min(1.,clip.w*0.18);
     let sky=textureSampleLevel(dome,linear_filter,r,0.).rgb;
-    if choices().z==0u {return sky;}
-    let w=1.-smoothstep(0.477,0.5,max(abs(q.x-0.5),abs(q.y-0.5)));
+    if choices().z==0u || flight.location.z<2. || (!quay && flight.location.w<=0.) {return sky;}
+    let w=(1.-smoothstep(0.477,0.5,max(abs(q.x-0.5),abs(q.y-0.5))))*select(flight.location.w,1.,quay);
     let t=textureSampleLevel(floor_sun,linear_filter,
         vec2f(q.x,(q.y+f32(quay))*select(1.,0.5,flight.water.w> -90.)),0.);
     return sky*(1.-t.a*w)+t.rgb*w;
@@ -218,5 +218,6 @@ fn sea_surface(i:Swell)->@location(0) vec4f{
     let dx=dpdx(i.point.xy);
     let dy=dpdy(i.point.xy);
     if flight.scatter.a>0. && (bed_at(i.point.xy).x< -1. || abs(i.point.y)>512.){discard;}
+    if flight.location.z<1. {return output_light(flight.scatter.rgb);}
     return output_light(water_light(i.point,i.slope,dx,dy));
 }

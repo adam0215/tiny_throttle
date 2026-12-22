@@ -208,8 +208,9 @@ impl World {
             "alias LightRgb = vec3f;"
         };
         let variant = format!(
-            "const LIVE = {}; const PRESET = vec4u({}u, {}u, {}u, {}u); const TONE = {}.;",
+            "const LIVE = {}; const REGIONAL = {}; const PRESET = vec4u({}u, {}u, {}u, {}u); const TONE = {}.;",
             fixed.is_none(),
+            settings.place != Place::Blueprint,
             settings.mode,
             settings.debug,
             settings.reflection,
@@ -593,6 +594,11 @@ impl World {
         {
             volume[3] = 0.;
         }
+        let water_weight = self
+            .maps
+            .water
+            .as_ref()
+            .map_or(-1., |w| w.coverage.weight(view, rays));
         let uniforms = Uniforms {
             key,
             volume,
@@ -604,7 +610,12 @@ impl World {
                 .extend(if studio { 2. } else { f32::from(view.showcase) })
                 .to_array(),
             phase,
-            location: [self.lighting.location[0], view.time, 0., 0.],
+            location: [
+                self.lighting.location[0],
+                view.time,
+                self.settings.water_quality as f32,
+                water_weight,
+            ],
             effects: [
                 self.settings.bloom,
                 f32::from(self.profile_mask & 16 != 0),
@@ -647,9 +658,16 @@ impl World {
         if scenery
             && self.profile_mask & 2 != 0
             && self.settings.reflection != 0
+            && self.settings.water_quality >= 2
             && let Some(water) = &self.maps.water
         {
-            water.reflect(encoder, &self.maps.scene, self.maps.land.as_ref(), view);
+            water.reflect(
+                encoder,
+                &self.maps.scene,
+                self.maps.land.as_ref(),
+                view,
+                water_weight,
+            );
         }
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("Opaque scene"),
@@ -693,7 +711,9 @@ impl World {
                     pass.set_bind_group(0, &self.data, &[]);
                     land.draw(&mut pass, Some(view));
                 }
-                if let Some(water) = &self.maps.water {
+                if water_weight >= 0.
+                    && let Some(water) = &self.maps.water
+                {
                     pass.set_pipeline(&self.ocean);
                     pass.set_bind_group(0, &self.data, &[]);
                     water.ocean(&mut pass);

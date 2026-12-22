@@ -189,6 +189,7 @@ fn settings() -> Result<StudioSettings, Error> {
     let defaults = locations::selected()?.lighting();
     let selected = StudioSettings {
         reflection: read("TT_REFLECTION", defaults.reflection, 2)?,
+        water_quality: read("TT_WATER", defaults.water_quality, 2)?,
         bloom: f32::from(read("TT_BLOOM", 1, 1)? == 1),
         tone: read("TT_TONE", defaults.tone, 2)?,
         stochastic: read("TT_STOCHASTIC", u32::from(defaults.stochastic), 1)? == 1,
@@ -196,8 +197,12 @@ fn settings() -> Result<StudioSettings, Error> {
         ..defaults
     };
     eprintln!(
-        "Reflection {} · tone {} · stochastic {} · debug {}",
-        selected.reflection, selected.tone, selected.stochastic, selected.debug
+        "Reflection {} · water {} · tone {} · stochastic {} · debug {}",
+        selected.reflection,
+        selected.water_quality,
+        selected.tone,
+        selected.stochastic,
+        selected.debug
     );
     Ok(selected)
 }
