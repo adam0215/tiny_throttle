@@ -1,0 +1,96 @@
+#!/usr/bin/env python3
+"""Measure ASTC 4x4 on the exact RGBA8 surfaces. No runtime or system install."""
+import argparse
+import json
+import math
+from pathlib import Path
+import struct
+import subprocess
+import tempfile
+import time
+
+ROOT = Path(__file__).resolve().parents[1]
+OUT = ROOT / "target/astc-test"
+LAYERS = ["grain", "brushed", "concrete", "resin", "trim"]
+CHANNELS = ["slope_x", "slope_y", "roughness", "coverage"]
+# KTX 1, little-endian GL_RGBA8, single level. Linear data, including alpha.
+KTX = struct.Struct("<12s14I")
+MAGIC = b"\xabKTX 11\xbb\r\n\x1a\n"
+
+
+def encode(exe, folder, rgba, size):
+    source, compressed, decoded = [folder / x for x in ("src.ktx", "4x4.astc", "out.ktx")]
+    header = KTX.pack(MAGIC, 0x04030201, 0x1401, 1, 0x1908, 0x8058, 0x1908,
+                      size, size, 0, 0, 1, 1, 0, len(rgba))
+    source.write_bytes(header + rgba)
+    subprocess.run([exe, "-cl", source, compressed, "4x4", "-thorough", "-j", "1", "-silent"], check=True)
+    subprocess.run([exe, "-dl", compressed, decoded, "-j", "1", "-silent"], check=True)
+    result = decoded.read_bytes()
+    # Ignore the 16-byte ASTC file header. Even the 1x1 mip costs a full block.
+    payload = compressed.stat().st_size - 16
+    fields = KTX.unpack_from(result)
+    if fields[0] != MAGIC or fields[7:9] != (size, size) or fields[-2]:
+        raise ValueError(f"Unexpected decoded KTX layout at {size}x{size}")
+    if payload != math.ceil(size / 4) ** 2 * 16:
+        raise ValueError("Unexpected 4x4 payload size")
+    decoded_bytes = result[KTX.size:KTX.size + fields[-1]]
+    # astcenc collapses constant grayscale and opaque channels in the mip tail.
+    channels = {0x1903: 1, 0x8227: 2, 0x1907: 3, 0x1908: 4}[fields[4]]
+    if channels != 4:
+        stride = len(decoded_bytes) // size
+        expanded = bytearray()
+        for y in range(size):
+            for x in range(size):
+                offset = y * stride + x * channels
+                pixel = decoded_bytes[offset:offset + channels]
+                expanded.extend(pixel[:1] * 3 if channels < 3 else pixel)
+                expanded.append(pixel[1] if channels == 2 else 255)
+        decoded_bytes = expanded
+    return payload, decoded_bytes
+
+
+def metrics(raw, restored):
+    errors = [abs(a - b) for a, b in zip(raw, restored, strict=True)]
+    mse = sum(d * d for d in errors) / len(raw)
+    p95 = {name: sorted(errors[i::4])[math.ceil(len(errors) * 0.95 / 4) - 1]
+           for i, name in enumerate(CHANNELS)}
+    return {"rgba_psnr_db": round(10 * math.log10(255 ** 2 / mse), 2) if mse else None,
+            "p95_abs_error_u8": p95, "max_abs_error_u8": max(errors)}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("encoder", nargs="?", default="astcenc", help="Path to Arm astcenc")
+    exe = parser.parse_args().encoder
+    version = subprocess.check_output([exe, "-version"], text=True).splitlines()[0]
+    subprocess.run(["cargo", "test", "--quiet", "--offline", "--locked", "-j2", "-p", "tiny_throttle",
+                    "--features", "graphics", "--lib", "world::surfaces::tests::export_astc_input",
+                    "--", "--ignored", "--exact"], cwd=ROOT, check=True)
+    cache = (OUT / "stage-0.bin").read_bytes()
+    if not cache.startswith(b"FRTLITE1" + struct.pack("<Q", 1)):
+        raise ValueError("Unexpected source header")
+    raw = cache[24:]
+    start = time.monotonic()
+    report = {"encoder": version, "profile": "linear 4x4 thorough", "layers": {}}
+    restored = bytearray()
+    total = 0
+    with tempfile.TemporaryDirectory(dir=OUT) as work:
+        for name in LAYERS:
+            layer = len(restored)
+            for level in range(9):
+                size = 256 >> level
+                offset = len(restored)
+                pixels = raw[offset:offset + 4 * size * size]
+                payload, decoded = encode(exe, Path(work), pixels, size)
+                restored.extend(decoded)
+                total += payload
+            report["layers"][name] = metrics(raw[layer:len(restored)], restored[layer:])
+    report.update(metrics(raw, restored), rgba_bytes=len(raw), astc_bytes=total,
+                  elapsed_seconds=round(time.monotonic() - start, 2))
+    text = json.dumps(report, indent=2)
+    (OUT / "metrics.json").write_text(text + "\n")
+    print(text)
+
+
+if __name__ == "__main__":
+    main()
