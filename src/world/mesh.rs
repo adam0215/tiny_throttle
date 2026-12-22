@@ -1,7 +1,7 @@
 //! Shared unit meshes. Every instance stores three affine rows and a material.
 use bytemuck::{Pod, Zeroable};
 
-use frottle_frame::{Bounds, Frustum, Part};
+use frottle_frame::{Bounds, Cluster, Frustum, Part};
 use glam::{Mat4, Quat, Vec3};
 use std::{cell::RefCell, ops::Range};
 mod optimize;
@@ -196,7 +196,25 @@ impl Surface {
     }
 }
 
+// Ten bits per axis at 25 cm resolution cover the authored lab. Clamping
+// distant editor objects affects sorting efficiency only, never visibility.
+fn spatial_key(instance: &Instance) -> u32 {
+    fn spread(x: u32) -> u32 {
+        let v = (x | (x << 16)) & 0x0300_00ff;
+        let v = (v | (v << 8)) & 0x0300_f00f;
+        let v = (v | (v << 4)) & 0x030c_30c3;
+        (v | (v << 2)) & 0x0924_9249
+    }
+    let p = Vec3::from_array(instance.rows.map(|[_, _, _, v]| v));
+    let [x, y, z] = (p * 4. + 512.)
+        .clamp(Vec3::ZERO, Vec3::splat(1023.))
+        .as_uvec3()
+        .to_array();
+    spread(x) | (spread(y) << 1) | (spread(z) << 2)
+}
+
 struct Group {
+    clusters: Vec<Cluster>,
     parts: Vec<Part<Instance>>,
     indices: [Range<u32>; 2],
 }
@@ -228,7 +246,7 @@ impl Geometry {
     pub(super) fn upload(device: &wgpu::Device, batch: Batch) -> Self {
         let mut profiles = profiles::Profiles::default();
         let groups = [Shape::Block, Shape::Cylinder, Shape::Sphere, Shape::Hex].map(|shape| {
-            let parts: Vec<_> = batch
+            let mut parts: Vec<_> = batch
                 .surfaces()
                 .zip(0_u32..)
                 .filter(|(s, _)| s.shape == shape)
@@ -241,7 +259,13 @@ impl Geometry {
                     profiles.profile(shape, near)
                 }
             });
-            Group { parts, indices }
+            parts.sort_unstable_by_key(|item| spatial_key(&item.payload));
+            let clusters = Cluster::build(&parts).collect();
+            Group {
+                clusters,
+                parts,
+                indices,
+            }
         });
         let mut scratch: Box<[_]> = groups
             .iter()
@@ -297,7 +321,7 @@ impl Geometry {
         let mut remaining = &mut scratch[..];
         let counts = self.groups.each_ref().map(|group| {
             let count = f
-                .collect(&group.parts, remaining)
+                .collect_clustered(&group.parts, &group.clusters, remaining)
                 .unwrap_or_else(|_| unreachable!("one scratch slot per instance"));
             let [near, far] = count;
             remaining = std::mem::take(&mut remaining).split_at_mut(near + far).1;
@@ -340,12 +364,14 @@ mod tests {
     #[test]
     fn launch_culls_offscreen_parts_and_compacts_both_levels_without_allocating() {
         let scene = crate::world::blueprint::Scene::new();
-        let parts: Vec<_> = scene
+        let mut parts: Vec<_> = scene
             .batch
             .surfaces()
             .zip(0_u32..)
             .map(|(s, id)| s.part(id))
             .collect();
+        parts.sort_unstable_by_key(|item| spatial_key(&item.payload));
+        let clusters: Vec<_> = Cluster::build(&parts).collect();
         let mut storage = vec![Instance::zeroed(); parts.len()];
         let eye = Vec3::new(0., 0., 1.5);
         let vp = crate::world::View::projection(1.35, 16. / 9.)
@@ -353,7 +379,9 @@ mod tests {
         let mut counts = [0; 2];
         let allocations = allocation_counter::measure(|| {
             let f = Frustum::new(vp.transpose().to_cols_array_2d(), eye.to_array());
-            counts = f.collect(&parts, &mut storage).unwrap_or_default();
+            counts = f
+                .collect_clustered(&parts, &clusters, &mut storage)
+                .unwrap_or_default();
         });
         let [near, far] = counts;
         eprintln!(
@@ -361,6 +389,21 @@ mod tests {
             parts.len()
         );
         assert_eq!(allocations.count_total, 0);
+        let mut brute = storage.clone();
+        for i in 0..8u16 {
+            let turn = Mat4::from_rotation_z(f32::from(i) * std::f32::consts::FRAC_PI_4);
+            let f = Frustum::new((vp * turn).transpose().to_cols_array_2d(), eye.to_array());
+            let check = f.collect(&parts, &mut brute);
+            assert_eq!(f.collect_clustered(&parts, &clusters, &mut storage), check);
+            let [a, b] = check.unwrap_or_default();
+            assert!(
+                storage
+                    .iter()
+                    .zip(&brute)
+                    .take(a + b)
+                    .all(|(p, q)| p.id == q.id)
+            );
+        }
         assert!(near > 0 && far > 0 && near + far < parts.len());
     }
 }

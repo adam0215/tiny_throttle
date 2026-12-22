@@ -16,6 +16,36 @@ pub struct Part<T> {
     pub payload: T,
 }
 
+/// Broad-phase node for one run of spatially adjacent instances.
+pub struct Cluster {
+    bounds: Bounds,
+    limit_m: f32,
+}
+
+impl Cluster {
+    const WIDTH: usize = 32;
+
+    pub fn build<T>(parts: &[Part<T>]) -> impl Iterator<Item = Self> + '_ {
+        parts.chunks(Self::WIDTH).map(|items| {
+            let mut bounds = Bounds {
+                min: [f32::INFINITY; 3],
+                max: [f32::NEG_INFINITY; 3],
+            };
+            let mut limit_m = 0_f32;
+            for item in items {
+                limit_m = limit_m.max(item.limit_m);
+                for (lo, v) in bounds.min.iter_mut().zip(item.bounds.min) {
+                    *lo = lo.min(v);
+                }
+                for (hi, v) in bounds.max.iter_mut().zip(item.bounds.max) {
+                    *hi = hi.max(v);
+                }
+            }
+            Self { bounds, limit_m }
+        })
+    }
+}
+
 impl Frustum {
     /// Rows of the view-projection matrix. Metal depth runs from zero to w.
     pub fn new(rows: [[f32; 4]; 4], eye: [f32; 3]) -> Self {
@@ -73,7 +103,40 @@ impl Frustum {
         source: &[Part<T>],
         storage: &mut [T],
     ) -> Result<[usize; 2], CapacityExceeded> {
-        let output = storage.get_mut(..source.len()).ok_or(CapacityExceeded)?;
+        self.compact(source.iter(), source.len(), storage)
+    }
+
+    /// Build clusters once, after sorting. Never mutate the source between
+    /// building the hierarchy and collecting its visible instances.
+    pub fn collect_clustered<T: Copy>(
+        &self,
+        source: &[Part<T>],
+        clusters: &[Cluster],
+        storage: &mut [T],
+    ) -> Result<[usize; 2], CapacityExceeded> {
+        let groups = source.chunks(Cluster::WIDTH);
+        if clusters.len() != groups.len() {
+            return Err(CapacityExceeded);
+        }
+        let parts = clusters
+            .iter()
+            .zip(groups)
+            .filter(|(node, _)| {
+                self.distance_squared(node.bounds)
+                    <= self.zoom_squared * node.limit_m * node.limit_m
+                    && self.intersects(node.bounds)
+            })
+            .flat_map(|(_, members)| members);
+        self.compact(parts, source.len(), storage)
+    }
+
+    fn compact<'a, T: Copy + 'a>(
+        &self,
+        source: impl Iterator<Item = &'a Part<T>>,
+        capacity: usize,
+        storage: &mut [T],
+    ) -> Result<[usize; 2], CapacityExceeded> {
+        let output = storage.get_mut(..capacity).ok_or(CapacityExceeded)?;
         let mut slots = output.iter_mut();
         let mut near = 0usize;
         for item in source {
