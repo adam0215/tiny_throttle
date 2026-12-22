@@ -20,6 +20,8 @@ TT_WORLD=varvet cargo fly --gallery tug
 
 The [pilot launch](launch.py) draws 740 mm and sits beside the pile-supported slipway. The [yard forklift](forklift.py) carries an open mast, two independent fork contacts and steering gear. Use the same build commands with `launch` or `forklift` as the file stem. Check `--gallery pilot`, `--gallery berth` and `--gallery truck` for their placements in Varvet.
 
+The [freight container](container.py) and [cable reel](reel.py) put the replaceable finish first. `asset::variant` can repaint the corrugated steel or cable per instance. Secondary finishes, profiles and collision shapes remain shared. Check the different sizes and finishes with `TT_WORLD=varvet cargo fly --gallery quay`.
+
 The [hook block](hoist.py), [lifting chain](sling.py) and [plate stock](plates.py) share the same source geometry in the hall, on the quay and in Studio. In the [crane assembly](../src/world/blueprint/varvet/cranes.rs) the four cables meet the machined grooves 536 mm below the top of the block. The chain hangs from its own master link. Every bundle of plates rests on a separate row of wooden bearers.
 
 ```sh
@@ -43,7 +45,7 @@ Use `tube` with `bezier` for bent pipes, hardware and variable-section forgings.
 
 ## Data path
 
-The compiler clusters vertices in metre space at two resolutions. Material boundaries and normal discontinuities keep separate shading vertices. Both levels inherit area-weighted normals from the source mesh. A sparse shell of the unsimplified geometry supplies ambient attenuation per vertex.
+The compiler clusters vertices in metre space at two resolutions. Material boundaries and normal discontinuities keep separate shading vertices. A second pass tries a wider cluster on dense parts whose distant mesh still carries most of its triangles. The compiler compares silhouette extents along the 26 directions of a cube before accepting the change. Both levels inherit area-weighted normals from the source mesh. A sparse shell of the unsimplified geometry supplies ambient attenuation per vertex.
 
 Each LOD has a deterministic, triangle-indexed UV layout with a guard texel on all sides. Its coordinates can be reconstructed without duplicating GPU vertices. Imported geometry uses adaptive light probes plus baked vertex occlusion in flight. Rectangular architecture keeps its directional lightmaps.
 

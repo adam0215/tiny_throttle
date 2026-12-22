@@ -39,6 +39,8 @@ catalog! {
     SLING, SLING_ID, Sling, "sling";
     LAUNCH, LAUNCH_ID, Launch, "launch";
     FORKLIFT, FORKLIFT_ID, Forklift, "forklift";
+    CONTAINER, CONTAINER_ID, Container, "container";
+    REEL, REEL_ID, Reel, "reel";
 }
 
 pub(super) fn part(model: u16, group: u16) -> Option<&'static Part> {
@@ -95,6 +97,19 @@ pub(in crate::world) fn on_base(
 }
 
 pub(in crate::world) fn place(scene: &mut Scene, id: usize, center: Vec3, size: Vec3, rot: Quat) {
+    variant(scene, id, center, size, rot, None);
+}
+
+/// Models with a paint scheme put their main finish first in the source.
+/// A batch can vary that one finish while reusing geometry, trim and proxies.
+pub(in crate::world) fn variant(
+    scene: &mut Scene,
+    id: usize,
+    center: Vec3,
+    size: Vec3,
+    rot: Quat,
+    finish: Option<[f32; 4]>,
+) {
     let Some(model) = CATALOG.get(id) else {
         return;
     };
@@ -107,7 +122,11 @@ pub(in crate::world) fn place(scene: &mut Scene, id: usize, center: Vec3, size: 
             center: center + rot * (scale * origin),
             size: span * scale,
             rotation: rot,
-            paint: part.paint,
+            paint: if number == 0 {
+                finish.unwrap_or(part.paint)
+            } else {
+                part.paint
+            },
             // Non-rectangular profiles sample the adaptive volume rather
             // than projecting a six-face lightmap onto a curved mesh.
             cylinder: true,
@@ -135,6 +154,40 @@ mod tests {
     use super::*;
     use crate::world::blueprint::{Place, Site, editor};
     use std::collections::BTreeSet;
+
+    #[test]
+    fn finish_variants_share_meshes_trim_and_physical_dimensions() {
+        let replacement = [0.71, 0.226, 0.074, 19.];
+        for id in [CONTAINER_ID, REEL_ID] {
+            let make = |finish| {
+                let mut s = Scene::default();
+                variant(
+                    &mut s,
+                    id,
+                    Vec3::new(54., 3., 7.),
+                    Vec3::new(6.058, 2.438, 2.591),
+                    Quat::from_rotation_z(-0.312),
+                    finish,
+                );
+                s
+            };
+            let original = make(None);
+            let repainted = make(Some(replacement));
+            let surfaces = original.batch.surfaces().zip(repainted.batch.surfaces());
+            for (i, (a, b)) in surfaces.enumerate() {
+                assert!(a.shape == b.shape);
+                assert_eq!((a.center, a.size), (b.center, b.size));
+                assert_eq!(b.paint, if i == 0 { replacement } else { a.paint });
+            }
+            assert!(
+                original
+                    .fixtures
+                    .iter()
+                    .map(Fixture::pose)
+                    .eq(repainted.fixtures.iter().map(Fixture::pose))
+            );
+        }
+    }
 
     #[test]
     fn cached_group_frames_enclose_both_levels_for_the_whole_catalog() {

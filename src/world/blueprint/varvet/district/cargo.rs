@@ -1,52 +1,73 @@
+//! The two generations of storage have different footprints. Containers
+//! line up with the crane tracks, loose stock follows the truck approach.
 use super::*;
+use crate::world::mesh::asset;
 
 pub(super) fn build(s: &mut Scene) {
-    for (x, y, n) in [
-        (-155., -62., 2_u16),
-        (-172., -62., 1),
-        (-158., -42., 3),
-        (-144., -42., 2),
-        (-131., -42., 1),
-        (-165., -37., 1),
-        (-137., -27., 2),
-        (-149.4, -27., 2),
-        (-153., -18., 1),
-        (-119., -18., 1),
-        (123., -56., 2),
-        (136., -56., 1),
-        (150., -69., 2),
-        (141., -62., 2),
-        (125., -63., 1),
-        (-85., 6., 1),
-        (-72.5, 6., 2),
-        (-74., 9., 1),
-        (-65., 39., 2),
-        (-50.5, 39., 1),
-        (95., 8., 1),
-        (95., 12., 2),
-        (108., 12., 1),
-        (87., 27., 2),
-        (75., 32., 1),
-        (-130., 111., 2),
-        (-90., 111., 2),
-        (-78., 111., 1),
-        (-84., 116., 1),
-        (-14., 104., 1),
-        (55., 111., 1),
-        (68., 111., 2),
-        (71., 115., 2),
+    stacks(s);
+    reels(s);
+    corridor(s);
+    trucks(s);
+}
+
+fn stacks(s: &mut Scene) {
+    for (x, y, height, yaw, short) in [
+        (-155., -62., 2_u16, 0.194, false),
+        (-172., -62., 1, -0.721, true),
+        (-158., -42., 3, 0.073, false),
+        (-144., -41.7, 2, 0.077, false),
+        (-131., -40.99, 1, 0.129, false),
+        (-166., -36.1, 1, -0.387, true),
+        (-137., -27., 2, -0.021, false),
+        (-149.4, -26.63, 2, -0.02, false),
+        (-153., -18., 1, -0.157, true),
+        (-119., -18., 1, 0.355, true),
+        (123., -56., 2, 0.096, false),
+        (136., -56., 1, 0.028, true),
+        (150., -69., 2, 0.176, false),
+        (141., -62., 2, -0.039, false),
+        (125., -63., 1, 0.366, false),
+        (-85.4, 5.84, 1, 0.041, false),
+        (-72.48, 6.09, 2, 0.037, false),
+        (-74., 10.1, 1, -0.266, true),
+        (-65., 39., 2, 0.044, false),
+        (-50.5, 39., 1, -0.293, false),
+        (95., 7.68, 1, 0.166, true),
+        (95., 12., 2, 0.067, false),
+        (108., 12., 1, -0.138, false),
+        (87., 27., 2, -0.471, false),
+        (75., 32., 1, 0.665, true),
+        (-130., 111., 2, 0.545, false),
+        (-92., 111., 2, -0.195, false),
+        (-78., 111., 1, 0.334, true),
+        (-84., 118., 1, -0.356, true),
+        (-14., 107., 1, 0.272, true),
+        (55., 114., 1, 0.012, false),
+        (68., 114., 2, 0.014, false),
+        (71., 118., 2, -0.062, false),
     ] {
-        for tier in 0..n {
-            let paint = match ((x + y) + f32::from(tier) * 17.5_f32).rem_euclid(5.) {
+        let length = if short { 6.058 } else { 12.19 };
+        let size = vec3(length, 2.441, 2.596);
+        for tier in 0..height {
+            let t = f32::from(tier);
+            let phase = (x * 0.57 + y * 1.07 + t * 7.68_f32).rem_euclid(6.);
+            let paint = match phase {
                 a if a < 1. => SEA_GREEN,
                 a if a < 2. => OXIDE,
-                a if a < 3. => [0.125, 0.27, 0.439, 19.],
-                a if a < 4. => RUST,
-                _ => [0.741, 0.699, 0.529, 19.],
+                a if a < 3. => [0.125, 0.278, 0.443, 19.],
+                a if a < 4. => [0.498, 0.181, 0.114, 19.],
+                a if a < 5. => [0.691, 0.68, 0.569, 19.],
+                _ => [0.407, 0.459, 0.346, 19.],
             };
-            container(s, vec3(x, y, 7. + 2.59 * f32::from(tier)), paint);
+            let at = vec3(x, y, 7. + (t + 0.5) * size.z);
+            let flip = if phase.sin() < -0.328 { PI } else { 0. };
+            let q = Quat::from_rotation_z(yaw + flip);
+            asset::variant(s, asset::CONTAINER_ID, at, size, q, Some(paint));
         }
     }
+}
+
+fn corridor(s: &mut Scene) {
     for i in 0..3_u16 {
         let x = -117. - f32::from(i) * 12.19;
         // A partly unstuffed, end-opening container. No collision box
@@ -68,6 +89,34 @@ pub(super) fn build(s: &mut Scene) {
             );
         }
     }
+    for (x, sign) in [(-147.472, -1.), (-110.902, 1.)] {
+        let root = vec3(x, 35., 7.);
+        for side in [-1., 1.] {
+            let pivot = root + Vec3::Y * side * 1.166;
+            let turn = side * sign * if sign < 0. && side > 0. { 1.26 } else { 2.182 };
+            s.group(pivot, Vec3::ZERO, turn, |s| {
+                let p = pivot + vec3(0., -side * 0.555, 1.279);
+                s.solid(p.into(), [0.084, 1.11, 2.528], RUST);
+                for dy in [-0.237, 0.237] {
+                    let lock = p + vec3(sign * 0.078, dy, 0.);
+                    wire(
+                        s,
+                        lock - Vec3::Z * 1.193,
+                        lock + Vec3::Z * 1.193,
+                        0.043,
+                        ZINC,
+                    );
+                    for z in [-1.184, -0.584, 0.328, 1.191] {
+                        s.batch
+                            .block(lock + Vec3::Z * z, vec3(0.113, 0.089, 0.048), IRON);
+                    }
+                }
+            });
+        }
+    }
+}
+
+fn trucks(s: &mut Scene) {
     for (x, y, yaw) in [
         (-53.92, 4.217, -0.695),
         (37.21, -62.08, 2.346),
@@ -75,7 +124,6 @@ pub(super) fn build(s: &mut Scene) {
         (-33.51, 62.36, 0.346),
         (-19.51, 33.231, 0.121),
     ] {
-        use crate::world::mesh::asset;
         asset::on_base(
             s,
             asset::FORKLIFT_ID,
@@ -84,67 +132,32 @@ pub(super) fn build(s: &mut Scene) {
             Quat::from_rotation_z(yaw),
         );
     }
-    for (x, y, n) in [
-        (-79., -10.14, 3_u16),
-        (-113., 24., 3),
-        (-81., 40., 1),
-        (27., -70., 4),
-        (152., -51., 2),
-        (91., 15., 2),
-    ] {
-        for i in 0..n {
-            let p = vec3(x + f32::from(i) * 2.11, y, 7.96);
-            pipe(s, p - Vec3::Y * 0.67, p + Vec3::Y * 0.67, 1.14, IRON);
-            for j in -5..=5_i16 {
-                let v = p + Vec3::Y * 0.106 * f32::from(j);
-                wire(s, v - Vec3::Y * 0.06, v + Vec3::Y * 0.06, 1.22, RUST);
-            }
-            for side in [-1., 1.] {
-                let at = p + Vec3::Y * side * 0.68;
-                wire(s, at - Vec3::Y * 0.064, at + Vec3::Y * 0.064, 1.92, OAK);
-                wire(s, at - Vec3::Y * 0.073, at + Vec3::Y * 0.073, 0.29, IRON);
-            }
-        }
-    }
 }
 
-fn container(s: &mut Scene, p: Vec3, paint: Paint) {
-    let center = p + Vec3::Z * 1.295;
-    s.solid(center.into(), [12.19, 2.44, 2.59], paint);
-    for sign in [-1., 1.] {
-        let edge = center + Vec3::Y * 1.222 * sign;
-        for j in -10..=10_i16 {
-            s.batch.block(
-                edge + Vec3::X * 0.553 * f32::from(j),
-                vec3(0.231, 0.078, 2.39),
-                paint,
-            );
+fn reels(s: &mut Scene) {
+    for (x, y, n, yaw) in [
+        (-79., -10.14, 3_u16, 0.382),
+        (-113., 24., 3, 0.768),
+        (-81., 40., 1, -0.166),
+        (27., -70., 4, 0.355),
+        (152., -51., 2, -0.219),
+        (90., 15.92, 2, 0.113),
+        (-23., 28.19, 1, -0.54),
+        (23.19, 5.79, 2, 0.29),
+    ] {
+        for j in 0..n {
+            let i = f32::from(j);
+            let phase = i * 3.79 + x * 0.528;
+            let scale = 0.842 + 0.139 * phase.sin();
+            let size = Vec3::from_array(asset::REEL.pack.size) * scale;
+            let p = vec3(x + i * 2.183, y + 0.263 * phase.cos(), 7. + size.z * 0.5);
+            let q = Quat::from_rotation_z(yaw + 0.254 * (phase * 7.34).cos());
+            let cable = if j == 1 {
+                [0.51, 0.192, 0.117, 7.]
+            } else {
+                RUBBER
+            };
+            asset::variant(s, asset::REEL_ID, p, size, q, Some(cable));
         }
-        let end = center + Vec3::X * sign * 6.11;
-        for side in [-1., 1.] {
-            s.batch.block(
-                edge + Vec3::Z * side * 1.224,
-                vec3(12.23, 0.147, 0.143),
-                paint,
-            );
-            s.batch
-                .block(end + Vec3::Y * side * 1.155, vec3(0.15, 0.209, 2.58), paint);
-            let rod = end + vec3(sign * 0.051, 0.48 * side, 0.);
-            s.batch.block(rod, vec3(0.078, 0.074, 2.41), ZINC);
-            s.batch.block(
-                rod + vec3(0., 0.17 * side, -0.519),
-                vec3(0.108, 0.41, 0.09),
-                ZINC,
-            );
-        }
-        s.batch.block(end, vec3(0.032, 0.032, 2.49), IRON);
-        // Faded labels and the white ISO inspection block.
-        let label = edge + vec3(4.971, sign * 0.039, 0.64);
-        s.batch.block(label, vec3(1.47, 0.035, 0.56), CREAM);
-        s.batch.block(
-            label + vec3(0.12, 0., -0.44),
-            vec3(1.23, 0.037, 0.108),
-            CREAM,
-        );
     }
 }

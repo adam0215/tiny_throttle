@@ -127,10 +127,45 @@ pub(super) fn build(source: &[Source], size: Triple) -> Result<Vec<Part>, String
             // Fall back to the original silhouette for this material alone.
             if far.triangles.is_empty() {
                 far = reduce(g, edge / 1427., &shell)?;
+            } else if far.triangles.len() > 768
+                && far.triangles.len() * 5 > near.triangles.len() * 3
+            {
+                // Regular pitch, such as a cable winding, can line up with
+                // the default grid and keep almost the entire source mesh.
+                // Try a wider cell only when the projected outline survives.
+                let coarse = reduce(g, edge / 21., &shell)?;
+                if !coarse.triangles.is_empty()
+                    && coarse.triangles.len() * 4 < far.triangles.len() * 3
+                    && same_outline(&near, &coarse, edge / 38.)
+                {
+                    far = coarse;
+                }
             }
             Ok(Part::new(g.paint, near, far))
         })
         .collect()
+}
+
+// Sample the support function along the faces, edges and corners of a box.
+// The projected silhouette may recede by at most one original far cell.
+fn same_outline(reference: &Mesh, candidate: &Mesh, tolerance: f32) -> bool {
+    let support = |mesh: &Mesh, direction| {
+        mesh.vertices
+            .iter()
+            .map(|v| dot(v.point, direction))
+            .fold(f32::NEG_INFINITY, f32::max)
+    };
+    for x in [-1., 0., 1.] {
+        for y in [-1., 0., 1.] {
+            for z in [-1., 0., 1.] {
+                let Some(d) = unit([x, y, z]) else { continue };
+                if (support(reference, d) - support(candidate, d)).abs() > tolerance {
+                    return false;
+                }
+            }
+        }
+    }
+    true
 }
 
 fn reduce(source: &Source, pitch: f32, shell: &Shell) -> Result<Mesh, String> {
@@ -197,6 +232,34 @@ fn reduce(source: &Source, pitch: f32, shell: &Shell) -> Result<Mesh, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn regular_grids_keep_their_span_without_retaining_every_face() -> Result<(), String> {
+        let corner = |x: i16, y: i16| Corner {
+            p: [f32::from(x) / 32., f32::from(y) / 32., 0.],
+            n: [0., 0., 1.],
+        };
+        let mut faces = Vec::new();
+        for i in -16..16 {
+            for j in -16..16 {
+                let a = corner(i, j);
+                let c = corner(i + 1, j + 1);
+                faces.extend([[a, corner(i + 1, j), c], [a, c, corner(i, j + 1)]]);
+            }
+        }
+        let model = build(
+            &[Source {
+                paint: [1.; 4],
+                faces,
+            }],
+            [1., 1., 0.001],
+        )?;
+        let sheet = model.first().ok_or("missing sheet")?;
+        assert_eq!(sheet.near.triangles.len(), 2048);
+        assert!(sheet.far.triangles.len() < 1024);
+        assert!(same_outline(&sheet.near, &sheet.far, 1. / 38.));
+        Ok(())
+    }
     #[test]
     fn area_blends_fine_normals_but_preserves_a_hard_edge() -> Result<(), String> {
         let a = Corner {
