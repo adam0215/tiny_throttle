@@ -66,3 +66,6 @@ tt-overlay.workspace = true
 tt-workers.workspace = true
 sdl3 = { version = "0.23", features = ["raw-window-handle", "use-pkg-config"], optional = true }
 wgpu = { version = "31", default-features = false, features = ["std", "metal", "wgsl"], optional = true }
+
+[dev-dependencies]
+allocation-counter = "0.8"
