@@ -157,6 +157,7 @@ pub struct World {
     format: wgpu::TextureFormat,
     dimensions: [u32; 2],
     solid: wgpu::RenderPipeline,
+    finishes: Option<mesh::Finishes>,
     foliage: wgpu::RenderPipeline,
     horizon: wgpu::RenderPipeline,
     hills: wgpu::RenderPipeline,
@@ -274,6 +275,8 @@ impl World {
         let pass = |v, f| pipeline(device, &shader, v, Some((f, bloom::HDR)), Some(&shared));
         let aircraft = pass("craft", "finish");
         let solid = pass("mesh", "paint");
+        let finishes = (fixed.is_none() || settings.place != Place::Blueprint)
+            .then(|| mesh::FINISHES.map(|(_, name)| pass("mesh", name)));
         let foliage = pass("branch", "foliage");
         let horizon = pass("screen", "landscape");
         let hills = pass("ridge", "peaks");
@@ -396,6 +399,7 @@ impl World {
             rotors: Cell::default(),
             eye: Cell::default(),
             solid,
+            finishes,
             foliage,
             hills,
             earth,
@@ -720,9 +724,15 @@ impl World {
             } else if self.settings.debug == 7 {
                 self.collisions.draw(&mut pass);
             } else {
-                self.maps
-                    .scene
-                    .draw_visible(queue, &mut pass, view, &self.foliage);
+                self.maps.scene.draw_visible(
+                    queue,
+                    &mut pass,
+                    view,
+                    &self.foliage,
+                    self.finishes
+                        .as_ref()
+                        .filter(|_| self.settings.place != Place::Blueprint),
+                );
             }
         }
         // Infinite plane and sky only shade pixels left uncovered by the scene.

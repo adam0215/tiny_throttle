@@ -307,7 +307,41 @@ fn spatial_key(instance: &Instance) -> u32 {
     spread(x) | (spread(y) << 1) | (spread(z) << 2)
 }
 
+// Keep the dominant finishes together. Each uses the same WGSL function
+// with a constant material ID, allowing Metal to remove irrelevant scans,
+// derivative paths and reflection lobes. Retain one path for all rarer tags.
+pub(super) const FINISHES: [(f32, &str); 9] = [
+    (6., "cement"),
+    (17., "timber"),
+    (18., "brick"),
+    (19., "oxidised"),
+    (20., "paving"),
+    (21., "granite"),
+    (23., "tiles"),
+    (26., "cladding"),
+    (15., "glazing"),
+];
+pub(super) type Finishes = [wgpu::RenderPipeline; FINISHES.len()];
+
+#[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum Pass {
+    General,
+    Surface(usize),
+    Foliage,
+}
+
+fn family(s: Surface) -> Pass {
+    if matches!(s.shape, Shape::Leaves | Shape::Needles) {
+        return Pass::Foliage;
+    }
+    FINISHES
+        .iter()
+        .position(|&(tag, _)| tag == s.paint[3])
+        .map_or(Pass::General, Pass::Surface)
+}
+
 struct Group {
+    pass: Pass,
     foliage: bool,
     clusters: Vec<Cluster>,
     parts: Vec<Part<Instance>>,
@@ -348,26 +382,36 @@ impl Geometry {
             if s.is_tuft() {
                 continue;
             }
-            instances.entry(s.shape).or_default().push(s.part(id));
+            instances
+                .entry((family(s), s.shape))
+                .or_default()
+                .push(s.part(id));
         }
         let mut profiles = profiles::Profiles::default();
+        let mut offsets = BTreeMap::new();
         let groups: Vec<_> = instances
             .into_iter()
-            .map(|(shape, mut parts)| {
-                let levels = [true, false].map(|near| {
-                    let mut local = profiles::Profiles::default();
-                    local.profile(shape, near);
-                    let base = i32::try_from(profiles.vertices.len())
-                        .unwrap_or_else(|_| unreachable!("vertex buffer capacity"));
-                    let first = profiles.index_count();
-                    profiles.vertices.extend(local.vertices);
-                    profiles.indices.extend(local.indices);
-                    (first..profiles.index_count(), base)
-                });
+            .map(|((pass, shape), mut parts)| {
+                let levels = offsets
+                    .entry(shape)
+                    .or_insert_with(|| {
+                        [true, false].map(|near| {
+                            let mut local = profiles::Profiles::default();
+                            local.profile(shape, near);
+                            let base = i32::try_from(profiles.vertices.len())
+                                .unwrap_or_else(|_| unreachable!("vertex buffer capacity"));
+                            let first = profiles.index_count();
+                            profiles.vertices.extend(local.vertices);
+                            profiles.indices.extend(local.indices);
+                            (first..profiles.index_count(), base)
+                        })
+                    })
+                    .clone();
                 parts.sort_unstable_by_key(|item| spatial_key(&item.payload));
                 let clusters = Cluster::build(&parts).collect();
                 Group {
-                    foliage: matches!(shape, Shape::Leaves | Shape::Needles),
+                    pass,
+                    foliage: pass == Pass::Foliage,
                     clusters,
                     parts,
                     levels,
@@ -424,6 +468,7 @@ impl Geometry {
         pass: &mut wgpu::RenderPass<'_>,
         view: &super::View,
         foliage: &wgpu::RenderPipeline,
+        finishes: Option<&Finishes>,
     ) {
         let f = Frustum::new(view.vp.transpose().to_cols_array_2d(), view.eye.to_array());
         let mut scratch = self.scratch.borrow_mut();
@@ -448,13 +493,25 @@ impl Geometry {
         );
         self.bind(pass, &self.visible);
         let mut offset = 0;
-        let mut masked = false;
+        let mut active = Pass::General;
         for group in &self.groups {
-            if group.foliage && !masked {
-                pass.set_pipeline(foliage);
-                masked = true;
+            let counts = group.visible.get();
+            if counts == [0, 0] {
+                continue;
             }
-            group.draw(pass, &mut offset, group.visible.get());
+            if group.pass != active {
+                match group.pass {
+                    Pass::General => unreachable!("generic surfaces draw first"),
+                    Pass::Surface(i) => {
+                        if let Some(p) = finishes.and_then(|list| list.get(i)) {
+                            pass.set_pipeline(p);
+                        }
+                    }
+                    Pass::Foliage => pass.set_pipeline(foliage),
+                }
+                active = group.pass;
+            }
+            group.draw(pass, &mut offset, counts);
         }
     }
 

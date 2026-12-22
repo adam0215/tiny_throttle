@@ -260,3 +260,19 @@ fn regional(s:Surface,face:vec3f,id:u32,edit:bool,sample_mode:bool)->vec4f{
     if sample_mode {return output_light(lit);}
     return output_light(mist(lit,ray,d));
 }
+
+
+// These entry points keep the finish constant without forking shading or
+// giving up the inspector's live tint, wear and lighting edits.
+fn fixed_finish(s:Surface,id:u32)->vec4f{
+    return regional(s,distant_normal(s),id,LIVE && flight.finish.w>=0. && id==flight.selected.x,false);
+}
+@fragment fn cement(s:Surface)->@location(0) vec4f{return fixed_finish(s,6u);}
+@fragment fn timber(s:Surface)->@location(0) vec4f{return fixed_finish(s,13u);}
+@fragment fn brick(s:Surface)->@location(0) vec4f{return fixed_finish(s,14u);}
+@fragment fn oxidised(s:Surface)->@location(0) vec4f{return fixed_finish(s,15u);}
+@fragment fn paving(s:Surface)->@location(0) vec4f{return fixed_finish(s,16u);}
+@fragment fn granite(s:Surface)->@location(0) vec4f{return fixed_finish(s,17u);}
+@fragment fn tiles(s:Surface)->@location(0) vec4f{return fixed_finish(s,19u);}
+@fragment fn cladding(s:Surface)->@location(0) vec4f{return fixed_finish(s,22u);}
+@fragment fn glazing(s:Surface)->@location(0) vec4f{return fixed_finish(s,11u);}
