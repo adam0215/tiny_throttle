@@ -270,7 +270,8 @@ fn garage(s: &mut Scene) {
         [0.22, 0.22, 3.68],
         LINSEED,
     );
-    s.solid((p + Vec3::Z * 0.02).into(), [12., 7.6, 0.08], PLINTH);
+    let concrete = [0.455, 0.434, 0.387, 6.];
+    s.solid((p + Vec3::Z * 0.02).into(), [12., 7.6, 0.08], concrete);
 }
 
 fn pickets(s: &mut Scene, a: Vec3, b: Vec3) {
