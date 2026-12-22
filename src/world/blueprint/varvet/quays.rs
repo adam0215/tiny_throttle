@@ -6,7 +6,9 @@ pub(super) fn build(s: &mut Scene) {
     for (a, b, c, d, material) in [
         (-184., 168., -75., -52., CEMENT),
         (-184., -106., -52., -14., ROAD),
-        (114., 168., -52., -14., CEMENT),
+        // The channel outside the dry dock must remain open to the sea.
+        (114., 168., -52., -45., CEMENT),
+        (114., 168., -21., -14., CEMENT),
         (-184., 168., -14., 0., ROAD),
         (-184., 168., 0., 41., CEMENT),
         (-184., 168., 41., 145., ROAD),
@@ -32,8 +34,7 @@ pub(super) fn build(s: &mut Scene) {
     }
     lane(s);
     jetty(s);
-    tug(s, vec3(-45., -81., 0.));
-    tug(s, vec3(83., -81., 0.));
+    tug(s);
     skerries(s);
 }
 
@@ -208,119 +209,23 @@ fn jetty(s: &mut Scene) {
     }
 }
 
-// The wheelhouse, towing winch and wheel fenders are independent of the
-// hull so the tug can sit level alongside the seven metre sheet piling.
-fn tug(s: &mut Scene, origin: Vec3) {
-    let place = |x, y, z| origin + vec3(x, y, z);
-    s.solid(place(-1.5, 0., 1.25).into(), [16., 6., 2.5], IRON);
-    for i in 0..6_u16 {
-        let f = f32::from(i);
-        let width = 5.96 - 0.125 * f * f;
-        s.solid(
-            place(6.88 + f * 0.76, 0., 1.36 + 0.03 * f).into(),
-            [0.76, width, 2.72 + 0.06 * f],
-            TEAL,
-        );
-        s.trim(
-            place(6.88 + f * 0.76, 0., 2.73 + 0.06 * f).into(),
-            [0.78, width + 0.16, 0.128],
-            CREAM,
-        );
+// Workboat's authoring origin is the waterline. The pack, like all
+// imported scenery, is centred on its bounds. Mooring lines end on the
+// existing pair of quay bitts so the hull sits clear of the fenders.
+fn tug(s: &mut Scene) {
+    use crate::world::mesh::asset;
+    let size = Vec3::from_array(asset::TUGBOAT.pack.size);
+    let at = vec3(-45., -81.8, 0.);
+    let yaw = Quat::from_rotation_z(-0.109);
+    let center = at + Vec3::Z * (size.z * 0.5 - 1.78);
+    asset::place(s, asset::TUGBOAT_ID, center, size, yaw);
+    for (x, bollard, h, sag) in [(-8.1, -57.37, 2.38, 0.87), (6., -37.63, 2.29, 0.523)] {
+        let start = at + yaw * vec3(x, 1.954, h);
+        let edge = at + yaw * vec3(x, 3.113, h + 0.288);
+        let end = vec3(bollard, -73.72, 7.56);
+        wire(s, start, edge, 0.093, OAK);
+        catenary(s, edge, end, sag, 0.092, OAK);
     }
-    s.trim(place(-1.5, 0., 2.496).into(), [16.1, 6.19, 0.17], TEAL);
-    s.solid(place(2., 0., 3.72).into(), [6., 4.47, 2.43], CREAM);
-    s.solid(place(2.24, 0., 5.94).into(), [4.47, 4., 2.04], OXIDE);
-    s.solid(place(2.24, 0., 6.99).into(), [4.91, 4.52, 0.27], CREAM);
-    for sign in [-1., 1.] {
-        for dx in [-1.43, 0., 1.43] {
-            s.trim(
-                place(2.24 + dx, sign * 2., 6.18).into(),
-                [1.28, 0.11, 1.19],
-                GLASS,
-            );
-        }
-        for dy in [-1.26, 0., 1.26] {
-            s.trim(
-                place(2.24 + sign * 2.235, dy, 6.18).into(),
-                [0.13, 1.11, 1.19],
-                GLASS,
-            );
-        }
-        for dx in [-0.04, 1.12, 2.28, 3.44] {
-            wire(
-                s,
-                place(dx, 2.23 * sign, 4.1),
-                place(dx, 2.29 * sign, 4.1),
-                0.55,
-                IRON,
-            );
-            wire(
-                s,
-                place(dx, 2.289 * sign, 4.1),
-                place(dx, 2.323 * sign, 4.1),
-                0.395,
-                GLASS,
-            );
-        }
-        handrail(
-            s,
-            place(-8.99, 2.76 * sign, 2.56),
-            place(6.29, 2.76 * sign, 2.56),
-            9,
-            CREAM,
-        );
-        for x in [-8., -5., -2., 1., 4., 7.] {
-            wire(
-                s,
-                place(x, 2.94 * sign, 1.38),
-                place(x, 3.44 * sign, 1.38),
-                1.46,
-                RUBBER,
-            );
-            wire(
-                s,
-                place(x, 3.431 * sign, 1.38),
-                place(x, 3.473 * sign, 1.38),
-                0.75,
-                IRON,
-            );
-        }
-        let at = place(-2., 1.39 * sign, 2.545);
-        column(s, at + Vec3::Z * 1.69, 0.577, 3.38, SEA_GREEN);
-        column(s, at + Vec3::Z * 3.48, 0.592, 0.48, YELLOW);
-        column(s, at + Vec3::Z * 3.98, 0.6, 0.53, IRON);
-        wire(
-            s,
-            place(-5.4, sign * 1.3, 3.51),
-            place(-5.4, sign * 1.5, 3.51),
-            2.055,
-            RUST,
-        );
-        s.trim(
-            place(-5.4, sign * 1.54, 3.1).into(),
-            [1.32, 0.18, 1.41],
-            IRON,
-        );
-    }
-    pipe(
-        s,
-        place(-5.4, -1.35, 3.51),
-        place(-5.4, 1.35, 3.51),
-        1.44,
-        OAK,
-    );
-    for x in [-7., 6.] {
-        wire(
-            s,
-            place(x, 2.75, 2.57),
-            vec3(origin.x + x, -73.72, 7.4),
-            0.117,
-            OAK,
-        );
-    }
-    pipe(s, place(2., 0., 7.), place(2., 0., 11.3), 0.142, CREAM);
-    s.trim(place(2., 0., 9.6).into(), [0.15, 3.1, 0.13], IRON);
-    column(s, place(2., 0., 11.4), 0.102, 0.27, BEACON);
 }
 
 fn skerries(s: &mut Scene) {

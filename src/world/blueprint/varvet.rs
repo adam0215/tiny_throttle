@@ -3,6 +3,7 @@
 mod cranes;
 mod district;
 mod dock;
+mod entrance;
 mod hall;
 mod quays;
 
@@ -47,8 +48,32 @@ pub(super) fn build(s: &mut Scene) {
     quays::build(s);
     hall::build(s);
     dock::build(s);
+    entrance::build(s);
     cranes::build(s);
     district::build(s);
+}
+
+fn weathered([r, g, b, material]: Paint, scale: f32) -> Paint {
+    [r * scale, g * scale, b * scale, material]
+}
+
+// Service lines hang between two fixed cleats. A parabola gives the cable
+// a smooth belly and preserves the exact end points, including on slopes.
+fn catenary(s: &mut Scene, a: Vec3, b: Vec3, sag: f32, gauge: f32, paint: Paint) {
+    let segments = if sag < 0.24 {
+        4u16
+    } else if sag < 1.38 {
+        7
+    } else {
+        11
+    };
+    let mut last = a;
+    for i in 1..=segments {
+        let u = f32::from(i) / f32::from(segments);
+        let next = a.lerp(b, u) - Vec3::Z * (4. * sag * u * (1. - u));
+        wire(s, last, next, gauge, paint);
+        last = next;
+    }
 }
 
 fn girder(s: &mut Scene, a: Vec3, b: Vec3, width: f32, paint: Paint) {
@@ -140,6 +165,9 @@ mod tests {
             ([-93., -33., 6.], [106., -33., 6.]),
             ([-134., -149., 3.], [-134., -79., 3.]),
             ([-151., 35., 8.3], [-107., 35., 8.3]),
+            // Clearance below both bascule leaves and between their tips.
+            ([116., -33., 1.1], [215., -33., 1.1]),
+            ([160., -33., 0.8], [160., -33., 34.]),
         ];
         for part in scene.batch.surfaces() {
             assert!(part.center.is_finite() && part.rotation.is_normalized());

@@ -10,6 +10,14 @@ cargo studio render 'workspace world; world appelbacken; fly 2.55 -12.45 25.9 -3
 
 Open `target/tractor.glb` in Blender to edit individual materials, wheels, frame and proxies. The source places all visible surfaces with the same finish in one primitive. Hide objects whose names begin with `COLLIDER_` to inspect the visible shape. The compiled `.fmp` travels with the game. Keep intermediate exports in `target/`.
 
+The [harbour tug](workboat.py) uses the same [geometry and export helpers](scenery.py). Edit the half-breadth curve to change the waterline, or the moulded sections to adjust the flare and freeboard. Its keel is 1.78 m below mean level. Keep the placement offset in [Varvet](../src/world/blueprint/varvet/quays.rs) aligned with the draft.
+
+```sh
+python3 art/workboat.py
+scripts/compile-model target/workboat.glb art/workboat.fmp target/workboat.obj
+TT_WORLD=varvet cargo fly --gallery tug
+```
+
 ## Export another object
 
 1. Model in metres, with Z up in Blender. Apply any shear before export. The importer composes the node hierarchy and converts glTF's Y-up axes back to Z up. It centres the assembled bounds before placement.

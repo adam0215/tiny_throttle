@@ -21,7 +21,17 @@ pub(in crate::world) static TRACTOR: Model = Model {
 };
 
 pub(in crate::world) const TRACTOR_ID: usize = 0;
-pub(in crate::world) const CATALOG: &[&Model] = &[&TRACTOR];
+
+pub(in crate::world) static TUGBOAT: Model = Model {
+    title: "Tugboat",
+    pack: Embedded::new(|| {
+        Pack::decode(include_bytes!("../../../art/workboat.fmp"))
+            .unwrap_or_else(|_| unreachable!("verified tugboat pack"))
+    }),
+};
+
+pub(in crate::world) const TUGBOAT_ID: usize = 1;
+pub(in crate::world) const CATALOG: &[&Model] = &[&TRACTOR, &TUGBOAT];
 
 pub(super) fn part(model: u16, group: u16) -> Option<&'static Part> {
     CATALOG
