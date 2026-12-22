@@ -90,6 +90,7 @@ pub fn write_capture(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mut png = png::Encoder::new(std::fs::File::create(name)?, width, height);
     png.set_color(png::ColorType::Rgba);
+    png.set_compression(png::Compression::Fastest);
     png.write_header()?.write_image_data(rgba)?;
     Ok(())
 }

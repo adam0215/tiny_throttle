@@ -96,3 +96,10 @@ opt-level = 2
 
 [profile.dev.package.frottle-flight]
 opt-level = 2
+
+# Keep repeated full-resolution Studio proofs inexpensive in dev builds.
+[profile.dev.package.png]
+opt-level = 2
+
+[profile.dev.package.fdeflate]
+opt-level = 2
