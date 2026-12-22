@@ -12,6 +12,7 @@ Use `frottle-` for engine packages and `frottle_` for their Rust imports. Keep t
 | Controller reports, audio or SQLite | `crates/workers/src/devices.rs` or `storage.rs` | `cargo test -p frottle-workers --features native` |
 | Bindings and arming | `src/controls.rs` and `src/session.rs` | `cargo test --features native --bin tiny_throttle` |
 | Camera, HUD and diagnostics | `src/camera.rs`, `src/hud.rs`, `src/metrics.rs` | `cargo fly --capture` |
+| World design and flight lines | [Environment principles](environments.md) and [scenery guide](src/world/AGENTS.md) | `cargo fly --capture` |
 | Geometry and shaders | [Scenery guide](src/world/AGENTS.md) | `cargo fly --capture` |
 | Rune menu | `src/menu.rs` and `crates/overlay/src/panel.rs` | `cargo test -p frottle-overlay --features native` |
 | Mac host, SDL3 or wgpu | `src/host.rs` | `cargo fly --window-test` |
