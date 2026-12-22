@@ -15,7 +15,10 @@ pub(super) fn render(args: &str) -> Result<(), Error> {
     }
     let instance = wgpu::Instance::default();
     let adapter = pollster::block_on(instance.request_adapter(&Default::default()))?;
-    let (device, queue) = pollster::block_on(adapter.request_device(&Default::default()))?;
+    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        required_features: tiny_throttle::world::optional_features(&adapter),
+        ..Default::default()
+    }))?;
     let format = wgpu::TextureFormat::Bgra8UnormSrgb;
     let (width, height) = if inspector {
         (1770, 1080)

@@ -119,7 +119,7 @@ impl Input {
             } => {
                 if x < left {
                     if clicks == 2 {
-                        p.camera = Angle::ThreeQuarter.into();
+                        p.preset(Angle::ThreeQuarter);
                     } else {
                         self.drag = Some(Drag::Orbit);
                     }
@@ -172,10 +172,10 @@ impl Input {
                 Keycode::F if p.subject() == Subject::World => p.camera.free = !p.camera.free,
                 Keycode::P => p.profile = !p.profile,
                 Keycode::Tab => p.compare(),
-                Keycode::R | Keycode::_1 => p.camera = Angle::ThreeQuarter.into(),
-                Keycode::_2 => p.camera = Angle::Front.into(),
-                Keycode::_3 => p.camera = Angle::Side.into(),
-                Keycode::_4 => p.camera = Angle::Top.into(),
+                Keycode::R | Keycode::_1 => p.preset(Angle::ThreeQuarter),
+                Keycode::_2 => p.preset(Angle::Front),
+                Keycode::_3 => p.preset(Angle::Side),
+                Keycode::_4 => p.preset(Angle::Top),
                 Keycode::B => p.blueprint = !p.blueprint,
                 Keycode::Backspace => p.reset(),
                 _ => (),

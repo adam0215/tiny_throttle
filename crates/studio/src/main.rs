@@ -44,7 +44,10 @@ fn run() -> Result<(), Error> {
         compatible_surface: Some(&surface),
         ..Default::default()
     }))?;
-    let (device, queue) = pollster::block_on(adapter.request_device(&Default::default()))?;
+    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        required_features: tiny_throttle::world::optional_features(&adapter),
+        ..Default::default()
+    }))?;
     let (w, h) = window.size_in_pixels();
     let mut config = surface
         .get_default_config(&adapter, w, h)

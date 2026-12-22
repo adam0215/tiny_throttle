@@ -42,6 +42,19 @@ impl From<Angle> for Camera {
 }
 
 impl Camera {
+    // Look down the launch lane. The aircraft angle sits inside the east tower.
+    fn preset(angle: Angle, subject: Subject) -> Self {
+        if angle == Angle::ThreeQuarter && subject == Subject::World {
+            Self {
+                yaw: (-132_f32).to_radians(),
+                elevation: 36_f32.to_radians(),
+                ..angle.into()
+            }
+        } else {
+            angle.into()
+        }
+    }
+
     pub(crate) fn orbit(&mut self, dx: f32, dy: f32) {
         let old = self.direction();
         self.preset = None;
@@ -265,7 +278,7 @@ impl Default for Preview {
             camera,
             model: camera,
             swatch: camera,
-            world: camera,
+            world: Camera::preset(Angle::ThreeQuarter, Subject::World),
             saved: [None; 2],
             reference: None,
             showing_a: false,
@@ -313,6 +326,10 @@ impl Preview {
         };
         settings
     }
+    pub(crate) fn preset(&mut self, angle: Angle) {
+        self.camera = Camera::preset(angle, self.subject());
+    }
+
     pub(crate) fn view(&self, size: [f32; 2]) -> View {
         self.camera.view(size, self.subject(), self.blueprint)
     }
@@ -331,7 +348,7 @@ impl Preview {
         if self.subject() != Subject::World {
             self.switch(Workspace::World, self.sample);
         }
-        self.camera = Angle::ThreeQuarter.into();
+        self.preset(Angle::ThreeQuarter);
         self.camera.focus = Vec3::new(x, y, z) - WORLD_CENTER;
         self.camera.zoom = (24. / w.max(d).max(h)).clamp(0.52, 5.);
         Ok(())

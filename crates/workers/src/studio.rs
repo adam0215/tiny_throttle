@@ -19,14 +19,21 @@ const SCENE: &str = "target/studio.scene";
 const EDIT: &str = "target/studio.edit";
 const TIMEOUT: Duration = Duration::from_secs(90);
 
-fn read_script(path: &str) -> io::Result<String> {
+const MAX_EDIT_BYTES: usize = 65_536;
+
+fn read_edit(input: impl Read) -> io::Result<String> {
     let mut text = String::new();
-    fs::File::open(path)?
-        .take(65_537)
+    input
+        .take(MAX_EDIT_BYTES as u64 + 1)
         .read_to_string(&mut text)?;
-    if text.len() > 65_536 {
+    if text.len() > MAX_EDIT_BYTES {
         return Err(io::Error::other("Studio edit exceeds 64 KiB"));
     }
+    Ok(text)
+}
+
+fn read_script(path: &str) -> io::Result<String> {
+    let text = read_edit(fs::File::open(path)?)?;
     // Files are data edits, never socket instructions like capture or quit.
     Ok(format!("apply {text}"))
 }
@@ -112,8 +119,10 @@ fn modified() -> Option<SystemTime> {
 fn serve(mut stream: UnixStream, tx: &Sender<Request>) -> io::Result<()> {
     stream.set_read_timeout(Some(Duration::from_secs(2)))?;
     stream.set_write_timeout(Some(Duration::from_secs(2)))?;
-    let mut command = String::new();
-    (&mut stream).take(1024).read_to_string(&mut command)?;
+    let command = match read_edit(&mut stream) {
+        Ok(command) => command,
+        Err(error) => return write!(stream, "{error}"),
+    };
     if command.is_empty() {
         return Ok(());
     }
@@ -187,4 +196,17 @@ pub fn start() -> io::Result<Receiver<Request>> {
         }
     });
     Ok(rx)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn long_edits_are_read_in_full_or_rejected() -> io::Result<()> {
+        let text = "get\n".repeat(MAX_EDIT_BYTES / 4);
+        assert_eq!(read_edit(text.as_bytes())?, text);
+        assert!(read_edit(format!("{text}reset").as_bytes()).is_err());
+        Ok(())
+    }
 }

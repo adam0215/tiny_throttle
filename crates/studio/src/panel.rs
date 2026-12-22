@@ -167,7 +167,7 @@ impl Control {
     pub(crate) fn apply(self, p: &mut Preview, x: f32) {
         match self {
             Tab(w) => p.switch(w, p.sample),
-            View(angle) => p.camera = angle.into(),
+            View(angle) => p.preset(angle),
             Scene => p.blueprint = !p.blueprint,
             Reset => p.reset(),
             Profile => p.profile = !p.profile,
@@ -330,7 +330,7 @@ pub(crate) fn layout(s: &Panel, _: &mut Cx<Panel>) -> El {
     let heading = match p.workspace {
         Workspace::Model => "FREESTYLE".to_owned(),
         Workspace::Material => label(&MATERIALS, p.settings.material).to_uppercase(),
-        Workspace::World => "BLUEPRINT".to_owned(),
+        Workspace::World => "PRECISION LAB".to_owned(),
         Workspace::Lighting => "SUN & SKY".to_owned(),
     };
     let mut panel = el().key("inspector").size(WIDTH, HEIGHT).fill(dark);

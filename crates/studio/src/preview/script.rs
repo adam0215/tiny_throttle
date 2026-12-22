@@ -45,14 +45,13 @@ impl Preview {
                 self.switch(workspace, self.sample);
             }
             ["view", angle] => {
-                self.camera = match *angle {
+                self.preset(match *angle {
                     "three-quarter" => Angle::ThreeQuarter,
                     "front" => Angle::Front,
                     "side" => Angle::Side,
                     "top" => Angle::Top,
                     _ => return Err(HELP.into()),
-                }
-                .into();
+                });
             }
             ["orbit", a, e] => {
                 self.camera.preset = None;
