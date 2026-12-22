@@ -16,7 +16,7 @@
       "ticks": 250,
       "throttle": 1,
       "axes": [1, 0, 0],
-      "expect": {"position_m": [-0.139, 0, 18.787], "tolerance": 0.005, "crashed": true}
+      "expect": {"position_m": [-0.139, 0, 18.7855], "tolerance": 0.005, "crashed": true}
     }
   ]
 }

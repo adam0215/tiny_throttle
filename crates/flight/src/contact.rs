@@ -13,15 +13,20 @@ const SKIN_M: f32 = 0.0001;
 const FRICTION: f32 = 0.24;
 pub(super) const CRASH_MPS: f32 = 6.0;
 
-/// Project the motor rectangle plus the propeller discs onto the world axes.
-/// A quad on its side can slide its underside down a wall like a level landing.
-fn extent(q: Quat) -> Vec3 {
+/// Project the motor rectangle, prop discs and camera onto the world axes.
+/// The camera increases the top clearance without lifting the landing gear.
+fn extents(q: Quat) -> (Vec3, Vec3) {
+    let forward = (q * Vec3::X).abs();
+    let left = (q * Vec3::Y).abs();
     let up = (q * Vec3::Z).abs();
     let disc = (Vec3::ONE - up * up).max(Vec3::ZERO).sqrt();
-    (q * Vec3::X).abs() * Freestyle::ARM_X_M
-        + (q * Vec3::Y).abs() * Freestyle::ARM_Y_M
+    let base = forward * Freestyle::ARM_X_M
+        + left * Freestyle::ARM_Y_M
         + disc * Freestyle::PROP_RADIUS_M
-        + up * Freestyle::HEIGHT_TO_GROUND_M
+        + up * Freestyle::HEIGHT_TO_GROUND_M;
+    let offset = q * Vec3::from_array(Freestyle::CAMERA_CENTER_M);
+    let cube = (forward + left + up) * (0.5 * Freestyle::CAMERA_SIDE_M);
+    (base.max(cube - offset), base.max(cube + offset))
 }
 
 pub(super) fn height_above(position: Vec3, boxes: &[Obstacle]) -> f32 {
@@ -116,22 +121,22 @@ impl Hit {
 /// Resolve the earliest face, then sweep the remaining tangent displacement.
 /// Three independent face normals can stop motion at a corner.
 pub(super) fn resolve(body: &mut Body, start: Vec3, boxes: &[Obstacle]) -> f32 {
-    let half = extent(body.orientation);
+    let (below, above) = extents(body.orientation);
     let mut delta = body.position - start;
     let mut position = start;
     let mut impact = 0_f32;
     for _ in 0..3 {
         let end = position + delta;
-        let low = position.min(end) - half;
-        let high = position.max(end) + half;
-        let mut first = Hit::ground(position, delta, half);
+        let low = position.min(end) - below;
+        let high = position.max(end) + above;
+        let mut first = Hit::ground(position, delta, below);
         for obstacle in boxes {
             let min = Vec3::from_array(obstacle.min);
             let max = Vec3::from_array(obstacle.max);
             if min.cmpgt(high).any() || max.cmplt(low).any() {
                 continue;
             }
-            if let Some(hit) = Hit::sweep(position, delta, min - half, max + half)
+            if let Some(hit) = Hit::sweep(position, delta, min - above, max + below)
                 && first.as_ref().is_none_or(|old| hit.time < old.time)
             {
                 first = Some(hit);
@@ -164,6 +169,15 @@ mod tests {
         min: [0., -5., 0.],
         max: [0.002, 5., 30.],
     };
+
+    #[test]
+    fn camera_touches_first_when_flipped() {
+        let (below, above) = extents(Quat::IDENTITY);
+        assert_eq!(below.z, Freestyle::HEIGHT_TO_GROUND_M);
+        assert!((above.z - 0.066).abs() < 1e-6);
+        let (inverted, _) = extents(Quat::from_rotation_x(core::f32::consts::PI));
+        assert!((inverted.z - above.z).abs() < 1e-6);
+    }
 
     #[test]
     fn fast_dive_grazes_wall_and_keeps_downward_speed() {

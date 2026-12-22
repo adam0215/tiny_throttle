@@ -82,6 +82,7 @@ struct Expected {
     position_m: Option<[f32; 3]>,
     velocity_mps: Option<[f32; 3]>,
     body_rates_dps: Option<[f32; 3]>,
+    rpm: Option<[f32; 4]>,
     crashed: Option<bool>,
     peak_impact_mps: Option<f32>,
     /// World direction of the drone's local +Z axis.
@@ -112,10 +113,26 @@ impl Expected {
             return Err("expected a nonnegative finite tolerance".into());
         }
         let mut checked = false;
-        if self.body_rates_dps.is_some() || self.crashed.is_some() || self.peak_impact_mps.is_some()
+        if self.body_rates_dps.is_some()
+            || self.rpm.is_some()
+            || self.crashed.is_some()
+            || self.peak_impact_mps.is_some()
         {
             let craft = quad.ok_or("quad expectations require a quad setup")?;
             checked = true;
+            if let Some(expected) = self.rpm
+                && !craft
+                    .rpm()
+                    .into_iter()
+                    .zip(expected)
+                    .all(|(a, b)| (a - b).abs() <= self.tolerance)
+            {
+                return Err(format!(
+                    "tick {tick}: expected rpm {expected:?}, got {:?}",
+                    craft.rpm()
+                )
+                .into());
+            }
             if let Some(expected) = self.crashed
                 && craft.crashed() != expected
             {

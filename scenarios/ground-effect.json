@@ -10,6 +10,11 @@
       "ticks": 250,
       "throttle": 0.3,
       "expect": {"position_m": [0, 0, 2.14], "tolerance": 0.04, "crashed": false}
+    },
+    {
+      "ticks": 10,
+      "throttle": 0.3,
+      "expect": {"rpm": [11063, 11063, 10436, 10436], "tolerance": 1}
     }
   ]
 }

@@ -7,7 +7,7 @@
     {
       "ticks": 250,
       "throttle": 0.3,
-      "expect": {"velocity_mps": [0, 0, -7.91], "tolerance": 0.18, "crashed": false}
+      "expect": {"velocity_mps": [0, 0, -7.96], "tolerance": 0.18, "crashed": false}
     }
   ]
 }

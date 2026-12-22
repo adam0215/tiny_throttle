@@ -72,13 +72,17 @@ impl Quad {
             self.motors
                 .step(throttle, request, local, height_above(start, boxes), up.z);
 
-        let angular_accel = (torque - precession - angular_drag) / inertia;
+        let angular_accel = inertia.inverse() * (torque - precession - angular_drag);
         let delta = angular_accel * STEP.as_secs_f32();
         let acceleration = (Vec3::Z * lift + drag_n(local)) / Freestyle::MASS_KG;
+        let old_offset = self.body.orientation * Freestyle::CENTRE_M;
         self.body.step(Control::from_dynamics(
             acceleration,
             self.omega + delta * 0.5,
         ));
+        // Integrate the centre of mass, then return the original frame
+        // origin for the camera, collision geometry and launch points.
+        self.body.position += old_offset - self.body.orientation * Freestyle::CENTRE_M;
         self.omega += delta;
         self.impact = resolve(&mut self.body, start, boxes);
         self.crashed |= self.impact >= CRASH_MPS;
@@ -171,8 +175,8 @@ mod tests {
         let mut quad = Quad::new([0., 0., 10.], 0.);
         run(&mut quad, 250, 0., Vec3::ZERO);
         // Quadratic drag gives distance ln(cosh(t√(gk)))/k at t = 0.5 s,
-        // with k = 0.5 × 1.225 × 0.026 / 0.620 per metre.
-        assert!((quad.body.position.z - (10. - 1.2131777)).abs() < 0.001);
+        // with k = 0.5 × 1.225 × 0.026 / 0.694 per metre.
+        assert!((quad.body.position.z - (10. - 1.2145071)).abs() < 0.001);
         assert!(!quad.crashed());
         run(&mut quad, 600, 0., Vec3::ZERO);
         assert!(quad.crashed());
@@ -184,9 +188,12 @@ mod tests {
     #[test]
     fn static_weight_balance_and_inverted_thrust() {
         let mut quad = Quad::new([0., 0., 20.], 0.);
-        quad.motors.rpm = glam::Vec4::splat(Freestyle::MAX_RPM)
-            * glam::Vec4::splat(Tune::default().collective(Freestyle::HOVER_STICK)).sqrt();
+        // F_front/F_total = (75 + 4.372) / 150 with distances in millimetres.
+        // Splitting each pair's load and solving F = k RPM² gives this trim.
+        let trim = glam::Vec4::new(11062.773, 11062.773, 10435.667, 10435.667);
+        quad.motors.rpm = trim;
         run(&mut quad, 2000, Freestyle::HOVER_STICK, Vec3::ZERO);
+        assert!(quad.motors.rpm.abs_diff_eq(trim, 0.02));
         assert!((quad.body.position.z - 20.).abs() < 0.001);
         assert!(quad.body.velocity.length() < 0.001);
         quad.body.orientation = Quat::from_rotation_x(core::f32::consts::PI);
