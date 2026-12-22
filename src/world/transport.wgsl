@@ -31,12 +31,14 @@ fn bounce(p:vec3f,n:vec3f)->vec3f {
     return transport_light(vec4f(gi.rgb+local.rgb*0.5,gi.a),vec4f(b.rgb,occlusion),n,weight);
 }
 
-fn static_bounce(p:vec3f,face_n:vec3f,n:vec3f,local:vec3f,id:u32)->vec3f {
+fn static_bounce(p:vec3f,face_n:vec3f,n:vec3f,tagged:vec3f,id:u32)->vec3f {
+    // The distant proxy retains the same chart. Its z lane includes an LOD flag.
+    let local=tagged-vec3f(0.,0.,select(0.,2.,tagged.z>1.));
     let a=abs(local);
     let axis=select(select(2u,1u,a.y>a.z),0u,a.x>max(a.y,a.z));
     let key=27648u+id*6u+axis*2u+u32(local[axis]>0.);
     let desc=pack4x8unorm(transport_address(key));
-    if desc==0u || local.z>1. || choices().y==7u {
+    if desc==0u || choices().y==7u {
         return bounce(p+face_n*0.12,n);
     }
     let pixel=vec2f(vec2u(desc,desc>>11u)&vec2u(2047u));

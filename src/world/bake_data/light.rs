@@ -22,16 +22,24 @@ pub(super) fn bounce(
     let count = grid.probes();
     let depth = super::sun::Sun::raster(sun, grid.floor, solids);
     let mut links = Vec::new();
+    let mut weights = vec![0f32; count];
     let mut light = Vec::with_capacity(count);
     let floor = Vec3::new(0.012, 0.030, 0.058);
+    let width = grid.width as usize;
+    let mut floor_light = Vec::with_capacity(width * width);
+    for y in 0..width {
+        for x in 0..width {
+            let at = grid.ground(x, y);
+            let visible = sky.get(y * width + x).map_or(1., |v| f32::from(*v) / 255.);
+            let direct = if depth.visible(at) { sun.z.max(0.) } else { 0. };
+            floor_light.push(floor * (0.48 + 0.32 * visible + 0.45 * direct));
+        }
+    }
     for layer in 0..grid.layers {
         let z = 48. * ((layer as f32 + 0.5) / grid.layers as f32).powi(2);
         // Blue floor bounce fades above the environment.
-        let tint = floor / (1. + z * 0.16);
-        light.extend(std::iter::repeat_n(
-            tint,
-            (grid.width * grid.width) as usize,
-        ));
+        let fade = 1. / (1. + z * 0.16);
+        light.extend(floor_light.iter().map(|tint| *tint * fade));
     }
 
     for solid in solids {
@@ -61,7 +69,9 @@ pub(super) fn bounce(
             let source = grid.nearest(nearest + normal * step * 0.65);
             let visibility = sky.get(source).map_or(1., |v| f32::from(*v) / 255.);
             let weight = falloff * solid.radius / (solid.radius + d);
-            let tint = solid.color * weight;
+            // Palette colours are display-referred. Linear albedo keeps orange
+            // and blue spill saturated instead of reflecting near-white light.
+            let tint = (solid.color * solid.color).min(Vec3::ONE) * weight;
             let daylight = if depth.visible(nearest) {
                 Vec3::new(0.12, 0.09, 0.065) * normal.dot(sun).max(0.)
             } else {
@@ -70,6 +80,9 @@ pub(super) fn bounce(
             let ambient = Vec3::new(0.024, 0.032, 0.044);
             *target += tint * (daylight + ambient) * visibility;
             if weight > 0.01 {
+                if let Some(total) = weights.get_mut(i) {
+                    *total += weight;
+                }
                 links.push(Link {
                     source,
                     receiver: i,
@@ -79,6 +92,14 @@ pub(super) fn bounce(
         });
     }
 
+    // Bound the total reflected fraction per receiver. Several coincident
+    // flanges must not amplify incident energy on each successive bounce.
+    for link in &mut links {
+        if let Some(weight) = weights.get(link.receiver) {
+            link.tint /= weight.max(2.) * 0.5;
+        }
+    }
+    drop(weights);
     let mut previous = light.clone();
     let mut next = vec![Vec3::ZERO; count];
     let bounces = if quality == Quality::Quick { 1 } else { 3 };
@@ -91,9 +112,7 @@ pub(super) fn bounce(
                 *out += link.tint * *incident;
             }
         }
-        // Limit energy in coincident decorative surfaces.
-        for (sum, add) in light.iter_mut().zip(&mut next) {
-            *add = add.min(Vec3::splat(0.09));
+        for (sum, add) in light.iter_mut().zip(&next) {
             *sum += *add;
         }
         std::mem::swap(&mut previous, &mut next);

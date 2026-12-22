@@ -78,6 +78,10 @@ impl Grid {
         }
     }
 
+    pub(super) fn ground(self, x: usize, y: usize) -> Vec3 {
+        ORIGIN + Vec3::new(x as f32 + 0.5, y as f32 + 0.5, 0.) * (SPAN / self.width as f32)
+    }
+
     pub(super) fn nearest(self, p: Vec3) -> usize {
         let c = self.coords(p);
         (c.x + self.width * (c.y + self.width * c.z)) as usize
@@ -123,7 +127,10 @@ impl Solid {
             size.y *= ratio;
         }
         // Painted seams and bezels must not turn into occluding walls.
-        if !lamp && size.min_element() < 0.15 {
+        let middle = size.element_sum() - size.max_element() - size.min_element();
+        let structural_web =
+            size.min_element() >= 0.06 && middle >= 0.22 && size.max_element() >= 1.;
+        if !lamp && size.min_element() < 0.15 && !structural_web {
             return None;
         }
         let q = surface.rotation;

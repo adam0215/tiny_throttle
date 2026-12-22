@@ -174,22 +174,44 @@ impl Layout {
 
     pub(super) fn occlusion(&self, surfaces: &[Surface]) -> Vec<u8> {
         let mut result = Vec::with_capacity(self.texels * 4);
+        // Use the same spatial partition as the near field. A long beam may
+        // occupy many cells but contributes at most once to each receiver.
+        let mut bins = vec![Vec::new(); bricks::CELLS];
+        for (i, s) in surfaces.iter().enumerate() {
+            let half = ((s.rotation * Vec3::X).abs() * s.size.x
+                + (s.rotation * Vec3::Y).abs() * s.size.y
+                + (s.rotation * Vec3::Z).abs() * s.size.z)
+                * 0.5;
+            bricks::visit(s.center - half, s.center + half, |id| {
+                if let Some(bin) = bins.get_mut(id) {
+                    bin.push(i);
+                }
+            });
+        }
+        let mut seen = vec![0; surfaces.len()];
         let mut moments = Vec::new();
         for face in &self.faces {
             let count = (face.w * face.h) as usize;
             moments.clear();
             moments.resize(count, Vec4::ZERO);
             let half = 0.5 * (face.u.abs() * face.size.x + face.v.abs() * face.size.y) + 0.36;
-            for (i, s) in surfaces.iter().enumerate() {
-                if i == (face.key - bricks::CELLS) / 6 {
-                    continue;
+            bricks::visit(face.center - half, face.center + half, |id| {
+                let Some(bin) = bins.get(id) else {
+                    return;
+                };
+                for &i in bin {
+                    let Some(stamp) = seen.get_mut(i) else {
+                        continue;
+                    };
+                    if *stamp == face.key || i == (face.key - bricks::CELLS) / 6 {
+                        continue;
+                    }
+                    *stamp = face.key;
+                    if let Some(s) = surfaces.get(i) {
+                        face.contact(s, &mut moments);
+                    }
                 }
-                let distance = (s.center - face.center).abs() - half;
-                if distance.max_element() > 0.5 * s.size.abs().element_sum() {
-                    continue;
-                }
-                face.contact(s, &mut moments);
-            }
+            });
             for b in &moments {
                 result.extend(pack(0.5 + 0.5 * b.truncate() / (1. + b.w), 1. / (1. + b.w)));
             }

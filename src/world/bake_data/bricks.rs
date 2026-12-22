@@ -23,6 +23,18 @@ fn index(x: u32, y: u32, z: u32) -> usize {
     (x + 48 * (y + 48 * z)) as usize
 }
 
+pub(super) fn visit(min: Vec3, max: Vec3, mut action: impl FnMut(usize)) {
+    let lo = cell(min);
+    let hi = cell(max);
+    for z in lo.z..=hi.z {
+        for y in lo.y..=hi.y {
+            for x in lo.x..=hi.x {
+                action(index(x, y, z));
+            }
+        }
+    }
+}
+
 pub(super) struct Layout {
     bins: Vec<Vec<usize>>,
     pub dims: [u32; 3],
@@ -35,17 +47,11 @@ impl Layout {
         let intervals = if quality == Quality::Quick { 4 } else { 8 };
         let mut bins = vec![Vec::new(); CELLS];
         for (i, s) in solids.iter().enumerate() {
-            let lo = cell(s.lo - REACH);
-            let hi = cell(s.hi + REACH);
-            for z in lo.z..=hi.z {
-                for y in lo.y..=hi.y {
-                    for x in lo.x..=hi.x {
-                        if let Some(bin) = bins.get_mut(index(x, y, z)) {
-                            bin.push(i);
-                        }
-                    }
+            visit(s.lo - REACH, s.hi + REACH, |id| {
+                if let Some(bin) = bins.get_mut(id) {
+                    bin.push(i);
                 }
-            }
+            });
         }
         let count = bins.iter().filter(|v| !v.is_empty()).count();
         let layers = u32::try_from(count).unwrap_or(0).div_ceil(ROW * ROW).max(1);

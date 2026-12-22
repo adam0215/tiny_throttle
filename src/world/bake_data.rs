@@ -119,7 +119,7 @@ fn generate(scene: &Scene, sun: Vec3, quality: Quality, cache: Option<&Cache>) -
     let bricks = bricks::Layout::new(&solids, quality);
     let charts = charts::Layout::new(&surfaces, quality);
     let mut contacts = DefaultHasher::new();
-    contacts.write(b"directional-face-ao-v1");
+    contacts.write(b"directional-face-ao-v2");
     contacts.write_u32(charts.size);
     for s in &surfaces {
         contacts.write(bytemuck::bytes_of(&s.center.to_array()));
@@ -131,14 +131,14 @@ fn generate(scene: &Scene, sun: Vec3, quality: Quality, cache: Option<&Cache>) -
     // Geometry changes invalidate all stages. Material edits and sun changes
     // reuse the directional field. Only local geometry and lamps affect contact.
     let mut shapes = DefaultHasher::new();
-    shapes.write(b"probe-layout-v1");
+    shapes.write(b"probe-layout-v2");
     shapes.write_u32(grid.width);
     shapes.write_u32(grid.layers);
     let mut floor_key = DefaultHasher::new();
     floor_key.write(b"contact-v1");
     floor_key.write_u32(grid.floor);
     let mut material = DefaultHasher::new();
-    material.write(b"diffuse-v3");
+    material.write(b"diffuse-v4");
     for solid in &solids {
         let extent = [solid.lo.to_array(), solid.hi.to_array()];
         let geometry = bytemuck::bytes_of(&extent);
