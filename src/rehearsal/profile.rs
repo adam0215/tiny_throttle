@@ -1,4 +1,4 @@
-//! Offscreen only. Re-render each sampled pose in five configurations, rotating
+//! Offscreen only. Re-render each sampled pose in seven configurations, rotating
 //! their order to avoid giving the same stage the coldest cache every time.
 use super::{
     Error, FORMAT, HEIGHT, SAMPLES, STEP, Session, Settings, WARMUP, WIDTH, fly, settings, target,
@@ -7,22 +7,67 @@ use crate::{hud::Hud, metrics::Metrics};
 use std::time::Instant;
 use tiny_throttle::world::{World, optional_features};
 
-// Cumulative: clear/resolve, opaque scene, horizon, aircraft with shadow, HUD.
-const STAGES: [u8; 5] = [0, 1, 3, 7, 15];
-const ROW_BYTES: usize = size_of::<[u64; 6]>();
+// Keep the total draw count close to the usual benchmark and finish the
+// last group even when the frame count is not a multiple of the stage count.
+const STAGES: [Stage; 7] = [Clear, Geometry, Sky, Ground, Aircraft, Post, HudPass];
+const ROWS: usize = SAMPLES.div_ceil(STAGES.len()) * STAGES.len();
+type Ticks = [u64; 8];
+const ROW_BYTES: usize = size_of::<Ticks>();
+type Pair = [Sample; STAGES.len()];
+
+#[derive(Default, Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Stage {
+    #[default]
+    Clear,
+    Geometry,
+    Sky,
+    Ground,
+    Aircraft,
+    Post,
+    HudPass,
+}
+use Stage::*;
+
+impl Stage {
+    fn world_mask(self) -> u8 {
+        const OMIT_FLOOR: u8 = 16;
+        const OMIT_POST: u8 = 32;
+        match self {
+            Clear => OMIT_POST,
+            Geometry => OMIT_POST | 1,
+            Sky => OMIT_POST | OMIT_FLOOR | 3,
+            Ground => OMIT_POST | 3,
+            Aircraft => OMIT_POST | 7,
+            Post | HudPass => 7,
+        }
+    }
+
+    /// Half-open timestamp ranges. HUD owns slots 4 and 5 even though
+    /// compositing (6 and 7) executes first.
+    fn queries(self) -> &'static [(u32, u32)] {
+        match self {
+            Clear | Geometry | Sky | Ground => &[(0, 2)],
+            Aircraft => &[(0, 4)],
+            Post => &[(0, 4), (6, 8)],
+            HudPass => &[(0, 8)],
+        }
+    }
+}
 
 #[derive(Default, Copy, Clone)]
 struct Sample {
-    mask: u8,
+    stage: Stage,
     wall: f64,
     scene: Option<f64>,
     shadow: Option<f64>,
+    post_tail: Option<f64>,
+    composite: Option<f64>,
     hud_tail: Option<f64>,
     gpu: Option<f64>,
 }
 
 impl Sample {
-    fn record(&mut self, ticks: [u64; 6], period: f64) {
+    fn record(&mut self, ticks: Ticks, period: f64) {
         let [
             scene_start,
             scene_end,
@@ -30,15 +75,30 @@ impl Sample {
             shadow_end,
             hud_start,
             hud_end,
+            post_start,
+            post_end,
         ] = ticks;
         self.scene = milliseconds(scene_start, scene_end, period);
+        if self.stage < Aircraft {
+            return;
+        }
         self.shadow = milliseconds(shadow_start, shadow_end, period);
-        // Metal timestamps span the first vertex to the last fragment. HUD
-        // vertices can overlap most of the world pass. Measure the extra time
-        // from the last world fragment through the last HUD fragment instead.
-        if milliseconds(hud_start, hud_end, period).is_some() {
-            self.hud_tail = milliseconds(scene_end, hud_end, period);
-            self.gpu = milliseconds(shadow_start, hud_end, period);
+        if self.stage < Post {
+            return;
+        }
+        // Vertex work may overlap the preceding pass on Metal. Count only the
+        // tail after the previous fragments when attributing incremental cost.
+        self.composite = milliseconds(post_start, post_end, period);
+        if self.composite.is_some() && self.scene.is_some() {
+            self.post_tail = milliseconds(scene_end, post_end, period);
+        }
+        if self.stage == HudPass && milliseconds(hud_start, hud_end, period).is_some() {
+            if self.composite.is_some() {
+                self.hud_tail = milliseconds(post_end, hud_end, period);
+            }
+            if self.shadow.is_some() {
+                self.gpu = milliseconds(shadow_start, hud_end, period);
+            }
         }
     }
 }
@@ -70,7 +130,7 @@ pub(crate) fn run() -> Result<(), Error> {
         hud.profile_queries = Some(timers.queries.clone());
     }
 
-    let mut samples = Vec::with_capacity(SAMPLES);
+    let mut samples = Vec::with_capacity(ROWS);
     for frame in 0..WARMUP + SAMPLES {
         fly(&mut session, frame, world.boxes())?;
         let view = session.view(
@@ -85,13 +145,13 @@ pub(crate) fn run() -> Result<(), Error> {
 
         let mut order = STAGES;
         order.rotate_left(index / STAGES.len() % STAGES.len());
-        let masks: &[u8] = if frame < WARMUP { &[15] } else { &order };
-        for &mask in masks {
-            world.set_profile_mask(mask & 7);
+        let stages: &[Stage] = if frame < WARMUP { &[HudPass] } else { &order };
+        for &stage in stages {
+            world.set_profile_mask(stage.world_mask());
             let start = Instant::now();
             let mut encoder = device.create_command_encoder(&Default::default());
             world.draw(&queue, &mut encoder, &target, &view);
-            if mask & 8 != 0 {
+            if stage == HudPass {
                 hud.draw(
                     &queue,
                     &mut encoder,
@@ -104,13 +164,13 @@ pub(crate) fn run() -> Result<(), Error> {
             if frame >= WARMUP
                 && let Some(timers) = &timers
             {
-                timers.resolve(&mut encoder, mask, samples.len());
+                timers.resolve(&mut encoder, stage, samples.len());
             }
             queue.submit([encoder.finish()]);
             instance.poll_all(true);
             if frame >= WARMUP {
                 samples.push(Sample {
-                    mask,
+                    stage,
                     wall: start.elapsed().as_secs_f64() * 1000.,
                     ..Default::default()
                 });
@@ -142,9 +202,9 @@ impl Timers {
     fn new(device: &wgpu::Device) -> Self {
         Self {
             queries: device.create_query_set(&wgpu::QuerySetDescriptor {
-                label: Some("Scene, silhouette, HUD"),
+                label: Some("Scene, silhouette, HUD, composite"),
                 ty: wgpu::QueryType::Timestamp,
-                count: 6,
+                count: 8,
             }),
             resolve: device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("Timestamp resolve"),
@@ -154,29 +214,26 @@ impl Timers {
             }),
             rows: device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("Timestamp history"),
-                size: (ROW_BYTES * SAMPLES) as u64,
+                size: (ROW_BYTES * ROWS) as u64,
                 usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
                 mapped_at_creation: false,
             }),
         }
     }
 
-    fn resolve(&self, encoder: &mut wgpu::CommandEncoder, mask: u8, row: usize) {
-        // Never resolve timestamps from omitted passes. The resolve offset must
-        // be aligned, so use a single scratch row and pack the readback buffer.
-        let count = match mask {
-            15 => 6,
-            7 => 4,
-            _ => 2,
-        };
-        encoder.resolve_query_set(&self.queries, 0..count, &self.resolve, 0);
-        encoder.copy_buffer_to_buffer(
-            &self.resolve,
-            0,
-            &self.rows,
-            (row * ROW_BYTES) as u64,
-            8 * u64::from(count),
-        );
+    fn resolve(&self, encoder: &mut wgpu::CommandEncoder, stage: Stage, row: usize) {
+        // Resolve at the required aligned offset, then copy only the written
+        // slots into their natural positions in the tightly packed readback.
+        for &(start, end) in stage.queries() {
+            encoder.resolve_query_set(&self.queries, start..end, &self.resolve, 0);
+            encoder.copy_buffer_to_buffer(
+                &self.resolve,
+                0,
+                &self.rows,
+                (row * ROW_BYTES) as u64 + u64::from(start) * 8,
+                u64::from(end - start) * 8,
+            );
+        }
     }
 
     fn read(
@@ -206,14 +263,14 @@ fn milliseconds(start: u64, end: u64, ns_per_tick: f64) -> Option<f64> {
 }
 
 fn report(samples: &mut [Sample]) {
-    let groups = samples.as_chunks_mut::<5>().0;
+    let groups = samples.as_chunks_mut::<{ STAGES.len() }>().0;
     for group in &mut *groups {
-        group.sort_unstable_by_key(|s| s.mask);
+        group.sort_unstable_by_key(|s| s.stage);
     }
     println!(
         "Signed differences between paired draws. Passes may overlap. Wall includes encode, submit and wait."
     );
-    let show = |label: &str, value: fn(&[Sample; 5]) -> Option<f64>| {
+    let show = |label: &str, value: fn(&Pair) -> Option<f64>| {
         let mut times: Vec<_> = groups.iter().filter_map(value).collect();
         if let Some((mean, p95)) = summary(&mut times) {
             println!(
@@ -225,25 +282,32 @@ fn report(samples: &mut [Sample]) {
     show("Wall full", |[.., f]| Some(f.wall));
     show("Wall clear", |[a, ..]| Some(a.wall));
     show("Wall + geometry", |[a, b, ..]| Some(b.wall - a.wall));
-    show("Wall + ground and sky", |[_, b, c, ..]| {
+    show("Wall + sky and hills", |[_, b, c, ..]| {
         Some(c.wall - b.wall)
     });
-    show("Wall + aircraft and shadow", |[_, _, c, d, _]| {
-        Some(d.wall - c.wall)
+    show("Wall + ground", |[_, _, c, d, ..]| Some(d.wall - c.wall));
+    show("Wall + aircraft and shadow", |[.., d, e, _, _]| {
+        Some(e.wall - d.wall)
     });
-    show("Wall + HUD", |[.., d, f]| Some(f.wall - d.wall));
+    show("Wall + bloom and post", |[.., e, f, _]| {
+        Some(f.wall - e.wall)
+    });
+    show("Wall + HUD", |[.., f, g]| Some(g.wall - f.wall));
     show("GPU full", |[.., f]| f.gpu);
     show("GPU main pass", |[.., f]| f.scene);
     show("GPU clear", |[a, ..]| a.scene);
     show("GPU + geometry", |[a, b, ..]| Some(b.scene? - a.scene?));
-    show("GPU + ground and sky", |[_, b, c, ..]| {
+    show("GPU + sky and hills", |[_, b, c, ..]| {
         Some(c.scene? - b.scene?)
     });
-    show("GPU + aircraft", |[_, _, c, d, _]| {
-        Some(d.scene? - c.scene?)
+    show("GPU + ground", |[_, _, c, d, ..]| Some(d.scene? - c.scene?));
+    show("GPU + aircraft", |[.., d, e, _, _]| {
+        Some(e.scene? - d.scene?)
     });
     show("GPU shadow pass", |[.., f]| f.shadow);
-    show("GPU HUD after world", |[.., f]| f.hud_tail);
+    show("GPU bloom and post tail", |[.., f]| f.post_tail);
+    show("GPU composite pass", |[.., f]| f.composite);
+    show("GPU HUD after post", |[.., f]| f.hud_tail);
 }
 
 fn summary(values: &mut [f64]) -> Option<(f64, f64)> {
@@ -259,12 +323,61 @@ mod tests {
 
     #[test]
     fn overlapping_passes_do_not_charge_world_fragments_to_the_hud() {
-        let mut sample = Sample::default();
-        sample.record([2, 10, 1, 3, 4, 11], 1e6);
+        let mut sample = Sample {
+            stage: HudPass,
+            ..Default::default()
+        };
+        sample.record([2, 10, 1, 3, 4, 16, 8, 15], 1e6);
         assert_eq!(sample.scene, Some(8.));
         assert_eq!(sample.shadow, Some(2.));
         assert_eq!(sample.hud_tail, Some(1.));
-        assert_eq!(sample.gpu, Some(10.));
+        assert_eq!(sample.composite, Some(7.));
+        assert_eq!(sample.post_tail, Some(5.));
+        assert_eq!(sample.gpu, Some(15.));
+    }
+
+    #[test]
+    fn only_resolve_timestamps_written_by_each_mask() {
+        for stage in STAGES {
+            let mask = stage.world_mask();
+            let requested: Vec<_> = stage.queries().iter().flat_map(|&(a, b)| a..b).collect();
+            let mut written = vec![0, 1];
+            if mask & 4 != 0 {
+                written.extend([2, 3]);
+            }
+            if stage == HudPass {
+                written.extend([4, 5]);
+            }
+            if mask == 7 {
+                written.extend([6, 7]);
+            }
+            assert_eq!(requested, written, "{stage:?}");
+        }
+        assert_eq!(Sky.world_mask() ^ Ground.world_mask(), 16);
+        assert_eq!(Post.world_mask() ^ Aircraft.world_mask(), 32);
+        assert_eq!(
+            ROWS,
+            (0..SAMPLES).step_by(STAGES.len()).count() * STAGES.len()
+        );
+    }
+
+    #[test]
+    fn omitted_stages_cannot_reuse_previous_pass_timings() {
+        let mut sample = Sample {
+            stage: Post,
+            ..Default::default()
+        };
+        sample.record([2, 10, 1, 3, 4, 16, 8, 15], 1e6);
+        assert_eq!(sample.post_tail, Some(5.));
+        assert_eq!(sample.hud_tail, None);
+        assert_eq!(sample.gpu, None);
+        let mut sample = Sample {
+            stage: Sky,
+            ..Default::default()
+        };
+        sample.record([2, 10, 1, 3, 4, 16, 8, 15], 1e6);
+        assert_eq!(sample.shadow, None);
+        assert_eq!(sample.composite, None);
     }
 
     #[test]
