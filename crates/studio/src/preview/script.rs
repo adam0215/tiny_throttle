@@ -88,6 +88,13 @@ impl Preview {
                 self.phase = number(degrees, 0., 360.)?.to_radians();
                 self.rpm = 0.;
             }
+            ["material", "authored"] => {
+                let default = StudioSettings::default();
+                self.settings.roughness = default.roughness;
+                self.settings.material = default.material;
+                self.settings.tint = default.tint;
+                self.settings.metallic = default.metallic;
+            }
             ["material", name] => {
                 self.settings.select_material(index(name, &MATERIALS)?);
             }
@@ -124,15 +131,24 @@ impl Preview {
                     Slider::set(self, field, v)?;
                 }
             }
+            ["select", slot] => {
+                let index = slot
+                    .parse::<usize>()
+                    .ok()
+                    .and_then(|n| n.checked_sub(1))
+                    .ok_or("Expected a block number starting at 1")?;
+                self.placement.select(index)?;
+            }
+            ["focus"] => self.focus_block()?,
             ["undo"] => self.placement.undo(),
             ["clear"] => self.placement = Placement::default(),
             ["debug", name] => self.settings.debug = index(name, &DEBUG)?,
             ["profile", v] => self.profile = toggle(v)?,
             ["bake", "quick"] => self.bake = Some(Bake::Quick),
             ["bake", "final"] => self.bake = Some(Bake::Final),
-            ["reference"] => self.reference = Some(self.settings),
+            ["reference"] => self.pin(),
             ["compare"] if self.reference.is_some() => self.compare(),
-            ["reset"] => *self = Self::default(),
+            ["reset"] => self.reset(),
             _ => return Err(HELP.into()),
         }
         Ok(())
@@ -177,6 +193,9 @@ impl Preview {
         for [x, y, z, w, d, h] in self.placement.boxes() {
             let _ = writeln!(text, "place {x} {y} {z} {w} {d} {h}");
         }
+        if !self.placement.boxes().is_empty() {
+            let _ = writeln!(text, "select {}", self.placement.selected + 1);
+        }
         let _ = writeln!(
             text,
             "scene {}\ndiameter {}\nphase {}\nrpm {}",
@@ -185,23 +204,17 @@ impl Preview {
             self.phase.to_degrees(),
             self.rpm
         );
-        if self.workspace == Workspace::Material {
-            let _ = writeln!(text, "sample {}", self.sample.name());
-        } else {
-            let _ = writeln!(text, "workspace {}", self.workspace.name());
+        for (slot, saved) in ["a", "b"].into_iter().zip(self.saved) {
+            if let Some(saved) = saved {
+                emit_camera(&mut text, saved.workspace, saved.subject, saved.camera);
+                let _ = writeln!(text, "bookmark save {slot}");
+            }
         }
-        let c = self.camera;
-        let [x, y, z] = c.focus.to_array();
-        let _ = writeln!(
-            text,
-            "orbit {} {}\noffset {x} {y} {z}\nzoom {}",
-            c.yaw.to_degrees() % 360.,
-            c.elevation.to_degrees(),
-            c.zoom
-        );
-        if c.free {
-            text.push_str("free on\n");
+        emit_camera(&mut text, self.workspace, self.subject(), self.camera);
+        if s.roughness < 0. {
+            text.push_str("material authored\n");
         }
+        text.push_str("bake quick\n");
         text
     }
 
@@ -263,5 +276,34 @@ impl Preview {
             self.placement.boxes()
         );
         text
+    }
+}
+
+fn emit_camera(text: &mut String, workspace: Workspace, subject: Subject, c: Camera) {
+    if workspace == Workspace::Material {
+        let _ = writeln!(text, "sample {}", subject.name());
+    } else {
+        let _ = writeln!(text, "workspace {}", workspace.name());
+    }
+    let [x, y, z] = c.focus.to_array();
+    if let Some(angle) = c.preset {
+        let name = match angle {
+            Angle::ThreeQuarter => "three-quarter",
+            Angle::Front => "front",
+            Angle::Side => "side",
+            Angle::Top => "top",
+        };
+        let _ = writeln!(text, "view {name}");
+    } else {
+        let _ = writeln!(
+            text,
+            "orbit {} {}",
+            c.yaw.to_degrees() % 360.,
+            c.elevation.to_degrees()
+        );
+    }
+    let _ = writeln!(text, "offset {x} {y} {z}\nzoom {}", c.zoom);
+    if c.free {
+        text.push_str("free on\n");
     }
 }

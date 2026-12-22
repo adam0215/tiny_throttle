@@ -4,7 +4,7 @@ use crate::{
 };
 use sdl3::{
     event::{Event, WindowEvent},
-    keyboard::{KeyboardState, Keycode, Scancode},
+    keyboard::{Keycode, Scancode},
     mouse::MouseButton,
 };
 
@@ -18,25 +18,32 @@ enum Drag {
 pub(crate) struct Input {
     pub panel: Panel,
     drag: Option<Drag>,
+    motion: [bool; 7],
 }
 
 impl Input {
-    pub(crate) fn travel(&mut self, keys: KeyboardState, dt: f32) {
-        use Scancode::*;
+    pub(crate) fn placing(&self) -> bool {
+        self.panel.preview.workspace == Workspace::World
+            && matches!(self.drag, Some(Drag::Slider(_)))
+    }
+
+    pub(crate) fn travel(&mut self, dt: f32) {
         let p = &mut self.panel.preview;
         if p.camera.free && p.subject() == Subject::World {
-            let down = |k| f32::from(keys.is_scancode_pressed(k));
-            let step = dt.min(0.06)
-                * if keys.is_scancode_pressed(LShift) {
-                    32.
-                } else {
-                    9.
-                };
-            p.camera.move_local(
-                (down(D) - down(A)) * step,
-                (down(W) - down(S)) * step,
-                (down(E) - down(Q)) * step,
-            );
+            let [w, s, a, d, q, e, shift] = self.motion.map(f32::from);
+            let step = dt.min(0.06) * if shift > 0. { 32. } else { 9. };
+            p.camera
+                .move_local((d - a) * step, (w - s) * step, (e - q) * step);
+        }
+    }
+
+    fn movement_key(&mut self, code: Scancode, down: bool) {
+        use Scancode::*;
+        // SDL's full keyboard snapshot allocates. Track only these seven switches.
+        for (held, key) in self.motion.iter_mut().zip([W, S, A, D, Q, E, LShift]) {
+            if key == code {
+                *held = down;
+            }
         }
     }
 
@@ -60,6 +67,17 @@ impl Input {
     pub(crate) fn event(&mut self, event: Event, (w, h): (u32, u32)) -> bool {
         let left = w as f32 - WIDTH;
         let top = (h as f32 - HEIGHT) * 0.5;
+        if let Event::KeyDown {
+            scancode: Some(code),
+            ..
+        }
+        | Event::KeyUp {
+            scancode: Some(code),
+            ..
+        } = &event
+        {
+            self.movement_key(*code, matches!(event, Event::KeyDown { .. }));
+        }
         let hover =
             if let Event::MouseButtonDown { x, y, .. } | Event::MouseMotion { x, y, .. } = &event {
                 self.panel.hit(*x - left, *y - top)
@@ -85,6 +103,7 @@ impl Input {
                 win_event: WindowEvent::FocusLost,
                 ..
             } => {
+                self.motion.fill(false);
                 self.drag = None;
                 self.panel.hover = None;
             }
@@ -158,7 +177,7 @@ impl Input {
                 Keycode::_3 => p.camera = Angle::Side.into(),
                 Keycode::_4 => p.camera = Angle::Top.into(),
                 Keycode::B => p.blueprint = !p.blueprint,
-                Keycode::Backspace => *p = Preview::default(),
+                Keycode::Backspace => p.reset(),
                 _ => (),
             },
             _ => (),
@@ -265,5 +284,26 @@ mod tests {
         assert_eq!(input.panel.preview.placement.boxes().len(), 1);
         input.event(down(1100., 205.), size);
         assert!(input.panel.preview.placement.boxes().is_empty());
+    }
+
+    #[test]
+    fn free_flight_moves_with_elapsed_time_and_releases_keys_on_focus_loss() -> Result<(), String> {
+        let mut input = Input::default();
+        input.panel.preview.command("fly 0 0 2 0 0")?;
+        input.movement_key(Scancode::W, true);
+        input.travel(0.05);
+        let eye = input.panel.preview.view([1024., 720.]).eye;
+        assert!(eye.abs_diff_eq(glam::Vec3::new(0.45, 0., 2.), 1e-4));
+        input.event(
+            Event::Window {
+                timestamp: 0,
+                window_id: 1,
+                win_event: WindowEvent::FocusLost,
+            },
+            (1180, 720),
+        );
+        input.travel(0.05);
+        assert_eq!(input.panel.preview.view([1024., 720.]).eye, eye);
+        Ok(())
     }
 }

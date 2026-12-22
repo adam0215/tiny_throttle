@@ -73,10 +73,11 @@ fn run() -> Result<(), Error> {
             }
         }
         if window.has_input_focus() {
-            input.travel(events.keyboard_state(), elapsed.as_secs_f32());
+            input.travel(elapsed.as_secs_f32());
         }
         let mut capture = None;
         let mut reply_after_sync = None;
+        let mut export = None;
         if let Ok(request) = requests.try_recv() {
             let p = &mut input.panel.preview;
             let response = match request.action {
@@ -89,8 +90,8 @@ fn run() -> Result<(), Error> {
                     None
                 }
                 Action::Command(cmd) if cmd == "export" => {
-                    let _ = request.reply.send(Ok(p.export()));
-                    continue;
+                    export = Some(request.reply.clone());
+                    None
                 }
                 Action::Command(cmd) => Some(p.command(&cmd)),
                 Action::Model(data) => Some(
@@ -111,9 +112,12 @@ fn run() -> Result<(), Error> {
             &mut world,
             &device,
             &queue,
-            &old.preview,
+            input.placing() && reply_after_sync.is_none() && capture.is_none(),
             &mut input.panel.preview,
         );
+        if let Some(reply) = export {
+            let _ = reply.send(Ok(input.panel.preview.export()));
+        }
         input.panel.readout = stats.readout;
         let p = input.panel.preview;
         if let Some((reply, result)) = reply_after_sync {

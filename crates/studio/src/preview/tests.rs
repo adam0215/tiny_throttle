@@ -84,3 +84,41 @@ fn free_look_keeps_eye_fixed_and_comparison_preserves_camera() -> Result<(), Str
     assert_ne!(before, p.camera);
     Ok(())
 }
+
+#[test]
+fn saved_camera_slots_and_selected_block_replay_across_workspaces() -> Result<(), String> {
+    let mut p = Preview::default();
+    p.command("view top; bookmark save a; fly 8 -4 3 35 -5; bookmark save b; place 1 4 2 4 4 4; place 2 8 1 2 2 2; select 1; set height 5; focus")?;
+    let mut restored = Preview::default();
+    restored.command(&p.export())?;
+    assert_eq!(restored.placement, p.placement);
+    assert_eq!(
+        restored.placement.boxes().first(),
+        Some(&[1., 4., 2., 4., 4., 5.])
+    );
+    restored.command("bookmark recall a")?;
+    assert_eq!(restored.subject(), Subject::Model);
+    assert_eq!(restored.camera.preset, Some(Angle::Top));
+    restored.command("bookmark recall b")?;
+    assert_eq!(restored.subject(), Subject::World);
+    assert!(
+        restored
+            .view([640., 360.])
+            .eye
+            .abs_diff_eq(Vec3::new(8., -4., 3.), 0.0001)
+    );
+    Ok(())
+}
+
+#[test]
+fn comparison_swaps_geometry_and_sun_and_invalidates_the_bake() -> Result<(), String> {
+    let mut p = Preview::default();
+    p.command("workspace lighting; reference; place 3 3 1 2 2 2; sun 22 17; compare")?;
+    assert!(p.placement.boxes().is_empty());
+    assert_eq!(p.settings.azimuth, StudioSettings::default().azimuth);
+    assert_eq!(p.bake, Some(Bake::Quick));
+    p.command("compare")?;
+    assert_eq!(p.placement.boxes().len(), 1);
+    assert_eq!(p.settings.azimuth, 22.);
+    Ok(())
+}

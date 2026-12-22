@@ -3,7 +3,7 @@ use crate::{
     inspector::Readout,
     preview::{Angle, Bake, DEBUG, MATERIALS, Preview, Slider, Subject, TONES, Workspace, label},
 };
-use rune::{Color, Cx, El, Family, el, text};
+use rune::{Color, Cx, El, Family, el, row, text};
 
 pub(crate) const WIDTH_PX: u32 = 336;
 pub(crate) const HEIGHT_PX: u32 = 626;
@@ -28,6 +28,8 @@ pub(crate) enum Control {
     Fly,
     Add,
     Undo,
+    Focus,
+    Block(bool),
     ToggleDebug(u32),
     Tone,
     Reflection,
@@ -64,6 +66,7 @@ impl Panel {
             && a.diameter == b.diameter
             && a.rpm == b.rpm
             && a.reference == b.reference
+            && a.showing_a == b.showing_a
             && a.saved == b.saved
     }
 
@@ -119,6 +122,9 @@ impl Panel {
                 }
                 row(108., &[Fly, ToggleDebug(7), ToggleDebug(8)]);
                 row(149., &[Add, Undo]);
+                if !self.preview.placement.boxes().is_empty() {
+                    row(211., &[Block(false), Focus, Block(true)]);
+                }
             }
             W::Lighting => {
                 sliders(
@@ -163,7 +169,7 @@ impl Control {
             Tab(w) => p.switch(w, p.sample),
             View(angle) => p.camera = angle.into(),
             Scene => p.blueprint = !p.blueprint,
-            Reset => *p = Preview::default(),
+            Reset => p.reset(),
             Profile => p.profile = !p.profile,
             Debug => p.settings.debug = (p.settings.debug + 1) % 9,
             ToggleDebug(id) => p.settings.debug = if p.settings.debug == id { 0 } else { id },
@@ -186,6 +192,10 @@ impl Control {
                 ]);
             }
             Undo => p.placement.undo(),
+            Block(next) => p.placement.cycle(next),
+            Focus => {
+                let _ = p.focus_block();
+            }
             Tone => p.settings.tone = (p.settings.tone + 1) % 3,
             Reflection => p.settings.reflection = (p.settings.reflection + 1) % 3,
             Stochastic => p.settings.stochastic = !p.settings.stochastic,
@@ -193,7 +203,7 @@ impl Control {
             Save(second) | Recall(second) => {
                 let _ = p.bookmark(second, matches!(self, Save(_)));
             }
-            Pin => p.reference = Some(p.settings),
+            Pin => p.pin(),
             Compare => {
                 if p.reference.is_some() {
                     p.compare();
@@ -222,7 +232,7 @@ impl Control {
             Debug => label(&DEBUG, p.settings.debug),
             Sample(Subject::Swatch) => "Swatch",
             Material(false) => "‹   Previous",
-            Material(true) => label(&MATERIALS, p.settings.material),
+            Material(true) => "Next    ›",
             Fly => {
                 if p.camera.free {
                     "Free flight"
@@ -234,6 +244,14 @@ impl Control {
             ToggleDebug(_) => "LOD",
             Add => "Add block",
             Undo => "Undo block",
+            Focus => "Focus",
+            Block(next) => {
+                if next {
+                    "Next   ›"
+                } else {
+                    "‹   Previous"
+                }
+            }
             Tone => label(&TONES, p.settings.tone),
             Reflection => match p.settings.reflection {
                 0 => "Probes off",
@@ -254,7 +272,13 @@ impl Control {
             Recall(false) => "View 1",
             Recall(true) => "View 2",
             Pin => "Set A",
-            Compare => "A  /  B",
+            Compare => {
+                if p.showing_a {
+                    "Show B"
+                } else {
+                    "Show A"
+                }
+            }
             Reset => "Reset all",
             Profile => {
                 if p.profile {
@@ -268,10 +292,10 @@ impl Control {
     }
 
     fn active(self, p: &Preview) -> bool {
-        matches!(self,Tab(w) if w==p.workspace)
-            || matches!(self,View(v) if Some(v)==p.camera.preset)
-            || matches!(self,Sample(s) if s==p.sample)
-            || matches!(self,ToggleDebug(id) if id==p.settings.debug)
+        matches!(self, Tab(w) if w == p.workspace)
+            || matches!(self, View(v) if Some(v) == p.camera.preset)
+            || matches!(self, Sample(s) if s == p.sample)
+            || matches!(self, ToggleDebug(id) if id == p.settings.debug)
             || (self == Fly && p.camera.free)
             || (self == Profile && p.profile)
     }
@@ -303,10 +327,30 @@ pub(crate) fn layout(s: &Panel, _: &mut Cx<Panel>) -> El {
     let dark = Color::srgb(0x0f1720);
     let edge = Color::srgb(0x32404d);
     let mut p = s.preview;
-    let mut panel = el()
-        .key("inspector")
-        .size(WIDTH, HEIGHT)
-        .child(text("STUDIO").font(title).color(WHITE).absolute(INSET, 14.));
+    let heading = match p.workspace {
+        Workspace::Model => "FREESTYLE".to_owned(),
+        Workspace::Material => label(&MATERIALS, p.settings.material).to_uppercase(),
+        Workspace::World => "BLUEPRINT".to_owned(),
+        Workspace::Lighting => "SUN & SKY".to_owned(),
+    };
+    let mut panel = el().key("inspector").size(WIDTH, HEIGHT).fill(dark);
+    let mut offset = 0.;
+    if p.workspace == Workspace::Material {
+        let [r, g, b] = p.settings.tint;
+        panel = panel.child(
+            el().absolute(INSET, 20.)
+                .size(20., 20.)
+                .radius(10.)
+                .fill(Color { r, g, b, a: 1. }),
+        );
+        offset = 30.;
+    }
+    panel = panel.child(
+        text(heading)
+            .font(title)
+            .color(WHITE)
+            .absolute(INSET + offset, 14.),
+    );
     for top in [96., 454., 540.] {
         panel = panel.child(el().absolute(INSET, top).size(SPAN, 1.).fill(edge));
     }
@@ -324,29 +368,26 @@ pub(crate) fn layout(s: &Panel, _: &mut Cx<Panel>) -> El {
         } else {
             muted
         };
-        let fill = if active {
-            WHITE
-        } else if hover {
-            edge
-        } else {
-            Color::srgb(0x18232f)
-        };
-        panel = panel.child(el().absolute(x, y).size(w, 29.).radius(4.).fill(fill));
+        if active || (hover && !id.disabled(&p)) {
+            let fill = if active { WHITE } else { edge };
+            panel = panel.child(el().absolute(x, y).size(w, 29.).fill(fill));
+        }
         if let Adjust(slider) = id {
             if let Some(b) = slider.bind(&mut p) {
                 let t = ((*b.value - b.low) / (b.high - b.low)).clamp(0., 1.);
-                let value = if b.high > 50. {
+                let value = if matches!(b.unit, "°" | " K" | " mm" | " RPM") {
                     format!("{:.0}{}", b.value, b.unit)
                 } else {
                     format!("{:.2}{}", b.value, b.unit)
                 };
                 panel = panel
-                    .child(text(b.name).font(font).color(ink).absolute(x + 8., y + 2.))
                     .child(
-                        text(value)
-                            .font(small)
-                            .color(WHITE)
-                            .absolute(x + w - 70., y + 2.),
+                        row()
+                            .size(BAR, 18.)
+                            .justify_between()
+                            .absolute(x + 8., y + 2.)
+                            .child(text(b.name).font(font).color(ink))
+                            .child(text(value).font(small).color(WHITE)),
                     )
                     .child(el().absolute(x + 8., y + 23.).size(BAR, 2.).fill(edge))
                     .child(el().absolute(x + 8., y + 23.).size(t * BAR, 2.).fill(muted))
@@ -357,6 +398,14 @@ pub(crate) fn layout(s: &Panel, _: &mut Cx<Panel>) -> El {
                     );
             }
         } else {
+            if matches!(id, Debug | Tone | Reflection | Scene | Stochastic | Fly) {
+                panel = panel.child(
+                    text("›")
+                        .font(font)
+                        .color(ink)
+                        .absolute(x + w - 16., y + 5.),
+                );
+            }
             panel = panel.child(
                 text(id.caption(&p))
                     .font(font)
@@ -367,37 +416,115 @@ pub(crate) fn layout(s: &Panel, _: &mut Cx<Panel>) -> El {
     }
     let r = s.readout;
     if p.workspace == Workspace::Model {
-        panel = panel.child(
-            text("FREESTYLE")
-                .font(title)
-                .color(WHITE)
-                .absolute(INSET, 113.),
-        );
+        let mut section = title;
+        section.size = 19.;
+        section.line_height = 22.;
+        for (name, y) in [("CAMERA", 127.), ("PROPELLERS", 282.)] {
+            panel = panel.child(
+                text(name)
+                    .font(section)
+                    .color(WHITE)
+                    .absolute(INSET + 8., y),
+            );
+        }
     }
     if p.workspace == Workspace::World {
+        let count = p.placement.boxes().len();
+        let selection = if count == 0 {
+            "No blocks placed".into()
+        } else {
+            format!("Block {} of {}", p.placement.selected + 1, count)
+        };
         panel = panel.child(
-            text(format!(
-                "{} colliders     ·     {} placed",
-                r.objects,
-                p.placement.boxes().len()
-            ))
-            .font(font)
-            .color(muted)
-            .absolute(INSET, 203.),
+            text(format!("{selection}     ·     {} colliders", r.objects))
+                .font(small)
+                .color(muted)
+                .absolute(INSET + 8., 185.),
         );
     }
-    let status = if p.profile && r.samples > 0 {
+    let status = if r.placing {
+        "Release to rebuild shadows".into()
+    } else if p.profile && r.samples > 0 {
         format!(
-            "{:.0} fps    P95 {:.1} ms    CPU {:.1} ms    / 14.29",
+            "{:.0} fps     P95 {:.1} ms     CPU {:.1} ms",
             r.fps, r.frame_p95, r.cpu_ms
         )
     } else if r.stale {
         "Lighting changed    ·    Bake to update".into()
     } else {
+        let quality = match r.quality {
+            Some(Bake::Quick) => "Quick",
+            Some(Bake::Final) => "Final",
+            None => "Bake",
+        };
         format!(
-            "Bake   {:.1} ms     ·     {}/{} cached",
+            "{quality}   {:.1} ms     ·     {}/{} cached",
             r.bake.elapsed_ms, r.bake.hits, r.bake.stages
         )
     };
-    panel.child(text(status).font(small).color(muted).absolute(INSET, 588.))
+    panel = panel.child(
+        text("14.29 ms target")
+            .font(small)
+            .color(if p.profile { dark } else { faint })
+            .absolute(WIDTH - INSET - 106., 553.),
+    );
+    let cost = if p.profile && r.samples > 0 && (r.frame_p95 > 1000. / 70. || r.fps < 70.) {
+        Color::srgb(0xff9a5c)
+    } else {
+        muted
+    };
+    panel.child(
+        text(status)
+            .font(small)
+            .color(cost)
+            .absolute(INSET + 8., 588.),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn all_visible_controls_have_distinct_hits() {
+        for workspace in [
+            Workspace::Model,
+            Workspace::Material,
+            Workspace::World,
+            Workspace::Lighting,
+        ] {
+            let mut s = Panel::default();
+            s.preview.switch(workspace, Subject::Swatch);
+            Add.apply(&mut s.preview, 0.);
+            s.cells(|c, x, y, w| {
+                assert_eq!(s.hit(x + w * 0.5, y + 14.), Some(c));
+                assert!(x >= 0. && x + w <= WIDTH && y >= 0. && y + 29. <= HEIGHT);
+            });
+        }
+    }
+
+    #[test]
+    #[ignore = "Writes the four Rune inspectors to target/ for visual inspection"]
+    fn inspect_panels() -> Result<(), crate::Error> {
+        for workspace in [
+            Workspace::Model,
+            Workspace::Material,
+            Workspace::World,
+            Workspace::Lighting,
+        ] {
+            let mut s = Panel::default();
+            s.preview.switch(workspace, Subject::Swatch);
+            if workspace == Workspace::World {
+                Add.apply(&mut s.preview, 0.);
+            }
+            let mut runtime =
+                rune::Runtime::new(s, layout, (WIDTH, HEIGHT), rune::Env::new(true, 2.));
+            runtime.frame(0.);
+            let path = format!("../../target/studio-panel-{}.png", workspace.name());
+            runtime
+                .capture_subtree_pixels("inspector")?
+                .with_rgba(|w, h, bytes| frottle_workers::write_capture(&path, w, h, bytes))
+                .ok_or("Missing panel pixels")??;
+        }
+        Ok(())
+    }
 }

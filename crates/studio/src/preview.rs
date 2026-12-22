@@ -172,6 +172,7 @@ impl Subject {
 pub(crate) struct Placement {
     solids: [[f32; 6]; 24],
     count: usize,
+    pub selected: usize,
 }
 
 impl Placement {
@@ -183,16 +184,35 @@ impl Placement {
             .solids
             .get_mut(self.count)
             .ok_or("Placement limit reached (24)")? = value;
+        self.selected = self.count;
         self.count += 1;
         Ok(())
     }
     pub(crate) fn undo(&mut self) {
         if let Some(i) = self.count.checked_sub(1) {
             self.count = i;
+            self.selected = i.saturating_sub(1);
         }
     }
-    pub(crate) fn last_mut(&mut self) -> Option<&mut [f32; 6]> {
-        self.solids.get_mut(self.count.checked_sub(1)?)
+    pub(crate) fn selected_mut(&mut self) -> Option<&mut [f32; 6]> {
+        self.solids
+            .split_at_mut(self.count)
+            .0
+            .get_mut(self.selected)
+    }
+
+    pub(crate) fn select(&mut self, index: usize) -> Result<(), String> {
+        if index >= self.count {
+            return Err("No such block".into());
+        }
+        self.selected = index;
+        Ok(())
+    }
+
+    pub(crate) fn cycle(&mut self, next: bool) {
+        if self.count != 0 {
+            self.selected = (self.selected + if next { 1 } else { self.count - 1 }) % self.count;
+        }
     }
 }
 
@@ -200,6 +220,21 @@ impl Placement {
 pub(crate) enum Bake {
     Quick,
     Final,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) struct Bookmark {
+    camera: Camera,
+    workspace: Workspace,
+    subject: Subject,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) struct Look {
+    settings: StudioSettings,
+    placement: Placement,
+    diameter: f32,
+    blueprint: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -212,8 +247,9 @@ pub(crate) struct Preview {
     model: Camera,
     swatch: Camera,
     world: Camera,
-    pub saved: [Option<Camera>; 2],
-    pub reference: Option<StudioSettings>,
+    pub saved: [Option<Bookmark>; 2],
+    pub reference: Option<Look>,
+    pub showing_a: bool,
     pub blueprint: bool,
     pub rpm: f32,
     pub diameter: f32,
@@ -236,6 +272,7 @@ impl Default for Preview {
             world: camera,
             saved: [None; 2],
             reference: None,
+            showing_a: false,
             blueprint: false,
             rpm: 0.,
             diameter: STOCK_MM,
@@ -288,21 +325,78 @@ impl Preview {
         self.phase = (self.phase + seconds * self.rpm * TAU / 60.) % TAU;
     }
 
+    pub(crate) fn focus_block(&mut self) -> Result<(), String> {
+        let [x, y, z, w, d, h] = self
+            .placement
+            .boxes()
+            .get(self.placement.selected)
+            .copied()
+            .ok_or("Select a block first")?;
+        if self.subject() != Subject::World {
+            self.switch(Workspace::World, self.sample);
+        }
+        self.camera = Angle::ThreeQuarter.into();
+        self.camera.focus = Vec3::new(x, y, z) - WORLD_CENTER;
+        self.camera.zoom = (24. / w.max(d).max(h)).clamp(0.52, 5.);
+        Ok(())
+    }
+
+    pub(crate) fn reset(&mut self) {
+        let s = self.settings;
+        *self = Self::default();
+        if s.azimuth != self.settings.azimuth || s.elevation != self.settings.elevation {
+            self.bake = Some(Bake::Quick);
+        }
+    }
+
+    pub(crate) fn pin(&mut self) {
+        self.reference = Some(Look {
+            settings: self.settings,
+            placement: self.placement,
+            diameter: self.diameter,
+            blueprint: self.blueprint,
+        });
+        self.showing_a = false;
+    }
+
+    /// Keep a fixed eye and rotor phase while swapping the two looks.
     pub(crate) fn compare(&mut self) {
         if let Some(other) = &mut self.reference {
-            std::mem::swap(&mut self.settings, other);
+            let sun = (self.settings.azimuth, self.settings.elevation);
+            std::mem::swap(&mut self.settings, &mut other.settings);
+            std::mem::swap(&mut self.placement, &mut other.placement);
+            std::mem::swap(&mut self.diameter, &mut other.diameter);
+            std::mem::swap(&mut self.blueprint, &mut other.blueprint);
+            if sun != (self.settings.azimuth, self.settings.elevation) {
+                self.bake = Some(Bake::Quick);
+            }
+            self.showing_a = !self.showing_a;
         } else {
-            self.reference = Some(self.settings);
+            self.pin();
         }
     }
 
     pub(crate) fn bookmark(&mut self, second: bool, save: bool) -> Result<(), String> {
+        let subject = self.subject();
         let [a, b] = &mut self.saved;
         let slot = if second { b } else { a };
         if save {
-            *slot = Some(self.camera);
+            *slot = Some(Bookmark {
+                camera: self.camera,
+                workspace: self.workspace,
+                subject,
+            });
         } else {
-            self.camera = slot.ok_or("Save this camera first")?;
+            let saved = slot.ok_or("Save this camera first")?;
+            if saved.subject != subject {
+                let target = if saved.workspace == Workspace::Material {
+                    saved.subject
+                } else {
+                    self.sample
+                };
+                self.switch(saved.workspace, target);
+            }
+            self.camera = saved.camera;
         }
         Ok(())
     }
@@ -310,13 +404,13 @@ impl Preview {
     fn point(&mut self, eye: Vec3, yaw: f32, elevation: f32) {
         self.camera.preset = None;
         self.camera.free = true;
-        self.camera.yaw = yaw;
+        self.camera.yaw = yaw % TAU;
         self.camera.elevation = elevation;
         self.camera.focus = eye - WORLD_CENTER - DISTANCE * self.camera.direction();
     }
 }
 
-pub(crate) const HELP: &str = "cargo studio [get | workspace model|material|world|lighting | view three-quarter|front|side|top | orbit YAW ELEVATION | zoom FACTOR | fly X Y Z YAW PITCH | bookmark save|recall a|b | scene studio|blueprint | rpm SPEED | diameter MM | phase DEGREES | material NAME | sample swatch|model|world | tint R G B | set PARAMETER VALUE | sun AZIMUTH ELEVATION | tone neutral|agx|tony | stochastic on|off | reflection off|single|local | place X Y Z W D H | undo | clear | debug MODE | profile on|off | bake quick|final | reference | compare | save | load | reload | capture | render [SCRIPT] | proof [SCRIPT] | reset | quit]";
+pub(crate) const HELP: &str = "cargo studio [get | workspace model|material|world|lighting | view three-quarter|front|side|top | orbit YAW ELEVATION | zoom FACTOR | fly X Y Z YAW PITCH | bookmark save|recall a|b | scene studio|blueprint | rpm SPEED | diameter MM | phase DEGREES | material NAME | sample swatch|model|world | tint R G B | set PARAMETER VALUE | sun AZIMUTH ELEVATION | tone neutral|agx|tony | stochastic on|off | reflection off|single|local | place X Y Z W D H | select INDEX | focus | undo | clear | debug MODE | profile on|off | bake quick|final | reference | compare | save | load | reload | capture | render [SCRIPT] | proof [SCRIPT] | reset | quit]";
 
 fn number(input: &str, low: f32, high: f32) -> Result<f32, String> {
     input

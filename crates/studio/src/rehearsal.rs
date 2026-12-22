@@ -24,13 +24,7 @@ pub(super) fn render(args: &str) -> Result<(), Error> {
     };
     let mut world = World::new(&device, &queue, format, width, height);
     let mut stats = crate::inspector::Inspector::default();
-    stats.sync(
-        &mut world,
-        &device,
-        &queue,
-        &Preview::default(),
-        &mut preview,
-    );
+    stats.sync(&mut world, &device, &queue, false, &mut preview);
     let image = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("Studio proof"),
         size: wgpu::Extent3d {

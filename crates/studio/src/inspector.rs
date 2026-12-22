@@ -1,6 +1,6 @@
 //! CPU timing covers command encoding and submission. Frame intervals include
 //! presentation pacing, and are collected only with continuous redraw enabled.
-use crate::preview::{Bake, Preview, STOCK_MM};
+use crate::preview::{Bake, Placement, Preview, STOCK_MM};
 use std::time::Duration;
 use tiny_throttle::world::{BakeStats, World};
 
@@ -13,12 +13,16 @@ pub(crate) struct Readout {
     pub bake: BakeStats,
     pub quality: Option<Bake>,
     pub stale: bool,
+    pub placing: bool,
     pub samples: usize,
 }
 
 #[derive(Default)]
 pub(crate) struct Inspector {
     pub readout: Readout,
+    applied: Placement,
+    baked_sun: Option<[f32; 2]>,
+    profiling: bool,
     frames: [f32; 30],
     count: usize,
     cpu: f32,
@@ -30,27 +34,39 @@ impl Inspector {
         world: &mut World,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        old: &Preview,
+        dragging: bool,
         p: &mut Preview,
     ) {
         world.set_prop_scale(p.diameter / STOCK_MM);
         world.set_studio(p.gpu());
-        if old.placement != p.placement {
+        let sun = [p.settings.azimuth, p.settings.elevation];
+        let baked_sun = self.baked_sun.get_or_insert_with(|| {
+            let s = tiny_throttle::world::StudioSettings::default();
+            [s.azimuth, s.elevation]
+        });
+        // A placement rebuilds collision data and triggers its own quick bake.
+        // During drag, update the ruler, then bake once on release.
+        let changed = self.applied.boxes() != p.placement.boxes();
+        self.readout.placing = changed && dragging;
+        if changed && !dragging {
             world.place(device, queue, p.placement.boxes());
-            self.readout.stale = true;
-        }
-        let previous = old.settings;
-        if previous.azimuth != p.settings.azimuth || previous.elevation != p.settings.elevation {
-            self.readout.stale = true;
+            self.applied = p.placement;
+            self.readout.quality = Some(Bake::Quick);
+            *baked_sun = sun;
+            if p.bake == Some(Bake::Quick) {
+                p.bake = None;
+            }
         }
         if let Some(bake) = p.bake.take() {
             world.bake(device, queue, bake == Bake::Final);
             self.readout.quality = Some(bake);
-            self.readout.stale = false;
+            *baked_sun = sun;
         }
+        self.readout.stale = *baked_sun != sun;
         self.readout.objects = world.boxes().len();
         self.readout.bake = world.stats();
-        if old.profile != p.profile {
+        if self.profiling != p.profile {
+            self.profiling = p.profile;
             self.count = 0;
             self.cpu = 0.;
             self.readout.samples = 0;
@@ -87,5 +103,24 @@ impl Inspector {
         };
         state.push_str(&format!(r#","colliders":{},"bake":"{quality}","stale":{},"bake_ms":{},"cache_hits":{},"stages":{},"samples":{},"fps":{},"p95_ms":{},"cpu_ms":{},"budget_ms":14.286}}"#,r.objects,r.stale,b.elapsed_ms,b.hits,b.stages,r.samples,r.fps,r.frame_p95,r.cpu_ms));
         state
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn profiler_reports_presentation_intervals_separately_from_submit_time() {
+        let mut stats = Inspector::default();
+        for i in 0..30 {
+            stats.frame(
+                Duration::from_millis(if i < 28 { 10 } else { 40 }),
+                Duration::from_millis(2),
+            );
+        }
+        let r = stats.readout;
+        assert_eq!(r.frame_p95, 40.);
+        assert!((r.fps - 83.3333).abs() < 0.001);
+        assert_eq!(r.cpu_ms, 2.);
     }
 }
