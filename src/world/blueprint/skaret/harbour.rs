@@ -127,50 +127,95 @@ fn lifering(s: &mut Scene, site: Site) {
 }
 
 fn painted_row(s: &mut Scene) {
-    for (serial, (x, w, len, paint)) in (0u16..).zip([
-        (-49., 5.6, 8.6, RED),
-        (-41.56, 6.21, 7.8, OXIDE),
-        (-33.6, 5.47, 8.3, OCHRE),
-        (-24., 6.24, 8.7, RED),
-        (-16.1, 5.7, 7.6, BLUE),
-        (-8.1, 5.6, 8.3, RED),
-        (11., 6.2, 8.7, LIME),
-        (19., 5.6, 7.8, OXIDE),
-        (26.53, 5.55, 7.35, RED),
-        (52., 5.3, 8., RED),
-        (59.2, 5.5, 8.14, SAGE),
-        (67., 6.1, 8.62, RED),
+    // The west end follows the parcel edges above the slip. The three
+    // short sheds built against the later landing share a different bearing.
+    // The last two sit on a dogleg around the corner of the bathing cove.
+    // X, width, length, eaves, angle, setback and old sill height.
+    let chalk_blue = [0.35, 0.54, 0.67, 26.];
+    let pear = [0.495, 0.661, 0.515, 26.];
+    let yellow = [0.93, 0.716, 0.336, 26.];
+    let dusk = [0.275, 0.425, 0.492, 26.];
+    for (serial, (x, w, len, h, yaw, dy, dz, paint)) in (0u16..).zip([
+        (-49.1, 5.48, 8.64, 3.54, -0.123, 0., 0., RED),
+        (-42.83, 5.37, 8.97, 3.20, -0.083, 0., -0.082, pear),
+        (-36.45, 5.12, 8.35, 3.36, -0.067, 0., -0.056, OXIDE),
+        (-30.43, 4.76, 8.38, 3.03, -0.04, 0., 0.028, chalk_blue),
+        (-22.96, 5.28, 7.44, 3.56, 0.124, -0.18, 0.084, SNOW),
+        (-16.06, 5.88, 7.13, 4.19, 0.079, 0., 0., RED),
+        (-9.41, 5.09, 8.09, 3.16, 0.112, -0.48, -0.059, yellow),
+        (11.42, 5.64, 8.55, 3.41, 0.135, -0.41, 0.062, dusk),
+        (17.91, 5.81, 8.01, 3.72, 0.088, 0., 0.084, OXIDE),
+        (24.84, 5.50, 7.26, 3.11, 0.135, -0.61, 0., RED),
+        (31.46, 4.14, 6.53, 3.17, 0.237, -0.18, 0.092, LIME),
+        (52.22, 5.33, 7.06, 3.07, -0.191, 0., 0., RED),
+        (
+            58.99,
+            5.60,
+            9.23,
+            3.13,
+            -0.165,
+            -0.12,
+            0.061,
+            tint(RED, 0.84),
+        ),
+        (67.31, 5.96, 9.56, 4.18, -0.036, -0.24, 0., OXIDE),
     ]) {
-        let deck_width = w + 1.;
-        let y = 4.94 - (len + 1.984) * 0.5;
-        let platform = Site::new(vec3(x, y, 1.8), 0.);
-        jetty(s, platform, deck_width, len + 1.984, 2);
-        // Keep the batten lines under the house separate from the seawall.
-        for sign in [-1., 1.] {
-            let x = sign * (w * 0.5 - 0.1);
-            for y in [-2.119, 2.117] {
-                platform.pile(s, vec3(x, y, -2.16), vec3(x, y, -0.206), 0.261, TAR);
+        let hinge = vec3(x, 4.94, 1.8);
+        s.group(hinge, vec3(0., dy, dz), yaw, |s| {
+            let deck_width = w + 0.69;
+            let y = 4.94 - (len + 1.984) * 0.5;
+            let platform = Site::new(vec3(x, y, 1.8), 0.);
+            jetty(s, platform, deck_width, len + 1.984, 2);
+            // Keep the batten lines under the house separate from the seawall.
+            for sign in [-1., 1.] {
+                let x = sign * (w * 0.5 - 0.1);
+                for y in [-2.119, 2.117] {
+                    platform.pile(s, vec3(x, y, -2.16), vec3(x, y, -0.206), 0.261, TAR);
+                }
+                platform.box_at(s, vec3(x, 0., -0.31), vec3(0.221, len + 1.1, 0.194), WOOD);
             }
-            platform.box_at(s, vec3(x, 0., -0.31), vec3(0.221, len + 1.1, 0.194), WOOD);
-        }
-        let facade = Site::new(vec3(x, 4.62 - len * 0.5, 1.8), FRAC_PI_2);
-        let h = 3.12 + 0.189 * f32::from(serial % 4);
-        buildings::shed(s, facade, vec3(len, w, h), paint, serial);
-        let edge = 4.94 - len - 1.984;
-        cleat(s, Site::new(vec3(x - 1.9, edge + 0.21, 1.8), 0.));
-        if serial % 3 == 0 {
-            ladder(s, Site::new(vec3(x + 1.47, edge, 1.8), 0.));
-        } else {
-            lobster_pot(s, Site::new(vec3(x + 1.72, edge + 0.799, 1.8), -0.25));
-        }
-        if serial % 4 == 1 {
-            lifering(s, Site::new(vec3(x - 1.919, 4.62 - len - 0.13, 3.407), 0.));
-        }
-        // Pitched braces are outside the central flight line.
-        for side in [-1., 1.] {
-            let lower = vec3(side * (w * 0.5 - 0.11), -2.117, -1.301);
-            platform.rod(s, lower, lower + vec3(-side * 0.735, 0., 1.005), 0.105, TAR);
-        }
+            let facade = Site::new(vec3(x, 4.62 - len * 0.5, 1.8), FRAC_PI_2);
+
+            buildings::shed(s, facade, vec3(len, w, h), paint, serial);
+            let edge = 4.94 - len - 1.984;
+            cleat(s, Site::new(vec3(x - 1.9, edge + 0.21, 1.8), 0.));
+            if serial % 3 == 0 {
+                ladder(s, Site::new(vec3(x + 1.47, edge, 1.8), 0.));
+            } else {
+                lobster_pot(s, Site::new(vec3(x + 1.72, edge + 0.799, 1.8), -0.25));
+            }
+            if serial % 4 == 1 {
+                lifering(s, Site::new(vec3(x - 1.919, 4.62 - len - 0.13, 3.407), 0.));
+            }
+            // Pitched braces are outside the central flight line.
+            for side in [-1., 1.] {
+                let lower = vec3(side * (w * 0.5 - 0.11), -2.117, -1.301);
+                platform.rod(s, lower, lower + vec3(-side * 0.735, 0., 1.005), 0.105, TAR);
+            }
+            // The narrow plank bridging the newer part of the walk is inset
+            // from the shed front. Old frames were shimmed to different levels.
+            let sill = Site::new(vec3(x, 4.94, 1.8), 0.);
+            sill.box_at(
+                s,
+                vec3(0., 0.24 - dy * 0.5, -0.061),
+                vec3(1.63, 0.66 - dy, 0.11),
+                tint(DECK, 0.91),
+            );
+            let repair = if serial % 3 == 0 {
+                tint(WOOD, 1.23)
+            } else {
+                tint(DECK, 0.93)
+            };
+            for j in 0..3u16 {
+                let stripe = -0.38 + f32::from(j) * 0.154;
+                platform.trim(
+                    s,
+                    vec3(stripe + 0.5, -(len + 1.984) * 0.5 + 0.64, 0.006),
+                    vec3(0.142, 1.05, 0.012),
+                    repair,
+                );
+            }
+        });
     }
 }
 

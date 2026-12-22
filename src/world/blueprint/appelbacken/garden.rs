@@ -8,8 +8,13 @@ const LEAF: Paint = [0.29, 0.41, 0.14, 22.];
 const PLINTH: Paint = [0.515, 0.49, 0.455, 21.];
 
 pub(super) fn build(s: &mut Scene) {
+    FARMHOUSE.build(s, plot);
+    GARAGE.build(s, garage);
+    tractor(s, vec3(7., -16., YARD));
+}
+
+fn plot(s: &mut Scene) {
     house(s);
-    garage(s);
     for (a, b) in [
         ((-25., -37.), (-25., -19.)),
         ((-25., -15.), (-25., -11.)),
@@ -22,10 +27,7 @@ pub(super) fn build(s: &mut Scene) {
         pickets(s, earth(a.0, a.1), earth(b.0, b.1));
     }
     flowerbeds(s);
-    tractor(s, vec3(7., -16., YARD));
     woodpile(s, vec3(-9., -30.4, YARD));
-    basket(s, vec3(-13., 7., YARD));
-    basket(s, vec3(-11.72, 7.24, YARD));
 }
 
 fn house(s: &mut Scene) {
@@ -210,13 +212,11 @@ fn garage(s: &mut Scene) {
             [0.21, 7.72, 3.68],
             FALU,
         );
-        for x in [0., 6.] {
-            s.solid(
-                (p + vec3(x * side, 3.76, 1.84)).into(),
-                [0.22, 0.22, 3.68],
-                LINSEED,
-            );
-        }
+        s.solid(
+            (p + vec3(6. * side, 3.76, 1.84)).into(),
+            [0.22, 0.22, 3.68],
+            LINSEED,
+        );
         for y in [-1.88, 1.88] {
             barn::window(s, p + vec3(6.138 * side, y, 2.07), Vec3::X * side, 1.1, 0.9);
         }
@@ -252,6 +252,11 @@ fn garage(s: &mut Scene) {
             }
         }
     }
+    s.solid(
+        (p + vec3(0., 3.76, 1.84)).into(),
+        [0.22, 0.22, 3.68],
+        LINSEED,
+    );
     s.solid((p + Vec3::Z * 0.02).into(), [12., 7.6, 0.08], PLINTH);
 }
 

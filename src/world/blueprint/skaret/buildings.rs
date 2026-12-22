@@ -156,28 +156,62 @@ fn fascia(s: &mut Scene, site: Site, size: Vec3) {
 }
 
 pub(super) fn shed(s: &mut Scene, site: Site, size: Vec3, paint: Paint, serial: u16) {
-    let accent = if serial.is_multiple_of(3) {
-        PINE
-    } else {
-        tint(paint, 0.71)
+    let accent = match serial {
+        0 | 1 | 2 | 4 | 6 | 7 | 9 | 11 => SNOW,
+        3 | 5 | 12 => LIME,
+        8 => tint(paint, 0.66),
+        10 => PINE,
+        _ => tint(paint, 0.76),
     };
     site.box_at(s, Vec3::Z * size.z * 0.5, size, paint);
     fascia(s, site, size);
-    let roof_color = match serial % 5 {
-        0 => SLATE,
-        1 | 2 => CLAY,
+    let roof_color = match serial {
+        3 | 13 => SLATE,
+        0 | 2 | 8 | 12 => CLAY,
+        6 | 9 => tint(ROOF, 1.21),
         _ => ROOF,
     };
     roof(
         s,
         site.shifted(Vec3::Z * size.z, 0.),
-        vec3(size.x, size.y, size.y * 0.375),
+        vec3(
+            size.x,
+            size.y,
+            size.y * (0.353 + 0.046 * (f32::from(serial) * 1.8).cos()),
+        ),
         paint,
         roof_color,
     );
     let front = site.shifted(vec3(-size.x * 0.5, 0., 0.), 0.);
     entrance(s, front, accent, true);
-    sash(s, front.shifted(Vec3::Z * (size.z + 0.42), 0.), 0.69, 0.68);
+    let upper = front.shifted(Vec3::Z * (size.z + 0.42), 0.);
+    if matches!(serial, 1 | 2 | 4 | 6 | 7 | 9 | 12) {
+        let offset = if serial == 4 { 0.28 } else { 0. };
+        upper.trim(s, vec3(-0.02, offset, 0.), vec3(0.045, 1.29, 1.25), TAR);
+        for sign in [-1., 1.] {
+            let wing = upper.shifted(vec3(-0.08, offset + sign * 0.314, 0.), 0.);
+            wing.trim(s, Vec3::ZERO, vec3(0.082, 0.604, 1.194), accent);
+            for end in [-1., 1.] {
+                wing.trim(
+                    s,
+                    vec3(-0.055, sign * 0.157, end * 0.422),
+                    vec3(0.031, 0.325, 0.048),
+                    IRON,
+                );
+            }
+        }
+        upper.trim(
+            s,
+            vec3(-0.096, offset, -0.66),
+            vec3(0.231, 1.57, 0.074),
+            SNOW,
+        );
+    } else if serial != 8 {
+        sash(s, upper, 0.76, 0.72);
+    }
+    if matches!(serial, 0 | 3 | 5 | 8 | 11 | 13) {
+        sash(s, front.shifted(vec3(0., -1.715, 1.57), 0.), 0.693, 0.894);
+    }
     let back = site.shifted(vec3(size.x * 0.5, 0., 0.), PI);
     entrance(s, back.shifted(vec3(0., 0.79, 0.), 0.), accent, false);
     sash(s, back.shifted(vec3(0., -0.79, 1.61), 0.), 0.93, 0.94);

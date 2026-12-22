@@ -9,6 +9,7 @@ mod circuit;
 mod garden;
 mod grove;
 mod meadow;
+mod press;
 
 const YARD: f32 = 24.;
 const RIDGE: f32 = 39.;
@@ -26,6 +27,50 @@ const SAGE: Paint = [0.25, 0.355, 0.265, 26.];
 const STRAW: Paint = [0.755, 0.595, 0.305, 27.];
 const BARK: Paint = [0.275, 0.225, 0.17, 17.];
 
+// Farm buildings were erected at different times around the compacted
+// approach. Store the survey once for geometry, footpaths and test routes.
+#[derive(Clone, Copy)]
+struct Plot {
+    pivot: Vec2,
+    origin: Vec2,
+    yaw: f32,
+}
+
+const THRESHING: Plot = Plot {
+    pivot: vec2(12., 0.),
+    origin: vec2(12., 0.27),
+    yaw: 0.0815,
+};
+const FARMHOUSE: Plot = Plot {
+    pivot: vec2(-9., -24.),
+    origin: vec2(-11., -25.84),
+    yaw: -0.294,
+};
+const GARAGE: Plot = Plot {
+    pivot: vec2(15., -25.),
+    origin: vec2(18., -26.65),
+    yaw: 0.411,
+};
+
+impl Plot {
+    fn build(self, s: &mut Scene, f: impl FnOnce(&mut Scene)) {
+        s.group(
+            self.pivot.extend(YARD),
+            (self.origin - self.pivot).extend(0.),
+            self.yaw,
+            f,
+        );
+    }
+
+    fn local(self, p: Vec2) -> Vec2 {
+        self.pivot + Vec2::from_angle(-self.yaw).rotate(p - self.origin)
+    }
+
+    fn world(self, x: f32, y: f32) -> Vec2 {
+        self.origin + Vec2::from_angle(self.yaw).rotate(vec2(x, y) - self.pivot)
+    }
+}
+
 pub(super) const STARTS: [[f32; 3]; 3] = [
     [-24., 0., YARD],
     [-132., 54., RIDGE],
@@ -36,14 +81,15 @@ pub(super) const PROBES: [[f32; 4]; 6] = [
     [-14., 0., YARD + 1.8, 1.],
     [12., 0., YARD + 2.4, 1.],
     [12., 0., YARD + 7.3, 1.],
-    [-9., -17., YARD + 1.5, 1.],
+    [-8.97, -19.14, YARD + 1.51, 1.],
     [-82., 54., 35., 1.],
     [96., 0., WATER + 1., 1.],
 ];
 
 pub(super) fn build(s: &mut Scene) {
-    barn::build(s);
+    THRESHING.build(s, barn::build);
     garden::build(s);
+    press::build(s);
     circuit::build(s);
     meadow::build(s);
     grove::build(s);
@@ -81,7 +127,7 @@ pub(super) fn ground(x: f32, y: f32) -> f32 {
     let orchard = mix(RIDGE, YARD, smooth((x + 124.) / 100.));
     z = mix(z, orchard, pad(p, vec2(-78., 64.), vec2(59., 22.), 32.));
     z = mix(z, RIDGE, pad(p, vec2(-132., 54.), vec2(8., 7.), 36.));
-    z = mix(z, YARD, pad(p, vec2(-2., -6.), vec2(39., 34.), 50.));
+    z = mix(z, YARD, pad(p, vec2(-2., -6.), vec2(40., 38.), 50.));
     z = mix(z, PADDOCK, pad(p, vec2(-74., -167.), vec2(136., 87.), 36.));
 
     let d = (x - stream(y)).abs();
@@ -91,19 +137,38 @@ pub(super) fn ground(x: f32, y: f32) -> f32 {
 }
 
 fn dirt(p: Vec2) -> f32 {
-    let yard = pad(p, vec2(-3., 0.), vec2(11., 6.), 5.);
-    let lane = (p.y.abs() - 0.85).abs();
-    let track = (1. - smooth((lane - 0.3) / 1.75))
-        * smooth((p.x + 82.) / 25.)
-        * (1. - smooth((p.x - 113.) / 60.));
-    let drive = (1. - smooth(((p.x + 30.).abs() - 1.) / 2.5))
-        * smooth((p.y + 104.) / 15.)
-        * (1. - smooth(p.y / 10.));
-    let path = (1. - smooth(((p.x + 9.).abs() - 0.6) / 1.5))
-        * smooth((p.y + 21.) / 4.)
-        * (1. - smooth(p.y + 5.));
-    let turn = pad(p, vec2(13., -16.), vec2(7., 4.), 3.2);
-    yard.max(track).max(drive).max(path).max(turn)
+    if p.x < -165. || p.x > 184. || p.y < -102. || p.y > 103. {
+        return 0.;
+    }
+    let shoulders = (p.x * 0.723 + p.y * 0.41).sin() * 0.17;
+    let ruts = |distance: f32| 1. - smooth(((distance.abs() - 0.91).abs() - 0.251) / 1.67);
+    let lane = |from: f32, to: f32, x: f32| smooth((x - from) / 6.) * smooth((to - x) / 9.);
+    let crossing = (p.x * 0.043).sin() * 2.97 * smooth(((p.x - 96.).abs() - 7.) / 22.);
+    let track = ruts(p.y - crossing + shoulders) * lane(-109., 172., p.x);
+    let drive_x = -31. + (p.y * 0.069).sin() * 4.9;
+    let drive = ruts(p.x - drive_x + shoulders) * lane(-99., 6., p.y);
+    let orchard = ruts(p.y - 54. + 0.68 * (p.x * 0.096).sin()) * lane(-144., 2., p.x);
+    let north = ruts(p.x + 58. + (p.y * 0.119).sin() * 2.8) * lane(-5., 97., p.y);
+    let road = track.max(drive).max(0.66 * orchard).max(0.72 * north);
+    if p.x.abs() > 44. || p.y.abs() > 46. {
+        return road;
+    }
+    let yard = pad(
+        THRESHING.local(p),
+        vec2(-3., -0.78),
+        vec2(9., 5.),
+        5.2 + shoulders,
+    );
+    let q = FARMHOUSE.local(p);
+    let path = (1. - smooth(((q.x + 9.).abs() + shoulders - 0.54) / 1.5)) * lane(-20., -0.93, q.y);
+    let turn = pad(
+        GARAGE.local(p),
+        vec2(15., -18.),
+        vec2(5., 5.23),
+        4.1 + shoulders,
+    );
+    let pass = ruts(p.y + 14. + 0.311 * (p.x - 4.)) * lane(-9., 15., p.x);
+    yard.max(turn).max(road).max(path).max(pass)
 }
 
 pub(super) fn biome(x: f32, y: f32) -> [f32; 4] {
@@ -155,6 +220,16 @@ fn limb(s: &mut Scene, a: Vec3, b: Vec3, diameter: f32, paint: Paint) {
     );
 }
 
+fn rod(s: &mut Scene, a: Vec3, b: Vec3, diameter: f32, paint: Paint) {
+    let dir = b - a;
+    s.batch.cylinder(
+        (a + b) * 0.5,
+        vec3(diameter, diameter, dir.length()),
+        Quat::from_rotation_arc(Vec3::Z, dir.normalize()),
+        paint,
+    );
+}
+
 fn tint([r, g, b, material]: Paint, k: f32) -> Paint {
     [(r * k).min(1.), (g * k).min(1.), (b * k).min(1.), material]
 }
@@ -193,7 +268,14 @@ mod tests {
         clear([-15., 0., 30.5], [30., 0., 30.5]);
         clear([12., 0., 31.7], [12., 0., 24.9]);
         clear([12., -12., 25.], [12., 16., 25.]);
-        clear([-28., -17.7, 25.87], [6., -17.7, 25.87]);
+        let veranda = |x| FARMHOUSE.world(x, -17.7).extend(25.87).to_array();
+        clear(veranda(-28.), veranda(6.));
+        let bay = |y| GARAGE.world(17.2, y).extend(25.49).to_array();
+        clear(bay(-13.1), bay(-27.9));
+        let counter = |x, y| press::STALL.world(x, y).extend(25.73).to_array();
+        clear(counter(-2.87, 0.1), counter(2.87, 0.1));
+        clear(counter(0., -3.), counter(0., 0.25));
+        assert!(course.clearance(counter(0., 0.25), counter(0., 1.8), 0.22) < 0.56);
         clear([96., -9., 11.1], [96., 9., 11.1]);
         clear([-120., -90., 19.12], [15., -90., 19.12]);
         for x in -132_i16..0 {
