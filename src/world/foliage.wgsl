@@ -1,5 +1,5 @@
-// Fixed in world space. The same geometry is reused by both light and
-// reflection captures. Only the flight and Studio passes need leaf coverage.
+// The woody core and attachment points stay at their baked positions.
+// Only the soft ends move in the flight and Studio views.
 struct Frond {
     @builtin(position) clip:vec4f,
     @location(0) point:vec3f,
@@ -15,7 +15,7 @@ struct Frond {
 @vertex
 fn branch(i:Instance)->Frond{
     let m=transform(i);
-    let p=m*vec4f(i.p,1.);
+    var p=m*vec4f(i.p,1.);
     let q=vec3f(dot(m[0],m[0]),dot(m[1],m[1]),dot(m[2],m[2]));
     let tag=u32(i.bevel.z);
     let span=f32(tag>>3u);
@@ -32,6 +32,15 @@ fn branch(i:Instance)->Frond{
             return Frond(vec4f(0.,0.,-1.,1.),vec3f(0.),vec3f(0.),vec4f(0.),vec2f(0.),0u,0u,vec4f(0.),vec4f(0.));
         }
     }
+    let layer=tag&7u;
+    let anchored=p-flight.eye_showcase.xyz;
+    let weight=i.bevel.y*(1.-smoothstep(196.,1936.,dot(anchored,anchored)));
+    if layer!=0u && weight>0. {
+        let air=breeze(p.xy+p.z*vec2f(0.16,0.07));
+        let span_m=min(1.,sqrt(min(q.x,q.y))*0.37);
+        let flex=weight*span_m*select(0.29,0.17,layer==6u);
+        p+=flex*vec3f(air-vec2f(0.,0.09),-0.29*air.x);
+    }
     let n=normalize(m*vec4f(i.normal/q,0.));
     let edit=flight.finish.w>=0. && flight.selected.x==18u;
     let tint=select(i.color.rgb,flight.finish.rgb,edit)*(abs(i.bevel.w)-2.);
@@ -43,7 +52,7 @@ fn branch(i:Instance)->Frond{
     let sunward=saturate(dot(ray,flight.sun.xyz));
     let ambient=vec4f(bounce(p+n*0.12,n),0.76*sunward*sunward*sunward);
     let air=vec4f(airlight(ray)*haze,1.-haze);
-    return Frond(flight.vp*vec4f(p,1.),p,n,vec4f(linear_rgb(tint),coverage),i.bevel.xy,tag&7u,u32(i.bevel.w<0.),ambient,air);
+    return Frond(flight.vp*vec4f(p,1.),p,n,vec4f(linear_rgb(tint),coverage),i.bevel.xy,layer,u32(i.bevel.w<0.),ambient,air);
 }
 
 @fragment

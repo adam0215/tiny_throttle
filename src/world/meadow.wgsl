@@ -78,11 +78,17 @@ fn meadow(i:Planting,@builtin(vertex_index) v:u32)->Sward{
     let stature=select(select(1.,1.387,panicle),0.652,herb);
     let height=(0.063+0.254*density)*(0.48+age.z*0.885)*stature*tuft;
     let growth=select(vec3f(side.yx*vec2f(-1.,1.)*(r.w-0.5)*height,height),i.height.yzw,authored);
-    let phase=flight.location.y;
-    let gust=sin(dot(root.xy,vec2f(0.533,0.287))+phase*1.843);
-    let flutter=sin(dot(root.xy,vec2f(1.817,-1.973))+phase*2.761);
-    let wind=vec2f(0.108*gust,0.041*flutter+0.09)*growth.z;
-    let sway=growth+vec3f(wind,0.);
+    let wind=breeze(root.xy)*growth.z;
+    var sway=growth+vec3f(wind,0.);
+    let jet=rotor_jet(root);
+    if jet.z>0. {
+        let r=length(jet.xy);
+        let load=jet.z*(1.-smoothstep(0.13,0.71,r));
+        // Bend the blade around its root without stretching it.
+        let bend=vec3f(jet.xy/max(0.14,r),-0.37);
+        let flex=sway+growth.z*load*bend;
+        sway=flex*sqrt(dot(sway,sway)/max(1.e-8,dot(flex,flex)));
+    }
     let flare=mix(0.748,1.181,uv.y);
     let tilt=(uv.x-0.5)*(r.x-0.5)*height*uv.y*0.977;
     // Seat both ends of each clump on the heightfield. A horizontal lower

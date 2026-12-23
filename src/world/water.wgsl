@@ -280,13 +280,13 @@ fn water_light(p:vec3f,slope:vec2f,dx:vec2f,dy:vec2f)->vec3f{
     let wash_phase=reach*11.7+time*5.61+sample.z*1.72;
     let eddy=(bank+current*0.3)*sin(wash_phase)*edge*0.021*(field.x+length(current));
     var bend=sample.xy*0.096*calm+swell+eddy;
-    let offset=p-flight.body[3].xyz;
-    let radius=length(offset.xy);
-    if radius<1.6 && abs(offset.z)<1.1 && choices().x==0u {
-        let thrust=saturate(dot(flight.rpm,flight.rpm)*2.1e-10);
-        let pressure=thrust*saturate(flight.body[2].z)*(1.-smoothstep(0.02,1.04,-offset.z));
+    let jet=rotor_jet(p);
+    if jet.z>0. {
+        let radius=length(jet.xy);
+        let ceiling=channel.w*16.;
+        let open=smoothstep(-0.02,0.07,ceiling+mean_level()-flight.body[3].z);
         let wake=(1.-smoothstep(0.14,1.4,radius))*sin(radius*39.-time*23.);
-        bend+=offset.xy*(0.14*wake*pressure);
+        bend+=jet.xy*(0.14*wake*jet.z*open);
     }
     let impact=contact_wave(p.xy,footprint);
     let n=normalize(vec3f(-bend-impact.xy,1.));

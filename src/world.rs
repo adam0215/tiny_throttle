@@ -53,6 +53,7 @@ shader_files!(
     "bloom.wgsl",
     "penumbra.wgsl",
     "regional.wgsl",
+    "airflow.wgsl",
     "foliage.wgsl",
     "meadow.wgsl",
     "spray.wgsl",
