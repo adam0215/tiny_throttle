@@ -3,11 +3,6 @@ use super::*;
 mod headlands;
 mod paths;
 
-pub(super) fn smooth(t: f32) -> f32 {
-    let v = t.clamp(0., 1.);
-    v * v * (3. - 2. * v)
-}
-
 pub(super) fn elevation(x: f32, y: f32) -> f32 {
     contour(x, y).0
 }
@@ -106,32 +101,6 @@ pub(super) fn biome(x: f32, y: f32) -> Paint {
     let heather = vec3(0.386, 0.431, 0.181) + vec3(0.062, 0.016, 0.035) * wave;
     let rgb = granite * (0.653 + 0.347 * tide) * (1. - 0.226 * split);
     rgb.lerp(heather, grass).extend(grass).into()
-}
-
-pub(super) fn apple(s: &mut Scene, foot: Vec3, phase: f32) {
-    let site = Site::new(foot, phase);
-    let trunk = vec3(0.135, 0.076, 1.33);
-    s.limb(site.at(-Vec3::Z * 0.19), site.at(trunk), 0.227, TAR);
-    for j in 0..5u16 {
-        let n = f32::from(j);
-        let (sn, cs) = (n * 2.39).sin_cos();
-        let limb = vec3(cs * 1.229, sn * 1.18, 2.218 + 0.219 * n);
-        s.limb(site.at(trunk), site.at(limb), 0.103, TAR);
-        for col in [-1., 1.] {
-            let at = limb + vec3(sn * 0.479 * col, cs * 0.466 * col, 0.26 + 0.288 * col);
-            let hue = 0.93 + 0.17 * (n * 7. + phase + col).sin();
-            s.batch.crown(
-                site.at(at),
-                vec3(1.763, 1.476, 1.517),
-                tint([0.392, 0.515, 0.184, 22.], hue),
-            );
-            s.batch.sphere(
-                site.at(at - 0.569 * Vec3::Z),
-                Vec3::splat(0.111),
-                [0.759, 0.226, 0.118, 22.],
-            );
-        }
-    }
 }
 
 fn pine(s: &mut Scene, p: Vec3, height: f32, seed: f32) {

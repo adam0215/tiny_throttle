@@ -8,6 +8,7 @@ Read [environment principles](../../environments.md) for composition. Keep autho
 - Use metres, full extents, +X forward, +Y left and +Z up. `Scene::solid`, `obb`, `pillar` and `limb` pair shapes with contacts. `Scene::group` transforms the whole assembly. Reserve `trim` and direct batch calls for details a drone can brush through.
 - Author elevation in `ground` and turf colour and density in `biome`. Anchor props with `Place::footing` at their final XY to match flight triangles between grid points. Keep `Place::pitch` in metres across flight, shore and terrain. `land.rs` draws that grid, `land/drainage.rs` traces runoff, `terrain.rs` extends the horizon and `meadow.rs` places ground cover.
 - Follow the [glTF guide](../../art/README.md) for mesh generation, proxy naming and baking. Append packs to `mesh/asset.rs` without reordering saved IDs. Run `scripts/check-models`. For new primitive shapes, update `mesh/profiles.rs` and `scene_packet.rs` together.
+- Use [planting](blueprint/planting.rs) for fruit trees. Supply the actual soil height under each root and windfall. Keep foliage detail independent of route placement.
 
 ## Render and bake
 

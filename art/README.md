@@ -90,8 +90,13 @@ aisle aligned with the two doors. The [estate](estate.py) uses the tread contact
 patch as its vertical datum. Inspect the result with `--gallery chapel`,
 `--gallery estate`, `--gallery terrace` and `--gallery cafe`.
 
+The [ship chandler](handel.py) faces +Y. Its display curves around the
+sill of the western gate pier. Inspect the approach with `--gallery street`
+and the window with `--gallery handel`. Keep the passage under the valance
+clear in the collision proxies and at both mesh detail levels.
+
 ```sh
-for model in chapel pavilion parasol estate; do
+for model in chapel pavilion parasol estate handel; do
     python3 "art/$model.py"
     scripts/compile-model "target/$model.glb" "art/$model.fmp"
 done
@@ -144,6 +149,12 @@ TT_WORLD=skaret cargo fly --gallery cutter
 5. Append a named row to [the model catalog](../src/world/mesh/asset.rs). Preserve catalog order for saved scenes. Call `asset::on_base` with the support point, scale and orientation, or `asset::place` with centre, size and orientation. Rebuild Studio and use `workspace world; palette Tractor; place 5 4; focus` with the new name. The same catalog and proxy transforms drive authored worlds and Studio.
 
 ## Data path
+
+The [lighting bake](../src/world/mesh/asset/transport.rs) uses the placed
+collision proxies to locate solid material. Split the supports around each
+opening so light and the aircraft can pass through. The first opaque swatch
+supplies the bounce colour. Disconnected lamps with one material illuminate
+their own surroundings independently.
 
 Only vertices referenced by the primitive determine its size and collision bounds.
 The compiler clusters positions in metres and keeps hard normals separate.

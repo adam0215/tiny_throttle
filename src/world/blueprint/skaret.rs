@@ -1,5 +1,6 @@
 //! Bohuslän. +X follows the quay, +Y climbs inland. Datum is mean sea level.
 //! Hulls, decking and the tide line all use the same zero.
+use super::planting::{smooth, tint};
 use super::{GLASS, Paint, Quat, Scene, Vec3, ZINC};
 use glam::vec3;
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
@@ -124,15 +125,6 @@ impl Site {
             paint,
         );
     }
-}
-
-fn tint([r, g, b, tag]: Paint, scale: f32) -> Paint {
-    [
-        (r * scale).min(1.),
-        (g * scale).min(1.),
-        (b * scale).min(1.),
-        tag,
-    ]
 }
 
 #[cfg(test)]

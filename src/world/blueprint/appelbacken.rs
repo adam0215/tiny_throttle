@@ -1,5 +1,6 @@
 //! An orchard on a moraine ridge. Cart tracks converge on the threshing barn,
 //! descend to a mill stream and pass the remains of a village kart circuit.
+use super::planting::{BARK, Seed, mix, rod, smooth, tint};
 use super::{Paint, Quat, RUBBER, Scene, Vec3, ZINC};
 use glam::{Vec2, vec2, vec3};
 use std::f32::consts::{FRAC_PI_2, TAU};
@@ -26,7 +27,6 @@ const TAR: Paint = [0.17, 0.155, 0.135, 19.];
 const TERRACOTTA: Paint = [0.65, 0.31, 0.195, 23.];
 const SAGE: Paint = [0.25, 0.355, 0.265, 26.];
 const STRAW: Paint = [0.755, 0.595, 0.305, 27.];
-const BARK: Paint = [0.275, 0.225, 0.17, 17.];
 
 // Farm buildings were erected at different times around the compacted
 // approach. Store the survey once for geometry, footpaths and test routes.
@@ -94,15 +94,6 @@ pub(super) fn build(s: &mut Scene) {
     circuit::build(s);
     meadow::build(s);
     grove::build(s);
-}
-
-fn smooth(t: f32) -> f32 {
-    let v = t.clamp(0., 1.);
-    v * v * (3. - 2. * v)
-}
-
-fn mix(a: f32, b: f32, t: f32) -> f32 {
-    a + (b - a) * t
 }
 
 fn pad(p: Vec2, center: Vec2, half: Vec2, skirt: f32) -> f32 {
@@ -228,31 +219,6 @@ fn beam(s: &mut Scene, a: Vec3, b: Vec3, w: f32, paint: Paint) {
         Quat::from_rotation_arc(Vec3::Z, dir.normalize()),
         paint,
     );
-}
-
-fn rod(s: &mut Scene, a: Vec3, b: Vec3, diameter: f32, paint: Paint) {
-    let dir = b - a;
-    s.batch.cylinder(
-        (a + b) * 0.5,
-        vec3(diameter, diameter, dir.length()),
-        Quat::from_rotation_arc(Vec3::Z, dir.normalize()),
-        paint,
-    );
-}
-
-fn tint([r, g, b, material]: Paint, k: f32) -> Paint {
-    [(r * k).min(1.), (g * k).min(1.), (b * k).min(1.), material]
-}
-
-// Each group has a private sequence. Editing a shrub can't move a flight line.
-struct Seed(u32);
-
-impl Seed {
-    fn range(&mut self, min: f32, max: f32) -> f32 {
-        self.0 = self.0.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-        let unit = f32::from_bits(0x3f80_0000 | (self.0 >> 9)) - 1.;
-        mix(min, max, unit)
-    }
 }
 
 #[cfg(test)]

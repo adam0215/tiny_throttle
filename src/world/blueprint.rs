@@ -7,6 +7,7 @@ mod architecture;
 mod geology;
 #[path = "places.rs"]
 mod places;
+mod planting;
 mod skaret;
 mod varvet;
 pub use places::Place;

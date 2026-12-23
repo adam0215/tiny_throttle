@@ -1,3 +1,4 @@
+use super::super::planting::{self, Seed};
 use super::*;
 
 mod street;
@@ -178,7 +179,9 @@ fn fence(s: &mut Scene, at: Site, length: f32, count: u16) {
 fn garden(s: &mut Scene, x: f32, paint: Paint) {
     let curb = street::at(x);
     let base = curb.shifted(vec3(0., 4.938, 0.05), 0.041 * (x * 0.4).sin());
-    base.box_at(s, vec3(0., 0., -0.125), vec3(10.941, 4.419, 0.24), GARDEN);
+    let lawn = vec3(10.941, 4.419, 0.24);
+    let top = -0.005;
+    base.box_at(s, Vec3::Z * (top - lawn.z * 0.5), lawn, GARDEN);
     for sign in [-1., 1.] {
         fence(
             s,
@@ -201,7 +204,46 @@ fn garden(s: &mut Scene, x: f32, paint: Paint) {
             s.batch.crown(top, Vec3::splat(0.175), paint);
         }
     }
-    foreshore::apple(s, base.at(vec3(3.397, 0.346, 0.)), x);
+    // The worn path narrows beyond the gate. Taller grass survives against
+    // fence posts and around the tree, out of reach of a mower.
+    let mut seed = Seed(x.to_bits().rotate_left(8));
+    let bend = seed.range(-0.41, 0.46);
+    for i in 0..8u16 {
+        let t = f32::from(i) / 7.;
+        let p = vec3(t * bend + seed.range(-0.047, 0.06), t * 3.764 - 1.907, top);
+        base.shifted(p, seed.range(-0.093, 0.067)).trim(
+            s,
+            Vec3::Z * seed.range(-0.046, -0.038),
+            vec3(1.13 - 0.32 * t, seed.range(0.448, 0.505), 0.126),
+            tint(GRANITE, seed.range(0.85, 1.26)),
+        );
+    }
+    let trunk = vec3(seed.range(2.824, 3.379), seed.range(-0.267, 0.446), top);
+    for i in 0..65u16 {
+        let angle = f32::from(i) * 2.4;
+        let patch = if i < 29 {
+            trunk + vec3(angle.sin(), angle.cos(), 0.) * seed.range(0.14, 0.698)
+        } else {
+            vec3(seed.range(1.45, 5.26), seed.range(-2.146, -1.737), top)
+        };
+        s.batch.tuft(
+            base.at(patch),
+            vec3(0.336, 0.272, seed.range(0.105, 0.274)),
+            Quat::from_rotation_z(angle),
+            tint(GARDEN, seed.range(0.76, 1.16)),
+        );
+    }
+    let foot = base.at(trunk);
+    let height = 0.858 + 0.094 * (x * 0.39).sin();
+    planting::apple(s, foot, height, true, |a, b| {
+        let p = vec3(a, b, foot.z);
+        let delta = base.yaw.conjugate() * (p - base.origin);
+        if (delta.truncate().abs() - lawn.truncate() * 0.5).max_element() > 0. {
+            p.with_z(super::super::Place::Skaret.footing(a, b))
+        } else {
+            p
+        }
+    });
 }
 
 // Surveyed floor elevations double as the limits for the hillside cuts.
@@ -225,7 +267,7 @@ pub(super) fn cut(x: f32, y: f32, mut z: f32) -> f32 {
     }
     let mut lower = |floor: f32, outside: f32| {
         if outside < 3.8 {
-            let weight = 1. - foreshore::smooth(outside / 3.8);
+            let weight = 1. - smooth(outside / 3.8);
             z -= (z - floor + 0.37).max(0.) * weight;
         }
     };
