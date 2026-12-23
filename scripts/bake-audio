@@ -1,0 +1,84 @@
+#!/usr/bin/env python3
+"""Cut the local CC0 masters into mono, little-endian signed PCM for the mixer."""
+import argparse
+from functools import cache
+from pathlib import Path
+import subprocess
+
+import numpy as np
+from scipy import signal
+
+RATE = 24000
+BANK = Path(__file__).resolve().parents[1] / "crates/workers/src/devices/audio/samples"
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("masters", type=Path, help="directory with the original Freesound files")
+args = parser.parse_args()
+
+
+@cache
+def read(number):
+    path, = args.masters.glob(f"{number}__*")
+    raw = subprocess.check_output([
+        "ffmpeg", "-v", "error", "-i", str(path.resolve()), "-ac", "1",
+        "-ar", str(RATE), "-f", "f32le", "-"
+    ])
+    return np.frombuffer(raw, dtype="<f4")
+
+
+def bake(name, source, start, end, *, band=(80, 8900), loop=0., release=.028):
+    x = read(source)[round(start * RATE):round(end * RATE)]
+    eq = signal.butter(4, band, btype="bandpass", fs=RATE, output="sos")
+    x = signal.sosfiltfilt(eq, x)
+    if name == "rotor":
+        # Make room for the four phase-accurate blade tones. Retain the
+        # recorded sidebands, harmonics and air moving through the blades.
+        for hz in (1440., 2880.):
+            x = signal.sosfiltfilt(signal.butter(
+                3, (hz - 108., hz + 108.), btype="bandstop", fs=RATE, output="sos"), x)
+    if name == "cement":
+        # A single sharp scrape has a recognisable squeak every third
+        # of a second. Overlap staggered grains to sustain a long grind.
+        rng = np.random.default_rng(422431)
+        bed = np.zeros(2 * RATE)
+        for t in range(0, len(bed) - 2400, 800):
+            start = rng.integers(len(x) - 2400)
+            bed[t:t+2400] += x[start:start+2400] * np.hanning(2400)
+        x = bed[2400:-2400]
+    if loop:
+        # Join the tail to the head with an equal-power overlap. The new
+        # last and first samples are neighbours in the original take.
+        n = round(loop * RATE)
+        a = np.linspace(0., np.pi / 2., n)
+        x[-n:] = x[-n:] * np.cos(a) + x[:n] * np.sin(a)
+        x = x[n:]
+        # Keep the occasional ridge in a scrape from dwarfing the impact.
+        x = np.tanh(x / (3.4 * np.std(x)))
+        x *= .19 / np.std(x)
+    else:
+        active = np.flatnonzero(abs(x) >= .055 * max(abs(x)))
+        x = x[max(0, active[0] - 24):]
+        x[:12] *= np.linspace(0., 1., 12)
+        n = min(len(x), round(release * RATE))
+        x[-n:] *= np.linspace(1., 0., n)**2
+        # Match the most energetic 20 ms and reserve headroom for peaks.
+        rms = np.sqrt(np.convolve(x*x, np.ones(480)/480, "valid").max())
+        x *= min(.90 / max(abs(x)), .22 / rms)
+    assert np.isfinite(x).all() and max(abs(x)) < 1.
+    np.rint(x * 32767.).astype("<i2").tofile(BANK / (name + ".pcm"))
+    print(f"{name:12} {len(x)/RATE:.3f}s  peak {max(abs(x)):.2f}  RMS {np.std(x):.3f}")
+
+
+bake("hard1", 556648, 1.39, 1.61)
+bake("hard2", 556648, 2.50, 2.74)
+bake("wood1", 556648, 8.93, 9.18, band=(75, 5400))
+bake("wood2", 556648, 10.44, 10.71, band=(75, 5400))
+bake("soft1", 556648, 24.86, 25.13, band=(75, 2300))
+bake("soft2", 556648, 27.03, 27.36, band=(75, 2300))
+bake("alloy1", 238897, 21.90, 22.15)
+bake("alloy2", 238897, 22.74, 22.98)
+bake("sheet", 262516, 0., .33, band=(125, 7900))
+bake("crack", 332036, 48.748, 48.93, band=(190, 6800))
+bake("cement", 422431, .36, .76, loop=.08, band=(210, 6800))
+bake("plank", 104013, 1.06, 3.46, loop=.23, band=(130, 5200))
+bake("rail", 238897, 1.68, 2.96, loop=.15, band=(220, 8100))
+bake("rotor", 677833, 15.72, 18.21, loop=.29, band=(790, 8750))

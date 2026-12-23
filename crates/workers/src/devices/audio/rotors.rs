@@ -1,7 +1,7 @@
 //! Pressure changes follow the rate at which eddies reach the aircraft.
 //! Interpolate between pressure knots in seconds, independent of sample rate.
 //! No unfiltered random samples are mixed into either channel.
-use super::Mix;
+use super::{Mix, samples::ROTOR};
 use kira::Frame;
 use std::f32::consts::TAU;
 
@@ -54,6 +54,7 @@ impl Pressure {
 
 #[derive(Default)]
 struct Blade {
+    cursor: Option<f32>,
     flutter: Drift,
     passage: Drift,
 }
@@ -75,9 +76,14 @@ impl Rotors {
         dt: f32,
     ) -> Frame {
         let mut motors = Frame::ZERO;
-        let pan = [(1., 0.36), (0.36, 1.), (0.85, 0.40), (0.40, 0.85)];
+        let pan = [
+            (1., 0.36, 0.),
+            (0.36, 1., 0.27),
+            (0.85, 0.40, 0.49),
+            (0.40, 0.85, 0.81),
+        ];
         let mut speed = 0.;
-        for ((((phase, hz), load), drift), (l, r)) in phases
+        for ((((phase, hz), load), drift), (l, r, offset)) in phases
             .iter_mut()
             .zip(mix.shaft_hz)
             .zip(mix.load)
@@ -105,6 +111,12 @@ impl Rotors {
                 + passage * (1. + 0.068 * c + 0.114 * flutter)
                 + 0.057 * blade_cos * flutter
                 + pressure * (0.12 + load * 0.070) * (blade_cos + 0.41 * harmonic + 0.25 * c);
+            // The original blade tone is centred near 1440 Hz. Read the
+            // remaining air and harmonic texture at the actual passage rate.
+            let cursor = drift.cursor.get_or_insert(offset * ROTOR.length());
+            let pitch = (3. * hz / 1440.).min(1.6);
+            let take = ROTOR.read(cursor, pitch, dt, true);
+            let tone = tone * (1. - 0.18 * load) + take * (1.02 * load.sqrt());
             let amplitude = (hz / 540.).min(1.).sqrt() * (0.94 + 0.16 * load);
             motors += Frame::new(l, r) * (amplitude * tone);
         }

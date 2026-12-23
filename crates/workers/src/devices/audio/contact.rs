@@ -49,6 +49,7 @@ impl Mode {
 
 #[derive(Default)]
 pub(super) struct Contact {
+    foley: super::foley::Foley,
     last: u32,
     tuned: Option<(Finish, f32)>,
     modes: [Mode; 3],
@@ -103,6 +104,7 @@ impl Contact {
             self.tuned = Some((finish, dt));
         }
         if strike {
+            self.foley.strike(contact, hit);
             self.last = contact.strike;
             self.kick = (hit / 7.).sqrt().min(1.38);
             self.knock = self.kick;
@@ -147,7 +149,9 @@ impl Contact {
         }
         let attack = self.knock * (grain + 2. * self.low);
         self.knock *= 1. - (dt / 0.012).min(1.);
-        1.04 * ring + 1.45 * attack + 0.97 * scrape + 0.87 * rattle
+        let finish = self.tuned.map(|(finish, _)| finish).unwrap_or_default();
+        let recording = self.foley.sample(finish, self.envelope, dt);
+        recording + 0.49 * ring + 0.42 * attack + 0.33 * scrape + 0.37 * rattle
     }
 }
 
