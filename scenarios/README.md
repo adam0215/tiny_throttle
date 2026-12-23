@@ -60,6 +60,7 @@ With `quad`, set a top-level `wind_mps` vector in world axes, up to 40 m/s in ma
 
 - [Open wind](crosswind.json) starts at 10 m in 8 m/s flow. At rest the +X drag force is 0.5 × 1.225 × 0.018 × 8² + 0.32 × 0.62 × 8 = 2.2928 N, giving 0.00661 m/s after 2 ms.
 - [Shelter](shelter.json) puts the same aircraft 1 m downwind of a wide wall. Each upstream ray reaches the wall at 1/16 of its length. Smoothstep at that fraction transfers 1.03906 m/s including 12% residual wind.
+- [Canopy](canopy.json) uses porous ellipsoids with `center_m`, full `size_m`, optional `rotation_xyzw` and `drag_per_m`. Only the central ray crosses the crown. Its 4 m chord, 0.25/m drag and 75% wake retention give optical depth 0.75. The transmitted central fraction is 1/(1 + 0.75 + 0.75²/2). Combining the half-weighted ray with two clear sides and residual flow gives 6.213 m/s. Crowns do not block the flight path.
 - [Ceiling](ceiling.json) puts all hubs two radii from the soffit. The model adds 0.231 × 0.5² of the 0.6341 N first-tick thrust. At [the wall](wall-flow.json) only the left pair sees the surface. Its 1.5-radius clearance gives (5/6)² exposure and lateral pull toward +Y before contact.
 - [Punch and recovery](sag.json) exercises `voltage_v`, `current_a` and `motor_load` in front-left, front-right, rear-left, rear-right order. Charge is unlimited. At rest the six cells supply 23.7 V. Around 130 A, the estimated 12 mΩ pack resistance costs 1.56 V after settling. The speed controller compensates until voltage limits RPM.
 

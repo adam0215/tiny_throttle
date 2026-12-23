@@ -143,6 +143,25 @@ impl Batch {
         self.surfaces.iter().copied()
     }
 
+    pub(super) fn canopies(&self) -> impl Iterator<Item = frottle_flight::Canopy> + '_ {
+        self.surfaces().filter_map(|s| {
+            let density = match s.shape {
+                Shape::Leaves => 0.18,
+                Shape::Needles => 0.26,
+                Shape::Block
+                | Shape::Cylinder
+                | Shape::Sphere
+                | Shape::Hex
+                | Shape::Gable
+                | Shape::Crown
+                | Shape::Bough
+                | Shape::Tuft
+                | Shape::Imported(..) => return None,
+            };
+            frottle_flight::Canopy::new(s.center.into(), s.size.into(), s.rotation.into(), density)
+        })
+    }
+
     pub(super) fn block(&mut self, center: Vec3, size: Vec3, paint: [f32; 4]) {
         self.oriented(center, size, Quat::IDENTITY, paint);
     }

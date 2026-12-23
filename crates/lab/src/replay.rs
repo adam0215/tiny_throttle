@@ -22,7 +22,18 @@ struct Scenario {
     boxes: Vec<BoxSpec>,
     #[serde(default)]
     fixtures: Vec<FixtureSpec>,
+    #[serde(default)]
+    canopies: Vec<CanopySpec>,
     segments: Vec<Segment>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CanopySpec {
+    center_m: [f32; 3],
+    size_m: [f32; 3],
+    rotation_xyzw: Option<[f32; 4]>,
+    drag_per_m: f32,
 }
 
 #[derive(Deserialize)]
@@ -470,15 +481,33 @@ pub(super) fn run(bytes: &[u8], trace: bool) -> Result<()> {
         }
     }
 
-    if quad.is_none() && (!scenario.fixtures.is_empty() || scenario.terrain.is_some()) {
-        return Err("terrain and fixtures require a quad setup".into());
+    if quad.is_none()
+        && (!scenario.canopies.is_empty()
+            || !scenario.fixtures.is_empty()
+            || scenario.terrain.is_some())
+    {
+        return Err("terrain, canopies and fixtures require a quad setup".into());
     }
     let fixtures = scenario
         .fixtures
         .into_iter()
         .map(FixtureSpec::fixture)
         .collect::<Result<Vec<_>>>()?;
+    let canopies = scenario
+        .canopies
+        .into_iter()
+        .map(|c| {
+            frottle_flight::Canopy::new(
+                c.center_m,
+                c.size_m,
+                c.rotation_xyzw.unwrap_or([0., 0., 0., 1.]),
+                c.drag_per_m,
+            )
+            .ok_or("invalid canopy")
+        })
+        .collect::<std::result::Result<Vec<_>, _>>()?;
     let mut course = Course {
+        canopies: &canopies,
         boxes: &boxes,
         parts: &fixtures,
         terrain: scenario.terrain.as_ref().map(Terrain::field).transpose()?,

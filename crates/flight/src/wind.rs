@@ -1,7 +1,68 @@
 //! Frozen eddies travel with the mean flow. Terrain and solid shelter are
 //! queried at 62.5 Hz, then the wake relaxes at the 500 Hz integration rate.
 use crate::Course;
-use glam::{Vec2, Vec3};
+use glam::{Quat, Vec2, Vec3};
+
+/// Porous foliage affects wind only. The trunk and limbs remain solid fixtures.
+#[derive(Clone, Copy, Debug)]
+pub struct Canopy {
+    center: Vec3,
+    radius: f32,
+    inverse: Quat,
+    scale: Vec3,
+    drag: f32,
+}
+
+impl Canopy {
+    pub fn new(
+        center_m: [f32; 3],
+        size_m: [f32; 3],
+        rotation_xyzw: [f32; 4],
+        drag_per_m: f32,
+    ) -> Option<Self> {
+        let center = Vec3::from_array(center_m);
+        let size = Vec3::from_array(size_m);
+        let rotation = Quat::from_array(rotation_xyzw);
+        if !center.is_finite()
+            || !size.is_finite()
+            || size.min_element() < 0.001
+            || size.max_element() > 100.
+            || !rotation.is_normalized()
+            || !(0.001..=10.).contains(&drag_per_m)
+        {
+            return None;
+        }
+        Some(Self {
+            center,
+            radius: size.max_element() * 0.5,
+            inverse: rotation.conjugate(),
+            scale: 2. / size,
+            drag: drag_per_m,
+        })
+    }
+
+    // Clip the upstream segment to the unit sphere in crown space.
+    // The lee gradually recovers as the foliage recedes upwind.
+    fn depth(&self, p: Vec3, ray: Vec3, limit: f32) -> f32 {
+        let offset = self.center - p;
+        let closest = ray * (offset.dot(ray) / ray.length_squared()).clamp(0., limit);
+        if offset.distance_squared(closest) >= self.radius * self.radius {
+            return 0.;
+        }
+        let o = (self.inverse * offset) * self.scale;
+        let d = (self.inverse * ray) * self.scale;
+        let a = d.length_squared();
+        let b = o.dot(d);
+        let disc = b * b - a * (o.length_squared() - 1.);
+        if disc <= 0. {
+            return 0.;
+        }
+        let half = Vec2::splat(disc).sqrt().x;
+        let start = ((b - half) / a).max(0.);
+        let end = ((b + half) / a).min(limit);
+        self.drag * ray.length() * (end - start).max(0.) * (1. - 0.5 * (start + end))
+    }
+}
 
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct Wind {
@@ -90,7 +151,13 @@ fn shelter(p: Vec3, direction: Vec3, side: Vec3, course: Course<'_>) -> f32 {
     let transmission = |offset: f32| {
         let upwind = p - direction * 16. + side * (offset * 3.5);
         let t = solids.clearance(p.into(), upwind.into(), 0.);
-        t * t * (3. - 2. * t)
+        let depth: f32 = course
+            .canopies
+            .iter()
+            .map(|c| c.depth(p, upwind - p, t))
+            .sum();
+        // Rational approximation to exp(-depth), bounded for overlapping crowns.
+        t * t * (3. - 2. * t) / (1. + depth + 0.5 * depth * depth)
     };
     0.12 + 0.88 * (transmission(0.) * 0.5 + (transmission(-1.) + transmission(1.)) * 0.25)
 }
@@ -99,6 +166,29 @@ fn shelter(p: Vec3, direction: Vec3, side: Vec3, course: Course<'_>) -> f32 {
 mod tests {
     use super::*;
     use crate::{HeightField, Input, Quad, Tune};
+
+    #[test]
+    fn porous_windbreak_rotates_and_never_blocks_the_pilot() -> Result<(), &'static str> {
+        let crown = Canopy::new(
+            [-4., 0., 10.],
+            [1., 4., 4.],
+            Quat::from_rotation_z(core::f32::consts::FRAC_PI_2).into(),
+            0.25,
+        )
+        .ok_or("crown")?;
+        let p = Vec3::Z * 10.;
+        let ray = Vec3::NEG_X * 16.;
+        assert!((crown.depth(p, ray, 1.) - 0.75).abs() < 1e-5);
+        assert!(crown.depth(p + Vec3::X * 8., ray, 1.) < 0.3);
+        assert_eq!(crown.depth(p, ray, 0.1), 0.);
+        let course = Course {
+            canopies: &[crown],
+            ..Course::default()
+        };
+        assert_eq!(course.clearance(p.into(), (p + ray).into(), 0.1), 1.);
+        assert_eq!(shelter(p, Vec3::NEG_X, Vec3::Y, course), 1.);
+        Ok(())
+    }
 
     #[test]
     fn ridge_shadows_lee_and_redirects_air_up_the_slope() -> Result<(), &'static str> {

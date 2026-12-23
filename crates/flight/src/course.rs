@@ -212,6 +212,7 @@ impl<'a> HeightField<'a> {
 
 #[derive(Clone, Copy, Default)]
 pub struct Course<'a> {
+    pub canopies: &'a [crate::Canopy],
     pub boxes: &'a [Obstacle],
     pub parts: &'a [Fixture],
     pub cells: &'a [Cell],

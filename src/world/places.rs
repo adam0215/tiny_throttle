@@ -531,6 +531,7 @@ impl Scene {
 pub(in crate::world) struct Site {
     pub shore: crate::world::water::Shore,
     pub parts: Vec<Fixture>,
+    canopies: Vec<frottle_flight::Canopy>,
     cells: Vec<Cell>,
     pub heights: Vec<f32>,
     pub pitch: f32,
@@ -580,6 +581,7 @@ impl Site {
             }
         }
         let mut site = Self {
+            canopies: scene.batch.canopies().collect(),
             shore: Default::default(),
             parts,
             cells,
@@ -598,6 +600,7 @@ impl Site {
             } else {
                 &[]
             },
+            canopies: &self.canopies,
             parts: &self.parts,
             cells: &self.cells,
             terrain: HeightField::new(&self.heights, Self::GRID, self.pitch),
