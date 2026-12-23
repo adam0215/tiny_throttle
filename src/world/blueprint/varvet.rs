@@ -7,6 +7,9 @@ mod dock;
 mod entrance;
 mod hall;
 mod quays;
+mod skerries;
+
+pub(super) use skerries::{biome, ground};
 
 use super::{GLASS, Paint, Quat, RUBBER, Scene, Vec3, ZINC};
 use glam::vec3;
@@ -54,6 +57,7 @@ pub(super) fn build(s: &mut Scene) {
     entrance::build(s);
     cranes::build(s);
     district::build(s);
+    skerries::build(s);
 }
 
 fn weathered([r, g, b, material]: Paint, scale: f32) -> Paint {

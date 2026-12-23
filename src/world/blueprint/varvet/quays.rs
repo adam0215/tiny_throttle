@@ -35,7 +35,6 @@ pub(super) fn build(s: &mut Scene) {
     lane(s);
     jetty(s);
     tug(s);
-    skerries(s);
 }
 
 fn wall(s: &mut Scene, x: f32) {
@@ -300,49 +299,5 @@ fn tug(s: &mut Scene) {
         let end = vec3(bollard, -73.72, 7.56);
         wire(s, start, edge, 0.093, OAK);
         catenary(s, edge, end, sag, 0.092, OAK);
-    }
-}
-
-fn skerries(s: &mut Scene) {
-    let rock = [0.478, 0.412, 0.401, 21.];
-    for (x, y, r, h) in [
-        (-229., -135., 46., 5.),
-        (-181., -251., 66., 14.),
-        (-109., -244., 36., 7.),
-        (-20., -302., 74., 10.),
-        (107., -237., 30., 4.),
-        (144., -253., 57., 13.),
-        (244., -84., 53., 8.),
-        (270., 23., 31., 6.),
-        (182., 154., 74., 14.),
-        (74., 186., 64., 10.),
-        (-14., 195., 85., 25.),
-        (-121., 174., 61., 13.),
-        (-193., 155., 39., 7.),
-    ] {
-        for i in 0..13_u16 {
-            let u = f32::from(i);
-            let dir = u * 2.4 + x;
-            let radius = r * 0.051 * u;
-            let p = vec3(x + dir.sin() * radius, y + dir.cos() * radius * 0.81, 0.);
-            let height = h * (1. - u * 0.056);
-            let width = r * (1.12 - u * 0.041);
-            s.batch
-                .sphere(p, vec3(width, width * 0.764, height * 2.), rock);
-            s.collider(
-                p + Vec3::Z * height * 0.38,
-                vec3(width * 0.59, width * 0.429, height * 0.76),
-            );
-            if i < 6 && h > 9. {
-                for j in 0..4_u16 {
-                    let t = f32::from(j) + u;
-                    let root = p + vec3((t * 3.).sin() * 5., (t * 9.).cos() * 5., height - 1.6);
-                    let crown = vec3(3.43, 3.69, 5.16 + (t * 3.).sin());
-                    column(s, root + Vec3::Z * 2., 0.19, 4., OAK);
-                    s.batch
-                        .crown(root + Vec3::Z * 5.3, crown, [0.164, 0.253, 0.204, 22.]);
-                }
-            }
-        }
     }
 }

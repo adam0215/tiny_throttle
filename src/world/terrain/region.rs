@@ -52,11 +52,7 @@ impl Region {
         };
         Self {
             place,
-            rim: if place == Place::Appelbacken {
-                512.
-            } else {
-                256.
-            },
+            rim: 256. * place.pitch(),
             sun: Vec4::from_array(lighting.sun).truncate(),
             key: Vec4::from_array(lighting.key).truncate(),
             diffuse: [red, green, blue].map(Vec4::from_array),

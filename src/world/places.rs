@@ -71,6 +71,7 @@ impl Place {
                     [-103.663, -115.747, 3.51],
                     0.978,
                 ),
+                ("skerries", [-45., -227., 6.4], [-34., -175., 4.7], 0.936),
             ],
             Place::Appelbacken => &[
                 ("tractor", [2.55, -12.45, 25.9], [7., -16., 25.27], 0.79),
@@ -358,7 +359,8 @@ impl Place {
     pub(in crate::world) const fn pitch(self) -> f32 {
         match self {
             Self::Appelbacken => 2.,
-            Self::Blueprint | Self::Skaret | Self::Varvet => 1.,
+            Self::Varvet => 1.5,
+            Self::Blueprint | Self::Skaret => 1.,
         }
     }
 
@@ -390,7 +392,8 @@ impl Place {
         match self {
             Self::Skaret => skaret::ground(x, y),
             Self::Appelbacken => appelbacken::ground(x, y),
-            Self::Blueprint | Self::Varvet => 0.,
+            Self::Varvet => varvet::ground(x, y),
+            Self::Blueprint => 0.,
         }
     }
 
@@ -398,7 +401,8 @@ impl Place {
         match self {
             Self::Appelbacken => appelbacken::biome(x, y),
             Self::Skaret => skaret::biome(x, y),
-            Self::Blueprint | Self::Varvet => [0.; 4],
+            Self::Varvet => varvet::biome(x, y),
+            Self::Blueprint => [0.; 4],
         }
     }
 }
@@ -545,7 +549,7 @@ impl Site {
             .collect();
         let pitch = place.pitch();
         let mut heights = Vec::new();
-        if matches!(place, Place::Appelbacken | Place::Skaret) {
+        if matches!(place, Place::Varvet | Place::Appelbacken | Place::Skaret) {
             heights.reserve_exact(Self::GRID * Self::GRID);
             for y in -256i16..=256 {
                 for x in -256i16..=256 {
