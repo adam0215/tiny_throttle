@@ -4,10 +4,9 @@ use super::{Freestyle, STEP};
 use glam::Vec4;
 
 const OPEN_V: f32 = Freestyle::CELLS as f32 * 3.95;
-const OHMS: f32 = 0.0085;
-const POLARIZATION_OHMS: f32 = 0.0035;
+const OHMS: f32 = 0.012;
+const POLARIZATION_OHMS: f32 = 0.005;
 const RELAX_S: f32 = 0.223;
-const EFFICIENCY: f32 = 0.84;
 
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct Pack {
@@ -21,19 +20,38 @@ impl Pack {
         OPEN_V - OHMS * self.amps - self.polarization
     }
 
-    pub(super) fn step(&mut self, rpm: Vec4, torque_fraction: Vec4) {
-        let shaft_nm = Freestyle::MAX_MOTOR_N * Freestyle::REACTION_NM_PER_N;
-        let watts =
-            rpm.dot(torque_fraction) * (core::f32::consts::TAU / 60.) * shaft_nm / EFFICIENCY;
-        // Low-current root of I(Voc - Vpol - RI) = P, rationalized for idle.
+    /// The low-current root of I(Voc - Vpol - RI) = P, rationalized for idle.
+    fn current(self, watts: f32) -> f32 {
         let emf = OPEN_V - self.polarization;
         let root = Vec4::splat((emf * emf - 4. * OHMS * watts).max(0.))
             .sqrt()
             .x;
-        self.amps = 2. * watts / (emf + root);
-        self.load = torque_fraction.clamp(Vec4::ZERO, Vec4::ONE);
+        2. * watts / (emf + root)
+    }
+
+    /// Bound the ESCs by the same loaded rail. With headroom a single
+    /// constant-power solution suffices. At full duty refine the common
+    /// voltage with a fixed iteration bound, independent of motor order.
+    pub(super) fn drive(&mut self, emf: Vec4, request: Vec4, resistance: f32, duty: f32) -> Vec4 {
+        let desired = emf + request * resistance;
+        let mut volts = OPEN_V - self.polarization;
+        let mut phase = request;
+        for _ in 0..6 {
+            let applied = desired.min(Vec4::splat(volts * duty)).max(Vec4::ZERO);
+            phase = (applied - emf) / resistance;
+            // Active braking dissipates energy locally. No regeneration.
+            self.amps = self.current(applied.dot(phase.max(Vec4::ZERO)));
+            let terminal = self.volts();
+            if desired.max_element() <= duty * terminal && desired.max_element() <= duty * volts
+                || (terminal - volts).abs() < 0.0001
+            {
+                break;
+            }
+            volts += 0.8 * (terminal - volts);
+        }
         let dt = STEP.as_secs_f32();
         self.polarization +=
             (POLARIZATION_OHMS * self.amps - self.polarization) * (dt / (RELAX_S + dt));
+        phase
     }
 }

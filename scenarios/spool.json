@@ -1,0 +1,8 @@
+{
+  "name": "current-limited-motor-start",
+  "quad": {},
+  "position_m": [0, 0, 10],
+  "segments": [
+    {"ticks":1, "throttle":1, "expect":{"rpm":[1971.6555,1971.6555,1859.89,1859.89], "tolerance":0.01}}
+  ]
+}

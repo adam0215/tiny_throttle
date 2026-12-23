@@ -1,7 +1,8 @@
 //! One SI model drives the mixer, dynamics, telemetry and sound.
 use glam::{Mat3, Quat, Vec3, Vec4};
 
-use crate::{Course, GRAVITY, STEP, contact::supports};
+use crate::{Course, GRAVITY, contact::supports};
+mod drive;
 mod inflow;
 
 const AIR_DENSITY: f32 = 1.225;
@@ -58,7 +59,8 @@ impl Freestyle {
             Vec3::new(xz, yz, zz),
         )
     };
-    pub(super) const REACTION_NM_PER_N: f32 = 0.016;
+    // Linearized allocation at full load. Actual drag torque varies with RPM.
+    const REACTION_NM_PER_N: f32 = 0.0104;
     const TORQUE_ARMS: Vec3 = Vec3::new(Self::ARM_Y_M, Self::ARM_X_M, Self::REACTION_NM_PER_N);
     const SPIN_UP_S: f32 = 0.016;
 }
@@ -108,25 +110,17 @@ impl Motors {
         local_velocity: Vec3,
         boundary: Boundary,
     ) -> (Vec3, Vec3) {
-        let dt = STEP.as_secs_f32();
         // The ESC compensates voltage until it runs out of duty cycle.
         let rail = (self.pack.volts() / Freestyle::NOMINAL_V).min(1.);
         let available = rail * rail;
         let (command, saturated) = mix(collective / available, torque_nm / available);
         self.saturated = saturated;
         let target = command.sqrt() * (rail * Freestyle::MAX_RPM);
-        self.rpm += (target - self.rpm) * (dt / (Freestyle::SPIN_UP_S + dt));
-
-        let force = self.rpm * self.rpm * Freestyle::THRUST_N_PER_RPM2;
-        let coupling = inflow::interference(local_velocity, force);
-        let static_load = force / Freestyle::MAX_MOTOR_N;
-        // An advancing prop unloads, while accelerating the rotor also
-        // draws torque. A coasting motor cannot charge the training pack.
+        let previous = self.rpm * self.rpm * Freestyle::THRUST_N_PER_RPM2;
+        let coupling = inflow::interference(local_velocity, previous);
         let axial = 1. - (local_velocity.z * 0.004).clamp(-0.126, 0.053);
-        let spin = (command * available - static_load) * 0.167;
-        let load =
-            (static_load * coupling * axial + spin).clamp(Vec4::ZERO, command * available * 1.25);
-        self.pack.step(self.rpm, load);
+        self.rpm = drive::advance(&mut self.pack, self.rpm, target, coupling * axial);
+        let force = self.rpm * self.rpm * Freestyle::THRUST_N_PER_RPM2;
         let total = force.element_sum();
         let (wash, exposure) = self.prop_wash(local_velocity, total);
         let lift = force * wash * coupling * boundary.factor;
@@ -144,7 +138,9 @@ impl Motors {
             .into_iter()
             .zip(lift.to_array())
             .fold(Vec3::ZERO, |v, (draw, n)| v + draw * n);
-        (Vec3::Z * thrust_n + lateral, moment_nm(lift))
+        let mut torque = moment_nm(lift);
+        torque.z = YAW.dot(drive::shaft_torque(force) * coupling * axial * wash);
+        (Vec3::Z * thrust_n + lateral, torque)
     }
 
     /// Descending into the slipstream spoils lift unevenly. Lateral motion
@@ -258,7 +254,7 @@ mod tests {
             }
             *peak = motors.rpm.max_element();
             assert!(
-                (120.0..160.0).contains(&motors.pack.amps),
+                (89.0..94.0).contains(&motors.pack.amps),
                 "{:?}",
                 motors.pack
             );

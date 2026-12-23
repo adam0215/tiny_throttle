@@ -6,7 +6,7 @@
   "segments": [
     {
       "ticks": 1, "throttle": 1,
-      "expect": {"velocity_mps":[0,0.00002508,-0.0178398], "peak_impact_mps":0, "tolerance":0.000003}
+      "expect": {"velocity_mps":[0,0.00000855,-0.01900869], "peak_impact_mps":0, "tolerance":0.0000005}
     }
   ]
 }

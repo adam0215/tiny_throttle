@@ -17,7 +17,7 @@
     {"ticks":500, "throttle":0, "axes":[0,-0.35,0]},
     {"ticks":235, "throttle":0, "axes":[0,-0.4,0], "expect":{"position_m":[-2.5,23,25], "tolerance":3}},
     {"ticks":870, "throttle":0},
-    {"ticks":183, "throttle":1, "axes":[0,-0.15,0]},
+    {"ticks":189, "throttle":1, "axes":[0,-0.15,0]},
     {"ticks":82, "throttle":0.38, "axes":[0,-0.55,0]},
     {"ticks":1120, "throttle":0.26, "expect":{"position_m":[4,23,2.5], "tolerance":1.2, "crashed":false}}
   ]
