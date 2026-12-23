@@ -5,6 +5,27 @@ use crate::world::mesh::asset;
 
 const REVEAL: f32 = 0.226;
 
+/// Follow the lowest part of a sloping lot. Sample at about one metre,
+/// then key the entire granite plinth into the bedrock below that contour.
+fn plinth(s: &mut Scene, site: Site, length: f32, width: f32) {
+    let mut bottom = -0.342_f32;
+    for i in -5i16..=5 {
+        let u = 0.1 * f32::from(i);
+        for side in [-0.5, 0.5] {
+            for (x, y) in [(side, u), (u, side)] {
+                let p = site.at(vec3(x * length, y * width, 0.));
+                bottom = bottom.min(ground(p.x, p.y) - p.z - 0.48);
+            }
+        }
+    }
+    site.box_at(
+        s,
+        Vec3::Z * (0.5 * bottom),
+        vec3(length, width, -bottom),
+        GRANITE,
+    );
+}
+
 struct House {
     size: Vec3,
     paint: Paint,
@@ -189,13 +210,12 @@ impl House {
             // The keeper's cottage sits high above a wave-scoured shelf.
             // Let the already modelled three steps continue down to it.
             if gap > 0.23 {
-                let depth = gap + 1.23;
                 for (offset, width, run) in [(1.568, 8.514, 3.126), (3.667, 2.489, 1.121)] {
-                    front.box_at(
+                    plinth(
                         s,
-                        vec3(-offset * scale, 0., -0.44 * scale - depth * 0.5),
-                        vec3(run * scale, width * scale, depth + 0.013),
-                        GRANITE,
+                        front.shifted(vec3(-offset, 0., -0.44) * scale, 0.),
+                        run * scale,
+                        width * scale,
                     );
                 }
                 Self::stair(sill, s, (gap * 1.383).clamp(0.86, 3.751), 2.436 * scale);
@@ -460,12 +480,7 @@ pub(super) fn build(s: &mut Scene, site: Site, size: Vec3, paint: Paint, serial:
         1..=3 => ROOF,
         _ => CLAY,
     };
-    site.box_at(
-        s,
-        vec3(0., 0., -1.355),
-        vec3(size.x - 0.16, size.y - 0.16, 2.71),
-        GRANITE,
-    );
+    plinth(s, site, size.x + 0.096, size.y + 0.118);
     site.box_at(
         s,
         vec3(REVEAL * 0.5, 0., wall * 0.5),

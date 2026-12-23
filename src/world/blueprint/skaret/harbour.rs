@@ -234,6 +234,13 @@ fn bathing_jetty(s: &mut Scene) {
     for x in [76.56, 82.] {
         ladder(s, Site::new(vec3(x, -30.79, 1.8), 0.));
     }
+    pool.rod(
+        s,
+        vec3(-4.577, -3.594, 1.735),
+        vec3(-4.556, -3.888, 1.797),
+        0.054,
+        ZINC,
+    );
     lifering(s, pool.shifted(vec3(-4.556, -3.808, 1.49), 0.));
 }
 
@@ -254,6 +261,11 @@ fn prom(s: &mut Scene) {
     for x in [-59., -20.029, 0., 31.289, 55.589] {
         let station = Site::new(vec3(x, 5.488, 1.8), 0.);
         station.pile(s, Vec3::ZERO, Vec3::Z * 1.396, 0.116, TAR);
+        for side in [-1., 1.] {
+            let seat = vec3(side * 0.102, 0.227, 1.343);
+            station.rod(s, vec3(0., 0., 1.313), seat, 0.048, ZINC);
+            station.rod(s, seat, seat + 0.113 * Vec3::Z, 0.048, ZINC);
+        }
         lifering(s, station.shifted(vec3(0., 0.149, 1.067), 0.));
     }
 }

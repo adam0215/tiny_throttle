@@ -172,6 +172,43 @@ fn garden(s: &mut Scene, x: f32, paint: Paint) {
     foreshore::apple(s, base.at(vec3(3.397, 0.346, 0.)), x);
 }
 
+// Surveyed floor elevations double as the limits for the hillside cuts.
+const RIDGE: [(f32, f32, f32, f32, Paint); 9] = [
+    (-78., 56., 11.82, 1.389, BLUE),
+    (-59., 69., 12.87, 1.4, SNOW),
+    (-45., 72., 13.50, 0.348, RED),
+    (-23., 68., 12.53, 1.673, LIME),
+    (-4., 75., 14.78, 0.06, LIME),
+    (13., 68., 12.78, 1.685, OCHRE),
+    (50., 64., 12.66, 1.34, SNOW),
+    (78., 67., 12.58, 2.16, RED),
+    (73., 43., 6.37, 1.69, BLUE),
+];
+const CHURCH: Vec3 = vec3(36., 76., 15.498);
+const GARDEN_FLOOR: f32 = 4.928;
+
+pub(super) fn cut(x: f32, y: f32, mut z: f32) -> f32 {
+    if !(30.0..91.).contains(&y) || x.abs() >= 90. {
+        return z;
+    }
+    let mut lower = |floor: f32, outside: f32| {
+        if outside < 3.8 {
+            let weight = 1. - foreshore::smooth(outside / 3.8);
+            z -= (z - floor + 0.37).max(0.) * weight;
+        }
+    };
+    lower(GARDEN_FLOOR, (x.abs() - 66.).max(y - 43.59));
+    for (cx, cy, floor, _, _) in RIDGE {
+        lower(floor, (x - cx).abs().max((y - cy).abs()) - 6.81);
+    }
+    let dx = x - CHURCH.x;
+    let dy = y - CHURCH.y;
+    // Keep a narrow path around the apse. The rock rises again behind it.
+    let cross = (dy * 0.96639 - dx * 0.25708).abs();
+    lower(CHURCH.z, (cross - 7.30).max(dx.abs() - 15.3));
+    z
+}
+
 pub(super) fn build(s: &mut Scene) {
     lane(s);
     gatehouse(s);
@@ -212,37 +249,17 @@ pub(super) fn build(s: &mut Scene) {
             },
         );
         let site = Site::new(
-            vec3(x, 36.874 + 0.72 * (x * 0.42).cos(), 4.928),
+            vec3(x, 36.874 + 0.72 * (x * 0.42).cos(), GARDEN_FLOOR),
             FRAC_PI_2 + 0.209 * (x * 0.217).sin(),
         );
         let width = 7.26 + 0.713 * (x * 0.536).cos();
         let height = 3.85 + 0.52 * (x * 0.341).sin();
         buildings::cottage(s, site, vec3(9.49, width, height), paint, id + 12);
-        // Dry-stone foundation with a stepped approach from the garden.
-        site.box_at(
-            s,
-            vec3(0., 0., -1.674),
-            vec3(9.587, width + 0.184, 3.314),
-            GRANITE,
-        );
     }
-    for (id, (x, y, heading, paint)) in (0u16..).zip([
-        (-78., 56., 1.389, BLUE),
-        (-59., 69., 1.4, SNOW),
-        (-45., 72., 0.348, RED),
-        (-23., 68., 1.673, LIME),
-        (-4., 75., 0.06, LIME),
-        (13., 68., 1.685, OCHRE),
-        (50., 64., 1.34, SNOW),
-        (78., 67., 2.16, RED),
-        (73., 43., 1.69, BLUE),
-    ]) {
-        let site = Site::new(vec3(x, y, ground(x, y) + 1.007), heading);
-        if y < 60. {
-            site.box_at(s, vec3(0., 0., -1.868), vec3(10., 7.498, 3.657), GRANITE);
-        }
+    for (id, (x, y, z, heading, paint)) in (0u16..).zip(RIDGE) {
+        let site = Site::new(vec3(x, y, z), heading);
         buildings::cottage(s, site, vec3(9.782, 7.283, 3.626), paint, id + 21);
     }
-    buildings::chapel(s, vec3(36., 76., ground(36., 76.) + 1.689));
+    buildings::chapel(s, CHURCH);
     street::props(s);
 }
