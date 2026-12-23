@@ -10,6 +10,19 @@ cargo studio render 'workspace world; world appelbacken; fly 2.55 -12.45 25.9 -3
 
 Open `target/tractor.glb` in Blender to edit individual materials, wheels, frame and proxies. The source places all visible surfaces with the same finish in one primitive. Hide objects whose names begin with `COLLIDER_` to inspect the visible shape. The compiled `.fmp` travels with the game. Keep intermediate exports in `target/`.
 
+The [farmhouse joinery](carpentry.py) shares a wall datum at local Y = 0. The panes sit 112 mm behind the face and the sill projects 271 mm. The generator prints each anchor offset. Keep [the placement helpers](../src/world/mesh/asset/carpentry.rs) aligned when changing the outer dimensions. The [hay lift and ventilator](barn.py) use the same metre scale.
+
+```sh
+for part in sash veranda verge; do
+  python3 art/carpentry.py "$part" && scripts/compile-model "target/$part.glb" "art/$part.fmp"
+done
+for part in cupola haylift; do
+  python3 art/barn.py "$part" && scripts/compile-model "target/$part.glb" "art/$part.fmp"
+done
+TT_WORLD=appelbacken cargo fly --gallery veranda
+TT_WORLD=appelbacken cargo fly --gallery hayloft
+```
+
 The [harbour tug](workboat.py) uses the same [geometry and export helpers](scenery.py). Edit the half-breadth curve to change the waterline, or the moulded sections to adjust the flare and freeboard. Its keel is 1.78 m below mean level. Keep the placement offset in [Varvet](../src/world/blueprint/varvet/quays.rs) aligned with the draft.
 
 ```sh
@@ -35,6 +48,8 @@ TT_WORLD=varvet cargo fly --gallery stock
 
 Use `tube` with `bezier` for bent pipes, hardware and variable-section forgings. Supply a counterclockwise convex outline to `plate` for machined bevels with a separate cut edge. [Decals](finish.py) places opaque wear marks and cut stencils directly in a surface frame. Reusing the existing finishes batches these triangles with the parent model. Give each layer at least one near vertex cell of separation and check both detail levels at a grazing angle.
 
+In Varvet the [hull frames](rib.py) follow four lofting marks. The dock narrows each rib transversely and rotates it toward the stem. The [sliding portals](portal.py) and [operator's cab](cabin.py) use folded sheets and laminated panes. Check `--gallery dock`, `--gallery threshold` and `--gallery cab` from the game. The [bogie](bogie.py) rolls on two parallel rails 1.896 m apart. Check the axle bearings and compression joint with `--gallery bogie`.
+
 ## Coastal fleet
 
 The [snipa](fishing.py), [net cutter](fiskare.py) and [sloop](seglare.py) use
@@ -52,6 +67,8 @@ for model in snipa fiskare seglare; do
 done
 TT_WORLD=skaret cargo fly --gallery cutter
 ```
+
+The [gantry legs](stanchion.py) seat on the central pivots. A single [castellated girder](girder.py) section repeats four times in the hall and six times on the gantry. Its rounded openings pass through both beams. Keep the shot and contact tests in [Varvet](../src/world/blueprint/varvet/cranes.rs) in sync with the spacing.
 
 ## Export another object
 

@@ -9,6 +9,26 @@ pub(super) fn build(s: &mut Scene) {
     luffing_crane(s, vec3(106., -65., 7.), 3.92, 0.87, CRANE);
 }
 
+// A pair of these beams carries the hook trolley. Each nine-metre
+// fabrication comes with four true openings and separately shaped contacts.
+pub(super) fn span(s: &mut Scene, center: Vec3, size: Vec3, n: u16) {
+    let pitch = size.x / f32::from(n);
+    let extent = vec3(pitch, size.y, size.z);
+    let orient = Quat::from_rotation_z(PI * 0.5);
+    for j in 0..n {
+        let y = (f32::from(j) + 0.5) * pitch - size.x * 0.5;
+        let tint = weathered([0.882, 0.489, 0.119, 4.], 0.961 + (y * 2.35).cos() * 0.066);
+        asset::variant(
+            s,
+            asset::GIRDER_ID,
+            center + Vec3::Y * y,
+            extent,
+            orient,
+            Some(tint),
+        );
+    }
+}
+
 fn gantry(s: &mut Scene, x: f32) {
     for sign in [-1., 1.] {
         let y = -33. + 21.35 * sign;
@@ -18,16 +38,15 @@ fn gantry(s: &mut Scene, x: f32) {
             asset::on_base(s, asset::BOGIE_ID, at, Vec3::ONE, Quat::IDENTITY);
             let low = at + Vec3::Z * 2.19;
             let high = vec3(x + face * 2.21, y, 51.58);
-            girder(s, low, high, 2.01, CRANE);
-            for side in [-1., 1.] {
-                let off = Vec3::Y * side * 1.04;
-                girder(s, low + off, high + off, 0.165, YELLOW);
-            }
-            for i in 1..8_u16 {
-                let p = low.lerp(high, f32::from(i) * 0.125);
-                s.batch.block(p, vec3(2.31, 2.28, 0.22), RUST);
-            }
-            s.trim((at + Vec3::Z * 2.87).into(), [2.26, 2.21, 1.2], IRON);
+            let incline = high - low;
+            let size = Vec3::from_array(asset::STANCHION.pack.size);
+            asset::place(
+                s,
+                asset::STANCHION_ID,
+                (low + high) * 0.5,
+                vec3(size.x, size.y, incline.length()),
+                Quat::from_rotation_arc(Vec3::Z, incline.normalize()),
+            );
             girder(
                 s,
                 high - Vec3::Z * 6.,
@@ -83,17 +102,11 @@ fn gantry(s: &mut Scene, x: f32) {
 
     for side in [-1., 1.] {
         let girder_x = x + side * 2.21;
-        s.solid([girder_x, -33., 53.7], [1.84, 59., 4.7], CRANE);
-        for z in [51.52, 55.926] {
-            s.trim([girder_x, -33., z], [2.12, 59.221, 0.29], YELLOW);
-        }
-        for i in -11..=11_i16 {
-            let y = -33. + f32::from(i) * 2.56;
-            s.trim([girder_x, y, 53.7], [2.04, 0.129, 4.412], RUST);
-            if i % 2 == 0 {
-                s.trim([girder_x, y, 51.29], [0.61, 1.61, 0.17], IRON);
-                s.trim([girder_x, y, 51.19], [0.413, 1.26, 0.072], WARM);
-            }
+        span(s, vec3(girder_x, -33., 53.7), vec3(59., 2.12, 4.7), 6);
+        for i in -5..=5_i16 {
+            let y = -33. + f32::from(i) * 4.912;
+            s.trim([girder_x, y, 51.29], [0.61, 1.61, 0.17], IRON);
+            s.trim([girder_x, y, 51.19], [0.413, 1.26, 0.072], WARM);
         }
         for y in [-62.2, -3.8] {
             s.trim([girder_x, y, 56.35], [0.41, 0.41, 0.68], IRON);
@@ -108,15 +121,15 @@ fn gantry(s: &mut Scene, x: f32) {
             29,
             CREAM,
         );
-        let letter = vec3(girder_x + side * 1.049, -33., 54.19);
-        s.batch.block(letter, vec3(0.19, 9.75, 2.19), OXIDE);
+        let letter = vec3(girder_x + side * 1.049, -33., 55.483);
+        s.batch.block(letter, vec3(0.19, 9.75, 0.928), OXIDE);
         // Faded chevrons, visible from both ends of the dock.
         for i in -2..=2_i16 {
             let p = letter + vec3(side * 0.108, f32::from(i) * 1.68, 0.);
             for sign in [-1., 1.] {
                 s.batch.oriented(
-                    p + Vec3::Z * 0.419 * sign,
-                    vec3(0.077, 0.56, 1.19),
+                    p + Vec3::Z * 0.174 * sign,
+                    vec3(0.077, 0.261, 0.463),
                     Quat::from_rotation_x(sign * 0.64 * side),
                     CREAM,
                 );
@@ -312,4 +325,28 @@ fn luffing_crane(s: &mut Scene, p: Vec3, yaw: f32, elevation: f32, paint: Paint)
     pipe(s, head - across * 1.42, head + across * 1.42, 2.56, IRON);
     column(s, head + Vec3::Z * 1.48, 0.131, 0.422, BEACON);
     pulley(s, head, head.z - 18., rotation, rotation, 1.19);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::world::blueprint::Site;
+
+    #[test]
+    fn all_twenty_four_openings_cross_both_gantry_webs() {
+        let mut scene = Scene::default();
+        for x in [-2.21, 2.21] {
+            span(&mut scene, vec3(x, -33., 53.7), vec3(59., 2.12, 4.7), 6);
+        }
+        let site = Site::build(&scene);
+        let course = site.course(&scene.obstacles);
+        let pitch = 59. / 24.;
+        for slot in 0..24_u16 {
+            let at = -62.5 + pitch * f32::from(slot);
+            let across = |y, z| course.clearance([-5., y, z], [5., y, z], 0.17);
+            assert_eq!(across(at + 0.5 * pitch, 53.7), 1.);
+            assert!(across(at, 53.7) < 1.);
+            assert!(across(at + 0.5 * pitch, 55.74) < 1.);
+        }
+    }
 }

@@ -62,6 +62,8 @@ catalog! {
     HAYLIFT, HAYLIFT_ID, Haylift, "haylift";
     PORT, PORT_ID, Port, "port";
     VINDSKIVA, VINDSKIVA_ID, Vindskiva, "vindskiva";
+    GIRDER, GIRDER_ID, Girder, "girder";
+    STANCHION, STANCHION_ID, Stanchion, "stanchion";
 }
 
 pub(super) fn part(model: u16, group: u16) -> Option<&'static Part> {

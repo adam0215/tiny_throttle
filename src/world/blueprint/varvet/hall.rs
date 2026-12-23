@@ -294,17 +294,7 @@ fn roof_bay(s: &mut Scene, x: f32, bay: u16) {
 fn crane(s: &mut Scene, x: f32, y: f32, bottom: f32) {
     for side in [-1., 1.] {
         let xx = x + side * 1.34;
-        s.solid([xx, 20., 22.69], [0.81, 37.25, 1.96], CRANE);
-        for z in [21.79, 23.61] {
-            s.trim([xx, 20., z], [1.08, 37.35, 0.185], YELLOW);
-        }
-        for k in -7..=7_i16 {
-            s.trim(
-                [xx, 20. + f32::from(k) * 2.29, 22.7],
-                [0.931, 0.088, 1.67],
-                OXIDE,
-            );
-        }
+        cranes::span(s, vec3(xx, 20., 22.69), vec3(37.25, 1.08, 1.96), 4);
         for yy in [2.35, 37.65] {
             let axle = vec3(xx, yy, 21.8);
             wire(
