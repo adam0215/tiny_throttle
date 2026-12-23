@@ -122,14 +122,14 @@ impl Land {
                 let bounds = Bounds::new([xy(x), xy(y), low], [xy(x + EDGE), xy(y + EDGE), high])
                     .unwrap_or_else(|| unreachable!("finite authored heightfield"));
                 let curved = if site.place == Place::Skaret {
-                    420.
+                    278.
                 } else {
-                    220.
+                    163.
                 };
                 tiles.push(Part {
                     bounds,
                     payload: i32::try_from(index(x, y)).ok()?,
-                    detail_m: (bend * curved).clamp(72., 550.),
+                    detail_m: (bend * curved).clamp(54., 312.),
                     limit_m: 3200.,
                 });
             }

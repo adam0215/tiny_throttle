@@ -1,7 +1,7 @@
 //! A closed, shaded heart with an open fringe. Silhouettes, gaps, sun and
 //! reflected profiles come from the same geometry, including at grazing angles.
 //! The tips shared by both resolutions keep the outline stable on a fast pass.
-use super::{Profiles, Vec3, Vertex};
+use super::{Profiles, SPRAY_RANGE, Vec3, Vertex};
 use glam::vec3;
 use std::f32::consts::TAU;
 
@@ -78,15 +78,16 @@ impl Profiles {
         for vertex in self.vertices.iter_mut().skip(first) {
             let v = Vec3::from_array(vertex.normal);
             let folds = (v.x * 17. + v.y * 23. + v.z * 16.).cos();
-            let radius = if near { 0.249 } else { 0.285 };
-            vertex.position = (v * (radius + 0.067 * folds)).into();
-            vertex.bevel[3] = if near { 2.744 } else { 2.846 };
+            vertex.position = (v * (0.271 + 0.067 * folds)).into();
+            vertex.bevel[3] = 2.797;
         }
 
-        // Two interlaced spirals. Omit the interior shoots in the reduced
-        // profile, widening the remaining leaves to retain projected area.
+        // The entire coarse profile survives unchanged at close range. The
+        // other two spirals fade out while still drawing the detailed profile.
         for i in 0..48u16 {
-            if !near && i % 3 != 0 {
+            let secondary = i % 3 != 0;
+            let layer = spray(5., secondary);
+            if !near && secondary {
                 continue;
             }
             let seed = f32::from(i);
@@ -101,60 +102,134 @@ impl Profiles {
             let drift = along * (0.157 + 0.043 * seed.cos());
             let end = axis * reach + drift;
             let mid = axis * (reach - 0.055) + drift * 0.137;
-            let spread = across * if near { 0.181 + 0.026 * sin } else { 0.229 };
+            let spread = across
+                * if secondary {
+                    0.159 + 0.021 * sin
+                } else {
+                    0.219
+                };
             let normal = axis - along * 0.44 + Vec3::Z * 0.17;
             let light = 1. + 0.137 * (seed * 32.741).sin();
-            let anchor = self.leaflet(stem, axis, 0.657, vec3(0.5, 0., 5.));
+            let anchor = self.leaflet(stem, axis, 0.657, vec3(0.5, 0., layer));
             let left = self.leaflet(
                 mid - spread,
                 normal - across * 0.57,
                 light * 0.91,
-                vec3(0., 0.5, 5.),
+                vec3(0., 0.5, layer),
             );
             let right = self.leaflet(
                 mid + spread,
                 normal + across * 0.51,
                 light,
-                vec3(1., 0.5, 5.),
+                vec3(1., 0.5, layer),
             );
-            let tip = self.leaflet(end, axis + along * 0.52, light * 1.122, vec3(0.5, 1., 5.));
+            let tip = self.leaflet(
+                end,
+                axis + along * 0.52,
+                light * 1.122,
+                vec3(0.5, 1., layer),
+            );
             self.outward(anchor, left, tip);
             self.outward(anchor, tip, right);
         }
     }
 
     pub(super) fn needles(&mut self, near: bool) {
-        // Each whorl has its own pitch and off-centre points of growth. Deep
-        // overlapping skirts keep the understorey dark from below.
+        // Keep six uneven primary whorls. Shorter, offset second-growth
+        // branches fill in the gaps only when they can be resolved.
         for tier in 0..6u16 {
             let t = f32::from(tier) / 6.;
-            let base = -0.423 + t * 0.909;
-            let apex = (base + 0.343 - 0.136 * t).min(0.5);
-            let radius = 0.425 * (1. - t * 0.871);
-            let phase = t * 9.378;
-            let count: u16 = if near { 18 } else { 6 };
-            let tip = self.leaflet(Vec3::Z * apex, Vec3::Z, 1.05, vec3(0.5, 0., 6.));
-            let base_vertex = self.leaflet(Vec3::Z * base, Vec3::NEG_Z, 0.59, vec3(0.5, 0., 6.));
-            let mut skirt = Vec::new();
-            for i in 0..count {
-                let yaw = phase + TAU * f32::from(i) / f32::from(count);
-                let axis = vec3(yaw.cos(), yaw.sin(), 0.);
-                let wave = (yaw * 21.174).sin();
-                let stub = near && i % 3 != 0;
-                let span = radius * (if stub { 0.57 } else { 0.958 } + 0.137 * wave);
-                let height = base + (if stub { 0.058 } else { -0.026 } + wave * 0.044) * (1. - t);
-                let p = axis * span + Vec3::Z * height;
-                let n = axis + Vec3::Z * (0.313 + 0.355 * wave);
-                skirt.push(self.leaflet(
-                    p,
-                    n,
-                    if stub { 0.781 } else { 1.07 + wave * 0.12 },
-                    vec3(f32::from(i % 2), 1., 6.),
-                ));
+            self.whorl(t, false);
+            if near && tier < 5 {
+                self.whorl(t + 0.091, true);
             }
-            for (&a, &b) in skirt.iter().zip(skirt.iter().cycle().skip(1)) {
-                self.indices.extend([tip, a, b, base_vertex, b, a]);
+        }
+    }
+
+    fn whorl(&mut self, t: f32, secondary: bool) {
+        let layer = spray(6., secondary);
+        let base = -0.417 + t * 0.913;
+        let apex = (base + 0.335 - 0.13 * t).min(0.5);
+        let radius = (if secondary { 0.397 } else { 0.427 }) * (1. - t * 0.871);
+        let phase = t * 9.378;
+        let tip = self.leaflet(Vec3::Z * apex, Vec3::Z, 1.05, vec3(0.5, 0., layer));
+        let base_vertex = self.leaflet(
+            Vec3::Z * (base + 0.013),
+            Vec3::NEG_Z,
+            0.49,
+            vec3(0.5, 0., layer),
+        );
+        let skirt = [0_u16, 1, 2, 3, 4, 5].map(|i| {
+            let yaw = phase + TAU * f32::from(i) / 6.;
+            let axis = vec3(yaw.cos(), yaw.sin(), 0.);
+            let wave = (yaw * 21.174).sin();
+            let span = radius * (0.953 + 0.184 * wave);
+            let height = base + (-0.027 + wave * 0.052) * (1. - t);
+            let p = axis * span + Vec3::Z * height;
+            let n = axis + Vec3::Z * (0.313 + 0.355 * wave);
+            self.leaflet(p, n, 1.07 + wave * 0.12, vec3(f32::from(i % 2), 1., layer))
+        });
+        for (&a, &b) in skirt.iter().zip(skirt.iter().cycle().skip(1)) {
+            self.indices.extend([tip, a, b, base_vertex, b, a]);
+        }
+    }
+}
+
+// The low three bits index the texture. A positive quotient marks geometry
+// present in the detailed profile only, with the transition distance in widths.
+fn spray(layer: f32, secondary: bool) -> f32 {
+    layer + if secondary { 8. * SPRAY_RANGE } else { 0. }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::Shape;
+    use super::*;
+
+    // Vertex fetch optimisation can reorder the streams. Compare the actual
+    // triangles left on screen after the secondary sprays have faded.
+    fn silhouette(shape: Shape, near: bool) -> Vec<[[u32; 10]; 3]> {
+        let mut mesh = Profiles::default();
+        mesh.profile(shape, near);
+        let mut retained = Vec::new();
+        for indices in mesh.indices.as_chunks::<3>().0 {
+            let face = indices.map(|i| {
+                let Some(v) = mesh.vertices.get(usize::from(i)) else {
+                    unreachable!()
+                };
+                *v
+            });
+            let class = face.map(|v| v.bevel[2] >= 8.);
+            assert!(class == [false; 3] || class == [true; 3]);
+            if class[0] {
+                assert!(near);
+                continue;
             }
+            let mut bits = face.map(|mut v| {
+                v.bevel[3] = v.bevel[3].abs();
+                bytemuck::cast::<Vertex, [u32; 10]>(v)
+            });
+            // Preserve winding while rotating to a canonical first vertex.
+            let start = if bits[1] < bits[0] && bits[1] < bits[2] {
+                1
+            } else if bits[2] < bits[0] {
+                2
+            } else {
+                0
+            };
+            bits.rotate_left(start);
+            retained.push(bits);
+        }
+        retained.sort_unstable();
+        retained
+    }
+
+    #[test]
+    fn profile_change_preserves_every_silhouette_triangle_and_coverage_sample() {
+        for shape in [Shape::Leaves, Shape::Needles] {
+            let distant = silhouette(shape, false);
+            assert!(distant.len() >= 48);
+            assert_eq!(silhouette(shape, true), distant);
         }
     }
 }

@@ -4,7 +4,7 @@ struct Frond {
     @builtin(position) clip:vec4f,
     @location(0) point:vec3f,
     @location(1) normal:vec3f,
-    @location(2) tint:vec3f,
+    @location(2) tint:vec4f,
     @location(3) uv:vec2f,
     @location(4) @interpolate(flat) layer:u32,
     @location(5) @interpolate(flat) coarse:u32,
@@ -17,6 +17,21 @@ fn branch(i:Instance)->Frond{
     let m=transform(i);
     let p=m*vec4f(i.p,1.);
     let q=vec3f(dot(m[0],m[0]),dot(m[1],m[1]),dot(m[2],m[2]));
+    let tag=u32(i.bevel.z);
+    let span=f32(tag>>3u);
+    var coverage=1.;
+    if span>0. {
+        // The CPU retains the detailed profile up to the nearest point of
+        // the AABB. Finish this fade at the centre, before that handoff.
+        let axis=vec3f(flight.vp[0].y,flight.vp[1].y,flight.vp[2].y);
+        let middle=max(min(q.x,q.y),min(max(q.x,q.y),q.z));
+        let limit=middle*span*span*dot(axis,axis);
+        let c=m[3]-flight.eye_showcase.xyz;
+        coverage=1.-smoothstep(limit*0.419,limit*0.981,dot(c,c));
+        if coverage==0. {
+            return Frond(vec4f(0.,0.,-1.,1.),vec3f(0.),vec3f(0.),vec4f(0.),vec2f(0.),0u,0u,vec4f(0.),vec4f(0.));
+        }
+    }
     let n=normalize(m*vec4f(i.normal/q,0.));
     let edit=flight.finish.w>=0. && flight.selected.x==18u;
     let tint=select(i.color.rgb,flight.finish.rgb,edit)*(abs(i.bevel.w)-2.);
@@ -28,7 +43,7 @@ fn branch(i:Instance)->Frond{
     let sunward=saturate(dot(ray,flight.sun.xyz));
     let ambient=vec4f(bounce(p+n*0.12,n),0.76*sunward*sunward*sunward);
     let air=vec4f(airlight(ray)*haze,1.-haze);
-    return Frond(flight.vp*vec4f(p,1.),p,n,linear_rgb(tint),i.bevel.xy,u32(i.bevel.z),u32(i.bevel.w<0.),ambient,air);
+    return Frond(flight.vp*vec4f(p,1.),p,n,vec4f(linear_rgb(tint),coverage),i.bevel.xy,tag&7u,u32(i.bevel.w<0.),ambient,air);
 }
 
 @fragment
@@ -37,7 +52,7 @@ fn foliage(s:Frond)->@location(0) vec4f{
     let dx=dpdx(s.uv);
     let dy=dpdy(s.uv);
     var n=normalize(s.normal);
-    var base=s.tint;
+    var base=s.tint.rgb;
     var coverage=1.;
     if s.layer!=0u {
         // Premultiplied slope and exposure integrate to the mean of the
@@ -49,7 +64,7 @@ fn foliage(s:Frond)->@location(0) vec4f{
         let slope=detail.xy*2.-1.;
         n=normalize(n+vec3f(slope,slope.y-slope.x)*0.82);
         base*=detail.z*1.72;
-        coverage=saturate(sample.a*1.21);
+        coverage=saturate(sample.a*1.21)*s.tint.a;
     }
     let sun=visibility(p+n*0.058);
     let gi=s.ambient.rgb;

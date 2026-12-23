@@ -5,6 +5,10 @@ use std::ops::Range;
 
 mod foliage;
 
+// A secondary spray retires when the crown spans roughly 55 vertical pixels
+// at a 1440-line output. The same factor travels with its UV layer.
+pub(super) const SPRAY_RANGE: f32 = 13.;
+
 #[derive(Default)]
 pub(super) struct Profiles {
     pub vertices: Vec<Vertex>,

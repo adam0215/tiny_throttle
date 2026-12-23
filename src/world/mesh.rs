@@ -79,7 +79,7 @@ impl Instance {
     }
 }
 
-#[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 enum Shape {
     Block,
     Cylinder,
@@ -267,24 +267,24 @@ impl Surface {
         if y > z {
             std::mem::swap(&mut y, &mut z);
         }
-        // Two dimensions below half a pixel can retire together. Keep long,
+        // Two subpixel dimensions can retire together. Keep long,
         // narrow silhouettes by sorting on the middle dimension, not thickness.
         let width = x.max(y);
         let detail_m = match self.shape {
-            Shape::Block => (self.size.min_element() * 0.16).min(0.018) * 1700.,
+            Shape::Block => (self.size.min_element() * 0.16).min(0.018) * 1210.,
             Shape::Cylinder => width * 70.,
             Shape::Bough => width * 48.,
             Shape::Hex => width * 125.,
             Shape::Sphere => width * 46.,
             Shape::Gable | Shape::Tuft => 0.,
-            Shape::Imported(..) => (width * 24.).clamp(35., 160.),
+            Shape::Imported(..) => (width * 12.).clamp(26., 76.),
             Shape::Crown => (width * 23.).clamp(12., 100.),
-            Shape::Leaves | Shape::Needles => (width * 16.).clamp(7., 88.),
+            Shape::Leaves | Shape::Needles => width * profiles::SPRAY_RANGE,
         };
         Part {
             bounds,
             detail_m,
-            limit_m: (width * 1600.).clamp(10., 800.),
+            limit_m: (width * 1120.).clamp(12., 800.),
             payload,
         }
     }
