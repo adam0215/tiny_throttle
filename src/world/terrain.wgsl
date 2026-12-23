@@ -58,20 +58,23 @@ fn horizon_light(i:Horizon)->vec4f {
     return output_light(mix(slope,airlight(ray),fog));
 }
 
+fn soil_tint(tint:vec3f,silt:f32)->vec3f{
+    return tint*mix(vec3f(1.),vec3f(0.80,0.77,0.68),silt);
+}
 struct GroundVertex {
     @location(0) position:vec3f,
-    @location(1) normal:vec3f,
+    @location(1) normal_silt:vec4f,
     @location(2) tint:vec4f,
 }
 struct Field {
     @builtin(position) clip:vec4f,
     @location(0) point:vec3f,
-    @location(1) normal:vec3f,
+    @location(1) normal_silt:vec4f,
     @location(2) tint:vec4f,
 }
 @vertex
 fn relief(i:GroundVertex)->Field{
-    return Field(flight.vp*vec4f(i.position,1.),i.position,i.normal,i.tint);
+    return Field(flight.vp*vec4f(i.position,1.),i.position,i.normal_silt,i.tint);
 }
 @vertex
 fn hill_shadow(i:GroundVertex)->@builtin(position) vec4f{
@@ -96,7 +99,7 @@ fn soil(i:Field)->@location(0) vec4f{
     let p=i.point;
     let px=dpdx(p);
     let py=dpdy(p);
-    let face=normalize(i.normal);
+    let face=normalize(i.normal_silt.xyz);
     let delta=p-flight.eye_showcase.xyz;
     let dist=length(delta);
     let ray=normalize(delta);
@@ -129,12 +132,16 @@ fn soil(i:Field)->@location(0) vec4f{
     let wet=film.x*0.71+film.y*0.29;
     let moss=wet*smoothstep(0.32,0.74,weathering+0.18*detail);
     let tint=mix(i.tint.rgb,vec3f(0.29,0.32,0.155),moss*0.74);
-    let color=tint*mix(vec3f(1.),scan.tint,0.87)*grain;
+    // Cohesive dirt settles into the low parts of the scanned surface.
+    // The catchment is baked in metres, so a change of mip cannot move it.
+    let silt=i.normal_silt.w*saturate(0.78+0.42*variation-0.60*scan.height);
+    let deposit=soil_tint(tint,silt);
+    let color=deposit*mix(vec3f(1.),scan.tint,0.87)*grain;
     let n=normalize(face+vec3f(scan.slope.x,scan.slope.y,0.)*(0.91-0.32*wet));
     let sun=direct_shadow(p,face);
     let gi=bounce(p+face*0.24,n)*(0.31+0.69*scan.ao)*foot_light(p,face);
     let base=linear_rgb(min(color,vec3f(1.)))*(1.-film.y*0.36);
-    let rough=mix(scan.rough,0.21,wet);
+    let rough=mix(mix(scan.rough,0.91,silt),0.21,wet);
     if choices().y!=0u {
         return inspect_surface(p,base,n,rough,gi,sun,dist>76.);
     }

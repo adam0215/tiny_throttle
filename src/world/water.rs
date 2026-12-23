@@ -1,6 +1,7 @@
 //! Reflected silhouettes, shallow-water transmission and wind ripples. The
 //! reflection shares a slot with Blueprint's static floor shadow, never the
 //! active color target. All buffers and mip chains are immutable during flight.
+use super::surfaces::unorm as channel;
 use super::{
     Depth, Geometry, View,
     blueprint::Site,
@@ -140,15 +141,6 @@ fn upload(info: &Capture<'_>, label: &str, size: u32, bytes: &[u8]) -> TextureVi
             bytes,
         )
         .create_view(&Default::default())
-}
-
-#[expect(
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    reason = "Clamped UNORM channels"
-)]
-fn channel(v: f32) -> u8 {
-    (v.clamp(0., 1.) * 255.).round() as u8
 }
 
 // An integer spectrum makes the two moving ripple layers tile exactly.

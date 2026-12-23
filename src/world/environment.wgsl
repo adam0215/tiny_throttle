@@ -19,7 +19,8 @@ fn capture_surface(s: Surface) -> @location(0) vec4f {
 
 @fragment
 fn capture_ground(s:Field) -> @location(0) vec4f {
-    let terrain=capture_diffuse(s.point,normalize(s.normal),linear_rgb(s.tint.rgb));
+    let tint=soil_tint(s.tint.rgb,s.normal_silt.w*0.68);
+    let terrain=capture_diffuse(s.point,normalize(s.normal_silt.xyz),linear_rgb(tint));
     return vec4f(mix(vec3f(0.032,0.121,0.166),terrain,smoothstep(-0.2,0.,s.point.z)),1.);
 }
 

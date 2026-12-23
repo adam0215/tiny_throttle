@@ -1,6 +1,7 @@
 //! Patch-local heightfield. Shared edges always have metre-spaced samples,
 //! even when neighbouring tiles choose different interior tessellations.
-use super::{Place, View, blueprint::Site};
+mod drainage;
+use super::{Place, View, blueprint::Site, surfaces::unorm};
 use bytemuck::{Pod, Zeroable};
 use frottle_frame::{Bounds, Frustum, Part};
 use glam::Vec3;
@@ -15,12 +16,12 @@ const WIDTH: u32 = EDGE * TILES + 1;
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct Vertex {
     position: [f32; 3],
-    normal: [f32; 3],
-    biome: [f32; 4],
+    normal_silt: [i16; 4],
+    biome: [u8; 4],
 }
 
 pub(super) fn layout() -> VertexBufferLayout<'static> {
-    const ATTR: [VertexAttribute; 3] = vertex_attr_array![0=>Float32x3,1=>Float32x3,2=>Float32x4];
+    const ATTR: [VertexAttribute; 3] = vertex_attr_array![0=>Float32x3,1=>Snorm16x4,2=>Unorm8x4];
     VertexBufferLayout {
         array_stride: size_of::<Vertex>() as u64,
         step_mode: VertexStepMode::Vertex,
@@ -72,8 +73,13 @@ pub(super) struct Land {
     levels: [Range<u32>; 2],
 }
 
-impl Land {
-    pub(super) fn upload(device: &Device, site: &Site) -> Option<Self> {
+pub(super) struct Patches {
+    vertices: Vec<Vertex>,
+    tiles: Vec<Part<i32>>,
+}
+
+impl Patches {
+    pub(super) fn bake(site: &Site) -> Option<Self> {
         if site.heights.is_empty() {
             return None;
         }
@@ -85,18 +91,30 @@ impl Land {
                 .unwrap_or_default()
         };
         let xy = |x: u32| (x as f32 - 256.) * pitch;
+        let sediment = drainage::bake(site);
         let mut vertices = Vec::with_capacity(site.heights.len());
         for y in 0..WIDTH {
             for x in 0..WIDTH {
                 let dx = h(x.saturating_sub(1), y) - h((x + 1).min(WIDTH - 1), y);
                 let dy = h(x, y.saturating_sub(1)) - h(x, (y + 1).min(WIDTH - 1));
+                let normal = Vec3::new(dx, dy, 2. * pitch).normalize();
+                let silt = f32::from(*sediment.get(vertices.len())?) / 255.;
                 vertices.push(Vertex {
                     position: [xy(x), xy(y), h(x, y)],
-                    normal: Vec3::new(dx, dy, 2. * pitch).normalize().into(),
-                    biome: site.place.biome(xy(x), xy(y)),
+                    normal_silt: (normal.extend(silt) * 32767.).round().as_i16vec4().into(),
+                    biome: site.place.biome(xy(x), xy(y)).map(unorm),
                 });
             }
         }
+        // The channel of a stream covers only part of its valley. Only an
+        // open water plane can hide a whole tile at every possible trough.
+        let submerged = site
+            .place
+            .water()
+            .filter(|s| s.channel.is_none())
+            .map_or(f32::NEG_INFINITY, |s| {
+                s.level - frottle_flight::WaterField::MAX_RISE_M
+            });
         let mut tiles = Vec::new();
         for row in 0..TILES {
             for column in 0..TILES {
@@ -116,7 +134,7 @@ impl Land {
                         }
                     }
                 }
-                if high < -0.07 {
+                if high < submerged {
                     continue;
                 }
                 let bounds = Bounds::new([xy(x), xy(y), low], [xy(x + EDGE), xy(y + EDGE), high])
@@ -134,6 +152,11 @@ impl Land {
                 });
             }
         }
+        Some(Self { vertices, tiles })
+    }
+
+    pub(super) fn upload(self, device: &Device) -> Land {
+        let Self { vertices, tiles } = self;
         let mut indices = Vec::new();
         let levels = [patch(&mut indices, 1), patch(&mut indices, 4)];
         let upload = |contents, usage| {
@@ -143,14 +166,16 @@ impl Land {
                 usage,
             })
         };
-        Some(Self {
+        Land {
             vertices: upload(bytemuck::cast_slice(&vertices), BufferUsages::VERTEX),
             indices: upload(bytemuck::cast_slice(&indices), BufferUsages::INDEX),
             tiles,
             levels,
-        })
+        }
     }
+}
 
+impl Land {
     pub(super) fn draw(&self, pass: &mut RenderPass<'_>, view: Option<&View>) {
         self.draw_patches(pass, view, false);
     }

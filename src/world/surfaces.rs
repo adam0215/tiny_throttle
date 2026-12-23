@@ -97,6 +97,10 @@ fn noise(x: u32, y: u32) -> f32 {
     clippy::cast_sign_loss,
     reason = "saturated UNORM8 material channels"
 )]
+pub(super) fn unorm(value: f32) -> u8 {
+    (value.clamp(0., 1.) * 255.).round() as u8
+}
+
 fn texel(layer: u32, x: u32, y: u32) -> [u8; 4] {
     let a = noise(x, y);
     let b = noise(x + 11, y + 17);
@@ -132,7 +136,7 @@ fn texel(layer: u32, x: u32, y: u32) -> [u8; 4] {
         _ => {}
     }
     let [nx, ny, r, l] = channels;
-    [nx + 0.5, ny + 0.5, r, l].map(|v| (v.clamp(0., 1.) * 255.).round() as u8)
+    [nx + 0.5, ny + 0.5, r, l].map(unorm)
 }
 
 // Layer 4: repeat along U, four 256×64 strips along V. Leave a neutral

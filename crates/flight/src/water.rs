@@ -83,7 +83,8 @@ impl<'a> WaterField<'a> {
     // offsets are in metres, the two phase gradients in radians per metre.
     pub const REFRACTION: [([f32; 2], f32); 2] = [([0.078, -0.165], 2.15), ([0.181, 0.07], 1.58)];
 
-    pub(crate) const MAX_RISE_M: f32 = {
+    /// Conservative excursion above or below the mean, including the echo.
+    pub const MAX_RISE_M: f32 = {
         let mut height = 0.;
         let mut bands = Self::BANDS.as_slice();
         while let [first, rest @ ..] = bands {

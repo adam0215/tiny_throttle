@@ -256,6 +256,7 @@ impl World {
             let wear = decals::bake(&scene);
             let site = blueprint::Site::build(&scene);
             let seeds = meadow::Seeds::bake(&site, &scene);
+            let patches = land::Patches::bake(&site);
             (
                 scene,
                 baked,
@@ -264,6 +265,7 @@ impl World {
                 placements,
                 site,
                 seeds,
+                patches,
             )
         });
         let half = device.features().contains(wgpu::Features::SHADER_F16);
@@ -289,7 +291,7 @@ impl World {
         let ocean = pass("ocean", "sea_surface");
         let cast = pipeline(device, &shader, "cast_key", None, None);
         let cast_sun = pipeline(device, &shader, "cast_sun", None, None);
-        let (scene, baked, (detail, hit), wear, placements, site, seeds) = assets.finish();
+        let (scene, baked, (detail, hit), wear, placements, site, seeds, patches) = assets.finish();
         let cover = seeds.upload(device);
 
         let collisions = Geometry::upload(device, scene.collision_batch());
@@ -349,7 +351,7 @@ impl World {
         let mut maps = lighting::Maps {
             water: None,
             haze: None,
-            land: land::Land::upload(device, &site),
+            land: patches.map(|p| p.upload(device)),
             terrain: terrain::Terrain::new(device, lighting, settings.place),
             scans: (fixed.is_none() || settings.place != Place::Blueprint)
                 .then(|| scans::upload(device, queue)),
@@ -514,7 +516,7 @@ impl World {
             self.revisions.dirty = false;
             self.site = blueprint::Site::build(&scene);
             self.cover = meadow::Seeds::bake(&self.site, &scene).upload(device);
-            self.maps.land = land::Land::upload(device, &self.site);
+            self.maps.land = land::Patches::bake(&self.site).map(|p| p.upload(device));
             self.lighting.location[0] = f32::from(self.settings.place as u8);
             self.placements = placements.to_vec();
             self.collisions = Geometry::upload(device, scene.collision_batch());
