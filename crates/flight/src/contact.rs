@@ -369,7 +369,7 @@ fn water_hit(
     } else {
         return None;
     };
-    // At most 78 mm of swell plus the projected five-inch airframe.
+    // At most 77 mm of swell plus the projected five-inch airframe.
     if start.z.min(start.z + delta.z) > level + 0.35 {
         return None;
     }
@@ -395,7 +395,7 @@ fn water_hit(
     if let Some(hit) = inspect(0.) {
         return Some(hit);
     }
-    // 12.5 cm maximum spacing resolves the 2.14 m cross-swell. Typical
+    // 12.5 cm maximum spacing resolves the shortest 1.53 m wavelength. Typical
     // 500 Hz steps need a midpoint and endpoint. Refine only on entry.
     let count = WaterField::intervals(delta).max(2);
     let mut lo = 0.;
@@ -515,8 +515,8 @@ mod tests {
             water: Some(field),
             ..Course::default()
         };
-        let start = Vec3::new(0.5, 0., 0.087);
-        let travel = Vec3::X * 1.5;
+        let start = Vec3::new(-8.6, 0., 0.087);
+        let travel = Vec3::X * 1.7;
         for p in [start, start + travel] {
             assert!(water_hit(course, p, Vec3::ZERO, Quat::IDENTITY, 1.).is_none());
         }

@@ -32,6 +32,32 @@ pub(super) const APERTURE: f32 = 0.88;
 const EDGE: u32 = 144;
 const RIPPLE: u32 = 256;
 
+/// Specialize the fixed set of gravity waves once per shader build. No
+/// per-frame uploads or separate table of physical constants in WGSL.
+pub(super) fn spectrum() -> String {
+    use frottle_flight::WaterField;
+    use std::fmt::Write;
+    let [[ax, ay, a], [bx, by, b]] = WaterField::REFRACTION.map(|([x, y], m)| [x, y, m]);
+    let mut source = format!(
+        "const WARP_X=vec2f({ax:?},{ay:?}); const WARP_Y=vec2f({bx:?},{by:?});
+         const WARP_SIZE=vec2f({a:?},{b:?}); const BANDS=array("
+    );
+    for band in WaterField::BANDS {
+        let [x, y] = band.direction;
+        let k = band.radians_per_m;
+        let speed = (9.81 * k).sqrt();
+        write!(
+            source,
+            "GravityWave(vec2f({x:?},{y:?}),{k:?},{speed:?},{:?},{:?},{}),",
+            band.amplitude_m, band.delay_s, band.echo
+        )
+        .unwrap_or_else(|_| unreachable!("writing into a string"));
+    }
+    write!(source, "); const BANDS_COUNT={}u;", WaterField::BANDS.len())
+        .unwrap_or_else(|_| unreachable!("writing into a string"));
+    source
+}
+
 pub(super) struct Water {
     pub image: TextureView,
     pub bed: TextureView,

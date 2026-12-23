@@ -34,6 +34,27 @@ impl WaterSample {
     }
 }
 
+/// One directional component, with gravity dispersion in deep water.
+/// The renderer specializes its wave evaluator from these same constants.
+#[derive(Clone, Copy)]
+pub struct WaterBand {
+    pub direction: [f32; 2],
+    pub radians_per_m: f32,
+    pub amplitude_m: f32,
+    pub delay_s: f32,
+    pub echo: bool,
+}
+
+const fn band(direction: [f32; 2], radians_per_m: f32, mm: f32, delay_s: f32) -> WaterBand {
+    WaterBand {
+        direction,
+        radians_per_m,
+        amplitude_m: mm * 0.001,
+        delay_s,
+        echo: false,
+    }
+}
+
 #[derive(Clone, Copy)]
 pub struct WaterField<'a> {
     rows: &'a [WaterCell],
@@ -44,8 +65,33 @@ pub struct WaterField<'a> {
 }
 
 impl<'a> WaterField<'a> {
-    /// 33 mm swell, 12 mm cross-swell and up to 33 mm of reflection.
-    pub(crate) const MAX_RISE_M: f32 = 0.078;
+    // Separate travel directions and periods avoid a stationary checkerboard
+    // of crests. Only the return of the primary swell follows the echo field.
+    pub const BANDS: [WaterBand; 6] = [
+        band([0.8, 0.6], 1.31, 21., 0.),
+        band([0.986, 0.166], 1.651, 15., 0.66),
+        band([-0.385, 0.923], 2.93, 9., 3.1),
+        band([0.328, 0.945], 2.473, 6., 2.61),
+        band([0.736, -0.677], 4.117, 5., 1.27),
+        WaterBand {
+            echo: true,
+            ..band([-0.8, -0.6], 1.31, 21., 0.)
+        },
+    ];
+
+    // Stationary, long-scale changes in propagation direction. X and Y
+    // offsets are in metres, the two phase gradients in radians per metre.
+    pub const REFRACTION: [([f32; 2], f32); 2] = [([0.078, -0.165], 2.15), ([0.181, 0.07], 1.58)];
+
+    pub(crate) const MAX_RISE_M: f32 = {
+        let mut height = 0.;
+        let mut bands = Self::BANDS.as_slice();
+        while let [first, rest @ ..] = bands {
+            height += first.amplitude_m;
+            bands = rest;
+        }
+        height
+    };
 
     pub fn new(rows: &'a [WaterCell], width: usize, pitch: f32, level_m: f32) -> Option<Self> {
         (width >= 2
@@ -98,21 +144,29 @@ impl<'a> WaterField<'a> {
         let mut slope = Vec2::ZERO;
         let mut rise = 0.;
         let mut drift = Vec2::ZERO;
-        let wind = Vec2::new(0.8, 0.6);
-        for (dir, k, amplitude, offset, gradient) in [
-            (wind, 1.31, 0.033, 0., Vec2::ZERO),
-            (Vec2::new(-0.385, 0.923), 2.93, 0.012, 3.1, Vec2::ZERO),
-            (-wind, 1.31, 0.033 * echo, 0., 0.033 * echo_gradient),
-        ] {
-            // Deep-water gravity dispersion. Follow the same two travelling
-            // swells and one reflected component as the drawn geometry.
+        let [(sx, dx), (sy, dy)] = Self::REFRACTION.map(|(axis, distance)| {
+            let axis = Vec2::from_array(axis);
+            let [cos, sin] = Vec2::from_angle(p.dot(axis)).to_array();
+            (distance * sin, axis * (distance * cos))
+        });
+        let q = p + Vec2::new(sx, sy);
+        for band in Self::BANDS {
+            let dir = Vec2::from_array(band.direction);
+            let k = band.radians_per_m;
+            let amplitude = band.amplitude_m * if band.echo { echo } else { 1. };
             let omega = Vec2::splat(9.81 * k).sqrt().x;
-            let angle = k * (p.dot(dir) + phase) - omega * (seconds + offset);
+            let angle = k * (q.dot(dir) + phase) - omega * (seconds + band.delay_s);
             let [cos, sin] = Vec2::from_angle(angle).to_array();
             h += amplitude * sin;
             rise -= amplitude * omega * cos;
-            drift += dir * (amplitude * omega * sin);
-            slope += (dir + shift) * (amplitude * k * cos) + gradient * sin;
+            // Pull the phase gradient back to the unwarped surface. The
+            // particle velocity must follow that same local wave normal.
+            let normal = dir + dx * dir.x + dy * dir.y + shift;
+            drift += normal.normalize_or_zero() * (amplitude * omega * sin);
+            slope += normal * (amplitude * k * cos);
+            if band.echo {
+                slope += echo_gradient * (band.amplitude_m * sin);
+            }
         }
         let depth = filter(|c| c.depth_m).0 + h * gain;
         slope = slope * gain + fade * h;
@@ -220,9 +274,10 @@ mod tests {
             water: Some(WaterField::new(&cells, 2, 1., 0.).ok_or("surface")?),
             ..Course::default()
         };
-        // The two swell terms first sum to 42 mm at x=-4.9029 m.
+        // Solving the five travelling sines at t=0 gives the first 42 mm
+        // crossing at x = -7.996556 m, using double precision.
         let t = ocean.clearance([-10., 0., 0.042], [15., 0., 0.042], 0.);
-        assert!((25. * t - 5.0971).abs() < 0.001, "{t}");
+        assert!((25. * t - 2.003_444).abs() < 0.001, "{t}");
         Ok(())
     }
 
@@ -282,8 +337,8 @@ mod tests {
                 assert!((t - (1. - z) * 0.5).abs() < 0.000001);
             }
         }
-        assert!(ocean.height([-2., 0., 1.]) > 1.035);
-        assert!(ocean.height([1., 0., 1.]) < 0.965);
+        assert!(ocean.height([-5.7, 0., 1.]) > 1.035);
+        assert!(ocean.height([-7.6, 0., 1.]) < 0.952);
         assert_eq!(field.sample(-2., 0., 0.).breaking, 0.);
         Ok(())
     }
@@ -323,12 +378,12 @@ mod tests {
             water: Some(field),
             ..Course::default()
         };
-        let mut quad = Quad::new([3.6, 0., 10.02104], 0.);
+        let mut quad = Quad::new([5.85, 0., 10.080_06], 0.);
         quad.step_in(Input::default(), &Tune::default(), course);
         assert!(!quad.crashed());
         quad.step_in(Input::default(), &Tune::default(), course);
         assert!(quad.crashed());
-        assert!((0.149..0.155).contains(&quad.water_impact_mps()));
+        assert!((0.156..0.162).contains(&quad.water_impact_mps()));
         quad.respawn([0., 0., 15.], 0.);
         assert_eq!(quad.elapsed_s(), 2. * STEP.as_secs_f32());
         assert_eq!(quad.water_impact_mps(), 0.);

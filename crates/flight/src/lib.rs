@@ -14,7 +14,7 @@ pub use course::{Cell, Course, Fixture, HeightField};
 pub use motion::{Body, Control, GRAVITY};
 pub use propulsion::Freestyle;
 pub use quad::Quad;
-pub use water::{WaterCell, WaterField, WaterSample};
+pub use water::{WaterBand, WaterCell, WaterField, WaterSample};
 
 use core::time::Duration;
 

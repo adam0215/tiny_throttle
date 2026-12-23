@@ -7,22 +7,22 @@
     "amplitude": 1,
     "current_mps": [0.2, -0.8]
   },
-  "position_m": [3.6, 0, 10.02104],
+  "position_m": [5.85, 0, 10.08006],
   "segments": [
     {
       "ticks": 1,
       "throttle": 0,
       "expect": {
         "crashed": false, "water_impact_mps": 0,
-        "height_agl_m": 0.051864,
-        "clearance": {"offset_m": [0, 0, -0.1], "free_fraction": 0.51864},
+        "height_agl_m": 0.051711,
+        "clearance": {"offset_m": [0, 0, -0.1], "free_fraction": 0.51711},
         "tolerance": 0.00002
       }
     },
     {
       "ticks": 1,
       "throttle": 0,
-      "expect": {"crashed": true, "water_impact_mps": 0.151, "tolerance": 0.003}
+      "expect": {"crashed": true, "water_impact_mps": 0.159, "tolerance": 0.003}
     }
   ]
 }

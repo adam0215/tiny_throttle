@@ -84,19 +84,40 @@ fn bed_at(p:vec2f)->vec3f{
 fn shore_gain(p:vec2f)->vec4f{return shore_sample(p,vec2f(1.,0.));}
 fn channel_at(p:vec2f)->vec4f{return shore_sample(p,vec2f(0.,1.));}
 
-fn crest(q:vec2f,axis:vec2f,k:f32,a:f32,t:f32,shift:f32)->vec3f{
-    let phase=k*(dot(q,axis)+shift)-sqrt(9.81*k)*t;
-    return a*vec3f(axis*k*cos(phase),sin(phase));
+struct GravityWave {
+    direction:vec2f,
+    k:f32,
+    omega:f32,
+    amplitude:f32,
+    delay:f32,
+    echo:bool,
 }
 
-// Same modes and phase as frottle_flight::WaterField. Only the display
-// removes high-frequency displacement as it falls below mesh resolution.
-fn train(p:vec2f,t:f32,shape:vec4f)->vec3f{
+// A pixel integrates a small patch of the surface. Attenuate each wave
+// along its projected phase gradient and carry the lost slope variance
+// into the sun lobe. Geometry and foam use a zero-area footprint.
+fn wave_packet(p:vec2f,t:f32,shape:vec4f,dx:vec2f,dy:vec2f)->vec4f{
+    let phase=vec2f(dot(p,WARP_X),dot(p,WARP_Y));
+    let q=p+WARP_SIZE*sin(phase);
+    let deriv=WARP_SIZE*cos(phase);
+    let jacobian=mat2x2f(WARP_X*deriv.x,WARP_Y*deriv.y);
     let shift=2.*shape.y-1.;
-    let primary=crest(p,vec2f(0.8,0.6),1.31,0.033,t,shift);
-    let cross_wave=crest(p,vec2f(-0.385,0.923),2.93,0.012,t+3.1,shift);
-    let echo=crest(p,vec2f(-0.8,-0.6),1.31,0.033*shape.z,t,shift);
-    return (primary+cross_wave+echo)*shape.x;
+    var total=vec4f(0.);
+    for(var i=0u;i<BANDS_COUNT;i++){
+        let wave=BANDS[i];
+        let angle=wave.k*(dot(q,wave.direction)+shift)-wave.omega*(t+wave.delay);
+        let gradient=wave.k*(wave.direction+jacobian*wave.direction);
+        let span=vec2f(dot(dx,gradient),dot(dy,gradient));
+        let weight=1./(1.+0.065*dot(span,span));
+        let height=shape.x*wave.amplitude*select(1.,shape.z,wave.echo);
+        let variance=height*height*dot(gradient,gradient)*(1.-weight*weight)*0.5;
+        total+=vec4f(vec3f(gradient*cos(angle),sin(angle))*(height*weight),variance);
+    }
+    return total;
+}
+
+fn train(p:vec2f,t:f32,shape:vec4f)->vec3f{
+    return wave_packet(p,t,shape,vec2f(0.),vec2f(0.)).xyz;
 }
 
 @vertex
@@ -231,7 +252,8 @@ fn water_light(p:vec3f,slope:vec2f,dx:vec2f,dy:vec2f)->vec3f{
     let current_shift=current*(1.9*sin(time*0.41));
     let sample=short_waves(p.xy-current_shift,dx,dy);
     let footprint=max(length(dx),length(dy));
-    let swell=mix(slope,train(p.xy,time,field).xy,smoothstep(4.,12.,dist))*(1.-smoothstep(0.35,1.45,footprint));
+    let packet=wave_packet(p.xy,time,field,dx,dy);
+    let swell=mix(slope,packet.xy,smoothstep(4.,12.,dist));
     let calm=0.083+0.917*field.x;
     let channel=shore_sample(p.xy,vec2f(1.));
     let bank=channel.xy*2.-1.;
@@ -268,7 +290,7 @@ fn water_light(p:vec3f,slope:vec2f,dx:vec2f,dy:vec2f)->vec3f{
         body=mix(sea,rock,transmittance);
     }
     let half=normalize(flight.sun.xyz-ray);
-    let broadening=0.057*calm*smoothstep(0.12,1.,footprint);
+    let broadening=sqrt(max(0.,packet.w))+0.031*calm*smoothstep(0.12,1.,footprint);
     let rough=0.025+0.077*sample.a*calm+broadening;
     let sun=distribution(n,half,saturate(dot(n,half)),rough,0.);
     let spark=flight.key.rgb*min(6.,sun*0.025)*incident;

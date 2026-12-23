@@ -227,7 +227,7 @@ impl World {
             u32::from(settings.stochastic),
             settings.tone
         );
-        let source = [precision, &variant, body].join("\n");
+        let source = [precision, &variant, &water::spectrum(), body].join("\n");
         device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Precision Lab"),
             source: wgpu::ShaderSource::Wgsl(source.into()),
