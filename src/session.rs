@@ -112,7 +112,7 @@ impl Session {
     pub(crate) fn vibration(&self) -> Option<(f32, f32, [f32; 2])> {
         self.airflow()?;
         let feedback = &self.feedback;
-        Some((feedback.touch, feedback.sound.friction, feedback.flow))
+        Some((feedback.touch, feedback.rub, feedback.flow))
     }
 
     pub(crate) fn audio_mix(&self) -> AudioMix {
@@ -127,6 +127,7 @@ impl Session {
                     },
                     self.quad.motor_load(),
                 )
+                .with_generation(self.feedback.generation)
                 .with_contact(self.feedback.sound)
                 .with_field(self.sound)
         })
@@ -490,7 +491,9 @@ mod tests {
         }
         assert_eq!(s.crash, t);
         key(&mut s, A);
+        let before = s.feedback.generation;
         key(&mut s, X);
+        assert_ne!(before, s.feedback.generation);
         assert!(!s.quad.crashed());
         assert!(s.height > 7.);
         for _ in 0..280 {

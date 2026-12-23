@@ -49,6 +49,7 @@ pub struct Mix {
     ambience: f32,
     field: SoundField,
     contact: ContactSound,
+    generation: u32,
 }
 
 fn limit(v: f32, max: f32) -> f32 {
@@ -68,6 +69,14 @@ impl Mix {
 
     fn silent(&self) -> bool {
         self.motor_gain + self.rush_gain + self.wash_gain + self.brake_gain + self.ambience == 0.
+    }
+
+    /// Change on a discontinuity such as a respawn. A one-frame mute can
+    /// be superseded before the latest-value audio channel is consumed.
+    #[must_use]
+    pub fn with_generation(mut self, generation: u32) -> Self {
+        self.generation = generation;
+        self
     }
 
     #[must_use]
@@ -117,6 +126,8 @@ struct Synth {
     voices: voices::Voices,
     playing: bool,
     gate: f32,
+    last: Frame,
+    splice: f32,
 }
 
 impl Synth {
@@ -134,25 +145,49 @@ impl Synth {
             voices: voices::Voices::default(),
             playing: false,
             gate: 0.,
+            last: Frame::ZERO,
+            splice: 0.,
         }
+    }
+
+    fn reset(&mut self) {
+        self.reflections.reset();
+        self.voices.reset();
+        self.contact = contact::Contact::default();
+        self.rotors = rotors::Rotors::default();
+        self.current = Mix::default();
+        self.playing = false;
+        self.gate = 0.;
     }
 
     fn render(&mut self, out: &mut [Frame], dt: f32) {
         if let Some(update) = self.changes.read() {
+            if !update.silent() && update.generation != self.current.generation {
+                // Clear the old room and loops before starting the new scene.
+                // Keep just the last output sample for a short de-click ramp.
+                self.splice = f32::from(self.playing);
+                self.reset();
+                self.current.generation = update.generation;
+            }
             self.target = update;
             self.since_update = 0.0;
-            self.contact.set(update.contact, dt);
+            if update.motor_gain > 0. {
+                self.contact.set(update.contact, dt);
+            } else {
+                self.contact.set(ContactSound::default(), dt);
+            }
             self.reflections.set(&update.field, dt);
             self.voices.set(&update.field, dt);
         }
         // A brief ramp on pause avoids discontinuities and reaches silence within 50 ms.
         let ramp = if self.target.silent() { 0.003 } else { 0.008 };
-        let slew = (dt / ramp).min(1.0);
+        let mut slew = (dt / ramp).min(1.);
         for frame in out {
             self.since_update += dt;
             // Silence on a suspended window, even if the host stops submitting frames.
             if self.since_update > 0.25 && !self.target.silent() {
                 self.target = Mix::default();
+                slew = (dt / 0.003).min(1.);
             }
             let smooth = |now: &mut f32, target: f32| {
                 *now += (target - *now) * slew;
@@ -168,13 +203,9 @@ impl Synth {
             smooth(&mut self.current.ambience, self.target.ambience);
             if self.current.silent() {
                 if self.playing {
-                    self.reflections.reset();
-                    self.voices.reset();
-                    self.contact = contact::Contact::default();
-                    self.rotors = rotors::Rotors::default();
-                    self.current = Mix::default();
-                    self.playing = false;
-                    self.gate = 0.;
+                    self.reset();
+                    self.last = Frame::ZERO;
+                    self.splice = 0.;
                 }
                 *frame = Frame::ZERO;
                 continue;
@@ -202,6 +233,12 @@ impl Synth {
                 Frame::ZERO
             };
             *frame = self.reflections.render(dry, ambient) * self.gate;
+            if self.splice > 0. {
+                *frame += self.last * self.splice;
+                self.splice = (self.splice - dt / 0.002).max(0.);
+            } else {
+                self.last = *frame;
+            }
         }
     }
 }
@@ -259,6 +296,73 @@ mod tests {
             assert_eq!(left > right, index.is_multiple_of(2));
             // Three blade passages per turn, over exactly 100 ms.
             assert!((f32::from(cycles) - rpm / 200.0).abs() <= 1.0);
+        }
+    }
+
+    #[test]
+    fn respawn_interrupts_a_crash_even_if_the_mute_command_was_overwritten() {
+        let (mut updates, reader) = command_writer_and_reader();
+        let mut synth = Synth::new(reader);
+        let mut block = [Frame::ZERO; 480];
+        let quiet = Mix::new([0.; 4], 0.38, 0., false, [0.; 2]);
+        let mut hall = SoundField::default();
+        hall.room(1., 38., 0.);
+        let crash = quiet.with_field(hall).with_contact(ContactSound {
+            finish: Finish::Metal,
+            strike: 1,
+            normal_mps: 8.,
+            friction: 0.8,
+        });
+        for _ in 0..10 {
+            updates.write(crash);
+            synth.render(&mut block, DT);
+        }
+        assert!(block.iter().any(|f| f.left.abs() > 0.001));
+        let end = synth.last;
+        updates.write(Mix::default());
+        updates.write(quiet.with_generation(1));
+        synth.render(&mut block, DT);
+        let [first, ..] = block;
+        assert_eq!(first, end);
+        assert!(block.iter().skip(100).all(|s| *s == Frame::ZERO));
+        for _ in 0..20 {
+            synth.render(&mut block, DT);
+            assert!(block.iter().all(|s| *s == Frame::ZERO));
+        }
+    }
+
+    #[test]
+    fn friction_releases_on_liftoff_and_pause_clears_the_recorded_layers() {
+        for rate in [44100., 48000., 96000.] {
+            let (mut updates, reader) = command_writer_and_reader();
+            let mut synth = Synth::new(reader);
+            let mut block = [Frame::ZERO; 512];
+            let base = Mix::new([0.; 4], 0.38, 0., false, [0.; 2]);
+            let skid = base.with_contact(ContactSound {
+                finish: Finish::Wood,
+                friction: 0.8,
+                ..ContactSound::default()
+            });
+            for _ in 0..20 {
+                updates.write(skid);
+                synth.render(&mut block, 1. / rate);
+            }
+            assert!(block.iter().any(|f| f.left.abs() > 0.001));
+            updates.write(base);
+            for _ in 0..22 {
+                synth.render(&mut block, 1. / rate);
+            }
+            assert!(block.iter().all(|s| s.left.abs() < 0.0002));
+            updates.write(skid);
+            synth.render(&mut block, 1. / rate);
+            updates.write(Mix::default());
+            for _ in 0..10 {
+                synth.render(&mut block, 1. / rate);
+            }
+            assert!(block.iter().all(|s| *s == Frame::ZERO));
+            updates.write(base);
+            synth.render(&mut block, 1. / rate);
+            assert!(block.iter().all(|s| *s == Frame::ZERO));
         }
     }
 

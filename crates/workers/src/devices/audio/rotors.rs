@@ -116,9 +116,13 @@ impl Rotors {
             let cursor = drift.cursor.get_or_insert(offset * ROTOR.length());
             let pitch = (3. * hz / 1440.).min(1.6);
             let take = ROTOR.read(cursor, pitch, dt, true);
-            let tone = tone * (1. - 0.18 * load) + take * (1.02 * load.sqrt());
+            // The mic hears blade turbulence even under modest hover load.
+            // Pull back the oscillator as texture rises to keep headroom.
+            let weight = (load / (0.075 + load)).sqrt();
+            let tone = tone * (1. - 0.26 * weight) + take * (1.42 * weight);
             let amplitude = (hz / 540.).min(1.).sqrt() * (0.94 + 0.16 * load);
-            motors += Frame::new(l, r) * (amplitude * tone);
+            // A shaft coasting to a stop should not leave a sub-bass sweep.
+            motors += Frame::new(l, r) * (amplitude * (hz / 78.).min(1.) * tone);
         }
         let dry = motors * mix.motor_gain;
         if mix.wash_gain + mix.brake_gain + mix.rush_gain == 0. {

@@ -84,7 +84,7 @@ fn encode(output: &mut impl Write, updates: &[Mix], period: Duration) -> io::Res
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Ambient, Reflection, SoundField};
+    use crate::{Ambient, ContactSound, Finish, Reflection, SoundField};
     #[test]
     fn wave_capture_retains_subsample_clock_stereo_and_silence() -> io::Result<()> {
         let mut field = SoundField::default();
@@ -138,7 +138,18 @@ mod tests {
         for kind in Ambient::ALL {
             field.set(kind, [1., 1.]);
         }
-        let input = [Mix::new([32_400.; 4], 1., 1., false, [1.; 2]).with_field(field); 120];
+        field.room(1., 38., 0.);
+        let input: [Mix; 120] = std::array::from_fn(|i| {
+            Mix::new([32_400.; 4], 1., 1., false, [1.; 2])
+                .with_dynamics(52., [1.; 4])
+                .with_field(field)
+                .with_contact(ContactSound {
+                    finish: Finish::Metal,
+                    strike: u32::try_from(i / 5 + 1).unwrap_or_default(),
+                    normal_mps: 20.,
+                    friction: 1.,
+                })
+        });
         let report = encode(&mut io::sink(), &input, Duration::from_millis(16))?;
         assert!(report.peak < 1.);
         Ok(())

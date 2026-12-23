@@ -11,7 +11,7 @@ struct Strike {
     position: f32,
     pitch: f32,
     level: f32,
-    frame: f32,
+    snap_gain: f32,
 }
 
 impl Strike {
@@ -32,7 +32,7 @@ impl Strike {
             position: 0.,
             pitch: pitch * (0.945 + 0.11 * variation),
             level: level * (speed / 7.).sqrt().min(1.25),
-            frame: ((speed - 5.) / 5.).clamp(0., 1.),
+            snap_gain: ((speed - 5.) / 5.).clamp(0., 1.),
         }
     }
 
@@ -40,11 +40,11 @@ impl Strike {
         if self.level == 0. {
             return 0.;
         }
+        let mut cursor = self.position * 0.91;
         let mut v = self.clip.read(&mut self.position, self.pitch, dt, false) * self.level;
         // A short plastic snap underneath the surface impact on hard hits.
-        if self.frame > 0. {
-            let mut cursor = self.position * 0.91;
-            v += samples::CRACK.read(&mut cursor, 0., dt, false) * self.frame;
+        if self.snap_gain > 0. {
+            v += samples::CRACK.read(&mut cursor, 0., dt, false) * self.snap_gain;
         }
         if self.position >= self.clip.length() {
             self.level = 0.;
@@ -72,6 +72,11 @@ impl Foley {
 
     pub(super) fn sample(&mut self, finish: Finish, slip: f32, dt: f32) -> f32 {
         let [current, old] = &mut self.hits;
+        // Let the previous hit decay under a harder follow-up.
+        if old.level > 0. {
+            old.level *= 1. - (dt / 0.018).min(1.);
+            old.snap_gain *= 1. - (dt / 0.018).min(1.);
+        }
         let hit = current.sample(dt) + old.sample(dt);
         if finish != self.finish || slip < 0.001 {
             self.previous = self.slide;
