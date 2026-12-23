@@ -473,28 +473,91 @@ fn verge(s: &mut Scene) {
             }
         }
     }
-    for i in -9..=9_i16 {
-        let n = f32::from(i);
-        let h = 4. + (n * 8.39).sin();
-        let p = vec3(n * 16. + 3.6 * n.sin(), 130. + 5.44 * (n * 7.).sin(), 7.);
-        pipe(s, p, p + Vec3::Z * h, 0.26, OAK);
-        for j in 0..6_u16 {
-            let phase = f32::from(j) * 2.399 + n;
-            let offset = vec3(
-                phase.cos() * 1.4,
-                phase.sin() * 1.4,
-                h + f32::from(j) * 0.35,
-            );
-            let size = vec3(3.21, 3.56, 2.78 + 0.34 * h);
+    // Tidal exposure and the old truck crossings break this line into
+    // pockets. Keep bare gaps at the access roads behind the workshops.
+    for (x, y, width, depth, n, seed) in [
+        (-155., 128., 42., 16., 9u16, 8.122),
+        (-102., 134., 24., 16., 5, 7.931),
+        (-41., 131., 53., 21., 10, 0.294),
+        (16., 133., 17., 12., 4, 5.673),
+        (54., 134., 31., 16., 7, 2.447),
+        (132., 129., 53., 22., 11, 9.801),
+    ] {
+        let center = vec3(x, y, 7.);
+        for i in 0..n {
+            let t = f32::from(i) + seed;
+            let turn = t * 2.399963;
+            let spread = 0.473 * ((f32::from(i) + 0.311) / f32::from(n)).sqrt();
+            let at = center + vec3(width * turn.cos() * spread, depth * turn.sin() * spread, 0.);
+            let height = 4.12 + 1.243 * (t * 2.645).sin() + 0.838 * (t * 4.183).cos();
+            windbreak(s, at, height, turn);
+        }
+    }
+}
+
+fn windbreak(s: &mut Scene, at: Vec3, h: f32, angle: f32) {
+    let light = (angle * 2.31).cos();
+    let ground = vec3(h * 2.44, h * 1.613, 0.413);
+    let earth = weathered([0.316, 0.311, 0.229, 25.], 0.87 + 0.138 * light);
+    s.batch.sphere(at - Vec3::Z * 0.153, ground, earth);
+    for j in 0..6_u16 {
+        let a = angle + f32::from(j) * 2.399;
+        let p = at + vec3(h * a.cos() * 0.694, h * a.sin() * 0.415, 0.);
+        let height = 0.397 + 0.161 * (a * 2.457).sin();
+        s.batch.tuft(
+            p + Vec3::Z * height * 0.5,
+            vec3(1.069, 0.83, height),
+            Quat::from_rotation_z(a),
+            weathered([0.341, 0.402, 0.189, 27.], 1. + 0.277 * light),
+        );
+        if j == 0 {
+            let size = vec3(1.871, 1.497, 1.164) * h * 0.331;
             s.batch.crown(
-                p + offset,
+                p + Vec3::Z * size.z * 0.483,
                 size,
-                if j % 3 == 0 {
-                    MOSS
-                } else {
-                    [0.566, 0.412, 0.173, 22.]
-                },
+                weathered(MOSS, 1.04 + 0.221 * light),
             );
+        }
+    }
+    let top = at + vec3(-0.219 * h, 0.313 * light, h);
+    let evergreen = angle.sin() > 0.445;
+    let bark = if evergreen {
+        OAK
+    } else {
+        [0.693, 0.651, 0.559, 17.]
+    };
+    pipe(s, at, top, 0.063 * h, bark);
+    if evergreen {
+        let up = top + Vec3::Z * (h * 0.811);
+        pipe(s, top, up, 0.037 * h, OAK);
+        for j in 0..4_u16 {
+            let t = f32::from(j);
+            let tint = weathered([0.208, 0.302, 0.183, 22.], 0.94 + 0.076 * t + 0.098 * light);
+            let width = (1.089 - 0.127 * t) * h;
+            s.batch.conifer(
+                top + Vec3::Z * (h * (t * 0.291 - 0.069)),
+                vec3(width, width * 0.838, h * 0.892),
+                tint,
+            );
+        }
+    } else {
+        for j in 0..6_u16 {
+            let phase = f32::from(j) * 2.399 + angle;
+            let branch = top
+                + vec3(
+                    phase.cos() * 0.373,
+                    phase.sin() * 0.426,
+                    f32::from(j) * 0.111,
+                ) * h;
+            wire(s, at.lerp(top, 0.559), branch, 0.023 * h, bark);
+            let size = vec3(0.881, 0.791, 0.841 + 0.132 * light) * h;
+            let tint = if j % 3 == 0 || light < 0.238 {
+                MOSS
+            } else {
+                [0.566, 0.412, 0.173, 22.]
+            };
+            s.batch
+                .crown(branch, size, weathered(tint, 1.01 + phase.cos() * 0.176));
         }
     }
 }

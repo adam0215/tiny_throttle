@@ -45,7 +45,25 @@ fn wall(s: &mut Scene, x: f32) {
     s.trim([x, -75.25, 0.72], [19., 0.26, 1.44], SLIP);
     for j in -5..=5_i16 {
         let dx = f32::from(j) * 1.726;
-        s.trim([x + dx, -75.32, 3.25], [0.83, 0.49, 6.5], IRON);
+        let salt = 0.5 + 0.5 * (dx * 6.33 + x * 8.199).sin();
+        let finish = weathered(IRON, 0.894 + 0.263 * salt);
+        s.trim([x + dx, -75.32, 3.25], [0.83, 0.49, 6.5], finish);
+        // Sheet piling rolls inward on both edges. Follow the projected
+        // width of the tie-back instead of capping it with a flat face.
+        for sign in [-1., 1.] {
+            s.batch.oriented(
+                vec3(x + dx + sign * 0.523, -75.388, 3.239),
+                vec3(0.431, 0.074, 6.472),
+                Quat::from_rotation_z(sign * 0.953),
+                weathered(finish, 0.742),
+            );
+        }
+        let h = 0.941 + salt * 0.653;
+        s.trim(
+            [x + dx, -75.569, h * 0.5],
+            [0.817, 0.021, h],
+            weathered([0.213, 0.251, 0.176, 19.], 1. - salt * 0.164),
+        );
     }
     s.trim([x, -75.18, 6.75], [19., 1.24, 0.52], SLIP);
     for dx in [-7.5, -1.7, 1.7] {
@@ -107,6 +125,11 @@ fn bollard(s: &mut Scene, p: Vec3) {
             IRON,
         );
         column(s, center + Vec3::Z * 0.77, 0.307, 0.112, CRANE);
+        column(s, center + Vec3::Z * 0.237, 0.281, 0.134, RUST);
+        column(s, center + Vec3::Z * 0.408, 0.219, 0.124, ZINC);
+        for dy in [-0.38, 0.38] {
+            column(s, center + vec3(sign * 0.246, dy, 0.153), 0.07, 0.066, ZINC);
+        }
     }
 }
 
@@ -117,7 +140,20 @@ fn lane(s: &mut Scene) {
     for i in -28..=25_i16 {
         let x = f32::from(i) * 5.5;
         for y in [-6.9, 49.5] {
-            s.trim([x, y, 7.002], [2.12, 0.146, 0.005], CREAM);
+            let age = 0.5 + 0.5 * (x * 9.137 + y * 2.983).cos();
+            let tint = weathered(CREAM, 0.806 + 0.194 * age);
+            if age > 0.842 {
+                s.trim([x - 0.761, y, 7.002], [0.614, 0.143, 0.005], tint);
+                s.trim([x + 0.719, y, 7.002], [0.701, 0.147, 0.005], tint);
+                s.batch.oriented(
+                    vec3(x - 0.113, y, 7.004),
+                    vec3(0.767, 0.616, 0.008),
+                    Quat::from_rotation_z(0.168 + x.sin() * 0.147),
+                    weathered(ROAD, 0.756),
+                );
+            } else {
+                s.trim([x, y, 7.002], [2.12, 0.146, 0.005], tint);
+            }
         }
         if i % 2 == 0 {
             s.drain(vec3(x, -12.63, 7.003));
@@ -147,10 +183,45 @@ fn lane(s: &mut Scene) {
         let head = foot + vec3(0., -2.95, 9.12);
         pipe(s, foot, foot + Vec3::Z * 8.6, 0.169, ZINC);
         column(s, foot + Vec3::Z * 0.63, 0.214, 1.26, IRON);
-        wire(s, foot + Vec3::Z * 8.55, head, 0.14, ZINC);
-        s.batch.block(head, vec3(0.55, 1.17, 0.27), IRON);
+        for dz in [1.32, 5.91, 8.48] {
+            column(s, foot + Vec3::Z * dz, 0.118, 0.096, IRON);
+        }
+        s.batch.block(
+            foot + vec3(0., -0.199, 0.684),
+            vec3(0.211, 0.098, 0.491),
+            ZINC,
+        );
+        let neck = foot + vec3(0., -0.46, 8.867);
+        wire(s, foot + Vec3::Z * 8.55, neck, 0.147, ZINC);
+        wire(s, neck, head, 0.131, ZINC);
+        wire(
+            s,
+            foot + Vec3::Z * 7.884,
+            foot + vec3(0., -1.312, 8.951),
+            0.079,
+            IRON,
+        );
+        // Cast aluminium hoods have a short finned driver at the heel.
+        s.batch.block(head, vec3(0.559, 0.84, 0.164), IRON);
+        for side in [-1., 1.] {
+            column(s, head + Vec3::Y * side * 0.421, 0.283, 0.166, IRON);
+            s.batch.oriented(
+                head + vec3(side * 0.175, 0., 0.079),
+                vec3(0.212, 0.831, 0.128),
+                Quat::from_rotation_y(side * 0.473),
+                ZINC,
+            );
+        }
+        for j in -2..=2_i16 {
+            s.batch.block(
+                head + vec3(0., 0.233 + f32::from(j) * 0.112, 0.141),
+                vec3(0.261, 0.062, 0.101),
+                IRON,
+            );
+        }
+        let light = if x == 89. { SLIP } else { WARM };
         s.batch
-            .block(head - Vec3::Z * 0.154, vec3(0.42, 0.93, 0.069), WARM);
+            .sphere(head - Vec3::Z * 0.083, vec3(0.479, 1.176, 0.168), light);
     }
     for (x, y) in [
         (-94., -8.8),

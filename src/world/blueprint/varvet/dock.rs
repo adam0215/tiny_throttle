@@ -17,9 +17,18 @@ pub(super) fn build(s: &mut Scene) {
             panels(s, i - 1);
         }
     }
-    for x in [-24., 12., 39.] {
-        shoring(s, x);
+    for (x, side, height) in [
+        (-45.8, 1., 2),
+        (-24., -1., 4),
+        (-22.2, 1., 3),
+        (12., 1., 4),
+        (17.7, 1., 3),
+        (39., -1., 4),
+        (56.6, -1., 2),
+    ] {
+        shoring(s, x, side, height);
     }
+    fitting_out(s);
     passage(s, 88.);
     caisson(s);
 }
@@ -184,8 +193,26 @@ fn panels(s: &mut Scene, i: i16) {
     for sign in [-1., 1.] {
         let a = station(i, sign);
         let b = station(i + 1, sign);
-        for (u, v) in a.into_iter().zip(b).skip(usize::from(sign > 0.)) {
+        for (level, (u, v)) in a.into_iter().zip(b).enumerate() {
+            if sign > 0. && level == 0 {
+                continue;
+            }
             girder(s, u, v, 0.27, IRON);
+            if level >= 2 {
+                let edge = vec3(0., -sign * 0.154, 0.);
+                // Unequal flange angle on the inside of the longitudinal.
+                let along = v - u;
+                s.batch.oriented(
+                    (u + v) * 0.5 + edge,
+                    vec3(along.length(), 0.089, 0.41),
+                    Quat::from_rotation_arc(Vec3::X, along.normalize()),
+                    if level == 4 {
+                        TEAL
+                    } else {
+                        weathered(RUST, 0.85)
+                    },
+                );
+            }
         }
         // Plate the bottom runs and selected side panels. Alternate open
         // stations break the long tunnel into short lateral exit lines.
@@ -197,63 +224,178 @@ fn panels(s: &mut Scene, i: i16) {
             if level >= 2 && (i < -5 || i % 3 != 0 || sign > 0. && level == 3) {
                 continue;
             }
-            let a_mid = (*a0 + *a1) * 0.5;
-            let b_mid = (*b0 + *b1) * 0.5;
-            let x = (b_mid - a_mid).normalize();
-            let span = (*a1 - *a0 + *b1 - *b0) * 0.5;
-            let z = x.cross(span).normalize();
-            let y = z.cross(x);
-            let frame = glam::Mat3::from_cols(x, y, z);
-            let orientation = Quat::from_mat3(&frame).normalize();
             let tint = if level == 3 {
                 SEA_GREEN
-            } else if i % 3 == 0 {
+            } else if (i - i16::from(sign > 0.)) % 3 == 0 {
                 RUST
             } else {
                 OXIDE
             };
-            s.obb(
-                (a_mid + b_mid) * 0.5 - sign * z * 0.127,
-                vec3(a_mid.distance(b_mid), span.length(), 0.064),
-                orientation,
-                tint,
-            );
+            // Use narrower strakes near the stem where the frame pitch
+            // changes rapidly. The former full rectangles left daylight
+            // between steel runs as the ends of the hull curved in plan.
+            let halves = if i.abs() > 3 { 3u16 } else { 2u16 };
+            let edge = |j| {
+                let t = f32::from(j) / f32::from(halves);
+                [a0.lerp(*b0, t), a1.lerp(*b1, t)]
+            };
+            for j in 0..halves {
+                let [start, end] = edge(j);
+                let [next, last] = edge(j + 1);
+                let t = f32::from(i) * 3.713 + f32::from(j) * 2.87 + sign * 7.911;
+                let paint = weathered(tint, 0.93 + 0.091 * t.sin());
+                strake(s, [start, end, next, last], sign, paint, level == 0, t);
+            }
         }
     }
 }
 
-fn shoring(s: &mut Scene, x: f32) {
-    for sign in [-1., 1.] {
-        let at = vec3(x, -33. + sign * 12.23, 0.35);
-        for dx in [-2.64, 2.64] {
-            for dy in [-0.64, 0.64] {
-                let p = at + vec3(dx, dy, 0.);
-                pipe(s, p, p + Vec3::Z * 14.15, 0.13, ZINC);
-                s.batch
-                    .block(p + Vec3::Z * 0.169, vec3(0.42, 0.41, 0.33), IRON);
+fn strake(
+    s: &mut Scene,
+    [a, b, c, d]: [Vec3; 4],
+    sign: f32,
+    paint: Paint,
+    bottom: bool,
+    phase: f32,
+) {
+    let line = (c + d - a - b) * 0.5;
+    let across = (b - a + d - c) * 0.5;
+    let x = line.normalize();
+    let z = x.cross(across).normalize();
+    let y = z.cross(x);
+    let frame = glam::Mat3::from_cols(x, y, z);
+    let rot = Quat::from_mat3(&frame).normalize();
+    let projected = |dir: Vec3| (a - d).dot(dir).abs().max((b - c).dot(dir).abs());
+    let length = projected(x) + 0.029;
+    let width = projected(y) + 0.022;
+    let center = (a + b + c + d) * 0.25 - z * sign * 0.178;
+    s.obb(center, vec3(length, width, 0.074), rot, paint);
+    // Ground steel along a transverse seam and a darker narrow bead.
+    let seam = center - x * (length * 0.5 - 0.053) + z * sign * 0.042;
+    s.batch.oriented(seam, vec3(0.13, width, 0.016), rot, IRON);
+    if bottom {
+        let on_plate = |offset: f32| center + y * (width * offset) + z * sign * 0.061;
+        for offset in [-0.245, 0.264] {
+            let at = on_plate(offset);
+            s.batch
+                .oriented(at, vec3(length, 0.085, 0.069), rot, weathered(paint, 0.721));
+            let upper = at + z * sign * 0.064;
+            s.batch
+                .oriented(upper, vec3(length, 0.133, 0.064), rot, paint);
+        }
+        // Thin chalk alignment marks, confined to alternate welds.
+        if phase.cos() > 0.361 {
+            let start = seam + y * (width * 0.371 * phase.sin()) + z * sign * 0.022;
+            for k in 0..3_u16 {
+                let p = start + x * (0.183 + f32::from(k) * 0.234);
+                s.batch.oriented(p, vec3(0.113, 0.037, 0.009), rot, CREAM);
             }
         }
-        for index in 0..4_u16 {
-            let h = f32::from(index) * 3.54;
-            let p = at + Vec3::Z * h;
-            s.solid((p + Vec3::Z * 3.48).into(), [5.63, 1.51, 0.153], OAK);
-            let edge = p + Vec3::Y * sign * 0.64;
-            let dir = if index % 2 == 0 { 1. } else { -1. };
-            wire(
-                s,
-                edge - Vec3::X * dir * 2.66,
-                edge + vec3(dir * 2.66, 0., 3.54),
-                0.095,
-                ZINC,
+    }
+}
+
+fn fitting_out(s: &mut Scene) {
+    // Temporary side platforms follow the open frames. One bank is at
+    // rivet height, the other at the sheer. A pilot can enter between them.
+    for (start, end, side, lower) in [
+        (-5i16, -3i16, 1., true),
+        (-2, 1, -1., false),
+        (2, 5, 1., true),
+    ] {
+        let corner = |i| {
+            let [_, _, _, r, t] = station(i, side);
+            let splice = if lower { r } else { t };
+            splice + vec3(0., -side * 0.897, -0.307)
+        };
+        for index in start..end {
+            let a = corner(index);
+            let b = corner(index + 1);
+            let along = b - a;
+            let turn = Quat::from_rotation_arc(Vec3::X, along.normalize());
+            s.obb(
+                (a + b) * 0.5,
+                vec3(along.length() + 0.042, 1.091, 0.157),
+                turn,
+                OAK,
             );
-            handrail(
-                s,
-                edge + vec3(-2.66, 0., 3.54),
-                edge + vec3(2.66, 0., 3.54),
-                2,
-                YELLOW,
-            );
+            for j in [-1., 1.] {
+                s.batch.oriented(
+                    (a + b) * 0.5 + vec3(0., j * 0.184, 0.084),
+                    vec3(along.length(), 0.043, 0.022),
+                    turn,
+                    IRON,
+                );
+            }
+            let edge = vec3(0., -side * 0.511, 0.088);
+            handrail(s, a + edge, b + edge, 4, weathered(YELLOW, 0.91));
+            let brace = vec3(0., side * 0.864, -1.47);
+            girder(s, a + edge, a + brace, 0.123, TEAL);
+            if index == end - 1 {
+                girder(s, b + edge, b + brace, 0.123, TEAL);
+            }
+            catenary(s, a + edge, b + edge, 1.51 + 0.377 * side, 0.038, RUBBER);
+            if index == start {
+                let p = a + edge + Vec3::Z * 1.056;
+                let top = p + vec3(0., -side * 0.261, 1.498);
+                pipe(s, p, top, 0.065, IRON);
+                s.batch.block(top, vec3(0.68, 0.216, 0.331), TEAL);
+                s.batch.block(
+                    top - Vec3::Y * side * 0.114,
+                    vec3(0.572, 0.057, 0.271),
+                    WARM,
+                );
+                let anchor = a + vec3(0., -side * 0.718, 0.);
+                let low = vec3(a.x, anchor.y, 2.781);
+                wire(s, p, anchor, 0.056, RUBBER);
+                wire(s, anchor, low, 0.056, RUBBER);
+                // The worker's ladder stops short of the hot weld line.
+                if lower {
+                    let foot = vec3(anchor.x, -33. + side * 5.58, 2.582);
+                    let head = anchor + Vec3::Z * 0.583;
+                    for dx in [-0.391, 0.391] {
+                        let shift = Vec3::X * dx;
+                        pipe(s, foot + shift, head + shift, 0.079, ZINC);
+                    }
+                    for step in 1..=16_u16 {
+                        let p = foot.lerp(head, f32::from(step) / 18.);
+                        wire(s, p - Vec3::X * 0.389, p + Vec3::X * 0.389, 0.047, ZINC);
+                    }
+                }
+            }
         }
+    }
+}
+
+fn shoring(s: &mut Scene, x: f32, sign: f32, levels: u16) {
+    let at = vec3(x, -33. + sign * 12.23, 0.35);
+    for dx in [-2.64, 2.64] {
+        for dy in [-0.64, 0.64] {
+            let p = at + vec3(dx, dy, 0.);
+            pipe(s, p, p + Vec3::Z * (3.54 * f32::from(levels)), 0.13, ZINC);
+            s.batch
+                .block(p + Vec3::Z * 0.169, vec3(0.42, 0.41, 0.33), IRON);
+        }
+    }
+    for index in 0..levels {
+        let h = f32::from(index) * 3.54;
+        let p = at + Vec3::Z * h;
+        s.solid((p + Vec3::Z * 3.48).into(), [5.63, 1.51, 0.153], OAK);
+        let edge = p + Vec3::Y * sign * 0.64;
+        let dir = if index % 2 == 0 { 1. } else { -1. };
+        wire(
+            s,
+            edge - Vec3::X * dir * 2.66,
+            edge + vec3(dir * 2.66, 0., 3.54),
+            0.095,
+            ZINC,
+        );
+        handrail(
+            s,
+            edge + vec3(-2.66, 0., 3.54),
+            edge + vec3(2.66, 0., 3.54),
+            2,
+            YELLOW,
+        );
     }
 }
 
