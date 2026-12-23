@@ -284,3 +284,35 @@ fn rehearse_all_field_sizes() {
         }
     }
 }
+
+#[test]
+fn imported_awning_shades_the_shop_without_filling_the_aisle() {
+    use crate::world::mesh::asset;
+    use glam::{Quat, vec3};
+
+    let mut scene = Scene::default();
+    let rotation = Quat::from_rotation_z(-0.783);
+    let at = vec3(14.1, 21.3, 2.22);
+    asset::on_base(
+        &mut scene,
+        asset::HANDEL_ID,
+        at + rotation * vec3(-0.0355, 0.142, 0.),
+        Vec3::ONE,
+        rotation,
+    );
+    let draw: Vec<_> = scene.batch.surfaces().collect();
+    let pieces: Vec<_> = asset::receivers(&draw)
+        .into_iter()
+        .filter_map(|(_, s)| Solid::new(s))
+        .collect();
+    assert_eq!(pieces.iter().filter(|s| s.lamp).count(), 3);
+    let blocked = |local: Vec3| {
+        let p = at + rotation * local;
+        pieces
+            .iter()
+            .any(|s| !s.lamp && s.closest(p).distance_squared(p) < 1.0e-6)
+    };
+    assert!(!blocked(vec3(0., 0.91, 1.14)), "air under the canopy");
+    assert!(blocked(vec3(0., 0.91, 2.44)), "canvas");
+    assert!(blocked(vec3(0., 0.49, 1.14)), "window");
+}

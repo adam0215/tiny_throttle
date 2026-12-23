@@ -418,7 +418,6 @@ fn family(s: Surface) -> Pass {
 
 struct Group {
     pass: Pass,
-    foliage: bool,
     clusters: Vec<Cluster>,
     parts: Vec<Part<Instance>>,
     levels: [(Range<u32>, i32); 2],
@@ -508,7 +507,6 @@ impl Geometry {
                 let clusters = Cluster::build(&parts).collect();
                 Group {
                     pass,
-                    foliage: pass == Pass::Foliage,
                     clusters,
                     parts,
                     levels,

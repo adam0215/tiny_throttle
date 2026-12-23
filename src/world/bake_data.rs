@@ -10,7 +10,10 @@ mod volume;
 pub(super) use reflections::{LIMIT, Reflections};
 use volume::Volume;
 mod sun;
-use super::blueprint::Scene;
+use super::{
+    blueprint::Scene,
+    mesh::{asset, contact},
+};
 use field::{Grid, Solid};
 use frottle_workers::bake::Cache;
 use glam::Vec3;
@@ -60,6 +63,7 @@ pub struct Bake {
     pub floor_size: u32,
     pub brick_dims: [u32; 3],
     pub bricks: Vec<u8>,
+    pub(super) footprints: Vec<u8>,
     pub(super) shadow_interest: Vec<glam::Vec4>,
     pub chart_size: u32,
     pub chart_height: u32,
@@ -156,15 +160,23 @@ fn generate(scene: &Scene, sun: Vec3, quality: Quality, cache: Option<&Cache>) -
     };
     let grid = Grid::for_place(scene.place, quality);
     let surfaces: Vec<_> = scene.batch.surfaces().collect();
-    let solids: Vec<_> = surfaces.iter().copied().filter_map(Solid::new).collect();
+    let physical = asset::receivers(&surfaces);
+    let solids: Vec<_> = physical
+        .iter()
+        .filter_map(|&(_, s)| Solid::new(s))
+        .collect();
     let bricks = bricks::Layout::new(&solids, quality, grid);
     let charts = charts::Layout::new(&surfaces, quality, grid.volume);
     let mut contacts = DefaultHasher::new();
-    contacts.write(b"directional-face-ao-v3");
+    contacts.write(b"directional-face-ao-v4");
     contacts.write_u32(grid.volume.span.to_bits());
     contacts.write_u32(charts.size);
     contacts.write_u32(charts.height);
-    for s in &surfaces {
+    // The address table reserves six slots per draw instance, even when
+    // the instance shares all its occluders with other material groups.
+    contacts.write_usize(surfaces.len());
+    for &(id, s) in &physical {
+        contacts.write_usize(id);
         contacts.write(bytemuck::bytes_of(&s.center.to_array()));
         contacts.write(bytemuck::bytes_of(&s.size.to_array()));
         contacts.write(bytemuck::bytes_of(&s.rotation.to_array()));
@@ -244,16 +256,26 @@ fn generate(scene: &Scene, sun: Vec3, quality: Quality, cache: Option<&Cache>) -
         (charts.size * charts.height * 4) as usize,
         |stages| {
             let occlusion = stages.resolve(6, contacts.finish(), charts.texels * 4, |_| {
-                charts.occlusion(&surfaces)
+                charts.occlusion(&physical)
             });
             charts.build(grid, &irradiance, &direction, &occlusion, &bricks)
         },
     );
+    let footprints = if scene.place.water().is_some() {
+        contact::atlas(&physical)
+    } else {
+        Vec::new()
+    };
     let report = Report {
         elapsed: start.elapsed(),
         probes: count + bricks.used,
         refined: bricks.used,
-        bytes: direction.len() + irradiance.len() + floor.len() + near_light.len() + faces.len(),
+        bytes: direction.len()
+            + irradiance.len()
+            + floor.len()
+            + near_light.len()
+            + faces.len()
+            + footprints.len(),
         ..stages.report
     };
     // Rank projected cells by small fittings and luminous gate strips.
@@ -273,6 +295,7 @@ fn generate(scene: &Scene, sun: Vec3, quality: Quality, cache: Option<&Cache>) -
         .collect();
     Bake {
         reflections: Reflections::plan(scene.place, &surfaces),
+        footprints,
         shadow_interest,
         dims: [grid.width, grid.width, grid.layers],
         floor_size: grid.floor,

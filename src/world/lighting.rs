@@ -190,7 +190,7 @@ impl Maps {
             .sky
             .get_or_insert_with(|| (signature, capture.sky(site.place)));
         self.haze = (lights.dust[3] > 0.).then(|| super::haze::Haze::new(&capture, &self.uniform));
-        self.water = super::water::Water::new(&capture, &self.uniform, site);
+        self.water = super::water::Water::new(&capture, &self.uniform, site, &data.footprints);
         let floor_sun = if lights.receiver[3] > 0. {
             capture.floor(&self.uniform, &detail)
         } else {

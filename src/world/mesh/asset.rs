@@ -8,7 +8,9 @@ use frottle_workers::assets::{Embedded, Pack, Part};
 use glam::{Mat3, Quat, Vec3};
 
 mod carpentry;
+mod transport;
 pub(in crate::world) use carpentry::{sash, veranda, verge};
+pub(in crate::world) use transport::receivers;
 
 pub(in crate::world) struct Model {
     pub(in crate::world) title: &'static str,
@@ -172,20 +174,44 @@ pub(in crate::world) fn variant(
             shape: Shape::Imported(id, number),
         });
     }
-    for proxy in &model.pack.proxies {
-        let c = center + rot * (scale * Vec3::from_array(proxy.center));
-        let [x, y, z] = proxy.axes.map(|v| Vec3::from_array(v) * scale);
-        let right = x.normalize();
-        let up = x.cross(y).normalize();
-        let rotation =
-            rot * Quat::from_mat3(&Mat3::from_cols(right, up.cross(right), up)).normalize();
-        let span = Vec3::from_array(proxy.size) * Vec3::new(x.length(), y.length(), z.length());
-        let Some(fixture) = Fixture::new(c.into(), span.into(), rotation.into(), proxy.round)
-        else {
+    for shape in supports(&model.pack, center, rot, scale, [0.; 4]) {
+        let Some(fixture) = Fixture::new(
+            shape.center.into(),
+            shape.size.into(),
+            shape.rotation.into(),
+            shape.cylinder,
+        ) else {
             unreachable!("validated model proxy");
         };
         scene.fixtures.push(fixture);
     }
+}
+
+fn supports(
+    pack: &Pack,
+    center: Vec3,
+    rot: Quat,
+    scale: Vec3,
+    paint: [f32; 4],
+) -> impl Iterator<Item = Surface> {
+    pack.proxies.iter().map(move |proxy| {
+        let [x, y, z] = proxy.axes.map(|v| Vec3::from_array(v) * scale);
+        let right = x.normalize();
+        let up = x.cross(y).normalize();
+        let basis = Mat3::from_cols(right, up.cross(right), up);
+        Surface {
+            center: center + rot * (scale * Vec3::from_array(proxy.center)),
+            size: Vec3::from_array(proxy.size) * Vec3::new(x.length(), y.length(), z.length()),
+            rotation: rot * Quat::from_mat3(&basis).normalize(),
+            paint,
+            cylinder: proxy.round,
+            shape: if proxy.round {
+                Shape::Cylinder
+            } else {
+                Shape::Block
+            },
+        }
+    })
 }
 
 #[cfg(test)]

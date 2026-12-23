@@ -201,12 +201,12 @@ impl Layout {
         }
     }
 
-    pub(super) fn occlusion(&self, surfaces: &[Surface]) -> Vec<u8> {
+    pub(super) fn occlusion(&self, surfaces: &[(usize, Surface)]) -> Vec<u8> {
         let mut result = Vec::with_capacity(self.texels * 4);
         // Use the same spatial partition as the near field. A long beam may
         // occupy many cells but contributes at most once to each receiver.
         let mut bins = bricks::Bins::new(self.volume);
-        for (i, s) in surfaces.iter().enumerate() {
+        for (i, (_, s)) in surfaces.iter().enumerate() {
             let half = ((s.rotation * Vec3::X).abs() * s.size.x
                 + (s.rotation * Vec3::Y).abs() * s.size.y
                 + (s.rotation * Vec3::Z).abs() * s.size.z)
@@ -230,11 +230,13 @@ impl Layout {
                         let Some(stamp) = seen.get_mut(i) else {
                             continue;
                         };
-                        if *stamp == face.key || i == (face.key - self.volume.count()) / 6 {
+                        if *stamp == face.key {
                             continue;
                         }
                         *stamp = face.key;
-                        if let Some(s) = surfaces.get(i) {
+                        if let Some((id, s)) = surfaces.get(i)
+                            && *id != (face.key - self.volume.count()) / 6
+                        {
                             face.contact(s, &mut moments);
                         }
                     }

@@ -228,7 +228,12 @@ mod visibility;
 pub(super) use shore::Shore;
 
 impl Water {
-    pub(super) fn new(info: &Capture<'_>, uniform: &Buffer, site: &Site) -> Option<Self> {
+    pub(super) fn new(
+        info: &Capture<'_>,
+        uniform: &Buffer,
+        site: &Site,
+        footprints: &[u8],
+    ) -> Option<Self> {
         let settings = site.place.water()?;
         let (width, height) = if settings.channel.is_some() {
             (576, 324)
@@ -265,9 +270,8 @@ impl Water {
         // same binding. Both are sampled only at the base level.
         const SIDE: usize = super::mesh::contact::SIZE;
         let mut atlas = site.shore.atlas.clone();
-        let offset = atlas.len();
-        atlas.resize(offset + SIDE * SIDE * 4, 0);
-        info.geometry.contact_atlas(atlas.split_at_mut(offset).1);
+        debug_assert_eq!(footprints.len(), SIDE * SIDE * 4);
+        atlas.extend_from_slice(footprints);
         let bed = upload(
             info.device,
             info.queue,
