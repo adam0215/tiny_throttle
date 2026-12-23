@@ -1,6 +1,7 @@
 //! A hull on keel blocks, laid out by stations. Every rib shares its
 //! hard chines with the stringers and the first runs of shell plating.
 use super::*;
+use crate::world::mesh::asset;
 
 pub(super) fn build(s: &mut Scene) {
     for sign in [-1., 1.] {
@@ -107,12 +108,19 @@ fn station(i: i16, sign: f32) -> [Vec3; 5] {
     let half = (10.68 - 5.8 * flare) * sign;
     let sheer = 2.24 * flare + 0.81 * u;
     let bow = u * flare;
+    let at = |y: f32, z: f32| {
+        vec3(
+            x + (0.32 + 4.08 * (z - 2.52) / 12.94) * bow,
+            -33. + half * y,
+            z + (0.182 + 0.818 * (z - 2.52) / 12.94) * sheer,
+        )
+    };
     [
         vec3(x, -33., 2.21),
-        vec3(x + 0.32 * bow, -33. + half * 0.56, 2.52 + 0.182 * sheer),
-        vec3(x + 1.12 * bow, -33. + half * 0.81, 4.36 + 0.306 * sheer),
-        vec3(x + 2.55 * bow, -33. + half * 0.96, 8.35 + 0.48 * sheer),
-        vec3(x + 4.4 * bow, -33. + half, 15.46 + sheer),
+        at(0.56, 2.52),
+        at(0.81, 4.36),
+        at(0.96, 8.35),
+        at(1., 15.46),
     ]
 }
 
@@ -134,16 +142,28 @@ fn section(s: &mut Scene, i: i16) {
     };
     for side in [-1., 1.] {
         let points = station(i, side);
-        for [a, b] in points.array_windows::<2>() {
-            girder(s, *a, *b, 0.426, paint);
-            let edge = vec3(0., -side * 0.19, 0.115);
-            for dx in [-0.22, 0.22] {
-                let offset = edge + Vec3::X * dx;
-                wire(s, *a + offset, *b + offset, 0.102, RUST);
-            }
-            s.batch.block(*b, vec3(0.52, 0.53, 0.56), paint);
-        }
-        let [_, p, q, r, t] = points;
+        let [keel, p, q, r, t] = points;
+        girder(s, keel, p, 0.426, paint);
+        // Keep both stringers tangent to the hand-lofted bilge. The hull
+        // narrows toward the ends and the last frames rake toward the stem.
+        let rake = vec3(t.x - p.x, 0., t.z - p.z);
+        let slope = Quat::from_rotation_y(rake.x.atan2(rake.z));
+        let turn = if side < 0. {
+            Quat::from_rotation_z(PI)
+        } else {
+            Quat::IDENTITY
+        };
+        let orientation = slope * turn;
+        let scale = vec3(1., (t.y + 33.).abs() / 10.68, rake.length() / 12.94);
+        let center = p + orientation * (scale * vec3(0., 8.4441 - 5.981, 8.79486 - 2.52));
+        asset::variant(
+            s,
+            asset::RIB_ID,
+            center,
+            scale * Vec3::from_array(asset::RIB.pack.size),
+            orientation,
+            Some(paint),
+        );
         let bracket = vec3(x, p.y, 0.35);
         if i % 2 == 0 {
             s.solid((bracket + Vec3::Z * 0.46).into(), [1.26, 2.31, 0.92], SLIP);

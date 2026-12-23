@@ -1,6 +1,7 @@
 //! The heavy lift gantry follows the two dockside rails. The two
 //! slewing cranes face different ways and carry different boom angles.
 use super::*;
+use crate::world::mesh::asset;
 
 pub(super) fn build(s: &mut Scene) {
     gantry(s, 6.);
@@ -14,17 +15,8 @@ fn gantry(s: &mut Scene, x: f32) {
         let base = vec3(x, y, 7.);
         for face in [-1., 1.] {
             let at = base + Vec3::X * 7.9 * face;
-            s.solid((at + Vec3::Z * 1.12).into(), [6.1, 3.04, 1.39], CRANE);
-            for wheel in [-1., 1.] {
-                let axle = at + vec3(wheel * 2.045, 0., 0.623);
-                for side in [-1., 1.] {
-                    let p = axle + Vec3::Y * side * 1.258;
-                    wire(s, p - Vec3::Y * 0.473, p + Vec3::Y * 0.473, 1.21, IRON);
-                    wire(s, p - Vec3::Y * 0.586, p + Vec3::Y * 0.586, 0.453, ROOF);
-                }
-            }
-            s.trim((at + Vec3::Z * 1.9).into(), [6.43, 3.24, 0.26], RUST);
-            let low = at + Vec3::Z * 1.92;
+            asset::on_base(s, asset::BOGIE_ID, at, Vec3::ONE, Quat::IDENTITY);
+            let low = at + Vec3::Z * 2.19;
             let high = vec3(x + face * 2.21, y, 51.58);
             girder(s, low, high, 2.01, CRANE);
             for side in [-1., 1.] {
@@ -138,14 +130,13 @@ fn gantry(s: &mut Scene, x: f32) {
     for dy in [-1.6, 0., 1.6] {
         s.vent(vec3(x + dy, y - 2.83, 58.63));
     }
-    s.solid([x - 3.98, y, 49.05], [3.137, 4.57, 3.41], YELLOW);
-    s.trim([x - 3.98, y, 50.77], [3.39, 4.84, 0.24], CRANE);
-    for dx in [-1.57, 1.57] {
-        mullions(s, vec3(x - 3.98 + dx, y, 49.17), 4.21, 2.21, false, 4, IRON);
-    }
-    for dy in [-2.27, 2.27] {
-        mullions(s, vec3(x - 3.98, y + dy, 49.17), 2.79, 2.21, true, 3, IRON);
-    }
+    asset::on_base(
+        s,
+        asset::CABIN_ID,
+        vec3(x - 3.98, y, 47.33),
+        Vec3::splat(1.093),
+        Quat::from_rotation_z(PI * 0.5),
+    );
     girder(
         s,
         vec3(x - 3.98, y, 50.74),
@@ -173,7 +164,6 @@ pub(super) fn pulley(
     yaw: Quat,
     scale: f32,
 ) {
-    use crate::world::mesh::asset;
     let base = vec3(top.x, top.y, bottom);
     let span = asset::on_base(s, asset::HOIST_ID, base, Vec3::splat(scale), yaw);
     for sign in [-1., 1.] {
@@ -282,19 +272,15 @@ fn luffing_crane(s: &mut Scene, p: Vec3, yaw: f32, elevation: f32, paint: Paint)
     s.batch
         .block(pivot + Vec3::Z * 1.1, vec3(0.31, 0.31, 0.55), BEACON);
 
-    block(s, 4.52, 3.09, 15.92, 4.34, 3.37, 4.14, paint);
-    block(s, 4.52, 3.09, 16.45, 4.43, 3.51, 2.07, GLASS);
-    block(s, 4.52, 3.09, 18.11, 4.59, 3.61, 0.389, CREAM);
-    for xx in [2.41, 4.52, 6.63] {
-        for yy in [1.41, 4.77] {
-            s.batch.oriented(
-                point(xx, yy, 16.3),
-                vec3(0.181, 0.161, 2.66),
-                rotation,
-                TEAL,
-            );
-        }
-    }
+    let scale = Vec3::from_array(asset::CABIN.pack.size) * 1.21;
+    asset::variant(
+        s,
+        asset::CABIN_ID,
+        point(4.52, 3.09, 13.89 + scale.z * 0.5),
+        scale,
+        rotation,
+        Some(paint),
+    );
 
     let heel = point(5., -1.11, 15.2);
     let axis = radial * elevation.cos() + Vec3::Z * elevation.sin();

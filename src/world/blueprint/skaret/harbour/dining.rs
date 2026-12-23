@@ -23,6 +23,19 @@ pub(in super::super) fn bench(s: &mut Scene, at: Site) {
 }
 
 fn table(s: &mut Scene, at: Site, canopy: Option<Paint>) {
+    if let Some([r, g, b, _]) = canopy {
+        use crate::world::mesh::asset::{PARASOL, PARASOL_ID, variant};
+        let size = Vec3::from_array(PARASOL.pack.size);
+        variant(
+            s,
+            PARASOL_ID,
+            at.at(Vec3::Z * size.z * 0.5),
+            size,
+            at.yaw,
+            Some([r, g, b, 4.]),
+        );
+        return;
+    }
     at.pile(s, Vec3::ZERO, 0.729 * Vec3::Z, 0.078, SLATE);
     at.pile(s, 0.713 * Vec3::Z, 0.778 * Vec3::Z, 1.161, WOOD);
     for angle in [0., PI, FRAC_PI_2, -FRAC_PI_2] {
@@ -50,28 +63,6 @@ fn table(s: &mut Scene, at: Site, canopy: Option<Paint>) {
     );
     for y in [-0.261, 0.244] {
         at.rod(s, vec3(0.214, y, 0.777), vec3(0.214, y, 0.906), 0.093, LIME);
-    }
-    if let Some(color) = canopy {
-        at.pile(s, 0.725 * Vec3::Z, 2.973 * Vec3::Z, 0.054, WOOD);
-        // Striped, pleated sunshade. Each ring overlaps the narrow edge
-        // of the panels below it and the hanging valance hides the rim.
-        for n in 0..12u16 {
-            let pleat = at.shifted(Vec3::ZERO, f32::from(n) * TAU / 12.);
-            let sail = if n % 2 == 0 { color } else { LIME };
-            for band in 0..4u16 {
-                let r = 0.191 + 0.364 * f32::from(band);
-                let center = pleat.at(vec3(r, 0., 2.917 - 0.387 * r));
-                let width = 0.536 * (r + 0.189);
-                s.batch.oriented(
-                    center,
-                    vec3(0.407, width, 0.039),
-                    pleat.yaw * Quat::from_rotation_y(0.368),
-                    sail,
-                );
-            }
-            pleat.trim(s, vec3(1.457, 0., 2.263), vec3(0.042, 0.781, 0.186), sail);
-            pleat.rod(s, vec3(0., 0., 2.819), vec3(1.445, 0., 2.293), 0.021, SNOW);
-        }
     }
 }
 
@@ -122,52 +113,11 @@ pub(super) fn terrace(s: &mut Scene) {
     ice_cream(s);
     let at = Site::new(vec3(40., -2.689, 1.8), 0.);
     jetty(s, at, 16.56, 15.248, 4);
-    let house = at.shifted(vec3(0., 3.642, 0.), 0.);
-    house.box_at(s, Vec3::Z * 1.94, vec3(14.03, 7.27, 3.88), OCHRE);
-    buildings::roof(
-        s,
-        house.shifted(Vec3::Z * 3.88, 0.),
-        vec3(14.03, 7.27, 2.61),
-        OCHRE,
-        ROOF,
-    );
-    for side in [-1., 1.] {
-        for k in -3i16..=3 {
-            let f = house.shifted(
-                vec3(1.91 * f32::from(k), 3.639 * side, 1.74),
-                -side * FRAC_PI_2,
-            );
-            if k == 0 {
-                f.trim(s, vec3(-0.026, 0., -0.447), vec3(0.141, 1.711, 2.585), PINE);
-                for edge in [-1., 1.] {
-                    f.trim(
-                        s,
-                        vec3(-0.116, edge * 0.41, -0.051),
-                        vec3(0.056, 0.697, 1.396),
-                        GLASS,
-                    );
-                }
-            } else {
-                buildings::sash(s, f, 1.571, 1.674);
-            }
-        }
-        let gable = house.shifted(
-            vec3(side * 7.016, 0., 4.578),
-            if side < 0. { 0. } else { PI },
-        );
-        buildings::sash(s, gable, 1.193, 1.161);
-    }
-    for i in -4i16..=4 {
-        let x = f32::from(i) * 1.527;
-        let cloth = if i % 2 == 0 { PINE } else { LIME };
-        s.batch.oriented(
-            at.at(vec3(x, -0.934, 3.271)),
-            vec3(1.53, 2.13, 0.091),
-            Quat::from_rotation_x(0.261),
-            cloth,
-        );
-        at.trim(s, vec3(x, -1.944, 2.891), vec3(1.529, 0.061, 0.24), cloth);
-    }
+    use crate::world::mesh::asset::{PAVILION_ID, on_base};
+    // The scalloped awning projects toward the sea. Align the actual
+    // doorway with the aisle, independent of the total fabric overhang.
+    let base = at.at(vec3(0., 3.642 - 0.761_086, 0.));
+    on_base(s, PAVILION_ID, base, Vec3::ONE, at.yaw);
     for (x, y, angle, shade) in [
         (-5.58, -5.11, 0.1, Some(RED)),
         (-1.889, -5.18, 0.491, None),

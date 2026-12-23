@@ -123,65 +123,17 @@ fn cycle(s: &mut Scene, site: Site) {
 }
 
 fn estate(s: &mut Scene, site: Site, color: Paint) {
-    site.box_at(s, Vec3::Z * 0.56, vec3(4.612, 1.72, 0.637), color);
-    site.box_at(s, vec3(-0.468, 0., 1.168), vec3(3.353, 1.628, 0.636), GLASS);
-    site.trim(s, vec3(-0.458, 0., 1.485), vec3(3.484, 1.739, 0.107), color);
-    s.batch.oriented(
-        site.at(vec3(1.38, 0., 1.114)),
-        vec3(0.739, 1.641, 0.117),
-        site.yaw * Quat::from_rotation_y(0.829),
-        GLASS,
+    use crate::world::mesh::asset::{ESTATE, ESTATE_ID, variant};
+    let size = Vec3::from_array(ESTATE.pack.size);
+    let [r, g, b, _] = color;
+    variant(
+        s,
+        ESTATE_ID,
+        site.at(Vec3::Z * size.z * 0.5),
+        size,
+        site.yaw,
+        Some([r, g, b, 0.]),
     );
-    for sign in [-1., 1.] {
-        for x in [-2.019, -0.967, 0.098, 1.079] {
-            site.trim(
-                s,
-                vec3(x, sign * 0.821, 1.184),
-                vec3(0.108, 0.068, 0.631),
-                color,
-            );
-        }
-        for x in [-1.451, 1.461] {
-            site.rod(
-                s,
-                vec3(x, sign * 0.718, 0.311),
-                vec3(x, sign * 0.921, 0.311),
-                0.628,
-                CABLE,
-            );
-            site.rod(
-                s,
-                vec3(x, sign * 0.921, 0.311),
-                vec3(x, sign * 0.931, 0.311),
-                0.391,
-                ZINC,
-            );
-        }
-        site.trim(
-            s,
-            vec3(2.307, sign * 0.554, 0.649),
-            vec3(0.059, 0.436, 0.174),
-            CHALK,
-        );
-        site.trim(
-            s,
-            vec3(-2.307, sign * 0.61, 0.65),
-            vec3(0.058, 0.364, 0.264),
-            OXIDE,
-        );
-        site.trim(
-            s,
-            vec3(2.306 * sign, 0., 0.393),
-            vec3(0.114, 1.818, 0.157),
-            CABLE,
-        );
-        site.trim(
-            s,
-            vec3(2.321 * sign, 0., 0.539),
-            vec3(0.041, 0.464, 0.128),
-            LIME,
-        );
-    }
 }
 
 pub(super) fn props(s: &mut Scene) {

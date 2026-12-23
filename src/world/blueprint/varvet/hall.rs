@@ -3,6 +3,7 @@
 //! stay open even when viewed along a line through several bays.
 mod rigging;
 use super::*;
+use crate::world::mesh::asset;
 
 pub(super) fn build(s: &mut Scene) {
     for wall in [0., 40.] {
@@ -128,44 +129,14 @@ fn end_wall(s: &mut Scene, x: f32) {
         let y = 20. + side * 14.75;
         s.solid([x, y, 14.4], [0.48, 10.5, 14.8], BRICK);
         s.solid([x, y, 8.], [0.61, 10.5, 2.], SLIP);
-        let door = vec3(x + outer * 0.47, 20. + side * 12.98, 14.23);
-        s.solid(door.into(), [0.36, 8.85, 14.46], SEA_GREEN);
-        for j in -5..=5_i16 {
-            s.batch.block(
-                door + vec3(outer * 0.205, f32::from(j) * 0.851, 0.),
-                vec3(0.07, 0.097, 14.4),
-                TEAL,
-            );
-        }
-        for dz in [-7.1, -3.2, 0., 3.2, 7.1] {
-            s.batch.block(
-                door + vec3(outer * 0.22, 0., dz),
-                vec3(0.112, 8.8, 0.136),
-                TEAL,
-            );
-        }
-        for dz in [-5.2, 5.2] {
-            let at = door + vec3(0.27 * outer, 0., dz);
-            wire(
-                s,
-                at + vec3(0., -4.3 * side, -1.85),
-                at + vec3(0., 4.3 * side, 1.85),
-                0.097,
-                IRON,
-            );
-        }
-        s.batch.block(
-            door + vec3(0., -4.35 * side, 0.),
-            vec3(0.381, 0.18, 14.46),
-            CRANE,
+        let door = vec3(x + outer * 0.62, 20. + side * 12.98, 7.);
+        asset::on_base(
+            s,
+            asset::PORTAL_ID,
+            door,
+            Vec3::ONE,
+            Quat::from_rotation_z(outer * PI * 0.5),
         );
-        for dy in [-1., 1.] {
-            s.batch.block(
-                door + vec3(0.271 * outer, dy * 2., -3.32),
-                vec3(0.071, 2.24, 0.72),
-                GLASS,
-            );
-        }
         // The small personnel door gives the hanging leaves human scale.
         let door_y = 20. + side * 18.6;
         s.trim([x + outer * 0.34, door_y, 8.2], [0.16, 1.28, 2.4], TEAL);
@@ -347,11 +318,13 @@ fn crane(s: &mut Scene, x: f32, y: f32, bottom: f32) {
         }
     }
     rigging::trolley(s, x, y, bottom);
-    s.solid([x, 4.08, 20.45], [2.36, 2.61, 2.33], CRANE);
-    for dx in [-1.12, 1.12] {
-        s.trim([x + dx, 4.08, 20.68], [0.16, 2.11, 1.49], GLASS);
-    }
-    s.trim([x, 5.32, 20.68], [2.08, 0.19, 1.49], GLASS);
+    asset::on_base(
+        s,
+        asset::CABIN_ID,
+        vec3(x, 4.08, 19.22),
+        Vec3::splat(0.742),
+        Quat::from_rotation_z(PI * 0.5),
+    );
 }
 
 fn floor(s: &mut Scene) {

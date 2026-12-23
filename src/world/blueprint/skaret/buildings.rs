@@ -393,66 +393,15 @@ pub(super) fn cottage(s: &mut Scene, site: Site, size: Vec3, paint: Paint, seria
 }
 
 pub(super) fn chapel(s: &mut Scene, at: Vec3) {
+    use crate::world::mesh::asset::{CHAPEL_ID, on_base};
+    // The local anchor sits on the nave floor. The stone courses continue
+    // into the hill and the western porch projects past the bell tower.
     let site = Site::new(at, 0.26);
-    site.box_at(s, -Vec3::Z, vec3(20., 9.2, 2.), GRANITE);
-    site.box_at(s, 3.8 * Vec3::Z, vec3(20., 9.2, 7.6), CHALK);
-    roof(
+    on_base(
         s,
-        site.shifted(Vec3::Z * 7.6, 0.),
-        vec3(20., 9.2, 4.2),
-        CHALK,
-        CLAY,
-    );
-    for side in [-1., 1.] {
-        for x in [-6., -2., 2., 6.] {
-            let window = site.shifted(vec3(x, side * 4.6, 3.807), -side * FRAC_PI_2);
-            sash(s, window, 1.56, 3.89);
-            window.rod(s, vec3(-0.07, 0., 1.896), vec3(0., 0., 1.896), 1.55, GLASS);
-            window.trim(s, vec3(-0.088, 0., 2.18), vec3(0.035, 0.057, 0.93), SNOW);
-        }
-    }
-    let belfry = site.shifted(vec3(-11., 0., 0.), 0.);
-    belfry.box_at(s, vec3(0., 0., 6.5), vec3(5.6, 5.6, 15.1), CHALK);
-    belfry.box_at(s, vec3(0., 0., 14.1), vec3(6., 6., 0.36), SLATE);
-    entrance(s, belfry.shifted(vec3(-2.8, 0., 0.), 0.), PINE, true);
-    for j in 0..4u16 {
-        let face = belfry.shifted(Vec3::ZERO, f32::from(j) * FRAC_PI_2);
-        face.trim(s, vec3(-2.809, 0., 11.858), vec3(0.11, 1.525, 2.754), TAR);
-        for n in 0..11u16 {
-            face.trim(
-                s,
-                vec3(-2.877, 0., 10.615 + 0.246 * f32::from(n)),
-                vec3(0.092, 1.533, 0.136),
-                WOOD,
-            );
-        }
-        face.rod(
-            s,
-            vec3(-2.864, 0., 8.81),
-            vec3(-2.809, 0., 8.81),
-            2.01,
-            SLATE,
-        );
-        face.trim(s, vec3(-2.9, 0., 9.131), vec3(0.062, 0.048, 0.707), OCHRE);
-        face.trim(s, vec3(-2.9, 0.26, 8.81), vec3(0.062, 0.53, 0.059), OCHRE);
-    }
-    // Seamed copper spire.
-    for i in 0..32u16 {
-        let n = f32::from(i);
-        let w = 5.52 * (1. - n / 32.);
-        belfry.box_at(
-            s,
-            vec3(0., 0., 14.401 + n * 0.228),
-            vec3(w, w, 0.235),
-            COPPER,
-        );
-    }
-    belfry.rod(s, Vec3::Z * 21.59, Vec3::Z * 23.69, 0.132, OCHRE);
-    belfry.rod(
-        s,
-        vec3(0., -0.53, 23.03),
-        vec3(0., 0.53, 23.03),
-        0.134,
-        OCHRE,
+        CHAPEL_ID,
+        site.at(vec3(-1.029_625, 0., -1.8035)),
+        Vec3::ONE,
+        site.yaw,
     );
 }

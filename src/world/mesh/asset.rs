@@ -50,6 +50,14 @@ catalog! {
     SASH, SASH_ID, Sash, "sash";
     VERANDA, VERANDA_ID, Veranda, "veranda";
     VERGE, VERGE_ID, Verge, "verge";
+    RIB, RIB_ID, Rib, "rib";
+    PORTAL, PORTAL_ID, Portal, "portal";
+    CABIN, CABIN_ID, Cabin, "cabin";
+    BOGIE, BOGIE_ID, Bogie, "bogie";
+    ESTATE, ESTATE_ID, Estate, "estate";
+    CHAPEL, CHAPEL_ID, Chapel, "chapel";
+    PARASOL, PARASOL_ID, Parasol, "parasol";
+    PAVILION, PAVILION_ID, Pavilion, "pavilion";
 }
 
 pub(super) fn part(model: u16, group: u16) -> Option<&'static Part> {
