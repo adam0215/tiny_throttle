@@ -82,14 +82,21 @@ fn hill_shadow(i:GroundVertex)->@builtin(position) vec4f{
 }
 // The same metres drive the near and far tiles. Preserve continuous mip
 // gradients across mixture boundaries and project onto steep faces only.
-fn stone(p:vec3f,n:vec3f,px:vec3f,py:vec3f)->Sampled{
+fn stone(p:vec3f,n:vec3f,px:vec3f,py:vec3f,gradient:ptr<function,vec3f>)->Sampled{
     let w=n*n*n*n;
     var a=sample_scan(4u,p.xy,px.xy,py.xy);
+    // Transport each projection's OpenGL slope into the same world frame
+    // before blending. In particular a cliff has a vertical derivative.
+    *gradient=vec3f(a.slope.x,-a.slope.y,0.);
     if w.x+w.y>0.001 {
         let b=sample_scan(4u,p.yz,px.yz,py.yz);
         let c=sample_scan(4u,p.xz,px.xz,py.xz);
         let clad=mix_scan(b,c,w.y/(w.x+w.y));
-        a=mix_scan(a,clad,(w.x+w.y)/(w.x+w.y+w.z));
+        let total=w.x+w.y+w.z;
+        let u=vec3f(0.,b.slope.x,-b.slope.y);
+        let v=vec3f(c.slope.x,0.,-c.slope.y);
+        *gradient=(*gradient*w.z+u*w.x+v*w.y)/total;
+        a=mix_scan(a,clad,(w.x+w.y)/total);
     }
     return a;
 }
@@ -112,21 +119,26 @@ fn soil(i:Field)->@location(0) vec4f{
     let rot=mat2x2f(0.61,0.27,-0.27,0.61);
     let uv=rot*p.xy;
     var scan=Sampled(vec3f(1.),1.,vec2f(0.),0.86,0.);
+    var gradient=vec3f(0.);
     if lawn<1. {
         if coast {
-            scan=stone(p,face,px,py);
+            scan=stone(p,face,px,py,&gradient);
         }else{
             scan=sample_scan(8u,p.xy,px.xy,py.xy);
+            gradient=vec3f(scan.slope.x,-scan.slope.y,0.);
         }
     }
     if lawn>0. {
         let turf=sample_scan(5u,uv,rot*px.xy,rot*py.xy);
         let blend=smoothstep(0.,1.,lawn+1.23*lawn*(1.-lawn)*(turf.height-scan.height));
         scan=mix_scan(scan,turf,blend);
+        let blades=transpose(rot)*vec2f(turf.slope.x,-turf.slope.y);
+        gradient=mix(gradient,vec3f(blades*1.5,0.),blend);
     }
     // A second, oblique projection breaks up periodic silhouettes without
     // introducing a stochastic choice into fast flight.
-    let broad=textureSampleGrad(decal_map,detail_filter,p.xy*0.048,select(22,8,coast),px.xy*0.048,py.xy*0.048);
+    let axis=vec2f(-0.027,0.043);
+    let broad=textureSampleGrad(decal_map,detail_filter,p.xy*0.048+p.z*axis,select(22,8,coast),px.xy*0.048+px.z*axis,py.xy*0.048+py.z*axis);
     let grain=0.74+0.32*variation+0.29*(broad.g-0.32);
     let film=film_at(p,0.76,detail+0.2*(0.5-scan.height));
     let wet=film.x*0.71+film.y*0.29;
@@ -136,8 +148,20 @@ fn soil(i:Field)->@location(0) vec4f{
     // The catchment is baked in metres, so a change of mip cannot move it.
     let silt=i.normal_silt.w*saturate(0.78+0.42*variation-0.60*scan.height);
     let deposit=soil_tint(tint,silt);
-    let color=deposit*mix(vec3f(1.),scan.tint,0.87)*grain;
-    let n=normalize(face+vec3f(scan.slope.x,scan.slope.y,0.)*(0.91-0.32*wet));
+    var color=deposit*mix(vec3f(1.),scan.tint,0.87)*grain;
+    if coast && lawn<1. {
+        // Mineral bands run through the outcrop, continuing around corners.
+        // Lichen gathers on dry ledges, leaving the wash zone bare.
+        let exposed=(1.-lawn)*(1.-wet);
+        let band=dot(p,vec3f(0.241,-0.421,0.884))+0.59*detail+0.35*broad.b;
+        let quartz=1.-smoothstep(0.008,0.104,abs(fract(band*0.453)-0.5));
+        let growth=detail+0.33*(1.-scan.height)+0.23*face.z+0.43*(broad.g-0.5);
+        let lichen=smoothstep(0.93,1.26,growth)*exposed;
+        color*=1.+0.19*exposed*quartz;
+        color=mix(color,vec3f(0.473,0.466,0.277)*scan.tint,0.62*lichen);
+    }
+    let tangent=gradient-face*dot(gradient,face);
+    let n=normalize(face+tangent*(1.12-0.42*wet));
     let sun=direct_shadow(p,face);
     let gi=bounce(p+face*0.24,n)*(0.31+0.69*scan.ao)*foot_light(p,face);
     let base=linear_rgb(min(color,vec3f(1.)))*(1.-film.y*0.36);

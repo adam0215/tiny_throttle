@@ -11,6 +11,24 @@ const NORTH: Vec2 = vec2(0.196_116, 0.980_581);
 const GULLY: Vec2 = vec2(-0.351_123, 0.936_329);
 const DIP: Vec2 = vec2(0.5, 0.866_025_4);
 
+// Interrupted ribs behind the old lots. Village foundations and ramps
+// are cut last, so the bare face continues right up to a retaining wall.
+const VILLAGE: &[Slab] = &[
+    Slab::new(-63., 51., 13.7, 5.3, 10.37, STRIKE),
+    Slab::new(-52., 54., 8.7, 4.6, 11.84, DIKE),
+    Slab::new(-34., 60., 17.7, 5.7, 14.2, STRIKE),
+    Slab::new(-27., 51., 9.9, 3.8, 11.37, SHELF),
+    Slab::new(-4., 55.8, 16.7, 6.3, 12.28, DIKE),
+    Slab::new(8., 50., 6.3, 3.8, 9.23, STRIKE),
+    Slab::new(29., 55.4, 12.9, 5.8, 13.12, SHELF),
+    Slab::new(42.4, 52., 8.7, 5.2, 10.45, DIKE),
+    Slab::new(62., 53., 13.7, 4.2, 11.49, DIP),
+    Slab::new(5., 82., 15., 6.9, 20.86, STRIKE),
+    Slab::new(22., 88., 11.4, 5.3, 23.2, STRIKE),
+    Slab::new(55., 81., 11.9, 5.4, 20.53, DIKE),
+    Slab::new(60., 78., 8.1, 4.7, 17.9, SHELF),
+];
+
 const WEST: &[Slab] = &[
     // The daymark is on the highest rib. A split runs behind the slip.
     Slab::new(-119.3, 6.7, 22.7, 15.6, 24.62, NORTH),
@@ -104,6 +122,12 @@ const OUTER: &[Slab] = &[
 pub(super) fn surface(x: f32, y: f32, land: f32) -> (f32, f32) {
     let joints = Joints::new(x, y, STRIKE);
     let mut z = land;
+    let village = smooth((y - 43.) / 6.)
+        * (1. - smooth((y - 85.) / 12.))
+        * (1. - smooth((x.abs() - 69.) / 11.));
+    if village > 0. {
+        z = joints.raise(z, 2., VILLAGE);
+    }
     if x < -78. && (-94.0..70.).contains(&y) {
         z = joints.raise(z, -5., WEST);
     }
@@ -117,6 +141,7 @@ pub(super) fn surface(x: f32, y: f32, land: f32) -> (f32, f32) {
         z = joints.raise(z, -5., OUTER);
     }
     let relief = smooth((x.abs() - 82.) / 14.)
+        .max(0.68 * village)
         .max(0.633 * smooth((y - 81.) / 15.))
         .max(smooth((-y - 59.) / 28.));
     let exposed = smooth((z + 4.9) / 5.) * (0.328 + 0.672 * smooth((z - 0.8) / 10.));

@@ -92,7 +92,7 @@ pub(super) fn biome(x: f32, y: f32) -> Paint {
         * smooth(
             0.65 * wave + 0.226 * seam + 0.076 * fracture + 1.18 * lee + 0.223 * split - 0.573,
         );
-    if grass > 0.022 && (x.abs() > 81. || y > 77. || y < -58.) {
+    if grass > 0.022 {
         grass *= 1. - smooth((grade_squared(x, y, z) - 0.248) / 0.942);
     }
     let rose = vec3(0.62, 0.521, 0.459) + vec3(0.042, 0.029, 0.022) * seam;
@@ -254,9 +254,72 @@ fn shelter(s: &mut Scene) {
     }
 }
 
+// Compact windward juniper alternating with drifts of flowering heather.
+// Anchor every offshoot separately so a clump can span a sloping ledge.
+fn heath(s: &mut Scene) {
+    use crate::world::{Place, blueprint::planting::Seed};
+    let mut rng = Seed(0xa32f_6d17);
+    for (x, y) in [
+        (-64., 51.),
+        (-48., 56.),
+        (-31., 52.),
+        (-16., 58.),
+        (-3., 52.),
+        (16., 51.),
+        (30., 55.),
+        (41., 50.),
+        (60., 56.),
+        (70., 53.),
+        (-39., 83.),
+        (-21., 80.),
+        (12., 84.),
+        (30., 88.),
+        (52., 85.),
+        (61., 78.),
+    ] {
+        for _ in 0..15 {
+            let a = x + rng.range(-6.3, 6.3);
+            let b = y + rng.range(-3., 3.) - 0.29 * (a - x);
+            let z = ground(a, b);
+            if grade_squared(a, b, z) > 0.88 {
+                continue;
+            }
+            let juniper = rng.range(0., 1.) < 0.29;
+            let w = rng.range(0.57, 1.71);
+            let hue = if juniper {
+                [0.229, 0.323, 0.202, 22.]
+            } else {
+                [0.406, 0.376, 0.172, 22.]
+            };
+            let h = w * if juniper { 0.754 } else { 0.389 };
+            for j in -1i16..=1 {
+                let t = f32::from(j);
+                let u = a + t * w * 0.422;
+                let v = b - t * w * 0.178 + rng.range(-0.15, 0.15);
+                let foot = Place::Skaret.footing(u, v);
+                let size = h * rng.range(0.53, 0.89);
+                let root = vec3(u, v, foot);
+                s.batch.crown(
+                    root + Vec3::Z * size * 0.226,
+                    vec3(w * 0.787, w * 0.536, size),
+                    tint(hue, rng.range(0.81, 1.22)),
+                );
+                if !juniper && j == 1 && rng.range(0., 1.) > 0.45 {
+                    s.batch.crown(
+                        root + Vec3::Z * size * 0.561,
+                        vec3(w * 0.66, w * 0.463, size * 0.41),
+                        [0.624, 0.337, 0.468, 22.],
+                    );
+                }
+            }
+        }
+    }
+}
+
 pub(super) fn build(s: &mut Scene) {
     lighthouse(s);
     beacon(s);
     paths::build(s);
     shelter(s);
+    heath(s);
 }
