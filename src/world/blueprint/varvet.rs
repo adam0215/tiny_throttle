@@ -170,7 +170,31 @@ fn window(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use frottle_flight::Course;
     use frottle_frame::Bounds;
+
+    #[test]
+    fn the_repair_bay_is_open_beside_the_glass_and_above_the_tools() {
+        let mut scene = Scene::default();
+        build(&mut scene);
+        let course = Course {
+            boxes: &scene.obstacles,
+            parts: &scene.fixtures,
+            ..Course::default()
+        };
+        let berth = |x, y, z| {
+            (boatyard::ORIGIN + Quat::from_rotation_z(boatyard::YAW) * vec3(x, y, z)).to_array()
+        };
+        let window = |x| course.clearance(berth(x, -4.6, 5.61), berth(x, -8.57, 5.61), 0.14);
+        assert_eq!(window(29.), 1.);
+        assert!((0.52..0.64).contains(&window(23.)));
+        let winch = |z| course.clearance(berth(39.1, -4.83, z), berth(42.7, -4.83, z), 0.14);
+        assert_eq!(winch(3.92), 1.);
+        assert!((0.29..0.48).contains(&winch(2.74)));
+        let welder = |z| course.clearance([-26.64, 4.2, z], [-30.59, 4.2, z], 0.14);
+        assert_eq!(welder(9.26), 1.);
+        assert!((0.3..0.6).contains(&welder(7.53)));
+    }
 
     #[test]
     fn through_lines_are_clear_with_half_a_metre_of_margin() -> Result<(), &'static str> {

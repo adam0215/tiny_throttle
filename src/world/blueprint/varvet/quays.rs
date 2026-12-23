@@ -288,11 +288,15 @@ fn tug(s: &mut Scene) {
     let size = Vec3::from_array(asset::TUGBOAT.pack.size);
     let at = vec3(-45., -81.8, 0.);
     let yaw = Quat::from_rotation_z(-0.109);
-    let center = at + Vec3::Z * (size.z * 0.5 - 1.78);
+    // Account for the rubber roller projecting beyond the fair bow.
+    let center = at + yaw * vec3(0.193841, 0., size.z * 0.5 - 1.78);
     asset::place(s, asset::TUGBOAT_ID, center, size, yaw);
-    for (x, bollard, h, sag) in [(-8.1, -57.37, 2.38, 0.87), (6., -37.63, 2.29, 0.523)] {
-        let start = at + yaw * vec3(x, 1.954, h);
-        let edge = at + yaw * vec3(x, 3.113, h + 0.288);
+    for (x, rail, bollard, h, sag) in [
+        (-8.205, 3.113, -57.37, 2.297, 0.87),
+        (5.876, 2.684, -37.63, 2.301, 0.523),
+    ] {
+        let start = at + yaw * vec3(x, 1.953, h);
+        let edge = at + yaw * vec3(x, rail, h + 0.288);
         let end = vec3(bollard, -73.72, 7.56);
         wire(s, start, edge, 0.093, OAK);
         catenary(s, edge, end, sag, 0.092, OAK);

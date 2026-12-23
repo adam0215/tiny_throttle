@@ -10,9 +10,10 @@ from pathlib import Path
 import sys
 
 from operators import controls
+from finish import Decals
 from scenery import (
     X, Y, Z, add, beam, box, cross, cylinder, export, loft, mul, parts,
-    proxy, rod, shell, sub, unit,
+    proxy, rod, shell, sub, tube, unit,
 )
 
 
@@ -168,10 +169,17 @@ def fenders():
             ]
             shell(BLACK,p,normal,[(z,r*radius) for z,r in profile],22,True)
             proxy(p,(radius*2,radius*2,0.411),normal,True)
+            # Two raised bead rings and the daub of old sidewall paint.
+            shell(IRON,p,normal,[(.221,.701*radius),(.236,.727*radius),
+                                 (.223,.771*radius)],22,True)
             for s in (-1,1):
                 q = (x+s*0.52,side*beam_,deck(x)+0.514)
-                rod(IRON,q,add(p,(0.318*s,0.,0.59*radius)),0.039,6)
+                tie = add(p,(0.318*s,0.,0.59*radius))
+                rod(IRON,q,tie,0.039,6)
                 cylinder(STEEL,q,Y,0.078,0.246,8)
+                cylinder(IRON,add(q,(0,side*.124,0)),Y,.056,.073,6)
+                tube(STEEL,[add(tie,(.081*cos(t),.042*side,.142*sin(t)))+(.019,)
+                            for t in (tau*j/10 for j in range(10))],5,closed=True)
 
     # Bow rubber stack. A braided line keeps the rolls on their saddles.
     for d in (0.,0.488):
@@ -181,6 +189,11 @@ def fenders():
             c = (8.16,2.081*s,1.121+d)
             rod(BLACK,a,b,0.289,14)
             rod(BLACK,b,c,0.271,14)
+            # Steel cheeks behind the rollers and a captive end washer.
+            rod(IRON,add(b,(-.03,0,0)),(8.829,.614*s,1.51+d),.161)
+            rod(IRON,c,(7.891,1.211*s,1.484+d),.163)
+            cylinder(IRON,c,sub(c,b),.231,.087,16)
+            cylinder(BLACK,add(c,mul(unit(sub(c,b)),.066)),sub(c,b),.118,.063,10)
             for j in range(4):
                 u = 0.18+j*0.208
                 center = add(mul(a,u),mul(b,1-u))
@@ -390,6 +403,43 @@ def railings():
         life_ring((-0.758,2.201*side,4.233),side)
 
 
+def fittings():
+    # Keep the ship's number on the flat coaming below the bridge glass.
+    for side in (-1,1):
+        middle = (2.577,side*1.854,4.193)
+        name = Decals(middle,mul(X,-side),Z)
+        name.stripe(NAVY,0,0,.931,.486)
+        name.stencil(IVORY,(0,0),"21",.337,depth=.021)
+        for z in (-.242,.242):
+            name.stripe(RED,0,z,1.21,.041,depth=.018)
+        for x in (.184,3.54):
+            tube(IVORY,[(x,side*y,z,.038) for y,z in
+                  [(1.81,4.084),(1.942,4.084),(1.974,4.12),(1.974,4.46),
+                   (1.944,4.493),(1.812,4.493)]],7)
+        # A low wire guard follows the outside of the bridge roof.
+        posts = [(.148,1.582),(1.52,1.773),(2.776,1.773),(3.897,1.556)]
+        for x,y in posts:
+            rod(IVORY,(x,y*side,6.279),(x,y*side,6.682),.028,7)
+            cylinder(IRON,(x,y*side,6.347),Z,.062,.059,10)
+        for (x,y),(u,v) in zip(posts,posts[1:]):
+            rod(IVORY,(x,y*side,6.661),(u,v*side,6.661),.028,7)
+        for x in (.22,1.409,2.68,3.901):
+            for j in range(6):
+                t = tau*j/6
+                p = (x+.258*cos(t),side*2.186,2.959+.258*sin(t))
+                cylinder(STEEL,p,Y,.027,.049,6)
+        # Guard the two working lines where they pass over the bulwark.
+        for x,y,h in [(-8.205,3.113,2.585),(5.876,2.684,2.589)]:
+            x0,x1 = x-.217,x+.217
+            for a in (x0,x1):
+                rod(IRON,(a,(y-.201)*side,h-.329),(a,y*side,h+.169),.068)
+            rod(STEEL,(x0,y*side,h-.087),(x1,y*side,h-.087),.061)
+    # A mooring warp taken up in overlapping turns on the foredeck.
+    warp = [(6.171+.61*cos(t),.326+.441*sin(t),1.85+.0061*t,.049)
+            for t in (tau*i/20 for i in range(81))]
+    tube(LINE,warp,7)
+
+
 if __name__ == "__main__":
     hull()
     fenders()
@@ -399,5 +449,6 @@ if __name__ == "__main__":
         stack(side)
     tow_gear()
     railings()
+    fittings()
     output = Path(sys.argv[1]) if len(sys.argv)>1 else Path("target/workboat.glb")
     export(output, PAINT, "Tiny Throttle shipyard model")

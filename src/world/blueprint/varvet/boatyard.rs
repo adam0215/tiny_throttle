@@ -513,7 +513,15 @@ fn lifting_rail(s: &mut Scene) {
 fn launch(s: &mut Scene) {
     let at = vec3(31.58, -10.918, 0.);
     let rot = Quat::from_rotation_z(-0.085);
-    asset::on_base(s, asset::LAUNCH_ID, at - Vec3::Z * 0.74, Vec3::ONE, rot);
+    // The outboards put the compiled centre 173 mm aft of the loft datum.
+    // Preserve the original axes for the lines tied to the deck cleats.
+    asset::on_base(
+        s,
+        asset::LAUNCH_ID,
+        at + rot * vec3(-0.172864, 0., -0.74),
+        Vec3::ONE,
+        rot,
+    );
     for (x, y, z, end) in [(-4.008, 1.801, 1.17, 26.), (3.818, 1.317, 1.42, 38.)] {
         let stem = at + rot * vec3(x, y, z);
         let post = vec3(end, -7.72, 2.394);

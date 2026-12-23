@@ -173,6 +173,9 @@ fn section(s: &mut Scene, i: i16) {
             orientation,
             Some(paint),
         );
+        if matches!((i, side), (-7..=-5, _) | (1 | 2 | 4, -1.)) {
+            dogs(s, r, side, orientation);
+        }
         let bracket = vec3(x, p.y, 0.35);
         if i % 2 == 0 {
             s.solid((bracket + Vec3::Z * 0.46).into(), [1.26, 2.31, 0.92], SLIP);
@@ -189,6 +192,48 @@ fn section(s: &mut Scene, i: i16) {
     }
 }
 
+// Removable strongbacks and jack screws hold the open runs at the correct
+// breadth until the next shell plate arrives. Seat both jaws on the web.
+fn dogs(s: &mut Scene, p: Vec3, side: f32, q: Quat) {
+    let up = q * Vec3::Z;
+    let across = q * Vec3::X;
+    let inside = -side * Vec3::Y;
+    let root = p + inside * 0.227;
+    let bracket = root + inside * 0.301;
+    s.batch
+        .oriented(bracket, vec3(0.113, 0.158, 1.543), q, OXIDE);
+    for sign in [-1., 1.] {
+        let takeup = bracket + up * (sign * 0.638);
+        let shoe = takeup - inside * 0.371;
+        s.batch
+            .oriented(takeup - inside * 0.178, vec3(0.23, 0.526, 0.194), q, IRON);
+        wire(
+            s,
+            shoe - inside * 0.19,
+            takeup + inside * 0.208,
+            0.113,
+            ZINC,
+        );
+        let head = takeup + inside * 0.191;
+        wire(s, head, head + inside * 0.068, 0.178, RUST);
+        let handle = across * 0.316 + up * sign * 0.136;
+        wire(s, head - handle, head + handle, 0.043, CRANE);
+    }
+}
+
+fn work_lamp(s: &mut Scene, at: Vec3, drop: f32) {
+    let lower = at - Vec3::Z * drop;
+    column(s, at, 0.081, 0.211, IRON);
+    wire(s, at, lower, 0.032, RUBBER);
+    column(s, lower, 0.146, 0.158, CRANE);
+    column(s, lower - Vec3::Z * 0.169, 0.102, 0.228, WARM);
+    column(s, lower - Vec3::Z * 0.291, 0.126, 0.042, IRON);
+    for dx in [-0.113, 0.113] {
+        let a = lower + Vec3::X * dx;
+        wire(s, a, a - Vec3::Z * 0.291, 0.023, IRON);
+    }
+}
+
 fn panels(s: &mut Scene, i: i16) {
     for sign in [-1., 1.] {
         let a = station(i, sign);
@@ -198,6 +243,16 @@ fn panels(s: &mut Scene, i: i16) {
                 continue;
             }
             girder(s, u, v, 0.27, IRON);
+            if level == 3 && ((-7..-3).contains(&i) || (2..4).contains(&i) && sign < 0.) {
+                let offset = vec3(0., -sign * 0.163, 0.111);
+                let a = u + offset;
+                let b = v + offset;
+                let sag = 0.449 + 0.157 * (f32::from(i) * 3.411 + sign).sin();
+                catenary(s, a, b, sag, 0.049, RUBBER);
+                if (i + i16::from(sign > 0.)) % 2 == 0 {
+                    work_lamp(s, (a + b) * 0.5 - Vec3::Z * sag, 0.337 + 0.69 * sag);
+                }
+            }
             if level >= 2 {
                 let edge = vec3(0., -sign * 0.154, 0.);
                 // Unequal flange angle on the inside of the longitudinal.

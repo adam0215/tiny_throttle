@@ -5,7 +5,8 @@ from pathlib import Path
 import sys
 
 from operators import controls
-from scenery import X, Y, Z, add, beam, box, cylinder, export, loft, parts, proxy, rod
+from finish import Decals
+from scenery import X, Y, Z, add, beam, box, cylinder, export, loft, mul, parts, proxy, rod, tube
 
 
 HYDRO = "Bottom paint@19"
@@ -175,9 +176,43 @@ def aft_deck():
         rod(BODY if i%6>1 else STRIPE,station(tau*i/24),station(tau*(i+1)/24),0.065,7)
 
 
+def fenders():
+    for side in (-1,1):
+        for x,y,z in [(-4.633,1.938,.942),(-.151,1.974,.954),(2.617,1.778,1.095)]:
+            out = side*(y+.038)
+            eye = (x-.087,side*(y+.024),z+.436)
+            tube(STRIPE,[eye+(.021,),(x,side*y,z+.122,.021),
+                         (x+.074,out,z-.09,.02)],7)
+            # Split the fender into rubber end caps and ribbed vinyl.
+            p = (x+.074,out,z-.36)
+            cylinder(STRIPE,p,Z,.094,.468,14)
+            for end in (-1,1):
+                cylinder(DARK,add(p,(0,0,.226*end)),Z,.086,.093,12)
+                cylinder(STRIPE,add(p,(0,0,.171*end)),Z,.1,.036,12)
+            cylinder(RUBBER,eye,Y,.046,.078,10)
+        # Side boards on standoffs carry the launch number.
+        at = (-.991,side*1.339,2.149)
+        box(STRIPE,at,(.749,.069,.344))
+        plate = Decals(add(at,(0,.043*side,0)),mul(X,-side),Z)
+        plate.stencil(DARK,(0,0),"04",.232)
+        for dx in (-.308,.308):
+            cylinder(STEEL,add(at,(dx,0,0)),Y,.025,.167,6)
+        # The radar and searchlight plinths tie into the roof ribs.
+        box(RUBBER,(1.631,side*.989,3.281),(.185,.21,.169))
+        tube(STEEL,[(x,side*1.363,z,.029) for x,z in
+             [(-1.288,2.986),(-1.203,3.137),(-1.139,3.164),
+              (1.831,3.164),(1.898,3.122),(1.941,3.009)]],7)
+        for x in (-.448,.691):
+            rod(STEEL,(x,side*1.326,3.061),(x,side*1.363,3.164),.031)
+    for y in (-.552,.552):
+        rod(STEEL,(-2.914,y,.981),(-2.512,y,1.363),.032)
+        rod(RUBBER,(-2.512,y,1.363),(-1.969,y,1.363),.036)
+
+
 if __name__ == "__main__":
     hull()
     pilothouse()
     aft_deck()
+    fenders()
     output=Path(sys.argv[1]) if len(sys.argv)>1 else Path("target/launch.glb")
     export(output, PAINT, "Tiny Throttle pilot launch")
