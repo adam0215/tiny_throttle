@@ -15,12 +15,14 @@ HULL, CREAM, BLACK, COPPER = "Hull@26", "Linen@4", "Tar@7", "Copper oxide@19"
 TEAK, OAK, SEA, RAIL = "Teak@17", "Oak@17", "Aquamarine@4", "Alloy@10"
 GLASS, ROPE, RED, LAMP = "Glass@15", "Hemp@17", "Safety@4", "Lantern@2"
 NAVY, NET = "Canvas@4", "Twine@7"
+WINDOW = "Bridge@29"
 PAINT = {
     HULL: (29, 89, 92), CREAM: (238, 226, 203), BLACK: (30, 30, 32),
     COPPER: (145, 53, 32), TEAK: (145, 79, 45), OAK: (204, 157, 96),
     SEA: (67, 144, 145), RAIL: (179, 179, 168), GLASS: (35, 83, 96),
     ROPE: (186, 152, 108), RED: (238, 82, 28), LAMP: (243, 204, 129),
     NAVY: (30, 56, 84), NET: (45, 99, 78),
+    WINDOW: (31, 78, 88),
 }
 
 

@@ -4,7 +4,7 @@ from math import cos, sin, tau
 from finish import Decals
 from fishing import (
     X, Y, Z, BLACK, COPPER, CREAM, GLASS, HULL, LAMP, NAVY, NET, OAK,
-    RAIL, RED, ROPE, SEA, TEAK, add, beam, box, cylinder, hull, line, loft,
+    RAIL, RED, ROPE, SEA, TEAK, WINDOW, add, beam, box, cylinder, hull, line, loft,
     mul, parts, plate, proxy, ring, rod, save, shell, sub, tube, unit,
 )
 
@@ -29,11 +29,68 @@ def glazing(a, b, rise):
     for outer,inner,material in zip(paths,paths[1:],(CREAM,TEAK,RAIL,BLACK)):
         for i in range(len(outer)):
             parts[material].face((outer[i-1],outer[i],inner[i],inner[i-1]))
-    parts[GLASS].face(paths[-1])
+    parts[WINDOW].face(paths[-1])
+    reveal = [add(p, mul(outward, -0.051)) for p in paths[-1]]
+    for j in range(len(reveal)):
+        parts[TEAK].face((paths[-1][j-1], paths[-1][j], reveal[j], reveal[j-1]))
     rod(CREAM,point(0,-0.01,0),point(0,1.015,0),0.065,8)
     if a[0]>2.52:
         rod(BLACK,point(0.39,1.05,0.095),point(0.66,0.27,0.092),0.016,6)
         rod(BLACK,point(0.63,0.64,0.093),point(0.69,0.17,0.093),0.024,6)
+
+
+def wheelhouse():
+    """The sight line through the raked windows crosses the wheel and binnacle."""
+    loft(TEAK, (2.24, 0., 0.), [(2.14, 0.323, 1.034, 0.),
+                               (2.35, 0.36, 1.107, 0.)], 0.119)
+    loft(BLACK, (2.24, 0., 0.), [(2.35, 0.373, 1.108, 0.),
+                                (2.38, 0.373, 1.108, 0.)], 0.129)
+    # Turned spokes on a lightly inclined steering column.
+    hub = (1.84, -0.173, 2.441)
+    axis = unit((-1., 0., 0.39))
+    rod(RAIL, (2.09, -0.173, 2.344), hub, 0.041)
+    ring(hub, axis, 0.238, 0.019, TEAK)
+    cylinder(RAIL, hub, axis, 0.058, 0.077)
+    for k in range(8):
+        a = tau * (k + 0.26) / 8
+        radial = (-axis[2] * sin(a), cos(a), axis[0] * sin(a))
+        rod(RAIL, hub, add(hub, mul(radial, 0.24)), 0.012, 6)
+        rod(TEAK, add(hub, mul(radial, 0.232)), add(hub, mul(radial, 0.278)), 0.018, 6)
+    shell(RAIL, (2.30, -0.27, 2.38), Z,
+          [(0., 0.108), (0.084, 0.098), (0.11, 0.123), (0.13, 0.108)], 16)
+    shell(GLASS, (2.30, -0.27, 2.51), Z, [(0., 0.105), (0.053, 0.08), (0.069, 0.)], 16)
+    # Two throttles, a hooded chart plotter and its swivelling bracket.
+    for j in range(2):
+        tip = (2.074 + j * 0.036, -0.734 - j * 0.055, 2.537)
+        rod(RAIL, (2.14, tip[1], 2.37), tip, 0.012, 7)
+        cylinder((RED, BLACK)[j], tip, Y, 0.033, 0.048, 8)
+    rod(BLACK, (2.21, 0.56, 2.37), (2.18, 0.54, 2.53), 0.036)
+    box(BLACK, (2.15, 0.54, 2.59), (0.09, 0.428, 0.282))
+    box(SEA, (2.102, 0.54, 2.59), (0.013, 0.387, 0.234))
+    box(BLACK, (2.05, 0.54, 2.724), (0.174, 0.421, 0.017))
+
+    # Padded pilot chair and belted head rest. The cabin floor is just below
+    # the tops of the coamings. Use a dark headliner for bounce and parallax.
+    cylinder(RAIL, (1.13, -0.18, 2.24), Z, 0.056, 0.163)
+    loft(NAVY, (1.13, -0.18, 0.), [(2.3, 0.25, 0.25, 0.), (2.38, 0.26, 0.27, 0.)], 0.098)
+    loft(NAVY, (0.928, -0.18, 0.), [(2.33, 0.07, 0.26, 0.),
+                                   (2.731, 0.069, 0.245, 0.),
+                                   (2.799, 0.044, 0.19, 0.)], 0.037)
+    box(OAK, (0.957, -0.18, 2.68), (0.109, 0.501, 0.053))
+    for y in (-0.067, -0.293):
+        rod(RAIL, (0.915, y, 2.774), (0.915, y, 2.851), 0.012, 7)
+    loft(BLACK, (0.915, -0.18, 0.), [(2.838, 0.063, 0.168, 0.),
+                                    (2.94, 0.058, 0.148, 0.)], 0.055)
+    box(TEAK, (1.037, 0., 3.03), (3.17, 2.381, 0.038))
+    for y in (-0.74, 0.74):
+        rod(OAK, (-0.42, y, 2.971), (2.527, y, 2.971), 0.025, 8)
+        for x in (-0.41, 2.521):
+            rod(RAIL, (x, y, 2.965), (x, y, 3.03), 0.022, 6)
+    # Headset radio and curled cable hang from the aft panel.
+    box(BLACK, (-0.456, 0.44, 2.934), (0.243, 0.415, 0.157))
+    box(LAMP, (-0.327, 0.51, 2.934), (0.018, 0.148, 0.043))
+    line((-0.41, 0.27, 2.87), (-0.45, 0.04, 2.789), 0.211, 0.013, BLACK)
+    box(NAVY, (-0.45, 0.051, 2.806), (0.073, 0.091, 0.143))
 
 
 def bridge():
@@ -49,6 +106,7 @@ def bridge():
               (1.403,-1.207), (2.318,-1.207)]
     for i,b in enumerate(lights):
         glazing(lights[i-1],b,0.105)
+    wheelhouse()
     loft(CREAM,c,[(3.043,1.956,1.431,0.),(3.136,2.117,1.512,0.),(3.178,2.09,1.49,0.)],0.409)
     loft(HULL,c,[(3.137,2.144,1.534,0.),(3.231,2.121,1.504,0.),(3.272,2.039,1.45,0.)],0.437)
     loft(CREAM,c,[(3.257,2.029,1.449,0.),(3.345,1.905,1.337,0.),(3.4,1.456,0.939,0.)],0.435)
