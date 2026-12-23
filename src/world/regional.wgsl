@@ -293,3 +293,27 @@ fn fixed_finish(s:Surface,id:u32)->vec4f{
 @fragment fn tiles(s:Surface)->@location(0) vec4f{return fixed_finish(s,19u);}
 @fragment fn cladding(s:Surface)->@location(0) vec4f{return fixed_finish(s,22u);}
 @fragment fn glazing(s:Surface)->@location(0) vec4f{return fixed_finish(s,11u);}
+
+// A thin sheet in front of actual geometry. Ordinary sealed windows still
+// use the opaque finish, as do the lower-resolution probe captures. Source
+// alpha encodes Fresnel loss plus extinction on the path through the glass.
+fn pane(s:Surface,inside:bool)->vec4f{
+    let edit=LIVE && flight.finish.w>=0. && flight.selected.x==11u;
+    let tint=linear_rgb(select(s.color.rgb,flight.finish.rgb,edit));
+    let delta=s.point-flight.eye_showcase.xyz;
+    let ray=normalize(delta);
+    let n=normalize(s.normal)*select(1.,-1.,inside);
+    let cos_i=saturate(dot(-ray,n));
+    let rough=select(flight.palette[11].x,flight.finish.w,edit);
+    let fres=fresnel(cos_i,vec3f(0.042)).x;
+    let absorption=select(0.195,0.11,inside)/max(0.51,cos_i);
+    let alpha=fres+(1.-fres)*absorption;
+    let r=reflect(ray,n);
+    let sky=textureSampleLevel(dome,linear_filter,r,rough*3.).rgb;
+    let light=mix(radiance(s.point,r,rough),sky,0.44*smoothstep(-0.4,0.6,r.z));
+    let haze=tint*(0.14+bounce(s.point+0.12*n,n));
+    let color=mix(haze,light,fres/alpha);
+    return vec4f(mist(color,ray,length(delta)),alpha);
+}
+@fragment fn inside_pane(s:Surface)->@location(0) vec4f{return pane(s,true);}
+@fragment fn outside_pane(s:Surface)->@location(0) vec4f{return pane(s,false);}

@@ -160,6 +160,7 @@ pub struct World {
     solid: wgpu::RenderPipeline,
     finishes: Option<mesh::Finishes>,
     foliage: wgpu::RenderPipeline,
+    panes: [wgpu::RenderPipeline; 2],
     horizon: wgpu::RenderPipeline,
     hills: wgpu::RenderPipeline,
     earth: wgpu::RenderPipeline,
@@ -280,6 +281,7 @@ impl World {
         let finishes = (fixed.is_none() || settings.place != Place::Blueprint)
             .then(|| mesh::FINISHES.map(|(_, name)| pass("mesh", name)));
         let foliage = pass("branch", "foliage");
+        let panes = [pass("mesh", "inside_pane"), pass("mesh", "outside_pane")];
         let horizon = pass("screen", "landscape");
         let hills = pass("ridge", "peaks");
         let earth = pass("relief", "soil");
@@ -403,6 +405,7 @@ impl World {
             solid,
             finishes,
             foliage,
+            panes,
             hills,
             earth,
             grass,
@@ -715,6 +718,7 @@ impl World {
         if let Some([width, height]) = viewport {
             pass.set_viewport(0., 0., width, height, 0., 1.);
         }
+        let mut glass = None;
         if !view.showcase && self.profile_mask & 1 != 0 {
             pass.set_pipeline(&self.solid);
             pass.set_bind_group(0, &self.data, &[]);
@@ -726,7 +730,7 @@ impl World {
             } else if self.settings.debug == 7 {
                 self.collisions.draw(&mut pass);
             } else {
-                self.maps.scene.draw_visible(
+                glass = self.maps.scene.draw_visible(
                     queue,
                     &mut pass,
                     view,
@@ -769,6 +773,10 @@ impl World {
             pass.set_pipeline(&self.aircraft);
             pass.set_bind_group(0, &self.data, &[]);
             self.craft.draw(&mut pass, view.fpv && !view.showcase);
+        }
+        if let Some(range) = glass {
+            pass.set_bind_group(0, &self.data, &[]);
+            self.maps.scene.draw_panes(&mut pass, range, &self.panes);
         }
         drop(pass);
         if self.profile_mask & 32 != 0 {
@@ -884,13 +892,15 @@ fn pipeline(
     let capture = fragment.is_some() && layout.is_none();
     let buffers = mesh::layouts();
     let aircraft = matches!(vertex, "craft" | "cast_key" | "cast_sun");
+    let inside = matches!(fragment, Some(("inside_pane", _)));
+    let pane = inside || matches!(fragment, Some(("outside_pane", _)));
     let parts = [Some(mesh::model::layout())];
     let hills = [Some(terrain::layout())];
     let earth = [Some(land::layout())];
     let vegetation = [Some(meadow::layout())];
     let targets = [fragment.map(|(_, format)| wgpu::ColorTargetState {
         format,
-        blend: aircraft.then_some(wgpu::BlendState::ALPHA_BLENDING),
+        blend: (aircraft || pane).then_some(wgpu::BlendState::ALPHA_BLENDING),
         write_mask: wgpu::ColorWrites::ALL,
     })];
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -915,11 +925,13 @@ fn pipeline(
             },
         },
         primitive: wgpu::PrimitiveState {
-            cull_mode: (!matches!(vertex, "ridge" | "meadow")).then_some(if capture && !screen {
-                wgpu::Face::Front
-            } else {
-                wgpu::Face::Back
-            }),
+            cull_mode: (!matches!(vertex, "ridge" | "meadow")).then_some(
+                if inside || capture && !screen {
+                    wgpu::Face::Front
+                } else {
+                    wgpu::Face::Back
+                },
+            ),
             ..Default::default()
         },
         depth_stencil: (!matches!(
@@ -939,7 +951,7 @@ fn pipeline(
         ))
         .then_some(wgpu::DepthStencilState {
             format: wgpu::TextureFormat::Depth32Float,
-            depth_write_enabled: Some(!screen),
+            depth_write_enabled: Some(!screen && !pane),
             depth_compare: Some(depth.comparison()),
             bias: if fragment.is_none() {
                 wgpu::DepthBiasState {

@@ -252,7 +252,7 @@ impl Surface {
     // Imported models, gables and collision proxies can have open passages.
     fn panel(self) -> Option<Panel> {
         let thin = self.size.min_element();
-        if self.shape != Shape::Block || thin < 0.045 {
+        if self.shape != Shape::Block || self.paint[3] == PANE || thin < 0.045 {
             return None;
         }
         let [a, b] = if thin == self.size.x {
@@ -349,15 +349,20 @@ pub(super) const FINISHES: [(f32, &str); 9] = [
     (15., "glazing"),
 ];
 pub(super) type Finishes = [wgpu::RenderPipeline; FINISHES.len()];
+pub(super) const PANE: f32 = 29.;
 
 #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord)]
 enum Pass {
     General,
     Surface(usize),
     Foliage,
+    Pane,
 }
 
 fn family(s: Surface) -> Pass {
+    if s.paint[3] == PANE {
+        return Pass::Pane;
+    }
     if matches!(s.shape, Shape::Leaves | Shape::Needles) {
         return Pass::Foliage;
     }
@@ -503,7 +508,7 @@ impl Geometry {
         view: &super::View,
         foliage: &wgpu::RenderPipeline,
         finishes: Option<&Finishes>,
-    ) {
+    ) -> Option<(usize, u32)> {
         let mut f = Frustum::new(view.vp.transpose().to_cols_array_2d(), view.eye.to_array());
         f.cover(&self.panels);
         let mut scratch = self.scratch.borrow_mut();
@@ -519,7 +524,7 @@ impl Geometry {
         let free = remaining.len();
         let used = scratch.len() - free;
         if used == 0 {
-            return;
+            return None;
         }
         queue.write_buffer(
             &self.visible,
@@ -529,7 +534,7 @@ impl Geometry {
         self.bind(pass, &self.visible);
         let mut offset = 0;
         let mut active = Pass::General;
-        for group in &self.groups {
+        for (index, group) in self.groups.iter().enumerate() {
             let counts = group.visible.get();
             if counts == [0, 0] {
                 continue;
@@ -543,10 +548,30 @@ impl Geometry {
                         }
                     }
                     Pass::Foliage => pass.set_pipeline(foliage),
+                    Pass::Pane => return Some((index, offset)),
                 }
                 active = group.pass;
             }
             group.draw(pass, &mut offset, counts);
+        }
+        None
+    }
+
+    // The transparent tail shares the same visibility result and upload.
+    // A convex cabin needs just two winding orders, even during a roll.
+    pub(super) fn draw_panes(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        (first, start): (usize, u32),
+        panes: &[wgpu::RenderPipeline; 2],
+    ) {
+        self.bind(pass, &self.visible);
+        for pipeline in panes {
+            pass.set_pipeline(pipeline);
+            let mut offset = start;
+            for group in self.groups.iter().skip(first) {
+                group.draw(pass, &mut offset, group.visible.get());
+            }
         }
     }
 
@@ -581,6 +606,23 @@ impl Geometry {
 mod tests {
     use super::*;
     use glam::camera::rh::view;
+
+    #[test]
+    fn a_full_height_display_window_cannot_hide_its_contents() {
+        let mut batch = Batch::default();
+        let size = Vec3::new(0.06, 6., 3.);
+        batch.block(Vec3::ZERO, size, [0.12, 0.21, 0.31, PANE]);
+        batch.block(Vec3::Z * 4., size, [0.32, 0.41, 0.19, 17.]);
+        let [glass, wall] = batch
+            .surfaces()
+            .collect::<Vec<_>>()
+            .try_into()
+            .ok()
+            .unwrap_or_else(|| unreachable!());
+        assert!(family(glass) == Pass::Pane && glass.panel().is_none());
+        assert!(family(wall) != Pass::Pane && wall.panel().is_some());
+        assert!(family(glass) > Pass::Foliage);
+    }
 
     #[test]
     fn only_opaque_panels_occlude_the_authored_sight_lines() {

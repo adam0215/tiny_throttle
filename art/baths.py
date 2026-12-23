@@ -14,6 +14,7 @@ RED = 'Rescue orange@0'
 DARK = 'Blackened timber@26'
 IRON = 'Cast iron@19'
 GLASS = 'Storm glass@15'
+CLEAR = 'Cabin panes@29'
 LAMP = 'Cabin light@16'
 ZINC = 'Galvanised@9'
 ROOF = 'Clay tile@23'
@@ -22,7 +23,7 @@ PALETTE = {
     TAR:(89,66,49), PINE:(175,135,90), WHITE:(236,227,209), BLUE:(103,152,170),
     GREEN:(56,88,81), RED:(223,74,42), DARK:(58,60,55), IRON:(61,68,71),
     GLASS:(38,65,84), LAMP:(253,210,127), ZINC:(161,165,170), ROOF:(153,72,48),
-    RUBBER:(31,36,39),
+    RUBBER:(31,36,39), CLEAR:(31,78,88),
 }
 
 
@@ -165,7 +166,7 @@ def side_wall(width,depth,height,sign,bathing):
         y = (depth+window)*.5*j
         fixture(wall,(x,y,(bottom+top)*.5),(.157,depth-window,top-bottom))
         box(trim,(x+.092*sign,window*j,(bottom+top)*.5),(.149,.111,top-bottom+.121))
-    fixture(GLASS,(x,0.,(top+bottom)*.5),(.061,2*window,top-bottom))
+    fixture(CLEAR,(x,0.,(top+bottom)*.5),(.014,2*window,top-bottom))
     for y in (-window/3,window/3):
         box(trim,(x,y,(bottom+top)*.5),(.152,.065,top-bottom))
     for z in [bottom,top]:

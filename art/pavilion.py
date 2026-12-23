@@ -16,6 +16,7 @@ WOOD = 'Oak@17'
 TILES = 'Clay@23'
 LEAD = 'Flashing@9'
 GLASS = 'Glazing@15'
+CLEAR = 'Sea windows@29'
 LAMP = 'Milk glass@2'
 CANVAS = 'Canvas@4'
 WHITE = 'Sailcloth@4'
@@ -23,6 +24,7 @@ PAINT = {
     OCHRE: (206,137,67), CREAM: (230,223,197), GREEN: (31,74,63),
     WOOD: (131,88,56), TILES: (157,62,42), LEAD: (68,72,72),
     GLASS: (52,72,85), LAMP: (243,198,132), CANVAS: (37,91,78), WHITE: (237,218,180),
+    CLEAR: (31,78,88),
 }
 
 
@@ -48,7 +50,7 @@ def walls():
                     box(CREAM,(x,side*3.568,z),(.271,.373,.161))
             for j in range(3):
                 x = end*(2.143 + j*1.904)
-                box(GLASS,(x,side*3.515,1.946),(1.718,.052,2.252))
+                box(CLEAR,(x,side*3.515,1.946),(1.718,.014,2.252))
                 for k in (-1,0,1):
                     box(CREAM,(x+.566*k,side*3.55,1.949),(.047,.132,2.109))
                 for z in (1.846,2.53):

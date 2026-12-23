@@ -66,7 +66,7 @@ impl Reflections {
             let size = surface.size;
             let tag = surface.paint[3];
             let weight = match tag {
-                15. => 3.25,
+                15. | 29. => 3.25,
                 3. | 5. | 10. | 19. => 1.4,
                 6. | 17. | 18. | 20. | 23. | 26. | 28. => 0.48,
                 _ => 0.,

@@ -209,6 +209,7 @@ impl Solid {
             half: size * 0.5,
             opacity: match tag {
                 15. => 0.24,
+                29. => 0.12,
                 22. => 0.39,
                 27. => 0.18,
                 _ => 1.,
