@@ -1,21 +1,31 @@
-# Blueprint scenery
+# Scenery and rendering
 
-- Place scenery in `blueprint.rs` at load time. Use metres, +X forward, +Y left and +Z up. Sizes are full extents.
-- Use `Scene::solid` for a box with a matching collision surface. Use `trim` or `Batch::cylinder` for decoration. For a hittable cluster, derive one axis-aligned `collider` from its dimensions. Keep small ground cover passable.
-- Reuse the unit meshes in `mesh.rs`. Cylinders start along local Z and accept nonuniform scale and rotation. Static instances automatically enter the sun bake. Append moving parts separately so their shadows stay out of the atlas.
-- Check the launch lane with `cargo test --features native --lib world::`. Add `-- --include-ignored` on a Mac with Metal to exercise the bake and draw passes.
+Read [environment principles](../../environments.md) for composition. Keep authored properties in the location and rendering shared by the game and Studio. Build static geometry, textures and visibility data before flight. Keep the draw path free of allocations, reads from disk and GPU waits.
 
-## Lighting
+## Author a location
 
-- Change authored defaults in `settings.rs`. Flight specializes its shader at launch. Studio keeps live uniforms. Test both with `cargo fly --capture` and `cargo studio proof 'workspace lighting; bake final'`.
-- Keep `Uniforms` and WGSL `Flight` in sync. Bindings live in `lighting.rs`. Use `blueprint.wgsl` for paint and floor markings, `materials.wgsl` for shared BRDFs, `transport.wgsl` for baked illumination, `environment.rs` for probe captures and `bloom.rs` for linear resolve and display. Mirror new shader files in `shader_files!` so Studio watches the same source as flight. Perspective depth is reversed. Shadow comparisons use conventional depth.
-- `bake_data.rs` resolves visibility, bounce, contacts and the floor composite independently. Bump the relevant stage key on algorithm changes and check downstream keys. Height samples follow a quadratic distribution. Refined bricks use explicit indirection near geometry. Keep grid extents aligned with WGSL `field_uv`.
-- With 4× MSAA the scene resolves to RG11B10 unsigned HDR if the adapter supports filtering, blending and multisample resolve. Set `TT_HDR=16` to compare against the RGBA16F fallback. Check the same gallery view and the GPU bloom and post tail in each mode.
-- Run `cargo fly --profile` for paired GPU timings. Run `scripts/check-lighting` without concurrent builds for six budget checks. Use `scripts/check-astc` with an external astcenc to evaluate material packing.
+- Start in `blueprint/{varvet,appelbacken,skaret}.rs` or `blueprint.rs` for the training course. `places.rs` connects `Place` to launches, shots, probes, lighting, water and the playable `Site`.
+- Use metres, full extents, +X forward, +Y left and +Z up. `Scene::solid`, `obb`, `pillar` and `limb` pair shapes with contacts. `Scene::group` transforms the whole assembly. Reserve `trim` and direct batch calls for details a drone can brush through.
+- Author elevation in `ground` and turf colour and density in `biome`. Anchor props with `Place::footing` at their final XY to match flight triangles between grid points. Keep `Place::pitch` in metres across flight, shore and terrain. `land.rs` draws that grid, `land/drainage.rs` traces runoff, `terrain.rs` extends the horizon and `meadow.rs` places ground cover.
+- Follow the [glTF guide](../../art/README.md) for mesh generation, proxy naming and baking. Append packs to `mesh/asset.rs` without reordering saved IDs. Run `scripts/check-models`. For new primitive shapes, update `mesh/profiles.rs` and `scene_packet.rs` together.
+
+## Render and bake
+
+- `Paint` stores sRGB and a finish tag. Use `regional.wgsl` for surface response, `materials.wgsl` for shared BRDFs and `surfaces.rs` for procedural layers. Preserve normal variance and coverage when filtering [surface scans](scans/README.md) and foliage.
+- Use tag 15 for reflective windows on sealed buildings. Tag 29 draws transparent panes after opaque geometry. Build a real interior, frame and separate contact for closed glass.
+- `water/shore.rs` prepares the shoreline. `water.rs` generates the shader spectrum from `WaterField` in [flight](../../crates/flight/src/water.rs). Change physical waves there. Keep displacement, phase and refraction aligned with `water.wgsl`. Check low passes and water contacts together.
+- `settings.rs` supplies defaults. `bake_data.rs` caches stages independently. Bump affected keys and verify downstream invalidation. Match probe grids and refined bricks to `transport.wgsl`. Use `environment.rs` for static probes and `mesh/reflections.rs` for planar silhouettes.
+- Register shaders in `shader_files!` in [world.rs](../world.rs). Match Rust `Uniforms` to WGSL `Flight` and bindings in `lighting.rs`. Camera depth is reversed. Shadow depth is conventional.
+
+## Verify the change
+
+- Add clearance sweeps through gaps and into obstacles beside the location. Run `cargo test --locked --features native --lib world::`. Add `-- --include-ignored` on Metal for bake and draw tests.
+- Compare `TT_WORLD=appelbacken cargo fly --gallery grass` with `cargo studio proof 'world appelbacken; shot grass'`. Check motion with `TT_WORLD=skaret cargo fly --stability tide`. Use the same named shot and lighting across revisions.
+- Record with `TT_WORLD=varvet cargo fly --sequence`. Append the saved `target/varvet-flight.track` path to replay the same camera motion. See [graphics checks](../../AGENTS.md#graphics-checks) for paired runs across worlds.
+- [Studio](../../crates/studio/README.md) reloads geometry and WGSL. Restart for terrain functions, launches, probe defaults, catalogues, packet formats or pipeline layouts. Test flight's specialized shader and Studio's live uniforms.
+- `TT_WORLD=varvet cargo fly --bake final` prepares CPU stages and verifies reuse from disk. Profile with `TT_WORLD=varvet cargo fly --profile` and use the [frame budget](../../AGENTS.md) without concurrent builds.
+- When a sound source moves, update `blueprint/ambience.rs` and check `TT_WORLD=varvet cargo fly --listen hall`.
 
 ## Aircraft
 
-- Run `cargo studio render -38 23 1.22` for a repeatable comparison in `target/model.png`. Use `cargo studio get` and `cargo studio capture` to check a live reload. [Studio commands](../../crates/studio/README.md).
-- Start with `mesh/airframe.rs`. Use `mesh/forms.rs` to loft counterclockwise sections in millimetres. Aircraft coordinates share the flight frame. Convert physical dimensions from `Freestyle` at the model boundary.
-- Keep fixed windings separate from the spinning bells in `mesh/rotor.rs`. Signed shaft indices run from 1 to 4 in flight motor order. Draw opaque parts first, then lenses and transparent rotor envelopes. The last two front propeller assemblies are the FPV range.
-- Pair swatch classes with `craft.wgsl`. Avoid per-frame rebuilds. The studio key shadow bakes once per revision and excludes the moving blades and glass.
+Start in `mesh/airframe.rs`. Convert `Freestyle` dimensions at the boundary. Loft counterclockwise sections in millimetres with `mesh/forms.rs`. Match finishes to `craft.wgsl`. Keep fixed windings separate from spinning bells in `mesh/rotor.rs`. Signed shaft indices run from 1 to 4 in flight motor order. Draw opaque parts before lenses and rotor envelopes. The last two front assemblies form the FPV range. Compare `cargo studio render -38 23 1.22` with `cargo fly --capture`.

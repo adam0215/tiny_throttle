@@ -12,7 +12,8 @@ Use `frottle-` for engine packages and `frottle_` for their Rust imports. Keep t
 | Controller reports, audio or SQLite | `crates/workers/src/devices.rs` or `storage.rs` | `cargo test -p frottle-workers --features native` |
 | Bindings and arming | `src/controls.rs` and `src/session.rs` | `cargo test --features native --bin tiny_throttle` |
 | Camera, HUD and diagnostics | `src/camera.rs`, `src/hud.rs`, `src/metrics.rs` | `cargo fly --capture` |
-| World design and flight lines | [Environment principles](environments.md) and [scenery guide](src/world/AGENTS.md) | `cargo fly --capture` |
+| World design and flight lines | [Environment principles](environments.md) and [scenery guide](src/world/AGENTS.md) | `cargo test --features native --lib world::` |
+| Scenery meshes and LODs | [Model pipeline](art/README.md) and `src/world/mesh/asset.rs` | `scripts/check-models` |
 | Geometry and shaders | [Scenery guide](src/world/AGENTS.md) | `cargo fly --capture` |
 | Rune menu | `src/menu.rs` and `crates/overlay/src/panel.rs` | `cargo test -p frottle-overlay --features native` |
 | Mac host, SDL3 or wgpu | `src/host.rs` | `cargo fly --window-test` |
@@ -33,18 +34,28 @@ The dependency allowlist lives in `scripts/check-boundaries`. Update policy and 
 
 ## Graphics checks
 
+The Finder launcher and `cargo fly` both use the release profile. For a faster edit loop, use `cargo run --locked --features native -- --gallery` or Studio. Keep release builds for timing.
+
 The game uses the window’s native pixel density. The offscreen benchmark renders at 2560 × 1440 with 4× MSAA. Each lap discards 60 warmup frames and measures 600 frames, including simulation, rendering, HUD and GPU completion. The mean and p95 must each fit 14.29 ms. The frame budget excludes physical input and display latency.
 
 | Check | Command |
 | --- | --- |
+| Render a named world view | `TT_WORLD=varvet cargo fly --gallery hall` |
+| Record a fixed flight and independent timing lap for each world | `scripts/check-environments baseline` |
+| Compare the same camera tracks after a change | `scripts/check-environments revision --against baseline` (optionally `--world skaret`) |
+| Hear the scene from a named camera | `TT_WORLD=appelbacken cargo fly --listen stream` |
 | Prepare and verify lighting caches | `cargo fly --bake final` or `cargo fly --bake quick 32 16` (azimuth and elevation in degrees) |
 | Capture FPV, chase, menu and crash views | `cargo fly --capture` |
 | Reproject a fixed eye through subpixel shifts, yaw and roll | `TT_WORLD=skaret cargo fly --stability tide` or any gallery shot. JSON lines report 8-bit luma error and the share beyond all four neighbouring taps by more than 8 levels. The residual PNG marks these excursions in red and resampling error in green. |
-| Profile GPU stages | `cargo fly --profile` |
+| Profile CPU encoding, visible mesh counts and GPU stages | `TT_WORLD=varvet cargo fly --profile` |
 | Compare runway light sampling over six runs | `scripts/check-lighting` |
 | Repeat ten laps on one device | `TT_LAPS=10 cargo fly --bench && cargo lab budget target/frames.json` |
-| Test the presentation surface and audio | `cargo fly --window-test` |
+| Test world selection, presentation and audio | `TT_WORLD=varvet cargo fly --window-test` |
 
-The window test uses scripted inputs and samples 120 paced intervals after warmup. Set `TT_GROUNDED=1` for the stationary chase view. Set `TT_LOW_LATENCY=1` to compare two Metal drawables against the default three.
+The window test uses fresh in-memory settings and selects the requested world through the menu. It advances the script at 60 simulation frames per second and reports 120 real submission intervals after warmup. The compositor may accept frames faster than it displays them. Use `--bench` to measure through GPU completion. Set `TT_GROUNDED=1` for a stationary chase view or `TT_LOW_LATENCY=1` to compare two Metal drawables against three.
 
-Offscreen options include `TT_BLOOM=0`, `TT_REFLECTION=0/1/2` (off, single, local), `TT_TONE=0/1/2` (Khronos Neutral, analytic AgX, Tony McMapface), and `TT_STOCHASTIC=0/1` (filtered sum, fixed importance sample). `TT_DEBUG=1` through `8` shows albedo, normals, roughness, indirect lighting, sunlight, probes, collision shapes or LOD.
+Use fresh run names for comparisons. Inspect `target/flights/<run>/<world>/` for the track, contact sheet, measurements and budget verdict. The script keeps failed budgets available for diagnosis. Run `cargo lab budget` on each `frames.json` for a blocking check.
+
+Repeat the flight budget separately with `TT_WORLD=blueprint`, `varvet`, `appelbacken` and `skaret`. Keep the foreground game and other GPU work closed during timing. Omit the camera name after `--gallery` to render all [named views](src/world/places.rs) in that location.
+
+Offscreen options include `TT_BLOOM=0`, `TT_REFLECTION=0/1/2` (off, single, local), `TT_TONE=0/1/2` (Khronos Neutral, analytic AgX, Tony McMapface), and `TT_STOCHASTIC=0/1` (filtered sum, fixed importance sample). Compare `TT_WATER=0/1/2` (flat, optical, planar) and `TT_OCCLUSION=0/1` (frustum alone or with opaque panels). `TT_DEBUG=1` through `8` shows albedo, normals, roughness, indirect lighting, sunlight, probes, collision shapes or LOD.

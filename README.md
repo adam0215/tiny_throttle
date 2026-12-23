@@ -2,9 +2,20 @@
 
 A freestyle FPV drone simulator for Apple Silicon Macs, written in Rust.
 
-Fly a five-inch quad through the gates, towers and open decks of Blueprint. Practice a power loop, save a launch point and retry a line without worrying about battery life.
+Fly a five-inch quad in Acro mode. Pick a launch point, find a gap and save the line you want to practise. Battery life is unlimited.
 
-![First-person flight through the illuminated gates of Blueprint](media/blueprint.png)
+![The assembly hall, orchard and coast in Tiny Throttle](media/worlds.jpg)
+
+## Worlds
+
+Open **Worlds** in the main menu. Each location has three launches and a separate slot for a saved position.
+
+| Location | Try this line |
+| --- | --- |
+| **Varvet** | Leave the assembly hall through the light shafts, follow the crane rails and dive into the dry dock. |
+| **Äppelbacken** | Skim the orchard, thread the barn and carry speed onto the disused circuit. |
+| **Skäret** | Follow the timber promenade, drop below the boathouses and emerge over open water. |
+| **[Blueprint](media/blueprint.png)** | Use the illuminated gates, open decks and tower to tune rates and repeat manoeuvres. |
 
 ## Drone and flight controller
 
@@ -15,21 +26,23 @@ Fly a five-inch quad through the gates, towers and open decks of Blueprint. Prac
 
 ## Flight physics
 
-- **Prop wash** — Descending into the quad’s own wake disrupts lift unevenly across the four rotors. Flying sideways reduces the effect.
-- **Ground effect** — An upright quad gains lift within two propeller diameters of the surface below it.
+- **Prop wash** — The quad can re-enter its own wake on recovery from a dive. Rotor load, descent speed and crossflow determine how strongly the wake disturbs lift.
+- **Ground effect** — Each rotor samples its own clearance. Close to a slope or a roof edge, one side of the quad can gain more lift than the other.
 - **Directional drag** — Air resistance varies with speed and the quad’s orientation, so a dive feels different from a sideways slide.
 - **Impact velocity** — You can skim a wall during a fast dive. Only the speed into the wall counts towards a crash.
+- **Moving water** — The renderer, collision sweeps and spatial audio share the same wave spectrum and shoreline. An incoming crest can reach a low propeller even with the sticks centred.
 
 ## Graphics
 
-- **Adaptive probe volumes** — The final lighting bake refines a coarse grid with probes spaced 50 cm apart near structures.
-- **Parallax-corrected reflection probes** — A spatial index selects which of six local cubemaps to sample. The renderer skips blending when a single probe fully covers a pixel.
-- **Directional lightmaps and bent normals** — Static surfaces store bounced light and the directions from which ambient light can reach them.
+- **Adaptive probe volumes** — Local grids refine indirect light near structures. Directional lightmaps and bent normals retain the colour of nearby surfaces and the direction of incoming light.
+- **Parallax-corrected reflection probes** — Up to twelve local captures combine six editable probes with positions chosen from scene geometry. A spatial index limits the set sampled at each pixel.
+- **Coastal water** — Shared planar reflections, depth-dependent absorption, shallow-water refraction and moving caustics carry light between the shore and water.
+- **Surface detail** — Compressed scans supply relief, roughness and normal variation. Transparent windows reveal modelled interiors.
 - **Dynamic rotor shadows** — Slow blades cast individual shadows. At high RPM, the renderer estimates how much sunlight the spinning blades block.
 
 ## Run
 
-Install the Xcode Command Line Tools, [rustup](https://rustup.rs/) and [Homebrew](https://brew.sh/). The first launch builds the game from source.
+Install the Xcode Command Line Tools, [rustup](https://rustup.rs/) and [Homebrew](https://brew.sh/). Allow a few minutes for the first launch to build the optimised game from source.
 
 ```sh
 brew install sdl3 pkgconf
@@ -63,7 +76,8 @@ If another app has exclusive access to the controller, the home menu names it. C
 ## Explore the project
 
 - **[Frottle Studio](crates/studio/README.md)** — Run `cargo studio` to inspect the quad, place objects and edit materials, lighting and reflection probes.
+- **[Building environments](environments.md)** — Read the design principles or [build a model](art/README.md). Run `scripts/check-models` to reproduce the compiled scenery.
 - **[Flight lab](scenarios/README.md)** — Run `cargo lab check` to replay flight and collision scenarios without opening a window. The lab and game share a 500 Hz simulation.
 - **[Development checks](AGENTS.md)** — Run `scripts/check` with Python 3.11 or newer. To enable the local Git hooks, run `git config --local core.hooksPath .githooks`.
 
-The renderer includes the [Tony McMapface](https://github.com/h3r2tic/tony-mc-mapface) colour lookup table by Tomasz Stachowiak, distributed under the [MIT licence](src/world/color/LICENSE-MIT).
+The renderer includes [CC0 surface scans](src/world/scans/README.md) and the [Tony McMapface](https://github.com/h3r2tic/tony-mc-mapface) colour lookup table by Tomasz Stachowiak, distributed under the [MIT licence](src/world/color/LICENSE-MIT).
