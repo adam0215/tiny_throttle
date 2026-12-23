@@ -64,6 +64,8 @@ catalog! {
     VINDSKIVA, VINDSKIVA_ID, Vindskiva, "vindskiva";
     GIRDER, GIRDER_ID, Girder, "girder";
     STANCHION, STANCHION_ID, Stanchion, "stanchion";
+    FANLIGHT, FANLIGHT_ID, Fanlight, "fanlight";
+    MACHINERY, MACHINERY_ID, Machinery, "enginehouse";
 }
 
 pub(super) fn part(model: u16, group: u16) -> Option<&'static Part> {

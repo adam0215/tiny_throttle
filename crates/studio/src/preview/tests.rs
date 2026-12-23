@@ -125,12 +125,25 @@ fn comparison_swaps_geometry_and_sun_and_invalidates_the_bake() -> Result<(), St
 
 #[test]
 fn palette_transforms_and_probes_replay_without_losing_small_parts() -> Result<(), String> {
-    let mut p = Preview::default();
-    p.command("workspace lighting; probes on; probe 3 6 8 4 1.4; set bloom 0.6")?;
-    for id in 0..editor::COUNT {
-        let name = editor::preset(id).0;
-        p.command(&format!("place {name} 2 4; set yaw 24"))?;
+    // The catalog spans multiple scenes. Round-trip each full scene as
+    // well as the final one so a new model never replaces earlier coverage.
+    let mut entries = (0..editor::COUNT).peekable();
+    while entries.peek().is_some() {
+        let mut p = Preview::default();
+        p.command("workspace lighting; probes on; probe 3 6 8 4 1.4; set bloom 0.6")?;
+        for id in entries.by_ref() {
+            let name = editor::preset(id).0;
+            p.command(&format!("place {name} 2 4; set yaw 24"))?;
+            if p.placement.full() {
+                break;
+            }
+        }
+        assert_palette_export(&p)?;
     }
+    Ok(())
+}
+
+fn assert_palette_export(p: &Preview) -> Result<(), String> {
     let mut copy = Preview::default();
     copy.command(&p.export())?;
     assert_eq!(copy.placement, p.placement);

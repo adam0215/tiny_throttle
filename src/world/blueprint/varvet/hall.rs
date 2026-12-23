@@ -25,8 +25,26 @@ pub(super) fn build(s: &mut Scene) {
     mezzanine(s);
 }
 
+fn fanlight(s: &mut Scene, center: Vec3, extent: Vec3, yaw: f32) {
+    // The full sill and the outward opening hopper lights face away from
+    // the crane rails. Vary only the enamel on the load-bearing stiles.
+    let finish = weathered(
+        [0.212, 0.371, 0.339, 19.],
+        1. + 0.119 * (center.x + center.y * 2.35).sin(),
+    );
+    asset::variant(
+        s,
+        asset::FANLIGHT_ID,
+        center,
+        extent,
+        Quat::from_rotation_z(yaw),
+        Some(finish),
+    );
+}
+
 fn long_wall(s: &mut Scene, y: f32) {
     let outer = if y == 0. { -1. } else { 1. };
+    let yaw = if outer < 0. { 0. } else { PI };
     for bay in 0..8_u16 {
         let x = -34. + 12. * f32::from(bay);
         let frame = [0.265, 0.31, 0.293, 3.];
@@ -50,7 +68,7 @@ fn long_wall(s: &mut Scene, y: f32) {
             s.solid([x, y, 7.9], [12., 0.55, 1.8], CEMENT);
             s.solid([x, y, 9.93], [12., 0.43, 2.26], BRICK);
             s.solid([x, y, 17.13], [12., 0.43, 2.74], BRICK);
-            mullions(s, vec3(x, y, 13.41), 11.6, 4.7, true, 10, frame);
+            fanlight(s, vec3(x, y, 13.41), vec3(11.6, 0.678, 4.7), yaw);
             s.trim([x, y, 11.06], [11.5, 0.7, 0.19], SLIP);
             for z in [8.78, 15.87, 17.89] {
                 s.trim([x, y, z], [12., 0.493, 0.11], LIGHT_BRICK);
@@ -78,7 +96,7 @@ fn long_wall(s: &mut Scene, y: f32) {
                 mullions(s, vec3(x + dx, y, 24.), 2.3, 6.4, true, 2, frame);
             }
         } else {
-            mullions(s, vec3(x, y, 24.), 11.6, 6.4, true, 10, frame);
+            fanlight(s, vec3(x, y, 24.), vec3(11.6, 0.731, 6.4), yaw);
         }
         s.solid([x, y, 28.09], [12., 0.43, 1.78], SEA_GREEN);
         for z in [18.6, 20.7, 27.28, 28.88] {
@@ -152,7 +170,12 @@ fn end_wall(s: &mut Scene, x: f32) {
     s.solid([x, 20., 22.86], [0.52, 40., 2.12], TEAL);
     s.trim([x + outer * 0.64, 20., 21.92], [0.36, 39.6, 0.39], IRON);
     for dy in [-15., -5., 5., 15.] {
-        mullions(s, vec3(x, 20. + dy, 26.42), 10., 5., false, 8, TEAL);
+        fanlight(
+            s,
+            vec3(x, 20. + dy, 26.42),
+            vec3(10., 0.693, 5.),
+            outer * PI * 0.5,
+        );
     }
     // Vertical sheeting cut to the pitch of the roof.
     for i in -19..=19_i16 {

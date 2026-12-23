@@ -138,11 +138,13 @@ fn gantry(s: &mut Scene, x: f32) {
     }
     let y = -40.;
     s.solid([x, y, 56.61], [7.13, 7.24, 1.06], IRON);
-    s.solid([x, y, 58.36], [5.41, 5.63, 2.61], CREAM);
-    s.trim([x, y, 59.79], [5.68, 5.92, 0.31], ROOF);
-    for dy in [-1.6, 0., 1.6] {
-        s.vent(vec3(x + dy, y - 2.83, 58.63));
-    }
+    asset::on_base(
+        s,
+        asset::MACHINERY_ID,
+        vec3(x, y, 57.14),
+        Vec3::splat(0.691),
+        Quat::IDENTITY,
+    );
     asset::on_base(
         s,
         asset::CABIN_ID,
@@ -230,8 +232,13 @@ fn luffing_crane(s: &mut Scene, p: Vec3, yaw: f32, elevation: f32, paint: Paint)
         s.obb(point(x, y, z), vec3(w, d, h), rotation, material);
     };
     block(s, -2.62, 0., 13.18, 19.86, 9.63, 1.41, paint);
-    block(s, -7.03, 0., 16.12, 8.64, 7.73, 4.71, CREAM);
-    block(s, -7.03, 0., 18.52, 8.93, 8.12, 0.36, IRON);
+    asset::on_base(
+        s,
+        asset::MACHINERY_ID,
+        point(-6.71, 0., 13.885),
+        vec3(0.919, 0.934, 1.017),
+        rotation,
+    );
     for i in 0..4_u16 {
         block(
             s,
@@ -252,11 +259,6 @@ fn luffing_crane(s: &mut Scene, p: Vec3, yaw: f32, elevation: f32, paint: Paint)
             11,
             CREAM,
         );
-        for j in -2..=2_i16 {
-            let at = point(-7. + 1.47 * f32::from(j), side * 3.869, 16.79);
-            s.batch
-                .oriented(at, vec3(1.29, 0.154, 1.82), rotation, GLASS);
-        }
         let apex = point(-3.33, side * 1.64, 36.57);
         let front = point(3., side * 3.11, 14.);
         let aft = point(-10.68, side * 2.94, 18.3);

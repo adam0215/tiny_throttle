@@ -70,6 +70,8 @@ TT_WORLD=skaret cargo fly --gallery cutter
 
 The [gantry legs](stanchion.py) seat on the central pivots. A single [castellated girder](girder.py) section repeats four times in the hall and six times on the gantry. Its rounded openings pass through both beams. Keep the shot and contact tests in [Varvet](../src/world/blueprint/varvet/cranes.rs) in sync with the spacing.
 
+The [steel fanlight](fanlight.py) uses a mix of fixed panes and tilting hoppers. The [machinery house](enginehouse.py) carries the generators, radiator shutters and exhausts on both types of crane. Check their fittings with `--gallery fanlight` and `--gallery machinery`.
+
 ## Export another object
 
 1. Model in metres, with Z up in Blender. Apply any shear before export. The importer composes the node hierarchy and converts glTF's Y-up axes back to Z up. It centres the assembled bounds before placement.
