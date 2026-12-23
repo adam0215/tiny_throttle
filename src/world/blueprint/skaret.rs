@@ -97,6 +97,14 @@ impl Site {
         crate::world::mesh::asset::on_base(s, id, self.at(base_offset), Vec3::ONE, self.yaw);
     }
 
+    fn bench(self, s: &mut Scene) {
+        self.model(
+            s,
+            crate::world::mesh::asset::BANK_ID,
+            vec3(0., 0.016_189, 0.),
+        );
+    }
+
     fn rod(self, s: &mut Scene, a: Vec3, b: Vec3, width: f32, paint: Paint) {
         let v = b - a;
         s.batch.cylinder(
@@ -131,7 +139,6 @@ fn tint([r, g, b, tag]: Paint, scale: f32) -> Paint {
 mod tests {
     use super::*;
     use crate::world::blueprint::{Place, Site as Terrain};
-    use frottle_frame::Bounds;
 
     #[test]
     fn sea_passages_and_inspection_views_stay_clear_of_rock() -> Result<(), &'static str> {
@@ -227,16 +234,12 @@ mod tests {
             ([-76., 6.8, 2.788], [80., 6.8, 2.788]),
             ([-75., 25., 3.2], [71., 25., 3.2]),
             ([5., -16., 3.64], [5., 28., 3.64]),
+            ([-2.2, 22.341, 3.258], [2.351, 22.341, 3.258]),
             ([128., -42., 5.], [128., 21., 5.]),
         ] {
             for part in scene.batch.surfaces() {
-                let half = part.size * 0.5 + Vec3::splat(pad);
-                let bounds = Bounds::new((-half).into(), half.into()).ok_or("invalid part")?;
-                let local = |v: Vec3| (part.rotation.conjugate() * (v - part.center)).to_array();
                 assert!(
-                    bounds
-                        .entry(local(start.into()), local(end.into()))
-                        .is_none(),
+                    !part.blocks_line(start.into(), end.into(), pad),
                     "{start:?} → {end:?} obstructed at {:?} by {:?}",
                     part.center,
                     part.size

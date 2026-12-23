@@ -2,10 +2,6 @@ use super::*;
 
 use crate::world::mesh::asset;
 
-pub(super) fn bench(s: &mut Scene, at: Site) {
-    at.model(s, asset::BANK_ID, vec3(0., 0.016_189, 0.));
-}
-
 fn table(s: &mut Scene, at: Site, canopy: Option<Paint>) {
     if let Some([r, g, b, _]) = canopy {
         let size = Vec3::from_array(asset::PARASOL.pack.size);

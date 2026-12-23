@@ -79,6 +79,7 @@ catalog! {
     LYKTA, LYKTA_ID, Lykta, "lykta";
     WELDER, WELDER_ID, Welder, "welder";
     WINCH, WINCH_ID, Winch, "winch";
+    HANDEL, HANDEL_ID, Skeppshandel, "handel";
 }
 
 pub(super) fn part(model: u16, group: u16) -> Option<&'static Part> {

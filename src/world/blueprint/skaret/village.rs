@@ -11,8 +11,26 @@ fn gatehouse(s: &mut Scene) {
     let gate = Site::new(vec3(5., 17.65, 2.22), FRAC_PI_2);
     for side in [-1., 1.] {
         let flank = gate.shifted(Vec3::Y * side * 4.64, 0.);
-        flank.box_at(s, Vec3::Z * 1.467, vec3(7.46, 4.223, 3.376), GRANITE);
+        // The north face of the western pier was cut back for the shop.
+        // Keep the original quay face and the same clear gap through the gate.
+        let recess = if side > 0. { 1.1 } else { 0. };
+        flank.box_at(
+            s,
+            vec3(-0.5 * recess, 0., 1.467),
+            vec3(7.46 - recess, 4.223, 3.376),
+            GRANITE,
+        );
         for end in [-1., 1.] {
+            if end > 0. {
+                let face = flank.shifted(Vec3::X * 3.73, -FRAC_PI_2);
+                face.box_at(s, vec3(0., 0.56, -0.162), vec3(4.369, 1.49, 0.324), SETTS);
+                if side > 0. {
+                    use crate::world::mesh::asset::HANDEL_ID;
+                    face.model(s, HANDEL_ID, vec3(-0.0355, 0.142, 0.));
+                    continue;
+                }
+                face.shifted(vec3(0.327, 0.589, 0.), PI + 0.053).bench(s);
+            }
             buildings::sash(
                 s,
                 flank.shifted(vec3(end * 3.731, 0., 1.476), if end < 0. { 0. } else { PI }),
@@ -39,6 +57,20 @@ fn gatehouse(s: &mut Scene) {
         ROOF,
     );
     for side in [-1., 1.] {
+        top.trim(
+            s,
+            vec3(0., side * 3.821, 0.059),
+            vec3(13.762, 0.147, 0.182),
+            SNOW,
+        );
+        for x in [-6.774, 6.774] {
+            top.trim(
+                s,
+                vec3(x, side * 3.804, 1.634),
+                vec3(0.161, 0.084, 3.261),
+                SNOW,
+            );
+        }
         for x in [-5.19, -2.61, 0., 2.61, 5.19] {
             buildings::sash(
                 s,

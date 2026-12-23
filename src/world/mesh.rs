@@ -248,6 +248,45 @@ impl Surface {
         self.shape == Shape::Tuft
     }
 
+    /// Imported groups can combine the sill, canopy and door into one
+    /// material. Check each triangle's expanded bounds on both sides of
+    /// an LOD cut before declaring an entire passage obstructed.
+    #[cfg(test)]
+    pub(super) fn blocks_line(self, start: Vec3, end: Vec3, pad: f32) -> bool {
+        let local = |v: Vec3| (self.rotation.conjugate() * (v - self.center)).to_array();
+        let (a, b) = (local(start), local(end));
+        let crosses = |lo: Vec3, hi: Vec3| {
+            Bounds::new((lo - pad).into(), (hi + pad).into())
+                .is_none_or(|bounds| bounds.entry(a, b).is_some())
+        };
+        if !crosses(-self.size * 0.5, self.size * 0.5) {
+            return false;
+        }
+        let Shape::Imported(model, group) = self.shape else {
+            return true;
+        };
+        let Some(part) = asset::part(model, group) else {
+            return true;
+        };
+        let scale = self.size / Vec3::from_array(part.size);
+        let center = Vec3::from_array(part.center);
+        [&part.near, &part.far].into_iter().any(|mesh| {
+            mesh.triangles.iter().any(|triangle| {
+                let mut lo = Vec3::splat(f32::INFINITY);
+                let mut hi = Vec3::splat(f32::NEG_INFINITY);
+                for &index in triangle {
+                    let Some(v) = mesh.vertices.get(usize::from(index)) else {
+                        return true;
+                    };
+                    let p = (Vec3::from_array(v.point) - center) * scale;
+                    lo = lo.min(p);
+                    hi = hi.max(p);
+                }
+                crosses(lo, hi)
+            })
+        })
+    }
+
     // Inscribe a rectangle in the middle of solid beams, walls and roofs.
     // Imported models, gables and collision proxies can have open passages.
     fn panel(self) -> Option<Panel> {

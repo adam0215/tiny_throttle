@@ -256,7 +256,7 @@ fn prom(s: &mut Scene) {
     for (x, yaw) in [(-71., 0.14), (-27.9, -0.22), (35., 0.072), (74., -0.18)] {
         let foot = Site::new(vec3(x, 5.311, 1.8), yaw);
         foot.model(s, crate::world::mesh::asset::LYKTA_ID, Vec3::ZERO);
-        dining::bench(s, foot.shifted(vec3(-1.961, 0.29, 0.), 0.));
+        foot.shifted(vec3(-1.961, 0.29, 0.), 0.).bench(s);
     }
     for x in [-59., -20.029, 0., 31.289, 55.589] {
         let station = Site::new(vec3(x, 5.488, 1.8), 0.);
