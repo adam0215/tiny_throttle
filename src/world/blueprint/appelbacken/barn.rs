@@ -1,6 +1,7 @@
 //! A cross passage and the open hay hatch join the low and high lines.
 //! The roof trusses carry the hay track above the flyable upper doorway.
 use super::*;
+use crate::world::mesh::asset;
 
 const FLOOR: f32 = 4.65;
 const EAVES: f32 = 7.;
@@ -122,8 +123,15 @@ pub(super) fn build(s: &mut Scene) {
         s.batch
             .block(vec3(x, 0., z + 10.8), vec3(0.17, 0.15, 1.53), BARK);
     }
-    for x in [3.1, 21.] {
-        roof_lantern(s, vec3(x, 0., z + PEAK));
+    for (x, scale, angle) in [(3.1, 1.08, 1.788), (21., 0.876, 1.789)] {
+        let base = vec3(x, 0., z + PEAK - 0.47 * scale);
+        asset::on_base(
+            s,
+            asset::CUPOLA_ID,
+            base,
+            Vec3::splat(scale),
+            Quat::from_rotation_z(angle),
+        );
     }
     stores(s);
 }
@@ -228,26 +236,13 @@ fn facade(s: &mut Scene, sign: f32) {
             LINSEED,
         );
     }
-    // A cast iron sheave and a dangling hemp line terminate over the lintel.
-    s.batch.cylinder(
-        vec3(outside + sign * 0.71, 0., bottom + 9.49),
-        vec3(0.43, 0.43, 0.17),
-        Quat::from_rotation_x(FRAC_PI_2),
-        IRON,
-    );
-    s.batch.cylinder(
-        vec3(outside + sign * 0.71, 0., bottom + 9.49),
-        vec3(0.16, 0.16, 0.2),
-        Quat::from_rotation_x(FRAC_PI_2),
-        TAR,
-    );
-    beam(
-        s,
-        vec3(outside + sign * 0.88, 0., bottom + 9.49),
-        vec3(outside + sign * 0.88, 0., bottom + 8.69),
-        0.035,
-        STRAW,
-    );
+    // The hoist canopy is centred on the door and seated into the facade.
+    // The hook clears the lintel even at the bottom of its travel.
+    let anchor = vec3(outside, 0., bottom + 9.49);
+    let q = Quat::from_rotation_z(-sign * FRAC_PI_2);
+    let center = anchor + q * vec3(0., 0.66425, 0.235628);
+    let size = Vec3::from_array(asset::HAYLIFT.pack.size);
+    asset::place(s, asset::HAYLIFT_ID, center, size, q);
 }
 
 fn flank(s: &mut Scene, side: f32) {
@@ -332,31 +327,6 @@ pub(super) fn window(s: &mut Scene, p: Vec3, n: Vec3, w: f32, h: f32) {
         0.08,
         0.3,
         SILVER,
-    );
-}
-
-fn roof_lantern(s: &mut Scene, p: Vec3) {
-    s.solid((p + 0.46 * Vec3::Z).into(), [1.32, 1.43, 1.89], FALU);
-    for i in 0_i16..5 {
-        s.batch.block(
-            p + Vec3::Z * (0.53 + 0.18 * f32::from(i)),
-            vec3(1.38, 1.49, 0.094),
-            TAR,
-        );
-    }
-    for side in [-1., 1.] {
-        s.batch.oriented(
-            p + vec3(0., side * 0.45, 1.65),
-            vec3(1.8, 1.12, 0.17),
-            Quat::from_rotation_x(-side * 0.47),
-            IRON,
-        );
-    }
-    s.batch.gable(
-        p + Vec3::Z * 1.61,
-        vec3(1.32, 1.43, 0.51),
-        Quat::IDENTITY,
-        LINSEED,
     );
 }
 

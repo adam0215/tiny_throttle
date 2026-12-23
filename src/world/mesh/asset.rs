@@ -58,6 +58,8 @@ catalog! {
     CHAPEL, CHAPEL_ID, Chapel, "chapel";
     PARASOL, PARASOL_ID, Parasol, "parasol";
     PAVILION, PAVILION_ID, Pavilion, "pavilion";
+    CUPOLA, CUPOLA_ID, Cupola, "cupola";
+    HAYLIFT, HAYLIFT_ID, Haylift, "haylift";
 }
 
 pub(super) fn part(model: u16, group: u16) -> Option<&'static Part> {
