@@ -103,7 +103,7 @@ fn soil(i:Field)->@location(0) vec4f{
     let delta=p-flight.eye_showcase.xyz;
     let dist=length(delta);
     let ray=normalize(delta);
-    let coast=flight.location.x==3.;
+    let coast=flight.water.y>0. && flight.scatter.a==0.;
     let weathering=noise(p.xy*0.047+p.z*0.05);
     let detail=noise(p.xy*0.53+p.z*0.17);
     let variation=0.56*weathering+0.44*detail;

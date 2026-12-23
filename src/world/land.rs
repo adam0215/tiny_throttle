@@ -1,7 +1,7 @@
 //! Patch-local heightfield. Shared edges always have metre-spaced samples,
 //! even when neighbouring tiles choose different interior tessellations.
 mod drainage;
-use super::{Place, View, blueprint::Site, surfaces::unorm};
+use super::{View, blueprint::Site, surfaces::unorm};
 use bytemuck::{Pod, Zeroable};
 use frottle_frame::{Bounds, Frustum, Part};
 use glam::Vec3;
@@ -108,13 +108,11 @@ impl Patches {
         }
         // The channel of a stream covers only part of its valley. Only an
         // open water plane can hide a whole tile at every possible trough.
-        let submerged = site
-            .place
-            .water()
-            .filter(|s| s.channel.is_none())
-            .map_or(f32::NEG_INFINITY, |s| {
-                s.level - frottle_flight::WaterField::MAX_RISE_M
-            });
+        let ocean = site.place.water().filter(|s| s.channel.is_none());
+        let submerged = ocean.map_or(f32::NEG_INFINITY, |s| {
+            s.level - frottle_flight::WaterField::MAX_RISE_M
+        });
+        let curved = if ocean.is_some() { 278. } else { 163. };
         let mut tiles = Vec::new();
         for row in 0..TILES {
             for column in 0..TILES {
@@ -139,11 +137,6 @@ impl Patches {
                 }
                 let bounds = Bounds::new([xy(x), xy(y), low], [xy(x + EDGE), xy(y + EDGE), high])
                     .unwrap_or_else(|| unreachable!("finite authored heightfield"));
-                let curved = if site.place == Place::Skaret {
-                    278.
-                } else {
-                    163.
-                };
                 tiles.push(Part {
                     bounds,
                     payload: i32::try_from(index(x, y)).ok()?,

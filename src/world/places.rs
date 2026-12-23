@@ -355,7 +355,7 @@ impl Place {
         }
     }
 
-    const fn pitch(self) -> f32 {
+    pub(in crate::world) const fn pitch(self) -> f32 {
         match self {
             Self::Appelbacken => 2.,
             Self::Blueprint | Self::Skaret | Self::Varvet => 1.,

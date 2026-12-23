@@ -33,7 +33,7 @@ impl Uniforms {
         if let Some(s) = settings.place.water() {
             self.water = [
                 s.level,
-                if s.channel.is_some() { 2. } else { 1. },
+                settings.place.pitch(),
                 s.wind,
                 s.wet_deck.unwrap_or(-100.),
             ];
