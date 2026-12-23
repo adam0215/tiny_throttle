@@ -66,6 +66,7 @@ catalog! {
     STANCHION, STANCHION_ID, Stanchion, "stanchion";
     FANLIGHT, FANLIGHT_ID, Fanlight, "fanlight";
     MACHINERY, MACHINERY_ID, Machinery, "enginehouse";
+    TIMING, TIMING_ID, Timing, "timing";
 }
 
 pub(super) fn part(model: u16, group: u16) -> Option<&'static Part> {

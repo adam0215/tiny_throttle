@@ -1,6 +1,6 @@
 //! An orchard on a moraine ridge. Cart tracks converge on the threshing barn,
 //! descend to a mill stream and pass the remains of a village kart circuit.
-use super::{GLASS, Paint, Quat, RUBBER, Scene, Vec3, ZINC};
+use super::{Paint, Quat, RUBBER, Scene, Vec3, ZINC};
 use glam::{Vec2, vec2, vec3};
 use std::f32::consts::{FRAC_PI_2, TAU};
 
@@ -300,6 +300,7 @@ mod tests {
         assert!(course.clearance(counter(0., 0.25), counter(0., 1.8), 0.22) < 0.56);
         clear([96., -9., 11.1], [96., 9., 11.1]);
         clear([-120., -90., 19.12], [15., -90., 19.12]);
+        clear([-15., -108., 19.46], [-15., -96., 19.46]);
         for x in -132_i16..0 {
             let at = |i| (earth(f32::from(i), 54.) + Vec3::Z * 1.65).to_array();
             clear(at(x), at(x + 1));

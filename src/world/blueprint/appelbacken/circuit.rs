@@ -1,6 +1,7 @@
 //! An abandoned kart club in the floodplain. Its start straight and timing
 //! hut orient the pilot at speed without adding artificial freestyle gates.
 use super::*;
+use crate::world::mesh::asset;
 
 pub(super) const PAVING: f32 = 0.05;
 const ASPHALT: Paint = [0.31, 0.298, 0.282, 20.];
@@ -140,45 +141,12 @@ fn section(s: &mut Scene, a: Vec2, b: Vec2, kerb: f32, index: i16) {
 }
 
 fn timing(s: &mut Scene, p: Vec3) {
-    for x in [-2.46, 2.46] {
-        for y in [-1.62, 1.62] {
-            s.solid((p + vec3(x, y, 1.67)).into(), [0.18, 0.18, 3.34], TAR);
-            beam(
-                s,
-                p + vec3(x, y, 2.34),
-                p + vec3(0.64 * x, y, 3.26),
-                0.128,
-                TAR,
-            );
-        }
-    }
-    s.solid((p + Vec3::Z * 3.79).into(), [5.41, 3.73, 1.21], SAGE);
-    s.solid((p + Vec3::Z * 5.01).into(), [5.31, 3.61, 1.23], GLASS);
-    for y in [-1.79, 1.79] {
-        for i in -2_i16..=2 {
-            s.batch.block(
-                p + vec3(f32::from(i) * 1.31, y, 4.99),
-                vec3(0.083, 0.121, 1.31),
-                LINSEED,
-            );
-        }
-        let foot = p + vec3(-2.87, y * 0.51, 0.087);
-        beam(s, foot - Vec3::X * 3.34, foot + Vec3::Z * 3.22, 0.18, TAR);
-    }
-    for i in 0_i16..16 {
-        let t = f32::from(i) / 16.;
-        s.solid(
-            (p + vec3(-6.19 + t * 3.35, 0., 0.152 + t * 3.15)).into(),
-            [0.278, 1.83, 0.128],
-            SILVER,
-        );
-    }
-    s.obb(
-        p + Vec3::Z * 5.67,
-        vec3(6.32, 4.81, 0.255),
-        Quat::from_rotation_x(0.061),
-        ZINC,
-    );
+    // Keep the near corner of the elevated control room aligned with
+    // the gantry. The asymmetric stairs shift the centre of its bounds.
+    let center = p + vec3(-2.209_781, 0.190_35, 3.9145);
+    let size = Vec3::from_array(asset::TIMING.pack.size);
+    asset::place(s, asset::TIMING_ID, center, size, Quat::IDENTITY);
+
     // Finish lights tucked under a cantilevered beam. The boxes are unlit.
     s.solid((p + vec3(0., 7.32, 4.17)).into(), [0.32, 12.52, 0.31], TAR);
     s.truss(p + vec3(0., 7.32, 4.58), Vec3::Y, 12.52, 18, TAR);

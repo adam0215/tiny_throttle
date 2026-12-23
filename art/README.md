@@ -10,7 +10,7 @@ cargo studio render 'workspace world; world appelbacken; fly 2.55 -12.45 25.9 -3
 
 Open `target/tractor.glb` in Blender to edit individual materials, wheels, frame and proxies. The source places all visible surfaces with the same finish in one primitive. Hide objects whose names begin with `COLLIDER_` to inspect the visible shape. The compiled `.fmp` travels with the game. Keep intermediate exports in `target/`.
 
-The [farmhouse joinery](carpentry.py) shares a wall datum at local Y = 0. The panes sit 112 mm behind the face and the sill projects 271 mm. The generator prints each anchor offset. Keep [the placement helpers](../src/world/mesh/asset/carpentry.rs) aligned when changing the outer dimensions. The [hay lift and ventilator](barn.py) use the same metre scale.
+The [farmhouse joinery](carpentry.py) shares a wall datum at local Y = 0. The panes sit 112 mm behind the face and the sill projects 271 mm. The generator prints each anchor offset. Keep [the placement helpers](../src/world/mesh/asset/carpentry.rs) aligned when changing the outer dimensions. The [hay lift and ventilator](barn.py) use the same metre scale. The [timing pavilion](timing.py) has separate contacts for its four piers, treads, braces and guard rails, keeping the undercroft flyable.
 
 ```sh
 for part in sash veranda verge; do
@@ -19,6 +19,8 @@ done
 for part in cupola haylift; do
   python3 art/barn.py "$part" && scripts/compile-model "target/$part.glb" "art/$part.fmp"
 done
+python3 art/timing.py && scripts/compile-model target/timing.glb art/timing.fmp
+TT_WORLD=appelbacken cargo fly --gallery timing
 TT_WORLD=appelbacken cargo fly --gallery veranda
 TT_WORLD=appelbacken cargo fly --gallery hayloft
 ```
