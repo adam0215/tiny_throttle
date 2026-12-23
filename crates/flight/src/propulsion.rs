@@ -1,7 +1,9 @@
 //! One SI model drives the mixer, dynamics, telemetry and sound.
-use glam::{Mat3, Vec3, Vec4};
+use glam::{Mat3, Quat, Vec3, Vec4};
 
-use crate::{GRAVITY, STEP};
+use crate::{Course, GRAVITY, STEP, contact::supports};
+
+const AIR_DENSITY: f32 = 1.225;
 
 /// Nominal 5-inch freestyle build. Loaded RPM and coefficients are estimates.
 /// The 6S pack holds nominal voltage indefinitely in the training world.
@@ -18,6 +20,8 @@ impl Freestyle {
     pub const ARM_X_M: f32 = 0.075;
     pub const ARM_Y_M: f32 = 0.084;
     pub const PROP_RADIUS_M: f32 = 0.0635;
+    const ROTOR_AREA_M2: f32 =
+        4. * core::f32::consts::PI * Self::PROP_RADIUS_M * Self::PROP_RADIUS_M;
     pub const HEIGHT_TO_GROUND_M: f32 = 0.045;
     pub const CELLS: u8 = 6;
     pub const CAPACITY_MAH: u16 = 1400;
@@ -99,8 +103,7 @@ impl Motors {
         collective: f32,
         torque_nm: Vec3,
         local_velocity: Vec3,
-        height: f32,
-        upright: f32,
+        cushion: Vec4,
     ) -> (f32, Vec3) {
         let dt = STEP.as_secs_f32();
         let (command, saturated) = mix(collective, torque_nm);
@@ -109,15 +112,16 @@ impl Motors {
         self.rpm += (target - self.rpm) * (dt / (Freestyle::SPIN_UP_S + dt));
 
         let force = self.rpm * self.rpm * Freestyle::THRUST_N_PER_RPM2;
-        let (wash, exposure) = self.prop_wash(local_velocity);
-        let lift = force * wash * ground_effect(height, upright);
+        let total = force.element_sum();
+        let (wash, exposure) = self.prop_wash(local_velocity, total);
+        let lift = force * wash * cushion;
         let thrust_n = lift.element_sum();
 
         // Wake exposure fades as the rotors unload. Negative thrust power
         // measures braking, scaled to one aircraft weight opposing 30 m/s.
         let weight = Freestyle::MASS_KG * GRAVITY;
         self.airflow = [
-            exposure * (force.element_sum() / weight).min(1.),
+            exposure * (total / weight).min(1.),
             (-local_velocity.z * thrust_n / (30. * weight)).clamp(0., 1.),
         ];
         (thrust_n, moment_nm(lift))
@@ -125,10 +129,24 @@ impl Motors {
 
     /// Descending into the slipstream spoils lift unevenly. Lateral motion
     /// leaves the wake. Filter seeded noise so each replay is reproducible.
-    fn prop_wash(&mut self, v: Vec3) -> (Vec4, f32) {
+    fn prop_wash(&mut self, v: Vec3, thrust: f32) -> (Vec4, f32) {
         let descent = (-v.z - 1.5).clamp(0., 5.) * 0.2;
         let sideways_squared = v.x * v.x + v.y * v.y;
-        let exposure = descent / (1. + sideways_squared / 16.);
+        // The rotor can outrun its own wake. Use the instantaneous static
+        // load to estimate induced speed squared, v_i² = T / (2ρA).
+        // Fade only the recirculation term from 1.5 to 2 v_i. This is a
+        // transition model, not an estimate of windmilling thrust.
+        let induced2 = thrust / (2. * AIR_DENSITY * Freestyle::ROTOR_AREA_M2);
+        let axial2 = v.z * v.z;
+        let retained = if axial2 >= 4. * induced2 {
+            0.
+        } else if axial2 <= 2.25 * induced2 {
+            1.
+        } else {
+            let t = (4. - axial2 / induced2) / 1.75;
+            t * t * (3. - 2. * t)
+        };
+        let exposure = descent * retained / (1. + sideways_squared / 16.);
         let noise = Vec4::from_array([(); 4].map(|()| {
             self.seed = self
                 .seed
@@ -142,10 +160,28 @@ impl Motors {
     }
 }
 
+/// Trace the rotor centres in mixer order. On a bank the shortest gap
+/// to the local plane is its vertical distance times the normal's Z.
+/// Retain the calibrated envelope on level ground at equal rotor height.
+pub(super) fn rotor_cushion(p: Vec3, q: Quat, course: Course<'_>) -> Vec4 {
+    let forward = (q * Vec3::X) * Freestyle::ARM_X_M;
+    let left = (q * Vec3::Y) * Freestyle::ARM_Y_M;
+    let up = q * Vec3::Z;
+    let centers = [
+        p + forward + left,
+        p + forward - left,
+        p - forward + left,
+        p - forward - left,
+    ];
+    // Double the axial envelope to include slopes up to 60°.
+    let planes = supports(centers, course, 8. * Freestyle::PROP_RADIUS_M);
+    Vec4::from_array(planes.map(|(gap, n)| ground_effect(gap * n.z, up.dot(n))))
+}
+
 /// Smooth, bounded ground cushion within two prop diameters of the surface.
-fn ground_effect(height: f32, upright: f32) -> f32 {
-    let proximity = (1. - height / (4. * Freestyle::PROP_RADIUS_M)).clamp(0., 1.);
-    1. + 0.20 * proximity * proximity * upright.max(0.)
+fn ground_effect(distance: f32, alignment: f32) -> f32 {
+    let proximity = (1. - distance / (4. * Freestyle::PROP_RADIUS_M)).clamp(0., 1.);
+    1. + 0.20 * proximity * proximity * alignment.clamp(0., 1.)
 }
 
 pub(super) fn drag_n(velocity: Vec3) -> Vec3 {
@@ -153,7 +189,7 @@ pub(super) fn drag_n(velocity: Vec3) -> Vec3 {
     // Leave the axial component quadratic so dives retain their acceleration.
     let planar = Vec3::new(velocity.x, velocity.y, 0.);
     let area_cd = Vec3::new(0.018, 0.023, 0.026);
-    -0.5 * 1.225 * area_cd * velocity * velocity.abs()
+    -0.5 * AIR_DENSITY * area_cd * velocity * velocity.abs()
         - planar * (0.32 * Freestyle::FRAME_AND_PACK_KG)
 }
 
@@ -187,13 +223,63 @@ mod tests {
     #[test]
     fn wash_is_local_to_descending_flow_and_ground_lift_is_local_to_floor() {
         let mut motors = Motors::default();
-        assert_eq!(motors.prop_wash(Vec3::Z * 10.), (Vec4::ONE, 0.));
-        let (wash, _) = motors.prop_wash(Vec3::NEG_Z * 8.);
+        let weight = Freestyle::MASS_KG * GRAVITY;
+        assert_eq!(motors.prop_wash(Vec3::Z * 10., weight), (Vec4::ONE, 0.));
+        let (wash, _) = motors.prop_wash(Vec3::NEG_Z * 8., weight);
         assert!(wash.max_element() < 1.);
         assert!(wash.min_element() < wash.max_element());
-        assert!(motors.prop_wash(Vec3::new(20., 0., -8.)).0.min_element() > 0.99);
+        assert!(
+            motors
+                .prop_wash(Vec3::new(20., 0., -8.), weight)
+                .0
+                .min_element()
+                > 0.99
+        );
         assert!(ground_effect(0.05, 1.) > 1.1);
         assert_eq!(ground_effect(0.05, -1.), 1.);
         assert_eq!(ground_effect(1., 1.), 1.);
+    }
+
+    #[test]
+    fn a_deep_dive_outruns_the_hover_wake_until_the_motors_load() {
+        let weight = Freestyle::MASS_KG * GRAVITY;
+        let mut motors = Motors::default();
+        let dive = Vec3::NEG_Z * 17.;
+        assert_eq!(motors.prop_wash(dive, 0.), (Vec4::ONE, 0.));
+        assert_eq!(motors.prop_wash(dive, weight), (Vec4::ONE, 0.));
+        assert_eq!(motors.prop_wash(dive, 4. * weight).1, 1.);
+        let mut last = 1.;
+        for i in 0..=50_u16 {
+            let v = Vec3::NEG_Z * (10. + 0.1 * f32::from(i));
+            let exposure = motors.prop_wash(v, weight).1;
+            assert!((0. ..=last).contains(&exposure));
+            last = exposure;
+        }
+        assert_eq!(last, 0.);
+    }
+
+    #[test]
+    fn only_rotors_above_a_partial_deck_receive_extra_lift() -> Result<(), &'static str> {
+        let deck = crate::Fixture::new([0., 1., 1.], [2.; 3], Quat::IDENTITY.into(), false)
+            .ok_or("deck")?;
+        let course = Course {
+            parts: &[deck],
+            ..Course::default()
+        };
+        let p = Vec3::new(0., 0., 2.127);
+        // Halfway through the 254 mm envelope gives 0.20 × 0.5².
+        let left = rotor_cushion(p, Quat::IDENTITY, course);
+        assert!(left.abs_diff_eq(Vec4::new(1.05, 1., 1.05, 1.), 1e-6));
+        let front = rotor_cushion(
+            p,
+            Quat::from_rotation_z(core::f32::consts::FRAC_PI_2),
+            course,
+        );
+        assert!(front.abs_diff_eq(Vec4::new(1.05, 1.05, 1., 1.), 1e-6));
+        assert_eq!(
+            rotor_cushion(p + Vec3::Z, Quat::IDENTITY, course),
+            Vec4::ONE
+        );
+        Ok(())
     }
 }

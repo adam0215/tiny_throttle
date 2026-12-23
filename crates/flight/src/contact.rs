@@ -32,25 +32,67 @@ fn extents(q: Quat) -> (Vec3, Vec3) {
 }
 
 pub(super) fn height_over(position: Vec3, course: Course<'_>) -> f32 {
-    let mut surface = course.land(position).0;
-    for obstacle in course.boxes {
-        let [left, near, _] = obstacle.min;
-        let [right, far, top] = obstacle.max;
-        if top > surface
-            && top <= position.z
-            && (left..=right).contains(&position.x)
-            && (near..=far).contains(&position.y)
+    let [(gap, _)] = supports([position], course, f32::INFINITY);
+    gap
+}
+
+/// Vertical gaps and world normals under a group of sample points. Trace
+/// through the same box and oriented-fixture index once for all four motors.
+/// A zero normal means there was no surface inside the requested column.
+pub(super) fn supports<const N: usize>(
+    points: [Vec3; N],
+    course: Course<'_>,
+    reach: f32,
+) -> [(f32, Vec3); N] {
+    let mut low = Vec3::splat(f32::INFINITY);
+    let mut high = Vec3::splat(f32::NEG_INFINITY);
+    let mut hits = points.map(|p| {
+        let (z, normal) = if let Some(field) = course.water
+            && p.z - reach > field.level_m + 0.08
         {
-            surface = top;
-        }
-    }
-    let down = Vec3::NEG_Z * (position.z - surface).max(0.);
-    course.nearby(position + down, position, |part| {
-        if let Some(hit) = part.sweep(position, down, Vec3::ZERO, Vec3::ZERO) {
-            surface = surface.max(position.z + down.z * hit.time);
+            course.ground(p).unwrap_or((field.level_m, Vec3::Z))
+        } else {
+            course.land(p)
+        };
+        let gap = (p.z - z).max(0.);
+        low = low.min(p - Vec3::Z * gap.min(reach));
+        high = high.max(p);
+        if gap <= reach {
+            (gap, normal)
+        } else {
+            (reach, Vec3::ZERO)
         }
     });
-    (position.z - surface).max(0.)
+    let mut below = |min: Vec3, max: Vec3, part: Option<&Fixture>| {
+        if min.cmpgt(high).any() || max.cmplt(low).any() {
+            return;
+        }
+        for (&p, (gap, normal)) in points.iter().zip(&mut hits) {
+            if p.x < min.x
+                || p.x > max.x
+                || p.y < min.y
+                || p.y > max.y
+                || p.z < min.z
+                || p.z - *gap > max.z
+            {
+                continue;
+            }
+            if let Some(fixture) = part {
+                if let Some(hit) = fixture.sweep(p, Vec3::NEG_Z * *gap, Vec3::ZERO, Vec3::ZERO) {
+                    *gap *= hit.time;
+                    *normal = hit.normal;
+                }
+            } else if max.z <= p.z {
+                *gap = p.z - max.z;
+                *normal = Vec3::Z;
+            }
+        }
+    };
+    for obstacle in course.boxes {
+        below(obstacle.min.into(), obstacle.max.into(), None);
+    }
+    course.nearby(low, high, |part| below(part.min, part.max, Some(part)));
+    hits
 }
 
 impl Fixture {

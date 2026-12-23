@@ -1,0 +1,15 @@
+{
+  "name": "front-rotors-closer-to-rising-bank",
+  "quad": {},
+  "terrain": {"width": 2, "pitch_m": 2, "heights_m": [1.5, 2.5, 1.5, 2.5]},
+  "position_m": [0, 0, 2.15],
+  "segments": [
+    {
+      "ticks": 1, "throttle": 1,
+      "expect": {
+        "body_rates_dps": [0, -0.04069, 0], "velocity_mps": [0, 0, -0.017705],
+        "tolerance": 0.00015, "crashed": false
+      }
+    }
+  ]
+}

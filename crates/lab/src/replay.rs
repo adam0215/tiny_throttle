@@ -1,6 +1,8 @@
 //! Parse once, replay fixed ticks, compare observations at segment boundaries.
 use crate::Result;
-use frottle_flight::{Body, Control, Course, Input, Obstacle, Quad, Tune, WaterCell, WaterField};
+use frottle_flight::{
+    Body, Control, Course, Fixture, HeightField, Input, Obstacle, Quad, Tune, WaterCell, WaterField,
+};
 use frottle_frame::{Bounds, Instance, InstanceId};
 use serde::Deserialize;
 use serde_json::json;
@@ -11,12 +13,59 @@ struct Scenario {
     name: String,
     quad: Option<Setup>,
     water: Option<Water>,
+    terrain: Option<Terrain>,
     position_m: [f32; 3],
     #[serde(default)]
     velocity_mps: [f32; 3],
     #[serde(default)]
     boxes: Vec<BoxSpec>,
+    #[serde(default)]
+    fixtures: Vec<FixtureSpec>,
     segments: Vec<Segment>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Terrain {
+    width: usize,
+    pitch_m: f32,
+    heights_m: Vec<f32>,
+}
+
+impl Terrain {
+    fn field(&self) -> Result<HeightField<'_>> {
+        HeightField::new(&self.heights_m, self.width, self.pitch_m)
+            .filter(|_| self.heights_m.iter().all(|v| v.is_finite()))
+            .ok_or_else(|| "expected a square, finite terrain grid with positive spacing".into())
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Shape {
+    Box,
+    Cylinder,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FixtureSpec {
+    shape: Shape,
+    center_m: [f32; 3],
+    size_m: [f32; 3],
+    rotation_xyzw: Option<[f32; 4]>,
+}
+
+impl FixtureSpec {
+    fn fixture(self) -> Result<Fixture> {
+        Fixture::new(
+            self.center_m,
+            self.size_m,
+            self.rotation_xyzw.unwrap_or([0., 0., 0., 1.]),
+            matches!(self.shape, Shape::Cylinder),
+        )
+        .ok_or_else(|| "expected positive fixture extents and a unit rotation".into())
+    }
 }
 
 #[derive(Deserialize)]
@@ -116,6 +165,7 @@ struct Expected {
     velocity_mps: Option<[f32; 3]>,
     body_rates_dps: Option<[f32; 3]>,
     rpm: Option<[f32; 4]>,
+    airflow: Option<[f32; 2]>,
     crashed: Option<bool>,
     peak_impact_mps: Option<f32>,
     water_impact_mps: Option<f32>,
@@ -149,12 +199,26 @@ impl Expected {
         let mut checked = false;
         if self.body_rates_dps.is_some()
             || self.rpm.is_some()
+            || self.airflow.is_some()
             || self.crashed.is_some()
             || self.peak_impact_mps.is_some()
             || self.water_impact_mps.is_some()
         {
             let craft = quad.ok_or("quad expectations require a quad setup")?;
             checked = true;
+            if let Some(expected) = self.airflow
+                && !craft
+                    .airflow()
+                    .into_iter()
+                    .zip(expected)
+                    .all(|(a, b)| (0. ..=1.).contains(&b) && (a - b).abs() <= self.tolerance)
+            {
+                return Err(format!(
+                    "tick {tick}: expected airflow {expected:?}, got {:?}",
+                    craft.airflow()
+                )
+                .into());
+            }
             if let Some(expected) = self.rpm
                 && !craft
                     .rpm()
@@ -303,7 +367,20 @@ pub(super) fn run(bytes: &[u8], trace: bool) -> Result<()> {
         }
     }
 
-    let mut course = Course::flat(&boxes);
+    if quad.is_none() && (!scenario.fixtures.is_empty() || scenario.terrain.is_some()) {
+        return Err("terrain and fixtures require a quad setup".into());
+    }
+    let fixtures = scenario
+        .fixtures
+        .into_iter()
+        .map(FixtureSpec::fixture)
+        .collect::<Result<Vec<_>>>()?;
+    let mut course = Course {
+        boxes: &boxes,
+        parts: &fixtures,
+        terrain: scenario.terrain.as_ref().map(Terrain::field).transpose()?,
+        ..Course::default()
+    };
     let cells;
     if let Some(water) = scenario.water {
         if quad.is_none() {

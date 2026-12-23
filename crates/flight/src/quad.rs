@@ -6,7 +6,7 @@ use crate::{
     Body, Control, Course, Freestyle, Input, Obstacle, STEP, Tune,
     acro::Controller,
     contact::{CRASH_MPS, height_over, resolve_course},
-    propulsion::{Motors, drag_n},
+    propulsion::{Motors, drag_n, rotor_cushion},
 };
 
 #[derive(Clone, Copy, Debug)]
@@ -75,7 +75,6 @@ impl Quad {
         self.elapsed = self.elapsed.saturating_add(STEP);
         let start = self.body.position;
         let local = self.body.orientation.conjugate() * self.body.velocity;
-        let up = self.body.orientation * Vec3::Z;
         let inertia = Freestyle::INERTIA_KG_M2;
         let angular_drag = 0.00008 * self.omega * self.omega.abs();
         let precession = self.omega.cross(inertia * self.omega);
@@ -91,9 +90,12 @@ impl Quad {
                 inertia * accel + precession,
             )
         };
-        let (lift, torque) =
-            self.motors
-                .step(throttle, request, local, height_over(start, course), up.z);
+        let (lift, torque) = self.motors.step(
+            throttle,
+            request,
+            local,
+            rotor_cushion(start, self.body.orientation, course),
+        );
 
         let angular_accel = inertia.inverse() * (torque - precession - angular_drag);
         let delta = angular_accel * STEP.as_secs_f32();
