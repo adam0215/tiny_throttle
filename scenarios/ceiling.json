@@ -1,0 +1,12 @@
+{
+  "name": "two-radii-below-the-deck",
+  "quad": {},
+  "position_m": [0, 0, 5],
+  "boxes": [{"id":1, "min_m":[-2,-2,5.127], "max_m":[2,2,6]}],
+  "segments": [
+    {
+      "ticks": 1, "throttle": 1,
+      "expect": {"velocity_mps":[0,0,-0.0176803], "tolerance":0.000003}
+    }
+  ]
+}

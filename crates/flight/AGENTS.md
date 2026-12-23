@@ -6,6 +6,9 @@
 | --- | --- | --- |
 | Stick curve, Actual Rates or PID | `src/acro.rs` | `cargo lab check scenarios/freestyle.json` |
 | Airframe constants, mixer, motors or airflow | `src/propulsion.rs` | `cargo test -p frottle-flight` |
+| Wind, gusts or terrain shelter | `src/wind.rs` | `cargo lab check scenarios/crosswind.json scenarios/shelter.json` |
+| Ceiling, wall or downstream rotor | `src/propulsion/inflow.rs` | `cargo lab check scenarios/ceiling.json scenarios/wall-flow.json` |
+| Shaft load, current or battery sag | `src/pack.rs` and `src/propulsion.rs` | `cargo lab check scenarios/sag.json scenarios/powerloop.json` |
 | Contact response and surface height | `src/contact.rs` | `cargo lab check scenarios/scrape.json` |
 | Fixed clock and interpolation | `src/lib.rs` | `cargo test -p frottle-flight` |
 

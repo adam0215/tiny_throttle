@@ -32,7 +32,7 @@ fn extents(q: Quat) -> (Vec3, Vec3) {
 }
 
 pub(super) fn height_over(position: Vec3, course: Course<'_>) -> f32 {
-    let [(gap, _)] = supports([position], course, f32::INFINITY);
+    let [(gap, _)] = supports([position], course, f32::INFINITY, 0., |_, _, _| {});
     gap
 }
 
@@ -43,6 +43,8 @@ pub(super) fn supports<const N: usize>(
     points: [Vec3; N],
     course: Course<'_>,
     reach: f32,
+    lateral: f32,
+    mut inspect: impl FnMut(Vec3, Vec3, Option<&Fixture>),
 ) -> [(f32, Vec3); N] {
     let mut low = Vec3::splat(f32::INFINITY);
     let mut high = Vec3::splat(f32::NEG_INFINITY);
@@ -63,7 +65,14 @@ pub(super) fn supports<const N: usize>(
             (reach, Vec3::ZERO)
         }
     });
+    // Wall and ceiling interference shares the ground support traversal.
+    // The upward and lateral extension is zero for pure altitude queries.
+    let pad = Vec3::splat(lateral);
+    let extent = Vec3::new(pad.x, pad.y, 0.);
     let mut below = |min: Vec3, max: Vec3, part: Option<&Fixture>| {
+        if lateral > 0. && min.cmple(high + pad).all() && max.cmpge(low - extent).all() {
+            inspect(min, max, part);
+        }
         if min.cmpgt(high).any() || max.cmplt(low).any() {
             return;
         }
@@ -97,7 +106,9 @@ pub(super) fn supports<const N: usize>(
     for obstacle in course.boxes {
         below(obstacle.min.into(), obstacle.max.into(), None);
     }
-    course.nearby(low, high, |part| below(part.min, part.max, Some(part)));
+    course.nearby(low - extent, high + pad, |part| {
+        below(part.min, part.max, Some(part))
+    });
     hits
 }
 

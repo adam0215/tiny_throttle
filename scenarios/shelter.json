@@ -1,0 +1,13 @@
+{
+  "name": "lee-of-barn-wall",
+  "quad": {},
+  "wind_mps": [8, 0, 0],
+  "position_m": [0, 0, 10],
+  "fixtures": [{"shape": "box", "center_m": [-1.25, 0, 8], "size_m": [0.5, 14, 16]}],
+  "segments": [
+    {
+      "ticks": 1, "throttle": 0,
+      "expect": {"wind_mps": [1.0390625, 0, 0], "velocity_mps": [0.000628, 0, -0.0196133], "tolerance": 0.00001}
+    }
+  ]
+}

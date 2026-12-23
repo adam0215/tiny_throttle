@@ -4,9 +4,11 @@ mod acro;
 mod contact;
 mod course;
 mod motion;
+mod pack;
 mod propulsion;
 mod quad;
 mod water;
+mod wind;
 
 pub use acro::{Gains, Input, Tune};
 pub use contact::Obstacle;

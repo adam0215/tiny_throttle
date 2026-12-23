@@ -12,6 +12,7 @@ use crate::{
 #[derive(Clone, Copy, Debug)]
 pub struct Quad {
     body: Body,
+    wind: crate::wind::Wind,
     omega: Vec3,
     pid: Controller,
     motors: Motors,
@@ -43,6 +44,7 @@ impl Quad {
     pub fn from_body(body: Body) -> Self {
         Self {
             body,
+            wind: crate::wind::Wind::default(),
             omega: Vec3::ZERO,
             pid: Controller::default(),
             motors: Motors::default(),
@@ -53,10 +55,11 @@ impl Quad {
         }
     }
 
-    /// New vehicle in the same world. Waves continue across respawns.
+    /// Keep weather, wave phase and the simulation clock across respawns.
     pub fn respawn(&mut self, position: [f32; 3], yaw_radians: f32) {
         *self = Self {
             elapsed: self.elapsed,
+            wind: self.wind.relocated(),
             ..Self::new(position, yaw_radians)
         };
     }
@@ -65,16 +68,47 @@ impl Quad {
         self.elapsed.as_secs_f32()
     }
 
+    /// Mean wind in world axes at 10 m, in m/s. Zero disables wind.
+    pub fn set_wind(&mut self, mean_mps: [f32; 3]) {
+        self.wind.set(mean_mps);
+    }
+
+    /// The local flow including gusts, shelter and terrain deflection.
+    pub fn wind_mps(&self) -> [f32; 3] {
+        self.wind.velocity.into()
+    }
+
+    pub fn airspeed_mps(&self) -> f32 {
+        (self.body.velocity - self.wind.velocity).length()
+    }
+
+    /// Relative shaft torque in motor order, normalized to static full load.
+    pub fn motor_load(&self) -> [f32; 4] {
+        self.motors.pack.load.into()
+    }
+
+    /// Terminal voltage of the 6S training pack under load.
+    pub fn voltage_v(&self) -> f32 {
+        self.motors.pack.volts()
+    }
+
+    /// Combined current drawn by the motor controllers.
+    pub fn current_a(&self) -> f32 {
+        self.motors.pack.amps
+    }
+
     /// Advance exactly one 500 Hz tick. A crash cuts power until respawn.
     pub fn step(&mut self, input: Input, tune: &Tune, boxes: &[Obstacle]) {
         self.step_in(input, tune, Course::flat(boxes));
     }
 
     pub fn step_in(&mut self, input: Input, tune: &Tune, course: Course<'_>) {
-        let course = course.at_time(self.elapsed_s());
+        let timestamp = self.elapsed_s();
+        let course = course.at_time(timestamp);
         self.elapsed = self.elapsed.saturating_add(STEP);
         let start = self.body.position;
-        let local = self.body.orientation.conjugate() * self.body.velocity;
+        let wind = self.wind.sample(start, timestamp, course);
+        let local = self.body.orientation.conjugate() * (self.body.velocity - wind);
         let inertia = Freestyle::INERTIA_KG_M2;
         let angular_drag = 0.00008 * self.omega * self.omega.abs();
         let precession = self.omega.cross(inertia * self.omega);
@@ -90,7 +124,7 @@ impl Quad {
                 inertia * accel + precession,
             )
         };
-        let (lift, torque) = self.motors.step(
+        let (force, torque) = self.motors.step(
             throttle,
             request,
             local,
@@ -99,7 +133,7 @@ impl Quad {
 
         let angular_accel = inertia.inverse() * (torque - precession - angular_drag);
         let delta = angular_accel * STEP.as_secs_f32();
-        let acceleration = (Vec3::Z * lift + drag_n(local)) / Freestyle::MASS_KG;
+        let acceleration = (force + drag_n(local)) / Freestyle::MASS_KG;
         let old_offset = self.body.orientation * Freestyle::CENTRE_M;
         self.body.step(Control::from_dynamics(
             acceleration,

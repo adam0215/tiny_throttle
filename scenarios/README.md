@@ -53,3 +53,14 @@ Use `terrain` to supply a square row-major grid of `heights_m`, centred on the w
 Assert `height_agl_m` from the aircraft centre or `clearance` for the camera and sound queries. The latter takes a world-space `offset_m` from that centre, an optional `radius_m` and the expected `free_fraction` of the line before contact. Both queries sample waves at the end of the segment.
 
 The optional `water` block gives the quad a uniform patch of moving water. Specify `level_m`, `depth_m` and `amplitude` from zero to one. Supply `current_mps` in X and Y or `reflected` from zero to one to change the current or reflected wave strength. Assert `water_impact_mps` on the contact tick to distinguish a water entry from a solid impact.
+
+## Wind, rotor inflow and power
+
+With `quad`, set a top-level `wind_mps` vector in world axes, up to 40 m/s in magnitude. Zero is calm. The mean is specified at 10 m above ground. Trace and assert `wind_mps` for the actual local flow and `airspeed_mps` for speed relative to it. `velocity_mps` stays in the ground frame. The gust pattern travels with the mean wind on the same clock as the waves.
+
+- [Open wind](crosswind.json) starts at 10 m in 8 m/s flow. At rest the +X drag force is 0.5 × 1.225 × 0.018 × 8² + 0.32 × 0.62 × 8 = 2.2928 N, giving 0.00661 m/s after 2 ms.
+- [Shelter](shelter.json) puts the same aircraft 1 m downwind of a wide wall. Each upstream ray reaches the wall at 1/16 of its length. Smoothstep at that fraction transfers 1.03906 m/s including 12% residual wind.
+- [Ceiling](ceiling.json) puts all hubs two radii from the soffit. The model adds 0.231 × 0.5² of the 0.6341 N first-tick thrust. At [the wall](wall-flow.json) only the left pair sees the surface. Its 1.5-radius clearance gives (5/6)² exposure and lateral pull toward +Y before contact.
+- [Punch and recovery](sag.json) exercises `voltage_v`, `current_a` and `motor_load` in front-left, front-right, rear-left, rear-right order. Charge is unlimited. At rest the six cells supply 23.7 V. Around 130 A, the estimated 12 mΩ pack resistance costs 1.56 V after settling. The speed controller compensates until voltage limits RPM.
+
+The inflow and pack coefficients are simulation estimates. Use `cargo test -p frottle-flight` for the controlled rotor, slope, shelter, electrical and repeated-flight comparisons.

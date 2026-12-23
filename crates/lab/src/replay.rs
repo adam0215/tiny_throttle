@@ -12,6 +12,7 @@ use serde_json::json;
 struct Scenario {
     name: String,
     quad: Option<Setup>,
+    wind_mps: Option<[f32; 3]>,
     water: Option<Water>,
     terrain: Option<Terrain>,
     position_m: [f32; 3],
@@ -166,6 +167,11 @@ struct Expected {
     body_rates_dps: Option<[f32; 3]>,
     rpm: Option<[f32; 4]>,
     airflow: Option<[f32; 2]>,
+    wind_mps: Option<[f32; 3]>,
+    airspeed_mps: Option<f32>,
+    current_a: Option<f32>,
+    voltage_v: Option<f32>,
+    motor_load: Option<[f32; 4]>,
     crashed: Option<bool>,
     peak_impact_mps: Option<f32>,
     water_impact_mps: Option<f32>,
@@ -228,6 +234,11 @@ impl Expected {
         if self.body_rates_dps.is_some()
             || self.rpm.is_some()
             || self.airflow.is_some()
+            || self.wind_mps.is_some()
+            || self.airspeed_mps.is_some()
+            || self.voltage_v.is_some()
+            || self.current_a.is_some()
+            || self.motor_load.is_some()
             || self.crashed.is_some()
             || self.peak_impact_mps.is_some()
             || self.water_impact_mps.is_some()
@@ -237,6 +248,34 @@ impl Expected {
             let craft = quad.ok_or("quad expectations require a quad setup")?;
             let course = course.at_time(craft.elapsed_s());
             checked = true;
+            for (field, expected, actual) in [
+                ("airspeed_mps", self.airspeed_mps, craft.airspeed_mps()),
+                ("voltage_v", self.voltage_v, craft.voltage_v()),
+                ("current_a", self.current_a, craft.current_a()),
+            ] {
+                if let Some(value) = expected
+                    && (value < 0.
+                        || !actual.is_finite()
+                        || (actual - value).abs() > self.tolerance)
+                {
+                    return Err(
+                        format!("tick {tick}, {field}: expected {value}, got {actual}").into(),
+                    );
+                }
+            }
+            if let Some(expected) = self.motor_load
+                && !craft
+                    .motor_load()
+                    .into_iter()
+                    .zip(expected)
+                    .all(|(a, b)| (0. ..=1.).contains(&b) && (a - b).abs() <= self.tolerance)
+            {
+                return Err(format!(
+                    "tick {tick}: expected motor_load {expected:?}, got {:?}",
+                    craft.motor_load()
+                )
+                .into());
+            }
             if let Some(expected) = self.height_agl_m {
                 let gap = course.height(body.position_m());
                 if expected < 0. || (gap - expected).abs() > self.tolerance {
@@ -309,6 +348,11 @@ impl Expected {
         }
         for (field, expected, actual) in [
             ("position_m", self.position_m, body.position_m()),
+            (
+                "wind_mps",
+                self.wind_mps,
+                quad.map_or([0.; 3], Quad::wind_mps),
+            ),
             ("velocity_mps", self.velocity_mps, body.velocity_mps()),
             ("up", self.up, body.up()),
             ("forward", self.forward, body.forward()),
@@ -372,7 +416,9 @@ fn telemetry(
         "quad",
         json!({
             "body_rates_dps": quad.body_rates_dps(), "rpm": quad.rpm(),
-            "airflow": quad.airflow(),
+            "airflow": quad.airflow(), "wind_mps":quad.wind_mps(),
+            "airspeed_mps": quad.airspeed_mps(), "motor_load":quad.motor_load(),
+            "voltage_v":quad.voltage_v(), "current_a":quad.current_a(),
             "impact_mps": quad.impact_mps(), "peak_impact_mps": peak,
             "water_impact_mps":quad.water_impact_mps(),
             "height_agl_m": course.at_time(quad.elapsed_s()).height(quad.position_m()), "crashed": quad.crashed()
@@ -394,6 +440,14 @@ pub(super) fn run(bytes: &[u8], trace: bool) -> Result<()> {
     let mut body = Body::new(scenario.position_m, scenario.velocity_mps).ok_or("invalid spawn")?;
     let tune = scenario.quad.map(Setup::tune).transpose()?;
     let mut quad = tune.map(|_| Quad::from_body(body));
+    if let Some(wind) = scenario.wind_mps {
+        if wind.into_iter().map(|x| x * x).sum::<f32>() > 40. * 40. {
+            return Err("mean wind exceeds 40 m/s".into());
+        }
+        quad.as_mut()
+            .ok_or("wind requires a quad setup")?
+            .set_wind(wind);
+    }
     let mut boxes = Vec::new();
     let mut objects = Vec::new();
     let mut ids = std::collections::BTreeSet::new();

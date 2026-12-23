@@ -2,11 +2,12 @@
 use glam::{Mat3, Quat, Vec3, Vec4};
 
 use crate::{Course, GRAVITY, STEP, contact::supports};
+mod inflow;
 
 const AIR_DENSITY: f32 = 1.225;
 
 /// Nominal 5-inch freestyle build. Loaded RPM and coefficients are estimates.
-/// The 6S pack holds nominal voltage indefinitely in the training world.
+/// The training pack keeps its charge while terminal voltage follows load.
 pub struct Freestyle;
 
 impl Freestyle {
@@ -26,7 +27,8 @@ impl Freestyle {
     pub const CELLS: u8 = 6;
     pub const CAPACITY_MAH: u16 = 1400;
     pub const MOTOR_KV: f32 = 1850.;
-    pub const MAX_RPM: f32 = Self::MOTOR_KV * (Self::CELLS as f32 * 3.7) * 0.74;
+    pub const NOMINAL_V: f32 = Self::CELLS as f32 * 3.7;
+    pub const MAX_RPM: f32 = Self::MOTOR_KV * Self::NOMINAL_V * 0.74;
     pub const HOVER_STICK: f32 = 0.30;
 
     // Static bench coefficient at nominal pack voltage.
@@ -56,7 +58,7 @@ impl Freestyle {
             Vec3::new(xz, yz, zz),
         )
     };
-    const REACTION_NM_PER_N: f32 = 0.016;
+    pub(super) const REACTION_NM_PER_N: f32 = 0.016;
     const TORQUE_ARMS: Vec3 = Vec3::new(Self::ARM_Y_M, Self::ARM_X_M, Self::REACTION_NM_PER_N);
     const SPIN_UP_S: f32 = 0.016;
 }
@@ -91,6 +93,7 @@ fn moment_nm(lift: Vec4) -> Vec3 {
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct Motors {
     pub rpm: Vec4,
+    pub pack: crate::pack::Pack,
     pub saturated: bool,
     pub airflow: [f32; 2],
     wake: Vec4,
@@ -103,18 +106,30 @@ impl Motors {
         collective: f32,
         torque_nm: Vec3,
         local_velocity: Vec3,
-        cushion: Vec4,
-    ) -> (f32, Vec3) {
+        boundary: Boundary,
+    ) -> (Vec3, Vec3) {
         let dt = STEP.as_secs_f32();
-        let (command, saturated) = mix(collective, torque_nm);
+        // The ESC compensates voltage until it runs out of duty cycle.
+        let rail = (self.pack.volts() / Freestyle::NOMINAL_V).min(1.);
+        let available = rail * rail;
+        let (command, saturated) = mix(collective / available, torque_nm / available);
         self.saturated = saturated;
-        let target = command.sqrt() * Freestyle::MAX_RPM;
+        let target = command.sqrt() * (rail * Freestyle::MAX_RPM);
         self.rpm += (target - self.rpm) * (dt / (Freestyle::SPIN_UP_S + dt));
 
         let force = self.rpm * self.rpm * Freestyle::THRUST_N_PER_RPM2;
+        let coupling = inflow::interference(local_velocity, force);
+        let static_load = force / Freestyle::MAX_MOTOR_N;
+        // An advancing prop unloads, while accelerating the rotor also
+        // draws torque. A coasting motor cannot charge the training pack.
+        let axial = 1. - (local_velocity.z * 0.004).clamp(-0.126, 0.053);
+        let spin = (command * available - static_load) * 0.167;
+        let load =
+            (static_load * coupling * axial + spin).clamp(Vec4::ZERO, command * available * 1.25);
+        self.pack.step(self.rpm, load);
         let total = force.element_sum();
         let (wash, exposure) = self.prop_wash(local_velocity, total);
-        let lift = force * wash * cushion;
+        let lift = force * wash * coupling * boundary.factor;
         let thrust_n = lift.element_sum();
 
         // Wake exposure fades as the rotors unload. Negative thrust power
@@ -124,7 +139,12 @@ impl Motors {
             exposure * (total / weight).min(1.),
             (-local_velocity.z * thrust_n / (30. * weight)).clamp(0., 1.),
         ];
-        (thrust_n, moment_nm(lift))
+        let lateral = boundary
+            .draw
+            .into_iter()
+            .zip(lift.to_array())
+            .fold(Vec3::ZERO, |v, (draw, n)| v + draw * n);
+        (Vec3::Z * thrust_n + lateral, moment_nm(lift))
     }
 
     /// Descending into the slipstream spoils lift unevenly. Lateral motion
@@ -160,10 +180,15 @@ impl Motors {
     }
 }
 
+pub(super) struct Boundary {
+    factor: Vec4,
+    draw: [Vec3; 4],
+}
+
 /// Trace the rotor centres in mixer order. On a bank the shortest gap
 /// to the local plane is its vertical distance times the normal's Z.
 /// Retain the calibrated envelope on level ground at equal rotor height.
-pub(super) fn rotor_cushion(p: Vec3, q: Quat, course: Course<'_>) -> Vec4 {
+pub(super) fn rotor_cushion(p: Vec3, q: Quat, course: Course<'_>) -> Boundary {
     let forward = (q * Vec3::X) * Freestyle::ARM_X_M;
     let left = (q * Vec3::Y) * Freestyle::ARM_Y_M;
     let up = q * Vec3::Z;
@@ -174,8 +199,18 @@ pub(super) fn rotor_cushion(p: Vec3, q: Quat, course: Course<'_>) -> Vec4 {
         p - forward - left,
     ];
     // Double the axial envelope to include slopes up to 60°.
-    let planes = supports(centers, course, 8. * Freestyle::PROP_RADIUS_M);
-    Vec4::from_array(planes.map(|(gap, n)| ground_effect(gap * n.z, up.dot(n))))
+    let mut flow = [inflow::Surface::default(); 4];
+    let reach = 4. * Freestyle::PROP_RADIUS_M;
+    let planes = supports(centers, course, 2. * reach, reach, |low, high, part| {
+        for (effect, p) in flow.iter_mut().zip(centers) {
+            effect.inspect(p, up, low, high, part);
+        }
+    });
+    let ground = Vec4::from_array(planes.map(|(gap, n)| ground_effect(gap * n.z, up.dot(n))));
+    Boundary {
+        factor: ground * Vec4::from_array(flow.map(inflow::Surface::lift)),
+        draw: flow.map(|surface| q.conjugate() * surface.draw),
+    }
 }
 
 /// Smooth, bounded ground cushion within two prop diameters of the surface.
@@ -206,6 +241,41 @@ mod tests {
         assert!((inertia.y_axis.y - 0.002975).abs() < 1e-6);
         assert!((inertia.z_axis.z - 0.004129).abs() < 1e-6);
         assert_eq!(inertia.transpose(), inertia);
+    }
+
+    #[test]
+    fn loaded_voltage_limits_rpm_and_recovers_without_charge_depletion() {
+        let mut motors = Motors::default();
+        let open = motors.pack.volts();
+        let air = || Boundary {
+            factor: Vec4::ONE,
+            draw: [Vec3::ZERO; 4],
+        };
+        let mut peaks = [0.; 2];
+        for peak in &mut peaks {
+            for _ in 0..1000 {
+                motors.step(1., Vec3::ZERO, Vec3::ZERO, air());
+            }
+            *peak = motors.rpm.max_element();
+            assert!(
+                (120.0..160.0).contains(&motors.pack.amps),
+                "{:?}",
+                motors.pack
+            );
+            assert!(motors.pack.volts() < 22.2);
+            assert!(*peak < Freestyle::MAX_RPM * 0.999);
+            assert!(*peak > Freestyle::MAX_RPM * 0.964);
+            motors.step(0., Vec3::ZERO, Vec3::ZERO, air());
+            assert!(motors.rpm.max_element() > 20_000.);
+            assert_eq!(motors.pack.amps, 0.);
+            for _ in 0..1000 {
+                motors.step(0., Vec3::ZERO, Vec3::ZERO, air());
+            }
+            assert!(motors.pack.amps < 0.0001);
+            assert!((motors.pack.volts() - open).abs() < 0.001);
+        }
+        let [a, b] = peaks;
+        assert!((a - b).abs() < 0.1);
     }
 
     #[test]
@@ -269,15 +339,19 @@ mod tests {
         let p = Vec3::new(0., 0., 2.127);
         // Halfway through the 254 mm envelope gives 0.20 × 0.5².
         let left = rotor_cushion(p, Quat::IDENTITY, course);
-        assert!(left.abs_diff_eq(Vec4::new(1.05, 1., 1.05, 1.), 1e-6));
+        assert!(left.factor.abs_diff_eq(Vec4::new(1.05, 1., 1.05, 1.), 1e-6));
         let front = rotor_cushion(
             p,
             Quat::from_rotation_z(core::f32::consts::FRAC_PI_2),
             course,
         );
-        assert!(front.abs_diff_eq(Vec4::new(1.05, 1.05, 1., 1.), 1e-6));
+        assert!(
+            front
+                .factor
+                .abs_diff_eq(Vec4::new(1.05, 1.05, 1., 1.), 1e-6)
+        );
         assert_eq!(
-            rotor_cushion(p + Vec3::Z, Quat::IDENTITY, course),
+            rotor_cushion(p + Vec3::Z, Quat::IDENTITY, course).factor,
             Vec4::ONE
         );
         Ok(())
