@@ -1,5 +1,7 @@
 use super::*;
 
+mod paths;
+
 pub(super) fn smooth(t: f32) -> f32 {
     let v = t.clamp(0., 1.);
     v * v * (3. - 2. * v)
@@ -93,7 +95,7 @@ pub(super) fn elevation(x: f32, y: f32) -> f32 {
         let tower = (x - 121.).hypot(y + 108.);
         height += (12.945 - height) * (1. - smooth((tower - 4.89) / 3.946));
     }
-    village::cut(x, y, height.max(-5.))
+    village::cut(x, y, paths::cut(x, y, height.max(-5.)))
 }
 
 /// Lichen stains follow fractures in the granite. Turf concentrates on the
@@ -204,86 +206,6 @@ fn beacon(s: &mut Scene) {
     }
 }
 
-fn span(s: &mut Scene, a: Vec3, b: Vec3, width: f32, rail: bool) {
-    let run = b - a;
-    let len = run.length();
-    let angle = run.y.atan2(run.x);
-    let q =
-        Quat::from_rotation_z(angle) * Quat::from_rotation_y(-run.z.atan2(run.truncate().length()));
-    let mid = (a + b) * 0.5;
-    s.obb(
-        mid - q * Vec3::Z * 0.14,
-        vec3(len + 0.449, width, 0.28),
-        q,
-        DECK,
-    );
-    let site = Site::new(Vec3::ZERO, 0.);
-    for side in [-1., 1.] {
-        let dy = side * (width * 0.5 - 0.122);
-        s.batch.oriented(
-            mid + q * vec3(0., dy, -0.36),
-            vec3(len + 0.24, 0.151, 0.194),
-            q,
-            TAR,
-        );
-        let outward = q * (Vec3::Y * dy);
-        if rail {
-            for h in [0.485, 0.984] {
-                let edge = outward + Vec3::Z * h;
-                site.pile(s, a + edge, b + edge, 0.061, ZINC);
-            }
-        }
-        for i in 0..4u16 {
-            let at = a.lerp(b, 0.25 * f32::from(i)) + outward;
-            if rail {
-                site.pile(s, at, at + Vec3::Z * 0.989, 0.084, ZINC);
-            }
-            if i % 2 == 0 && mid.z < 6. {
-                site.pile(s, at.with_z(-0.299), at - Vec3::Z * 0.202, 0.231, TAR);
-            }
-        }
-    }
-}
-
-fn walkway(s: &mut Scene) {
-    // Measured above the pink granite left by the last ice sheet.
-    for &[a, b] in [
-        vec3(85., 6.88, 1.804),
-        vec3(91.784, 6.88, 1.925),
-        vec3(93.019, -4.24, 2.036),
-        vec3(94.836, -14.72, 2.17),
-        vec3(96.317, -23.013, 2.879),
-        vec3(101.386, -33.198, 3.838),
-        vec3(105.124, -38.858, 4.237),
-        vec3(113.676, -38.611, 4.852),
-        vec3(119.74, -32.471, 4.308),
-        vec3(124.877, -21.721, 3.061),
-    ]
-    .array_windows::<2>()
-    {
-        span(s, a, b, 2.43, true);
-    }
-    // A clear water slot continuing north below the suspension crossing.
-    let a = vec3(116.31, -12., 19.164);
-    let b = vec3(138.39, -12., 19.316);
-    span(s, a, b, 2.61, true);
-    for y in [-13.202, -10.798] {
-        let run = Site::new(Vec3::ZERO, 0.);
-        for x in [119., 135.68] {
-            run.pile(s, vec3(x, y, 11.917), vec3(x, y, 23.578), 0.284, SLATE);
-        }
-        let top = |i: u16| {
-            let u = f32::from(i) / 16.;
-            vec3(119. + 16.68 * u, y, 20.387 + 3.16 * (2. * u - 1.).powi(2))
-        };
-        for i in 0..16u16 {
-            let p = top(i);
-            run.rod(s, p, top(i + 1), 0.086, SLATE);
-            run.rod(s, p, p.with_z(19.2), 0.031, IRON);
-        }
-    }
-}
-
 fn shelter(s: &mut Scene) {
     let mut seq = 9627053u32;
     let mut sample = || {
@@ -365,6 +287,6 @@ fn shelter(s: &mut Scene) {
 pub(super) fn build(s: &mut Scene) {
     lighthouse(s);
     beacon(s);
-    walkway(s);
+    paths::build(s);
     shelter(s);
 }

@@ -134,6 +134,39 @@ mod tests {
     use frottle_frame::Bounds;
 
     #[test]
+    fn cottage_foundations_reach_rock_and_floorboards_clear_the_hill() -> Result<(), &'static str> {
+        let scene = Scene::at(Place::Skaret);
+        let terrain = Terrain::build(&scene);
+        let course = terrain.course(&scene.obstacles);
+        let bed = course.terrain.ok_or("missing terrain")?;
+        let mut count = 0;
+        for part in scene.batch.surfaces().filter(|part| {
+            !part.cylinder
+                && part.paint == GRANITE
+                && (7.0..11.).contains(&part.size.x)
+                && part.size.y > 6.
+        }) {
+            count += 1;
+            for i in -5i16..=5 {
+                let u = 0.1 * f32::from(i);
+                for d in [-0.5, 0.5] {
+                    for (x, y) in [(d, u), (u, d)] {
+                        let point = part.center + part.rotation * (vec3(x, y, -0.5) * part.size);
+                        let h = bed.sample(point.x, point.y).0 - point.z;
+                        assert!(
+                            h > 0.1 && h < part.size.z - 0.1,
+                            "footing at {point:?} enters rock by {h} m of {} m",
+                            part.size.z
+                        );
+                    }
+                }
+            }
+        }
+        assert_eq!(count, 27);
+        Ok(())
+    }
+
+    #[test]
     fn keep_the_lines_clear_of_both_collider_and_trim() -> Result<(), &'static str> {
         let scene = Scene::at(Place::Skaret);
         let terrain = Terrain::build(&scene);
