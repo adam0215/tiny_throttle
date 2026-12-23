@@ -1,6 +1,7 @@
 //! The garden is laid out around a gravel walk. The veranda has a clear
 //! crossing above the handrail, continuing through the orchard gate.
 use super::*;
+use crate::world::mesh::asset;
 
 mod domestic;
 mod workshop;
@@ -36,14 +37,14 @@ fn plot(s: &mut Scene) {
 
 fn house(s: &mut Scene) {
     let p = vec3(-9., -24., YARD);
-    s.solid((p + 2.92 * Vec3::Z).into(), [14., 9., 5.84], OCHRE);
+    s.solid((p + 2.92 * Vec3::Z).into(), [13.548, 8.548, 5.84], OCHRE);
     s.batch
         .block(p + 0.23 * Vec3::Z, vec3(14.24, 9.24, 0.46), PLINTH);
     s.batch
         .block(p + 3.21 * Vec3::Z, vec3(14.13, 9.13, 0.19), LINSEED);
     s.batch.gable(
         p + 7.19 * Vec3::Z,
-        vec3(14., 9., 2.74),
+        vec3(13.54, 9., 2.74),
         Quat::IDENTITY,
         OCHRE,
     );
@@ -63,12 +64,6 @@ fn house(s: &mut Scene) {
             TAR,
         );
         for end in [-1., 1.] {
-            s.batch.oriented(
-                roof + end * 7.566 * Vec3::X,
-                vec3(0.111, 6., 0.29),
-                q,
-                LINSEED,
-            );
             s.batch.block(
                 p + vec3(end * 6.96, side * 4.45, 3.13),
                 vec3(0.22, 0.22, 5.39),
@@ -85,30 +80,10 @@ fn house(s: &mut Scene) {
                 TAR,
             );
         }
-        for y in [-2.38, 2.38] {
-            for z in [1.71, 4.38] {
-                barn::window(s, p + vec3(side * 7.05, y, z), Vec3::X * side, 1.15, 1.55);
-            }
-        }
-        barn::window(
-            s,
-            p + vec3(side * 7.055, 0., 6.72),
-            Vec3::X * side,
-            0.88,
-            1.13,
-        );
-        for x in [-5.16, -2.94, 0., 2.94, 5.16] {
-            for z in [1.78, 4.38] {
-                if side > 0. && x == 0. && z < 3. {
-                    continue;
-                }
-                let frame = p + vec3(x, side * 4.55, z);
-                barn::window(s, frame, Vec3::Y * side, 1.15, 1.57);
-                if z < 2. && side > 0. && x.abs() > 5. {
-                    geraniums(s, frame + vec3(0., 0.133, -0.934));
-                }
-            }
-        }
+        let gable = Vec3::X * side;
+        facade(s, p, gable, 4.27, &[-2.38, 2.38]);
+        facade(s, p, Vec3::Y * side, 7., &[-5.16, -2.94, 0., 2.94, 5.16]);
+        asset::verge(s, p + gable * 7. + Vec3::Z * 5.84, gable);
     }
     s.batch.cylinder(
         p + Vec3::Z * 8.67,
@@ -131,80 +106,54 @@ fn house(s: &mut Scene) {
             IRON,
         );
     }
-    veranda(s, p + vec3(0., 4.51, 0.));
+    asset::veranda(s, p + vec3(0., 4.51, 0.), Quat::IDENTITY, 1.);
 }
 
 const IRON: Paint = [0.21, 0.21, 0.19, 19.];
 
-fn veranda(s: &mut Scene, p: Vec3) {
-    s.solid((p + vec3(0., 1.60, 0.22)).into(), [8.6, 3.2, 0.44], SILVER);
-    s.batch
-        .block(p + vec3(0., 0.07, 1.61), vec3(1.68, 0.134, 2.51), LINSEED);
-    s.batch
-        .block(p + vec3(0., 0.139, 1.53), vec3(1.46, 0.041, 2.18), SAGE);
-    s.batch.cylinder(
-        p + vec3(0.18, 0.202, 1.46),
-        vec3(0.056, 0.056, 0.167),
-        Quat::from_rotation_y(FRAC_PI_2),
-        ZINC,
-    );
-    for side in [-1., 1.] {
-        let x = 0.364 * side;
-        s.batch
-            .block(p + vec3(x, 0.16, 2.03), vec3(0.52, 0.073, 0.674), GLASS);
-        for z in [0.79, 1.27] {
-            s.batch.block(
-                p + vec3(x, 0.16, z),
-                vec3(0.512, 0.071, 0.397),
-                tint(SAGE, 1.22),
-            );
+/// Build the depth of the wall around each opening. Sills, flashing and
+/// mullions stand proud of the boards while each pane lies in the reveal.
+fn facade(s: &mut Scene, center: Vec3, normal: Vec3, half: f32, windows: &[f32]) {
+    let front = normal.y > 0.;
+    let right = normal.cross(Vec3::Z);
+    let face = center + normal * if normal.x == 0. { 4.5 } else { 7. };
+    let band = |s: &mut Scene, left: f32, right_edge: f32, lo: f32, hi: f32| {
+        let span = right_edge - left;
+        let middle = face + right * ((left + right_edge) * 0.5) + Vec3::Z * ((lo + hi) * 0.5);
+        let size = right.abs() * span + normal.abs() * 0.227 + Vec3::Z * (hi - lo);
+        s.solid((middle - normal * 0.1135).into(), size.into(), OCHRE);
+        // Furring strips protect the vertical seams. Stop the array at each
+        // opening so no strip crosses a recessed pane or the drip mould.
+        let mut x = left + 0.107;
+        while x < right_edge - 0.028 {
+            let at = face + right * x + normal * 0.009 + Vec3::Z * ((lo + hi) * 0.5);
+            let strip = right.abs() * 0.033 + normal.abs() * 0.025 + Vec3::Z * (hi - lo);
+            s.batch.block(at, strip, tint(OCHRE, 1.042));
+            x += 0.199;
         }
-        for dx in [1.29, 4.15] {
-            let at = p + vec3(dx * side, 3.07, 1.72);
-            s.solid(at.into(), [0.136, 0.136, 2.57], LINSEED);
-            for z in [0.54, 2.82] {
-                s.batch
-                    .block(at.with_z(YARD + z), vec3(0.192, 0.192, 0.189), LINSEED);
+    };
+    let mut bottom = 0.;
+    for z in [1.761, 4.421] {
+        let low = z - 0.785;
+        let high = z + 0.785;
+        band(s, -half, half, bottom, low);
+        let mut previous = -half;
+        for &x in windows {
+            if front && x == 0. && z < 2. {
+                continue;
             }
-            beam(
-                s,
-                at + Vec3::Z * 0.556,
-                at + vec3(0., -0.613, 1.139),
-                0.085,
-                LINSEED,
-            );
+            band(s, previous, x - 0.575, low, high);
+            previous = x + 0.575;
+            let at = face + right * x + Vec3::Z * z;
+            asset::sash(s, at, normal, 1.15, 1.57);
+            if front && z < 2. && x.abs() > 5. {
+                geraniums(s, at + vec3(0., 0.221, -0.973));
+            }
         }
-        for z in [0.55, 1.29] {
-            s.solid(
-                (p + vec3(side * 2.7, 3.08, z)).into(),
-                [2.86, 0.09, 0.105],
-                LINSEED,
-            );
-        }
-        for i in 0_i16..18 {
-            s.batch.block(
-                p + vec3(side * (1.45 + f32::from(i) * 0.148), 3.08, 0.92),
-                vec3(0.055, 0.061, 0.71),
-                LINSEED,
-            );
-        }
+        band(s, previous, half, low, high);
+        bottom = high;
     }
-    s.obb(
-        p + vec3(0., 1.76, 3.108),
-        vec3(9.27, 3.68, 0.14),
-        Quat::from_rotation_x(-0.15),
-        SAGE,
-    );
-    s.batch
-        .block(p + vec3(0., 3.47, 2.829), vec3(9.26, 0.13, 0.17), LINSEED);
-    for i in 0_i16..3 {
-        let f = f32::from(i);
-        s.solid(
-            (p + vec3(0., 3.375 + f * 0.35, 0.055 * (3. - f))).into(),
-            [2.54, 0.35, 0.11 * (3. - f)],
-            SILVER,
-        );
-    }
+    band(s, -half, half, bottom, 5.84);
 }
 
 fn garage(s: &mut Scene) {
@@ -367,7 +316,6 @@ fn flowerbeds(s: &mut Scene) {
 }
 
 fn tractor(s: &mut Scene, foot: Vec3) {
-    use crate::world::mesh::asset;
     let size = Vec3::from_array(asset::TRACTOR.pack.size);
     let at = foot + Vec3::Z * (size.z * 0.5);
     asset::place(s, asset::TRACTOR_ID, at, size, Quat::from_rotation_z(0.39));

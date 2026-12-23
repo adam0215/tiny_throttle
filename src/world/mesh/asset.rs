@@ -7,6 +7,9 @@ use frottle_flight::Fixture;
 use frottle_workers::assets::{Embedded, Pack, Part};
 use glam::{Mat3, Quat, Vec3};
 
+mod carpentry;
+pub(in crate::world) use carpentry::{sash, veranda, verge};
+
 pub(in crate::world) struct Model {
     pub(in crate::world) title: &'static str,
     pub(in crate::world) pack: Embedded,
@@ -44,6 +47,9 @@ catalog! {
     FISKARE, FISKARE_ID, Fiskare, "fiskare";
     SNIPA, SNIPA_ID, Snipa, "snipa";
     SEGLARE, SEGLARE_ID, Seglare, "seglare";
+    SASH, SASH_ID, Sash, "sash";
+    VERANDA, VERANDA_ID, Veranda, "veranda";
+    VERGE, VERGE_ID, Verge, "verge";
 }
 
 pub(super) fn part(model: u16, group: u16) -> Option<&'static Part> {
