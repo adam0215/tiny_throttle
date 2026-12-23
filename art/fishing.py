@@ -5,7 +5,6 @@ laps, cap rails, frames and the tapered collision runs all follow this line.
 """
 from math import cos, sin, tau
 from pathlib import Path
-import sys
 
 from scenery import (
     X, Y, Z, add, beam, bezier, box, cross, cylinder, export, loft, mul, parts,
@@ -85,7 +84,9 @@ def hull(length, beam_, draft, freeboard, transom, sheer, deck, clinker=False):
         # Each bent rib sits on the floor and turns up under the gunwale.
         for seg in strips[2:-2:2]:
             a,b = seg[-1][0],seg[-2][0]
-            rod(TEAK if clinker else CREAM, a, b, beam_*0.014, 6)
+            if not clinker and abs(a[1]) < 0.21 * beam_:
+                continue
+            rod(TEAK if clinker else SEA, a, b, beam_*0.011, 6)
         if not clinker:
             tube(BLACK, [(*add(seg[-6][0], (0., side*0.024,-0.076)), 0.053) for seg in strips], 8)
     port, starboard = halves

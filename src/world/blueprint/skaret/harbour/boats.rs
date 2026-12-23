@@ -10,7 +10,9 @@ fn launch(s: &mut Scene, at: Site, model: usize, draft: f32, scale: f32, color: 
     };
     let size = Vec3::from_array(boat.pack.size) * scale;
     let center = at.origin + Vec3::Z * (size.z * 0.5 - draft * scale);
-    asset::variant(s, model, center, size, at.yaw, Some(color));
+    // Boards follow the keel. The upperworks keep their vertical finish.
+    let [r, g, b, _] = color;
+    asset::variant(s, model, center, size, at.yaw, Some([r, g, b, 17.]));
 }
 
 pub(super) fn tender(s: &mut Scene, at: Site, length: f32, color: Paint) {
@@ -21,7 +23,7 @@ pub(super) fn tender(s: &mut Scene, at: Site, length: f32, color: Paint) {
 /// common datum even where a carpenter has shimmed an individual platform.
 pub(super) fn alongside(s: &mut Scene, serial: u16, edge: Site, raised: f32) {
     let (offset, gap, yaw, len, color) = match serial {
-        2 => (2.16, 3.93, 1.99, 4.395, WOOD),
+        2 => (2.55, 3.93, 1.82, 4.395, WOOD),
         3 => (0.193, 3.48, 1.74, 4.187, tint(SNOW, 0.81)),
         4 => (-2.32, 3.75, 1.24, 3.907, PINE),
         13 => (-1.88, 3.76, 1.724, 4.762, BLUE),
@@ -41,7 +43,7 @@ pub(super) fn alongside(s: &mut Scene, serial: u16, edge: Site, raised: f32) {
 pub(super) fn mooring(s: &mut Scene) {
     launch(
         s,
-        Site::new(vec3(-40., -9.558, 0.), 0.104),
+        Site::new(vec3(-41.64, -10.279, 0.), 0.104),
         asset::FISKARE_ID,
         1.135,
         1.,
@@ -57,7 +59,7 @@ pub(super) fn mooring(s: &mut Scene) {
     );
     for (x, y, angle, color) in [
         (-67., -3.137, 0.19, OCHRE),
-        (-47.49, -12.774, 1.43, RED),
+        (-49.461, -12.254, 1.43, RED),
         (-17.237, -7.452, -0.172, BLUE),
         (53., -7.44, 0.226, LIME),
         (74.538, -21.075, 0.15, SNOW),

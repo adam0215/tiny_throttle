@@ -108,8 +108,11 @@ fn regional(s:Surface,face:vec3f,id:u32,edit:bool,sample_mode:bool)->vec4f{
     // Use physical dimensions for repeated construction modules. World space
     // ties masonry courses, paving and rain stains together across panels.
     var planar=painted_surface(p,face);
-    let panel=painted_surface(offset,local);
-    let span=painted_surface(extent,local);
+    // The local position of a curved hull can be closer to its stem
+    // than its side. Project boards on the actual tangent plane.
+    let plane=cross(dpdx(offset),dpdy(offset));
+    let panel=painted_surface(offset,plane);
+    let span=painted_surface(extent,plane);
     if id==13u || painted {
         let vertical=select(span.y>span.x,abs(face.z)<0.6,painted);
         planar=select(panel,panel.yx,vertical)+vec2f(fract(f32(s.id)*0.745),0.);
@@ -241,8 +244,19 @@ fn regional(s:Surface,face:vec3f,id:u32,edit:bool,sample_mode:bool)->vec4f{
         lit=base*(gi+flight.key.rgb*(sun*(1.71*wrap+through)));
     }else if is_glass {
         let f=fresnel(dot(-ray,n),vec3f(0.045));
-        let reflection=radiance(p,reflect(ray,n),rough);
-        lit=mix(base*gi,reflection,f+0.18*(1.-f))+base*gi*0.34;
+        let outward=reflect(ray,n);
+        var reflection=radiance(p,outward,rough);
+        if choices().z!=0u {
+            // The broad probe sees the opaque frame. Return skylight lost
+            // to self-occlusion on thin glazing, weighted by local exposure.
+            let sky=textureSampleLevel(dome,linear_filter,outward,rough*3.).rgb;
+            let open=smoothstep(0.06,0.42,gi.b+0.21*sun);
+            let coverage=smoothstep(-0.34,0.23,outward.z)*open;
+            reflection=mix(reflection,sky,0.63*coverage);
+        }
+        let interior=base*(gi+0.068)*1.31;
+        let front=f+0.236*(1.-f);
+        lit=mix(interior,reflection,front)+base*gi*0.36;
     }else{
         // The puddle has one air interface. Its specular reflection comes
         // from the planar pass, which also includes nearby occluders.

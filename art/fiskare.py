@@ -73,8 +73,8 @@ def bridge():
             rod(RAIL,(x,sign*1.543,1.081),(x,sign*1.543,1.447),0.028,6)
         rod(RAIL,(0.25,sign*1.543,1.447),(2.28,sign*1.543,1.447),0.027,6)
         # Enamel name plate on the coaming, numerals aligned to the outward normal.
-        box(NAVY,(1.38, sign*1.351, 1.154),(1.093,0.056,0.289))
-        Decals((1.38,sign*1.396,1.154),mul(X,-sign),Z).stencil(CREAM,(0,0),"214",0.214)
+        box(NAVY,(1.38, sign*1.351, 1.342),(1.093,0.056,0.289))
+        Decals((1.38,sign*1.396,1.342),mul(X,-sign),Z).stencil(CREAM,(0,0),"214",0.214)
     # Companionway and latch facing the winch.
     box(TEAK,(-0.864,0.,1.761),(0.127,0.865,1.945))
     box(HULL,(-0.944,0.,1.789),(0.065,0.704,1.814))
