@@ -98,6 +98,52 @@ fn holding(p: Vec2, river: f32) -> Option<Parcel> {
 
     let u = x + (y * 0.029).sin() * 8.86 + 3.12 * (y * 0.067 + 1.95).sin();
     let v = y + 6.7 * (x * 0.037).cos() + 2.9 * (x * 0.083 + 0.014 * y).cos();
+    // Three of the outer holdings run all the way up to the wind farm.
+    // Ploughing crosses the contour on the dry side and skirts the wet hollow.
+    let south = v - 0.127 * x;
+    if south < -270. && y < -263. {
+        let w = u + 0.162 * y;
+        if w < -198. {
+            return parcel(
+                Clover,
+                span(w, -451., -204.),
+                span(south, -424., -287.),
+                x + 0.367 * y,
+            );
+        }
+        if w < 62. {
+            return parcel(
+                Oats,
+                span(w, -195., 59.),
+                span(south, -409., -306.),
+                y - 0.134 * x + 398.,
+            );
+        }
+        return parcel(
+            Fallow,
+            span(w, 67., 365.),
+            span(south, -462., -294.),
+            0.721 * x - 0.674 * y,
+        );
+    }
+    if v > 261. {
+        let shoulder = u + 0.284 * y;
+        return if shoulder > 82. {
+            parcel(
+                Hay,
+                span(shoulder, 85., 398.),
+                span(v, 269., 412.),
+                x + 0.248 * y,
+            )
+        } else {
+            parcel(
+                Oats,
+                span(shoulder, -280., 78.),
+                span(v, 264., 382.),
+                y - 0.293 * x - 271.,
+            )
+        };
+    }
     if east > 0. {
         let edge = (river + 14.).max(127.9 - 0.077 * y);
         let ridge = u - 0.123 * y;
@@ -120,7 +166,7 @@ fn holding(p: Vec2, river: f32) -> Option<Parcel> {
                     y + 0.197 * x + 0.4 * (v - y),
                 );
             }
-            return parcel(Clover, side, span(split, 120., 226.), 0.82 * x - 0.573 * y);
+            return parcel(Clover, side, span(split, 120., 244.), 0.82 * x - 0.573 * y);
         }
         let cut = v + 0.29 * x;
         let side = span(ridge, 260., 377.);
@@ -139,7 +185,7 @@ fn holding(p: Vec2, river: f32) -> Option<Parcel> {
                 Oats,
                 span(west, -399., -242.),
                 span(divide, -295., -76.),
-                x + 0.154 * y,
+                x + 0.154 * y + 362.,
             );
         }
         if divide < 117. {
@@ -169,7 +215,7 @@ fn holding(p: Vec2, river: f32) -> Option<Parcel> {
                 Oats,
                 span(split, -145., 6.),
                 span(v, 111., 221.),
-                y + 0.046 * x,
+                y + 0.046 * x - 104.,
             );
         }
         return parcel(
@@ -235,7 +281,12 @@ pub(super) fn surface(p: Vec2, river: f32, grass: Vec4, variation: f32, tuft: f3
             let standing = smooth((across - 29. + 0.764 * tuft) * 0.19) * (1. - turn);
             finish.lerp(stubble + Vec4::splat(light), 1. - standing)
         }
-        Crop::Hay | Crop::Clover | Crop::Fallow => finish,
+        Crop::Clover => {
+            // Stagger the second cut. The broad lighter swath is regrowth.
+            let clipped = smooth((0.51 + 0.221 * variation - line) * 2.5);
+            finish + vec4(0.103, 0.04, 0.016, -0.317) * clipped
+        }
+        Crop::Hay | Crop::Fallow => finish,
     };
     rough.lerp(cut, penetration)
 }
@@ -256,7 +307,7 @@ pub(super) fn discharge(p: Vec2, seed: &mut Seed) -> Option<(Vec3, Quat)> {
     let drift = seed.range(-0.49, 0.48);
     let at = p + normal * ((v / WINDROW).round() * WINDROW - v + drift);
     windrow(at)?;
-    if dirt(at) >= 0.22 {
+    if dirt(at) >= 0.22 || woodland::edge(at) > -5. {
         return None;
     }
     let foot = earth(at.x, at.y);
@@ -325,6 +376,63 @@ pub(super) fn thicket(s: &mut Scene, a: Vec2, b: Vec2) {
                 vec3(0.987, 0.811, 0.757) * height,
                 tint(hue, salt * 1.093),
             );
+        }
+    }
+}
+
+// The combine leaves a fringe of tall oats at the near end of the field.
+// Work across narrow strips so nearby blades share a culling bound.
+pub(super) fn standing(s: &mut Scene) {
+    let mut seed = Seed(0x513a1);
+    for (x, y, nx, ny) in [
+        (51., 6., 38_i16, 34_i16),
+        (128., 2., 47, 46),
+        (-61., 136., 58, 31),
+        (-118., 132., 47, 38),
+    ] {
+        for row in 0..ny {
+            for col in 0..nx {
+                let p = vec2(
+                    x + f32::from(col) * 0.886 + seed.range(-0.233, 0.217),
+                    y + f32::from(row) * 0.731 + seed.range(-0.279, 0.314),
+                );
+                let Some(Parcel {
+                    crop: Crop::Oats,
+                    margin,
+                    across,
+                }) = holding(p, stream(p.y))
+                else {
+                    continue;
+                };
+                if margin < 5.3 || across < 29. || woodland::edge(p) > -4. || dirt(p) > 0.228 {
+                    continue;
+                }
+                let tyre = (across / 15.86 - (across / 15.86).round()).abs();
+                if (tyre - 0.34).abs() < 0.038 {
+                    continue;
+                }
+                let edge = smooth((margin - 5.2) * 0.587);
+                let patch = (p.x * 0.282 + p.y * 0.156).cos();
+                let h = seed.range(0.82, 1.0) * edge + 0.147 * patch + 0.204;
+                if h < 0.284 {
+                    continue;
+                }
+                let root = earth(p.x, p.y);
+                // Sink the whole base of the wind-blown card on a slope.
+                let low = [Vec2::X, Vec2::NEG_X, Vec2::Y, Vec2::NEG_Y]
+                    .into_iter()
+                    .map(|dir| p + dir * 0.45)
+                    .fold(root.z, |z, q| z.min(earth(q.x, q.y).z));
+                let root = root.with_z(low - 0.042);
+                let lean = Quat::from_rotation_y(0.194 + 0.151 * patch);
+                let warm = tint([0.793, 0.645, 0.21, 27.], seed.range(0.814, 1.053));
+                s.batch.tuft(
+                    root + lean * Vec3::Z * (h * 0.5),
+                    vec3(1.122, 1.064, h),
+                    lean,
+                    warm,
+                );
+            }
         }
     }
 }

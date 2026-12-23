@@ -244,7 +244,9 @@ fn windbreaks(s: &mut Scene) {
             let gap = (0.117 * run).sin() * 3.17 * drift;
             let width = seed.range(-7.3, 7.3) * (0.673 + shelter * 0.81);
             let p = vec2(x, y) + along * (run + gap) + across * (width + drift * wander);
-            if (p.x - stream(p.y)).abs() < 7. {
+            if (p.x - stream(p.y)).abs() < 7.
+                || (p.x < -153. && (p.y - woodland::ride(p.x)).abs() < 6.)
+            {
                 continue;
             }
             let age = 0.697 + 0.281 * (p.x * 0.096 + p.y * 0.187).cos();

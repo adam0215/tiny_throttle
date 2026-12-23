@@ -12,6 +12,7 @@ mod garden;
 mod grove;
 mod meadow;
 mod press;
+mod woodland;
 
 const YARD: f32 = 24.;
 const RIDGE: f32 = 39.;
@@ -94,6 +95,8 @@ pub(super) fn build(s: &mut Scene) {
     circuit::build(s);
     meadow::build(s);
     grove::build(s);
+    woodland::build(s);
+    fields::standing(s);
 }
 
 fn pad(p: Vec2, center: Vec2, half: Vec2, skirt: f32) -> f32 {
@@ -202,7 +205,8 @@ pub(super) fn biome(x: f32, y: f32) -> [f32; 4] {
         * (1. - mown * 0.627)
         * (0.979 - 0.117 * dry + 0.104 * bur + 0.098 * mowing);
     let plot = fields::surface(p, river, turf.extend(growth.min(1.)), variation, bur);
-    plot.lerp(gravel.extend(0.), worn)
+    woodland::floor(p, plot, variation, bur)
+        .lerp(gravel.extend(0.), worn)
         .clamp(glam::Vec4::ZERO, glam::Vec4::ONE)
         .to_array()
 }

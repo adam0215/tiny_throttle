@@ -4,6 +4,7 @@ use super::*;
 use crate::world::mesh::asset;
 
 mod domestic;
+mod roofs;
 mod workshop;
 
 const OCHRE: Paint = [0.83, 0.62, 0.305, 26.];
@@ -106,6 +107,7 @@ fn house(s: &mut Scene) {
             IRON,
         );
     }
+    roofs::house(s, p);
     asset::veranda(s, p + vec3(0., 4.51, 0.), Quat::IDENTITY, 1.);
 }
 
@@ -159,6 +161,7 @@ fn facade(s: &mut Scene, center: Vec3, normal: Vec3, half: f32, windows: &[f32])
 fn garage(s: &mut Scene) {
     let p = vec3(15., -25., YARD);
     workshop::build(s, p);
+    roofs::garage(s, p);
     for side in [-1., 1.] {
         barn::boarded_wall(
             s,
