@@ -154,65 +154,20 @@ fn pine(s: &mut Scene, p: Vec3, height: f32, seed: f32) {
 }
 
 fn lighthouse(s: &mut Scene) {
-    let z = ground(121., -108.) + 0.418;
+    use crate::world::mesh::asset::FYR_ID;
+    let z = ground(121., -108.) + 0.478;
     let base = Site::new(vec3(121., -108., z), -0.617);
-    base.pile(s, Vec3::Z * (-2.), Vec3::ZERO, 9.24, GRANITE);
-    for (a, b, diameter, paint) in [
-        (0., 0.64, 6.81, SLATE),
-        (0.64, 1.63, 6.3, CHALK),
-        (1.63, 6.18, 5.86, LIME),
-        (6.18, 9.59, 5.712, RED),
-        (9.59, 13.43, 5.581, CHALK),
-        (13.43, 13.926, 6.337, SLATE),
-        (13.926, 14.126, 6.824, CHALK),
-        (14.126, 14.789, 4.817, RED),
-        (14.789, 16.827, 4.327, GLASS),
-        (16.827, 17.221, 5.187, SLATE),
-        (17.221, 17.501, 4.378, COPPER),
-        (17.501, 17.746, 3.892, COPPER),
-        (17.746, 17.991, 3.117, COPPER),
-        (17.991, 18.181, 2.117, COPPER),
-        (18.181, 18.477, 1.095, COPPER),
-    ] {
-        base.pile(s, Vec3::Z * a, Vec3::Z * b, diameter, paint);
-    }
-    base.trim(s, vec3(-2.919, 0., 1.618), vec3(0.519, 1.347, 2.603), PINE);
-    base.rod(s, Vec3::Z * 18.453, Vec3::Z * 19.881, 0.11, IRON);
-    for i in 0..24u16 {
-        let spoke = base.shifted(Vec3::ZERO, TAU * f32::from(i) / 24.);
-        let bend = vec3(3.233, 0., 15.128);
-        spoke.rod(s, bend.with_z(14.091), bend, 0.053, SLATE);
-        for z in [14.579, 15.123] {
-            spoke.rod(
-                s,
-                vec3(3.234, -0.432, z),
-                vec3(3.234, 0.432, z),
-                0.047,
-                SLATE,
-            );
-        }
-        if i % 2 == 0 {
-            spoke.rod(
-                s,
-                vec3(2.161, 0., 14.771),
-                vec3(2.161, 0., 16.836),
-                0.098,
-                SLATE,
-            );
-            spoke.rod(
-                s,
-                vec3(2.171, -0.566, 15.796),
-                vec3(2.171, 0.566, 15.796),
-                0.164,
-                LAMP,
-            );
-        }
-        if i % 6 == 0 {
-            for z in [4.23, 8., 11.84] {
-                spoke.trim(s, vec3(-2.817, 0., z), vec3(0.422, 0.718, 1.43), SNOW);
-                spoke.trim(s, vec3(-3.029, 0., z), vec3(0.063, 0.57, 1.232), GLASS);
-            }
-        }
+    base.pile(s, Vec3::Z * (-2.67), Vec3::ZERO, 9.245, GRANITE);
+    base.model(s, FYR_ID, vec3(-0.52175, 0., -0.007));
+    // A cut stone apron turns towards the keeper's steps.
+    for i in 0..5u16 {
+        let n = f32::from(i);
+        base.box_at(
+            s,
+            vec3(-4.524 - n * 0.31, 0., -0.509 - n * 0.142),
+            vec3(0.344, 2.218, 1.016),
+            GRANITE,
+        );
     }
     let house = Site::new(vec3(107., -107., ground(107., -107.) + 1.481), 1.378);
     house.box_at(s, vec3(0., 0., -2.345), vec3(9.63, 6.82, 4.587), GRANITE);
@@ -220,29 +175,19 @@ fn lighthouse(s: &mut Scene) {
 }
 
 fn beacon(s: &mut Scene) {
+    use crate::world::mesh::asset::KUMMEL_ID;
     let frame = Site::new(vec3(-119., 4., ground(-119., 4.) + 0.38), 0.548);
-    for sign in [-1., 1.] {
-        let foot = vec3(1.476 * sign, 0., -1.024);
-        let point = vec3(0., 0., 5.486);
-        frame.pile(s, foot, point, 0.204, TAR);
-        frame.pile(s, vec3(0., sign * 1.41, -0.856), point, 0.147, TAR);
-        frame.rod(
-            s,
-            vec3(0., 0., 6.083),
-            vec3(4.151 * sign, 0., -1.102),
-            0.033,
-            CABLE,
-        );
-    }
-    frame.pile(s, vec3(0., 0., 3.671), vec3(0., 0., 6.486), 0.24, TAR);
-    for i in 0..13u16 {
-        let n = f32::from(i);
-        frame.trim(
-            s,
-            vec3(0., -0.214, 4.024 + 0.156 * n),
-            vec3(3.383 - 0.237 * n, 0.106, 0.149),
-            SNOW,
-        );
+    frame.model(s, KUMMEL_ID, vec3(0.000877, 0., -0.73));
+    // Sink the footings and each stay anchor into the actual rock below.
+    for i in 0..4u16 {
+        let leg = frame.shifted(Vec3::ZERO, FRAC_PI_2 * f32::from(i));
+        for (x, z, r) in [(1.598, -0.27, 0.68), (4.256, -0.363, 0.291)] {
+            let at = leg.at(vec3(x, 0., 0.));
+            let floor = (ground(at.x, at.y) - at.z - 0.523).min(z - 0.212);
+            leg.pile(s, vec3(x, 0., floor), vec3(x, 0., z), r, GRANITE);
+        }
+        let toe = vec3(4.256, 0., -0.365);
+        leg.rod(s, toe, toe + vec3(-0.213, 0., 0.233), 0.065, IRON);
     }
 }
 

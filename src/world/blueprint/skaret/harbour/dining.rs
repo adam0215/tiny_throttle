@@ -67,46 +67,12 @@ fn table(s: &mut Scene, at: Site, canopy: Option<Paint>) {
 }
 
 fn ice_cream(s: &mut Scene) {
-    let stand = Site::new(vec3(-60., 12.997, 2.177), 1.49);
-    stand.box_at(s, vec3(0., 0., 1.48), vec3(3.21, 4.87, 2.91), BLUE);
-    buildings::roof(
+    let stand = Site::new(vec3(-60., 12.997, 2.213), -0.081);
+    stand.model(
         s,
-        stand.shifted(Vec3::Z * 2.914, 0.),
-        vec3(3.21, 4.87, 1.291),
-        LIME,
-        SLATE,
+        crate::world::mesh::asset::KIOSK_ID,
+        vec3(0., -0.393_097, -0.0005),
     );
-    stand.trim(s, vec3(-1.631, 0., 1.655), vec3(0.12, 3.54, 1.382), GLASS);
-    stand.box_at(s, vec3(-1.89, 0., 0.968), vec3(0.798, 3.774, 0.085), SNOW);
-    for i in -6i16..=6 {
-        let cloth = if i % 2 == 0 { RED } else { LIME };
-        let y = 0.326 * f32::from(i);
-        s.batch.oriented(
-            stand.at(vec3(-2.142, y, 2.573)),
-            vec3(1.24, 0.327, 0.055),
-            stand.yaw * Quat::from_rotation_y(-0.25),
-            cloth,
-        );
-        stand.trim(s, vec3(-2.731, y, 2.358), vec3(0.052, 0.327, 0.176), cloth);
-    }
-    for n in 0..8u16 {
-        let d = 0.078 + 0.056 * f32::from(n);
-        stand.rod(
-            s,
-            vec3(-1.73, 0., 2.884 + 0.093 * f32::from(n)),
-            vec3(-1.73, 0., 2.981 + 0.093 * f32::from(n)),
-            d,
-            OCHRE,
-        );
-    }
-    for (y, z, color) in [
-        (-0.147, 3.658, SNOW),
-        (0.139, 3.637, [0.924, 0.52, 0.49, 0.]),
-        (0., 3.874, SAGE),
-    ] {
-        s.batch
-            .sphere(stand.at(vec3(-1.732, y, z)), Vec3::splat(0.36), color);
-    }
 }
 
 pub(super) fn terrace(s: &mut Scene) {

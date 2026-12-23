@@ -48,7 +48,6 @@ const TAR: Paint = [0.24, 0.188, 0.154, 17.];
 const DECK: Paint = [0.58, 0.534, 0.45, 17.];
 const SLATE: Paint = [0.18, 0.206, 0.23, 3.];
 const IRON: Paint = [0.245, 0.252, 0.265, 19.];
-const COPPER: Paint = [0.23, 0.38, 0.355, 19.];
 const ROOF: Paint = [0.68, 0.291, 0.172, 23.];
 const CLAY: Paint = [0.525, 0.214, 0.133, 23.];
 const GRANITE: Paint = [0.55, 0.49, 0.44, 21.];
@@ -90,6 +89,12 @@ impl Site {
 
     fn trim(self, s: &mut Scene, center: Vec3, size: Vec3, paint: Paint) {
         s.batch.oriented(self.at(center), size, self.yaw, paint);
+    }
+
+    /// The compiler recentres imported bounds. Shift the lower centre back
+    /// onto the construction datum printed by the coastal model exporter.
+    fn model(self, s: &mut Scene, id: usize, base_offset: Vec3) {
+        crate::world::mesh::asset::on_base(s, id, self.at(base_offset), Vec3::ONE, self.yaw);
     }
 
     fn rod(self, s: &mut Scene, a: Vec3, b: Vec3, width: f32, paint: Paint) {
@@ -176,6 +181,32 @@ mod tests {
             );
         }
         Ok(())
+    }
+
+    #[test]
+    fn both_cabins_and_the_diving_stage_have_flyable_apertures() {
+        let scene = Scene::at(Place::Skaret);
+        let terrain = Terrain::build(&scene);
+        let course = terrain.course(&scene.obstacles);
+
+        // Each passage has a nearby solid reference. A missing model must
+        // fail the same check as an accidental hull across an open doorway.
+        for (start, end, solid) in [
+            ([-82., 0., 2.55], [-66., 0., 2.55], [0., 1.43, 0.]),
+            ([86.43, -33., 2.98], [86.43, -21., 2.98], [1.68, 0., 0.]),
+            ([79.57, -34., 3.11], [79.57, -28.43, 3.11], [0., 0., 1.02]),
+        ] {
+            let shifted = |p: [f32; 3]| (Vec3::from_array(p) + Vec3::from_array(solid)).to_array();
+            assert_eq!(
+                course.clearance(start, end, 0.183),
+                1.,
+                "closed passage at {start:?}"
+            );
+            assert!(
+                course.clearance(shifted(start), shifted(end), 0.183) < 1.,
+                "missing frame at {start:?}"
+            );
+        }
     }
 
     #[test]

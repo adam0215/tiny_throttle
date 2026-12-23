@@ -67,6 +67,13 @@ catalog! {
     FANLIGHT, FANLIGHT_ID, Fanlight, "fanlight";
     MACHINERY, MACHINERY_ID, Machinery, "enginehouse";
     TIMING, TIMING_ID, Timing, "timing";
+    FYR, FYR_ID, Fyr, "fyr";
+    KUMMEL, KUMMEL_ID, Kummel, "kummel";
+    BASTU, BASTU_ID, Bastu, "bastu";
+    BADHUS, BADHUS_ID, Badhus, "badhus";
+    HOPPTORN, HOPPTORN_ID, Hopptorn, "hopptorn";
+    KIOSK, KIOSK_ID, Kiosk, "kiosk";
+    SLIP, SLIP_ID, Slip, "slip";
 }
 
 pub(super) fn part(model: u16, group: u16) -> Option<&'static Part> {

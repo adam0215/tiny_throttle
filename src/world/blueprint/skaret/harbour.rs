@@ -226,70 +226,25 @@ fn bathing_jetty(s: &mut Scene) {
     jetty(s, walkway, 27.92, 2.61, 7);
     let pool = Site::new(vec3(83., -26.87, 1.8), 0.);
     jetty(s, pool, 15.3, 7.83, 4);
-    buildings::shed(
-        s,
-        pool.shifted(vec3(3.43, 0., 0.), FRAC_PI_2),
-        vec3(5.32, 5.39, 3.44),
-        BLUE,
-        5,
-    );
+    use crate::world::mesh::asset::{BADHUS_ID, HOPPTORN_ID};
+    pool.shifted(Vec3::X * 3.43, 0.)
+        .model(s, BADHUS_ID, Vec3::ZERO);
+    let tower = pool.shifted(vec3(-3.43, -2.482, 0.), 0.);
+    tower.model(s, HOPPTORN_ID, vec3(0., -0.9985, -0.012_291));
     for x in [76.56, 82.] {
         ladder(s, Site::new(vec3(x, -30.79, 1.8), 0.));
-    }
-    for z in [2.4, 4.8] {
-        let jump = pool.shifted(vec3(-3.43, -2.82, z), 0.);
-        jump.box_at(s, Vec3::ZERO, vec3(2.61, 2.85, 0.131), DECK);
-        jump.box_at(s, vec3(0., -2., 0.101), vec3(0.58, 2.877, 0.094), LIME);
-        for sign in [-1., 1.] {
-            for y in [-1.25, 1.25] {
-                jump.pile(
-                    s,
-                    vec3(sign * 1.16, y, -2.4),
-                    vec3(sign * 1.16, y, 0.91),
-                    0.094,
-                    ZINC,
-                );
-            }
-            jump.rod(
-                s,
-                vec3(sign * 1.16, 1.25, 0.91),
-                vec3(sign * 1.16, -1.25, 0.91),
-                0.071,
-                ZINC,
-            );
-        }
-        for i in 0..7u16 {
-            jump.rod(
-                s,
-                vec3(-0.291, 1.25, -0.315 * f32::from(i)),
-                vec3(0.291, 1.25, -0.315 * f32::from(i)),
-                0.041,
-                ZINC,
-            );
-        }
-        for x in [-0.29, 0.29] {
-            jump.rod(s, vec3(x, 1.25, -2.408), vec3(x, 1.25, 0.217), 0.047, ZINC);
-        }
     }
     lifering(s, pool.shifted(vec3(-4.556, -3.808, 1.49), 0.));
 }
 
 fn prom(s: &mut Scene) {
     jetty(s, Site::new(vec3(0., 6.881, 1.8), 0.), 172., 3.91, 38);
-    // Slip runs inland under the overhanging rail.
-    let slope = Quat::from_rotation_x(0.151);
-    for x in [-89.36, -86.78] {
-        s.obb(
-            vec3(x, -2.105, 0.644),
-            vec3(0.143, 16.14, 0.132),
-            slope,
-            IRON,
-        );
-    }
-    for n in 0..13u16 {
-        let p = vec3(-88.07, -2.105, 0.644) + slope * vec3(0., 1.21 * f32::from(n) - 7.2, -0.153);
-        s.batch.oriented(p, vec3(3.326, 0.246, 0.18), slope, TAR);
-    }
+    // Rails, carriage and winch rotate about the shared running surface.
+    let slip = Site {
+        origin: vec3(-88.07, -2.105, 0.71),
+        yaw: Quat::from_rotation_x(0.151),
+    };
+    slip.model(s, crate::world::mesh::asset::SLIP_ID, vec3(0., 0., -2.5705));
     // A natural jump over the rails, then 120 m clear below the sheds.
     for (x, yaw) in [(-71., 0.14), (-27.9, -0.22), (35., 0.072), (74., -0.18)] {
         let foot = Site::new(vec3(x, 5.311, 1.8), yaw);
@@ -319,13 +274,8 @@ pub(super) fn build(s: &mut Scene) {
         7.14,
         3,
     );
-    buildings::shed(
-        s,
-        Site::new(vec3(-77., 0., 1.4), PI),
-        vec3(5.07, 5.36, 3.25),
-        TAR,
-        9,
-    );
+    let sauna = Site::new(vec3(-77., 0., 1.4), FRAC_PI_2);
+    sauna.model(s, crate::world::mesh::asset::BASTU_ID, vec3(0., 0.005, 0.));
     ladder(s, Site::new(vec3(-66.9, -1.461, 1.4), 0.));
     cleat(s, Site::new(vec3(-64.124, -1.143, 1.4), 0.));
     cleat(s, Site::new(vec3(-64.124, 1.143, 1.4), 0.));
