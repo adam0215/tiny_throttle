@@ -1,6 +1,15 @@
 //! Keep the camera and clock fixed. Only the rotor loading may change.
 use super::{Error, FORMAT, HEIGHT, Mat4, Place, Renderer, Vec3, WIDTH, locations, target};
 
+fn changes<'a>(a: &'a [u8], b: &'a [u8]) -> impl Iterator<Item = usize> + 'a {
+    a.as_chunks::<4>()
+        .0
+        .iter()
+        .zip(b.as_chunks::<4>().0)
+        .enumerate()
+        .filter_map(|(i, (l, r))| (l != r).then_some(i))
+}
+
 #[test]
 #[ignore = "requires Metal"]
 fn rotor_wake_tracks_the_receiver_and_stops_out_of_reach() -> Result<(), Error> {
@@ -38,14 +47,7 @@ fn rotor_wake_tracks_the_receiver_and_stops_out_of_reach() -> Result<(), Error> 
             tiny_throttle::readback::rgba(&instance, &r.device, &r.queue, &texture)
         };
         let render = |height, rpm| view_at(height, rpm, Mat4::IDENTITY);
-        let changed = |a: &[u8], b: &[u8]| {
-            a.as_chunks::<4>()
-                .0
-                .iter()
-                .zip(b.as_chunks::<4>().0)
-                .filter(|(l, r)| l != r)
-                .count()
-        };
+        let changed = |a: &[u8], b: &[u8]| changes(a, b).count();
         let idle = render(0.35, 0.)?;
         let wake = render(0.35, 24_000.)?;
         let pixels = changed(&idle, &wake);
@@ -64,11 +66,9 @@ fn rotor_wake_tracks_the_receiver_and_stops_out_of_reach() -> Result<(), Error> 
                 let image = view_at(0.35, 24_000., tilt)?;
                 let mut sum = 0_u64;
                 let mut count = 0_u32;
-                for (i, (a, b)) in idle.chunks_exact(4).zip(image.chunks_exact(4)).enumerate() {
-                    if a != b {
-                        sum += (i % WIDTH as usize) as u64;
-                        count += 1;
-                    }
+                for i in changes(&idle, &image) {
+                    sum += (i % WIDTH as usize) as u64;
+                    count += 1;
                 }
                 Ok(sum as f32 / count.max(1) as f32)
             };
