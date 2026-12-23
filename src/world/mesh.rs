@@ -1,7 +1,7 @@
 //! Shared unit meshes. Every instance stores three affine rows and a material.
 use bytemuck::{Pod, Zeroable};
 
-use frottle_frame::{Bounds, Cluster, Frustum, Part};
+use frottle_frame::{Bounds, Cluster, Frustum, Panel, Part};
 use glam::{Mat4, Quat, Vec3};
 use std::{
     cell::{Cell, RefCell},
@@ -248,6 +248,33 @@ impl Surface {
         self.shape == Shape::Tuft
     }
 
+    // Inscribe a rectangle in the middle of solid beams, walls and roofs.
+    // Imported models, gables and collision proxies can have open passages.
+    fn panel(self) -> Option<Panel> {
+        let thin = self.size.min_element();
+        if self.shape != Shape::Block || thin < 0.045 {
+            return None;
+        }
+        let [a, b] = if thin == self.size.x {
+            [Vec3::Y, Vec3::Z]
+        } else if thin == self.size.y {
+            [Vec3::X, Vec3::Z]
+        } else {
+            [Vec3::X, Vec3::Y]
+        };
+        // More than twice the largest fillet in edge_width, even on a door jamb.
+        let half = self.size * 0.5 - Vec3::splat(0.05);
+        let (u, v) = (half.dot(a), half.dot(b));
+        if u.min(v) < 1. || u * v < 3. {
+            return None;
+        }
+        Panel::new(
+            self.center.to_array(),
+            (self.rotation * (a * u)).to_array(),
+            (self.rotation * (b * v)).to_array(),
+        )
+    }
+
     fn part(self, id: u32) -> Part<Instance> {
         let payload = Instance::new(self.center, self.size, self.rotation, self.paint, id);
         let half = Vec3::from_array(
@@ -369,6 +396,7 @@ pub(super) struct Geometry {
     all: wgpu::Buffer,
     visible: wgpu::Buffer,
     groups: Vec<Group>,
+    panels: Vec<Panel>,
     scratch: RefCell<Box<[Instance]>>,
 }
 
@@ -378,6 +406,11 @@ impl Geometry {
         // repeated assets by mesh. Base vertices keep indices local to each
         // profile, independent of how many models a level contains.
         let mut instances = BTreeMap::<_, Vec<_>>::new();
+        let panels = if std::env::var_os("TT_OCCLUSION").as_deref() == Some("0".as_ref()) {
+            Vec::new()
+        } else {
+            batch.surfaces().filter_map(Surface::panel).collect()
+        };
         for (s, id) in batch.surfaces().zip(0_u32..) {
             if s.is_tuft() {
                 continue;
@@ -450,6 +483,7 @@ impl Geometry {
                 wgpu::BufferUsages::INDEX,
             ),
             groups,
+            panels,
             all,
             visible,
             scratch: RefCell::new(scratch),
@@ -470,7 +504,8 @@ impl Geometry {
         foliage: &wgpu::RenderPipeline,
         finishes: Option<&Finishes>,
     ) {
-        let f = Frustum::new(view.vp.transpose().to_cols_array_2d(), view.eye.to_array());
+        let mut f = Frustum::new(view.vp.transpose().to_cols_array_2d(), view.eye.to_array());
+        f.cover(&self.panels);
         let mut scratch = self.scratch.borrow_mut();
         let mut remaining = &mut scratch[..];
         for group in &self.groups {
@@ -546,6 +581,39 @@ impl Geometry {
 mod tests {
     use super::*;
     use glam::camera::rh::view;
+
+    #[test]
+    fn only_opaque_panels_occlude_the_authored_sight_lines() {
+        for place in crate::world::Place::ALL {
+            let scene = crate::world::blueprint::Scene::at(place);
+            let panels: Vec<_> = scene.batch.surfaces().filter_map(Surface::panel).collect();
+            let parts: Vec<_> = scene.batch.surfaces().map(|s| s.part(0)).collect();
+            let mut storage = vec![Instance::zeroed(); parts.len()];
+            let mut submitted = 0;
+            let mut skipped = 0;
+            for &(_, from, to, fov) in place.shots() {
+                let eye = Vec3::from_array(from);
+                let direction = (Vec3::from_array(to) - eye).normalize();
+                let vp = crate::world::View::projection(fov, 16. / 9.)
+                    * view::look_to_mat4(eye, direction, Vec3::Z);
+                let mut f = Frustum::new(vp.transpose().to_cols_array_2d(), from);
+                let [a, b] = f.collect(&parts, &mut storage).unwrap_or_default();
+                let alloc = allocation_counter::measure(|| f.cover(&panels));
+                assert_eq!(alloc.count_total, 0);
+                let [c, d] = f.collect(&parts, &mut storage).unwrap_or_default();
+                assert!(a + b >= c + d && c + d > 0);
+                submitted += a + b;
+                skipped += a + b - c - d;
+            }
+            eprintln!(
+                "{place:?} {} panels, {skipped} of {submitted} hidden",
+                panels.len()
+            );
+            if place != crate::world::Place::Blueprint {
+                assert!(skipped > 0);
+            }
+        }
+    }
     #[test]
     fn launch_culls_offscreen_parts_and_compacts_both_levels_without_allocating() {
         let scene = crate::world::blueprint::Scene::new();

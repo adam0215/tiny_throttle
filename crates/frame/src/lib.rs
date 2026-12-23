@@ -2,7 +2,7 @@
 #![no_std]
 #![forbid(clippy::arithmetic_side_effects)]
 mod frustum;
-pub use frustum::{Cluster, Frustum, Part};
+pub use frustum::{Cluster, Frustum, Panel, Part};
 mod sweep;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]

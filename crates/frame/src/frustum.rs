@@ -1,10 +1,13 @@
 //! Conservative Metal clip planes and projected detail selection. No GPU types.
 use super::{Bounds, CapacityExceeded};
+mod occlusion;
+pub use occlusion::Panel;
 
 pub struct Frustum {
     planes: [[f32; 4]; 6],
     eye: [f32; 3],
     zoom_squared: f32,
+    screen: occlusion::Screen,
 }
 
 /// A reusable draw payload and its distance limits at 90 degrees vertical FOV.
@@ -65,6 +68,7 @@ impl Frustum {
                 plane(z, -1.),
             ],
             eye,
+            screen: occlusion::Screen::default(),
             zoom_squared: a * a + b * b + c * c,
         }
     }
@@ -79,7 +83,7 @@ impl Frustum {
                 + c * if c >= 0. { z1 } else { z0 }
                 + d
                 >= -0.0001
-        })
+        }) && !self.screen.hides(bounds)
     }
 
     fn distance_squared(&self, bounds: Bounds) -> f32 {
