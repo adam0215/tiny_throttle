@@ -18,7 +18,7 @@ impl House {
     }
 
     fn villa(&self) -> bool {
-        matches!(self.serial, 1 | 3 | 7 | 9 | 13 | 16 | 24)
+        matches!(self.serial, 1 | 3 | 7 | 9 | 24)
     }
 
     fn crest(&self) -> bool {
@@ -127,12 +127,71 @@ impl House {
         }
     }
 
+    /// Stringers fall from the landing to the ground under the outer tread.
+    fn stair(&self, s: &mut Scene, run: f32, width: f32) {
+        let front = self.front;
+        let at = front.at(vec3(-run, 0., 0.));
+        let fall = (at.z - ground(at.x, at.y)).max(0.1);
+        let mut steps = 1u16;
+        while steps < 18 && f32::from(steps) * 0.208 < fall {
+            steps += 1;
+        }
+        let h = fall / f32::from(steps);
+        let d = run / f32::from(steps);
+        for i in 0..steps {
+            let n = f32::from(i) + 0.5;
+            front.box_at(
+                s,
+                vec3(-n * d, 0., -n * h),
+                vec3(d + 0.024, width, h + 0.009),
+                WOOD,
+            );
+            front.trim(
+                s,
+                vec3(-n * d - 0.026, 0., -(n - 0.44) * h),
+                vec3(d, width + 0.031, 0.032),
+                DECK,
+            );
+        }
+        for sign in [-1., 1.] {
+            let y = sign * (width * 0.5 - 0.071);
+            let rail = |u: f32| vec3(-u * run, y, -u * fall);
+            s.batch.oriented(
+                front.at(rail(0.5) - 0.098 * Vec3::Z),
+                vec3(run.hypot(fall), 0.127, 0.217),
+                front.yaw * Quat::from_rotation_y(-fall.atan2(run)),
+                TAR,
+            );
+            for n in 0..=4u16 {
+                let p = rail(0.039 + 0.227 * f32::from(n));
+                front.box_at(s, p + Vec3::Z * 0.49, vec3(0.095, 0.095, 1.062), SNOW);
+                front.trim(s, p + Vec3::Z * 1.055, vec3(0.137, 0.137, 0.049), PINE);
+            }
+            front.pile(s, rail(0.) + Vec3::Z, rail(1.) + Vec3::Z, 0.067, PINE);
+            front.rod(
+                s,
+                rail(0.) + 0.54 * Vec3::Z,
+                rail(1.) + 0.54 * Vec3::Z,
+                0.042,
+                SNOW,
+            );
+        }
+    }
+
     fn entry(&self, s: &mut Scene) {
         let front = self.front;
         if self.villa() {
             let scale = (self.size.y / 9.18).min(1.0);
             let base = front.at(vec3(-0.016, 0., -0.44 * scale));
             asset::veranda(s, base, front.yaw * Quat::from_rotation_z(FRAC_PI_2), scale);
+            if self.serial >= 21 {
+                front.box_at(
+                    s,
+                    vec3(-1.32 * scale, 0., -0.938),
+                    vec3(2.592 * scale, 8.314 * scale, 1.598),
+                    GRANITE,
+                );
+            }
             return;
         }
         let accent = self.accent();
@@ -152,18 +211,36 @@ impl House {
             front.trim(s, vec3(-0.126, y, 1.619), vec3(0.025, 0.041, 0.557), SNOW);
         }
         front.trim(s, vec3(-0.136, 0., 2.22), vec3(0.269, 1.412, 0.067), ZINC);
-        if self.serial % 3 != 1 {
+        let uphill = (12..=18).contains(&self.serial);
+        if !uphill && self.serial % 3 != 1 {
             porch(s, front, false);
             self.braces(s);
+            for side in [-1., 1.] {
+                for (x, y, top) in [(-1.746, 1.591, -0.241), (-2.653, 0.683, -0.462)] {
+                    let p = vec3(x, side * y, top);
+                    let at = front.at(p);
+                    let drop = (at.z - ground(at.x, at.y) + 0.14).max(0.06);
+                    front.box_at(
+                        s,
+                        p - 0.5 * drop * Vec3::Z,
+                        vec3(0.214, 0.215, drop),
+                        GRANITE,
+                    );
+                }
+            }
         } else {
-            for i in 0..=2u16 {
-                let n = f32::from(i);
-                front.box_at(
-                    s,
-                    vec3(-0.299 - n * 0.381, 0., -0.115 - n * 0.147),
-                    vec3(0.608, 1.803 + 0.151 * n, 0.229),
-                    GRANITE,
-                );
+            if uphill || self.serial >= 21 {
+                self.stair(s, if uphill { 3.218 } else { 1.982 }, 1.893);
+            } else {
+                for i in 0..=2u16 {
+                    let n = f32::from(i);
+                    front.box_at(
+                        s,
+                        vec3(-0.299 - n * 0.381, 0., -0.115 - n * 0.147),
+                        vec3(0.608, 1.803 + 0.151 * n, 0.229),
+                        GRANITE,
+                    );
+                }
             }
             // Small swept canopy under the attic, supported on both cheeks.
             s.obb(
@@ -208,7 +285,7 @@ impl House {
             .trim(s, vec3(-1.75, 0., 2.484), vec3(0.163, 3.519, 0.154), SNOW);
     }
 
-    fn gable(&self, s: &mut Scene, rise: f32) {
+    fn gable(&self, s: &mut Scene, rise: f32, tiles: Paint) {
         let foot = self.front.shifted(Vec3::Z * self.size.z, 0.);
         let normal = foot.yaw * -Vec3::X;
         if self.crest() {
@@ -217,6 +294,26 @@ impl House {
             // Move the lining forward just enough to accommodate the reveal
             // in front of the solid triangular core. The carved eaves overhang.
             let base = foot.at(-0.209 * Vec3::X);
+            foot.trim(
+                s,
+                vec3(-0.129, 0., 0.018),
+                vec3(0.269, self.size.y + 0.091, 0.139),
+                SNOW,
+            );
+            let pitch = rise.atan2(self.size.y * 0.5);
+            let half = self.size.y * 0.5 + 0.29;
+            for side in [-1., 1.] {
+                s.batch.oriented(
+                    foot.at(vec3(
+                        -0.481,
+                        side * half * 0.5,
+                        rise - half * 0.5 * pitch.tan(),
+                    )),
+                    vec3(0.398, half / pitch.cos(), 0.158),
+                    foot.yaw * Quat::from_rotation_x(-side * pitch),
+                    tiles,
+                );
+            }
             let centre = base + facing * (vec3(0., 0.33075, 1.42) * scale);
             let size = Vec3::from_array(asset::VERGE.pack.size) * scale;
             asset::variant(s, asset::VERGE_ID, centre, size, facing, Some(self.paint));
@@ -373,7 +470,7 @@ pub(super) fn build(s: &mut Scene, site: Site, size: Vec3, paint: Paint, serial:
     roof(s, top, vec3(size.x, size.y, rise), paint, tiles);
     house.street_wall(s);
     house.entry(s);
-    house.gable(s, rise);
+    house.gable(s, rise, tiles);
     house.chimney(s, top, rise);
     if matches!(serial, 1 | 3 | 5 | 6 | 8 | 9 | 13 | 14 | 17 | 21 | 24 | 29) {
         house.dormer(s, site, rise, tiles);

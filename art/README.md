@@ -52,6 +52,23 @@ Use `tube` with `bezier` for bent pipes, hardware and variable-section forgings.
 
 In Varvet the [hull frames](rib.py) follow four lofting marks. The dock narrows each rib transversely and rotates it toward the stem. The [sliding portals](portal.py) and [operator's cab](cabin.py) use folded sheets and laminated panes. Check `--gallery dock`, `--gallery threshold` and `--gallery cab` from the game. The [bogie](bogie.py) rolls on two parallel rails 1.896 m apart. Check the axle bearings and compression joint with `--gallery bogie`.
 
+## Skäret village
+
+The [chapel](chapel.py) takes its origin at the nave floor. The stone turn
+below its west door meets the path at the sampled hill height. Keep the deck of
+the [pavilion](pavilion.py) level with the [terrace](parasol.py) and the open
+aisle aligned with the two doors. The [estate](estate.py) uses the tread contact
+patch as its vertical datum. Inspect the result with `--gallery chapel`,
+`--gallery estate`, `--gallery terrace` and `--gallery cafe`.
+
+```sh
+for model in chapel pavilion parasol estate; do
+    python3 "art/$model.py"
+    scripts/compile-model "target/$model.glb" "art/$model.fmp"
+done
+TT_WORLD=skaret cargo fly --gallery pavilion
+```
+
 ## Coastal fleet
 
 The [snipa](fishing.py), [net cutter](fiskare.py) and [sloop](seglare.py) use

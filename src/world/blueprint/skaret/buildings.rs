@@ -268,4 +268,85 @@ pub(super) fn chapel(s: &mut Scene, at: Vec3) {
         Vec3::ONE,
         site.yaw,
     );
+    // Continue the plinth below the downhill edge. A quarter turn under
+    // the west door keeps the stairs clear of the neighbouring cottage.
+    site.box_at(
+        s,
+        vec3(-11., 0., -2.084),
+        vec3(5.773, 5.773, 3.994),
+        GRANITE,
+    );
+    site.box_at(s, vec3(0., 0., -2.831), vec3(20.009, 9.278, 2.597), GRANITE);
+    site.pile(
+        s,
+        vec3(9.463, 0., -4.107),
+        vec3(9.463, 0., -1.602),
+        7.207,
+        GRANITE,
+    );
+    let landing = site.shifted(vec3(-15.114, 0., -0.218), 0.);
+    landing.box_at(s, vec3(0., 0., -1.95), vec3(2.567, 3.174, 3.89), GRANITE);
+    landing.trim(s, vec3(0., 0., 0.), vec3(2.677, 3.292, 0.144), CHALK);
+    let steps = 14u16;
+    let tread = 0.317;
+    let edge = |u: f32| -1.612 - u * tread;
+    let foot = landing.at(vec3(0., edge(f32::from(steps)), 0.));
+    let rise = (landing.origin.z - ground(foot.x, foot.y)) / f32::from(steps);
+    let rail = |x: f32, u: f32| vec3(x, edge(u), 1. - rise * u);
+    for i in 0..steps {
+        let u = f32::from(i) + 0.5;
+        landing.box_at(
+            s,
+            vec3(0., edge(u), -rise * u - 0.574),
+            vec3(2.492, tread + 0.006, 1.138),
+            GRANITE,
+        );
+        landing.trim(
+            s,
+            vec3(0., edge(u), -rise * u),
+            vec3(2.581, tread + 0.074, 0.098),
+            CHALK,
+        );
+    }
+    for x in [-1.137, 1.137] {
+        for u in [0., 3.5, 7., 10.5, 14.] {
+            let p = rail(x, u);
+            landing.pile(s, p - Vec3::Z * 1.118, p, 0.072, IRON);
+        }
+        landing.pile(s, rail(x, 0.), rail(x, 14.), 0.083, IRON);
+        landing.rod(
+            s,
+            rail(x, 0.) - 0.479 * Vec3::Z,
+            rail(x, 14.) - 0.479 * Vec3::Z,
+            0.048,
+            IRON,
+        );
+    }
+    let corner = vec3(-1.137, 1.417, 1.);
+    let end = vec3(1.137, 1.417, 1.);
+    for p in [corner, end] {
+        landing.pile(s, p - Vec3::Z, p, 0.078, IRON);
+    }
+    landing.pile(s, rail(-1.137, 0.), corner, 0.074, IRON);
+    landing.pile(s, corner, end, 0.074, IRON);
+
+    // A row of flat-set slabs connects the stair head to the cobbled landing.
+    let a = vec3(36., 63., 0.);
+    let walk = |u: f32| {
+        let p = a.lerp(foot, u);
+        p.with_z(ground(p.x, p.y) + 0.103)
+    };
+    for n in 0..25u16 {
+        let p = walk(f32::from(n) / 25.);
+        let q = walk(f32::from(n + 1) / 25.);
+        let dir = q - p;
+        let yaw = Quat::from_rotation_z(dir.y.atan2(dir.x));
+        let pitch = Quat::from_rotation_y(-dir.z.atan2(dir.truncate().length()));
+        s.obb(
+            (p + q) * 0.5 - Vec3::Z * 0.117,
+            vec3(dir.length() + 0.035, 1.971, 0.246),
+            yaw * pitch,
+            [0.654, 0.601, 0.51, 28.],
+        );
+    }
 }

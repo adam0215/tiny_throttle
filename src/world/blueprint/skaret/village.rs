@@ -120,6 +120,9 @@ fn lane(s: &mut Scene) {
                 let rail = Site::new(Vec3::ZERO, 0.);
                 rail.pile(s, a - 1.144 * Vec3::Z, a, 0.061, ZINC);
                 rail.pile(s, a, b, 0.069, ZINC);
+                if k == 6 {
+                    rail.pile(s, b - 1.144 * Vec3::Z, b, 0.061, ZINC);
+                }
             }
         }
     }
@@ -222,15 +225,6 @@ pub(super) fn build(s: &mut Scene) {
             vec3(9.587, width + 0.184, 3.314),
             GRANITE,
         );
-        for j in 0..11u16 {
-            let dy = 2.664 + f32::from(j) * 0.281;
-            site.box_at(
-                s,
-                vec3(-dy - 2.37, 0., -0.344 - f32::from(j) * 0.219),
-                vec3(0.295, 1.892, 0.22),
-                WOOD,
-            );
-        }
     }
     for (id, (x, y, heading, paint)) in (0u16..).zip([
         (-78., 56., 1.389, BLUE),

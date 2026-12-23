@@ -92,6 +92,7 @@ impl Preview {
         self.history = next.history;
         self.world = next.camera;
         self.launch = next.launch;
+        self.gallery_page = 0;
         self.time = next.time;
         if self.subject() == Subject::World {
             self.camera = self.world;

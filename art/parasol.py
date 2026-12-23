@@ -5,16 +5,16 @@ from pathlib import Path
 import sys
 
 from scenery import (
-    X, Y, Z, add, beam, box, cylinder, export, loft, mul, parts, plate,
-    proxy, rod, shell, sub, tube, unit,
+    X, Z, add, box, cylinder, export, mul, parts, plate,
+    proxy, rod, shell, tube,
 )
 
-STRIPE = 'Canvas@4'
-CLOTH = 'Linen@4'
+STRIPE = 'Canvas@8'
+CLOTH = 'Linen@8'
 WOOD = 'Teak@17'
 CHAIR = 'Painted timber@26'
-IRON = 'Lacquered steel@3'
-METAL = 'Stainless@10'
+IRON = 'Lacquered steel@9'
+METAL = 'Stainless@9'
 GLASS = 'Bottle@15'
 PAINT = {
     STRIPE: (182,52,36), CLOTH: (241,229,201), WOOD: (147,110,77),

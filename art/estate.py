@@ -12,13 +12,13 @@ from scenery import (
 BODY = 'Enamel@0'
 RUBBER = 'Rubber@7'
 GLASS = 'Tint@15'
-METAL = 'Brushed@10'
-LAMP = 'Reflector@3'
+METAL = 'Brushed@9'
+LAMP = 'Reflector@8'
 RED = 'Tail lens@0'
 AMBER = 'Indicator@0'
 PAINT = {
     BODY: (36, 80, 71), RUBBER: (25, 27, 30), GLASS: (31, 51, 62),
-    METAL: (148, 151, 155), LAMP: (229, 224, 206),
+    METAL: (164, 167, 174), LAMP: (237, 236, 220),
     RED: (147, 23, 16), AMBER: (204, 89, 15),
 }
 AXLES = (-1.428, 1.387)
@@ -136,15 +136,36 @@ def trim():
         for i in range(6):
             box(RUBBER,(end*2.354,-.181+.074*i,.389),(.011,.042,.063))
     for side in (-1,1):
-        box(LAMP,(2.243,side*.526,.677),(.052,.37,.193))
+        # A dark bezel, vertically ribbed lens and two reflector bowls.
+        center = side*.526
+        axes = (Y,Z,X)
+        plate(RUBBER,(2.243,center,.677),
+              [(-.201,-.112),(.185,-.112),(.205,.107),(-.193,.107)],.068,axes,bevel=.014)
+        for y in (center-.084,center+.084):
+            shell(LAMP,(2.269,y,.679),X,[(.002,.083),(.009,.079),(.015,.039),(.007,0.)],14)
+            cylinder(METAL,(2.278,y,.677),X,.035,.021,12)
+        for i in range(-9,10):
+            box(LAMP,(2.288,center+.019*i,.677),(.008,.009,.181))
+        for z in (.584,.766):
+            box(METAL,(2.285,center,z),(.011,.379,.014))
+        box(METAL,(2.251,center,.822),(.021,.413,.023))
         box(AMBER,(2.198,side*.751,.674),(.128,.093,.191))
         box(RED,(-2.265,side*.627,.695),(.063,.233,.316))
         box(AMBER,(-2.304,side*.629,.738),(.029,.213,.069))
         box(LAMP,(-2.304,side*.629,.635),(.027,.213,.067))
         box(LAMP,(2.338,side*.562,.376),(.033,.196,.072))
     box(RUBBER,(2.249,0,.679),(.054,.589,.238))
+    for z in (.556,.802):
+        box(METAL,(2.287,0,z),(.019,.607,.012))
+    for y in (-.297,.297):
+        box(METAL,(2.287,y,.679),(.019,.016,.248))
     for i in range(-5,6):
         box(METAL,(2.284,i*.049,.686),(.015,.018,.201))
+    cylinder(METAL,(2.297,0.,.684),X,.063,.017,16)
+    cylinder(BODY,(2.307,0.,.684),X,.046,.009,16)
+    rod(METAL,(-2.159,-.448,.963),(-2.149,.409,1.036),.009,7)
+    box(RUBBER,(-2.177,-.31,.926),(.053,.081,.017))
+    box(RED,(-2.111,0,1.448),(.038,.458,.035))
     box(RUBBER,(-2.286,0,.821),(.045,.344,.074))
 
 

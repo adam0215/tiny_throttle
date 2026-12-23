@@ -32,7 +32,7 @@ fn table(s: &mut Scene, at: Site, canopy: Option<Paint>) {
             at.at(Vec3::Z * size.z * 0.5),
             size,
             at.yaw,
-            Some([r, g, b, 4.]),
+            Some([r, g, b, 8.]),
         );
         return;
     }

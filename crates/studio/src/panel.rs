@@ -30,6 +30,7 @@ pub(crate) enum Control {
     Launch,
     Tour,
     Shot(usize),
+    Gallery(usize),
     Fly,
     Palette,
     Choice(usize),
@@ -67,6 +68,7 @@ pub(crate) struct Panel {
 // Keep a full-size hit target for every choice. Library modules live on
 // the first page, followed by one or more pages of compiled models.
 const PAGE: usize = 3 * 8;
+const SHOTS: usize = 3 * 6;
 const MODULE_PAGES: usize = editor::IMPORTS.div_ceil(PAGE);
 const PAGES: usize = MODULE_PAGES + (editor::COUNT - editor::IMPORTS).div_ceil(PAGE);
 
@@ -107,6 +109,7 @@ impl Panel {
             && a.editing_probes == b.editing_probes
             && a.palette_open == b.palette_open
             && a.palette_page == b.palette_page
+            && a.gallery_page == b.gallery_page
             && a.history.available() == b.history.available()
             && a.profile == b.profile
             && a.camera.preset == b.camera.preset
@@ -179,10 +182,22 @@ impl Panel {
                         row(168., &[View(Angle::ThreeQuarter), View(Angle::Top)]);
                         let shots = self.preview.settings.place.shots();
                         let columns = if shots.len() > 10 { 3 } else { 2 };
-                        for (n, buttons) in shots.chunks(columns).enumerate() {
-                            let index = columns * n;
+                        let pages = shots.len().div_ceil(SHOTS);
+                        let page = self.preview.gallery_page.min(pages.saturating_sub(1));
+                        if pages > 1 {
+                            let first = page.saturating_sub(1).min(pages.saturating_sub(3));
+                            let tabs = [Gallery(first), Gallery(first + 1), Gallery(first + 2)];
+                            row(229., tabs.split_at(pages.min(3)).0);
+                        }
+                        let start = page * SHOTS;
+                        for (n, index) in (start..(start + SHOTS).min(shots.len()))
+                            .step_by(columns)
+                            .enumerate()
+                        {
                             let cells = [Shot(index), Shot(index + 1), Shot(index + 2)];
-                            row(256. + 30. * n as f32, cells.split_at(buttons.len()).0);
+                            let count = (shots.len() - index).min(columns);
+                            let y = if pages > 1 { 259. } else { 256. };
+                            row(y + 30. * n as f32, cells.split_at(count).0);
                         }
                     } else {
                         row(168., &[Block(false), Focus, Delete, Block(true)]);
@@ -272,6 +287,7 @@ impl Control {
                 let _ = p.go_to_start(index);
             }
             Tour => p.play(!p.playing),
+            Gallery(page) => p.gallery_page = page,
             Shot(i) => {
                 if let Some(&shot) = p.settings.place.shots().get(i) {
                     p.shot(shot);
@@ -362,6 +378,7 @@ impl Control {
             Material(true) => "Next    ›",
             Environment => p.settings.place.name(),
             Shot(i) => p.settings.place.shots().get(i).map_or("", |s| s.0),
+            Gallery(_) => "Cameras",
             Launch => p.launch_title(),
             Tour => {
                 if p.playing {
@@ -471,6 +488,7 @@ impl Control {
         }
         matches!(self, Tab(w) if w == p.workspace)
             || matches!(self, Group(i) if i == p.palette_page)
+            || matches!(self, Gallery(i) if i == p.gallery_page)
             || (self == Palette && p.palette_open)
             || matches!(self, View(v) if Some(v) == p.camera.preset)
             || matches!(self, Sample(s) if s == p.sample)
@@ -610,6 +628,9 @@ pub(crate) fn layout(s: &Panel, _: &mut Cx<Panel>) -> El {
                 );
             }
             let mut caption = id.caption(&p).to_owned();
+            if let Gallery(i) = id {
+                caption = format!("{caption} {}", i + 1);
+            }
             if let Group(i) = id {
                 let (index, pages) = if i < MODULE_PAGES {
                     (i, MODULE_PAGES)
@@ -643,12 +664,14 @@ pub(crate) fn layout(s: &Panel, _: &mut Cx<Panel>) -> El {
         }
     }
     if p.workspace == Workspace::World && !p.palette_open && p.placement.objects().is_empty() {
-        panel = panel.child(
-            text("CAMERAS")
-                .font(small)
-                .color(muted)
-                .absolute(INSET + 8., 236.),
-        );
+        if p.settings.place.shots().len() <= SHOTS {
+            panel = panel.child(
+                text("CAMERAS")
+                    .font(small)
+                    .color(muted)
+                    .absolute(INSET + 8., 236.),
+            );
+        }
         panel = panel.child(
             text(format!("{} colliders", r.objects))
                 .font(small)
@@ -718,14 +741,26 @@ mod tests {
             s.preview.switch(Workspace::World, Subject::World);
             s.preview.set_world(place);
             let mut count = 0;
-            s.cells(|c, x, y, w| {
-                if let Shot(index) = c {
-                    assert_eq!(index, count);
-                    assert!(y + 29. <= 438. && w > 70.);
-                    assert_eq!(s.hit(x + w * 0.5, y + 14.), Some(c));
-                    count += 1;
+            for page in 0..place.shots().len().div_ceil(SHOTS) {
+                if page > 0 {
+                    let mut tab = None;
+                    s.cells(|c, x, y, w| {
+                        if c == Gallery(page) {
+                            tab = s.hit(x + w * 0.5, y + 14.);
+                        }
+                    });
+                    assert_eq!(tab, Some(Gallery(page)));
+                    Gallery(page).apply(&mut s.preview, 0.);
                 }
-            });
+                s.cells(|c, x, y, w| {
+                    if let Shot(index) = c {
+                        assert_eq!(index, count);
+                        assert!(y + 29. <= 438. && w > 70.);
+                        assert_eq!(s.hit(x + w * 0.5, y + 14.), Some(c));
+                        count += 1;
+                    }
+                });
+            }
             assert_eq!(count, place.shots().len());
         }
     }

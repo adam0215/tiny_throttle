@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """A coastal parish church. Nave to the east, clock and porch to the west."""
-from math import cos, sin, tau, pi, atan2, hypot
+from math import cos, sin, tau, pi, atan2
 from pathlib import Path
 import sys
 
 from scenery import (
-    X, Y, Z, add, beam, box, cylinder, export, loft, mul, parts, plate,
-    proxy, rod, shell, sub, tube, unit,
+    X, Y, Z, add, beam, box, cylinder, export, loft, mul, plate,
+    proxy, rod, shell, tube,
 )
 
 LIME = 'Limewash@24'
@@ -16,8 +16,8 @@ TILE = 'Clay@23'
 FLASH = 'Lead@19'
 GLASS = 'Leaded glass@15'
 DOOR = 'Stained oak@17'
-BRONZE = 'Copper@19'
-GOLD = 'Brass@10'
+BRONZE = 'Copper@9'
+GOLD = 'Brass@9'
 SHADE = 'Vents@7'
 PAINT = {
     LIME: (224,218,194), DRESSING: (192,180,158), STONE: (119,111,101),
@@ -171,7 +171,7 @@ def tower():
         jamb(add(foot,(0.,0.,10.488)),n,.834,1.933,vent=True)
         if n == X:
             continue
-        centre = add(foot,mul(n,.057),(0.,0.,8.905))
+        centre = add(foot,mul(n,.057),(-.726 if n[0]==0 else 0.,0.,8.957))
         shell(FLASH,centre,n,[(-.048,0.),(-.048,1.105),(.109,1.105),(.136,1.052),(.136,0.)],36)
         shell(GOLD,centre,n,[(.139,1.014),(.159,.994),(.145,.963)],40)
         for i in range(12):
@@ -195,7 +195,10 @@ def tower():
                 tube(FLASH,[(*add(p,mul(axis,side*(r+.016)),mul(t,k*r),(0.,0.,z)),.025)
                             for z,r in rings],6)
     proxy((-11.,0.,14.617),(4.023,4.023,1.096))
-    cylinder(SHADE,(-11.,0.,16.768),Z,1.302,1.913,8)
+    cylinder(SHADE,(-11.,0.,16.82),Z,1.302,2.079,8)
+    cylinder(BRONZE,(-11.,0.,17.644),Z,1.551,.217,8)
+    for j in range(8):
+        cylinder(BRONZE,(-11.,0.,15.995+.205*j),Z,1.362,.068,8)
     for i in range(8):
         d = (cos(i*tau/8),sin(i*tau/8),0.)
         rod(BRONZE,add(p,mul(d,1.34),(0.,0.,15.789)),add(p,mul(d,1.34),(0.,0.,17.742)),.108,8)

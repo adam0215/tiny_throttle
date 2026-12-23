@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """Timber dining pavilion. The two open doors align across a 2.26 m aisle."""
-from math import cos, sin, tau, pi, atan2, hypot
+from math import cos, sin, pi, atan2
 from pathlib import Path
 import sys
 
 from scenery import (
     X, Y, Z, add, beam, box, cylinder, export, loft, mul, parts, plate,
-    proxy, rod, shell, sub, tube, unit,
+    proxy, rod, shell, tube,
 )
 
 OCHRE = 'Ochre siding@26'
@@ -14,7 +14,7 @@ CREAM = 'Ivory edge@26'
 GREEN = 'Door frame@26'
 WOOD = 'Oak@17'
 TILES = 'Clay@23'
-LEAD = 'Flashing@19'
+LEAD = 'Flashing@9'
 GLASS = 'Glazing@15'
 LAMP = 'Milk glass@2'
 CANVAS = 'Canvas@4'
@@ -182,8 +182,26 @@ def interior():
         box(WOOD,(-6.526,0.,z),(.512,5.376,.093))
         for i in range(-10,11):
             h=.193 + ((i*4837)%21)*.008
-            shell(GLASS,(-6.481,i*.223,z+.046),Z,[(0.,.071),(h,.071),(h+.052,.033),
+            body = GREEN if i%4 == 2 else WOOD if i%3 == 1 else GLASS
+            x = -6.472 + .049*sin(i*1.521 + z)
+            shell(body,(x,i*.223,z+.046),Z,[(0.,.071),(h,.071),(h+.052,.033),
                    (h+.138,.033),(h+.145,0.)],7)
+            if i%4 != 0:
+                cylinder(CREAM,(x,i*.223,z+.104+h*.27),Z,.074,h*.46,7)
+            cylinder(OCHRE if i%2 else LEAD,(x,i*.223,z+.193+h),Z,.036,.023,7)
+    # Cups, saucers, a gooseneck tap and the polished dispensing column.
+    for x,y in [(-4.312,-1.89),(-4.467,.688),(-4.376,.978),(-4.156,1.921)]:
+        cylinder(CREAM,(x,y,1.11),Z,.115,.019,16)
+        shell(CREAM,(x,y,1.124),Z,[(0.,.045),(.032,.065),(.098,.071),
+                                    (.099,.063),(.067,.061),(.065,0.)],16)
+        cylinder(WOOD,(x,y,1.197),Z,.061,.006,16)
+        tube(CREAM,[(x+.051,y,1.205,.008),(x+.093,y,1.201,.008),
+                    (x+.095,y,1.164,.008),(x+.052,y,1.158,.008)],6)
+    cylinder(LEAD,(-4.827,-.871,1.387),Z,.073,.572,12)
+    cylinder(GREEN,(-4.827,-.871,1.64),Z,.082,.124)
+    tube(LEAD,[(-4.827,-.871,1.701,.027),(-4.827,-.871,1.736,.027),
+               (-4.877,-.871,1.814,.027),(-4.941,-.871,1.827,.027),
+               (-5.008,-.871,1.788,.027),(-5.027,-.871,1.732,.027)],10)
     for sign in (-1,1):
         p=(4.591,sign*1.632,.736)
         loft(WOOD,p,[(-.038,1.375,.598,0.),(.037,1.375,.598,0.)],.182)
