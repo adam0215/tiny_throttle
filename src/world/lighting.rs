@@ -5,31 +5,30 @@ use wgpu::{
     *,
 };
 
+fn regional_sun(span: f32) -> (Vec3, f32, f32, f32, f32) {
+    (
+        Vec3::new(0., 0., 18.),
+        span,
+        span * 0.58,
+        span * 1.4,
+        span * 2.8,
+    )
+}
+
 impl Uniforms {
     pub(super) fn set_sun(&mut self, settings: StudioSettings) {
         let sun = settings.sun();
-        let center = Vec3::new(12., 0., 8.);
-        let light = glam::camera::rh::proj::directx::orthographic(-108., 108., -92., 92., 1., 410.)
-            * glam::camera::rh::view::look_at_mat4(center + sun * 200., center, Vec3::Z);
-        let light = if settings.place == super::Place::Blueprint {
-            light
-        } else {
-            let span = match settings.place {
-                super::Place::Appelbacken => 380.,
-                super::Place::Skaret => 208.,
-                super::Place::Varvet => 245.,
-                super::Place::Blueprint => 108.,
-            };
-            let focus = Vec3::new(0., 0., 18.);
-            glam::camera::rh::proj::directx::orthographic(
-                -span,
-                span,
-                -span * 0.58,
-                span * 0.58,
-                1.,
-                2.8 * span,
-            ) * glam::camera::rh::view::look_at_mat4(focus + sun * (1.4 * span), focus, Vec3::Z)
+        let (focus, width, height, distance, far) = match settings.place {
+            super::Place::Blueprint => (Vec3::new(12., 0., 8.), 108., 92., 200., 410.),
+            super::Place::Varvet => regional_sun(245.),
+            super::Place::Appelbacken => regional_sun(380.),
+            super::Place::Skaret => regional_sun(208.),
         };
+        let light =
+            glam::camera::rh::proj::directx::orthographic(-width, width, -height, height, 1., far)
+                * glam::camera::rh::view::look_at_mat4(focus + sun * distance, focus, Vec3::Z);
+        // Keep the solar disc circular in metres, including in cropped tiles.
+        self.shadow_scale = [0.5 / width, 0.5 / height, far - 1., 0.];
         if let Some(s) = settings.place.water() {
             self.water = [
                 s.level,
@@ -145,24 +144,8 @@ impl Maps {
     ) -> BindGroup {
         let high = data.report.quality == bake_data::Quality::Quality;
         queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&lights));
-        let shadows = super::bake(
-            device,
-            queue,
-            &self.shader,
-            &self.uniform,
-            &self.scene,
-            self.land.as_ref(),
-            high,
-        );
-        let detail = super::penumbra::bake(
-            device,
-            queue,
-            &self.shader,
-            &self.scene,
-            lights,
-            &data.shadow_interest,
-            high,
-        );
+        let (shadows, detail) =
+            super::penumbra::bake(device, queue, self, lights, &data.shadow_interest, high);
         let sampler = |label, compare: Option<CompareFunction>, address, anisotropy_clamp| {
             device.create_sampler(&SamplerDescriptor {
                 label: Some(label),

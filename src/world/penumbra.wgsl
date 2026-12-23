@@ -8,7 +8,8 @@ fn penumbra_filter(depth:texture_depth_2d,uv:vec2f,z:f32,softness:f32,scale:f32,
     if softness>0. {
         let dim=textureDimensions(depth);
         let blocker=textureLoad(depth,vec2i(uv*vec2f(dim)),0);
-        let w=clamp((z-blocker)*409.*0.00465,min_width,0.24)*softness*scale/vec2f(216.,184.);
+        let radius=clamp((z-blocker)*flight.shadow_scale.z*0.00465,min_width,0.24);
+        let w=flight.shadow_scale.xy*(radius*softness*scale);
         let a=vec2f(0.91,0.38)*w;
         let b=vec2f(-0.38,0.91)*w;
         visible=(visible*2.+textureSampleCompareLevel(depth,filtering,uv+a,z)

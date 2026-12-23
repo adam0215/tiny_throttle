@@ -1,7 +1,7 @@
 //! Spend a second, smaller shadow texture only on the busiest sun-space
 //! cells. Bake full occluders into each crop, including objects outside the
 //! receiver's world-space neighbourhood. This runs once per scene or sun edit.
-use super::{Depth, Geometry, Uniforms, pipeline, texture};
+use super::{Depth, Uniforms, lighting::Maps, pipeline, texture};
 use glam::{Mat4, Vec3, Vec4};
 use wgpu::{util::DeviceExt, *};
 
@@ -45,12 +45,11 @@ pub(super) struct Detail {
 pub(super) fn bake(
     device: &Device,
     queue: &Queue,
-    shader: &ShaderModule,
-    geometry: &Geometry,
+    maps: &Maps,
     lights: Uniforms,
     interest: &[Vec4],
     high: bool,
-) -> Detail {
+) -> (TextureView, Detail) {
     let size = if high { 768 } else { 384 };
     let atlas = texture(
         device,
@@ -60,18 +59,68 @@ pub(super) fn bake(
         1,
         TextureUsages::TEXTURE_BINDING,
     );
-    let shadow = pipeline(device, shader, "shadow", None, None);
-    let layout = shadow.get_bind_group_layout(0);
+    let edge = device
+        .limits()
+        .max_texture_dimension_2d
+        .min(if high { 4096 } else { 2048 });
+    let global = texture(
+        device,
+        edge,
+        edge,
+        TextureFormat::Depth32Float,
+        1,
+        TextureUsages::TEXTURE_BINDING,
+    );
+    let shadow = pipeline(device, &maps.shader, "shadow", None, None);
+    let ground = maps.land.as_ref().map(|land| {
+        (
+            land,
+            pipeline(device, &maps.shader, "hill_shadow", None, None),
+        )
+    });
+    let draw = |pass: &mut RenderPass<'_>, uniform: &Buffer, projection: Mat4, coarse: bool| {
+        let bind = |p: &RenderPipeline| {
+            device.create_bind_group(&BindGroupDescriptor {
+                label: Some("Sun projection"),
+                layout: &p.get_bind_group_layout(0),
+                entries: &[BindGroupEntry {
+                    binding: 0,
+                    resource: uniform.as_entire_binding(),
+                }],
+            })
+        };
+        pass.set_pipeline(&shadow);
+        pass.set_bind_group(0, &bind(&shadow), &[]);
+        if coarse {
+            maps.scene.draw_coarse(pass);
+        } else {
+            maps.scene.draw(pass);
+        }
+        // A ridge outside a cropped footprint can still cast into it. Use
+        // the light frustum and the same terrain triangles in both atlases.
+        if let Some((land, p)) = &ground {
+            pass.set_pipeline(p);
+            pass.set_bind_group(0, &bind(p), &[]);
+            land.shadow(pass, projection);
+        }
+    };
     let mut table = [0u32; 256];
     let light = Mat4::from_cols_array(&lights.light);
     let mut encoder = device.create_command_encoder(&Default::default());
+    {
+        let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
+            label: Some("Global shadow atlas"),
+            depth_stencil_attachment: Some(Depth::Shadow.attachment(&global)),
+            ..Default::default()
+        });
+        draw(&mut pass, &maps.uniform, light, !high);
+    }
     {
         let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
             label: Some("Detail shadow atlas"),
             depth_stencil_attachment: Some(Depth::Shadow.attachment(&atlas)),
             ..Default::default()
         });
-        pass.set_pipeline(&shadow);
         for (slot, (cell, score)) in (0..ROW * ROW).zip(priority(light, interest)) {
             if score <= 0. {
                 break;
@@ -79,8 +128,9 @@ pub(super) fn bake(
             if let Some(index) = table.get_mut(cell as usize) {
                 *index = slot + 1;
             }
+            let local = crop(light, cell);
             let projection = Uniforms {
-                light: crop(light, cell).to_cols_array(),
+                light: local.to_cols_array(),
                 ..lights
             };
             let buffer = device.create_buffer_init(&util::BufferInitDescriptor {
@@ -88,20 +138,11 @@ pub(super) fn bake(
                 usage: BufferUsages::UNIFORM,
                 contents: bytemuck::bytes_of(&projection),
             });
-            let bind = device.create_bind_group(&BindGroupDescriptor {
-                label: Some("Detail projection"),
-                layout: &layout,
-                entries: &[BindGroupEntry {
-                    binding: 0,
-                    resource: buffer.as_entire_binding(),
-                }],
-            });
             let left = slot % ROW * size;
             let top = slot / ROW * size;
             pass.set_viewport(left as f32, top as f32, size as f32, size as f32, 0., 1.);
             pass.set_scissor_rect(left, top, size, size);
-            pass.set_bind_group(0, &bind, &[]);
-            geometry.draw(&mut pass);
+            draw(&mut pass, &buffer, local, false);
         }
     }
     queue.submit([encoder.finish()]);
@@ -110,12 +151,31 @@ pub(super) fn bake(
         usage: BufferUsages::UNIFORM,
         contents: bytemuck::cast_slice(&table),
     });
-    Detail { atlas, table }
+    (global, Detail { atlas, table })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bytemuck::Zeroable;
+
+    #[test]
+    fn a_metre_in_sun_space_keeps_its_size_across_worlds() {
+        for place in crate::world::Place::ALL {
+            let settings = place.lighting();
+            let mut lights = Uniforms::zeroed();
+            lights.set_sun(settings);
+            let projection = Mat4::from_cols_array(&lights.light);
+            let sun = settings.sun();
+            let side = sun.cross(Vec3::Z).normalize();
+            let up = side.cross(sun);
+            let [u, v, depth, _] = lights.shadow_scale;
+            let unit = projection.transform_vector3(side + up + sun);
+            assert!((unit.x.abs() / (2. * u) - 1.).abs() < 1e-5);
+            assert!((unit.y.abs() / (2. * v) - 1.).abs() < 1e-5);
+            assert!((unit.z.abs() * depth - 1.).abs() < 1e-5);
+        }
+    }
 
     #[test]
     fn every_crop_preserves_depth_and_has_a_filter_guard_band() {

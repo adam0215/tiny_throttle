@@ -173,6 +173,17 @@ impl Land {
         self.draw_patches(pass, view, false);
     }
 
+    pub(super) fn shadow(&self, pass: &mut RenderPass<'_>, projection: glam::Mat4) {
+        let light = Frustum::new(projection.transpose().to_cols_array_2d(), [0.; 3]);
+        pass.set_index_buffer(self.indices.slice(..), IndexFormat::Uint32);
+        pass.set_vertex_buffer(0, self.vertices.slice(..));
+        for tile in &self.tiles {
+            if light.intersects(tile.bounds) {
+                pass.draw_indexed(self.levels[0].clone(), tile.payload, 0..1);
+            }
+        }
+    }
+
     pub(super) fn mirror(&self, pass: &mut RenderPass<'_>, view: &View) {
         self.draw_patches(pass, Some(view), true);
     }

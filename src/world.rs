@@ -83,6 +83,7 @@ struct Uniforms {
     rays: [f32; 16],
     body: [f32; 16],
     light: [f32; 16],
+    shadow_scale: [f32; 4],
     eye_showcase: [f32; 4],
     sun: [f32; 4],
     phase: [f32; 4],
@@ -989,72 +990,6 @@ fn pipeline(
         multiview_mask: None,
         cache: None,
     })
-}
-
-fn bake(
-    device: &wgpu::Device,
-    queue: &wgpu::Queue,
-    shader: &wgpu::ShaderModule,
-    uniforms: &wgpu::Buffer,
-    geometry: &Geometry,
-    ground: Option<&land::Land>,
-    high: bool,
-) -> wgpu::TextureView {
-    let size = device
-        .limits()
-        .max_texture_dimension_2d
-        .min(if high { 4096 } else { 2048 });
-    let shadow = texture(
-        device,
-        size,
-        size,
-        wgpu::TextureFormat::Depth32Float,
-        1,
-        wgpu::TextureUsages::TEXTURE_BINDING,
-    );
-    let hills = ground.map(|land| {
-        let p = pipeline(device, shader, "hill_shadow", None, None);
-        let b = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("Terrain shadow"),
-            layout: &p.get_bind_group_layout(0),
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: uniforms.as_entire_binding(),
-            }],
-        });
-        (land, p, b)
-    });
-    let pipeline = pipeline(device, shader, "shadow", None, None);
-    let data = device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some("Bake shadows"),
-        layout: &pipeline.get_bind_group_layout(0),
-        entries: &[wgpu::BindGroupEntry {
-            binding: 0,
-            resource: uniforms.as_entire_binding(),
-        }],
-    });
-    let mut encoder = device.create_command_encoder(&Default::default());
-    {
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("Bake shadows"),
-            depth_stencil_attachment: Some(Depth::Shadow.attachment(&shadow)),
-            ..Default::default()
-        });
-        pass.set_pipeline(&pipeline);
-        pass.set_bind_group(0, &data, &[]);
-        if high {
-            geometry.draw(&mut pass);
-        } else {
-            geometry.draw_coarse(&mut pass);
-        }
-        if let Some((land, p, b)) = &hills {
-            pass.set_pipeline(p);
-            pass.set_bind_group(0, b, &[]);
-            land.draw(&mut pass, None);
-        }
-    }
-    queue.submit([encoder.finish()]);
-    shadow
 }
 
 #[cfg(test)]
