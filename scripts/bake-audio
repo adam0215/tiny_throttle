@@ -29,12 +29,6 @@ def bake(name, source, start, end, *, band=(80, 8900), loop=0., release=.028):
     x = read(source)[round(start * RATE):round(end * RATE)]
     eq = signal.butter(4, band, btype="bandpass", fs=RATE, output="sos")
     x = signal.sosfiltfilt(eq, x)
-    if name == "rotor":
-        # Make room for the four phase-accurate blade tones. Retain the
-        # recorded sidebands, harmonics and air moving through the blades.
-        for hz in (1440., 2880.):
-            x = signal.sosfiltfilt(signal.butter(
-                3, (hz - 108., hz + 108.), btype="bandstop", fs=RATE, output="sos"), x)
     if name == "cement":
         # A single sharp scrape has a recognisable squeak every third
         # of a second. Overlap staggered grains to sustain a long grind.
@@ -81,4 +75,3 @@ bake("crack", 332036, 48.748, 48.93, band=(190, 6800))
 bake("cement", 422431, .36, .76, loop=.08, band=(210, 6800))
 bake("plank", 104013, 1.06, 3.46, loop=.23, band=(130, 5200))
 bake("rail", 238897, 1.68, 2.96, loop=.15, band=(220, 8100))
-bake("rotor", 677833, 15.72, 18.21, loop=.29, band=(790, 8750))

@@ -10,6 +10,5 @@ These are edited excerpts of [CC0](https://creativecommons.org/publicdomain/zero
 | crack | [Parrot AR drone](https://freesound.org/people/timsc/sounds/332036/) | timsc |
 | cement | [Metal scraping on cement](https://freesound.org/people/BehanSean/sounds/422431/) | BehanSean |
 | plank | [Close-miked plank](https://freesound.org/people/RutgerMuller/sounds/104013/) | RutgerMuller |
-| rotor | [Tiny Hawk 2 flight](https://freesound.org/people/Sadiquecat/sounds/677833/) | Sadiquecat |
 
 To recut, run `scripts/bake-audio /path/to/masters` with FFmpeg, Python, NumPy and SciPy installed. Use one original file per ID with the Freesound filename. Keep the masters outside the repository. Normal builds use the checked-in cuts.

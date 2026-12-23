@@ -3,7 +3,6 @@
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(super) struct Clip(&'static [u8]);
 
-pub(super) const ROTOR: Clip = Clip(include_bytes!("samples/rotor.pcm"));
 pub(super) const CRACK: Clip = Clip(include_bytes!("samples/crack.pcm"));
 pub(super) const SHEET: Clip = Clip(include_bytes!("samples/sheet.pcm"));
 pub(super) const HARD: [Clip; 2] = [
