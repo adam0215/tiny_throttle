@@ -292,14 +292,15 @@ fn apple(s: &mut Scene, base: Vec3, scale: f32, fruit: bool) {
         }
     }
     let center = fork + Vec3::Z * 2.137 * scale;
+    // The central leader carries the top tuft. Contact follows the wood
+    // so the gaps between shoots stay flyable below and inside the crown.
+    let bend = fork.lerp(center, 0.487) + flare * (1.36 * scale);
+    s.limb(fork, bend, 0.129 * scale, BARK);
+    s.limb(bend, center, 0.081 * scale, tint(BARK, 1.09));
     s.batch.crown(
         center,
         vec3(2.61, 2.72, 1.92) * scale,
         tint(tint_tree, 1.096),
-    );
-    s.collider(
-        center - Vec3::Z * 0.5 * scale,
-        vec3(2.58, 2.46, 1.92) * scale,
     );
 }
 
@@ -404,7 +405,9 @@ mod tests {
         apple(&mut scene, earth(-53., 26.), 1., true);
         let site = Site::build(&scene);
         let course = site.course(&scene.obstacles);
-        let crown = scene.batch.surfaces()
+        let crown = scene
+            .batch
+            .surfaces()
             .find(|s| s.paint[3] == 22. && s.size.x > 2.5)
             .ok_or("missing central apple crown")?;
         let gap = |y| {
@@ -412,7 +415,11 @@ mod tests {
             course.clearance(at(-0.49), at(0.49), 0.159)
         };
         assert_eq!(gap(1.05), 1., "tip of the crown is soft");
-        assert!((0.2..0.39).contains(&gap(0.)), "central branch at {}", gap(0.));
+        assert!(
+            (0.2..0.39).contains(&gap(0.)),
+            "central branch at {}",
+            gap(0.)
+        );
         Ok(())
     }
 
