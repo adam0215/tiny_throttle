@@ -225,8 +225,12 @@ impl World {
         } else {
             "alias LightRgb = vec3f;"
         };
+        // Avoid a fragment discard on open water. Studio can change the
+        // water footprint without rebuilding its pipelines.
+        let clip_channel =
+            fixed.is_none() || settings.place.water().is_some_and(|s| s.channel.is_some());
         let variant = format!(
-            "const MIRROR_APERTURE = {}; const LIVE = {}; const REGIONAL = {}; const PRESET = vec4u({}u, {}u, {}u, {}u); const TONE = {}.;",
+            "const CLIP_CHANNEL = {clip_channel}; const MIRROR_APERTURE = {}; const LIVE = {}; const REGIONAL = {}; const PRESET = vec4u({}u, {}u, {}u, {}u); const TONE = {}.;",
             water::APERTURE,
             fixed.is_none(),
             settings.place != Place::Blueprint,

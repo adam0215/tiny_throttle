@@ -8,10 +8,14 @@ use wgpu::{util::DeviceExt, *};
 const SIDE: u32 = 128;
 const SAMPLE: &str = "
 @fragment fn gauge(@builtin(position) pixel:vec4f) -> @location(0) f32 {
-    let ij=vec2u(pixel.xy)/vec2u(3u,1u);
+    let ij=vec2u(pixel.xy)/vec2u(6u,1u);
+    let component=u32(pixel.x)%6u;
     let xy=(vec2f(ij*4u)-vec2f(255.6875,254.3125))*flight.water.y;
     let t=f32((ij.x*3u+ij.y*7u)%23u)*0.28125;
-    return local_train(xy,t)[u32(pixel.x)%3u];
+    if component<3u {return local_train(xy,t)[component];}
+    let node=(vec2f(ij*4u)-256.)*flight.water.y;
+    let field=textureLoad(ground_light,vec2i(ij*4u)+vec2i(513,0),0);
+    return water_marks(node,t,field)[component-3u];
 }";
 
 #[test]
@@ -23,7 +27,7 @@ fn near_water_matches_flight_height_and_normal() -> Result<(), Box<dyn std::erro
     let shader = World::shader(&device, None, &format!("{EMBEDDED}\n{SAMPLE}"));
     let format = TextureFormat::R32Float;
     let program = pipeline(&device, &shader, "reduce", Some(("gauge", format)), None);
-    let pixels = texture(&device, SIDE * 3, SIDE, format, 1, TextureUsages::COPY_SRC);
+    let pixels = texture(&device, SIDE * 6, SIDE, format, 1, TextureUsages::COPY_SRC);
     let mut worst = 0_f32;
     for place in [Place::Skaret, Place::Varvet, Place::Appelbacken] {
         let scene = TestSite::for_place(place);
@@ -65,18 +69,26 @@ fn near_water_matches_flight_height_and_normal() -> Result<(), Box<dyn std::erro
         }
         queue.submit([encoder.finish()]);
         let data = crate::readback::rgba(&instance, &device, &queue, pixels.texture())?;
-        let mut peak = [0_f32; 3];
-        for (index, record) in (0u32..).zip(data.as_chunks::<12>().0) {
+        let mut peak = [0_f32; 6];
+        for (index, record) in (0u32..).zip(data.as_chunks::<24>().0) {
             let col = index % SIDE;
             let row = index / SIDE;
             let x = ((col * 4) as f32 - 255.6875) * frame.water[1];
             let y = ((row * 4) as f32 - 254.3125) * frame.water[1];
             let t = ((col * 3 + row * 7) % 23) as f32 * 0.28125;
             let expected = water.sample(x, y, t);
+            let marks = [t, t - 0.42, t - 1.11].map(|time| {
+                let nx = ((col * 4) as f32 - 256.) * frame.water[1];
+                let ny = ((row * 4) as f32 - 256.) * frame.water[1];
+                water.sample(nx, ny, time).height_m - frame.water[0]
+            });
             let values = [
                 expected.slope[0],
                 expected.slope[1],
                 expected.height_m - frame.water[0],
+                marks[0],
+                marks[1],
+                marks[2],
             ];
             for ((bytes, reference), limit) in
                 record.as_chunks::<4>().0.iter().zip(values).zip(&mut peak)
@@ -87,7 +99,7 @@ fn near_water_matches_flight_height_and_normal() -> Result<(), Box<dyn std::erro
                 worst = worst.max(error);
             }
         }
-        eprintln!("{place:?} maximum errors dx, dy, height {peak:?}");
+        eprintln!("{place:?} maximum errors dx, dy, height, water marks {peak:?}");
     }
     assert!(worst < 0.00015);
     Ok(())

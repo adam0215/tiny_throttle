@@ -54,8 +54,25 @@ pub(super) fn spectrum() -> String {
         )
         .unwrap_or_else(|_| unreachable!("writing into a string"));
     }
-    write!(source, "); const BANDS_COUNT={}u;", WaterField::BANDS.len())
+    source.push_str(");\n");
+
+    // Constant indices let Metal fold each direction, echo flag and speed.
+    // Keep both sums in flight order even when the spectrum changes.
+    for (name, site, term, vector) in [
+        ("wave_sum", "WaveSite", "wave_term", "vec4f"),
+        ("height_sum", "TideSite", "height_term", "vec3f"),
+    ] {
+        writeln!(
+            source,
+            "fn {name}(site:{site})->{vector}{{ var total={vector}(0.);"
+        )
         .unwrap_or_else(|_| unreachable!("writing into a string"));
+        for i in 0..WaterField::BANDS.len() {
+            writeln!(source, "total+={term}(BANDS[{i}],site);")
+                .unwrap_or_else(|_| unreachable!("writing into a string"));
+        }
+        source.push_str("return total; }\n");
+    }
     source
 }
 

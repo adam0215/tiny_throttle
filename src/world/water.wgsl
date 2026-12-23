@@ -86,6 +86,7 @@ struct Swell {
     @builtin(position) clip:vec4f,
     @location(0) point:vec3f,
     @location(1) slope:vec2f,
+    @location(2) energy:f32,
 }
 
 fn shore_sample(p:vec2f,layer:vec2f)->vec4f{
@@ -109,6 +110,30 @@ struct GravityWave {
     echo:bool,
 }
 
+struct WaveSite {
+    q:vec2f,
+    t:f32,
+    shape:vec4f,
+    shift:f32,
+    dx:vec2f,
+    dy:vec2f,
+    grad:mat3x2f,
+    jacobian:mat2x2f,
+}
+
+fn wave_term(wave:GravityWave,site:WaveSite)->vec4f{
+    let angle=wave.k*(dot(site.q,wave.direction)+site.shift)-wave.omega*(site.t+wave.delay);
+    let gradient=wave.k*(wave.direction+site.jacobian*wave.direction+site.grad[1]);
+    let span=vec2f(dot(site.dx,gradient),dot(site.dy,gradient));
+    let weight=1./(1.+0.065*dot(span,span));
+    let echo=select(1.,site.shape.z,wave.echo);
+    let height=site.shape.x*wave.amplitude*echo;
+    let gain=site.grad[0]*echo+select(vec2f(0.),site.grad[2]*site.shape.x,wave.echo);
+    let slope=gradient*(cos(angle)*height)+gain*(wave.amplitude*sin(angle));
+    let variance=height*height*dot(gradient,gradient)*(1.-weight*weight)*0.5;
+    return vec4f(vec3f(slope,sin(angle)*height)*weight,variance);
+}
+
 // A pixel integrates a small patch of the surface. Attenuate each wave
 // along its projected phase gradient and carry the lost slope variance
 // into the sun lobe. Geometry and foam use a zero-area footprint.
@@ -118,21 +143,7 @@ fn wave_packet(p:vec2f,t:f32,shape:vec4f,dx:vec2f,dy:vec2f,grad:mat3x2f)->vec4f{
     let deriv=WARP_SIZE*cos(phase);
     let jacobian=mat2x2f(WARP_X*deriv.x,WARP_Y*deriv.y);
     let shift=2.*shape.y-1.;
-    var total=vec4f(0.);
-    for(var i=0u;i<BANDS_COUNT;i++){
-        let wave=BANDS[i];
-        let angle=wave.k*(dot(q,wave.direction)+shift)-wave.omega*(t+wave.delay);
-        let gradient=wave.k*(wave.direction+jacobian*wave.direction+grad[1]);
-        let span=vec2f(dot(dx,gradient),dot(dy,gradient));
-        let weight=1./(1.+0.065*dot(span,span));
-        let echo=select(1.,shape.z,wave.echo);
-        let height=shape.x*wave.amplitude*echo;
-        let gain=grad[0]*echo+select(vec2f(0.),grad[2]*shape.x,wave.echo);
-        let slope=gradient*(cos(angle)*height)+gain*(wave.amplitude*sin(angle));
-        let variance=height*height*dot(gradient,gradient)*(1.-weight*weight)*0.5;
-        total+=vec4f(vec3f(slope,sin(angle)*height)*weight,variance);
-    }
-    return total;
+    return wave_sum(WaveSite(q,t,shape,shift,dx,dy,grad,jacobian));
 }
 
 fn train(p:vec2f,t:f32,shape:vec4f)->vec3f{
@@ -171,7 +182,14 @@ fn ocean(@builtin(vertex_index) id:u32)->Swell{
     let wave=local_train(xy,flight.location.y);
     let amp=1.-smoothstep(7.,23.,length(offset));
     let p=vec3f(xy,mean_level()+wave.z*amp);
-    return Swell(flight.vp*vec4f(p,1.),p,wave.xy*amp);
+    // Resolve the three advected crests once per vertex inside the
+    // dense part of the grid. The overlap covers a full ring of cells.
+    let field=shore_gain(xy);
+    var energy=0.;
+    if field.w<0.24 && dot(offset,offset)<100. {
+        energy=wash(xy,flight.location.y,field,channel_at(xy).xy*2.-1.);
+    }
+    return Swell(flight.vp*vec4f(p,1.),p,wave.xy*amp,energy);
 }
 
 fn short_waves(p:vec2f,dx:vec2f,dy:vec2f)->vec4f{
@@ -236,6 +254,28 @@ fn reflected_web(p:vec3f,n:vec3f,dx:vec3f,dy:vec3f,d:f32)->vec3f{
     return flight.key.rgb*vec3f(0.63,0.89,1.)*flux;
 }
 
+// All three waterlines use the same point, refraction and echo. Sample
+// only their elevations. The film needs no normals or pixel variance.
+struct TideSite {
+    q:vec2f,
+    shift:f32,
+    echo:f32,
+    times:vec3f,
+}
+
+fn height_term(wave:GravityWave,site:TideSite)->vec3f{
+    let phase=wave.k*(dot(site.q,wave.direction)+site.shift);
+    let height=wave.amplitude*select(1.,site.echo,wave.echo);
+    return sin(phase-wave.omega*(site.times+wave.delay))*height;
+}
+
+fn water_marks(p:vec2f,t:f32,f:vec4f)->vec3f{
+    let phase=vec2f(dot(p,WARP_X),dot(p,WARP_Y));
+    let q=p+WARP_SIZE*sin(phase);
+    let times=vec3f(t,t-0.42,t-1.11);
+    return height_sum(TideSite(q,2.*f.y-1.,f.z,times))*f.x;
+}
+
 // Reconstruct the recent wet front from the same deterministic train as
 // the flight kernel. Capillary uptake and evaporation differ by substrate.
 fn film_at(p:vec3f,wick:f32,grain:f32)->vec2f{
@@ -243,11 +283,8 @@ fn film_at(p:vec3f,wick:f32,grain:f32)->vec2f{
     if flight.location.z<1. || abs(z)>0.88 {return vec2f(0.);}
     let f=shore_gain(p.xy);
     if bed_at(p.xy).x< -0.92 {return vec2f(0.);}
-    let t=flight.location.y;
-    let now=train(p.xy,t,f).z;
-    let last=train(p.xy,t-0.42,f).z;
-    let prior=train(p.xy,t-1.11,f).z;
-    let high=max(now,max(last-0.011,prior-0.027));
+    let marks=water_marks(p.xy,flight.location.y,f);
+    let high=max(marks.x,max(marks.y-0.011,marks.z-0.027));
     let contact=0.018+0.061*f.x+0.03*grain;
     let film=1.-smoothstep(contact,contact+0.044,z-high);
     let capillary=0.05+wick*(0.211+0.154*f.x)+0.117*grain;
@@ -288,7 +325,7 @@ fn wash(p:vec2f,t:f32,field:vec4f,drift:vec2f)->f32{
     return smoothstep(0.17,0.66,force)*(1.-smoothstep(0.,2.8,16.*field.w));
 }
 
-fn water_light(p:vec3f,slope:vec2f,dx:vec2f,dy:vec2f)->vec3f{
+fn water_light(p:vec3f,slope:vec2f,energy:f32,dx:vec2f,dy:vec2f)->vec3f{
     let delta=p-flight.eye_showcase.xyz;
     let dist=length(delta);
     let ray=normalize(delta);
@@ -300,7 +337,12 @@ fn water_light(p:vec3f,slope:vec2f,dx:vec2f,dy:vec2f)->vec3f{
     let current_shift=drift_at(current);
     let sample=short_waves(p.xy-current_shift,1.42*dx,1.42*dy);
     let footprint=max(length(dx),length(dy));
-    let packet=wave_packet(p.xy,time,field,dx,dy,mat3x2f());
+    // Inside four metres the interpolated slope already carries the
+    // full spectrum. Keep the variance calculation for grazing footprints.
+    var packet=vec4f(0.);
+    if dist>4. || footprint>0.008 {
+        packet=wave_packet(p.xy,time,field,dx,dy,mat3x2f());
+    }
     let swell=mix(slope,packet.xy,smoothstep(4.,12.,dist));
     let calm=0.083+0.917*field.x;
     let channel=shore_sample(p.xy,vec2f(1.));
@@ -360,7 +402,10 @@ fn water_light(p:vec3f,slope:vec2f,dx:vec2f,dy:vec2f)->vec3f{
     let color=mix(lit,mirror,reflectance)+spark;
     var foam=0.;
     if field.w<0.2 && dist<110. {
-        let power=wash(p.xy,time,field,current);
+        var power=energy;
+        if dist>4. {
+            power=mix(energy,wash(p.xy,time,field,current),smoothstep(4.,8.,dist));
+        }
         foam=smoothstep(0.36,0.94,power+sample.z*0.68)*power;
         foam*=1.-smoothstep(60.,110.,dist);
     }
@@ -373,7 +418,7 @@ fn water_light(p:vec3f,slope:vec2f,dx:vec2f,dy:vec2f)->vec3f{
 fn sea_surface(i:Swell)->@location(0) vec4f{
     let dx=dpdx(i.point.xy);
     let dy=dpdy(i.point.xy);
-    if flight.scatter.a>0. && (bed_at(i.point.xy).x< -1. || abs(i.point.y)>512.){discard;}
+    if CLIP_CHANNEL && flight.scatter.a>0. && (bed_at(i.point.xy).x< -1. || abs(i.point.y)>512.){discard;}
     if flight.location.z<1. {return output_light(flight.scatter.rgb);}
-    return output_light(water_light(i.point,i.slope,dx,dy));
+    return output_light(water_light(i.point,i.slope,i.energy,dx,dy));
 }
