@@ -179,16 +179,22 @@ fn short_waves(p:vec2f,dx:vec2f,dy:vec2f)->vec4f{
     let a=textureSampleGrad(grain_maps,detail_filter,p*0.116+vec2f(0.012,-0.030)*t,8,dx*0.116,dy*0.116);
     let r=mat2x2f(0.135,0.204,-0.204,0.135);
     let b=textureSampleGrad(grain_maps,detail_filter,r*p+vec2f(-0.032,-0.027)*t,8,r*dx,r*dy);
-    return vec4f((a.xy-0.5)+(b.yx-0.5)*vec2f(0.63,-0.63),a.z+b.z-1.,a.w+b.w);
+    // Pull the second slope back through the same rotation as its UVs.
+    let slope=(a.xy-0.5)+(b.xy-0.5)*r*(0.63/length(r[0]));
+    return vec4f(slope,a.z+b.z-1.,a.w+b.w);
 }
 
-fn light_web(p:vec2f,dx:vec2f,dy:vec2f)->f32{
-    let time=flight.location.y*0.083;
-    let q=p*0.16;
-    let a=textureSampleGrad(grain_maps,detail_filter,q+vec2f(time,0.),8,dx*0.16,dy*0.16);
-    let b=textureSampleGrad(grain_maps,detail_filter,q.yx+0.36-vec2f(0.,time),8,dx.yx*0.16,dy.yx*0.16);
-    let focus=abs(a.b-b.b);
-    return (1.-smoothstep(0.,0.11,focus))*(1.-saturate((a.a+b.a)*1.8));
+fn drift_at(current:vec2f)->vec2f{
+    return current*(1.9*sin(flight.location.y*0.41));
+}
+
+// A crest focuses transmitted light, a trough focuses reflected light.
+// Filter the same curvature field as the surface through the projected
+// footprint and lose contrast as the capillary waves become unresolved.
+fn light_web(p:vec2f,dx:vec2f,dy:vec2f,focus:f32)->f32{
+    let wave=short_waves(p,1.42*dx,1.42*dy);
+    let offset=abs(wave.z-focus);
+    return (1.-smoothstep(0.,0.12,offset))*(1.-saturate(wave.w*1.8));
 }
 
 // A height interval on each footprint distinguishes solid hulls from
@@ -215,16 +221,18 @@ fn reflected_web(p:vec3f,n:vec3f,dx:vec3f,dy:vec3f,d:f32)->vec3f{
     let field=shore_gain(q);
     if field.x<0.012 || bed_at(q).x<=0. {return vec3f(0.);}
     let lift=vec3f(q,mean_level()+0.062);
-    var visible=visibility(lift)*(1.-channel_at(q).z);
+    let channel=channel_at(q);
+    var visible=visibility(lift)*(1.-channel.z);
     if visible<=0. {return vec3f(0.);}
     let end=p+n*0.07;
     visible*=water_path(mix(lift,end,0.28))*water_path(mix(lift,end,0.62))*water_path(mix(lift,end,0.86));
     if visible<=0. {return vec3f(0.);}
     let wave=train(q,flight.location.y,field);
     let bend=wave.xy*(2.5+z)-gradient*wave.z;
-    let focus=light_web(q+bend,dx.xy+gradient*dx.z,dy.xy+gradient*dy.z);
+    let drift=drift_at(channel.xy*2.-1.);
+    let focus=light_web(q+bend-drift,dx.xy+gradient*dx.z,dy.xy+gradient*dy.z,-0.24/(0.6+z));
     let fade=(1.-smoothstep(1.45,3.9,z))*(1.-smoothstep(34.,55.,d));
-    let flux=incidence*visible*fade*(0.024+focus*field.x*1.48)/(1.+z*0.62);
+    let flux=incidence*visible*fade*(0.024+focus*sqrt(field.x)*1.61)/(1.+z*0.62);
     return flight.key.rgb*vec3f(0.63,0.89,1.)*flux;
 }
 
@@ -289,7 +297,7 @@ fn water_light(p:vec3f,slope:vec2f,dx:vec2f,dy:vec2f)->vec3f{
     let current=flow.xy*2.-1.;
     let bed=bed_at(p.xy);
     let time=flight.location.y;
-    let current_shift=current*(1.9*sin(time*0.41));
+    let current_shift=drift_at(current);
     let sample=short_waves(p.xy-current_shift,1.42*dx,1.42*dy);
     let footprint=max(length(dx),length(dy));
     let packet=wave_packet(p.xy,time,field,dx,dy,mat3x2f());
@@ -325,8 +333,16 @@ fn water_light(p:vec3f,slope:vec2f,dx:vec2f,dy:vec2f)->vec3f{
         let hit=trace_bed(p,refracted,bed);
         let transmittance=exp(-vec3f(1.38,0.72,0.56)*hit.z);
         let bottom=textureSampleGrad(decal_map,detail_filter,hit.xy*0.32,8,dx*0.32,dy*0.32);
-        let light=light_web(hit.xy+swell*hit.z,dx,dy);
-        let lit=visibility(vec3f(hit.xy,mean_level()+0.03));
+        // Trace the *sun* back through the mean surface at the bed hit.
+        // The view ray can enter in sunlight and land in a pier's shadow.
+        let solar=refract(-flight.sun.xyz,vec3f(0.,0.,1.),0.7502);
+        let depth=max(0.,-refracted.z*hit.z+mean_level()-p.z);
+        let entrance=hit.xy+solar.xy*(depth/solar.z);
+        let path=channel_at(entrance);
+        let open=smoothstep(0.,0.09,bed_at(entrance).x)*(1.-path.z);
+        let lit=open*visibility(vec3f(entrance,mean_level()+0.03));
+        let drift=drift_at(path.xy*2.-1.);
+        let light=light_web(entrance+swell*depth-drift,dx,dy,0.28/(0.55+depth));
         let rock=linear_rgb(bottom.rgb)*vec3f(0.90,1.17,1.19)*(0.47+lit*(0.35+light*1.85));
         body=mix(sea,rock,transmittance);
     }
