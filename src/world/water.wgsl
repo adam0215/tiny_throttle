@@ -36,6 +36,15 @@ fn relief_mirror(i:GroundVertex)->Mirrored{
 @fragment
 fn reflection_radiance(i:Mirrored)->@location(0) vec4f{
     if i.above<0.015 {discard;}
+    return reflected_color(i);
+}
+
+@fragment
+fn dry_reflection(i:Mirrored)->@location(0) vec4f{
+    return reflected_color(i);
+}
+
+fn reflected_color(i:Mirrored)->vec4f{
     let n=normalize(i.normal);
     let key=visibility(i.point+n*0.068)*saturate(dot(n,flight.sun.xyz));
     let basis=vec4f(1.,n);

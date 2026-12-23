@@ -81,13 +81,26 @@ pub(super) struct Water {
     pub bed: TextureView,
     depth: TextureView,
     indices: Buffer,
-    scene: Mirror,
-    silhouettes: Silhouettes,
+    scene: ReflectedScene,
     relief: Option<Mirror>,
-    quay: Option<(Mirror, Silhouettes)>,
+    quay: Option<ReflectedScene>,
     size: [u32; 2],
     settings: Settings,
     pub(super) coverage: visibility::Coverage,
+}
+struct ReflectedScene {
+    silhouettes: Silhouettes,
+    dry: Mirror,
+    crossing: Mirror,
+}
+
+impl ReflectedScene {
+    fn draw(&self, pass: &mut RenderPass<'_>, geometry: &Geometry, camera: &View) {
+        self.silhouettes
+            .draw(pass, geometry, camera, |pass, crossing| {
+                if crossing { &self.crossing } else { &self.dry }.set(pass);
+            });
+    }
 }
 struct Mirror {
     pipeline: RenderPipeline,
@@ -95,12 +108,12 @@ struct Mirror {
 }
 
 impl Mirror {
-    fn new(info: &Capture<'_>, uniform: &Buffer, vertex: &str) -> Self {
+    fn new(info: &Capture<'_>, uniform: &Buffer, vertex: &str, fragment: &str) -> Self {
         let p = pipeline(
             info.device,
             info.shader,
             vertex,
-            Some(("reflection_radiance", TextureFormat::Rgba16Float)),
+            Some((fragment, TextureFormat::Rgba16Float)),
             None,
         );
         let bindings = group(
@@ -296,7 +309,12 @@ impl Water {
             u32::try_from(SIDE).ok()?,
             &atlas,
         );
-        let build = |name| Mirror::new(info, uniform, name);
+        let clipped = |name| Mirror::new(info, uniform, name, "reflection_radiance");
+        let build = |vertex, height| ReflectedScene {
+            silhouettes: Silhouettes::new(info.device, info.geometry, height),
+            dry: Mirror::new(info, uniform, vertex, "dry_reflection"),
+            crossing: clipped(vertex),
+        };
         Some(Self {
             image,
             depth,
@@ -305,15 +323,9 @@ impl Water {
             size: [width, height],
             settings,
             coverage: visibility::Coverage::build(site, settings),
-            scene: build("mirror_model"),
-            silhouettes: Silhouettes::new(info.device, info.geometry, settings.level),
-            relief: info.land.map(|_| build("relief_mirror")),
-            quay: settings.wet_deck.map(|z| {
-                (
-                    build("mirror_quay"),
-                    Silhouettes::new(info.device, info.geometry, z),
-                )
-            }),
+            scene: build("mirror_model", settings.level),
+            relief: info.land.map(|_| clipped("relief_mirror")),
+            quay: settings.wet_deck.map(|z| build("mirror_quay", z)),
         })
     }
 
@@ -356,18 +368,16 @@ impl Water {
         if weight > 0. {
             let camera = reflected(self.settings.level);
             pass.set_viewport(0., 0., w as f32, h as f32, 0., 1.);
-            self.scene.set(&mut pass);
-            self.silhouettes.draw(&mut pass, geometry, &camera);
+            self.scene.draw(&mut pass, geometry, &camera);
             if let (Some(r), Some(land)) = (&self.relief, land) {
                 r.set(&mut pass);
                 land.mirror(&mut pass, &camera);
             }
         }
-        if let (Some((q, deck)), Some(z)) = (&self.quay, self.settings.wet_deck)
+        if let (Some(deck), Some(z)) = (&self.quay, self.settings.wet_deck)
             && eye.eye.z > z
         {
             pass.set_viewport(0., h as f32, w as f32, h as f32, 0., 1.);
-            q.set(&mut pass);
             deck.draw(&mut pass, geometry, &reflected(z));
         }
     }

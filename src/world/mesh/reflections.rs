@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use wgpu::{Buffer, BufferUsages, Device, RenderPass, util::DeviceExt};
 
 struct Run {
+    crossing: bool,
     indices: Range<u32>,
     base: i32,
     start: u32,
@@ -18,12 +19,13 @@ pub(in crate::world) struct Silhouettes {
     runs: Vec<Run>,
 }
 
-fn include(part: &Part<Instance>, height: f32) -> bool {
+fn needs_clip(part: &Part<Instance>, height: f32) -> Option<bool> {
     let [a, b, c, z] = part.payload.rows[2];
     let span = a.abs() + b.abs() + c.abs();
     // Reject parts below the clipping plane. Keep slender outlines such as
     // masts and guard rails, even if the body is below two reflection pixels.
-    z + 0.5 * span > height + 0.015 && (part.limit_m >= 136. || span > 3.)
+    (z + 0.5 * span > height + 0.015 && (part.limit_m >= 136. || span > 3.))
+        .then_some(z - 0.5 * span <= height + 0.016)
 }
 
 impl Silhouettes {
@@ -33,32 +35,31 @@ impl Silhouettes {
         let mut batches = BTreeMap::<_, Vec<_>>::new();
         for group in &geometry.groups {
             let [_, (indices, base)] = &group.levels;
-            let batch = batches
-                .entry((indices.start, indices.end, *base))
-                .or_default();
-            batch.extend(
-                group
-                    .parts
-                    .iter()
-                    .filter(|p| include(p, height))
-                    .map(|p| Part {
+            for p in &group.parts {
+                // Reflected profiles are undeformed. Only a straddling
+                // bound requires a late per-fragment waterline test.
+                let Some(crossing) = needs_clip(p, height) else {
+                    continue;
+                };
+                batches
+                    .entry((crossing, indices.start, indices.end, *base))
+                    .or_default()
+                    .push(Part {
                         bounds: p.bounds,
                         payload: p.payload,
                         detail_m: 0.,
                         limit_m: (p.limit_m * 0.42).max(85.),
-                    }),
-            );
+                    });
+            }
         }
         let mut instances = Vec::new();
         let mut runs = Vec::new();
-        for ((begin, end, base), mut parts) in batches {
-            if parts.is_empty() {
-                continue;
-            }
+        for ((crossing, begin, end, base), mut parts) in batches {
             parts.sort_unstable_by_key(|p| spatial_key(&p.payload));
             let start = u32::try_from(instances.len())
                 .unwrap_or_else(|_| unreachable!("instance buffer fits u32"));
             runs.push(Run {
+                crossing,
                 indices: begin..end,
                 base,
                 start,
@@ -85,15 +86,21 @@ impl Silhouettes {
         pass: &mut RenderPass<'_>,
         geometry: &Geometry,
         view: &View,
+        mut select: impl FnMut(&mut RenderPass<'_>, bool),
     ) {
         let camera = Frustum::new(view.vp.transpose().to_cols_array_2d(), view.eye.into());
         geometry.bind(pass, &self.instances);
+        let mut active = None;
         for run in &self.runs {
             let offset = |i| {
                 run.start
                     + u32::try_from(i).unwrap_or_else(|_| unreachable!("instance count fits u32"))
             };
             for range in camera.ranges(&run.clusters, run.count) {
+                if active != Some(run.crossing) {
+                    select(pass, run.crossing);
+                    active = Some(run.crossing);
+                }
                 pass.draw_indexed(
                     run.indices.clone(),
                     run.base,
@@ -123,9 +130,11 @@ mod tests {
             limit_m: limit,
             bounds: frottle_frame::Bounds::around([0.; 3], 1.).unwrap_or_else(|| unreachable!()),
         };
-        assert!(include(&part(-0.2, 0.8, 800.), 0.));
-        assert!(include(&part(2., 5., 32.), 0.));
-        assert!(!include(&part(-1., 0.8, 800.), 0.));
-        assert!(!include(&part(2., 0.04, 64.), 0.));
+        assert_eq!(needs_clip(&part(-0.2, 0.8, 800.), 0.), Some(true));
+        assert_eq!(needs_clip(&part(2., 5., 32.), 0.), Some(true));
+        assert_eq!(needs_clip(&part(4., 5., 32.), 0.), Some(false));
+        assert_eq!(needs_clip(&part(4., 5., 32.), 1.5), Some(true));
+        assert_eq!(needs_clip(&part(-1., 0.8, 800.), 0.), None);
+        assert_eq!(needs_clip(&part(2., 0.04, 64.), 0.), None);
     }
 }

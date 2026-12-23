@@ -9,6 +9,13 @@ const SCANS=array<vec4f,12>(
     vec4f(0.48,0.44,0.36,0.23),vec4f(0.59,0.55,0.39,0.65)
 );
 
+// The four nearby hashes live in a single repeating UNORM layer. Apply
+// the cubic weights before bilinear sampling to preserve the original field.
+fn weather_noise(p:vec2f)->f32{
+    let t=smoothstep(vec2f(0.),vec2f(1.),fract(p));
+    return textureSampleLevel(grain_maps,detail_filter,(floor(p)+t+0.5)/256.,14,0.).x;
+}
+
 struct Sampled {
     tint:vec3f,
     ao:f32,
@@ -64,8 +71,14 @@ fn height_at(k:u32,st:vec2f,dx:vec2f,dy:vec2f)->f32{
 // near-horizon occlusion cannot jump to a different mip.
 fn surface_uv(k:u32,st:vec2f,dx:vec2f,dy:vec2f,shift:vec2f)->vec2f{
     let h=height_at(k,st,dx,dy)-0.5;
+    // Invert the UV Jacobian so roll and foreshortening don't change
+    // the threshold. Only refine offsets above a quarter screen pixel.
+    let area=dx.x*dy.y-dx.y*dy.x;
+    let offset=vec2f(shift.x*dy.y-shift.y*dy.x,dx.x*shift.y-dx.y*shift.x);
+    let travel=dot(offset,offset)*h*h/max(1e-18,area*area);
+    if travel<0.0625 {return st+shift*h;}
     let h2=height_at(k,st+shift*h,dx,dy)-0.5;
-    return st+shift*(0.39*h+0.61*h2);
+    return st+shift*mix(h,h2,0.61*smoothstep(0.0625,0.56,travel));
 }
 
 // Premultiplying support elevation by visibility keeps filtered contact
@@ -99,6 +112,9 @@ fn regional(s:Surface,face:vec3f,id:u32,edit:bool,sample_mode:bool)->vec4f{
     let px=dpdx(p);
     let py=dpdy(p);
     let footprint=pixel_span(px,py);
+    // Let the rough indirect lobe take over once a pixel spans multiple
+    // centimetres. Preserve polished metal, glass and planar water.
+    let distant=smoothstep(0.018,0.065,footprint)*smoothstep(8.,26.,d);
     let local=s.local-vec3f(0.,0.,select(0.,2.,s.local.z>1.));
     let extent=s.size;
     let offset=local*extent;
@@ -134,7 +150,7 @@ fn regional(s:Surface,face:vec3f,id:u32,edit:bool,sample_mode:bool)->vec4f{
         planar+=vec2f(0.089,0.052)*sin(planar.yx*vec2f(1.13,0.76)+planar*0.19);
     }
     if steel {
-        let t=noise(planar*0.14);
+        let t=weather_noise(planar*0.14);
         planar=mat2x2f(0.77,0.09,-0.09,0.77)*planar+vec2f(0.45*t,t);
     }
     if organic {planar+=vec2f(p.z,p.x)*0.32;}
@@ -153,7 +169,7 @@ fn regional(s:Surface,face:vec3f,id:u32,edit:bool,sample_mode:bool)->vec4f{
     if bark {
         let grain=textureSampleGrad(grain_maps,detail_filter,uv,11,dx,dy);
         let fissure=1.-grain.w;
-        let lichen=smoothstep(0.56,0.82,noise(p.xy*1.27+p.z*0.931)+0.137*face.z);
+        let lichen=smoothstep(0.56,0.82,weather_noise(p.xy*1.27+p.z*0.931)+0.137*face.z);
         let hue=mix(vec3f(1.11,1.103,1.083),vec3f(1.18,1.46,1.072),lichen);
         let tint=hue*(0.446+0.844*grain.z);
         a=Sampled(tint,1.-0.49*fissure,grain.xy*2.-1.,0.913,grain.w);
@@ -171,7 +187,7 @@ fn regional(s:Surface,face:vec3f,id:u32,edit:bool,sample_mode:bool)->vec4f{
             sun*=1.-0.74*smoothstep(0.015,0.19,block)*relief/depth;
         }
     }
-    let patina=noise(p.xy*0.127+p.z*vec2f(-0.175,0.211));
+    let patina=weather_noise(p.xy*0.127+p.z*vec2f(-0.175,0.211));
     let shade_var=1.+(patina-0.5)*wear*0.43;
     let variation=select(0.39,select(0.91,0.53,painted || steel),id>=13u || id==6u);
     var tint=color*mix(vec3f(1.),a.tint,variation)*shade_var;
@@ -198,7 +214,7 @@ fn regional(s:Surface,face:vec3f,id:u32,edit:bool,sample_mode:bool)->vec4f{
     if painted && abs(face.z)<0.6 && extent.z>0.38 {
         // Long, intermittent runs in the grain end in a wider splash
         // zone at the foot of the boards.
-        let run=noise(vec2f(dot(p.xy,vec2f(4.63,5.17)),p.z*0.442));
+        let run=weather_noise(vec2f(dot(p.xy,vec2f(4.63,5.17)),p.z*0.442));
         let splash=1.-smoothstep(0.,0.13+0.34*run,(local.z+0.5)*extent.z);
         let stain=splash*(0.47+0.53*run)+0.31*smoothstep(0.68,0.92,run);
         tint*=1.-stain*vec3f(0.23,0.19,0.26)*wear;
@@ -255,7 +271,7 @@ fn regional(s:Surface,face:vec3f,id:u32,edit:bool,sample_mode:bool)->vec4f{
         }
     }
     if puddles {
-        let pool=patina*0.49+noise(p.xy*vec2f(0.33,0.72))*0.31+0.20*(1.-a.height);
+        let pool=patina*0.49+weather_noise(p.xy*vec2f(0.33,0.72))*0.31+0.20*(1.-a.height);
         // Capillary staining extends outside the optically flat part.
         wet=smoothstep(0.606,0.704,pool);
         damp=smoothstep(0.48,0.64,pool);
@@ -272,6 +288,8 @@ fn regional(s:Surface,face:vec3f,id:u32,edit:bool,sample_mode:bool)->vec4f{
     let g=smoothstep(0.,0.35,-dot(face,ray));
     let n=normalize(mix(face,detail_n,0.24+0.76*g));
     rough=clamp(mix(rough-0.14*damp,0.096,wet)+0.24*curvature,0.078,0.98);
+    let variance=distant*smoothstep(0.43,0.61,rough)*(1.-saturate(metal*8.));
+    rough+=max(0.,0.74-rough)*variance;
     let base=linear_rgb(min(tint,vec3f(1.)))*(1.-damp*0.27)*(1.-wet*0.24);
     var gi=vec3f(0.48,0.56,0.70)+0.23*face.z;
     if !sample_mode {

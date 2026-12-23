@@ -16,14 +16,15 @@ const TONY_FORMAT: TextureFormat = TextureFormat::Rgb9e5Ufloat;
 
 const RES: u32 = 256;
 const LEVELS: u32 = 9;
-const LAYERS: u32 = 14;
+const LATTICE: u32 = 14;
+const LAYERS: u32 = LATTICE + 1;
 const BARK: u32 = 11;
 const WAVES: u32 = 8;
 const BYTES: usize = ((RES * RES * 4 - 1) / 3 * 4 * LAYERS) as usize;
 
 pub(super) fn detail() -> (Vec<u8>, bool) {
     const SLOT: u32 = 500;
-    const VERSION: u64 = 9;
+    const VERSION: u64 = 10;
     let cache = Cache::local();
     if let Some(data) = cache.as_ref().and_then(|c| c.read(SLOT, VERSION, BYTES)) {
         return (data, true);
@@ -51,7 +52,7 @@ fn bake() -> Vec<u8> {
             data.extend(p);
             pixels.push(UVec4::from_array(p.map(u32::from)));
         };
-        if layer >= 5 && layer != BARK {
+        if layer >= 5 && layer != BARK && layer != LATTICE {
             for p in foliage::mask(layer) {
                 push(p);
             }
@@ -101,6 +102,17 @@ pub(super) fn unorm(value: f32) -> u8 {
     (value.clamp(0., 1.) * 255.).round() as u8
 }
 
+// Match blueprint.wgsl::hash over the central 256 cells. Wrapping at
+// +/-128 keeps negative world coordinates contiguous through the origin.
+fn lattice(x: u32, y: u32) -> u8 {
+    let signed = |v| (v as f32 + 128.).rem_euclid(256.) - 128.;
+    let fract = |v: f32| v - v.floor();
+    let mut a = vec3(signed(x), signed(y), signed(x)) * vec3(0.1031, 0.103, 0.0973);
+    a -= a.floor();
+    a += a.dot(vec3(a.y, a.z, a.x) + 33.33);
+    unorm(fract((a.x + a.y) * a.z))
+}
+
 fn texel(layer: u32, x: u32, y: u32) -> [u8; 4] {
     let a = noise(x, y);
     let b = noise(x + 11, y + 17);
@@ -133,6 +145,7 @@ fn texel(layer: u32, x: u32, y: u32) -> [u8; 4] {
         }
         4 => channels = trim(x, y),
         BARK => return bark::texel(x, y),
+        LATTICE => return [lattice(x, y); 4],
         _ => {}
     }
     let [nx, ny, r, l] = channels;
