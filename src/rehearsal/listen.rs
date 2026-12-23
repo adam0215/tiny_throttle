@@ -22,19 +22,29 @@ pub(crate) fn run() -> Result<(), Error> {
         return Err("Use --listen [SHOT]".into());
     }
     let site = TestSite::for_place(place);
+    let splash = point.and_then(|shot| crate::world::Splash::rehearsal(shot, site.course()));
     let mut session = flight_session(place);
     let mut listener = Acoustics::default();
     let mut updates = Vec::with_capacity(WARMUP + SAMPLES + 5);
     for frame in 0..WARMUP + SAMPLES {
         let mix = if let Some(point) = point {
-            let view = locations::camera(point, frame as f32 * STEP.as_secs_f32());
+            let mut view = locations::camera(point, frame as f32 * STEP.as_secs_f32());
+            let hit = splash.and_then(|event| {
+                let prev = frame.saturating_sub(1) as f32 * STEP.as_secs_f32();
+                event.strike(prev, view.time)
+            });
+            let mut impact = 0.;
+            if let Some((origin, speed)) = hit {
+                view.body = glam::Mat4::from_translation(origin);
+                impact = speed;
+            }
             let field = listener.listen(
                 &view,
                 site.course(),
                 place,
                 false,
                 session.settings.ambience,
-                0.,
+                impact,
             );
             AudioMix::default().with_field(field)
         } else {

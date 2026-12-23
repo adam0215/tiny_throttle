@@ -97,6 +97,7 @@ impl Rig {
             body: Mat4::from_rotation_translation(pose.rotation, center),
             time: 0.,
             rpm: [0.; 4],
+            splash: None,
         }
     }
 }

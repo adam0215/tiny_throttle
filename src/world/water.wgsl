@@ -288,7 +288,8 @@ fn water_light(p:vec3f,slope:vec2f,dx:vec2f,dy:vec2f)->vec3f{
         let wake=(1.-smoothstep(0.14,1.4,radius))*sin(radius*39.-time*23.);
         bend+=offset.xy*(0.14*wake*pressure);
     }
-    let n=normalize(vec3f(-bend,1.));
+    let impact=contact_wave(p.xy,footprint);
+    let n=normalize(vec3f(-bend-impact.xy,1.));
     let r=reflect(ray,n);
     let reflectance=fresnel(dot(-ray,n),vec3f(0.0204));
     let mirror=planar_light(p,r,false);
@@ -323,6 +324,7 @@ fn water_light(p:vec3f,slope:vec2f,dx:vec2f,dy:vec2f)->vec3f{
         foam=smoothstep(0.36,0.94,power+sample.z*0.68)*power;
         foam*=1.-smoothstep(60.,110.,dist);
     }
+    foam=max(foam,impact.z*(0.39+0.52*sample.z));
     let bubbles=vec3f(0.65,0.76,0.73)*(0.28+0.65*incident);
     return mist(mix(color,bubbles,foam),ray,dist);
 }

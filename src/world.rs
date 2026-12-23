@@ -11,6 +11,7 @@ mod penumbra;
 mod scans;
 mod settings;
 mod sky;
+mod spray;
 mod surfaces;
 mod terrain;
 mod water;
@@ -31,6 +32,7 @@ pub type Shot = (&'static str, [f32; 3], [f32; 3], f32);
 
 pub use environment::probe_half_extents;
 pub use mesh::Model;
+pub use spray::Splash;
 pub const PROBES: [[f32; 4]; 6] = environment::CENTERS;
 
 macro_rules! shader_files {
@@ -53,6 +55,7 @@ shader_files!(
     "regional.wgsl",
     "foliage.wgsl",
     "meadow.wgsl",
+    "spray.wgsl",
     "water.wgsl",
     "haze.wgsl",
     "decals.wgsl"
@@ -66,6 +69,7 @@ pub struct View {
     pub body: Mat4,
     pub time: f32,
     pub rpm: [f32; 4],
+    pub splash: Option<Splash>,
 }
 
 impl View {
@@ -85,6 +89,7 @@ struct Uniforms {
     light: [f32; 16],
     shadow_scale: [f32; 4],
     receiver: [f32; 4],
+    splash: [[f32; 4]; 3],
     eye_showcase: [f32; 4],
     sun: [f32; 4],
     phase: [f32; 4],
@@ -169,6 +174,7 @@ pub struct World {
     grass: wgpu::RenderPipeline,
     cover: Option<meadow::Meadow>,
     ocean: wgpu::RenderPipeline,
+    spray: wgpu::RenderPipeline,
     lighting: Uniforms,
     rotors: Cell<Rotors>,
     eye: Cell<haze::Eye>,
@@ -291,6 +297,7 @@ impl World {
         let earth = pass("relief", "soil");
         let grass = pass("meadow", "grass");
         let ocean = pass("ocean", "sea_surface");
+        let spray = pass("eject", "spray");
         let cast = pipeline(device, &shader, "cast_key", None, None);
         let cast_sun = pipeline(device, &shader, "cast_sun", None, None);
         let (scene, baked, (detail, hit), wear, placements, site, seeds, patches) = assets.finish();
@@ -415,6 +422,7 @@ impl World {
             grass,
             cover,
             ocean,
+            spray,
             horizon,
             depth: frame_attachment(device, width, height, wgpu::TextureFormat::Depth32Float),
             color: frame_attachment(device, width, height, hdr),
@@ -663,6 +671,9 @@ impl World {
                 frottle_flight::Freestyle::ARM_Y_M,
             ],
             rpm: view.rpm,
+            splash: view
+                .splash
+                .map_or([[0.; 4]; 3], |hit| hit.parameters(view.time)),
             ..self.lighting
         };
         // The studio key light is fixed relative to the frame. Orbiting, changing
@@ -783,6 +794,11 @@ impl World {
             pass.set_bind_group(0, &self.data, &[]);
             self.craft.draw(&mut pass, view.fpv && !view.showcase);
         }
+        if scenery && uniforms.splash[1][3] > 0. && uniforms.splash[0][3] < 0.93 {
+            pass.set_pipeline(&self.spray);
+            pass.set_bind_group(0, &self.data, &[]);
+            pass.draw(0..6, 0..96);
+        }
         if let Some(range) = glass {
             pass.set_bind_group(0, &self.data, &[]);
             self.maps.scene.draw_panes(&mut pass, range, &self.panes);
@@ -902,6 +918,7 @@ fn pipeline(
     let buffers = mesh::layouts();
     let aircraft = matches!(vertex, "craft" | "cast_key" | "cast_sun");
     let inside = matches!(fragment, Some(("inside_pane", _)));
+    let spray = vertex == "eject";
     let pane = inside || matches!(fragment, Some(("outside_pane", _)));
     let parts = [Some(mesh::model::layout())];
     let hills = [Some(terrain::layout())];
@@ -909,7 +926,7 @@ fn pipeline(
     let vegetation = [Some(meadow::layout())];
     let targets = [fragment.map(|(_, format)| wgpu::ColorTargetState {
         format,
-        blend: (aircraft || pane).then_some(wgpu::BlendState::ALPHA_BLENDING),
+        blend: (aircraft || pane || spray).then_some(wgpu::BlendState::ALPHA_BLENDING),
         write_mask: wgpu::ColorWrites::ALL,
     })];
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -919,7 +936,7 @@ fn pipeline(
             module: shader,
             entry_point: Some(vertex),
             compilation_options: Default::default(),
-            buffers: if screen || vertex == "ocean" {
+            buffers: if screen || spray || vertex == "ocean" {
                 &[]
             } else if matches!(vertex, "relief" | "hill_shadow" | "relief_mirror") {
                 &earth
@@ -934,7 +951,7 @@ fn pipeline(
             },
         },
         primitive: wgpu::PrimitiveState {
-            cull_mode: (!matches!(vertex, "ridge" | "meadow")).then_some(
+            cull_mode: (!matches!(vertex, "ridge" | "meadow" | "eject")).then_some(
                 if inside || capture && !screen {
                     wgpu::Face::Front
                 } else {
@@ -960,7 +977,7 @@ fn pipeline(
         ))
         .then_some(wgpu::DepthStencilState {
             format: wgpu::TextureFormat::Depth32Float,
-            depth_write_enabled: Some(!screen && !pane),
+            depth_write_enabled: Some(!screen && !pane && !spray),
             depth_compare: Some(depth.comparison()),
             bias: if fragment.is_none() {
                 wgpu::DepthBiasState {
@@ -1030,6 +1047,7 @@ fn render_offscreen() -> Result<(), Box<dyn std::error::Error>> {
         body: Mat4::from_translation(Vec3::Z),
         time: 1.,
         rpm: [8500.; 4],
+        splash: None,
     };
     world.draw(&queue, &mut encoder, &target, &camera);
     queue.submit([encoder.finish()]);

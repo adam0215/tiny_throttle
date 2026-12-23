@@ -42,6 +42,7 @@ fn capture_lab() -> Result<(), Box<dyn std::error::Error>> {
             body: Mat4::from_translation(eye - Vec3::X),
             time: 0.,
             rpm: [0.; 4],
+            splash: None,
         };
         let render = |world: &World| {
             let mut encoder = device.create_command_encoder(&Default::default());

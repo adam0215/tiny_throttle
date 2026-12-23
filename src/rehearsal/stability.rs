@@ -35,8 +35,13 @@ pub(crate) fn run() -> Result<(), Error> {
     let output = target.create_view(&Default::default());
     gpu_ready(&instance, &r.queue, start);
 
+    let impact = crate::world::Splash::rehearsal(shot, r.world.course());
     let render = |warp: Mat4| {
         let mut view = locations::camera(shot, 4.);
+        if let Some(hit) = impact {
+            view.time = hit.preview_time();
+            view.splash = Some(hit);
+        }
         view.vp = warp * view.vp;
         let mut encoder = r.device.create_command_encoder(&Default::default());
         r.world.draw(&r.queue, &mut encoder, &output, &view);

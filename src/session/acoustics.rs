@@ -184,6 +184,7 @@ mod tests {
                 * glam::camera::rh::view::look_to_mat4(eye, forward, Vec3::Z),
             time: 0.,
             rpm: [15_000.; 4],
+            splash: None,
         }
     }
 

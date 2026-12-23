@@ -27,6 +27,7 @@ pub(super) fn camera(shot: Shot, time: f32) -> View {
         body: Mat4::IDENTITY,
         time,
         rpm: [0.; 4],
+        splash: None,
     }
 }
 
@@ -54,8 +55,12 @@ pub(crate) fn gallery() -> Result<(), Error> {
             continue;
         }
         let mut encoder = r.device.create_command_encoder(&Default::default());
-        r.world
-            .draw(&r.queue, &mut encoder, &view, &camera(shot, 4.));
+        let mut take = camera(shot, 4.);
+        if let Some(hit) = crate::world::Splash::rehearsal(shot, r.world.course()) {
+            take.time = hit.preview_time();
+            take.splash = Some(hit);
+        }
+        r.world.draw(&r.queue, &mut encoder, &view, &take);
         r.queue.submit([encoder.finish()]);
         capture(
             &instance,

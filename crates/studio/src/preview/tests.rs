@@ -231,7 +231,16 @@ fn gameplay_and_editor_cameras_frame_the_same_point_at_the_same_time() -> Result
             p.command(&format!("shot {name}"))?;
             let frame = p.view([1920., 1080.]);
             assert!(frame.eye.abs_diff_eq(Vec3::from_array(eye), 0.0001));
-            assert_eq!(frame.time, 4.);
+            if name == "splash" {
+                let hit = frame.splash.ok_or("Studio missed water contact")?;
+                assert_eq!(frame.time, hit.preview_time());
+                assert!((0.55..0.66).contains(&frame.time));
+                p.command("time 1.1")?;
+                assert_eq!(p.view([1920., 1080.]).splash, Some(hit));
+            } else {
+                assert_eq!(frame.time, 4.);
+                assert!(frame.splash.is_none());
+            }
             let center = frame.vp.project_point3(Vec3::from_array(target));
             assert!(
                 center.truncate().length() < 0.0001,

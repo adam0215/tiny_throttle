@@ -105,6 +105,7 @@ impl Camera {
             body: Mat4::from_translation(Vec3::Z * 1.45),
             time: 0.,
             rpm: [0.; 4],
+            splash: None,
         }
     }
 }
@@ -224,6 +225,7 @@ pub(crate) struct Look {
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) struct Preview {
     drafts: [Option<environments::Draft>; Place::ALL.len()],
+    splash: Option<tiny_throttle::world::Splash>,
     pub launch: usize,
     pub time: f32,
     pub playing: bool,
@@ -258,6 +260,7 @@ impl Default for Preview {
         let camera = Angle::ThreeQuarter.into();
         Self {
             drafts: [None; Place::ALL.len()],
+            splash: None,
             launch: 0,
             time: 0.,
             playing: false,
@@ -347,6 +350,9 @@ impl Preview {
     pub(crate) fn view(&self, size: [f32; 2]) -> View {
         let mut view = self.camera.view(size, self.subject(), self.blueprint);
         view.time = self.time;
+        if self.subject() == Subject::World {
+            view.splash = self.splash;
+        }
         if self.subject() == Subject::Model && self.blueprint {
             let at = self
                 .settings

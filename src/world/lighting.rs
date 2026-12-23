@@ -100,7 +100,8 @@ pub(super) fn layout(device: &Device) -> BindGroupLayout {
             BindGroupLayoutEntry {
                 binding,
                 ty,
-                visibility: if matches!(binding, 0 | 4..=7 | 16 | 17) {
+                // Spray samples the sun atlas once per vertex before blending.
+                visibility: if matches!(binding, 0..=2 | 4..=7 | 16 | 17) {
                     ShaderStages::VERTEX_FRAGMENT
                 } else {
                     ShaderStages::FRAGMENT

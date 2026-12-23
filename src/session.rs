@@ -2,7 +2,7 @@ use crate::{
     camera::{Pose, Rig},
     controls::{self, Buttons},
     menu::{Action, Menu, Settings, quick_camera},
-    world::View,
+    world::{Splash, View},
 };
 use frottle_flight::{Clock, Course, Freestyle, Quad};
 use frottle_workers::{AudioMix, SoundField};
@@ -25,6 +25,7 @@ pub(crate) struct Session {
     sound: SoundField,
     acoustics: acoustics::Acoustics,
     water_impact: f32,
+    splash: Option<Splash>,
     pub dropped: Duration,
     pub height: f32,
     clock: Clock,
@@ -65,6 +66,7 @@ impl Session {
             sound: SoundField::default(),
             acoustics: acoustics::Acoustics::default(),
             water_impact: 0.,
+            splash: None,
             dropped: Duration::ZERO,
             awaiting_idle: true,
             saving: false,
@@ -121,6 +123,7 @@ impl Session {
         self.sound = SoundField::default();
         self.acoustics = acoustics::Acoustics::default();
         self.water_impact = 0.;
+        self.splash = None;
         self.previous = Pose::from(&self.quad);
         self.clock = Clock::default();
         self.rig = Rig::default();
@@ -248,6 +251,14 @@ impl Session {
             }
             self.impact = self.impact.max(self.quad.impact_mps());
             self.water_impact = self.water_impact.max(self.quad.water_impact_mps());
+            // Capture the first energetic strike, even if a solid contact
+            // cut the motors earlier. Do not retrigger while bobbing.
+            if self.splash.is_none()
+                && self.quad.water_impact_mps() > 0.
+                && let Some(water) = course.water
+            {
+                self.splash = Splash::from_contact(&self.quad, water);
+            }
             if self.crash == 0. && self.quad.crashed() {
                 self.crash = RESPAWN_SECONDS;
             }
@@ -294,6 +305,7 @@ impl Session {
             if self.menu.is_some() { 0. } else { dt },
         );
         view.rpm = self.quad.rpm();
+        view.splash = self.splash;
         view.time = time;
         if self.airflow().is_some() {
             self.sound = self.acoustics.listen(
@@ -379,11 +391,15 @@ mod tests {
             }
         }
         assert!(session.water_impact > 1.2);
+        let hit = session.splash;
+        assert!(hit.is_some());
         assert_ne!(session.sound.level(Ambient::Splash), [0.; 2]);
         session.pause(Some("Controller disconnected"));
-        session.view(16. / 9., site.course(), 0.016);
+        assert_eq!(session.view(16. / 9., site.course(), 0.016).splash, hit);
         assert_eq!(session.sound, SoundField::default());
         assert!(session.airflow().is_none());
+        session.respawn();
+        assert!(session.splash.is_none());
     }
 
     #[test]

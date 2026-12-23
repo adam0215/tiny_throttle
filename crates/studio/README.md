@@ -21,6 +21,8 @@ Press **L** to cycle through the three launch points. **T** plays or pauses a tw
 
 The [shared gallery](../../src/world/places.rs) lists all named camera angles. `TT_WORLD=skaret cargo fly --listen pier` writes 48 kHz stereo ambience from the same camera. Omit the camera name for a complete flight with motors and early reflections.
 
+Use `shot splash` at any water location to inspect a simulated drop. The default frame shows the first spray 118 ms after impact. Scrub with `time 0.4`, `time 0.6` and `time 1.1` to compare approach, ejection and the trailing ripple.
+
 **Sun & Sky** bakes a [photographic sky](../../src/world/skies/README.md) for each outdoor location. The azimuth and elevation controls move the bright region, diffuse fill and reflections together. Blueprint keeps its procedural cloud deck.
 
 ## Render without opening a window

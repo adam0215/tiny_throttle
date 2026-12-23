@@ -86,6 +86,7 @@ impl Preview {
             .and_then(Option::take)
             .unwrap_or_else(|| Draft::new(place));
         self.settings = next.settings;
+        self.splash = None;
         self.probes = next.probes;
         self.probe = next.probe;
         self.placement = next.placement;
@@ -124,7 +125,13 @@ impl Preview {
             back.y.atan2(back.x),
             back.z.atan2(back.truncate().length()),
         );
-        self.time = 4.;
+        self.splash = if shot.0 == "splash" {
+            let site = tiny_throttle::world::TestSite::for_place(self.settings.place);
+            tiny_throttle::world::Splash::rehearsal(shot, site.course())
+        } else {
+            None
+        };
+        self.time = self.splash.map_or(4., |hit| hit.preview_time());
     }
 
     pub(crate) fn launch_title(&self) -> &'static str {
@@ -170,6 +177,7 @@ impl Preview {
     /// The same open lanes used in the map regression sweeps. Use seconds,
     /// not frame count, for reproducible material and lighting comparisons.
     pub(crate) fn seek(&mut self, seconds: f32) {
+        self.splash = None;
         if self.subject() != Subject::World {
             self.switch(Workspace::World, self.sample);
         }
