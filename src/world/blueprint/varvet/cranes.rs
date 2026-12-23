@@ -5,9 +5,23 @@ use crate::world::mesh::asset;
 
 pub(super) fn build(s: &mut Scene) {
     gantry(s, 6.);
-    luffing_crane(s, vec3(-89., -65., 7.), 0.86, 0.51, OXIDE);
-    luffing_crane(s, vec3(106., -65., 7.), 3.92, 0.87, CRANE);
+    for sign in [-1., 1.] {
+        let y = QUAY + sign * GAUGE;
+        // Flush crane roads cross the loading apron. Short fishplates
+        // leave the steel running surface clear of the asphalt joints.
+        s.trim([1., y, 7.008], [274., 0.593, 0.018], IRON);
+        s.trim([1., y, 7.023], [274., 0.162, 0.021], ZINC);
+        for i in -10i16..=10 {
+            let x = f32::from(i) * 12.9 + sign * 2.35;
+            s.trim([x, y + sign * 0.158, 7.018], [0.728, 0.141, 0.018], RUST);
+        }
+    }
+    luffing_crane(s, vec3(-89., QUAY, 7.), 0.86, 0.51, OXIDE);
+    luffing_crane(s, vec3(106., QUAY, 7.), 3.92, 0.87, CRANE);
 }
+
+const QUAY: f32 = -65.;
+const GAUGE: f32 = 4.46;
 
 // A pair of these beams carries the hook trolley. Each nine-metre
 // fabrication comes with four true openings and separately shaped contacts.
@@ -196,6 +210,42 @@ pub(super) fn pulley(
     }
 }
 
+// The axle housings sit outboard of the portal. A short equalising beam
+// links both journals and supports the trunnion under the inclined leg.
+fn crane_truck(s: &mut Scene, foot: Vec3, face: f32, paint: Paint) {
+    let up = Vec3::Z;
+    let out = Vec3::Y * face;
+    let spin = Quat::from_rotation_x(PI * 0.5);
+    s.solid((foot + up * 0.825).into(), [3.42, 1.218, 0.81], IRON);
+    s.batch
+        .block(foot + up * 1.186, vec3(3.55, 1.381, 0.132), paint);
+    s.batch
+        .block(foot + up * 1.292, vec3(1.69, 1.471, 0.112), ZINC);
+    for dx in [-1.079, 1.079] {
+        let axle = foot + vec3(dx, 0., 0.55);
+        s.pillar(axle, vec3(1.048, 1.048, 0.76), spin, ROOF);
+        let hub = axle + out * 0.693;
+        s.batch
+            .cylinder(hub, vec3(0.949, 0.949, 0.234), spin, paint);
+        s.batch
+            .cylinder(hub + out * 0.128, vec3(0.691, 0.691, 0.074), spin, IRON);
+        s.batch
+            .hex(hub + out * 0.23, vec3(0.358, 0.358, 0.184), spin, ZINC);
+        let stop = axle + Vec3::X * dx * 0.624 + up * 0.33;
+        s.batch.block(stop, vec3(0.212, 1.15, 0.588), YELLOW);
+        s.batch.block(
+            stop + Vec3::X * dx * 0.161,
+            vec3(0.168, 0.846, 0.418),
+            RUBBER,
+        );
+    }
+    // Folded returns catch the light even when the axle faces are in shade.
+    for h in [0.62, 1.04] {
+        s.batch
+            .block(foot + out * 0.626 + up * h, vec3(1.34, 0.168, 0.079), paint);
+    }
+}
+
 // A trapezoidal tower with a narrowing four-chord box lattice. The
 // counterweight always points aft, opposite the suspended hook.
 fn luffing_crane(s: &mut Scene, p: Vec3, yaw: f32, elevation: f32, paint: Paint) {
@@ -205,24 +255,65 @@ fn luffing_crane(s: &mut Scene, p: Vec3, yaw: f32, elevation: f32, paint: Paint)
     let point = |x, y, z| p + rotation * vec3(x, y, z);
     for side in [-1., 1.] {
         for end in [-1., 1.] {
-            let foot = p + vec3(side * 4.88, end * 4.46, 0.);
+            let foot = p + vec3(side * 4.88, end * GAUGE, 0.);
             let head = p + vec3(side * 2.99, end * 2.79, 10.26);
-            s.solid((foot + Vec3::Z * 0.67).into(), [3.42, 1.73, 1.36], IRON);
-            girder(s, foot + Vec3::Z * 1.25, head, 1.379, paint);
+            crane_truck(s, foot, end, paint);
+            let low = foot + Vec3::Z * 1.26;
+            let axis = head - low;
+            let angle = Quat::from_rotation_arc(Vec3::Z, axis.normalize());
+            let mid = low.lerp(head, 0.5);
+            girder(s, low, head, 1.379, paint);
+            for f in [-1., 1.] {
+                s.batch.oriented(
+                    mid + angle * Vec3::Y * f * 0.691,
+                    vec3(1.588, 0.116, axis.length()),
+                    angle,
+                    weathered(paint, 0.86),
+                );
+            }
+            for (t, mat) in [(0.064, IRON), (0.413, paint), (0.928, RUST)] {
+                s.batch
+                    .oriented(low.lerp(head, t), vec3(1.694, 1.586, 0.192), angle, mat);
+            }
+            let knee = low.lerp(head, 0.413);
+            girder(s, knee, head - Vec3::X * side * 3.41, 0.61, paint);
             girder(
                 s,
-                foot + Vec3::Z * 4.9,
-                head - Vec3::X * side * 3.41,
-                0.61,
-                paint,
+                knee,
+                head - Vec3::Y * end * 2.78,
+                0.47,
+                weathered(paint, 0.83),
             );
-            for dx in [-1.08, 1.08] {
-                let at = foot + vec3(dx, 0., 0.54);
-                wire(s, at - Vec3::Y * 0.983, at + Vec3::Y * 0.983, 1.044, ROOF);
-            }
         }
     }
     s.solid((p + Vec3::Z * 10.79).into(), [10.23, 9.71, 1.3], paint);
+    for sign in [-1., 1.] {
+        for z in [10.2, 11.39] {
+            s.trim(
+                (p + vec3(0., sign * 4.86, z)).into(),
+                [10.25, 0.238, 0.137],
+                IRON,
+            );
+            s.trim(
+                (p + vec3(sign * 5.12, 0., z)).into(),
+                [0.232, 9.92, 0.137],
+                IRON,
+            );
+        }
+        for i in -3i16..=3 {
+            let offset = f32::from(i) * 1.45;
+            s.trim(
+                (p + vec3(offset, sign * 4.91, 10.79)).into(),
+                [0.138, 0.132, 1.09],
+                paint,
+            );
+            s.trim(
+                (p + vec3(sign * 5.17, offset, 10.79)).into(),
+                [0.132, 0.138, 1.09],
+                paint,
+            );
+        }
+    }
     for z in [11.53, 12.41] {
         column(s, p + Vec3::Z * z, 4.59, 0.28, IRON);
     }
@@ -232,6 +323,39 @@ fn luffing_crane(s: &mut Scene, p: Vec3, yaw: f32, elevation: f32, paint: Paint)
         s.obb(point(x, y, z), vec3(w, d, h), rotation, material);
     };
     block(s, -2.62, 0., 13.18, 19.86, 9.63, 1.41, paint);
+    for side in [-1., 1.] {
+        for z in [12.56, 13.82] {
+            s.batch.oriented(
+                point(-2.62, 4.85 * side, z),
+                vec3(19.95, 0.23, 0.157),
+                rotation,
+                IRON,
+            );
+        }
+        for j in -5i16..=2 {
+            let x = f32::from(j) * 2.33;
+            s.batch.oriented(
+                point(x, 4.873 * side, 13.19),
+                vec3(0.184, 0.194, 1.174),
+                rotation,
+                weathered(paint, 0.812),
+            );
+        }
+        for x in [-12.76, -11.31] {
+            s.batch.oriented(
+                point(x, 4.413 * side, 15.6),
+                vec3(0.239, 0.184, 3.786),
+                rotation,
+                IRON,
+            );
+            s.batch.oriented(
+                point(x, 4.454 * side, 17.45),
+                vec3(0.428, 0.31, 0.223),
+                rotation,
+                ZINC,
+            );
+        }
+    }
     asset::on_base(
         s,
         asset::MACHINERY_ID,
@@ -333,6 +457,35 @@ fn luffing_crane(s: &mut Scene, p: Vec3, yaw: f32, elevation: f32, paint: Paint)
 mod tests {
     use super::*;
     use crate::world::blueprint::Site;
+
+    #[test]
+    fn both_slewing_cranes_stand_on_the_rails_with_room_for_a_crossing() {
+        let mut scene = Scene::default();
+        build(&mut scene);
+        let site = Site::build(&scene);
+        let course = site.course(&scene.obstacles);
+        for x in [-89., 106.] {
+            assert_eq!(
+                course.clearance([x - 9., QUAY, 10.], [x + 9., QUAY, 10.], 0.46),
+                1.
+            );
+            assert_eq!(
+                course.clearance([x, QUAY - 8., 10.], [x, QUAY + 8., 10.], 0.46),
+                1.
+            );
+            for y in [QUAY - GAUGE, QUAY + GAUGE] {
+                // Below the equalising beam the first wheel, not a solid
+                // block underneath the truck, must stop a low pass.
+                let hit = course.clearance([x - 10., y, 7.26], [x, y, 7.26], 0.1);
+                assert!((0.31..0.39).contains(&hit), "wheel contact at {hit}");
+                let hub = x - 4.88;
+                assert_eq!(
+                    course.clearance([hub, y - 2., 7.24], [hub, y + 2., 7.24], 0.1),
+                    1.
+                );
+            }
+        }
+    }
 
     #[test]
     fn all_twenty_four_openings_cross_both_gantry_webs() {

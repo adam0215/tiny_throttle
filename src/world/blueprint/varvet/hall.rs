@@ -1,6 +1,7 @@
 //! A 96 × 40 m plate shop. The workshop uses 12 m bays. The portals in
 //! opposite walls, the gap in the monitors and the split crane rails all
 //! stay open even when viewed along a line through several bays.
+mod entry;
 mod rigging;
 use super::*;
 use crate::world::mesh::asset;
@@ -291,6 +292,7 @@ fn end_wall(s: &mut Scene, x: f32) {
             Vec3::ONE,
             Quat::from_rotation_z(outer * PI * 0.5),
         );
+        entry::apron(s, x, outer, side);
         // The small personnel door gives the hanging leaves human scale.
         let door_y = 20. + side * 18.6;
         s.trim([x + outer * 0.34, door_y, 8.2], [0.16, 1.28, 2.4], TEAL);
@@ -332,6 +334,7 @@ fn end_wall(s: &mut Scene, x: f32) {
             TEAL,
         );
     }
+    entry::extractor(s, x, outer);
     // Enamel lettering on a weathered timber sign above the rolling doors.
     for sign in [-1., 1.] {
         let center = vec3(x + outer * 0.286, 20. + sign * 6., 22.94);

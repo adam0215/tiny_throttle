@@ -22,9 +22,13 @@ pub(super) fn build(s: &mut Scene) {
     s.solid([4., -33., 0.175], [220., 38., 0.35], SLIP);
     for j in -9..=8_i16 {
         let x = f32::from(j) * 19.;
-        wall(s, x);
+        wall(s, x, j);
         if j % 3 == 0 {
             ladder(s, x + 6.);
+            rescue(s, x + 4.65);
+        }
+        if matches!(j, -7 | -5 | -3 | -2 | 2 | 5 | 7) {
+            scupper(s, x - 4.7);
         }
         let p = vec3(x, -73.72, 7.);
         bollard(s, p);
@@ -37,7 +41,7 @@ pub(super) fn build(s: &mut Scene) {
     tug(s);
 }
 
-fn wall(s: &mut Scene, x: f32) {
+fn wall(s: &mut Scene, x: f32, berth: i16) {
     // Steel sheet piling. The oxidized belt just above the waterline
     // wraps the wooden rub strips at the front of the coping.
     s.trim([x, -75.12, 3.25], [19., 0.29, 6.5], RUST);
@@ -71,17 +75,124 @@ fn wall(s: &mut Scene, x: f32) {
             s.trim([x + dx, -75.67, z], [0.54, 0.49, 0.21], IRON);
         }
     }
-    s.solid([x, -75.91, 3.77], [2., 0.72, 3.67], RUBBER);
-    for dx in [-0.71, 0., 0.71] {
-        s.trim([x + dx, -76.29, 3.77], [0.37, 0.23, 3.53], RUBBER);
+    // Alternate laminated ship fenders with the older bolted oak shoes.
+    // Offset the lower edge on the tug berths to follow the smaller hull.
+    let oak = matches!(berth, -8 | -7 | -4 | -2 | 1 | 2 | 6 | 7);
+    let z = if matches!(berth, -3 | -2) { 3.06 } else { 3.77 };
+    s.solid([x, -75.91, z], [2., 0.72, 3.67], RUBBER);
+    if oak {
+        for i in -2..=2i16 {
+            let dx = f32::from(i) * 0.392;
+            let grain = (x + 5.3 * dx).cos();
+            s.trim(
+                [x + dx, -76.33, z + grain * 0.042],
+                [0.372, 0.196, 3.508 + grain * 0.136],
+                weathered(OAK, 0.822 + grain * 0.15),
+            );
+        }
+        for h in [z - 1.32, z + 1.32] {
+            s.trim([x, -76.459, h], [1.971, 0.095, 0.184], RUST);
+            for dx in [-0.771, 0.771] {
+                s.batch.hex(
+                    vec3(x + dx, -76.515, h),
+                    vec3(0.127, 0.127, 0.072),
+                    Quat::from_rotation_x(PI * 0.5),
+                    IRON,
+                );
+            }
+        }
+    } else {
+        for dx in [-0.71, 0., 0.71] {
+            s.trim([x + dx, -76.29, z], [0.37, 0.23, 3.53], RUBBER);
+        }
+        for sign in [-1., 1.] {
+            s.trim([x, -76.282, z + sign * 1.733], [1.91, 0.14, 0.111], IRON);
+        }
     }
     for sign in [-1., 1.] {
+        let shoe = vec3(x + sign * 1.74, -75.89, 6.14);
+        s.batch.block(shoe, vec3(0.273, 0.109, 0.342), RUST);
         wire(
             s,
-            vec3(x + sign * 1.74, -75.89, 6.14),
-            vec3(x + sign * 0.71, -76.19, 5.04),
+            shoe,
+            vec3(x + sign * 0.71, -76.19, z + 1.268),
             0.082,
             ZINC,
+        );
+    }
+}
+
+// A cast storm outlet with a hinged, slightly open tidal flap. The grating
+// above sits on the apron, behind the overhanging concrete coping.
+fn scupper(s: &mut Scene, x: f32) {
+    let at = vec3(x, -75.745, 2.19);
+    let out = Vec3::NEG_Y;
+    wire(s, at - out * 0.613, at, 0.802, IRON);
+    wire(s, at - out * 0.054, at + out * 0.045, 1.028, RUST);
+    wire(s, at, at + out * 0.058, 0.673, RUBBER);
+    let hinge = at + vec3(0., -0.162, 0.387);
+    wire(
+        s,
+        hinge - Vec3::X * 0.414,
+        hinge + Vec3::X * 0.414,
+        0.105,
+        ZINC,
+    );
+    for sign in [-1., 1.] {
+        s.batch.block(
+            hinge + vec3(sign * 0.283, 0.082, 0.),
+            vec3(0.091, 0.219, 0.18),
+            IRON,
+        );
+    }
+    let angle = -0.46 - 0.28 * x.sin();
+    let flap = Quat::from_rotation_x(angle);
+    let center = hinge - flap * Vec3::Z * 0.374;
+    s.batch.cylinder(
+        center,
+        vec3(0.787, 0.787, 0.08),
+        flap * Quat::from_rotation_x(PI * 0.5),
+        weathered(TEAL, 0.781),
+    );
+    s.batch.oriented(
+        center + flap * out * 0.046,
+        vec3(0.097, 0.074, 0.698),
+        flap,
+        IRON,
+    );
+    s.drain(vec3(x, -73.067, 7.003));
+}
+
+// A lifebuoy on a galvanised fork beside each escape ladder. The opening
+// is real, including when approaching at a grazing angle along the wall.
+fn rescue(s: &mut Scene, x: f32) {
+    let centre = vec3(x, -75.514, 8.19);
+    let post = centre + Vec3::Y * 0.234;
+    pipe(
+        s,
+        post - Vec3::Z * 1.19,
+        post - Vec3::Z * 0.328,
+        0.088,
+        ZINC,
+    );
+    for side in [-1., 1.] {
+        let bar = centre + vec3(side * 0.246, 0., -0.281);
+        wire(s, post - Vec3::Z * 0.477, bar + Vec3::Y * 0.095, 0.05, IRON);
+        wire(s, bar + Vec3::Y * 0.116, bar - Vec3::Y * 0.099, 0.05, IRON);
+    }
+    let next = TAU / 16.;
+    for i in 0..16u16 {
+        let turn = Quat::from_rotation_y((f32::from(i) + 0.5) * next);
+        let color = if i % 4 == 0 {
+            CREAM
+        } else {
+            [0.97, 0.261, 0.054, 4.]
+        };
+        s.batch.oriented(
+            centre + turn * Vec3::Z * 0.356,
+            vec3(0.171, 0.102, 0.114),
+            turn,
+            color,
         );
     }
 }
