@@ -2,10 +2,7 @@
 //! Each cell stores four elevations, a biome and sixteen planting sites.
 //! Occupancy and patch bounds are baked once. The flight pass only submits
 //! immutable visible ranges, and the vertex shader opens individual shoots.
-use super::{
-    View,
-    blueprint::{Scene, Site},
-};
+use super::blueprint::{Scene, Site};
 use bytemuck::{Pod, Zeroable};
 use frottle_flight::HeightField;
 use frottle_frame::{Bounds, Cluster, Frustum, Part};
@@ -257,8 +254,10 @@ impl Seeds {
                         });
                     }
                 }
-                let lo = (xy(column, row) - 0.58).extend(low - 0.077);
-                let hi = (xy(column + TILE, row + TILE) + 0.58).extend(high + 0.89);
+                // Allow for the spread of a bent seed head and the rise
+                // under its far edge before testing against an opaque wall.
+                let lo = (xy(column, row) - 0.97).extend(low - 0.077);
+                let hi = (xy(column + TILE, row + TILE) + 0.97).extend(high + 1.36);
                 self.patch(start, lo, hi, false);
             }
         }
@@ -302,8 +301,7 @@ pub(super) struct Meadow {
 }
 
 impl Meadow {
-    pub(super) fn draw(&self, pass: &mut RenderPass<'_>, view: &View) {
-        let frustum = Frustum::new(view.vp.transpose().to_cols_array_2d(), view.eye.into());
+    pub(super) fn draw(&self, pass: &mut RenderPass<'_>, frustum: &Frustum) {
         let mut scratch = self.scratch.borrow_mut();
         let [near, far] = frustum
             .collect_clustered(&self.patches, &self.clusters, &mut scratch)
@@ -342,7 +340,7 @@ fn merged(ranges: &[[u32; 3]]) -> impl Iterator<Item = [u32; 3]> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::world::Place;
+    use crate::world::{Place, View};
     use glam::camera::rh::view;
 
     #[test]

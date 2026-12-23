@@ -34,6 +34,9 @@ fn meadow(i:Planting,@builtin(vertex_index) v:u32)->Sward{
     let empty=Sward(vec4f(0.,0.,-1.,1.),vec3f(0.),vec2f(0.),vec3f(0.),0u);
     let authored=i.bed.z<0.;
     let pebble=v<8u;
+    // If neither the centre nor any corner supports a shoot, skip
+    // interpolation, wind and rotor work for the whole bed.
+    if !pebble && i.tint.a<0.082 && (i.bits.y>>16u)==0u {return empty;}
     let group=select((max(v,8u)-8u)>>2u,8u,pebble);
     let fine=group>=8u;
     let slot=(group*13u+(i.bits.x>>24u))&15u;
@@ -45,7 +48,7 @@ fn meadow(i:Planting,@builtin(vertex_index) v:u32)->Sward{
     let age=unpack4x8unorm(h*0x45d9f3bu);
     let offset=(vec2f(vec2u(slot&3u,slot>>2u))+0.047+r.xy*0.906)*0.25;
     let cover=crop(i,offset);
-    if !authored && !pebble && r.w>smoothstep(0.082,0.769,cover) {return empty;}
+    if !authored && !pebble && (cover<=0.082 || r.w>smoothstep(0.082,0.769,cover)) {return empty;}
     if pebble && r.x>0.827-0.61*cover {return empty;}
     let root=select(planted(i,offset),vec3f(i.bed.xy,i.height.x),authored);
     if (i.bits.x&0x80000000u)!=0u && root.z<mean_level()+0.055 {return empty;}

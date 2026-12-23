@@ -169,8 +169,8 @@ impl Patches {
 }
 
 impl Land {
-    pub(super) fn draw(&self, pass: &mut RenderPass<'_>, view: Option<&View>) {
-        self.draw_patches(pass, view, false);
+    pub(super) fn draw(&self, pass: &mut RenderPass<'_>, frustum: &Frustum) {
+        self.draw_patches(pass, frustum, false);
     }
 
     pub(super) fn shadow(&self, pass: &mut RenderPass<'_>, projection: glam::Mat4) {
@@ -185,30 +185,23 @@ impl Land {
     }
 
     pub(super) fn mirror(&self, pass: &mut RenderPass<'_>, view: &View) {
-        self.draw_patches(pass, Some(view), true);
+        self.draw_patches(pass, &view.frustum(), true);
     }
 
-    fn draw_patches(&self, pass: &mut RenderPass<'_>, view: Option<&View>, coarse: bool) {
+    fn draw_patches(&self, pass: &mut RenderPass<'_>, frustum: &Frustum, coarse: bool) {
         pass.set_index_buffer(self.indices.slice(..), IndexFormat::Uint32);
         pass.set_vertex_buffer(0, self.vertices.slice(..));
         let [near, far] = &self.levels;
         let near = if coarse { far } else { near };
-        if let Some(view) = view {
-            let frustum = Frustum::new(view.vp.transpose().to_cols_array_2d(), view.eye.into());
-            let mut offsets = [0; (TILES * TILES) as usize];
-            let [close, distant] = frustum
-                .collect(&self.tiles, &mut offsets)
-                .unwrap_or_else(|_| unreachable!("one entry per patch"));
-            for &offset in offsets.iter().take(close) {
-                pass.draw_indexed(near.clone(), offset, 0..1);
-            }
-            for &offset in offsets.iter().skip(close).take(distant) {
-                pass.draw_indexed(far.clone(), offset, 0..1);
-            }
-        } else {
-            for tile in &self.tiles {
-                pass.draw_indexed(near.clone(), tile.payload, 0..1);
-            }
+        let mut offsets = [0; (TILES * TILES) as usize];
+        let [close, distant] = frustum
+            .collect(&self.tiles, &mut offsets)
+            .unwrap_or_else(|_| unreachable!("one entry per patch"));
+        for &offset in offsets.iter().take(close) {
+            pass.draw_indexed(near.clone(), offset, 0..1);
+        }
+        for &offset in offsets.iter().skip(close).take(distant) {
+            pass.draw_indexed(far.clone(), offset, 0..1);
         }
     }
 }

@@ -281,7 +281,7 @@ impl Capture<'_> {
                     let ground = diffuse(earth);
                     pass.set_pipeline(earth);
                     pass.set_bind_group(0, &ground, &[]);
-                    patches.draw(&mut pass, Some(&local_view));
+                    patches.draw(&mut pass, &local_view.frustum());
                 }
                 pass.set_pipeline(&hills);
                 pass.set_bind_group(0, &terrain, &[]);

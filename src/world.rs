@@ -74,6 +74,10 @@ pub struct View {
 }
 
 impl View {
+    fn frustum(&self) -> frottle_frame::Frustum {
+        frottle_frame::Frustum::new(self.vp.transpose().to_cols_array_2d(), self.eye.into())
+    }
+
     /// Preserve millimetre-scale joints at the far end of the course while
     /// keeping the 7 mm near plane clear of the physical camera housing.
     pub fn projection(vertical_fov: f32, aspect: f32) -> Mat4 {
@@ -743,6 +747,9 @@ impl World {
         if let Some([width, height]) = viewport {
             pass.set_viewport(0., 0., width, height, 0., 1.);
         }
+        // Geometry, ground and vegetation share one conservative visibility
+        // mask. A profiling pass without walls must also omit their coverage.
+        let mut frustum = view.frustum();
         let mut glass = None;
         if !view.showcase && self.profile_mask & 1 != 0 {
             pass.set_pipeline(&self.solid);
@@ -755,10 +762,11 @@ impl World {
             } else if self.settings.debug == 7 {
                 self.collisions.draw(&mut pass);
             } else {
+                self.maps.scene.cover(&mut frustum);
                 glass = self.maps.scene.draw_visible(
                     queue,
                     &mut pass,
-                    view,
+                    &frustum,
                     &self.foliage,
                     self.finishes
                         .as_ref()
@@ -772,7 +780,7 @@ impl World {
                 if let Some(land) = &self.maps.land {
                     pass.set_pipeline(&self.earth);
                     pass.set_bind_group(0, &self.data, &[]);
-                    land.draw(&mut pass, Some(view));
+                    land.draw(&mut pass, &frustum);
                 }
                 if water_weight >= 0.
                     && let Some(water) = &self.maps.water
@@ -784,7 +792,7 @@ impl World {
                 if let Some(cover) = &self.cover {
                     pass.set_pipeline(&self.grass);
                     pass.set_bind_group(0, &self.data, &[]);
-                    cover.draw(&mut pass, view);
+                    cover.draw(&mut pass, &frustum);
                 }
                 pass.set_pipeline(&self.hills);
                 pass.set_bind_group(0, &self.data, &[]);

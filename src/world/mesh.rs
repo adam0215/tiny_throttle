@@ -559,20 +559,22 @@ impl Geometry {
         pass.set_vertex_buffer(1, instances.slice(..));
     }
 
+    pub(super) fn cover(&self, frustum: &mut Frustum) {
+        frustum.cover(&self.panels);
+    }
+
     pub(super) fn draw_visible(
         &self,
         queue: &wgpu::Queue,
         pass: &mut wgpu::RenderPass<'_>,
-        view: &super::View,
+        frustum: &Frustum,
         foliage: &wgpu::RenderPipeline,
         finishes: Option<&Finishes>,
     ) -> Option<(usize, u32)> {
-        let mut f = Frustum::new(view.vp.transpose().to_cols_array_2d(), view.eye.to_array());
-        f.cover(&self.panels);
         let mut scratch = self.scratch.borrow_mut();
         let mut remaining = &mut scratch[..];
         for group in &self.groups {
-            let count = f
+            let count = frustum
                 .collect_clustered(&group.parts, &group.clusters, remaining)
                 .unwrap_or_else(|_| unreachable!("one scratch slot per instance"));
             let [near, far] = count;
