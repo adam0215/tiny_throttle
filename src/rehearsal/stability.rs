@@ -1,5 +1,6 @@
 //! Reproject a fixed eye through one-frame attitude changes. Freezing time,
 //! exposure and position isolates sampling instability from parallax and wind.
+pub(crate) mod sequence;
 use super::{Error, FORMAT, HEIGHT, Renderer, WIDTH, gpu_ready, locations, target};
 use crate::world::{Place, Shot, View};
 use glam::{Mat4, UVec2, Vec2, Vec3, Vec4, Vec4Swizzles};

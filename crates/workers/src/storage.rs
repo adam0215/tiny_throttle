@@ -94,6 +94,31 @@ pub fn hud_font() -> io::Result<Vec<u8>> {
         .or_else(|_| std::fs::read("/System/Library/Fonts/Supplemental/Arial Bold.ttf"))
 }
 
+/// A camera lap has 660 rows of 41 single-precision numbers.
+pub fn read_flight_track(path: &std::ffi::OsStr) -> io::Result<String> {
+    use std::io::Read;
+    let mut text = String::new();
+    const LIMIT: usize = 1024 * 1024;
+    if std::fs::File::open(path)?
+        .take(LIMIT as u64 + 1)
+        .read_to_string(&mut text)?
+        > LIMIT
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Camera track too large",
+        ));
+    }
+    Ok(text)
+}
+
+pub fn write_flight_report(stem: &str, csv: &str, recording: Option<&str>) -> io::Result<()> {
+    if let Some(track) = recording {
+        std::fs::write(format!("{stem}.track"), track)?;
+    }
+    std::fs::write(format!("{stem}.csv"), csv)
+}
+
 pub fn write_samples(path: &str, samples: &[u64]) -> Result<(), Error> {
     std::fs::write(path, serde_json::to_vec(samples)?)?;
     Ok(())

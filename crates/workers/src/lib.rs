@@ -80,7 +80,7 @@ mod tests {
 #[cfg(feature = "native")]
 mod storage;
 #[cfg(feature = "native")]
-pub use storage::{Store, hud_font, write_samples};
+pub use storage::{Store, hud_font, read_flight_track, write_flight_report, write_samples};
 
 #[cfg(feature = "studio")]
 pub mod studio;

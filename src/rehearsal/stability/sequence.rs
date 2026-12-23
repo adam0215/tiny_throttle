@@ -1,0 +1,235 @@
+//! Record the camera from the benchmark pilot, then replay identical rays
+//! even when physics or input tuning changes between builds. Readback frames
+//! are deliberately separate from the full-game frame budget.
+use super::super::{SAMPLES, STEP, WARMUP, flight_session, fly};
+use super::{
+    Error, FORMAT, HEIGHT, Mat4, Place, Renderer, SIZE, Vec3, View, WIDTH, compare, gpu_ready,
+    locations, luminance, motions, target,
+};
+use std::fmt::Write as _;
+use std::time::Instant;
+
+const FRAMES: usize = WARMUP + SAMPLES;
+const STRIDE: usize = 50;
+const THUMB: usize = WIDTH as usize / 4;
+
+fn track(place: Place, views: &[View]) -> Result<String, Error> {
+    let mut out = format!("flight-1 {} {WIDTH} {HEIGHT}\n", place.slug());
+    for v in views {
+        write!(out, "{} {}", u8::from(v.fpv), v.time)?;
+        for value in v
+            .eye
+            .to_array()
+            .into_iter()
+            .chain(v.rpm)
+            .chain(v.vp.to_cols_array())
+            .chain(v.body.to_cols_array())
+        {
+            write!(out, " {value}")?;
+        }
+        out.push('\n');
+    }
+    Ok(out)
+}
+
+fn decode(record: &str) -> Result<View, Error> {
+    let mut values = record.split_ascii_whitespace();
+    let fpv = match values.next() {
+        Some("1") => true,
+        Some("0") => false,
+        _ => return Err("Invalid camera mode".into()),
+    };
+    let mut next = || -> Result<f32, Error> {
+        let v = values
+            .next()
+            .ok_or("Incomplete camera record")?
+            .parse::<f32>()?;
+        v.is_finite()
+            .then_some(v)
+            .ok_or_else(|| "Non-finite camera value".into())
+    };
+    let time = next()?;
+    let eye = Vec3::new(next()?, next()?, next()?);
+    let rpm = [next()?, next()?, next()?, next()?];
+    let mut matrix = || -> Result<Mat4, Error> {
+        let mut cols = [0.; 16];
+        for v in &mut cols {
+            *v = next()?;
+        }
+        Ok(Mat4::from_cols_array(&cols))
+    };
+    let vp = matrix()?;
+    let body = matrix()?;
+    if values.next().is_some() || !vp.inverse().is_finite() || !body.inverse().is_finite() {
+        return Err("Invalid camera transform".into());
+    }
+    Ok(View {
+        fpv,
+        showcase: false,
+        time,
+        eye,
+        rpm,
+        vp,
+        body,
+    })
+}
+
+fn replay(place: Place, text: &str) -> Result<Vec<View>, Error> {
+    let header = track(place, &[])?;
+    let records = text
+        .strip_prefix(&header)
+        .ok_or("Recording format, world or resolution differs")?;
+    let views = records
+        .lines()
+        .take(FRAMES + 1)
+        .map(decode)
+        .collect::<Result<Vec<_>, _>>()?;
+    if views.len() != FRAMES
+        || views
+            .windows(2)
+            .any(|p| matches!(p, [a,b] if a.time > b.time))
+    {
+        return Err("Expected one continuous benchmark lap".into());
+    }
+    Ok(views)
+}
+
+fn record(place: Place, renderer: &Renderer) -> Result<Vec<View>, Error> {
+    let course = renderer.world.course();
+    let mut session = flight_session(place);
+    let mut path = Vec::with_capacity(FRAMES);
+    for frame in 0..FRAMES {
+        fly(&mut session, frame, course)?;
+        path.push(session.view(WIDTH as f32 / HEIGHT as f32, course, STEP.as_secs_f32()));
+    }
+    Ok(path)
+}
+
+// Average whole 4x4 blocks so subpixel wires still contribute to the contact sheet.
+fn thumbnail(pixels: &[u8], row: &mut [[u8; 4]], column: usize) {
+    for (lines, cells) in pixels
+        .as_chunks::<{ 16 * WIDTH as usize }>()
+        .0
+        .iter()
+        .zip(row.as_chunks_mut::<{ 3 * THUMB }>().0.iter_mut())
+    {
+        let Some(tile) = cells.as_chunks_mut::<THUMB>().0.get_mut(column) else {
+            continue;
+        };
+        let mut accum = [[0_u16; 4]; THUMB];
+        for scanline in lines.as_chunks::<{ 4 * WIDTH as usize }>().0.iter() {
+            for (rgba, block) in accum.iter_mut().zip(scanline.as_chunks::<16>().0.iter()) {
+                for pixel in block.as_chunks::<4>().0 {
+                    for (dst, &v) in rgba.iter_mut().zip(pixel) {
+                        *dst += u16::from(v);
+                    }
+                }
+            }
+        }
+        for (out, sum) in tile.iter_mut().zip(accum) {
+            *out = sum.map(|n| ((n + 8) / 16).to_le_bytes()[0]);
+        }
+    }
+}
+
+pub(crate) fn run() -> Result<(), Error> {
+    let settings = locations::environment()?;
+    let place = settings.place;
+    let base = format!("target/{}-flight", place.slug());
+    let start = Instant::now();
+    let instance = wgpu::Instance::default();
+    let adapter = pollster::block_on(instance.request_adapter(&Default::default()))?;
+    let r = Renderer::new(&adapter, FORMAT, [WIDTH, HEIGHT], settings)?;
+    let surface = target(&r.device);
+    let output = surface.create_view(&Default::default());
+    gpu_ready(&instance, &r.queue, start);
+
+    let mut saved = None;
+    let mut path = if let Some(file) = std::env::args_os().nth(2) {
+        replay(place, &frottle_workers::read_flight_track(&file)?)?
+    } else {
+        let views = record(place, &r)?;
+        saved = Some(track(place, &views)?);
+        views
+    };
+    let render = |view: &View| {
+        let mut encoder = r.device.create_command_encoder(&Default::default());
+        r.world.draw(&r.queue, &mut encoder, &output, view);
+        r.queue.submit([encoder.finish()]);
+    };
+    let read = || tiny_throttle::readback::rgba(&instance, &r.device, &r.queue, &surface);
+    let mut report = String::from("frame,motion,luma,black_pct,white_pct,p95,outside_8_pct\n");
+    let mut heat = vec![[0, 0, 0, 255]; WIDTH as usize * HEIGHT as usize];
+    let row_len = 3 * THUMB * (HEIGHT as usize / 4);
+    let mut sheet = vec![[0; 4]; row_len * SAMPLES.div_ceil(3 * STRIDE)];
+    for (i, view) in path.iter_mut().enumerate() {
+        render(view);
+        if i < WARMUP || !(i - WARMUP).is_multiple_of(STRIDE) {
+            // Bound queued work and preserve exposure, water and rotor history.
+            instance.poll_all(true);
+            continue;
+        }
+        let rgba = read()?;
+        let shot = (i - WARMUP) / STRIDE;
+        let row = sheet
+            .chunks_exact_mut(row_len)
+            .nth(shot / 3)
+            .ok_or("Contact sheet overflow")?;
+        thumbnail(&rgba, row, shot % 3);
+        let reference = luminance(&rgba);
+        let pixels = reference.len() as f64;
+        let mean = reference.iter().map(|&v| u64::from(v)).sum::<u64>() as f64 / pixels;
+        let black = reference.iter().filter(|&&v| v < 5).count() as f64 * 100. / pixels;
+        let white = reference.iter().filter(|&&v| v > 250).count() as f64 * 100. / pixels;
+        let vp = view.vp;
+        let fov = 2. * vp.row(1).truncate().length().recip().atan();
+        for (name, warp) in motions(fov) {
+            if !matches!(name, "subpixel-a" | "roll" | "yaw") {
+                continue;
+            }
+            view.vp = warp * vp;
+            render(view);
+            let probe = compare(SIZE, &reference, &luminance(&read()?), warp, &mut heat);
+            if probe.count == 0 {
+                return Err("No shared pixels".into());
+            }
+            let pct = probe.flicker as f64 * 100. / probe.count as f64;
+            writeln!(
+                report,
+                "{i},{name},{mean:.3},{black:.4},{white:.4},{},{pct:.5}",
+                probe.percentile(95)
+            )?;
+        }
+        view.vp = vp;
+    }
+    frottle_workers::write_capture(
+        &format!("{base}.png"),
+        WIDTH / 4 * 3,
+        HEIGHT / 4 * u32::try_from(sheet.len() / row_len)?,
+        sheet.as_flattened(),
+    )?;
+    frottle_workers::write_flight_report(&base, &report, saved.as_deref())?;
+    println!("{base}.png and {base}.csv");
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn exact_camera_replay_rejects_mismatched_or_damaged_tracks() -> Result<(), Error> {
+        let place = Place::Varvet;
+        let shot = *place.shots().first().ok_or("No camera")?;
+        let views: Vec<_> = (0..FRAMES)
+            .map(|i| locations::camera(shot, i as f32 * STEP.as_secs_f32()))
+            .collect();
+        let data = track(place, &views)?;
+        let replayed = replay(place, &data)?;
+        assert_eq!(track(place, &replayed)?, data);
+        assert!(replay(Place::Skaret, &data).is_err());
+        assert!(replay(place, data.lines().next().unwrap_or_default()).is_err());
+        assert!(decode("0 NaN").is_err());
+        assert!(decode(&"0 ".repeat(41)).is_err());
+        Ok(())
+    }
+}

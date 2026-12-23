@@ -1,0 +1,103 @@
+#!/usr/bin/env python3
+"""Replay stored cameras for visual comparison. Time an independent full-game lap."""
+import argparse
+import csv
+import json
+import os
+from pathlib import Path
+import shutil
+import statistics
+import subprocess
+
+ROOT = Path(__file__).resolve().parents[1]
+OUT = ROOT / "target" / "flights"
+WORLDS = ("varvet", "skaret", "appelbacken", "blueprint")
+
+
+def run(world, *args):
+    env = dict(os.environ, TT_WORLD=world, TT_LAPS="1")
+    subprocess.run(["cargo", "fly", *args], cwd=ROOT, env=env, check=True)
+
+
+def results(folder):
+    with (folder / "views.csv").open() as stream:
+        rows = list(csv.DictReader(stream))
+    frames = json.loads((folder / "frames.json").read_text())
+    if len(frames) != 600 or not rows:
+        raise ValueError(f"Incomplete lap in {folder}")
+    planes = {(int(row["frame"]), row["motion"]): row for row in rows}
+    metrics = {
+        "mean_ms": statistics.mean(frames) / 1e6,
+        "p95_ms": sorted(frames)[569] / 1e6,
+        "luma": statistics.mean(float(r["luma"]) for r in rows),
+        "black_pct": statistics.mean(float(r["black_pct"]) for r in rows),
+        "white_pct": statistics.mean(float(r["white_pct"]) for r in rows),
+    }
+    for motion in sorted({row["motion"] for row in rows}):
+        metrics[motion + "_pct"] = statistics.mean(
+            float(row["outside_8_pct"]) for row in rows if row["motion"] == motion
+        )
+    return metrics, planes
+
+
+def compare(folder, reference):
+    metrics, views = results(folder)
+    report = {"measurements": metrics}
+    if reference:
+        baseline, previous = results(reference)
+        if previous.keys() != views.keys():
+            raise ValueError(f"The measurement poses changed since {reference}")
+        report["difference"] = {key: value - baseline[key] for key, value in metrics.items()}
+        for name in ("luma", "outside_8_pct"):
+            changes = {
+                f"{frame} {motion}": float(row[name]) - float(previous[frame, motion][name])
+                for (frame, motion), row in views.items()
+            }
+            worst = max(changes, key=lambda pose: abs(changes[pose]))
+            report["largest_" + name + "_change"] = {worst: changes[worst]}
+    report["within_budget"] = max(metrics["mean_ms"], metrics["p95_ms"]) <= 1000 / 70
+    text = json.dumps(report, indent=2)
+    (folder / "summary.json").write_text(text + "\n")
+    print(folder, text, flush=True)
+
+
+def tag(name):
+    if not name or Path(name).name != name or name in (".", ".."):
+        raise argparse.ArgumentTypeError("Use a single run name")
+    return name
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("name", type=tag)
+    parser.add_argument("--against", type=tag)
+    parser.add_argument("--world", choices=WORLDS, action="append")
+    args = parser.parse_args()
+    worlds = args.world or WORLDS
+    if args.against:
+        for world in worlds:
+            results(OUT / args.against / world)
+    dest = OUT / args.name
+    dest.mkdir(parents=True, exist_ok=False)
+    for world in worlds:
+        folder = dest / world
+        folder.mkdir()
+        original = OUT / args.against / world if args.against else None
+        # Always run timings without image readback, file IO or the diagnostic rotations.
+        run(world, "--bench")
+        shutil.copyfile(ROOT / "target/frames.json", folder / "frames.json")
+        stem = ROOT / "target" / (world + "-flight")
+        if original:
+            run(world, "--sequence", original / "camera.track")
+            tape = original / "camera.track"
+        else:
+            run(world, "--sequence")
+            tape = stem.with_suffix(".track")
+        shutil.copyfile(tape, folder / "camera.track")
+        shutil.copyfile(stem.with_suffix(".png"), folder / "views.png")
+        shutil.copyfile(stem.with_suffix(".csv"), folder / "views.csv")
+        compare(folder, original)
+
+
+if __name__ == "__main__":
+    main()
