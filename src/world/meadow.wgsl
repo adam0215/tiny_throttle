@@ -33,50 +33,50 @@ fn crop(i:Planting,uv:vec2f)->f32{
 fn meadow(i:Planting,@builtin(vertex_index) v:u32)->Sward{
     let empty=Sward(vec4f(0.,0.,-1.,1.),vec3f(0.),vec2f(0.),vec3f(0.),0u);
     let authored=i.bed.z<0.;
-    let pebble=v>=80u;
-    let group=select(v>>2u,24u,pebble);
-    let fine=group>=4u;
+    let pebble=v<8u;
+    let group=select((max(v,8u)-8u)>>2u,8u,pebble);
+    let fine=group>=8u;
     let slot=(group*13u+(i.bits.x>>24u))&15u;
     if (i.bits.y&(1u<<slot))==0u {return empty;}
-    var h=i.bits.x^(slot*0x85ebca77u);
+    var h=i.bits.x^(slot*0x85ebca77u)^((group>>4u)*0x9e3779b9u);
     h=(h^(h>>16u))*0x7feb352du;
     h=(h^(h>>15u))*0x846ca68bu;
     let r=unpack4x8unorm(h^(h>>16u));
     let age=unpack4x8unorm(h*0x45d9f3bu);
     let offset=(vec2f(vec2u(slot&3u,slot>>2u))+0.047+r.xy*0.906)*0.25;
     let cover=crop(i,offset);
-    if !authored && !pebble && r.w>cover*1.18-0.146 {return empty;}
+    if !authored && !pebble && r.w>smoothstep(0.082,0.769,cover) {return empty;}
     if pebble && r.x>0.827-0.61*cover {return empty;}
     let root=select(planted(i,offset),vec3f(i.bed.xy,i.height.x),authored);
     if (i.bits.x&0x80000000u)!=0u && root.z<mean_level()+0.055 {return empty;}
     let here=root-flight.eye_showcase.xyz;
     let y=vec3f(flight.vp[0].y,flight.vp[1].y,flight.vp[2].y);
     let projected=dot(here,here)/max(dot(y,y),0.012);
-    let extent=select(39.,select(15.6,8.9,group>=16u),fine)*(0.778+0.222*r.z);
+    let extent=select(39.,select(15.6,12.7,group>=16u),fine)*(0.778+0.222*r.z);
     let fade=1.-smoothstep(extent*extent*0.373,extent*extent,projected);
     if fade==0. {return empty;}
 
     if pebble {
         let corners=array<vec2f,5>(vec2f(-0.88,-1.),vec2f(1.,-0.73),vec2f(0.73,1.),vec2f(-1.,0.74),vec2f(-0.19,0.158));
-        let footprint=corners[v-80u]*vec2f(0.013+0.059*r.y,0.018+0.043*r.z)*fade;
+        let footprint=corners[v]*vec2f(0.013+0.059*r.y,0.018+0.043*r.z)*fade;
         var p=planted(i,offset+footprint/i.bed.z);
-        p.z+=select(-0.009,(0.022+0.043*r.w)*fade,v==84u);
+        p.z+=select(-0.009,(0.022+0.043*r.w)*fade,v==4u);
         let rock=mix(vec3f(0.098,0.079,0.068),vec3f(0.293,0.271,0.218),age.x);
         return Sward(flight.vp*vec4f(p,1.),p,vec2f(0.),rock,0u);
     }
 
     let uv=vec2f(f32(((v+1u)>>1u)&1u),f32((v>>1u)&1u));
-    let panicle=age.x<0.164*cover;
+    let panicle=age.x<cover*mix(0.15,0.55,smoothstep(0.02,0.146,i.tint.r-i.tint.g));
     let herb=age.x>0.817+0.047*cover;
     let layer=select(select(7u,12u,panicle),13u,herb);
-    let direction=age.y*6.283185+select(0.,1.571,group>=16u);
+    let direction=age.y*6.283185;
     let side=vec2f(cos(direction),sin(direction));
-    let density=cover*cover;
+    let density=cover*(0.62+0.38*cover);
     let pitch=clamp(i.bed.z*0.5,0.631,1.);
-    let spread=select(pitch*(0.17+0.28*cover+0.233*r.z),-i.bed.z,authored);
+    let spread=select(pitch*(0.26+0.39*cover+0.237*r.z),-i.bed.z,authored);
     let tuft=0.971+0.224*sin(dot(root.xy,vec2f(0.722,0.983))+sin(root.y*1.871-root.x*1.172));
     let stature=select(select(1.,1.387,panicle),0.652,herb);
-    let height=(0.063+0.254*density)*(0.48+age.z*0.885)*stature*tuft;
+    let height=min(0.693,(0.078+0.373*density)*(0.57+age.z*0.719)*stature*tuft);
     let growth=select(vec3f(side.yx*vec2f(-1.,1.)*(r.w-0.5)*height,height),i.height.yzw,authored);
     let wind=breeze(root.xy)*growth.z;
     var sway=growth+vec3f(wind,0.);
@@ -101,8 +101,8 @@ fn meadow(i:Planting,@builtin(vertex_index) v:u32)->Sward{
     let p=seat+vec3f(reach*flare,tilt*fade)+sway*(fade*uv.y)-vec3f(0.,0.,0.023);
     let wheat=vec3f(0.756,0.642,0.329);
     let green=i.tint.rgb*select(vec3f(1.),vec3f(0.719,0.912,0.758),herb);
-    let tint=mix(green,wheat,select(age.w*0.145,0.308,panicle));
-    let colour=tint*tint*(0.29+0.811*uv.y)*(0.787+0.319*age.z);
+    let tint=mix(green,wheat,select(age.w*0.151,0.16+0.49*uv.y,panicle));
+    let colour=tint*tint*(0.207+1.106*uv.y)*(0.787+0.319*age.z);
     let leaf=vec2f(select(uv.x,1.-uv.x,r.x>0.5),uv.y);
     return Sward(flight.vp*vec4f(p,1.),p,leaf,colour,layer);
 }
@@ -122,7 +122,7 @@ fn grass(s:Sward)->@location(0) vec4f{
         let cut=textureSampleGrad(grain_maps,linear_filter,s.uv,s.layer,dx,dy);
         if cut.a<0.019 {return vec4f(0.);}
         let leaf=cut.rgb/cut.a;
-        alpha=saturate(cut.a*1.269);
+        alpha=saturate(cut.a*1.49);
         n=normalize(vec3f(leaf.xy*2.-1.,0.817));
         tint*=leaf.z*1.664;
     }

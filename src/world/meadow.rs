@@ -17,8 +17,11 @@ const EDGE: usize = Site::GRID - 1;
 const TILE: usize = 4;
 const CLOSE: f32 = 16.;
 const RANGE: f32 = 40.;
-const DETAIL: u32 = 20 * 6 + 12;
-const DISTANT: u32 = 4 * 6;
+// Two independently seeded shoots per live slot. The first eight survive
+// into the next range. Pebbles use a separate vertex prefix in meadow.wgsl.
+const SHOOTS: u16 = 32;
+const DETAIL: u32 = SHOOTS as u32 * 6 + 12;
+const DISTANT: u32 = 8 * 6;
 const ALL: u32 = 0xffff;
 const TIDAL: u32 = 1 << 31;
 
@@ -266,11 +269,11 @@ impl Seeds {
             return None;
         }
         let mut indices = Vec::with_capacity(DETAIL as usize);
-        for i in 0..20u16 {
-            let a = i * 4;
+        for i in 0..SHOOTS {
+            let a = 8 + i * 4;
             indices.extend([a, a + 1, a + 2, a, a + 2, a + 3]);
         }
-        indices.extend([80, 81, 84, 81, 82, 84, 82, 83, 84, 83, 80, 84]);
+        indices.extend([0, 1, 4, 1, 2, 4, 2, 3, 4, 3, 0, 4]);
         let upload = |contents, usage| {
             device.create_buffer_init(&util::BufferInitDescriptor {
                 label: Some("Ground cover"),
