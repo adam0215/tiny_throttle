@@ -160,19 +160,20 @@ fn garage(s: &mut Scene) {
     let p = vec3(15., -25., YARD);
     workshop::build(s, p);
     for side in [-1., 1.] {
-        s.solid(
-            (p + vec3(6. * side, 0., 1.84)).into(),
-            [0.21, 7.72, 3.68],
-            FALU,
+        barn::boarded_wall(
+            s,
+            p + Vec3::X * side * 6.,
+            Vec3::X * side,
+            vec2(7.72, 3.68),
+            &[-1.88, 1.88],
+            1.1,
+            &[[2.07, 0.9]],
         );
         s.solid(
             (p + vec3(6. * side, 3.76, 1.84)).into(),
             [0.22, 0.22, 3.68],
             LINSEED,
         );
-        for y in [-1.88, 1.88] {
-            barn::window(s, p + vec3(6.138 * side, y, 2.07), Vec3::X * side, 1.1, 0.9);
-        }
         s.obb(
             p + vec3(3.26 * side, 0., 4.68),
             vec3(6.92, 8.65, 0.172),

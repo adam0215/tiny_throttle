@@ -142,7 +142,20 @@ fn facade(s: &mut Scene, sign: f32) {
     let bottom = YARD;
     // The upper hatch remains open between two sliding shutters.
     for side in [-1., 1.] {
-        s.solid([x, side * 5.35, bottom + 3.5], [0.25, 5.3, 7.], FALU);
+        boarded_wall(
+            s,
+            vec3(x, side * 5.35, bottom),
+            Vec3::X * sign,
+            vec2(5.3, 7.),
+            &[side * 1.29],
+            1.12,
+            &[[2.28, 1.5], [5.96, 1.07]],
+        );
+        lantern(
+            s,
+            vec3(outside, side * 6.638, bottom + 4.108),
+            Vec3::X * sign,
+        );
         s.solid([x, side * 2.275, bottom + 5.715], [0.25, 0.85, 2.57], FALU);
         s.batch.block(
             vec3(x, side * 5.35, bottom + 0.185),
@@ -163,7 +176,8 @@ fn facade(s: &mut Scene, sign: f32) {
             let face = center + Vec3::X * sign * 0.079;
             let dy = side * (width * 0.5 - 0.09) * Vec3::Y;
             let dz = (height * 0.5 - 0.115) * Vec3::Z;
-            s.batch.block(center, vec3(0.14, width, height), OXBLOOD);
+            s.obb(center, vec3(0.14, width, height), Quat::IDENTITY, OXBLOOD);
+            latch(s, face, side, sign, width, height);
             for dir in [-1., 1.] {
                 s.batch
                     .block(face + dz * dir, vec3(0.089, width, 0.134), FALU);
@@ -204,20 +218,14 @@ fn facade(s: &mut Scene, sign: f32) {
         }
         for i in 0_i16..=23 {
             let y = 2.78 + f32::from(i) * 0.22;
+            if (y - 6.64).abs() < 0.592 {
+                continue;
+            }
             let h = PEAK - y * RISE / EDGE;
             s.batch.block(
                 vec3(x + sign * 0.133, side * y, bottom + h * 0.5),
                 vec3(0.037, 0.047, h),
                 tint(FALU, 0.94),
-            );
-        }
-        for z in [2.28, 5.96] {
-            window(
-                s,
-                vec3(outside, side * 6.64, bottom + z),
-                Vec3::X * sign,
-                1.12,
-                if z > 4. { 1.07 } else { 1.5 },
             );
         }
     }
@@ -227,6 +235,12 @@ fn facade(s: &mut Scene, sign: f32) {
         Quat::IDENTITY,
         FALU,
     );
+    for tier in 0..16_i16 {
+        let h = (PEAK - 8.5) / 16.;
+        let dz = h * (f32::from(tier) + 0.5);
+        let width = 2. * EDGE * (PEAK - 8.5 - dz) / RISE;
+        s.collider(vec3(x, 0., bottom + 8.5 + dz), vec3(0.25, width, h));
+    }
     for (z, length) in [(4.36, 11.96), (8.5, 8.34)] {
         s.batch
             .block(vec3(outside, 0., bottom + z), vec3(0.16, length, 0.13), TAR);
@@ -250,7 +264,15 @@ fn flank(s: &mut Scene, side: f32) {
     let z = YARD;
     for end in [-1., 1.] {
         let x = 12. + 7.5 * end;
-        s.solid([x, y, z + 3.5], [9., 0.24, 7.], FALU);
+        boarded_wall(
+            s,
+            vec3(x, y, z),
+            Vec3::Y * side,
+            vec2(9., 7.),
+            &[-2.8, 0., 2.8],
+            1.31,
+            &[[2.47, 1.74]],
+        );
         s.batch
             .block(vec3(x, y, z + 0.3), vec3(9., 0.38, 0.6), SHALE);
         s.batch.block(
@@ -259,6 +281,10 @@ fn flank(s: &mut Scene, side: f32) {
             LINSEED,
         );
         for i in -18_i16..=18 {
+            let dx = f32::from(i) * 0.24;
+            if dx.abs() < 0.705 || (dx.abs() - 2.8).abs() < 0.704 {
+                continue;
+            }
             s.batch.block(
                 vec3(x + f32::from(i) * 0.24, y + side * 0.124, z + 3.78),
                 vec3(0.043, 0.035, 6.44),
@@ -266,13 +292,6 @@ fn flank(s: &mut Scene, side: f32) {
             );
         }
         for dx in [-2.8, 0., 2.8] {
-            window(
-                s,
-                vec3(x + dx, y + side * 0.17, z + 2.47),
-                Vec3::Y * side,
-                1.31,
-                1.74,
-            );
             for dy in [-0.5, -0.3, -0.1, 0.1, 0.3, 0.5] {
                 s.batch.block(
                     vec3(x + dx + dy, y + side * 0.145, z + 5.87),
@@ -287,47 +306,105 @@ fn flank(s: &mut Scene, side: f32) {
             LINSEED,
         );
     }
-    s.solid([12., y, z + 5.73], [6., 0.24, 2.54], FALU);
+    boarded_wall(
+        s,
+        vec3(12., y, z + 4.46),
+        Vec3::Y * side,
+        vec2(6., 2.54),
+        &[-1.4, 1.4],
+        1.81,
+        &[[1.34, 1.23]],
+    );
     s.batch
         .block(vec3(12., y, z + 4.47), vec3(6.32, 0.42, 0.24), LINSEED);
-    for dx in [-1.4, 1.4] {
-        window(
-            s,
-            vec3(12. + dx, y + side * 0.16, z + 5.8),
-            Vec3::Y * side,
-            1.81,
-            1.23,
-        );
+}
+
+/// Rows of windows in 250 mm deep stud walls. Build the reveals from the
+/// same spans as the contact shapes, so a skim reaches the actual glass.
+pub(super) fn boarded_wall(
+    s: &mut Scene,
+    base: Vec3,
+    outward: Vec3,
+    size: Vec2,
+    columns: &[f32],
+    width: f32,
+    rows: &[[f32; 2]],
+) {
+    let cross = outward.cross(Vec3::Z).abs();
+    let timber = |s: &mut Scene, left: f32, right: f32, lower: f32, upper: f32| {
+        let p = base + cross * ((left + right) * 0.5) + Vec3::Z * ((lower + upper) * 0.5);
+        let d = cross * (right - left) + Vec3::Z * (upper - lower) + outward.abs() * 0.25;
+        s.solid(p.into(), d.into(), FALU);
+    };
+    let mut x = -size.x * 0.5;
+    for &offset in columns {
+        let left = offset - width * 0.5;
+        let right = offset + width * 0.5;
+        timber(s, x, left, 0., size.y);
+        let mut bottom = 0.;
+        for &[height, h] in rows {
+            timber(s, left, right, bottom, height - h * 0.5);
+            let sill = base + cross * offset + Vec3::Z * height + outward * 0.125;
+            asset::sash(s, sill, outward, width, h);
+            bottom = height + h * 0.5;
+        }
+        timber(s, left, right, bottom, size.y);
+        x = right;
+    }
+    timber(s, x, size.x * 0.5, 0., size.y);
+}
+
+fn latch(s: &mut Scene, face: Vec3, side: f32, outward: f32, span: f32, height: f32) {
+    let out = Vec3::X * outward;
+    let along = Vec3::Y * side;
+    let anchor = face + out * 0.103 - along * (span * 0.5 - 0.234) - Vec3::Z * (height * 0.24);
+    s.batch.block(anchor, vec3(0.027, 0.101, 0.391), TAR);
+    let loop_end = anchor + out * 0.089;
+    for z in [0.131, -0.131] {
+        let shift = Vec3::Z * z;
+        rod(s, anchor + shift, loop_end + shift, 0.035, IRON);
+    }
+    rod(
+        s,
+        loop_end - Vec3::Z * 0.129,
+        loop_end + Vec3::Z * 0.129,
+        0.039,
+        IRON,
+    );
+    let hinge = face + out * 0.079 + along * (span * 0.5 - 0.452);
+    for f in [-0.38, 0.38] {
+        let at = hinge + Vec3::Z * (height * f);
+        s.batch.block(at, vec3(0.034, 0.872, 0.082), TAR);
+        for offset in [-0.368, -0.048, 0.269] {
+            let screw = at + along * offset;
+            rod(s, screw, screw + out * 0.043, 0.034, ZINC);
+        }
     }
 }
 
-pub(super) fn window(s: &mut Scene, p: Vec3, n: Vec3, w: f32, h: f32) {
-    let axis = n.cross(Vec3::Z);
-    let box_at = |s: &mut Scene, at: Vec3, width, height, depth, paint| {
-        let size = n.abs() * depth + axis.abs() * width + Vec3::Z * height;
-        s.batch.block(at, size, paint);
-    };
-    box_at(s, p, w + 0.23, h + 0.21, 0.116, LINSEED);
-    box_at(s, p + 0.067 * n, w, h, 0.045, GLASS);
-    for side in [-1., 1.] {
-        box_at(
-            s,
-            p + 0.09 * n + side * Vec3::Z * h / 6.,
-            w,
-            0.036,
-            0.044,
-            LINSEED,
-        );
-    }
-    box_at(s, p + 0.111 * n, 0.063, h, 0.046, LINSEED);
-    box_at(
+fn lantern(s: &mut Scene, mount: Vec3, normal: Vec3) {
+    let end = mount + normal * 0.512;
+    let bulb = end - Vec3::Z * 0.283;
+    rod(s, mount - normal * 0.034, end, 0.049, IRON);
+    rod(
         s,
-        p + 0.052 * n - (h * 0.5 + 0.08) * Vec3::Z,
-        w + 0.34,
-        0.08,
-        0.3,
-        SILVER,
+        mount - Vec3::Z * 0.234,
+        end - normal * 0.103,
+        0.026,
+        IRON,
     );
+    rod(s, end, bulb, 0.058, TAR);
+    for (z, r) in [
+        (0.136, 0.154),
+        (0.115, 0.234),
+        (0.094, 0.294),
+        (0.081, 0.339),
+    ] {
+        s.batch
+            .cylinder(bulb + Vec3::Z * z, vec3(r, r, 0.024), Quat::IDENTITY, TAR);
+    }
+    s.batch
+        .sphere(bulb, vec3(0.167, 0.167, 0.207), [1., 0.756, 0.413, 2.]);
 }
 
 fn stores(s: &mut Scene) {
