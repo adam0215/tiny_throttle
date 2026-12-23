@@ -262,13 +262,22 @@ struct Hit {
 }
 
 impl Hit {
-    fn ground(start: Vec3, delta: Vec3, q: Quat, course: Course<'_>) -> Option<Self> {
+    fn ground(
+        start: Vec3,
+        delta: Vec3,
+        q: Quat,
+        course: Course<'_>,
+        low: Vec3,
+        high: Vec3,
+    ) -> Option<Self> {
         let end = start + delta;
         let (height, n) = course.ground(end)?;
         let align = Quat::from_rotation_arc(n, Vec3::Z);
         let support = extents(align * q).0.z;
         let remaining = (end.z - height) * n.z - support;
-        if remaining >= 0. {
+        if remaining >= 0.
+            || (low.z >= height && course.terrain.is_some_and(|field| field.below(low, high)))
+        {
             return None;
         }
         let gap = remaining - delta.dot(n);
@@ -421,7 +430,7 @@ pub(super) fn resolve_course(body: &mut Body, start: Vec3, course: Course<'_>) -
         let end = position + delta;
         let low = position.min(end) - below;
         let high = position.max(end) + above;
-        let mut first = Hit::ground(position, delta, body.orientation, course);
+        let mut first = Hit::ground(position, delta, body.orientation, course, low, high);
         course.nearby(low, high, |part| {
             let (under, over) = extents(part.inverse * body.orientation);
             if let Some(hit) = part.sweep(position, delta, under, over, Boundary::Interior)

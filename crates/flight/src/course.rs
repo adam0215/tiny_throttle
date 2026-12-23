@@ -134,6 +134,27 @@ impl<'a> HeightField<'a> {
         (z, n.into())
     }
 
+    /// A finite triangle cannot rise above its highest vertex. This is a
+    /// conservative rejection test at a crest, where extending one face
+    /// under the entire aircraft would invent a slope in open air.
+    pub(crate) fn below(self, low: Vec3, high: Vec3) -> bool {
+        let last = (self.width - 1) as f32;
+        let grid =
+            |p: Vec3| (p.truncate() / self.pitch + 0.5 * last).clamp(Vec2::ZERO, Vec2::splat(last));
+        let lo = grid(low).floor().as_uvec2();
+        let hi = grid(high).ceil().as_uvec2();
+        // Keep the rejection bounded even for very fine synthetic terrain.
+        if (hi - lo).max_element() > 3 {
+            return false;
+        }
+        (lo.y..=hi.y).all(|y| {
+            let row = y as usize * self.width;
+            self.rows
+                .get(row + lo.x as usize..=row + hi.x as usize)
+                .is_some_and(|samples| samples.iter().all(|&z| z <= low.z))
+        })
+    }
+
     /// Each triangle edge belongs to one of three parallel families,
     /// x, y or x-y constant. Walk the next crossing of each family. Height
     /// is linear between crossings, including along the clamped perimeter.
