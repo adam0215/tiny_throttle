@@ -223,7 +223,21 @@ fn apple(s: &mut Scene, base: Vec3, scale: f32, fruit: bool) {
         BARK,
     );
     let rotation = seed.range(0., TAU);
-    let tint_tree = tint(APPLE, seed.range(0.876, 1.153));
+    // A row shares pruning age, but the end trees get more sun and spread.
+    // Propagate the same habit to limbs and their attached clusters.
+    let age = (base.y * 0.531 + base.x * 0.035).sin();
+    let spread = 1. + 0.274 * age;
+    let rise = 1. - 0.208 * age;
+    let rust = smooth((base.x * 0.166 - base.y * 0.212).cos() * 1.33 - 0.55);
+    let tint_tree = tint(
+        [
+            APPLE[0] + 0.258 * rust,
+            APPLE[1] - 0.037 * rust,
+            APPLE[2],
+            22.,
+        ],
+        seed.range(0.876, 1.153),
+    );
     let limbs = match seed.0 % 4 {
         0 => 4,
         1 => 6,
@@ -231,7 +245,7 @@ fn apple(s: &mut Scene, base: Vec3, scale: f32, fruit: bool) {
     };
     for i in 0..limbs {
         let r = f32::from(i) * (TAU / f32::from(limbs)) + rotation + seed.range(-0.19, 0.27);
-        let axis = vec3(r.cos(), r.sin(), 0.);
+        let axis = vec3(r.cos(), r.sin(), 0.) * spread;
         let across = axis.cross(Vec3::Z);
         let junction = base.lerp(fork, 0.867 + 0.131 * (r * 2.713).sin());
         let bent = junction
@@ -240,14 +254,14 @@ fn apple(s: &mut Scene, base: Vec3, scale: f32, fruit: bool) {
             + scale
                 * (axis * seed.range(0.378, 0.832)
                     + across * seed.range(-0.48, 0.44)
-                    + Vec3::Z * seed.range(0.528, 1.546));
+                    + Vec3::Z * (rise * seed.range(0.528, 1.546)));
         s.limb(junction, bent, 0.14 * scale, BARK);
         s.limb(bent, top, 0.088 * scale, tint(BARK, 0.92));
         let size = scale
             * vec3(
-                seed.range(1.71, 2.49),
-                seed.range(1.732, 2.455),
-                seed.range(1.42, 2.21),
+                seed.range(1.71, 2.49) * spread,
+                seed.range(1.732, 2.455) * spread,
+                seed.range(1.42, 2.21) * rise,
             );
         s.batch
             .crown(top, size, tint(tint_tree, seed.range(0.91, 1.112)));
@@ -347,12 +361,18 @@ fn windbreaks(s: &mut Scene) {
         let across = along.perp();
         for i in 0_i16..count {
             let t = (f32::from(i) + seed.range(-0.39, 0.39)) / f32::from(count) - 0.5;
-            let p = vec2(x, y) + along * (length * t) + across * seed.range(-8., 8.);
+            let run = length * t;
+            let shelter = 0.5 + 0.5 * (run * 0.088 + x * 0.037).cos();
+            let wander = (run * 0.042 + y).sin() * 7.72 + (run * 0.091 + x).cos() * 2.63;
+            let drift = if length < 80. { 0.17 } else { 1. };
+            let gap = (0.117 * run).sin() * 3.17 * drift;
+            let width = seed.range(-7.3, 7.3) * (0.673 + shelter * 0.81);
+            let p = vec2(x, y) + along * (run + gap) + across * (width + drift * wander);
             if (p.x - stream(p.y)).abs() < 7. {
                 continue;
             }
             let age = 0.697 + 0.281 * (p.x * 0.096 + p.y * 0.187).cos();
-            let size = seed.range(8.8, 15.1) * (0.508 + 0.86 * age);
+            let size = seed.range(8.8, 15.1) * (0.508 + 0.86 * age) * (0.67 + 0.47 * shelter);
             let foot = earth(p.x, p.y);
             let tip = foot + vec3(seed.range(-0.9, 0.9), seed.range(-0.79, 0.79), size * 0.86);
             let mix = 0.338 * (p.x * 0.08 + p.y * 0.046).sin() + seed.range(0., 1.);
@@ -366,9 +386,9 @@ fn windbreaks(s: &mut Scene) {
             let trunk = if color == BIRCH { SILVER } else { BARK };
             s.limb(foot - Vec3::Z * 0.33, tip, size * 0.033, trunk);
             if color == FIR {
-                let center = foot.lerp(tip, 0.662);
-                let width = size * seed.range(0.332, 0.502);
-                let crown = vec3(width, width * 0.947, size * 0.872);
+                let center = foot.lerp(tip, 0.662 + 0.117 * shelter);
+                let width = size * seed.range(0.263, 0.591);
+                let crown = vec3(width, width * 0.947, size * (0.919 - 0.294 * shelter));
                 s.batch
                     .conifer(center, crown, tint(FIR, seed.range(0.82, 1.26)));
                 continue;
@@ -381,7 +401,10 @@ fn windbreaks(s: &mut Scene) {
                 (0.922, 0.344, 0.324),
             ] {
                 let center = foot.lerp(tip, height) + wind * spread * shift;
-                let width = diameter * size * seed.range(0.806, 1.175);
+                let width = diameter
+                    * size
+                    * seed.range(0.806, 1.175)
+                    * if color == BIRCH { 0.771 } else { 1.213 };
                 let crown = vec3(
                     width,
                     width * seed.range(0.726, 1.047),
@@ -408,7 +431,7 @@ mod tests {
         let crown = scene
             .batch
             .surfaces()
-            .find(|s| s.paint[3] == 22. && s.size.x > 2.5)
+            .find(|s| s.paint[3] == 22. && s.size.x == 2.61)
             .ok_or("missing central apple crown")?;
         let gap = |y| {
             let at = |x| (crown.center + vec3(x, y, -0.19)).to_array();

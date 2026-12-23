@@ -28,7 +28,9 @@ pub(super) fn build(s: &mut Scene) {
         ((-55., 21.), (-13., 25.56)),
         ((134., -82.), (129., -18.)),
     ] {
-        dry_stone(s, vec2(a.0, a.1), vec2(b.0, b.1));
+        let (a, b) = (vec2(a.0, a.1), vec2(b.0, b.1));
+        dry_stone(s, a, b);
+        fields::thicket(s, a, b);
     }
     let mut seed = Seed(1903);
     for (cx, cy, dx, dy) in [
@@ -38,13 +40,24 @@ pub(super) fn build(s: &mut Scene) {
         (38., 96., 41., 60.),
         (-14., -57., 65., 16.),
     ] {
-        for _ in 0..15 {
-            let at = earth(
+        let mut bales = Vec::with_capacity(13);
+        for _ in 0..31 {
+            let p = vec2(
                 cx + seed.range(-0.5, 0.5) * dx,
                 cy + seed.range(-0.5, 0.5) * dy,
             );
-            if dirt(at.truncate()) < 0.3 {
-                bale(s, at, seed.range(-2., 2.));
+            let Some((at, q)) = fields::discharge(p, &mut seed) else {
+                continue;
+            };
+            if bales
+                .iter()
+                .all(|other: &Vec3| other.distance_squared(at) > 15.)
+            {
+                bale(s, at, q);
+                bales.push(at);
+                if bales.len() == 13 {
+                    break;
+                }
             }
         }
     }
@@ -59,24 +72,6 @@ pub(super) fn build(s: &mut Scene) {
     }
 }
 
-// Match the two triangular faces under a root. On a bank the analytic
-// height can differ materially from the rendered chord between two samples.
-fn bank(x: f32, y: f32) -> Vec3 {
-    let p = vec2(x, y);
-    let at = (p * 0.5).floor() * 2.;
-    let uv = (p - at) * 0.5;
-    let a = ground(at.x, at.y);
-    let b = ground(at.x + 2., at.y);
-    let c = ground(at.x, at.y + 2.);
-    let d = ground(at.x + 2., at.y + 2.);
-    let slope = if uv.x >= uv.y {
-        vec2(b - a, d - b)
-    } else {
-        vec2(d - c, c - a)
-    };
-    p.extend(a + slope.dot(uv))
-}
-
 fn creek(s: &mut Scene) {
     let mut seed = Seed(237);
     for side in [-1., 1.] {
@@ -87,7 +82,7 @@ fn creek(s: &mut Scene) {
                 continue;
             }
             let x = stream(y) + side * seed.range(2.654, 6.192);
-            let foot = bank(x, y);
+            let foot = earth(x, y);
             let cluster = (y * 0.437 + side * 2.).sin();
             if cluster > -0.624 {
                 let w = seed.range(0.214, 1.623);
@@ -111,7 +106,7 @@ fn creek(s: &mut Scene) {
             }
             for _ in 0..5 {
                 let x = stream(y) + side * seed.range(2.227, 4.914);
-                let p = bank(x, y + seed.range(-0.541, 0.629));
+                let p = earth(x, y + seed.range(-0.541, 0.629));
                 if p.z < WATER - 0.18 {
                     continue;
                 }
@@ -141,7 +136,7 @@ fn creek(s: &mut Scene) {
     // entry under the bridge and an upward turn into the oak forks.
     for y in [-31.6, -21.58, -9.6, 17.4, 28.28, 30.77, 51.48] {
         let sign = if y > 0. { 1. } else { -1. };
-        let base = bank(stream(y) + sign * 5.973, y);
+        let base = earth(stream(y) + sign * 5.973, y);
         for j in -2..=2i16 {
             let shoot = base
                 + vec3(
@@ -216,8 +211,7 @@ fn bridge(s: &mut Scene) {
     }
 }
 
-fn bale(s: &mut Scene, foot: Vec3, angle: f32) {
-    let q = Quat::from_rotation_z(angle) * Quat::from_rotation_x(FRAC_PI_2);
+fn bale(s: &mut Scene, foot: Vec3, q: Quat) {
     let at = foot + Vec3::Z * 0.675;
     s.pillar(at, vec3(1.45, 1.45, 1.31), q, STRAW);
     for side in [-1., 1.] {
@@ -242,14 +236,14 @@ fn bale(s: &mut Scene, foot: Vec3, angle: f32) {
 
 // Follow the local ridge between survey marks. A buckled section changes
 // both the visible rail and its physical contact normal.
-fn boundary(a: Vec2, b: Vec2, d: f32) -> Vec3 {
+pub(super) fn boundary(a: Vec2, b: Vec2, d: f32) -> Vec3 {
     let v = (b - a).normalize();
     let fade = smooth(d.min(a.distance(b) - d) * 0.277);
     let at = a + v * d;
     let bend =
         (at.x * 0.166 + at.y * 0.234).sin() * 0.691 + (at.y * 0.317 - at.x * 0.279).cos() * 0.415;
     let p = at + v.perp() * bend * fade;
-    bank(p.x, p.y)
+    earth(p.x, p.y)
 }
 
 fn paddock(s: &mut Scene, a: Vec2, b: Vec2) {

@@ -6,6 +6,7 @@ use std::f32::consts::{FRAC_PI_2, TAU};
 
 mod barn;
 mod circuit;
+mod fields;
 mod garden;
 mod grove;
 mod meadow;
@@ -185,22 +186,19 @@ pub(super) fn biome(x: f32, y: f32) -> [f32; 4] {
     let bur = (x * 0.29 - y * 0.351 + mowing).cos() + (y * 0.271 + x * 0.488).sin();
     let dry = smooth(0.29 + variation * 0.923 + 0.233 * bur);
     let orchard = pad(p, vec2(-68., 66.), vec2(62., 26.), 12.);
-    let field = pad(p, vec2(216., -90.), vec2(72., 125.), 6.).max(pad(
-        p,
-        vec2(-276., 58.),
-        vec2(64., 146.),
-        8.,
-    ));
-    let stubble = vec3(0.69, 0.535, 0.265) + Vec3::splat(0.055 * (x * 0.89).cos());
     let turf = vec3(0.441, 0.486, 0.222)
         + vec3(0.054, 0.048, 0.026) * variation
         + vec3(0.122, 0.042, 0.039) * dry
         + vec3(-0.069, -0.048, -0.037) * orchard
         + Vec3::splat(0.023 * mowing);
-    let bank = 1. - smooth(((x - stream(y)).abs() - 3.) / 3.);
-    let worn = dirt(p).max(bank);
-    let gravel = vec3(0.595, 0.50, 0.395) + Vec3::splat(variation * 0.055);
-    let rgb = turf.lerp(stubble, field).lerp(gravel, worn);
+    let river = stream(y);
+    let bank = 1. - smooth(((x - river).abs() - 3.) / 3.);
+    // Grass survives between the wheels on the orchard lane. Farther
+    // downhill, traffic at the turn leaves a wider patch of bare earth.
+    let lane = (y - 54. + 0.86 * (x * 0.096).sin()).abs();
+    let strip = (1. - smooth(lane * 0.86)) * orchard * smooth((x + 58.).abs() * 0.143);
+    let worn = (dirt(p) * (1. - strip * 0.597)).max(bank);
+    let gravel = vec3(0.595, 0.50, 0.395) + Vec3::splat(variation * 0.055 - orchard * 0.061);
     let mown = pad(p, vec2(-74., -167.), vec2(136., 87.), 10.);
     let garden = pad(
         FARMHOUSE.local(p),
@@ -210,10 +208,12 @@ pub(super) fn biome(x: f32, y: f32) -> [f32; 4] {
     );
     let growth = (1. - 0.105 * orchard)
         * (1. - 0.381 * garden)
-        * (1. - field * 0.43)
         * (1. - mown * 0.627)
         * (0.979 - 0.117 * dry + 0.104 * bur + 0.098 * mowing);
-    rgb.extend(((1. - worn) * growth).clamp(0., 1.)).to_array()
+    let plot = fields::surface(p, river, turf.extend(growth.min(1.)), variation, bur);
+    plot.lerp(gravel.extend(0.), worn)
+        .clamp(glam::Vec4::ZERO, glam::Vec4::ONE)
+        .to_array()
 }
 
 fn earth(x: f32, y: f32) -> Vec3 {
