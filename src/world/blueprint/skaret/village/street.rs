@@ -151,20 +151,8 @@ pub(super) fn props(s: &mut Scene) {
         Site::new(vec3(40.218, 15.804, 2.21), FRAC_PI_2 + 0.04),
         OXIDE,
     );
-    for (x, post) in [
-        (-61., 3.32),
-        (-33.38, 3.461),
-        (-14., 3.31),
-        (13., 3.78),
-        (26.63, 3.33),
-        (51., 3.58),
-        (72.26, 3.39),
-    ] {
+    for x in [-61., -33.38, -14., 13., 26.63, 51., 72.26] {
         let lamp = at(x).shifted(vec3(0., 2.14, 0.), 0.);
-        lamp.pile(s, Vec3::ZERO, Vec3::Z * post, 0.096, SLATE);
-        let cap = lamp.shifted(Vec3::Z * post, 0.);
-        cap.rod(s, -Vec3::Z * 0.02, Vec3::Z * 0.419, 0.287, LAMP);
-        cap.trim(s, Vec3::Z * 0.427, vec3(0.477, 0.477, 0.076), SLATE);
-        cap.trim(s, Vec3::Z * 0.491, vec3(0.324, 0.324, 0.105), SLATE);
+        lamp.model(s, crate::world::mesh::asset::LYKTA_ID, Vec3::ZERO);
     }
 }

@@ -248,10 +248,7 @@ fn prom(s: &mut Scene) {
     // A natural jump over the rails, then 120 m clear below the sheds.
     for (x, yaw) in [(-71., 0.14), (-27.9, -0.22), (35., 0.072), (74., -0.18)] {
         let foot = Site::new(vec3(x, 5.311, 1.8), yaw);
-        foot.pile(s, Vec3::ZERO, Vec3::Z * 3.86, 0.108, SLATE);
-        foot.rod(s, Vec3::Z * 3.62, Vec3::Z * 3.978, 0.281, LAMP);
-        foot.rod(s, Vec3::Z * 3.981, Vec3::Z * 4.081, 0.447, SLATE);
-        foot.rod(s, Vec3::ZERO, Vec3::Z * 0.317, 0.246, SLATE);
+        foot.model(s, crate::world::mesh::asset::LYKTA_ID, Vec3::ZERO);
         dining::bench(s, foot.shifted(vec3(-1.961, 0.29, 0.), 0.));
     }
     for x in [-59., -20.029, 0., 31.289, 55.589] {

@@ -74,6 +74,9 @@ catalog! {
     HOPPTORN, HOPPTORN_ID, Hopptorn, "hopptorn";
     KIOSK, KIOSK_ID, Kiosk, "kiosk";
     SLIP, SLIP_ID, Slip, "slip";
+    BANK, BANK_ID, Parksoffa, "bank";
+    BORD, BORD_ID, Kafebord, "bord";
+    LYKTA, LYKTA_ID, Lykta, "lykta";
 }
 
 pub(super) fn part(model: u16, group: u16) -> Option<&'static Part> {

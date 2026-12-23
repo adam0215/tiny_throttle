@@ -204,9 +204,9 @@ pub(super) fn shed(s: &mut Scene, site: Site, size: Vec3, paint: Paint, serial: 
     }
 }
 
-fn porch(s: &mut Scene, site: Site, wide: bool) {
-    let half = if wide { 2.85 } else { 1.71 };
-    let out = if wide { 2.78 } else { 1.89 };
+fn porch(s: &mut Scene, site: Site) -> Site {
+    let half = 1.71;
+    let out = 1.89;
     site.box_at(
         s,
         vec3(-out * 0.5, 0., -0.127),
@@ -239,15 +239,7 @@ fn porch(s: &mut Scene, site: Site, wide: bool) {
             site.trim(s, vec3(x, y, 0.421), vec3(0.046, 0.071, 0.837), SNOW);
         }
     }
-    for i in 0..3u16 {
-        let n = f32::from(i);
-        site.box_at(
-            s,
-            vec3(-out - 0.155 - n * 0.31, 0., -0.154 - n * 0.145),
-            vec3(0.311, 1.62, 0.158),
-            WOOD,
-        );
-    }
+    site.shifted(-Vec3::X * out, 0.)
 }
 
 mod cottages;

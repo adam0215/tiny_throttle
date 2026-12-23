@@ -9,6 +9,8 @@ OBJECTS = {
     'fyr': 'seamarks.lighthouse', 'kummel': 'seamarks.kummel',
     'bastu': 'baths.sauna', 'badhus': 'baths.bathhouse', 'hopptorn': 'baths.tower',
     'kiosk': 'pier.kiosk', 'slip': 'pier.slip',
+    'bank': 'promenade.bench', 'bord': 'promenade.table',
+    'lykta': 'promenade.lantern',
 }
 
 

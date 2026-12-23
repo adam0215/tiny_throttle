@@ -128,8 +128,7 @@ impl House {
     }
 
     /// Stringers fall from the landing to the ground under the outer tread.
-    fn stair(&self, s: &mut Scene, run: f32, width: f32) {
-        let front = self.front;
+    fn stair(front: Site, s: &mut Scene, run: f32, width: f32) {
         let at = front.at(vec3(-run, 0., 0.));
         let fall = (at.z - ground(at.x, at.y)).max(0.1);
         let mut steps = 1u16;
@@ -184,13 +183,22 @@ impl House {
             let scale = (self.size.y / 9.18).min(1.0);
             let base = front.at(vec3(-0.016, 0., -0.44 * scale));
             asset::veranda(s, base, front.yaw * Quat::from_rotation_z(FRAC_PI_2), scale);
-            if self.serial >= 21 {
-                front.box_at(
-                    s,
-                    vec3(-1.32 * scale, 0., -0.938),
-                    vec3(2.592 * scale, 8.314 * scale, 1.598),
-                    GRANITE,
-                );
+            let sill = front.shifted(vec3(-4.201 * scale, 0., -0.434 * scale), 0.);
+            let foot = sill.origin;
+            let gap = foot.z - ground(foot.x, foot.y);
+            // The keeper's cottage sits high above a wave-scoured shelf.
+            // Let the already modelled three steps continue down to it.
+            if gap > 0.23 {
+                let depth = gap + 1.23;
+                for (offset, width, run) in [(1.568, 8.514, 3.126), (3.667, 2.489, 1.121)] {
+                    front.box_at(
+                        s,
+                        vec3(-offset * scale, 0., -0.44 * scale - depth * 0.5),
+                        vec3(run * scale, width * scale, depth + 0.013),
+                        GRANITE,
+                    );
+                }
+                Self::stair(sill, s, (gap * 1.383).clamp(0.86, 3.751), 2.436 * scale);
             }
             return;
         }
@@ -213,24 +221,23 @@ impl House {
         front.trim(s, vec3(-0.136, 0., 2.22), vec3(0.269, 1.412, 0.067), ZINC);
         let uphill = (12..=18).contains(&self.serial);
         if !uphill && self.serial % 3 != 1 {
-            porch(s, front, false);
+            let sill = porch(s, front);
             self.braces(s);
             for side in [-1., 1.] {
-                for (x, y, top) in [(-1.746, 1.591, -0.241), (-2.653, 0.683, -0.462)] {
-                    let p = vec3(x, side * y, top);
-                    let at = front.at(p);
-                    let drop = (at.z - ground(at.x, at.y) + 0.14).max(0.06);
-                    front.box_at(
-                        s,
-                        p - 0.5 * drop * Vec3::Z,
-                        vec3(0.214, 0.215, drop),
-                        GRANITE,
-                    );
-                }
+                let p = vec3(-1.746, side * 1.591, -0.241);
+                let at = front.at(p);
+                let drop = (at.z - ground(at.x, at.y) + 0.14).max(0.06);
+                front.box_at(
+                    s,
+                    p - 0.5 * drop * Vec3::Z,
+                    vec3(0.214, 0.215, drop),
+                    GRANITE,
+                );
             }
+            Self::stair(sill, s, if self.serial >= 21 { 2.567 } else { 0.931 }, 1.62);
         } else {
             if uphill || self.serial >= 21 {
-                self.stair(s, if uphill { 3.218 } else { 1.982 }, 1.893);
+                Self::stair(front, s, if uphill { 3.218 } else { 1.982 }, 1.893);
             } else {
                 for i in 0..=2u16 {
                     let n = f32::from(i);

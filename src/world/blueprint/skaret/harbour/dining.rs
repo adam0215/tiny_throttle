@@ -1,89 +1,39 @@
 use super::*;
 
-pub(in super::super) fn bench(s: &mut Scene, at: Site) {
-    for x in [-0.704, 0.704] {
-        at.box_at(s, vec3(x, 0., 0.219), vec3(0.084, 0.477, 0.437), IRON);
-        at.trim(s, vec3(x, 0.231, 0.63), vec3(0.083, 0.08, 0.628), IRON);
-    }
-    for i in -1i16..=1 {
-        let n = f32::from(i);
-        at.trim(
-            s,
-            vec3(0., 0.167 * n, 0.447),
-            vec3(1.913, 0.152, 0.063),
-            WOOD,
-        );
-        at.trim(
-            s,
-            vec3(0., 0.18, 0.786 + n * 0.153),
-            vec3(1.913, 0.042, 0.135),
-            WOOD,
-        );
-    }
+use crate::world::mesh::asset;
+
+pub(super) fn bench(s: &mut Scene, at: Site) {
+    at.model(s, asset::BANK_ID, vec3(0., 0.016_189, 0.));
 }
 
 fn table(s: &mut Scene, at: Site, canopy: Option<Paint>) {
     if let Some([r, g, b, _]) = canopy {
-        use crate::world::mesh::asset::{PARASOL, PARASOL_ID, variant};
-        let size = Vec3::from_array(PARASOL.pack.size);
-        variant(
+        let size = Vec3::from_array(asset::PARASOL.pack.size);
+        asset::variant(
             s,
-            PARASOL_ID,
+            asset::PARASOL_ID,
             at.at(Vec3::Z * size.z * 0.5),
             size,
             at.yaw,
             Some([r, g, b, 8.]),
         );
-        return;
-    }
-    at.pile(s, Vec3::ZERO, 0.729 * Vec3::Z, 0.078, SLATE);
-    at.pile(s, 0.713 * Vec3::Z, 0.778 * Vec3::Z, 1.161, WOOD);
-    for angle in [0., PI, FRAC_PI_2, -FRAC_PI_2] {
-        let chair = at.shifted(Vec3::ZERO, angle);
-        chair.trim(s, vec3(0.83, 0., 0.446), vec3(0.426, 0.42, 0.061), PINE);
-        chair.trim(s, vec3(1.026, 0., 0.752), vec3(0.054, 0.43, 0.207), PINE);
-        for sign in [-1., 1.] {
-            let foot = vec3(0.643, sign * 0.155, 0.);
-            chair.rod(s, foot, foot.with_z(0.434), 0.032, IRON);
-            chair.rod(
-                s,
-                foot.with_x(1.021),
-                vec3(1.021, foot.y, 0.733),
-                0.032,
-                IRON,
-            );
-        }
-    }
-    at.rod(
-        s,
-        vec3(0.13, 0.08, 0.77),
-        vec3(0.13, 0.08, 1.037),
-        0.119,
-        GLASS,
-    );
-    for y in [-0.261, 0.244] {
-        at.rod(s, vec3(0.214, y, 0.777), vec3(0.214, y, 0.906), 0.093, LIME);
+    } else {
+        at.model(s, asset::BORD_ID, vec3(0.061_668, 0.019_415, 0.));
     }
 }
 
 fn ice_cream(s: &mut Scene) {
     let stand = Site::new(vec3(-60., 12.997, 2.213), -0.081);
-    stand.model(
-        s,
-        crate::world::mesh::asset::KIOSK_ID,
-        vec3(0., -0.393_097, -0.0005),
-    );
+    stand.model(s, asset::KIOSK_ID, vec3(0., -0.393_097, -0.0005));
 }
 
 pub(super) fn terrace(s: &mut Scene) {
     ice_cream(s);
     let at = Site::new(vec3(40., -2.689, 1.8), 0.);
     jetty(s, at, 16.56, 15.248, 4);
-    use crate::world::mesh::asset::{PAVILION_ID, on_base};
     // The scalloped awning projects toward the sea. Align the actual
     // doorway with the aisle, independent of the total fabric overhang.
-    let base = at.at(vec3(0., 3.642 - 0.761_086, 0.));
-    on_base(s, PAVILION_ID, base, Vec3::ONE, at.yaw);
+    at.model(s, asset::PAVILION_ID, vec3(0., 3.642 - 0.761_086, 0.));
     for (x, y, angle, shade) in [
         (-5.58, -5.11, 0.1, Some(RED)),
         (-1.889, -5.18, 0.491, None),
