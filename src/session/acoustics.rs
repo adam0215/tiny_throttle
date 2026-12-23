@@ -2,7 +2,7 @@
 //! arrivals, room statistics and voice gains crosses to the audio clock.
 mod water;
 use crate::world::{Place, View};
-use frottle_flight::Course;
+use frottle_flight::{ContactMaterial, Course};
 use frottle_workers::{Ambient, Reflection, SoundField};
 use glam::Vec3;
 
@@ -67,7 +67,7 @@ impl Ear {
         mask
     }
 
-    fn reflect(self, p: Vec3, distance: f32, course: Course<'_>) -> Reflection {
+    fn reflect(self, p: Vec3, distance: f32, return_gain: f32, course: Course<'_>) -> Reflection {
         const SPEED_MPS: f32 = 343.;
         let length = distance + self.at.distance(p);
         let direct = self.at.distance(self.quad);
@@ -83,7 +83,7 @@ impl Ear {
         };
         let behind = (-self.ahead.dot((p - self.at).normalize_or_zero())).max(0.);
         let fade = 1. - (excess / (SPEED_MPS * 0.154)).powi(2);
-        let level = 0.055 * exposed * fade / (1. + length * 0.057);
+        let level = 0.146 * return_gain * exposed * fade / (1. + length * 0.036);
         Reflection {
             delay_s: (excess / SPEED_MPS).max(0.0002),
             gain: self.pan(p, level),
@@ -92,7 +92,7 @@ impl Ear {
     }
 
     fn survey(self, field: &mut SoundField, course: Course<'_>, motors: bool) {
-        const REACH: f32 = 40.;
+        const REACH: f32 = 48.;
         // An ambience capture has no aircraft. Excite the local impulse
         // response at the microphone rather than the gallery's body matrix.
         let source = if motors {
@@ -112,13 +112,14 @@ impl Ear {
             Vec3::Z,
             Vec3::NEG_Z,
         ];
-        let mut count = 0.;
+        let mut count = 0_f32;
         let mut total = 0.;
-        let mut sides = 0.;
+        let mut sides = 0_f32;
         let mut covered = 0.;
+        let mut absorption = 0.;
         for (tap, axis) in field.reflections.iter_mut().zip(axes) {
             let ray = axis * REACH;
-            let hit = course.clearance(origin.into(), (origin + ray).into(), 0.);
+            let (hit, material) = course.acoustic_ray(origin.into(), (origin + ray).into());
             if hit <= 0. || hit >= 1. {
                 continue;
             }
@@ -127,32 +128,54 @@ impl Ear {
             if axis.z == 0. {
                 sides += 0.25;
             } else if axis.z > 0. {
-                covered += 0.28;
+                covered += 0.2;
             }
-            *tap = source.reflect(origin + ray * hit, hit * REACH, course);
+            let gain = match material {
+                ContactMaterial::Metal | ContactMaterial::Glass => 1.1,
+                ContactMaterial::Hard => 1.,
+                ContactMaterial::Wood => 0.73,
+                ContactMaterial::Soft => 0.28,
+            };
+            absorption += (1_f32 - gain).max(0.);
+            *tap = source.reflect(origin + ray * hit, hit * REACH, gain, course);
         }
-        // Coverage of the upper hemisphere separates a roofed shed from
-        // a single bridge girder. Vertical walls alone can return strong
-        // early echoes in an otherwise open dry dock.
-        if sides > 0. || covered > 0. {
-            for dx in [-0.5, 0.5] {
-                for dy in [-0.5, 0.5] {
-                    let axis = Vec3::new(dx, dy, std::f32::consts::FRAC_1_SQRT_2);
-                    let end = self.at + axis * REACH;
-                    let hit = course.clearance(self.at.into(), end.into(), 0.);
-                    if hit > 0. && hit < 1. {
-                        covered += 0.18;
+        // Aligned doors and open skylights can let all five axial rays
+        // escape. Sample the roof independently, then fill missing lateral
+        // information with oblique paths through the upper wall panels.
+        for x in [-1., 1.] {
+            for y in [-1., 1.] {
+                let ray = Vec3::new(0.39 * x, 0.44 * y, 0.81) * REACH;
+                let (t, _) = course.acoustic_ray(self.at.into(), (self.at + ray).into());
+                if t > 0. && t < 1. {
+                    covered += 0.2;
+                }
+            }
+        }
+        if covered > 0. && sides < 0.75 {
+            for x in [-1., 1.] {
+                for y in [-1., 1.] {
+                    let ray = Vec3::new(0.62 * x, 0.72 * y, 0.31) * REACH;
+                    let (t, _) = course.acoustic_ray(origin.into(), (origin + ray).into());
+                    if t > 0. && t < 1. {
+                        sides += 0.16;
+                        count += 1.;
+                        total += t * ray.length();
                     }
                 }
             }
         }
+        let hardness = 1. - absorption / count.max(1.);
         let span = if count > 0. { 2. * total / count } else { 0. };
         let direct = if motors && self.quad.distance_squared(self.at) > 0.04 {
             self.obstruction(self.quad, course)
         } else {
             0.
         };
-        field.room(covered * (0.17 + 0.83 * sides), span, direct);
+        field.room(
+            covered * (0.21 + 0.79 * (sides / 0.64).min(1.)) * hardness,
+            span,
+            direct,
+        );
     }
 
     fn place(
@@ -263,6 +286,22 @@ mod tests {
             wind: [0.; 2],
             splash: None,
         }
+    }
+
+    #[test]
+    fn plate_shop_surrounds_the_listener_but_the_open_quay_does_not() {
+        let site = crate::world::TestSite::for_place(Place::Varvet);
+        let sample = |at: [f32; 3]| {
+            let mut field = SoundField::default();
+            Ear::from(&view(at.into(), Vec3::NEG_X)).survey(&mut field, site.course(), true);
+            field.enclosure()
+        };
+        for point in [[-29., 20., 11.], [-21.39, 27.14, 11.49], [-32., 15., 9.]] {
+            let room = sample(point);
+            assert!(room > 0.7, "{point:?} {room}");
+        }
+        assert!(sample([-56., 18., 7.68]) < 0.3);
+        assert!(sample([-88., -9., 12.]) < 0.1);
     }
 
     #[test]

@@ -17,6 +17,7 @@ pub struct Quad {
     pid: Controller,
     motors: Motors,
     crashed: bool,
+    solid: crate::SurfaceContact,
     impact: f32,
     water_impact: f32,
     elapsed: Duration,
@@ -49,6 +50,7 @@ impl Quad {
             pid: Controller::default(),
             motors: Motors::default(),
             crashed: false,
+            solid: crate::SurfaceContact::default(),
             impact: 0.,
             water_impact: 0.,
             elapsed: Duration::ZERO,
@@ -144,6 +146,7 @@ impl Quad {
         self.body.position += old_offset - self.body.orientation * Freestyle::CENTRE_M;
         self.omega += delta;
         let contacts = resolve_course(&mut self.body, start, course);
+        self.solid = contacts.solid;
         self.impact = contacts.impact;
         self.water_impact = contacts.water.unwrap_or(0.);
         self.crashed |= self.impact >= CRASH_MPS || contacts.water.is_some();
@@ -189,6 +192,10 @@ impl Quad {
 
     pub fn crashed(&self) -> bool {
         self.crashed
+    }
+
+    pub fn surface_contact(&self) -> crate::SurfaceContact {
+        self.solid
     }
 
     /// Highest approach speed along a contact normal during the last tick.

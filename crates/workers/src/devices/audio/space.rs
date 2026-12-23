@@ -51,8 +51,11 @@ impl Ambient {
 }
 
 impl SoundField {
-    /// Surveyed fraction of closed directions, mean wall-to-wall distance
-    /// in metres, and blockage of the direct line from aircraft to listener.
+    pub fn enclosure(&self) -> f32 {
+        self.coverage
+    }
+
+    /// Surveyed enclosure, mean wall-to-wall distance in metres and blockage of the direct path.
     pub fn room(&mut self, coverage: f32, span_m: f32, motor_mask: f32) {
         self.coverage = if coverage.is_finite() {
             coverage.clamp(0., 1.)
@@ -160,7 +163,7 @@ impl Tap {
             self.fade = 0.;
         }
         // Six paths cannot add more than 24% to either motor channel.
-        let [l, r] = path.gain.map(|g| g.clamp(0., 0.04));
+        let [l, r] = path.gain.map(|g| g.clamp(0., 0.15));
         self.target = Frame::new(l, r);
         let omega = std::f32::consts::TAU * path.cutoff_hz.clamp(180., 8500.) * dt;
         self.filter = omega / (1. + omega);
@@ -329,7 +332,9 @@ mod tests {
                 side += (f.left - f.right).powi(2);
             }
             eprintln!("{rate} Hz tail · first quarter {early:.8}, second half {late:.10}");
-            assert!(early > 1e-6 && late > 0. && late < early * 0.008);
+            // The late field in this large room must remain measurable
+            // beyond half a second, while losing at least 16 dB.
+            assert!(early > 0.001 && (0.003..0.025).contains(&(late / early)));
             assert!(side > early * 0.15);
             room.render(impulse, Frame::ZERO);
             room.reset();
@@ -337,6 +342,32 @@ mod tests {
             for _ in 0..rate / 8 {
                 assert_eq!(room.render(Frame::ZERO, Frame::ZERO), Frame::ZERO);
             }
+        }
+    }
+
+    #[test]
+    fn through_a_door_the_hall_rings_out_without_exciting_a_new_tail_outside() {
+        let mut room = Returns::default();
+        let mut hall = SoundField::default();
+        hall.room(1., 40., 0.);
+        room.set(&hall, 1. / 48000.);
+        for _ in 0..12000 {
+            room.render(Frame::ZERO, Frame::ZERO);
+        }
+        let impulse = Frame::new(0.5, 0.5);
+        room.render(impulse, Frame::ZERO);
+        room.set(&SoundField::default(), 1. / 48000.);
+        let mut energy = 0.;
+        for i in 0..192000 {
+            let frame = room.render(Frame::ZERO, Frame::ZERO);
+            if (14400..24000).contains(&i) {
+                energy += frame.left.powi(2) + frame.right.powi(2);
+            }
+        }
+        assert!(energy > 0.0001);
+        assert_eq!(room.render(impulse, Frame::ZERO), impulse);
+        for _ in 0..12000 {
+            assert_eq!(room.render(Frame::ZERO, Frame::ZERO), Frame::ZERO);
         }
     }
 

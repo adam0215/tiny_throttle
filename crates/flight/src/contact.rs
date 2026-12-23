@@ -1,7 +1,7 @@
 //! Continuous contact against the blueprint solids and the infinite ground.
 use glam::{Quat, Vec3};
 
-use crate::{Body, Course, Fixture, Freestyle, STEP, WaterField};
+use crate::{Body, ContactMaterial, Course, Fixture, Freestyle, STEP, WaterField};
 
 #[derive(Clone, Copy, Debug)]
 pub struct Obstacle {
@@ -226,6 +226,23 @@ impl Course<'_> {
 
     /// Camera boom sweep, also useful for acoustic visibility.
     pub fn clearance(self, from: [f32; 3], to: [f32; 3], radius: f32) -> f32 {
+        self.trace(from, to, radius, false).0
+    }
+
+    /// Ignore fixtures enclosing the microphone, which otherwise mask all
+    /// further reflections when a gallery camera overlaps a detail.
+    pub fn acoustic_ray(self, from: [f32; 3], to: [f32; 3]) -> (f32, ContactMaterial) {
+        self.trace(from, to, 0., true)
+    }
+
+    fn trace(
+        self,
+        from: [f32; 3],
+        to: [f32; 3],
+        radius: f32,
+        acoustic: bool,
+    ) -> (f32, ContactMaterial) {
+        let mut material = ContactMaterial::Hard;
         let p = Vec3::from_array(from);
         let q = Vec3::from_array(to);
         let delta = q - p;
@@ -238,31 +255,48 @@ impl Course<'_> {
                 Vec3::from_array(b.min) - pad,
                 Vec3::from_array(b.max) + pad,
                 Boundary::Closed,
-            ) {
+            ) && (!acoustic || hit.time > 0.)
+            {
                 t = t.min(hit.time);
             }
         }
         self.nearby(p.min(q) - pad, p.max(q) + pad, |part| {
-            if let Some(hit) = part.sweep(p, delta, pad, pad, Boundary::Closed) {
-                t = t.min(hit.time);
+            if let Some(hit) = part.sweep(p, delta, pad, pad, Boundary::Closed)
+                && hit.time < t
+                && (!acoustic || hit.time > 0.)
+            {
+                t = hit.time;
+                material = part.material;
             }
         });
         let p = p - Vec3::Z * radius;
         if let Some(terrain) = self.terrain {
-            t = terrain.clearance(p, delta, t);
+            let ground = terrain.clearance(p, delta, t);
+            if ground < t {
+                material = ContactMaterial::Soft;
+                t = ground;
+            }
         }
         if let Some(water) = self.water {
-            return water.clearance(p, delta, t);
+            let surface = water.clearance(p, delta, t);
+            return (
+                surface,
+                if surface < t {
+                    ContactMaterial::Hard
+                } else {
+                    material
+                },
+            );
         }
         if self.sea || self.terrain.is_none() {
             if p.z < 0. {
-                return 0.;
+                return (0., ContactMaterial::Hard);
             }
             if p.z + t * delta.z < 0. {
-                return -p.z / delta.z;
+                return (-p.z / delta.z, ContactMaterial::Hard);
             }
         }
-        t
+        (t, material)
     }
 }
 
@@ -357,8 +391,17 @@ impl Hit {
     }
 }
 
+/// Speeds immediately before friction, resolved against the solid face.
+#[derive(Clone, Copy, Default, Debug)]
+pub struct SurfaceContact {
+    pub normal_mps: f32,
+    pub slide_mps: f32,
+    pub material: ContactMaterial,
+}
+
 #[derive(Default)]
 pub(super) struct Contacts {
+    pub solid: SurfaceContact,
     pub impact: f32,
     pub water: Option<f32>,
 }
@@ -441,12 +484,18 @@ pub(super) fn resolve_course(body: &mut Body, start: Vec3, course: Course<'_>) -
         let end = position + delta;
         let low = position.min(end) - below;
         let high = position.max(end) + above;
+        let mut material = if course.terrain.is_some() {
+            ContactMaterial::Soft
+        } else {
+            ContactMaterial::Hard
+        };
         let mut first = Hit::ground(position, delta, body.orientation, course, low, high);
         course.nearby(low, high, |part| {
             let (under, over) = extents(part.inverse * body.orientation);
             if let Some(hit) = part.sweep(position, delta, under, over, Boundary::Interior)
                 && first.as_ref().is_none_or(|old| hit.time < old.time)
             {
+                material = part.material;
                 first = Some(hit);
             }
         });
@@ -464,6 +513,7 @@ pub(super) fn resolve_course(body: &mut Body, start: Vec3, course: Course<'_>) -
                 Boundary::Interior,
             ) && first.as_ref().is_none_or(|old| hit.time < old.time)
             {
+                material = ContactMaterial::Hard;
                 first = Some(hit);
             }
         }
@@ -497,7 +547,15 @@ pub(super) fn resolve_course(body: &mut Body, start: Vec3, course: Course<'_>) -
             delta = body.velocity * dt;
             continue;
         }
-        let friction = (FRICTION * incoming / body.velocity.length().max(1e-5)).min(1.);
+        let slide_mps = body.velocity.length();
+        if incoming > contacts.solid.normal_mps {
+            contacts.solid = SurfaceContact {
+                normal_mps: incoming,
+                slide_mps,
+                material,
+            };
+        }
+        let friction = (FRICTION * incoming / slide_mps.max(1e-5)).min(1.);
         body.velocity *= 1. - friction;
         delta = (delta - n * delta.dot(n).min(0.)) * ((1. - hit.time) * (1. - friction));
     }

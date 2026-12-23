@@ -3,8 +3,19 @@
 use crate::{Obstacle, WaterField, WaterSample};
 use glam::{Quat, Vec2, Vec3};
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ContactMaterial {
+    #[default]
+    Hard,
+    Metal,
+    Wood,
+    Glass,
+    Soft,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Fixture {
+    pub(crate) material: ContactMaterial,
     pub(crate) min: Vec3,
     pub(crate) max: Vec3,
     pub(crate) origin: Vec3,
@@ -40,7 +51,14 @@ impl Fixture {
             half,
             inverse: q.conjugate(),
             round: cylinder,
+            material: ContactMaterial::Hard,
         })
+    }
+
+    #[must_use]
+    pub fn with_material(mut self, material: ContactMaterial) -> Self {
+        self.material = material;
+        self
     }
 
     pub fn bounds(self) -> Obstacle {
@@ -362,7 +380,9 @@ mod replays {
     #[test]
     fn slide_along_an_oblique_railing_preserves_tangent_velocity() -> Result<(), &'static str> {
         let q = Quat::from_rotation_z(0.61);
-        let post = Fixture::new([0., 0., 5.], [0.2, 12., 1.], q.into(), false).ok_or("rail")?;
+        let post = Fixture::new([0., 0., 5.], [0.2, 12., 1.], q.into(), false)
+            .ok_or("rail")?
+            .with_material(ContactMaterial::Metal);
         let course = Course {
             parts: &[post],
             ..Course::default()
@@ -370,10 +390,18 @@ mod replays {
         let p = q * Vec3::new(-0.26, 0., 5.);
         let v = q * Vec3::new(1., 32., 0.);
         let mut quad = Quad::from_body(Body::new(p.into(), v.into()).ok_or("state")?);
+        let (_, material) = course.acoustic_ray(p.into(), [0., 0., 5.]);
+        assert_eq!(material, ContactMaterial::Metal);
         let mut impact = 0_f32;
         for _ in 0..10 {
             quad.step_in(Input::default(), &Tune::default(), course);
-            impact = impact.max(quad.impact_mps());
+            if quad.impact_mps() > impact {
+                let contact = quad.surface_contact();
+                assert_eq!(contact.material, ContactMaterial::Metal);
+                assert!((31. ..33.).contains(&contact.slide_mps));
+                assert_eq!(contact.normal_mps, quad.impact_mps());
+                impact = quad.impact_mps();
+            }
         }
         let velocity = q.conjugate() * Vec3::from_array(quad.velocity_mps());
         assert!((0.7..1.3).contains(&impact), "{impact}");

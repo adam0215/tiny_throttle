@@ -555,6 +555,7 @@ impl Site {
                 }
             }
         }
+        assign_materials(scene, &mut parts);
         parts.sort_unstable_by_key(|f| {
             let b = f.bounds();
             let [x, y, z] = ((Vec3::from_array(b.min) + Vec3::from_array(b.max)) / 16.)
@@ -611,3 +612,31 @@ impl Site {
 #[cfg(test)]
 #[path = "places/tests.rs"]
 mod tests;
+
+// Join the collision proxies to their visible finish once, after group
+// transforms and Studio edits. Only index colliders, never decorative trim.
+fn assign_materials(scene: &Scene, parts: &mut [Fixture]) {
+    use frottle_flight::ContactMaterial;
+    use std::collections::HashMap;
+    let key = |center: Vec3, size: Vec3| {
+        let mm = |v: Vec3| (v * 1000.).round().as_ivec3();
+        (mm(center), mm(size))
+    };
+    let mut lookup = HashMap::with_capacity(parts.len());
+    for part in parts {
+        let (center, size, _, _) = part.pose();
+        lookup.insert(key(center.into(), size.into()), part);
+    }
+    for surface in scene.batch.surfaces() {
+        let material = match surface.paint[3] {
+            3. | 5. | 10. | 19. => ContactMaterial::Metal,
+            17. | 26. => ContactMaterial::Wood,
+            15. | 29. => ContactMaterial::Glass,
+            7. | 22. | 27. => ContactMaterial::Soft,
+            _ => continue,
+        };
+        if let Some(part) = lookup.get_mut(&key(surface.center, surface.size)) {
+            **part = part.with_material(material);
+        }
+    }
+}

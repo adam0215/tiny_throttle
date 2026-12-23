@@ -47,7 +47,7 @@ impl Path {
             self.length = n;
         }
         // Each line loses 60 dB after rt60 seconds at low frequencies.
-        self.target = (-6.907755 * dt * n as f32 / rt60).exp().min(0.916);
+        self.target = (-6.907755 * dt * n as f32 / rt60).exp().min(0.97);
     }
 
     fn read(&mut self, pole: f32) -> f32 {
@@ -60,7 +60,12 @@ impl Path {
         self.low
     }
 
-    fn write(&mut self, input: f32, feedback: f32, ramp: f32) {
+    fn write(&mut self, input: f32, feedback: f32, attack: f32, release: f32) {
+        let ramp = if self.target < self.decay {
+            release
+        } else {
+            attack
+        };
         self.decay += ramp * (self.target - self.decay);
         if let Some(slot) = self.samples.get_mut(self.cursor) {
             *slot = input + self.decay * feedback;
@@ -80,6 +85,8 @@ pub(super) struct Room {
     target: f32,
     ramp: f32,
     pole: f32,
+    release: f32,
+    tail: f32,
 }
 
 impl Room {
@@ -88,19 +95,22 @@ impl Room {
             path.clear();
         }
         self.gain = 0.;
+        self.tail = 0.;
         self.target = 0.;
     }
 
     pub(super) fn set(&mut self, coverage: f32, span: f32, dt: f32) {
-        if coverage == 0. && self.gain == 0. {
-            self.target = 0.;
+        // Fade excitation at the doorway. Previously reflected sound
+        // keeps travelling with the hall's absorption after we leave.
+        let scale = (span / 30.).min(1.);
+        self.target = coverage * (0.11 + 0.24 * scale);
+        self.ramp = (dt / 0.034).min(1.);
+        if coverage == 0. {
             return;
         }
-        let scale = (span / 30.).min(1.);
-        let rt60 = 0.19 + coverage * (0.193 + 0.62 * scale);
-        self.target = coverage * (0.091 + 0.038 * scale);
-        self.ramp = (dt / 0.074).min(1.);
-        self.pole = 1. - (-dt * std::f32::consts::TAU * (4120. - scale * 1310.)).exp();
+        let rt60 = 0.18 + coverage * (0.26 + 2.19 * scale);
+        self.release = (dt / 0.65).min(1.);
+        self.pole = 1. - (-dt * std::f32::consts::TAU * (4900. + scale * 2600.)).exp();
         // Unequal, prime lengths at 48 kHz. At a different sample rate
         // change the number of samples rather than the size of the room.
         for (path, n) in self.paths.iter_mut().zip([859., 1151., 1429., 1879.]) {
@@ -109,14 +119,18 @@ impl Room {
     }
 
     pub(super) fn sample(&mut self, input: f32) -> Frame {
-        if self.gain == 0. && self.target == 0. {
+        if self.target > 0. {
+            self.tail = 1.;
+        } else if self.tail == 0. {
             return Frame::ZERO;
+        } else {
+            self.tail -= self.tail * self.release;
+            if self.tail < 0.004 {
+                self.clear();
+                return Frame::ZERO;
+            }
         }
         self.gain += (self.target - self.gain) * self.ramp;
-        if self.target == 0. && self.gain < 1e-5 {
-            self.clear();
-            return Frame::ZERO;
-        }
         let [a, b, c, d] = &mut self.paths;
         let l = a.read(self.pole);
         let r = b.read(self.pole);
@@ -125,11 +139,11 @@ impl Room {
         // Orthogonal Householder scattering. Together with a feedback
         // coefficient below one per path the tail always loses energy.
         let sum = 0.5 * (l + r + u + v);
-        let send = 0.5 * input;
-        a.write(send, sum - l, self.ramp);
-        b.write(-send, sum - r, self.ramp);
-        c.write(send, sum - u, self.ramp);
-        d.write(send, sum - v, self.ramp);
-        Frame::new(l + u - r - v, l + r + v - u) * (0.5 * self.gain)
+        let send = 0.5 * input * self.gain;
+        a.write(send, sum - l, self.ramp, self.release);
+        b.write(-send, sum - r, self.ramp, self.release);
+        c.write(send, sum - u, self.ramp, self.release);
+        d.write(send, sum - v, self.ramp, self.release);
+        Frame::new(l + u - r - v, l + r + v - u) * 0.5
     }
 }
