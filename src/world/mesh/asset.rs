@@ -77,6 +77,8 @@ catalog! {
     BANK, BANK_ID, Parksoffa, "bank";
     BORD, BORD_ID, Kafebord, "bord";
     LYKTA, LYKTA_ID, Lykta, "lykta";
+    WELDER, WELDER_ID, Welder, "welder";
+    WINCH, WINCH_ID, Winch, "winch";
 }
 
 pub(super) fn part(model: u16, group: u16) -> Option<&'static Part> {

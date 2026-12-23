@@ -68,6 +68,19 @@ The [gantry legs](stanchion.py) seat on the central pivots. A single [castellate
 
 The [steel fanlight](fanlight.py) uses a mix of fixed panes and tilting hoppers. The [machinery house](enginehouse.py) carries the generators, radiator shutters and exhausts on both types of crane. Check their fittings with `--gallery fanlight` and `--gallery machinery`.
 
+The [operator stations](operators.py) share a suspension seat and controls between the crane cab and the two wheelhouses. Rebuild `cabin`, `launch` and `workboat` together after changing the station. The transparent shells use a single layer of glazing without top and bottom caps.
+
+The [wire-feed cart](welder.py) stands beside the rolled steel. The [drum winch](winch.py) sits on the old slipway. The lowest point of each tyre and the bedplate set the respective floor datums. Check both installations and the passage between the workbenches in Studio or through the gallery.
+
+```sh
+for part in welder winch; do
+    python3 "art/$part.py"
+    scripts/compile-model "target/$part.glb" "art/$part.fmp"
+    TT_WORLD=varvet cargo fly --gallery "$part"
+done
+TT_WORLD=varvet cargo fly --gallery joinery
+```
+
 ## Skäret village
 
 The [chapel](chapel.py) takes its origin at the nave floor. The stone turn

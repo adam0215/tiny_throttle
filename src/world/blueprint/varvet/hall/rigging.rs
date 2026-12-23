@@ -149,4 +149,13 @@ pub(super) fn stock(s: &mut Scene) {
     }
     rolled_beams(s, 1.7, 5.54, 0.051, 2);
     rolled_beams(s, 47.83, 7.61, -0.135, 3);
+    for (x, y, yaw) in [(-14.73, 32.61, -1.865), (42.12, 8.19, 0.446)] {
+        asset::on_base(
+            s,
+            asset::WELDER_ID,
+            vec3(x, y, 7.),
+            Vec3::ONE,
+            Quat::from_rotation_z(yaw),
+        );
+    }
 }

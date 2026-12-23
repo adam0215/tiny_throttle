@@ -24,6 +24,15 @@ pub(super) fn build(s: &mut Scene) {
             gable(s, x);
         }
         lifting_rail(s);
+        for (x, y, angle) in [(41., -4.83, 0.18), (16.71, 5.62, -1.578)] {
+            asset::on_base(
+                s,
+                asset::WINCH_ID,
+                vec3(x, y, 1.99),
+                Vec3::ONE,
+                Quat::from_rotation_z(angle),
+            );
+        }
         launch(s);
     });
 }
