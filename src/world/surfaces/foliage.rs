@@ -19,9 +19,11 @@ pub(super) fn mask(layer: u32) -> Vec<[u8; 4]> {
     match layer {
         5 => m.broadleaf(),
         6 => m.spruce(),
-        7 => m.grass(),
+        7 => m.grass(0),
         9 => m.tree(false),
         10 => m.tree(true),
+        12 => m.grass(7),
+        13 => m.herbs(),
         _ => unreachable!("foliage layer"),
     }
     m.pixels
@@ -179,40 +181,65 @@ impl Mask {
         }
     }
 
-    fn grass(&mut self) {
-        // The stems behind the fan only show their seed heads above the
-        // leaves. Stagger the pairs so a close pass resolves each spikelet.
-        for i in 0..6u16 {
-            let x = 128. + vary(i + 56) * 102.;
+    fn grass(&mut self, heads: u16) {
+        for i in 0..heads {
+            let x = 128. + vary(i + 56) * 92.;
             let root = vec2(x, -7.);
-            let tip = vec2(x + vary(i + 33) * 36., 214. + vary(i + 12) * 33.);
+            let tip = vec2(x + vary(i + 33) * 31., 215. + vary(i + 12) * 27.);
             let stem = (tip - root).normalize();
-            self.stroke(root, tip, 2.37, 0.694, false);
-            for j in 0..12u16 {
-                let base = tip - stem * (f32::from(j) * 2.519 + 5.61);
+            self.stroke(root, tip, 1.65, 0.634, false);
+            for j in 0..11u16 {
+                let t = f32::from(j) / 11.;
+                let base = tip - stem * (t * 35. + 2.64);
                 let wing = if j % 2 == 0 { -1. } else { 1. };
-                let grain = base + stem * 8.86 + stem.perp() * wing * 3.987;
-                self.stroke(base, grain, 1.857, 0.889 + 0.103 * vary(j), true);
+                let grain =
+                    base + stem * (8.57 + 3.173 * t) + stem.perp() * wing * (1.29 + t * 5.37);
+                self.stroke(base, grain, 1.41, 0.789 + 0.102 * vary(j + i), true);
             }
         }
-        for i in 0..45u16 {
-            let x = vary(i);
-            let start = vec2(128. + x * 93., -23.);
-            let bend = vec2(24. * vary(i + 11) + 22. * x, 0.);
-            let delta = vec2(22. * vary(i + 83), 180. + 73. * vary(i + 31));
-            let w = 3.11 + 1.47 * vary(i + 4);
-            let shade = 0.723 + 0.19 * vary(i + 2);
+        let count = if heads == 0 { 54 } else { 37 };
+        for i in 0..count {
+            let x = vary(i + heads * 13);
+            let start = vec2(128. + x * 77., -19.);
+            let bend = vec2(39. * vary(i + 11) + 32. * x, -60. * x.abs());
+            let delta = vec2(16. * vary(i + 83), 209. + 59. * vary(i + 31));
+            let w = 3.29 + 1.47 * vary(i + 4);
+            let shade = 0.706 + 0.224 * vary(i + 2);
             let point = |t: f32| start + delta * t + bend * t * t;
             for k in 0..5u16 {
                 let f = f32::from(k) * 0.2;
                 self.stroke(
                     point(f),
-                    point(f + 0.202),
-                    w * (1. - f * 0.94),
+                    point(f + 0.209),
+                    w * (1. - f * 0.973),
                     shade * (0.73 + f * 0.42),
                     false,
                 );
             }
+        }
+    }
+
+    fn herbs(&mut self) {
+        for i in 0..22u16 {
+            let x = vary(i + 83);
+            let root = vec2(128. + x * 51., -7.);
+            let tip = vec2(128. + x * 106., 156. + 54. * vary(i + 13));
+            self.stroke(root, tip, 2.43, 0.523, false);
+            let up = (tip - root).normalize();
+            for j in 0..7u16 {
+                let t = f32::from(j) / 7.;
+                let sign = if j % 2 == 0 { -1. } else { 1. };
+                let node = root.lerp(tip, t);
+                let reach = up * (23. + 14. * vary(i * 7 + j)) + up.perp() * sign * (34. - t * 14.);
+                self.stroke(
+                    node,
+                    node + reach,
+                    6.34 + 2.97 * vary(j + 22),
+                    0.51 + t * 0.36,
+                    true,
+                );
+            }
+            self.stroke(tip - up * 15., tip + up * 23., 6.79, 0.841, true);
         }
     }
 }
@@ -221,7 +248,7 @@ impl Mask {
 mod tests {
     #[test]
     fn silhouettes_retain_gaps_and_premultiplied_edges() {
-        for layer in [5, 6, 7, 9, 10] {
+        for layer in [5, 6, 7, 9, 10, 12, 13] {
             let mask = super::mask(layer);
             let mut covered = 0.;
             for [r, g, b, a] in mask {

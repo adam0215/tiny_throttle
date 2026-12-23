@@ -81,23 +81,34 @@ fn oak(s: &mut Scene, base: Vec3, scale: f32, hue: Paint) {
     let fork = point(wind * seed.range(-0.541, 0.263) + Vec3::Z * seed.range(3.21, 4.24));
     let leader = fork + scale * (wind * seed.range(0.624, 1.385) + Vec3::Z * 2.613);
     let high = leader + scale * (direction(heading + 1.175) * 1.464 + Vec3::Z * 3.294);
-    limb(s, point(Vec3::NEG_Z * 0.294), knee, 1.671 * scale, BARK);
-    limb(s, knee, fork, 1.177 * scale, tint(BARK, 1.07));
-    limb(s, fork, leader, 0.883 * scale, tint(BARK, 0.95));
-    limb(s, leader, high, 0.534 * scale, tint(BARK, 1.13));
+    s.limb(point(Vec3::NEG_Z * 0.294), knee, 1.671 * scale, BARK);
+    s.limb(knee, fork, 1.177 * scale, tint(BARK, 1.07));
+    s.limb(fork, leader, 0.883 * scale, tint(BARK, 0.95));
+    s.limb(leader, high, 0.534 * scale, tint(BARK, 1.13));
 
     for i in 0..7u16 {
         let out = direction(heading + f32::from(i) * 2.399 + seed.range(-0.14, 0.188));
         let p = base + out * scale * seed.range(0.88, 2.073);
-        let exposed = earth(p.x, p.y) - Vec3::Z * 0.123;
-        let buttress = base.lerp(knee, seed.range(0.381, 0.804)) + out * 0.243 * scale;
-        limb(
-            s,
-            buttress,
-            exposed,
-            scale * seed.range(0.398, 0.548),
-            tint(BARK, seed.range(0.812, 1.047)),
-        );
+        let exposed = earth(p.x, p.y) - Vec3::Z * 0.075;
+        let buttress = base.lerp(knee, seed.range(0.39, 0.741)) + out * 0.281 * scale;
+        let thickness = scale * seed.range(0.469, 0.683);
+        let bark = tint(BARK, seed.range(0.812, 1.047));
+        // A broad root flares against the trunk, then bends along the turf.
+        let side = out.cross(Vec3::Z);
+        let bend = (heading + f32::from(i) * 1.974).sin();
+        let knee = base.lerp(p, 0.615) + side * scale * bend * 0.126;
+        let shoulder = earth(knee.x, knee.y) + Vec3::Z * thickness * 0.262;
+        s.limb(buttress, shoulder, thickness, bark);
+        s.limb(shoulder, exposed, thickness * 0.657, bark);
+        if i % 2 == 0 {
+            let toe = p + (out * 0.314 + side * 0.521) * scale;
+            s.limb(
+                shoulder,
+                earth(toe.x, toe.y) - Vec3::Z * 0.083,
+                thickness * 0.412,
+                bark,
+            );
+        }
     }
 
     // Stagger the forks up the leader. Broken older limbs and the youngest
@@ -126,10 +137,10 @@ fn oak(s: &mut Scene, base: Vec3, scale: f32, hue: Paint) {
                     + Vec3::Z * seed.range(-0.285, 1.812));
         let thickness = scale * seed.range(0.431, 0.641) * (1. - 0.346 * t);
         let bark = tint(BARK, seed.range(0.842, 1.141));
-        limb(s, root, elbow, thickness, bark);
-        limb(s, elbow, reach, thickness * 0.661, bark);
+        s.limb(root, elbow, thickness, bark);
+        s.limb(elbow, reach, thickness * 0.661, bark);
         let bud = reach + scale * (axis * length * 0.293 + Vec3::Z * seed.range(0.684, 2.005));
-        limb(s, reach, bud, thickness * 0.372, bark);
+        s.limb(reach, bud, thickness * 0.372, bark);
         let bloom = tint(hue, seed.range(0.81, 1.1));
         cluster(s, bud, scale * seed.range(3.152, 4.53), bloom, &mut seed);
         for sign in [-1., 1.] {
@@ -140,8 +151,7 @@ fn oak(s: &mut Scene, base: Vec3, scale: f32, hue: Paint) {
                         + Vec3::Z * seed.range(1.49, 4.193));
             let woody = elbow.lerp(reach, seed.range(0.1, 0.65));
             if seed.range(0., 1.) < 0.12 {
-                limb(
-                    s,
+                s.limb(
                     woody,
                     woody.lerp(shoot, 0.39),
                     thickness * 0.385,
@@ -149,7 +159,7 @@ fn oak(s: &mut Scene, base: Vec3, scale: f32, hue: Paint) {
                 );
                 continue;
             }
-            limb(s, woody, shoot, thickness * 0.316, bark);
+            s.limb(woody, shoot, thickness * 0.316, bark);
             let sprout = shoot
                 + scale
                     * (side * sign * seed.range(0.457, 1.176)
@@ -172,7 +182,7 @@ fn oak(s: &mut Scene, base: Vec3, scale: f32, hue: Paint) {
             + scale
                 * (direction(heading + f32::from(i) * 1.6) * seed.range(1.07, 2.822)
                     + Vec3::Z * seed.range(1.671, 3.55));
-        limb(s, high, crown, 0.244 * scale, BARK);
+        s.limb(high, crown, 0.244 * scale, BARK);
         cluster(
             s,
             crown,
@@ -208,15 +218,13 @@ fn apple(s: &mut Scene, base: Vec3, scale: f32, fruit: bool) {
         ) * scale;
     let knee =
         base.lerp(fork, 0.52) + vec3(seed.range(-0.08, 0.106), seed.range(-0.083, 0.081), 0.);
-    limb(
-        s,
+    s.limb(
         base - Vec3::Z * 0.16,
         knee + Vec3::Z * 0.061,
         0.266 * scale,
         BARK,
     );
-    limb(
-        s,
+    s.limb(
         knee,
         fork + Vec3::Z * 0.044,
         0.207 * scale,
@@ -240,8 +248,8 @@ fn apple(s: &mut Scene, base: Vec3, scale: f32, fruit: bool) {
                 * (axis * seed.range(0.378, 0.832)
                     + across * seed.range(-0.48, 0.44)
                     + Vec3::Z * seed.range(0.528, 1.546));
-        limb(s, fork, bent, 0.14 * scale, BARK);
-        limb(s, bent, top, 0.088 * scale, tint(BARK, 0.92));
+        s.limb(fork, bent, 0.14 * scale, BARK);
+        s.limb(bent, top, 0.088 * scale, tint(BARK, 0.92));
         let size = scale
             * vec3(
                 seed.range(1.71, 2.49),
@@ -271,7 +279,7 @@ fn apple(s: &mut Scene, base: Vec3, scale: f32, fruit: bool) {
             let shade = tint(BARK, seed.range(0.89, 1.27));
             let outward = base + axis * scale * seed.range(0.331, 0.686);
             let root = earth(outward.x, outward.y) - Vec3::Z * 0.089;
-            rod(s, base.lerp(knee, 0.443), root, 0.127 * scale, shade);
+            s.limb(base.lerp(knee, 0.443), root, 0.149 * scale, shade);
             if seed.range(0., 1.) > 0.24 {
                 let limb = spur - Vec3::Z * 0.394 * scale;
                 rod(s, spur, limb, 0.024, BARK);
@@ -360,7 +368,7 @@ fn windbreaks(s: &mut Scene) {
                 FIR
             };
             let trunk = if color == BIRCH { SILVER } else { BARK };
-            limb(s, foot - Vec3::Z * 0.33, tip, size * 0.033, trunk);
+            s.limb(foot - Vec3::Z * 0.33, tip, size * 0.033, trunk);
             if color == FIR {
                 let center = foot.lerp(tip, 0.662);
                 let width = size * seed.range(0.332, 0.502);

@@ -149,13 +149,7 @@ fn creek(s: &mut Scene) {
                     f32::from(j) * 0.794,
                     seed.range(2.032, 4.417),
                 );
-            limb(
-                s,
-                base - Vec3::Z * 0.29,
-                shoot,
-                seed.range(0.124, 0.271),
-                BARK,
-            );
+            s.limb(base - Vec3::Z * 0.29, shoot, seed.range(0.124, 0.271), BARK);
             s.batch.crown(
                 shoot,
                 vec3(2.231, 2.528, 3.376),

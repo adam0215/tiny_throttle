@@ -1,6 +1,6 @@
 use super::*;
 
-fn smooth(t: f32) -> f32 {
+pub(super) fn smooth(t: f32) -> f32 {
     let v = t.clamp(0., 1.);
     v * v * (3. - 2. * v)
 }
@@ -80,12 +80,20 @@ pub(super) fn elevation(x: f32, y: f32) -> f32 {
         }
     }
     let fissure = (x - 128. - 1.77 * (y * 0.125).sin()).abs();
-    if fissure < 7. && y < 32. {
-        let cut = smooth((fissure - 1.03) / 5.97) * smooth((32. - y) / 8.);
-        let weight = smooth((32. - y) / 8.);
-        height -= (height + 5.) * (weight - cut);
+    if fissure < 7. && (-64.0..32.).contains(&y) {
+        let cut = 1. - smooth((fissure - 1.03) / 5.97);
+        let weight = smooth((32. - y) / 8.) * smooth((y + 64.) / 21.);
+        height -= (height + 5.) * weight * cut;
     }
-    height.max(-5.)
+    if (91.0..136.).contains(&x) && (-129.0..-90.).contains(&y) {
+        // The keeper's yard occupies a small terrace on the western spur.
+        // Keep the entire circular footing of the beacon on rock.
+        let yard = ((x - 108.).abs() - 5.51).max((y + 109.).abs() - 7.531);
+        height += (height.clamp(11.62, 12.64) - height) * (1. - smooth(yard / 5.137));
+        let tower = (x - 121.).hypot(y + 108.);
+        height += (12.945 - height) * (1. - smooth((tower - 4.89) / 3.946));
+    }
+    village::cut(x, y, height.max(-5.))
 }
 
 /// Lichen stains follow fractures in the granite. Turf concentrates on the
@@ -109,12 +117,12 @@ pub(super) fn biome(x: f32, y: f32) -> Paint {
 pub(super) fn apple(s: &mut Scene, foot: Vec3, phase: f32) {
     let site = Site::new(foot, phase);
     let trunk = vec3(0.135, 0.076, 1.33);
-    site.pile(s, -Vec3::Z * 0.19, trunk, 0.227, TAR);
+    s.limb(site.at(-Vec3::Z * 0.19), site.at(trunk), 0.227, TAR);
     for j in 0..5u16 {
         let n = f32::from(j);
         let (sn, cs) = (n * 2.39).sin_cos();
         let limb = vec3(cs * 1.229, sn * 1.18, 2.218 + 0.219 * n);
-        site.pile(s, trunk, limb, 0.103, TAR);
+        s.limb(site.at(trunk), site.at(limb), 0.103, TAR);
         for col in [-1., 1.] {
             let at = limb + vec3(sn * 0.479 * col, cs * 0.466 * col, 0.26 + 0.288 * col);
             let hue = 0.93 + 0.17 * (n * 7. + phase + col).sin();
@@ -136,8 +144,13 @@ fn pine(s: &mut Scene, p: Vec3, height: f32, seed: f32) {
     let site = Site::new(p, seed * 0.281);
     let elbow = vec3(0.055, 0.043, 0.438) * height;
     let top = vec3(0.233 + 0.076 * seed.cos(), -0.085, 0.891) * height;
-    site.pile(s, -Vec3::Z * 0.45, elbow, 0.041 * height, TAR);
-    site.pile(s, elbow, top, 0.028 * height, TAR);
+    s.limb(
+        site.at(-Vec3::Z * 0.45),
+        site.at(elbow),
+        0.041 * height,
+        TAR,
+    );
+    s.limb(site.at(elbow), site.at(top), 0.028 * height, TAR);
     for j in 0..6u16 {
         let n = f32::from(j);
         let (sn, cs) = (n * 2.39 + seed).sin_cos();
@@ -169,8 +182,7 @@ fn lighthouse(s: &mut Scene) {
             GRANITE,
         );
     }
-    let house = Site::new(vec3(107., -107., ground(107., -107.) + 1.481), 1.378);
-    house.box_at(s, vec3(0., 0., -2.345), vec3(9.63, 6.82, 4.587), GRANITE);
+    let house = Site::new(vec3(108., -107., 13.427), 1.378);
     buildings::cottage(s, house, vec3(9.554, 6.719, 3.578), RED, 3);
 }
 

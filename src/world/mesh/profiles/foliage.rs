@@ -16,34 +16,39 @@ impl Profiles {
     /// Interrupted fluting and irregular rings catch a narrow rim light.
     /// Both ends keep their axis so adjoining branches meet across LODs.
     pub(super) fn bough(&mut self, near: bool) {
-        let (sides, rings) = if near { (12u16, 5u16) } else { (6, 2) };
+        let (sides, rings) = if near { (16u16, 7u16) } else { (8, 2) };
         let mut previous = Vec::new();
         for index in 0..=rings {
             let t = f32::from(index) / f32::from(rings);
             let bow = 4. * t * (1. - t);
-            let center = vec3(0.046 * bow, 0.032 * (t * TAU).sin(), t - 0.5);
+            let center = vec3(0.038 * bow, 0.023 * (t * TAU).sin(), t - 0.5);
             let mut ring = Vec::new();
-            for i in 0..sides {
-                let u = TAU * f32::from(i) / f32::from(sides) + t * 0.117;
+            // The final point shares its position and normal with the first
+            // but carries the full wrap so anisotropic filtering sees a
+            // continuous gradient across the bark seam.
+            for i in 0..=sides {
+                let u = TAU * f32::from(i % sides) / f32::from(sides) + t * 0.153;
                 let axis = vec3(u.cos(), u.sin(), 0.);
                 let furrow = (u * 5. + t * 2.67).sin();
-                let radius = 0.471 - 0.219 * t + 0.028 * furrow;
-                let normal = axis + Vec3::Z * 0.127 + axis.cross(Vec3::Z) * (furrow * 0.263);
-                ring.push(self.vertex(Vertex::new(center + axis * radius, normal.normalize())));
+                let grain = (u * 3. - t * 1.611).sin();
+                let flare = 0.029 * (1. - t).powi(5);
+                let radius = 0.427 - 0.153 * t + flare + 0.021 * furrow + 0.018 * grain;
+                let normal = axis
+                    + Vec3::Z * (0.157 + 2.7 * flare)
+                    + axis.cross(Vec3::Z) * (furrow * 0.135 + grain * 0.061);
+                let shade = 0.946 + furrow * 0.042 + grain * 0.071;
+                let uv = vec3(f32::from(i) / f32::from(sides), t, 11.);
+                ring.push(self.leaflet(center + axis * radius, normal, shade, uv));
             }
             if index == 0 || index == rings {
                 let dir = Vec3::Z * (t * 2. - 1.);
-                let cap = self.vertex(Vertex::new(center, dir));
-                for (&a, &b) in ring.iter().zip(ring.iter().cycle().skip(1)) {
+                let cap = self.leaflet(center, dir, 0.804, vec3(0.5, t, 11.));
+                for &[a, b] in ring.array_windows() {
                     self.indices
                         .extend(if index == 0 { [cap, b, a] } else { [cap, a, b] });
                 }
             }
-            for ((&a, &b), (&c, &d)) in previous
-                .iter()
-                .zip(previous.iter().cycle().skip(1))
-                .zip(ring.iter().zip(ring.iter().cycle().skip(1)))
-            {
+            for (&[a, b], &[c, d]) in previous.array_windows().zip(ring.array_windows()) {
                 self.quad(a, b, d, c);
             }
             previous = ring;

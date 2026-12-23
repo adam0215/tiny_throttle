@@ -424,17 +424,21 @@ impl Scene {
         self.fixture(c, size, q, true);
         self.batch.cylinder(c, size, q, paint);
     }
-    /// Scale from the lowest ring. A second contact segment follows the
-    /// narrowing crowns of trunks wide enough to matter to the quad.
-    pub(in crate::world::blueprint) fn bough(
+    /// The branch and its contacts share a tapered axis. Sink the cuts
+    /// into adjoining limbs so bends stay joined from the underside.
+    pub(in crate::world::blueprint) fn limb(
         &mut self,
-        center: Vec3,
-        size: Vec3,
-        q: Quat,
+        a: Vec3,
+        b: Vec3,
+        diameter: f32,
         paint: Paint,
     ) {
+        let dir = b - a;
+        let center = (a + b) * 0.5;
+        let size = Vec3::splat(diameter).with_z(dir.length() + diameter * 0.197);
+        let q = Quat::from_rotation_arc(Vec3::Z, dir.normalize());
         if size.x > 0.483 {
-            for (shift, scale) in [(-0.25, 0.873), (0.25, 0.614)] {
+            for (shift, scale) in [(-0.25, 0.805), (0.25, 0.642)] {
                 let c = center + q * Vec3::Z * shift * size.z;
                 let part = (size * scale).with_z(size.z * 0.5);
                 self.fixture(c, part, q, true);

@@ -125,7 +125,16 @@ fn mesh(i: Instance) -> Surface {
     let p = m * vec4f(local,1.);
     let n = m * vec4f(i.normal / select(size*size,size,i.bevel.w>0.5 && i.bevel.w<1.5),0.);
     let clip = flight.vp * vec4f(p,1.);
-    return Surface(clip,p,normalize(n),vec4f(i.color.rgb * select(1.,abs(i.bevel.w)-2.,abs(i.bevel.w)>=2.),i.color.w),local+vec3f(0.,0.,select(0.,2.,i.bevel.w<0.)),size,i.id);
+    var chart = local+vec3f(0.,0.,select(0.,2.,i.bevel.w<0.));
+    if i.bevel.z==11. {
+        // A whole number of repeats winds around each bough. The duplicate
+        // seam vertices are coincident and differ by exactly that count.
+        let wraps=max(1.,round(size.x*3.47));
+        let phase=fract(dot(m[3],vec3f(0.107,0.313,0.279)));
+        chart=vec3f(i.bevel.xy*vec2f(wraps,size.z*0.888)+phase,select(-2.,-4.,i.bevel.w<0.));
+    }
+    let exposure=select(1.,abs(i.bevel.w)-2.,abs(i.bevel.w)>=2.);
+    return Surface(clip,p,normalize(n),vec4f(i.color.rgb * exposure,i.color.w),chart,size,i.id);
 }
 
 // Compact stencil numerals for the four tower faces.

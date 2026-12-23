@@ -230,16 +230,6 @@ fn beam(s: &mut Scene, a: Vec3, b: Vec3, w: f32, paint: Paint) {
     );
 }
 
-fn limb(s: &mut Scene, a: Vec3, b: Vec3, diameter: f32, paint: Paint) {
-    let dir = b - a;
-    s.bough(
-        (a + b) * 0.5,
-        vec3(diameter, diameter, dir.length() + diameter * 0.176),
-        Quat::from_rotation_arc(Vec3::Z, dir.normalize()),
-        paint,
-    );
-}
-
 fn rod(s: &mut Scene, a: Vec3, b: Vec3, diameter: f32, paint: Paint) {
     let dir = b - a;
     s.batch.cylinder(

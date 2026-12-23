@@ -66,14 +66,17 @@ fn meadow(i:Planting,@builtin(vertex_index) v:u32)->Sward{
     }
 
     let uv=vec2f(f32(((v+1u)>>1u)&1u),f32((v>>1u)&1u));
-    let panicle=age.x<0.215*cover;
+    let panicle=age.x<0.164*cover;
+    let herb=age.x>0.817+0.047*cover;
+    let layer=select(select(7u,12u,panicle),13u,herb);
     let direction=age.y*6.283185+select(0.,1.571,group>=16u);
     let side=vec2f(cos(direction),sin(direction));
     let density=cover*cover;
     let pitch=clamp(i.bed.z*0.5,0.631,1.);
     let spread=select(pitch*(0.17+0.28*cover+0.233*r.z),-i.bed.z,authored);
     let tuft=0.971+0.224*sin(dot(root.xy,vec2f(0.722,0.983))+sin(root.y*1.871-root.x*1.172));
-    let height=(0.063+0.254*density)*(0.48+age.z*0.885)*select(1.,1.423,panicle)*tuft;
+    let stature=select(select(1.,1.387,panicle),0.652,herb);
+    let height=(0.063+0.254*density)*(0.48+age.z*0.885)*stature*tuft;
     let growth=select(vec3f(side.yx*vec2f(-1.,1.)*(r.w-0.5)*height,height),i.height.yzw,authored);
     let phase=flight.location.y;
     let gust=sin(dot(root.xy,vec2f(0.533,0.287))+phase*1.843);
@@ -82,12 +85,20 @@ fn meadow(i:Planting,@builtin(vertex_index) v:u32)->Sward{
     let sway=growth+vec3f(wind,0.);
     let flare=mix(0.748,1.181,uv.y);
     let tilt=(uv.x-0.5)*(r.x-0.5)*height*uv.y*0.977;
-    let p=root+(sway*uv.y+vec3f(side*spread*(uv.x-0.5)*flare,tilt))*fade-vec3f(0.,0.,0.023);
+    // Seat both ends of each clump on the heightfield. A horizontal lower
+    // edge can float well above a bank even when the centre is grounded.
+    let reach=side*spread*(uv.x-0.5)*fade;
+    var seat=root;
+    if !authored {
+        seat.z=planted(i,offset+reach*(0.748/i.bed.z)).z;
+    }
+    let p=seat+vec3f(reach*flare,tilt*fade)+sway*(fade*uv.y)-vec3f(0.,0.,0.023);
     let wheat=vec3f(0.756,0.642,0.329);
-    let tint=mix(i.tint.rgb,wheat,select(age.w*0.145,0.388,panicle));
+    let green=i.tint.rgb*select(vec3f(1.),vec3f(0.719,0.912,0.758),herb);
+    let tint=mix(green,wheat,select(age.w*0.145,0.308,panicle));
     let colour=tint*tint*(0.29+0.811*uv.y)*(0.787+0.319*age.z);
     let leaf=vec2f(select(uv.x,1.-uv.x,r.x>0.5),uv.y);
-    return Sward(flight.vp*vec4f(p,1.),p,leaf,colour,7u);
+    return Sward(flight.vp*vec4f(p,1.),p,leaf,colour,layer);
 }
 
 @fragment

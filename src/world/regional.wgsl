@@ -100,6 +100,7 @@ fn regional(s:Surface,face:vec3f,id:u32,edit:bool,sample_mode:bool)->vec4f{
     let metallic=select(flight.palette[id].y,flight.texture.x,edit);
     let steel=id==15u;
     let leaf=id==18u;
+    let bark=id==13u && s.local.z < -1.;
     let painted=id==22u;
     let is_glass=id==11u || id==25u;
     let puddles=flight.water.w> -90. && abs(p.z-flight.water.w)<0.17 && (id==16u || id==6u) && face.z>0.85;
@@ -123,7 +124,7 @@ fn regional(s:Surface,face:vec3f,id:u32,edit:bool,sample_mode:bool)->vec4f{
         planar=mat2x2f(0.77,0.09,-0.09,0.77)*planar+vec2f(0.45*t,t);
     }
     if organic {planar+=vec2f(p.z,p.x)*0.32;}
-    let uv=planar*scale;
+    let uv=select(planar,s.local.xy,bark)*scale;
     let dx=dpdx(uv);
     let dy=dpdy(uv);
     let curvature=min(1.,length(fwidth(face))*2.);
@@ -137,7 +138,14 @@ fn regional(s:Surface,face:vec3f,id:u32,edit:bool,sample_mode:bool)->vec4f{
     let depth=RELIEF_M[scan]*strength;
     let relief=depth*(1.-smoothstep(0.52,2.4,footprint/max(depth,0.00001)))*(1.-smoothstep(6.,16.,d));
     var a=Sampled(vec3f(1.),1.,vec2f(0.),roughness,0.5);
-    if !is_glass && id!=2u && id!=12u {
+    if bark {
+        let grain=textureSampleGrad(grain_maps,detail_filter,uv,11,dx,dy);
+        let fissure=1.-grain.w;
+        let lichen=smoothstep(0.56,0.82,noise(p.xy*1.27+p.z*0.931)+0.137*face.z);
+        let hue=mix(vec3f(1.11,1.103,1.083),vec3f(1.18,1.46,1.072),lichen);
+        let tint=hue*(0.446+0.844*grain.z);
+        a=Sampled(tint,1.-0.49*fissure,grain.xy*2.-1.,0.913,grain.w);
+    }else if !is_glass && id!=2u && id!=12u {
         var st=uv;
         if relief>0.0001 {
             let eye=projected(basis,-ray)/max(0.30,-dot(ray,face));
@@ -233,7 +241,7 @@ fn regional(s:Surface,face:vec3f,id:u32,edit:bool,sample_mode:bool)->vec4f{
     let fill=ceiling*(0.78-0.26*face.z)*a.ao;
     gi+=max(fill-gi,vec3f(0.))*0.74;
     if choices().y!=0u && choices().y!=7u {
-        return inspect_surface(p,base,n,rough,gi,sun,s.local.z>1.);
+        return inspect_surface(p,base,n,rough,gi,sun,abs(s.local.z)>2.99 || s.local.z>1.);
     }
     var lit=vec3f(0.);
     if leaf || id==23u {
