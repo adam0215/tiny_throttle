@@ -146,6 +146,9 @@ impl Crest {
                 ear.place(field, course, kind, patch.at, volume * patch.power);
             }
         }
+        // The breaker's energy drives acoustic pressure. Convert the winning
+        // patch to linear amplitude once, before pressure-domain hysteresis.
+        peak.power = peak.power.sqrt();
         self.strike(ear.time, peak, ear.quad, impact);
         let age = (ear.time - self.start) / 0.48;
         if self.burst.power > 0. && (0. ..1.).contains(&age) {
@@ -204,6 +207,40 @@ mod tests {
         assert!(thin.level(Ambient::Shore)[0] > thin.level(Ambient::Lap)[0]);
         assert!(river.level(Ambient::Stream)[0] > 0.);
         assert_eq!(deep.level(Ambient::Stream), [0.; 2]);
+    }
+
+    #[test]
+    fn reflected_crests_stay_quiet_in_the_lee() {
+        let bursts = |amplitude| {
+            let cells = [WaterCell {
+                amplitude,
+                depth_m: 5.,
+                reflected: 0.39,
+                shore_m: 0.8,
+                ..Default::default()
+            }; 4];
+            let course = Course {
+                water: WaterField::new(&cells, 2, 40., 0.),
+                ..Default::default()
+            };
+            let mut crest = Crest::default();
+            let mut count = 0;
+            for frame in 0..100 {
+                let mut field = SoundField::default();
+                let listener = Ear {
+                    at: Vec3::Z,
+                    quad: Vec3::Z,
+                    left: Vec3::Y,
+                    ahead: Vec3::X,
+                    time: frame as f32 * 0.05,
+                };
+                crest.listen(&mut field, listener, course, 1., 0.);
+                count += usize::from(field.level(Ambient::Splash) != [0.; 2]);
+            }
+            count
+        };
+        assert_eq!(bursts(0.08), 0);
+        assert!((1..=30).contains(&bursts(0.39)));
     }
 
     #[test]
