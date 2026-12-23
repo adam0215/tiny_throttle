@@ -127,7 +127,7 @@ pub(super) fn play(test: bool) -> Result<(), Error> {
     let mut focused = true;
     let mut dirty = true;
     let mut previous = Instant::now();
-    let start = previous;
+    let mut start = previous;
     let mut last_input = previous;
     let mut rendered = 0_u64;
     let mut intervals = [Duration::ZERO; 120];
@@ -208,6 +208,7 @@ pub(super) fn play(test: bool) -> Result<(), Error> {
             renderer.world = task.finish();
             controls.reset();
             previous = Instant::now();
+            start = previous;
             last_input = previous;
             dirty = true;
             let _ = devices.presses();
@@ -325,18 +326,21 @@ pub(super) fn play(test: bool) -> Result<(), Error> {
             pad
         };
         let now = Instant::now();
-        let dt = if paused {
-            Duration::ZERO
-        } else {
-            now.duration_since(previous)
-        };
+        let interval = now.duration_since(previous);
         previous = now;
         if test
             && rendered >= 60
             && let Some(slot) = intervals.get_mut(usize::try_from(rendered - 60)?)
         {
-            *slot = dt;
+            *slot = interval;
         }
+        let dt = if paused {
+            Duration::ZERO
+        } else if test {
+            crate::rehearsal::WINDOW_STEP
+        } else {
+            interval
+        };
         let measure = !paused && session.settings.debug;
         if measure {
             renderer.metrics.begin(dt, pad.map(|p| p.sampled_at));
@@ -407,9 +411,8 @@ pub(super) fn play(test: bool) -> Result<(), Error> {
         intervals.sort_unstable();
         let mean = intervals.iter().sum::<Duration>() / 120;
         println!(
-            "{} · Window {w}x{h} · {:.1} FPS · frame p95 {:?}",
+            "{} · Window {w}x{h} · submission interval mean {mean:?} · p95 {:?}",
             renderer.world.place().name(),
-            1. / mean.as_secs_f32(),
             intervals[113]
         );
         println!(

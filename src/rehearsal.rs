@@ -30,6 +30,10 @@ const ENTER_CHASE: usize = 175;
 const CHASE: usize = 310;
 const RETURN_TO_FPV: usize = 350;
 
+// A hidden or unpaced surface can accept hundreds of submissions per second.
+// The scripted takeoff still needs three simulated seconds, just like the lab.
+pub(super) const WINDOW_STEP: Duration = Duration::from_nanos(16_666_667);
+
 // Keep real stick drift, held buttons and menu repeat out of the replay.
 pub(super) fn window_input(
     frame: u64,
@@ -410,7 +414,7 @@ mod tests {
                 let mut session = Session::new(Settings::default());
                 for frame in 0..180 {
                     session.update(
-                        Duration::from_secs_f32(1. / 60.),
+                        WINDOW_STEP,
                         window_input(frame, grounded, place, session.menu.as_ref()),
                         None,
                         site.course(),
