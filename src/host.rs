@@ -442,9 +442,9 @@ pub(super) fn play(test: bool) -> Result<(), Error> {
             dirty = false;
             continue;
         }
-        let feedback = session.airflow();
-        if let Some(airflow) = feedback {
-            devices.rumble(session.impact, airflow, s.rumble);
+        let feedback = session.vibration();
+        if let Some((touch, friction, airflow)) = feedback {
+            devices.rumble(touch, friction, airflow, s.rumble);
         } else {
             devices.silence();
         }

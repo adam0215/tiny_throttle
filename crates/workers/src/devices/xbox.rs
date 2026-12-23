@@ -205,6 +205,7 @@ pub(super) fn vibration(
     next: &Cell<Option<Instant>>,
     now: Instant,
     impact_mps: f32,
+    friction: f32,
     [wash, brake]: [f32; 2],
     gain: f32,
 ) -> Option<[u8; 2]> {
@@ -220,8 +221,8 @@ pub(super) fn vibration(
         let scaled = (value.clamp(0., 1.) * gain.min(1.) * 100.).round() as u8;
         scaled
     };
-    if impact_mps > 1. {
-        let hit = power(impact_mps / 6.);
+    if impact_mps >= 0.22 {
+        let hit = power(0.20 + 0.80 * (impact_mps / 6.).sqrt());
         next.set(Some(now + Duration::from_millis(80)));
         return Some([hit, hit / 2]);
     }
@@ -230,8 +231,9 @@ pub(super) fn vibration(
     }
     // Braking loads the heavier grip motor. Wake loads the faster one.
     let [wash, brake] = [wash, brake].map(|level| super::feedback(level, super::FEEL_ONSET));
-    let low = power(0.28 * brake + 0.06 * wash);
-    let high = power(0.30 * wash + 0.04 * brake);
+    let rub = super::feedback(friction, 0.06);
+    let low = power(0.49 * brake + 0.09 * wash + 0.16 * rub);
+    let high = power(0.51 * wash + 0.07 * brake + 0.37 * rub);
     if low == 0 && high == 0 {
         return None;
     }
@@ -331,7 +333,7 @@ mod tests {
         assert_eq!(host.pad().map(|p| p.buttons), Some(0x10));
         assert_eq!(host.presses(), 0);
         assert_eq!(shared.rumble.load(Ordering::Relaxed), 0);
-        host.rumble(0., [1., 0.], 0.5);
+        host.rumble(0., 0., [1., 0.], 0.5);
         assert!(shared.rumble.load(Ordering::Relaxed) != 0);
         host.silence();
         assert_eq!(
@@ -350,7 +352,14 @@ mod tests {
         let start = Instant::now();
         let next = Cell::default();
         let sample = |ms, hit, flow, gain| {
-            vibration(&next, start + Duration::from_millis(ms), hit, flow, gain)
+            vibration(
+                &next,
+                start + Duration::from_millis(ms),
+                hit,
+                0.,
+                flow,
+                gain,
+            )
         };
         assert_eq!(sample(0, 0., [0., 0.], 1.), None);
         let wash = sample(0, 0., [1., 0.], 1.);
@@ -363,13 +372,30 @@ mod tests {
         assert_eq!(sample(111, 6., [1., 1.], 0.), Some([0; 2]));
         assert_eq!(sample(150, 6., [1., 1.], 0.), None);
         assert_eq!(sample(200, 0., [0.25, 0.], 0.5), None);
-        assert_eq!(sample(240, 0., [0.6; 2], 0.5), None);
+        assert!(matches!(
+            sample(240, 0., [0.6; 2], 0.5),
+            Some([6..=10, 6..=10])
+        ));
         // Strong loads are felt before they become audible.
-        assert!(matches!(sample(280, 0., [0.8, 0.], 0.5), Some([_, 5..=10])));
-        assert!(matches!(sample(320, 0., [0., 0.8], 0.5), Some([5..=10, _])));
+        assert!(matches!(
+            sample(280, 0., [0.8, 0.], 0.5),
+            Some([_, 17..=22])
+        ));
+        assert!(matches!(
+            sample(320, 0., [0., 0.8], 0.5),
+            Some([17..=22, _])
+        ));
         assert!(matches!(
             sample(360, 0., [1.; 2], 0.5),
-            Some([12..=18, 12..=18])
+            Some([26..=30, 26..=30])
         ));
+        assert_eq!(sample(410, 0.06, [0.; 2], 0.5), None);
+        assert!(matches!(
+            sample(420, 0.35, [0.; 2], 0.5),
+            Some([18..=22, _])
+        ));
+        assert!(
+            matches!(vibration(&next,start+Duration::from_millis(510),0.,0.74,[0.;2],0.5),Some([low,high]) if high > low && low>0)
+        );
     }
 }

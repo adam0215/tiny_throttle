@@ -45,6 +45,8 @@ The game uses the window’s native pixel density. The offscreen benchmark rende
 | Compare the same camera tracks after a change | `scripts/check-environments revision --against baseline` (optionally `--world skaret`) |
 | Compare a powered climb, prop wash and hard braking | `cargo fly --listen airflow` writes `target/airflow.wav` and reports the peak wake and braking signals from each manoeuvre. |
 | Check vegetation and downwash at a fixed instant | `cargo test --locked --features native --bin tiny_throttle rotor_wake_tracks -- --ignored` |
+| Compare the plate shop and open quay over one doorway pass | `cargo fly --listen doorway` |
+| Compare sliding and impact on hard ground, wood and metal | `cargo fly --listen contacts` |
 | Hear the scene from a named camera | `TT_WORLD=appelbacken cargo fly --listen stream` |
 | Prepare and verify lighting caches | `cargo fly --bake final` or `cargo fly --bake quick 32 16` (azimuth and elevation in degrees) |
 | Capture FPV, chase, menu and crash views | `cargo fly --capture` |

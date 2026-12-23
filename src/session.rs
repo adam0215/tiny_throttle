@@ -9,6 +9,7 @@ use frottle_workers::{AudioMix, SoundField};
 use glam::Vec3;
 use std::time::Duration;
 pub(crate) mod acoustics;
+mod feedback;
 
 pub(crate) const RESPAWN_SECONDS: f32 = 3.;
 
@@ -21,7 +22,7 @@ pub(crate) struct Session {
     pub save_hold: f32,
     pub notice: Option<(&'static str, f32)>,
     pub sticks: [f32; 4],
-    pub impact: f32,
+    feedback: feedback::Feedback,
     sound: SoundField,
     acoustics: acoustics::Acoustics,
     water_impact: f32,
@@ -64,7 +65,7 @@ impl Session {
             notice: None,
             save_hold: 0.,
             sticks: [0.; 4],
-            impact: 0.,
+            feedback: feedback::Feedback::default(),
             sound: SoundField::default(),
             acoustics: acoustics::Acoustics::default(),
             water_impact: 0.,
@@ -78,6 +79,7 @@ impl Session {
     pub(crate) fn pause(&mut self, reason: Option<&'static str>) {
         self.sound = SoundField::default();
         self.acoustics.invalidate();
+        self.feedback.reset();
         if reason.is_some() {
             self.awaiting_idle = true;
         }
@@ -107,6 +109,12 @@ impl Session {
         })
     }
 
+    pub(crate) fn vibration(&self) -> Option<(f32, f32, [f32; 2])> {
+        self.airflow()?;
+        let feedback = &self.feedback;
+        Some((feedback.touch, feedback.sound.friction, feedback.flow))
+    }
+
     pub(crate) fn audio_mix(&self) -> AudioMix {
         let s = self.settings;
         self.airflow().map_or_else(AudioMix::default, |flow| {
@@ -119,6 +127,7 @@ impl Session {
                     },
                     self.quad.motor_load(),
                 )
+                .with_contact(self.feedback.sound)
                 .with_field(self.sound)
         })
     }
@@ -138,6 +147,7 @@ impl Session {
         self.clock = Clock::default();
         self.rig = Rig::default();
         self.filtered_airflow = [0.; 2];
+        self.feedback.reset();
         self.height = self.quad.position_m()[2];
         self.crash = 0.;
         self.awaiting_idle = true;
@@ -176,7 +186,7 @@ impl Session {
     ) -> bool {
         use controls::{A, DOWN, LEFT, MENU, RIGHT, UP, VIEW, X, Y};
         let key = buttons.pressed;
-        self.impact = 0.;
+        self.feedback.touch = 0.;
         self.water_impact = 0.;
         self.dropped = Duration::ZERO;
         if let Some(menu) = &mut self.menu {
@@ -254,13 +264,13 @@ impl Session {
         for step in steps {
             self.previous = Pose::from(&self.quad);
             self.quad.step_in(buttons.input, &tune, course);
-            // Both cues follow sustained load on the physics clock. Release
+            // Wind audio follows sustained load on the physics clock. Release
             // immediately when the props unload, even between display frames.
             let attack = step.as_secs_f32() / 0.060;
             for (level, load) in self.filtered_airflow.iter_mut().zip(self.quad.airflow()) {
                 *level = (*level + attack * (load - *level)).min(load);
             }
-            self.impact = self.impact.max(self.quad.impact_mps());
+            self.feedback.step(&self.quad);
             self.water_impact = self.water_impact.max(self.quad.water_impact_mps());
             // Capture the first energetic strike, even if a solid contact
             // cut the motors earlier. Do not retrigger while bobbing.
@@ -536,6 +546,48 @@ mod tests {
     }
 
     #[test]
+    fn a_light_landing_pulses_once_then_only_sliding_feeds_the_grips() -> Result<(), &'static str> {
+        use frottle_flight::{Body, ContactMaterial, Fixture};
+        let rail = Fixture::new(
+            [0., 0., 1.],
+            [40., 10., 2.],
+            glam::Quat::IDENTITY.into(),
+            false,
+        )
+        .ok_or("rail")?
+        .with_material(ContactMaterial::Metal);
+        let course = Course {
+            parts: &[rail],
+            ..Course::default()
+        };
+        for speed in [0., 6.] {
+            let mut s = Session::new(Settings::default());
+            key(&mut s, A);
+            s.quad = Quad::from_body(Body::new([0., 0., 2.052], [speed, 0., -0.42]).ok_or("body")?);
+            let mut pulses = 0;
+            let mut slide = 0_f32;
+            for _ in 0..24 {
+                s.update(Duration::from_millis(16), Buttons::default(), None, course);
+                let (hit, rub, _) = s.vibration().ok_or("waiting")?;
+                if hit >= 0.22 {
+                    pulses += 1;
+                    assert!(hit < 1.);
+                    assert!(s.feedback.sound.finish == frottle_workers::Finish::Metal);
+                }
+                slide = slide.max(rub);
+            }
+            assert_eq!(pulses, 1);
+            assert_eq!(s.feedback.sound.strike, 1);
+            assert_eq!(slide > 0.4, speed > 0.);
+            s.pause(None);
+            assert!(s.vibration().is_none());
+            assert_eq!(s.feedback.sound.normal_mps, 0.);
+            assert_eq!(s.feedback.sound.friction, 0.);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn loaded_descent_feedback_stops_when_paused_or_waiting_for_idle() -> Result<(), &'static str> {
         let mut s = Session::new(Settings::default());
         let body = frottle_flight::Body::new([0., 0., 20.], [0., 0., -8.]).ok_or("body")?;
@@ -553,6 +605,8 @@ mod tests {
             s.update(Duration::from_millis(16), powered, None, Course::default());
         }
         assert!(s.quad.airflow()[0] > 0.8);
+        let (_, _, flow) = s.vibration().ok_or("missing vibration")?;
+        assert!(flow[0] > 0.65);
         assert!(s.airflow().ok_or("missing feedback")?[0] < 0.6);
         for _ in 3..30 {
             s.update(Duration::from_millis(16), powered, None, Course::default());
@@ -561,6 +615,7 @@ mod tests {
         assert!(wake > 0.8 && brake > 0.1);
         key(&mut s, MENU);
         assert!(s.airflow().is_none());
+        assert!(s.vibration().is_none());
         key(&mut s, A);
         assert_eq!(s.airflow(), Some([wake, brake]));
         s.pause(Some("Controller disconnected"));

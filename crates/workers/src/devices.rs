@@ -2,7 +2,10 @@
 //! channels exchange whole values through preallocated triple buffers.
 
 mod audio;
-pub use audio::{Ambient, AudioReport, Mix as AudioMix, Reflection, SoundField, write_audio};
+pub use audio::{
+    Ambient, AudioReport, ContactSound, Finish, Mix as AudioMix, Reflection, SoundField,
+    write_audio,
+};
 mod xbox;
 pub use xbox::Owner as ControllerOwner;
 
@@ -15,7 +18,7 @@ use std::time::Instant;
 use kira::command::{CommandReader, CommandWriter, command_writer_and_reader};
 
 // Air loads are independent. Two moderate loads cannot combine to trigger a cue.
-const FEEL_ONSET: f32 = 0.60;
+const FEEL_ONSET: f32 = 0.38;
 const SOUND_ONSET: f32 = 0.85;
 
 fn feedback(level: f32, onset: f32) -> f32 {
@@ -120,17 +123,22 @@ impl Devices {
     /// Stop both feedback paths even when no further frames will be submitted.
     pub fn silence(&self) {
         self.sound.borrow_mut().write(audio::Mix::default());
-        self.rumble(0., [0.; 2], 0.);
+        self.rumble(0., 0., [0.; 2], 0.);
     }
 
     /// Airflow is normalized [loaded wake, thrust braking]. Impacts take priority.
-    pub fn rumble(&self, impact_mps: f32, airflow: [f32; 2], gain: f32) {
+    pub fn rumble(&self, impact_mps: f32, friction: f32, airflow: [f32; 2], gain: f32) {
         if !matches!(self.latest.get(), Report::Sample(_)) {
             return;
         }
-        if let Some([low, high]) =
-            xbox::vibration(&self.next_pulse, Instant::now(), impact_mps, airflow, gain)
-        {
+        if let Some([low, high]) = xbox::vibration(
+            &self.next_pulse,
+            Instant::now(),
+            impact_mps,
+            friction,
+            airflow,
+            gain,
+        ) {
             // The request bit distinguishes an explicit stop from an empty slot.
             let request = u32::from_le_bytes([low, high, 1, 0]);
             self.shared.rumble.store(request, Ordering::Relaxed);

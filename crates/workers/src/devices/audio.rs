@@ -9,6 +9,8 @@ use kira::sound::{Sound, SoundData};
 use kira::{AudioManager, DefaultBackend, Frame};
 
 use super::Shared;
+mod contact;
+pub use contact::{ContactSound, Finish};
 mod proof;
 mod rotors;
 mod space;
@@ -44,6 +46,7 @@ pub struct Mix {
     brake_gain: f32,
     ambience: f32,
     field: SoundField,
+    contact: ContactSound,
 }
 
 fn limit(v: f32, max: f32) -> f32 {
@@ -63,6 +66,12 @@ impl Mix {
 
     fn silent(&self) -> bool {
         self.motor_gain + self.rush_gain + self.wash_gain + self.brake_gain + self.ambience == 0.
+    }
+
+    #[must_use]
+    pub fn with_contact(mut self, sound: ContactSound) -> Self {
+        self.contact = sound;
+        self
     }
 
     #[must_use]
@@ -100,6 +109,7 @@ struct Synth {
     since_update: f32,
     phase: [f32; 4],
     noise: u32,
+    contact: contact::Contact,
     rotors: rotors::Rotors,
     reflections: space::Returns,
     voices: voices::Voices,
@@ -116,6 +126,7 @@ impl Synth {
             since_update: 0.0,
             phase: [0.0, 1.7, 4.1, 5.2],
             noise: 0xcafe_babe,
+            contact: contact::Contact::default(),
             rotors: rotors::Rotors::default(),
             reflections: space::Returns::default(),
             voices: voices::Voices::default(),
@@ -128,6 +139,7 @@ impl Synth {
         if let Some(update) = self.changes.read() {
             self.target = update;
             self.since_update = 0.0;
+            self.contact.set(update.contact, dt);
             self.reflections.set(&update.field, dt);
             self.voices.set(&update.field, dt);
         }
@@ -156,6 +168,7 @@ impl Synth {
                 if self.playing {
                     self.reflections.reset();
                     self.voices.reset();
+                    self.contact = contact::Contact::default();
                     self.rotors = rotors::Rotors::default();
                     self.current = Mix::default();
                     self.playing = false;
@@ -179,6 +192,8 @@ impl Synth {
             let dry = self
                 .rotors
                 .sample(&self.current, &mut self.phase, &mut self.noise, dt);
+            let contact = self.contact.sample(dt) * self.current.motor_gain;
+            let dry = dry + Frame::new(contact, contact);
             let ambient = if self.current.ambience > 0. {
                 self.voices.sample(dt) * self.current.ambience
             } else {

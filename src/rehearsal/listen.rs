@@ -56,12 +56,100 @@ fn airflow() -> Result<(Vec<AudioMix>, [[f32; 2]; 3]), Error> {
     Ok((updates, peaks))
 }
 
+// Cross the plate shop portal at x = -40 m halfway through. Repeat
+// identical throttle changes so only the acoustic response differs.
+fn doorway() -> Vec<AudioMix> {
+    let place = crate::world::Place::Varvet;
+    let site = TestSite::for_place(place);
+    let mut listener = Acoustics::default();
+    (0..420)
+        .map(|i| {
+            let t = i as f32 * STEP.as_secs_f32();
+            let x = -10. - t * 10.;
+            let mut view = locations::camera(("gate", [x, 20., 11.], [x - 1., 20., 11.], 1.), t);
+            view.body = glam::Mat4::from_translation(view.eye);
+            let field = listener.listen(&view, site.course(), place, true, 0., 0.);
+            let phase = i % 210;
+            let load = match phase {
+                29..=51 | 103..=128 => 0.63,
+                175..=201 => 0.91,
+                _ => 0.08,
+            };
+            let rpm = [1., 1.014, 0.98, 1.034].map(|s| (2800. + load * 14500.) * s);
+            AudioMix::new(rpm, 0.38, 0., false, [0.; 2])
+                .with_dynamics(10., [load; 4])
+                .with_field(field)
+        })
+        .collect()
+}
+
+// The same glancing landing and hard impact on three surfaces. Let the
+// actual solver determine the sliding interval and cut power on impact.
+fn contacts() -> Result<Vec<AudioMix>, Error> {
+    use crate::{
+        controls::{A, Buttons},
+        menu::Settings,
+        session::Session,
+    };
+    use frottle_flight::{Body, ContactMaterial, Course, Fixture, Quad};
+    let mut updates = Vec::new();
+    for finish in [
+        ContactMaterial::Hard,
+        ContactMaterial::Wood,
+        ContactMaterial::Metal,
+    ] {
+        let floor = Fixture::new(
+            [0., 0., 1.],
+            [80., 20., 2.],
+            glam::Quat::IDENTITY.into(),
+            false,
+        )
+        .ok_or("floor")?
+        .with_material(finish);
+        let course = Course {
+            parts: &[floor],
+            ..Course::default()
+        };
+        for (height, velocity) in [(2.13, [6., 0., -0.65]), (3.65, [0., 0., -8.])] {
+            let mut session = Session::new(Settings::default());
+            session.update(
+                STEP,
+                Buttons {
+                    pressed: A,
+                    ..Buttons::default()
+                },
+                None,
+                course,
+            );
+            session.quad =
+                Quad::from_body(Body::new([0., 0., height], velocity).ok_or("approach")?);
+            for _ in 0..79 {
+                session.update(STEP, Buttons::default(), None, course);
+                updates.push(session.audio_mix());
+            }
+            updates.extend([AudioMix::default(); 9]);
+        }
+    }
+    Ok(updates)
+}
+
 pub(crate) fn run() -> Result<(), Error> {
     let place = locations::selected()?;
     let mut args = std::env::args().skip(2);
     let take = args.next();
     if args.next().is_some() {
-        return Err("Use --listen [SHOT|airflow]".into());
+        return Err("Use --listen [SHOT|airflow|doorway|contacts]".into());
+    }
+    if let Some(name @ ("doorway" | "contacts")) = take.as_deref() {
+        let updates = if name == "doorway" {
+            doorway()
+        } else {
+            contacts()?
+        };
+        let path = format!("target/{name}.wav");
+        let report = write_audio(&path, &updates, STEP)?;
+        println!("{path} · 48 kHz stereo · peak {:.5}", report.peak);
+        return Ok(());
     }
     if take.as_deref() == Some("airflow") {
         let (updates, peaks) = airflow()?;
