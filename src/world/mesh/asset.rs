@@ -60,6 +60,8 @@ catalog! {
     PAVILION, PAVILION_ID, Pavilion, "pavilion";
     CUPOLA, CUPOLA_ID, Cupola, "cupola";
     HAYLIFT, HAYLIFT_ID, Haylift, "haylift";
+    PORT, PORT_ID, Port, "port";
+    VINDSKIVA, VINDSKIVA_ID, Vindskiva, "vindskiva";
 }
 
 pub(super) fn part(model: u16, group: u16) -> Option<&'static Part> {

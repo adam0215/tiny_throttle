@@ -2,6 +2,8 @@
 //! slopes are solid, leaving precise clearance beneath their projecting tips.
 use super::*;
 
+mod boathouse;
+
 pub(super) fn roof(s: &mut Scene, site: Site, size: Vec3, paint: Paint, tiles: Paint) {
     let [length, width, rise] = size.to_array();
     let pitch = rise.atan2(width * 0.5);
@@ -66,9 +68,9 @@ pub(super) fn sash(s: &mut Scene, site: Site, width: f32, height: f32) {
     site.trim(s, vec3(-0.069, 0., 0.), vec3(0.063, 0.063, height), SNOW);
 }
 
-fn entrance(s: &mut Scene, site: Site, paint: Paint, tall: bool) {
-    let width = if tall { 2.16 } else { 1.02 };
-    let sides = if tall { 2.41 } else { 2.14 };
+fn entrance(s: &mut Scene, site: Site, paint: Paint) {
+    let width = 1.02;
+    let sides = 2.14;
     let center = vec3(-0.039, 0., 0.5 * sides);
     site.trim(s, center, vec3(0.113, width, sides), paint);
     for side in [-1., 1.] {
@@ -78,53 +80,20 @@ fn entrance(s: &mut Scene, site: Site, paint: Paint, tall: bool) {
             vec3(0.161, 0.113, sides),
             SNOW,
         );
-        if tall {
-            let at = center + vec3(-0.084, side * 0.25 * width, 0.);
-            let angle = -side * 0.438;
-            s.batch.oriented(
-                site.at(at),
-                vec3(0.046, 0.12, 2.4),
-                site.yaw * Quat::from_rotation_x(angle),
-                tint(paint, 1.24),
-            );
-            for h in [-0.97, 0.97] {
-                site.trim(
-                    s,
-                    at + Vec3::Z * h,
-                    vec3(0.042, 1.07, 0.111),
-                    tint(paint, 1.24),
-                );
-                site.trim(
-                    s,
-                    at + vec3(-0.026, side * 0.33, h),
-                    vec3(0.044, 0.49, 0.058),
-                    IRON,
-                );
-            }
-        }
     }
-    if tall {
-        site.trim(
-            s,
-            center + vec3(-0.065, 0., 0.),
-            vec3(0.049, 0.065, sides),
-            tint(paint, 0.76),
-        );
-    } else {
-        site.trim(
-            s,
-            vec3(-0.103, 0., 1.62),
-            vec3(0.028, width * 0.73, 0.55),
-            GLASS,
-        );
-        site.trim(s, vec3(-0.14, 0.367, 1.03), vec3(0.144, 0.052, 0.16), ZINC);
-        site.trim(
-            s,
-            vec3(-0.206, 0.304, 1.057),
-            vec3(0.043, 0.16, 0.038),
-            ZINC,
-        );
-    }
+    site.trim(
+        s,
+        vec3(-0.103, 0., 1.62),
+        vec3(0.028, width * 0.73, 0.55),
+        GLASS,
+    );
+    site.trim(s, vec3(-0.14, 0.367, 1.03), vec3(0.144, 0.052, 0.16), ZINC);
+    site.trim(
+        s,
+        vec3(-0.206, 0.304, 1.057),
+        vec3(0.043, 0.16, 0.038),
+        ZINC,
+    );
     site.trim(
         s,
         vec3(-0.076, 0., sides),
@@ -171,34 +140,29 @@ pub(super) fn shed(s: &mut Scene, site: Site, size: Vec3, paint: Paint, serial: 
         6 | 9 => tint(ROOF, 1.21),
         _ => ROOF,
     };
+    let rise = size.y * (0.353 + 0.046 * (f32::from(serial) * 1.8).cos());
     roof(
         s,
         site.shifted(Vec3::Z * size.z, 0.),
-        vec3(
-            size.x,
-            size.y,
-            size.y * (0.353 + 0.046 * (f32::from(serial) * 1.8).cos()),
-        ),
+        vec3(size.x, size.y, rise),
         paint,
         roof_color,
     );
     let front = site.shifted(vec3(-size.x * 0.5, 0., 0.), 0.);
-    entrance(s, front, accent, true);
+    boathouse::gable(s, front, vec3(rise, size.y, size.z), paint, accent);
     let upper = front.shifted(Vec3::Z * (size.z + 0.42), 0.);
     if matches!(serial, 1 | 2 | 4 | 6 | 7 | 9 | 12) {
         let offset = if serial == 4 { 0.28 } else { 0. };
-        upper.trim(s, vec3(-0.02, offset, 0.), vec3(0.045, 1.29, 1.25), TAR);
+        let frame = upper.shifted(vec3(-0.027, offset, 0.), 0.);
+        frame.trim(s, vec3(-0.072, 0., 0.), vec3(0.033, 1.315, 1.252), TAR);
         for sign in [-1., 1.] {
-            let wing = upper.shifted(vec3(-0.08, offset + sign * 0.314, 0.), 0.);
-            wing.trim(s, Vec3::ZERO, vec3(0.082, 0.604, 1.194), accent);
-            for end in [-1., 1.] {
-                wing.trim(
-                    s,
-                    vec3(-0.055, sign * 0.157, end * 0.422),
-                    vec3(0.031, 0.325, 0.048),
-                    IRON,
-                );
-            }
+            let open = match serial {
+                2 if sign < 0. => 1.25,
+                4 => 0.77 + 0.42 * sign,
+                7 if sign > 0. => 0.503,
+                _ => 0.,
+            };
+            boathouse::shutter(s, frame, accent, sign, open);
         }
         upper.trim(
             s,
@@ -207,17 +171,17 @@ pub(super) fn shed(s: &mut Scene, site: Site, size: Vec3, paint: Paint, serial: 
             SNOW,
         );
     } else if serial != 8 {
-        sash(s, upper, 0.76, 0.72);
+        boathouse::casement(s, upper, 0.76, 0.72);
     }
     if matches!(serial, 0 | 3 | 5 | 8 | 11 | 13) {
-        sash(s, front.shifted(vec3(0., -1.715, 1.57), 0.), 0.693, 0.894);
+        boathouse::casement(s, front.shifted(vec3(0., -1.715, 1.57), 0.), 0.693, 0.894);
     }
     let back = site.shifted(vec3(size.x * 0.5, 0., 0.), PI);
-    entrance(s, back.shifted(vec3(0., 0.79, 0.), 0.), accent, false);
-    sash(s, back.shifted(vec3(0., -0.79, 1.61), 0.), 0.93, 0.94);
+    entrance(s, back.shifted(vec3(0., 0.79, 0.), 0.), accent);
+    boathouse::casement(s, back.shifted(vec3(0., -0.79, 1.61), 0.), 0.93, 0.94);
     for sign in [-1., 1.] {
         let at = vec3(sign * size.x * 0.23, sign * size.y * 0.5, 1.75);
-        sash(s, site.shifted(at, -sign * FRAC_PI_2), 1.01, 0.98);
+        boathouse::casement(s, site.shifted(at, -sign * FRAC_PI_2), 1.01, 0.98);
     }
     // Projecting lifting beam with iron stay and tackle over the double doors.
     if serial.is_multiple_of(2) {
@@ -286,110 +250,10 @@ fn porch(s: &mut Scene, site: Site, wide: bool) {
     }
 }
 
+mod cottages;
+
 pub(super) fn cottage(s: &mut Scene, site: Site, size: Vec3, paint: Paint, serial: u16) {
-    let wall = size.z;
-    let top = site.shifted(Vec3::Z * wall, 0.);
-    let rise = size.y * (0.283 + 0.043 * f32::from(serial % 3));
-    let tiles = match serial % 7 {
-        0 => SLATE,
-        1..=3 => ROOF,
-        _ => CLAY,
-    };
-    site.box_at(
-        s,
-        vec3(0., 0., -1.355),
-        vec3(size.x - 0.16, size.y - 0.16, 2.71),
-        GRANITE,
-    );
-    site.box_at(s, Vec3::Z * wall * 0.5, size, paint);
-    fascia(s, site, size);
-    roof(s, top, vec3(size.x, size.y, rise), paint, tiles);
-    let chimney = vec3(0.27 * size.x, -0.114 * size.y, rise);
-    top.box_at(
-        s,
-        chimney,
-        vec3(0.72, 0.67, 2.468),
-        [0.41, 0.213, 0.143, 18.],
-    );
-    top.trim(
-        s,
-        chimney + 1.285 * Vec3::Z,
-        vec3(0.871, 0.799, 0.131),
-        SLATE,
-    );
-    top.trim(s, chimney + 1.381 * Vec3::Z, vec3(0.45, 0.367, 0.077), IRON);
-    let front = site.shifted(-Vec3::X * size.x * 0.5, 0.);
-    let accent = match serial % 4 {
-        0 => OXIDE,
-        1 => PINE,
-        2 => BLUE,
-        _ => SAGE,
-    };
-    entrance(s, front, accent, false);
-    if serial % 3 != 1 {
-        porch(s, front, serial.is_multiple_of(3));
-    } else {
-        front.box_at(s, vec3(-0.41, 0., -0.152), vec3(0.85, 1.807, 0.32), GRANITE);
-        front.box_at(
-            s,
-            vec3(-0.964, 0., -0.33),
-            vec3(0.316, 1.807, 0.186),
-            GRANITE,
-        );
-    }
-    for sign in [-1., 1.] {
-        let end = site.shifted(
-            Vec3::X * (size.x * 0.5 * sign),
-            if sign > 0. { PI } else { 0. },
-        );
-        sash(s, end.shifted(Vec3::Z * (wall + 0.56), 0.), 1.13, 1.244);
-        let side = site.shifted(Vec3::Y * (size.y * 0.5 * sign), -sign * FRAC_PI_2);
-        for y in [-1., 1.] {
-            sash(
-                s,
-                end.shifted(vec3(0., y * size.y * 0.29, 1.566), 0.),
-                1.24,
-                1.496,
-            );
-        }
-        for y in [-0.335, 0., 0.335] {
-            sash(
-                s,
-                side.shifted(vec3(0., y * size.x, 1.566), 0.),
-                1.248,
-                1.496,
-            );
-            if wall > 5. {
-                sash(
-                    s,
-                    side.shifted(vec3(0., y * size.x, 4.259), 0.),
-                    1.249,
-                    1.199,
-                );
-            }
-        }
-    }
-    if serial.is_multiple_of(4) {
-        // Roof-mounted aerial and three cross-elements.
-        let foot = chimney + vec3(-0.409, 0., 0.3);
-        top.rod(s, foot, foot + 3.1 * Vec3::Z, 0.044, IRON);
-        top.rod(
-            s,
-            foot + vec3(-0.5, 0., 3.),
-            foot + vec3(0.5, 0., 3.),
-            0.029,
-            ZINC,
-        );
-        for x in [-0.38, 0., 0.38] {
-            top.rod(
-                s,
-                foot + vec3(x, -0.48, 3.),
-                foot + vec3(x, 0.48, 3.),
-                0.025,
-                ZINC,
-            );
-        }
-    }
+    cottages::build(s, site, size, paint, serial);
 }
 
 pub(super) fn chapel(s: &mut Scene, at: Vec3) {

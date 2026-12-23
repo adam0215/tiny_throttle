@@ -154,3 +154,20 @@ pub(super) fn terrace(s: &mut Scene) {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::world::blueprint::{Place, Scene, Site};
+
+    #[test]
+    fn both_cafe_doors_and_the_aisle_stay_open_to_the_water() {
+        let scene = Scene::at(Place::Skaret);
+        let terrain = Site::build(&scene);
+        let course = terrain.course(&scene.obstacles);
+        // Seat-height obstacles and the rail exclude lower approaches.
+        let across = |x, z| course.clearance([x, -12., z], [x, 7.2, z], 0.183);
+        assert_eq!(across(40., 3.449), 1.);
+        assert!(across(40., 2.62) < 1.);
+        assert!(across(41.7, 3.449) < 1.);
+    }
+}

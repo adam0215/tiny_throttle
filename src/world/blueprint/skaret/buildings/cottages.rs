@@ -1,0 +1,408 @@
+//! Finished floor is z=0. The street face lies at x=0 on the porch frame.
+//! The front wall stops behind each window so its glazed leaves sit in shade.
+use super::*;
+use crate::world::mesh::asset;
+
+const REVEAL: f32 = 0.226;
+
+struct House {
+    size: Vec3,
+    paint: Paint,
+    serial: u16,
+    front: Site,
+}
+
+impl House {
+    fn tall(&self) -> bool {
+        self.size.z > 5.
+    }
+
+    fn villa(&self) -> bool {
+        matches!(self.serial, 1 | 3 | 7 | 9 | 13 | 16 | 24)
+    }
+
+    fn crest(&self) -> bool {
+        matches!(self.serial, 1 | 2 | 4 | 5 | 8 | 12 | 17 | 22)
+    }
+
+    fn accent(&self) -> Paint {
+        match self.serial % 4 {
+            0 => OXIDE,
+            1 => PINE,
+            2 => BLUE,
+            _ => SAGE,
+        }
+    }
+
+    fn street_wall(&self, s: &mut Scene) {
+        let w = self.size.y;
+        let h = self.size.z;
+        let facade = self.front;
+        let offset = w * if self.villa() { 0.307 } else { 0.291 };
+        let width = if self.tall() { 1.164 } else { 1.114 };
+        let left = offset - width * 0.5;
+        let right = offset + width * 0.5;
+        let bottom = 0.814;
+        let head = 2.371;
+        let fill = |s: &mut Scene, y: f32, span: f32, low: f32, high: f32| {
+            facade.box_at(
+                s,
+                vec3(REVEAL * 0.5, y, (low + high) * 0.5),
+                vec3(REVEAL, span, high - low),
+                self.paint,
+            );
+        };
+        fill(s, 0., left * 2., 0., h);
+        let outward = facade.yaw * -Vec3::X;
+        for sign in [-1., 1.] {
+            let outer = w * 0.5 - right;
+            fill(s, sign * (right + outer * 0.5), outer, 0., h);
+            let y = sign * offset;
+            fill(s, y, width, 0., bottom);
+            let lower = facade.at(vec3(0., y, (bottom + head) * 0.5));
+            asset::sash(s, lower, outward, width, head - bottom);
+            if self.tall() {
+                let top = h - 0.557;
+                let sill = top - 1.294;
+                fill(s, y, width, head, sill);
+                fill(s, y, width, top, h);
+                asset::sash(
+                    s,
+                    facade.at(vec3(0., y, (top + sill) * 0.5)),
+                    outward,
+                    width,
+                    top - sill,
+                );
+            } else {
+                fill(s, y, width, head, h);
+            }
+
+            // Narrow cover battens and corner liners terminate behind the
+            // projecting sill and head cap. The gaps remain open to shadows.
+            let lane = (w * 0.5 - 0.124) / 18.;
+            for i in 1..=18u16 {
+                let at = sign * lane * f32::from(i);
+                let near_light = (at - y).abs() < 0.751;
+                let min = if at.abs() < 0.966 { 2.47 } else { 0.129 };
+                let low = if near_light && self.tall() {
+                    h - 0.312
+                } else if near_light {
+                    head + 0.281
+                } else {
+                    min
+                };
+                if h > low {
+                    facade.trim(
+                        s,
+                        vec3(-0.022, at, (h + low) * 0.5),
+                        vec3(0.048, 0.043, h - low),
+                        tint(self.paint, 1.027),
+                    );
+                }
+                if near_light {
+                    facade.trim(
+                        s,
+                        vec3(-0.022, at, 0.376),
+                        vec3(0.048, 0.045, 0.507),
+                        self.paint,
+                    );
+                }
+            }
+        }
+        facade.trim(
+            s,
+            vec3(-0.044, 0., 0.063),
+            vec3(0.147, w + 0.143, 0.131),
+            SNOW,
+        );
+        if self.tall() {
+            for (height, depth, thick) in [(2.989, 0.149, 0.167), (3.076, 0.189, 0.039)] {
+                facade.trim(
+                    s,
+                    vec3(-0.04, 0., height),
+                    vec3(depth, w + 0.132, thick),
+                    SNOW,
+                );
+            }
+        }
+    }
+
+    fn entry(&self, s: &mut Scene) {
+        let front = self.front;
+        if self.villa() {
+            let scale = (self.size.y / 9.18).min(1.0);
+            let base = front.at(vec3(-0.016, 0., -0.44 * scale));
+            asset::veranda(s, base, front.yaw * Quat::from_rotation_z(FRAC_PI_2), scale);
+            return;
+        }
+        let accent = self.accent();
+        entrance(s, front, accent);
+        for z in [0.341, 0.803] {
+            for y in [-0.214, 0.214] {
+                front.trim(
+                    s,
+                    vec3(-0.109, y, z),
+                    vec3(0.043, 0.372, 0.378),
+                    tint(accent, 1.134),
+                );
+            }
+        }
+        // Three glazed upper lights, a brass escutcheon and the lintel drip.
+        for y in [-0.137, 0.137] {
+            front.trim(s, vec3(-0.126, y, 1.619), vec3(0.025, 0.041, 0.557), SNOW);
+        }
+        front.trim(s, vec3(-0.136, 0., 2.22), vec3(0.269, 1.412, 0.067), ZINC);
+        if self.serial % 3 != 1 {
+            porch(s, front, false);
+            self.braces(s);
+        } else {
+            for i in 0..=2u16 {
+                let n = f32::from(i);
+                front.box_at(
+                    s,
+                    vec3(-0.299 - n * 0.381, 0., -0.115 - n * 0.147),
+                    vec3(0.608, 1.803 + 0.151 * n, 0.229),
+                    GRANITE,
+                );
+            }
+            // Small swept canopy under the attic, supported on both cheeks.
+            s.obb(
+                front.at(vec3(-0.481, 0., 2.661)),
+                vec3(1.123, 1.979, 0.102),
+                front.yaw * Quat::from_rotation_y(-0.227),
+                SLATE,
+            );
+            for sign in [-1., 1.] {
+                let y = sign * 0.786;
+                let anchor = vec3(-0.039, y, 1.966);
+                front.rod(s, anchor, vec3(-0.876, y, 2.52), 0.076, SNOW);
+                front.trim(s, vec3(-0.463, y, 2.506), vec3(0.972, 0.131, 0.124), SNOW);
+            }
+        }
+    }
+
+    fn braces(&self, s: &mut Scene) {
+        for sign in [-1., 1.] {
+            let at = self.front.shifted(vec3(-1.75, sign * 1.603, 0.), 0.);
+            for (h, d, w) in [
+                (0.287, 0.574, 0.208),
+                (0.589, 0.065, 0.241),
+                (1.975, 0.081, 0.198),
+                (2.391, 0.211, 0.235),
+            ] {
+                at.trim(s, Vec3::Z * h, vec3(w, w, d), SNOW);
+            }
+            for i in 0..4u16 {
+                let a = f32::from(i) * FRAC_PI_2 * 0.25;
+                let arc = |v: f32| {
+                    vec3(
+                        0.,
+                        -sign * (0.597 - 0.574 * v.cos()),
+                        1.852 + 0.575 * v.sin(),
+                    )
+                };
+                at.rod(s, arc(a), arc(a + FRAC_PI_2 * 0.25), 0.055, SNOW);
+            }
+        }
+        self.front
+            .trim(s, vec3(-1.75, 0., 2.484), vec3(0.163, 3.519, 0.154), SNOW);
+    }
+
+    fn gable(&self, s: &mut Scene, rise: f32) {
+        let foot = self.front.shifted(Vec3::Z * self.size.z, 0.);
+        let normal = foot.yaw * -Vec3::X;
+        if self.crest() {
+            let scale = vec3(self.size.y / 9., 0.753, rise / 2.741);
+            let facing = foot.yaw * Quat::from_rotation_z(FRAC_PI_2);
+            // Move the lining forward just enough to accommodate the reveal
+            // in front of the solid triangular core. The carved eaves overhang.
+            let base = foot.at(-0.209 * Vec3::X);
+            let centre = base + facing * (vec3(0., 0.33075, 1.42) * scale);
+            let size = Vec3::from_array(asset::VERGE.pack.size) * scale;
+            asset::variant(s, asset::VERGE_ID, centre, size, facing, Some(self.paint));
+            asset::sash(
+                s,
+                base + Vec3::Z * 0.88 * scale.z,
+                normal,
+                0.88 * scale.x,
+                1.13 * scale.z,
+            );
+        } else {
+            let light = foot.shifted(vec3(0., 0., rise * 0.341), 0.);
+            sash(s, light, 1.113, 1.121);
+            if self.serial.is_multiple_of(3) {
+                for sign in [-1., 1.] {
+                    light.trim(
+                        s,
+                        vec3(-0.081, sign * 0.846, 0.),
+                        vec3(0.124, 0.412, 1.179),
+                        self.accent(),
+                    );
+                    for z in [-0.443, 0.443] {
+                        light.trim(
+                            s,
+                            vec3(-0.151, sign * 0.846, z),
+                            vec3(0.033, 0.331, 0.064),
+                            IRON,
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    // A transverse roof over a projecting dormer breaks the unbroken slope.
+    fn dormer(&self, s: &mut Scene, site: Site, rise: f32, tiles: Paint) {
+        let side = if self.serial.is_multiple_of(2) {
+            -1.
+        } else {
+            1.
+        };
+        let face = vec3(
+            self.size.x * 0.154,
+            side * (self.size.y * 0.5 - 0.117),
+            self.size.z + 0.036,
+        );
+        let dormer = site.shifted(face, -side * FRAC_PI_2);
+        let height = (rise * 0.479).clamp(1.083, 1.493);
+        let depth = height * self.size.y / (2. * rise);
+        let skin = tint(self.paint, 0.919);
+        dormer.box_at(
+            s,
+            vec3(depth * 0.5, 0., height * 0.5),
+            vec3(depth, 2.371, height),
+            skin,
+        );
+        let top = dormer.shifted(vec3(depth * 0.5, 0., height), 0.);
+        roof(s, top, vec3(depth, 2.371, 0.679), skin, tiles);
+        let glazing = dormer.shifted(vec3(0., 0., height * 0.539), 0.);
+        sash(s, glazing, 1.466, height * 0.733);
+        for side in [-1., 1.] {
+            dormer.trim(
+                s,
+                vec3(-0.041, side * 1.132, height * 0.5),
+                vec3(0.127, 0.143, height),
+                SNOW,
+            );
+        }
+    }
+
+    fn chimney(&self, s: &mut Scene, top: Site, rise: f32) {
+        let sign = if self.serial.is_multiple_of(2) {
+            1.
+        } else {
+            -1.
+        };
+        let chimney = top.shifted(
+            vec3(0.269 * self.size.x, sign * 0.114 * self.size.y, rise),
+            0.,
+        );
+        let brick = [0.393, 0.21, 0.149, 18.];
+        chimney.box_at(s, Vec3::ZERO, vec3(0.721, 0.669, 2.446), brick);
+        for (z, w, h, paint) in [
+            (0.878, 0.812, 0.126, brick),
+            (1.053, 0.853, 0.213, brick),
+            (1.211, 0.933, 0.114, SLATE),
+        ] {
+            chimney.trim(s, Vec3::Z * z, vec3(w, w - 0.038, h), paint);
+        }
+        for y in [-0.176, 0.176] {
+            let lip = vec3(0., y, 1.429);
+            chimney.rod(s, lip - Vec3::Z * 0.188, lip, 0.261, CLAY);
+            chimney.rod(s, lip, lip + Vec3::Z * 0.074, 0.289, CLAY);
+            chimney.rod(
+                s,
+                lip + Vec3::Z * 0.072,
+                lip + Vec3::Z * 0.079,
+                0.217,
+                CABLE,
+            );
+        }
+        if self.serial.is_multiple_of(4) {
+            let foot = vec3(-0.409, 0., 0.3);
+            chimney.rod(s, foot, foot + 3.1 * Vec3::Z, 0.044, IRON);
+            chimney.rod(
+                s,
+                foot + vec3(-0.5, 0., 3.),
+                foot + vec3(0.5, 0., 3.),
+                0.029,
+                ZINC,
+            );
+            for x in [-0.38, 0., 0.38] {
+                chimney.rod(
+                    s,
+                    foot + vec3(x, -0.48, 3.),
+                    foot + vec3(x, 0.48, 3.),
+                    0.025,
+                    ZINC,
+                );
+            }
+        }
+    }
+}
+
+pub(super) fn build(s: &mut Scene, site: Site, size: Vec3, paint: Paint, serial: u16) {
+    let front = site.shifted(-Vec3::X * size.x * 0.5, 0.);
+    let house = House {
+        size,
+        paint,
+        serial,
+        front,
+    };
+    let wall = size.z;
+    let rise = size.y * (0.283 + 0.043 * f32::from(serial % 3));
+    let tiles = match serial % 7 {
+        0 => SLATE,
+        1..=3 => ROOF,
+        _ => CLAY,
+    };
+    site.box_at(
+        s,
+        vec3(0., 0., -1.355),
+        vec3(size.x - 0.16, size.y - 0.16, 2.71),
+        GRANITE,
+    );
+    site.box_at(
+        s,
+        vec3(REVEAL * 0.5, 0., wall * 0.5),
+        size - Vec3::X * REVEAL,
+        paint,
+    );
+    fascia(s, site, size);
+    let top = site.shifted(Vec3::Z * wall, 0.);
+    roof(s, top, vec3(size.x, size.y, rise), paint, tiles);
+    house.street_wall(s);
+    house.entry(s);
+    house.gable(s, rise);
+    house.chimney(s, top, rise);
+    if matches!(serial, 1 | 3 | 5 | 6 | 8 | 9 | 13 | 14 | 17 | 21 | 24 | 29) {
+        house.dormer(s, site, rise, tiles);
+    }
+    let back = site.shifted(Vec3::X * size.x * 0.5, PI);
+    sash(s, back.shifted(Vec3::Z * (wall + 0.56), 0.), 1.13, 1.244);
+    for sign in [-1., 1.] {
+        sash(
+            s,
+            back.shifted(vec3(0., sign * size.y * 0.29, 1.566), 0.),
+            1.24,
+            1.496,
+        );
+        let side = site.shifted(Vec3::Y * (size.y * 0.5 * sign), -sign * FRAC_PI_2);
+        for y in [-0.335, 0., 0.335] {
+            sash(
+                s,
+                side.shifted(vec3(0., y * size.x, 1.566), 0.),
+                1.248,
+                1.496,
+            );
+            if house.tall() {
+                sash(
+                    s,
+                    side.shifted(vec3(0., y * size.x, 4.259), 0.),
+                    1.249,
+                    1.199,
+                );
+            }
+        }
+    }
+}
