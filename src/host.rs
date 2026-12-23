@@ -67,6 +67,11 @@ impl Renderer {
 }
 
 pub(super) fn play(test: bool) -> Result<(), Error> {
+    let destination = if test {
+        crate::rehearsal::locations::selected()?
+    } else {
+        Default::default()
+    };
     let grounded = test && std::env::var_os("TT_GROUNDED").as_deref() == Some("1".as_ref());
     // Claim a free controller while the window and Metal pipelines start up.
     let devices = Devices::start();
@@ -255,7 +260,12 @@ pub(super) fn play(test: bool) -> Result<(), Error> {
             if rendered >= 180 {
                 break;
             }
-            buttons = crate::rehearsal::window_input(rendered, grounded);
+            buttons = crate::rehearsal::window_input(
+                rendered,
+                grounded,
+                destination,
+                session.menu.as_ref(),
+            );
         }
         if paused && !dirty && buttons.pressed == 0 {
             // No frame is in progress. Sleep only in the paused event loop.
@@ -397,7 +407,8 @@ pub(super) fn play(test: bool) -> Result<(), Error> {
         intervals.sort_unstable();
         let mean = intervals.iter().sum::<Duration>() / 120;
         println!(
-            "Window {w}x{h} · {:.1} FPS · frame p95 {:?}",
+            "{} · Window {w}x{h} · {:.1} FPS · frame p95 {:?}",
+            renderer.world.place().name(),
             1. / mean.as_secs_f32(),
             intervals[113]
         );
@@ -405,7 +416,12 @@ pub(super) fn play(test: bool) -> Result<(), Error> {
             "{rendered} window frames · Xbox {connected} · audio {audio} · altitude {:.2} m",
             session.height
         );
-        if rendered != 180 || !session.settings.camera.chase || (!grounded && session.height < 1.) {
+        if rendered != 180
+            || renderer.world.place() != destination
+            || session.quad.crashed()
+            || !session.settings.camera.chase
+            || (!grounded && session.height < 1.)
+        {
             return Err("Window test did not complete the scripted flight".into());
         }
     }

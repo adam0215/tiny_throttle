@@ -4,7 +4,7 @@ use crate::world::{Place, Shot, StudioSettings, View};
 use glam::{Mat4, Vec3, camera::rh::view};
 use std::time::Instant;
 
-pub(super) fn selected() -> Result<Place, Error> {
+pub(crate) fn selected() -> Result<Place, Error> {
     match std::env::var("TT_WORLD") {
         Ok(name) => Place::named(&name).ok_or_else(|| {
             format!("Unknown world {name:?}. Choose blueprint, varvet, appelbacken or skaret.")

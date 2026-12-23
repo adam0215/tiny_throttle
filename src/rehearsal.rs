@@ -5,16 +5,16 @@ pub(crate) mod profile;
 pub(crate) mod stability;
 use crate::{
     Error,
-    controls::{A, Buttons, Y},
+    controls::{A, Buttons, DOWN, Y},
     host::Renderer,
-    menu::Settings,
+    menu::{Menu, Page, Settings},
     session::Session,
 };
 use frottle_flight::{Course, Input};
 use glam::{Quat, Vec3};
 use std::time::{Duration, Instant};
 use tiny_throttle::world::{
-    StudioSettings,
+    Place, StudioSettings,
     bake_data::{self, Quality},
 };
 
@@ -31,16 +31,35 @@ const CHASE: usize = 310;
 const RETURN_TO_FPV: usize = 350;
 
 // Keep real stick drift, held buttons and menu repeat out of the replay.
-pub(super) fn window_input(frame: u64, grounded: bool) -> Buttons {
+pub(super) fn window_input(
+    frame: u64,
+    grounded: bool,
+    place: Place,
+    menu: Option<&Menu>,
+) -> Buttons {
+    // Exercise the same transition as the pilot, including asynchronous
+    // preparation. Loading may revisit the same frame after closing the menu.
+    if frame > 0
+        && let Some(menu) = menu
+    {
+        let row = match place {
+            Place::Varvet => 0,
+            Place::Appelbacken => 1,
+            Place::Skaret => 2,
+            Place::Blueprint => 3,
+        };
+        let next = (menu.page == Page::Home && place != Place::Blueprint && menu.selected == 0)
+            || (menu.page == Page::Worlds && menu.selected < row);
+        return Buttons {
+            pressed: if next { DOWN } else { A },
+            ..Default::default()
+        };
+    }
     let mut buttons = Buttons {
-        pressed: match frame {
-            1 => A,
-            38 => Y,
-            _ => 0,
-        },
+        pressed: if frame == 38 { Y } else { 0 },
         ..Buttons::default()
     };
-    if frame > 4 && !grounded {
+    if frame > 9 && !grounded {
         buttons.input.throttle = 0.48;
     }
     buttons
@@ -107,11 +126,15 @@ fn pilot(frame: usize, s: &Session) -> Buttons {
     }
 }
 
-fn flight_session(place: crate::world::Place) -> Session {
+fn flight_settings(place: Place) -> Settings {
     let mut settings = Settings::default();
     // The promenade offers a full-speed two-way line at ordinary FPV height.
-    settings.launch(place, u8::from(place == crate::world::Place::Skaret));
-    Session::new(settings)
+    settings.launch(place, u8::from(place == Place::Skaret));
+    settings
+}
+
+fn flight_session(place: Place) -> Session {
+    Session::new(flight_settings(place))
 }
 
 fn fly(s: &mut Session, frame: usize, boxes: Course<'_>) -> Result<(), Error> {
@@ -329,7 +352,7 @@ pub(super) fn run(benchmark: bool) -> Result<(), Error> {
         let [x, y, z] = settings.place.launch(s.settings.start);
         let mut drop = Session::new(Settings {
             spawn: Some(([x, y, z + 5.88], 0.)),
-            ..Default::default()
+            ..flight_settings(settings.place)
         });
         drop.update(
             STEP,
@@ -381,19 +404,23 @@ mod tests {
 
     #[test]
     fn window_rehearsal_arms_before_takeoff_and_switches_camera() {
-        for grounded in [false, true] {
-            let mut session = Session::new(Settings::default());
-            let boxes = crate::world::test_obstacles();
-            for frame in 0..180 {
-                session.update(
-                    Duration::from_secs_f32(1. / 60.),
-                    window_input(frame, grounded),
-                    None,
-                    Course::flat(&boxes),
-                );
+        for place in Place::ALL {
+            let site = crate::world::TestSite::for_place(place);
+            for grounded in [false, true] {
+                let mut session = Session::new(Settings::default());
+                for frame in 0..180 {
+                    session.update(
+                        Duration::from_secs_f32(1. / 60.),
+                        window_input(frame, grounded, place, session.menu.as_ref()),
+                        None,
+                        site.course(),
+                    );
+                }
+                assert_eq!(session.settings.place(), place);
+                assert!(!session.quad.crashed(), "{place:?}");
+                assert!(session.settings.camera.chase);
+                assert_eq!(session.height < 1., grounded, "{place:?}");
             }
-            assert!(session.settings.camera.chase);
-            assert_eq!(session.height < 1., grounded);
         }
     }
 
