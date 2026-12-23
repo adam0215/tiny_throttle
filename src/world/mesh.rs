@@ -298,20 +298,25 @@ impl Surface {
         // narrow silhouettes by sorting on the middle dimension, not thickness.
         let width = x.max(y);
         let detail_m = match self.shape {
-            Shape::Block => (self.size.min_element() * 0.16).min(0.018) * 1210.,
-            Shape::Cylinder => width * 70.,
+            Shape::Block => (self.size.min_element() * 0.16).min(0.018) * 880.,
+            Shape::Cylinder => {
+                profiles::detail_range(self.size.x.max(self.size.y), profiles::CYLINDER_SIDES)
+            }
             Shape::Bough => width * 48.,
             Shape::Hex => width * 125.,
-            Shape::Sphere => width * 46.,
+            Shape::Sphere => profiles::detail_range(z, profiles::SPHERE_SIDES),
             Shape::Gable | Shape::Tuft => 0.,
-            Shape::Imported(..) => (width * 12.).clamp(26., 76.),
+            Shape::Imported(..) => (width * 9.5).clamp(19., 64.),
             Shape::Crown => (width * 23.).clamp(12., 100.),
             Shape::Leaves | Shape::Needles => width * profiles::SPRAY_RANGE,
         };
+        // Keep rails, guy wires and pilings at their original range. Compact
+        // parts can retire when two dimensions cover less than a pixel.
+        let range = if z > 7. * width { 1120. } else { 815. };
         Part {
             bounds,
             detail_m,
-            limit_m: (width * 1120.).clamp(12., 800.),
+            limit_m: (width * range).clamp(12., 800.),
             payload,
         }
     }
@@ -621,6 +626,37 @@ impl Geometry {
 mod tests {
     use super::*;
     use glam::camera::rh::view;
+
+    #[test]
+    fn a_long_rail_keeps_its_outline_without_subpixel_rounding() {
+        let mut batch = Batch::default();
+        batch.cylinder(
+            Vec3::ZERO,
+            Vec3::new(0.1, 0.1, 10.),
+            Quat::IDENTITY,
+            [0.; 4],
+        );
+        batch.sphere(Vec3::ZERO, Vec3::splat(1.), [0.; 4]);
+        let [rail, globe] = batch
+            .surfaces()
+            .map(|s| s.part(0))
+            .collect::<Vec<_>>()
+            .try_into()
+            .ok()
+            .unwrap_or_else(|| unreachable!());
+        assert!(rail.limit_m > 110.);
+        // Project the mid-chord error of the actual far profiles at 1440p.
+        // A 10 cm round rail spans about 13 pixels when it switches to an octagon.
+        assert!((5.5..6.).contains(&rail.detail_m));
+        for (r, distance, sides) in [
+            (0.05, rail.detail_m, profiles::CYLINDER_SIDES),
+            (0.5, globe.detail_m, profiles::SPHERE_SIDES),
+        ] {
+            let half_chord = r * (std::f32::consts::PI / f32::from(sides)).sin();
+            let error = r - (r * r - half_chord * half_chord).sqrt();
+            assert!((0.45..0.5).contains(&(720. * error / distance)));
+        }
+    }
 
     #[test]
     fn a_full_height_display_window_cannot_hide_its_contents() {

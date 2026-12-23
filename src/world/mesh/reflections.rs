@@ -1,7 +1,8 @@
 //! Secondary views share the camera mesh atlas. Build a static stream of
 //! silhouettes on load and draw only the visible Morton runs per plane.
-use super::{Cluster, Frustum, Geometry, Instance, Part, Range, Zeroable};
+use super::{Cluster, Frustum, Geometry, Instance, Part, Range, Zeroable, spatial_key};
 use crate::world::View;
+use std::collections::BTreeMap;
 use wgpu::{Buffer, BufferUsages, Device, RenderPass, util::DeviceExt};
 
 struct Run {
@@ -27,36 +28,44 @@ fn include(part: &Part<Instance>, height: f32) -> bool {
 
 impl Silhouettes {
     pub(in crate::world) fn new(device: &Device, geometry: &Geometry, height: f32) -> Self {
-        let mut instances = Vec::new();
-        let mut runs = Vec::new();
+        // A reflection uses one shader for every finish. Merge copies of
+        // the same far mesh before clustering, even across material runs.
+        let mut batches = BTreeMap::<_, Vec<_>>::new();
         for group in &geometry.groups {
-            let start = u32::try_from(instances.len())
-                .unwrap_or_else(|_| unreachable!("instance buffer fits u32"));
-            let parts: Vec<_> = group
-                .parts
-                .iter()
-                .filter(|p| include(p, height))
-                .map(|p| {
-                    instances.push(p.payload);
-                    Part {
+            let [_, (indices, base)] = &group.levels;
+            let batch = batches
+                .entry((indices.start, indices.end, *base))
+                .or_default();
+            batch.extend(
+                group
+                    .parts
+                    .iter()
+                    .filter(|p| include(p, height))
+                    .map(|p| Part {
                         bounds: p.bounds,
-                        payload: (),
+                        payload: p.payload,
                         detail_m: 0.,
                         limit_m: (p.limit_m * 0.42).max(85.),
-                    }
-                })
-                .collect();
+                    }),
+            );
+        }
+        let mut instances = Vec::new();
+        let mut runs = Vec::new();
+        for ((begin, end, base), mut parts) in batches {
             if parts.is_empty() {
                 continue;
             }
-            let [_, (indices, base)] = &group.levels;
+            parts.sort_unstable_by_key(|p| spatial_key(&p.payload));
+            let start = u32::try_from(instances.len())
+                .unwrap_or_else(|_| unreachable!("instance buffer fits u32"));
             runs.push(Run {
-                indices: indices.clone(),
-                base: *base,
+                indices: begin..end,
+                base,
                 start,
                 count: parts.len(),
                 clusters: Cluster::build(&parts).collect(),
             });
+            instances.extend(parts.iter().map(|p| p.payload));
         }
         if instances.is_empty() {
             instances.push(Instance::zeroed());

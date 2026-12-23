@@ -9,6 +9,17 @@ mod foliage;
 // at a 1440-line output. The same factor travels with its UV layer.
 pub(super) const SPRAY_RANGE: f32 = 13.;
 
+// The same chord determines the silhouette and its screen-space error.
+pub(super) const CYLINDER_SIDES: u16 = 8;
+pub(super) const SPHERE_SIDES: u16 = 12;
+
+pub(super) fn detail_range(diameter: f32, sides: u16) -> f32 {
+    let sagitta = 0.5 * (1. - (std::f32::consts::PI / f32::from(sides)).cos());
+    // At 1440p and a 90 degree vertical FOV, f = 720 px. The frustum
+    // already scales all ranges with the actual focal length.
+    diameter * sagitta * (720. / 0.48)
+}
+
 #[derive(Default)]
 pub(super) struct Profiles {
     pub vertices: Vec<Vertex>,
@@ -29,9 +40,9 @@ impl Profiles {
         let first = self.vertices.len();
         match shape {
             Shape::Block => self.block(near),
-            Shape::Cylinder => self.cylinder(if near { 24 } else { 8 }),
+            Shape::Cylinder => self.cylinder(if near { 24 } else { CYLINDER_SIDES }),
             Shape::Hex => self.hex(near),
-            Shape::Sphere => self.sphere(if near { 32 } else { 12 }),
+            Shape::Sphere => self.sphere(if near { 32 } else { SPHERE_SIDES }),
             Shape::Gable => self.gable(),
             Shape::Crown => self.crown(near),
             Shape::Bough => self.bough(near),
