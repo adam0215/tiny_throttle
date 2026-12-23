@@ -57,6 +57,10 @@ impl Default for StudioSettings {
 }
 
 impl StudioSettings {
+    /// Isolate the environment in Studio, galleries and reprojection tests.
+    /// This also removes the aircraft's shadow, contact and rotor wash.
+    pub const WORLD_ONLY: u32 = 2;
+
     pub fn select_material(&mut self, material: u32) {
         self.material = material.min(25);
         (self.tint, self.roughness, self.metallic) = match self.material {

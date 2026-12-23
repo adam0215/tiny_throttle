@@ -1,6 +1,6 @@
 //! Named views give art reviews the same rays in game, Studio and regression runs.
 use super::{Error, FORMAT, HEIGHT, Renderer, WIDTH, capture, gpu_ready, target};
-use crate::world::{Place, Shot, View};
+use crate::world::{Place, Shot, StudioSettings, View};
 use glam::{Mat4, Vec3, camera::rh::view};
 use std::time::Instant;
 
@@ -21,17 +21,24 @@ pub(super) fn camera(shot: Shot, time: f32) -> View {
     View {
         eye,
         showcase: false,
-        fpv: true,
+        fpv: false,
         vp: View::projection(fov, WIDTH as f32 / HEIGHT as f32)
             * view::look_at_mat4(eye, to.into(), Vec3::Z),
-        body: Mat4::from_translation(eye - Vec3::X * 3.),
+        body: Mat4::IDENTITY,
         time,
         rpm: [0.; 4],
     }
 }
 
+pub(super) fn environment() -> Result<StudioSettings, Error> {
+    Ok(StudioSettings {
+        mode: StudioSettings::WORLD_ONLY,
+        ..super::settings()?
+    })
+}
+
 pub(crate) fn gallery() -> Result<(), Error> {
-    let settings = super::settings()?;
+    let settings = environment()?;
     let place = settings.place;
     let requested = std::env::args().nth(2);
     let start = Instant::now();
@@ -61,5 +68,16 @@ pub(crate) fn gallery() -> Result<(), Error> {
     if frames == 0 {
         return Err(format!("Unknown view {requested:?} for {}", place.name()).into());
     }
+    Ok(())
+}
+
+#[test]
+fn named_views_isolate_scenery_without_changing_flight() -> Result<(), Error> {
+    let mut scenery = environment()?;
+    assert_eq!(scenery.mode, StudioSettings::WORLD_ONLY);
+    let flight = super::settings()?;
+    assert_eq!(flight.mode, 0);
+    scenery.mode = flight.mode;
+    assert_eq!(scenery, flight);
     Ok(())
 }

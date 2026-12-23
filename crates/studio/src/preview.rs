@@ -331,7 +331,7 @@ impl Preview {
         settings.mode = match self.subject() {
             Subject::Model => 0,
             Subject::Swatch => 1,
-            Subject::World => 2,
+            Subject::World => StudioSettings::WORLD_ONLY,
         };
         settings
     }

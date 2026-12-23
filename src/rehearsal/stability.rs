@@ -23,7 +23,7 @@ fn select(place: Place, requested: Option<&str>) -> Result<Shot, Error> {
 }
 
 pub(crate) fn run() -> Result<(), Error> {
-    let settings = super::settings()?;
+    let settings = locations::environment()?;
     let place = settings.place;
     let shot = select(place, std::env::args().nth(2).as_deref())?;
     let start = Instant::now();
