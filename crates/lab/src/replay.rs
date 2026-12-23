@@ -169,6 +169,8 @@ struct Expected {
     crashed: Option<bool>,
     peak_impact_mps: Option<f32>,
     water_impact_mps: Option<f32>,
+    height_agl_m: Option<f32>,
+    clearance: Option<Clearance>,
     /// World direction of the drone's local +Z axis.
     up: Option<[f32; 3]>,
     forward: Option<[f32; 3]>,
@@ -184,6 +186,31 @@ struct View {
     visible_ids: Vec<u32>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Clearance {
+    offset_m: [f32; 3],
+    #[serde(default)]
+    radius_m: f32,
+    free_fraction: f32,
+}
+
+impl Clearance {
+    fn measure(&self, from: [f32; 3], course: Course<'_>) -> Result<f32> {
+        let [x, y, z] = from;
+        let [dx, dy, dz] = self.offset_m;
+        let to = [x + dx, y + dy, z + dz];
+        if !to.into_iter().all(f32::is_finite)
+            || !self.radius_m.is_finite()
+            || self.radius_m < 0.
+            || !(0. ..=1.).contains(&self.free_fraction)
+        {
+            return Err("invalid clearance offset, radius or free fraction".into());
+        }
+        Ok(course.clearance(from, to, self.radius_m))
+    }
+}
+
 impl Expected {
     fn verify(
         &self,
@@ -192,6 +219,7 @@ impl Expected {
         objects: &[Instance],
         quad: Option<&Quad>,
         peak: f32,
+        course: Course<'_>,
     ) -> Result<()> {
         if !self.tolerance.is_finite() || self.tolerance < 0. {
             return Err("expected a nonnegative finite tolerance".into());
@@ -203,9 +231,30 @@ impl Expected {
             || self.crashed.is_some()
             || self.peak_impact_mps.is_some()
             || self.water_impact_mps.is_some()
+            || self.height_agl_m.is_some()
+            || self.clearance.is_some()
         {
             let craft = quad.ok_or("quad expectations require a quad setup")?;
+            let course = course.at_time(craft.elapsed_s());
             checked = true;
+            if let Some(expected) = self.height_agl_m {
+                let gap = course.height(body.position_m());
+                if expected < 0. || (gap - expected).abs() > self.tolerance {
+                    return Err(
+                        format!("tick {tick}: expected height {expected}, got {gap}").into(),
+                    );
+                }
+            }
+            if let Some(ray) = &self.clearance {
+                let actual = ray.measure(body.position_m(), course)?;
+                if (actual - ray.free_fraction).abs() > self.tolerance {
+                    return Err(format!(
+                        "tick {tick}: expected free fraction {}, got {actual}",
+                        ray.free_fraction
+                    )
+                    .into());
+                }
+            }
             if let Some(expected) = self.airflow
                 && !craft
                     .airflow()
@@ -439,7 +488,7 @@ pub(super) fn run(bytes: &[u8], trace: bool) -> Result<()> {
             }
         }
         if let Some(expected) = segment.expect {
-            expected.verify(tick, body, &objects, quad.as_ref(), peak)?;
+            expected.verify(tick, body, &objects, quad.as_ref(), peak, course)?;
         }
     }
 

@@ -12,7 +12,12 @@
     {
       "ticks": 1,
       "throttle": 0,
-      "expect": {"crashed": false, "water_impact_mps": 0}
+      "expect": {
+        "crashed": false, "water_impact_mps": 0,
+        "height_agl_m": 0.051864,
+        "clearance": {"offset_m": [0, 0, -0.1], "free_fraction": 0.51864},
+        "tolerance": 0.00002
+      }
     },
     {
       "ticks": 1,

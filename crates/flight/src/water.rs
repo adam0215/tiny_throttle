@@ -44,6 +44,9 @@ pub struct WaterField<'a> {
 }
 
 impl<'a> WaterField<'a> {
+    /// 33 mm swell, 12 mm cross-swell and up to 33 mm of reflection.
+    pub(crate) const MAX_RISE_M: f32 = 0.078;
+
     pub fn new(rows: &'a [WaterCell], width: usize, pitch: f32, level_m: f32) -> Option<Self> {
         (width >= 2
             && width.checked_mul(width) == Some(rows.len())
@@ -135,12 +138,93 @@ impl<'a> WaterField<'a> {
             },
         }
     }
+
+    /// Static camera and audio rays can skip the entire air column above
+    /// the largest crest. Only refine the first bracket that enters water.
+    pub(crate) fn clearance(self, p: Vec3, delta: Vec3, limit: f32) -> f32 {
+        let top = self.level_m + Self::MAX_RISE_M;
+        let end = p.z + delta.z * limit;
+        if p.z.min(end) > top {
+            return limit;
+        }
+        if delta.x == 0. && delta.y == 0. {
+            let wave = self.sample(p.x, p.y, self.time);
+            return if wave.depth_m <= 0. {
+                limit
+            } else if p.z < wave.height_m {
+                0.
+            } else if end < wave.height_m {
+                (wave.height_m - p.z) / delta.z
+            } else {
+                limit
+            };
+        }
+        let start = if p.z > top { (top - p.z) / delta.z } else { 0. };
+        let gap = |t: f32| {
+            let at = p + delta * t;
+            let wave = self.sample(at.x, at.y, self.time);
+            (at.z - wave.height_m).max(-wave.depth_m)
+        };
+        let mut lo = start;
+        let mut a = gap(lo);
+        if a < 0. {
+            return lo;
+        }
+        let n = Self::intervals(delta * (limit - start));
+        for i in 1..=n {
+            let mut hi = start + (limit - start) * (i as f32 / n as f32);
+            let mut b = gap(hi);
+            if b < 0. {
+                for _ in 0..7 {
+                    let mid = 0.5 * (lo + hi);
+                    let m = gap(mid);
+                    if m < 0. {
+                        hi = mid;
+                        b = m;
+                    } else {
+                        lo = mid;
+                        a = m;
+                    }
+                }
+                return lo + (hi - lo) * (a / (a - b));
+            }
+            lo = hi;
+            a = b;
+        }
+        limit
+    }
+
+    /// At most 12.5 cm between adjacent samples for rays up to 64 m.
+    pub(crate) fn intervals(delta: Vec3) -> u32 {
+        Vec3::splat(delta.truncate().length() * 8.)
+            .ceil()
+            .as_uvec3()
+            .x
+            .clamp(1, 512)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::{Course, HeightField, Input, Quad, STEP, Tune};
+
+    #[test]
+    fn a_long_raking_ray_meets_the_first_tall_crest() -> Result<(), &'static str> {
+        let cells = [WaterCell {
+            amplitude: 1.,
+            depth_m: 4.,
+            ..WaterCell::default()
+        }; 4];
+        let ocean = Course {
+            water: Some(WaterField::new(&cells, 2, 1., 0.).ok_or("surface")?),
+            ..Course::default()
+        };
+        // The two swell terms first sum to 42 mm at x=-4.9029 m.
+        let t = ocean.clearance([-10., 0., 0.042], [15., 0., 0.042], 0.);
+        assert!((25. * t - 5.0971).abs() < 0.001, "{t}");
+        Ok(())
+    }
 
     #[test]
     fn analytic_derivatives_include_the_spatial_variation_of_the_shore() -> Result<(), &'static str>

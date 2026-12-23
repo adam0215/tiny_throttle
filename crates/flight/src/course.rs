@@ -129,8 +129,45 @@ impl<'a> HeightField<'a> {
             (d - c, c - a)
         };
         let z = a + dx * u + dy * v;
-        let n = Vec3::new(-dx, -dy, self.pitch).normalize();
+        let gradient = Vec2::select(uv.cmpeq(pos), Vec2::new(dx, dy), Vec2::ZERO);
+        let n = (-gradient).extend(self.pitch).normalize();
         (z, n.into())
+    }
+
+    /// Each triangle edge belongs to one of three parallel families,
+    /// x, y or x-y constant. Walk the next crossing of each family. Height
+    /// is linear between crossings, including along the clamped perimeter.
+    pub(crate) fn clearance(self, p: Vec3, delta: Vec3, limit: f32) -> f32 {
+        let gap = |at: Vec3| at.z - self.sample(at.x, at.y).0;
+        let mut previous = gap(p);
+        if previous < 0. {
+            return 0.;
+        }
+        let axes = |v: Vec3| Vec3::new(v.x, v.y, v.x - v.y) / self.pitch;
+        let ray = axes(delta);
+        let origin = axes(p) * ray.signum();
+        let moving = ray.cmpne(Vec3::ZERO);
+        let stride = Vec3::select(moving, ray.abs(), Vec3::ONE).recip();
+        let span = Vec3::new(0.5, 0.5, 1.) * (self.width - 1) as f32;
+        let mut edge = ((origin + span).floor() + 1. - span).max(-span);
+        let mut start = 0.;
+        // At most width X edges, width Y edges and 2*width-1 diagonals.
+        for _ in 0..4 * self.width {
+            let active = edge.cmple(span) & moving;
+            let times = Vec3::select(active, (edge - origin) * stride, Vec3::splat(limit));
+            let next = times.min_element().min(limit);
+            let current = gap(p + delta * next);
+            if current < 0. {
+                return start + (next - start) * (previous / (previous - current));
+            }
+            if next >= limit {
+                break;
+            }
+            edge += Vec3::select(times.cmpeq(Vec3::splat(next)), Vec3::ONE, Vec3::ZERO);
+            previous = current;
+            start = next;
+        }
+        limit
     }
 }
 
@@ -223,6 +260,45 @@ impl<'a> Course<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn outside_the_sampled_grid_only_unclamped_axes_keep_their_slope() -> Result<(), &'static str> {
+        let field = HeightField::new(&[0., 2., 1., 3.], 2, 2.).ok_or("grid")?;
+        assert_eq!(field.sample(-3., 2.), (1., [0., 0., 1.]));
+        let (z, normal) = field.sample(2., 0.);
+        assert_eq!(z, 2.5);
+        assert_eq!(Vec3::from_array(normal), Vec3::new(0., -1., 2.).normalize());
+        Ok(())
+    }
+
+    #[test]
+    fn clearance_includes_a_buried_origin() {
+        let ground = Course::default();
+        assert_eq!(ground.clearance([0., 0., 0.01], [0., 0., 1.], 0.02), 0.);
+    }
+
+    #[test]
+    fn grazing_rays_stop_at_grid_edges_and_diagonal_creases() -> Result<(), &'static str> {
+        let heights = [0., 1., 0., 0., 1., 0., 0., 1., 0.];
+        let bank = Course {
+            terrain: Some(HeightField::new(&heights, 3, 1.).ok_or("bank")?),
+            ..Course::default()
+        };
+        // The ridge rises to z=1 at x=0, with unit slope on both sides.
+        let a = [-12., 0., 0.925];
+        let b = [13., 0., 0.925];
+        assert!((bank.clearance(a, b, 0.) * 25. - 11.925).abs() < 0.00001);
+        assert!((bank.clearance(b, a, 0.) * 25. - 12.925).abs() < 0.00001);
+        let diagonal = Course {
+            terrain: Some(HeightField::new(&[1., 0., 0., 1.], 2, 2.).ok_or("crease")?),
+            ..Course::default()
+        };
+        // The shared edge has z=1-|x-y|/2, first contact is at x=0.045.
+        let t = diagonal.clearance([-0.97, 0.065, 0.99], [0.83, 0.065, 0.99], 0.);
+        assert!((t * 1.8 - 1.015).abs() < 0.00001);
+        Ok(())
+    }
+
     #[test]
     fn both_triangles_share_the_same_diagonal() -> Result<(), &'static str> {
         let field = HeightField::new(&[1., 2., 3., 5.], 2, 2.).ok_or("grid")?;

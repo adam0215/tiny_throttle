@@ -1,7 +1,7 @@
 //! Continuous contact against the blueprint solids and the infinite ground.
 use glam::{Quat, Vec3};
 
-use crate::{Body, Course, Fixture, Freestyle, STEP};
+use crate::{Body, Course, Fixture, Freestyle, STEP, WaterField};
 
 #[derive(Clone, Copy, Debug)]
 pub struct Obstacle {
@@ -48,7 +48,7 @@ pub(super) fn supports<const N: usize>(
     let mut high = Vec3::splat(f32::NEG_INFINITY);
     let mut hits = points.map(|p| {
         let (z, normal) = if let Some(field) = course.water
-            && p.z - reach > field.level_m + 0.08
+            && p.z - reach > field.level_m + WaterField::MAX_RISE_M
         {
             course.ground(p).unwrap_or((field.level_m, Vec3::Z))
         } else {
@@ -213,8 +213,7 @@ impl Course<'_> {
         height_over(at.into(), self)
     }
 
-    /// Camera boom sweep, also useful for acoustic visibility. Step the
-    /// short ground ray more finely than a single heightfield triangle.
+    /// Camera boom sweep, also useful for acoustic visibility.
     pub fn clearance(self, from: [f32; 3], to: [f32; 3], radius: f32) -> f32 {
         let p = Vec3::from_array(from);
         let q = Vec3::from_array(to);
@@ -237,22 +236,20 @@ impl Course<'_> {
                 t = t.min(hit.time);
             }
         });
-        let mut previous = p.z - self.land(p).0 - radius;
-        let n = if self.terrain.is_some() || self.water.is_some() {
-            20u16
-        } else {
-            1u16
-        };
-        for i in 1..=n {
-            let x = f32::from(i) / f32::from(n);
-            let point = p + x * delta;
-            let gap = point.z - self.land(point).0 - radius;
-            if gap < 0. {
-                let frac = ((-gap) / (previous - gap).max(0.00001)).clamp(0., 1.);
-                t = t.min(x - frac / f32::from(n));
-                break;
+        let p = p - Vec3::Z * radius;
+        if let Some(terrain) = self.terrain {
+            t = terrain.clearance(p, delta, t);
+        }
+        if let Some(water) = self.water {
+            return water.clearance(p, delta, t);
+        }
+        if self.sea || self.terrain.is_none() {
+            if p.z < 0. {
+                return 0.;
             }
-            previous = gap;
+            if p.z + t * delta.z < 0. {
+                return -p.z / delta.z;
+            }
         }
         t
     }
@@ -391,11 +388,7 @@ fn water_hit(
     }
     // 12.5 cm maximum spacing resolves the 2.14 m cross-swell. Typical
     // 500 Hz steps need a midpoint and endpoint. Refine only on entry.
-    let count = Vec3::splat(delta.truncate().length() * 8.)
-        .ceil()
-        .as_uvec3()
-        .x
-        .clamp(2, 512);
+    let count = WaterField::intervals(delta).max(2);
     let mut lo = 0.;
     for i in 1..=count {
         let mut hi = i as f32 / count as f32;
