@@ -129,11 +129,7 @@ fn regional(s:Surface,face:vec3f,id:u32,edit:bool,sample_mode:bool)->vec4f{
     let dy=dpdy(uv);
     let curvature=min(1.,length(fwidth(face))*2.);
     var sun=1.;
-    var gi=vec3f(0.48,0.56,0.70)+0.23*face.z;
-    if !sample_mode {
-        sun=surface_shadow(p,face);
-        gi=static_bounce(s,face,face)*foot_light(p,face);
-    }
+    if !sample_mode {sun=surface_shadow(p,face);}
     let basis=relief_frame(face,dx,dy,px,py);
     let depth=RELIEF_M[scan]*strength;
     let relief=depth*(1.-smoothstep(0.52,2.4,footprint/max(depth,0.00001)))*(1.-smoothstep(6.,16.,d));
@@ -233,6 +229,10 @@ fn regional(s:Surface,face:vec3f,id:u32,edit:bool,sample_mode:bool)->vec4f{
     let n=normalize(mix(face,detail_n,0.24+0.76*g));
     rough=clamp(mix(rough-0.14*damp,0.096,wet)+0.24*curvature,0.078,0.98);
     let base=linear_rgb(min(tint,vec3f(1.)))*(1.-damp*0.27)*(1.-wet*0.24);
+    var gi=vec3f(0.48,0.56,0.70)+0.23*face.z;
+    if !sample_mode {
+        gi=static_bounce(s,face,face)*foot_light(p,face);
+    }
     gi*=(0.24+0.76*a.ao)*clamp(1.+0.26*(a.height-0.5),0.81,1.11);
     // Narrow members can straddle two dark volume cells while still
     // receiving fill from the floor. Bound that second bounce by the SH
