@@ -134,6 +134,41 @@ mod tests {
     use frottle_frame::Bounds;
 
     #[test]
+    fn sea_passages_and_inspection_views_stay_clear_of_rock() -> Result<(), &'static str> {
+        let scene = Scene::at(Place::Skaret);
+        let terrain = Terrain::build(&scene);
+        let course = terrain.course(&scene.obstacles);
+        let bed = course.terrain.ok_or("missing terrain")?;
+        for &(name, [x, y, z], _, _) in Place::Skaret.shots() {
+            let gap = z - bed.sample(x, y).0;
+            assert!(gap > 0.09, "{name} camera has {gap} m of clearance");
+        }
+        // A second shelf below the lighthouse leaves a deep mooring
+        // under the sloop, its bow and stern clear of the exposed rock.
+        let sloop = Site::new(vec3(110., -81., 0.), -0.66);
+        for x in [-5.4, 0., 5.4] {
+            for y in [-1.64, 1.64] {
+                let p = sloop.at(vec3(x, y, 0.));
+                assert!(bed.sample(p.x, p.y).0 < -1.32, "shoal under sloop at {p:?}");
+            }
+        }
+        assert!(bed.sample(74., -134.).0 < -1., "buoy stranded");
+        // A low line between the two headlands and a route to the keeper's
+        // island from the southern tip of the footbridge.
+        for (start, end) in [
+            ([128., -40., 1.24], [128., 20., 1.24]),
+            ([129., -39., 1.24], [101., -81., 1.24]),
+        ] {
+            assert_eq!(
+                course.clearance(start, end, 0.183),
+                1.,
+                "blocked {start:?} to {end:?}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
     fn cottage_foundations_reach_rock_and_floorboards_clear_the_hill() -> Result<(), &'static str> {
         let scene = Scene::at(Place::Skaret);
         let terrain = Terrain::build(&scene);

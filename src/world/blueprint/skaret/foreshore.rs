@@ -1,5 +1,6 @@
 use super::*;
 
+mod headlands;
 mod paths;
 
 pub(super) fn smooth(t: f32) -> f32 {
@@ -7,9 +8,13 @@ pub(super) fn smooth(t: f32) -> f32 {
     v * v * (3. - 2. * v)
 }
 
+pub(super) fn elevation(x: f32, y: f32) -> f32 {
+    contour(x, y).0
+}
+
 /// Local outcrops rise through a submerged shelf. A glacial cleft between
 /// two ridges on the east side stays deep enough to thread at sea level.
-pub(super) fn elevation(x: f32, y: f32) -> f32 {
+fn contour(x: f32, y: f32) -> (f32, f32) {
     let fault = 1.2 * (x * 0.056 + y * 0.091).sin()
         + 0.74 * (x * 0.16 - y * 0.083).cos()
         + 0.19 * (x * 0.44 + y * 0.41).sin()
@@ -29,38 +34,8 @@ pub(super) fn elevation(x: f32, y: f32) -> f32 {
     let slab = 1.94 * (0.271 * bed).sin() + 0.81 * joint + 0.32 * bed.sin()
         - 0.76 * (1. - (3.4 * joint.abs()).min(1.));
     let inland = high * 0.81 + middle * 0.49;
-    let mut height = -5. + (hill + 5. + inland * slab) * shelf * shoulders;
-    let polished = smooth(((x - 116.).abs() + (y + 108.).abs() - 13.) / 8.)
-        * smooth(((x + 119.).abs() + (y - 4.).abs() - 3.) / 7.);
-    for (cx, cy, rx, ry, h) in [
-        (-118., 6., 28., 43., 23.),
-        (-133., -48., 21., 41., 14.),
-        (112., -1., 19., 42., 24.),
-        (147., -7., 22., 53., 33.),
-        (121., -108., 36., 25., 14.),
-        (146., -103., 23., 13., 8.),
-        (22., -151., 55., 27., 11.),
-        (-32., -170., 23., 33., 9.),
-        (-81., -95., 16., 12., 6.),
-        (-163., -147., 61., 29., 17.),
-        (-196., 32., 29., 74., 22.),
-        (-170., 122., 33., 48., 29.),
-        (174., 125., 51., 63., 24.),
-        (206., -73., 19., 39., 13.),
-        (157., -205., 74., 27., 22.),
-        (-49., 209., 114., 23., 16.),
-    ] {
-        let u = (x - cx) / rx;
-        let v = (y - cy) / ry;
-        let q = u * u + v * v;
-        if q < 1.5 {
-            let shear = smooth(q * 2.) * polished;
-            let contour = q + shear * (0.225 * u * v + 0.087 * (v - u) * fault);
-            let crest =
-                (h + 5.) * (1. - contour) + fault * 1.24 + slab * polished * (0.686 + shear * 0.66);
-            height = height.max(crest - 5.);
-        }
-    }
+    let land = -5. + (hill + 5. + inland * slab) * shelf * shoulders;
+    let (mut height, fracture) = headlands::surface(x, y, land);
     // A jointed shelf of gneiss lies just below the old footpath. The
     // central channel remains submerged and can be crossed under the span.
     if (-101.0..-56.).contains(&x) && (-45.0..-4.).contains(&y) {
@@ -95,24 +70,41 @@ pub(super) fn elevation(x: f32, y: f32) -> f32 {
         let tower = (x - 121.).hypot(y + 108.);
         height += (12.945 - height) * (1. - smooth((tower - 4.89) / 3.946));
     }
-    village::cut(x, y, paths::cut(x, y, height.max(-5.)))
+    (
+        village::cut(x, y, paths::cut(x, y, height.max(-5.))),
+        fracture,
+    )
+}
+
+// Resolve a metre of rock before planting. A low ledge can catch soil
+// while the adjacent joint drops almost vertically into the water.
+fn grade_squared(x: f32, y: f32, z: f32) -> f32 {
+    let dx = elevation(x + 1., y) - z;
+    let dy = elevation(x, y + 1.) - z;
+    dx * dx + dy * dy
 }
 
 /// Lichen stains follow fractures in the granite. Turf concentrates on the
 /// sheltered inland shelf and in the gaps between low slabs.
 pub(super) fn biome(x: f32, y: f32) -> Paint {
-    let z = elevation(x, y);
+    let (z, split) = contour(x, y);
     let wave = (0.112 * x + 0.247 * y).sin() + 0.54 * (0.287 * x - 0.054 * y).cos();
     let seam = (0.743 * x - 0.331 * y + wave).sin();
     let fracture = (0.73 * x + 1.17 * y + 0.113 * z).cos();
     let lee = smooth((y - 19.) / 19.) * (1. - smooth((x.abs() - 67.) / 49.));
     let tide = smooth((z - 0.08) / 1.48);
-    let grass = tide * smooth(0.65 * wave + 0.226 * seam + 0.076 * fracture + 1.18 * lee - 0.523);
+    let mut grass = tide
+        * smooth(
+            0.65 * wave + 0.226 * seam + 0.076 * fracture + 1.18 * lee + 0.223 * split - 0.573,
+        );
+    if grass > 0.022 && (x.abs() > 81. || y > 77. || y < -58.) {
+        grass *= 1. - smooth((grade_squared(x, y, z) - 0.248) / 0.942);
+    }
     let rose = vec3(0.62, 0.521, 0.459) + vec3(0.042, 0.029, 0.022) * seam;
     let vein = vec3(0.46, 0.459, 0.47) + Vec3::splat(0.069 * fracture);
     let granite = rose.lerp(vein, smooth(0.533 * wave - 0.246 * seam + 0.48));
     let heather = vec3(0.386, 0.431, 0.181) + vec3(0.062, 0.016, 0.035) * wave;
-    let rgb = granite * (0.653 + 0.347 * tide);
+    let rgb = granite * (0.653 + 0.347 * tide) * (1. - 0.226 * split);
     rgb.lerp(heather, grass).extend(grass).into()
 }
 
@@ -143,6 +135,9 @@ pub(super) fn apple(s: &mut Scene, foot: Vec3, phase: f32) {
 }
 
 fn pine(s: &mut Scene, p: Vec3, height: f32, seed: f32) {
+    if grade_squared(p.x, p.y, p.z) > 1.736 {
+        return;
+    }
     let foot = p.with_z(super::super::Place::Skaret.footing(p.x, p.y));
     let site = Site::new(foot, seed * 0.281);
     let elbow = vec3(0.055, 0.043, 0.438) * height;
@@ -259,6 +254,12 @@ fn shelter(s: &mut Scene) {
         }
         let leaf = sample() < 0.67;
         let width = 0.837 + 2.417 * sample();
+        let brightness = 0.78 + 0.35 * sample();
+        let tuft_angle = (leaf && sample() < 0.611).then(|| sample() * TAU);
+        if grade_squared(x, y, z) > 1.81 {
+            continue;
+        }
+        let z = super::super::Place::Skaret.footing(x, y);
         let paint = if leaf {
             [0.266, 0.363, 0.149, 22.]
         } else {
@@ -267,10 +268,10 @@ fn shelter(s: &mut Scene) {
         s.batch.crown(
             vec3(x, y, z - 0.104),
             vec3(width, width * 0.69, width * 0.49),
-            tint(paint, 0.78 + 0.35 * sample()),
+            tint(paint, brightness),
         );
-        if leaf && sample() < 0.611 {
-            let tuft = Site::new(vec3(x - 0.21, y + 0.165, z), sample() * TAU);
+        if let Some(angle) = tuft_angle {
+            let tuft = Site::new(vec3(x - 0.21, y + 0.165, z), angle);
             for j in -2i16..=2 {
                 let k = f32::from(j);
                 s.batch.oriented(

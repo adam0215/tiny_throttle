@@ -22,7 +22,27 @@ const WALK: [Vec3; 11] = [
     LOW,
 ];
 
-pub(super) fn cut(x: f32, y: f32, z: f32) -> f32 {
+/// Dress only the ledge where a beam would run into the cliff. The
+/// outboard edge and the water below the walkway remain undisturbed.
+pub(super) fn cut(x: f32, y: f32, mut z: f32) -> f32 {
+    if z > 0.85 && (85.0..132.).contains(&x) && (-46.0..14.).contains(&y) {
+        let p = glam::vec2(x, y);
+        for &[a, b] in WALK.array_windows::<2>() {
+            let v = (b - a).truncate();
+            let t = ((p - a.truncate()).dot(v) / v.length_squared()).clamp(0., 1.);
+            let at = a.lerp(b, t);
+            let d = p.distance_squared(at.truncate());
+            if d < 33. {
+                let cut = 1. - smooth((d.sqrt() - 1.98) / 3.76);
+                z -= (z - at.z + 0.642).max(0.) * cut;
+            }
+        }
+        let half = 2. * WIDTH;
+        let side = ((y - LOW.y - RUN * 0.5).abs() - RUN * 0.5 - WIDTH)
+            .max((x - LOW.x + half).abs() - half - WIDTH * 0.5);
+        let tread = LOW.z + (LOW.x - x).max(0.) * ((WEST.z - LOW.z) / (WIDTH * 5.));
+        z -= (z - tread + 0.377).max(0.) * (1. - smooth(side / 3.54));
+    }
     if !(108.0..147.).contains(&x) || !(-25.0..-4.).contains(&y) {
         return z;
     }

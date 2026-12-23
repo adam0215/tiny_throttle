@@ -4,6 +4,7 @@
 mod ambience;
 mod appelbacken;
 mod architecture;
+mod geology;
 #[path = "places.rs"]
 mod places;
 mod skaret;
