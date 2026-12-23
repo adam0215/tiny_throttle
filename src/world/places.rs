@@ -359,6 +359,37 @@ impl Place {
         }
     }
 
+    const fn pitch(self) -> f32 {
+        match self {
+            Self::Appelbacken => 2.,
+            Self::Blueprint | Self::Skaret | Self::Varvet => 1.,
+        }
+    }
+
+    /// During scene authoring the full height field does not exist yet.
+    /// Sample its four surrounding vertices and reuse the flight kernel's
+    /// diagonal and clamping, including for props crossing a tile edge.
+    pub(in crate::world::blueprint) fn footing(self, x: f32, y: f32) -> f32 {
+        let pitch = self.pitch();
+        let half = (Site::GRID / 2) as f32;
+        let axis = |v: f32| {
+            let at = (v / pitch + half).clamp(0., 2. * half);
+            let low = at.floor().min(2. * half - 1.);
+            ((low - half) * pitch, (at - low - 0.5) * pitch)
+        };
+        let (a, u) = axis(x);
+        let (b, v) = axis(y);
+        let corners = [
+            self.ground(a, b),
+            self.ground(a + pitch, b),
+            self.ground(a, b + pitch),
+            self.ground(a + pitch, b + pitch),
+        ];
+        let patch = HeightField::new(&corners, 2, pitch)
+            .unwrap_or_else(|| unreachable!("four authored terrain corners"));
+        patch.sample(u, v).0
+    }
+
     pub fn ground(self, x: f32, y: f32) -> f32 {
         match self {
             Self::Skaret => skaret::ground(x, y),
@@ -516,7 +547,7 @@ impl Site {
             .enumerate()
             .map(|(i, group)| Cell::cover(i * 16, group))
             .collect();
-        let pitch = if place == Place::Appelbacken { 2. } else { 1. };
+        let pitch = place.pitch();
         let mut heights = Vec::new();
         if matches!(place, Place::Appelbacken | Place::Skaret) {
             heights.reserve_exact(Self::GRID * Self::GRID);

@@ -77,27 +77,26 @@ fn oak(s: &mut Scene, base: Vec3, scale: f32, hue: Paint) {
     let heading = seed.range(0., TAU);
     let direction = |a: f32| vec3(a.cos(), a.sin(), 0.);
     let wind = direction(heading);
-    let knee = point(wind * 0.273 + Vec3::Z * 1.759);
     let fork = point(wind * seed.range(-0.541, 0.263) + Vec3::Z * seed.range(3.21, 4.24));
     let leader = fork + scale * (wind * seed.range(0.624, 1.385) + Vec3::Z * 2.613);
     let high = leader + scale * (direction(heading + 1.175) * 1.464 + Vec3::Z * 3.294);
-    s.limb(point(Vec3::NEG_Z * 0.294), knee, 1.671 * scale, BARK);
-    s.limb(knee, fork, 1.177 * scale, tint(BARK, 1.07));
+    let knee = base.lerp(fork, 0.477);
+    s.limb(point(Vec3::NEG_Z * 0.294), fork, 1.647 * scale, BARK);
     s.limb(fork, leader, 0.883 * scale, tint(BARK, 0.95));
     s.limb(leader, high, 0.534 * scale, tint(BARK, 1.13));
 
     for i in 0..7u16 {
         let out = direction(heading + f32::from(i) * 2.399 + seed.range(-0.14, 0.188));
-        let p = base + out * scale * seed.range(0.88, 2.073);
+        let p = base + out * scale * seed.range(0.981, 1.854);
         let exposed = earth(p.x, p.y) - Vec3::Z * 0.075;
-        let buttress = base.lerp(knee, seed.range(0.39, 0.741)) + out * 0.281 * scale;
+        let buttress = base.lerp(knee, seed.range(0.334, 0.653)) + out * 0.379 * scale;
         let thickness = scale * seed.range(0.469, 0.683);
         let bark = tint(BARK, seed.range(0.812, 1.047));
         // A broad root flares against the trunk, then bends along the turf.
         let side = out.cross(Vec3::Z);
         let bend = (heading + f32::from(i) * 1.974).sin();
-        let knee = base.lerp(p, 0.615) + side * scale * bend * 0.126;
-        let shoulder = earth(knee.x, knee.y) + Vec3::Z * thickness * 0.262;
+        let knee = base.lerp(p, 0.581) + side * scale * bend * 0.126;
+        let shoulder = earth(knee.x, knee.y) + Vec3::Z * thickness * 0.053;
         s.limb(buttress, shoulder, thickness, bark);
         s.limb(shoulder, exposed, thickness * 0.657, bark);
         if i % 2 == 0 {
@@ -216,19 +215,12 @@ fn apple(s: &mut Scene, base: Vec3, scale: f32, fruit: bool) {
             seed.range(-0.239, 0.242),
             seed.range(0.98, 1.54),
         ) * scale;
-    let knee =
-        base.lerp(fork, 0.52) + vec3(seed.range(-0.08, 0.106), seed.range(-0.083, 0.081), 0.);
+    let flare = vec3(seed.range(-0.08, 0.106), seed.range(-0.083, 0.081), 0.);
     s.limb(
-        base - Vec3::Z * 0.16,
-        knee + Vec3::Z * 0.061,
+        base - Vec3::Z * 0.176,
+        fork + Vec3::Z * 0.052,
         0.266 * scale,
         BARK,
-    );
-    s.limb(
-        knee,
-        fork + Vec3::Z * 0.044,
-        0.207 * scale,
-        tint(BARK, 1.14),
     );
     let rotation = seed.range(0., TAU);
     let tint_tree = tint(APPLE, seed.range(0.876, 1.153));
@@ -241,14 +233,15 @@ fn apple(s: &mut Scene, base: Vec3, scale: f32, fruit: bool) {
         let r = f32::from(i) * (TAU / f32::from(limbs)) + rotation + seed.range(-0.19, 0.27);
         let axis = vec3(r.cos(), r.sin(), 0.);
         let across = axis.cross(Vec3::Z);
-        let bent =
-            fork + scale * (axis * seed.range(0.462, 0.938) + Vec3::Z * seed.range(0.231, 0.82));
+        let junction = base.lerp(fork, 0.867 + 0.131 * (r * 2.713).sin());
+        let bent = junction
+            + scale * (axis * seed.range(0.462, 0.938) + Vec3::Z * seed.range(0.231, 0.82));
         let top = bent
             + scale
                 * (axis * seed.range(0.378, 0.832)
                     + across * seed.range(-0.48, 0.44)
                     + Vec3::Z * seed.range(0.528, 1.546));
-        s.limb(fork, bent, 0.14 * scale, BARK);
+        s.limb(junction, bent, 0.14 * scale, BARK);
         s.limb(bent, top, 0.088 * scale, tint(BARK, 0.92));
         let size = scale
             * vec3(
@@ -277,9 +270,9 @@ fn apple(s: &mut Scene, base: Vec3, scale: f32, fruit: bool) {
         );
         if fruit {
             let shade = tint(BARK, seed.range(0.89, 1.27));
-            let outward = base + axis * scale * seed.range(0.331, 0.686);
+            let outward = base + flare + axis * scale * seed.range(0.299, 0.617);
             let root = earth(outward.x, outward.y) - Vec3::Z * 0.089;
-            s.limb(base.lerp(knee, 0.443), root, 0.149 * scale, shade);
+            s.limb(base.lerp(fork, 0.113), root, 0.149 * scale, shade);
             if seed.range(0., 1.) > 0.24 {
                 let limb = spur - Vec3::Z * 0.394 * scale;
                 rod(s, spur, limb, 0.024, BARK);
@@ -289,12 +282,12 @@ fn apple(s: &mut Scene, base: Vec3, scale: f32, fruit: bool) {
                             * (across * f32::from(j) * 0.168 + axis * seed.range(-0.077, 0.068)
                                 - Vec3::Z * seed.range(0.047, 0.203));
                     rod(s, limb, twig, 0.011, BARK);
-                    apple_at(s, twig - Vec3::Z * 0.033, &mut seed);
+                    apple_at(s, twig, false, &mut seed);
                 }
             }
             if seed.range(0., 1.) > 0.45 {
                 let p = base + axis * seed.range(0.61, 1.991);
-                apple_at(s, earth(p.x, p.y) + Vec3::Z * 0.039, &mut seed);
+                apple_at(s, earth(p.x, p.y), true, &mut seed);
             }
         }
     }
@@ -310,16 +303,18 @@ fn apple(s: &mut Scene, base: Vec3, scale: f32, fruit: bool) {
     );
 }
 
-fn apple_at(s: &mut Scene, p: Vec3, seed: &mut Seed) {
+fn apple_at(s: &mut Scene, p: Vec3, fallen: bool, seed: &mut Seed) {
     let paint = if seed.range(0., 1.) < 0.281 {
         [0.882, 0.653, 0.164, 4.]
     } else {
         [0.738, 0.163, 0.068, 4.]
     };
     let size = seed.range(0.071, 0.105);
+    let height = size * 0.958;
+    let offset = if fallen { 0.437 } else { -0.427 };
     s.batch.sphere(
-        p,
-        vec3(size, size, size * 0.958),
+        p + Vec3::Z * height * offset,
+        vec3(size, size, height),
         tint(paint, seed.range(0.858, 1.173)),
     );
 }
@@ -395,5 +390,48 @@ fn windbreaks(s: &mut Scene) {
                 s.batch.crown(center, crown, hue);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::world::blueprint::Site;
+
+    #[test]
+    fn apple_crown_has_a_solid_leader_and_passable_leaf_fringe() -> Result<(), &'static str> {
+        let mut scene = Scene::default();
+        apple(&mut scene, earth(-53., 26.), 1., true);
+        let site = Site::build(&scene);
+        let course = site.course(&scene.obstacles);
+        let crown = scene.batch.surfaces()
+            .find(|s| s.paint[3] == 22. && s.size.x > 2.5)
+            .ok_or("missing central apple crown")?;
+        let gap = |y| {
+            let at = |x| (crown.center + vec3(x, y, -0.19)).to_array();
+            course.clearance(at(-0.49), at(0.49), 0.159)
+        };
+        assert_eq!(gap(1.05), 1., "tip of the crown is soft");
+        assert!((0.2..0.39).contains(&gap(0.)), "central branch at {}", gap(0.));
+        Ok(())
+    }
+
+    #[test]
+    fn windfalls_nestle_into_sloping_turf() {
+        let mut scene = Scene::default();
+        for n in -19_i16..=-1 {
+            apple(&mut scene, earth(f32::from(n) * 6.37, 39.43), 1., true);
+        }
+        let mut count = 0;
+        for apple in scene.batch.surfaces().filter(|s| s.paint[3] == 4.) {
+            let p = apple.center;
+            let lift = p.z - earth(p.x, p.y).z;
+            if lift < 0.24 {
+                let depth = apple.size.z * 0.5 - lift;
+                assert!((0.0..0.011).contains(&depth), "at {p:?}, depth {depth}");
+                count += 1;
+            }
+        }
+        assert!(count > 20);
     }
 }

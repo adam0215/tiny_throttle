@@ -134,3 +134,22 @@ fn a_drop_over_each_watercourse_hits_the_displaced_surface() -> Result<(), &'sta
     }
     Ok(())
 }
+
+#[test]
+fn planted_props_follow_the_actual_flight_triangle() -> Result<(), &'static str> {
+    for place in [Place::Appelbacken, Place::Skaret] {
+        let site = TestSite::for_place(place);
+        let field = site.course().terrain.ok_or("missing ground")?;
+        for i in -99_i16..=99 {
+            let x = f32::from(i) * 1.53 + 0.173;
+            let y = f32::from(i) * -0.812 + 21.673;
+            let h = field.sample(x, y).0;
+            let foot = place.footing(x, y);
+            assert!(
+                (h - foot).abs() < 0.0001,
+                "{place:?} gap at {x},{y}: display {foot} vs {h}"
+            );
+        }
+    }
+    Ok(())
+}

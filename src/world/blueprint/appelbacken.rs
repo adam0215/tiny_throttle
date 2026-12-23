@@ -217,7 +217,7 @@ pub(super) fn biome(x: f32, y: f32) -> [f32; 4] {
 }
 
 fn earth(x: f32, y: f32) -> Vec3 {
-    vec3(x, y, ground(x, y))
+    vec3(x, y, super::Place::Appelbacken.footing(x, y))
 }
 
 fn beam(s: &mut Scene, a: Vec3, b: Vec3, w: f32, paint: Paint) {

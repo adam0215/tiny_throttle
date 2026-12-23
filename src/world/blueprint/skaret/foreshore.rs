@@ -141,7 +141,8 @@ pub(super) fn apple(s: &mut Scene, foot: Vec3, phase: f32) {
 }
 
 fn pine(s: &mut Scene, p: Vec3, height: f32, seed: f32) {
-    let site = Site::new(p, seed * 0.281);
+    let foot = p.with_z(super::super::Place::Skaret.footing(p.x, p.y));
+    let site = Site::new(foot, seed * 0.281);
     let elbow = vec3(0.055, 0.043, 0.438) * height;
     let top = vec3(0.233 + 0.076 * seed.cos(), -0.085, 0.891) * height;
     s.limb(
