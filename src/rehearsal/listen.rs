@@ -4,16 +4,76 @@ use super::{Error, SAMPLES, STEP, WARMUP, flight_session, fly, locations};
 use crate::{session::acoustics::Acoustics, world::TestSite};
 use frottle_workers::{AudioMix, write_audio};
 
+// Use the actual 500 Hz wake, negative thrust power and session envelopes.
+// Three independent takes separate the motors, prop wash and hard braking.
+fn airflow() -> Result<(Vec<AudioMix>, [[f32; 2]; 3]), Error> {
+    use crate::{
+        controls::{A, Buttons},
+        menu::Settings,
+        session::Session,
+    };
+    use frottle_flight::{Body, Course, Freestyle, Quad};
+    let mut updates = Vec::new();
+    let mut peaks = [[0_f32; 2]; 3];
+    for (peak, (velocity, throttle)) in peaks.iter_mut().zip([
+        ([0., 0., 1.], 0.62),
+        ([0., 0., -8.], Freestyle::HOVER_STICK),
+        ([14., 0., -24.], 0.92),
+    ]) {
+        let mut session = Session::new(Settings::default());
+        let course = Course::default();
+        session.update(
+            STEP,
+            Buttons {
+                pressed: A,
+                ..Buttons::default()
+            },
+            None,
+            course,
+        );
+        session.quad =
+            Quad::from_body(Body::new([0., 0., 120.], velocity).ok_or("Invalid approach")?);
+        for frame in 0..133 {
+            let mut buttons = Buttons::default();
+            if frame > 0 {
+                buttons.input.throttle = if frame < 60 {
+                    throttle
+                } else {
+                    Freestyle::HOVER_STICK
+                };
+            }
+            session.update(STEP, buttons, None, course);
+            for (p, value) in peak
+                .iter_mut()
+                .zip(session.airflow().ok_or("Flight paused")?)
+            {
+                *p = p.max(value);
+            }
+            updates.push(session.audio_mix());
+        }
+        updates.extend([AudioMix::default(); 14]);
+    }
+    Ok((updates, peaks))
+}
+
 pub(crate) fn run() -> Result<(), Error> {
     let place = locations::selected()?;
     let mut args = std::env::args().skip(2);
-    let point = args
-        .next()
-        .map(|name| locations::shot(place, &name))
-        .transpose()?;
+    let take = args.next();
     if args.next().is_some() {
-        return Err("Use --listen [SHOT]".into());
+        return Err("Use --listen [SHOT|airflow]".into());
     }
+    if take.as_deref() == Some("airflow") {
+        let (updates, peaks) = airflow()?;
+        let path = "target/airflow.wav";
+        let report = write_audio(path, &updates, STEP)?;
+        println!(
+            "{path} · 48 kHz stereo · peak {:.5} · [wash, brake] {peaks:.3?}",
+            report.peak
+        );
+        return Ok(());
+    }
+    let point = take.map(|name| locations::shot(place, &name)).transpose()?;
     let site = TestSite::for_place(place);
     let splash = point.and_then(|shot| crate::world::Splash::rehearsal(shot, site.course()));
     let mut session = flight_session(place);
@@ -64,6 +124,15 @@ mod tests {
     use super::*;
     use crate::world::Place;
     use frottle_workers::Ambient;
+
+    #[test]
+    fn listen_exercises_distinct_physical_airflow_cues() -> Result<(), Error> {
+        let (_, peaks @ [climb, wake, stop]) = airflow()?;
+        assert_eq!(climb, [0.; 2]);
+        assert!(wake[0] > 0.9 && wake[1] < 0.6, "{peaks:?}");
+        assert!(stop[0] < 0.6 && stop[1] > 0.9, "{peaks:?}");
+        Ok(())
+    }
 
     #[test]
     fn deployed_soundscapes_follow_the_baked_courses_without_hot_path_allocations()

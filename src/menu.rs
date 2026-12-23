@@ -23,7 +23,10 @@ pub(crate) struct Settings {
     pub debug: bool,
     pub fullscreen: bool,
     pub motors: f32,
+    // Keep the original audio volume key in saved settings.
     pub wind: f32,
+    pub wind_mps: f32,
+    pub wind_from_deg: f32,
     pub ambience: f32,
     pub rumble: f32,
     pub calibration: Calibration,
@@ -49,6 +52,8 @@ impl Default for Settings {
             fullscreen: false,
             motors: 0.38,
             wind: 0.24,
+            wind_mps: 0.,
+            wind_from_deg: 180.,
             ambience: 0.25,
             rumble: 0.5,
             calibration: Calibration::default(),
@@ -90,6 +95,12 @@ impl Settings {
         self.start = start.min(2);
     }
 
+    /// Compass bearing of the source. Map north is +Y and east is +X.
+    pub(crate) fn mean_wind(self) -> [f32; 3] {
+        let (east, north) = self.wind_from_deg.to_radians().sin_cos();
+        [-east * self.wind_mps, -north * self.wind_mps, 0.]
+    }
+
     pub(crate) fn tune(self) -> Tune {
         Tune {
             rates: self.rates,
@@ -102,7 +113,13 @@ impl Settings {
     }
 
     pub(crate) fn validate(&mut self) {
-        for page in [Page::Rates, Page::Camera, Page::Input, Page::Display] {
+        for page in [
+            Page::Rates,
+            Page::Camera,
+            Page::Input,
+            Page::Display,
+            Page::Weather,
+        ] {
             for item in page.items(self) {
                 if let Adjust(control) = item {
                     let slider = control.bind(self);
@@ -136,6 +153,7 @@ pub(crate) enum Page {
     Camera,
     Input,
     Display,
+    Weather,
     Help,
     Reset,
 }
@@ -166,6 +184,8 @@ enum Parameter {
     Length,
     Fov,
     Motor,
+    WindSpeed,
+    WindFrom,
     Wind,
     Ambience,
     Rumble,
@@ -232,6 +252,7 @@ impl Page {
                 Open(Self::Camera),
                 Open(Self::Input),
                 Open(Self::Display),
+                Open(Self::Weather),
                 Open(Self::Reset),
                 Back,
             ],
@@ -265,6 +286,7 @@ impl Page {
                 ResetSpawn,
                 Back,
             ],
+            Self::Weather => &[Adjust(WindSpeed), Adjust(WindFrom), Back],
             Self::Display => &[
                 Toggle(Full),
                 Toggle(Hud),
@@ -301,6 +323,7 @@ impl Page {
             Self::Camera => "Camera",
             Self::Input => "Controller",
             Self::Display => "Display & sound",
+            Self::Weather => "Wind",
             Self::Help => "Controls",
             Self::Reset => "Restore defaults?",
         }
@@ -326,6 +349,21 @@ impl Slider<'_> {
         let value = match self.unit {
             "%" => format!("{:.0}%", 100. * v),
             "" => format!("{v:.2}"),
+            "m/s" if v == 0. => "Off".into(),
+            "m/s" => format!("{v:.1} m/s"),
+            "bearing" => {
+                let compass = match (v / 45.).round() {
+                    1. => "NE",
+                    2. => "E",
+                    3. => "SE",
+                    4. => "S",
+                    5. => "SW",
+                    6. => "W",
+                    7. => "NW",
+                    _ => "N",
+                };
+                format!("{v:.0}° {compass}")
+            }
             "m" => format!("{v:.1} m"),
             unit => format!("{v:.0}{unit}"),
         };
@@ -370,7 +408,9 @@ impl Parameter {
             Length => ("Arm length", &mut c.distance, 0.5, 5., 0.1, "m"),
             Fov => ("Horizontal FOV", &mut c.fov, 80., 140., 1., "°"),
             Motor => ("Motors", &mut s.motors, 0., 1., 0.05, "%"),
-            Wind => ("Air noise", &mut s.wind, 0., 1., 0.05, "%"),
+            WindSpeed => ("Speed", &mut s.wind_mps, 0., 15., 0.5, "m/s"),
+            WindFrom => ("From", &mut s.wind_from_deg, 0., 360., 15., "bearing"),
+            Wind => ("Airflow", &mut s.wind, 0., 1., 0.05, "%"),
             Ambience => ("Ambience", &mut s.ambience, 0., 1., 0.05, "%"),
             Rumble => ("Vibration", &mut s.rumble, 0., 1., 0.05, "%"),
             ThrottleMid => (
@@ -525,9 +565,12 @@ impl Menu {
             let parent = match self.page {
                 Page::Home | Page::Worlds | Page::Settings | Page::Help => Page::Home,
                 Page::Launch(_) => Page::Worlds,
-                Page::Rates | Page::Camera | Page::Display | Page::Input | Page::Reset => {
-                    Page::Settings
-                }
+                Page::Rates
+                | Page::Camera
+                | Page::Display
+                | Page::Input
+                | Page::Weather
+                | Page::Reset => Page::Settings,
             };
             self.selected = parent
                 .items(s)
@@ -614,6 +657,27 @@ pub(crate) fn quick_camera(s: &mut Settings, key: u16) {
 mod tests {
     use super::*;
     use controls::{A, B, DOWN, LEFT, RIGHT, UP};
+
+    #[test]
+    fn old_air_volume_and_wind_controls_are_independent() -> Result<(), serde::de::value::Error> {
+        let saved = serde::de::value::MapDeserializer::new([("wind", 0.17_f32)].into_iter());
+        let mut settings = Settings::deserialize(saved)?;
+        assert_eq!(settings.mean_wind(), [0.; 3]);
+        let mut menu = Menu::default();
+        for key in [DOWN, DOWN, A, UP, UP, UP, A, RIGHT, DOWN, LEFT] {
+            menu.handle(key, &mut settings, None);
+        }
+        assert_eq!(settings.wind, 0.17);
+        assert_eq!(settings.wind_mps, 0.5);
+        assert_eq!(settings.wind_from_deg, 165.);
+        settings.wind_from_deg = 270.;
+        let [east, north, _] = settings.mean_wind();
+        assert!((east - 0.5).abs() < 0.0001 && north.abs() < 0.0001);
+        settings.wind_mps = f32::NAN;
+        settings.validate();
+        assert_eq!(settings.wind_mps, 0.);
+        Ok(())
+    }
 
     #[test]
     fn named_launch_keeps_saved_start_in_its_own_world() {

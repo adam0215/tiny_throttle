@@ -336,7 +336,7 @@ fn water_light(p:vec3f,slope:vec2f,energy:f32,dx:vec2f,dy:vec2f)->vec3f{
     let time=flight.location.y;
     let current_shift=drift_at(current);
     let sample=short_waves(p.xy-current_shift,1.42*dx,1.42*dy);
-    let footprint=max(length(dx),length(dy));
+    let footprint=pixel_span(vec3f(dx,0.),vec3f(dy,0.));
     // Inside four metres the interpolated slope already carries the
     // full spectrum. Keep the variance calculation for grazing footprints.
     var packet=vec4f(0.);

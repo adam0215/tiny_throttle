@@ -65,6 +65,30 @@ struct Instance {
 }
 
 impl Instance {
+    // The upper bits spare fully charted receivers a volume query at each
+    // vertex and uncharted receivers a dependent texture read per pixel.
+    // Keep a third path for partially charted shapes, including thin boards.
+    const ID: u32 = 0x3fff_ffff;
+    const CHARTS: u32 = 0x4000_0000;
+    const VOLUME: u32 = 0x8000_0000;
+
+    fn classify(&mut self, table: &[[u8; 24]]) {
+        self.id &= Self::ID;
+        if let Some(record) = table.get(self.id as usize) {
+            let count = record
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .filter(|&&v| v != [0; 4])
+                .count();
+            self.id |= match count {
+                0 => Self::VOLUME,
+                6 => Self::CHARTS,
+                _ => 0,
+            };
+        }
+    }
+
     fn new(center: Vec3, size: Vec3, rotation: Quat, paint: [f32; 4], id: u32) -> Self {
         let transform = Mat4::from_scale_rotation_translation(size, rotation, center).transpose();
         Self {
@@ -450,6 +474,16 @@ pub(super) struct Geometry {
 }
 
 impl Geometry {
+    /// Recompute when a Studio bake changes quality even without new meshes.
+    /// Only the visible stream needs this hint. Captures use their own light.
+    pub(super) fn classify_receivers(&mut self, table: &[[u8; 24]]) {
+        for group in &mut self.groups {
+            for part in &mut group.parts {
+                part.payload.classify(table);
+            }
+        }
+    }
+
     pub(super) fn load(&self) -> [u64; 3] {
         let (mut draws, mut instances, mut triangles) = (0, 0, 0);
         for group in &self.groups {
@@ -668,6 +702,22 @@ mod tests {
     use glam::camera::rh::view;
 
     #[test]
+    fn receiver_classification_tracks_rebakes_and_partial_chart_coverage() {
+        let mut part = Instance::new(Vec3::ZERO, Vec3::ONE, Quat::IDENTITY, [0.; 4], 13);
+        let mut table = [[0; 24]; 14];
+        part.classify(&table);
+        assert_eq!(part.id, 13 | Instance::VOLUME);
+        for descriptor in table[13].as_chunks_mut::<4>().0 {
+            descriptor.copy_from_slice(&0x0200_0000_u32.to_le_bytes());
+        }
+        part.classify(&table);
+        assert_eq!(part.id, 13 | Instance::CHARTS);
+        table[13][7] = 0;
+        part.classify(&table);
+        assert_eq!(part.id, 13);
+    }
+
+    #[test]
     fn a_long_rail_keeps_its_outline_without_subpixel_rounding() {
         let mut batch = Batch::default();
         batch.cylinder(
@@ -720,11 +770,19 @@ mod tests {
         for place in crate::world::Place::ALL {
             let scene = crate::world::blueprint::Scene::at(place);
             let panels: Vec<_> = scene.batch.surfaces().filter_map(Surface::panel).collect();
-            let parts: Vec<_> = scene.batch.surfaces().map(|s| s.part(0)).collect();
+            let mut parts: Vec<_> = scene
+                .batch
+                .surfaces()
+                .zip(0_u32..)
+                .map(|(s, id)| s.part(id))
+                .collect();
+            parts.sort_unstable_by_key(|item| spatial_key(&item.payload));
+            let clusters: Vec<_> = Cluster::build(&parts).collect();
             let mut storage = vec![Instance::zeroed(); parts.len()];
+            let mut compacted = storage.clone();
             let mut submitted = 0;
             let mut skipped = 0;
-            for &(_, from, to, fov) in place.shots() {
+            for &(shot, from, to, fov) in place.shots() {
                 let eye = Vec3::from_array(from);
                 let direction = (Vec3::from_array(to) - eye).normalize();
                 let vp = crate::world::View::projection(fov, 16. / 9.)
@@ -735,6 +793,16 @@ mod tests {
                 assert_eq!(alloc.count_total, 0);
                 let [c, d] = f.collect(&parts, &mut storage).unwrap_or_default();
                 assert!(a + b >= c + d && c + d > 0);
+                let grouped = f.collect_clustered(&parts, &clusters, &mut compacted);
+                assert_eq!(grouped, Ok([c, d]), "{place:?} {shot}");
+                assert!(
+                    storage
+                        .iter()
+                        .zip(&compacted)
+                        .take(c + d)
+                        .all(|(p, q)| p.id == q.id),
+                    "{place:?} {shot}"
+                );
                 submitted += a + b;
                 skipped += a + b - c - d;
             }

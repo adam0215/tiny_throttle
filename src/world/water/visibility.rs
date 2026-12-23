@@ -111,6 +111,7 @@ mod tests {
                 body: Mat4::IDENTITY,
                 time: 0.,
                 rpm: [0.; 4],
+                wind: [0.; 2],
                 splash: None,
             };
             let rays = (vp * Mat4::from_translation(eye)).inverse();

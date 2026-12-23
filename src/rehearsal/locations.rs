@@ -36,6 +36,7 @@ pub(super) fn camera(shot: Shot, time: f32) -> View {
         body: Mat4::IDENTITY,
         time,
         rpm: [0.; 4],
+        wind: [0.; 2],
         splash: None,
     }
 }

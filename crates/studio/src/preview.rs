@@ -105,6 +105,7 @@ impl Camera {
             body: Mat4::from_translation(Vec3::Z * 1.45),
             time: 0.,
             rpm: [0.; 4],
+            wind: [0.; 2],
             splash: None,
         }
     }

@@ -276,6 +276,7 @@ impl Capture<'_> {
                         fpv: false,
                         time: 0.,
                         rpm: [0.; 4],
+                        wind: [0.; 2],
                         splash: None,
                     };
                     let ground = diffuse(earth);

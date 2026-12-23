@@ -145,6 +145,7 @@ impl Maps {
         site: &super::blueprint::Site,
     ) -> BindGroup {
         let high = data.report.quality == bake_data::Quality::Quality;
+        self.scene.classify_receivers(data.chart_table(site.place));
         queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&lights));
         let (shadows, detail) =
             super::penumbra::bake(device, queue, self, lights, &data.shadow_interest, high);

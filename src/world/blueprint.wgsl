@@ -28,6 +28,7 @@ struct Flight {
     dust:vec4f,
     volume:vec4f,
     skylight:array<vec4f,4>,
+    wind:vec4f,
 }
 
 @group(0) @binding(0) var<uniform> flight: Flight;
@@ -116,12 +117,16 @@ fn distant_normal(s:Surface) -> vec3f {
     let r=edge_width(s.size,s.color.w);
     let inset=max(vec3f(r)-d,vec3f(0.));
     let depth=dot(inset,inset)/(2.*max(r,0.00001));
-    let du=cross(dpdy(s.point),n);
-    let dv=cross(n,dpdx(s.point));
-    let det=dot(dpdx(s.point),du);
-    let gradient=du*dpdx(depth)+dv*dpdy(depth);
+    let p=dpdx(s.point);
+    let q=dpdy(s.point);
+    let slope=vec2f(dpdx(depth),dpdy(depth));
+    if s.local.z<=1. {return n;}
+    let du=cross(q,n);
+    let dv=cross(n,p);
+    let det=dot(p,du);
+    let gradient=du*slope.x+dv*slope.y;
     let k=select(-1.,1.,det>=0.)/max(abs(det),0.0000001);
-    return select(n,normalize(n+gradient*k),s.local.z>1.);
+    return normalize(n+gradient*k);
 }
 
 fn assemble(i: Instance) -> Surface {
@@ -132,7 +137,11 @@ fn assemble(i: Instance) -> Surface {
     let p = m * vec4f(local,1.);
     let n = m * vec4f(i.normal / select(size*size,size,i.bevel.w>0.5 && i.bevel.w<1.5),0.);
     let clip = flight.vp * vec4f(p,1.);
-    var chart = local+vec3f(0.,0.,select(0.,2.,i.bevel.w<0.));
+    // Imported proxies already carry transferred normals. Rounding the edges
+    // of their bounding box would put false moving highlights on the mesh.
+    // Retain the full LOD mask when the inspector displays that mask.
+    let reduced=i.bevel.w<0. && (i.bevel.w> -2. || choices().y==8u);
+    var chart = local+vec3f(0.,0.,select(0.,2.,reduced));
     if i.bevel.z==11. {
         // A whole number of repeats winds around each bough. The duplicate
         // seam vertices are coincident and differ by exactly that count.
@@ -153,7 +162,9 @@ fn mesh(i:Instance)->Surface {
 @vertex
 fn lit_mesh(i:Instance)->Surface {
     var s=assemble(i);
-    if regional_scene() && choices().x!=1u {
+    // mesh::Instance classifies the actual chart records at each rebake.
+    // LOD inspection deliberately bypasses the lightmaps.
+    if regional_scene() && choices().x!=1u && ((i.id&0x40000000u)==0u || choices().y==7u) {
         s.ambient=bounce(s.point+0.12*s.normal,s.normal);
     }
     return s;

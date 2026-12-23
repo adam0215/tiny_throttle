@@ -1,5 +1,5 @@
-//! Geometry runs on the control clock. The audio thread only receives six
-//! delay paths and eight stereo gains, even alongside a busy marina.
+//! Survey the flight geometry at the listener. Only a fixed set of first
+//! arrivals, room statistics and voice gains crosses to the audio clock.
 mod water;
 use crate::world::{Place, View};
 use frottle_flight::Course;
@@ -38,41 +38,121 @@ impl Ear {
         [0.5 + pan, 0.5 - pan].map(|v| level * v.sqrt())
     }
 
-    fn visibility(self, p: Vec3, course: Course<'_>) -> f32 {
-        // Stop just before the emitter. A sound attached to a surface
-        // should be audible from its exposed side.
+    fn blocked(self, p: Vec3, course: Course<'_>) -> bool {
+        // Stop just before the emitter so its own mounting surface does not
+        // obstruct a transformer, a rigging wire or a point on a wave.
         let end = p + (self.at - p).clamp_length_max(0.075);
-        if course.clearance(self.at.into(), end.into(), 0.) < 1. {
-            0.11
-        } else {
-            1.
-        }
+        course.clearance(self.at.into(), end.into(), 0.) < 1.
     }
 
-    fn reflect(self, axis: Vec3, course: Course<'_>) -> Reflection {
-        const LIMIT: f32 = 25.;
+    fn obstruction(self, p: Vec3, course: Course<'_>) -> f32 {
+        if !self.blocked(p, course) {
+            return 0.;
+        }
+        // A post or an edge of an open door should not silence a whole
+        // source. Test two nearby paths only when the direct path is lost.
+        let ray = p - self.at;
+        let tangent = ray.cross(Vec3::Z).try_normalize().unwrap_or(Vec3::X);
+        let offset = tangent * (0.094 * ray.length()).min(0.58);
+        let mut mask = 1.;
+        for side in [-offset, offset] {
+            let ear = Self {
+                at: self.at + side,
+                ..self
+            };
+            if !ear.blocked(p + side, course) {
+                mask -= 0.327;
+            }
+        }
+        mask
+    }
+
+    fn reflect(self, p: Vec3, distance: f32, course: Course<'_>) -> Reflection {
         const SPEED_MPS: f32 = 343.;
-        let ray = axis * LIMIT;
-        let hit = course.clearance(self.quad.into(), (self.quad + ray).into(), 0.);
-        if hit <= 0. || hit >= 1. {
+        let length = distance + self.at.distance(p);
+        let direct = self.at.distance(self.quad);
+        let excess = (length - direct).max(0.);
+        if excess >= SPEED_MPS * 0.154 {
             return Reflection::default();
         }
-        let p = self.quad + ray * hit;
-        let length = LIMIT * hit + self.at.distance(p);
-        let direct = self.at.distance(self.quad);
         // A chase camera may be round a corner from a wall lit by the motors.
-        let exposed = if direct > 0.2 {
-            self.visibility(p, course)
+        let exposed = if direct > 0.2 && self.blocked(p, course) {
+            0.11
         } else {
             1.
         };
         let behind = (-self.ahead.dot((p - self.at).normalize_or_zero())).max(0.);
-        let level = 0.049 * exposed * (1. - hit * hit) / (1. + length * 0.057);
+        let fade = 1. - (excess / (SPEED_MPS * 0.154)).powi(2);
+        let level = 0.055 * exposed * fade / (1. + length * 0.057);
         Reflection {
-            delay_s: ((length - direct) / SPEED_MPS).max(0.0002),
+            delay_s: (excess / SPEED_MPS).max(0.0002),
             gain: self.pan(p, level),
             cutoff_hz: (6900. - 4990. * behind) / (1. + length * 0.029),
         }
+    }
+
+    fn survey(self, field: &mut SoundField, course: Course<'_>, motors: bool) {
+        const REACH: f32 = 40.;
+        // An ambience capture has no aircraft. Excite the local impulse
+        // response at the microphone rather than the gallery's body matrix.
+        let source = if motors {
+            self
+        } else {
+            Self {
+                quad: self.at,
+                ..self
+            }
+        };
+        let origin = source.quad;
+        let axes = [
+            Vec3::X,
+            Vec3::NEG_X,
+            Vec3::Y,
+            Vec3::NEG_Y,
+            Vec3::Z,
+            Vec3::NEG_Z,
+        ];
+        let mut count = 0.;
+        let mut total = 0.;
+        let mut sides = 0.;
+        let mut covered = 0.;
+        for (tap, axis) in field.reflections.iter_mut().zip(axes) {
+            let ray = axis * REACH;
+            let hit = course.clearance(origin.into(), (origin + ray).into(), 0.);
+            if hit <= 0. || hit >= 1. {
+                continue;
+            }
+            count += 1.;
+            total += hit * REACH;
+            if axis.z == 0. {
+                sides += 0.25;
+            } else if axis.z > 0. {
+                covered += 0.28;
+            }
+            *tap = source.reflect(origin + ray * hit, hit * REACH, course);
+        }
+        // Coverage of the upper hemisphere separates a roofed shed from
+        // a single bridge girder. Vertical walls alone can return strong
+        // early echoes in an otherwise open dry dock.
+        if sides > 0. || covered > 0. {
+            for dx in [-0.5, 0.5] {
+                for dy in [-0.5, 0.5] {
+                    let axis = Vec3::new(dx, dy, std::f32::consts::FRAC_1_SQRT_2);
+                    let end = self.at + axis * REACH;
+                    let hit = course.clearance(self.at.into(), end.into(), 0.);
+                    if hit > 0. && hit < 1. {
+                        covered += 0.18;
+                    }
+                }
+            }
+        }
+        let span = if count > 0. { 2. * total / count } else { 0. };
+        let direct = if motors && self.quad.distance_squared(self.at) > 0.04 {
+            self.obstruction(self.quad, course)
+        } else {
+            0.
+        };
+        field.room(covered * (0.17 + 0.83 * sides), span, direct);
     }
 
     fn place(
@@ -86,9 +166,9 @@ impl Ear {
         if energy <= 0.002 {
             return;
         }
-        let [l, r] = self.pan(p, energy * self.visibility(p, course));
-        let [left, right] = field.level(kind);
-        field.set(kind, [left.hypot(l), right.hypot(r)]);
+        let mask = self.obstruction(p, course);
+        let received = self.pan(p, energy * (1. - 0.89 * mask));
+        field.receive(kind, received, mask);
     }
 }
 
@@ -100,7 +180,7 @@ fn distance_gain(dist: f32, range: f32) -> f32 {
 
 #[derive(Default)]
 pub(crate) struct Acoustics {
-    previous: Option<Ear>,
+    previous: Option<(Ear, Place, bool, f32)>,
     field: SoundField,
     water: water::Crest,
 }
@@ -123,28 +203,24 @@ impl Acoustics {
         // Fast motion or a contact can wake the survey early. A stationary
         // vehicle needs only 30 samples per second to follow wave energy.
         if water_impact_mps <= 0.
-            && self.previous.is_some_and(|p| {
-                (0. ..1. / 30.).contains(&(ear.time - p.time))
+            && self.previous.is_some_and(|(p, location, active, level)| {
+                location == place
+                    && active == motors
+                    && level == ambience
+                    && (0. ..1. / 30.).contains(&(ear.time - p.time))
                     && p.at.distance_squared(ear.at) < 0.64
+                    && p.quad.distance_squared(ear.quad) < 0.64
                     && p.left.dot(ear.left) > 0.935
                     && p.ahead.dot(ear.ahead) > 0.935
             })
         {
             return self.field;
         }
-        self.previous = Some(ear);
+        self.previous = Some((ear, place, motors, ambience));
         let course = course.at_time(ear.time);
         let mut field = SoundField::default();
-        if motors {
-            field.reflections = [
-                Vec3::X,
-                Vec3::NEG_X,
-                Vec3::Y,
-                Vec3::NEG_Y,
-                Vec3::Z,
-                Vec3::NEG_Z,
-            ]
-            .map(|axis| ear.reflect(axis, course));
+        if motors || ambience > 0. {
+            ear.survey(&mut field, course, motors);
         }
         if ambience > 0. {
             for &(kind, p, radius) in place.soundscape() {
@@ -184,8 +260,76 @@ mod tests {
                 * glam::camera::rh::view::look_to_mat4(eye, forward, Vec3::Z),
             time: 0.,
             rpm: [15_000.; 4],
+            wind: [0.; 2],
             splash: None,
         }
+    }
+
+    #[test]
+    fn a_gallery_listener_measures_the_room_without_a_quad_in_it() {
+        let walls = [
+            Obstacle {
+                min: [-3., -2., 0.],
+                max: [-2., 2., 4.],
+            },
+            Obstacle {
+                min: [2., -2., 0.],
+                max: [3., 2., 4.],
+            },
+            Obstacle {
+                min: [-2., -3., 0.],
+                max: [2., -2., 4.],
+            },
+            Obstacle {
+                min: [-2., 2., 0.],
+                max: [2., 3., 4.],
+            },
+            Obstacle {
+                min: [-2., -2., 4.],
+                max: [2., 2., 5.],
+            },
+        ];
+        let mut v = view(Vec3::Z * 2., Vec3::X);
+        v.body = Mat4::from_translation(Vec3::new(105., 0., 8.));
+        let ear = Ear::from(&v);
+        let mut actual = SoundField::default();
+        ear.survey(&mut actual, Course::flat(&walls), false);
+        assert!(
+            actual
+                .reflections
+                .iter()
+                .all(|r| (r.delay_s - 4. / 343.).abs() < 1e-6)
+        );
+        let mut expected = SoundField::default();
+        expected.room(1., 4., 0.);
+        expected.reflections = actual.reflections;
+        assert_eq!(actual, expected);
+
+        // The same space without a ceiling has the same wall distances,
+        // but the four upward diagonals all escape through the opening.
+        let (open, _) = walls.split_at(4);
+        let mut actual = SoundField::default();
+        ear.survey(&mut actual, Course::flat(open), false);
+        assert_eq!(actual.reflections[4], Reflection::default());
+        expected.reflections[4] = Reflection::default();
+        expected.room(0., 4., 0.);
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn a_thin_post_blocks_less_sound_than_a_complete_wall() {
+        let ear = Ear::from(&view(Vec3::Z, Vec3::X));
+        let at = Vec3::new(4., 0., 1.);
+        let mask = |radius: f32| {
+            let panel = Obstacle {
+                min: [2., -radius, 0.],
+                max: [2.05, radius, 2.],
+            };
+            ear.obstruction(at, Course::flat(&[panel]))
+        };
+        assert!(mask(0.073) < 0.5);
+        assert_eq!(mask(1.), 1.);
+        assert_eq!(ear.obstruction(at, Course::default()), 0.);
     }
 
     #[test]

@@ -42,7 +42,9 @@ fn launch(s: Settings) -> ([f32; 3], f32) {
 
 fn spawn(s: Settings) -> Quad {
     let (position, yaw) = launch(s);
-    Quad::new(position, yaw)
+    let mut quad = Quad::new(position, yaw);
+    quad.set_wind(s.mean_wind());
+    quad
 }
 
 impl Session {
@@ -109,6 +111,14 @@ impl Session {
         let s = self.settings;
         self.airflow().map_or_else(AudioMix::default, |flow| {
             AudioMix::new(self.quad.rpm(), s.motors, s.wind, s.camera.chase, flow)
+                .with_dynamics(
+                    if self.quad.crashed() {
+                        0.
+                    } else {
+                        self.quad.airspeed_mps()
+                    },
+                    self.quad.motor_load(),
+                )
                 .with_field(self.sound)
         })
     }
@@ -179,6 +189,7 @@ impl Session {
                     self.height = 0.12;
                 }
                 Action::Fly => {
+                    self.quad.set_wind(self.settings.mean_wind());
                     self.menu = None;
                     self.started = true;
                 }
@@ -305,6 +316,8 @@ impl Session {
             if self.menu.is_some() { 0. } else { dt },
         );
         view.rpm = self.quad.rpm();
+        let [east, north, _] = self.settings.mean_wind();
+        view.wind = [east, north];
         view.splash = self.splash;
         view.time = time;
         if self.airflow().is_some() {
@@ -338,6 +351,30 @@ mod tests {
             Course::default(),
         );
     }
+
+    #[test]
+    fn wind_reaches_the_aircraft_and_foliage_and_can_be_disabled_on_resume() {
+        let mut s = Session::new(Settings {
+            spawn: Some(([0., 0., 30.], 0.)),
+            wind_mps: 5.,
+            wind_from_deg: 180.,
+            wind: 0.,
+            ..Settings::default()
+        });
+        key(&mut s, A);
+        key(&mut s, 0);
+        assert!(s.quad.wind_mps()[1] > 2.);
+        assert_eq!(s.view(1., Course::default(), 0.016).wind[1], 5.);
+        key(&mut s, X);
+        assert!(s.quad.wind_mps()[1] > 2.);
+        key(&mut s, MENU);
+        s.settings.wind_mps = 0.;
+        key(&mut s, A);
+        key(&mut s, 0);
+        assert_eq!(s.quad.wind_mps(), [0.; 3]);
+        assert_eq!(s.view(1., Course::default(), 0.016).wind, [0.; 2]);
+    }
+
     #[test]
     fn select_three_worlds_and_return_to_saved_blueprint() {
         use controls::DOWN;

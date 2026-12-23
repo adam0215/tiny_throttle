@@ -20,7 +20,10 @@ fn brick_count() -> vec3u {
 // followed by six face descriptors per instance in authoring order.
 fn transport_address(index:u32)->vec4f {
     let edge=textureDimensions(charts).x;
-    return textureLoad(charts,vec2i(vec2u(index%edge,index/edge)),0);
+    // Both chart widths are powers of two. Keep this integer lookup exact
+    // without integer division on every shaded vertex and charted pixel.
+    let pixel=vec2u(index&(edge-1u),index>>firstTrailingBit(edge));
+    return textureLoad(charts,vec2i(pixel),0);
 }
 
 fn transport_light(gi:vec4f,b:vec4f,n:vec3f,weight:f32)->vec3f {
@@ -48,13 +51,16 @@ fn bounce(p:vec3f,n:vec3f)->vec3f {
     return transport_light(vec4f(gi.rgb+local.rgb*0.5,gi.a),vec4f(b.rgb,occlusion),n,weight);
 }
 
+fn receiver_id(s:Surface)->u32 {return s.id&0x3fffffffu;}
+
 fn static_bounce(s:Surface,face_n:vec3f,n:vec3f)->vec3f {
+    if regional_scene() && (s.id&0x80000000u)!=0u {return s.ambient;}
     // The distant proxy retains the same chart. Its z lane includes an LOD flag.
     let local=s.local-vec3f(0.,0.,select(0.,2.,s.local.z>1.));
     let a=abs(local);
     let axis=select(select(2u,1u,a.y>a.z),0u,a.x>max(a.y,a.z));
     let dims=brick_count();
-    let key=dims.x*dims.y*dims.z+s.id*6u+axis*2u+u32(local[axis]>0.);
+    let key=dims.x*dims.y*dims.z+receiver_id(s)*6u+axis*2u+u32(local[axis]>0.);
     let desc=pack4x8unorm(transport_address(key));
     if desc==0u || choices().y==7u {
         // Small fittings and curved parts interpolate the probe field.

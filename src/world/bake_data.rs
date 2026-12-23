@@ -74,6 +74,17 @@ pub struct Bake {
     pub report: Report,
 }
 
+impl Bake {
+    /// One packed directional chart per signed axis, in authoring order.
+    /// The brick addresses occupy the prefix of this same RGBA8 texture.
+    pub(super) fn chart_table(&self, place: super::Place) -> &[[u8; 24]] {
+        debug_assert!(self.chart_size.is_power_of_two());
+        let prefix = Volume::new(place).count() * 4;
+        let table = self.charts.get(prefix..).unwrap_or_default();
+        table.as_chunks().0
+    }
+}
+
 /// Prewarm the same CPU assets as the renderer and verify them from disk.
 /// The GPU's sun maps, environment captures and shader pipelines remain tied
 /// to the active Metal device and are prepared when the renderer starts.

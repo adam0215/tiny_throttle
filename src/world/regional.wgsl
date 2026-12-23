@@ -81,6 +81,16 @@ fn foot_light(p:vec3f,n:vec3f)->vec3f{
     return vec3f(1.)-shade*(vec3f(0.77)-vec3f(0.18,0.035,-0.15)*warm);
 }
 
+// The major axis of a projected pixel stays constant during a pure roll.
+// The longer of the two screen derivatives alone can shrink by 29 percent
+// at 45 degrees and bring parallax or grit in and out of view.
+fn pixel_span(dx:vec3f,dy:vec3f)->f32{
+    let xx=dot(dx,dx);
+    let yy=dot(dy,dy);
+    let spread=length(vec2f(xx-yy,2.*dot(dx,dy)));
+    return sqrt(0.5*(xx+yy+spread));
+}
+
 fn regional(s:Surface,face:vec3f,id:u32,edit:bool,sample_mode:bool)->vec4f{
     let p=s.point;
     let delta=p-flight.eye_showcase.xyz;
@@ -88,7 +98,7 @@ fn regional(s:Surface,face:vec3f,id:u32,edit:bool,sample_mode:bool)->vec4f{
     let d=length(delta);
     let px=dpdx(p);
     let py=dpdy(p);
-    let footprint=max(length(px),length(py));
+    let footprint=pixel_span(px,py);
     let local=s.local-vec3f(0.,0.,select(0.,2.,s.local.z>1.));
     let extent=s.size;
     let offset=local*extent;
@@ -116,7 +126,7 @@ fn regional(s:Surface,face:vec3f,id:u32,edit:bool,sample_mode:bool)->vec4f{
     let span=painted_surface(extent,plane);
     if id==13u || painted {
         let vertical=select(span.y>span.x,abs(face.z)<0.6,painted);
-        planar=select(panel,panel.yx,vertical)+vec2f(fract(f32(s.id)*0.745),0.);
+        planar=select(panel,panel.yx,vertical)+vec2f(fract(f32(receiver_id(s))*0.745),0.);
     }
     if id==19u {planar=select(panel,panel.yx,span.x<span.y);}
     // Let courses bow gently through the joins between street sections.
@@ -131,7 +141,9 @@ fn regional(s:Surface,face:vec3f,id:u32,edit:bool,sample_mode:bool)->vec4f{
     let uv=select(planar,s.local.xy,bark)*scale;
     let dx=dpdx(uv);
     let dy=dpdy(uv);
-    let curvature=min(1.,length(fwidth(face))*2.);
+    let nx=dpdx(face);
+    let ny=dpdy(face);
+    let curvature=min(1.,2.5*sqrt(dot(nx,nx)+dot(ny,ny)));
     var sun=1.;
     if !sample_mode {sun=surface_shadow(p,face);}
     let basis=relief_frame(face,dx,dy,px,py);

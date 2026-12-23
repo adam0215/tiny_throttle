@@ -69,6 +69,7 @@ fn decode(record: &str) -> Result<View, Error> {
         time,
         eye,
         rpm,
+        wind: [0.; 2],
         splash: None,
         vp,
         body,

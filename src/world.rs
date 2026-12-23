@@ -70,6 +70,7 @@ pub struct View {
     pub body: Mat4,
     pub time: f32,
     pub rpm: [f32; 4],
+    pub wind: [f32; 2],
     pub splash: Option<Splash>,
 }
 
@@ -116,6 +117,7 @@ struct Uniforms {
     dust: [f32; 4],
     volume: [f32; 4],
     skylight: [[f32; 4]; 4],
+    wind: [f32; 4],
 }
 
 // Integrate only the elapsed simulation interval. Multiplying the latest RPM
@@ -680,6 +682,7 @@ impl World {
                 frottle_flight::Freestyle::ARM_Y_M,
             ],
             rpm: view.rpm,
+            wind: [view.wind[0], view.wind[1], 0., 0.],
             splash: view
                 .splash
                 .map_or([[0.; 4]; 3], |hit| hit.parameters(view.time)),
@@ -1047,6 +1050,7 @@ fn render_offscreen() -> Result<(), Box<dyn std::error::Error>> {
         body: Mat4::from_translation(Vec3::Z),
         time: 1.,
         rpm: [8500.; 4],
+        wind: [0.; 2],
         splash: None,
     };
     world.draw(&queue, &mut encoder, &target, &camera);

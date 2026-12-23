@@ -2,6 +2,21 @@
 // The clock is the fixed flight timestamp, including pauses and Studio seeks.
 fn breeze(p:vec2f)->vec2f{
     let t=flight.location.y;
+    let mean=flight.wind.xy;
+    let speed=length(mean);
+    if speed>0. {
+        // Match the broad travelling gusts in flight/src/wind.rs. Keep
+        // small tip movement separate from the local air at the aircraft.
+        let dir=mean/speed;
+        let side=vec2f(-dir.y,dir.x);
+        let at=p-mean*t;
+        let along=dot(at,dir);
+        let across=dot(at,side);
+        let slow=sin(0.073*along+0.041*across-t*0.39);
+        let eddy=sin(0.221*along-0.18*across-t*0.77);
+        let tip=sin(0.493*across+0.327*along+t*1.14);
+        return min(0.33,0.038*speed)*(dir*(1.+0.202*slow+0.083*eddy)+side*(0.135*eddy+0.058*tip));
+    }
     let gust=sin(dot(p,vec2f(0.533,0.287))+t*1.843);
     let flutter=sin(dot(p,vec2f(1.817,-1.973))+t*2.761);
     return vec2f(0.108*gust,0.041*flutter+0.09);
