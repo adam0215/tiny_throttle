@@ -182,6 +182,7 @@ struct Expected {
     airspeed_mps: Option<f32>,
     current_a: Option<f32>,
     voltage_v: Option<f32>,
+    rotor_loss: Option<[f32; 4]>,
     motor_load: Option<[f32; 4]>,
     crashed: Option<bool>,
     peak_impact_mps: Option<f32>,
@@ -249,6 +250,7 @@ impl Expected {
             || self.airspeed_mps.is_some()
             || self.voltage_v.is_some()
             || self.current_a.is_some()
+            || self.rotor_loss.is_some()
             || self.motor_load.is_some()
             || self.crashed.is_some()
             || self.peak_impact_mps.is_some()
@@ -274,18 +276,21 @@ impl Expected {
                     );
                 }
             }
-            if let Some(expected) = self.motor_load
-                && !craft
-                    .motor_load()
-                    .into_iter()
-                    .zip(expected)
-                    .all(|(a, b)| (0. ..=1.).contains(&b) && (a - b).abs() <= self.tolerance)
-            {
-                return Err(format!(
-                    "tick {tick}: expected motor_load {expected:?}, got {:?}",
-                    craft.motor_load()
-                )
-                .into());
+            for (field, expected, actual) in [
+                ("motor_load", self.motor_load, craft.motor_load()),
+                ("rotor_loss", self.rotor_loss, craft.rotor_loss()),
+            ] {
+                if let Some(expected) = expected
+                    && !actual
+                        .into_iter()
+                        .zip(expected)
+                        .all(|(a, b)| (0. ..=1.).contains(&b) && (a - b).abs() <= self.tolerance)
+                {
+                    return Err(format!(
+                        "tick {tick}: expected {field} {expected:?}, got {actual:?}"
+                    )
+                    .into());
+                }
             }
             if let Some(expected) = self.height_agl_m {
                 let gap = course.height(body.position_m());
@@ -428,7 +433,7 @@ fn telemetry(
         json!({
             "body_rates_dps": quad.body_rates_dps(), "rpm": quad.rpm(),
             "airflow": quad.airflow(), "wind_mps":quad.wind_mps(),
-            "airspeed_mps": quad.airspeed_mps(), "motor_load":quad.motor_load(),
+            "rotor_loss":quad.rotor_loss(), "airspeed_mps": quad.airspeed_mps(), "motor_load":quad.motor_load(),
             "voltage_v":quad.voltage_v(), "current_a":quad.current_a(),
             "impact_mps": quad.impact_mps(), "peak_impact_mps": peak,
             "water_impact_mps":quad.water_impact_mps(),

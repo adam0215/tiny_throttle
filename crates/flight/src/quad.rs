@@ -84,6 +84,11 @@ impl Quad {
         (self.body.velocity - self.wind.velocity).length()
     }
 
+    /// Fraction of each disk's thrust lost to upstream rotors.
+    pub fn rotor_loss(&self) -> [f32; 4] {
+        self.motors.rotor_loss.into()
+    }
+
     /// Relative shaft torque in motor order, normalized to static full load.
     pub fn motor_load(&self) -> [f32; 4] {
         self.motors.pack.load.into()

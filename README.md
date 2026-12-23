@@ -19,7 +19,7 @@ Open **Worlds** in the main menu. Each location has three launches and a separat
 
 ## Drone and flight controller
 
-- **6S freestyle quad** — Four 1,850 KV motors spin up independently. The 74 g action camera shifts the centre of mass forward and changes rotational inertia.
+- **6S freestyle quad** — Motor current, back EMF and propeller inertia govern how fast the four 1,850 KV motors spin up. The 74 g action camera shifts the centre of mass forward and changes rotational inertia.
 - **Voltage sag** — Motor load draws current from a simulated 6S pack. Voltage dips during a punch-out and recovers when the motors unload. Charge stays constant.
 - **Betaflight-style Actual Rates** — Tune centre sensitivity, maximum rotation speed and expo for roll, pitch and yaw.
 - **500 Hz PID loop with feedforward** — Feedforward responds to stick changes while gyro feedback corrects errors in angular velocity.
@@ -28,8 +28,9 @@ Open **Worlds** in the main menu. Each location has three launches and a separat
 ## Flight physics
 
 - **Prop wash** — The quad can re-enter its own wake on recovery from a dive. Rotor load, descent speed and crossflow determine how strongly the wake disturbs lift.
+- **Rotor interaction** — In forward or sideways flight, a loaded rotor can disturb another disk downstream. The delay depends on airspeed and disk spacing.
 - **Surface effects** — Each rotor samples its own clearance. Lift can change near the ground, a wall or a ceiling.
-- **Wind and shelter** — Set wind speed and the direction it blows from in **Settings → Wind**. Gusts travel across the map. Buildings and terrain provide shelter. Wind starts off.
+- **Wind and shelter** — Set wind speed and the direction it blows from in **Settings → Wind**. Gusts travel across the map. Buildings and terrain provide shelter. Wind also slows as it passes through foliage. Wind starts off.
 - **Directional drag** — Air resistance varies with speed and the quad’s orientation, so a dive feels different from a sideways slide.
 - **Impact velocity** — You can skim a wall during a fast dive. Only the speed into the wall counts towards a crash.
 - **Moving water** — The renderer, collision sweeps and spatial audio share the same wave spectrum and shoreline. An incoming crest can reach a low propeller even with the sticks centred.

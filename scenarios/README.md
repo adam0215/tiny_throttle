@@ -64,6 +64,7 @@ With `quad`, set a top-level `wind_mps` vector in world axes, up to 40 m/s in ma
 - [Ceiling](ceiling.json) puts all hubs two radii from the soffit. The model adds 0.231 × 0.5² of the 0.21618 N first-tick thrust. At [the wall](wall-flow.json) only the left pair sees the surface. Its 1.5-radius clearance gives (5/6)² exposure and lateral pull toward +Y before contact.
 - [Punch and recovery](sag.json) exercises `voltage_v`, `current_a` and `motor_load` in front-left, front-right, rear-left, rear-right order. Charge is unlimited. At rest the six cells supply 23.7 V. Around 91 A, the estimated 17 mΩ pack resistance costs 1.55 V after settling. The speed controller compensates until voltage limits RPM.
 
+- [Rotor wake](rotor-wake.json) measures `rotor_loss` per disk. At 30 m/s, 150 mm of separation takes 5 ms, or 2.5 ticks. The first loaded front disks emit on tick two. No wake should arrive before tick four. The first 0.0572 N donor contributes about 0.036 × 0.0572/(1.5 + 0.0572) × 0.5 ≈ 0.00066 to the rear disk, with small corrections for falling airspeed, vertical transport and seeded eddies.
 - [Spool](spool.json) starts at rest. The assumed 60 A phase limit, torque constant 60/(2π × 1850) N·m/A and 3 × 10⁻⁶ kg·m² rotor inertia yield 1971.66 RPM after 2 ms. Payload trim scales rear speed by √((75 − 4.372)/(75 + 4.372)), giving 1859.89 RPM. Phase current differs from battery current.
 
 ### Motor calibration

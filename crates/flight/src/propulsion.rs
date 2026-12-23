@@ -98,6 +98,8 @@ pub(super) struct Motors {
     pub pack: crate::pack::Pack,
     pub saturated: bool,
     pub airflow: [f32; 2],
+    pub rotor_loss: Vec4,
+    transport: inflow::Transport,
     wake: Vec4,
     seed: u32,
 }
@@ -117,7 +119,8 @@ impl Motors {
         self.saturated = saturated;
         let target = command.sqrt() * (rail * Freestyle::MAX_RPM);
         let previous = self.rpm * self.rpm * Freestyle::THRUST_N_PER_RPM2;
-        let coupling = inflow::interference(local_velocity, previous);
+        let coupling = self.transport.step(local_velocity, previous, self.wake);
+        self.rotor_loss = Vec4::ONE - coupling;
         let axial = 1. - (local_velocity.z * 0.004).clamp(-0.126, 0.053);
         self.rpm = drive::advance(&mut self.pack, self.rpm, target, coupling * axial);
         let force = self.rpm * self.rpm * Freestyle::THRUST_N_PER_RPM2;
