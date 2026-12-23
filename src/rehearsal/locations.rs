@@ -15,6 +15,15 @@ pub(crate) fn selected() -> Result<Place, Error> {
     }
 }
 
+pub(super) fn shot(place: Place, name: &str) -> Result<Shot, Error> {
+    place
+        .shots()
+        .iter()
+        .find(|shot| shot.0 == name)
+        .copied()
+        .ok_or_else(|| format!("Unknown view {name:?} for {}", place.name()).into())
+}
+
 pub(super) fn camera(shot: Shot, time: f32) -> View {
     let (_, from, to, fov) = shot;
     let eye = Vec3::from_array(from);

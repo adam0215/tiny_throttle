@@ -9,14 +9,7 @@ pub(crate) fn run() -> Result<(), Error> {
     let mut args = std::env::args().skip(2);
     let point = args
         .next()
-        .map(|name| {
-            place
-                .shots()
-                .iter()
-                .copied()
-                .find(|shot| shot.0 == name)
-                .ok_or_else(|| format!("Unknown view {name:?} for {}", place.name()))
-        })
+        .map(|name| locations::shot(place, &name))
         .transpose()?;
     if args.next().is_some() {
         return Err("Use --listen [SHOT]".into());

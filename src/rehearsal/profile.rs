@@ -1,5 +1,7 @@
 //! Offscreen only. Re-render each sampled pose in seven configurations, rotating
 //! their order to avoid giving the same stage the coldest cache every time.
+pub(crate) mod water;
+
 use super::{Error, FORMAT, HEIGHT, SAMPLES, STEP, WARMUP, WIDTH, fly, settings, target};
 use crate::{hud::Hud, metrics::Metrics};
 use std::time::Instant;

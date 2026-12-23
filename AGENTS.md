@@ -48,6 +48,7 @@ The game uses the window’s native pixel density. The offscreen benchmark rende
 | Capture FPV, chase, menu and crash views | `cargo fly --capture` |
 | Reproject a fixed eye through subpixel shifts, yaw and roll | `TT_WORLD=skaret cargo fly --stability tide` or any gallery shot. JSON lines report 8-bit luma error and the share beyond all four neighbouring taps by more than 8 levels. The residual PNG marks these excursions in red and resampling error in green. |
 | Profile CPU encoding, visible mesh counts and GPU stages | `TT_WORLD=varvet cargo fly --profile` |
+| Pair water costs at a gallery camera | `TT_WORLD=skaret cargo fly --profile-water piles` rotates flat colour, optics and planar reflections at 600 identical banking poses per mode. Compare `tide`, Varvet's `splash` and Äppelbacken's `stream`. These scenery timings exclude the pilot, aircraft and HUD. |
 | Compare runway light sampling over six runs | `scripts/check-lighting` |
 | Repeat ten laps on one device | `TT_LAPS=10 cargo fly --bench && cargo lab budget target/frames.json` |
 | Test world selection, presentation and audio | `TT_WORLD=varvet cargo fly --window-test` |

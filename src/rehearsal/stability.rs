@@ -17,12 +17,7 @@ fn select(place: Place, requested: Option<&str>) -> Result<Shot, Error> {
         Place::Blueprint => "launch",
         Place::Varvet => "quay",
     });
-    place
-        .shots()
-        .iter()
-        .find(|shot| shot.0 == name)
-        .copied()
-        .ok_or_else(|| format!("Unknown view {name:?} for {}", place.name()).into())
+    locations::shot(place, name)
 }
 
 pub(crate) fn run() -> Result<(), Error> {
