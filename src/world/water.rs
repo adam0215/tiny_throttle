@@ -1,6 +1,6 @@
-//! Reflected silhouettes, shallow-water transmission and wind ripples. The
-//! reflection shares a slot with Blueprint's static floor shadow, never the
-//! active color target. All buffers and mip chains are immutable during flight.
+//! Reflected silhouettes, shallow-water transmission and wind ripples.
+//! The mirror and cached deck shadows are independent of the active colour
+//! target. All buffers and mip chains are immutable during flight.
 use super::surfaces::unorm as channel;
 use super::{
     Depth, Geometry, View,

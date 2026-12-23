@@ -84,6 +84,7 @@ struct Uniforms {
     body: [f32; 16],
     light: [f32; 16],
     shadow_scale: [f32; 4],
+    receiver: [f32; 4],
     eye_showcase: [f32; 4],
     sun: [f32; 4],
     phase: [f32; 4],

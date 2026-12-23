@@ -18,6 +18,7 @@ fn regional_sun(span: f32) -> (Vec3, f32, f32, f32, f32) {
 impl Uniforms {
     pub(super) fn set_sun(&mut self, settings: StudioSettings) {
         let sun = settings.sun();
+        self.receiver = settings.place.receiver();
         let (focus, width, height, distance, far) = match settings.place {
             super::Place::Blueprint => (Vec3::new(12., 0., 8.), 108., 92., 200., 410.),
             super::Place::Varvet => regional_sun(245.),
@@ -87,7 +88,7 @@ pub(super) fn layout(device: &Device) -> BindGroupLayout {
                         TextureSampleType::Float { filterable: true }
                     },
                     view_dimension: match binding {
-                        5 | 6 | 12 | 16 => View::D3,
+                        5 | 6 | 16 => View::D3,
                         8 | 20 => View::D2Array,
                         10 => View::CubeArray,
                         11 => View::Cube,
@@ -189,10 +190,14 @@ impl Maps {
             .get_or_insert_with(|| (signature, capture.sky(site.place)));
         self.haze = (lights.dust[3] > 0.).then(|| super::haze::Haze::new(&capture, &self.uniform));
         self.water = super::water::Water::new(&capture, &self.uniform, site);
-        let floor_sun = self.water.as_ref().map_or_else(
-            || capture.floor(&self.uniform, &detail),
-            |water| water.image.clone(),
-        );
+        let floor_sun = if lights.receiver[3] > 0. {
+            capture.floor(&self.uniform, &detail)
+        } else {
+            // Unused binding. Alias an existing image rather than allocating
+            // a receiver on locations without a large level surface.
+            self.tiles.clone()
+        };
+        let mirrors = self.water.as_ref().map_or(&floor_sun, |water| &water.image);
         let upload = |label, dims, dimension, bytes: &[u8]| {
             device
                 .create_texture_with_data(
@@ -249,7 +254,7 @@ impl Maps {
             TextureDimension::D2,
             &data.charts,
         );
-        let [surface, tony] = &self.material;
+        let [surface, _] = &self.material;
         use BindingResource::{Sampler as S, TextureView as T};
         let clusters = device.create_buffer_init(&util::BufferInitDescriptor {
             label: Some("Reflection cluster masks"),
@@ -272,7 +277,7 @@ impl Maps {
             S(&tiled),
             T(&probes),
             T(sky),
-            T(tony),
+            T(mirrors),
             T(&self.silhouette),
             T(&floor_sun),
             T(self

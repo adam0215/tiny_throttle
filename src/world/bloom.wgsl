@@ -1,5 +1,6 @@
 // Quarter resolution bright pass, then two scales of separable bilinear blur.
 // Tone mapping runs once on the resolved linear image, before Rune and HUD.
+@group(0) @binding(24) var tony:texture_3d<f32>;
 @group(0) @binding(22) var hdr_image:texture_2d<f32>;
 @group(0) @binding(23) var halo:texture_2d<f32>;
 

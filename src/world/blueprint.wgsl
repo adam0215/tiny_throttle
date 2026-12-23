@@ -5,6 +5,7 @@ struct Flight {
     body: mat4x4f,
     light: mat4x4f,
     shadow_scale: vec4f,
+    receiver: vec4f,
     eye_showcase: vec4f,
     sun: vec4f,
     phase: vec4f,

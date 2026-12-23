@@ -6,7 +6,7 @@
 @group(0) @binding(9) var detail_filter:sampler;
 @group(0) @binding(10) var local_env:texture_cube_array<f32>;
 @group(0) @binding(11) var dome:texture_cube<f32>;
-@group(0) @binding(12) var tony:texture_3d<f32>;
+@group(0) @binding(12) var mirrors:texture_2d<f32>;
 @group(0) @binding(13) var silhouette:texture_depth_2d;
 
 @group(0) @binding(14) var floor_sun:texture_2d<f32>;
@@ -119,7 +119,7 @@ fn direct_shadow(p:vec3f,n:vec3f)->f32{
 @fragment
 fn resolve_floor(i:Mip)->@location(0) f32{
     let uv=i.uv*vec2f(0.5,-0.5)+0.5;
-    let p=vec3f(uv*192.-vec2f(80.,96.),0.);
+    let p=vec3f(flight.receiver.xy+(uv-0.5)*flight.receiver.w,flight.receiver.z);
     return static_shadow(p,vec3f(0.,0.,1.),1.);
 }
 
@@ -128,6 +128,14 @@ fn floor_shadow(p:vec3f,uv:vec2f)->f32{
         return direct_shadow(p,vec3f(0.,0.,1.));
     }
     return textureSampleLevel(floor_sun,linear_filter,uv,0.).x*airframe_visibility(p);
+}
+
+// Only surfaces on the actual receiver plane can share its irradiance.
+fn surface_shadow(p:vec3f,n:vec3f)->f32{
+    if flight.receiver.w>0. && abs(p.z-flight.receiver.z)<0.004 && n.z>0.99999 {
+        return floor_shadow(p,(p.xy-flight.receiver.xy)/flight.receiver.w+0.5);
+    }
+    return direct_shadow(p,n);
 }
 
 fn inspect_surface(p:vec3f,base:vec3f,n:vec3f,rough:f32,gi:vec3f,sun:f32,far:bool)->vec4f{

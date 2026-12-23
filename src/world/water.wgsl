@@ -66,18 +66,18 @@ fn planar_light(p:vec3f,r:vec3f,quay:bool)->vec3f{
     let uv=vec2f(q.x,(q.y+f32(quay))*select(1.,0.5,flight.water.w> -90.));
     var t=vec4f(0.);
     if quay {
-        t=textureSampleLevel(floor_sun,linear_filter,uv,0.);
+        t=textureSampleLevel(mirrors,linear_filter,uv,0.);
     }else{
         // A symmetric footprint in reflection texels survives banking without
         // following noisy screen-space derivatives across distorted masts.
         // Filter premultiplied colour and coverage together, then add sky.
-        let pixel=1./vec2f(textureDimensions(floor_sun));
+        let pixel=1./vec2f(textureDimensions(mirrors));
         let u=pixel*vec2f(0.87,0.416);
         let v=pixel*vec2f(-0.416,0.87);
-        t=0.25*(textureSampleLevel(floor_sun,linear_filter,uv+u,0.)+
-                textureSampleLevel(floor_sun,linear_filter,uv-u,0.)+
-                textureSampleLevel(floor_sun,linear_filter,uv+v,0.)+
-                textureSampleLevel(floor_sun,linear_filter,uv-v,0.));
+        t=0.25*(textureSampleLevel(mirrors,linear_filter,uv+u,0.)+
+                textureSampleLevel(mirrors,linear_filter,uv-u,0.)+
+                textureSampleLevel(mirrors,linear_filter,uv+v,0.)+
+                textureSampleLevel(mirrors,linear_filter,uv-v,0.));
     }
     return sky*(1.-t.a*w)+t.rgb*w;
 }

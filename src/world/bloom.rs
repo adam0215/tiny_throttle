@@ -98,7 +98,7 @@ impl Chain {
             &[
                 (0, maps.uniform.as_entire_binding()),
                 (4, S(&sampler)),
-                (12, T(tony)),
+                (24, T(tony)),
                 (22, T(&scene)),
                 (23, T(&c.output)),
             ],

@@ -302,6 +302,16 @@ impl Place {
             Self::Skaret => skaret::PROBES,
         }
     }
+    /// Centre, elevation and width of a continuous sun receiver, in metres.
+    /// Narrow piers and broken terrain keep their per-fragment shadows.
+    pub(in crate::world) fn receiver(self) -> [f32; 4] {
+        match self {
+            Self::Blueprint => [16., 0., 0., 192.],
+            Self::Varvet => [-12., 6., varvet::STARTS[0][2], 192.],
+            Self::Appelbacken | Self::Skaret => [0.; 4],
+        }
+    }
+
     pub fn lighting(self) -> crate::world::StudioSettings {
         let mut s = crate::world::StudioSettings {
             place: self,
