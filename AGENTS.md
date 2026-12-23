@@ -51,6 +51,7 @@ The game uses the window’s native pixel density. The offscreen benchmark rende
 | Compare runway light sampling over six runs | `scripts/check-lighting` |
 | Repeat ten laps on one device | `TT_LAPS=10 cargo fly --bench && cargo lab budget target/frames.json` |
 | Test world selection, presentation and audio | `TT_WORLD=varvet cargo fly --window-test` |
+| Exercise every world switch, including a pause during loading, on Metal without a window | `cargo test --locked --features native --bin tiny_throttle menu_changes_worlds -- --ignored` |
 
 The window test uses fresh in-memory settings and selects the requested world through the menu. It advances the script at 60 simulation frames per second and reports 120 real submission intervals after warmup. The compositor may accept frames faster than it displays them. Use `--bench` to measure through GPU completion. Set `TT_GROUNDED=1` for a stationary chase view or `TT_LOW_LATENCY=1` to compare two Metal drawables against three.
 

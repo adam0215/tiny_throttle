@@ -95,6 +95,34 @@ impl Canvas {
         self.fill([x - 3.5, y - 3.5, 7., 7.], 3.5, WHITE);
     }
 
+    fn panel(&mut self) -> (f32, f32, f32) {
+        let w = self.width;
+        let scale = if w < 1100. { 0.92 } else { 1. };
+        let x = w * 0.055;
+        let y = (self.height - 640. * scale) * 0.5;
+        self.push(
+            [x, y, 640. * scale, 640. * scale],
+            [0., MENU_Y as f32, MENU_SIZE as f32, MENU_SIZE as f32],
+            WHITE,
+            -1.,
+        );
+        (x, y, scale)
+    }
+
+    fn loading(&mut self, elapsed: f32) {
+        self.batch.clear();
+        let (x, y, scale) = self.panel();
+        // An indeterminate cue does not pretend to know Metal's compile time.
+        for i in [0., 1., 2.] {
+            let pulse = (elapsed * 5. - i).cos();
+            self.fill(
+                [x + (14. + 10. * i) * scale, y + 112. * scale, 4., 4.],
+                2.,
+                [1., 1., 1., 0.60 + 0.38 * pulse],
+            );
+        }
+    }
+
     fn layout(&mut self, s: &Session, metrics: &Metrics) {
         let w = self.width;
         let h = self.height;
@@ -108,18 +136,7 @@ impl Canvas {
             let home = menu.page == crate::menu::Page::Home;
             let alpha = if home { 0.78 } else { 0.91 };
             self.push([0., 0., w, h], [0.; 4], [0.001, 0.004, 0.009, alpha], -2.);
-            let scale = if w < 1100. { 0.92 } else { 1. };
-            self.push(
-                [
-                    w * 0.055,
-                    (h - 640. * scale) * 0.5,
-                    640. * scale,
-                    640. * scale,
-                ],
-                [0., MENU_Y as f32, MENU_SIZE as f32, MENU_SIZE as f32],
-                WHITE,
-                -1.,
-            );
+            self.panel();
             return;
         }
 
@@ -332,6 +349,31 @@ impl Hud {
         })
     }
 
+    fn viewport(&mut self, [width, height]: [u32; 2]) {
+        let scale = (height as f32 / 720.).min(width as f32 / 960.);
+        self.canvas.width = width as f32 / scale;
+        self.canvas.height = height as f32 / scale;
+    }
+
+    pub(crate) fn loading(
+        &mut self,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &wgpu::TextureView,
+        size: [u32; 2],
+        elapsed: f32,
+    ) {
+        self.viewport(size);
+        self.canvas.loading(elapsed);
+        let clear = wgpu::Color {
+            r: 0.002,
+            g: 0.005,
+            b: 0.009,
+            a: 1.,
+        };
+        self.submit(queue, encoder, target, wgpu::LoadOp::Clear(clear));
+    }
+
     pub(crate) fn draw(
         &mut self,
         queue: &wgpu::Queue,
@@ -339,12 +381,20 @@ impl Hud {
         target: &wgpu::TextureView,
         session: &Session,
         metrics: &Metrics,
-        [width, height]: [u32; 2],
+        size: [u32; 2],
     ) {
-        let scale = (height as f32 / 720.).min(width as f32 / 960.);
-        self.canvas.width = width as f32 / scale;
-        self.canvas.height = height as f32 / scale;
+        self.viewport(size);
         self.canvas.layout(session, metrics);
+        self.submit(queue, encoder, target, wgpu::LoadOp::Load);
+    }
+
+    fn submit(
+        &self,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &wgpu::TextureView,
+        load: wgpu::LoadOp<wgpu::Color>,
+    ) {
         let batch = &self.canvas.batch;
         if batch.is_empty() {
             return;
@@ -364,7 +414,7 @@ impl Hud {
                 resolve_target: None,
                 depth_slice: None,
                 ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Load,
+                    load,
                     store: wgpu::StoreOp::Store,
                 },
             })],

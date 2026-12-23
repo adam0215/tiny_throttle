@@ -45,7 +45,7 @@ pub(crate) fn gallery() -> Result<(), Error> {
     let start = Instant::now();
     let instance = wgpu::Instance::default();
     let adapter = pollster::block_on(instance.request_adapter(&Default::default()))?;
-    let r = Renderer::new(&adapter, FORMAT, [WIDTH, HEIGHT], settings)?;
+    let (r, world) = Renderer::offscreen(&adapter, FORMAT, [WIDTH, HEIGHT], settings)?;
     let target = target(&r.device);
     let view = target.create_view(&Default::default());
     gpu_ready(&instance, &r.queue, start);
@@ -56,11 +56,11 @@ pub(crate) fn gallery() -> Result<(), Error> {
         }
         let mut encoder = r.device.create_command_encoder(&Default::default());
         let mut take = camera(shot, 4.);
-        if let Some(hit) = crate::world::Splash::rehearsal(shot, r.world.course()) {
+        if let Some(hit) = crate::world::Splash::rehearsal(shot, world.course()) {
             take.time = hit.preview_time();
             take.splash = Some(hit);
         }
-        r.world.draw(&r.queue, &mut encoder, &view, &take);
+        world.draw(&r.queue, &mut encoder, &view, &take);
         r.queue.submit([encoder.finish()]);
         capture(
             &instance,

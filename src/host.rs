@@ -1,9 +1,14 @@
 //! All window and Metal work runs on the macOS main thread.
 use crate::{
-    Error, controls::Controls, hud::Hud, menu::Settings, metrics::Metrics, session::Session,
-    world::World,
+    Error,
+    controls::Controls,
+    hud::Hud,
+    menu::Settings,
+    metrics::Metrics,
+    session::Session,
+    world::{Place, StudioSettings, World},
 };
-use frottle_workers::{Devices, Store};
+use frottle_workers::{Devices, Store, bake};
 use sdl3::{
     event::{Event, WindowEvent},
     keyboard::Keycode,
@@ -14,7 +19,7 @@ use tiny_throttle::surface;
 pub(super) struct Renderer {
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
-    pub world: World,
+    format: wgpu::TextureFormat,
     pub hud: Hud,
     pub metrics: Metrics,
     size: [u32; 2],
@@ -24,36 +29,77 @@ impl Renderer {
     pub(super) fn new(
         adapter: &wgpu::Adapter,
         format: wgpu::TextureFormat,
-        [w, h]: [u32; 2],
-        lighting: tiny_throttle::world::StudioSettings,
+        size: [u32; 2],
     ) -> Result<Self, Error> {
         let (device, queue) =
             pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
                 required_features: tiny_throttle::world::optional_features(adapter),
                 ..Default::default()
             }))?;
-        let world = World::flight(&device, &queue, format, w, h, lighting);
         let hud = Hud::new(&device, &queue, format)?;
         Ok(Self {
             device,
             queue,
-            world,
+            format,
             hud,
             metrics: Metrics::default(),
-            size: [w, h],
+            size,
         })
+    }
+
+    fn prepare(&self, lighting: StudioSettings) -> bake::Preparation<World> {
+        let device = self.device.clone();
+        let queue = self.queue.clone();
+        let format = self.format;
+        let [w, h] = self.size;
+        bake::prepare(move || World::flight(&device, &queue, format, w, h, lighting))
+    }
+
+    pub(super) fn offscreen(
+        adapter: &wgpu::Adapter,
+        format: wgpu::TextureFormat,
+        size: [u32; 2],
+        lighting: StudioSettings,
+    ) -> Result<(Self, World), Error> {
+        let renderer = Self::new(adapter, format, size)?;
+        let world = renderer.prepare(lighting).finish();
+        Ok((renderer, world))
+    }
+
+    pub(super) fn depart(&mut self, place: Place) -> Result<bake::Preparation<World>, Error> {
+        self.hud.menu(
+            &self.queue,
+            frottle_overlay::Panel {
+                title: place.name(),
+                ..Default::default()
+            },
+        )?;
+        Ok(self.prepare(place.lighting()))
+    }
+
+    pub(super) fn loading(&mut self, target: &wgpu::TextureView, elapsed: Duration) {
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        self.hud.loading(
+            &self.queue,
+            &mut encoder,
+            target,
+            self.size,
+            elapsed.as_secs_f32(),
+        );
+        self.queue.submit([encoder.finish()]);
     }
 
     pub(super) fn render(
         &mut self,
+        world: &World,
         session: &mut Session,
         target: &wgpu::TextureView,
         dt: Duration,
     ) {
         let [w, h] = self.size;
-        let view = session.view(w as f32 / h as f32, self.world.course(), dt.as_secs_f32());
+        let view = session.view(w as f32 / h as f32, world.course(), dt.as_secs_f32());
         let mut encoder = self.device.create_command_encoder(&Default::default());
-        self.world.draw(&self.queue, &mut encoder, target, &view);
+        world.draw(&self.queue, &mut encoder, target, &view);
         self.hud.draw(
             &self.queue,
             &mut encoder,
@@ -64,6 +110,30 @@ impl Renderer {
         );
         self.queue.submit([encoder.finish()]);
     }
+}
+
+fn acquire(
+    surface: &mut wgpu::Surface<'static>,
+    instance: &wgpu::Instance,
+    window: &sdl3::video::Window,
+    device: &wgpu::Device,
+    config: &wgpu::SurfaceConfiguration,
+) -> Result<Option<wgpu::SurfaceTexture>, Error> {
+    use wgpu::CurrentSurfaceTexture as Current;
+    let output = match surface.get_current_texture() {
+        Current::Success(frame) | Current::Suboptimal(frame) => frame,
+        Current::Lost | Current::Outdated => {
+            *surface = self::surface(instance, window)?;
+            surface.configure(device, config);
+            return Ok(None);
+        }
+        Current::Occluded | Current::Timeout => {
+            sdl3::timer::delay(16);
+            return Ok(None);
+        }
+        Current::Validation => return Err("Metal surface validation failed".into()),
+    };
+    Ok(Some(output))
 }
 
 pub(super) fn play(test: bool) -> Result<(), Error> {
@@ -112,14 +182,10 @@ pub(super) fn play(test: bool) -> Result<(), Error> {
         (Some(store), settings)
     };
     let mut session = Session::new(settings);
-    let mut renderer = Renderer::new(
-        &adapter,
-        config.format,
-        [w, h],
-        session.settings.place().lighting(),
-    )?;
+    let mut renderer = Renderer::new(&adapter, config.format, [w, h])?;
     surface.configure(&renderer.device, &config);
-    let mut loading: Option<frottle_workers::bake::Preparation<World>> = None;
+    let mut active = None;
+    let mut loading = Some(renderer.depart(session.settings.place())?);
     let mut controls = Controls::default();
     let mut fullscreen = false;
     let mut connected = false;
@@ -197,15 +263,28 @@ pub(super) fn play(test: bool) -> Result<(), Error> {
                 _ => {}
             }
         }
-        // Scene preparation runs while the previous menu frame stays visible.
+        // The title is rasterized once. Animate only three small sprites.
         // Keep pumping Cocoa events. Never integrate time spent loading.
         if let Some(task) = loading.take() {
             if !task.ready() {
                 loading = Some(task);
+                if focused
+                    && (dirty || previous.elapsed() >= Duration::from_millis(66))
+                    && let Some(output) =
+                        acquire(&mut surface, &instance, &window, &renderer.device, &config)?
+                {
+                    renderer.loading(
+                        &output.texture.create_view(&Default::default()),
+                        start.elapsed(),
+                    );
+                    renderer.queue.present(output);
+                    dirty = false;
+                    previous = Instant::now();
+                }
                 sdl3::timer::delay(6);
                 continue;
             }
-            renderer.world = task.finish();
+            active = Some(task.finish());
             controls.reset();
             previous = Instant::now();
             start = previous;
@@ -213,6 +292,7 @@ pub(super) fn play(test: bool) -> Result<(), Error> {
             dirty = true;
             let _ = devices.presses();
         }
+        let world = active.as_mut().ok_or("World failed to load")?;
         let pad = devices.pad();
         let owner = devices.controller_owner();
         if controller_owner != owner {
@@ -282,22 +362,12 @@ pub(super) fn play(test: bool) -> Result<(), Error> {
             config.width = width;
             config.height = height;
             surface.configure(&renderer.device, &config);
-            renderer.world.resize(&renderer.device, width, height);
+            world.resize(&renderer.device, width, height);
             renderer.size = [width, height];
         }
-        use wgpu::CurrentSurfaceTexture as Current;
-        let output = match surface.get_current_texture() {
-            Current::Success(frame) | Current::Suboptimal(frame) => frame,
-            Current::Lost | Current::Outdated => {
-                surface = self::surface(&instance, &window)?;
-                surface.configure(&renderer.device, &config);
-                continue;
-            }
-            Current::Occluded | Current::Timeout => {
-                sdl3::timer::delay(16);
-                continue;
-            }
-            Current::Validation => return Err("Metal surface validation failed".into()),
+        let Some(output) = acquire(&mut surface, &instance, &window, &renderer.device, &config)?
+        else {
+            continue;
         };
         // Surface acquisition can wait for vsync. Sample the freshest USB
         // report afterwards so motion never pays an extra display interval.
@@ -345,7 +415,7 @@ pub(super) fn play(test: bool) -> Result<(), Error> {
         if measure {
             renderer.metrics.begin(dt, pad.map(|p| p.sampled_at));
         }
-        if !session.update(dt, buttons, pad.map(|p| p.axes), renderer.world.course()) {
+        if !session.update(dt, buttons, pad.map(|p| p.axes), world.course()) {
             break;
         }
         if measure {
@@ -357,17 +427,19 @@ pub(super) fn play(test: bool) -> Result<(), Error> {
         {
             db.update(s);
         }
-        if s.place() != renderer.world.place() {
+        if s.place() != world.place() {
             devices.silence();
-            let device = renderer.device.clone();
-            let queue = renderer.queue.clone();
-            let format = config.format;
-            let [w, h] = renderer.size;
-            loading = Some(frottle_workers::bake::prepare(move || {
-                World::flight(&device, &queue, format, w, h, s.place().lighting())
-            }));
-            // The previous drawable still contains the launch choice. Drop
-            // this acquired surface without drawing one tick of the old map.
+            // Release the old map before allocating the new light fields.
+            active = None;
+            loading = Some(renderer.depart(s.place())?);
+            start = Instant::now();
+            renderer.loading(
+                &output.texture.create_view(&Default::default()),
+                Duration::ZERO,
+            );
+            renderer.queue.present(output);
+            previous = start;
+            dirty = false;
             continue;
         }
         let feedback = session.airflow();
@@ -386,6 +458,7 @@ pub(super) fn play(test: bool) -> Result<(), Error> {
             renderer.hud.menu(&renderer.queue, panel)?;
         }
         renderer.render(
+            world,
             &mut session,
             &output.texture.create_view(&Default::default()),
             dt,
@@ -407,12 +480,13 @@ pub(super) fn play(test: bool) -> Result<(), Error> {
         }
     }
     if test {
+        let world = active.as_ref().ok_or("Window test ended during loading")?;
         let audio = devices.audio_available();
         intervals.sort_unstable();
         let mean = intervals.iter().sum::<Duration>() / 120;
         println!(
             "{} · Window {w}x{h} · submission interval mean {mean:?} · p95 {:?}",
-            renderer.world.place().name(),
+            world.place().name(),
             intervals[113]
         );
         println!(
@@ -420,7 +494,7 @@ pub(super) fn play(test: bool) -> Result<(), Error> {
             session.height
         );
         if rendered != 180
-            || renderer.world.place() != destination
+            || world.place() != destination
             || session.quad.crashed()
             || !session.settings.camera.chase
             || (!grounded && session.height < 1.)

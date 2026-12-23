@@ -52,7 +52,7 @@ pub(super) fn window_input(
             Place::Skaret => 2,
             Place::Blueprint => 3,
         };
-        let next = (menu.page == Page::Home && place != Place::Blueprint && menu.selected == 0)
+        let next = (menu.page == Page::Home && menu.selected == 0)
             || (menu.page == Page::Worlds && menu.selected < row);
         return Buttons {
             pressed: if next { DOWN } else { A },
@@ -285,7 +285,7 @@ pub(super) fn run(benchmark: bool) -> Result<(), Error> {
     let startup = Instant::now();
     let instance = wgpu::Instance::default();
     let adapter = pollster::block_on(instance.request_adapter(&Default::default()))?;
-    let mut renderer = Renderer::new(&adapter, FORMAT, [WIDTH, HEIGHT], settings)?;
+    let (mut renderer, world) = Renderer::offscreen(&adapter, FORMAT, [WIDTH, HEIGHT], settings)?;
     let target = target(&renderer.device);
     let view = target.create_view(&Default::default());
     gpu_ready(&instance, &renderer.queue, startup);
@@ -294,7 +294,7 @@ pub(super) fn run(benchmark: bool) -> Result<(), Error> {
         renderer
             .hud
             .menu(&renderer.queue, menu.panel(s.settings, false))?;
-        renderer.render(&mut s, &view, STEP);
+        renderer.render(&world, &mut s, &view, STEP);
         capture(&instance, &renderer, &target, "target/blueprint.png")?;
         let rates = crate::menu::Menu {
             page: crate::menu::Page::Rates,
@@ -304,7 +304,7 @@ pub(super) fn run(benchmark: bool) -> Result<(), Error> {
             .hud
             .menu(&renderer.queue, rates.panel(s.settings, false))?;
         s.menu = Some(rates);
-        renderer.render(&mut s, &view, STEP);
+        renderer.render(&world, &mut s, &view, STEP);
         capture(&instance, &renderer, &target, "target/rates.png")?;
         s.menu = Some(crate::menu::Menu::default());
     }
@@ -328,9 +328,9 @@ pub(super) fn run(benchmark: bool) -> Result<(), Error> {
         if !benchmark && frame == 4 {
             s.settings.camera.tilt = Settings::default().camera.tilt;
         }
-        fly(&mut s, frame, renderer.world.course())?;
+        fly(&mut s, frame, world.course())?;
         if benchmark || matches!(frame, 2 | 3 | FPV | CHASE) {
-            renderer.render(&mut s, &view, STEP);
+            renderer.render(&world, &mut s, &view, STEP);
         }
         if benchmark {
             instance.poll_all(true);
@@ -365,15 +365,15 @@ pub(super) fn run(benchmark: bool) -> Result<(), Error> {
                 ..Default::default()
             },
             None,
-            renderer.world.course(),
+            world.course(),
         );
         for _ in 0..100 {
-            drop.update(STEP, Buttons::default(), None, renderer.world.course());
+            drop.update(STEP, Buttons::default(), None, world.course());
         }
         if !drop.quad.crashed() {
             return Err("Expected impact during capture".into());
         }
-        renderer.render(&mut drop, &view, STEP);
+        renderer.render(&world, &mut drop, &view, STEP);
         capture(&instance, &renderer, &target, "target/crash.png")?;
     }
     if benchmark {
@@ -405,6 +405,87 @@ fn capture(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires Metal and Rune"]
+    fn menu_changes_worlds_on_one_device_without_advancing_during_loading() -> Result<(), Error> {
+        let instance = wgpu::Instance::default();
+        let adapter = pollster::block_on(instance.request_adapter(&Default::default()))?;
+        let mut r = Renderer::new(&adapter, FORMAT, [WIDTH, HEIGHT])?;
+        let surface = target(&r.device);
+        let view = surface.create_view(&Default::default());
+        let mut session = Session::new(Settings::default());
+        let mut world = r.depart(Place::Blueprint)?.finish();
+
+        for place in [
+            Place::Varvet,
+            Place::Appelbacken,
+            Place::Skaret,
+            Place::Blueprint,
+        ] {
+            session.pause(None);
+            for frame in 1..16 {
+                let Some(menu) = &session.menu else { break };
+                r.hud
+                    .menu(&r.queue, menu.panel(session.settings, session.started))?;
+                r.render(&world, &mut session, &view, Duration::ZERO);
+                let input = window_input(frame, false, place, session.menu.as_ref());
+                assert!(session.update(Duration::ZERO, input, None, world.course()));
+            }
+            assert!(session.menu.is_none());
+            assert_eq!(session.settings.place(), place);
+            drop(world);
+
+            let loading = r.depart(place)?;
+            r.loading(&view, Duration::ZERO);
+            let first = tiny_throttle::readback::rgba(&instance, &r.device, &r.queue, &surface)?;
+            assert!(
+                first
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .filter(|px| px[0] > 220)
+                    .count()
+                    > 200
+            );
+            session.pause(None);
+            r.loading(&view, Duration::from_millis(450));
+            let second = tiny_throttle::readback::rgba(&instance, &r.device, &r.queue, &surface)?;
+            let changed = first
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(second.as_chunks::<4>().0)
+                .filter(|(a, b)| a != b)
+                .count();
+            assert!(
+                (10..500).contains(&changed),
+                "only the dots move, {changed} pixels changed"
+            );
+            world = loading.finish();
+            assert_eq!(world.place(), place);
+            assert!(session.menu.is_some());
+            assert_eq!(session.quad.elapsed_s(), 0.);
+            let resume = Buttons {
+                pressed: A,
+                ..Default::default()
+            };
+            assert!(session.update(Duration::ZERO, resume, None, world.course()));
+            let chase = session.settings.camera.chase;
+            for frame in 0..180 {
+                let input = window_input(frame, false, place, None);
+                assert!(session.update(WINDOW_STEP, input, None, world.course()));
+                if matches!(frame, 0 | 37 | 38 | 179) {
+                    r.render(&world, &mut session, &view, WINDOW_STEP);
+                }
+            }
+            assert!(session.height > 1., "{place:?}");
+            assert!(!session.quad.crashed());
+            assert_ne!(session.settings.camera.chase, chase);
+            instance.poll_all(true);
+        }
+        Ok(())
+    }
 
     #[test]
     fn window_rehearsal_arms_before_takeoff_and_switches_camera() {

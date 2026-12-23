@@ -95,8 +95,7 @@ fn replay(place: Place, text: &str) -> Result<Vec<View>, Error> {
     Ok(views)
 }
 
-fn record(place: Place, renderer: &Renderer) -> Result<Vec<View>, Error> {
-    let course = renderer.world.course();
+fn record(place: Place, course: frottle_flight::Course<'_>) -> Result<Vec<View>, Error> {
     let mut session = flight_session(place);
     let mut path = Vec::with_capacity(FRAMES);
     for frame in 0..FRAMES {
@@ -140,7 +139,7 @@ pub(crate) fn run() -> Result<(), Error> {
     let start = Instant::now();
     let instance = wgpu::Instance::default();
     let adapter = pollster::block_on(instance.request_adapter(&Default::default()))?;
-    let r = Renderer::new(&adapter, FORMAT, [WIDTH, HEIGHT], settings)?;
+    let (r, world) = Renderer::offscreen(&adapter, FORMAT, [WIDTH, HEIGHT], settings)?;
     let surface = target(&r.device);
     let output = surface.create_view(&Default::default());
     gpu_ready(&instance, &r.queue, start);
@@ -149,13 +148,13 @@ pub(crate) fn run() -> Result<(), Error> {
     let mut path = if let Some(file) = std::env::args_os().nth(2) {
         replay(place, &frottle_workers::read_flight_track(&file)?)?
     } else {
-        let views = record(place, &r)?;
+        let views = record(place, world.course())?;
         saved = Some(track(place, &views)?);
         views
     };
     let render = |view: &View| {
         let mut encoder = r.device.create_command_encoder(&Default::default());
-        r.world.draw(&r.queue, &mut encoder, &output, view);
+        world.draw(&r.queue, &mut encoder, &output, view);
         r.queue.submit([encoder.finish()]);
     };
     let read = || tiny_throttle::readback::rgba(&instance, &r.device, &r.queue, &surface);

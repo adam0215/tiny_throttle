@@ -30,12 +30,12 @@ pub(crate) fn run() -> Result<(), Error> {
     let start = Instant::now();
     let instance = wgpu::Instance::default();
     let adapter = pollster::block_on(instance.request_adapter(&Default::default()))?;
-    let r = Renderer::new(&adapter, FORMAT, [WIDTH, HEIGHT], settings)?;
+    let (r, world) = Renderer::offscreen(&adapter, FORMAT, [WIDTH, HEIGHT], settings)?;
     let target = target(&r.device);
     let output = target.create_view(&Default::default());
     gpu_ready(&instance, &r.queue, start);
 
-    let impact = crate::world::Splash::rehearsal(shot, r.world.course());
+    let impact = crate::world::Splash::rehearsal(shot, world.course());
     let render = |warp: Mat4| {
         let mut view = locations::camera(shot, 4.);
         if let Some(hit) = impact {
@@ -44,7 +44,7 @@ pub(crate) fn run() -> Result<(), Error> {
         }
         view.vp = warp * view.vp;
         let mut encoder = r.device.create_command_encoder(&Default::default());
-        r.world.draw(&r.queue, &mut encoder, &output, &view);
+        world.draw(&r.queue, &mut encoder, &output, &view);
         r.queue.submit([encoder.finish()]);
         tiny_throttle::readback::rgba(&instance, &r.device, &r.queue, &target)
     };
