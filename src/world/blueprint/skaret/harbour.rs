@@ -179,6 +179,7 @@ fn painted_row(s: &mut Scene) {
 
             buildings::shed(s, facade, vec3(len, w, h), paint, serial);
             let edge = 4.94 - len - 1.984;
+            wharf(s, Site::new(vec3(x, edge, 1.8), 0.), deck_width, serial);
             boats::alongside(s, serial, Site::new(vec3(x, edge, 1.8), 0.), dz);
             cleat(s, Site::new(vec3(x - 1.9, edge + 0.21, 1.8), 0.));
             if serial % 3 == 0 {
@@ -292,4 +293,56 @@ pub(super) fn build(s: &mut Scene) {
     dining::terrace(s);
     boats::mooring(s);
     landing::build(s);
+}
+
+// Piles project past the deck at the exposed end. The outside wales
+// shelter the frame and give the ladders and fenders a firm fixing.
+fn wharf(s: &mut Scene, edge: Site, width: f32, serial: u16) {
+    let half = width * 0.5;
+    let height = 0.411 + 0.147 * (f32::from(serial) * 1.83).cos();
+    for sign in [-1., 1.] {
+        let x = sign * (half - 0.218);
+        let post = edge.shifted(vec3(x, 0.091, 0.), 0.);
+        post.pile(s, Vec3::Z * (-2.307), Vec3::Z * height, 0.264, TAR);
+        for z in [height - 0.178, height - 0.062, -0.241] {
+            post.rod(s, Vec3::Z * z, Vec3::Z * (z + 0.053), 0.282, IRON);
+        }
+        post.rod(s, Vec3::Z * height, Vec3::Z * (height + 0.036), 0.287, ZINC);
+        let pivot = vec3(x, -0.083, -0.358);
+        edge.rod(
+            s,
+            pivot,
+            pivot + vec3(-sign * 0.918, 0., -0.717),
+            0.103,
+            WOOD,
+        );
+        let end = pivot - Vec3::X * sign * 0.918;
+        edge.pile(s, end.with_z(-2.486), end, 0.192, tint(TAR, 0.764));
+    }
+    for (z, w) in [(-0.2, 0.184), (-0.444, 0.128)] {
+        edge.box_at(s, vec3(0., -0.099, z), vec3(width - 0.053, 0.129, w), WOOD);
+        for t in [-0.89, -0.55, 0., 0.55, 0.89] {
+            let p = vec3(half * t, -0.134, z);
+            edge.rod(s, p, p - Vec3::Y * 0.051, 0.044, IRON);
+        }
+    }
+    if !serial.is_multiple_of(3) {
+        let x = if serial % 2 == 1 { -1.36 } else { 1.417 };
+        let wheel = edge.shifted(vec3(x, -0.31, -0.607), 0.028 * height);
+        let arc = |i: u16| {
+            let (sn, cs) = (TAU * f32::from(i) / 16.).sin_cos();
+            vec3(cs * 0.277, 0., sn * 0.277)
+        };
+        for i in 0..16u16 {
+            let p = arc(i);
+            let q = arc(i + 1);
+            let lip = (q - p) * 0.154;
+            wheel.rod(s, p - lip, q + lip, 0.146, CABLE);
+        }
+        for sign in [-1., 1.] {
+            let a = vec3(sign * 0.184, 0., 0.189);
+            let b = vec3(sign * 0.248, 0.416, 0.603);
+            wheel.rod(s, a, b, 0.029, TAR);
+        }
+    }
 }

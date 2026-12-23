@@ -27,37 +27,10 @@ pub(super) fn at(x: f32) -> Site {
     Site::new(vec3(x, a.1 + (x - a.0) * slope, 2.22), slope.atan())
 }
 
+mod paving;
+
 pub(super) fn paving(s: &mut Scene) {
-    for (i, &[a, b]) in (0u16..).zip(LINE.array_windows()) {
-        let run = at((a.0 + b.0) * 0.5);
-        let length = (b.0 - a.0).hypot(b.1 - a.1);
-        // Slight steps keep the overlapping inside corners from z-fighting.
-        let z = f32::from(i % 2) * 0.003;
-        run.box_at(
-            s,
-            Vec3::Z * (z - 0.081),
-            vec3(length + 0.67, 4.673, 0.162),
-            SETTS,
-        );
-        for side in [-1., 1.] {
-            run.box_at(
-                s,
-                vec3(0., side * 2.36, z - 0.058),
-                vec3(length + 0.676, 0.217, 0.254),
-                GRANITE,
-            );
-            let grate = run.shifted(vec3(-0.31 * length, side * 2.049, z), 0.);
-            grate.trim(s, Vec3::Z * 0.004, vec3(0.624, 0.372, 0.011), CABLE);
-            for slot in 0..8u16 {
-                grate.trim(
-                    s,
-                    vec3(0.079 * f32::from(slot) - 0.278, 0., 0.014),
-                    vec3(0.043, 0.371, 0.012),
-                    IRON,
-                );
-            }
-        }
-    }
+    paving::road(s);
 }
 
 fn laundry(s: &mut Scene, site: Site) {
@@ -152,7 +125,9 @@ pub(super) fn props(s: &mut Scene) {
         OXIDE,
     );
     for x in [-61., -33.38, -14., 13., 26.63, 51., 72.26] {
-        let lamp = at(x).shifted(vec3(0., 2.14, 0.), 0.);
+        let lamp = at(x).shifted(vec3(0., 2.14, 0.037), 0.);
+        lamp.rod(s, -0.128 * Vec3::Z, Vec3::ZERO, 0.419, GRANITE);
+        lamp.rod(s, -0.036 * Vec3::Z, Vec3::Z * 0.008, 0.323, IRON);
         lamp.model(s, crate::world::mesh::asset::LYKTA_ID, Vec3::ZERO);
     }
 }

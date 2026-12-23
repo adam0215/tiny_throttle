@@ -3,13 +3,14 @@ use super::*;
 
 mod street;
 
-const SETTS: Paint = [0.549, 0.526, 0.492, 28.];
+const SETTS: Paint = [0.629, 0.622, 0.601, 28.];
 const GARDEN: Paint = [0.409, 0.491, 0.211, 27.];
 
 /// Bridge a clear 5 m archway with an inhabited upper floor. Set the windows
 /// back from its cheeks so the public lane reads clearly from the water.
 fn gatehouse(s: &mut Scene) {
     let gate = Site::new(vec3(5., 17.65, 2.22), FRAC_PI_2);
+    arch(s, gate);
     for side in [-1., 1.] {
         let flank = gate.shifted(Vec3::Y * side * 4.64, 0.);
         // The north face of the western pier was cut back for the shop.
@@ -99,6 +100,7 @@ fn gatehouse(s: &mut Scene) {
 }
 
 fn lane(s: &mut Scene) {
+    quay(s);
     // Landing with a stone curb at the inshore end of the wooden planks.
     s.solid([0., 10.624, 1.57], [172., 3.625, 1.299], SETTS);
     s.solid([0., 8.874, 0.145], [172., 0.298, 3.81], GRANITE);
@@ -336,4 +338,108 @@ pub(super) fn build(s: &mut Scene) {
     }
     buildings::chapel(s, CHURCH);
     street::props(s);
+}
+
+// Curved timber knees carry the upper floor. Keep the centre of the passage
+// full height, with the old iron anchors and the moulded edges on both faces.
+fn arch(s: &mut Scene, gate: Site) {
+    for x in [-3.649, 3.682] {
+        for sign in [-1., 1.] {
+            let at = gate.shifted(vec3(x, sign * 2.406, 0.), 0.);
+            let point = |angle: f32| {
+                vec3(
+                    0.,
+                    sign * (angle.cos() - 1.) * 1.275,
+                    1.739 + 1.276 * angle.sin(),
+                )
+            };
+            at.box_at(s, vec3(0., 0., 0.981), vec3(0.311, 0.276, 1.99), TAR);
+            for (z, w, h) in [
+                (0.235, 0.431, 0.488),
+                (0.483, 0.492, 0.092),
+                (1.835, 0.387, 0.118),
+            ] {
+                at.trim(s, vec3(0., 0., z), vec3(w, w, h), GRANITE);
+            }
+            for i in 0..8u16 {
+                let t = FRAC_PI_2 * f32::from(i) / 8.;
+                let a = point(t);
+                let b = point(t + FRAC_PI_2 / 8.);
+                let delta = b - a;
+                let q = at.yaw * Quat::from_rotation_x((-delta.y).atan2(delta.z));
+                s.obb(
+                    at.at((a + b) * 0.5),
+                    vec3(0.319, 0.223, delta.length() + 0.044),
+                    q,
+                    TAR,
+                );
+                let lip = Vec3::X * x.signum() * 0.162;
+                at.rod(s, a + lip, b + lip, 0.064, LIME);
+                let height = 3.204 - b.z;
+                at.trim(
+                    s,
+                    vec3(0., b.y, b.z + height * 0.5),
+                    vec3(0.247, 0.216, height + 0.057),
+                    tint(TAR, 1.186),
+                );
+            }
+            for z in [1.223, 1.999] {
+                let p = Vec3::Z * z;
+                at.rod(s, p, p + Vec3::X * x.signum() * 0.197, 0.084, ZINC);
+            }
+        }
+    }
+}
+
+// Dressed granite coping, interrupted by stair heads. The long joints
+// drain out through the darker strip at the edge of the wooden promenade.
+fn quay(s: &mut Scene) {
+    let mut seed = Seed(0xc03a_2271);
+    let mut a = -85.95;
+    while a < 85.94 {
+        let next = a + seed.range(0.984, 1.819);
+        let b = if next > 85.481 { 85.95 } else { next };
+        let x = 0.5 * (a + b);
+        let length = b - a;
+        let tinting = seed.range(0.868, 1.148);
+        let edge = Site::new(vec3(x, 8.86, 2.22), 0.);
+        edge.trim(
+            s,
+            Vec3::Z * (-0.171),
+            vec3(length - 0.015, 0.253, 0.329),
+            tint(GRANITE, tinting),
+        );
+        let steps = [-78., -56., -33., 5., 39., 68.]
+            .into_iter()
+            .any(|mid| (x - mid).abs() < 2.262);
+        let top = if steps {
+            0.011
+        } else {
+            seed.range(0.043, 0.069)
+        };
+        edge.box_at(
+            s,
+            vec3(0., 0.074, top - 0.084),
+            vec3(length - 0.012, 0.326, 0.168),
+            tint(GRANITE, tinting * 1.22),
+        );
+        edge.trim(
+            s,
+            vec3(0., 0.347, 0.),
+            vec3(length - 0.006, 0.214, 0.017),
+            tint(SETTS, 0.661),
+        );
+        if !steps && seed.range(0., 1.) > 0.67 {
+            for _ in 0..4 {
+                let p = edge.at(vec3(seed.range(-0.291, 0.351), 0.258, 0.007));
+                s.batch.tuft(
+                    p,
+                    vec3(0.104, 0.157, seed.range(0.057, 0.132)),
+                    Quat::from_rotation_z(seed.range(0., TAU)),
+                    GARDEN,
+                );
+            }
+        }
+        a = b;
+    }
 }

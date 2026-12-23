@@ -498,6 +498,9 @@ pub(super) fn build(s: &mut Scene, site: Site, size: Vec3, paint: Paint, serial:
         house.dormer(s, site, rise, tiles);
     }
     let back = site.shifted(Vec3::X * size.x * 0.5, PI);
+    if serial <= 10 && site.origin.y > 10. {
+        lane_door(s, back, &house);
+    }
     sash(s, back.shifted(Vec3::Z * (wall + 0.56), 0.), 1.13, 1.244);
     for sign in [-1., 1.] {
         sash(
@@ -523,5 +526,119 @@ pub(super) fn build(s: &mut Scene, site: Site, size: Vec3, paint: Paint, serial:
                 );
             }
         }
+    }
+}
+
+// Kitchen doors open onto the back lane. Patch the worn thresholds into
+// the paving rather than leaving a strip of exposed bedrock around them.
+fn lane_door(s: &mut Scene, back: Site, house: &House) {
+    let n = house.serial;
+    let color = house.accent();
+    entrance(s, back, color);
+    metalwork::hood(s, back.shifted(Vec3::Z * 2.589, 0.), 1.856, None);
+    for side in [-1., 1.] {
+        for z in [0.382, 0.852] {
+            back.trim(
+                s,
+                vec3(-0.109, side * 0.202, z),
+                vec3(0.054, 0.352, 0.374),
+                tint(color, 1.116),
+            );
+        }
+    }
+    for y in [-0.186, 0., 0.186] {
+        back.trim(s, vec3(-0.146, y, 1.62), vec3(0.034, 0.034, 0.563), LIME);
+    }
+    for (x, z, run, w) in [(-0.347, 0., 0.733, 1.62), (-0.909, -0.165, 0.419, 1.846)] {
+        let depth = 0.514 + z;
+        back.box_at(
+            s,
+            vec3(x, 0., z - 0.5 * depth),
+            vec3(run, w, depth),
+            GRANITE,
+        );
+        back.trim(
+            s,
+            vec3(x - 0.041, 0., z + 0.009),
+            vec3(run + 0.043, w + 0.042, 0.052),
+            tint(GRANITE, 1.24),
+        );
+    }
+    let apron = [0.581, 0.554, 0.507, 28.];
+    back.box_at(
+        s,
+        vec3(-1.116, 0., -0.432),
+        vec3(2.329, 2.214, 0.167),
+        apron,
+    );
+    for sign in [-1., 1.] {
+        let sill = back.shifted(vec3(0., sign * house.size.y * 0.29, 0.), 0.);
+        if matches!(n, 2 | 5 | 6 | 8) {
+            metalwork::hood(
+                s,
+                sill.shifted(Vec3::Z * 2.58, 0.),
+                1.753,
+                Some(if n == 5 || n == 6 { PINE } else { RED }),
+            );
+        }
+        let container = sill.shifted(vec3(-0.313, 0., 0.585), 0.);
+        if n % 3 == 1 && sign < 0. {
+            continue;
+        }
+        container.box_at(s, Vec3::ZERO, vec3(0.322, 1.306, 0.186), color);
+        container.trim(
+            s,
+            Vec3::Z * 0.088,
+            vec3(0.362, 1.343, 0.057),
+            tint(color, 1.263),
+        );
+        container.trim(s, Vec3::Z * 0.121, vec3(0.288, 1.249, 0.031), TAR);
+        for y in [-0.444, 0.444] {
+            container.rod(
+                s,
+                vec3(-0.154, y, -0.089),
+                vec3(0.316, y, -0.266),
+                0.046,
+                IRON,
+            );
+        }
+        let flower = match n % 3 {
+            0 => [0.926, 0.379, 0.441, 22.],
+            1 => [0.864, 0.847, 0.684, 22.],
+            _ => [0.606, 0.642, 0.879, 22.],
+        };
+        for j in -3i16..=3 {
+            let f = f32::from(j);
+            let phase = sign * f * 2.15 + f32::from(n);
+            let stem = vec3(0.053 * phase.sin(), f * 0.184, 0.184 + 0.041 * phase.cos());
+            s.batch.crown(
+                container.at(stem),
+                vec3(0.317, 0.243, 0.196),
+                [0.243, 0.412, 0.181, 22.],
+            );
+            if j % 2 == 0 {
+                s.batch.crown(
+                    container.at(stem + vec3(-0.069, 0., 0.116)),
+                    Vec3::splat(0.141),
+                    flower,
+                );
+            }
+        }
+    }
+    if house.tall() {
+        for y in [-0.244, 0., 0.244] {
+            sash(
+                s,
+                back.shifted(vec3(0., y * house.size.y, 4.259), 0.),
+                1.24,
+                1.229,
+            );
+        }
+        back.trim(
+            s,
+            vec3(-0.051, 0., 2.941),
+            vec3(0.121, house.size.y, 0.101),
+            LIME,
+        );
     }
 }

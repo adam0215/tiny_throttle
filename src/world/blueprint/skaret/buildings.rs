@@ -3,9 +3,11 @@
 use super::*;
 
 mod boathouse;
+mod metalwork;
 
 pub(super) fn roof(s: &mut Scene, site: Site, size: Vec3, paint: Paint, tiles: Paint) {
     let [length, width, rise] = size.to_array();
+    metalwork::roof(s, site, size, tiles == SLATE);
     let pitch = rise.atan2(width * 0.5);
     let half = 0.5 * width + 0.29;
     let rafter = half / pitch.cos();
@@ -177,6 +179,15 @@ pub(super) fn shed(s: &mut Scene, site: Site, size: Vec3, paint: Paint, serial: 
         boathouse::casement(s, front.shifted(vec3(0., -1.715, 1.57), 0.), 0.693, 0.894);
     }
     let back = site.shifted(vec3(size.x * 0.5, 0., 0.), PI);
+    metalwork::vent(
+        s,
+        site.shifted(vec3(size.x * 0.208, 0., size.z + rise), 0.),
+        serial,
+    );
+    metalwork::loft(s, front, size.z, serial, accent);
+    if serial % 3 != 2 {
+        metalwork::hood(s, back.shifted(vec3(0., 0.79, 2.565), 0.), 1.699, None);
+    }
     entrance(s, back.shifted(vec3(0., 0.79, 0.), 0.), accent);
     boathouse::casement(s, back.shifted(vec3(0., -0.79, 1.61), 0.), 0.93, 0.94);
     for sign in [-1., 1.] {
@@ -184,7 +195,7 @@ pub(super) fn shed(s: &mut Scene, site: Site, size: Vec3, paint: Paint, serial: 
         boathouse::casement(s, site.shifted(at, -sign * FRAC_PI_2), 1.01, 0.98);
     }
     // Projecting lifting beam with iron stay and tackle over the double doors.
-    if serial.is_multiple_of(2) {
+    if serial.is_multiple_of(2) && !matches!(serial, 4 | 12) {
         front.trim(s, vec3(-0.397, 0., 2.85), vec3(0.929, 0.108, 0.129), TAR);
         front.rod(s, vec3(-0.731, 0., 2.905), vec3(0., 0., 3.289), 0.03, IRON);
         front.rod(
