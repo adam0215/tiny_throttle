@@ -35,6 +35,7 @@ impl Place {
                 5 => vec3(14., 21., 7.),
                 _ => vec3(26., 19., 14.),
             },
+            Self::Solgapet => vec3(24., 20., 16.),
             Self::Skaret => match id {
                 1 => vec3(13., 6., 1.16),
                 2 => vec3(26., 15., 12.),
@@ -130,7 +131,7 @@ impl Reflections {
         match self.place {
             Place::Varvet => vec3(24., 20., 13.),
             Place::Appelbacken => vec3(28., 24., 15.),
-            Place::Skaret => vec3(18., 15., 9.),
+            Place::Skaret | Place::Solgapet => vec3(18., 15., 9.),
             Place::Blueprint => Vec3::ZERO,
         }
     }

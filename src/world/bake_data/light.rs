@@ -24,7 +24,7 @@ pub(super) fn columns(grid: Grid) -> Vec<[f32; 4]> {
             let p = grid.ground(x, y);
             let floor = match grid.place {
                 Place::Blueprint => [0.012, 0.030, 0.058, 0.],
-                place @ (Place::Varvet | Place::Appelbacken | Place::Skaret) => {
+                place @ (Place::Varvet | Place::Appelbacken | Place::Skaret | Place::Solgapet) => {
                     let z = place.ground(p.x, p.y);
                     if z < 0. {
                         [0.009, 0.021, 0.030, 0.]

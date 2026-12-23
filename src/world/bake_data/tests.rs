@@ -179,12 +179,13 @@ fn atlas_recovers_the_same_sample_on_both_sides_of_a_brick_boundary() -> Result<
         assert_eq!(data.report.refined, 2 * (usize::from(n) + 1).pow(3));
         assert_eq!(texel(&data.charts, 0)?, [0; 4]);
         let sample = |cell: usize, local_x: u8| -> Result<[u8; 4], &'static str> {
-            let [x, y, z, intervals] = texel(&data.charts, cell + 48 * 24)?;
+            let [x, y, lo, hi] = texel(&data.charts, cell + 48 * 24)?;
+            let intervals = hi >> 4;
+            let z = u16::from_le_bytes([lo, hi & 15]);
             assert_eq!(intervals, n);
-            let edge = u32::from(intervals) + 1;
-            let x = u32::from(x) * edge + u32::from(local_x);
-            let y = u32::from(y) * edge + u32::from(n / 2);
-            let z = u32::from(z) * edge + u32::from(n / 2);
+            let x = u32::from(x) + u32::from(local_x);
+            let y = u32::from(y) + u32::from(n / 2);
+            let z = u32::from(z) + u32::from(n / 2);
             texel(&data.bricks, (x + w * (y + h * z)) as usize)
         };
         let left = sample(19, n)?;
@@ -278,7 +279,7 @@ fn rehearse_all_field_sizes() {
                     .as_chunks::<4>()
                     .0
                     .get(id)
-                    .is_some_and(|v| v[3] == 8);
+                    .is_some_and(|v| v[3] >> 4 == 8);
             });
             assert!(found, "no local refinement around {} {at}", place.name());
         }
@@ -315,4 +316,17 @@ fn imported_awning_shades_the_shop_without_filling_the_aisle() {
     assert!(!blocked(vec3(0., 0.91, 1.14)), "air under the canopy");
     assert!(blocked(vec3(0., 0.91, 2.44)), "canvas");
     assert!(blocked(vec3(0., 0.49, 1.14)), "window");
+}
+
+#[test]
+fn clock_stages_stay_in_each_places_lighting_slots() {
+    // Switching to Varvet must not evict Blueprint's quality bake via
+    // the shoreline tile slots starting at 50100.
+    for place in crate::world::Place::ALL {
+        let start = u32::from(place as u8) * 1000;
+        let manual = stage_base(place, false);
+        let clock = stage_base(place, true);
+        assert_eq!(manual, start);
+        assert!(clock >= manual + 200 && clock + 199 < start + 500);
+    }
 }

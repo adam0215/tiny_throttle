@@ -15,6 +15,7 @@ Open **Worlds** in the main menu. Each location has three launches and a separat
 | **Varvet** | Leave the assembly hall through the light shafts, follow the crane rails and dive into the dry dock. |
 | **Äppelbacken** | Skim the orchard, thread the barn and carry speed onto the disused circuit. |
 | **Skäret** | Follow the timber promenade, drop below the boathouses and emerge over open water. |
+| **Solgapet** | Dive through the sandstone arch, skim the spring under the pumping station and return through its open deck. |
 | **[Blueprint](media/blueprint.png)** | Use the illuminated gates, open decks and tower to tune rates and repeat manoeuvres. |
 
 ## Drone and flight controller
@@ -30,7 +31,7 @@ Open **Worlds** in the main menu. Each location has three launches and a separat
 - **Prop wash** — The quad can re-enter its own wake on recovery from a dive. Rotor load, descent speed and crossflow determine how strongly the wake disturbs lift.
 - **Rotor interaction** — In forward or sideways flight, a loaded rotor can disturb another disk downstream. The delay depends on airspeed and disk spacing.
 - **Surface effects** — Each rotor samples its own clearance. Lift can change near the ground, a wall or a ceiling.
-- **Wind and shelter** — Set wind speed and the direction it blows from in **Settings → Wind**. Gusts travel across the map. Buildings and terrain provide shelter. Wind also slows as it passes through foliage. Wind starts off.
+- **Wind and shelter** — Set wind speed and the direction it blows from in **Settings → Time & wind**. Gusts travel across the map. Buildings and terrain provide shelter. Wind also slows as it passes through foliage. Wind starts off.
 - **Directional drag** — Air resistance varies with speed and the quad’s orientation, so a dive feels different from a sideways slide.
 - **Impact velocity** — You can skim a wall during a fast dive. Only the speed into the wall counts towards a crash.
 - **Moving water** — The renderer, collision sweeps and spatial audio share the same wave spectrum and shoreline. An incoming crest can reach a low propeller even with the sticks centred.
@@ -43,6 +44,7 @@ Open **Worlds** in the main menu. Each location has three launches and a separat
 
 ## Graphics
 
+- **Time of day** — Open **Settings → Time & wind**. Drag the slider or use the arrow keys or D-pad to set the local time in 15-minute steps. The clock stays at your chosen time across flights and worlds. Lamps fade in around sunset and a nearly full moon casts shadows at night.
 - **Adaptive probe volumes** — Local grids refine indirect light near structures. Directional lightmaps and bent normals retain the colour of nearby surfaces and the direction of incoming light.
 - **Parallax-corrected reflection probes** — Up to twelve local captures combine six editable probes with positions chosen from scene geometry. A spatial index limits the set sampled at each pixel.
 - **Coastal water** — Shared planar reflections, depth-dependent absorption, shallow-water refraction and moving caustics carry light between the shore and water.

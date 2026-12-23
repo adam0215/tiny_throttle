@@ -8,7 +8,7 @@ struct Horizon {
 @vertex
 fn ridge(@location(0) p:vec3f,@location(1) rgb:vec3f,@location(2) canopy:vec2f)->Horizon{
     var shade=1.;
-    if flight.location.x==0. {
+    if !regional_scene() {
         let sun=flight.sun.xyz;
         let shadow=weather(vec3f(p.xy*0.001+sun.xy*((2.55-p.z*0.001)/max(0.05,sun.z)),2.55));
         shade=1.-shadow*0.29;
@@ -39,7 +39,7 @@ fn capture_peaks(i:Horizon)->@location(0) vec4f {
 fn horizon_light(i:Horizon)->vec4f {
     let v=i.point-flight.eye_showcase.xyz;
     let ray=normalize(v);
-    if flight.location.x>0. {
+    if regional_scene() {
         // Match the near-field extinction at the mesh join. Beyond it,
         // haze grows linearly in optical depth to preserve successive ridges.
         let d=length(v);
@@ -54,7 +54,7 @@ fn horizon_light(i:Horizon)->vec4f {
     let rock=i.point.xy*0.27+i.point.z*vec2f(0.1,0.035);
     let strata=noise(rock)+0.47*noise(rock*3.43);
     let frost=smoothstep(80.,160.,i.point.z+24.*strata);
-    let slope=i.radiance*(0.78+0.31*strata)+frost*0.17*strata;
+    let slope=i.radiance*(0.78+0.31*strata)+flight.ambient.rgb*frost*0.17*strata;
     return output_light(mix(slope,airlight(ray),fog));
 }
 
@@ -71,10 +71,21 @@ struct Field {
     @location(0) point:vec3f,
     @location(1) normal_silt:vec4f,
     @location(2) tint:vec4f,
+    @location(3) diffuse:vec3f,
+}
+// The local probe shader gathers diffuse light itself. It has no fine atlas.
+@vertex
+fn capture_relief(i:GroundVertex)->Field{
+    return Field(flight.vp*vec4f(i.position,1.),i.position,i.normal_silt,i.tint,vec3f(0.));
 }
 @vertex
 fn relief(i:GroundVertex)->Field{
-    return Field(flight.vp*vec4f(i.position,1.),i.position,i.normal_silt,i.tint);
+    var diffuse=vec3f(0.);
+    if place_id()==4. {
+        let n=normalize(i.normal_silt.xyz);
+        diffuse=bounce(i.position+n*0.24,n);
+    }
+    return Field(flight.vp*vec4f(i.position,1.),i.position,i.normal_silt,i.tint,diffuse);
 }
 @vertex
 fn hill_shadow(i:GroundVertex)->@builtin(position) vec4f{
@@ -82,15 +93,15 @@ fn hill_shadow(i:GroundVertex)->@builtin(position) vec4f{
 }
 // The same metres drive the near and far tiles. Preserve continuous mip
 // gradients across mixture boundaries and project onto steep faces only.
-fn stone(p:vec3f,n:vec3f,px:vec3f,py:vec3f,gradient:ptr<function,vec3f>)->Sampled{
+fn stone(layer:u32,p:vec3f,n:vec3f,px:vec3f,py:vec3f,gradient:ptr<function,vec3f>)->Sampled{
     let w=n*n*n*n;
-    var a=sample_scan(4u,p.xy,px.xy,py.xy);
+    var a=sample_scan(layer,p.xy,px.xy,py.xy);
     // Transport each projection's OpenGL slope into the same world frame
     // before blending. In particular a cliff has a vertical derivative.
     *gradient=vec3f(a.slope.x,-a.slope.y,0.);
     if w.x+w.y>0.001 {
-        let b=sample_scan(4u,p.yz,px.yz,py.yz);
-        let c=sample_scan(4u,p.xz,px.xz,py.xz);
+        let b=sample_scan(layer,p.yz,px.yz,py.yz);
+        let c=sample_scan(layer,p.xz,px.xz,py.xz);
         let clad=mix_scan(b,c,w.y/(w.x+w.y));
         let total=w.x+w.y+w.z;
         let u=vec3f(0.,b.slope.x,-b.slope.y);
@@ -107,10 +118,15 @@ fn soil(i:Field)->@location(0) vec4f{
     let px=dpdx(p);
     let py=dpdy(p);
     let face=normalize(i.normal_silt.xyz);
+    if place_id()==4. {
+        let rock=1.-smoothstep(0.66,0.953,face.z);
+        let tint=mix(i.tint.rgb,vec3f(0.838,0.395,0.22),rock);
+        return desert(p,face,tint,i.diffuse,rock,i.tint.a,i.normal_silt.w,px,py);
+    }
     let delta=p-flight.eye_showcase.xyz;
     let dist=length(delta);
     let ray=normalize(delta);
-    let coast=flight.water.y>0. && flight.scatter.a==0.;
+    let coast=select(!CLIP_CHANNEL,flight.water.y>0. && flight.scatter.a==0.,LIVE);
     let weathering=weather_noise(p.xy*0.047+p.z*0.05);
     let detail=weather_noise(p.xy*0.53+p.z*0.17);
     let variation=0.56*weathering+0.44*detail;
@@ -122,7 +138,7 @@ fn soil(i:Field)->@location(0) vec4f{
     var gradient=vec3f(0.);
     if lawn<1. {
         if coast {
-            scan=stone(p,face,px,py,&gradient);
+            scan=stone(4u,p,face,px,py,&gradient);
         }else{
             scan=sample_scan(8u,p.xy,px.xy,py.xy);
             gradient=vec3f(scan.slope.x,-scan.slope.y,0.);
@@ -162,8 +178,9 @@ fn soil(i:Field)->@location(0) vec4f{
     }
     let tangent=gradient-face*dot(gradient,face);
     let n=normalize(face+tangent*(1.12-0.42*wet));
-    let sun=direct_shadow(p,face);
-    let gi=bounce(p+face*0.24,n)*(0.31+0.69*scan.ao)*foot_light(p,face);
+    var sun=0.;
+    if dot(n,flight.sun.xyz)>0. || choices().y==5u {sun=direct_shadow(p,face);}
+    let gi=(bounce(p+face*0.24,n)+electric(p+face*0.16))*(0.31+0.69*scan.ao)*foot_light(p,face);
     let base=linear_rgb(min(color,vec3f(1.)))*(1.-film.y*0.36);
     let rough=mix(mix(scan.rough,0.91,silt),0.21,wet);
     if choices().y!=0u {

@@ -33,6 +33,7 @@ pub(super) struct Region {
     pub(super) sun: Vec3,
     pub(super) key: Vec3,
     pub(super) diffuse: [Vec4; 3],
+    tint: Vec3,
     offset: Vec2,
 }
 
@@ -48,7 +49,7 @@ impl Region {
         let offset = match place {
             Place::Varvet => vec2(417.3, -928.7),
             Place::Skaret => vec2(-639.8, 267.9),
-            Place::Appelbacken | Place::Blueprint => Vec2::ZERO,
+            Place::Appelbacken | Place::Blueprint | Place::Solgapet => Vec2::ZERO,
         };
         Self {
             place,
@@ -56,6 +57,7 @@ impl Region {
             sun: Vec4::from_array(lighting.sun).truncate(),
             key: Vec4::from_array(lighting.key).truncate(),
             diffuse: [red, green, blue].map(Vec4::from_array),
+            tint: Vec4::from_array(lighting.ambient).truncate(),
             offset,
         }
     }
@@ -72,6 +74,23 @@ impl Region {
         let hill = 2. * noise((q + folds * 90.) / 562.) - 1.;
         let far = smooth((edge - 185.) / 975.);
         let tree_line = noise(q / 84.) + 0.35 * ledge + 0.16 * grain;
+
+        if self.place == Place::Solgapet {
+            let ridge = 0.53 + 0.46 * folds + 0.23 * hill + 0.14 * ledge + 0.06 * grain;
+            let cap = smooth((ridge - 0.52) * 7.);
+            let height = 12. + (105. + far * 240.) * (0.57 * cap + 0.63 * ridge.max(0.));
+            let skirt = smooth(edge / 116.);
+            let altitude = if skirt == 1. {
+                height
+            } else {
+                (1. - skirt) * self.place.ground(p.x, p.y) + skirt * height
+            };
+            return Soil {
+                altitude,
+                wood: 0.,
+                relief: grain,
+            };
+        }
 
         if self.place == Place::Appelbacken {
             let outer = 42. + 13. * folds + 6. * ledge + 2.7 * grain + (15. + 42. * far) * hill;
@@ -112,7 +131,7 @@ impl Region {
 
     pub(super) fn ambient(&self, normal: Vec3) -> Vec3 {
         let basis = Vec4::new(1., normal.x, normal.y, normal.z);
-        Vec3::from_array(self.diffuse.map(|channel| channel.dot(basis).max(0.025)))
+        self.tint * Vec3::from_array(self.diffuse.map(|channel| channel.dot(basis).max(0.025)))
     }
 
     pub(super) fn light(&self, p: Vec2, soil: &Soil) -> Vec3 {
@@ -121,7 +140,11 @@ impl Region {
         let normal = vec3(slope(step * Vec2::X), slope(step * Vec2::Y), step.x * 2.).normalize();
         let cloud = 0.73 + 0.27 * noise((p + self.offset) / 187.);
         let direct = self.key * (1.72 * normal.dot(self.sun).max(0.) * cloud);
-        let base = if self.place == Place::Appelbacken {
+        let base = if self.place == Place::Solgapet {
+            let rock = vec3(0.53, 0.154, 0.083);
+            rock.lerp(vec3(0.84, 0.39, 0.151), smooth((normal.z - 0.65) * 3.))
+                * (0.91 + 0.09 * soil.relief)
+        } else if self.place == Place::Appelbacken {
             let [r, g, b, _] = self.place.biome(p.x, p.y);
             let near = vec3(r, g, b);
             let far = vec3(0.143, 0.154, 0.053) * (1. + soil.relief * 0.27);

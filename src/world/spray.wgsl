@@ -52,7 +52,7 @@ fn eject(@builtin(vertex_index) vertex:u32,@builtin(instance_index) index:u32)->
                          vec2f(-1.,-1.),vec2f(1.,1.),vec2f(-1.,1.))[vertex];
     let p=point+across*(st.x*size)+along*(st.y*length);
     let alpha=smoothstep(0.,0.015,at)*(1.-smoothstep(0.44,0.93,t));
-    let hue=vec3f(0.17,0.255,0.31)+flight.key.rgb*(0.16+0.68*seed)*visibility(point);
+    let hue=flight.ambient.rgb*vec3f(0.17,0.255,0.31)+flight.key.rgb*(0.16+0.68*seed)*visibility(point);
     return Bead(flight.vp*vec4f(p,1.),st,vec4f(hue,alpha));
 }
 

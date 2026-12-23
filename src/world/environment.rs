@@ -200,6 +200,7 @@ impl Capture<'_> {
         plan: &Reflections,
         gi: &TextureView,
         bent: &TextureView,
+        lamps: &Buffer,
     ) -> TextureView {
         let size = if self.quality { 128 } else { 64 };
         let count = u32::try_from(CENTERS.len() + plan.auto.len()).unwrap_or_default();
@@ -216,7 +217,7 @@ impl Capture<'_> {
         let solid = self.pipeline("mesh", "capture_surface");
         let land = self
             .land
-            .map(|patches| (patches, self.pipeline("relief", "capture_ground")));
+            .map(|patches| (patches, self.pipeline("capture_relief", "capture_ground")));
         // The flight terrain shader writes linear HDR into the main pass.
         // Reuse it and its baked vertex colours before sky and roughness filtering.
         let hills = self.pipeline("ridge", "capture_peaks");
@@ -237,6 +238,7 @@ impl Capture<'_> {
                             (4, BindingResource::Sampler(self.sampler)),
                             (5, BindingResource::TextureView(gi)),
                             (6, BindingResource::TextureView(bent)),
+                            (26, lamps.as_entire_binding()),
                         ],
                     )
                 };

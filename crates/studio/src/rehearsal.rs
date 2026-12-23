@@ -159,7 +159,7 @@ fn failed_shader_edit_preserves_pixels_and_accepts_repair() -> Result<(), Error>
 }
 
 #[test]
-#[ignore = "Uses a Metal device to upload all four environments"]
+#[ignore = "Uses a Metal device to upload all environments"]
 fn world_switch_replaces_colliders_and_keeps_all_tours_clear() -> Result<(), Error> {
     use tiny_throttle::world::{Place, optional_features};
     let instance = wgpu::Instance::default();

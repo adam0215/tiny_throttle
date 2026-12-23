@@ -8,14 +8,19 @@ fn srgb(c:vec3f)->vec3f {
     return select(1.055*pow(max(c,vec3f(0.)),vec3f(1./2.4))-0.055,12.92*c,c<=vec3f(0.0031308));
 }
 
-fn fresnel(c:f32,f0:vec3f)->vec3f {
+fn schlick(c:f32)->f32 {
     let t=1.-saturate(c);
-    return f0+(1.-f0)*t*t*t*t*t;
+    let t2=t*t;
+    return t2*t2*t;
+}
+
+fn fresnel(c:f32,f0:vec3f)->vec3f {
+    return f0+(1.-f0)*schlick(c);
 }
 
 // GGX distribution times pi. Stretch the tangent axes reciprocally so the
 // total projected area is unchanged when a brushed finish is selected.
-fn distribution(n:vec3f,h:vec3f,nh:f32,a:f32,brush:f32)->f32 {
+fn ggx_denominator(n:vec3f,h:vec3f,nh:f32,a:f32,brush:f32)->f32 {
     var d=1.+nh*nh*(a*a-1.);
     if brush>0. {
         let axis=select(vec3f(0.,0.,1.),vec3f(0.,1.,0.),abs(n.z)>0.95);
@@ -24,13 +29,14 @@ fn distribution(n:vec3f,h:vec3f,nh:f32,a:f32,brush:f32)->f32 {
         let slope=vec3f(dot(h,t)*aspect,dot(h,cross(n,t))/aspect,nh*a);
         d=dot(slope,slope);
     }
-    return a*a/max(d*d,1e-8);
+    return max(d*d,1e-8);
 }
 
-fn smith(nv:f32,nl:f32,a:f32)->f32 {
-    let v=nv*(1.-a)+a;
-    let l=nl*(1.-a)+a;
-    return 0.5/max(nl*v+nv*l,0.0001);
+// Combine GGX and Smith before taking the reciprocal. Keep their two
+// grazing-angle limits separate, including for the clear coat.
+fn specular(n:vec3f,h:vec3f,nh:f32,nv:f32,nl:f32,a:f32,brush:f32)->f32 {
+    let smith=max(2.*nl*nv*(1.-a)+a*(nl+nv),0.0001);
+    return (0.5*a*a)/(smith*ggx_denominator(n,h,nh,a,brush));
 }
 
 fn shade(p:vec3f,n:vec3f,v:vec3f,base:vec3f,rough:f32,metal:f32,coat:f32,brush:f32,indirect:vec3f,sun:f32)->vec3f{
@@ -39,25 +45,30 @@ fn shade(p:vec3f,n:vec3f,v:vec3f,base:vec3f,rough:f32,metal:f32,coat:f32,brush:f
     let nl=saturate(dot(n,l));
     let nv=max(dot(n,v),0.025);
     let nh=saturate(dot(n,h));
-    let vh=saturate(dot(v,h));
+    let grazing=schlick(dot(v,h));
     let f0=mix(vec3f(0.04),base,metal);
     let a=max(rough*rough,0.018);
-    let spec=smith(nv,nl,a)*distribution(n,h,nh,a,brush)*fresnel(vh,f0);
+    let spec=specular(n,h,nh,nv,nl,a,brush)*(f0+(1.-f0)*grazing);
     let direct=flight.key.rgb*(sun*nl*1.72);
     // An unresolved distribution of facet directions never reaches the
     // perfect mirror limit at grazing incidence. This also keeps rough
     // surfaces from losing all diffuse response around their silhouettes.
-    let f=f0+(fresnel(nv,f0)-f0)*(1.-rough);
+    let f=f0+(1.-f0)*(schlick(nv)*(1.-rough));
 
     // A broad nonmetal lobe converges towards the cosine convolution
     // already stored for this surface. Transition continuously to it before
     // retiring the local probe walks. Preserve glossy and conductive lobes.
     var env=vec3f(0.);
     if choices().z!=0u {
-        let diffuse_lobe=smoothstep(0.52,0.735,rough)*(1.-saturate(metal*8.));
+        let local=1.-smoothstep(0.52,0.735,rough)*(1.-saturate(metal*8.));
         env=indirect*0.68;
-        if diffuse_lobe<1. {
-            env=mix(radiance(p,reflect(-v,n),rough),env,diffuse_lobe);
+        // Bound the weight of the local environment in every channel,
+        // including the coat. Fade its last contribution into the diffuse
+        // estimate before skipping the box intersections and cube samples.
+        let gain=max(max(f.x,f.y),f.z)*(1.-0.62*rough);
+        let probe=local*smoothstep(0.001,0.002,local*(gain+coat));
+        if probe>0. {
+            env=mix(env,radiance(p,reflect(-v,n),rough),probe);
         }
     }
     let diffuse=LightRgb((1.-metal)*base)*LightRgb(1.-f);
@@ -66,13 +77,16 @@ fn shade(p:vec3f,n:vec3f,v:vec3f,base:vec3f,rough:f32,metal:f32,coat:f32,brush:f
     if coat<=0. {return under;}
     // A dielectric film attenuates the base as it catches the key light.
     let top=max(0.035,0.4*a);
-    let weight=coat*fresnel(vh,vec3f(0.04)).x;
-    let layer=smith(nv,nl,top)*distribution(n,h,nh,top,0.);
+    let weight=coat*(0.04+0.96*grazing);
+    let layer=specular(n,h,nh,nv,nl,top,0.);
     return mix(under,direct*layer+env,weight);
 }
 
 fn beads(v:vec3f)->f32 {
     let c=saturate(dot(v,flight.sun.xyz));
-    let c8=c*c*c*c*c*c*c*c;
-    return c8*c8*c8*c8;
+    let c2=c*c;
+    let c4=c2*c2;
+    let c8=c4*c4;
+    let c16=c8*c8;
+    return c16*c16;
 }

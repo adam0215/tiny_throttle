@@ -62,9 +62,10 @@ fn field_weight(uv:vec2f)->f32{
 }
 
 fn sun_space(delta:vec3f)->vec3f{
-    let axis=normalize(cross(vec3f(0.,0.,1.),flight.sun.xyz));
-    let up=cross(flight.sun.xyz,axis);
-    return vec3f(dot(delta,axis)/0.28,dot(delta,up)/0.28,0.5-dot(delta,flight.sun.xyz)/300.);
+    // The atlas already has the sun's right and up axes. Transform a
+    // direction to omit translation, then undo the orthographic scale.
+    let xy=(flight.light*vec4f(delta,0.)).xy/(0.56*flight.shadow_scale.xy);
+    return vec3f(xy,0.5-dot(delta,flight.sun.xyz)/300.);
 }
 
 fn rotor_coverage(radius:f32)->f32 {
@@ -89,7 +90,10 @@ fn rotor_transmission(delta:vec3f)->f32 {
 
 fn airframe_visibility(p:vec3f)->f32 {
     if choices().x!=0u {return 1.;}
-    let s=sun_space(p-flight.body[3].xyz);
+    let delta=p-flight.body[3].xyz;
+    // A 12 m long projection with two 0.28 m half-extents.
+    if dot(delta,delta)>145. {return 1.;}
+    let s=sun_space(delta);
     if max(abs(s.x),abs(s.y))>=1. || s.z<0.5 || s.z>0.54 {return 1.;}
     let uv=s.xy*vec2f(0.5,-0.5)+0.5;
     let blur=0.001+(s.z-0.5)*0.43;
@@ -98,7 +102,7 @@ fn airframe_visibility(p:vec3f)->f32 {
         let offset=(vec2f(f32(k%2),f32(k/2))-0.5)*blur;
         a+=textureSampleCompareLevel(silhouette,filtering,uv+offset,s.z-0.000015);
     }
-    return mix(0.25*a*rotor_transmission(p-flight.body[3].xyz),1.,smoothstep(0.501,0.54,s.z));
+    return mix(0.25*a*rotor_transmission(delta),1.,smoothstep(0.501,0.54,s.z));
 }
 
 fn static_shadow(p:vec3f,n:vec3f,softness:f32)->f32{
@@ -111,7 +115,7 @@ fn static_shadow(p:vec3f,n:vec3f,softness:f32)->f32{
 }
 
 fn direct_shadow(p:vec3f,n:vec3f)->f32{
-    return static_shadow(p,n,flight.air.z)*airframe_visibility(p);
+    return static_shadow(p,n,softness())*airframe_visibility(p);
 }
 
 // Resolve the PCF kernel once for the largest receiver. The moving silhouette
@@ -124,7 +128,7 @@ fn resolve_floor(i:Mip)->@location(0) f32{
 }
 
 fn floor_shadow(p:vec3f,uv:vec2f)->f32{
-    if flight.air.z!=1. || any(abs(uv-0.5)>vec2f(0.499)) {
+    if softness()!=1. || any(abs(uv-0.5)>vec2f(0.499)) {
         return direct_shadow(p,vec3f(0.,0.,1.));
     }
     return textureSampleLevel(floor_sun,linear_filter,uv,0.).x*airframe_visibility(p);
@@ -132,7 +136,7 @@ fn floor_shadow(p:vec3f,uv:vec2f)->f32{
 
 // Only surfaces on the actual receiver plane can share its irradiance.
 fn surface_shadow(p:vec3f,n:vec3f)->f32{
-    if flight.receiver.w>0. && abs(p.z-flight.receiver.z)<0.004 && n.z>0.99999 {
+    if select(FLOOR_MAP,flight.receiver.w>0.,LIVE) && abs(p.z-flight.receiver.z)<0.004 && n.z>0.99999 {
         return floor_shadow(p,(p.xy-flight.receiver.xy)/flight.receiver.w+0.5);
     }
     return direct_shadow(p,n);

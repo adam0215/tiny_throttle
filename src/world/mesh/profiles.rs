@@ -4,6 +4,7 @@ use glam::Vec3;
 use std::ops::Range;
 
 mod foliage;
+mod oasis;
 
 // A secondary spray retires when the crown spans roughly 55 vertical pixels
 // at a 1440-line output. The same factor travels with its UV layer.
@@ -45,6 +46,8 @@ impl Profiles {
             Shape::Sphere => self.sphere(if near { 32 } else { SPHERE_SIDES }),
             Shape::Gable => self.gable(),
             Shape::Crown => self.crown(near),
+            Shape::Outcrop => self.outcrop(near),
+            Shape::Palm => self.palm(near),
             Shape::Bough => self.bough(near),
             Shape::Tuft => return start..start,
             Shape::Leaves => self.leaves(near),
@@ -286,6 +289,8 @@ mod tests {
             Shape::Hex,
             Shape::Gable,
             Shape::Crown,
+            Shape::Outcrop,
+            Shape::Palm,
             Shape::Bough,
             Shape::Leaves,
             Shape::Needles,
@@ -307,7 +312,7 @@ mod tests {
                         };
                         let normal = Vec3::from_array(v.normal);
                         assert!(normal.is_normalized());
-                        if shape != Shape::Needles {
+                        if !matches!(shape, Shape::Needles | Shape::Palm) {
                             assert!(normal.dot(Vec3::from_array(v.position)) > 0.);
                         }
                         assert_eq!(v.bevel[3] < 0., !near);
@@ -320,7 +325,12 @@ mod tests {
                         }
                     });
                     let area = (b - a).cross(c - a);
-                    if shape == Shape::Needles {
+                    if shape == Shape::Palm {
+                        // The folded blades are double-sided and grow away
+                        // from a common stem, with no enclosed volume.
+                        assert!(area.length_squared() > 0.);
+                        assert!(faces.contains(&[face[0], face[2], face[1]]));
+                    } else if shape == Shape::Needles {
                         // Each whorl has its own centre, so test its cap
                         // winding relative to the axis of the trunk.
                         let pole = face.iter().find_map(|&id| {

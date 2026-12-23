@@ -19,6 +19,32 @@ pub struct Row {
     pub progress: Option<f32>,
 }
 
+const TRACK: f32 = 184.;
+const TRACK_X: f32 = 230.;
+
+impl Panel {
+    fn layout(home: bool) -> (f32, f32, f32) {
+        if home {
+            (241., 54., 248.)
+        } else {
+            (119., 46., 552.)
+        }
+    }
+
+    /// Pointer positions are in the same logical coordinates as the Rune layer.
+    pub fn hit(home: bool, rows: usize, [x, y]: [f32; 2]) -> Option<usize> {
+        let (top, stride, width) = Self::layout(home);
+        if !(0. ..width).contains(&x) {
+            return None;
+        }
+        (0..rows).find(|&i| (0. ..stride - 2.).contains(&(y - top - i as f32 * stride)))
+    }
+
+    pub fn slider(x: f32) -> f32 {
+        (x - TRACK_X) / TRACK
+    }
+}
+
 pub struct MenuLayer(Runtime<Panel>);
 
 impl Default for MenuLayer {
@@ -91,12 +117,10 @@ fn view(s: &Panel, _: &mut Cx<Panel>) -> El {
         );
     }
 
-    let mut y = if s.home { 241. } else { 119. };
-    let stride = if s.home { 54. } else { 46. };
+    let (mut y, stride, w) = Panel::layout(s.home);
     for (i, row) in s.rows.iter().enumerate() {
         let selected = i == s.selected;
         let ink = if selected { dark } else { white };
-        let w = if s.home { 248. } else { 552. };
         if selected {
             panel = panel.child(el().absolute(0., y).size(w, stride - 2.).fill(white));
         }
@@ -117,8 +141,8 @@ fn view(s: &Panel, _: &mut Cx<Panel>) -> El {
             );
         }
         if let Some(progress) = row.progress {
-            let x = 230.;
-            let track = 184.;
+            let x = TRACK_X;
+            let track = TRACK;
             let cy = y + stride * 0.5 - 1.;
             panel = panel
                 .child(
@@ -153,6 +177,16 @@ fn view(s: &Panel, _: &mut Cx<Panel>) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pointer_matches_row_bounds_and_slider_ends() {
+        assert_eq!(Panel::hit(true, 5, [24., 360.]), Some(2));
+        assert_eq!(Panel::hit(false, 4, [322., 141.]), Some(0));
+        assert_eq!(Panel::hit(false, 4, [322., 164.]), None);
+        assert_eq!(Panel::hit(false, 4, [322., 310.]), None);
+        assert_eq!(Panel::slider(230.), 0.);
+        assert_eq!(Panel::slider(414.), 1.);
+    }
 
     #[test]
     fn playtime_shows_whole_minutes_and_total_hours() {

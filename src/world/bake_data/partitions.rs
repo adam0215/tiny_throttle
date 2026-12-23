@@ -1,6 +1,6 @@
 //! A thin wall can fall entirely between two coarse probes. Reject diffuse
 //! links crossing the wall's local mid-plane before iterating the transport.
-//! A four metre halo around each plane covers the midpoint of every link.
+//! Each plane has a four metre halo. One midpoint covers an eight metre link.
 use super::{Volume, bricks::Bins, field::Solid};
 use glam::{Vec2, Vec3};
 
@@ -75,7 +75,19 @@ impl Partitions {
     }
 
     pub(super) fn blocked(&self, a: Vec3, b: Vec3) -> bool {
-        let id = self.volume.index_at((a + b) * 0.5);
+        self.blocked_at(a, b, (a + b) * 0.5)
+    }
+
+    /// Four midpoints cover a beam up to 32 m long. Test the original
+    /// endpoints so a thin floor at a segment boundary still blocks it.
+    pub(super) fn beam_blocked(&self, a: Vec3, b: Vec3) -> bool {
+        [0.125, 0.375, 0.625, 0.875]
+            .into_iter()
+            .any(|t| self.blocked_at(a, b, a.lerp(b, t)))
+    }
+
+    fn blocked_at(&self, a: Vec3, b: Vec3, midpoint: Vec3) -> bool {
+        let id = self.volume.index_at(midpoint);
         let Some(indices) = self.index.at(id) else {
             return false;
         };

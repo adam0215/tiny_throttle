@@ -13,6 +13,7 @@ const SIZE: UVec2 = UVec2::new(WIDTH, HEIGHT);
 fn select(place: Place, requested: Option<&str>) -> Result<Shot, Error> {
     let name = requested.unwrap_or(match place {
         Place::Skaret => "tide",
+        Place::Solgapet => "oasis",
         Place::Appelbacken => "orchard",
         Place::Blueprint => "launch",
         Place::Varvet => "quay",

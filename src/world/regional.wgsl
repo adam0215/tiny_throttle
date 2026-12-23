@@ -1,12 +1,13 @@
 // Nominal scale in repeats per metre and average diffuse for tint preservation.
 // Each entry corresponds to two consecutive slices in scans/coast.blocks.
-const SCANS=array<vec4f,12>(
+const SCANS=array<vec4f,14>(
     vec4f(0.39,0.31,0.24,0.56),vec4f(0.65,0.57,0.47,0.61),
     vec4f(0.69,0.57,0.37,0.64),vec4f(0.36,0.36,0.35,0.35),
     vec4f(0.54,0.45,0.35,0.17),vec4f(0.60,0.52,0.37,0.92),
     vec4f(0.68,0.57,0.45,0.42),vec4f(0.61,0.51,0.37,0.48),
     vec4f(0.42,0.35,0.22,0.52),vec4f(0.49,0.45,0.39,0.82),
-    vec4f(0.48,0.44,0.36,0.23),vec4f(0.59,0.55,0.39,0.65)
+    vec4f(0.48,0.44,0.36,0.23),vec4f(0.59,0.55,0.39,0.65),
+    vec4f(0.504,0.351,0.273,0.333),vec4f(0.498,0.335,0.204,0.556)
 );
 
 // The four nearby hashes live in a single repeating UNORM layer. Apply
@@ -61,24 +62,33 @@ fn from_slope(n:vec3f,f:ReliefFrame,slope:vec2f)->vec3f{
 
 const RELIEF_M=array<f32,12>(0.016,0.036,0.0045,0.014,0.065,0.022,0.053,0.018,0.032,0.016,0.013,0.026);
 
-fn height_at(k:u32,st:vec2f,dx:vec2f,dy:vec2f)->f32{
-    let scale=SCANS[k].w;
-    return textureSampleGrad(decal_map,detail_filter,st*scale,k*2u+1u,dx*scale,dy*scale).w;
+// A scalar height does not need the four directional taps of the final
+// colour and normal. Match the projected texel area up to a 4:1 footprint.
+// Beyond it, widen the filter smoothly. At axes (4,1), det=4 and trace=17.
+// Both measures stay invariant when the camera rolls.
+fn relief_area(dx:vec2f,dy:vec2f,det:f32)->f32{
+    let trace=dot(dx,dx)+dot(dy,dy);
+    let size=f32(textureDimensions(decal_map).x);
+    return size*size*max(abs(det),(4./17.)*trace);
 }
 
-// Two bounded steps approximate the crossing with the local height field.
-// Keep the original footprint for all reads, so changes in sample count or
-// near-horizon occlusion cannot jump to a different mip.
-fn surface_uv(k:u32,st:vec2f,dx:vec2f,dy:vec2f,shift:vec2f)->vec2f{
-    let h=height_at(k,st,dx,dy)-0.5;
-    // Invert the UV Jacobian so roll and foreshortening don't change
-    // the threshold. Only refine offsets above a quarter screen pixel.
-    let area=dx.x*dy.y-dx.y*dy.x;
+fn height_at(k:u32,st:vec2f,lod:f32)->f32{
+    return textureSampleLevel(decal_map,detail_filter,st*SCANS[k].w,k*2u+1u,lod).w;
+}
+
+// Invert the UV Jacobian before reading height. The scans have at most
+// 0.155 RMS displacement (scripts/pack-surfaces). A half-pixel full range
+// therefore moves the typical sample by under 0.08 pixels. Fade the first
+// step in continuously and refine only appreciable measured offsets.
+fn surface_uv(k:u32,st:vec2f,dx:vec2f,dy:vec2f,det:f32,shift:vec2f,lod:f32)->vec2f{
     let offset=vec2f(shift.x*dy.y-shift.y*dy.x,dx.x*shift.y-dx.y*shift.x);
-    let travel=dot(offset,offset)*h*h/max(1e-18,area*area);
-    if travel<0.0625 {return st+shift*h;}
-    let h2=height_at(k,st+shift*h,dx,dy)-0.5;
-    return st+shift*mix(h,h2,0.61*smoothstep(0.0625,0.56,travel));
+    let range2=dot(offset,offset)/max(1e-18,det*det);
+    if range2<=0.25 {return st;}
+    let h=(height_at(k,st,lod)-0.5)*smoothstep(0.25,1.44,range2);
+    let travel=range2*h*h;
+    if travel<0.16 {return st+shift*h;}
+    let h2=height_at(k,st+shift*h,lod)-0.5;
+    return st+shift*mix(h,h2,0.61*smoothstep(0.16,0.81,travel));
 }
 
 // Premultiplying support elevation by visibility keeps filtered contact
@@ -119,17 +129,21 @@ fn regional(s:Surface,face:vec3f,id:u32,edit:bool,sample_mode:bool)->vec4f{
     let extent=s.size;
     let offset=local*extent;
     let color=select(s.color.rgb,flight.finish.rgb,edit);
+    if place_id()==4. && id==17u && !sample_mode && !edit {
+        return desert(p,face,color,static_bounce(s,face,face),1.,0.,0.,px,py);
+    }
     let roughness=select(flight.palette[id].x,flight.finish.w,edit);
     let wear=select(0.54,flight.texture.w,edit);
     let scale=select(1.,flight.texture.z,edit);
     let strength=select(1.,flight.texture.y,edit);
-    let metallic=select(flight.palette[id].y,flight.texture.x,edit);
+    let conductor=(METALS & (1u<<id))!=0u;
+    let metallic=select(select(0.,flight.palette[id].y,conductor),flight.texture.x,edit);
     let steel=id==15u;
     let leaf=id==18u;
     let bark=id==13u && s.local.z < -1.;
     let painted=id==22u;
     let is_glass=id==11u || id==25u;
-    let puddles=flight.water.w> -90. && abs(p.z-flight.water.w)<0.17 && (id==16u || id==6u) && face.z>0.85;
+    let puddles=wet_deck() && abs(p.z-flight.water.w)<0.17 && (id==16u || id==6u) && face.z>0.85;
     let organic=leaf || id==17u || id==23u;
     let scan=array<u32,26>(7,7,7,2,7,2,10,3,10,7,2,10,7,0,1,2,3,4,5,6,7,8,0,5,9,10)[id];
     // Use physical dimensions for repeated construction modules. World space
@@ -157,11 +171,12 @@ fn regional(s:Surface,face:vec3f,id:u32,edit:bool,sample_mode:bool)->vec4f{
     let uv=select(planar,s.local.xy,bark)*scale;
     let dx=dpdx(uv);
     let dy=dpdy(uv);
+    let det=dx.x*dy.y-dx.y*dy.x;
+    let area=relief_area(dx,dy,det);
     let nx=dpdx(face);
     let ny=dpdy(face);
     let curvature=min(1.,2.5*sqrt(dot(nx,nx)+dot(ny,ny)));
-    var sun=1.;
-    if !sample_mode {sun=surface_shadow(p,face);}
+    var occlusion=0.;
     let basis=relief_frame(face,dx,dy,px,py);
     let depth=RELIEF_M[scan]*strength;
     let relief=depth*(1.-smoothstep(0.52,2.4,footprint/max(depth,0.00001)))*(1.-smoothstep(6.,16.,d));
@@ -175,16 +190,19 @@ fn regional(s:Surface,face:vec3f,id:u32,edit:bool,sample_mode:bool)->vec4f{
         a=Sampled(tint,1.-0.49*fissure,grain.xy*2.-1.,0.913,grain.w);
     }else if !is_glass && id!=2u && id!=12u {
         var st=uv;
+        var lod=0.;
         if relief>0.0001 {
+            let rate=SCANS[scan].w;
+            lod=0.5*log2(max(1.,area*rate*rate));
             let eye=projected(basis,-ray)/max(0.30,-dot(ray,face));
-            st=surface_uv(scan,uv,dx,dy,eye*relief);
+            st=surface_uv(scan,uv,dx,dy,det,eye*relief,lod);
         }
         a=sample_scan(scan,st,dx,dy);
         let nl=dot(face,flight.sun.xyz);
-        if relief>0.0001 && sun>0.02 && nl>0. {
+        if relief>0.0001 && nl>0. && a.height+0.54*nl<0.985 {
             let advance=projected(basis,flight.sun.xyz)*depth*0.54;
-            let block=height_at(scan,st+advance,dx,dy)-a.height-0.54*nl;
-            sun*=1.-0.74*smoothstep(0.015,0.19,block)*relief/depth;
+            let block=height_at(scan,st+advance,lod)-a.height-0.54*nl;
+            occlusion=0.74*smoothstep(0.015,0.19,block)*relief/depth;
         }
     }
     let patina=weather_noise(p.xy*0.127+p.z*vec2f(-0.175,0.211));
@@ -253,7 +271,10 @@ fn regional(s:Surface,face:vec3f,id:u32,edit:bool,sample_mode:bool)->vec4f{
         let close=1.-smoothstep(0.002,0.019,footprint);
         if close>0. {
             let r=mat2x2f(1.38,1.18,-1.18,1.38);
-            let grit=textureSampleGrad(decal_map,detail_filter,r*uv,7,r*dx,r*dy);
+            // A scaled rotation multiplies both the area and the trace
+            // by the same squared length. Reuse the unrotated footprint.
+            let lod=0.5*log2(max(1.,area*dot(r[0],r[0])));
+            let grit=textureSampleLevel(decal_map,detail_filter,r*uv,7,lod);
             let aggregate=grit.w-0.5;
             a.slope+=transpose(r)*(grit.xy-0.5)*(close*0.78);
             tint*=1.+close*0.28*aggregate;
@@ -299,9 +320,17 @@ fn regional(s:Surface,face:vec3f,id:u32,edit:bool,sample_mode:bool)->vec4f{
     // Narrow members can straddle two dark volume cells while still
     // receiving fill from the floor. Bound that second bounce by the SH
     // irradiance and modulate it by cavity visibility.
-    let ceiling=0.36*vec3f(flight.skylight[0].x,flight.skylight[1].x,flight.skylight[2].x);
+    let ceiling=0.36*flight.ambient.rgb*vec3f(flight.skylight[0].x,flight.skylight[1].x,flight.skylight[2].x);
     let fill=ceiling*(0.78-0.26*face.z)*a.ao;
     gi+=max(fill-gi,vec3f(0.))*0.74;
+    // Test the final relief normal. Translucent finishes and the shadow
+    // inspector still need visibility on the side facing away from the sun.
+    var sun=1.;
+    if !sample_mode && (leaf || id==23u || is_glass || choices().y==5u || dot(n,flight.sun.xyz)>0.) {
+        sun=surface_shadow(p,face);
+    }
+    if sun>0.02 {sun*=1.-occlusion;}
+    if !sample_mode {gi+=electric(p+face*0.16);}
     if choices().y!=0u && choices().y!=7u {
         return inspect_surface(p,base,n,rough,gi,sun,abs(s.local.z)>2.99 || s.local.z>1.);
     }
@@ -342,7 +371,7 @@ fn regional(s:Surface,face:vec3f,id:u32,edit:bool,sample_mode:bool)->vec4f{
         let film=fresnel(dot(-ray,n),vec3f(0.0204));
         lit=mix(lit,mirror,film*wet);
     }
-    if id==12u || id==2u {lit+=base*1.72;}
+    if id==12u || id==2u {lit+=base*(1.72*abs(flight.ambient.w));}
     if sample_mode {return output_light(lit);}
     lit+=base*reflected_web(p,face,px,py,d);
     return output_light(mist(lit,ray,d));
@@ -382,7 +411,7 @@ fn pane(s:Surface,inside:bool)->vec4f{
     let r=reflect(ray,n);
     let sky=textureSampleLevel(dome,linear_filter,r,rough*3.).rgb;
     let light=mix(radiance(s.point,r,rough),sky,0.44*smoothstep(-0.4,0.6,r.z));
-    let haze=tint*(0.14+bounce(s.point+0.12*n,n));
+    let haze=tint*(0.14*flight.ambient.rgb+bounce(s.point+0.12*n,n));
     let color=mix(haze,light,fres/alpha);
     return vec4f(mist(color,ray,length(delta)),alpha);
 }

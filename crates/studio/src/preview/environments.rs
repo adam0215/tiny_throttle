@@ -38,6 +38,7 @@ pub(super) fn overview(place: Place, angle: Angle) -> Camera {
         Place::Blueprint => return camera,
         Place::Varvet => vec3(-37., 9., 10.),
         Place::Appelbacken => vec3(-4., -1., 28.),
+        Place::Solgapet => vec3(-15., 0., 10.),
         Place::Skaret => vec3(-15., 3., 3.),
     };
     camera.focus = at - WORLD_CENTER;
@@ -45,6 +46,7 @@ pub(super) fn overview(place: Place, angle: Angle) -> Camera {
         let (yaw, elevation) = match place {
             Place::Varvet => (-145_f32, 29_f32),
             Place::Appelbacken => (-151., 28.),
+            Place::Solgapet => (-148., 22.),
             Place::Skaret => (-117., 19.),
             Place::Blueprint => unreachable!(),
         };
@@ -225,6 +227,7 @@ fn route(place: Place, launch: usize, progress: f32) -> Vec3 {
         Place::Blueprint => [64., 26., 30.],
         Place::Varvet => [117., 86., 106.],
         Place::Appelbacken => [40., -1., 14.],
+        Place::Solgapet => [83., 48., 25.],
         Place::Skaret => [76., 80., 71.],
     };
     let end = stops.get(launch).copied().unwrap_or(x);
@@ -235,6 +238,9 @@ fn route(place: Place, launch: usize, progress: f32) -> Vec3 {
             4.6 - 2.6 * t * t * (3. - 2. * t)
         }
         (Place::Appelbacken, 1) => place.ground(at, y) + 1.65,
+        (Place::Solgapet, 0) => 5.6,
+        (Place::Solgapet, 1) => 7.,
+        (Place::Solgapet, 2) => 28.,
         (Place::Skaret, 0) => {
             let t = ((at + 62.75) / 9.5).clamp(0., 1.);
             2.43 - (2.43 - 0.74) * t * t * (3. - 2. * t)

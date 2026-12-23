@@ -6,12 +6,13 @@ use crate::{
     menu::Settings,
     metrics::Metrics,
     session::Session,
-    world::{Place, StudioSettings, World},
+    world::{StudioSettings, World},
 };
 use frottle_workers::{Devices, Store, bake};
 use sdl3::{
     event::{Event, WindowEvent},
     keyboard::Keycode,
+    mouse::MouseButton,
 };
 use std::time::{Duration, Instant};
 use tiny_throttle::surface;
@@ -66,7 +67,8 @@ impl Renderer {
         Ok((renderer, world))
     }
 
-    pub(super) fn depart(&mut self, place: Place) -> Result<bake::Preparation<World>, Error> {
+    pub(super) fn depart(&mut self, settings: Settings) -> Result<bake::Preparation<World>, Error> {
+        let place = settings.place();
         self.hud.menu(
             &self.queue,
             frottle_overlay::Panel {
@@ -74,7 +76,7 @@ impl Renderer {
                 ..Default::default()
             },
         )?;
-        Ok(self.prepare(place.lighting()))
+        Ok(self.prepare(place.lighting().at_time(settings.time())))
     }
 
     pub(super) fn loading(&mut self, target: &wgpu::TextureView, elapsed: Duration) {
@@ -185,13 +187,16 @@ pub(super) fn play(test: bool) -> Result<(), Error> {
     let mut renderer = Renderer::new(&adapter, config.format, [w, h])?;
     surface.configure(&renderer.device, &config);
     let mut active = None;
-    let mut loading = Some(renderer.depart(session.settings.place())?);
+    let mut loading = Some(renderer.depart(session.settings)?);
     let mut controls = Controls::default();
     let mut fullscreen = false;
     let mut connected = false;
     let mut controller_owner = None;
     let mut focused = true;
     let mut dirty = true;
+    let mut dragging = false;
+    let mut clock_edit = None;
+    let mut resumed = false;
     let mut previous = Instant::now();
     let mut start = previous;
     let mut last_input = previous;
@@ -200,6 +205,8 @@ pub(super) fn play(test: bool) -> Result<(), Error> {
 
     'game: loop {
         let old = session.settings;
+        let mut click = 0;
+        let mut slider_x = None;
         for event in events.poll_iter() {
             #[expect(
                 clippy::wildcard_enum_match_arm,
@@ -216,6 +223,9 @@ pub(super) fn play(test: bool) -> Result<(), Error> {
                     ..
                 } => {
                     focused = false;
+                    dragging = false;
+                    slider_x = None;
+                    click = 0;
                     controls.reset();
                     session.pause(None);
                     devices.silence();
@@ -245,6 +255,33 @@ pub(super) fn play(test: bool) -> Result<(), Error> {
                     dirty = true;
                 }
                 Event::Window { .. } => dirty = true,
+                Event::MouseButtonDown {
+                    mouse_btn: MouseButton::Left,
+                    x,
+                    y,
+                    ..
+                } if focused && loading.is_none() && !test => {
+                    if let Some(menu) = &mut session.menu {
+                        let point = Hud::pointer(window.size(), x, y);
+                        (dragging, click) = menu.press(&session.settings, point);
+                        slider_x = dragging.then_some(point[0]);
+                        dirty = true;
+                    }
+                }
+                Event::MouseMotion { x, y, .. } if dragging => {
+                    slider_x = Some(Hud::pointer(window.size(), x, y)[0]);
+                    dirty = true;
+                }
+                Event::MouseButtonUp {
+                    mouse_btn: MouseButton::Left,
+                    x,
+                    y,
+                    ..
+                } if dragging => {
+                    dragging = false;
+                    slider_x = Some(Hud::pointer(window.size(), x, y)[0]);
+                    dirty = true;
+                }
                 Event::KeyDown {
                     keycode: Some(k),
                     repeat: false,
@@ -348,7 +385,12 @@ pub(super) fn play(test: bool) -> Result<(), Error> {
                 session.menu.as_ref(),
             );
         }
-        if paused && !dirty && buttons.pressed == 0 {
+        buttons.pressed |= click;
+        if buttons.pressed != 0 {
+            dragging = false;
+        }
+        let due = clock_edit.is_some_and(|at: Instant| now >= at);
+        if paused && !dirty && buttons.pressed == 0 && !due {
             // No frame is in progress. Sleep only in the paused event loop.
             sdl3::timer::delay(if focused { 8 } else { 50 });
             continue;
@@ -404,7 +446,7 @@ pub(super) fn play(test: bool) -> Result<(), Error> {
         {
             *slot = interval;
         }
-        let dt = if paused {
+        let dt = if paused || resumed {
             Duration::ZERO
         } else if test {
             crate::rehearsal::WINDOW_STEP
@@ -414,6 +456,9 @@ pub(super) fn play(test: bool) -> Result<(), Error> {
         let measure = !paused && session.settings.debug;
         if measure {
             renderer.metrics.begin(dt, pad.map(|p| p.sampled_at));
+        }
+        if let (Some(x), Some(menu)) = (slider_x, &session.menu) {
+            menu.drag(&mut session.settings, x);
         }
         if !session.update(dt, buttons, pad.map(|p| p.axes), world.course()) {
             break;
@@ -431,7 +476,8 @@ pub(super) fn play(test: bool) -> Result<(), Error> {
             devices.silence();
             // Release the old map before allocating the new light fields.
             active = None;
-            loading = Some(renderer.depart(s.place())?);
+            clock_edit = None;
+            loading = Some(renderer.depart(s)?);
             start = Instant::now();
             renderer.loading(
                 &output.texture.create_view(&Default::default()),
@@ -441,6 +487,19 @@ pub(super) fn play(test: bool) -> Result<(), Error> {
             previous = start;
             dirty = false;
             continue;
+        }
+        // Never charge the simulation for GPU work from the paused menu.
+        resumed = false;
+        if old.hour != s.hour {
+            if session.menu.is_some() {
+                world.preview_time(&renderer.device, &renderer.queue, s.time());
+            }
+            clock_edit = Some(Instant::now() + Duration::from_millis(160));
+        }
+        if clock_edit.is_some_and(|at| now >= at || session.menu.is_none()) {
+            world.set_time(&renderer.device, &renderer.queue, s.time());
+            resumed = session.menu.is_none();
+            clock_edit = None;
         }
         let feedback = session.vibration();
         if let Some((touch, friction, airflow)) = feedback {

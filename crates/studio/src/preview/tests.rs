@@ -223,6 +223,22 @@ fn saves_every_location_and_recalls_bookmarks_across_them() -> Result<(), String
 }
 
 #[test]
+fn solgapet_tours_clear_the_dunes_and_both_ends_of_the_wash() -> Result<(), String> {
+    let mut preview = Preview::default();
+    preview.command("world solgapet")?;
+    let site = tiny_throttle::world::TestSite::for_place(preview.settings.place);
+    let course = site.course();
+    for launch in 0..3 {
+        preview.go_to_start(launch)?;
+        let start = preview.view([1280., 720.]).eye;
+        preview.seek(environments::LENGTH);
+        let end = preview.view([1280., 720.]).eye;
+        assert_eq!(course.clearance(start.into(), end.into(), 0.32), 1.);
+    }
+    Ok(())
+}
+
+#[test]
 fn gameplay_and_editor_cameras_frame_the_same_point_at_the_same_time() -> Result<(), String> {
     let mut p = Preview::default();
     for place in Place::ALL {

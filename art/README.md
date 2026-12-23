@@ -8,6 +8,19 @@ Run `scripts/check-models` to regenerate the catalog in temporary storage and
 compare each FMP pack byte for byte. The check builds the compiler once,
 uses an isolated working directory and preserves local GLB exports.
 
+## Solgapet
+
+[Sunarch](sunarch.py) sweeps a fractured stone skin across three joined rock masses. [Pumphouse](pumphouse.py) builds the two pump columns, inspection deck, pressure vessel and dish. The generators report their bounds centres. Preserve the local datums in [Solgapet](../src/world/blueprint/solgapet.rs) when changing the outer dimensions. The pump generator prints glTF axes in X, Z, −Y order.
+
+```sh
+for model in sunarch pumphouse; do
+    python3 "art/$model.py" && scripts/compile-model "target/$model.glb" "art/$model.fmp"
+done
+TT_WORLD=solgapet cargo fly --gallery arch
+TT_WORLD=solgapet cargo fly --gallery collector
+TT_WORLD=solgapet cargo fly --gallery deck
+```
+
 ## Äppelbacken
 
 The orchard tractor starts as a procedural [source model](tractor.py). Rebuild it from the workspace root with Python 3 and Cargo. The optional final argument exports an indexed OBJ with generated lightmap UVs and the baked shading normals for inspection in Blender.

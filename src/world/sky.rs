@@ -10,11 +10,15 @@ use wgpu::{
 
 /// The exposure control runs after resolve. Editing it or moving a local
 /// reflection volume leaves the sky and horizon radiance cacheable.
-pub(super) type Key = (Place, [u32; 6]);
+pub(super) type Key = (Place, [u32; 10]);
 pub(super) fn key(place: Place, lights: &super::Uniforms) -> Key {
     let [x, y, z, _] = lights.sun;
     let [r, g, b, _] = lights.key;
-    (place, [x, y, z, r, g, b].map(f32::to_bits))
+    let [sx, sy, sz, night] = lights.solar;
+    (
+        place,
+        [x, y, z, r, g, b, sx, sy, sz, night].map(f32::to_bits),
+    )
 }
 
 const BLOCKS: usize = 1_048_576 + 262_144 + 65_536 + 16_384;
@@ -33,7 +37,7 @@ fn panorama(place: Place) -> Option<Panorama> {
         Place::Blueprint => return None,
         Place::Varvet => include_bytes!("skies/industrial_sunset.sky"),
         Place::Appelbacken => include_bytes!("skies/evening_road_01.sky"),
-        Place::Skaret => include_bytes!("skies/kloppenheim_06.sky"),
+        Place::Skaret | Place::Solgapet => include_bytes!("skies/kloppenheim_06.sky"),
     };
     let (meta, data) = source.split_at(8);
     let [b'F', b'S', b'K', b'2', a, b, c, d] = *meta else {

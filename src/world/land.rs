@@ -33,8 +33,7 @@ fn index(x: u32, y: u32) -> u32 {
     y * WIDTH + x
 }
 
-fn patch(out: &mut Vec<u32>, step: u32) -> Range<u32> {
-    let first = u32::try_from(out.len()).unwrap_or_default();
+fn patch(out: &mut Vec<u32>, step: u32) {
     for y in (0..EDGE).step_by(step as usize) {
         for x in (0..EDGE).step_by(step as usize) {
             let a = index(x, y);
@@ -63,14 +62,64 @@ fn patch(out: &mut Vec<u32>, step: u32) -> Range<u32> {
             }
         }
     }
-    first..u32::try_from(out.len()).unwrap_or_default()
+}
+
+// Adjacent patches differ only by a translation of EDGE vertex indices.
+// One reusable row fits in u16. Frustum compaction writes distant patches
+// backwards, so the far row stores the same triangles in reverse tile order.
+struct Row {
+    start: u32,
+    stride: u32,
+    reverse: bool,
+}
+
+impl Row {
+    fn bake(atlas: &mut Vec<u16>, step: u32, reverse: bool) -> Self {
+        let start = u32::try_from(atlas.len()).unwrap_or_else(|_| unreachable!());
+        let mut tile = Vec::new();
+        patch(&mut tile, step);
+        let stride = u32::try_from(tile.len()).unwrap_or_else(|_| unreachable!());
+        for i in 0..TILES {
+            let column = if reverse { TILES - 1 - i } else { i };
+            atlas.extend(tile.iter().map(|k| {
+                u16::try_from(k + column * EDGE).unwrap_or_else(|_| unreachable!("one terrain row"))
+            }));
+        }
+        Self {
+            start,
+            stride,
+            reverse,
+        }
+    }
+
+    fn runs<'a>(&'a self, bases: &'a [i32]) -> impl Iterator<Item = (Range<u32>, i32)> + 'a {
+        let step = if self.reverse {
+            -(EDGE as i32)
+        } else {
+            EDGE as i32
+        };
+        bases.chunk_by(move |a, b| b - a == step).map(|run| {
+            let count = u32::try_from(run.len()).unwrap_or_else(|_| unreachable!());
+            let first = if self.reverse { TILES - count } else { 0 };
+            let start = self.start + first * self.stride;
+            let base = if self.reverse {
+                run.last()
+            } else {
+                run.first()
+            };
+            (
+                start..start + count * self.stride,
+                *base.unwrap_or_else(|| unreachable!()),
+            )
+        })
+    }
 }
 
 pub(super) struct Land {
     vertices: Buffer,
     indices: Buffer,
     tiles: Vec<Part<i32>>,
-    levels: [Range<u32>; 2],
+    levels: [Row; 3],
 }
 
 pub(super) struct Patches {
@@ -151,7 +200,11 @@ impl Patches {
     pub(super) fn upload(self, device: &Device) -> Land {
         let Self { vertices, tiles } = self;
         let mut indices = Vec::new();
-        let levels = [patch(&mut indices, 1), patch(&mut indices, 4)];
+        let levels = [
+            Row::bake(&mut indices, 1, false),
+            Row::bake(&mut indices, 4, false),
+            Row::bake(&mut indices, 4, true),
+        ];
         let upload = |contents, usage| {
             device.create_buffer_init(&util::BufferInitDescriptor {
                 label: Some("Height patch atlas"),
@@ -175,11 +228,16 @@ impl Land {
 
     pub(super) fn shadow(&self, pass: &mut RenderPass<'_>, projection: glam::Mat4) {
         let light = Frustum::new(projection.transpose().to_cols_array_2d(), [0.; 3]);
-        pass.set_index_buffer(self.indices.slice(..), IndexFormat::Uint32);
+        pass.set_index_buffer(self.indices.slice(..), IndexFormat::Uint16);
         pass.set_vertex_buffer(0, self.vertices.slice(..));
+        let detail = &self.levels[0];
         for tile in &self.tiles {
             if light.intersects(tile.bounds) {
-                pass.draw_indexed(self.levels[0].clone(), tile.payload, 0..1);
+                pass.draw_indexed(
+                    detail.start..detail.start + detail.stride,
+                    tile.payload,
+                    0..1,
+                );
             }
         }
     }
@@ -189,19 +247,17 @@ impl Land {
     }
 
     fn draw_patches(&self, pass: &mut RenderPass<'_>, frustum: &Frustum, coarse: bool) {
-        pass.set_index_buffer(self.indices.slice(..), IndexFormat::Uint32);
+        pass.set_index_buffer(self.indices.slice(..), IndexFormat::Uint16);
         pass.set_vertex_buffer(0, self.vertices.slice(..));
-        let [near, far] = &self.levels;
-        let near = if coarse { far } else { near };
+        let [detail, reduced, far] = &self.levels;
+        let near = if coarse { reduced } else { detail };
         let mut offsets = [0; (TILES * TILES) as usize];
         let [close, distant] = frustum
             .collect(&self.tiles, &mut offsets)
             .unwrap_or_else(|_| unreachable!("one entry per patch"));
-        for &offset in offsets.iter().take(close) {
-            pass.draw_indexed(near.clone(), offset, 0..1);
-        }
-        for &offset in offsets.iter().skip(close).take(distant) {
-            pass.draw_indexed(far.clone(), offset, 0..1);
+        let (front, tail) = offsets.split_at(close);
+        for (range, base) in near.runs(front).chain(far.runs(tail.split_at(distant).0)) {
+            pass.draw_indexed(range, base, 0..1);
         }
     }
 }
@@ -209,6 +265,35 @@ impl Land {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn row_draws_preserve_every_index_across_gaps_and_reversed_lods() {
+        let mut atlas = Vec::new();
+        for (step, reverse) in [(1, false), (4, false), (4, true)] {
+            let row = Row::bake(&mut atlas, step, reverse);
+            let mut offsets: Vec<_> = (0..TILES).map(|x| index(x * EDGE, 0) as i32).collect();
+            offsets.extend([index(0, EDGE) as i32, index(2 * EDGE, EDGE) as i32]);
+            if reverse {
+                offsets.reverse();
+            }
+            let runs: Vec<_> = row.runs(&offsets).collect();
+            assert_eq!(runs.len(), 3);
+            let mut mesh = Vec::new();
+            patch(&mut mesh, step);
+            let expected = offsets
+                .iter()
+                .flat_map(|&base| mesh.iter().map(move |&i| i as i32 + base));
+            let actual = runs.into_iter().flat_map(|(range, base)| {
+                atlas
+                    .get(range.start as usize..range.end as usize)
+                    .unwrap_or_default()
+                    .iter()
+                    .map(move |&i| i32::from(i) + base)
+            });
+            assert!(actual.eq(expected));
+        }
+    }
+
     #[test]
     fn edges_stay_watertight_and_triangles_cover_one_tile() {
         for step in [1, 4] {

@@ -13,6 +13,8 @@ Read [environment principles](../../environments.md) for composition. Keep autho
 ## Render and bake
 
 - `Paint` stores sRGB and a finish tag. Use `regional.wgsl` for surface response, `materials.wgsl` for shared BRDFs and `surfaces.rs` for procedural layers. Preserve normal variance and coverage when filtering [surface scans](scans/README.md) and foliage.
+- Use finish 2 for luminous strips and bulbs or 16 for opal diffusers. Keep separate bulbs disconnected in imported meshes. `bake_data/lamps.rs` gathers spill from their physical bounds. A thin horizontal diffuser wider than 40 cm on both axes gains a downward beam. Keep the emitting face separate from its housing so workshop lights reach the floor.
+- `daylight.rs` controls the orbit and twilight ramp. Clock scenes reuse the authored diffuse bounce at every hour and tint it with the changing hemisphere. The shadow maps, sky and local reflections follow the selected time. Call `World::preview_time` while dragging and `World::set_time` to restore full detail, even at the same hour.
 - Use tag 15 for reflective windows on sealed buildings. Tag 29 draws transparent panes after opaque geometry. Build a real interior, frame and separate contact for closed glass.
 - `water/shore.rs` prepares the shoreline. `water.rs` generates the shader spectrum from `WaterField` in [flight](../../crates/flight/src/water.rs). Change physical waves there. Keep displacement, phase and refraction aligned with `water.wgsl`. Check low passes and water contacts together.
 - `settings.rs` supplies defaults. `bake_data.rs` caches stages independently. Bump affected keys and verify downstream invalidation. Match probe grids and refined bricks to `transport.wgsl`. Use `environment.rs` for static probes and `mesh/reflections.rs` for planar silhouettes.
@@ -22,6 +24,7 @@ Read [environment principles](../../environments.md) for composition. Keep autho
 
 - Add clearance sweeps through gaps and into obstacles beside the location. Run `cargo test --locked --features native --lib world::`. Add `-- --include-ignored` on Metal for bake and draw tests.
 - Compare `TT_WORLD=appelbacken cargo fly --gallery grass` with `cargo studio proof 'world appelbacken; shot grass'`. Check motion with `TT_WORLD=skaret cargo fly --stability tide`. Use the same named shot and lighting across revisions.
+- Compare `TT_WORLD=skaret TT_HOUR=18 cargo fly --gallery street` with `TT_HOUR=0` for the same shot. Offscreen hours are decimal, with `15.5` for the default afternoon. Run `cargo test --locked --features native --bin tiny_throttle daylight_changes -- --ignored --nocapture` to verify preview, commit, moon position and the return to afternoon on one device.
 - Record with `TT_WORLD=varvet cargo fly --sequence`. Append the saved `target/varvet-flight.track` path to replay the same camera motion. See [graphics checks](../../AGENTS.md#graphics-checks) for paired runs across worlds.
 - [Studio](../../crates/studio/README.md) reloads geometry and WGSL. Restart for terrain functions, launches, probe defaults, catalogues, packet formats or pipeline layouts. Test flight's specialized shader and Studio's live uniforms.
 - `TT_WORLD=varvet cargo fly --bake final` prepares CPU stages and verifies reuse from disk. Profile with `TT_WORLD=varvet cargo fly --profile` and use the [frame budget](../../AGENTS.md) without concurrent builds.

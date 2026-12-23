@@ -41,7 +41,8 @@ pub(super) fn spectrum() -> String {
     let [[ax, ay, a], [bx, by, b]] = WaterField::REFRACTION.map(|([x, y], m)| [x, y, m]);
     let mut source = format!(
         "const WARP_X=vec2f({ax:?},{ay:?}); const WARP_Y=vec2f({bx:?},{by:?});
-         const WARP_SIZE=vec2f({a:?},{b:?}); const BANDS=array("
+         const WARP_SIZE=vec2f({a:?},{b:?}); const MAX_RISE={:?}; const BANDS=array(",
+        WaterField::MAX_RISE_M
     );
     for band in WaterField::BANDS {
         let [x, y] = band.direction;
@@ -59,12 +60,12 @@ pub(super) fn spectrum() -> String {
     // Constant indices let Metal fold each direction, echo flag and speed.
     // Keep both sums in flight order even when the spectrum changes.
     for (name, site, term, vector) in [
-        ("wave_sum", "WaveSite", "wave_term", "vec4f"),
+        ("wave_sum", "WaveSite", "wave_term", "mat2x4f"),
         ("height_sum", "TideSite", "height_term", "vec3f"),
     ] {
         writeln!(
             source,
-            "fn {name}(site:{site})->{vector}{{ var total={vector}(0.);"
+            "fn {name}(site:{site})->{vector}{{ var total:{vector};"
         )
         .unwrap_or_else(|_| unreachable!("writing into a string"));
         for i in 0..WaterField::BANDS.len() {
@@ -116,19 +117,23 @@ impl Mirror {
             Some((fragment, TextureFormat::Rgba16Float)),
             None,
         );
-        let bindings = group(
+        let bindings = Self::bindings(info, uniform, &p);
+        Self {
+            pipeline: p,
+            group: bindings,
+        }
+    }
+
+    fn bindings(info: &Capture<'_>, uniform: &Buffer, pipeline: &RenderPipeline) -> BindGroup {
+        group(
             info.device,
-            &p,
+            pipeline,
             &[
                 (0, uniform.as_entire_binding()),
                 (1, BindingResource::TextureView(info.atlas)),
                 (2, BindingResource::Sampler(info.comparison)),
             ],
-        );
-        Self {
-            pipeline: p,
-            group: bindings,
-        }
+        )
     }
 
     fn set(&self, pass: &mut RenderPass<'_>) {
@@ -265,7 +270,7 @@ impl Water {
         footprints: &[u8],
     ) -> Option<Self> {
         let settings = site.place.water()?;
-        let (width, height) = if settings.channel.is_some() {
+        let (width, height) = if !site.place.sea() {
             (576, 324)
         } else {
             (960, 540)
@@ -327,6 +332,19 @@ impl Water {
             relief: info.land.map(|_| clipped("relief_mirror")),
             quay: settings.wet_deck.map(|z| build("mirror_quay", z)),
         })
+    }
+
+    pub(super) fn relight(&mut self, info: &Capture<'_>, uniform: &Buffer) {
+        let update = |mirror: &mut Mirror| {
+            mirror.group = Mirror::bindings(info, uniform, &mirror.pipeline);
+        };
+        for scene in std::iter::once(&mut self.scene).chain(&mut self.quay) {
+            update(&mut scene.dry);
+            update(&mut scene.crossing);
+        }
+        if let Some(ground) = &mut self.relief {
+            update(ground);
+        }
     }
 
     pub(super) fn reflect(

@@ -82,6 +82,8 @@ catalog! {
     WELDER, WELDER_ID, Welder, "welder";
     WINCH, WINCH_ID, Winch, "winch";
     HANDEL, HANDEL_ID, Skeppshandel, "handel";
+    SUNARCH, SUNARCH_ID, Sunarch, "sunarch";
+    PUMPHOUSE, PUMPHOUSE_ID, Pumphouse, "pumphouse";
 }
 
 pub(super) fn part(model: u16, group: u16) -> Option<&'static Part> {

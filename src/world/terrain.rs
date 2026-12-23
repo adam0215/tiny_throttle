@@ -38,7 +38,7 @@ impl Terrain {
         if place == Place::Blueprint {
             let sun = Vec4::from_array(lights.sun).truncate();
             let key = Vec4::from_array(lights.key).truncate();
-            let vertices = training::facets(sun, key);
+            let vertices = training::facets(sun, key, Vec4::from_array(lights.ambient).truncate());
             let count = u32::try_from(vertices.len()).unwrap_or_default();
             return Self {
                 buffer: vertex(&vertices),

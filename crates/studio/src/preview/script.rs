@@ -36,7 +36,7 @@ impl Preview {
             ["get"] => (),
             ["world", name] => {
                 let place = Place::named(name)
-                    .ok_or("Expected blueprint, varvet, appelbacken or skaret")?;
+                    .ok_or("Expected blueprint, varvet, appelbacken, skaret or solgapet")?;
                 self.set_world(place);
                 if self.subject() != Subject::World {
                     self.switch(Workspace::World, self.sample);

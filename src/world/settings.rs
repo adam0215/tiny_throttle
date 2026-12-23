@@ -12,6 +12,7 @@ pub struct StudioSettings {
     pub normal: f32,
     pub scale: f32,
     pub wear: f32,
+    pub time: Option<super::TimeOfDay>,
     pub azimuth: f32,
     pub elevation: f32,
     pub exposure: f32,
@@ -39,6 +40,7 @@ impl Default for StudioSettings {
             normal: 1.,
             scale: 1.,
             wear: 0.25,
+            time: None,
             azimuth: 32.,
             elevation: 16.,
             exposure: 1.,
@@ -91,6 +93,13 @@ impl StudioSettings {
             25 => ([0.08, 0.26, 0.29], 0.09, 0.),
             _ => ([0.26, 0.53, 0.84], 0.36, 0.),
         };
+    }
+
+    pub(super) fn palette(mut self) -> [[f32; 4]; 26] {
+        std::array::from_fn(|i| {
+            self.select_material(u32::try_from(i).unwrap_or_default());
+            [self.roughness, self.metallic, 0., 0.]
+        })
     }
 
     pub(super) fn sun(self) -> Vec3 {

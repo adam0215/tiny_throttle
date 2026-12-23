@@ -115,7 +115,7 @@ fn grass(s:Sward)->@location(0) vec4f{
     let dx=dpdx(s.uv);
     let dy=dpdy(s.uv);
     let flat=cross(dpdy(s.world),dpdx(s.world));
-    let sky=vec3f(0.363,0.434,0.478);
+    let sky=flight.ambient.rgb*vec3f(0.363,0.434,0.478)+electric(s.world);
     var n=vec3f(0.,0.,1.);
     var alpha=1.;
     var tint=s.colour;

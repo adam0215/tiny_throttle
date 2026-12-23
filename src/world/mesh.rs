@@ -113,10 +113,12 @@ enum Shape {
     Crown,
     Bough,
     Tuft,
+    Outcrop,
     Imported(u16, u16),
     // Keep coverage-tested geometry after solid objects for depth rejection.
     Leaves,
     Needles,
+    Palm,
 }
 
 #[derive(Clone, Copy)]
@@ -147,8 +149,10 @@ impl Batch {
         self.surfaces().filter_map(|s| {
             let density = match s.shape {
                 Shape::Leaves => 0.18,
+                Shape::Palm => 0.12,
                 Shape::Needles => 0.26,
                 Shape::Block
+                | Shape::Outcrop
                 | Shape::Cylinder
                 | Shape::Sphere
                 | Shape::Hex
@@ -219,6 +223,21 @@ impl Batch {
         self.clump(shape, center, size, paint);
     }
 
+    pub(super) fn outcrop(&mut self, center: Vec3, size: Vec3, rotation: Quat, paint: [f32; 4]) {
+        self.add(Surface {
+            center,
+            size,
+            rotation,
+            paint,
+            cylinder: true,
+            shape: Shape::Outcrop,
+        });
+    }
+
+    pub(super) fn palm(&mut self, center: Vec3, size: Vec3, paint: [f32; 4]) {
+        self.clump(Shape::Palm, center, size, paint);
+    }
+
     pub(super) fn conifer(&mut self, center: Vec3, size: Vec3, paint: [f32; 4]) {
         self.clump(Shape::Needles, center, size, paint);
     }
@@ -287,6 +306,11 @@ mod rotor;
 pub use model::Model;
 
 impl Surface {
+    #[cfg(test)]
+    pub(super) fn is_imported(self) -> bool {
+        matches!(self.shape, Shape::Imported(..))
+    }
+
     pub(super) fn is_tuft(self) -> bool {
         self.shape == Shape::Tuft
     }
@@ -384,6 +408,8 @@ impl Surface {
             Shape::Cylinder => {
                 profiles::detail_range(self.size.x.max(self.size.y), profiles::CYLINDER_SIDES)
             }
+            Shape::Outcrop => width * 19.,
+            Shape::Palm => width * 7.,
             Shape::Bough => width * 48.,
             Shape::Hex => width * 125.,
             Shape::Sphere => profiles::detail_range(z, profiles::SPHERE_SIDES),
@@ -451,7 +477,7 @@ fn family(s: Surface) -> Pass {
     if s.paint[3] == PANE {
         return Pass::Pane;
     }
-    if matches!(s.shape, Shape::Leaves | Shape::Needles) {
+    if matches!(s.shape, Shape::Leaves | Shape::Needles | Shape::Palm) {
         return Pass::Foliage;
     }
     FINISHES
@@ -829,7 +855,11 @@ mod tests {
                 "{place:?} {} panels, {skipped} of {submitted} hidden",
                 panels.len()
             );
-            if place != crate::world::Place::Blueprint {
+            if place == crate::world::Place::Solgapet {
+                // Neither the open collector nor the rocks have solid planar faces.
+                assert!(panels.is_empty());
+                assert_eq!(skipped, 0);
+            } else if place != crate::world::Place::Blueprint {
                 assert!(skipped > 0);
             }
         }

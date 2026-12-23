@@ -35,7 +35,7 @@ fn branch(i:Instance)->Frond{
     let layer=tag&7u;
     let anchored=p-flight.eye_showcase.xyz;
     let weight=i.bevel.y*(1.-smoothstep(196.,1936.,dot(anchored,anchored)));
-    if layer!=0u && weight>0. {
+    if weight>0. {
         let air=breeze(p.xy+p.z*vec2f(0.16,0.07));
         let span_m=min(1.,sqrt(min(q.x,q.y))*0.37);
         let flex=weight*span_m*select(0.29,0.17,layer==6u);
@@ -74,6 +74,20 @@ fn foliage(s:Frond)->@location(0) vec4f{
         n=normalize(n+vec3f(slope,slope.y-slope.x)*0.82);
         base*=detail.z*1.72;
         coverage=saturate(sample.a*1.21)*s.tint.a;
+    }
+    if s.layer==0u && s.uv.y>0. {
+        // Split banana leaves along the veins. Coverage closes the narrow
+        // slits as soon as the pixel is wider than a cut.
+        let width=max(length(dx),length(dy));
+        let side=abs(s.uv.x);
+        let vein=s.uv.y*17.-side*1.77;
+        let rib=1.-smoothstep(0.01,0.07+width,side);
+        let line=abs(fract(vein)-0.5);
+        let sharp=1.-smoothstep(0.011,0.055,width);
+        let split=smoothstep(0.57,0.94,side+0.19*sin(floor(vein)*7.61));
+        coverage=1.-(1.-smoothstep(0.01,0.11,line))*sharp*split;
+        base*=0.86+0.27*side+0.38*rib+0.12*sharp*cos(vein*6.283);
+        n=normalize(n+vec3f(0.,0.,0.116*sharp*sin(vein*6.283)));
     }
     let sun=visibility(p+n*0.058);
     let gi=s.ambient.rgb;

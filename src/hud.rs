@@ -95,11 +95,15 @@ impl Canvas {
         self.fill([x - 3.5, y - 3.5, 7., 7.], 3.5, WHITE);
     }
 
-    fn panel(&mut self) -> (f32, f32, f32) {
-        let w = self.width;
+    fn panel_rect(w: f32, h: f32) -> (f32, f32, f32) {
         let scale = if w < 1100. { 0.92 } else { 1. };
         let x = w * 0.055;
-        let y = (self.height - 640. * scale) * 0.5;
+        let y = (h - 640. * scale) * 0.5;
+        (x, y, scale)
+    }
+
+    fn panel(&mut self) -> (f32, f32, f32) {
+        let (x, y, scale) = Self::panel_rect(self.width, self.height);
         self.push(
             [x, y, 640. * scale, 640. * scale],
             [0., MENU_Y as f32, MENU_SIZE as f32, MENU_SIZE as f32],
@@ -349,8 +353,18 @@ impl Hud {
         })
     }
 
+    fn scale(width: u32, height: u32) -> f32 {
+        (height as f32 / 720.).min(width as f32 / 960.)
+    }
+
+    pub(crate) fn pointer((w, h): (u32, u32), x: f32, y: f32) -> [f32; 2] {
+        let scale = Self::scale(w, h);
+        let (left, top, size) = Canvas::panel_rect(w as f32 / scale, h as f32 / scale);
+        [(x / scale - left) / size, (y / scale - top) / size]
+    }
+
     fn viewport(&mut self, [width, height]: [u32; 2]) {
-        let scale = (height as f32 / 720.).min(width as f32 / 960.);
+        let scale = Self::scale(width, height);
         self.canvas.width = width as f32 / scale;
         self.canvas.height = height as f32 / scale;
     }

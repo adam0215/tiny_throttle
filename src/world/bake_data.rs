@@ -3,6 +3,7 @@
 mod bricks;
 mod charts;
 mod field;
+mod lamps;
 mod light;
 mod partitions;
 mod reflections;
@@ -58,6 +59,7 @@ impl fmt::Display for Report {
 }
 
 pub struct Bake {
+    pub(super) lamps: Vec<u32>,
     pub(super) reflections: Reflections,
     pub dims: [u32; 3],
     pub floor_size: u32,
@@ -95,7 +97,7 @@ pub fn prewarm(
     let reports = frottle_workers::bake::prepare(move || {
         std::array::from_fn(|_| {
             let start = Instant::now();
-            let baked = for_scene(&Scene::at(settings.place), settings.sun(), quality, true);
+            let baked = for_settings(&Scene::at(settings.place), settings, quality);
             let mut report = baked.report;
             let (material, hit) = super::surfaces::detail();
             report.hits += u32::from(hit);
@@ -160,9 +162,39 @@ impl Stages<'_> {
 }
 
 fn generate(scene: &Scene, sun: Vec3, quality: Quality, cache: Option<&Cache>) -> Bake {
+    prepare_fields(scene, sun, quality, cache, false)
+}
+
+pub(super) fn for_settings(
+    scene: &Scene,
+    settings: super::StudioSettings,
+    quality: Quality,
+) -> Bake {
+    prepare_fields(
+        scene,
+        settings.sun(),
+        quality,
+        Cache::local().as_ref(),
+        settings.time.is_some(),
+    )
+}
+
+fn stage_base(place: super::Place, clock: bool) -> u32 {
+    // Reserve 100 slots per quality. Leave slot 500 and the shoreline
+    // and drainage caches above 50,000 to their own producers.
+    u32::from(place as u8) * 1000 + if clock { 200 } else { 0 }
+}
+
+fn prepare_fields(
+    scene: &Scene,
+    sun: Vec3,
+    quality: Quality,
+    cache: Option<&Cache>,
+    clock: bool,
+) -> Bake {
     let start = Instant::now();
     let mut stages = Stages {
-        base: u32::from(scene.place as u8) * 1000,
+        base: stage_base(scene.place, clock),
         cache,
         report: Report {
             quality,
@@ -172,10 +204,19 @@ fn generate(scene: &Scene, sun: Vec3, quality: Quality, cache: Option<&Cache>) -
     let grid = Grid::for_place(scene.place, quality);
     let surfaces: Vec<_> = scene.batch.surfaces().collect();
     let physical = asset::receivers(&surfaces);
-    let solids: Vec<_> = physical
+    let mut solids: Vec<_> = physical
         .iter()
         .filter_map(|&(_, s)| Solid::new(s))
         .collect();
+    // A clock-driven scene keeps electric light separate from diffuse daylight.
+    // The latter uses one reference sun for every hour, including midnight.
+    let lamps = if clock {
+        let lamps = lamps::field(grid.volume, &solids);
+        solids.retain(|s| !s.lamp);
+        lamps
+    } else {
+        vec![0]
+    };
     let bricks = bricks::Layout::new(&solids, quality, grid);
     let charts = charts::Layout::new(&surfaces, quality, grid.volume);
     let mut contacts = DefaultHasher::new();
@@ -252,14 +293,14 @@ fn generate(scene: &Scene, sun: Vec3, quality: Quality, cache: Option<&Cache>) -
         light::compose(grid, &irradiance, contact)
     });
     let mut local = DefaultHasher::new();
-    local.write(b"near-field-v5");
+    local.write(b"near-field-v6");
     local.write_u64(material.finish());
     local.write_u32(bricks.intervals);
     local.write(bytemuck::bytes_of(&scene.place.starts()));
     let near_light = stages.resolve(5, local.finish(), bricks.size(), |_| {
         bricks.build(grid, &solids, &irradiance)
     });
-    local.write(b"packed-atlas-v4");
+    local.write(b"packed-atlas-v5");
     local.write_u64(contacts.finish());
     let faces = stages.resolve(
         7,
@@ -286,7 +327,8 @@ fn generate(scene: &Scene, sun: Vec3, quality: Quality, cache: Option<&Cache>) -
             + floor.len()
             + near_light.len()
             + faces.len()
-            + footprints.len(),
+            + footprints.len()
+            + lamps.len() * 4,
         ..stages.report
     };
     // Rank projected cells by small fittings and luminous gate strips.
@@ -305,6 +347,7 @@ fn generate(scene: &Scene, sun: Vec3, quality: Quality, cache: Option<&Cache>) -
         })
         .collect();
     Bake {
+        lamps,
         reflections: Reflections::plan(scene.place, &surfaces),
         footprints,
         shadow_interest,

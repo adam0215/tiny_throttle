@@ -51,6 +51,8 @@ impl From<Surface> for Painted {
             Shape::Needles => (8, [0; 2]),
             Shape::Bough => (9, [0; 2]),
             Shape::Tuft => (10, [0; 2]),
+            Shape::Outcrop => (11, [0; 2]),
+            Shape::Palm => (12, [0; 2]),
         };
         Self {
             pose: Pose {
@@ -80,6 +82,8 @@ impl Painted {
             8 => Shape::Needles,
             9 => Shape::Bough,
             10 => Shape::Tuft,
+            11 => Shape::Outcrop,
+            12 => Shape::Palm,
             _ => return Err(INVALID),
         };
         let [r, g, b, tag] = self.paint;
@@ -98,6 +102,8 @@ impl Painted {
             cylinder: matches!(
                 shape,
                 Shape::Cylinder
+                    | Shape::Palm
+                    | Shape::Outcrop
                     | Shape::Crown
                     | Shape::Leaves
                     | Shape::Needles
@@ -117,10 +123,10 @@ fn base_revision() -> u64 {
     for place in Place::ALL {
         hash.write(bytemuck::bytes_of(&place.starts()));
         hash.write(bytemuck::bytes_of(&place.probes()));
-        if !matches!(place, Place::Appelbacken | Place::Skaret) {
+        if place == Place::Blueprint {
             continue;
         }
-        let pitch = if place == Place::Appelbacken { 2. } else { 1. };
+        let pitch = place.pitch();
         for y in -256i16..=256 {
             for x in -256i16..=256 {
                 let (x, y) = (f32::from(x) * pitch, f32::from(y) * pitch);

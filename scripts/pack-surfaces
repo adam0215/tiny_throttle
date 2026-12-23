@@ -16,6 +16,7 @@ NAMES = (
     "weathered_brown_planks", "brick_wall_02", "rusty_metal_02", "asphalt_02",
     "rock_face_03", "leafy_grass", "roof_tiles", "rough_plaster_broken",
     "brown_mud_leaves_01", "cobblestone_floor_05", "concrete_floor_02", "forrest_ground_01",
+    "red_sand", "cliff_side",
 )
 KTX = struct.Struct("<12s14I")
 MAGIC = b"\xabKTX 11\xbb\r\n\x1a\n"

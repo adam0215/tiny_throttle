@@ -167,13 +167,15 @@ mod tests {
             lights.set_sun(settings);
             let projection = Mat4::from_cols_array(&lights.light);
             let sun = settings.sun();
-            let side = sun.cross(Vec3::Z).normalize();
-            let up = side.cross(sun);
+            // The moving silhouette reuses these signed atlas axes in
+            // sun_space. Its projection must preserve both orientation and scale.
+            let side = Vec3::Z.cross(sun).normalize();
+            let up = sun.cross(side);
             let [u, v, depth, _] = lights.shadow_scale;
-            let unit = projection.transform_vector3(side + up + sun);
-            assert!((unit.x.abs() / (2. * u) - 1.).abs() < 1e-5);
-            assert!((unit.y.abs() / (2. * v) - 1.).abs() < 1e-5);
-            assert!((unit.z.abs() * depth - 1.).abs() < 1e-5);
+            let unit = projection.transform_vector3(side - up + sun);
+            assert!((unit.x / (2. * u) - 1.).abs() < 1e-5);
+            assert!((unit.y / (2. * v) + 1.).abs() < 1e-5);
+            assert!((unit.z * depth + 1.).abs() < 1e-5);
         }
     }
 

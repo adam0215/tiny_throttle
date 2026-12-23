@@ -1,0 +1,166 @@
+//! Sparse one-metre irradiance samples, independent of solar time.
+//! Each occupied four-metre cell owns its high edges for trilinear filtering.
+use super::{Solid, Volume, bricks::Bins, field::pack, partitions::Partitions};
+use glam::{UVec3, Vec3};
+
+// Broad horizontal diffusers have room for a downward reflector.
+// The narrow axis rules out long LED strips and the sides of lanterns.
+fn aperture(lamp: &Solid) -> f32 {
+    let width = lamp.half.x.min(lamp.half.y);
+    if lamp.hi.z - lamp.lo.z > width * 0.5 {
+        return 0.;
+    }
+    ((width - 0.2) * 8.).clamp(0., 1.)
+}
+
+fn energy(lamp: &Solid, p: Vec3, walls: &Partitions) -> Vec3 {
+    let source = lamp.closest(p);
+    let delta = source - p;
+    let d2 = delta.length_squared();
+    let size = lamp.half.max_element().min(1.5);
+    let radius = (4.5 + 6. * size).min(8.);
+    let edge = (1. - d2 / (radius * radius)).max(0.);
+    // At 20 m the pool under a workshop fitting spans a full bay.
+    // Squared cosine bounds the cone without computing an angle.
+    let beam = if delta.z > 0. && d2 < 32. * 32. {
+        let cone = (4. * delta.z * delta.z / (0.25 + d2) - 3.).max(0.);
+        let taper = 1. - (d2 / (32. * 32.)).powi(2);
+        aperture(lamp) * (cone * taper).powi(2) * 60. / (100. + d2)
+    } else {
+        0.
+    };
+    if edge == 0. && beam == 0. {
+        return Vec3::ZERO;
+    }
+    let blocked = if d2 <= 64. {
+        walls.blocked(p, source)
+    } else {
+        walls.beam_blocked(p, source)
+    };
+    if blocked {
+        return Vec3::ZERO;
+    }
+    // A shade favours the ground. Keep a little diffuse spill above it.
+    // Small indicator bulbs should never flood a whole hangar.
+    let down = (delta.z / (0.25 + d2).sqrt()).max(0.);
+    let flux = (1.35 + size * 9.) * (0.23 + 0.77 * down);
+    lamp.color * (flux * edge * edge / (1. + d2) + beam)
+}
+
+pub(super) fn field(volume: Volume, solids: &[Solid]) -> Vec<u32> {
+    let walls = Partitions::new(volume, solids);
+    let mut bins = Bins::new(volume);
+    for (i, s) in solids.iter().enumerate().filter(|(_, s)| s.lamp) {
+        if aperture(s) > 0. {
+            // A 30 degree half-angle at 32 m reaches at most 16 m sideways.
+            volume.visit(
+                s.lo - Vec3::new(16., 16., 32.),
+                s.hi + Vec3::new(16., 16., 8.),
+                |cell| bins.add(cell, i),
+            );
+        } else {
+            volume.visit(s.lo - 8., s.hi + 8., |cell| bins.add(cell, i));
+        }
+    }
+    let mut words = vec![0; volume.count()];
+    for (cell, bin) in bins.occupied() {
+        let start = words.len();
+        let origin = volume.origin_of(cell);
+        for k in 0..125 {
+            let p = origin + UVec3::new(k % 5, k / 5 % 5, k / 25).as_vec3();
+            let rgb: Vec3 = bin
+                .iter()
+                .filter_map(|&i| solids.get(i))
+                .map(|s| energy(s, p, &walls))
+                .sum();
+            // Quantise amplitude so dim tails survive in eight bits.
+            words.push(u32::from_le_bytes(pack((0.5 * rgb).map(f32::sqrt), 0.)));
+        }
+        if words.iter().skip(start).all(|&w| w == 0) {
+            words.truncate(start);
+        } else if let Some(slot) = words.get_mut(cell) {
+            *slot = u32::try_from(start)
+                .unwrap_or_else(|_| unreachable!("lamp volume fits in GPU address space"));
+        }
+    }
+    words
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::world::{Place, blueprint::Scene, mesh::asset};
+
+    #[test]
+    fn high_bay_lights_reach_the_workshop_floor_but_stop_at_a_mezzanine() -> Result<(), &'static str>
+    {
+        let mut scene = Scene::default();
+        let floor = Vec3::new(8., 10., 7.);
+        scene.batch.cylinder(
+            floor + Vec3::Z * 19.73,
+            Vec3::new(0.768, 0.768, 0.062),
+            glam::Quat::IDENTITY,
+            [1., 0.8, 0.5, 2.],
+        );
+        scene
+            .batch
+            .block(floor + Vec3::Z * 2., Vec3::new(8., 8., 0.25), [0.6; 4]);
+        let solids: Vec<_> = scene.batch.surfaces().filter_map(Solid::new).collect();
+        let lamp = solids.first().ok_or("missing fixture")?;
+        let volume = Volume::new(Place::Varvet);
+        let open = Partitions::new(volume, &[]);
+        let under = energy(lamp, floor, &open);
+        assert!((0.05..0.25).contains(&under.x), "{under:?}");
+        assert!(energy(lamp, floor + Vec3::X * 10., &open).x < under.x * 0.25);
+        assert_eq!(
+            energy(lamp, floor, &Partitions::new(volume, &solids)),
+            Vec3::ZERO
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn every_course_has_local_light_and_dark_space() {
+        for place in Place::ALL {
+            let scene = Scene::at(place);
+            let draw: Vec<_> = scene.batch.surfaces().collect();
+            let solids: Vec<_> = asset::receivers(&draw)
+                .into_iter()
+                .filter_map(|(_, s)| Solid::new(s))
+                .collect();
+            let volume = Volume::new(place);
+            let words = field(volume, &solids);
+            let cells = words
+                .iter()
+                .take(volume.count())
+                .filter(|&&w| w != 0)
+                .count();
+            eprintln!(
+                "{place:?} {} bulbs in {cells} cells",
+                solids.iter().filter(|s| s.lamp).count()
+            );
+            assert!(cells > 0 && cells < volume.count() / 2, "{place:?}");
+            assert_eq!(words.len(), volume.count() + cells * 125);
+        }
+    }
+
+    #[test]
+    fn shaded_fittings_cast_downward_and_stop_at_walls() -> Result<(), &'static str> {
+        let mut scene = Scene::default();
+        scene
+            .batch
+            .block(Vec3::new(0., 0., 3.), Vec3::splat(0.35), [1., 0.8, 0.5, 2.]);
+        scene
+            .batch
+            .block(Vec3::new(1., 0., 3.), Vec3::new(0.2, 6., 6.), [0.6; 4]);
+        let solids: Vec<_> = scene.batch.surfaces().filter_map(Solid::new).collect();
+        let lamp = solids.first().ok_or("missing fixture")?;
+        let walls = Partitions::new(Volume::new(Place::Blueprint), &solids);
+        let sample = |d| energy(lamp, lamp.center + d, &walls);
+        assert!(sample(-Vec3::Z).x > 3. * sample(Vec3::Z).x);
+        assert!(sample(-Vec3::Z).y > sample(-Vec3::Z * 3.).y);
+        assert_eq!(sample(Vec3::X * 2.), Vec3::ZERO);
+        assert_eq!(sample(Vec3::Y * 9.), Vec3::ZERO);
+        Ok(())
+    }
+}

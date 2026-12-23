@@ -14,7 +14,7 @@ fn ridge(angle: f32, t: f32, range: f32, peak: f32) -> Vec3 {
     vec3(x * radius, y * radius, z)
 }
 
-pub(super) fn facets(sun: Vec3, light: Vec3) -> Vec<[f32; 8]> {
+pub(super) fn facets(sun: Vec3, light: Vec3, ambient: Vec3) -> Vec<[f32; 8]> {
     const N: u16 = 384;
     let mut vertices = Vec::new();
     let mut triangle = |a: Vec3, b: Vec3, c: Vec3, tree: bool| {
@@ -29,7 +29,7 @@ pub(super) fn facets(sun: Vec3, light: Vec3) -> Vec<[f32; 8]> {
         } else {
             moss
         };
-        let rgb = base * (vec3(0.57, 0.72, 0.94) + light * 1.5 * n.dot(sun).max(0.));
+        let rgb = base * (ambient * vec3(0.57, 0.72, 0.94) + light * 1.5 * n.dot(sun).max(0.));
         for v in [a, b, c] {
             vertices.push([v.x, v.y, v.z, rgb.x, rgb.y, rgb.z, 0., 0.]);
         }
@@ -72,7 +72,7 @@ pub(super) fn facets(sun: Vec3, light: Vec3) -> Vec<[f32; 8]> {
 mod tests {
     #[test]
     fn peaks_and_forests_stay_outside_course() {
-        let points = super::facets(glam::Vec3::Z, glam::Vec3::ONE);
+        let points = super::facets(glam::Vec3::Z, glam::Vec3::ONE, glam::Vec3::ONE);
         assert!(points.iter().all(|[x, y, ..]| x.hypot(*y) > 220.));
         assert!(points.iter().any(|[_, _, z, ..]| *z > 160.));
     }

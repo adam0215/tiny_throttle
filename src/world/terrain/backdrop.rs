@@ -165,10 +165,10 @@ impl Mesh {
 
     pub(super) fn new(place: Place, lighting: Uniforms) -> Self {
         let region = Region::new(place, lighting);
-        let farm = place == Place::Appelbacken;
+        let full_edge = matches!(place, Place::Appelbacken | Place::Solgapet);
         let mut mesh = Self::default();
         let mut plants = Vec::new();
-        let mut ring = mesh.ring(&region, 0., if farm { 512 } else { 128 }, 0);
+        let mut ring = mesh.ring(&region, 0., if full_edge { 512 } else { 128 }, 0);
         for (index, edge) in [
             9., 19., 30., 43., 58., 74., 93., 115., 140., 169., 202., 240., 284., 335., 394., 462.,
             541., 632., 737., 859., 1000., 1162., 1350., 1567., 1817., 2106., 2440., 2825., 3270.,
@@ -176,7 +176,7 @@ impl Mesh {
         .into_iter()
         .enumerate()
         {
-            let width = if edge >= 734. || (farm && edge >= 58.) {
+            let width = if edge >= 734. || (full_edge && edge >= 58.) {
                 64
             } else {
                 128
@@ -208,12 +208,13 @@ mod tests {
     }
 
     #[test]
-    fn first_farm_ring_matches_every_physical_grid_vertex() {
-        let p = Place::Appelbacken;
-        let terrain = mesh(p);
-        for (i, &[x, y, z, ..]) in (0..=2048u16).zip(&terrain.vertices) {
-            assert_eq!(vec2(x, y), point(i, 512, 512.));
-            assert_eq!(z, p.ground(x, y));
+    fn full_rings_match_every_physical_grid_vertex() {
+        for p in [Place::Appelbacken, Place::Solgapet] {
+            let terrain = mesh(p);
+            for (i, &[x, y, z, ..]) in (0..=2048u16).zip(&terrain.vertices) {
+                assert_eq!(vec2(x, y), point(i, 512, 256. * p.pitch()));
+                assert_eq!(z, p.ground(x, y));
+            }
         }
     }
 

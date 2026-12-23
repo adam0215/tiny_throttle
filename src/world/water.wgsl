@@ -6,13 +6,17 @@ struct Mirrored {
     @location(1) tint:vec3f,
     @location(2) normal:vec3f,
     @location(3) above:f32,
+    @location(4) emission:f32,
 }
 
 fn mean_level()->f32{return flight.water.x;}
 
+// The scenery profiler rotates all three modes on the same live scene.
+fn water_mode()->f32{return select(WATER_MODE,flight.location.z,LIVE || PRESET.x!=0u);}
+
 fn reflect_geometry(p:vec3f,n:vec3f,tint:vec3f,h:f32)->Mirrored{
     let clip=flight.vp*vec4f(p.xy,2.*h-p.z,1.);
-    return Mirrored(vec4f(clip.xy*MIRROR_APERTURE,clip.zw),p,tint,n,p.z-h);
+    return Mirrored(vec4f(clip.xy*MIRROR_APERTURE,clip.zw),p,tint,n,p.z-h,0.);
 }
 
 fn reflect_model(i:Instance,h:f32)->Mirrored{
@@ -20,7 +24,9 @@ fn reflect_model(i:Instance,h:f32)->Mirrored{
     let s=vec3f(length(m[0]),length(m[1]),length(m[2]));
     let p=m*vec4f(i.p,1.);
     let n=normalize(m*vec4f(i.normal/(s*s),0.));
-    return reflect_geometry(p,n,i.color.rgb,h);
+    var reflected=reflect_geometry(p,n,i.color.rgb,h);
+    reflected.emission=select(0.,1.72*abs(flight.ambient.w),i.color.w==2. || i.color.w==16.);
+    return reflected;
 }
 
 @vertex
@@ -50,7 +56,7 @@ fn reflected_color(i:Mirrored)->vec4f{
     let basis=vec4f(1.,n);
     let sky=0.78*max(vec3f(0.04),vec3f(dot(basis,flight.skylight[0]),dot(basis,flight.skylight[1]),dot(basis,flight.skylight[2])));
     let delta=i.point-flight.eye_showcase.xyz;
-    let color=linear_rgb(i.tint)*(sky+flight.key.rgb*(1.72*key));
+    let color=linear_rgb(i.tint)*(flight.ambient.rgb*sky+flight.key.rgb*(1.72*key)+i.emission);
     return vec4f(mix(color,airlight(normalize(delta)),room_mist(normalize(delta),length(delta))),1.);
 }
 
@@ -59,7 +65,7 @@ fn reflected_color(i:Mirrored)->vec4f{
 fn planar_light(p:vec3f,r:vec3f,quay:bool)->vec3f{
     let h=select(mean_level(),flight.water.w,quay);
     let sky=textureSampleLevel(dome,linear_filter,r,0.).rgb;
-    if choices().z==0u || flight.location.z<2. || (!quay && flight.location.w<=0.) {return sky;}
+    if choices().z==0u || water_mode()<2. || (!quay && flight.location.w<=0.) {return sky;}
     // Project the perturbation in world space. A screen-space shift changes
     // its length on roll, and fading to sky inside the screen reveals a band.
     let surface=vec3f(p.xy,h);
@@ -72,7 +78,7 @@ fn planar_light(p:vec3f,r:vec3f,quay:bool)->vec3f{
     let q=0.5+vec2f(0.5,-0.5)*MIRROR_APERTURE*clip.xy/max(0.001,clip.w);
     let w=(1.-smoothstep(0.477,0.5,max(abs(q.x-0.5),abs(q.y-0.5))))*select(flight.location.w,1.,quay);
     if w<=0. {return sky;}
-    let uv=vec2f(q.x,(q.y+f32(quay))*select(1.,0.5,flight.water.w> -90.));
+    let uv=vec2f(q.x,(q.y+f32(quay))*select(1.,0.5,wet_deck()));
     var t=vec4f(0.);
     if quay {
         t=textureSampleLevel(mirrors,linear_filter,uv,0.);
@@ -130,7 +136,10 @@ struct WaveSite {
     jacobian:mat2x2f,
 }
 
-fn wave_term(wave:GravityWave,site:WaveSite)->vec4f{
+// The optical footprint and the breaking crest share a phase and slope.
+// Accumulate both in band order. Filtering loses information, so never
+// try to reconstruct the crest by dividing by a near-zero weight.
+fn wave_term(wave:GravityWave,site:WaveSite)->mat2x4f{
     let angle=wave.k*(dot(site.q,wave.direction)+site.shift)-wave.omega*(site.t+wave.delay);
     let gradient=wave.k*(wave.direction+site.jacobian*wave.direction+site.grad[1]);
     let span=vec2f(dot(site.dx,gradient),dot(site.dy,gradient));
@@ -140,13 +149,14 @@ fn wave_term(wave:GravityWave,site:WaveSite)->vec4f{
     let gain=site.grad[0]*echo+select(vec2f(0.),site.grad[2]*site.shape.x,wave.echo);
     let slope=gradient*(cos(angle)*height)+gain*(wave.amplitude*sin(angle));
     let variance=height*height*dot(gradient,gradient)*(1.-weight*weight)*0.5;
-    return vec4f(vec3f(slope,sin(angle)*height)*weight,variance);
+    let crest=vec3f(slope,sin(angle)*height);
+    return mat2x4f(vec4f(crest*weight,variance),vec4f(crest,0.));
 }
 
 // A pixel integrates a small patch of the surface. Attenuate each wave
 // along its projected phase gradient and carry the lost slope variance
 // into the sun lobe. Geometry and foam use a zero-area footprint.
-fn wave_packet(p:vec2f,t:f32,shape:vec4f,dx:vec2f,dy:vec2f,grad:mat3x2f)->vec4f{
+fn wave_packet(p:vec2f,t:f32,shape:vec4f,dx:vec2f,dy:vec2f,grad:mat3x2f)->mat2x4f{
     let phase=vec2f(dot(p,WARP_X),dot(p,WARP_Y));
     let q=p+WARP_SIZE*sin(phase);
     let deriv=WARP_SIZE*cos(phase);
@@ -156,7 +166,7 @@ fn wave_packet(p:vec2f,t:f32,shape:vec4f,dx:vec2f,dy:vec2f,grad:mat3x2f)->vec4f{
 }
 
 fn train(p:vec2f,t:f32,shape:vec4f)->vec3f{
-    return wave_packet(p,t,shape,vec2f(0.),vec2f(0.),mat3x2f()).xyz;
+    return wave_packet(p,t,shape,vec2f(0.),vec2f(0.),mat3x2f())[1].xyz;
 }
 
 // Differentiate the bilinear gain, phase and echo with the same four
@@ -178,7 +188,7 @@ fn local_train(p:vec2f,t:f32)->vec3f{
     let scale=vec3f(1.,2.,1.);
     let gx=(b-a+f.y*cross_term)*scale*delta.x;
     let gy=(c-a+f.x*cross_term)*scale*delta.y;
-    return wave_packet(p,t,vec4f(value,0.),vec2f(0.),vec2f(0.),transpose(mat2x3f(gx,gy))).xyz;
+    return wave_packet(p,t,vec4f(value,0.),vec2f(0.),vec2f(0.),transpose(mat2x3f(gx,gy)))[1].xyz;
 }
 
 @vertex
@@ -188,15 +198,19 @@ fn ocean(@builtin(vertex_index) id:u32)->Swell{
     let r2=axis*axis;
     let offset=0.18*cell+axis*r2*(44.+1750.*r2*r2*r2);
     let xy=flight.eye_showcase.xy+offset;
-    let wave=local_train(xy,flight.location.y);
     let amp=1.-smoothstep(7.,23.,length(offset));
+    var wave=vec3f(0.);
+    if amp>0. {wave=local_train(xy,flight.location.y);}
     let p=vec3f(xy,mean_level()+wave.z*amp);
     // Resolve the three advected crests once per vertex inside the
     // dense part of the grid. The overlap covers a full ring of cells.
-    let field=shore_gain(xy);
     var energy=0.;
-    if field.w<0.24 && dot(offset,offset)<100. {
-        energy=wash(xy,flight.location.y,field,channel_at(xy).xy*2.-1.);
+    if dot(offset,offset)<100. {
+        let field=shore_gain(xy);
+        if field.w<0.24 {
+            let t=flight.location.y;
+            energy=wash(xy,t,field,channel_at(xy).xy*2.-1.,train(xy,t,field));
+        }
     }
     return Swell(flight.vp*vec4f(p,1.),p,wave.xy*amp,energy);
 }
@@ -238,7 +252,7 @@ fn water_path(p:vec3f)->f32{
 // in the Jacobian keeps the projected mesh stable on vertical receivers.
 fn reflected_web(p:vec3f,n:vec3f,dx:vec3f,dy:vec3f,d:f32)->vec3f{
     let z=p.z-mean_level();
-    if flight.location.z<1. || z<0. || z>3.9 || d>55. || n.z>0.72 {return vec3f(0.);}
+    if water_mode()<1. || z<0. || z>3.9 || d>55. || n.z>0.72 {return vec3f(0.);}
     let sun=flight.sun.xyz;
     let incoming=vec3f(sun.xy,-sun.z);
     let incidence=dot(incoming,n);
@@ -287,18 +301,28 @@ fn water_marks(p:vec2f,t:f32,f:vec4f)->vec3f{
 
 // Reconstruct the recent wet front from the same deterministic train as
 // the flight kernel. Capillary uptake and evaporation differ by substrate.
-fn film_at(p:vec3f,wick:f32,grain:f32)->vec2f{
-    let z=p.z-mean_level();
-    if flight.location.z<1. || abs(z)>0.88 {return vec2f(0.);}
-    let f=shore_gain(p.xy);
-    if bed_at(p.xy).x< -0.92 {return vec2f(0.);}
-    let marks=water_marks(p.xy,flight.location.y,f);
-    let high=max(marks.x,max(marks.y-0.011,marks.z-0.027));
+fn wet_front(p:vec2f,z:f32,t:f32,f:vec4f,wick:f32,grain:f32)->vec2f{
     let contact=0.018+0.061*f.x+0.03*grain;
-    let film=1.-smoothstep(contact,contact+0.044,z-high);
     let capillary=0.05+wick*(0.211+0.154*f.x)+0.117*grain;
+    // The echo, like the gain, is UNORM. The present mark bounds the
+    // maximum from below, and neither delayed mark can exceed a crest.
+    // Outside this interval both smoothsteps have already saturated.
+    let bound=MAX_RISE*f.x+0.00001;
+    if z>max(contact+0.044+bound,capillary+0.49*bound) {return vec2f(0.);}
+    if z<min(contact-bound,0.018-0.49*bound) {return vec2f(1.);}
+    let marks=water_marks(p,t,f);
+    let high=max(marks.x,max(marks.y-0.011,marks.z-0.027));
+    let film=1.-smoothstep(contact,contact+0.044,z-high);
     let damp=1.-smoothstep(0.018,capillary,z-high*0.49);
     return vec2f(film,damp);
+}
+
+fn film_at(p:vec3f,wick:f32,grain:f32)->vec2f{
+    let z=p.z-mean_level();
+    if water_mode()<1. || abs(z)>0.88 {return vec2f(0.);}
+    let f=shore_gain(p.xy);
+    if bed_at(p.xy).x< -0.92 {return vec2f(0.);}
+    return wet_front(p.xy,z,flight.location.y,f,wick,grain);
 }
 
 // Solve z(t) + depth(xy(t)) = 0 against the static height field. Bound
@@ -324,8 +348,7 @@ fn trace_bed(p:vec3f,ray:vec3f,bed:vec3f)->vec3f{
 
 // Breakers leave a tail. Reconstruct three earlier samples along the
 // current, so time and energy remain continuous across camera and LOD cuts.
-fn wash(p:vec2f,t:f32,field:vec4f,drift:vec2f)->f32{
-    let f=train(p,t,field);
+fn wash(p:vec2f,t:f32,field:vec4f,drift:vec2f,f:vec3f)->f32{
     let last=train(p-drift*0.49,t-0.49,field);
     let old=train(p-drift*1.17,t-1.17,field);
     let slope=length(f.xy)+0.4*length(last.xy);
@@ -348,10 +371,11 @@ fn water_light(p:vec3f,slope:vec2f,energy:f32,dx:vec2f,dy:vec2f)->vec3f{
     let footprint=pixel_span(vec3f(dx,0.),vec3f(dy,0.));
     // Inside four metres the interpolated slope already carries the
     // full spectrum. Keep the variance calculation for grazing footprints.
-    var packet=vec4f(0.);
+    var waves:mat2x4f;
     if dist>4. || footprint>0.008 {
-        packet=wave_packet(p.xy,time,field,dx,dy,mat3x2f());
+        waves=wave_packet(p.xy,time,field,dx,dy,mat3x2f());
     }
+    let packet=waves[0];
     let swell=mix(slope,packet.xy,smoothstep(4.,12.,dist));
     let calm=0.083+0.917*field.x;
     let channel=shore_sample(p.xy,vec2f(1.));
@@ -405,21 +429,21 @@ fn water_light(p:vec3f,slope:vec2f,energy:f32,dx:vec2f,dy:vec2f)->vec3f{
     let variance=(dot(nx,nx)+dot(ny,ny))/12.;
     let broadening=sqrt(max(0.,packet.w)+variance)+0.031*calm*smoothstep(0.12,1.,footprint);
     let rough=0.025+0.077*sample.a*calm+broadening;
-    let sun=distribution(n,half,saturate(dot(n,half)),rough,0.);
+    let sun=rough*rough/ggx_denominator(n,half,saturate(dot(n,half)),rough,0.);
     let spark=flight.key.rgb*min(6.,sun*0.025)*incident;
-    let lit=body*(vec3f(0.25,0.39,0.48)+flight.key.rgb*incident*0.77);
+    let lit=body*(flight.ambient.rgb*vec3f(0.25,0.39,0.48)+electric(p)+flight.key.rgb*incident*0.77);
     let color=mix(lit,mirror,reflectance)+spark;
     var foam=0.;
     if field.w<0.2 && dist<110. {
         var power=energy;
         if dist>4. {
-            power=mix(energy,wash(p.xy,time,field,current),smoothstep(4.,8.,dist));
+            power=mix(energy,wash(p.xy,time,field,current,waves[1].xyz),smoothstep(4.,8.,dist));
         }
         foam=smoothstep(0.36,0.94,power+sample.z*0.68)*power;
         foam*=1.-smoothstep(60.,110.,dist);
     }
     foam=max(foam,impact.z*(0.39+0.52*sample.z));
-    let bubbles=vec3f(0.65,0.76,0.73)*(0.28+0.65*incident);
+    let bubbles=flight.ambient.rgb*vec3f(0.65,0.76,0.73)*(0.28+0.65*incident);
     return mist(mix(color,bubbles,foam),ray,dist);
 }
 
@@ -428,6 +452,6 @@ fn sea_surface(i:Swell)->@location(0) vec4f{
     let dx=dpdx(i.point.xy);
     let dy=dpdy(i.point.xy);
     if CLIP_CHANNEL && flight.scatter.a>0. && (bed_at(i.point.xy).x< -1. || abs(i.point.y)>512.){discard;}
-    if flight.location.z<1. {return output_light(flight.scatter.rgb);}
+    if water_mode()<1. {return output_light(flight.scatter.rgb);}
     return output_light(water_light(i.point,i.slope,i.energy,dx,dy));
 }

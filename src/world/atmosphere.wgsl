@@ -95,7 +95,7 @@ fn solar_chart(ray:vec3f)->vec2f {
     // Monotone latitude retargeting. Match the solar centre and preserve
     // both poles of the photographed hemisphere without tilting the sea.
     let z=saturate(ray.z);
-    let solar=clamp(flight.sun.z,0.001,0.999999);
+    let solar=clamp(abs(flight.solar.z),0.001,0.999999);
     let delta=z-solar;
     let limit=select(vec2f(source.z,solar),vec2f(1.-source.z,1.-solar),delta>=0.);
     let slope=mix(source.w,limit.x/limit.y,abs(delta)/limit.y);
@@ -111,29 +111,51 @@ fn continuous(d:vec2f)->vec2f {
     return vec2f(d.x-round(d.x),d.y);
 }
 
+// A fixed stereographic chart keeps stars stationary through roll and
+// seamless at the cube edges. Resolve them with the sky, once per edit.
+fn night_sky(ray:vec3f,mist:vec3f,overcast:f32)->vec3f {
+    let high=smoothstep(0.,0.52,ray.z);
+    let st=ray.xy*(176./(1.+ray.z));
+    let cell=floor(st);
+    let seed=hash(cell);
+    let offset=vec2f(hash(cell+21.),hash(cell-53.))*0.6+0.2;
+    let delta=fract(st)-offset;
+    let stars=smoothstep(0.986,1.,seed)*exp(-dot(delta,delta)*67.);
+    let veil=saturate(overcast);
+    let sky=mix(mist,vec3f(0.007,0.016,0.045),high);
+    let angle2=max(0.,2.-2.*dot(ray,flight.sun.xyz));
+    let halo=0.081/(1.+31.*angle2)+0.30/(1.+1670.*angle2);
+    return sky+vec3f(0.048,0.065,0.10)*(high*veil)
+        +vec3f(0.63,0.79,1.)*(halo+high*stars*(1.-veil)*0.39);
+}
+
 @fragment
 fn atmosphere(i: Background) -> @location(0) vec4f {
     let ray=normalize(i.ray);
     let mist=airlight(ray);
-    if flight.location.x>0. {
+    if regional_scene() {
         let uv=solar_chart(ray);
         let dx=continuous(dpdx(uv));
         let dy=continuous(dpdy(uv));
         if ray.z<=0. {return vec4f(mist,1.);}
         let pixel=textureSampleGrad(panorama,detail_filter,uv,dx,dy);
         let captured=(exp2(6.*pixel.rgb)-1.)/7.;
-        let clear=scattered(ray,flight.sun.xyz);
+        let clear=scattered(ray,vec3f(flight.solar.xy,abs(flight.solar.z)));
         // Preserve the cloud contour beside a hot sun. The first lobe is
         // close forward scatter from aerosols. The second is the wider veil.
-        let angle2=max(0.,2.-2.*dot(ray,flight.sun.xyz));
+        let angle2=max(0.,2.-2.*dot(ray,flight.solar.xyz));
         let aureole=10./(1.+4200.*angle2)+0.43/(1.+112.*angle2);
         let beam=mix(vec3f(1.,0.94,0.86),flight.key.rgb,0.55);
         let transmission=mix(0.68,0.89,smoothstep(0.,0.29,ray.z));
-        let cloud=clear*0.095+captured*transmission;
+        let cloud=(clear*0.095+captured*transmission)*flight.ambient.rgb;
+        let veil=smoothstep(0.18,1.05,captured.r)*0.52;
         let open=mix(mist,cloud,smoothstep(0.,0.112,ray.z));
-        return vec4f(open+beam*(aureole*smoothstep(0.,0.032,ray.z)),1.);
+        let day=open+beam*(aureole*smoothstep(0.,0.032,ray.z)*smoothstep(-0.02,0.06,flight.solar.z));
+        return vec4f(mix(day,night_sky(ray,mist,veil),flight.solar.w),1.);
     }
     if ray.z<=0. {return vec4f(mist,1.);}
-    let sky=cloud_layer(ray,scattered(ray,flight.sun.xyz));
-    return vec4f(mix(mist,sky,smoothstep(0.,0.19,ray.z)),1.);
+    let sky=cloud_layer(ray,scattered(ray,vec3f(flight.solar.xy,abs(flight.solar.z))));
+    let day=mix(mist,sky*flight.ambient.rgb,smoothstep(0.,0.19,ray.z));
+    let veil=smoothstep(0.35,1.3,sky.r);
+    return vec4f(mix(day,night_sky(ray,mist,veil),flight.solar.w),1.);
 }

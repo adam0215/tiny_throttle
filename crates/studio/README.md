@@ -15,7 +15,7 @@ Drag to orbit, middle-drag to pan and scroll or pinch to zoom. Double-click or p
 
 ## Visit a location
 
-Choose **World** and click the location name or press **M** to cycle through Blueprint, Varvet, Äppelbacken and Skäret. Click a camera name for the same framing as a game capture. The camera list appears when the location has no placed modules. Use `shot NAME` at any time.
+Choose **World** and click the location name or press **M** to cycle through Blueprint, Varvet, Äppelbacken, Skäret and Solgapet. Click a camera name for the same framing as a game capture. The camera list appears when the location has no placed modules. Use `shot NAME` at any time.
 
 Press **L** to cycle through the three launch points. **T** plays or pauses a twelve-second pass through the selected lane. Each location keeps its own camera, placements, undo history, sun, material, time and six reflection probes. The world does a quick bake when you switch.
 
@@ -63,7 +63,7 @@ For live edits, write commands to `target/studio.edit` while Studio is open. Sep
 | Command | Effect |
 | --- | --- |
 | `get` | Read JSON state including revision, colliders, bake time, cache hits, stale flag and profiling samples |
-| `world skaret` | Visit blueprint, varvet, appelbacken or skaret. Swedish spellings work too |
+| `world solgapet` | Visit blueprint, varvet, appelbacken, skaret or solgapet. Swedish spellings work too |
 | `launch 1`, `shot harbour` | Select launch 1–3 or a named camera for this location |
 | `tour on`, `tour off`, `tour 3.5` | Play, pause or seek to a time from 0 to 12 seconds |
 | `time 4` | Freeze the environment at the specified time in seconds without moving the camera |
@@ -98,7 +98,7 @@ The [module library](../../src/world/blueprint/library.rs) supplies the palette 
 
 Saving Rust files in [the world directory](../../src/world/blueprint/) or [blueprint.rs](../../src/world/blueprint.rs) builds a fresh set of surfaces and collision shapes. Use `cargo studio scenery` to trigger the same operation. The worker runs Cargo offline with one build job and executes the exporter in this checkout. Only use this in a trusted working tree.
 
-Studio validates all four locations together and keeps the previous revision on failure. Accepted edits retain the camera, placements, probes and bake quality. Changes to terrain functions, authored launches, probe defaults or the compiled model catalogue require a restart.
+Studio validates all locations together and keeps the previous revision on failure. Accepted edits retain the camera, placements, probes and bake quality. Changes to terrain functions, authored launches, probe defaults or the compiled model catalogue require a restart.
 
 ## Live shader edits
 

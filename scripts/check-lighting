@@ -9,7 +9,7 @@ mkdir -p target/lighting
 status=0
 for trial in a0 a1 b1 b0 c0 c1; do
     echo "$trial"
-    TT_STOCHASTIC=${trial#?} TT_REFLECTION=2 TT_TONE=0 TT_DEBUG=0 cargo fly --bench
+    TT_HOUR=0 TT_STOCHASTIC=${trial#?} TT_REFLECTION=2 TT_TONE=0 TT_DEBUG=0 cargo fly --bench
     cp target/frames.json "target/lighting/$trial.json"
     cargo lab budget "target/lighting/$trial.json" || status=1
 done

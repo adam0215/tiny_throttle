@@ -11,7 +11,7 @@ import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "target" / "flights"
-WORLDS = ("varvet", "skaret", "appelbacken", "blueprint")
+WORLDS = ("varvet", "skaret", "appelbacken", "solgapet", "blueprint")
 
 
 def run(world, *args):

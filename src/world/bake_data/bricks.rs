@@ -1,6 +1,5 @@
-//! Sparse near-field correction to the broad indirect volume. Brick corners
-//! are duplicated, so ordinary trilinear filtering works across cell faces.
-//! The fixed-size address table occupies the first texels of the face atlas.
+//! Sparse near-field correction to the broad indirect volume. The fixed-size
+//! address table occupies the first texels of the face atlas.
 use super::{
     Quality, Volume,
     field::{Grid, Solid, pack},
@@ -20,7 +19,7 @@ impl Volume {
             .min(self.cells() - UVec3::ONE)
     }
 
-    fn origin_of(self, id: usize) -> Vec3 {
+    pub(super) fn origin_of(self, id: usize) -> Vec3 {
         let i = u32::try_from(id).unwrap_or_default();
         let cells = self.cells();
         self.origin
@@ -90,6 +89,10 @@ impl Bins {
         }
     }
 
+    pub(super) fn occupied(&self) -> impl Iterator<Item = (usize, &[usize])> {
+        self.rows.iter().map(|(id, bin)| (*id, bin.as_slice()))
+    }
+
     pub(super) fn at(&self, id: usize) -> Option<&[usize]> {
         let index = (*self.map.get(id)? as usize).checked_sub(1)?;
         Some(&self.rows.get(index)?.1)
@@ -100,8 +103,115 @@ struct Slot {
     origin: Vec3,
     cell: usize,
     position: UVec3,
+    skip: UVec3,
+    cut_below: bool,
     intervals: u32,
     nearby: Vec<usize>,
+}
+
+/// A tile joins up to 2 × 2 × 3 consecutive cells of one resolution.
+/// Within a tile, neighbouring bricks share their boundary samples. Across
+/// tiles each brick still has its own complete trilinear footprint.
+#[derive(Clone, Copy)]
+struct Tile {
+    first: usize,
+    span: UVec3,
+    intervals: u32,
+}
+
+impl Tile {
+    fn members(self, dims: UVec3) -> impl Iterator<Item = (usize, UVec3)> {
+        (0..self.span.z).flat_map(move |z| {
+            (0..self.span.y).flat_map(move |y| {
+                (0..self.span.x).map(move |x| {
+                    let i = x + dims.x * (y + dims.y * z);
+                    (self.first + i as usize, UVec3::new(x, y, z))
+                })
+            })
+        })
+    }
+
+    fn extent(self) -> UVec3 {
+        self.span * self.intervals + 1
+    }
+}
+
+fn arrange(slots: &mut [Slot], map: &[u32], dims: UVec3, intervals: u32) -> [u32; 3] {
+    let index = |cell| (*map.get(cell)? as usize).checked_sub(1);
+    let mut tiles = Vec::new();
+    for first in 0..map.len() {
+        let Some(slot) = index(first).and_then(|i| slots.get(i)) else {
+            continue;
+        };
+        if slot.position != UVec3::MAX {
+            continue;
+        }
+        let mut tile = Tile {
+            first,
+            span: UVec3::ONE,
+            intervals: slot.intervals,
+        };
+        let i = u32::try_from(first).unwrap_or_else(|_| unreachable!());
+        let start = UVec3::new(i % dims.x, i / dims.x % dims.y, i / (dims.x * dims.y));
+        for axis in [UVec3::X, UVec3::Y, UVec3::Z, UVec3::Z] {
+            let next = Tile {
+                span: tile.span + axis,
+                ..tile
+            };
+            if (start + next.span).cmple(dims).all()
+                && next.members(dims).all(|(id, offset)| {
+                    index(id).and_then(|j| slots.get(j)).is_some_and(|s| {
+                        s.position == UVec3::MAX
+                            && s.intervals == tile.intervals
+                            && (offset.z == 0 || !s.cut_below)
+                    })
+                })
+            {
+                tile = next;
+            }
+        }
+        for (id, offset) in tile.members(dims) {
+            let s = index(id)
+                .and_then(|j| slots.get_mut(j))
+                .unwrap_or_else(|| unreachable!());
+            s.position = offset * tile.intervals;
+            s.skip = offset.min(UVec3::ONE);
+        }
+        tiles.push(tile);
+    }
+
+    // One row fits either single or double fine bricks without a gap.
+    let side = (intervals + 1) * (2 * intervals + 1) * if intervals == 8 { 1 } else { 3 };
+    tiles.sort_by_cached_key(|tile| {
+        let UVec3 { x, y, z } = tile.extent();
+        std::cmp::Reverse((z, y, x))
+    });
+    let mut corner = UVec3::ZERO;
+    let mut row = 0;
+    let mut layer = 0;
+    for tile in tiles {
+        let extent = tile.extent();
+        if corner.x + extent.x > side {
+            corner.x = 0;
+            corner.y += row;
+            row = 0;
+        }
+        if corner.y + extent.y > side {
+            corner = UVec3::new(0, 0, corner.z + layer);
+            row = 0;
+            layer = 0;
+        }
+        for (id, _) in tile.members(dims) {
+            let s = index(id)
+                .and_then(|j| slots.get_mut(j))
+                .unwrap_or_else(|| unreachable!());
+            s.position += corner;
+        }
+        corner.x += extent.x;
+        row = row.max(extent.y);
+        layer = layer.max(extent.z);
+    }
+    [side, side, (corner.z + layer).max(1)]
 }
 
 pub(super) struct Layout {
@@ -115,6 +225,7 @@ impl Layout {
     pub(super) fn new(solids: &[Solid], quality: Quality, grid: Grid) -> Self {
         let intervals = if quality == Quality::Quick { 4 } else { 8 };
         let mut bins = Bins::new(grid.volume);
+        let mut cuts = vec![false; grid.volume.cells().z as usize];
         for (i, s) in solids.iter().enumerate() {
             if s.hi.z < 0. {
                 continue;
@@ -127,6 +238,10 @@ impl Layout {
                     continue;
                 }
                 min.z = s.hi.z - REACH;
+                // The artificial cutoff through a solid can break continuity.
+                if let Some(cut) = cuts.get_mut(grid.volume.cell(min).z as usize) {
+                    *cut = true;
+                }
             }
             grid.volume.visit(min, s.hi + REACH, |id| {
                 let p = grid.volume.origin_of(id) + CELL * 0.5;
@@ -146,9 +261,6 @@ impl Layout {
         }
         let mut slots = Vec::with_capacity(bins.rows.len());
         let mut used = 0;
-        // A common row width is a multiple of both 5 and 9 (or 3 and 5 in
-        // preview). Coarse cells therefore use no empty fine-texel padding.
-        let side = if intervals == 8 { 180 } else { 120 };
         for (cell, nearby) in bins.rows {
             let origin = grid.volume.origin_of(cell);
             let near_launch = starts
@@ -168,27 +280,19 @@ impl Layout {
                 origin,
                 nearby,
                 intervals: n,
-                position: UVec3::ZERO,
+                position: UVec3::MAX,
+                skip: UVec3::ZERO,
+                cut_below: cuts
+                    .get(grid.volume.cell(origin).z as usize)
+                    .copied()
+                    .unwrap_or_default(),
             });
             used += ((n + 1) as usize).pow(3);
         }
-        let mut depth: u32 = 0;
-        for n in [intervals, intervals / 2] {
-            let edge = n + 1;
-            let row = side / edge;
-            let start = depth.div_ceil(edge);
-            let mut used = 0;
-            for slot in slots.iter_mut().filter(|s| s.intervals == n) {
-                slot.position =
-                    UVec3::new(used % row, (used / row) % row, start + used / (row * row));
-                used += 1;
-            }
-            if used > 0 {
-                depth = (start + used.div_ceil(row * row)) * edge;
-            }
-        }
+        let dims = arrange(&mut slots, &bins.map, grid.volume.cells(), intervals);
+        slots.sort_unstable_by_key(|s| s.cell);
         Self {
-            dims: [side, side, depth.max(1)],
+            dims,
             slots,
             intervals,
             used,
@@ -198,9 +302,9 @@ impl Layout {
     pub(super) fn write_table(&self, atlas: &mut [u8]) {
         for slot in &self.slots {
             if let Some(pixel) = atlas.as_chunks_mut::<4>().0.get_mut(slot.cell) {
-                *pixel = slot.position.extend(slot.intervals).to_array().map(|n| {
-                    u8::try_from(n).unwrap_or_else(|_| unreachable!("brick address overflow"))
-                });
+                let UVec3 { x, y, z } = slot.position;
+                assert!(x < 256 && y < 256 && z < 2048);
+                *pixel = (x | (y << 8) | (z << 16) | (slot.intervals << 28)).to_le_bytes();
             }
         }
     }
@@ -216,7 +320,9 @@ impl Layout {
         let panels = super::partitions::Partitions::new(grid.volume, solids);
         let terrain = matches!(
             grid.place,
-            crate::world::Place::Appelbacken | crate::world::Place::Skaret
+            crate::world::Place::Appelbacken
+                | crate::world::Place::Skaret
+                | crate::world::Place::Solgapet
         );
         for slot in &self.slots {
             let origin = slot.origin;
@@ -224,7 +330,9 @@ impl Layout {
             let edge = n + 1;
             let spacing = CELL / n as f32;
             let bin = &slot.nearby;
-            let base = slot.position * edge;
+            let base = slot.position;
+            // Tests independently recompute both sides of every shared face.
+            let skip = if cfg!(test) { UVec3::ZERO } else { slot.skip };
             // Evaluate the topography once per column, not once per texel.
             let mut heights = [0_f32; 81];
             if terrain {
@@ -235,14 +343,14 @@ impl Layout {
                 }
             }
             let min = base.x + width * (base.y + height * base.z);
-            for z in 0..edge {
-                for y in 0..edge {
+            for z in skip.z..edge {
+                for y in skip.y..edge {
                     let row = (min + width * (y + height * z)) as usize;
                     let Some(dst) = tex.as_chunks_mut::<4>().0.get_mut(row..row + edge as usize)
                     else {
                         continue;
                     };
-                    for (x, pixel) in (0..).zip(dst) {
+                    for (x, pixel) in (0..).zip(dst).skip(skip.x as usize) {
                         let p = origin + UVec3::new(x, y, z).as_vec3() * spacing;
                         let mut delta = Vec4::ZERO;
                         if terrain && let Some(&height) = heights.get((x + y * edge) as usize) {
@@ -275,7 +383,12 @@ impl Layout {
                                 delta += (s.color * incoming * 0.16).extend(0.35) * visibility;
                             }
                         }
-                        *pixel = pack(delta.truncate() * 2., delta.w / (1. + delta.w));
+                        let value = pack(delta.truncate() * 2., delta.w / (1. + delta.w));
+                        #[cfg(test)]
+                        if UVec3::new(x, y, z).cmplt(slot.skip).any() {
+                            assert_eq!(*pixel, value, "shared brick face at {p}");
+                        }
+                        *pixel = value;
                     }
                 }
             }

@@ -46,5 +46,5 @@ fn shafts(ray:vec3f,d:f32,base:vec3f)->vec3f{
     let phase=0.46+1.52*forward*forward*forward;
     let thickness=flight.dust.w*flight.air.x*flight.volume.w;
     let attenuation=exp(-0.25*thickness*through);
-    return base*attenuation+flight.key.rgb*(phase*(1.-exp(-thickness*path)))+vec3f(0.18,0.24,0.31)*(1.-attenuation);
+    return base*attenuation+flight.key.rgb*(phase*(1.-exp(-thickness*path)))+flight.ambient.rgb*vec3f(0.18,0.24,0.31)*(1.-attenuation);
 }

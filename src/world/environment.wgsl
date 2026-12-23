@@ -6,7 +6,7 @@ fn capture_diffuse(p:vec3f,n:vec3f,swatch:vec3f) -> vec3f {
     let gi=textureSampleLevel(irradiance,linear_filter,coord,0.);
     let b=textureSampleLevel(bent,linear_filter,coord,0.);
     let weight=field_weight(coord.xy)*(1.-smoothstep(0.9,1.,coord.z));
-    let indirect=transport_light(gi,b,n,weight);
+    let indirect=transport_light(gi,b,n,weight)+electric(p+0.16*n);
     return swatch*(indirect+flight.key.rgb*(sunlight*1.72));
 }
 
@@ -14,22 +14,22 @@ fn capture_diffuse(p:vec3f,n:vec3f,swatch:vec3f) -> vec3f {
 fn capture_surface(s: Surface) -> @location(0) vec4f {
     let base=linear_rgb(s.color.rgb);
     let diffuse=capture_diffuse(s.point,normalize(s.normal),base);
-    return vec4f(select(diffuse,base*2.7,s.color.w==2. || s.color.w==16.),1.);
+    return vec4f(select(diffuse,mix(diffuse,base*2.7,abs(flight.ambient.w)),s.color.w==2. || s.color.w==16.),1.);
 }
 
 @fragment
 fn capture_ground(s:Field) -> @location(0) vec4f {
     let tint=soil_tint(s.tint.rgb,s.normal_silt.w*0.68);
     let terrain=capture_diffuse(s.point,normalize(s.normal_silt.xyz),linear_rgb(tint));
-    return vec4f(mix(vec3f(0.032,0.121,0.166),terrain,smoothstep(-0.2,0.,s.point.z)),1.);
+    return vec4f(mix(flight.ambient.rgb*vec3f(0.032,0.121,0.166),terrain,smoothstep(-0.2,0.,s.point.z)),1.);
 }
 
 @fragment
 fn capture_background(s:Background) -> @location(0) vec4f {
     let ray=normalize(s.ray);
     let env=textureSampleLevel(dome,linear_filter,ray,0.).rgb;
-    let sea=select(vec3f(0.026,0.11,0.28),vec3f(0.032,0.121,0.166),flight.location.x!=0.);
-    return vec4f(mix(sea,env,smoothstep(-0.15,0.,ray.z)),1.);
+    let sea=select(vec3f(0.026,0.11,0.28),vec3f(0.032,0.121,0.166),regional_scene());
+    return vec4f(mix(flight.ambient.rgb*sea,env,smoothstep(-0.15,0.,ray.z)),1.);
 }
 
 struct Mip {
@@ -80,14 +80,14 @@ struct ReflectionIndex {
 }
 @group(0) @binding(18) var<uniform> regions:ReflectionIndex;
 
-fn local_probe(p:vec3f,r:vec3f,id:u32,lod:f32) -> vec4f {
+fn local_probe(p:vec3f,r:vec3f,inv_ray:vec3f,id:u32,lod:f32) -> vec4f {
     let scope=regions.probes[id];
     let delta=p-scope.eye.xyz;
     let box=scope.half_size.xyz;
     let metric=abs(delta)/box;
     let weight=1.-smoothstep(0.72,1.,max(max(metric.x,metric.y),metric.z));
     if weight<=0. {return vec4f(0.);}
-    let t=(box-sign(r)*delta)/max(abs(r),vec3f(1e-5));
+    let t=(box-sign(r)*delta)*inv_ray;
     let corrected=delta+r*max(min(min(t.x,t.y),t.z),0.05);
     return vec4f(textureSampleLevel(local_env,linear_filter,corrected,id,lod).rgb,1.)*weight;
 }
@@ -102,11 +102,12 @@ fn radiance(p:vec3f,r:vec3f,rough:f32) -> vec3f {
         let k=cell.x+24u*(cell.y+24u*cell.z);
         var mask=(regions.masks[k>>3u][(k>>1u)&3u]>>((k&1u)*16u))&4095u;
         if mask!=0u {
-            sum=local_probe(p,r,countTrailingZeros(mask),lod);
+            let inv_ray=1./max(abs(r),vec3f(1e-5));
+            sum=local_probe(p,r,inv_ray,countTrailingZeros(mask),lod);
             mask=mask&(mask-1u);
             if mask==0u && sum.w>=1. {return sum.rgb;}
             while mask!=0u {
-                sum+=local_probe(p,r,countTrailingZeros(mask),lod);
+                sum+=local_probe(p,r,inv_ray,countTrailingZeros(mask),lod);
                 mask=mask&(mask-1u);
             }
             if sum.w>=1. {return sum.rgb/sum.w;}

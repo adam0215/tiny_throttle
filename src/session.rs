@@ -296,7 +296,11 @@ impl Session {
             .previous
             .blend(Pose::from(&self.quad), self.clock.alpha());
         let camera = self.settings.camera;
-        if !self.started {
+        let preview = self
+            .menu
+            .as_ref()
+            .is_some_and(|m| m.page == crate::menu::Page::Weather);
+        if !self.started && !preview {
             let lens = crate::camera::Camera {
                 tilt: 0.,
                 fov: 51.,
@@ -387,7 +391,7 @@ mod tests {
     }
 
     #[test]
-    fn select_three_worlds_and_return_to_saved_blueprint() {
+    fn select_all_worlds_and_return_to_saved_blueprint() {
         use controls::DOWN;
         let mut s = Session::new(Settings {
             spawn: Some(([5., 6., 3.], 0.)),
@@ -397,6 +401,7 @@ mod tests {
             crate::world::Place::Varvet,
             crate::world::Place::Appelbacken,
             crate::world::Place::Skaret,
+            crate::world::Place::Solgapet,
         ] {
             key(&mut s, DOWN);
             key(&mut s, A);

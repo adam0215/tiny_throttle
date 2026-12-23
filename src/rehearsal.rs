@@ -14,7 +14,7 @@ use frottle_flight::{Course, Input};
 use glam::{Quat, Vec3};
 use std::time::{Duration, Instant};
 use tiny_throttle::world::{
-    Place, StudioSettings,
+    Place, StudioSettings, TimeOfDay,
     bake_data::{self, Quality},
 };
 
@@ -50,7 +50,8 @@ pub(super) fn window_input(
             Place::Varvet => 0,
             Place::Appelbacken => 1,
             Place::Skaret => 2,
-            Place::Blueprint => 3,
+            Place::Solgapet => 3,
+            Place::Blueprint => 4,
         };
         let next = (menu.page == Page::Home && menu.selected == 0)
             || (menu.page == Page::Worlds && menu.selected < row);
@@ -183,7 +184,10 @@ fn bake_settings(args: &[String]) -> Result<(Quality, StudioSettings), Error> {
 
 pub(super) fn prewarm() -> Result<(), Error> {
     let args: Vec<_> = std::env::args().skip(2).collect();
-    let (quality, settings) = bake_settings(&args)?;
+    let (quality, mut settings) = bake_settings(&args)?;
+    if args.len() < 2 {
+        settings = settings.at_time(TimeOfDay::AFTERNOON);
+    }
     let [first, hot] = bake_data::prewarm(quality, settings)?;
     println!(
         "CPU lighting and materials · sun {}° / {}° · {first}",
@@ -214,7 +218,16 @@ fn settings() -> Result<StudioSettings, Error> {
             max,
         )
     };
-    let defaults = locations::selected()?.lighting();
+    let time = match std::env::var("TT_HOUR") {
+        Ok(value) => value
+            .parse()
+            .ok()
+            .and_then(TimeOfDay::new)
+            .ok_or("TT_HOUR expects a decimal hour from 0 to 24")?,
+        Err(std::env::VarError::NotPresent) => TimeOfDay::AFTERNOON,
+        Err(e) => return Err(e.into()),
+    };
+    let defaults = locations::selected()?.lighting().at_time(time);
     let selected = StudioSettings {
         reflection: read("TT_REFLECTION", defaults.reflection, 2)?,
         water_quality: read("TT_WATER", defaults.water_quality, 2)?,
@@ -290,6 +303,9 @@ pub(super) fn run(benchmark: bool) -> Result<(), Error> {
     let view = target.create_view(&Default::default());
     gpu_ready(&instance, &renderer.queue, startup);
     let mut s = flight_session(settings.place);
+    if let Some(time) = settings.time {
+        s.settings.hour = time.hour();
+    }
     if !benchmark && let Some(menu) = &s.menu {
         renderer
             .hud
@@ -306,6 +322,16 @@ pub(super) fn run(benchmark: bool) -> Result<(), Error> {
         s.menu = Some(rates);
         renderer.render(&world, &mut s, &view, STEP);
         capture(&instance, &renderer, &target, "target/rates.png")?;
+        let weather = crate::menu::Menu {
+            page: crate::menu::Page::Weather,
+            ..Default::default()
+        };
+        renderer
+            .hud
+            .menu(&renderer.queue, weather.panel(s.settings, false))?;
+        s.menu = Some(weather);
+        renderer.render(&world, &mut s, &view, STEP);
+        capture(&instance, &renderer, &target, "target/time-of-day.png")?;
         s.menu = Some(crate::menu::Menu::default());
     }
     let mut samples = Vec::with_capacity(SAMPLES * runs);
@@ -407,6 +433,93 @@ mod tests {
     use super::*;
 
     #[test]
+    #[ignore = "requires Metal"]
+    fn daylight_changes_in_place_and_returns_to_the_same_view() -> Result<(), Error> {
+        let instance = wgpu::Instance::default();
+        let adapter = pollster::block_on(instance.request_adapter(&Default::default()))?;
+        let place = Place::Skaret;
+        let settings = StudioSettings {
+            mode: StudioSettings::WORLD_ONLY,
+            ..place.lighting().at_time(TimeOfDay::AFTERNOON)
+        };
+        let (r, mut world) = Renderer::offscreen(&adapter, FORMAT, [WIDTH, HEIGHT], settings)?;
+        let surface = target(&r.device);
+        let view = surface.create_view(&Default::default());
+        let camera = locations::camera(locations::shot(place, "street")?, 4.);
+        let render = |world: &crate::world::World, camera: &crate::world::View| {
+            let mut encoder = r.device.create_command_encoder(&Default::default());
+            world.draw(&r.queue, &mut encoder, &view, camera);
+            r.queue.submit([encoder.finish()]);
+            tiny_throttle::readback::rgba(&instance, &r.device, &r.queue, &surface)
+        };
+        let day = render(&world, &camera)?;
+        let mean = |pixels: &[u8]| {
+            pixels
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|px| u64::from(px[1]))
+                .sum::<u64>()
+                / (u64::from(WIDTH) * u64::from(HEIGHT))
+        };
+        for hour in [18., 0., 15.5] {
+            let start = Instant::now();
+            let time = TimeOfDay::new(hour).ok_or("invalid hour")?;
+            world.preview_time(&r.device, &r.queue, time);
+            let preview = render(&world, &camera)?;
+            let preview_time = start.elapsed();
+            let start = Instant::now();
+            world.set_time(&r.device, &r.queue, time);
+            let submit = start.elapsed();
+            assert_eq!(world.time(), Some(time));
+            let image = render(&world, &camera)?;
+            eprintln!(
+                "{hour} h, preview {preview_time:?}, submit {submit:?}, complete {:?}, green {}",
+                start.elapsed(),
+                mean(&image)
+            );
+            assert!(mean(&preview).abs_diff(mean(&image)) < 14);
+            if hour == 0. {
+                assert!(mean(&image) > 5 && mean(&image) < mean(&day) * 3 / 4);
+                assert!(
+                    image
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .any(|[r, g, b, _]| *r > 190 && r > g && g > b)
+                );
+                // Sight along the key's bearing over the water. Its projected
+                // position must agree with the bright part of the lunar disc.
+                let moon = settings.at_time(time).light_direction();
+                let eye = Vec3::new(-61., -66., 2.1);
+                let aim = eye + moon.with_z(0.24);
+                let coast = locations::camera(("moon", eye.into(), aim.into(), 0.93), 4.);
+                let sky = render(&world, &coast)?;
+                let projected = coast.vp.project_point3(eye + moon);
+                let row = (0..HEIGHT)
+                    .find(|&y| (y as f32 - (1. - projected.y) * 0.5 * HEIGHT as f32).abs() <= 0.5)
+                    .ok_or("moon outside frame")? as usize;
+                let start = (row * WIDTH as usize + WIDTH as usize / 2) * 4;
+                frottle_workers::write_capture("target/skaret-moon.png", WIDTH, HEIGHT, &sky)?;
+                assert!(
+                    sky.get(start).is_some_and(|&r| r > 170),
+                    "missing lunar disc"
+                );
+            }
+            if time == TimeOfDay::AFTERNOON {
+                assert!(day == image, "repeated hour changed the image");
+            }
+            frottle_workers::write_capture(
+                &format!("target/skaret-{hour}.png"),
+                WIDTH,
+                HEIGHT,
+                &image,
+            )?;
+        }
+        Ok(())
+    }
+
+    #[test]
     #[ignore = "requires Metal and Rune"]
     fn menu_changes_worlds_on_one_device_without_advancing_during_loading() -> Result<(), Error> {
         let instance = wgpu::Instance::default();
@@ -414,13 +527,17 @@ mod tests {
         let mut r = Renderer::new(&adapter, FORMAT, [WIDTH, HEIGHT])?;
         let surface = target(&r.device);
         let view = surface.create_view(&Default::default());
-        let mut session = Session::new(Settings::default());
-        let mut world = r.depart(Place::Blueprint)?.finish();
+        let mut session = Session::new(Settings {
+            hour: 21.25,
+            ..Settings::default()
+        });
+        let mut world = r.depart(session.settings)?.finish();
 
         for place in [
             Place::Varvet,
             Place::Appelbacken,
             Place::Skaret,
+            Place::Solgapet,
             Place::Blueprint,
         ] {
             session.pause(None);
@@ -436,7 +553,7 @@ mod tests {
             assert_eq!(session.settings.place(), place);
             drop(world);
 
-            let loading = r.depart(place)?;
+            let loading = r.depart(session.settings)?;
             r.loading(&view, Duration::ZERO);
             let first = tiny_throttle::readback::rgba(&instance, &r.device, &r.queue, &surface)?;
             assert!(
@@ -463,6 +580,7 @@ mod tests {
                 "only the dots move, {changed} pixels changed"
             );
             world = loading.finish();
+            assert_eq!(world.time(), Some(session.settings.time()));
             assert_eq!(world.place(), place);
             assert!(session.menu.is_some());
             assert_eq!(session.quad.elapsed_s(), 0.);
@@ -515,6 +633,72 @@ mod tests {
         assert_eq!(laps(Some("10"))?, 10);
         assert!(laps(Some("0")).is_err());
         assert!(laps(Some("121")).is_err());
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "CPU timing on loaded courses, run in isolation"]
+    fn profile_flight_cpu() -> Result<(), Error> {
+        for place in Place::ALL {
+            let site = crate::world::TestSite::for_place(place);
+            let course = site.course();
+            let flat = course
+                .parts
+                .chunks(16)
+                .enumerate()
+                .map(|(i, parts)| frottle_flight::Cell::cover(i * 16, parts))
+                .collect::<Vec<_>>();
+            let reference = Course {
+                cells: &flat,
+                ..course
+            };
+            // Reverse the order halfway through. Compare the same physical
+            // trajectory outside the timed sections, including warmup.
+            let mut poses = Vec::with_capacity(WARMUP + SAMPLES);
+            for (method, course) in [
+                ("flat", reference),
+                ("tree", course),
+                ("tree", course),
+                ("flat", reference),
+            ] {
+                let mut simulation = Vec::with_capacity(6 * SAMPLES);
+                let mut camera = Vec::with_capacity(6 * SAMPLES);
+                for _ in 0..6 {
+                    let mut session = flight_session(place);
+                    for frame in 0..WARMUP + SAMPLES {
+                        let start = Instant::now();
+                        fly(&mut session, frame, course)?;
+                        let updated = Instant::now();
+                        std::hint::black_box(session.view(
+                            WIDTH as f32 / HEIGHT as f32,
+                            course,
+                            STEP.as_secs_f32(),
+                        ));
+                        let viewed = Instant::now();
+                        let pose = (session.quad.position_m(), session.quad.orientation_xyzw());
+                        if let Some(expected) = poses.get(frame) {
+                            assert_eq!(&pose, expected, "{place:?} frame {frame}");
+                        } else {
+                            poses.push(pose);
+                        }
+                        if frame >= WARMUP {
+                            simulation.push(updated - start);
+                            camera.push(viewed - updated);
+                        }
+                    }
+                }
+                for (name, mut samples) in [
+                    ("pilot and simulation", simulation),
+                    ("camera and acoustics", camera),
+                ] {
+                    samples.sort_unstable();
+                    let n = samples.len();
+                    let mean = samples.iter().sum::<Duration>().as_secs_f64() * 1e6 / n as f64;
+                    let p95 = samples.get(n * 95 / 100 - 1).ok_or("Missing samples")?;
+                    println!("{place:?} {method} {name} mean {mean:.2} µs, p95 {p95:?}, n={n}");
+                }
+            }
+        }
         Ok(())
     }
 

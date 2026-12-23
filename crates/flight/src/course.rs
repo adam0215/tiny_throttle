@@ -84,8 +84,13 @@ impl Fixture {
 pub struct Cell {
     min: Vec3,
     max: Vec3,
-    start: usize,
-    end: usize,
+    contents: Contents,
+}
+
+#[derive(Clone, Copy)]
+enum Contents {
+    Children(usize),
+    Parts(usize, usize),
 }
 
 impl Cell {
@@ -99,9 +104,26 @@ impl Cell {
         Self {
             min,
             max,
-            start,
-            end: start.saturating_add(parts.len()),
+            contents: Contents::Parts(start, start.saturating_add(parts.len())),
         }
+    }
+
+    /// Store each parent immediately before its leaves. A miss skips the
+    /// entire run without a stack. Keep the fixture order for equal-time hits.
+    pub fn partition(parts: &[Fixture]) -> impl Iterator<Item = Self> + '_ {
+        const LEAF: usize = 8;
+        const RUN: usize = LEAF * 16;
+        parts.chunks(RUN).enumerate().flat_map(|(i, run)| {
+            let first = i * RUN;
+            let mut parent = Self::cover(first, run);
+            let leaves = run.chunks(LEAF);
+            parent.contents = Contents::Children(leaves.len());
+            core::iter::once(parent).chain(
+                leaves
+                    .enumerate()
+                    .map(move |(j, leaf)| Self::cover(first + j * LEAF, leaf)),
+            )
+        })
     }
 }
 
@@ -285,12 +307,20 @@ impl<'a> Course<'a> {
         if self.cells.is_empty() {
             scan(self.parts);
         } else {
-            for cell in self.cells {
-                if cell.min.cmple(high).all()
-                    && cell.max.cmpge(low).all()
-                    && let Some(items) = self.parts.get(cell.start..cell.end)
-                {
-                    scan(items);
+            let mut cells = self.cells.iter();
+            while let Some(cell) = cells.next() {
+                let overlaps = cell.min.cmple(high).all() && cell.max.cmpge(low).all();
+                match cell.contents {
+                    Contents::Children(n) => {
+                        if !overlaps {
+                            cells = cells.as_slice().get(n..).unwrap_or_default().iter();
+                        }
+                    }
+                    Contents::Parts(start, end) => {
+                        if overlaps && let Some(items) = self.parts.get(start..end) {
+                            scan(items);
+                        }
+                    }
                 }
             }
         }
@@ -300,6 +330,46 @@ impl<'a> Course<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn indexed_queries_preserve_linear_order_and_touching_faces() -> Result<(), &'static str> {
+        let mut parts =
+            [Fixture::new([0.; 3], [2.; 3], Quat::IDENTITY.into(), false).ok_or("fixture")?; 291];
+        for (i, part) in parts.iter_mut().enumerate() {
+            let p = Vec3::new(i as f32 * 2., (i % 5) as f32, 0.);
+            part.origin += p;
+            part.min += p;
+            part.max += p;
+        }
+        let mut storage = [Cell::cover(0, &[]); 64];
+        let mut count = 0;
+        for (dst, cell) in storage.iter_mut().zip(Cell::partition(&parts)) {
+            *dst = cell;
+            count += 1;
+        }
+        let linear = Course {
+            parts: &parts,
+            ..Course::default()
+        };
+        let indexed = Course {
+            cells: storage.get(..count).ok_or("storage")?,
+            ..linear
+        };
+        for x in [-1., 15., 255., 511., 581., 583.] {
+            for span in [0., 1., 17., 600.] {
+                let query = |course: Course<'_>| {
+                    let mut hits = [0.; 291];
+                    let mut out = hits.iter_mut();
+                    course.nearby(Vec3::new(x, -1., -1.), Vec3::new(x + span, 3., 1.), |f| {
+                        *out.next().unwrap_or_else(|| unreachable!()) = f.origin.x + 1.;
+                    });
+                    hits
+                };
+                assert_eq!(query(indexed), query(linear));
+            }
+        }
+        Ok(())
+    }
 
     #[test]
     fn outside_the_sampled_grid_only_unclamped_axes_keep_their_slope() -> Result<(), &'static str> {

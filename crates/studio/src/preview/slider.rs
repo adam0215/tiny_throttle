@@ -48,7 +48,7 @@ pub(crate) fn horizontal_limit(place: tiny_throttle::world::Place) -> f32 {
     match place {
         Place::Blueprint => 100.,
         Place::Appelbacken => 512.,
-        Place::Varvet | Place::Skaret => 256.,
+        Place::Varvet | Place::Skaret | Place::Solgapet => 256.,
     }
 }
 
@@ -132,18 +132,19 @@ impl Slider {
                 120.,
                 " m",
             ),
+            // Natural spans such as Solgapet's arch exceed 40 m across.
             Width => (
                 "Width",
                 p.placement.selected_mut()?.bounds.get_mut(3)?,
                 0.005,
-                40.,
+                60.,
                 " m",
             ),
             Depth => (
                 "Depth",
                 p.placement.selected_mut()?.bounds.get_mut(4)?,
                 0.005,
-                40.,
+                60.,
                 " m",
             ),
             Height => (

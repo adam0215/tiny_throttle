@@ -18,11 +18,18 @@ pub(in crate::world) struct Coverage {
 
 impl Coverage {
     pub(super) fn build(site: &Site, settings: Settings) -> Self {
-        let open = settings.channel.is_none();
+        let open = site.place.sea();
         let height = settings.level;
         let mut patches = Vec::new();
         if !open {
             const STEP: usize = 8;
+            // Keep a full cell around all possible crests. Dry washes can
+            // run only a few decimetres above a lake for hundreds of metres.
+            let trough = if settings.channel.is_some() {
+                -1.
+            } else {
+                -frottle_flight::WaterField::MAX_RISE_M
+            };
             let grid = Site::GRID;
             let origin = 0.5 * (grid - 1) as f32;
             for y in (0..grid - 1).step_by(STEP) {
@@ -32,7 +39,7 @@ impl Coverage {
                         site.shore
                             .cells
                             .get(start..=start + STEP)
-                            .is_some_and(|row| row.iter().any(|c| c.depth_m > -1.))
+                            .is_some_and(|row| row.iter().any(|c| c.depth_m > trough))
                     });
                     if wet {
                         let half = site.pitch * (STEP as f32 * 0.5 + 1.);
@@ -92,6 +99,24 @@ impl Coverage {
 mod tests {
     use super::*;
     use glam::{Vec3, camera::rh::view};
+
+    #[test]
+    fn lake_coverage_stops_before_the_dry_wash() {
+        use crate::world::{Place, blueprint::Scene};
+
+        let place = Place::Solgapet;
+        let site = Site::build(&Scene::at(place));
+        let settings = place.water().unwrap_or_else(|| unreachable!());
+        let lake = Coverage::build(&site, settings);
+        let covered = |xy: Vec2| {
+            lake.patches
+                .iter()
+                .any(|p| (p.centre - xy).abs().max_element() <= p.half)
+        };
+        assert!(!lake.open);
+        assert!(covered(Vec2::new(4., 0.)));
+        assert!(!covered(Vec2::new(-75., 0.)));
+    }
 
     #[test]
     fn horizon_is_independent_of_camera_bank() {

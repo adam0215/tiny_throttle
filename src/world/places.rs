@@ -1,5 +1,5 @@
 //! Shared identity for saved launches, rehearsals, Studio and the Metal renderer.
-use super::{Paint, Quat, Scene, Vec3, appelbacken, skaret, varvet};
+use super::{Paint, Quat, Scene, Vec3, appelbacken, skaret, solgapet, varvet};
 use frottle_flight::{Cell, Course, Fixture, HeightField, Obstacle};
 
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
@@ -10,14 +10,16 @@ pub enum Place {
     Varvet,
     Appelbacken,
     Skaret,
+    Solgapet,
 }
 
 impl Place {
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 5] = [
         Self::Blueprint,
         Self::Varvet,
         Self::Appelbacken,
         Self::Skaret,
+        Self::Solgapet,
     ];
 
     pub fn shots(self) -> &'static [crate::world::Shot] {
@@ -121,6 +123,7 @@ impl Place {
                 ),
                 ("splash", [94.42, -0.57, 10.77], [96., 0., 10.], 0.63),
             ],
+            Place::Solgapet => solgapet::SHOTS,
             Place::Skaret => &[
                 ("pier", [-66., -3., 2.7], [-24., 2., 3.], 0.96),
                 ("piles", [-48., 0., 0.66], [-23., 0., 0.65], 1.17),
@@ -268,6 +271,7 @@ impl Place {
             Self::Varvet => "Varvet",
             Self::Appelbacken => "Äppelbacken",
             Self::Skaret => "Skäret",
+            Self::Solgapet => "Solgapet",
         }
     }
     pub const fn slug(self) -> &'static str {
@@ -276,6 +280,7 @@ impl Place {
             Self::Varvet => "varvet",
             Self::Appelbacken => "appelbacken",
             Self::Skaret => "skaret",
+            Self::Solgapet => "solgapet",
         }
     }
     pub const fn starts(self) -> [[f32; 3]; 3] {
@@ -284,6 +289,7 @@ impl Place {
             Self::Varvet => varvet::STARTS,
             Self::Appelbacken => appelbacken::STARTS,
             Self::Skaret => skaret::STARTS,
+            Self::Solgapet => solgapet::STARTS,
         }
     }
 
@@ -302,6 +308,7 @@ impl Place {
             Self::Varvet => ["Quay", "Assembly hall", "Dry dock"],
             Self::Appelbacken => ["Barn", "Orchard", "Circuit"],
             Self::Skaret => ["Private pier", "Promenade", "Village"],
+            Self::Solgapet => ["Sun arch", "Spring", "High pass"],
         }
     }
 
@@ -311,6 +318,7 @@ impl Place {
             Self::Varvet => varvet::PROBES,
             Self::Appelbacken => appelbacken::PROBES,
             Self::Skaret => skaret::PROBES,
+            Self::Solgapet => solgapet::PROBES,
         }
     }
     /// Centre, elevation and width of a continuous sun receiver, in metres.
@@ -319,7 +327,7 @@ impl Place {
         match self {
             Self::Blueprint => [16., 0., 0., 192.],
             Self::Varvet => [-12., 6., varvet::STARTS[0][2], 192.],
-            Self::Appelbacken | Self::Skaret => [0.; 4],
+            Self::Appelbacken | Self::Skaret | Self::Solgapet => [0.; 4],
         }
     }
 
@@ -333,13 +341,26 @@ impl Place {
             Self::Varvet => (318., 14., 4160., 0.51, 1.08),
             Self::Appelbacken => (140., 18., 4400., 0.36, 1.09),
             Self::Skaret => (320., 25., 5100., 0.42, 1.09),
+            Self::Solgapet => (234., 36., 5300., 0.72, 1.12),
         };
         s
     }
+    pub(in crate::world) fn sea(self) -> bool {
+        matches!(self, Self::Varvet | Self::Skaret)
+    }
+
     pub(in crate::world) fn water(self) -> Option<crate::world::water::Settings> {
         use crate::world::water::Settings;
         match self {
             Self::Blueprint => None,
+            Self::Solgapet => Some(Settings {
+                level: 3.65,
+                wind: 0.34,
+                drift: [-0.08, 0.015],
+                wet_deck: None,
+                channel: None,
+                body: [0.008, 0.24, 0.20],
+            }),
             Self::Varvet => Some(Settings {
                 level: 0.,
                 wind: 0.72,
@@ -371,6 +392,7 @@ impl Place {
     pub(in crate::world) fn airborne(self) -> ([f32; 4], [f32; 3]) {
         match self {
             Self::Blueprint => ([0.; 4], [0.; 3]),
+            Self::Solgapet => ([-49., 0., 9., 0.012], [12., 13., 7.]),
             Self::Varvet => ([8., 20., 20., 0.0155], [48., 20., 13.]),
             Self::Appelbacken => ([12., 0., 30., 0.020], [16., 8., 6.]),
             Self::Skaret => ([0., 0., 0.85, 0.004], [72., 5., 0.82]),
@@ -381,7 +403,7 @@ impl Place {
         match self {
             Self::Appelbacken => 2.,
             Self::Varvet => 1.5,
-            Self::Blueprint | Self::Skaret => 1.,
+            Self::Blueprint | Self::Skaret | Self::Solgapet => 1.,
         }
     }
 
@@ -412,6 +434,7 @@ impl Place {
     pub fn ground(self, x: f32, y: f32) -> f32 {
         match self {
             Self::Skaret => skaret::ground(x, y),
+            Self::Solgapet => solgapet::ground(x, y),
             Self::Appelbacken => appelbacken::ground(x, y),
             Self::Varvet => varvet::ground(x, y),
             Self::Blueprint => 0.,
@@ -422,6 +445,7 @@ impl Place {
         match self {
             Self::Appelbacken => appelbacken::biome(x, y),
             Self::Skaret => skaret::biome(x, y),
+            Self::Solgapet => solgapet::biome(x, y),
             Self::Varvet => varvet::biome(x, y),
             Self::Blueprint => [0.; 4],
         }
@@ -439,6 +463,7 @@ impl Scene {
             Place::Varvet => varvet::build(&mut scene),
             Place::Appelbacken => appelbacken::build(&mut scene),
             Place::Skaret => skaret::build(&mut scene),
+            Place::Solgapet => solgapet::build(&mut scene),
         }
         scene
     }
@@ -519,7 +544,13 @@ impl Scene {
         self.batch.bough(center, size, q, paint);
     }
 
-    fn fixture(&mut self, c: Vec3, size: Vec3, q: Quat, cylinder: bool) {
+    pub(in crate::world::blueprint) fn fixture(
+        &mut self,
+        c: Vec3,
+        size: Vec3,
+        q: Quat,
+        cylinder: bool,
+    ) {
         let Some(fixture) = Fixture::new(c.into(), size.into(), q.into(), cylinder) else {
             unreachable!("invalid authored collider {c} {size} {q}")
         };
@@ -565,14 +596,10 @@ impl Site {
                 .to_array();
             (x, y, z)
         });
-        let cells = parts
-            .chunks(16)
-            .enumerate()
-            .map(|(i, group)| Cell::cover(i * 16, group))
-            .collect();
+        let cells = Cell::partition(&parts).collect();
         let pitch = place.pitch();
         let mut heights = Vec::new();
-        if matches!(place, Place::Varvet | Place::Appelbacken | Place::Skaret) {
+        if place != Place::Blueprint {
             heights.reserve_exact(Self::GRID * Self::GRID);
             for y in -256i16..=256 {
                 for x in -256i16..=256 {
@@ -607,7 +634,7 @@ impl Site {
             water: self.place.water().and_then(|s| {
                 frottle_flight::WaterField::new(&self.shore.cells, Self::GRID, self.pitch, s.level)
             }),
-            sea: matches!(self.place, Place::Skaret | Place::Varvet),
+            sea: self.place.sea(),
         }
     }
 }

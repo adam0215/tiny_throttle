@@ -29,6 +29,8 @@ struct Flight {
     volume:vec4f,
     skylight:array<vec4f,4>,
     wind:vec4f,
+    ambient:vec4f, // diffuse colour and lamp power
+    solar:vec4f,   // true sun direction and night weight
 }
 
 @group(0) @binding(0) var<uniform> flight: Flight;
@@ -39,9 +41,10 @@ fn choices()->vec4u {
     return select(PRESET,flight.switches,LIVE);
 }
 
-fn regional_scene()->bool{
-    return select(REGIONAL,flight.location.x>0.,LIVE);
-}
+fn place_id()->f32{return select(PLACE,flight.location.x,LIVE);}
+fn regional_scene()->bool{return place_id()>0.;}
+fn wet_deck()->bool{return select(WET_DECK,flight.water.w> -90.,LIVE);}
+fn softness()->f32{return select(flight.air.z,1.,UNIT_SOFTNESS);}
 
 fn display(color: vec3f) -> vec4f {
     let c = saturate(color);
@@ -92,7 +95,7 @@ fn shadow(i: Instance) -> @builtin(position) vec4f {
     let size = vec3f(length(m[0]),length(m[1]),length(m[2]));
     // Architectural glass filters skylight. Opaque frame members retain
     // their shadows. Panes still have physical collision surfaces.
-    if i.color.w==29. || (flight.location.x>0. && i.color.w==15.) {return vec4f(0.,0.,2.,1.);}
+    if i.color.w==29. || (regional_scene() && i.color.w==15.) {return vec4f(0.,0.,2.,1.);}
     return flight.light * vec4f(m*vec4f(position(i,size),1.), 1.);
 }
 
@@ -197,15 +200,15 @@ fn room_mist(ray:vec3f,d:f32)->f32{
 }
 
 fn airlight(ray:vec3f)->vec3f{
-    let gold=(1.-smoothstep(0.08,0.58,flight.sun.z))*(0.13+0.87*pow(saturate(dot(ray,flight.sun.xyz)),2.));
-    return mix(vec3f(0.53,0.68,0.84),vec3f(1.18,0.72,0.42),gold);
+    let gold=(1.-smoothstep(0.08,0.58,flight.solar.z))*(1.-flight.solar.w)*(0.13+0.87*pow(saturate(dot(ray,flight.solar.xyz)),2.));
+    return flight.ambient.rgb*mix(vec3f(0.53,0.68,0.84),vec3f(1.18,0.72,0.42),gold);
 }
 
 // The three open decks are the only places where the camera can fly
 // through alternating sunlight and shade. Reuse the static sun atlas there.
 fn mist(color:vec3f,ray:vec3f,d:f32)->vec3f{
     var haze=airlight(ray);
-    if flight.location.x>0. {
+    if regional_scene() {
         var transmitted=mix(color,haze,room_mist(ray,d));
         if flight.dust.w*flight.volume.w>0. {
             transmitted=shafts(ray,d,transmitted);
@@ -308,7 +311,7 @@ fn paint(s:Surface)->@location(0) vec4f{
     var indirect=vec3f(0.4,0.52,0.67)+n.z*0.18;
     if !sample_mode {
         sun=direct_shadow(s.point,face_n);
-        indirect=static_bounce(s,face_n,n);
+        indirect=static_bounce(s,face_n,n)+electric(s.point+face_n*0.12);
         indirect*=0.68+0.32*smoothstep(0.,0.36,s.point.z);
     }
     if choices().y!=0u && choices().y!=7u {
@@ -317,7 +320,7 @@ fn paint(s:Surface)->@location(0) vec4f{
     var lit=shade(s.point,n,-ray,base,rough,metal,coat,0.74*f32(brush),indirect,sun);
     if id==2u {
         let edge_light=smoothstep(0.,0.018,border);
-        lit=base*(1.55+0.75*edge_light)+lit*0.13;
+        lit=mix(lit,base*(1.55+0.75*edge_light)+lit*0.13,abs(flight.ambient.w));
     }
     if glass {
         // Thin tinted cover over an opaque fixture. Use transmitted probe
@@ -328,7 +331,7 @@ fn paint(s:Surface)->@location(0) vec4f{
     }
     if id==12u {
         let thickness=smoothstep(0.,0.028,border);
-        lit=lit*0.21+base*(0.81+1.06*thickness+0.33*saturate(dot(n,-ray)));
+        lit=mix(lit,lit*0.21+base*(0.81+1.06*thickness+0.33*saturate(dot(n,-ray))),abs(flight.ambient.w));
     }
     if id==9u {lit+=base*flight.key.rgb*(sun*beads(-ray)*1.45);}
     return output_light(mist(lit,ray,dist));
@@ -456,8 +459,8 @@ fn ground(p:vec2f,aa:vec2f,ray:vec3f,distance:f32,dx:vec2f,dy:vec2f) -> vec3f {
     let gi=mix(vec4f(0.,0.,0.,1.),light,field_weight(uv)*flight.air.y);
     let gap=flight.body[3].xyz-vec3f(p,0.);
     let contact=select(0.,0.48*saturate(1.-dot(gap,gap)*24.),choices().x==0u);
-    let indirect=(vec3f(0.39,0.54,0.76)*(0.29+0.71*gi.a)+gi.rgb*1.36)*(1.-contact);
     let point=vec3f(p,0.);
+    let indirect=(flight.ambient.rgb*(vec3f(0.39,0.54,0.76)*(0.29+0.71*gi.a)+gi.rgb*1.36)+electric(point))*(1.-contact);
     let sun=floor_shadow(point,uv);
     let decal=floor_decal(p,dx,dy);
     let bump=decal.xy+(grain.xy-0.5)*0.047+(broad.xy-0.5)*0.009;
@@ -470,7 +473,7 @@ fn ground(p:vec2f,aa:vec2f,ray:vec3f,distance:f32,dx:vec2f,dy:vec2f) -> vec3f {
         return inspect_surface(point,base,n,rough,indirect,sun,distance>45.).rgb;
     }
     let metal=select(0.,flight.texture.x,edit);
-    let lit=shade(point,n,-ray,base,rough,metal,0.34,0.,indirect,sun)+runway(p,-ray)
+    let lit=shade(point,n,-ray,base,rough,metal,0.34,0.,indirect,sun)+abs(flight.ambient.w)*runway(p,-ray)
         +flight.key.rgb*(paint*sun*beads(-ray));
     return mist(lit,ray,distance);
 }
@@ -504,6 +507,23 @@ fn dusk(ray: vec3f) -> vec3f {
     return c;
 }
 
+// A sphere lit 28 degrees off-axis gives a waxing gibbous phase.
+// Keep the limb analytic at flight resolution, independent of cube texels.
+fn moon(ray:vec3f,sky:vec3f,delta:f32)->vec3f {
+    let axis=flight.sun.xyz;
+    let rise=smoothstep(0.01,0.10,axis.z);
+    if delta>0.015 || rise==0. {return sky;}
+    let east=normalize(cross(vec3f(0.,0.,1.),axis));
+    let uv=vec2f(dot(ray,east),dot(ray,cross(axis,east)))/0.013;
+    let z=sqrt(saturate(1.-dot(uv,uv)));
+    let incidence=dot(vec3f(uv,z),vec3f(0.455,0.114,0.883));
+    let maria=noise(uv*3.4+4.2)+noise(uv*9.1)*0.42+noise(uv*22.3)*0.18;
+    let albedo=1.48-0.64*smoothstep(0.48,1.09,maria);
+    let lit=albedo*smoothstep(-0.025,0.11,incidence)*(0.66+0.52*saturate(incidence));
+    let disc=vec3f(0.017,0.028,0.05)+vec3f(0.87,0.92,1.)*lit;
+    return mix(sky,disc,rise*(1.-smoothstep(0.0124,0.0136,delta)));
+}
+
 @fragment
 fn landscape(i:Background) -> @location(0) vec4f {
     // The studio passes screen coordinates so the backdrop stays still while orbiting.
@@ -524,7 +544,8 @@ fn landscape(i:Background) -> @location(0) vec4f {
     if ray.z>=0. {
         let sky=textureSampleLevel(dome,linear_filter,ray,0.).rgb;
         let delta=length(ray-flight.sun.xyz);
-        if flight.location.x>0. {
+        if flight.solar.z<0. {return output_light(moon(ray,sky,delta));}
+        if regional_scene() {
             // The halo is in the captured radiance. Keep only the 0.53°
             // solar disc analytic so it stays sharp through a camera roll.
             let disc=1.-smoothstep(0.0038,0.0055,delta);
@@ -533,7 +554,7 @@ fn landscape(i:Background) -> @location(0) vec4f {
         return output_light(sky+flight.key.rgb*(10.*(1.-smoothstep(0.008,0.010,delta))+0.79*exp(-26.*delta)));
     }
     if flight.effects.y>0. {return vec4f(0.);}
-    if flight.location.x>0. {return output_light(airlight(ray));}
+    if regional_scene() {return output_light(airlight(ray));}
     if distance>800. { return output_light(airlight(ray)); }
     return output_light(ground(p,aa,ray,distance,dx,dy));
 }

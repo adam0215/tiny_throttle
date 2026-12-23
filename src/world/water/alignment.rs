@@ -8,14 +8,29 @@ use wgpu::{util::DeviceExt, *};
 const SIDE: u32 = 128;
 const SAMPLE: &str = "
 @fragment fn gauge(@builtin(position) pixel:vec4f) -> @location(0) f32 {
-    let ij=vec2u(pixel.xy)/vec2u(6u,1u);
-    let component=u32(pixel.x)%6u;
+    let ij=vec2u(pixel.xy)/vec2u(8u,1u);
+    let component=u32(pixel.x)%8u;
     let xy=(vec2f(ij*4u)-vec2f(255.6875,254.3125))*flight.water.y;
     let t=f32((ij.x*3u+ij.y*7u)%23u)*0.28125;
     if component<3u {return local_train(xy,t)[component];}
     let node=(vec2f(ij*4u)-256.)*flight.water.y;
     let field=textureLoad(ground_light,vec2i(ij*4u)+vec2i(513,0),0);
-    return water_marks(node,t,field)[component-3u];
+    let marks=water_marks(node,t,field);
+    if component<6u {return marks[component-3u];}
+    if component==6u {
+        let footprint=vec2f(ij)*0.007;
+        let waves=wave_packet(node,t,field,footprint,footprint.yx,mat3x2f());
+        return length(waves[1].xyz-train(node,t,field));
+    }
+    // Compare the shortcut with the full expression across the wet front.
+    let z=f32((ij.y*19u+ij.x*7u)%101u)*0.012-0.5;
+    let wick=select(0.16,0.94,ij.x%2u==0u);
+    let grain=f32(ij.y)*0.01-0.19;
+    let contact=0.018+0.061*field.x+0.03*grain;
+    let capillary=0.05+wick*(0.211+0.154*field.x)+0.117*grain;
+    let high=max(marks.x,max(marks.y-0.011,marks.z-0.027));
+    let full=1.-vec2f(smoothstep(contact,contact+0.044,z-high),smoothstep(0.018,capillary,z-high*0.49));
+    return length(full-wet_front(node,z,t,field,wick,grain));
 }";
 
 #[test]
@@ -27,9 +42,9 @@ fn near_water_matches_flight_height_and_normal() -> Result<(), Box<dyn std::erro
     let shader = World::shader(&device, None, &format!("{EMBEDDED}\n{SAMPLE}"));
     let format = TextureFormat::R32Float;
     let program = pipeline(&device, &shader, "reduce", Some(("gauge", format)), None);
-    let pixels = texture(&device, SIDE * 6, SIDE, format, 1, TextureUsages::COPY_SRC);
+    let pixels = texture(&device, SIDE * 8, SIDE, format, 1, TextureUsages::COPY_SRC);
     let mut worst = 0_f32;
-    for place in [Place::Skaret, Place::Varvet, Place::Appelbacken] {
+    for place in Place::ALL.into_iter().filter(|p| p.water().is_some()) {
         let scene = TestSite::for_place(place);
         let water = scene.course().water.ok_or("missing water")?;
         let mut frame = Uniforms::zeroed();
@@ -69,8 +84,8 @@ fn near_water_matches_flight_height_and_normal() -> Result<(), Box<dyn std::erro
         }
         queue.submit([encoder.finish()]);
         let data = crate::readback::rgba(&instance, &device, &queue, pixels.texture())?;
-        let mut peak = [0_f32; 6];
-        for (index, record) in (0u32..).zip(data.as_chunks::<24>().0) {
+        let mut peak = [0_f32; 8];
+        for (index, record) in (0u32..).zip(data.as_chunks::<32>().0) {
             let col = index % SIDE;
             let row = index / SIDE;
             let x = ((col * 4) as f32 - 255.6875) * frame.water[1];
@@ -89,6 +104,8 @@ fn near_water_matches_flight_height_and_normal() -> Result<(), Box<dyn std::erro
                 marks[0],
                 marks[1],
                 marks[2],
+                0.,
+                0.,
             ];
             for ((bytes, reference), limit) in
                 record.as_chunks::<4>().0.iter().zip(values).zip(&mut peak)
@@ -99,7 +116,7 @@ fn near_water_matches_flight_height_and_normal() -> Result<(), Box<dyn std::erro
                 worst = worst.max(error);
             }
         }
-        eprintln!("{place:?} maximum errors dx, dy, height, water marks {peak:?}");
+        eprintln!("{place:?} maximum errors dx, dy, height, marks, crest, film {peak:?}");
     }
     assert!(worst < 0.00015);
     Ok(())

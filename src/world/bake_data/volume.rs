@@ -18,7 +18,7 @@ impl Volume {
             Place::Blueprint => (-80., -96., 192., 48.),
             Place::Varvet => (-208., -208., 416., 80.),
             Place::Appelbacken => (-400., -400., 800., 96.),
-            Place::Skaret => (-208., -208., 416., 80.),
+            Place::Skaret | Place::Solgapet => (-208., -208., 416., 80.),
         };
         Self {
             origin: Vec3::new(x, y, 0.),

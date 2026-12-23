@@ -155,12 +155,12 @@ fn finish(s: Surface) -> @location(0) vec4f {
         let rough=clamp(sqrt(soft),0.12,0.92);
         let metallic=select(f32(metal),flight.texture.x,swatch);
         let coat=select(0.,0.74,kind==1. || clear || prop || optic);
-        let sun=static_shadow(s.point,n,flight.air.z);
+        let sun=static_shadow(s.point,n,softness());
         let rgb=shade(s.point,n,v,linear_rgb(base),rough,metallic,coat,
-                      select(0.,0.65,kind==9.),bounce(s.point,n),sun);
+                      select(0.,0.65,kind==9.),bounce(s.point,n)+electric(s.point),sun);
         if clear {
             let film=fresnel(dot(v,n),vec3f(0.12)).x;
-            return vec4f(rgb+vec3f(0.02,0.06,0.13),min(0.85,film+0.33*length(rgb)));
+            return vec4f(rgb+flight.ambient.rgb*vec3f(0.02,0.06,0.13),min(0.85,film+0.33*length(rgb)));
         }
         return vec4f(rgb,opacity);
     }

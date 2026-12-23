@@ -7,8 +7,10 @@ use std::time::Instant;
 pub(crate) fn selected() -> Result<Place, Error> {
     match std::env::var("TT_WORLD") {
         Ok(name) => Place::named(&name).ok_or_else(|| {
-            format!("Unknown world {name:?}. Choose blueprint, varvet, appelbacken or skaret.")
-                .into()
+            format!(
+                "Unknown world {name:?}. Choose blueprint, varvet, appelbacken, skaret or solgapet."
+            )
+            .into()
         }),
         Err(std::env::VarError::NotPresent) => Ok(Place::Blueprint),
         Err(e) => Err(e.into()),

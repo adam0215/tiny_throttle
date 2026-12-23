@@ -15,5 +15,7 @@ In layer order, each pair holds sRGB albedo and ambient occlusion, then tangent 
 - [cobblestone floor 05](https://polyhaven.com/a/cobblestone_floor_05)
 - [concrete floor 02](https://polyhaven.com/a/concrete_floor_02)
 - [forrest ground 01](https://polyhaven.com/a/forrest_ground_01)
+- [Red Sand](https://polyhaven.com/a/red_sand)
+- [Cliff Side](https://polyhaven.com/a/cliff_side)
 
 Flight and Studio read the included arrays directly. To rebuild with Python, Pillow, NumPy and astcenc 5.7.1, export the 1K JPG diffuse, OpenGL normal, ARM and displacement maps as `{asset}_{diff,nor_gl,arm,disp}.jpg` under a local folder. Run `scripts/pack-surfaces FOLDER --encoder PATH_TO_ASTCENC`. Changed surfaces are compressed separately. The 64-pixel fallback uses the same mip chain.

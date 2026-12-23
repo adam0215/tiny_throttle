@@ -4,9 +4,9 @@ use wgpu::{
     *,
 };
 
-const LAYERS: u32 = 24;
-const BLOCKS: &[u8; 8_389_632] = include_bytes!("scans/coast.blocks");
-const FALLBACK: &[u8; 524_256] = include_bytes!("scans/coast.rgba");
+const LAYERS: u32 = 28;
+const BLOCKS: &[u8; 9_787_904] = include_bytes!("scans/coast.blocks");
+const FALLBACK: &[u8; 611_632] = include_bytes!("scans/coast.rgba");
 
 pub(super) fn upload(device: &Device, queue: &Queue) -> TextureView {
     let (size, format, bytes): (u32, _, &[u8]) = if device

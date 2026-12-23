@@ -1,6 +1,8 @@
 //! Static geometry and sun visibility are uploaded once. Flight only updates the camera and craft.
 pub mod bake_data;
 mod bloom;
+mod daylight;
+pub use daylight::TimeOfDay;
 mod decals;
 mod environment;
 mod haze;
@@ -50,6 +52,7 @@ shader_files!(
     "craft.wgsl",
     "materials.wgsl",
     "terrain.wgsl",
+    "sandstone.wgsl",
     "bloom.wgsl",
     "penumbra.wgsl",
     "regional.wgsl",
@@ -118,6 +121,8 @@ struct Uniforms {
     volume: [f32; 4],
     skylight: [[f32; 4]; 4],
     wind: [f32; 4],
+    ambient: [f32; 4],
+    solar: [f32; 4],
 }
 
 // Integrate only the elapsed simulation interval. Multiplying the latest RPM
@@ -153,6 +158,8 @@ pub struct World {
     obstacles: Vec<frottle_flight::Obstacle>,
     site: blueprint::Site,
     maps: lighting::Maps,
+    transport: lighting::Transport,
+    scrubbing: bool,
     data: wgpu::BindGroup,
     cast_sun: wgpu::RenderPipeline,
     caster: wgpu::BindGroup,
@@ -231,15 +238,35 @@ impl World {
         } else {
             "alias LightRgb = vec3f;"
         };
-        // Avoid a fragment discard on open water. Studio can change the
-        // water footprint without rebuilding its pipelines.
-        let clip_channel =
-            fixed.is_none() || settings.place.water().is_some_and(|s| s.channel.is_some());
+        // A fixed finish ID lets Metal fold zero metalness into the BRDF.
+        // Derive the mask from the same palette as the live inspector.
+        let mut metals = 0u32;
+        for (i, [_, metal, ..]) in settings.palette().into_iter().enumerate() {
+            if metal != 0. {
+                metals |= 1 << i;
+            }
+        }
+        let water = settings.place.water();
         let variant = format!(
-            "const CLIP_CHANNEL = {clip_channel}; const MIRROR_APERTURE = {}; const LIVE = {}; const REGIONAL = {}; const PRESET = vec4u({}u, {}u, {}u, {}u); const TONE = {}.;",
-            water::APERTURE,
+            "const LIVE = {};
+             const PLACE = {}.;
+             const CLIP_CHANNEL = {};
+             const WET_DECK = {};
+             const WATER_MODE = {}.;
+             const FLOOR_MAP = {};
+             const UNIT_SOFTNESS = {};
+             const MIRROR_APERTURE = {};
+             const METALS = {metals}u;
+             const PRESET = vec4u({}u, {}u, {}u, {}u);
+             const TONE = {}.;",
             fixed.is_none(),
-            settings.place != Place::Blueprint,
+            settings.place as u8,
+            fixed.is_none() || water.is_some() && !settings.place.sea(),
+            water.is_some_and(|s| s.wet_deck.is_some()),
+            settings.water_quality,
+            settings.place.receiver()[3] > 0.,
+            fixed.is_some() && settings.softness == 1.,
+            water::APERTURE,
             settings.mode,
             settings.debug,
             settings.reflection,
@@ -271,7 +298,7 @@ impl World {
         let assets = frottle_workers::bake::prepare(move || {
             let mut scene = source.scene(settings.place);
             scene.place(&placements);
-            let baked = bake_data::for_scene(&scene, settings.sun(), quality, true);
+            let baked = bake_data::for_settings(&scene, settings, quality);
             let wear = decals::bake(&scene);
             let site = blueprint::Site::build(&scene);
             let seeds = meadow::Seeds::bake(&site, &scene);
@@ -326,11 +353,7 @@ impl World {
             probes: settings.place.probes(),
             location: [settings.place as u8 as f32, 0., 0., 0.],
             lamps: blueprint::LAMPS,
-            palette: std::array::from_fn(|i| {
-                let mut m = settings;
-                m.select_material(u32::try_from(i).unwrap_or_default());
-                [m.roughness, m.metallic, 0., 0.]
-            }),
+            palette: settings.palette(),
             prop: [
                 1.,
                 frottle_flight::Freestyle::PROP_RADIUS_M * 1000.,
@@ -387,16 +410,17 @@ impl World {
             material: surfaces::maps(device, queue, &detail),
             sky: None,
         };
-        let data = maps.bind(device, queue, lighting, &baked, &site);
+        let report = baked.report;
+        let (data, transport) = maps.bind(device, queue, lighting, baked, &site);
         let stats = BakeStats {
             elapsed_ms: start.elapsed().as_secs_f32() * 1000.,
-            hits: baked.report.hits + u32::from(hit),
-            stages: baked.report.stages + 1,
+            hits: report.hits + u32::from(hit),
+            stages: report.stages + 1,
         };
         eprintln!(
             "{} {} · {hdr:?} · half RGB {half} · materials cached {hit} · GPU work submitted at {:.1} ms",
             settings.place.name(),
-            baked.report,
+            report,
             stats.elapsed_ms
         );
         let glow = bloom::Chain::new(device, &maps, format, width, height);
@@ -408,6 +432,8 @@ impl World {
             site,
             obstacles: scene.obstacles,
             maps,
+            transport,
+            scrubbing: false,
             data,
             swatch,
             collisions,
@@ -501,6 +527,64 @@ impl World {
         self.lighting.tune(settings);
     }
 
+    pub fn time(&self) -> Option<TimeOfDay> {
+        self.settings.time
+    }
+
+    /// Commit a local hour without reloading geometry, resetting flight or
+    /// baking a new diffuse field for every position of the slider.
+    pub fn set_time(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, time: TimeOfDay) {
+        self.change_time(device, queue, time, false);
+    }
+
+    /// During a gesture use a single global shadow and sky reflection.
+    /// Finish with set_time, even if the last preview has the same hour.
+    pub fn preview_time(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, time: TimeOfDay) {
+        self.change_time(device, queue, time, true);
+    }
+
+    fn change_time(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        time: TimeOfDay,
+        scrub: bool,
+    ) {
+        if self.time() == Some(time) && (!self.scrubbing || scrub) {
+            return;
+        }
+        let manual = self.time().is_none();
+        self.settings.time = Some(time);
+        self.lighting.tune(self.settings);
+        if manual {
+            self.update_scene(
+                device,
+                queue,
+                &self.placements.clone(),
+                self.lighting.probes,
+                self.quality == bake_data::Quality::Quality,
+            );
+            return;
+        }
+        self.scrubbing = scrub;
+        self.lighting.set_sun(self.settings);
+        self.maps
+            .terrain
+            .refresh(device, self.lighting, self.settings.place);
+        self.data = self.maps.relight(
+            device,
+            queue,
+            self.lighting,
+            &self.transport,
+            &self.site,
+            if scrub {
+                lighting::Update::Scrub
+            } else {
+                lighting::Update::Commit
+            },
+        );
+    }
+
     pub fn stats(&self) -> BakeStats {
         self.stats
     }
@@ -529,7 +613,7 @@ impl World {
         } else {
             bake_data::Quality::Quick
         };
-        let data = bake_data::for_scene(&scene, self.settings.sun(), quality, true);
+        let data = bake_data::for_settings(&scene, self.settings, quality);
         if self.revisions.dirty
             || self.placements != placements
             || self.site.place != self.settings.place
@@ -546,17 +630,19 @@ impl World {
             self.obstacles = scene.obstacles;
         }
         self.quality = quality;
+        self.scrubbing = false;
         self.lighting.set_sun(self.settings);
         self.maps
             .terrain
             .refresh(device, self.lighting, self.settings.place);
-        self.data = self
-            .maps
-            .bind(device, queue, self.lighting, &data, &self.site);
+        let report = data.report;
+        (self.data, self.transport) =
+            self.maps
+                .bind(device, queue, self.lighting, data, &self.site);
         self.stats = BakeStats {
             elapsed_ms: start.elapsed().as_secs_f32() * 1000.,
-            hits: data.report.hits,
-            stages: data.report.stages,
+            hits: report.hits,
+            stages: report.stages,
         };
         self.stats
     }
@@ -954,7 +1040,10 @@ fn pipeline(
             compilation_options: Default::default(),
             buffers: if screen || spray || vertex == "ocean" {
                 &[]
-            } else if matches!(vertex, "relief" | "hill_shadow" | "relief_mirror") {
+            } else if matches!(
+                vertex,
+                "relief" | "capture_relief" | "hill_shadow" | "relief_mirror"
+            ) {
                 &earth
             } else if vertex == "ridge" {
                 &hills

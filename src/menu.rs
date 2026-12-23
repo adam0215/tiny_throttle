@@ -1,5 +1,5 @@
 //! Input, limits, labels and slider ranges share one item definition.
-use crate::world::Place;
+use crate::world::{Place, TimeOfDay};
 use crate::{
     camera::Camera,
     controls::{self, Calibration},
@@ -25,6 +25,7 @@ pub(crate) struct Settings {
     pub motors: f32,
     // Keep the original audio volume key in saved settings.
     pub wind: f32,
+    pub hour: f32,
     pub wind_mps: f32,
     pub wind_from_deg: f32,
     pub ambience: f32,
@@ -33,7 +34,19 @@ pub(crate) struct Settings {
     pub spawn: Spawn,
     pub location: u8,
     pub start: u8,
-    pub saved_starts: [Spawn; 4],
+    #[serde(deserialize_with = "load_starts")]
+    pub saved_starts: [Spawn; Place::ALL.len()],
+}
+
+// World IDs are append-only. Preserve positions from shorter save files.
+fn load_starts<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<[Spawn; Place::ALL.len()], D::Error> {
+    let mut starts = [None; Place::ALL.len()];
+    for (slot, saved) in starts.iter_mut().zip(Vec::<Spawn>::deserialize(d)?) {
+        *slot = saved;
+    }
+    Ok(starts)
 }
 
 impl Default for Settings {
@@ -52,6 +65,7 @@ impl Default for Settings {
             fullscreen: false,
             motors: 0.38,
             wind: 0.24,
+            hour: TimeOfDay::AFTERNOON.hour(),
             wind_mps: 0.,
             wind_from_deg: 180.,
             ambience: 0.25,
@@ -60,12 +74,16 @@ impl Default for Settings {
             spawn: None,
             location: 0,
             start: 0,
-            saved_starts: [None; 4],
+            saved_starts: [None; Place::ALL.len()],
         }
     }
 }
 
 impl Settings {
+    pub(crate) fn time(&self) -> TimeOfDay {
+        TimeOfDay::new(self.hour).unwrap_or(TimeOfDay::AFTERNOON)
+    }
+
     pub(crate) fn place(&self) -> Place {
         Place::from_id(self.location)
     }
@@ -184,6 +202,7 @@ enum Parameter {
     Length,
     Fov,
     Motor,
+    Hour,
     WindSpeed,
     WindFrom,
     Wind,
@@ -240,6 +259,7 @@ impl Page {
                 Open(Self::Launch(Place::Varvet)),
                 Open(Self::Launch(Place::Appelbacken)),
                 Open(Self::Launch(Place::Skaret)),
+                Open(Self::Launch(Place::Solgapet)),
                 Open(Self::Launch(Place::Blueprint)),
                 Back,
             ],
@@ -286,7 +306,7 @@ impl Page {
                 ResetSpawn,
                 Back,
             ],
-            Self::Weather => &[Adjust(WindSpeed), Adjust(WindFrom), Back],
+            Self::Weather => &[Adjust(Hour), Adjust(WindSpeed), Adjust(WindFrom), Back],
             Self::Display => &[
                 Toggle(Full),
                 Toggle(Hud),
@@ -323,7 +343,7 @@ impl Page {
             Self::Camera => "Camera",
             Self::Input => "Controller",
             Self::Display => "Display & sound",
-            Self::Weather => "Wind",
+            Self::Weather => "Time & wind",
             Self::Help => "Controls",
             Self::Reset => "Restore defaults?",
         }
@@ -351,6 +371,10 @@ impl Slider<'_> {
             "" => format!("{v:.2}"),
             "m/s" if v == 0. => "Off".into(),
             "m/s" => format!("{v:.1} m/s"),
+            "hour" => {
+                let minutes = (v * 60.).round();
+                format!("{:02.0}:{:02.0}", (minutes / 60.).floor(), minutes % 60.)
+            }
             "bearing" => {
                 let compass = match (v / 45.).round() {
                     1. => "NE",
@@ -408,8 +432,9 @@ impl Parameter {
             Length => ("Arm length", &mut c.distance, 0.5, 5., 0.1, "m"),
             Fov => ("Horizontal FOV", &mut c.fov, 80., 140., 1., "°"),
             Motor => ("Motors", &mut s.motors, 0., 1., 0.05, "%"),
-            WindSpeed => ("Speed", &mut s.wind_mps, 0., 15., 0.5, "m/s"),
-            WindFrom => ("From", &mut s.wind_from_deg, 0., 360., 15., "bearing"),
+            Hour => ("Time of day", &mut s.hour, 0., 24., 0.25, "hour"),
+            WindSpeed => ("Wind speed", &mut s.wind_mps, 0., 15., 0.5, "m/s"),
+            WindFrom => ("Wind from", &mut s.wind_from_deg, 0., 360., 15., "bearing"),
             Wind => ("Airflow", &mut s.wind, 0., 1., 0.05, "%"),
             Ambience => ("Ambience", &mut s.ambience, 0., 1., 0.05, "%"),
             Rumble => ("Vibration", &mut s.rumble, 0., 1., 0.05, "%"),
@@ -518,6 +543,31 @@ impl Menu {
             .get(self.selected)
             .copied()
             .unwrap_or(Back)
+    }
+
+    /// Select on press, then keep the selected slider even outside its row.
+    pub(crate) fn press(&mut self, s: &Settings, point: [f32; 2]) -> (bool, u16) {
+        let Some(row) = Panel::hit(self.page == Page::Home, self.page.items(s).len(), point) else {
+            return (false, 0);
+        };
+        if matches!(self.page.items(s).get(row), Some(Note(..))) {
+            return (false, 0);
+        }
+        self.selected = row;
+        self.message = None;
+        if matches!(self.current(s), Adjust(_)) {
+            return ((-0.05..=1.05).contains(&Panel::slider(point[0])), 0);
+        }
+        (false, controls::A)
+    }
+
+    pub(crate) fn drag(&self, s: &mut Settings, x: f32) {
+        if let Adjust(control) = self.current(s) {
+            let slider = control.bind(s);
+            let steps = Panel::slider(x).clamp(0., 1.) * (slider.max - slider.min) / slider.step;
+            *slider.value =
+                (slider.min + steps.round() * slider.step).clamp(slider.min, slider.max);
+        }
     }
 
     pub(crate) fn panel(&self, mut s: Settings, started: bool) -> Panel {
@@ -660,12 +710,46 @@ mod tests {
     use controls::{A, B, DOWN, LEFT, RIGHT, UP};
 
     #[test]
+    fn daylight_uses_the_same_range_for_pointer_keys_and_saved_settings()
+    -> Result<(), serde::de::value::Error> {
+        let saved = serde::de::value::MapDeserializer::new([("wind", 0.21_f32)].into_iter());
+        let mut settings = Settings::deserialize(saved)?;
+        assert_eq!(settings.time(), TimeOfDay::AFTERNOON);
+        let mut menu = Menu::default();
+        for key in [DOWN, DOWN, A, UP, UP, UP, A, RIGHT] {
+            menu.handle(key, &mut settings, None);
+        }
+        assert_eq!(settings.hour, 15.75);
+        assert_eq!(Hour.bind(&mut settings).row().value, "15:45");
+        menu.handle(DOWN, &mut settings, None);
+        let point = crate::hud::Hud::pointer((1280, 720), 70.4 + 322., 40. + 141.);
+        assert_eq!(menu.press(&settings, point), (true, 0));
+        menu.drag(&mut settings, point[0]);
+        assert_eq!(settings.hour, 12.);
+        menu.drag(&mut settings, -20.);
+        assert_eq!(Hour.bind(&mut settings).row().value, "00:00");
+        menu.drag(&mut settings, 999.);
+        assert_eq!(Hour.bind(&mut settings).row().value, "24:00");
+        menu.handle(LEFT, &mut settings, None);
+        assert_eq!(settings.hour, 23.75);
+        for place in Place::ALL {
+            settings.launch(place, 0);
+            assert_eq!(settings.time().hour(), 23.75);
+        }
+        settings.hour = f32::NAN;
+        settings.validate();
+        assert_eq!(settings.hour, TimeOfDay::AFTERNOON.hour());
+        assert_eq!(settings.wind, 0.21);
+        Ok(())
+    }
+
+    #[test]
     fn old_air_volume_and_wind_controls_are_independent() -> Result<(), serde::de::value::Error> {
         let saved = serde::de::value::MapDeserializer::new([("wind", 0.17_f32)].into_iter());
         let mut settings = Settings::deserialize(saved)?;
         assert_eq!(settings.mean_wind(), [0.; 3]);
         let mut menu = Menu::default();
-        for key in [DOWN, DOWN, A, UP, UP, UP, A, RIGHT, DOWN, LEFT] {
+        for key in [DOWN, DOWN, A, UP, UP, UP, A, DOWN, RIGHT, DOWN, LEFT] {
             menu.handle(key, &mut settings, None);
         }
         assert_eq!(settings.wind, 0.17);

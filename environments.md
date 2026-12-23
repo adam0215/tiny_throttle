@@ -1,6 +1,6 @@
 # Environments
 
-Tiny Throttle's outdoor worlds are fictional places in Sweden. Keep their Swedish names in every language. Let people recognise the landscape through its light, plants, geology, construction and everyday objects. Give a boathouse a tide mark, a workshop a worn threshold and an orchard a path through the grass. Avoid flags and tourist motifs as shortcuts.
+Tiny Throttle’s original outdoor worlds are fictional places in Sweden. Solgapet is an experiment with a desert oasis on Earth. Keep their Swedish names in every language. Let people recognise the landscape through its light, plants, geology, construction and everyday objects. Give a boathouse a tide mark, a workshop a worn threshold and an orchard a path through the grass. Avoid flags and tourist motifs as shortcuts.
 
 ## Design for flight
 
@@ -19,6 +19,8 @@ Tiny Throttle's outdoor worlds are fictional places in Sweden. Keep their Swedis
 **Äppelbacken** is a working farm on rolling ground in southern Sweden. Follow the landscape through an orchard, between old trees, past the farmhouse and through the barn. The winding test road, stream and field edges guide the eye. Early autumn foliage filters the evening light.
 
 **Skäret** is a Bohuslän village on a July evening. Fly from the open archipelago through narrow gaps beneath timber sheds, climb through gardens and lanes, then dive along pink granite to the sea. Water, reflected light, sun-bleached timber and sheltered shadows connect the spaces.
+
+**Solgapet** follows a dry wash through a sandstone arch to a spring. The old banyans, their exposed roots and a solar pumping station mark three heights above the water. Stay low to skim the inlet, climb onto the open inspection deck or dive back from the pass. The transverse arch to the south offers a way out of the basin. Keep the warm mineral bands and cool, wet canopy legible from either direction.
 
 **Blueprint** remains the controlled training and regression environment. Keep its known flight lanes and its visual identity intact.
 

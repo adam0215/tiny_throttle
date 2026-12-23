@@ -9,6 +9,7 @@ mod geology;
 mod places;
 mod planting;
 mod skaret;
+mod solgapet;
 mod varvet;
 pub use places::Place;
 pub(super) use places::Site;
