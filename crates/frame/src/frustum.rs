@@ -3,6 +3,28 @@ use super::{Bounds, CapacityExceeded};
 mod occlusion;
 pub use occlusion::Panel;
 
+// Walk just the planes or blockers that still intersect this cluster.
+#[inline]
+fn selected<T>(items: &[T], mut mask: u8) -> impl Iterator<Item = &T> {
+    core::iter::from_fn(move || {
+        if mask == 0 {
+            return None;
+        }
+        let index = mask.trailing_zeros();
+        mask &= mask.wrapping_sub(1);
+        items.get(index as usize)
+    })
+}
+
+#[inline]
+fn inside([a, b, c, d]: [f32; 4], [x0, y0, z0]: [f32; 3], [x1, y1, z1]: [f32; 3]) -> bool {
+    a * if a >= 0. { x1 } else { x0 }
+        + b * if b >= 0. { y1 } else { y0 }
+        + c * if c >= 0. { z1 } else { z0 }
+        + d
+        >= -0.0001
+}
+
 pub struct Frustum {
     planes: [[f32; 4]; 6],
     eye: [f32; 3],
@@ -74,20 +96,25 @@ impl Frustum {
     }
 
     pub fn intersects(&self, bounds: Bounds) -> bool {
-        self.inside(bounds.min, bounds.max) && !self.screen.hides(bounds)
+        self.planes
+            .iter()
+            .all(|&p| inside(p, bounds.min, bounds.max))
+            && !self.screen.hides(bounds)
     }
 
-    // Test the most positive corner against each plane. Reversing the
-    // endpoints tests the other extreme and proves complete containment.
-    #[inline]
-    fn inside(&self, [x0, y0, z0]: [f32; 3], [x1, y1, z1]: [f32; 3]) -> bool {
-        self.planes.iter().all(|&[a, b, c, d]| {
-            a * if a >= 0. { x1 } else { x0 }
-                + b * if b >= 0. { y1 } else { y0 }
-                + c * if c >= 0. { z1 } else { z0 }
-                + d
-                >= -0.0001
-        })
+    // The most positive corner rejects a whole run. The opposite corner
+    // proves that a plane can be dropped for every member of that run.
+    fn clip_planes(&self, b: Bounds) -> Option<u8> {
+        let mut mask = 0;
+        for (i, &p) in self.planes.iter().enumerate() {
+            if !inside(p, b.min, b.max) {
+                return None;
+            }
+            if !inside(p, b.max, b.min) {
+                mask |= 1 << i;
+            }
+        }
+        Some(mask)
     }
 
     fn distance_squared(&self, bounds: Bounds) -> f32 {
@@ -104,9 +131,8 @@ impl Frustum {
             .sum()
     }
 
-    fn visible(&self, node: &Cluster) -> bool {
+    fn within_range(&self, node: &Cluster) -> bool {
         self.distance_squared(node.bounds) <= self.zoom_squared * node.limit_m * node.limit_m
-            && self.intersects(node.bounds)
     }
 
     /// Coalesce visible cluster runs for immutable secondary views. Unlike
@@ -118,11 +144,12 @@ impl Frustum {
         count: usize,
     ) -> impl Iterator<Item = core::ops::Range<usize>> + 'a {
         let mut remaining = clusters.iter().enumerate();
+        let visible = |node: &Cluster| self.within_range(node) && self.intersects(node.bounds);
         core::iter::from_fn(move || {
-            let (start, _) = remaining.find(|(_, c)| self.visible(c))?;
+            let (start, _) = remaining.find(|(_, c)| visible(c))?;
             let first = start.saturating_mul(Cluster::WIDTH);
             let end = remaining
-                .find(|(_, c)| !self.visible(c))
+                .find(|(_, c)| !visible(c))
                 .map_or(count, |(i, _)| i.saturating_mul(Cluster::WIDTH).min(count));
             (first < end).then_some(first..end)
         })
@@ -164,24 +191,31 @@ impl Frustum {
         let mut slots = output.iter_mut();
         let mut near = 0usize;
         for (cluster, parts) in source {
-            // A whole run can clear all six planes or miss every blocker.
-            // Either proof is reusable for every member, never across views.
-            let (clip, occlusion) = if let Some(node) = cluster {
-                if !self.visible(node) {
+            let tests = if let Some(node) = cluster {
+                if !self.within_range(node) {
                     continue;
                 }
-                let b = node.bounds;
-                (!self.inside(b.max, b.min), self.screen.may_hide(b))
+                let Some(clip) = self.clip_planes(node.bounds) else {
+                    continue;
+                };
+                let Some(blockers) = self.screen.blockers(node.bounds) else {
+                    continue;
+                };
+                Some((clip, blockers))
             } else {
-                (true, true)
+                None
+            };
+            let visible = |b: Bounds| match tests {
+                Some((clip, blockers)) => {
+                    selected(&self.planes, clip).all(|&p| inside(p, b.min, b.max))
+                        && !self.screen.hidden_by(b, blockers)
+                }
+                None => self.intersects(b),
             };
             for item in parts {
                 let b = item.bounds;
                 let d = self.distance_squared(b);
-                if d > self.zoom_squared * item.limit_m * item.limit_m
-                    || (clip && !self.inside(b.min, b.max))
-                    || (occlusion && self.screen.hides(b))
-                {
+                if d > self.zoom_squared * item.limit_m * item.limit_m || !visible(b) {
                     continue;
                 }
                 let slot = if d <= self.zoom_squared * item.detail_m * item.detail_m {
@@ -254,6 +288,37 @@ mod tests {
             min: [1., 0., 0.],
             max: [1., 0., 0.]
         }));
+    }
+
+    #[test]
+    fn partial_cluster_keeps_only_the_crossing_planes_and_blockers() -> Result<(), CapacityExceeded>
+    {
+        let mut f = camera();
+        let panel = |y| {
+            Panel::new([3., y, 0.], [0., 0.5, 0.], [0., 0., 0.5]).unwrap_or_else(|| unreachable!())
+        };
+        f.cover(&[panel(-1.), panel(1.5)]);
+        // The second panel hides the point at y=3 but only grazes the
+        // one at y=4. The last two points cross different clip planes.
+        let parts = [
+            [6., 3., 0.],
+            [6., 4., 0.],
+            [3., 1., 0.],
+            [6., 7., 0.],
+            [6., 5., -7.],
+        ]
+        .map(|p| Part {
+            bounds: Bounds { min: p, max: p },
+            detail_m: 5.,
+            limit_m: 20.,
+            payload: p,
+        });
+        let node = Cluster::build(&parts).next().ok_or(CapacityExceeded)?;
+        let mut out = [[0.; 3]; 5];
+        assert_eq!(f.collect_clustered(&parts, &[node], &mut out)?, [1, 1]);
+        assert_eq!(out[0], [3., 1., 0.]);
+        assert_eq!(out[1], [6., 4., 0.]);
+        Ok(())
     }
 
     #[test]

@@ -162,11 +162,22 @@ impl Screen {
     // For each mask find a separating plane using the opposite support
     // corner. A straddling cluster still needs individual coverage tests.
     #[inline]
-    pub(super) fn may_hide(&self, b: Bounds) -> bool {
-        self.masks
-            .iter()
-            .take(self.count)
-            .any(|s| s.0.iter().all(|face| face.beyond(b.max, b.min)))
+    pub(super) fn blockers(&self, b: Bounds) -> Option<u8> {
+        let mut mask = 0;
+        for (i, shadow) in self.masks.iter().take(self.count).enumerate() {
+            if shadow.0.iter().all(|face| face.beyond(b.max, b.min)) {
+                if shadow.covers(b) {
+                    return None;
+                }
+                mask |= 1 << i;
+            }
+        }
+        Some(mask)
+    }
+
+    #[inline]
+    pub(super) fn hidden_by(&self, b: Bounds, mask: u8) -> bool {
+        super::selected(&self.masks, mask).any(|shadow| shadow.covers(b))
     }
 
     #[inline]

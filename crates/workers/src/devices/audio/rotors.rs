@@ -3,7 +3,27 @@
 //! No unfiltered random samples are mixed into either channel.
 use super::Mix;
 use kira::Frame;
-use std::f32::consts::TAU;
+use std::f32::consts::{FRAC_PI_2, PI, TAU};
+
+// The oscillator already wraps to one turn. Fold it onto [-π/2, π/2]
+// and evaluate cos(x) and sin(x)/x at the same x². Each polynomial
+// interpolates its function at five Chebyshev nodes on [0, (π/2)²].
+fn shaft_sin_cos(phase: f32) -> (f32, f32) {
+    let half = PI - phase;
+    let x = half.abs() - FRAC_PI_2;
+    let t = x * x;
+    let cos = 2.315_241_7e-5_f32
+        .mul_add(t, -0.001_385_362_9)
+        .mul_add(t, 0.041_663_572)
+        .mul_add(t, -0.499_999_05)
+        .mul_add(t, 0.999_999_94);
+    let sinc = 2.605_107_7e-6_f32
+        .mul_add(t, -0.000_198_090_17)
+        .mul_add(t, 0.008_333_05)
+        .mul_add(t, -0.166_666_58)
+        .mul_add(t, 1.);
+    (cos.copysign(half), x * sinc)
+}
 
 #[derive(Default)]
 struct Drift {
@@ -85,7 +105,10 @@ impl Rotors {
             .zip(pan)
         {
             speed += hz * 0.25;
-            *phase = (*phase + TAU * hz * dt) % TAU;
+            *phase += TAU * hz * dt;
+            if *phase >= TAU {
+                *phase %= TAU;
+            }
             let flutter = drift.flutter.sample(dt * (22. + 0.26 * hz), seed);
             // Each blade meets slightly different inflow. Interpolate one
             // pressure value per passage to broaden the blade tone in
@@ -93,7 +116,7 @@ impl Rotors {
             let pressure = drift.passage.sample(dt * 3. * hz, seed);
             // Load colours each blade passage without retuning its shaft.
             // Generate the overtones by recurrence from a single sin/cos pair.
-            let (s, c) = phase.sin_cos();
+            let (s, c) = shaft_sin_cos(*phase);
             let blade = s * (3. - 4. * s * s);
             let blade_cos = c * (4. * c * c - 3.);
             let harmonic = 2. * blade * blade_cos;
@@ -126,6 +149,26 @@ impl Rotors {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shaft_and_blade_tones_track_the_whole_turn() {
+        for i in 0..=u16::MAX {
+            let phase = TAU * (f32::from(i) / f32::from(u16::MAX));
+            let (s, c) = shaft_sin_cos(phase);
+            let (sin, cos) = phase.sin_cos();
+            assert!((s - sin).abs().max((c - cos).abs()) < 4e-7);
+            let blade = s * (3. - 4. * s * s);
+            let blade_cos = c * (4. * c * c - 3.);
+            let angle = f64::from(phase);
+            for (multiple, tone) in [
+                (3., blade),
+                (6., 2. * blade * blade_cos),
+                (9., blade * (3. - 4. * blade * blade)),
+            ] {
+                assert!((f64::from(tone) - (multiple * angle).sin()).abs() < 0.00002);
+            }
+        }
+    }
 
     #[test]
     fn load_changes_the_overtone_balance_at_fixed_rpm() {
