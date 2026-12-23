@@ -65,17 +65,29 @@ impl Settings {
         Place::from_id(self.location)
     }
 
-    pub(crate) fn launch(&mut self, place: Place, start: u8) {
-        if let Some(slot) = self.saved_starts.get_mut(usize::from(self.location)) {
-            *slot = self.spawn;
+    fn saved(&self, place: Place) -> Spawn {
+        if place == self.place() && self.spawn.is_some() {
+            return self.spawn;
         }
+        self.saved_starts.get(place as usize).copied().flatten()
+    }
+
+    pub(crate) fn save_position(&mut self, spawn: Spawn) {
+        self.spawn = spawn;
+        if let Some(slot) = self.saved_starts.get_mut(usize::from(self.location)) {
+            *slot = spawn;
+        }
+    }
+
+    pub(crate) fn launch(&mut self, place: Place, start: u8) {
+        // Older settings only recorded the active spawn. Preserve it when
+        // the pilot flies from a named pad, including in the same world.
+        if self.spawn.is_some() {
+            self.save_position(self.spawn);
+        }
+        self.spawn = self.saved(place);
         self.location = place as u8;
         self.start = start.min(2);
-        self.spawn = self
-            .saved_starts
-            .get(usize::from(self.location))
-            .copied()
-            .flatten();
     }
 
     pub(crate) fn tune(self) -> Tune {
@@ -91,7 +103,7 @@ impl Settings {
 
     pub(crate) fn validate(&mut self) {
         for page in [Page::Rates, Page::Camera, Page::Input, Page::Display] {
-            for item in page.items() {
+            for item in page.items(self) {
                 if let Adjust(control) = item {
                     let slider = control.bind(self);
                     if !slider.value.is_finite() {
@@ -132,6 +144,7 @@ pub(crate) enum Page {
 enum Item {
     Play,
     Depart(u8),
+    Saved,
     Open(Page),
     Quit,
     Defaults,
@@ -193,7 +206,7 @@ use Parameter::*;
 use Switch::*;
 
 impl Page {
-    fn items(self) -> &'static [Item] {
+    fn items(self, s: &Settings) -> &'static [Item] {
         use Axis::{Pitch, Roll, Yaw};
         match self {
             Self::Home => &[
@@ -210,6 +223,9 @@ impl Page {
                 Open(Self::Launch(Place::Blueprint)),
                 Back,
             ],
+            Self::Launch(place) if s.saved(place).is_some() => {
+                &[Depart(0), Depart(1), Depart(2), Saved, Back]
+            }
             Self::Launch(_) => &[Depart(0), Depart(1), Depart(2), Back],
             Self::Settings => &[
                 Open(Self::Rates),
@@ -407,6 +423,7 @@ impl Item {
                 let (name, toggle) = switch.bind(&mut s);
                 (name, if *toggle { "On" } else { "Off" })
             }
+            Saved => ("Saved position", ""),
             Depart(i) => (
                 s.place()
                     .launch_names()
@@ -423,7 +440,7 @@ impl Item {
             Defaults => ("Reset everything", ""),
             ResetSpawn => (
                 "Reset spawn",
-                if s.spawn.is_some() {
+                if s.saved(s.place()).is_some() {
                     "Custom"
                 } else {
                     "Origin"
@@ -455,15 +472,16 @@ pub(crate) struct Menu {
 }
 
 impl Menu {
-    fn current(&self) -> Item {
+    fn current(&self, s: &Settings) -> Item {
         self.page
-            .items()
+            .items(s)
             .get(self.selected)
             .copied()
             .unwrap_or(Back)
     }
 
     pub(crate) fn panel(&self, mut s: Settings, started: bool) -> Panel {
+        let items = self.page.items(&s);
         if let Page::Launch(p) = self.page {
             s.location = p as u8;
         }
@@ -475,19 +493,14 @@ impl Menu {
             },
             home: self.page == Page::Home,
             message: self.message.map(String::from),
-            rows: self
-                .page
-                .items()
-                .iter()
-                .map(|i| i.row(s, started))
-                .collect(),
+            rows: items.iter().map(|i| i.row(s, started)).collect(),
             selected: self.selected,
         }
     }
 
     pub(crate) fn handle(&mut self, key: u16, s: &mut Settings, raw: Option<[f32; 4]>) -> Action {
         use controls::{A, B, DOWN, LEFT, MENU, RIGHT, UP};
-        let n = self.page.items().len();
+        let n = self.page.items(s).len();
         if key == 0 {
             return Action::Stay;
         }
@@ -504,7 +517,7 @@ impl Menu {
         if key & DOWN != 0 {
             self.selected = (self.selected + 1) % n;
         }
-        let item = self.current();
+        let item = self.current(s);
         if key & B != 0 || (key & A != 0 && matches!(item, Back)) {
             if self.page == Page::Home {
                 return Action::Fly;
@@ -517,7 +530,7 @@ impl Menu {
                 }
             };
             self.selected = parent
-                .items()
+                .items(s)
                 .iter()
                 .position(|v| matches!(v, Open(p) if *p == self.page))
                 .unwrap_or_default();
@@ -537,6 +550,12 @@ impl Menu {
                 *value = if confirm { !*value } else { key & RIGHT != 0 };
             }
             Play => return Action::Fly,
+            Saved => {
+                if let Page::Launch(place) = self.page {
+                    s.launch(place, 0);
+                    return Action::Depart;
+                }
+            }
             Depart(index) => {
                 if let Page::Launch(place) = self.page {
                     s.launch(place, index);
@@ -548,7 +567,7 @@ impl Menu {
             Open(p) => {
                 self.page = p;
                 self.selected = if p == Page::Help {
-                    p.items().len() - 1
+                    p.items(s).len() - 1
                 } else {
                     0
                 };
@@ -569,7 +588,7 @@ impl Menu {
                 })
             }
             ResetSpawn => {
-                s.spawn = None;
+                s.save_position(None);
                 self.message = Some("Launch pad restored. Press X to respawn.");
             }
             Back | Note(..) => {}
@@ -597,6 +616,37 @@ mod tests {
     use controls::{A, B, DOWN, LEFT, RIGHT, UP};
 
     #[test]
+    fn named_launch_keeps_saved_start_in_its_own_world() {
+        let custom = Some(([-17., 11., 6.], -0.225));
+        let mut settings = Settings {
+            spawn: custom,
+            ..Settings::default()
+        };
+        let mut menu = Menu {
+            page: Page::Launch(Place::Blueprint),
+            ..Menu::default()
+        };
+        assert!(matches!(
+            menu.handle(A, &mut settings, None),
+            Action::Depart
+        ));
+        assert!(settings.spawn.is_none());
+        settings.launch(Place::Skaret, 1);
+        assert!(settings.spawn.is_none());
+        let rows = menu.panel(settings, true).rows;
+        assert_eq!(rows.get(3).map(|row| row.name), Some("Saved position"));
+        menu.selected = 3;
+        assert!(matches!(
+            menu.handle(A, &mut settings, None),
+            Action::Depart
+        ));
+        assert_eq!(settings.spawn, custom);
+        assert_eq!(settings.place(), Place::Blueprint);
+        menu.page = Page::Launch(Place::Skaret);
+        assert_eq!(menu.panel(settings, true).rows.len(), 4);
+    }
+
+    #[test]
     fn pitch_slider_updates_the_flight_tune_and_display_together() {
         let mut menu = Menu::default();
         let mut settings = Settings::default();
@@ -605,14 +655,17 @@ mod tests {
             menu.handle(key, &mut settings, None);
         }
         assert_eq!(settings.tune().rates, [roll, pitch + 25., yaw]);
-        let row = menu.current().row(settings, true);
+        let row = menu.current(&settings).row(settings, true);
         assert_eq!(row.name, "Pitch");
         assert_eq!(row.value, format!("{:.0}°/s", pitch + 25.));
         for _ in 0..60 {
             menu.handle(LEFT, &mut settings, None);
         }
         assert_eq!(settings.tune().rates, [roll, 300., yaw]);
-        assert_eq!(menu.current().row(settings, true).progress, Some(0.));
+        assert_eq!(
+            menu.current(&settings).row(settings, true).progress,
+            Some(0.)
+        );
     }
 
     #[test]
@@ -630,12 +683,12 @@ mod tests {
             menu.handle(key, &mut settings, None);
         }
         assert!(settings == changed);
-        assert!(matches!(menu.current(), Open(Page::Reset)));
+        assert!(matches!(menu.current(&settings), Open(Page::Reset)));
         for key in [A, B, A, DOWN, A] {
             menu.handle(key, &mut settings, None);
         }
         assert!(settings == Settings::default());
-        assert!(matches!(menu.current(), Play));
+        assert!(matches!(menu.current(&settings), Play));
     }
 
     #[test]
@@ -645,7 +698,7 @@ mod tests {
         for key in [DOWN, DOWN, A, DOWN, DOWN, DOWN, A, UP, UP] {
             menu.handle(key, &mut settings, None);
         }
-        assert_eq!(menu.current().row(settings, true).name, "Ambience");
+        assert_eq!(menu.current(&settings).row(settings, true).name, "Ambience");
         for _ in 0..22 {
             menu.handle(LEFT, &mut settings, None);
         }

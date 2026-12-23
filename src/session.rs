@@ -4,7 +4,7 @@ use crate::{
     menu::{Action, Menu, Settings, quick_camera},
     world::View,
 };
-use frottle_flight::{Clock, Course, Quad};
+use frottle_flight::{Clock, Course, Freestyle, Quad};
 use frottle_workers::{AudioMix, SoundField};
 use glam::Vec3;
 use std::time::Duration;
@@ -139,15 +139,16 @@ impl Session {
         let mut p = pose.position;
         p.z = p.z.max(0.12);
         // Level respawn needs horizontal clearance even when saved while banked.
-        if course.height(p.into()) < 0.043
-            || course.clearance(p.into(), p.into(), 0.043) < 1.
+        let clearance = Freestyle::HEIGHT_TO_GROUND_M - 0.002;
+        if course.height(p.into()) < clearance
+            || course.clearance(p.into(), p.into(), clearance) < 1.
             || [Vec3::X, Vec3::Y, Vec3::NEG_X, Vec3::NEG_Y]
                 .into_iter()
                 .any(|d| course.clearance(p.into(), (p + d * 0.2).into(), 0.035) < 1.)
         {
             self.notice = Some(("Move clear of obstacles", 1.5));
         } else {
-            self.settings.spawn = Some((p.into(), pose.yaw()));
+            self.settings.save_position(Some((p.into(), pose.yaw())));
             self.notice = Some(("Spawn saved", 1.5));
         }
     }
