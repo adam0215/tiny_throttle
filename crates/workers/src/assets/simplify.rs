@@ -7,6 +7,11 @@ use super::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 
+mod outline;
+mod shell;
+use outline::{Grid, same_outline};
+use shell::Shell;
+
 #[derive(Clone, Copy)]
 pub(super) struct Corner {
     pub p: Triple,
@@ -18,15 +23,14 @@ pub(super) struct Source {
     pub faces: Vec<[Corner; 3]>,
 }
 
+// A glTF mirror can produce -0.0. Canonicalize it before using float
+// bits as spatial keys to keep adjacent faces welded on the mirror plane.
 fn cell(p: Triple, pitch: f32) -> [u32; 3] {
-    p.map(|x| (x / pitch).floor().to_bits())
+    p.map(|x| ((x / pitch).floor() + 0.).to_bits())
 }
 
-fn key(p: Triple, n: Triple, pitch: f32) -> ([u32; 3], [u32; 3]) {
-    (
-        cell(p, pitch),
-        n.map(|x| ((x + 1.) * 1.5).round().to_bits()),
-    )
+fn key(p: Triple, n: Triple, grid: &Grid) -> ([u32; 3], [u32; 3]) {
+    (grid.key(p), n.map(|x| ((x + 1.) * 1.5).round().to_bits()))
 }
 
 /// Area-weighted high-resolution samples. A long narrow triangle has little
@@ -48,150 +52,93 @@ impl Average {
     }
 }
 
-/// A sparse map of the original object's occupied shell. Sampling from
-/// the shaded hemisphere gives soft creases around small attachments and
-/// a directional detail normal on the simplified mesh at no runtime cost.
-struct Shell {
-    points: BTreeMap<[u32; 3], Average>,
-    pitch: f32,
-}
-
-impl Shell {
-    fn new(source: &[Source], pitch: f32) -> Self {
-        let mut points = BTreeMap::<_, Average>::new();
-        for [a, b, c] in source.iter().flat_map(|group| &group.faces) {
-            let ab = sub(b.p, a.p);
-            let ac = sub(c.p, a.p);
-            let n = cross(ab, ac);
-            let area = dot(n, n).sqrt();
-            if area <= 1e-12 {
-                continue;
-            }
-            let longest = dot(ab, ab).max(dot(ac, ac)).sqrt();
-            // The common case is a small fraction of a cell. Larger faces
-            // receive an interior grid in addition to the three corners.
-            let resolution = (1_u16..=12)
-                .find(|&r| f32::from(r) * pitch >= longest)
-                .unwrap_or(12);
-            let triangle = f32::from(resolution);
-            let weight = area / ((triangle + 1.) * (triangle + 2.) * 0.5);
-            for u in 0..=resolution {
-                for v in 0..=(resolution - u) {
-                    let p = add(
-                        add(a.p, ab.map(|x| x * f32::from(u) / triangle)),
-                        ac.map(|x| x * f32::from(v) / triangle),
-                    );
-                    points.entry(cell(p, pitch)).or_default().append(p, weight);
-                }
-            }
-        }
-        Self { points, pitch }
-    }
-
-    fn ambient(&self, p: Triple, n: Triple) -> f32 {
-        let mut coverage = 0.;
-        let patch = self.pitch * self.pitch;
-        for i in -1_i16..=1 {
-            for j in -1_i16..=1 {
-                for k in -1_i16..=1 {
-                    let probe = add(p, [i, j, k].map(|x| f32::from(x) * self.pitch));
-                    let Some(sample) = self.points.get(&cell(probe, self.pitch)) else {
-                        continue;
-                    };
-                    let r = sub(sample.centroid(), p);
-                    let d2 = dot(r, r);
-                    let facing = (dot(n, r) - self.pitch * 0.055).max(0.);
-                    coverage += facing * sample.weight.min(patch)
-                        / ((d2 + 0.39 * patch) * (d2 + patch * 0.01).sqrt());
-                }
-            }
-        }
-        // Display-referred attenuation. Preserve shadow detail when local
-        // crease darkening combines with baked ambient and direct shadows.
-        0.59 + 0.41 / (1. + coverage * 0.49)
-    }
-}
-
 pub(super) fn build(source: &[Source], size: Triple) -> Result<Vec<Part>, String> {
     let edge = size.into_iter().fold(0., f32::max);
     let shell = Shell::new(source, edge / 46.);
     source
         .iter()
         .map(|g| {
-            let near = reduce(g, edge / 1427., &shell)?;
-            let mut far = reduce(g, edge / 38., &shell)?;
+            let faces = g.faces.iter().map(|face| {
+                face.map(|v| Vertex {
+                    point: v.p,
+                    normal: v.n,
+                    ambient: 1.,
+                })
+            });
+            let near = reduce(faces, &Grid::new(edge / 1427.), Some(&shell))?;
             if near.triangles.is_empty() {
                 return Err("A material group has no visible triangles at physical scale".into());
             }
-            // An entire thin fitting can collapse inside a single coarse cell.
-            // Fall back to the original silhouette for this material alone.
-            if far.triangles.is_empty() {
-                far = reduce(g, edge / 1427., &shell)?;
-            } else if far.triangles.len() > 768
-                && far.triangles.len() * 5 > near.triangles.len() * 3
-            {
-                // Regular pitch, such as a cable winding, can line up with
-                // the default grid and keep almost the entire source mesh.
-                // Try a wider cell only when the projected outline survives.
-                let coarse = reduce(g, edge / 21., &shell)?;
-                if !coarse.triangles.is_empty()
-                    && coarse.triangles.len() * 4 < far.triangles.len() * 3
-                    && same_outline(&near, &coarse, edge / 38.)
-                {
-                    far = coarse;
-                }
-            }
+            let far = distant(&near, edge)?;
             Ok(Part::new(g.paint, near, far))
         })
         .collect()
 }
 
-// Sample the support function along the faces, edges and corners of a box.
-// The projected silhouette may recede by at most one original far cell.
-fn same_outline(reference: &Mesh, candidate: &Mesh, tolerance: f32) -> bool {
-    let support = |mesh: &Mesh, direction| {
-        mesh.vertices
-            .iter()
-            .map(|v| dot(v.point, direction))
-            .fold(f32::NEG_INFINITY, f32::max)
-    };
-    for x in [-1., 0., 1.] {
-        for y in [-1., 0., 1.] {
-            for z in [-1., 0., 1.] {
-                let Some(d) = unit([x, y, z]) else { continue };
-                if (support(reference, d) - support(candidate, d)).abs() > tolerance {
-                    return false;
-                }
-            }
+fn distant(near: &Mesh, edge: f32) -> Result<Mesh, String> {
+    let faces = near.triangles.iter().filter_map(|triangle| {
+        let [a, b, c] = triangle.map(|index| near.vertices.get(usize::from(index)).copied());
+        Some([a?, b?, c?])
+    });
+    let tolerance = edge / 38.;
+    let mut grid = Grid::new(tolerance);
+    let mut far = reduce(faces.clone(), &grid, None)?;
+    // Regular pitch, such as a cable winding, can line up with the
+    // default grid. Accept a wider cell only if its silhouette survives.
+    if far.triangles.len() > 768 && far.triangles.len() * 5 > near.triangles.len() * 3 {
+        let coarse = reduce(faces.clone(), &Grid::new(edge / 21.), None)?;
+        if !coarse.triangles.is_empty()
+            && coarse.triangles.len() * 4 < far.triangles.len() * 3
+            && same_outline(near, &coarse, tolerance)
+        {
+            return Ok(coarse);
         }
     }
-    true
+    for divisions in [2., 4., 8., 16., 32.] {
+        if !grid.refine(near, &far, divisions) {
+            break;
+        }
+        far = reduce(faces.clone(), &grid, None)?;
+    }
+    if !same_outline(near, &far, tolerance) {
+        return Ok(near.clone());
+    }
+    Ok(far)
 }
 
-fn reduce(source: &Source, pitch: f32, shell: &Shell) -> Result<Mesh, String> {
+// Baked visibility belongs to a surface sample. A far centroid can lie
+// inside another fitting, so transfer the near samples with area weights
+// instead of querying the high-resolution shell again at that centroid.
+fn reduce(
+    faces: impl Iterator<Item = [Vertex; 3]> + Clone,
+    grid: &Grid,
+    shell: Option<&Shell>,
+) -> Result<Mesh, String> {
     let mut positions = BTreeMap::<_, Average>::new();
-    let mut normals = BTreeMap::<_, Average>::new();
-    for face in &source.faces {
-        let [a, b, c] = face.map(|v| v.p);
+    let mut normals = BTreeMap::<_, (Average, f32)>::new();
+    for face in faces.clone() {
+        let [a, b, c] = face.map(|v| v.point);
         let n = cross(sub(b, a), sub(c, a));
         let area = dot(n, n).sqrt();
         if area <= 1e-12 {
             continue;
         }
         for v in face {
-            let k = key(v.p, v.n, pitch);
-            positions.entry(k.0).or_default().append(v.p, area);
-            normals.entry(k).or_default().append(v.n, area);
+            let k = key(v.point, v.normal, grid);
+            positions.entry(k.0).or_default().append(v.point, area);
+            let (average, visibility) = normals.entry(k).or_default();
+            average.append(v.normal, area);
+            *visibility += v.ambient * area;
         }
     }
 
     let mut output = Mesh::default();
     let mut shared = BTreeMap::new();
     let mut seen = BTreeSet::new();
-    for face in &source.faces {
-        let [a, b, c] = face.map(|v| v.p);
+    for face in faces {
+        let [a, b, c] = face.map(|v| v.point);
         let old = cross(sub(b, a), sub(c, a));
-        let keys = face.map(|v| key(v.p, v.n, pitch));
+        let keys = face.map(|v| key(v.point, v.normal, grid));
         let [Some(a), Some(b), Some(c)] = keys.map(|k| positions.get(&k.0).map(Average::centroid))
         else {
             continue;
@@ -201,23 +148,37 @@ fn reduce(source: &Source, pitch: f32, shell: &Shell) -> Result<Mesh, String> {
         if dot(old, new) <= 0. {
             continue;
         }
+        let Some(plane) = unit(new) else { continue };
         let mut ids = [0; 3];
         for ((key, p), id) in keys.into_iter().zip([a, b, c]).zip(&mut ids) {
-            if let Some(&known) = shared.get(&key) {
+            let (sample, visibility) = normals.get(&key).ok_or("Missing detail sample")?;
+            let mut normal = unit(sample.centroid()).ok_or("Degenerate detail normal")?;
+            // A narrow triangle can turn almost edge-on after clustering.
+            // Reflect an inverted normal into its new hemisphere. Only that
+            // corner splits, preserving its tangential detail and neighbours.
+            let d = dot(plane, normal);
+            if d < 0. {
+                normal = unit(sub(normal, plane.map(|u| 2. * d * u))).unwrap_or(plane);
+            }
+            let shading = (key.0, normal.map(f32::to_bits));
+            if let Some(&known) = shared.get(&shading) {
                 *id = known;
                 continue;
             }
-            let normal = normals
-                .get(&key)
-                .and_then(|n| unit(n.centroid()))
-                .ok_or("Degenerate detail normal")?;
+            let ambient = shell.map_or_else(
+                || (visibility / sample.weight).clamp(0., 1.),
+                |shell| shell.ambient(p, normal),
+            );
             let next = u16::try_from(output.vertices.len()).map_err(|_| OVERSIZE)?;
+            if next == u16::MAX {
+                return Err(OVERSIZE.into());
+            }
             *id = next;
-            shared.insert(key, next);
+            shared.insert(shading, next);
             output.vertices.push(Vertex {
                 point: p,
                 normal,
-                ambient: shell.ambient(p, normal),
+                ambient,
             });
         }
         let mut fingerprint = ids;
@@ -232,6 +193,96 @@ fn reduce(source: &Source, pitch: f32, shell: &Shell) -> Result<Mesh, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn transferred_normals_stay_on_the_visible_side() -> Result<(), String> {
+        let v = |x, y| Corner {
+            p: [x, y, 0.],
+            n: [0., 0., -1.],
+        };
+        let face = Source {
+            paint: [1.; 4],
+            faces: vec![[v(0., 0.), v(1., 0.), v(0., 1.)]],
+        };
+        let model = build(&[face], [1., 1., 0.001])?;
+        let p = model.first().ok_or("missing triangle")?;
+        assert!(
+            p.near
+                .vertices
+                .iter()
+                .chain(&p.far.vertices)
+                .all(|v| v.normal[2] > 0.)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn large_receivers_do_not_leave_holes_in_baked_occlusion() {
+        let v = |x, y| Corner {
+            p: [x, y, 0.],
+            n: [0., 0., 1.],
+        };
+        let a = v(-5., -5.);
+        let c = v(5., 5.);
+        let wall = Source {
+            paint: [1.; 4],
+            faces: vec![[a, v(5., -5.), c], [a, c, v(-5., 5.)]],
+        };
+        let shell = Shell::new(&[wall], 10. / 46.);
+        for i in -28_i16..=28 {
+            let at = [f32::from(i) * 0.109, 0.39, 0.11];
+            let ambient = shell.ambient(at, [0., 0., -1.]);
+            assert!(ambient < 0.91, "occlusion {ambient} at {at:?}");
+            assert_eq!(shell.ambient(at, [0., 0., 1.]), 1.);
+        }
+    }
+
+    #[test]
+    fn distant_visibility_transfers_from_each_near_face() -> Result<(), String> {
+        let v = |x, y, ambient| Vertex {
+            point: [x, y, 0.],
+            normal: [0., 0., 1.],
+            ambient,
+        };
+        let mut mesh = Mesh::default();
+        for (offset, ambient) in [(0.007, 0.3), (0.012, 0.8)] {
+            mesh.vertices.extend([
+                v(offset, offset, ambient),
+                v(1. + offset, offset, ambient),
+                v(offset, 1. + offset, ambient),
+            ]);
+        }
+        mesh.triangles.extend([[0, 1, 2], [3, 4, 5]]);
+        let far = distant(&mesh, 2.)?;
+        assert_eq!(far.triangles.len(), 1);
+        assert!(far.vertices.iter().all(|v| (v.ambient - 0.55).abs() < 1e-5));
+        Ok(())
+    }
+
+    #[test]
+    fn separate_thin_rail_keeps_its_span_at_distance() -> Result<(), String> {
+        let v = |x, y| Corner {
+            p: [x, y, 0.],
+            n: [0., 0., 1.],
+        };
+        let strip = |x, y, width, height| {
+            let a = v(x, y);
+            let b = v(x + width, y + height);
+            [[a, v(x + width, y), b], [a, b, v(x, y + height)]]
+        };
+        let mut faces = Vec::from(strip(-1., -0.5, 0.45, 1.));
+        faces.extend(strip(0.13, 0.011, 0.87, 0.004));
+        let parts = build(
+            &[Source {
+                paint: [1.; 4],
+                faces,
+            }],
+            [2., 1., 0.001],
+        )?;
+        let p = parts.first().ok_or("missing rail")?;
+        assert!(same_outline(&p.near, &p.far, 2. / 38.));
+        Ok(())
+    }
 
     #[test]
     fn regular_grids_keep_their_span_without_retaining_every_face() -> Result<(), String> {

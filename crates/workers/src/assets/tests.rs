@@ -35,3 +35,29 @@ fn invalid_lengths_nan_and_out_of_range_indices_are_rejected() {
         assert!(Pack::decode(&broken).is_err());
     }
 }
+
+#[test]
+fn atlas_scales_charts_with_geometry_and_preserves_winding() -> Result<(), &'static str> {
+    let v = |x, y| Vertex {
+        point: [x, y, 0.],
+        normal: [0., 0., 1.],
+        ambient: 1.,
+    };
+    let mesh = Mesh {
+        vertices: vec![v(0., 0.), v(1., 0.), v(0., 1.), v(0.1, 0.), v(0., 0.1)],
+        triangles: vec![[0, 1, 2], [0, 3, 4]],
+    };
+    let p = Pack {
+        parts: vec![Part::new([1.; 4], mesh, Mesh::default())],
+        size: [1., 1., 0.001],
+        proxies: vec![],
+    };
+    let atlas = p.atlas(true);
+    let area = |[[ax, ay], [bx, by], [cx, cy]]: [[f32; 2]; 3]| {
+        (bx - ax) * (cy - ay) - (by - ay) * (cx - ax)
+    };
+    let large = area(atlas.uv(0).ok_or("large chart")?);
+    let small = area(atlas.uv(1).ok_or("small chart")?);
+    assert!(large > 4. * small && small > 0.);
+    Ok(())
+}

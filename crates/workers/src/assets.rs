@@ -28,7 +28,7 @@ pub struct Vertex {
     pub ambient: f32,
 }
 
-#[derive(Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Mesh {
     pub vertices: Vec<Vertex>,
     pub triangles: Vec<Triangle>,
@@ -143,55 +143,10 @@ impl Pack {
         }
         Ok(model)
     }
-
-    /// The implicit lightmap UV channel uses one padded, non-overlapping
-    /// chart per triangle. All material parts share the same atlas. A face's
-    /// chart depends only on its absolute triangle index within the LOD.
-    /// This keeps the GPU's indexed shading vertices shared across seams.
-    pub fn atlas(&self, near: bool) -> Atlas {
-        let faces = self
-            .parts
-            .iter()
-            .map(|part| {
-                if near {
-                    part.near.triangles.len()
-                } else {
-                    part.far.triangles.len()
-                }
-            })
-            .sum::<usize>();
-        Atlas {
-            faces,
-            columns: (faces.saturating_sub(1).isqrt() + 1).next_power_of_two(),
-        }
-    }
 }
 
-pub struct Atlas {
-    faces: usize,
-    columns: usize,
-}
-
-impl Atlas {
-    pub fn uv(&self, triangle: usize) -> Option<[[f32; 2]; 3]> {
-        if triangle >= self.faces {
-            return None;
-        }
-        let x = (triangle % self.columns) as f32;
-        let y = (triangle / self.columns) as f32;
-        let pitch = 1. / self.columns as f32;
-        // A one-texel guard band on an eight-texel cell accommodates a
-        // four-tap irradiance filter, including at the outside boundaries.
-        Some(
-            [[0.125, 0.125], [0.875, 0.125], [0.125, 0.875]]
-                .map(|[u, v]| [(x + u) * pitch, (y + v) * pitch]),
-        )
-    }
-
-    pub fn resolution(&self) -> usize {
-        self.columns * 8
-    }
-}
+mod atlas;
+pub use atlas::Atlas;
 
 struct Reader<'a>(&'a [u8]);
 

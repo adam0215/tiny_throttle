@@ -251,14 +251,10 @@ impl Builder {
                 }
                 let reader = prim.reader(|b| self.buffers.get(b.index()).map(Vec::as_slice));
                 let positions = reader.read_positions().ok_or("Missing glTF positions")?;
-                if proxy {
-                    for p in positions {
-                        bounds.extend(p);
-                    }
-                    continue;
-                }
                 let count = u32::try_from(positions.len()).map_err(|_| OVERSIZE)?;
-                let vertices: Vec<_> = positions.map(|p| frame.point(p)).collect();
+                let vertices: Vec<_> = positions
+                    .map(|p| if proxy { p } else { frame.point(p) })
+                    .collect();
                 if vertices
                     .iter()
                     .flatten()
@@ -266,8 +262,26 @@ impl Builder {
                 {
                     return Err("Non-finite or out-of-bounds glTF position".into());
                 }
-                for &p in &vertices {
-                    self.bounds.extend(p);
+                let indices: Vec<_> = reader
+                    .read_indices()
+                    .map(|it| it.into_u32().collect())
+                    .unwrap_or_else(|| (0..count).collect());
+                let (faces, extra) = indices.as_chunks::<3>();
+                self.count += faces.len();
+                if !extra.is_empty() || self.count > MAX_FACES || self.materials.len() > MAX_PARTS {
+                    return Err("Invalid or excessive triangle count".into());
+                }
+                // Separate primitives can share a POSITION accessor. Only
+                // referenced vertices define the local collider and the
+                // assembled mesh bounds used for placement and LOD scale.
+                if proxy {
+                    for &id in &indices {
+                        let p = vertices
+                            .get(id as usize)
+                            .ok_or("Index outside proxy buffer")?;
+                        bounds.extend(*p);
+                    }
+                    continue;
                 }
                 let normals = reader
                     .read_normals()
@@ -281,15 +295,6 @@ impl Builder {
                     .is_some_and(|ns| ns.len() != vertices.len())
                 {
                     return Err("Mismatched normal count".into());
-                }
-                let indices: Vec<_> = reader
-                    .read_indices()
-                    .map(|it| it.into_u32().collect())
-                    .unwrap_or_else(|| (0..count).collect());
-                let (faces, extra) = indices.as_chunks::<3>();
-                self.count += faces.len();
-                if !extra.is_empty() || self.count > MAX_FACES || self.materials.len() > MAX_PARTS {
-                    return Err("Invalid or excessive triangle count".into());
                 }
                 let paint = material(prim.material())?;
                 let source = self
@@ -314,6 +319,9 @@ impl Builder {
                     let Some(flat) = unit(cross(sub(b, a), sub(c, a))) else {
                         continue;
                     };
+                    for p in [a, b, c] {
+                        self.bounds.extend(p);
+                    }
                     let mut triangle = [Corner { p: a, n: flat }; 3];
                     for ((corner, id), p) in triangle.iter_mut().zip(ids).zip([a, b, c]) {
                         corner.p = p;
@@ -511,7 +519,7 @@ mod import_tests {
     use super::*;
 
     fn triangle() -> Vec<u8> {
-        let mut json = br#"{
+        let json = br#"{
             "asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],
             "nodes":[{"translation":[1,2,3],"children":[1,2]},
                      {"mesh":0,"scale":[2,1,-1]},
@@ -523,24 +531,56 @@ mod import_tests {
             "accessors":[{"bufferView":0,"componentType":5126,"count":3,
                 "type":"VEC3","min":[0,0,0],"max":[1,1,1]}]
         }"#.to_vec();
+        glb(
+            json,
+            [0_f32, 0., 0., 1., 0., 0., 0., 1., 1.]
+                .into_iter()
+                .flat_map(f32::to_le_bytes)
+                .collect(),
+        )
+    }
+
+    fn glb(mut json: Vec<u8>, data: Vec<u8>) -> Vec<u8> {
+        let payload = u32::try_from(data.len()).unwrap_or_default();
         while !json.len().is_multiple_of(4) {
             json.push(b' ');
         }
         let mut bytes = b"glTF".to_vec();
         let length = u32::try_from(json.len()).unwrap_or_default();
         bytes.extend(2_u32.to_le_bytes());
-        bytes.extend((length + 64).to_le_bytes());
+        bytes.extend((length + 28 + payload).to_le_bytes());
         bytes.extend(length.to_le_bytes());
         bytes.extend(b"JSON");
         bytes.extend(json);
-        bytes.extend(36_u32.to_le_bytes());
+        bytes.extend(payload.to_le_bytes());
         bytes.extend(b"BIN\0");
-        bytes.extend(
-            [0_f32, 0., 0., 1., 0., 0., 0., 1., 1.]
-                .into_iter()
-                .flat_map(f32::to_le_bytes),
-        );
+        bytes.extend(data);
         bytes
+    }
+
+    #[test]
+    fn unused_positions_do_not_rescale_the_render_mesh_or_its_proxy() -> Result<(), String> {
+        let json = br#"{
+            "asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0,1]}],
+            "nodes":[{"mesh":0},{"mesh":0,"name":"COLLIDER_box_01"}],
+            "meshes":[{"primitives":[{"attributes":{"POSITION":0},"indices":1}]}],
+            "buffers":[{"byteLength":60}],
+            "bufferViews":[{"buffer":0,"byteLength":48},{"buffer":0,"byteOffset":48,"byteLength":12}],
+            "accessors":[{"bufferView":0,"componentType":5126,"count":4,
+                "type":"VEC3","min":[0,0,0],"max":[81,67,49]},
+                {"bufferView":1,"componentType":5125,"count":3,"type":"SCALAR"}]
+        }"#.to_vec();
+        let data = [0_f32, 0., 0., 1., 0., 0., 0., 1., 1., 81., 67., 49.]
+            .into_iter()
+            .flat_map(f32::to_le_bytes)
+            .chain([0_u32, 1, 2].into_iter().flat_map(u32::to_le_bytes))
+            .collect();
+        let pack = import(&glb(json, data), Path::new("."))?;
+        assert_eq!(pack.size, [1.; 3]);
+        let proxy = pack.proxies.first().ok_or("missing proxy")?;
+        assert_eq!(proxy.size, [1.; 3]);
+        assert_eq!(proxy.center, [0.; 3]);
+        Ok(())
     }
 
     #[test]
