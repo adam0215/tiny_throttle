@@ -4,6 +4,7 @@ from math import cos, sin, tau
 from pathlib import Path
 import sys
 
+from operators import controls
 from scenery import X, Y, Z, add, beam, box, cylinder, export, loft, parts, proxy, rod
 
 
@@ -12,6 +13,7 @@ BODY = "Pilot orange@0"
 STRIPE = "Ivory@4"
 STEEL = "Galvanized@10"
 GLASS = "Smoke blue@15"
+PANE = "Pilothouse@29"
 RUBBER = "Gunwale@7"
 DARK = "Iron@19"
 PAINT = {
@@ -20,6 +22,7 @@ PAINT = {
     STRIPE: (238, 230, 203),
     STEEL: (168, 179, 185),
     GLASS: (28, 63, 83),
+    PANE: (31, 78, 88),
     RUBBER: (23, 24, 26),
     DARK: (53, 56, 61),
 }
@@ -98,7 +101,18 @@ def pilothouse():
         (1.904,2.285,1.286,0.)
     ],0.252)
     loft(DARK,p,[(1.882,2.311,1.315,0.),(1.969,2.29,1.314,0.)],0.248)
-    loft(GLASS,p,[(1.96,2.271,1.293,0.),(2.954,1.994,1.234,0.)],0.192)
+    loft(PANE,p,[(1.96,2.271,1.293,0.),(2.954,1.994,1.234,0.)],0.192,caps=False)
+    controls((1.012,-.232,1.962),.688,frame=DARK,trim=STEEL,rubber=RUBBER,
+            fabric=STRIPE,signal=BODY)
+    # Engine telegraph cabinet and a padded bench behind the pilot.
+    box(DARK,(1.533,.693,2.155),(.438,.642,.397))
+    for y in (.478,.67,.862):
+        cylinder(STEEL,(1.31,y,2.213),X,.064,.043,12)
+        cylinder(RUBBER,(1.276,y,2.213),X,.048,.031,10)
+    loft(RUBBER,(-1.001,0.,1.963),[(0,.171,.887,0),(.521,.115,.912,0),
+                                  (.572,.088,.876,0)],.087)
+    for y in (-.494,.494):
+        loft(STRIPE,(-1.008,y,2.478),[(0,.093,.198,0),(.164,.089,.211,0)],.076)
     loft(BODY,p,[
         (2.92,2.092,1.302,0.), (3.036,2.149,1.392,0.),
         (3.125,2.107,1.367,0.), (3.209,1.993,1.269,0.)

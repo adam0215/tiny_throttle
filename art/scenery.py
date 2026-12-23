@@ -226,7 +226,7 @@ def plate(mat, p, outline, thickness, axes=(X, Y, Z), *, bevel=0., edge=None, li
     parts[mat].face(rings[-1])
 
 
-def loft(mat, p, sections, radius, axes=(X, Y, Z)):
+def loft(mat, p, sections, radius, axes=(X, Y, Z), *, caps=True):
     """Rounded rectangular sections (height, half width, half depth, offset y)."""
     rings = []
     for z, xhalf, yhalf, y in sections:
@@ -241,8 +241,9 @@ def loft(mat, p, sections, radius, axes=(X, Y, Z)):
     for lower, upper in zip(rings, rings[1:]):
         for j in range(len(lower)):
             parts[mat].face((lower[j-1], lower[j], upper[j], upper[j-1]))
-    parts[mat].face(rings[0][::-1])
-    parts[mat].face(rings[-1])
+    if caps:
+        parts[mat].face(rings[0][::-1])
+        parts[mat].face(rings[-1])
 
 
 def export(path, paints, generator):

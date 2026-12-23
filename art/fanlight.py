@@ -7,7 +7,7 @@ import sys
 
 from finish import Decals
 from scenery import (
-    X, Y, Z, add, beam, box, cylinder, export, mul, plate, proxy,
+    X, Y, Z, add, beam, box, cylinder, export, mul, parts, plate, proxy,
     rod, tube,
 )
 
@@ -16,13 +16,13 @@ STEEL = "Steel@10"
 BACK = "Weld@19"
 CHIP = "Rust trail@4"
 PALE = "Worn margins@10"
-GLASS = "Wired glass@15"
-GREEN = "Replaced glass@15"
+GLASS = "Shop glass@29"
+GREEN = "Frosted glass@15"
 RUBBER = "Seal@7"
 IVORY = "Transfer@4"
 PAINT = {
     ENAMEL: (58,92,87), STEEL: (76,89,82), BACK: (123,72,48),
-    CHIP: (124,71,38), PALE: (181,165,128), GLASS: (69,94,105),
+    CHIP: (124,71,38), PALE: (181,165,128), GLASS: (31,78,88),
     GREEN: (83,106,108), RUBBER: (47,42,38), IVORY: (241,219,169),
 }
 rng = Random(1977)
@@ -35,7 +35,13 @@ def sash(p, width, height, pitch, mat):
     w = (0,-sin(pitch),cos(pitch))
     axes = (u,v,w)
     center = add(p,mul(w,-height*.5))
-    box(mat,center,(width,.043,height),axes)
+    if mat == GLASS:
+        # A single physical pane. Inside and outside reflections run in
+        # separate passes, so an enclosing box would double the absorption.
+        parts[mat].face([add(center,mul(u,a*width),mul(w,b*height))
+                         for a,b in [(-.5,-.5),(.5,-.5),(.5,.5),(-.5,.5)]])
+    else:
+        box(mat,center,(width,.043,height),axes)
     for sign in (-1,1):
         m = add(center,mul(w,sign*(height*.5-.035)))
         box(STEEL,m,(width,.127,.067),axes)

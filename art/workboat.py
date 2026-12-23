@@ -9,6 +9,7 @@ from math import cos, sin, tau, pi
 from pathlib import Path
 import sys
 
+from operators import controls
 from scenery import (
     X, Y, Z, add, beam, box, cross, cylinder, export, loft, mul, parts,
     proxy, rod, shell, sub, unit,
@@ -21,6 +22,7 @@ RED = "Signal red@4"
 IVORY = "Wheelhouse@4"
 DECK = "Deck grey@3"
 GLASS = "Smoke blue@15"
+PANE = "Wheelhouse glazing@29"
 IRON = "Cast iron@19"
 STEEL = "Galvanized@10"
 BLACK = "Rubber@7"
@@ -33,6 +35,7 @@ PAINT = {
     IVORY: (239, 230, 200),
     DECK: (89, 113, 109),
     GLASS: (53, 89, 97),
+    PANE: (31, 78, 88),
     IRON: (61, 64, 69),
     STEEL: (161, 168, 165),
     BLACK: (27, 29, 30),
@@ -216,7 +219,23 @@ def bridge():
     loft(IVORY,at,[
         (3.83,2.16,1.82,0.), (4.56,2.17,1.84,0.), (4.678,2.21,1.868,0.)
     ],0.39)
-    loft(GLASS,at,[(4.656,2.19,1.862,0.),(6.009,2.461,2.002,0.)],0.376)
+    loft(PANE,at,[(4.656,2.19,1.862,0.),(6.009,2.461,2.002,0.)],0.376,caps=False)
+    controls((2.176,0.,4.666),.936,frame=NAVY,trim=STEEL,rubber=BLACK,
+            fabric=DECK,signal=RED)
+    # Chart drawers against the rear partition. Keep daylight between
+    # their top and the distribution panel mounted under the brow.
+    loft(NAVY,(.52,0.,4.657),[(0,.41,1.465,0),(.433,.407,1.492,0)],.117)
+    box(IRON,(.444,0.,5.855),(.467,2.807,.297))
+    for y in (-1.036,-.474,.167,.758):
+        box(STEEL,(.703,y,5.827),(.057,.447,.116))
+        for z in (4.758,4.918):
+            box(DECK,(.94,y,z),(.089,.539,.142))
+            box(IVORY,(1.001,y,z),(.044,.217,.042))
+    for side in (-1,1):
+        rod(IRON,(1.495,side*1.464,4.66),(1.495,side*1.464,6.042),.044)
+        box(DECK,(3.362,side*1.177,4.89),(.718,.693,.482))
+        cylinder(IVORY,(3.362,side*1.177,5.178),Z,.151,.117)
+        cylinder(BLACK,(3.362,side*1.177,5.223),Z,.111,.074)
     loft(RED,at,[
         (5.989,2.486,2.041,0.),(6.074,2.652,2.172,0.),(6.223,2.66,2.192,0.),
         (6.266,2.52,2.11,0.)

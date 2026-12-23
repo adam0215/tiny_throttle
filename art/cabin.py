@@ -6,6 +6,7 @@ from random import Random
 import sys
 
 from finish import Decals
+from operators import controls
 from scenery import (
     X, Y, Z, add, beam, bezier, box, cylinder, export, loft, mul, plate,
     proxy, rod, shell, tube,
@@ -16,7 +17,7 @@ STEEL = "Rail@10"
 BACK = "Steel reveal@19"
 CHIP = "Rust streak@4"
 PALE = "Worn margins@10"
-GLASS = "Laminated glass@15"
+GLASS = "Laminated glass@29"
 GUARD = "Safety yellow@4"
 RUBBER = "Seal@7"
 IVORY = "Transfer@4"
@@ -24,7 +25,7 @@ LAMP = "Light@2"
 RED = "Amber@2"
 PAINT = {
     ENAMEL: (247, 158, 35), STEEL: (84, 89, 84), BACK: (88, 85, 72),
-    CHIP: (117, 61, 43), PALE: (163, 165, 149), GLASS: (66, 94, 103),
+    CHIP: (117, 61, 43), PALE: (163, 165, 149), GLASS: (31, 78, 88),
     GUARD: (253, 193, 81), RUBBER: (22, 27, 29), IVORY: (225, 222, 203),
     LAMP:(245, 196, 128), RED:(237, 65, 17)
 }
@@ -39,7 +40,18 @@ def shell_skin():
     loft(ENAMEL,(0,0,0), [(.191,1.211,1.374,0),(.264,1.243,1.412,0),
          (.611,1.237,1.457,-.047),(.692,1.214,1.426,-.064)],.148,axes)
     loft(RUBBER,(0,0,0),[(.622,1.222,1.451,-.034),(.702,1.241,1.456,-.068)],.157,axes)
-    loft(GLASS,(0,0,0),[(.681,1.205,1.43,-.058),(2.581,1.205,1.602,-.227)],.149,axes)
+    loft(GLASS,(0,0,0),[(.681,1.205,1.43,-.058),(2.581,1.205,1.602,-.227)],.149,axes,caps=False)
+    controls((-.206,0,.691),1.17,frame=STEEL,trim=PALE,rubber=RUBBER,
+            fabric=BACK,signal=GUARD,crane=True)
+    # Bundled control cables and a pendant above the right-hand console.
+    for sign in (-1,1):
+        tube(RUBBER,[p+(.038,) for p in [
+            (-1.287,sign*.511,1.96),(-1.121,sign*.707,2.447),
+            (-1.018,sign*.744,2.496),(.588,sign*.744,2.496),
+            (.677,sign*.744,2.429),(.677,sign*.744,2.242)
+        ]],7)
+        box(STEEL,(.677,sign*.744,2.263),(.213,.179,.257))
+        cylinder(GUARD,(.677,sign*.744,2.147),Z,.062,.083,8)
     loft(RUBBER,(0,0,0),[(2.54,1.241,1.624,-.229),(2.603,1.253,1.644,-.217)],.162,axes)
     loft(ENAMEL,(0,0,0),[(2.601,1.241,1.611,-.239),(2.869,1.337,1.802,-.293),
                        (2.907,1.335,1.8,-.292)],.158,axes)
