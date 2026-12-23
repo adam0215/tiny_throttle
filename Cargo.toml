@@ -108,8 +108,7 @@ opt-level = 2
 [profile.dev.package.frottle-workers]
 opt-level = 2
 
-# The Finder launcher also uses this profile. Optimize visibility tests and
-# Metal command encoding without imposing full workspace LTO on each edit.
+# Keep Studio and local test builds responsive without full workspace LTO.
 [profile.dev.package.frottle-frame]
 opt-level = 3
 

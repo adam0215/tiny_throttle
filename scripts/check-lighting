@@ -3,7 +3,7 @@
 # so thermal throttling or shader warmup can affect either path.
 set -eu
 cd "$(dirname "$0")/.."
-cargo build --locked --features native --bin tiny_throttle
+cargo build --locked --release --features native --bin tiny_throttle
 cargo build --locked -p frottle-lab
 mkdir -p target/lighting
 status=0

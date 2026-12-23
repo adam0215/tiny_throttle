@@ -1,6 +1,6 @@
 [alias]
 studio = "run --locked --quiet -p frottle-studio --"
-fly = "run --locked --quiet --features native --"
+fly = "run --locked --quiet --release --features native --"
 lab = "run --locked --quiet -p frottle-lab --"
 
 [build]
