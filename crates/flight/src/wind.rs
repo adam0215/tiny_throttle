@@ -148,18 +148,29 @@ fn shelter(p: Vec3, direction: Vec3, side: Vec3, course: Course<'_>) -> f32 {
         water: None,
         ..course
     };
-    let transmission = |offset: f32| {
-        let upwind = p - direction * 16. + side * (offset * 3.5);
-        let t = solids.clearance(p.into(), upwind.into(), 0.);
-        let depth: f32 = course
-            .canopies
-            .iter()
-            .map(|c| c.depth(p, upwind - p, t))
-            .sum();
-        // Rational approximation to exp(-depth), bounded for overlapping crowns.
-        t * t * (3. - 2. * t) / (1. + depth + 0.5 * depth * depth)
-    };
-    0.12 + 0.88 * (transmission(0.) * 0.5 + (transmission(-1.) + transmission(1.)) * 0.25)
+    let upstream = -direction * 16.;
+    let span = side * 3.5;
+    let rays = [upstream, upstream - span, upstream + span];
+    let limits = rays.map(|ray| solids.clearance(p.into(), (p + ray).into(), 0.));
+    // Reject distant crowns once for the whole fan before tracing chords.
+    let center = p + upstream * 0.5;
+    let radius = (upstream * 0.5 + span).length();
+    let mut depth = [0.; 3];
+    for c in course.canopies {
+        let reach = radius + c.radius;
+        if center.distance_squared(c.center) > reach * reach {
+            continue;
+        }
+        for ((sum, ray), limit) in depth.iter_mut().zip(rays).zip(limits) {
+            *sum += c.depth(p, ray, limit);
+        }
+    }
+
+    // Rational approximation to exp(-depth), bounded for overlapping crowns.
+    let t = Vec3::from_array(limits);
+    let tau = Vec3::from_array(depth);
+    let transmission = t * t * (3. - 2. * t) / (Vec3::ONE + tau + 0.5 * tau * tau);
+    0.12 + 0.88 * transmission.dot(Vec3::new(0.5, 0.25, 0.25))
 }
 
 #[cfg(test)]

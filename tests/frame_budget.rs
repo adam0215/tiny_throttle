@@ -1,5 +1,7 @@
 //! CPU preparation only. The internal 70 FPS budget is 14.29 ms for a complete frame.
-use frottle_flight::{Body, Clock, Control, Input, MAX_STEPS, Obstacle, Quad, Tune};
+use frottle_flight::{
+    Body, Canopy, Clock, Control, Course, Input, MAX_STEPS, Obstacle, Quad, Tune,
+};
 use frottle_frame::{Bounds, Instance, InstanceId, visible};
 use frottle_overlay::Overlay;
 use frottle_workers::Sticks;
@@ -72,6 +74,43 @@ fn fly_a_full_catch_up_batch() -> Result<(), &'static str> {
         black_box(quad);
         Ok(())
     })
+}
+
+#[test]
+#[ignore = "scripts/check measures optimized code"]
+fn fly_through_a_windy_forest() -> Result<(), &'static str> {
+    let crowns = (0..4096_u16)
+        .map(|id| {
+            let x = f32::from(id / 64) * 4. - 128.;
+            let y = f32::from(id % 64) * 4. - 128.;
+            Canopy::new([x, y, 10.], [3., 4., 5.], [0., 0., 0., 1.], 0.18).ok_or("crown")
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let course = Course {
+        canopies: &crowns,
+        ..Course::default()
+    };
+    let body = Body::new([1., 0., 10.], [30., 0., 0.]).ok_or("spawn")?;
+    let mut initial = Quad::from_body(body);
+    initial.set_wind([8., 0., 0.]);
+    let input = Input {
+        throttle: 1.,
+        axes: [0., 0.1, 0.],
+    };
+    let tune = Tune::default();
+    measure(
+        "Quad, 4096 crowns, gusts and rotor wakes, maximum catch-up batch",
+        || {
+            let mut quad = black_box(initial);
+            for _ in 0..MAX_STEPS {
+                quad.step_in(black_box(input), black_box(&tune), black_box(course));
+            }
+            assert!((0. ..7.).contains(&quad.wind_mps()[0]));
+            assert!(quad.rotor_loss()[2] > 0.);
+            black_box(quad);
+            Ok(())
+        },
+    )
 }
 
 fn measure(
