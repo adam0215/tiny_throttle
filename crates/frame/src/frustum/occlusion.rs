@@ -91,10 +91,8 @@ impl Plane {
     }
 
     #[inline]
-    fn beyond(self, b: Bounds) -> bool {
+    fn beyond(self, [x, y, z]: V, [i, j, k]: V) -> bool {
         let [a, b0, c] = self.n;
-        let [x, y, z] = b.min;
-        let [i, j, k] = b.max;
         a * if a >= 0. { x } else { i }
             + b0 * if b0 >= 0. { y } else { j }
             + c * if c >= 0. { z } else { k }
@@ -120,7 +118,9 @@ impl Shadow {
 
     #[inline]
     fn covers(&self, bounds: Bounds) -> bool {
-        self.0.iter().all(|face| face.beyond(bounds))
+        self.0
+            .iter()
+            .all(|face| face.beyond(bounds.min, bounds.max))
     }
 }
 
@@ -159,6 +159,16 @@ impl Frustum {
 }
 
 impl Screen {
+    // For each mask find a separating plane using the opposite support
+    // corner. A straddling cluster still needs individual coverage tests.
+    #[inline]
+    pub(super) fn may_hide(&self, b: Bounds) -> bool {
+        self.masks
+            .iter()
+            .take(self.count)
+            .any(|s| s.0.iter().all(|face| face.beyond(b.max, b.min)))
+    }
+
     #[inline]
     pub(super) fn hides(&self, bounds: Bounds) -> bool {
         self.masks.iter().take(self.count).any(|s| s.covers(bounds))

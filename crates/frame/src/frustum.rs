@@ -74,16 +74,20 @@ impl Frustum {
     }
 
     pub fn intersects(&self, bounds: Bounds) -> bool {
-        let [x0, y0, z0] = bounds.min;
-        let [x1, y1, z1] = bounds.max;
-        // Reject only when the most positive corner lies outside the plane.
+        self.inside(bounds.min, bounds.max) && !self.screen.hides(bounds)
+    }
+
+    // Test the most positive corner against each plane. Reversing the
+    // endpoints tests the other extreme and proves complete containment.
+    #[inline]
+    fn inside(&self, [x0, y0, z0]: [f32; 3], [x1, y1, z1]: [f32; 3]) -> bool {
         self.planes.iter().all(|&[a, b, c, d]| {
             a * if a >= 0. { x1 } else { x0 }
                 + b * if b >= 0. { y1 } else { y0 }
                 + c * if c >= 0. { z1 } else { z0 }
                 + d
                 >= -0.0001
-        }) && !self.screen.hides(bounds)
+        })
     }
 
     fn distance_squared(&self, bounds: Bounds) -> f32 {
@@ -93,7 +97,8 @@ impl Frustum {
             .zip(bounds.min)
             .zip(bounds.max)
             .map(|((v, lo), hi)| {
-                let d = v - v.clamp(lo, hi);
+                // Bounds have already been validated during scene preparation.
+                let d = v - v.max(lo).min(hi);
                 d * d
             })
             .sum()
@@ -131,7 +136,7 @@ impl Frustum {
         source: &[Part<T>],
         storage: &mut [T],
     ) -> Result<[usize; 2], CapacityExceeded> {
-        self.compact(source.iter(), source.len(), storage)
+        self.compact(core::iter::once((None, source)), source.len(), storage)
     }
 
     /// Build clusters once, after sorting. Never mutate the source between
@@ -146,36 +151,47 @@ impl Frustum {
         if clusters.len() != groups.len() {
             return Err(CapacityExceeded);
         }
-        let parts = clusters
-            .iter()
-            .zip(groups)
-            .filter(|(node, _)| self.visible(node))
-            .flat_map(|(_, members)| members);
-        self.compact(parts, source.len(), storage)
+        self.compact(clusters.iter().map(Some).zip(groups), source.len(), storage)
     }
 
     fn compact<'a, T: Copy + 'a>(
         &self,
-        source: impl Iterator<Item = &'a Part<T>>,
+        source: impl Iterator<Item = (Option<&'a Cluster>, &'a [Part<T>])>,
         capacity: usize,
         storage: &mut [T],
     ) -> Result<[usize; 2], CapacityExceeded> {
         let output = storage.get_mut(..capacity).ok_or(CapacityExceeded)?;
         let mut slots = output.iter_mut();
         let mut near = 0usize;
-        for item in source {
-            let d = self.distance_squared(item.bounds);
-            if d > self.zoom_squared * item.limit_m * item.limit_m || !self.intersects(item.bounds)
-            {
-                continue;
-            }
-            let slot = if d <= self.zoom_squared * item.detail_m * item.detail_m {
-                near = near.saturating_add(1);
-                slots.next()
+        for (cluster, parts) in source {
+            // A whole run can clear all six planes or miss every blocker.
+            // Either proof is reusable for every member, never across views.
+            let (clip, occlusion) = if let Some(node) = cluster {
+                if !self.visible(node) {
+                    continue;
+                }
+                let b = node.bounds;
+                (!self.inside(b.max, b.min), self.screen.may_hide(b))
             } else {
-                slots.next_back()
+                (true, true)
             };
-            *slot.ok_or(CapacityExceeded)? = item.payload;
+            for item in parts {
+                let b = item.bounds;
+                let d = self.distance_squared(b);
+                if d > self.zoom_squared * item.limit_m * item.limit_m
+                    || (clip && !self.inside(b.min, b.max))
+                    || (occlusion && self.screen.hides(b))
+                {
+                    continue;
+                }
+                let slot = if d <= self.zoom_squared * item.detail_m * item.detail_m {
+                    near = near.saturating_add(1);
+                    slots.next()
+                } else {
+                    slots.next_back()
+                };
+                *slot.ok_or(CapacityExceeded)? = item.payload;
+            }
         }
         let start = near.saturating_add(slots.len());
         let far = output.len().saturating_sub(start);
