@@ -1,0 +1,19 @@
+{
+  "name": "vertical-graze-over-two-butted-pile-sections",
+  "quad": {},
+  "position_m": [0.25, 0, 9.051],
+  "velocity_mps": [0, 0, -40],
+  "fixtures": [
+    {"shape": "cylinder", "center_m": [0, 0, 10], "size_m": [0.223, 0.223, 2]},
+    {"shape": "cylinder", "center_m": [0, 0, 8], "size_m": [0.223, 0.223, 2]}
+  ],
+  "segments": [
+    {
+      "ticks": 1, "throttle": 0,
+      "expect": {
+        "velocity_mps": [0, 0, -39.9462], "peak_impact_mps": 0,
+        "tolerance": 0.0001, "crashed": false
+      }
+    }
+  ]
+}

@@ -78,7 +78,13 @@ pub(super) fn supports<const N: usize>(
                 continue;
             }
             if let Some(fixture) = part {
-                if let Some(hit) = fixture.sweep(p, Vec3::NEG_Z * *gap, Vec3::ZERO, Vec3::ZERO) {
+                if let Some(hit) = fixture.sweep(
+                    p,
+                    Vec3::NEG_Z * *gap,
+                    Vec3::ZERO,
+                    Vec3::ZERO,
+                    Boundary::Closed,
+                ) {
                     *gap *= hit.time;
                     *normal = hit.normal;
                 }
@@ -95,10 +101,34 @@ pub(super) fn supports<const N: usize>(
     hits
 }
 
+/// Height and visibility rays touch the rim. A vehicle needs an interval
+/// inside the solid, so sliding along a shared face cannot catch a seam.
+#[derive(Clone, Copy)]
+enum Boundary {
+    Closed,
+    Interior,
+}
+
+impl Boundary {
+    fn overlaps(self, depth: f32) -> bool {
+        match self {
+            Self::Closed => depth >= 0.,
+            Self::Interior => depth > 0.,
+        }
+    }
+}
+
 impl Fixture {
     // Intersect a finite elliptical cylinder in local space. The end caps
     // and the curved side contribute independent entry/exit intervals.
-    fn sweep(&self, p: Vec3, delta: Vec3, below: Vec3, above: Vec3) -> Option<Hit> {
+    fn sweep(
+        &self,
+        p: Vec3,
+        delta: Vec3,
+        below: Vec3,
+        above: Vec3,
+        boundary: Boundary,
+    ) -> Option<Hit> {
         let start = self.inverse * (p - self.origin);
         let travel = self.inverse * delta;
         let lo = -self.half - above;
@@ -112,8 +142,9 @@ impl Fixture {
             let aa = d.length_squared();
             let bb = s.dot(d);
             let cc = s.length_squared() - 1.;
-            let disc = bb * bb - aa * cc;
-            if disc < 0. || (aa == 0. && cc > 0.) || (b.z == 0. && a.z.abs() > 1.) {
+            if (aa == 0. && !boundary.overlaps(-cc))
+                || (b.z == 0. && !boundary.overlaps(1. - a.z.abs()))
+            {
                 return None;
             }
             let radial = |t: f32| {
@@ -134,11 +165,21 @@ impl Fixture {
                     depth: cap.min(depth),
                 }
             } else {
-                let root = Vec3::splat(disc).sqrt().x;
                 let (side, back) = if aa == 0. {
                     (f32::NEG_INFINITY, f32::INFINITY)
+                } else if cc == 0. {
+                    let other = -2. * bb / aa;
+                    (other.min(0.), other.max(0.))
                 } else {
-                    ((-bb - root) / aa, (-bb + root) / aa)
+                    // Measure the chord at closest approach. A discriminant
+                    // from two squared ranges loses millimetres on long rays.
+                    let middle = -bb / aa;
+                    let chord = 1. - (s + d * middle).length_squared();
+                    if !boundary.overlaps(chord) {
+                        return None;
+                    }
+                    let half = Vec3::splat(chord / aa).sqrt().x;
+                    (middle - half, middle + half)
                 };
                 let (cap, end) = if b.z == 0. {
                     (f32::NEG_INFINITY, f32::INFINITY)
@@ -146,7 +187,7 @@ impl Fixture {
                     ((-b.z.signum() - a.z) / b.z, (b.z.signum() - a.z) / b.z)
                 };
                 let t = side.max(cap);
-                if !(0. ..=1.).contains(&t) || t > back.min(end) {
+                if !(0. ..=1.).contains(&t) || !boundary.overlaps(back.min(end) - t) {
                     return None;
                 }
                 Hit {
@@ -160,7 +201,7 @@ impl Fixture {
                 }
             }
         } else {
-            Hit::sweep(start, travel, lo, hi)?
+            Hit::sweep(start, travel, lo, hi, boundary)?
         };
         hit.normal = self.inverse.conjugate() * hit.normal;
         Some(hit)
@@ -186,12 +227,13 @@ impl Course<'_> {
                 delta,
                 Vec3::from_array(b.min) - pad,
                 Vec3::from_array(b.max) + pad,
+                Boundary::Closed,
             ) {
                 t = t.min(hit.time);
             }
         }
         self.nearby(p.min(q) - pad, p.max(q) + pad, |part| {
-            if let Some(hit) = part.sweep(p, delta, pad, pad) {
+            if let Some(hit) = part.sweep(p, delta, pad, pad, Boundary::Closed) {
                 t = t.min(hit.time);
             }
         });
@@ -246,9 +288,9 @@ impl Hit {
 
     /// Intersect all slab times. A turn can put a rotor inside the expanded
     /// box at the beginning of a sweep. Push out on the shortest axis then.
-    fn sweep(start: Vec3, delta: Vec3, min: Vec3, max: Vec3) -> Option<Self> {
+    fn sweep(start: Vec3, delta: Vec3, min: Vec3, max: Vec3, boundary: Boundary) -> Option<Self> {
         let mut enter = f32::NEG_INFINITY;
-        let mut exit = 1_f32;
+        let mut exit = f32::INFINITY;
         let mut face = Vec3::ZERO;
         let mut depth = f32::INFINITY;
         let mut outward = Vec3::ZERO;
@@ -265,7 +307,7 @@ impl Hit {
                 outward = axis;
             }
             if speed == 0. {
-                if lo > 0. || hi < 0. {
+                if !boundary.overlaps((-lo).min(hi)) {
                     return None;
                 }
                 continue;
@@ -278,7 +320,7 @@ impl Hit {
                 face = axis * -speed.signum();
             }
             exit = exit.min(a.max(b));
-            if enter > exit {
+            if enter > 1. || !boundary.overlaps(exit - enter) {
                 return None;
             }
         }
@@ -389,7 +431,7 @@ pub(super) fn resolve_course(body: &mut Body, start: Vec3, course: Course<'_>) -
         let mut first = Hit::ground(position, delta, body.orientation, course);
         course.nearby(low, high, |part| {
             let (under, over) = extents(part.inverse * body.orientation);
-            if let Some(hit) = part.sweep(position, delta, under, over)
+            if let Some(hit) = part.sweep(position, delta, under, over, Boundary::Interior)
                 && first.as_ref().is_none_or(|old| hit.time < old.time)
             {
                 first = Some(hit);
@@ -401,8 +443,13 @@ pub(super) fn resolve_course(body: &mut Body, start: Vec3, course: Course<'_>) -
             if min.cmpgt(high).any() || max.cmplt(low).any() {
                 continue;
             }
-            if let Some(hit) = Hit::sweep(position, delta, min - above, max + below)
-                && first.as_ref().is_none_or(|old| hit.time < old.time)
+            if let Some(hit) = Hit::sweep(
+                position,
+                delta,
+                min - above,
+                max + below,
+                Boundary::Interior,
+            ) && first.as_ref().is_none_or(|old| hit.time < old.time)
             {
                 first = Some(hit);
             }
@@ -516,5 +563,58 @@ mod tests {
         );
         assert!(body.position.x < 0.);
         assert_eq!(body.velocity.x, 0.);
+    }
+
+    #[test]
+    fn a_pass_parallel_to_the_side_must_not_catch_the_end_cap() -> Result<(), &'static str> {
+        let travel = Vec3::NEG_Z * 0.08;
+        let sweep = |course: Course<'_>, x| {
+            let start = Vec3::new(x, 0., 9.051);
+            let mut body = Body {
+                position: start + travel,
+                velocity: travel / STEP.as_secs_f32(),
+                orientation: Quat::IDENTITY,
+            };
+            resolve_course(&mut body, start, course).impact
+        };
+        for round in [false, true] {
+            let part = Fixture::new(
+                [0., 0., 8.],
+                [0.223, 0.223, 2.],
+                Quat::IDENTITY.into(),
+                round,
+            )
+            .ok_or("column")?;
+            let roof = Course {
+                parts: &[part],
+                ..Course::default()
+            };
+            for course in [roof, Course::flat(&[part.bounds()])] {
+                assert_eq!(sweep(course, 0.25), 0.);
+                assert!(sweep(course, 0.249) > 39.);
+                // A vertical inspection ray still measures height on the rim.
+                assert_eq!(course.height([0.1115, 0., 10.]), 1.);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_long_raycast_resolves_both_sides_of_a_thin_pile() -> Result<(), &'static str> {
+        let pole = Fixture::new([0., 0., 2.], [0.1, 0.1, 2.], Quat::IDENTITY.into(), true)
+            .ok_or("pile")?;
+        let course = Course {
+            parts: &[pole],
+            ..Course::default()
+        };
+        let ray = |offset: f32| {
+            let d = core::f32::consts::FRAC_1_SQRT_2 * offset;
+            course.clearance([-64. - d, -64. + d, 2.], [64. - d, 64. + d, 2.], 0.)
+        };
+        // Tangent plus 2 mm. At 30 mm the half chord is 40 mm.
+        assert_eq!(ray(0.052), 1.);
+        let half_chord = (0.5 - ray(0.03)) * 128. * core::f32::consts::SQRT_2;
+        assert!((half_chord - 0.04).abs() < 0.00005, "{half_chord}");
+        Ok(())
     }
 }
