@@ -48,16 +48,19 @@ fn bounce(p:vec3f,n:vec3f)->vec3f {
     return transport_light(vec4f(gi.rgb+local.rgb*0.5,gi.a),vec4f(b.rgb,occlusion),n,weight);
 }
 
-fn static_bounce(p:vec3f,face_n:vec3f,n:vec3f,tagged:vec3f,id:u32)->vec3f {
+fn static_bounce(s:Surface,face_n:vec3f,n:vec3f)->vec3f {
     // The distant proxy retains the same chart. Its z lane includes an LOD flag.
-    let local=tagged-vec3f(0.,0.,select(0.,2.,tagged.z>1.));
+    let local=s.local-vec3f(0.,0.,select(0.,2.,s.local.z>1.));
     let a=abs(local);
     let axis=select(select(2u,1u,a.y>a.z),0u,a.x>max(a.y,a.z));
     let dims=brick_count();
-    let key=dims.x*dims.y*dims.z+id*6u+axis*2u+u32(local[axis]>0.);
+    let key=dims.x*dims.y*dims.z+s.id*6u+axis*2u+u32(local[axis]>0.);
     let desc=pack4x8unorm(transport_address(key));
     if desc==0u || choices().y==7u {
-        return bounce(p+face_n*0.12,n);
+        // Small fittings and curved parts interpolate the probe field.
+        // Blueprint's relief normal participates in its per-pixel lookup.
+        if regional_scene() {return s.ambient;}
+        return bounce(s.point+face_n*0.12,n);
     }
     let pixel=vec2f(vec2u(desc,desc>>11u)&vec2u(2047u));
     let span=vec2f(vec2u(desc>>22u,desc>>27u)&vec2u(31u));

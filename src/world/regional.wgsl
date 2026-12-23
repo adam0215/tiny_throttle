@@ -132,7 +132,7 @@ fn regional(s:Surface,face:vec3f,id:u32,edit:bool,sample_mode:bool)->vec4f{
     var gi=vec3f(0.48,0.56,0.70)+0.23*face.z;
     if !sample_mode {
         sun=surface_shadow(p,face);
-        gi=static_bounce(p,face,face,s.local,s.id)*foot_light(p,face);
+        gi=static_bounce(s,face,face)*foot_light(p,face);
     }
     let basis=relief_frame(face,dx,dy,px,py);
     let depth=RELIEF_M[scan]*strength;

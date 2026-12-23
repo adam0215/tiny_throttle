@@ -288,9 +288,9 @@ impl World {
         let hdr = bloom::format(device);
         let pass = |v, f| pipeline(device, &shader, v, Some((f, hdr)), Some(&shared));
         let aircraft = pass("craft", "finish");
-        let solid = pass("mesh", "paint");
+        let solid = pass("lit_mesh", "paint");
         let finishes = (fixed.is_none() || settings.place != Place::Blueprint)
-            .then(|| mesh::FINISHES.map(|(_, name)| pass("mesh", name)));
+            .then(|| mesh::FINISHES.map(|(_, name)| pass("lit_mesh", name)));
         let foliage = pass("branch", "foliage");
         let panes = [pass("mesh", "inside_pane"), pass("mesh", "outside_pane")];
         let horizon = pass("screen", "landscape");

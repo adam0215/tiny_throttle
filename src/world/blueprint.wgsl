@@ -38,6 +38,10 @@ fn choices()->vec4u {
     return select(PRESET,flight.switches,LIVE);
 }
 
+fn regional_scene()->bool{
+    return select(REGIONAL,flight.location.x>0.,LIVE);
+}
+
 fn display(color: vec3f) -> vec4f {
     let c = saturate(color);
     return vec4f(select(c, linear_rgb(c), flight.sun.w > 0.5), 1.);
@@ -99,6 +103,7 @@ struct Surface {
     @location(3) local: vec3f,
     @location(4) size: vec3f,
     @location(5) @interpolate(flat) id: u32,
+    @location(6) ambient: vec3f,
 }
 
 // For reduced profiles reconstruct a fillet from the local distance to the
@@ -119,8 +124,7 @@ fn distant_normal(s:Surface) -> vec3f {
     return select(n,normalize(n+gradient*k),s.local.z>1.);
 }
 
-@vertex
-fn mesh(i: Instance) -> Surface {
+fn assemble(i: Instance) -> Surface {
     let m = transform(i);
 
     let size = vec3f(length(m[0]),length(m[1]),length(m[2]));
@@ -137,7 +141,22 @@ fn mesh(i: Instance) -> Surface {
         chart=vec3f(i.bevel.xy*vec2f(wraps,size.z*0.888)+phase,select(-2.,-4.,i.bevel.w<0.));
     }
     let exposure=select(1.,abs(i.bevel.w)-2.,abs(i.bevel.w)>=2.);
-    return Surface(clip,p,normalize(n),vec4f(i.color.rgb * exposure,i.color.w),chart,size,i.id);
+    return Surface(clip,p,normalize(n),vec4f(i.color.rgb * exposure,i.color.w),chart,size,i.id,vec3f(0.));
+}
+
+// Probe captures and transparent sheets have their own lighting model.
+@vertex
+fn mesh(i:Instance)->Surface {
+    return assemble(i);
+}
+
+@vertex
+fn lit_mesh(i:Instance)->Surface {
+    var s=assemble(i);
+    if regional_scene() && choices().x!=1u {
+        s.ambient=bounce(s.point+0.12*s.normal,s.normal);
+    }
+    return s;
 }
 
 // Compact stencil numerals for the four tower faces.
@@ -210,7 +229,7 @@ fn paint(s:Surface)->@location(0) vec4f{
     let material=select(select(u32(tag),0u,tag>10.),u32(max(0.,tag-4.)),tag>=15.);
     let id=select(material,flight.selected.x,sample_mode);
     let edit=flight.finish.w>=0. && id==flight.selected.x;
-    if (sample_mode && id>=13u) || (!sample_mode && select(REGIONAL,flight.location.x>0.,LIVE)) {
+    if (sample_mode && id>=13u) || (!sample_mode && regional_scene()) {
         return regional(s,face_n,min(id,25u),edit,sample_mode);
     }
     let params=flight.palette[min(id,12u)];
@@ -278,7 +297,7 @@ fn paint(s:Surface)->@location(0) vec4f{
     var indirect=vec3f(0.4,0.52,0.67)+n.z*0.18;
     if !sample_mode {
         sun=direct_shadow(s.point,face_n);
-        indirect=static_bounce(s.point,face_n,n,s.local,s.id);
+        indirect=static_bounce(s,face_n,n);
         indirect*=0.68+0.32*smoothstep(0.,0.36,s.point.z);
     }
     if choices().y!=0u && choices().y!=7u {
