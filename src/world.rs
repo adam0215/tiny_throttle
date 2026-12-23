@@ -455,6 +455,11 @@ impl World {
     pub fn set_profile_mask(&mut self, mask: u8) {
         self.profile_mask = mask;
     }
+
+    /// Main camera scenery only. Query after submission in the offscreen profiler.
+    pub fn scenery_load(&self) -> [u64; 3] {
+        self.maps.scene.load()
+    }
     pub fn set_profile_queries(&mut self, queries: Option<wgpu::QuerySet>) {
         self.queries = queries;
     }

@@ -406,6 +406,21 @@ pub(super) struct Geometry {
 }
 
 impl Geometry {
+    pub(super) fn load(&self) -> [u64; 3] {
+        let (mut draws, mut instances, mut triangles) = (0, 0, 0);
+        for group in &self.groups {
+            let passes = if group.pass == Pass::Pane { 2 } else { 1 };
+            for ((indices, _), n) in group.levels.iter().zip(group.visible.get()) {
+                if n != 0 {
+                    draws += passes;
+                    instances += n as u64;
+                    triangles += passes * n as u64 * u64::from((indices.end - indices.start) / 3);
+                }
+            }
+        }
+        [draws, instances, triangles]
+    }
+
     pub(super) fn upload(device: &wgpu::Device, batch: Batch) -> Self {
         // A single pass preserves authored IDs for lighting while grouping
         // repeated assets by mesh. Base vertices keep indices local to each

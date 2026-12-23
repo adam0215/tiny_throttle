@@ -118,3 +118,14 @@ opt-level = 2
 
 [profile.dev.package.wgpu-hal]
 opt-level = 2
+
+# objc2 checks every Metal message signature in development. Optimize the
+# checks, including the encoding parser, without disabling any assertions.
+[profile.dev.package.objc2]
+opt-level = 3
+
+[profile.dev.package.objc2-encode]
+opt-level = 3
+
+[profile.dev.package.wgpu]
+opt-level = 3

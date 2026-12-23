@@ -56,6 +56,8 @@ impl Stage {
 struct Sample {
     stage: Stage,
     wall: f64,
+    encode: f64,
+    submit: f64,
     scene: Option<f64>,
     shadow: Option<f64>,
     post_tail: Option<f64>,
@@ -129,6 +131,7 @@ pub(crate) fn run() -> Result<(), Error> {
     }
 
     let mut samples = Vec::with_capacity(ROWS);
+    let mut load = Vec::with_capacity(ROWS / STAGES.len());
     for frame in 0..WARMUP + SAMPLES {
         fly(&mut session, frame, world.course())?;
         let view = session.view(
@@ -164,14 +167,22 @@ pub(crate) fn run() -> Result<(), Error> {
             {
                 timers.resolve(&mut encoder, stage, samples.len());
             }
-            queue.submit([encoder.finish()]);
+            let commands = encoder.finish();
+            let encoded = Instant::now();
+            queue.submit([commands]);
+            let submitted = Instant::now();
             instance.poll_all(true);
             if frame >= WARMUP {
                 samples.push(Sample {
                     stage,
                     wall: start.elapsed().as_secs_f64() * 1000.,
+                    encode: (encoded - start).as_secs_f64() * 1000.,
+                    submit: (submitted - encoded).as_secs_f64() * 1000.,
                     ..Default::default()
                 });
+                if stage == HudPass {
+                    load.push(world.scenery_load());
+                }
             }
         }
     }
@@ -187,6 +198,20 @@ pub(crate) fn run() -> Result<(), Error> {
         println!("No pass timestamp support. Showing serial wall time only.");
     }
     report(&mut samples);
+    for (name, count) in [("draws", 0), ("instances", 1), ("triangles", 2)] {
+        let mut values: Vec<_> = load
+            .iter()
+            .filter_map(|row| row.get(count))
+            .copied()
+            .collect();
+        values.sort_unstable();
+        if let Some(p95) = values.get(values.len().saturating_sub(1 + values.len() / 20)) {
+            println!(
+                "Main scenery {name:<12} mean {:>7}      p95 {p95:>7}",
+                values.iter().sum::<u64>() / values.len() as u64
+            );
+        }
+    }
     Ok(())
 }
 
@@ -278,6 +303,22 @@ fn report(samples: &mut [Sample]) {
         }
     };
     show("Wall full", |[.., f]| Some(f.wall));
+    show("CPU encode", |[.., f]| Some(f.encode));
+    show("CPU clear", |[a, ..]| Some(a.encode));
+    show("CPU + geometry", |[a, b, ..]| Some(b.encode - a.encode));
+    show("CPU + sky, land and water", |[_, b, c, ..]| {
+        Some(c.encode - b.encode)
+    });
+    show("CPU + aircraft and shadow", |[.., d, e, _, _]| {
+        Some(e.encode - d.encode)
+    });
+    show("CPU + post and HUD", |[.., e, _, g]| {
+        Some(g.encode - e.encode)
+    });
+    show("CPU submit", |[.., f]| Some(f.submit));
+    show("Wait for completion", |[.., f]| {
+        Some(f.wall - f.submit - f.encode)
+    });
     show("Wall clear", |[a, ..]| Some(a.wall));
     show("Wall + geometry", |[a, b, ..]| Some(b.wall - a.wall));
     show("Wall + sky and hills", |[_, b, c, ..]| {
