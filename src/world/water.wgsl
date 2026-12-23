@@ -62,8 +62,23 @@ fn planar_light(p:vec3f,r:vec3f,quay:bool)->vec3f{
     let clip=flight.vp*vec4f(surface+reach*bent,1.);
     let q=0.5+vec2f(0.5,-0.5)*MIRROR_APERTURE*clip.xy/max(0.001,clip.w);
     let w=(1.-smoothstep(0.477,0.5,max(abs(q.x-0.5),abs(q.y-0.5))))*select(flight.location.w,1.,quay);
-    let t=textureSampleLevel(floor_sun,linear_filter,
-        vec2f(q.x,(q.y+f32(quay))*select(1.,0.5,flight.water.w> -90.)),0.);
+    if w<=0. {return sky;}
+    let uv=vec2f(q.x,(q.y+f32(quay))*select(1.,0.5,flight.water.w> -90.));
+    var t=vec4f(0.);
+    if quay {
+        t=textureSampleLevel(floor_sun,linear_filter,uv,0.);
+    }else{
+        // A symmetric footprint in reflection texels survives banking without
+        // following noisy screen-space derivatives across distorted masts.
+        // Filter premultiplied colour and coverage together, then add sky.
+        let pixel=1./vec2f(textureDimensions(floor_sun));
+        let u=pixel*vec2f(0.87,0.416);
+        let v=pixel*vec2f(-0.416,0.87);
+        t=0.25*(textureSampleLevel(floor_sun,linear_filter,uv+u,0.)+
+                textureSampleLevel(floor_sun,linear_filter,uv-u,0.)+
+                textureSampleLevel(floor_sun,linear_filter,uv+v,0.)+
+                textureSampleLevel(floor_sun,linear_filter,uv-v,0.));
+    }
     return sky*(1.-t.a*w)+t.rgb*w;
 }
 
@@ -251,7 +266,7 @@ fn water_light(p:vec3f,slope:vec2f,dx:vec2f,dy:vec2f)->vec3f{
     let bed=bed_at(p.xy);
     let time=flight.location.y;
     let current_shift=current*(1.9*sin(time*0.41));
-    let sample=short_waves(p.xy-current_shift,dx,dy);
+    let sample=short_waves(p.xy-current_shift,1.42*dx,1.42*dy);
     let footprint=max(length(dx),length(dy));
     let packet=wave_packet(p.xy,time,field,dx,dy);
     let swell=mix(slope,packet.xy,smoothstep(4.,12.,dist));
@@ -291,7 +306,12 @@ fn water_light(p:vec3f,slope:vec2f,dx:vec2f,dy:vec2f)->vec3f{
         body=mix(sea,rock,transmittance);
     }
     let half=normalize(flight.sun.xyz-ray);
-    let broadening=sqrt(max(0.,packet.w))+0.031*calm*smoothstep(0.12,1.,footprint);
+    // Variance of the linearised normal over one square pixel. This term
+    // handles resolved wave curvature, packet.w the unresolved spectrum.
+    let nx=dpdx(n);
+    let ny=dpdy(n);
+    let variance=(dot(nx,nx)+dot(ny,ny))/12.;
+    let broadening=sqrt(max(0.,packet.w)+variance)+0.031*calm*smoothstep(0.12,1.,footprint);
     let rough=0.025+0.077*sample.a*calm+broadening;
     let sun=distribution(n,half,saturate(dot(n,half)),rough,0.);
     let spark=flight.key.rgb*min(6.,sun*0.025)*incident;
