@@ -5,6 +5,7 @@ use std::io;
 use std::path::PathBuf;
 use std::sync::mpsc::{SyncSender, sync_channel};
 use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
 
 type Error = Box<dyn std::error::Error>;
 
@@ -12,6 +13,8 @@ pub struct Store<T> {
     sender: SyncSender<T>,
     pending: Option<T>,
     worker: JoinHandle<()>,
+    opened: Instant,
+    previous_playtime: Duration,
 }
 
 impl<T: Default + DeserializeOwned + Serialize + Send + 'static> Store<T> {
@@ -23,6 +26,7 @@ impl<T: Default + DeserializeOwned + Serialize + Send + 'static> Store<T> {
     }
 
     fn at(path: PathBuf) -> Result<(Self, T), Error> {
+        let opened = Instant::now();
         let db = Connection::open(path)?;
         db.execute(
             "CREATE TABLE IF NOT EXISTS pilot (id INTEGER PRIMARY KEY, preferences TEXT NOT NULL)",
@@ -37,6 +41,19 @@ impl<T: Default + DeserializeOwned + Serialize + Send + 'static> Store<T> {
             .map(|s| serde_json::from_str(&s))
             .transpose()?
             .unwrap_or_default();
+
+        db.execute(
+            "CREATE TABLE IF NOT EXISTS playtime (id INTEGER PRIMARY KEY, millis INTEGER NOT NULL)",
+            [],
+        )?;
+        let millis = db
+            .query_row("SELECT millis FROM playtime WHERE id=1", [], |row| {
+                row.get::<_, i64>(0)
+            })
+            .optional()?
+            .unwrap_or_default();
+        let previous_playtime = Duration::from_millis(millis.try_into()?);
+
         let (sender, receiver) = sync_channel::<T>(1);
         let worker = thread::Builder::new()
             .name("preferences".into())
@@ -46,15 +63,25 @@ impl<T: Default + DeserializeOwned + Serialize + Send + 'static> Store<T> {
                         eprintln!("Could not save preferences: {error}");
                     }
                 }
+                // Add this session once, even if no preferences changed.
+                if let Err(error) = add_playtime(&db, opened.elapsed()) {
+                    eprintln!("Could not save playtime: {error}");
+                }
             })?;
         Ok((
             Self {
                 sender,
                 pending: None,
                 worker,
+                opened,
+                previous_playtime,
             },
             initial,
         ))
+    }
+
+    pub fn playtime(&self) -> Duration {
+        self.previous_playtime + self.opened.elapsed()
     }
 
     pub fn update(&mut self, snapshot: T) {
@@ -79,6 +106,15 @@ impl<T: Default + DeserializeOwned + Serialize + Send + 'static> Store<T> {
         drop(self.sender);
         let _ = self.worker.join();
     }
+}
+
+fn add_playtime(db: &Connection, elapsed: Duration) -> Result<(), Error> {
+    db.execute(
+        "INSERT INTO playtime (id, millis) VALUES (1, ?1)
+         ON CONFLICT(id) DO UPDATE SET millis = millis + excluded.millis",
+        [i64::try_from(elapsed.as_millis())?],
+    )?;
+    Ok(())
 }
 
 fn save(db: &Connection, snapshot: &impl Serialize) -> Result<(), Error> {
@@ -139,6 +175,29 @@ mod tests {
         store.finish();
         std::fs::remove_file(path)?;
         assert_eq!(value, 100);
+        Ok(())
+    }
+
+    #[test]
+    fn playtime_accumulates_across_sessions_and_preference_resets() -> Result<(), Error> {
+        let path = std::env::temp_dir().join(format!("tt-time-{}.sqlite", std::process::id()));
+        let (mut store, _) = Store::<u32>::at(path.clone())?;
+        assert_eq!(store.previous_playtime, Duration::ZERO);
+
+        let db = Connection::open(&path)?;
+        add_playtime(&db, Duration::from_millis(3_599_500))?;
+        add_playtime(&db, Duration::from_millis(500))?;
+        drop(db);
+
+        store.update(42);
+        store.update(0);
+        let before_exit = store.playtime();
+        store.finish();
+
+        let (store, _) = Store::<u32>::at(path.clone())?;
+        assert!(store.previous_playtime.as_millis() >= 3_600_000 + before_exit.as_millis());
+        store.finish();
+        std::fs::remove_file(path)?;
         Ok(())
     }
 }

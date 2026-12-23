@@ -450,10 +450,11 @@ pub(super) fn play(test: bool) -> Result<(), Error> {
         }
         if let Some(menu) = &session.menu {
             let mut panel = menu.panel(s, session.started);
-            if panel.home
-                && let Some(owner) = controller_owner
-            {
-                panel.message = Some(format!("Controller in use by {}", owner.name()));
+            if panel.home {
+                panel.playtime = store.as_ref().map(Store::playtime);
+                if let Some(owner) = controller_owner {
+                    panel.message = Some(format!("Controller in use by {}", owner.name()));
+                }
             }
             renderer.hud.menu(&renderer.queue, panel)?;
         }

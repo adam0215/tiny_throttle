@@ -532,6 +532,7 @@ impl Menu {
                 self.page.title()
             },
             home: self.page == Page::Home,
+            playtime: None,
             message: self.message.map(String::from),
             rows: items.iter().map(|i| i.row(s, started)).collect(),
             selected: self.selected,

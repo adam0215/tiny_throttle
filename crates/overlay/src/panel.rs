@@ -1,11 +1,13 @@
 //! A transparent Rune layer, uploaded only on navigation and value changes.
-use alloc::{string::String, vec::Vec};
+use alloc::{format, string::String, vec::Vec};
+use core::time::Duration;
 use rune::{Color, Cx, El, Env, Family, Runtime, el, text};
 
 #[derive(Default)]
 pub struct Panel {
     pub title: &'static str,
     pub home: bool,
+    pub playtime: Option<Duration>,
     pub message: Option<String>,
     pub rows: Vec<Row>,
     pub selected: usize,
@@ -46,6 +48,11 @@ impl MenuLayer {
     }
 }
 
+fn playtime_label(time: Duration) -> String {
+    let minutes = time.as_secs() / 60;
+    format!("Time played   {}h {:02}m", minutes / 60, minutes % 60)
+}
+
 fn view(s: &Panel, _: &mut Cx<Panel>) -> El {
     let k = super::menu_theme(true);
     let mut title = k.ty.body_medium;
@@ -75,6 +82,15 @@ fn view(s: &Panel, _: &mut Cx<Panel>) -> El {
             .color(white)
             .absolute(12., if s.home { 58. } else { 32. }),
     );
+    if let Some(time) = s.playtime {
+        panel = panel.child(
+            text(playtime_label(time))
+                .font(small)
+                .color(Color { a: 0.8, ..white })
+                .absolute(14., 156.),
+        );
+    }
+
     let mut y = if s.home { 241. } else { 119. };
     let stride = if s.home { 54. } else { 46. };
     for (i, row) in s.rows.iter().enumerate() {
@@ -137,6 +153,20 @@ fn view(s: &Panel, _: &mut Cx<Panel>) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn playtime_shows_whole_minutes_and_total_hours() {
+        assert_eq!(playtime_label(Duration::ZERO), "Time played   0h 00m");
+        assert_eq!(
+            playtime_label(Duration::from_secs(3599)),
+            "Time played   0h 59m"
+        );
+        assert_eq!(
+            playtime_label(Duration::from_secs(90_120)),
+            "Time played   25h 02m"
+        );
+    }
+
     #[test]
     fn selection_moves_immediately_without_a_background() -> Result<(), String> {
         let mut layer = MenuLayer::default();
@@ -145,6 +175,7 @@ mod tests {
             layer.paint(
                 Panel {
                     home: true,
+                    playtime: Some(Duration::from_secs(90_120)),
                     title: "Tiny Throttle",
                     rows: ["Fly", "Settings"]
                         .map(|name| Row {
