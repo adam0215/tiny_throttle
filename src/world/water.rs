@@ -122,10 +122,10 @@ fn grid() -> Vec<u16> {
     result
 }
 
-fn upload(info: &Capture<'_>, label: &str, size: u32, bytes: &[u8]) -> TextureView {
-    info.device
+fn upload(device: &Device, queue: &Queue, label: &str, size: u32, bytes: &[u8]) -> TextureView {
+    device
         .create_texture_with_data(
-            info.queue,
+            queue,
             &TextureDescriptor {
                 label: Some(label),
                 size: extent([size, 2 * size, 1]),
@@ -221,6 +221,8 @@ pub(super) fn waves() -> Vec<u8> {
     result
 }
 
+#[cfg(test)]
+mod alignment;
 mod shore;
 mod visibility;
 pub(super) use shore::Shore;
@@ -267,7 +269,8 @@ impl Water {
         atlas.resize(offset + SIDE * SIDE * 4, 0);
         info.geometry.contact_atlas(atlas.split_at_mut(offset).1);
         let bed = upload(
-            info,
+            info.device,
+            info.queue,
             "Shore, wake and ground contact",
             u32::try_from(SIDE).ok()?,
             &atlas,

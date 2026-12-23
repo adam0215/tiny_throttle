@@ -961,36 +961,23 @@ fn pipeline(
             ),
             ..Default::default()
         },
-        depth_stencil: (!matches!(
-            fragment,
-            Some((
-                "atmosphere"
-                    | "prefilter"
-                    | "resolve_floor"
-                    | "shaft_field"
-                    | "tile_lights"
-                    | "extract"
-                    | "spread"
-                    | "gather"
-                    | "composite",
-                _
-            ))
-        ))
-        .then_some(wgpu::DepthStencilState {
-            format: wgpu::TextureFormat::Depth32Float,
-            depth_write_enabled: Some(!screen && !pane && !spray),
-            depth_compare: Some(depth.comparison()),
-            bias: if fragment.is_none() {
-                wgpu::DepthBiasState {
-                    constant: 2,
-                    slope_scale: 1.6,
-                    clamp: 0.,
-                }
-            } else {
-                Default::default()
-            },
-            stencil: Default::default(),
-        }),
+        // A reduction always covers the entire target at a single depth.
+        depth_stencil: (vertex != "reduce" && !matches!(fragment, Some(("atmosphere", _))))
+            .then_some(wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth32Float,
+                depth_write_enabled: Some(!screen && !pane && !spray),
+                depth_compare: Some(depth.comparison()),
+                bias: if fragment.is_none() {
+                    wgpu::DepthBiasState {
+                        constant: 2,
+                        slope_scale: 1.6,
+                        clamp: 0.,
+                    }
+                } else {
+                    Default::default()
+                },
+                stencil: Default::default(),
+            }),
         multisample: wgpu::MultisampleState {
             alpha_to_coverage_enabled: matches!(vertex, "branch" | "meadow" | "ridge") && !capture,
             count: if fragment.is_some() && !capture {

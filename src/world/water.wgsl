@@ -112,7 +112,7 @@ struct GravityWave {
 // A pixel integrates a small patch of the surface. Attenuate each wave
 // along its projected phase gradient and carry the lost slope variance
 // into the sun lobe. Geometry and foam use a zero-area footprint.
-fn wave_packet(p:vec2f,t:f32,shape:vec4f,dx:vec2f,dy:vec2f)->vec4f{
+fn wave_packet(p:vec2f,t:f32,shape:vec4f,dx:vec2f,dy:vec2f,grad:mat3x2f)->vec4f{
     let phase=vec2f(dot(p,WARP_X),dot(p,WARP_Y));
     let q=p+WARP_SIZE*sin(phase);
     let deriv=WARP_SIZE*cos(phase);
@@ -122,18 +122,43 @@ fn wave_packet(p:vec2f,t:f32,shape:vec4f,dx:vec2f,dy:vec2f)->vec4f{
     for(var i=0u;i<BANDS_COUNT;i++){
         let wave=BANDS[i];
         let angle=wave.k*(dot(q,wave.direction)+shift)-wave.omega*(t+wave.delay);
-        let gradient=wave.k*(wave.direction+jacobian*wave.direction);
+        let gradient=wave.k*(wave.direction+jacobian*wave.direction+grad[1]);
         let span=vec2f(dot(dx,gradient),dot(dy,gradient));
         let weight=1./(1.+0.065*dot(span,span));
-        let height=shape.x*wave.amplitude*select(1.,shape.z,wave.echo);
+        let echo=select(1.,shape.z,wave.echo);
+        let height=shape.x*wave.amplitude*echo;
+        let gain=grad[0]*echo+select(vec2f(0.),grad[2]*shape.x,wave.echo);
+        let slope=gradient*(cos(angle)*height)+gain*(wave.amplitude*sin(angle));
         let variance=height*height*dot(gradient,gradient)*(1.-weight*weight)*0.5;
-        total+=vec4f(vec3f(gradient*cos(angle),sin(angle))*(height*weight),variance);
+        total+=vec4f(vec3f(slope,sin(angle)*height)*weight,variance);
     }
     return total;
 }
 
 fn train(p:vec2f,t:f32,shape:vec4f)->vec3f{
-    return wave_packet(p,t,shape,vec2f(0.),vec2f(0.)).xyz;
+    return wave_packet(p,t,shape,vec2f(0.),vec2f(0.),mat3x2f()).xyz;
+}
+
+// Differentiate the bilinear gain, phase and echo with the same four
+// samples as WaterField::sample. This runs on the water mesh. The distant
+// normal field uses only the smoothly varying wave and its pixel footprint.
+fn local_train(p:vec2f,t:f32)->vec3f{
+    let uv=p/flight.water.y+256.;
+    let at=clamp(uv,vec2f(0.),vec2f(512.));
+    let tile=min(vec2i(at),vec2i(511));
+    let f=at-vec2f(tile);
+    let origin=tile+vec2i(513,0);
+    let a=textureLoad(ground_light,origin,0).xyz;
+    let b=textureLoad(ground_light,origin+vec2i(1,0),0).xyz;
+    let c=textureLoad(ground_light,origin+vec2i(0,1),0).xyz;
+    let d=textureLoad(ground_light,origin+vec2i(1,1),0).xyz;
+    let cross_term=d-c-b+a;
+    let value=a+f.x*(b-a)+f.y*(c-a+f.x*cross_term);
+    let delta=select(vec2f(0.),vec2f(1./flight.water.y),uv==at);
+    let scale=vec3f(1.,2.,1.);
+    let gx=(b-a+f.y*cross_term)*scale*delta.x;
+    let gy=(c-a+f.x*cross_term)*scale*delta.y;
+    return wave_packet(p,t,vec4f(value,0.),vec2f(0.),vec2f(0.),transpose(mat2x3f(gx,gy))).xyz;
 }
 
 @vertex
@@ -143,8 +168,7 @@ fn ocean(@builtin(vertex_index) id:u32)->Swell{
     let r2=axis*axis;
     let offset=0.18*cell+axis*r2*(44.+1750.*r2*r2*r2);
     let xy=flight.eye_showcase.xy+offset;
-    let field=shore_gain(xy);
-    let wave=train(xy,flight.location.y,field);
+    let wave=local_train(xy,flight.location.y);
     let amp=1.-smoothstep(7.,23.,length(offset));
     let p=vec3f(xy,mean_level()+wave.z*amp);
     return Swell(flight.vp*vec4f(p,1.),p,wave.xy*amp);
@@ -268,7 +292,7 @@ fn water_light(p:vec3f,slope:vec2f,dx:vec2f,dy:vec2f)->vec3f{
     let current_shift=current*(1.9*sin(time*0.41));
     let sample=short_waves(p.xy-current_shift,1.42*dx,1.42*dy);
     let footprint=max(length(dx),length(dy));
-    let packet=wave_packet(p.xy,time,field,dx,dy);
+    let packet=wave_packet(p.xy,time,field,dx,dy,mat3x2f());
     let swell=mix(slope,packet.xy,smoothstep(4.,12.,dist));
     let calm=0.083+0.917*field.x;
     let channel=shore_sample(p.xy,vec2f(1.));
