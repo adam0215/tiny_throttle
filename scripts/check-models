@@ -1,0 +1,75 @@
+#!/usr/bin/env python3
+"""Regenerate the scenery catalog in isolation and compare each compiled pack."""
+import json
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+ART = ROOT / "art"
+CATALOG = ROOT / "src/world/mesh/asset.rs"
+
+
+def build_compiler():
+    build = subprocess.run(
+        ["cargo", "build", "--locked", "--message-format=json-render-diagnostics",
+         "-p", "frottle-workers", "--features", "studio", "--example", "compile-model"],
+        cwd=ROOT, stdout=subprocess.PIPE, text=True, check=True,
+    )
+    for line in build.stdout.splitlines():
+        task = json.loads(line)
+        if task.get("executable") and task["target"]["name"] == "compile-model":
+            return Path(task["executable"])
+    raise SystemExit("Missing compile-model binary in Cargo output")
+
+
+def generator(name):
+    if name in {"sash", "veranda", "verge"}:
+        return ("carpentry.py", name)
+    if name in {"cupola", "haylift"}:
+        return ("barn.py", name)
+    if name in {"port", "vindskiva"}:
+        return ("shed.py",)
+    if name == "snipa":
+        return ("fishing.py",)
+    if (ART / f"{name}.py").is_file():
+        return (f"{name}.py",)
+    return ("skaret.py", name)
+
+
+def check(folder, names):
+    compiler = build_compiler()
+    scratch = folder / "target"
+    scratch.mkdir()
+    built = set()
+    changed = []
+    for name in names:
+        command = generator(name)
+        if command not in built:
+            script, *args = command
+            subprocess.run([sys.executable, "-B", ART / script, *args],
+                           cwd=folder, stdout=subprocess.DEVNULL, check=True)
+            built.add(command)
+
+        model = scratch / f"{name}.fmp"
+        subprocess.run([compiler, model.with_suffix(".glb"), model],
+                       cwd=folder, stdout=subprocess.DEVNULL, check=True)
+        if model.read_bytes() != (ART / model.name).read_bytes():
+            changed.append(name)
+    if changed:
+        raise SystemExit("Stale packs: " + ", ".join(changed))
+    print(f"{len(names)} scenery packs reproduce byte for byte.")
+
+
+if __name__ == "__main__":
+    catalog = CATALOG.read_text().split("catalog! {", 1)[1].split("}", 1)[0]
+    names = re.findall(r'"([a-z0-9_]+)"\s*;', catalog)
+    tracked = {p.stem for p in ART.glob("*.fmp")}
+    if not names or len(set(names)) != len(names) or set(names) != tracked:
+        raise SystemExit(f"Catalog/pack mismatch: {sorted(set(names) ^ tracked)}")
+    output = ROOT / "target"
+    output.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=output, prefix="models-") as work:
+        check(Path(work), names)
