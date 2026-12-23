@@ -53,8 +53,14 @@ impl Pressure {
 }
 
 #[derive(Default)]
+struct Blade {
+    flutter: Drift,
+    passage: Drift,
+}
+
+#[derive(Default)]
 pub(super) struct Rotors {
-    roughness: [Drift; 4],
+    blades: [Blade; 4],
     envelope: Drift,
     wake: Pressure,
     slip: Pressure,
@@ -75,12 +81,16 @@ impl Rotors {
             .iter_mut()
             .zip(mix.shaft_hz)
             .zip(mix.load)
-            .zip(&mut self.roughness)
+            .zip(&mut self.blades)
             .zip(pan)
         {
             speed += hz * 0.25;
             *phase = (*phase + TAU * hz * dt) % TAU;
-            let flutter = drift.sample(dt * (22. + 0.26 * hz), seed);
+            let flutter = drift.flutter.sample(dt * (22. + 0.26 * hz), seed);
+            // Each blade meets slightly different inflow. Interpolate one
+            // pressure value per passage to broaden the blade tone in
+            // proportion to RPM. The shaft phase remains continuous.
+            let pressure = drift.passage.sample(dt * 3. * hz, seed);
             // Load colours each blade passage without retuning its shaft.
             // Generate the overtones by recurrence from a single sin/cos pair.
             let (s, c) = phase.sin_cos();
@@ -88,12 +98,13 @@ impl Rotors {
             let blade_cos = c * (4. * c * c - 3.);
             let harmonic = 2. * blade * blade_cos;
             let edge = blade * (3. - 4. * blade * blade);
-            let passage = 0.51 * blade
+            let passage = 0.49 * blade
                 + harmonic * (0.088 + 0.052 * load)
                 + edge * (0.022 + 0.025 * load) * (1. - 20. * hz * dt).max(0.);
-            let tone = 0.305 * s
+            let tone = 0.295 * s
                 + passage * (1. + 0.068 * c + 0.114 * flutter)
-                + 0.044 * blade_cos * flutter;
+                + 0.057 * blade_cos * flutter
+                + pressure * (0.12 + load * 0.070) * (blade_cos + 0.41 * harmonic + 0.25 * c);
             let amplitude = (hz / 540.).min(1.).sqrt() * (0.94 + 0.16 * load);
             motors += Frame::new(l, r) * (amplitude * tone);
         }
@@ -109,5 +120,38 @@ impl Rotors {
         let body = mix.wash_gain + 0.57 * mix.brake_gain + mix.rush_gain;
         let edge = 0.15 * mix.wash_gain + mix.brake_gain + 0.48 * mix.rush_gain;
         dry + (wake * body + slip * edge) * (0.74 + 0.26 * burst)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn load_changes_the_overtone_balance_at_fixed_rpm() {
+        let response = |load| {
+            let mix = Mix::new([12_000., 0., 0., 0.], 1., 0., false, [0.; 2])
+                .with_dynamics(0., [load, 0., 0., 0.]);
+            let mut rotors = Rotors::default();
+            let mut phases = [0.; 4];
+            let mut seed = 37;
+            let mut bins = [[0_f32; 2]; 3];
+            for i in 0..9600_u16 {
+                let x = rotors
+                    .sample(&mix, &mut phases, &mut seed, 1. / 48_000.)
+                    .left;
+                // 600 Hz is three passages per turn. Its first overtone
+                // should strengthen even after removing the gain increase.
+                for (pair, hz) in bins.iter_mut().zip([600., 1200., 605.]) {
+                    let (s, c) = (TAU * hz * f32::from(i) / 48_000.).sin_cos();
+                    pair[0] += s * x;
+                    pair[1] += c * x;
+                }
+            }
+            let [blade, harmonic, adjacent] = bins.map(|[s, c]| s.hypot(c));
+            assert!(blade > 10. * adjacent);
+            harmonic / blade
+        };
+        assert!(response(1.) > 1.25 * response(0.));
     }
 }
