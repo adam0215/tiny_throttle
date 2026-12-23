@@ -5,7 +5,7 @@ const SCANS=array<vec4f,12>(
     vec4f(0.69,0.57,0.37,0.64),vec4f(0.36,0.36,0.35,0.35),
     vec4f(0.54,0.45,0.35,0.17),vec4f(0.60,0.52,0.37,0.92),
     vec4f(0.68,0.57,0.45,0.42),vec4f(0.61,0.51,0.37,0.48),
-    vec4f(0.42,0.35,0.22,0.52),vec4f(0.49,0.45,0.39,0.38),
+    vec4f(0.42,0.35,0.22,0.52),vec4f(0.49,0.45,0.39,0.82),
     vec4f(0.48,0.44,0.36,0.23),vec4f(0.59,0.55,0.39,0.65)
 );
 
@@ -52,7 +52,7 @@ fn from_slope(n:vec3f,f:ReliefFrame,slope:vec2f)->vec3f{
     return normalize(n+(f.u*slope.x-f.v*slope.y)*inv);
 }
 
-const RELIEF_M=array<f32,12>(0.016,0.036,0.0045,0.014,0.065,0.022,0.053,0.018,0.032,0.058,0.013,0.026);
+const RELIEF_M=array<f32,12>(0.016,0.036,0.0045,0.014,0.065,0.022,0.053,0.018,0.032,0.016,0.013,0.026);
 
 fn height_at(k:u32,st:vec2f,dx:vec2f,dy:vec2f)->f32{
     let scale=SCANS[k].w;
@@ -119,6 +119,10 @@ fn regional(s:Surface,face:vec3f,id:u32,edit:bool,sample_mode:bool)->vec4f{
         planar=select(panel,panel.yx,vertical)+vec2f(fract(f32(s.id)*0.745),0.);
     }
     if id==19u {planar=select(panel,panel.yx,span.x<span.y);}
+    // Let courses bow gently through the joins between street sections.
+    if id==24u {
+        planar+=vec2f(0.089,0.052)*sin(planar.yx*vec2f(1.13,0.76)+planar*0.19);
+    }
     if steel {
         let t=noise(planar*0.14);
         planar=mat2x2f(0.77,0.09,-0.09,0.77)*planar+vec2f(0.45*t,t);
@@ -165,6 +169,34 @@ fn regional(s:Surface,face:vec3f,id:u32,edit:bool,sample_mode:bool)->vec4f{
     var damp=0.;
     let rim=(0.5-abs(local))*extent;
     let edge=max(0.,min(max(rim.x,rim.y),min(max(rim.x,rim.z),max(rim.y,rim.z))));
+    if id==24u {
+        // Sand fills low joints. Traffic scours the crowns clean while
+        // sheltered joints along the long kerbs collect organic matter.
+        let joint=saturate(0.94*(1.-a.ao)+0.62*(1.-a.tint.g)+0.47*(0.5-a.height));
+        let margin=select(rim.x,rim.y,extent.x>extent.y);
+        let shelter=1.-smoothstep(0.,0.17+0.29*patina,margin);
+        let growth=shelter*smoothstep(0.46,0.96,patina+0.29*joint);
+        let sand=mix(vec3f(0.88,0.85,0.79),vec3f(0.39,0.47,0.25),growth);
+        let mineral=mix(vec3f(0.90,0.98,1.08),vec3f(1.09,1.,0.92),patina);
+        tint=color*mix(mineral*mix(vec3f(1.),a.tint,0.69),sand,joint*0.77);
+        a.ao=mix(a.ao,1.,0.47*joint);
+        a.slope*=0.63-0.23*joint;
+        rough=max(rough,0.76+0.15*joint);
+    }
+    if painted && abs(face.z)<0.6 && extent.z>0.38 {
+        // Long, intermittent runs in the grain end in a wider splash
+        // zone at the foot of the boards.
+        let run=noise(vec2f(dot(p.xy,vec2f(4.63,5.17)),p.z*0.442));
+        let splash=1.-smoothstep(0.,0.13+0.34*run,(local.z+0.5)*extent.z);
+        let stain=splash*(0.47+0.53*run)+0.31*smoothstep(0.68,0.92,run);
+        tint*=1.-stain*vec3f(0.23,0.19,0.26)*wear;
+        rough+=0.09*stain;
+    }
+    if id==19u {
+        let fired=smoothstep(0.24,0.84,0.71*patina+0.29*a.tint.r);
+        tint*=mix(vec3f(0.85,0.88,0.97),vec3f(1.14,1.21,1.02),fired);
+        tint*=0.79+0.21*a.ao;
+    }
     if steel || painted {
         let exposure=saturate(0.38*face.z+0.5+0.8*(patina-0.53));
         let abrasion=1.-smoothstep(0.,0.018+footprint,edge+0.4*footprint);
@@ -187,7 +219,7 @@ fn regional(s:Surface,face:vec3f,id:u32,edit:bool,sample_mode:bool)->vec4f{
         let grout=smoothstep(0.22,0.49,a.tint.b-a.tint.r+0.43*(1.-a.ao));
         tint=mix(tint,vec3f(0.61,0.56,0.51)*a.tint,grout*0.79);
     }
-    if id==6u || id==16u {
+    if id==6u || id==16u || id==24u {
         // Exposed aggregate is much smaller than the parent scan. Project
         // its slopes back with the inverse rotation instead of adding XY.
         let close=1.-smoothstep(0.002,0.019,footprint);
@@ -297,6 +329,7 @@ fn fixed_finish(s:Surface,id:u32)->vec4f{
 @fragment fn brick(s:Surface)->@location(0) vec4f{return fixed_finish(s,14u);}
 @fragment fn oxidised(s:Surface)->@location(0) vec4f{return fixed_finish(s,15u);}
 @fragment fn paving(s:Surface)->@location(0) vec4f{return fixed_finish(s,16u);}
+@fragment fn setts(s:Surface)->@location(0) vec4f{return fixed_finish(s,24u);}
 @fragment fn granite(s:Surface)->@location(0) vec4f{return fixed_finish(s,17u);}
 @fragment fn tiles(s:Surface)->@location(0) vec4f{return fixed_finish(s,19u);}
 @fragment fn cladding(s:Surface)->@location(0) vec4f{return fixed_finish(s,22u);}

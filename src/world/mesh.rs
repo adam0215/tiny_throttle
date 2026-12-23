@@ -381,7 +381,7 @@ fn spatial_key(instance: &Instance) -> u32 {
 // Keep the dominant finishes together. Each uses the same WGSL function
 // with a constant material ID, allowing Metal to remove irrelevant scans,
 // derivative paths and reflection lobes. Retain one path for all rarer tags.
-pub(super) const FINISHES: [(f32, &str); 9] = [
+pub(super) const FINISHES: [(f32, &str); 10] = [
     (6., "cement"),
     (17., "timber"),
     (18., "brick"),
@@ -391,6 +391,7 @@ pub(super) const FINISHES: [(f32, &str); 9] = [
     (23., "tiles"),
     (26., "cladding"),
     (15., "glazing"),
+    (28., "setts"),
 ];
 pub(super) type Finishes = [wgpu::RenderPipeline; FINISHES.len()];
 pub(super) const PANE: f32 = 29.;
