@@ -52,6 +52,7 @@ fn long_wall(s: &mut Scene, y: f32) {
             // Rolled shutter, housing, runners and yellow protective uprights.
             s.solid([x, y, 17.55], [12., 0.46, 1.9], BRICK);
             s.trim([x, y + 0.28 * outer, 16.97], [11.45, 0.42, 0.68], ROOF);
+            shutter(s, x, y, outer, bay);
             for sign in [-1., 1.] {
                 let xx = x + sign * 5.45;
                 s.solid([xx, y, 11.8], [0.59, 0.57, 9.6], frame);
@@ -73,6 +74,7 @@ fn long_wall(s: &mut Scene, y: f32) {
             for z in [8.78, 15.87, 17.89] {
                 s.trim([x, y, z], [12., 0.493, 0.11], LIGHT_BRICK);
             }
+            services(s, x, y, outer, bay);
             // Oversized riveted rainwater hoppers and pipes.
             let p = vec3(x - 5.26, y + outer * 0.52, 0.);
             wire(s, p + Vec3::Z * 7.32, p + Vec3::Z * 28.3, 0.209, ZINC);
@@ -93,7 +95,7 @@ fn long_wall(s: &mut Scene, y: f32) {
         s.solid([x, y, 19.65], [12., 0.392, 2.3], TEAL);
         if (bay == 2 || bay == 5) && y == 0. {
             for dx in [-4.7, 4.7] {
-                mullions(s, vec3(x + dx, y, 24.), 2.3, 6.4, true, 2, frame);
+                window(s, vec3(x + dx, y, 24.), [2.3, 6.4], true, 2, frame, PANE);
             }
         } else {
             fanlight(s, vec3(x, y, 24.), vec3(11.6, 0.731, 6.4), yaw);
@@ -139,6 +141,140 @@ fn long_wall(s: &mut Scene, y: f32) {
     s.trim([8., inside, 21.56], [96., 0.148, 0.18], ZINC);
     // Keep skylights open. The gutter projects just beyond its last post.
     s.trim([8., y + outer * 0.51, 28.88], [97., 0.48, 0.22], IRON);
+}
+
+// The three active bays stop their shutters at different heights. A
+// counterweight chain runs behind the guides and meets the drive sprocket.
+fn shutter(s: &mut Scene, x: f32, y: f32, outer: f32, bay: u16) {
+    let inside = y - outer * 0.491;
+    let drum = vec3(x, inside, 16.949);
+    pipe(s, drum - Vec3::X * 5.41, drum + Vec3::X * 5.41, 0.846, IRON);
+    let height = match bay {
+        1 => 0.621,
+        4 => 1.497,
+        _ => 0.184,
+    };
+    let lip = vec3(x, inside - outer * 0.358, 16.834 - height);
+    s.solid(
+        (lip + Vec3::Z * height * 0.5).into(),
+        [10.47, 0.098, height],
+        TEAL,
+    );
+    s.trim(lip.into(), [10.58, 0.178, 0.111], YELLOW);
+    for i in 1..11_u16 {
+        let dz = f32::from(i) * 0.128;
+        if dz < height {
+            s.trim(
+                (lip + Vec3::Z * dz).into(),
+                [10.464, 0.156, 0.043],
+                SEA_GREEN,
+            );
+        }
+    }
+    for side in [-1., 1.] {
+        let p = drum + Vec3::X * side * 5.301;
+        wire(
+            s,
+            p - Vec3::X * 0.091,
+            p + Vec3::X * 0.091,
+            1.022,
+            SEA_GREEN,
+        );
+        s.trim([p.x, lip.y, 12.002], [0.151, 0.142, 9.883], IRON);
+        for z in [8.92, 12.579, 15.531] {
+            s.trim([p.x, inside, z], [0.207, 0.908, 0.076], TEAL);
+            wire(
+                s,
+                vec3(p.x, lip.y, z),
+                vec3(p.x, lip.y - outer * 0.171, z),
+                0.097,
+                ZINC,
+            );
+        }
+        let foot = vec3(p.x + 0.32 * side, inside - 0.717 * outer, 7.);
+        pipe(s, foot, foot + Vec3::Z * 1.07, 0.224, CRANE);
+        column(s, foot + Vec3::Z * 0.073, 0.194, 0.145, IRON);
+        column(s, foot + Vec3::Z * 0.887, 0.117, 0.133, RUBBER);
+        column(s, foot + Vec3::Z * 1.08, 0.128, 0.052, CREAM);
+    }
+    let drive = drum + Vec3::X * outer * 4.913;
+    wire(
+        s,
+        drive - Vec3::X * 0.093,
+        drive + Vec3::X * 0.093,
+        1.167,
+        RUST,
+    );
+    let box_at = vec3(x + outer * 5.566, inside, 8.43);
+    s.trim(box_at.into(), [0.247, 0.371, 0.753], SEA_GREEN);
+    for sign in [-1., 1.] {
+        let stem = box_at + Vec3::X * 0.087 * sign;
+        let guide = vec3(stem.x, stem.y, 16.2);
+        wire(s, stem, guide, 0.043, RUBBER);
+        wire(s, guide, drive + Vec3::Y * sign * 0.529, 0.043, RUBBER);
+        let lamp = box_at + Vec3::Z * sign * 0.126;
+        wire(
+            s,
+            lamp,
+            lamp - Vec3::Y * outer * 0.212,
+            0.097,
+            if sign > 0. { CRANE } else { RED },
+        );
+    }
+}
+
+fn services(s: &mut Scene, x: f32, y: f32, outer: f32, bay: u16) {
+    let inward = -Vec3::Y * outer;
+    let point = |dx, h| vec3(x + dx, y - outer * 0.387, h);
+    for (z, diameter, paint) in [(9.018, 0.18, IRON), (9.286, 0.111, RUST)] {
+        let a = point(-5.641, z);
+        let b = point(5.641, z);
+        wire(s, a, b, diameter, paint);
+        for dx in [-4.71, 0.288, 4.622] {
+            let p = point(dx, z);
+            wire(
+                s,
+                p - Vec3::X * 0.072,
+                p + Vec3::X * 0.068,
+                diameter + 0.057,
+                ZINC,
+            );
+            s.trim((p - inward * 0.103).into(), [0.088, 0.22, 0.09], IRON);
+        }
+    }
+    if bay == 3 || (bay == 0 && outer > 0.) || (bay == 5 && outer < 0.) {
+        return;
+    }
+    let end = if outer < 0. { 3.386 } else { -3.272 };
+    let tap = point(end, 9.27);
+    let base = point(end, 8.159);
+    wire(s, tap, base, 0.114, RUST);
+    wire(s, base - inward * 0.192, base + inward * 0.387, 0.211, IRON);
+    let centre = base + inward * 0.35;
+    let loop_at = |i: u16| {
+        let (sn, cs) = (TAU * f32::from(i) / 12.).sin_cos();
+        centre + vec3(sn * 0.312, 0., cs * 0.312)
+    };
+    for i in 0..12 {
+        let a = loop_at(i);
+        let b = loop_at(i + 1);
+        wire(s, a.lerp(b, -0.07), a.lerp(b, 1.07), 0.058, RED);
+        if i % 3 == 0 {
+            wire(s, a, centre, 0.048, RED);
+        }
+    }
+    let cabinet = point(end + outer * 0.964, 8.223);
+    s.solid(cabinet.into(), [0.871, 0.317, 1.54], SEA_GREEN);
+    s.trim(
+        (cabinet + inward * 0.156).into(),
+        [0.741, 0.082, 1.382],
+        TEAL,
+    );
+    for i in 0..6_u16 {
+        let vent = cabinet + inward * 0.198 + Vec3::Z * (f32::from(i) * 0.065 - 0.529);
+        s.trim(vent.into(), [0.643, 0.068, 0.037], IRON);
+    }
+    catenary(s, cabinet + Vec3::Z * 0.413, tap, 0.675, 0.06, RUBBER);
 }
 
 fn end_wall(s: &mut Scene, x: f32) {
@@ -370,10 +506,28 @@ fn mezzanine(s: &mut Scene) {
     }
     s.solid([1., 37.48, 14.23], [14., 3.84, 1.6], CREAM);
     s.solid([1., 37.48, 17.89], [14.5, 4.19, 0.416], ROOF);
-    mullions(s, vec3(1., 35.56, 16.35), 14., 2.65, true, 11, TEAL);
+    window(s, vec3(1., 35.56, 16.35), [14., 2.65], true, 11, TEAL, PANE);
     for x in [-6., 8.] {
-        mullions(s, vec3(x, 37.46, 16.35), 3.81, 2.65, false, 3, TEAL);
+        window(s, vec3(x, 37.46, 16.35), [3.81, 2.65], false, 3, TEAL, PANE);
     }
+    s.solid([1., 39.32, 16.35], [14., 0.124, 2.65], CREAM);
+    for x in [-3.16, 1.218, 5.722] {
+        s.trim([x, 36.663, 15.182], [2.667, 1.278, 0.324], OAK);
+        let monitor = vec3(x + 0.155, 36.376, 15.772);
+        s.trim(monitor.into(), [0.855, 0.125, 0.554], RUBBER);
+        column(s, monitor - Vec3::Z * 0.342, 0.053, 0.237, ZINC);
+        s.trim([x - 0.127, 37.544, 15.495], [0.614, 0.128, 0.891], TEAL);
+        for dx in [-0.231, 0.231] {
+            let p = vec3(x - 0.127 + dx, 37.544, 15.949);
+            wire(s, p, p + Vec3::Z * 0.179, 0.045, ZINC);
+        }
+        s.trim([x - 0.127, 37.544, 16.184], [0.523, 0.157, 0.177], TEAL);
+        s.trim([x, 37.42, 17.521], [2.074, 0.237, 0.342], IRON);
+        s.trim([x, 37.42, 17.336], [1.971, 0.214, 0.048], WARM);
+    }
+    s.trim([6.901, 35.485, 14.772], [1.218, 0.132, 2.647], TEAL);
+    s.trim([6.901, 35.41, 15.399], [0.879, 0.059, 0.829], GLASS);
+    s.trim([6.537, 35.389, 14.529], [0.231, 0.145, 0.069], ZINC);
     handrail(
         s,
         vec3(-7.5, 33.13, 13.45),

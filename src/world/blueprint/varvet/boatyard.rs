@@ -23,6 +23,8 @@ pub(super) fn build(s: &mut Scene) {
         for x in [14., 38.] {
             gable(s, x);
         }
+        joinery(s);
+        gear(s);
         lifting_rail(s);
         for (x, y, angle) in [(41., -4.83, 0.18), (16.71, 5.62, -1.578)] {
             asset::on_base(
@@ -104,8 +106,16 @@ fn landing(s: &mut Scene, side: f32) {
             s.trim([mid, side * 8.01, 1.38], [b - a, 0.193, 0.332], TAR);
             for x in [12.87, 18.1, 23.88, 27.1, 33.14, 36., 41.52] {
                 let p = vec3(x, side * 8.138, 1.11 + 0.204 * (x * 4.841).cos());
-                wire(s, p - Vec3::Y * 0.144, p + Vec3::Y * 0.144, 0.941, RUBBER);
-                wire(s, p - Vec3::Y * 0.151, p + Vec3::Y * 0.151, 0.552, TAR);
+                // Open tyre centre and two chains through the sidewall.
+                let rim = |i: u16| {
+                    let (u, v) = (TAU * f32::from(i) / 14.).sin_cos();
+                    p + vec3(0.377 * u, 0.031 * v, 0.377 * v)
+                };
+                for j in 0..14 {
+                    let a = rim(j);
+                    let b = rim(j + 1);
+                    wire(s, a.lerp(b, -0.164), a.lerp(b, 1.164), 0.226, RUBBER);
+                }
                 for dx in [-0.192, 0.192] {
                     wire(
                         s,
@@ -141,40 +151,68 @@ fn wall(s: &mut Scene, side: f32) {
         } else {
             matches!(i, 0 | 3)
         };
-        let bottom = if open { 6.859 } else { 1.981 };
+        let bottom = if open { 6.859 } else { 6.449 };
         s.solid(
             [x, y, (bottom + 8.41) * 0.5],
             [6., 0.176, 8.41 - bottom],
             RED_LEAD,
         );
         if !open {
-            // Alternating courses of old tar and new red-lead replacement boards.
+            // The true opening includes a reveal on both sides. Split the
+            // replacement boards so no planks extend behind the new glass.
+            s.solid([x, y, 3.447], [6., 0.176, 2.932], RED_LEAD);
+            for dx in [-2.708, 2.708] {
+                s.solid([x + dx, y, 5.681], [0.584, 0.176, 1.536], RED_LEAD);
+            }
             for j in 0..18_u16 {
                 let u = f32::from(j);
+                let xx = x + (u - 8.5) / 3.;
                 let paint = if (i == 1 && j < 3) || (i == 3 && j == 9) {
                     OAK
                 } else {
                     weathered(RED_LEAD, 0.89 + 0.126 * (x + u * 3.41).sin())
                 };
-                s.trim(
-                    [x + u * 0.331 - 2.835, y + 0.088 * side, 5.201],
-                    [0.319, 0.033, 6.378],
-                    paint,
-                );
+                let yy = y + side * (0.092 + 0.011 * (u * 1.8).cos());
+                for (z, h) in [(3.458, 2.862), (7.432, 1.914)] {
+                    s.trim([xx, yy, z], [0.319, 0.033, h], paint);
+                }
+                if j == 0 || j == 17 {
+                    s.trim([xx, yy, 5.681], [0.319, 0.033, 1.61], paint);
+                }
             }
             s.trim([x, y + 0.092 * side, 2.127], [6., 0.118, 0.29], TAR);
-            mullions(
+            window(
                 s,
-                vec3(x, y + 0.153 * side, 5.681),
-                4.832,
-                1.536,
+                vec3(x, y + 0.021 * side, 5.681),
+                [4.832, 1.536],
                 true,
                 6,
                 SUN_BLEACHED,
+                PANE,
             );
-            s.trim([x, y + 0.152 * side, 4.855], [4.989, 0.269, 0.097], OAK);
-            for z in [2.782, 5.211, 7.713] {
+            for dx in [-2.45, 2.45] {
+                s.trim(
+                    [x + dx, y + 0.104 * side, 5.681],
+                    [0.146, 0.139, 1.628],
+                    CREAM,
+                );
+            }
+            s.trim([x, y + 0.152 * side, 4.855], [5.038, 0.278, 0.111], OAK);
+            s.trim(
+                [x, y + 0.174 * side, 6.52],
+                [5.137, 0.347, 0.062],
+                VERDIGRIS,
+            );
+            for z in [2.782, 4.81, 7.713] {
                 s.trim([x, y - 0.169 * side, z], [6., 0.159, 0.204], OAK);
+            }
+            if i == 1 && side < 0. {
+                let patch = vec3(x + 1.212, y + side * 0.141, 5.294);
+                s.trim(patch.into(), [0.81, 0.056, 0.763], OAK);
+                for dx in [-0.283, 0.283] {
+                    let bolt = patch + Vec3::X * dx;
+                    wire(s, bolt, bolt + Vec3::Y * side * 0.058, 0.066, ZINC);
+                }
             }
         } else {
             s.solid([x, y, 6.821], [6., 0.364, 0.262], OAK);
@@ -249,7 +287,7 @@ fn truss(s: &mut Scene, x: f32, index: u16) {
                 p,
                 vec3(6., width, 0.113),
                 rot,
-                if light { GLASS } else { roof },
+                if light { PANE } else { roof },
             );
             for i in 0..7_i16 {
                 let offset = Vec3::X * (f32::from(i) - 3.) * 0.984;
@@ -303,6 +341,26 @@ fn gable(s: &mut Scene, x: f32) {
         }
         let a = vec3(x + sign * 0.289, side * 4.633, 2.31);
         girder(s, a, a + vec3(0., side * 2.503, 4.79), 0.119, OAK);
+        // A pair of loaded bogies runs on the projecting flat bar.
+        for offset in [4.871, 6.842] {
+            let p = vec3(x + sign * 0.306, side * offset, 7.586);
+            wire(s, p - Vec3::X * 0.184, p + Vec3::X * 0.184, 0.372, IRON);
+            s.trim(
+                (p + vec3(sign * 0.134, 0., -0.261)).into(),
+                [0.099, 0.139, 0.771],
+                VERDIGRIS,
+            );
+            for dz in [0., -0.443, -0.584] {
+                let head = p + vec3(sign * 0.171, 0., dz);
+                wire(s, head, head + Vec3::X * sign * 0.069, 0.104, ZINC);
+            }
+        }
+        let pull = vec3(x + sign * 0.428, side * 4.861, 3.241);
+        for dz in [-0.229, 0.229] {
+            let p = pull + Vec3::Z * dz;
+            wire(s, p - Vec3::X * sign * 0.195, p, 0.061, IRON);
+        }
+        wire(s, pull - Vec3::Z * 0.23, pull + Vec3::Z * 0.23, 0.078, IRON);
     }
     s.trim([x + sign * 0.29, 0., 7.569], [0.152, 14.69, 0.173], IRON);
     mullions(
@@ -314,6 +372,120 @@ fn gable(s: &mut Scene, x: f32) {
         5,
         SUN_BLEACHED,
     );
+}
+
+fn joinery(s: &mut Scene) {
+    let cx = 22.991;
+    let cy = -6.089;
+    s.solid([cx, cy, 2.854], [4.266, 1.091, 0.187], OAK);
+    for (i, paint) in (0_u16..).zip([SUN_BLEACHED, OAK, SUN_BLEACHED, OAK]) {
+        s.trim(
+            [cx, cy - 0.397 + f32::from(i) * 0.264, 2.951],
+            [4.283, 0.253, 0.059],
+            paint,
+        );
+    }
+    for dx in [-1.854, 0.63, 1.887] {
+        for dy in [-0.411, 0.411] {
+            let p = vec3(cx + dx, cy + dy, 2.391);
+            s.solid(p.into(), [0.147, 0.147, 0.802], TAR);
+            s.trim((p - Vec3::Z * 0.324).into(), [0.174, 0.176, 0.148], ZINC);
+        }
+        s.trim([cx + dx, cy, 2.139], [0.154, 0.87, 0.138], OAK);
+    }
+    s.trim([cx, cy + 0.431, 2.743], [4.018, 0.128, 0.282], OAK);
+    for z in [2.209, 2.298, 2.379] {
+        s.trim([cx - 0.381, cy, z], [2.616, 0.372, 0.08], SUN_BLEACHED);
+    }
+    // Forged jaws, screw, an off-centre sliding handle and a small anvil.
+    let p = vec3(21.54, cy + 0.319, 2.975);
+    column(s, p + Vec3::Z * 0.044, 0.186, 0.101, IRON);
+    for dy in [0., 0.268] {
+        let jaw = p + vec3(0., dy, 0.189);
+        s.trim(jaw.into(), [0.171, 0.119, 0.241], VERDIGRIS);
+        s.trim((jaw + Vec3::Z * 0.123).into(), [0.257, 0.126, 0.071], IRON);
+        s.trim((jaw + Vec3::Z * 0.159).into(), [0.237, 0.119, 0.02], ZINC);
+    }
+    let nose = p + vec3(0., 0.479, 0.122);
+    wire(s, nose - Vec3::Y * 0.61, nose, 0.087, ZINC);
+    let handle = vec3(0.127, 0., 0.203);
+    wire(s, nose - handle, nose + handle * 0.418, 0.025, IRON);
+    for place in [nose - handle, nose + handle * 0.418] {
+        column(s, place, 0.027, 0.045, RUST);
+    }
+    // Half-models and sections hang above the bench. Their waterlines
+    // run along the grain and the changing chord follows the carved bow.
+    for (x, z, width) in [(23.013, 4.397, 2.412), (22.638, 3.809, 1.917)] {
+        s.trim([x, -6.896, z], [width + 0.264, 0.102, 0.477], TAR);
+        for i in -5..=5_i16 {
+            let u = f32::from(i) / 5.;
+            let h = 0.221 * (1. - 0.859 * u * u);
+            let y = -6.857 + h * 0.38;
+            s.trim(
+                [x + u * width / 2.2, y, z + 0.042 * u * u],
+                [width / 11., h, h],
+                SUN_BLEACHED,
+            );
+            s.trim(
+                [x + u * width / 2.2, y + h * 0.5, z],
+                [width / 11., 0.022, 0.029],
+                RED_LEAD,
+            );
+        }
+    }
+    for (x, y, radius, height, paint) in [
+        (24.28, -6.234, 0.152, 0.306, RED),
+        (24.63, -5.951, 0.114, 0.209, CREAM),
+        (23.93, -6.431, 0.073, 0.161, TEAL),
+        (24.26, -5.847, 0.115, 0.241, VERDIGRIS),
+    ] {
+        let base = vec3(x, y, 2.98);
+        column(s, base + Vec3::Z * height * 0.5, radius, height, paint);
+        column(s, base + Vec3::Z * height, radius + 0.009, 0.022, ZINC);
+    }
+}
+
+fn gear(s: &mut Scene) {
+    // The drying rack holds cut oak and dark tarred beams.
+    for x in [21.367, 24.691, 28.36, 30.653] {
+        let top = vec3(x, 6.789, 5.471);
+        pipe(s, top - Vec3::Z * 3.493, top, 0.132, TEAL);
+        for z in [2.437, 3.28, 4.11] {
+            let foot = vec3(x, 6.788, z);
+            girder(s, foot, foot - Vec3::Y * 1.013, 0.084, VERDIGRIS);
+            girder(
+                s,
+                foot - Vec3::Z * 0.419,
+                foot - Vec3::Y * 0.669,
+                0.072,
+                IRON,
+            );
+        }
+    }
+    for (x, length, z, paint) in [
+        (25.93, 10.161, 2.558, OAK),
+        (23.58, 5.581, 3.372, SUN_BLEACHED),
+        (28.412, 4.861, 3.372, TAR),
+        (25.441, 6.817, 4.201, OAK),
+    ] {
+        let height = if z < 3. { 0.159 } else { 0.101 };
+        for j in 0..4_u16 {
+            let n = f32::from(j);
+            s.solid(
+                [x + 0.134 * n.cos(), 6.541 - n * 0.202, z],
+                [length + n * 0.115, 0.188, height],
+                weathered(paint, 1. - n * 0.052),
+            );
+        }
+    }
+    for y in [-5.368, 5.427] {
+        let a = vec3(14., y, 7.774);
+        let b = vec3(20., y, 7.774);
+        catenary(s, a, b, 0.486, 0.061, RUBBER);
+        wire(s, a - Vec3::Z * 0.226, a, 0.084, IRON);
+        column(s, a - Vec3::Z * 0.272, 0.165, 0.111, VERDIGRIS);
+        column(s, a - Vec3::Z * 0.393, 0.081, 0.182, WARM);
+    }
 }
 
 fn lifting_rail(s: &mut Scene) {

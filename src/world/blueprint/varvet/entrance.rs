@@ -123,15 +123,8 @@ fn leaf(s: &mut Scene, edge: Vec3, side: f32, angle: f32) {
             let a = 2.025 * f32::from(j);
             wire(s, at(x, a, 0.32), at(x, a, 1.59), 0.089, steel);
         }
-        let ram = hub + vec3(0., -side * 0.94, -4.4);
-        let tip = at(x, 5.61, -0.38);
-        pipe(s, ram, ram.lerp(tip, 0.54), 0.7, OXIDE);
-        pipe(s, ram.lerp(tip, 0.54), tip, 0.427, ZINC);
-        let knuckle = ram.lerp(tip, 0.532);
-        wire(s, knuckle, ram.lerp(tip, 0.567), 0.793, IRON);
-        for p in [tip, ram] {
-            wire(s, p - Vec3::X * 0.465, p + Vec3::X * 0.465, 0.668, IRON);
-        }
+        let ram = hub + vec3(0., -side * 2.343, -4.4);
+        hydraulic(s, ram, at(x, 5.61, -0.536), side, t);
         for p in [at(x, 12.15, 1.62), hub + Vec3::Z * 1.25] {
             column(s, p, 0.134, 0.291, BEACON);
         }
@@ -169,6 +162,67 @@ fn leaf(s: &mut Scene, edge: Vec3, side: f32, angle: f32) {
             lamp + vec3(0., side * 0.233, h),
             0.294,
             paint,
+        );
+    }
+}
+
+// Paired trunnions bolt to the concrete toes of the crossing. The bearing
+// eyes carry the pins and leave clearance for each cylinder to pivot.
+fn hydraulic(s: &mut Scene, heel: Vec3, tip: Vec3, bank: f32, outer: f32) {
+    let up = (tip - heel).normalize();
+    let axis = Vec3::X * outer;
+    let wall = Vec3::Y * bank;
+    let body = heel.lerp(tip, 0.541);
+    s.solid((heel + wall * 0.989).into(), [1.71, 0.481, 1.633], SLIP);
+    s.trim((heel + wall * 0.756).into(), [1.617, 0.131, 1.441], IRON);
+    for sign in [-1., 1.] {
+        let lug = heel + Vec3::X * (0.532 * sign);
+        wire(s, lug - axis * 0.084, lug + axis * 0.084, 0.947, TEAL);
+        s.solid((lug + wall * 0.382).into(), [0.169, 0.819, 0.938], TEAL);
+        girder(
+            s,
+            lug - Vec3::Z * 0.221,
+            lug + wall * 0.747 - Vec3::Z * 0.662,
+            0.136,
+            IRON,
+        );
+        for z in [-0.516, 0., 0.516] {
+            let bolt = heel + wall * 0.692 + vec3(0.71 * sign, 0., z);
+            wire(s, bolt, bolt - wall * 0.102, 0.133, ZINC);
+        }
+    }
+    pipe(s, heel, body, 0.7, OXIDE);
+    pipe(s, body, tip, 0.427, ZINC);
+    for ring in [heel + up * 0.553, body - up * 0.237, body] {
+        wire(s, ring - up * 0.061, ring + up * 0.064, 0.805, IRON);
+        wire(s, ring + up * 0.067, ring + up * 0.089, 0.749, ZINC);
+    }
+    for p in [heel, tip] {
+        wire(s, p - axis * 0.678, p + axis * 0.678, 0.497, IRON);
+        wire(s, p + axis * 0.615, p + axis * 0.719, 0.644, RUST);
+        wire(s, p + axis * 0.709, p + axis * 0.767, 0.375, ZINC);
+        wire(s, p + axis * 0.759, p + axis * 0.828, 0.227, IRON);
+    }
+    for sign in [-1., 1.] {
+        let inlet = heel + up * 0.804 + axis * (0.374 * sign);
+        let outlet = body - up * 0.457 + axis * (0.374 * sign);
+        wire(s, inlet, outlet, 0.059, ZINC);
+        for port in [inlet, outlet] {
+            wire(
+                s,
+                port - axis * (0.147 * sign),
+                port + axis * (0.087 * sign),
+                0.122,
+                IRON,
+            );
+        }
+        catenary(
+            s,
+            inlet,
+            heel + wall * 0.897 + axis * (0.64 * sign),
+            0.879,
+            0.072,
+            RUBBER,
         );
     }
 }

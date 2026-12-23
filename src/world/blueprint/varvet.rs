@@ -44,6 +44,7 @@ const ROAD: Paint = [0.289, 0.295, 0.305, 20.];
 const OAK: Paint = [0.478, 0.323, 0.215, 17.];
 const ROOF: Paint = [0.302, 0.323, 0.349, 10.];
 const MOSS: Paint = [0.36, 0.425, 0.21, 22.];
+const PANE: Paint = [0.122, 0.306, 0.345, 29.];
 
 pub(super) fn build(s: &mut Scene) {
     quays::build(s);
@@ -130,6 +131,18 @@ fn handrail(s: &mut Scene, start: Vec3, end: Vec3, n: u16, paint: Paint) {
 }
 
 fn mullions(s: &mut Scene, at: Vec3, w: f32, h: f32, along_x: bool, bars: u16, paint: Paint) {
+    window(s, at, [w, h], along_x, bars, paint, GLASS);
+}
+
+fn window(
+    s: &mut Scene,
+    at: Vec3,
+    [w, h]: [f32; 2],
+    along_x: bool,
+    bars: u16,
+    paint: Paint,
+    pane: Paint,
+) {
     let axis = if along_x { Vec3::X } else { Vec3::Y };
     let extent = |a, b, c| {
         if along_x {
@@ -138,7 +151,11 @@ fn mullions(s: &mut Scene, at: Vec3, w: f32, h: f32, along_x: bool, bars: u16, p
             vec3(b, a, c)
         }
     };
-    s.solid(at.into(), extent(w, 0.12, h).into(), GLASS);
+    s.solid(
+        at.into(),
+        extent(w, if pane == PANE { 0.018 } else { 0.12 }, h).into(),
+        pane,
+    );
     for i in 0..=bars {
         let t = f32::from(i) / f32::from(bars) - 0.5;
         s.batch
