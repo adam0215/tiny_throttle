@@ -22,6 +22,11 @@ struct Voice {
     variation: f32,
     low: f32,
     high: f32,
+    foam: f32,
+    muffled: f32,
+    mask: f32,
+    obstruction: f32,
+    pole: f32,
     seed: u32,
 }
 
@@ -46,6 +51,11 @@ impl Voice {
             variation: 0.31,
             low: 0.,
             high: 0.,
+            foam: 0.,
+            muffled: 0.,
+            mask: 0.,
+            obstruction: 0.,
+            pole: 0.,
             seed: 0x9e3779b9_u32.wrapping_mul(1 + kind as u32),
         }
     }
@@ -55,7 +65,7 @@ impl Voice {
         f32::from_bits(0x3f80_0000 | (self.seed >> 9)) - 1.
     }
 
-    fn set(&mut self, field: &SoundField) {
+    fn set(&mut self, field: &SoundField, dt: f32) {
         // The broad spectra of running water have lower RMS than the tonal
         // sounds at equal peak gain. Leave headroom for a simultaneous impact.
         let gain = match self.kind {
@@ -70,6 +80,8 @@ impl Voice {
         };
         let [l, r] = field.level(self.kind);
         self.target = Frame::new(l, r) * gain;
+        self.obstruction = field.obstruction(self.kind);
+        self.pole = 1. - (-dt * TAU * 824.).exp();
     }
 
     fn next_call(&mut self, gap: f32, variation: f32) {
@@ -154,17 +166,22 @@ impl Voice {
         // through two corners so neither DC nor raw white noise reaches a speaker.
         let (lo, hi) = match self.kind {
             Ambient::Lap => (86., 670.),
-            Ambient::Shore => (135., 2440.),
-            Ambient::Stream => (335., 4280.),
+            Ambient::Shore => (128., 1980.),
+            Ambient::Stream => (271., 3360.),
             Ambient::Splash => (62., 6120.),
             Ambient::Transformer | Ambient::Rigging | Ambient::Gull | Ambient::Thrush => {
                 unreachable!()
             }
         };
         let n = self.random() * 2. - 1.;
-        self.high += (n - self.high) * (dt * TAU * hi).min(1.);
+        let upper = dt * TAU * hi;
+        let rolloff = upper / (1. + upper);
+        self.high += (n - self.high) * rolloff;
         self.low += (self.high - self.low) * (dt * TAU * lo).min(1.);
-        let foam = self.high - self.low;
+        // The second pole attenuates the white edge of the spray. Let the
+        // individual bubbles keep their attack above the breaking water.
+        self.foam += (self.high - self.low - self.foam) * rolloff;
+        let foam = 1.42 * self.foam;
         if self.kind == Ambient::Shore || self.kind == Ambient::Splash {
             return foam;
         }
@@ -216,7 +233,9 @@ impl Voice {
             Ambient::Rigging | Ambient::Gull | Ambient::Thrush => self.call(dt),
             Ambient::Lap | Ambient::Shore | Ambient::Stream | Ambient::Splash => self.water(dt),
         };
-        self.level * signal
+        self.muffled += (signal - self.muffled) * self.pole;
+        self.mask += (self.obstruction - self.mask) * ramp;
+        self.level * (signal + self.mask * (self.muffled - signal))
     }
 }
 
@@ -238,13 +257,18 @@ impl Voices {
     pub(super) fn set(&mut self, field: &SoundField, dt: f32) {
         self.ramp = (dt / 0.023).min(1.);
         for sound in &mut self.sounds {
-            sound.set(field);
+            sound.set(field, dt);
         }
     }
 
     pub(super) fn reset(&mut self) {
         for sound in &mut self.sounds {
             sound.level = Frame::ZERO;
+            sound.mask = 0.;
+            sound.muffled = 0.;
+            sound.foam = 0.;
+            sound.low = 0.;
+            sound.high = 0.;
         }
     }
 

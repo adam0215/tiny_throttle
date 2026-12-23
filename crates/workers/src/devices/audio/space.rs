@@ -1,7 +1,8 @@
-//! One mono send from the four rotors to six independent first reflections.
+//! Six first reflections and a shared diffuse room tail.
 //! The ray distances arrive on the video clock. Crossfading adjacent reads
 //! avoids clicks and pitch sweeps when a ray moves past a doorway.
 use kira::Frame;
+mod room;
 
 const TAPS: usize = 6;
 const SAMPLES: usize = 1 << 14;
@@ -18,6 +19,10 @@ pub struct Reflection {
 pub struct SoundField {
     pub reflections: [Reflection; TAPS],
     levels: [[f32; 2]; Ambient::ALL.len()],
+    masks: [f32; Ambient::ALL.len()],
+    motor_mask: f32,
+    coverage: f32,
+    span: f32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -46,6 +51,46 @@ impl Ambient {
 }
 
 impl SoundField {
+    /// Surveyed fraction of closed directions, mean wall-to-wall distance
+    /// in metres, and blockage of the direct line from aircraft to listener.
+    pub fn room(&mut self, coverage: f32, span_m: f32, motor_mask: f32) {
+        self.coverage = if coverage.is_finite() {
+            coverage.clamp(0., 1.)
+        } else {
+            0.
+        };
+        self.span = if span_m.is_finite() {
+            span_m.clamp(0., 80.)
+        } else {
+            0.
+        };
+        self.motor_mask = if motor_mask.is_finite() {
+            motor_mask.clamp(0., 1.)
+        } else {
+            0.
+        };
+    }
+
+    /// Several emitters of the same kind share one voice. Weight the lost
+    /// treble by received power, so a hidden gull never muffles a nearer one.
+    pub fn receive(&mut self, kind: Ambient, level: [f32; 2], mask: f32) {
+        let [l, r] = level;
+        if !l.is_finite() || !r.is_finite() || !mask.is_finite() {
+            return;
+        }
+        let [a, b] = self.level(kind);
+        let new = l * l + r * r;
+        let weight = new / (a * a + b * b + new).max(f32::EPSILON);
+        if let Some(value) = self.masks.get_mut(kind as usize) {
+            *value += (mask.clamp(0., 1.) - *value) * weight;
+        }
+        self.set(kind, [a.hypot(l), b.hypot(r)]);
+    }
+
+    pub(super) fn obstruction(&self, kind: Ambient) -> f32 {
+        self.masks.get(kind as usize).copied().unwrap_or_default()
+    }
+
     pub fn set(&mut self, kind: Ambient, level: [f32; 2]) {
         if let Some(slot) = self.levels.get_mut(kind as usize) {
             *slot = level.map(|v| if v.is_finite() { v.clamp(0., 1.) } else { 0. });
@@ -169,6 +214,11 @@ impl Delay {
 pub(super) struct Returns {
     line: Delay,
     paths: [Tap; TAPS],
+    room: room::Room,
+    mask: f32,
+    target: f32,
+    direct: Frame,
+    filter: f32,
     ramp: f32,
     fade: f32,
 }
@@ -181,6 +231,11 @@ impl Default for Returns {
                 valid: 0,
             },
             paths: [Tap::default(); TAPS],
+            room: room::Room::default(),
+            mask: 0.,
+            target: 0.,
+            direct: Frame::ZERO,
+            filter: 0.,
             ramp: 0.,
             fade: 0.,
         }
@@ -192,17 +247,24 @@ impl Returns {
         // Stale samples can never leak back after a pause or a map transition.
         self.line.valid = 0;
         self.paths = [Tap::default(); TAPS];
+        self.room.clear();
+        self.direct = Frame::ZERO;
+        self.mask = 0.;
+        self.target = 0.;
     }
 
     pub(super) fn set(&mut self, field: &SoundField, dt: f32) {
         self.ramp = (dt / 0.018).min(1.);
         self.fade = (dt / 0.006).min(1.);
+        self.filter = 1. - (-dt * std::f32::consts::TAU * 970.).exp();
+        self.target = field.motor_mask;
+        self.room.set(field.coverage, field.span, dt);
         for (tap, &path) in self.paths.iter_mut().zip(&field.reflections) {
             tap.set(path, dt);
         }
     }
 
-    pub(super) fn reflect(&mut self, dry: Frame) -> Frame {
+    fn reflect(&mut self, dry: Frame) -> Frame {
         let mut wet = Frame::ZERO;
         for tap in &mut self.paths {
             wet += tap.sample(&self.line, self.ramp, self.fade);
@@ -210,11 +272,119 @@ impl Returns {
         self.line.push(0.5 * (dry.left + dry.right));
         wet
     }
+
+    pub(super) fn render(&mut self, dry: Frame, ambient: Frame) -> Frame {
+        self.mask += (self.target - self.mask) * self.ramp;
+        self.direct += (dry - self.direct) * self.filter;
+        let aircraft = dry + (self.direct * 0.26 - dry) * self.mask;
+        // Ambient voices have already travelled to the receiver. Feed a
+        // quieter copy into local early returns to preserve their bearing.
+        let early = self.reflect(dry + ambient * 0.39);
+        let send = aircraft + early + ambient;
+        let late = self.room.sample(0.5 * (send.left + send.right));
+        let signal = send + late;
+        let peak = signal.left.abs().max(signal.right.abs());
+        // Preserve the dry mix through the ordinary flight range. Above
+        // the knee the same gain on both channels preserves image position.
+        if peak > 0.88 {
+            let over = peak - 0.88;
+            signal * ((0.88 + over / (1. + over / 0.116)) / peak)
+        } else {
+            signal
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_ambient_tail_is_stereo_causal_damped_and_forgotten_on_pause() {
+        for rate in [44_100, 48_000, 96_000] {
+            let dt = 1. / rate as f32;
+            let mut field = SoundField::default();
+            let mut room = Returns::default();
+            field.room(0.92, 23., 0.);
+            room.set(&field, dt);
+            for _ in 0..rate / 4 {
+                room.render(Frame::ZERO, Frame::ZERO);
+            }
+            let impulse = Frame::new(0.5, 0.5);
+            assert_eq!(room.render(Frame::ZERO, impulse), impulse);
+            let mut early = 0.;
+            let mut late = 0.;
+            let mut side = 0.;
+            for i in 1..rate {
+                let f = room.render(Frame::ZERO, Frame::ZERO);
+                if i < rate * 17 / 1000 {
+                    assert_eq!(f, Frame::ZERO);
+                }
+                let power = f.left * f.left + f.right * f.right;
+                if i < rate / 4 {
+                    early += power;
+                } else if i > rate / 2 {
+                    late += power;
+                }
+                side += (f.left - f.right).powi(2);
+            }
+            eprintln!("{rate} Hz tail · first quarter {early:.8}, second half {late:.10}");
+            assert!(early > 1e-6 && late > 0. && late < early * 0.008);
+            assert!(side > early * 0.15);
+            room.render(impulse, Frame::ZERO);
+            room.reset();
+            room.set(&field, dt);
+            for _ in 0..rate / 8 {
+                assert_eq!(room.render(Frame::ZERO, Frame::ZERO), Frame::ZERO);
+            }
+        }
+    }
+
+    #[test]
+    fn a_wall_absorbs_treble_and_the_dry_path_returns_when_it_clears() {
+        let mut field = SoundField::default();
+        field.room(0., 0., 1.);
+        field.receive(Ambient::Gull, [0.09, 0.09], 1.);
+        field.receive(Ambient::Gull, [0.63, 0.63], 0.);
+        assert!((field.obstruction(Ambient::Gull) - 0.02).abs() < 1e-5);
+        let mut room = Returns::default();
+        room.set(&field, 1. / 48_000.);
+        let pulse = Frame::new(0.6, 0.6);
+        let mut filtered = Frame::ZERO;
+        for _ in 0..7200 {
+            filtered = room.render(pulse, Frame::ZERO);
+        }
+        let bass = filtered.left;
+        for _ in 0..512 {
+            room.render(pulse * -1., Frame::ZERO);
+            filtered = room.render(pulse, Frame::ZERO);
+        }
+        assert!(bass > 0.14 && filtered.left.abs() < bass * 0.1);
+        field.room(0., 0., 0.);
+        room.set(&field, 1. / 48_000.);
+        for _ in 0..7200 {
+            filtered = room.render(pulse, Frame::ZERO);
+        }
+        assert!((filtered.left - pulse.left).abs() < 0.001);
+    }
+
+    #[test]
+    fn hot_wet_and_dry_signals_share_stereo_headroom() {
+        let mut room = Returns::default();
+        let mut field = SoundField::default();
+        field.room(1., 31., 0.);
+        field.reflections.fill(Reflection {
+            delay_s: 0.009,
+            gain: [0.07, 0.07],
+            cutoff_hz: 6400.,
+        });
+        room.set(&field, 1. / 48_000.);
+        for i in 0..48_000 {
+            let v = (i as f32 * 0.067).cos();
+            let out = room.render(Frame::new(1.13 * v, -v), Frame::new(0.069, 0.071));
+            assert!(out.left.abs().max(out.right.abs()) < 1.);
+        }
+    }
     #[test]
     fn echo_follows_excess_distance_and_pause_forgets_the_old_room() {
         for rate in [44_100, 48_000, 96_000] {

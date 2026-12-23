@@ -1,0 +1,113 @@
+//! Pressure changes follow the rate at which eddies reach the aircraft.
+//! Interpolate between pressure knots in seconds, independent of sample rate.
+//! No unfiltered random samples are mixed into either channel.
+use super::Mix;
+use kira::Frame;
+use std::f32::consts::TAU;
+
+#[derive(Default)]
+struct Drift {
+    at: f32,
+    start: f32,
+    end: f32,
+}
+
+impl Drift {
+    fn sample(&mut self, step: f32, seed: &mut u32) -> f32 {
+        self.at += step.min(1.);
+        if self.at >= 1. {
+            self.at -= 1.;
+            self.start = self.end;
+            *seed ^= *seed << 13;
+            *seed ^= *seed >> 17;
+            *seed ^= *seed << 5;
+            self.end = f32::from_bits(0x3f80_0000 | (*seed >> 9)) * 2. - 3.;
+        }
+        let t = self.at * self.at * (3. - 2. * self.at);
+        self.start + t * (self.end - self.start)
+    }
+}
+
+#[derive(Default)]
+struct Pressure {
+    front: Drift,
+    side: Drift,
+    low: f32,
+    low_side: f32,
+}
+
+impl Pressure {
+    fn sample(&mut self, rate: f32, dt: f32, seed: &mut u32) -> Frame {
+        // Most pressure is common to both ears. The shorter eddies at the
+        // sides are less correlated. Remove slow drift before applying gain.
+        let delta = rate * dt;
+        let front = self.front.sample(delta, seed);
+        let side = self.side.sample(delta * 1.31, seed);
+        let cut = (TAU * 0.19 * delta).min(1.);
+        self.low += cut * (front - self.low);
+        self.low_side += cut * (side - self.low_side);
+        let mid = front - self.low;
+        let width = 0.37 * (side - self.low_side);
+        Frame::new(mid + width, mid - width)
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Rotors {
+    roughness: [Drift; 4],
+    envelope: Drift,
+    wake: Pressure,
+    slip: Pressure,
+}
+
+impl Rotors {
+    pub(super) fn sample(
+        &mut self,
+        mix: &Mix,
+        phases: &mut [f32; 4],
+        seed: &mut u32,
+        dt: f32,
+    ) -> Frame {
+        let mut motors = Frame::ZERO;
+        let pan = [(1., 0.36), (0.36, 1.), (0.85, 0.40), (0.40, 0.85)];
+        let mut speed = 0.;
+        for ((((phase, hz), load), drift), (l, r)) in phases
+            .iter_mut()
+            .zip(mix.shaft_hz)
+            .zip(mix.load)
+            .zip(&mut self.roughness)
+            .zip(pan)
+        {
+            speed += hz * 0.25;
+            *phase = (*phase + TAU * hz * dt) % TAU;
+            let flutter = drift.sample(dt * (22. + 0.26 * hz), seed);
+            // Load colours each blade passage without retuning its shaft.
+            // Generate the overtones by recurrence from a single sin/cos pair.
+            let (s, c) = phase.sin_cos();
+            let blade = s * (3. - 4. * s * s);
+            let blade_cos = c * (4. * c * c - 3.);
+            let harmonic = 2. * blade * blade_cos;
+            let edge = blade * (3. - 4. * blade * blade);
+            let passage = 0.51 * blade
+                + harmonic * (0.088 + 0.052 * load)
+                + edge * (0.022 + 0.025 * load) * (1. - 20. * hz * dt).max(0.);
+            let tone = 0.305 * s
+                + passage * (1. + 0.068 * c + 0.114 * flutter)
+                + 0.044 * blade_cos * flutter;
+            let amplitude = (hz / 540.).min(1.).sqrt() * (0.94 + 0.16 * load);
+            motors += Frame::new(l, r) * (amplitude * tone);
+        }
+        let dry = motors * mix.motor_gain;
+        if mix.wash_gain + mix.brake_gain + mix.rush_gain == 0. {
+            return dry;
+        }
+        let burst = self.envelope.sample(dt * (9. + 0.014 * speed), seed);
+        // Recirculating wash buffets in the low register. Airbraking adds a
+        // shorter, faster pressure front whose rate follows relative airspeed.
+        let wake = self.wake.sample(124. + speed * 0.43, dt, seed);
+        let slip = self.slip.sample(453. + 13. * mix.airspeed, dt, seed);
+        let body = mix.wash_gain + 0.57 * mix.brake_gain + mix.rush_gain;
+        let edge = 0.15 * mix.wash_gain + mix.brake_gain + 0.48 * mix.rush_gain;
+        dry + (wake * body + slip * edge) * (0.74 + 0.26 * burst)
+    }
+}

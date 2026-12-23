@@ -1,5 +1,4 @@
 use std::convert::Infallible;
-use std::f32::consts::TAU;
 use std::sync::atomic::Ordering;
 use std::thread;
 use std::time::Duration;
@@ -11,6 +10,7 @@ use kira::{AudioManager, DefaultBackend, Frame};
 
 use super::Shared;
 mod proof;
+mod rotors;
 mod space;
 mod voices;
 pub use proof::{AudioReport, write_audio};
@@ -36,15 +36,33 @@ pub(super) fn run(shared: &Shared, changes: CommandReader<Mix>) {
 pub struct Mix {
     shaft_hz: [f32; 4],
     motor_gain: f32,
+    load: [f32; 4],
+    air_gain: f32,
+    airspeed: f32,
+    rush_gain: f32,
     wash_gain: f32,
     brake_gain: f32,
     ambience: f32,
     field: SoundField,
 }
 
+fn limit(v: f32, max: f32) -> f32 {
+    if v.is_finite() { v.clamp(0., max) } else { 0. }
+}
+
 impl Mix {
+    /// Actual airspeed, not ground speed. Ordinary passes remain quiet.
+    #[must_use]
+    pub fn with_dynamics(mut self, airspeed_mps: f32, motor_load: [f32; 4]) -> Self {
+        self.load = motor_load.map(|v| limit(v, 1.));
+        self.airspeed = limit(airspeed_mps, 90.);
+        let fast = super::feedback(self.airspeed / 53., 32. / 53.);
+        self.rush_gain = self.air_gain * 0.014 * fast;
+        self
+    }
+
     fn silent(&self) -> bool {
-        self.motor_gain + self.wash_gain + self.brake_gain + self.ambience == 0.
+        self.motor_gain + self.rush_gain + self.wash_gain + self.brake_gain + self.ambience == 0.
     }
 
     #[must_use]
@@ -62,20 +80,14 @@ impl Mix {
         chase: bool,
         [wash, brake]: [f32; 2],
     ) -> Self {
-        let limit = |v: f32, max| {
-            if v.is_finite() {
-                v.clamp(0.0, max)
-            } else {
-                0.0
-            }
-        };
         let [wash, brake] = [wash, brake].map(|level| super::feedback(level, super::SOUND_ONSET));
         let scale = limit(wind, 1.) * if chase { 0.46 } else { 1. };
         Self {
             shaft_hz: rpm.map(|v| limit(v, 60_000.0) / 60.0),
             motor_gain: limit(motors, 1.0) * if chase { 0.13 } else { 0.20 },
-            wash_gain: 0.18 * wash * scale,
-            brake_gain: 0.085 * brake * scale,
+            air_gain: scale,
+            wash_gain: 0.040 * wash * scale,
+            brake_gain: 0.042 * brake * scale,
             ..Self::default()
         }
     }
@@ -88,11 +100,11 @@ struct Synth {
     since_update: f32,
     phase: [f32; 4],
     noise: u32,
-    wash: Frame,
-    brake: Frame,
+    rotors: rotors::Rotors,
     reflections: space::Returns,
     voices: voices::Voices,
     playing: bool,
+    gate: f32,
 }
 
 impl Synth {
@@ -104,20 +116,12 @@ impl Synth {
             since_update: 0.0,
             phase: [0.0, 1.7, 4.1, 5.2],
             noise: 0xcafe_babe,
-            wash: Frame::ZERO,
-            brake: Frame::ZERO,
+            rotors: rotors::Rotors::default(),
             reflections: space::Returns::default(),
             voices: voices::Voices::default(),
             playing: false,
+            gate: 0.,
         }
-    }
-
-    fn noise(&mut self) -> f32 {
-        // Xorshift, using the high bits as a uniform mantissa.
-        self.noise ^= self.noise << 13;
-        self.noise ^= self.noise >> 17;
-        self.noise ^= self.noise << 5;
-        f32::from_bits(0x3f80_0000 | (self.noise >> 9)) * 2.0 - 3.0
     }
 
     fn render(&mut self, out: &mut [Frame], dt: f32) {
@@ -130,9 +134,6 @@ impl Synth {
         // A brief ramp on pause avoids discontinuities and reaches silence within 50 ms.
         let ramp = if self.target.silent() { 0.003 } else { 0.008 };
         let slew = (dt / ramp).min(1.0);
-        let filter = |hz: f32| (dt * TAU * hz).min(1.0);
-        let wash_filter = filter(170.);
-        let brake_filter = filter(2200.);
         for frame in out {
             self.since_update += dt;
             // Silence on a suspended window, even if the host stops submitting frames.
@@ -148,49 +149,42 @@ impl Synth {
             smooth(&mut self.current.motor_gain, self.target.motor_gain);
             smooth(&mut self.current.wash_gain, self.target.wash_gain);
             smooth(&mut self.current.brake_gain, self.target.brake_gain);
+            smooth(&mut self.current.rush_gain, self.target.rush_gain);
+            smooth(&mut self.current.airspeed, self.target.airspeed);
             smooth(&mut self.current.ambience, self.target.ambience);
             if self.current.silent() {
                 if self.playing {
                     self.reflections.reset();
                     self.voices.reset();
+                    self.rotors = rotors::Rotors::default();
+                    self.current = Mix::default();
                     self.playing = false;
+                    self.gate = 0.;
                 }
                 *frame = Frame::ZERO;
                 continue;
             }
             self.playing = true;
-            let mut motors = Frame::ZERO;
-            let pan = [(1.0, 0.36), (0.36, 1.0), (0.85, 0.40), (0.40, 0.85)];
-            for (((phase, hz), target), (l, r)) in self
-                .phase
+            // Fade the complete room return too, including delayed reflections.
+            smooth(&mut self.gate, f32::from(!self.target.silent()));
+            for (now, target) in self
+                .current
+                .shaft_hz
                 .iter_mut()
-                .zip(&mut self.current.shaft_hz)
                 .zip(self.target.shaft_hz)
-                .zip(pan)
+                .chain(self.current.load.iter_mut().zip(self.target.load))
             {
-                smooth(hz, target);
-                *phase += TAU * *hz * dt;
-                if *phase >= TAU {
-                    *phase -= TAU;
-                }
-                // Three blades per revolution, plus the shaft tone and blade harmonic.
-                let shaft = phase.sin();
-                let blades = shaft * (3.0 - 4.0 * shaft * shaft);
-                let tone = 0.32 * shaft + 0.53 * blades + 0.15 * (6.0 * *phase).sin();
-                let amplitude = (*hz / 540.0).min(1.0).sqrt();
-                motors += Frame::new(l, r) * (amplitude * tone);
+                smooth(now, target);
             }
-            *frame = (motors + self.reflections.reflect(motors)) * self.current.motor_gain;
-            if self.current.ambience > 0. {
-                *frame += self.voices.sample(dt) * self.current.ambience;
-            }
-            if self.current.wash_gain + self.current.brake_gain == 0. {
-                continue;
-            }
-            let air = Frame::new(self.noise(), self.noise());
-            self.wash += (air - self.wash) * wash_filter;
-            self.brake += (air - self.brake) * brake_filter;
-            *frame += self.wash * self.current.wash_gain + self.brake * self.current.brake_gain;
+            let dry = self
+                .rotors
+                .sample(&self.current, &mut self.phase, &mut self.noise, dt);
+            let ambient = if self.current.ambience > 0. {
+                self.voices.sample(dt) * self.current.ambience
+            } else {
+                Frame::ZERO
+            };
+            *frame = self.reflections.render(dry, ambient) * self.gate;
         }
     }
 }
@@ -292,6 +286,48 @@ mod tests {
         }
         let peak = air([1.; 2]);
         assert!(peak.wash_gain + peak.brake_gain < 0.3);
+    }
+
+    #[test]
+    fn fast_air_only_rises_above_the_threshold_and_respects_mute() {
+        let air = |wind: f32, speed| {
+            Mix::new([12_000.; 4], 0., wind, false, [0.; 2]).with_dynamics(speed, [f32::NAN; 4])
+        };
+        for speed in [f32::NAN, -5., 0., 32.] {
+            assert!(air(1., speed).silent());
+        }
+        assert!(air(0., 80.).silent());
+        assert!(air(1., 40.).rush_gain > 0.);
+        assert!(air(1., 40.).rush_gain < air(1., 60.).rush_gain);
+        assert_eq!(air(1., 40.).load, [0.; 4]);
+    }
+
+    #[test]
+    fn pressure_is_stereo_and_smooth_at_device_sample_rates() {
+        for rate in [44_100., 48_000., 96_000.] {
+            for flow in [[1., 0.], [0., 1.]] {
+                let (mut updates, reader) = command_writer_and_reader();
+                let mut synth = Synth::new(reader);
+                updates
+                    .write(Mix::new([22_000.; 4], 0., 1., false, flow).with_dynamics(28., [1.; 4]));
+                let mut out = [Frame::ZERO; 8192];
+                synth.render(&mut out, 1. / rate);
+                let mut energy = 0.;
+                let mut width = 0.;
+                let mut changes = 0.;
+                let mut last = 0.;
+                for frame in out {
+                    energy += frame.left * frame.left;
+                    width += (frame.left - frame.right).powi(2);
+                    changes += (frame.left - last).powi(2);
+                    last = frame.left;
+                }
+                // Compare the derivative with the pressure itself. A return
+                // of the old broadband hiss fails even at a quieter gain.
+                assert!(energy > 0.01 && (0.05..1.2).contains(&(width / energy)));
+                assert!(changes / energy < 0.006 * (44_100.0_f32 / rate).powi(2));
+            }
+        }
     }
 
     #[test]
