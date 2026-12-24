@@ -71,10 +71,17 @@ struct Field {
     @location(0) point:vec3f,
     @location(1) normal_silt:vec4f,
     @location(2) tint:vec4f,
+    @location(3) cover:f32,
+}
+// Match land::packed_soil. Unpack before the rasterizer mixes vertices.
+fn soil_weights(packed:f32)->vec2f{
+    let bits=u32(round(packed*32767.));
+    return vec2f(f32(bits&255u)/255.,f32(bits>>8u)/127.);
 }
 @vertex
 fn relief(i:GroundVertex)->Field{
-    return Field(flight.vp*vec4f(i.position,1.),i.position,i.normal_silt,i.tint);
+    let weights=soil_weights(i.normal_silt.w);
+    return Field(flight.vp*vec4f(i.position,1.),i.position,vec4f(i.normal_silt.xyz,weights.x),i.tint,weights.y);
 }
 @vertex
 fn hill_shadow(i:GroundVertex)->@builtin(position) vec4f{
@@ -120,12 +127,40 @@ fn soil(i:Field)->@location(0) vec4f{
     let uv=rot*p.xy;
     var scan=Sampled(vec3f(1.),1.,vec2f(0.),0.86,0.);
     var gradient=vec3f(0.);
+    // Dissolve the baked boundary in world space. Keep the end points
+    // exact so pure stands and pure sand can skip the underlying scans.
+    let cover=smoothstep(0.04,0.96,i.cover+1.4*i.cover*(1.-i.cover)*(detail-0.5));
+    let beach=place_id()==3.;
     if lawn<1. {
-        if coast {
-            scan=stone(4u,p,face,px,py,&gradient);
-        }else{
-            scan=sample_scan(8u,p.xy,px.xy,py.xy);
-            gradient=vec3f(scan.slope.x,-scan.slope.y,0.);
+        if cover<1. {
+            if coast {
+                scan=stone(4u,p,face,px,py,&gradient);
+            }else{
+                scan=sample_scan(8u,p.xy,px.xy,py.xy);
+                gradient=vec3f(scan.slope.x,-scan.slope.y,0.);
+            }
+        }
+        if cover>0. {
+            var top=Sampled(vec3f(1.),1.,vec2f(0.),0.85,0.5);
+            if !beach {
+                top=sample_scan(11u,p.xy,px.xy,py.xy);
+            }
+            // Let the film and diffuse tint persist beyond the last visible
+            // needles or crests. Derivatives are taken before branching.
+            let close=1.-smoothstep(0.007,0.032,pixel_span(px,py));
+            if close>0. {
+                let rate=select(1.64,1.13,beach);
+                let layer=select(18,17,beach);
+                let drift=vec2f(0.13,-0.091)*detail+vec2f(-0.19,0.35)*weathering;
+                let grit=ground_detail(textureSampleGrad(grain_maps,detail_filter,p.xy*rate+drift,layer,px.xy*rate,py.xy*rate));
+                let dye=select(vec3f(0.91,0.54,0.19),vec3f(0.81,0.78,0.73),beach);
+                top.tint*=1.+dye*(grit.w*close);
+                top.slope+=grit.xy*close;
+                top.rough=mix(top.rough,grit.z,close*0.79);
+                top.height+=grit.w*close*0.41;
+            }
+            scan=mix_scan(scan,top,cover);
+            gradient=mix(gradient,vec3f(top.slope.x,-top.slope.y,0.),cover);
         }
     }
     if lawn>0. {
@@ -142,17 +177,17 @@ fn soil(i:Field)->@location(0) vec4f{
     let grain=0.74+0.32*variation+0.29*(broad.g-0.32);
     let film=film_at(p,0.76,detail+0.2*(0.5-scan.height));
     let wet=film.x*0.71+film.y*0.29;
-    let moss=wet*smoothstep(0.32,0.74,weathering+0.18*detail);
+    let moss=wet*smoothstep(0.32,0.74,weathering+0.18*detail)*(1.-cover);
     let tint=mix(i.tint.rgb,vec3f(0.29,0.32,0.155),moss*0.74);
     // Cohesive dirt settles into the low parts of the scanned surface.
     // The catchment is baked in metres, so a change of mip cannot move it.
     let silt=i.normal_silt.w*saturate(0.78+0.42*variation-0.60*scan.height);
     let deposit=soil_tint(tint,silt);
     var color=deposit*mix(vec3f(1.),scan.tint,0.87)*grain;
-    if coast && lawn<1. {
+    if coast && lawn<1. && cover<1. {
         // Mineral bands run through the outcrop, continuing around corners.
         // Lichen gathers on dry ledges, leaving the wash zone bare.
-        let exposed=(1.-lawn)*(1.-wet);
+        let exposed=(1.-lawn)*(1.-wet)*(1.-cover);
         let band=dot(p,vec3f(0.241,-0.421,0.884))+0.59*detail+0.35*broad.b;
         let quartz=1.-smoothstep(0.008,0.104,abs(fract(band*0.453)-0.5));
         let growth=detail+0.33*(1.-scan.height)+0.23*face.z+0.43*(broad.g-0.5);
@@ -172,6 +207,16 @@ fn soil(i:Field)->@location(0) vec4f{
     }
     let light=flight.key.rgb*(sun*1.72*saturate(dot(n,flight.sun.xyz)));
     var lit=base*(gi+light+reflected_web(p,face,px,py,dist));
+    // Resolve the sun on the mineral grains and waxy needles without
+    // tracing local probes. Cap the wet lobe for subpixel slopes.
+    if cover>0. && sun>0. {
+        let h=normalize(flight.sun.xyz-ray);
+        let nv=max(0.025,dot(n,-ray));
+        let nl=saturate(dot(n,flight.sun.xyz));
+        let lobe=specular(n,h,saturate(dot(n,h)),nv,nl,max(0.15,rough*rough),0.);
+        let f=0.034+0.966*schlick(dot(-ray,h));
+        lit+=light*(lobe*f*cover*(1.-lawn));
+    }
     if wet>0. {
         let reflected=textureSampleLevel(dome,linear_filter,reflect(ray,n),0.).rgb;
         lit=mix(lit,reflected,wet*0.77*fresnel(-dot(n,ray),vec3f(0.037)));

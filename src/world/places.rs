@@ -75,6 +75,7 @@ impl Place {
                 ),
                 ("skerries", [-45., -227., 6.4], [-34., -175., 4.7], 0.936),
                 ("splash", [-103.55, -108.81, 0.62], [-102., -108., 0.], 0.63),
+                ("concrete", [-149., 1.65, 7.42], [-148.1, 1.13, 7.], 0.95),
             ],
             Place::Appelbacken => &[
                 ("tractor", [2.55, -12.45, 25.9], [7., -16., 25.27], 0.79),
@@ -122,6 +123,18 @@ impl Place {
                     1.12,
                 ),
                 ("splash", [94.42, -0.57, 10.77], [96., 0., 10.], 0.63),
+                (
+                    "asphalt",
+                    [-62., -90., 18.49],
+                    [-60.91, -89.52, 18.05],
+                    0.96,
+                ),
+                (
+                    "needles",
+                    [-194., 10., 37.82],
+                    [-193.37, 10.37, 37.21],
+                    0.94,
+                ),
             ],
             Place::Koket => koket::SHOTS,
             Place::Skaret => &[
@@ -251,6 +264,7 @@ impl Place {
                     0.768,
                 ),
                 ("splash", [-60.38, -9.83, 0.52], [-59., -9., 0.], 0.63),
+                ("sand", [-88., -18., 0.79], [-87.51, -18.54, 0.27], 0.94),
             ],
         }
     }
@@ -433,6 +447,19 @@ impl Place {
             Self::Appelbacken => appelbacken::ground(x, y),
             Self::Varvet => varvet::ground(x, y),
             Self::Blueprint => 0.,
+        }
+    }
+
+    pub(in crate::world) fn ground_cover(self, p: Vec3, up: f32, runoff: f32) -> (Paint, f32) {
+        match self {
+            Self::Appelbacken => appelbacken::ground_cover(p.x, p.y),
+            Self::Skaret => {
+                let [r, g, b, grass] = skaret::biome(p.x, p.y);
+                let sand = skaret::beach(p.z, up, runoff, grass);
+                let tint = Vec3::new(r, g, b).lerp(Vec3::new(0.73, 0.648, 0.509), sand);
+                (tint.extend(grass).into(), sand)
+            }
+            Self::Blueprint | Self::Varvet | Self::Koket => (self.biome(p.x, p.y), 0.),
         }
     }
 

@@ -73,15 +73,16 @@ pub(super) fn edge(p: Vec2) -> f32 {
     d
 }
 
-pub(super) fn floor(p: Vec2, crop: Vec4, variation: f32, bur: f32) -> Vec4 {
+pub(super) fn floor(p: Vec2, crop: Vec4, variation: f32, bur: f32) -> (Vec4, f32) {
     let d = edge(p);
     if d < -8. {
-        return crop;
+        return (crop, 0.);
     }
     let litter = vec4(0.319, 0.305, 0.156, 0.329) + vec4(0.062, 0.046, 0.017, 0.131) * variation;
     let fern = vec4(0.282, 0.385, 0.132, 0.976) + vec4(0.087, 0.042, 0.029, 0.026) * bur;
     let deep = smooth((d + 0.6 - 1.75 * bur) * 0.086);
-    crop.lerp(fern.lerp(litter, deep), smooth((d + 7.8 + bur) * 0.169))
+    let verge = smooth((d + 7.8 + bur) * 0.169);
+    (crop.lerp(fern.lerp(litter, deep), verge), deep * verge)
 }
 
 pub(super) fn build(s: &mut Scene) {

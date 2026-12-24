@@ -171,6 +171,10 @@ fn dirt(p: Vec2) -> f32 {
 }
 
 pub(super) fn biome(x: f32, y: f32) -> [f32; 4] {
+    ground_cover(x, y).0
+}
+
+pub(super) fn ground_cover(x: f32, y: f32) -> ([f32; 4], f32) {
     let p = vec2(x, y);
     let rolls = (x * 0.042 + y * 0.023).cos();
     let variation = rolls * 0.47 + (y * 0.07 - x * 0.11).sin() * 0.33;
@@ -205,10 +209,12 @@ pub(super) fn biome(x: f32, y: f32) -> [f32; 4] {
         * (1. - mown * 0.627)
         * (0.979 - 0.117 * dry + 0.104 * bur + 0.098 * mowing);
     let plot = fields::surface(p, river, turf.extend(growth.min(1.)), variation, bur);
-    woodland::floor(p, plot, variation, bur)
+    let (floor, litter) = woodland::floor(p, plot, variation, bur);
+    let tint = floor
         .lerp(gravel.extend(0.), worn)
         .clamp(glam::Vec4::ZERO, glam::Vec4::ONE)
-        .to_array()
+        .to_array();
+    (tint, litter * (1. - worn))
 }
 
 fn earth(x: f32, y: f32) -> Vec3 {

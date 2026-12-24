@@ -18,6 +18,13 @@ fn weather_noise(p:vec2f)->f32{
     return textureSampleLevel(grain_maps,detail_filter,(floor(p)+t+0.5)/256.,14,0.).x;
 }
 
+// Ground atlas in surfaces/ground.rs. Remove the resolved slope energy
+// after filtering. The remaining variance broadens the specular lobe.
+fn ground_detail(t:vec4f)->vec4f{
+    let slope=t.xy*2.-1.;
+    return vec4f(slope,sqrt(max(0.04,t.z-0.42*dot(slope,slope))),t.w-0.5);
+}
+
 struct Sampled {
     tint:vec3f,
     ao:f32,
@@ -289,28 +296,51 @@ fn regional(s:Surface,face:vec3f,id:u32,edit:bool,sample_mode:bool,exposure:u32)
         tint=mix(tint,vec3f(0.61,0.56,0.51)*a.tint,grout*0.79);
     }
     if id==6u || id==16u || id==24u {
-        // Exposed aggregate is much smaller than the parent scan. Project
-        // its slopes back with the inverse rotation instead of adding XY.
+        let minimum=0.79+0.12*(patina-0.5);
         let close=1.-smoothstep(0.002,0.012,footprint);
-        if close>0. {
+        if close>0. && id==24u {
             let r=mat2x2f(1.38,1.18,-1.18,1.38);
-            // A scaled rotation multiplies both the area and the trace
-            // by the same squared length. Reuse the unrotated footprint.
             let lod=0.5*log2(max(1.,area*dot(r[0],r[0])));
             let grit=textureSampleLevel(decal_map,detail_filter,r*uv,7,lod);
-            let aggregate=grit.w-0.5;
             a.slope+=transpose(r)*(grit.xy-0.5)*(close*0.78);
-            tint*=1.+close*0.28*aggregate;
+            tint*=1.+close*0.28*(grit.w-0.5);
             rough+=close*0.25*(grit.z-0.6);
         }
-        rough=max(rough,0.79+0.12*(patina-0.5));
+        rough=max(rough,minimum);
+        if close>0. && id!=24u {
+            // Rotate the small aggregate away from the underlying scan.
+            // One filtered lookup for either material, also on wet decks.
+            let r=mat2x2f(0.8,0.6,-0.6,0.8);
+            let rate=select(2.42,3.31,id==6u);
+            let layer=select(15,16,id==6u);
+            let lod=0.5*log2(max(1.,area*rate*rate));
+            let grit=ground_detail(textureSampleLevel(grain_maps,detail_filter,r*uv*rate,layer,lod));
+            // OpenGL slopes have inverted V on both sides of the rotation.
+            a.slope+=r*grit.xy*(close*0.84);
+            tint*=1.+close*0.61*grit.w;
+            rough=mix(rough,grit.z,close*0.58);
+        }
+        // The kart track is laid in overlapping runs along local X. The
+        // worn line follows the bend, with loose stone at the margins.
+        if id==16u && place_id()==2. && face.z>0.93 {
+            let track=abs(offset.y+0.67*(patina-0.5));
+            let rub=1.-smoothstep(0.13,0.64+footprint,abs(track-0.68));
+            let weight=rub*wear*(0.52+0.73*patina)*(1.-smoothstep(0.09,0.43,footprint));
+            a.slope*=1.-0.38*weight;
+            tint*=1.-0.21*weight;
+            rough-=0.16*weight;
+        }
         if face.z>0.93 && id==6u && min(extent.x,extent.y)>5. {
             let size=vec2f(6.14,4.52);
             let joint=(fract((p.xy+vec2f(0.71,0.83))/size+0.5)-0.5)*size;
             let width=0.005+0.012*(1.-a.height);
             let aa=max(footprint,0.002);
             let channel=(1.-smoothstep(vec2f(width-aa),vec2f(width+aa),abs(joint)))*min(1.,width/aa);
-            tint*=1.-0.43*max(channel.x,channel.y);
+            // Porous edges retain a wider stain than the expansion gap.
+            let margin=min(abs(joint.x),abs(joint.y));
+            let stain=1.-smoothstep(0.,0.046+0.15*patina,margin+0.5*aa);
+            tint*=1.-0.43*max(channel.x,channel.y)-stain*wear*vec3f(0.17,0.20,0.24);
+            rough+=0.08*stain*wear;
             a.slope-=sign(joint)*channel*0.51;
         }
     }

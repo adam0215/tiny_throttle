@@ -35,7 +35,7 @@ fn mirror_model(i:Instance)->Mirrored{return reflect_model(i,mean_level());}
 fn mirror_quay(i:Instance)->Mirrored{return reflect_model(i,flight.water.w);}
 @vertex
 fn relief_mirror(i:GroundVertex)->Mirrored{
-    let tint=soil_tint(i.tint.rgb,i.normal_silt.w*0.68);
+    let tint=soil_tint(i.tint.rgb,soil_weights(i.normal_silt.w).x*0.68);
     return reflect_geometry(i.position,i.normal_silt.xyz,tint,mean_level());
 }
 

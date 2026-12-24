@@ -11,7 +11,8 @@ import time
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "target/astc-test"
-LAYERS = ["grain", "brushed", "concrete", "resin", "trim", "broadleaf", "spruce", "grass", "waves", "fir_tree", "birch_tree", "bark", "fescue", "herbs"]
+LAYERS = ["grain", "brushed", "concrete", "resin", "trim", "broadleaf", "spruce", "grass", "waves", "fir_tree", "birch_tree", "bark", "fescue", "herbs",
+          "lattice", "asphalt", "cement", "sand", "litter"]
 CHANNELS = ["slope_x", "slope_y", "roughness", "coverage"]
 # KTX 1, little-endian GL_RGBA8, single level. Linear data, including alpha.
 KTX = struct.Struct("<12s14I")
@@ -70,6 +71,8 @@ def main():
     if not cache.startswith(b"FRTLITE1" + struct.pack("<Q", 1)):
         raise ValueError("Unexpected source header")
     raw = cache[24:]
+    if len(raw) != len(LAYERS) * sum(4 * (256 >> level) ** 2 for level in range(9)):
+        raise ValueError("Material layer list differs from the exported atlas")
     start = time.monotonic()
     report = {"encoder": version, "profile": "linear 4x4 thorough", "layers": {}}
     restored = bytearray()

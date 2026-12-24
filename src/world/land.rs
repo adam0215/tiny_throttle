@@ -20,6 +20,12 @@ struct Vertex {
     biome: [u8; 4],
 }
 
+// Decode in the vertex stage before interpolation, including in the
+// planar mirror. A positive SNORM16 holds 8 bits of silt and 7 of cover.
+fn packed_soil(silt: u8, cover: f32) -> i16 {
+    (i16::from(unorm(cover) >> 1) << 8) | i16::from(silt)
+}
+
 pub(super) fn layout() -> VertexBufferLayout<'static> {
     const ATTR: [VertexAttribute; 3] = vertex_attr_array![0=>Float32x3,1=>Snorm16x4,2=>Unorm8x4];
     VertexBufferLayout {
@@ -147,11 +153,14 @@ impl Patches {
                 let dx = h(x.saturating_sub(1), y) - h((x + 1).min(WIDTH - 1), y);
                 let dy = h(x, y.saturating_sub(1)) - h(x, (y + 1).min(WIDTH - 1));
                 let normal = Vec3::new(dx, dy, 2. * pitch).normalize();
-                let silt = f32::from(*sediment.get(vertices.len())?) / 255.;
+                let silt = *sediment.get(vertices.len())?;
+                let p = Vec3::new(xy(x), xy(y), h(x, y));
+                let (biome, cover) = site.place.ground_cover(p, normal.z, f32::from(silt) / 255.);
+                let [nx, ny, nz] = (normal * 32767.).round().as_i16vec3().to_array();
                 vertices.push(Vertex {
-                    position: [xy(x), xy(y), h(x, y)],
-                    normal_silt: (normal.extend(silt) * 32767.).round().as_i16vec4().into(),
-                    biome: site.place.biome(xy(x), xy(y)).map(unorm),
+                    position: p.into(),
+                    normal_silt: [nx, ny, nz, packed_soil(silt, cover)],
+                    biome: biome.map(unorm),
                 });
             }
         }
@@ -265,6 +274,42 @@ impl Land {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn soil_weights_survive_snorm_vertex_fetch() {
+        assert_eq!(size_of::<Vertex>(), 24);
+        for silt in 0..=255_u8 {
+            for cover in 0..=127_u8 {
+                let packed = packed_soil(silt, f32::from(cover) / 127.);
+                let value = f32::from(packed) / 32767.;
+                let bits = (value * 32767.).round();
+                assert_eq!(bits % 256., f32::from(silt));
+                assert_eq!((bits / 256.).floor(), f32::from(cover));
+            }
+        }
+    }
+
+    #[test]
+    fn litter_and_sand_reach_their_closeups_but_leave_the_route_and_cliffs_clear() {
+        use crate::world::Place::{Appelbacken, Skaret};
+        let cover = |place: crate::world::Place, x, y| {
+            let pitch = place.pitch();
+            let dx = place.ground(x + pitch, y) - place.ground(x - pitch, y);
+            let dy = place.ground(x, y + pitch) - place.ground(x, y - pitch);
+            let up = Vec3::new(dx, dy, 2. * pitch).normalize().z;
+            place
+                .ground_cover(Vec3::new(x, y, place.ground(x, y)), up, 0.)
+                .1
+        };
+        assert!(cover(Appelbacken, -194., 10.) > 0.9);
+        assert_eq!(cover(Appelbacken, -62., -90.), 0.);
+        assert!(cover(Skaret, -88., -18.) > 0.9);
+        assert_eq!(
+            Skaret.ground_cover(Vec3::new(-88., -18., 0.31), 0.42, 1.).1,
+            0.
+        );
+        assert_eq!(Skaret.ground_cover(Vec3::new(-88., -18., 3.), 1., 1.).1, 0.);
+    }
 
     #[test]
     fn row_draws_preserve_every_index_across_gaps_and_reversed_lods() {
