@@ -247,6 +247,26 @@ impl Profiles {
         }
     }
 
+    pub(super) fn card(&mut self, tile: f32) {
+        for (u, v) in [(0., 0.), (1., 0.), (1., 1.), (0., 1.)] {
+            let mut vertex = Vertex::new(Vec3::new(u - 0.5, v - 0.5, 0.), Vec3::Z);
+            vertex.bevel = [u, v, tile, -3.];
+            self.vertex(vertex);
+        }
+        self.quad(0, 1, 2, 3);
+    }
+
+    pub(super) fn low_round(&mut self, sphere: bool) {
+        if sphere {
+            self.sphere(6);
+        } else {
+            self.cylinder(5);
+        }
+        for vertex in &mut self.vertices {
+            vertex.bevel[3] = -1.;
+        }
+    }
+
     fn crown(&mut self, near: bool) {
         let first = self.vertices.len();
         self.sphere(if near { 16 } else { 8 });

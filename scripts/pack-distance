@@ -1,0 +1,174 @@
+#!/usr/bin/env python3
+"""Bake three-level scenery, six orthographic relief maps per model and cutouts."""
+import argparse
+import hashlib
+from pathlib import Path
+import re
+import struct
+import subprocess
+import tempfile
+
+import numpy as np
+from PIL import Image, ImageDraw
+
+ROOT = Path(__file__).resolve().parents[1]
+OUT = ROOT / "src/world/scans"
+SOURCE = (ROOT / "src/world/mesh/asset.rs").read_text()
+CATALOG = SOURCE.split("catalog! {", 1)[1].split("}", 1)[0]
+NAMES = re.findall(r'"([a-z0-9_]+)"\s*;', CATALOG)
+BUILDINGS = ["handel", "bastu", "badhus", "kiosk", "enginehouse"]
+TILE = 64
+
+
+def model(file):
+    data = file.read_bytes()
+    sx, sy, sz, count = struct.unpack_from("<3fI", data, 4)
+    start = 24
+    triangles = []
+    for _ in range(count):
+        color = struct.unpack_from("<4f", data, start)
+        start += 16
+        for lod in range(2):
+            nv, nt = struct.unpack_from("<II", data, start)
+            start += 8
+            if lod == 0:
+                v = np.frombuffer(data, "<f4", 7 * nv, start).reshape(-1, 7)
+                ids = np.frombuffer(data, "<u2", 3 * nt, start + nv * 28)
+                tint = np.broadcast_to(color[:3], (nv, 3))
+                triangles.append(np.column_stack([v, tint])[ids].reshape(-1, 3, 10))
+            start += nv * 28 + nt * 6
+    return np.array([sx, sy, sz]), np.concatenate(triangles)
+
+
+def render(tri, axes, size, sprite=False):
+    # Orthographic z-buffer. Process bounded batches of projected bounding boxes.
+    p = (tri[:, :, :3] @ axes) / size + .5
+    p[:, :, :2] = p[:, :, :2] * 60 + 1.5
+    pixels = np.zeros((TILE * TILE, 4))
+    depths = np.full(TILE * TILE, -1.)
+    for start in range(0, len(p), 256):
+        points = p[start:start + 256]
+        lo = np.ceil(points[:, :, :2].min(axis=1)).astype(int)
+        hi = np.floor(points[:, :, :2].max(axis=1)).astype(int)
+        w, h = (hi - lo + 1).T
+        count = w * h
+        ids = np.repeat(np.arange(len(count)), count)
+        offset = np.arange(len(ids)) - (count.cumsum() - count)[ids]
+        x = lo[ids, 0] + offset % w[ids]
+        y = lo[ids, 1] + offset // w[ids]
+        a, b, c = np.moveaxis(points, 1, 0)
+        u, v = b - a, c - a
+        det = u[:, 0] * v[:, 1] - u[:, 1] * v[:, 0]
+        dx, dy = x - a[ids, 0], y - a[ids, 1]
+        with np.errstate(divide="ignore", invalid="ignore"):
+            j = (dx * v[ids, 1] - dy * v[ids, 0]) / det[ids]
+            k = (dy * u[ids, 0] - dx * u[ids, 1]) / det[ids]
+            i = 1 - j - k
+        good = (i >= 0) & (j >= 0) & (k >= 0) & (abs(det[ids]) > 1e-8)
+        ids = ids[good]
+        address = (y * TILE + x)[good]
+        weights = np.stack((i[good], j[good], k[good]), axis=1)
+        z = (points[ids, :, 2] * weights).sum(axis=1)
+        np.maximum.at(depths, address, z)
+        keep = depths[address] == z
+        sample = np.einsum("ij,ijk->ik", weights[keep], tri[start + ids[keep]])
+        n = sample[:, 3:6] @ axes
+        ao = sample[:, 6]
+        if sprite:
+            # Premultiply coverage before filtering, including at the gutter.
+            shade = (.77 + .21 * np.clip(n[:, 1], -1, 1)) * ao
+            rgba = np.column_stack((sample[:, 7:10] * shade[:, None], np.ones(len(ao))))
+        else:
+            rgba = np.column_stack((.5 + .5 * n[:, :2], ao, z[keep]))
+        pixels[address[keep]] = rgba
+    return pixels.reshape(TILE, TILE, 4)
+
+
+def canopy(pine):
+    # Greyscale coverage for a single crown. The instance supplies the species tint.
+    rng = np.random.default_rng(42)
+    image = Image.new("RGBA", (256, 256))
+    draw = ImageDraw.Draw(image)
+    for _ in range(1250):
+        y = rng.uniform(-.86, .86)
+        radius = (.86 - y) * .49 if pine else .85 * np.sqrt(1 - (y / .86) ** 2)
+        x = rng.uniform(-radius, radius)
+        a, b = 128 + x * 112, 128 + y * 112
+        r = rng.uniform(2, 11)
+        light = int(np.clip(180 + 54 * y + 23 * rng.normal(), 72, 254))
+        draw.ellipse((a-r, b-r, a+r, b+r), (light, light, light, 255))
+    return np.array(image.resize((64, 64), Image.Resampling.BOX).convert("RGBa")) / 255.
+
+
+def bake():
+    tiles = np.zeros((512, TILE, TILE, 4))
+    for index, name in enumerate(NAMES):
+        extent, tri = model(ROOT / "art" / (name + ".fmp"))
+        for axis in range(3):
+            order = [(axis+1) % 3, (axis+2) % 3, axis]
+            for side in range(2):
+                axes = np.eye(3)[:, order] * [1, 1, 1 - side * 2]
+                tiles[index*6 + axis*2 + side] = render(tri, axes, extent[order])
+        if name in BUILDINGS:
+            slot = 450 + 12 * BUILDINGS.index(name)
+            for i in range(12):
+                yaw = i * np.pi / (4 if i < 8 else 2)
+                angle = 0 if i < 8 else np.pi / 3
+                right = np.array([-np.sin(yaw), np.cos(yaw), 0])
+                view = np.array([np.cos(yaw)*np.cos(angle), np.sin(yaw)*np.cos(angle), np.sin(angle)])
+                axes = np.column_stack((right, np.cross(view, right), view))
+                tiles[slot+i] = render(tri, axes, np.linalg.norm(extent), True)
+    tiles[510:] = canopy(False), canopy(True)
+    return (np.clip(tiles, 0, 1) * 255 + .5).astype("u1")
+
+
+def atlas(tiles, width):
+    size = tiles.shape[1]
+    return tiles.reshape(-1, width, width, size, size, 4).transpose(0, 1, 3, 2, 4, 5).reshape(
+        -1, width * size, width * size, 4)
+
+
+def pack(tiles, encoder, folder):
+    raw = bytearray()
+    blocks = bytearray()
+    for page in atlas(tiles, 16):
+        image = Image.fromarray(page)
+        while True:
+            image.save(folder / "distance.png")
+            subprocess.run([encoder, "-cl", folder / "distance.png", folder / "distance.astc",
+                            "8x8", "-medium", "-silent", "-j", "4"], check=True)
+            blocks.extend((folder / "distance.astc").read_bytes()[16:])
+            if image.width == 1:
+                break
+            image = Image.merge("RGBA", [lane.reduce(2) for lane in image.split()])
+    # Numerical RGBA, including height in alpha. Average all four lanes independently.
+    small = tiles.astype(np.uint16).reshape(512, 32, 2, 32, 2, 4).mean(axis=(2, 4)).astype("u1")
+    for page in atlas(small, 2):
+        while True:
+            raw.extend(page.tobytes())
+            if len(page) == 1:
+                break
+            n = len(page) // 2
+            page = page.reshape(n, 2, n, 2, 4).mean(axis=(1, 3)).astype("u1")
+    assert len(raw) == 128 * 21844 and len(blocks) == 2 * 349568
+    (OUT / "distance.blocks").write_bytes(blocks)
+    (OUT / "distance.rgba").write_bytes(raw)
+
+
+if __name__ == "__main__":
+    args = argparse.ArgumentParser(description=__doc__)
+    args.add_argument("--encoder", default="astcenc")
+    options = args.parse_args()
+    if len(NAMES) != 75 or len(set(NAMES)) != 75:
+        raise SystemExit("Check the six-view tile range and impostor offsets in mesh/distance.rs.")
+    with tempfile.TemporaryDirectory() as work:
+        folder = Path(work)
+        subprocess.run(["cargo", "run", "--locked", "-p", "frottle-workers", "--features", "studio",
+                        "--example", "compile-model", "--", "--distance", folder / "distance.bin",
+                        *[f"art/{name}.fmp" for name in NAMES]], cwd=ROOT, check=True)
+        pack(bake(), options.encoder, folder)
+        (OUT / "distance.bin").write_bytes((folder / "distance.bin").read_bytes())
+        sources = [ROOT / "art" / f"{name}.fmp" for name in NAMES]
+        outputs = [OUT / f"distance.{ext}" for ext in ("bin", "blocks", "rgba")]
+        hashes = [hashlib.sha256(path.read_bytes()).hexdigest() for path in sources + outputs]
+        (OUT / "distance.sha256").write_text(hashlib.sha256("".join(hashes).encode()).hexdigest() + "\n")

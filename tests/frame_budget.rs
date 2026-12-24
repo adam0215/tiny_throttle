@@ -143,3 +143,50 @@ fn measure(
     assert!(p95 < limit);
     Ok(())
 }
+
+#[test]
+#[ignore = "scripts/check measures optimized code"]
+fn compact_three_scenery_levels() -> Result<(), &'static str> {
+    use frottle_frame::{Cluster, Frustum, Part};
+    // Interleaved bands exercise the in-place middle swaps and the far
+    // tail. The 68-byte payload matches an instanced scenery record.
+    let camera = Frustum::new(
+        [
+            [0., -1., 0., 0.],
+            [0., 0., 1., 0.],
+            [0., 0., 0., 0.01],
+            [1., 0., 0., 0.],
+        ],
+        [0.; 3],
+    );
+    let parts = (0_u16..10_000)
+        .map(|id| {
+            let x = f32::from(id % 4) * 10. + 5.;
+            Ok(Part {
+                bounds: Bounds::around([x, 0., 0.], 0.5).ok_or("bounds")?,
+                detail_m: 10.,
+                limit_m: 30.,
+                payload: [u32::from(id); 17],
+            })
+        })
+        .collect::<Result<Vec<_>, &'static str>>()?;
+    let clusters: Vec<_> = Cluster::build(&parts).collect();
+    let mut scratch = vec![[0; 17]; parts.len()];
+    measure("10,000 scenery instances, three LODs", || {
+        let counts = camera
+            .collect_three(black_box(&parts), &clusters, black_box(&mut scratch), 2.)
+            .map_err(|_| "instance overflow")?;
+        assert_eq!(counts, [2500; 3]);
+        Ok(())
+    })?;
+    let mut seen = vec![false; parts.len()];
+    for (band, group) in scratch.as_chunks::<2500>().0.iter().take(3).enumerate() {
+        for &[id, ..] in group {
+            assert_eq!(id as usize % 4, band);
+            let slot = seen.get_mut(id as usize).ok_or("invalid instance")?;
+            assert!(!*slot);
+            *slot = true;
+        }
+    }
+    Ok(())
+}

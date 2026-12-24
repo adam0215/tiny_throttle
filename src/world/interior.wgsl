@@ -96,9 +96,11 @@ fn room_light(p:vec3f,n:vec3f,bounce_light:vec3f)->vec3f {
     // the wall's own plane out of the distance term, including on the floor.
     let edge=(1.-n*n)/(1.+max(gap,vec3f(0.))*8.);
     let cavity=(1.-0.56*edge.x)*(1.-0.56*edge.y)*(1.-0.56*edge.z);
-    let warm=vec3f(0.087,0.060,0.039)*(1.-0.24*n.z);
-    let sky=vec3f(1.02,0.81,0.65)*windows;
-    let bounced=vec3f(0.56,0.42,0.32)*bounce_light;
+    // Blue daylight enters through the glass. Keep the low oak bounce
+    // and pendant pools warm without tinting the entire room amber.
+    let warm=vec3f(0.068,0.052,0.037)*(1.-0.43*n.z);
+    let sky=vec3f(0.94,1.04,1.16)*windows;
+    let bounced=vec3f(0.51,0.48,0.44)*bounce_light;
     let bulbs=vec3f(1.,0.62,0.27)*pendant_light(p,n);
     return (flight.ambient.rgb*(warm+sky)+bounced)*cavity+counter_lamps(p,n)+bulbs;
 }
@@ -209,10 +211,12 @@ fn interior(s:Surface,face:vec3f,id:u32,deck:bool)->vec4f {
     if choices().y!=0u && choices().y!=7u {
         return inspect_surface(p,base,n,rough,gi,sun,s.local.z>1.);
     }
-    var lit=shade(p,n,-ray,base,rough,metal,coat,0.,gi,sun);
+    // The feet and objects occluding the support also block grazing
+    // reflections. Use the existing contact map for the specular lobe.
+    var lit=shade_layer(p,n,-ray,base,rough,metal,coat,0.,gi,sun,0.001,contact);
     if (id==17u || id==19u) && choices().z!=0u {
         let weight=(0.04+0.96*schlick(dot(-ray,n)))*(1.-rough);
-        lit+=flight.ambient.rgb*vec3f(1.6,1.47,1.23)*(weight*casement(p,reflect(ray,n),rough));
+        lit+=flight.ambient.rgb*vec3f(1.6,1.47,1.23)*(contact*weight*casement(p,reflect(ray,n),rough));
     }
     if id==2u || id==12u {
         let task_light=id==12u && p.z<2.;

@@ -20,6 +20,10 @@ Use `frottle-` for engine packages and `frottle_` for their Rust imports. Keep t
 | Regression scenario | `scenarios/README.md` and the nearest JSON example | `cargo lab check` |
 | Frame budget | `tests/frame_budget.rs` or `crates/lab/src/budget.rs` | `cargo test --release --test frame_budget -- --ignored --nocapture` |
 
+## Linux and Codex Cloud
+
+Follow the [headless setup](README.md#headless-development-on-linux) on a fresh machine. Use `cargo lab check` for fast iteration and `cargo test --locked --features world --lib world::` for CPU scenery tests. Use `scripts/check-models --portable` for cross-platform pack comparisons. `scripts/check` selects the headless suite on Linux. Reserve native checks, Studio and Metal performance claims for an Apple Silicon Mac.
+
 ## Contracts
 
 - Keep per-tick logic in flight and CPU drawing decisions in frame. Both link without std or an allocator. Accept values, immutable slices and caller-owned scratch. Report overflow explicitly.

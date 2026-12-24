@@ -119,7 +119,6 @@ impl Layout {
                     continue;
                 }
                 let extent = Vec2::new(width, height);
-                // Small fittings and anchor plates need centimetre-scale AO.
                 let density = if extent.max_element() <= 0.9 {
                     40.
                 } else {
@@ -146,6 +145,30 @@ impl Layout {
             }
         }
         let header = volume.count() + surfaces.len() * 6;
+        if quality == Quality::Quality {
+            // Increasing density before the global fit can steal samples
+            // from large receivers (notably the assembly hall floor). Only
+            // spend spare space, reserving the same margin for shelf packing.
+            let room = (size as usize * size as usize).saturating_sub(header) as f32 * 0.90;
+            let refined = |face: &Face| {
+                let pixels = (face.size * 15. + 1.)
+                    .clamp(Vec2::splat(2.), limit)
+                    .as_uvec2();
+                (face.w.max(pixels.x), face.h.max(pixels.y))
+            };
+            let wanted: usize = faces
+                .iter()
+                .map(|f| {
+                    let (w, h) = refined(f);
+                    2 * (w * h) as usize
+                })
+                .sum();
+            if wanted as f32 <= room {
+                for face in &mut faces {
+                    (face.w, face.h) = refined(face);
+                }
+            }
+        }
         if volume.span > 192. {
             // Reserve descriptor space first, then rescale all faces together.
             // This avoids dropping entire neighbourhoods at the end of a scene.

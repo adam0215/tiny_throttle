@@ -76,17 +76,27 @@ pub(super) fn build(source: &[Source], size: Triple) -> Result<Vec<Part>, String
 }
 
 fn distant(near: &Mesh, edge: f32) -> Result<Mesh, String> {
+    simplify(near, edge / 38., Some(edge / 21.))
+}
+
+pub(super) fn horizon(near: &Mesh, edge: f32) -> Result<Mesh, String> {
+    simplify(near, edge / 16., None)
+}
+
+fn simplify(near: &Mesh, tolerance: f32, wider: Option<f32>) -> Result<Mesh, String> {
     let faces = near.triangles.iter().filter_map(|triangle| {
         let [a, b, c] = triangle.map(|index| near.vertices.get(usize::from(index)).copied());
         Some([a?, b?, c?])
     });
-    let tolerance = edge / 38.;
     let mut grid = Grid::new(tolerance);
     let mut far = reduce(faces.clone(), &grid, None)?;
     // Regular pitch, such as a cable winding, can line up with the
     // default grid. Accept a wider cell only if its silhouette survives.
-    if far.triangles.len() > 768 && far.triangles.len() * 5 > near.triangles.len() * 3 {
-        let coarse = reduce(faces.clone(), &Grid::new(edge / 21.), None)?;
+    if let Some(pitch) = wider
+        && far.triangles.len() > 768
+        && far.triangles.len() * 5 > near.triangles.len() * 3
+    {
+        let coarse = reduce(faces.clone(), &Grid::new(pitch), None)?;
         if !coarse.triangles.is_empty()
             && coarse.triangles.len() * 4 < far.triangles.len() * 3
             && same_outline(near, &coarse, tolerance)

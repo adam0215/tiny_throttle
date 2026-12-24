@@ -422,23 +422,7 @@ fn encode(model: &Pack) -> Result<Vec<u8>, String> {
     for part in &model.parts {
         bytes.extend(part.paint.into_iter().flat_map(f32::to_le_bytes));
         for mesh in [&part.near, &part.far] {
-            bytes.extend(count(mesh.vertices.len())?);
-            bytes.extend(count(mesh.triangles.len())?);
-            for v in &mesh.vertices {
-                bytes.extend(
-                    v.point
-                        .into_iter()
-                        .chain(v.normal)
-                        .chain([v.ambient])
-                        .flat_map(f32::to_le_bytes),
-                );
-            }
-            bytes.extend(
-                mesh.triangles
-                    .iter()
-                    .flatten()
-                    .flat_map(|v| v.to_le_bytes()),
-            );
+            write_mesh(&mut bytes, mesh)?;
         }
     }
     for proxy in &model.proxies {
@@ -602,4 +586,26 @@ mod import_tests {
         assert!(import(source.split_at(source.len() - 3).0, Path::new(".")).is_err());
         Ok(())
     }
+}
+
+pub(super) fn write_mesh(bytes: &mut Vec<u8>, mesh: &super::Mesh) -> Result<(), String> {
+    let count = |n: usize| u32::try_from(n).map(u32::to_le_bytes).map_err(|_| OVERSIZE);
+    bytes.extend(count(mesh.vertices.len())?);
+    bytes.extend(count(mesh.triangles.len())?);
+    for v in &mesh.vertices {
+        bytes.extend(
+            v.point
+                .into_iter()
+                .chain(v.normal)
+                .chain([v.ambient])
+                .flat_map(f32::to_le_bytes),
+        );
+    }
+    bytes.extend(
+        mesh.triangles
+            .iter()
+            .flatten()
+            .flat_map(|v| v.to_le_bytes()),
+    );
+    Ok(())
 }

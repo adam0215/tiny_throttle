@@ -34,8 +34,28 @@ impl Silhouettes {
         // the same far mesh before clustering, even across material runs.
         let mut batches = BTreeMap::<_, Vec<_>>::new();
         for group in &geometry.groups {
-            let [_, (indices, base)] = &group.levels;
-            for p in &group.parts {
+            if group.card {
+                continue;
+            }
+            let [_, (indices, base), _] = &group.levels;
+            for material in &group.parts {
+                // Impostor handoffs apply to the camera only. Reflect the
+                // original material with its own bounds and draw distance.
+                let restored;
+                let p = if let Some(&(bounds, limit_m)) = geometry
+                    .reflected_limits
+                    .get(&(material.payload.id & Instance::ID))
+                {
+                    restored = Part {
+                        bounds,
+                        limit_m,
+                        detail_m: material.detail_m,
+                        payload: material.payload,
+                    };
+                    &restored
+                } else {
+                    material
+                };
                 // Reflected profiles are undeformed. Only a straddling
                 // bound requires a late per-fragment waterline test.
                 let Some(crossing) = needs_clip(p, height) else {

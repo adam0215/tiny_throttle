@@ -166,6 +166,48 @@ fn assemble(i: Instance) -> Surface {
     return Surface(clip,p,normalize(n),vec4f(i.color.rgb * exposure,i.color.w),chart,size,i.id,vec3f(0.));
 }
 
+// Shared 16th material slot. Explicit levels keep the footprint inside
+// each guarded tile. The final layers always follow the optional room scans.
+fn distance_map(tile:u32, uv:vec2f, lod:f32)->vec4f {
+    let compressed=textureDimensions(decal_map).x==1024u;
+    let width=select(2u,16u,compressed);
+    let count=width*width;
+    let layer=textureNumLayers(decal_map)-512u/count+tile/count;
+    let cell=vec2f(f32(tile%width),f32((tile/width)%width));
+    let gutter=select(2.,4.,!compressed && lod>1.);
+    let pixel=clamp(2.+60.*uv,vec2f(gutter),vec2f(64.-gutter));
+    let st=(cell+pixel/64.)/f32(width);
+    return textureSampleLevel(decal_map,linear_filter,st,layer,lod);
+}
+
+// Filter the high-resolution normals, AO and orthographic depth at the
+// reduced vertices. Reject the reverse wall and hidden interior surfaces.
+// This adds no interpolator or per-fragment material lookup.
+fn transfer(i:Instance, surface:Surface)->Surface {
+    var s=surface;
+    let code=i.bevel.z-32.;
+    let tile=u32(code*0.5);
+    let depth=code-2.*f32(tile);
+    let texel=distance_map(tile,i.bevel.xy,0.);
+    let xy=texel.xy*2.-1.;
+    let z=sqrt(max(0.,1.-dot(xy,xy)))*select(1.,-1.,(tile&1u)!=0u);
+    let axis=(tile%6u)/2u;
+    var n=vec3f(xy,z);
+    if axis==0u {n=n.zxy;}
+    if axis==1u {n=n.yzx;}
+    let mapped=normalize(transform(i)*vec4f(n/s.size,0.));
+    let agree=smoothstep(0.35,0.85,dot(mapped,s.normal));
+    let residual=texel.a-depth;
+    let match_depth=1.-smoothstep(0.025,0.095,abs(residual));
+    let weight=agree*match_depth*smoothstep(0.38,0.65,texel.b);
+    s.normal=normalize(mix(s.normal,mapped,weight*0.63));
+    let occlusion=max(0.59,abs(i.bevel.w)-2.);
+    let cavity=1.-0.09*smoothstep(0.005,0.06,residual);
+    let brightness=mix(1.,clamp(texel.b/occlusion,0.75,1.18)*cavity,weight*0.75);
+    s.color=vec4f(s.color.rgb*brightness,s.color.a);
+    return s;
+}
+
 // Probe captures and transparent sheets have their own lighting model.
 @vertex
 fn mesh(i:Instance)->Surface {
@@ -175,6 +217,9 @@ fn mesh(i:Instance)->Surface {
 @vertex
 fn lit_mesh(i:Instance)->Surface {
     var s=assemble(i);
+    if regional_scene() && i.bevel.w<= -2. && i.bevel.z>=32. {
+        s=transfer(i,s);
+    }
     // mesh::Instance classifies the actual chart records at each rebake.
     // Collision inspection deliberately bypasses the lightmaps.
     if regional_scene() && choices().x!=1u && ((i.id&0x40000000u)==0u || choices().y==7u) {
@@ -221,14 +266,21 @@ fn painted_surface(p:vec3f,n:vec3f)->vec2f {
 
 fn room_mist(ray:vec3f,d:f32)->f32{
     let h=max(0.,flight.eye_showcase.z+0.5*ray.z*d);
-    let density=0.00155+0.0019*exp(-h/13.);
-    return 1.-exp(-d*(density+0.000009*d)*flight.air.x);
+    // Keep a clear foreground under cover. Compress the same depth into
+    // the middle distance, where the sea mist separates successive shores.
+    let density=0.00118+0.00172*exp(-h/13.);
+    let path=d*(0.39+0.61*smoothstep(0.,92.,d));
+    return 1.-exp(-(path*density+0.000010*d*d)*flight.air.x);
 }
 
 fn airlight(ray:vec3f)->vec3f{
     let cosine=saturate(dot(ray,flight.solar.xyz));
-    let gold=(1.-smoothstep(0.08,0.58,flight.solar.z))*(1.-flight.solar.w)*(0.13+0.87*cosine*cosine);
-    return flight.ambient.rgb*mix(vec3f(0.53,0.68,0.84),vec3f(1.18,0.72,0.42),gold);
+    // Cool skylight away from the sun, warm forward scattering towards
+    // it. The same horizon colour feeds the sky bake and the water.
+    let facing=cosine*cosine;
+    let gold=(1.-smoothstep(0.08,0.58,flight.solar.z))*(1.-flight.solar.w);
+    let veil=mix(vec3f(0.42,0.61,0.82),vec3f(1.14,0.77,0.48),gold*(0.09+0.91*facing));
+    return flight.ambient.rgb*veil+flight.key.rgb*(0.26*facing*facing*facing);
 }
 
 // The three open decks are the only places where the camera can fly
@@ -495,13 +547,13 @@ fn ground(p:vec2f,aa:vec2f,ray:vec3f,distance:f32,dx:vec2f,dy:vec2f) -> vec3f {
     let n=normalize(vec3f(bump*select(1.,flight.texture.y,edit),1.));
     let variation=0.91+0.14*tile_value+wear*((grain.w-0.5)*0.42+(broad.w-0.5)*0.3);
     let base=linear_rgb(floor_color)*decal.w*variation*(1.-joint*0.64);
-    let rough=clamp(select(0.41,flight.finish.w,edit)+0.085*ink+paint*0.19
+    let rough=clamp(select(0.53,flight.finish.w,edit)+0.085*ink+paint*0.19
         +(grain.z-0.5)*0.19+(broad.z-0.5)*0.13+0.12*joint+decal.z,0.17,0.92);
     if choices().y!=0u && choices().y!=7u {
         return inspect_surface(point,base,n,rough,indirect,sun,distance>45.).rgb;
     }
     let metal=select(0.,flight.texture.x,edit);
-    let lit=shade(point,n,-ray,base,rough,metal,0.34,0.,indirect,sun)+abs(flight.ambient.w)*runway(p,-ray)
+    let lit=shade(point,n,-ray,base,rough,metal,0.,0.,indirect,sun)+abs(flight.ambient.w)*runway(p,-ray)
         +flight.key.rgb*(paint*sun*beads(-ray));
     return mist(lit,ray,distance);
 }

@@ -10,6 +10,7 @@ use std::{
 };
 pub(super) mod asset;
 pub(super) mod contact;
+mod distance;
 mod optimize;
 mod profiles;
 pub(super) mod reflections;
@@ -383,21 +384,28 @@ impl Surface {
         };
         let scale = self.size / Vec3::from_array(part.size);
         let center = Vec3::from_array(part.center);
-        [&part.near, &part.far].into_iter().any(|mesh| {
-            mesh.triangles.iter().any(|triangle| {
-                let mut lo = Vec3::splat(f32::INFINITY);
-                let mut hi = Vec3::splat(f32::NEG_INFINITY);
-                for &index in triangle {
-                    let Some(v) = mesh.vertices.get(usize::from(index)) else {
-                        return true;
-                    };
-                    let p = (Vec3::from_array(v.point) - center) * scale;
-                    lo = lo.min(p);
-                    hi = hi.max(p);
-                }
-                crosses(lo, hi)
+        let third = asset::CATALOG
+            .get(usize::from(model))
+            .and_then(|entry| entry.distance.get(usize::from(group)))
+            .and_then(Option::as_ref);
+        [&part.near, &part.far]
+            .into_iter()
+            .chain(third)
+            .any(|mesh| {
+                mesh.triangles.iter().any(|triangle| {
+                    let mut lo = Vec3::splat(f32::INFINITY);
+                    let mut hi = Vec3::splat(f32::NEG_INFINITY);
+                    for &index in triangle {
+                        let Some(v) = mesh.vertices.get(usize::from(index)) else {
+                            return true;
+                        };
+                        let p = (Vec3::from_array(v.point) - center) * scale;
+                        lo = lo.min(p);
+                        hi = hi.max(p);
+                    }
+                    crosses(lo, hi)
+                })
             })
-        })
     }
 
     // Inscribe a rectangle in the middle of solid beams, walls and roofs.
@@ -551,6 +559,7 @@ enum Faces {
     All,
     Top,
     Sides,
+    Card,
 }
 
 pub(super) type Finishes = [wgpu::RenderPipeline; FINISHES.len()];
@@ -581,18 +590,22 @@ struct Group {
     pass: Pass,
     clusters: Vec<Cluster>,
     parts: Vec<Part<Instance>>,
-    levels: [(Range<u32>, i32); 2],
-    visible: Cell<[usize; 2]>,
+    levels: [(Range<u32>, i32); 3],
+    factor: f32,
+    card: bool,
+    visible: Cell<[usize; 3]>,
 }
 
 impl Group {
-    fn draw(&self, pass: &mut wgpu::RenderPass<'_>, offset: &mut u32, counts: [usize; 2]) {
+    fn draw(&self, pass: &mut wgpu::RenderPass<'_>, offset: &mut u32, counts: [usize; 3]) {
         for ((indices, base_vertex), count) in self.levels.iter().zip(counts) {
             if count != 0 {
                 let end = *offset
                     + u32::try_from(count)
                         .unwrap_or_else(|_| unreachable!("bounded instance buffer"));
-                pass.draw_indexed(indices.clone(), *base_vertex, *offset..end);
+                if !indices.is_empty() {
+                    pass.draw_indexed(indices.clone(), *base_vertex, *offset..end);
+                }
                 *offset = end;
             }
         }
@@ -606,6 +619,7 @@ pub(super) struct Geometry {
     visible: wgpu::Buffer,
     groups: Vec<Group>,
     panels: Vec<Panel>,
+    reflected_limits: BTreeMap<u32, (Bounds, f32)>,
     scratch: RefCell<Box<[Instance]>>,
 }
 
@@ -649,7 +663,7 @@ impl Geometry {
         for group in &self.groups {
             let passes = if group.pass == Pass::Pane { 2 } else { 1 };
             for ((indices, _), n) in group.levels.iter().zip(group.visible.get()) {
-                if n != 0 {
+                if n != 0 && !indices.is_empty() {
                     draws += passes;
                     instances += n as u64;
                     triangles += passes * n as u64 * u64::from((indices.end - indices.start) / 3);
@@ -670,11 +684,43 @@ impl Geometry {
         } else {
             batch.surfaces().filter_map(Surface::panel).collect()
         };
+        // The short sight lines in Köket saved under 0.4% of triangles
+        // while adding two or three draws in both reference views.
+        let regional = place
+            .is_some_and(|p| !matches!(p, super::Place::Blueprint | super::Place::Koket))
+            && std::env::var_os("TT_DISTANCE").as_deref() != Some("0".as_ref());
+        let mut building = None;
+        let mut reflected_limits = BTreeMap::new();
         for (s, id) in batch.surfaces().zip(0_u32..) {
             if s.is_tuft() {
                 continue;
             }
-            let part = s.part(id);
+            let mut part = s.part(id);
+            if regional && let Shape::Imported(model, group) = s.shape {
+                if group == 0 {
+                    building = None;
+                    if let Some((count, card)) = batch
+                        .surfaces
+                        .get(id as usize..)
+                        .and_then(distance::building)
+                    {
+                        building = Some((id as usize + count, card.bounds, card.detail_m));
+                        instances
+                            .entry((Pass::Foliage, Shape::Imported(model, 0), Faces::Card))
+                            .or_default()
+                            .push(card);
+                    }
+                }
+                // A shared bound makes all swatches and their card change as
+                // one even if the nearest wall is much closer than the roof.
+                if let Some((end, bounds, cut)) = building
+                    && (id as usize) < end
+                {
+                    reflected_limits.insert(id, (part.bounds, part.limit_m));
+                    part.bounds = bounds;
+                    part.limit_m = cut;
+                }
+            }
             let layer = water.map_or(Dry, |w| part.payload.exposure(w.level));
             // Both pieces retain the original ID, chart, bounds and LOD.
             // Their disjoint index lists also work in captures and shadows.
@@ -697,24 +743,72 @@ impl Geometry {
         let groups: Vec<_> = instances
             .into_iter()
             .map(|((pass, shape, faces), mut parts)| {
-                let levels = offsets
+                let (levels, mut factor) = offsets
                     .entry((shape, faces))
                     .or_insert_with(|| {
-                        [true, false].map(|near| {
-                            let mut local = profiles::Profiles::default();
-                            local.profile(shape, near);
-                            if faces != Faces::All {
-                                local.select_deck(faces == Faces::Top);
-                            }
+                        let mut store = |local: profiles::Profiles| {
                             let base = i32::try_from(profiles.vertices.len())
                                 .unwrap_or_else(|_| unreachable!("vertex buffer capacity"));
                             let first = profiles.index_count();
                             profiles.vertices.extend(local.vertices);
                             profiles.indices.extend(local.indices);
                             (first..profiles.index_count(), base)
-                        })
+                        };
+                        if faces == Faces::Card {
+                            let mut local = profiles::Profiles::default();
+                            local.card(450.);
+                            return ([(0..0, 0), store(local), (0..0, 0)], 0.);
+                        }
+                        let [near, mid] = [true, false].map(|near| {
+                            let mut local = profiles::Profiles::default();
+                            local.profile(shape, near);
+                            if faces != Faces::All {
+                                local.select_deck(faces == Faces::Top);
+                            }
+                            store(local)
+                        });
+                        let mut local = profiles::Profiles::default();
+                        let factor = if regional {
+                            distance::third(shape, &mut local)
+                        } else {
+                            0.
+                        };
+                        let far = if factor > 0. {
+                            store(local)
+                        } else {
+                            mid.clone()
+                        };
+                        ([near, mid, far], factor)
                     })
                     .clone();
+                if let Shape::Imported(model, group) = shape
+                    && factor > 0.
+                    && let Some(part) = asset::part(model, group)
+                    && let Some(model) = asset::CATALOG.get(usize::from(model))
+                {
+                    // A reduced cell spans at most 1.25 px across the full
+                    // object, even for the longest uncapped crane sections.
+                    let edge = Vec3::from_array(model.pack.size).max_element();
+                    for entry in &parts {
+                        let [x, y, z] = entry.payload.rows.map(glam::Vec4::from_array);
+                        let m = glam::Mat3::from_cols(x.truncate(), y.truncate(), z.truncate())
+                            .transpose();
+                        let size =
+                            Vec3::new(m.x_axis.length(), m.y_axis.length(), m.z_axis.length());
+                        let scale = (size / Vec3::from_array(part.size)).max_element();
+                        factor = factor.max(36. * edge * scale / entry.detail_m);
+                    }
+                }
+                // Never split transparent winding passes or create a third
+                // draw for a handful of bolts in a repeated material. The
+                // decision must stay independent of the current frustum.
+                if pass == Pass::Pane
+                    || (parts.len() > 1
+                        && matches!(shape, Shape::Imported(..))
+                        && levels[1].0.len().saturating_sub(levels[2].0.len()) < 3 * 256)
+                {
+                    factor = 0.;
+                }
                 parts.sort_unstable_by_key(|item| spatial_key(&item.payload));
                 let clusters = Cluster::build(&parts).collect();
                 Group {
@@ -722,7 +816,9 @@ impl Geometry {
                     clusters,
                     parts,
                     levels,
-                    visible: Cell::new([0; 2]),
+                    factor,
+                    card: faces == Faces::Card,
+                    visible: Cell::new([0; 3]),
                 }
             })
             .collect();
@@ -758,6 +854,7 @@ impl Geometry {
             ),
             groups,
             panels,
+            reflected_limits,
             all,
             visible,
             scratch: RefCell::new(scratch),
@@ -785,11 +882,17 @@ impl Geometry {
         let mut scratch = self.scratch.borrow_mut();
         let mut remaining = &mut scratch[..];
         for group in &self.groups {
-            let count = frustum
-                .collect_clustered(&group.parts, &group.clusters, remaining)
+            let mut count = frustum
+                .collect_three(&group.parts, &group.clusters, remaining, group.factor)
                 .unwrap_or_else(|_| unreachable!("one scratch slot per instance"));
-            let [near, far] = count;
-            remaining = std::mem::take(&mut remaining).split_at_mut(near + far).1;
+            if group.card {
+                let [near, cards, _] = count;
+                remaining.copy_within(near..near + cards, 0);
+                count = [0, cards, 0];
+            }
+            remaining = std::mem::take(&mut remaining)
+                .split_at_mut(count.iter().sum())
+                .1;
             group.visible.set(count);
         }
         let free = remaining.len();
@@ -807,7 +910,7 @@ impl Geometry {
         let mut active = Pass::General;
         for (index, group) in self.groups.iter().enumerate() {
             let counts = group.visible.get();
-            if counts == [0, 0] {
+            if counts == [0, 0, 0] {
                 continue;
             }
             if group.pass != active {
@@ -863,10 +966,14 @@ impl Geometry {
         self.bind(pass, &self.all);
         let mut offset = 0;
         for group in &self.groups {
+            if group.card {
+                offset += u32::try_from(group.parts.len()).unwrap_or_else(|_| unreachable!());
+                continue;
+            }
             let counts = if coarse {
-                [0, group.parts.len()]
+                [0, group.parts.len(), 0]
             } else {
-                [group.parts.len(), 0]
+                [group.parts.len(), 0, 0]
             };
             group.draw(pass, &mut offset, counts);
         }
@@ -1050,6 +1157,29 @@ mod tests {
                         .all(|(p, q)| p.id == q.id),
                     "{place:?} {shot}"
                 );
+                // The in-place three-way partition may reorder opaque draws,
+                // but must neither lose visible IDs nor admit hidden ones.
+                let mut bands = Ok([0; 3]);
+                let alloc = allocation_counter::measure(|| {
+                    bands = f.collect_three(&parts, &clusters, &mut compacted, 2.);
+                });
+                assert_eq!(alloc.count_total, 0);
+                let [close, mid, far] = bands.unwrap_or_else(|_| unreachable!());
+                assert_eq!((close, mid + far), (c, d));
+                let near_ids = |p: &Instance| p.id;
+                assert!(
+                    storage
+                        .iter()
+                        .take(c)
+                        .map(near_ids)
+                        .eq(compacted.iter().take(c).map(near_ids))
+                );
+                let ordered = |items: &[Instance]| {
+                    let mut keys: Vec<_> = items.iter().skip(c).take(d).map(near_ids).collect();
+                    keys.sort_unstable();
+                    keys
+                };
+                assert_eq!(ordered(&storage), ordered(&compacted), "{place:?} {shot}");
                 submitted += a + b;
                 skipped += a + b - c - d;
             }

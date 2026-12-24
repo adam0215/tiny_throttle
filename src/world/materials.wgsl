@@ -47,11 +47,11 @@ fn specular(n:vec3f,h:vec3f,nh:f32,nv:f32,nl:f32,a:f32,brush:f32)->f32 {
 }
 
 fn shade(p:vec3f,n:vec3f,v:vec3f,base:vec3f,rough:f32,metal:f32,coat:f32,brush:f32,indirect:vec3f,sun:f32)->vec3f{
-    return shade_layer(p,n,v,base,rough,metal,coat,brush,indirect,sun,0.001);
+    return shade_layer(p,n,v,base,rough,metal,coat,brush,indirect,sun,0.001,1.);
 }
 
 fn shade_layer(p:vec3f,n:vec3f,v:vec3f,base:vec3f,rough:f32,metal:f32,coat:f32,brush:f32,
-               indirect:vec3f,sun:f32,probe_min:f32)->vec3f{
+               indirect:vec3f,sun:f32,probe_min:f32,access:f32)->vec3f{
     let l=flight.sun.xyz;
     let h=normalize(v+l);
     let nl=saturate(dot(n,l));
@@ -65,7 +65,8 @@ fn shade_layer(p:vec3f,n:vec3f,v:vec3f,base:vec3f,rough:f32,metal:f32,coat:f32,b
     // An unresolved distribution of facet directions never reaches the
     // perfect mirror limit at grazing incidence. This also keeps rough
     // surfaces from losing all diffuse response around their silhouettes.
-    let f=f0+(1.-f0)*(schlick(nv)*(1.-rough));
+    let rim=schlick(nv);
+    let f=f0+(1.-f0)*(rim*(1.-rough));
 
     // A broad nonmetal lobe converges towards the cosine convolution
     // already stored for this surface. Transition continuously to it before
@@ -80,7 +81,9 @@ fn shade_layer(p:vec3f,n:vec3f,v:vec3f,base:vec3f,rough:f32,metal:f32,coat:f32,b
         let gain=max(max(f.x,f.y),f.z)*(1.-0.62*rough);
         let probe=local*smoothstep(probe_min,2.*probe_min,local*(gain+coat));
         if probe>0. {
-            env=mix(env,radiance(p,reflect(-v,n),rough),probe);
+            // The fallback already contains cavity shading. Only attenuate
+            // radiance from probes that cannot resolve a local contact.
+            env=mix(env,radiance(p,reflect(-v,n),rough)*access,probe);
         }
     }
     let diffuse=LightRgb((1.-metal)*base)*LightRgb(1.-f);
@@ -89,9 +92,12 @@ fn shade_layer(p:vec3f,n:vec3f,v:vec3f,base:vec3f,rough:f32,metal:f32,coat:f32,b
     if coat<=0. {return under;}
     // A dielectric film attenuates the base as it catches the key light.
     let top=max(0.035,0.4*a);
-    let weight=coat*(0.04+0.96*grazing);
+    // The solar highlight sees the half vector, but the environment
+    // follows the view angle even on the side opposite the sun.
+    let key_weight=coat*(0.04+0.96*grazing);
+    let sky_weight=coat*(0.04+0.96*rim*(1.-top));
     let layer=specular(n,h,nh,nv,nl,top,0.);
-    return mix(under,direct*layer+env,weight);
+    return mix(under,env,sky_weight)+direct*(layer*key_weight);
 }
 
 fn beads(v:vec3f)->f32 {

@@ -105,7 +105,7 @@ fn meadow(i:Planting,@builtin(vertex_index) v:u32)->Sward{
     let wheat=vec3f(0.756,0.642,0.329);
     let green=i.tint.rgb*select(vec3f(1.),vec3f(0.719,0.912,0.758),herb);
     let tint=mix(green,wheat,select(age.w*0.151,0.16+0.49*uv.y,panicle));
-    let colour=tint*tint*(0.207+1.106*uv.y)*(0.787+0.319*age.z);
+    let colour=tint*tint*(0.31+1.003*uv.y)*(0.787+0.319*age.z);
     let leaf=vec2f(select(uv.x,1.-uv.x,r.x>0.5),uv.y);
     return Sward(flight.vp*vec4f(p,1.),p,leaf,colour,layer);
 }
@@ -125,12 +125,20 @@ fn grass(s:Sward)->@location(0) vec4f{
         let cut=textureSampleGrad(grain_maps,linear_filter,s.uv,s.layer,dx,dy);
         if cut.a<0.019 {return vec4f(0.);}
         let leaf=cut.rgb/cut.a;
-        alpha=saturate(cut.a*1.49);
+        // Hide the straight bottom and cropped sides of each tuft. The
+        // coverage resolve blends the roots into the scanned turf.
+        let margin=min(s.uv.x,1.-s.uv.x);
+        let root=smoothstep(0.,0.24,s.uv.y);
+        alpha=saturate(cut.a*1.49)*smoothstep(0.,0.12,margin)*(0.14+0.86*root);
         n=normalize(vec3f(leaf.xy*2.-1.,0.817));
         tint*=leaf.z*1.664;
     }
     let sun=visibility(s.world+vec3f(0.,0.,0.046));
     let light=saturate(dot(n,flight.sun.xyz)*0.798 + 0.175);
-    let lit=tint*(sky+flight.key.rgb*(sun*1.983*light));
+    // Backlit grass transmits more light near the thin blade tips.
+    let ray=normalize(s.world-flight.eye_showcase.xyz);
+    let forward=saturate(dot(ray,flight.sun.xyz));
+    let scatter=forward*forward*s.uv.y;
+    let lit=tint*(sky+flight.key.rgb*sun*(1.93*light+vec3f(0.68,0.54,0.22)*scatter));
     return vec4f(lit,alpha);
 }

@@ -29,13 +29,17 @@ pub(super) fn upload(device: &Device, queue: &Queue, kitchen: bool) -> TextureVi
     };
     // Keep base indices stable across Studio scene changes. Outdoor flights
     // never transfer the three additional material pairs.
-    let combined;
-    let (layers, bytes) = if kitchen {
-        combined = [coast, interior].concat();
-        (LAYERS + 6, combined.as_slice())
+    // Two ASTC atlas layers on Apple Silicon. On uncompressed adapters
+    // use 2x2 groups of half-size tiles, still below 256 array layers.
+    let (extra, distance): (u32, &[u8]) = if size == 1024 {
+        let pages: &[u8; 699_136] = include_bytes!("scans/distance.blocks");
+        (2, pages)
     } else {
-        (LAYERS, coast)
+        let pages: &[u8; 2_796_032] = include_bytes!("scans/distance.rgba");
+        (128, pages)
     };
+    let layers = LAYERS + if kitchen { 6 } else { 0 } + extra;
+    let bytes = [coast, if kitchen { interior } else { &[] }, distance].concat();
     device
         .create_texture_with_data(
             queue,
@@ -51,7 +55,7 @@ pub(super) fn upload(device: &Device, queue: &Queue, kitchen: bool) -> TextureVi
                 texture_binding_view_dimension: None,
             },
             TextureDataOrder::LayerMajor,
-            bytes,
+            &bytes,
         )
         .create_view(&Default::default())
 }

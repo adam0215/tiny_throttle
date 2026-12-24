@@ -336,8 +336,11 @@ fn regional(s:Surface,face:vec3f,id:u32,edit:bool,sample_mode:bool,exposure:u32)
     rough+=max(0.,0.74-rough)*variance;
     let base=pigment(min(tint,vec3f(1.)))*(1.-damp*0.27)*(1.-wet*0.24);
     var gi=vec3f(0.48,0.56,0.70)+0.23*face.z;
+    var access=1.;
     if !sample_mode {
-        gi=surface_bounce(s,face,face,deck)*foot_light(p,face);
+        let contact=foot_light(p,face);
+        access=contact.g;
+        gi=surface_bounce(s,face,n,deck)*contact;
     }
     gi*=(0.24+0.76*a.ao)*clamp(1.+0.26*(a.height-0.5),0.81,1.11);
     // Narrow members can straddle two dark volume cells while still
@@ -395,13 +398,13 @@ fn regional(s:Surface,face:vec3f,id:u32,edit:bool,sample_mode:bool,exposure:u32)
             // percent of the lobe can use the local irradiance instead.
             let diffuse=dot(base*(direct+gi),vec3f(0.2126,0.7152,0.0722));
             let probe_min=0.001+0.009*smoothstep(0.02,0.155,diffuse)*(1.-metal);
-            lit=shade_layer(p,n,-ray,base,rough,metal,0.,0.,gi,sun,probe_min);
+            lit=shade_layer(p,n,-ray,base,rough,metal,0.,0.,gi,sun,probe_min,access*(0.24+0.76*a.ao));
         }
     }
     if puddles && wet>0.001 && !sample_mode {
         let mirror=planar_light(p,reflect(ray,n),true);
         let film=fresnel(dot(-ray,n),vec3f(0.0204));
-        lit=mix(lit,mirror,film*wet);
+        lit=mix(lit,mirror*access,film*wet);
     }
     if id==12u || id==2u {lit+=base*(1.72*abs(flight.ambient.w));}
     if sample_mode {return output_light(lit);}

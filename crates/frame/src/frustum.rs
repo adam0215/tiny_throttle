@@ -190,6 +190,78 @@ impl Frustum {
         let output = storage.get_mut(..capacity).ok_or(CapacityExceeded)?;
         let mut slots = output.iter_mut();
         let mut near = 0usize;
+        self.visit(source, |item, d| {
+            let slot = if d <= self.zoom_squared * item.detail_m * item.detail_m {
+                near = near.saturating_add(1);
+                slots.next()
+            } else {
+                slots.next_back()
+            };
+            *slot.ok_or(CapacityExceeded)? = item.payload;
+            Ok(())
+        })?;
+        let start = near.saturating_add(slots.len());
+        let far = output.len().saturating_sub(start);
+        if start > near && far > 0 {
+            output.copy_within(start.., near);
+        }
+        Ok([near, far])
+    }
+
+    /// Partition in one pass into caller-owned storage. Grow the first two
+    /// levels from the front and the last from the back. Inserting a near
+    /// item displaces at most one middle item. Order within an opaque level
+    /// is unspecified. A zero factor keeps the original two-way fast path.
+    pub fn collect_three<T: Copy>(
+        &self,
+        source: &[Part<T>],
+        clusters: &[Cluster],
+        storage: &mut [T],
+        factor: f32,
+    ) -> Result<[usize; 3], CapacityExceeded> {
+        if factor == 0. {
+            let [a, b] = self.collect_clustered(source, clusters, storage)?;
+            return Ok([a, b, 0]);
+        }
+        let groups = source.chunks(Cluster::WIDTH);
+        if clusters.len() != groups.len() {
+            return Err(CapacityExceeded);
+        }
+        let output = storage.get_mut(..source.len()).ok_or(CapacityExceeded)?;
+        let mut near = 0usize;
+        let mut front = 0usize;
+        let mut tail = output.len();
+        let factor2 = factor * factor;
+        self.visit(clusters.iter().map(Some).zip(groups), |item, d| {
+            let threshold = self.zoom_squared * item.detail_m * item.detail_m;
+            if d > threshold * factor2 {
+                tail = tail.saturating_sub(1);
+                *output.get_mut(tail).ok_or(CapacityExceeded)? = item.payload;
+            } else {
+                let mut value = item.payload;
+                if d <= threshold {
+                    if near != front {
+                        core::mem::swap(output.get_mut(near).ok_or(CapacityExceeded)?, &mut value);
+                    }
+                    near = near.saturating_add(1);
+                }
+                *output.get_mut(front).ok_or(CapacityExceeded)? = value;
+                front = front.saturating_add(1);
+            }
+            Ok(())
+        })?;
+        let far = output.len().saturating_sub(tail);
+        if tail > front && far > 0 {
+            output.copy_within(tail.., front);
+        }
+        Ok([near, front.saturating_sub(near), far])
+    }
+
+    fn visit<'a, T: 'a>(
+        &self,
+        source: impl Iterator<Item = (Option<&'a Cluster>, &'a [Part<T>])>,
+        mut emit: impl FnMut(&Part<T>, f32) -> Result<(), CapacityExceeded>,
+    ) -> Result<(), CapacityExceeded> {
         for (cluster, parts) in source {
             let tests = if let Some(node) = cluster {
                 if !self.within_range(node) {
@@ -218,21 +290,10 @@ impl Frustum {
                 if d > self.zoom_squared * item.limit_m * item.limit_m || !visible(b) {
                     continue;
                 }
-                let slot = if d <= self.zoom_squared * item.detail_m * item.detail_m {
-                    near = near.saturating_add(1);
-                    slots.next()
-                } else {
-                    slots.next_back()
-                };
-                *slot.ok_or(CapacityExceeded)? = item.payload;
+                emit(item, d)?;
             }
         }
-        let start = near.saturating_add(slots.len());
-        let far = output.len().saturating_sub(start);
-        if start > near && far > 0 {
-            output.copy_within(start.., near);
-        }
-        Ok([near, far])
+        Ok(())
     }
 }
 
@@ -318,6 +379,35 @@ mod tests {
         assert_eq!(f.collect_clustered(&parts, &[node], &mut out)?, [1, 1]);
         assert_eq!(out[0], [3., 1., 0.]);
         assert_eq!(out[1], [6., 4., 0.]);
+        Ok(())
+    }
+
+    #[test]
+    fn three_levels_preserve_thresholds_and_report_short_scratch() -> Result<(), CapacityExceeded> {
+        let f = camera();
+        let source = [7., -4., 2., 9., 6., 3., 8.].map(|x| Part {
+            bounds: Bounds {
+                min: [x, 0., 0.],
+                max: [x, 0., 0.],
+            },
+            detail_m: 3.,
+            limit_m: 8.,
+            payload: x,
+        });
+        let cluster = Cluster::build(&source).next().ok_or(CapacityExceeded)?;
+        let nodes = &[cluster];
+        let mut out = [0.; 7];
+        assert_eq!(f.collect_three(&source, nodes, &mut out, 2.)?, [2, 1, 2]);
+        assert_eq!(out.first_chunk::<5>(), Some(&[2., 3., 6., 8., 7.]));
+        assert_eq!(
+            f.collect_three(&source, nodes, &mut [0.; 6], 2.),
+            Err(CapacityExceeded)
+        );
+        assert_eq!(f.collect_three(&source, nodes, &mut out, 0.)?, [2, 3, 0]);
+        assert_eq!(
+            f.collect_three(&source, &[], &mut out, 2.),
+            Err(CapacityExceeded)
+        );
         Ok(())
     }
 

@@ -60,6 +60,8 @@ Press **Right** on a drone row and **A** on its sliders icon to tune that aircra
 
 ## Run
 
+For Linux or Codex Cloud, see [headless development](#headless-development-on-linux).
+
 Install the Xcode Command Line Tools, [rustup](https://rustup.rs/) and [Homebrew](https://brew.sh/). Allow a few minutes for the first launch to build the optimised game from source.
 
 ```sh
@@ -105,6 +107,28 @@ Select **Scout 65** and let it settle. Move the left stick a little over halfway
 ¹ Approximate travel from centre to the top with the default 7% dead zone and a level quad.
 
 **Xbox precision** in **Drones → sliders icon → Throttle & sticks** softens small movements around stick centre and hover. Set it to zero to use the aircraft's curves alone. Full stick travel reaches the configured rates and full power.
+
+## Headless development on Linux
+
+Use a Linux checkout with Bash, Git, curl, a C compiler and Python 3.11 or newer. From the repository root, run this once per fresh machine or use the first line as the Cloud setup command.
+
+```sh
+scripts/setup-cloud
+export PATH="${CARGO_HOME:-$HOME/.cargo}/bin:$PATH"
+cargo lab check
+```
+
+Setup installs rustup for the current user if missing, downloads locked dependencies and runs a synthetic frame and a flight scenario. It leaves shell profiles alone. Add the PATH line to new shells if Cargo is missing. The first run needs access to Rust distribution servers, crates.io and GitHub, including the pinned Rune source.
+
+| Task | Command |
+| --- | --- |
+| Iterate on flight and visibility | `cargo test --locked -p frottle-flight -p frottle-frame` |
+| Inspect one flight tick by tick | `cargo lab trace scenarios/gap.json` |
+| Run CPU world tests | `cargo test --locked --features world --lib world::` |
+| Compare [scenery packs](art/README.md) across platforms | `scripts/check-models --portable` |
+| Run the checks for this host | `scripts/check` |
+
+Linux checks include the simulation, CPU world tests, asset tools, allocation and timing tests, and dependency guards. Use the Mac for the native game, Studio, Metal rendering, controller and audio checks. Run `scripts/check` on the Mac for full native coverage and measure frame times there with [the release benchmark](AGENTS.md#graphics-checks).
 
 ## Explore the project
 

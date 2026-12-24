@@ -43,10 +43,18 @@ fn output_light(hdr:vec3f)->vec4f {return vec4f(max(hdr,vec3f(0.)),1.);}
 
 fn tonemap(hdr:vec3f)->vec4f {
     let c=max(hdr*flight.key.a,vec3f(0.));
-    var linear=neutral(c);
-    if select(TONE,flight.air.w,LIVE)==1. {linear=agx(c);}
+    // A gentle scene-linear contrast pivot at middle grey for daylight.
+    // Keep the black point and the night adaptation of the flight camera.
+    let y=dot(c,vec3f(0.2126,0.7152,0.0722));
+    let daylight=1.-flight.solar.w;
+    // Limit chroma in deep shade, where the neutral curve removes the
+    // shared RGB component and can turn a dim leaf almost pure green.
+    let shade=0.006/(0.06+y);
+    let graded=mix(c,vec3f(y),daylight*shade)*(1.+daylight*0.20*(y-0.18)/(y+0.42));
+    var linear=neutral(graded);
+    if select(TONE,flight.air.w,LIVE)==1. {linear=agx(graded);}
     if select(TONE,flight.air.w,LIVE)==2. {
-        linear=textureSampleLevel(tony,linear_filter,(c/(c+1.))*(47./48.)+0.5/48.,0.).rgb;
+        linear=textureSampleLevel(tony,linear_filter,(graded/(graded+1.))*(47./48.)+0.5/48.,0.).rgb;
     }
     if flight.sun.w==0. {linear=srgb(linear);}
     return vec4f(linear,1.);

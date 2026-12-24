@@ -1,4 +1,4 @@
-// Quarter resolution bright pass, then two scales of separable bilinear blur.
+// Quarter resolution radiance, then two scales of separable bilinear blur.
 // Tone mapping runs once on the resolved linear image, before Rune and HUD.
 @group(0) @binding(24) var tony:texture_3d<f32>;
 @group(0) @binding(22) var hdr_image:texture_2d<f32>;
@@ -18,8 +18,9 @@ fn cross_filter(uv:vec2f,scale:f32)->vec3f {
 fn extract(i:Mip)->@location(0) vec4f {
     let c=cross_filter(bloom_uv(i),1.);
     let peak=max(c.x,max(c.y,c.z));
-    let ramp=smoothstep(0.86,1.58,peak);
-    return vec4f(min(c,vec3f(9.))*ramp,1.);
+    // Keep midtones for local adaptation. Compress glints before the
+    // blur so a single subpixel reflection cannot light a whole tile.
+    return vec4f(c/(1.+peak*0.25),1.);
 }
 @fragment
 fn spread(i:Mip)->@location(0) vec4f {
@@ -33,7 +34,7 @@ fn spread(i:Mip)->@location(0) vec4f {
 fn gather(i:Mip)->@location(0) vec4f {
     let near=textureLoad(hdr_image,vec2i(i.clip.xy),0).rgb;
     let wide=cross_filter(bloom_uv(i),17./12.);
-    return vec4f(near*0.047+wide*0.034,1.);
+    return vec4f(mix(near,wide,0.42),1.);
 }
 @fragment
 fn composite(i:Mip)->@location(0) vec4f {
@@ -41,7 +42,15 @@ fn composite(i:Mip)->@location(0) vec4f {
     var c=textureLoad(hdr_image,vec2i(i.clip.xy),0).rgb;
     if flight.eye_showcase.w>0. || choices().y!=0u {return vec4f(c,1.);}
     if flight.effects.x>0. {
-        c+=flight.effects.x*textureSampleLevel(halo,linear_filter,uv,0.).rgb;
+        let field=textureSampleLevel(halo,linear_filter,uv,0.).rgb;
+        let luma=vec3f(0.2126,0.7152,0.0722);
+        // Compare in the same compressed space. Bound both sides of the
+        // gain and fade it near black. No exposure history during rolls.
+        let local=dot(field,luma);
+        let y=dot(c,luma)/(1.+0.25*max(c.x,max(c.y,c.z)));
+        let contrast=(y-local)/(0.14+y+local);
+        let glow=smoothstep(0.30,1.08,max(field.x,max(field.y,field.z)));
+        c+=flight.effects.x*(c*(0.19*contrast)+field*(0.12*glow));
     }
     return tonemap(c);
 }

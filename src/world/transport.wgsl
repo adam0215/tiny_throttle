@@ -34,8 +34,12 @@ fn hemisphere_light(n:vec3f)->vec3f {
 
 fn transport_light(gi:vec4f,b:vec4f,n:vec3f,weight:f32)->vec3f {
     let hemisphere=hemisphere_light(n);
-    let sky=(0.22+0.78*gi.a)*(0.91+0.14*dot(n,b.rgb*2.-1.));
-    return flight.ambient.rgb*mix(hemisphere,(hemisphere*sky+gi.rgb*1.65)*b.a,weight*flight.air.y);
+    // Occluded corners lose more skylight than bounced light. Preserve
+    // the colour of the nearby wall instead of darkening both equally.
+    let sky=(0.18+0.82*gi.a)*(0.82+0.23*dot(n,b.rgb*2.-1.));
+    let open=b.a*(0.56+0.44*b.a);
+    let fill=hemisphere*(sky*open)+gi.rgb*(1.73*b.a);
+    return flight.ambient.rgb*mix(hemisphere,fill,weight*flight.air.y);
 }
 
 fn bounce(p:vec3f,n:vec3f)->vec3f {

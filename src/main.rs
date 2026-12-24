@@ -14,8 +14,14 @@ mod metrics;
 mod session;
 #[cfg(feature = "native")]
 use tiny_throttle::world;
-#[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
-compile_error!("Tiny Throttle targets Apple Silicon Macs.");
+
+#[cfg(all(
+    feature = "native",
+    not(all(target_os = "macos", target_arch = "aarch64"))
+))]
+compile_error!(
+    "The native game requires an Apple Silicon Mac. Use cargo lab check for headless development."
+);
 
 use frottle_frame::{Bounds, Instance, InstanceId};
 use std::time::Duration;

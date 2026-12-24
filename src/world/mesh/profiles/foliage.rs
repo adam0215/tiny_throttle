@@ -17,6 +17,15 @@ impl Profiles {
     /// Both ends keep their axis so adjoining branches meet across LODs.
     pub(super) fn bough(&mut self, near: bool) {
         let (sides, rings) = if near { (16u16, 7u16) } else { (8, 2) };
+        self.wood(sides, rings);
+    }
+    pub(in crate::world::mesh) fn twig(&mut self) {
+        self.wood(5, 1);
+        for vertex in &mut self.vertices {
+            vertex.bevel[3] *= -1.;
+        }
+    }
+    fn wood(&mut self, sides: u16, rings: u16) {
         let mut previous = Vec::new();
         for index in 0..=rings {
             let t = f32::from(index) / f32::from(rings);

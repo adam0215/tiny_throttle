@@ -241,7 +241,7 @@ fn prepare_fields(
     let bricks = bricks::Layout::new(&solids, quality, grid);
     let charts = charts::Layout::new(&surfaces, quality, grid.volume);
     let mut contacts = DefaultHasher::new();
-    contacts.write(b"directional-face-ao-v4");
+    contacts.write(b"directional-face-ao-v6");
     contacts.write_u32(grid.volume.span.to_bits());
     contacts.write_u32(charts.size);
     contacts.write_u32(charts.height);
@@ -268,7 +268,7 @@ fn prepare_fields(
     floor_key.write(b"contact-v4");
     floor_key.write_u32(grid.floor);
     let mut material = DefaultHasher::new();
-    material.write(b"diffuse-v8");
+    material.write(b"diffuse-v9");
     let columns = light::columns(grid);
     material.write(bytemuck::cast_slice(&columns));
     for solid in &solids {

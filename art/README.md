@@ -8,6 +8,13 @@ Run `scripts/check-models` to regenerate the catalog in temporary storage and
 compare each FMP pack byte for byte. The check builds the compiler once,
 uses an isolated working directory and preserves local GLB exports.
 
+On Linux, use `scripts/check-models --portable` to compare against packs built
+on macOS. It reports exact matches separately. For differing files it compares
+decoded packs, allowing one float32 step per RGB channel and treating normal
+components below 1e-13 in magnitude as zero. Positions, indices, finishes,
+ambient shading and collision proxies must match. Keep the byte-for-byte
+check on the Mac before replacing any tracked packs.
+
 ## Äppelbacken
 
 The orchard tractor starts as a procedural [source model](tractor.py). Rebuild it from the workspace root with Python 3 and Cargo. The optional final argument exports an indexed OBJ with generated lightmap UVs and the baked shading normals for inspection in Blender.
@@ -188,6 +195,45 @@ cargo test --locked --features native --bin tiny_throttle rotor_wake_bends -- --
 3. Add separate box and cylinder meshes named `COLLIDER_box_01`, `COLLIDER_cylinder_01`, etc. Their local extents and node transforms generate collision shapes. Keep a cylinder's shaft along local Z in Blender. Leave out collision nodes for small, passable details.
 4. Export the active scene to GLB 2.0 with normals. Separate glTF with relative `.bin` buffers under the same directory also works. Run `scripts/compile-model target/source.glb art/name.fmp`.
 5. Append a named row to [the model catalog](../src/world/mesh/asset.rs). Preserve catalog order for saved scenes. Call `asset::on_base` with the support point, scale and orientation, or `asset::place` with centre, size and orientation. Rebuild Studio and use `workspace world; palette Tractor; place 5 4; focus` with the new name. The same catalog and proxy transforms drive authored worlds and Studio.
+
+## Distance profiles for Metal
+
+After replacing any FMP files, rebuild the camera-only resources once from
+the workspace root. This step requires Python with NumPy and Pillow, Cargo
+and Arm astcenc (tested with 5.2.0). The game reads the checked-in output.
+
+```sh
+scripts/pack-distance --encoder /path/to/astcenc
+scripts/check-models
+```
+
+The two existing profiles remain in each FMP. The distance compiler clusters
+the detailed mesh at 1/16 of its longest axis, refines the outline, then
+stores an extra profile only when it removes more than 20% of the previous
+coarse triangles. The model check verifies the input order and derived bytes.
+Update the atlas layout and the matching offsets in `mesh/distance.rs` and
+the shaders before growing the 75-model catalogue.
+
+Two 1024² ASTC 8×8 layers contain 512 tiles. Six projections per model store
+normal XY, hemisphere visibility and depth. Only the third mesh reads its dominant
+projection once per vertex and rejects incompatible depths or normals.
+Five static building kits have twelve premultiplied views each. Two masks
+cover the distant broadleaf and conifer crowns. The RGBA fallback stores
+32² tiles. Moving stems keep their wind attributes. The near meshes, collision
+proxies and static shadow bake remain independent of the impostors.
+
+At a 1440-line output the third mesh has a 1.25 pixel cell budget.
+The camera keeps crown geometry down to eight pixels on the middle axis
+and facade geometry down to ten pixels on the longest side. Transparent
+panes retain the two winding passes. Small savings on repeated materials
+do not split a draw. `TT_DISTANCE=0` keeps the two original mesh levels and
+disables impostors for paired checks with the same lighting. Blueprint
+and Köket keep two levels by default. In both kitchen reference shots the
+third level added draws while saving less than 0.4% of the triangles.
+
+For paired Metal timing use `scripts/check-environments` as described in
+[the graphics checks](../AGENTS.md#graphics-checks). Compare draw calls as
+well as triangle counts. An extra level can split an instanced draw.
 
 ## Data path
 

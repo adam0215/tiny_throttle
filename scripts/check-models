@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Regenerate the scenery catalog in isolation and compare each compiled pack."""
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -48,12 +49,13 @@ def generator(name):
     return ("skaret.py", name)
 
 
-def check(folder, names):
+def check(folder, names, portable):
     compiler = build_compiler()
     scratch = folder / "target"
     scratch.mkdir()
     built = set()
     changed = []
+    rounded = 0
     for name in names:
         command = generator(name)
         if command not in built:
@@ -65,20 +67,37 @@ def check(folder, names):
         model = scratch / f"{name}.fmp"
         subprocess.run([compiler, model.with_suffix(".glb"), model],
                        cwd=folder, stdout=subprocess.DEVNULL, check=True)
-        if model.read_bytes() != (ART / model.name).read_bytes():
+        reference = ART / model.name
+        if model.read_bytes() == reference.read_bytes():
+            continue
+        if portable and subprocess.run([compiler, "--compare-portable", model, reference]).returncode == 0:
+            rounded += 1
+        else:
             changed.append(name)
     if changed:
         raise SystemExit("Stale packs: " + ", ".join(changed))
-    print(f"{len(names)} scenery packs reproduce byte for byte.")
+    print(f"{len(names) - rounded} scenery packs reproduce byte for byte.")
+    if rounded:
+        print(f"{rounded} more match within portable color and normal tolerances.")
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] not in ([], ["--portable"]):
+        sys.exit("Usage: scripts/check-models [--portable]")
     catalog = CATALOG.read_text().split("catalog! {", 1)[1].split("}", 1)[0]
     names = re.findall(r'"([a-z0-9_]+)"\s*;', catalog)
     tracked = {p.stem for p in ART.glob("*.fmp")}
     if not names or len(set(names)) != len(names) or set(names) != tracked:
         raise SystemExit(f"Catalog/pack mismatch: {sorted(set(names) ^ tracked)}")
+    # Validate the exact source ordering and all three compiled files without
+    # requiring an ASTC encoder on the developer's machine.
+    scans = ROOT / "src/world/scans"
+    sources = [ART / f"{name}.fmp" for name in names]
+    outputs = [scans / f"distance.{ext}" for ext in ("bin", "blocks", "rgba")]
+    hashes = [hashlib.sha256(path.read_bytes()).hexdigest() for path in sources + outputs]
+    if hashlib.sha256("".join(hashes).encode()).hexdigest() != (scans / "distance.sha256").read_text().strip():
+        sys.exit("Stale distance meshes or textures. Run scripts/pack-distance after rebuilding models.")
     output = ROOT / "target"
     output.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=output, prefix="models-") as work:
-        check(Path(work), names)
+        check(Path(work), names, "--portable" in sys.argv)

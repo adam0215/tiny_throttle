@@ -17,6 +17,7 @@ pub(in crate::world) struct Model {
     pub(in crate::world) title: &'static str,
     pub(in crate::world) pack: Embedded,
     outline: LazyLock<f32>,
+    pub(super) distance: LazyLock<Vec<Option<frottle_workers::assets::Mesh>>>,
 }
 
 // Save files store the catalogue order. Append entries to preserve references
@@ -31,6 +32,8 @@ macro_rules! catalog {
                     Pack::decode(include_bytes!(concat!("../../../art/", $pack, ".fmp")))
                         .unwrap_or_else(|_| unreachable!(concat!("verified ", $pack, " pack")))
                 }),
+                distance: LazyLock::new(|| super::distance::unpack($id)
+                    .unwrap_or_else(|| unreachable!(concat!("distance pack ", $pack)))),
                 outline: LazyLock::new(|| $model.pack.outline_error_m()),
             };
             pub(in crate::world) const $id: usize = Order::$title as usize;
@@ -138,13 +141,13 @@ pub(super) fn detail_range(model: u16, group: u16, size: Vec3, width: f32) -> f3
     };
     let scale = (size / Vec3::from_array(part.size)).max_element();
     // At 1440p with a 90 degree vertical FoV the focal length is 720 px.
-    // Account for details inside the silhouette with half a reduction cell.
+    // The original half-cell and 0.75 pixel outline budget apply at mid range.
     let focal = scale * (720. / 0.75);
-    let half_cell = Vec3::from_array(asset.pack.size).max_element() / (2. * 38.);
-    if half_cell * focal >= limit {
+    let interior = Vec3::from_array(asset.pack.size).max_element() * (0.5 / 38.);
+    if interior * focal >= limit {
         return limit;
     }
-    (half_cell.max(*asset.outline) * focal).clamp(1.5, limit)
+    (interior.max(*asset.outline) * focal).clamp(1.5, limit)
 }
 
 // Rims in the source models are measured up from the base. Both levels and
@@ -161,13 +164,36 @@ fn stem_origin(model: u16) -> Option<f32> {
 }
 
 pub(super) fn append(profiles: &mut Profiles, model: u16, group: u16, near: bool) {
+    append_mesh(
+        profiles,
+        model,
+        group,
+        if near { Level::Near } else { Level::Mid },
+    );
+}
+
+pub(super) enum Level<'a> {
+    Near,
+    Mid,
+    Distant(&'a frottle_workers::assets::Mesh),
+}
+
+pub(super) fn append_mesh(profiles: &mut Profiles, model: u16, group: u16, level: Level<'_>) {
     let Some(part) = part(model, group) else {
         unreachable!("registered material group")
     };
     let center = Vec3::from_array(part.center);
     let size = Vec3::from_array(part.size);
-    let mesh = if near { &part.near } else { &part.far };
+    let full = CATALOG
+        .get(usize::from(model))
+        .map(|m| Vec3::from_array(m.pack.size))
+        .unwrap_or_else(|| unreachable!("registered model"));
     let stem = stem_origin(model);
+    let (mesh, near, transfer) = match level {
+        Level::Near => (&part.near, true, false),
+        Level::Mid => (&part.far, false, false),
+        Level::Distant(mesh) => (mesh, false, true),
+    };
     let base =
         u16::try_from(profiles.vertices.len()).unwrap_or_else(|_| unreachable!("local profile"));
     profiles.vertices.extend(mesh.vertices.iter().map(|v| {
@@ -184,6 +210,27 @@ pub(super) fn append(profiles: &mut Profiles, model: u16, group: u16, near: bool
                 vertex.bevel[0] = (0.66 * free * free).min(0.055);
                 vertex.bevel[2] = 12.;
             }
+        }
+        // The three free bevel lanes address one of six object-space
+        // projections, independently per vertex. Preserve the stem wind tag.
+        if transfer && vertex.bevel[2] != 12. {
+            let n = Vec3::from_array(v.normal);
+            let p = Vec3::from_array(v.point) / full + 0.5;
+            let (axis, uvw, sign) = if n.x.abs() >= n.y.abs().max(n.z.abs()) {
+                (0, Vec3::new(p.y, p.z, p.x), n.x)
+            } else if n.y.abs() >= n.z.abs() {
+                (2, Vec3::new(p.z, p.x, p.y), n.y)
+            } else {
+                (4, p, n.z)
+            };
+            let tile = model * 6 + axis + u16::from(sign < 0.);
+            let height = if sign < 0. { 1. - uvw.z } else { uvw.z };
+            vertex.bevel = [
+                uvw.x,
+                uvw.y,
+                32. + 2. * f32::from(tile) + height.clamp(0., 1.),
+                0.,
+            ];
         }
         vertex.bevel[3] = if near {
             2. + v.ambient
@@ -378,7 +425,9 @@ mod tests {
                             assert_eq!(v.bevel[2], 12.);
                             assert!(v.bevel[0] > 0.);
                         }
-                        largest = largest.max(v.bevel[0]);
+                        if v.bevel[2] == 12. {
+                            largest = largest.max(v.bevel[0]);
+                        }
                     }
                 }
                 assert!(fixed > 0);

@@ -104,6 +104,41 @@ impl Pack {
             .fold(0., f32::max)
     }
 
+    /// Optional third profiles. Zero entries share the second profile's GPU range.
+    /// Keep the original bounds, collision proxies and Studio export format.
+    #[cfg(feature = "studio")]
+    pub fn bake_distance(&self) -> Result<Vec<u8>, String> {
+        let edge = self.size.into_iter().fold(0., f32::max);
+        let mut bytes = Vec::new();
+        for part in &self.parts {
+            let mesh = simplify::horizon(&part.near, edge)?;
+            if !mesh.triangles.is_empty() && mesh.triangles.len() * 5 < part.far.triangles.len() * 4
+            {
+                bytes.push(1);
+                compile::write_mesh(&mut bytes, &mesh)?;
+            } else {
+                bytes.push(0);
+            }
+        }
+        Ok(bytes)
+    }
+
+    pub fn distance_meshes(&self, bytes: &[u8]) -> Result<Vec<Option<Mesh>>, &'static str> {
+        let mut data = Reader(bytes);
+        let mut result = Vec::with_capacity(self.parts.len());
+        for _ in &self.parts {
+            result.push(match data.bytes::<1>()? {
+                [0] => None,
+                [1] => Some(data.mesh(self.size)?),
+                _ => return Err(INVALID),
+            });
+        }
+        if !data.0.is_empty() {
+            return Err(INVALID);
+        }
+        Ok(result)
+    }
+
     pub fn decode(bytes: &[u8]) -> Result<Self, &'static str> {
         if bytes.len() > MAX_BYTES {
             return Err(OVERSIZE);
