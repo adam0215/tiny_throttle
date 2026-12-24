@@ -35,6 +35,17 @@ impl Terrain {
                 usage: BufferUsages::VERTEX,
             })
         };
+        // The enclosed garden supplies the entire view from the kitchen.
+        // Skip the kilometre-scale coastal mesh in both flight and captures.
+        if place == Place::Koket {
+            return Self {
+                buffer: vertex(&[]),
+                indices: None,
+                count: 0,
+                coarse: 0,
+                sky: super::sky::key(place, &lights),
+            };
+        }
         if place == Place::Blueprint {
             let sun = Vec4::from_array(lights.sun).truncate();
             let key = Vec4::from_array(lights.key).truncate();
@@ -70,6 +81,9 @@ impl Terrain {
     }
 
     fn emit(&self, pass: &mut RenderPass<'_>, count: u32) {
+        if count == 0 {
+            return;
+        }
         pass.set_vertex_buffer(0, self.buffer.slice(..));
         if let Some(indices) = &self.indices {
             pass.set_index_buffer(indices.slice(..), IndexFormat::Uint32);

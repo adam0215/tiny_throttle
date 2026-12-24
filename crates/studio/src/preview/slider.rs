@@ -1,5 +1,5 @@
 //! Mouse and CLI edits share the same bounds and units.
-use super::{MAX_RPM, MIN_MM, Preview, STOCK_MM};
+use super::{MAX_RPM, Preview, stock_mm};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Slider {
@@ -48,7 +48,8 @@ pub(crate) fn horizontal_limit(place: tiny_throttle::world::Place) -> f32 {
     match place {
         Place::Blueprint => 100.,
         Place::Appelbacken => 512.,
-        Place::Varvet | Place::Skaret | Place::Solgapet => 256.,
+        Place::Koket => 12.,
+        Place::Varvet | Place::Skaret => 256.,
     }
 }
 
@@ -59,7 +60,10 @@ impl Slider {
         let span = horizontal_limit(s.place);
         let (name, value, low, high, unit) = match self {
             Speed => ("Speed", &mut p.rpm, 0., MAX_RPM, " RPM"),
-            Diameter => ("Diameter", &mut p.diameter, MIN_MM, STOCK_MM, " mm"),
+            Diameter => {
+                let max = stock_mm(p.drone);
+                ("Diameter", &mut p.diameter, (0.6 * max).round(), max, " mm")
+            }
             Red => ("Red", red, 0., 1., ""),
             Green => ("Green", green, 0., 1., ""),
             Blue => ("Blue", blue, 0., 1., ""),
@@ -132,7 +136,6 @@ impl Slider {
                 120.,
                 " m",
             ),
-            // Natural spans such as Solgapet's arch exceed 40 m across.
             Width => (
                 "Width",
                 p.placement.selected_mut()?.bounds.get_mut(3)?,

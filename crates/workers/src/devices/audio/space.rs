@@ -35,10 +35,11 @@ pub enum Ambient {
     Shore,
     Stream,
     Splash,
+    Fridge,
 }
 
 impl Ambient {
-    pub(super) const ALL: [Self; 8] = [
+    pub(super) const ALL: [Self; 9] = [
         Self::Transformer,
         Self::Rigging,
         Self::Gull,
@@ -47,6 +48,7 @@ impl Ambient {
         Self::Shore,
         Self::Stream,
         Self::Splash,
+        Self::Fridge,
     ];
 }
 

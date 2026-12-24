@@ -4,22 +4,48 @@ use super::*;
 fn presets_keep_all_rotor_discs_visible() {
     for angle in [Angle::ThreeQuarter, Angle::Front, Angle::Side, Angle::Top] {
         for size in [[520., 900.], [940., 720.], [1450., 560.]] {
-            let v = Camera::from(angle).view(size, Subject::Model, false);
-            for x in [-0.075, 0.075] {
-                for y in [-0.084, 0.084] {
+            for &drone in Drone::ALL {
+                let v = Camera::from(angle).view(size, Subject::Model, false, drone);
+                for [x, y, _] in drone.motor_centres_m() {
+                    let r = drone.rim_radius_m();
                     for i in 0..36 {
                         let (sin, cos) = (i as f32 * TAU / 36.).sin_cos();
-                        let tip = Vec3::new(x + 0.0635 * cos, y + 0.0635 * sin, 0.02);
+                        let tip = Vec3::new(x + r * cos, y + r * sin, r * 0.32);
                         let ndc = (v.vp * v.body).project_point3(tip);
                         assert!(
                             ndc.is_finite() && ndc.truncate().abs().max_element() < 1.,
-                            "{angle:?} {size:?} {ndc}"
+                            "{drone:?} {angle:?} {size:?} {ndc}"
                         );
                     }
                 }
             }
         }
     }
+}
+
+#[test]
+fn aircraft_choice_frames_the_model_and_preserves_a_valid_diameter() -> Result<(), String> {
+    let mut p = Preview::default();
+    p.command("drone whoop; diameter 28; phase 11; reference")?;
+    assert_eq!(p.drone, Drone::Whoop);
+    assert!(p.command("diameter 32").is_err());
+    assert!(p.command("drone unknown").is_err());
+    assert_eq!(p.diameter, 28.);
+    assert!(p.state(0).contains(r#""model":"whoop""#));
+    p.command("drone freestyle")?;
+    assert_eq!(p.diameter, 127.);
+    assert!(p.command("diameter 31").is_err());
+    p.command("compare")?;
+    assert_eq!(p.drone, Drone::Whoop);
+    assert_eq!(p.diameter, 28.);
+    let mut copy = Preview::default();
+    copy.command(&p.export())?;
+    assert_eq!(copy.drone, p.drone);
+    assert_eq!(copy.diameter, p.diameter);
+    let camera = copy.view([960., 720.]);
+    assert_eq!(camera.drone, Drone::Whoop);
+    assert!((camera.eye - camera.body.w_axis.truncate()).length() < 0.2);
+    Ok(())
 }
 
 #[test]
@@ -223,9 +249,9 @@ fn saves_every_location_and_recalls_bookmarks_across_them() -> Result<(), String
 }
 
 #[test]
-fn solgapet_tours_clear_the_dunes_and_both_ends_of_the_wash() -> Result<(), String> {
+fn kitchen_tours_clear_the_furniture() -> Result<(), String> {
     let mut preview = Preview::default();
-    preview.command("world solgapet")?;
+    preview.command("world koket")?;
     let site = tiny_throttle::world::TestSite::for_place(preview.settings.place);
     let course = site.course();
     for launch in 0..3 {
@@ -233,7 +259,7 @@ fn solgapet_tours_clear_the_dunes_and_both_ends_of_the_wash() -> Result<(), Stri
         let start = preview.view([1280., 720.]).eye;
         preview.seek(environments::LENGTH);
         let end = preview.view([1280., 720.]).eye;
-        assert_eq!(course.clearance(start.into(), end.into(), 0.32), 1.);
+        assert_eq!(course.clearance(start.into(), end.into(), 0.095), 1.);
     }
     Ok(())
 }

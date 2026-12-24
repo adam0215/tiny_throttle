@@ -114,14 +114,20 @@ impl Chain {
         }
     }
 
-    pub(super) fn encode(
+    pub(super) fn encode<'a>(
         &self,
-        encoder: &mut CommandEncoder,
+        encoder: &'a mut CommandEncoder,
         target: &TextureView,
         enabled: bool,
         stamps: Option<RenderPassTimestampWrites<'_>>,
-    ) {
-        let mut draw = |output: &TextureView, p: &RenderPipeline, input: &BindGroup, stamp| {
+    ) -> RenderPass<'a> {
+        fn draw<'a>(
+            encoder: &'a mut CommandEncoder,
+            output: &TextureView,
+            p: &RenderPipeline,
+            input: &BindGroup,
+            stamp: Option<RenderPassTimestampWrites<'_>>,
+        ) -> RenderPass<'a> {
             let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
                 label: Some("Linear highlight resolve"),
                 color_attachments: &[super::environment::color(output)],
@@ -131,16 +137,18 @@ impl Chain {
             pass.set_pipeline(p);
             pass.set_bind_group(0, input, &[]);
             pass.draw(0..3, 0..1);
-        };
+            pass
+        }
+
         if enabled {
             for (p, s) in [&self.bright, &self.blur, &self.gather]
                 .into_iter()
                 .zip(&self.stages)
             {
-                draw(&s.output, p, &s.input, None);
+                draw(encoder, &s.output, p, &s.input, None);
             }
         }
-        draw(target, &self.finish, &self.inputs, stamps);
+        draw(encoder, target, &self.finish, &self.inputs, stamps)
     }
 }
 

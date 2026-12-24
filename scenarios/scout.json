@@ -1,0 +1,10 @@
+{
+  "name": "scout-precise-near-centre",
+  "quad": {"drone": "scout"},
+  "position_m": [0, 0, 1.5],
+  "segments": [
+    {"ticks": 120, "throttle": 0.45, "expect": {"rpm": [32593, 32593, 32343, 32343], "tolerance": 2}},
+    {"ticks": 100, "throttle": 0.50, "expect": {"velocity_mps": [0, 0, -0.18], "tolerance": 0.04}},
+    {"ticks": 180, "throttle": 0.45, "axes": [0.25, -0.25, 0.25], "expect": {"body_rates_dps": [12.30, -12.30, 15.85], "crashed": false, "tolerance": 0.4}}
+  ]
+}

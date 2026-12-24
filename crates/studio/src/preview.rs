@@ -1,4 +1,4 @@
-use frottle_flight::Freestyle;
+use frottle_flight::Drone;
 use glam::{Mat4, Vec3, camera::rh::view};
 use std::f32::consts::{FRAC_PI_2, TAU};
 use tiny_throttle::world::{Place, StudioSettings, View};
@@ -82,12 +82,18 @@ impl Camera {
         self.focus += self.right() * right - self.direction() * forward + Vec3::Z * up;
     }
 
-    pub(crate) fn view(self, [w, h]: [f32; 2], target: Subject, blueprint: bool) -> View {
+    pub(crate) fn view(
+        self,
+        [w, h]: [f32; 2],
+        target: Subject,
+        blueprint: bool,
+        drone: Drone,
+    ) -> View {
         let aspect = w / h;
         let (center, distance, fov) = match target {
             Subject::Model => (
                 Vec3::Z * 1.45,
-                0.62,
+                0.62 * drone.radius_m() / Drone::Freestyle.radius_m(),
                 2. * ((0.208 / aspect).max(0.183) / 0.62).atan(),
             ),
             Subject::Swatch => (Vec3::ZERO, 2.6, 0.84),
@@ -105,6 +111,8 @@ impl Camera {
             body: Mat4::from_translation(Vec3::Z * 1.45),
             time: 0.,
             rpm: [0.; 4],
+            drone,
+            airflow: [0.; 3],
             wind: [0.; 2],
             splash: None,
         }
@@ -113,9 +121,11 @@ impl Camera {
 
 const WORLD_CENTER: Vec3 = Vec3::new(14., 0., 5.);
 const DISTANCE: f32 = 44.;
-pub(crate) const MIN_MM: f32 = 76.;
+
 pub(crate) const MAX_RPM: f32 = 360.;
-pub(crate) const STOCK_MM: f32 = (Freestyle::PROP_RADIUS_M * 2000.).round();
+pub(crate) fn stock_mm(drone: Drone) -> f32 {
+    (drone.prop_radius_m() * 2000.).round()
+}
 pub(crate) const MATERIALS: [&str; 26] = [
     "Enamel",
     "Orange",
@@ -215,6 +225,7 @@ pub(crate) struct Bookmark {
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) struct Look {
+    drone: Drone,
     settings: StudioSettings,
     placement: Placement,
     probes: [[f32; 4]; 6],
@@ -225,6 +236,7 @@ pub(crate) struct Look {
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) struct Preview {
+    pub drone: Drone,
     drafts: [Option<environments::Draft>; Place::ALL.len()],
     splash: Option<tiny_throttle::world::Splash>,
     pub launch: usize,
@@ -285,7 +297,8 @@ impl Default for Preview {
             showing_a: false,
             blueprint: false,
             rpm: 0.,
-            diameter: STOCK_MM,
+            drone: Drone::default(),
+            diameter: stock_mm(Drone::default()),
             phase: 0.,
             profile: false,
             bake: None,
@@ -294,6 +307,14 @@ impl Default for Preview {
 }
 
 impl Preview {
+    pub(crate) fn select_drone(&mut self, drone: Drone) {
+        if drone != self.drone {
+            self.drone = drone;
+            self.diameter = stock_mm(drone);
+            self.camera.focus = Vec3::ZERO;
+        }
+    }
+
     pub(crate) fn subject(&self) -> Subject {
         match self.workspace {
             Workspace::Model => Subject::Model,
@@ -349,7 +370,9 @@ impl Preview {
     }
 
     pub(crate) fn view(&self, size: [f32; 2]) -> View {
-        let mut view = self.camera.view(size, self.subject(), self.blueprint);
+        let mut view = self
+            .camera
+            .view(size, self.subject(), self.blueprint, self.drone);
         view.time = self.time;
         if self.subject() == Subject::World {
             view.splash = self.splash;
@@ -410,6 +433,7 @@ impl Preview {
             placement: self.placement,
             history: self.history,
             probes: self.probes,
+            drone: self.drone,
             diameter: self.diameter,
             blueprint: self.blueprint,
         });
@@ -424,6 +448,7 @@ impl Preview {
             std::mem::swap(&mut self.probes, &mut other.probes);
             std::mem::swap(&mut self.history, &mut other.history);
             std::mem::swap(&mut self.placement, &mut other.placement);
+            std::mem::swap(&mut self.drone, &mut other.drone);
             std::mem::swap(&mut self.diameter, &mut other.diameter);
             std::mem::swap(&mut self.blueprint, &mut other.blueprint);
             if sun != (self.settings.azimuth, self.settings.elevation) {
@@ -472,7 +497,7 @@ impl Preview {
     }
 }
 
-pub(crate) const HELP: &str = "cargo studio [get | world blueprint|varvet|appelbacken|skaret|solgapet | shot NAME | launch 1|2|3 | tour on|off|SECONDS | time SECONDS | workspace model|material|world|lighting | view three-quarter|front|side|top | orbit YAW ELEVATION | zoom FACTOR | fly X Y Z YAW PITCH | bookmark save|recall a|b | scene studio|WORLD | rpm SPEED | diameter MM | phase DEGREES | material NAME | sample swatch|model|world | tint R G B | set PARAMETER VALUE | sun AZIMUTH ELEVATION | tone neutral|agx|tony | stochastic on|off | reflection off|single|local | palette NAME | place [NAME] X Y Z W D H [YAW] | select INDEX | focus | delete | undo | clear | probe INDEX [X Y Z RADIUS] | bloom on|off | shaders | export | debug MODE | profile on|off | bake quick|final | reference | compare | save | load | reload | scenery | capture | render [SCRIPT] | proof [SCRIPT] | reset | quit]";
+pub(crate) const HELP: &str = "cargo studio [get | drone freestyle|whoop|scout | world blueprint|varvet|appelbacken|skaret|koket | shot NAME | launch 1|2|3 | tour on|off|SECONDS | time SECONDS | workspace model|material|world|lighting | view three-quarter|front|side|top | orbit YAW ELEVATION | zoom FACTOR | fly X Y Z YAW PITCH | bookmark save|recall a|b | scene studio|WORLD | rpm SPEED | diameter MM | phase DEGREES | material NAME | sample swatch|model|world | tint R G B | set PARAMETER VALUE | sun AZIMUTH ELEVATION | tone neutral|agx|tony | stochastic on|off | reflection off|single|local | palette NAME | place [NAME] X Y Z W D H [YAW] | select INDEX | focus | delete | undo | clear | probe INDEX [X Y Z RADIUS] | bloom on|off | shaders | export | debug MODE | profile on|off | bake quick|final | reference | compare | save | load | reload | scenery | capture | render [SCRIPT] | proof [SCRIPT] | reset | quit]";
 
 fn number(input: &str, low: f32, high: f32) -> Result<f32, String> {
     input

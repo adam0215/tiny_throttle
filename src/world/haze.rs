@@ -79,12 +79,13 @@ impl Eye {
         if view.showcase || place == Place::Blueprint {
             return 0.;
         }
-        let dt = view.time - self.last_time;
+        // A short rewind is continuous motion through the same doorway.
+        let dt = (view.time - self.last_time).abs();
         let moved = view.eye.distance_squared(self.last);
         let cut = !self.valid || place != self.place || !(0.0..0.35).contains(&dt) || moved > 100.;
         // A probe fan measures overhead cover. Pace the queries by movement
         // and time, independently of the monitor's refresh rate.
-        if cut || (moved > 0.015 && (view.time - self.sampled > 0.045 || moved > 0.81)) {
+        if cut || (moved > 0.015 && ((view.time - self.sampled).abs() > 0.045 || moved > 0.81)) {
             let p = view.eye;
             let mut covered = 0.;
             for side in [Vec3::ZERO, Vec3::X, Vec3::NEG_X, Vec3::Y, Vec3::NEG_Y] {
@@ -111,4 +112,34 @@ impl Eye {
         self.place = place;
         self.coverage
     }
+}
+
+#[test]
+fn rewind_adapts_smoothly_at_doorways_but_cuts_on_large_jumps() {
+    let roof = [frottle_flight::Obstacle {
+        min: [-0.35, -1., 1.1],
+        max: [1., 1., 1.2],
+    }];
+    let course = frottle_flight::Course::flat(&roof);
+    let mut eye = Eye::default();
+    let mut view = View {
+        eye: Vec3::new(-0.5, 0., 1.),
+        time: 2.,
+        drone: Default::default(),
+        body: glam::Mat4::IDENTITY,
+        vp: glam::Mat4::IDENTITY,
+        fpv: true,
+        showcase: false,
+        rpm: [0.; 4],
+        wind: [0.; 2],
+        airflow: [0.; 3],
+        splash: None,
+    };
+    assert_eq!(eye.adapt(&view, Place::Varvet, course), 0.);
+    view.time -= 0.05;
+    view.eye.x = -0.2;
+    // At 3.8 / s, the first 50 ms close 17.3% of the gap to full cover.
+    assert!((0.17..0.18).contains(&eye.adapt(&view, Place::Varvet, course)));
+    view.time = 0.5;
+    assert_eq!(eye.adapt(&view, Place::Varvet, course), 1.);
 }

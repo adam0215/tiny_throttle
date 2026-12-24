@@ -6,7 +6,7 @@ use crate::{
     menu::Settings,
     metrics::Metrics,
     session::Session,
-    world::{StudioSettings, World},
+    world::{StudioSettings, Workshop, World},
 };
 use frottle_workers::{Devices, Store, bake};
 use sdl3::{
@@ -23,6 +23,8 @@ pub(super) struct Renderer {
     format: wgpu::TextureFormat,
     pub hud: Hud,
     pub metrics: Metrics,
+    pub workshop: Option<Workshop>,
+    pub workshop_time: f32,
     size: [u32; 2],
 }
 
@@ -44,6 +46,8 @@ impl Renderer {
             format,
             hud,
             metrics: Metrics::default(),
+            workshop: None,
+            workshop_time: 0.,
             size,
         })
     }
@@ -54,6 +58,13 @@ impl Renderer {
         let format = self.format;
         let [w, h] = self.size;
         bake::prepare(move || World::flight(&device, &queue, format, w, h, lighting))
+    }
+
+    pub(super) fn prepare_workshop(&self) -> bake::Preparation<Workshop> {
+        let device = self.device.clone();
+        let queue = self.queue.clone();
+        let format = self.format;
+        bake::prepare(move || Workshop::new(&device, &queue, format))
     }
 
     pub(super) fn offscreen(
@@ -99,17 +110,36 @@ impl Renderer {
         dt: Duration,
     ) {
         let [w, h] = self.size;
-        let view = session.view(w as f32 / h as f32, world.course(), dt.as_secs_f32());
         let mut encoder = self.device.create_command_encoder(&Default::default());
-        world.draw(&self.queue, &mut encoder, target, &view);
-        self.hud.draw(
-            &self.queue,
-            &mut encoder,
-            target,
-            session,
-            &self.metrics,
-            self.size,
-        );
+        if let Some(workshop) = &mut self.workshop
+            && let Some(drone) = session
+                .menu
+                .as_ref()
+                .and_then(|m| m.preview(&session.settings))
+        {
+            workshop.draw(
+                world,
+                &self.queue,
+                &mut encoder,
+                target,
+                (drone, drone == session.settings.drone()),
+                self.workshop_time,
+            );
+            self.hud.draw(
+                &self.queue,
+                &mut encoder,
+                target,
+                session,
+                &self.metrics,
+                self.size,
+            );
+        } else {
+            let view = session.view(w as f32 / h as f32, world.course(), dt.as_secs_f32());
+            if let Some(mut pass) = world.draw_frame(&self.queue, &mut encoder, target, &view) {
+                self.hud
+                    .draw_on(&self.queue, &mut pass, session, &self.metrics, self.size);
+            }
+        }
         self.queue.submit([encoder.finish()]);
     }
 }
@@ -188,6 +218,8 @@ pub(super) fn play(test: bool) -> Result<(), Error> {
     surface.configure(&renderer.device, &config);
     let mut active = None;
     let mut loading = Some(renderer.depart(session.settings)?);
+    let mut workshop = (!test).then(|| renderer.prepare_workshop());
+    let mut entered = None;
     let mut controls = Controls::default();
     let mut fullscreen = false;
     let mut connected = false;
@@ -303,7 +335,7 @@ pub(super) fn play(test: bool) -> Result<(), Error> {
         // The title is rasterized once. Animate only three small sprites.
         // Keep pumping Cocoa events. Never integrate time spent loading.
         if let Some(task) = loading.take() {
-            if !task.ready() {
+            if !task.ready() || workshop.as_ref().is_some_and(|job| !job.ready()) {
                 loading = Some(task);
                 if focused
                     && (dirty || previous.elapsed() >= Duration::from_millis(66))
@@ -322,6 +354,9 @@ pub(super) fn play(test: bool) -> Result<(), Error> {
                 continue;
             }
             active = Some(task.finish());
+            if let Some(job) = workshop.take() {
+                renderer.workshop = Some(job.finish());
+            }
             controls.reset();
             previous = Instant::now();
             start = previous;
@@ -359,6 +394,10 @@ pub(super) fn play(test: bool) -> Result<(), Error> {
             db.flush();
         }
         let paused = session.menu.is_some();
+        controls.orbit = session
+            .menu
+            .as_ref()
+            .is_some_and(|m| m.page == crate::menu::Page::Drones);
         let now = Instant::now();
         let mut buttons = controls.sample(
             pad,
@@ -390,7 +429,9 @@ pub(super) fn play(test: bool) -> Result<(), Error> {
             dragging = false;
         }
         let due = clock_edit.is_some_and(|at: Instant| now >= at);
-        if paused && !dirty && buttons.pressed == 0 && !due {
+        let moving = entered.is_some() && focused;
+        let redraw_menu = dirty || buttons.pressed != 0 || due;
+        if paused && !redraw_menu && !moving {
             // No frame is in progress. Sleep only in the paused event loop.
             sdl3::timer::delay(if focused { 8 } else { 50 });
             continue;
@@ -460,6 +501,14 @@ pub(super) fn play(test: bool) -> Result<(), Error> {
         if let (Some(x), Some(menu)) = (slider_x, &session.menu) {
             menu.drag(&mut session.settings, x);
         }
+        if pad.is_some() && !paused && !test {
+            let s = &session.settings;
+            crate::controls::shape_xbox(
+                &mut buttons.input,
+                s.profile().throttle_mid,
+                s.profile().precision,
+            );
+        }
         if !session.update(dt, buttons, pad.map(|p| p.axes), world.course()) {
             break;
         }
@@ -507,9 +556,29 @@ pub(super) fn play(test: bool) -> Result<(), Error> {
         } else {
             devices.silence();
         }
-        if let Some(menu) = &session.menu {
+        // This camera uses wall time. Neither physics nor Rune needs to tick
+        // during the move. Other menu pages sleep until the next input.
+        if session.menu.as_ref().is_some_and(|m| m.page.in_workshop()) {
+            renderer.workshop_time = now
+                .duration_since(*entered.get_or_insert(now))
+                .as_secs_f32();
+            if let Some(workshop) = &mut renderer.workshop {
+                workshop.look(if controls.orbit {
+                    buttons.sticks[2]
+                } else {
+                    0.
+                });
+            }
+        } else if entered.take().is_some()
+            && let Some(workshop) = &mut renderer.workshop
+        {
+            workshop.release();
+        }
+        if let Some(menu) = &session.menu
+            && (redraw_menu || !paused)
+        {
             let mut panel = menu.panel(s, session.started);
-            if panel.home {
+            if panel.layout == frottle_overlay::Layout::Home {
                 panel.playtime = store.as_ref().map(Store::playtime);
                 if let Some(owner) = controller_owner {
                     panel.message = Some(format!("Controller in use by {}", owner.name()));
@@ -556,7 +625,7 @@ pub(super) fn play(test: bool) -> Result<(), Error> {
         if rendered != 180
             || world.place() != destination
             || session.quad.crashed()
-            || !session.settings.camera.chase
+            || !session.settings.profile().camera.chase
             || (!grounded && session.height < 1.)
         {
             return Err("Window test did not complete the scripted flight".into());

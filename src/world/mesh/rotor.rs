@@ -1,12 +1,19 @@
 use super::{
     airframe::{ANODIZED, BLADE, COPPER, GUN, I, RUBBER, TITANIUM, Z},
-    forms::{Builder, radial},
+    forms::{Builder, Finish, radial},
 };
 use frottle_flight::Freestyle;
 use glam::{Quat, Vec3, vec3};
 use std::f32::consts::TAU;
 
 impl Builder {
+    /// Flight motor order, with the two diagonals counter-rotating.
+    pub(super) fn shaft(&mut self, c: Vec3, index: u16) -> f32 {
+        let sign = if matches!(index, 0 | 3) { 1. } else { -1. };
+        self.rotor = [c.x, c.y, (1. + f32::from(index)) * sign];
+        sign
+    }
+
     pub(super) fn motor(&mut self, c: Vec3, index: u16) {
         self.disc(c - 22.8 * Z, I, 13.2, 2.4, GUN);
         self.disc(c - 16. * Z, I, 7.6, 11., GUN);
@@ -29,8 +36,7 @@ impl Builder {
                 });
             }
         }
-        let sign = if index == 0 || index == 3 { 1. } else { -1. };
-        self.rotor = [c.x, c.y, (1. + f32::from(index)) * sign];
+        let sign = self.shaft(c, index);
         self.ring(c - 13.6 * Z, I, 13.85, 11.9, 11.6, [0.26, 0.28, 0.3, 9.]);
         self.ring(c - 8.3 * Z, I, 13.96, 12.4, 1.35, ANODIZED);
         self.ring(c - 18. * Z, I, 13.91, 13.1, 0.38, TITANIUM);
@@ -52,15 +58,26 @@ impl Builder {
     }
 
     pub(super) fn propeller(&mut self, c: Vec3, index: u16) {
-        let sign = if index == 0 || index == 3 { 1. } else { -1. };
-        self.rotor = [c.x, c.y, (1. + f32::from(index)) * sign];
+        let sign = self.shaft(c, index);
         for k in 0u16..3 {
             let theta = f32::from(k) * TAU / 3. + 0.34 + f32::from(index) * 1.23;
             self.blade(c - Z * 0.8, Quat::from_rotation_z(theta), sign);
         }
-        // The spinning envelope is visible from both sides. The vertex shader
-        // selects it once the shutter interval spans a third of a revolution.
-        let [r, g, b, _] = BLADE;
+        self.envelope(c, BLADE, |t| {
+            let radius = 6. + t * (Freestyle::PROP_RADIUS_M * 1000. - 6.);
+            (radius, -0.3 - 1.6 * t.powi(4), 0.25 + 1.6 * (1. - t))
+        });
+        self.rotor = [0.; 3];
+    }
+
+    // Both sides of the time-averaged disc. Each profile returns radius,
+    // centre height and half-thickness at a normalized station along the span.
+    pub(super) fn envelope(
+        &mut self,
+        c: Vec3,
+        [r, g, b, _]: Finish,
+        profile: impl Fn(f32) -> (f32, f32, f32),
+    ) {
         for side in [-1., 1.] {
             self.loft(64, 5, [r, g, b, 7.], |i, j| {
                 let t = if side > 0. {
@@ -68,15 +85,10 @@ impl Builder {
                 } else {
                     f32::from(j) / 5.
                 };
-                let radius = 6. + t * (Freestyle::PROP_RADIUS_M * 1000. - 6.);
-                let h = 0.25 + 1.6 * (1. - t);
-                (
-                    c + radial(i, 64) * radius + Z * (-0.3 - 1.6 * t.powi(4) + side * h),
-                    Z * side,
-                )
+                let (radius, z, h) = profile(t);
+                (c + radial(i, 64) * radius + Z * (z + side * h), Z * side)
             });
         }
-        self.rotor = [0.; 3];
     }
 
     fn blade(&mut self, hub: Vec3, azimuth: Quat, sign: f32) {
@@ -104,7 +116,17 @@ impl Builder {
                 1.3 * t - 2.6 * t.powi(4),
             ) + foil
         };
-        self.loft(16, 26, BLADE, |i, j| {
+        self.foil(hub, azimuth, BLADE, section);
+    }
+
+    pub(super) fn foil(
+        &mut self,
+        hub: Vec3,
+        azimuth: Quat,
+        paint: Finish,
+        section: impl Fn(f32, f32) -> Vec3,
+    ) {
+        self.loft(16, 26, paint, |i, j| {
             let a = TAU * f32::from(i) / 16.;
             let t = (f32::from(j) / 26. * std::f32::consts::FRAC_PI_2).sin();
             let chord = section(t.min(0.999), a + 0.01) - section(t.min(0.999), a - 0.01);

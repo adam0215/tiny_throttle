@@ -11,7 +11,7 @@ use input::Input;
 use layer::Layer;
 use preview::HELP;
 use std::time::Instant;
-use tiny_throttle::world::{Model, World};
+use tiny_throttle::world::World;
 
 type Error = Box<dyn std::error::Error>;
 
@@ -120,9 +120,9 @@ fn run() -> Result<(), Error> {
                     Some(result)
                 }
                 Action::Model(data) => Some(
-                    Model::decode(&data)
-                        .map(|new| {
-                            world.set_model(&device, &new);
+                    world
+                        .reload_models(&device, &data)
+                        .map(|()| {
                             revision += 1;
                             dirty = true;
                         })

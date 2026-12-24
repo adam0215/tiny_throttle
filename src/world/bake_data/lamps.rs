@@ -86,10 +86,75 @@ pub(super) fn field(volume: Volume, solids: &[Solid]) -> Vec<u32> {
     words
 }
 
+/// Reuse the brick sampler for the lamp volume. The table keeps its existing
+/// cell order. Each nonzero word now addresses the first texel of a 5³ tile.
+pub(super) fn append(
+    cells: usize,
+    words: &mut Vec<u32>,
+    dims: &mut [u32; 3],
+    texels: &mut Vec<u8>,
+) {
+    let Some((table, field)) = words.split_at_mut_checked(cells) else {
+        return; // manual sun. Electric light is already in the bake.
+    };
+    let [width, height, depth] = dims.map(|v| v as usize);
+    let columns = width / 5;
+    let layer = columns * (height / 5);
+    let total = depth + 5 * (field.len() / 125).div_ceil(layer);
+    let bytes = width * height * total * 4;
+    texels.reserve_exact(bytes - texels.len());
+    texels.resize(bytes, 0);
+    for address in table.iter_mut().filter(|w| **w != 0) {
+        let start = *address as usize - cells;
+        let slot = start / 125;
+        let x = 5 * (slot % columns);
+        let y = 5 * (slot % layer / columns);
+        let z = depth + 5 * (slot / layer);
+        let tile = field
+            .get(start..start + 125)
+            .unwrap_or_else(|| unreachable!("complete lamp cube"));
+        for (row, line) in tile.as_chunks::<5>().0.iter().enumerate() {
+            let at = 4 * (x + width * (y + row % 5 + height * (z + row / 5)));
+            texels
+                .get_mut(at..at + 20)
+                .unwrap_or_else(|| unreachable!("allocated lamp row"))
+                .copy_from_slice(bytemuck::cast_slice(line));
+        }
+        *address = u32::try_from(x | y << 8 | z << 16)
+            .unwrap_or_else(|_| unreachable!("brick texture dimensions"));
+    }
+    words.truncate(cells);
+    dims[2] = u32::try_from(total).unwrap_or_else(|_| unreachable!("brick texture depth"));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::world::{Place, blueprint::Scene, mesh::asset};
+
+    #[test]
+    fn lamp_tiles_keep_their_edges_across_rows_and_layers() -> Result<(), &'static str> {
+        let mut dims = [11, 12, 1];
+        let mut atlas = vec![47; 11 * 12 * 4];
+        let mut words = vec![6, 0, 131, 256, 381, 506];
+        words.extend(1..=625);
+        append(6, &mut words, &mut dims, &mut atlas);
+        assert_eq!(dims, [11, 12, 11]);
+        assert_eq!(words.len(), 6);
+        assert_eq!(words.get(1), Some(&0));
+        assert!(atlas.iter().take(11 * 12 * 4).all(|&b| b == 47));
+
+        for (i, &word) in words.iter().filter(|w| **w != 0).enumerate() {
+            let at = word as usize;
+            let (x, y, z) = (at & 255, (at >> 8) & 255, at >> 16);
+            for k in 0..125 {
+                let index = x + k % 5 + 11 * (y + k / 5 % 5 + 12 * (z + k / 25));
+                let texel = atlas.as_chunks::<4>().0.get(index).ok_or("missing texel")?;
+                assert_eq!(u32::from_le_bytes(*texel) as usize, 125 * i + k + 1);
+            }
+        }
+        Ok(())
+    }
 
     #[test]
     fn high_bay_lights_reach_the_workshop_floor_but_stop_at_a_mezzanine() -> Result<(), &'static str>

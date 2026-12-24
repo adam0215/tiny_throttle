@@ -8,19 +8,6 @@ Run `scripts/check-models` to regenerate the catalog in temporary storage and
 compare each FMP pack byte for byte. The check builds the compiler once,
 uses an isolated working directory and preserves local GLB exports.
 
-## Solgapet
-
-[Sunarch](sunarch.py) sweeps a fractured stone skin across three joined rock masses. [Pumphouse](pumphouse.py) builds the two pump columns, inspection deck, pressure vessel and dish. The generators report their bounds centres. Preserve the local datums in [Solgapet](../src/world/blueprint/solgapet.rs) when changing the outer dimensions. The pump generator prints glTF axes in X, Z, −Y order.
-
-```sh
-for model in sunarch pumphouse; do
-    python3 "art/$model.py" && scripts/compile-model "target/$model.glb" "art/$model.fmp"
-done
-TT_WORLD=solgapet cargo fly --gallery arch
-TT_WORLD=solgapet cargo fly --gallery collector
-TT_WORLD=solgapet cargo fly --gallery deck
-```
-
 ## Äppelbacken
 
 The orchard tractor starts as a procedural [source model](tractor.py). Rebuild it from the workspace root with Python 3 and Cargo. The optional final argument exports an indexed OBJ with generated lightmap UVs and the baked shading normals for inspection in Blender.
@@ -151,6 +138,47 @@ for model in snipa fiskare seglare; do
     scripts/compile-model "target/$model.glb" "art/$model.fmp"
 done
 TT_WORLD=skaret cargo fly --gallery cutter
+```
+
+## Köket
+
+The [furniture and fittings](koket.py) are built in metres. The mixer
+and spindle chairs keep a separate contact on each bent section. The
+oven has a clear opening onto the rack behind a pane in the room. The
+table runner hangs 245 mm on either side. Its printed base offset puts
+the woven surface and tableware back on the oak top after centring.
+
+The [countertop models](kitchenware.py) use millimetres, with their fronts
+toward −Y. In [the room](../src/world/blueprint/koket/counter.rs) the coffee
+maker and kettle include the power lead and socket in their bounds. Align
+the back of the socket with the tiles or plaster. The linen hem hangs 178 mm
+below its supporting surface. The oak shelves leave the brackets open.
+
+For the [flowers](blomster.py) and herbs, keep the rim height in
+[`stem_origin`](../src/world/mesh/asset.rs) aligned with the lip of the pot
+or vase. The vertex profile stores how far each stem can bend above that
+height. Both levels respond to the rotor jet. A fixed camera isolates the
+flowers from dust and checks that the foot of the vase stays still.
+
+```sh
+for part in pinnstol pall pendel spiskapa skalkopp blandare lopare gardin blomstervas ugn krus herbarium; do
+    python3 art/koket.py "$part"
+    scripts/compile-model "target/$part.glb" "art/$part.fmp"
+done
+for part in bryggare vattenkokare gryta redskap kvarnar brador basilika fika servering dressing handduk kopp ljusstakar diskmedel; do
+    python3 art/kitchenware.py "$part"
+    scripts/compile-model "target/$part.glb" "art/$part.fmp"
+done
+for part in syren pelargon applen citroner; do
+    python3 art/blomster.py "$part"
+    scripts/compile-model "target/$part.glb" "art/$part.fmp"
+done
+TT_WORLD=koket cargo fly --gallery joinery
+TT_WORLD=koket cargo fly --gallery sink
+TT_WORLD=koket cargo fly --gallery coffee
+TT_WORLD=koket cargo fly --gallery hob
+TT_WORLD=koket cargo fly --gallery shelves
+cargo test --locked --features native --bin tiny_throttle rotor_wake_bends -- --ignored --nocapture
 ```
 
 ## Export another object

@@ -1,23 +1,25 @@
 //! Input, limits, labels and slider ranges share one item definition.
-use crate::world::{Place, TimeOfDay};
+mod fleet;
+
 use crate::{
     camera::Camera,
     controls::{self, Calibration},
+    world::{Place, TimeOfDay},
 };
-use frottle_flight::Tune;
-type Spawn = Option<([f32; 3], f32)>;
-use frottle_overlay::{Panel, Row};
+use fleet::{Fleet, Profile};
+use frottle_flight::{Drone, Tune};
+use frottle_overlay::{Layout, Panel, Row};
 use serde::{Deserialize, Serialize};
+
+type Spawn = Option<([f32; 3], f32)>;
 
 #[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct Settings {
-    pub rates: [f32; 3],
-    pub center: [f32; 3],
-    pub expo: [f32; 3],
-    pub throttle_mid: f32,
-    pub throttle_expo: f32,
-    pub camera: Camera,
+    #[serde(flatten)]
+    pub fleet: Fleet,
+    #[serde(default)]
+    pub world_revision: u8,
     pub hud: bool,
     pub sticks: bool,
     pub debug: bool,
@@ -38,7 +40,7 @@ pub(crate) struct Settings {
     pub saved_starts: [Spawn; Place::ALL.len()],
 }
 
-// World IDs are append-only. Preserve positions from shorter save files.
+// Preserve positions from shorter save files.
 fn load_starts<'de, D: serde::Deserializer<'de>>(
     d: D,
 ) -> Result<[Spawn; Place::ALL.len()], D::Error> {
@@ -51,14 +53,9 @@ fn load_starts<'de, D: serde::Deserializer<'de>>(
 
 impl Default for Settings {
     fn default() -> Self {
-        let t = Tune::default();
         Self {
-            rates: t.rates,
-            center: t.center,
-            expo: t.expo,
-            throttle_mid: t.throttle_mid,
-            throttle_expo: t.throttle_expo,
-            camera: Camera::default(),
+            fleet: Fleet::default(),
+            world_revision: 1,
             hud: true,
             sticks: true,
             debug: false,
@@ -80,6 +77,22 @@ impl Default for Settings {
 }
 
 impl Settings {
+    pub(crate) fn drone(&self) -> Drone {
+        self.fleet.drone
+    }
+
+    pub(crate) fn choose(&mut self, drone: Drone) {
+        self.fleet.drone = drone;
+    }
+
+    pub(crate) fn profile(&self) -> &Profile {
+        self.fleet.current()
+    }
+
+    pub(crate) fn profile_mut(&mut self) -> &mut Profile {
+        self.fleet.get_mut(self.drone())
+    }
+
     pub(crate) fn time(&self) -> TimeOfDay {
         TimeOfDay::new(self.hour).unwrap_or(TimeOfDay::AFTERNOON)
     }
@@ -113,41 +126,65 @@ impl Settings {
         self.start = start.min(2);
     }
 
+    pub(crate) fn mean_wind(&self) -> [f32; 3] {
+        if self.place() == Place::Koket {
+            [0.; 3]
+        } else {
+            self.outside_wind()
+        }
+    }
+
     /// Compass bearing of the source. Map north is +Y and east is +X.
-    pub(crate) fn mean_wind(self) -> [f32; 3] {
+    pub(crate) fn outside_wind(&self) -> [f32; 3] {
         let (east, north) = self.wind_from_deg.to_radians().sin_cos();
         [-east * self.wind_mps, -north * self.wind_mps, 0.]
     }
 
-    pub(crate) fn tune(self) -> Tune {
-        Tune {
-            rates: self.rates,
-            center: self.center,
-            expo: self.expo,
-            throttle_mid: self.throttle_mid,
-            throttle_expo: self.throttle_expo,
-            ..Tune::default()
+    pub(crate) fn tune(&self) -> Tune {
+        self.profile().tune(self.drone())
+    }
+
+    fn validate_page(&mut self, page: Page, defaults: &mut Self) {
+        for item in page.items(self) {
+            if let Adjust(control) = item {
+                let slider = control.bind(self);
+                if !slider.value.is_finite() {
+                    *slider.value = *control.bind(defaults).value;
+                }
+                slider.change(0.);
+            }
         }
     }
 
     pub(crate) fn validate(&mut self) {
-        for page in [
-            Page::Rates,
-            Page::Camera,
-            Page::Input,
-            Page::Display,
-            Page::Weather,
-        ] {
-            for item in page.items(self) {
-                if let Adjust(control) = item {
-                    let slider = control.bind(self);
-                    if !slider.value.is_finite() {
-                        *slider.value = *control.bind(&mut Self::default()).value;
-                    }
-                    slider.change(0.);
-                }
+        // Slot four used to hold a different map. Never reuse its coordinates.
+        if self.world_revision == 0 {
+            self.world_revision = 1;
+            if let Some(slot) = self.saved_starts.get_mut(Place::Koket as usize) {
+                *slot = None;
+            }
+            if self.place() == Place::Koket {
+                self.spawn = None;
+                self.start = 0;
             }
         }
+        let mut defaults = Self::default();
+        for page in [Page::Input, Page::Display, Page::Weather] {
+            self.validate_page(page, &mut defaults);
+        }
+        let selected = self.drone();
+        let legacy_precision = self.calibration.legacy_precision.take();
+        for &drone in Drone::ALL {
+            self.choose(drone);
+            defaults.choose(drone);
+            if let Some(precision) = legacy_precision {
+                self.profile_mut().precision = precision;
+            }
+            for page in [Page::Rates, Page::Throttle, Page::Camera] {
+                self.validate_page(page, &mut defaults);
+            }
+        }
+        self.choose(selected);
         self.location = self.place() as u8;
         self.start = self.start.min(2);
         for spawn in self.saved_starts.iter_mut().chain([&mut self.spawn]) {
@@ -165,6 +202,10 @@ pub(crate) enum Page {
     #[default]
     Home,
     Worlds,
+    Drones,
+    Parameters,
+    Throttle,
+    ResetDrone,
     Launch(Place),
     Settings,
     Rates,
@@ -179,11 +220,13 @@ pub(crate) enum Page {
 #[derive(Clone, Copy)]
 enum Item {
     Play,
+    Aircraft(Drone),
     Depart(u8),
     Saved,
     Open(Page),
     Quit,
     Defaults,
+    ResetProfile,
     ResetSpawn,
     Calibrate,
     Back,
@@ -209,6 +252,7 @@ enum Parameter {
     Ambience,
     Rumble,
     Zone,
+    Precision,
     ThrottleMid,
     ThrottleExpo,
 }
@@ -245,21 +289,57 @@ use Parameter::*;
 use Switch::*;
 
 impl Page {
+    pub(crate) fn in_workshop(self) -> bool {
+        matches!(
+            self,
+            Self::Drones
+                | Self::Parameters
+                | Self::Throttle
+                | Self::Rates
+                | Self::Camera
+                | Self::ResetDrone
+        )
+    }
+
     fn items(self, s: &Settings) -> &'static [Item] {
         use Axis::{Pitch, Roll, Yaw};
         match self {
             Self::Home => &[
                 Play,
                 Open(Self::Worlds),
+                Open(Self::Drones),
                 Open(Self::Settings),
                 Open(Self::Help),
                 Quit,
+            ],
+            Self::Drones => {
+                #[expect(
+                    clippy::indexing_slicing,
+                    reason = "The compiler checks both bounds while evaluating FLEET"
+                )]
+                const FLEET: [Item; Drone::ALL.len() + 1] = {
+                    let mut items = [Back; Drone::ALL.len() + 1];
+                    let mut i = 0;
+                    while i < Drone::ALL.len() {
+                        items[i] = Aircraft(Drone::ALL[i]);
+                        i += 1;
+                    }
+                    items
+                };
+                &FLEET
+            }
+            Self::Parameters => &[
+                Open(Self::Throttle),
+                Open(Self::Rates),
+                Open(Self::Camera),
+                Open(Self::ResetDrone),
+                Back,
             ],
             Self::Worlds => &[
                 Open(Self::Launch(Place::Varvet)),
                 Open(Self::Launch(Place::Appelbacken)),
                 Open(Self::Launch(Place::Skaret)),
-                Open(Self::Launch(Place::Solgapet)),
+                Open(Self::Launch(Place::Koket)),
                 Open(Self::Launch(Place::Blueprint)),
                 Back,
             ],
@@ -268,8 +348,6 @@ impl Page {
             }
             Self::Launch(_) => &[Depart(0), Depart(1), Depart(2), Back],
             Self::Settings => &[
-                Open(Self::Rates),
-                Open(Self::Camera),
                 Open(Self::Input),
                 Open(Self::Display),
                 Open(Self::Weather),
@@ -296,9 +374,13 @@ impl Page {
                 Adjust(Length),
                 Back,
             ],
-            Self::Input => &[
+            Self::Throttle => &[
                 Adjust(ThrottleMid),
                 Adjust(ThrottleExpo),
+                Adjust(Precision),
+                Back,
+            ],
+            Self::Input => &[
                 Adjust(Zone),
                 Toggle(Invert),
                 Adjust(Rumble),
@@ -324,12 +406,14 @@ impl Page {
                 Note("Tilt / Arm length", "D-pad   /   Arrows"),
                 Note("Toggle HUD", "View   V"),
                 Note("Respawn", "X"),
+                Note("Rewind", "Hold LB   /   R"),
                 Note("Save spawn", "Hold A   /   Space"),
                 Note("Pause", "Menu   Esc"),
                 Note("Fullscreen", "F"),
                 Back,
             ],
             Self::Reset => &[Back, Defaults],
+            Self::ResetDrone => &[Back, ResetProfile],
         }
     }
 
@@ -337,6 +421,10 @@ impl Page {
         match self {
             Self::Home => "Tiny Throttle",
             Self::Worlds => "Worlds",
+            Self::Drones => "Drones",
+            Self::Parameters => "Tuning",
+            Self::Throttle => "Throttle & sticks",
+            Self::ResetDrone => "Reset tuning?",
             Self::Launch(p) => p.name(),
             Self::Settings => "Settings",
             Self::Rates => "Actual rates",
@@ -401,11 +489,16 @@ impl Slider<'_> {
 
 impl Parameter {
     fn bind(self, s: &mut Settings) -> Slider<'_> {
-        let c = &mut s.camera;
+        self.bind_for(s, s.drone())
+    }
+
+    fn bind_for(self, s: &mut Settings, drone: Drone) -> Slider<'_> {
+        let profile = s.fleet.get_mut(drone);
+        let c = &mut profile.camera;
         let (name, value, min, max, step, unit) = match self {
             Rate(i) => (
                 i.pick(["Roll", "Pitch", "Yaw"]),
-                i.pick(s.rates.each_mut()),
+                i.pick(profile.rates.each_mut()),
                 300.,
                 1500.,
                 25.,
@@ -413,7 +506,7 @@ impl Parameter {
             ),
             Center(i) => (
                 i.pick(["Roll center", "Pitch center", "Yaw center"]),
-                i.pick(s.center.each_mut()),
+                i.pick(profile.center.each_mut()),
                 10.,
                 300.,
                 5.,
@@ -421,7 +514,7 @@ impl Parameter {
             ),
             Expo(i) => (
                 i.pick(["Roll expo", "Pitch expo", "Yaw expo"]),
-                i.pick(s.expo.each_mut()),
+                i.pick(profile.expo.each_mut()),
                 0.,
                 1.,
                 0.01,
@@ -440,7 +533,7 @@ impl Parameter {
             Rumble => ("Vibration", &mut s.rumble, 0., 1., 0.05, "%"),
             ThrottleMid => (
                 "Throttle mid",
-                &mut s.throttle_mid,
+                &mut profile.throttle_mid,
                 Tune::MID_RANGE.0,
                 Tune::MID_RANGE.1,
                 0.01,
@@ -448,12 +541,13 @@ impl Parameter {
             ),
             ThrottleExpo => (
                 "Throttle expo",
-                &mut s.throttle_expo,
+                &mut profile.throttle_expo,
                 Tune::EXPO_RANGE.0,
                 Tune::EXPO_RANGE.1,
                 0.01,
                 "%",
             ),
+            Precision => ("Xbox precision", &mut profile.precision, 0., 0.8, 0.05, "%"),
             Zone => ("Dead zone", &mut s.calibration.deadzone, 0., 0.4, 0.01, "%"),
         };
         Slider {
@@ -468,9 +562,9 @@ impl Parameter {
 }
 
 impl Switch {
-    fn bind(self, s: &mut Settings) -> (&'static str, &mut bool) {
+    fn bind(self, s: &mut Settings, drone: Drone) -> (&'static str, &mut bool) {
         match self {
-            Chase => ("Chase camera", &mut s.camera.chase),
+            Chase => ("Chase camera", &mut s.fleet.get_mut(drone).camera.chase),
             Full => ("Fullscreen", &mut s.fullscreen),
             Hud => ("HUD", &mut s.hud),
             Sticks => ("Show sticks", &mut s.sticks),
@@ -485,9 +579,11 @@ impl Item {
         let (name, value) = match self {
             Adjust(control) => return control.bind(&mut s).row(),
             Toggle(switch) => {
-                let (name, toggle) = switch.bind(&mut s);
+                let drone = s.drone();
+                let (name, toggle) = switch.bind(&mut s, drone);
                 (name, if *toggle { "On" } else { "Off" })
             }
+            Aircraft(drone) => (drone.name(), if drone == s.drone() { "✓" } else { "" }),
             Saved => ("Saved position", ""),
             Depart(i) => (
                 s.place()
@@ -499,6 +595,8 @@ impl Item {
             ),
             Play => (if started { "Resume" } else { "Fly" }, ""),
             Quit => ("Quit", ""),
+            Open(Page::ResetDrone) => ("Reset tuning", ""),
+            ResetProfile => ("Reset this drone", ""),
             Open(Page::Reset) => ("Restore defaults", ""),
             Open(p) => (p.title(), ""),
             Back => ("Back", ""),
@@ -525,6 +623,7 @@ impl Item {
 pub(crate) enum Action {
     Stay,
     Fly,
+    SelectDrone,
     Depart,
     Quit,
 }
@@ -533,10 +632,36 @@ pub(crate) enum Action {
 pub(crate) struct Menu {
     pub page: Page,
     pub selected: usize,
+    // The focused parameter button owns the edit target until we return
+    // to the name column. The flight selection lives in Settings alone.
+    pub tuning: Option<Drone>,
     pub message: Option<&'static str>,
 }
 
 impl Menu {
+    pub(crate) fn layout(&self, s: &Settings) -> Layout {
+        match self.page {
+            Page::Home => Layout::Home,
+            Page::Drones => Layout::Picker {
+                models: Drone::ALL.len().saturating_sub(self.rows(s).start),
+                parameters: self.tuning.is_some(),
+            },
+            Page::Parameters | Page::ResetDrone => Layout::Picker {
+                models: 0,
+                parameters: false,
+            },
+            Page::Throttle | Page::Rates | Page::Camera => Layout::Tuning,
+            Page::Worlds
+            | Page::Launch(_)
+            | Page::Settings
+            | Page::Input
+            | Page::Display
+            | Page::Weather
+            | Page::Help
+            | Page::Reset => Layout::Settings,
+        }
+    }
+
     fn current(&self, s: &Settings) -> Item {
         self.page
             .items(s)
@@ -545,47 +670,88 @@ impl Menu {
             .unwrap_or(Back)
     }
 
+    pub(crate) fn preview(&self, s: &Settings) -> Option<Drone> {
+        self.page.in_workshop().then(|| {
+            if let Aircraft(drone) = self.current(s) {
+                drone
+            } else {
+                self.tuning.unwrap_or(s.drone())
+            }
+        })
+    }
+
+    // Only the visible slice is painted and hit-tested. Keyboard and gamepad
+    // wrap across the entire catalogue, irrespective of how many aircraft ship.
+    fn rows(&self, s: &Settings) -> std::ops::Range<usize> {
+        let n = self.page.items(s).len();
+        if self.page != Page::Drones || n <= 10 {
+            return 0..n;
+        }
+        let start = self.selected.saturating_sub(8).min(n - 10);
+        start..start + 10
+    }
+
     /// Select on press, then keep the selected slider even outside its row.
     pub(crate) fn press(&mut self, s: &Settings, point: [f32; 2]) -> (bool, u16) {
-        let Some(row) = Panel::hit(self.page == Page::Home, self.page.items(s).len(), point) else {
+        let rows = self.rows(s);
+        let Some(row) = Panel::hit(self.layout(s), rows.len(), point) else {
             return (false, 0);
         };
+        if self.page == Page::Drones {
+            self.tuning = Drone::ALL
+                .get(rows.start + row)
+                .copied()
+                .filter(|_| Panel::parameters(self.layout(s), row, point[0]));
+        }
+        let row = rows.start + row;
         if matches!(self.page.items(s).get(row), Some(Note(..))) {
             return (false, 0);
         }
         self.selected = row;
         self.message = None;
         if matches!(self.current(s), Adjust(_)) {
-            return ((-0.05..=1.05).contains(&Panel::slider(point[0])), 0);
+            return (
+                (-0.05..=1.05).contains(&Panel::slider(self.layout(s), point[0])),
+                0,
+            );
         }
         (false, controls::A)
     }
 
     pub(crate) fn drag(&self, s: &mut Settings, x: f32) {
         if let Adjust(control) = self.current(s) {
-            let slider = control.bind(s);
-            let steps = Panel::slider(x).clamp(0., 1.) * (slider.max - slider.min) / slider.step;
+            let position = Panel::slider(self.layout(s), x).clamp(0., 1.);
+            let slider = control.bind_for(s, self.tuning.unwrap_or(s.drone()));
+            let steps = position * (slider.max - slider.min) / slider.step;
             *slider.value =
                 (slider.min + steps.round() * slider.step).clamp(slider.min, slider.max);
         }
     }
 
     pub(crate) fn panel(&self, mut s: Settings, started: bool) -> Panel {
-        let items = self.page.items(&s);
+        let rows = self.rows(&s);
+        let items = self.page.items(&s).get(rows.clone()).unwrap_or_default();
         if let Page::Launch(p) = self.page {
             s.location = p as u8;
+        }
+        if self.page != Page::Drones
+            && let Some(drone) = self.tuning
+        {
+            s.choose(drone);
         }
         Panel {
             title: if started && self.page == Page::Home {
                 "Paused"
+            } else if self.page == Page::Parameters {
+                s.drone().name()
             } else {
                 self.page.title()
             },
-            home: self.page == Page::Home,
+            layout: self.layout(&s),
             playtime: None,
             message: self.message.map(String::from),
             rows: items.iter().map(|i| i.row(s, started)).collect(),
-            selected: self.selected,
+            selected: self.selected.saturating_sub(rows.start),
         }
     }
 
@@ -609,25 +775,48 @@ impl Menu {
             self.selected = (self.selected + 1) % n;
         }
         let item = self.current(s);
+        if self.page == Page::Drones {
+            self.tuning = if let Aircraft(d) = item
+                && key & LEFT == 0
+                && (key & RIGHT != 0 || self.tuning.is_some())
+            {
+                Some(d)
+            } else {
+                None
+            };
+        }
+        let drone = self.tuning.unwrap_or(s.drone());
+        let drone_row = |d| {
+            Drone::ALL
+                .iter()
+                .position(|&item| item == d)
+                .unwrap_or_default()
+        };
         if key & B != 0 || (key & A != 0 && matches!(item, Back)) {
             if self.page == Page::Home {
                 return Action::Fly;
             }
             let parent = match self.page {
-                Page::Home | Page::Worlds | Page::Settings | Page::Help => Page::Home,
+                Page::Home | Page::Worlds | Page::Drones | Page::Settings | Page::Help => {
+                    Page::Home
+                }
                 Page::Launch(_) => Page::Worlds,
-                Page::Rates
-                | Page::Camera
-                | Page::Display
-                | Page::Input
-                | Page::Weather
-                | Page::Reset => Page::Settings,
+                Page::Parameters => Page::Drones,
+                Page::Rates | Page::Camera | Page::Throttle | Page::ResetDrone => Page::Parameters,
+                Page::Display | Page::Input | Page::Weather | Page::Reset => Page::Settings,
             };
-            self.selected = parent
-                .items(s)
-                .iter()
-                .position(|v| matches!(v, Open(p) if *p == self.page))
-                .unwrap_or_default();
+            if parent == Page::Home {
+                self.tuning = None;
+            }
+            self.selected = if parent == Page::Drones {
+                drone_row(drone)
+            } else {
+                parent
+                    .items(s)
+                    .iter()
+                    .position(|v| matches!(v, Open(p) if *p == self.page))
+                    .unwrap_or_default()
+            };
             self.page = parent;
             return Action::Stay;
         }
@@ -638,12 +827,23 @@ impl Menu {
             return Action::Stay;
         }
         match item {
-            Adjust(control) => control.bind(s).change(direction(key, RIGHT, LEFT)),
+            Adjust(control) => control
+                .bind_for(s, drone)
+                .change(direction(key, RIGHT, LEFT)),
             Toggle(switch) => {
-                let (_, value) = switch.bind(s);
+                let (_, value) = switch.bind(s, drone);
                 *value = if confirm { !*value } else { key & RIGHT != 0 };
             }
             Play => return Action::Fly,
+            Aircraft(drone) => {
+                if self.tuning.is_some() {
+                    self.page = Page::Parameters;
+                    self.selected = 0;
+                } else if drone != s.drone() {
+                    s.choose(drone);
+                    return Action::SelectDrone;
+                }
+            }
             Saved => {
                 if let Page::Launch(place) = self.page {
                     s.launch(place, 0);
@@ -662,9 +862,16 @@ impl Menu {
                 self.page = p;
                 self.selected = if p == Page::Help {
                     p.items(s).len() - 1
+                } else if p == Page::Drones {
+                    drone_row(s.drone())
                 } else {
                     0
                 };
+            }
+            ResetProfile => {
+                *s.fleet.get_mut(drone) = Profile::new(drone);
+                self.page = Page::Parameters;
+                self.selected = 0;
             }
             Defaults => {
                 *s = Settings {
@@ -673,6 +880,7 @@ impl Menu {
                 };
                 *self = Self::default();
                 self.message = Some("Default settings restored.");
+                return Action::SelectDrone;
             }
             Calibrate => {
                 self.message = Some(match raw {
@@ -697,9 +905,9 @@ fn direction(key: u16, positive: u16, negative: u16) -> f32 {
 
 pub(crate) fn quick_camera(s: &mut Settings, key: u16) {
     use controls::{DOWN, LEFT, RIGHT, UP};
-    let axis = if s.camera.chase { Boom } else { Tilt };
+    let axis = if s.profile().camera.chase { Boom } else { Tilt };
     axis.bind(s).change(direction(key, UP, DOWN));
-    if s.camera.chase {
+    if s.profile().camera.chase {
         Length.bind(s).change(direction(key, RIGHT, LEFT));
     }
 }
@@ -716,7 +924,7 @@ mod tests {
         let mut settings = Settings::deserialize(saved)?;
         assert_eq!(settings.time(), TimeOfDay::AFTERNOON);
         let mut menu = Menu::default();
-        for key in [DOWN, DOWN, A, UP, UP, UP, A, RIGHT] {
+        for key in [DOWN, DOWN, DOWN, A, UP, UP, UP, A, RIGHT] {
             menu.handle(key, &mut settings, None);
         }
         assert_eq!(settings.hour, 15.75);
@@ -749,7 +957,7 @@ mod tests {
         let mut settings = Settings::deserialize(saved)?;
         assert_eq!(settings.mean_wind(), [0.; 3]);
         let mut menu = Menu::default();
-        for key in [DOWN, DOWN, A, UP, UP, UP, A, DOWN, RIGHT, DOWN, LEFT] {
+        for key in [DOWN, DOWN, DOWN, A, UP, UP, UP, A, DOWN, RIGHT, DOWN, LEFT] {
             menu.handle(key, &mut settings, None);
         }
         assert_eq!(settings.wind, 0.17);
@@ -762,6 +970,27 @@ mod tests {
         settings.validate();
         assert_eq!(settings.wind_mps, 0.);
         Ok(())
+    }
+
+    #[test]
+    fn migrating_the_room_forgets_only_its_obsolete_coordinates() {
+        let old = Some(([25., 0., 12.], 0.3));
+        let mut settings = Settings {
+            location: Place::Koket as u8,
+            start: 2,
+            world_revision: 0,
+            spawn: old,
+            saved_starts: [old; Place::ALL.len()],
+            ..Settings::default()
+        };
+        settings.validate();
+        assert_eq!(settings.start, 0);
+        assert_eq!(settings.saved(Place::Koket), None);
+        assert_eq!(settings.saved(Place::Skaret), old);
+        let shelf = Some(([0., 0., 0.45], 0.));
+        settings.save_position(shelf);
+        settings.validate();
+        assert_eq!(settings.saved(Place::Koket), shelf);
     }
 
     #[test]
@@ -799,8 +1028,8 @@ mod tests {
     fn pitch_slider_updates_the_flight_tune_and_display_together() {
         let mut menu = Menu::default();
         let mut settings = Settings::default();
-        let [roll, pitch, yaw] = settings.rates;
-        for key in [DOWN, DOWN, A, A, DOWN, RIGHT] {
+        let [roll, pitch, yaw] = settings.profile().rates;
+        for key in [DOWN, DOWN, A, RIGHT, A, DOWN, A, DOWN, RIGHT] {
             menu.handle(key, &mut settings, None);
         }
         assert_eq!(settings.tune().rates, [roll, pitch + 25., yaw]);
@@ -818,17 +1047,134 @@ mod tests {
     }
 
     #[test]
+    fn tuning_is_available_on_each_row_and_reset_is_scoped_to_one_aircraft() {
+        let mut settings = Settings::default();
+        let mut menu = Menu::default();
+        settings.calibration.deadzone = 0.13;
+        settings.profile_mut().camera.tilt = 38.;
+        let outdoor = *settings.profile();
+        for key in [DOWN, DOWN, A, DOWN] {
+            menu.handle(key, &mut settings, None);
+        }
+        assert_eq!(menu.preview(&settings), Some(Drone::Whoop));
+        assert!(settings.profile() == &outdoor);
+        assert!(matches!(
+            menu.handle(A, &mut settings, None),
+            Action::SelectDrone
+        ));
+        for key in [RIGHT, A, A, LEFT, DOWN, LEFT, DOWN, RIGHT] {
+            menu.handle(key, &mut settings, None);
+            assert_eq!(menu.preview(&settings), Some(Drone::Whoop));
+        }
+        assert!(matches!(menu.current(&settings), Adjust(Precision)));
+        assert!((settings.tune().throttle_mid - 0.43).abs() < 1e-5);
+        assert!((settings.tune().throttle_expo - 0.79).abs() < 1e-5);
+        assert!((settings.profile().precision - 0.4).abs() < 1e-5);
+        for key in [B, DOWN, A, LEFT, B, DOWN, A, DOWN, RIGHT, B] {
+            menu.handle(key, &mut settings, None);
+        }
+        assert_eq!(settings.profile().camera.tilt, 9.);
+        assert_eq!(
+            settings.tune().rates[0],
+            Tune::for_drone(Drone::Whoop).rates[0] - 25.
+        );
+        let adjusted = *settings.profile();
+
+        for key in [DOWN, A, A] {
+            menu.handle(key, &mut settings, None);
+        }
+        assert!(settings.profile() == &adjusted);
+        for key in [A, DOWN, A] {
+            menu.handle(key, &mut settings, None);
+        }
+        assert!(settings.profile() == &Profile::new(Drone::Whoop));
+        assert_eq!(settings.calibration.deadzone, 0.13);
+        for key in [B, LEFT, UP, A] {
+            menu.handle(key, &mut settings, None);
+        }
+        assert!(settings.profile() == &outdoor);
+        assert_eq!(settings.calibration.deadzone, 0.13);
+    }
+
+    #[test]
+    fn parameters_never_select_the_aircraft_under_edit() {
+        let mut menu = Menu::default();
+        let mut s = Settings::default();
+        let original = *s.profile();
+        for key in [DOWN, DOWN, A, DOWN, RIGHT] {
+            menu.handle(key, &mut s, None);
+        }
+        let picker = menu.panel(s, false);
+        assert_eq!(picker.rows.len(), Drone::ALL.len() + 1);
+        assert!(matches!(
+            picker.layout,
+            Layout::Picker {
+                parameters: true,
+                ..
+            }
+        ));
+        assert_eq!(picker.rows.first().map(|r| r.value.as_str()), Some("✓"));
+        for key in [A, DOWN, A, RIGHT, B, DOWN, A, A, B, B] {
+            assert!(matches!(menu.handle(key, &mut s, None), Action::Stay));
+            assert_eq!(menu.preview(&s), Some(Drone::Whoop));
+            assert_eq!(s.drone(), Drone::Freestyle);
+            assert!(s.profile() == &original);
+        }
+        assert!(menu.page == Page::Drones);
+        assert_eq!(menu.selected, 1);
+        assert_eq!(menu.tuning, Some(Drone::Whoop));
+        menu.handle(LEFT, &mut s, None);
+        assert!(matches!(menu.handle(A, &mut s, None), Action::SelectDrone));
+        assert_eq!(
+            s.profile().rates[0],
+            Tune::for_drone(Drone::Whoop).rates[0] + 25.
+        );
+        assert!(s.profile().camera.chase);
+    }
+
+    #[test]
+    fn clicking_the_square_and_dragging_edits_only_that_rows_profile() {
+        let mut menu = Menu {
+            page: Page::Drones,
+            ..Menu::default()
+        };
+        let mut s = Settings::default();
+        let original = s.tune().throttle_mid;
+        let (drag, click) = menu.press(&s, [251., 245.]);
+        assert!(!drag && click == A);
+        menu.handle(click, &mut s, None);
+        assert_eq!(menu.panel(s, false).title, Drone::Scout.name());
+        menu.handle(A, &mut s, None);
+        assert!(menu.press(&s, [186., 133.]).0);
+        menu.drag(&mut s, 171.);
+        assert_eq!(s.tune().throttle_mid, original);
+        assert_eq!(
+            s.fleet.get_mut(Drone::Scout).throttle_mid,
+            Tune::MID_RANGE.0
+        );
+        for key in [B, B] {
+            menu.handle(key, &mut s, None);
+        }
+        let (_, click) = menu.press(&s, [94., 245.]);
+        assert!(matches!(
+            menu.handle(click, &mut s, None),
+            Action::SelectDrone
+        ));
+        assert_eq!(s.drone(), Drone::Scout);
+    }
+
+    #[test]
     fn restore_opens_on_back_and_requires_explicit_confirmation() {
         let mut menu = Menu::default();
-        let changed = Settings {
+        let mut changed = Settings {
             spawn: Some(([5., 4., 1.], 0.3)),
             hud: false,
             motors: 0.,
-            expo: [0.2; 3],
             ..Settings::default()
         };
+        changed.profile_mut().expo = [0.2; 3];
         let mut settings = changed;
-        for key in [DOWN, DOWN, A, UP, UP, A, A] {
+        for key in [DOWN, DOWN, DOWN, A, UP, UP, A, A] {
             menu.handle(key, &mut settings, None);
         }
         assert!(settings == changed);
@@ -844,7 +1190,7 @@ mod tests {
     fn ambience_can_be_muted_without_changing_air_or_rotor_levels() {
         let mut settings = Settings::default();
         let mut menu = Menu::default();
-        for key in [DOWN, DOWN, A, DOWN, DOWN, DOWN, A, UP, UP] {
+        for key in [DOWN, DOWN, DOWN, A, DOWN, A, UP, UP] {
             menu.handle(key, &mut settings, None);
         }
         assert_eq!(menu.current(&settings).row(settings, true).name, "Ambience");
@@ -865,18 +1211,16 @@ mod tests {
 
     #[test]
     fn loaded_values_and_camera_shortcuts_obey_the_same_limits() {
-        let mut settings = Settings {
-            rates: [1., f32::NAN, 9999.],
-            ..Settings::default()
-        };
-        settings.camera.tilt = 90.;
+        let mut settings = Settings::default();
+        settings.profile_mut().rates = [1., f32::NAN, 9999.];
+        settings.profile_mut().camera.tilt = 90.;
         settings.validate();
         let [_, pitch, _] = Tune::default().rates;
-        assert_eq!(settings.rates, [300., pitch, 1500.]);
-        assert_eq!(settings.camera.tilt, 65.);
+        assert_eq!(settings.profile().rates, [300., pitch, 1500.]);
+        assert_eq!(settings.profile().camera.tilt, 65.);
         quick_camera(&mut settings, UP);
-        assert_eq!(settings.camera.tilt, 65.);
+        assert_eq!(settings.profile().camera.tilt, 65.);
         quick_camera(&mut settings, DOWN);
-        assert_eq!(settings.camera.tilt, 64.);
+        assert_eq!(settings.profile().camera.tilt, 64.);
     }
 }

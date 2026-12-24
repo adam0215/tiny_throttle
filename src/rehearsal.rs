@@ -1,4 +1,5 @@
 //! Explicit, offscreen verification only. The interactive loop never waits for readback.
+mod kitchen;
 pub(crate) mod listen;
 pub(crate) mod locations;
 pub(crate) mod profile;
@@ -20,6 +21,7 @@ use tiny_throttle::world::{
 
 const WIDTH: u32 = 2560;
 const HEIGHT: u32 = 1440;
+const VIDEO: [u32; 2] = [1920, 1080];
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 const STEP: Duration = Duration::from_micros(14_286);
 
@@ -50,7 +52,7 @@ pub(super) fn window_input(
             Place::Varvet => 0,
             Place::Appelbacken => 1,
             Place::Skaret => 2,
-            Place::Solgapet => 3,
+            Place::Koket => 3,
             Place::Blueprint => 4,
         };
         let next = (menu.page == Page::Home && menu.selected == 0)
@@ -65,7 +67,15 @@ pub(super) fn window_input(
         ..Buttons::default()
     };
     if frame > 9 && !grounded {
-        buttons.input.throttle = 0.48;
+        buttons.input.throttle = if place == Place::Koket {
+            match frame {
+                ..32 => 0.42,
+                32..60 => 0.205,
+                _ => 0.30,
+            }
+        } else {
+            0.48
+        };
     }
     buttons
 }
@@ -83,6 +93,9 @@ fn pilot(frame: usize, s: &Session) -> Buttons {
             pressed,
             ..Buttons::default()
         };
+    }
+    if s.settings.place() == Place::Koket {
+        return kitchen::orbit(s, frame, pressed);
     }
     let [_, mut y, mut z] = s.quad.position_m();
     let [_, y0, z0] = s.settings.place().launch(s.settings.start);
@@ -118,7 +131,7 @@ fn pilot(frame: usize, s: &Session) -> Buttons {
     let error = yaw - forward.y.atan2(forward.x);
     let turn = (error.sin().atan2(error.cos()) * 1.5).clamp(-0.85, 0.85);
 
-    let trim = s.settings.throttle_mid + 0.25 * (1. - up.z) + 0.026 * (vx / 15.).powi(2);
+    let trim = s.settings.profile().throttle_mid + 0.25 * (1. - up.z) + 0.026 * (vx / 15.).powi(2);
     let throttle = (trim + 0.12 * (height - z) - 0.058 * vz).clamp(0.10, 0.85);
     Buttons {
         pressed,
@@ -133,6 +146,9 @@ fn pilot(frame: usize, s: &Session) -> Buttons {
 
 fn flight_settings(place: Place) -> Settings {
     let mut settings = Settings::default();
+    if place == Place::Koket {
+        settings.choose(frottle_flight::Drone::Whoop);
+    }
     // The promenade offers a full-speed two-way line at ordinary FPV height.
     settings.launch(place, u8::from(place == Place::Skaret));
     settings
@@ -143,12 +159,28 @@ fn flight_session(place: Place) -> Session {
 }
 
 fn fly(s: &mut Session, frame: usize, boxes: Course<'_>) -> Result<(), Error> {
-    if frame == ENTER_CHASE {
-        s.settings.camera.boom = 2.;
-        s.settings.camera.distance = 0.85;
+    if frame == ENTER_CHASE && s.settings.place() != Place::Koket {
+        s.settings.profile_mut().camera.boom = 2.;
+        s.settings.profile_mut().camera.distance = 0.85;
     }
     s.update(STEP, pilot(frame, s), None, boxes);
     let [x, _, _] = s.quad.position_m();
+    if s.settings.place() == Place::Koket {
+        let [_, y, z] = s.quad.position_m();
+        if s.quad.crashed()
+            || x.abs() >= 4.8
+            || y.abs() >= 3.25
+            || z >= 3.05
+            || (frame >= WARMUP && z < 0.65)
+            || (frame == RETURN_TO_FPV && (x < 1.5 || y < 0.45))
+            || (frame == SAMPLES && x > -1.5)
+        {
+            return Err(
+                format!("Kitchen lap interrupted at {frame}, ({x:.2}, {y:.2}, {z:.2})").into(),
+            );
+        }
+        return Ok(());
+    }
     if s.quad.crashed() || (frame >= WARMUP && s.height < 0.5) {
         return Err(format!("Flight interrupted at frame {frame}, x={x:.2} m").into());
     }
@@ -249,11 +281,15 @@ fn settings() -> Result<StudioSettings, Error> {
 }
 
 fn target(device: &wgpu::Device) -> wgpu::Texture {
+    image_target(device, WIDTH, HEIGHT)
+}
+
+fn image_target(device: &wgpu::Device, width: u32, height: u32) -> wgpu::Texture {
     device.create_texture(&wgpu::TextureDescriptor {
         label: Some("Rehearsal"),
         size: wgpu::Extent3d {
-            width: WIDTH,
-            height: HEIGHT,
+            width,
+            height,
             depth_or_array_layers: 1,
         },
         mip_level_count: 1,
@@ -287,24 +323,192 @@ fn laps(value: Option<&str>) -> Result<usize, Error> {
     Ok(usize::try_from(count)?)
 }
 
+fn send_frame(
+    instance: &wgpu::Instance,
+    r: &Renderer,
+    target: &wgpu::Texture,
+) -> Result<(), Error> {
+    let pixels = tiny_throttle::readback::rgba(instance, &r.device, &r.queue, target)?;
+    frottle_workers::write_frame(&pixels)?;
+    Ok(())
+}
+
+pub(super) fn workshop() -> Result<(), Error> {
+    use crate::world::Workshop;
+
+    let instance = wgpu::Instance::default();
+    let adapter = pollster::block_on(instance.request_adapter(&Default::default()))?;
+    let motion = std::env::args().nth(2).as_deref() == Some("motion");
+    let size = if motion { VIDEO } else { [WIDTH, HEIGHT] };
+    let (mut renderer, world) =
+        Renderer::offscreen(&adapter, FORMAT, size, StudioSettings::default())?;
+    renderer.workshop = Some(renderer.prepare_workshop().finish());
+    let [width, height] = size;
+    let target = image_target(&renderer.device, width, height);
+    let view = target.create_view(&Default::default());
+    let mut s = Session::new(Settings::default());
+    let press = |s: &mut Session, key| {
+        s.update(
+            Duration::ZERO,
+            Buttons {
+                pressed: key,
+                ..Buttons::default()
+            },
+            None,
+            world.course(),
+        )
+    };
+    for key in [DOWN, DOWN, A] {
+        press(&mut s, key);
+    }
+    if motion {
+        // Match the interactive host. The menu texture changes only as the
+        // pilot navigates, while the independent camera clock runs at 30 Hz.
+        for frame in 0..270u16 {
+            let action = match frame {
+                105 => Some(DOWN),
+                149 => Some(DOWN),
+                174 => Some(A),
+                184 => Some(crate::controls::RIGHT),
+                193 => Some(A),
+                209 => Some(crate::controls::B),
+                215 => Some(crate::controls::LEFT),
+                224 | 247 => Some(crate::controls::UP),
+                _ => None,
+            };
+            if let Some(key) = action {
+                press(&mut s, key);
+            }
+            if frame == 0 || action.is_some() {
+                let menu = s.menu.as_ref().ok_or("Expected the drone picker")?;
+                renderer
+                    .hud
+                    .menu(&renderer.queue, menu.panel(s.settings, false))?;
+            }
+            if let Some(workshop) = &mut renderer.workshop {
+                workshop.look(f32::from((123..140).contains(&frame)));
+            }
+            renderer.workshop_time = f32::from(frame) / 30.;
+            renderer.render(&world, &mut s, &view, Duration::ZERO);
+            send_frame(&instance, &renderer, &target)?;
+        }
+        return Ok(());
+    }
+
+    let mut shot = |s: &mut Session, t: f32, name: &str| -> Result<(), Error> {
+        let menu = s.menu.as_ref().ok_or("Expected the drone picker")?;
+        if !menu.page.in_workshop() {
+            return Err("Missed the drone picker".into());
+        }
+        renderer
+            .hud
+            .menu(&renderer.queue, menu.panel(s.settings, false))?;
+        renderer.workshop_time = t;
+        renderer.render(&world, s, &view, Duration::ZERO);
+        capture(
+            &instance,
+            &renderer,
+            &target,
+            &format!("target/workshop-{name}.png"),
+        )
+    };
+    shot(&mut s, 0., "entry")?;
+    shot(&mut s, 0.65, "pan")?;
+    for (index, &drone) in frottle_flight::Drone::ALL.iter().enumerate() {
+        let time = Workshop::DURATION + index as f32 * 1.5;
+        if index != 0 {
+            press(&mut s, DOWN);
+            shot(&mut s, time - 0.9, "before-switch")?;
+            shot(&mut s, time - 0.74, "switch")?;
+        }
+        press(&mut s, A);
+        if s.quad.drone() != drone {
+            return Err("Workshop changed the wrong drone".into());
+        }
+        shot(&mut s, time, drone.id())?;
+    }
+    let settled = Workshop::DURATION + frottle_flight::Drone::ALL.len() as f32 * 1.5;
+    press(&mut s, crate::controls::RIGHT);
+    shot(&mut s, settled, "button")?;
+    press(&mut s, A);
+    shot(&mut s, settled, "parameters")?;
+    for (name, page) in [
+        ("throttle", Page::Throttle),
+        ("rates", Page::Rates),
+        ("camera", Page::Camera),
+    ] {
+        press(&mut s, A);
+        if !s.menu.as_ref().is_some_and(|m| m.page == page) {
+            return Err("Missing tuning page".into());
+        }
+        shot(&mut s, settled, name)?;
+        press(&mut s, crate::controls::B);
+        press(&mut s, DOWN);
+    }
+    Ok(())
+}
+
 pub(super) fn run(benchmark: bool) -> Result<(), Error> {
+    let mode = std::env::args().nth(2);
+    let video = !benchmark && matches!(mode.as_deref(), Some("motion" | "wake" | "sticks"));
+    let size = if video { VIDEO } else { [WIDTH, HEIGHT] };
     let runs = if benchmark {
         let raw = std::env::var_os("TT_LAPS");
         laps(raw.as_deref().map(|v| v.to_str().unwrap_or("")))?
     } else {
         1
     };
-    let settings = settings()?;
+    let fixed_sticks = video && mode.as_deref() == Some("sticks");
+    let settings = if fixed_sticks {
+        Place::Koket.lighting().at_time(TimeOfDay::AFTERNOON)
+    } else {
+        settings()?
+    };
     let startup = Instant::now();
     let instance = wgpu::Instance::default();
     let adapter = pollster::block_on(instance.request_adapter(&Default::default()))?;
-    let (mut renderer, world) = Renderer::offscreen(&adapter, FORMAT, [WIDTH, HEIGHT], settings)?;
-    let target = target(&renderer.device);
+    let (mut renderer, world) = Renderer::offscreen(&adapter, FORMAT, size, settings)?;
+    let target = image_target(&renderer.device, size[0], size[1]);
     let view = target.create_view(&Default::default());
     gpu_ready(&instance, &renderer.queue, startup);
-    let mut s = flight_session(settings.place);
+    if fixed_sticks {
+        return kitchen::sticks(world.course(), |s, _| {
+            renderer.render(&world, s, &view, STEP);
+            send_frame(&instance, &renderer, &target)
+        });
+    }
+    if video && mode.as_deref() == Some("wake") {
+        let (mut camera, rpm) = locations::wake(settings.place)?;
+        for n in 0..180u16 {
+            let t = f32::from(n) / 60.;
+            let load = ((t - 0.2) * 9.).min((2.1 - t) * 5.).clamp(0., 1.);
+            camera.time = t;
+            camera.rpm = [rpm * load; 4];
+            let mut encoder = renderer.device.create_command_encoder(&Default::default());
+            world.draw(&renderer.queue, &mut encoder, &view, &camera);
+            renderer.queue.submit([encoder.finish()]);
+            send_frame(&instance, &renderer, &target)?;
+        }
+        return Ok(());
+    }
+    let mut pilot_settings = flight_settings(settings.place);
+    if video && let Some(id) = std::env::args().nth(3) {
+        let drone =
+            frottle_flight::Drone::from_id(&id).ok_or_else(|| format!("Unknown aircraft {id}"))?;
+        pilot_settings.choose(drone);
+    }
+    let mut s = Session::new(pilot_settings);
     if let Some(time) = settings.time {
         s.settings.hour = time.hour();
+    }
+    if video {
+        // Keep readback and encoding completely outside the timing lap.
+        for frame in 0..WARMUP + SAMPLES {
+            fly(&mut s, frame, world.course())?;
+            renderer.render(&world, &mut s, &view, STEP);
+            send_frame(&instance, &renderer, &target)?;
+        }
+        return Ok(());
     }
     if !benchmark && let Some(menu) = &s.menu {
         renderer
@@ -349,10 +553,11 @@ pub(super) fn run(benchmark: bool) -> Result<(), Error> {
             s = flight_session(settings.place);
         }
         if !benchmark && frame == 3 {
-            s.settings.camera.tilt = 0.;
+            s.settings.profile_mut().camera.tilt = 0.;
         }
         if !benchmark && frame == 4 {
-            s.settings.camera.tilt = Settings::default().camera.tilt;
+            s.settings.profile_mut().camera.tilt =
+                flight_settings(settings.place).profile().camera.tilt;
         }
         fly(&mut s, frame, world.course())?;
         if benchmark || matches!(frame, 2 | 3 | FPV | CHASE) {
@@ -380,8 +585,13 @@ pub(super) fn run(benchmark: bool) -> Result<(), Error> {
     }
     if !benchmark {
         let [x, y, z] = settings.place.launch(s.settings.start);
+        let release = if settings.place == Place::Koket {
+            2.9
+        } else {
+            z + 5.88
+        };
         let mut drop = Session::new(Settings {
-            spawn: Some(([x, y, z + 5.88], 0.)),
+            spawn: Some(([x, y, release], 0.)),
             ..flight_settings(settings.place)
         });
         drop.update(
@@ -431,6 +641,65 @@ fn capture(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires Metal"]
+    fn shared_hud_pass_matches_the_profiler_with_and_without_instruments() -> Result<(), Error> {
+        let instance = wgpu::Instance::default();
+        let adapter = pollster::block_on(instance.request_adapter(&Default::default()))?;
+        let size = [WIDTH, HEIGHT];
+        let (mut r, world) = Renderer::offscreen(&adapter, FORMAT, size, Place::Koket.lighting())?;
+        let surface = target(&r.device);
+        let view = surface.create_view(&Default::default());
+        let mut s = flight_session(Place::Koket);
+        for frame in 0..=WARMUP {
+            fly(&mut s, frame, world.course())?;
+        }
+        // Look at an uninterrupted patch of plaster. Re-rasterising the
+        // whole room can reorder coincident edges at a few MSAA samples.
+        // Keep the underlying image stable for a byte-for-byte HUD test.
+        let camera = locations::camera(("wall", [-4.3, 1.1, 2.4], [-4.9, 1.1, 2.4], 0.37), 1.);
+        let read = || tiny_throttle::readback::rgba(&instance, &r.device, &r.queue, &surface);
+        let mut bare: Option<Vec<u8>> = None;
+        for enabled in [false, true] {
+            s.settings.hud = enabled;
+            s.settings.sticks = enabled;
+            let mut reference = r.device.create_command_encoder(&Default::default());
+            world.draw(&r.queue, &mut reference, &view, &camera);
+            r.hud
+                .draw(&r.queue, &mut reference, &view, &s, &r.metrics, size);
+            r.queue.submit([reference.finish()]);
+            let separate = read()?;
+
+            let mut encoder = r.device.create_command_encoder(&Default::default());
+            {
+                let mut pass = world
+                    .draw_frame(&r.queue, &mut encoder, &view, &camera)
+                    .ok_or("missing composite pass")?;
+                r.hud.draw_on(&r.queue, &mut pass, &s, &r.metrics, size);
+            }
+            r.queue.submit([encoder.finish()]);
+            let combined = read()?;
+            let errors = combined
+                .iter()
+                .zip(&separate)
+                .filter(|(a, b)| a != b)
+                .count();
+            assert_eq!(
+                errors, 0,
+                "HUD compositing changed with instruments {enabled}"
+            );
+            if let Some(empty) = &bare {
+                assert!(
+                    combined.iter().zip(empty).filter(|(a, b)| a != b).count() > 1000,
+                    "instruments not drawn"
+                );
+            } else {
+                bare = Some(combined);
+            }
+        }
+        Ok(())
+    }
 
     #[test]
     #[ignore = "requires Metal"]
@@ -537,7 +806,7 @@ mod tests {
             Place::Varvet,
             Place::Appelbacken,
             Place::Skaret,
-            Place::Solgapet,
+            Place::Koket,
             Place::Blueprint,
         ] {
             session.pause(None);
@@ -589,7 +858,7 @@ mod tests {
                 ..Default::default()
             };
             assert!(session.update(Duration::ZERO, resume, None, world.course()));
-            let chase = session.settings.camera.chase;
+            let chase = session.settings.profile().camera.chase;
             for frame in 0..180 {
                 let input = window_input(frame, false, place, None);
                 assert!(session.update(WINDOW_STEP, input, None, world.course()));
@@ -599,7 +868,7 @@ mod tests {
             }
             assert!(session.height > 1., "{place:?}");
             assert!(!session.quad.crashed());
-            assert_ne!(session.settings.camera.chase, chase);
+            assert_ne!(session.settings.profile().camera.chase, chase);
             instance.poll_all(true);
         }
         Ok(())
@@ -621,8 +890,14 @@ mod tests {
                 }
                 assert_eq!(session.settings.place(), place);
                 assert!(!session.quad.crashed(), "{place:?}");
-                assert!(session.settings.camera.chase);
-                assert_eq!(session.height < 1., grounded, "{place:?}");
+                assert!(session.settings.profile().camera.chase);
+                assert_eq!(
+                    session.height < 1.,
+                    grounded,
+                    "{place:?} z={} v={:?}",
+                    session.height,
+                    session.quad.velocity_mps()
+                );
             }
         }
     }
@@ -703,6 +978,19 @@ mod tests {
     }
 
     #[test]
+    fn scout_can_fly_the_complete_indoor_orbit() -> Result<(), Error> {
+        let place = Place::Koket;
+        let course = crate::world::TestSite::for_place(place);
+        let mut settings = flight_settings(place);
+        settings.choose(frottle_flight::Drone::Scout);
+        let mut s = Session::new(settings);
+        for frame in 0..WARMUP + SAMPLES {
+            fly(&mut s, frame, course.course())?;
+        }
+        Ok(())
+    }
+
+    #[test]
     fn loaded_worlds_keep_the_rehearsal_line_open() -> Result<(), Error> {
         for place in crate::world::Place::ALL {
             let course = crate::world::TestSite::for_place(place);
@@ -730,7 +1018,7 @@ mod tests {
             }
             if frame == FPV || frame == CHASE {
                 assert!(s.notice.is_none());
-                assert_eq!(s.settings.camera.chase, frame == CHASE);
+                assert_eq!(s.settings.profile().camera.chase, frame == CHASE);
                 let view = s.view(16. / 9., Course::flat(&obstacles), STEP.as_secs_f32());
                 let (gate, half_width, height) = if frame == FPV {
                     (28., 2.5, 4.)

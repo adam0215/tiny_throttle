@@ -200,7 +200,8 @@ impl Capture<'_> {
         plan: &Reflections,
         gi: &TextureView,
         bent: &TextureView,
-        lamps: &Buffer,
+        bricks: &TextureView,
+        addresses: &Buffer,
     ) -> TextureView {
         let size = if self.quality { 128 } else { 64 };
         let count = u32::try_from(CENTERS.len() + plan.auto.len()).unwrap_or_default();
@@ -217,7 +218,7 @@ impl Capture<'_> {
         let solid = self.pipeline("mesh", "capture_surface");
         let land = self
             .land
-            .map(|patches| (patches, self.pipeline("capture_relief", "capture_ground")));
+            .map(|patches| (patches, self.pipeline("relief", "capture_ground")));
         // The flight terrain shader writes linear HDR into the main pass.
         // Reuse it and its baked vertex colours before sky and roughness filtering.
         let hills = self.pipeline("ridge", "capture_peaks");
@@ -238,7 +239,8 @@ impl Capture<'_> {
                             (4, BindingResource::Sampler(self.sampler)),
                             (5, BindingResource::TextureView(gi)),
                             (6, BindingResource::TextureView(bent)),
-                            (26, lamps.as_entire_binding()),
+                            (16, BindingResource::TextureView(bricks)),
+                            (26, addresses.as_entire_binding()),
                         ],
                     )
                 };
@@ -278,6 +280,8 @@ impl Capture<'_> {
                         fpv: false,
                         time: 0.,
                         rpm: [0.; 4],
+                        drone: Default::default(),
+                        airflow: [0.; 3],
                         wind: [0.; 2],
                         splash: None,
                     };
@@ -390,46 +394,39 @@ pub fn probe_half_extents(id: usize, scale: f32) -> Vec3 {
     half * scale
 }
 
-// Two 12-bit masks per word. Store the projection boxes in this immutable
-// buffer too. Even the largest layout fits under a 16 KiB uniform limit.
+// An axis-aligned probe covers an interval on each of three axes. Their
+// intersection gives finer candidate lists than a 24×24×12 grid while
+// still fitting together with the projection boxes in a 16 KiB uniform.
+const SLICES: usize = 1024;
+
 pub(super) fn clusters(probes: [[f32; 4]; 6], plan: &Reflections) -> Vec<u32> {
-    let mut keys = vec![0u32; LIMIT * 8 + 24 * 24 * 12 / 2];
+    let mut keys = vec![0u32; LIMIT * 8 + SLICES * 3];
     let (header, cells) = keys.split_at_mut(LIMIT * 8);
     let extent = plan.volume.extent();
-    let spacing = Vec3::new(
-        extent.x / 24.,
-        extent.y / 24.,
-        (extent.z * 2.).max(96.) / 12.,
-    );
     let origin = plan.volume.origin;
-    let first = origin + spacing * 0.5;
-    for (id, (center, half)) in (0u32..).zip(plan.list(probes)) {
-        let Some(record) = header.as_chunks_mut::<8>().0.get_mut(id as usize) else {
-            break;
-        };
+    // Include a second field height above the authored volume for the
+    // high parts of buildings. See radiance() in environment.wgsl.
+    let scale = Vec3::new(1., 1., 0.5) * SLICES as f32 / extent;
+    let slice = |p: Vec3| {
+        ((p - origin) * scale)
+            .clamp(Vec3::ZERO, Vec3::splat((SLICES - 1) as f32))
+            .as_uvec3()
+            .to_array()
+    };
+    for ((id, (center, half)), record) in plan
+        .list(probes)
+        .enumerate()
+        .zip(header.as_chunks_mut::<8>().0)
+    {
         let [x, y, z] = center.to_array();
         let [u, v, w] = half.to_array();
         *record = [x, y, z, 1., u, v, w, 0.].map(f32::to_bits);
-        let maximum = glam::UVec3::new(23, 23, 11);
-        let from = ((center - half - origin) / spacing)
-            .max(Vec3::ZERO)
-            .as_uvec3()
-            .min(maximum);
-        let to = ((center + half - origin) / spacing)
-            .max(Vec3::ZERO)
-            .as_uvec3()
-            .min(maximum);
-        for z in from.z..=to.z {
-            for y in from.y..=to.y {
-                for x in from.x..=to.x {
-                    let at = first + spacing * glam::UVec3::new(x, y, z).as_vec3();
-                    if (center - at).abs().cmple(half + spacing * 0.5).all() {
-                        let k = x + 24 * (y + 24 * z);
-                        if let Some(word) = cells.get_mut((k / 2) as usize) {
-                            *word |= 1 << (id + 16 * (k % 2));
-                        }
-                    }
-                }
+        let lo = slice(center - half);
+        let hi = slice(center + half);
+        let axes = cells.as_chunks_mut::<SLICES>().0;
+        for ((row, a), b) in axes.iter_mut().zip(lo).zip(hi) {
+            for word in row.get_mut(a as usize..=b as usize).unwrap_or_default() {
+                *word |= 1 << id;
             }
         }
     }
@@ -440,6 +437,45 @@ pub(super) fn clusters(probes: [[f32; 4]; 6], plan: &Reflections) -> Vec<u32> {
 mod tests {
     use super::*;
     use crate::world::{Place, blueprint::Scene};
+
+    #[test]
+    fn no_box_loses_a_reflection_near_its_corners() {
+        for place in Place::ALL {
+            let plan = Reflections::plan(place, &[]);
+            let probes = place.probes();
+            let data = clusters(probes, &plan);
+            for (id, (center, half)) in plan.list(probes).enumerate() {
+                for corner in 0..8 {
+                    let sign = |mask| if corner & mask == 0 { -0.999 } else { 0.999 };
+                    let p = center + half * Vec3::new(sign(1), sign(2), sign(4));
+                    // Same normalised coordinates as field_uv and radiance.
+                    let unit = (p - plan.volume.origin) / plan.volume.extent();
+                    let uvw = unit.with_z(unit.z * 0.5);
+                    let cell = (uvw * 1024.).clamp(Vec3::ZERO, Vec3::splat(1023.));
+                    for (axis, k) in cell.as_uvec3().to_array().into_iter().enumerate() {
+                        let at = LIMIT * 8 + axis * SLICES + k as usize;
+                        let mask = data.get(at).copied().unwrap_or_default();
+                        assert_ne!(mask & (1 << id), 0, "{place:?} probe {id} at {p:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn indoor_probes_reach_the_upper_cabinets() {
+        let place = Place::Koket;
+        let plan = Reflections::plan(place, &[]);
+        let mut probes = place.probes();
+        probes[0] = [0., 0., 1.5, 1.];
+        let data = clusters(probes, &plan);
+        // A 2.8 m high cabinet in an 8 m room uses (0.5, 0.5, 2.8/16).
+        let keys = [512, SLICES + 512, SLICES * 2 + 179];
+        for k in keys {
+            assert_eq!(data.get(LIMIT * 8 + k).map(|w| w & 1), Some(1));
+        }
+    }
+
     #[test]
     fn moving_and_resizing_one_probe_changes_only_its_bit() {
         let mut probes = CENTERS;
@@ -451,7 +487,7 @@ mod tests {
         let edited = clusters(probes, &plan);
         assert!(original != edited);
         for (a, b) in original.into_iter().zip(edited).skip(LIMIT * 8) {
-            assert_eq!((a ^ b) & !0x00020002, 0);
+            assert_eq!((a ^ b) & !2, 0);
         }
     }
 
@@ -467,7 +503,7 @@ mod tests {
             assert!(data.len() * 4 <= 16384);
             let mut active = 0;
             for k in data.into_iter().skip(LIMIT * 8) {
-                active |= (k >> 16) | (k & 65535);
+                active |= k;
             }
             assert_eq!(
                 active.count_ones() as usize,

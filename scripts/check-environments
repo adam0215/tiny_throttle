@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Replay stored cameras for visual comparison. Time an independent full-game lap."""
+"""Replay stored cameras for visual comparison. Time independent full-game laps."""
 import argparse
 import csv
 import json
@@ -11,24 +11,26 @@ import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "target" / "flights"
-WORLDS = ("varvet", "skaret", "appelbacken", "solgapet", "blueprint")
+WORLDS = ("varvet", "skaret", "appelbacken", "koket", "blueprint")
 
 
-def run(world, *args):
-    env = dict(os.environ, TT_WORLD=world, TT_LAPS="1")
+def run(world, *args, laps=1):
+    env = dict(os.environ, TT_WORLD=world, TT_LAPS=str(laps))
     subprocess.run(["cargo", "fly", *args], cwd=ROOT, env=env, check=True)
 
 
-def results(folder):
+def results(folder, laps=None):
     with (folder / "views.csv").open() as stream:
         rows = list(csv.DictReader(stream))
     frames = json.loads((folder / "frames.json").read_text())
-    if len(frames) != 600 or not rows:
+    if not rows or not frames or len(frames) % 600 or min(frames) <= 0:
         raise ValueError(f"Incomplete lap in {folder}")
+    if laps is not None and len(frames) != 600 * laps:
+        raise ValueError(f"Expected {laps} laps in {folder}")
     planes = {(int(row["frame"]), row["motion"]): row for row in rows}
     metrics = {
         "mean_ms": statistics.mean(frames) / 1e6,
-        "p95_ms": sorted(frames)[569] / 1e6,
+        "p95_ms": sorted(frames)[len(frames) - len(frames) // 20 - 1] / 1e6,
         "luma": statistics.mean(float(r["luma"]) for r in rows),
         "black_pct": statistics.mean(float(r["black_pct"]) for r in rows),
         "white_pct": statistics.mean(float(r["white_pct"]) for r in rows),
@@ -40,9 +42,9 @@ def results(folder):
     return metrics, planes
 
 
-def compare(folder, reference):
-    metrics, views = results(folder)
-    report = {"measurements": metrics}
+def compare(folder, reference, laps):
+    metrics, views = results(folder, laps)
+    report = {"laps": laps, "measurements": metrics}
     if reference:
         baseline, previous = results(reference)
         if previous.keys() != views.keys():
@@ -72,7 +74,10 @@ def main():
     parser.add_argument("name", type=tag)
     parser.add_argument("--against", type=tag)
     parser.add_argument("--world", choices=WORLDS, action="append")
+    parser.add_argument("--laps", type=int, default=1, help="timed laps per world, 1 to 120")
     args = parser.parse_args()
+    if not 1 <= args.laps <= 120:
+        parser.error("--laps must be between 1 and 120")
     worlds = args.world or WORLDS
     if args.against:
         for world in worlds:
@@ -84,8 +89,8 @@ def main():
         folder.mkdir()
         original = OUT / args.against / world if args.against else None
         # Always run timings without image readback, file IO or the diagnostic rotations.
-        run(world, "--bench")
-        shutil.copyfile(ROOT / "target/frames.json", folder / "frames.json")
+        run(world, "--bench", laps=args.laps)
+        shutil.copyfile(ROOT / "target" / f"{world}-frames.json", folder / "frames.json")
         stem = ROOT / "target" / (world + "-flight")
         if original:
             run(world, "--sequence", original / "camera.track")
@@ -96,7 +101,7 @@ def main():
         shutil.copyfile(tape, folder / "camera.track")
         shutil.copyfile(stem.with_suffix(".png"), folder / "views.png")
         shutil.copyfile(stem.with_suffix(".csv"), folder / "views.csv")
-        compare(folder, original)
+        compare(folder, original, args.laps)
 
 
 if __name__ == "__main__":

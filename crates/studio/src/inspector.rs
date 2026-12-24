@@ -1,6 +1,6 @@
 //! CPU timing covers command encoding and submission. Frame intervals include
 //! presentation pacing, and are collected only with continuous redraw enabled.
-use crate::preview::{Bake, Placement, Preview, STOCK_MM};
+use crate::preview::{Bake, Placement, Preview, stock_mm};
 use std::time::Duration;
 use tiny_throttle::world::{BakeStats, World};
 
@@ -43,7 +43,7 @@ impl Inspector {
         dragging: bool,
         p: &mut Preview,
     ) {
-        world.set_prop_scale(p.diameter / STOCK_MM);
+        world.set_prop_scale(p.diameter / stock_mm(p.drone));
         world.set_studio(p.gpu());
         let sun = [p.settings.azimuth, p.settings.elevation];
         let baked_sun = self.baked_sun.get_or_insert_with(|| {

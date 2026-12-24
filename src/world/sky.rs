@@ -37,7 +37,7 @@ fn panorama(place: Place) -> Option<Panorama> {
         Place::Blueprint => return None,
         Place::Varvet => include_bytes!("skies/industrial_sunset.sky"),
         Place::Appelbacken => include_bytes!("skies/evening_road_01.sky"),
-        Place::Skaret | Place::Solgapet => include_bytes!("skies/kloppenheim_06.sky"),
+        Place::Skaret | Place::Koket => include_bytes!("skies/kloppenheim_06.sky"),
     };
     let (meta, data) = source.split_at(8);
     let [b'F', b'S', b'K', b'2', a, b, c, d] = *meta else {

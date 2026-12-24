@@ -34,9 +34,14 @@ impl Preview {
         let pitch = |v: &str| number(v, -90., 90.).map(f32::to_radians);
         match command.split_whitespace().collect::<Vec<_>>().as_slice() {
             ["get"] => (),
+            ["drone", id] => {
+                let drone = Drone::from_id(id).ok_or("Unknown aircraft")?;
+                self.switch(Workspace::Model, self.sample);
+                self.select_drone(drone);
+            }
             ["world", name] => {
                 let place = Place::named(name)
-                    .ok_or("Expected blueprint, varvet, appelbacken, skaret or solgapet")?;
+                    .ok_or("Expected blueprint, varvet, appelbacken, skaret or koket")?;
                 self.set_world(place);
                 if self.subject() != Subject::World {
                     self.switch(Workspace::World, self.sample);
@@ -265,7 +270,8 @@ impl Preview {
         self.snapshot().emit(&mut text);
         let _ = writeln!(
             text,
-            "scene {}\ndiameter {}\nphase {}\nrpm {}\nprobes {}\nprofile {}",
+            "drone {}\nscene {}\ndiameter {}\nphase {}\nrpm {}\nprobes {}\nprofile {}",
+            self.drone.id(),
             self.scene(),
             self.diameter,
             self.phase.to_degrees(),
@@ -294,7 +300,8 @@ impl Preview {
         let scene = self.scene();
         let s = self.settings;
         let mut text = format!(
-            r#"{{"model":"freestyle","revision":{revision},"scene":"{scene}","yaw":{:.3},"elevation":{:.3},"zoom":{:.3},"rpm":{},"diameter_mm":{},"phase":{:.3}"#,
+            r#"{{"model":"{}","revision":{revision},"scene":"{scene}","yaw":{:.3},"elevation":{:.3},"zoom":{:.3},"rpm":{},"diameter_mm":{},"phase":{:.3}"#,
+            self.drone.id(),
             c.yaw.to_degrees(),
             c.elevation.to_degrees(),
             c.zoom,

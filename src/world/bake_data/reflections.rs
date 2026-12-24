@@ -35,7 +35,16 @@ impl Place {
                 5 => vec3(14., 21., 7.),
                 _ => vec3(26., 19., 14.),
             },
-            Self::Solgapet => vec3(24., 20., 16.),
+            // Stop the low capture at the two ends of the aisle and keep
+            // the sink reflection on the window side of the island.
+            Self::Koket => match id {
+                0 => vec3(2.78, 2.27, 1.77),
+                1 => vec3(2.86, 2.34, 1.86),
+                2 => vec3(1.64, 1.65, 1.41),
+                3 => vec3(2.23, 2.29, 1.76),
+                4 => vec3(2.66, 2.26, 1.87),
+                _ => vec3(1.46, 1.94, 1.76),
+            },
             Self::Skaret => match id {
                 1 => vec3(13., 6., 1.16),
                 2 => vec3(26., 15., 12.),
@@ -131,7 +140,8 @@ impl Reflections {
         match self.place {
             Place::Varvet => vec3(24., 20., 13.),
             Place::Appelbacken => vec3(28., 24., 15.),
-            Place::Skaret | Place::Solgapet => vec3(18., 15., 9.),
+            Place::Koket => vec3(2.4, 1.8, 1.5),
+            Place::Skaret => vec3(18., 15., 9.),
             Place::Blueprint => Vec3::ZERO,
         }
     }

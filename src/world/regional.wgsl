@@ -1,13 +1,14 @@
 // Nominal scale in repeats per metre and average diffuse for tint preservation.
-// Each entry corresponds to two consecutive slices in scans/coast.blocks.
-const SCANS=array<vec4f,14>(
+// Two slices per entry. Interior maps follow the twelve outdoor finishes.
+const SCANS=array<vec4f,15>(
     vec4f(0.39,0.31,0.24,0.56),vec4f(0.65,0.57,0.47,0.61),
     vec4f(0.69,0.57,0.37,0.64),vec4f(0.36,0.36,0.35,0.35),
     vec4f(0.54,0.45,0.35,0.17),vec4f(0.60,0.52,0.37,0.92),
     vec4f(0.68,0.57,0.45,0.42),vec4f(0.61,0.51,0.37,0.48),
     vec4f(0.42,0.35,0.22,0.52),vec4f(0.49,0.45,0.39,0.82),
     vec4f(0.48,0.44,0.36,0.23),vec4f(0.59,0.55,0.39,0.65),
-    vec4f(0.504,0.351,0.273,0.333),vec4f(0.498,0.335,0.204,0.556)
+    vec4f(0.632,0.494,0.343,1.),vec4f(0.834,0.805,0.786,0.52),
+    vec4f(0.570,0.671,0.805,2.4)
 );
 
 // The four nearby hashes live in a single repeating UNORM layer. Apply
@@ -25,13 +26,17 @@ struct Sampled {
     height:f32,
 }
 
+fn unpack_scan(a:vec4f,b:vec4f,mean:vec3f)->Sampled{
+    let tint=clamp(a.rgb/mean,vec3f(0.16),vec3f(1.86));
+    return Sampled(tint,a.a,b.xy*2.-1.,b.z,b.w);
+}
+
 fn sample_scan(k:u32,st:vec2f,dx:vec2f,dy:vec2f)->Sampled{
     let info=SCANS[k];
     let uv=st*info.w;
     let a=textureSampleGrad(decal_map,detail_filter,uv,k*2u,dx*info.w,dy*info.w);
     let b=textureSampleGrad(decal_map,detail_filter,uv,k*2u+1u,dx*info.w,dy*info.w);
-    let tint=clamp(a.rgb/info.rgb,vec3f(0.16),vec3f(1.86));
-    return Sampled(tint,a.a,b.xy*2.-1.,b.z,b.w);
+    return unpack_scan(a,b,info.rgb);
 }
 
 fn mix_scan(a:Sampled,b:Sampled,w:f32)->Sampled{
@@ -62,8 +67,7 @@ fn from_slope(n:vec3f,f:ReliefFrame,slope:vec2f)->vec3f{
 
 const RELIEF_M=array<f32,12>(0.016,0.036,0.0045,0.014,0.065,0.022,0.053,0.018,0.032,0.016,0.013,0.026);
 
-// A scalar height does not need the four directional taps of the final
-// colour and normal. Match the projected texel area up to a 4:1 footprint.
+// Match the projected texel area up to a 4:1 footprint for relief maps.
 // Beyond it, widen the filter smoothly. At axes (4,1), det=4 and trace=17.
 // Both measures stay invariant when the camera rolls.
 fn relief_area(dx:vec2f,dy:vec2f,det:f32)->f32{
@@ -94,6 +98,8 @@ fn surface_uv(k:u32,st:vec2f,dx:vec2f,dy:vec2f,det:f32,shift:vec2f,lod:f32)->vec
 // Premultiplying support elevation by visibility keeps filtered contact
 // heights stable at the edge of a footprint and over blank texels.
 fn foot_light(p:vec3f,n:vec3f)->vec3f{
+    // The dry indoor scene uses a separate mapping on its four work surfaces.
+    if place_id()==4. {return vec3f(1.);}
     let uv=p.xy*4./1026.+0.5;
     if n.z<0.44 || any(abs(uv-0.5)>vec2f(0.499)) {return vec3f(1.);}
     let a=textureSampleLevel(ground_light,linear_filter,vec2f(uv.x,0.5+uv.y*0.5),0.);
@@ -114,11 +120,19 @@ fn pixel_span(dx:vec3f,dy:vec3f)->f32{
     return sqrt(0.5*(xx+yy+spread));
 }
 
-fn regional(s:Surface,face:vec3f,id:u32,edit:bool,sample_mode:bool)->vec4f{
+// Wet film reaches the waterline. The reflected light can reach higher
+// boards and facades without running the three wave-height evaluations.
+const DRY=0u;
+const CAUSTICS=1u;
+const SHORE=2u;
+const DECK=3u;
+
+fn regional(s:Surface,face:vec3f,id:u32,edit:bool,sample_mode:bool,exposure:u32)->vec4f{
+    let deck=exposure==DECK;
     let p=s.point;
     let delta=p-flight.eye_showcase.xyz;
-    let ray=normalize(delta);
     let d=length(delta);
+    let ray=delta/max(d,1e-8);
     let px=dpdx(p);
     let py=dpdy(p);
     let footprint=pixel_span(px,py);
@@ -129,8 +143,11 @@ fn regional(s:Surface,face:vec3f,id:u32,edit:bool,sample_mode:bool)->vec4f{
     let extent=s.size;
     let offset=local*extent;
     let color=select(s.color.rgb,flight.finish.rgb,edit);
-    if place_id()==4. && id==17u && !sample_mode && !edit {
-        return desert(p,face,color,static_bounce(s,face,face),1.,0.,0.,px,py);
+    // Only timber shares a finish with the bark chart. Keep garden
+    // shading out of the other specialised interior pipelines.
+    let bough=!deck && id==13u && s.local.z< -1.;
+    if place_id()==4. && !sample_mode && !edit && id!=11u && id!=18u && id!=25u && !bough {
+        return interior(s,face,id,deck);
     }
     let roughness=select(flight.palette[id].x,flight.finish.w,edit);
     let wear=select(0.54,flight.texture.w,edit);
@@ -140,10 +157,10 @@ fn regional(s:Surface,face:vec3f,id:u32,edit:bool,sample_mode:bool)->vec4f{
     let metallic=select(select(0.,flight.palette[id].y,conductor),flight.texture.x,edit);
     let steel=id==15u;
     let leaf=id==18u;
-    let bark=id==13u && s.local.z < -1.;
+    let bark=bough;
     let painted=id==22u;
     let is_glass=id==11u || id==25u;
-    let puddles=wet_deck() && abs(p.z-flight.water.w)<0.17 && (id==16u || id==6u) && face.z>0.85;
+    let puddles=(id==16u || id==6u) && (deck || (wet_deck() && abs(p.z-flight.water.w)<0.17 && face.z>0.85));
     let organic=leaf || id==17u || id==23u;
     let scan=array<u32,26>(7,7,7,2,7,2,10,3,10,7,2,10,7,0,1,2,3,4,5,6,7,8,0,5,9,10)[id];
     // Use physical dimensions for repeated construction modules. World space
@@ -156,7 +173,8 @@ fn regional(s:Surface,face:vec3f,id:u32,edit:bool,sample_mode:bool)->vec4f{
     let span=painted_surface(extent,plane);
     if id==13u || painted {
         let vertical=select(span.y>span.x,abs(face.z)<0.6,painted);
-        planar=select(panel,panel.yx,vertical)+vec2f(fract(f32(receiver_id(s))*0.745),0.);
+        let board=select(select(panel,panel.yx,vertical),offset.xy,deck);
+        planar=board+vec2f(fract(f32(receiver_id(s))*0.745),0.);
     }
     if id==19u {planar=select(panel,panel.yx,span.x<span.y);}
     // Let courses bow gently through the joins between street sections.
@@ -177,7 +195,8 @@ fn regional(s:Surface,face:vec3f,id:u32,edit:bool,sample_mode:bool)->vec4f{
     let ny=dpdy(face);
     let curvature=min(1.,2.5*sqrt(dot(nx,nx)+dot(ny,ny)));
     var occlusion=0.;
-    let basis=relief_frame(face,dx,dy,px,py);
+    var basis=ReliefFrame(vec3f(scale,0.,0.),vec3f(0.,scale,0.));
+    if !deck {basis=relief_frame(face,dx,dy,px,py);}
     let depth=RELIEF_M[scan]*strength;
     let relief=depth*(1.-smoothstep(0.52,2.4,footprint/max(depth,0.00001)))*(1.-smoothstep(6.,16.,d));
     var a=Sampled(vec3f(1.),1.,vec2f(0.),roughness,0.5);
@@ -190,14 +209,18 @@ fn regional(s:Surface,face:vec3f,id:u32,edit:bool,sample_mode:bool)->vec4f{
         a=Sampled(tint,1.-0.49*fissure,grain.xy*2.-1.,0.913,grain.w);
     }else if !is_glass && id!=2u && id!=12u {
         var st=uv;
-        var lod=0.;
+        let info=SCANS[scan];
+        let rate=info.w;
+        let lod=0.5*log2(max(1.,area*rate*rate));
         if relief>0.0001 {
-            let rate=SCANS[scan].w;
-            lod=0.5*log2(max(1.,area*rate*rate));
             let eye=projected(basis,-ray)/max(0.30,-dot(ray,face));
             st=surface_uv(scan,uv,dx,dy,det,eye*relief,lod);
         }
-        a=sample_scan(scan,st,dx,dy);
+        // Filter height, colour and slope over the same projected area.
+        // Ground and interior scans retain their own directional filtering.
+        let albedo=textureSampleLevel(decal_map,detail_filter,st*rate,scan*2u,lod);
+        let detail=textureSampleLevel(decal_map,detail_filter,st*rate,scan*2u+1u,lod);
+        a=unpack_scan(albedo,detail,info.rgb);
         let nl=dot(face,flight.sun.xyz);
         if relief>0.0001 && nl>0. && a.height+0.54*nl<0.985 {
             let advance=projected(basis,flight.sun.xyz)*depth*0.54;
@@ -268,7 +291,7 @@ fn regional(s:Surface,face:vec3f,id:u32,edit:bool,sample_mode:bool)->vec4f{
     if id==6u || id==16u || id==24u {
         // Exposed aggregate is much smaller than the parent scan. Project
         // its slopes back with the inverse rotation instead of adding XY.
-        let close=1.-smoothstep(0.002,0.019,footprint);
+        let close=1.-smoothstep(0.002,0.012,footprint);
         if close>0. {
             let r=mat2x2f(1.38,1.18,-1.18,1.38);
             // A scaled rotation multiplies both the area and the trace
@@ -296,7 +319,7 @@ fn regional(s:Surface,face:vec3f,id:u32,edit:bool,sample_mode:bool)->vec4f{
         // Capillary staining extends outside the optically flat part.
         wet=smoothstep(0.606,0.704,pool);
         damp=smoothstep(0.48,0.64,pool);
-    }else if flight.water.y>0. && abs(p.z-mean_level())<0.8 && !sample_mode {
+    }else if exposure==SHORE && flight.water.y>0. && abs(p.z-mean_level())<0.8 && !sample_mode {
         let porous=select(0.52,0.94,painted || id==13u || id==6u);
         let film=film_at(p,select(porous,0.16,metallic>0.4),patina-a.height*0.19);
         wet=film.x;
@@ -311,10 +334,10 @@ fn regional(s:Surface,face:vec3f,id:u32,edit:bool,sample_mode:bool)->vec4f{
     rough=clamp(mix(rough-0.14*damp,0.096,wet)+0.24*curvature,0.078,0.98);
     let variance=distant*smoothstep(0.43,0.61,rough)*(1.-saturate(metal*8.));
     rough+=max(0.,0.74-rough)*variance;
-    let base=linear_rgb(min(tint,vec3f(1.)))*(1.-damp*0.27)*(1.-wet*0.24);
+    let base=pigment(min(tint,vec3f(1.)))*(1.-damp*0.27)*(1.-wet*0.24);
     var gi=vec3f(0.48,0.56,0.70)+0.23*face.z;
     if !sample_mode {
-        gi=static_bounce(s,face,face)*foot_light(p,face);
+        gi=surface_bounce(s,face,face,deck)*foot_light(p,face);
     }
     gi*=(0.24+0.76*a.ao)*clamp(1.+0.26*(a.height-0.5),0.81,1.11);
     // Narrow members can straddle two dark volume cells while still
@@ -327,7 +350,11 @@ fn regional(s:Surface,face:vec3f,id:u32,edit:bool,sample_mode:bool)->vec4f{
     // inspector still need visibility on the side facing away from the sun.
     var sun=1.;
     if !sample_mode && (leaf || id==23u || is_glass || choices().y==5u || dot(n,flight.sun.xyz)>0.) {
-        sun=surface_shadow(p,face);
+        if deck {
+            sun=deck_shadow(p);
+        }else{
+            sun=surface_shadow(p,face);
+        }
     }
     if sun>0.02 {sun*=1.-occlusion;}
     if !sample_mode {gi+=electric(p+face*0.16);}
@@ -339,7 +366,7 @@ fn regional(s:Surface,face:vec3f,id:u32,edit:bool,sample_mode:bool)->vec4f{
         let light=dot(n,flight.sun.xyz);
         let transmission=saturate(-dot(ray,flight.sun.xyz));
         let wrap=saturate(light*0.68+0.39);
-        let through=0.72*pow(1.-transmission,3.)*saturate(-light)+0.12;
+        let through=0.72*(1.-transmission)*(1.-transmission)*(1.-transmission)*saturate(-light)+0.12;
         lit=base*(gi+flight.key.rgb*(sun*(1.71*wrap+through)));
     }else if is_glass {
         let f=fresnel(dot(-ray,n),vec3f(0.045));
@@ -363,7 +390,12 @@ fn regional(s:Surface,face:vec3f,id:u32,edit:bool,sample_mode:bool)->vec4f{
         if puddles && wet>=0.985 {
             lit=base*(gi+direct);
         }else{
-            lit=shade(p,n,-ray,base,rough,metal,0.,0.,gi,sun);
+            // A broad reflection is easiest to see in shade. Keep the low
+            // cutoff there and on metal. In bright diffuse light the last
+            // percent of the lobe can use the local irradiance instead.
+            let diffuse=dot(base*(direct+gi),vec3f(0.2126,0.7152,0.0722));
+            let probe_min=0.001+0.009*smoothstep(0.02,0.155,diffuse)*(1.-metal);
+            lit=shade_layer(p,n,-ray,base,rough,metal,0.,0.,gi,sun,probe_min);
         }
     }
     if puddles && wet>0.001 && !sample_mode {
@@ -373,26 +405,44 @@ fn regional(s:Surface,face:vec3f,id:u32,edit:bool,sample_mode:bool)->vec4f{
     }
     if id==12u || id==2u {lit+=base*(1.72*abs(flight.ambient.w));}
     if sample_mode {return output_light(lit);}
-    lit+=base*reflected_web(p,face,px,py,d);
+    if exposure==SHORE || exposure==CAUSTICS {lit+=base*reflected_web(p,face,px,py,d);}
     return output_light(mist(lit,ray,d));
 }
 
 
 // These entry points keep the finish constant without forking shading or
 // giving up the inspector's live tint, wear and lighting edits.
-fn fixed_finish(s:Surface,id:u32)->vec4f{
-    return regional(s,distant_normal(s),id,LIVE && flight.finish.w>=0. && id==flight.selected.x,false);
+fn fixed_finish(s:Surface,id:u32,exposure:u32)->vec4f{
+    let edit=LIVE && flight.finish.w>=0. && id==flight.selected.x;
+    let face=select(distant_normal(s),vec3f(0.,0.,1.),exposure==DECK);
+    return regional(s,face,id,edit,false,exposure);
 }
-@fragment fn cement(s:Surface)->@location(0) vec4f{return fixed_finish(s,6u);}
-@fragment fn timber(s:Surface)->@location(0) vec4f{return fixed_finish(s,13u);}
-@fragment fn brick(s:Surface)->@location(0) vec4f{return fixed_finish(s,14u);}
-@fragment fn oxidised(s:Surface)->@location(0) vec4f{return fixed_finish(s,15u);}
-@fragment fn paving(s:Surface)->@location(0) vec4f{return fixed_finish(s,16u);}
-@fragment fn setts(s:Surface)->@location(0) vec4f{return fixed_finish(s,24u);}
-@fragment fn granite(s:Surface)->@location(0) vec4f{return fixed_finish(s,17u);}
-@fragment fn tiles(s:Surface)->@location(0) vec4f{return fixed_finish(s,19u);}
-@fragment fn cladding(s:Surface)->@location(0) vec4f{return fixed_finish(s,22u);}
-@fragment fn glazing(s:Surface)->@location(0) vec4f{return fixed_finish(s,11u);}
+@fragment fn cement(s:Surface)->@location(0) vec4f{return fixed_finish(s,6u,DRY);}
+@fragment fn timber(s:Surface)->@location(0) vec4f{return fixed_finish(s,13u,DRY);}
+@fragment fn brick(s:Surface)->@location(0) vec4f{return fixed_finish(s,14u,DRY);}
+@fragment fn oxidised(s:Surface)->@location(0) vec4f{return fixed_finish(s,15u,DRY);}
+@fragment fn paving(s:Surface)->@location(0) vec4f{return fixed_finish(s,16u,DRY);}
+@fragment fn setts(s:Surface)->@location(0) vec4f{return fixed_finish(s,24u,DRY);}
+@fragment fn granite(s:Surface)->@location(0) vec4f{return fixed_finish(s,17u,DRY);}
+@fragment fn tiles(s:Surface)->@location(0) vec4f{return fixed_finish(s,19u,DRY);}
+@fragment fn cladding(s:Surface)->@location(0) vec4f{return fixed_finish(s,22u,DRY);}
+@fragment fn glazing(s:Surface)->@location(0) vec4f{return fixed_finish(s,11u,DRY);}
+@fragment fn bare_steel(s:Surface)->@location(0) vec4f{return fixed_finish(s,3u,DRY);}
+@fragment fn enamel(s:Surface)->@location(0) vec4f{return fixed_finish(s,4u,DRY);}
+@fragment fn zinc(s:Surface)->@location(0) vec4f{return fixed_finish(s,10u,DRY);}
+@fragment fn rubber(s:Surface)->@location(0) vec4f{return fixed_finish(s,7u,DRY);}
+@fragment fn beam(s:Surface)->@location(0) vec4f{return fixed_finish(s,13u,CAUSTICS);}
+@fragment fn weatherboard(s:Surface)->@location(0) vec4f{return fixed_finish(s,22u,CAUSTICS);}
+@fragment fn quay(s:Surface)->@location(0) vec4f{return fixed_finish(s,6u,SHORE);}
+@fragment fn pier(s:Surface)->@location(0) vec4f{return fixed_finish(s,13u,SHORE);}
+@fragment fn ironwork(s:Surface)->@location(0) vec4f{return fixed_finish(s,15u,SHORE);}
+@fragment fn apron(s:Surface)->@location(0) vec4f{return fixed_finish(s,16u,SHORE);}
+@fragment fn shore_granite(s:Surface)->@location(0) vec4f{return fixed_finish(s,17u,SHORE);}
+@fragment fn boathouse(s:Surface)->@location(0) vec4f{return fixed_finish(s,22u,SHORE);}
+@fragment fn landing(s:Surface)->@location(0) vec4f{return fixed_finish(s,24u,SHORE);}
+@fragment fn level_cement(s:Surface)->@location(0) vec4f{return fixed_finish(s,6u,DECK);}
+@fragment fn level_paving(s:Surface)->@location(0) vec4f{return fixed_finish(s,16u,DECK);}
+@fragment fn level_timber(s:Surface)->@location(0) vec4f{return fixed_finish(s,13u,DECK);}
 
 // A thin sheet in front of actual geometry. Ordinary sealed windows still
 // use the opaque finish, as do the lower-resolution probe captures. Source

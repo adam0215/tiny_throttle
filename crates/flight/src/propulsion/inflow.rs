@@ -1,6 +1,6 @@
 //! Low-order inflow approximations. All factors act on actual rotor thrust,
 //! so walls and neighbouring rotors exert no phantom force with power cut.
-use super::{AIR_DENSITY, Freestyle};
+use super::{AIR_DENSITY, Profile};
 use crate::Fixture;
 use glam::{Vec2, Vec3, Vec4};
 
@@ -14,7 +14,7 @@ pub(super) struct Transport {
 }
 
 impl Transport {
-    pub(super) fn step(&mut self, v: Vec3, force: Vec4, eddies: Vec4) -> Vec4 {
+    pub(super) fn step(&mut self, flight: &Profile, v: Vec3, force: Vec4, eddies: Vec4) -> Vec4 {
         let arriving = self
             .pending
             .get_mut(self.cursor)
@@ -22,10 +22,11 @@ impl Transport {
             .unwrap_or_default();
         let speed2 = v.truncate().length_squared();
         if speed2 > 1. && force.max_element() > 0. {
-            let induced = (force * (4. / (2. * AIR_DENSITY * Freestyle::ROTOR_AREA_M2))).sqrt();
-            let strength = force / (force + Vec4::splat(1.5)) * (Vec4::ONE + eddies * 0.32);
-            let x = Vec2::X * (2. * Freestyle::ARM_X_M);
-            let y = Vec2::Y * (2. * Freestyle::ARM_Y_M);
+            let induced = (force * (4. / (2. * AIR_DENSITY * flight.disc_area_m2()))).sqrt();
+            let strength =
+                force / (force + Vec4::splat(flight.wake_load_n)) * (Vec4::ONE + eddies * 0.32);
+            let x = Vec2::X * (2. * flight.arm_x_m);
+            let y = Vec2::Y * (2. * flight.arm_y_m);
             let [fl, fr, rl, rr] = [Vec4::X, Vec4::Y, Vec4::Z, Vec4::W];
             for (a, b, span) in [
                 (fl, rl, x),
@@ -41,7 +42,7 @@ impl Transport {
                 if ticks >= 31. {
                     continue;
                 }
-                let radius = Freestyle::PROP_RADIUS_M;
+                let radius = flight.prop_radius_m;
                 let miss = span - seconds * v.truncate();
                 let overlap = 1. - miss.length_squared() / (4. * radius * radius);
                 if overlap <= 0. {
@@ -87,13 +88,14 @@ impl Surface {
 
     pub(super) fn inspect(
         &mut self,
+        radius: f32,
         p: Vec3,
         up: Vec3,
         low: Vec3,
         high: Vec3,
         fixture: Option<&Fixture>,
     ) {
-        let range = 4. * Freestyle::PROP_RADIUS_M;
+        let range = 4. * radius;
         let to_bounds = p - p.clamp(low, high);
         if to_bounds.length_squared() >= range * range {
             return;
@@ -121,7 +123,7 @@ impl Surface {
         let axial = (-cosine).max(0.) * (1. - gap / range);
         self.ceiling = self.ceiling.max(axial * axial);
         let side = (1. - 4. * cosine * cosine).max(0.);
-        let rim = ((range - gap) / (range - Freestyle::PROP_RADIUS_M)).min(1.);
+        let rim = ((range - gap) / (range - radius)).min(1.);
         let wall = side * rim * rim;
         if wall > self.wall {
             self.wall = wall;
@@ -133,13 +135,14 @@ impl Surface {
 #[cfg(test)]
 mod tests {
     use super::*;
+    const FIVE: &Profile = crate::Drone::Freestyle.profile();
 
     fn steady(v: Vec3, force: Vec4) -> Vec4 {
         let mut flow = Transport::default();
         for _ in 0..32 {
-            flow.step(v, force, Vec4::ZERO);
+            flow.step(FIVE, v, force, Vec4::ZERO);
         }
-        flow.step(v, force, Vec4::ZERO)
+        flow.step(FIVE, v, force, Vec4::ZERO)
     }
 
     #[test]
@@ -166,7 +169,7 @@ mod tests {
         for tick in 0..8 {
             let load = if tick < 2 { Vec4::X * 2. } else { Vec4::ZERO };
             let eddy = if tick == 0 { Vec4::X } else { -Vec4::X };
-            let factor = flow.step(v, load, eddy);
+            let factor = flow.step(FIVE, v, load, eddy);
             if tick == 5 {
                 // 8.03 m/s induced velocity drops the wake 80 mm in 10 ms.
                 assert!((factor.w - 0.9861).abs() < 0.0001);
@@ -183,10 +186,10 @@ mod tests {
         let mut flow = Transport::default();
         // Front to back at 30 m/s takes 5 ms, between ticks two and three.
         assert_eq!(
-            flow.step(Vec3::X * 30., Vec4::X * 2., Vec4::ZERO),
+            flow.step(FIVE, Vec3::X * 30., Vec4::X * 2., Vec4::ZERO),
             Vec4::ONE
         );
-        let mut coast = || flow.step(Vec3::ZERO, Vec4::ZERO, Vec4::ZERO);
+        let mut coast = || flow.step(FIVE, Vec3::ZERO, Vec4::ZERO, Vec4::ZERO);
         assert_eq!(coast(), Vec4::ONE);
         let first = coast();
         assert!(first.z < 1. && first.x == 1. && first.y == 1. && first.w == 1.);
@@ -201,7 +204,14 @@ mod tests {
         let post = Fixture::new([0.; 3], [2.; 3], [0., 0., 0., 1.], true).ok_or("post")?;
         let mut flow = Surface::default();
         let mut probe = |p| {
-            flow.inspect(p, Vec3::Z, post.min, post.max, Some(&post));
+            flow.inspect(
+                FIVE.prop_radius_m,
+                p,
+                Vec3::Z,
+                post.min,
+                post.max,
+                Some(&post),
+            );
             (flow.draw, flow.lift())
         };
         assert_eq!(probe(Vec3::new(1.04, 1.04, 0.)), (Vec3::ZERO, 1.));

@@ -43,7 +43,12 @@ fn shafts(ray:vec3f,d:f32,base:vec3f)->vec3f{
     let weight=saturate(vec4f(4.*through/max(span.y-span.x,0.001))-vec4f(0.,1.,2.,3.));
     let path=dot(sunlit,weight);
     let forward=saturate(dot(ray,flight.sun.xyz));
-    let phase=0.46+1.52*forward*forward*forward;
+    var phase=0.46+1.52*forward*forward*forward;
+    if place_id()==4. {
+        // Side scatter reads across the dining area. Forward scatter grows
+        // as the pilot turns back towards the garden doors.
+        phase=0.78+0.88*forward*forward;
+    }
     let thickness=flight.dust.w*flight.air.x*flight.volume.w;
     let attenuation=exp(-0.25*thickness*through);
     return base*attenuation+flight.key.rgb*(phase*(1.-exp(-thickness*path)))+flight.ambient.rgb*vec3f(0.18,0.24,0.31)*(1.-attenuation);

@@ -3,6 +3,7 @@
 mod bricks;
 mod charts;
 mod field;
+mod interior;
 mod lamps;
 mod light;
 mod partitions;
@@ -59,7 +60,7 @@ impl fmt::Display for Report {
 }
 
 pub struct Bake {
-    pub(super) lamps: Vec<u32>,
+    pub(super) addresses: Vec<u32>,
     pub(super) reflections: Reflections,
     pub dims: [u32; 3],
     pub floor_size: u32,
@@ -85,6 +86,26 @@ impl Bake {
         let table = self.charts.get(prefix..).unwrap_or_default();
         table.as_chunks().0
     }
+}
+
+// The cache stores brick and face addresses as bytes before the lightmap.
+// Let both shader stages read the packed words directly, with no UNORM
+// round trip. LightIndex in transport.wgsl starts with two table offsets.
+fn addresses(charts: &[u8], cells: usize, receivers: usize, lamps: Vec<u32>) -> Vec<u32> {
+    let count = receivers * 6;
+    let mut index = Vec::with_capacity(2 + count + cells + lamps.len());
+    index.extend(
+        [count, count + cells]
+            .map(|n| u32::try_from(n).unwrap_or_else(|_| unreachable!("bounded chart atlas"))),
+    );
+    let (bricks, faces) = charts.as_chunks::<4>().0.split_at(cells);
+    index.extend(faces.iter().take(count).copied().map(u32::from_le_bytes));
+    // A dense preview can exhaust the descriptor area. Such receivers
+    // must use the volume instead of indexing the next table.
+    index.resize(2 + count, 0);
+    index.extend(bricks.iter().copied().map(u32::from_le_bytes));
+    index.extend(lamps);
+    index
 }
 
 /// Prewarm the same CPU assets as the renderer and verify them from disk.
@@ -210,7 +231,7 @@ fn prepare_fields(
         .collect();
     // A clock-driven scene keeps electric light separate from diffuse daylight.
     // The latter uses one reference sun for every hour, including midnight.
-    let lamps = if clock {
+    let mut lamps = if clock {
         let lamps = lamps::field(grid.volume, &solids);
         solids.retain(|s| !s.lamp);
         lamps
@@ -274,6 +295,10 @@ fn prepare_fields(
     composite.write(b"ground-v1");
     composite.write_u64(floor_key.finish());
     composite.write_u64(material.finish());
+    if scene.place == super::Place::Koket {
+        composite.write(b"interior-planes-v1");
+        composite.write_u64(contacts.finish());
+    }
 
     let count = grid.probes();
     let floor_bytes = grid.pixels() * 4;
@@ -287,6 +312,9 @@ fn prepare_fields(
     // A cached composite already contains the intermediate contact term.
     // Only read that file when the sun or incident light actually changed.
     let floor = stages.resolve(4, composite.finish(), floor_bytes, |stages| {
+        if scene.place == super::Place::Koket {
+            return interior::contacts(grid.floor, &physical);
+        }
         let contact = stages.resolve(3, floor_key.finish(), floor_bytes, |_| {
             field::floor(grid, &solids)
         });
@@ -297,7 +325,7 @@ fn prepare_fields(
     local.write_u64(material.finish());
     local.write_u32(bricks.intervals);
     local.write(bytemuck::bytes_of(&scene.place.starts()));
-    let near_light = stages.resolve(5, local.finish(), bricks.size(), |_| {
+    let mut near_light = stages.resolve(5, local.finish(), bricks.size(), |_| {
         bricks.build(grid, &solids, &irradiance)
     });
     local.write(b"packed-atlas-v5");
@@ -313,6 +341,16 @@ fn prepare_fields(
             charts.build(grid, &irradiance, &direction, &occlusion, &bricks)
         },
     );
+    // Append after cache lookup. Changing lamp positions leaves the daylight
+    // tiles and their persisted addresses intact.
+    let mut brick_dims = bricks.dims;
+    lamps::append(
+        grid.volume.count(),
+        &mut lamps,
+        &mut brick_dims,
+        &mut near_light,
+    );
+    let addresses = addresses(&faces, grid.volume.count(), surfaces.len(), lamps);
     let footprints = if scene.place.water().is_some() {
         contact::atlas(&physical)
     } else {
@@ -328,7 +366,7 @@ fn prepare_fields(
             + near_light.len()
             + faces.len()
             + footprints.len()
-            + lamps.len() * 4,
+            + addresses.len() * 4,
         ..stages.report
     };
     // Rank projected cells by small fittings and luminous gate strips.
@@ -347,13 +385,13 @@ fn prepare_fields(
         })
         .collect();
     Bake {
-        lamps,
+        addresses,
         reflections: Reflections::plan(scene.place, &surfaces),
         footprints,
         shadow_interest,
         dims: [grid.width, grid.width, grid.layers],
         floor_size: grid.floor,
-        brick_dims: bricks.dims,
+        brick_dims,
         bricks: near_light,
         chart_size: charts.size,
         chart_height: charts.height,

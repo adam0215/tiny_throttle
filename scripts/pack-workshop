@@ -1,0 +1,61 @@
+#!/usr/bin/env python3
+"""Pack layer-major workshop texture mip chains for Metal."""
+import argparse
+from pathlib import Path
+import runpy
+import subprocess
+import tempfile
+
+import numpy as np
+from PIL import Image
+
+ROOT = Path(__file__).resolve().parents[1]
+OUT = ROOT / 'src/world/workshop'
+CODEC = runpy.run_path(str(ROOT / 'scripts/pack-surfaces'))
+SIZE = 2048
+
+
+def layers(folder):
+    def photo(source):
+        # Square GPU storage. The projection in bench.wgsl supplies aspect.
+        data = subprocess.check_output(['magick', source, '-resize',
+                                        f'{SIZE}x{SIZE}!', '-depth', '8', 'rgba:-'])
+        pixels = np.frombuffer(data, np.uint8).reshape(SIZE, SIZE, 4)
+        color = pixels.astype(np.float32) / 255.
+        color[..., :3] **= 2.2
+        return color, True
+
+    yield photo(folder / 'garage.png')
+    yield photo(folder / 'mat.png')
+
+    def load(key):
+        with Image.open(folder / f'wood_table_{key}.jpg') as image:
+            if image.size != (SIZE, SIZE):
+                raise ValueError(f'Expected a 2K map for {key}')
+            return np.asarray(image.convert('RGB'), dtype=np.float32) / 255.
+
+    arm = load('arm')
+    yield np.dstack((load('diff') ** 2.2, arm[..., 0])), True
+    yield np.dstack((load('nor_gl')[..., :2], arm[..., 1], load('disp')[..., 0])), False
+    yield photo(OUT / 'labels.svg')
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('folder', type=Path)
+    parser.add_argument('--encoder', default='astcenc')
+    args = parser.parse_args()
+    blocks, fallback = bytearray(), bytearray()
+    with tempfile.TemporaryDirectory() as work:
+        for index, (plane, diffuse) in enumerate(layers(args.folder)):
+            for mip in CODEC['chain'](plane, diffuse):
+                blocks.extend(CODEC['encode'](args.encoder, Path(work), mip))
+                if len(mip) <= 128:
+                    fallback.extend(mip.tobytes())
+            print(f'Layer {index} ready', flush=True)
+    (OUT / 'bench.blocks').write_bytes(blocks)
+    (OUT / 'bench.rgba').write_bytes(fallback)
+
+
+if __name__ == '__main__':
+    main()

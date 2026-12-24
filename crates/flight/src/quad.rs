@@ -3,14 +3,15 @@ use core::time::Duration;
 use glam::{Quat, Vec3};
 
 use crate::{
-    Body, Control, Course, Freestyle, Input, Obstacle, STEP, Tune,
+    Body, Control, Course, Drone, Input, Obstacle, STEP, Tune,
     acro::Controller,
-    contact::{CRASH_MPS, height_over, resolve_course},
+    contact::{height_over, resolve_course},
     propulsion::{Motors, drag_n, rotor_cushion},
 };
 
 #[derive(Clone, Copy, Debug)]
 pub struct Quad {
+    drone: Drone,
     body: Body,
     wind: crate::wind::Wind,
     omega: Vec3,
@@ -26,24 +27,36 @@ pub struct Quad {
 impl Quad {
     /// Level and at rest. X forward, Y left, Z up.
     pub fn new(position: [f32; 3], yaw_radians: f32) -> Self {
+        Self::launch(Drone::default(), position, yaw_radians)
+    }
+
+    pub fn launch(drone: Drone, position: [f32; 3], yaw_radians: f32) -> Self {
         let mut position = Vec3::from_array(position.map(|v| if v.is_finite() { v } else { 0. }));
-        position.z = position.z.max(Freestyle::HEIGHT_TO_GROUND_M);
+        position.z = position.z.max(drone.ground_height_m());
         let orientation = if yaw_radians.is_finite() {
             Quat::from_rotation_z(yaw_radians)
         } else {
             Quat::IDENTITY
         };
 
-        Self::from_body(Body {
-            position,
-            velocity: Vec3::ZERO,
-            orientation,
-        })
+        Self::from_state(
+            drone,
+            Body {
+                position,
+                velocity: Vec3::ZERO,
+                orientation,
+            },
+        )
     }
 
     /// Begin a recording with an existing position, velocity and attitude.
     pub fn from_body(body: Body) -> Self {
+        Self::from_state(Drone::default(), body)
+    }
+
+    pub fn from_state(drone: Drone, body: Body) -> Self {
         Self {
+            drone,
             body,
             wind: crate::wind::Wind::default(),
             omega: Vec3::ZERO,
@@ -62,8 +75,12 @@ impl Quad {
         *self = Self {
             elapsed: self.elapsed,
             wind: self.wind.relocated(),
-            ..Self::new(position, yaw_radians)
+            ..Self::launch(self.drone, position, yaw_radians)
         };
+    }
+
+    pub fn drone(&self) -> Drone {
+        self.drone
     }
 
     pub fn elapsed_s(&self) -> f32 {
@@ -94,9 +111,9 @@ impl Quad {
         self.motors.pack.load.into()
     }
 
-    /// Terminal voltage of the 6S training pack under load.
+    /// Terminal voltage of the fitted battery under load.
     pub fn voltage_v(&self) -> f32 {
-        self.motors.pack.volts()
+        self.motors.pack.volts(&self.drone.profile().battery)
     }
 
     /// Combined current drawn by the motor controllers.
@@ -116,8 +133,9 @@ impl Quad {
         let start = self.body.position;
         let wind = self.wind.sample(start, timestamp, course);
         let local = self.body.orientation.conjugate() * (self.body.velocity - wind);
-        let inertia = Freestyle::INERTIA_KG_M2;
-        let angular_drag = 0.00008 * self.omega * self.omega.abs();
+        let flight = self.drone.profile();
+        let inertia = flight.inertia;
+        let angular_drag = flight.angular_drag * self.omega * self.omega.abs();
         let precession = self.omega.cross(inertia * self.omega);
 
         let (throttle, request) = if self.crashed {
@@ -127,34 +145,35 @@ impl Quad {
                 .pid
                 .command(input, tune, self.omega, self.motors.saturated);
             (
-                tune.collective(input.throttle),
+                tune.collective_for(self.drone, input.throttle),
                 inertia * accel + precession,
             )
         };
         let (force, torque) = self.motors.step(
+            flight,
             throttle,
             request,
             local,
-            rotor_cushion(start, self.body.orientation, course),
+            rotor_cushion(flight, start, self.body.orientation, course),
         );
 
         let angular_accel = inertia.inverse() * (torque - precession - angular_drag);
         let delta = angular_accel * STEP.as_secs_f32();
-        let acceleration = (force + drag_n(local)) / Freestyle::MASS_KG;
-        let old_offset = self.body.orientation * Freestyle::CENTRE_M;
+        let acceleration = (force + drag_n(flight, local)) / flight.mass_kg;
+        let old_offset = self.body.orientation * flight.centre_m;
         self.body.step(Control::from_dynamics(
             acceleration,
             self.omega + delta * 0.5,
         ));
         // Integrate the centre of mass, then return the original frame
         // origin for the camera, collision geometry and launch points.
-        self.body.position += old_offset - self.body.orientation * Freestyle::CENTRE_M;
+        self.body.position += old_offset - self.body.orientation * flight.centre_m;
         self.omega += delta;
-        let contacts = resolve_course(&mut self.body, start, course);
+        let contacts = resolve_course(flight, &mut self.body, start, course);
         self.solid = contacts.solid;
         self.impact = contacts.impact;
         self.water_impact = contacts.water.unwrap_or(0.);
-        self.crashed |= self.impact >= CRASH_MPS || contacts.water.is_some();
+        self.crashed |= self.solid.normal_mps >= flight.crash_mps || contacts.water.is_some();
         if self.crashed && self.impact > 0. {
             self.omega *= 0.9;
         }
@@ -217,15 +236,16 @@ impl Quad {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::GRAVITY;
+    use crate::{Freestyle, GRAVITY};
 
     fn run(quad: &mut Quad, ticks: u32, throttle: f32, axes: Vec3) {
         let input = Input {
             throttle,
             axes: axes.to_array(),
         };
+        let tune = Tune::for_drone(quad.drone());
         for _ in 0..ticks {
-            quad.step(input, &Tune::default(), &[]);
+            quad.step(input, &tune, &[]);
         }
     }
 
@@ -302,6 +322,86 @@ mod tests {
     }
 
     #[test]
+    fn whoop_holds_a_level_punch_on_one_sagging_cell() {
+        let mut quad = Quad::launch(Drone::Whoop, [0., 0., 1.], 0.);
+        assert_eq!(quad.voltage_v(), 4.35);
+        for _ in 0..500 {
+            run(&mut quad, 1, 1., Vec3::ZERO);
+            let rate = Vec3::from_array(quad.body_rates_dps()).length();
+            assert!(rate < 5., "t={} s, rate={rate}", quad.elapsed_s());
+        }
+        assert!(quad.body.velocity.z > 20.);
+        assert!(quad.body.velocity.truncate().length() < 0.1);
+        assert!((3.7..3.95).contains(&quad.voltage_v()));
+        assert!((16.0..21.0).contains(&quad.current_a()));
+
+        run(&mut quad, 500, 0., Vec3::ZERO);
+        assert!(quad.voltage_v() > 4.349);
+        let stamp = quad.elapsed_s();
+        quad.respawn([0.; 3], 0.);
+        assert_eq!(quad.drone(), Drone::Whoop);
+        assert_eq!(quad.elapsed_s(), stamp);
+        assert_eq!(quad.body.position.z, 0.016);
+    }
+
+    #[test]
+    fn scout_retains_flip_power_but_climbs_gently_next_to_the_race_build() {
+        let scout = Drone::Scout;
+        let tune = Tune::for_drone(scout);
+        let hover = tune.collective(tune.throttle_mid);
+        assert!((2.2..2.3).contains(&(1. / hover)));
+        assert!((1.02..1.035).contains(&(tune.collective(0.5) / hover)));
+        let climb = |drone: Drone| {
+            let mut quad = Quad::launch(drone, [0., 0., 1.55], 0.);
+            run(&mut quad, 125, drone.hover_stick(), Vec3::ZERO);
+            run(&mut quad, 250, 1., Vec3::ZERO);
+            quad.body.velocity.z
+        };
+        let speed = climb(scout);
+        assert!((5.0..5.6).contains(&speed));
+        assert!(speed < 0.35 * climb(Drone::Whoop));
+    }
+
+    #[test]
+    fn ducted_models_track_rates_and_stop_at_both_rails() {
+        for drone in [Drone::Whoop, Drone::Scout] {
+            check_rail_tracking(drone);
+        }
+    }
+
+    fn check_rail_tracking(drone: Drone) {
+        for axis in [Vec3::X, Vec3::Y, Vec3::Z] {
+            for throttle in [0., drone.hover_stick(), 0.6, 1.] {
+                let mut quad = Quad::launch(drone, [0., 0., 40.], 0.);
+                let target = Vec3::from_array(Tune::for_drone(quad.drone()).rates) * axis;
+                run(&mut quad, 200, throttle, axis);
+                // A full-power roll crosses the aircraft's own wake.
+                // Bound every transient and the tracking error over 100 ms.
+                let mut mean = Vec3::ZERO;
+                for _ in 0..50 {
+                    run(&mut quad, 1, throttle, axis);
+                    let actual = Vec3::from_array(quad.body_rates_dps());
+                    assert!(
+                        actual.abs_diff_eq(target, 30.),
+                        "{throttle} {actual:?} {target:?}"
+                    );
+                    mean += actual / 50.;
+                }
+                assert!(
+                    mean.abs_diff_eq(target, 8.),
+                    "{throttle} {mean:?} {target:?}"
+                );
+                run(&mut quad, 250, throttle, Vec3::ZERO);
+                assert!(
+                    quad.omega.length() < 0.15,
+                    "{throttle} {axis:?} {:?}",
+                    quad.body_rates_dps()
+                );
+            }
+        }
+    }
+
+    #[test]
     fn release_stops_rotation_without_levelling() {
         let mut quad = Quad::new([0., 0., 40.], 0.);
         run(&mut quad, 50, Freestyle::HOVER_STICK, Vec3::X);
@@ -310,6 +410,21 @@ mod tests {
         assert!(up.y < -0.95, "{up:?}");
         run(&mut quad, 250, Freestyle::HOVER_STICK, Vec3::ZERO);
         assert!(up.abs_diff_eq(quad.body.orientation * Vec3::Z, 0.02));
+    }
+
+    #[test]
+    fn a_counter_height_drop_crashes_the_whoop_but_a_chair_height_drop_does_not() {
+        for (drone, drop_m, crashed) in [
+            (Drone::Whoop, 0.45, false),
+            (Drone::Whoop, 0.90, true),
+            (Drone::Freestyle, 0.90, false),
+        ] {
+            let z = drone.ground_height_m() + drop_m;
+            let mut quad = Quad::launch(drone, [0., 0., z], 0.);
+            run(&mut quad, 300, 0., Vec3::ZERO);
+            assert!((quad.body.position.z - drone.ground_height_m()).abs() < 0.001);
+            assert_eq!(quad.crashed(), crashed, "{drone:?} dropped {drop_m} m");
+        }
     }
 
     #[test]
@@ -346,25 +461,27 @@ mod tests {
 
     #[test]
     fn repeated_saturation_stays_finite_and_within_motor_limits() {
-        let mut quad = Quad::new([0., 0., 1200.], 0.);
-        let tune = Tune {
-            rates: [1500.; 3],
-            ..Tune::default()
-        };
-        for tick in 0..10_000 {
-            let sign = |period| if tick / period % 2 == 0 { 1. } else { -1. };
-            let input = Input {
-                axes: [sign(181), sign(149), sign(213)],
-                throttle: sign(27).max(0.),
+        for &drone in Drone::ALL {
+            let mut quad = Quad::launch(drone, [0., 0., 1200.], 0.);
+            let tune = Tune {
+                rates: [1500.; 3],
+                ..Tune::for_drone(drone)
             };
-            quad.step(input, &tune, &[]);
-            assert!(quad.body.is_finite() && quad.body.orientation.is_normalized());
-            assert!(
-                quad.rpm()
-                    .into_iter()
-                    .all(|rpm| (0. ..=Freestyle::MAX_RPM).contains(&rpm))
-            );
+            for tick in 0..10_000 {
+                let sign = |period| if tick / period % 2 == 0 { 1. } else { -1. };
+                let input = Input {
+                    axes: [sign(181), sign(149), sign(213)],
+                    throttle: sign(27).max(0.),
+                };
+                quad.step(input, &tune, &[]);
+                assert!(quad.body.is_finite() && quad.body.orientation.is_normalized());
+                assert!(
+                    quad.rpm()
+                        .into_iter()
+                        .all(|rpm| (0. ..=drone.max_rpm()).contains(&rpm))
+                );
+            }
+            assert!(!quad.crashed());
         }
-        assert!(!quad.crashed());
     }
 }

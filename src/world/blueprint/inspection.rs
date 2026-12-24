@@ -42,6 +42,8 @@ fn capture_lab() -> Result<(), Box<dyn std::error::Error>> {
             body: Mat4::from_translation(eye - Vec3::X),
             time: 0.,
             rpm: [0.; 4],
+            drone: Default::default(),
+            airflow: [0.; 3],
             wind: [0.; 2],
             splash: None,
         };

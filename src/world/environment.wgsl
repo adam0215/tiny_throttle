@@ -1,18 +1,25 @@
 // Low-frequency radiance captures are deliberately free of the viewing camera
 // and aircraft. All six faces share the same world-space light projection.
 fn capture_diffuse(p:vec3f,n:vec3f,swatch:vec3f) -> vec3f {
-    let sunlight=visibility(p+n*0.024)*saturate(dot(n,flight.sun.xyz));
+    let indoor=place_id()==4.;
+    let sunlight=visibility(p+n*select(0.024,0.003,indoor))*saturate(dot(n,flight.sun.xyz));
     let coord=vec3f(field_uv(p.xy),sqrt(max(0.,p.z)/field_height()));
     let gi=textureSampleLevel(irradiance,linear_filter,coord,0.);
     let b=textureSampleLevel(bent,linear_filter,coord,0.);
     let weight=field_weight(coord.xy)*(1.-smoothstep(0.9,1.,coord.z));
-    let indirect=transport_light(gi,b,n,weight)+electric(p+0.16*n);
-    return swatch*(indirect+flight.key.rgb*(sunlight*1.72));
+    // Narrow brass fittings reflect the same window-lit walls as the pilot.
+    var bounce_light=transport_light(gi,b,n,weight);
+    if indoor {bounce_light=room_light(p,n,bounce_light);}
+    let indirect=bounce_light+electric(p+select(0.16,0.07,indoor)*n);
+    var radiance_rgb=swatch*(indirect+flight.key.rgb*(sunlight*1.72));
+    if indoor {radiance_rgb*=garden_exposure(p);}
+    return radiance_rgb;
 }
 
 @fragment
 fn capture_surface(s: Surface) -> @location(0) vec4f {
     let base=linear_rgb(s.color.rgb);
+    if place_id()==4. && s.color.w==16. && s.point.z<2. {return vec4f(base*3.7,1.);}
     let diffuse=capture_diffuse(s.point,normalize(s.normal),base);
     return vec4f(select(diffuse,mix(diffuse,base*2.7,abs(flight.ambient.w)),s.color.w==2. || s.color.w==16.),1.);
 }
@@ -27,7 +34,8 @@ fn capture_ground(s:Field) -> @location(0) vec4f {
 @fragment
 fn capture_background(s:Background) -> @location(0) vec4f {
     let ray=normalize(s.ray);
-    let env=textureSampleLevel(dome,linear_filter,ray,0.).rgb;
+    var env=textureSampleLevel(dome,linear_filter,ray,0.).rgb;
+    if place_id()==4. {env*=1.+flight.ambient.r*2.7;}
     let sea=select(vec3f(0.026,0.11,0.28),vec3f(0.032,0.121,0.166),regional_scene());
     return vec4f(mix(flight.ambient.rgb*sea,env,smoothstep(-0.15,0.,ray.z)),1.);
 }
@@ -69,14 +77,14 @@ fn prefilter(i:Mip) -> @location(0) vec4f {
     return vec4f(sum/16.,1.);
 }
 
-// Half extents and voxel masks are immutable during normal flight.
+// Half extents and axis masks are immutable during normal flight.
 struct CaptureBox {
     eye:vec4f,
     half_size: vec4f,
 }
 struct ReflectionIndex {
     probes: array<CaptureBox,12>,
-    masks: array<vec4u,864>,
+    masks: array<vec4u,768>,
 }
 @group(0) @binding(18) var<uniform> regions:ReflectionIndex;
 
@@ -97,21 +105,19 @@ fn radiance(p:vec3f,r:vec3f,rough:f32) -> vec3f {
     let lod=clamp(rough*5.7,0.,6.);
     var sum=vec4f(0.);
     if choices().z==2u {
-        let place=vec3f(field_uv(p.xy)*24.,p.z*(6./field_height()));
-        let cell=vec3u(clamp(place,vec3f(0.),vec3f(23.,23.,11.)));
-        let k=cell.x+24u*(cell.y+24u*cell.z);
-        var mask=(regions.masks[k>>3u][(k>>1u)&3u]>>((k&1u)*16u))&4095u;
-        if mask!=0u {
-            let inv_ray=1./max(abs(r),vec3f(1e-5));
-            sum=local_probe(p,r,inv_ray,countTrailingZeros(mask),lod);
+        let uvw=vec3f(field_uv(p.xy),p.z*(0.5/field_height()));
+        let cell=vec3u(clamp(uvw*1024.,vec3f(0.),vec3f(1023.)));
+        let x=regions.masks[cell.x>>2u][cell.x&3u];
+        let y=regions.masks[256u+(cell.y>>2u)][cell.y&3u];
+        let z=regions.masks[512u+(cell.z>>2u)][cell.z&3u];
+        var mask=x&y&z;
+        let inv_ray=1./max(abs(r),vec3f(1e-5));
+        for(var i=0u;i<12u;i++){
+            if mask==0u {break;}
+            sum+=local_probe(p,r,inv_ray,countTrailingZeros(mask),lod);
             mask=mask&(mask-1u);
-            if mask==0u && sum.w>=1. {return sum.rgb;}
-            while mask!=0u {
-                sum+=local_probe(p,r,inv_ray,countTrailingZeros(mask),lod);
-                mask=mask&(mask-1u);
-            }
-            if sum.w>=1. {return sum.rgb/sum.w;}
         }
+        if sum.w>=1. {return sum.rgb/sum.w;}
     }
     return sum.rgb+(1.-sum.w)*textureSampleLevel(local_env,linear_filter,r,0,lod).rgb;
 }

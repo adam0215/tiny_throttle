@@ -22,10 +22,11 @@ impl<T: Default + DeserializeOwned + Serialize + Send + 'static> Store<T> {
         let home = std::env::home_dir().ok_or("Missing home directory")?;
         let dir = home.join("Library/Application Support/Tiny Throttle");
         std::fs::create_dir_all(&dir)?;
-        Self::at(dir.join("pilot.sqlite"))
+        Self::open_at(dir.join("pilot.sqlite"))
     }
 
-    fn at(path: PathBuf) -> Result<(Self, T), Error> {
+    /// Also used to exercise save upgrades in an isolated database.
+    pub fn open_at(path: PathBuf) -> Result<(Self, T), Error> {
         let opened = Instant::now();
         let db = Connection::open(path)?;
         db.execute(
@@ -166,12 +167,12 @@ mod tests {
     #[test]
     fn last_change_wins_on_exit() -> Result<(), Error> {
         let path = std::env::temp_dir().join(format!("tt-{}.sqlite", std::process::id()));
-        let (mut store, _) = Store::<u32>::at(path.clone())?;
+        let (mut store, _) = Store::<u32>::open_at(path.clone())?;
         for i in 1..=100 {
             store.update(i);
         }
         store.finish();
-        let (store, value) = Store::<u32>::at(path.clone())?;
+        let (store, value) = Store::<u32>::open_at(path.clone())?;
         store.finish();
         std::fs::remove_file(path)?;
         assert_eq!(value, 100);
@@ -181,7 +182,7 @@ mod tests {
     #[test]
     fn playtime_accumulates_across_sessions_and_preference_resets() -> Result<(), Error> {
         let path = std::env::temp_dir().join(format!("tt-time-{}.sqlite", std::process::id()));
-        let (mut store, _) = Store::<u32>::at(path.clone())?;
+        let (mut store, _) = Store::<u32>::open_at(path.clone())?;
         assert_eq!(store.previous_playtime, Duration::ZERO);
 
         let db = Connection::open(&path)?;
@@ -194,7 +195,7 @@ mod tests {
         let before_exit = store.playtime();
         store.finish();
 
-        let (store, _) = Store::<u32>::at(path.clone())?;
+        let (store, _) = Store::<u32>::open_at(path.clone())?;
         assert!(store.previous_playtime.as_millis() >= 3_600_000 + before_exit.as_millis());
         store.finish();
         std::fs::remove_file(path)?;

@@ -1,7 +1,8 @@
 //! Parse once, replay fixed ticks, compare observations at segment boundaries.
 use crate::Result;
 use frottle_flight::{
-    Body, Control, Course, Fixture, HeightField, Input, Obstacle, Quad, Tune, WaterCell, WaterField,
+    Body, Control, Course, Drone, Fixture, HeightField, Input, Obstacle, Quad, Tune, WaterCell,
+    WaterField,
 };
 use frottle_frame::{Bounds, Instance, InstanceId};
 use serde::Deserialize;
@@ -115,6 +116,7 @@ impl Water {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Setup {
+    drone: Option<String>,
     rates_dps: Option<[f32; 3]>,
     center_dps: Option<[f32; 3]>,
     expo: Option<[f32; 3]>,
@@ -124,7 +126,11 @@ struct Setup {
 
 impl Setup {
     fn tune(self) -> Result<Tune> {
-        let defaults = Tune::default();
+        let drone = match self.drone {
+            Some(id) => Drone::from_id(&id).ok_or_else(|| format!("unknown drone {id}"))?,
+            None => Drone::default(),
+        };
+        let defaults = Tune::for_drone(drone);
         let tune = Tune {
             rates: self.rates_dps.unwrap_or(defaults.rates),
             center: self.center_dps.unwrap_or(defaults.center),
@@ -431,6 +437,7 @@ fn telemetry(
     (
         "quad",
         json!({
+            "drone": quad.drone().id(),
             "body_rates_dps": quad.body_rates_dps(), "rpm": quad.rpm(),
             "airflow": quad.airflow(), "wind_mps":quad.wind_mps(),
             "rotor_loss":quad.rotor_loss(), "airspeed_mps": quad.airspeed_mps(), "motor_load":quad.motor_load(),
@@ -455,7 +462,7 @@ pub(super) fn run(bytes: &[u8], trace: bool) -> Result<()> {
 
     let mut body = Body::new(scenario.position_m, scenario.velocity_mps).ok_or("invalid spawn")?;
     let tune = scenario.quad.map(Setup::tune).transpose()?;
-    let mut quad = tune.map(|_| Quad::from_body(body));
+    let mut quad = tune.map(|settings| Quad::from_state(settings.drone, body));
     if let Some(wind) = scenario.wind_mps {
         if wind.into_iter().map(|x| x * x).sum::<f32>() > 40. * 40. {
             return Err("mean wind exceeds 40 m/s".into());

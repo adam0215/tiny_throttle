@@ -6,7 +6,8 @@ use frottle_flight::{Freestyle, Input, Quad, Tune};
 #[test]
 fn all_launches_settle_on_the_deck_and_accelerate_into_open_air() {
     let tune = Tune::default();
-    for place in Place::ALL {
+    // The enclosed room has dedicated, furniture-scale launch tests.
+    for place in Place::ALL.into_iter().filter(|p| *p != Place::Koket) {
         let site = TestSite::for_place(place);
         let course = site.course();
         if place != Place::Blueprint {
@@ -90,7 +91,6 @@ fn a_drop_over_each_watercourse_hits_the_displaced_surface() -> Result<(), &'sta
         (Place::Varvet, [-102., -108.], 0.),
         (Place::Appelbacken, [96., 0.], 10.),
         (Place::Skaret, [-59., -9.], 0.),
-        (Place::Solgapet, [4., 0.], 3.65),
     ] {
         let site = TestSite::for_place(place);
         let course = site.course();
@@ -141,7 +141,7 @@ fn a_drop_over_each_watercourse_hits_the_displaced_surface() -> Result<(), &'sta
 
 #[test]
 fn planted_props_follow_the_actual_flight_triangle() -> Result<(), &'static str> {
-    for place in [Place::Appelbacken, Place::Skaret, Place::Solgapet] {
+    for place in [Place::Appelbacken, Place::Skaret, Place::Koket] {
         let site = TestSite::for_place(place);
         let field = site.course().terrain.ok_or("missing ground")?;
         for i in -99_i16..=99 {

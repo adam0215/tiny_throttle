@@ -211,6 +211,8 @@ pub(crate) struct Acoustics {
 impl Acoustics {
     pub(super) fn invalidate(&mut self) {
         self.previous = None;
+        // A new flight through a rewound time must not revive the old splash.
+        self.water = water::Crest::default();
     }
 
     pub(crate) fn listen(
@@ -283,6 +285,8 @@ mod tests {
                 * glam::camera::rh::view::look_to_mat4(eye, forward, Vec3::Z),
             time: 0.,
             rpm: [15_000.; 4],
+            drone: Default::default(),
+            airflow: [0.; 3],
             wind: [0.; 2],
             splash: None,
         }
@@ -302,6 +306,60 @@ mod tests {
         }
         assert!(sample([-56., 18., 7.68]) < 0.3);
         assert!(sample([-88., -9., 12.]) < 0.1);
+    }
+
+    #[test]
+    fn kitchen_returns_are_short_and_the_garden_is_behind_glass() {
+        let site = crate::world::TestSite::for_place(Place::Koket);
+        let v = view(Vec3::new(2.8, -1.76, 1.46), Vec3::NEG_Y);
+        let (hit, surface) = site.course().acoustic_ray(v.eye.into(), [1.8, -6.8, 2.4]);
+        assert!(hit < 1. && surface == ContactMaterial::Glass);
+        let sample = |course, volume| {
+            Acoustics::default().listen(&v, course, Place::Koket, true, volume, 0.)
+        };
+        let room = sample(site.course(), 1.);
+        // Even a full double traversal of the longest axis (9.6 m)
+        // returns before 57 ms. Apertures must not leak garden paths.
+        assert!(room.enclosure() > 0.65, "{room:?}");
+        for tap in room.reflections {
+            assert!((0.0001..0.057).contains(&tap.delay_s), "{tap:?}");
+        }
+        let birds = |f: SoundField| {
+            let [l, r] = f.level(Ambient::Thrush);
+            l.hypot(r)
+        };
+        assert!(birds(room) > 0.005);
+        assert!(birds(room) < 0.25 * birds(sample(Course::default(), 1.)));
+        let muted = sample(site.course(), 0.);
+        assert_eq!(muted.reflections, room.reflections);
+        assert_eq!(muted.level(Ambient::Fridge), [0.; 2]);
+        assert_eq!(birds(muted), 0.);
+    }
+
+    #[test]
+    fn an_abandoned_impact_does_not_sound_after_rewinding() {
+        use frottle_flight::{WaterCell, WaterField};
+        let cells = [WaterCell {
+            depth_m: 2.,
+            ..WaterCell::default()
+        }; 4];
+        let course = Course {
+            water: WaterField::new(&cells, 2, 40., 0.),
+            ..Course::default()
+        };
+        let mut v = view(Vec3::Z, Vec3::X);
+        let mut ear = Acoustics::default();
+        let splash = |ear: &mut Acoustics, v: &View, impact| {
+            ear.listen(v, course, Place::Skaret, true, 1., impact)
+                .level(Ambient::Splash)
+        };
+        v.time = 3.;
+        assert_ne!(splash(&mut ear, &v, 7.), [0.; 2]);
+        ear.invalidate();
+        v.time = 2.8;
+        assert_eq!(splash(&mut ear, &v, 0.), [0.; 2]);
+        v.time = 3.1;
+        assert_eq!(splash(&mut ear, &v, 0.), [0.; 2]);
     }
 
     #[test]

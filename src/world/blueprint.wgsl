@@ -43,7 +43,7 @@ fn choices()->vec4u {
 
 fn place_id()->f32{return select(PLACE,flight.location.x,LIVE);}
 fn regional_scene()->bool{return place_id()>0.;}
-fn wet_deck()->bool{return select(WET_DECK,flight.water.w> -90.,LIVE);}
+fn wet_deck()->bool{return select(WET_DECK,flight.water.y>0. && flight.water.w> -90.,LIVE);}
 fn softness()->f32{return select(flight.air.z,1.,UNIT_SOFTNESS);}
 
 fn display(color: vec3f) -> vec4f {
@@ -137,7 +137,17 @@ fn assemble(i: Instance) -> Surface {
 
     let size = vec3f(length(m[0]),length(m[1]),length(m[2]));
     let local = position(i,size);
-    let p = m * vec4f(local,1.);
+    var p = m * vec4f(local,1.);
+    // PLACE is constant in flight. Only the kitchen keeps the imported
+    // stem path. The pot, vase and roots never carry the flex tag.
+    if place_id()==4. && i.bevel.z==12. {
+        let jet=rotor_jet(p);
+        if jet.z>0. {
+            let load=jet.z*(1.-smoothstep(0.13,0.71,length(jet.xy)));
+            let flutter=0.9+0.1*sin(27.*flight.location.y+dot(p,vec3f(13.,-23.,17.)));
+            p+=i.bevel.x*flutter*load*vec3f(jet.xy*1.7,-0.73);
+        }
+    }
     let n = m * vec4f(i.normal / select(size*size,size,i.bevel.w>0.5 && i.bevel.w<1.5),0.);
     let clip = flight.vp * vec4f(p,1.);
     // Imported proxies already carry transferred normals. Rounding the edges
@@ -166,9 +176,25 @@ fn mesh(i:Instance)->Surface {
 fn lit_mesh(i:Instance)->Surface {
     var s=assemble(i);
     // mesh::Instance classifies the actual chart records at each rebake.
-    // LOD inspection deliberately bypasses the lightmaps.
+    // Collision inspection deliberately bypasses the lightmaps.
     if regional_scene() && choices().x!=1u && ((i.id&0x40000000u)==0u || choices().y==7u) {
         s.ambient=bounce(s.point+0.12*s.normal,s.normal);
+    }
+    return s;
+}
+
+// Level tops use the same +Z chart across both triangles. Its coordinates
+// are affine in local XY, so interpolation avoids a dependent address read
+// per pixel. A missing chart still uses the normal volume-lighting path.
+@vertex
+fn level_mesh(i:Instance)->Surface {
+    var s=assemble(i);
+    let desc=chart_descriptor(s,5u);
+    if desc==0u {
+        s.id=receiver_id(s)|0x80000000u;
+        s.ambient=bounce(s.point+0.12*s.normal,s.normal);
+    }else{
+        s.ambient=chart_coordinates(desc,s.local.xy);
     }
     return s;
 }
@@ -200,7 +226,8 @@ fn room_mist(ray:vec3f,d:f32)->f32{
 }
 
 fn airlight(ray:vec3f)->vec3f{
-    let gold=(1.-smoothstep(0.08,0.58,flight.solar.z))*(1.-flight.solar.w)*(0.13+0.87*pow(saturate(dot(ray,flight.solar.xyz)),2.));
+    let cosine=saturate(dot(ray,flight.solar.xyz));
+    let gold=(1.-smoothstep(0.08,0.58,flight.solar.z))*(1.-flight.solar.w)*(0.13+0.87*cosine*cosine);
     return flight.ambient.rgb*mix(vec3f(0.53,0.68,0.84),vec3f(1.18,0.72,0.42),gold);
 }
 
@@ -210,6 +237,7 @@ fn mist(color:vec3f,ray:vec3f,d:f32)->vec3f{
     var haze=airlight(ray);
     if regional_scene() {
         var transmitted=mix(color,haze,room_mist(ray,d));
+        if place_id()==4. {transmitted*=garden_exposure(flight.eye_showcase.xyz+ray*d);}
         if flight.dust.w*flight.volume.w>0. {
             transmitted=shafts(ray,d,transmitted);
         }
@@ -244,7 +272,7 @@ fn paint(s:Surface)->@location(0) vec4f{
     let id=select(material,flight.selected.x,sample_mode);
     let edit=flight.finish.w>=0. && id==flight.selected.x;
     if (sample_mode && id>=13u) || (!sample_mode && regional_scene()) {
-        return regional(s,face_n,min(id,25u),edit,sample_mode);
+        return regional(s,face_n,min(id,25u),edit,sample_mode,SHORE);
     }
     let params=flight.palette[min(id,12u)];
     let glass=id==11u;
@@ -549,7 +577,8 @@ fn landscape(i:Background) -> @location(0) vec4f {
             // The halo is in the captured radiance. Keep only the 0.53°
             // solar disc analytic so it stays sharp through a camera roll.
             let disc=1.-smoothstep(0.0038,0.0055,delta);
-            return output_light(sky+flight.key.rgb*(12.*disc));
+            let gain=select(1.,1.+flight.ambient.r*2.7,place_id()==4.);
+            return output_light(sky*gain+flight.key.rgb*(12.*disc));
         }
         return output_light(sky+flight.key.rgb*(10.*(1.-smoothstep(0.008,0.010,delta))+0.79*exp(-26.*delta)));
     }

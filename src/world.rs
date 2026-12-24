@@ -4,6 +4,7 @@ mod bloom;
 mod daylight;
 pub use daylight::TimeOfDay;
 mod decals;
+mod drift;
 mod environment;
 mod haze;
 mod land;
@@ -17,13 +18,19 @@ mod spray;
 mod surfaces;
 mod terrain;
 mod water;
+mod workshop;
 pub use settings::{BakeStats, StudioSettings};
+pub use workshop::Workshop;
 mod blueprint;
 mod mesh;
 
 use bytemuck::{Pod, Zeroable};
+use frottle_flight::Drone;
 use glam::{Mat4, Vec3};
-use mesh::{Geometry, model::Craft};
+use mesh::{
+    Geometry,
+    model::{Craft, Fleet},
+};
 use std::cell::Cell;
 use std::f32::consts::TAU;
 use wgpu::util::DeviceExt;
@@ -50,9 +57,10 @@ shader_files!(
     "atmosphere.wgsl",
     "environment.wgsl",
     "craft.wgsl",
+    "bench_craft.wgsl",
     "materials.wgsl",
     "terrain.wgsl",
-    "sandstone.wgsl",
+    "interior.wgsl",
     "bloom.wgsl",
     "penumbra.wgsl",
     "regional.wgsl",
@@ -60,12 +68,14 @@ shader_files!(
     "foliage.wgsl",
     "meadow.wgsl",
     "spray.wgsl",
+    "drift.wgsl",
     "water.wgsl",
     "haze.wgsl",
     "decals.wgsl"
 );
 
 pub struct View {
+    pub drone: Drone,
     pub showcase: bool,
     pub fpv: bool,
     pub vp: Mat4,
@@ -73,6 +83,7 @@ pub struct View {
     pub body: Mat4,
     pub time: f32,
     pub rpm: [f32; 4],
+    pub airflow: [f32; 3],
     pub wind: [f32; 2],
     pub splash: Option<Splash>,
 }
@@ -129,17 +140,34 @@ struct Uniforms {
 // by time since launch would make every throttle change teleport the blades.
 #[derive(Clone, Copy, Default)]
 struct Rotors {
+    drone: Drone,
     time: f32,
     phase: [f32; 4],
+    rpm: [f32; 4],
 }
 
 impl Rotors {
-    fn advance(mut self, time: f32, rpm: [f32; 4]) -> Self {
-        let dt = (time - self.time).max(0.);
-        for (phase, speed) in self.phase.iter_mut().zip(rpm) {
-            *phase = (*phase + dt * speed * (TAU / 60.)) % TAU;
+    fn advance(mut self, drone: Drone, time: f32, rpm: [f32; 4]) -> Self {
+        if drone != self.drone || time == 0. {
+            return Self {
+                drone,
+                time,
+                rpm,
+                phase: [0.; 4],
+            };
+        }
+        let dt = time - self.time;
+        if dt == 0. {
+            return self;
+        }
+        // The later sample supplies the speed in both directions. Undoing
+        // the interval then cancels the spin, even during acceleration.
+        let speeds = if dt < 0. { self.rpm } else { rpm };
+        for (phase, speed) in self.phase.iter_mut().zip(speeds) {
+            *phase = (*phase + dt * speed * (TAU / 60.)).rem_euclid(TAU);
         }
         self.time = time;
+        self.rpm = rpm;
         self
     }
 }
@@ -169,10 +197,12 @@ pub struct World {
     settings: StudioSettings,
     stats: BakeStats,
     quality: bake_data::Quality,
-    craft: Craft,
+    fleet: Fleet,
     aircraft: wgpu::RenderPipeline,
+    bench_aircraft: wgpu::RenderPipeline,
     cast: wgpu::RenderPipeline,
-    needs_shadow: Cell<bool>,
+    key_caster: wgpu::BindGroup,
+    key_drone: Cell<Option<Drone>>,
     depth: wgpu::TextureView,
     color: wgpu::TextureView,
     glow: bloom::Chain,
@@ -189,6 +219,7 @@ pub struct World {
     cover: Option<meadow::Meadow>,
     ocean: wgpu::RenderPipeline,
     spray: wgpu::RenderPipeline,
+    drift: drift::Drift,
     lighting: Uniforms,
     rotors: Cell<Rotors>,
     eye: Cell<haze::Eye>,
@@ -325,9 +356,8 @@ impl World {
         let hdr = bloom::format(device);
         let pass = |v, f| pipeline(device, &shader, v, Some((f, hdr)), Some(&shared));
         let aircraft = pass("craft", "finish");
+        let bench_aircraft = pipeline(device, &shader, "craft", Some(("bench_finish", hdr)), None);
         let solid = pass("lit_mesh", "paint");
-        let finishes = (fixed.is_none() || settings.place != Place::Blueprint)
-            .then(|| mesh::FINISHES.map(|(_, name)| pass("lit_mesh", name)));
         let foliage = pass("branch", "foliage");
         let panes = [pass("mesh", "inside_pane"), pass("mesh", "outside_pane")];
         let horizon = pass("screen", "landscape");
@@ -336,30 +366,29 @@ impl World {
         let grass = pass("meadow", "grass");
         let ocean = pass("ocean", "sea_surface");
         let spray = pass("eject", "spray");
+        let floating = pass("drift", "airborne");
         let cast = pipeline(device, &shader, "cast_key", None, None);
         let cast_sun = pipeline(device, &shader, "cast_sun", None, None);
         let (scene, baked, (detail, hit), wear, placements, site, seeds, patches) = assets.finish();
         let cover = seeds.upload(device);
+        let drift = drift::Drift::new(device, floating, &scene.batch);
 
-        let collisions = Geometry::upload(device, scene.collision_batch());
+        let collisions = Geometry::upload(device, scene.collision_batch(), None);
         let mut sample = mesh::Batch::default();
         sample.sphere(Vec3::ZERO, Vec3::splat(1.2), [0.8; 4]);
         sample.block(Vec3::new(0., 0., -0.66), Vec3::new(2.6, 2.6, 0.1), [0.8; 4]);
-        let swatch = Geometry::upload(device, sample);
+        let swatch = Geometry::upload(device, sample, None);
         let decals = decals::upload(device, queue, &wear);
-        let geometry = Geometry::upload(device, scene.batch);
+        let geometry = Geometry::upload(device, scene.batch, Some(site.place));
+        let finishes = (fixed.is_none() || settings.place != Place::Blueprint)
+            .then(|| geometry.finishes(&solid, fixed.is_none(), pass));
         let mut lighting = Uniforms {
             sun: [0., 0., 1., f32::from(format.has_srgb_suffix())],
             probes: settings.place.probes(),
             location: [settings.place as u8 as f32, 0., 0., 0.],
             lamps: blueprint::LAMPS,
             palette: settings.palette(),
-            prop: [
-                1.,
-                frottle_flight::Freestyle::PROP_RADIUS_M * 1000.,
-                f32::from(frottle_flight::Freestyle::CELLS),
-                f32::from(frottle_flight::Freestyle::CAPACITY_MAH),
-            ],
+            prop: [1., 0., 0., 0.],
             ..Uniforms::zeroed()
         };
         if let Some(old) = previous {
@@ -373,14 +402,9 @@ impl World {
             contents: bytemuck::bytes_of(&lighting),
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
-        let caster = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("Moving shadow"),
-            layout: &cast_sun.get_bind_group_layout(0),
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: uniform.as_entire_binding(),
-            }],
-        });
+        let binding = [(0, uniform.as_entire_binding())];
+        let caster = environment::group(device, &cast_sun, &binding);
+        let key_caster = environment::group(device, &cast, &binding);
         let shadow = |size| {
             texture(
                 device,
@@ -396,8 +420,13 @@ impl World {
             haze: None,
             land: patches.map(|p| p.upload(device)),
             terrain: terrain::Terrain::new(device, lighting, settings.place),
-            scans: (fixed.is_none() || settings.place != Place::Blueprint)
-                .then(|| scans::upload(device, queue)),
+            scans: (fixed.is_none() || settings.place != Place::Blueprint).then(|| {
+                scans::upload(
+                    device,
+                    queue,
+                    fixed.is_none() || settings.place == Place::Koket,
+                )
+            }),
             swatch_data: None,
             decals,
             tiles: environment::runway(device, queue, &shader, &uniform),
@@ -441,12 +470,14 @@ impl World {
             quality,
             settings,
             stats,
-            craft: Craft::new(device, &Model::freestyle()),
+            fleet: Fleet::new(device),
             aircraft,
+            bench_aircraft,
             cast,
+            key_caster,
             cast_sun,
             caster,
-            needs_shadow: Cell::new(true),
+            key_drone: Cell::new(None),
             lighting,
             rotors: Cell::default(),
             eye: Cell::default(),
@@ -460,6 +491,7 @@ impl World {
             cover,
             ocean,
             spray,
+            drift,
             horizon,
             depth: frame_attachment(device, width, height, wgpu::TextureFormat::Depth32Float),
             color: frame_attachment(device, width, height, hdr),
@@ -496,7 +528,7 @@ impl World {
         if let Some(error) = pollster::block_on(scope.pop()) {
             return Err(error.to_string());
         }
-        std::mem::swap(&mut self.craft, &mut next.craft);
+        std::mem::swap(&mut self.fleet, &mut next.fleet);
         *self = next;
         Ok(())
     }
@@ -624,9 +656,10 @@ impl World {
             self.maps.land = land::Patches::bake(&self.site).map(|p| p.upload(device));
             self.lighting.location[0] = f32::from(self.settings.place as u8);
             self.placements = placements.to_vec();
-            self.collisions = Geometry::upload(device, scene.collision_batch());
+            self.collisions = Geometry::upload(device, scene.collision_batch(), None);
             self.maps.decals = decals::atlas(device, queue, &scene);
-            self.maps.scene = Geometry::upload(device, scene.batch);
+            self.drift.replant(&scene.batch);
+            self.maps.scene = Geometry::upload(device, scene.batch, Some(self.site.place));
             self.obstacles = scene.obstacles;
         }
         self.quality = quality;
@@ -666,14 +699,49 @@ impl World {
         &self.obstacles
     }
 
-    /// Only model edits need a new batch. Scenery and its baked shadows stay fixed.
-    pub fn set_model(&mut self, device: &wgpu::Device, model: &Model) {
-        self.craft = Craft::new(device, model);
-        self.needs_shadow.set(true);
+    /// Validate the complete Studio edit before replacing the previous models.
+    pub fn reload_models(
+        &mut self,
+        device: &wgpu::Device,
+        data: &[u8],
+    ) -> Result<(), &'static str> {
+        self.fleet.reload(device, data)?;
+        self.key_drone.set(None);
+        Ok(())
     }
 
     pub fn set_prop_scale(&mut self, scale: f32) {
         self.lighting.prop[0] = scale;
+    }
+
+    fn craft(&self, drone: Drone) -> &Craft {
+        self.fleet.get(drone)
+    }
+
+    fn prop(&self, drone: Drone) -> [f32; 4] {
+        [
+            self.lighting.prop[0],
+            drone.prop_radius_m() * 1000.,
+            f32::from(drone.cells()),
+            f32::from(drone.capacity_mah()),
+        ]
+    }
+
+    // The Studio key light is fixed relative to the frame. Orbiting, changing
+    // the diameter and advancing the rotors all reuse the same shadow map.
+    fn cast_key(&self, encoder: &mut wgpu::CommandEncoder, drone: Drone) {
+        let key = Some(drone);
+        if self.key_drone.replace(key) == key {
+            return;
+        }
+        let mut shadows = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("Aircraft self-shadow"),
+            depth_stencil_attachment: Some(Depth::Shadow.attachment(&self.maps.key)),
+            ..Default::default()
+        });
+        shadows.set_pipeline(&self.cast);
+        shadows.set_bind_group(0, &self.key_caster, &[]);
+        self.craft(drone).draw(&mut shadows, false);
     }
 
     pub fn draw(
@@ -683,9 +751,21 @@ impl World {
         target: &wgpu::TextureView,
         view: &View,
     ) {
-        let rotors = self.rotors.get().advance(view.time, view.rpm);
+        drop(self.draw_frame(queue, encoder, target, view));
+    }
+
+    /// Leave the final colour pass open so the host can draw HUD sprites
+    /// before Metal stores the tile. The scene-only profiler omits this pass.
+    pub fn draw_frame<'a>(
+        &self,
+        queue: &wgpu::Queue,
+        encoder: &'a mut wgpu::CommandEncoder,
+        target: &wgpu::TextureView,
+        view: &View,
+    ) -> Option<wgpu::RenderPass<'a>> {
+        let rotors = self.rotors.get().advance(view.drone, view.time, view.rpm);
         self.rotors.set(rotors);
-        self.render(queue, encoder, target, view, rotors.phase, None);
+        self.render(queue, encoder, target, view, rotors.phase, None)
     }
 
     /// The inspector owns the rotor angle and reserves part of the window for Rune.
@@ -698,18 +778,18 @@ impl World {
         phase: f32,
         viewport: [f32; 2],
     ) {
-        self.render(queue, encoder, target, view, [phase; 4], Some(viewport));
+        drop(self.render(queue, encoder, target, view, [phase; 4], Some(viewport)));
     }
 
-    fn render(
+    fn render<'a>(
         &self,
         queue: &wgpu::Queue,
-        encoder: &mut wgpu::CommandEncoder,
+        encoder: &'a mut wgpu::CommandEncoder,
         target: &wgpu::TextureView,
         view: &View,
         phase: [f32; 4],
         viewport: Option<[f32; 2]>,
-    ) {
+    ) -> Option<wgpu::RenderPass<'a>> {
         let studio = viewport.is_some() && view.showcase;
         let rays = if studio {
             Mat4::IDENTITY
@@ -721,6 +801,7 @@ impl World {
         self.eye.set(eye);
         let mut key = self.lighting.key;
         key[3] *= 1. + 0.77 * cover;
+        let mut frustum = view.frustum();
         let mut volume = self.lighting.volume;
         let centre = Vec3::from_array(
             self.lighting
@@ -729,13 +810,18 @@ impl World {
                 .copied()
                 .unwrap_or_default(),
         );
-        let delta = (view.eye - centre).abs()
-            - Vec3::from_array(volume.first_chunk::<3>().copied().unwrap_or_default());
+        let half = Vec3::from_array(volume.first_chunk::<3>().copied().unwrap_or_default());
+        let delta = (view.eye - centre).abs() - half;
         volume[3] = (1. - delta.max_element().max(0.) / 42.).clamp(0., 1.);
+        // The dust has finite extent. Avoid the light integral and its
+        // per-pixel lookup on the far side of the hangar or above the coast.
         if view.showcase
             || self.settings.debug != 0
             || self.settings.mode == 1
             || self.profile_mask & 1 == 0
+            || self.lighting.dust[3] == 0.
+            || frottle_frame::Bounds::new((centre - half).into(), (centre + half).into())
+                .is_some_and(|bounds| !frustum.intersects(bounds))
         {
             volume[3] = 0.;
         }
@@ -744,6 +830,9 @@ impl World {
             .water
             .as_ref()
             .map_or(-1., |w| w.coverage.weight(view, rays));
+        let [[arm_x, arm_y, _], ..] = view.drone.motor_centres_m();
+        let craft = self.craft(view.drone);
+        let jet = drift::Jet::from_view(view);
         let uniforms = Uniforms {
             key,
             volume,
@@ -764,26 +853,19 @@ impl World {
             effects: [
                 self.settings.bloom,
                 f32::from(self.profile_mask & 16 != 0),
-                frottle_flight::Freestyle::ARM_X_M,
-                frottle_flight::Freestyle::ARM_Y_M,
+                arm_x,
+                arm_y,
             ],
+            prop: self.prop(view.drone),
             rpm: view.rpm,
-            wind: [view.wind[0], view.wind[1], 0., 0.],
+            wind: jet.uniform(view.wind),
             splash: view
                 .splash
                 .map_or([[0.; 4]; 3], |hit| hit.parameters(view.time)),
             ..self.lighting
         };
-        // The studio key light is fixed relative to the frame. Orbiting, changing
-        // the diameter and advancing the rotors all reuse the same shadow map.
-        if view.showcase && self.needs_shadow.replace(false) {
-            let mut shadows = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("Aircraft self-shadow"),
-                depth_stencil_attachment: Some(Depth::Shadow.attachment(&self.maps.key)),
-                ..Default::default()
-            });
-            shadows.set_pipeline(&self.cast);
-            self.craft.draw(&mut shadows, false);
+        if view.showcase {
+            self.cast_key(encoder, view.drone);
         }
         queue.write_buffer(&self.maps.uniform, 0, bytemuck::bytes_of(&uniforms));
         if !view.showcase && self.settings.mode == 0 && self.profile_mask & 4 != 0 {
@@ -795,7 +877,7 @@ impl World {
             });
             shadows.set_pipeline(&self.cast_sun);
             shadows.set_bind_group(0, &self.caster, &[]);
-            self.craft.draw(&mut shadows, false);
+            craft.draw(&mut shadows, false);
         }
         if volume[3] > 0.
             && self.lighting.dust[3] > 0.
@@ -838,7 +920,6 @@ impl World {
         }
         // Geometry, ground and vegetation share one conservative visibility
         // mask. A profiling pass without walls must also omit their coverage.
-        let mut frustum = view.frustum();
         let mut glass = None;
         if !view.showcase && self.profile_mask & 1 != 0 {
             pass.set_pipeline(&self.solid);
@@ -894,12 +975,23 @@ impl World {
         if self.settings.mode == 0 && self.profile_mask & 4 != 0 {
             pass.set_pipeline(&self.aircraft);
             pass.set_bind_group(0, &self.data, &[]);
-            self.craft.draw(&mut pass, view.fpv && !view.showcase);
+            craft.draw(&mut pass, view.fpv && !view.showcase);
         }
         if scenery && uniforms.splash[1][3] > 0. && uniforms.splash[0][3] < 0.93 {
             pass.set_pipeline(&self.spray);
             pass.set_bind_group(0, &self.data, &[]);
             pass.draw(0..6, 0..96);
+        }
+        const OMIT_DRIFT: u8 = 64;
+        if scenery && self.profile_mask & (1 | OMIT_DRIFT) == 1 {
+            self.drift.draw(
+                &mut pass,
+                queue,
+                &self.data,
+                view,
+                jet,
+                (self.site.place, self.course()),
+            );
         }
         if let Some(range) = glass {
             pass.set_bind_group(0, &self.data, &[]);
@@ -907,7 +999,7 @@ impl World {
         }
         drop(pass);
         if self.profile_mask & 32 != 0 {
-            return;
+            return None;
         }
         let enabled = !view.showcase && self.settings.debug == 0 && self.settings.bloom > 0.;
         let stamps = if self.profile_mask == 7 {
@@ -915,7 +1007,7 @@ impl World {
         } else {
             None
         };
-        self.glow.encode(encoder, target, enabled, stamps);
+        Some(self.glow.encode(encoder, target, enabled, stamps))
     }
 }
 
@@ -1016,16 +1108,17 @@ fn pipeline(
         Depth::Camera
     };
     let screen = matches!(vertex, "screen" | "reduce");
-    let capture = fragment.is_some() && layout.is_none();
+    let capture = fragment.is_some() && layout.is_none() && vertex != "craft";
     let buffers = mesh::layouts();
     let aircraft = matches!(vertex, "craft" | "cast_key" | "cast_sun");
     let inside = matches!(fragment, Some(("inside_pane", _)));
-    let spray = vertex == "eject";
+    let spray = matches!(vertex, "eject" | "drift");
     let pane = inside || matches!(fragment, Some(("outside_pane", _)));
     let parts = [Some(mesh::model::layout())];
     let hills = [Some(terrain::layout())];
     let earth = [Some(land::layout())];
     let vegetation = [Some(meadow::layout())];
+    let floating = [Some(drift::layout())];
     let targets = [fragment.map(|(_, format)| wgpu::ColorTargetState {
         format,
         blend: (aircraft || pane || spray).then_some(wgpu::BlendState::ALPHA_BLENDING),
@@ -1038,12 +1131,11 @@ fn pipeline(
             module: shader,
             entry_point: Some(vertex),
             compilation_options: Default::default(),
-            buffers: if screen || spray || vertex == "ocean" {
+            buffers: if vertex == "drift" {
+                &floating
+            } else if screen || spray || vertex == "ocean" {
                 &[]
-            } else if matches!(
-                vertex,
-                "relief" | "capture_relief" | "hill_shadow" | "relief_mirror"
-            ) {
+            } else if matches!(vertex, "relief" | "hill_shadow" | "relief_mirror") {
                 &earth
             } else if vertex == "ridge" {
                 &hills
@@ -1056,7 +1148,7 @@ fn pipeline(
             },
         },
         primitive: wgpu::PrimitiveState {
-            cull_mode: (!matches!(vertex, "ridge" | "meadow" | "eject")).then_some(
+            cull_mode: (!matches!(vertex, "ridge" | "meadow") && !spray).then_some(
                 if inside || capture && !screen {
                     wgpu::Face::Front
                 } else {
@@ -1139,6 +1231,8 @@ fn render_offscreen() -> Result<(), Box<dyn std::error::Error>> {
         body: Mat4::from_translation(Vec3::Z),
         time: 1.,
         rpm: [8500.; 4],
+        drone: Default::default(),
+        airflow: [0.; 3],
         wind: [0.; 2],
         splash: None,
     };
@@ -1149,11 +1243,15 @@ fn render_offscreen() -> Result<(), Box<dyn std::error::Error>> {
 
 #[cfg(test)]
 #[test]
-fn accelerating_rotors_do_not_move_while_paused() {
-    let start = Rotors::default().advance(10., [0.; 4]);
-    let tick = start.advance(10.25, [60., 120., 180., 240.]);
-    let paused = tick.advance(10.25, [9600.; 4]);
+fn accelerating_rotors_pause_and_rewind_with_the_flight_clock() {
+    let drone = Drone::Freestyle;
+    let start = Rotors::default().advance(drone, 10., [0.; 4]);
+    let tick = start.advance(drone, 10.25, [60., 120., 180., 240.]);
+    let paused = tick.advance(drone, 10.25, [9600.; 4]);
     assert_eq!(paused.phase, tick.phase);
+    let back = paused.advance(drone, 10., [0.; 4]);
+    assert!(back.phase.iter().all(|phase| phase.sin().abs() < 1e-5));
+    assert_eq!(tick.advance(Drone::Whoop, 10.25, [0.; 4]).phase, [0.; 4]);
     let [a, b, c, d] = tick.phase;
     for (phase, turns) in [(a, 0.25), (b, 0.5), (c, 0.75), (d, 1.)] {
         assert!((phase - turns * TAU).sin().abs() < 1e-5);

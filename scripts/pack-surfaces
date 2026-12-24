@@ -16,8 +16,8 @@ NAMES = (
     "weathered_brown_planks", "brick_wall_02", "rusty_metal_02", "asphalt_02",
     "rock_face_03", "leafy_grass", "roof_tiles", "rough_plaster_broken",
     "brown_mud_leaves_01", "cobblestone_floor_05", "concrete_floor_02", "forrest_ground_01",
-    "red_sand", "cliff_side",
 )
+INTERIOR = ("oak_veneer_01", "white_marble", "rough_linen")
 KTX = struct.Struct("<12s14I")
 MAGIC = b"\xabKTX 11\xbb\r\n\x1a\n"
 
@@ -41,10 +41,19 @@ def maps(folder, name, key):
         source = folder / f'{name}_{channel}.jpg'
         key.update(source.read_bytes())
         with Image.open(source) as image:
+            if name == 'rough_linen' and image.size == (1024, 1026):
+                # The scan's extra two rows span a full tile. Keep both edges.
+                image = image.resize((1024, 1024), Image.Resampling.LANCZOS)
             if image.size != (1024, 1024):
                 raise ValueError(f'Need 1k input for {source}')
             return np.asarray(image.convert('RGB'), dtype=np.float32) / 255.
-    albedo, normal, arm, disp = (read(channel) for channel in ('diff', 'nor_gl', 'arm', 'disp'))
+    albedo, arm = read('diff'), read('arm')
+    if name == 'white_marble':
+        # A polished slab has colour and roughness variation but no relief.
+        neutral = np.full_like(arm, 0.5)
+        return (np.dstack((albedo ** 2.2, arm[..., 0])),
+                np.dstack((neutral[..., :2], arm[..., 1], neutral[..., 0])))
+    normal, disp = read('nor_gl'), read('disp')
     height = disp[..., :1]
     # Normalize scan ranges before block encoding. A fixed per-material depth
     # in metres is applied in the shader. Block precision is most valuable
@@ -88,13 +97,15 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('folder', type=Path)
     parser.add_argument('--encoder', default='astcenc')
+    parser.add_argument('--interior', action='store_true',
+                        help='Pack the additional oak, marble and linen maps for Köket')
     args = parser.parse_args()
     target = ROOT / 'target/surface-cache'
     target.mkdir(parents=True, exist_ok=True)
     version = subprocess.check_output([args.encoder, '-version']).splitlines()[0]
     outputs = [bytearray(), bytearray()]
     with tempfile.TemporaryDirectory(dir=target) as scratch:
-        for name in NAMES:
+        for name in (INTERIOR if args.interior else NAMES):
             key = hashlib.sha256(Path(__file__).read_bytes() + version)
             planes = maps(args.folder, name, key)
             files = [target / (key.hexdigest() + suffix) for suffix in ('.blocks', '.rgba')]
@@ -110,8 +121,9 @@ def main():
             for out, path in zip(outputs, files, strict=True):
                 out.extend(path.read_bytes())
             print(name, flush=True)
-    for data, name in zip(outputs, ['coast.blocks', 'coast.rgba'], strict=True):
-        (OUT / name).write_bytes(data)
+    stem = 'interior' if args.interior else 'coast'
+    for data, suffix in zip(outputs, ['.blocks', '.rgba'], strict=True):
+        (OUT / (stem + suffix)).write_bytes(data)
 
 
 if __name__ == '__main__':

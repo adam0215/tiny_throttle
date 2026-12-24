@@ -1,7 +1,7 @@
 //! Continuous contact against the blueprint solids and the infinite ground.
 use glam::{Quat, Vec3};
 
-use crate::{Body, ContactMaterial, Course, Fixture, Freestyle, STEP, WaterField};
+use crate::{Body, ContactMaterial, Course, Drone, Fixture, STEP, WaterField, drone::Profile};
 
 #[derive(Clone, Copy, Debug)]
 pub struct Obstacle {
@@ -11,24 +11,35 @@ pub struct Obstacle {
 
 const SKIN_M: f32 = 0.0001;
 const FRICTION: f32 = 0.24;
-pub(super) const CRASH_MPS: f32 = 6.0;
 
-/// Project the motor rectangle, prop discs and camera onto the world axes.
-/// The camera increases the top clearance without lifting the landing gear.
-fn extents(q: Quat) -> (Vec3, Vec3) {
+/// Project the four rotor rims and motor feet, then extend the support
+/// independently on each side for the battery and camera. Keep the signs
+/// of the offsets so a low pack costs no clearance above an upright craft.
+fn extents(flight: &Profile, q: Quat) -> (Vec3, Vec3) {
     let forward = (q * Vec3::X).abs();
     let left = (q * Vec3::Y).abs();
-    let up = (q * Vec3::Z).abs();
+    let up = q * Vec3::Z;
     let disc = (Vec3::ONE - up * up).max(Vec3::ZERO).sqrt();
-    let base = forward * Freestyle::ARM_X_M
-        + left * Freestyle::ARM_Y_M
-        + disc * Freestyle::PROP_RADIUS_M
-        + up * Freestyle::HEIGHT_TO_GROUND_M;
-    let offset = q * Vec3::from_array(Freestyle::CAMERA_CENTER_M);
-    let mount = q * Quat::from_rotation_y(-Freestyle::CAMERA_TILT_DEG.to_radians());
-    let cube = ((mount * Vec3::X).abs() + left + (mount * Vec3::Z).abs())
-        * (0.5 * Freestyle::CAMERA_SIDE_M);
-    (base.max(cube - offset), base.max(cube + offset))
+    let arms = forward * flight.arm_x_m + left * flight.arm_y_m;
+    let rim = arms + disc * flight.rim_m;
+    let [bottom, top] = flight.rim_z_m;
+    let [radius, foot] = flight.motor_foot_m;
+    let hub = arms + disc * radius;
+    let mut below = (rim - (up * bottom).min(up * top)).max(hub - up * foot);
+    let mut above = (rim + (up * bottom).max(up * top)).max(hub + up * foot);
+    for part in flight.payload {
+        let offset = q * part.centre_m;
+        let half = part.half_m;
+        let span = if part.tilt_deg == 0. {
+            forward * half.x + left * half.y + up.abs() * half.z
+        } else {
+            let mount = q * Quat::from_rotation_y(-part.tilt_deg.to_radians());
+            (mount * Vec3::X).abs() * half.x + left * half.y + (mount * Vec3::Z).abs() * half.z
+        };
+        below = below.max(span - offset);
+        above = above.max(span + offset);
+    }
+    (below, above)
 }
 
 pub(super) fn height_over(position: Vec3, course: Course<'_>) -> f32 {
@@ -220,6 +231,43 @@ impl Fixture {
 }
 
 impl Course<'_> {
+    /// Validate a saved level start with the actual flight envelope, including
+    /// the camera, prop guards and pack. Allow 2 mm of settling into the floor.
+    pub fn can_launch(self, drone: Drone, position: [f32; 3], yaw: f32) -> bool {
+        let start = Vec3::from_array(position);
+        if !start.is_finite() || !yaw.is_finite() {
+            return false;
+        }
+        let flight = drone.profile();
+        let q = Quat::from_rotation_z(yaw);
+        let envelope = extents(flight, q);
+        let mut lift = 0_f32;
+        // Inspect every face. A floor correction must not mask a smaller
+        // overlap with the wall, or lift the camera through a low ceiling.
+        for _ in 0..2 {
+            let at = start + Vec3::Z * lift;
+            if water_hit(flight, self, at, Vec3::ZERO, q, 1.).is_some() {
+                return false;
+            }
+            let mut rise = 0_f32;
+            solid_hits(flight, self, q, envelope, at, Vec3::ZERO, |hit, _| {
+                if hit.normal.z < core::f32::consts::FRAC_1_SQRT_2 {
+                    rise = f32::INFINITY;
+                } else {
+                    rise = rise.max((hit.depth + SKIN_M) / hit.normal.z);
+                }
+            });
+            if rise == 0. {
+                return true;
+            }
+            if rise > 0.002 + SKIN_M + 1e-6 {
+                return false;
+            }
+            lift = rise;
+        }
+        false
+    }
+
     pub fn height(self, at: [f32; 3]) -> f32 {
         height_over(at.into(), self)
     }
@@ -308,6 +356,7 @@ struct Hit {
 
 impl Hit {
     fn ground(
+        flight: &Profile,
         start: Vec3,
         delta: Vec3,
         q: Quat,
@@ -318,7 +367,7 @@ impl Hit {
         let end = start + delta;
         let (height, n) = course.ground(end)?;
         let align = Quat::from_rotation_arc(n, Vec3::Z);
-        let support = extents(align * q).0.z;
+        let support = extents(flight, align * q).0.z;
         let remaining = (end.z - height) * n.z - support;
         if remaining >= 0.
             || (low.z >= height && course.terrain.is_some_and(|field| field.below(low, high)))
@@ -410,6 +459,7 @@ pub(super) struct Contacts {
 /// rising crest. Test the actual prop and camera support along the normal.
 /// A point on a wave can move past mean level in either direction.
 fn water_hit(
+    flight: &Profile,
     course: Course<'_>,
     start: Vec3,
     delta: Vec3,
@@ -435,7 +485,9 @@ fn water_hit(
             return None;
         }
         let normal = wave.normal();
-        let support = extents(Quat::from_rotation_arc(normal, Vec3::Z) * q).0.z;
+        let support = extents(flight, Quat::from_rotation_arc(normal, Vec3::Z) * q)
+            .0
+            .z;
         let depth = support - (p.z - wave.height_m) * normal.z;
         (depth >= 0.).then_some((
             Hit {
@@ -472,55 +524,85 @@ fn water_hit(
     None
 }
 
+fn solid_hits(
+    flight: &Profile,
+    course: Course<'_>,
+    q: Quat,
+    (below, above): (Vec3, Vec3),
+    position: Vec3,
+    delta: Vec3,
+    mut visit: impl FnMut(Hit, ContactMaterial),
+) {
+    let end = position + delta;
+    let low = position.min(end) - below;
+    let high = position.max(end) + above;
+    if let Some(hit) = Hit::ground(flight, position, delta, q, course, low, high) {
+        let material = if course.terrain.is_some() {
+            ContactMaterial::Soft
+        } else {
+            ContactMaterial::Hard
+        };
+        visit(hit, material);
+    }
+    course.nearby(low, high, |part| {
+        let (under, over) = extents(flight, part.inverse * q);
+        if let Some(hit) = part.sweep(position, delta, under, over, Boundary::Interior) {
+            visit(hit, part.material);
+        }
+    });
+    for obstacle in course.boxes {
+        let min = Vec3::from_array(obstacle.min);
+        let max = Vec3::from_array(obstacle.max);
+        if min.cmpgt(high).any() || max.cmplt(low).any() {
+            continue;
+        }
+        if let Some(hit) = Hit::sweep(
+            position,
+            delta,
+            min - above,
+            max + below,
+            Boundary::Interior,
+        ) {
+            visit(hit, ContactMaterial::Hard);
+        }
+    }
+}
+
 /// Resolve the earliest face, then sweep the remaining tangent displacement.
 /// Three independent face normals can stop motion at a corner.
-pub(super) fn resolve_course(body: &mut Body, start: Vec3, course: Course<'_>) -> Contacts {
-    let (below, above) = extents(body.orientation);
+pub(super) fn resolve_course(
+    flight: &Profile,
+    body: &mut Body,
+    start: Vec3,
+    course: Course<'_>,
+) -> Contacts {
+    let envelope = extents(flight, body.orientation);
     let mut delta = body.position - start;
     let mut position = start;
     let mut contacts = Contacts::default();
     let mut remaining = 1.;
     for _ in 0..3 {
         let end = position + delta;
-        let low = position.min(end) - below;
-        let high = position.max(end) + above;
-        let mut material = if course.terrain.is_some() {
-            ContactMaterial::Soft
-        } else {
-            ContactMaterial::Hard
-        };
-        let mut first = Hit::ground(position, delta, body.orientation, course, low, high);
-        course.nearby(low, high, |part| {
-            let (under, over) = extents(part.inverse * body.orientation);
-            if let Some(hit) = part.sweep(position, delta, under, over, Boundary::Interior)
-                && first.as_ref().is_none_or(|old| hit.time < old.time)
-            {
-                material = part.material;
-                first = Some(hit);
-            }
-        });
-        for obstacle in course.boxes {
-            let min = Vec3::from_array(obstacle.min);
-            let max = Vec3::from_array(obstacle.max);
-            if min.cmpgt(high).any() || max.cmplt(low).any() {
-                continue;
-            }
-            if let Some(hit) = Hit::sweep(
-                position,
-                delta,
-                min - above,
-                max + below,
-                Boundary::Interior,
-            ) && first.as_ref().is_none_or(|old| hit.time < old.time)
-            {
-                material = ContactMaterial::Hard;
-                first = Some(hit);
-            }
-        }
+        let mut material = ContactMaterial::Hard;
+        let mut first: Option<Hit> = None;
+        solid_hits(
+            flight,
+            course,
+            body.orientation,
+            envelope,
+            position,
+            delta,
+            |hit, surface| {
+                if first.as_ref().is_none_or(|old| hit.time < old.time) {
+                    material = surface;
+                    first = Some(hit);
+                }
+            },
+        );
 
         let mut water_velocity = None;
         if let Some((hit, velocity)) =
-            water_hit(course, position, delta, body.orientation, remaining)
+            water_hit(flight, course, position, delta, body.orientation, remaining)
             && first.as_ref().is_none_or(|old| hit.time <= old.time)
         {
             first = Some(hit);
@@ -566,6 +648,8 @@ pub(super) fn resolve_course(body: &mut Body, start: Vec3, course: Course<'_>) -
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Freestyle;
+    const FIVE: &Profile = Drone::Freestyle.profile();
 
     const WALL: Obstacle = Obstacle {
         min: [0., -5., 0.],
@@ -587,20 +671,57 @@ mod tests {
         let start = Vec3::new(-8.6, 0., 0.087);
         let travel = Vec3::X * 1.7;
         for p in [start, start + travel] {
-            assert!(water_hit(course, p, Vec3::ZERO, Quat::IDENTITY, 1.).is_none());
+            assert!(water_hit(FIVE, course, p, Vec3::ZERO, Quat::IDENTITY, 1.).is_none());
         }
         let (hit, _) =
-            water_hit(course, start, travel, Quat::IDENTITY, 1.).ok_or("missed crest")?;
+            water_hit(FIVE, course, start, travel, Quat::IDENTITY, 1.).ok_or("missed crest")?;
         assert!((0.1..0.5).contains(&hit.time));
         Ok(())
     }
 
     #[test]
+    fn launch_depends_on_camera_height_ducts_heading_and_footing() -> Result<(), &'static str> {
+        let shelf = Fixture::new([0., 0., 0.14], [1., 1., 0.06], Quat::IDENTITY.into(), false)
+            .ok_or("shelf")?;
+        let under = Course {
+            parts: &[shelf],
+            ..Course::default()
+        };
+        assert!(under.can_launch(Drone::Whoop, [0., 0., 0.045], 0.));
+        assert!(!under.can_launch(Drone::Freestyle, [0., 0., 0.045], 0.));
+        assert!(under.can_launch(Drone::Whoop, [0., 0., 0.184], 0.));
+        assert!(!under.can_launch(Drone::Whoop, [0., 0., 0.183], 0.));
+        let low_ceiling = Obstacle {
+            min: [-1., -1., 0.0305],
+            max: [1., 1., 1.],
+        };
+        let narrow = Course::flat(core::slice::from_ref(&low_ceiling));
+        assert!(!narrow.can_launch(Drone::Whoop, [0., 0., 0.015], 0.));
+        let near = Course::flat(&[WALL]);
+        let p = [-0.041, 0., 1.];
+        assert!(near.can_launch(Drone::Whoop, p, 0.));
+        assert!(!near.can_launch(Drone::Whoop, p, core::f32::consts::FRAC_PI_4));
+        assert!(!near.can_launch(Drone::Whoop, [-0.04, 0., 1.], 0.));
+        assert!(near.can_launch(Drone::Whoop, [-0.041, 0., 0.015], 0.));
+        assert!(!near.can_launch(Drone::Whoop, [-0.04, 0., 0.015], 0.));
+        assert!(!near.can_launch(Drone::Freestyle, p, 0.));
+        assert!(!near.can_launch(Drone::Whoop, p, f32::NAN));
+        assert!(!near.can_launch(Drone::Whoop, [f32::INFINITY; 3], 0.));
+        let sea = Course {
+            sea: true,
+            ..Course::default()
+        };
+        assert!(!sea.can_launch(Drone::Whoop, [0., 0., 0.015], 0.));
+        assert!(sea.can_launch(Drone::Whoop, [0., 0., 0.017], 0.));
+        Ok(())
+    }
+
+    #[test]
     fn camera_touches_first_when_flipped() {
-        let (below, above) = extents(Quat::IDENTITY);
+        let (below, above) = extents(FIVE, Quat::IDENTITY);
         assert_eq!(below.z, Freestyle::HEIGHT_TO_GROUND_M);
         assert!((above.z - 0.07225).abs() < 1e-6);
-        let (inverted, _) = extents(Quat::from_rotation_x(core::f32::consts::PI));
+        let (inverted, _) = extents(FIVE, Quat::from_rotation_x(core::f32::consts::PI));
         assert!((inverted.z - above.z).abs() < 1e-6);
     }
 
@@ -613,7 +734,7 @@ mod tests {
             orientation: Quat::from_rotation_y(-core::f32::consts::FRAC_PI_2),
         };
         assert_eq!(
-            resolve_course(&mut body, start, Course::flat(&[WALL])).impact,
+            resolve_course(FIVE, &mut body, start, Course::flat(&[WALL])).impact,
             1.
         );
         assert!(body.velocity.z < -39.7);
@@ -629,7 +750,7 @@ mod tests {
             orientation: Quat::IDENTITY,
         };
         assert_eq!(
-            resolve_course(&mut body, start, Course::flat(&[WALL])).impact,
+            resolve_course(FIVE, &mut body, start, Course::flat(&[WALL])).impact,
             300.
         );
         assert!(body.position.x < 0.);
@@ -646,7 +767,7 @@ mod tests {
                 velocity: travel / STEP.as_secs_f32(),
                 orientation: Quat::IDENTITY,
             };
-            resolve_course(&mut body, start, course).impact
+            resolve_course(FIVE, &mut body, start, course).impact
         };
         for round in [false, true] {
             let part = Fixture::new(

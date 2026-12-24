@@ -1,5 +1,5 @@
 //! Shared identity for saved launches, rehearsals, Studio and the Metal renderer.
-use super::{Paint, Quat, Scene, Vec3, appelbacken, skaret, solgapet, varvet};
+use super::{Paint, Quat, Scene, Vec3, appelbacken, koket, skaret, varvet};
 use frottle_flight::{Cell, Course, Fixture, HeightField, Obstacle};
 
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
@@ -10,7 +10,7 @@ pub enum Place {
     Varvet,
     Appelbacken,
     Skaret,
-    Solgapet,
+    Koket,
 }
 
 impl Place {
@@ -19,7 +19,7 @@ impl Place {
         Self::Varvet,
         Self::Appelbacken,
         Self::Skaret,
-        Self::Solgapet,
+        Self::Koket,
     ];
 
     pub fn shots(self) -> &'static [crate::world::Shot] {
@@ -123,7 +123,7 @@ impl Place {
                 ),
                 ("splash", [94.42, -0.57, 10.77], [96., 0., 10.], 0.63),
             ],
-            Place::Solgapet => solgapet::SHOTS,
+            Place::Koket => koket::SHOTS,
             Place::Skaret => &[
                 ("pier", [-66., -3., 2.7], [-24., 2., 3.], 0.96),
                 ("piles", [-48., 0., 0.66], [-23., 0., 0.65], 1.17),
@@ -271,7 +271,7 @@ impl Place {
             Self::Varvet => "Varvet",
             Self::Appelbacken => "Äppelbacken",
             Self::Skaret => "Skäret",
-            Self::Solgapet => "Solgapet",
+            Self::Koket => "Köket",
         }
     }
     pub const fn slug(self) -> &'static str {
@@ -280,7 +280,7 @@ impl Place {
             Self::Varvet => "varvet",
             Self::Appelbacken => "appelbacken",
             Self::Skaret => "skaret",
-            Self::Solgapet => "solgapet",
+            Self::Koket => "koket",
         }
     }
     pub const fn starts(self) -> [[f32; 3]; 3] {
@@ -289,7 +289,7 @@ impl Place {
             Self::Varvet => varvet::STARTS,
             Self::Appelbacken => appelbacken::STARTS,
             Self::Skaret => skaret::STARTS,
-            Self::Solgapet => solgapet::STARTS,
+            Self::Koket => koket::STARTS,
         }
     }
 
@@ -308,7 +308,7 @@ impl Place {
             Self::Varvet => ["Quay", "Assembly hall", "Dry dock"],
             Self::Appelbacken => ["Barn", "Orchard", "Circuit"],
             Self::Skaret => ["Private pier", "Promenade", "Village"],
-            Self::Solgapet => ["Sun arch", "Spring", "High pass"],
+            Self::Koket => ["Garden doors", "Dining table", "Island"],
         }
     }
 
@@ -318,16 +318,19 @@ impl Place {
             Self::Varvet => varvet::PROBES,
             Self::Appelbacken => appelbacken::PROBES,
             Self::Skaret => skaret::PROBES,
-            Self::Solgapet => solgapet::PROBES,
+            Self::Koket => koket::PROBES,
         }
     }
     /// Centre, elevation and width of a continuous sun receiver, in metres.
+    /// Skäret wraps the promenade into six rows. Its width is one row.
     /// Narrow piers and broken terrain keep their per-fragment shadows.
     pub(in crate::world) fn receiver(self) -> [f32; 4] {
         match self {
             Self::Blueprint => [16., 0., 0., 192.],
             Self::Varvet => [-12., 6., varvet::STARTS[0][2], 192.],
-            Self::Appelbacken | Self::Skaret | Self::Solgapet => [0.; 4],
+            Self::Skaret => [0., 6.881, skaret::STARTS[1][2], 32.],
+            Self::Koket => [0., 0., 0., 10.],
+            Self::Appelbacken => [0.; 4],
         }
     }
 
@@ -341,7 +344,7 @@ impl Place {
             Self::Varvet => (318., 14., 4160., 0.51, 1.08),
             Self::Appelbacken => (140., 18., 4400., 0.36, 1.09),
             Self::Skaret => (320., 25., 5100., 0.42, 1.09),
-            Self::Solgapet => (234., 36., 5300., 0.72, 1.12),
+            Self::Koket => (311., 21., 4300., 0.25, 1.29),
         };
         s
     }
@@ -352,15 +355,7 @@ impl Place {
     pub(in crate::world) fn water(self) -> Option<crate::world::water::Settings> {
         use crate::world::water::Settings;
         match self {
-            Self::Blueprint => None,
-            Self::Solgapet => Some(Settings {
-                level: 3.65,
-                wind: 0.34,
-                drift: [-0.08, 0.015],
-                wet_deck: None,
-                channel: None,
-                body: [0.008, 0.24, 0.20],
-            }),
+            Self::Blueprint | Self::Koket => None,
             Self::Varvet => Some(Settings {
                 level: 0.,
                 wind: 0.72,
@@ -392,7 +387,7 @@ impl Place {
     pub(in crate::world) fn airborne(self) -> ([f32; 4], [f32; 3]) {
         match self {
             Self::Blueprint => ([0.; 4], [0.; 3]),
-            Self::Solgapet => ([-49., 0., 9., 0.012], [12., 13., 7.]),
+            Self::Koket => ([0., 0., 1.525, 0.091], [4.8, 3.25, 1.525]),
             Self::Varvet => ([8., 20., 20., 0.0155], [48., 20., 13.]),
             Self::Appelbacken => ([12., 0., 30., 0.020], [16., 8., 6.]),
             Self::Skaret => ([0., 0., 0.85, 0.004], [72., 5., 0.82]),
@@ -403,7 +398,7 @@ impl Place {
         match self {
             Self::Appelbacken => 2.,
             Self::Varvet => 1.5,
-            Self::Blueprint | Self::Skaret | Self::Solgapet => 1.,
+            Self::Blueprint | Self::Skaret | Self::Koket => 1.,
         }
     }
 
@@ -434,7 +429,7 @@ impl Place {
     pub fn ground(self, x: f32, y: f32) -> f32 {
         match self {
             Self::Skaret => skaret::ground(x, y),
-            Self::Solgapet => solgapet::ground(x, y),
+            Self::Koket => koket::ground(x, y),
             Self::Appelbacken => appelbacken::ground(x, y),
             Self::Varvet => varvet::ground(x, y),
             Self::Blueprint => 0.,
@@ -445,7 +440,7 @@ impl Place {
         match self {
             Self::Appelbacken => appelbacken::biome(x, y),
             Self::Skaret => skaret::biome(x, y),
-            Self::Solgapet => solgapet::biome(x, y),
+            Self::Koket => koket::biome(x, y),
             Self::Varvet => varvet::biome(x, y),
             Self::Blueprint => [0.; 4],
         }
@@ -463,7 +458,7 @@ impl Scene {
             Place::Varvet => varvet::build(&mut scene),
             Place::Appelbacken => appelbacken::build(&mut scene),
             Place::Skaret => skaret::build(&mut scene),
-            Place::Solgapet => solgapet::build(&mut scene),
+            Place::Koket => koket::build(&mut scene),
         }
         scene
     }

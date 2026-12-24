@@ -1,0 +1,17 @@
+{
+  "name": "whoop-duct-clearance",
+  "quad": {"drone": "whoop"},
+  "position_m": [-0.12, 0, 1],
+  "velocity_mps": [5, 0, 0],
+  "boxes": [
+    {"id": 1, "min_m": [0, 0.0405, 0], "max_m": [0.01, 1, 2]},
+    {"id": 2, "min_m": [0, -1, 0], "max_m": [0.01, -0.0405, 2]},
+    {"id": 3, "min_m": [0.18, 0.04, 0], "max_m": [0.19, 1, 2]},
+    {"id": 4, "min_m": [0.18, -1, 0], "max_m": [0.19, -0.04, 2]}
+  ],
+  "segments": [
+    {"ticks": 24, "throttle": 0, "expect": {"peak_impact_mps": 0, "position_m": [0.116, 0, 0.989], "tolerance": 0.001}},
+    {"ticks": 4, "throttle": 0, "expect": {"peak_impact_mps": 4.818, "crashed": true, "tolerance": 0.01}},
+    {"ticks": 1, "throttle": 0, "expect": {"position_m": [0.13967, 0, 0.986], "tolerance": 0.0006}}
+  ]
+}

@@ -87,7 +87,7 @@ mod tests {
                 .shots()
                 .iter()
                 .filter_map(|&shot| Splash::rehearsal(shot, site.course()));
-            if place == Place::Blueprint {
+            if place.water().is_none() {
                 assert!(events.next().is_none());
                 continue;
             }

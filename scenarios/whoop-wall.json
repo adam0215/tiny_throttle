@@ -1,0 +1,15 @@
+{
+  "name": "whoop-side-scrape-then-head-on-impact",
+  "quad": {"drone": "whoop"},
+  "position_m": [-0.055, -0.042, 1.5],
+  "velocity_mps": [5, 1, 0],
+  "fixtures": [
+    {"shape": "box", "center_m": [0, 0.02, 1.5], "size_m": [1, 0.04, 3]},
+    {"shape": "box", "center_m": [0.02, 0, 1.5], "size_m": [0.04, 1, 3]}
+  ],
+  "segments": [
+    {"ticks": 1, "throttle": 0, "expect": {"peak_impact_mps": 1, "velocity_mps": [4.754, 0, -0.019], "tolerance": 0.002, "crashed": false}},
+    {"ticks": 1, "throttle": 0, "expect": {"peak_impact_mps": 4.747, "tolerance": 0.003, "crashed": true}},
+    {"ticks": 100, "throttle": 1, "expect": {"rpm": [0, 0, 0, 0], "crashed": true}}
+  ]
+}

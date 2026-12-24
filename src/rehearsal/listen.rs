@@ -4,6 +4,54 @@ use super::{Error, SAMPLES, STEP, WARMUP, flight_session, fly, locations};
 use crate::{session::acoustics::Acoustics, world::TestSite};
 use frottle_workers::{AudioMix, write_audio};
 
+// Hear the garden doors from the launch pad, hover, punch up for five
+// frames, then settle back onto the parquet and let the room ring out.
+fn whoop() -> Result<(Vec<AudioMix>, f32), Error> {
+    use crate::{
+        controls::{A, Buttons},
+        menu::Settings,
+        session::Session,
+        world::Place,
+    };
+    use frottle_flight::Drone;
+    let site = TestSite::for_place(Place::Koket);
+    let course = site.course();
+    let mut settings = Settings::default();
+    settings.choose(Drone::Whoop);
+    settings.launch(Place::Koket, 0);
+    let mut session = Session::new(settings);
+    let mut updates = Vec::new();
+    let mut peak = 0_f32;
+    for frame in 0..350 {
+        let mut buttons = Buttons::default();
+        match frame {
+            0 => buttons.pressed = A,
+            1..36 | 292.. => {}
+            105..110 => buttons.input.throttle = 1.,
+            _ => {
+                let target = match frame {
+                    ..105 => 0.52,
+                    105..210 => 1.65,
+                    _ => 0.10,
+                };
+                let error = target - session.quad.position_m()[2];
+                let climb = session.quad.velocity_mps()[2];
+                buttons.input.throttle =
+                    (settings.profile().throttle_mid + 0.24 * error - 0.137 * climb).clamp(0., 0.8);
+            }
+        }
+        session.update(STEP, buttons, None, course);
+        if session.quad.crashed() {
+            return Err(format!("Whoop interrupted at frame {frame}").into());
+        }
+        peak = session.quad.rpm().into_iter().fold(peak, f32::max);
+        session.view(16. / 9., course, STEP.as_secs_f32());
+        updates.push(session.audio_mix());
+    }
+    updates.extend([AudioMix::default(); 5]);
+    Ok((updates, peak))
+}
+
 // Use the actual 500 Hz wake, negative thrust power and session envelopes.
 // Three independent takes separate the motors, prop wash and hard braking.
 fn airflow() -> Result<(Vec<AudioMix>, [[f32; 2]; 3]), Error> {
@@ -138,7 +186,17 @@ pub(crate) fn run() -> Result<(), Error> {
     let mut args = std::env::args().skip(2);
     let take = args.next();
     if args.next().is_some() {
-        return Err("Use --listen [SHOT|airflow|doorway|contacts]".into());
+        return Err("Use --listen [SHOT|whoop|airflow|doorway|contacts]".into());
+    }
+    if take.as_deref() == Some("whoop") {
+        let (updates, rpm) = whoop()?;
+        let path = "target/whoop.wav";
+        let report = write_audio(path, &updates, STEP)?;
+        println!(
+            "{path} · 48 kHz stereo · peak {:.5} · {rpm:.0} rpm",
+            report.peak
+        );
+        return Ok(());
     }
     if let Some(name @ ("doorway" | "contacts")) = take.as_deref() {
         let updates = if name == "doorway" {
@@ -214,6 +272,13 @@ mod tests {
     use frottle_workers::Ambient;
 
     #[test]
+    fn whoop_climb_reaches_the_high_blade_passage_register() -> Result<(), Error> {
+        let (_, rpm) = whoop()?;
+        assert!(rpm > 60_000. && rpm <= frottle_flight::Drone::Whoop.max_rpm());
+        Ok(())
+    }
+
+    #[test]
     fn listen_exercises_distinct_physical_airflow_cues() -> Result<(), Error> {
         let (_, peaks @ [climb, wake, stop]) = airflow()?;
         assert_eq!(climb, [0.; 2]);
@@ -233,6 +298,10 @@ mod tests {
                 [("orchard", Thrush), ("stream", Stream)],
             ),
             (Place::Varvet, [("hall", Rigging), ("tug", Rigging)]),
+            (
+                Place::Koket,
+                [("island", Ambient::Fridge), ("garden", Thrush)],
+            ),
         ] {
             let site = TestSite::for_place(place);
             for (name, voice) in checks {

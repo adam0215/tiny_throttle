@@ -6,6 +6,7 @@ use super::{
     Error, FORMAT, HEIGHT, Mat4, Place, Renderer, SIZE, Vec3, View, WIDTH, compare, gpu_ready,
     locations, luminance, motions, target,
 };
+use frottle_flight::Drone;
 use std::fmt::Write as _;
 use std::time::Instant;
 
@@ -14,14 +15,16 @@ const STRIDE: usize = 50;
 const THUMB: usize = WIDTH as usize / 4;
 
 fn track(place: Place, views: &[View]) -> Result<String, Error> {
-    let mut out = format!("flight-1 {} {WIDTH} {HEIGHT}\n", place.slug());
+    let mut out = format!("flight-2 {} {WIDTH} {HEIGHT}\n", place.slug());
     for v in views {
-        write!(out, "{} {}", u8::from(v.fpv), v.time)?;
+        write!(out, "{} {} {}", v.drone.id(), u8::from(v.fpv), v.time)?;
         for value in v
             .eye
             .to_array()
             .into_iter()
             .chain(v.rpm)
+            .chain(v.wind)
+            .chain(v.airflow)
             .chain(v.vp.to_cols_array())
             .chain(v.body.to_cols_array())
         {
@@ -32,8 +35,16 @@ fn track(place: Place, views: &[View]) -> Result<String, Error> {
     Ok(out)
 }
 
-fn decode(record: &str) -> Result<View, Error> {
+fn decode(record: &str, legacy: bool) -> Result<View, Error> {
     let mut values = record.split_ascii_whitespace();
+    let drone = if legacy {
+        Drone::Freestyle
+    } else {
+        values
+            .next()
+            .and_then(Drone::from_id)
+            .ok_or("Unknown aircraft")?
+    };
     let fpv = match values.next() {
         Some("1") => true,
         Some("0") => false,
@@ -51,6 +62,11 @@ fn decode(record: &str) -> Result<View, Error> {
     let time = next()?;
     let eye = Vec3::new(next()?, next()?, next()?);
     let rpm = [next()?, next()?, next()?, next()?];
+    let (wind, airflow) = if legacy {
+        ([0.; 2], [0.; 3])
+    } else {
+        ([next()?, next()?], [next()?, next()?, next()?])
+    };
     let mut matrix = || -> Result<Mat4, Error> {
         let mut cols = [0.; 16];
         for v in &mut cols {
@@ -69,7 +85,9 @@ fn decode(record: &str) -> Result<View, Error> {
         time,
         eye,
         rpm,
-        wind: [0.; 2],
+        drone,
+        wind,
+        airflow,
         splash: None,
         vp,
         body,
@@ -77,14 +95,18 @@ fn decode(record: &str) -> Result<View, Error> {
 }
 
 fn replay(place: Place, text: &str) -> Result<Vec<View>, Error> {
-    let header = track(place, &[])?;
+    let legacy = text.starts_with("flight-1 ");
+    let version = if legacy { 1 } else { 2 };
     let records = text
-        .strip_prefix(&header)
+        .strip_prefix(&format!(
+            "flight-{version} {} {WIDTH} {HEIGHT}\n",
+            place.slug()
+        ))
         .ok_or("Recording format, world or resolution differs")?;
     let views = records
         .lines()
         .take(FRAMES + 1)
-        .map(decode)
+        .map(|line| decode(line, legacy))
         .collect::<Result<Vec<_>, _>>()?;
     if views.len() != FRAMES
         || views
@@ -222,15 +244,33 @@ mod tests {
         let place = Place::Varvet;
         let shot = *place.shots().first().ok_or("No camera")?;
         let views: Vec<_> = (0..FRAMES)
-            .map(|i| locations::camera(shot, i as f32 * STEP.as_secs_f32()))
+            .map(|i| View {
+                drone: Drone::Whoop,
+                wind: [1., -2.],
+                airflow: [0.2, 0.1, -0.3],
+                ..locations::camera(shot, i as f32 * STEP.as_secs_f32())
+            })
             .collect();
         let data = track(place, &views)?;
         let replayed = replay(place, &data)?;
         assert_eq!(track(place, &replayed)?, data);
         assert!(replay(Place::Skaret, &data).is_err());
         assert!(replay(place, data.lines().next().unwrap_or_default()).is_err());
-        assert!(decode("0 NaN").is_err());
-        assert!(decode(&"0 ".repeat(41)).is_err());
+        assert!(replay(place, &data.replace("whoop", "unknown")).is_err());
+        assert!(decode("0 NaN", true).is_err());
+        assert!(decode(&"0 ".repeat(41), true).is_err());
+        let old = data
+            .lines()
+            .nth(1)
+            .ok_or("No record")?
+            .split_whitespace()
+            .enumerate()
+            .filter_map(|(i, v)| matches!(i, 1..=9 | 15..).then_some(v))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let old = decode(&old, true)?;
+        assert_eq!(old.drone, Drone::Freestyle);
+        assert_eq!(old.wind, [0.; 2]);
         Ok(())
     }
 }

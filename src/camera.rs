@@ -1,5 +1,5 @@
 use crate::world::View;
-use frottle_flight::{Course, Quad};
+use frottle_flight::{Course, Drone, Quad};
 use glam::{Mat4, Quat, Vec3};
 use serde::{Deserialize, Serialize};
 
@@ -63,6 +63,7 @@ impl Rig {
     pub(crate) fn view(
         &mut self,
         camera: Camera,
+        drone: Drone,
         pose: Pose,
         obstacles: Course<'_>,
         aspect: f32,
@@ -79,7 +80,7 @@ impl Rig {
             (center + back * length, aim, 82_f32)
         } else {
             self.extended = None;
-            let mount = Vec3::from(crate::world::Model::FPV_MOUNT_M);
+            let mount = Vec3::from(drone.fpv_mount_m());
             (
                 center + pose.rotation * mount,
                 pose.rotation * Quat::from_rotation_y(-camera.tilt.to_radians()),
@@ -90,6 +91,7 @@ impl Rig {
         let vp = View::projection(vfov, aspect)
             * glam::camera::rh::view::look_to_mat4(eye, aim * Vec3::X, aim * Vec3::Z);
         View {
+            drone,
             showcase: false,
             fpv: !camera.chase,
             vp,
@@ -98,6 +100,7 @@ impl Rig {
             time: 0.,
             rpm: [0.; 4],
             wind: [0.; 2],
+            airflow: [0.; 3],
             splash: None,
         }
     }
@@ -130,7 +133,7 @@ mod tests {
             chase: true,
             ..Camera::default()
         };
-        let v = Rig::default().view(c, pose, Course::default(), 1.6, 0.);
+        let v = Rig::default().view(c, Drone::default(), pose, Course::default(), 1.6, 0.);
         assert!(v.eye.z < 5.);
         assert!(v.vp.project_point3(pose.position).truncate().length() < 0.001);
         assert!((v.eye.distance(pose.position) - c.distance).abs() < 0.001);

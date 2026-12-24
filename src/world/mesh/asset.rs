@@ -6,6 +6,7 @@ use crate::world::blueprint::Scene;
 use frottle_flight::Fixture;
 use frottle_workers::assets::{Embedded, Pack, Part};
 use glam::{Mat3, Quat, Vec3};
+use std::sync::LazyLock;
 
 mod carpentry;
 mod transport;
@@ -15,6 +16,7 @@ pub(in crate::world) use transport::receivers;
 pub(in crate::world) struct Model {
     pub(in crate::world) title: &'static str,
     pub(in crate::world) pack: Embedded,
+    outline: LazyLock<f32>,
 }
 
 // Save files store the catalogue order. Append entries to preserve references
@@ -29,6 +31,7 @@ macro_rules! catalog {
                     Pack::decode(include_bytes!(concat!("../../../art/", $pack, ".fmp")))
                         .unwrap_or_else(|_| unreachable!(concat!("verified ", $pack, " pack")))
                 }),
+                outline: LazyLock::new(|| $model.pack.outline_error_m()),
             };
             pub(in crate::world) const $id: usize = Order::$title as usize;
         )*
@@ -82,8 +85,36 @@ catalog! {
     WELDER, WELDER_ID, Welder, "welder";
     WINCH, WINCH_ID, Winch, "winch";
     HANDEL, HANDEL_ID, Skeppshandel, "handel";
-    SUNARCH, SUNARCH_ID, Sunarch, "sunarch";
-    PUMPHOUSE, PUMPHOUSE_ID, Pumphouse, "pumphouse";
+    PINNSTOL, PINNSTOL_ID, Pinnstol, "pinnstol";
+    PALL, PALL_ID, Pall, "pall";
+    PENDEL, PENDEL_ID, Pendel, "pendel";
+    BRYGGARE, BRYGGARE_ID, Bryggare, "bryggare";
+    VATTENKOKARE, VATTENKOKARE_ID, Vattenkokare, "vattenkokare";
+    GRYTA, GRYTA_ID, Gryta, "gryta";
+    REDSKAP, REDSKAP_ID, Redskap, "redskap";
+    KVARNAR, KVARNAR_ID, Kvarnar, "kvarnar";
+    BRADOR, BRADOR_ID, Skarbrador, "brador";
+    BASILIKA, BASILIKA_ID, Basilika, "basilika";
+    FIKA, FIKA_ID, Fika, "fika";
+    SERVERING, SERVERING_ID, Servering, "servering";
+    DRESSING, DRESSING_ID, Dressing, "dressing";
+    HANDDUK, HANDDUK_ID, Handduk, "handduk";
+    KOPP, KOPP_ID, Kopp, "kopp";
+    BLANDARE, BLANDARE_ID, Blandare, "blandare";
+    SKALKOPP, SKALKOPP_ID, Skalkopp, "skalkopp";
+    SPISKAPA, SPISKAPA_ID, Spiskapa, "spiskapa";
+    SYREN, SYREN_ID, Syren, "syren";
+    PELARGON, PELARGON_ID, Pelargon, "pelargon";
+    APPLEN, APPLEN_ID, Applen, "applen";
+    CITRONER, CITRONER_ID, Citroner, "citroner";
+    LJUSSTAKAR, LJUSSTAKAR_ID, Ljusstakar, "ljusstakar";
+    DISKMEDEL, DISKMEDEL_ID, Diskmedel, "diskmedel";
+    BLOMSTERVAS, BLOMSTERVAS_ID, Blomstervas, "blomstervas";
+    GARDIN, GARDIN_ID, Gardin, "gardin";
+    LOPARE, LOPARE_ID, Lopare, "lopare";
+    HERBARIUM, HERBARIUM_ID, Herbarium, "herbarium";
+    KRUS, KRUS_ID, Krus, "krus";
+    UGN, UGN_ID, Ugn, "ugn";
 }
 
 pub(super) fn part(model: u16, group: u16) -> Option<&'static Part> {
@@ -94,6 +125,41 @@ pub(super) fn part(model: u16, group: u16) -> Option<&'static Part> {
         .get(usize::from(group))
 }
 
+// A coffee cup stays below a pixel of silhouette error long before a
+// boathouse does. Measure the whole object once, keeping the same threshold
+// for all its materials. Large scenery retains the existing ranges.
+pub(super) fn detail_range(model: u16, group: u16, size: Vec3, width: f32) -> f32 {
+    let limit = (width * 9.5).clamp(19., 64.);
+    let Some(asset) = CATALOG.get(usize::from(model)) else {
+        return limit;
+    };
+    let Some(part) = asset.pack.parts.get(usize::from(group)) else {
+        return limit;
+    };
+    let scale = (size / Vec3::from_array(part.size)).max_element();
+    // At 1440p with a 90 degree vertical FoV the focal length is 720 px.
+    // Account for details inside the silhouette with half a reduction cell.
+    let focal = scale * (720. / 0.75);
+    let half_cell = Vec3::from_array(asset.pack.size).max_element() / (2. * 38.);
+    if half_cell * focal >= limit {
+        return limit;
+    }
+    (half_cell.max(*asset.outline) * focal).clamp(1.5, limit)
+}
+
+// Rims in the source models are measured up from the base. Both levels and
+// all material groups use that same pivot, including the thin leaf veins.
+fn stem_origin(model: u16) -> Option<f32> {
+    let (plant, lip) = match usize::from(model) {
+        BASILIKA_ID => (&BASILIKA, 0.118),
+        PELARGON_ID => (&PELARGON, 0.134),
+        SYREN_ID => (&SYREN, 0.185),
+        BLOMSTERVAS_ID => (&BLOMSTERVAS, 0.236),
+        _ => return None,
+    };
+    Some(lip - plant.pack.size[2] * 0.5)
+}
+
 pub(super) fn append(profiles: &mut Profiles, model: u16, group: u16, near: bool) {
     let Some(part) = part(model, group) else {
         unreachable!("registered material group")
@@ -101,6 +167,7 @@ pub(super) fn append(profiles: &mut Profiles, model: u16, group: u16, near: bool
     let center = Vec3::from_array(part.center);
     let size = Vec3::from_array(part.size);
     let mesh = if near { &part.near } else { &part.far };
+    let stem = stem_origin(model);
     let base =
         u16::try_from(profiles.vertices.len()).unwrap_or_else(|_| unreachable!("local profile"));
     profiles.vertices.extend(mesh.vertices.iter().map(|v| {
@@ -109,6 +176,15 @@ pub(super) fn append(profiles: &mut Profiles, model: u16, group: u16, near: bool
         // unit profile's transform. Undo this normalization for normals.
         let normal = (Vec3::from_array(v.normal) * size).normalize();
         let mut vertex = Vertex::new(local, normal);
+        if let Some(origin) = stem {
+            // Free length squared keeps both position and slope fixed at
+            // the lip. Tag 12 in the unused UV lane enables the kitchen jet.
+            let free = v.point[2] - origin;
+            if free > 0.0001 {
+                vertex.bevel[0] = (0.66 * free * free).min(0.055);
+                vertex.bevel[2] = 12.;
+            }
+        }
         vertex.bevel[3] = if near {
             2. + v.ambient
         } else {
@@ -223,6 +299,24 @@ mod tests {
     use std::collections::BTreeSet;
 
     #[test]
+    fn small_parts_share_a_subpixel_switch_in_world_metres() {
+        for id in [KOPP_ID, BRYGGARE_ID, BLANDARE_ID, PELARGON_ID] {
+            let model = CATALOG.get(id).unwrap_or_else(|| unreachable!());
+            let error = model.pack.outline_error_m();
+            let mut distance = None::<f32>;
+            for (group, part) in (0u16..).zip(&model.pack.parts) {
+                let size = Vec3::from_array(part.size);
+                let m = u16::try_from(id).unwrap_or_default();
+                let d = detail_range(m, group, size, size.max_element());
+                assert!((1.5..19.).contains(&d) && 720. * error / d <= 0.751);
+                assert_eq!(*distance.get_or_insert(d), d);
+                let larger = detail_range(m, group, size * 2., size.max_element() * 2.);
+                assert!(larger >= d && 1440. * error / larger <= 0.8);
+            }
+        }
+    }
+
+    #[test]
     fn finish_variants_share_meshes_trim_and_physical_dimensions() {
         let replacement = [0.71, 0.226, 0.074, 19.];
         for id in [CONTAINER_ID, REEL_ID] {
@@ -253,6 +347,43 @@ mod tests {
                     .map(Fixture::pose)
                     .eq(repainted.fixtures.iter().map(Fixture::pose))
             );
+        }
+    }
+
+    #[test]
+    fn flower_tips_bend_from_the_rim_at_both_detail_levels() {
+        for (id, model, rim) in [
+            (BASILIKA_ID, &BASILIKA, 0.118),
+            (PELARGON_ID, &PELARGON, 0.134),
+            (SYREN_ID, &SYREN, 0.185),
+            (BLOMSTERVAS_ID, &BLOMSTERVAS, 0.236),
+            (CITRONER_ID, &CITRONER, f32::INFINITY),
+            (BRYGGARE_ID, &BRYGGARE, f32::INFINITY),
+        ] {
+            let id = u16::try_from(id).unwrap_or_else(|_| unreachable!());
+            for near in [true, false] {
+                let mut largest = 0_f32;
+                let mut fixed = 0;
+                for (group, part) in (0u16..).zip(&model.pack.parts) {
+                    let mut profile = Profiles::default();
+                    append(&mut profile, id, group, near);
+                    for v in profile.vertices {
+                        let z = v.position[2] * part.size[2]
+                            + part.center[2]
+                            + model.pack.size[2] * 0.5;
+                        if z <= rim {
+                            assert_eq!((v.bevel[0], v.bevel[2]), (0., 0.));
+                            fixed += 1;
+                        } else if z > rim + 0.001 {
+                            assert_eq!(v.bevel[2], 12.);
+                            assert!(v.bevel[0] > 0.);
+                        }
+                        largest = largest.max(v.bevel[0]);
+                    }
+                }
+                assert!(fixed > 0);
+                assert_eq!(largest > 0.01, rim.is_finite());
+            }
         }
     }
 

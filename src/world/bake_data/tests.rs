@@ -9,6 +9,42 @@ fn texel(tex: &[u8], index: usize) -> Result<[u8; 4], &'static str> {
 }
 
 #[test]
+fn chart_index_keeps_faces_bricks_and_lamps_disjoint() {
+    let words = [
+        0x1234_5678,
+        0x0102_0304, // two brick addresses
+        0,
+        0x8765_4321,
+        0,
+        0,
+        0,
+        0xffff_fffe, // one six-sided receiver
+        0xaaaa_aaaa, // first colour texel
+    ];
+    let atlas = words.map(u32::to_le_bytes);
+    let table = addresses(atlas.as_flattened(), 2, 1, vec![789, 0]);
+    assert_eq!(
+        table,
+        [
+            6,
+            8,
+            0,
+            0x8765_4321,
+            0,
+            0,
+            0,
+            0xffff_fffe,
+            0x1234_5678,
+            0x0102_0304,
+            789,
+            0
+        ]
+    );
+    let short = addresses(&[7; 4], 1, 1, vec![789]);
+    assert_eq!(short, [6, 7, 0, 0, 0, 0, 0, 0, 0x0707_0707, 789]);
+}
+
+#[test]
 fn lighting_covers_the_volume_and_recessed_lamps() -> Result<(), &'static str> {
     let grid = Grid::new(Quality::Quick);
     let bake = bake(Vec3::new(1., 0.62, 0.34), Quality::Quick, false);
@@ -180,6 +216,8 @@ fn atlas_recovers_the_same_sample_on_both_sides_of_a_brick_boundary() -> Result<
         assert_eq!(texel(&data.charts, 0)?, [0; 4]);
         let sample = |cell: usize, local_x: u8| -> Result<[u8; 4], &'static str> {
             let [x, y, lo, hi] = texel(&data.charts, cell + 48 * 24)?;
+            let brick = u32::from_le_bytes([x, y, lo, hi]);
+            assert_eq!(data.addresses.get(2 + 6 + cell + 48 * 24), Some(&brick));
             let intervals = hi >> 4;
             let z = u16::from_le_bytes([lo, hi & 15]);
             assert_eq!(intervals, n);
@@ -214,6 +252,7 @@ fn directional_chart_resolves_a_washer_without_darkening_the_opposite_face()
     let with = for_scene(&scene, Vec3::Z, Quality::Quality, false);
     let at = |b: &Bake, side: usize, dx: u32| -> Result<[u8; 4], &'static str> {
         let desc = u32::from_le_bytes(texel(&b.charts, bricks::CELLS + 4 + side)?);
+        assert_eq!(b.addresses.get(2 + 4 + side), Some(&desc));
         let w = 1 + ((desc >> 22) & 31);
         let h = 1 + (desc >> 27);
         let x = (desc & 2047) + w + w / 2 + dx;
@@ -252,7 +291,7 @@ fn decode_display_swatches_before_baking_diffuse_light() {
 #[ignore = "Measure uncached full-sized worlds apart from the hot build"]
 fn rehearse_all_field_sizes() {
     use crate::world::Place;
-    for place in [Place::Varvet, Place::Appelbacken, Place::Skaret] {
+    for place in Place::ALL.into_iter().filter(|&p| p != Place::Blueprint) {
         let scene = Scene::at(place);
         let sun = place.lighting().sun();
         let data = for_scene(&scene, sun, Quality::Quality, false);

@@ -2,7 +2,8 @@
 //! disconnected details sharing one material, such as a steel rail and its
 //! supporting columns. Refining the entire material would bring back every
 //! bolt along with the missing span.
-use super::{Mesh, Triple, cell, dot, unit};
+use super::{Mesh, Triple, cell, dot};
+use crate::assets::{directions, support};
 use std::collections::BTreeMap;
 
 pub(super) struct Grid {
@@ -45,22 +46,6 @@ impl Grid {
         }
         true
     }
-}
-
-// Sample the support function along the faces, edges and corners of a box.
-fn directions() -> impl Iterator<Item = Triple> {
-    let axes = [-1., 0., 1.];
-    axes.into_iter().flat_map(move |x| {
-        axes.into_iter()
-            .flat_map(move |y| axes.into_iter().filter_map(move |z| unit([x, y, z])))
-    })
-}
-
-fn support(mesh: &Mesh, direction: Triple) -> f32 {
-    mesh.vertices
-        .iter()
-        .map(|v| dot(v.point, direction))
-        .fold(f32::NEG_INFINITY, f32::max)
 }
 
 pub(super) fn same_outline(reference: &Mesh, candidate: &Mesh, tolerance: f32) -> bool {

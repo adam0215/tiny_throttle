@@ -1,7 +1,7 @@
 //! Short-range sky occlusion below placed objects. One bilinear fetch recovers
 //! both the support height and weight, without casting rays in the render pass.
 //! The coarser 3D irradiance volume still handles beams and upper storeys.
-use super::{Instance, Pass, Surface, family};
+use super::{Instance, Surface};
 use glam::Vec2;
 
 pub(in crate::world) const SIZE: usize = 1026;
@@ -79,7 +79,7 @@ fn stamp(pixels: &mut [[u8; 4]], instance: Instance) {
 pub(in crate::world) fn atlas(parts: &[(usize, Surface)]) -> Vec<u8> {
     let mut pixels = vec![[0; 4]; SIZE * SIZE];
     for &(_, s) in parts {
-        if s.is_tuft() || family(s) == Pass::Foliage || matches!(s.paint[3], 2. | 16.) {
+        if s.is_tuft() || s.is_foliage() || matches!(s.paint[3], 2. | 16.) {
             continue;
         }
         stamp(

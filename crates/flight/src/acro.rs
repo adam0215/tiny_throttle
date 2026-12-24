@@ -1,7 +1,7 @@
 //! Stick shaping and rate control. No notion of level or world orientation.
 use glam::Vec3;
 
-use crate::{Freestyle, GRAVITY, STEP};
+use crate::{Drone, GRAVITY, STEP};
 
 /// Axes are roll right, pitch nose-down and yaw left, all in [-1, 1].
 #[derive(Clone, Copy, Debug, Default)]
@@ -22,6 +22,8 @@ pub struct Gains {
 
 #[derive(Clone, Copy, Debug)]
 pub struct Tune {
+    /// Reference build for the stand-alone throttle curve and default gains.
+    pub drone: Drone,
     /// Maximum rates in degrees/s, ordered roll, pitch, yaw.
     pub rates: [f32; 3],
     /// Bend of the Actual Rates curve, in [0, 1].
@@ -37,23 +39,45 @@ pub struct Tune {
 
 impl Default for Tune {
     fn default() -> Self {
-        Self {
-            rates: [850., 850., 650.],
-            expo: [0.45, 0.45, 0.40],
-            center: [120., 120., 100.],
-            throttle_mid: Freestyle::HOVER_STICK,
-            throttle_expo: 0.25,
-            gains: Gains {
-                p_per_s: [82., 82., 55.],
-                i_per_s2: [250., 250., 130.],
-                d: [0.86, 0.86, 0.50],
-                feedforward: [0.32, 0.32, 0.15],
-            },
-        }
+        Self::for_drone(Drone::default())
     }
 }
 
 impl Tune {
+    /// Pilot defaults only. Neither stick travel nor expo changes the motor
+    /// limits, the PID gains, or the maximum angular rate.
+    pub fn for_drone(drone: Drone) -> Self {
+        let (rates, center, expo, throttle_expo) = match drone {
+            Drone::Freestyle => (
+                [850., 850., 650.],
+                [120., 120., 100.],
+                [0.45, 0.45, 0.40],
+                0.25,
+            ),
+            Drone::Whoop => (
+                [870., 870., 670.],
+                [45., 45., 55.],
+                [0.85, 0.85, 0.77],
+                0.80,
+            ),
+            Drone::Scout => (
+                [850., 850., 650.],
+                [30., 30., 40.],
+                [0.91, 0.91, 0.85],
+                0.77,
+            ),
+        };
+        Self {
+            drone,
+            rates,
+            expo,
+            center,
+            throttle_mid: drone.hover_stick(),
+            throttle_expo,
+            gains: drone.profile().gains,
+        }
+    }
+
     /// Betaflight Actual Rates, with the settings already expressed in degrees/s.
     pub fn target_dps(&self, axes: [f32; 3]) -> [f32; 3] {
         let stick = Vec3::from_array(axes.map(|x| finite(x).clamp(-1., 1.)));
@@ -78,15 +102,20 @@ impl Tune {
 
     /// Map stick travel to a fraction of maximum static thrust. The two
     /// curves meet at weight balance with identical slopes. Above hover,
-    /// Hermite interpolation moves power out of the last part of the travel.
+    /// higher expo also spreads small climbs over more stick travel.
     pub fn collective(&self, throttle: f32) -> f32 {
+        self.collective_for(self.drone, throttle)
+    }
+
+    /// A transplanted pilot tune must still hover on the receiving aircraft.
+    pub(super) fn collective_for(&self, drone: Drone, throttle: f32) -> f32 {
         let stick = finite(throttle).clamp(0., 1.);
         if stick == 0. || stick == 1. {
             return stick;
         }
         let mid = finite(self.throttle_mid).clamp(Self::MID_RANGE.0, Self::MID_RANGE.1);
         let expo = finite(self.throttle_expo).clamp(Self::EXPO_RANGE.0, Self::EXPO_RANGE.1);
-        let hover = Freestyle::MASS_KG * GRAVITY / (4. * Freestyle::MAX_MOTOR_N);
+        let hover = drone.mass_kg() * GRAVITY / (4. * drone.profile().motor.max_motor_n());
         let slope = hover / mid * (1. - expo);
         if stick <= mid {
             let t = 1. - stick / mid;
@@ -95,7 +124,13 @@ impl Tune {
         let t = (stick - mid) / (1. - mid);
         let start = slope * (1. - mid) / (1. - hover);
         let end = 0.72;
-        let progress = t * (start + t * (3. - 2. * start - end + t * (start + end - 2.)));
+        let hermite = t * (start + t * (3. - 2. * start - end + t * (start + end - 2.)));
+        // Keep the freestyle curve through its stock 25% expo. A quartic
+        // shares its initial slope and full-power endpoint, but reserves
+        // more thrust for the top of the stick on a short, sprung axis.
+        let reserve = ((expo - 0.25) / (Self::EXPO_RANGE.1 - 0.25)).max(0.);
+        let fine = t * start + (1. - start) * (t * t) * (t * t);
+        let progress = hermite + (fine - hermite) * reserve;
         hover + (1. - hover) * progress
     }
 }
@@ -155,27 +190,43 @@ mod tests {
     }
 
     #[test]
+    fn indoor_profiles_keep_the_centre_fine_and_full_roll_available() {
+        let scout = Tune::for_drone(Drone::Scout);
+        let whoop = Tune::for_drone(Drone::Whoop);
+        let old = Tune {
+            rates: [850., 850., 650.],
+            expo: [0.83, 0.83, 0.75],
+            ..whoop
+        };
+        let rates = |t: Tune, stick| Vec3::from_array(t.target_dps([stick; 3]));
+        assert!(rates(scout, 0.25).cmplt(rates(whoop, 0.25)).all());
+        assert!(rates(whoop, 0.25).cmplt(rates(old, 0.25)).all());
+        assert!(rates(whoop, 0.9).cmpgt(rates(old, 0.9)).all());
+        assert_eq!(rates(scout, 1.), rates(old, 1.));
+    }
+
+    #[test]
     fn hover_curve_is_monotone_and_retains_full_range() {
-        for throttle_mid in [Tune::MID_RANGE.0, Freestyle::HOVER_STICK, Tune::MID_RANGE.1] {
-            for throttle_expo in [0., 0.25, Tune::EXPO_RANGE.1] {
-                let t = Tune {
-                    throttle_mid,
-                    throttle_expo,
-                    ..Tune::default()
-                };
-                assert_eq!(t.collective(-1.), 0.);
-                assert_eq!(t.collective(f32::NAN), 0.);
-                assert_eq!(t.collective(1.), 1.);
-                let weight = Freestyle::MASS_KG * GRAVITY;
-                assert!(
-                    (t.collective(throttle_mid) * 4. * Freestyle::MAX_MOTOR_N - weight).abs()
-                        < 0.0001
-                );
-                let mut last = 0.;
-                for i in 1_u16..=1000 {
-                    let current = t.collective(f32::from(i) / 1000.);
-                    assert!(current > last);
-                    last = current;
+        for &drone in Drone::ALL {
+            let weight = drone.mass_kg() * GRAVITY;
+            let thrust = 4. * drone.profile().motor.max_motor_n();
+            for throttle_mid in [Tune::MID_RANGE.0, drone.hover_stick(), Tune::MID_RANGE.1] {
+                for throttle_expo in [0., 0.25, 0.50, 0.80, Tune::EXPO_RANGE.1] {
+                    let t = Tune {
+                        throttle_mid,
+                        throttle_expo,
+                        ..Tune::for_drone(drone)
+                    };
+                    assert_eq!(t.collective(-1.), 0.);
+                    assert_eq!(t.collective(f32::NAN), 0.);
+                    assert_eq!(t.collective(1.), 1.);
+                    assert!((t.collective(throttle_mid) * thrust - weight).abs() < 0.0001);
+                    let mut last = 0.;
+                    for i in 1_u16..=1000 {
+                        let current = t.collective(f32::from(i) / 1000.);
+                        assert!(current > last);
+                        last = current;
+                    }
                 }
             }
         }

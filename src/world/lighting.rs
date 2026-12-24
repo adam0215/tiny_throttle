@@ -25,7 +25,7 @@ impl Uniforms {
             super::Place::Varvet => regional_sun(245.),
             super::Place::Appelbacken => regional_sun(380.),
             super::Place::Skaret => regional_sun(208.),
-            super::Place::Solgapet => regional_sun(232.),
+            super::Place::Koket => (Vec3::new(0., 0., 1.5), 8., 7., 24., 48.),
         };
         let light =
             glam::camera::rh::proj::directx::orthographic(-width, width, -height, height, 1., far)
@@ -106,7 +106,7 @@ pub(super) fn layout(device: &Device) -> BindGroupLayout {
                 binding,
                 ty,
                 // Spray samples the sun atlas once per vertex before blending.
-                visibility: if matches!(binding, 0..=2 | 4..=7 | 16 | 17) {
+                visibility: if matches!(binding, 0..=2 | 4..=7 | 16 | 17 | 26) {
                     ShaderStages::VERTEX_FRAGMENT
                 } else {
                     ShaderStages::FRAGMENT
@@ -146,7 +146,7 @@ pub(super) struct Transport {
     bent: TextureView,
     bricks: TextureView,
     charts: TextureView,
-    lamps: Buffer,
+    addresses: Buffer,
     clusters: Buffer,
     floor: Option<TextureView>,
     reflections: bake_data::Reflections,
@@ -222,10 +222,10 @@ impl Maps {
             TextureDimension::D2,
             &data.charts,
         );
-        let lamps = device.create_buffer_init(&util::BufferInitDescriptor {
-            label: Some("Local electric light"),
+        let addresses = device.create_buffer_init(&util::BufferInitDescriptor {
+            label: Some("Surface charts and local electric light"),
             usage: BufferUsages::STORAGE,
-            contents: bytemuck::cast_slice(&data.lamps),
+            contents: bytemuck::cast_slice(&data.addresses),
         });
         let clusters = device.create_buffer_init(&util::BufferInitDescriptor {
             label: Some("Reflection cluster masks"),
@@ -241,7 +241,7 @@ impl Maps {
             bent,
             bricks,
             charts,
-            lamps,
+            addresses,
             floor,
             reflections: data.reflections,
             shadow_interest: data.shadow_interest,
@@ -336,7 +336,7 @@ impl Maps {
             bent,
             bricks,
             charts,
-            lamps,
+            addresses,
             ..
         } = data;
         // The moving slider needs the sky, real shadow direction and planar
@@ -355,7 +355,7 @@ impl Maps {
             (dome, empty)
         } else {
             (
-                capture.probes(sky, &data.reflections, gi, bent, lamps),
+                capture.probes(sky, &data.reflections, gi, bent, bricks, addresses),
                 data.clusters.clone(),
             )
         };
@@ -393,7 +393,7 @@ impl Maps {
             T(&detail.atlas),
             T(&self.decals),
             detail.table.as_entire_binding(),
-            lamps.as_entire_binding(),
+            addresses.as_entire_binding(),
         ];
         let mut entries = (0..=21)
             .chain([26])

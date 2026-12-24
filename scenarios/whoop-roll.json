@@ -1,0 +1,17 @@
+{
+  "name": "whoop-roll-over-a-chair",
+  "quad": {"drone": "whoop"},
+  "position_m": [0, 0, 2.25],
+  "boxes": [
+    {"id": 1, "min_m": [-0.25, -0.5, 0.42], "max_m": [0.25, 0, 0.45]},
+    {"id": 2, "min_m": [-4.8, -3.25, 3.05], "max_m": [4.8, 3.25, 3.20]}
+  ],
+  "segments": [
+    {"ticks": 125, "throttle": 0.44, "expect": {"body_rates_dps": [0, 0, 0], "tolerance": 0.01}},
+    {"ticks": 115, "throttle": 0.44, "axes": [1, 0, 0], "expect": {"up": [0, 0, -1], "tolerance": 0.08}},
+    {"ticks": 92, "throttle": 0.44, "axes": [1, 0, 0], "expect": {"position_m": [0, -0.267, 1.41], "tolerance": 0.1}},
+    {"ticks": 55, "throttle": 0.44, "expect": {"up": [0, 0, 1], "tolerance": 0.06}},
+    {"ticks": 105, "throttle": 1, "expect": {"peak_impact_mps": 0, "crashed": false}},
+    {"ticks": 60, "throttle": 0.44, "expect": {"velocity_mps": [0, 0, 3], "crashed": false, "tolerance": 0.8}}
+  ]
+}

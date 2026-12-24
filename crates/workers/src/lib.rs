@@ -98,3 +98,16 @@ pub fn write_capture(
     png.write_header()?.write_image_data(rgba)?;
     Ok(())
 }
+
+/// Offscreen rehearsals may stream raw RGBA frames to a video encoder.
+#[cfg(feature = "native")]
+pub fn write_frame(rgba: &[u8]) -> std::io::Result<()> {
+    use std::io::{IsTerminal, Write};
+    let mut stream = std::io::stdout().lock();
+    if stream.is_terminal() {
+        return Err(std::io::Error::other(
+            "Pipe raw RGBA frames to a video encoder",
+        ));
+    }
+    stream.write_all(rgba)
+}

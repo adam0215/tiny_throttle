@@ -326,6 +326,15 @@ mod tests {
         assert_eq!(host.presses(), 0x410);
         assert_eq!(host.presses(), 0);
 
+        // LB is bit 4 of the high button byte. A long hold has one edge.
+        let mut bumper = packet(0);
+        bumper[5] = 0x10;
+        input.publish(&bumper, now);
+        assert_eq!(host.presses(), 1 << 12);
+        input.publish(&bumper, now);
+        assert_eq!(host.pad().map(|p| p.buttons), Some(1 << 12));
+        assert_eq!(host.presses(), 0);
+
         input.publish(&packet(0x40), now);
         input.disconnect();
         input.publish(&packet(0x10), now);

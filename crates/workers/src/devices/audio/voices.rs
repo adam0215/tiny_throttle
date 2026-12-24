@@ -22,7 +22,7 @@ struct Voice {
     variation: f32,
     low: f32,
     high: f32,
-    foam: f32,
+    band: f32,
     muffled: f32,
     mask: f32,
     obstruction: f32,
@@ -37,6 +37,7 @@ impl Voice {
             Ambient::Gull => -1.32,
             Ambient::Thrush => -0.46,
             Ambient::Transformer
+            | Ambient::Fridge
             | Ambient::Lap
             | Ambient::Shore
             | Ambient::Stream
@@ -51,7 +52,7 @@ impl Voice {
             variation: 0.31,
             low: 0.,
             high: 0.,
-            foam: 0.,
+            band: 0.,
             muffled: 0.,
             mask: 0.,
             obstruction: 0.,
@@ -70,6 +71,7 @@ impl Voice {
         // sounds at equal peak gain. Leave headroom for a simultaneous impact.
         let gain = match self.kind {
             Ambient::Transformer => 0.033,
+            Ambient::Fridge => 0.016,
             Ambient::Rigging => 0.038,
             Ambient::Gull => 0.023,
             Ambient::Thrush => 0.026,
@@ -151,6 +153,7 @@ impl Voice {
                 (pitch, (PI * u).sin().powi(2))
             }
             Ambient::Transformer
+            | Ambient::Fridge
             | Ambient::Lap
             | Ambient::Shore
             | Ambient::Stream
@@ -161,27 +164,32 @@ impl Voice {
         envelope * (0.8 * note + 0.2 * overtone)
     }
 
-    fn water(&mut self, dt: f32) -> f32 {
-        // A shallow band of bubbles over the low surge. Each contact runs
-        // through two corners so neither DC nor raw white noise reaches a speaker.
-        let (lo, hi) = match self.kind {
-            Ambient::Lap => (86., 670.),
-            Ambient::Shore => (128., 1980.),
-            Ambient::Stream => (271., 3360.),
-            Ambient::Splash => (62., 6120.),
-            Ambient::Transformer | Ambient::Rigging | Ambient::Gull | Ambient::Thrush => {
-                unreachable!()
-            }
-        };
+    // Two corners remove DC and the white edge of the excitation.
+    fn band_noise(&mut self, dt: f32, lo: f32, hi: f32) -> f32 {
         let n = self.random() * 2. - 1.;
         let upper = dt * TAU * hi;
         let rolloff = upper / (1. + upper);
         self.high += (n - self.high) * rolloff;
         self.low += (self.high - self.low) * (dt * TAU * lo).min(1.);
-        // The second pole attenuates the white edge of the spray. Let the
-        // individual bubbles keep their attack above the breaking water.
-        self.foam += (self.high - self.low - self.foam) * rolloff;
-        let foam = 1.42 * self.foam;
+        self.band += (self.high - self.low - self.band) * rolloff;
+        1.42 * self.band
+    }
+
+    fn water(&mut self, dt: f32) -> f32 {
+        let (lo, hi) = match self.kind {
+            Ambient::Lap => (86., 670.),
+            Ambient::Shore => (128., 1980.),
+            Ambient::Stream => (271., 3360.),
+            Ambient::Splash => (62., 6120.),
+            Ambient::Transformer
+            | Ambient::Fridge
+            | Ambient::Rigging
+            | Ambient::Gull
+            | Ambient::Thrush => {
+                unreachable!()
+            }
+        };
+        let foam = self.band_noise(dt, lo, hi);
         if self.kind == Ambient::Shore || self.kind == Ambient::Splash {
             return foam;
         }
@@ -230,6 +238,13 @@ impl Voice {
                 let a = oscillator(&mut self.phase, 100., dt);
                 0.58 * a + 0.25 * (2. * self.phase).sin() + 0.17 * a * (3. - 4. * a * a)
             }
+            Ambient::Fridge => {
+                // Compressor vibration in the plinth and the softer flow
+                // through the grille, with slight flutter under load.
+                let fan = self.band_noise(dt, 75., 760.);
+                let a = oscillator(&mut self.phase, 48.8 + fan, dt);
+                0.27 * a + 0.32 * (2. * self.phase).sin() + 0.11 * a * (3. - 4. * a * a) + fan
+            }
             Ambient::Rigging | Ambient::Gull | Ambient::Thrush => self.call(dt),
             Ambient::Lap | Ambient::Shore | Ambient::Stream | Ambient::Splash => self.water(dt),
         };
@@ -266,7 +281,7 @@ impl Voices {
             sound.level = Frame::ZERO;
             sound.mask = 0.;
             sound.muffled = 0.;
-            sound.foam = 0.;
+            sound.band = 0.;
             sound.low = 0.;
             sound.high = 0.;
         }

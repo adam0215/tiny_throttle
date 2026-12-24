@@ -4,12 +4,13 @@ use crate::{
     menu::{Action, Menu, Settings, quick_camera},
     world::{Splash, View},
 };
-use frottle_flight::{Clock, Course, Freestyle, Quad};
+use frottle_flight::{Clock, Course, Drone, Quad};
 use frottle_workers::{AudioMix, SoundField};
 use glam::Vec3;
 use std::time::Duration;
 pub(crate) mod acoustics;
 mod feedback;
+mod rewind;
 
 pub(crate) const RESPAWN_SECONDS: f32 = 3.;
 
@@ -29,6 +30,7 @@ pub(crate) struct Session {
     splash: Option<Splash>,
     pub dropped: Duration,
     pub height: f32,
+    rewind: rewind::History,
     clock: Clock,
     previous: Pose,
     rig: Rig,
@@ -43,7 +45,7 @@ fn launch(s: Settings) -> ([f32; 3], f32) {
 
 fn spawn(s: Settings) -> Quad {
     let (position, yaw) = launch(s);
-    let mut quad = Quad::new(position, yaw);
+    let mut quad = Quad::launch(s.drone(), position, yaw);
     quad.set_wind(s.mean_wind());
     quad
 }
@@ -57,6 +59,7 @@ impl Session {
             menu: Some(Menu::default()),
             started: false,
             quad,
+            rewind: rewind::History::new(),
             clock: Clock::default(),
             previous: Pose::from(&quad),
             rig: Rig::default(),
@@ -76,10 +79,18 @@ impl Session {
             height: 0.12,
         }
     }
-    pub(crate) fn pause(&mut self, reason: Option<&'static str>) {
+
+    fn suspend_input(&mut self) {
+        self.saving = false;
+        self.save_hold = 0.;
         self.sound = SoundField::default();
         self.acoustics.invalidate();
         self.feedback.reset();
+    }
+
+    pub(crate) fn pause(&mut self, reason: Option<&'static str>) {
+        self.rewind.active = false;
+        self.suspend_input();
         if reason.is_some() {
             self.awaiting_idle = true;
         }
@@ -89,9 +100,8 @@ impl Session {
                 ..Menu::default()
             });
         }
-        self.saving = false;
-        self.save_hold = 0.;
     }
+
     pub(crate) fn speed(&self) -> f32 {
         Vec3::from(self.quad.velocity_mps()).length()
     }
@@ -99,7 +109,7 @@ impl Session {
     /// Frozen physics must not feed stale RPM or wake to the devices. On
     /// impact keep the contact pulse and motor spin-down, but stop airflow cues.
     pub(crate) fn airflow(&self) -> Option<[f32; 2]> {
-        if self.menu.is_some() || self.awaiting_idle {
+        if self.menu.is_some() || self.awaiting_idle || self.rewinding() {
             return None;
         }
         Some(if self.quad.crashed() {
@@ -118,18 +128,25 @@ impl Session {
     pub(crate) fn audio_mix(&self) -> AudioMix {
         let s = self.settings;
         self.airflow().map_or_else(AudioMix::default, |flow| {
-            AudioMix::new(self.quad.rpm(), s.motors, s.wind, s.camera.chase, flow)
-                .with_dynamics(
-                    if self.quad.crashed() {
-                        0.
-                    } else {
-                        self.quad.airspeed_mps()
-                    },
-                    self.quad.motor_load(),
-                )
-                .with_generation(self.feedback.generation)
-                .with_contact(self.feedback.sound)
-                .with_field(self.sound)
+            AudioMix::new(
+                self.quad.rpm(),
+                s.motors,
+                s.wind,
+                s.profile().camera.chase,
+                flow,
+            )
+            .with_prop_radius(self.quad.drone().prop_radius_m())
+            .with_dynamics(
+                if self.quad.crashed() {
+                    0.
+                } else {
+                    self.quad.airspeed_mps()
+                },
+                self.quad.motor_load(),
+            )
+            .with_generation(self.feedback.generation)
+            .with_contact(self.feedback.sound)
+            .with_field(self.sound)
         })
     }
 
@@ -161,15 +178,9 @@ impl Session {
         let course = course.at_time(self.quad.elapsed_s());
         let pose = Pose::from(&self.quad);
         let mut p = pose.position;
-        p.z = p.z.max(0.12);
-        // Level respawn needs horizontal clearance even when saved while banked.
-        let clearance = Freestyle::HEIGHT_TO_GROUND_M - 0.002;
-        if course.height(p.into()) < clearance
-            || course.clearance(p.into(), p.into(), clearance) < 1.
-            || [Vec3::X, Vec3::Y, Vec3::NEG_X, Vec3::NEG_Y]
-                .into_iter()
-                .any(|d| course.clearance(p.into(), (p + d * 0.2).into(), 0.035) < 1.)
-        {
+        let drone = self.quad.drone();
+        p.z = p.z.max(drone.ground_height_m());
+        if !course.can_launch(drone, p.into(), pose.yaw()) {
             self.notice = Some(("Move clear of obstacles", 1.5));
         } else {
             self.settings.save_position(Some((p.into(), pose.yaw())));
@@ -193,11 +204,25 @@ impl Session {
         if let Some(menu) = &mut self.menu {
             match menu.handle(key, &mut self.settings, raw) {
                 Action::Depart => {
+                    self.rewind.clear();
                     self.quad = spawn(self.settings);
                     self.reset_controls();
                     self.menu = None;
                     self.started = true;
                     self.height = 0.12;
+                }
+                Action::SelectDrone => {
+                    let s = &mut self.settings;
+                    if self.quad.drone() != s.drone() {
+                        if let Some((point, yaw)) = s.spawn
+                            && !course.can_launch(s.drone(), point, yaw)
+                        {
+                            s.spawn = None;
+                        }
+                        self.quad = spawn(*s);
+                        self.rewind.clear();
+                        self.reset_controls();
+                    }
                 }
                 Action::Fly => {
                     self.quad.set_wind(self.settings.mean_wind());
@@ -214,6 +239,7 @@ impl Session {
             return true;
         }
         if key & X != 0 {
+            self.rewind.clear();
             self.respawn();
         }
         let elapsed = dt.as_secs_f32().min(0.1);
@@ -225,11 +251,16 @@ impl Session {
             self.settings.hud = !self.settings.hud;
         }
         if key & Y != 0 {
-            self.settings.camera.chase = !self.settings.camera.chase;
+            self.settings.profile_mut().camera.chase = !self.settings.profile().camera.chase;
         }
-        if key & (Y | UP | DOWN) != 0 || (self.settings.camera.chase && key & (LEFT | RIGHT) != 0) {
+        if key & (Y | UP | DOWN) != 0
+            || (self.settings.profile().camera.chase && key & (LEFT | RIGHT) != 0)
+        {
             quick_camera(&mut self.settings, key);
             self.notice = Some(("Camera", 1.5));
+        }
+        if self.rewind_flight(dt, buttons, course) {
+            return true;
         }
         if key & A != 0 {
             self.saving = true;
@@ -257,12 +288,25 @@ impl Session {
                 self.notice = Some(("THROTTLE LOCK", 0.15));
                 return true;
             }
+            // A cross-world launch receives the destination course only
+            // after loading. Retain the slot for smaller frames if it no
+            // longer fits the active aircraft.
+            if let Some((point, yaw)) = self.settings.spawn
+                && self.quad.elapsed_s() == 0.
+                && !course.can_launch(self.quad.drone(), point, yaw)
+            {
+                self.settings.spawn = None;
+                self.respawn();
+                self.notice = Some(("Saved position obstructed", 1.5));
+            }
             self.awaiting_idle = false;
         }
         let tune = self.settings.tune();
         let steps = self.clock.advance(dt);
         self.dropped = steps.dropped;
         for step in steps {
+            self.rewind
+                .record(&self.quad, self.previous, self.filtered_airflow);
             self.previous = Pose::from(&self.quad);
             self.quad.step_in(buttons.input, &tune, course);
             // Wind audio follows sustained load on the physics clock. Release
@@ -295,7 +339,7 @@ impl Session {
         let pose = self
             .previous
             .blend(Pose::from(&self.quad), self.clock.alpha());
-        let camera = self.settings.camera;
+        let camera = self.settings.profile().camera;
         let preview = self
             .menu
             .as_ref()
@@ -306,15 +350,19 @@ impl Session {
                 fov: 51.,
                 ..Default::default()
             };
+            let drone = self.quad.drone();
+            let scale = drone.radius_m() / Drone::Freestyle.radius_m();
+            let center = Vec3::new(0., -0.14, 1.369);
+            let eye = Vec3::new(-0.74, 0., 1.4) + Vec3::from(Drone::Freestyle.fpv_mount_m());
             let overview = Pose {
-                position: Vec3::new(-0.74, 0., 1.4),
+                position: center + (eye - center) * scale - Vec3::from(drone.fpv_mount_m()),
                 rotation: glam::Quat::IDENTITY,
             };
-            let mut view = self.rig.view(lens, overview, obstacles, aspect, 0.);
+            let mut view = self.rig.view(lens, drone, overview, obstacles, aspect, 0.);
             let angle = glam::Quat::from_rotation_z(2.42)
                 * glam::Quat::from_rotation_y(0.65)
                 * glam::Quat::from_rotation_x(0.04);
-            view.body = glam::Mat4::from_rotation_translation(angle, Vec3::new(0., -0.14, 1.369));
+            view.body = glam::Mat4::from_rotation_translation(angle, center);
             view.showcase = true;
             return view;
         }
@@ -325,13 +373,15 @@ impl Session {
         .max(0.);
         let mut view = self.rig.view(
             camera,
+            self.quad.drone(),
             pose,
             obstacles.at_time(time),
             aspect,
             if self.menu.is_some() { 0. } else { dt },
         );
         view.rpm = self.quad.rpm();
-        let [east, north, _] = self.settings.mean_wind();
+        let [east, north, _] = self.settings.outside_wind();
+        view.airflow = self.quad.wind_mps();
         view.wind = [east, north];
         view.splash = self.splash;
         view.time = time;
@@ -401,7 +451,7 @@ mod tests {
             crate::world::Place::Varvet,
             crate::world::Place::Appelbacken,
             crate::world::Place::Skaret,
-            crate::world::Place::Solgapet,
+            crate::world::Place::Koket,
         ] {
             key(&mut s, DOWN);
             key(&mut s, A);
@@ -418,6 +468,66 @@ mod tests {
         }
         s.settings.launch(crate::world::Place::Blueprint, 0);
         assert_eq!(spawn(s.settings).position_m(), [5., 6., 3.]);
+    }
+
+    #[test]
+    fn preview_never_replaces_a_flight_and_confirmation_rearms_the_selected_frame() {
+        use controls::{B, DOWN};
+        let mut s = Session::new(Settings::default());
+        for k in [A, 0, MENU, DOWN, DOWN, A, DOWN] {
+            key(&mut s, k);
+        }
+        let elapsed = s.quad.elapsed_s();
+        let preview = |s: &Session| s.menu.as_ref().and_then(|m| m.preview(&s.settings));
+        assert_eq!(preview(&s), Some(Drone::Whoop));
+        assert_eq!(s.quad.drone(), Drone::Freestyle);
+        key(&mut s, B);
+        assert!(preview(&s).is_none());
+        assert_eq!(s.settings.drone(), Drone::Freestyle);
+        key(&mut s, A);
+        assert_eq!(preview(&s), Some(Drone::Freestyle));
+        key(&mut s, A);
+        assert_eq!(s.quad.elapsed_s(), elapsed);
+        key(&mut s, DOWN);
+        key(&mut s, A);
+        assert_eq!(s.quad.drone(), Drone::Whoop);
+        assert!(s.awaiting_idle);
+        assert_eq!(s.quad.elapsed_s(), 0.);
+        let Some(m) = &s.menu else { unreachable!() };
+        let panel = m.panel(s.settings, true);
+        let mut checked = panel.rows.iter().filter(|row| row.value == "✓");
+        assert_eq!(checked.next().map(|r| r.name), Some(Drone::Whoop.name()));
+        assert!(checked.next().is_none());
+        key(&mut s, MENU);
+        let view = s.view(1.6, Course::default(), 0.);
+        assert_eq!(view.drone, Drone::Whoop);
+        let mount = Vec3::from_array(Drone::Whoop.fpv_mount_m());
+        assert!(
+            view.eye
+                .abs_diff_eq(Vec3::from_array(s.quad.position_m()) + mount, 1e-6)
+        );
+        let next = Session::new(s.settings);
+        assert_eq!(next.quad.drone(), Drone::Whoop);
+    }
+
+    #[test]
+    fn micro_spawn_does_not_trap_the_larger_aircraft() {
+        let wall = Obstacle {
+            min: [2.07, -1., 0.],
+            max: [2.5, 1., 2.],
+        };
+        let walls = [wall];
+        let course = Course::flat(&walls);
+        let point = [2., 0., 0.6];
+        assert!(course.can_launch(Drone::Whoop, point, 0.));
+        let mut settings = Settings::default();
+        settings.save_position(Some((point, 0.)));
+        let mut s = Session::new(settings);
+        key(&mut s, A);
+        s.update(Duration::ZERO, Buttons::default(), None, course);
+        assert_eq!(s.quad.position_m(), s.settings.place().launch(0));
+        assert!(s.settings.spawn.is_none());
+        assert_eq!(s.settings.saved_starts.first(), Some(&Some((point, 0.))));
     }
 
     #[test]
@@ -462,8 +572,8 @@ mod tests {
         key(&mut s, UP);
         key(&mut s, Y);
         key(&mut s, UP);
-        assert_eq!(s.settings.camera.tilt, 26.);
-        assert_eq!(s.settings.camera.boom, 19.);
+        assert_eq!(s.settings.profile().camera.tilt, 26.);
+        assert_eq!(s.settings.profile().camera.boom, 19.);
         key(&mut s, MENU);
         let z = s.quad.position_m();
         s.update(

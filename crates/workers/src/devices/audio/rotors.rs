@@ -128,7 +128,7 @@ impl Rotors {
                 + passage * (1. + 0.068 * c + 0.114 * flutter)
                 + 0.057 * blade_cos * flutter
                 + pressure * (0.12 + load * 0.070) * (blade_cos + 0.41 * harmonic + 0.25 * c);
-            let amplitude = (hz / 540.).min(1.).sqrt() * (0.94 + 0.16 * load);
+            let amplitude = (hz * mix.tip_scale / 540.).min(1.).sqrt() * (0.94 + 0.16 * load);
             motors += Frame::new(l, r) * (amplitude * tone);
         }
         let dry = motors * mix.motor_gain;

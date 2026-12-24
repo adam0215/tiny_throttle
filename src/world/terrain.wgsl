@@ -71,21 +71,10 @@ struct Field {
     @location(0) point:vec3f,
     @location(1) normal_silt:vec4f,
     @location(2) tint:vec4f,
-    @location(3) diffuse:vec3f,
-}
-// The local probe shader gathers diffuse light itself. It has no fine atlas.
-@vertex
-fn capture_relief(i:GroundVertex)->Field{
-    return Field(flight.vp*vec4f(i.position,1.),i.position,i.normal_silt,i.tint,vec3f(0.));
 }
 @vertex
 fn relief(i:GroundVertex)->Field{
-    var diffuse=vec3f(0.);
-    if place_id()==4. {
-        let n=normalize(i.normal_silt.xyz);
-        diffuse=bounce(i.position+n*0.24,n);
-    }
-    return Field(flight.vp*vec4f(i.position,1.),i.position,i.normal_silt,i.tint,diffuse);
+    return Field(flight.vp*vec4f(i.position,1.),i.position,i.normal_silt,i.tint);
 }
 @vertex
 fn hill_shadow(i:GroundVertex)->@builtin(position) vec4f{
@@ -118,11 +107,6 @@ fn soil(i:Field)->@location(0) vec4f{
     let px=dpdx(p);
     let py=dpdy(p);
     let face=normalize(i.normal_silt.xyz);
-    if place_id()==4. {
-        let rock=1.-smoothstep(0.66,0.953,face.z);
-        let tint=mix(i.tint.rgb,vec3f(0.838,0.395,0.22),rock);
-        return desert(p,face,tint,i.diffuse,rock,i.tint.a,i.normal_silt.w,px,py);
-    }
     let delta=p-flight.eye_showcase.xyz;
     let dist=length(delta);
     let ray=normalize(delta);
@@ -181,7 +165,7 @@ fn soil(i:Field)->@location(0) vec4f{
     var sun=0.;
     if dot(n,flight.sun.xyz)>0. || choices().y==5u {sun=direct_shadow(p,face);}
     let gi=(bounce(p+face*0.24,n)+electric(p+face*0.16))*(0.31+0.69*scan.ao)*foot_light(p,face);
-    let base=linear_rgb(min(color,vec3f(1.)))*(1.-film.y*0.36);
+    let base=pigment(min(color,vec3f(1.)))*(1.-film.y*0.36);
     let rough=mix(mix(scan.rough,0.91,silt),0.21,wet);
     if choices().y!=0u {
         return inspect_surface(p,base,n,rough,gi,sun,dist>76.);

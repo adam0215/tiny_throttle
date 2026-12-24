@@ -2,7 +2,7 @@
 
 A freestyle FPV drone simulator for Apple Silicon Macs, written in Rust.
 
-Fly a five-inch quad in Acro mode. Pick a launch point, find a gap and save the line you want to practise. Battery life is unlimited.
+Fly a five-inch freestyle quad or one of two 65 mm ducted quads in Acro mode. Pick a launch point, find a gap and save the line you want to practise. Battery life is unlimited.
 
 ![The assembly hall, orchard and coast in Tiny Throttle](media/worlds.jpg)
 
@@ -15,13 +15,19 @@ Open **Worlds** in the main menu. Each location has three launches and a separat
 | **Varvet** | Leave the assembly hall through the light shafts, follow the crane rails and dive into the dry dock. |
 | **Äppelbacken** | Skim the orchard, thread the barn and carry speed onto the disused circuit. |
 | **Skäret** | Follow the timber promenade, drop below the boathouses and emerge over open water. |
-| **Solgapet** | Dive through the sandstone arch, skim the spring under the pumping station and return through its open deck. |
+| **Köket** | Slip under the oak dining table, weave through the stools and turn over the stone island between the pendant lights. The garden windows are closed. |
 | **[Blueprint](media/blueprint.png)** | Use the illuminated gates, open decks and tower to tune rates and repeat manoeuvres. |
 
 ## Drone and flight controller
 
+Open **Drones** to visit the workshop. Browse with the D-pad or left stick. Use the right stick or J and L to orbit the bench. Press **A** or **Enter** on a name to move the checkmark. Browsing preserves your flight. Changing aircraft takes you back to the launch point. The game remembers your choice across all worlds. Try Scout 65 first in Köket.
+
+Press **Right** on a drone row and **A** on its sliders icon to tune that aircraft. You can also click the square. Tuning leaves the checkmark and your flight in place. **Throttle & sticks** sets the hover position, throttle expo and Xbox precision. **Actual rates** sets maximum speed, centre sensitivity and expo for each axis. **Camera** remembers the view, lens tilt, FOV and chase arm. **Reset tuning** affects only this aircraft. Dead zone, stick calibration, pitch inversion and vibration are shared under **Settings → Controller**.
+
 - **6S freestyle quad** — Motor current, back EMF and propeller inertia govern how fast the four 1,850 KV motors spin up. The 74 g action camera shifts the centre of mass forward and changes rotational inertia.
-- **Voltage sag** — Motor load draws current from a simulated 6S pack. Voltage dips during a punch-out and recovers when the motors unload. Charge stays constant.
+- **Tiny Whoop 65** — A 24.51 g indoor build inspired by the [BETAFPV Air65 Champion](https://betafpv.com/products/air65-brushless-whoop-quadcopter). It has a 260 mAh 1S pack, 30,000 KV motors, 31 mm three-blade props and individual duct contacts. See the [flight lab](scenarios/README.md) for the measurements and estimates behind the model.
+- **Scout 65** — A simulated 16,000 KV build on the same wheelbase. Its lower thrust, 3° lens tilt and softer centre suit the kitchen. Large stick movements still reach 850°/s for rolls and flips.
+- **Voltage sag** — Pack voltage dips during a punch-out and recovers when the motors unload. Charge stays constant.
 - **Betaflight-style Actual Rates** — Tune centre sensitivity, maximum rotation speed and expo for roll, pitch and yaw.
 - **500 Hz PID loop with feedforward** — Feedforward responds to stick changes while gyro feedback corrects errors in angular velocity.
 - **Air Mode** — The motor mixer preserves roll, pitch and yaw control even at zero throttle.
@@ -35,6 +41,7 @@ Open **Worlds** in the main menu. Each location has three launches and a separat
 - **Directional drag** — Air resistance varies with speed and the quad’s orientation, so a dive feels different from a sideways slide.
 - **Impact velocity** — You can skim a wall during a fast dive. Only the speed into the wall counts towards a crash.
 - **Moving water** — The renderer, collision sweeps and spatial audio share the same wave spectrum and shoreline. An incoming crest can reach a low propeller even with the sticks centred.
+- **Downwash** — Fly low over dry ground to lift dust and loose leaves. Watch the grass bow under the rotors and the ripples spread across open water. The kitchen walls shelter the aircraft from outdoor wind.
 
 ## Sound
 
@@ -77,6 +84,7 @@ Use a keyboard or a wired Xbox One controller (USB ID `045e:02dd`). Leave the st
 | Switch FPV and chase views | Y | Y |
 | Camera tilt, chase distance | D-pad up / down, left / right | Arrow keys |
 | Respawn | X | X |
+| Rewind up to eight seconds, release to fly | Hold LB | Hold R |
 | Save launch point | Hold A for one second | Hold Space for one second |
 | Toggle HUD | View | V |
 | Pause | Menu | Esc |
@@ -84,11 +92,26 @@ Use a keyboard or a wired Xbox One controller (USB ID `045e:02dd`). Leave the st
 
 If another app has exclusive access to the controller, the home menu names it. Close that app to let the game reconnect automatically.
 
+### First lift in Köket
+
+Select **Scout 65** and let it settle. Move the left stick a little over halfway from centre to the top. As it lifts, dip below halfway to slow the climb, then return to halfway. Try a short push on the right stick. In Acro the quad keeps its tilt when you release the stick. Tilt back briefly to brake, then level out.
+
+| Aircraft | Throttle mid | Throttle expo | Hover on the Xbox stick¹ |
+| --- | ---: | ---: | ---: |
+| Scout 65 | 45% | 77% | 49% |
+| Tiny Whoop 65 | 44% | 80% | 48% |
+| Freestyle 5" | 30% | 25% | 35% |
+
+¹ Approximate travel from centre to the top with the default 7% dead zone and a level quad.
+
+**Xbox precision** in **Drones → sliders icon → Throttle & sticks** softens small movements around stick centre and hover. Set it to zero to use the aircraft's curves alone. Full stick travel reaches the configured rates and full power.
+
 ## Explore the project
 
 - **[Frottle Studio](crates/studio/README.md)** — Run `cargo studio` to inspect the quad, place objects and edit materials, lighting and reflection probes.
 - **[Building environments](environments.md)** — Read the design principles or [build a model](art/README.md). Run `scripts/check-models` to reproduce the compiled scenery.
 - **[Flight lab](scenarios/README.md)** — Run `cargo lab check` to replay flight and collision scenarios without opening a window. The lab and game share a 500 Hz simulation.
+- **[M1 frame times](src/world/m1.md)** — Run `scripts/check-environments baseline --laps 3` to measure each world and save camera tracks for comparisons.
 - **[Development checks](AGENTS.md)** — Run `scripts/check` with Python 3.11 or newer. To enable the local Git hooks, run `git config --local core.hooksPath .githooks`.
 
 The renderer includes [CC0 surface scans](src/world/scans/README.md) and the [Tony McMapface](https://github.com/h3r2tic/tony-mc-mapface) colour lookup table by Tomasz Stachowiak, distributed under the [MIT licence](src/world/color/LICENSE-MIT).

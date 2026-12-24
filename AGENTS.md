@@ -41,15 +41,21 @@ The game uses the window’s native pixel density. The offscreen benchmark rende
 | Check | Command |
 | --- | --- |
 | Render a named world view | `TT_WORLD=varvet cargo fly --gallery hall` |
-| Record a fixed flight and independent timing lap for each world | `scripts/check-environments baseline` |
+| Record a fixed flight and independent timing laps for each world | `scripts/check-environments baseline` or add `--laps 3` for 1,800 measured frames per world |
 | Compare the same camera tracks after a change | `scripts/check-environments revision --against baseline` (optionally `--world skaret`) |
 | Compare a powered climb, prop wash and hard braking | `cargo fly --listen airflow` writes `target/airflow.wav` and reports the peak wake and braking signals from each manoeuvre. |
-| Check vegetation and downwash at a fixed instant | `cargo test --locked --features native --bin tiny_throttle rotor_wake_tracks -- --ignored` |
+| Check vegetation, dust, leaves and rewind at a fixed instant | `cargo test --locked --features native --bin tiny_throttle rotor_wake -- --ignored --nocapture --test-threads=1` |
+| Check all aircraft on the bench, the crane and the picker | `cargo fly --workshop` or [record a preview](src/world/workshop/README.md) |
+| Check the fitted island, pendants and garden | `TT_WORLD=koket cargo fly --gallery joinery` |
 | Compare the plate shop and open quay over one doorway pass | `cargo fly --listen doorway` |
 | Compare sliding and impact on hard ground, wood and metal | `cargo fly --listen contacts` |
 | Hear the scene from a named camera | `TT_WORLD=appelbacken cargo fly --listen stream` |
 | Prepare and verify lighting caches | `cargo fly --bake final` or `cargo fly --bake quick 32 16` (azimuth and elevation in degrees) |
 | Capture FPV, chase, menu and crash views | `cargo fly --capture` |
+| Watch the full 70 Hz kitchen test flight with instruments | `TT_WORLD=koket cargo fly --capture motion \| ffmpeg -f rawvideo -pix_fmt rgba -s 1920x1080 -framerate 70 -i - -c:v libx264 -crf 16 -pix_fmt yuv420p -movflags +faststart target/koket.mp4` |
+| Fly the same orbit with Scout instead of the sport build | Append `scout` after `--capture motion`. The timing run always uses its original aircraft. |
+| Check Scout at quarter stick and through a roll over the dining table | `cargo test --locked --features native --bin tiny_throttle scout_tap_and_roll` or replace `--capture motion` with `--capture sticks` in the video command above. |
+| Isolate downwash on a fixed test stand, from stopped motors to spin-down | `TT_WORLD=appelbacken cargo fly --capture wake \| ffmpeg -f rawvideo -pix_fmt rgba -s 1920x1080 -framerate 60 -i - -c:v libx264 -crf 16 -pix_fmt yuv420p target/leaves.mp4` |
 | Reproject a fixed eye through subpixel shifts, yaw and roll | `TT_WORLD=skaret cargo fly --stability tide` or any gallery shot. JSON lines report 8-bit luma error and the share beyond all four neighbouring taps by more than 8 levels. The residual PNG marks these excursions in red and resampling error in green. |
 | Profile CPU encoding, visible mesh counts and GPU stages | `TT_WORLD=varvet cargo fly --profile` |
 | Pair water costs at a gallery camera | `TT_WORLD=skaret cargo fly --profile-water piles` rotates flat colour, optics and planar reflections at 600 identical banking poses per mode. Compare `tide`, Varvet's `splash` and Äppelbacken's `stream`. These scenery timings exclude the pilot, aircraft and HUD. |
@@ -62,6 +68,6 @@ The window test uses fresh in-memory settings and selects the requested world th
 
 Use fresh run names for comparisons. Inspect `target/flights/<run>/<world>/` for the track, contact sheet, measurements and budget verdict. The script keeps failed budgets available for diagnosis. Run `cargo lab budget` on each `frames.json` for a blocking check.
 
-Repeat the flight budget separately with `TT_WORLD=blueprint`, `varvet`, `appelbacken` and `skaret`. Keep the foreground game and other GPU work closed during timing. Omit the camera name after `--gallery` to render all [named views](src/world/places.rs) in that location.
+Repeat the flight budget separately with `TT_WORLD=blueprint`, `varvet`, `appelbacken`, `skaret` and `koket`. The rehearsal uses the Tiny Whoop on the kitchen lap and the five-inch quad on the outdoor laps. Keep the foreground game and other GPU work closed during timing. Omit the camera name after `--gallery` to render all [named views](src/world/places.rs) in that location.
 
 Offscreen options include `TT_BLOOM=0`, `TT_REFLECTION=0/1/2` (off, single, local), `TT_TONE=0/1/2` (Khronos Neutral, analytic AgX, Tony McMapface), and `TT_STOCHASTIC=0/1` (filtered sum, fixed importance sample). Compare `TT_WATER=0/1/2` (flat, optical, planar) and `TT_OCCLUSION=0/1` (frustum alone or with opaque panels). `TT_DEBUG=1` through `8` shows albedo, normals, roughness, indirect lighting, sunlight, probes, collision shapes or LOD.

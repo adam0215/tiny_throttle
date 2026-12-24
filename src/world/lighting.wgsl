@@ -64,11 +64,17 @@ fn field_weight(uv:vec2f)->f32{
 fn sun_space(delta:vec3f)->vec3f{
     // The atlas already has the sun's right and up axes. Transform a
     // direction to omit translation, then undo the orthographic scale.
-    let xy=(flight.light*vec4f(delta,0.)).xy/(0.56*flight.shadow_scale.xy);
+    let span=0.56*clamp(flight.prop.y/63.5,0.28,1.);
+    let xy=(flight.light*vec4f(delta,0.)).xy/(span*flight.shadow_scale.xy);
     return vec3f(xy,0.5-dot(delta,flight.sun.xyz)/300.);
 }
 
 fn rotor_coverage(radius:f32)->f32 {
+    if flight.prop.y<20. {
+        // The small clear tri-blade has a broad mid-chord and a square tip.
+        let chord=0.075+0.12*sin(2.76*radius);
+        return min(0.42,0.47*chord/max(radius,0.11))*(1.-smoothstep(0.96,1.,radius));
+    }
     return min(0.71,0.099/max(radius,0.08))*(1.-smoothstep(0.86,1.,radius));
 }
 
@@ -91,8 +97,10 @@ fn rotor_transmission(delta:vec3f)->f32 {
 fn airframe_visibility(p:vec3f)->f32 {
     if choices().x!=0u {return 1.;}
     let delta=p-flight.body[3].xyz;
-    // A 12 m long projection with two 0.28 m half-extents.
-    if dot(delta,delta)>145. {return 1.;}
+    // Reject the whole 12 m shadow column before projecting onto its
+    // square. A 0.4 m radius encloses the 0.28 m half-width diagonal.
+    let axis=dot(delta,flight.sun.xyz);
+    if axis>0.001 || axis< -12.001 || dot(delta,delta)-axis*axis>0.16 {return 1.;}
     let s=sun_space(delta);
     if max(abs(s.x),abs(s.y))>=1. || s.z<0.5 || s.z>0.54 {return 1.;}
     let uv=s.xy*vec2f(0.5,-0.5)+0.5;
@@ -106,7 +114,10 @@ fn airframe_visibility(p:vec3f)->f32 {
 }
 
 fn static_shadow(p:vec3f,n:vec3f,softness:f32)->f32{
-    let uvz=(flight.light*vec4f(p+n*0.012,1.)).xyz;
+    // The entire kitchen spans sixteen metres in the sun atlas. Keep the
+    // receiver within one texel of its casing or the rails appear to float.
+    let offset=select(0.012,0.003,place_id()==4.);
+    let uvz=(flight.light*vec4f(p+n*offset,1.)).xyz;
     let edge=max(abs(uvz.x),abs(uvz.y));
     if edge>=1. {return 1.;}
     let uv=uvz.xy*vec2f(0.5,-0.5)+0.5;
@@ -115,7 +126,34 @@ fn static_shadow(p:vec3f,n:vec3f,softness:f32)->f32{
 }
 
 fn direct_shadow(p:vec3f,n:vec3f)->f32{
-    return static_shadow(p,n,softness())*airframe_visibility(p);
+    let sun=static_shadow(p,n,softness());
+    if sun==0. {return 0.;}
+    return sun*airframe_visibility(p);
+}
+
+// In the kitchen the room occupies the central 6.5 m of a square 10 m
+// receiver. Use the spare strips for the dining table, island and both
+// worktops. The origin of each strip is shared by the bake and the lookup.
+const FURNITURE_Y=4.05;
+const RANGE_Y=7.49;
+const SINK_X=8.23;
+
+fn kitchen_point(uv:vec2f)->vec3f {
+    let p=(uv-0.5)*10.;
+    if p.y>3.32 {
+        return vec3f(p.x,p.y-FURNITURE_Y,select(0.75,0.925,p.x>0.));
+    }
+    if p.y< -4.18 {return vec3f(p.x,p.y+RANGE_Y,0.925);}
+    if p.y< -3.32 {return vec3f(p.y+SINK_X,p.x,0.925);}
+    return vec3f(p,0.);
+}
+
+// Six 32 m strips cover the promenade at 96 texels per metre. Adjacent
+// strips share half a metre and align to identical texel centres, even
+// in the half-resolution preview. The filter never crosses into a new row.
+const QUAY_STEP=31.5;
+fn quay_offset(row:f32)->vec2f {
+    return (row-2.5)*vec2f(QUAY_STEP,-flight.receiver.w/6.);
 }
 
 // Resolve the PCF kernel once for the largest receiver. The moving silhouette
@@ -123,7 +161,9 @@ fn direct_shadow(p:vec3f,n:vec3f)->f32{
 @fragment
 fn resolve_floor(i:Mip)->@location(0) f32{
     let uv=i.uv*vec2f(0.5,-0.5)+0.5;
-    let p=vec3f(flight.receiver.xy+(uv-0.5)*flight.receiver.w,flight.receiver.z);
+    var p=vec3f(flight.receiver.xy+(uv-0.5)*flight.receiver.w,flight.receiver.z);
+    if place_id()==3. {p+=vec3f(quay_offset(floor(uv.y*6.)),0.);}
+    if place_id()==4. {p=kitchen_point(uv);}
     return static_shadow(p,vec3f(0.,0.,1.),1.);
 }
 
@@ -131,12 +171,36 @@ fn floor_shadow(p:vec3f,uv:vec2f)->f32{
     if softness()!=1. || any(abs(uv-0.5)>vec2f(0.499)) {
         return direct_shadow(p,vec3f(0.,0.,1.));
     }
-    return textureSampleLevel(floor_sun,linear_filter,uv,0.).x*airframe_visibility(p);
+    let sun=textureSampleLevel(floor_sun,linear_filter,uv,0.).x;
+    if sun==0. {return 0.;}
+    return sun*airframe_visibility(p);
+}
+
+fn deck_shadow(p:vec3f)->f32 {
+    var xy=p.xy-flight.receiver.xy;
+    if place_id()==3. {
+        xy-=quay_offset(clamp(floor(xy.x/QUAY_STEP)+3.,0.,5.));
+    }
+    return floor_shadow(p,xy/flight.receiver.w+0.5);
 }
 
 // Only surfaces on the actual receiver plane can share its irradiance.
 fn surface_shadow(p:vec3f,n:vec3f)->f32{
-    if select(FLOOR_MAP,flight.receiver.w>0.,LIVE) && abs(p.z-flight.receiver.z)<0.004 && n.z>0.99999 {
+    if place_id()==4. && n.z>0.99999 {
+        if abs(p.z)<0.0001 && abs(p.y)<3.27 {
+            return floor_shadow(p,p.xy*0.1+0.5);
+        }
+        let high=abs(p.z-0.925)<0.0001;
+        if abs(p.y)<0.68 && ((abs(p.z-0.75)<0.0001 && p.x< -1.) || (high && p.x>0.1 && p.x<3.)) {
+            return floor_shadow(p,vec2f(p.x,p.y+FURNITURE_Y)*0.1+0.5);
+        }
+        if high && p.y>2.54 && p.y<3.28 {
+            return floor_shadow(p,vec2f(p.x,p.y-RANGE_Y)*0.1+0.5);
+        }
+        if high && p.x>4.10 && p.x<4.83 {
+            return floor_shadow(p,vec2f(p.y,p.x-SINK_X)*0.1+0.5);
+        }
+    }else if place_id()!=3. && select(FLOOR_MAP,flight.receiver.w>0.,LIVE) && abs(p.z-flight.receiver.z)<0.004 && n.z>0.99999 {
         return floor_shadow(p,(p.xy-flight.receiver.xy)/flight.receiver.w+0.5);
     }
     return direct_shadow(p,n);

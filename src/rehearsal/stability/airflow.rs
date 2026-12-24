@@ -36,10 +36,10 @@ fn rotor_wake_tracks_the_receiver_and_stops_out_of_reach() -> Result<(), Error> 
         // Frame the entire footprint plus unperturbed ground on both sides.
         // The named splash view is otherwise so tight that the footprint fills it.
         let eye = point + Vec3::new(-2.2, -1.6, 3.5);
-        let scene = (name, eye.to_array(), point.to_array(), 0.91);
-        let view_at = |height, rpm, attitude, wind| -> Result<Vec<u8>, Error> {
+        let view_at = |at: Vec3, height, rpm, attitude, wind| -> Result<Vec<u8>, Error> {
+            let scene = (name, (eye + (at - point)).to_array(), at.to_array(), 0.91);
             let mut camera = locations::camera(scene, 4.);
-            camera.body = Mat4::from_translation(point + Vec3::Z * height) * attitude;
+            camera.body = Mat4::from_translation(at + Vec3::Z * height) * attitude;
             camera.rpm = [rpm; 4];
             camera.wind = wind;
             let mut encoder = r.device.create_command_encoder(&Default::default());
@@ -47,7 +47,7 @@ fn rotor_wake_tracks_the_receiver_and_stops_out_of_reach() -> Result<(), Error> 
             r.queue.submit([encoder.finish()]);
             tiny_throttle::readback::rgba(&instance, &r.device, &r.queue, &texture)
         };
-        let render = |height, rpm| view_at(height, rpm, Mat4::IDENTITY, [0.; 2]);
+        let render = |height, rpm| view_at(point, height, rpm, Mat4::IDENTITY, [0.; 2]);
         let changed = |a: &[u8], b: &[u8]| changes(a, b).count();
         let idle = render(0.35, 0.)?;
         let wake = render(0.35, 24_000.)?;
@@ -56,10 +56,19 @@ fn rotor_wake_tracks_the_receiver_and_stops_out_of_reach() -> Result<(), Error> 
         assert!((20..(WIDTH * HEIGHT / 3) as usize).contains(&pixels));
         assert_eq!(changed(&wake, &render(0.35, 24_000.)?), 0);
         assert_eq!(changed(&idle, &render(0.35, 0.)?), 0);
-        assert_eq!(changed(&render(2., 0.)?, &render(2., 24_000.)?), 0);
-
         if place == Place::Appelbacken {
-            let gust = |speed| view_at(0.35, 0., Mat4::IDENTITY, [speed, 0.]);
+            // At two metres over this patch the thrust now reaches an
+            // overhanging bough. Keep the original open-ground control on
+            // the field margin apart from the two neighbouring orchard rows.
+            let mut open = Vec3::new(-127.4, 51.11, 0.);
+            let terrain = world.course().terrain.ok_or("missing field")?;
+            open.z = terrain.sample(open.x, open.y).0;
+            let grass = |height, rpm| view_at(open, height, rpm, Mat4::IDENTITY, [0.; 2]);
+            assert!(changed(&grass(0.35, 0.)?, &grass(0.35, 24_000.)?) > 20);
+            assert_eq!(changed(&grass(2., 0.)?, &grass(2., 24_000.)?), 0);
+            assert!(changed(&render(2., 0.)?, &render(2., 24_000.)?) > 20);
+            assert_eq!(changed(&render(8., 0.)?, &render(8., 24_000.)?), 0);
+            let gust = |speed| view_at(point, 0.35, 0., Mat4::IDENTITY, [speed, 0.]);
             let east = gust(7.)?;
             let west = gust(-7.)?;
             assert!(changed(&east, &idle) > 500);
@@ -70,10 +79,11 @@ fn rotor_wake_tracks_the_receiver_and_stops_out_of_reach() -> Result<(), Error> 
         // Roll about the sightline's horizontal projection. The thrust tilts
         // right under a positive roll, so the wake must move to screen left.
         if place == Place::Skaret {
+            assert_eq!(changed(&render(2., 0.)?, &render(2., 24_000.)?), 0);
             let axis = (point - eye).with_z(0.).normalize();
             let centroid = |roll| -> Result<f32, Error> {
                 let tilt = Mat4::from_axis_angle(axis, roll);
-                let image = view_at(0.35, 24_000., tilt, [0.; 2])?;
+                let image = view_at(point, 0.35, 24_000., tilt, [0.; 2])?;
                 let mut sum = 0_u64;
                 let mut count = 0_u32;
                 for i in changes(&idle, &image) {
@@ -85,7 +95,109 @@ fn rotor_wake_tracks_the_receiver_and_stops_out_of_reach() -> Result<(), Error> 
             let left = centroid(0.73)?;
             let right = centroid(-0.73)?;
             assert!(left > 0. && right - left > WIDTH as f32 * 0.04);
+            let east = view_at(point, 2., 0., Mat4::IDENTITY, [7., 0.])?;
+            let west = view_at(point, 2., 0., Mat4::IDENTITY, [-7., 0.])?;
+            assert!(changed(&east, &west) > 500);
         }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Metal"]
+fn rotor_wake_bends_the_lilacs_but_leaves_the_vase_rooted() -> Result<(), Error> {
+    let instance = wgpu::Instance::default();
+    let adapter = pollster::block_on(instance.request_adapter(&Default::default()))?;
+    let mut lighting = Place::Koket.lighting();
+    lighting.bloom = 0.;
+    let (r, mut world) = Renderer::offscreen(&adapter, FORMAT, [WIDTH, HEIGHT], lighting)?;
+    // Hide the aircraft, its shadow, and displaced dust. This level camera
+    // keeps the vase foot and water in the bottom third of the frame.
+    world.set_profile_mask(3 | 64);
+    let texture = target(&r.device);
+    let view = texture.create_view(&Default::default());
+    let shot = ("lilac", [1.29, -1.02, 1.18], [1.29, 0.164, 1.18], 0.68);
+    let render = |z, rpm| -> Result<Vec<u8>, Error> {
+        let mut camera = locations::camera(shot, 4.);
+        camera.drone = frottle_flight::Drone::Whoop;
+        camera.body = Mat4::from_translation(Vec3::new(1.29, 0.164, z));
+        camera.rpm = [rpm; 4];
+        let mut encoder = r.device.create_command_encoder(&Default::default());
+        world.draw(&r.queue, &mut encoder, &view, &camera);
+        r.queue.submit([encoder.finish()]);
+        tiny_throttle::readback::rgba(&instance, &r.device, &r.queue, &texture)
+    };
+    let idle = render(1.526, 0.)?;
+    let wake = render(1.526, 64_000.)?;
+    let displaced = changes(&idle, &wake).count();
+    let pot = (WIDTH * HEIGHT * 2 / 3) as usize;
+    eprintln!("Köket · {displaced} pixels of lilacs reacting to a Whoop");
+    assert!(displaced > 140);
+    assert!(changes(&idle, &wake).all(|p| p < pot));
+    assert_eq!(changes(&wake, &render(1.526, 64_000.)?).count(), 0);
+    assert_eq!(changes(&idle, &render(2., 64_000.)?).count(), 0);
+    assert_eq!(changes(&idle, &render(1.526, 0.)?).count(), 0);
+    frottle_workers::write_capture("target/koket-lilac.png", WIDTH, HEIGHT, &wake)?;
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Metal"]
+fn rotor_wake_lifts_loose_material_and_rewinds() -> Result<(), Error> {
+    let instance = wgpu::Instance::default();
+    let adapter = pollster::block_on(instance.request_adapter(&Default::default()))?;
+    for place in [
+        Place::Koket,
+        Place::Appelbacken,
+        Place::Varvet,
+        Place::Skaret,
+    ] {
+        let (r, mut world) =
+            Renderer::offscreen(&adapter, FORMAT, [WIDTH, HEIGHT], place.lighting())?;
+        let texture = target(&r.device);
+        let view = texture.create_view(&Default::default());
+        let (mut camera, speed) = locations::wake(place)?;
+        let mut draw = |world: &crate::world::World, n: u16| {
+            camera.time = (f32::from(n) + 0.01) / 60.;
+            camera.rpm = [if n < 12 { 0. } else { speed }; 4];
+            let mut encoder = r.device.create_command_encoder(&Default::default());
+            world.draw(&r.queue, &mut encoder, &view, &camera);
+            r.queue.submit([encoder.finish()]);
+        };
+        let read = || tiny_throttle::readback::rgba(&instance, &r.device, &r.queue, &texture);
+        let sample = if place == Place::Appelbacken { 26 } else { 50 };
+        for n in 0..=sample {
+            draw(&world, n);
+        }
+        let current = read()?;
+        frottle_workers::write_capture(
+            &format!("target/{}-wake.png", place.slug()),
+            WIDTH,
+            HEIGHT,
+            &current,
+        )?;
+        draw(&world, sample);
+        assert_eq!(changes(&current, &read()?).count(), 0);
+        // Keep only receivers for comparison. Propeller phase deliberately
+        // belongs to the viewer and is independent of the particle history.
+        world.set_profile_mask(3);
+        draw(&world, sample);
+        let disturbed = read()?;
+        draw(&world, sample + 8);
+        draw(&world, sample);
+        assert_eq!(changes(&disturbed, &read()?).count(), 0);
+        // Isolate only the accumulated particles, then seek through zero
+        // and a long gap. No stale plume should remain at the same pose.
+        world.set_profile_mask(3 | 64);
+        draw(&world, sample);
+        let empty = read()?;
+        world.set_profile_mask(3);
+        draw(&world, 0);
+        draw(&world, sample);
+        assert_eq!(changes(&empty, &read()?).count(), 0);
+        let pixels = changes(&disturbed, &empty).count();
+        eprintln!("{} · {pixels} pixels of displaced material", place.name());
+        assert!((140..(WIDTH * HEIGHT / 3) as usize).contains(&pixels));
     }
     Ok(())
 }

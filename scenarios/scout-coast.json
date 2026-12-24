@@ -1,0 +1,9 @@
+{
+  "name": "scout-air-braking-with-level-sticks",
+  "quad": {"drone": "scout"},
+  "position_m": [0, 0, 1.5],
+  "velocity_mps": [3, 0, 0],
+  "segments": [
+    {"ticks": 500, "throttle": 0.45, "expect": {"position_m": [2.26, 0, 1.27], "velocity_mps": [1.667, 0, -0.23], "crashed": false, "tolerance": 0.04}}
+  ]
+}

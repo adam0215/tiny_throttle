@@ -132,13 +132,17 @@ impl Canvas {
         let h = self.height;
         self.batch.clear();
         // Interference belongs to the crash state, even with instruments hidden.
-        if s.crash > 0. {
+        if s.crash > 0. && s.menu.is_none() {
             let age = crate::session::RESPAWN_SECONDS - s.crash;
             self.push([0., 0., w, h], [0.; 4], [age, 0., 0., 1.], -3.);
         }
         if let Some(menu) = &s.menu {
-            let home = menu.page == crate::menu::Page::Home;
-            let alpha = if home { 0.78 } else { 0.91 };
+            let alpha = match menu.layout(&s.settings) {
+                frottle_overlay::Layout::Home => 0.78,
+                frottle_overlay::Layout::Picker { .. } => 0.74,
+                frottle_overlay::Layout::Tuning => 0.80,
+                frottle_overlay::Layout::Settings => 0.91,
+            };
             self.push([0., 0., w, h], [0.; 4], [0.001, 0.004, 0.009, alpha], -2.);
             self.panel();
             return;
@@ -176,9 +180,11 @@ impl Canvas {
                 }
             }
         }
-        let cam = s.settings.camera;
+        let cam = s.settings.profile().camera;
         let mut say = |args| self.text(38., h - 80., 18., WHITE, args);
-        if s.crash > 0. {
+        if s.rewinding() {
+            say(format_args!("REWIND"));
+        } else if s.crash > 0. {
             say(format_args!("RESPAWN    {:.1} s", s.crash));
         } else if s.save_hold > 0. {
             say(format_args!("SAVE SPAWN    {:.0}%", 100. * s.save_hold));
@@ -402,6 +408,19 @@ impl Hud {
         self.submit(queue, encoder, target, wgpu::LoadOp::Load);
     }
 
+    pub(crate) fn draw_on(
+        &mut self,
+        queue: &wgpu::Queue,
+        pass: &mut wgpu::RenderPass<'_>,
+        session: &Session,
+        metrics: &Metrics,
+        size: [u32; 2],
+    ) {
+        self.viewport(size);
+        self.canvas.layout(session, metrics);
+        self.sprites(queue, pass);
+    }
+
     fn submit(
         &self,
         queue: &wgpu::Queue,
@@ -409,11 +428,9 @@ impl Hud {
         target: &wgpu::TextureView,
         load: wgpu::LoadOp<wgpu::Color>,
     ) {
-        let batch = &self.canvas.batch;
-        if batch.is_empty() {
+        if self.canvas.batch.is_empty() {
             return;
         }
-        queue.write_buffer(&self.instances, 0, bytemuck::cast_slice(batch));
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("Overlay"),
             timestamp_writes: self.profile_queries.as_ref().map(|query_set| {
@@ -434,6 +451,15 @@ impl Hud {
             })],
             ..Default::default()
         });
+        self.sprites(queue, &mut pass);
+    }
+
+    fn sprites(&self, queue: &wgpu::Queue, pass: &mut wgpu::RenderPass<'_>) {
+        let batch = &self.canvas.batch;
+        if batch.is_empty() {
+            return;
+        }
+        queue.write_buffer(&self.instances, 0, bytemuck::cast_slice(batch));
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, &self.data, &[]);
         pass.set_vertex_buffer(0, self.instances.slice(..));

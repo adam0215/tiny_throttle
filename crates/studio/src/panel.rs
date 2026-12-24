@@ -19,6 +19,7 @@ const WHITE: Color = Color::WHITE;
 pub(crate) enum Control {
     Tab(Workspace),
     View(Angle),
+    Aircraft,
     Scene,
     Adjust(Slider),
     Debug,
@@ -115,6 +116,7 @@ impl Panel {
             && a.camera.preset == b.camera.preset
             && a.camera.free == b.camera.free
             && a.blueprint == b.blueprint
+            && a.drone == b.drone
             && a.diameter == b.diameter
             && a.rpm == b.rpm
             && a.reference == b.reference
@@ -149,6 +151,7 @@ impl Panel {
         match self.preview.workspace {
             W::Model => {
                 sliders(306., &[Speed, Diameter]);
+                row(103., &[Aircraft]);
                 row(164., &[View(Angle::ThreeQuarter), View(Angle::Front)]);
                 row(197., &[View(Angle::Side), View(Angle::Top)]);
                 row(246., &[Scene]);
@@ -269,6 +272,14 @@ impl Control {
         match self {
             Tab(w) => p.switch(w, p.sample),
             View(angle) => p.preset(angle),
+            Aircraft => {
+                let drones = frottle_flight::Drone::ALL;
+                if let Some(i) = drones.iter().position(|&drone| drone == p.drone)
+                    && let Some(&next) = drones.get((i + 1) % drones.len())
+                {
+                    p.select_drone(next);
+                }
+            }
             Scene => p.blueprint = !p.blueprint,
             Reset => p.reset(),
             Profile => p.profile = !p.profile,
@@ -361,6 +372,7 @@ impl Control {
             Tab(Workspace::Material) => "Material",
             Tab(Workspace::World) | Sample(Subject::World) => "World",
             Tab(Workspace::Lighting) => "Lighting",
+            Aircraft => p.drone.name(),
             View(Angle::ThreeQuarter) => "Three-quarter",
             View(Angle::Front) => "Front",
             View(Angle::Side) => "Side",
@@ -526,7 +538,7 @@ pub(crate) fn layout(s: &Panel, _: &mut Cx<Panel>) -> El {
     let edge = Color::srgb(0x32404d);
     let mut p = s.preview;
     let heading = match p.workspace {
-        Workspace::Model => "FREESTYLE".to_owned(),
+        Workspace::Model => "AIRCRAFT".to_owned(),
         Workspace::Material if p.settings.roughness < 0. => "AUTHORED".to_owned(),
         Workspace::Material => label(&MATERIALS, p.settings.material).to_uppercase(),
         Workspace::World
@@ -611,6 +623,7 @@ pub(crate) fn layout(s: &Panel, _: &mut Cx<Panel>) -> El {
             if matches!(
                 id,
                 Debug
+                    | Aircraft
                     | Tone
                     | Reflection
                     | Scene
@@ -654,7 +667,7 @@ pub(crate) fn layout(s: &Panel, _: &mut Cx<Panel>) -> El {
         let mut section = title;
         section.size = 19.;
         section.line_height = 22.;
-        for (name, y) in [("CAMERA", 127.), ("PROPELLERS", 282.)] {
+        for (name, y) in [("CAMERA", 139.), ("PROPELLERS", 282.)] {
             panel = panel.child(
                 text(name)
                     .font(section)

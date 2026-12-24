@@ -226,7 +226,10 @@ fn short_waves(p:vec2f,dx:vec2f,dy:vec2f)->vec4f{
 }
 
 fn drift_at(current:vec2f)->vec2f{
-    return current*(1.9*sin(flight.location.y*0.41));
+    // Wind transports capillary detail across the swell. Use this same
+    // offset for reflected light on hulls and refraction on the seabed.
+    let t=flight.location.y;
+    return current*(1.9*sin(t*0.41))+flight.wind.xy*(0.012*t);
 }
 
 // A crest focuses transmitted light, a trough focuses reflected light.
@@ -392,7 +395,10 @@ fn water_light(p:vec3f,slope:vec2f,energy:f32,dx:vec2f,dy:vec2f)->vec3f{
         let radius=length(jet.xy);
         let ceiling=channel.w*16.;
         let open=smoothstep(-0.02,0.07,ceiling+mean_level()-flight.body[3].z);
-        let wake=(1.-smoothstep(0.14,1.4,radius))*sin(radius*39.-time*23.);
+        // Disturb the short capillary rings with the incident slope and the
+        // oblique jet. Only this optical band responds to the rotors.
+        let phase=radius*39.-time*23.+dot(jet.xy,flight.body[2].xy)*6.7;
+        let wake=(1.-smoothstep(0.14,1.4,radius))*sin(phase+2.3*sample.z+dot(bend,jet.xy)*22.);
         bend+=jet.xy*(0.14*wake*jet.z*open);
     }
     let impact=contact_wave(p.xy,footprint);

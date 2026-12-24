@@ -26,6 +26,15 @@ def build_compiler():
 
 
 def generator(name):
+    if name in {"bryggare", "vattenkokare", "gryta", "redskap", "kvarnar", "brador",
+                "basilika", "fika", "servering", "dressing", "handduk", "kopp",
+                "ljusstakar", "diskmedel"}:
+        return ("kitchenware.py", name)
+    if name in {"syren", "pelargon", "applen", "citroner"}:
+        return ("blomster.py", name)
+    if name in {"pinnstol", "pall", "pendel", "spiskapa", "skalkopp", "blandare",
+                "lopare", "gardin", "blomstervas", "ugn", "krus", "herbarium"}:
+        return ("koket.py", name)
     if name in {"sash", "veranda", "verge"}:
         return ("carpentry.py", name)
     if name in {"cupola", "haylift"}:

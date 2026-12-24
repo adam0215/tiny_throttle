@@ -1,0 +1,16 @@
+{
+  "name": "scout-low-power-indoor-roll",
+  "quad": {"drone": "scout"},
+  "position_m": [0, 0, 1.55],
+  "boxes": [
+    {"id": 1, "min_m": [-4.8, -3.25, 0], "max_m": [4.8, 3.25, 0.9]},
+    {"id": 2, "min_m": [-4.8, -3.25, 3.05], "max_m": [4.8, 3.25, 3.20]}
+  ],
+  "segments": [
+    {"ticks": 125, "throttle": 0.45, "expect": {"body_rates_dps": [0, 0, 0], "tolerance": 0.02}},
+    {"ticks": 100, "throttle": 1, "expect": {"velocity_mps": [0, 0, 2.0], "tolerance": 0.25}},
+    {"ticks": 117, "throttle": 0.45, "axes": [1, 0, 0], "expect": {"up": [0, 0, -1], "tolerance": 0.10}},
+    {"ticks": 95, "throttle": 0.45, "axes": [1, 0, 0], "expect": {"body_rates_dps": [850, 0, 0], "tolerance": 15}},
+    {"ticks": 160, "throttle": 1, "expect": {"up": [0, 0, 1], "position_m": [0, -0.28, 1.5], "crashed": false, "peak_impact_mps": 0, "tolerance": 0.08}}
+  ]
+}

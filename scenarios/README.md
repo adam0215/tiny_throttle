@@ -17,14 +17,42 @@ Copy the closest JSON file here. The suite discovers every top-level JSON file i
 
 Each `expect` applies at the end of its segment. Compare any combination of `position_m`, `velocity_mps`, `forward`, `up` and `view`. Absolute tolerance applies per numeric component and defaults to zero. Add segments for intermediate checks. Unknown fields, duplicate IDs, invalid controls and missing assertions fail the run.
 
-## Freestyle simulation
+## Flight simulation
 
 ```sh
 cargo lab check scenarios/freestyle.json scenarios/scrape.json
 cargo lab trace scenarios/freestyle.json > /tmp/roll.jsonl
 ```
 
-Add `"quad": {}` at the scenario root for the playable quad, including motor response, PID, drag and solid collisions. Set `rates_dps`, `center_dps` or `expo` inside `quad` to override the defaults. Each triple is in roll, pitch, yaw order. Segment `axes` are normalized sticks from −1 to +1. Positive means right roll, nose down and left yaw. Omitted axes are centred. Throttle is the positive half of the calibrated stick. The optional scalars `throttle_mid` and `throttle_expo` default to 0.30 and 0.25. Mid is the level hover point once the motors spin up.
+Add `"quad": {}` at the scenario root for the five-inch quad, `"quad": {"drone": "whoop"}` for Tiny Whoop 65 or `"quad": {"drone": "scout"}` for Scout 65. The lab and game use the same [aircraft catalogue](../crates/flight/src/drone.rs), controller gains and collision envelopes. Traces record the stable aircraft ID. An unknown ID fails the run.
+
+Set `rates_dps`, `center_dps` or `expo` inside `quad` to override the defaults. Each triple is in roll, pitch, yaw order. Segment `axes` are normalized sticks from −1 to +1. Positive means right roll, nose down and left yaw. Omitted axes are centred. Throttle is the positive half of the calibrated stick. The optional scalars `throttle_mid` and `throttle_expo` default to 0.30 and 0.25 on the five-inch quad, 0.44 and 0.80 on the Whoop and 0.45 and 0.77 on the Scout. Mid is the level hover point once the motors spin up. These inputs are already calibrated, before the flight controller applies rates and throttle expo.
+
+### Tiny Whoop 65
+
+The [Air65 Champion](https://betafpv.com/products/air65-brushless-whoop-quadcopter) weighs 17.4 g. The [260 mAh LAVA cell](https://betafpv.com/products/lava-1s-260mah-80c-battery-5pcs) adds 7.11 g beneath the frame. The simulated mass distribution uses four 1.48 g motors with short leads, [0.74 g of propellers](https://betafpv.com/products/gemfan-1219s-3-blade-propellers-1-0mm-shaft), a 2.67 g frame and a [1.45 g C03 camera](https://betafpv.com/products/c03-fpv-micro-camera). The remaining mass sits around the central board. The 54 × 11 × 6.5 mm cell lies along X. A parallel-axis estimate puts the centre 5.21 mm below the rotor plane and 0.177 mm forward. See the [build](../crates/flight/src/drone/whoop.rs) for the resulting tensor and contact dimensions.
+
+The [0702 II motor sheet](https://betafpv.com/products/0702-ii-brushless-motors) gives 37.2 g of static thrust per 30,000 KV motor with GF1219S three-blade props. The [bench table](https://fpv-db.com/motors/betafpv-0702-ii/) gives 5.15 A at 4 V. Four motors lifting 24.51 g give a bench thrust-to-weight ratio of 6.07. The simulation budgets for all four motors on one cell, giving about 5.4 after voltage sag. BETAFPV advertises a ratio of 6.4 for the complete aircraft.
+
+The sheet omits loaded RPM. Assuming 80,000 RPM at 4 V gives a thrust coefficient of 5.70 × 10⁻¹¹ N/RPM² and effective series resistance of (4 − 80,000/30,000) / 5.15 = 0.259 Ω. The [drive](../crates/flight/src/propulsion/drive.rs) interpolates shaft torque at 18.75, 28.6 and 37.2 g and checks current independently at 24 and 32.4 g. Below the fitted span, torque scales linearly with lift. Low-load current, transient response, drag, cell resistance and gains are estimates.
+
+- [Spool and trim](whoop.json) uses the assumed 6 A phase limit, shaft inertia 1.8 × 10⁻⁸ kg·m² and 30,000 KV to predict a 2,026 RPM first step at the front. Weight balance gives 80,000 × √(24.51 / (4 × 37.2)) ≈ 32,468 RPM before the small front/rear trim.
+- [Indoor sticks](whoop-indoor.json) starts at hover thrust. Allow 20 ms of effective lost lift during spool-up, giving roughly −0.20 m/s. At 54% and 34% stick the requested static lifts are 1.076 and 0.945 times the weight. Over 0.30 s each, the expected changes in vertical speed are +0.22 and −0.16 m/s. The tolerance covers spool and inflow transients. At 15% roll input the centre term is 45 × 0.15 and the bent term adds 2.79°/s.
+- [Duct clearance](whoop-gap.json) passes through an 81 mm slot and crashes at an 80 mm one. The half-width is 65 / (2√2) + 17.25 = 40.231 mm. A face at 180 mm and 0.1 mm skin stop the centre at 139.669 mm. Integrating forward drag with `dv/dt = −0.5v − 0.03873v²` from 5 m/s predicts 4.82 m/s at impact.
+- [Wall and corner](whoop-wall.json) brushes one wall at 1 m/s while moving along it at 5 m/s. Drag and sliding friction leave about 5 − (0.5 × 5 + 0.03873 × 5²) × 0.002 − 0.24 = 4.753 m/s along the wall. One tick later the perpendicular wall takes the full 4.747 m/s and cuts the motors.
+- [Indoor roll](whoop-roll.json) commands 870°/s for 414 ms, just over one turn. At hover power the ideal rotating thrust averages to zero over the turn, giving a drop of ½gT² ≈ 0.84 m and a lateral displacement of gT²/(2π) ≈ 0.267 m. Allow for spin-up and control delay. The quad must recover over a 45 cm chair seat under a 3.05 m ceiling.
+
+Crash thresholds are training choices. Only the velocity into the solid face counts, so the ducts can skim walls at speed. For a level, unpowered drop, quadratic drag gives `v² = g(1 − exp(−2kh))/k` with `k = 0.5 × 1.225 × 0.00225 / 0.02451`. The five-inch threshold of 6 m/s would take a 2.06 m drop on the Whoop. Its own 3.8 m/s threshold corresponds to 77 cm. A fall from a chair seat (45 cm, 2.93 m/s) allows recovery. A fall from a kitchen counter (90 cm, 4.10 m/s) cuts power. Water still cuts power on contact.
+
+### Scout 65
+
+An original low-KV variant shares the Whoop frame, props, battery, drag and crash threshold. The motor winding is a design estimate. At 4 V and 48,500 loaded RPM, each prop supplies 37.2 × (48,500 / 80,000)² = 13.67 g of lift. Four motors give 2.23 times flight weight. The low-load prop fit gives 0.915 mN·m of torque. At 16,000 KV that takes 1.53 A, giving an effective resistance of (4 − 48,500/16,000) / 1.53 ≈ 0.63 Ω.
+
+- [Fine control](scout.json) keeps the shared prop's hover speed. At 50% stick the estimated 1.028 times weight adds 0.055 m/s in 0.2 s after about 24 ms of effective spool loss. At quarter roll input the Actual Rates target is 30/4 + (850 − 30) × (0.09 + 0.91/256)/16 ≈ 12.30°/s. Inputs here are downstream of controller calibration.
+- [Coast](scout-coast.json) uses the same forward drag as the Whoop. Integrating `dv/dt = −0.5v − 0.03873v²` from 3 m/s gives 2.26 m of travel and 1.67 m/s remaining after one second. There is no speed clamp.
+- [Indoor roll](scout-roll.json) gets a 200 ms burst before the roll. At 2.23 times weight the ideal climb speed change is 2.41 m/s. Allow for spin-up and drag. Entering a 424 ms roll at 2 m/s almost offsets the free-fall drop of 0.88 m. The expected lateral movement is 0.28 m. Recover above a 90 cm counter under a 3.05 m ceiling.
+
+### Five-inch freestyle
 
 - [Powerloop](powerloop.json) enters the Blueprint decks at 23 m/s, punches past the far edge, reverses direction, clears the 13.5 m roof and returns under the first floor. The replay uses the three slabs along the open centre aisle.
 - [Half throttle](half-throttle.json) starts at rest. About 29.4% of full thrust at half stick and 24 ms of effective spin-up loss give `(0.294 × 7.99 × 0.226 − 0.25) × g ≈ 2.75 m/s` upward before drag.

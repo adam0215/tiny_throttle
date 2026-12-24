@@ -91,6 +91,19 @@ pub struct Pack {
 pub type Embedded = LazyLock<Pack>;
 
 impl Pack {
+    /// Largest change in any material silhouette, sampled along the same
+    /// face, edge and corner directions as the offline simplifier.
+    pub fn outline_error_m(&self) -> f32 {
+        self.parts
+            .iter()
+            .map(|part| {
+                directions()
+                    .map(|d| (support(&part.near, d) - support(&part.far, d)).abs())
+                    .fold(0., f32::max)
+            })
+            .fold(0., f32::max)
+    }
+
     pub fn decode(bytes: &[u8]) -> Result<Self, &'static str> {
         if bytes.len() > MAX_BYTES {
             return Err(OVERSIZE);
@@ -239,6 +252,21 @@ fn dot([x, y, z]: Triple, [u, v, w]: Triple) -> f32 {
     x * u + y * v + z * w
 }
 
+fn directions() -> impl Iterator<Item = Triple> {
+    let axes = [-1., 0., 1.];
+    axes.into_iter().flat_map(move |x| {
+        axes.into_iter()
+            .flat_map(move |y| axes.into_iter().filter_map(move |z| math::unit([x, y, z])))
+    })
+}
+
+fn support(mesh: &Mesh, direction: Triple) -> f32 {
+    mesh.vertices
+        .iter()
+        .map(|v| dot(v.point, direction))
+        .fold(f32::NEG_INFINITY, f32::max)
+}
+
 fn cross([x, y, z]: Triple, [u, v, w]: Triple) -> Triple {
     [y * w - z * v, z * u - x * w, x * v - y * u]
 }
@@ -254,7 +282,6 @@ mod math {
         [x - u, y - v, z - w]
     }
 
-    #[cfg(feature = "studio")]
     pub(super) fn unit(v: Triple) -> Option<Triple> {
         let length = super::dot(v, v).sqrt();
         (length.is_finite() && length > 1e-12).then(|| v.map(|x| x / length))

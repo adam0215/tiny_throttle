@@ -8,7 +8,7 @@ pub(crate) fn selected() -> Result<Place, Error> {
     match std::env::var("TT_WORLD") {
         Ok(name) => Place::named(&name).ok_or_else(|| {
             format!(
-                "Unknown world {name:?}. Choose blueprint, varvet, appelbacken, skaret or solgapet."
+                "Unknown world {name:?}. Choose blueprint, varvet, appelbacken, skaret or koket."
             )
             .into()
         }),
@@ -38,9 +38,40 @@ pub(super) fn camera(shot: Shot, time: f32) -> View {
         body: Mat4::IDENTITY,
         time,
         rpm: [0.; 4],
+        drone: Default::default(),
+        airflow: [0.; 3],
         wind: [0.; 2],
         splash: None,
     }
+}
+
+/// A fixed test stand isolates downwash from camera and vehicle motion.
+/// The motion clip and the rewind regression use the same height and RPM.
+pub(super) fn wake(place: Place) -> Result<(View, f32), Error> {
+    let (source, offset, bearing) = match place {
+        Place::Koket => ([1.32, -0.24, 0.925], [-0.213, -0.179, 0.098], 4.15),
+        Place::Appelbacken => ([-31.88, 9.84, 24.], [-0.57, -1.15, 0.66], 3.54),
+        Place::Varvet => ([-34., 20., 7.], [-1.37, 0.56, 0.51], 3.8),
+        Place::Skaret => ([-59., -9., 0.], [-1.26, -0.75, 0.34], 2.7),
+        Place::Blueprint => {
+            return Err("Set TT_WORLD to a location with loose material or water".into());
+        }
+    };
+    let micro = place == Place::Koket;
+    let (height, rpm) = if micro {
+        (0.061, 64_000.)
+    } else {
+        (0.209, 22_000.)
+    };
+    let point = Vec3::from_array(source);
+    let eye = point + Vec3::from_array(offset);
+    let aim = point + Vec3::Z * (height * 0.88);
+    let mut view = camera(("wake", eye.into(), aim.into(), 0.63), 0.);
+    if micro {
+        view.drone = frottle_flight::Drone::Whoop;
+    }
+    view.body = Mat4::from_translation(point + Vec3::Z * height) * Mat4::from_rotation_z(bearing);
+    Ok((view, rpm))
 }
 
 pub(super) fn environment() -> Result<StudioSettings, Error> {

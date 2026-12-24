@@ -4,7 +4,7 @@ Read [environment principles](../../environments.md) for composition. Keep autho
 
 ## Author a location
 
-- Start in `blueprint/{varvet,appelbacken,skaret}.rs` or `blueprint.rs` for the training course. `places.rs` connects `Place` to launches, shots, probes, lighting, water and the playable `Site`.
+- Start in `blueprint/{varvet,appelbacken,skaret,koket}.rs` or `blueprint.rs` for the training course. `places.rs` connects `Place` to launches, shots, probes, lighting, water and the playable `Site`.
 - Use metres, full extents, +X forward, +Y left and +Z up. `Scene::solid`, `obb`, `pillar` and `limb` pair shapes with contacts. `Scene::group` transforms the whole assembly. Reserve `trim` and direct batch calls for details a drone can brush through.
 - Author elevation in `ground` and turf colour and density in `biome`. Anchor props with `Place::footing` at their final XY to match flight triangles between grid points. Keep `Place::pitch` in metres across flight, shore and terrain. `land.rs` draws that grid, `land/drainage.rs` traces runoff, `terrain.rs` extends the horizon and `meadow.rs` places ground cover.
 - Follow the [glTF guide](../../art/README.md) for mesh generation, proxy naming and baking. Append packs to `mesh/asset.rs` without reordering saved IDs. Run `scripts/check-models`. For new primitive shapes, update `mesh/profiles.rs` and `scene_packet.rs` together.
@@ -31,5 +31,7 @@ Read [environment principles](../../environments.md) for composition. Keep autho
 - When a sound source moves, update `blueprint/ambience.rs` and check `TT_WORLD=varvet cargo fly --listen hall`.
 
 ## Aircraft
+
+Register each build with a permanent ID in the [aircraft catalogue](../../crates/flight/src/drone.rs). Flight, Studio, lab tracks and the [workshop](workshop/README.md) share that catalogue. For the two guarded frames see `mesh/whoop.rs`. Check the rotor centres, camera mount and resting height against the flight profile. Place each new aircraft with `stand` in `workshop.rs` and check its clearance to neighbouring frames.
 
 Start in `mesh/airframe.rs`. Convert `Freestyle` dimensions at the boundary. Loft counterclockwise sections in millimetres with `mesh/forms.rs`. Match finishes to `craft.wgsl`. Keep fixed windings separate from spinning bells in `mesh/rotor.rs`. Signed shaft indices run from 1 to 4 in flight motor order. Draw opaque parts before lenses and rotor envelopes. The last two front assemblies form the FPV range. Compare `cargo studio render -38 23 1.22` with `cargo fly --capture`.

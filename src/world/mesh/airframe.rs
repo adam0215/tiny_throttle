@@ -3,7 +3,7 @@ use super::{
     forms::{Builder, Finish},
     model::Model,
 };
-use frottle_flight::Freestyle;
+use frottle_flight::Drone;
 use glam::{Quat, Vec3, vec3};
 
 pub(super) const I: Quat = Quat::IDENTITY;
@@ -12,6 +12,7 @@ pub(super) const Z: Vec3 = Vec3::Z;
 pub(super) const RUBBER: Finish = [0.076, 0.082, 0.094, 0.];
 pub(super) const PLASTIC: Finish = [0.16, 0.17, 0.19, 0.];
 pub(super) const RED: Finish = [0.78, 0.058, 0.082, 0.];
+pub(super) const TPU: Finish = [0.78, 0.058, 0.082, -6.];
 pub(super) const CARBON: Finish = [0.205, 0.225, 0.245, 1.];
 pub(super) const TITANIUM: Finish = [0.68, 0.7, 0.74, 2.];
 pub(super) const GUN: Finish = [0.235, 0.26, 0.30, 2.];
@@ -24,14 +25,12 @@ pub(super) const GLASS: Finish = [0.15, 0.34, 0.57, 5.];
 pub(super) const OPTIC: Finish = [0.031, 0.067, 0.135, 6.];
 
 impl Model {
-    pub const FPV_MOUNT_M: [f32; 3] = [0.068, 0., -0.004];
-
     pub fn freestyle() -> Self {
         let mut b = Builder::default();
-        for (index, center) in motors() {
+        for (index, center) in motors(Drone::Freestyle) {
             b.motor(center, index);
         }
-        for (_, center) in motors() {
+        for (_, center) in motors(Drone::Freestyle) {
             b.arm(center);
         }
         b.chassis();
@@ -39,7 +38,7 @@ impl Model {
         b.power();
         b.cameras();
         // Keep the only geometry in front of the FPV lens in one draw range.
-        for (index, center) in motors().rev() {
+        for (index, center) in motors(Drone::Freestyle).rev() {
             if index == 1 {
                 b.mesh.front = u32::try_from(b.mesh.indices.len()).unwrap_or_default();
             }
@@ -49,21 +48,30 @@ impl Model {
     }
 }
 
-fn motors() -> impl DoubleEndedIterator<Item = (u16, Vec3)> {
-    let x = Freestyle::ARM_X_M * 1000.;
-    let y = Freestyle::ARM_Y_M * 1000.;
-    (0u16..4).zip([
-        vec3(x, y, 0.),
-        vec3(x, -y, 0.),
-        vec3(-x, y, 0.),
-        vec3(-x, -y, 0.),
-    ])
+pub(super) fn motors(drone: Drone) -> impl DoubleEndedIterator<Item = (u16, Vec3)> {
+    (0u16..4).zip(drone.motor_centres_m().map(|p| Vec3::from_array(p) * 1000.))
 }
 
 impl Builder {
     pub(super) fn screw(&mut self, p: Vec3, q: Quat, r: f32) {
-        self.turn(p, q, r, 0.52 * r, 12, TITANIUM);
-        self.turn(p + q * Z * (0.262 * r), q, r * 0.52, 0.04, 6, RUBBER);
+        // A domed flange with a recessed six-sided socket. Sample four
+        // points per flat to keep the circular outside smooth on close-ups.
+        use super::forms::radial;
+        self.loft(24, 6, [0.58, 0.60, 0.61, 2.], |i, j| {
+            let n = radial(i, 24);
+            let socket = radial(i / 4, 6).lerp(radial(i / 4 + 1, 6), f32::from(i % 4) * 0.25);
+            let (ring, z, slope) = match j {
+                0 => (1.14 * n, -0.32, n),
+                1 => (1.14 * n, -0.18, n + Z),
+                2 => (n, -0.13, n),
+                3 => (0.93 * n, 0.13, n + 0.77 * Z),
+                4 => (0.71 * n, 0.29, Z + 0.36 * n),
+                5 => (0.51 * socket, 0.29, Z),
+                _ => (0.45 * socket, 0.21, Z - n),
+            };
+            (p + q * (ring + Z * z) * r, q * slope.normalize())
+        });
+        self.turn(p + q * Z * (0.093 * r), q, r * 0.45, r * 0.23, 6, RUBBER);
     }
 
     fn arm(&mut self, c: Vec3) {
@@ -94,7 +102,7 @@ impl Builder {
                 2.4,
             );
         }
-        for y in [-2.2, 0., 2.2] {
+        for (y, paint) in [(-2.2, RUBBER), (0., RED), (2.2, RUBBER)] {
             self.hose(
                 [
                     p(4., y, -16.),
@@ -103,11 +111,13 @@ impl Builder {
                     p(len - 8., y, -19.),
                 ],
                 0.97,
-                RUBBER,
+                paint,
             );
         }
         for x in [36., 69.] {
-            self.slab(p(x, 0., -25.6), q, vec3(5., 14.9, 9.7), 1.2, STRAP);
+            self.slab(p(x, 0., -25.6), q, vec3(4.05, 14.9, 9.7), 0.75, RED);
+            self.slab(p(x, -6.62, -23.31), q, vec3(4.47, 3.64, 3.87), 0.54, RED);
+            self.slab(p(x, -8.42, -23.31), q, vec3(2.31, 0.24, 0.89), 0.13, RUBBER);
         }
     }
 
@@ -129,12 +139,12 @@ impl Builder {
             }
             for x in [-61., -20., 26., 52.] {
                 let p = vec3(x, side * 15., -8.8);
-                self.disc(p, I, 2.6, 25., GUN);
+                self.disc(p, I, 2.6, 25., ANODIZED);
                 for sign in [-1., 1.] {
                     self.disc(p + Z * sign * 10.4, I, 3.05, 3.7, TITANIUM);
                     self.ring(p + Z * sign * 8.3, I, 2.82, 2.3, 0.6, ANODIZED);
                 }
-                self.screw(p + Z * 15.86, I, 2.3);
+                self.screw(p + Z * 15.86, I, 2.63);
             }
             self.slab(
                 vec3(0., side * 12., -39.),
@@ -213,6 +223,20 @@ impl Builder {
                 color,
             );
         }
+        // Loose service loop between the controller and FPV camera.
+        for (slot, colour) in (0u16..).zip([RUBBER, RED, [0.98, 0.69, 0.07, 0.]]) {
+            let k = f32::from(slot);
+            self.hose(
+                [
+                    vec3(6. + 2.3 * k, -15., -5.7),
+                    vec3(13.4 + 2. * k, -27.1, -6.3 - k * 1.67),
+                    vec3(34.1 - k * 1.21, -20.7, -13.1 - k * 1.31),
+                    vec3(44., -5., -9. + k),
+                ],
+                0.83,
+                colour,
+            );
+        }
         self.slab(vec3(-3., -17., -4.), I, vec3(9., 6., 3.2), 1.1, TITANIUM);
         self.slab(vec3(-3., -20.1, -4.), I, vec3(7.5, 0.35, 2.), 0.8, RUBBER);
         // Rear VTX whip and strain relief.
@@ -240,14 +264,15 @@ impl Builder {
         // Six foil pouches in shrink wrap with woven cinch straps.
         let p = vec3(-24., 0., 28.);
         self.slab(p - Z * 20., I, vec3(76., 36., 3.4), 4., RUBBER);
-        self.slab(p, I, vec3(74., 37., 38.), 4., PLASTIC);
+        let shrink = [0.139, 0.137, 0.145, -5.];
+        self.slab(p, I, vec3(74.38, 37.22, 38.), 4.2, shrink);
         for i in 0u16..6 {
             self.slab(
                 p + Z * (f32::from(i) * 6.06 - 15.15),
                 I,
                 vec3(74.6, 37.5, 5.88),
                 3.7,
-                [0.236, 0.247, 0.26, 0.],
+                shrink,
             );
         }
         self.slab(
@@ -255,15 +280,37 @@ impl Builder {
             I,
             vec3(70., 33., 1.6),
             2.,
-            [0.2, 0.22, 0.25, 8.],
+            [0.163, 0.157, 0.166, 8.],
         );
         for x in [-46., -4.] {
             // Rounded, closed webbing around the battery cross section.
             let q = Quat::from_rotation_y(std::f32::consts::FRAC_PI_2);
-            self.slab(vec3(x, 0., 27.), q, vec3(44., 40., 11.), 5., STRAP);
-            self.slab(vec3(x, -16.5, 46.), I, vec3(14., 5.2, 4.2), 1., GUN);
-            self.slab(vec3(x, -4., 49.4), I, vec3(10., 19., 1.), 0.5, RUBBER);
-            self.slab(vec3(x, 3., 50.), I, vec3(10., 3., 0.6), 0.3, RED);
+            self.slab(vec3(x, 0., 27.), q, vec3(44., 40., 13.46), 5., STRAP);
+            self.slab(vec3(x, -16.5, 46.), I, vec3(16., 5.2, 4.2), 1., GUN);
+            self.slab(vec3(x, -2., 49.46), I, vec3(12.91, 24.7, 1.12), 0.64, STRAP);
+            self.slab(
+                vec3(x, 8.67, 50.03),
+                I,
+                vec3(12.14, 1.12, 0.34),
+                0.29,
+                RUBBER,
+            );
+            for dx in [-5.47, 5.47] {
+                self.slab(
+                    vec3(x + dx, 0., 50.07),
+                    I,
+                    vec3(0.55, 20.2, 0.22),
+                    0.14,
+                    STRAP,
+                );
+                self.slab(
+                    vec3(x + dx, 20., 27.),
+                    I,
+                    vec3(0.55, 0.23, 32.),
+                    0.11,
+                    STRAP,
+                );
+            }
         }
         for side in [-1., 1.] {
             self.slab(
@@ -317,5 +364,18 @@ impl Builder {
         let plug = vec3(-54., -24., 14.);
         self.slab(plug, I, vec3(20., 13., 8.), 1.8, [1., 0.54, 0.025, 0.]);
         self.slab(plug, I, vec3(2., 13.6, 8.6), 1.6, RUBBER);
+        for s in [-1., 1.] {
+            self.slab(
+                plug + Vec3::X * 8.6 * s,
+                I,
+                vec3(2.6, 13.24, 8.48),
+                1.27,
+                [0.95, 0.51, 0.024, 0.],
+            );
+            let q = Quat::from_rotation_y(std::f32::consts::FRAC_PI_2 * s);
+            for y in [-3., 3.] {
+                self.disc(plug + vec3(10.21 * s, y, 0.), q, 2.38, 1.67, RUBBER);
+            }
+        }
     }
 }

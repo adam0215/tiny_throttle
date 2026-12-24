@@ -33,6 +33,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some("--gallery") => return rehearsal::locations::gallery(),
         Some("--stability") => return rehearsal::stability::run(),
         Some("--sequence") => return rehearsal::stability::sequence::run(),
+        Some("--workshop") => return rehearsal::workshop(),
         Some("--capture") => return rehearsal::run(false),
         Some("--bake") => return rehearsal::prewarm(),
         Some("--bench") => return rehearsal::run(true),
@@ -41,7 +42,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some("--window-test") => return host::play(true),
         None => return host::play(false),
         Some(_) => {
-            return Err("Use --smoke, --window-test, --gallery [SHOT], --stability [SHOT], --sequence [TRACK], --listen [SHOT], --capture, --bake [quick|final] [AZIMUTH ELEVATION], --profile, --profile-water SHOT or --bench".into());
+            return Err("Use --smoke, --window-test, --gallery [SHOT], --stability [SHOT], --sequence [TRACK], --listen [SHOT], --capture [motion [DRONE]|sticks|wake], --workshop [motion], --bake [quick|final] [AZIMUTH ELEVATION], --profile, --profile-water SHOT or --bench".into());
         }
     }
     smoke().map_err(Into::into)

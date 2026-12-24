@@ -39,6 +39,7 @@ pub(super) fn run(shared: &Shared, changes: CommandReader<Mix>) {
 #[derive(Default, Clone, Copy)]
 pub struct Mix {
     shaft_hz: [f32; 4],
+    tip_scale: f32,
     motor_gain: f32,
     load: [f32; 4],
     air_gain: f32,
@@ -57,6 +58,16 @@ fn limit(v: f32, max: f32) -> f32 {
 }
 
 impl Mix {
+    /// Scale tip speed relative to the five-inch reference. Smaller disks
+    /// sustain higher shaft speeds at lower levels. Compress the gain range
+    /// so a light frame brushing a surface remains audible over its motors.
+    #[must_use]
+    pub fn with_prop_radius(mut self, radius_m: f32) -> Self {
+        self.tip_scale = limit(radius_m / 0.0635, 1.);
+        self.motor_gain *= self.tip_scale.sqrt().sqrt();
+        self
+    }
+
     /// Actual airspeed, not ground speed. Ordinary passes remain quiet.
     #[must_use]
     pub fn with_dynamics(mut self, airspeed_mps: f32, motor_load: [f32; 4]) -> Self {
@@ -103,7 +114,10 @@ impl Mix {
         let [wash, brake] = [wash, brake].map(|level| super::feedback(level, super::SOUND_ONSET));
         let scale = limit(wind, 1.) * if chase { 0.46 } else { 1. };
         Self {
-            shaft_hz: rpm.map(|v| limit(v, 60_000.0) / 60.0),
+            // The ninth harmonic reaches 18 kHz at 120,000 RPM. Leave
+            // headroom below Nyquist even on a 44.1 kHz device.
+            shaft_hz: rpm.map(|v| limit(v, 120_000.) / 60.),
+            tip_scale: 1.,
             motor_gain: limit(motors, 1.0) * if chase { 0.13 } else { 0.20 },
             air_gain: scale,
             wash_gain: 0.040 * wash * scale,
@@ -172,6 +186,7 @@ impl Synth {
             self.target = update;
             self.since_update = 0.0;
             if update.motor_gain > 0. {
+                self.current.tip_scale = update.tip_scale;
                 self.contact.set(update.contact, dt);
             } else {
                 self.contact.set(ContactSound::default(), dt);
@@ -296,6 +311,43 @@ mod tests {
             assert_eq!(left > right, index.is_multiple_of(2));
             // Three blade passages per turn, over exactly 100 ms.
             assert!((f32::from(cycles) - rpm / 200.0).abs() <= 1.0);
+        }
+    }
+
+    #[test]
+    fn small_props_retain_pitch_and_dynamics_above_sixty_thousand_rpm() {
+        for rate in [44_100, 48_000, 96_000] {
+            let dt = 1. / rate as f32;
+            let power = |rpm, radius| {
+                let (mut updates, reader) = command_writer_and_reader();
+                let mut synth = Synth::new(reader);
+                let mix = Mix::new([rpm, 0., 0., 0.], 1., 0., false, [0.; 2]);
+                updates.write(mix.with_prop_radius(radius));
+                let mut block = [Frame::ZERO; 960];
+                let frames = block.split_at_mut(rate / 100).0;
+                let mut energy = 0.;
+                let mut previous = 0.;
+                let mut cycles = 0_u16;
+                for i in 0..20 {
+                    synth.render(frames, dt);
+                    if i >= 10 {
+                        for sample in frames.iter() {
+                            energy += sample.left * sample.left;
+                            cycles += u16::from(previous < 0. && sample.left >= 0.);
+                            previous = sample.left;
+                        }
+                    }
+                }
+                assert!(
+                    (f32::from(cycles) - rpm / 200.).abs() <= 1.,
+                    "{rpm} rpm gave {cycles} cycles"
+                );
+                energy
+            };
+            let hover = power(32_000., 0.0155);
+            let climb = power(72_000., 0.0155);
+            assert!(hover > 0. && climb > 2. * hover);
+            assert!(climb < power(32_000., 0.0635) * 0.4);
         }
     }
 

@@ -3,6 +3,7 @@
 mod acro;
 mod contact;
 mod course;
+mod drone;
 mod motion;
 mod pack;
 mod propulsion;
@@ -13,8 +14,8 @@ mod wind;
 pub use acro::{Gains, Input, Tune};
 pub use contact::{Obstacle, SurfaceContact};
 pub use course::{Cell, ContactMaterial, Course, Fixture, HeightField};
+pub use drone::{Drone, Freestyle};
 pub use motion::{Body, Control, GRAVITY};
-pub use propulsion::Freestyle;
 pub use quad::Quad;
 pub use water::{WaterBand, WaterCell, WaterField, WaterSample};
 pub use wind::Canopy;
@@ -69,6 +70,22 @@ impl Clock {
             dropped: total.saturating_sub(budget),
         }
     }
+
+    /// Restore one recorded state per step. Borrow whole ticks so a direction
+    /// change keeps the fractional position between the same two poses.
+    pub fn rewind(&mut self, elapsed: Duration) -> Steps {
+        let duration = elapsed.min(STEP * u32::from(MAX_STEPS));
+        let mut pending = 0;
+        while self.remainder < duration {
+            self.remainder += STEP;
+            pending += 1;
+        }
+        self.remainder -= duration;
+        Steps {
+            pending,
+            dropped: elapsed - duration,
+        }
+    }
 }
 
 impl Iterator for Steps {
@@ -100,6 +117,22 @@ mod tests {
         assert_eq!(clock.alpha(), 0.5);
         assert_eq!(clock.advance(Duration::from_millis(1)).count(), 1);
         assert_eq!(clock.alpha(), 0.);
+    }
+
+    #[test]
+    fn rewind_preserves_fractional_time_across_direction_changes() {
+        let mut clock = Clock::default();
+        assert_eq!(clock.advance(Duration::from_micros(15_750)).count(), 7);
+        assert_eq!(clock.rewind(Duration::from_micros(9_500)).count(), 4);
+        assert!((clock.alpha() - 0.125).abs() < 1e-6);
+        assert_eq!(clock.rewind(Duration::from_micros(250)).count(), 0);
+        assert_eq!(clock.alpha(), 0.);
+        assert_eq!(clock.rewind(Duration::from_micros(1)).count(), 1);
+        assert_eq!(clock.advance(Duration::from_micros(1)).count(), 1);
+        assert_eq!(clock.alpha(), 0.);
+        let batch = clock.rewind(Duration::MAX);
+        assert_eq!(batch.dropped, Duration::MAX - STEP * u32::from(MAX_STEPS));
+        assert_eq!(batch.count(), usize::from(MAX_STEPS));
     }
 
     #[test]

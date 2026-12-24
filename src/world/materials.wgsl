@@ -4,6 +4,13 @@ fn linear_rgb(c:vec3f)->vec3f {
     return select(pow((max(c,vec3f(0.))+0.055)/1.055,vec3f(2.4)),c/12.92,c<=vec3f(0.04045));
 }
 
+// Chebyshev fit of the nonlinear sRGB segment for normalized swatches.
+// Maximum absolute linear error is below 0.000010 over [0.04045, 1].
+fn pigment(c:vec3f)->vec3f {
+    let high=0.00093115+c*(0.03263253+c*(0.51585769+c*(0.70087075+c*(-0.40627095+c*(0.2031366-0.04716058*c)))));
+    return select(high,c/12.92,c<=vec3f(0.04045));
+}
+
 fn srgb(c:vec3f)->vec3f {
     return select(1.055*pow(max(c,vec3f(0.)),vec3f(1./2.4))-0.055,12.92*c,c<=vec3f(0.0031308));
 }
@@ -40,6 +47,11 @@ fn specular(n:vec3f,h:vec3f,nh:f32,nv:f32,nl:f32,a:f32,brush:f32)->f32 {
 }
 
 fn shade(p:vec3f,n:vec3f,v:vec3f,base:vec3f,rough:f32,metal:f32,coat:f32,brush:f32,indirect:vec3f,sun:f32)->vec3f{
+    return shade_layer(p,n,v,base,rough,metal,coat,brush,indirect,sun,0.001);
+}
+
+fn shade_layer(p:vec3f,n:vec3f,v:vec3f,base:vec3f,rough:f32,metal:f32,coat:f32,brush:f32,
+               indirect:vec3f,sun:f32,probe_min:f32)->vec3f{
     let l=flight.sun.xyz;
     let h=normalize(v+l);
     let nl=saturate(dot(n,l));
@@ -66,7 +78,7 @@ fn shade(p:vec3f,n:vec3f,v:vec3f,base:vec3f,rough:f32,metal:f32,coat:f32,brush:f
         // including the coat. Fade its last contribution into the diffuse
         // estimate before skipping the box intersections and cube samples.
         let gain=max(max(f.x,f.y),f.z)*(1.-0.62*rough);
-        let probe=local*smoothstep(0.001,0.002,local*(gain+coat));
+        let probe=local*smoothstep(probe_min,2.*probe_min,local*(gain+coat));
         if probe>0. {
             env=mix(env,radiance(p,reflect(-v,n),rough),probe);
         }

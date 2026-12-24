@@ -1,7 +1,7 @@
 //! Indexed aircraft meshes. The exporter builds them once in millimetres.
 //! The FPV draw range starts at the front propellers.
 use bytemuck::{Pod, Zeroable};
-
+use frottle_flight::Drone;
 use wgpu::util::DeviceExt;
 
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -33,6 +33,46 @@ pub struct Model {
 }
 
 impl Model {
+    pub fn for_drone(drone: Drone) -> Self {
+        match drone {
+            Drone::Freestyle => Self::freestyle(),
+            Drone::Whoop | Drone::Scout => Self::whoop(drone),
+        }
+    }
+
+    /// Studio watches the whole model directory. Reload one coherent revision
+    /// even if the user picks a different drone while the compiler runs.
+    pub fn export_all() -> Vec<u8> {
+        let mut bytes = Vec::new();
+        for &drone in Drone::ALL {
+            let data = Self::for_drone(drone).encode();
+            bytes.extend(drone.id().as_bytes());
+            bytes.extend(data.len().to_le_bytes());
+            bytes.extend(data);
+        }
+        bytes
+    }
+
+    fn decode_all(mut data: &[u8]) -> Result<Vec<(Drone, Self)>, &'static str> {
+        let invalid = "Studio models changed. Restart Studio.";
+        let mut models = Vec::with_capacity(Drone::ALL.len());
+        for &drone in Drone::ALL {
+            let (len, rest) = data
+                .strip_prefix(drone.id().as_bytes())
+                .and_then(<[_]>::split_first_chunk)
+                .ok_or(invalid)?;
+            let (model, rest) = rest
+                .split_at_checked(usize::from_le_bytes(*len))
+                .ok_or(invalid)?;
+            models.push((drone, Self::decode(model)?));
+            data = rest;
+        }
+        if !data.is_empty() {
+            return Err(invalid);
+        }
+        Ok(models)
+    }
+
     pub fn encode(&self) -> Vec<u8> {
         let mut bytes = b"FRO2".to_vec();
         bytes.extend(self.front.to_le_bytes());
@@ -88,6 +128,51 @@ impl Model {
     }
 }
 
+// Keep the default mesh directly available, with additional aircraft keyed
+// by identity rather than relying on numeric enum layout or menu order.
+pub(in crate::world) struct Fleet {
+    stock: Craft,
+    others: Vec<(Drone, Craft)>,
+}
+
+impl Fleet {
+    pub(in crate::world) fn new(device: &wgpu::Device) -> Self {
+        let upload = |drone| Craft::new(device, &Model::for_drone(drone));
+        Self {
+            stock: upload(Drone::default()),
+            others: Drone::ALL
+                .iter()
+                .copied()
+                .filter(|&drone| drone != Drone::default())
+                .map(|drone| (drone, upload(drone)))
+                .collect(),
+        }
+    }
+
+    pub(in crate::world) fn get(&self, drone: Drone) -> &Craft {
+        self.others
+            .iter()
+            .find(|(d, _)| *d == drone)
+            .map_or(&self.stock, |(_, model)| model)
+    }
+
+    pub(in crate::world) fn reload(
+        &mut self,
+        device: &wgpu::Device,
+        data: &[u8],
+    ) -> Result<(), &'static str> {
+        for (drone, model) in Model::decode_all(data)? {
+            let slot = self
+                .others
+                .iter_mut()
+                .find(|(d, _)| *d == drone)
+                .map_or(&mut self.stock, |(_, model)| model);
+            *slot = Craft::new(device, &model);
+        }
+        Ok(())
+    }
+}
+
 pub(in crate::world) struct Craft {
     vertices: wgpu::Buffer,
     indices: wgpu::Buffer,
@@ -99,7 +184,7 @@ impl Craft {
     pub(in crate::world) fn new(device: &wgpu::Device, model: &Model) -> Self {
         let upload = |usage, contents| {
             device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("Freestyle"),
+                label: Some("Aircraft"),
                 contents,
                 usage,
             })
@@ -119,16 +204,98 @@ impl Craft {
     }
 
     pub(in crate::world) fn draw(&self, pass: &mut wgpu::RenderPass<'_>, fpv: bool) {
+        self.draw_instances(pass, fpv, 1);
+    }
+
+    pub(in crate::world) fn draw_instances(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        fpv: bool,
+        count: u32,
+    ) {
         pass.set_vertex_buffer(0, self.vertices.slice(..));
         pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
-        pass.draw_indexed(if fpv { self.front } else { 0 }..self.count, 0, 0..1);
+        pass.draw_indexed(if fpv { self.front } else { 0 }..self.count, 0, 0..count);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use glam::Vec3;
+    use glam::{Vec3, vec2};
+
+    #[test]
+    fn reload_requires_complete_matching_models() -> Result<(), &'static str> {
+        let mut bytes = Model::export_all();
+        let models = Model::decode_all(&bytes)?;
+        assert!(models.iter().map(|(drone, _)| drone).eq(Drone::ALL));
+        bytes.pop();
+        assert!(Model::decode_all(&bytes).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn whoop_fits_its_guards_and_rests_on_the_pack_cage() -> Result<(), &'static str> {
+        check_indoor_build(Drone::Whoop)?;
+        check_indoor_build(Drone::Scout)
+    }
+
+    fn check_indoor_build(drone: Drone) -> Result<(), &'static str> {
+        let model = Model::for_drone(drone);
+        let motors = drone.motor_centres_m().map(|p| Vec3::from_array(p) * 1000.);
+        let mut radii = [0_f32; 4];
+        let mut bottom = 0_f32;
+        let mut top = 0_f32;
+        let mut extent = 0_f32;
+        for vertex in &model.vertices {
+            let p = Vec3::from(vertex.position);
+            assert!(p.is_finite() && Vec3::from(vertex.normal).is_normalized());
+            bottom = bottom.min(p.z);
+            top = top.max(p.z);
+            extent = extent.max(p.truncate().length());
+            let [x, y, shaft] = vertex.rotor;
+            if shaft == 0. {
+                continue;
+            }
+            let (index, motor) = motors
+                .iter()
+                .enumerate()
+                .find(|(_, m)| m.truncate() == vec2(x, y))
+                .ok_or("Unknown rotor")?;
+            assert_eq!(
+                shaft,
+                [1., -2., -3., 4.].get(index).copied().ok_or("Bad index")?
+            );
+            if vertex.finish[3] == -2. {
+                let r = radii.get_mut(index).ok_or("Bad rotor")?;
+                *r = r.max((p - *motor).truncate().length());
+            }
+        }
+        assert!(radii.iter().all(|r| (r - 15.5).abs() < 0.001));
+        assert!((extent - 49.75).abs() < 0.01, "extent {extent}");
+        assert!((14. ..=15.).contains(&top), "canopy {top}");
+        assert!(
+            (bottom + drone.ground_height_m() * 1000.).abs() < 0.01,
+            "base {bottom}"
+        );
+        let front = model
+            .indices
+            .get(model.front as usize..)
+            .ok_or("Missing cockpit range")?;
+        assert!(!front.is_empty());
+        for i in front {
+            let p = model.vertices.get(*i as usize).ok_or("Invalid vertex")?;
+            assert!(p.position[0] > 0.);
+        }
+        println!(
+            "{drone:?}: {} vertices, {} triangles, {} in FPV",
+            model.vertices.len(),
+            model.indices.len() / 3,
+            front.len() / 3
+        );
+        Ok(())
+    }
+
     #[test]
     fn live_mesh_has_a_valid_front_range_and_rejects_bad_indices() -> Result<(), &'static str> {
         let model = Model::freestyle();

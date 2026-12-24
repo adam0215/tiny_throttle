@@ -51,8 +51,6 @@ impl From<Surface> for Painted {
             Shape::Needles => (8, [0; 2]),
             Shape::Bough => (9, [0; 2]),
             Shape::Tuft => (10, [0; 2]),
-            Shape::Outcrop => (11, [0; 2]),
-            Shape::Palm => (12, [0; 2]),
         };
         Self {
             pose: Pose {
@@ -82,8 +80,6 @@ impl Painted {
             8 => Shape::Needles,
             9 => Shape::Bough,
             10 => Shape::Tuft,
-            11 => Shape::Outcrop,
-            12 => Shape::Palm,
             _ => return Err(INVALID),
         };
         let [r, g, b, tag] = self.paint;
@@ -102,8 +98,6 @@ impl Painted {
             cylinder: matches!(
                 shape,
                 Shape::Cylinder
-                    | Shape::Palm
-                    | Shape::Outcrop
                     | Shape::Crown
                     | Shape::Leaves
                     | Shape::Needles

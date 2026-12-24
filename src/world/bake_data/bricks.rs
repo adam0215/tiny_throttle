@@ -322,7 +322,7 @@ impl Layout {
             grid.place,
             crate::world::Place::Appelbacken
                 | crate::world::Place::Skaret
-                | crate::world::Place::Solgapet
+                | crate::world::Place::Koket
         );
         for slot in &self.slots {
             let origin = slot.origin;

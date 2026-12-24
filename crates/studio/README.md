@@ -6,7 +6,7 @@ Run `cargo studio` at the workspace root on an Apple Silicon Mac. One window per
 
 Drag to orbit, middle-drag to pan and scroll or pinch to zoom. Double-click or press **R** to restore the camera. **1–4** select views. **Backspace** resets the preview and **Esc** quits.
 
-- **Model** inspects the airframe. Use **B** to switch between the studio and the active location. The low RPM range makes individual blades easy to follow.
+- **Model** inspects the airframe. Click the aircraft name to switch models. The camera and propeller diameter follow the selected airframe. Use **B** to switch between the studio and the active location. The low RPM range makes individual blades easy to follow.
 - **Material** previews a finish on a sphere and slab, the airframe or the world. Open **Finishes** to choose a material, then adjust its tint, roughness, metallic response, normal strength, scale and wear.
 - **World** holds up to 32 modules for each location. Click the palette name, then choose **Structures** or a **Models** page. Reopening the palette returns to the selected module. Use **Add** near the launch or right-click a visible surface. Picking uses the flight terrain and collision shapes. Click a placed module to select it by its oriented bounds. Use **Prev** and **Next** for overlapping selections. Edit position, dimensions and yaw with the sliders. The orange outline follows the selected object during a drag. Releasing it triggers one quick bake. **Undo** rolls back one placement, deletion or transform at a time. Press **F** to fly, drag to aim, move with **WASD**, descend with **Q**, ascend with **E** and hold **Left Shift** for speed.
 - **Lighting** controls the sun, colour temperature, exposure, fog, indirect light, shadows, bloom and tone mapping. Open **Probes** to edit the position and influence radius of each reflection probe, switch reflection modes or change stochastic local lights. Click a diamond in the viewport to select a probe. Its orange box marks the outer limit of its local influence. The guides only appear in the inspector and `proof` captures. A sun angle change leaves the static maps stale until **Quick bake** or **Final bake**. Use Quick to iterate and Final to inspect the result.
@@ -15,7 +15,7 @@ Drag to orbit, middle-drag to pan and scroll or pinch to zoom. Double-click or p
 
 ## Visit a location
 
-Choose **World** and click the location name or press **M** to cycle through Blueprint, Varvet, Äppelbacken, Skäret and Solgapet. Click a camera name for the same framing as a game capture. The camera list appears when the location has no placed modules. Use `shot NAME` at any time.
+Choose **World** and click the location name or press **M** to cycle through Blueprint, Varvet, Äppelbacken, Skäret and Köket. Click a camera name for the same framing as a game capture. The camera list appears when the location has no placed modules. Use `shot NAME` at any time.
 
 Press **L** to cycle through the three launch points. **T** plays or pauses a twelve-second pass through the selected lane. Each location keeps its own camera, placements, undo history, sun, material, time and six reflection probes. The world does a quick bake when you switch.
 
@@ -32,6 +32,7 @@ These commands start from defaults, render with Metal and replace the previous o
 ```sh
 cargo studio render -40 24 1.2
 cargo studio render 'world skaret; shot harbour; time 3'
+cargo studio proof 'drone whoop; orbit -45 34; zoom 1.12'
 cargo studio proof 'world varvet; launch 2; tour 5.25'
 cargo studio proof 'world appelbacken; shot barn; workspace lighting; probes on'
 cargo studio proof 'workspace world; place Tractor 5 4 1.5 2.4 4 3 -23; focus'
@@ -63,17 +64,18 @@ For live edits, write commands to `target/studio.edit` while Studio is open. Sep
 | Command | Effect |
 | --- | --- |
 | `get` | Read JSON state including revision, colliders, bake time, cache hits, stale flag and profiling samples |
-| `world solgapet` | Visit blueprint, varvet, appelbacken, skaret or solgapet. Swedish spellings work too |
+| `world koket` | Visit blueprint, varvet, appelbacken, skaret or koket. Swedish spellings work too |
 | `launch 1`, `shot harbour` | Select launch 1–3 or a named camera for this location |
 | `tour on`, `tour off`, `tour 3.5` | Play, pause or seek to a time from 0 to 12 seconds |
 | `time 4` | Freeze the environment at the specified time in seconds without moving the camera |
 | `workspace model` | Choose model, material, world or lighting |
+| `drone scout`, `drone whoop`, `drone freestyle` | Inspect Scout 65, Tiny Whoop 65 or the five-inch quad |
 | `view three-quarter` | Frame the three-quarter, front, side or top view |
 | `orbit YAW ELEVATION`, `offset X Y Z`, `zoom FACTOR` | Use degrees from +X toward +Y, focus offset in metres and magnification from 0.52 to 5 |
 | `fly X Y Z YAW PITCH`, `free on` | Set a world camera in metres and degrees (+X at zero, positive pitch looks up) or toggle free flight with on/off |
 | `bookmark save a`, `bookmark recall b` | Save or recall view a or b |
 | `scene studio`, `scene skaret` | Choose the studio or any location as the model backdrop |
-| `diameter MM`, `rpm SPEED`, `phase DEGREES` | Set diameter (76–127 mm), speed (0–360 RPM) or stop at a repeatable angle (0–360°) |
+| `diameter MM`, `rpm SPEED`, `phase DEGREES` | Set diameter (19–31 mm on either ducted quad, 76–127 mm for freestyle), speed (0–360 RPM) or stop at a repeatable angle (0–360°) |
 | `sample swatch` | Inspect swatch, model or world |
 | `material steel` | Select enamel, orange, LED, steel, lacquer, aluminium, concrete, rubber, epoxy, reflective, zinc, glass, opal, wood, brick, patina, asphalt, rock, leaves, tiles, plaster, gravel, boards, grass, cobbles or water. Use authored to clear the override |
 | `tint R G B`, `set wear VALUE` | Set RGB components in 0–1 or edit roughness, metallic, normal, scale or wear |
@@ -110,7 +112,7 @@ cargo test -p frottle-studio --bin frottle-studio -- failed_shader_edit --ignore
 
 ## Editing the model
 
-Start at [Model::freestyle](../../src/world/mesh/airframe.rs). Studio watches Rust files directly under `src/world/mesh/`, [mesh.rs](../../src/world/mesh.rs) and [the exporter](examples/model.rs). Saving runs Cargo offline with a single build job and executes the exporter in this checkout. Only use this in a trusted working tree.
+Start at [the freestyle frame](../../src/world/mesh/airframe.rs) or [the whoop](../../src/world/mesh/whoop.rs). Studio watches Rust files under `src/world/mesh/`, [mesh.rs](../../src/world/mesh.rs) and [the exporter](examples/model.rs). Saving runs Cargo offline with a single build job and executes the exporter in this checkout. Only use this in a trusted working tree.
 
 The exporter sends indexed triangles, surface classes, shaft pivots and the FPV draw range. The editor validates each packet before replacing the GPU buffers. A successful reload increments `revision`, preserves the view and invalidates the aircraft shadow map. Adjusting diameter only changes a uniform. Use `reload` for a synchronous check. Compiler errors appear in the launching terminal.
 
