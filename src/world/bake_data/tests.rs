@@ -288,6 +288,26 @@ fn decode_display_swatches_before_baking_diffuse_light() {
 }
 
 #[test]
+fn farm_lighting_layout_stays_within_the_quality_atlas() {
+    let scene = Scene::at(crate::world::Place::Appelbacken);
+    let surfaces: Vec<_> = scene.batch.surfaces().collect();
+    let physical = asset::receivers(&surfaces);
+    let solids: Vec<_> = physical
+        .iter()
+        .filter_map(|&(_, s)| Solid::new(s))
+        .collect();
+    let grid = Grid::for_place(scene.place, Quality::Quality);
+    let atlas = bricks::Layout::new(&solids, Quality::Quality, grid);
+    eprintln!(
+        "{} probes in {:?} · {} bytes",
+        atlas.used,
+        atlas.dims,
+        atlas.size()
+    );
+    assert!(atlas.size() < 100 * 1024 * 1024);
+}
+
+#[test]
 #[ignore = "Measure uncached full-sized worlds apart from the hot build"]
 fn rehearse_all_field_sizes() {
     use crate::world::Place;
@@ -309,7 +329,7 @@ fn rehearse_all_field_sizes() {
         assert!(data.charts.len() >= 4 * prefix);
         assert!(data.brick_dims.into_iter().max().is_some_and(|d| d <= 2048));
         assert!(data.bricks.len() < 100 * 1024 * 1024);
-        for at in place.starts() {
+        for &at in place.starts() {
             let at = Vec3::from_array(at);
             let mut found = false;
             volume.visit(at - 0.18, at + 0.18, |id| {

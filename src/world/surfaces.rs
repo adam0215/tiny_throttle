@@ -18,14 +18,15 @@ const TONY_FORMAT: TextureFormat = TextureFormat::Rgb9e5Ufloat;
 const RES: u32 = 256;
 const LEVELS: u32 = 9;
 const LATTICE: u32 = 14;
-const LAYERS: u32 = LATTICE + 1 + ground::COUNT;
+const OATS: u32 = LATTICE + 1 + ground::COUNT;
+const LAYERS: u32 = OATS + 6;
 const BARK: u32 = 11;
 const WAVES: u32 = 8;
 const BYTES: usize = ((RES * RES * 4 - 1) / 3 * 4 * LAYERS) as usize;
 
 pub(super) fn detail() -> (Vec<u8>, bool) {
     const SLOT: u32 = 500;
-    const VERSION: u64 = 11;
+    const VERSION: u64 = 16;
     let cache = Cache::local();
     if let Some(data) = cache.as_ref().and_then(|c| c.read(SLOT, VERSION, BYTES)) {
         return (data, true);
@@ -53,7 +54,7 @@ fn bake() -> Vec<u8> {
             data.extend(p);
             pixels.push(UVec4::from_array(p.map(u32::from)));
         };
-        if layer > LATTICE {
+        if layer > LATTICE && layer < OATS {
             for p in ground::tile(layer - LATTICE - 1) {
                 push(p);
             }

@@ -209,6 +209,43 @@ impl Scene {
         let center = vec3(x, y, d * 0.5);
         self.solid(center.into(), [d; 3], ENAMEL);
         self.vent(center + vec3(0., -0.5 * d - 0.020, -0.17 * d));
+        // The flight line passes the sides and tops more often than the
+        // rear vent. The hinged hatches carry an orange release latch.
+        // Raised louvres cover the exhaust on top.
+        let w = (0.51 * d).min(1.63);
+        let h = (0.53 * d).min(2.07);
+        for side in [-1., 1.] {
+            let at = center + vec3(side * (0.5 * d + 0.003), 0., -0.052 * d);
+            let out = Vec3::X * side;
+            self.batch.block(at, vec3(0.012, w, h), STEEL);
+            self.batch.block(
+                at + out * 0.007,
+                vec3(0.012, w - 0.057, h - 0.063),
+                [0.311, 0.541, 0.767, 0.],
+            );
+            for z in [-0.337, 0.337] {
+                self.batch.cylinder(
+                    at + vec3(side * 0.015, side * (0.5 * w - 0.032), h * z),
+                    vec3(0.044, 0.044, 0.168),
+                    Quat::IDENTITY,
+                    ALUMINIUM,
+                );
+            }
+            let handle = at + vec3(side * 0.019, side * (0.105 - 0.5 * w), 0.);
+            self.batch.block(handle, vec3(0.012, 0.106, 0.238), RUBBER);
+            self.batch
+                .block(handle + out * 0.012, vec3(0.024, 0.042, 0.17), SIGNAL);
+        }
+        let roof = center.with_z(d + 0.004);
+        self.batch.block(roof, vec3(w, w * 0.84, 0.01), RUBBER);
+        for slot in -4i16..=4 {
+            self.batch.oriented(
+                roof + vec3(0., f32::from(slot) * 0.087 * w, 0.011),
+                vec3(0.946 * w, 0.056 * w, 0.014),
+                Quat::from_rotation_x(0.324),
+                ZINC,
+            );
+        }
         self.wrap(center.with_z(0.091), d + 0.026, d + 0.026, 0.182, STEEL);
         self.wrap(center.with_z(d * 0.815), d + 0.023, d + 0.023, 0.052, LIGHT);
         self.wrap(center.with_z(d - 0.047), d + 0.02, d + 0.02, 0.094, WHITE);

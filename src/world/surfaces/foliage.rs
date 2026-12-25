@@ -4,6 +4,8 @@
 use super::{RES, noise};
 use glam::{Vec2, vec2};
 
+mod blade;
+
 struct Mask {
     pixels: Vec<[u8; 4]>,
 }
@@ -24,6 +26,16 @@ pub(super) fn mask(layer: u32) -> Vec<[u8; 4]> {
         10 => m.tree(true),
         12 => m.grass(7),
         13 => m.herbs(),
+        20 => m.oats(),
+        21 => m.bracken(),
+        22 => m.yarrow(),
+        23 => {
+            m.shoot(Vec2::ZERO, 14, 22.);
+            m.shoot(vec2(128., 0.), 18, 12.5);
+            m.shoot(vec2(0., 128.), 42, 6.7);
+            m.shoot(vec2(128., 128.), 11, 25.5);
+        }
+        24 | 25 => blade::bake(&mut m.pixels, layer),
         _ => unreachable!("foliage layer"),
     }
     m.pixels
@@ -140,6 +152,41 @@ impl Mask {
         }
     }
 
+    // At arm's length each twig has separate, folded blades. Once they
+    // shrink to a few pixels, two cuts on that same twig carry the integral
+    // of its leaves. Keep the two open ends on the axis so the twig stays
+    // visible through the gaps between sprays.
+    fn shoot(&mut self, tile: Vec2, count: u16, width: f32) {
+        let a = tile + vec2(64., 3.);
+        let b = tile + vec2(65.5, 98.);
+        self.stroke(a, b, 1.6, 0.396, false);
+        for i in 0..count {
+            let t = (f32::from(i) + 0.38) / f32::from(count);
+            let side = if i % 2 == 0 { 1. } else { -1. };
+            let j = count * 7 + i;
+            let stem = a.lerp(b, t);
+            let dx = (92. + vary(j) * 22.) * (1. - 0.19 * t);
+            let dy = 36. + vary(j + 17) * 21. + 13. * t;
+            let end = stem + vec2(dx * side, dy) * 0.49;
+            let heel = stem.lerp(end, 0.099);
+            self.stroke(stem, heel, 0.85, 0.403, false);
+            self.stroke(
+                heel,
+                end,
+                width * 0.5 * (0.984 + vary(j + 31) * 0.184),
+                0.692 + vary(j + 37) * 0.152,
+                true,
+            );
+        }
+        self.stroke(
+            b - vec2(0., 9.),
+            tile + vec2(59., 124.),
+            width * 0.606,
+            0.801,
+            true,
+        );
+    }
+
     // Two world-space cuts through a whole tree are enough to break up
     // a distant skyline. Branch tips merge into the filtered mip chain.
     fn tree(&mut self, birch: bool) {
@@ -194,16 +241,16 @@ impl Mask {
                 let wing = if j % 2 == 0 { -1. } else { 1. };
                 let grain =
                     base + stem * (8.57 + 3.173 * t) + stem.perp() * wing * (1.29 + t * 5.37);
-                self.stroke(base, grain, 1.41, 0.789 + 0.102 * vary(j + i), true);
+                self.stroke(base, grain, 1.23, 0.715 + 0.138 * vary(j + i), true);
             }
         }
-        let count = if heads == 0 { 54 } else { 37 };
+        let count = if heads == 0 { 57 } else { 38 };
         for i in 0..count {
             let x = vary(i + heads * 13);
             let start = vec2(128. + x * 77., -19.);
             let bend = vec2(39. * vary(i + 11) + 32. * x, -60. * x.abs());
             let delta = vec2(16. * vary(i + 83), 209. + 59. * vary(i + 31));
-            let w = 3.29 + 1.47 * vary(i + 4);
+            let w = 2.84 + 1.32 * vary(i + 4);
             let shade = 0.706 + 0.224 * vary(i + 2);
             let point = |t: f32| start + delta * t + bend * t * t;
             for k in 0..5u16 {
@@ -215,6 +262,120 @@ impl Mask {
                     shade * (0.73 + f * 0.42),
                     false,
                 );
+            }
+        }
+    }
+
+    // Thin nodding panicles above the broader, curling flag leaves.
+    fn oats(&mut self) {
+        for i in 0..21_u16 {
+            let x = 22. + 10.5 * f32::from(i) + vary(i) * 4.8;
+            let root = vec2(x, -4.);
+            let neck = root + vec2(20. * vary(i + 72), 172. + 30. * vary(i + 108));
+            let lean = vary(i + 53);
+            let tip = neck + vec2(14. * lean, 47. + 7. * vary(i + 179));
+            let shade = 0.62 + 0.146 * vary(i + 22);
+            let bend = root.lerp(neck, 0.562) - vec2(6.7 * lean, 0.);
+            self.stroke(root, bend, 1.31, shade * 0.74, false);
+            self.stroke(bend, neck, 1.12, shade, false);
+            self.stroke(neck, tip, 0.95, shade + 0.147, false);
+            for k in 0..3_u16 {
+                let at = if k < 2 {
+                    root.lerp(bend, 0.287 + f32::from(k) * 0.458)
+                } else {
+                    bend.lerp(neck, 0.31)
+                };
+                let extent = if (k + i) % 2 == 0 { -1. } else { 1. };
+                let high = 25. + 12. * vary(i * 3 + k + 384);
+                let crest = at + vec2(extent * 9.3, high);
+                let end = at + vec2(extent * (31. + 13. * lean), high + 6.7 * vary(i + k));
+                self.stroke(at, crest, 2.34, shade * 0.762, false);
+                self.stroke(crest, end, 2.13, shade, true);
+            }
+            // Stagger the pairs so the panicle narrows and droops. Keep
+            // several openings where a view from below can see through.
+            for j in 0..8_u16 {
+                let seed = i * 8 + j;
+                let t = (f32::from(j) + 0.38 + 0.35 * vary(seed + 274)) / 8.;
+                let a = neck.lerp(tip, t);
+                let side = if j % 2 == 0 { 1. } else { -1. };
+                let arm = (12. - t * 8.) * (1. + 0.38 * vary(seed + 37));
+                let b = a + vec2(side * arm + 1.8 * lean, 6.9 + 3.6 * vary(seed + 164));
+                let husk = b + vec2(side * (4.2 + 2.3 * lean), -9.8 + vary(seed) * 3.9);
+                self.stroke(a, b, 0.82, 0.79, false);
+                self.stroke(b, husk, 1.65, 0.834 + 0.13 * vary(seed + 31), true);
+            }
+        }
+    }
+
+    fn bracken(&mut self) {
+        for i in 0..7_u16 {
+            let spread = f32::from(i) / 3. - 1.;
+            let root = vec2(128. + 34. * spread, -13.);
+            let slope = vec2(12. * vary(i + 73), 247. + 14. * vary(i + 33));
+            let bend = vec2(74. * spread, -103. * spread.abs());
+            let point = |t: f32| root + t * (slope + t * bend);
+            for j in 0..18_u16 {
+                let t = f32::from(j) / 18.;
+                let a = point(t);
+                let b = point(t + 0.058);
+                let u = (b - a).normalize();
+                self.stroke(a, b, 2.37 - 1.61 * t, 0.68, false);
+                if j < 3 {
+                    continue;
+                }
+                for side in [-1., 1.] {
+                    let start = a.lerp(b, 0.3 + side * 0.17);
+                    let length = 37. * (1. - t * t) + 2.5 * vary(i + j);
+                    let end = start + length * (side * u.perp() + u * (0.353 + t * 0.46));
+                    self.stroke(
+                        start,
+                        end,
+                        3.97 - 1.72 * t,
+                        0.48 + 0.26 * t + side * 0.063,
+                        true,
+                    );
+                }
+            }
+        }
+    }
+
+    // Compound umbels sit on the shoulders of the grass. Reserve the top
+    // quarter of B for petals so their colour survives mip filtering
+    // without a second texture or another draw over the meadow.
+    fn yarrow(&mut self) {
+        for i in 0..7_u16 {
+            let x = 33. + 31. * f32::from(i);
+            let root = vec2(x + vary(i + 53) * 11., -7.);
+            let stem = vec2(x + vary(i + 17) * 13., 169. + vary(i + 47) * 33.);
+            let elbow = root.lerp(stem, 0.56) + vec2(5. * vary(i + 72), 0.);
+            self.stroke(root, elbow, 1.91, 0.323, false);
+            self.stroke(elbow, stem, 1.28, 0.438, false);
+            for j in 0..9_u16 {
+                let t = f32::from(j) / 9.;
+                let base = root.lerp(elbow, 0.173 + 0.84 * t);
+                let side = if (i + j) % 2 == 0 { -1. } else { 1. };
+                let leaf = vec2(side * (23. + 11. * vary(i * 9 + j)), 21. + t * 9.);
+                self.stroke(base, base + leaf, 3.43, 0.387 + 0.064 * vary(j + 72), true);
+            }
+            for j in 0..5_u16 {
+                let reach = f32::from(j) - 2.;
+                let top = stem + vec2(reach * 8., 33. - 2. * reach * reach + vary(i * 5 + j) * 4.);
+                let bend = stem.lerp(top, 0.61) + vec2(1.71 * reach, -6.);
+                self.stroke(stem, bend, 0.96, 0.43, false);
+                self.stroke(bend, top, 0.71, 0.51, false);
+                for k in 0..7_u16 {
+                    let seed = i * 35 + j * 7 + k;
+                    let petal = Vec2::from_angle(f32::from(k) * 2.399 + 0.137 * vary(seed));
+                    let centre = top + petal * (1.76 + 2.28 * vary(seed + 13));
+                    self.stroke(
+                        centre,
+                        centre + petal * 4.93,
+                        1.86,
+                        0.89 + 0.094 * vary(seed + 3),
+                        true,
+                    );
+                }
             }
         }
     }
@@ -248,7 +409,7 @@ impl Mask {
 mod tests {
     #[test]
     fn silhouettes_retain_gaps_and_premultiplied_edges() {
-        for layer in [5, 6, 7, 9, 10, 12, 13] {
+        for layer in [5, 6, 7, 9, 10, 12, 13, 20, 21, 22] {
             let mask = super::mask(layer);
             let mut covered = 0.;
             for [r, g, b, a] in mask {
@@ -260,5 +421,18 @@ mod tests {
                 "layer {layer}, coverage {covered}"
             );
         }
+    }
+
+    #[test]
+    fn flower_heads_stay_above_the_green_stems() {
+        let plant = super::mask(22);
+        let heads = |row: &[[u8; 4]]| {
+            row.iter()
+                .filter(|[_, _, b, a]| *a > 180 && u16::from(*b) * 4 > u16::from(*a) * 3)
+                .count()
+        };
+        let (leaves, flowers) = plant.split_at(256 * 123);
+        assert_eq!(heads(leaves), 0);
+        assert!(heads(flowers) > 400);
     }
 }

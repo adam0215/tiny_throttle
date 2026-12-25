@@ -12,6 +12,101 @@ const CELL: f32 = 4.;
 
 const REACH: f32 = 1.2;
 
+// A sphere around a cell reaches its corners but greatly overestimates
+// the overlap at a flat wall. The axis from the solid to the centre is a
+// separating axis too. Project the whole cell onto it before rejecting.
+fn gap_to_cell(origin: Vec3, s: &Solid) -> f32 {
+    let outer = (s.lo - origin - CELL).max(origin - s.hi).max(Vec3::ZERO);
+    let p = origin + CELL * 0.5;
+    let axis = p - s.closest(p);
+    let separation = axis.length_squared() - (CELL * 0.5) * axis.abs().element_sum();
+    outer.length().max(separation / axis.length().max(0.00001))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use glam::{Quat, vec3};
+
+    #[test]
+    fn thin_branches_can_jointly_resolve_a_contact() {
+        let half = vec3(0.1, 0.1, 0.75);
+        let branch = |y| {
+            let center = vec3(5.04, y, 2.);
+            Solid {
+                center,
+                half,
+                rotation: Quat::IDENTITY,
+                opacity: 1.,
+                lo: center - half,
+                hi: center + half,
+                color: Vec3::ONE,
+                lamp: false,
+                radius: 0.2,
+            }
+        };
+        let solids = [branch(1.8), branch(2.2)];
+        assert!((gap_to_cell(Vec3::ZERO, &solids[0]) - 0.94).abs() < 0.0001);
+        assert!(!needs_detail(Vec3::ZERO, &[0], &solids));
+        assert!(needs_detail(Vec3::ZERO, &[0, 1], &solids));
+    }
+
+    #[test]
+    fn projected_cell_bound_includes_every_corner_next_to_a_tilted_beam() {
+        let rotation = Quat::from_rotation_y(0.95) * Quat::from_rotation_z(1.08);
+        let half = vec3(0.37, 3.6, 0.17);
+        let extent = (rotation * Vec3::X).abs() * half.x
+            + (rotation * Vec3::Y).abs() * half.y
+            + (rotation * Vec3::Z).abs() * half.z;
+        let s = Solid {
+            center: Vec3::ZERO,
+            half,
+            rotation,
+            opacity: 1.,
+            lo: -extent,
+            hi: extent,
+            color: Vec3::ONE,
+            lamp: false,
+            radius: 0.74,
+        };
+        for x in -2..=1 {
+            for y in -2..=1 {
+                for z in -2..=1 {
+                    let origin = vec3(x as f32, y as f32, z as f32) * CELL;
+                    let min = gap_to_cell(origin, &s);
+                    for i in 0..=124u32 {
+                        let p = origin + UVec3::new(i % 5, i / 5 % 5, i / 25).as_vec3();
+                        assert!(p.distance(s.closest(p)) + 0.0001 >= min);
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Bound the contribution of the narrow occluders that request refinement.
+// One alpha step in the UNORM atlas is the smallest change worth doubling
+// the sample rate for. Keep the sum so several fine branches can qualify
+// together, and still evaluate all neighbours on the coarser grid.
+fn needs_detail(origin: Vec3, nearby: &[usize], solids: &[Solid]) -> bool {
+    let mut visibility = 0.;
+    for s in nearby.iter().filter_map(|&i| solids.get(i)) {
+        if s.lamp {
+            return true;
+        }
+        if s.opacity <= 0.72 || s.half.max_element() >= 9. || s.half.min_element() >= 1.25 {
+            continue;
+        }
+        let d = gap_to_cell(origin, s);
+        let gain = (1. - d / REACH).max(0.).powi(2);
+        visibility += gain * s.radius * s.opacity / (s.radius + d);
+        if 0.35 * visibility >= 1. / 255. {
+            return true;
+        }
+    }
+    false
+}
+
 impl Volume {
     fn cell(self, p: Vec3) -> UVec3 {
         ((p - self.origin).max(Vec3::ZERO) / CELL)
@@ -244,16 +339,15 @@ impl Layout {
                 }
             }
             grid.volume.visit(min, s.hi + REACH, |id| {
-                let p = grid.volume.origin_of(id) + CELL * 0.5;
-                if p.distance_squared(s.closest(p)) <= (REACH + CELL * 0.867).powi(2) {
+                if gap_to_cell(grid.volume.origin_of(id), s) <= REACH + 0.0001 {
                     bins.add(id, i);
                 }
             });
         }
         let training = grid.place == crate::world::Place::Blueprint;
-        let starts = grid.place.starts().map(Vec3::from_array);
+        let starts = grid.place.starts().iter().copied().map(Vec3::from_array);
         if !training {
-            for at in starts {
+            for at in starts.clone() {
                 grid.volume.visit(at - 3., at + 3., |id| {
                     let _ = bins.reserve(id);
                 });
@@ -264,16 +358,9 @@ impl Layout {
         for (cell, nearby) in bins.rows {
             let origin = grid.volume.origin_of(cell);
             let near_launch = starts
-                .iter()
-                .any(|at| (origin + 2. - *at).abs().max_element() <= 9.);
-            let fine = training
-                || near_launch
-                || nearby.iter().filter_map(|&i| solids.get(i)).any(|s| {
-                    s.lamp
-                        || (s.opacity > 0.72
-                            && s.half.max_element() < 9.
-                            && s.half.min_element() < 1.25)
-                });
+                .clone()
+                .any(|at| (origin + 2. - at).abs().max_element() <= 9.);
+            let fine = training || near_launch || needs_detail(origin, &nearby, solids);
             let n = if fine { intervals } else { intervals / 2 };
             slots.push(Slot {
                 cell,

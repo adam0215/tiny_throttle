@@ -12,6 +12,7 @@ struct Flight {
     phase: vec4f,
     rpm: vec4f,
     prop: vec4f,
+    mirror: vec4f, // aircraft radius, cells/metre, offset and live flag
     key:vec4f,
     air:vec4f,
     switches:vec4u,
@@ -27,6 +28,7 @@ struct Flight {
     scatter:vec4f,
     dust:vec4f,
     volume:vec4f,
+    atmosphere:vec4f,
     skylight:array<vec4f,4>,
     wind:vec4f,
     ambient:vec4f, // diffuse colour and lamp power
@@ -148,7 +150,13 @@ fn assemble(i: Instance) -> Surface {
             p+=i.bevel.x*flutter*load*vec3f(jet.xy*1.7,-0.73);
         }
     }
-    let n = m * vec4f(i.normal / select(size*size,size,i.bevel.w>0.5 && i.bevel.w<1.5),0.);
+    var n = m * vec4f(i.normal / select(size*size,size,i.bevel.w>0.5 && i.bevel.w<1.5),0.);
+    if place_id()==2. && i.bevel.z==14. {
+        let across=m[1]/size.y;
+        let cloth=linen(p,m[0]/size.x,across,i.bevel.xy);
+        p+=cloth[0];
+        n-=cloth[1]*dot(n,across);
+    }
     let clip = flight.vp * vec4f(p,1.);
     // Imported proxies already carry transferred normals. Rounding the edges
     // of their bounding box would put false moving highlights on the mesh.
@@ -161,6 +169,12 @@ fn assemble(i: Instance) -> Surface {
         let wraps=max(1.,round(size.x*3.47));
         let phase=fract(dot(m[3],vec3f(0.107,0.313,0.279)));
         chart=vec3f(i.bevel.xy*vec2f(wraps,size.z*0.888)+phase,select(-2.,-4.,i.bevel.w<0.));
+    }else if i.bevel.z==14. {
+        chart=vec3f(i.bevel.xy,select(-2.,-4.,i.bevel.w<0.));
+    }else if i.bevel.z==13. {
+        // The coiled straw and the cut ends share a physical cylinder
+        // axis even when a group of loose stems has a different centre.
+        chart=vec3f(i.bevel.xy,local.z*size.z-select(2.,4.,i.bevel.w<0.));
     }
     let exposure=select(1.,abs(i.bevel.w)-2.,abs(i.bevel.w)>=2.);
     return Surface(clip,p,normalize(n),vec4f(i.color.rgb * exposure,i.color.w),chart,size,i.id,vec3f(0.));
@@ -265,36 +279,41 @@ fn painted_surface(p:vec3f,n:vec3f)->vec2f {
 }
 
 fn room_mist(ray:vec3f,d:f32)->f32{
-    let h=max(0.,flight.eye_showcase.z+0.5*ray.z*d);
-    // Keep a clear foreground under cover. Compress the same depth into
-    // the middle distance, where the sea mist separates successive shores.
-    let density=0.00118+0.00172*exp(-h/13.);
-    let path=d*(0.39+0.61*smoothstep(0.,92.,d));
-    return 1.-exp(-(path*density+0.000010*d*d)*flight.air.x);
+    // Approximate the mean density along the ray through an exponential
+    // height layer. Integrating from the lower endpoint keeps the far shore
+    // in the salt haze even when the camera climbs well above it.
+    let a=max(0.,flight.eye_showcase.z);
+    let b=max(0.,flight.eye_showcase.z+ray.z*d);
+    let span=abs(a-b);
+    let low=exp(-0.09*min(a,b))/(1.+0.045*span*(1.+0.012*span));
+    let sea=select(0.0031,0.0043,place_id()==3.);
+    let density=0.00106+select(sea,0.0014,place_id()==4.)*low;
+    let path=d*(0.22+0.78*smoothstep(3.,68.,d));
+    return 1.-exp(-(path*density+0.000009*d*d)*flight.air.x);
 }
 
 fn airlight(ray:vec3f)->vec3f{
     let cosine=saturate(dot(ray,flight.solar.xyz));
-    // Cool skylight away from the sun, warm forward scattering towards
-    // it. The same horizon colour feeds the sky bake and the water.
     let facing=cosine*cosine;
     let gold=(1.-smoothstep(0.08,0.58,flight.solar.z))*(1.-flight.solar.w);
-    let veil=mix(vec3f(0.42,0.61,0.82),vec3f(1.14,0.77,0.48),gold*(0.09+0.91*facing));
-    return flight.ambient.rgb*veil+flight.key.rgb*(0.26*facing*facing*facing);
+    let veil=mix(vec3f(0.405,0.603,0.84),vec3f(1.14,0.77,0.48),gold*(0.09+0.91*facing));
+    // Broad skylight plus a narrow forward lobe shared with water and sky.
+    let scatter=0.195*facing*facing+0.19/(1.+31.*(1.-cosine));
+    return flight.ambient.rgb*veil+flight.key.rgb*scatter;
 }
 
 // The three open decks are the only places where the camera can fly
 // through alternating sunlight and shade. Reuse the static sun atlas there.
-fn mist(color:vec3f,ray:vec3f,d:f32)->vec3f{
-    var haze=airlight(ray);
+fn mist(color:vec3f,ray:vec3f,d:f32,pixel:vec2f)->vec3f{
     if regional_scene() {
-        var transmitted=mix(color,haze,room_mist(ray,d));
-        if place_id()==4. {transmitted*=garden_exposure(flight.eye_showcase.xyz+ray*d);}
-        if flight.dust.w*flight.volume.w>0. {
-            transmitted=shafts(ray,d,transmitted);
-        }
-        return transmitted;
+        // Studio material swatches have no scene-light volume.
+        if choices().x==1u {return color;}
+        var radiance=color;
+        if place_id()==4. {radiance*=garden_exposure(flight.eye_showcase.xyz+ray*d);}
+        let layer=air_at(pixel*flight.atmosphere.xy,d);
+        return radiance*layer.w+layer.rgb;
     }
+    var haze=airlight(ray);
     let eye=flight.eye_showcase.xyz;
     let id=select(select(2u,3u,eye.x>15.),1u,eye.y>0.);
     let offset=eye-flight.probes[id].xyz;
@@ -397,7 +416,7 @@ fn paint(s:Surface)->@location(0) vec4f{
     if choices().y!=0u && choices().y!=7u {
         return inspect_surface(s.point,base,n,rough,indirect,sun,s.local.z>1.);
     }
-    var lit=shade(s.point,n,-ray,base,rough,metal,coat,0.74*f32(brush),indirect,sun);
+    var lit=shade_layer(s.point,n,-ray,base,rough,metal,coat,0.74*f32(brush),indirect,sun,1.,metal>0.1 || rough<0.155);
     if id==2u {
         let edge_light=smoothstep(0.,0.018,border);
         lit=mix(lit,base*(1.55+0.75*edge_light)+lit*0.13,abs(flight.ambient.w));
@@ -414,7 +433,7 @@ fn paint(s:Surface)->@location(0) vec4f{
         lit=mix(lit,lit*0.21+base*(0.81+1.06*thickness+0.33*saturate(dot(n,-ray))),abs(flight.ambient.w));
     }
     if id==9u {lit+=base*flight.key.rgb*(sun*beads(-ray)*1.45);}
-    return output_light(mist(lit,ray,dist));
+    return output_light(mist(lit,ray,dist,s.clip.xy));
 }
 
 struct Background {
@@ -452,8 +471,6 @@ fn grid(p:vec2f, aa:vec2f, spacing:f32, width:f32) -> f32 {
     return max(lines.x,lines.y);
 }
 
-@group(0) @binding(15) var runway_tiles:texture_2d<f32>;
-
 // Only the two neighbouring pairs can reach a tile within the 2.8 m cutoff.
 // Resolve the light list just once in floor space. A stationary sample gives
 // stable sub-tile illumination even during a fast roll without frame history.
@@ -486,9 +503,9 @@ fn runway(p:vec2f,v:vec3f)->vec3f{
     if any(abs(uv-0.5)>=vec2f(0.5)) {return vec3f(0.);}
     var amount=0.;
     if choices().w==0u {
-        amount=textureSampleLevel(runway_tiles,linear_filter,uv,0.).w;
+        amount=textureSampleLevel(plane_light,linear_filter,uv,0.).w;
     } else {
-        let tile=textureLoad(runway_tiles,vec2i(uv*vec2f(textureDimensions(runway_tiles))),0);
+        let tile=textureLoad(plane_light,vec2i(uv*vec2f(textureDimensions(plane_light))),0);
         let delta=p-tile.xy;
         let r2=dot(delta,delta);
         let window=saturate(1.-r2/7.84);
@@ -505,7 +522,7 @@ fn ground(p:vec2f,aa:vec2f,ray:vec3f,distance:f32,dx:vec2f,dy:vec2f) -> vec3f {
     let thin=grid(p,aa,0.2,0.0025);
     let d=abs(fract(p/5.+0.5)-0.5)*5.;
     let ticks=1.-smoothstep(0.07,0.12,max(d.x,d.y));
-    let tile_value = hash(floor(p/5.));
+    let tile_value = hash(floor((p-0.050)/5.));
     let edit=flight.selected.x==8u && flight.finish.w>=0.;
     let scale=select(1.,flight.texture.z,edit);
     var grain=vec4f(0.5);
@@ -543,19 +560,31 @@ fn ground(p:vec2f,aa:vec2f,ray:vec3f,distance:f32,dx:vec2f,dy:vec2f) -> vec3f {
     let indirect=(flight.ambient.rgb*(vec3f(0.39,0.54,0.76)*(0.29+0.71*gi.a)+gi.rgb*1.36)+electric(point))*(1.-contact);
     let sun=floor_shadow(point,uv);
     let decal=floor_decal(p,dx,dy);
-    let bump=decal.xy+(grain.xy-0.5)*0.047+(broad.xy-0.5)*0.009;
+    // The survey lines are paint. Only the offset expansion joints
+    // interrupt the clear epoxy. Filter their rolled shoulders in metres.
+    let seam=(fract((p-0.05)/5.+0.5)-0.5)*5.;
+    let gap_aa=max(aa,vec2f(0.001));
+    let lip=abs(seam)-0.021;
+    let bevel=saturate((0.012-abs(lip))/gap_aa+0.5)*min(vec2f(1.),0.024/gap_aa);
+    let edge=max(bevel.x,bevel.y);
+    let bump=decal.xy+(grain.xy-0.5)*0.041+(broad.xy-0.5)*0.009-sign(seam)*bevel*0.091;
     let n=normalize(vec3f(bump*select(1.,flight.texture.y,edit),1.));
-    let variation=0.91+0.14*tile_value+wear*((grain.w-0.5)*0.42+(broad.w-0.5)*0.3);
-    let base=linear_rgb(floor_color)*decal.w*variation*(1.-joint*0.64);
-    let rough=clamp(select(0.53,flight.finish.w,edit)+0.085*ink+paint*0.19
-        +(grain.z-0.5)*0.19+(broad.z-0.5)*0.13+0.12*joint+decal.z,0.17,0.92);
+    let variation=0.914+0.126*tile_value+wear*((grain.w-0.5)*0.51+(broad.w-0.5)*0.32);
+    let base=linear_rgb(floor_color)*decal.w*variation*(1.-joint*0.69)*(1.+edge*0.052);
+    // A maintained strip along the runway still takes a reflection.
+    // Keep the lane paint, rubber seals and scuffs substantially duller.
+    let apron=1.-smoothstep(2.2,5.1,axis);
+    let lane=apron*(1.-smoothstep(28.,38.,abs(p.x-28.)));
+    let polish=(1.-paint)*(1.-joint)*lane;
+    let rough=clamp(select(0.504-0.248*polish,flight.finish.w,edit)+0.085*ink+paint*0.161
+        +(grain.z-0.5)*0.135+(broad.z-0.5)*0.162+0.125*joint+decal.z,0.17,0.92);
     if choices().y!=0u && choices().y!=7u {
         return inspect_surface(point,base,n,rough,indirect,sun,distance>45.).rgb;
     }
     let metal=select(0.,flight.texture.x,edit);
-    let lit=shade(point,n,-ray,base,rough,metal,0.,0.,indirect,sun)+abs(flight.ambient.w)*runway(p,-ray)
+    let lit=shade_layer(point,n,-ray,base,rough,metal,0.102*polish,0.,indirect,sun,1.,rough<0.35)+abs(flight.ambient.w)*runway(p,-ray)
         +flight.key.rgb*(paint*sun*beads(-ray));
-    return mist(lit,ray,distance);
+    return mist(lit,ray,distance,vec2f(0.));
 }
 
 // A separate still backdrop for the hangar portrait. No work during flight.

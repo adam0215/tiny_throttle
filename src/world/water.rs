@@ -3,7 +3,7 @@
 //! target. All buffers and mip chains are immutable during flight.
 use super::surfaces::unorm as channel;
 use super::{
-    Depth, Geometry, View,
+    Craft, Depth, Geometry, View,
     blueprint::Site,
     environment::{Capture, group},
     extent,
@@ -80,9 +80,12 @@ pub(super) fn spectrum() -> String {
 pub(super) struct Water {
     pub image: TextureView,
     pub bed: TextureView,
+    samples: TextureView,
     depth: TextureView,
     indices: Buffer,
+    sections: Buffer,
     scene: ReflectedScene,
+    airframe: Mirror,
     relief: Option<Mirror>,
     quay: Option<ReflectedScene>,
     size: [u32; 2],
@@ -155,6 +158,52 @@ fn grid() -> Vec<u16> {
         }
     }
     result
+}
+
+// Each two-metre section follows the centreline used to cut the river
+// bed. The dense patch resolves the same waves as the ocean. Outside the
+// 23 m displacement radius the entire section is a single flat quad.
+// The two draws share end points. No fragment has to kill a dry sample.
+const CROSS: u16 = 84;
+const STEPS: u16 = 12;
+const SECTIONS: u32 = 512;
+
+pub(super) fn layout() -> VertexBufferLayout<'static> {
+    const ATTR: [VertexAttribute; 1] = vertex_attr_array![0=>Float32x3];
+    VertexBufferLayout {
+        array_stride: 12,
+        step_mode: VertexStepMode::Instance,
+        attributes: &ATTR,
+    }
+}
+
+fn channel_grid() -> Vec<u16> {
+    let last = (CROSS + 1) * STEPS;
+    let mut result = vec![0, CROSS, last + CROSS, 0, last + CROSS, last];
+    for row in 0..STEPS {
+        for col in 0..CROSS {
+            let a = row * (CROSS + 1) + col;
+            let b = a + CROSS + 1;
+            result.extend([a, a + 1, b + 1, a, b + 1, b]);
+        }
+    }
+    result
+}
+
+fn channel_sections(bank: fn(f32) -> f32) -> Vec<[f32; 3]> {
+    (-256_i16..256)
+        .map(|k| {
+            let y = 2. * f32::from(k);
+            [bank(y), bank(y + 2.), y]
+        })
+        .collect()
+}
+
+fn dense_sections(y: f32) -> std::ops::Range<u32> {
+    let bounds = Vec2::new((y * 0.5 + 244.).floor(), (y * 0.5 + 268.).ceil())
+        .clamp(Vec2::ZERO, Vec2::splat(512.))
+        .as_uvec2();
+    bounds.x..bounds.y
 }
 
 fn upload(device: &Device, queue: &Queue, label: &str, size: u32, bytes: &[u8]) -> TextureView {
@@ -280,9 +329,19 @@ impl Water {
         } else {
             height
         };
+        let (cells, rows) = if let Some(bank) = settings.channel {
+            (channel_grid(), channel_sections(bank))
+        } else {
+            (grid(), vec![[0.; 3]])
+        };
+        let sections = info.device.create_buffer_init(&util::BufferInitDescriptor {
+            label: Some("Fixed channel centreline"),
+            contents: bytemuck::cast_slice(&rows),
+            usage: BufferUsages::VERTEX,
+        });
         let indices = info.device.create_buffer_init(&util::BufferInitDescriptor {
-            label: Some("Ocean ring indices"),
-            contents: bytemuck::cast_slice(&grid()),
+            label: Some("Water surface indices"),
+            contents: bytemuck::cast_slice(&cells),
             usage: BufferUsages::INDEX,
         });
         let image = texture(
@@ -293,14 +352,12 @@ impl Water {
             1,
             TextureUsages::TEXTURE_BINDING,
         );
-        let depth = texture(
-            info.device,
-            width,
-            total,
-            TextureFormat::Depth32Float,
-            1,
-            TextureUsages::TRANSIENT_ATTACHMENT,
-        );
+        // Thin rails cross several reflection texels in a single turn.
+        // Resolve colour and coverage together, retaining only the resolved
+        // image after Metal finishes the tile.
+        let samples =
+            super::frame_attachment(info.device, width, total, TextureFormat::Rgba16Float);
+        let depth = super::frame_attachment(info.device, width, total, TextureFormat::Depth32Float);
         // Ground contacts and water fields have disjoint footprints in the
         // same binding. Both are sampled only at the base level.
         const SIDE: usize = super::mesh::contact::SIZE;
@@ -322,13 +379,16 @@ impl Water {
         };
         Some(Self {
             image,
+            samples,
             depth,
             indices,
+            sections,
             bed,
             size: [width, height],
             settings,
             coverage: visibility::Coverage::build(site, settings),
             scene: build("mirror_model", settings.level),
+            airframe: Mirror::new(info, uniform, "mirror_airframe", "aircraft_light"),
             relief: info.land.map(|_| clipped("relief_mirror")),
             quay: settings.wet_deck.map(|z| build("mirror_quay", z)),
         })
@@ -342,6 +402,7 @@ impl Water {
             update(&mut scene.dry);
             update(&mut scene.crossing);
         }
+        update(&mut self.airframe);
         if let Some(ground) = &mut self.relief {
             update(ground);
         }
@@ -354,6 +415,7 @@ impl Water {
         land: Option<&Land>,
         eye: &View,
         weight: f32,
+        craft: Option<&Craft>,
     ) {
         let deck_visible = self.settings.wet_deck.is_some_and(|z| eye.eye.z > z);
         if weight <= 0. && !deck_visible {
@@ -363,12 +425,12 @@ impl Water {
         let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
             label: Some("Reflected shoreline and quay"),
             color_attachments: &[Some(RenderPassColorAttachment {
-                view: &self.image,
-                resolve_target: None,
+                view: &self.samples,
+                resolve_target: Some(&self.image),
                 depth_slice: None,
                 ops: Operations {
                     load: LoadOp::Clear(Color::TRANSPARENT),
-                    store: StoreOp::Store,
+                    store: StoreOp::Discard,
                 },
             })],
             depth_stencil_attachment: Some(Depth::Camera.attachment(&self.depth)),
@@ -383,32 +445,114 @@ impl Water {
                 ..*eye
             }
         };
+        let aircraft = |pass: &mut RenderPass<'_>, camera: &View, level, plane| {
+            if let Some(craft) = craft {
+                let pixels = reflected_diameter(camera, level, h);
+                if pixels < 2. {
+                    return;
+                }
+                self.airframe.set(pass);
+                if pixels > 128. {
+                    craft.draw_instances(pass, plane..plane + 1);
+                } else {
+                    craft.draw_silhouette(pass, plane);
+                }
+            }
+        };
         if weight > 0. {
             let camera = reflected(self.settings.level);
             pass.set_viewport(0., 0., w as f32, h as f32, 0., 1.);
             self.scene.draw(&mut pass, geometry, &camera);
             if let (Some(r), Some(land)) = (&self.relief, land) {
                 r.set(&mut pass);
-                land.mirror(&mut pass, &camera);
+                land.mirror(&mut pass, &camera, &self.settings);
             }
+            aircraft(&mut pass, &camera, self.settings.level, 0);
         }
         if let (Some(deck), Some(z)) = (&self.quay, self.settings.wet_deck)
             && eye.eye.z > z
         {
             pass.set_viewport(0., h as f32, w as f32, h as f32, 0., 1.);
-            deck.draw(&mut pass, geometry, &reflected(z));
+            let camera = reflected(z);
+            deck.draw(&mut pass, geometry, &camera);
+            aircraft(&mut pass, &camera, z, 1);
         }
     }
 
-    pub(super) fn ocean(&self, pass: &mut RenderPass<'_>) {
+    pub(super) fn ocean(&self, pass: &mut RenderPass<'_>, eye: Vec3) {
+        pass.set_vertex_buffer(0, self.sections.slice(..));
         pass.set_index_buffer(self.indices.slice(..), IndexFormat::Uint16);
-        pass.draw_indexed(0..EDGE * EDGE * 6, 0, 0..1);
+        if self.settings.channel.is_some() {
+            let dense = dense_sections(eye.y);
+            if dense.start > 0 {
+                pass.draw_indexed(0..6, 0, 0..dense.start);
+            }
+            if dense.end < SECTIONS {
+                pass.draw_indexed(0..6, 0, dense.end..SECTIONS);
+            }
+            if !dense.is_empty() {
+                pass.draw_indexed(6..6 + 6 * u32::from(CROSS) * u32::from(STEPS), 0, dense);
+            }
+        } else {
+            pass.draw_indexed(0..EDGE * EDGE * 6, 0, 0..1);
+        }
     }
+}
+
+// Most FPV frames have the aircraft directly below the mirror frustum.
+// Test the *reflected* eye, with the same overscan as distorted wave taps.
+fn reflected_diameter(camera: &View, level: f32, height: u32) -> f32 {
+    let center = camera.body.w_axis.truncate();
+    let radius = 1.12 * camera.drone.radius_m();
+    if center.z + radius <= level + 0.015 {
+        return 0.;
+    }
+    let scale = camera.vp.row(1).truncate().length();
+    let pixels = height as f32 * scale * radius;
+    let depth = camera.vp.row(3).dot(center.extend(1.));
+    if depth >= pixels * 0.5 + radius
+        || !frottle_frame::Bounds::around(center.into(), radius)
+            .is_some_and(|bounds| camera.frustum().intersects(bounds))
+    {
+        return 0.;
+    }
+    // Measure against the near side of the bounding sphere. Use the full
+    // model as soon as the shadow silhouette would span a reflection texel.
+    pixels / (depth - radius).max(0.001)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reflected_aircraft_is_clipped_to_its_plane_and_projected_size() {
+        use glam::camera::rh::view;
+
+        let eye = Vec3::new(0., 0., -0.5);
+        let vp = View::projection(1., 1.8) * view::look_to_mat4(eye, Vec3::X, Vec3::Z);
+        let visible = |at, height| {
+            let camera = View {
+                body: Mat4::from_translation(at),
+                eye,
+                vp,
+                fpv: true,
+                showcase: false,
+                time: 0.,
+                rpm: [0.; 4],
+                drone: Default::default(),
+                airflow: [0.; 3],
+                wind: [0.; 2],
+                splash: None,
+            };
+            reflected_diameter(&camera, 0., height) >= 2.
+        };
+        assert!(visible(Vec3::new(2., 0., 0.21), 512));
+        assert!(!visible(Vec3::new(-2., 0., 0.21), 512));
+        assert!(!visible(Vec3::new(2., 0., -0.31), 512));
+        assert!(!visible(Vec3::new(130., 0., 0.21), 128));
+    }
+
     #[test]
     fn slope_mips_retain_energy_and_damp_distant_glints() {
         let bytes = waves();
@@ -418,6 +562,48 @@ mod tests {
             unreachable!()
         };
         assert!(x.abs_diff(128) <= 1 && y.abs_diff(128) <= 1 && *variance > 25);
+    }
+
+    #[test]
+    fn stream_edges_bury_in_the_bank_and_every_displaced_wave_gets_dense_rows()
+    -> Result<(), &'static str> {
+        let place = crate::world::Place::Appelbacken;
+        let water = place.water().ok_or("no water")?;
+        let path = water.channel.ok_or("no channel")?;
+        let rows = channel_sections(path);
+        assert_eq!(rows.len(), SECTIONS as usize);
+        let indices = channel_grid();
+        assert_eq!(
+            indices.len(),
+            6 + 6 * usize::from(CROSS) * usize::from(STEPS)
+        );
+        assert!(indices.iter().all(|i| *i < (CROSS + 1) * (STEPS + 1)));
+        for [start, end, y] in rows {
+            for step in 0..=STEPS {
+                let t = f32::from(step) / f32::from(STEPS);
+                let center = start + (end - start) * t;
+                let at = y + 2. * t;
+                for x in [center - 7., center + 7.] {
+                    let z = place.ground_triangle(x, at).0;
+                    assert!(
+                        z > water.level + frottle_flight::WaterField::MAX_RISE_M,
+                        "channel stops in open water at {x}, {at}, {z}"
+                    );
+                }
+            }
+        }
+        for k in -1120_i16..=1120 {
+            let eye = f32::from(k) * 0.5;
+            let visible = dense_sections(eye);
+            assert!(visible.start <= visible.end && visible.end <= SECTIONS);
+            for section in -256_i16..256 {
+                let d = f32::from(section) * 2. + 1. - eye;
+                if d.abs() < 24. {
+                    assert!(visible.contains(&u32::from(section.abs_diff(-256))));
+                }
+            }
+        }
+        Ok(())
     }
 
     #[test]

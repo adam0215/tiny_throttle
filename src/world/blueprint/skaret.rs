@@ -141,6 +141,23 @@ mod tests {
     use crate::world::blueprint::{Place, Site as Terrain};
 
     #[test]
+    fn chandlers_display_holds_the_floats_but_leaves_the_lane_clear() {
+        let scene = Scene::at(Place::Skaret);
+        let terrain = Terrain::build(&scene);
+        let course = terrain.course(&scene.obstacles);
+        for z in [2.46, 2.71] {
+            assert!(
+                course.clearance([1.73, 23., z], [1.73, 22.28, z], 0.03) < 1.,
+                "height {z}"
+            );
+        }
+        assert_eq!(
+            course.clearance([-1., 23.2, 2.6], [4., 23.2, 2.6], 0.18),
+            1.
+        );
+    }
+
+    #[test]
     fn sea_passages_and_inspection_views_stay_clear_of_rock() -> Result<(), &'static str> {
         let scene = Scene::at(Place::Skaret);
         let terrain = Terrain::build(&scene);

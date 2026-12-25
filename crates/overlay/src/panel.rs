@@ -15,7 +15,7 @@ pub enum Layout {
     Tuning,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default, PartialEq)]
 pub struct Panel {
     pub title: &'static str,
     pub layout: Layout,
@@ -25,16 +25,85 @@ pub struct Panel {
     pub selected: usize,
 }
 
+#[derive(Clone, PartialEq)]
 pub struct Row {
     pub name: &'static str,
     pub value: String,
     pub progress: Option<f32>,
 }
 
+// The workshop camera keeps moving while the pilot navigates. Keep the
+// Rune glyphs in one mask and move the highlight with the existing sprites.
+const LABELS: usize = usize::MAX;
+
+#[derive(Clone, Copy)]
+pub struct Focus {
+    layout: Layout,
+    row: usize,
+    rows: usize,
+}
+
+impl Focus {
+    pub fn highlight(self) -> [f32; 4] {
+        let (_, stride, width) = Panel::bounds(self.layout);
+        let y = Panel::row_top(self.layout, self.row);
+        let height = stride - 2.;
+        if let Some(x) = Panel::split(self.layout, self.row) {
+            if matches!(
+                self.layout,
+                Layout::Picker {
+                    parameters: true,
+                    ..
+                }
+            ) {
+                return [x, y, height, height];
+            }
+            return [0., y, x - 2., height];
+        }
+        [0., y, width, height]
+    }
+
+    pub fn track(self, row: usize) -> Option<(f32, f32, f32, bool)> {
+        if self.layout != Layout::Tuning || row >= self.rows {
+            return None;
+        }
+        let (x, width) = Panel::track(self.layout);
+        let y = Panel::row_top(self.layout, row) + Panel::bounds(self.layout).1 * 0.5 - 1.;
+        Some((x, width, y, self.row == row))
+    }
+
+    pub fn tiles(self) -> impl Iterator<Item = ([f32; 4], [f32; 4])> {
+        (0..self.rows).filter_map(move |row| {
+            let x = Panel::split(self.layout, row)?;
+            let y = Panel::row_top(self.layout, row);
+            let height = Panel::bounds(self.layout).1 - 2.;
+            Some(([0., y, x - 2., height], [x, y, height, height]))
+        })
+    }
+}
+
 impl Panel {
+    pub fn detach_focus(&mut self) -> Option<Focus> {
+        if self.selected >= self.rows.len()
+            || !matches!(self.layout, Layout::Picker { .. } | Layout::Tuning)
+        {
+            return None;
+        }
+        let focus = Focus {
+            layout: self.layout,
+            row: self.selected,
+            rows: self.rows.len(),
+        };
+        self.selected = LABELS;
+        if let Layout::Picker { parameters, .. } = &mut self.layout {
+            *parameters = false;
+        }
+        Some(focus)
+    }
+
     fn bounds(layout: Layout) -> (f32, f32, f32) {
         match layout {
-            Layout::Home => (241., 54., 248.),
+            Layout::Home => (211., 52., 248.),
             Layout::Settings => (119., 46., 552.),
             Layout::Picker { .. } => (119., 50., 272.),
             Layout::Tuning => (119., 46., 400.),
@@ -143,7 +212,17 @@ fn view(s: &Panel, _: &mut Cx<Panel>) -> El {
         a: 1.,
     };
 
-    let mut panel = el().key("panel").size(640., 640.).child(
+    let labels = s.selected == LABELS;
+    let (width, height) = if labels && s.message.is_none() {
+        let (_, stride, width) = Panel::bounds(s.layout);
+        (
+            width.max(352.) + 4.,
+            (Panel::row_top(s.layout, s.rows.len().saturating_sub(1)) + stride + 2.).min(640.),
+        )
+    } else {
+        (640., 640.)
+    };
+    let mut panel = el().key("panel").size(width, height).child(
         text(s.title.to_uppercase())
             .font(title)
             .color(white)
@@ -176,7 +255,7 @@ fn view(s: &Panel, _: &mut Cx<Panel>) -> El {
         let ink = if selected { dark } else { white };
         let label_width = split.map_or(w, |x| x - 2.);
         let height = stride - 2.;
-        if selected || split.is_some() {
+        if !labels && (selected || split.is_some()) {
             let fill = if selected {
                 white
             } else {
@@ -200,7 +279,9 @@ fn view(s: &Panel, _: &mut Cx<Panel>) -> El {
                     a: 0.76,
                 }
             };
-            panel = panel.child(el().absolute(x, y).size(height, height).fill(fill));
+            if !labels {
+                panel = panel.child(el().absolute(x, y).size(height, height).fill(fill));
+            }
             let icon = if button { dark } else { white };
             let cx = x + height * 0.5;
             let cy = y + height * 0.5;
@@ -271,7 +352,7 @@ fn view(s: &Panel, _: &mut Cx<Panel>) -> El {
                 .absolute(14., 598.),
         );
     }
-    panel
+    el().size(640., 640.).child(panel.absolute(0., 0.))
 }
 
 #[cfg(test)]
@@ -280,7 +361,7 @@ mod tests {
 
     #[test]
     fn pointer_matches_row_bounds_and_slider_ends() {
-        assert_eq!(Panel::hit(Layout::Home, 5, [24., 360.]), Some(2));
+        assert_eq!(Panel::hit(Layout::Home, 7, [24., 350.]), Some(2));
         assert_eq!(Panel::hit(Layout::Settings, 4, [322., 141.]), Some(0));
         assert_eq!(Panel::hit(Layout::Settings, 4, [322., 164.]), None);
         assert_eq!(Panel::hit(Layout::Settings, 4, [322., 310.]), None);
@@ -313,6 +394,47 @@ mod tests {
             playtime_label(Duration::from_secs(90_120)),
             "Time played   25h 02m"
         );
+    }
+
+    #[test]
+    fn picker_navigation_reuses_ink_on_both_sides_of_the_row() -> Result<(), String> {
+        let mut layer = MenuLayer::default();
+        let mut mask = None;
+        for (row, parameters, expected) in [
+            (0, false, [0., 119., 222., 48.]),
+            (1, true, [224., 169., 48., 48.]),
+        ] {
+            let mut panel = Panel {
+                layout: Layout::Picker {
+                    models: 2,
+                    parameters,
+                },
+                rows: ["Whoop", "Scout"]
+                    .map(|name| Row {
+                        name,
+                        value: String::new(),
+                        progress: None,
+                    })
+                    .into(),
+                selected: row,
+                ..Panel::default()
+            };
+            let focus = panel.detach_focus().ok_or("Missing focus")?;
+            assert_eq!(focus.highlight(), expected);
+            assert_eq!(focus.tiles().count(), 2);
+            if let Some(ref previous) = mask {
+                assert!(previous == &panel);
+            }
+            mask = Some(panel.clone());
+            layer.paint(panel, |w, h, bytes| {
+                assert!(w < 1280 && h < 1280);
+                let alpha =
+                    |x: usize, y: usize| bytes.get((y * 2 * w as usize + x * 2) * 4 + 3).copied();
+                assert_eq!(alpha(216, 125), Some(0));
+                assert_eq!(alpha(248, 143), Some(255));
+            })?;
+        }
+        Ok(())
     }
 
     #[test]
@@ -375,8 +497,8 @@ mod tests {
                     assert_eq!((w, h), (1280, 1280));
                     let alpha =
                         |x: usize, y: usize| bytes.get((y * 2 * 1280 + x * 2) * 4 + 3).copied();
-                    assert_eq!(alpha(230, 260 + 54 * selected), Some(255));
-                    assert_eq!(alpha(230, 260 + 54 * (1 - selected)), Some(0));
+                    assert_eq!(alpha(230, 236 + 52 * selected), Some(255));
+                    assert_eq!(alpha(230, 236 + 52 * (1 - selected)), Some(0));
                     assert_eq!(alpha(560, 230), Some(0));
                     drawn = true;
                 },

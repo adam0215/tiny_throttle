@@ -86,8 +86,12 @@ pub(super) fn building(run: &[Surface]) -> Option<(usize, Part<Instance>)> {
 // range if the extra decimation misses its silhouette or savings target.
 pub(super) fn third(shape: Shape, mesh: &mut Profiles) -> f32 {
     match shape {
-        Shape::Leaves | Shape::Needles => {
-            mesh.card(if shape == Shape::Leaves { 510. } else { 511. });
+        Shape::Leaves(_) | Shape::Needles => {
+            mesh.card(if matches!(shape, Shape::Leaves(_)) {
+                510.
+            } else {
+                511.
+            });
             // The previous cut at 26 pixels visibly inflated the crown.
             // Keep the 3D fringe down to eight pixels in the middle axis.
             90. / profiles::SPRAY_RANGE
@@ -114,7 +118,12 @@ pub(super) fn third(shape: Shape, mesh: &mut Profiles) -> f32 {
             asset::append_mesh(mesh, id, group, asset::Level::Distant(extra));
             1.95
         }
-        Shape::Block | Shape::Gable | Shape::Hex | Shape::Crown | Shape::Tuft => 0.,
+        Shape::Block
+        | Shape::Gable
+        | Shape::Hex
+        | Shape::Crown
+        | Shape::Tuft
+        | Shape::Reed { .. } => 0.,
     }
 }
 
@@ -140,7 +149,8 @@ mod tests {
     fn horizon_profiles_reduce_work_and_fit_the_source_bounds() {
         let (mut original, mut mid, mut distant) = (0, 0, 0);
         let mut optimized = 0;
-        assert_eq!(asset::CATALOG.len(), 75);
+        assert_eq!(asset::BALE_ID, 75);
+        assert_eq!(asset::CATALOG.len(), 82);
         for (i, model) in asset::CATALOG.iter().enumerate() {
             let third = unpack(i).unwrap_or_else(|| unreachable!("missing {}", model.title));
             assert_eq!(third.len(), model.pack.parts.len());
@@ -191,7 +201,10 @@ mod tests {
             items.pop();
             assert!(building(items).is_none());
         }
-        for shape in [Shape::Leaves, Shape::Needles] {
+        for shape in [
+            Shape::Leaves(crate::world::foliage::Habit::Broadleaf),
+            Shape::Needles,
+        ] {
             let mut profile = Profiles::default();
             let factor = third(shape, &mut profile);
             assert!(720. / (profiles::SPRAY_RANGE * factor) <= 8.01);

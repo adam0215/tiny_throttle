@@ -3,7 +3,6 @@
 use super::*;
 
 const ENAMEL: Paint = [0.163, 0.324, 0.37, 26.];
-const COBALT: Paint = [0.24, 0.39, 0.55, 24.];
 const LINEN: Paint = [0.895, 0.852, 0.756, 24.];
 
 pub(super) fn build(s: &mut Scene) {
@@ -86,83 +85,18 @@ fn post(s: &mut Scene, p: Vec3) {
 }
 
 fn bicycle(s: &mut Scene) {
-    let back = vec3(-0.554, 0., 0.339);
-    let front = vec3(0.552, 0., 0.339);
+    // The thin bars and pedals stay permeable around the original contact.
     s.collider(vec3(0., 0., 0.543), vec3(1.792, 0.26, 1.082));
-    for axle in [back, front] {
-        let at = |i: i16, radius: f32| {
-            let a = TAU * f32::from(i) / 18.;
-            axle + vec3(a.cos() * radius, 0., a.sin() * radius)
-        };
-        for i in 0..18i16 {
-            rod(s, at(i, 0.322), at(i + 1, 0.322), 0.042, RUBBER);
-            rod(s, at(i, 0.303), at(i + 1, 0.303), 0.018, ZINC);
-            rod(s, axle, at(i, 0.303), 0.004, ZINC);
-            if (0..=8).contains(&i) {
-                rod(s, at(i, 0.357), at(i + 1, 0.357), 0.038, ENAMEL);
-            }
-        }
-        rod(
-            s,
-            axle - Vec3::Y * 0.076,
-            axle + Vec3::Y * 0.076,
-            0.059,
-            ZINC,
-        );
-    }
-
-    let crank = vec3(-0.083, 0., 0.327);
-    let seat = vec3(-0.28, 0., 0.9);
-    let column = vec3(0.311, 0., 0.898);
-    let bracket = front.lerp(column, 0.659);
-    for (a, b) in [
-        (back, crank),
-        (crank, seat),
-        (back, seat - Vec3::Z * 0.172),
-        (front, column),
-        (crank, bracket),
-        (seat - Vec3::Z * 0.148, column - Vec3::Z * 0.087),
-    ] {
-        rod(s, a, b, 0.037, ENAMEL);
-    }
-    for z in [0.052, -0.052] {
-        rod(
-            s,
-            back + vec3(0., 0.052, z),
-            crank + vec3(0., 0.051, 1.93 * z),
-            0.013,
-            TAR,
-        );
-    }
-    s.batch.cylinder(
-        crank + Vec3::Y * 0.049,
-        vec3(0.197, 0.197, 0.013),
-        Quat::from_rotation_x(FRAC_PI_2),
-        ZINC,
+    asset::place(
+        s,
+        asset::CYKEL_ID,
+        vec3(-0.01435, 0.0003, 0.53545),
+        Vec3::from_array(asset::CYKEL.pack.size),
+        Quat::IDENTITY,
     );
-    s.batch.sphere(seat, vec3(0.269, 0.161, 0.084), BARK);
-    rod(s, column, column + Vec3::Z * 0.139, 0.031, ZINC);
-    for side in [-1., 1.] {
-        let grip = column + vec3(0.036, side * 0.239, 0.152);
-        rod(s, column + Vec3::Z * 0.134, grip, 0.023, ZINC);
-        rod(s, grip, grip - Vec3::X * 0.131, 0.034, RUBBER);
-        let pedal = crank + vec3(side * 0.144, side * 0.129, side * 0.062);
-        rod(s, crank, pedal, 0.023, ZINC);
-        s.batch.block(pedal, vec3(0.073, 0.102, 0.03), RUBBER);
-    }
-    s.batch
-        .block(back + Vec3::Z * 0.407, vec3(0.384, 0.151, 0.031), ENAMEL);
-    s.batch.block(
-        back + vec3(-0.194, 0., 0.383),
-        vec3(0.036, 0.101, 0.061),
-        FALU,
-    );
-    rod(s, back, back + vec3(-0.13, 0., 0.4), 0.016, ZINC);
-    rod(s, crank, vec3(-0.229, 0.18, 0.01), 0.018, IRON);
 }
 
 fn laundry(s: &mut Scene) {
-    let wire = |x: f32| vec3(x, 0., 2.37 - 0.22 * (1. - x * x / 16.));
     for x in [-4., 4.] {
         s.pillar(
             vec3(x, 0., 1.214),
@@ -171,53 +105,13 @@ fn laundry(s: &mut Scene) {
             SILVER,
         );
     }
-    for i in -8..8i16 {
-        let x = f32::from(i) * 0.5;
-        rod(s, wire(x), wire(x + 0.5), 0.012, TAR);
-    }
-    let mut seed = Seed(20127);
-    for (x, w, h, tint) in [
-        (-3.215, 0.947, 0.849, COBALT),
-        (-2.154, 0.667, 0.417, LINEN),
-        (-0.976, 1.38, 1.654, LINEN),
-        (0.672, 1.504, 1.394, LINEN),
-        (2.093, 0.61, 0.575, OXBLOOD),
-        (3.025, 0.895, 0.762, COBALT),
-    ] {
-        let level = wire(x);
-        s.collider(level + vec3(0., 0.094, -h * 0.5), vec3(w, 0.189, h));
-        let phase = seed.range(0., TAU);
-        for i in 0..9i16 {
-            let k = f32::from(i) / 8. - 0.5;
-            let ripple = (phase + k * 21.59).sin();
-            let tilt = Quat::from_rotation_x(0.166 + 0.041 * ripple);
-            let d = wire(x + k * w * 0.884);
-            s.batch.oriented(
-                d - tilt * Vec3::Z * h * 0.5,
-                vec3(w * 0.118, 0.039, h + 0.011 * ripple),
-                tilt,
-                tint,
-            );
-            if h < 1. {
-                for edge in [0.837, 0.886] {
-                    s.batch.oriented(
-                        d - tilt * vec3(0., 0., h * edge),
-                        vec3(w * 0.118, 0.049, 0.014),
-                        tilt,
-                        LINEN,
-                    );
-                }
-            }
-        }
-        for sign in [-1., 1.] {
-            s.batch.oriented(
-                wire(x + sign * w * 0.432),
-                vec3(0.046, 0.068, 0.122),
-                Quat::from_rotation_x(0.134),
-                TIMBER,
-            );
-        }
-    }
+    asset::place(
+        s,
+        asset::TVATT_ID,
+        asset::WASH_LINE,
+        Vec3::from_array(asset::TVATT.pack.size),
+        Quat::IDENTITY,
+    );
 }
 
 fn porch(s: &mut Scene, p: Vec3) {

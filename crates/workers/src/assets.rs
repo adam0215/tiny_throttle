@@ -108,14 +108,53 @@ impl Pack {
     /// Keep the original bounds, collision proxies and Studio export format.
     #[cfg(feature = "studio")]
     pub fn bake_distance(&self) -> Result<Vec<u8>, String> {
+        self.bake_distance_with(None)
+    }
+
+    /// An authored horizon may replace automatic clustering for meshes with
+    /// many fine ridges. Only the replacement geometry travels with the model.
+    #[cfg(feature = "studio")]
+    pub fn bake_distance_with(&self, authored: Option<&Self>) -> Result<Vec<u8>, String> {
+        if authored.is_some_and(|p| p.parts.len() != self.parts.len()) {
+            return Err("Distance profile must retain every material".into());
+        }
         let edge = self.size.into_iter().fold(0., f32::max);
         let mut bytes = Vec::new();
-        for part in &self.parts {
-            let mesh = simplify::horizon(&part.near, edge)?;
+        for (index, part) in self.parts.iter().enumerate() {
+            let clustered;
+            let mesh = if let Some(replacement) = authored.and_then(|p| p.parts.get(index)) {
+                let mesh = &replacement.near;
+                let same_paint = part
+                    .paint
+                    .into_iter()
+                    .zip(replacement.paint)
+                    .all(|(a, b)| (a - b).abs() <= f32::EPSILON);
+                let inside = mesh.vertices.iter().all(|v| {
+                    math::sub(v.point, part.center)
+                        .into_iter()
+                        .zip(part.size)
+                        .all(|(p, size)| p.abs() <= 0.5001 * size)
+                });
+                let outline = directions().all(|d| {
+                    let edge_at = support(mesh, d);
+                    [&part.near, &part.far]
+                        .into_iter()
+                        .all(|m| (support(m, d) - edge_at).abs() <= edge / 16.)
+                });
+                if !same_paint || !inside || !outline {
+                    return Err(format!(
+                        "Distance material {index} changed finish, bounds or silhouette"
+                    ));
+                }
+                mesh
+            } else {
+                clustered = simplify::horizon(&part.near, edge)?;
+                &clustered
+            };
             if !mesh.triangles.is_empty() && mesh.triangles.len() * 5 < part.far.triangles.len() * 4
             {
                 bytes.push(1);
-                compile::write_mesh(&mut bytes, &mesh)?;
+                compile::write_mesh(&mut bytes, mesh)?;
             } else {
                 bytes.push(0);
             }

@@ -187,7 +187,7 @@ fn world_switch_replaces_colliders_and_keeps_all_tours_clear() -> Result<(), Err
             inspector.readout.objects,
             course.boxes.len() + course.parts.len()
         );
-        for i in 0..3 {
+        for i in 0..place.starts().len() {
             preview.go_to_start(i)?;
             let mut last = preview.view([320., 192.]).eye;
             for step in 1..=144_u16 {

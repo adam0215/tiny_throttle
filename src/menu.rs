@@ -9,6 +9,7 @@ use crate::{
 use fleet::{Fleet, Profile};
 use frottle_flight::{Drone, Tune};
 use frottle_overlay::{Layout, Panel, Row};
+use frottle_workers::recording::Status;
 use serde::{Deserialize, Serialize};
 
 type Spawn = Option<([f32; 3], f32)>;
@@ -123,7 +124,7 @@ impl Settings {
         }
         self.spawn = self.saved(place);
         self.location = place as u8;
-        self.start = start.min(2);
+        self.start = place.valid_start(start);
     }
 
     pub(crate) fn mean_wind(&self) -> [f32; 3] {
@@ -186,7 +187,7 @@ impl Settings {
         }
         self.choose(selected);
         self.location = self.place() as u8;
-        self.start = self.start.min(2);
+        self.start = self.place().valid_start(self.start);
         for spawn in self.saved_starts.iter_mut().chain([&mut self.spawn]) {
             if spawn.is_some_and(|(p, y)| {
                 !y.is_finite() || p.iter().any(|v| !v.is_finite() || v.abs() > 100_000.)
@@ -213,6 +214,7 @@ pub(crate) enum Page {
     Input,
     Display,
     Weather,
+    Developer,
     Help,
     Reset,
 }
@@ -229,6 +231,8 @@ enum Item {
     ResetProfile,
     ResetSpawn,
     Calibrate,
+    Record,
+    Microphone,
     Back,
     Note(&'static str, &'static str),
     Adjust(Parameter),
@@ -308,6 +312,7 @@ impl Page {
                 Play,
                 Open(Self::Worlds),
                 Open(Self::Drones),
+                Open(Self::Weather),
                 Open(Self::Settings),
                 Open(Self::Help),
                 Quit,
@@ -343,14 +348,25 @@ impl Page {
                 Open(Self::Launch(Place::Blueprint)),
                 Back,
             ],
-            Self::Launch(place) if s.saved(place).is_some() => {
-                &[Depart(0), Depart(1), Depart(2), Saved, Back]
-            }
-            Self::Launch(_) => &[Depart(0), Depart(1), Depart(2), Back],
+            Self::Launch(place) => match (place, s.saved(place)) {
+                (Place::Appelbacken, Some(_)) => &[
+                    Depart(0),
+                    Depart(1),
+                    Depart(2),
+                    Depart(3),
+                    Depart(4),
+                    Saved,
+                    Back,
+                ],
+                (Place::Appelbacken, None) => {
+                    &[Depart(0), Depart(1), Depart(2), Depart(3), Depart(4), Back]
+                }
+                (_, Some(_)) => &[Depart(0), Depart(1), Depart(2), Saved, Back],
+                (_, None) => &[Depart(0), Depart(1), Depart(2), Back],
+            },
             Self::Settings => &[
                 Open(Self::Input),
                 Open(Self::Display),
-                Open(Self::Weather),
                 Open(Self::Reset),
                 Back,
             ],
@@ -393,12 +409,12 @@ impl Page {
                 Toggle(Full),
                 Toggle(Hud),
                 Toggle(Sticks),
-                Toggle(Debug),
                 Adjust(Motor),
                 Adjust(Wind),
                 Adjust(Ambience),
                 Back,
             ],
+            Self::Developer => &[Record, Microphone, Toggle(Debug), Back],
             Self::Help => &[
                 Note("Throttle / Yaw", "LS     /     W S A D"),
                 Note("Pitch / Roll", "RS     /     I K J L"),
@@ -417,7 +433,7 @@ impl Page {
         }
     }
 
-    fn title(self) -> &'static str {
+    pub(crate) fn title(self) -> &'static str {
         match self {
             Self::Home => "Tiny Throttle",
             Self::Worlds => "Worlds",
@@ -431,7 +447,8 @@ impl Page {
             Self::Camera => "Camera",
             Self::Input => "Controller",
             Self::Display => "Display & sound",
-            Self::Weather => "Time & wind",
+            Self::Weather => "Time of day",
+            Self::Developer => "Developer",
             Self::Help => "Controls",
             Self::Reset => "Restore defaults?",
         }
@@ -568,16 +585,33 @@ impl Switch {
             Full => ("Fullscreen", &mut s.fullscreen),
             Hud => ("HUD", &mut s.hud),
             Sticks => ("Show sticks", &mut s.sticks),
-            Debug => ("Diagnostics", &mut s.debug),
+            Debug => ("FPS overlay", &mut s.debug),
             Invert => ("Invert pitch", &mut s.calibration.invert_pitch),
         }
     }
 }
 
 impl Item {
-    fn row(self, mut s: Settings, started: bool) -> Row {
-        let (name, value) = match self {
-            Adjust(control) => return control.bind(&mut s).row(),
+    fn row(self, mut s: Settings, started: bool, status: Status) -> Row {
+        if let Adjust(control) = self {
+            return control.bind(&mut s).row();
+        }
+        let (name, value) = self.labels(s, started, status);
+        Row {
+            name,
+            value: value.into(),
+            progress: None,
+        }
+    }
+
+    fn labels(
+        self,
+        mut s: Settings,
+        started: bool,
+        status: Status,
+    ) -> (&'static str, &'static str) {
+        match self {
+            Adjust(control) => (control.bind(&mut s).name, ""),
             Toggle(switch) => {
                 let drone = s.drone();
                 let (name, toggle) = switch.bind(&mut s, drone);
@@ -595,6 +629,8 @@ impl Item {
             ),
             Play => (if started { "Resume" } else { "Fly" }, ""),
             Quit => ("Quit", ""),
+            Record => ("Debug recording", status.label()),
+            Microphone => ("Microphone", status.microphone()),
             Open(Page::ResetDrone) => ("Reset tuning", ""),
             ResetProfile => ("Reset this drone", ""),
             Open(Page::Reset) => ("Restore defaults", ""),
@@ -611,11 +647,6 @@ impl Item {
             ),
             Calibrate => ("Center sticks", ""),
             Note(a, b) => (a, b),
-        };
-        Row {
-            name,
-            value: value.into(),
-            progress: None,
         }
     }
 }
@@ -624,6 +655,8 @@ pub(crate) enum Action {
     Stay,
     Fly,
     SelectDrone,
+    ToggleRecording,
+    ToggleMic,
     Depart,
     Quit,
 }
@@ -632,6 +665,7 @@ pub(crate) enum Action {
 pub(crate) struct Menu {
     pub page: Page,
     pub selected: usize,
+    pub recording: Status,
     // The focused parameter button owns the edit target until we return
     // to the name column. The flight selection lives in Settings alone.
     pub tuning: Option<Drone>,
@@ -656,9 +690,42 @@ impl Menu {
             | Page::Settings
             | Page::Input
             | Page::Display
+            | Page::Developer
             | Page::Weather
             | Page::Help
             | Page::Reset => Layout::Settings,
+        }
+    }
+
+    pub(crate) fn focus(&self, mut s: Settings, started: bool) -> (&'static str, Option<f32>) {
+        if let Page::Launch(place) = self.page {
+            s.location = place as u8;
+        }
+        let drone = self.tuning.unwrap_or(s.drone());
+        let item = self.current(&s);
+        match item {
+            Adjust(control) => {
+                let slider = control.bind_for(&mut s, drone);
+                (slider.name, Some(*slider.value))
+            }
+            Toggle(switch) => {
+                let (name, value) = switch.bind(&mut s, drone);
+                (name, Some(f32::from(*value)))
+            }
+            Play
+            | Depart(_)
+            | Saved
+            | Open(_)
+            | Quit
+            | Defaults
+            | ResetProfile
+            | ResetSpawn
+            | Calibrate
+            | Back
+            | Aircraft(_)
+            | Record
+            | Microphone
+            | Note(_, _) => (item.labels(s, started, self.recording).0, None),
         }
     }
 
@@ -750,7 +817,10 @@ impl Menu {
             layout: self.layout(&s),
             playtime: None,
             message: self.message.map(String::from),
-            rows: items.iter().map(|i| i.row(s, started)).collect(),
+            rows: items
+                .iter()
+                .map(|i| i.row(s, started, self.recording))
+                .collect(),
             selected: self.selected.saturating_sub(rows.start),
         }
     }
@@ -764,6 +834,11 @@ impl Menu {
         self.message = None;
         if key & MENU != 0 {
             return Action::Fly;
+        }
+        if self.page == Page::Home && key == LEFT {
+            self.page = Page::Developer;
+            self.selected = 0;
+            return Action::Stay;
         }
         if self.page == Page::Help && key & (A | B) == 0 {
             return Action::Stay;
@@ -797,13 +872,17 @@ impl Menu {
                 return Action::Fly;
             }
             let parent = match self.page {
-                Page::Home | Page::Worlds | Page::Drones | Page::Settings | Page::Help => {
-                    Page::Home
-                }
+                Page::Home
+                | Page::Worlds
+                | Page::Drones
+                | Page::Settings
+                | Page::Help
+                | Page::Weather
+                | Page::Developer => Page::Home,
                 Page::Launch(_) => Page::Worlds,
                 Page::Parameters => Page::Drones,
                 Page::Rates | Page::Camera | Page::Throttle | Page::ResetDrone => Page::Parameters,
-                Page::Display | Page::Input | Page::Weather | Page::Reset => Page::Settings,
+                Page::Display | Page::Input | Page::Reset => Page::Settings,
             };
             if parent == Page::Home {
                 self.tuning = None;
@@ -858,6 +937,8 @@ impl Menu {
                 }
             }
             Quit => return Action::Quit,
+            Record => return Action::ToggleRecording,
+            Microphone => return Action::ToggleMic,
             Open(p) => {
                 self.page = p;
                 self.selected = if p == Page::Help {
@@ -918,13 +999,50 @@ mod tests {
     use controls::{A, B, DOWN, LEFT, RIGHT, UP};
 
     #[test]
+    fn developer_is_hidden_and_direction_repeat_cannot_trigger_capture() {
+        let mut menu = Menu::default();
+        let mut s = Settings::default();
+        assert!(
+            !menu
+                .panel(s, false)
+                .rows
+                .iter()
+                .any(|row| row.name == "Developer")
+        );
+        for page in [Page::Home, Page::Settings, Page::Input, Page::Display] {
+            assert!(
+                !page
+                    .items(&s)
+                    .iter()
+                    .any(|item| matches!(item, Record | Microphone | Toggle(Switch::Debug)))
+            );
+        }
+        for key in [LEFT, LEFT, RIGHT] {
+            assert!(matches!(menu.handle(key, &mut s, None), Action::Stay));
+        }
+        assert!(menu.page == Page::Developer);
+        assert!(matches!(
+            menu.handle(A, &mut s, None),
+            Action::ToggleRecording
+        ));
+        menu.handle(DOWN, &mut s, None);
+        assert!(matches!(menu.handle(A, &mut s, None), Action::ToggleMic));
+        menu.handle(DOWN, &mut s, None);
+        menu.handle(RIGHT, &mut s, None);
+        assert!(s.debug);
+        menu.handle(B, &mut s, None);
+        assert!(menu.page == Page::Home);
+        assert_eq!(menu.selected, 0);
+    }
+
+    #[test]
     fn daylight_uses_the_same_range_for_pointer_keys_and_saved_settings()
     -> Result<(), serde::de::value::Error> {
         let saved = serde::de::value::MapDeserializer::new([("wind", 0.21_f32)].into_iter());
         let mut settings = Settings::deserialize(saved)?;
         assert_eq!(settings.time(), TimeOfDay::AFTERNOON);
         let mut menu = Menu::default();
-        for key in [DOWN, DOWN, DOWN, A, UP, UP, UP, A, RIGHT] {
+        for key in [DOWN, DOWN, DOWN, A, RIGHT] {
             menu.handle(key, &mut settings, None);
         }
         assert_eq!(settings.hour, 15.75);
@@ -957,7 +1075,7 @@ mod tests {
         let mut settings = Settings::deserialize(saved)?;
         assert_eq!(settings.mean_wind(), [0.; 3]);
         let mut menu = Menu::default();
-        for key in [DOWN, DOWN, DOWN, A, UP, UP, UP, A, DOWN, RIGHT, DOWN, LEFT] {
+        for key in [DOWN, DOWN, DOWN, A, DOWN, RIGHT, DOWN, LEFT] {
             menu.handle(key, &mut settings, None);
         }
         assert_eq!(settings.wind, 0.17);
@@ -991,6 +1109,30 @@ mod tests {
         settings.save_position(shelf);
         settings.validate();
         assert_eq!(settings.saved(Place::Koket), shelf);
+    }
+
+    #[test]
+    fn orchard_starts_reach_both_ends_of_the_valley() {
+        let mut settings = Settings::default();
+        let mut menu = Menu {
+            page: Page::Launch(Place::Appelbacken),
+            ..Menu::default()
+        };
+        let labels = ["Barn", "Orchard", "Circuit", "Woodland", "Mill bridge"];
+        for (index, label) in (0u8..).zip(labels) {
+            menu.selected = usize::from(index);
+            let rows = menu.panel(settings, false).rows;
+            assert_eq!(rows.get(menu.selected).map(|row| row.name), Some(label));
+            assert!(matches!(
+                menu.handle(A, &mut settings, None),
+                Action::Depart
+            ));
+            settings.validate();
+            assert_eq!(settings.start, index);
+            assert_eq!(settings.place(), Place::Appelbacken);
+        }
+        settings.launch(Place::Varvet, 4);
+        assert!(usize::from(settings.start) < Place::Varvet.starts().len());
     }
 
     #[test]
@@ -1033,7 +1175,9 @@ mod tests {
             menu.handle(key, &mut settings, None);
         }
         assert_eq!(settings.tune().rates, [roll, pitch + 25., yaw]);
-        let row = menu.current(&settings).row(settings, true);
+        let row = menu
+            .current(&settings)
+            .row(settings, true, Status::default());
         assert_eq!(row.name, "Pitch");
         assert_eq!(row.value, format!("{:.0}°/s", pitch + 25.));
         for _ in 0..60 {
@@ -1041,7 +1185,9 @@ mod tests {
         }
         assert_eq!(settings.tune().rates, [roll, 300., yaw]);
         assert_eq!(
-            menu.current(&settings).row(settings, true).progress,
+            menu.current(&settings)
+                .row(settings, true, Status::default())
+                .progress,
             Some(0.)
         );
     }
@@ -1174,7 +1320,7 @@ mod tests {
         };
         changed.profile_mut().expo = [0.2; 3];
         let mut settings = changed;
-        for key in [DOWN, DOWN, DOWN, A, UP, UP, A, A] {
+        for key in [DOWN, DOWN, DOWN, DOWN, A, UP, UP, A, A] {
             menu.handle(key, &mut settings, None);
         }
         assert!(settings == changed);
@@ -1190,10 +1336,15 @@ mod tests {
     fn ambience_can_be_muted_without_changing_air_or_rotor_levels() {
         let mut settings = Settings::default();
         let mut menu = Menu::default();
-        for key in [DOWN, DOWN, DOWN, A, DOWN, A, UP, UP] {
+        for key in [DOWN, DOWN, DOWN, DOWN, A, DOWN, A, UP, UP] {
             menu.handle(key, &mut settings, None);
         }
-        assert_eq!(menu.current(&settings).row(settings, true).name, "Ambience");
+        assert_eq!(
+            menu.current(&settings)
+                .row(settings, true, Status::default())
+                .name,
+            "Ambience"
+        );
         for _ in 0..22 {
             menu.handle(LEFT, &mut settings, None);
         }

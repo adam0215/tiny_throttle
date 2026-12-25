@@ -107,6 +107,12 @@ impl Sample {
 
 pub(crate) fn run() -> Result<(), Error> {
     let settings = settings()?;
+    let name = std::env::args().nth(2);
+    let route = name
+        .as_deref()
+        .map(|name| super::landscape::Pass::named(name, settings.place))
+        .transpose()?;
+    let mut camera = crate::camera::Rig::default();
     let startup = Instant::now();
     let instance = wgpu::Instance::default();
     let adapter = pollster::block_on(instance.request_adapter(&Default::default()))?;
@@ -136,11 +142,15 @@ pub(crate) fn run() -> Result<(), Error> {
     let mut load = Vec::with_capacity(ROWS / STAGES.len());
     for frame in 0..WARMUP + SAMPLES {
         fly(&mut session, frame, world.course())?;
-        let view = session.view(
-            WIDTH as f32 / HEIGHT as f32,
-            world.course(),
-            STEP.as_secs_f32(),
-        );
+        let view = if let Some(pass) = &route {
+            pass.view(&mut camera, world.course(), frame)
+        } else {
+            session.view(
+                WIDTH as f32 / HEIGHT as f32,
+                world.course(),
+                STEP.as_secs_f32(),
+            )
+        };
         let index = frame.saturating_sub(WARMUP);
         if !index.is_multiple_of(STAGES.len()) {
             continue;
@@ -189,6 +199,9 @@ pub(crate) fn run() -> Result<(), Error> {
         }
     }
 
+    if let Some(name) = name {
+        println!("Scenery pass {name} · HUD sampled from the standard flight");
+    }
     println!(
         "{} · {WIDTH}×{HEIGHT} · {} paired poses",
         adapter.get_info().name,

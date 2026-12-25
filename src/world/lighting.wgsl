@@ -6,7 +6,7 @@
 @group(0) @binding(9) var detail_filter:sampler;
 @group(0) @binding(10) var local_env:texture_cube_array<f32>;
 @group(0) @binding(11) var dome:texture_cube<f32>;
-@group(0) @binding(12) var mirrors:texture_2d<f32>;
+@group(0) @binding(12) var plane_light:texture_2d<f32>;
 @group(0) @binding(13) var silhouette:texture_depth_2d;
 
 @group(0) @binding(14) var floor_sun:texture_2d<f32>;
@@ -39,6 +39,22 @@ fn agx(c:vec3f)->vec3f {
     return saturate(outset*pow(max(curve,vec3f(0.)),vec3f(2.4)));
 }
 
+// Keep a non-zero slope at black so pilots can still see timber in
+// backlight. Both value and slope match at the start of the shoulder.
+// Grade in scene light before the roll-off, preserving emissive colours.
+fn film(rgb:vec3f,y:f32,day:f32)->vec3f{
+    let balance=mix(vec3f(0.94,1.,1.074),vec3f(1.043,1.,0.947),y/(0.225+y));
+    let c=rgb*mix(vec3f(1.),balance,day);
+    let low=min(min(c.r,c.g),c.b);
+    // Give deep daylight shade a little more latitude. Preserve the
+    // moonlit black point and the amber pools below lanterns at night.
+    let color=c-(0.045-0.004*day)*low/(low+0.07+0.019*day);
+    let peak=max(max(color.r,color.g),color.b);
+    if peak<=0.60 {return color;}
+    let mapped=1.-0.16/(peak-0.20);
+    return mix(color*(mapped/peak),vec3f(mapped),1.-1./(1.+0.18*(peak-mapped)));
+}
+
 fn output_light(hdr:vec3f)->vec4f {return vec4f(max(hdr,vec3f(0.)),1.);}
 
 fn tonemap(hdr:vec3f)->vec4f {
@@ -52,6 +68,7 @@ fn tonemap(hdr:vec3f)->vec4f {
     let shade=0.006/(0.06+y);
     let graded=mix(c,vec3f(y),daylight*shade)*(1.+daylight*0.20*(y-0.18)/(y+0.42));
     var linear=neutral(graded);
+    if select(TONE,flight.air.w,LIVE)==3. {linear=film(graded,y,daylight);}
     if select(TONE,flight.air.w,LIVE)==1. {linear=agx(graded);}
     if select(TONE,flight.air.w,LIVE)==2. {
         linear=textureSampleLevel(tony,linear_filter,(graded/(graded+1.))*(47./48.)+0.5/48.,0.).rgb;

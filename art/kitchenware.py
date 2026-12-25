@@ -9,6 +9,8 @@ from pathlib import Path
 from random import Random
 import sys
 
+from blender_mesh import place, read
+from finish import Decals
 import scenery as mesh
 from scenery import X, Y, Z, add, sub, mul, unit, length, cross, frame, oriented
 
@@ -37,6 +39,8 @@ FLAME = 'Flame@16'
 STONEWARE = 'Speckled stoneware@6'
 SAND = 'Raw clay@6'
 WAX = 'Wax@6'
+CREMA = 'Crema@4'
+GROUNDS = 'Spent grounds@6'
 
 SWATCHES = {
     ALMOND: (244, 237, 215), GOLD: (235, 182, 98), COBALT: (39, 72, 118),
@@ -47,11 +51,19 @@ SWATCHES = {
     WINE: (115, 31, 26), PESTO: (56, 106, 34), MINT: (109, 151, 59),
     FLAX: (239, 230, 207), INDIGO: (67, 87, 107), FLAME: (255, 169, 60),
     SAND: (160, 111, 73), STONEWARE: (229, 210, 178), WAX: (250, 243, 220),
+    CREMA: (189, 117, 61), GROUNDS: (56, 32, 18),
 }
 
 
 def m(p):
     return mul(p, .001)
+
+
+APPLIANCES = read(Path(__file__).with_name("home") / "appliances.obj")
+
+
+def fitting(name, p, finishes, axes=None):
+    place(APPLIANCES[name], m(p), finishes, axes, smooth=0.68)
 
 
 def turn(paint, p, profile, n=32, *, smooth=False, axis=Z):
@@ -123,8 +135,14 @@ def bryggare():
         pin(ALMOND, (x, -81, 37), 2, 1, Y, 10)
         pin(INK, (x, -81.7, 37), 1.2, .5, Y, 10)
     rounded(STEEL, (-95, -71.5, 193), (46, 16, 2), 3, .5, FRONT)
-    for i in range(11):
-        block(BLACK, (-112+3.4*i, -73, 193), (2, 1, 3 if i % 3 else 7))
+    badge = Decals(m((-95, -73.3, 193)), X, Z)
+    badge.patch(BLACK, [(-0.005, -0.003), (-0.003, -0.005), (0.004, -0.004),
+                        (0.007, 0.001), (0.001, 0.), (-0.002, -0.003)])
+    badge.patch(BLACK, [(-0.007, -0.001), (-0.004, 0.004), (0.001, 0.005),
+                        (0.006, 0.003), (0., 0.002), (-0.003, -0.001)][::-1])
+    for sign in (-1, 1):
+        badge.stripe(INK, 0.014*sign, 0., 0.009, 0.0018)
+        block(INK, (-95+38*sign, -71., 125.), (1.42, 0.9, 185))
     for sign in (-1, 1):
         for j in range(8):
             block(BLACK, (-95+60.6*sign, -25+7*j, 30), (1.2, 3, 12))
@@ -139,6 +157,9 @@ def bryggare():
         z = 237 + i * 9.5
         w = 17 if i % 2 == 0 else 8
         block(BLACK, (-114+w/2, -69.6-.266*i, z), (w, 1.1, 1.35))
+    gauge = Decals(m((-123, -70.5, 237)), X, (0., -0.028, 1.))
+    for k in (2, 4, 10):
+        gauge.stencil(BLACK, (0., k*0.0095), str(k), 0.008)
     rounded(STEEL, (-9, 0, 357), (151, 25, 6), 8, 1)
     rounded(STEEL, (62, 0, 355), (36, 77, 7), 10, 1)
     for i in range(9):
@@ -156,12 +177,23 @@ def bryggare():
                       (184, 60), (187, 39), (185, 0)], 40)
     pipe(BLACK, (100, 0, 169, 10), ((156, 0, 169, 11), (174, 0, 160, 13), (171, 0, 131, 12), 9),
          ((166, 0, 68, 11), (160, 0, 55, 10), (126, 0, 55, 8), 10), n=14, aspect=1.12)
+    fitting("hinge", pot, (GLASS, BLACK, STEEL))
+    # Mark the curved wall of the pot, interrupted by longer graduations.
+    for i, radius in enumerate((75., 74.2, 73., 70.9, 67.7, 64.5)):
+        z = 68.+14*i
+        def at(a, h):
+            r = radius+1.05
+            return m((56.+r*sin(a), -r*cos(a), h))
+        for j in range(3 if i%2 else 1):
+            a = -0.171+0.082*j
+            mesh.parts[ALMOND].face((at(a, z), at(a+0.082, z),
+                                     at(a+0.082, z+1.7), at(a, z+1.7)))
     # Removable filter basket, drip-stop lever and folded paper cone.
     rounded(INK, (-13, 0, 212), (104, 57, 16), 13, 3)
     turn(BLACK, pot, [(186, 0), (186, 14), (198, 14), (202, 42), (212, 46),
                       (289, 73), (319, 73), (321, 76), (327, 76), (327, 71),
                       (297, 70), (217, 43), (212, 0)], 40)
-    turn(ALMOND, pot, [(229, 0), (292, 67), (327, 69), (330, 69), (330, 68), (232, 0)], 32)
+    fitting("paper", pot, (FLAX, GROUNDS, TEA))
     rounded(BLACK, (145, 0, 309), (57, 26, 22), 6, 2.4)
     rounded(INK, (155, 0, 320), (47, 19, 4), 5, 1)
     rounded(INK, (57, -42, 206), (23, 35, 7), 6, 1)
@@ -195,9 +227,9 @@ def gryta():
     for r, z in [(115, 117), (104, 119), (92, 121), (80, 123)]:
         profile.extend([(z, r), (z+2, r-2), (z+2, r-5), (z+1, r-7)])
     turn(PAPRIKA, p, profile + [(129, 50), (132, 27), (132, 0)], 48)
-    turn(GOLD, p, [(132, 21), (134, 20), (136, 12), (141, 10), (148, 14),
-                   (154, 23), (157, 26), (163, 26), (166, 21), (166, 0)], 32, smooth=True)
+    fitting("knob", p, (GOLD, INK))
     for side in (-1, 1):
+        fitting("ears", p, (PAPRIKA,), (mul(X, side), Y, Z))
         pipe(PAPRIKA, (113*side, -43, 91, 8),
              ((150*side, -44, 96, 7), (156*side, -44, 98, 6), (156*side, -24, 98, 6), 8),
              ((156*side, -8, 98, 6), (156*side, 8, 98, 6), (156*side, 24, 98, 6), 4),
@@ -273,9 +305,10 @@ def redskap():
         u, v, w = frame(axis)
         x_axis = add(mul(u, cos(roll)), mul(v, sin(roll)))
         y_axis = cross(w, x_axis)
-        rings = [(-5, 6, 6, 0), (11, 12, 6, -2), (23, 21, 5, -4), (45, 28, 4, -4),
-                 (60, 26, 3.2, 1), (76, 18, 2, 8), (82, 9, 2, 12), (84, 3, 1, 13)]
-        mesh.loft(color, m(handle), [m(k) for k in rings], .0009, (x_axis, y_axis, w))
+        # A narrower beech bowl keeps the original left edge of the crock
+        # at −96.53191 mm, including the tilt of the spoon.
+        width = 0.86992404 if x < 0 else 1.
+        fitting("spoon", handle, (color, WALNUT, GOLD), (mul(x_axis, width), y_axis, w))
         round_contact(add(handle, mul(axis, 41)), 39, 78, axis)
     # Steel whisk with individually looped wires in a turned ferrule.
     axis = unit((.02, -.24, 1))
@@ -334,9 +367,8 @@ def brador():
             block(WALNUT if paint == OAK else OAK, local(f*width, -12.1, height/2),
                   (2.1, height-28, .5), side)
         contact(local(0, 0, height/2), (width, 23, height), w)
-        rounded(paint, local(0, 0, height+35), (41, 94, 23), 20, 3, side)
+        fitting("board", local(0, 0, height+60), (paint, TEA), (u, v, w))
         contact(local(0, 0, height+40), (41, 23, 81), w)
-        pin(TEA, local(0, -11.9, height+60), 7, 1, v, 18)
         pipe(WALNUT, (*local(0, -15, height+60), 2.3),
              ((*local(-36, -22, height+98), 2.3), (*local(4, -2, height+131), 2.3),
               (*local(6, 15, height+67), 2.3), 18), n=7)
@@ -409,7 +441,7 @@ def kopp(x=0, y=0, angle=0, *, filled=False):
     pipe(ALMOND, at(36, 67, 6),
          (at(74, 81, 6), at(75, 35, 5), at(35, 22, 6), 15), n=10)
     if filled:
-        pin(TEA, (x, y, 68), 36.5, 2, n=28)
+        fitting("crema", p, (TEA, CREMA, ALMOND))
     round_contact((x, y, 42), 78, 84)
     contact(at(50, 48, 0)[:3], (24, 16, 43))
 
@@ -421,6 +453,27 @@ def burk(x, y, radius, h, color):
     turn(OAK, p, [(h-12, radius-3), (h-10, radius+1), (h-4, radius+1),
                   (h, radius-2), (h, 0)], 28)
     turn(GOLD, p, [(h, 8), (h+5, 6), (h+11, 12), (h+14, 11), (h+14, 0)], 16)
+    angle = -0.51 if h > 160 else 0.714 if h < 130 else 0.128
+    along = (cos(angle), sin(angle), 0.)
+    back = (-sin(angle), cos(angle), 0.)
+    fitting("clasp", add((x, y, h), mul(back, 1.-radius)), (GOLD, WALNUT), (along, back, Z))
+    rim = COBALT if color == ALMOND else ALMOND
+    turn(rim, p, [(11, radius+0.58), (14, radius+0.58)], 28)
+    turn(rim, p, [(h-21, radius+0.42), (h-19, radius+0.42)], 28)
+
+    # Each house mark follows the cylindrical wall. The tall tin bears a
+    # sheaf, the medium tin a striped seed pod and the small one a sprig.
+    marks = Decals(m((x, y-radius-0.94, h*0.426)), X, Z)
+    count = 4 if h > 160 else 2 if h < 130 else 3
+    for step in range(count):
+        z = (step-count*0.5)*0.008
+        width = 0.013 + 0.004*cos(step-1)
+        for sign in (-1, 1):
+            points = [(sign*0.001, z), (sign*width*0.83, z+0.004),
+                      (sign*width, z+0.011), (sign*0.005, z+0.007)]
+            for j in range(1, 3):
+                path = (points[0], points[j], points[j+1])[::sign]
+                mesh.parts[rim].face([marks.point(a, b, -a*a/(0.002*radius)) for a, b in path])
     round_contact((x, y, h/2), 2*radius, h)
 
 

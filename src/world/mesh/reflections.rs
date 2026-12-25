@@ -34,7 +34,7 @@ impl Silhouettes {
         // the same far mesh before clustering, even across material runs.
         let mut batches = BTreeMap::<_, Vec<_>>::new();
         for group in &geometry.groups {
-            if group.card {
+            if group.camera_only() {
                 continue;
             }
             let [_, (indices, base), _] = &group.levels;

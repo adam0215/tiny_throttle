@@ -14,6 +14,7 @@ from scenery import (
     X, Y, Z, add, beam, bezier, box, cylinder, export, frame, loft, mul,
     plate, proxy, rod, shell, tube, unit,
 )
+from yard import fit
 
 BODY = "Golden ochre@4"
 TRIM = "Edge primer@19"
@@ -27,9 +28,9 @@ IVORY = "Transfer@4"
 RED = "Stop lens@4"
 AMBER = "Beacon@2"
 PAINT = {
-    BODY: (234, 159, 38), TRIM: (140, 72, 32), CAB: (46, 61, 58),
-    RUBBER: (47, 45, 43), VINYL: (34, 36, 37), RIM: (204, 172, 94),
-    IRON: (104, 100, 91), ROD: (173, 175, 167), IVORY: (234, 229, 205),
+    BODY: (248, 167, 41), TRIM: (140, 72, 32), CAB: (57, 78, 76),
+    RUBBER: (47, 45, 43), VINYL: (78, 75, 67), RIM: (208, 181, 119),
+    IRON: (116, 113, 109), ROD: (178, 181, 172), IVORY: (234, 229, 205),
     RED: (189, 41, 28), AMBER: (235, 119, 21),
 }
 rng = Random(592)
@@ -43,6 +44,7 @@ def wheel(x, side, radius, depth):
     shell(RUBBER, mid, axis, [
         (-shoulder, 0), (-shoulder, radius*0.81), (0.05-shoulder, radius-0.017),
         (shoulder-0.05, radius-0.017), (shoulder, radius*0.86),
+        (shoulder, radius*0.806), (shoulder+0.009, radius*0.783),
         (shoulder+0.006, radius*0.671), (shoulder-0.021, radius*0.533),
     ], 24)
     for i in range(24):
@@ -59,13 +61,31 @@ def wheel(x, side, radius, depth):
         (shoulder-0.028, 0.273*radius), (shoulder-0.028, 0.),
     ], 18)
     cylinder(CAB, add(mid, mul(axis, shoulder-0.02)), Y, 0.234*radius, 0.087, 16)
-    cylinder(IRON, add(mid, mul(axis, shoulder+0.021)), Y, 0.145*radius, 0.019, 8)
+    cylinder(BODY, add(mid, mul(axis, shoulder+0.021)), Y, 0.145*radius, 0.019, 8)
     for i in range(6):
         t = tau*i/6
         stud = add(mid, mul(axis, shoulder-0.021),
                    mul((cos(t), 0, sin(t)), radius*0.342))
-        cylinder(IRON, stud, axis, 0.021, 0.056, 6)
+        cylinder(ROD, stud, axis, 0.021, 0.056, 6)
     proxy(mid, (2*radius, 2*radius, depth), axis, True)
+
+
+def counterweight(side):
+    # Riveted fleet number. Scuffs collect on the rocker below the plate.
+    u = mul(X, -side)
+    at = (-0.955, side*0.658, 0.902)
+    outline = [(-0.317, -0.076), (-0.284, -0.115), (0.28, -0.115), (0.317, -0.079),
+               (0.317, 0.083), (0.286, 0.115), (-0.29, 0.115), (-0.317, 0.079)]
+    plate(CAB, at, outline, 0.023, (u, Z, mul(Y, side)), bevel=0.006, lip=RIM)
+    face = Decals((-0.955, side*0.675, 0.902), u, Z)
+    face.stencil(IVORY, (0., 0.), "24", 0.158)
+    for sign in (-1, 1):
+        face.stripe(BODY, 0.19*sign, 0., 0.059, 0.144, slant=0.053)
+        face.stripe(ROD, 0.279*sign, 0., 0.023, 0.023)
+    wear = Decals((-0.937, side*0.654, 0.776), u, Z)
+    for _ in range(14):
+        wear.wear(TRIM, rng, rng.uniform(-0.3, 0.3), rng.uniform(-0.079, 0.017),
+                  rng.uniform(0.01, 0.086), rng.uniform(0.006, 0.021), vertices=5)
 
 
 def body():
@@ -104,23 +124,17 @@ def body():
         wheel(0.843, sign, 0.441, 0.307)
         axis = mul(Y, sign)
         u = mul(X, -sign)
-        for cx, z in [(-0.967, 0.764), (0.782, 0.946)]:
-            half = 0.516 if cx > 0 else 0.416
-            span = [(-half-0.087, -0.165), (-half+0.031, -0.043),
-                    (half-0.031, -0.043), (half+0.074, -0.174)]
-            for a, b in zip(span, span[1:]):
-                beam(CAB, (cx+a[0], sign*0.614, z+a[1]),
-                     (cx+b[0], sign*0.614, z+b[1]), 0.049, 0.31)
+        for cx, r in [(-0.953, 0.341), (0.843, 0.441)]:
+            fit("fender", (cx, sign*0.614, r), (CAB, RIM),
+                (mul(X, r), mul(axis, 0.416), mul(Z, r)))
         box(CAB, (-0.118, sign*0.62, 0.556), (0.672, 0.054, 0.317))
-        box(IRON, (-0.125, sign*0.672, 0.419), (0.613, 0.196, 0.049))
+        box(IRON, (-0.125, sign*0.667, 0.419), (0.613, 0.196, 0.049))
         for j in range(6):
             box(RUBBER, (-0.367+j*0.099, sign*0.689, 0.446), (0.062, 0.163, 0.018))
-        p = (-0.926, sign*0.669, 0.919)
-        wear = Decals(p, u, Z)
-        wear.stencil(CAB, (0, 0.073), "24", 0.179)
-        for _ in range(18):
-            wear.wear(TRIM, rng, rng.uniform(-0.27, 0.27), rng.uniform(-0.102, 0.021),
-                      rng.uniform(0.01, 0.086), rng.uniform(0.006, 0.021), vertices=5)
+        step = Decals((-0.125, sign*0.7705, 0.423), u, Z)
+        for i in range(-3, 4):
+            step.stripe(BODY, 0.084*i, 0., 0.045, 0.038, slant=0.023)
+        counterweight(sign)
         box(CAB, (-1.491, sign*0.409, 1.074), (0.158, 0.251, 0.123))
         box(RED, (-1.574, sign*0.365, 1.074), (0.036, 0.131, 0.08))
         box(AMBER, (-1.574, sign*0.468, 1.074), (0.036, 0.055, 0.08))
@@ -142,6 +156,18 @@ def guard():
         beam(IRON, (0.686, y, 2.218), (0.591, y*1.231, 2.224), 0.021)
         box(CAB, (0.583, y*1.232, 2.155), (0.065, 0.118, 0.152))
         box(ROD, (0.546, y*1.232, 2.155), (0.01, 0.086, 0.122))
+        # Form a grab handle around the entry pillar, leaving the grip clear.
+        tube(BODY, bezier(
+            (0.706, y, 1.137, 0.019),
+            ((0.559, y*1.124, 1.124, 0.022), (0.526, y*1.173, 1.108, 0.021),
+             (0.512, y*1.173, 1.249, 0.022), 4),
+            ((0.472, y*1.173, 1.663, 0.021), (0.424, y*1.173, 1.763, 0.021),
+             (0.661, y, 1.782, 0.019), 6),
+        ), 7)
+        box(BODY, (0., y*1.09, 2.411), (1.182, 0.045, 0.149))
+        band = Decals((0., y*1.09+side*0.026, 2.411), mul(X, -side), Z)
+        for i in range(-3, 4):
+            band.stripe(CAB, 0.147*i, 0., 0.07, 0.142, slant=0.092)
     for j in range(8):
         box(CAB, (-0.69+j*0.199, 0, 2.409), (0.105, 1.136, 0.093))
     proxy((0, 0, 2.405), (1.512, 1.273, 0.103))
@@ -156,9 +182,14 @@ def guard():
         (0.329, 0.18), (0.381, 0.148), (0.428, 0.068), (0.428, 0.),
     ], 18, smooth=True)
     for side in (-1, 1):
-        shell(IRON, tank, mul(Y, side),
+        shell(ROD, tank, mul(Y, side),
               [(0.188, 0.182), (0.194, 0.188), (0.239, 0.188), (0.245, 0.182)], 18)
         box(CAB, (-1.01, side*0.227, 1.299), (0.329, 0.134, 0.098))
+    shell(RED, tank, Y, [(-0.424, 0.171), (-0.357, 0.182)], 18)
+    cap = Decals((-1.011, -0.486, 1.466), X, Z)
+    cap.patch(RED, ((-0.071, 0.), (0., -0.071), (0.071, 0.), (0., 0.071)))
+    cap.stripe(IVORY, 0., 0.013, 0.013, 0.048, depth=0.004)
+    cap.stripe(IVORY, 0., -0.026, 0.013, 0.013, depth=0.004)
     cylinder(RED, (-1.011, 0.475, 1.466), Y, 0.057, 0.103)
     tube(VINYL, bezier(
         (-1.011, 0.52, 1.466, 0.018),
@@ -168,17 +199,40 @@ def guard():
     proxy(tank, (0.368, 0.368, 0.892), Y, True)
 
 
+def panel():
+    axis = unit((-0.87, 0., 0.49))
+    u = mul(Y, -1)
+    v = (axis[2], 0., -axis[0])
+    center = (0.621, 0., 1.298)
+    box(CAB, center, (0.913, 0.227, 0.109), (u, v, axis))
+    base = add(center, mul(axis, 0.058))
+    face = Decals(base, u, v)
+    for j in range(3):
+        p = face.point(-0.312+j*0.15, 0.)
+        shell(ROD, p, axis, [(0., 0.067), (0.019, 0.061), (0.019, 0.053)], 12)
+        shell(RUBBER, p, axis, [(0.014, 0.055), (0.014, 0.)], 12)
+        dial = Decals(add(p, mul(axis, 0.02)), u, v)
+        dial.stripe(RED, 0., 0.011, 0.009, 0.047, slant=0.029-j*0.024)
+        for t in range(5):
+            dial.stripe(IVORY, 0.042*cos(t*pi/4), 0.042*sin(t*pi/4), 0.008, 0.008)
+    for j in range(4):
+        x = 0.156+j*0.064
+        face.stripe(VINYL, x, 0., 0.049, 0.139)
+        face.stripe(RED if j==0 else IVORY, x, 0.045, 0.033, 0.034, depth=0.005)
+
+
 def cockpit():
     p = (-0.157, -0.031, 1.193)
-    loft(VINYL, p, [(-0.106, 0.277, 0.264, 0), (0.038, 0.304, 0.302, 0),
-                    (0.094, 0.288, 0.288, 0)], 0.081)
-    loft(VINYL, (-0.492, -0.031, 1.482),
-         [(-0.261, 0.104, 0.288, 0), (0.132, 0.092, 0.275, 0),
-          (0.223, 0.078, 0.237, 0)], 0.066)
-    cylinder(IRON, (-0.147, -0.031, 1.05), Z, 0.191, 0.203)
+    fit("seat", p, (VINYL, CAB))
+    box(IRON, (-0.157, -0.031, 1.192), (0.55, 0.524, 0.075))
+    box(RUBBER, (-0.157, -0.031, 1.064), (0.36, 0.422, 0.188))
+    for j in range(3):
+        box(VINYL, (-0.157, -0.031, 0.996+0.058*j), (0.398, 0.467, 0.035))
+    rod(RUBBER, (-0.293, 0.21, 1.176), (-0.215, 0.271, 1.295), 0.026)
     box(RED, (-0.215, 0.271, 1.295), (0.074, 0.052, 0.048))
     proxy((-0.152, -0.031, 1.178), (0.704, 0.569, 0.428))
     box(CAB, (0.738, 0., 1.066), (0.371, 1.036, 0.372))
+    panel()
     p = (0.325, 0.099, 1.557)
     axis = unit((-0.434, 0., 0.74))
     u, v, _ = frame(axis)
@@ -216,11 +270,17 @@ def mast(heel):
                    (0.078, 0.094), (0., 0.094)]
         plate(IRON, (1.504, y*0.79, heel), outline, 0.134,
               (X, Z, mul(Y, -1)), bevel=0.005, lip=ROD)
+        tip = Decals((2.891, y*0.79, heel+0.081), (1., 0., -0.0137), Y)
+        for shift in (-0.035, 0.035):
+            tip.stripe(BODY, shift, 0., 0.039, 0.125, slant=-0.018)
         box(IRON, (1.548, y*0.79, heel+0.398), (0.088, 0.134, 0.728))
         proxy((2.245, y*0.79, heel+0.05), (1.483, 0.135, 0.071))
     for z in [0.307, 2.882]:
         box(CAB, (1.264, 0, z), (0.174, 0.941, 0.151))
         proxy((1.264, 0, z), (0.174, 0.941, 0.151))
+    crossbar = Decals((1.356, 0., 2.882), Y, Z)
+    for j in range(-2, 3):
+        crossbar.stripe(BODY, j*0.15, 0., 0.072, 0.123, slant=0.082)
     for z in [0.15, 0.638, 1.031]:
         box(CAB, (1.454, 0, heel+z), (0.124, 1.295, 0.106))
     for j in range(-4, 5):

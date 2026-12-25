@@ -45,10 +45,20 @@ fn main() -> Result<(), String> {
     {
         let mut offsets = Vec::new();
         let mut meshes = Vec::new();
-        for path in inputs {
+        let read = |path| {
+            Pack::decode(&std::fs::read(path).map_err(|e| e.to_string())?).map_err(String::from)
+        };
+        let mut files = inputs.iter();
+        while let Some(path) = files.next() {
             offsets.push(meshes.len());
-            let model = Pack::decode(&std::fs::read(path).map_err(|e| e.to_string())?)?;
-            let data = model.bake_distance()?;
+            let (model, horizon) = if path == "--horizon" {
+                let model = read(files.next().ok_or("Missing source model")?)?;
+                let horizon = read(files.next().ok_or("Missing horizon model")?)?;
+                (model, Some(horizon))
+            } else {
+                (read(path)?, None)
+            };
+            let data = model.bake_distance_with(horizon.as_ref())?;
             model.distance_meshes(&data)?;
             meshes.extend(data);
         }

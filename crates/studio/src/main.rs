@@ -121,7 +121,7 @@ fn run() -> Result<(), Error> {
                 }
                 Action::Model(data) => Some(
                     world
-                        .reload_models(&device, &data)
+                        .reload_models(&device, &queue, &data)
                         .map(|()| {
                             revision += 1;
                             dirty = true;

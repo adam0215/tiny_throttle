@@ -8,12 +8,12 @@ Fly a five-inch freestyle quad or one of two 65 mm ducted quads in Acro mode. Pi
 
 ## Worlds
 
-Open **Worlds** in the main menu. Each location has three launches and a separate slot for a saved position.
+Open **Worlds** in the main menu. Each location has named launch points and a separate slot for a saved position.
 
 | Location | Try this line |
 | --- | --- |
-| **Varvet** | Leave the assembly hall through the light shafts, follow the crane rails and dive into the dry dock. |
-| **Äppelbacken** | Skim the orchard, thread the barn and carry speed onto the disused circuit. |
+| **Varvet** | Launch at **Container run** and hold a metre above the quay through the three open containers. Bank right towards the assembly hall or follow the crane rails to the dry dock. |
+| **Äppelbacken** | Launch from **Woodland**. Follow the wheel tracks to the orchard or take the narrower fork through the birches. From **Mill bridge**, dive under the span and follow the stream between the willows. |
 | **Skäret** | Follow the timber promenade, drop below the boathouses and emerge over open water. |
 | **Köket** | Slip under the oak dining table, weave through the stools and turn over the stone island between the pendant lights. The garden windows are closed. |
 | **[Blueprint](media/blueprint.png)** | Use the illuminated gates, open decks and tower to tune rates and repeat manoeuvres. |
@@ -37,7 +37,7 @@ Press **Right** on a drone row and **A** on its sliders icon to tune that aircra
 - **Prop wash** — The quad can re-enter its own wake on recovery from a dive. Rotor load, descent speed and crossflow determine how strongly the wake disturbs lift.
 - **Rotor interaction** — In forward or sideways flight, a loaded rotor can disturb another disk downstream. The delay depends on airspeed and disk spacing.
 - **Surface effects** — Each rotor samples its own clearance. Lift can change near the ground, a wall or a ceiling.
-- **Wind and shelter** — Set wind speed and the direction it blows from in **Settings → Time & wind**. Gusts travel across the map. Buildings and terrain provide shelter. Wind also slows as it passes through foliage. Wind starts off.
+- **Wind and shelter** — Set wind speed and the direction it blows from in **Time of day** on the main menu. Gusts travel across the map. Buildings and terrain provide shelter. Wind also slows as it passes through foliage. Wind starts off.
 - **Directional drag** — Air resistance varies with speed and the quad’s orientation, so a dive feels different from a sideways slide.
 - **Impact velocity** — You can skim a wall during a fast dive. Only the speed into the wall counts towards a crash.
 - **Moving water** — The renderer, collision sweeps and spatial audio share the same wave spectrum and shoreline. An incoming crest can reach a low propeller even with the sticks centred.
@@ -51,7 +51,12 @@ Press **Right** on a drone row and **A** on its sliders icon to tune that aircra
 
 ## Graphics
 
-- **Time of day** — Open **Settings → Time & wind**. Drag the slider or use the arrow keys or D-pad to set the local time in 15-minute steps. The clock stays at your chosen time across flights and worlds. Lamps fade in around sunset and a nearly full moon casts shadows at night.
+- **Chase camera** — Press **Y** to switch views. The chase camera trails a turn, keeps the horizon level through rolls and pulls in near walls. Switching back to FPV returns immediately to the camera mount.
+- **Reflections** — Skim the water in Skäret or the puddles by Varvet’s crane rails. In FPV, approach a kitchen window or the oven glass to see the front of the quad.
+- **Time of day** — Open **Time of day** on the main menu. Drag the slider or use the arrow keys or D-pad to set the local time in 15-minute steps. The clock stays at your chosen time across flights and worlds. Lamps fade in around sunset and a nearly full moon casts shadows at night.
+- **Film** — A soft highlight shoulder, cool skylight, warm sun and two scales of bloom preserve detail across the transition from shade to open sky. The grade leaves instruments and menus untouched. To compare the same view, run `TT_WORLD=skaret TT_TONE=3 cargo fly --gallery street`. Choose 0 for Khronos Neutral, 1 for AgX, 2 for Tony McMapface or 3 for Film (default).
+- **Frame pacing** — If Metal repeatedly follows a short frame with a long wait for a drawable, the window spaces requests before polling the next input. The spacing relaxes as the window recovers. Compare `TT_WORLD=skaret cargo fly --window-test` with `TT_WORLD=skaret TT_PACING=0 cargo fly --window-test`. The offscreen benchmark runs without window pacing.
+- **Light shafts** — The hall, barn, woodland and kitchen use a camera-aligned grid. Each ray follows sun visibility into the haze. Opaque surfaces, grass and foliage sample the light up to their own depth.
 - **Adaptive probe volumes** — Local grids refine indirect light near structures. Directional lightmaps and bent normals retain the colour of nearby surfaces and the direction of incoming light.
 - **Parallax-corrected reflection probes** — Up to twelve local captures combine six editable probes with positions chosen from scene geometry. A spatial index limits the set sampled at each pixel.
 - **Coastal water** — Shared planar reflections, depth-dependent absorption, shallow-water refraction and moving caustics carry light between the shore and water.
@@ -65,7 +70,7 @@ For Linux or Codex Cloud, see [headless development](#headless-development-on-li
 Install the Xcode Command Line Tools, [rustup](https://rustup.rs/) and [Homebrew](https://brew.sh/). Allow a few minutes for the first launch to build the optimised game from source.
 
 ```sh
-brew install sdl3 pkgconf
+brew install sdl3 pkgconf opus
 git clone https://github.com/adam0215/tiny_throttle.git
 cd tiny_throttle
 cargo fly
@@ -107,6 +112,27 @@ Select **Scout 65** and let it settle. Move the left stick a little over halfway
 ¹ Approximate travel from centre to the top with the default 7% dead zone and a level quad.
 
 **Xbox precision** in **Drones → sliders icon → Throttle & sticks** softens small movements around stick centre and hover. Set it to zero to use the aircraft's curves alone. Full stick travel reaches the configured rates and full power.
+
+## Flight notes
+
+1. Pause and press **D-pad left** or **←** on the main menu to open **Developer**. The **FPS overlay** switch lives here.
+2. Select **Debug recording** with **A** or **Enter**. Look directly at the object as you describe it. The recorder tracks the camera, aircraft, controls and focused menu row across pauses, rewinds, workshop visits and world changes.
+3. The microphone starts muted on every recording. Toggle **Microphone** or press **M** during a recording. macOS may ask for permission on first use. Check for **Live** before speaking. Motion continues if the microphone is unavailable.
+4. Toggle **Debug recording** again and wait for **Saved**. Each session has a private folder under `~/Library/Application Support/Tiny Throttle/Recordings/`. Everything stays on this Mac until you choose to share it.
+
+From the checkout, inspect the latest session or supply its folder as the first argument. Time is in seconds since recording started, including time spent paused.
+
+```sh
+scripts/review-recording
+scripts/review-recording --at 42.6
+scripts/review-recording --at 42.6 --render
+```
+
+The first command lists transitions and microphone clips. The second reports the nearest preceding sample and the offset into the corresponding Opus clip. The third renders the recorded view on Metal and reports the scenery under the centre of the lens when available. It uses the current assets. Overlays, moving vegetation and short-lived splashes can differ. The recording contains no screen video. Keep the entire folder together so the timeline, compressed motion and optional audio stay in sync.
+
+For a long session, run `scripts/review-recording --notes` with FFmpeg installed. It skips quiet sections and lists audible intervals with the corresponding world, position, menu and clip offset. Use each `at_s` value with `--at`. This offline scan can pick up room noise. Recording and normal review work without FFmpeg.
+
+The writer compresses up to 256 samples per independent block. Seeking only decompresses the selected block. In two accelerated one-hour tests, 252,000 samples from a repeated flight took 7.34 MB and 8.37 MB including the index. Actual size depends on frame rate, motion and menu changes. The microphone uses mono Opus with a 16 kbit/s target for speech (about 7.2 MB per hour before container overhead). It suppresses silence and writes no audio while muted. The final timeline entry reports dropped motion samples and audio errors. Each microphone take lists any missing audio samples in `voice.jsonl`.
 
 ## Headless development on Linux
 

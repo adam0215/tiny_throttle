@@ -14,7 +14,7 @@ allowed = {
     "frottle-lab": {"frottle-frame", "frottle-flight", "serde", "serde_json"},
     "frottle-frame": set(),
     "frottle-overlay": {"rune", "rune-kit"},
-    "frottle-workers": {"gltf", "kira", "rapier3d", "rusb", "rusqlite", "serde", "serde_json", "png"},
+    "frottle-workers": {"flate2", "ogg", "opus", "gltf", "kira", "rapier3d", "rusb", "rusqlite", "serde", "serde_json", "png"},
 }
 
 root = Path(__file__).resolve().parents[1]

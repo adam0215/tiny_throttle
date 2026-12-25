@@ -95,11 +95,11 @@ fn room_light(p:vec3f,n:vec3f,bounce_light:vec3f)->vec3f {
     // Perpendicular surfaces cut off a short arc of the hemisphere. Leave
     // the wall's own plane out of the distance term, including on the floor.
     let edge=(1.-n*n)/(1.+max(gap,vec3f(0.))*8.);
-    let cavity=(1.-0.56*edge.x)*(1.-0.56*edge.y)*(1.-0.56*edge.z);
+    let cavity=(1.-0.615*edge.x)*(1.-0.615*edge.y)*(1.-0.615*edge.z);
     // Blue daylight enters through the glass. Keep the low oak bounce
     // and pendant pools warm without tinting the entire room amber.
-    let warm=vec3f(0.068,0.052,0.037)*(1.-0.43*n.z);
-    let sky=vec3f(0.94,1.04,1.16)*windows;
+    let warm=vec3f(0.051,0.041,0.032)*(1.-0.43*n.z);
+    let sky=vec3f(0.894,1.036,1.235)*windows;
     let bounced=vec3f(0.51,0.48,0.44)*bounce_light;
     let bulbs=vec3f(1.,0.62,0.27)*pendant_light(p,n);
     return (flight.ambient.rgb*(warm+sky)+bounced)*cavity+counter_lamps(p,n)+bulbs;
@@ -168,10 +168,15 @@ fn interior(s:Surface,face:vec3f,id:u32,deck:bool)->vec4f {
     }else if id==17u {
         // Keep the veining continuous across the four pieces surrounding
         // the undermount basin, even at grazing angles along a cut edge.
-        let stone=sample_scan(13u,painted_surface(p,face),painted_surface(px,face),painted_surface(py,face));
+        let u=painted_surface(px,face);
+        let v=painted_surface(py,face);
+        let stone=sample_scan(13u,painted_surface(p,face),u,v);
         tint*=stone.tint;
-        rough=0.282+0.275*(stone.rough-0.46);
-        coat=0.042;
+        // Polishing takes the peaks out of the relief. The fine slope
+        // and rougher veins still break up reflections at grazing angles.
+        n=from_slope(face,relief_frame(face,u,v,px,py),stone.slope*0.058);
+        rough=0.237+0.255*(stone.rough-0.46);
+        coat=0.067;
     }else if id==7u {
         let weave=sample_scan(14u,grain,dx,dy);
         tint*=1.+0.7*(weave.tint-1.);
@@ -197,6 +202,9 @@ fn interior(s:Surface,face:vec3f,id:u32,deck:bool)->vec4f {
     }else{
         contact=furniture_shadow(p,face);
     }
+    // A close join occludes both the window and some of the first bounce.
+    // Preserve full transmission in the open and keep the shadow penumbra.
+    contact*=0.64+0.36*contact;
     let bounce_light=surface_bounce(s,face,face,deck);
     let daylight=room_light(p,face,bounce_light);
     let gi=(daylight+electric(p+face*0.07))*contact;
@@ -213,14 +221,11 @@ fn interior(s:Surface,face:vec3f,id:u32,deck:bool)->vec4f {
     }
     // The feet and objects occluding the support also block grazing
     // reflections. Use the existing contact map for the specular lobe.
-    var lit=shade_layer(p,n,-ray,base,rough,metal,coat,0.,gi,sun,0.001,contact);
-    if (id==17u || id==19u) && choices().z!=0u {
-        let weight=(0.04+0.96*schlick(dot(-ray,n)))*(1.-rough);
-        lit+=flight.ambient.rgb*vec3f(1.6,1.47,1.23)*(contact*weight*casement(p,reflect(ray,n),rough));
-    }
+    let polished=(METALS & (1u<<id))!=0u || id==17u || id==19u;
+    var lit=shade_layer(p,n,-ray,base,rough,metal,coat,0.,gi,sun,contact,polished);
     if id==2u || id==12u {
         let task_light=id==12u && p.z<2.;
         lit+=base*select(1.72*abs(flight.ambient.w),3.7,task_light);
     }
-    return output_light(mist(lit,ray,distance));
+    return output_light(mist(lit,ray,distance,s.clip.xy));
 }

@@ -4,6 +4,7 @@ use glam::Vec3;
 use std::ops::Range;
 
 mod foliage;
+mod sprigs;
 
 // A secondary spray retires when the crown spans roughly 55 vertical pixels
 // at a 1440-line output. The same factor travels with its UV layer.
@@ -46,8 +47,8 @@ impl Profiles {
             Shape::Gable => self.gable(),
             Shape::Crown => self.crown(near),
             Shape::Bough => self.bough(near),
-            Shape::Tuft => return start..start,
-            Shape::Leaves => self.leaves(near),
+            Shape::Tuft | Shape::Reed { .. } => return start..start,
+            Shape::Leaves(_) => self.leaves(near),
             Shape::Needles => self.needles(near),
             Shape::Imported(model, group) => {
                 super::asset::append(self, model, group, near);
@@ -327,7 +328,7 @@ mod tests {
             Shape::Gable,
             Shape::Crown,
             Shape::Bough,
-            Shape::Leaves,
+            Shape::Leaves(crate::world::foliage::Habit::Broadleaf),
             Shape::Needles,
         ] {
             for near in [true, false] {

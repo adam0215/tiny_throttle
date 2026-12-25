@@ -17,15 +17,102 @@ check on the Mac before replacing any tracked packs.
 
 ## Äppelbacken
 
-The orchard tractor starts as a procedural [source model](tractor.py). Rebuild it from the workspace root with Python 3 and Cargo. The optional final argument exports an indexed OBJ with generated lightmap UVs and the baked shading normals for inspection in Blender.
+The [round baler](baler.py) winds the cut crop around local Z in Blender.
+The seam advances 120 mm per turn, with twine drawn into the barrel at
+±338 mm and split stalks projecting from the shoulders. Both finishes
+use material 27. The [game mesh](../src/world/mesh/asset.rs) supplies
+local XY in metres at every level so the fine fibres follow the same
+spiral across groups. Keep the 1.45 m diameter, 1.31 m axial length
+and single round contact centred on the spindle.
+
+Check the indexed [straw mesh](bale.obj) with Blender 5.3.1 from the
+repository root. Omit `-- --check` to create the editable Blender file
+and export a fresh source mesh. After inspection, copy
+`target/varvet-blender/bale.obj` to `art/bale.obj` before rebuilding.
 
 ```sh
-python3 art/tractor.py
+blender=/Applications/Blender.app/Contents/MacOS/Blender
+"$blender" --background --factory-startup --python-exit-code 1 --python art/baler.py -- --check
+"$blender" --background --factory-startup --python-exit-code 1 --python art/baler.py
+open target/varvet-blender/bale.blend
+```
+
+```sh
+python3 -B art/bale.py
+scripts/compile-model target/bale.glb art/bale.fmp
+scripts/pack-distance --encoder /path/to/astcenc
+scripts/check-models
+TT_WORLD=appelbacken cargo fly --gallery bales
+TT_WORLD=appelbacken cargo fly --gallery straw
+```
+
+The [distant profile](bale.py) keeps the rounded shoulders and bindings
+with 16 radial segments. The distance build compiles this second GLB and
+selects its first level with `--horizon SOURCE.fmp PROFILE.fmp`. The
+compiler checks the finish, material bounds and silhouette in 26 directions
+against both existing levels. The original proxies and placement stay fixed.
+
+The [orchard tractor](tractor.py) carries moulded tyres, a sprung vinyl
+seat, a three-spoke wheel and four gauges behind the raked glass. The
+[machine workbench](farm/machine.py) includes the cast weights, headlamp
+reflectors and open ladder treads. Check the lugs where the tyre flattens
+against the ground. Its original loaded radius sets the exact anchor.
+
+Check the source geometry with Blender 5.3.1. Omit `-- --check` to recreate
+the machine workbench. Copy the inspected `target/varvet-blender/farm/machine.obj`
+to `art/farm/` before rebuilding. The optional final argument of the compiler
+exports an indexed OBJ with lightmap UVs and baked shading normals.
+
+```sh
+blender=/Applications/Blender.app/Contents/MacOS/Blender
+"$blender" --background --factory-startup --python-exit-code 1 --python art/farm/machine.py -- --check
+mkdir -p target/varvet-blender/built
+python3 -B art/tractor.py
+cp target/tractor.glb target/varvet-blender/built/
 scripts/compile-model target/tractor.glb art/tractor.fmp target/tractor.obj
+"$blender" --background --factory-startup --python-exit-code 1 --python art/assembly.py -- tractor
+open target/varvet-blender/tractor.blend
+scripts/pack-distance --encoder /path/to/astcenc
+TT_WORLD=appelbacken cargo fly --gallery tractor
 cargo studio render 'workspace world; world appelbacken; fly 2.55 -12.45 25.9 -38 -6; zoom 1.2'
 ```
 
 Open `target/tractor.glb` in Blender to edit individual materials, wheels, frame and proxies. The source places all visible surfaces with the same finish in one primitive. Hide objects whose names begin with `COLLIDER_` to inspect the visible shape. The compiled `.fmp` travels with the game.
+
+The [wash line](tvatt.py) keeps six broad contacts. The [folds](farm/linen.py)
+gather around pairs of wooden clips on a curved cord. All dyed surfaces use
+material 24. Across detail levels the game supplies metres along the line
+and drop from that curve to the wind shader. The hardware stays fixed.
+Keep `WASH_LINE` aligned with the printed bounds centre if changing the folds.
+To edit, omit `-- --check` and copy the reviewed `linen.obj` from
+`target/varvet-blender/farm/` to `art/farm/` before re-exporting.
+
+```sh
+"$blender" --background --factory-startup --python-exit-code 1 --python art/farm/linen.py -- --check
+python3 -B art/tvatt.py
+cp target/tvatt.glb target/varvet-blender/built/
+scripts/compile-model target/tvatt.glb art/tvatt.fmp
+"$blender" --background --factory-startup --python-exit-code 1 --python art/assembly.py -- linen
+open target/varvet-blender/linen.blend
+scripts/pack-distance --encoder /path/to/astcenc
+```
+
+The [roadster](farm/cycle.py) uses a laced pair of wheels and one pressed
+chain guard. Its bars, pedals and cable sit outside the central bike contact,
+which remains in [the garden](../src/world/blueprint/appelbacken/garden/domestic.rs).
+Use the printed centre to align the tyre patches with the ground. Omit
+`-- --check` to edit the workbench, then copy the reviewed `cycle.obj`
+from `target/varvet-blender/farm/` to `art/farm/`.
+
+```sh
+"$blender" --background --factory-startup --python-exit-code 1 --python art/farm/cycle.py -- --check
+python3 -B art/cykel.py
+cp target/cykel.glb target/varvet-blender/built/
+scripts/compile-model target/cykel.glb art/cykel.fmp
+"$blender" --background --factory-startup --python-exit-code 1 --python art/assembly.py -- cycle
+open target/varvet-blender/cycle.blend
+scripts/pack-distance --encoder /path/to/astcenc
+```
 
 The [farmhouse joinery](carpentry.py) shares a wall datum at local Y = 0. The panes sit 112 mm behind the face and the sill projects 271 mm. The generator prints each anchor offset. Keep [the placement helpers](../src/world/mesh/asset/carpentry.rs) aligned when changing the outer dimensions. The [hay lift and ventilator](barn.py) use the same metre scale. The [timing pavilion](timing.py) has separate contacts for its four piers, treads, braces and guard rails, keeping the undercroft flyable.
 
@@ -55,6 +142,59 @@ TT_WORLD=varvet cargo fly --gallery tug
 The [pilot launch](launch.py) draws 740 mm and sits beside the pile-supported slipway. The [yard forklift](forklift.py) carries an open mast, two independent fork contacts and steering gear. Use the same build commands with `launch` or `forklift` as the file stem. Check `--gallery pilot`, `--gallery berth` and `--gallery truck` for their placements in Varvet.
 
 The [freight container](container.py) and [cable reel](reel.py) put the replaceable finish first. `asset::variant` can repaint the corrugated steel or cable per instance. Secondary finishes, profiles and collision shapes remain shared. Check the different sizes and finishes with `TT_WORLD=varvet cargo fly --gallery quay`.
+
+The [yard tools](yard/blender.py) use Blender's BMesh to form the three-way
+corner castings, pressed door skins and locking handles. The cable drum uses
+the same tools for sawn cheeks and pressed spindle flanges. The seat and
+mudguards follow the lift truck's wheel and cockpit datums. The [source mesh
+library](yard/fittings.obj) keeps each component in its local frame in metres.
+Blender tessellates the faces at 0.1 mm precision. The [assembly helper](yard/__init__.py)
+mirrors windings and assigns the parent model's finishes. This lets the game,
+Studio and the portable model check use the parts without a Blender install.
+
+Run these commands from the repository root with Blender 5.3.1 to check the
+tooling and open all three assembled models. Each assembly has a named parent
+in the Outliner. The `COLLIDER_` meshes are hidden. The container's side card
+is blank until [Varvet](../src/world/blueprint/varvet/district/cargo.rs) adds
+the unique number used by flight notes.
+
+The inspection scene uses base materials and a neutral light rig. Check
+rain, exposed primer, timber grain and wear in the game. Keep the 12.19 m
+box, 1.922 m rolling diameter and 4.685 m truck envelope aligned with the
+contacts. The drum's axis is local Y. The forks point down local +X.
+
+```sh
+blender=/Applications/Blender.app/Contents/MacOS/Blender
+"$blender" --background --factory-startup --python-exit-code 1 --python art/yard/blender.py -- --check
+for part in container reel forklift; do
+    python3 -B "art/$part.py" "target/varvet-blender/built/$part.glb"
+done
+"$blender" --background --factory-startup --python-exit-code 1 --python art/assembly.py -- varvet
+open target/varvet-blender/varvet.blend
+```
+
+After changing a tool, run the Blender command without `-- --check`. Inspect
+`target/varvet-blender/fittings.blend`, copy `target/varvet-blender/fittings.obj`
+to `art/yard/fittings.obj` and regenerate the three GLBs. Rebuild the packs
+and [distance profiles](#distance-profiles-for-metal) together.
+
+```sh
+for part in container reel forklift; do
+    scripts/compile-model "target/varvet-blender/built/$part.glb" "art/$part.fmp"
+done
+scripts/pack-distance --encoder /path/to/astcenc
+scripts/check-models
+for view in freight cargo cable truck cabside tunnel; do
+    TT_WORLD=varvet cargo fly --gallery "$view"
+done
+```
+
+Inspect the sail across the corrugations at `cargo` and along the fold at
+`freight`. The two sides of the cable drum have opposite roll arrows. Fly
+the open boxes along Y = 35 m at Z = 8.3 m. The partly open west door narrows
+the approach on the north side. Time the dedicated scenery passes with
+`TT_WORLD=varvet cargo fly --bench freight`, then repeat with `reels` and
+`tunnel`. Keep the full flight budget separate.
 
 The [hook block](hoist.py), [lifting chain](sling.py) and [plate stock](plates.py) share the same source geometry in the hall, on the quay and in Studio. In the [crane assembly](../src/world/blueprint/varvet/cranes.rs) the four cables meet the machined grooves 536 mm below the top of the block. The chain hangs from its own master link. Every bundle of plates rests on a separate row of wooden bearers.
 
@@ -102,6 +242,13 @@ sill of the western gate pier. Inspect the approach with `--gallery street`
 and the window with `--gallery handel`. Keep the passage under the valance
 clear in the collision proxies and at both mesh detail levels.
 
+The [shop workbench](coast/store.py) carries the pressed ice cream pans,
+three sculpted fills, the serving spade and waffle cone, a miniature sloop,
+a storm lantern and the forged hardware on the fish sheds. In Blender 5.3.1,
+omit `-- --check` to recreate `target/varvet-blender/coast/store.blend`.
+After reviewing the new geometry, copy the neighbouring `store.obj` into
+`art/coast/` and rebuild the chandler, kiosk and shed doors together.
+
 ```sh
 for model in chapel pavilion parasol estate handel; do
     python3 "art/$model.py"
@@ -129,6 +276,23 @@ done
 TT_WORLD=skaret cargo fly --gallery kiosk
 ```
 
+```sh
+blender=/Applications/Blender.app/Contents/MacOS/Blender
+"$blender" --background --factory-startup --python-exit-code 1 --python art/coast/store.py -- --check
+mkdir -p target/varvet-blender/built
+python3 -B art/shed.py
+python3 -B art/skaret.py kiosk
+python3 -B art/handel.py
+for part in port kiosk handel; do
+    cp "target/$part.glb" target/varvet-blender/built/
+    scripts/compile-model "target/$part.glb" "art/$part.fmp"
+done
+scripts/pack-distance --encoder /path/to/astcenc
+"$blender" --background --factory-startup --python-exit-code 1 --python art/assembly.py -- handel
+open target/varvet-blender/handel.blend
+TT_WORLD=skaret cargo fly --gallery sundae
+```
+
 ## Coastal fleet
 
 The [snipa](fishing.py), [net cutter](fiskare.py) and [sloop](seglare.py) use
@@ -137,14 +301,56 @@ Set each draft in metres below mean water and keep the deployment height in
 [boats.rs](../src/world/blueprint/skaret/harbour/boats.rs) in sync. The first
 material controls the hull finish. Trim, spars, rigging and gear stay separate.
 
+The [boat workbench](coast/craft.py) forms the hollow tyre carcasses, padded
+helmsman's chair, hooded chart plotter, spoon blades, sheet winch, lockers
+and gathered mainsail cover in Blender. Each sling on the cutter meets a
+thimble on the real gunwale. The [pier workbench](coast/blender.py) includes the iron
+cleat, bent ash lobster pot, floating marker and rescue ring. Its final row
+contains their inexpensive horizon profiles. Keep the rescue ring's centre
+at the surveyed hook, 430.9 mm above the low point of its grab rope. All
+three fittings replace brush-through trims on the [landing](../src/world/blueprint/skaret/harbour.rs).
+
+Use Blender 5.3.1 to check both sources and inspect the complete game
+assemblies. The first pair of commands verifies the indexed exports on disk.
+Omit `-- --check` to recreate a Blender workbench under
+`target/varvet-blender/coast/`. After editing the generators and reviewing
+the tool meshes, copy the new `fittings.obj` and `craft.obj` into `art/coast/`.
+
 ```sh
-python3 art/fishing.py
-python3 art/fiskare.py
-python3 art/seglare.py
-for model in snipa fiskare seglare; do
+blender=/Applications/Blender.app/Contents/MacOS/Blender
+"$blender" --background --factory-startup --python-exit-code 1 --python art/coast/blender.py -- --check
+"$blender" --background --factory-startup --python-exit-code 1 --python art/coast/craft.py -- --check
+python3 -B art/fishing.py
+python3 -B art/fiskare.py
+python3 -B art/seglare.py
+for part in knap tina krans; do
+    python3 -B art/skaret.py "$part"
+done
+mkdir -p target/varvet-blender/built
+for part in fiskare snipa seglare knap tina krans; do
+    cp "target/$part.glb" target/varvet-blender/built/
+done
+for set in skaret brygga; do
+    "$blender" --background --factory-startup --python-exit-code 1 --python art/assembly.py -- "$set"
+    open "target/varvet-blender/$set.blend"
+done
+```
+
+Keep the materials in the same order on both workbenches. The distance
+build rejects a horizon that changes a finish or leaves the protected
+outline. Verify the painter against the cleat at the end of the pier, then
+follow it to the brass stem ring. Look across the folds of the sail cover
+and through the cutter's cabin on the reciprocal approach.
+
+```sh
+for model in snipa fiskare seglare knap tina krans; do
     scripts/compile-model "target/$model.glb" "art/$model.fmp"
 done
-TT_WORLD=skaret cargo fly --gallery cutter
+scripts/pack-distance --encoder /path/to/astcenc
+scripts/check-models
+for view in knap tina ring cutter snipa foredeck wheelhouse cockpit sail; do
+    TT_WORLD=skaret cargo fly --gallery "$view"
+done
 ```
 
 ## Köket
@@ -160,6 +366,40 @@ toward −Y. In [the room](../src/world/blueprint/koket/counter.rs) the coffee
 maker and kettle include the power lead and socket in their bounds. Align
 the back of the socket with the tiles or plaster. The linen hem hangs 178 mm
 below its supporting surface. The oak shelves leave the brackets open.
+
+The [bindery](home/bindery.py) and [bookcase](kokbok.py) share a cutting
+list for eleven books. The vertical row rests 180 mm above the floor.
+Four 42 mm volumes lie on the 522 mm shelf. Each contact follows the
+boards of one book. Keep the 3.7 mm inset on the page block, a real
+headband on both ends and enough subdivisions on the printed strokes
+to follow the curve of the spine. The [placement](../src/world/blueprint/koket/furniture.rs)
+uses the middle of the outside cover edges as its anchor.
+
+The [hotplate workbench](home/appliances.py) models the filter folds,
+wet grounds, carafe spout and hinge, coffee crema, cast fittings, scooped
+wooden spoons, pantry clasps and the pierced handles on the boards. Use
+Blender 5.3.1 to check the indexed geometry. Omit `-- --check` to recreate
+the workbenches in `target/varvet-blender/home/`. After visual review, copy
+the new `books.obj` and `appliances.obj` to `art/home/`.
+
+```sh
+blender=/Applications/Blender.app/Contents/MacOS/Blender
+for part in bindery appliances; do
+    "$blender" --background --factory-startup --python-exit-code 1 --python "art/home/$part.py" -- --check
+done
+mkdir -p target/varvet-blender/built
+python3 -B art/kokbok.py
+cp target/kokbok.glb target/varvet-blender/built/
+scripts/compile-model target/kokbok.glb art/kokbok.fmp
+"$blender" --background --factory-startup --python-exit-code 1 --python art/assembly.py -- books
+open target/varvet-blender/books.blend
+for part in brador redskap fika gryta kopp bryggare; do
+    python3 -B art/kitchenware.py "$part"
+    cp "target/$part.glb" target/varvet-blender/built/
+done
+"$blender" --background --factory-startup --python-exit-code 1 --python art/assembly.py -- kitchen
+open target/varvet-blender/kitchen.blend
+```
 
 For the [flowers](blomster.py) and herbs, keep the rim height in
 [`stem_origin`](../src/world/mesh/asset.rs) aligned with the lip of the pot
@@ -180,6 +420,9 @@ for part in syren pelargon applen citroner; do
     python3 art/blomster.py "$part"
     scripts/compile-model "target/$part.glb" "art/$part.fmp"
 done
+scripts/pack-distance --encoder /path/to/astcenc
+scripts/check-models
+TT_WORLD=koket cargo fly --gallery shelf
 TT_WORLD=koket cargo fly --gallery joinery
 TT_WORLD=koket cargo fly --gallery sink
 TT_WORLD=koket cargo fly --gallery coffee
@@ -211,10 +454,12 @@ The two existing profiles remain in each FMP. The distance compiler clusters
 the detailed mesh at 1/16 of its longest axis, refines the outline, then
 stores an extra profile only when it removes more than 20% of the previous
 coarse triangles. The model check verifies the input order and derived bytes.
-Update the atlas layout and the matching offsets in `mesh/distance.rs` and
-the shaders before growing the 75-model catalogue.
+The first 75 models fill the projection slots. The round bale uses
+procedural straw and baked vertex visibility at all distances, preserving
+the existing atlas. Update the layout and the matching offsets in
+`mesh/distance.rs` and the shaders before adding more projections.
 
-Two 1024² ASTC 8×8 layers contain 512 tiles. Six projections per model store
+Two 1024² ASTC 8×8 layers contain 512 tiles. Six projections per mapped model store
 normal XY, hemisphere visibility and depth. Only the third mesh reads its dominant
 projection once per vertex and rejects incompatible depths or normals.
 Five static building kits have twelve premultiplied views each. Two masks

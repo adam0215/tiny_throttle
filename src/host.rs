@@ -1,4 +1,6 @@
 //! All window and Metal work runs on the macOS main thread.
+mod pacing;
+
 use crate::{
     Error,
     controls::Controls,
@@ -6,7 +8,7 @@ use crate::{
     menu::Settings,
     metrics::Metrics,
     session::Session,
-    world::{StudioSettings, Workshop, World},
+    world::{StudioSettings, View, Workshop, World},
 };
 use frottle_workers::{Devices, Store, bake};
 use sdl3::{
@@ -90,7 +92,12 @@ impl Renderer {
         Ok(self.prepare(place.lighting().at_time(settings.time())))
     }
 
-    pub(super) fn loading(&mut self, target: &wgpu::TextureView, elapsed: Duration) {
+    pub(super) fn loading(
+        &mut self,
+        target: &wgpu::TextureView,
+        elapsed: Duration,
+        session: &Session,
+    ) {
         let mut encoder = self.device.create_command_encoder(&Default::default());
         self.hud.loading(
             &self.queue,
@@ -98,8 +105,27 @@ impl Renderer {
             target,
             self.size,
             elapsed.as_secs_f32(),
+            session.recording.status(),
         );
         self.queue.submit([encoder.finish()]);
+    }
+
+    pub(super) fn draw_view<'a>(
+        &self,
+        world: &World,
+        encoder: &'a mut wgpu::CommandEncoder,
+        target: &wgpu::TextureView,
+        view: &View,
+    ) -> Option<wgpu::RenderPass<'a>> {
+        world.draw_flight(&self.queue, encoder, target, view, |maps| {
+            self.submit_maps(maps)
+        })
+    }
+
+    pub(super) fn submit_maps(&self, encoder: &mut wgpu::CommandEncoder) {
+        let next = self.device.create_command_encoder(&Default::default());
+        let maps = std::mem::replace(encoder, next);
+        self.queue.submit([maps.finish()]);
     }
 
     pub(super) fn render(
@@ -117,7 +143,7 @@ impl Renderer {
                 .as_ref()
                 .and_then(|m| m.preview(&session.settings))
         {
-            workshop.draw(
+            let (camera, mut pass) = workshop.draw(
                 world,
                 &self.queue,
                 &mut encoder,
@@ -125,17 +151,13 @@ impl Renderer {
                 (drone, drone == session.settings.drone()),
                 self.workshop_time,
             );
-            self.hud.draw(
-                &self.queue,
-                &mut encoder,
-                target,
-                session,
-                &self.metrics,
-                self.size,
-            );
+            session.note(self.size, || crate::notes::Scene::Bench(camera));
+            self.hud
+                .draw_on(&self.queue, &mut pass, session, &self.metrics, self.size);
         } else {
             let view = session.view(w as f32 / h as f32, world.course(), dt.as_secs_f32());
-            if let Some(mut pass) = world.draw_frame(&self.queue, &mut encoder, target, &view) {
+            session.note(self.size, || crate::notes::Scene::flight(&view));
+            if let Some(mut pass) = self.draw_view(world, &mut encoder, target, &view) {
                 self.hud
                     .draw_on(&self.queue, &mut pass, session, &self.metrics, self.size);
             }
@@ -219,6 +241,9 @@ pub(super) fn play(test: bool) -> Result<(), Error> {
     let mut active = None;
     let mut loading = Some(renderer.depart(session.settings)?);
     let mut workshop = (!test).then(|| renderer.prepare_workshop());
+    if !test {
+        renderer.hud.workshop_labels(settings)?;
+    }
     let mut entered = None;
     let mut controls = Controls::default();
     let mut fullscreen = false;
@@ -234,8 +259,18 @@ pub(super) fn play(test: bool) -> Result<(), Error> {
     let mut last_input = previous;
     let mut rendered = 0_u64;
     let mut intervals = [Duration::ZERO; 120];
+    let mut pacing = pacing::Pacing::default();
+    let adaptive = std::env::var_os("TT_PACING").as_deref() != Some("0".as_ref());
 
     'game: loop {
+        // Between frames, before reading events or sampling either device.
+        // No drawable is held and the previous submission can keep running.
+        if focused && loading.is_none() && (session.menu.is_none() || entered.is_some()) {
+            let delay = pacing.remaining_ms(previous.elapsed());
+            if delay > 0 {
+                sdl3::timer::delay(delay);
+            }
+        }
         let old = session.settings;
         let mut click = 0;
         let mut slider_x = None;
@@ -319,7 +354,10 @@ pub(super) fn play(test: bool) -> Result<(), Error> {
                     repeat: false,
                     ..
                 } if focused => {
-                    if k == Keycode::F {
+                    if k == Keycode::M && session.recording.active() {
+                        session.recording.toggle_mic();
+                        dirty = true;
+                    } else if k == Keycode::F {
                         session.settings.fullscreen = !session.settings.fullscreen;
                         dirty = true;
                     } else {
@@ -332,6 +370,7 @@ pub(super) fn play(test: bool) -> Result<(), Error> {
                 _ => {}
             }
         }
+        session.recording.poll();
         // The title is rasterized once. Animate only three small sprites.
         // Keep pumping Cocoa events. Never integrate time spent loading.
         if let Some(task) = loading.take() {
@@ -345,6 +384,7 @@ pub(super) fn play(test: bool) -> Result<(), Error> {
                     renderer.loading(
                         &output.texture.create_view(&Default::default()),
                         start.elapsed(),
+                        &session,
                     );
                     renderer.queue.present(output);
                     dirty = false;
@@ -353,10 +393,15 @@ pub(super) fn play(test: bool) -> Result<(), Error> {
                 sdl3::timer::delay(6);
                 continue;
             }
-            active = Some(task.finish());
+            let world = task.finish();
             if let Some(job) = workshop.take() {
-                renderer.workshop = Some(job.finish());
+                let mut bench = job.finish();
+                bench.prepare(&world, &renderer.queue);
+                renderer.workshop = Some(bench);
             }
+            active = Some(world);
+            renderer.metrics = Metrics::default();
+            pacing = pacing::Pacing::default();
             controls.reset();
             previous = Instant::now();
             start = previous;
@@ -392,6 +437,13 @@ pub(super) fn play(test: bool) -> Result<(), Error> {
         }
         if let Some(db) = &mut store {
             db.flush();
+        }
+        if let Some(menu) = &mut session.menu {
+            let status = session.recording.status();
+            if menu.recording != status {
+                menu.recording = status;
+                dirty = true;
+            }
         }
         let paused = session.menu.is_some();
         controls.orbit = session
@@ -447,11 +499,14 @@ pub(super) fn play(test: bool) -> Result<(), Error> {
             surface.configure(&renderer.device, &config);
             world.resize(&renderer.device, width, height);
             renderer.size = [width, height];
+            pacing = pacing::Pacing::default();
         }
+        let requested = Instant::now();
         let Some(output) = acquire(&mut surface, &instance, &window, &renderer.device, &config)?
         else {
             continue;
         };
+        let acquired = requested.elapsed();
         // Surface acquisition can wait for vsync. Sample the freshest USB
         // report afterwards so motion never pays an extra display interval.
         let pad = if connected && !paused && focused && !test {
@@ -481,6 +536,9 @@ pub(super) fn play(test: bool) -> Result<(), Error> {
         let now = Instant::now();
         let interval = now.duration_since(previous);
         previous = now;
+        if adaptive && (!paused || moving) && !resumed {
+            pacing.observe(interval, acquired);
+        }
         if test
             && rendered >= 60
             && let Some(slot) = intervals.get_mut(usize::try_from(rendered - 60)?)
@@ -494,9 +552,12 @@ pub(super) fn play(test: bool) -> Result<(), Error> {
         } else {
             interval
         };
-        let measure = !paused && session.settings.debug;
+        let measure = (!paused || moving) && session.settings.debug;
         if measure {
-            renderer.metrics.begin(dt, pad.map(|p| p.sampled_at));
+            renderer.metrics.begin(
+                if moving { interval } else { dt },
+                pad.map(|p| p.sampled_at),
+            );
         }
         if let (Some(x), Some(menu)) = (slider_x, &session.menu) {
             menu.drag(&mut session.settings, x);
@@ -522,6 +583,7 @@ pub(super) fn play(test: bool) -> Result<(), Error> {
             db.update(s);
         }
         if s.place() != world.place() {
+            session.note(renderer.size, || crate::notes::Scene::Loading);
             devices.silence();
             // Release the old map before allocating the new light fields.
             active = None;
@@ -531,6 +593,7 @@ pub(super) fn play(test: bool) -> Result<(), Error> {
             renderer.loading(
                 &output.texture.create_view(&Default::default()),
                 Duration::ZERO,
+                &session,
             );
             renderer.queue.present(output);
             previous = start;
@@ -558,7 +621,13 @@ pub(super) fn play(test: bool) -> Result<(), Error> {
         }
         // This camera uses wall time. Neither physics nor Rune needs to tick
         // during the move. Other menu pages sleep until the next input.
-        if session.menu.as_ref().is_some_and(|m| m.page.in_workshop()) {
+        let bench = session.menu.as_ref().is_some_and(|m| m.page.in_workshop());
+        if bench != entered.is_some() {
+            // Start a fresh window so bench timing never includes a flight or a pause.
+            renderer.metrics = Metrics::default();
+            pacing = pacing::Pacing::default();
+        }
+        if bench {
             renderer.workshop_time = now
                 .duration_since(*entered.get_or_insert(now))
                 .as_secs_f32();
@@ -596,7 +665,7 @@ pub(super) fn play(test: bool) -> Result<(), Error> {
         if feedback.is_some() {
             devices.sound(session.audio_mix());
         }
-        if measure {
+        if measure && bench == moving {
             renderer.metrics.submitted(&renderer.queue);
         }
         renderer.queue.present(output);

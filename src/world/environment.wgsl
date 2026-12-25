@@ -121,3 +121,54 @@ fn radiance(p:vec3f,r:vec3f,rough:f32) -> vec3f {
     }
     return sum.rgb+(1.-sum.w)*textureSampleLevel(local_env,linear_filter,r,0,lod).rgb;
 }
+
+@group(0) @binding(3) var airframes:texture_3d<f32>;
+
+// Only rays inside the angular extent of the nearby aircraft visit its
+// volume. The broadest lobes already integrate it down to the probe colour.
+fn airframe_reflection(p:vec3f,r:vec3f,rough:f32,background:vec3f)->vec3f{
+    if choices().x!=0u || flight.mirror.w==0. || rough>=0.36 {return background;}
+    let delta=flight.body[3].xyz-p;
+    let radius=flight.mirror.x;
+    let along=dot(delta,r);
+    let miss=delta-r*along;
+    let cone=rough*rough*along/radius;
+    if along<0. || along>radius*72. || dot(miss,miss)>radius*radius || cone>1.3 {
+        return background;
+    }
+
+    // Measure t from closest approach, in cell units. This keeps the ray
+    // stable even for a tiny guarded quad at the edge of a large window.
+    let basis=mat3x3f(flight.body[0].xyz,flight.body[1].xyz,flight.body[2].xyz);
+    let size=vec3f(textureDimensions(airframes));
+    let box=vec3f(size.xy,size.x*0.5);
+    let origin=box*vec3f(0.5,0.5,0.375)-(miss*basis)*flight.mirror.y;
+    let dir=r*basis;
+    let inv=1./select(dir,vec3f(1e-6),abs(dir)<vec3f(1e-6));
+    let lo=-origin*inv;
+    let hi=(box-origin)*inv;
+    let a=min(lo,hi);
+    let b=max(lo,hi);
+    var t=max(max(a.x,a.y),max(a.z,-along*flight.mirror.y))+0.001;
+    let end=min(b.x,min(b.y,b.z));
+    var ink=vec4f(0.);
+    let offset=vec3f(0.,0.,flight.mirror.z);
+    let texel=1./size;
+    // One trilinear lookup integrates all eight neighbours. Keep the taps
+    // inside this aircraft's slab, including across grazing silhouettes.
+    for(var i=0u;i<62u;i++){
+        if t>=end {break;}
+        let at=clamp(origin+dir*t,vec3f(0.5),box-0.5);
+        let sample=textureSampleLevel(airframes,linear_filter,(at+offset)*texel,0.);
+        let opacity=saturate(0.93-1.85*sample.a);
+        ink+=vec4f(sample.rgb*sample.rgb,1.)*((1.-ink.w)*opacity);
+        if ink.w>0.969 {break;}
+        // Convert the distance above the occupancy range to a conservative
+        // Euclidean skip. Subtract the boundary uncertainty on all axes.
+        t+=max(0.875,(255.*sample.a-136.)*0.144337);
+    }
+    if ink.w<0.005 {return background;}
+    let light=flight.ambient.rgb*0.68+flight.key.rgb*(0.62*visibility(flight.body[3].xyz));
+    let weight=(1.-smoothstep(0.08,1.3,cone))*(1.-smoothstep(48.,72.,along/radius));
+    return background+(ink.rgb*light-background*ink.a)*(weight*(1.-smoothstep(0.27,0.36,rough)));
+}

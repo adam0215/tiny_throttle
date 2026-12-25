@@ -3,6 +3,7 @@
 mod cargo;
 mod utility;
 use super::*;
+use crate::world::foliage::Habit;
 use crate::world::mesh::asset;
 
 // The rail shop follows the original track, the foundry follows the newer
@@ -512,7 +513,8 @@ fn windbreak(s: &mut Scene, at: Vec3, h: f32, angle: f32) {
         );
         if j == 0 {
             let size = vec3(1.871, 1.497, 1.164) * h * 0.331;
-            s.batch.crown(
+            s.batch.foliage(
+                Habit::Shrub,
                 p + Vec3::Z * size.z * 0.483,
                 size,
                 weathered(MOSS, 1.04 + 0.221 * light),
@@ -556,8 +558,12 @@ fn windbreak(s: &mut Scene, at: Vec3, h: f32, angle: f32) {
             } else {
                 [0.566, 0.412, 0.173, 22.]
             };
-            s.batch
-                .crown(branch, size, weathered(tint, 1.01 + phase.cos() * 0.176));
+            s.batch.foliage(
+                Habit::Birch,
+                branch,
+                size,
+                weathered(tint, 1.01 + phase.cos() * 0.176),
+            );
         }
     }
 }

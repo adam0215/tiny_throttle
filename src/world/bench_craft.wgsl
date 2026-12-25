@@ -1,9 +1,16 @@
 // The workshop has its own fragment entry so macro lighting and material
 // samples disappear from the flight and Studio pipelines.
-@fragment fn bench_finish(s: Surface) -> @location(0) vec4f {
-    let m=aircraft_coating(s,true);
-    return bench_material(s,m.n,m.v,m.base,m.kind,m.soft,m.metal,m.opacity);
+struct ParkedSample {
+    @location(0) color:vec4f,
+    @location(1) depth:f32,
 }
+fn coating(s:Surface)->ParkedSample {
+    let m=aircraft_coating(s,true);
+    let coat=bench_material(s,m.n,m.v,m.base,m.kind,m.soft,m.metal,m.opacity);
+    return ParkedSample(coat,s.clip.z);
+}
+@fragment fn bench_solid(s:Surface)->ParkedSample {return coating(s);}
+@fragment fn bench_finish(s:Surface)->ParkedSample {return coating(s);}
 
 const BENCH_LAMP=vec3f(0.311,0.057,0.455);
 
@@ -31,14 +38,17 @@ fn bench_visible(p:vec3f,n:vec3f,i:u32)->f32 {
     let blocker=textureLoad(key_shadow,vec2i(uv*vec2f(textureDimensions(key_shadow))),0);
     let spread=select(0.12,0.04,i==1u);
     let width=clamp(spread*(q.z-blocker),0.00052,0.007);
-    var total=0.;
-    for(var k=0u;k<9u;k++) {
-        let t=f32(k);
-        let theta=2.4*t;
-        let offset=vec2f(cos(theta),sin(theta))*sqrt(t/8.)*width;
-        total+=textureSampleCompareLevel(key_shadow,filtering,uv+offset,q.z-0.00091);
-    }
-    return total/9.;
+    let reference_depth=q.z-0.00091;
+    // The hardware comparison already filters four texels at the narrowest
+    // penumbra. Only a separated blocker needs a wider kernel.
+    let centre=textureSampleCompareLevel(key_shadow,filtering,uv,reference_depth);
+    if width<=0.00053 {return centre;}
+    let d=vec2f(0.73,0.26)*width;
+    let e=vec2f(-d.y,d.x);
+    return 0.2*(centre+textureSampleCompareLevel(key_shadow,filtering,uv+d,reference_depth)
+                       +textureSampleCompareLevel(key_shadow,filtering,uv-d,reference_depth)
+                       +textureSampleCompareLevel(key_shadow,filtering,uv+e,reference_depth)
+                       +textureSampleCompareLevel(key_shadow,filtering,uv-e,reference_depth));
 }
 
 // Project a reflected ray onto the open door and the bench. These landmarks

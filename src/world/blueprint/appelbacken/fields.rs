@@ -2,6 +2,8 @@
 //! holding. From the ground, regrowth, exposed earth and the height of the
 //! uncut margin come from the same sample as the field colour.
 use super::*;
+use crate::world::blueprint::planting::offshoot;
+use crate::world::foliage::Habit;
 use glam::{Vec4, vec4};
 
 #[derive(Clone, Copy)]
@@ -13,6 +15,17 @@ enum Crop {
 }
 
 const WINDROW: f32 = 9.76;
+
+impl Crop {
+    fn pitch(self) -> f32 {
+        match self {
+            Self::Hay => WINDROW,
+            Self::Clover => 12.23,
+            Self::Oats => 15.86,
+            Self::Fallow => 11.46,
+        }
+    }
+}
 
 struct Parcel {
     crop: Crop,
@@ -60,12 +73,14 @@ fn holding(p: Vec2, river: f32) -> Option<Parcel> {
         );
     }
     if x > -146. && x < -55. && (3.4..34.).contains(&y) {
-        let v = y + 0.08 * x + 0.9 * (0.109 * x).sin();
+        // The narrow grain field stops short of the oak by the lane.
+        // Bend the headland along the fence rather than cutting a rectangle.
+        let edge = 28.7 + 0.039 * (x + 112.) + 0.71 * (0.14 * x).sin();
         return parcel(
-            Clover,
-            span(y, 4.1, 23. + 0.046 * x),
-            span(x, -129., -59.),
-            v,
+            Oats,
+            span(y, 5.2 + 0.76 * (x * 0.096).sin(), edge),
+            span(x + 0.136 * y, -137., -61.),
+            48. + y - 0.055 * (x + 102.) + 0.41 * (0.087 * x).sin(),
         );
     }
     if (-148.0..17.0).contains(&x) && y > -316. && y < 104. {
@@ -81,6 +96,17 @@ fn holding(p: Vec2, river: f32) -> Option<Parcel> {
     let east = x - river;
     if east.abs() < 12. {
         return None;
+    }
+    // Narrow crofts along the opposite bank, with a grass access lane
+    // between them and the larger fields climbing the far shoulder.
+    if east > 0. && x < 128. - 0.077 * y && (-123.0..132.).contains(&y) {
+        let lip = river + 12.8 + 0.94 * (y * 0.156).cos();
+        let side = span(x, lip, 125.1 - 0.077 * y);
+        let pass = y + 0.17 * (x - 116.) + (0.119 * x).cos();
+        if y < 0. {
+            return parcel(Oats, side, span(pass, -119., -7.), pass + 151.);
+        }
+        return parcel(Clover, side, span(pass, 6., 127.), x + 0.093 * y);
     }
     // Narrow floodplain strips. The lower headland bows out around inlets.
     if x > 40. && east < 0. && y > -113. && y < 43. {
@@ -228,17 +254,27 @@ fn holding(p: Vec2, river: f32) -> Option<Parcel> {
     None
 }
 
-pub(super) fn surface(p: Vec2, river: f32, grass: Vec4, variation: f32, tuft: f32) -> Vec4 {
+// Store the continuous pass number, not a wrapped phase. An eight-metre
+// terrain triangle can cross more than half of a mower's pass.
+pub(in crate::world::blueprint) fn tracks(p: Vec2) -> Option<f32> {
+    let parcel = holding(p, stream(p.y))?;
+    if parcel.margin < 1.65 || woodland::edge(p) > -2. || dirt(p) > 0.21 {
+        return None;
+    }
+    Some(parcel.across / parcel.crop.pitch())
+}
+
+pub(super) fn surface(p: Vec2, river: f32, grass: Vec4, variation: f32, tuft: f32) -> (Vec4, f32) {
     let Some(Parcel {
         crop,
         margin,
         across,
     }) = holding(p, river)
     else {
-        return grass;
+        return (grass, 0.);
     };
     if margin <= -3.4 {
-        return grass;
+        return (grass, 0.);
     }
     // The undisturbed strip alongside a wall is darker than the grazed turf.
     let rough = grass.lerp(
@@ -247,25 +283,25 @@ pub(super) fn surface(p: Vec2, river: f32, grass: Vec4, variation: f32, tuft: f3
     );
     let penetration = smooth((margin + 0.67 + 0.472 * tuft) * 0.64);
     if penetration == 0. {
-        return rough;
+        return (rough, 0.);
     }
-    let (colour, pitch) = match crop {
-        Crop::Hay => (vec4(0.716, 0.589, 0.324, 0.44), WINDROW),
-        Crop::Clover => (vec4(0.327, 0.461, 0.164, 0.728), 12.23),
-        Crop::Oats => (vec4(0.795, 0.628, 0.252, 0.96), 15.86),
-        Crop::Fallow => (vec4(0.473, 0.339, 0.225, 0.173), 11.46),
+    let colour = match crop {
+        Crop::Hay => vec4(0.716, 0.589, 0.324, 0.44),
+        Crop::Clover => vec4(0.327, 0.461, 0.164, 0.728),
+        Crop::Oats => vec4(0.751, 0.604, 0.306, 0.93),
+        Crop::Fallow => vec4(0.473, 0.339, 0.225, 0.173),
     };
     // Two full passes around the field leave a turning strip across the
     // ends. Resolve the 2 m terrain samples as a whole windrow, with damp
     // soil in the compressed tracks and drier blades along the ridges.
-    let distance = (across + 0.347 * variation) / pitch;
+    let distance = (across + 0.347 * variation) / crop.pitch();
     let pass = ((distance - distance.round()) * 2.).abs();
     let turn = smooth((6.83 - margin) / 2.71);
     let edge = (margin - 3.61).abs() * 0.334;
     let line = mix(pass, edge.min(1.), turn);
     let windrow = 1. - smooth(line * 2.64);
     let rut = 1. - smooth((line - 0.683).abs() * 3.27);
-    let light = 0.078 * windrow - 0.065 * rut + 0.068 * variation + 0.011 * tuft;
+    let light = 0.095 * windrow - 0.083 * rut + 0.053 * variation + 0.014 * tuft;
     let finish = colour
         + vec4(
             light,
@@ -273,13 +309,16 @@ pub(super) fn surface(p: Vec2, river: f32, grass: Vec4, variation: f32, tuft: f3
             light * 0.327,
             0.13 * windrow - 0.227 * rut,
         );
+    let mut grain = 0.;
     let cut = match crop {
         Crop::Oats => {
             // The combine stopped part way across. Crop stands in the last
             // rows and runs out several metres before the headland.
             let stubble = vec4(0.641, 0.5, 0.297, 0.382);
-            let standing = smooth((across - 29. + 0.764 * tuft) * 0.19) * (1. - turn);
-            finish.lerp(stubble + Vec4::splat(light), 1. - standing)
+            // A wheel is narrower than a terrain cell. Sample it again
+            // at each shoot and pixel from the same unwrapped pass number.
+            grain = smooth((across - 29. + 0.764 * tuft) * 0.19) * (1. - turn);
+            (stubble + Vec4::splat(light)).lerp(finish, grain)
         }
         Crop::Clover => {
             // Stagger the second cut. The broad lighter swath is regrowth.
@@ -288,7 +327,15 @@ pub(super) fn surface(p: Vec2, river: f32, grass: Vec4, variation: f32, tuft: f3
         }
         Crop::Hay | Crop::Fallow => finish,
     };
-    rough.lerp(cut, penetration)
+    (rough.lerp(cut, penetration), grain * penetration)
+}
+
+// Two wheels straddle the centre of each pass. The shoots and the broad
+// colour visible from above follow exactly the same tramlines.
+fn tramlines(across: f32) -> f32 {
+    let width = Crop::Oats.pitch();
+    let offset = across - (across / width).round() * width;
+    1. - smooth(((offset.abs() - 0.91).abs() - 0.19) / 0.47)
 }
 
 // Snap the baler's discharge point to a cut swath. A bale rests across
@@ -307,7 +354,7 @@ pub(super) fn discharge(p: Vec2, seed: &mut Seed) -> Option<(Vec3, Quat)> {
     let drift = seed.range(-0.49, 0.48);
     let at = p + normal * ((v / WINDROW).round() * WINDROW - v + drift);
     windrow(at)?;
-    if dirt(at) >= 0.22 || woodland::edge(at) > -5. {
+    if dirt(at) >= 0.22 || woodland::edge(at) > -5. || woodland::verge(at) < 0. {
         return None;
     }
     let foot = earth(at.x, at.y);
@@ -361,7 +408,8 @@ pub(super) fn thicket(s: &mut Scene, a: Vec2, b: Vec2) {
         };
         let height = (0.257 + 0.81 * age) * seed.range(0.831, 1.045);
         let salt = seed.range(0.748, 1.183);
-        s.batch.crown(
+        s.batch.foliage(
+            Habit::Shrub,
             foot + Vec3::Z * (height * 0.211),
             vec3(1.38, 1.67, 1.) * height,
             tint(hue, salt),
@@ -370,8 +418,9 @@ pub(super) fn thicket(s: &mut Scene, a: Vec2, b: Vec2) {
             let at = p + side * seed.range(-0.257, 0.428) + tangent * seed.range(-0.42, 0.238);
             let root = earth(at.x, at.y);
             let limb = root + (side * bank * 0.284).extend(height * seed.range(0.517, 0.807));
-            rod(s, root - Vec3::Z * 0.047, limb, 0.039, BARK);
-            s.batch.crown(
+            offshoot(s, root - Vec3::Z * 0.047, limb, 0.039, BARK);
+            s.batch.foliage(
+                Habit::Shrub,
                 limb,
                 vec3(0.987, 0.811, 0.757) * height,
                 tint(hue, salt * 1.093),
@@ -389,6 +438,8 @@ pub(super) fn standing(s: &mut Scene) {
         (128., 2., 47, 46),
         (-61., 136., 58, 31),
         (-118., 132., 47, 38),
+        (-135., 6., 82, 31),
+        (102., -88., 33, 108),
     ] {
         for row in 0..ny {
             for col in 0..nx {
@@ -407,13 +458,12 @@ pub(super) fn standing(s: &mut Scene) {
                 if margin < 5.3 || across < 29. || woodland::edge(p) > -4. || dirt(p) > 0.228 {
                     continue;
                 }
-                let tyre = (across / 15.86 - (across / 15.86).round()).abs();
-                if (tyre - 0.34).abs() < 0.038 {
+                if tramlines(across) > 0.16 {
                     continue;
                 }
                 let edge = smooth((margin - 5.2) * 0.587);
                 let patch = (p.x * 0.282 + p.y * 0.156).cos();
-                let h = seed.range(0.82, 1.0) * edge + 0.147 * patch + 0.204;
+                let h = seed.range(0.58, 0.89) * edge + 0.148 * patch + 0.134;
                 if h < 0.284 {
                     continue;
                 }
@@ -425,7 +475,7 @@ pub(super) fn standing(s: &mut Scene) {
                     .fold(root.z, |z, q| z.min(earth(q.x, q.y).z));
                 let root = root.with_z(low - 0.042);
                 let lean = Quat::from_rotation_y(0.194 + 0.151 * patch);
-                let warm = tint([0.793, 0.645, 0.21, 27.], seed.range(0.814, 1.053));
+                let warm = tint([0.613, 0.511, 0.263, 27.], seed.range(0.711, 1.053));
                 s.batch.tuft(
                     root + lean * Vec3::Z * (h * 0.5),
                     vec3(1.122, 1.064, h),
@@ -445,12 +495,23 @@ mod tests {
     fn baler_runs_along_the_slope_and_stays_out_of_the_drive() {
         let mut scene = Scene::default();
         meadow::build(&mut scene);
+        let size = vec3(1.45, 1.45, 1.31);
+        let mut contacts = scene.fixtures.iter().filter_map(|fixture| {
+            let (origin, span, q, round) = fixture.pose();
+            (round && Vec3::from_array(span).abs_diff_eq(size, 0.0001))
+                .then_some((Vec3::from_array(origin), Quat::from_array(q)))
+        });
         let mut count = 0;
         for part in scene
             .batch
             .surfaces()
-            .filter(|s| s.paint == STRAW && s.size.x == 1.45)
+            .filter(|s| s.paint[3] == STRAW[3] && s.size.abs_diff_eq(size, 0.0001))
         {
+            let (center, q) = contacts
+                .next()
+                .unwrap_or_else(|| unreachable!("missing bale"));
+            assert!(part.center.abs_diff_eq(center, 0.0001));
+            assert!(part.rotation.dot(q).abs() > 0.99999);
             let p = part.center.truncate();
             let axis = part.rotation * Vec3::Z * part.size.z * 0.5;
             assert!(dirt(p) < 0.22, "bale in lane at {p:?}");
@@ -460,12 +521,13 @@ mod tests {
             }
             count += 1;
         }
+        assert!(contacts.next().is_none());
         assert!(count > 37);
     }
 
     #[test]
     fn headland_turns_across_the_swaths_and_the_cart_track_remains_clear() {
-        let sample = |x, y| surface(vec2(x, y), stream(y), vec4(0.43, 0.51, 0.24, 0.928), 0., 0.);
+        let sample = |x, y| surface(vec2(x, y), stream(y), vec4(0.43, 0.51, 0.24, 0.928), 0., 0.).0;
         let head = sample(-3., -48.);
         let stubble = sample(-3., -58.);
         let edge = sample(-3., -44.);

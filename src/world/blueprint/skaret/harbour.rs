@@ -30,17 +30,7 @@ fn jetty(s: &mut Scene, site: Site, len: f32, width: f32, bays: u16) {
 }
 
 fn cleat(s: &mut Scene, site: Site) {
-    for x in [-0.043, 0.043] {
-        site.rod(s, vec3(x, 0., 0.), vec3(x, 0., 0.105), 0.044, IRON);
-    }
-    site.rod(
-        s,
-        vec3(-0.177, 0., 0.105),
-        vec3(0.177, 0., 0.105),
-        0.052,
-        IRON,
-    );
-    site.trim(s, vec3(0., 0., 0.014), vec3(0.21, 0.104, 0.044), ZINC);
+    site.model(s, crate::world::mesh::asset::KNAP_ID, Vec3::ZERO);
 }
 
 fn ladder(s: &mut Scene, site: Site) {
@@ -56,75 +46,18 @@ fn ladder(s: &mut Scene, site: Site) {
     }
 }
 
-/// A bent wooden frame with a mesh of taut lines, a funnel and marker float.
 fn lobster_pot(s: &mut Scene, site: Site) {
-    site.trim(s, vec3(0., 0., 0.055), vec3(0.95, 0.581, 0.11), TAR);
-    for x in [-0.44, 0., 0.44] {
-        for sign in [-1., 1.] {
-            let shoulder = vec3(x, sign * 0.287, 0.273);
-            site.rod(s, shoulder.with_z(0.), shoulder, 0.032, WOOD);
-            site.rod(s, shoulder, vec3(x, sign * 0.143, 0.439), 0.032, WOOD);
-        }
-        site.rod(
-            s,
-            vec3(x, -0.143, 0.439),
-            vec3(x, 0.143, 0.439),
-            0.032,
-            WOOD,
-        );
-    }
-    for y in [-0.287, 0.287] {
-        for z in [0.147, 0.212, 0.279] {
-            site.rod(s, vec3(-0.454, y, z), vec3(0.454, y, z), 0.019, CABLE);
-        }
-    }
-    for y in [-0.144, -0.049, 0.049, 0.144] {
-        site.rod(
-            s,
-            vec3(-0.458, y, 0.436),
-            vec3(0.458, y, 0.436),
-            0.021,
-            CABLE,
-        );
-    }
-    site.rod(
-        s,
-        vec3(-0.457, 0., 0.241),
-        vec3(-0.289, 0., 0.241),
-        0.259,
-        IRON,
-    );
-    site.rod(
-        s,
-        vec3(-0.463, 0., 0.241),
-        vec3(-0.449, 0., 0.241),
-        0.211,
-        CABLE,
-    );
-    s.batch.sphere(
-        site.at(vec3(0.181, 0., 0.535)),
-        vec3(0.291, 0.212, 0.213),
-        BUOY,
-    );
+    site.model(s, crate::world::mesh::asset::TINA_ID, Vec3::ZERO);
 }
 
 fn lifering(s: &mut Scene, site: Site) {
-    let point = |i: u16| {
-        let (sn, cs) = (f32::from(i) * TAU / 16.).sin_cos();
-        vec3(cs * 0.344, 0., sn * 0.344)
-    };
-    for i in 0..16u16 {
-        let a = point(i);
-        let b = point(i + 1);
-        let overhang = (b - a) * 0.11;
-        site.rod(
-            s,
-            a - overhang,
-            b + overhang,
-            0.116,
-            if i % 4 == 0 { SNOW } else { BUOY },
-        );
-    }
+    // The survey records the centre of the ring. Its grab line hangs
+    // slightly below the moulding, so restore the source pivot.
+    site.model(
+        s,
+        crate::world::mesh::asset::KRANS_ID,
+        vec3(0., 0., -0.4309),
+    );
 }
 
 fn painted_row(s: &mut Scene) {
@@ -262,7 +195,13 @@ fn prom(s: &mut Scene) {
     for x in [-59., -20.029, 0., 31.289, 55.589] {
         let station = Site::new(vec3(x, 5.488, 1.8), 0.);
         station.pile(s, Vec3::ZERO, Vec3::Z * 1.396, 0.116, TAR);
+        station.box_at(s, Vec3::Z * 0.009, vec3(0.231, 0.217, 0.018), IRON);
+        station.rod(s, Vec3::Z * 0.018, Vec3::Z * 0.117, 0.138, ZINC);
         for side in [-1., 1.] {
+            for x in [-0.086, 0.086] {
+                let bolt = vec3(x, side * 0.079, 0.018);
+                station.rod(s, bolt, bolt + Vec3::Z * 0.014, 0.027, ZINC);
+            }
             let seat = vec3(side * 0.102, 0.227, 1.343);
             station.rod(s, vec3(0., 0., 1.313), seat, 0.048, ZINC);
             station.rod(s, seat, seat + 0.113 * Vec3::Z, 0.048, ZINC);

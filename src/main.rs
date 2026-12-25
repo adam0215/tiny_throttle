@@ -11,6 +11,8 @@ mod menu;
 #[cfg(feature = "native")]
 mod metrics;
 #[cfg(feature = "native")]
+mod notes;
+#[cfg(feature = "native")]
 mod session;
 #[cfg(feature = "native")]
 use tiny_throttle::world;
@@ -39,6 +41,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some("--gallery") => return rehearsal::locations::gallery(),
         Some("--stability") => return rehearsal::stability::run(),
         Some("--sequence") => return rehearsal::stability::sequence::run(),
+        Some("--review") => return rehearsal::review::run(),
         Some("--workshop") => return rehearsal::workshop(),
         Some("--capture") => return rehearsal::run(false),
         Some("--bake") => return rehearsal::prewarm(),
@@ -48,7 +51,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some("--window-test") => return host::play(true),
         None => return host::play(false),
         Some(_) => {
-            return Err("Use --smoke, --window-test, --gallery [SHOT], --stability [SHOT], --sequence [TRACK], --listen [SHOT], --capture [motion [DRONE]|sticks|wake], --workshop [motion], --bake [quick|final] [AZIMUTH ELEVATION], --profile, --profile-water SHOT or --bench".into());
+            return Err("Use --smoke, --window-test, --gallery [SHOT], --stability [SHOT], --sequence [TRACK], --listen [SHOT], --capture [motion [DRONE]|sticks|wake|reflection|PASS], --workshop [motion|bench|replay], --review FOLDER SECONDS, --bake [quick|final] [AZIMUTH ELEVATION], --profile [PASS], --profile-water SHOT or --bench [PASS]".into());
         }
     }
     smoke().map_err(Into::into)

@@ -5,6 +5,7 @@ use super::{
     super::planting::{Seed, apple},
     *,
 };
+use crate::world::foliage::Habit;
 
 const LEAF: Paint = [0.287, 0.437, 0.178, 22.];
 const RED: Paint = [0.615, 0.207, 0.141, 26.];
@@ -41,13 +42,18 @@ pub(super) fn build(s: &mut Scene) {
             let at = origin + dir * (1.17 * f32::from(i)) + outward * seed.range(-0.2, 0.4);
             let h = seed.range(2.06, 3.04);
             let tint = tint(LEAF, seed.range(0.82, 1.17));
-            s.batch
-                .crown(at + Vec3::Z * h * 0.4, vec3(2.17, 2.01, h), tint);
+            s.batch.foliage(
+                Habit::Shrub,
+                at + Vec3::Z * h * 0.4,
+                vec3(2.17, 2.01, h),
+                tint,
+            );
             if i % 2 == 0 {
                 let height = seed.range(5.5, 9.6);
                 let foot = at + outward * seed.range(2.6, 5.2);
                 let spread = seed.range(3.21, 5.75);
-                s.batch.crown(
+                s.batch.foliage(
+                    Habit::Shrub,
                     foot + Vec3::Z * height * 0.33,
                     vec3(5.88, 5.43, height * 0.7),
                     [0.26, 0.388, 0.187, 22.],
@@ -105,8 +111,12 @@ fn border(s: &mut Scene, start: Vec3, along: Vec3, seed: &mut Seed) {
         let base = start + along * (f32::from(i) * 0.58);
         let h = seed.range(0.65, 1.15);
         let tint = tint(LEAF, seed.range(0.66, 0.91));
-        s.batch
-            .crown(base + Vec3::Z * h * 0.48, vec3(0.95, 0.94, h), tint);
+        s.batch.foliage(
+            Habit::Shrub,
+            base + Vec3::Z * h * 0.48,
+            vec3(0.95, 0.94, h),
+            tint,
+        );
         for _ in 0..4 {
             let tip = base
                 + vec3(
@@ -115,8 +125,12 @@ fn border(s: &mut Scene, start: Vec3, along: Vec3, seed: &mut Seed) {
                     h * seed.range(0.78, 1.04),
                 );
             let d = seed.range(0.11, 0.23);
-            s.batch
-                .crown(tip, vec3(d, d, d * 1.16), [0.937, 0.903, 0.718, 22.]);
+            s.batch.foliage(
+                Habit::Blossom,
+                tip,
+                vec3(d, d, d * 1.16),
+                [0.937, 0.903, 0.718, 22.],
+            );
         }
     }
 }
@@ -133,14 +147,19 @@ fn bed(s: &mut Scene, p: Vec3, seed: &mut Seed) {
         let stem = p + vec3(f32::from(i) * 0.299, seed.range(-0.15, 0.15), 0.416);
         let hue = seed.range(0.91, 1.31);
         let h = seed.range(0.25, 0.61);
-        s.batch.crown(stem, vec3(0.55, 0.54, h), tint(LEAF, hue));
+        s.batch
+            .foliage(Habit::Shrub, stem, vec3(0.55, 0.54, h), tint(LEAF, hue));
         let petals = if i % 3 == 0 {
             [0.959, 0.861, 0.652, 22.]
         } else {
             [0.94, 0.415, 0.32, 22.]
         };
-        s.batch
-            .crown(stem + Vec3::Z * h * 0.43, vec3(0.215, 0.221, 0.191), petals);
+        s.batch.foliage(
+            Habit::Blossom,
+            stem + Vec3::Z * h * 0.43,
+            vec3(0.215, 0.221, 0.191),
+            petals,
+        );
     }
 }
 
@@ -258,10 +277,15 @@ fn summerhouse(s: &mut Scene) {
     s.trim([-0.698, 1.415, 0.608], [0.875, 0.185, 0.178], SAGE);
     for i in -3..=3_i16 {
         let p = vec3(-0.698 + f32::from(i) * 0.133, 1.433, 0.748);
-        s.batch.crown(p, vec3(0.31, 0.34, 0.29), LEAF);
-        let petal = [0.96, 0.32, 0.28, 22.];
         s.batch
-            .crown(p + vec3(0.02, 0.033, 0.108), Vec3::splat(0.14), petal);
+            .foliage(Habit::Shrub, p, vec3(0.31, 0.34, 0.29), LEAF);
+        let petal = [0.96, 0.32, 0.28, 22.];
+        s.batch.foliage(
+            Habit::Blossom,
+            p + vec3(0.02, 0.033, 0.108),
+            Vec3::splat(0.14),
+            petal,
+        );
     }
 }
 

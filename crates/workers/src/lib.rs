@@ -111,3 +111,6 @@ pub fn write_frame(rgba: &[u8]) -> std::io::Result<()> {
     }
     stream.write_all(rgba)
 }
+
+#[cfg(feature = "native")]
+pub mod recording;

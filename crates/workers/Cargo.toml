@@ -10,15 +10,21 @@ workspace = true
 
 [features]
 studio = ["dep:png", "dep:gltf"]
-native = ["dep:rusqlite", "dep:serde", "dep:serde_json", "dep:png", "dep:rusb", "dep:kira", "dep:rapier3d", "dep:gltf"]
+native = [
+    "dep:flate2", "dep:ogg", "dep:opus", "dep:rusqlite", "dep:serde", "dep:serde_json",
+    "dep:png", "dep:rusb", "dep:kira", "dep:rapier3d", "dep:gltf",
+]
 
 [dependencies]
+flate2 = { version = "1.1", optional = true }
+ogg = { version = "0.9", optional = true }
+opus = { version = "0.3.1", optional = true }
 rusb = { version = "0.9", features = ["vendored"], optional = true }
 kira = { version = "0.12", default-features = false, features = ["cpal", "wav", "pcm"], optional = true }
 rapier3d = { version = "0.36", optional = true }
 gltf = { version = "1.4", default-features = false, features = ["utils", "names"], optional = true }
 rusqlite = { version = "0.44", optional = true }
-serde = { version = "1", optional = true }
+serde = { version = "1", features = ["derive"], optional = true }
 serde_json = { version = "1", optional = true }
 png = { version = "0.18", optional = true }
 

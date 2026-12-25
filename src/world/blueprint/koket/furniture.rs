@@ -146,37 +146,15 @@ fn bookcase(s: &mut Scene) {
     for top in [0.18, 0.522, 0.881] {
         s.solid([0., 0.154, top - 0.014], [0.692, 0.305, 0.028], OAK);
     }
-    let ochre = [0.783, 0.645, 0.452, 7.];
-    let poppy = [0.648, 0.379, 0.245, 7.];
-    let indigo = [0.237, 0.269, 0.273, 7.];
-    let paper = [0.921, 0.876, 0.761, 7.];
-    for (x, h, w, d, title) in [
-        (-0.285, 0.299, 0.055, 0.212, indigo),
-        (-0.231, 0.282, 0.047, 0.223, ochre),
-        (-0.185, 0.275, 0.041, 0.201, poppy),
-        (-0.134, 0.298, 0.055, 0.246, paper),
-        (-0.078, 0.246, 0.048, 0.186, SAGE),
-        (-0.032, 0.241, 0.038, 0.191, indigo),
-        (0.006, 0.236, 0.031, 0.186, paper),
-    ] {
-        let y = 0.281 - d;
-        let z = 0.18 + h * 0.5;
-        s.solid([x, y + d * 0.5, z], [w, d, h], title);
-        s.trim(
-            [x, y + d * 0.5, 0.18 + h],
-            [w - 0.008, d - 0.014, 0.001],
-            paper,
-        );
-        for dz in [0.022, h - 0.052, h - 0.041] {
-            s.trim([x, y, 0.18 + dz], [w * 0.98, 0.002, 0.003], BRASS);
-        }
-    }
-    for (i, title) in [poppy, paper, indigo, ochre].into_iter().enumerate() {
-        let z = 0.543 + 0.042 * i as f32;
-        let x = -0.137 + 0.013 * (i as f32 * 2.5).sin();
-        s.solid([x, 0.172, z], [0.301, 0.217, 0.042], title);
-        s.trim([x, 0.178, z], [0.302, 0.202, 0.032], paper);
-    }
+    // The full set has seven upright books and a stack of four.
+    // The origin sits halfway between the extreme cover edges.
+    asset::on_base(
+        s,
+        asset::KOKBOK_ID,
+        vec3(-0.143403, 0.158, 0.18),
+        Vec3::ONE,
+        Quat::IDENTITY,
+    );
     asset::on_base(
         s,
         asset::BASILIKA_ID,

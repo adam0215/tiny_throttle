@@ -7,7 +7,7 @@ struct CraftVertex {
     @location(3) rotor: vec3f,
 }
 
-@group(0) @binding(3) var key_shadow: texture_depth_2d;
+@group(0) @binding(27) var key_shadow: texture_depth_2d;
 
 const KEY = vec3f(0.49,-0.5,0.76);
 
@@ -47,8 +47,7 @@ fn key_visibility(p: vec3f) -> f32 {
     return total/9.;
 }
 
-@vertex
-fn craft(i: CraftVertex) -> Surface {
+fn airframe_pose(i: CraftVertex) -> Surface {
     var p = i.position;
     var n = i.normal;
     var local = i.position;
@@ -75,6 +74,9 @@ fn craft(i: CraftVertex) -> Surface {
     let normal = (flight.body * vec4f(n,0.)).xyz;
     return Surface(flight.vp*world,world.xyz,normal,i.swatch,local,i.normal,0u,vec3f(0.));
 }
+
+@vertex
+fn craft(i: CraftVertex) -> Surface {return airframe_pose(i);}
 
 // Strip lights reflected by a rough surface. The two axes control the
 // extent and softness of the highlight independently.
@@ -226,9 +228,11 @@ fn aircraft_coating(s: Surface,bench: bool)->AircraftCoating {
     return AircraftCoating(n,v,base,kind,soft,metal,opacity,swatch);
 }
 
-@fragment
-fn finish(s: Surface) -> @location(0) vec4f {
-    if round(s.color.w)==7. {
+@fragment fn shell(s:Surface)->@location(0) vec4f {return in_flight(s,false);}
+@fragment fn finish(s:Surface)->@location(0) vec4f {return in_flight(s,true);}
+
+fn in_flight(s:Surface,blended:bool)->vec4f {
+    if blended && round(s.color.w)==7. {
         // Time-averaged coverage of three chords around each annulus.
         return vec4f(display(s.color.rgb*0.86).rgb,rotor_coverage(length(s.local.xy)));
     }
@@ -246,22 +250,41 @@ fn finish(s: Surface) -> @location(0) vec4f {
     let prop=propeller(kind);
     let smoke=kind== -1.;
     let poly=kind== -2. || kind== -4.;
+    let rough=clamp(sqrt(soft),0.12,0.92);
+    let metallic=select(f32(metal),flight.texture.x,swatch);
+    let coat=select(0.,0.74,kind==1. || clear || prop || optic || smoke || poly);
+    let sun=static_shadow(s.point,n,softness());
+    let rgb=shade(s.point,n,v,linear_rgb(base),rough,metallic,coat,
+                  select(0.,0.65,kind==9.),bounce(s.point,n)+electric(s.point),sun);
+    if blended && clear {
+        let film=fresnel(dot(v,n),vec3f(0.12)).x;
+        return vec4f(rgb+flight.ambient.rgb*vec3f(0.02,0.06,0.13),min(0.85,film+0.33*length(rgb)));
+    }
+    return vec4f(rgb,select(1.,opacity,blended));
+}
+
+@fragment
+fn showcase(s: Surface) -> @location(0) vec4f {
+    if round(s.color.w)==7. {
+        // Time-averaged coverage of three chords around each annulus.
+        return vec4f(display(s.color.rgb*0.86).rgb,rotor_coverage(length(s.local.xy)));
+    }
+    let m=aircraft_coating(s,false);
+    let n=m.n;
+    let v=m.v;
+    let base=m.base;
+    let kind=m.kind;
+    let soft=m.soft;
+    let metal=m.metal;
+    let opacity=m.opacity;
+    let clear=kind==5.;
+    let optic=kind==6.;
+    let prop=propeller(kind);
+    let smoke=kind== -1.;
+    let poly=kind== -2. || kind== -4.;
     let r=reflect(-v,n);
     let key=normalize(KEY);
     let edge=normalize(vec3f(-0.74,0.38,0.49));
-    if flight.eye_showcase.w==0. {
-        let rough=clamp(sqrt(soft),0.12,0.92);
-        let metallic=select(f32(metal),flight.texture.x,swatch);
-        let coat=select(0.,0.74,kind==1. || clear || prop || optic || smoke || poly);
-        let sun=static_shadow(s.point,n,softness());
-        let rgb=shade(s.point,n,v,linear_rgb(base),rough,metallic,coat,
-                      select(0.,0.65,kind==9.),bounce(s.point,n)+electric(s.point),sun);
-        if clear {
-            let film=fresnel(dot(v,n),vec3f(0.12)).x;
-            return vec4f(rgb+flight.ambient.rgb*vec3f(0.02,0.06,0.13),min(0.85,film+0.33*length(rgb)));
-        }
-        return vec4f(rgb,opacity);
-    }
     let warm = vec3f(1.,0.87,0.73);
     let cool = vec3f(0.64,0.79,1.);
     let light = strip(r,key,soft)*warm+strip(r,edge,soft)*cool*1.35

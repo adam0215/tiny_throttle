@@ -1,0 +1,189 @@
+#!/usr/bin/env python3
+"""Read a local Tiny Throttle recording without starting the game or uploading audio."""
+import argparse
+import gzip
+import io
+import json
+import math
+import re
+from pathlib import Path
+import subprocess
+import sys
+
+
+ROOT = Path.home() / "Library/Application Support/Tiny Throttle/Recordings"
+
+
+def latest():
+    sessions = (p.parent for p in ROOT.glob("*/timeline.jsonl"))
+    try:
+        return max(sessions, key=lambda p: p.stat().st_mtime_ns)
+    except ValueError:
+        raise ValueError(f"No recordings under {ROOT}") from None
+
+
+def entries(path):
+    with path.open(encoding="utf-8") as file:
+        for line in file:
+            # A writer may still be appending its final line.
+            if line.endswith("\n"):
+                yield json.loads(line)
+
+
+def column(data, n, k):
+    # Independent byte planes of zigzag-coded second differences, see
+    # crates/workers/src/recording/track.rs. All arithmetic wraps at 32 bits.
+    start = n * 4 * k
+    step = value = 0
+    for i in range(start, start + n):
+        code = int.from_bytes(data[i:i + 4 * n:n], "little")
+        step = (step + ((code >> 1) ^ -(code & 1))) & 0xFFFFFFFF
+        value = (value + step) & 0xFFFFFFFF
+        yield value if value < 0x80000000 else value - 0x100000000
+
+
+def pose(folder, block, at):
+    count, width, length = (block[k] for k in ("frames", "columns", "bytes"))
+    if not (1 <= count <= 256 and 15 <= width <= 96 and 0 < length <= 131072):
+        raise ValueError("Invalid motion block")
+    with (folder / "motion.gz").open("rb") as file:
+        file.seek(block["offset"])
+        member = file.read(length)
+    expected = count * width * 4
+    with gzip.GzipFile(fileobj=io.BytesIO(member)) as file:
+        data = file.read(expected + 1)
+    if len(data) != expected:
+        raise ValueError("Invalid motion data")
+    times = list(column(data, count, 0))
+    i = max((i for i, t in enumerate(times) if block["us"] + t <= at), default=0)
+
+    def values(k, n, scale):
+        return [list(column(data, count, c))[i] / scale for c in range(k, k + n)]
+
+    state = block["state"]
+    row = dict(state, us=block["us"] + times[i], position_m=values(1, 3, 10000),
+               velocity_mps=values(4, 3, 1000), orientation_xyzw=values(7, 4, 100000),
+               sticks=values(11, 4, 1000))
+    if "flight" in state["stage"]:
+        if width != 41:
+            raise ValueError("Unexpected flight channels")
+        row.update(eye_m=values(15, 3, 100000), forward=values(18, 3, 100000),
+                   simulation_s=values(31, 1, 10000)[0], rpm=values(32, 4, 1))
+    return row
+
+
+def audible_intervals(log, duration):
+    start = 0.0
+    for edge, seconds in re.findall(r"silence_(start|end): ([.0-9eE+-]+)", log):
+        at = min(duration, max(0.0, float(seconds)))
+        if edge == "start" and at - start >= 0.12:
+            yield start, at
+        start = at if edge == "end" else duration
+    if duration - start >= 0.12:
+        yield start, duration
+
+
+def notes(folder):
+    # Work offline, one short take at a time. This is just a sound index:
+    # room noise can also open an interval. Originals remain untouched.
+    voice = folder / "voice.jsonl"
+    if not voice.is_file():
+        print("No microphone takes")
+        return
+    blocks = (e for e in entries(folder / "timeline.jsonl") if "state" in e)
+    selected = None
+    upcoming = next(blocks, None)
+    count = 0
+    for take in entries(voice):
+        path = folder / f"voice-{take['us']}.opus"
+        if path.name != take["file"]:
+            raise ValueError("Unexpected voice filename")
+        result = subprocess.run(
+            ["ffmpeg", "-nostdin", "-hide_banner", "-nostats", "-f", "ogg", "-i", path,
+             "-af", "silencedetect=noise=-42dB:d=0.65", "-f", "null", "-"],
+            stderr=subprocess.PIPE, text=True, check=True,
+        )
+        duration = take["samples"] / take["hz"]
+        for start, stop in audible_intervals(result.stderr, duration):
+            at = take["us"] + round(start * 1e6)
+            while upcoming and (selected is None or upcoming["us"] <= at):
+                selected, upcoming = upcoming, next(blocks, None)
+            state = pose(folder, selected, at) if selected else {}
+            note = dict(at_s=at / 1e6, file=path.name, offset_s=start, length_s=round(stop - start, 3))
+            note.update((k, state[k]) for k in ("world", "menu", "position_m", "forward") if k in state)
+            print(json.dumps(note, ensure_ascii=False))
+            count += 1
+    if not count:
+        print("No audible intervals over the threshold")
+
+
+def inspect(folder, t):
+    events = entries(folder / "timeline.jsonl")
+    if next(events, {}).get("format") != "tiny-throttle-1":
+        raise ValueError("Unknown or empty recording")
+    selected = previous = end = None
+    frames = 0
+    for event in events:
+        if "end_us" in event:
+            end = event
+            break
+        if t is not None:
+            if event["us"] <= t or selected is None:
+                selected = event
+            else:
+                break
+        else:
+            frames += event["frames"]
+            state = event["state"]
+            if state != previous:
+                print(f'{event["us"]/1e6:10.3f}s  {json.dumps(state, ensure_ascii=False)}')
+                previous = state
+
+    if t is not None:
+        if selected is None or end and t > end["end_us"]:
+            raise ValueError("No motion at this time")
+        result = pose(folder, selected, t)
+    else:
+        print(f'{frames} poses  {end or "Recording in progress or incomplete"}')
+
+    voice = folder / "voice.jsonl"
+    if voice.is_file():
+        for take in entries(voice):
+            start = take["us"]
+            duration = take["samples"] / take["hz"]
+            if t is None:
+                print(f'{start/1e6:10.3f}s  {take["file"]}  {duration:.3f}s  missing={take["missing"]}')
+            elif start <= t < start + duration * 1e6:
+                result["voice"] = dict(take, offset_s=(t - start) / 1e6)
+    if t is not None:
+        print(json.dumps(result, indent=2, ensure_ascii=False), flush=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("folder", nargs="?", type=Path, help="Defaults to the newest local recording")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--at", type=float, help="Inspect a pose at elapsed seconds")
+    mode.add_argument("--notes", action="store_true", help="Find audible intervals and their locations offline with ffmpeg")
+    parser.add_argument("--render", action="store_true", help="Render that camera on Metal")
+    args = parser.parse_args()
+    if args.render and args.at is None:
+        parser.error("--render requires --at SECONDS")
+    if args.at is not None and not (math.isfinite(args.at) and 0 <= args.at <= 1e12):
+        parser.error("Expected elapsed seconds")
+    folder = (args.folder or latest()).expanduser().resolve()
+    print(folder, file=sys.stderr)
+    if args.notes:
+        notes(folder)
+        return
+    inspect(folder, None if args.at is None else round(args.at * 1e6))
+    if args.render:
+        subprocess.run(["cargo", "fly", "--review", folder, str(args.at)],
+                       cwd=Path(__file__).resolve().parents[1], check=True)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, EOFError, ValueError, KeyError, subprocess.CalledProcessError) as error:
+        sys.exit(str(error))

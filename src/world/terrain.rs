@@ -5,7 +5,6 @@ mod backdrop;
 mod region;
 mod training;
 use super::{Place, Uniforms};
-use glam::Vec4;
 use wgpu::{util::DeviceExt, *};
 
 pub(super) struct Terrain {
@@ -46,22 +45,13 @@ impl Terrain {
                 sky: super::sky::key(place, &lights),
             };
         }
-        if place == Place::Blueprint {
-            let sun = Vec4::from_array(lights.sun).truncate();
-            let key = Vec4::from_array(lights.key).truncate();
-            let vertices = training::facets(sun, key, Vec4::from_array(lights.ambient).truncate());
-            let count = u32::try_from(vertices.len()).unwrap_or_default();
-            return Self {
-                buffer: vertex(&vertices),
-                indices: None,
-                count,
-                coarse: count,
-                sky: super::sky::key(place, &lights),
-            };
-        }
-        let mesh = backdrop::Mesh::new(place, lights);
+        let mesh = if place == Place::Blueprint {
+            training::facets(lights)
+        } else {
+            backdrop::Mesh::new(place, lights)
+        };
         let indices = device.create_buffer_init(&util::BufferInitDescriptor {
-            label: Some("Coast and forest triangles"),
+            label: Some("Horizon and forest triangles"),
             contents: bytemuck::cast_slice(&mesh.indices),
             usage: BufferUsages::INDEX,
         });
@@ -88,8 +78,6 @@ impl Terrain {
         if let Some(indices) = &self.indices {
             pass.set_index_buffer(indices.slice(..), IndexFormat::Uint32);
             pass.draw_indexed(0..count, 0, 0..1);
-        } else {
-            pass.draw(0..count, 0..1);
         }
     }
 

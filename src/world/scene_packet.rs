@@ -2,6 +2,7 @@
 //! Terrain, start points and probes belong to the executable. Reject a mixed
 //! generation instead of placing new geometry on a stale height field.
 use super::{Batch, Shape, Surface, asset};
+use crate::world::foliage::Habit;
 use crate::world::{Place, World, blueprint::Scene};
 use bytemuck::{Pod, Zeroable};
 use frottle_flight::{Fixture, Obstacle};
@@ -47,10 +48,11 @@ impl From<Surface> for Painted {
             Shape::Gable => (4, [0; 2]),
             Shape::Crown => (5, [0; 2]),
             Shape::Imported(model, group) => (6, [model, group]),
-            Shape::Leaves => (7, [0; 2]),
+            Shape::Leaves(habit) => (7, [habit as u16, 0]),
             Shape::Needles => (8, [0; 2]),
             Shape::Bough => (9, [0; 2]),
             Shape::Tuft => (10, [0; 2]),
+            Shape::Reed { head } => (11, [u16::from(head), 0]),
         };
         Self {
             pose: Pose {
@@ -76,10 +78,11 @@ impl Painted {
             4 => Shape::Gable,
             5 => Shape::Crown,
             6 if asset::part(model, group).is_some() => Shape::Imported(model, group),
-            7 => Shape::Leaves,
+            7 if group == 0 => Shape::Leaves(*Habit::ALL.get(usize::from(model)).ok_or(INVALID)?),
             8 => Shape::Needles,
             9 => Shape::Bough,
             10 => Shape::Tuft,
+            11 if model <= 1 && group == 0 => Shape::Reed { head: model != 0 },
             _ => return Err(INVALID),
         };
         let [r, g, b, tag] = self.paint;
@@ -99,7 +102,7 @@ impl Painted {
                 shape,
                 Shape::Cylinder
                     | Shape::Crown
-                    | Shape::Leaves
+                    | Shape::Leaves(_)
                     | Shape::Needles
                     | Shape::Bough
                     | Shape::Hex
@@ -115,7 +118,7 @@ impl Painted {
 fn base_revision() -> u64 {
     let mut hash = DefaultHasher::new();
     for place in Place::ALL {
-        hash.write(bytemuck::bytes_of(&place.starts()));
+        hash.write(bytemuck::cast_slice(place.starts()));
         hash.write(bytemuck::bytes_of(&place.probes()));
         if place == Place::Blueprint {
             continue;
@@ -269,6 +272,27 @@ impl World {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn old_leaf_packets_and_authored_growth_habits_decode_without_moving_the_crown()
+    -> Result<(), &'static str> {
+        let mut batch = Batch::default();
+        let size = Vec3::new(1.7, 1.8, 1.3);
+        batch.crown(Vec3::Y, size, [0.2, 0.3, 0.1, 22.]);
+        let mut packet = Painted::from(batch.surfaces().next().ok_or(INVALID)?);
+        assert_eq!((packet.shape, packet.part), (7, [0; 2]));
+        for habit in Habit::ALL {
+            packet.part = [habit as u16, 0];
+            let surface = packet.decode()?;
+            assert_eq!(surface.shape, Shape::Leaves(habit));
+            assert_eq!((surface.center, surface.size), (Vec3::Y, size));
+            assert_eq!(Painted::from(surface).part, packet.part);
+        }
+        packet.part = [u16::MAX, 0];
+        assert!(packet.decode().is_err());
+        Ok(())
+    }
+
     #[test]
     fn scenery_reloads_atomically_across_all_environments() -> Result<(), &'static str> {
         let mut state = Revisions::default();

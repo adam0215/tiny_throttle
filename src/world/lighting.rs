@@ -72,7 +72,7 @@ pub(super) fn layout(device: &Device) -> BindGroupLayout {
     let entries = (0..=21)
         .chain([26])
         .map(|binding| {
-            let depth = matches!(binding, 1 | 3 | 13 | 19);
+            let depth = matches!(binding, 1 | 13 | 19);
             let ty = match binding {
                 0 | 18 | 21 => BindingType::Buffer {
                     ty: BufferBindingType::Uniform,
@@ -93,7 +93,7 @@ pub(super) fn layout(device: &Device) -> BindGroupLayout {
                         TextureSampleType::Float { filterable: true }
                     },
                     view_dimension: match binding {
-                        5 | 6 | 16 => View::D3,
+                        3 | 5 | 6 | 15 | 16 => View::D3,
                         8 | 20 => View::D2Array,
                         10 => View::CubeArray,
                         11 => View::Cube,
@@ -106,7 +106,7 @@ pub(super) fn layout(device: &Device) -> BindGroupLayout {
                 binding,
                 ty,
                 // Spray samples the sun atlas once per vertex before blending.
-                visibility: if matches!(binding, 0..=2 | 4..=7 | 16 | 17 | 20 | 26) {
+                visibility: if matches!(binding, 0..=2 | 4..=7 | 15..=17 | 20 | 26) {
                     ShaderStages::VERTEX_FRAGMENT
                 } else {
                     ShaderStages::FRAGMENT
@@ -123,6 +123,7 @@ pub(super) fn layout(device: &Device) -> BindGroupLayout {
 
 pub(super) struct Maps {
     pub layout: BindGroupLayout,
+    pub airframes: TextureView,
     pub uniform: Buffer,
     pub key: TextureView,
     pub silhouette: TextureView,
@@ -330,7 +331,11 @@ impl Maps {
             // a receiver on locations without a large level surface.
             self.tiles.clone()
         };
-        let mirrors = self.water.as_ref().map_or(&floor_sun, |water| &water.image);
+        // The training floor and the mirrored water planes are exclusive.
+        let plane_light = self
+            .water
+            .as_ref()
+            .map_or(&self.tiles, |water| &water.image);
         let Transport {
             gi,
             bent,
@@ -371,7 +376,7 @@ impl Maps {
             self.uniform.as_entire_binding(),
             T(&shadows),
             S(&pcf),
-            T(&self.key),
+            T(&self.airframes),
             S(&linear),
             T(gi),
             T(bent),
@@ -380,13 +385,10 @@ impl Maps {
             S(&tiled),
             T(&probes),
             T(sky),
-            T(mirrors),
+            T(plane_light),
             T(&self.silhouette),
             T(&floor_sun),
-            T(self
-                .haze
-                .as_ref()
-                .map_or(&self.tiles, |volume| &volume.light)),
+            T(self.haze.as_ref().map_or(gi, |volume| &volume.light)),
             T(bricks),
             T(charts),
             clusters.as_entire_binding(),

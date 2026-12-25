@@ -150,8 +150,9 @@ impl Preview {
     }
 
     pub(crate) fn go_to_start(&mut self, index: usize) -> Result<(), String> {
-        if index >= self.settings.place.starts().len() {
-            return Err("Expected a launch point from 1 to 3".into());
+        let count = self.settings.place.starts().len();
+        if index >= count {
+            return Err(format!("Expected a launch point from 1 to {count}"));
         }
         if self.subject() != Subject::World {
             self.switch(Workspace::World, self.sample);
@@ -192,7 +193,7 @@ impl Preview {
         let eye = route(self.settings.place, self.launch, t);
         let ahead = route(self.settings.place, self.launch, t + 0.018) - eye;
         let elevation = -ahead.z.atan2(ahead.truncate().length());
-        self.point(eye, PI, elevation);
+        self.point(eye, PI + ahead.y.atan2(ahead.x), elevation);
     }
 
     pub(crate) fn add_at(&mut self, ground: Vec3) -> Result<(), String> {
@@ -225,14 +226,20 @@ impl Preview {
 pub(super) const LENGTH: f32 = 12.;
 
 fn route(place: Place, launch: usize, progress: f32) -> Vec3 {
+    if place == Place::Appelbacken
+        && launch == 3
+        && let Some(path) = tiny_throttle::world::orchard_line("ride")
+    {
+        return path(1. - progress);
+    }
     let start = place.starts().get(launch).copied().unwrap_or_default();
     let [x, y, z] = start;
-    let stops = match place {
-        Place::Blueprint => [64., 26., 30.],
-        Place::Varvet => [117., 86., 106.],
-        Place::Appelbacken => [40., -1., 14.],
-        Place::Koket => [3.5, 3.42, 3.4],
-        Place::Skaret => [76., 80., 71.],
+    let stops: &[f32] = match place {
+        Place::Blueprint => &[64., 26., 30.],
+        Place::Varvet => &[117., 86., 106., -102.],
+        Place::Appelbacken => &[40., -1., 14., x, 107.],
+        Place::Koket => &[3.5, 3.42, 3.4],
+        Place::Skaret => &[76., 80., 71.],
     };
     let end = stops.get(launch).copied().unwrap_or(x);
     let at = x + (end - x) * progress;

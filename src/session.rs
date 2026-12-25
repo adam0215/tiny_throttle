@@ -16,6 +16,7 @@ pub(crate) const RESPAWN_SECONDS: f32 = 3.;
 
 pub(crate) struct Session {
     pub settings: Settings,
+    pub recording: frottle_workers::recording::Recorder<crate::notes::Frame<&'static str>>,
     pub menu: Option<Menu>,
     pub started: bool,
     pub quad: Quad,
@@ -56,6 +57,7 @@ impl Session {
         let quad = spawn(settings);
         Self {
             settings,
+            recording: Default::default(),
             menu: Some(Menu::default()),
             started: false,
             quad,
@@ -229,8 +231,13 @@ impl Session {
                     self.menu = None;
                     self.started = true;
                 }
+                Action::ToggleRecording => self.recording.toggle(),
+                Action::ToggleMic => self.recording.toggle_mic(),
                 Action::Quit => return false,
                 Action::Stay => {}
+            }
+            if let Some(menu) = &mut self.menu {
+                menu.recording = self.recording.status();
             }
             return true;
         }

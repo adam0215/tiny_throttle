@@ -1,60 +1,90 @@
-//! Low resolution light integrals along view rays. Four distance intervals
-//! retain nearby occlusion without a depth resolve or a previous frame.
-use super::{
-    Place, View,
-    environment::{Capture, group},
-    pipeline, texture,
-};
+//! View-aligned air light. One invocation integrates one direction and
+//! stores its colour and transmittance at logarithmic distances. No depth
+//! readback or camera history, including on a cut or rewind.
+use super::{Place, View, environment::Capture, extent};
 use glam::Vec3;
 use wgpu::*;
 
+const SIZE: [u32; 3] = [240, 136, 20];
+
 pub(super) struct Haze {
     pub light: TextureView,
-    pass: RenderPipeline,
+    pass: ComputePipeline,
     group: BindGroup,
 }
 
 impl Haze {
+    pub(super) fn parameters(place: Place, [width, height]: [f32; 2]) -> [f32; 4] {
+        let [scale, stops] = if place == Place::Koket {
+            [4., 8.]
+        } else {
+            [1., 10.]
+        };
+        let [_, _, slices] = SIZE;
+        [1. / width, 1. / height, scale, (slices - 1) as f32 / stops]
+    }
+
     pub(super) fn new(info: &Capture<'_>, uniform: &Buffer) -> Self {
         let d = info.device;
-        let format = TextureFormat::Rgba16Float;
-        let light = texture(d, 384, 216, format, 1, TextureUsages::TEXTURE_BINDING);
-        let pass = pipeline(
-            d,
-            info.shader,
-            "reduce",
-            Some(("shaft_field", format)),
-            None,
-        );
-        let group = group(
-            d,
-            &pass,
-            &[
-                (0, uniform.as_entire_binding()),
-                (1, BindingResource::TextureView(info.atlas)),
-                (2, BindingResource::Sampler(info.comparison)),
-            ],
-        );
+        let light = d
+            .create_texture(&TextureDescriptor {
+                label: Some("Integrated air light"),
+                size: extent(SIZE),
+                dimension: TextureDimension::D3,
+                format: TextureFormat::Rgba16Float,
+                mip_level_count: 1,
+                sample_count: 1,
+                usage: TextureUsages::STORAGE_BINDING | TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+                texture_binding_view_dimension: None,
+            })
+            .create_view(&Default::default());
+        let pass = d.create_compute_pipeline(&ComputePipelineDescriptor {
+            label: Some("Light along the camera rays"),
+            layout: None,
+            module: info.shader,
+            entry_point: Some("shaft_field"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        let resources = [
+            (0, uniform.as_entire_binding()),
+            (1, BindingResource::TextureView(info.atlas)),
+            (2, BindingResource::Sampler(info.comparison)),
+            (28, BindingResource::TextureView(&light)),
+        ];
+        let group = d.create_bind_group(&BindGroupDescriptor {
+            label: Some("Atmosphere and shadow atlas"),
+            layout: &pass.get_bind_group_layout(0),
+            entries: &resources.map(|(binding, resource)| BindGroupEntry { binding, resource }),
+        });
         Self { light, pass, group }
     }
 
     pub(super) fn render(&self, encoder: &mut CommandEncoder) {
-        let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
-            label: Some("Window light and airborne dust"),
-            color_attachments: &[Some(RenderPassColorAttachment {
-                view: &self.light,
-                resolve_target: None,
-                depth_slice: None,
-                ops: Operations {
-                    load: LoadOp::Clear(Color::BLACK),
-                    store: StoreOp::Store,
-                },
-            })],
+        let mut pass = encoder.begin_compute_pass(&ComputePassDescriptor {
+            label: Some("Air, sunlight and dust"),
             ..Default::default()
         });
         pass.set_pipeline(&self.pass);
         pass.set_bind_group(0, &self.group, &[]);
-        pass.draw(0..3, 0..1);
+        let [w, h, _] = SIZE;
+        pass.dispatch_workgroups(w.div_ceil(8), h.div_ceil(8), 1);
+    }
+}
+
+#[test]
+fn air_grid_resolves_the_pilot_and_the_far_shore() {
+    let [_, _, z] = SIZE;
+    for (place, near, far) in [(Place::Koket, 0.10, 48.), (Place::Varvet, 0.55, 800.)] {
+        let [dx, dy, scale, rate] = Haze::parameters(place, [2560., 1440.]);
+        assert_eq!([dx * 2560., dy * 1440.], [1., 1.]);
+        let distance = |k: u32| ((k as f32 / rate).exp2() - 1.) / scale;
+        assert!(distance(1) < near && distance(z - 1) > far);
+        for i in 0..z {
+            let slice = (1. + distance(i) * scale).log2() * rate;
+            assert!((slice - i as f32).abs() < 0.0001);
+        }
     }
 }
 

@@ -36,3 +36,23 @@ fn rotor_jet(p:vec3f)->vec3f{
     let pressure=flight.wind.w*axis.z*(1.-smoothstep(0.02,1.04,travel));
     return vec3f(radial,pressure);
 }
+
+// The line already sags in the mesh. Length down the fabric, measured
+// from that curve, pins every fold and seam without a second skin.
+fn linen(p:vec3f,along:vec3f,across:vec3f,st:vec2f)->mat2x3f{
+    let fall=max(0.,st.y);
+    let gust=dot(breeze(p.xy),across.xy);
+    let t=flight.location.y;
+    let phase=vec2f(2.84,5.75)*st.x-vec2f(2.21,4.78)*fall+vec2f(2.23,-3.76)*t;
+    let amp=vec2f(0.013,0.005)*(0.43+2.7*abs(gust));
+    let jet=rotor_jet(p);
+    let rotor=dot(across.xy,jet.xy)*jet.z*(1.-smoothstep(0.19,0.85,length(jet.xy)));
+    let lean=clamp(0.35*gust+dot(amp,sin(phase))+0.173*rotor,-0.092,0.092);
+    let swing=lean*fall;
+    let shift=across*swing+vec3f(0.,0.,0.5*swing*lean);
+    // Transport the normal using the slopes of the two travelling folds.
+    let c=amp*fall*cos(phase);
+    let rise=dot(c,vec2f(2.21,4.78))-lean;
+    let gradient=along*dot(c,vec2f(2.84,5.75))+vec3f(0.,0.,rise);
+    return mat2x3f(shift,gradient);
+}

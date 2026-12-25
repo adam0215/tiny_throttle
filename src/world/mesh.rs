@@ -1,4 +1,5 @@
 //! Shared unit meshes. Every instance stores three affine rows and a material.
+use super::foliage::{Habit, Spread};
 use bytemuck::{Pod, Zeroable};
 
 use frottle_frame::{Bounds, Cluster, Frustum, Panel, Part};
@@ -16,6 +17,8 @@ mod profiles;
 pub(super) mod reflections;
 #[path = "scene_packet.rs"]
 pub(super) mod scene_packet;
+#[cfg(feature = "native")]
+mod subject;
 use wgpu::util::DeviceExt;
 
 const VERTEX: [wgpu::VertexAttribute; 3] =
@@ -129,9 +132,10 @@ enum Shape {
     Crown,
     Bough,
     Tuft,
+    Reed { head: bool },
     Imported(u16, u16),
     // Keep coverage-tested geometry after solid objects for depth rejection.
-    Leaves,
+    Leaves(Habit),
     Needles,
 }
 
@@ -162,7 +166,7 @@ impl Batch {
     pub(super) fn canopies(&self) -> impl Iterator<Item = frottle_flight::Canopy> + '_ {
         self.surfaces().filter_map(|s| {
             let density = match s.shape {
-                Shape::Leaves => 0.18,
+                Shape::Leaves(_) => 0.18,
                 Shape::Needles => 0.26,
                 Shape::Block
                 | Shape::Cylinder
@@ -172,6 +176,7 @@ impl Batch {
                 | Shape::Crown
                 | Shape::Bough
                 | Shape::Tuft
+                | Shape::Reed { .. }
                 | Shape::Imported(..) => return None,
             };
             frottle_flight::Canopy::new(s.center.into(), s.size.into(), s.rotation.into(), density)
@@ -228,11 +233,15 @@ impl Batch {
 
     pub(super) fn crown(&mut self, center: Vec3, size: Vec3, paint: [f32; 4]) {
         let shape = if paint[3] == 22. {
-            Shape::Leaves
+            Shape::Leaves(Habit::Broadleaf)
         } else {
             Shape::Crown
         };
         self.clump(shape, center, size, paint);
+    }
+
+    pub(super) fn foliage(&mut self, habit: Habit, center: Vec3, size: Vec3, paint: [f32; 4]) {
+        self.clump(Shape::Leaves(habit), center, size, paint);
     }
 
     pub(super) fn conifer(&mut self, center: Vec3, size: Vec3, paint: [f32; 4]) {
@@ -265,11 +274,26 @@ impl Batch {
         });
     }
 
+    pub(super) fn reed(&mut self, root: Vec3, axis: Vec3, paint: [f32; 4], head: bool) {
+        self.add(Surface {
+            center: root + axis * 0.5,
+            size: Vec3::new(0.623, 0.511, axis.length()),
+            rotation: Quat::from_rotation_arc(Vec3::Z, axis.normalize()),
+            paint,
+            cylinder: false,
+            shape: Shape::Reed { head },
+        });
+    }
+
     fn clump(&mut self, shape: Shape, center: Vec3, size: Vec3, paint: [f32; 4]) {
         // Break up silhouettes without requiring one mesh per tree.
         let mut rotation = Quat::from_rotation_z(center.x * 0.671 + center.y * 1.711 + center.z);
-        if matches!(shape, Shape::Leaves | Shape::Needles) {
-            let bend = if shape == Shape::Leaves { 0.498 } else { 0.087 };
+        if matches!(shape, Shape::Leaves(_) | Shape::Needles) {
+            let bend = if matches!(shape, Shape::Leaves(_)) {
+                0.498
+            } else {
+                0.087
+            };
             let lean = bend * (center.y * 0.713 + center.x * 1.879).sin();
             rotation *= Quat::from_rotation_x(lean);
         }
@@ -284,10 +308,14 @@ impl Batch {
     }
 
     pub(super) fn sphere(&mut self, center: Vec3, size: Vec3, paint: [f32; 4]) {
+        self.ellipsoid(center, size, Quat::IDENTITY, paint);
+    }
+
+    pub(super) fn ellipsoid(&mut self, center: Vec3, size: Vec3, rotation: Quat, paint: [f32; 4]) {
         self.add(Surface {
             center,
             size,
-            rotation: Quat::IDENTITY,
+            rotation,
             paint,
             cylinder: false,
             shape: Shape::Sphere,
@@ -296,22 +324,38 @@ impl Batch {
 }
 
 mod airframe;
+mod airframe_volume;
 mod forms;
 pub(super) mod model;
 mod optics;
 #[path = "workshop/props.rs"]
 pub(super) mod props;
 mod rotor;
+mod silhouette;
 mod whoop;
 pub use model::Model;
 
 impl Surface {
+    pub(super) fn imported(self) -> Option<(u16, u16)> {
+        let Shape::Imported(model, group) = self.shape else {
+            return None;
+        };
+        Some((model, group))
+    }
+
     pub(super) fn is_tuft(self) -> bool {
-        self.shape == Shape::Tuft
+        matches!(self.shape, Shape::Tuft | Shape::Reed { .. })
+    }
+
+    pub(super) fn reed_head(self) -> Option<bool> {
+        let Shape::Reed { head } = self.shape else {
+            return None;
+        };
+        Some(head)
     }
 
     fn is_foliage(self) -> bool {
-        matches!(self.shape, Shape::Leaves | Shape::Needles)
+        matches!(self.shape, Shape::Leaves(_) | Shape::Needles)
     }
 
     fn deck(self, place: super::Place) -> bool {
@@ -338,7 +382,7 @@ impl Surface {
     }
 
     pub(super) fn is_broadleaf(self) -> bool {
-        self.shape == Shape::Leaves
+        matches!(self.shape, Shape::Leaves(_))
     }
 
     /// One attachment per boat, in the same frame and scale as the mast's
@@ -478,10 +522,10 @@ impl Surface {
             Shape::Bough => width * 48.,
             Shape::Hex => width * 125.,
             Shape::Sphere => profiles::detail_range(z, profiles::SPHERE_SIDES),
-            Shape::Gable | Shape::Tuft => 0.,
+            Shape::Gable | Shape::Tuft | Shape::Reed { .. } => 0.,
             Shape::Imported(model, group) => asset::detail_range(model, group, self.size, width),
             Shape::Crown => (width * 23.).clamp(12., 100.),
-            Shape::Leaves | Shape::Needles => width * profiles::SPRAY_RANGE,
+            Shape::Leaves(_) | Shape::Needles => width * profiles::SPRAY_RANGE,
         };
         // Keep rails, guy wires and pilings at their original range. Compact
         // parts can retire when two dimensions cover less than a pixel.
@@ -560,6 +604,7 @@ enum Faces {
     Top,
     Sides,
     Card,
+    Sprigs(Spread),
 }
 
 pub(super) type Finishes = [wgpu::RenderPipeline; FINISHES.len()];
@@ -570,7 +615,14 @@ enum Pass {
     General,
     Surface(usize),
     Foliage,
+    Sprigs,
     Pane,
+}
+
+enum StaticView {
+    Probe,
+    Coarse,
+    Sun,
 }
 
 fn family(s: Surface, exposure: Exposure) -> Pass {
@@ -591,12 +643,17 @@ struct Group {
     clusters: Vec<Cluster>,
     parts: Vec<Part<Instance>>,
     levels: [(Range<u32>, i32); 3],
+    canopy_shadow: Option<Range<u32>>,
     factor: f32,
     card: bool,
     visible: Cell<[usize; 3]>,
 }
 
 impl Group {
+    fn camera_only(&self) -> bool {
+        self.card || self.pass == Pass::Sprigs
+    }
+
     fn draw(&self, pass: &mut wgpu::RenderPass<'_>, offset: &mut u32, counts: [usize; 3]) {
         for ((indices, base_vertex), count) in self.levels.iter().zip(counts) {
             if count != 0 {
@@ -733,8 +790,39 @@ impl Geometry {
             } else {
                 Faces::All
             };
+            // Species diverge only at leaf range. The silhouette, probe,
+            // flight contacts and shadow all keep the authored crown.
+            let mut shape = s.shape;
+            if s.is_foliage() {
+                let width = part.detail_m / profiles::SPRAY_RANGE;
+                let spread = Spread::for_span(width);
+                let [detail_m, limit_m] = Spread::ranges(width);
+                // Project the enclosing ellipsoid, then allow for sway.
+                // Rotating a box around a tall tree pulls the topmost
+                // branches into leaf detail several metres too early.
+                let half = Vec3::from_array(
+                    part.payload
+                        .rows
+                        .map(|[x, y, z, _]| Vec3::new(x, y, z).length() * spread.radius() + 0.067),
+                );
+                let bounds =
+                    Bounds::new((s.center - half).to_array(), (s.center + half).to_array())
+                        .unwrap_or_else(|| unreachable!("finite foliage"));
+                instances
+                    .entry((Pass::Sprigs, shape, Faces::Sprigs(spread)))
+                    .or_default()
+                    .push(Part {
+                        bounds,
+                        detail_m,
+                        limit_m,
+                        payload: part.payload,
+                    });
+                if s.is_broadleaf() {
+                    shape = Shape::Leaves(Habit::Broadleaf);
+                }
+            }
             instances
-                .entry((family(s, layer), s.shape, faces))
+                .entry((family(s, layer), shape, faces))
                 .or_default()
                 .push(part);
         }
@@ -758,6 +846,22 @@ impl Geometry {
                             let mut local = profiles::Profiles::default();
                             local.card(450.);
                             return ([(0..0, 0), store(local), (0..0, 0)], 0.);
+                        }
+                        if let Faces::Sprigs(spread) = faces {
+                            let habit = if let Shape::Leaves(habit) = shape {
+                                habit
+                            } else {
+                                Habit::Spruce
+                            };
+                            let mut local = profiles::Profiles::default();
+                            let [shared, sprays] = local.sprigs(habit, spread);
+                            let (full, base) = store(local);
+                            let prefix = full.start..(full.start + shared);
+                            let outer = full.start..(full.start + sprays);
+                            return (
+                                [(full, base), (prefix, base), (outer, base)],
+                                Spread::SUBSET,
+                            );
                         }
                         let [near, mid] = [true, false].map(|near| {
                             let mut local = profiles::Profiles::default();
@@ -811,11 +915,14 @@ impl Geometry {
                 }
                 parts.sort_unstable_by_key(|item| spatial_key(&item.payload));
                 let clusters = Cluster::build(&parts).collect();
+                let canopy_shadow = (pass == Pass::Foliage && faces == Faces::All)
+                    .then(|| profiles.canopy_shadow(&levels[0]));
                 Group {
                     pass,
                     clusters,
                     parts,
                     levels,
+                    canopy_shadow,
                     factor,
                     card: faces == Faces::Card,
                     visible: Cell::new([0; 3]),
@@ -871,12 +978,11 @@ impl Geometry {
         frustum.cover(&self.panels);
     }
 
-    pub(super) fn draw_visible(
+    pub(super) fn draw_opaque(
         &self,
         queue: &wgpu::Queue,
         pass: &mut wgpu::RenderPass<'_>,
         frustum: &Frustum,
-        foliage: &wgpu::RenderPipeline,
         finishes: Option<&Finishes>,
     ) -> Option<(usize, u32)> {
         let mut scratch = self.scratch.borrow_mut();
@@ -921,8 +1027,7 @@ impl Geometry {
                             pass.set_pipeline(p);
                         }
                     }
-                    Pass::Foliage => pass.set_pipeline(foliage),
-                    Pass::Pane => return Some((index, offset)),
+                    Pass::Foliage | Pass::Sprigs | Pass::Pane => return Some((index, offset)),
                 }
                 active = group.pass;
             }
@@ -931,7 +1036,39 @@ impl Geometry {
         None
     }
 
-    // The transparent tail shares the same visibility result and upload.
+    // The opaque prefix and both tails share one visibility result and
+    // upload. The ground and water can bind their own meshes in between.
+    pub(super) fn draw_foliage(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        (first, mut offset): (usize, u32),
+        foliage: &wgpu::RenderPipeline,
+        sprigs: &wgpu::RenderPipeline,
+    ) -> Option<(usize, u32)> {
+        let mut active = None;
+        for (index, group) in self.groups.iter().enumerate().skip(first) {
+            let counts = group.visible.get();
+            if counts == [0, 0, 0] {
+                continue;
+            }
+            if active != Some(group.pass) {
+                let pipeline = match group.pass {
+                    Pass::Foliage => foliage,
+                    Pass::Sprigs => sprigs,
+                    Pass::Pane => return Some((index, offset)),
+                    Pass::General | Pass::Surface(_) => unreachable!("opaque prefix already drawn"),
+                };
+                if active.is_none() {
+                    self.bind(pass, &self.visible);
+                }
+                pass.set_pipeline(pipeline);
+                active = Some(group.pass);
+            }
+            group.draw(pass, &mut offset, counts);
+        }
+        None
+    }
+
     // A convex cabin needs just two winding orders, even during a roll.
     pub(super) fn draw_panes(
         &self,
@@ -949,33 +1086,38 @@ impl Geometry {
         }
     }
 
-    /// The static shadow bake always sees the full resolution profiles.
+    /// Full resolution static reflection probe.
     pub(super) fn draw(&self, pass: &mut wgpu::RenderPass<'_>) {
-        self.draw_all(pass, false);
+        self.draw_all(pass, StaticView::Probe);
     }
 
     /// Omnidirectional captures see all static instances with coarse profiles.
     pub(super) fn draw_coarse(&self, pass: &mut wgpu::RenderPass<'_>) {
-        self.draw_all(pass, true);
+        self.draw_all(pass, StaticView::Coarse);
     }
 
-    fn draw_all(&self, pass: &mut wgpu::RenderPass<'_>, coarse: bool) {
+    pub(super) fn draw_shadow(&self, pass: &mut wgpu::RenderPass<'_>) {
+        self.draw_all(pass, StaticView::Sun);
+    }
+
+    fn draw_all(&self, pass: &mut wgpu::RenderPass<'_>, view: StaticView) {
         if self.groups.is_empty() {
             return;
         }
         self.bind(pass, &self.all);
         let mut offset = 0;
         for group in &self.groups {
-            if group.card {
-                offset += u32::try_from(group.parts.len()).unwrap_or_else(|_| unreachable!());
-                continue;
-            }
-            let counts = if coarse {
-                [0, group.parts.len(), 0]
-            } else {
-                [group.parts.len(), 0, 0]
+            let [(near, base), (mid, reduced), _] = &group.levels;
+            let (indices, base) = match view {
+                StaticView::Probe => (near, base),
+                StaticView::Coarse => (mid, reduced),
+                StaticView::Sun => (group.canopy_shadow.as_ref().unwrap_or(near), base),
             };
-            group.draw(pass, &mut offset, counts);
+            let end = offset + u32::try_from(group.parts.len()).unwrap_or_else(|_| unreachable!());
+            if !group.camera_only() && !indices.is_empty() {
+                pass.draw_indexed(indices.clone(), *base, offset..end);
+            }
+            offset = end;
         }
     }
 }

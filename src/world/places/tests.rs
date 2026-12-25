@@ -10,6 +10,7 @@ fn all_launches_settle_on_the_deck_and_accelerate_into_open_air() {
     for place in Place::ALL.into_iter().filter(|p| *p != Place::Koket) {
         let site = TestSite::for_place(place);
         let course = site.course();
+        assert_eq!(place.starts().len(), place.launch_names().len());
         if place != Place::Blueprint {
             assert!(!course.canopies.is_empty(), "missing foliage in {place:?}");
         }

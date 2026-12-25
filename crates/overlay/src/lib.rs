@@ -52,4 +52,4 @@ extern crate alloc;
 #[cfg(feature = "native")]
 mod panel;
 #[cfg(feature = "native")]
-pub use panel::{Layout, MenuLayer, Panel, Row};
+pub use panel::{Focus, Layout, MenuLayer, Panel, Row};

@@ -74,6 +74,75 @@ pub(super) fn wake(place: Place) -> Result<(View, f32), Error> {
     Ok((view, rpm))
 }
 
+/// Follow both the airframe and its image while changing incidence and
+/// clearance. The quay surface is seven metres above the sea.
+pub(super) fn reflection(place: Place, t: f32) -> Result<View, Error> {
+    use frottle_flight::Drone;
+    use glam::vec3;
+    use std::f32::consts::TAU;
+
+    let phase = TAU * t / 5.;
+    let (sway, lift) = phase.sin_cos();
+    let turn = 0.26 * (phase * 0.5).cos();
+    let (floor, boom, clearance, yaw, fov) = match place {
+        Place::Skaret => (
+            vec3(-59., -9., 0.),
+            vec3(-1.26, -0.75, 0.34),
+            0.204,
+            2.7,
+            0.59,
+        ),
+        Place::Varvet => (
+            vec3(-26.584, 14.11, 7.),
+            vec3(-1.706, -0.645, 0.24),
+            0.214,
+            2.4,
+            0.53,
+        ),
+        Place::Blueprint => (
+            vec3(2.477, 1.131, 0.),
+            vec3(-1.205, -0.01, 0.194),
+            0.16,
+            2.696,
+            0.56,
+        ),
+        Place::Koket => (
+            vec3(1.588, -0.17, 0.925),
+            vec3(-0.738, 0.01, 0.081),
+            0.058,
+            2.21,
+            0.32,
+        ),
+        Place::Appelbacken => {
+            let channel =
+                tiny_throttle::world::orchard_line("willows").ok_or("Missing stream pass")?;
+            let along = (19. + t * 4.2) / 98.;
+            let floor = channel(along).with_z(10.);
+            let boom = (channel(along - 1.42 / 98.) - floor).with_z(0.33);
+            (floor, boom, 0.204, (-boom.y).atan2(-boom.x), 0.65)
+        }
+    };
+    let pan = Mat4::from_rotation_z(turn).transform_vector3(boom);
+    let offset = pan.cross(Vec3::Z).normalize() * (0.86 * clearance * sway);
+    let position = floor + offset + Vec3::Z * (clearance * (1. - 0.195 * lift));
+    let eye = floor + pan + offset * 0.24;
+    let aim = floor + offset * 0.63 + Vec3::Z * (clearance * 0.115);
+    let mut shot = camera(("reflection", eye.into(), aim.into(), fov), t + 4.);
+    shot.body = Mat4::from_translation(position)
+        * Mat4::from_rotation_z(yaw + 0.72 * (phase * 0.5).cos())
+        * Mat4::from_rotation_y(if place == Place::Appelbacken {
+            0.09
+        } else {
+            0.012 * lift
+        })
+        * Mat4::from_rotation_x(0.029 * sway);
+    if place == Place::Koket {
+        shot.drone = Drone::Scout;
+    }
+    shot.rpm = [17_800. + 800. * lift; 4];
+    Ok(shot)
+}
+
 pub(super) fn environment() -> Result<StudioSettings, Error> {
     Ok(StudioSettings {
         mode: StudioSettings::WORLD_ONLY,
@@ -85,6 +154,13 @@ pub(crate) fn gallery() -> Result<(), Error> {
     let settings = environment()?;
     let place = settings.place;
     let requested = std::env::args().nth(2);
+    if let Some(names) = &requested {
+        for name in names.split(',') {
+            if !place.shots().iter().any(|shot| shot.0 == name) {
+                return Err(format!("Unknown view {name:?} for {}", place.name()).into());
+            }
+        }
+    }
     let start = Instant::now();
     let instance = wgpu::Instance::default();
     let adapter = pollster::block_on(instance.request_adapter(&Default::default()))?;
@@ -92,9 +168,11 @@ pub(crate) fn gallery() -> Result<(), Error> {
     let target = target(&r.device);
     let view = target.create_view(&Default::default());
     gpu_ready(&instance, &r.queue, start);
-    let mut frames = 0;
     for &shot in place.shots() {
-        if requested.as_ref().is_some_and(|name| name != shot.0) {
+        if requested
+            .as_ref()
+            .is_some_and(|names| !names.split(',').any(|name| name == shot.0))
+        {
             continue;
         }
         let mut encoder = r.device.create_command_encoder(&Default::default());
@@ -111,10 +189,49 @@ pub(crate) fn gallery() -> Result<(), Error> {
             &target,
             &format!("target/{}-{}.png", place.slug(), shot.0),
         )?;
-        frames += 1;
     }
-    if frames == 0 {
-        return Err(format!("Unknown view {requested:?} for {}", place.name()).into());
+    Ok(())
+}
+
+#[test]
+fn mirror_pass_keeps_both_centres_in_frame() -> Result<(), Error> {
+    for place in Place::ALL {
+        let site = tiny_throttle::world::TestSite::for_place(place);
+        let course = site.course();
+        let mut previous = reflection(place, 0.)?.body;
+        let level = match place {
+            Place::Appelbacken => 10.,
+            Place::Varvet => 7.,
+            Place::Koket => 0.925,
+            Place::Blueprint | Place::Skaret => 0.,
+        };
+        for frame in 0..350u16 {
+            let camera = reflection(place, f32::from(frame) / 70.)?;
+            let position = camera.body.transform_point3(Vec3::ZERO);
+            assert!(position.z > level + camera.drone.ground_height_m());
+            for hub in camera.drone.motor_centres_m() {
+                let start = previous.transform_point3(hub.into());
+                let end = camera.body.transform_point3(hub.into());
+                assert_eq!(
+                    course.clearance(start.into(), end.into(), camera.drone.prop_radius_m()),
+                    1.,
+                    "motor near {place:?} {frame} {end}"
+                );
+            }
+            previous = camera.body;
+            assert_eq!(
+                course.clearance(position.into(), camera.eye.into(), 0.012),
+                1.,
+                "lens at {place:?} {frame}"
+            );
+            for p in [position, position.with_z(2. * level - position.z)] {
+                let ndc = camera.vp.project_point3(p);
+                assert!(
+                    ndc.x.abs() < 0.8 && ndc.y.abs() < 0.8 && ndc.z > 0.,
+                    "{place:?} {frame} {ndc}"
+                );
+            }
+        }
     }
     Ok(())
 }

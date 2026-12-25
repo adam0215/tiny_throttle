@@ -72,16 +72,40 @@ struct Field {
     @location(1) normal_silt:vec4f,
     @location(2) tint:vec4f,
     @location(3) cover:f32,
+    @location(4) tracks:vec4f,
+}
+fn ground_normal(i:GroundVertex)->vec3f{
+    if place_id()!=2. {return i.normal_silt.xyz;}
+    let xy=i.normal_silt.xy;
+    return vec3f(xy,sqrt(saturate(1.-dot(xy,xy))));
 }
 // Match land::packed_soil. Unpack before the rasterizer mixes vertices.
 fn soil_weights(packed:f32)->vec2f{
-    let bits=u32(round(packed*32767.));
-    return vec2f(f32(bits&255u)/255.,f32(bits>>8u)/127.);
+    let bits=u32(round(abs(packed)*32767.));
+    return vec2f(f32(bits&255u)/255.,sign(packed)*f32(bits>>8u)/127.);
 }
 @vertex
 fn relief(i:GroundVertex)->Field{
     let weights=soil_weights(i.normal_silt.w);
-    return Field(flight.vp*vec4f(i.position,1.),i.position,vec4f(i.normal_silt.xyz,weights.x),i.tint,weights.y);
+    let swath=i.normal_silt.z;
+    let tracks=select(vec2f(0.),vec2f(swath*64.,1.),place_id()==2. && swath> -0.999);
+    var p=i.position;
+    var tops=vec2f(0.);
+    if place_id()==2. && weights.y<0. {
+        // Fill in under the tips as their spacing falls below the pixel
+        // footprint. Leave bare soil and wheel hollows between nearby stems.
+        let axis=vec3f(flight.vp[0].y,flight.vp[1].y,flight.vp[2].y);
+        let delta=p-flight.eye_showcase.xyz;
+        let d2=dot(delta,delta)/max(dot(axis,axis),0.012);
+        let amount= -weights.y*smoothstep(37.,211.,d2);
+        let tuft=0.971+0.224*sin(dot(p.xy,vec2f(0.722,0.983))+sin(p.y*1.871-p.x*1.172));
+        let band=sin(dot(p.xy,vec2f(0.486,-0.294))+0.82*tuft);
+        let wind=breeze(p.xy);
+        let gust=dot(wind,flight.sun.xy);
+        p.z+=amount*(0.257+0.098*tuft+0.073*band+0.047*gust+0.218*smoothstep(667.,5078.,d2));
+        tops=vec2f(amount,amount*(0.138*band+gust*0.905));
+    }
+    return Field(flight.vp*vec4f(p,1.),p,vec4f(ground_normal(i),weights.x),i.tint,max(0.,weights.y),vec4f(tracks,tops));
 }
 @vertex
 fn hill_shadow(i:GroundVertex)->@builtin(position) vec4f{
@@ -184,6 +208,24 @@ fn soil(i:Field)->@location(0) vec4f{
     let silt=i.normal_silt.w*saturate(0.78+0.42*variation-0.60*scan.height);
     let deposit=soil_tint(tint,silt);
     var color=deposit*mix(vec3f(1.),scan.tint,0.87)*grain;
+    var ears=0.;
+    var row_light=1.;
+    if place_id()==2. {
+        // Resolve parallel drill rows inside the broad baked swaths. Widen
+        // the paired tracks over a pixel and fade both across plot edges.
+        let u=i.tracks.x/max(0.001,i.tracks.y);
+        let footprint=fwidth(u);
+        let amount=smoothstep(0.42,0.993,i.tracks.y)*(1.-smoothstep(0.044,0.139,footprint));
+        let swath=u+0.006*(detail-0.5)+0.012*(weathering-0.5);
+        let wheel=abs(abs(fract(u+0.5)-0.5)*15.86-0.91+0.107*(detail-0.5));
+        let compressed=1.-smoothstep(0.135,0.605+4.8*footprint,wheel);
+        let ridge=abs(fract(swath*17.)-0.5)-0.25;
+        let depth=clamp(0.54+detail*0.61+0.49*(broad.g-0.32),0.42,1.24);
+        let rows=ridge*depth*(1.-smoothstep(0.008,0.033,footprint));
+        row_light=1.+amount*(rows*0.29-compressed*(0.255+0.168*detail));
+        ears=i.tracks.z;
+        color*=1.+amount*(rows*0.326-compressed*0.207);
+    }
     if coast && lawn<1. && cover<1. {
         // Mineral bands run through the outcrop, continuing around corners.
         // Lichen gathers on dry ledges, leaving the wash zone bare.
@@ -207,6 +249,19 @@ fn soil(i:Field)->@location(0) vec4f{
     }
     let light=flight.key.rgb*(sun*1.72*saturate(dot(n,flight.sun.xyz)));
     var lit=base*(gi+light+reflected_web(p,face,px,py,dist));
+    if place_id()==2. && ears>0. {
+        // Preserve the directional sheen and transmission of standing oats
+        // beyond the last clump. Gusts cross both levels at the same speed.
+        let relief=textureSampleGrad(grain_maps,detail_filter,
+            (p.xy*3.13+p.z*vec2f(0.36,-0.41)+i.tracks.w+0.5)/256.,14,px.xy*0.01223,py.xy*0.01223).r;
+        let flicker=1.+i.tracks.w+0.305*(variation-0.5)+0.47*(scan.height-0.5)+0.498*(relief-0.5);
+        let seed=vec3f(0.296,0.207,0.051)*(flicker*row_light);
+        let forward=saturate(dot(ray,flight.sun.xyz));
+        let back=vec3f(0.65,0.52,0.251)*(forward*forward);
+        let height=saturate(0.57*flight.sun.z+0.23+0.23*dot(face,flight.sun.xyz));
+        let shine=flight.ambient.rgb*vec3f(0.363,0.434,0.478)+flight.key.rgb*sun*(1.68*height+back);
+        lit=mix(lit,seed*shine,0.905*ears);
+    }
     // Resolve the sun on the mineral grains and waxy needles without
     // tracing local probes. Cap the wet lobe for subpixel slopes.
     if cover>0. && sun>0. {
@@ -218,8 +273,16 @@ fn soil(i:Field)->@location(0) vec4f{
         lit+=light*(lobe*f*cover*(1.-lawn));
     }
     if wet>0. {
-        let reflected=textureSampleLevel(dome,linear_filter,reflect(ray,n),0.).rgb;
-        lit=mix(lit,reflected,wet*0.77*fresnel(-dot(n,ray),vec3f(0.037)));
+        // A damp river bank sees the opposite bank under the sky. Mud and
+        // grass break up the water film. Mask back-facing microfacets so
+        // they cannot turn into a continuous white rim at grazing angles.
+        let r=reflect(ray,n);
+        let horizon=smoothstep(-0.02,0.42,r.z);
+        let sky=textureSampleLevel(dome,linear_filter,r,1.+2.*rough).rgb;
+        let reflected=mix(gi*0.24,sky,horizon);
+        let nv=saturate(-dot(n,ray));
+        let sheen=wet*(1.-0.68*lawn)*smoothstep(0.,0.17,nv);
+        lit=mix(lit,reflected,sheen*0.74*fresnel(nv,vec3f(0.037)));
     }
-    return output_light(mist(lit,ray,dist));
+    return output_light(mist(lit,ray,dist,i.clip.xy));
 }

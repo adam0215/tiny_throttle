@@ -6,6 +6,7 @@ laps, cap rails, frames and the tapered collision runs all follow this line.
 from math import cos, sin, tau
 from pathlib import Path
 
+from coast import fit
 from scenery import (
     X, Y, Z, add, beam, bezier, box, cross, cylinder, export, loft, mul, parts,
     plate, proxy, rod, shell, sub, tube, unit,
@@ -122,30 +123,50 @@ def line(a,b,sag,radius,mat=ROPE):
 
 
 def thwarts():
-    hull(4.5, 1.678, 0.31, 0.395, 0., 0.16, 0.086, True)
+    stations = hull(4.5, 1.678, 0.31, 0.395, 0., 0.16, 0.086, True)
     for x,w in [(-1.11,1.12),(-0.15,1.414),(0.936,1.148)]:
         plate(OAK,(x,0,0.324),[(-0.14,-w/2),(0.14,-w/2),(0.14,w/2),(-0.14,w/2)],
               0.052,bevel=0.012,edge=TEAK)
         for sign in (-1,1):
             beam(TEAK,(x,sign*w*0.466,0.096),(x,sign*w*0.48,0.31),0.056,0.088)
+            for dx in (-0.079, 0.079):
+                cylinder(RAIL, (x+dx, sign*w*0.46, 0.354), Z, 0.014, 0.012, 6)
         proxy((x,0.,0.32),(0.279,w,0.06))
     for i in range(-3,4):
         box(TEAK,(0.,0.131*i,0.091),(3.25-0.24*abs(i),0.01,0.013))
     for side in (-1,1):
-        a,b = (1.564,side*0.143,0.407),(-1.039,side*0.417,0.362)
-        rod(OAK,a,b,0.033,9)
-        rod(TEAK,(-0.81,side*0.393,0.367),b,0.041,8)
-        plate(TEAK,(1.186,side*0.183,0.415),
-              [(-0.36,-0.034),(-0.215,-0.083),(0.309,-0.108),(0.387,-0.065),
-               (0.387,0.065),(0.321,0.108),(-0.215,0.083),(-0.36,0.034)],0.034,
-              bevel=0.008,edge=OAK)
+        direction = unit((2.617, -0.273*side, 0.028))
+        across = unit(cross(Z, direction))
+        fit("oar", (-1.044, side*0.417, 0.374), (OAK, TEAK, NAVY),
+            (direction, across, cross(direction, across)))
+        # Copper roves lock the strakes to their ribs. Follow the actual
+        # flared plank edges instead of nailing through an imaginary box.
+        for x, half in stations[4:-4:3]:
+            t = x/2.25
+            sheer = 0.395 + 0.16*(t*t + 0.46*t**3)
+            flare = (max(0., t)**3 - 0.69*max(0., -t)**4) * 1.678
+            for v in (0.25, 0.5, 0.75):
+                y = half*(0.943+0.057*(1.-(1.-v)**2))
+                p = (x-0.088*(1.-v)*flare, (y+0.002)*side, 0.068+(sheer-0.12)*v)
+                cylinder(COPPER, p, Y, 0.009, 0.008, 5)
         ring((-0.41,side*0.839,0.482),Y,0.054,0.012,RAIL,12)
         rod(RAIL,(-0.41,side*0.839,0.421),(-0.41,side*0.839,0.462),0.011,6)
         p = (-0.77,side*0.925,0.202)
         shell(CREAM,p,Z,[(-0.164,0.012),(-0.123,0.077),(0.092,0.077),(0.154,0.025)],10,True)
+        shell(NAVY, p, Z, [(-0.165, 0.), (-0.163, 0.025), (-0.138, 0.061)], 10)
+        shell(NAVY, p, Z, [(0.113, 0.065), (0.152, 0.037), (0.176, 0.023), (0.176, 0.)], 10)
         rod(NAVY,add(p,(0.,0.,0.133)),(-0.81,side*0.795,0.461),0.017,6)
-    for j in range(3):
-        ring((-0.582,0.023,0.109+j*0.031),Z,0.188+0.016*j,0.019,ROPE,14)
+    # One continuous laid line with a loose tail over the bottom boards.
+    coil = [(-0.949, -0.076, 0.121, 0.017), (-0.821, 0.207, 0.129, 0.017)]
+    for j in range(51):
+        a = 0.391*tau-j*tau/15
+        r = 0.214-0.001*j+0.017*cos(2*a)
+        coil.append((-0.582+r*cos(a), 0.021+r*sin(a), 0.117+j*0.0022, 0.017))
+    tube(ROPE, coil, 5)
+    plate(OAK, (1.953, 0., 0.572), [(-0.181, -0.23), (0.218, -0.036),
+          (0.218, 0.036), (-0.181, 0.23)], 0.041, bevel=0.009, edge=TEAK)
+    fit("knap", (1.893, 0., 0.589), (RAIL, NAVY, RAIL),
+        (mul(X, 0.526), mul(Y, 0.526), mul(Z, 0.526)))
     ring((2.196,0.,0.618),Y,0.05,0.014,RAIL,12)
 
 

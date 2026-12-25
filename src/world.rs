@@ -6,6 +6,7 @@ pub use daylight::TimeOfDay;
 mod decals;
 mod drift;
 mod environment;
+mod foliage;
 mod haze;
 mod land;
 mod lighting;
@@ -20,7 +21,7 @@ mod terrain;
 mod water;
 mod workshop;
 pub use settings::{BakeStats, StudioSettings};
-pub use workshop::Workshop;
+pub use workshop::{Camera as BenchCamera, Workshop};
 mod blueprint;
 mod mesh;
 
@@ -35,7 +36,7 @@ use std::cell::Cell;
 use std::f32::consts::TAU;
 use wgpu::util::DeviceExt;
 
-pub use blueprint::{Place, editor};
+pub use blueprint::{Place, editor, orchard_line};
 /// Gallery label, eye and target in metres, vertical field of view in radians.
 pub type Shot = (&'static str, [f32; 3], [f32; 3], f32);
 
@@ -115,6 +116,7 @@ struct Uniforms {
     phase: [f32; 4],
     rpm: [f32; 4],
     prop: [f32; 4],
+    mirror: [f32; 4],
     key: [f32; 4],
     air: [f32; 4],
     switches: [u32; 4],
@@ -130,6 +132,7 @@ struct Uniforms {
     scatter: [f32; 4],
     dust: [f32; 4],
     volume: [f32; 4],
+    atmosphere: [f32; 4],
     skylight: [[f32; 4]; 4],
     wind: [f32; 4],
     ambient: [f32; 4],
@@ -198,8 +201,10 @@ pub struct World {
     stats: BakeStats,
     quality: bake_data::Quality,
     fleet: Fleet,
-    aircraft: wgpu::RenderPipeline,
-    bench_aircraft: wgpu::RenderPipeline,
+    aircraft: [wgpu::RenderPipeline; 2],
+    showcase: wgpu::RenderPipeline,
+    showcase_data: wgpu::BindGroup,
+    bench_aircraft: [wgpu::RenderPipeline; 2],
     cast: wgpu::RenderPipeline,
     key_caster: wgpu::BindGroup,
     key_drone: Cell<Option<Drone>>,
@@ -211,6 +216,7 @@ pub struct World {
     solid: wgpu::RenderPipeline,
     finishes: Option<mesh::Finishes>,
     foliage: wgpu::RenderPipeline,
+    sprigs: wgpu::RenderPipeline,
     panes: [wgpu::RenderPipeline; 2],
     horizon: wgpu::RenderPipeline,
     hills: wgpu::RenderPipeline,
@@ -355,10 +361,13 @@ impl World {
         });
         let hdr = bloom::format(device);
         let pass = |v, f| pipeline(device, &shader, v, Some((f, hdr)), Some(&shared));
-        let aircraft = pass("craft", "finish");
-        let bench_aircraft = pipeline(device, &shader, "craft", Some(("bench_finish", hdr)), None);
+        let aircraft = ["shell", "finish"].map(|entry| pass("craft", entry));
+        let showcase = pipeline(device, &shader, "craft", Some(("showcase", hdr)), None);
+        let bench_aircraft = ["bench_solid", "bench_finish"]
+            .map(|entry| pipeline(device, &shader, "craft", Some((entry, hdr)), None));
         let solid = pass("lit_mesh", "paint");
         let foliage = pass("branch", "foliage");
+        let sprigs = pass("sprig", "leaf");
         let panes = [pass("mesh", "inside_pane"), pass("mesh", "outside_pane")];
         let horizon = pass("screen", "landscape");
         let hills = pass("ridge", "peaks");
@@ -415,7 +424,9 @@ impl World {
                 wgpu::TextureUsages::TEXTURE_BINDING,
             )
         };
+        let fleet = previous.map_or_else(|| Fleet::new(device, queue), |old| old.fleet.clone());
         let mut maps = lighting::Maps {
+            airframes: fleet.reflections.clone(),
             water: None,
             haze: None,
             land: patches.map(|p| p.upload(device)),
@@ -440,6 +451,23 @@ impl World {
             sky: None,
         };
         let report = baked.report;
+        // The studio key light is never sampled during flight. Its small
+        // standalone layout leaves a texture slot for the body-space image.
+        let filter = device.create_sampler(&wgpu::SamplerDescriptor {
+            compare: Some(wgpu::CompareFunction::LessEqual),
+            min_filter: wgpu::FilterMode::Linear,
+            mag_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        let showcase_data = environment::group(
+            device,
+            &showcase,
+            &[
+                (0, maps.uniform.as_entire_binding()),
+                (2, wgpu::BindingResource::Sampler(&filter)),
+                (27, wgpu::BindingResource::TextureView(&maps.key)),
+            ],
+        );
         let (data, transport) = maps.bind(device, queue, lighting, baked, &site);
         let stats = BakeStats {
             elapsed_ms: start.elapsed().as_secs_f32() * 1000.,
@@ -470,8 +498,10 @@ impl World {
             quality,
             settings,
             stats,
-            fleet: Fleet::new(device),
+            fleet,
             aircraft,
+            showcase,
+            showcase_data,
             bench_aircraft,
             cast,
             key_caster,
@@ -484,6 +514,7 @@ impl World {
             solid,
             finishes,
             foliage,
+            sprigs,
             panes,
             hills,
             earth,
@@ -516,7 +547,7 @@ impl World {
         }
         drop(candidate);
         let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
-        let mut next = Self::build(
+        let next = Self::build(
             device,
             queue,
             self.format,
@@ -528,10 +559,12 @@ impl World {
         if let Some(error) = pollster::block_on(scope.pop()) {
             return Err(error.to_string());
         }
-        std::mem::swap(&mut self.fleet, &mut next.fleet);
         *self = next;
         Ok(())
     }
+
+    /// Isolate the moving reflection without removing the aircraft or its shadow.
+    pub const OMIT_AIRFRAME_REFLECTION: u8 = 8;
 
     pub fn set_profile_mask(&mut self, mask: u8) {
         self.profile_mask = mask;
@@ -703,9 +736,10 @@ impl World {
     pub fn reload_models(
         &mut self,
         device: &wgpu::Device,
+        queue: &wgpu::Queue,
         data: &[u8],
     ) -> Result<(), &'static str> {
-        self.fleet.reload(device, data)?;
+        self.fleet.reload(device, queue, data)?;
         self.key_drone.set(None);
         Ok(())
     }
@@ -741,7 +775,7 @@ impl World {
         });
         shadows.set_pipeline(&self.cast);
         shadows.set_bind_group(0, &self.key_caster, &[]);
-        self.craft(drone).draw(&mut shadows, false);
+        self.craft(drone).draw(&mut shadows);
     }
 
     pub fn draw(
@@ -763,9 +797,20 @@ impl World {
         target: &wgpu::TextureView,
         view: &View,
     ) -> Option<wgpu::RenderPass<'a>> {
-        let rotors = self.rotors.get().advance(view.drone, view.time, view.rpm);
-        self.rotors.set(rotors);
-        self.render(queue, encoder, target, view, rotors.phase, None)
+        self.render(queue, encoder, target, view, None, |_| {})
+    }
+
+    /// The host can start the GPU on the maps while the CPU collects the
+    /// visible instances. Both command buffers use this same camera pose.
+    pub fn draw_flight<'a>(
+        &self,
+        queue: &wgpu::Queue,
+        encoder: &'a mut wgpu::CommandEncoder,
+        target: &wgpu::TextureView,
+        view: &View,
+        submit_maps: impl FnOnce(&mut wgpu::CommandEncoder),
+    ) -> Option<wgpu::RenderPass<'a>> {
+        self.render(queue, encoder, target, view, None, submit_maps)
     }
 
     /// The inspector owns the rotor angle and reserves part of the window for Rune.
@@ -778,7 +823,14 @@ impl World {
         phase: f32,
         viewport: [f32; 2],
     ) {
-        drop(self.render(queue, encoder, target, view, [phase; 4], Some(viewport)));
+        drop(self.render(
+            queue,
+            encoder,
+            target,
+            view,
+            Some((phase, viewport)),
+            |_| {},
+        ));
     }
 
     fn render<'a>(
@@ -787,9 +839,16 @@ impl World {
         encoder: &'a mut wgpu::CommandEncoder,
         target: &wgpu::TextureView,
         view: &View,
-        phase: [f32; 4],
-        viewport: Option<[f32; 2]>,
+        preview: Option<(f32, [f32; 2])>,
+        submit_maps: impl FnOnce(&mut wgpu::CommandEncoder),
     ) -> Option<wgpu::RenderPass<'a>> {
+        let (phase, viewport) = if let Some((angle, size)) = preview {
+            ([angle; 4], Some(size))
+        } else {
+            let rotors = self.rotors.get().advance(view.drone, view.time, view.rpm);
+            self.rotors.set(rotors);
+            (rotors.phase, None)
+        };
         let studio = viewport.is_some() && view.showcase;
         let rays = if studio {
             Mat4::IDENTITY
@@ -802,24 +861,20 @@ impl World {
         let mut key = self.lighting.key;
         key[3] *= 1. + 0.77 * cover;
         let mut frustum = view.frustum();
-        let mut volume = self.lighting.volume;
-        let centre = Vec3::from_array(
-            self.lighting
-                .dust
-                .first_chunk::<3>()
-                .copied()
-                .unwrap_or_default(),
-        );
-        let half = Vec3::from_array(volume.first_chunk::<3>().copied().unwrap_or_default());
+        let (dust, extent) = self.site.place.airborne_at(view.eye);
+        let [x, y, z, density] = dust;
+        let centre = Vec3::new(x, y, z);
+        let half = Vec3::from_array(extent);
+        let mut volume = half.extend(0.).to_array();
         let delta = (view.eye - centre).abs() - half;
         volume[3] = (1. - delta.max_element().max(0.) / 42.).clamp(0., 1.);
-        // The dust has finite extent. Avoid the light integral and its
-        // per-pixel lookup on the far side of the hangar or above the coast.
+        // The dust has finite extent. Skip the shadow walk in clear air
+        // while keeping the open sky's height-dependent extinction.
         if view.showcase
             || self.settings.debug != 0
             || self.settings.mode == 1
             || self.profile_mask & 1 == 0
-            || self.lighting.dust[3] == 0.
+            || density == 0.
             || frottle_frame::Bounds::new((centre - half).into(), (centre + half).into())
                 .is_some_and(|bounds| !frustum.intersects(bounds))
         {
@@ -832,10 +887,17 @@ impl World {
             .map_or(-1., |w| w.coverage.weight(view, rays));
         let [[arm_x, arm_y, _], ..] = view.drone.motor_centres_m();
         let craft = self.craft(view.drone);
+        let reflect_aircraft = !view.showcase
+            && self.settings.mode == 0
+            && self.settings.reflection != 0
+            && self.profile_mask & (4 | Self::OMIT_AIRFRAME_REFLECTION) == 4;
         let jet = drift::Jet::from_view(view);
+        let frame = viewport.unwrap_or_else(|| self.dimensions.map(|d| d as f32));
         let uniforms = Uniforms {
             key,
+            dust,
             volume,
+            atmosphere: haze::Haze::parameters(self.site.place, frame),
             vp: view.vp.to_cols_array(),
             rays: rays.to_cols_array(),
             body: view.body.to_cols_array(),
@@ -857,6 +919,7 @@ impl World {
                 arm_y,
             ],
             prop: self.prop(view.drone),
+            mirror: craft.mirror(reflect_aircraft),
             rpm: view.rpm,
             wind: jet.uniform(view.wind),
             splash: view
@@ -877,10 +940,11 @@ impl World {
             });
             shadows.set_pipeline(&self.cast_sun);
             shadows.set_bind_group(0, &self.caster, &[]);
-            craft.draw(&mut shadows, false);
+            craft.draw_silhouette(&mut shadows, 0);
         }
-        if volume[3] > 0.
-            && self.lighting.dust[3] > 0.
+        if !view.showcase
+            && self.settings.mode != 1
+            && self.profile_mask & 3 != 0
             && let Some(haze) = &self.maps.haze
         {
             haze.render(encoder);
@@ -898,7 +962,19 @@ impl World {
                 self.maps.land.as_ref(),
                 view,
                 water_weight,
+                reflect_aircraft.then_some(craft),
             );
+        }
+
+        // Hundreds of visible batches can keep Metal idle while the CPU
+        // encodes the main pass. The maps already have all their inputs.
+        if matches!(
+            self.site.place,
+            Place::Skaret | Place::Varvet | Place::Koket
+        ) && scenery
+            && self.profile_mask == 7
+        {
+            submit_maps(encoder);
         }
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("Opaque scene"),
@@ -920,7 +996,7 @@ impl World {
         }
         // Geometry, ground and vegetation share one conservative visibility
         // mask. A profiling pass without walls must also omit their coverage.
-        let mut glass = None;
+        let mut foliage_or_glass = None;
         if !view.showcase && self.profile_mask & 1 != 0 {
             pass.set_pipeline(&self.solid);
             pass.set_bind_group(0, &self.data, &[]);
@@ -933,32 +1009,40 @@ impl World {
                 self.collisions.draw(&mut pass);
             } else {
                 self.maps.scene.cover(&mut frustum);
-                glass = self.maps.scene.draw_visible(
+                foliage_or_glass = self.maps.scene.draw_opaque(
                     queue,
                     &mut pass,
                     &frustum,
-                    &self.foliage,
                     self.finishes
                         .as_ref()
                         .filter(|_| self.settings.place != Place::Blueprint),
                 );
             }
         }
-        // Infinite plane and sky only shade pixels left uncovered by the scene.
+
+        // Finish the opaque scenery before foliage starts using alpha to
+        // coverage. Metal can then reject hidden samples across the tile.
+        if scenery && self.profile_mask & 2 != 0 {
+            if let Some(land) = &self.maps.land {
+                pass.set_pipeline(&self.earth);
+                pass.set_bind_group(0, &self.data, &[]);
+                land.draw(&mut pass, &frustum);
+            }
+            if water_weight >= 0.
+                && let Some(water) = &self.maps.water
+            {
+                pass.set_pipeline(&self.ocean);
+                pass.set_bind_group(0, &self.data, &[]);
+                water.ocean(&mut pass, view.eye);
+            }
+        }
+        let glass = foliage_or_glass.and_then(|tail| {
+            self.maps
+                .scene
+                .draw_foliage(&mut pass, tail, &self.foliage, &self.sprigs)
+        });
         if self.profile_mask & 2 != 0 {
-            if !view.showcase && self.settings.mode != 1 && self.settings.debug == 0 {
-                if let Some(land) = &self.maps.land {
-                    pass.set_pipeline(&self.earth);
-                    pass.set_bind_group(0, &self.data, &[]);
-                    land.draw(&mut pass, &frustum);
-                }
-                if water_weight >= 0.
-                    && let Some(water) = &self.maps.water
-                {
-                    pass.set_pipeline(&self.ocean);
-                    pass.set_bind_group(0, &self.data, &[]);
-                    water.ocean(&mut pass);
-                }
+            if scenery {
                 if let Some(cover) = &self.cover {
                     pass.set_pipeline(&self.grass);
                     pass.set_bind_group(0, &self.data, &[]);
@@ -973,9 +1057,14 @@ impl World {
             pass.draw(0..3, 0..1);
         }
         if self.settings.mode == 0 && self.profile_mask & 4 != 0 {
-            pass.set_pipeline(&self.aircraft);
-            pass.set_bind_group(0, &self.data, &[]);
-            craft.draw(&mut pass, view.fpv && !view.showcase);
+            if view.showcase {
+                pass.set_pipeline(&self.showcase);
+                pass.set_bind_group(0, &self.showcase_data, &[]);
+                craft.draw(&mut pass);
+            } else {
+                pass.set_bind_group(0, &self.data, &[]);
+                craft.draw_flight(&mut pass, &self.aircraft, view.fpv);
+            }
         }
         if scenery && uniforms.splash[1][3] > 0. && uniforms.splash[0][3] < 0.93 {
             pass.set_pipeline(&self.spray);
@@ -1109,6 +1198,10 @@ fn pipeline(
     };
     let screen = matches!(vertex, "screen" | "reduce");
     let capture = fragment.is_some() && layout.is_none() && vertex != "craft";
+    let mirror = matches!(
+        vertex,
+        "mirror_model" | "mirror_airframe" | "mirror_quay" | "relief_mirror"
+    );
     let buffers = mesh::layouts();
     let aircraft = matches!(vertex, "craft" | "cast_key" | "cast_sun");
     let inside = matches!(fragment, Some(("inside_pane", _)));
@@ -1118,12 +1211,39 @@ fn pipeline(
     let hills = [Some(terrain::layout())];
     let earth = [Some(land::layout())];
     let vegetation = [Some(meadow::layout())];
+    let water = [Some(water::layout())];
     let floating = [Some(drift::layout())];
-    let targets = [fragment.map(|(_, format)| wgpu::ColorTargetState {
+    let color = fragment.map(|(_, format)| wgpu::ColorTargetState {
         format,
-        blend: (aircraft || pane || spray).then_some(wgpu::BlendState::ALPHA_BLENDING),
+        blend: (aircraft && !matches!(fragment, Some(("surface" | "bench_solid" | "shell", _)))
+            || pane
+            || spray)
+            .then_some(wgpu::BlendState::ALPHA_BLENDING),
         write_mask: wgpu::ColorWrites::ALL,
-    })];
+    });
+    let single = [color.clone()];
+    // The lens needs one reverse depth per pixel. Resolve a half float while
+    // the MSAA depth attachment is still on tile, then discard all samples.
+    let with_depth = [
+        color,
+        Some(wgpu::ColorTargetState {
+            format: wgpu::TextureFormat::R16Float,
+            blend: None,
+            write_mask: if spray {
+                wgpu::ColorWrites::empty()
+            } else {
+                wgpu::ColorWrites::RED
+            },
+        }),
+    ];
+    let targets: &[_] = if matches!(
+        fragment,
+        Some(("surface" | "bench_solid" | "bench_finish" | "dust", _))
+    ) {
+        &with_depth
+    } else {
+        &single
+    };
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some(vertex),
         layout,
@@ -1133,7 +1253,9 @@ fn pipeline(
             compilation_options: Default::default(),
             buffers: if vertex == "drift" {
                 &floating
-            } else if screen || spray || vertex == "ocean" {
+            } else if vertex == "ocean" {
+                &water
+            } else if screen || spray {
                 &[]
             } else if matches!(vertex, "relief" | "hill_shadow" | "relief_mirror") {
                 &earth
@@ -1141,14 +1263,14 @@ fn pipeline(
                 &hills
             } else if vertex == "meadow" {
                 &vegetation
-            } else if aircraft {
+            } else if aircraft || vertex == "mirror_airframe" {
                 &parts
             } else {
                 &buffers
             },
         },
         primitive: wgpu::PrimitiveState {
-            cull_mode: (!matches!(vertex, "ridge" | "meadow") && !spray).then_some(
+            cull_mode: (!matches!(vertex, "ridge" | "meadow" | "sprig") && !spray).then_some(
                 if inside || capture && !screen {
                     wgpu::Face::Front
                 } else {
@@ -1175,8 +1297,9 @@ fn pipeline(
                 stencil: Default::default(),
             }),
         multisample: wgpu::MultisampleState {
-            alpha_to_coverage_enabled: matches!(vertex, "branch" | "meadow" | "ridge") && !capture,
-            count: if fragment.is_some() && !capture {
+            alpha_to_coverage_enabled: matches!(vertex, "branch" | "sprig" | "meadow" | "ridge")
+                && !capture,
+            count: if fragment.is_some() && (!capture || mirror) {
                 SAMPLES
             } else {
                 1
@@ -1187,7 +1310,7 @@ fn pipeline(
             module: shader,
             entry_point: Some(entry),
             compilation_options: Default::default(),
-            targets: &targets,
+            targets,
         }),
         multiview_mask: None,
         cache: None,

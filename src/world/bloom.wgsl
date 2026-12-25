@@ -50,7 +50,14 @@ fn composite(i:Mip)->@location(0) vec4f {
         let y=dot(c,luma)/(1.+0.25*max(c.x,max(c.y,c.z)));
         let contrast=(y-local)/(0.14+y+local);
         let glow=smoothstep(0.30,1.08,max(field.x,max(field.y,field.z)));
-        c+=flight.effects.x*(c*(0.19*contrast)+field*(0.12*glow));
+        // The soft, slightly warmer fringe reuses both bloom scales. Keep
+        // all colour channels registered on the sharp obstacle silhouette.
+        let tint=select(vec3f(0.12),vec3f(0.133,0.117,0.098),select(TONE,flight.air.w,LIVE)==3.);
+        c+=flight.effects.x*(c*(0.19*contrast)+field*tint*glow);
+    }
+    if select(TONE,flight.air.w,LIVE)==3. {
+        let r2=dot(uv-0.5,uv-0.5);
+        c*=1.-0.44*r2*r2;
     }
     return tonemap(c);
 }

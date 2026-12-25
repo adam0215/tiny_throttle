@@ -118,7 +118,22 @@ catalog! {
     HERBARIUM, HERBARIUM_ID, Herbarium, "herbarium";
     KRUS, KRUS_ID, Krus, "krus";
     UGN, UGN_ID, Ugn, "ugn";
+    BALE, BALE_ID, Bale, "bale";
+    KNAP, KNAP_ID, Knap, "knap";
+    TINA, TINA_ID, Hummertina, "tina";
+    KRANS, KRANS_ID, Livboj, "krans";
+    KOKBOK, KOKBOK_ID, Kokböcker, "kokbok";
+    TVATT, TVATT_ID, Gårdstvätt, "tvatt";
+    CYKEL, CYKEL_ID, Cykel, "cykel";
 }
+
+// From the two post centres in farm/linen.py. Keep wind on the same
+// shallow line as the six cloth contacts, including the horizon profile.
+pub(in crate::world) const WASH_LINE: Vec3 = Vec3::new(0., 0.10815, 1.46045);
+
+// Six relief views per model fill tiles 0–449. The remaining tiles are
+// reserved for buildings and trees. Later models keep their vertex shading.
+const PROJECTED: usize = 450 / 6;
 
 pub(super) fn part(model: u16, group: u16) -> Option<&'static Part> {
     CATALOG
@@ -211,9 +226,20 @@ pub(super) fn append_mesh(profiles: &mut Profiles, model: u16, group: u16, level
                 vertex.bevel[2] = 12.;
             }
         }
-        // The three free bevel lanes address one of six object-space
-        // projections, independently per vertex. Preserve the stem wind tag.
-        if transfer && vertex.bevel[2] != 12. {
+        if usize::from(model) == BALE_ID {
+            // Both finishes wrap one spindle. Keep their authored metres
+            // through all levels, including the unprojected distant mesh.
+            vertex.bevel[0] = v.point[0];
+            vertex.bevel[1] = v.point[1];
+            vertex.bevel[2] = 13.;
+        } else if usize::from(model) == TVATT_ID && part.paint[3] == 24. {
+            let p = WASH_LINE + Vec3::from_array(v.point);
+            vertex.bevel[0] = p.x;
+            vertex.bevel[1] = (2.15 + 0.01375 * p.x * p.x - p.z).max(0.);
+            vertex.bevel[2] = 14.;
+        } else if transfer && usize::from(model) < PROJECTED && vertex.bevel[2] != 12. {
+            // The three free bevel lanes address one of six object-space
+            // projections independently per vertex. Keep the stem wind tag.
             let n = Vec3::from_array(v.normal);
             let p = Vec3::from_array(v.point) / full + 0.5;
             let (axis, uvw, sign) = if n.x.abs() >= n.y.abs().max(n.z.abs()) {
@@ -398,6 +424,108 @@ mod tests {
     }
 
     #[test]
+    fn harbour_trim_uses_distant_geometry_without_consuming_atlas_tiles() {
+        assert_eq!(BALE_ID, PROJECTED);
+        for id in [KNAP_ID, TINA_ID, KRANS_ID] {
+            let model = CATALOG.get(id).unwrap_or_else(|| unreachable!());
+            assert!(model.pack.proxies.is_empty());
+            let mut triangles = 0;
+            for (group, level) in (0u16..).zip(model.distance.iter()) {
+                let mesh = level
+                    .as_ref()
+                    .unwrap_or_else(|| unreachable!("missing harbour profile"));
+                let mut profile = Profiles::default();
+                append_mesh(
+                    &mut profile,
+                    u16::try_from(id).unwrap_or_else(|_| unreachable!()),
+                    group,
+                    Level::Distant(mesh),
+                );
+                triangles += mesh.triangles.len();
+                assert!(
+                    profile
+                        .vertices
+                        .iter()
+                        .all(|v| v.bevel[2] == 0. && v.bevel[3] <= -2.)
+                );
+            }
+            assert!(triangles > 0 && triangles < 450);
+        }
+    }
+
+    #[test]
+    fn bale_keeps_one_winding_frame_and_baked_shading_at_all_distances() {
+        let id = u16::try_from(BALE_ID).unwrap_or_else(|_| unreachable!());
+        assert_eq!(BALE.pack.parts.len(), 2);
+        assert_eq!(BALE.pack.proxies.len(), 1);
+        let mut budget = 0;
+        for ((group, part), horizon) in (0u16..).zip(&BALE.pack.parts).zip(BALE.distance.iter()) {
+            assert_eq!(part.paint[3], 27.);
+            let horizon = horizon
+                .as_ref()
+                .unwrap_or_else(|| unreachable!("missing bale profile"));
+            budget += horizon.triangles.len();
+            for (level, mesh) in [
+                (Level::Near, &part.near),
+                (Level::Mid, &part.far),
+                (Level::Distant(horizon), horizon),
+            ] {
+                let mut profile = Profiles::default();
+                let sign = if matches!(level, Level::Near) {
+                    1.
+                } else {
+                    -1.
+                };
+                append_mesh(&mut profile, id, group, level);
+                assert_eq!(profile.vertices.len(), mesh.vertices.len());
+                for (vertex, source) in profile.vertices.iter().zip(&mesh.vertices) {
+                    let [x, y, _] = source.point;
+                    assert_eq!(vertex.bevel, [x, y, 13., sign * (2. + source.ambient)]);
+                }
+            }
+        }
+        assert!(budget <= 256);
+    }
+
+    #[test]
+    fn linen_tracks_the_rope_with_rigid_clips_at_all_distances() {
+        assert_eq!(TVATT.pack.proxies.len(), 6);
+        let id = u16::try_from(TVATT_ID).unwrap_or_else(|_| unreachable!());
+        for ((group, part), horizon) in (0u16..).zip(&TVATT.pack.parts).zip(TVATT.distance.iter()) {
+            let horizon = horizon.as_ref().unwrap_or(&part.far);
+            let size = Vec3::from_array(part.size);
+            let range = detail_range(id, group, size, size.max_element());
+            for level in [Level::Near, Level::Mid, Level::Distant(horizon)] {
+                // A suspended hem is subpixel at the changeover. Limit its
+                // separation from the line to one pixel at 720 px focal.
+                let tolerance = match level {
+                    Level::Near => 0.001,
+                    Level::Mid => range / 720.,
+                    Level::Distant(_) => range * 1.95 / 720.,
+                };
+                let mut profile = Profiles::default();
+                append_mesh(&mut profile, id, group, level);
+                let mut pinned = false;
+                let mut free = false;
+                for v in &profile.vertices {
+                    let [x, drop, tag, _] = v.bevel;
+                    if part.paint[3] == 24. {
+                        assert_eq!(tag, 14.);
+                        assert!(x.abs() < 3.8 && (0.0..1.73).contains(&drop));
+                        pinned |= drop < tolerance;
+                        free |= drop > 0.34;
+                    } else {
+                        assert_eq!([x, drop, tag], [0.; 3]);
+                    }
+                }
+                if part.paint[3] == 24. {
+                    assert!(pinned && free, "fabric {group} must reach the line");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn flower_tips_bend_from_the_rim_at_both_detail_levels() {
         for (id, model, rim) in [
             (BASILIKA_ID, &BASILIKA, 0.118),
@@ -529,10 +657,23 @@ mod tests {
 
     #[test]
     fn tractor_in_the_farmyard_has_a_solid_cab() {
+        // A clear windscreen must keep a closed contact from both sides,
+        // including the central panes between the narrow uprights.
+        let panes = TRACTOR
+            .pack
+            .parts
+            .iter()
+            .find(|part| matches!(part.paint, [_, _, _, 29.]))
+            .unwrap_or_else(|| unreachable!("missing tractor glazing"));
+        assert!(panes.near.triangles.len() >= 8 && !panes.far.triangles.is_empty());
         let scene = Scene::at(Place::Appelbacken);
         let site = Site::build(&scene);
         let course = site.course(&scene.obstacles);
         let t = course.clearance([7., -16.5, 29.], [7., -16.5, 24.], 0.);
         assert!((0.41..0.49).contains(&t), "{t}");
+        for side in [-1., 1.] {
+            let t = course.clearance([7.3 + side * 2.4, -16.8, 26.1], [7.3, -16.8, 26.1], 0.02);
+            assert!((0.60..0.72).contains(&t), "{side} has entry at {t}");
+        }
     }
 }

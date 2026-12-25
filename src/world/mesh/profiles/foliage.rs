@@ -13,6 +13,37 @@ fn shoot(i: u16, count: u16) -> Vec3 {
 }
 
 impl Profiles {
+    /// The depth-only atlas cannot sample per-pixel coverage. Keep the
+    /// broadleaf sprays and primary spruce whorls. Sunlight reaches the
+    /// ground through the remaining gaps from any view.
+    pub(in crate::world::mesh) fn canopy_shadow(
+        &mut self,
+        full: &(std::ops::Range<u32>, i32),
+    ) -> std::ops::Range<u32> {
+        let (range, base) = full;
+        let base = usize::try_from(*base).unwrap_or_else(|_| unreachable!("positive base vertex"));
+        let start = self.index_count();
+        let triangles = self
+            .indices
+            .get(range.start as usize..range.end as usize)
+            .unwrap_or_else(|| unreachable!("uploaded profile"))
+            .as_chunks::<3>()
+            .0;
+        let mut depth = Vec::with_capacity(triangles.len() * 3);
+        for triangle in triangles {
+            let layer = self
+                .vertices
+                .get(base + usize::from(triangle[0]))
+                .unwrap_or_else(|| unreachable!("local foliage index"))
+                .bevel[2];
+            if layer > 0. && layer != spray(6., true) {
+                depth.extend(*triangle);
+            }
+        }
+        self.indices.extend(depth);
+        start..self.index_count()
+    }
+
     /// Interrupted fluting and irregular rings catch a narrow rim light.
     /// Both ends keep their axis so adjoining branches meet across LODs.
     pub(super) fn bough(&mut self, near: bool) {
@@ -30,13 +61,13 @@ impl Profiles {
         for index in 0..=rings {
             let t = f32::from(index) / f32::from(rings);
             let bow = 4. * t * (1. - t);
-            let center = vec3(0.038 * bow, 0.023 * (t * TAU).sin(), t - 0.5);
+            let center = vec3(0.064 * bow, 0.036 * (t * TAU).sin(), t - 0.5);
             let mut ring = Vec::new();
             // The final point shares its position and normal with the first
             // but carries the full wrap so anisotropic filtering sees a
             // continuous gradient across the bark seam.
             for i in 0..=sides {
-                let u = TAU * f32::from(i % sides) / f32::from(sides) + t * 0.153;
+                let u = TAU * f32::from(i % sides) / f32::from(sides) + t * 0.224;
                 let axis = vec3(u.cos(), u.sin(), 0.);
                 let furrow = (u * 5. + t * 2.67).sin();
                 let grain = (u * 3. - t * 1.611).sin();
@@ -45,7 +76,7 @@ impl Profiles {
                 let normal = axis
                     + Vec3::Z * (0.157 + 2.7 * flare)
                     + axis.cross(Vec3::Z) * (furrow * 0.135 + grain * 0.061);
-                let shade = 0.946 + furrow * 0.042 + grain * 0.071;
+                let shade = 1.032 + furrow * 0.053 + grain * 0.081;
                 let uv = vec3(f32::from(i) / f32::from(sides), t, 11.);
                 ring.push(self.leaflet(center + axis * radius, normal, shade, uv));
             }
@@ -92,16 +123,17 @@ impl Profiles {
         for vertex in self.vertices.iter_mut().skip(first) {
             let v = Vec3::from_array(vertex.normal);
             let folds = (v.x * 17. + v.y * 23. + v.z * 16.).cos();
-            vertex.position = (v * (0.271 + 0.067 * folds)).into();
+            vertex.position = (v * (0.251 + 0.067 * folds)).into();
             vertex.bevel[3] = 2.797;
         }
 
-        // The entire coarse profile survives unchanged at close range. The
-        // other two spirals fade out while still drawing the detailed profile.
+        // Keep all 16 primary sprays in both profiles. Alternating the
+        // secondary shoots between their neighbours preserves gaps and
+        // about 40% projected coverage at the handoff from real shoots.
         for i in 0..48u16 {
             let secondary = i % 3 != 0;
             let layer = spray(5., secondary);
-            if !near && secondary {
+            if secondary && (!near || i % 2 == 0) {
                 continue;
             }
             let seed = f32::from(i);
@@ -118,7 +150,7 @@ impl Profiles {
             let mid = axis * (reach - 0.055) + drift * 0.137;
             let spread = across
                 * if secondary {
-                    0.159 + 0.021 * sin
+                    0.137 + 0.021 * sin
                 } else {
                     0.219
                 };
@@ -154,7 +186,7 @@ impl Profiles {
         for tier in 0..6u16 {
             let t = f32::from(tier) / 6.;
             self.whorl(t, false);
-            if near && tier < 5 {
+            if near && matches!(tier, 1 | 3) {
                 self.whorl(t + 0.091, true);
             }
         }
@@ -200,6 +232,29 @@ mod tests {
     use super::super::Shape;
     use super::*;
 
+    #[test]
+    fn full_resolution_sun_keeps_the_same_branches_from_every_eye() {
+        for (shape, faces) in [
+            (Shape::Leaves(crate::world::foliage::Habit::Broadleaf), 64),
+            (Shape::Needles, 72),
+        ] {
+            let mut profile = Profiles::default();
+            let full = profile.profile(shape, true);
+            let shadow = profile.canopy_shadow(&(full.clone(), 0));
+            assert_eq!(shadow.start, full.end);
+            assert_eq!(shadow.len(), faces * 3);
+            let atlas = profile.indices.iter().skip(shadow.start as usize);
+            for &index in atlas {
+                assert!(
+                    profile
+                        .vertices
+                        .get(usize::from(index))
+                        .is_some_and(|v| v.bevel[2] > 0.)
+                );
+            }
+        }
+    }
+
     // Vertex fetch optimisation can reorder the streams. Compare the actual
     // triangles left on screen after the secondary sprays have faded.
     fn silhouette(shape: Shape, near: bool) -> Vec<[[u32; 10]; 3]> {
@@ -240,7 +295,10 @@ mod tests {
 
     #[test]
     fn profile_change_preserves_every_silhouette_triangle_and_coverage_sample() {
-        for shape in [Shape::Leaves, Shape::Needles] {
+        for shape in [
+            Shape::Leaves(crate::world::foliage::Habit::Broadleaf),
+            Shape::Needles,
+        ] {
             let distant = silhouette(shape, false);
             assert!(distant.len() >= 48);
             assert_eq!(silhouette(shape, true), distant);

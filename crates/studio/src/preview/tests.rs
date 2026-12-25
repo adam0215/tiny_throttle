@@ -249,6 +249,44 @@ fn saves_every_location_and_recalls_bookmarks_across_them() -> Result<(), String
 }
 
 #[test]
+fn new_tours_face_forward_and_clear_the_trees_and_cargo() -> Result<(), String> {
+    let mut preview = Preview::default();
+    for (place, index, label) in [
+        (Place::Appelbacken, 4, "Woodland"),
+        (Place::Appelbacken, 5, "Mill bridge"),
+        (Place::Varvet, 4, "Container run"),
+    ] {
+        preview.command(&format!("world {}", place.slug()))?;
+        let site = tiny_throttle::world::TestSite::for_place(place);
+        preview.command(&format!("launch {index}"))?;
+        assert_eq!(preview.launch_title(), label);
+        let start = preview.view([1280., 720.]).eye;
+        let mut previous = start;
+        for i in 1..=240 {
+            preview.seek(environments::LENGTH * i as f32 / 240.);
+            let frame = preview.view([1280., 720.]);
+            assert_eq!(
+                site.course()
+                    .clearance(previous.into(), frame.eye.into(), 0.095),
+                1.
+            );
+            let forward = frame
+                .vp
+                .project_point3(frame.eye + (frame.eye - previous).normalize());
+            assert!(forward.truncate().length() < 0.2, "{label} {i} {forward:?}");
+            previous = frame.eye;
+        }
+        assert!(previous.distance(start) > 15.);
+        if place == Place::Varvet {
+            assert!(start.x < -148. && previous.x > -108.);
+        }
+        let missing = place.starts().len() + 1;
+        assert!(preview.command(&format!("launch {missing}")).is_err());
+    }
+    Ok(())
+}
+
+#[test]
 fn kitchen_tours_clear_the_furniture() -> Result<(), String> {
     let mut preview = Preview::default();
     preview.command("world koket")?;

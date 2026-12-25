@@ -295,10 +295,18 @@ fn prepare_fields(
     composite.write(b"ground-v1");
     composite.write_u64(floor_key.finish());
     composite.write_u64(material.finish());
-    if scene.place == super::Place::Koket {
-        composite.write(b"interior-planes-v1");
+    let feet = if scene.place == super::Place::Koket {
+        composite.write(b"interior-planes-v3");
         composite.write_u64(contacts.finish());
-    }
+        let feet = interior::feet(&surfaces);
+        for plane in &feet {
+            composite.write_usize(plane.len());
+            composite.write(bytemuck::cast_slice(plane));
+        }
+        Some(feet)
+    } else {
+        None
+    };
 
     let count = grid.probes();
     let floor_bytes = grid.pixels() * 4;
@@ -312,8 +320,8 @@ fn prepare_fields(
     // A cached composite already contains the intermediate contact term.
     // Only read that file when the sun or incident light actually changed.
     let floor = stages.resolve(4, composite.finish(), floor_bytes, |stages| {
-        if scene.place == super::Place::Koket {
-            return interior::contacts(grid.floor, &physical);
+        if let Some(feet) = &feet {
+            return interior::contacts(grid.floor, &physical, &surfaces, feet);
         }
         let contact = stages.resolve(3, floor_key.finish(), floor_bytes, |_| {
             field::floor(grid, &solids)
@@ -321,10 +329,10 @@ fn prepare_fields(
         light::compose(grid, &irradiance, contact)
     });
     let mut local = DefaultHasher::new();
-    local.write(b"near-field-v6");
+    local.write(b"near-field-v7");
     local.write_u64(material.finish());
     local.write_u32(bricks.intervals);
-    local.write(bytemuck::bytes_of(&scene.place.starts()));
+    local.write(bytemuck::cast_slice(scene.place.starts()));
     let mut near_light = stages.resolve(5, local.finish(), bricks.size(), |_| {
         bricks.build(grid, &solids, &irradiance)
     });
@@ -352,7 +360,7 @@ fn prepare_fields(
     );
     let addresses = addresses(&faces, grid.volume.count(), surfaces.len(), lamps);
     let footprints = if scene.place.water().is_some() {
-        contact::atlas(&physical)
+        contact::atlas(&physical, scene.place)
     } else {
         Vec::new()
     };

@@ -2,7 +2,12 @@
 //! Each cell stores four elevations, a biome and sixteen planting sites.
 //! Occupancy and patch bounds are baked once. The flight pass only submits
 //! immutable visible ranges, and the vertex shader opens individual shoots.
-use super::blueprint::{Scene, Site};
+use super::{
+    Place,
+    blueprint::{Scene, Site},
+    foliage::distance,
+    surfaces::unorm,
+};
 use bytemuck::{Pod, Zeroable};
 use frottle_flight::HeightField;
 use frottle_frame::{Bounds, Cluster, Frustum, Part};
@@ -14,11 +19,24 @@ const EDGE: usize = Site::GRID - 1;
 const TILE: usize = 4;
 const CLOSE: f32 = 16.;
 const RANGE: f32 = 40.;
+// Continue individual clustered heads until a typical oat is 7 pixels tall.
+const GRAIN_RANGE: f32 = distance(0.8, 7.2);
+const PANICLE: f32 = distance(0.032, 5.);
 // Two independently seeded shoots per live slot. The first eight survive
 // into the next range. Pebbles use a separate vertex prefix in meadow.wgsl.
 const SHOOTS: u16 = 32;
 const DETAIL: u32 = SHOOTS as u32 * 6 + 12;
 const DISTANT: u32 = 8 * 6;
+const STALK_BASE: u16 = 8 + SHOOTS * 4;
+const STALK_VERTICES: u16 = 64;
+const STALK_INDICES: u32 = (6 + 4 + 8 * 4) * 3;
+const FULL: u32 = DETAIL + STALK_INDICES * SHOOTS as u32;
+const SEAM: u32 = 1;
+const OATS: u32 = 2;
+const REEDS: u32 = 3;
+const REED_BASE: u16 = STALK_BASE + SHOOTS * STALK_VERTICES;
+const BLADES: u16 = 11;
+const REED_INDICES: u32 = BLADES as u32 * 18 + 5 * 5 * 6;
 const ALL: u32 = 0xffff;
 const TIDAL: u32 = 1 << 31;
 
@@ -28,8 +46,76 @@ struct Bed {
     origin_pitch: [f32; 3],
     elevation: [f32; 4],
     pigment: [u8; 4],
-    seed: u32, // MSB marks tidal ground.
+    seed: u32, // Tidal bit, 7 random bits, 4-bit crop and 20 bits of local detail.
     live: u32, // Occupancy in the low word, four corner growths in the high word.
+}
+
+// Most tramlines are narrower than a planting cell. Keep a phase and
+// two signed gradients instead of snapping flattened stems to two metres.
+// The remaining random bits still vary the clumps along a straight run.
+fn wheel_phase(place: Place, centre: Vec2) -> u32 {
+    let Some(u) = place.tracks(centre) else {
+        return 128 | (32 << 8) | (32 << 14);
+    };
+    let slope = |axis| {
+        let a = place.tracks(centre - axis).unwrap_or(u);
+        let b = place.tracks(centre + axis).unwrap_or(u);
+        u32::from(unorm((32. + 224. * (b - a)).clamp(0., 63.) / 255.))
+    };
+    let phase = u32::from(unorm(u - u.floor()));
+    phase | (slope(Vec2::X) << 8) | (slope(Vec2::Y) << 14)
+}
+
+// One connected stem, two curling flags and eight nodding spikelets. Match
+// the vertex numbers in meadow.wgsl. All three ranges share one index prefix.
+fn planting_indices() -> Vec<u16> {
+    let mut indices = Vec::with_capacity((FULL + REED_INDICES) as usize);
+    for i in 0..SHOOTS {
+        let a = 8 + i * 4;
+        indices.extend([a, a + 1, a + 2, a, a + 2, a + 3]);
+    }
+    indices.extend([0, 1, 4, 1, 2, 4, 2, 3, 4, 3, 0, 4]);
+    for i in 0..SHOOTS {
+        let stem = STALK_BASE + i * STALK_VERTICES;
+        for offset in [0, 2, 4, 8, 12] {
+            let a = stem + offset;
+            indices.extend([a, a + 1, a + 2, a + 2, a + 1, a + 3]);
+        }
+        for branch in 0..8 {
+            let b = stem + 16 + branch * 6;
+            indices.extend([
+                b,
+                b + 1,
+                b + 2,
+                b + 2,
+                b + 1,
+                b + 3,
+                b + 2,
+                b + 3,
+                b + 4,
+                b + 4,
+                b + 3,
+                b + 5,
+            ]);
+        }
+    }
+    // A fan of folded blades followed by a five-sided stem and catkin.
+    // All parts share a root and a gust. A bare rush omits the catkin.
+    for leaf in 0..BLADES {
+        for row in 0..3 {
+            let a = REED_BASE + leaf * 8 + row * 2;
+            indices.extend([a, a + 1, a + 2, a + 2, a + 1, a + 3]);
+        }
+    }
+    for row in 0..5 {
+        let first = REED_BASE + BLADES * 8 + row * 5;
+        for column in 0..5 {
+            let a = first + column;
+            let b = first + (column + 1) % 5;
+            indices.extend([a, b, a + 5, b, b + 5, a + 5]);
+        }
+    }
+    indices
 }
 
 pub(super) fn layout() -> VertexBufferLayout<'static> {
@@ -142,20 +228,25 @@ impl Seeds {
         let mut start = seeds.count();
         let mut lo = Vec3::splat(f32::INFINITY);
         let mut hi = -lo;
+        let mut kind = SEAM;
         for marker in scene.batch.surfaces().filter(|s| s.is_tuft()) {
+            let head = marker.reed_head();
+            let next = if head.is_some() { REEDS } else { SEAM };
             let axis = marker.rotation * Vec3::Z * marker.size.z;
             let root = marker.center - axis * 0.5;
             let width = marker.size.x.max(marker.size.y);
             let half = Vec3::splat(width + 0.23) + axis.abs();
             if seeds.count() > start
-                && (seeds.count() - start == 24
+                && (kind != next
+                    || seeds.count() - start == 24
                     || (root.clamp(lo, hi) - root).length_squared() > 100.)
             {
-                seeds.patch(start, lo, hi, true);
+                seeds.patch(start, lo, hi, kind, RANGE);
                 start = seeds.count();
                 lo = Vec3::splat(f32::INFINITY);
                 hi = -lo;
             }
+            kind = next;
             lo = lo.min(root - half);
             hi = hi.max(root + half);
             let [r, g, b, _] = marker.paint;
@@ -164,10 +255,10 @@ impl Seeds {
                 elevation: [root.z, axis.x, axis.y, axis.z],
                 pigment: pigment([r, g, b, 1.]),
                 seed: (root.x.to_bits().rotate_left(11) ^ root.y.to_bits()) & !TIDAL,
-                live: u32::MAX,
+                live: head.map_or(u32::MAX, |has_head| ALL | (u32::from(has_head) << 16)),
             });
         }
-        seeds.patch(start, lo, hi, true);
+        seeds.patch(start, lo, hi, kind, RANGE);
         seeds
     }
 
@@ -175,7 +266,7 @@ impl Seeds {
         u32::try_from(self.beds.len()).unwrap_or_else(|_| unreachable!("finite terrain and scene"))
     }
 
-    fn patch(&mut self, start: u32, lo: Vec3, hi: Vec3, explicit: bool) {
+    fn patch(&mut self, start: u32, lo: Vec3, hi: Vec3, kind: u32, limit_m: f32) {
         let end = self.count();
         if start == end {
             return;
@@ -184,9 +275,9 @@ impl Seeds {
             .unwrap_or_else(|| unreachable!("authored terrain patch"));
         self.patches.push(Part {
             bounds,
-            detail_m: CLOSE,
-            limit_m: RANGE,
-            payload: [start, end, u32::from(explicit)],
+            detail_m: PANICLE,
+            limit_m,
+            payload: [start, end, kind],
         });
     }
 
@@ -207,6 +298,7 @@ impl Seeds {
                 let start = self.count();
                 let mut low = f32::INFINITY;
                 let mut high = f32::NEG_INFINITY;
+                let mut range = RANGE;
                 for y in row..row + TILE {
                     for x in column..column + TILE {
                         let Some(&bits) = live.get(y * EDGE + x) else {
@@ -234,7 +326,7 @@ impl Seeds {
                         }
                         let p = xy(x, y);
                         let m = p + pitch * 0.5;
-                        let rgba = site.place.biome(m.x, m.y);
+                        let (rgba, litter, grain) = site.place.planting(m);
                         let seed = u32::try_from(x).unwrap_or_default().wrapping_mul(0x71a47d9)
                             ^ u32::try_from(y)
                                 .unwrap_or_default()
@@ -243,6 +335,19 @@ impl Seeds {
                         if rgba[3] < 0.087 && corners == 0 && (seed >> 28) > 4 {
                             continue;
                         }
+                        let stage = if litter > 0.27 {
+                            8
+                        } else {
+                            u32::from(unorm(grain)) >> 5
+                        };
+                        let seed = if (1..=7).contains(&stage) {
+                            range = GRAIN_RANGE;
+                            (seed & 0xff00_0000) | (stage << 20) | wheel_phase(site.place, m)
+                        } else if site.place == Place::Appelbacken {
+                            (seed & !(15 << 20)) | (stage << 20)
+                        } else {
+                            seed
+                        };
                         low = low.min(a);
                         high = high.max(b);
                         self.beds.push(Bed {
@@ -258,7 +363,7 @@ impl Seeds {
                 // under its far edge before testing against an opaque wall.
                 let lo = (xy(column, row) - 0.97).extend(low - 0.077);
                 let hi = (xy(column + TILE, row + TILE) + 0.97).extend(high + 1.36);
-                self.patch(start, lo, hi, false);
+                self.patch(start, lo, hi, if range > RANGE { OATS } else { 0 }, range);
             }
         }
     }
@@ -267,12 +372,7 @@ impl Seeds {
         if self.beds.is_empty() {
             return None;
         }
-        let mut indices = Vec::with_capacity(DETAIL as usize);
-        for i in 0..SHOOTS {
-            let a = 8 + i * 4;
-            indices.extend([a, a + 1, a + 2, a, a + 2, a + 3]);
-        }
-        indices.extend([0, 1, 4, 1, 2, 4, 2, 3, 4, 3, 0, 4]);
+        let indices = planting_indices();
         let upload = |contents, usage| {
             device.create_buffer_init(&util::BufferInitDescriptor {
                 label: Some("Ground cover"),
@@ -303,18 +403,31 @@ pub(super) struct Meadow {
 impl Meadow {
     pub(super) fn draw(&self, pass: &mut RenderPass<'_>, frustum: &Frustum) {
         let mut scratch = self.scratch.borrow_mut();
-        let [near, far] = frustum
-            .collect_clustered(&self.patches, &self.clusters, &mut scratch)
+        let [near, middle, far] = frustum
+            .collect_three(&self.patches, &self.clusters, &mut scratch, CLOSE / PANICLE)
             .unwrap_or_else(|_| unreachable!("one range per meadow tile"));
-        if near + far == 0 {
+        if near + middle + far == 0 {
             return;
         }
         pass.set_index_buffer(self.indices.slice(..), IndexFormat::Uint16);
         pass.set_vertex_buffer(0, self.vertices.slice(..));
-        let (close, distant) = scratch.split_at(near);
-        for (ranges, count) in [(close, DETAIL), (distant.split_at(far).0, DISTANT)] {
-            for [first, last, explicit] in merged(ranges) {
-                let end = if explicit == 0 { count } else { 12 };
+        let (close, rest) = scratch.split_at(near);
+        let (tufts, distant) = rest.split_at(middle);
+        for (ranges, count) in [
+            (close, FULL),
+            (tufts, DETAIL),
+            (distant.split_at(far).0, DISTANT),
+        ] {
+            for [first, last, kind] in merged(ranges) {
+                if kind == REEDS {
+                    pass.draw_indexed(FULL..FULL + REED_INDICES, 0, first..last);
+                    continue;
+                }
+                let end = match kind {
+                    SEAM => 12,
+                    OATS => count,
+                    _ => count.min(DETAIL),
+                };
                 pass.draw_indexed(0..end, 0, first..last);
             }
         }
@@ -342,6 +455,57 @@ mod tests {
     use super::*;
     use crate::world::{Place, View};
     use glam::camera::rh::view;
+
+    #[test]
+    fn individual_stalks_share_an_index_prefix_with_their_distant_silhouette() {
+        let indices = planting_indices();
+        assert_eq!(indices.len(), (FULL + REED_INDICES) as usize);
+        let (indices, reeds) = indices.split_at(FULL as usize);
+        assert!(
+            reeds
+                .iter()
+                .all(|n| (REED_BASE..REED_BASE + 8 * BLADES + 30).contains(n))
+        );
+        let (short, stalks) = indices.split_at(DETAIL as usize);
+        assert!(short.iter().all(|&n| n < STALK_BASE));
+        assert!(
+            short
+                .split_at(DISTANT as usize)
+                .0
+                .iter()
+                .all(|&n| (8..40).contains(&n))
+        );
+        let (stems, rest) = stalks.as_chunks::<{ STALK_INDICES as usize }>();
+        assert!(rest.is_empty());
+        for (i, section) in (0..SHOOTS).zip(stems) {
+            let start = STALK_BASE + i * STALK_VERTICES;
+            for v in start..start + STALK_VERTICES {
+                assert!(section.contains(&v), "unreferenced vertex {v}");
+            }
+        }
+    }
+
+    #[test]
+    fn flattened_stems_follow_the_same_pass_as_the_terrain() -> Result<(), &'static str> {
+        assert_eq!(size_of::<Bed>(), 40);
+        let farm = Place::Appelbacken;
+        for centre in [vec2(-270., -240.), vec2(-279., -213.), vec2(-93., 17.)] {
+            let packed = wheel_phase(farm, centre);
+            let slope = |shift: u32| ((packed >> shift & 63) as f32 - 32.) / 448.;
+            let gradient = vec2(slope(8), slope(14));
+            for x in [-1., 0., 1.] {
+                for y in [-1., 0., 1.] {
+                    let offset = vec2(x, y);
+                    let phase = (packed & 255) as f32 / 255. + gradient.dot(offset);
+                    let pass = farm.tracks(centre + offset).ok_or("missing wheel pass")?;
+                    let error = pass - phase;
+                    let gap = (error - error.round()).abs() * 15.86;
+                    assert!(gap < 0.075, "drift {gap} m near {centre}");
+                }
+            }
+        }
+        Ok(())
+    }
 
     #[test]
     fn adjacent_patches_reuse_boundaries_and_contiguous_draws() {
@@ -392,6 +556,27 @@ mod tests {
         });
         assert_eq!(alloc.count_total, 0);
         Ok(())
+    }
+
+    #[test]
+    fn both_reed_fans_and_brown_seed_heads_are_anchored_to_the_bank() {
+        let scene = Scene::at(Place::Appelbacken);
+        let seeds = Seeds::bake(&Site::default(), &scene);
+        let mut counts = [0; 2];
+        for bed in &seeds.beds {
+            let [_, y, pitch] = bed.origin_pitch;
+            if pitch >= 0. {
+                continue;
+            }
+            let [z, _, _, h] = bed.elevation;
+            let Some(slot) = counts.get_mut((bed.live >> 16) as usize) else {
+                continue;
+            };
+            assert!(y.abs() < 85. && z >= 9.81 && h > 0.3);
+            *slot += 1;
+        }
+        let [fans, heads] = counts;
+        assert!(fans > 90 && heads > 15, "{fans} fans and {heads} heads");
     }
 
     #[test]

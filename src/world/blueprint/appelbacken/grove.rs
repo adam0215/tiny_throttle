@@ -1,6 +1,8 @@
 //! Old rows follow the contour around a machine track. The mossy oaks on
 //! the boundaries have open forks and stepped boughs for dives and reversals.
 use super::*;
+use crate::world::blueprint::planting::offshoot;
+use crate::world::foliage::Habit;
 
 const OAK: Paint = [0.415, 0.437, 0.167, 22.];
 const GOLD: Paint = [0.773, 0.488, 0.101, 22.];
@@ -162,13 +164,15 @@ fn oak(s: &mut Scene, base: Vec3, scale: f32, hue: Paint) {
                 + scale
                     * (side * sign * seed.range(0.457, 1.176)
                         + Vec3::Z * seed.range(-0.216, 1.197));
-            rod(s, shoot, sprout, 0.057 * scale, bark);
-            s.batch.crown(
+            offshoot(s, shoot, sprout, 0.057 * scale, bark);
+            s.batch.foliage(
+                Habit::Oak,
                 sprout,
                 vec3(3.43, 2.748, 2.96) * scale,
                 tint(bloom, seed.range(0.906, 1.082)),
             );
-            s.batch.crown(
+            s.batch.foliage(
+                Habit::Oak,
                 shoot,
                 vec3(2.952, 3.349, 2.318) * scale,
                 tint(bloom, seed.range(0.817, 1.024)),
@@ -193,7 +197,7 @@ fn oak(s: &mut Scene, base: Vec3, scale: f32, hue: Paint) {
 
 fn cluster(s: &mut Scene, p: Vec3, width: f32, hue: Paint, seed: &mut Seed) {
     let outer = width * vec3(1., 0.87, 0.764);
-    s.batch.crown(p, outer, tint(hue, 0.82));
+    s.batch.foliage(Habit::Oak, p, outer, tint(hue, 0.82));
     // Keep an inner obstruction for the woody crown but allow light brush
     // through the fringe, where individual leaf positions are approximate.
     s.collider(p, outer * 0.395);
@@ -201,8 +205,12 @@ fn cluster(s: &mut Scene, p: Vec3, width: f32, hue: Paint, seed: &mut Seed) {
         let a = TAU * f32::from(i) * 0.25 + seed.range(-0.452, 0.413);
         let offset = vec3(a.cos() * 0.33, a.sin() * 0.32, seed.range(-0.18, 0.274));
         let color = tint(hue, seed.range(0.81, 1.14) + offset.z * 0.35);
-        s.batch
-            .crown(p + offset * width, outer * seed.range(0.45, 0.82), color);
+        s.batch.foliage(
+            Habit::Oak,
+            p + offset * width,
+            outer * seed.range(0.45, 0.82),
+            color,
+        );
     }
 }
 
@@ -244,9 +252,7 @@ fn windbreaks(s: &mut Scene) {
             let gap = (0.117 * run).sin() * 3.17 * drift;
             let width = seed.range(-7.3, 7.3) * (0.673 + shelter * 0.81);
             let p = vec2(x, y) + along * (run + gap) + across * (width + drift * wander);
-            if (p.x - stream(p.y)).abs() < 7.
-                || (p.x < -153. && (p.y - woodland::ride(p.x)).abs() < 6.)
-            {
+            if (p.x - stream(p.y)).abs() < 7. || woodland::verge(p) < 0. {
                 continue;
             }
             let age = 0.697 + 0.281 * (p.x * 0.096 + p.y * 0.187).cos();
@@ -289,7 +295,12 @@ fn windbreaks(s: &mut Scene) {
                     size * seed.range(0.451, 0.621),
                 );
                 let hue = tint(color, seed.range(0.431, 0.683) + height * 0.671);
-                s.batch.crown(center, crown, hue);
+                let habit = if color == BIRCH {
+                    Habit::Birch
+                } else {
+                    Habit::Oak
+                };
+                s.batch.foliage(habit, center, crown, hue);
             }
         }
     }

@@ -11,6 +11,7 @@ mod places;
 mod planting;
 mod skaret;
 mod varvet;
+pub use appelbacken::orchard_line;
 pub use places::Place;
 pub(super) use places::Site;
 mod fixtures;

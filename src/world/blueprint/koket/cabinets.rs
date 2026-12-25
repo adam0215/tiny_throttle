@@ -53,7 +53,21 @@ pub(super) fn panel(s: &mut Scene, c: Vec3, w: f32, h: f32, color: Paint) {
 }
 
 pub(super) fn knob(s: &mut Scene, p: Vec3) {
-    rod(s, p, p - Vec3::Y * 0.017, 0.026, BRASS);
+    // Patinated backplate and turned shoulders around the brass spindle.
+    for (y, depth, width, finish) in [
+        (0.010, 0.0016, 0.038, tint(BRASS, 0.48)),
+        (0.012, 0.003, 0.035, BRASS),
+        (0.015, 0.004, 0.026, tint(BRASS, 0.81)),
+        (0.031, 0.004, 0.023, BRASS),
+    ] {
+        rod(
+            s,
+            p - Vec3::Y * (y - depth * 0.5),
+            p - Vec3::Y * (y + depth * 0.5),
+            width,
+            finish,
+        );
+    }
     bar(s, p - Vec3::Y * 0.011, p - Vec3::Y * 0.039, 0.019, BRASS);
     s.batch
         .sphere(p - Vec3::Y * 0.039, vec3(0.034, 0.017, 0.034), BRASS);
@@ -241,7 +255,45 @@ fn sink_wall(s: &mut Scene) {
     s.solid([0., 0.282, 0.702], [0.724, 0.462, 0.018], STEEL);
     disc(s, vec3(0., 0.334, 0.713), 0.109, 0.006, INK);
     disc(s, vec3(0., 0.334, 0.717), 0.084, 0.004, BRASS);
+    // Raised basket strainer with radial slots, centre screw and gasket.
     disc(s, vec3(0., 0.334, 0.721), 0.024, 0.004, STEEL);
+    s.trim([0., 0.334, 0.723], [0.015, 0.002, 0.001], INK);
+    for i in 0..16u16 {
+        let turn = f32::from(i) * (std::f32::consts::TAU / 16.);
+        let q = Quat::from_rotation_z(turn);
+        s.batch.ellipsoid(
+            vec3(0., 0.334, 0.719) + q * Vec3::X * 0.027,
+            vec3(0.018, 0.006, 0.001),
+            q,
+            INK,
+        );
+    }
+    // The thin rolled rim runs underneath the stone. The overflow grille
+    // stays tight to the rear wall, clear of the landing in the bowl.
+    for side in [-1., 1.] {
+        rod(
+            s,
+            vec3(0.341 * side, 0.085, 0.891),
+            vec3(0.341 * side, 0.479, 0.891),
+            0.012,
+            STEEL,
+        );
+        rod(
+            s,
+            vec3(-0.342, 0.282 + 0.196 * side, 0.891),
+            vec3(0.342, 0.282 + 0.196 * side, 0.891),
+            0.012,
+            STEEL,
+        );
+    }
+    s.trim([0., 0.481, 0.849], [0.133, 0.006, 0.046], STEEL);
+    for i in -3i16..=3 {
+        s.trim(
+            [0.016 * f32::from(i), 0.477, 0.849],
+            [0.006, 0.003, 0.024],
+            INK,
+        );
+    }
     // The rear flange stands 54 mm from the wall. The arch is a real
     // opening with a fine chain of round contacts mirroring the tube.
     asset::on_base(

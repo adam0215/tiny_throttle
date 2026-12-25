@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import struct
 import subprocess
+import sys
 import tempfile
 
 import numpy as np
@@ -16,6 +17,15 @@ OUT = ROOT / "src/world/scans"
 SOURCE = (ROOT / "src/world/mesh/asset.rs").read_text()
 CATALOG = SOURCE.split("catalog! {", 1)[1].split("}", 1)[0]
 NAMES = re.findall(r'"([a-z0-9_]+)"\s*;', CATALOG)
+# Tiles 450–509 belong to buildings, 510–511 to foliage. Geometry added
+# after the first 75 models takes its occlusion from the vertex bake.
+PROJECTED = 450 // 6
+HORIZONS = {
+    "bale": ("art/bale.py",),
+    "knap": ("art/skaret.py", "knap"),
+    "tina": ("art/skaret.py", "tina"),
+    "krans": ("art/skaret.py", "krans"),
+}
 BUILDINGS = ["handel", "bastu", "badhus", "kiosk", "enginehouse"]
 TILE = 64
 
@@ -102,7 +112,7 @@ def canopy(pine):
 
 def bake():
     tiles = np.zeros((512, TILE, TILE, 4))
-    for index, name in enumerate(NAMES):
+    for index, name in enumerate(NAMES[:PROJECTED]):
         extent, tri = model(ROOT / "art" / (name + ".fmp"))
         for axis in range(3):
             order = [(axis+1) % 3, (axis+2) % 3, axis]
@@ -155,20 +165,35 @@ def pack(tiles, encoder, folder):
     (OUT / "distance.rgba").write_bytes(raw)
 
 
+def profiles(folder):
+    compiler = ROOT / "scripts/compile-model"
+    inputs = []
+    for name in NAMES:
+        source = f"art/{name}.fmp"
+        if name not in HORIZONS:
+            inputs.append(source)
+            continue
+        glb, horizon = folder / f"{name}.glb", folder / f"{name}.fmp"
+        subprocess.run([sys.executable, "-B", *HORIZONS[name], glb, "--horizon"], cwd=ROOT, check=True)
+        subprocess.run([compiler, glb, horizon], cwd=ROOT, check=True)
+        inputs.extend(["--horizon", source, horizon])
+    subprocess.run([compiler, "--distance", folder / "distance.bin", *inputs], cwd=ROOT, check=True)
+
+
 if __name__ == "__main__":
     args = argparse.ArgumentParser(description=__doc__)
     args.add_argument("--encoder", default="astcenc")
     options = args.parse_args()
-    if len(NAMES) != 75 or len(set(NAMES)) != 75:
+    if NAMES[PROJECTED:PROJECTED+1] != ["bale"] or len(set(NAMES)) != len(NAMES):
         raise SystemExit("Check the six-view tile range and impostor offsets in mesh/distance.rs.")
     with tempfile.TemporaryDirectory() as work:
         folder = Path(work)
-        subprocess.run(["cargo", "run", "--locked", "-p", "frottle-workers", "--features", "studio",
-                        "--example", "compile-model", "--", "--distance", folder / "distance.bin",
-                        *[f"art/{name}.fmp" for name in NAMES]], cwd=ROOT, check=True)
+        profiles(folder)
         pack(bake(), options.encoder, folder)
         (OUT / "distance.bin").write_bytes((folder / "distance.bin").read_bytes())
         sources = [ROOT / "art" / f"{name}.fmp" for name in NAMES]
+        # An artist can edit the horizon without changing the near FMP.
+        sources.extend([ROOT / "art/bale.py", ROOT / "art/coast/fittings.obj"])
         outputs = [OUT / f"distance.{ext}" for ext in ("bin", "blocks", "rgba")]
         hashes = [hashlib.sha256(path.read_bytes()).hexdigest() for path in sources + outputs]
         (OUT / "distance.sha256").write_text(hashlib.sha256("".join(hashes).encode()).hexdigest() + "\n")

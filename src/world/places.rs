@@ -30,6 +30,21 @@ impl Place {
             ],
             Place::Varvet => &[
                 ("quay", [-88., -9., 12.], [30., 4., 14.], 1.02),
+                ("cargo", [-87.4, 0.18, 8.44], [-90.25, 4.42, 8.954], 0.83),
+                ("freight", [-95.2, 2.92, 8.734], [-91.35, 5.61, 8.31], 0.756),
+                (
+                    "cable",
+                    [-82.43, -8.92, 8.48],
+                    [-78.79, -10.65, 7.974],
+                    0.752,
+                ),
+                (
+                    "tunnel",
+                    [-106.58, 34.21, 8.538],
+                    [-112.16, 35., 8.21],
+                    0.769,
+                ),
+                ("cabside", [-55., -0.1, 8.902], [-54.12, 4.355, 8.34], 0.891),
                 ("dock", [-70., -33., 7.4], [32., -36., 8.], 1.14),
                 ("hall", [-29., 20., 11.], [26., 23., 13.], 1.18),
                 ("hoist", [-21.39, 27.14, 11.49], [-17., 30., 10.81], 0.779),
@@ -82,6 +97,133 @@ impl Place {
                 ("barn", [-24., 0., 25.7], [15., 0., 27.], 1.04),
                 ("orchard", [-132., 54., 40.6], [-75., 54., 37.], 1.0),
                 ("woodland", [-138., 55., 44.1], [-191., 59., 37.], 0.91),
+                ("fork", [-151., 53.6, 42.39], [-170., 58.86, 43.45], 1.03),
+                ("birches", [-181., 73., 43.68], [-201., 81., 44.64], 1.02),
+                ("ride", [-213., 55., 42.9], [-235., 48.8, 39.16], 1.04),
+                ("oats", [-117., 18., 43.98], [-98., 18., 44.3], 0.91),
+                ("underleaf", [2.78, 37.27, 26.86], [1.8, 37.84, 28.87], 1.15),
+                ("canopy", [-0.12, 38.32, 28.72], [1.91, 37.96, 28.44], 0.89),
+                ("upland", [-351., -287., 71.], [-294., -246., 29.], 0.92),
+                ("avenue", [-125., 0., 46.96], [-88., 0., 45.01], 0.95),
+                (
+                    "bales",
+                    [-102.26, -13.27, 44.91],
+                    [-99.86, -10.73, 44.11],
+                    0.762,
+                ),
+                (
+                    "straw",
+                    [-99.054, -9.83, 44.72],
+                    [-99.87, -10.37, 44.4],
+                    0.893,
+                ),
+                ("pasture", [-149., -27., 66.], [-80., 16., 40.], 0.94),
+                ("willows", [88.9, -23.4, 11.03], [95.9, -5., 11.32], 0.92),
+                (
+                    "birchshoot",
+                    [-97.55, -2.62, 48.91],
+                    [-98.45, -3.27, 50.34],
+                    1.14,
+                ),
+                (
+                    "willowshoot",
+                    [90.32, -10.17, 19.05],
+                    [88.68, -11.45, 20.92],
+                    1.14,
+                ),
+                ("trunk", [89.52, -12.1, 13.31], [87.78, -11., 17.04], 1.08),
+                (
+                    "combe",
+                    [-314., -254., 45.829],
+                    [-281., -218., 39.712],
+                    1.06,
+                ),
+                ("husk", [-270., -241., 38.662], [-272., -234., 38.273], 0.84),
+                ("rows", [-272., -278., 48.931], [-278., -227., 39.584], 0.87),
+                (
+                    "soil",
+                    [-272.1, -248., 38.654],
+                    [-271., -242., 39.015],
+                    1.13,
+                ),
+                (
+                    "drills",
+                    [-284., -282., 85.896],
+                    [-283., -242., 41.559],
+                    1.12,
+                ),
+                (
+                    "beside",
+                    [-338., -232., 50.609],
+                    [-288., -243., 42.594],
+                    0.77,
+                ),
+                (
+                    "driver",
+                    [5.79255, -16.83963, 26.18588],
+                    [7.22136, -16.89886, 26.00088],
+                    0.821,
+                ),
+                (
+                    "tread",
+                    [5.27302, -16.78829, 24.84888],
+                    [6.42874, -17.26684, 24.64888],
+                    0.851,
+                ),
+                (
+                    "hitch",
+                    [10.40862, -18.85823, 25.11488],
+                    [7.61232, -17.19766, 25.36688],
+                    0.883,
+                ),
+                (
+                    "nose",
+                    [4.86205, -12.8952, 25.42688],
+                    [6.25783, -14.32598, 25.16488],
+                    0.765,
+                ),
+                (
+                    "bicycle",
+                    [-9.374, -10.8761, 25.116],
+                    [-10.6971, -12.0887, 24.57],
+                    0.804,
+                ),
+                (
+                    "bench",
+                    [16.877, -28.2281, 25.862],
+                    [16.8701, -30.7553, 25.51],
+                    0.872,
+                ),
+                (
+                    "vise",
+                    [16.9776, -29.37, 25.553],
+                    [17.798, -29.9986, 25.155],
+                    0.7,
+                ),
+                (
+                    "apples",
+                    [-12.7524, 5.8237, 25.669],
+                    [-11.6835, 6.483, 25.042],
+                    0.784,
+                ),
+                (
+                    "juice",
+                    [-10.9944, 4.5995, 25.357],
+                    [-9.8972, 5.3225, 25.118],
+                    0.745,
+                ),
+                (
+                    "porch",
+                    [-7.98, -19.4406, 25.93],
+                    [-7.2423, -21.5592, 25.127],
+                    0.851,
+                ),
+                (
+                    "laundry",
+                    [-20.0185, -38.4685, 25.832],
+                    [-19.692, -32.9075, 25.431],
+                    0.886,
+                ),
                 ("fields", [89., -24., 45.], [53., 38., 14.], 0.96),
                 ("grass", [-128., 56.5, 40.], [-121., 58.2, 39.37], 1.01),
                 ("roots", [-32.58, 8.36, 25.], [-29.6, 10.48, 24.7], 1.09),
@@ -139,6 +281,20 @@ impl Place {
             Place::Koket => koket::SHOTS,
             Place::Skaret => &[
                 ("pier", [-66., -3., 2.7], [-24., 2., 3.], 0.96),
+                (
+                    "knap",
+                    [-63.68, -1.815, 1.738],
+                    [-64.124, -1.143, 1.473],
+                    0.70,
+                ),
+                ("tina", [-70.95, 0.12, 2.095], [-69.62, 0.937, 1.706], 0.81),
+                ("ring", [-18.93, 6.99, 3.407], [-20.029, 5.637, 2.867], 0.82),
+                (
+                    "cockpit",
+                    [50.62, -35.63, 2.915],
+                    [49.3, -32.84, 1.31],
+                    0.94,
+                ),
                 ("piles", [-48., 0., 0.66], [-23., 0., 0.65], 1.17),
                 ("quay", [-68., 6.8, 3.3], [15., 5., 5.], 1.08),
                 (
@@ -169,6 +325,8 @@ impl Place {
                 ("sheds", [-49., -23., 2.15], [-29., -2., 3.4], 0.77),
                 ("tide", [-59., -9., 0.15], [-29., -3., 2.25], 0.93),
                 ("harbour", [-63., -58., 27.], [0., 12., 6.], 0.88),
+                ("floats", [2.78, 23.87, 2.98], [1.73, 22.34, 2.57], 0.784),
+                ("boardwalk", [-48., 6.32, 2.69], [-43., 7.63, 1.94], 0.994),
                 ("street", [-9., 25., 3.55], [58., 25., 4.], 1.06),
                 (
                     "handel",
@@ -297,32 +455,40 @@ impl Place {
             Self::Koket => "koket",
         }
     }
-    pub const fn starts(self) -> [[f32; 3]; 3] {
+    pub const fn starts(self) -> &'static [[f32; 3]] {
         match self {
-            Self::Blueprint => [[0.; 3], [-11., 23., 0.], [8., -22., 0.]],
-            Self::Varvet => varvet::STARTS,
-            Self::Appelbacken => appelbacken::STARTS,
-            Self::Skaret => skaret::STARTS,
-            Self::Koket => koket::STARTS,
+            Self::Blueprint => &[[0.; 3], [-11., 23., 0.], [8., -22., 0.]],
+            Self::Varvet => &varvet::STARTS,
+            Self::Appelbacken => &appelbacken::STARTS,
+            Self::Skaret => &skaret::STARTS,
+            Self::Koket => &koket::STARTS,
+        }
+    }
+
+    pub fn valid_start(self, index: u8) -> u8 {
+        if usize::from(index) < self.starts().len() {
+            index
+        } else {
+            0
         }
     }
 
     pub fn launch(self, index: u8) -> [f32; 3] {
         let [x, y, z] = self
             .starts()
-            .get(usize::from(index))
+            .get(usize::from(self.valid_start(index)))
             .copied()
-            .unwrap_or_else(|| self.starts()[0]);
+            .unwrap_or_default();
         [x, y, z + 0.12]
     }
 
-    pub const fn launch_names(self) -> [&'static str; 3] {
+    pub const fn launch_names(self) -> &'static [&'static str] {
         match self {
-            Self::Blueprint => ["Runway", "Open decks", "Tower"],
-            Self::Varvet => ["Quay", "Assembly hall", "Dry dock"],
-            Self::Appelbacken => ["Barn", "Orchard", "Circuit"],
-            Self::Skaret => ["Private pier", "Promenade", "Village"],
-            Self::Koket => ["Garden doors", "Dining table", "Island"],
+            Self::Blueprint => &["Runway", "Open decks", "Tower"],
+            Self::Varvet => &["Quay", "Assembly hall", "Dry dock", "Container run"],
+            Self::Appelbacken => &["Barn", "Orchard", "Circuit", "Woodland", "Mill bridge"],
+            Self::Skaret => &["Private pier", "Promenade", "Village"],
+            Self::Koket => &["Garden doors", "Dining table", "Island"],
         }
     }
 
@@ -408,6 +574,16 @@ impl Place {
         }
     }
 
+    // The barn's 42 m fade finishes at x = -46. The woodland fade starts
+    // at -66, so a single light integral can serve both without a cut.
+    pub(in crate::world) fn airborne_at(self, eye: Vec3) -> ([f32; 4], [f32; 3]) {
+        if self == Self::Appelbacken && eye.x < -56. {
+            ([-219., 54., 42.8, 0.0032], [111., 83., 11.6])
+        } else {
+            self.airborne()
+        }
+    }
+
     pub(in crate::world) const fn pitch(self) -> f32 {
         match self {
             Self::Appelbacken => 2.,
@@ -420,6 +596,10 @@ impl Place {
     /// Sample its four surrounding vertices and reuse the flight kernel's
     /// diagonal and clamping, including for props crossing a tile edge.
     pub(in crate::world::blueprint) fn footing(self, x: f32, y: f32) -> f32 {
+        self.ground_triangle(x, y).0
+    }
+
+    pub(in crate::world) fn ground_triangle(self, x: f32, y: f32) -> (f32, [f32; 3]) {
         let pitch = self.pitch();
         let half = (Site::GRID / 2) as f32;
         let axis = |v: f32| {
@@ -437,7 +617,7 @@ impl Place {
         ];
         let patch = HeightField::new(&corners, 2, pitch)
             .unwrap_or_else(|| unreachable!("four authored terrain corners"));
-        patch.sample(u, v).0
+        patch.sample(u, v)
     }
 
     pub fn ground(self, x: f32, y: f32) -> f32 {
@@ -450,9 +630,30 @@ impl Place {
         }
     }
 
+    pub(in crate::world) fn tracks(self, p: glam::Vec2) -> Option<f32> {
+        match self {
+            Self::Appelbacken => appelbacken::tracks(p),
+            Self::Skaret | Self::Varvet | Self::Blueprint | Self::Koket => None,
+        }
+    }
+
+    pub(in crate::world) fn ground_normal(self, p: Vec3, normal: Vec3) -> Vec3 {
+        // The upward component is recoverable on the heightfield. Reserve
+        // the unused ends of SNORM16 for bare ground, leaving ~3 cm at 16 m.
+        if self == Self::Appelbacken {
+            let track = self.tracks(p.truncate()).map_or(-1., |u| u / 64.);
+            normal.with_z(track)
+        } else {
+            normal
+        }
+    }
+
     pub(in crate::world) fn ground_cover(self, p: Vec3, up: f32, runoff: f32) -> (Paint, f32) {
         match self {
-            Self::Appelbacken => appelbacken::ground_cover(p.x, p.y),
+            Self::Appelbacken => {
+                let (tint, litter, grain) = appelbacken::planting(p.x, p.y);
+                (tint, if grain > litter { -grain } else { litter })
+            }
             Self::Skaret => {
                 let [r, g, b, grass] = skaret::biome(p.x, p.y);
                 let sand = skaret::beach(p.z, up, runoff, grass);
@@ -460,6 +661,15 @@ impl Place {
                 (tint.extend(grass).into(), sand)
             }
             Self::Blueprint | Self::Varvet | Self::Koket => (self.biome(p.x, p.y), 0.),
+        }
+    }
+
+    pub(in crate::world) fn planting(self, p: glam::Vec2) -> (Paint, f32, f32) {
+        match self {
+            Self::Appelbacken => appelbacken::planting(p.x, p.y),
+            Self::Skaret | Self::Varvet | Self::Blueprint | Self::Koket => {
+                (self.biome(p.x, p.y), 0., 0.)
+            }
         }
     }
 
@@ -550,6 +760,18 @@ impl Scene {
         diameter: f32,
         paint: Paint,
     ) {
+        let (center, size, q) = self.limb_contact(a, b, diameter);
+        self.batch.bough(center, size, q, paint);
+    }
+
+    // Thin offshoots can bow away from the core without changing its
+    // contact volume or closing a gap in an established flight line.
+    pub(in crate::world::blueprint) fn limb_contact(
+        &mut self,
+        a: Vec3,
+        b: Vec3,
+        diameter: f32,
+    ) -> (Vec3, Vec3, Quat) {
         let dir = b - a;
         let center = (a + b) * 0.5;
         let size = Vec3::splat(diameter).with_z(dir.length() + diameter * 0.197);
@@ -563,7 +785,7 @@ impl Scene {
         } else {
             self.fixture(center, (size * 0.771).with_z(size.z), q, true);
         }
-        self.batch.bough(center, size, q, paint);
+        (center, size, q)
     }
 
     pub(in crate::world::blueprint) fn fixture(
