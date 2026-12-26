@@ -1,5 +1,6 @@
 //! Keep the camera and clock fixed. Isolate rotor loading and the travelling wind field.
 use super::{Error, FORMAT, HEIGHT, Mat4, Place, Renderer, Vec3, WIDTH, locations, target};
+use tiny_throttle::world::passes;
 
 fn changes<'a>(a: &'a [u8], b: &'a [u8]) -> impl Iterator<Item = usize> + 'a {
     a.as_chunks::<4>()
@@ -19,7 +20,7 @@ fn rotor_wake_tracks_the_receiver_and_stops_out_of_reach() -> Result<(), Error> 
         let (r, mut world) =
             Renderer::offscreen(&adapter, FORMAT, [WIDTH, HEIGHT], place.lighting())?;
         // Omit both the airframe and its shadow pass to isolate the receiver.
-        world.set_profile_mask(3);
+        world.set_profile_mask(passes::SCENERY);
         let texture = target(&r.device);
         let view = texture.create_view(&Default::default());
         let shot = *place
@@ -113,7 +114,7 @@ fn rotor_wake_bends_the_lilacs_but_leaves_the_vase_rooted() -> Result<(), Error>
     let (r, mut world) = Renderer::offscreen(&adapter, FORMAT, [WIDTH, HEIGHT], lighting)?;
     // Hide the aircraft, its shadow, and displaced dust. This level camera
     // keeps the vase foot and water in the bottom third of the frame.
-    world.set_profile_mask(3 | 64);
+    world.set_profile_mask(passes::SCENERY | passes::OMIT_DRIFT);
     let texture = target(&r.device);
     let view = texture.create_view(&Default::default());
     let shot = ("lilac", [1.29, -1.02, 1.18], [1.29, 0.164, 1.18], 0.68);
@@ -180,7 +181,7 @@ fn rotor_wake_lifts_loose_material_and_rewinds() -> Result<(), Error> {
         assert_eq!(changes(&current, &read()?).count(), 0);
         // Keep only receivers for comparison. Propeller phase deliberately
         // belongs to the viewer and is independent of the particle history.
-        world.set_profile_mask(3);
+        world.set_profile_mask(passes::SCENERY);
         draw(&world, sample);
         let disturbed = read()?;
         draw(&world, sample + 8);
@@ -188,10 +189,10 @@ fn rotor_wake_lifts_loose_material_and_rewinds() -> Result<(), Error> {
         assert_eq!(changes(&disturbed, &read()?).count(), 0);
         // Isolate only the accumulated particles, then seek through zero
         // and a long gap. No stale plume should remain at the same pose.
-        world.set_profile_mask(3 | 64);
+        world.set_profile_mask(passes::SCENERY | passes::OMIT_DRIFT);
         draw(&world, sample);
         let empty = read()?;
-        world.set_profile_mask(3);
+        world.set_profile_mask(passes::SCENERY);
         draw(&world, 0);
         draw(&world, sample);
         assert_eq!(changes(&empty, &read()?).count(), 0);

@@ -3,7 +3,7 @@
 use super::{Error, FORMAT, HEIGHT, Place, Renderer, WIDTH, locations, target};
 use frottle_flight::Drone;
 use glam::{Mat4, Vec3};
-use tiny_throttle::world::{View, World};
+use tiny_throttle::world::{View, World, passes};
 
 fn check(place: Place, shots: &[(View, Vec3, &str)]) -> Result<(), Error> {
     let instance = wgpu::Instance::default();
@@ -18,12 +18,12 @@ fn check(place: Place, shots: &[(View, Vec3, &str)]) -> Result<(), Error> {
         tiny_throttle::readback::rgba(&instance, &r.device, &r.queue, &surface)
     };
     for (camera, image, name) in shots {
-        world.set_profile_mask(7);
+        world.set_profile_mask(passes::FULL);
         let full = render(&world, camera)?;
         let ndc = camera.vp.project_point3(*image);
         let path = format!("target/{}-reflection-{name}.png", place.slug());
         frottle_workers::write_capture(&path, WIDTH, HEIGHT, &full)?;
-        world.set_profile_mask(7 | World::OMIT_AIRFRAME_REFLECTION);
+        world.set_profile_mask(passes::FULL | passes::OMIT_AIRFRAME_REFLECTION);
         let bare = render(&world, camera)?;
         let control = format!("target/{}-reflection-{name}-control.png", place.slug());
         frottle_workers::write_capture(&control, WIDTH, HEIGHT, &bare)?;
@@ -50,6 +50,7 @@ fn check(place: Place, shots: &[(View, Vec3, &str)]) -> Result<(), Error> {
 fn early_maps_match_a_single_submission() -> Result<(), Error> {
     check_maps(Place::Skaret, ["boardwalk", "street", "tide"])?;
     check_maps(Place::Varvet, ["quay", "hall", "splash"])?;
+    check_maps(Place::Appelbacken, ["orchard", "canopy", "stream"])?;
     check_maps(Place::Koket, ["joinery", "island", "book"])
 }
 

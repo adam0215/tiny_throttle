@@ -4,6 +4,21 @@ use frottle_flight::Drone;
 use frottle_frame::Frustum;
 use glam::{Mat4, Vec3};
 
+/// Shared by the renderer and offscreen comparisons. Each omission
+/// removes one contribution without changing the other passes.
+pub mod passes {
+    pub const GEOMETRY: u8 = 1;
+    pub const LANDSCAPE: u8 = 2;
+    pub const AIRCRAFT: u8 = 4;
+    pub const SCENERY: u8 = GEOMETRY | LANDSCAPE;
+    pub const FULL: u8 = SCENERY | AIRCRAFT;
+
+    pub const OMIT_AIRFRAME_REFLECTION: u8 = 8;
+    pub const OMIT_FLOOR: u8 = 16;
+    pub const OMIT_POST: u8 = 32;
+    pub const OMIT_DRIFT: u8 = 64;
+}
+
 struct Frame {
     uniforms: Uniforms,
     jet: drift::Jet,
@@ -120,7 +135,7 @@ impl World {
         if view.showcase
             || self.settings.debug != 0
             || self.settings.mode == 1
-            || self.profile_mask & 1 == 0
+            || self.profile_mask & passes::GEOMETRY == 0
             || density == 0.
             || frottle_frame::Bounds::new((centre - half).into(), (centre + half).into())
                 .is_some_and(|bounds| !frustum.intersects(bounds))
@@ -136,7 +151,8 @@ impl World {
         let reflect_aircraft = !view.showcase
             && self.settings.mode == 0
             && self.settings.reflection != 0
-            && self.profile_mask & (4 | Self::OMIT_AIRFRAME_REFLECTION) == 4;
+            && self.profile_mask & passes::AIRCRAFT != 0
+            && self.profile_mask & passes::OMIT_AIRFRAME_REFLECTION == 0;
         let jet = drift::Jet::from_view(view);
         let frame = viewport.unwrap_or_else(|| self.dimensions.map(|d| d as f32));
         let uniforms = Uniforms {
@@ -161,7 +177,7 @@ impl World {
             ],
             effects: [
                 self.settings.bloom,
-                f32::from(self.profile_mask & 16 != 0),
+                f32::from(self.profile_mask & passes::OMIT_FLOOR != 0),
                 arm_x,
                 arm_y,
             ],
@@ -201,11 +217,16 @@ impl World {
             reflect_aircraft,
         } = self.prepare_view(view, preview, &frustum);
         let craft = self.craft(view.drone);
+        let geometry = self.profile_mask & passes::GEOMETRY != 0;
+        let landscape = self.profile_mask & passes::LANDSCAPE != 0;
+        let aircraft = self.settings.mode == 0 && self.profile_mask & passes::AIRCRAFT != 0;
+        let scenery = !view.showcase && self.settings.mode != 1 && self.settings.debug == 0;
+
         if view.showcase {
             self.cast_key(encoder, view.drone);
         }
         queue.write_buffer(&self.maps.uniform, 0, bytemuck::bytes_of(&uniforms));
-        if !view.showcase && self.settings.mode == 0 && self.profile_mask & 4 != 0 {
+        if !view.showcase && aircraft {
             let mut shadows = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("Airframe silhouette"),
                 timestamp_writes: self.stamps(2),
@@ -218,14 +239,13 @@ impl World {
         }
         if !view.showcase
             && self.settings.mode != 1
-            && self.profile_mask & 3 != 0
+            && self.profile_mask & passes::SCENERY != 0
             && let Some(haze) = &self.maps.haze
         {
             haze.render(encoder);
         }
-        let scenery = !view.showcase && self.settings.mode != 1 && self.settings.debug == 0;
         if scenery
-            && self.profile_mask & 2 != 0
+            && landscape
             && self.settings.reflection != 0
             && self.settings.water_quality >= 2
             && let Some(water) = &self.maps.water
@@ -240,14 +260,9 @@ impl World {
             );
         }
 
-        // Hundreds of visible batches can keep Metal idle while the CPU
-        // encodes the main pass. The maps already have all their inputs.
-        if matches!(
-            self.site.place,
-            Place::Skaret | Place::Varvet | Place::Koket
-        ) && scenery
-            && self.profile_mask == 7
-        {
+        // Let Metal integrate the air volume while the CPU encodes the
+        // main pass. A shadow alone is too little work for a second submit.
+        if scenery && self.maps.haze.is_some() && self.profile_mask == passes::FULL {
             submit_maps(encoder);
         }
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -271,7 +286,7 @@ impl World {
         // Geometry, ground and vegetation share one conservative visibility
         // mask. A profiling pass without walls must also omit their coverage.
         let mut foliage_or_glass = None;
-        if !view.showcase && self.profile_mask & 1 != 0 {
+        if !view.showcase && geometry {
             pass.set_pipeline(&self.solid);
             pass.set_bind_group(0, &self.data, &[]);
             if self.settings.mode == 1 {
@@ -297,7 +312,7 @@ impl World {
 
         // Finish the opaque scenery before foliage starts using alpha to
         // coverage. Metal can then reject hidden samples across the tile.
-        if scenery && self.profile_mask & 2 != 0 {
+        if scenery && landscape {
             if let Some(land) = &self.maps.land {
                 pass.set_pipeline(&self.earth);
                 pass.set_bind_group(0, &self.data, &[]);
@@ -316,7 +331,7 @@ impl World {
                 .scene
                 .draw_foliage(&mut pass, tail, &self.foliage, &self.sprigs)
         });
-        if self.profile_mask & 2 != 0 {
+        if landscape {
             if scenery {
                 if let Some(cover) = &self.cover {
                     pass.set_pipeline(&self.grass);
@@ -333,7 +348,7 @@ impl World {
             pass.set_bind_group(0, &self.data, &[]);
             pass.draw(0..3, 0..1);
         }
-        if self.settings.mode == 0 && self.profile_mask & 4 != 0 {
+        if aircraft {
             if view.showcase {
                 pass.set_pipeline(&self.showcase);
                 pass.set_bind_group(0, &self.showcase_data, &[]);
@@ -348,8 +363,7 @@ impl World {
             pass.set_bind_group(0, &self.data, &[]);
             pass.draw(0..6, 0..96);
         }
-        const OMIT_DRIFT: u8 = 64;
-        if scenery && self.profile_mask & (1 | OMIT_DRIFT) == 1 {
+        if scenery && geometry && self.profile_mask & passes::OMIT_DRIFT == 0 {
             self.drift.draw(
                 &mut pass,
                 queue,
@@ -364,11 +378,11 @@ impl World {
             self.maps.scene.draw_panes(&mut pass, range, &self.panes);
         }
         drop(pass);
-        if self.profile_mask & 32 != 0 {
+        if self.profile_mask & passes::OMIT_POST != 0 {
             return None;
         }
         let enabled = !view.showcase && self.settings.debug == 0 && self.settings.bloom > 0.;
-        let stamps = if self.profile_mask == 7 {
+        let stamps = if self.profile_mask == passes::FULL {
             self.stamps(6)
         } else {
             None

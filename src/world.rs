@@ -5,6 +5,7 @@ mod daylight;
 pub use daylight::TimeOfDay;
 mod decals;
 mod draw;
+pub use draw::passes;
 mod drift;
 mod pipelines;
 use pipelines::{Depth, extent, frame_attachment, pipeline, texture};
@@ -437,7 +438,7 @@ impl World {
         Self {
             revisions,
             glow,
-            profile_mask: 7,
+            profile_mask: passes::FULL,
             detail_scale: 1.,
             full_detail: false,
             queries: None,
@@ -519,7 +520,7 @@ impl World {
     }
 
     /// Isolate the moving reflection without removing the aircraft or its shadow.
-    pub const OMIT_AIRFRAME_REFLECTION: u8 = 8;
+    pub const OMIT_AIRFRAME_REFLECTION: u8 = passes::OMIT_AIRFRAME_REFLECTION;
 
     /// Offline cameras can afford finer meshes beyond gameplay distances.
     pub fn set_detail_scale(&mut self, scale: f32) {
@@ -531,6 +532,7 @@ impl World {
         self.full_detail = enabled;
     }
 
+    /// Select [passes] for a profiler stage or a paired image comparison.
     pub fn set_profile_mask(&mut self, mask: u8) {
         self.profile_mask = mask;
     }

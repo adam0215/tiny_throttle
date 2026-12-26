@@ -81,19 +81,55 @@ fn sample(row: &str) -> Result<(TimeOfDay, View), Error> {
     Ok((TimeOfDay::new(hour).ok_or("Invalid hour")?, camera))
 }
 
+struct Options {
+    width: u32,
+    detail: f32,
+    radio: bool,
+    full: bool,
+}
+
+fn options(args: &[String]) -> Result<Options, Error> {
+    let [width, detail, flags @ ..] = args else {
+        return Err("Use --trailer WIDTH DETAIL [radio|-] [full]".into());
+    };
+    let width = width.parse::<u32>()?;
+    if !(320..=3840).contains(&width) || !width.is_multiple_of(32) {
+        return Err("Trailer width must be a multiple of 32 between 320 and 3840".into());
+    }
+    let detail = detail.parse::<f32>()?;
+    if !(1.0..=3.0).contains(&detail) {
+        return Err("Trailer detail scale must be between 1 and 3".into());
+    }
+
+    // The batch editor passes an empty set name for an undressed scene.
+    let (set, full) = match flags {
+        [set @ .., last] if last == "full" => (set, true),
+        _ => (flags, false),
+    };
+    let radio = match set {
+        [] => false,
+        [name] if name.is_empty() || name == "-" => false,
+        [name] if name == "radio" => true,
+        _ => return Err("Expected optional trailer arguments [radio|-] [full]".into()),
+    };
+    Ok(Options {
+        width,
+        detail,
+        radio,
+        full,
+    })
+}
+
 pub(crate) fn run() -> Result<(), Error> {
     let place = locations::selected()?;
-    let width = std::env::args()
-        .nth(2)
-        .ok_or("Missing width")?
-        .parse::<u32>()?;
-    let detail = std::env::args()
-        .nth(3)
-        .ok_or("Missing detail scale")?
-        .parse::<f32>()?;
-    if !(320..=3840).contains(&width) || !width.is_multiple_of(32) || !(1.0..=3.0).contains(&detail)
-    {
-        return Err("Invalid trailer settings".into());
+    let Options {
+        width,
+        detail,
+        radio,
+        full,
+    } = options(&std::env::args().skip(2).collect::<Vec<_>>())?;
+    if radio && place != super::Place::Varvet {
+        return Err("The radio set requires TT_WORLD=varvet".into());
     }
     let height = width * 9 / 16;
     let mut frames = rows(io::stdin().lock()).map(|row| {
@@ -116,8 +152,8 @@ pub(crate) fn run() -> Result<(), Error> {
         place.lighting().at_time(first.0),
     )?;
     world.set_detail_scale(detail);
-    world.set_full_detail(std::env::args().nth(5).as_deref() == Some("full"));
-    if std::env::args().nth(4).as_deref() == Some("radio") && place == super::Place::Varvet {
+    world.set_full_detail(full);
+    if radio {
         world.dress_radio_shot(&r.device);
     }
     let target = tiny_throttle::readback::target(&r.device, FORMAT, [width, height]);
@@ -163,6 +199,24 @@ pub(crate) fn run() -> Result<(), Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn trailer_checks_options_before_reading_the_first_frame() -> Result<(), Error> {
+        for set in ["", "-", "radio"] {
+            let shot = options(&["1920", "2", set, "full"].map(String::from))?;
+            assert_eq!(shot.radio, set == "radio");
+            assert!(shot.full);
+        }
+        let plain = options(&["1280", "1"].map(String::from))?;
+        assert!(!plain.radio && !plain.full);
+        assert!(options(&["1280", "1", "full"].map(String::from))?.full);
+        assert!(options(&["1280", "1", "raido"].map(String::from)).is_err());
+        assert!(options(&["1280", "1", "-", "ful"].map(String::from)).is_err());
+        assert!(options(&["1280", "1", "radio", "full", "extra"].map(String::from)).is_err());
+        assert!(options(&["321", "1"].map(String::from)).is_err());
+        assert!(options(&["1280", "NaN"].map(String::from)).is_err());
+        Ok(())
+    }
 
     #[test]
     fn rows_preserve_cuts_and_stop_at_the_limit() {
