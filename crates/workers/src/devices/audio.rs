@@ -17,7 +17,7 @@ mod rotors;
 mod samples;
 mod space;
 mod voices;
-pub use proof::{AudioReport, write_audio};
+pub use proof::{AudioReport, write_audio, write_audio_stream};
 pub use space::{Ambient, Reflection, SoundField};
 
 pub(super) fn run(shared: &Shared, changes: CommandReader<Mix>) {

@@ -1,5 +1,6 @@
 use super::super::planting::{self, Seed};
 use super::*;
+use crate::world::foliage::Habit;
 
 mod street;
 
@@ -29,6 +30,7 @@ fn gatehouse(s: &mut Scene) {
                 if side > 0. {
                     use crate::world::mesh::asset::HANDEL_ID;
                     face.model(s, HANDEL_ID, vec3(-0.0355, 0.142, 0.));
+                    street::floats(s, face.shifted(vec3(1.37, 0.959, 0.), -0.084));
                     continue;
                 }
                 face.shifted(vec3(0.327, 0.589, 0.), PI + 0.053).bench(s);
@@ -199,11 +201,16 @@ fn garden(s: &mut Scene, x: f32, paint: Paint) {
             0.11 * (f32::from(n) * 3.23).cos(),
             0.373 + 0.117 * (f32::from(n) * 1.48).sin(),
         ));
-        s.batch
-            .crown(p, vec3(0.444, 0.749, 0.827), [0.251, 0.394, 0.089, 22.]);
+        s.batch.foliage(
+            Habit::Shrub,
+            p,
+            vec3(0.444, 0.749, 0.827),
+            [0.251, 0.394, 0.089, 22.],
+        );
         for offset in [-0.102, 0.095] {
             let top = p + vec3(offset, -0.197, 0.313 + offset);
-            s.batch.crown(top, Vec3::splat(0.175), paint);
+            s.batch
+                .foliage(Habit::Blossom, top, Vec3::splat(0.175), paint);
         }
     }
     // The worn path narrows beyond the gate. Taller grass survives against

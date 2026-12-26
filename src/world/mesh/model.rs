@@ -1,5 +1,6 @@
 //! Indexed aircraft meshes. The exporter builds them once in millimetres.
 //! The FPV draw range starts at the front propellers.
+use super::{airframe_volume, silhouette};
 use bytemuck::{Pod, Zeroable};
 use frottle_flight::Drone;
 use wgpu::util::DeviceExt;
@@ -130,14 +131,18 @@ impl Model {
 
 // Keep the default mesh directly available, with additional aircraft keyed
 // by identity rather than relying on numeric enum layout or menu order.
+#[derive(Clone)]
 pub(in crate::world) struct Fleet {
     stock: Craft,
     others: Vec<(Drone, Craft)>,
+    pub(in crate::world) reflections: wgpu::TextureView,
 }
 
 impl Fleet {
-    pub(in crate::world) fn new(device: &wgpu::Device) -> Self {
-        let upload = |drone| Craft::new(device, &Model::for_drone(drone));
+    pub(in crate::world) fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
+        let reflections = airframe_volume::texture(device);
+        let upload =
+            |drone| Craft::aircraft(device, queue, &reflections, drone, &Model::for_drone(drone));
         Self {
             stock: upload(Drone::default()),
             others: Drone::ALL
@@ -146,6 +151,7 @@ impl Fleet {
                 .filter(|&drone| drone != Drone::default())
                 .map(|drone| (drone, upload(drone)))
                 .collect(),
+            reflections,
         }
     }
 
@@ -159,6 +165,7 @@ impl Fleet {
     pub(in crate::world) fn reload(
         &mut self,
         device: &wgpu::Device,
+        queue: &wgpu::Queue,
         data: &[u8],
     ) -> Result<(), &'static str> {
         for (drone, model) in Model::decode_all(data)? {
@@ -167,21 +174,121 @@ impl Fleet {
                 .iter_mut()
                 .find(|(d, _)| *d == drone)
                 .map_or(&mut self.stock, |(_, model)| model);
-            *slot = Craft::new(device, &model);
+            *slot = Craft::aircraft(device, queue, &self.reflections, drone, &model);
         }
         Ok(())
     }
 }
 
+#[derive(Clone)]
 pub(in crate::world) struct Craft {
+    reflection: [f32; 3],
     vertices: wgpu::Buffer,
     indices: wgpu::Buffer,
-    front: u32,
+    layers: [Layer; 2],
     count: u32,
+    silhouette: std::ops::Range<u32>,
+    parked: [Vec<std::ops::Range<u32>>; 2],
+}
+
+#[derive(Clone, Default)]
+struct Layer {
+    start: u32,
+    front: u32,
+    end: u32,
+}
+
+impl Layer {
+    fn range(&self, fpv: bool) -> std::ops::Range<u32> {
+        (if fpv { self.front } else { self.start })..self.end
+    }
+}
+
+// Metal can eliminate hidden fragments of the shell before shading it.
+// Keep the original front assembly suffix in each layer. Even during
+// spin-up, a cockpit view never submits the motors behind the pilot.
+fn flight_layers(model: &Model, ordered: &mut Vec<u32>) -> [Layer; 2] {
+    let count = |faces: &[u32]| u32::try_from(faces.len()).unwrap_or_default();
+    let (rear, nose) = model.indices.split_at(model.front as usize);
+    [false, true].map(|blended| {
+        let start = count(ordered);
+        let mut append = |faces: &[u32]| {
+            for &face in faces.as_chunks::<3>().0 {
+                let [first, _, _] = face;
+                let Some(p) = model.vertices.get(first as usize) else {
+                    unreachable!("validated aircraft mesh");
+                };
+                if matches!(p.finish[3], -4. | -2. | 3. | 5. | 7.) == blended {
+                    ordered.extend(face);
+                }
+            }
+            count(ordered)
+        };
+        let front = append(rear);
+        let end = append(nose);
+        Layer { start, front, end }
+    })
+}
+
+// At rest even the smoke-coloured guards transmit some light, the red
+// blades are solid and we can drop the swept discs entirely.
+fn stationary_ranges(model: &Model, indices: &[u32]) -> [Vec<std::ops::Range<u32>>; 2] {
+    let mut solid: Vec<std::ops::Range<u32>> = Vec::new();
+    let mut glass: Vec<std::ops::Range<u32>> = Vec::new();
+    for (start, &[first, _, _]) in (0u32..).step_by(3).zip(indices.as_chunks::<3>().0) {
+        let Some(point) = model.vertices.get(first as usize) else {
+            continue;
+        };
+        let kind = point.finish[3];
+        if kind == 7. {
+            continue;
+        } // swept disc, used only at high RPM
+        let spans = if matches!(kind, -1. | -2. | -4. | 5.) {
+            &mut glass
+        } else {
+            &mut solid
+        };
+        if let Some(last) = spans.last_mut()
+            && last.end == start
+        {
+            last.end += 3;
+        } else {
+            spans.push(start..start + 3);
+        }
+    }
+    [solid, glass]
 }
 
 impl Craft {
+    fn aircraft(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        volume: &wgpu::TextureView,
+        drone: Drone,
+        model: &Model,
+    ) -> Self {
+        let mut indices = Vec::with_capacity(2 * model.indices.len());
+        let layers = flight_layers(model, &mut indices);
+        silhouette::append(drone, model, &mut indices);
+        Self {
+            layers,
+            reflection: airframe_volume::upload(queue, volume, drone, model),
+            ..Self::upload(device, model, &indices)
+        }
+    }
+
+    pub(in crate::world) fn mirror(&self, enabled: bool) -> [f32; 4] {
+        let [radius, scale, slice] = self.reflection;
+        [radius, scale, slice, f32::from(enabled)]
+    }
+
     pub(in crate::world) fn new(device: &wgpu::Device, model: &Model) -> Self {
+        Self::upload(device, model, &model.indices)
+    }
+
+    fn upload(device: &wgpu::Device, model: &Model, indices: &[u32]) -> Self {
+        let count = u32::try_from(model.indices.len()).unwrap_or_default();
+        let end = u32::try_from(indices.len()).unwrap_or_default();
         let upload = |usage, contents| {
             device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("Aircraft"),
@@ -194,28 +301,60 @@ impl Craft {
                 wgpu::BufferUsages::VERTEX,
                 bytemuck::cast_slice(&model.vertices),
             ),
-            indices: upload(
-                wgpu::BufferUsages::INDEX,
-                bytemuck::cast_slice(&model.indices),
-            ),
-            front: model.front,
-            count: u32::try_from(model.indices.len()).unwrap_or_default(),
+            indices: upload(wgpu::BufferUsages::INDEX, bytemuck::cast_slice(indices)),
+            reflection: [0.; 3],
+            layers: Default::default(),
+            count,
+            silhouette: if end > count { count..end } else { 0..count },
+            parked: stationary_ranges(model, indices.split_at(model.indices.len()).0),
         }
     }
 
-    pub(in crate::world) fn draw(&self, pass: &mut wgpu::RenderPass<'_>, fpv: bool) {
-        self.draw_instances(pass, fpv, 1);
+    pub(in crate::world) fn draw_parked(&self, pass: &mut wgpu::RenderPass<'_>, transparent: bool) {
+        let [solid, glass] = &self.parked;
+        self.bind(pass);
+        for span in if transparent { glass } else { solid } {
+            pass.draw_indexed(span.clone(), 0, 0..1);
+        }
+    }
+
+    pub(in crate::world) fn draw(&self, pass: &mut wgpu::RenderPass<'_>) {
+        self.draw_instances(pass, 0..1);
+    }
+
+    pub(in crate::world) fn draw_flight(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        pipelines: &[wgpu::RenderPipeline; 2],
+        fpv: bool,
+    ) {
+        self.bind(pass);
+        for (layer, pipeline) in self.layers.iter().zip(pipelines) {
+            let span = layer.range(fpv);
+            if !span.is_empty() {
+                pass.set_pipeline(pipeline);
+                pass.draw_indexed(span, 0, 0..1);
+            }
+        }
+    }
+
+    pub(in crate::world) fn draw_silhouette(&self, pass: &mut wgpu::RenderPass<'_>, plane: u32) {
+        self.bind(pass);
+        pass.draw_indexed(self.silhouette.clone(), 0, plane..plane + 1);
+    }
+
+    fn bind(&self, pass: &mut wgpu::RenderPass<'_>) {
+        pass.set_vertex_buffer(0, self.vertices.slice(..));
+        pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
     }
 
     pub(in crate::world) fn draw_instances(
         &self,
         pass: &mut wgpu::RenderPass<'_>,
-        fpv: bool,
-        count: u32,
+        instances: std::ops::Range<u32>,
     ) {
-        pass.set_vertex_buffer(0, self.vertices.slice(..));
-        pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
-        pass.draw_indexed(if fpv { self.front } else { 0 }..self.count, 0, 0..count);
+        self.bind(pass);
+        pass.draw_indexed(0..self.count, 0, instances);
     }
 }
 
@@ -223,6 +362,37 @@ impl Craft {
 mod tests {
     use super::*;
     use glam::{Vec3, vec2};
+
+    #[test]
+    fn fpv_and_chase_keep_every_visible_face_in_its_material_layer() -> Result<(), &'static str> {
+        for &drone in Drone::ALL {
+            let model = Model::for_drone(drone);
+            let mut ordered = Vec::new();
+            let layers = flight_layers(&model, &mut ordered);
+            for fpv in [false, true] {
+                let start = if fpv { model.front as usize } else { 0 };
+                let original = model.indices.get(start..).ok_or("Missing cockpit")?;
+                let mut expected = [Vec::<u32>::new(), Vec::new()];
+                for &face in original.as_chunks::<3>().0 {
+                    let [first, _, _] = face;
+                    let p = model.vertices.get(first as usize).ok_or("Unknown vertex")?;
+                    let [solid, glass] = &mut expected;
+                    // In flight the guards are opaque. Both the individual
+                    // blades and the swept rotor disc use partial coverage.
+                    match p.finish[3] {
+                        -2. | -4. | 3. | 5. | 7. => glass.extend(face),
+                        _ => solid.extend(face),
+                    }
+                }
+                for (layer, indices) in layers.iter().zip(expected) {
+                    let range = layer.range(fpv);
+                    let actual = ordered.get(range.start as usize..range.end as usize);
+                    assert!(actual == Some(indices.as_slice()), "{drone:?} FPV {fpv}");
+                }
+            }
+        }
+        Ok(())
+    }
 
     #[test]
     fn reload_requires_complete_matching_models() -> Result<(), &'static str> {

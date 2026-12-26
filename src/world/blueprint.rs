@@ -11,6 +11,7 @@ mod places;
 mod planting;
 mod skaret;
 mod varvet;
+pub use appelbacken::orchard_line;
 pub use places::Place;
 pub(super) use places::Site;
 mod fixtures;
@@ -179,7 +180,7 @@ mod tests {
             };
             assert_eq!(s.center, center);
             assert_eq!(s.rotation, q);
-            assert_eq!(s.cylinder, round);
+            assert_eq!(s.uses_round_proxy(), round);
             assert_eq!(s.size, beam);
         }
         assert!(surfaces.next().is_none());

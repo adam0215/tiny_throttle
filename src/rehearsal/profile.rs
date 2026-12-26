@@ -5,7 +5,7 @@ pub(crate) mod water;
 use super::{Error, FORMAT, HEIGHT, SAMPLES, STEP, WARMUP, WIDTH, fly, settings, target};
 use crate::{hud::Hud, metrics::Metrics};
 use std::time::Instant;
-use tiny_throttle::world::{World, optional_features};
+use tiny_throttle::world::{World, optional_features, passes};
 
 // Keep the total draw count close to the usual benchmark and finish the
 // last group even when the frame count is not a multiple of the stage count.
@@ -30,15 +30,14 @@ use Stage::*;
 
 impl Stage {
     fn world_mask(self) -> u8 {
-        const OMIT_FLOOR: u8 = 16;
-        const OMIT_POST: u8 = 32;
+        use passes::{FULL, GEOMETRY, OMIT_FLOOR, OMIT_POST, SCENERY};
         match self {
             Clear => OMIT_POST,
-            Geometry => OMIT_POST | 1,
-            Sky => OMIT_POST | OMIT_FLOOR | 3,
-            Ground => OMIT_POST | 3,
-            Aircraft => OMIT_POST | 7,
-            Post | HudPass => 7,
+            Geometry => OMIT_POST | GEOMETRY,
+            Sky => OMIT_POST | OMIT_FLOOR | SCENERY,
+            Ground => OMIT_POST | SCENERY,
+            Aircraft => OMIT_POST | FULL,
+            Post | HudPass => FULL,
         }
     }
 
@@ -107,6 +106,12 @@ impl Sample {
 
 pub(crate) fn run() -> Result<(), Error> {
     let settings = settings()?;
+    let name = std::env::args().nth(2);
+    let route = name
+        .as_deref()
+        .map(|name| super::landscape::Pass::named(name, settings.place))
+        .transpose()?;
+    let mut camera = crate::camera::Rig::default();
     let startup = Instant::now();
     let instance = wgpu::Instance::default();
     let adapter = pollster::block_on(instance.request_adapter(&Default::default()))?;
@@ -136,11 +141,15 @@ pub(crate) fn run() -> Result<(), Error> {
     let mut load = Vec::with_capacity(ROWS / STAGES.len());
     for frame in 0..WARMUP + SAMPLES {
         fly(&mut session, frame, world.course())?;
-        let view = session.view(
-            WIDTH as f32 / HEIGHT as f32,
-            world.course(),
-            STEP.as_secs_f32(),
-        );
+        let view = if let Some(pass) = &route {
+            pass.view(&mut camera, world.course(), frame)
+        } else {
+            session.view(
+                WIDTH as f32 / HEIGHT as f32,
+                world.course(),
+                STEP.as_secs_f32(),
+            )
+        };
         let index = frame.saturating_sub(WARMUP);
         if !index.is_multiple_of(STAGES.len()) {
             continue;
@@ -189,6 +198,9 @@ pub(crate) fn run() -> Result<(), Error> {
         }
     }
 
+    if let Some(name) = name {
+        println!("Scenery pass {name} · HUD sampled from the standard flight");
+    }
     println!(
         "{} · {WIDTH}×{HEIGHT} · {} paired poses",
         adapter.get_info().name,
@@ -383,19 +395,19 @@ mod tests {
             let mask = stage.world_mask();
             let requested: Vec<_> = stage.queries().iter().flat_map(|&(a, b)| a..b).collect();
             let mut written = vec![0, 1];
-            if mask & 4 != 0 {
+            if mask & passes::AIRCRAFT != 0 {
                 written.extend([2, 3]);
             }
             if stage == HudPass {
                 written.extend([4, 5]);
             }
-            if mask == 7 {
+            if mask == passes::FULL {
                 written.extend([6, 7]);
             }
             assert_eq!(requested, written, "{stage:?}");
         }
-        assert_eq!(Sky.world_mask() ^ Ground.world_mask(), 16);
-        assert_eq!(Post.world_mask() ^ Aircraft.world_mask(), 32);
+        assert_eq!(Sky.world_mask() ^ Ground.world_mask(), passes::OMIT_FLOOR);
+        assert_eq!(Post.world_mask() ^ Aircraft.world_mask(), passes::OMIT_POST);
         assert_eq!(
             ROWS,
             (0..SAMPLES).step_by(STAGES.len()).count() * STAGES.len()

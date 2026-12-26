@@ -15,7 +15,12 @@ use super::{GLASS, Paint, Quat, RUBBER, Scene, Vec3, ZINC};
 use glam::vec3;
 use std::f32::consts::{PI, TAU};
 
-pub(super) const STARTS: [[f32; 3]; 3] = [[-91., -4., 7.], [-34., 20., 7.], [-98., -33., 0.35]];
+pub(super) const STARTS: [[f32; 3]; 4] = [
+    [-91., -4., 7.],
+    [-34., 20., 7.],
+    [-98., -33., 0.35],
+    [-154., 35., 7.],
+];
 
 pub(super) const PROBES: [[f32; 4]; 6] = [
     [-77., -4., 10., 1.],

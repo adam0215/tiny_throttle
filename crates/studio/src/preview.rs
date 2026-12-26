@@ -165,7 +165,7 @@ pub(crate) const DEBUG: [&str; 9] = [
     "Collision",
     "LOD",
 ];
-pub(crate) const TONES: [&str; 3] = ["Neutral", "AgX", "Tony"];
+pub(crate) const TONES: [&str; 4] = ["Neutral", "AgX", "Tony", "Film"];
 pub(crate) const REFLECTIONS: [&str; 3] = ["Off", "Single", "Local"];
 
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
@@ -497,7 +497,7 @@ impl Preview {
     }
 }
 
-pub(crate) const HELP: &str = "cargo studio [get | drone freestyle|whoop|scout | world blueprint|varvet|appelbacken|skaret|koket | shot NAME | launch 1|2|3 | tour on|off|SECONDS | time SECONDS | workspace model|material|world|lighting | view three-quarter|front|side|top | orbit YAW ELEVATION | zoom FACTOR | fly X Y Z YAW PITCH | bookmark save|recall a|b | scene studio|WORLD | rpm SPEED | diameter MM | phase DEGREES | material NAME | sample swatch|model|world | tint R G B | set PARAMETER VALUE | sun AZIMUTH ELEVATION | tone neutral|agx|tony | stochastic on|off | reflection off|single|local | palette NAME | place [NAME] X Y Z W D H [YAW] | select INDEX | focus | delete | undo | clear | probe INDEX [X Y Z RADIUS] | bloom on|off | shaders | export | debug MODE | profile on|off | bake quick|final | reference | compare | save | load | reload | scenery | capture | render [SCRIPT] | proof [SCRIPT] | reset | quit]";
+pub(crate) const HELP: &str = "cargo studio [get | drone freestyle|whoop|scout | world blueprint|varvet|appelbacken|skaret|koket | shot NAME | launch INDEX | tour on|off|SECONDS | time SECONDS | workspace model|material|world|lighting | view three-quarter|front|side|top | orbit YAW ELEVATION | zoom FACTOR | fly X Y Z YAW PITCH | bookmark save|recall a|b | scene studio|WORLD | rpm SPEED | diameter MM | phase DEGREES | material NAME | sample swatch|model|world | tint R G B | set PARAMETER VALUE | sun AZIMUTH ELEVATION | tone neutral|agx|tony | stochastic on|off | reflection off|single|local | palette NAME | place [NAME] X Y Z W D H [YAW] | select INDEX | focus | delete | undo | clear | probe INDEX [X Y Z RADIUS] | bloom on|off | shaders | export | debug MODE | profile on|off | bake quick|final | reference | compare | save | load | reload | scenery | capture | render [SCRIPT] | proof [SCRIPT] | reset | quit]";
 
 fn number(input: &str, low: f32, high: f32) -> Result<f32, String> {
     input

@@ -15,7 +15,7 @@ Copy the closest JSON file here. The suite discovers every top-level JSON file i
 - [Gap](gap.json) checks the first tick in which the drone's center touches each closed, axis-aligned box. Omit `first_contact_tick` to require a clear path. Contact is a measurement and does not change the trajectory.
 - [View](view.json) checks IDs in scene order inside a camera-centered cube. Its half-width is `radius_m`. This is a conservative spatial query before projection.
 
-Each `expect` applies at the end of its segment. Compare any combination of `position_m`, `velocity_mps`, `forward`, `up` and `view`. Absolute tolerance applies per numeric component and defaults to zero. Add segments for intermediate checks. Unknown fields, duplicate IDs, invalid controls and missing assertions fail the run.
+Each `expect` applies at the end of its segment. Compare any combination of `position_m`, `velocity_mps`, `forward`, `up` and `view`. Absolute tolerance applies per numeric component and defaults to zero. Expected RPM and impact speeds must be nonnegative even with a wide tolerance. Airflow, motor load and rotor loss are fractions from 0 to 1. Add segments for intermediate checks. Unknown fields, duplicate IDs, invalid controls and missing assertions fail the run.
 
 ## Flight simulation
 

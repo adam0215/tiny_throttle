@@ -42,7 +42,6 @@ pub(in crate::world) fn receivers(draw: &[Surface]) -> Vec<(usize, Surface)> {
                         center: center + item.rotation * (scale * (lo + hi) * 0.5),
                         size: ((hi - lo) * scale).max(Vec3::splat(0.005)),
                         shape: Shape::Block,
-                        cylinder: false,
                         ..item
                     },
                 ));
@@ -50,38 +49,6 @@ pub(in crate::world) fn receivers(draw: &[Surface]) -> Vec<(usize, Surface)> {
         }
     }
     result
-}
-
-/// Fraction of the collision radius occupied by the actual foot of
-/// standing crockery. Handles and the flared wall have no contact with
-/// the worktop. An assembly can contain several independent feet.
-pub(in crate::world) fn foot_radius(swatch: Surface, support: Surface) -> f32 {
-    let Shape::Imported(model, group) = swatch.shape else {
-        return 0.;
-    };
-    let (Some(model), Some(part)) = (CATALOG.get(usize::from(model)), part(model, group)) else {
-        return 0.;
-    };
-    let scale = swatch.size / Vec3::from_array(part.size);
-    let center = swatch.center - swatch.rotation * (scale * Vec3::from_array(part.center));
-    let local = support.rotation.conjugate();
-    let offset = local * (center - support.center) + Vec3::Z * (support.size.z * 0.5);
-    let orientation = local * swatch.rotation;
-    let radius = support.size.truncate() * 0.5;
-    let mut rim = 0f32;
-    for part in &model.pack.parts {
-        for vertex in &part.near.vertices {
-            let p = offset + orientation * (scale * Vec3::from_array(vertex.point));
-            if p.z.abs() < 0.001 {
-                let r2 = (p.truncate() / radius).length_squared();
-                // Stay within this support, allowing 5% for simplified proxies.
-                if r2 <= 1.05 * 1.05 {
-                    rim = rim.max(r2);
-                }
-            }
-        }
-    }
-    rim.sqrt().min(1.)
 }
 
 // Group touching pieces even at UV seams. Keep the empty span between

@@ -17,20 +17,20 @@ macro_rules! layers {
 }
 
 layers! {
-    CRYSTALS = 15,
-    GRAVEL = 16,
-    VESSELS = 17,
-    RINGS = 18,
-    SEBUM = 19,
-    WEAVE = 20,
-    HIDE = 21,
-    STRAW = 22,
-    BOARDS = 23,
-    FLASHING = 24,
-    FRACTURE = 25,
-    SETTS = 26,
-    GLAZE = 27,
-    MARBLE = 28,
+    CRYSTALS = 26,
+    GRAVEL = 27,
+    VESSELS = 28,
+    RINGS = 29,
+    SEBUM = 30,
+    WEAVE = 31,
+    HIDE = 32,
+    STRAW = 33,
+    BOARDS = 34,
+    FLASHING = 35,
+    FRACTURE = 36,
+    SETTS = 37,
+    GLAZE = 38,
+    MARBLE = 39,
 }
 
 pub(super) const FIRST: u32 = CRYSTALS;

@@ -2,6 +2,8 @@
 from math import cos, sin, tau
 
 from finish import Decals
+from coast import fit
+from scenery import bezier, frame
 from fishing import (
     X, Y, Z, BLACK, COPPER, CREAM, GLASS, HULL, LAMP, NAVY, NET, OAK,
     RAIL, RED, ROPE, SEA, TEAK, WINDOW, add, beam, box, cylinder, hull, line, loft,
@@ -37,6 +39,13 @@ def glazing(a, b, rise):
     if a[0]>2.52:
         rod(BLACK,point(0.39,1.05,0.095),point(0.66,0.27,0.092),0.016,6)
         rod(BLACK,point(0.63,0.64,0.093),point(0.69,0.17,0.093),0.024,6)
+    if b[1] == a[1] and abs(a[1]) > 1.:
+        # Clamped metal eyebrow. A rolled drip edge holds rain away
+        # from the rubber seal and stops short of the corner post.
+        tube(RAIL, [(*point(u, 1.011, v), 0.023) for u, v in
+                    [(0.064, 0.033), (0.113, 0.107), (0.904, 0.107), (0.947, 0.033)]], 6)
+    for u, v in ((0.114, 0.071), (0.877, 0.071), (0.877, 0.93), (0.114, 0.93)):
+        cylinder(BLACK, point(u, v, 0.046), (*outward[:2], -0.126), 0.014, 0.012, 6)
 
 
 def wheelhouse():
@@ -64,19 +73,30 @@ def wheelhouse():
         tip = (2.074 + j * 0.036, -0.734 - j * 0.055, 2.537)
         rod(RAIL, (2.14, tip[1], 2.37), tip, 0.012, 7)
         cylinder((RED, BLACK)[j], tip, Y, 0.033, 0.048, 8)
-    rod(BLACK, (2.21, 0.56, 2.37), (2.18, 0.54, 2.53), 0.036)
-    box(BLACK, (2.15, 0.54, 2.59), (0.09, 0.428, 0.282))
-    box(SEA, (2.102, 0.54, 2.59), (0.013, 0.387, 0.234))
-    box(BLACK, (2.05, 0.54, 2.724), (0.174, 0.421, 0.017))
+    fit("plotter", (2.15, 0.54, 2.59), (NAVY, BLACK, SEA, RAIL, CREAM))
+    chart = Decals((2.084, 0.54, 2.59), mul(Y, -1), (0.157, 0., 1.))
+    chart.patch(OAK, [(-0.18, 0.017), (-0.112, 0.042), (-0.074, 0.096), (-0.18, 0.096)])
+    chart.patch(OAK, [(-0.019, -0.062), (0.073, -0.089), (0.101, -0.036),
+                      (0.08, -0.02), (0.039, -0.007)])
+    chart.patch(CREAM, [(-0.089, -0.044), (-0.046, -0.039), (-0.03, 0.024)])
+    chart.stripe(NAVY, 0.146, 0., 0.049, 0.201)
+    for k in range(3):
+        cylinder((RED, RAIL, CREAM)[k], chart.point(0.148, k*0.055-0.057, 0.006),
+                 chart.normal, 0.019, 0.02, 7)
+    for y in (0.035, 0.184):
+        center = (2.148, y, 2.413)
+        axis = (-0.688, 0., 0.725)
+        shell(RAIL, center, axis, [(-0.101, 0.071), (0.046, 0.071), (0.059, 0.061)], 10)
+        cylinder(CREAM, add(center, mul(axis, 0.062)), axis, 0.051, 0.012, 10)
+        spindle = add(center, mul(axis, 0.073))
+        rod(RED, spindle, add(spindle, (0.021, y*0.216-0.017, 0.02)), 0.008, 5)
 
     # Padded pilot chair and belted head rest. The cabin floor is just below
     # the tops of the coamings. Use a dark headliner for bounce and parallax.
     cylinder(RAIL, (1.13, -0.18, 2.24), Z, 0.056, 0.163)
-    loft(NAVY, (1.13, -0.18, 0.), [(2.3, 0.25, 0.25, 0.), (2.38, 0.26, 0.27, 0.)], 0.098)
-    loft(NAVY, (0.928, -0.18, 0.), [(2.33, 0.07, 0.26, 0.),
-                                   (2.731, 0.069, 0.245, 0.),
-                                   (2.799, 0.044, 0.19, 0.)], 0.037)
-    box(OAK, (0.957, -0.18, 2.68), (0.109, 0.501, 0.053))
+    fit("pilot", (1.13, -0.18, 2.294), (NAVY, BLACK, CREAM, RAIL))
+    shell(BLACK, (1.13, -0.18, 2.167), Z,
+          [(0., 0.179), (0.029, 0.172), (0.047, 0.084), (0.053, 0.05)], 12)
     for y in (-0.067, -0.293):
         rod(RAIL, (0.915, y, 2.774), (0.915, y, 2.851), 0.012, 7)
     loft(BLACK, (0.915, -0.18, 0.), [(2.838, 0.063, 0.168, 0.),
@@ -119,14 +139,18 @@ def bridge():
             shell(TEAK,p,out,[(-0.02,0.218),(0.039,0.218),(0.042,0.144)],18)
             ring(add(p,mul(out,0.056)),out,0.167,0.026,RAIL,18)
             cylinder(GLASS,add(p,mul(out,0.044)),out,0.154,0.03,18)
-        # Life belt, four white bindings and its grab rope.
-        p = (-0.346, sign*1.392, 1.601)
-        ring(p,Y,0.314,0.086,RED,24)
-        for k in range(4):
-            a = tau*(k+0.32)/4
-            q = add(p,(0.31*cos(a),0,0.31*sin(a)))
-            cylinder(CREAM,q,(-sin(a),0.,cos(a)),0.096,0.149,9)
-        ring(p,Y,0.429,0.014,ROPE,18)
+        p = (-0.346, sign*1.386, 1.601)
+        fit("krans_far", p, (RED, CREAM, ROPE), (X, mul(Y, -sign), Z))
+        for dx in (-0.135, 0.135):
+            tube(RAIL, [(p[0]+dx, y*sign, z, 0.018) for y, z in
+                        [(1.264, 1.937), (1.331, 1.871), (1.456, 1.87), (1.463, 1.977)]], 7)
+        # Two overlapping louvres keep rain and spray out of the
+        # enclosed engine compartment under the helm.
+        box(NAVY, (1.304, sign*1.301, 1.894), (1.17, 0.064, 0.141))
+        for z in (1.864, 1.921):
+            box(CREAM, (1.304, sign*1.353, z), (1.082, 0.051, 0.022))
+        for x in (0.818, 1.786):
+            cylinder(RAIL, (x, sign*1.347, 1.895), Y, 0.023, 0.032, 6)
         for x in (0.25,2.28):
             rod(RAIL,(x,sign*1.543,1.081),(x,sign*1.543,1.447),0.028,6)
         rod(RAIL,(0.25,sign*1.543,1.447),(2.28,sign*1.543,1.447),0.027,6)
@@ -141,7 +165,42 @@ def bridge():
     rod(RAIL,(-1.044,0.287,1.66),(-1.044,0.103,1.66),0.025,7)
 
 
-def fishing_gear():
+def sling(fender, side, sign, stations):
+    # Both ends of the sling pass through the bead. At the top they turn
+    # around a thimble drilled into the actual gunwale, including its sheer.
+    x = fender[0]+side*0.306
+    for (a, ay), (b, by) in zip(stations, stations[1:]):
+        if a <= x <= b:
+            y = ay+(by-ay)*(x-a)/(b-a)
+            break
+    else:
+        raise ValueError("Sling beyond the end of the gunwale")
+    t = x/5.93
+    lead = (x, sign*(y*1.014), 1.214+0.399*(t*t+0.46*t**3))
+    cylinder(RAIL, lead, Y, 0.057, 0.067, 8)
+    eye = add(lead, (0., sign*0.056, 0.))
+    ring(eye, X, 0.052, 0.015, RAIL, 9)
+
+    def tyre(dx, dy, dz):
+        return add(fender, (side*dx, sign*dy, dz))
+
+    def wrap(dy, dz):
+        return add(eye, (0., sign*dy, dz))
+
+    outside = tyre(0.167, 0.134, 0.347)
+    inside = tyre(0.124, -0.084, 0.214)
+    path = bezier(
+        wrap(0.028, 0.018),
+        (wrap(0.088, 0.014), tyre(0.227, 0.134, 0.456), outside, 4),
+        (tyre(0.091, 0.134, 0.191), tyre(0.116, 0.096, 0.185),
+         tyre(0.104, 0.052, 0.185), 3),
+        (tyre(0.097, -0.033, 0.185), tyre(0.103, -0.054, 0.19), inside, 2),
+        (tyre(0.167, -0.117, 0.292), wrap(-0.027, -0.117), wrap(-0.026, -0.026), 3),
+    )
+    tube(ROPE, [(*point, 0.016) for point in path], 5, closed=True)
+
+
+def fishing_gear(stations):
     # Twin trawl gallows carry a grooved drum and the bridle blocks.
     for sign in (-1, 1):
         def p(x,y,z):
@@ -154,7 +213,7 @@ def fishing_gear():
         line(p(-4.31,1.416,3.64),p(-0.318,1.417,3.201),0.231,0.023,BLACK)
         block = p(-4.327,1.121,3.692)
         cylinder(RED,block,Y,0.196,0.172,14)
-        ring(block,Y,0.198,0.034,BLACK,16)
+        ring(block,Y,0.198,0.034,BLACK,14)
         cylinder(RAIL,block,Y,0.059,0.243,9)
         line(block,p(-3.089,0.849,1.481),0.156,0.018)
         box(SEA,p(-3.095,1.01,1.116),(0.784,0.157,0.837))
@@ -164,16 +223,38 @@ def fishing_gear():
             y = {-5.172:1.55,-2.323:1.966,0.032:1.94,2.844:1.477}[x]
             fender=p(x,y+0.14,0.716+0.091*sin(x+sign))
             axis=unit((0.082,sign,0.086))
-            ring(fender,axis,0.377,0.122,BLACK,21)
+            fit("tyre", fender, (BLACK,), frame(axis))
+            # The raised shoulder bead follows the old maximum width
+            # exactly, including where the tyre is hung at a slight cant.
+            shell(BLACK, fender, axis, [(0.116, 0.355), (0.122, 0.377),
+                                        (0.115, 0.396)], 21, True)
             proxy(fender,(0.928,0.928,0.214),axis,True)
-            for d in (-1,1):
-                line(p(x+d*0.377,y,1.341),add(fender,(d*0.174,0,0.349)),0.032,0.026)
+            for d in (-1, 1):
+                sling(fender, d, sign, stations)
     proxy((-4.21,0.,3.89),(0.207,0.207,2.784),Y,True)
-    cylinder(NET,(-3.095,0.,1.427),Y,0.487,1.81,22)
+    # One irregular winding across the entire drum, interrupted by
+    # pale header rope. The rounded shoulders finish inside the flanges.
+    center = (-3.095, 0., 1.427)
+    winding = []
+    for i in range(18):
+        y = 0.098*i - 0.846
+        r = 0.518 + 0.017*sin(i*1.68)
+        winding.extend(((y, r-0.037), (y+0.036, r), (y+0.082, r-0.016)))
+    shell(NET, center, Y, winding, 17, True)
+    for i in range(5):
+        y = 0.373*i-0.763
+        shell(ROPE, center, Y, [(y-0.028, 0.493), (y-0.019, 0.544),
+              (y+0.019, 0.543), (y+0.028, 0.501)], 16, True)
+    for side in (-1, 1):
+        # Gearbox cover, four retaining bolts and a triangular brace.
+        shell(HULL, center, Y, [(side*1.253, 0.165), (side*1.317, 0.165),
+              (side*1.324, 0.147), (side*1.324, 0.)][::side], 12)
+        for k in range(4):
+            a = k*tau/4
+            cylinder(RAIL, (-3.095+0.107*cos(a), side*1.332, 1.427+0.107*sin(a)), Y, 0.02, 0.031, 6)
+        for sign in (-1, 1):
+            beam(HULL, (-3.095+sign*0.509, side*1.073, 0.813), (-3.095, side*1.088, 1.413), 0.083)
     proxy((-3.095,0.,1.36),(1.18,1.18,2.19),Y,True)
-    for i in range(17):
-        y = 0.098*i - 0.751
-        ring((-3.095,y,1.427),Y,0.491+0.016*sin(i*1.68),0.043, NET if i%4 else ROPE,14)
     for i in range(10):
         p=(-2.188+0.053*sin(i*1.61),-1.42+0.304*i,1.157+0.086*cos(i*4.86))
         shell(RED if i%3 else CREAM,p,Z,[(-0.213,0.011),(-0.121,0.142),(0.046,0.163),
@@ -199,12 +280,22 @@ def rig():
         rod(RAIL,(0.43,0.49+i*0.25,3.296),(0.46+i*0.133,0.49+i*0.25,4.618+0.451*i),0.018,6)
     for k in range(4):
         ring((3.47,0.146,0.843+0.057*k),Z,0.419+0.031*sin(k*2),0.031,ROPE,20)
+    fit("capstan", (4.72, 0., 0.819), (RAIL, BLACK, ROPE), (mul(X, 1.48), mul(Y, 1.48), mul(Z, 1.641)))
+    for side in (-1, 1):
+        for x, y in ((4.31, 0.786), (-4.906, 1.228)):
+            fit("knap_far", (x, side*y, 0.817), (RAIL, BLACK, RAIL), (mul(X, 1.5), Y, mul(Z, 1.47)))
+        # A pair of opposed compressor horns on a rubber-isolated foot.
+        stand = (2.103, side*0.941, 3.465)
+        cylinder(BLACK, (2.103, side*0.941, 3.365), Z, 0.084, 0.13, 9)
+        shell(RAIL, stand, X, [(-0.117, 0.082), (0.066, 0.068), (0.17, 0.046),
+              (0.321, 0.087), (0.374, 0.119), (0.406, 0.121), (0.413, 0.105)], 12)
+        shell(BLACK, stand, X, [(0.406, 0.105), (0.321, 0.079), (0.26, 0.)], 12)
 
 
 def cutter():
     stations=hull(11.86,3.98,1.135,1.253,0.385,0.399,0.817)
     bridge()
-    fishing_gear()
+    fishing_gear(stations)
     rig()
     for sign in (-1,1):
         def stanchion(x,y):

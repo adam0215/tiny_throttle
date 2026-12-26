@@ -1,11 +1,7 @@
 //! Patch-local heightfield. Shared edges always have metre-spaced samples,
 //! even when neighbouring tiles choose different interior tessellations.
 mod drainage;
-use super::{
-    Place, View,
-    blueprint::{Site, appelbacken},
-    surfaces::unorm,
-};
+use super::{View, blueprint::Site, surfaces::unorm};
 use bytemuck::{Pod, Zeroable};
 use frottle_frame::{Bounds, Frustum, Part};
 use glam::Vec3;
@@ -22,6 +18,14 @@ struct Vertex {
     position: [f32; 3],
     normal_silt: [i16; 4],
     biome: [u8; 4],
+}
+
+// The sign distinguishes standing grain from litter or sand. Decode before
+// interpolation so field edges cannot mix the 8 bits of silt into the 7
+// bits of cover. Neither sign ever produces the ambiguous SNORM16 minimum.
+fn packed_soil(silt: u8, cover: f32) -> i16 {
+    let bits = (i16::from(unorm(cover.abs()) >> 1) << 8) | i16::from(silt);
+    if cover < 0. { -bits } else { bits }
 }
 
 pub(super) fn layout() -> VertexBufferLayout<'static> {
@@ -151,18 +155,14 @@ impl Patches {
                 let dx = h(x.saturating_sub(1), y) - h((x + 1).min(WIDTH - 1), y);
                 let dy = h(x, y.saturating_sub(1)) - h(x, (y + 1).min(WIDTH - 1));
                 let normal = Vec3::new(dx, dy, 2. * pitch).normalize();
-                // Snorm16 has room for the original eight bits of silt and
-                // seven bits of ground cover. Split before interpolation.
-                let (biome, trees) = if site.place == Place::Appelbacken {
-                    appelbacken::soil(xy(x), xy(y))
-                } else {
-                    (site.place.biome(xy(x), xy(y)), 0.)
-                };
-                let packed =
-                    (i16::from(*sediment.get(vertices.len())?) << 7) | i16::from(unorm(trees) >> 1);
+                let silt = *sediment.get(vertices.len())?;
+                let p = Vec3::new(xy(x), xy(y), h(x, y));
+                let (biome, cover) = site.place.ground_cover(p, normal.z, f32::from(silt) / 255.);
+                let packed = site.place.ground_normal(p, normal);
+                let [nx, ny, nz] = (packed * 32767.).round().as_i16vec3().to_array();
                 vertices.push(Vertex {
-                    position: [xy(x), xy(y), h(x, y)],
-                    normal_silt: (normal * 32767.).round().as_i16vec3().extend(packed).into(),
+                    position: p.into(),
+                    normal_silt: [nx, ny, nz, packed_soil(silt, cover)],
                     biome: biome.map(unorm),
                 });
             }
@@ -181,11 +181,13 @@ impl Patches {
                 let mut low = f32::INFINITY;
                 let mut high = f32::NEG_INFINITY;
                 let mut bend = 0_f32;
+                let mut field = false;
                 for v in y..=y + EDGE {
                     for u in x..=x + EDGE {
                         let z = h(u, v);
                         low = low.min(z);
                         high = high.max(z);
+                        field |= vertices.get(index(u, v) as usize)?.normal_silt[3] < -255;
                         if u > x && u < x + EDGE && v > y && v < y + EDGE {
                             bend = bend
                                 .max((2. * z - h(u - 1, v) - h(u + 1, v)).abs())
@@ -196,12 +198,19 @@ impl Patches {
                 if high < submerged {
                     continue;
                 }
-                let bounds = Bounds::new([xy(x), xy(y), low], [xy(x + EDGE), xy(y + EDGE), high])
+                // The distant visual canopy can extend above the bare
+                // heightfield. Never raise flight contacts or the light bake.
+                let (top, detail) = if field {
+                    (high + 0.84, 146.)
+                } else {
+                    (high, 54.)
+                };
+                let bounds = Bounds::new([xy(x), xy(y), low], [xy(x + EDGE), xy(y + EDGE), top])
                     .unwrap_or_else(|| unreachable!("finite authored heightfield"));
                 tiles.push(Part {
                     bounds,
                     payload: i32::try_from(index(x, y)).ok()?,
-                    detail_m: (bend * curved).clamp(54., 312.),
+                    detail_m: (bend * curved).clamp(detail, 312.),
                     limit_m: 3200.,
                 });
             }
@@ -254,8 +263,16 @@ impl Land {
         }
     }
 
-    pub(super) fn mirror(&self, pass: &mut RenderPass<'_>, view: &View) {
-        self.draw_patches(pass, &view.frustum(), true);
+    pub(super) fn mirror(
+        &self,
+        pass: &mut RenderPass<'_>,
+        view: &View,
+        water: &super::water::Settings,
+    ) {
+        // The coarse row spans eight metres in the valley, wider than
+        // the stream. Keep the same near bank in both views or the
+        // reflected ray can see sky between the water and its edge.
+        self.draw_patches(pass, &view.frustum(), water.channel.is_none());
     }
 
     fn draw_patches(&self, pass: &mut RenderPass<'_>, frustum: &Frustum, coarse: bool) {
@@ -277,6 +294,59 @@ impl Land {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn soil_weights_survive_snorm_vertex_fetch() {
+        assert_eq!(size_of::<Vertex>(), 24);
+        for silt in 0..=255_u8 {
+            for cover in 0..=127_u8 {
+                let packed = packed_soil(silt, f32::from(cover) / 127.);
+                let value = f32::from(packed) / 32767.;
+                let bits = (value * 32767.).round();
+                assert_eq!(bits % 256., f32::from(silt));
+                assert_eq!((bits / 256.).floor(), f32::from(cover));
+            }
+        }
+    }
+
+    #[test]
+    fn standing_oats_keep_their_coverage_and_runoff_beyond_the_last_stalk() {
+        let farm = crate::world::Place::Appelbacken;
+        let p = Vec3::new(-270., -240., farm.ground(-270., -240.));
+        let (_, cover) = farm.ground_cover(p, 1., 0.6);
+        assert!(cover < -0.9, "unharvested oats, got {cover}");
+        for silt in 0..=255_u8 {
+            for weight in 1..=127_u8 {
+                let packed = packed_soil(silt, -f32::from(weight) / 127.);
+                assert!(packed < 0);
+                let bits = packed.unsigned_abs();
+                assert_eq!(bits & 255, u16::from(silt));
+                assert_eq!(bits >> 8, u16::from(weight));
+            }
+        }
+    }
+
+    #[test]
+    fn litter_and_sand_reach_their_closeups_but_leave_the_route_and_cliffs_clear() {
+        use crate::world::Place::{Appelbacken, Skaret};
+        let cover = |place: crate::world::Place, x, y| {
+            let pitch = place.pitch();
+            let dx = place.ground(x + pitch, y) - place.ground(x - pitch, y);
+            let dy = place.ground(x, y + pitch) - place.ground(x, y - pitch);
+            let up = Vec3::new(dx, dy, 2. * pitch).normalize().z;
+            place
+                .ground_cover(Vec3::new(x, y, place.ground(x, y)), up, 0.)
+                .1
+        };
+        assert!(cover(Appelbacken, -194., 10.) > 0.9);
+        assert_eq!(cover(Appelbacken, -62., -90.), 0.);
+        assert!(cover(Skaret, -88., -18.) > 0.9);
+        assert_eq!(
+            Skaret.ground_cover(Vec3::new(-88., -18., 0.31), 0.42, 1.).1,
+            0.
+        );
+        assert_eq!(Skaret.ground_cover(Vec3::new(-88., -18., 3.), 1., 1.).1, 0.);
+    }
 
     #[test]
     fn row_draws_preserve_every_index_across_gaps_and_reversed_lods() {

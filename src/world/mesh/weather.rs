@@ -93,7 +93,9 @@ impl Roofs {
             // Reuse the stock word for the soil datum at the lower end
             // of a branch, even where an exposed root runs downhill.
             let root = s.lower_end();
-            return place.map_or(0., |p| p.footing(root.x, root.y)).to_bits();
+            return place
+                .map_or(0., |p| p.ground_triangle(root.x, root.y).0)
+                .to_bits();
         }
         // Stable in Studio when an unrelated object is inserted or removed.
         let [a, b, c] = s.center.to_array().map(f32::to_bits);
@@ -144,14 +146,16 @@ treatments! {
 }
 
 fn stock(s: Surface) -> u8 {
-    let [red, green, blue, tag] = s.paint;
+    let [red, green, _, tag] = s.paint;
     match s.shape {
         Shape::Imported(model, _) => match usize::from(model) {
             asset::PARASOL_ID if tag == 8. => LINEN,
             asset::PAVILION_ID | asset::HANDEL_ID if tag == 4. => LINEN,
-            // The dark blue-black hoses and seat differ from the warm
-            // rubber tyres in the same forklift material family.
-            asset::FORKLIFT_ID if tag == 7. && blue > red => VINYL,
+            // The pack shares tag 7 between the light vinyl (78/255)
+            // and darker rubber (47/255). Both are distinct from the chassis.
+            asset::FORKLIFT_ID if tag == 7. && red > 0.245 => VINYL,
+            asset::KOKBOK_ID if tag == 6. => PAPER,
+            asset::KOKBOK_ID if tag == 7. => BOOKBINDING,
             asset::CONTAINER_ID => BOX_STEEL,
             asset::BOGIE_ID
             | asset::HOIST_ID
@@ -203,7 +207,8 @@ fn stock(s: Surface) -> u8 {
         | Shape::Crown
         | Shape::Bough
         | Shape::Tuft
-        | Shape::Leaves
+        | Shape::Reed { .. }
+        | Shape::Leaves(_)
         | Shape::Needles => PLAIN,
     }
 }

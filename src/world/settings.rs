@@ -52,7 +52,7 @@ impl Default for StudioSettings {
             reflection: 2,
             water_quality: 2,
             stochastic: true,
-            tone: 0,
+            tone: 3,
             debug: 0,
         }
     }

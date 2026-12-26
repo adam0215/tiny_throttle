@@ -8,16 +8,20 @@ use std::f32::consts::{FRAC_PI_2, TAU};
 mod barn;
 mod circuit;
 mod fields;
+pub(super) use fields::tracks;
 mod garden;
 mod grove;
 mod meadow;
 mod press;
 mod woodland;
+pub use woodland::orchard_line;
 
 const YARD: f32 = 24.;
 const RIDGE: f32 = 39.;
 const PADDOCK: f32 = 18.;
 const WATER: f32 = 10.;
+const GLADE: [f32; 3] = [-266., 56., 36.45];
+const BRIDGE: [f32; 3] = [96., 0., WATER + 2.59];
 const FALU: Paint = [0.63, 0.18, 0.125, 26.];
 const OXBLOOD: Paint = [0.38, 0.09, 0.065, 26.];
 const LINSEED: Paint = [0.94, 0.89, 0.76, 26.];
@@ -73,10 +77,12 @@ impl Plot {
     }
 }
 
-pub(super) const STARTS: [[f32; 3]; 3] = [
+pub(super) const STARTS: [[f32; 3]; 5] = [
     [-24., 0., YARD],
     [-132., 54., RIDGE],
     [-62., -90., PADDOCK + circuit::PAVING],
+    GLADE,
+    [BRIDGE[0] - 5., BRIDGE[1], BRIDGE[2]],
 ];
 
 pub(super) const PROBES: [[f32; 4]; 6] = [
@@ -109,7 +115,7 @@ pub(in crate::world) fn stream(y: f32) -> f32 {
     96. + bend * smooth((y.abs() - 6.) / 24.)
 }
 
-// The same function supplies the render and collision meshes. Four terraces
+// The same function supplies the render and collision meshes. The terraces
 // preserve flat launch spots while the orchard follows the slope between them.
 pub(super) fn ground(x: f32, y: f32) -> f32 {
     let p = vec2(x, y);
@@ -124,6 +130,8 @@ pub(super) fn ground(x: f32, y: f32) -> f32 {
     z = mix(z, RIDGE, pad(p, vec2(-132., 54.), vec2(8., 7.), 36.));
     z = mix(z, YARD, pad(p, vec2(-2., -6.), vec2(40., 38.), 50.));
     z = mix(z, PADDOCK, pad(p, vec2(-74., -167.), vec2(136., 87.), 36.));
+    let [gx, gy, level] = GLADE;
+    z = mix(z, level, pad(p, vec2(gx, gy), vec2(2., 2.), 7.));
 
     let d = (x - stream(y)).abs();
     let erosion = smooth((y.abs() - 3.) / 12.)
@@ -236,7 +244,7 @@ pub(in crate::world) fn wheel_imprint(p: Vec2, river: f32) -> (f32, Vec2) {
 
 fn dirt(p: Vec2) -> f32 {
     if p.x < -165. || p.x > 184. || p.y < -102. || p.y > 103. {
-        return 0.;
+        return woodland::ruts(p);
     }
     let shoulders = shoulders(p);
     let ruts = |distance: f32| {
@@ -246,7 +254,7 @@ fn dirt(p: Vec2) -> f32 {
     let road = lanes(p, shoulders)
         .into_iter()
         .map(|(d, w, strength)| ruts(d) * w * strength)
-        .fold(0., f32::max);
+        .fold(woodland::ruts(p), f32::max);
     if p.x.abs() > 44. || p.y.abs() > 46. {
         return road;
     }
@@ -267,11 +275,12 @@ fn dirt(p: Vec2) -> f32 {
 }
 
 pub(super) fn biome(x: f32, y: f32) -> [f32; 4] {
-    soil(x, y).0
+    planting(x, y).0
 }
 
-// Reuse the stand boundary for colour, grass density and forest litter.
-pub(in crate::world) fn soil(x: f32, y: f32) -> ([f32; 4], f32) {
+// Surface tint and cover, forest litter, then standing grain. The terrain
+// and the instanced plants share the same boundaries at every distance.
+pub(super) fn planting(x: f32, y: f32) -> ([f32; 4], f32, f32) {
     let p = vec2(x, y);
     let (rolls, variation) = swath(p);
     // Swaths bend and change width as the tractor follows the ridge. Short
@@ -304,12 +313,14 @@ pub(in crate::world) fn soil(x: f32, y: f32) -> ([f32; 4], f32) {
         * (1. - 0.381 * garden)
         * (1. - mown * 0.627)
         * (0.979 - 0.117 * dry + 0.104 * bur + 0.098 * mowing);
-    let plot = fields::surface(p, river, turf.extend(growth.min(1.)), variation, bur);
-    let edge = woodland::edge(p);
-    let earth = woodland::floor(edge, plot, variation, bur)
+    let (plot, grain) = fields::surface(p, river, turf.extend(growth.min(1.)), variation, bur);
+    let (floor, litter) = woodland::floor(p, plot, variation, bur);
+    let tint = floor
         .lerp(gravel.extend(0.), worn)
-        .clamp(glam::Vec4::ZERO, glam::Vec4::ONE);
-    (earth.to_array(), smooth((edge + 1.2) / 10.))
+        .clamp(glam::Vec4::ZERO, glam::Vec4::ONE)
+        .to_array();
+    let ripe = grain * (1. - worn) * smooth((floor.x - floor.y) / 0.12);
+    (tint, litter * (1. - worn), ripe)
 }
 
 fn earth(x: f32, y: f32) -> Vec3 {

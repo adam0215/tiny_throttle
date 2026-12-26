@@ -33,6 +33,63 @@ pub(super) fn paving(s: &mut Scene) {
     paving::road(s);
 }
 
+// A slatted fish box doubles as a display for the chandler's cork floats.
+// The feet meet the stone apron under the eaves. All the upper fittings
+// sit behind the kerb, leaving the gate and the door step clear.
+pub(super) fn floats(s: &mut Scene, site: Site) {
+    site.box_at(s, Vec3::Z * 0.232, vec3(0.701, 0.419, 0.294), TAR);
+    for side in [-1., 1.] {
+        for other in [-1., 1.] {
+            site.trim(
+                s,
+                vec3(0.328 * side, 0.188 * other, 0.217),
+                vec3(0.06, 0.062, 0.434),
+                WOOD,
+            );
+        }
+        for (z, finish) in [(0.117, DECK), (0.201, WOOD), (0.285, DECK), (0.369, LIME)] {
+            let at = vec3(0., 0.225 * side, z);
+            site.trim(s, at, vec3(0.736, 0.025, 0.073), finish);
+            site.trim(
+                s,
+                vec3(0.364 * side, 0., z),
+                vec3(0.026, 0.449, 0.073),
+                finish,
+            );
+            for end in [-1., 1.] {
+                let nail = at + Vec3::X * (end * 0.323);
+                site.rod(s, nail, nail + Vec3::Y * side * 0.015, 0.011, IRON);
+            }
+        }
+        let grip = vec3(0.381 * side, 0., 0.34);
+        let mid = grip + vec3(0.03 * side, 0., -0.073);
+        for end in [-1., 1.] {
+            site.rod(s, mid, grip + Vec3::Y * end * 0.104, 0.016, CHALK);
+        }
+    }
+
+    for (i, paint) in (0u16..).zip([BUOY, PINE, OCHRE, RED, LIME, BLUE]) {
+        let c = vec3(
+            (f32::from(i % 3) - 1.) * 0.208,
+            (f32::from(i / 3) - 0.5) * 0.183,
+            0.431,
+        );
+        let q = site.yaw * Quat::from_rotation_y(0.51 * (1.7 * f32::from(i)).sin());
+        let center = site.at(c);
+        // Keep the curved shoulders clear of the rectangular crate proxy.
+        s.fixture(center, vec3(0.152, 0.152, 0.23), q, true);
+        s.batch
+            .ellipsoid(center, vec3(0.167, 0.164, 0.247), q, paint);
+        s.batch.cylinder(center, vec3(0.169, 0.166, 0.026), q, SNOW);
+        s.batch.cylinder(
+            center + q * Vec3::Z * 0.127,
+            vec3(0.052, 0.052, 0.041),
+            q,
+            TAR,
+        );
+    }
+}
+
 fn laundry(s: &mut Scene, site: Site) {
     for x in [-2.84, 2.84] {
         site.pile(s, vec3(x, 0., -0.121), vec3(x, 0., 2.124), 0.073, TAR);

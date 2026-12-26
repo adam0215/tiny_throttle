@@ -10,6 +10,7 @@ use wgpu::{
 mod bark;
 mod finish;
 mod foliage;
+mod ground;
 mod quarry;
 
 use super::Place;
@@ -22,6 +23,7 @@ const TONY_FORMAT: TextureFormat = TextureFormat::Rgb9e5Ufloat;
 const RES: u32 = 256;
 const LEVELS: u32 = 9;
 const LATTICE: u32 = 14;
+const OATS: u32 = LATTICE + 1 + ground::COUNT;
 const LAYERS: u32 = finish::MARBLE + 1;
 
 // The common prefix contains the masks, wave spectrum and the training
@@ -41,7 +43,7 @@ const BYTES: usize = ((RES * RES * 4 - 1) / 3 * 4 * LAYERS) as usize;
 
 pub(super) fn detail() -> (Vec<u8>, bool) {
     const SLOT: u32 = 500;
-    const VERSION: u64 = 35;
+    const VERSION: u64 = 36;
     let cache = Cache::local();
     if let Some(data) = cache.as_ref().and_then(|c| c.read(SLOT, VERSION, BYTES)) {
         return (data, true);
@@ -56,6 +58,9 @@ pub(super) fn detail() -> (Vec<u8>, bool) {
 // Evaluate each material texel once. Keep integer sums between levels so even
 // the 1x1 tail matches a single box filter of the original UNORM8 layer.
 fn bake() -> Vec<u8> {
+    const {
+        assert!(finish::FIRST == OATS + 6);
+    }
     let mut data = Vec::with_capacity(BYTES);
     let mut pixels = Vec::with_capacity((RES * RES) as usize);
     let mut reduced = Vec::with_capacity((RES * RES / 4) as usize);
@@ -69,7 +74,11 @@ fn bake() -> Vec<u8> {
             data.extend(p);
             pixels.push(UVec4::from_array(p.map(u32::from)));
         };
-        if (1..=3).contains(&layer) || layer == BARK || layer >= finish::FIRST {
+        if layer > LATTICE && layer < OATS {
+            for p in ground::tile(layer - LATTICE - 1) {
+                push(p);
+            }
+        } else if (1..=3).contains(&layer) || layer == BARK || layer >= finish::FIRST {
             for p in finish::relief(layer) {
                 push(p);
             }

@@ -20,6 +20,10 @@ Use `frottle-` for engine packages and `frottle_` for their Rust imports. Keep t
 | Regression scenario | `scenarios/README.md` and the nearest JSON example | `cargo lab check` |
 | Frame budget | `tests/frame_budget.rs` or `crates/lab/src/budget.rs` | `cargo test --release --test frame_budget -- --ignored --nocapture` |
 
+## Linux and Codex Cloud
+
+Follow the [headless setup](README.md#headless-development-on-linux) on a fresh machine. Use `cargo lab check` for fast iteration and `cargo test --locked --features world --lib world::` for CPU scenery tests. Use `scripts/check-models --portable` for cross-platform pack comparisons. `scripts/check` selects the headless suite on Linux. Reserve native checks, Studio and Metal performance claims for an Apple Silicon Mac.
+
 ## Contracts
 
 - Keep per-tick logic in flight and CPU drawing decisions in frame. Both link without std or an allocator. Accept values, immutable slices and caller-owned scratch. Report overflow explicitly.
@@ -70,4 +74,4 @@ Use fresh run names for comparisons. Inspect `target/flights/<run>/<world>/` for
 
 Repeat the flight budget separately with `TT_WORLD=blueprint`, `varvet`, `appelbacken`, `skaret` and `koket`. The rehearsal uses the Tiny Whoop on the kitchen lap and the five-inch quad on the outdoor laps. Keep the foreground game and other GPU work closed during timing. Omit the camera name after `--gallery` to render all [named views](src/world/places.rs) in that location.
 
-Offscreen options include `TT_BLOOM=0`, `TT_REFLECTION=0/1/2` (off, single, local), `TT_TONE=0/1/2` (Khronos Neutral, analytic AgX, Tony McMapface), and `TT_STOCHASTIC=0/1` (filtered sum, fixed importance sample). Compare `TT_WATER=0/1/2` (flat, optical, planar) and `TT_OCCLUSION=0/1` (frustum alone or with opaque panels). `TT_DEBUG=1` through `8` shows albedo, normals, roughness, indirect lighting, sunlight, probes, collision shapes or LOD.
+Offscreen options include `TT_BLOOM=0`, `TT_REFLECTION=0/1/2` (off, single, local), `TT_TONE=0/1/2/3` (Khronos Neutral, analytic AgX, Tony McMapface, Film), and `TT_STOCHASTIC=0/1` (filtered sum, fixed importance sample). Compare `TT_WATER=0/1/2` (flat, optical, planar) and `TT_OCCLUSION=0/1` (frustum alone or with opaque panels). `TT_DEBUG=1` through `8` shows albedo, normals, roughness, indirect lighting, sunlight, probes, collision shapes or LOD.

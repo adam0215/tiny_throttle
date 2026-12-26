@@ -1,4 +1,5 @@
 //! Shared unit meshes. Every instance stores three affine rows and a material.
+use super::foliage::{Habit, Spread};
 use bytemuck::{Pod, Zeroable};
 
 use frottle_frame::{Bounds, Cluster, Frustum, Panel, Part};
@@ -10,11 +11,14 @@ use std::{
 };
 pub(super) mod asset;
 pub(super) mod contact;
+mod distance;
 mod optimize;
 mod profiles;
 pub(super) mod reflections;
 #[path = "scene_packet.rs"]
 pub(super) mod scene_packet;
+#[cfg(feature = "native")]
+mod subject;
 pub(super) mod traffic;
 pub(super) mod weather;
 use wgpu::util::DeviceExt;
@@ -62,8 +66,9 @@ impl Vertex {
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct Instance {
     rows: [[f32; 4]; 3],
-    // 64 bytes instead of 68 including the packed finish. Authoring,
-    // contacts and scene packets keep their original floating-point inputs.
+    // A finish and its weathering data fit in one 64-byte instance.
+    // The alpha word is an integer finish or a distant card index.
+    // Contacts and scene packets keep their original floating-point inputs.
     paint: [u16; 4],
     id: u32,
     stock: u32,
@@ -84,7 +89,7 @@ impl Instance {
         let half = (a.abs() + b.abs() + c.abs()) * 0.5;
         if z - half > level + 4. || z + half < level - 0.9 {
             Dry
-        } else if z - half > level + 0.9 && matches!(self.paint[3] / 257, 17 | 26) {
+        } else if z - half > level + 0.9 && matches!(self.paint[3], 17 | 26) {
             // Weatherboards above the tide still catch light off the water.
             Caustics
         } else {
@@ -117,7 +122,7 @@ impl Instance {
                 transform.y_axis.to_array(),
                 transform.z_axis.to_array(),
             ],
-            paint: (glam::Vec4::new(paint[0], paint[1], paint[2], paint[3] / 255.)
+            paint: (glam::Vec4::new(paint[0], paint[1], paint[2], paint[3] / 65535.)
                 .clamp(glam::Vec4::ZERO, glam::Vec4::ONE)
                 * 65535.)
                 .round()
@@ -129,374 +134,21 @@ impl Instance {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Hash)]
-enum Shape {
-    Block,
-    Cylinder,
-    Sphere,
-    Hex,
-    Gable,
-    Crown,
-    Bough,
-    Tuft,
-    Imported(u16, u16),
-    // Keep coverage-tested geometry after solid objects for depth rejection.
-    Leaves,
-    Needles,
-}
-
-#[derive(Clone, Copy)]
-pub(super) struct Surface {
-    pub center: Vec3,
-    pub size: Vec3,
-    pub rotation: Quat,
-    pub paint: [f32; 4],
-    pub cylinder: bool,
-    shape: Shape,
-}
-
-#[derive(Default)]
-pub(super) struct Batch {
-    surfaces: Vec<Surface>,
-}
-
-impl Batch {
-    pub(super) fn add(&mut self, surface: Surface) {
-        self.surfaces.push(surface);
-    }
-
-    pub(super) fn surfaces(&self) -> impl Iterator<Item = Surface> + '_ {
-        self.surfaces.iter().copied()
-    }
-
-    pub(super) fn canopies(&self) -> impl Iterator<Item = frottle_flight::Canopy> + '_ {
-        self.surfaces().filter_map(|s| {
-            let density = match s.shape {
-                Shape::Leaves => 0.18,
-                Shape::Needles => 0.26,
-                Shape::Block
-                | Shape::Cylinder
-                | Shape::Sphere
-                | Shape::Hex
-                | Shape::Gable
-                | Shape::Crown
-                | Shape::Bough
-                | Shape::Tuft
-                | Shape::Imported(..) => return None,
-            };
-            frottle_flight::Canopy::new(s.center.into(), s.size.into(), s.rotation.into(), density)
-        })
-    }
-
-    pub(super) fn block(&mut self, center: Vec3, size: Vec3, paint: [f32; 4]) {
-        self.oriented(center, size, Quat::IDENTITY, paint);
-    }
-
-    pub(super) fn oriented(&mut self, center: Vec3, size: Vec3, rotation: Quat, paint: [f32; 4]) {
-        self.add(Surface {
-            center,
-            size,
-            rotation,
-            paint,
-            cylinder: false,
-            shape: Shape::Block,
-        });
-    }
-
-    pub(super) fn cylinder(&mut self, center: Vec3, size: Vec3, rotation: Quat, paint: [f32; 4]) {
-        self.add(Surface {
-            center,
-            size,
-            rotation,
-            paint,
-            cylinder: true,
-            shape: Shape::Cylinder,
-        });
-    }
-
-    pub(super) fn hex(&mut self, center: Vec3, size: Vec3, rotation: Quat, paint: [f32; 4]) {
-        self.add(Surface {
-            center,
-            size,
-            rotation,
-            paint,
-            cylinder: true,
-            shape: Shape::Hex,
-        });
-    }
-
-    pub(super) fn gable(&mut self, center: Vec3, size: Vec3, rotation: Quat, paint: [f32; 4]) {
-        self.add(Surface {
-            center,
-            size,
-            rotation,
-            paint,
-            cylinder: false,
-            shape: Shape::Gable,
-        });
-    }
-
-    pub(super) fn crown(&mut self, center: Vec3, size: Vec3, paint: [f32; 4]) {
-        let shape = if paint[3] == 22. {
-            Shape::Leaves
-        } else {
-            Shape::Crown
-        };
-        self.clump(shape, center, size, paint);
-    }
-
-    pub(super) fn conifer(&mut self, center: Vec3, size: Vec3, paint: [f32; 4]) {
-        self.clump(Shape::Needles, center, size, paint);
-    }
-
-    pub(super) fn bough(&mut self, center: Vec3, size: Vec3, rotation: Quat, paint: [f32; 4]) {
-        let twist = Quat::from_rotation_z(center.dot(Vec3::new(0.792, -0.371, 0.563)));
-        self.add(Surface {
-            center,
-            size,
-            rotation: rotation * twist,
-            paint,
-            cylinder: true,
-            shape: Shape::Bough,
-        });
-    }
-
-    /// An authored tuft for a gap in masonry or a bank above the heightfield.
-    /// Keep a normal centre transform for Studio. The meadow pass anchors
-    /// the sprig at the centre of its bottom face.
-    pub(super) fn tuft(&mut self, center: Vec3, size: Vec3, rotation: Quat, paint: [f32; 4]) {
-        self.add(Surface {
-            center,
-            size,
-            rotation,
-            paint,
-            cylinder: false,
-            shape: Shape::Tuft,
-        });
-    }
-
-    fn clump(&mut self, shape: Shape, center: Vec3, size: Vec3, paint: [f32; 4]) {
-        // Break up silhouettes without requiring one mesh per tree.
-        let mut rotation = Quat::from_rotation_z(center.x * 0.671 + center.y * 1.711 + center.z);
-        if matches!(shape, Shape::Leaves | Shape::Needles) {
-            let bend = if shape == Shape::Leaves { 0.498 } else { 0.087 };
-            let lean = bend * (center.y * 0.713 + center.x * 1.879).sin();
-            rotation *= Quat::from_rotation_x(lean);
-        }
-        self.add(Surface {
-            center,
-            size,
-            rotation,
-            paint,
-            cylinder: true,
-            shape,
-        });
-    }
-
-    pub(super) fn sphere(&mut self, center: Vec3, size: Vec3, paint: [f32; 4]) {
-        self.add(Surface {
-            center,
-            size,
-            rotation: Quat::IDENTITY,
-            paint,
-            cylinder: false,
-            shape: Shape::Sphere,
-        });
-    }
-}
+mod surface;
+use surface::Shape;
+pub(super) use surface::{Batch, Surface};
 
 mod airframe;
+mod airframe_volume;
 mod forms;
 pub(super) mod model;
 mod optics;
 #[path = "workshop/props.rs"]
 pub(super) mod props;
 mod rotor;
+mod silhouette;
 mod whoop;
 pub use model::Model;
-
-impl Surface {
-    pub(super) fn is_tuft(self) -> bool {
-        self.shape == Shape::Tuft
-    }
-
-    fn is_foliage(self) -> bool {
-        matches!(self.shape, Shape::Leaves | Shape::Needles)
-    }
-
-    fn deck(self, place: super::Place) -> bool {
-        if self.shape != Shape::Block || self.rotation != Quat::IDENTITY {
-            return false;
-        }
-        let top = self.center.z + self.size.z * 0.5;
-        let level = |z: f32| (top - z).abs() < 0.001;
-        match (place, self.paint[3]) {
-            (super::Place::Koket, 17.) => self.size.x >= 9. && self.size.y > 5. && level(0.),
-            (super::Place::Skaret, 17.) => {
-                // Only the main promenade fits the six strips in lighting.wgsl.
-                // Leave a bilinear filtering margin on both sides of each row.
-                let [_, y, z, width] = place.receiver();
-                let edge = (self.center.y - y).abs() + self.size.y * 0.5;
-                self.size.x >= width && edge < width / 12. - 0.1 && level(z)
-            }
-            (_, 6. | 20.) => {
-                self.size.x.min(self.size.y) > 5.
-                    && place.water().and_then(|w| w.wet_deck).is_some_and(level)
-            }
-            _ => false,
-        }
-    }
-
-    pub(super) fn is_broadleaf(self) -> bool {
-        self.shape == Shape::Leaves
-    }
-
-    /// One attachment per boat, in the same frame and scale as the mast's
-    /// collision cylinder. Only the light cloth moves with the wind.
-    pub(super) fn masthead(self) -> Option<Vec3> {
-        let Shape::Imported(model, 0) = self.shape else {
-            return None;
-        };
-        if usize::from(model) != asset::SEGLARE_ID {
-            return None;
-        }
-        let hull = asset::part(model, 0)?;
-        let mast = asset::SEGLARE
-            .pack
-            .proxies
-            .iter()
-            .filter(|p| p.round && p.axes[2][2] > 0.99)
-            .max_by(|a, b| a.size[2].total_cmp(&b.size[2]))?;
-        let tip = Vec3::from_array(mast.center) + Vec3::Z * (mast.size[2] * 0.5 - 0.17);
-        let scale = self.size / Vec3::from_array(hull.size);
-        Some(self.center + self.rotation * (scale * (tip - Vec3::from_array(hull.center))))
-    }
-
-    /// Imported groups can combine the sill, canopy and door into one
-    /// material. Check each triangle's expanded bounds on both sides of
-    /// an LOD cut before declaring an entire passage obstructed.
-    #[cfg(test)]
-    pub(super) fn blocks_line(self, start: Vec3, end: Vec3, pad: f32) -> bool {
-        let local = |v: Vec3| (self.rotation.conjugate() * (v - self.center)).to_array();
-        let (a, b) = (local(start), local(end));
-        let crosses = |lo: Vec3, hi: Vec3| {
-            Bounds::new((lo - pad).into(), (hi + pad).into())
-                .is_none_or(|bounds| bounds.entry(a, b).is_some())
-        };
-        if !crosses(-self.size * 0.5, self.size * 0.5) {
-            return false;
-        }
-        let Shape::Imported(model, group) = self.shape else {
-            return true;
-        };
-        let Some(part) = asset::part(model, group) else {
-            return true;
-        };
-        let scale = self.size / Vec3::from_array(part.size);
-        let center = Vec3::from_array(part.center);
-        [&part.near, &part.far].into_iter().any(|mesh| {
-            mesh.triangles.iter().any(|triangle| {
-                let mut lo = Vec3::splat(f32::INFINITY);
-                let mut hi = Vec3::splat(f32::NEG_INFINITY);
-                for &index in triangle {
-                    let Some(v) = mesh.vertices.get(usize::from(index)) else {
-                        return true;
-                    };
-                    let p = (Vec3::from_array(v.point) - center) * scale;
-                    lo = lo.min(p);
-                    hi = hi.max(p);
-                }
-                crosses(lo, hi)
-            })
-        })
-    }
-
-    // Inscribe a rectangle in the middle of solid beams, walls and roofs.
-    // Imported models, gables and collision proxies can have open passages.
-    fn panel(self) -> Option<Panel> {
-        let thin = self.size.min_element();
-        if self.shape != Shape::Block || self.paint[3] == PANE || thin < 0.045 {
-            return None;
-        }
-        let [a, b] = if thin == self.size.x {
-            [Vec3::Y, Vec3::Z]
-        } else if thin == self.size.y {
-            [Vec3::X, Vec3::Z]
-        } else {
-            [Vec3::X, Vec3::Y]
-        };
-        // More than twice the largest fillet in edge_width, even on a door jamb.
-        let half = self.size * 0.5 - Vec3::splat(0.05);
-        let (u, v) = (half.dot(a), half.dot(b));
-        if u.min(v) < 1. || u * v < 3. {
-            return None;
-        }
-        Panel::new(
-            self.center.to_array(),
-            (self.rotation * (a * u)).to_array(),
-            (self.rotation * (b * v)).to_array(),
-        )
-    }
-
-    fn part(self, id: u32) -> Part<Instance> {
-        let payload = Instance::new(self.center, self.size, self.rotation, self.paint, id);
-        let half = Vec3::from_array(
-            payload
-                .rows
-                .map(|[a, b, c, _]| (a.abs() + b.abs() + c.abs()) * 0.5),
-        );
-        let bounds = Bounds::new(
-            (self.center - half).to_array(),
-            (self.center + half).to_array(),
-        )
-        .unwrap_or_else(|| unreachable!("finite authored geometry"));
-        let [mut x, mut y, mut z] = self.size.to_array();
-        if x > y {
-            std::mem::swap(&mut x, &mut y);
-        }
-        if y > z {
-            std::mem::swap(&mut y, &mut z);
-        }
-        // Two subpixel dimensions can retire together. Keep long,
-        // narrow silhouettes by sorting on the middle dimension, not thickness.
-        let width = x.max(y);
-        let detail_m = match self.shape {
-            Shape::Block => {
-                // Match edge_width in blueprint.wgsl. A steel rail has a 4 mm
-                // rolled lip even when its body is as wide as a concrete beam.
-                // At the switch the largest change in silhouette (the diagonal
-                // of a rounded corner) is (sqrt(3) - 1) * 720 / 880 < 0.60 px.
-                let thickness = x.min(y);
-                let radius = match self.paint[3] {
-                    3. | 5. | 10. => (thickness * 0.16).min(0.004),
-                    7. | 16. => (thickness * 0.30).min(0.022),
-                    6. => (thickness * 0.16).min(0.022),
-                    _ => (thickness * 0.16).min(0.012),
-                };
-                radius * 880.
-            }
-            Shape::Cylinder => {
-                profiles::detail_range(self.size.x.max(self.size.y), profiles::CYLINDER_SIDES)
-            }
-            Shape::Bough => width * 48.,
-            Shape::Hex => width * 125.,
-            Shape::Sphere => profiles::detail_range(z, profiles::SPHERE_SIDES),
-            Shape::Gable | Shape::Tuft => 0.,
-            Shape::Imported(model, group) => asset::detail_range(model, group, self.size, width),
-            Shape::Crown => (width * 23.).clamp(12., 100.),
-            Shape::Leaves | Shape::Needles => width * profiles::SPRAY_RANGE,
-        };
-        // Keep rails, guy wires and pilings at their original range. Compact
-        // parts can retire when two dimensions cover less than a pixel.
-        let range = if z > 7. * width { 1120. } else { 815. };
-        Part {
-            bounds,
-            detail_m,
-            limit_m: (width * range).clamp(12., 800.),
-            payload,
-        }
-    }
-}
 
 // Ten bits per axis at metre resolution cover the largest flight area. Clamping
 // distant editor objects affects sorting efficiency only, never visibility.
@@ -562,6 +214,8 @@ enum Faces {
     All,
     Top,
     Sides,
+    Card,
+    Sprigs(Spread),
 }
 
 pub(super) type Finishes = [wgpu::RenderPipeline; FINISHES.len()];
@@ -572,7 +226,14 @@ enum Pass {
     General,
     Surface(usize),
     Foliage,
+    Sprigs,
     Pane,
+}
+
+enum StaticView {
+    Probe,
+    Coarse,
+    Sun,
 }
 
 fn family(s: Surface, exposure: Exposure) -> Pass {
@@ -592,18 +253,27 @@ struct Group {
     pass: Pass,
     clusters: Vec<Cluster>,
     parts: Vec<Part<Instance>>,
-    levels: [(Range<u32>, i32); 2],
-    visible: Cell<[usize; 2]>,
+    levels: [(Range<u32>, i32); 3],
+    canopy_shadow: Option<Range<u32>>,
+    factor: f32,
+    card: bool,
+    visible: Cell<[usize; 3]>,
 }
 
 impl Group {
-    fn draw(&self, pass: &mut wgpu::RenderPass<'_>, offset: &mut u32, counts: [usize; 2]) {
+    fn camera_only(&self) -> bool {
+        self.card || self.pass == Pass::Sprigs
+    }
+
+    fn draw(&self, pass: &mut wgpu::RenderPass<'_>, offset: &mut u32, counts: [usize; 3]) {
         for ((indices, base_vertex), count) in self.levels.iter().zip(counts) {
             if count != 0 {
                 let end = *offset
                     + u32::try_from(count)
                         .unwrap_or_else(|_| unreachable!("bounded instance buffer"));
-                pass.draw_indexed(indices.clone(), *base_vertex, *offset..end);
+                if !indices.is_empty() {
+                    pass.draw_indexed(indices.clone(), *base_vertex, *offset..end);
+                }
                 *offset = end;
             }
         }
@@ -617,6 +287,7 @@ pub(super) struct Geometry {
     visible: wgpu::Buffer,
     groups: Vec<Group>,
     panels: Vec<Panel>,
+    reflected_limits: BTreeMap<u32, (Bounds, f32)>,
     scratch: RefCell<Box<[Instance]>>,
 }
 
@@ -660,7 +331,7 @@ impl Geometry {
         for group in &self.groups {
             let passes = if group.pass == Pass::Pane { 2 } else { 1 };
             for ((indices, _), n) in group.levels.iter().zip(group.visible.get()) {
-                if n != 0 {
+                if n != 0 && !indices.is_empty() {
                     draws += passes;
                     instances += n as u64;
                     triangles += passes * n as u64 * u64::from((indices.end - indices.start) / 3);
@@ -682,12 +353,44 @@ impl Geometry {
             batch.surfaces().filter_map(Surface::panel).collect()
         };
         let roofs = weather::Roofs::over(&batch, place);
+        // The short sight lines in Köket saved under 0.4% of triangles
+        // while adding two or three draws in both reference views.
+        let regional = place
+            .is_some_and(|p| !matches!(p, super::Place::Blueprint | super::Place::Koket))
+            && std::env::var_os("TT_DISTANCE").as_deref() != Some("0".as_ref());
+        let mut building = None;
+        let mut reflected_limits = BTreeMap::new();
         for (s, id) in batch.surfaces().zip(0_u32..) {
             if s.is_tuft() {
                 continue;
             }
             let mut part = s.part(id);
             part.payload.stock = roofs.finish(s, place);
+            if regional && let Shape::Imported(model, group) = s.shape {
+                if group == 0 {
+                    building = None;
+                    if let Some((count, card)) = batch
+                        .surfaces
+                        .get(id as usize..)
+                        .and_then(distance::building)
+                    {
+                        building = Some((id as usize + count, card.bounds, card.detail_m));
+                        instances
+                            .entry((Pass::Foliage, Shape::Imported(model, 0), Faces::Card))
+                            .or_default()
+                            .push(card);
+                    }
+                }
+                // A shared bound makes all swatches and their card change as
+                // one even if the nearest wall is much closer than the roof.
+                if let Some((end, bounds, cut)) = building
+                    && (id as usize) < end
+                {
+                    reflected_limits.insert(id, (part.bounds, part.limit_m));
+                    part.bounds = bounds;
+                    part.limit_m = cut;
+                }
+            }
             let layer = water.map_or(Dry, |w| part.payload.exposure(w.level));
             // Both pieces retain the original ID, chart, bounds and LOD.
             // Their disjoint index lists also work in captures and shadows.
@@ -700,8 +403,39 @@ impl Geometry {
             } else {
                 Faces::All
             };
+            // Species diverge only at leaf range. The silhouette, probe,
+            // flight contacts and shadow all keep the authored crown.
+            let mut shape = s.shape;
+            if s.is_foliage() {
+                let width = part.detail_m / profiles::SPRAY_RANGE;
+                let spread = Spread::for_span(width);
+                let [detail_m, limit_m] = Spread::ranges(width);
+                // Project the enclosing ellipsoid, then allow for sway.
+                // Rotating a box around a tall tree pulls the topmost
+                // branches into leaf detail several metres too early.
+                let half = Vec3::from_array(
+                    part.payload
+                        .rows
+                        .map(|[x, y, z, _]| Vec3::new(x, y, z).length() * spread.radius() + 0.067),
+                );
+                let bounds =
+                    Bounds::new((s.center - half).to_array(), (s.center + half).to_array())
+                        .unwrap_or_else(|| unreachable!("finite foliage"));
+                instances
+                    .entry((Pass::Sprigs, shape, Faces::Sprigs(spread)))
+                    .or_default()
+                    .push(Part {
+                        bounds,
+                        detail_m,
+                        limit_m,
+                        payload: part.payload,
+                    });
+                if s.is_broadleaf() {
+                    shape = Shape::Leaves(Habit::Broadleaf);
+                }
+            }
             instances
-                .entry((family(s, layer), s.shape, faces))
+                .entry((family(s, layer), shape, faces))
                 .or_default()
                 .push(part);
         }
@@ -710,32 +444,101 @@ impl Geometry {
         let groups: Vec<_> = instances
             .into_iter()
             .map(|((pass, shape, faces), mut parts)| {
-                let levels = offsets
+                let (levels, mut factor) = offsets
                     .entry((shape, faces))
                     .or_insert_with(|| {
-                        [true, false].map(|near| {
-                            let mut local = profiles::Profiles::default();
-                            local.profile(shape, near);
-                            if faces != Faces::All {
-                                local.select_deck(faces == Faces::Top);
-                            }
+                        let mut store = |local: profiles::Profiles| {
                             let base = i32::try_from(profiles.vertices.len())
                                 .unwrap_or_else(|_| unreachable!("vertex buffer capacity"));
                             let first = profiles.index_count();
                             profiles.vertices.extend(local.vertices);
                             profiles.indices.extend(local.indices);
                             (first..profiles.index_count(), base)
-                        })
+                        };
+                        if faces == Faces::Card {
+                            let mut local = profiles::Profiles::default();
+                            local.card(450.);
+                            return ([(0..0, 0), store(local), (0..0, 0)], 0.);
+                        }
+                        if let Faces::Sprigs(spread) = faces {
+                            let habit = if let Shape::Leaves(habit) = shape {
+                                habit
+                            } else {
+                                Habit::Spruce
+                            };
+                            let mut local = profiles::Profiles::default();
+                            let [shared, sprays] = local.sprigs(habit, spread);
+                            let (full, base) = store(local);
+                            let prefix = full.start..(full.start + shared);
+                            let outer = full.start..(full.start + sprays);
+                            return (
+                                [(full, base), (prefix, base), (outer, base)],
+                                Spread::SUBSET,
+                            );
+                        }
+                        let [near, mid] = [true, false].map(|near| {
+                            let mut local = profiles::Profiles::default();
+                            local.profile(shape, near);
+                            if faces != Faces::All {
+                                local.select_deck(faces == Faces::Top);
+                            }
+                            store(local)
+                        });
+                        let mut local = profiles::Profiles::default();
+                        let factor = if regional {
+                            distance::third(shape, &mut local)
+                        } else {
+                            0.
+                        };
+                        let far = if factor > 0. {
+                            store(local)
+                        } else {
+                            mid.clone()
+                        };
+                        ([near, mid, far], factor)
                     })
                     .clone();
+                if let Shape::Imported(model, group) = shape
+                    && factor > 0.
+                    && let Some(part) = asset::part(model, group)
+                    && let Some(model) = asset::CATALOG.get(usize::from(model))
+                {
+                    // A reduced cell spans at most 1.25 px across the full
+                    // object, even for the longest uncapped crane sections.
+                    let edge = Vec3::from_array(model.pack.size).max_element();
+                    for entry in &parts {
+                        let [x, y, z] = entry.payload.rows.map(glam::Vec4::from_array);
+                        let m = glam::Mat3::from_cols(x.truncate(), y.truncate(), z.truncate())
+                            .transpose();
+                        let size =
+                            Vec3::new(m.x_axis.length(), m.y_axis.length(), m.z_axis.length());
+                        let scale = (size / Vec3::from_array(part.size)).max_element();
+                        factor = factor.max(36. * edge * scale / entry.detail_m);
+                    }
+                }
+                // Never split transparent winding passes or create a third
+                // draw for a handful of bolts in a repeated material. The
+                // decision must stay independent of the current frustum.
+                if pass == Pass::Pane
+                    || (parts.len() > 1
+                        && matches!(shape, Shape::Imported(..))
+                        && levels[1].0.len().saturating_sub(levels[2].0.len()) < 3 * 256)
+                {
+                    factor = 0.;
+                }
                 parts.sort_unstable_by_key(|item| spatial_key(&item.payload));
                 let clusters = Cluster::build(&parts).collect();
+                let canopy_shadow = (pass == Pass::Foliage && faces == Faces::All)
+                    .then(|| profiles.canopy_shadow(&levels[0]));
                 Group {
                     pass,
                     clusters,
                     parts,
                     levels,
-                    visible: Cell::new([0; 2]),
+                    canopy_shadow,
+                    factor,
+                    card: faces == Faces::Card,
+                    visible: Cell::new([0; 3]),
                 }
             })
             .collect();
@@ -771,6 +574,7 @@ impl Geometry {
             ),
             groups,
             panels,
+            reflected_limits,
             all,
             visible,
             scratch: RefCell::new(scratch),
@@ -787,24 +591,34 @@ impl Geometry {
         frustum.cover(&self.panels);
     }
 
-    pub(super) fn draw_visible(
+    pub(super) fn draw_opaque(
         &self,
         queue: &wgpu::Queue,
         pass: &mut wgpu::RenderPass<'_>,
-        frustum: &Frustum,
-        foliage: &wgpu::RenderPipeline,
+        frustum: &mut Frustum,
+        full_detail: bool,
         finishes: Option<&Finishes>,
     ) -> Option<(usize, u32)> {
         let mut scratch = self.scratch.borrow_mut();
         let mut remaining = &mut scratch[..];
         for group in &self.groups {
-            let count = frustum
-                .collect_clustered(&group.parts, &group.clusters, remaining)
+            // Individual shoots follow the shader's projected leaf size.
+            // Keep the full tree meshes, including branches in the distance.
+            frustum.set_full_detail(full_detail && group.pass != Pass::Sprigs);
+            let mut count = frustum
+                .collect_three(&group.parts, &group.clusters, remaining, group.factor)
                 .unwrap_or_else(|_| unreachable!("one scratch slot per instance"));
-            let [near, far] = count;
-            remaining = std::mem::take(&mut remaining).split_at_mut(near + far).1;
+            if group.card {
+                let [near, cards, _] = count;
+                remaining.copy_within(near..near + cards, 0);
+                count = [0, cards, 0];
+            }
+            remaining = std::mem::take(&mut remaining)
+                .split_at_mut(count.iter().sum())
+                .1;
             group.visible.set(count);
         }
+        frustum.set_full_detail(full_detail);
         let free = remaining.len();
         let used = scratch.len() - free;
         if used == 0 {
@@ -820,7 +634,7 @@ impl Geometry {
         let mut active = Pass::General;
         for (index, group) in self.groups.iter().enumerate() {
             let counts = group.visible.get();
-            if counts == [0, 0] {
+            if counts == [0, 0, 0] {
                 continue;
             }
             if group.pass != active {
@@ -831,8 +645,7 @@ impl Geometry {
                             pass.set_pipeline(p);
                         }
                     }
-                    Pass::Foliage => pass.set_pipeline(foliage),
-                    Pass::Pane => return Some((index, offset)),
+                    Pass::Foliage | Pass::Sprigs | Pass::Pane => return Some((index, offset)),
                 }
                 active = group.pass;
             }
@@ -841,7 +654,39 @@ impl Geometry {
         None
     }
 
-    // The transparent tail shares the same visibility result and upload.
+    // The opaque prefix and both tails share one visibility result and
+    // upload. The ground and water can bind their own meshes in between.
+    pub(super) fn draw_foliage(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        (first, mut offset): (usize, u32),
+        foliage: &wgpu::RenderPipeline,
+        sprigs: &wgpu::RenderPipeline,
+    ) -> Option<(usize, u32)> {
+        let mut active = None;
+        for (index, group) in self.groups.iter().enumerate().skip(first) {
+            let counts = group.visible.get();
+            if counts == [0, 0, 0] {
+                continue;
+            }
+            if active != Some(group.pass) {
+                let pipeline = match group.pass {
+                    Pass::Foliage => foliage,
+                    Pass::Sprigs => sprigs,
+                    Pass::Pane => return Some((index, offset)),
+                    Pass::General | Pass::Surface(_) => unreachable!("opaque prefix already drawn"),
+                };
+                if active.is_none() {
+                    self.bind(pass, &self.visible);
+                }
+                pass.set_pipeline(pipeline);
+                active = Some(group.pass);
+            }
+            group.draw(pass, &mut offset, counts);
+        }
+        None
+    }
+
     // A convex cabin needs just two winding orders, even during a roll.
     pub(super) fn draw_panes(
         &self,
@@ -859,29 +704,38 @@ impl Geometry {
         }
     }
 
-    /// The static shadow bake always sees the full resolution profiles.
+    /// Full resolution static reflection probe.
     pub(super) fn draw(&self, pass: &mut wgpu::RenderPass<'_>) {
-        self.draw_all(pass, false);
+        self.draw_all(pass, StaticView::Probe);
     }
 
     /// Omnidirectional captures see all static instances with coarse profiles.
     pub(super) fn draw_coarse(&self, pass: &mut wgpu::RenderPass<'_>) {
-        self.draw_all(pass, true);
+        self.draw_all(pass, StaticView::Coarse);
     }
 
-    fn draw_all(&self, pass: &mut wgpu::RenderPass<'_>, coarse: bool) {
+    pub(super) fn draw_shadow(&self, pass: &mut wgpu::RenderPass<'_>) {
+        self.draw_all(pass, StaticView::Sun);
+    }
+
+    fn draw_all(&self, pass: &mut wgpu::RenderPass<'_>, view: StaticView) {
         if self.groups.is_empty() {
             return;
         }
         self.bind(pass, &self.all);
         let mut offset = 0;
         for group in &self.groups {
-            let counts = if coarse {
-                [0, group.parts.len()]
-            } else {
-                [group.parts.len(), 0]
+            let [(near, base), (mid, reduced), _] = &group.levels;
+            let (indices, base) = match view {
+                StaticView::Probe => (near, base),
+                StaticView::Coarse => (mid, reduced),
+                StaticView::Sun => (group.canopy_shadow.as_ref().unwrap_or(near), base),
             };
-            group.draw(pass, &mut offset, counts);
+            let end = offset + u32::try_from(group.parts.len()).unwrap_or_else(|_| unreachable!());
+            if !group.camera_only() && !indices.is_empty() {
+                pass.draw_indexed(indices.clone(), *base, offset..end);
+            }
+            offset = end;
         }
     }
 }
@@ -892,6 +746,18 @@ mod tests {
     use glam::camera::rh::view;
 
     #[test]
+    fn distant_cards_retain_their_full_atlas_index() {
+        // The foliage pass reads Unorm16 and recovers the first view of
+        // each building. A normalised byte could silently alias these.
+        for tile in [450., 462., 474., 486., 498.] {
+            let paint = [1., 1., 1., tile];
+            let card = Instance::new(Vec3::ZERO, Vec3::ONE, Quat::IDENTITY, paint, 0);
+            let alpha = f32::from(card.paint[3]) / 65535.;
+            assert_eq!((alpha * 65535.).round(), tile);
+        }
+    }
+
+    #[test]
     fn one_cache_line_per_instance_keeps_every_authored_finish() {
         use crate::world::{Place, blueprint::Scene};
         assert_eq!(size_of::<Instance>(), 64);
@@ -900,7 +766,7 @@ mod tests {
             for s in scene.batch.surfaces() {
                 let packed = s.part(0).payload.paint;
                 let [r, g, b, tag] = packed.map(|v| f32::from(v) / 65535.);
-                assert_eq!((tag * 255.).round(), s.paint[3]);
+                assert_eq!((tag * 65535.).round(), s.paint[3]);
                 for (after, before) in [r, g, b].into_iter().zip(s.paint) {
                     assert!(
                         (before - after).abs() < 0.000008,
@@ -1087,6 +953,29 @@ mod tests {
                         .all(|(p, q)| p.id == q.id),
                     "{place:?} {shot}"
                 );
+                // The in-place three-way partition may reorder opaque draws,
+                // but must neither lose visible IDs nor admit hidden ones.
+                let mut bands = Ok([0; 3]);
+                let alloc = allocation_counter::measure(|| {
+                    bands = f.collect_three(&parts, &clusters, &mut compacted, 2.);
+                });
+                assert_eq!(alloc.count_total, 0);
+                let [close, mid, far] = bands.unwrap_or_else(|_| unreachable!());
+                assert_eq!((close, mid + far), (c, d));
+                let near_ids = |p: &Instance| p.id;
+                assert!(
+                    storage
+                        .iter()
+                        .take(c)
+                        .map(near_ids)
+                        .eq(compacted.iter().take(c).map(near_ids))
+                );
+                let ordered = |items: &[Instance]| {
+                    let mut keys: Vec<_> = items.iter().skip(c).take(d).map(near_ids).collect();
+                    keys.sort_unstable();
+                    keys
+                };
+                assert_eq!(ordered(&storage), ordered(&compacted), "{place:?} {shot}");
                 submitted += a + b;
                 skipped += a + b - c - d;
             }

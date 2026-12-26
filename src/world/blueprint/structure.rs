@@ -1,6 +1,6 @@
 //! Reusable steelwork. Keep structural envelopes aligned with the flight boxes.
 //! The signs of direction vectors specify the exposed face for fittings.
-use super::{ALUMINIUM, CONCRETE, LIGHT, Paint, RUBBER, SIGNAL, STEEL, Scene, WHITE, ZINC};
+use super::{ALUMINIUM, CONCRETE, GLASS, LIGHT, Paint, RUBBER, SIGNAL, STEEL, Scene, WHITE, ZINC};
 use glam::{Quat, Vec3, vec3};
 
 impl Scene {
@@ -158,6 +158,25 @@ impl Scene {
         }
     }
 
+    // Paired sensors above the uprights. Keep the glass and black
+    // rubber seal inside the mounting rim, clear of the flight opening.
+    fn timing_eye(&mut self, hub: Vec3, face: f32) {
+        let q = Quat::from_rotation_y(face * std::f32::consts::FRAC_PI_2);
+        for (z, diameter, depth, finish) in [
+            (0., 0.192, 0.024, STEEL),
+            (0.014, 0.157, 0.012, ALUMINIUM),
+            (0.021, 0.128, 0.009, RUBBER),
+            (0.027, 0.094, 0.006, GLASS),
+        ] {
+            self.batch.cylinder(
+                hub + Vec3::X * (face * z),
+                vec3(diameter, diameter, depth),
+                q,
+                finish,
+            );
+        }
+    }
+
     pub(super) fn gate(&mut self, x: f32, y: f32, width: f32, height: f32) {
         let half = width * 0.5;
         let span = width + 0.92;
@@ -240,6 +259,20 @@ impl Scene {
             );
             for side in [-1., 1.] {
                 let join = inset + Vec3::Y * (side * (half + 0.23));
+                self.timing_eye(inset + Vec3::Y * (side * (half - 0.132)), face);
+                // Inward chevrons identify the aperture in a bank. Each
+                // plate stays on the crossbar, including on the narrow gates.
+                for k in 0..3u16 {
+                    let marker = inset + Vec3::Y * (side * (half - 0.327 - 0.113 * f32::from(k)));
+                    for tip in [-1., 1.] {
+                        self.batch.oriented(
+                            marker + Vec3::Z * (tip * 0.067),
+                            vec3(0.008, 0.062, 0.161),
+                            Quat::from_rotation_x(-side * tip * 0.507),
+                            WHITE,
+                        );
+                    }
+                }
                 self.batch.block(join, vec3(0.015, 0.23, 0.31), ZINC);
                 for z in [-0.085, 0.085] {
                     self.bolt(join + vec3(face * 0.008, 0., z), Vec3::X * face);

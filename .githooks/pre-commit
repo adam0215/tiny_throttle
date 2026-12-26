@@ -3,4 +3,7 @@ set -eu
 scripts/check-paths
 scripts/check-boundaries
 scripts/check-realtime
+if [ "$(uname -s)" = Linux ]; then
+    exec cargo clippy --locked --workspace --exclude frottle-studio --features world,frottle-workers/studio --all-targets -- -D warnings
+fi
 exec cargo clippy --locked --workspace --all-targets -- -D warnings

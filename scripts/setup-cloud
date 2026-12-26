@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# Prepare a Linux checkout without Homebrew, SDL or a display.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+if [[ $(uname -s) != Linux ]]; then
+    echo "Use the Mac setup in README.md on Apple Silicon." >&2
+    exit 1
+fi
+
+python3 -c 'import tomllib'
+command -v cc >/dev/null || { echo "Install a C linker (cc) first." >&2; exit 1; }
+export PATH="${CARGO_HOME:-$HOME/.cargo}/bin:$PATH"
+if ! command -v rustup >/dev/null; then
+    curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs |
+        sh -s -- -y --profile minimal --no-modify-path
+fi
+
+# rustup reads rust-toolchain.toml here. Cache the locked graph for offline checks.
+cargo --version
+scripts/check-boundaries
+cargo run --locked -- --smoke
+cargo lab check scenarios/gap.json

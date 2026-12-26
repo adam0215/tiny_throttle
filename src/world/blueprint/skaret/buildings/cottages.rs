@@ -1,6 +1,7 @@
 //! Finished floor is z=0. The street face lies at x=0 on the porch frame.
 //! The front wall stops behind each window so its glazed leaves sit in shade.
 use super::*;
+use crate::world::foliage::Habit;
 use crate::world::mesh::asset;
 
 const REVEAL: f32 = 0.226;
@@ -611,13 +612,15 @@ fn lane_door(s: &mut Scene, back: Site, house: &House) {
             let f = f32::from(j);
             let phase = sign * f * 2.15 + f32::from(n);
             let stem = vec3(0.053 * phase.sin(), f * 0.184, 0.184 + 0.041 * phase.cos());
-            s.batch.crown(
+            s.batch.foliage(
+                Habit::Shrub,
                 container.at(stem),
                 vec3(0.317, 0.243, 0.196),
                 [0.243, 0.412, 0.181, 22.],
             );
             if j % 2 == 0 {
-                s.batch.crown(
+                s.batch.foliage(
+                    Habit::Blossom,
                     container.at(stem + vec3(-0.069, 0., 0.116)),
                     Vec3::splat(0.141),
                     flower,

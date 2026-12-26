@@ -123,8 +123,7 @@ impl Mesh {
         }
     }
 
-    fn crown(&mut self, region: &Region, stand: Stand) {
-        let Stand { root, seed } = stand;
+    pub(super) fn crown(&mut self, region: &Region, root: Vec3, seed: u32) {
         let value = |k: u32| hash(seed + k);
         let birch = value(6) > 0.72;
         let height = (6.2 + value(3) * 9.1)
@@ -188,7 +187,7 @@ impl Mesh {
         }
         mesh.ground = u32::try_from(mesh.indices.len()).unwrap_or_default();
         for stand in plants {
-            mesh.crown(&region, stand);
+            mesh.crown(&region, stand.root, stand.seed);
         }
         mesh
     }

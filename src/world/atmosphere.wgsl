@@ -61,11 +61,20 @@ fn cloud_layer(ray:vec3f,clear:vec3f)->vec3f {
     let sun=flight.sun.xyz;
     let count=select(18,36,ray.z<0.31);
     let step=1.1/(f32(count)*ray.z);
+    // Erode the cloud silhouette once per baked sky texel. At low
+    // elevations the layer spans many kilometres, so fade the finer bands.
+    let st=ray.xy*(2.49/ray.z);
+    let curls=vec2f(noise(st*2.7),noise(st*3.1+3.4));
+    let fine=st+curls*0.056;
+    let billow=0.16*(noise(fine*7.1)-0.5)+0.085*(noise(fine*17.73)-0.5)
+            +0.041*(noise(fine*39.7)-0.5);
+    let erosion=billow*smoothstep(0.08,0.38,ray.z);
     var trans=1.;
     var result=vec3f(0.);
     for(var i=0;i<count;i++){
         let p=ray*(2./ray.z+step*(f32(i)+0.5));
-        let water=weather(p);
+        let density=weather(p);
+        let water=saturate(density+erosion*saturate(9.*density));
         if water>0.001 {
             var tau=0.;
             for(var k=0;k<4;k++){

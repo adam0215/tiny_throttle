@@ -11,21 +11,7 @@ fn capture_lab() -> Result<(), Box<dyn std::error::Error>> {
     let format = wgpu::TextureFormat::Rgba8UnormSrgb;
     let (width, height) = (1600, 900);
     let mut world = World::new(&device, &queue, format, width, height);
-    let texture = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("Precision Lab inspection"),
-        size: wgpu::Extent3d {
-            width,
-            height,
-            depth_or_array_layers: 1,
-        },
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-        view_formats: &[],
-        texture_binding_view_dimension: None,
-    });
+    let texture = crate::readback::target(&device, format, [width, height]);
     let target = texture.create_view(&Default::default());
     for (name, position, aim, vfov) in [
         ("launch", [1., 0.6, 1.35], [13., 0., 2.8], 1.08),

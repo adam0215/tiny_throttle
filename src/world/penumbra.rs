@@ -94,7 +94,7 @@ pub(super) fn bake(
         if coarse {
             maps.scene.draw_coarse(pass);
         } else {
-            maps.scene.draw(pass);
+            maps.scene.draw_shadow(pass);
         }
         // A ridge outside a cropped footprint can still cast into it. Use
         // the light frustum and the same terrain triangles in both atlases.

@@ -1,4 +1,5 @@
 use super::*;
+use crate::world::foliage::Habit;
 
 mod headlands;
 mod paths;
@@ -128,8 +129,12 @@ fn pine(s: &mut Scene, p: Vec3, height: f32, seed: f32) {
             [0.188, 0.294, 0.152, 22.],
             0.95 + 0.216 * (n * 7. + seed).sin(),
         );
-        s.batch
-            .crown(site.at(tip), vec3(0.426, 0.437, 0.251) * height, paint);
+        s.batch.foliage(
+            Habit::Pine,
+            site.at(tip),
+            vec3(0.426, 0.437, 0.251) * height,
+            paint,
+        );
     }
 }
 
@@ -229,16 +234,18 @@ fn shelter(s: &mut Scene) {
             continue;
         }
         let z = super::super::Place::Skaret.footing(x, y);
-        let paint = if leaf {
-            [0.266, 0.363, 0.149, 22.]
+        let center = vec3(x, y, z - 0.104);
+        let size = vec3(width, width * 0.69, width * 0.49);
+        if leaf {
+            s.batch.foliage(
+                Habit::Shrub,
+                center,
+                size,
+                tint([0.266, 0.363, 0.149, 22.], brightness),
+            );
         } else {
-            GRANITE
-        };
-        s.batch.crown(
-            vec3(x, y, z - 0.104),
-            vec3(width, width * 0.69, width * 0.49),
-            tint(paint, brightness),
-        );
+            s.batch.crown(center, size, tint(GRANITE, brightness));
+        }
         if let Some(angle) = tuft_angle {
             let tuft = Site::new(vec3(x - 0.21, y + 0.165, z), angle);
             for j in -2i16..=2 {
@@ -299,13 +306,15 @@ fn heath(s: &mut Scene) {
                 let foot = Place::Skaret.footing(u, v);
                 let size = h * rng.range(0.53, 0.89);
                 let root = vec3(u, v, foot);
-                s.batch.crown(
+                s.batch.foliage(
+                    if juniper { Habit::Pine } else { Habit::Shrub },
                     root + Vec3::Z * size * 0.226,
                     vec3(w * 0.787, w * 0.536, size),
                     tint(hue, rng.range(0.81, 1.22)),
                 );
                 if !juniper && j == 1 && rng.range(0., 1.) > 0.45 {
-                    s.batch.crown(
+                    s.batch.foliage(
+                        Habit::Shrub,
                         root + Vec3::Z * size * 0.561,
                         vec3(w * 0.66, w * 0.463, size * 0.41),
                         [0.624, 0.337, 0.468, 22.],

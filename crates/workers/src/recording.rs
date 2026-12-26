@@ -1,0 +1,457 @@
+//! One monotonic clock per visit, independent of flight time, pauses and rewind.
+//! The producer only tries a bounded send. Formatting, microphone setup, Opus
+//! finalization and disk access are confined to the recording workers.
+mod mic;
+mod track;
+
+use std::io::{self, BufWriter, Write};
+use std::path::PathBuf;
+use std::sync::{
+    Arc,
+    atomic::{AtomicU8, AtomicU64, Ordering},
+    mpsc,
+};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant, SystemTime};
+pub use track::{Trace, read_at};
+
+const MUTED: u8 = 0;
+const OPENING: u8 = 1;
+const LIVE: u8 = 2;
+const UNAVAILABLE: u8 = 3;
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub enum Microphone {
+    #[default]
+    Muted,
+    Opening,
+    Live,
+    Unavailable,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub enum Status {
+    #[default]
+    Off,
+    Active(Microphone),
+    Saving,
+    Saved,
+    Failed,
+}
+
+impl Status {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Active(_) => "On",
+            Self::Off => "Off",
+            Self::Saving => "Saving",
+            Self::Saved => "Saved",
+            Self::Failed => "Save failed",
+        }
+    }
+
+    pub fn microphone(self) -> &'static str {
+        match self {
+            Self::Active(Microphone::Muted) => "Muted",
+            Self::Active(Microphone::Live) => "Live",
+            Self::Active(Microphone::Opening) => "Opening",
+            Self::Active(Microphone::Unavailable) => "Unavailable",
+            Self::Off | Self::Saving | Self::Saved | Self::Failed => "Off",
+        }
+    }
+}
+
+struct Sample<T> {
+    us: u64,
+    frame: T,
+}
+
+#[derive(Default)]
+struct Signals {
+    mic: AtomicU8,
+    lost: AtomicU64,
+    stop_us: AtomicU64,
+}
+
+struct Feed<T> {
+    origin: Instant,
+    control: Arc<Signals>,
+    tx: mpsc::SyncSender<Sample<T>>,
+}
+
+pub struct Recorder<T> {
+    feed: Option<Feed<T>>,
+    writer: Option<JoinHandle<io::Result<PathBuf>>>,
+    last: Status,
+}
+
+impl<T> Default for Recorder<T> {
+    fn default() -> Self {
+        Self {
+            feed: None,
+            writer: None,
+            last: Status::Off,
+        }
+    }
+}
+
+fn micros(d: Duration) -> u64 {
+    u64::try_from(d.as_micros()).unwrap_or(u64::MAX)
+}
+
+pub fn directory() -> io::Result<PathBuf> {
+    let home = std::env::home_dir().ok_or_else(|| io::Error::other("Missing home directory"))?;
+    Ok(home.join("Library/Application Support/Tiny Throttle/Recordings"))
+}
+
+impl<T: Trace> Recorder<T> {
+    pub fn toggle(&mut self) {
+        if self.feed.is_some() {
+            self.stop();
+        } else if self.writer.is_none()
+            && let Err(error) = directory().and_then(|root| self.start_in(root))
+        {
+            eprintln!("Cannot start debug recording: {error}");
+            self.last = Status::Failed;
+        }
+    }
+
+    pub fn start_in(&mut self, root: PathBuf) -> io::Result<()> {
+        if self.writer.is_some() {
+            return Err(io::Error::other("Recording already in progress"));
+        }
+        let origin = Instant::now();
+        let control = Arc::new(Signals::default());
+        let signals = control.clone();
+        let (tx, rx) = mpsc::sync_channel(256);
+        self.writer = Some(
+            thread::Builder::new()
+                .name("flight notes".into())
+                .spawn(move || write(root, origin, &signals, rx))?,
+        );
+        self.feed = Some(Feed {
+            origin,
+            control,
+            tx,
+        });
+        Ok(())
+    }
+
+    pub fn sample(&self, at: Instant, frame: impl FnOnce() -> T) {
+        let Some(feed) = &self.feed else { return };
+        let us = micros(at.saturating_duration_since(feed.origin));
+        if feed.tx.try_send(Sample { us, frame: frame() }).is_err() {
+            feed.control.lost.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    pub fn toggle_mic(&self) {
+        if let Some(feed) = &self.feed {
+            // Gate the callback immediately, independently of disk latency.
+            let mic = &feed.control.mic;
+            let _ = mic.try_update(Ordering::AcqRel, Ordering::Acquire, |state| {
+                Some(if matches!(state, MUTED | UNAVAILABLE) {
+                    OPENING
+                } else {
+                    MUTED
+                })
+            });
+        }
+    }
+}
+
+impl<T> Recorder<T> {
+    pub fn active(&self) -> bool {
+        self.feed.is_some()
+    }
+
+    pub fn status(&self) -> Status {
+        if let Some(feed) = &self.feed {
+            let microphone = match feed.control.mic.load(Ordering::Acquire) {
+                OPENING => Microphone::Opening,
+                LIVE => Microphone::Live,
+                UNAVAILABLE => Microphone::Unavailable,
+                _ => Microphone::Muted,
+            };
+            Status::Active(microphone)
+        } else if self.writer.is_some() {
+            Status::Saving
+        } else {
+            self.last
+        }
+    }
+
+    pub fn poll(&mut self) {
+        if self.writer.as_ref().is_some_and(JoinHandle::is_finished) {
+            self.finish();
+        }
+    }
+
+    fn stop(&mut self) {
+        if let Some(feed) = self.feed.take() {
+            feed.control.mic.store(MUTED, Ordering::Release);
+            feed.control
+                .stop_us
+                .store(micros(feed.origin.elapsed()).max(1), Ordering::Release);
+            // Dropping the sole sender closes even a completely full queue.
+        }
+    }
+
+    fn finish(&mut self) {
+        self.stop();
+        if let Some(writer) = self.writer.take() {
+            self.last = match writer
+                .join()
+                .unwrap_or_else(|_| Err(io::Error::other("Worker failed")))
+            {
+                Ok(folder) => {
+                    eprintln!("Saved debug recording: {}", folder.display());
+                    Status::Saved
+                }
+                Err(error) => {
+                    eprintln!("Cannot save debug recording: {error}");
+                    Status::Failed
+                }
+            };
+        }
+    }
+}
+
+impl<T> Drop for Recorder<T> {
+    fn drop(&mut self) {
+        self.finish();
+    }
+}
+
+fn write<T: Trace>(
+    root: PathBuf,
+    origin: Instant,
+    signals: &Arc<Signals>,
+    rx: mpsc::Receiver<Sample<T>>,
+) -> io::Result<PathBuf> {
+    let id = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_err(io::Error::other)?
+        .as_millis();
+    std::fs::create_dir_all(&root)?;
+    let folder = root.join(format!("{id}-{}", std::process::id()));
+    let mut dir = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        dir.mode(0o700);
+    }
+    dir.create(&folder)?;
+    let mut log = BufWriter::with_capacity(
+        64 * 1024,
+        std::fs::File::create(folder.join("timeline.jsonl"))?,
+    );
+    writeln!(
+        log,
+        r#"{{"format":"tiny-throttle-1","clock":"monotonic_us"}}"#
+    )?;
+    let mut track = track::Track::new(&folder)?;
+    let mut audio = None;
+    let frames = (|| -> io::Result<()> {
+        let mut last = Instant::now();
+        loop {
+            if audio.is_none() && signals.mic.load(Ordering::Acquire) == OPENING {
+                let path = folder.clone();
+                let shared = signals.clone();
+                match thread::Builder::new()
+                    .name("voice notes".into())
+                    .spawn(move || mic::run(&path, origin, &shared))
+                {
+                    Ok(job) => audio = Some(job),
+                    Err(_) => signals.mic.store(UNAVAILABLE, Ordering::Release),
+                }
+            }
+            match rx.recv_timeout(Duration::from_millis(40)) {
+                Ok(sample) => {
+                    track.append(&mut log, sample)?;
+                    last = Instant::now();
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    if last.elapsed() > Duration::from_secs(1) {
+                        track.flush(&mut log)?;
+                    }
+                }
+            }
+        }
+        track.flush(&mut log)
+    })();
+    // A disk error must close the capture gate even if the host is loading
+    // a world and cannot poll the writer for several seconds.
+    if frames.is_err() {
+        signals.mic.store(MUTED, Ordering::Release);
+        signals
+            .stop_us
+            .store(micros(origin.elapsed()).max(1), Ordering::Release);
+    }
+    let voice = audio.map_or(Ok(()), |job| {
+        job.join()
+            .unwrap_or_else(|_| Err(io::Error::other("Microphone worker failed")))
+    });
+    frames?;
+    writeln!(
+        log,
+        r#"{{"end_us":{},"dropped_frames":{},"voice_error":{}}}"#,
+        signals.stop_us.load(Ordering::Acquire),
+        signals.lost.load(Ordering::Relaxed),
+        voice.is_err()
+    )?;
+    log.flush()?;
+    // Even if a take failed, leave the motion index complete and seekable.
+    voice?;
+    Ok(folder)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    impl Trace for [u32; 2] {
+        type State = u32;
+        fn pack(self, row: &mut Vec<i32>) -> u32 {
+            let [world, tick] = self;
+            row.push(i32::from_ne_bytes(tick.to_ne_bytes()));
+            world
+        }
+    }
+
+    #[test]
+    fn disabled_is_lazy_and_quit_drains_frames_across_clock_resets() -> io::Result<()> {
+        let root = std::env::temp_dir().join(format!("tiny-throttle-{}", std::process::id()));
+        let mut writer = Recorder::<[u32; 2]>::default();
+        writer.sample(Instant::now(), || {
+            unreachable!("inactive recorder evaluated frame")
+        });
+        writer.toggle_mic();
+        assert_eq!(writer.status(), Status::Off);
+        writer.start_in(root.clone())?;
+        assert_eq!(writer.status().microphone(), "Muted");
+        // Simulate a long pause between the last pose and quitting.
+        let start = Instant::now() - Duration::from_secs(8);
+        writer
+            .feed
+            .as_mut()
+            .ok_or_else(|| io::Error::other("No feed"))?
+            .origin = start;
+        for (i, tick) in [120, 130, 10, 0].into_iter().enumerate() {
+            writer.sample(start + Duration::from_secs(i as u64), || {
+                [u32::from(i > 2), tick]
+            });
+        }
+        let worker = writer
+            .writer
+            .take()
+            .ok_or_else(|| io::Error::other("No writer"))?;
+        drop(writer);
+        let path = worker
+            .join()
+            .map_err(|_| io::Error::other("writer failed"))??;
+        assert_eq!(
+            read_at::<u32>(&path, Duration::from_millis(2500))?,
+            (0, vec![10])
+        );
+        assert_eq!(read_at::<u32>(&path, Duration::from_secs(5))?, (1, vec![0]));
+        assert!(read_at::<u32>(&path, Duration::from_secs(60)).is_err());
+        assert_eq!(std::fs::read_dir(&path)?.count(), 2);
+        let text = std::fs::read_to_string(path.join("timeline.jsonl"))?;
+        assert!(text.contains("\"dropped_frames\":0"));
+
+        // An abrupt quit can leave a partial line after the last good pose.
+        let (complete, _) = text
+            .rsplit_once("{\"end_us\"")
+            .ok_or_else(|| io::Error::other("No end marker"))?;
+        std::fs::write(path.join("timeline.jsonl"), format!("{complete}{{\"us\":"))?;
+        assert_eq!(read_at::<u32>(&path, Duration::from_secs(5))?, (1, vec![0]));
+
+        // Corruption of the last gzip member must not hide an earlier flight.
+        let motion = path.join("motion.gz");
+        let mut bytes = std::fs::read(&motion)?;
+        bytes.pop();
+        std::fs::write(motion, bytes)?;
+        assert!(read_at::<u32>(&path, Duration::from_secs(5)).is_err());
+        assert_eq!(
+            read_at::<u32>(&path, Duration::from_millis(2500))?,
+            (0, vec![10])
+        );
+        std::fs::remove_dir_all(path)?;
+        std::fs::remove_dir(root)
+    }
+
+    // TT_TRACE points to a short TT_RECORD=1 benchmark. Only the test
+    // producer waits for space, so it can submit an hour in a few seconds.
+    #[test]
+    #[ignore = "requires a recorded flight in TT_TRACE"]
+    fn hour_of_flight() -> io::Result<()> {
+        type Pose = (serde_json::Value, Vec<i32>);
+        struct Replay(Arc<Pose>);
+
+        impl Trace for Replay {
+            type State = serde_json::Value;
+
+            fn pack(self, row: &mut Vec<i32>) -> Self::State {
+                row.extend_from_slice(&self.0.1);
+                self.0.0.clone()
+            }
+        }
+
+        let source = std::env::var_os("TT_TRACE")
+            .map(PathBuf::from)
+            .ok_or_else(|| io::Error::other("Set TT_TRACE to the lap folder"))?;
+        let root = std::env::temp_dir().join(format!("tiny-throttle-soak-{}", std::process::id()));
+        let mut lap = Vec::new();
+        for n in 0..490 {
+            let at = Duration::from_micros(n * 1_000_000 / 70);
+            lap.push(Arc::new(read_at(&source, at)?));
+        }
+
+        let writer = Arc::new(Signals::default());
+        let signals = writer.clone();
+        let base = root.clone();
+        let (tx, rx) = mpsc::sync_channel(256);
+        let start = Instant::now();
+        let job = thread::spawn(move || write(base, start, &signals, rx));
+        let count = 3600 * 70;
+        let mut last = None;
+        for (i, pose) in lap.iter().cycle().take(count).enumerate() {
+            tx.send(Sample {
+                us: i as u64 * 1_000_000 / 70,
+                frame: Replay(pose.clone()),
+            })
+            .map_err(|_| io::Error::other("Writer stopped"))?;
+            last = Some(pose);
+        }
+        writer.stop_us.store(3_600_000_000, Ordering::Release);
+        drop(tx);
+        let folder = job
+            .join()
+            .map_err(|_| io::Error::other("Writer failed"))??;
+        let elapsed = start.elapsed();
+        let log = std::fs::read_to_string(folder.join("timeline.jsonl"))?;
+        let mut recorded = 0;
+        for line in log.lines() {
+            let block: serde_json::Value = serde_json::from_str(line)?;
+            if let Some(frames) = block.get("frames").and_then(serde_json::Value::as_u64) {
+                assert!(frames <= 256);
+                recorded += frames;
+            }
+        }
+        assert_eq!(recorded, count as u64);
+        assert!(log.contains("\"dropped_frames\":0"));
+        let motion = std::fs::metadata(folder.join("motion.gz"))?.len();
+        let seek = Instant::now();
+        let pose: Pose = read_at(&folder, Duration::from_secs(3600))?;
+        assert_eq!(Some(&pose), last.map(Arc::as_ref));
+        eprintln!(
+            "{recorded} frames in {elapsed:?}, {motion} bytes + {} index bytes, seek {:?}",
+            log.len(),
+            seek.elapsed()
+        );
+        std::fs::remove_dir_all(folder)?;
+        std::fs::remove_dir(root)
+    }
+}

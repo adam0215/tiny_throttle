@@ -242,7 +242,7 @@ fn prepare_fields(
     let bricks = bricks::Layout::new(&solids, quality, grid);
     let charts = charts::Layout::new(&surfaces, quality, grid.volume);
     let mut contacts = DefaultHasher::new();
-    contacts.write(b"directional-face-ao-v4");
+    contacts.write(b"directional-face-ao-v6");
     contacts.write_u32(grid.volume.span.to_bits());
     contacts.write_u32(charts.size);
     contacts.write_u32(charts.height);
@@ -254,7 +254,7 @@ fn prepare_fields(
         contacts.write(bytemuck::bytes_of(&s.center.to_array()));
         contacts.write(bytemuck::bytes_of(&s.size.to_array()));
         contacts.write(bytemuck::bytes_of(&s.rotation.to_array()));
-        contacts.write_u8(u8::from(s.cylinder));
+        contacts.write_u8(u8::from(s.uses_round_proxy()));
     }
 
     // Geometry changes invalidate all stages. Material edits and sun changes
@@ -269,7 +269,7 @@ fn prepare_fields(
     floor_key.write(b"contact-v4");
     floor_key.write_u32(grid.floor);
     let mut material = DefaultHasher::new();
-    material.write(b"diffuse-v8");
+    material.write(b"diffuse-v9");
     let columns = light::columns(grid);
     material.write(bytemuck::cast_slice(&columns));
     for solid in &solids {
@@ -297,13 +297,16 @@ fn prepare_fields(
     composite.write_u64(floor_key.finish());
     composite.write_u64(material.finish());
     let feet = if scene.place == super::Place::Koket {
-        let feet = interior::feet(&surfaces, &physical);
-        composite.write(b"interior-planes-v2");
+        composite.write(b"interior-planes-v3");
         composite.write_u64(contacts.finish());
-        composite.write(bytemuck::cast_slice(&feet));
-        feet
+        let feet = interior::feet(&surfaces);
+        for plane in &feet {
+            composite.write_usize(plane.len());
+            composite.write(bytemuck::cast_slice(plane));
+        }
+        Some(feet)
     } else {
-        Vec::new()
+        None
     };
 
     let count = grid.probes();
@@ -318,8 +321,8 @@ fn prepare_fields(
     // A cached composite already contains the intermediate contact term.
     // Only read that file when the sun or incident light actually changed.
     let floor = stages.resolve(4, composite.finish(), floor_bytes, |stages| {
-        if scene.place == super::Place::Koket {
-            return interior::contacts(grid.floor, &physical, &feet);
+        if let Some(feet) = &feet {
+            return interior::contacts(grid.floor, &physical, &surfaces, feet);
         }
         let contact = stages.resolve(3, floor_key.finish(), floor_bytes, |_| {
             field::floor(grid, &solids)
@@ -327,10 +330,10 @@ fn prepare_fields(
         light::compose(grid, &irradiance, contact)
     });
     let mut local = DefaultHasher::new();
-    local.write(b"near-field-v6");
+    local.write(b"near-field-v7");
     local.write_u64(material.finish());
     local.write_u32(bricks.intervals);
-    local.write(bytemuck::bytes_of(&scene.place.starts()));
+    local.write(bytemuck::cast_slice(scene.place.starts()));
     let mut near_light = stages.resolve(5, local.finish(), bricks.size(), |_| {
         bricks.build(grid, &solids, &irradiance)
     });
@@ -371,7 +374,7 @@ fn prepare_fields(
         } else {
             Vec::new()
         };
-        contact::atlas(&physical, &tracks)
+        contact::atlas(&physical, scene.place, &tracks)
     } else {
         Vec::new()
     };

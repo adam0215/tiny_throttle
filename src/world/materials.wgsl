@@ -47,57 +47,74 @@ fn specular(n:vec3f,h:vec3f,nh:f32,nv:f32,nl:f32,a:f32,brush:f32)->f32 {
 }
 
 fn shade(p:vec3f,n:vec3f,v:vec3f,base:vec3f,rough:f32,metal:f32,coat:f32,brush:f32,indirect:vec3f,sun:f32)->vec3f{
-    return shade_layer(p,n,v,base,rough,metal,coat,brush,indirect,sun,0.001,1.);
+    return shade_layer(p,n,v,base,rough,metal,coat,brush,indirect,sun,1.,false);
 }
 
 fn shade_layer(p:vec3f,n:vec3f,v:vec3f,base:vec3f,rough:f32,metal:f32,coat:f32,brush:f32,
-               indirect:vec3f,sun:f32,probe_min:f32,access:f32)->vec3f{
+               indirect:vec3f,sun:f32,access:f32,reflect_frame:bool)->vec3f{
     let l=flight.sun.xyz;
     let nl=saturate(dot(n,l));
     let nv=max(dot(n,v),0.025);
     let f0=mix(vec3f(0.04),base,metal);
+    let a=max(rough*rough,0.018);
     let direct=flight.key.rgb*(sun*nl*1.72);
     // An unresolved distribution of facet directions never reaches the
     // perfect mirror limit at grazing incidence. This also keeps rough
     // surfaces from losing all diffuse response around their silhouettes.
-    let f=f0+(1.-f0)*(schlick(nv)*(1.-rough));
+    let rim=schlick(nv);
+    let f=f0+(1.-f0)*(rim*(1.-rough));
 
     // A broad nonmetal lobe converges towards the cosine convolution
     // already stored for this surface. Transition continuously to it before
     // retiring the local probe walks. Preserve glossy and conductive lobes.
     var env=vec3f(0.);
     if choices().z!=0u {
-        let local=access*(1.-smoothstep(0.45,0.68,rough)*(1.-smoothstep(0.08,0.39,metal)));
-        env=indirect*0.68;
+        let broad=smoothstep(0.399,0.601,rough)*(1.-saturate(metal*8.));
+        let local=1.-broad;
+        // The rough reflection sees a wider patch of sky than diffuse light
+        // inside a narrow recess. Bound the correction by the same contact.
+        let sky=flight.ambient.rgb*(0.23*access*(0.71+0.29*n.z));
+        env=max(indirect*0.72,sky);
         // Bound the weight of the local environment in every channel,
         // including the coat. Fade its last contribution into the diffuse
         // estimate before skipping the box intersections and cube samples.
         let gain=max(max(f.x,f.y),f.z)*(1.-0.62*rough);
-        let probe=local*smoothstep(probe_min,2.*probe_min,local*(gain+coat));
+        let cutoff=0.011;
+        let probe=local*smoothstep(cutoff,2.25*cutoff,local*access*(gain+coat*(0.04+0.96*rim)));
         if probe>0. {
-            env=mix(env,radiance(p,reflect(-v,n),rough),probe);
+            // The fallback already contains cavity shading. Only attenuate
+            // radiance from probes that cannot resolve a local contact.
+            let r=reflect(-v,n);
+            var reflected=radiance(p,r,rough);
+            if place_id()==4. && reflect_frame && (coat>0. || metal>0.) {
+                // The distant window belongs behind the reflected aircraft.
+                // Resolve it before the nearby hit and apply Fresnel once.
+                let glazing=mix(vec3f(2.07,2.01,1.86),vec3f(1.35,1.29,1.18),metal);
+                reflected+=flight.ambient.rgb*glazing*casement(p,r,rough);
+            }
+            if reflect_frame && rough<0.35 {
+                reflected=airframe_reflection(p,r,rough,reflected);
+            }
+            env=mix(env,reflected*access,probe);
         }
     }
     let diffuse=LightRgb((1.-metal)*base)*LightRgb(1.-f);
     let reflected=LightRgb(env)*LightRgb(f*(1.-0.62*rough));
-    var under=vec3f(diffuse*(LightRgb(indirect)+LightRgb(direct))+reflected);
-    var top=env;
-    // The solar lobe has zero weight behind a blocker or the terminator.
-    // Avoid the half vector, tangent frame and GGX reciprocals in shadow.
-    if sun*nl>0. {
-        let h=normalize(v+l);
-        let nh=saturate(dot(n,h));
-        let grazing=schlick(dot(v,h));
-        let a=max(rough*rough,0.018);
-        let spec=specular(n,h,nh,nv,nl,a,brush)*(f0+(1.-f0)*grazing);
-        under+=direct*spec;
-        if coat>0. {
-            top+=direct*specular(n,h,nh,nv,nl,max(0.035,0.4*a),0.);
-        }
-    }
-    // A cover film sees the view angle even when the sun is behind it.
-    if coat<=0. {return under;}
-    return mix(under,top,coat*(0.04+0.96*schlick(nv)));
+    let under=vec3f(diffuse*(LightRgb(indirect)+LightRgb(direct))+reflected);
+    // The sky can still reflect under an awning. Only the key light
+    // needs the solar half-vector, masking term and coat highlight.
+    let top=max(0.035,0.4*a);
+    let sky_weight=coat*(0.04+0.96*rim*(1.-top));
+    if sun*nl<=0. {return mix(under,env,sky_weight);}
+    let h=normalize(v+l);
+    let nh=saturate(dot(n,h));
+    let grazing=schlick(dot(v,h));
+    let spec=specular(n,h,nh,nv,nl,a,brush)*(f0+(1.-f0)*grazing);
+    let lit=under+direct*spec;
+    if coat<=0. {return lit;}
+    let key_weight=coat*(0.04+0.96*grazing);
+    let layer=specular(n,h,nh,nv,nl,top,0.);
+    return mix(lit,env,sky_weight)+direct*(layer*key_weight);
 }
 
 fn beads(v:vec3f)->f32 {

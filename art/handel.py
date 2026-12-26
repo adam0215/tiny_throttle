@@ -2,6 +2,7 @@
 """Ship chandler in the west pier of the gatehouse. The street is +Y."""
 from math import cos, sin, pi, tau
 
+from coast import fit
 from scenery import X, Y, Z, beam, box, cylinder, plate, proxy, rod, shell, tube
 from skaret import save
 
@@ -10,7 +11,7 @@ LINEN = 'Old oil paint@26'
 PITCH = 'Weathered oak@17'
 STRIPE = 'Dyed canvas@4'
 CLOTH = 'Sailcloth@4'
-BRASS = 'Ship brass@19'
+BRASS = 'Ship brass@5'
 IRON = 'Black iron@19'
 GLASS = 'Curved panes@29'
 LAMP = 'Milk glass@2'
@@ -50,8 +51,21 @@ def counter():
     for z in (1.362, 1.748):
         box(LINEN, (x, .058, z), (.815, .034, .032))
     for z in (.934, 1.224):
-        rod(BRASS, (x-.442, -.018, z), (x-.442, .124, z), .025)
-    rod(BRASS, (x-.442, .12, .91), (x-.442, .12, 1.28), .021)
+        shell(BRASS, (x-.442, 0., z), Y, [(-.039, .069), (.031, .069), (.053, .037),
+              (.112, .027), (.128, .039), (.153, .021)], 10, True)
+    shell(BRASS, (x-.442, .129, .913), Z, [(0., .013), (.033, .031),
+          (.271, .027), (.332, .04), (.349, .019)], 12, True)
+    # Applied half-round mouldings and a cast anchor in the lower panel.
+    for z in (0.418, 0.804):
+        rod(LINEN, (x-0.321, 0.063, z), (x+0.321, 0.063, z), 0.013, 6)
+    for side in (-1, 1):
+        rod(LINEN, (x+side*0.321, 0.063, 0.418), (x+side*0.321, 0.063, 0.804), 0.013, 6)
+        tube(BRASS, [(x+side*u, 0.079, h, 0.014)
+                     for u, h in [(0., 0.49), (0.078, 0.512), (0.14, 0.576), (0.142, 0.606)]], 7)
+    rod(BRASS, (x, 0.079, 0.489), (x, 0.079, 0.701), 0.017, 8)
+    rod(BRASS, (x-0.107, 0.079, 0.668), (x+0.107, 0.079, 0.668), 0.013, 8)
+    tube(BRASS, [(x+0.034*cos(tau*j/10), 0.081, 0.72+0.034*sin(tau*j/10), 0.01)
+                 for j in range(10)], 6, closed=True)
     proxy((x, -.536, 1.34), (1.105, 1.032, 2.68))
     proxy((x, .295, .066), (1.17, .58, .132))
 
@@ -87,20 +101,21 @@ def counter():
 
 def provisions():
     # A model sloop on a brass pedestal, between two coils of tarred line.
-    axes = (X, Z, (0, -1, 0))
-    box(BRASS, (.59, .183, .736), (.135, .12, .09))
-    plate(PITCH, (.59, .183, .756),
-          [(-.291, 0), (.19, 0), (.318, .044), (.426, .165), (-.362, .132)], .147, axes)
-    rod(BRASS, (.576, .184, .85), (.576, .184, 1.669), .013)
-    plate(CLOTH, (.557, .182, .931),
-          [(-.345, .037), (0, 0), (0, .676), (-.213, .374)], .016, axes)
-    plate(RED, (.603, .182, .947), [(0, 0), (.35, .02), (0, .617)], .015, axes)
-    rod(IRON, (.575, .19, 1.613), (1.014, .19, .914), .006)
+    box(PITCH, (.59, .183, .721), (.594, .26, .059))
+    for x in (.438, .741):
+        shell(BRASS, (x, .183, .749), Z,
+              [(0., .067), (.024, .053), (.061, .031), (.109, .047)], 10)
+    fit("sloop", (.59, .183, .831), (PITCH, STRIPE, BRASS, CLOTH))
 
     box(PITCH, (.59, -.611, 1.426), (2.676, .563, .079))
     for j in range(7):
         x = -.441+j*.354
         for z in (1.49, 1.983):
+            if j in (0, 2, 5) and z < 1.5:
+                fit("beacon", (x, -0.481, 1.466), (STRIPE if j == 2 else IRON, CLOTH, BRASS))
+                continue
+            if j in (2, 3) and z > 1.5:
+                continue
             r = .083+.043*(.5+.5*cos(j*3.707+z))
             shell(RED if j % 3 == 2 else LINEN, (x, -.443, z), Z,
                   [(0, .06), (.056, r), (.224, .8*r), (.272, .042), (.31, .035)], 10)

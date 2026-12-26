@@ -1,6 +1,7 @@
 //! The garden is laid out around a gravel walk. The veranda has a clear
 //! crossing above the handrail, continuing through the orchard gate.
 use super::*;
+use crate::world::foliage::Habit;
 use crate::world::mesh::asset;
 
 mod domestic;
@@ -278,8 +279,10 @@ fn geraniums(s: &mut Scene, p: Vec3) {
     s.batch.block(p, vec3(1.32, 0.269, 0.19), SAGE);
     for i in 0_i16..7 {
         let flower = p + vec3(-0.55 + f32::from(i) * 0.181, 0.05, 0.167);
-        s.batch.crown(flower, vec3(0.269, 0.25, 0.195), LEAF);
-        s.batch.crown(
+        s.batch
+            .foliage(Habit::Shrub, flower, vec3(0.269, 0.25, 0.195), LEAF);
+        s.batch.foliage(
+            Habit::Blossom,
             flower + vec3(0.025, 0.024, 0.083),
             vec3(0.164, 0.119, 0.153),
             [0.94, 0.25, 0.31, 22.],
@@ -299,7 +302,8 @@ fn flowerbeds(s: &mut Scene) {
                 let x = seed.range(0.163, 0.288) * side;
                 let height = seed.range(0.22, 0.51);
                 let top = at + vec3(x, f32::from(i) * 0.433, 0.21 + height * 0.5);
-                s.batch.crown(
+                s.batch.foliage(
+                    Habit::Shrub,
                     top,
                     vec3(0.49, 0.421, height),
                     tint(LEAF, seed.range(0.86, 1.22)),
@@ -311,7 +315,8 @@ fn flowerbeds(s: &mut Scene) {
         let x = seed.range(-16., -2.);
         let y = seed.range(-36.7, -35.6);
         let size = seed.range(1.09, 2.49);
-        s.batch.crown(
+        s.batch.foliage(
+            Habit::Shrub,
             earth(x, y) + Vec3::Z * 0.52,
             vec3(1.53, 1.35, size),
             tint(LEAF, seed.range(0.89, 1.37)),

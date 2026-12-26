@@ -65,7 +65,7 @@ impl Preview {
                     .parse::<usize>()
                     .ok()
                     .and_then(|n| n.checked_sub(1))
-                    .ok_or("Expected a launch point from 1 to 3")?;
+                    .ok_or("Expected a positive launch point number")?;
                 self.go_to_start(slot)?;
             }
             ["tour", run @ ("on" | "off")] => self.play(toggle(run)?),

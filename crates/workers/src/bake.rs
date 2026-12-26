@@ -6,11 +6,9 @@ use std::{
     hash::{DefaultHasher, Hasher},
     io::{self, Read, Write},
     path::PathBuf,
-    sync::atomic::{AtomicU64, Ordering},
 };
 
 const MAGIC: [u8; 8] = *b"FRTLITE1";
-static NEXT_FILE: AtomicU64 = AtomicU64::new(0);
 
 /// One startup job. Consume it before entering the frame loop.
 pub struct Preparation<T>(std::thread::JoinHandle<T>);
@@ -80,22 +78,12 @@ impl Cache {
     /// A concurrent Studio and game read sees the prior or the new file.
     pub fn write(&self, slot: u32, key: u64, data: &[u8]) -> io::Result<()> {
         fs::create_dir_all(&self.root)?;
-        let serial = NEXT_FILE.fetch_add(1, Ordering::Relaxed);
-        let temp = self
-            .root
-            .join(format!(".{}-{serial}.tmp", std::process::id()));
-        let mut file = File::create_new(&temp)?;
-        let result = (|| {
+        crate::atomic_file::replace(&self.path(slot), |file| {
             file.write_all(&MAGIC)?;
             file.write_all(&key.to_le_bytes())?;
             file.write_all(&checksum(data).to_le_bytes())?;
-            file.write_all(data)?;
-            fs::rename(&temp, self.path(slot))
-        })();
-        if result.is_err() {
-            let _ = fs::remove_file(temp);
-        }
-        result
+            file.write_all(data)
+        })
     }
 }
 

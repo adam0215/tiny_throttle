@@ -1,5 +1,6 @@
 //! The original procedural alpine backdrop of the calibration course.
-use glam::{Vec3, vec3};
+use super::{Place, Uniforms, backdrop::Mesh, region::Region};
+use glam::{Vec3, Vec4, vec3};
 
 fn ridge(angle: f32, t: f32, range: f32, peak: f32) -> Vec3 {
     let (y, x) = angle.sin_cos();
@@ -14,24 +15,23 @@ fn ridge(angle: f32, t: f32, range: f32, peak: f32) -> Vec3 {
     vec3(x * radius, y * radius, z)
 }
 
-pub(super) fn facets(sun: Vec3, light: Vec3, ambient: Vec3) -> Vec<[f32; 8]> {
+pub(super) fn facets(lights: Uniforms) -> Mesh {
     const N: u16 = 384;
-    let mut vertices = Vec::new();
-    let mut triangle = |a: Vec3, b: Vec3, c: Vec3, tree: bool| {
+    let sun = Vec4::from_array(lights.sun).truncate();
+    let light = Vec4::from_array(lights.key).truncate();
+    let ambient = Vec4::from_array(lights.ambient).truncate();
+    let mut mesh = Mesh::default();
+    let mut triangle = |a: Vec3, b: Vec3, c: Vec3| {
         let n = (b - a).cross(c - a).normalize_or_zero();
         let n = if n.z < 0. { -n } else { n };
         let p = (a + b + c) / 3.;
         let snow = ((p.z - 92.) * 0.032 + n.z * 1.4 - 0.8).clamp(0., 1.);
         let rock = vec3(0.125, 0.154, 0.188).lerp(vec3(0.85, 0.93, 0.99), snow);
-        let moss = vec3(0.039, 0.091, 0.082).lerp(rock, (p.z / 48.).min(1.));
-        let base = if tree {
-            vec3(0.016, 0.058, 0.045)
-        } else {
-            moss
-        };
+        let base = vec3(0.039, 0.091, 0.082).lerp(rock, (p.z / 48.).min(1.));
         let rgb = base * (ambient * vec3(0.57, 0.72, 0.94) + light * 1.5 * n.dot(sun).max(0.));
         for v in [a, b, c] {
-            vertices.push([v.x, v.y, v.z, rgb.x, rgb.y, rgb.z, 0., 0.]);
+            mesh.vertices
+                .push([v.x, v.y, v.z, rgb.x, rgb.y, rgb.z, 0., 0.]);
         }
     };
     let angle = |i: u16| f32::from(i % N) * std::f32::consts::TAU / f32::from(N);
@@ -43,36 +43,35 @@ pub(super) fn facets(sun: Vec3, light: Vec3, ambient: Vec3) -> Vec<[f32; 8]> {
                 let b = point(i + 1, j);
                 let c = point(i + 1, j + 1);
                 let d = point(i, j + 1);
-                triangle(a, b, c, false);
-                triangle(a, c, d, false);
+                triangle(a, b, c);
+                triangle(a, c, d);
             }
         }
     }
+    mesh.ground = u32::try_from(mesh.vertices.len()).unwrap_or_default();
+    mesh.indices.extend(0..mesh.ground);
+
+    // Keep the calibrated ridgeline and the same stands. Filter each
+    // spruce or birch silhouette with the shared distant tree profiles.
+    let region = Region::new(Place::Blueprint, lights);
     for i in 0..N * 3 {
         let a = angle(i / 3) + f32::from(i % 3) * 0.00545;
         let t = 0.05 + 0.28 * (f32::from(i) * 1.71).sin().abs();
         let root = ridge(a, t, 255., 34.) - Vec3::Z * 2.;
-        let h = 8. + 4. * (a * 29.).sin() + 2. * (a * 193.).cos();
-        for level in [0., 0.38] {
-            let foot = root + Vec3::Z * h * level;
-            let tip = foot + Vec3::Z * h * 0.77;
-            let crown = |k: u16| {
-                let (y, x) = (f32::from(k) * std::f32::consts::FRAC_PI_2).sin_cos();
-                foot + vec3(x, y, 0.) * h * (0.32 - 0.23 * level)
-            };
-            for k in 0..4 {
-                triangle(crown(k), crown(k + 1), tip, true);
-            }
-        }
+        mesh.crown(&region, root, u32::from(i) * 157);
     }
-    vertices
+    mesh
 }
 
 #[cfg(test)]
 mod tests {
     #[test]
     fn peaks_and_forests_stay_outside_course() {
-        let points = super::facets(glam::Vec3::Z, glam::Vec3::ONE, glam::Vec3::ONE);
+        use bytemuck::Zeroable;
+        let mesh = super::facets(super::Uniforms::zeroed());
+        let points = &mesh.vertices;
+        assert!(mesh.indices.len() > mesh.ground as usize);
+        assert!(points.iter().any(|v| v[6] > 9.));
         assert!(points.iter().all(|[x, y, ..]| x.hypot(*y) > 220.));
         assert!(points.iter().any(|[_, _, z, ..]| *z > 160.));
     }

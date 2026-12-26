@@ -65,7 +65,9 @@ impl Face {
         for y in lo.y..hi.y {
             for x in lo.x..hi.x {
                 let v = (Vec2::new(x as f32, y as f32) - center) * pitch;
-                let gap = if other.cylinder && (other.rotation * Vec3::Z).dot(self.n).abs() > 0.99 {
+                let gap = if other.uses_round_proxy()
+                    && (other.rotation * Vec3::Z).dot(self.n).abs() > 0.99
+                {
                     v.length() - span.max_element()
                 } else {
                     (v.abs() - span).max(Vec2::ZERO).length()
@@ -103,7 +105,7 @@ impl Layout {
         let mut faces = Vec::new();
         let mut texels = 0;
         for (i, s) in surfaces.iter().enumerate() {
-            if s.cylinder || s.size.max_element() < 0.1 {
+            if s.uses_round_proxy() || s.size.max_element() < 0.1 {
                 continue;
             }
             let [x, y, z] = s.size.abs().to_array();
@@ -119,7 +121,6 @@ impl Layout {
                     continue;
                 }
                 let extent = Vec2::new(width, height);
-                // Small fittings and anchor plates need centimetre-scale AO.
                 let density = if extent.max_element() <= 0.9 {
                     40.
                 } else {
@@ -146,6 +147,30 @@ impl Layout {
             }
         }
         let header = volume.count() + surfaces.len() * 6;
+        if quality == Quality::Quality {
+            // Increasing density before the global fit can steal samples
+            // from large receivers (notably the assembly hall floor). Only
+            // spend spare space, reserving the same margin for shelf packing.
+            let room = (size as usize * size as usize).saturating_sub(header) as f32 * 0.90;
+            let refined = |face: &Face| {
+                let pixels = (face.size * 15. + 1.)
+                    .clamp(Vec2::splat(2.), limit)
+                    .as_uvec2();
+                (face.w.max(pixels.x), face.h.max(pixels.y))
+            };
+            let wanted: usize = faces
+                .iter()
+                .map(|f| {
+                    let (w, h) = refined(f);
+                    2 * (w * h) as usize
+                })
+                .sum();
+            if wanted as f32 <= room {
+                for face in &mut faces {
+                    (face.w, face.h) = refined(face);
+                }
+            }
+        }
         if volume.span > 192. {
             // Reserve descriptor space first, then rescale all faces together.
             // This avoids dropping entire neighbourhoods at the end of a scene.
@@ -315,7 +340,7 @@ mod tests {
         let geometry: Vec<_> = scene.batch.surfaces().collect();
         let eligible: usize = geometry
             .iter()
-            .filter(|s| !s.cylinder && s.size.max_element() >= 0.1)
+            .filter(|s| !s.uses_round_proxy() && s.size.max_element() >= 0.1)
             .map(|s| {
                 let [x, y, z] = s.size.to_array();
                 [x.min(y), y.min(z), z.min(x)]

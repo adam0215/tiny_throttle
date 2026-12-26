@@ -29,6 +29,14 @@ pub(super) fn biome(x: f32, y: f32) -> Paint {
     foreshore::biome(x, y)
 }
 
+// Sand pockets on gently sloping shelves near mean sea level. Fines
+// collect higher in channels fed by runoff. Retain the turf density.
+pub(super) fn beach(z: f32, up: f32, runoff: f32, grass: f32) -> f32 {
+    let shelf = smooth((z + 0.86) / 0.74) * smooth((1.04 + 0.51 * runoff - z) / 0.73);
+    let gentle = smooth((up - 0.83) / 0.15);
+    shelf * gentle * (1. - smooth(grass * 2.))
+}
+
 pub(super) fn build(s: &mut Scene) {
     harbour::build(s);
     village::build(s);
@@ -133,6 +141,23 @@ mod tests {
     use crate::world::blueprint::{Place, Site as Terrain};
 
     #[test]
+    fn chandlers_display_holds_the_floats_but_leaves_the_lane_clear() {
+        let scene = Scene::at(Place::Skaret);
+        let terrain = Terrain::build(&scene);
+        let course = terrain.course(&scene.obstacles);
+        for z in [2.46, 2.71] {
+            assert!(
+                course.clearance([1.73, 23., z], [1.73, 22.28, z], 0.03) < 1.,
+                "height {z}"
+            );
+        }
+        assert_eq!(
+            course.clearance([-1., 23.2, 2.6], [4., 23.2, 2.6], 0.18),
+            1.
+        );
+    }
+
+    #[test]
     fn sea_passages_and_inspection_views_stay_clear_of_rock() -> Result<(), &'static str> {
         let scene = Scene::at(Place::Skaret);
         let terrain = Terrain::build(&scene);
@@ -175,7 +200,7 @@ mod tests {
         let bed = course.terrain.ok_or("missing terrain")?;
         let mut count = 0;
         for part in scene.batch.surfaces().filter(|part| {
-            !part.cylinder
+            !part.uses_round_proxy()
                 && part.paint == GRANITE
                 && (7.0..11.).contains(&part.size.x)
                 && part.size.y > 6.

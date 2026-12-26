@@ -6,9 +6,10 @@ Run from the root to write both intermediary glTF files.
 from pathlib import Path
 from math import cos, sin, tau
 
+from coast import fit
 from scenery import (
     X, Y, Z, add, beam, bezier, box, colliders, cross, cylinder,
-    export, loft, mul, parts, plate, proxy, rod, shell, sub, tube, unit,
+    export, mul, parts, plate, proxy, rod, shell, sub, tube, unit,
 )
 
 PAINT, WHITE, WOOD, PINE = 'Stain@26', 'Flax white@4', 'End grain@17', 'Fir@17'
@@ -26,20 +27,8 @@ def nail(y,z,x=-0.201):
 def strap(y,z,sign):
     # A tapered leaf ends in a forged spear. The hinge barrel protrudes
     # beyond the trim so the whole door can rotate past the jamb.
-    x = -0.189
-    points = [(-0.04,-0.052),(0.146,-0.056),(0.566,-0.021),
-              (0.566,0.021),(0.146,0.056),(-0.04,0.052)]
-    axes = (mul(Y,-sign),mul(Z,sign),mul(X,-1))
-    plate(STEEL,(x,y,z),points,0.029,axes,bevel=0.005)
-    blade = [(0.533,0.),(0.584,-0.047),(0.705,0.),(0.584,0.047)]
-    plate(STEEL,(x-0.007,y,z),blade,0.027,axes,bevel=0.006)
-    for dx in (0.083,0.265,0.511):
-        nail(y-sign*dx,z,-0.213)
-    q = (-0.221,y,z)
-    cylinder(STEEL,q,Z,0.038,0.206,10)
-    for dz in (-0.098,0.098):
-        cylinder(BRASS,add(q,(0.,0.,dz)),Z,0.043,0.018,10)
-    box(STEEL,(x,y+sign*0.076,z-0.066),(0.074,0.151,0.053))
+    axes = (mul(Y, -sign), mul(Z, sign), mul(X, -1))
+    fit("strap", (-0.189, y, z), (STEEL, BLACK, BRASS), axes)
 
 
 def gate():
@@ -68,11 +57,7 @@ def gate():
     box(WOOD,(-0.103,0.,0.035),(0.213,2.141,0.065))
     # Cast hand ring, staple and padlock, offset on the active leaf.
     box(STEEL,(-0.138,0.005,1.141),(0.088,0.37,0.077))
-    p=(-0.225,0.064,1.145)
-    tube(BLACK,[(*add(p,(0.061*cos(i*tau/16),0.,0.073*sin(i*tau/16))),0.014)
-                for i in range(16)],8,closed=True)
-    loft(BRASS,(-0.231,0.064,1.032),[(-0.047,0.039,0.056,0.),(0.05,0.039,0.056,0.)],0.014)
-    cylinder(BLACK,(-0.271,0.064,1.024),X,0.013,0.013,8)
+    fit("latch", (-0.225, 0.064, 1.145), (BRASS, STEEL, BLACK))
     tube(STEEL,[(-0.228, -0.218+0.081*cos(i*tau/16),1.061+0.114*sin(i*tau/16),0.014)
                 for i in range(16)],8,closed=True)
     rod(BLACK,(-0.231,-0.218,1.175),(-0.064,-0.218,1.175),0.025,8)

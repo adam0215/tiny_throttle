@@ -140,7 +140,7 @@ pub(super) fn bounce(
     drop(weights);
     let mut previous = light.clone();
     let mut next = vec![Vec3::ZERO; count];
-    let bounces = if quality == Quality::Quick { 1 } else { 3 };
+    let bounces = if quality == Quality::Quick { 1 } else { 4 };
     for _ in 0..bounces {
         next.fill(Vec3::ZERO);
         for link in &links {

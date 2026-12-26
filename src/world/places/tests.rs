@@ -4,12 +4,23 @@ use crate::world::{Place, TestSite};
 use frottle_flight::{Freestyle, Input, Quad, Tune};
 
 #[test]
+fn gallery_shots_have_unambiguous_names() {
+    for place in Place::ALL {
+        let mut names = std::collections::BTreeSet::new();
+        for (name, ..) in place.shots() {
+            assert!(names.insert(name), "{place:?} repeats the shot {name}");
+        }
+    }
+}
+
+#[test]
 fn all_launches_settle_on_the_deck_and_accelerate_into_open_air() {
     let tune = Tune::default();
     // The enclosed room has dedicated, furniture-scale launch tests.
     for place in Place::ALL.into_iter().filter(|p| *p != Place::Koket) {
         let site = TestSite::for_place(place);
         let course = site.course();
+        assert_eq!(place.starts().len(), place.launch_names().len());
         if place != Place::Blueprint {
             assert!(!course.canopies.is_empty(), "missing foliage in {place:?}");
         }

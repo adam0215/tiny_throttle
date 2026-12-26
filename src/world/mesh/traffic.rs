@@ -62,13 +62,15 @@ pub(in crate::world) fn key(batch: &Batch, place: Place) -> u64 {
     let mut hash = DefaultHasher::new();
     hash.write(b"traffic-5");
     if place == Place::Appelbacken {
-        hash.write(b"wheel-frame-v1");
+        hash.write(b"wheel-frame-v2");
     }
     hash.write_u8(place as u8);
     for s in batch.surfaces() {
         let contributes = match place {
             Place::Varvet => Roofs::candidate(s) || leaks(s),
-            Place::Appelbacken => matches!(s.shape, Shape::Leaves | Shape::Needles | Shape::Bough),
+            Place::Appelbacken => {
+                matches!(s.shape, Shape::Leaves(_) | Shape::Needles | Shape::Bough)
+            }
             Place::Blueprint | Place::Koket | Place::Skaret => false,
         };
         if !contributes {
@@ -109,7 +111,7 @@ fn orchard(batch: &Batch) -> Vec<u8> {
     let mut height = vec![0.; SIZE * SIZE];
     for s in batch.surfaces() {
         match s.shape {
-            Shape::Leaves | Shape::Needles if s.size.max_element() > 0.51 => {
+            Shape::Leaves(_) | Shape::Needles if s.size.max_element() > 0.51 => {
                 let drift = vec2(0.13, -0.05) * s.size.z;
                 stamp(
                     VALLEY,
@@ -136,8 +138,9 @@ fn orchard(batch: &Batch) -> Vec<u8> {
             | Shape::Crown
             | Shape::Bough
             | Shape::Tuft
+            | Shape::Reed { .. }
             | Shape::Imported(..)
-            | Shape::Leaves
+            | Shape::Leaves(_)
             | Shape::Needles => {}
         }
     }
@@ -265,7 +268,6 @@ mod tests {
             size: Vec3::ONE,
             rotation: Quat::IDENTITY,
             paint: [0.5; 4],
-            cylinder: true,
             shape: Shape::Imported(u16::try_from(asset::FORKLIFT_ID).unwrap_or_default(), 0),
         });
         assert_ne!(roof, key(&batch, Place::Varvet));

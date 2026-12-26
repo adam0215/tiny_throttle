@@ -1,6 +1,6 @@
 # Surface scans
 
-The GPU texture arrays are derived from [Poly Haven's CC0 materials](https://polyhaven.com/license).
+The GPU texture arrays combine procedural paving with [Poly Haven's CC0 materials](https://polyhaven.com/license).
 In layer order, each pair holds sRGB albedo and ambient occlusion, then tangent normal XY, roughness and normalized height. Metallic response comes from the finish.
 
 - [weathered brown planks](https://polyhaven.com/a/weathered_brown_planks)
@@ -12,7 +12,7 @@ In layer order, each pair holds sRGB albedo and ambient occlusion, then tangent 
 - [roof tiles](https://polyhaven.com/a/roof_tiles)
 - [rough plaster broken](https://polyhaven.com/a/rough_plaster_broken)
 - [brown mud leaves 01](https://polyhaven.com/a/brown_mud_leaves_01)
-- [cobblestone floor 05](https://polyhaven.com/a/cobblestone_floor_05)
+- Dressed granite setts, 41 courses across 6.4 m. Rebuild just this pair with `scripts/pack-surfaces --setts --encoder PATH_TO_ASTCENC`.
 - [concrete floor 02](https://polyhaven.com/a/concrete_floor_02)
 - [forrest ground 01](https://polyhaven.com/a/forrest_ground_01)
 

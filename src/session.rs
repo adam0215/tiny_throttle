@@ -16,6 +16,7 @@ pub(crate) const RESPAWN_SECONDS: f32 = 3.;
 
 pub(crate) struct Session {
     pub settings: Settings,
+    pub recording: frottle_workers::recording::Recorder<crate::notes::Frame<&'static str>>,
     pub menu: Option<Menu>,
     pub started: bool,
     pub quad: Quad,
@@ -56,6 +57,7 @@ impl Session {
         let quad = spawn(settings);
         Self {
             settings,
+            recording: Default::default(),
             menu: Some(Menu::default()),
             started: false,
             quad,
@@ -150,10 +152,21 @@ impl Session {
         })
     }
 
-    fn respawn(&mut self) {
+    fn respawn(&mut self, course: Course<'_>) {
+        // Respawning preserves the simulation clock, including the wave phase.
+        let obstructed = self
+            .settings
+            .reject_obstructed_spawn(course.at_time(self.quad.elapsed_s()));
+        self.reset_position(obstructed);
+    }
+
+    fn reset_position(&mut self, obstructed: bool) {
         let (position, yaw) = launch(self.settings);
         self.quad.respawn(position, yaw);
         self.reset_controls();
+        if obstructed {
+            self.notice = Some(("Saved position obstructed", 1.5));
+        }
     }
 
     fn reset_controls(&mut self) {
@@ -214,11 +227,7 @@ impl Session {
                 Action::SelectDrone => {
                     let s = &mut self.settings;
                     if self.quad.drone() != s.drone() {
-                        if let Some((point, yaw)) = s.spawn
-                            && !course.can_launch(s.drone(), point, yaw)
-                        {
-                            s.spawn = None;
-                        }
+                        s.reject_obstructed_spawn(course.at_time(0.));
                         self.quad = spawn(*s);
                         self.rewind.clear();
                         self.reset_controls();
@@ -229,8 +238,13 @@ impl Session {
                     self.menu = None;
                     self.started = true;
                 }
+                Action::ToggleRecording => self.recording.toggle(),
+                Action::ToggleMic => self.recording.toggle_mic(),
                 Action::Quit => return false,
                 Action::Stay => {}
+            }
+            if let Some(menu) = &mut self.menu {
+                menu.recording = self.recording.status();
             }
             return true;
         }
@@ -240,7 +254,7 @@ impl Session {
         }
         if key & X != 0 {
             self.rewind.clear();
-            self.respawn();
+            self.respawn(course);
         }
         let elapsed = dt.as_secs_f32().min(0.1);
         self.sticks = buttons.sticks;
@@ -280,7 +294,7 @@ impl Session {
         if self.crash > 0. {
             self.crash -= elapsed;
             if self.crash <= 0. {
-                self.respawn();
+                self.respawn(course);
             }
         }
         if self.awaiting_idle {
@@ -291,13 +305,10 @@ impl Session {
             // A cross-world launch receives the destination course only
             // after loading. Retain the slot for smaller frames if it no
             // longer fits the active aircraft.
-            if let Some((point, yaw)) = self.settings.spawn
-                && self.quad.elapsed_s() == 0.
-                && !course.can_launch(self.quad.drone(), point, yaw)
+            if self.quad.elapsed_s() == 0.
+                && self.settings.reject_obstructed_spawn(course.at_time(0.))
             {
-                self.settings.spawn = None;
-                self.respawn();
-                self.notice = Some(("Saved position obstructed", 1.5));
+                self.reset_position(true);
             }
             self.awaiting_idle = false;
         }
@@ -521,12 +532,57 @@ mod tests {
         let point = [2., 0., 0.6];
         assert!(course.can_launch(Drone::Whoop, point, 0.));
         let mut settings = Settings::default();
-        settings.save_position(Some((point, 0.)));
-        let mut s = Session::new(settings);
+        for legacy in [true, false] {
+            if legacy {
+                settings.spawn = Some((point, 0.));
+            } else {
+                settings.save_position(Some((point, 0.)));
+            }
+            let mut s = Session::new(settings);
+            key(&mut s, A);
+            s.update(Duration::ZERO, Buttons::default(), None, course);
+            assert_eq!(s.quad.position_m(), s.settings.place().launch(0));
+            assert!(s.settings.spawn.is_none());
+            assert_eq!(s.settings.saved_starts.first(), Some(&Some((point, 0.))));
+        }
+    }
+
+    #[test]
+    fn respawn_rechecks_a_saved_pad_as_the_wave_rises() {
+        use frottle_flight::{WaterCell, WaterField};
+
+        let cells = [WaterCell {
+            amplitude: 1.,
+            depth_m: 0.75,
+            ..Default::default()
+        }; 4];
+        let course = Course {
+            water: WaterField::new(&cells, 2, 1., 10.),
+            ..Course::default()
+        };
+        // Same rising wave as the two-tick water contact replay in flight.
+        let point = [5.85, 0., 10.080_06];
+        let mut s = Session::new(Settings::default());
         key(&mut s, A);
-        s.update(Duration::ZERO, Buttons::default(), None, course);
+        key(&mut s, 0);
+        let drone = s.quad.drone();
+        assert!(course.can_launch(drone, point, 0.));
+        assert!(
+            !course
+                .at_time(s.quad.elapsed_s())
+                .can_launch(drone, point, 0.)
+        );
+        s.settings.save_position(Some((point, 0.)));
+        s.update(
+            Duration::ZERO,
+            Buttons {
+                pressed: X,
+                ..Default::default()
+            },
+            None,
+            course,
+        );
         assert_eq!(s.quad.position_m(), s.settings.place().launch(0));
-        assert!(s.settings.spawn.is_none());
         assert_eq!(s.settings.saved_starts.first(), Some(&Some((point, 0.))));
     }
 
@@ -561,7 +617,7 @@ mod tests {
         assert_eq!(session.view(16. / 9., site.course(), 0.016).splash, hit);
         assert_eq!(session.sound, SoundField::default());
         assert!(session.airflow().is_none());
-        session.respawn();
+        session.respawn(site.course());
         assert!(session.splash.is_none());
     }
 

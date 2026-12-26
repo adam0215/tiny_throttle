@@ -62,10 +62,9 @@ publish.workspace = true
 workspace = true
 
 [features]
-graphics = [
-    "dep:bytemuck", "dep:glam", "dep:pollster", "dep:raw-window-handle",
-    "dep:sdl3", "dep:send_wrapper", "dep:wgpu",
-]
+# Compile the world and its CPU tests without a window or device drivers.
+world = ["dep:bytemuck", "dep:glam", "dep:pollster", "dep:wgpu"]
+graphics = ["world", "dep:raw-window-handle", "dep:sdl3", "dep:send_wrapper"]
 native = [
     "graphics", "dep:arrayvec", "dep:fontdue", "dep:serde",
     "frottle-overlay/native", "frottle-workers/native",

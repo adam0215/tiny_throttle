@@ -1,5 +1,57 @@
 use super::*;
 
+#[cfg(feature = "studio")]
+#[test]
+fn authored_distance_preserves_the_finish_envelope_and_silhouette() -> Result<(), String> {
+    let panel = |detail| {
+        let point = |x, y| Vertex {
+            point: [x, y, 0.],
+            normal: [0., 0., 1.],
+            ambient: 0.75,
+        };
+        let mut mesh = Mesh {
+            vertices: vec![
+                point(-0.5, -0.5),
+                point(0.5, -0.5),
+                point(0.5, 0.5),
+                point(-0.5, 0.5),
+            ],
+            triangles: vec![[0, 1, 2], [0, 2, 3]],
+        };
+        if detail {
+            mesh.vertices.push(point(0., 0.));
+            mesh.triangles = vec![[0, 1, 4], [1, 2, 4], [2, 3, 4], [3, 0, 4]];
+        }
+        Pack {
+            parts: vec![Part::new([1.; 4], mesh.clone(), mesh)],
+            size: [1., 1., 0.001],
+            proxies: vec![],
+        }
+    };
+    let source = panel(true);
+    let mut simple = panel(false);
+    let bake = |p: &Pack| source.bake_distance_with(Some(p));
+    let bytes = bake(&simple)?;
+    let projected = source.distance_meshes(&bytes)?;
+    let part = simple.parts.first_mut().ok_or("missing panel")?;
+    assert_eq!(projected.first().and_then(Option::as_ref), Some(&part.near));
+    part.paint[3] = 4.;
+    assert!(bake(&simple).is_err());
+    for changed in [0.2, 0.51] {
+        let mut simple = panel(false);
+        let part = simple.parts.first_mut().ok_or("missing panel")?;
+        part.near
+            .vertices
+            .first_mut()
+            .ok_or("missing corner")?
+            .point[0] = -changed;
+        assert!(bake(&simple).is_err());
+    }
+    simple.parts.clear();
+    assert!(bake(&simple).is_err());
+    Ok(())
+}
+
 #[test]
 fn embedded_model_is_bounded_and_lods_have_independent_uvs() -> Result<(), &'static str> {
     let bytes = include_bytes!("../../../../art/tractor.fmp");

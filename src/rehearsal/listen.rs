@@ -181,12 +181,46 @@ fn contacts() -> Result<Vec<AudioMix>, Error> {
     Ok(updates)
 }
 
+fn rotor_mix(line: &str) -> Result<AudioMix, Error> {
+    let mut fields = line.split_whitespace();
+    let mut rpm = [0_f32; 4];
+    for value in &mut rpm {
+        *value = fields.next().ok_or("Missing rotor speed")?.parse()?;
+        if !(0.0..=120_000.0).contains(value) {
+            return Err("Invalid rotor speed".into());
+        }
+    }
+    if fields.next().is_some() {
+        return Err("Expected four rotor speeds".into());
+    }
+    let load = rpm.map(|r| (r / 25000.).min(1.).powi(2));
+    Ok(if rpm == [0.; 4] {
+        AudioMix::default()
+    } else {
+        AudioMix::new(rpm, 0.38, 0., false, [0.; 2]).with_dynamics(0., load)
+    })
+}
+
 pub(crate) fn run() -> Result<(), Error> {
     let place = locations::selected()?;
     let mut args = std::env::args().skip(2);
     let take = args.next();
     if args.next().is_some() {
-        return Err("Use --listen [SHOT|whoop|airflow|doorway|contacts]".into());
+        return Err("Use --listen [SHOT|whoop|airflow|doorway|contacts|trailer]".into());
+    }
+    if take.as_deref() == Some("trailer") {
+        // One row per 10 ms of the edit, including silent exterior shots.
+        let updates = super::trailer::rows(std::io::stdin().lock()).map(|line| {
+            rotor_mix(&line?).map_err(|error| {
+                std::io::Error::new(std::io::ErrorKind::InvalidData, error.to_string())
+            })
+        });
+        frottle_workers::write_audio_stream(
+            "target/trailer/fpv.wav",
+            updates,
+            std::time::Duration::from_millis(10),
+        )?;
+        return Ok(());
     }
     if take.as_deref() == Some("whoop") {
         let (updates, rpm) = whoop()?;

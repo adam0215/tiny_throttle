@@ -1,8 +1,10 @@
 //! Glyphs upload once, Rune updates a separate atlas region only on menu edits.
 //! The hot path writes one fixed-capacity list of instances.
+mod workshop;
 use crate::{metrics::Metrics, session::Session};
 use arrayvec::{ArrayString, ArrayVec};
 use bytemuck::{Pod, Zeroable};
+use frottle_workers::recording::{Microphone, Status};
 use std::fmt::Write;
 
 type Color = [f32; 4];
@@ -31,7 +33,15 @@ struct Glyph {
     advance: f32,
 }
 
+#[derive(Default)]
+struct Sheet {
+    focus: Option<frottle_overlay::Focus>,
+    values: workshop::Readouts,
+    size: [u32; 2],
+}
+
 struct Canvas {
+    sheet: Sheet,
     glyphs: [Glyph; 128],
     batch: ArrayVec<Sprite, CAPACITY>,
     width: f32,
@@ -57,7 +67,7 @@ impl Canvas {
 
     fn text(
         &mut self,
-        mut x: f32,
+        x: f32,
         y: f32,
         size: f32,
         color: Color,
@@ -67,6 +77,18 @@ impl Canvas {
         if line.write_fmt(content).is_err() {
             return x;
         }
+        self.lettering(x, y, size, color, &line, true)
+    }
+
+    fn lettering(
+        &mut self,
+        mut x: f32,
+        y: f32,
+        size: f32,
+        color: Color,
+        line: &str,
+        shadow: bool,
+    ) -> f32 {
         let scale = size / GLYPH_SIZE;
         for c in line.chars() {
             let code = if c == '°' { 127 } else { c as usize };
@@ -77,7 +99,9 @@ impl Canvas {
             if w > 0. {
                 let left = x + g.left * scale;
                 let top = y + g.top * scale;
-                self.push([left, top + 1.4, w * scale, h * scale], g.uv, INK, -1.);
+                if shadow {
+                    self.push([left, top + 1.4, w * scale, h * scale], g.uv, INK, -1.);
+                }
                 self.push([left, top, w * scale, h * scale], g.uv, color, -1.);
             }
             x += g.advance * scale;
@@ -104,12 +128,25 @@ impl Canvas {
 
     fn panel(&mut self) -> (f32, f32, f32) {
         let (x, y, scale) = Self::panel_rect(self.width, self.height);
-        self.push(
-            [x, y, 640. * scale, 640. * scale],
-            [0., MENU_Y as f32, MENU_SIZE as f32, MENU_SIZE as f32],
-            WHITE,
-            -1.,
-        );
+        let place =
+            |[left, top, w, h]: [f32; 4]| [x + left * scale, y + top * scale, w * scale, h * scale];
+        let source =
+            |[left, top, w, h]: [f32; 4]| [2. * left, MENU_Y as f32 + 2. * top, 2. * w, 2. * h];
+        if let Some(focus) = self.sheet.focus {
+            for (name, button) in focus.tiles() {
+                self.fill(place(name), 0., [0.025, 0.034, 0.045, 0.70]);
+                self.fill(place(button), 0., [0.055, 0.067, 0.084, 0.76]);
+            }
+        }
+        let [w, h] = self.sheet.size.map(|v| v as f32 * 0.5);
+        let panel = [0., 0., w, h];
+        self.push(place(panel), source(panel), WHITE, -1.);
+        if let Some(focus) = self.sheet.focus {
+            let rect = focus.highlight();
+            self.fill(place(rect), 0., WHITE);
+            self.push(place(rect), source(rect), [0.005, 0.012, 0.02, 1.], -1.);
+        }
+        self.readouts(x, y, scale);
         (x, y, scale)
     }
 
@@ -123,6 +160,26 @@ impl Canvas {
                 [x + (14. + 10. * i) * scale, y + 112. * scale, 4., 4.],
                 2.,
                 [1., 1., 1., 0.60 + 0.38 * pulse],
+            );
+        }
+    }
+
+    fn recording(&mut self, status: Status) {
+        let w = self.width;
+        if let Status::Active(mic) = status {
+            let label = match mic {
+                Microphone::Live => "REC   MIC",
+                Microphone::Unavailable => "REC   MIC ERR",
+                Microphone::Opening => "REC   MIC ...",
+                Microphone::Muted => "REC",
+            };
+            self.fill([w - 40., 29., 9., 9.], 4.5, [1., 0.18, 0.09, 1.]);
+            self.text(
+                w - 56. - label.len() as f32 * 8.,
+                39.,
+                15.,
+                WHITE,
+                format_args!("{label}"),
             );
         }
     }
@@ -145,6 +202,21 @@ impl Canvas {
             };
             self.push([0., 0., w, h], [0.; 4], [0.001, 0.004, 0.009, alpha], -2.);
             self.panel();
+        }
+        self.recording(s.recording.status());
+        if s.settings.debug && s.menu.as_ref().is_none_or(|m| m.page.in_workshop()) {
+            // The picker and all its tuning pages occupy the left edge.
+            let (x, mut y) = if s.menu.is_some() {
+                (w - 336., h - 78.)
+            } else {
+                (38., 45.)
+            };
+            for line in metrics.lines() {
+                self.text(x, y, 16., WHITE, format_args!("{line}"));
+                y += 20.;
+            }
+        }
+        if s.menu.is_some() {
             return;
         }
 
@@ -171,13 +243,6 @@ impl Canvas {
                 let [lx, ly, rx, ry] = s.sticks;
                 self.stick(w - 117., h - 54., lx, ly);
                 self.stick(w - 58., h - 54., rx, ry);
-            }
-            if s.settings.debug {
-                let mut y = 45.;
-                for line in metrics.lines() {
-                    self.text(38., y, 16., WHITE, format_args!("{line}"));
-                    y += 20.;
-                }
             }
         }
         let cam = s.settings.profile().camera;
@@ -209,6 +274,8 @@ pub(crate) struct Hud {
     pub(crate) profile_queries: Option<wgpu::QuerySet>,
     canvas: Canvas,
     layer: frottle_overlay::MenuLayer,
+    labels: workshop::Labels,
+    cached: Option<frottle_overlay::Panel>,
     atlas: wgpu::Texture,
     pipeline: wgpu::RenderPipeline,
     data: wgpu::BindGroup,
@@ -333,6 +400,7 @@ impl Hud {
             mapped_at_creation: false,
         });
         let canvas = Canvas {
+            sheet: Sheet::default(),
             glyphs: glyphs(queue, &atlas)?,
             batch: ArrayVec::new(),
             width: 0.,
@@ -342,6 +410,8 @@ impl Hud {
             profile_queries: None,
             canvas,
             layer: frottle_overlay::MenuLayer::default(),
+            cached: None,
+            labels: workshop::Labels::default(),
             atlas,
             pipeline,
             data,
@@ -352,11 +422,23 @@ impl Hud {
     pub(crate) fn menu(
         &mut self,
         queue: &wgpu::Queue,
-        panel: frottle_overlay::Panel,
+        mut panel: frottle_overlay::Panel,
     ) -> Result<(), String> {
-        self.layer.paint(panel, |w, h, bytes| {
-            upload(queue, &self.atlas, [0, MENU_Y, w, h], bytes)
-        })
+        self.canvas.sheet.separate(&mut panel);
+        if self.cached.as_ref() == Some(&panel) {
+            return Ok(());
+        }
+        if let Some(([w, h], bytes)) = self.labels.find(&panel) {
+            self.canvas.sheet.size = [w, h];
+            upload(queue, &self.atlas, [0, MENU_Y, w, h], bytes);
+        } else {
+            self.layer.paint(panel.clone(), |w, h, bytes| {
+                self.canvas.sheet.size = [w, h];
+                upload(queue, &self.atlas, [0, MENU_Y, w, h], bytes)
+            })?;
+        }
+        self.cached = Some(panel);
+        Ok(())
     }
 
     fn scale(width: u32, height: u32) -> f32 {
@@ -382,9 +464,11 @@ impl Hud {
         target: &wgpu::TextureView,
         size: [u32; 2],
         elapsed: f32,
+        recording: Status,
     ) {
         self.viewport(size);
         self.canvas.loading(elapsed);
+        self.canvas.recording(recording);
         let clear = wgpu::Color {
             r: 0.002,
             g: 0.005,
@@ -484,6 +568,7 @@ mod tests {
         });
         let mut metrics = Metrics::default();
         let mut canvas = Canvas {
+            sheet: Sheet::default(),
             glyphs: [Glyph {
                 uv: [0., 0., 20., 20.],
                 advance: 20.,

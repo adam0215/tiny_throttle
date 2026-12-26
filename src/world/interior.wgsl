@@ -96,10 +96,12 @@ fn room_light(p:vec3f,n:vec3f,bounce_light:vec3f)->vec4f {
     // Perpendicular surfaces cut off a short arc of the hemisphere. Leave
     // the wall's own plane out of the distance term, including on the floor.
     let edge=(1.-n*n)/(1.+max(gap,vec3f(0.))*8.);
-    let cavity=(1.-0.56*edge.x)*(1.-0.56*edge.y)*(1.-0.56*edge.z);
-    let warm=vec3f(0.113,0.098,0.086)*(1.-0.24*n.z);
-    let sky=vec3f(1.26,1.24,1.21)*windows;
-    let bounced=vec3f(0.69,0.609,0.52)*bounce_light;
+    let cavity=(1.-0.615*edge.x)*(1.-0.615*edge.y)*(1.-0.615*edge.z);
+    // Blue daylight enters through the glass. Keep the low oak bounce
+    // and pendant pools warm without tinting the entire room amber.
+    let warm=vec3f(0.051,0.041,0.032)*(1.-0.43*n.z);
+    let sky=vec3f(0.894,1.036,1.235)*windows;
+    let bounced=vec3f(0.51,0.48,0.44)*bounce_light;
     let bulbs=vec3f(1.,0.62,0.27)*pendant_light(p,n);
     return vec4f((flight.ambient.rgb*(warm+sky)+bounced)*cavity+counter_lamps(p,n)+bulbs,cavity);
 }
@@ -282,7 +284,7 @@ fn interior(s:Surface,face:vec3f,id:u32,deck:bool)->vec4f {
         tint*=1.+(hide.w-0.5)*0.84+burnish*0.18;
         rough=hide.z-0.23*burnish;
         grain_slope=hide.xy*0.45;
-    }else if id==7u && role==PAPER {
+    }else if (id==7u || id==6u) && role==PAPER {
         // The narrow edge shows layers only while the fibres are resolved.
         let pitch=vec2f(2.3,25.);
         let pages=microstructure(1u,grain*pitch+seed,dx*pitch,dy*pitch);
@@ -353,11 +355,13 @@ fn interior(s:Surface,face:vec3f,id:u32,deck:bool)->vec4f {
     }else{
         contact=furniture_shadow(p,face);
     }
+    // A close join occludes both the window and some of the first bounce.
+    // Preserve full transmission in the open and keep the shadow penumbra.
+    contact*=0.64+0.36*contact;
     let bounce_light=surface_bounce(s,face,face,deck);
     let room=room_light(p,n,bounce_light);
     let daylight=room.rgb;
-    let access=contact*(0.68+0.32*contact);
-    let gi=(daylight+electric(p+face*0.07))*access;
+    let gi=(daylight+electric(p+face*0.07))*contact;
     var sun=1.;
     if dot(n,flight.sun.xyz)>0. || choices().y==5u {
         if deck {
@@ -375,23 +379,18 @@ fn interior(s:Surface,face:vec3f,id:u32,deck:bool)->vec4f {
     // hemisphere. Use the occluded room bounce for broad dielectric lobes.
     // Narrow reflections on metal and polished stone keep their direction.
     let blocked=(1.-smoothstep(0.57,0.92,room.w))*smoothstep(0.22,0.39,rough);
-    let visible=(1.-blocked*(1.-metal))*min(1.,2.*contact);
-    var lit=shade_layer(p,n,-ray,base,rough,metal,coat,brush,gi,sun,0.001,visible)*(0.72+0.28*contact);
+    let visible=(1.-blocked*(1.-metal))*contact;
+    let polished=metal>0. || id==17u || fired;
+    var lit=shade_layer(p,n,-ray,base,rough,metal,coat,brush,gi,sun,visible,polished);
     if plant {
         lit+=base*daylight*(0.27+0.39*saturate(-dot(n,flight.sun.xyz)));
     }else if textile {
         let nap=schlick(dot(-ray,n));
         lit+=gi*mix(base,vec3f(1.),0.12)*(0.24*nap);
     }
-    if (id==17u || fired || metal>0.) && choices().z!=0u && rough<0.56 {
-        let weight=(0.04+0.96*schlick(dot(-ray,n)))*(1.-rough);
-        let pane=casement(p,reflect(ray,n),rough);
-        let gain=mix(vec3f(weight),base*0.54,metal)*access;
-        lit+=flight.ambient.rgb*vec3f(2.11,2.09,2.04)*gain*pane;
-    }
     if id==2u || id==12u {
         let task_light=id==12u && p.z<2.;
         lit+=base*select(1.72*abs(flight.ambient.w),3.7,task_light);
     }
-    return output_light(mist(lit,ray,distance));
+    return output_light(mist(lit,ray,distance,s.clip.xy));
 }

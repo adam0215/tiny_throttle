@@ -3,6 +3,35 @@ use crate::world::{Place, TestSite};
 use frottle_flight::{ContactMaterial, Drone, Input, Quad, Tune};
 
 #[test]
+fn cookbooks_keep_their_own_contacts_and_the_gap_above_the_stack() {
+    let site = TestSite::for_place(Place::Koket);
+    let room = site.course();
+    let covers = &crate::world::mesh::asset::KOKBOK.pack.proxies;
+    assert_eq!(covers.len(), 11);
+
+    // The shelf faces west. Every upright book has its own depth,
+    // and each volume in the stack is exactly 42 mm thick.
+    let approach = |y, z| room.clearance([0.1, y, z], [0.55, y, z], 0.006);
+    for (y, x) in [
+        (0.501, 0.369),
+        (0.447, 0.358),
+        (0.401, 0.38),
+        (0.35, 0.335),
+        (0.294, 0.395),
+        (0.248, 0.39),
+        (0.21, 0.395),
+    ] {
+        let hit = 0.106 + 0.45 * approach(y, 0.32);
+        assert!((hit - x).abs() < 0.001, "spine at {y} has front {hit}");
+    }
+    for z in [0.543, 0.585, 0.627, 0.669] {
+        let hit = 0.106 + 0.45 * approach(0.35, z);
+        assert!((hit - 0.3635).abs() < 0.001, "stack at {z} has front {hit}");
+    }
+    assert_eq!(approach(0.35, 0.764), 1.);
+}
+
+#[test]
 fn each_aircraft_can_settle_and_climb_from_all_three_surfaces() {
     let tune = Tune::default();
     let site = TestSite::for_place(Place::Koket);

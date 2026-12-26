@@ -1,7 +1,16 @@
 # Build output, local scenes and captures
 /target/
+/trailer/
+/recordings/
+/captures/
+/renders/
+/exports/
+/scratch/
+/tmp/
+.cache/
 references/
 .DS_Store
+__pycache__/
 *.log
 *.sqlite
 *.sqlite-*

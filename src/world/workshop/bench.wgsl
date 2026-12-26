@@ -28,9 +28,13 @@ struct Sample {
 @group(0) @binding(4) var grain: sampler;
 @group(0) @binding(5) var scene: texture_2d<f32>;
 @group(0) @binding(6) var clearance: texture_depth_2d;
-@group(0) @binding(7) var lens_depth: texture_depth_multisampled_2d;
+@group(0) @binding(7) var lens_depth: texture_2d<f32>;
 @group(0) @binding(8) var<uniform> projector: vec4f;
 @group(0) @binding(9) var sun_map: texture_depth_2d;
+
+@group(0) @binding(10) var table_light: texture_2d<f32>;
+@group(0) @binding(11) var lens_filter: sampler;
+@group(0) @binding(12) var soft_scene: texture_2d<f32>;
 
 const LAMP = vec3f(311.,57.,455.);
 const DOWN = vec3f(0.,0.,-1.);
@@ -70,6 +74,12 @@ fn contact(p:vec3f)->f32 {
     return Sample(camera.vp*vec4f(i.p*0.001,1.),i.p,i.n,i.paint,i.st);
 }
 
+// Keep each shadow tap independent. On Metal, folding the spiral
+// at compile time also avoids evaluating sin and cos per pixel.
+fn offset(k:f32)->vec2f {
+    return vec2f(cos(2.4*k),sin(2.4*k))*sqrt(k*0.091);
+}
+
 fn visible(map:texture_depth_2d,source:vec3f,p:vec3f,n:vec3f,softness:f32)->f32 {
     let q=shadow(p+n*0.57,source);
     if max(abs(q.x),abs(q.y))>0.977 {return 1.;}
@@ -78,13 +88,48 @@ fn visible(map:texture_depth_2d,source:vec3f,p:vec3f,n:vec3f,softness:f32)->f32 
     let extent=clamp((q.z-depth)*740.,0.,67.);
     let scale=select(0.,mix(15.,6.4,smoothstep(134.,184.,p.x)),p.z<=3.1 && n.z>0.85);
     let penumbra=(0.51+max(extent,scale)*softness)/(2.*TABLE);
-    var total=0.;
-    for(var k=0;k<12;k++) {
-        let a=2.4*f32(k);
-        let d=vec2f(cos(a),sin(a))*penumbra*sqrt(f32(k)*0.091);
-        total+=textureSampleCompareLevel(map,blocker,uv+d,q.z-0.001);
-    }
+    let ref_z=q.z-0.001;
+    let total=textureSampleCompareLevel(map,blocker,uv,ref_z)+
+              textureSampleCompareLevel(map,blocker,uv+offset(1.)*penumbra,ref_z)+
+              textureSampleCompareLevel(map,blocker,uv+offset(2.)*penumbra,ref_z)+
+              textureSampleCompareLevel(map,blocker,uv+offset(3.)*penumbra,ref_z)+
+              textureSampleCompareLevel(map,blocker,uv+offset(4.)*penumbra,ref_z)+
+              textureSampleCompareLevel(map,blocker,uv+offset(5.)*penumbra,ref_z)+
+              textureSampleCompareLevel(map,blocker,uv+offset(6.)*penumbra,ref_z)+
+              textureSampleCompareLevel(map,blocker,uv+offset(7.)*penumbra,ref_z)+
+              textureSampleCompareLevel(map,blocker,uv+offset(8.)*penumbra,ref_z)+
+              textureSampleCompareLevel(map,blocker,uv+offset(9.)*penumbra,ref_z)+
+              textureSampleCompareLevel(map,blocker,uv+offset(10.)*penumbra,ref_z)+
+              textureSampleCompareLevel(map,blocker,uv+offset(11.)*penumbra,ref_z);
     return total/12.;
+}
+
+// The two broad receivers never move. Integrate their three independent
+// shadows once in bench space, including the 3 mm step onto the ESD mat.
+@fragment fn imprint(@builtin(position) pixel:vec4f)->@location(0) vec4f {
+    let xy=(pixel.xy/vec2f(textureDimensions(lamp_map))-0.5)*(2.*TABLE);
+    let mat=all(abs(xy-vec2f(95.,0.))<vec2f(365.,185.));
+    let p=vec3f(xy,select(0.,3.,mat));
+    let up=vec3f(0.,0.,1.);
+    let lamp=visible(lamp_map,LAMP,p,up,0.11);
+    let sun=visible(sun_map,LIGHT,p,up,0.075);
+    let to_lamp=LAMP-p;
+    let key=normalize(to_lamp);
+    let cone=smoothstep(0.49,0.95,dot(key,normalize(LAMP)));
+    let power=1.53*cone*cone*min(1.53,310000./dot(to_lamp,to_lamp))*lamp;
+    let window=daylight(p-vec3f(0.,0.,1.),p);
+    let mottled=noise(vec2f(window.z*0.011,p.y*0.002));
+    let spill=window.y*(0.31+1.24*smoothstep(0.39,0.87,mottled))*sun;
+    let irradiance=vec3f(0.11,0.15,0.23)*0.94+vec3f(1.,0.78,0.53)*power*key.z
+                    +vec3f(1.34,1.12,0.81)*spill*normalize(LIGHT).z;
+    var occlusion=contact(p);
+    if !mat {
+        let edge=max(abs(p.x-95.)-365.,abs(p.y)-185.);
+        occlusion*=0.46+0.54*smoothstep(0.,8.,edge);
+        occlusion*=0.15+0.85*smoothstep(88.,122.,length(p.xy-vec2f(673.,265.)));
+    }
+    let indirect=mix(0.17,1.,0.52*lamp+0.48*sun);
+    return vec4f(sqrt(0.25*irradiance*occlusion),indirect*occlusion);
 }
 
 fn hash(p:vec2f)->f32 {
@@ -204,6 +249,26 @@ fn illuminate(i:Sample,eye:vec3f,window:vec3f)->vec3f {
         n=normalize(n+vec3f(coarse,grainy*fine,0.)*0.135);
         rough=0.52+0.09*coarse;
     }
+    if (kind==10. || kind==11.) && p.z<3.1 && n.z>0.8 {
+        // Radiance and contact in worktop space. Only the fine normal
+        // response and the reflection of the softboxes move with the eye.
+        let baked=textureSampleLevel(table_light,grain,p.xy/(2.*TABLE)+0.5,0.);
+        let direct=4.*baked.rgb*baked.rgb;
+        let key=normalize(LAMP-p);
+        let sun=normalize(LIGHT);
+        let r=reflect(-view,n);
+        let uv_wall=clamp(vec2f(0.62,0.46)+r.xz*vec2f(0.46,-0.43),vec2f(0.03),vec2f(0.97));
+        let wall=swatch(uv_wall,0,1.1+rough*6.).rgb;
+        let lamp=pow(saturate(dot(r,key)),8./(0.025+rough*rough));
+        let rim=panel(r,sun,0.1,0.49,rough);
+        let portal=panel(r,normalize(vec3f(-0.49,0.77,0.48)),0.24,0.08,rough);
+        let sheen=wall*wall*1.16+vec3f(1.,0.68,0.46)*(lamp*14.+rim*3.5)
+            +vec3f(1.,0.88,0.69)*portal*2.7;
+        let nv=1.-saturate(dot(view,n));
+        let fresnel=0.038+0.962*nv*nv*nv*nv*nv;
+        let relief=1.+dot(n.xy,key.xy+sun.xy*0.34);
+        return linear(base)*direct*relief+sheen*(fresnel*(1.-rough*0.77)*0.86*baked.a);
+    }
     if kind==19. {
         let bar=step(0.36,hash(vec2f(floor(uv.x*1.6),2.)));
         base*=1.-0.56*bar*step(fract(uv.y/12.),0.35);
@@ -265,18 +330,14 @@ fn illuminate(i:Sample,eye:vec3f,window:vec3f)->vec3f {
     }
     if kind==22. {c=pigment*2.05+reflection*0.42;}
     if kind==24. {c*=0.41+0.58*smoothstep(-247.,-71.,p.z);}
-    if (kind==10. || kind==11.) && p.z<3.1 && n.z>0.8 {
-        c*=contact(p);
-        if kind==10. {
-            let edge=max(abs(p.x-95.)-365.,abs(p.y)-185.);
-            c*=0.46+0.54*smoothstep(0.,8.,edge);
-            c*=0.15+0.85*smoothstep(88.,122.,length(p.xy-vec2f(673.,265.)));
-        }
-    }
     return c;
 }
 
-@fragment fn surface(i:Sample)->@location(0) vec4f {
+struct LensSample {
+    @location(0) radiance:vec4f,
+    @location(1) depth:f32,
+}
+@fragment fn surface(i:Sample)->LensSample {
     let p=i.p;
     let eye=camera.eye.xyz*1000.;
     let window=daylight(eye,p);
@@ -289,24 +350,83 @@ fn illuminate(i:Sample,eye:vec3f,window:vec3f)->vec3f {
     let halo=length(closest-LAMP);
     let reaches=select(0.0,1.0,dot(p-LAMP,LAMP)<0. || length(p-eye)>length(LAMP-eye)+60.);
     c+=vec3f(1.,0.93,0.76)*window.x*min(dist,3300.)*0.00013*pow(saturate(0.51+0.49*dot(ray,sun)),3.);
-    // Integrate the narrow cone between shade and bench. Clamp the segment
-    // to the lamp's reach first so small camera movements retain the beam.
+    // Project the ray onto the plane normal to the lamp. Approximate
+    // the cone by its Gaussian section at closest approach. Integrating
+    // that section between the eye and the surface avoids marching in air.
     let axis=normalize(LAMP);
-    let a=max(0.,dot(LAMP-eye,ray)-680.);
-    let b=min(dist,dot(LAMP-eye,ray)+680.);
-    var fog=0.;
-    for(var k=0;k<8;k++) {
-        let d=LAMP-eye-ray*mix(a,b,(f32(k)+0.5)*0.125);
-        let h=dot(d,axis);
-        let l=length(d-axis*h);
-        fog+=smoothstep(0.,50.,h)*(1.-smoothstep(32.,96.+0.53*max(h,0.),l))*exp(-0.004*h);
-    }
-    c+=vec3f(1.,0.69,0.36)*(0.000044*fog*max(0.,b-a)+reaches*0.37*exp(-halo*0.009));
-    return vec4f(c,1.);
+    let h0=dot(LAMP-eye,axis);
+    let slope=dot(ray,axis);
+    let u=LAMP-eye-axis*h0;
+    let v=ray-axis*slope;
+    let speed2=max(0.0001,dot(v,v));
+    let mid=clamp(dot(u,v)/speed2,0.,dist);
+    let h=max(0.,h0-mid*slope);
+    let width=48.+0.19*h;
+    let radial=u-v*mid;
+    let sigma=width*inverseSqrt(speed2+0.037);
+    let t=vec2f(mid,dist-mid)/sigma;
+    let integral=dot(t*inverseSqrt(t*t+1.57),vec2f(1.2533))*sigma;
+    let fog=integral*exp(-0.004*h-0.5*dot(radial,radial)/(width*width))*smoothstep(0.,55.,h);
+    c+=vec3f(1.,0.69,0.36)*(0.000352*fog+reaches*0.37*exp(-halo*0.009));
+    return LensSample(vec4f(c,1.),i.clip.z);
 }
 
 @vertex fn reduce(@builtin(vertex_index) id:u32)->@builtin(position) vec4f {
     return vec4f(select(-1.,3.,id==1u),select(-1.,3.,id==2u),0.,1.);
+}
+
+// Four bilinear taps integrate a 3x3 neighbourhood. The moving shutter
+// and the out-of-focus iris can then use broad, overlapping footprints.
+@fragment fn prefilter(@builtin(position) point:vec4f)->@location(0) vec4f {
+    let size=vec2f(textureDimensions(scene));
+    let uv=point.xy/ceil(size/3.);
+    let d=vec2f(0.667)/size;
+    let e=d*vec2f(1.,-1.);
+    return 0.25*(textureSampleLevel(scene,lens_filter,uv+d,0.)+
+                 textureSampleLevel(scene,lens_filter,uv-d,0.)+
+                 textureSampleLevel(scene,lens_filter,uv+e,0.)+
+                 textureSampleLevel(scene,lens_filter,uv-e,0.));
+}
+
+fn iris(image:texture_2d<f32>,uv:vec2f,r:vec2f)->vec3f {
+    let x=vec2f(r.x,0.);
+    let y=r*vec2f(0.5,0.866);
+    let z=r*vec2f(-0.5,0.866);
+    let ring=textureSampleLevel(image,lens_filter,uv+x,0.).rgb+
+             textureSampleLevel(image,lens_filter,uv-x,0.).rgb+
+             textureSampleLevel(image,lens_filter,uv+y,0.).rgb+
+             textureSampleLevel(image,lens_filter,uv-y,0.).rgb+
+             textureSampleLevel(image,lens_filter,uv+z,0.).rgb+
+             textureSampleLevel(image,lens_filter,uv-z,0.).rgb;
+    return (ring+1.5*textureSampleLevel(image,lens_filter,uv,0.).rgb)/7.5;
+}
+
+// Project ten points on one golden-angle spiral through the moving
+// pupil. Resolve the lens footprint once so the sampler is uniform
+// over the exposure and every tap can start independently.
+fn shutter(image:texture_2d<f32>,uv:vec2f,delta:vec2f,aperture:vec2f)->vec3f {
+    const turn=mat2x2f(-0.73737,0.67549,-0.67549,-0.73737);
+    const a=vec2f(0.577,0.411);
+    const b=turn*a;
+    const c=turn*b;
+    const d=turn*c;
+    const e=turn*d;
+    const f=turn*e;
+    const g=turn*f;
+    const h=turn*g;
+    const i=turn*h;
+    const j=turn*i;
+    let color=textureSampleLevel(image,lens_filter,uv+aperture*a,0.).rgb+
+              textureSampleLevel(image,lens_filter,uv+delta+aperture*b,0.).rgb+
+              textureSampleLevel(image,lens_filter,uv+2.*delta+aperture*c,0.).rgb+
+              textureSampleLevel(image,lens_filter,uv+3.*delta+aperture*d,0.).rgb+
+              textureSampleLevel(image,lens_filter,uv+4.*delta+aperture*e,0.).rgb+
+              textureSampleLevel(image,lens_filter,uv+5.*delta+aperture*f,0.).rgb+
+              textureSampleLevel(image,lens_filter,uv+6.*delta+aperture*g,0.).rgb+
+              textureSampleLevel(image,lens_filter,uv+7.*delta+aperture*h,0.).rgb+
+              textureSampleLevel(image,lens_filter,uv+8.*delta+aperture*i,0.).rgb+
+              textureSampleLevel(image,lens_filter,uv+9.*delta+aperture*j,0.).rgb;
+    return color*0.1;
 }
 
 @fragment fn focus(@builtin(position) point:vec4f)->@location(0) vec4f {
@@ -314,12 +434,12 @@ fn illuminate(i:Sample,eye:vec3f,window:vec3f)->vec3f {
     let uv=point.xy/size;
     // Reverse infinite depth is near / distance. The thin-lens circle of
     // confusion is proportional to |1 - focal distance / pixel distance|.
-    let z=textureLoad(lens_depth,vec2i(point.xy),0);
+    let z=textureLoad(lens_depth,vec2i(point.xy),0).r;
     let distance=camera.animation.z;
     let coc=abs(1.-distance*z/0.007);
     let blur=mix(0.0045,0.0095,camera.frame.w)*smoothstep(0.135,0.62,coc);
     let radius=size.y*blur;
-    var c=textureLoad(scene,vec2i(point.xy),0).rgb;
+    var c:vec3f;
     // Both endpoints are projections of the same visible world-space
     // point during one shutter exposure. A slide across the bench gives
     // larger streaks on the near tools than on the wall behind them.
@@ -338,27 +458,20 @@ fn illuminate(i:Sample,eye:vec3f,window:vec3f)->vec3f {
         let after=select(point.xy,size-point.xy,path>vec2f(0.))/step;
         let lo=-min(0.5,min(before.x,before.y));
         let hi=min(0.5,min(after.x,after.y));
-        let jitter=hash(floor(point.xy));
-        let count=clamp(i32(length(path)*0.12),12,48);
-        let spin=6.28*jitter;
-        var iris=vec2f(cos(spin),sin(spin));
-        c=vec3f(0.);
-        for(var i=0;i<count;i++) {
-            let t=(f32(i)+jitter)/f32(count);
-            let disk=iris*sqrt(fract(0.75488*f32(i)+jitter))*radius;
-            let sample_at=point.xy+mix(lo,hi,t)*path+disk;
-            c+=textureLoad(scene,vec2i(clamp(sample_at,vec2f(0.),size-1.)),0).rgb;
-            iris=mat2x2f(-0.73737,0.67549,-0.67549,-0.73737)*iris;
+        let broad=dot(path,path)>144. || radius>2.6;
+        let step_uv=(hi-lo)*0.1*path/size;
+        let start=uv+lo*path/size+step_uv*hash(floor(point.xy));
+        if broad {
+            c=shutter(soft_scene,start,step_uv,radius/size);
+        } else {
+            c=shutter(scene,start,step_uv,radius/size);
         }
-        c/=f32(count);
-    } else if radius>0.62 {
-        let spin=hash(floor(point.xy))*6.28;
-        for(var i=1;i<=24;i++) {
-            let a=spin+2.4*f32(i);
-            let d=vec2f(cos(a),sin(a))*sqrt(f32(i)/24.)*radius;
-            c+=textureLoad(scene,vec2i(clamp(point.xy+d,vec2f(0.),size-1.)),0).rgb;
-        }
-        c*=1./25.;
+    } else if radius>2.6 {
+        c=iris(soft_scene,uv,0.72*radius/size);
+    } else if radius>0.35 {
+        c=iris(scene,uv,0.74*radius/size);
+    } else {
+        c=textureLoad(scene,vec2i(point.xy),0).rgb;
     }
     let off=(uv-0.5)*1.31;
     c*=vec3f(1.,0.984,0.963)*max(0.34,1.-0.49*dot(off,off))*(0.94+0.042*camera.animation.w);

@@ -4,6 +4,7 @@ use glam::Vec3;
 use std::ops::Range;
 
 mod foliage;
+mod sprigs;
 
 // A secondary spray retires when the crown spans roughly 55 vertical pixels
 // at a 1440-line output. The same factor travels with its UV layer.
@@ -46,8 +47,8 @@ impl Profiles {
             Shape::Gable => self.gable(),
             Shape::Crown => self.crown(near),
             Shape::Bough => self.bough(near),
-            Shape::Tuft => return start..start,
-            Shape::Leaves => self.leaves(near),
+            Shape::Tuft | Shape::Reed { .. } => return start..start,
+            Shape::Leaves(_) => self.leaves(near),
             Shape::Needles => self.needles(near),
             Shape::Imported(model, group) => {
                 super::asset::append(self, model, group, near);
@@ -253,6 +254,26 @@ impl Profiles {
         }
     }
 
+    pub(super) fn card(&mut self, tile: f32) {
+        for (u, v) in [(0., 0.), (1., 0.), (1., 1.), (0., 1.)] {
+            let mut vertex = Vertex::new(Vec3::new(u - 0.5, v - 0.5, 0.), Vec3::Z);
+            vertex.bevel = [u, v, tile, -3.];
+            self.vertex(vertex);
+        }
+        self.quad(0, 1, 2, 3);
+    }
+
+    pub(super) fn low_round(&mut self, sphere: bool) {
+        if sphere {
+            self.sphere(6);
+        } else {
+            self.cylinder(5);
+        }
+        for vertex in &mut self.vertices {
+            vertex.bevel[3] = -1.;
+        }
+    }
+
     fn crown(&mut self, near: bool) {
         let first = self.vertices.len();
         self.sphere(if near { 16 } else { 8 });
@@ -343,7 +364,7 @@ mod tests {
             Shape::Gable,
             Shape::Crown,
             Shape::Bough,
-            Shape::Leaves,
+            Shape::Leaves(crate::world::foliage::Habit::Broadleaf),
             Shape::Needles,
         ] {
             for near in [true, false] {

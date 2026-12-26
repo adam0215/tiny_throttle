@@ -14,7 +14,8 @@ OUT = ROOT / "target/astc-test"
 LAYERS = [
     "litter", "brushed", "concrete", "resin", "trim", "broadleaf", "spruce", "grass",
     "waves", "fir_tree", "birch_tree", "bark", "fescue", "herbs", "lattice",
-    "crystals", "gravel", "vessels", "rings", "sebum", "weave", "hide", "straw",
+    "asphalt", "cement", "sand", "floor_litter", "stubble", "oats", "bracken", "yarrow",
+    "shoots", "blades_a", "blades_b", "crystals", "gravel", "vessels", "rings", "sebum", "weave", "hide", "straw",
     "boards", "flashing", "fracture", "setts", "glaze", "marble",
 ]
 CHANNELS = ["slope_x", "slope_y", "roughness", "coverage"]

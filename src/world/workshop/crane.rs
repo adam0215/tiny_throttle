@@ -7,7 +7,7 @@ use glam::{Mat4, Vec3, Vec4, camera::rh::view, vec3};
 
 #[derive(Clone, Copy, Pod, Zeroable)]
 #[repr(C)]
-pub(super) struct Camera {
+pub struct Camera {
     pub vp: [f32; 16],
     pub eye: [f32; 4],
     frame: [f32; 4],

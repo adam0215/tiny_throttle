@@ -1,6 +1,8 @@
 """One-window ice cream shop and a hauling trolley on a pair of steel rails."""
 from math import cos, sin, tau, pi
 
+from coast import fit
+from finish import Decals
 from scenery import (
     X,Y,Z,ZERO,add,beam,box,cylinder,length,loft,mul,parts,plate,proxy,rod,shell,sub,tube
 )
@@ -19,6 +21,7 @@ PAINT = 'Winch red@19'
 GLASS = 'Glazing@15'
 CLEAR = 'Clear guard@29'
 STEEL = 'Stainless@9'
+TIN = 'Pale enamel@0'
 IRON = 'Steel@19'
 RUBBER = 'Rubber@7'
 SLATE = 'Standing seam@9'
@@ -27,7 +30,8 @@ PALETTE = {
     MINT:(155,189,147), BERRY:(220,121,118), MILK:(241,218,162),
     WAFER:(191,127,59), CAFE:(98,55,33), WOOD:(176,139,92),
     OAK:(77,58,43), PAINT:(151,50,27), GLASS:(38,64,76), STEEL:(168,176,178),
-    IRON:(61,68,71), RUBBER:(35,37,43), SLATE:(54,78,83), CLEAR:(31,78,88)
+    IRON:(61,68,71), RUBBER:(35,37,43), SLATE:(54,78,83), CLEAR:(31,78,88),
+    TIN:(202,214,220)
 }
 
 
@@ -103,35 +107,63 @@ def awning():
 
 
 def flavours():
-    # Radius-lipped gastronorm pans, brushes and paper cones in a dispenser.
-    for i,surface in enumerate((CAFE,BERRY,MILK,MINT,CAFE,MILK)):
-        p = (-1.432+.337*i,-1.373,1.021)
-        loft(STEEL,p,[(-.034,.137,.171,0.),(.143,.166,.196,0.)],.041)
-        loft(surface,p,[(.144,.154,.181,0.),(.189,.147,.175,0.),(.221,.101,.153,0.)],.054)
-        for k in range(4):
-            q = add(p,(-.087+.058*k,0.,.205))
-            cylinder(surface,q,Y,.032,.265,10)
-        rod(STEEL,add(p,(.065,.104,.203)),add(p,(.091,.204,.383)),.011,6)
+    # Six separate wells in a common chill cabinet. The blade leaves a
+    # broad, shallow hollow near the well's edge where the last scoop came out.
+    box(SLATE, (-0.589, -1.378, 1.061), (2.028, 0.387, 0.052))
+    for i, surface in enumerate((CAFE, BERRY, MILK, MINT, CAFE, MILK)):
+        p = (-1.432+0.337*i, -1.373, 1.043)
+        fit("pan", p, (TIN, SLATE))
+        fill = ("ripple", "scoop", "churn")[i%3]
+        fit(fill, p, (surface,), (X if i < 3 else mul(X, -1), Y, Z), smooth=0.25)
+        if i in (0, 2, 5):
+            fit("server", add(p, (0.054, 0.066, 0.188)), (TIN, BLUE if i == 2 else WOOD))
+        # Folded metal holders and a little drawing of a waffle cone.
+        center = (p[0], -1.623, 1.098)
+        box(SLATE, center, (0.279, 0.018, 0.104))
+        card = Decals(add(center, (0., -0.014, 0.)), X, Z)
+        card.patch(WAFER, [(-0.109, 0.002), (-0.083, -0.037), (-0.058, 0.002)])
+        cylinder(surface, card.point(-0.083, 0.013), Y, 0.023, 0.011, 8)
+        card.stripe(WHITE, 0., 0.013, 0.089, 0.012)
+        card.stripe(WHITE, -0.012, -0.014, 0.064, 0.009)
+        card.stencil(WHITE, (0.092, 0.), "24", 0.044)
     for n in range(3):
         p = (.882+.166*n,-1.503,1.04)
-        cylinder(STEEL,add(p,(0.,0.,.096)),Z,.077,.192)
-        for j in range(5+n):
+        shell(TIN, p, Z, [(0., 0.072), (0.017, 0.076), (0.183, 0.078),
+              (0.192, 0.081), (0.201, 0.077), (0.202, 0.061)], 14, True)
+        count = (4, 7, 5)[n]
+        for j in range(count):
             shell(WAFER,add(p,(0.,0.,.124+.044*j)),Z,
                   [(0.,.014),(.112,.063),(.121,.065),(.123,.057)],9)
+        fit("cone", add(p, (0., 0., 0.095+count*0.044)), (WAFER, MILK))
     box(WHITE,(1.133,-1.146,1.227),(.721,.366,.409))
     box(SLATE,(1.133,-1.344,1.274),(.582,.061,.159))
     box(RED,(1.113,-1.387,1.221),(.399,.013,.013))
+    # Service side. Stack paper cups within reach and keep topping jars
+    # on the raised shelf. Breaks in the stacks show what has been used.
     for j in range(3):
-        y = 1.302
-        z = .963+j*.498
-        box(WOOD,(0.,y,z),(4.212,.394,.071))
-        for i in range(-7,8):
-            x = i*.261
-            height = .179+.029*((13*i+j)%5)
-            material = (WHITE,BLUE,RED,MILK,MINT)[(37*i+j)%5]
-            shell(material,(x,y,z+.035),Z,[(0.,.068),(height,.109),(height+.041,.109),
-                                           (height+.052,.097),(height+.052,0.)],10)
-            cylinder(WHITE,(x,y,z+.039+height),Z,.115,.021,10)
+        z = 0.963+j*0.498
+        box(WOOD, (0., 1.302, z), (4.212, 0.394, 0.071))
+        for i in (-6, -3, 0, 3, 6):
+            x = i*0.277
+            beam(WHITE, (x, 1.477, z-0.186), (x, 1.131, z-0.034), 0.044)
+        for i in range(-7, 8):
+            if (i+j*3)%8 in (2, 3):
+                continue
+            color = (BLUE, WHITE, BERRY, RED, MINT)[(i//3+j)%5]
+            p = (i*0.257, 1.297+0.041*sin(i), z+0.035)
+            if j == 1 and -3 <= i <= 3:
+                shell((CAFE, BERRY, MILK)[i%3], p, Z, [(0., 0.081), (0.013, 0.092),
+                      (0.247, 0.092), (0.274, 0.067), (0.301, 0.067)], 12, True)
+                cylinder(TIN, add(p, (0., 0., 0.306)), Z, 0.075, 0.031, 12)
+                cylinder(WHITE, add(p, (0., 0., 0.145)), Z, 0.094, 0.114, 12)
+            else:
+                count = 2+(i*7+j)%5
+                h = 0.148+count*0.031
+                shell(color, p, Z, [(0., 0.068), (0.148, 0.106), (h, 0.106),
+                      (h+0.011, 0.111), (h+0.018, 0.098), (h+0.018, 0.)], 10)
+                for k in range(count):
+                    shell(WHITE, add(p, (0., 0., 0.161+0.031*k)), Z,
+                          [(0., 0.11), (0.009, 0.11)], 10)
 
 
 def kiosk():

@@ -1,6 +1,8 @@
 //! Low landmarks delineate field boundaries from flight height. At ground
 //! level they leave openings where existing farm tracks cross each boundary.
 use super::*;
+use crate::world::blueprint::planting::offshoot;
+use crate::world::foliage::Habit;
 
 const LICHEN: Paint = [0.49, 0.49, 0.39, 21.];
 
@@ -95,7 +97,8 @@ fn creek(s: &mut Scene) {
             }
             if cluster < 0.24 && y.abs() < 108. {
                 let h = seed.range(0.618, 1.556);
-                s.batch.crown(
+                s.batch.foliage(
+                    Habit::Shrub,
                     foot + Vec3::Z * h * 0.276,
                     vec3(h * 1.196, h * 1.63, h),
                     [0.315, 0.368, 0.117, 22.],
@@ -112,22 +115,9 @@ fn creek(s: &mut Scene) {
                 }
                 let h = seed.range(0.346, 0.837);
                 let lean = Quat::from_rotation_y(side * seed.range(-0.284, 0.042));
-                s.batch.tuft(
-                    p + lean * Vec3::Z * h * 0.5,
-                    vec3(0.623, 0.511, h),
-                    lean,
-                    tint([0.457, 0.449, 0.165, 27.], seed.range(0.829, 1.262)),
-                );
-                if p.z < WATER + 0.464 && seed.range(0., 1.) > 0.442 {
-                    let head = p + lean * Vec3::Z * (h + 0.243);
-                    rod(s, p, head, 0.019, [0.409, 0.431, 0.131, 27.]);
-                    s.batch.cylinder(
-                        head,
-                        vec3(0.041, 0.041, 0.205),
-                        lean,
-                        [0.348, 0.196, 0.131, 17.],
-                    );
-                }
+                let paint = tint([0.457, 0.449, 0.165, 27.], seed.range(0.829, 1.262));
+                let head = p.z < WATER + 0.464 && seed.range(0., 1.) > 0.442;
+                s.batch.reed(p, lean * Vec3::Z * h, paint, head);
             }
         }
     }
@@ -144,8 +134,9 @@ fn creek(s: &mut Scene) {
                     f32::from(j) * 0.794,
                     seed.range(2.032, 4.417),
                 );
-            s.limb(base - Vec3::Z * 0.29, shoot, seed.range(0.124, 0.271), BARK);
-            s.batch.crown(
+            salix(s, base - Vec3::Z * 0.29, shoot, seed.range(0.124, 0.271));
+            s.batch.foliage(
+                Habit::Willow,
                 shoot,
                 vec3(2.231, 2.528, 3.376),
                 tint([0.428, 0.453, 0.169, 22.], seed.range(0.65, 1.136)),
@@ -154,8 +145,49 @@ fn creek(s: &mut Scene) {
     }
 }
 
+// Renewed growth from an old stool. Keep the surveyed core and its
+// contacts. Small side branches arch into the existing crown, away from
+// the passage over the water. Their seed never moves the next stool.
+fn salix(s: &mut Scene, foot: Vec3, tip: Vec3, width: f32) {
+    let (_, _, q) = s.limb_contact(foot, tip, width);
+    let mut buds = Seed(foot.y.to_bits().rotate_left(11) ^ tip.x.to_bits());
+    let turn = buds.range(0., TAU);
+    let across = q * vec3(turn.cos(), turn.sin(), 0.);
+    let low = foot.lerp(tip, buds.range(0.207, 0.336)) + across * (0.193 * width);
+    let high = foot.lerp(tip, buds.range(0.517, 0.736)) - across * (0.171 * width);
+    let bark = tint(BARK, buds.range(1.05, 1.32));
+    offshoot(s, foot, low, width * 1.064, BARK);
+    offshoot(s, low, high, width * 0.953, bark);
+    offshoot(s, high, tip, width * 0.721, bark);
+
+    for (base, side) in [(low.lerp(high, buds.range(0.21, 0.69)), -1.), (high, 1.)] {
+        let out = across * (side * buds.range(0.49, 0.812));
+        let end = tip + out - Vec3::Z * buds.range(0.471, 0.972);
+        let elbow = base.lerp(end, 0.398) + Vec3::Z * buds.range(0.121, 0.437);
+        offshoot(s, base, elbow, width * 0.302, bark);
+        offshoot(s, elbow, end, width * 0.137, tint(bark, 1.159));
+    }
+}
+
+#[test]
+fn coppice_keeps_the_original_stream_clearance() {
+    let foot = vec3(91., 17.4, 10.);
+    for (lean, width) in [(-1.298, 0.124), (0., 0.203), (1.037, 0.271)] {
+        let tip = foot + vec3(lean, 0.794, 3.57);
+        let mut straight = Scene::default();
+        let mut branched = Scene::default();
+        straight.limb(foot, tip, width, BARK);
+        salix(&mut branched, foot, tip, width);
+        assert_eq!(branched.fixtures.len(), 1);
+        assert_eq!(
+            straight.fixtures.first().map(frottle_flight::Fixture::pose),
+            branched.fixtures.first().map(frottle_flight::Fixture::pose),
+        );
+    }
+}
+
 fn bridge(s: &mut Scene) {
-    let p = vec3(stream(0.), 0., WATER + 2.59);
+    let p = Vec3::from_array(BRIDGE);
     s.solid((p - 0.129 * Vec3::Z).into(), [14.2, 4.65, 0.258], TIMBER);
     for sign in [-1., 1.] {
         let x = sign * 6.43;
@@ -212,26 +244,17 @@ fn bridge(s: &mut Scene) {
 }
 
 fn bale(s: &mut Scene, foot: Vec3, q: Quat) {
-    let at = foot + Vec3::Z * 0.675;
-    s.pillar(at, vec3(1.45, 1.45, 1.31), q, STRAW);
-    for side in [-1., 1.] {
-        s.batch.cylinder(
-            at + q * Vec3::Z * side * 0.338,
-            vec3(1.463, 1.463, 0.023),
-            q,
-            SILVER,
-        );
-    }
-    for (d, depth, shade) in [
-        (1.26, 1.319, 0.93),
-        (1.19, 1.326, 1.),
-        (0.83, 1.332, 0.88),
-        (0.75, 1.34, 1.),
-        (0.26, 1.351, 0.79),
-    ] {
-        s.batch
-            .cylinder(at, vec3(d, d, depth), q, tint(STRAW, shade));
-    }
+    use crate::world::mesh::asset;
+
+    let shade = Seed(foot.x.to_bits().rotate_left(11) ^ foot.y.to_bits()).range(0.935, 1.045);
+    asset::variant(
+        s,
+        asset::BALE_ID,
+        foot + Vec3::Z * 0.675,
+        vec3(1.45, 1.45, 1.31),
+        q,
+        Some(tint(STRAW, shade)),
+    );
 }
 
 // Follow the local ridge between survey marks. A buckled section changes

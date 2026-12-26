@@ -3,18 +3,23 @@ use rusqlite::{Connection, OptionalExtension};
 use serde::{Serialize, de::DeserializeOwned};
 use std::io;
 use std::path::PathBuf;
-use std::sync::mpsc::{SyncSender, sync_channel};
+use std::sync::mpsc::{SyncSender, TrySendError, sync_channel};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 type Error = Box<dyn std::error::Error>;
 
 pub struct Store<T> {
-    sender: SyncSender<T>,
+    writer: Option<Writer<T>>,
     pending: Option<T>,
-    worker: JoinHandle<()>,
+
     opened: Instant,
     previous_playtime: Duration,
+}
+
+struct Writer<T> {
+    sender: SyncSender<T>,
+    worker: JoinHandle<io::Result<()>>,
 }
 
 impl<T: Default + DeserializeOwned + Serialize + Send + 'static> Store<T> {
@@ -59,21 +64,21 @@ impl<T: Default + DeserializeOwned + Serialize + Send + 'static> Store<T> {
         let worker = thread::Builder::new()
             .name("preferences".into())
             .spawn(move || {
+                // Snapshots replace one another. A successful retry supersedes
+                // an earlier error, but a failed final save must reach the host.
+                let mut saved = Ok(());
                 for snapshot in receiver {
-                    if let Err(error) = save(&db, &snapshot) {
-                        eprintln!("Could not save preferences: {error}");
-                    }
+                    saved = save(&db, &snapshot)
+                        .map_err(|e| io::Error::other(format!("Could not save preferences: {e}")));
                 }
-                // Add this session once, even if no preferences changed.
-                if let Err(error) = add_playtime(&db, opened.elapsed()) {
-                    eprintln!("Could not save playtime: {error}");
-                }
+                let time = add_playtime(&db, opened.elapsed())
+                    .map_err(|e| io::Error::other(format!("Could not save playtime: {e}")));
+                saved.and(time)
             })?;
         Ok((
             Self {
-                sender,
+                writer: Some(Writer { sender, worker }),
                 pending: None,
-                worker,
                 opened,
                 previous_playtime,
             },
@@ -91,21 +96,45 @@ impl<T: Default + DeserializeOwned + Serialize + Send + 'static> Store<T> {
     }
 
     pub fn flush(&mut self) {
-        if let Some(value) = self.pending.take() {
-            self.pending = self.sender.try_send(value).err().map(|error| match error {
-                std::sync::mpsc::TrySendError::Full(v)
-                | std::sync::mpsc::TrySendError::Disconnected(v) => v,
-            });
+        if let Some(value) = self.pending.take()
+            && let Some(writer) = &self.writer
+            && let Err(TrySendError::Full(value) | TrySendError::Disconnected(value)) =
+                writer.sender.try_send(value)
+        {
+            self.pending = Some(value);
         }
     }
+}
 
+impl<T> Store<T> {
     /// Shutdown only, after the last frame.
-    pub fn finish(self) {
-        if let Some(value) = self.pending {
-            let _ = self.sender.send(value);
+    pub fn finish(mut self) -> io::Result<()> {
+        self.close()
+    }
+
+    fn close(&mut self) -> io::Result<()> {
+        let Some(Writer { sender, worker }) = self.writer.take() else {
+            return Ok(());
+        };
+        let sent = self.pending.take().map(|value| sender.send(value));
+        drop(sender);
+        worker
+            .join()
+            .map_err(|_| io::Error::other("Preferences worker failed"))??;
+        if let Some(Err(_)) = sent {
+            return Err(io::Error::other(
+                "Preferences worker stopped before final save",
+            ));
         }
-        drop(self.sender);
-        let _ = self.worker.join();
+        Ok(())
+    }
+}
+
+impl<T> Drop for Store<T> {
+    fn drop(&mut self) {
+        if let Err(error) = self.close() {
+            eprintln!("{error}");
+        }
     }
 }
 
@@ -164,6 +193,38 @@ pub fn write_samples(path: &str, samples: &[u64]) -> Result<(), Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn early_return_still_saves_the_last_pending_change() -> Result<(), Error> {
+        let path = std::env::temp_dir().join(format!("tt-drop-{}.sqlite", std::process::id()));
+        let (mut store, _) = Store::<u32>::open_at(path.clone())?;
+        store.pending = Some(42);
+        drop(store);
+        let db = Connection::open(&path)?;
+        let value: String =
+            db.query_row("SELECT preferences FROM pilot WHERE id=1", [], |row| {
+                row.get(0)
+            })?;
+        assert_eq!(value, "42");
+        drop(db);
+        std::fs::remove_file(path)?;
+        Ok(())
+    }
+
+    #[test]
+    fn failed_final_write_reaches_the_caller() -> Result<(), Error> {
+        let path = std::env::temp_dir().join(format!("tt-error-{}.sqlite", std::process::id()));
+        let (mut store, _) = Store::<u32>::open_at(path.clone())?;
+        Connection::open(&path)?.execute_batch(
+            "CREATE TRIGGER reject BEFORE INSERT ON pilot BEGIN SELECT RAISE(FAIL, 'save rejected'); END;"
+        )?;
+        store.update(42);
+        let result = store.finish();
+        std::fs::remove_file(path)?;
+        assert!(result.is_err_and(|e| e.to_string().contains("save rejected")));
+        Ok(())
+    }
+
     #[test]
     fn last_change_wins_on_exit() -> Result<(), Error> {
         let path = std::env::temp_dir().join(format!("tt-{}.sqlite", std::process::id()));
@@ -171,9 +232,9 @@ mod tests {
         for i in 1..=100 {
             store.update(i);
         }
-        store.finish();
+        store.finish()?;
         let (store, value) = Store::<u32>::open_at(path.clone())?;
-        store.finish();
+        store.finish()?;
         std::fs::remove_file(path)?;
         assert_eq!(value, 100);
         Ok(())
@@ -193,11 +254,11 @@ mod tests {
         store.update(42);
         store.update(0);
         let before_exit = store.playtime();
-        store.finish();
+        store.finish()?;
 
         let (store, _) = Store::<u32>::open_at(path.clone())?;
         assert!(store.previous_playtime.as_millis() >= 3_600_000 + before_exit.as_millis());
-        store.finish();
+        store.finish()?;
         std::fs::remove_file(path)?;
         Ok(())
     }

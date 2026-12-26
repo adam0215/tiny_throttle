@@ -17,7 +17,7 @@ Drag to orbit, middle-drag to pan and scroll or pinch to zoom. Double-click or p
 
 Choose **World** and click the location name or press **M** to cycle through Blueprint, Varvet, Äppelbacken, Skäret and Köket. Click a camera name for the same framing as a game capture. The camera list appears when the location has no placed modules. Use `shot NAME` at any time.
 
-Press **L** to cycle through the three launch points. **T** plays or pauses a twelve-second pass through the selected lane. Each location keeps its own camera, placements, undo history, sun, material, time and six reflection probes. The world does a quick bake when you switch.
+Press **L** to cycle through the launch points. **T** plays or pauses a twelve-second pass through the selected lane. Each location keeps its own camera, placements, undo history, sun, material, time and six reflection probes. The world does a quick bake when you switch.
 
 The [shared gallery](../../src/world/places.rs) lists all named camera angles. `TT_WORLD=skaret cargo fly --listen pier` writes 48 kHz stereo ambience from the same camera. Omit the camera name for a complete flight with motors and early reflections.
 
@@ -65,7 +65,7 @@ For live edits, write commands to `target/studio.edit` while Studio is open. Sep
 | --- | --- |
 | `get` | Read JSON state including revision, colliders, bake time, cache hits, stale flag and profiling samples |
 | `world koket` | Visit blueprint, varvet, appelbacken, skaret or koket. Swedish spellings work too |
-| `launch 1`, `shot harbour` | Select launch 1–3 or a named camera for this location |
+| `launch 1`, `shot harbour` | Select a numbered start or a named camera. Varvet has `launch 4` (Container run). Äppelbacken has `launch 4` (Woodland) and `launch 5` (Mill bridge) |
 | `tour on`, `tour off`, `tour 3.5` | Play, pause or seek to a time from 0 to 12 seconds |
 | `time 4` | Freeze the environment at the specified time in seconds without moving the camera |
 | `workspace model` | Choose model, material, world or lighting |
