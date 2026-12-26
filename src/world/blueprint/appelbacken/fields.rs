@@ -228,6 +228,46 @@ fn holding(p: Vec2, river: f32) -> Option<Parcel> {
     None
 }
 
+const RUT: f32 = 0.683;
+
+impl Crop {
+    const fn pitch(self) -> f32 {
+        match self {
+            Self::Hay => WINDROW,
+            Self::Clover => 12.23,
+            Self::Oats => 15.86,
+            Self::Fallow => 11.46,
+        }
+    }
+}
+
+// One phase for the broad colour of the windrow and its narrow wheel
+// impressions. Two passes turn across the swath at the edge of a field.
+fn tramline(crop: Crop, margin: f32, across: f32, variation: f32) -> (f32, f32) {
+    let distance = (across + 0.347 * variation) / crop.pitch();
+    let pass = ((distance - distance.round()) * 2.).abs();
+    let turn = smooth((6.83 - margin) / 2.71);
+    let edge = (margin - 3.61).abs() * 0.334;
+    (mix(pass, edge.min(1.), turn), turn)
+}
+
+pub(super) fn tyres(p: Vec2, river: f32) -> Option<(f32, f32)> {
+    let Parcel {
+        crop,
+        margin,
+        across,
+    } = holding(p, river)?;
+    if margin <= 1. {
+        return None;
+    }
+    let (line, turn) = tramline(crop, margin, across, swath(p).1);
+    let metres = mix(crop.pitch() * 0.5, 1. / 0.334, turn);
+    Some((
+        (line - RUT).abs() * metres,
+        0.63 * smooth((margin - 1.) / 4.),
+    ))
+}
+
 pub(super) fn surface(p: Vec2, river: f32, grass: Vec4, variation: f32, tuft: f32) -> Vec4 {
     let Some(Parcel {
         crop,
@@ -249,22 +289,15 @@ pub(super) fn surface(p: Vec2, river: f32, grass: Vec4, variation: f32, tuft: f3
     if penetration == 0. {
         return rough;
     }
-    let (colour, pitch) = match crop {
-        Crop::Hay => (vec4(0.716, 0.589, 0.324, 0.44), WINDROW),
-        Crop::Clover => (vec4(0.327, 0.461, 0.164, 0.728), 12.23),
-        Crop::Oats => (vec4(0.795, 0.628, 0.252, 0.96), 15.86),
-        Crop::Fallow => (vec4(0.473, 0.339, 0.225, 0.173), 11.46),
+    let colour = match crop {
+        Crop::Hay => vec4(0.716, 0.589, 0.324, 0.44),
+        Crop::Clover => vec4(0.327, 0.461, 0.164, 0.728),
+        Crop::Oats => vec4(0.795, 0.628, 0.252, 0.96),
+        Crop::Fallow => vec4(0.473, 0.339, 0.225, 0.173),
     };
-    // Two full passes around the field leave a turning strip across the
-    // ends. Resolve the 2 m terrain samples as a whole windrow, with damp
-    // soil in the compressed tracks and drier blades along the ridges.
-    let distance = (across + 0.347 * variation) / pitch;
-    let pass = ((distance - distance.round()) * 2.).abs();
-    let turn = smooth((6.83 - margin) / 2.71);
-    let edge = (margin - 3.61).abs() * 0.334;
-    let line = mix(pass, edge.min(1.), turn);
+    let (line, turn) = tramline(crop, margin, across, variation);
     let windrow = 1. - smooth(line * 2.64);
-    let rut = 1. - smooth((line - 0.683).abs() * 3.27);
+    let rut = 1. - smooth((line - RUT).abs() * 3.27);
     let light = 0.078 * windrow - 0.065 * rut + 0.068 * variation + 0.011 * tuft;
     let finish = colour
         + vec4(
@@ -407,7 +440,8 @@ pub(super) fn standing(s: &mut Scene) {
                 if margin < 5.3 || across < 29. || woodland::edge(p) > -4. || dirt(p) > 0.228 {
                     continue;
                 }
-                let tyre = (across / 15.86 - (across / 15.86).round()).abs();
+                let pass = across / Crop::Oats.pitch();
+                let tyre = (pass - pass.round()).abs();
                 if (tyre - 0.34).abs() < 0.038 {
                     continue;
                 }

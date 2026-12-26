@@ -2,7 +2,7 @@
 //! Trim is surface decoration only. Keep the centre line clear for the first takeoff.
 #[cfg(feature = "native")]
 mod ambience;
-mod appelbacken;
+pub(super) mod appelbacken;
 mod architecture;
 mod geology;
 mod koket;

@@ -25,7 +25,7 @@ fn reflect_model(i:Instance,h:f32)->Mirrored{
     let p=m*vec4f(i.p,1.);
     let n=normalize(m*vec4f(i.normal/(s*s),0.));
     var reflected=reflect_geometry(p,n,i.color.rgb,h);
-    reflected.emission=select(0.,1.72*abs(flight.ambient.w),i.color.w==2. || i.color.w==16.);
+    reflected.emission=select(0.,1.72*abs(flight.ambient.w),finish_tag(i)==2. || finish_tag(i)==16.);
     return reflected;
 }
 
@@ -35,7 +35,7 @@ fn mirror_model(i:Instance)->Mirrored{return reflect_model(i,mean_level());}
 fn mirror_quay(i:Instance)->Mirrored{return reflect_model(i,flight.water.w);}
 @vertex
 fn relief_mirror(i:GroundVertex)->Mirrored{
-    let tint=soil_tint(i.tint.rgb,i.normal_silt.w*0.68);
+    let tint=soil_tint(i.tint.rgb,silt_cover(i.normal_silt.w).x*0.68);
     return reflect_geometry(i.position,i.normal_silt.xyz,tint,mean_level());
 }
 
@@ -52,32 +52,36 @@ fn dry_reflection(i:Mirrored)->@location(0) vec4f{
 
 fn reflected_color(i:Mirrored)->vec4f{
     let n=normalize(i.normal);
-    let key=visibility(i.point+n*0.068)*saturate(dot(n,flight.sun.xyz));
+    var key=saturate(dot(n,flight.sun.xyz));
+    if key>0. {key*=visibility(i.point+n*0.068);}
     let basis=vec4f(1.,n);
     let sky=0.78*max(vec3f(0.04),vec3f(dot(basis,flight.skylight[0]),dot(basis,flight.skylight[1]),dot(basis,flight.skylight[2])));
     let delta=i.point-flight.eye_showcase.xyz;
-    let color=linear_rgb(i.tint)*(flight.ambient.rgb*sky+flight.key.rgb*(1.72*key)+i.emission);
-    return vec4f(mix(color,airlight(normalize(delta)),room_mist(normalize(delta),length(delta))),1.);
+    let color=pigment(i.tint)*(flight.ambient.rgb*sky+flight.key.rgb*(1.72*key)+i.emission);
+    let distance=length(delta);
+    let ray=delta/max(distance,1e-8);
+    return vec4f(mix(color,airlight(ray),room_mist(ray,distance)),1.);
 }
 
 // Sky is a separate continuous field. Use it where the reflected scene runs
 // off screen, including around the border of distorted reflection samples.
 fn planar_light(p:vec3f,r:vec3f,quay:bool)->vec3f{
     let h=select(mean_level(),flight.water.w,quay);
-    let sky=textureSampleLevel(dome,linear_filter,r,0.).rgb;
-    if choices().z==0u || water_mode()<2. || (!quay && flight.location.w<=0.) {return sky;}
+    if choices().z==0u || water_mode()<2. || (!quay && flight.location.w<=0.) {
+        return textureSampleLevel(dome,linear_filter,r,0.).rgb;
+    }
     // Project the perturbation in world space. A screen-space shift changes
     // its length on roll, and fading to sky inside the screen reveals a band.
     let surface=vec3f(p.xy,h);
     let to_eye=flight.eye_showcase.xyz-surface;
-    let ray=normalize(-to_eye);
-    let bent=vec3f(r.xy,-r.z)-ray;
     let march=length(to_eye);
+    let ray= -to_eye/max(march,1.e-8);
+    let bent=vec3f(r.xy,-r.z)-ray;
     let reach=march*(4.7/(4.7+march));
     let clip=flight.vp*vec4f(surface+reach*bent,1.);
     let q=0.5+vec2f(0.5,-0.5)*MIRROR_APERTURE*clip.xy/max(0.001,clip.w);
     let w=(1.-smoothstep(0.477,0.5,max(abs(q.x-0.5),abs(q.y-0.5))))*select(flight.location.w,1.,quay);
-    if w<=0. {return sky;}
+    if w<=0. {return textureSampleLevel(dome,linear_filter,r,0.).rgb;}
     let uv=vec2f(q.x,(q.y+f32(quay))*select(1.,0.5,wet_deck()));
     var t=vec4f(0.);
     if quay {
@@ -94,6 +98,10 @@ fn planar_light(p:vec3f,r:vec3f,quay:bool)->vec3f{
                 textureSampleLevel(mirrors,linear_filter,uv+v,0.)+
                 textureSampleLevel(mirrors,linear_filter,uv-v,0.));
     }
+    // An opaque reflected wall covers the sky completely. Avoid the cube
+    // fetch there, including the large contiguous areas beneath jetties.
+    if t.a*w>=1. {return t.rgb;}
+    let sky=textureSampleLevel(dome,linear_filter,r,0.).rgb;
     return sky*(1.-t.a*w)+t.rgb*w;
 }
 
@@ -106,7 +114,7 @@ struct Swell {
 
 fn shore_sample(p:vec2f,layer:vec2f)->vec4f{
     let uv=clamp(p/flight.water.y+256.,vec2f(0.),vec2f(512.));
-    return textureSampleLevel(ground_light,linear_filter,(uv+0.5+513.*layer)/vec2f(1026.,2052.),0.);
+    return textureSampleLevel(ground_light,linear_filter,(uv+0.5+513.*layer)/vec2f(textureDimensions(ground_light)),0.);
 }
 
 fn bed_at(p:vec2f)->vec3f{
@@ -286,20 +294,22 @@ struct TideSite {
     q:vec2f,
     shift:f32,
     echo:f32,
-    times:vec3f,
+    time:f32,
 }
 
-fn height_term(wave:GravityWave,site:TideSite)->vec3f{
-    let phase=wave.k*(dot(site.q,wave.direction)+site.shift);
+// One phase per wave. Recover both previous elevations by rotating
+// sin/cos through the fixed time offsets emitted with the spectrum.
+fn height_term(wave:GravityWave,site:TideSite,lag:vec4f)->vec3f{
+    let phase=wave.k*(dot(site.q,wave.direction)+site.shift)-wave.omega*(site.time+wave.delay);
     let height=wave.amplitude*select(1.,site.echo,wave.echo);
-    return sin(phase-wave.omega*(site.times+wave.delay))*height;
+    let s=sin(phase);
+    return vec3f(s,s*lag.xy+cos(phase)*lag.zw)*height;
 }
 
 fn water_marks(p:vec2f,t:f32,f:vec4f)->vec3f{
     let phase=vec2f(dot(p,WARP_X),dot(p,WARP_Y));
     let q=p+WARP_SIZE*sin(phase);
-    let times=vec3f(t,t-0.42,t-1.11);
-    return height_sum(TideSite(q,2.*f.y-1.,f.z,times))*f.x;
+    return height_sum(TideSite(q,2.*f.y-1.,f.z,t))*f.x;
 }
 
 // Reconstruct the recent wet front from the same deterministic train as
@@ -360,14 +370,13 @@ fn wash(p:vec2f,t:f32,field:vec4f,drift:vec2f,f:vec3f)->f32{
     return smoothstep(0.17,0.66,force)*(1.-smoothstep(0.,2.8,16.*field.w));
 }
 
-fn water_light(p:vec3f,slope:vec2f,energy:f32,dx:vec2f,dy:vec2f)->vec3f{
+fn water_light(p:vec3f,slope:vec2f,energy:f32,dx:vec2f,dy:vec2f,bed:vec3f)->vec3f{
     let delta=p-flight.eye_showcase.xyz;
     let dist=length(delta);
     let ray=normalize(delta);
     let field=shore_gain(p.xy);
     let flow=channel_at(p.xy);
     let current=flow.xy*2.-1.;
-    let bed=bed_at(p.xy);
     let time=flight.location.y;
     let current_shift=drift_at(current);
     let sample=short_waves(p.xy-current_shift,1.42*dx,1.42*dy);
@@ -421,10 +430,18 @@ fn water_light(p:vec3f,slope:vec2f,energy:f32,dx:vec2f,dy:vec2f)->vec3f{
         let entrance=hit.xy+solar.xy*(depth/solar.z);
         let path=channel_at(entrance);
         let open=smoothstep(0.,0.09,bed_at(entrance).x)*(1.-path.z);
-        let lit=open*visibility(vec3f(entrance,mean_level()+0.03));
-        let drift=drift_at(path.xy*2.-1.);
-        let light=light_web(entrance+swell*depth-drift,dx,dy,0.28/(0.55+depth));
-        let rock=linear_rgb(bottom.rgb)*vec3f(0.90,1.17,1.19)*(0.47+lit*(0.35+light*1.85));
+        var gain=0.47;
+        // A shaded or blocked entrance contributes no focused sunlight.
+        // Skip both filtered capillary layers under piers and hulls.
+        if open>0. {
+            let lit=open*visibility(vec3f(entrance,mean_level()+0.03));
+            if lit>0. {
+                let drift=drift_at(path.xy*2.-1.);
+                let light=light_web(entrance+swell*depth-drift,dx,dy,0.28/(0.55+depth));
+                gain+=lit*(0.35+light*1.85);
+            }
+        }
+        let rock=pigment(bottom.rgb)*vec3f(0.90,1.17,1.19)*gain;
         body=mix(sea,rock,transmittance);
     }
     let half=normalize(flight.sun.xyz-ray);
@@ -457,7 +474,11 @@ fn water_light(p:vec3f,slope:vec2f,energy:f32,dx:vec2f,dy:vec2f)->vec3f{
 fn sea_surface(i:Swell)->@location(0) vec4f{
     let dx=dpdx(i.point.xy);
     let dy=dpdy(i.point.xy);
-    if CLIP_CHANNEL && flight.scatter.a>0. && (bed_at(i.point.xy).x< -1. || abs(i.point.y)>512.){discard;}
-    if water_mode()<1. {return output_light(flight.scatter.rgb);}
-    return output_light(water_light(i.point,i.slope,i.energy,dx,dy));
+    let channel=CLIP_CHANNEL && flight.scatter.a>0.;
+    let optical=water_mode()>=1.;
+    if !channel && !optical {return output_light(flight.scatter.rgb);}
+    let bed=bed_at(i.point.xy);
+    if channel && (bed.x< -1. || abs(i.point.y)>512.){discard;}
+    if !optical {return output_light(flight.scatter.rgb);}
+    return output_light(water_light(i.point,i.slope,i.energy,dx,dy,bed));
 }

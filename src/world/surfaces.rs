@@ -8,7 +8,12 @@ use wgpu::{
 };
 
 mod bark;
+mod finish;
 mod foliage;
+mod quarry;
+
+use super::Place;
+pub(super) use finish::SHADER_LAYERS;
 
 // github.com/h3r2tic/tony-mc-mapface @ 0f249d366c9e960aa9828818786a6d5900fd85d9
 const TONY: &[u8; 148 + 48 * 48 * 48 * 4] = include_bytes!("color/tony.dds");
@@ -17,14 +22,26 @@ const TONY_FORMAT: TextureFormat = TextureFormat::Rgb9e5Ufloat;
 const RES: u32 = 256;
 const LEVELS: u32 = 9;
 const LATTICE: u32 = 14;
-const LAYERS: u32 = LATTICE + 1;
+const LAYERS: u32 = finish::MARBLE + 1;
+
+// The common prefix contains the masks, wave spectrum and the training
+// floor. All outdoor sites share gravel, bark fibres and weathered stock.
+// Only Skäret uses a sett bed. Porcelain and marble belong to the kitchen.
+fn layers(place: Option<Place>) -> u32 {
+    match place {
+        Some(Place::Blueprint) => finish::CRYSTALS + 1,
+        Some(Place::Varvet | Place::Appelbacken) => finish::FRACTURE + 1,
+        Some(Place::Skaret) => finish::SETTS + 1,
+        Some(Place::Koket) | None => LAYERS,
+    }
+}
 const BARK: u32 = 11;
 const WAVES: u32 = 8;
 const BYTES: usize = ((RES * RES * 4 - 1) / 3 * 4 * LAYERS) as usize;
 
 pub(super) fn detail() -> (Vec<u8>, bool) {
     const SLOT: u32 = 500;
-    const VERSION: u64 = 10;
+    const VERSION: u64 = 35;
     let cache = Cache::local();
     if let Some(data) = cache.as_ref().and_then(|c| c.read(SLOT, VERSION, BYTES)) {
         return (data, true);
@@ -52,7 +69,11 @@ fn bake() -> Vec<u8> {
             data.extend(p);
             pixels.push(UVec4::from_array(p.map(u32::from)));
         };
-        if layer >= 5 && layer != BARK && layer != LATTICE {
+        if (1..=3).contains(&layer) || layer == BARK || layer >= finish::FIRST {
+            for p in finish::relief(layer) {
+                push(p);
+            }
+        } else if layer == 0 || layer >= 5 && layer != LATTICE {
             for p in foliage::mask(layer) {
                 push(p);
             }
@@ -114,40 +135,20 @@ fn lattice(x: u32, y: u32) -> u8 {
 }
 
 fn texel(layer: u32, x: u32, y: u32) -> [u8; 4] {
-    let a = noise(x, y);
-    let b = noise(x + 11, y + 17);
-    let c = noise(x / 4, y / 4);
-    let grain = noise(x / 64, y);
-    let mut channels = [a, b, 0.5 + a * 0.55 + c * 0.22, 0.5 + b * 0.4];
-    match layer {
-        // Brushed stock, concrete aggregate, resin roller and a trim strip.
-        1 => channels = [0.1 * a, grain, 0.5 + 0.58 * grain, 0.5 + grain * 0.32],
-        2 => {
-            channels = [
-                0.68 * a + c * 0.29,
-                b,
-                0.52 + 0.5 * c,
-                0.5 + c * 0.55 + b * 0.35,
-            ]
-        }
-        3 => {
-            let scrape = if y % 107 == 13 && (17..163).contains(&x) {
-                0.4
-            } else {
-                0.
-            };
-            channels = [
-                a * 0.48,
-                b * 0.48 + scrape,
-                0.5 + 0.4 * a + 0.16 * c + scrape,
-                0.5 + 0.2 * b + scrape,
+    let channels = match layer {
+        4 => trim(x, y),
+        // R/G and B/A hold consecutive planes of two solid noise fields.
+        // Stepping one plane advances the lattice by (37,17) cells.
+        LATTICE => {
+            return [
+                lattice(x, y),
+                lattice(x + 37, y + 17),
+                lattice(x + 91, y + 67),
+                lattice(x + 128, y + 84),
             ];
         }
-        4 => channels = trim(x, y),
-        BARK => return bark::texel(x, y),
-        LATTICE => return [lattice(x, y); 4],
-        _ => {}
-    }
+        _ => unreachable!("profile layer"),
+    };
     let [nx, ny, r, l] = channels;
     [nx + 0.5, ny + 0.5, r, l].map(unorm)
 }
@@ -236,7 +237,10 @@ pub(super) fn maps(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     data: &[u8],
+    place: Option<Place>,
 ) -> [wgpu::TextureView; 2] {
+    let count = layers(place);
+    let (active, _) = data.split_at(BYTES / LAYERS as usize * count as usize);
     let upload = |label, size, format, dim, mips, bytes: &[u8]| {
         device
             .create_texture_with_data(
@@ -260,11 +264,11 @@ pub(super) fn maps(
     [
         upload(
             "Material microstructure",
-            super::extent([RES, RES, LAYERS]),
+            super::extent([RES, RES, count]),
             TextureFormat::Rgba8Unorm,
             TextureDimension::D2,
             LEVELS,
-            data,
+            active,
         ),
         upload(
             "Tony McMapface",
@@ -280,6 +284,19 @@ pub(super) fn maps(
 #[cfg(test)]
 mod tests {
     use super::{LEVELS, RES};
+
+    #[test]
+    fn solid_lattice_joins_both_fields_across_negative_coordinates() {
+        for y in 0..RES {
+            for x in 0..RES {
+                let [r, g, b, a] = super::texel(super::LATTICE, x, y);
+                let [nr, _, nb, _] = super::texel(super::LATTICE, (x + 37) % RES, (y + 17) % RES);
+                assert_eq!([g, a], [nr, nb]);
+                assert_eq!(r, super::lattice(x, y));
+                assert_eq!(b, super::lattice(x + 91, y + 67));
+            }
+        }
+    }
 
     #[test]
     fn trim_strips_have_clean_gutters_and_independent_surface_response() {
@@ -329,6 +346,22 @@ mod tests {
             }
             let (base, rest) = pixels.split_at((RES * RES) as usize);
             pixels = rest;
+            if layer >= super::finish::FIRST || (1..=3).contains(&layer) {
+                let mut min = [255; 4];
+                let mut max = [0; 4];
+                for &sample in base {
+                    for ((a, b), c) in min.iter_mut().zip(&mut max).zip(sample) {
+                        *a = c.min(*a);
+                        *b = c.max(*b);
+                    }
+                }
+                // A missing generator or a flat mask cannot pass the
+                // mip test simply by producing a matching constant tail.
+                assert!(
+                    max.into_iter().zip(min).all(|(a, b)| a - b > 1),
+                    "layer {layer}, {min:?}..{max:?}"
+                );
+            }
             for lod in 1..LEVELS {
                 let width = (RES >> lod) as usize;
                 let side = 1 << lod;
@@ -379,6 +412,29 @@ mod tests {
         let (data, _) = super::detail();
         assert_eq!(data.len(), super::BYTES);
         output.write(0, 1, &data)
+    }
+
+    #[test]
+    fn flight_upload_covers_the_authored_finishes_and_studio_can_switch() {
+        use super::{LAYERS, Place, finish, layers};
+        use crate::world::blueprint::Scene;
+        assert_eq!(layers(None), LAYERS);
+        for place in Place::ALL {
+            let count = layers(Some(place));
+            assert!(count > finish::CRYSTALS && count <= LAYERS);
+            if place == Place::Blueprint {
+                continue;
+            }
+            assert!(count > finish::FRACTURE);
+            if place == Place::Koket {
+                for layer in [finish::GLAZE, finish::MARBLE] {
+                    assert!(count > layer);
+                }
+            }
+            if Scene::at(place).batch.surfaces().any(|s| s.paint[3] == 28.) {
+                assert!(count > finish::SETTS, "{place:?} needs the paving relief");
+            }
+        }
     }
 
     #[test]

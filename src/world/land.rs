@@ -1,7 +1,11 @@
 //! Patch-local heightfield. Shared edges always have metre-spaced samples,
 //! even when neighbouring tiles choose different interior tessellations.
 mod drainage;
-use super::{View, blueprint::Site, surfaces::unorm};
+use super::{
+    Place, View,
+    blueprint::{Site, appelbacken},
+    surfaces::unorm,
+};
 use bytemuck::{Pod, Zeroable};
 use frottle_frame::{Bounds, Frustum, Part};
 use glam::Vec3;
@@ -147,11 +151,19 @@ impl Patches {
                 let dx = h(x.saturating_sub(1), y) - h((x + 1).min(WIDTH - 1), y);
                 let dy = h(x, y.saturating_sub(1)) - h(x, (y + 1).min(WIDTH - 1));
                 let normal = Vec3::new(dx, dy, 2. * pitch).normalize();
-                let silt = f32::from(*sediment.get(vertices.len())?) / 255.;
+                // Snorm16 has room for the original eight bits of silt and
+                // seven bits of ground cover. Split before interpolation.
+                let (biome, trees) = if site.place == Place::Appelbacken {
+                    appelbacken::soil(xy(x), xy(y))
+                } else {
+                    (site.place.biome(xy(x), xy(y)), 0.)
+                };
+                let packed =
+                    (i16::from(*sediment.get(vertices.len())?) << 7) | i16::from(unorm(trees) >> 1);
                 vertices.push(Vertex {
                     position: [xy(x), xy(y), h(x, y)],
-                    normal_silt: (normal.extend(silt) * 32767.).round().as_i16vec4().into(),
-                    biome: site.place.biome(xy(x), xy(y)).map(unorm),
+                    normal_silt: (normal * 32767.).round().as_i16vec3().extend(packed).into(),
+                    biome: biome.map(unorm),
                 });
             }
         }

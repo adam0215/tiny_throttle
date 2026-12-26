@@ -9,12 +9,13 @@ mod light;
 mod partitions;
 mod reflections;
 mod volume;
+pub(super) use interior::foot_mask;
 pub(super) use reflections::{LIMIT, Reflections};
 use volume::Volume;
 mod sun;
 use super::{
     blueprint::Scene,
-    mesh::{asset, contact},
+    mesh::{asset, contact, traffic},
 };
 use field::{Grid, Solid};
 use frottle_workers::bake::Cache;
@@ -295,10 +296,15 @@ fn prepare_fields(
     composite.write(b"ground-v1");
     composite.write_u64(floor_key.finish());
     composite.write_u64(material.finish());
-    if scene.place == super::Place::Koket {
-        composite.write(b"interior-planes-v1");
+    let feet = if scene.place == super::Place::Koket {
+        let feet = interior::feet(&surfaces, &physical);
+        composite.write(b"interior-planes-v2");
         composite.write_u64(contacts.finish());
-    }
+        composite.write(bytemuck::cast_slice(&feet));
+        feet
+    } else {
+        Vec::new()
+    };
 
     let count = grid.probes();
     let floor_bytes = grid.pixels() * 4;
@@ -313,7 +319,7 @@ fn prepare_fields(
     // Only read that file when the sun or incident light actually changed.
     let floor = stages.resolve(4, composite.finish(), floor_bytes, |stages| {
         if scene.place == super::Place::Koket {
-            return interior::contacts(grid.floor, &physical);
+            return interior::contacts(grid.floor, &physical, &feet);
         }
         let contact = stages.resolve(3, floor_key.finish(), floor_bytes, |_| {
             field::floor(grid, &solids)
@@ -352,7 +358,20 @@ fn prepare_fields(
     );
     let addresses = addresses(&faces, grid.volume.count(), surfaces.len(), lamps);
     let footprints = if scene.place.water().is_some() {
-        contact::atlas(&physical)
+        // Slot zero precedes the lighting stages and the 64 visibility
+        // tiles. Clock and illumination edits never move rain shadows.
+        let tracks = if matches!(
+            scene.place,
+            super::Place::Appelbacken | super::Place::Varvet
+        ) {
+            let key = traffic::key(&scene.batch, scene.place);
+            stages.resolve(0, key, traffic::BYTES, |_| {
+                traffic::bake(&scene.batch, scene.place)
+            })
+        } else {
+            Vec::new()
+        };
+        contact::atlas(&physical, &tracks)
     } else {
         Vec::new()
     };

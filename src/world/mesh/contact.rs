@@ -45,6 +45,8 @@ fn stamp(pixels: &mut [[u8; 4]], instance: Instance) {
         .min(HALO)
         .min(height + 0.25);
     let density = (height * 3.).min(1.) * (half.min_element() * 5. + 0.4).min(1.);
+    let [red, _, blue, _] = instance.paint.map(|v| f32::from(v) / 65535.);
+    let warmth = (0.5 + red - blue).clamp(0., 1.);
     for row in lo.y as usize..=hi.y as usize {
         for col in lo.x as usize..=hi.x as usize {
             let at = (Vec2::new(col as f32, row as f32) - OFFSET) / RESOLUTION - center;
@@ -65,19 +67,14 @@ fn stamp(pixels: &mut [[u8; 4]], instance: Instance) {
             }
             let packed = (f32::from(weight) * 257. * (foot + 4.) / RANGE).round() as u16;
             let [hi, lo] = packed.to_be_bytes();
-            let [red, _, blue, _] = instance.paint;
-            *pixel = [
-                hi,
-                lo,
-                weight,
-                ((0.5 + red - blue).clamp(0., 1.) * w * 255.) as u8,
-            ];
+            *pixel = [hi, lo, weight, (warmth * w * 255.) as u8];
         }
     }
 }
 
-pub(in crate::world) fn atlas(parts: &[(usize, Surface)]) -> Vec<u8> {
-    let mut pixels = vec![[0; 4]; SIZE * SIZE];
+pub(in crate::world) fn atlas(parts: &[(usize, Surface)], traffic: &[u8]) -> Vec<u8> {
+    let mut pixels = Vec::with_capacity(SIZE * SIZE + traffic.len() / 4);
+    pixels.resize(SIZE * SIZE, [0; 4]);
     for &(_, s) in parts {
         if s.is_tuft() || s.is_foliage() || matches!(s.paint[3], 2. | 16.) {
             continue;
@@ -87,7 +84,9 @@ pub(in crate::world) fn atlas(parts: &[(usize, Surface)]) -> Vec<u8> {
             Instance::new(s.center, s.size, s.rotation, s.paint, 0),
         );
     }
-    pixels.into_flattened()
+    let mut pages = pixels.into_flattened();
+    pages.extend_from_slice(traffic);
+    pages
 }
 
 #[cfg(test)]

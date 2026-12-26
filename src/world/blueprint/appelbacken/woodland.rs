@@ -73,8 +73,7 @@ pub(super) fn edge(p: Vec2) -> f32 {
     d
 }
 
-pub(super) fn floor(p: Vec2, crop: Vec4, variation: f32, bur: f32) -> Vec4 {
-    let d = edge(p);
+pub(super) fn floor(d: f32, crop: Vec4, variation: f32, bur: f32) -> Vec4 {
     if d < -8. {
         return crop;
     }

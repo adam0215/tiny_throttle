@@ -48,16 +48,21 @@ fn branch(i:Instance)->Frond{
     }
     let n=normalize(m*vec4f(i.normal/q,0.));
     let edit=flight.finish.w>=0. && flight.selected.x==18u;
-    let tint=select(i.color.rgb,flight.finish.rgb,edit)*(abs(i.bevel.w)-2.);
+    let seed=unpack4x8unorm(i.stock).x;
+    let variation=mix(vec3f(0.939,1.015,1.073),vec3f(1.054,0.972,0.961),seed);
+    // Cooler shaded faces carry reflected skylight. Keep the living
+    // tips brighter than the closed centre of the same branch.
+    let shade=mix(vec3f(0.86,0.915,1.21),vec3f(1.026,1.,0.975),saturate(0.49+0.64*n.z));
+    let tint=select(i.color.rgb*variation*shade,flight.finish.rgb,edit)*(abs(i.bevel.w)-2.);
     // Irradiance and atmospheric scattering vary across a bough, far more
     // slowly than the individual leaves or the sunlit gaps between them.
     let delta=p-flight.eye_showcase.xyz;
     let ray=normalize(delta);
     let haze=room_mist(ray,length(delta));
     let sunward=saturate(dot(ray,flight.sun.xyz));
-    let ambient=vec4f(bounce(p+n*0.12,n),0.76*sunward*sunward*sunward);
+    let ambient=vec4f(diffuse_volume(p+n*0.12,n,true),0.76*sunward*sunward*sunward);
     let air=vec4f(airlight(ray)*haze,1.-haze);
-    return Frond(flight.vp*vec4f(p,1.),p,n,vec4f(linear_rgb(tint),coverage),i.bevel.xy,layer,u32(i.bevel.w<0.),ambient,air);
+    return Frond(flight.vp*vec4f(p,1.),p,n,vec4f(pigment(tint),coverage),i.bevel.xy,layer,u32(i.bevel.w<0.),ambient,air);
 }
 
 @fragment
@@ -65,7 +70,7 @@ fn foliage(s:Frond)->@location(0) vec4f{
     let p=s.point;
     let dx=dpdx(s.uv);
     let dy=dpdy(s.uv);
-    var n=normalize(s.normal);
+    var n=vec3f(0.);
     var base=s.tint.rgb;
     var coverage=1.;
     if s.layer!=0u {
@@ -76,9 +81,11 @@ fn foliage(s:Frond)->@location(0) vec4f{
         if sample.a<0.019 {return vec4f(0.);}
         let detail=sample.rgb/sample.a;
         let slope=detail.xy*2.-1.;
-        n=normalize(n+vec3f(slope,slope.y-slope.x)*0.82);
+        n=normalize(normalize(s.normal)+vec3f(slope,slope.y-slope.x)*0.82);
         base*=detail.z*1.72;
         coverage=saturate(sample.a*1.21)*s.tint.a;
+    }else{
+        n=normalize(s.normal);
     }
     let sun=visibility(p+n*0.058);
     let gi=s.ambient.rgb;

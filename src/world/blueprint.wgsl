@@ -31,6 +31,7 @@ struct Flight {
     wind:vec4f,
     ambient:vec4f, // diffuse colour and lamp power
     solar:vec4f,   // true sun direction and night weight
+    traces:array<vec4f,3>,
 }
 
 @group(0) @binding(0) var<uniform> flight: Flight;
@@ -52,7 +53,10 @@ fn display(color: vec3f) -> vec4f {
 }
 
 fn visibility(position: vec3f) -> f32 {
-    let p = (flight.light * vec4f(position, 1.)).xyz;
+    return projected_visibility((flight.light * vec4f(position, 1.)).xyz);
+}
+
+fn projected_visibility(p:vec3f)->f32 {
     let uv = p.xy * vec2f(0.5,-0.5) + 0.5;
     let lit = textureSampleCompareLevel(atlas,filtering,uv,p.z - 0.00006);
     return mix(lit,1.,smoothstep(0.97,1.,max(abs(p.x),abs(p.y))));
@@ -67,8 +71,10 @@ struct Instance {
     @location(5) color: vec4f,
     @location(6) bevel: vec4f,
     @location(7) id: u32,
-
+    @location(8) stock: u32,
 }
+
+fn finish_tag(i:Instance)->f32 {return round(i.color.w*255.);}
 
 fn transform(i: Instance) -> mat4x3f {
     return transpose(mat3x4f(i.x,i.y,i.z));
@@ -86,7 +92,7 @@ fn edge_width(size:vec3f, tag:f32) -> f32 {
 fn position(i:Instance, size:vec3f) -> vec3f {
     // Imported models and foliage use this lane for exposure and UVs.
     let displacement=select(i.bevel.xyz,vec3f(0.),abs(i.bevel.w)>=2.);
-    return i.p + displacement * edge_width(size,i.color.w) / size;
+    return i.p + displacement * edge_width(size,finish_tag(i)) / size;
 }
 
 @vertex
@@ -95,7 +101,7 @@ fn shadow(i: Instance) -> @builtin(position) vec4f {
     let size = vec3f(length(m[0]),length(m[1]),length(m[2]));
     // Architectural glass filters skylight. Opaque frame members retain
     // their shadows. Panes still have physical collision surfaces.
-    if i.color.w==29. || (regional_scene() && i.color.w==15.) {return vec4f(0.,0.,2.,1.);}
+    if finish_tag(i)==29. || (regional_scene() && finish_tag(i)==15.) {return vec4f(0.,0.,2.,1.);}
     return flight.light * vec4f(m*vec4f(position(i,size),1.), 1.);
 }
 
@@ -105,25 +111,35 @@ struct Surface {
     @location(1) normal: vec3f,
     @location(2) color: vec4f,
     @location(3) local: vec3f,
-    @location(4) size: vec3f,
+    @location(4) @interpolate(flat) size: vec3f,
     @location(5) @interpolate(flat) id: u32,
     @location(6) ambient: vec3f,
+    @location(7) @interpolate(flat) stock: u32,
 }
+
+// CHARTS (bit 30) is consumed by lit_mesh on the instance, while
+// receiver_id() masks both high bits. Reuse it for a flat LOD flag from
+// here on. This keeps local coordinates continuous across LOD switches.
+const REDUCED=0x40000000u;
+// A reduced quad has a single chart for all four vertices. Its descriptor
+// can travel flat in the ID word. The third ambient component is normally
+// a nonnegative light value or the positive stride of a deck chart.
+fn quad_chart(s:Surface)->bool {return s.ambient.z< -0.5;}
+fn reduced_profile(s:Surface)->bool {return (s.id&REDUCED)!=0u || quad_chart(s);}
 
 // For reduced profiles reconstruct a fillet from the local distance to the
 // two free edges. Screen derivatives map the slope back into world space,
 // including on arbitrarily rotated parts, without a tangent stream.
 fn distant_normal(s:Surface) -> vec3f {
     let n=normalize(s.normal);
-    let local=s.local-vec3f(0.,0.,2.);
-    let d=max((0.5-abs(local))*s.size,vec3f(0.));
-    let r=edge_width(s.size,s.color.w);
+    if !reduced_profile(s) {return n;}
+    let d=max((0.5-abs(s.local))*s.size,vec3f(0.));
+    let r=edge_width(s.size,round(s.color.w));
     let inset=max(vec3f(r)-d,vec3f(0.));
     let depth=dot(inset,inset)/(2.*max(r,0.00001));
     let p=dpdx(s.point);
     let q=dpdy(s.point);
     let slope=vec2f(dpdx(depth),dpdy(depth));
-    if s.local.z<=1. {return n;}
     let du=cross(q,n);
     let dv=cross(n,p);
     let det=dot(p,du);
@@ -153,17 +169,22 @@ fn assemble(i: Instance) -> Surface {
     // Imported proxies already carry transferred normals. Rounding the edges
     // of their bounding box would put false moving highlights on the mesh.
     // Retain the full LOD mask when the inspector displays that mask.
-    let reduced=i.bevel.w<0. && (i.bevel.w> -2. || choices().y==8u);
-    var chart = local+vec3f(0.,0.,select(0.,2.,reduced));
+    let proxy=i.bevel.w> -2. && i.bevel.z!=11.;
+    let reduced=i.bevel.w<0. && (proxy || choices().y==8u);
+    let id=(i.id&~REDUCED)|select(0u,REDUCED,reduced);
+    var chart=local;
     if i.bevel.z==11. {
         // A whole number of repeats winds around each bough. The duplicate
         // seam vertices are coincident and differ by exactly that count.
         let wraps=max(1.,round(size.x*3.47));
         let phase=fract(dot(m[3],vec3f(0.107,0.313,0.279)));
-        chart=vec3f(i.bevel.xy*vec2f(wraps,size.z*0.888)+phase,select(-2.,-4.,i.bevel.w<0.));
+        chart=vec3f(i.bevel.xy*vec2f(wraps,size.z*0.888)+phase,-2.);
     }
     let exposure=select(1.,abs(i.bevel.w)-2.,abs(i.bevel.w)>=2.);
-    return Surface(clip,p,normalize(n),vec4f(i.color.rgb * exposure,i.color.w),chart,size,i.id,vec3f(0.));
+    // The integer finish is flat over an instance. Carry the imported
+    // vertex cavity in its fractional part without an extra interpolant.
+    let finish=finish_tag(i)+0.25*(1.-exposure);
+    return Surface(clip,p,normalize(n),vec4f(i.color.rgb * exposure,finish),chart,size,id,vec3f(0.),i.stock);
 }
 
 // Probe captures and transparent sheets have their own lighting model.
@@ -177,8 +198,23 @@ fn lit_mesh(i:Instance)->Surface {
     var s=assemble(i);
     // mesh::Instance classifies the actual chart records at each rebake.
     // Collision inspection deliberately bypasses the lightmaps.
-    if regional_scene() && choices().x!=1u && ((i.id&0x40000000u)==0u || choices().y==7u) {
-        s.ambient=bounce(s.point+0.12*s.normal,s.normal);
+    if regional_scene() && choices().x!=1u {
+        // Only a reduced box has a distinct quad per chart. Vertices on
+        // rounded edges are shared by several faces, so leave those on
+        // the general path. Bake order is -X,+X,-Y,+Y,-Z,+Z.
+        if i.bevel.w< -1. && i.bevel.w> -2. && (i.id&0x80000000u)==0u {
+            let face=u32(-8.*i.bevel.w-9.);
+            let desc=chart_descriptor(s,face);
+            if desc!=0u {
+                s.id=desc;
+                s.ambient=vec3f(face_uv(s.local,face/2u),-1.);
+                return s;
+            }
+            s.id|=0x80000000u;
+        }
+        if (s.id&0x80000000u)!=0u || (i.id&0x40000000u)==0u || choices().y==7u {
+            s.ambient=bounce(s.point+0.12*s.normal,s.normal);
+        }
     }
     return s;
 }
@@ -191,7 +227,7 @@ fn level_mesh(i:Instance)->Surface {
     var s=assemble(i);
     let desc=chart_descriptor(s,5u);
     if desc==0u {
-        s.id=receiver_id(s)|0x80000000u;
+        s.id|=0x80000000u;
         s.ambient=bounce(s.point+0.12*s.normal,s.normal);
     }else{
         s.ambient=chart_coordinates(desc,s.local.xy);
@@ -212,6 +248,13 @@ fn digit(p: vec2f, number: u32) -> f32 {
 
 fn line(d: f32, radius: f32, aa: f32) -> f32 {
     return 1. - smoothstep(max(0.,radius-aa),radius+aa,abs(d));
+}
+
+// Opposite sides of a pixel quad can round the two equal components
+// of a 45 degree chamfer in opposite directions. Break that tie before
+// choosing both the material coordinates and their physical extent.
+fn stock_plane(local:vec3f)->vec3f {
+    return cross(dpdx(local),dpdy(local))*vec3f(1.007,1.,0.993);
 }
 
 fn painted_surface(p:vec3f,n:vec3f)->vec2f {
@@ -259,13 +302,50 @@ fn mist(color:vec3f,ray:vec3f,d:f32)->vec3f{
     return mix(color,haze,room_mist(ray,d));
 }
 
+// Machined insert in the training floor. Radii come from runway_lights.
+// XY is a slope, Z adjusts roughness, W modulates the face colour.
+fn insert_finish(q:vec2f,id:u32,span:f32)->vec4f {
+    let r=length(q);
+    let axis=q/max(0.0001,r);
+    let near=1.-smoothstep(0.00037,0.0026,span);
+    let aa=0.000076+0.6*span;
+    if id==2u {
+        // A moulded optic over the light, with softly diffusing cells.
+        let cell=q*137.;
+        let local=cell-round(cell);
+        let edge=1.-smoothstep(0.024,0.068,r);
+        let dome=1.-smoothstep(0.26,0.51,length(local));
+        let lens=0.57+0.34*edge+0.18*dome;
+        return vec4f(local*(0.39*dome)+axis*0.16,-0.025,lens-1.)*near;
+    }
+    if id==5u {
+        // Fold an octant onto one of the eight recessed slotted screws.
+        let p=abs(q);
+        let side=vec2f(max(p.x,p.y),min(p.x,p.y));
+        let diag=side.y>0.41421356*side.x;
+        let screw=select(side,vec2f(side.x+side.y,side.x-side.y)*0.70710678,diag)-vec2f(0.098,0.);
+        let radius=length(screw);
+        let seat=1.-smoothstep(0.005-aa,0.005+aa,radius);
+        let head=1.-smoothstep(0.004-aa,0.004+aa,radius);
+        let slot=1.-smoothstep(0.00049-aa,0.00049+aa,max(abs(screw.x)-0.0026,screw.y));
+        let lathe=(fract(r*620.)-0.5)*(1.-smoothstep(0.00028,0.00091,span));
+        let cut=0.00092*seat-0.00077*head+slot*0.0011;
+        let groove=cut_slope(cut,dpdx(q),dpdy(q));
+        let turn=axis*lathe*(1.-head)*0.23;
+        return vec4f(turn+groove*vec2f(1.,-1.),0.12*seat-0.087*head,
+                     0.26*lathe-0.74*seat+0.58*head-0.61*slot)*near;
+    }
+    // A gasket and a rounded edge on the smoked glass cover.
+    let radius=select(0.117,0.085,id==11u);
+    let d=r-radius;
+    let groove=1.-smoothstep(0.00021,0.00089+aa,abs(d));
+    return vec4f(-axis*sign(d)*groove*0.67,0.083*groove,-0.43*groove)*near;
+}
+
 @fragment
 fn paint(s:Surface)->@location(0) vec4f{
     let face_n=distant_normal(s);
-    let view=s.point-flight.eye_showcase.xyz;
-    let dist=length(view);
-    let ray=normalize(view);
-    let tag=s.color.w;
+    let tag=round(s.color.w);
     let sample_mode=choices().x==1u;
     // Tags 11–14 are numbered towers, 15 and 16 carry the optical finishes.
     let material=select(select(u32(tag),0u,tag>10.),u32(max(0.,tag-4.)),tag>=15.);
@@ -274,19 +354,26 @@ fn paint(s:Surface)->@location(0) vec4f{
     if (sample_mode && id>=13u) || (!sample_mode && regional_scene()) {
         return regional(s,face_n,min(id,25u),edit,sample_mode,SHORE);
     }
+    let view=s.point-flight.eye_showcase.xyz;
+    let dist=length(view);
+    let ray=normalize(view);
     let params=flight.palette[min(id,12u)];
     let glass=id==11u;
     let surface=painted_surface(s.point,face_n);
-    let uv=surface*select(1.,flight.texture.z,edit);
+    let stock=unpack4x8unorm(s.stock);
+    let coat_scale=select(1.38,4.7,id==5u || id==3u);
+    let uv=surface*select(coat_scale,flight.texture.z,edit)+stock.x;
     let brush=u32(id==5u || id==3u);
-    let layer=select(brush,2u,id==6u || id==10u);
+    let layer=select(select(3u,1u,brush!=0u),2u,id==6u);
     let dx=dpdx(uv);
     let dy=dpdy(uv);
     let curvature=length(fwidth(face_n));
-    let aa=max(fwidth(surface),vec2f(0.001));
+    let sx=dpdx(surface);
+    let sy=dpdy(surface);
+    let aa=max(abs(sx)+abs(sy),vec2f(0.001));
     // Clamp a single trim row to the narrow side of each panel, with a
     // four-texel guard before the next row. Align it to the part, not the lab.
-    let local=s.local-vec3f(0.,0.,select(0.,2.,s.local.z>1.));
+    let local=s.local;
     let plane=painted_surface(local,face_n);
     let extent=painted_surface(s.size,face_n);
     let across=extent.x<extent.y;
@@ -298,25 +385,37 @@ fn paint(s:Surface)->@location(0) vec4f{
     let du=dpdx(band);
     let dv=dpdy(band);
     let footprint=max(length(du),length(dv))*256.;
+    var insert=vec4f(0.);
+    if (s.stock>>24u)==INSET_LAMP && face_n.z>0.98 && max(aa.x,aa.y)<0.004 {
+        insert=insert_finish(local.xy*s.size.xy,id,max(length(sx),length(sy)));
+        // A screw slot cannot extend below zero albedo.
+        insert.w=max(-0.93,insert.w);
+    }
     var detail=vec4f(0.5);
     var trim=vec4f(0.5,0.5,0.5,1.);
     if dist<48. {
-        detail=textureSampleGrad(grain_maps,detail_filter,uv,layer,dx,dy);
+        let a=microstructure(layer,uv,dx,dy);
+        detail=vec4f(a.xy*0.5+0.5,a.zw);
+        let micro=micro_weight(max(length(sx),length(sy)));
+        if micro>0. && id==6u {
+            let stone=crystals(surface,sx,sy);
+            detail+=vec4f(stone.xy*0.38,0.5*(stone.z-0.67),stone.w-0.5)*micro;
+        }
         if (brush!=0u || id==10u || id==4u) && size.x>0.3 && size.y<0.7 && footprint<9. {
             let map=textureSampleGrad(grain_maps,detail_filter,band,4,du,dv);
             trim=mix(vec4f(select(map.xy,map.yx,across),map.zw),trim,smoothstep(4.,9.,footprint));
         }
     }
-    let wear=select(0.25,flight.texture.w,edit);
-    var color=select(s.color.rgb,flight.finish.rgb,edit);
-    var rough=select(params.x,flight.finish.w,edit);
+    let wear=select(0.285+0.29*stock.z,flight.texture.w,edit);
+    var color=select(s.color.rgb,flight.finish.rgb,edit)*(1.+insert.w);
+    var rough=select(params.x,flight.finish.w,edit)+insert.z;
     let metal=select(params.y,flight.texture.x,edit);
     let a=abs(face_n);
-    let micro=(detail.xy-0.5)*select(0.052,0.14,id==6u)+(trim.xy-0.5)*0.45;
+    let micro=insert.xy+(detail.xy-0.5)*vec2f(1.,-1.)*select(0.33,0.73,id==6u)+(trim.xy-0.5)*0.45;
     let perturb=select(select(vec3f(micro,0.),vec3f(micro.x,0.,micro.y),a.y>a.z),vec3f(0.,micro),a.x>max(a.y,a.z));
     let n=normalize(face_n+perturb*select(1.,flight.texture.y,edit));
     let variance=curvature+min(0.35,length(fwidth(n-face_n))*2.5);
-    let face=vec2f(select(s.local.y*n.x,-s.local.x*n.y,a.y>0.5),s.local.z-select(0.,2.,s.local.z>1.));
+    let face=vec2f(select(s.local.y*n.x,-s.local.x*n.y,a.y>0.5),s.local.z);
     let scale=vec2f(select(s.size.y,s.size.x,a.y>0.5),s.size.z);
     let edge=(0.5-abs(face))*scale;
     let border=max(0.,min(edge.x,edge.y));
@@ -328,13 +427,23 @@ fn paint(s:Surface)->@location(0) vec4f{
         color=mix(color*(1.-0.49*seams),vec3f(0.96,0.98,1.),letter);
         rough+=0.12*letter;
     }
-    let flake=select(0.,detail.w-0.5,id==10u);
+    // Keep numbers, luminaires and gate colours clear. Freshly rounded
+    // edges on powder coat reveal a narrower polished layer underneath.
+    let flake=detail.w-0.5;
     if id==6u || id==10u {
-        color*=1.+wear*(0.29*(noise(surface*0.73)-0.5)+0.48*flake);
+        color*=1.+wear*(0.32*(weather_noise(surface*0.73)-0.5)+0.68*flake);
+    }
+    if (id==4u || id==10u || brush!=0u) && !sample_mode {
+        let rim=(0.5-abs(local))*s.size;
+        let edge=1.-smoothstep(0.003,0.024+aa.y,edge_distance(rim)+0.55*aa.y);
+        let rub=saturate(0.36*edge+0.32*(1.-detail.w)+0.31*(1.-trim.w));
+        let lost=smoothstep(0.4,0.85,rub+wear*0.24);
+        color=mix(color,vec3f(0.62,0.646,0.661),lost*0.59);
+        rough-=0.146*lost;
     }
     let coat=select(0.,1.,id==1u || id==4u || glass);
     rough=clamp(rough+(detail.z-0.5)*0.18+(trim.z-0.5)+0.3*variance-0.07*ink,0.095,0.96);
-    let base=linear_rgb(color)*(1.+wear*(detail.w-0.5)*0.46)*trim.w;
+    let base=pigment(clamp(color,vec3f(0.),vec3f(1.)))*(1.+wear*flake*0.65)*trim.w;
     var sun=1.;
     var indirect=vec3f(0.4,0.52,0.67)+n.z*0.18;
     if !sample_mode {
@@ -343,7 +452,7 @@ fn paint(s:Surface)->@location(0) vec4f{
         indirect*=0.68+0.32*smoothstep(0.,0.36,s.point.z);
     }
     if choices().y!=0u && choices().y!=7u {
-        return inspect_surface(s.point,base,n,rough,indirect,sun,s.local.z>1.);
+        return inspect_surface(s.point,base,n,rough,indirect,sun,reduced_profile(s));
     }
     var lit=shade(s.point,n,-ray,base,rough,metal,coat,0.74*f32(brush),indirect,sun);
     if id==2u {
@@ -457,21 +566,33 @@ fn ground(p:vec2f,aa:vec2f,ray:vec3f,distance:f32,dx:vec2f,dy:vec2f) -> vec3f {
     let edit=flight.selected.x==8u && flight.finish.w>=0.;
     let scale=select(1.,flight.texture.z,edit);
     var grain=vec4f(0.5);
+    var bead=0.;
+    let micro=micro_weight(width*1.41);
     if distance<45. {
-        let sample=textureSampleGrad(grain_maps,detail_filter,p*scale,3,dx*scale,dy*scale);
+        let a=microstructure(3u,p*scale,dx*scale,dy*scale);
+        let sample=vec4f(a.xy*0.5+0.5,a.zw);
         grain=mix(sample,grain,smoothstep(28.,45.,distance));
+        if micro>0. {
+            // Fine filler sealed under the resin. The same grains lift
+            // the lip of the top coat and catch the runway light.
+            let grit=crystals(p,dx,dy);
+            bead=(grit.w-0.5)*micro;
+            grain+=vec4f(grit.xy*0.31,0.55*(grit.z-0.67),0.63*(grit.w-0.5))*micro;
+        }
     }
-    let broad=textureSampleGrad(grain_maps,detail_filter,p*0.071,2,dx*0.071,dy*0.071);
+    let b=microstructure(2u,p*0.071,dx*0.071,dy*0.071);
+    let broad=vec4f(b.xy*0.5+0.5,b.zw);
     let wear=select(0.25,flight.texture.w,edit);
     let epoxy=select(vec3f(0.118,0.35,0.605),flight.finish.rgb,edit);
     let joint=grid(p-vec2f(0.050),aa,5.,0.018);
     let ink=saturate(0.085*thin+0.23*regular+0.58*major+0.52*ticks);
     var floor_color=mix(epoxy,vec3f(0.57,0.8,0.93),ink);
-    let axis=abs(p.y);
+    let spray=bead*0.00189;
+    let axis=abs(p.y+spray);
     var paint=0.;
     if width<0.9 && axis<3.25 && p.x> -3. && p.x<64. {
         if p.x<3. {
-            let radius=length(p);
+            let radius=length(p)+spray;
             paint=line(radius-1.6,0.045,width)+line(radius-1.8,0.012,width);
         }
         if p.x>1.8 {
@@ -480,7 +601,10 @@ fn ground(p:vec2f,aa:vec2f,ray:vec3f,distance:f32,dx:vec2f,dy:vec2f) -> vec3f {
             paint=max(paint,max(lane,chevron));
         }
         paint=saturate(paint)*(1.-smoothstep(0.12,0.9,width));
-        floor_color=mix(floor_color,vec3f(0.92,0.97,1.),paint);
+        let pore=smoothstep(0.231,0.449,0.53-grain.w-0.28*bead);
+        let fresh=1.-saturate(wear*2.9)*micro*pore;
+        paint*=fresh;
+        floor_color=mix(floor_color,vec3f(0.919,0.967,0.997)*(1.+bead*0.27),paint);
     }
     let uv=field_uv(p);
     let light=textureSampleLevel(ground_light,linear_filter,uv,0.);
@@ -491,12 +615,19 @@ fn ground(p:vec2f,aa:vec2f,ray:vec3f,distance:f32,dx:vec2f,dy:vec2f) -> vec3f {
     let indirect=(flight.ambient.rgb*(vec3f(0.39,0.54,0.76)*(0.29+0.71*gi.a)+gi.rgb*1.36)+electric(point))*(1.-contact);
     let sun=floor_shadow(point,uv);
     let decal=floor_decal(p,dx,dy);
-    let bump=decal.xy+(grain.xy-0.5)*0.047+(broad.xy-0.5)*0.009;
+    // A passing propeller clears a thin surface film. Use the existing
+    // planar receiver here, which does not simulate loose particles.
+    var wash=0.;
+    if flight.wind.w>0. && gap.z>0. && gap.z*flight.wind.z<1.04 {
+        let jet=rotor_jet(point);
+        wash=jet.z*(1.-smoothstep(0.03,0.52,dot(jet.xy,jet.xy)));
+    }
+    let bump=decal.xy+((grain.xy-0.5)*(0.22+micro*0.27)+(broad.xy-0.5)*0.027)*vec2f(1.,-1.);
     let n=normalize(vec3f(bump*select(1.,flight.texture.y,edit),1.));
-    let variation=0.91+0.14*tile_value+wear*((grain.w-0.5)*0.42+(broad.w-0.5)*0.3);
-    let base=linear_rgb(floor_color)*decal.w*variation*(1.-joint*0.64);
+    let variation=0.928+0.144*tile_value+wear*((grain.w-0.5)*(1.12+0.97*micro)+(broad.w-0.5)*0.54)-0.092*wash;
+    let base=pigment(floor_color)*decal.w*variation*(1.-joint*0.64);
     let rough=clamp(select(0.41,flight.finish.w,edit)+0.085*ink+paint*0.19
-        +(grain.z-0.5)*0.19+(broad.z-0.5)*0.13+0.12*joint+decal.z,0.17,0.92);
+        +(grain.z-0.5)*0.32+(broad.z-0.5)*0.19+0.12*joint+decal.z-0.121*wash,0.17,0.92);
     if choices().y!=0u && choices().y!=7u {
         return inspect_surface(point,base,n,rough,indirect,sun,distance>45.).rgb;
     }

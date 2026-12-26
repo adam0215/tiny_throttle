@@ -11,7 +11,7 @@ use std::sync::LazyLock;
 mod carpentry;
 mod transport;
 pub(in crate::world) use carpentry::{sash, veranda, verge};
-pub(in crate::world) use transport::receivers;
+pub(in crate::world) use transport::{foot_radius, receivers};
 
 pub(in crate::world) struct Model {
     pub(in crate::world) title: &'static str,

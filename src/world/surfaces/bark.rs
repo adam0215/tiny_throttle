@@ -30,25 +30,22 @@ fn height(p: Vec2) -> f32 {
     let bend = uv + vec2(drift * 0.012, (q.x * 6. + q.y * 2.).cos() * 0.017);
     let blocks = fissure(bend, 12, 4);
     let splits = fissure(bend, 29, 11);
-    let coarse = (blocks * 4.7).min(1.).sqrt();
+    let coarse = (blocks * 3.91).min(1.).sqrt();
+    let flakes = fissure(bend, 42, 17);
     let fine = (splits * 6.2).min(1.);
     let grain = (q.x * 87. + drift * 4. + q.y * 2.).cos();
-    (0.18 + coarse * 0.61 + fine * 0.21 + grain * 0.044).min(1.)
+    let scale = (flakes * 7.6).min(1.) * (0.14 - 0.073 * coarse);
+    (0.081 + coarse * 0.637 + fine * 0.218 + grain * 0.039 + scale).min(1.)
 }
 
-#[expect(
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    reason = "saturated bark texture in RGBA8"
-)]
-pub(super) fn texel(x: u32, y: u32) -> [u8; 4] {
-    let p = vec2(x as f32, y as f32) + 0.5;
+// Differentiate the grid once alongside the other relief layers. Both
+// the exposure and the normal come from these same ridges.
+pub(super) fn relief(p: Vec2, dust: f32) -> glam::Vec3 {
     let h = height(p);
-    let dx = height(p - Vec2::X) - height(p + Vec2::X);
-    let dy = height(p - Vec2::Y) - height(p + Vec2::Y);
-    let fibre = noise(x + 11, y / 3);
-    let light = h * 0.824 + fibre * 0.229 + noise(x, y) * 0.189;
-    [0.5 + dx * 0.83, 0.5 + dy * 0.73, light, h].map(|v| (v.clamp(0., 1.) * 255.).round() as u8)
+    let at = p.as_uvec2();
+    let fibre = noise(at.x + 11, at.y / 3);
+    let light = h * 0.815 + fibre * 0.231 + dust * 0.196;
+    glam::vec3(h, light, h)
 }
 
 #[cfg(test)]

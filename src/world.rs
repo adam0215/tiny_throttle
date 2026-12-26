@@ -63,6 +63,8 @@ shader_files!(
     "interior.wgsl",
     "bloom.wgsl",
     "penumbra.wgsl",
+    "stock.wgsl",
+    "paving.wgsl",
     "regional.wgsl",
     "airflow.wgsl",
     "foliage.wgsl",
@@ -134,6 +136,7 @@ struct Uniforms {
     wind: [f32; 4],
     ambient: [f32; 4],
     solar: [f32; 4],
+    traces: [[f32; 4]; 3],
 }
 
 // Integrate only the elapsed simulation interval. Multiplying the latest RPM
@@ -263,6 +266,14 @@ impl World {
         body: &str,
     ) -> wgpu::ShaderModule {
         let half = device.features().contains(wgpu::Features::SHADER_F16);
+        let source = Self::shader_source(fixed, half, body);
+        device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("Precision Lab"),
+            source: wgpu::ShaderSource::Wgsl(source.into()),
+        })
+    }
+
+    fn shader_source(fixed: Option<StudioSettings>, half: bool, body: &str) -> String {
         let settings = fixed.unwrap_or_default();
         let precision = if half {
             "enable f16; alias LightRgb = vec3<f16>;"
@@ -304,11 +315,16 @@ impl World {
             u32::from(settings.stochastic),
             settings.tone
         );
-        let source = [precision, &variant, &water::spectrum(), body].join("\n");
-        device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("Precision Lab"),
-            source: wgpu::ShaderSource::Wgsl(source.into()),
-        })
+        [
+            precision,
+            &variant,
+            &water::spectrum(),
+            &mesh::traffic::projections(),
+            mesh::weather::TREATMENTS,
+            surfaces::SHADER_LAYERS,
+            body,
+        ]
+        .join("\n")
     }
 
     fn build(
@@ -326,6 +342,9 @@ impl World {
         let placements = previous.map(|w| w.placements.clone()).unwrap_or_default();
         let revisions = previous.map(|w| w.revisions.clone()).unwrap_or_default();
         let source = revisions.clone();
+        // These maps are independent of site geometry and light transport.
+        // Overlap even a cold material bake with the per-site preparation.
+        let materials = frottle_workers::bake::prepare(surfaces::detail);
         let assets = frottle_workers::bake::prepare(move || {
             let mut scene = source.scene(settings.place);
             scene.place(&placements);
@@ -334,16 +353,7 @@ impl World {
             let site = blueprint::Site::build(&scene);
             let seeds = meadow::Seeds::bake(&site, &scene);
             let patches = land::Patches::bake(&site);
-            (
-                scene,
-                baked,
-                surfaces::detail(),
-                wear,
-                placements,
-                site,
-                seeds,
-                patches,
-            )
+            (scene, baked, wear, placements, site, seeds, patches)
         });
         let half = device.features().contains(wgpu::Features::SHADER_F16);
         let shader = Self::shader(device, fixed, body);
@@ -369,7 +379,7 @@ impl World {
         let floating = pass("drift", "airborne");
         let cast = pipeline(device, &shader, "cast_key", None, None);
         let cast_sun = pipeline(device, &shader, "cast_sun", None, None);
-        let (scene, baked, (detail, hit), wear, placements, site, seeds, patches) = assets.finish();
+        let (scene, baked, wear, placements, site, seeds, patches) = assets.finish();
         let cover = seeds.upload(device);
         let drift = drift::Drift::new(device, floating, &scene.batch);
 
@@ -415,6 +425,7 @@ impl World {
                 wgpu::TextureUsages::TEXTURE_BINDING,
             )
         };
+        let (detail, hit) = materials.finish();
         let mut maps = lighting::Maps {
             water: None,
             haze: None,
@@ -436,7 +447,7 @@ impl World {
             key: shadow(1536),
             silhouette: shadow(256),
             scene: geometry,
-            material: surfaces::maps(device, queue, &detail),
+            material: surfaces::maps(device, queue, &detail, fixed.map(|s| s.place)),
             sky: None,
         };
         let report = baked.report;
@@ -832,7 +843,18 @@ impl World {
             .map_or(-1., |w| w.coverage.weight(view, rays));
         let [[arm_x, arm_y, _], ..] = view.drone.motor_centres_m();
         let craft = self.craft(view.drone);
+        let scenery = !view.showcase && self.settings.mode != 1 && self.settings.debug == 0;
+        const OMIT_DRIFT: u8 = 64;
+        let drifting = scenery
+            && self.profile_mask & (1 | OMIT_DRIFT) == 1
+            && self.site.place != Place::Blueprint;
         let jet = drift::Jet::from_view(view);
+        let traces = if drifting {
+            self.drift
+                .advance(view.time, jet, self.site.place, self.course())
+        } else {
+            [[0.; 4]; 3]
+        };
         let uniforms = Uniforms {
             key,
             volume,
@@ -859,6 +881,7 @@ impl World {
             prop: self.prop(view.drone),
             rpm: view.rpm,
             wind: jet.uniform(view.wind),
+            traces,
             splash: view
                 .splash
                 .map_or([[0.; 4]; 3], |hit| hit.parameters(view.time)),
@@ -885,7 +908,7 @@ impl World {
         {
             haze.render(encoder);
         }
-        let scenery = !view.showcase && self.settings.mode != 1 && self.settings.debug == 0;
+
         if scenery
             && self.profile_mask & 2 != 0
             && self.settings.reflection != 0
@@ -982,16 +1005,8 @@ impl World {
             pass.set_bind_group(0, &self.data, &[]);
             pass.draw(0..6, 0..96);
         }
-        const OMIT_DRIFT: u8 = 64;
-        if scenery && self.profile_mask & (1 | OMIT_DRIFT) == 1 {
-            self.drift.draw(
-                &mut pass,
-                queue,
-                &self.data,
-                view,
-                jet,
-                (self.site.place, self.course()),
-            );
+        if drifting {
+            self.drift.draw(&mut pass, queue, &self.data, view);
         }
         if let Some(range) = glass {
             pass.set_bind_group(0, &self.data, &[]);
@@ -1192,6 +1207,44 @@ fn pipeline(
         multiview_mask: None,
         cache: None,
     })
+}
+
+// Exercise the exact concatenation and specialisations sent to wgpu.
+// This also runs without an adapter on machines that cannot boot Metal.
+#[cfg(test)]
+#[test]
+fn material_shaders_validate_for_flight_and_studio() -> Result<(), String> {
+    use wgpu::naga::{
+        front::wgsl,
+        valid::{Capabilities, ValidationFlags, Validator},
+    };
+    let presets = Place::ALL
+        .into_iter()
+        .map(|p| Some(p.lighting()))
+        .chain([None]);
+    for fixed in presets {
+        for half in [false, true] {
+            let source = World::shader_source(fixed, half, EMBEDDED);
+            let module = wgsl::parse_str(&source).map_err(|e| e.emit_to_string(&source))?;
+            let mut validator = Validator::new(ValidationFlags::all(), Capabilities::all());
+            validator
+                .validate(&module)
+                .map_err(|e| e.emit_to_string(&source))?;
+            // Ensure new members agree with the host layout even if they
+            // have been optimised away from some entry points.
+            let size = module.types.iter().find_map(|(_, ty)| {
+                if ty.name.as_deref() == Some("Flight")
+                    && let wgpu::naga::TypeInner::Struct { span, .. } = ty.inner
+                {
+                    Some(span as usize)
+                } else {
+                    None
+                }
+            });
+            assert_eq!(size, Some(size_of::<Uniforms>()));
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

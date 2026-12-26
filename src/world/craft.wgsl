@@ -59,7 +59,7 @@ fn craft(i: CraftVertex) -> Surface {
         if propeller(i.swatch.w) || i.swatch.w == 7. {
             let blurred = flight.rpm[id] >= 2400.;
             if blurred != (i.swatch.w == 7.) {
-                return Surface(vec4f(0.,0.,-1.,1.),p,n,i.swatch,p,n,0u,vec3f(0.));
+                return Surface(vec4f(0.,0.,-1.,1.),p,n,i.swatch,p,n,0u,vec3f(0.),0u);
             }
             let delta = p.xy-i.rotor.xy;
             local = vec3f(delta / flight.prop.y,flight.rpm[id]);
@@ -73,7 +73,9 @@ fn craft(i: CraftVertex) -> Surface {
     }
     let world = flight.body * vec4f(0.001*p,1.);
     let normal = (flight.body * vec4f(n,0.)).xyz;
-    return Surface(flight.vp*world,world.xyz,normal,i.swatch,local,i.normal,0u,vec3f(0.));
+    // The airframe has no baked ambient chart. Use its varying for the
+    // local normal, since the instance dimensions are flat per triangle.
+    return Surface(flight.vp*world,world.xyz,normal,i.swatch,local,vec3f(0.),0u,i.normal,0u);
 }
 
 // Strip lights reflected by a rough surface. The two axes control the
@@ -122,7 +124,7 @@ fn aircraft_coating(s: Surface,bench: bool)->AircraftCoating {
     let kind = round(s.color.w);
     let v = normalize(flight.eye_showcase.xyz-s.point);
     var n = normalize(s.normal);
-    let face = abs(s.size);
+    let face = abs(s.ambient);
     let p = select(select(s.local.xz,s.local.yz,face.x>face.y),s.local.xy,face.z>=max(face.x,face.y));
     let swatch=choices().x==0u && flight.finish.w>=0. && (kind==1. || kind== -1.);
     let uv = vec2f(p.x+p.y,p.y-p.x)*0.43*select(1.,flight.texture.z,swatch);
@@ -161,7 +163,7 @@ fn aircraft_coating(s: Surface,bench: bool)->AircraftCoating {
         // and the heat seals, including the underside of the pouch.
         let side=face.y>face.z;
         let xy=select(vec2f(-s.local.x,s.local.y),
-                      vec2f(-s.local.x*sign(s.size.y),s.local.z+12.34),side);
+                      vec2f(-s.local.x*sign(s.ambient.y),s.local.z+12.34),side);
         let offset=abs(xy.x)-15.;
         let height=select(2.84,1.43,side);
         if abs(offset)<3.*height && abs(xy.y)<height {

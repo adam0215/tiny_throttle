@@ -250,7 +250,11 @@ impl Seeds {
                             elevation: h,
                             pigment: pigment(rgba),
                             seed: (seed & !TIDAL) | if tidal { TIDAL } else { 0 },
-                            live: bits | (corners << 16),
+                            live: if site.place == super::Place::Appelbacken {
+                                super::blueprint::appelbacken::wheel_clearance(p, pitch, bits)
+                            } else {
+                                bits
+                            } | (corners << 16),
                         });
                     }
                 }

@@ -14,7 +14,7 @@ const SAMPLE: &str = "
     let t=f32((ij.x*3u+ij.y*7u)%23u)*0.28125;
     if component<3u {return local_train(xy,t)[component];}
     let node=(vec2f(ij*4u)-256.)*flight.water.y;
-    let field=textureLoad(ground_light,vec2i(ij*4u)+vec2i(513,0),0);
+    let field=shore_gain(node);
     let marks=water_marks(node,t,field);
     if component<6u {return marks[component-3u];}
     if component==6u {
@@ -55,20 +55,22 @@ fn near_water_matches_flight_height_and_normal() -> Result<(), Box<dyn std::erro
             contents: bytemuck::bytes_of(&frame),
         });
         let side = crate::world::mesh::contact::SIZE;
-        let mut atlas = scene.site.shore.atlas.clone();
-        atlas.resize(2 * side * side * 4, 0);
-        let field = upload(
-            &device,
-            &queue,
-            "Water survey",
-            u32::try_from(side)?,
-            &atlas,
-        );
+        // Exercise the normalized lookup with the same page count as
+        // flight, including the third page in the harbour and the orchard.
+        let traffic = matches!(place, Place::Varvet | Place::Appelbacken);
+        let pages = vec![0; (1 + usize::from(traffic)) * side * side * 4];
+        let linear = device.create_sampler(&SamplerDescriptor {
+            mag_filter: FilterMode::Linear,
+            min_filter: FilterMode::Linear,
+            ..Default::default()
+        });
+        let field = upload(&device, &queue, &scene.site.shore.atlas, &pages);
         let bindings = group(
             &device,
             &program,
             &[
                 (0, view.as_entire_binding()),
+                (4, BindingResource::Sampler(&linear)),
                 (7, BindingResource::TextureView(&field)),
             ],
         );

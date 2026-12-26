@@ -9,7 +9,7 @@ fn capture_diffuse(p:vec3f,n:vec3f,swatch:vec3f) -> vec3f {
     let weight=field_weight(coord.xy)*(1.-smoothstep(0.9,1.,coord.z));
     // Narrow brass fittings reflect the same window-lit walls as the pilot.
     var bounce_light=transport_light(gi,b,n,weight);
-    if indoor {bounce_light=room_light(p,n,bounce_light);}
+    if indoor {bounce_light=room_light(p,n,bounce_light).rgb;}
     let indirect=bounce_light+electric(p+select(0.16,0.07,indoor)*n);
     var radiance_rgb=swatch*(indirect+flight.key.rgb*(sunlight*1.72));
     if indoor {radiance_rgb*=garden_exposure(p);}
@@ -19,9 +19,10 @@ fn capture_diffuse(p:vec3f,n:vec3f,swatch:vec3f) -> vec3f {
 @fragment
 fn capture_surface(s: Surface) -> @location(0) vec4f {
     let base=linear_rgb(s.color.rgb);
-    if place_id()==4. && s.color.w==16. && s.point.z<2. {return vec4f(base*3.7,1.);}
+    let tag=round(s.color.w);
+    if place_id()==4. && tag==16. && s.point.z<2. {return vec4f(base*3.7,1.);}
     let diffuse=capture_diffuse(s.point,normalize(s.normal),base);
-    return vec4f(select(diffuse,mix(diffuse,base*2.7,abs(flight.ambient.w)),s.color.w==2. || s.color.w==16.),1.);
+    return vec4f(select(diffuse,mix(diffuse,base*2.7,abs(flight.ambient.w)),tag==2. || tag==16.),1.);
 }
 
 @fragment

@@ -15,12 +15,14 @@ mod profiles;
 pub(super) mod reflections;
 #[path = "scene_packet.rs"]
 pub(super) mod scene_packet;
+pub(super) mod traffic;
+pub(super) mod weather;
 use wgpu::util::DeviceExt;
 
 const VERTEX: [wgpu::VertexAttribute; 3] =
     wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 6=> Float32x4];
-const INSTANCE: [wgpu::VertexAttribute; 5] = wgpu::vertex_attr_array![
-    2 => Float32x4, 3 => Float32x4, 4 => Float32x4, 5 => Float32x4, 7 => Uint32
+const INSTANCE: [wgpu::VertexAttribute; 6] = wgpu::vertex_attr_array![
+    2 => Float32x4, 3 => Float32x4, 4 => Float32x4, 5 => Unorm16x4, 7 => Uint32, 8 => Uint32
 ];
 
 pub(super) fn layouts() -> [Option<wgpu::VertexBufferLayout<'static>>; 2] {
@@ -60,8 +62,11 @@ impl Vertex {
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct Instance {
     rows: [[f32; 4]; 3],
-    paint: [f32; 4],
+    // 64 bytes instead of 68 including the packed finish. Authoring,
+    // contacts and scene packets keep their original floating-point inputs.
+    paint: [u16; 4],
     id: u32,
+    stock: u32,
 }
 
 impl Instance {
@@ -79,7 +84,7 @@ impl Instance {
         let half = (a.abs() + b.abs() + c.abs()) * 0.5;
         if z - half > level + 4. || z + half < level - 0.9 {
             Dry
-        } else if z - half > level + 0.9 && matches!(self.paint[3], 17. | 26.) {
+        } else if z - half > level + 0.9 && matches!(self.paint[3] / 257, 17 | 26) {
             // Weatherboards above the tide still catch light off the water.
             Caustics
         } else {
@@ -112,13 +117,19 @@ impl Instance {
                 transform.y_axis.to_array(),
                 transform.z_axis.to_array(),
             ],
-            paint,
+            paint: (glam::Vec4::new(paint[0], paint[1], paint[2], paint[3] / 255.)
+                .clamp(glam::Vec4::ZERO, glam::Vec4::ONE)
+                * 65535.)
+                .round()
+                .as_u16vec4()
+                .to_array(),
             id,
+            stock: 0,
         }
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Hash)]
 enum Shape {
     Block,
     Cylinder,
@@ -670,11 +681,13 @@ impl Geometry {
         } else {
             batch.surfaces().filter_map(Surface::panel).collect()
         };
+        let roofs = weather::Roofs::over(&batch, place);
         for (s, id) in batch.surfaces().zip(0_u32..) {
             if s.is_tuft() {
                 continue;
             }
-            let part = s.part(id);
+            let mut part = s.part(id);
+            part.payload.stock = roofs.finish(s, place);
             let layer = water.map_or(Dry, |w| part.payload.exposure(w.level));
             // Both pieces retain the original ID, chart, bounds and LOD.
             // Their disjoint index lists also work in captures and shadows.
@@ -682,7 +695,7 @@ impl Geometry {
                 instances
                     .entry((family(s, Deck), s.shape, Faces::Top))
                     .or_default()
-                    .push(s.part(id));
+                    .push(Part { ..part });
                 Faces::Sides
             } else {
                 Faces::All
@@ -879,6 +892,27 @@ mod tests {
     use glam::camera::rh::view;
 
     #[test]
+    fn one_cache_line_per_instance_keeps_every_authored_finish() {
+        use crate::world::{Place, blueprint::Scene};
+        assert_eq!(size_of::<Instance>(), 64);
+        for place in Place::ALL {
+            let scene = Scene::at(place);
+            for s in scene.batch.surfaces() {
+                let packed = s.part(0).payload.paint;
+                let [r, g, b, tag] = packed.map(|v| f32::from(v) / 65535.);
+                assert_eq!((tag * 255.).round(), s.paint[3]);
+                for (after, before) in [r, g, b].into_iter().zip(s.paint) {
+                    assert!(
+                        (before - after).abs() < 0.000008,
+                        "{place:?}, {:?}, {before} became {after}",
+                        s.shape
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn receiver_classification_tracks_rebakes_and_partial_chart_coverage() {
         let mut part = Instance::new(Vec3::ZERO, Vec3::ONE, Quat::IDENTITY, [0.; 4], 13);
         let mut table = [[0; 24]; 14];
@@ -1039,7 +1073,10 @@ mod tests {
                 let alloc = allocation_counter::measure(|| f.cover(&panels));
                 assert_eq!(alloc.count_total, 0);
                 let [c, d] = f.collect(&parts, &mut storage).unwrap_or_default();
-                assert!(a + b >= c + d && c + d > 0);
+                assert!(
+                    a + b >= c + d && c + d > 0,
+                    "{place:?} {shot} – {a}+{b} before cover, {c}+{d} after"
+                );
                 let grouped = f.collect_clustered(&parts, &clusters, &mut compacted);
                 assert_eq!(grouped, Ok([c, d]), "{place:?} {shot}");
                 assert!(

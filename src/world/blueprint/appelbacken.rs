@@ -104,7 +104,7 @@ fn pad(p: Vec2, center: Vec2, half: Vec2, skirt: f32) -> f32 {
     1. - smooth(d.length() / skirt)
 }
 
-pub(super) fn stream(y: f32) -> f32 {
+pub(in crate::world) fn stream(y: f32) -> f32 {
     let bend = (y * 0.051).sin() * 6.218 + (y * 0.028).sin() * 7.821 + (y * 0.189).sin() * 1.882;
     96. + bend * smooth((y.abs() - 6.) / 24.)
 }
@@ -133,24 +133,120 @@ pub(super) fn ground(x: f32, y: f32) -> f32 {
     mix(bed, z, smooth((d - 9.) / reach))
 }
 
+fn swath(p: Vec2) -> (f32, f32) {
+    let rolls = (p.x * 0.042 + p.y * 0.023).cos();
+    (rolls, rolls * 0.47 + (p.y * 0.07 - p.x * 0.11).sin() * 0.33)
+}
+
+fn lane(from: f32, to: f32, x: f32) -> f32 {
+    smooth((x - from) / 6.) * smooth((to - x) / 9.)
+}
+
+fn lanes(p: Vec2, shoulders: f32) -> [(f32, f32, f32); 4] {
+    let crossing = (p.x * 0.043).sin() * 2.97 * smooth(((p.x - 96.).abs() - 7.) / 22.);
+    let drive_x = -31. + (p.y * 0.069).sin() * 4.9;
+    [
+        (p.y - crossing + shoulders, lane(-109., 172., p.x), 1.),
+        (p.x - drive_x + shoulders, lane(-99., 6., p.y), 1.),
+        (
+            p.y - 54. + 0.86 * (p.x * 0.096).sin() + shoulders,
+            lane(-144., 2., p.x),
+            0.845,
+        ),
+        (
+            p.x + 58. + (p.y * 0.119).sin() * 2.8,
+            lane(-5., 97., p.y),
+            0.753,
+        ),
+    ]
+}
+
+fn shoulders(p: Vec2) -> f32 {
+    (p.x * 0.723 + p.y * 0.41).sin() * 0.177 + (p.y * 1.173 - p.x * 0.312).cos() * 0.137
+}
+
+const HALF_AXLE: f32 = 0.934;
+
+fn near_lane(p: Vec2, margin: f32) -> bool {
+    p.y.abs() < 5. + margin
+        || (p.x + 31.).abs() < 7. + margin
+        || (p.y - 54.).abs() < 3. + margin
+        || (p.x + 58.).abs() < 4.5 + margin
+}
+
+// Suppress shoots that would grow through puddles. Keep the centre strip
+// and the same sixteen occupancy bits as meadow::occupancy.
+pub(in crate::world) fn wheel_clearance(at: Vec2, pitch: f32, mut bits: u32) -> u32 {
+    if !near_lane(at + pitch * 0.5, pitch * 0.5) {
+        return bits;
+    }
+    for i in 0..16u32 {
+        if bits & (1 << i) == 0 {
+            continue;
+        }
+        let p = at + (vec2((i & 3) as f32, (i >> 2) as f32) + 0.5) * (pitch * 0.25);
+        if lanes(p, shoulders(p))
+            .into_iter()
+            .any(|(d, w, _)| w > 0.15 && (d.abs() - HALF_AXLE).abs() < 0.176 + 0.085 * pitch)
+        {
+            bits &= !(1 << i);
+        }
+    }
+    bits
+}
+
+// Signed optical relief. Compacted soil lies below the original surface.
+// Store the lateral offset from a wheel in metres and the signed strength
+// (positive for east-west runs). The sign never depends on camera angle.
+pub(in crate::world) fn wheel_imprint(p: Vec2, river: f32) -> (f32, Vec2) {
+    let profile = |x: f32| {
+        0.019 * (1. - smooth((x - 0.348).abs() / 0.191))
+            - 0.048 * (1. - smooth((x - 0.072) / 0.206))
+    };
+    // Reject whole strips outside the maximum excursion of each lane
+    // before evaluating the six bends and shoulder oscillations.
+    let mut tread = Vec2::ZERO;
+    if near_lane(p, 0.) {
+        let mut h = 0_f32;
+        let mut nearest = 0.67;
+        for (i, (d, w, strength)) in lanes(p, shoulders(p)).into_iter().enumerate() {
+            if w <= 0. {
+                continue;
+            }
+            let offset = d - HALF_AXLE.copysign(d);
+            let z = profile(offset.abs()) * w * strength;
+            if z.abs() > h.abs() {
+                h = z;
+            }
+            if offset.abs() < nearest {
+                nearest = offset.abs();
+                let direction = if i % 2 == 0 { 1. } else { -1. };
+                tread = vec2(offset, direction * w * strength);
+            }
+        }
+        if h != 0. {
+            return (h, tread);
+        }
+    }
+    (
+        fields::tyres(p, river).map_or(0., |(d, gain)| profile(d) * gain),
+        tread,
+    )
+}
+
 fn dirt(p: Vec2) -> f32 {
     if p.x < -165. || p.x > 184. || p.y < -102. || p.y > 103. {
         return 0.;
     }
-    let shoulders =
-        (p.x * 0.723 + p.y * 0.41).sin() * 0.177 + (p.y * 1.173 - p.x * 0.312).cos() * 0.137;
+    let shoulders = shoulders(p);
     let ruts = |distance: f32| {
-        let tyre = (distance.abs() - 0.934).abs();
+        let tyre = (distance.abs() - HALF_AXLE).abs();
         1. - smooth((tyre - 0.241) / (1.472 + 0.67 * shoulders))
     };
-    let lane = |from: f32, to: f32, x: f32| smooth((x - from) / 6.) * smooth((to - x) / 9.);
-    let crossing = (p.x * 0.043).sin() * 2.97 * smooth(((p.x - 96.).abs() - 7.) / 22.);
-    let track = ruts(p.y - crossing + shoulders) * lane(-109., 172., p.x);
-    let drive_x = -31. + (p.y * 0.069).sin() * 4.9;
-    let drive = ruts(p.x - drive_x + shoulders) * lane(-99., 6., p.y);
-    let orchard = ruts(p.y - 54. + 0.86 * (p.x * 0.096).sin() + shoulders) * lane(-144., 2., p.x);
-    let north = ruts(p.x + 58. + (p.y * 0.119).sin() * 2.8) * lane(-5., 97., p.y);
-    let road = track.max(drive).max(0.845 * orchard).max(0.753 * north);
+    let road = lanes(p, shoulders)
+        .into_iter()
+        .map(|(d, w, strength)| ruts(d) * w * strength)
+        .fold(0., f32::max);
     if p.x.abs() > 44. || p.y.abs() > 46. {
         return road;
     }
@@ -171,9 +267,13 @@ fn dirt(p: Vec2) -> f32 {
 }
 
 pub(super) fn biome(x: f32, y: f32) -> [f32; 4] {
+    soil(x, y).0
+}
+
+// Reuse the stand boundary for colour, grass density and forest litter.
+pub(in crate::world) fn soil(x: f32, y: f32) -> ([f32; 4], f32) {
     let p = vec2(x, y);
-    let rolls = (x * 0.042 + y * 0.023).cos();
-    let variation = rolls * 0.47 + (y * 0.07 - x * 0.11).sin() * 0.33;
+    let (rolls, variation) = swath(p);
     // Swaths bend and change width as the tractor follows the ridge. Short
     // patches and dry heads remain in distinct clumps between mowing passes.
     let mowing = (y * 0.87 + x * 0.144 + rolls * 1.711 + variation).cos();
@@ -205,10 +305,11 @@ pub(super) fn biome(x: f32, y: f32) -> [f32; 4] {
         * (1. - mown * 0.627)
         * (0.979 - 0.117 * dry + 0.104 * bur + 0.098 * mowing);
     let plot = fields::surface(p, river, turf.extend(growth.min(1.)), variation, bur);
-    woodland::floor(p, plot, variation, bur)
+    let edge = woodland::edge(p);
+    let earth = woodland::floor(edge, plot, variation, bur)
         .lerp(gravel.extend(0.), worn)
-        .clamp(glam::Vec4::ZERO, glam::Vec4::ONE)
-        .to_array()
+        .clamp(glam::Vec4::ZERO, glam::Vec4::ONE);
+    (earth.to_array(), smooth((edge + 1.2) / 10.))
 }
 
 fn earth(x: f32, y: f32) -> Vec3 {
@@ -229,6 +330,22 @@ fn beam(s: &mut Scene, a: Vec3, b: Vec3, w: f32, paint: Paint) {
 mod tests {
     use super::*;
     use crate::world::blueprint::{Place, Site};
+
+    #[test]
+    fn wheel_prints_clear_the_same_planting_sites_in_both_directions() {
+        // East along the barn and north towards the orchard. The bit
+        // belongs to the centre of slot zero in a two-metre meadow bed.
+        for (p, heading) in [(vec2(0., 0.8), 1.), (vec2(-58., 50.), -1.)] {
+            let (h, wheel) = wheel_imprint(p, stream(p.y));
+            assert!(h < -0.033 && wheel.x.abs() < 0.045, "{p} {h} {wheel}");
+            assert!(wheel.y * heading > 0.7);
+            assert_eq!(wheel_clearance(p - 0.25, 2., 1), 0);
+        }
+        let centre = Vec2::splat(-0.25);
+        assert_eq!(wheel_clearance(centre, 2., 1), 1);
+        assert_eq!(wheel_clearance(centre, 2., 0), 0);
+        assert_eq!(wheel_clearance(vec2(34., 34.), 2., 0xf2ea), 0xf2ea);
+    }
 
     #[test]
     fn yard_loft_veranda_and_creek_form_open_lines() {

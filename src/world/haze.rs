@@ -82,7 +82,14 @@ impl Eye {
         // A short rewind is continuous motion through the same doorway.
         let dt = (view.time - self.last_time).abs();
         let moved = view.eye.distance_squared(self.last);
-        let cut = !self.valid || place != self.place || !(0.0..0.35).contains(&dt) || moved > 100.;
+        // At a fixed time the exposure cannot ease towards a new target.
+        // Treat a change of position as a cut. Reprojection at the same
+        // eye (including roll and subpixel shifts) still reuses the sample.
+        let cut = !self.valid
+            || place != self.place
+            || !(0.0..0.35).contains(&dt)
+            || moved > 100.
+            || (dt == 0. && moved > 0.015);
         // A probe fan measures overhead cover. Pace the queries by movement
         // and time, independently of the monitor's refresh rate.
         if cut || (moved > 0.015 && ((view.time - self.sampled).abs() > 0.045 || moved > 0.81)) {
@@ -142,4 +149,11 @@ fn rewind_adapts_smoothly_at_doorways_but_cuts_on_large_jumps() {
     assert!((0.17..0.18).contains(&eye.adapt(&view, Place::Varvet, course)));
     view.time = 0.5;
     assert_eq!(eye.adapt(&view, Place::Varvet, course), 1.);
+
+    // Every named material shot uses the same timestamp. A gallery cut
+    // under a nearby eave must match opening the shot on its own.
+    view.eye.x = -0.5;
+    let fresh = Eye::default().adapt(&view, Place::Varvet, course);
+    assert_eq!(fresh, 0.);
+    assert_eq!(eye.adapt(&view, Place::Varvet, course), fresh);
 }
