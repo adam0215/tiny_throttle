@@ -87,6 +87,7 @@ impl Calibration {
 #[derive(Default)]
 pub(crate) struct Controls {
     pub orbit: bool,
+    button_keys: [bool; BUTTON_KEYS.len()],
     keys: u16,
     taps: u16,
     flight_keys: u16,
@@ -146,14 +147,18 @@ impl Controls {
                 self.flight_keys &= !(1 << i);
             }
         }
-        if let Some((_, bit)) = BUTTON_KEYS.iter().find(|(k, _)| *k == code) {
-            if down {
-                self.taps |= bit & !self.keys;
-                self.keys |= bit;
-            } else {
-                self.keys &= !bit;
+        // A logical button can have more than one physical binding.
+        let mut held = 0;
+        for (key, (binding, bit)) in self.button_keys.iter_mut().zip(BUTTON_KEYS) {
+            if code == binding {
+                *key = down;
+            }
+            if *key {
+                held |= bit;
             }
         }
+        self.taps |= held & !self.keys;
+        self.keys = held;
     }
 
     pub(crate) fn sample(
@@ -278,6 +283,25 @@ fn stick_direction([lx, ly, rx, ry]: [f32; 4], previous: Option<u16>) -> Option<
 mod tests {
     use super::*;
     use std::time::Instant;
+
+    #[test]
+    fn releasing_one_confirm_key_keeps_the_other_held() {
+        let mut controls = Controls::default();
+        let sample = |c: &mut Controls| c.sample(None, 0, &Calibration::default(), 0., false);
+        for (first, second) in [
+            (Keycode::Return, Keycode::Space),
+            (Keycode::Space, Keycode::Return),
+        ] {
+            controls.key(first, true);
+            assert_eq!(sample(&mut controls).pressed, A);
+            controls.key(second, true);
+            controls.key(first, false);
+            let buttons = sample(&mut controls);
+            assert_eq!((buttons.pressed, buttons.held), (0, A));
+            controls.key(second, false);
+            assert_eq!(sample(&mut controls).held, 0);
+        }
+    }
 
     fn pad(axes: [f32; 4]) -> Option<Pad> {
         Some(Pad {

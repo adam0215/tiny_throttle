@@ -200,7 +200,7 @@ mod tests {
         let bed = course.terrain.ok_or("missing terrain")?;
         let mut count = 0;
         for part in scene.batch.surfaces().filter(|part| {
-            !part.cylinder
+            !part.uses_round_proxy()
                 && part.paint == GRANITE
                 && (7.0..11.).contains(&part.size.x)
                 && part.size.y > 6.

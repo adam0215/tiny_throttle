@@ -41,8 +41,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some("--gallery") => return rehearsal::locations::gallery(),
         Some("--stability") => return rehearsal::stability::run(),
         Some("--sequence") => return rehearsal::stability::sequence::run(),
+        Some("--trailer") => return rehearsal::trailer::run(),
         Some("--review") => return rehearsal::review::run(),
-        Some("--workshop") => return rehearsal::workshop(),
+        Some("--workshop") => return rehearsal::workshop::run(),
         Some("--capture") => return rehearsal::run(false),
         Some("--bake") => return rehearsal::prewarm(),
         Some("--bench") => return rehearsal::run(true),
@@ -51,7 +52,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some("--window-test") => return host::play(true),
         None => return host::play(false),
         Some(_) => {
-            return Err("Use --smoke, --window-test, --gallery [SHOT], --stability [SHOT], --sequence [TRACK], --listen [SHOT], --capture [motion [DRONE]|sticks|wake|reflection|PASS], --workshop [motion|bench|replay], --review FOLDER SECONDS, --bake [quick|final] [AZIMUTH ELEVATION], --profile [PASS], --profile-water SHOT or --bench [PASS]".into());
+            return Err("Use --smoke, --window-test, --gallery [SHOT], --stability [SHOT], --sequence [TRACK], --listen [SHOT|whoop|airflow|doorway|contacts|trailer], --trailer WIDTH DETAIL [radio|-] [full], --capture [motion [DRONE]|sticks|wake|reflection|PASS], --workshop [motion|bench|replay], --review FOLDER SECONDS, --bake [quick|final] [AZIMUTH ELEVATION], --profile [PASS], --profile-water SHOT or --bench [PASS]".into());
         }
     }
     smoke().map_err(Into::into)

@@ -2,7 +2,7 @@
 //! and preserve fractional samples between simulation frames.
 use super::{Mix, Synth};
 use kira::{Frame, command::command_writer_and_reader};
-use std::io::{self, Write};
+use std::io::{self, Seek, Write};
 use std::time::Duration;
 
 const RATE: u32 = 48_000;
@@ -16,13 +16,29 @@ pub struct AudioReport {
 }
 
 pub fn write_audio(path: &str, updates: &[Mix], period: Duration) -> io::Result<AudioReport> {
-    let mut file = io::BufWriter::new(std::fs::File::create(path)?);
-    let response = encode(&mut file, updates, period)?;
-    file.flush()?;
-    Ok(response)
+    write_audio_stream(path, updates.iter().copied().map(Ok), period)
 }
 
-fn encode(output: &mut impl Write, updates: &[Mix], period: Duration) -> io::Result<AudioReport> {
+/// The trailer can send hours of motor speeds. Patch the RIFF length after
+/// the last sample, then publish the complete take in one rename.
+pub fn write_audio_stream(
+    path: &str,
+    updates: impl IntoIterator<Item = io::Result<Mix>>,
+    period: Duration,
+) -> io::Result<AudioReport> {
+    crate::atomic_file::replace(path.as_ref(), |file| {
+        let mut writer = io::BufWriter::new(file);
+        let report = encode(&mut writer, updates, period)?;
+        writer.flush()?;
+        Ok(report)
+    })
+}
+
+fn encode(
+    output: &mut (impl Write + Seek),
+    updates: impl IntoIterator<Item = io::Result<Mix>>,
+    period: Duration,
+) -> io::Result<AudioReport> {
     let frames = |n: usize| {
         u32::try_from(
             period
@@ -33,26 +49,18 @@ fn encode(output: &mut impl Write, updates: &[Mix], period: Duration) -> io::Res
         )
         .unwrap_or(u32::MAX)
     };
-    let count = frames(updates.len());
-    let payload = count
-        .checked_mul(STRIDE)
-        .filter(|n| *n <= u32::MAX - 36)
-        .ok_or_else(|| io::Error::other("Audio proof exceeds the RIFF size limit"))?;
-    output.write_all(b"RIFF")?;
-    output.write_all(&(36 + payload).to_le_bytes())?;
-    output.write_all(b"WAVEfmt \x10\0\0\0\x01\0\x02\0")?;
-    output.write_all(&RATE.to_le_bytes())?;
-    output.write_all(&(RATE * STRIDE).to_le_bytes())?;
-    output.write_all(b"\x04\0\x10\0data")?;
-    output.write_all(&payload.to_le_bytes())?;
+    output.write_all(&[0; 44])?;
 
     let (mut send, input) = command_writer_and_reader();
     let mut synth = Synth::new(input);
     let mut out = [Frame::ZERO; 512];
     let mut report = AudioReport::default();
-    for (index, update) in updates.iter().enumerate() {
-        send.write(*update);
+    for (index, update) in updates.into_iter().enumerate() {
+        send.write(update?);
         let end = frames(index + 1);
+        if end > (u32::MAX - 36) / STRIDE {
+            return Err(io::Error::other("Audio proof exceeds the RIFF size limit"));
+        }
         while report.frames < end {
             let n = (end - report.frames).min(512);
             let block = out.split_at_mut(n as usize).0;
@@ -75,6 +83,16 @@ fn encode(output: &mut impl Write, updates: &[Mix], period: Duration) -> io::Res
             report.frames += n;
         }
     }
+    output.rewind()?;
+    let payload = report.frames * STRIDE;
+    output.write_all(b"RIFF")?;
+    output.write_all(&(36 + payload).to_le_bytes())?;
+    output.write_all(b"WAVEfmt \x10\0\0\0\x01\0\x02\0")?;
+    output.write_all(&RATE.to_le_bytes())?;
+    output.write_all(&(RATE * STRIDE).to_le_bytes())?;
+    output.write_all(b"\x04\0\x10\0data")?;
+    output.write_all(&payload.to_le_bytes())?;
+
     report.rms = report
         .rms
         .map(|sum| (sum / report.frames.max(1) as f32).sqrt());
@@ -85,14 +103,39 @@ fn encode(output: &mut impl Write, updates: &[Mix], period: Duration) -> io::Res
 mod tests {
     use super::*;
     use crate::{Ambient, ContactSound, Finish, Reflection, SoundField};
+    use std::fs;
+
+    #[test]
+    fn interrupted_stream_keeps_the_previous_take() -> io::Result<()> {
+        let root = std::env::temp_dir().join(format!("frottle-wav-{}", std::process::id()));
+        fs::create_dir(&root)?;
+        let path = root.join("take.wav");
+        fs::write(&path, "original")?;
+        let input = [Ok(Mix::default()), Err(io::Error::other("missing row"))];
+        let result = write_audio_stream(&path.to_string_lossy(), input, Duration::from_millis(100));
+        assert!(result.is_err_and(|e| e.to_string() == "missing row"));
+        assert_eq!(fs::read(&path)?, b"original");
+        assert_eq!(fs::read_dir(&root)?.count(), 1);
+        fs::remove_dir_all(root)
+    }
+
     #[test]
     fn wave_capture_retains_subsample_clock_stereo_and_silence() -> io::Result<()> {
         let mut field = SoundField::default();
         field.set(Ambient::Stream, [0.65, 0.12]);
         let mut input = [Mix::default().with_field(field); 70];
         input.split_at_mut(56).1.fill(Mix::default());
-        let mut bytes = Vec::new();
-        let stats = encode(&mut bytes, &input, Duration::from_micros(14_286))?;
+        let mut wav = io::Cursor::new(Vec::new());
+        let stats = encode(
+            &mut wav,
+            input.into_iter().map(Ok),
+            Duration::from_micros(14_286),
+        )?;
+        let bytes = wav.into_inner();
+        assert_eq!(
+            bytes.get(40..44),
+            Some((stats.frames * STRIDE).to_le_bytes().as_slice())
+        );
         assert_eq!(stats.frames, 48_000);
         assert!(stats.peak > 0. && stats.rms[0] > stats.rms[1] * 4.);
         assert!(bytes.starts_with(b"RIFF"));
@@ -150,7 +193,11 @@ mod tests {
                     friction: 1.,
                 })
         });
-        let report = encode(&mut io::sink(), &input, Duration::from_millis(16))?;
+        let report = encode(
+            &mut io::Cursor::new(Vec::new()),
+            input.into_iter().map(Ok),
+            Duration::from_millis(16),
+        )?;
         assert!(report.peak < 1.);
         Ok(())
     }

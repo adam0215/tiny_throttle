@@ -28,21 +28,7 @@ pub(super) fn render(args: &str) -> Result<(), Error> {
     let mut world = World::new(&device, &queue, format, width, height);
     let mut stats = crate::inspector::Inspector::default();
     stats.sync(&mut world, &device, &queue, false, &mut preview);
-    let image = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("Studio proof"),
-        size: wgpu::Extent3d {
-            width,
-            height,
-            depth_or_array_layers: 1,
-        },
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-        view_formats: &[],
-        texture_binding_view_dimension: None,
-    });
+    let image = tiny_throttle::readback::target(&device, format, [width, height]);
     let mut encoder = device.create_command_encoder(&Default::default());
     let panel_width = if inspector {
         crate::panel::WIDTH * 1.5
@@ -109,21 +95,7 @@ fn failed_shader_edit_preserves_pixels_and_accepts_repair() -> Result<(), Error>
     let mut inspector = crate::inspector::Inspector::default();
     inspector.sync(&mut world, &device, &queue, false, &mut p);
     let count = world.course().parts.len();
-    let image = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("Shader reload regression"),
-        size: wgpu::Extent3d {
-            width: 320,
-            height: 192,
-            depth_or_array_layers: 1,
-        },
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-        view_formats: &[],
-        texture_binding_view_dimension: None,
-    });
+    let image = tiny_throttle::readback::target(&device, format, [320, 192]);
     let view = p.view([320., 192.]);
     let pixels = |world: &World| {
         let mut encoder = device.create_command_encoder(&Default::default());

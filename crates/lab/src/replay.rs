@@ -249,154 +249,102 @@ impl Expected {
             return Err("expected a nonnegative finite tolerance".into());
         }
         let mut checked = false;
-        if self.body_rates_dps.is_some()
-            || self.rpm.is_some()
-            || self.airflow.is_some()
-            || self.wind_mps.is_some()
-            || self.airspeed_mps.is_some()
-            || self.voltage_v.is_some()
-            || self.current_a.is_some()
-            || self.rotor_loss.is_some()
-            || self.motor_load.is_some()
-            || self.crashed.is_some()
-            || self.peak_impact_mps.is_some()
-            || self.water_impact_mps.is_some()
-            || self.height_agl_m.is_some()
-            || self.clearance.is_some()
-        {
-            let craft = quad.ok_or("quad expectations require a quad setup")?;
-            let course = course.at_time(craft.elapsed_s());
+        let mut compare = |field: &str,
+                           expected: &[f32],
+                           actual: &[f32],
+                           range: std::ops::RangeInclusive<f32>|
+         -> Result<()> {
             checked = true;
-            for (field, expected, actual) in [
-                ("airspeed_mps", self.airspeed_mps, craft.airspeed_mps()),
-                ("voltage_v", self.voltage_v, craft.voltage_v()),
-                ("current_a", self.current_a, craft.current_a()),
-            ] {
-                if let Some(value) = expected
-                    && (value < 0.
-                        || !actual.is_finite()
-                        || (actual - value).abs() > self.tolerance)
-                {
-                    return Err(
-                        format!("tick {tick}, {field}: expected {value}, got {actual}").into(),
-                    );
-                }
-            }
-            for (field, expected, actual) in [
-                ("motor_load", self.motor_load, craft.motor_load()),
-                ("rotor_loss", self.rotor_loss, craft.rotor_loss()),
-            ] {
-                if let Some(expected) = expected
-                    && !actual
-                        .into_iter()
-                        .zip(expected)
-                        .all(|(a, b)| (0. ..=1.).contains(&b) && (a - b).abs() <= self.tolerance)
-                {
-                    return Err(format!(
-                        "tick {tick}: expected {field} {expected:?}, got {actual:?}"
-                    )
-                    .into());
-                }
-            }
-            if let Some(expected) = self.height_agl_m {
-                let gap = course.height(body.position_m());
-                if expected < 0. || (gap - expected).abs() > self.tolerance {
-                    return Err(
-                        format!("tick {tick}: expected height {expected}, got {gap}").into(),
-                    );
-                }
-            }
-            if let Some(ray) = &self.clearance {
-                let actual = ray.measure(body.position_m(), course)?;
-                if (actual - ray.free_fraction).abs() > self.tolerance {
-                    return Err(format!(
-                        "tick {tick}: expected free fraction {}, got {actual}",
-                        ray.free_fraction
-                    )
-                    .into());
-                }
-            }
-            if let Some(expected) = self.airflow
-                && !craft
-                    .airflow()
-                    .into_iter()
-                    .zip(expected)
-                    .all(|(a, b)| (0. ..=1.).contains(&b) && (a - b).abs() <= self.tolerance)
+            if expected.len() != actual.len()
+                || !expected.iter().zip(actual).all(|(&want, &got)| {
+                    range.contains(&want) && got.is_finite() && (want - got).abs() <= self.tolerance
+                })
             {
                 return Err(format!(
-                    "tick {tick}: expected airflow {expected:?}, got {:?}",
-                    craft.airflow()
+                    "tick {tick}, {field}: expected {expected:?} ± {}, got {actual:?}",
+                    self.tolerance
                 )
                 .into());
             }
-            if let Some(expected) = self.rpm
-                && !craft
-                    .rpm()
-                    .into_iter()
-                    .zip(expected)
-                    .all(|(a, b)| (a - b).abs() <= self.tolerance)
-            {
-                return Err(format!(
-                    "tick {tick}: expected rpm {expected:?}, got {:?}",
-                    craft.rpm()
-                )
-                .into());
-            }
-            if let Some(expected) = self.crashed
-                && craft.crashed() != expected
-            {
-                return Err(format!(
-                    "tick {tick}: expected crashed={expected}, got {}",
-                    craft.crashed()
-                )
-                .into());
-            }
-            if let Some(expected) = self.peak_impact_mps
-                && (peak - expected).abs() > self.tolerance
-            {
-                return Err(
-                    format!("tick {tick}: expected peak impact {expected}, got {peak}").into(),
-                );
-            }
-            if let Some(expected) = self.water_impact_mps
-                && (craft.water_impact_mps() - expected).abs() > self.tolerance
-            {
-                return Err(format!(
-                    "tick {tick}: expected water impact {expected}, got {}",
-                    craft.water_impact_mps()
-                )
-                .into());
-            }
-        }
+            Ok(())
+        };
+
+        // Only a requested channel needs a measurement. A missing quad has
+        // no wind, RPM or impact observations to compare against.
+        const NEED_QUAD: &str = "quad expectations require a quad setup";
+        let craft = quad.ok_or(NEED_QUAD);
         for (field, expected, actual) in [
-            ("position_m", self.position_m, body.position_m()),
-            (
-                "wind_mps",
-                self.wind_mps,
-                quad.map_or([0.; 3], Quad::wind_mps),
-            ),
-            ("velocity_mps", self.velocity_mps, body.velocity_mps()),
-            ("up", self.up, body.up()),
-            ("forward", self.forward, body.forward()),
+            ("position_m", self.position_m, Some(body.position_m())),
+            ("velocity_mps", self.velocity_mps, Some(body.velocity_mps())),
+            ("up", self.up, Some(body.up())),
+            ("forward", self.forward, Some(body.forward())),
+            ("wind_mps", self.wind_mps, quad.map(Quad::wind_mps)),
             (
                 "body_rates_dps",
                 self.body_rates_dps,
-                quad.map_or([0.; 3], Quad::body_rates_dps),
+                quad.map(Quad::body_rates_dps),
             ),
         ] {
             if let Some(target) = expected {
-                checked = true;
-                if !actual
-                    .into_iter()
-                    .zip(target)
-                    .all(|(a, b)| (a - b).abs() <= self.tolerance)
-                {
-                    return Err(format!(
-                        "tick {tick}, {field}: expected {target:?} ± {}, got {actual:?}",
-                        self.tolerance
-                    )
-                    .into());
-                }
+                compare(
+                    field,
+                    &target,
+                    &actual.ok_or(NEED_QUAD)?,
+                    f32::MIN..=f32::MAX,
+                )?;
+            }
+        }
+        for (field, expected, actual) in [
+            (
+                "airspeed_mps",
+                self.airspeed_mps,
+                quad.map(Quad::airspeed_mps),
+            ),
+            ("voltage_v", self.voltage_v, quad.map(Quad::voltage_v)),
+            ("current_a", self.current_a, quad.map(Quad::current_a)),
+            ("peak_impact_mps", self.peak_impact_mps, quad.map(|_| peak)),
+            (
+                "water_impact_mps",
+                self.water_impact_mps,
+                quad.map(Quad::water_impact_mps),
+            ),
+        ] {
+            if let Some(target) = expected {
+                compare(
+                    field,
+                    &[target],
+                    &[actual.ok_or(NEED_QUAD)?],
+                    0. ..=f32::MAX,
+                )?;
+            }
+        }
+        if let Some(target) = self.rpm {
+            compare("rpm", &target, &craft?.rpm(), 0. ..=f32::MAX)?;
+        }
+        if let Some(target) = self.motor_load {
+            compare("motor_load", &target, &craft?.motor_load(), 0. ..=1.)?;
+        }
+        if let Some(target) = self.rotor_loss {
+            compare("rotor_loss", &target, &craft?.rotor_loss(), 0. ..=1.)?;
+        }
+        if let Some(target) = self.airflow {
+            compare("airflow", &target, &craft?.airflow(), 0. ..=1.)?;
+        }
+        if let Some(height) = self.height_agl_m {
+            let gap = course.at_time(craft?.elapsed_s()).height(body.position_m());
+            compare("height_agl_m", &[height], &[gap], 0. ..=f32::MAX)?;
+        }
+        if let Some(ray) = &self.clearance {
+            let actual = ray.measure(body.position_m(), course.at_time(craft?.elapsed_s()))?;
+            compare("clearance", &[ray.free_fraction], &[actual], 0. ..=1.)?;
+        }
+        if let Some(expected) = self.crashed {
+            checked = true;
+            let actual = craft?.crashed();
+            if actual != expected {
+                return Err(
+                    format!("tick {tick}: expected crashed={expected}, got {actual}").into(),
+                );
             }
         }
         if let Some(view) = &self.view {
@@ -602,4 +550,47 @@ pub(super) fn run(bytes: &[u8], trace: bool) -> Result<()> {
         "orientation_xyzw":body.orientation_xyzw(), (key):data});
     println!("{summary}");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn replay(expect: serde_json::Value, quad: bool) -> Result<()> {
+        let scenario = json!({
+            "name": "validation", "position_m": [0,0,10],
+            "quad": quad.then(|| json!({})),
+            "segments": [{"ticks": 1, "throttle": 0, "expect": expect}]
+        });
+        run(&serde_json::to_vec(&scenario)?, false)
+    }
+
+    #[test]
+    fn rejects_empty_or_malformed_observations() {
+        for expect in [
+            json!({}),
+            json!({"tolerance": 1}),
+            json!({"position_m": [0,0,10], "tolerance": -1}),
+            json!({"position_m": [0,0]}),
+            json!({"velocity_mps": [0,0,0,0]}),
+            json!({"wind_mps": [0,0,0]}),
+            json!({"crashed": false}),
+            json!({"peak_impact_mps": 0}),
+            json!({"height_agl_m": 10}),
+        ] {
+            assert!(replay(expect.clone(), false).is_err(), "{expect}");
+        }
+    }
+
+    #[test]
+    fn a_large_tolerance_cannot_make_an_impossible_measurement_valid() {
+        for expect in [
+            json!({"rpm": [-1,0,0,0], "tolerance": 100000}),
+            json!({"water_impact_mps": -1, "tolerance": 2}),
+            json!({"airflow": [0,1.1], "tolerance": 2}),
+            json!({"motor_load": [-1,0,0,0], "tolerance": 2}),
+        ] {
+            assert!(replay(expect.clone(), true).is_err(), "{expect}");
+        }
+    }
 }

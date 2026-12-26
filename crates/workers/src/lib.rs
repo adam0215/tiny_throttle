@@ -2,13 +2,14 @@
 //! Publish the latest complete sample instead of queueing obsolete control input.
 
 pub mod assets;
+mod atomic_file;
 pub mod bake;
 #[cfg(feature = "native")]
 mod devices;
 #[cfg(feature = "native")]
 pub use devices::{
     Ambient, AudioMix, AudioReport, ContactSound, ControllerOwner, Devices, Finish, Pad,
-    Reflection, SoundField, write_audio,
+    Reflection, SoundField, write_audio, write_audio_stream,
 };
 
 use std::sync::atomic::{AtomicU64, Ordering};

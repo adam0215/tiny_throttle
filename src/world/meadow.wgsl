@@ -26,7 +26,7 @@ fn reed(i:Planting,v:u32)->Sward{
     let root=vec3f(i.bed.xy,i.height.x);
     let gap=root-flight.eye_showcase.xyz;
     let lens=vec3f(flight.vp[0].y,flight.vp[1].y,flight.vp[2].y);
-    let d2=dot(gap,gap)/max(0.012,dot(lens,lens));
+    let d2=dot(gap,gap)/max(0.012,dot(lens,lens)*select(1.,9.,flight.selected.y!=0u));
     let fade=1.-smoothstep(20.*20.,38.*38.,d2);
     let jet=rotor_jet(root);
     let wash=jet.z*(1.-smoothstep(0.13,0.82,length(jet.xy)))*jet.xy;
@@ -185,7 +185,7 @@ fn meadow(i:Planting,@builtin(vertex_index) v:u32)->Sward{
     if (i.bits.x&0x80000000u)!=0u && root.z<mean_level()+0.055 {return empty;}
     let here=root-flight.eye_showcase.xyz;
     let y=vec3f(flight.vp[0].y,flight.vp[1].y,flight.vp[2].y);
-    let projected=dot(here,here)/max(dot(y,y),0.012);
+    let projected=dot(here,here)/max(dot(y,y)*select(1.,9.,flight.selected.y!=0u),0.012);
     let reach_m=select(39.,79.,crop_bed);
     let limit=select(reach_m,select(15.6,12.7,group>=16u),fine);
     let extent=select(limit,4.52,individual)*(0.778+0.222*r.z);

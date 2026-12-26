@@ -1,6 +1,6 @@
 //! Reconstruct one recorded camera without running the flight controller.
 //! Report the menu separately so the artwork remains unobstructed.
-use super::{Error, FORMAT, HEIGHT, Place, Renderer, TimeOfDay, WIDTH, image_target};
+use super::{Error, FORMAT, HEIGHT, Place, Renderer, TimeOfDay, WIDTH};
 use crate::{
     notes::{Frame, Scene},
     world::View,
@@ -58,7 +58,7 @@ pub(crate) fn run() -> Result<(), Error> {
             .map(|v| (f64::from(v) * fit).round().max(1.) as u32)
     };
     let (r, world) = Renderer::offscreen(&adapter, FORMAT, size, lighting)?;
-    let target = image_target(&r.device, size[0], size[1]);
+    let target = tiny_throttle::readback::target(&r.device, FORMAT, size);
     let view = target.create_view(&Default::default());
     let mut encoder = r.device.create_command_encoder(&Default::default());
     match frame.scene {

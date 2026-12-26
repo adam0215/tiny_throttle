@@ -98,16 +98,6 @@ impl Painted {
             size: self.pose.size.into(),
             rotation: Quat::from_array(self.pose.rotation),
             paint: self.paint,
-            cylinder: matches!(
-                shape,
-                Shape::Cylinder
-                    | Shape::Crown
-                    | Shape::Leaves(_)
-                    | Shape::Needles
-                    | Shape::Bough
-                    | Shape::Hex
-                    | Shape::Imported(..)
-            ),
             shape,
         })
     }

@@ -7,7 +7,7 @@ Read [environment principles](../../environments.md) for composition. Keep autho
 - Start in `blueprint/{varvet,appelbacken,skaret,koket}.rs` or `blueprint.rs` for the training course. `places.rs` connects `Place` to launches, shots, probes, lighting, water and the playable `Site`.
 - Use metres, full extents, +X forward, +Y left and +Z up. `Scene::solid`, `obb`, `pillar` and `limb` pair shapes with contacts. `Scene::group` transforms the whole assembly. Reserve `trim` and direct batch calls for details a drone can brush through.
 - Author elevation in `ground` and turf colour and density in `biome`. Anchor props with `Place::footing` at their final XY to match flight triangles between grid points. Keep `Place::pitch` in metres across flight, shore and terrain. `land.rs` draws that grid, `land/drainage.rs` traces runoff, `terrain.rs` extends the horizon and `meadow.rs` places ground cover.
-- Follow the [glTF guide](../../art/README.md) for mesh generation, proxy naming and baking. Append packs to `mesh/asset.rs` without reordering saved IDs. Run `scripts/check-models`. For new primitive shapes, update `mesh/profiles.rs` and `scene_packet.rs` together.
+- Follow the [glTF guide](../../art/README.md) for mesh generation, proxy naming and baking. Append packs to `mesh/asset.rs` without reordering saved IDs. Run `scripts/check-models`. For new primitive shapes, update `mesh/surface.rs`, `mesh/profiles.rs` and `scene_packet.rs` together.
 - Use [planting](blueprint/planting.rs) for fruit trees. Supply the actual soil height under each root and windfall. Keep foliage detail independent of route placement.
 
 ## Render and bake
@@ -18,7 +18,7 @@ Read [environment principles](../../environments.md) for composition. Keep autho
 - Use tag 15 for reflective windows on sealed buildings. Tag 29 draws transparent panes after opaque geometry. Build a real interior, frame and separate contact for closed glass.
 - `water/shore.rs` prepares the shoreline. `water.rs` generates the shader spectrum from `WaterField` in [flight](../../crates/flight/src/water.rs). Change physical waves there. Keep displacement, phase and refraction aligned with `water.wgsl`. Check low passes and water contacts together.
 - `settings.rs` supplies defaults. `bake_data.rs` caches stages independently. Bump affected keys and verify downstream invalidation. Match probe grids and refined bricks to `transport.wgsl`. Use `environment.rs` for static probes and `mesh/reflections.rs` for planar silhouettes.
-- Register shaders in `shader_files!` in [world.rs](../world.rs). Match Rust `Uniforms` to WGSL `Flight` and bindings in `lighting.rs`. Camera depth is reversed. Shadow depth is conventional.
+- Register shaders in `shader_files!` in [world.rs](../world.rs). [Pipelines](pipelines.rs) selects shader variants and depth conventions. [Drawing](draw.rs) prepares the camera data and encodes the passes. Match Rust `Uniforms` to WGSL `Flight` and bindings in `lighting.rs`. Camera depth is reversed. Shadow depth is conventional.
 
 ## Verify the change
 

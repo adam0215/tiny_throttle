@@ -175,21 +175,7 @@ fn run() -> Result<(), Error> {
         };
 
         if let Some(reply) = capture {
-            let image = device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("Studio capture"),
-                size: wgpu::Extent3d {
-                    width,
-                    height,
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: config.format,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-                view_formats: &[],
-                texture_binding_view_dimension: None,
-            });
+            let image = tiny_throttle::readback::target(&device, config.format, [width, height]);
             draw(&image);
             let path = "target/studio.png";
             let result = tiny_throttle::readback::rgba(&instance, &device, &queue, &image)

@@ -253,7 +253,7 @@ fn prepare_fields(
         contacts.write(bytemuck::bytes_of(&s.center.to_array()));
         contacts.write(bytemuck::bytes_of(&s.size.to_array()));
         contacts.write(bytemuck::bytes_of(&s.rotation.to_array()));
-        contacts.write_u8(u8::from(s.cylinder));
+        contacts.write_u8(u8::from(s.uses_round_proxy()));
     }
 
     // Geometry changes invalidate all stages. Material edits and sun changes

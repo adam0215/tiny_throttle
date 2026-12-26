@@ -29,6 +29,7 @@ pub struct Frustum {
     planes: [[f32; 4]; 6],
     eye: [f32; 3],
     zoom_squared: f32,
+    full_detail: bool,
     screen: occlusion::Screen,
 }
 
@@ -91,8 +92,19 @@ impl Frustum {
             ],
             eye,
             screen: occlusion::Screen::default(),
+            full_detail: false,
             zoom_squared: a * a + b * b + c * c,
         }
+    }
+
+    /// Extend mesh and ground cover detail without changing the clip planes.
+    pub fn extend_detail(&mut self, scale: f32) {
+        self.zoom_squared *= scale * scale;
+    }
+
+    /// Keep the nearest profile at any distance, retaining planes and blockers.
+    pub fn set_full_detail(&mut self, enabled: bool) {
+        self.full_detail = enabled;
     }
 
     pub fn intersects(&self, bounds: Bounds) -> bool {
@@ -118,6 +130,9 @@ impl Frustum {
     }
 
     fn distance_squared(&self, bounds: Bounds) -> f32 {
+        if self.full_detail {
+            return 0.;
+        }
         // Distance to the closest point avoids downgrading a long nearby beam.
         self.eye
             .into_iter()
@@ -314,6 +329,21 @@ mod tests {
     }
 
     #[test]
+    fn full_detail_preserves_clipping_and_skips_mesh_retirement() {
+        let mut f = camera();
+        let parts = [8., -3.].map(|x| Part {
+            bounds: Bounds::around([x, 0., 0.], 0.2).unwrap_or_else(|| unreachable!()),
+            detail_m: 0.5,
+            limit_m: 1.,
+            payload: 1u32,
+        });
+        let mut out = [0; 2];
+        assert_eq!(f.collect(&parts, &mut out), Ok([0, 0]));
+        f.set_full_detail(true);
+        assert_eq!(f.collect(&parts, &mut out), Ok([1, 0]));
+    }
+
+    #[test]
     fn secondary_view_merges_runs_and_clips_the_final_partial_cluster() {
         let nodes = [true, true, false, false, true].map(|inside| Cluster {
             bounds: Bounds::around([if inside { 4. } else { -4. }, 0., 0.], 0.5)
@@ -427,6 +457,10 @@ mod tests {
         assert_eq!(f.collect(&source, &mut out)?, [1, 2]);
         assert_eq!(out.as_slice().first_chunk::<3>(), Some(&[2., 6., 7.]));
         assert_eq!(f.collect(&source, &mut []), Err(CapacityExceeded));
+
+        let mut extended = f;
+        extended.extend_detail(2.5);
+        assert_eq!(extended.collect(&source, &mut out)?, [3, 1]);
         Ok(())
     }
 }

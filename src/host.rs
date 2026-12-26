@@ -1,9 +1,9 @@
 //! All window and Metal work runs on the macOS main thread.
+mod events;
 mod pacing;
 
 use crate::{
     Error,
-    controls::Controls,
     hud::Hud,
     menu::Settings,
     metrics::Metrics,
@@ -11,11 +11,6 @@ use crate::{
     world::{StudioSettings, View, Workshop, World},
 };
 use frottle_workers::{Devices, Store, bake};
-use sdl3::{
-    event::{Event, WindowEvent},
-    keyboard::Keycode,
-    mouse::MouseButton,
-};
 use std::time::{Duration, Instant};
 use tiny_throttle::surface;
 
@@ -245,13 +240,9 @@ pub(super) fn play(test: bool) -> Result<(), Error> {
         renderer.hud.workshop_labels(settings)?;
     }
     let mut entered = None;
-    let mut controls = Controls::default();
-    let mut fullscreen = false;
+    let mut state = events::WindowState::new();
     let mut connected = false;
     let mut controller_owner = None;
-    let mut focused = true;
-    let mut dirty = true;
-    let mut dragging = false;
     let mut clock_edit = None;
     let mut resumed = false;
     let mut previous = Instant::now();
@@ -262,122 +253,33 @@ pub(super) fn play(test: bool) -> Result<(), Error> {
     let mut pacing = pacing::Pacing::default();
     let adaptive = std::env::var_os("TT_PACING").as_deref() != Some("0".as_ref());
 
-    'game: loop {
+    loop {
         // Between frames, before reading events or sampling either device.
         // No drawable is held and the previous submission can keep running.
-        if focused && loading.is_none() && (session.menu.is_none() || entered.is_some()) {
+        if state.focused && loading.is_none() && (session.menu.is_none() || entered.is_some()) {
             let delay = pacing.remaining_ms(previous.elapsed());
             if delay > 0 {
                 sdl3::timer::delay(delay);
             }
         }
         let old = session.settings;
-        let mut click = 0;
-        let mut slider_x = None;
-        for event in events.poll_iter() {
-            #[expect(
-                clippy::wildcard_enum_match_arm,
-                reason = "Ignore unrelated SDL event families such as touch, pen and file drop"
-            )]
-            match event {
-                Event::Quit { .. }
-                | Event::Window {
-                    win_event: WindowEvent::CloseRequested,
-                    ..
-                } => break 'game,
-                Event::Window {
-                    win_event: WindowEvent::FocusLost | WindowEvent::Minimized,
-                    ..
-                } => {
-                    focused = false;
-                    dragging = false;
-                    slider_x = None;
-                    click = 0;
-                    controls.reset();
-                    session.pause(None);
-                    devices.silence();
-                    dirty = true;
-                }
-                Event::Window {
-                    win_event: WindowEvent::FocusGained,
-                    ..
-                } => {
-                    focused = true;
-                    dirty = true;
-                }
-                Event::Window {
-                    win_event: WindowEvent::LeaveFullscreen,
-                    ..
-                } => {
-                    fullscreen = false;
-                    session.settings.fullscreen = false;
-                    dirty = true;
-                }
-                Event::Window {
-                    win_event: WindowEvent::EnterFullscreen,
-                    ..
-                } => {
-                    fullscreen = true;
-                    session.settings.fullscreen = true;
-                    dirty = true;
-                }
-                Event::Window { .. } => dirty = true,
-                Event::MouseButtonDown {
-                    mouse_btn: MouseButton::Left,
-                    x,
-                    y,
-                    ..
-                } if focused && loading.is_none() && !test => {
-                    if let Some(menu) = &mut session.menu {
-                        let point = Hud::pointer(window.size(), x, y);
-                        (dragging, click) = menu.press(&session.settings, point);
-                        slider_x = dragging.then_some(point[0]);
-                        dirty = true;
-                    }
-                }
-                Event::MouseMotion { x, y, .. } if dragging => {
-                    slider_x = Some(Hud::pointer(window.size(), x, y)[0]);
-                    dirty = true;
-                }
-                Event::MouseButtonUp {
-                    mouse_btn: MouseButton::Left,
-                    x,
-                    y,
-                    ..
-                } if dragging => {
-                    dragging = false;
-                    slider_x = Some(Hud::pointer(window.size(), x, y)[0]);
-                    dirty = true;
-                }
-                Event::KeyDown {
-                    keycode: Some(k),
-                    repeat: false,
-                    ..
-                } if focused => {
-                    if k == Keycode::M && session.recording.active() {
-                        session.recording.toggle_mic();
-                        dirty = true;
-                    } else if k == Keycode::F {
-                        session.settings.fullscreen = !session.settings.fullscreen;
-                        dirty = true;
-                    } else {
-                        controls.key(k, true);
-                    }
-                }
-                Event::KeyUp {
-                    keycode: Some(k), ..
-                } => controls.key(k, false),
-                _ => {}
-            }
-        }
+        let Some(pointer) = state.poll(
+            events.poll_iter(),
+            &window,
+            &mut session,
+            &devices,
+            loading.is_none() && !test,
+        ) else {
+            break;
+        };
         session.recording.poll();
         // The title is rasterized once. Animate only three small sprites.
         // Keep pumping Cocoa events. Never integrate time spent loading.
         if let Some(task) = loading.take() {
             if !task.ready() || workshop.as_ref().is_some_and(|job| !job.ready()) {
                 loading = Some(task);
-                if focused
-                    && (dirty || previous.elapsed() >= Duration::from_millis(66))
+                if state.focused
+                    && (state.dirty || previous.elapsed() >= Duration::from_millis(66))
                     && let Some(output) =
                         acquire(&mut surface, &instance, &window, &renderer.device, &config)?
                 {
@@ -387,7 +289,7 @@ pub(super) fn play(test: bool) -> Result<(), Error> {
                         &session,
                     );
                     renderer.queue.present(output);
-                    dirty = false;
+                    state.dirty = false;
                     previous = Instant::now();
                 }
                 sdl3::timer::delay(6);
@@ -402,11 +304,11 @@ pub(super) fn play(test: bool) -> Result<(), Error> {
             active = Some(world);
             renderer.metrics = Metrics::default();
             pacing = pacing::Pacing::default();
-            controls.reset();
+            state.controls.reset();
             previous = Instant::now();
             start = previous;
             last_input = previous;
-            dirty = true;
+            state.dirty = true;
             let _ = devices.presses();
         }
         let world = active.as_mut().ok_or("World failed to load")?;
@@ -414,12 +316,12 @@ pub(super) fn play(test: bool) -> Result<(), Error> {
         let owner = devices.controller_owner();
         if controller_owner != owner {
             controller_owner = owner;
-            dirty = true;
+            state.dirty = true;
         }
         let mut presses = devices.presses();
         if connected != pad.is_some() {
             connected = pad.is_some();
-            controls.reset();
+            state.controls.reset();
             presses = 0;
             if !test && (!connected || session.menu.is_none()) {
                 devices.silence();
@@ -433,7 +335,7 @@ pub(super) fn play(test: bool) -> Result<(), Error> {
             {
                 menu.message = None;
             }
-            dirty = true;
+            state.dirty = true;
         }
         if let Some(db) = &mut store {
             db.flush();
@@ -442,24 +344,24 @@ pub(super) fn play(test: bool) -> Result<(), Error> {
             let status = session.recording.status();
             if menu.recording != status {
                 menu.recording = status;
-                dirty = true;
+                state.dirty = true;
             }
         }
         let paused = session.menu.is_some();
-        controls.orbit = session
+        state.controls.orbit = session
             .menu
             .as_ref()
             .is_some_and(|m| m.page == crate::menu::Page::Drones);
         let now = Instant::now();
-        let mut buttons = controls.sample(
+        let mut buttons = state.controls.sample(
             pad,
             presses,
             &session.settings.calibration,
             (now - last_input).as_secs_f32(),
-            paused && focused,
+            paused && state.focused,
         );
         last_input = now;
-        if !focused {
+        if !state.focused {
             buttons = Default::default();
         }
         if test {
@@ -476,16 +378,16 @@ pub(super) fn play(test: bool) -> Result<(), Error> {
                 session.menu.as_ref(),
             );
         }
-        buttons.pressed |= click;
+        buttons.pressed |= pointer.click;
         if buttons.pressed != 0 {
-            dragging = false;
+            state.dragging = false;
         }
         let due = clock_edit.is_some_and(|at: Instant| now >= at);
-        let moving = entered.is_some() && focused;
-        let redraw_menu = dirty || buttons.pressed != 0 || due;
+        let moving = entered.is_some() && state.focused;
+        let redraw_menu = state.dirty || buttons.pressed != 0 || due;
         if paused && !redraw_menu && !moving {
             // No frame is in progress. Sleep only in the paused event loop.
-            sdl3::timer::delay(if focused { 8 } else { 50 });
+            sdl3::timer::delay(if state.focused { 8 } else { 50 });
             continue;
         }
         let (width, height) = window.size_in_pixels();
@@ -509,9 +411,9 @@ pub(super) fn play(test: bool) -> Result<(), Error> {
         let acquired = requested.elapsed();
         // Surface acquisition can wait for vsync. Sample the freshest USB
         // report afterwards so motion never pays an extra display interval.
-        let pad = if connected && !paused && focused && !test {
+        let pad = if connected && !paused && state.focused && !test {
             if let Some(latest) = devices.pad() {
-                let fresh = controls.sample(
+                let fresh = state.controls.sample(
                     Some(latest),
                     devices.presses(),
                     &session.settings.calibration,
@@ -525,7 +427,7 @@ pub(super) fn play(test: bool) -> Result<(), Error> {
                 Some(latest)
             } else {
                 connected = false;
-                controls.reset();
+                state.controls.reset();
                 session.pause(Some("Controller disconnected"));
                 buttons = Default::default();
                 None
@@ -559,7 +461,7 @@ pub(super) fn play(test: bool) -> Result<(), Error> {
                 pad.map(|p| p.sampled_at),
             );
         }
-        if let (Some(x), Some(menu)) = (slider_x, &session.menu) {
+        if let (Some(x), Some(menu)) = (pointer.slider_x, &session.menu) {
             menu.drag(&mut session.settings, x);
         }
         if pad.is_some() && !paused && !test {
@@ -597,7 +499,7 @@ pub(super) fn play(test: bool) -> Result<(), Error> {
             );
             renderer.queue.present(output);
             previous = start;
-            dirty = false;
+            state.dirty = false;
             continue;
         }
         // Never charge the simulation for GPU work from the paused menu.
@@ -632,7 +534,7 @@ pub(super) fn play(test: bool) -> Result<(), Error> {
                 .duration_since(*entered.get_or_insert(now))
                 .as_secs_f32();
             if let Some(workshop) = &mut renderer.workshop {
-                workshop.look(if controls.orbit {
+                workshop.look(if state.controls.orbit {
                     buttons.sticks[2]
                 } else {
                     0.
@@ -670,11 +572,11 @@ pub(super) fn play(test: bool) -> Result<(), Error> {
         }
         renderer.queue.present(output);
         rendered += 1;
-        dirty = false;
-        if fullscreen != s.fullscreen {
+        state.dirty = false;
+        if state.fullscreen != s.fullscreen {
             window.set_fullscreen(s.fullscreen)?;
-            fullscreen = s.fullscreen;
-            dirty = true;
+            state.fullscreen = s.fullscreen;
+            state.dirty = true;
         }
     }
     if test {
@@ -701,7 +603,7 @@ pub(super) fn play(test: bool) -> Result<(), Error> {
         }
     }
     if let Some(db) = store {
-        db.finish();
+        db.finish()?;
     }
     Ok(())
 }

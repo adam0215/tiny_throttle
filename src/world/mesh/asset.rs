@@ -319,9 +319,6 @@ pub(in crate::world) fn variant(
             } else {
                 part.paint
             },
-            // Non-rectangular profiles sample the adaptive volume rather
-            // than projecting a six-face lightmap onto a curved mesh.
-            cylinder: true,
             shape: Shape::Imported(id, number),
         });
     }
@@ -330,7 +327,7 @@ pub(in crate::world) fn variant(
             shape.center.into(),
             shape.size.into(),
             shape.rotation.into(),
-            shape.cylinder,
+            shape.uses_round_proxy(),
         ) else {
             unreachable!("validated model proxy");
         };
@@ -355,7 +352,6 @@ fn supports(
             size: Vec3::from_array(proxy.size) * Vec3::new(x.length(), y.length(), z.length()),
             rotation: rot * Quat::from_mat3(&basis).normalize(),
             paint,
-            cylinder: proxy.round,
             shape: if proxy.round {
                 Shape::Cylinder
             } else {

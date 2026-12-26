@@ -1,202 +1,13 @@
 //! Input, limits, labels and slider ranges share one item definition.
 mod fleet;
+mod settings;
 
-use crate::{
-    camera::Camera,
-    controls::{self, Calibration},
-    world::{Place, TimeOfDay},
-};
-use fleet::{Fleet, Profile};
+use crate::{controls, world::Place};
+use fleet::Profile;
 use frottle_flight::{Drone, Tune};
 use frottle_overlay::{Layout, Panel, Row};
 use frottle_workers::recording::Status;
-use serde::{Deserialize, Serialize};
-
-type Spawn = Option<([f32; 3], f32)>;
-
-#[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub(crate) struct Settings {
-    #[serde(flatten)]
-    pub fleet: Fleet,
-    #[serde(default)]
-    pub world_revision: u8,
-    pub hud: bool,
-    pub sticks: bool,
-    pub debug: bool,
-    pub fullscreen: bool,
-    pub motors: f32,
-    // Keep the original audio volume key in saved settings.
-    pub wind: f32,
-    pub hour: f32,
-    pub wind_mps: f32,
-    pub wind_from_deg: f32,
-    pub ambience: f32,
-    pub rumble: f32,
-    pub calibration: Calibration,
-    pub spawn: Spawn,
-    pub location: u8,
-    pub start: u8,
-    #[serde(deserialize_with = "load_starts")]
-    pub saved_starts: [Spawn; Place::ALL.len()],
-}
-
-// Preserve positions from shorter save files.
-fn load_starts<'de, D: serde::Deserializer<'de>>(
-    d: D,
-) -> Result<[Spawn; Place::ALL.len()], D::Error> {
-    let mut starts = [None; Place::ALL.len()];
-    for (slot, saved) in starts.iter_mut().zip(Vec::<Spawn>::deserialize(d)?) {
-        *slot = saved;
-    }
-    Ok(starts)
-}
-
-impl Default for Settings {
-    fn default() -> Self {
-        Self {
-            fleet: Fleet::default(),
-            world_revision: 1,
-            hud: true,
-            sticks: true,
-            debug: false,
-            fullscreen: false,
-            motors: 0.38,
-            wind: 0.24,
-            hour: TimeOfDay::AFTERNOON.hour(),
-            wind_mps: 0.,
-            wind_from_deg: 180.,
-            ambience: 0.25,
-            rumble: 0.5,
-            calibration: Calibration::default(),
-            spawn: None,
-            location: 0,
-            start: 0,
-            saved_starts: [None; Place::ALL.len()],
-        }
-    }
-}
-
-impl Settings {
-    pub(crate) fn drone(&self) -> Drone {
-        self.fleet.drone
-    }
-
-    pub(crate) fn choose(&mut self, drone: Drone) {
-        self.fleet.drone = drone;
-    }
-
-    pub(crate) fn profile(&self) -> &Profile {
-        self.fleet.current()
-    }
-
-    pub(crate) fn profile_mut(&mut self) -> &mut Profile {
-        self.fleet.get_mut(self.drone())
-    }
-
-    pub(crate) fn time(&self) -> TimeOfDay {
-        TimeOfDay::new(self.hour).unwrap_or(TimeOfDay::AFTERNOON)
-    }
-
-    pub(crate) fn place(&self) -> Place {
-        Place::from_id(self.location)
-    }
-
-    fn saved(&self, place: Place) -> Spawn {
-        if place == self.place() && self.spawn.is_some() {
-            return self.spawn;
-        }
-        self.saved_starts.get(place as usize).copied().flatten()
-    }
-
-    pub(crate) fn save_position(&mut self, spawn: Spawn) {
-        self.spawn = spawn;
-        if let Some(slot) = self.saved_starts.get_mut(usize::from(self.location)) {
-            *slot = spawn;
-        }
-    }
-
-    pub(crate) fn launch(&mut self, place: Place, start: u8) {
-        // Older settings only recorded the active spawn. Preserve it when
-        // the pilot flies from a named pad, including in the same world.
-        if self.spawn.is_some() {
-            self.save_position(self.spawn);
-        }
-        self.spawn = self.saved(place);
-        self.location = place as u8;
-        self.start = place.valid_start(start);
-    }
-
-    pub(crate) fn mean_wind(&self) -> [f32; 3] {
-        if self.place() == Place::Koket {
-            [0.; 3]
-        } else {
-            self.outside_wind()
-        }
-    }
-
-    /// Compass bearing of the source. Map north is +Y and east is +X.
-    pub(crate) fn outside_wind(&self) -> [f32; 3] {
-        let (east, north) = self.wind_from_deg.to_radians().sin_cos();
-        [-east * self.wind_mps, -north * self.wind_mps, 0.]
-    }
-
-    pub(crate) fn tune(&self) -> Tune {
-        self.profile().tune(self.drone())
-    }
-
-    fn validate_page(&mut self, page: Page, defaults: &mut Self) {
-        for item in page.items(self) {
-            if let Adjust(control) = item {
-                let slider = control.bind(self);
-                if !slider.value.is_finite() {
-                    *slider.value = *control.bind(defaults).value;
-                }
-                slider.change(0.);
-            }
-        }
-    }
-
-    pub(crate) fn validate(&mut self) {
-        // Slot four used to hold a different map. Never reuse its coordinates.
-        if self.world_revision == 0 {
-            self.world_revision = 1;
-            if let Some(slot) = self.saved_starts.get_mut(Place::Koket as usize) {
-                *slot = None;
-            }
-            if self.place() == Place::Koket {
-                self.spawn = None;
-                self.start = 0;
-            }
-        }
-        let mut defaults = Self::default();
-        for page in [Page::Input, Page::Display, Page::Weather] {
-            self.validate_page(page, &mut defaults);
-        }
-        let selected = self.drone();
-        let legacy_precision = self.calibration.legacy_precision.take();
-        for &drone in Drone::ALL {
-            self.choose(drone);
-            defaults.choose(drone);
-            if let Some(precision) = legacy_precision {
-                self.profile_mut().precision = precision;
-            }
-            for page in [Page::Rates, Page::Throttle, Page::Camera] {
-                self.validate_page(page, &mut defaults);
-            }
-        }
-        self.choose(selected);
-        self.location = self.place() as u8;
-        self.start = self.place().valid_start(self.start);
-        for spawn in self.saved_starts.iter_mut().chain([&mut self.spawn]) {
-            if spawn.is_some_and(|(p, y)| {
-                !y.is_finite() || p.iter().any(|v| !v.is_finite() || v.abs() > 100_000.)
-            }) {
-                *spawn = None;
-            }
-        }
-    }
-}
+pub(crate) use settings::Settings;
 
 #[derive(Clone, Copy, Default, PartialEq)]
 pub(crate) enum Page {
@@ -223,8 +34,8 @@ pub(crate) enum Page {
 enum Item {
     Play,
     Aircraft(Drone),
-    Depart(u8),
-    Saved,
+    Depart(Place, u8),
+    Saved(Place),
     Open(Page),
     Quit,
     Defaults,
@@ -292,6 +103,15 @@ use Item::*;
 use Parameter::*;
 use Switch::*;
 
+const WORLDS: &[Item] = &[
+    Open(Page::Launch(Place::Varvet)),
+    Open(Page::Launch(Place::Appelbacken)),
+    Open(Page::Launch(Place::Skaret)),
+    Open(Page::Launch(Place::Koket)),
+    Open(Page::Launch(Place::Blueprint)),
+    Back,
+];
+
 impl Page {
     pub(crate) fn in_workshop(self) -> bool {
         matches!(
@@ -305,9 +125,10 @@ impl Page {
         )
     }
 
-    fn items(self, s: &Settings) -> &'static [Item] {
+    fn items(self, s: &Settings) -> impl ExactSizeIterator<Item = Item> + use<> {
         use Axis::{Pitch, Roll, Yaw};
-        match self {
+        let fixed: &'static [Item] = match self {
+            Self::Drones | Self::Launch(_) => &[],
             Self::Home => &[
                 Play,
                 Open(Self::Worlds),
@@ -317,22 +138,6 @@ impl Page {
                 Open(Self::Help),
                 Quit,
             ],
-            Self::Drones => {
-                #[expect(
-                    clippy::indexing_slicing,
-                    reason = "The compiler checks both bounds while evaluating FLEET"
-                )]
-                const FLEET: [Item; Drone::ALL.len() + 1] = {
-                    let mut items = [Back; Drone::ALL.len() + 1];
-                    let mut i = 0;
-                    while i < Drone::ALL.len() {
-                        items[i] = Aircraft(Drone::ALL[i]);
-                        i += 1;
-                    }
-                    items
-                };
-                &FLEET
-            }
             Self::Parameters => &[
                 Open(Self::Throttle),
                 Open(Self::Rates),
@@ -340,30 +145,7 @@ impl Page {
                 Open(Self::ResetDrone),
                 Back,
             ],
-            Self::Worlds => &[
-                Open(Self::Launch(Place::Varvet)),
-                Open(Self::Launch(Place::Appelbacken)),
-                Open(Self::Launch(Place::Skaret)),
-                Open(Self::Launch(Place::Koket)),
-                Open(Self::Launch(Place::Blueprint)),
-                Back,
-            ],
-            Self::Launch(place) => match (place, s.saved(place)) {
-                (Place::Appelbacken, Some(_)) => &[
-                    Depart(0),
-                    Depart(1),
-                    Depart(2),
-                    Depart(3),
-                    Depart(4),
-                    Saved,
-                    Back,
-                ],
-                (Place::Appelbacken, None) => {
-                    &[Depart(0), Depart(1), Depart(2), Depart(3), Depart(4), Back]
-                }
-                (_, Some(_)) => &[Depart(0), Depart(1), Depart(2), Saved, Back],
-                (_, None) => &[Depart(0), Depart(1), Depart(2), Back],
-            },
+            Self::Worlds => WORLDS,
             Self::Settings => &[
                 Open(Self::Input),
                 Open(Self::Display),
@@ -430,7 +212,42 @@ impl Page {
             ],
             Self::Reset => &[Back, Defaults],
             Self::ResetDrone => &[Back, ResetProfile],
-        }
+        };
+
+        // Catalogue pages end in Back, with an optional saved pad before it.
+        let count = if let Self::Launch(p) = self {
+            p.launch_names().len() + usize::from(s.saved(p).is_some()) + 1
+        } else if self == Self::Drones {
+            Drone::ALL.len() + 1
+        } else {
+            fixed.len()
+        };
+        (0..count).map(move |i| {
+            if let Self::Launch(p) = self {
+                if i + 1 == count {
+                    Back
+                } else if i == p.launch_names().len() {
+                    Saved(p)
+                } else {
+                    Depart(
+                        p,
+                        u8::try_from(i).unwrap_or_else(|_| unreachable!("pad index")),
+                    )
+                }
+            } else if self == Self::Drones {
+                Drone::ALL.get(i).copied().map_or(Back, Aircraft)
+            } else {
+                fixed.get(i).copied().unwrap_or(Back)
+            }
+        })
+    }
+
+    pub(crate) fn world_row(place: Place) -> usize {
+        WORLDS
+            .iter()
+            .copied()
+            .position(|item| matches!(item, Open(Self::Launch(p)) if p == place))
+            .unwrap_or_else(|| unreachable!("world missing from picker"))
     }
 
     pub(crate) fn title(self) -> &'static str {
@@ -592,9 +409,9 @@ impl Switch {
 }
 
 impl Item {
-    fn row(self, mut s: Settings, started: bool, status: Status) -> Row {
+    fn row(self, s: &mut Settings, started: bool, status: Status) -> Row {
         if let Adjust(control) = self {
-            return control.bind(&mut s).row();
+            return control.bind(s).row();
         }
         let (name, value) = self.labels(s, started, status);
         Row {
@@ -606,21 +423,21 @@ impl Item {
 
     fn labels(
         self,
-        mut s: Settings,
+        s: &mut Settings,
         started: bool,
         status: Status,
     ) -> (&'static str, &'static str) {
         match self {
-            Adjust(control) => (control.bind(&mut s).name, ""),
+            Adjust(control) => (control.bind(s).name, ""),
             Toggle(switch) => {
                 let drone = s.drone();
-                let (name, toggle) = switch.bind(&mut s, drone);
+                let (name, toggle) = switch.bind(s, drone);
                 (name, if *toggle { "On" } else { "Off" })
             }
             Aircraft(drone) => (drone.name(), if drone == s.drone() { "✓" } else { "" }),
-            Saved => ("Saved position", ""),
-            Depart(i) => (
-                s.place()
+            Saved(_) => ("Saved position", ""),
+            Depart(place, i) => (
+                place
                     .launch_names()
                     .get(usize::from(i))
                     .copied()
@@ -698,9 +515,6 @@ impl Menu {
     }
 
     pub(crate) fn focus(&self, mut s: Settings, started: bool) -> (&'static str, Option<f32>) {
-        if let Page::Launch(place) = self.page {
-            s.location = place as u8;
-        }
         let drone = self.tuning.unwrap_or(s.drone());
         let item = self.current(&s);
         match item {
@@ -713,8 +527,8 @@ impl Menu {
                 (name, Some(f32::from(*value)))
             }
             Play
-            | Depart(_)
-            | Saved
+            | Depart(..)
+            | Saved(_)
             | Open(_)
             | Quit
             | Defaults
@@ -725,16 +539,12 @@ impl Menu {
             | Aircraft(_)
             | Record
             | Microphone
-            | Note(_, _) => (item.labels(s, started, self.recording).0, None),
+            | Note(_, _) => (item.labels(&mut s, started, self.recording).0, None),
         }
     }
 
     fn current(&self, s: &Settings) -> Item {
-        self.page
-            .items(s)
-            .get(self.selected)
-            .copied()
-            .unwrap_or(Back)
+        self.page.items(s).nth(self.selected).unwrap_or(Back)
     }
 
     pub(crate) fn preview(&self, s: &Settings) -> Option<Drone> {
@@ -771,7 +581,7 @@ impl Menu {
                 .filter(|_| Panel::parameters(self.layout(s), row, point[0]));
         }
         let row = rows.start + row;
-        if matches!(self.page.items(s).get(row), Some(Note(..))) {
+        if matches!(self.page.items(s).nth(row), Some(Note(..))) {
             return (false, 0);
         }
         self.selected = row;
@@ -797,10 +607,6 @@ impl Menu {
 
     pub(crate) fn panel(&self, mut s: Settings, started: bool) -> Panel {
         let rows = self.rows(&s);
-        let items = self.page.items(&s).get(rows.clone()).unwrap_or_default();
-        if let Page::Launch(p) = self.page {
-            s.location = p as u8;
-        }
         if self.page != Page::Drones
             && let Some(drone) = self.tuning
         {
@@ -817,9 +623,12 @@ impl Menu {
             layout: self.layout(&s),
             playtime: None,
             message: self.message.map(String::from),
-            rows: items
-                .iter()
-                .map(|i| i.row(s, started, self.recording))
+            rows: self
+                .page
+                .items(&s)
+                .skip(rows.start)
+                .take(rows.len())
+                .map(|i| i.row(&mut s, started, self.recording))
                 .collect(),
             selected: self.selected.saturating_sub(rows.start),
         }
@@ -892,8 +701,7 @@ impl Menu {
             } else {
                 parent
                     .items(s)
-                    .iter()
-                    .position(|v| matches!(v, Open(p) if *p == self.page))
+                    .position(|v| matches!(v, Open(p) if p == self.page))
                     .unwrap_or_default()
             };
             self.page = parent;
@@ -923,18 +731,14 @@ impl Menu {
                     return Action::SelectDrone;
                 }
             }
-            Saved => {
-                if let Page::Launch(place) = self.page {
-                    s.launch(place, 0);
-                    return Action::Depart;
-                }
+            Saved(place) => {
+                s.launch(place, 0);
+                return Action::Depart;
             }
-            Depart(index) => {
-                if let Page::Launch(place) = self.page {
-                    s.launch(place, index);
-                    s.spawn = None;
-                    return Action::Depart;
-                }
+            Depart(place, index) => {
+                s.launch(place, index);
+                s.spawn = None;
+                return Action::Depart;
             }
             Quit => return Action::Quit,
             Record => return Action::ToggleRecording,
@@ -994,384 +798,4 @@ pub(crate) fn quick_camera(s: &mut Settings, key: u16) {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use controls::{A, B, DOWN, LEFT, RIGHT, UP};
-
-    #[test]
-    fn developer_is_hidden_and_direction_repeat_cannot_trigger_capture() {
-        let mut menu = Menu::default();
-        let mut s = Settings::default();
-        assert!(
-            !menu
-                .panel(s, false)
-                .rows
-                .iter()
-                .any(|row| row.name == "Developer")
-        );
-        for page in [Page::Home, Page::Settings, Page::Input, Page::Display] {
-            assert!(
-                !page
-                    .items(&s)
-                    .iter()
-                    .any(|item| matches!(item, Record | Microphone | Toggle(Switch::Debug)))
-            );
-        }
-        for key in [LEFT, LEFT, RIGHT] {
-            assert!(matches!(menu.handle(key, &mut s, None), Action::Stay));
-        }
-        assert!(menu.page == Page::Developer);
-        assert!(matches!(
-            menu.handle(A, &mut s, None),
-            Action::ToggleRecording
-        ));
-        menu.handle(DOWN, &mut s, None);
-        assert!(matches!(menu.handle(A, &mut s, None), Action::ToggleMic));
-        menu.handle(DOWN, &mut s, None);
-        menu.handle(RIGHT, &mut s, None);
-        assert!(s.debug);
-        menu.handle(B, &mut s, None);
-        assert!(menu.page == Page::Home);
-        assert_eq!(menu.selected, 0);
-    }
-
-    #[test]
-    fn daylight_uses_the_same_range_for_pointer_keys_and_saved_settings()
-    -> Result<(), serde::de::value::Error> {
-        let saved = serde::de::value::MapDeserializer::new([("wind", 0.21_f32)].into_iter());
-        let mut settings = Settings::deserialize(saved)?;
-        assert_eq!(settings.time(), TimeOfDay::AFTERNOON);
-        let mut menu = Menu::default();
-        for key in [DOWN, DOWN, DOWN, A, RIGHT] {
-            menu.handle(key, &mut settings, None);
-        }
-        assert_eq!(settings.hour, 15.75);
-        assert_eq!(Hour.bind(&mut settings).row().value, "15:45");
-        menu.handle(DOWN, &mut settings, None);
-        let point = crate::hud::Hud::pointer((1280, 720), 70.4 + 322., 40. + 141.);
-        assert_eq!(menu.press(&settings, point), (true, 0));
-        menu.drag(&mut settings, point[0]);
-        assert_eq!(settings.hour, 12.);
-        menu.drag(&mut settings, -20.);
-        assert_eq!(Hour.bind(&mut settings).row().value, "00:00");
-        menu.drag(&mut settings, 999.);
-        assert_eq!(Hour.bind(&mut settings).row().value, "24:00");
-        menu.handle(LEFT, &mut settings, None);
-        assert_eq!(settings.hour, 23.75);
-        for place in Place::ALL {
-            settings.launch(place, 0);
-            assert_eq!(settings.time().hour(), 23.75);
-        }
-        settings.hour = f32::NAN;
-        settings.validate();
-        assert_eq!(settings.hour, TimeOfDay::AFTERNOON.hour());
-        assert_eq!(settings.wind, 0.21);
-        Ok(())
-    }
-
-    #[test]
-    fn old_air_volume_and_wind_controls_are_independent() -> Result<(), serde::de::value::Error> {
-        let saved = serde::de::value::MapDeserializer::new([("wind", 0.17_f32)].into_iter());
-        let mut settings = Settings::deserialize(saved)?;
-        assert_eq!(settings.mean_wind(), [0.; 3]);
-        let mut menu = Menu::default();
-        for key in [DOWN, DOWN, DOWN, A, DOWN, RIGHT, DOWN, LEFT] {
-            menu.handle(key, &mut settings, None);
-        }
-        assert_eq!(settings.wind, 0.17);
-        assert_eq!(settings.wind_mps, 0.5);
-        assert_eq!(settings.wind_from_deg, 165.);
-        settings.wind_from_deg = 270.;
-        let [east, north, _] = settings.mean_wind();
-        assert!((east - 0.5).abs() < 0.0001 && north.abs() < 0.0001);
-        settings.wind_mps = f32::NAN;
-        settings.validate();
-        assert_eq!(settings.wind_mps, 0.);
-        Ok(())
-    }
-
-    #[test]
-    fn migrating_the_room_forgets_only_its_obsolete_coordinates() {
-        let old = Some(([25., 0., 12.], 0.3));
-        let mut settings = Settings {
-            location: Place::Koket as u8,
-            start: 2,
-            world_revision: 0,
-            spawn: old,
-            saved_starts: [old; Place::ALL.len()],
-            ..Settings::default()
-        };
-        settings.validate();
-        assert_eq!(settings.start, 0);
-        assert_eq!(settings.saved(Place::Koket), None);
-        assert_eq!(settings.saved(Place::Skaret), old);
-        let shelf = Some(([0., 0., 0.45], 0.));
-        settings.save_position(shelf);
-        settings.validate();
-        assert_eq!(settings.saved(Place::Koket), shelf);
-    }
-
-    #[test]
-    fn orchard_starts_reach_both_ends_of_the_valley() {
-        let mut settings = Settings::default();
-        let mut menu = Menu {
-            page: Page::Launch(Place::Appelbacken),
-            ..Menu::default()
-        };
-        let labels = ["Barn", "Orchard", "Circuit", "Woodland", "Mill bridge"];
-        for (index, label) in (0u8..).zip(labels) {
-            menu.selected = usize::from(index);
-            let rows = menu.panel(settings, false).rows;
-            assert_eq!(rows.get(menu.selected).map(|row| row.name), Some(label));
-            assert!(matches!(
-                menu.handle(A, &mut settings, None),
-                Action::Depart
-            ));
-            settings.validate();
-            assert_eq!(settings.start, index);
-            assert_eq!(settings.place(), Place::Appelbacken);
-        }
-        settings.launch(Place::Varvet, 4);
-        assert!(usize::from(settings.start) < Place::Varvet.starts().len());
-    }
-
-    #[test]
-    fn named_launch_keeps_saved_start_in_its_own_world() {
-        let custom = Some(([-17., 11., 6.], -0.225));
-        let mut settings = Settings {
-            spawn: custom,
-            ..Settings::default()
-        };
-        let mut menu = Menu {
-            page: Page::Launch(Place::Blueprint),
-            ..Menu::default()
-        };
-        assert!(matches!(
-            menu.handle(A, &mut settings, None),
-            Action::Depart
-        ));
-        assert!(settings.spawn.is_none());
-        settings.launch(Place::Skaret, 1);
-        assert!(settings.spawn.is_none());
-        let rows = menu.panel(settings, true).rows;
-        assert_eq!(rows.get(3).map(|row| row.name), Some("Saved position"));
-        menu.selected = 3;
-        assert!(matches!(
-            menu.handle(A, &mut settings, None),
-            Action::Depart
-        ));
-        assert_eq!(settings.spawn, custom);
-        assert_eq!(settings.place(), Place::Blueprint);
-        menu.page = Page::Launch(Place::Skaret);
-        assert_eq!(menu.panel(settings, true).rows.len(), 4);
-    }
-
-    #[test]
-    fn pitch_slider_updates_the_flight_tune_and_display_together() {
-        let mut menu = Menu::default();
-        let mut settings = Settings::default();
-        let [roll, pitch, yaw] = settings.profile().rates;
-        for key in [DOWN, DOWN, A, RIGHT, A, DOWN, A, DOWN, RIGHT] {
-            menu.handle(key, &mut settings, None);
-        }
-        assert_eq!(settings.tune().rates, [roll, pitch + 25., yaw]);
-        let row = menu
-            .current(&settings)
-            .row(settings, true, Status::default());
-        assert_eq!(row.name, "Pitch");
-        assert_eq!(row.value, format!("{:.0}°/s", pitch + 25.));
-        for _ in 0..60 {
-            menu.handle(LEFT, &mut settings, None);
-        }
-        assert_eq!(settings.tune().rates, [roll, 300., yaw]);
-        assert_eq!(
-            menu.current(&settings)
-                .row(settings, true, Status::default())
-                .progress,
-            Some(0.)
-        );
-    }
-
-    #[test]
-    fn tuning_is_available_on_each_row_and_reset_is_scoped_to_one_aircraft() {
-        let mut settings = Settings::default();
-        let mut menu = Menu::default();
-        settings.calibration.deadzone = 0.13;
-        settings.profile_mut().camera.tilt = 38.;
-        let outdoor = *settings.profile();
-        for key in [DOWN, DOWN, A, DOWN] {
-            menu.handle(key, &mut settings, None);
-        }
-        assert_eq!(menu.preview(&settings), Some(Drone::Whoop));
-        assert!(settings.profile() == &outdoor);
-        assert!(matches!(
-            menu.handle(A, &mut settings, None),
-            Action::SelectDrone
-        ));
-        for key in [RIGHT, A, A, LEFT, DOWN, LEFT, DOWN, RIGHT] {
-            menu.handle(key, &mut settings, None);
-            assert_eq!(menu.preview(&settings), Some(Drone::Whoop));
-        }
-        assert!(matches!(menu.current(&settings), Adjust(Precision)));
-        assert!((settings.tune().throttle_mid - 0.43).abs() < 1e-5);
-        assert!((settings.tune().throttle_expo - 0.79).abs() < 1e-5);
-        assert!((settings.profile().precision - 0.4).abs() < 1e-5);
-        for key in [B, DOWN, A, LEFT, B, DOWN, A, DOWN, RIGHT, B] {
-            menu.handle(key, &mut settings, None);
-        }
-        assert_eq!(settings.profile().camera.tilt, 9.);
-        assert_eq!(
-            settings.tune().rates[0],
-            Tune::for_drone(Drone::Whoop).rates[0] - 25.
-        );
-        let adjusted = *settings.profile();
-
-        for key in [DOWN, A, A] {
-            menu.handle(key, &mut settings, None);
-        }
-        assert!(settings.profile() == &adjusted);
-        for key in [A, DOWN, A] {
-            menu.handle(key, &mut settings, None);
-        }
-        assert!(settings.profile() == &Profile::new(Drone::Whoop));
-        assert_eq!(settings.calibration.deadzone, 0.13);
-        for key in [B, LEFT, UP, A] {
-            menu.handle(key, &mut settings, None);
-        }
-        assert!(settings.profile() == &outdoor);
-        assert_eq!(settings.calibration.deadzone, 0.13);
-    }
-
-    #[test]
-    fn parameters_never_select_the_aircraft_under_edit() {
-        let mut menu = Menu::default();
-        let mut s = Settings::default();
-        let original = *s.profile();
-        for key in [DOWN, DOWN, A, DOWN, RIGHT] {
-            menu.handle(key, &mut s, None);
-        }
-        let picker = menu.panel(s, false);
-        assert_eq!(picker.rows.len(), Drone::ALL.len() + 1);
-        assert!(matches!(
-            picker.layout,
-            Layout::Picker {
-                parameters: true,
-                ..
-            }
-        ));
-        assert_eq!(picker.rows.first().map(|r| r.value.as_str()), Some("✓"));
-        for key in [A, DOWN, A, RIGHT, B, DOWN, A, A, B, B] {
-            assert!(matches!(menu.handle(key, &mut s, None), Action::Stay));
-            assert_eq!(menu.preview(&s), Some(Drone::Whoop));
-            assert_eq!(s.drone(), Drone::Freestyle);
-            assert!(s.profile() == &original);
-        }
-        assert!(menu.page == Page::Drones);
-        assert_eq!(menu.selected, 1);
-        assert_eq!(menu.tuning, Some(Drone::Whoop));
-        menu.handle(LEFT, &mut s, None);
-        assert!(matches!(menu.handle(A, &mut s, None), Action::SelectDrone));
-        assert_eq!(
-            s.profile().rates[0],
-            Tune::for_drone(Drone::Whoop).rates[0] + 25.
-        );
-        assert!(s.profile().camera.chase);
-    }
-
-    #[test]
-    fn clicking_the_square_and_dragging_edits_only_that_rows_profile() {
-        let mut menu = Menu {
-            page: Page::Drones,
-            ..Menu::default()
-        };
-        let mut s = Settings::default();
-        let original = s.tune().throttle_mid;
-        let (drag, click) = menu.press(&s, [251., 245.]);
-        assert!(!drag && click == A);
-        menu.handle(click, &mut s, None);
-        assert_eq!(menu.panel(s, false).title, Drone::Scout.name());
-        menu.handle(A, &mut s, None);
-        assert!(menu.press(&s, [186., 133.]).0);
-        menu.drag(&mut s, 171.);
-        assert_eq!(s.tune().throttle_mid, original);
-        assert_eq!(
-            s.fleet.get_mut(Drone::Scout).throttle_mid,
-            Tune::MID_RANGE.0
-        );
-        for key in [B, B] {
-            menu.handle(key, &mut s, None);
-        }
-        let (_, click) = menu.press(&s, [94., 245.]);
-        assert!(matches!(
-            menu.handle(click, &mut s, None),
-            Action::SelectDrone
-        ));
-        assert_eq!(s.drone(), Drone::Scout);
-    }
-
-    #[test]
-    fn restore_opens_on_back_and_requires_explicit_confirmation() {
-        let mut menu = Menu::default();
-        let mut changed = Settings {
-            spawn: Some(([5., 4., 1.], 0.3)),
-            hud: false,
-            motors: 0.,
-            ..Settings::default()
-        };
-        changed.profile_mut().expo = [0.2; 3];
-        let mut settings = changed;
-        for key in [DOWN, DOWN, DOWN, DOWN, A, UP, UP, A, A] {
-            menu.handle(key, &mut settings, None);
-        }
-        assert!(settings == changed);
-        assert!(matches!(menu.current(&settings), Open(Page::Reset)));
-        for key in [A, B, A, DOWN, A] {
-            menu.handle(key, &mut settings, None);
-        }
-        assert!(settings == Settings::default());
-        assert!(matches!(menu.current(&settings), Play));
-    }
-
-    #[test]
-    fn ambience_can_be_muted_without_changing_air_or_rotor_levels() {
-        let mut settings = Settings::default();
-        let mut menu = Menu::default();
-        for key in [DOWN, DOWN, DOWN, DOWN, A, DOWN, A, UP, UP] {
-            menu.handle(key, &mut settings, None);
-        }
-        assert_eq!(
-            menu.current(&settings)
-                .row(settings, true, Status::default())
-                .name,
-            "Ambience"
-        );
-        for _ in 0..22 {
-            menu.handle(LEFT, &mut settings, None);
-        }
-        assert!(
-            settings
-                == Settings {
-                    ambience: 0.,
-                    ..Settings::default()
-                }
-        );
-        settings.ambience = f32::NAN;
-        settings.validate();
-        assert_eq!(settings.ambience, Settings::default().ambience);
-    }
-
-    #[test]
-    fn loaded_values_and_camera_shortcuts_obey_the_same_limits() {
-        let mut settings = Settings::default();
-        settings.profile_mut().rates = [1., f32::NAN, 9999.];
-        settings.profile_mut().camera.tilt = 90.;
-        settings.validate();
-        let [_, pitch, _] = Tune::default().rates;
-        assert_eq!(settings.profile().rates, [300., pitch, 1500.]);
-        assert_eq!(settings.profile().camera.tilt, 65.);
-        quick_camera(&mut settings, UP);
-        assert_eq!(settings.profile().camera.tilt, 65.);
-        quick_camera(&mut settings, DOWN);
-        assert_eq!(settings.profile().camera.tilt, 64.);
-    }
-}
+mod tests;

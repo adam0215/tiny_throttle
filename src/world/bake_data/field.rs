@@ -185,7 +185,7 @@ impl Solid {
         let lamp = tag == 2. || tag == 16.;
         // Match circular footprint area with a square of equal area.
         let mut size = surface.size.abs();
-        if surface.cylinder {
+        if surface.uses_round_proxy() {
             let ratio = std::f32::consts::FRAC_PI_4.sqrt();
             size.x *= ratio;
             size.y *= ratio;

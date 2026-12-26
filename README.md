@@ -1,3 +1,5 @@
+![Tiny Throttle – freestyle quad at Varvet](media/cover.png)
+
 # Tiny Throttle
 
 A freestyle FPV drone simulator for Apple Silicon Macs, written in Rust.

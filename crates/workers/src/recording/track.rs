@@ -13,7 +13,8 @@ const FRAMES: usize = 256;
 const COLUMNS: usize = 96;
 
 /// The state is readable in timeline.jsonl. Append the numeric measurements
-/// to the caller's row in stable order. Only the disk worker calls this.
+/// to the caller's row in stable order. The entire index entry including
+/// the encoded state must fit in 64 KiB. Only the disk worker calls this.
 pub trait Trace: Send + 'static {
     type State: Serialize + PartialEq;
     fn pack(self, row: &mut Vec<i32>) -> Self::State;
@@ -36,6 +37,7 @@ pub(super) struct Track<S> {
     offset: u64,
     rows: Vec<i32>,
     row: Vec<i32>,
+    index: Vec<u8>,
     columns: usize,
 }
 
@@ -48,6 +50,7 @@ impl<S: Serialize + PartialEq> Track<S> {
             offset: 0,
             rows: Vec::with_capacity(FRAMES * COLUMNS),
             row: Vec::with_capacity(COLUMNS),
+            index: vec![0; MAX_LINE],
             columns: 0,
         })
     }
@@ -115,7 +118,6 @@ impl<S: Serialize + PartialEq> Track<S> {
             }
         }
         let block = data.finish()?;
-        self.file.write_all(&block)?;
         let bytes = block.len() as u64;
         let line = Index {
             us: self.start,
@@ -125,8 +127,13 @@ impl<S: Serialize + PartialEq> Track<S> {
             columns: self.columns,
             state,
         };
-        serde_json::to_writer(&mut *log, &line)?;
-        writeln!(log)?;
+        // The reader accepts at most MAX_LINE bytes, including the newline.
+        let mut free = self.index.as_mut_slice();
+        serde_json::to_writer(&mut free, &line)?;
+        writeln!(free)?;
+        let used = MAX_LINE - free.len();
+        self.file.write_all(&block)?;
+        log.write_all(self.index.split_at(used).0)?;
         log.flush()?;
         self.offset += bytes;
         self.rows.clear();
@@ -134,43 +141,76 @@ impl<S: Serialize + PartialEq> Track<S> {
     }
 }
 
-/// A paused menu keeps its last view until the next sample, even across a
-/// very long gap. Validate block dimensions and CRC before decoding.
-pub fn read_at<S: DeserializeOwned>(path: &Path, time: Duration) -> io::Result<(S, Vec<i32>)> {
-    let us = micros(time);
-    let mut selected = None;
-    let mut log = BufReader::new(File::open(path.join("timeline.jsonl"))?);
-    let mut line = String::new();
-    log.read_line(&mut line)?;
-    let header: serde_json::Value = serde_json::from_str(&line)?;
-    if header.get("format").and_then(serde_json::Value::as_str) != Some("tiny-throttle-1")
-        || header.get("clock").and_then(serde_json::Value::as_str) != Some("monotonic_us")
-    {
-        return Err(io::Error::other("Unknown recording format"));
+// Timeline state contains names and settings, never raw samples or audio.
+// Keep two reusable lines and only deserialize the selected state.
+const MAX_LINE: usize = 64 * 1024;
+
+#[derive(Deserialize)]
+struct Header {
+    format: String,
+    clock: String,
+}
+
+#[derive(Deserialize)]
+struct Time {
+    us: Option<u64>,
+    end_us: Option<u64>,
+}
+
+fn read_line(log: &mut impl BufRead, line: &mut Vec<u8>) -> io::Result<bool> {
+    line.clear();
+    let n = log.take(MAX_LINE as u64 + 1).read_until(b'\n', line)?;
+    if n > MAX_LINE {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Recording index line exceeds 64 KiB",
+        ));
     }
-    loop {
-        line.clear();
-        // An interrupted session may end partway through the next index line.
-        // All previous entries refer to complete, independently readable blocks.
-        if log.read_line(&mut line)? == 0 || !line.ends_with('\n') {
-            break;
-        }
-        let meta: serde_json::Value = serde_json::from_str(&line)?;
-        if let Some(end) = meta.get("end_us").and_then(serde_json::Value::as_u64) {
+    // The writer can stop in the middle of a UTF-8 character.
+    Ok(line.ends_with(b"\n"))
+}
+
+fn select<S: DeserializeOwned>(mut log: impl BufRead, us: u64) -> io::Result<Index<S>> {
+    let mut line = Vec::new();
+    if !read_line(&mut log, &mut line)? {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Missing recording header",
+        ));
+    }
+    let header: Header = serde_json::from_slice(&line)?;
+    if header.format != "tiny-throttle-1" || header.clock != "monotonic_us" {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Unknown recording format",
+        ));
+    }
+    let mut selected = Vec::new();
+    while read_line(&mut log, &mut line)? {
+        let time: Time = serde_json::from_slice(&line)?;
+        if let Some(end) = time.end_us {
             if us > end {
                 return Err(io::Error::other("Past the end of the recording"));
             }
             break;
         }
-        if let Some(start) = meta.get("us").and_then(serde_json::Value::as_u64) {
-            if start > us && selected.is_some() {
+        if let Some(start) = time.us {
+            if start > us && !selected.is_empty() {
                 break;
             }
-            selected = Some(meta);
+            std::mem::swap(&mut selected, &mut line);
         }
     }
+    Ok(serde_json::from_slice(&selected)?)
+}
+
+/// A paused menu keeps its last view until the next sample, even across a
+/// very long gap. Validate block dimensions and CRC before decoding.
+pub fn read_at<S: DeserializeOwned>(path: &Path, time: Duration) -> io::Result<(S, Vec<i32>)> {
+    let us = micros(time);
+    let log = BufReader::new(File::open(path.join("timeline.jsonl"))?);
+    let index: Index<S> = select(log, us)?;
     let missing = || io::Error::other("Missing or invalid motion block");
-    let index: Index<S> = serde_json::from_value(selected.ok_or_else(missing)?)?;
     let n = index.frames;
     if !(1..=FRAMES).contains(&n) || !(1..=COLUMNS).contains(&index.columns) || index.bytes > 131072
     {
@@ -214,4 +254,45 @@ pub fn read_at<S: DeserializeOwned>(path: &Path, time: Duration) -> io::Result<(
         return Err(missing());
     }
     Ok((index.state, row))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn interrupted_utf8_character_does_not_hide_the_last_complete_block() -> io::Result<()> {
+        let log = b"{\"format\":\"tiny-throttle-1\",\"clock\":\"monotonic_us\"}\n\
+                    {\"us\":0,\"offset\":0,\"bytes\":40,\"frames\":1,\"columns\":1,\"state\":7}\n\
+                    {\"us\":1,\"state\":\"\xc3";
+        assert_eq!(select::<u32>(&log[..], 1)?.state, 7);
+        Ok(())
+    }
+
+    #[test]
+    fn writer_rejects_an_unreadable_state_before_publishing_the_block() -> io::Result<()> {
+        let path = std::env::temp_dir().join(format!("frottle-index-{}", std::process::id()));
+        std::fs::create_dir(&path)?;
+        let mut track = Track::new(&path)?;
+        track.state = Some("x".repeat(MAX_LINE));
+        track.columns = 1;
+        track.rows.push(0);
+        let mut log = Vec::new();
+        assert!(track.flush(&mut log).is_err());
+        assert!(log.is_empty());
+        assert_eq!(track.file.metadata()?.len(), 0);
+        drop(track);
+        std::fs::remove_dir_all(path)
+    }
+
+    #[test]
+    fn oversized_header_or_index_line_is_rejected_even_without_a_newline() {
+        let huge = "x".repeat(65_537);
+        let header = "{\"format\":\"tiny-throttle-1\",\"clock\":\"monotonic_us\"}\n";
+        for input in [huge.clone(), format!("{header}{huge}")] {
+            assert!(select::<u32>(input.as_bytes(), 0).is_err_and(|e| e.kind()
+                == io::ErrorKind::InvalidData
+                && e.to_string().contains("64 KiB")));
+        }
+    }
 }

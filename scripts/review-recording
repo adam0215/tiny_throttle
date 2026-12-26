@@ -23,10 +23,12 @@ def latest():
 
 
 def entries(path):
-    with path.open(encoding="utf-8") as file:
-        for line in file:
+    with path.open("rb") as file:
+        while line := file.readline(65537):
+            if len(line) > 65536:
+                raise ValueError("Recording index line exceeds 64 KiB")
             # A writer may still be appending its final line.
-            if line.endswith("\n"):
+            if line.endswith(b"\n"):
                 yield json.loads(line)
 
 
@@ -42,18 +44,26 @@ def column(data, n, k):
         yield value if value < 0x80000000 else value - 0x100000000
 
 
-def pose(folder, block, at):
+def motion_block(stream, block):
     count, width, length = (block[k] for k in ("frames", "columns", "bytes"))
     if not (1 <= count <= 256 and 15 <= width <= 96 and 0 < length <= 131072):
         raise ValueError("Invalid motion block")
-    with (folder / "motion.gz").open("rb") as file:
-        file.seek(block["offset"])
-        member = file.read(length)
+    stream.seek(block["offset"])
+    member = stream.read(length)
+    if len(member) != length:
+        raise ValueError("Truncated motion block")
     expected = count * width * 4
     with gzip.GzipFile(fileobj=io.BytesIO(member)) as file:
         data = file.read(expected + 1)
     if len(data) != expected:
         raise ValueError("Invalid motion data")
+    return data
+
+
+def pose(folder, block, at):
+    with (folder / "motion.gz").open("rb") as stream:
+        data = motion_block(stream, block)
+    count, width = block["frames"], block["columns"]
     times = list(column(data, count, 0))
     i = max((i for i, t in enumerate(times) if block["us"] + t <= at), default=0)
 

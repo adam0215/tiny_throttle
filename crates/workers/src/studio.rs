@@ -203,7 +203,14 @@ fn serve(mut stream: UnixStream, tx: &Sender<Request>, shaders: &[&str]) -> io::
         "scenery" => Source::Scenery.compile(tx),
         "shaders" => reload_shader(tx, shaders),
         "save" => dispatch(tx, Action::Command("export".into())).and_then(|text| {
-            fs::write(SCENE, text).map_err(|e| e.to_string())?;
+            if text.len() > MAX_EDIT_BYTES {
+                return Err("Studio edit exceeds 64 KiB".into());
+            }
+            crate::atomic_file::replace(Path::new(SCENE), |file| {
+                file.write_all(text.as_bytes())?;
+                file.sync_all()
+            })
+            .map_err(|e| e.to_string())?;
             Ok(SCENE.into())
         }),
         "load" => saved_scene()

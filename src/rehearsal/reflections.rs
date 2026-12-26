@@ -115,7 +115,7 @@ fn the_shaded_stream_bank_does_not_reflect_a_strip_of_sky() -> Result<(), Error>
     let light = place.lighting().at_time(super::TimeOfDay::AFTERNOON);
     let [width, height] = super::VIDEO;
     let (r, world) = Renderer::offscreen(&adapter, FORMAT, super::VIDEO, light)?;
-    let surface = super::image_target(&r.device, width, height);
+    let surface = tiny_throttle::readback::target(&r.device, super::FORMAT, [width, height]);
     let view = surface.create_view(&Default::default());
     let mut encoder = r.device.create_command_encoder(&Default::default());
     world.draw(

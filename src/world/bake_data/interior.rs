@@ -110,7 +110,7 @@ pub(super) fn contacts(
                 for (p, x) in row.as_chunks_mut::<4>().0.iter_mut().zip(lo.x..) {
                     let u = (x as f32 + 0.5) * pitch - 0.5 * SPAN;
                     let local = (q.conjugate() * (Vec3::new(u, v, height) - part.center)).abs();
-                    let gap = if part.cylinder {
+                    let gap = if part.uses_round_proxy() {
                         let radial = ((local.truncate() / half.truncate()).length() - 1.)
                             * half.x.min(half.y);
                         Vec2::new(radial, local.z - half.z).max(Vec2::ZERO).length()

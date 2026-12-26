@@ -42,7 +42,6 @@ pub(in crate::world) fn receivers(draw: &[Surface]) -> Vec<(usize, Surface)> {
                         center: center + item.rotation * (scale * (lo + hi) * 0.5),
                         size: ((hi - lo) * scale).max(Vec3::splat(0.005)),
                         shape: Shape::Block,
-                        cylinder: false,
                         ..item
                     },
                 ));

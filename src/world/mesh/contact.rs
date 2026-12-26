@@ -91,7 +91,7 @@ fn stamp(pixels: &mut [[u8; 4]], instance: Instance, receiver: Option<f32>, slop
 }
 
 fn footprint(s: Surface, receiver: Option<f32>, place: crate::world::Place) -> (Instance, Vec2) {
-    if s.cylinder && (s.size.x - s.size.y).abs() < 0.001 && s.size.x > 0.14 {
+    if s.uses_round_proxy() && (s.size.x - s.size.y).abs() < 0.001 && s.size.x > 0.14 {
         let axis = s.rotation * Vec3::Z;
         let diameter = s.size.x;
         let foot = s.center.z - diameter * 0.5;
@@ -164,7 +164,6 @@ mod tests {
             ),
             paint: [0.755, 0.595, 0.305, 27.],
             shape: Shape::Cylinder,
-            cylinder: true,
         };
         let map = atlas(&[(0, roll)], Place::Appelbacken);
         for (x, y, expected) in [(207, 435, 36.96), (209, 432, 36.68)] {
@@ -194,7 +193,6 @@ mod tests {
             rotation: Quat::from_rotation_x(std::f32::consts::FRAC_PI_2),
             paint: [0.062, 0.073, 0.086, 7.],
             shape: Shape::Cylinder,
-            cylinder: true,
         };
         let map = atlas(&[(0, wheel)], Place::Varvet);
         let sample = |x: usize, y: usize| {

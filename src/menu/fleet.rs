@@ -1,6 +1,7 @@
 //! Runtime slots use the catalogue's dense enum. Saved profiles use durable
 //! aircraft IDs, independent of both menu order and enum discriminants.
-use super::{Camera, Drone, Tune};
+use super::{Drone, Tune};
+use crate::camera::Camera;
 use serde::{Deserialize, Serialize, Serializer};
 use std::collections::BTreeMap;
 
@@ -239,7 +240,7 @@ mod tests {
                 deadzone: 0.12,
             },
         });
-        store.finish();
+        store.finish()?;
 
         let (mut store, mut pilot) = Store::<Settings>::open_at(db.clone())?;
         pilot.validate();
@@ -258,10 +259,10 @@ mod tests {
         pilot.profile_mut().camera.tilt = 34.;
         pilot.profile_mut().rates = [650., 650., 450.];
         store.update(pilot);
-        store.finish();
+        store.finish()?;
 
         let (store, mut loaded) = Store::<Settings>::open_at(db.clone())?;
-        store.finish();
+        store.finish()?;
         std::fs::remove_file(db)?;
         loaded.validate();
         assert!(pilot == loaded);

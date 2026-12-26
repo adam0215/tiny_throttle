@@ -1,0 +1,378 @@
+//! Prepare the view once for both the auxiliary maps and the main pass.
+use super::{Depth, Place, Uniforms, View, World, drift, haze};
+use frottle_flight::Drone;
+use frottle_frame::Frustum;
+use glam::{Mat4, Vec3};
+
+struct Frame {
+    uniforms: Uniforms,
+    jet: drift::Jet,
+    water_weight: f32,
+    reflect_aircraft: bool,
+}
+
+impl World {
+    // The Studio key light is fixed relative to the frame. Orbiting, changing
+    // the diameter and advancing the rotors all reuse the same shadow map.
+    fn cast_key(&self, encoder: &mut wgpu::CommandEncoder, drone: Drone) {
+        let key = Some(drone);
+        if self.key_drone.replace(key) == key {
+            return;
+        }
+        let mut shadows = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("Aircraft self-shadow"),
+            depth_stencil_attachment: Some(Depth::Shadow.attachment(&self.maps.key)),
+            ..Default::default()
+        });
+        shadows.set_pipeline(&self.cast);
+        shadows.set_bind_group(0, &self.key_caster, &[]);
+        self.craft(drone).draw(&mut shadows);
+    }
+
+    pub fn draw(
+        &self,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &wgpu::TextureView,
+        view: &View,
+    ) {
+        drop(self.draw_frame(queue, encoder, target, view));
+    }
+
+    /// Leave the final colour pass open so the host can draw HUD sprites
+    /// before Metal stores the tile. The scene-only profiler omits this pass.
+    pub fn draw_frame<'a>(
+        &self,
+        queue: &wgpu::Queue,
+        encoder: &'a mut wgpu::CommandEncoder,
+        target: &wgpu::TextureView,
+        view: &View,
+    ) -> Option<wgpu::RenderPass<'a>> {
+        self.render(queue, encoder, target, view, None, |_| {})
+    }
+
+    /// The host can start the GPU on the maps while the CPU collects the
+    /// visible instances. Both command buffers use this same camera pose.
+    pub fn draw_flight<'a>(
+        &self,
+        queue: &wgpu::Queue,
+        encoder: &'a mut wgpu::CommandEncoder,
+        target: &wgpu::TextureView,
+        view: &View,
+        submit_maps: impl FnOnce(&mut wgpu::CommandEncoder),
+    ) -> Option<wgpu::RenderPass<'a>> {
+        self.render(queue, encoder, target, view, None, submit_maps)
+    }
+
+    /// The inspector owns the rotor angle and reserves part of the window for Rune.
+    pub fn preview(
+        &self,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &wgpu::TextureView,
+        view: &View,
+        phase: f32,
+        viewport: [f32; 2],
+    ) {
+        drop(self.render(
+            queue,
+            encoder,
+            target,
+            view,
+            Some((phase, viewport)),
+            |_| {},
+        ));
+    }
+
+    fn prepare_view(
+        &self,
+        view: &View,
+        preview: Option<(f32, [f32; 2])>,
+        frustum: &Frustum,
+    ) -> Frame {
+        let (phase, viewport) = if let Some((angle, size)) = preview {
+            ([angle; 4], Some(size))
+        } else {
+            let rotors = self.rotors.get().advance(view.drone, view.time, view.rpm);
+            self.rotors.set(rotors);
+            (rotors.phase, None)
+        };
+        let studio = viewport.is_some() && view.showcase;
+        let rays = if studio {
+            Mat4::IDENTITY
+        } else {
+            (view.vp * Mat4::from_translation(view.eye)).inverse()
+        };
+        let mut eye = self.eye.get();
+        let cover = eye.adapt(view, self.site.place, self.course());
+        self.eye.set(eye);
+        let mut key = self.lighting.key;
+        key[3] *= 1. + 0.77 * cover;
+        let (dust, extent) = self.site.place.airborne_at(view.eye);
+        let [x, y, z, density] = dust;
+        let centre = Vec3::new(x, y, z);
+        let half = Vec3::from_array(extent);
+        let mut volume = half.extend(0.).to_array();
+        let delta = (view.eye - centre).abs() - half;
+        volume[3] = (1. - delta.max_element().max(0.) / 42.).clamp(0., 1.);
+        // The dust has finite extent. Skip the shadow walk in clear air
+        // while keeping the open sky's height-dependent extinction.
+        if view.showcase
+            || self.settings.debug != 0
+            || self.settings.mode == 1
+            || self.profile_mask & 1 == 0
+            || density == 0.
+            || frottle_frame::Bounds::new((centre - half).into(), (centre + half).into())
+                .is_some_and(|bounds| !frustum.intersects(bounds))
+        {
+            volume[3] = 0.;
+        }
+        let water_weight = self
+            .maps
+            .water
+            .as_ref()
+            .map_or(-1., |w| w.coverage.weight(view, rays));
+        let [[arm_x, arm_y, _], ..] = view.drone.motor_centres_m();
+        let reflect_aircraft = !view.showcase
+            && self.settings.mode == 0
+            && self.settings.reflection != 0
+            && self.profile_mask & (4 | Self::OMIT_AIRFRAME_REFLECTION) == 4;
+        let jet = drift::Jet::from_view(view);
+        let frame = viewport.unwrap_or_else(|| self.dimensions.map(|d| d as f32));
+        let uniforms = Uniforms {
+            selected: [self.lighting.selected[0], u32::from(self.full_detail), 0, 0],
+            key,
+            dust,
+            volume,
+            atmosphere: haze::Haze::parameters(self.site.place, frame),
+            vp: view.vp.to_cols_array(),
+            rays: rays.to_cols_array(),
+            body: view.body.to_cols_array(),
+            eye_showcase: view
+                .eye
+                .extend(if studio { 2. } else { f32::from(view.showcase) })
+                .to_array(),
+            phase,
+            location: [
+                self.lighting.location[0],
+                view.time,
+                self.settings.water_quality as f32,
+                water_weight,
+            ],
+            effects: [
+                self.settings.bloom,
+                f32::from(self.profile_mask & 16 != 0),
+                arm_x,
+                arm_y,
+            ],
+            prop: self.prop(view.drone),
+            mirror: self.craft(view.drone).mirror(reflect_aircraft),
+            rpm: view.rpm,
+            wind: jet.uniform(view.wind),
+            splash: view
+                .splash
+                .map_or([[0.; 4]; 3], |hit| hit.parameters(view.time)),
+            ..self.lighting
+        };
+        Frame {
+            uniforms,
+            jet,
+            water_weight,
+            reflect_aircraft,
+        }
+    }
+
+    fn render<'a>(
+        &self,
+        queue: &wgpu::Queue,
+        encoder: &'a mut wgpu::CommandEncoder,
+        target: &wgpu::TextureView,
+        view: &View,
+        preview: Option<(f32, [f32; 2])>,
+        submit_maps: impl FnOnce(&mut wgpu::CommandEncoder),
+    ) -> Option<wgpu::RenderPass<'a>> {
+        let mut frustum = view.frustum();
+        frustum.extend_detail(self.detail_scale);
+        frustum.set_full_detail(self.full_detail);
+        let Frame {
+            uniforms,
+            jet,
+            water_weight,
+            reflect_aircraft,
+        } = self.prepare_view(view, preview, &frustum);
+        let craft = self.craft(view.drone);
+        if view.showcase {
+            self.cast_key(encoder, view.drone);
+        }
+        queue.write_buffer(&self.maps.uniform, 0, bytemuck::bytes_of(&uniforms));
+        if !view.showcase && self.settings.mode == 0 && self.profile_mask & 4 != 0 {
+            let mut shadows = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("Airframe silhouette"),
+                timestamp_writes: self.stamps(2),
+                depth_stencil_attachment: Some(Depth::Shadow.attachment(&self.maps.silhouette)),
+                ..Default::default()
+            });
+            shadows.set_pipeline(&self.cast_sun);
+            shadows.set_bind_group(0, &self.caster, &[]);
+            craft.draw_silhouette(&mut shadows, 0);
+        }
+        if !view.showcase
+            && self.settings.mode != 1
+            && self.profile_mask & 3 != 0
+            && let Some(haze) = &self.maps.haze
+        {
+            haze.render(encoder);
+        }
+        let scenery = !view.showcase && self.settings.mode != 1 && self.settings.debug == 0;
+        if scenery
+            && self.profile_mask & 2 != 0
+            && self.settings.reflection != 0
+            && self.settings.water_quality >= 2
+            && let Some(water) = &self.maps.water
+        {
+            water.reflect(
+                encoder,
+                &self.maps.scene,
+                self.maps.land.as_ref(),
+                view,
+                water_weight,
+                reflect_aircraft.then_some(craft),
+            );
+        }
+
+        // Hundreds of visible batches can keep Metal idle while the CPU
+        // encodes the main pass. The maps already have all their inputs.
+        if matches!(
+            self.site.place,
+            Place::Skaret | Place::Varvet | Place::Koket
+        ) && scenery
+            && self.profile_mask == 7
+        {
+            submit_maps(encoder);
+        }
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("Opaque scene"),
+            timestamp_writes: self.stamps(0),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &self.color,
+                resolve_target: Some(&self.glow.scene),
+                depth_slice: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                    store: wgpu::StoreOp::Discard,
+                },
+            })],
+            depth_stencil_attachment: Some(Depth::Camera.attachment(&self.depth)),
+            ..Default::default()
+        });
+        if let Some((_, [width, height])) = preview {
+            pass.set_viewport(0., 0., width, height, 0., 1.);
+        }
+        // Geometry, ground and vegetation share one conservative visibility
+        // mask. A profiling pass without walls must also omit their coverage.
+        let mut foliage_or_glass = None;
+        if !view.showcase && self.profile_mask & 1 != 0 {
+            pass.set_pipeline(&self.solid);
+            pass.set_bind_group(0, &self.data, &[]);
+            if self.settings.mode == 1 {
+                if let Some(data) = &self.maps.swatch_data {
+                    pass.set_bind_group(0, data, &[]);
+                }
+                self.swatch.draw(&mut pass);
+            } else if self.settings.debug == 7 {
+                self.collisions.draw(&mut pass);
+            } else {
+                self.maps.scene.cover(&mut frustum);
+                foliage_or_glass = self.maps.scene.draw_opaque(
+                    queue,
+                    &mut pass,
+                    &mut frustum,
+                    self.full_detail,
+                    self.finishes
+                        .as_ref()
+                        .filter(|_| self.settings.place != Place::Blueprint),
+                );
+            }
+        }
+
+        // Finish the opaque scenery before foliage starts using alpha to
+        // coverage. Metal can then reject hidden samples across the tile.
+        if scenery && self.profile_mask & 2 != 0 {
+            if let Some(land) = &self.maps.land {
+                pass.set_pipeline(&self.earth);
+                pass.set_bind_group(0, &self.data, &[]);
+                land.draw(&mut pass, &frustum);
+            }
+            if water_weight >= 0.
+                && let Some(water) = &self.maps.water
+            {
+                pass.set_pipeline(&self.ocean);
+                pass.set_bind_group(0, &self.data, &[]);
+                water.ocean(&mut pass, view.eye);
+            }
+        }
+        let glass = foliage_or_glass.and_then(|tail| {
+            self.maps
+                .scene
+                .draw_foliage(&mut pass, tail, &self.foliage, &self.sprigs)
+        });
+        if self.profile_mask & 2 != 0 {
+            if scenery {
+                if let Some(cover) = &self.cover {
+                    pass.set_pipeline(&self.grass);
+                    pass.set_bind_group(0, &self.data, &[]);
+                    // Meadow patches have independent shader fades, unlike trees.
+                    frustum.set_full_detail(false);
+                    cover.draw(&mut pass, &frustum);
+                }
+                pass.set_pipeline(&self.hills);
+                pass.set_bind_group(0, &self.data, &[]);
+                self.maps.terrain.draw(&mut pass);
+            }
+            pass.set_pipeline(&self.horizon);
+            pass.set_bind_group(0, &self.data, &[]);
+            pass.draw(0..3, 0..1);
+        }
+        if self.settings.mode == 0 && self.profile_mask & 4 != 0 {
+            if view.showcase {
+                pass.set_pipeline(&self.showcase);
+                pass.set_bind_group(0, &self.showcase_data, &[]);
+                craft.draw(&mut pass);
+            } else {
+                pass.set_bind_group(0, &self.data, &[]);
+                craft.draw_flight(&mut pass, &self.aircraft, view.fpv);
+            }
+        }
+        if scenery && uniforms.splash[1][3] > 0. && uniforms.splash[0][3] < 0.93 {
+            pass.set_pipeline(&self.spray);
+            pass.set_bind_group(0, &self.data, &[]);
+            pass.draw(0..6, 0..96);
+        }
+        const OMIT_DRIFT: u8 = 64;
+        if scenery && self.profile_mask & (1 | OMIT_DRIFT) == 1 {
+            self.drift.draw(
+                &mut pass,
+                queue,
+                &self.data,
+                view,
+                jet,
+                (self.site.place, self.course()),
+            );
+        }
+        if let Some(range) = glass {
+            pass.set_bind_group(0, &self.data, &[]);
+            self.maps.scene.draw_panes(&mut pass, range, &self.panes);
+        }
+        drop(pass);
+        if self.profile_mask & 32 != 0 {
+            return None;
+        }
+        let enabled = !view.showcase && self.settings.debug == 0 && self.settings.bloom > 0.;
+        let stamps = if self.profile_mask == 7 {
+            self.stamps(6)
+        } else {
+            None
+        };
+        Some(self.glow.encode(encoder, target, enabled, stamps))
+    }
+}

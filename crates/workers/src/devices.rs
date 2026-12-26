@@ -4,7 +4,7 @@
 mod audio;
 pub use audio::{
     Ambient, AudioReport, ContactSound, Finish, Mix as AudioMix, Reflection, SoundField,
-    write_audio,
+    write_audio, write_audio_stream,
 };
 mod xbox;
 pub use xbox::Owner as ControllerOwner;

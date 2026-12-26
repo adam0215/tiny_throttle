@@ -32,7 +32,7 @@ fn shoot_ranges(q:vec3f)->vec2f{
     let leaf=clamp(mid*(0.058*0.058),0.026*0.026,0.072*0.072);
     let blades=leaf*(51.2*51.2);
     let sprays=clamp(mid*16.,blades*(1.23*1.23),16.5*16.5);
-    return vec2f(blades,sprays)*dot(axis,axis);
+    return vec2f(blades,sprays)*dot(axis,axis)*select(1.,9.,flight.selected.y!=0u);
 }
 
 fn clipped_frond()->Frond{

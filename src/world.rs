@@ -4,7 +4,10 @@ mod bloom;
 mod daylight;
 pub use daylight::TimeOfDay;
 mod decals;
+mod draw;
 mod drift;
+mod pipelines;
+use pipelines::{Depth, extent, frame_attachment, pipeline, texture};
 mod environment;
 mod foliage;
 mod haze;
@@ -12,6 +15,8 @@ mod land;
 mod lighting;
 mod meadow;
 mod penumbra;
+#[cfg(feature = "native")]
+mod radio;
 mod scans;
 mod settings;
 mod sky;
@@ -185,6 +190,8 @@ pub fn optional_features(adapter: &wgpu::Adapter) -> wgpu::Features {
 pub struct World {
     revisions: mesh::scene_packet::Revisions,
     profile_mask: u8,
+    detail_scale: f32,
+    full_detail: bool,
     queries: Option<wgpu::QuerySet>,
     obstacles: Vec<frottle_flight::Obstacle>,
     site: blueprint::Site,
@@ -261,60 +268,6 @@ impl World {
             EMBEDDED,
             None,
         )
-    }
-
-    fn shader(
-        device: &wgpu::Device,
-        fixed: Option<StudioSettings>,
-        body: &str,
-    ) -> wgpu::ShaderModule {
-        let half = device.features().contains(wgpu::Features::SHADER_F16);
-        let settings = fixed.unwrap_or_default();
-        let precision = if half {
-            "enable f16; alias LightRgb = vec3<f16>;"
-        } else {
-            "alias LightRgb = vec3f;"
-        };
-        // A fixed finish ID lets Metal fold zero metalness into the BRDF.
-        // Derive the mask from the same palette as the live inspector.
-        let mut metals = 0u32;
-        for (i, [_, metal, ..]) in settings.palette().into_iter().enumerate() {
-            if metal != 0. {
-                metals |= 1 << i;
-            }
-        }
-        let water = settings.place.water();
-        let variant = format!(
-            "const LIVE = {};
-             const PLACE = {}.;
-             const CLIP_CHANNEL = {};
-             const WET_DECK = {};
-             const WATER_MODE = {}.;
-             const FLOOR_MAP = {};
-             const UNIT_SOFTNESS = {};
-             const MIRROR_APERTURE = {};
-             const METALS = {metals}u;
-             const PRESET = vec4u({}u, {}u, {}u, {}u);
-             const TONE = {}.;",
-            fixed.is_none(),
-            settings.place as u8,
-            fixed.is_none() || water.is_some() && !settings.place.sea(),
-            water.is_some_and(|s| s.wet_deck.is_some()),
-            settings.water_quality,
-            settings.place.receiver()[3] > 0.,
-            fixed.is_some() && settings.softness == 1.,
-            water::APERTURE,
-            settings.mode,
-            settings.debug,
-            settings.reflection,
-            u32::from(settings.stochastic),
-            settings.tone
-        );
-        let source = [precision, &variant, &water::spectrum(), body].join("\n");
-        device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("Precision Lab"),
-            source: wgpu::ShaderSource::Wgsl(source.into()),
-        })
     }
 
     fn build(
@@ -485,6 +438,8 @@ impl World {
             revisions,
             glow,
             profile_mask: 7,
+            detail_scale: 1.,
+            full_detail: false,
             queries: None,
             site,
             obstacles: scene.obstacles,
@@ -565,6 +520,16 @@ impl World {
 
     /// Isolate the moving reflection without removing the aircraft or its shadow.
     pub const OMIT_AIRFRAME_REFLECTION: u8 = 8;
+
+    /// Offline cameras can afford finer meshes beyond gameplay distances.
+    pub fn set_detail_scale(&mut self, scale: f32) {
+        self.detail_scale = scale.clamp(1., 3.);
+    }
+
+    /// Offline main view only. Keep the gameplay and reflection budgets separate.
+    pub fn set_full_detail(&mut self, enabled: bool) {
+        self.full_detail = enabled;
+    }
 
     pub fn set_profile_mask(&mut self, mask: u8) {
         self.profile_mask = mask;
@@ -760,561 +725,6 @@ impl World {
             f32::from(drone.capacity_mah()),
         ]
     }
-
-    // The Studio key light is fixed relative to the frame. Orbiting, changing
-    // the diameter and advancing the rotors all reuse the same shadow map.
-    fn cast_key(&self, encoder: &mut wgpu::CommandEncoder, drone: Drone) {
-        let key = Some(drone);
-        if self.key_drone.replace(key) == key {
-            return;
-        }
-        let mut shadows = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("Aircraft self-shadow"),
-            depth_stencil_attachment: Some(Depth::Shadow.attachment(&self.maps.key)),
-            ..Default::default()
-        });
-        shadows.set_pipeline(&self.cast);
-        shadows.set_bind_group(0, &self.key_caster, &[]);
-        self.craft(drone).draw(&mut shadows);
-    }
-
-    pub fn draw(
-        &self,
-        queue: &wgpu::Queue,
-        encoder: &mut wgpu::CommandEncoder,
-        target: &wgpu::TextureView,
-        view: &View,
-    ) {
-        drop(self.draw_frame(queue, encoder, target, view));
-    }
-
-    /// Leave the final colour pass open so the host can draw HUD sprites
-    /// before Metal stores the tile. The scene-only profiler omits this pass.
-    pub fn draw_frame<'a>(
-        &self,
-        queue: &wgpu::Queue,
-        encoder: &'a mut wgpu::CommandEncoder,
-        target: &wgpu::TextureView,
-        view: &View,
-    ) -> Option<wgpu::RenderPass<'a>> {
-        self.render(queue, encoder, target, view, None, |_| {})
-    }
-
-    /// The host can start the GPU on the maps while the CPU collects the
-    /// visible instances. Both command buffers use this same camera pose.
-    pub fn draw_flight<'a>(
-        &self,
-        queue: &wgpu::Queue,
-        encoder: &'a mut wgpu::CommandEncoder,
-        target: &wgpu::TextureView,
-        view: &View,
-        submit_maps: impl FnOnce(&mut wgpu::CommandEncoder),
-    ) -> Option<wgpu::RenderPass<'a>> {
-        self.render(queue, encoder, target, view, None, submit_maps)
-    }
-
-    /// The inspector owns the rotor angle and reserves part of the window for Rune.
-    pub fn preview(
-        &self,
-        queue: &wgpu::Queue,
-        encoder: &mut wgpu::CommandEncoder,
-        target: &wgpu::TextureView,
-        view: &View,
-        phase: f32,
-        viewport: [f32; 2],
-    ) {
-        drop(self.render(
-            queue,
-            encoder,
-            target,
-            view,
-            Some((phase, viewport)),
-            |_| {},
-        ));
-    }
-
-    fn render<'a>(
-        &self,
-        queue: &wgpu::Queue,
-        encoder: &'a mut wgpu::CommandEncoder,
-        target: &wgpu::TextureView,
-        view: &View,
-        preview: Option<(f32, [f32; 2])>,
-        submit_maps: impl FnOnce(&mut wgpu::CommandEncoder),
-    ) -> Option<wgpu::RenderPass<'a>> {
-        let (phase, viewport) = if let Some((angle, size)) = preview {
-            ([angle; 4], Some(size))
-        } else {
-            let rotors = self.rotors.get().advance(view.drone, view.time, view.rpm);
-            self.rotors.set(rotors);
-            (rotors.phase, None)
-        };
-        let studio = viewport.is_some() && view.showcase;
-        let rays = if studio {
-            Mat4::IDENTITY
-        } else {
-            (view.vp * Mat4::from_translation(view.eye)).inverse()
-        };
-        let mut eye = self.eye.get();
-        let cover = eye.adapt(view, self.site.place, self.course());
-        self.eye.set(eye);
-        let mut key = self.lighting.key;
-        key[3] *= 1. + 0.77 * cover;
-        let mut frustum = view.frustum();
-        let (dust, extent) = self.site.place.airborne_at(view.eye);
-        let [x, y, z, density] = dust;
-        let centre = Vec3::new(x, y, z);
-        let half = Vec3::from_array(extent);
-        let mut volume = half.extend(0.).to_array();
-        let delta = (view.eye - centre).abs() - half;
-        volume[3] = (1. - delta.max_element().max(0.) / 42.).clamp(0., 1.);
-        // The dust has finite extent. Skip the shadow walk in clear air
-        // while keeping the open sky's height-dependent extinction.
-        if view.showcase
-            || self.settings.debug != 0
-            || self.settings.mode == 1
-            || self.profile_mask & 1 == 0
-            || density == 0.
-            || frottle_frame::Bounds::new((centre - half).into(), (centre + half).into())
-                .is_some_and(|bounds| !frustum.intersects(bounds))
-        {
-            volume[3] = 0.;
-        }
-        let water_weight = self
-            .maps
-            .water
-            .as_ref()
-            .map_or(-1., |w| w.coverage.weight(view, rays));
-        let [[arm_x, arm_y, _], ..] = view.drone.motor_centres_m();
-        let craft = self.craft(view.drone);
-        let reflect_aircraft = !view.showcase
-            && self.settings.mode == 0
-            && self.settings.reflection != 0
-            && self.profile_mask & (4 | Self::OMIT_AIRFRAME_REFLECTION) == 4;
-        let jet = drift::Jet::from_view(view);
-        let frame = viewport.unwrap_or_else(|| self.dimensions.map(|d| d as f32));
-        let uniforms = Uniforms {
-            key,
-            dust,
-            volume,
-            atmosphere: haze::Haze::parameters(self.site.place, frame),
-            vp: view.vp.to_cols_array(),
-            rays: rays.to_cols_array(),
-            body: view.body.to_cols_array(),
-            eye_showcase: view
-                .eye
-                .extend(if studio { 2. } else { f32::from(view.showcase) })
-                .to_array(),
-            phase,
-            location: [
-                self.lighting.location[0],
-                view.time,
-                self.settings.water_quality as f32,
-                water_weight,
-            ],
-            effects: [
-                self.settings.bloom,
-                f32::from(self.profile_mask & 16 != 0),
-                arm_x,
-                arm_y,
-            ],
-            prop: self.prop(view.drone),
-            mirror: craft.mirror(reflect_aircraft),
-            rpm: view.rpm,
-            wind: jet.uniform(view.wind),
-            splash: view
-                .splash
-                .map_or([[0.; 4]; 3], |hit| hit.parameters(view.time)),
-            ..self.lighting
-        };
-        if view.showcase {
-            self.cast_key(encoder, view.drone);
-        }
-        queue.write_buffer(&self.maps.uniform, 0, bytemuck::bytes_of(&uniforms));
-        if !view.showcase && self.settings.mode == 0 && self.profile_mask & 4 != 0 {
-            let mut shadows = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("Airframe silhouette"),
-                timestamp_writes: self.stamps(2),
-                depth_stencil_attachment: Some(Depth::Shadow.attachment(&self.maps.silhouette)),
-                ..Default::default()
-            });
-            shadows.set_pipeline(&self.cast_sun);
-            shadows.set_bind_group(0, &self.caster, &[]);
-            craft.draw_silhouette(&mut shadows, 0);
-        }
-        if !view.showcase
-            && self.settings.mode != 1
-            && self.profile_mask & 3 != 0
-            && let Some(haze) = &self.maps.haze
-        {
-            haze.render(encoder);
-        }
-        let scenery = !view.showcase && self.settings.mode != 1 && self.settings.debug == 0;
-        if scenery
-            && self.profile_mask & 2 != 0
-            && self.settings.reflection != 0
-            && self.settings.water_quality >= 2
-            && let Some(water) = &self.maps.water
-        {
-            water.reflect(
-                encoder,
-                &self.maps.scene,
-                self.maps.land.as_ref(),
-                view,
-                water_weight,
-                reflect_aircraft.then_some(craft),
-            );
-        }
-
-        // Hundreds of visible batches can keep Metal idle while the CPU
-        // encodes the main pass. The maps already have all their inputs.
-        if matches!(
-            self.site.place,
-            Place::Skaret | Place::Varvet | Place::Koket
-        ) && scenery
-            && self.profile_mask == 7
-        {
-            submit_maps(encoder);
-        }
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("Opaque scene"),
-            timestamp_writes: self.stamps(0),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: &self.color,
-                resolve_target: Some(&self.glow.scene),
-                depth_slice: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                    store: wgpu::StoreOp::Discard,
-                },
-            })],
-            depth_stencil_attachment: Some(Depth::Camera.attachment(&self.depth)),
-            ..Default::default()
-        });
-        if let Some([width, height]) = viewport {
-            pass.set_viewport(0., 0., width, height, 0., 1.);
-        }
-        // Geometry, ground and vegetation share one conservative visibility
-        // mask. A profiling pass without walls must also omit their coverage.
-        let mut foliage_or_glass = None;
-        if !view.showcase && self.profile_mask & 1 != 0 {
-            pass.set_pipeline(&self.solid);
-            pass.set_bind_group(0, &self.data, &[]);
-            if self.settings.mode == 1 {
-                if let Some(data) = &self.maps.swatch_data {
-                    pass.set_bind_group(0, data, &[]);
-                }
-                self.swatch.draw(&mut pass);
-            } else if self.settings.debug == 7 {
-                self.collisions.draw(&mut pass);
-            } else {
-                self.maps.scene.cover(&mut frustum);
-                foliage_or_glass = self.maps.scene.draw_opaque(
-                    queue,
-                    &mut pass,
-                    &frustum,
-                    self.finishes
-                        .as_ref()
-                        .filter(|_| self.settings.place != Place::Blueprint),
-                );
-            }
-        }
-
-        // Finish the opaque scenery before foliage starts using alpha to
-        // coverage. Metal can then reject hidden samples across the tile.
-        if scenery && self.profile_mask & 2 != 0 {
-            if let Some(land) = &self.maps.land {
-                pass.set_pipeline(&self.earth);
-                pass.set_bind_group(0, &self.data, &[]);
-                land.draw(&mut pass, &frustum);
-            }
-            if water_weight >= 0.
-                && let Some(water) = &self.maps.water
-            {
-                pass.set_pipeline(&self.ocean);
-                pass.set_bind_group(0, &self.data, &[]);
-                water.ocean(&mut pass, view.eye);
-            }
-        }
-        let glass = foliage_or_glass.and_then(|tail| {
-            self.maps
-                .scene
-                .draw_foliage(&mut pass, tail, &self.foliage, &self.sprigs)
-        });
-        if self.profile_mask & 2 != 0 {
-            if scenery {
-                if let Some(cover) = &self.cover {
-                    pass.set_pipeline(&self.grass);
-                    pass.set_bind_group(0, &self.data, &[]);
-                    cover.draw(&mut pass, &frustum);
-                }
-                pass.set_pipeline(&self.hills);
-                pass.set_bind_group(0, &self.data, &[]);
-                self.maps.terrain.draw(&mut pass);
-            }
-            pass.set_pipeline(&self.horizon);
-            pass.set_bind_group(0, &self.data, &[]);
-            pass.draw(0..3, 0..1);
-        }
-        if self.settings.mode == 0 && self.profile_mask & 4 != 0 {
-            if view.showcase {
-                pass.set_pipeline(&self.showcase);
-                pass.set_bind_group(0, &self.showcase_data, &[]);
-                craft.draw(&mut pass);
-            } else {
-                pass.set_bind_group(0, &self.data, &[]);
-                craft.draw_flight(&mut pass, &self.aircraft, view.fpv);
-            }
-        }
-        if scenery && uniforms.splash[1][3] > 0. && uniforms.splash[0][3] < 0.93 {
-            pass.set_pipeline(&self.spray);
-            pass.set_bind_group(0, &self.data, &[]);
-            pass.draw(0..6, 0..96);
-        }
-        const OMIT_DRIFT: u8 = 64;
-        if scenery && self.profile_mask & (1 | OMIT_DRIFT) == 1 {
-            self.drift.draw(
-                &mut pass,
-                queue,
-                &self.data,
-                view,
-                jet,
-                (self.site.place, self.course()),
-            );
-        }
-        if let Some(range) = glass {
-            pass.set_bind_group(0, &self.data, &[]);
-            self.maps.scene.draw_panes(&mut pass, range, &self.panes);
-        }
-        drop(pass);
-        if self.profile_mask & 32 != 0 {
-            return None;
-        }
-        let enabled = !view.showcase && self.settings.debug == 0 && self.settings.bloom > 0.;
-        let stamps = if self.profile_mask == 7 {
-            self.stamps(6)
-        } else {
-            None
-        };
-        Some(self.glow.encode(encoder, target, enabled, stamps))
-    }
-}
-
-// Multisample color and depth live only for this pass on tile-based GPUs.
-// Only the linear resolve is needed by bloom and tone mapping.
-fn frame_attachment(
-    device: &wgpu::Device,
-    width: u32,
-    height: u32,
-    format: wgpu::TextureFormat,
-) -> wgpu::TextureView {
-    texture(
-        device,
-        width,
-        height,
-        format,
-        SAMPLES,
-        wgpu::TextureUsages::TRANSIENT_ATTACHMENT,
-    )
-}
-
-fn extent([width, height, depth_or_array_layers]: [u32; 3]) -> wgpu::Extent3d {
-    wgpu::Extent3d {
-        width,
-        height,
-        depth_or_array_layers,
-    }
-}
-
-fn texture(
-    device: &wgpu::Device,
-    width: u32,
-    height: u32,
-    format: wgpu::TextureFormat,
-    sample_count: u32,
-    usage: wgpu::TextureUsages,
-) -> wgpu::TextureView {
-    device
-        .create_texture(&wgpu::TextureDescriptor {
-            label: Some("Blueprint attachment"),
-            size: wgpu::Extent3d {
-                width,
-                height,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count,
-            dimension: wgpu::TextureDimension::D2,
-            format,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | usage,
-            view_formats: &[],
-            texture_binding_view_dimension: None,
-        })
-        .create_view(&Default::default())
-}
-
-// Reverse depth for perspective views. Orthographic shadow maps retain
-// conventional depth to match comparison sampling and positive bias.
-enum Depth {
-    Camera,
-    Shadow,
-}
-
-impl Depth {
-    fn attachment(self, view: &wgpu::TextureView) -> wgpu::RenderPassDepthStencilAttachment<'_> {
-        let (clear, store) = match self {
-            Self::Camera => (0., wgpu::StoreOp::Discard),
-            Self::Shadow => (1., wgpu::StoreOp::Store),
-        };
-        wgpu::RenderPassDepthStencilAttachment {
-            view,
-            depth_ops: Some(wgpu::Operations {
-                load: wgpu::LoadOp::Clear(clear),
-                store,
-            }),
-            stencil_ops: None,
-        }
-    }
-
-    fn comparison(self) -> wgpu::CompareFunction {
-        match self {
-            Self::Camera => wgpu::CompareFunction::GreaterEqual,
-            Self::Shadow => wgpu::CompareFunction::LessEqual,
-        }
-    }
-}
-
-fn pipeline(
-    device: &wgpu::Device,
-    shader: &wgpu::ShaderModule,
-    vertex: &str,
-    fragment: Option<(&str, wgpu::TextureFormat)>,
-    layout: Option<&wgpu::PipelineLayout>,
-) -> wgpu::RenderPipeline {
-    let depth = if fragment.is_none() {
-        Depth::Shadow
-    } else {
-        Depth::Camera
-    };
-    let screen = matches!(vertex, "screen" | "reduce");
-    let capture = fragment.is_some() && layout.is_none() && vertex != "craft";
-    let mirror = matches!(
-        vertex,
-        "mirror_model" | "mirror_airframe" | "mirror_quay" | "relief_mirror"
-    );
-    let buffers = mesh::layouts();
-    let aircraft = matches!(vertex, "craft" | "cast_key" | "cast_sun");
-    let inside = matches!(fragment, Some(("inside_pane", _)));
-    let spray = matches!(vertex, "eject" | "drift");
-    let pane = inside || matches!(fragment, Some(("outside_pane", _)));
-    let parts = [Some(mesh::model::layout())];
-    let hills = [Some(terrain::layout())];
-    let earth = [Some(land::layout())];
-    let vegetation = [Some(meadow::layout())];
-    let water = [Some(water::layout())];
-    let floating = [Some(drift::layout())];
-    let color = fragment.map(|(_, format)| wgpu::ColorTargetState {
-        format,
-        blend: (aircraft && !matches!(fragment, Some(("surface" | "bench_solid" | "shell", _)))
-            || pane
-            || spray)
-            .then_some(wgpu::BlendState::ALPHA_BLENDING),
-        write_mask: wgpu::ColorWrites::ALL,
-    });
-    let single = [color.clone()];
-    // The lens needs one reverse depth per pixel. Resolve a half float while
-    // the MSAA depth attachment is still on tile, then discard all samples.
-    let with_depth = [
-        color,
-        Some(wgpu::ColorTargetState {
-            format: wgpu::TextureFormat::R16Float,
-            blend: None,
-            write_mask: if spray {
-                wgpu::ColorWrites::empty()
-            } else {
-                wgpu::ColorWrites::RED
-            },
-        }),
-    ];
-    let targets: &[_] = if matches!(
-        fragment,
-        Some(("surface" | "bench_solid" | "bench_finish" | "dust", _))
-    ) {
-        &with_depth
-    } else {
-        &single
-    };
-    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some(vertex),
-        layout,
-        vertex: wgpu::VertexState {
-            module: shader,
-            entry_point: Some(vertex),
-            compilation_options: Default::default(),
-            buffers: if vertex == "drift" {
-                &floating
-            } else if vertex == "ocean" {
-                &water
-            } else if screen || spray {
-                &[]
-            } else if matches!(vertex, "relief" | "hill_shadow" | "relief_mirror") {
-                &earth
-            } else if vertex == "ridge" {
-                &hills
-            } else if vertex == "meadow" {
-                &vegetation
-            } else if aircraft || vertex == "mirror_airframe" {
-                &parts
-            } else {
-                &buffers
-            },
-        },
-        primitive: wgpu::PrimitiveState {
-            cull_mode: (!matches!(vertex, "ridge" | "meadow" | "sprig") && !spray).then_some(
-                if inside || capture && !screen {
-                    wgpu::Face::Front
-                } else {
-                    wgpu::Face::Back
-                },
-            ),
-            ..Default::default()
-        },
-        // A reduction always covers the entire target at a single depth.
-        depth_stencil: (vertex != "reduce" && !matches!(fragment, Some(("atmosphere", _))))
-            .then_some(wgpu::DepthStencilState {
-                format: wgpu::TextureFormat::Depth32Float,
-                depth_write_enabled: Some(!screen && !pane && !spray),
-                depth_compare: Some(depth.comparison()),
-                bias: if fragment.is_none() {
-                    wgpu::DepthBiasState {
-                        constant: 2,
-                        slope_scale: 1.6,
-                        clamp: 0.,
-                    }
-                } else {
-                    Default::default()
-                },
-                stencil: Default::default(),
-            }),
-        multisample: wgpu::MultisampleState {
-            alpha_to_coverage_enabled: matches!(vertex, "branch" | "sprig" | "meadow" | "ridge")
-                && !capture,
-            count: if fragment.is_some() && (!capture || mirror) {
-                SAMPLES
-            } else {
-                1
-            },
-            ..Default::default()
-        },
-        fragment: fragment.map(|(entry, _)| wgpu::FragmentState {
-            module: shader,
-            entry_point: Some(entry),
-            compilation_options: Default::default(),
-            targets,
-        }),
-        multiview_mask: None,
-        cache: None,
-    })
 }
 
 #[cfg(test)]
@@ -1328,21 +738,7 @@ fn render_offscreen() -> Result<(), Box<dyn std::error::Error>> {
     let format = wgpu::TextureFormat::Bgra8UnormSrgb;
     let mut world = World::new(&device, &queue, format, 320, 240);
     world.resize(&device, 640, 360);
-    let output = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("Blueprint smoke test"),
-        size: wgpu::Extent3d {
-            width: 640,
-            height: 360,
-            depth_or_array_layers: 1,
-        },
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-        view_formats: &[],
-        texture_binding_view_dimension: None,
-    });
+    let output = crate::readback::target(&device, format, [640, 360]);
     let target = output.create_view(&Default::default());
     let mut encoder = device.create_command_encoder(&Default::default());
     let eye = Vec3::new(-1.5, 0., 1.4);
