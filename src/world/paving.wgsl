@@ -29,7 +29,10 @@ fn fracture(uv:vec2f,x:vec2f,y:vec2f,span:f32,chip:f32)->vec2f {
 
 fn cobbles(uv:vec2f,x:vec2f,y:vec2f,span:f32,view:vec3f,sun:vec3f,field:vec2f,
            margin:f32,occlusion:ptr<function,f32>)->Sampled{
-    let lod=detail_lod(x/COURSE,y/COURSE);
+    // The seams need the same 4:1 footprint as the large relief maps.
+    let area=max(abs(x.x*y.y-x.y*y.x),(4./17.)*(dot(x,x)+dot(y,y)));
+    let texels=256./COURSE;
+    let lod=0.5*log2(max(1.,area*texels*texels));
     let tile=course_at(uv,lod);
     let close=1.-smoothstep(0.002,0.012,span);
     let fine=micro_weight(span);
@@ -41,7 +44,7 @@ fn cobbles(uv:vec2f,x:vec2f,y:vec2f,span:f32,view:vec3f,sun:vec3f,field:vec2f,
     }
     let chip=0.00235*(grit.w-0.5)*close+0.00094*(grain.w-0.5)*fine;
     let d=tile.x+chip;
-    let aa=min(0.013,0.000108+0.56*span);
+    let aa=min(0.008,0.000108+0.56*span);
     let top=smoothstep(-aa,aa,d);
     let eroded=0.0059+0.0067*field.y+0.0031*(tile.y-grit.w);
     var wall=0.;
@@ -80,7 +83,7 @@ fn cobbles(uv:vec2f,x:vec2f,y:vec2f,span:f32,view:vec3f,sun:vec3f,field:vec2f,
     // Warm feldspar, cool quartz and darker inclusions in the granite.
     // Avoid neutral black in the gap. It is filled with ochre sand and
     // isolated moss along the kerbstones, shaded by the adjacent blocks.
-    let quartz=vec3f(0.983,0.972,0.968)+face*vec3f(0.421,0.337,0.301);
+    let quartz=vec3f(0.983,0.972,0.968)+face*vec3f(0.693,0.617,0.553);
     let feldspar=fine*(0.67-grain.z);
     let mica=smoothstep(0.18,0.41,-crystal+0.41*feldspar);
     var granite=quartz*(1.+0.241*fleck+0.598*crystal-0.134*mica)
@@ -89,6 +92,16 @@ fn cobbles(uv:vec2f,x:vec2f,y:vec2f,span:f32,view:vec3f,sun:vec3f,field:vec2f,
         let crack=fracture(uv,x,y,span,crystal);
         let damage=smoothstep(0.23,0.69,field.y-0.49*face);
         granite*=1.-fine*damage*dot(crack,vec2f(0.47,0.13));
+    }
+    // When the facets shrink below a pixel, keep mineral variation
+    // inside each block. Sample plain rock to avoid a second set of joints.
+    let broad=smoothstep(0.00072,0.0058,span)*(1.-smoothstep(0.067,0.184,span));
+    var coarse=vec2f(0.);
+    if broad>0. {
+        let scale=1.46;
+        let rock=textureSampleGrad(grain_maps,detail_filter,uv*scale,GRAVEL,x*scale,y*scale);
+        granite*=1.+broad*(vec3f(0.854,0.784,0.734)*(rock.w-0.493)+0.029);
+        coarse=(rock.xy*2.-1.)*(0.16*broad);
     }
     let side=vec3f(0.819,0.812,0.801)*(0.91+0.22*below.y+0.57*fleck+0.52*crystal);
     let shelter=1.-smoothstep(0.,0.14+field.x*0.42,margin);
@@ -100,8 +113,8 @@ fn cobbles(uv:vec2f,x:vec2f,y:vec2f,span:f32,view:vec3f,sun:vec3f,field:vec2f,
     let rim=tile.zw*(0.49*lip)+below.zw*(2.44*wall);
     let broken=grit.xy*close*(0.136+0.42*joint+0.61*wall);
     let facet=mix(grain.xy,sand.xy,joint)*fine*(0.72+0.69*joint);
-    let dark=joint*(0.076+0.254*smoothstep(-0.009,0.,contact))+0.225*wall+0.125*lip;
+    let dark=joint*(0.076+0.254*smoothstep(-0.009,0.,contact)+0.084*broad)+0.225*wall+0.125*lip;
     let tint=granite*top+side*wall+chips*joint;
     let rough=0.82-0.18*polish+0.086*joint-0.45*feldspar;
-    return Sampled(tint,1.-dark,rim+broken+facet,rough,0.3+0.39*top+0.12*wall);
+    return Sampled(tint,1.-dark,rim+broken+facet+coarse,rough,0.3+0.39*top+0.12*wall);
 }

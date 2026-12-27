@@ -258,11 +258,12 @@ fn regional(s:Surface,face:vec3f,id:u32,edit:bool,sample_mode:bool,exposure:u32)
     // ties masonry courses, paving and rain stains together across panels.
     let field=solid_field(p*select(0.197,0.67,id==17u || bark));
     let patina=field.x;
+    let lane=id==24u && face.z>0.96 && abs(extent.y-3.858)<0.001;
     var planar=painted_surface(p,face);
     if id==16u {
-        // A continuous low-frequency displacement bends the crack network
-        // across the quay. Keep the aggregate in real world coordinates.
-        planar+=vec2f(0.73,-0.51)*(patina-0.5)+0.183*sin(planar.yx*vec2f(0.539,0.71));
+        // Bend the cracks analytically. An 8-bit displacement would step
+        // several millimetres and turn the UV derivatives into bright dots.
+        planar+=vec2f(0.21,-0.17)*sin(planar.yx*vec2f(0.539,0.71)+planar*0.183);
     }
     // The local position of a curved hull can be closer to its stem
     // than its side. Project boards on the actual tangent plane.
@@ -289,7 +290,9 @@ fn regional(s:Surface,face:vec3f,id:u32,edit:bool,sample_mode:bool,exposure:u32)
         // Long, shallow deflections carry the bond across the bends. The
         // changes in pitch are small enough to preserve a dressed kerb.
         planar+=vec2f(0.133,0.097)*sin(planar.yx*vec2f(0.33,0.48)+planar*0.135);
-        planar+=vec2f(0.12,-0.108)*(weather_noise(planar*0.207)-0.5);
+        planar+=vec2f(0.05,-0.045)*sin(dot(planar,vec2f(0.713,-0.384))-1.39);
+        // Long blocks are laid across the road in staggered rows.
+        if lane {planar=planar.yx*vec2f(0.73,1.07);}
     }
     if steel || sheet {
         // The tall side of the folded shell carries rain downwards. Lock
@@ -516,7 +519,6 @@ fn regional(s:Surface,face:vec3f,id:u32,edit:bool,sample_mode:bool,exposure:u32)
         tint*=1.-wash*(0.059+0.143*(1.-a.height));
         rough=a.rough-0.082*wash;
         let joint=1.-smoothstep(0.31,0.63,a.height);
-        let lane=face.z>0.96 && abs(extent.y-3.858)<0.001;
         if lane {
             let wheel=abs(abs(offset.y+0.15*(patina-0.5))-0.725);
             let traffic=(1.-smoothstep(0.077,0.368+footprint,wheel))*(1.-joint);
@@ -711,12 +713,17 @@ fn regional(s:Surface,face:vec3f,id:u32,edit:bool,sample_mode:bool,exposure:u32)
                 flakes=micro*(oxide.w-0.5);
                 // Broken mill scale scatters more than the rolled base.
                 // Thin tool scores cut through the paint before rusting.
-                let pitch=vec2f(2.7,9.3);
-                let scratch=microstructure(1u,uv*pitch,dx*pitch,dy*pitch);
-                score=micro*smoothstep(0.095,0.264,0.5-scratch.w)*(0.42+0.58*scuff);
+                let k=(seed-0.5)*0.084;
+                let scratch_axis=mat2x2f(3.9,9.3*k,0.,9.3);
+                let cut=scratch_axis*uv+vec2f(0.,0.008*flakes);
+                let scratch=microstructure(1u,cut,scratch_axis*dx,scratch_axis*dy);
+                // Scores catch on the exposed folds first. Break up long
+                // passes where intact enamel covers the rolled steel.
+                let nick=saturate(0.125+0.68*scuff+0.31*scale_rust-0.47*flakes);
+                score=micro*smoothstep(0.116,0.271,0.5-scratch.w)*nick;
                 a.slope*=1.-0.65*micro;
-                a.slope+=oxide.xy*micro*(0.84+0.73*scale_rust)+scratch.xy*(0.44*micro);
-                rough+=micro*(0.47*(oxide.z-0.67)+0.23*(scratch.z-0.5));
+                a.slope+=oxide.xy*micro*(0.66+0.76*scale_rust)+scratch.xy*(0.43*micro*nick);
+                rough+=micro*(0.47*(oxide.z-0.67)+0.23*(scratch.z-0.5)*nick);
             }
             let loss=smoothstep(0.69,1.03,breakage+age*wear*0.44+flakes*0.47+score*0.43);
             let through=smoothstep(0.33,0.96,loss);
@@ -724,8 +731,8 @@ fn regional(s:Surface,face:vec3f,id:u32,edit:bool,sample_mode:bool,exposure:u32)
             let iron=mix(vec3f(0.31,0.326,0.319),vec3f(0.614,0.617,0.598),scuff);
             // Red hydrated oxide survives around a chip. Older crust
             // darkens towards the pitted centre of exposed metal.
-            let bloom=saturate(0.26+0.87*patina+1.23*flakes+0.28*field.y-0.51*rust*loss);
-            let oxide=mix(vec3f(0.168,0.103,0.076),vec3f(0.568,0.312,0.149),bloom);
+            let bloom=saturate(0.213+0.86*patina+1.04*flakes+0.28*field.y-0.59*rust*loss);
+            let oxide=mix(vec3f(0.168,0.103,0.076),vec3f(0.536,0.321,0.165),bloom);
             let primer=vec3f(0.53,0.415,0.326);
             let coated=mix(tint,color*(0.964+0.07*patina),saturate(intact*1.72));
             let paint_color=coated*(1.-0.14*leak)+faded*(1.-cavity)*vec3f(0.106,0.105,0.091);
