@@ -185,6 +185,7 @@ pub(super) fn pipeline(
     let earth = [Some(land::layout())];
     let vegetation = [Some(meadow::layout())];
     let water = [Some(water::layout())];
+    let shore = [Some(water::runup::layout())];
     let floating = [Some(drift::layout())];
     let color = fragment.map(|(_, format)| wgpu::ColorTargetState {
         format,
@@ -227,6 +228,7 @@ pub(super) fn pipeline(
             buffers: match vertex {
                 "drift" => &floating,
                 "ocean" => &water,
+                "runup" => &shore,
                 "screen" | "reduce" | "eject" => &[],
                 "relief" | "hill_shadow" | "relief_mirror" => &earth,
                 "ridge" => &hills,
@@ -237,7 +239,8 @@ pub(super) fn pipeline(
             },
         },
         primitive: wgpu::PrimitiveState {
-            cull_mode: (!matches!(vertex, "ridge" | "meadow" | "sprig" | "ocean") && !spray)
+            cull_mode: (!matches!(vertex, "ridge" | "meadow" | "sprig" | "ocean" | "runup")
+                && !spray)
                 .then_some(if inside || capture && !screen {
                     wgpu::Face::Front
                 } else {

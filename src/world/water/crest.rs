@@ -1,4 +1,4 @@
-//! Two sources of very short lived spray. A stationary wall can be sampled at
+//! Sources of very short lived spray. A stationary wall can be sampled at
 //! launch time directly. Breaking crests in the moving grid retain only their
 //! strongest jets for the duration of a ballistic flight.
 use super::{Shore, Water, harbour};
@@ -19,20 +19,20 @@ pub(in crate::world) struct Droplet {
 }
 
 #[derive(Clone, Copy, Default, PartialEq)]
-struct Jet {
-    at: Vec3,
-    velocity: Vec3,
-    time: f32,
-    seed: u32,
+pub(super) struct Jet {
+    pub(super) at: Vec3,
+    pub(super) velocity: Vec3,
+    pub(super) time: f32,
+    pub(super) seed: u32,
 }
 
-fn noise(seed: u32) -> f32 {
+pub(super) fn noise(seed: u32) -> f32 {
     let v = (seed ^ (seed >> 16)).wrapping_mul(0x9e37_79b9);
     f32::from_bits(0x3f80_0000 | (v >> 9)) - 1.
 }
 
 impl Jet {
-    fn draw(&self, now: f32, emit: &mut impl FnMut(Droplet)) {
+    pub(super) fn draw(&self, now: f32, emit: &mut impl FnMut(Droplet)) {
         let age = now - self.time;
         if !(0. ..STEPS as f32 * DT).contains(&age) || self.velocity.z <= 0. {
             return;
@@ -202,6 +202,9 @@ impl Water {
         mut emit: impl FnMut(Droplet),
     ) {
         self.wake.borrow().surface.crests.draw(view.time, &mut emit);
+        if let Some(coast) = &self.runup {
+            coast.spray(field, view, &mut emit);
+        }
         shore.spray(field, view.eye, view.time, &mut emit);
     }
 }

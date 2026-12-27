@@ -143,6 +143,17 @@ fn airborne(i:Loft)->@location(0) vec4f{
         alpha*=max(stem,margin*smoothstep(-0.94,-0.79,uv.y));
         let speckle=weather_noise(uv*16.+phase*3.)-0.5;
         color*=0.89+stem*0.47+veins*0.21+0.079*uv.x+detail*0.26*speckle;
+    } else if family==2. {
+        // A drop in air reflects the sky on its upper rim. Keep the
+        // integrated highlight when a bead shrinks below two pixels.
+        let detail=1.-smoothstep(0.23,0.82,footprint);
+        let tilt=i.motion.y;
+        let up=vec2f(sin(tilt),cos(tilt));
+        let y=dot(uv,up);
+        let rim=smoothstep(0.23,0.88,r2)*smoothstep(-0.49,0.63,y);
+        let glint=1.-smoothstep(0.01,0.19,dot(uv-0.39*up,uv-0.39*up));
+        color*=mix(1.46,0.31+1.23*rim+3.46*glint,detail);
+        alpha*=1.-smoothstep(0.29,1.,r2);
     } else if family<3. {
         alpha*=1.-smoothstep(0.11,1.,r2);
         color*=1.+0.73*(1.-smoothstep(0.,0.17,r2));

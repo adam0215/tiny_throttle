@@ -110,7 +110,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("run", help="Fresh folder name in target/fluids")
     parser.add_argument("--laps", type=int, default=3)
-    parser.add_argument("--route", choices=ROUTES, action="append", help="Repeat to select specific takes")
+    parser.add_argument("--route", choices=(*ROUTES, "strand"), action="append",
+                        help="Repeat to select takes. Use strand for the unforced waterline pass.")
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--stream", action="store_true", help="Time consecutive GPU finishes with at most two frames outstanding.")
     modes.add_argument("--paced", action="store_true", help="Release at exactly 60 Hz. Count scheduling and backlog against each deadline.")

@@ -4,12 +4,13 @@ Kör `cargo fly` och välj Skäret i menyn. För en tänd skorsten i byn, starta
 
 ## Reproducera ett försök
 
-Byt ut `boj` i kommandona för att välja kameratur.
+Byt ut `boj` i kommandona för att välja kameratur. För att mäta pålen och hällen utan vågmaskin, välj `--route strand`. Den turen kan köras separat så att de tolv ursprungliga turerna fortfarande går att jämföra som grupp.
 
 | Namn | Vad som händer | Vad man kan kontrollera |
 | --- | --- | --- |
 | `hamn` | Låg blick längs kajen, under bryggan och mot en förtöjd snipa | Skvalp vid pålarna, vattenlinje, fendrar och förtöjning |
 | `branning` | Klippa, boj och segelbåt | Hur samma våg möter tre olika former |
+| `strand` | Kameran rör sig i vattenlinjen vid pålen och granithällen | Vanlig vind och dyning, utan vågmaskin eller rotorvind |
 | `boj` | Drönaren passerar, hovrar intill bojen och stiger | Hur trycket flyttar vatten och hur spåret dröjer kvar |
 | `rotor` | Närbild av en sänkning, en förflyttning i sidled och ett lyft | Hur små ringar övergår i skum vid låg höjd |
 | `pale` | Vågmaskinerna riktas mot en tjärad påle och en badstege under sjöboden | Reflektion, uppspolning och stänk under bryggan |
@@ -27,6 +28,7 @@ TT_WORLD=skaret cargo fly --capture boj | ffmpeg -f rawvideo -pix_fmt rgba -s 19
 scripts/check-fluids skaret-01 --laps 3
 scripts/check-fluids skaret-02 --paced --laps 3
 scripts/check-fluids skaret-03 --stream --laps 3
+scripts/check-fluids strand-01 --stream --route strand --laps 1
 scripts/review-fluids skaret-film skaret-03 skaret-01 skaret-02 --light
 CARGO_INCREMENTAL=0 cargo test --locked --features native --lib -- world::water world::fluid world::spray world::drift::smoke world::mesh::mooring --nocapture
 CARGO_INCREMENTAL=0 cargo test --locked --features native --lib -- fluid_cost --ignored --nocapture --test-threads=1
@@ -50,7 +52,7 @@ Med `--paced` får varje bild en absolut starttid med 1/60 s mellanrum. Nästa s
 
 ## Så hänger modellerna ihop
 
-1. [Den gemensamma vattenytan](../../../crates/flight/src/water.rs) ger höjd, lutning, ytans vertikala hastighet och vattenpartiklarnas rörelse. Sex riktade vågor har olika perioder och spridning. [Stranden](shore.rs) bestämmer lokalt djup, ström, vindskydd och fas. Fysik, kamerasvep, ljud och bild använder samma vågtid.
+1. [Den gemensamma vattenytan](../../../crates/flight/src/water.rs) ger höjd, lutning, ytans vertikala hastighet och vattenpartiklarnas rörelse. Sex riktade vågor har olika perioder och spridning. I Skäret och Varvet korsas de av tre kortare vindvågor med våglängder på 50–98 cm. [Stranden](shore.rs) bestämmer lokalt djup, ström, vindskydd och fas. Fysik, kamerasvep, ljud och bild använder samma vågtid.
 2. [Hamnen](harbour.rs) löser skillnaden mellan infallande och reflekterat vatten vid inläsning. 1 026 × 320 prov med 1/6 m mellanrum täcker bryggorna och de närmaste skären. En blockerad cellkant tar bort det infallande flödet genom väggen. Även den återvändande vågen kan reflekteras. De två dominerande frekvensernas sinus- och cosinuskoefficienter ryms i fyra byte per prov. Under flygning behövs fyra prov för både höjd och derivator, oavsett antalet pålar. Utanför rektangeln återstår den allmänna havsytan och lokala störningar.
 3. [En vattenlinje](../mesh/mooring/waterline.rs) fås genom att skära modellens trianglar vid medelvatten och ta det konvexa höljet. [Sex mätpunkter](../../../crates/flight/src/mooring.rs) ger höjd, stampning och rullning. Samma fördröjning och mätpunkter används för skrovets första bidrag till vågfältet. Bidraget till de långa vågorna förberäknas. Korta vågor mäts längs en [våt remsa runt skrovet](buoyancy.rs). Remsan driver en dämpad rörelse som flyttar vatten tillbaka längs samma kant. Vikterna väljs så att remsan får samma area och första moment som tvärsnittet vid vattenlinjen. Därmed fungerar förskjutningen även när fören lyfts högre än aktern. Alla modellgrupper, spegelbilder, vimplar och fysiska delar använder samma rörelse. Förens fästpunkt rör sig medan bryggänden ligger kvar.
 4. [Det lokala fältet](wake.rs) har 96 × 96 celler med 6,25 cm mellan centrum. Det flyttar sig i hela celler när drönaren lämnar mitten. Gamla vågor ligger kvar i världen så länge de ryms i rutan. Varje motor har en egen stråle och ett eget tryckfält från varvtal och propellerstorlek. Ett trädäck kan skärma bara två av de fyra strålarna. Trycket skapar en grop och en utgående våg. Under flygning driver pilotens 500 Hz-klocka vattnet i steg om 1/60 s. [Flygkärnan](../../../crates/flight/src/water/ripple.rs) läser höjd, ytans vertikala hastighet och flöde mellan stegen. Rörelsen hos de flytande kollisionsytorna följer samma prov. Den aktiva rutan uppdaterar 48 KiB i en befintlig textur, varav 36 KiB för vågen, 4 KiB för [vattenmärket](film.rs) och 8 KiB för skummets rörelse. I vila görs varken vätskesteg eller uppladdning av rutan.
@@ -60,6 +62,14 @@ Med `--paced` får varje bild en absolut starttid med 1/60 s mellanrum. Nästa s
 Även en drönare som glider med avstängda motorer flyttar luft. Beräkningen använder det kortaste avståndet till den sträcka som kroppen färdats på ett steg. På så sätt träffas även luft mellan två prov. Den antagna frontarean för ram och batteri på femtummaren är 80 cm². Den fördelas över en mjuk profil på minst två cellradier. Rotorns bidrag beräknas för sig.
 
 ### Detaljer vid ytan
+
+Vid inläsning skärs [vattenlinjen](runup.rs) genom terrängens trianglar och fasta bryggdelar. Två riktningar följer med varje punkt. Den ena pekar ut i vattnet. Den andra anger hur långt in på hällen vattnet når när det stiger en meter. På en lutande påle följer den senare riktningen pålens axel. När kameran närmar sig ritas ett smalt veck längs snittet. Avståndet till vattenlinjen styr detaljen. Vecket tonas ned mellan 5,5 och 9,5 meter. Bara närliggande grupper som skär kamerans synfält skickas till grafikkortet.
+
+[Vågfronten](../runup.wgsl) känner av höjd, lutning och stighastighet en bit utanför hindret. På en rund påle når den sidan mot vågen först. Vid en häll flyttas krönet både uppåt och inåt. När vattnet vänder slår läppen ut över foten och en svagare front löper tillbaka över nästa våg. I vågläppen bestämmer tjockleken och små luftfickor hur många av de fyra bildproverna som täcks. Det tunna vattnet bryter även ljuset från väggen i speglingsbilden. När trycket släpper sjunker vecket under nätet så att bara en spegling syns. Stänk kan lämna en stigande front och falla tillbaka medan vattenlinjen redan är på väg ned.
+
+Vågens sammanhängande del styr kontakten med flygkroppen och båtarnas rörelser. Vecket och de lösa dropparna är en visuell approximation av luftblandat vatten. De ger ingen extra lyftkraft. Jämför `TT_WORLD=skaret cargo fly --capture strand` med `pale` för att se skillnaden mellan vanliga vindvågor och påtvingade pulser. Kör `cargo test --locked --features native --lib near_water_matches_flight_height_and_normal -- --ignored --nocapture` på Metal för att jämföra höjd, lutning och stighastighet mellan flygkärnan och bilden samt uppspolningen i stänk- och bildberäkningen.
+
+Formen bygger på idén med en vikbar yta över ett höjdfält i [Thürey med flera](https://cgl.ethz.ch/Downloads/Publications/Papers/2007/Thue07b/Thue07b.pdf). Här bestäms tvärsnittet direkt av det lokala vågtrycket. Inget separat nät behöver tidsintegreras eller lagras vid återspolning. [Chentanez och Müller](https://diglib.eg.org/items/d0320015-4b07-416b-8f41-047485c9f7f3) beskriver hur fristående partiklar kan bära vatten ovanför ett höjdfält.
 
 Vattennätet i Skäret har [193 snitt per axel](lattice.rs). Koordinaterna beräknas på processorn och delas av synlighetskontrollen och grafikkortet. De innersta punkterna ligger fast på samma rutnät som de korta vågorna vid låg flyghöjd. Längre ut glesas de ut gradvis. En kameravridning ändrar bara vilka delar som syns. [Sikten mot havet](visibility/ridge.rs) kan utesluta både hav och spegelbild när alla siktlinjer ned mot högsta möjliga vågtopp spärras av terräng. Annars prövas 12 × 12 delar av vattennätet var för sig. När kameran passerar en halv cell flyttar sig numreringen ett steg. På långt håll tonas förskjutningen ut och vågorna syns genom sina normaler.
 
@@ -91,7 +101,7 @@ Kameralinsen byter medium vid den lokala ytan. Från undersidan bryts ljuset enl
 | Hel vägg och öppning i samma vägg | Givaren i lä mäter 0 mm respektive 0,538 mm. Fritt vatten ger 0,565 mm. |
 | Sidovåg mot röda snipan utan omgivande dyning | Extra höjdrörelse 8,26 mm och största lutning längs X cirka 0,43°. Modellen och kollisionsdelarna kontrolleras mot samma vattenplan. |
 | Plan rörelse på alla 17 skrov och 7 bojar | Största volymskillnad för ett bestämt lyft med lutning är 0,007 ml mellan skrovsnittet och den våta remsan. |
-| Avläsning på Metal av Skärets vattenyta | Största höjdskillnad för grundvågen är 0,0028 mm och för den packade lokala vågen 0,2461 mm. För 16 fuktspår bland 1 024 mätpunkter är största skillnaden 0,864 mm. |
+| Avläsning på Metal av Skärets vattenyta | Största höjdskillnad för grundvågen med korta vindvågor är 0,0077 mm och för den packade lokala vågen 0,2461 mm. För 16 fuktspår bland 1 024 mätpunkter är största skillnaden 0,841 mm. |
 | Fall från 27 cm med 14 % gas | Med återkoppling från rotorvågen sker träffen sju flygsteg tidigare, alltså 14 ms. Samma förlopp med bild var åttonde respektive var 39:e flygsteg ger identiskt vattenfält. |
 | [Glidning i 3 m/s](../../../scenarios/skimming.json) | Första steget överför 0,02222 N·s i färdriktningen. Beräknat värde före luftmotstånd är 0,02225 N·s. |
 | [Nedsänkning](../../../scenarios/submergence.json) | Efter 2,2 s sjunker femtummaren i 0,504 m/s. Kraftbalansen för helt nedsänkt farkost ger 0,507 m/s. |
@@ -101,7 +111,24 @@ Kameralinsen byter medium vid den lokala ytan. Från undersidan bryts ljuset enl
 
 Siffrorna beskriver dessa försök i modellen. Varken luftindikatorn eller de uppskattade massorna hos båtarna är kalibrerade mot uppmätta värden i en verklig hamn.
 
-### Bildtider på Apple M1
+### Mätning med vindvågor och uppspolning
+
+På en MacBook Air med Apple M1 och 16 GB delat minne tog Skärets flygvarv i release 13,39 ms i snitt och 16,21 ms vid p95. Mätningen väntade på varje färdig bild vid 2 560 × 1 440, 4× MSAA, lokala speglingar och vattenkvalitet 2. De första 60 bilderna ingick inte. Sju av de följande 600 bilderna tog mer än 1/60 s. **Varvet missade den interna gränsen på 14,29 ms vid p95.** Med samtidig skrivbordsaktivitet gav två andra varv 17,94 och 18,17 ms vid p95.
+
+Med två bilder under arbete och i övrigt ledig GPU gav `scripts/check-fluids` med `--stream --laps 1` följande intervall mellan färdiga bilder. Kör med `--route flight --route pale --route branning --route hamn` för samma urval.
+
+| Tur | Bilder/s | p95, ms | Längst, ms |
+| --- | ---: | ---: | ---: |
+| Flygvarv | 94,8 | 12,68 | 12,99 |
+| Påle | 85,0 | 12,21 | 12,58 |
+| Klippa, boj och köl | 81,0 | 13,51 | 13,69 |
+| Hamn | 83,6 | 13,65 | 13,82 |
+
+I en separat serie med samtliga tolv turer och samtidig skrivbordsaktivitet tog 151 av 7 200 bildintervall mer än 1/60 s. Av dem kom 108 i `branning`. Extraturen `strand` gav 73,9 bilder/s, p95 15,38 ms och 0 av 600 över gränsen. Den seriella budgetkontrollen gäller även när det går att hålla flera bilder under arbete.
+
+Tidigare mätserier nedan gäller versionen före de korta vindvågorna, de veckade vågfronterna och sammanslagningen med det nya materialarbetet.
+
+### Tidigare bildtider på Apple M1
 
 Proven gjordes på en MacBook Air med 16 GB delat minne. Samma releasefil användes i hela serien. Upplösning, 4× MSAA, lokala speglingar, vattenkvalitet 2, bloom och tonkurvan Film hölls fasta. Kolumnen lägsta takt avser den långsammaste följden av 60 bilder. Kolumnen högsta p95 avser det mest krävande delprovet i varje rad. Bråktalen visar hur många enskilda mätvärden som passerade exakt 1/60 s.
 

@@ -1105,6 +1105,11 @@ fn fixed_finish(s:Surface,id:u32,exposure:u32)->vec4f{
 @fragment fn rubber(s:Surface)->@location(0) vec4f{return fixed_finish(s,7u,DRY);}
 @fragment fn beam(s:Surface)->@location(0) vec4f{return fixed_finish(s,13u,CAUSTICS);}
 @fragment fn weatherboard(s:Surface)->@location(0) vec4f{return fixed_finish(s,22u,CAUSTICS);}
+@fragment fn buoy_skin(s:Surface)->@location(0) vec4f{return fixed_finish(s,0u,SHORE);}
+@fragment fn wet_steel(s:Surface)->@location(0) vec4f{return fixed_finish(s,3u,SHORE);}
+@fragment fn wet_enamel(s:Surface)->@location(0) vec4f{return fixed_finish(s,4u,SHORE);}
+@fragment fn fender(s:Surface)->@location(0) vec4f{return fixed_finish(s,7u,SHORE);}
+@fragment fn wet_zinc(s:Surface)->@location(0) vec4f{return fixed_finish(s,10u,SHORE);}
 @fragment fn quay(s:Surface)->@location(0) vec4f{return fixed_finish(s,6u,SHORE);}
 @fragment fn pier(s:Surface)->@location(0) vec4f{return fixed_finish(s,13u,SHORE);}
 @fragment fn ironwork(s:Surface)->@location(0) vec4f{return fixed_finish(s,15u,SHORE);}

@@ -42,6 +42,15 @@ const SAMPLE: &str = "
     if cell.y>=128u {xy=vec2f(ij)*vec2f(1.25,0.75)-vec2f(79.9375,38.0625);}
     let t=f32((ij.x*3u+ij.y*7u)%23u)*0.28125;
     if component<3u {return local_train(xy,t)[component];}
+    // The second survey repeats the first 64 rows of node tests. Use
+    // the spare channel to check the time derivative between the posts.
+    if cell.y>=128u && component>=6u {
+        let w=elevation(xy,t);
+        if component==6u {return w.w;}
+        let post=ij.x%2u==0u;
+        let pressure=incident_load(w.z,w.w,w.x,0.63,post);
+        return breaker_head(1.-exp2(-51.*pressure),1.,post);
+    }
     let node=(vec2f(ij*4u)-256.)*flight.water.y;
     let field=shore_gain(node);
     let marks=water_marks(node,t,field);
@@ -57,7 +66,8 @@ const SAMPLE: &str = "
     let grain=f32(ij.y)*0.01-0.19;
     let contact=0.018+0.061*field.x+0.03*grain;
     let capillary=0.05+wick*(0.211+0.154*field.x)+0.117*grain;
-    let high=max(max(marks.x+disturbance(node).z,transient_mark(node)),max(marks.y-0.011,marks.z-0.027));
+    let wet=climbed_marks(marks);
+    let high=max(max(wet.x+disturbance(node).z,transient_mark(node)),max(wet.y-0.011,wet.z-0.027));
     let full=1.-vec2f(smoothstep(contact,contact+0.044,z-high),smoothstep(0.018,capillary,z-high*0.49));
     return length(full-wet_front(node,z,t,field,wick,grain));
 }";
@@ -307,8 +317,24 @@ fn near_water_matches_flight_height_and_normal() -> Result<(), Box<dyn std::erro
                 marks[0],
                 marks[1],
                 marks[2],
-                0.,
-                0.,
+                if index / SIDE >= SIDE {
+                    expected.rise_mps
+                } else {
+                    0.
+                },
+                if index / SIDE >= SIDE {
+                    let post = col.is_multiple_of(2);
+                    let force = super::runup::incident_load(
+                        expected.height_m - frame.water[0],
+                        expected.rise_mps,
+                        expected.slope[0],
+                        0.63,
+                        post,
+                    );
+                    super::runup::breaker_head(1. - (-51. * force).exp2(), post)
+                } else {
+                    0.
+                },
             ];
             for ((bytes, reference), limit) in
                 record.as_chunks::<4>().0.iter().zip(values).zip(&mut peak)
@@ -329,7 +355,7 @@ fn near_water_matches_flight_height_and_normal() -> Result<(), Box<dyn std::erro
         {
             assert!(error < limit, "{error} >= {limit}");
         }
-        eprintln!("{place:?} maximum errors dx, dy, height, marks, crest, film {peak:?}");
+        eprintln!("{place:?} maximum errors dx, dy, height, marks, crest/rise, film/lift {peak:?}");
     }
     assert!(worst < 0.00015);
     Ok(())

@@ -108,6 +108,28 @@ fn crossing(t: f32) -> View {
 // Centre post under the first shed, including the rotation about its sill.
 const PILE: Vec3 = vec3(-50.382, -5.428, 0.);
 
+// Ordinary wind and swell, with neither wave paddles nor rotor wash.
+// Track the wet seam from low enough to see the returning front in relief.
+fn waterline(t: f32) -> View {
+    if t < 5.5 {
+        let s = t - 2.75;
+        shot(
+            PILE + vec3(0.82 - 0.156 * s, -1.03 - 0.082 * s, 0.235 - 0.026 * s),
+            PILE + vec3(-0.09, -0.07, 0.063),
+            0.58,
+            t + 3.2,
+        )
+    } else {
+        let s = t - 8.25;
+        shot(
+            vec3(-61.27 - 0.32 * s, -20.48, 0.42 - 0.071 * s),
+            vec3(-62.67 - 0.10 * s, -18.49, 0.044),
+            0.5,
+            t + 3.2,
+        )
+    }
+}
+
 fn piling(t: f32) -> View {
     if t < 4.65 {
         shot(
@@ -202,6 +224,7 @@ fn buoy(t: f32) -> View {
 pub(super) enum Experiment {
     Harbour,
     Breakers,
+    Waterline,
     Buoy,
     Rotors,
     Crossing,
@@ -220,6 +243,7 @@ impl Experiment {
         match name {
             "hamn" => Some(Self::Harbour),
             "branning" => Some(Self::Breakers),
+            "strand" => Some(Self::Waterline),
             "boj" => Some(Self::Buoy),
             "rotor" => Some(Self::Rotors),
             "korssjo" => Some(Self::Crossing),
@@ -239,6 +263,7 @@ impl Experiment {
             Self::Tender => world.set_wave_tank(Some(TENDER.truncate())),
             Self::Harbour
             | Self::Breakers
+            | Self::Waterline
             | Self::Buoy
             | Self::Rotors
             | Self::Smoke(_)
@@ -279,6 +304,7 @@ impl Pass {
         match self.experiment {
             Experiment::Harbour => return Ok(harbour(t)),
             Experiment::Breakers => return Ok(breakers(t)),
+            Experiment::Waterline => return Ok(waterline(t)),
             Experiment::Buoy => return Ok(buoy(t)),
             Experiment::Rotors => return Ok(rotors(t)),
             Experiment::Crossing => return Ok(crossing(t)),

@@ -82,6 +82,7 @@ shader_files!(
     "spray.wgsl",
     "drift.wgsl",
     "water.wgsl",
+    "runup.wgsl",
     "haze.wgsl",
     "decals.wgsl"
 );
@@ -244,6 +245,7 @@ pub struct World {
     grass: wgpu::RenderPipeline,
     cover: Option<meadow::Meadow>,
     ocean: wgpu::RenderPipeline,
+    runup: wgpu::RenderPipeline,
     spray: wgpu::RenderPipeline,
     drift: drift::Drift,
     lighting: Uniforms,
@@ -343,6 +345,7 @@ impl World {
         let earth = pass("relief", "soil");
         let grass = pass("meadow", "grass");
         let ocean = pass("ocean", "sea_surface");
+        let runup = pass("runup", "white_water");
         let spray = pass("eject", "spray");
         let floating = pass("drift", "airborne");
         let cast = pipeline(device, &shader, "cast_key", None, None);
@@ -500,6 +503,7 @@ impl World {
             grass,
             cover,
             ocean,
+            runup,
             spray,
             drift,
             horizon,

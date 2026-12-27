@@ -949,7 +949,7 @@ impl Site {
                     .map(|w| {
                         self.shore
                             .harbour
-                            .apply(w)
+                            .apply(w.with_chop(self.place.sea()))
                             .with_moorings(&self.fleet.planes)
                     })
             }),

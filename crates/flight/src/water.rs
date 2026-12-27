@@ -104,9 +104,19 @@ const fn band(direction: [f32; 2], radians_per_m: f32, mm: f32, delay_s: f32) ->
     }
 }
 
+const fn envelope(mut bands: &[WaterBand]) -> f32 {
+    let mut height = 0.;
+    while let [first, rest @ ..] = bands {
+        height += first.amplitude_m;
+        bands = rest;
+    }
+    height
+}
+
 #[derive(Clone, Copy)]
 pub struct WaterField<'a> {
     rows: &'a [WaterCell],
+    chop: bool,
     scattering: Option<Scattering<'a>>,
     wake: Option<WakePatch<'a>>,
     pub(crate) moorings: &'a [crate::Mooring],
@@ -131,6 +141,15 @@ impl<'a> WaterField<'a> {
         },
     ];
 
+    // Short, crossing wind seas between the swell and the optical ripples.
+    // The shortest wavelength is 50 cm, eight samples on the harbour grid
+    // used for the near surface. Keep sheltered channels on the swell alone.
+    pub const CHOP: [WaterBand; 3] = [
+        band([0.740, 0.673], 6.42, 10.5, 0.34),
+        band([0.964, -0.266], 9.37, 6.1, 1.52),
+        band([0.270, 0.963], 12.60, 3.9, 1.70),
+    ];
+
     // Stationary, long-scale changes in propagation direction. X and Y
     // offsets are in metres, the two phase gradients in radians per metre.
     pub const REFRACTION: [([f32; 2], f32); 2] = [([0.078, -0.165], 2.15), ([0.181, 0.07], 1.58)];
@@ -145,15 +164,7 @@ impl<'a> WaterField<'a> {
     // 2 * sqrt(2) * 16 mm even when both frequencies arrive in phase.
     pub const MAX_RETURN_M: f32 = 0.046;
     pub const MAX_RISE_M: f32 = Self::MAX_SWELL_M + Self::MAX_RETURN_M;
-    pub const MAX_SWELL_M: f32 = {
-        let mut height = 0.;
-        let mut bands = Self::BANDS.as_slice();
-        while let [first, rest @ ..] = bands {
-            height += first.amplitude_m;
-            bands = rest;
-        }
-        height
-    };
+    pub const MAX_SWELL_M: f32 = envelope(&Self::BANDS) + envelope(&Self::CHOP);
 
     pub fn new(rows: &'a [WaterCell], width: usize, pitch: f32, level_m: f32) -> Option<Self> {
         (width >= 2
@@ -163,6 +174,7 @@ impl<'a> WaterField<'a> {
             && level_m.is_finite())
         .then_some(Self {
             rows,
+            chop: false,
             scattering: None,
             wake: None,
             moorings: &[],
@@ -171,6 +183,12 @@ impl<'a> WaterField<'a> {
             level_m,
             time: 0.,
         })
+    }
+
+    #[must_use]
+    pub fn with_chop(mut self, enabled: bool) -> Self {
+        self.chop = enabled;
+        self
     }
 
     #[must_use]
@@ -268,7 +286,12 @@ impl<'a> WaterField<'a> {
             (distance * sin, axis * (distance * cos))
         });
         let q = p + Vec2::new(sx, sy);
-        for band in Self::BANDS {
+        let short = if self.chop {
+            Self::CHOP.as_slice()
+        } else {
+            &[]
+        };
+        for &band in Self::BANDS.iter().chain(short) {
             let dir = Vec2::from_array(band.direction);
             let k = band.radians_per_m;
             let amplitude = band.amplitude_m * if band.echo { echo } else { 1. };
@@ -454,23 +477,25 @@ mod tests {
             shore_m: 0.23,
         });
         let field = WaterField::new(&cells, 2, 2., 0.).ok_or("surface")?;
-        let (x, y, t) = (0.23, -0.49, 0.76);
-        let sample = field.sample(x, y, t);
-        let h = |dx, dy, dt| field.sample(x + dx, y + dy, t + dt).height_m;
-        let e = 0.001;
-        let [sx, sy] = sample.slope;
-        for (calculated, delta) in [
-            (sx, h(e, 0., 0.) - h(-e, 0., 0.)),
-            (sy, h(0., e, 0.) - h(0., -e, 0.)),
-            (sample.rise_mps, h(0., 0., e) - h(0., 0., -e)),
-        ] {
-            assert!((calculated - delta / (2. * e)).abs() < 0.00005);
+        for field in [field, field.with_chop(true)] {
+            let (x, y, t) = (0.23, -0.49, 0.76);
+            let sample = field.sample(x, y, t);
+            let h = |dx, dy, dt| field.sample(x + dx, y + dy, t + dt).height_m;
+            let e = 0.001;
+            let [sx, sy] = sample.slope;
+            for (calculated, delta) in [
+                (sx, h(e, 0., 0.) - h(-e, 0., 0.)),
+                (sy, h(0., e, 0.) - h(0., -e, 0.)),
+                (sample.rise_mps, h(0., 0., e) - h(0., 0., -e)),
+            ] {
+                assert!((calculated - delta / (2. * e)).abs() < 0.00005);
+            }
+            let [u, v, w] = sample.velocity_mps;
+            let moving = (h(u * e, v * e, e) - h(-u * e, -v * e, -e)) / (2. * e);
+            assert!((w - moving).abs() < 0.00005);
+            assert!((sample.depth_m - 3. - sample.amplitude - sample.height_m).abs() < 0.00001);
+            assert!(sample.breaking > 0.);
         }
-        let [u, v, w] = sample.velocity_mps;
-        let moving = (h(u * e, v * e, e) - h(-u * e, -v * e, -e)) / (2. * e);
-        assert!((w - moving).abs() < 0.00005);
-        assert!((sample.depth_m - 3. - sample.amplitude - sample.height_m).abs() < 0.00001);
-        assert!(sample.breaking > 0.);
         Ok(())
     }
 

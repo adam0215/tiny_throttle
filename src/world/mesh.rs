@@ -183,7 +183,7 @@ enum Exposure {
 
 use Exposure::{Caustics, Deck, Dry, Shore};
 
-const FINISHES: [(f32, Exposure, &str); 26] = [
+const FINISHES: [(f32, Exposure, &str); 31] = [
     (6., Dry, "cement"),
     (17., Dry, "timber"),
     (18., Dry, "brick"),
@@ -200,6 +200,11 @@ const FINISHES: [(f32, Exposure, &str); 26] = [
     (7., Dry, "rubber"),
     (17., Caustics, "beam"),
     (26., Caustics, "weatherboard"),
+    (0., Shore, "buoy_skin"),
+    (3., Shore, "wet_steel"),
+    (4., Shore, "wet_enamel"),
+    (7., Shore, "fender"),
+    (10., Shore, "wet_zinc"),
     (6., Shore, "quay"),
     (17., Shore, "pier"),
     (19., Shore, "ironwork"),

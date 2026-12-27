@@ -68,9 +68,8 @@ impl Coverage {
     /// Negative means no visible water. Zero retains the surface with a
     /// distant sky reflection. Otherwise this is the planar blend weight.
     pub(in crate::world) fn weight(&self, view: &View, rays: Mat4) -> f32 {
-        if view.eye.z > self.height + EXCURSION
-            && rays.w_axis.z > rays.x_axis.z.abs() + rays.y_axis.z.abs()
-        {
+        let top = self.height + EXCURSION + if self.open { super::runup::LIFT } else { 0. };
+        if view.eye.z > top && rays.w_axis.z > rays.x_axis.z.abs() + rays.y_axis.z.abs() {
             return -1.;
         }
         let altitude = (view.eye.z - self.height).abs();
@@ -78,7 +77,7 @@ impl Coverage {
             if self
                 .ridge
                 .as_ref()
-                .is_some_and(|ridge| ridge.blocks_sea(view.eye, rays, self.height + EXCURSION))
+                .is_some_and(|ridge| ridge.blocks_sea(view.eye, rays, top))
             {
                 return -1.;
             }

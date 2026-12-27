@@ -1,0 +1,19 @@
+{
+  "name": "wind-chop-moves-the-waterline-beneath-the-quad",
+  "quad": {},
+  "water": {
+    "level_m": 0, "depth_m": 4, "amplitude": 1, "chop": true
+  },
+  "position_m": [0, 0, 0.5],
+  "segments": [
+    {
+      "ticks": 1, "throttle": 0,
+      "expect": {
+        "crashed": false,
+        "height_agl_m": 0.516600,
+        "clearance": {"offset_m": [0, 0, -1], "free_fraction": 0.516600},
+        "tolerance": 0.00002
+      }
+    }
+  ]
+}

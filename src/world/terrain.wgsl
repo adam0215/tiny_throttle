@@ -440,8 +440,10 @@ fn soil(i:Field)->@location(0) vec4f{
         let disk=max(0.,1.-(1.-gloss)/(0.007+rough*rough));
         let reflected=mix(gi*0.24,sky,horizon)*(1.-0.52*pool)+flight.key.rgb*(disk*disk*sun*1.8);
         let nv=saturate(-dot(n,ray));
-        let sheen=wet*(1.-0.68*lawn)*smoothstep(0.,0.17,nv);
-        lit=mix(lit,reflected,sheen*(0.74+0.26*pool)*fresnel(nv,vec3f(0.037)));
+        let sheet=film.x*(1.-lawn)*select(0.,1.,coast);
+        lit*=1.-0.21*sheet;
+        let sheen=(wet+0.85*sheet)*(1.-0.68*lawn)*smoothstep(0.,0.17,nv);
+        lit=mix(lit,reflected,saturate(sheen*(0.74+0.26*pool)*fresnel(nv,vec3f(0.037))));
     }
     return output_light(mist(lit,ray,dist,i.clip.xy));
 }

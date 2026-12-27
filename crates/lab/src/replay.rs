@@ -106,6 +106,8 @@ struct Water {
     depth_m: f32,
     amplitude: f32,
     #[serde(default)]
+    chop: bool,
+    #[serde(default)]
     current_mps: [f32; 2],
     #[serde(default)]
     reflected: f32,
@@ -521,6 +523,7 @@ pub(super) fn run(bytes: &[u8], trace: bool) -> Result<()> {
         cells = water.patch()?;
         let mut field = WaterField::new(&cells, 2, 1., water.level_m)
             .ok_or("invalid water")?
+            .with_chop(water.chop)
             .with_moorings(&moorings);
         if let Some(wake) = water.wake {
             if !(wake.height_m.abs() <= frottle_flight::Ripple::LIMIT_M

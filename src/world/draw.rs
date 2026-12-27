@@ -358,6 +358,7 @@ impl World {
 
         // Finish the opaque scenery before foliage starts using alpha to
         // coverage. Metal can then reject hidden samples across the tile.
+        let mut wet_edge = None;
         if scenery && landscape {
             if let Some(land) = &self.maps.land {
                 pass.set_pipeline(&self.earth);
@@ -370,6 +371,9 @@ impl World {
                 pass.set_pipeline(&self.ocean);
                 pass.set_bind_group(0, &self.data, &[]);
                 water.ocean(&mut pass, view.eye, &frustum, &uniforms.lattice);
+                if self.settings.water_quality > 0 && uniforms.immersion[0] == 0. {
+                    wet_edge = water.runup.as_ref();
+                }
             }
         }
         let glass = foliage_or_glass.and_then(|tail| {
@@ -403,6 +407,12 @@ impl World {
                 pass.set_bind_group(0, &self.data, &[]);
                 craft.draw_flight(&mut pass, &self.aircraft, view.fpv);
             }
+        }
+        // The thin crest writes a sample mask. Keep it after the opaque
+        // depth writers, but ahead of transparent spray and glass.
+        if let Some(coast) = wet_edge {
+            pass.set_bind_group(0, &self.data, &[]);
+            coast.draw(&mut pass, &self.runup, view.eye, &frustum);
         }
         let submerged = uniforms.immersion[0] > 0.;
         if scenery && !submerged && uniforms.splash[1][3] > 0. && uniforms.splash[0][3] < 0.93 {

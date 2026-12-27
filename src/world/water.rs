@@ -41,7 +41,8 @@ pub(super) fn spectrum() -> String {
          const WARP_SIZE=vec2f({a:?},{b:?}); const MAX_RISE={:?}; const BANDS=array(",
         WaterField::MAX_SWELL_M
     );
-    for band in WaterField::BANDS {
+    let spectrum = WaterField::BANDS.iter().chain(&WaterField::CHOP);
+    for band in spectrum.clone() {
         let [x, y] = band.direction;
         let k = band.radians_per_m;
         let speed = (9.81 * k).sqrt();
@@ -61,12 +62,21 @@ pub(super) fn spectrum() -> String {
         "const RETURN_RATE=vec2f({low:?},{high:?});
         const RETURN_STEP={:?}; const RETURN_LIMIT={:?};
         const BASIN_ORIGIN=vec2f({x:?},{y:?}); const BASIN_GRID={:?};
-        const BASIN_SIZE=vec2i({},{}); const CROWN_SECTIONS={}u; const CROWN_ROWS={}u; const SPRAY_COUNT={}u;",
+        const BASIN_SIZE=vec2i({},{}); const BREAKER_ROWS={}u;
+        const BREAKER_REACH={:?}; const BREAK_DELAY={:?}; const SHEET_SAMPLES={}u;
+        const POST_GAUGE={:?}; const BANK_GAUGE={:?};
+        const CROWN_SECTIONS={}u; const CROWN_ROWS={}u; const SPRAY_COUNT={}u;",
         WaterField::RESPONSE_UNIT_M,
         WaterField::MAX_RETURN_M,
         harbour::PITCH,
         harbour::WIDTH,
         harbour::HEIGHT,
+        runup::ROWS,
+        runup::REACH,
+        runup::DELAY,
+        super::SAMPLES,
+        runup::POST_GAUGE,
+        runup::BANK_GAUGE,
         super::spray::SECTORS,
         super::spray::ROWS,
         super::spray::INSTANCES
@@ -84,7 +94,10 @@ pub(super) fn spectrum() -> String {
             "fn {name}(site:{site})->{vector}{{ var total:{vector};"
         )
         .unwrap_or_else(|_| unreachable!("writing into a string"));
-        for (i, wave) in WaterField::BANDS.iter().enumerate() {
+        for (i, wave) in spectrum.clone().enumerate() {
+            if i == WaterField::BANDS.len() {
+                source.push_str("if place_id()==1. || place_id()==3. {\n");
+            }
             if site == "TideSite" {
                 let speed = (9.81 * wave.radians_per_m).sqrt();
                 let [(s1, c1), (s2, c2)] = [0.42, 1.11].map(|dt| (speed * dt).sin_cos());
@@ -97,7 +110,7 @@ pub(super) fn spectrum() -> String {
             }
             .unwrap_or_else(|_| unreachable!("writing into a string"));
         }
-        source.push_str("return total; }\n");
+        source.push_str("}\nreturn total; }\n");
     }
     source
 }
@@ -110,6 +123,7 @@ pub(super) struct Water {
     depth: TextureView,
     indices: Buffer,
     sections: Buffer,
+    pub(super) runup: Option<runup::Coast>,
     tiled: bool,
     scene: ReflectedScene,
     airframe: Mirror,
@@ -435,6 +449,7 @@ mod film;
 mod foam;
 mod harbour;
 mod lattice;
+pub(super) mod runup;
 mod shore;
 mod tank;
 mod visibility;
@@ -507,6 +522,7 @@ impl Water {
             depth,
             indices,
             sections,
+            runup: runup::Coast::new(info.device, site, settings),
             tiled,
             bed,
             wake: std::cell::RefCell::new(wake::Wake::new(site.fleet.outlines.clone())),
