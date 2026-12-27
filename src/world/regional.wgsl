@@ -256,7 +256,15 @@ fn regional(s:Surface,face:vec3f,id:u32,edit:bool,sample_mode:bool,exposure:u32)
     let scan=array<u32,26>(7,7,7,2,7,2,10,3,10,7,2,10,7,0,1,2,3,4,5,6,7,8,0,5,9,10)[id];
     // Use physical dimensions for repeated construction modules. World space
     // ties masonry courses, paving and rain stains together across panels.
-    let field=solid_field(p*select(0.197,0.67,id==17u || bark));
+    var field:vec2f;
+    if puddles {
+        // Keep the original quay drainage in world space. The second,
+        // finer grade follows the rail beds, independently of the scans.
+        field=vec2f(weather_noise(p.xy*0.127+p.z*vec2f(-0.175,0.211)),
+                    weather_noise(p.xy*vec2f(0.33,0.72)));
+    }else{
+        field=solid_field(p*select(0.197,0.67,id==17u || bark));
+    }
     let patina=field.x;
     let lane=id==24u && face.z>0.96 && abs(extent.y-3.858)<0.001;
     var planar=painted_surface(p,face);
@@ -921,11 +929,14 @@ fn regional(s:Surface,face:vec3f,id:u32,edit:bool,sample_mode:bool,exposure:u32)
         tint*=1.-0.21*path-0.19*repair;
         tint=mix(tint,tint*vec3f(0.29,0.263,0.211),oil);
         a.slope*=1.-0.39*repair-0.31*path;
-        // Rubber compacts the crowns. Fresh asphalt sheds water towards
-        // the repair boundary. Sheltered lubricant does not mirror the sky.
-        let pool=patina*0.51+field.y*0.29+0.2*(1.-a.height)+0.062*track-0.084*repair;
-        wet=smoothstep(0.614,0.731,pool)*yard.x*(1.-wash);
-        damp=smoothstep(0.453,0.667,pool)*yard.x;
+        // A roof excludes direct rain, but runoff still reaches the
+        // deeper basins along the rails. Oil alone never forms a mirror.
+        // Tyres compact the aggregate and fresh patches shed water.
+        let basin=dot(field,vec2f(0.49,0.31));
+        let supply=mix(yard.x,1.,smoothstep(0.52,0.61,basin));
+        let pool=basin+0.2*(1.-a.height)+0.062*track-0.084*repair;
+        wet=smoothstep(0.606,0.704,pool)*supply*(1.-wash);
+        damp=smoothstep(0.48,0.64,pool)*supply;
         rough=mix(rough-0.17*path-0.128*repair,0.244,oil);
         tint*=1.-0.11*wash;
         rough-=wash*0.124;
