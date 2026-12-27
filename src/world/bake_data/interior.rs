@@ -36,12 +36,21 @@ pub(super) type Feet = [Vec<[f32; 4]>; 4];
 
 pub(super) fn feet(draw: &[Surface]) -> Feet {
     let mut result = Feet::default();
+    let mut points = Vec::new();
     for surface in draw {
         let Some((model, group)) = surface.imported() else {
             continue;
         };
         let radius = surface.size.length() * 0.5;
         if radius > 0.48 {
+            continue;
+        }
+        let up = surface.rotation.conjugate() * Vec3::Z;
+        let half_height = up.abs().dot(surface.size) * 0.5;
+        if !PLANES
+            .iter()
+            .any(|z| (surface.center.z - z).abs() <= half_height + 0.003)
+        {
             continue;
         }
         let Some(part) = asset::CATALOG
@@ -52,34 +61,75 @@ pub(super) fn feet(draw: &[Surface]) -> Feet {
         };
         let scale = surface.size / Vec3::from_array(part.size);
         let origin = Vec3::from_array(part.center);
-        for (height, edges) in PLANES.into_iter().zip(&mut result) {
-            if (surface.center.z - height).abs() > radius + 0.003 {
-                continue;
-            }
-            let points: Vec<_> = part
-                .near
-                .vertices
-                .iter()
-                .map(|v| {
-                    let local = scale * (Vec3::from_array(v.point) - origin);
-                    surface.center + surface.rotation * local
-                })
-                .collect();
-            for &[a, b, c] in &part.near.triangles {
-                for (i, j) in [(a, b), (b, c), (c, a)] {
-                    let (Some(p), Some(q)) =
-                        (points.get(usize::from(i)), points.get(usize::from(j)))
-                    else {
-                        continue;
-                    };
-                    if (p.z - height).abs().max((q.z - height).abs()) < 0.003 {
-                        edges.push([p.x, p.y, q.x, q.y]);
-                    }
+        // A vertex can touch at most one plane. Transform each swatch once
+        // even when a chair spans the floor and two higher receivers.
+        points.clear();
+        points.extend(part.near.vertices.iter().map(|v| {
+            let local = scale * (Vec3::from_array(v.point) - origin);
+            let p = surface.center + surface.rotation * local;
+            let plane = PLANES.iter().position(|z| (p.z - z).abs() < 0.003);
+            (p.truncate(), plane)
+        }));
+        for &[a, b, c] in &part.near.triangles {
+            for (i, j) in [(a, b), (b, c), (c, a)] {
+                let (Some(&(p, Some(u))), Some(&(q, Some(v)))) =
+                    (points.get(usize::from(i)), points.get(usize::from(j)))
+                else {
+                    continue;
+                };
+                if u == v
+                    && let Some(edges) = result.get_mut(u)
+                {
+                    edges.push([p.x, p.y, q.x, q.y]);
                 }
             }
         }
     }
     result
+}
+
+// A stool or chair blocks a broad cone of light between its legs. Estimate
+// its projected solid angle with an equal-area disk over the parquet.
+// Only the floor channel needs this term. The seat itself never receives it.
+fn seat_shadow(bytes: &mut [u8], side: u32, pitch: f32, part: Surface) {
+    let z = part.center.z - part.size.z * 0.5;
+    let size = part.size.truncate();
+    if !(0.3..0.8).contains(&z)
+        || size.min_element() < 0.22
+        || part.size.z > 0.12
+        || (part.rotation * Vec3::Z).z.abs() < 0.99
+    {
+        return;
+    }
+    let disk = if part.uses_round_proxy() {
+        0.25
+    } else {
+        std::f32::consts::FRAC_1_PI
+    };
+    let r2 = size.x * size.y * disk;
+    let h2 = z * z;
+    let reach = (h2 + r2).sqrt() * 1.65;
+    let center = part.center.truncate() + 0.5 * SPAN;
+    let pixel = |p: Vec2| {
+        (p / pitch)
+            .clamp(Vec2::ZERO, Vec2::splat(side as f32))
+            .as_uvec2()
+    };
+    let lo = pixel(center - reach);
+    let hi = pixel(center + reach + pitch);
+    for y in lo.y..hi.y {
+        let v = (y as f32 + 0.5) * pitch - center.y;
+        for x in lo.x..hi.x {
+            let u = (x as f32 + 0.5) * pitch - center.x;
+            let d2 = u * u + v * v;
+            let d = h2 + d2;
+            let fade = (2. - 2. * d2 / (reach * reach)).clamp(0., 1.);
+            let shade = fade * r2 * h2 / (d * (d + r2));
+            if let Some(slot) = bytes.get_mut((y * side + x) as usize * 4) {
+                *slot = (*slot).min(unorm(1. - shade));
+            }
+        }
+    }
 }
 
 pub(super) fn contacts(
@@ -97,12 +147,27 @@ pub(super) fn contacts(
     };
     let mut bytes = vec![255; 4 * (side * side) as usize];
     for &(id, part) in parts {
+        let imported = draw.get(id).is_some_and(|s| s.imported().is_some());
+        if imported {
+            seat_shadow(&mut bytes, side, pitch, part);
+        }
         let q = part.rotation;
         let half = part.size * 0.5;
         let extent = (q * Vec3::X).abs() * half.x
             + (q * Vec3::Y).abs() * half.y
             + (q * Vec3::Z).abs() * half.z;
-        let reach = (0.012 + extent.truncate().min_element().min(extent.z) * 1.8).min(0.23);
+        // A splayed leg blocks light further into the room than the
+        // narrow foot of a mug. Its broad penumbra stops at the floor.
+        let leg = imported
+            && half.z > 0.14
+            && half.z > 4. * half.x.max(half.y)
+            && (part.center.z - extent.z).abs() < 0.012;
+        let shoulder = (0.012 + extent.truncate().min_element().min(extent.z) * 1.8).min(0.23);
+        let reach = if leg {
+            (0.07 + 5.2 * half.x.min(half.y)).clamp(shoulder, 0.23)
+        } else {
+            shoulder
+        };
         let min = part.center - extent;
         let max = part.center + extent;
         let lo = at(min.truncate() - reach);
@@ -111,13 +176,19 @@ pub(super) fn contacts(
             continue;
         }
         for (channel, height) in PLANES.into_iter().enumerate() {
+            let leg = leg && channel == 0;
+            let reach = if leg { reach } else { shoulder };
             if max.z < height + 0.002 || min.z >= height + reach {
                 continue;
             }
-            let fitted = draw.get(id).is_some_and(|s| s.imported().is_some())
-                && part.size.length() < 0.96
-                && (min.z - height).abs() < 0.004;
-            let opacity = if fitted { 0.39 } else { 0.78 };
+            let fitted = imported && part.size.length() < 0.96 && (min.z - height).abs() < 0.004;
+            let opacity = if leg {
+                0.66
+            } else if fitted {
+                0.39
+            } else {
+                0.78
+            };
             for y in lo.y..hi.y {
                 let v = (y as f32 + 0.5) * pitch - 0.5 * SPAN;
                 let start = (y * side + lo.x) as usize * 4;
@@ -175,6 +246,36 @@ pub(super) fn contacts(
 mod tests {
     use super::*;
     use crate::world::mesh::Batch;
+
+    #[test]
+    fn stool_seat_casts_soft_shade_between_the_feet_only_on_the_floor() -> Result<(), &'static str>
+    {
+        use crate::world::blueprint::Scene;
+        let mut scene = Scene::default();
+        asset::on_base(
+            &mut scene,
+            asset::PALL_ID,
+            Vec3::ZERO,
+            Vec3::ONE,
+            glam::Quat::IDENTITY,
+        );
+        let parts = scene.batch.surfaces().collect::<Vec<_>>();
+        let light = contacts(1024, &asset::receivers(&parts), &parts, &feet(&parts));
+        let points = light.as_chunks::<4>().0;
+        let sample =
+            |x: usize, y: usize| points.get(y * 1024 + x).copied().ok_or("short contact row");
+        let [middle, table, counter, shelf] = sample(512, 512)?;
+        let foot = sample(528, 528)?[0];
+        let penumbra = sample(534, 528)?[0];
+        let clear = sample(680, 512)?[0];
+        assert_eq!([table, counter, shelf, clear], [255; 4]);
+        assert!((220..248).contains(&middle), "{middle}");
+        assert!(
+            foot < 60 && penumbra > foot && penumbra < middle,
+            "foot {foot}, penumbra {penumbra}, middle {middle}"
+        );
+        Ok(())
+    }
 
     #[test]
     fn cup_foot_casts_a_sharper_contact_than_the_bowl() -> Result<(), &'static str> {

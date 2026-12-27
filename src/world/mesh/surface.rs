@@ -347,9 +347,17 @@ impl Surface {
 
     // Inscribe a rectangle in the middle of solid beams, walls and roofs.
     // Imported models, gables and collision proxies can have open passages.
-    pub(super) fn panel(self) -> Option<Panel> {
+    pub(super) fn panel(self, place: Option<Place>) -> Option<Panel> {
+        // Near a kitchen worktop, a cabinet or a short wall below a window
+        // can fill the view. Keep the larger outdoor cutoffs for the towns
+        // and fields, where thousands of small panels would compete.
+        let (thickness, width, area) = if place == Some(Place::Koket) {
+            (0.032, 0.17, 0.06)
+        } else {
+            (0.045, 1., 3.)
+        };
         let thin = self.size.min_element();
-        if self.shape != Shape::Block || self.paint[3] == PANE || thin < 0.045 {
+        if self.shape != Shape::Block || self.paint[3] == PANE || thin < thickness {
             return None;
         }
         let [a, b] = if thin == self.size.x {
@@ -362,7 +370,7 @@ impl Surface {
         // More than twice the largest fillet in edge_width, even on a door jamb.
         let half = self.size * 0.5 - Vec3::splat(0.05);
         let (u, v) = (half.dot(a), half.dot(b));
-        if u.min(v) < 1. || u * v < 3. {
+        if u.min(v) < width || u * v < area {
             return None;
         }
         Panel::new(

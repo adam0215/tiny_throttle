@@ -67,7 +67,7 @@ fn down_light(d:vec3f,n:vec3f)->f32 {
 // Match the ceramic shades in furniture.rs. The table lamp is larger
 // than the pair over the island. The shade confines each pool of light.
 fn pendant_light(p:vec3f,n:vec3f)->f32 {
-    if p.z>1.883 {return 0.;}
+    if p.z<=0. || p.z>1.883 {return 0.;}
     let pair=down_light(vec3f(2.262,0.08,1.883)-p,n)
             +down_light(vec3f(0.938,0.08,1.883)-p,n);
     let table=down_light(vec3f(-2.51,0.08,1.796)-p,n);

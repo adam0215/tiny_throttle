@@ -316,7 +316,16 @@ impl World {
         let showcase = pipeline(device, &shader, "craft", Some(("showcase", hdr)), None);
         let bench_aircraft = ["bench_solid", "bench_finish"]
             .map(|entry| pipeline(device, &shader, "craft", Some((entry, hdr)), None));
-        let solid = pass("lit_mesh", "paint");
+        // The kitchen has no shore passes. Glass, panes, timber and bark
+        // already leave the generic batch in mesh::family. Keep the live
+        // material editor and the separate collision mesh on the full path.
+        let furnishings = fixed.is_some_and(|s| {
+            s.place == Place::Koket && s.mode != 1 && s.debug != 7 && s.roughness < 0.
+        });
+        let solid = pass(
+            "lit_mesh",
+            if furnishings { "furnishings" } else { "paint" },
+        );
         let foliage = pass("branch", "foliage");
         let sprigs = pass("sprig", "leaf");
         let panes = [pass("mesh", "inside_pane"), pass("mesh", "outside_pane")];

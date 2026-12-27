@@ -350,7 +350,7 @@ impl Geometry {
         let panels = if std::env::var_os("TT_OCCLUSION").as_deref() == Some("0".as_ref()) {
             Vec::new()
         } else {
-            batch.surfaces().filter_map(Surface::panel).collect()
+            batch.surfaces().filter_map(|s| s.panel(place)).collect()
         };
         let roofs = weather::Roofs::over(&batch, place);
         // The short sight lines in Köket saved under 0.4% of triangles
@@ -779,6 +779,23 @@ mod tests {
     }
 
     #[test]
+    fn kitchen_glass_and_bark_skip_the_generic_interior_pass() {
+        use crate::world::{Place, blueprint::Scene};
+
+        let scene = Scene::at(Place::Koket);
+        for part in scene.batch.surfaces() {
+            if family(part, Dry) == Pass::General {
+                assert!(
+                    !matches!(part.paint[3], 15. | 17. | PANE),
+                    "finish {} on {:?} needs its own pass",
+                    part.paint[3],
+                    part.shape,
+                );
+            }
+        }
+    }
+
+    #[test]
     fn receiver_classification_tracks_rebakes_and_partial_chart_coverage() {
         let mut part = Instance::new(Vec3::ZERO, Vec3::ONE, Quat::IDENTITY, [0.; 4], 13);
         let mut table = [[0; 24]; 14];
@@ -907,16 +924,48 @@ mod tests {
             .try_into()
             .ok()
             .unwrap_or_else(|| unreachable!());
-        assert!(family(glass, Dry) == Pass::Pane && glass.panel().is_none());
-        assert!(family(wall, Dry) != Pass::Pane && wall.panel().is_some());
+        assert!(family(glass, Dry) == Pass::Pane && glass.panel(None).is_none());
+        assert!(family(wall, Dry) != Pass::Pane && wall.panel(None).is_some());
         assert!(family(glass, Dry) > Pass::Foliage);
+    }
+
+    #[test]
+    fn small_kitchen_panels_hide_only_what_the_solid_core_covers() -> Result<(), &'static str> {
+        use crate::world::{Place, View};
+        let kitchen = Some(Place::Koket);
+        let mut batch = Batch::default();
+        let size = Vec3::new(0.038, 0.64, 0.72);
+        batch.block(Vec3::X, size, [0.31, 0.4, 0.25, 26.]);
+        let door = batch.surfaces().next().ok_or("missing door")?;
+        assert!(door.panel(Some(Place::Varvet)).is_none());
+        let panel = door.panel(kitchen).ok_or("no cabinet panel")?;
+        let glass = Surface {
+            paint: [0.5, 0.5, 0.5, PANE],
+            ..door
+        };
+        assert!(glass.panel(kitchen).is_none());
+
+        let vp = View::projection(1., 16. / 9.) * view::look_to_mat4(Vec3::ZERO, Vec3::X, Vec3::Z);
+        let mut eye = Frustum::new(vp.transpose().to_cols_array_2d(), [0.; 3]);
+        let target = |x, y| Bounds::new([x, y, -0.01], [x + 0.02, y + 0.02, 0.01]);
+        let hidden = target(2., 0.).ok_or("missing bounds")?;
+        assert!(eye.intersects(hidden));
+        eye.cover(&[panel]);
+        assert!(!eye.intersects(hidden));
+        assert!(eye.intersects(target(0.9, 0.).ok_or("in front")?));
+        assert!(eye.intersects(target(2., 0.55).ok_or("near the bevel")?));
+        Ok(())
     }
 
     #[test]
     fn only_opaque_panels_occlude_the_authored_sight_lines() {
         for place in crate::world::Place::ALL {
             let scene = crate::world::blueprint::Scene::at(place);
-            let panels: Vec<_> = scene.batch.surfaces().filter_map(Surface::panel).collect();
+            let panels: Vec<_> = scene
+                .batch
+                .surfaces()
+                .filter_map(|s| s.panel(Some(place)))
+                .collect();
             let mut parts: Vec<_> = scene
                 .batch
                 .surfaces()

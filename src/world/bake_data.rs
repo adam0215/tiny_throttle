@@ -297,7 +297,7 @@ fn prepare_fields(
     composite.write_u64(floor_key.finish());
     composite.write_u64(material.finish());
     let feet = if scene.place == super::Place::Koket {
-        composite.write(b"interior-planes-v3");
+        composite.write(b"interior-planes-v4");
         composite.write_u64(contacts.finish());
         let feet = interior::feet(&surfaces);
         for plane in &feet {

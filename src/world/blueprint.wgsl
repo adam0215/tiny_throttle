@@ -413,14 +413,27 @@ fn insert_finish(q:vec2f,id:u32,span:f32)->vec4f {
     return vec4f(-axis*sign(d)*groove*0.67,0.083*groove,-0.43*groove)*near;
 }
 
+// Tags 11–14 are numbered towers, 15 and 16 carry the optical finishes.
+fn finish_id(tag:f32)->u32 {
+    return select(select(u32(tag),0u,tag>10.),u32(max(0.,tag-4.)),tag>=15.);
+}
+
+// Most garden foliage has a dedicated pipeline. Leaves on plain solids
+// still use the outdoor response, with a constant finish for the compiler.
+@fragment
+fn furnishings(s:Surface)->@location(0) vec4f {
+    let n=distant_normal(s);
+    let id=finish_id(round(s.color.w));
+    if id==18u {return regional(s,n,18u,false,false,SHORE);}
+    return interior(s,n,min(id,25u),false);
+}
+
 @fragment
 fn paint(s:Surface)->@location(0) vec4f{
     let face_n=distant_normal(s);
     let tag=round(s.color.w);
     let sample_mode=choices().x==1u;
-    // Tags 11–14 are numbered towers, 15 and 16 carry the optical finishes.
-    let material=select(select(u32(tag),0u,tag>10.),u32(max(0.,tag-4.)),tag>=15.);
-    let id=select(material,flight.selected.x,sample_mode);
+    let id=select(finish_id(tag),flight.selected.x,sample_mode);
     let edit=flight.finish.w>=0. && id==flight.selected.x;
     if (sample_mode && id>=13u) || (!sample_mode && regional_scene()) {
         return regional(s,face_n,min(id,25u),edit,sample_mode,SHORE);
