@@ -41,6 +41,12 @@ fn clipped_frond()->Frond{
 
 // Use the same irradiance, tint and transmission for a compacted shoot
 // and its parent. A handoff must not brighten a tree along a flight line.
+// One palette shift per instance, shared across every LOD of its foliage.
+fn cultivar(i:Instance)->vec3f {
+    let seed=unpack4x8unorm(i.stock).x;
+    return i.color.rgb*mix(vec3f(0.939,1.015,1.073),vec3f(1.054,0.972,0.961),seed);
+}
+
 fn new_growth(tip:f32)->vec3f{
     return mix(vec3f(0.824,0.891,0.969),vec3f(1.095,1.047,0.928),tip);
 }
@@ -68,7 +74,7 @@ fn card(i:Instance, m:mat4x3f)->Frond {
         let elevated=look.z>0.5;
         let steps=select(8u,4u,elevated);
         let turn=atan2(look.y,select(look.x,1.,dot(look.xy,look.xy)<0.00001))/6.2831853+1.;
-        tile=u32(i.color.a)+select(0u,8u,elevated)+u32(round(turn*f32(steps)))%steps;
+        tile=u32(finish_tag(i))+select(0u,8u,elevated)+u32(round(turn*f32(steps)))%steps;
         span=vec2f(length(size));
         normal=normalize(view+vec3f(0.,0.,0.35));
         tint=vec3f(1.);
@@ -126,7 +132,7 @@ fn branch(i:Instance)->Frond{
     // its exposed ends. Measure in the unbent profile so this stays put
     // when the tips bend through sun and shade.
     let tip=saturate(i.p.z+0.5)*select(0.4,0.64+0.36*i.bevel.y,layer!=0u);
-    let tint=select(i.color.rgb*new_growth(tip),flight.finish.rgb,edit)*(abs(i.bevel.w)-2.);
+    let tint=select(cultivar(i)*new_growth(tip),flight.finish.rgb,edit)*(abs(i.bevel.w)-2.);
     // Irradiance and atmospheric scattering vary across a bough, far more
     // slowly than the individual leaves or the sunlit gaps between them.
     let delta=p-flight.eye_showcase.xyz;
@@ -258,7 +264,7 @@ fn sprig(i:Instance)->Frond{
 
     let shoot=saturate(0.48+i.p.z);
     let edit=flight.finish.w>=0. && flight.selected.x==18u;
-    let paint=select(i.color.rgb,flight.finish.rgb,edit);
+    let paint=select(cultivar(i),flight.finish.rgb,edit);
     let bark=vec3f(0.441,0.349,0.246)*(0.831+0.387*bend);
     let age=mix(vec3f(0.946,0.867,0.731),vec3f(1.048,1.107,1.04),phase);
     let exposure=0.799+0.274*bend;

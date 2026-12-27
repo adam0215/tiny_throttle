@@ -11,8 +11,13 @@ import time
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "target/astc-test"
-LAYERS = ["grain", "brushed", "concrete", "resin", "trim", "broadleaf", "spruce", "grass", "waves", "fir_tree", "birch_tree", "bark", "fescue", "herbs",
-          "lattice", "asphalt", "cement", "sand", "litter"]
+LAYERS = [
+    "litter", "brushed", "concrete", "resin", "trim", "broadleaf", "spruce", "grass",
+    "waves", "fir_tree", "birch_tree", "bark", "fescue", "herbs", "lattice",
+    "asphalt", "cement", "sand", "floor_litter", "stubble", "oats", "bracken", "yarrow",
+    "shoots", "blades_a", "blades_b", "crystals", "gravel", "vessels", "rings", "sebum", "weave", "hide", "straw",
+    "boards", "flashing", "fracture", "setts", "glaze", "marble",
+]
 CHANNELS = ["slope_x", "slope_y", "roughness", "coverage"]
 # KTX 1, little-endian GL_RGBA8, single level. Linear data, including alpha.
 KTX = struct.Struct("<12s14I")
@@ -65,14 +70,15 @@ def main():
     exe = parser.parse_args().encoder
     version = subprocess.check_output([exe, "-version"], text=True).splitlines()[0]
     subprocess.run(["cargo", "test", "--quiet", "--offline", "--locked", "-j2", "-p", "tiny_throttle",
-                    "--features", "graphics", "--lib", "world::surfaces::tests::export_astc_input",
+                    "--features", "graphics,frottle-workers/studio", "--lib", "world::surfaces::tests::export_astc_input",
                     "--", "--ignored", "--exact"], cwd=ROOT, check=True)
     cache = (OUT / "stage-0.bin").read_bytes()
     if not cache.startswith(b"FRTLITE1" + struct.pack("<Q", 1)):
         raise ValueError("Unexpected source header")
     raw = cache[24:]
-    if len(raw) != len(LAYERS) * sum(4 * (256 >> level) ** 2 for level in range(9)):
-        raise ValueError("Material layer list differs from the exported atlas")
+    per_layer = 4 * sum((256 >> level) ** 2 for level in range(9))
+    if len(raw) != per_layer * len(LAYERS):
+        raise ValueError("Update the layer list for the current surfaces/finish.rs layout")
     start = time.monotonic()
     report = {"encoder": version, "profile": "linear 4x4 thorough", "layers": {}}
     restored = bytearray()

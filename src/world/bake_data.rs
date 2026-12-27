@@ -9,12 +9,13 @@ mod light;
 mod partitions;
 mod reflections;
 mod volume;
+pub(super) use interior::foot_mask;
 pub(super) use reflections::{LIMIT, Reflections};
 use volume::Volume;
 mod sun;
 use super::{
     blueprint::Scene,
-    mesh::{asset, contact},
+    mesh::{asset, contact, traffic},
 };
 use field::{Grid, Solid};
 use frottle_workers::bake::Cache;
@@ -296,7 +297,7 @@ fn prepare_fields(
     composite.write_u64(floor_key.finish());
     composite.write_u64(material.finish());
     let feet = if scene.place == super::Place::Koket {
-        composite.write(b"interior-planes-v3");
+        composite.write(b"interior-planes-v4");
         composite.write_u64(contacts.finish());
         let feet = interior::feet(&surfaces);
         for plane in &feet {
@@ -360,7 +361,20 @@ fn prepare_fields(
     );
     let addresses = addresses(&faces, grid.volume.count(), surfaces.len(), lamps);
     let footprints = if scene.place.water().is_some() {
-        contact::atlas(&physical, scene.place)
+        // Slot zero precedes the lighting stages and the 64 visibility
+        // tiles. Clock and illumination edits never move rain shadows.
+        let tracks = if matches!(
+            scene.place,
+            super::Place::Appelbacken | super::Place::Varvet
+        ) {
+            let key = traffic::key(&scene.batch, scene.place);
+            stages.resolve(0, key, traffic::BYTES, |_| {
+                traffic::bake(&scene.batch, scene.place)
+            })
+        } else {
+            Vec::new()
+        };
+        contact::atlas(&physical, scene.place, &tracks)
     } else {
         Vec::new()
     };

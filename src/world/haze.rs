@@ -135,7 +135,8 @@ fn air_grid_resolves_the_pilot_and_the_far_shore() {
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct Eye {
-    last: Vec3,
+    sampled_eye: Vec3,
+    last_eye: Vec3,
     last_time: f32,
     sampled: f32,
     target: f32,
@@ -156,8 +157,15 @@ impl Eye {
         }
         // A short rewind is continuous motion through the same doorway.
         let dt = (view.time - self.last_time).abs();
-        let moved = view.eye.distance_squared(self.last);
-        let cut = !self.valid || place != self.place || !(0.0..0.35).contains(&dt) || moved > 100.;
+        let moved = view.eye.distance_squared(self.sampled_eye);
+        // At a fixed time the exposure cannot ease towards a new target.
+        // Treat a change of position as a cut. Reprojection at the same
+        // eye (including roll and subpixel shifts) still reuses the sample.
+        let cut = !self.valid
+            || place != self.place
+            || !(0.0..0.35).contains(&dt)
+            || moved > 100.
+            || (dt == 0. && view.eye.distance_squared(self.last_eye) > 0.015);
         // A probe fan measures overhead cover. Pace the queries by movement
         // and time, independently of the monitor's refresh rate.
         if cut || (moved > 0.015 && ((view.time - self.sampled).abs() > 0.045 || moved > 0.81)) {
@@ -169,7 +177,7 @@ impl Eye {
                 covered += (1. - hit).min(0.52) / 0.52;
             }
             self.sampled = view.time;
-            self.last = p;
+            self.sampled_eye = p;
             self.target = covered * 0.2;
         }
         let rate = if self.target > self.coverage {
@@ -183,6 +191,7 @@ impl Eye {
             self.coverage += (self.target - self.coverage) * (1. - (-dt * rate).exp());
         }
         self.valid = true;
+        self.last_eye = view.eye;
         self.last_time = view.time;
         self.place = place;
         self.coverage
@@ -211,10 +220,26 @@ fn rewind_adapts_smoothly_at_doorways_but_cuts_on_large_jumps() {
         splash: None,
     };
     assert_eq!(eye.adapt(&view, Place::Varvet, course), 0.);
-    view.time -= 0.05;
+    // The camera has moved past the jamb since the last cover sample,
+    // but less than one sampling interval has passed. A second rendering
+    // of this frame (for instance with a shifted projection) is not a cut.
+    let mut held = eye;
+    view.time += 0.016;
     view.eye.x = -0.2;
+    let first = held.adapt(&view, Place::Varvet, course);
+    assert_eq!(first, 0.);
+    assert_eq!(held.adapt(&view, Place::Varvet, course), first);
+
+    view.time = 1.95;
     // At 3.8 / s, the first 50 ms close 17.3% of the gap to full cover.
     assert!((0.17..0.18).contains(&eye.adapt(&view, Place::Varvet, course)));
     view.time = 0.5;
     assert_eq!(eye.adapt(&view, Place::Varvet, course), 1.);
+
+    // Every named material shot uses the same timestamp. A gallery cut
+    // under a nearby eave must match opening the shot on its own.
+    view.eye.x = -0.5;
+    let fresh = Eye::default().adapt(&view, Place::Varvet, course);
+    assert_eq!(fresh, 0.);
+    assert_eq!(eye.adapt(&view, Place::Varvet, course), fresh);
 }

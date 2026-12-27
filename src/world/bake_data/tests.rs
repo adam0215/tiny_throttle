@@ -121,8 +121,11 @@ fn local_geometry_edits_reuse_unaffected_columns_and_match_a_cold_bake() -> std:
     let changed = run(&scene);
     let regenerated = generate(&scene, Vec3::Z, Quality::Quick, None);
     let same = run(&scene).report;
-    assert_eq!(first.stages, 71);
-    assert_eq!(changed.report.hits, 63);
+    // The local edit changes one visibility tile. It neither roofs the
+    // yard nor moves a machine, so the traffic page is a 64th cache hit.
+    assert_eq!(first.stages, 72);
+    assert_eq!(changed.report.hits, 64);
+    assert!(changed.footprints == regenerated.footprints);
     assert_eq!(same.hits, same.stages);
     assert!(changed.direction == regenerated.direction);
     assert!(changed.irradiance == regenerated.irradiance);

@@ -23,67 +23,6 @@ fn gap_to_cell(origin: Vec3, s: &Solid) -> f32 {
     outer.length().max(separation / axis.length().max(0.00001))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use glam::{Quat, vec3};
-
-    #[test]
-    fn thin_branches_can_jointly_resolve_a_contact() {
-        let half = vec3(0.1, 0.1, 0.75);
-        let branch = |y| {
-            let center = vec3(5.04, y, 2.);
-            Solid {
-                center,
-                half,
-                rotation: Quat::IDENTITY,
-                opacity: 1.,
-                lo: center - half,
-                hi: center + half,
-                color: Vec3::ONE,
-                lamp: false,
-                radius: 0.2,
-            }
-        };
-        let solids = [branch(1.8), branch(2.2)];
-        assert!((gap_to_cell(Vec3::ZERO, &solids[0]) - 0.94).abs() < 0.0001);
-        assert!(!needs_detail(Vec3::ZERO, &[0], &solids));
-        assert!(needs_detail(Vec3::ZERO, &[0, 1], &solids));
-    }
-
-    #[test]
-    fn projected_cell_bound_includes_every_corner_next_to_a_tilted_beam() {
-        let rotation = Quat::from_rotation_y(0.95) * Quat::from_rotation_z(1.08);
-        let half = vec3(0.37, 3.6, 0.17);
-        let extent = (rotation * Vec3::X).abs() * half.x
-            + (rotation * Vec3::Y).abs() * half.y
-            + (rotation * Vec3::Z).abs() * half.z;
-        let s = Solid {
-            center: Vec3::ZERO,
-            half,
-            rotation,
-            opacity: 1.,
-            lo: -extent,
-            hi: extent,
-            color: Vec3::ONE,
-            lamp: false,
-            radius: 0.74,
-        };
-        for x in -2..=1 {
-            for y in -2..=1 {
-                for z in -2..=1 {
-                    let origin = vec3(x as f32, y as f32, z as f32) * CELL;
-                    let min = gap_to_cell(origin, &s);
-                    for i in 0..=124u32 {
-                        let p = origin + UVec3::new(i % 5, i / 5 % 5, i / 25).as_vec3();
-                        assert!(p.distance(s.closest(p)) + 0.0001 >= min);
-                    }
-                }
-            }
-        }
-    }
-}
-
 // Bound the contribution of the narrow occluders that request refinement.
 // One alpha step in the UNORM atlas is the smallest change worth doubling
 // the sample rate for. Keep the sum so several fine branches can qualify
@@ -481,5 +420,66 @@ impl Layout {
             }
         }
         tex
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use glam::{Quat, vec3};
+
+    #[test]
+    fn thin_branches_can_jointly_resolve_a_contact() {
+        let half = vec3(0.1, 0.1, 0.75);
+        let branch = |y| {
+            let center = vec3(5.04, y, 2.);
+            Solid {
+                center,
+                half,
+                rotation: Quat::IDENTITY,
+                opacity: 1.,
+                lo: center - half,
+                hi: center + half,
+                color: Vec3::ONE,
+                lamp: false,
+                radius: 0.2,
+            }
+        };
+        let solids = [branch(1.8), branch(2.2)];
+        assert!((gap_to_cell(Vec3::ZERO, &solids[0]) - 0.94).abs() < 0.0001);
+        assert!(!needs_detail(Vec3::ZERO, &[0], &solids));
+        assert!(needs_detail(Vec3::ZERO, &[0, 1], &solids));
+    }
+
+    #[test]
+    fn projected_cell_bound_includes_every_corner_next_to_a_tilted_beam() {
+        let rotation = Quat::from_rotation_y(0.95) * Quat::from_rotation_z(1.08);
+        let half = vec3(0.37, 3.6, 0.17);
+        let extent = (rotation * Vec3::X).abs() * half.x
+            + (rotation * Vec3::Y).abs() * half.y
+            + (rotation * Vec3::Z).abs() * half.z;
+        let s = Solid {
+            center: Vec3::ZERO,
+            half,
+            rotation,
+            opacity: 1.,
+            lo: -extent,
+            hi: extent,
+            color: Vec3::ONE,
+            lamp: false,
+            radius: 0.74,
+        };
+        for x in -2..=1 {
+            for y in -2..=1 {
+                for z in -2..=1 {
+                    let origin = vec3(x as f32, y as f32, z as f32) * CELL;
+                    let min = gap_to_cell(origin, &s);
+                    for i in 0..=124u32 {
+                        let p = origin + UVec3::new(i % 5, i / 5 % 5, i / 25).as_vec3();
+                        assert!(p.distance(s.closest(p)) + 0.0001 >= min);
+                    }
+                }
+            }
+        }
     }
 }

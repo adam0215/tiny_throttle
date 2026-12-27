@@ -17,6 +17,10 @@ const SAMPLE: &str = "
     let cell=vec2u(pixel.xy)/vec2u(8u,1u);
     let ij=cell%vec2u(128u);
     let component=u32(pixel.x)%8u;
+    if cell.y==329u {
+        let q=(vec2f(pixel.x,513.5)/1026.)-0.5;
+        return textureSampleLevel(ground_light,linear_filter,traffic_uv(q),0.).x;
+    }
     if cell.y>320u {
         if flight.wake.w==0. {return 0.;}
         let lane=cell.y-321u;
@@ -39,7 +43,7 @@ const SAMPLE: &str = "
     let t=f32((ij.x*3u+ij.y*7u)%23u)*0.28125;
     if component<3u {return local_train(xy,t)[component];}
     let node=(vec2f(ij*4u)-256.)*flight.water.y;
-    let field=textureLoad(ground_light,vec2i(ij*4u)+vec2i(513,0),0);
+    let field=shore_gain(node);
     let marks=water_marks(node,t,field);
     if component<6u {return marks[component-3u];}
     if component==6u {
@@ -148,7 +152,7 @@ fn near_water_matches_flight_height_and_normal() -> Result<(), Box<dyn std::erro
     let pixels = texture(
         &device,
         SIDE * 8,
-        SIDE + 64 + SIDE + 9,
+        SIDE + 64 + SIDE + 10,
         format,
         1,
         TextureUsages::COPY_SRC,
@@ -161,16 +165,19 @@ fn near_water_matches_flight_height_and_normal() -> Result<(), Box<dyn std::erro
         frame.set_sun(place.lighting());
         frame.location[0] = f32::from(place as u8);
         let side = crate::world::mesh::contact::SIZE;
-        let mut atlas = scene.site.shore.atlas.clone();
-        atlas.resize(2 * side * side * 4, 0);
-        scene.site.shore.append_surface(&mut atlas);
-        let field = upload(
-            &device,
-            &queue,
-            "Water survey",
-            u32::try_from(side)?,
-            &atlas,
-        );
+        // Exercise the normalized lookup with the same page count as
+        // flight, including the traffic page in the harbour and the orchard.
+        let traffic = matches!(place, Place::Varvet | Place::Appelbacken);
+        let mut pages = vec![0; (1 + usize::from(traffic)) * side * side * 4];
+        if traffic {
+            // A one-row stripe detects both overwritten data and a stale UV scale.
+            let row = side + side / 2;
+            pages
+                .get_mut(row * side * 4..(row + 1) * side * 4)
+                .ok_or("traffic row")?
+                .fill(255);
+        }
+        let field = upload(&device, &queue, &scene.site.shore, &pages);
         let wake = live_wake(&scene, &field, &queue, &mut frame);
         let sampler = device.create_sampler(&SamplerDescriptor {
             min_filter: FilterMode::Linear,
@@ -204,6 +211,16 @@ fn near_water_matches_flight_height_and_normal() -> Result<(), Box<dyn std::erro
         queue.submit([encoder.finish()]);
         let data = crate::readback::rgba(&instance, &device, &queue, pixels.texture())?;
         let count = SIDE as usize * 8 * 4;
+        let (data, stripe) = data.split_at(data.len() - count);
+        if traffic {
+            assert!(
+                stripe
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .all(|v| f32::from_ne_bytes(*v) > 0.999)
+            );
+        }
         let (data, samples) = data.split_at(data.len() - count * 9);
         let (marks, travel) = samples.split_at(count);
         let mut travel_error = 0_f32;

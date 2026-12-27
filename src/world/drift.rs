@@ -321,6 +321,21 @@ impl Drift {
         }
     }
 
+    pub(super) fn advance(
+        &self,
+        time: f32,
+        jet: Jet,
+        place: Place,
+        course: Course<'_>,
+    ) -> [[f32; 4]; 3] {
+        let mut history = self.history.borrow_mut();
+        history.advance(time, jet, place, &self.trees, course);
+        history
+            .frames
+            .back()
+            .map_or([[0.; 4]; 3], |frame| frame.traces.map(|v| v.to_array()))
+    }
+
     pub(super) fn draw(
         &self,
         pass: &mut RenderPass<'_>,
@@ -335,12 +350,7 @@ impl Drift {
         ),
     ) {
         let (site, course, water) = site;
-        let place = site.place;
-        if place == Place::Blueprint {
-            return;
-        }
         let mut history = self.history.borrow_mut();
-        history.advance(view.time, jet, place, &self.trees, course);
         let History { frames, cards, .. } = &mut *history;
         let Some(frame) = frames.back() else {
             return;

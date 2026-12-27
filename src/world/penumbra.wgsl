@@ -4,30 +4,34 @@
 @group(0) @binding(21) var<uniform> shadow_cells:array<vec4u,64>;
 
 fn penumbra_filter(depth:texture_depth_2d,uv:vec2f,z:f32,softness:f32,scale:f32,min_width:f32)->f32{
-    var visible=textureSampleCompareLevel(depth,filtering,uv,z);
-    if softness>0. {
-        let dim=textureDimensions(depth);
-        let blocker=textureLoad(depth,vec2i(uv*vec2f(dim)),0);
-        let radius=clamp((z-blocker)*flight.shadow_scale.z*0.00465,min_width,0.24);
-        let w=flight.shadow_scale.xy*(radius*softness*scale);
-        let a=vec2f(0.91,0.38)*w;
-        let b=vec2f(-0.38,0.91)*w;
-        visible=(visible*2.+textureSampleCompareLevel(depth,filtering,uv+a,z)
-            +textureSampleCompareLevel(depth,filtering,uv-a,z)
-            +textureSampleCompareLevel(depth,filtering,uv+b,z)
-            +textureSampleCompareLevel(depth,filtering,uv-b,z))/6.;
-    }
-    return visible;
+    if softness<=0. {return textureSampleCompareLevel(depth,filtering,uv,z);}
+    let dim=textureDimensions(depth);
+    let blocker=textureLoad(depth,vec2i(uv*vec2f(dim)),0);
+    let radius=clamp((z-blocker)*flight.shadow_scale.z*0.00465,min_width,0.24)*softness;
+    // Four bilinear taps on a rotated cross. Moving the old central
+    // weight onto the arms shortens them by sqrt(2/3) at equal variance.
+    let w=flight.shadow_scale.xy*(radius*scale);
+    let a=vec2f(0.743,0.310)*w;
+    let b=vec2f(-0.310,0.743)*w;
+    return 0.25*(textureSampleCompareLevel(depth,filtering,uv+a,z)
+                +textureSampleCompareLevel(depth,filtering,uv-a,z)
+                +textureSampleCompareLevel(depth,filtering,uv+b,z)
+                +textureSampleCompareLevel(depth,filtering,uv-b,z));
 }
 
-fn penumbra_visibility(uv:vec2f,z:f32,softness:f32)->f32 {
+fn penumbra_visibility(uv:vec2f,z:f32,softness:f32,n:vec3f)->f32 {
     // The global indoor atlas already resolves a 4 mm joint. The denser
     // crops still benefit small objects under a low shaft of sunlight.
     let indoor=place_id()==4.;
     let floor_radius=select(0.044,0.0025,indoor);
     let detail_radius=select(0.015,0.001,indoor);
-    let coarse_z=z-select(0.000055,0.000023,indoor);
-    let fine_z=z-select(0.000018,0.000009,indoor);
+    // A vertical batten and its backing board can lie in the same
+    // shadow texel. Keep the receiver clear of the projected tap radius
+    // there, leaving foot contacts and the finer indoor atlas alone.
+    let vertical=1.-abs(n.z);
+    let margin=select(0.8*saturate(softness)*vertical*vertical/flight.shadow_scale.z,0.,indoor);
+    let coarse_z=z-select(0.000055,0.000023,indoor)-floor_radius*margin;
+    let fine_z=z-select(0.000018,0.000009,indoor)-detail_radius*margin;
     let cell=min(vec2u(uv*16.),vec2u(15u));
     let index=cell.x+16u*cell.y;
     let address=shadow_cells[index>>2u][index&3u];

@@ -79,7 +79,7 @@ fn stamp(pixels: &mut [[u8; 4]], instance: Instance, receiver: Option<f32>, slop
             }
             let packed = (f32::from(weight) * 257. * (foot + 4.) / RANGE).round() as u16;
             let [hi, lo] = packed.to_be_bytes();
-            let [red, _, blue, _] = instance.paint;
+            let [red, _, blue, _] = instance.paint.map(|v| f32::from(v) / 65535.);
             *pixel = [
                 hi,
                 lo,
@@ -131,10 +131,15 @@ fn footprint(s: Surface, receiver: Option<f32>, place: crate::world::Place) -> (
     )
 }
 
-pub(in crate::world) fn atlas(parts: &[(usize, Surface)], place: crate::world::Place) -> Vec<u8> {
+pub(in crate::world) fn atlas(
+    parts: &[(usize, Surface)],
+    place: crate::world::Place,
+    traffic: &[u8],
+) -> Vec<u8> {
     let [_, _, z, width] = place.receiver();
     let receiver = (width > 0.).then_some(z);
-    let mut pixels = vec![[0; 4]; SIZE * SIZE];
+    let mut pixels = Vec::with_capacity(SIZE * SIZE + traffic.len() / 4);
+    pixels.resize(SIZE * SIZE, [0; 4]);
     for &(_, s) in parts {
         if s.is_tuft() || s.is_foliage() || matches!(s.paint[3], 2. | 16.) {
             continue;
@@ -142,7 +147,9 @@ pub(in crate::world) fn atlas(parts: &[(usize, Surface)], place: crate::world::P
         let (instance, slope) = footprint(s, receiver, place);
         stamp(&mut pixels, instance, receiver, slope);
     }
-    pixels.into_flattened()
+    let mut pages = pixels.into_flattened();
+    pages.extend_from_slice(traffic);
+    pages
 }
 
 #[cfg(test)]
@@ -165,7 +172,7 @@ mod tests {
             paint: [0.755, 0.595, 0.305, 27.],
             shape: Shape::Cylinder,
         };
-        let map = atlas(&[(0, roll)], Place::Appelbacken);
+        let map = atlas(&[(0, roll)], Place::Appelbacken, &[]);
         for (x, y, expected) in [(207, 435, 36.96), (209, 432, 36.68)] {
             let i = (y * SIZE + x) * 4;
             let &[hi, lo, w, _] = map
@@ -194,7 +201,7 @@ mod tests {
             paint: [0.062, 0.073, 0.086, 7.],
             shape: Shape::Cylinder,
         };
-        let map = atlas(&[(0, wheel)], Place::Varvet);
+        let map = atlas(&[(0, wheel)], Place::Varvet, &[]);
         let sample = |x: usize, y: usize| {
             let at = (y * SIZE + x) * 4;
             map.get(at..)
@@ -210,7 +217,11 @@ mod tests {
             center: wheel.center + Vec3::Z,
             ..wheel
         };
-        assert!(atlas(&[(0, pipe)], Place::Varvet).iter().all(|&b| b == 0));
+        assert!(
+            atlas(&[(0, pipe)], Place::Varvet, &[])
+                .iter()
+                .all(|&b| b == 0)
+        );
         Ok(())
     }
 

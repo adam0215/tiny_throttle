@@ -338,3 +338,28 @@ fn cost_of_a_sustained_low_hover() {
         );
     }
 }
+
+#[test]
+fn cleared_dust_stays_on_the_receiver_fades_and_rewinds() -> Result<(), &'static str> {
+    let course = Course::default();
+    let mut h = History::new();
+    let place = Place::Varvet;
+    let powered = jet(0.27);
+    let stopped = Jet {
+        pressure: 0.,
+        ..powered
+    };
+    advance(&mut h, powered, place, &[], course, 42);
+    let trace = |h: &History| h.frames.back().map(|f| f.traces[0]).ok_or("missing frame");
+    let full = trace(&h)?;
+    assert!(full.z.abs() < 0.001 && full.w > 0.9);
+    for tick in 43..=180u16 {
+        h.advance((f32::from(tick) + 0.01) * STEP, stopped, place, &[], course);
+    }
+    assert_eq!(trace(&h)?.w, 0.);
+    h.advance(42.01 * STEP, powered, place, &[], course);
+    assert_eq!(trace(&h)?, full);
+    h.advance(0., stopped, place, &[], course);
+    assert_eq!(trace(&h)?.w, 0.);
+    Ok(())
+}

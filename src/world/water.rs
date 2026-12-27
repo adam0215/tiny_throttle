@@ -12,10 +12,7 @@ use super::{
     pipeline, texture,
 };
 use glam::{Mat4, Vec2, Vec3};
-use wgpu::{
-    util::{DeviceExt, TextureDataOrder},
-    *,
-};
+use wgpu::{util::DeviceExt, *};
 
 #[derive(Clone, Copy)]
 pub(super) struct Settings {
@@ -87,9 +84,18 @@ pub(super) fn spectrum() -> String {
             "fn {name}(site:{site})->{vector}{{ var total:{vector};"
         )
         .unwrap_or_else(|_| unreachable!("writing into a string"));
-        for i in 0..WaterField::BANDS.len() {
-            writeln!(source, "total+={term}(BANDS[{i}],site);")
-                .unwrap_or_else(|_| unreachable!("writing into a string"));
+        for (i, wave) in WaterField::BANDS.iter().enumerate() {
+            if site == "TideSite" {
+                let speed = (9.81 * wave.radians_per_m).sqrt();
+                let [(s1, c1), (s2, c2)] = [0.42, 1.11].map(|dt| (speed * dt).sin_cos());
+                writeln!(
+                    source,
+                    "total+={term}(BANDS[{i}],site,vec4f({c1:?},{c2:?},{s1:?},{s2:?}));"
+                )
+            } else {
+                writeln!(source, "total+={term}(BANDS[{i}],site);")
+            }
+            .unwrap_or_else(|_| unreachable!("writing into a string"));
         }
         source.push_str("return total; }\n");
     }
@@ -285,30 +291,62 @@ fn dense_sections(y: f32) -> std::ops::Range<u32> {
     bounds.x..bounds.y
 }
 
-fn upload(device: &Device, queue: &Queue, label: &str, size: u32, bytes: &[u8]) -> TextureView {
-    device
-        .create_texture_with_data(
-            queue,
-            &TextureDescriptor {
-                label: Some(label),
-                size: extent([
-                    size,
-                    u32::try_from(bytes.len() / (size as usize * 4))
-                        .unwrap_or_else(|_| unreachable!("shore texture height")),
-                    1,
-                ]),
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: TextureDimension::D2,
-                format: TextureFormat::Rgba8Unorm,
-                usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
-                view_formats: &[],
-                texture_binding_view_dimension: None,
+// Send the shore page and the cached pages straight to their own rows.
+// Avoid assembling another 8–12 MiB host copy during a scene change.
+fn upload(device: &Device, queue: &Queue, shore: &Shore, footprints: &[u8]) -> TextureView {
+    const SIDE: usize = super::mesh::contact::SIZE;
+    const PAGE: usize = SIDE * SIDE * 4;
+    debug_assert_eq!(shore.atlas.len(), PAGE);
+    debug_assert!(footprints.len() == PAGE || footprints.len() == 2 * PAGE);
+    let width = u32::try_from(SIDE).unwrap_or_else(|_| unreachable!("ground width"));
+    // The wake starts at row 2052 in every water world. Traffic, when
+    // present, occupies the last square page below the water fields.
+    let (contacts, traffic) = footprints.split_at(PAGE);
+    let mut surface = vec![0; 128 * SIDE * 4];
+    foam::write(&mut surface);
+    let drops = bytemuck::cast_slice(&super::spray::LAUNCH);
+    if let Some(target) = surface.get_mut(256 * 4..256 * 4 + drops.len()) {
+        target.copy_from_slice(drops);
+    }
+    let pages = [
+        shore.atlas.as_slice(),
+        contacts,
+        &surface,
+        bytemuck::cast_slice(&shore.harbour.echoes),
+        bytemuck::cast_slice(&shore.harbour.boundary),
+        traffic,
+    ];
+    let rows = |page: &[u8]| {
+        u32::try_from(page.len() / (SIDE * 4)).unwrap_or_else(|_| unreachable!("ground rows"))
+    };
+    let atlas = device.create_texture(&TextureDescriptor {
+        label: Some("Shore, contact and traffic"),
+        size: extent([width, pages.map(rows).into_iter().sum(), 1]),
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: TextureDimension::D2,
+        format: TextureFormat::Rgba8Unorm,
+        usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    });
+    let mut y = 0;
+    for page in pages.into_iter().filter(|page| !page.is_empty()) {
+        let height = rows(page);
+        let mut dest = atlas.as_image_copy();
+        dest.origin.y = y;
+        queue.write_texture(
+            dest,
+            page,
+            TexelCopyBufferLayout {
+                bytes_per_row: Some(width * 4),
+                ..Default::default()
             },
-            TextureDataOrder::LayerMajor,
-            bytes,
-        )
-        .create_view(&Default::default())
+            extent([width, height, 1]),
+        );
+        y += height;
+    }
+    atlas.create_view(&Default::default())
 }
 
 // An integer spectrum makes the two moving ripple layers tile exactly.
@@ -406,23 +444,6 @@ pub(super) use lattice::Lattice;
 pub(super) use shore::Shore;
 pub(super) use visibility::EXCURSION;
 
-impl Shore {
-    fn append_surface(&self, atlas: &mut Vec<u8>) {
-        // Keep the dynamic region in the same position in every water world.
-        let start = atlas.len();
-        atlas.resize(start + 128 * harbour::WIDTH * 4, 0);
-        if let Some(rows) = atlas.get_mut(start..) {
-            foam::write(rows);
-            let drops = bytemuck::cast_slice(&super::spray::LAUNCH);
-            if let Some(target) = rows.get_mut(256 * 4..256 * 4 + drops.len()) {
-                target.copy_from_slice(drops);
-            }
-        }
-        atlas.extend_from_slice(bytemuck::cast_slice(&self.harbour.echoes));
-        atlas.extend_from_slice(bytemuck::cast_slice(&self.harbour.boundary));
-    }
-}
-
 impl Water {
     pub(super) fn new(
         info: &Capture<'_>,
@@ -473,20 +494,7 @@ impl Water {
         let samples =
             super::frame_attachment(info.device, width, total, TextureFormat::Rgba16Float);
         let depth = super::frame_attachment(info.device, width, total, TextureFormat::Depth32Float);
-        // Ground contacts and water fields have disjoint footprints in the
-        // same binding. Both are sampled only at the base level.
-        const SIDE: usize = super::mesh::contact::SIZE;
-        let mut atlas = site.shore.atlas.clone();
-        debug_assert_eq!(footprints.len(), SIDE * SIDE * 4);
-        atlas.extend_from_slice(footprints);
-        site.shore.append_surface(&mut atlas);
-        let bed = upload(
-            info.device,
-            info.queue,
-            "Shore, wake and ground contact",
-            u32::try_from(SIDE).ok()?,
-            &atlas,
-        );
+        let bed = upload(info.device, info.queue, &site.shore, footprints);
         let clipped = |name| Mirror::new(info, uniform, name, "reflection_radiance");
         let build = |vertex, height| ReflectedScene {
             silhouettes: Silhouettes::new(info.device, info.geometry, height),

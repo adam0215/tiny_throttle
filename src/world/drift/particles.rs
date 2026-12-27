@@ -248,6 +248,9 @@ impl Particle {
 #[derive(Clone, Copy)]
 pub(super) struct Frame {
     pub(super) tick: u32,
+    // Three recent patches in surface coordinates. Keep these in the
+    // fixed-step history so rewinding restores both the dust and its source.
+    pub(super) traces: [glam::Vec4; 3],
     material: [Particle; LIMIT],
     count: usize,
     seed: Seed,
@@ -258,6 +261,7 @@ impl Frame {
     pub(super) fn at(tick: u32) -> Self {
         Self {
             tick,
+            traces: [glam::Vec4::ZERO; 3],
             material: [Particle::default(); LIMIT],
             count: 0,
             seed: Seed(0xba12_8801),
@@ -381,6 +385,9 @@ impl Frame {
     }
 
     fn scatter(&mut self, jet: Jet, place: Place, course: Course<'_>) {
+        for spot in &mut self.traces {
+            spot.w = (spot.w - STEP * 0.49).max(0.);
+        }
         if jet.pressure < 0.016 || jet.up.z <= 0.06 {
             return;
         }
@@ -399,6 +406,20 @@ impl Frame {
             .water
             .map(|w| w.sample(source.x, source.y, self.tick as f32 * STEP))
             .filter(|s| s.depth_m > 0. && (s.height_m - source.z).abs() < 0.005);
+        // Reuse the same occlusion-tested receiver as the plume. A water
+        // hit sprays droplets but cannot displace the sediment below it.
+        if wet.is_none() {
+            if self.traces[0].w == 0.
+                || source.distance_squared(self.traces[0].truncate())
+                    > 0.041 * jet.scale * jet.scale
+            {
+                self.traces.rotate_right(1);
+                self.traces[0] = source.extend(0.);
+            }
+            let trace = &mut self.traces[0];
+            let strength = (trace.w + pressure * (STEP * 11.)).min(1.);
+            *trace = trace.truncate().lerp(source, 0.42).extend(strength);
+        }
         let scale = jet.scale.sqrt();
         let cloud = match (place, finish) {
             (Place::Koket | Place::Blueprint, _) => 0.,

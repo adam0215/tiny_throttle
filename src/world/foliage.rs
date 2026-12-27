@@ -22,7 +22,7 @@ impl Seed {
 /// The shape of a shoot, independent of the tree's size and leaf colour.
 /// Append new variants in packet order. Older packets have two zero words
 /// after their broadleaf tag.
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Hash)]
 #[repr(u16)]
 pub(super) enum Habit {
     Broadleaf,

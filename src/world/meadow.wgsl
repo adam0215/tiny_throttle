@@ -198,7 +198,7 @@ fn meadow(i:Planting,@builtin(vertex_index) v:u32)->Sward{
         var p=planted(i,offset+footprint/i.bed.z);
         p.z+=select(-0.009,(0.022+0.043*r.w)*fade,v==4u);
         let rock=mix(vec3f(0.098,0.079,0.068),vec3f(0.293,0.271,0.218),age.x);
-        return Sward(flight.vp*vec4f(p,1.),p,vec2f(0.),vec4f(rock,1.),0u);
+        return Sward(flight.vp*vec4f(p,1.),p,corners[v],vec4f(rock,1.),0u);
     }
 
     let uv=vec2f(f32(((v+1u)>>1u)&1u),f32((v>>1u)&1u));
@@ -277,7 +277,8 @@ fn meadow(i:Planting,@builtin(vertex_index) v:u32)->Sward{
     let foliage=select(plant,vec3f(0.445,0.531,0.223),flower);
     let sheen=1.+uv.y*dot(air,flight.sun.xy)*(0.492+0.667*grain);
     let light=mix(0.26+0.823*uv.y,0.119+0.75*uv.y,grain)*(1.+0.038*grain*smoothstep(43.,156.,projected));
-    let colour=foliage*foliage*light*(0.697+0.364*age.z)*sheen;
+    let wax=mix(vec3f(0.78,0.95,1.18),vec3f(1.08,0.96,0.88),age.z);
+    let colour=foliage*foliage*light*(0.697+0.364*age.z)*sheen*mix(wax,vec3f(1.),grain);
     let leaf=vec2f(select(uv.x,1.-uv.x,r.x>0.5),uv.y);
     return Sward(flight.vp*vec4f(p,1.),p,leaf,vec4f(colour,select(1.,fade,crop_bed)),layer);
 }
@@ -287,7 +288,6 @@ fn grass(s:Sward)->@location(0) vec4f{
     let dx=dpdx(s.uv);
     let dy=dpdy(s.uv);
     let flat=cross(dpdy(s.world),dpdx(s.world));
-    let sky=flight.ambient.rgb*vec3f(0.363,0.434,0.478)+electric(s.world);
     var n=vec3f(0.,0.,1.);
     var alpha=1.;
     var tint=s.colour.rgb;
@@ -295,7 +295,19 @@ fn grass(s:Sward)->@location(0) vec4f{
         let up=flat*select(-1.,1.,flat.z>=0.);
         n=normalize(up+vec3f(0.,0.,length(up)*0.54));
     }else if s.layer==0u {
-        n=normalize(flat*select(-1.,1.,flat.z>=0.));
+        let face=normalize(flat*select(-1.,1.,flat.z>=0.));
+        let rim=dot(s.uv,s.uv);
+        // Rolled shingle is rounded above the soil and darker at its
+        // embedded foot. Shade the existing four faces as one pebble.
+        n=normalize(vec3f(s.uv,0.87)+face*0.26);
+        tint*=1.-0.57*smoothstep(0.052,1.08,rim);
+        let size=pixel_span(dpdx(s.world),dpdy(s.world));
+        let close=1.-smoothstep(0.0025,0.012,size);
+        if close>0. {
+            let mineral=crystals(s.world.xy,dpdx(s.world.xy),dpdy(s.world.xy));
+            tint*=1.+close*(mineral.w-0.5)*1.48;
+            n=normalize(n+vec3f(mineral.x,-mineral.y,0.)*(0.62*close));
+        }
     }else{
         // Cover the diagonal of the projected pixel. A stalk frequently
         // spans a single sample while the drone banks over a field.
@@ -321,14 +333,17 @@ fn grass(s:Sward)->@location(0) vec4f{
             tint=mix(tint,vec3f(0.694,0.663,0.482)*leaf.z,petals);
         }
     }
+    let sky=flight.ambient.rgb*vec3f(0.363,0.434,0.478)+electric(s.world);
     let sun=visibility(s.world+vec3f(0.,0.,0.046));
     let light=saturate(dot(n,flight.sun.xyz)*0.798 + 0.175);
     // Backlit grass transmits more light near the thin blade tips.
-    let ray=normalize(s.world-flight.eye_showcase.xyz);
+    let delta=s.world-flight.eye_showcase.xyz;
+    let span=length(delta);
+    let ray=delta/max(span,1e-8);
     let forward=saturate(dot(ray,flight.sun.xyz));
-    let scatter=forward*forward*s.uv.y;
+    let scatter=select(forward*forward*s.uv.y,0.,s.layer==0u);
     let lit=tint*(sky+flight.key.rgb*sun*(1.84*light+vec3f(0.86,0.69,0.33)*scatter));
     // Let the same light shafts cross grass, trunks and the ground.
-    let air=air_at(s.clip.xy*flight.atmosphere.xy,length(s.world-flight.eye_showcase.xyz));
+    let air=air_at(s.clip.xy*flight.atmosphere.xy,span);
     return vec4f(lit*air.a+air.rgb,alpha*s.colour.a);
 }

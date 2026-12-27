@@ -43,11 +43,23 @@ fn transport_light(gi:vec4f,b:vec4f,n:vec3f,weight:f32)->vec3f {
 }
 
 fn bounce(p:vec3f,n:vec3f)->vec3f {
+    return diffuse_volume(p,n,false);
+}
+
+fn diffuse_volume(p:vec3f,n:vec3f,canopy:bool)->vec3f {
     let coord=vec3f(field_uv(p.xy),sqrt(max(0.,p.z)/field_height()));
     let weight=field_weight(coord.xy)*(1.-smoothstep(0.90,1.,coord.z));
     if weight==0. || flight.air.y==0. {return flight.ambient.rgb*hemisphere_light(n);}
     let gi=textureSampleLevel(irradiance,linear_filter,coord,0.);
     let b=textureSampleLevel(bent,linear_filter,coord,0.);
+    if canopy {
+        // The two sides of a translucent spray share diffuse light. Fine
+        // contact occlusion against a solid wall would blacken floating
+        // tips and requires a dependent brick lookup for every leaf.
+        // Keep the full bent hemisphere, transferring some sky to the back.
+        let sky=gi.a+(1.-gi.a)*(0.145-0.108*n.z);
+        return transport_light(vec4f(gi.rgb,sky),vec4f(b.rgb,0.64+0.36*b.a),n,weight);
+    }
     let dims=brick_count();
     let cell=vec3f(coord.xy*vec2f(dims.xy),max(p.z,0.)*0.25);
     let at=vec3u(clamp(cell,vec3f(0.),vec3f(dims)-1.));
@@ -79,6 +91,10 @@ fn chart_coordinates(desc:u32,local:vec2f)->vec3f {
     return vec3f(texel*step,(span.x+1.)*step.x);
 }
 
+fn face_uv(local:vec3f,axis:u32)->vec2f {
+    return select(select(local.xy,local.xz,axis==1u),local.yz,axis==0u);
+}
+
 fn chart_light(st:vec3f,n:vec3f)->vec3f {
     let gi=textureSampleLevel(charts,linear_filter,st.xy,0.);
     let dir=textureSampleLevel(charts,linear_filter,st.xy+vec2f(st.z,0.),0.);
@@ -90,10 +106,15 @@ fn static_bounce(s:Surface,face_n:vec3f,n:vec3f)->vec3f {
 }
 
 fn surface_bounce(s:Surface,face_n:vec3f,n:vec3f,deck:bool)->vec3f {
+    // The pixel centre can be outside a triangle at an MSAA edge.
+    // Clamp to the chart *after* interpolating the local coordinates.
+    if !deck && regional_scene() && quad_chart(s) {
+        return chart_light(chart_coordinates(s.id,s.ambient.xy),n);
+    }
     if regional_scene() && (s.id&0x80000000u)!=0u {return s.ambient;}
     if deck {return chart_light(s.ambient,n);}
-    // The distant proxy retains the same chart. Its z lane includes an LOD flag.
-    let local=s.local-vec3f(0.,0.,select(0.,2.,s.local.z>1.));
+    // The distant proxy retains the same chart and local coordinates.
+    let local=s.local;
     let a=abs(local);
     let axis=select(select(2u,1u,a.y>a.z),0u,a.x>max(a.y,a.z));
     let desc=chart_descriptor(s,axis*2u+u32(local[axis]>0.));
@@ -103,8 +124,7 @@ fn surface_bounce(s:Surface,face_n:vec3f,n:vec3f,deck:bool)->vec3f {
         if regional_scene() {return s.ambient;}
         return bounce(s.point+face_n*0.12,n);
     }
-    let uv=select(select(local.xy,local.xz,axis==1u),local.yz,axis==0u);
-    return chart_light(chart_coordinates(desc,uv),n);
+    return chart_light(chart_coordinates(desc,face_uv(local,axis)),n);
 }
 
 fn electric(p:vec3f)->vec3f {

@@ -254,6 +254,40 @@ fn holding(p: Vec2, river: f32) -> Option<Parcel> {
     None
 }
 
+const RUT: f32 = 0.683;
+
+// One phase for the broad colour of the windrow and its narrow wheel
+// impressions. Two passes turn across the swath at the edge of a field.
+fn tramline(crop: Crop, margin: f32, across: f32, variation: f32) -> (f32, f32) {
+    let distance = (across + 0.347 * variation) / crop.pitch();
+    let pass = ((distance - distance.round()) * 2.).abs();
+    let turn = smooth((6.83 - margin) / 2.71);
+    let edge = (margin - 3.61).abs() * 0.334;
+    (mix(pass, edge.min(1.), turn), turn)
+}
+
+pub(super) fn tyres(p: Vec2, river: f32) -> Option<(f32, f32)> {
+    let Parcel {
+        crop,
+        margin,
+        across,
+    } = holding(p, river)?;
+    if margin <= 1. {
+        return None;
+    }
+    // Standing oats use the axle width at the centre of a straight
+    // pass. Share it with the planting mask and the instanced stems.
+    if matches!(crop, Crop::Oats) {
+        return Some((tram_distance(across), 0.63 * smooth((margin - 1.) / 4.)));
+    }
+    let (line, turn) = tramline(crop, margin, across, swath(p).1);
+    let metres = mix(crop.pitch() * 0.5, 1. / 0.334, turn);
+    Some((
+        (line - RUT).abs() * metres,
+        0.63 * smooth((margin - 1.) / 4.),
+    ))
+}
+
 // Store the continuous pass number, not a wrapped phase. An eight-metre
 // terrain triangle can cross more than half of a mower's pass.
 pub(in crate::world::blueprint) fn tracks(p: Vec2) -> Option<f32> {
@@ -294,13 +328,9 @@ pub(super) fn surface(p: Vec2, river: f32, grass: Vec4, variation: f32, tuft: f3
     // Two full passes around the field leave a turning strip across the
     // ends. Resolve the 2 m terrain samples as a whole windrow, with damp
     // soil in the compressed tracks and drier blades along the ridges.
-    let distance = (across + 0.347 * variation) / crop.pitch();
-    let pass = ((distance - distance.round()) * 2.).abs();
-    let turn = smooth((6.83 - margin) / 2.71);
-    let edge = (margin - 3.61).abs() * 0.334;
-    let line = mix(pass, edge.min(1.), turn);
+    let (line, turn) = tramline(crop, margin, across, variation);
     let windrow = 1. - smooth(line * 2.64);
-    let rut = 1. - smooth((line - 0.683).abs() * 3.27);
+    let rut = 1. - smooth((line - RUT).abs() * 3.27);
     let light = 0.095 * windrow - 0.083 * rut + 0.053 * variation + 0.014 * tuft;
     let finish = colour
         + vec4(
@@ -332,10 +362,14 @@ pub(super) fn surface(p: Vec2, river: f32, grass: Vec4, variation: f32, tuft: f3
 
 // Two wheels straddle the centre of each pass. The shoots and the broad
 // colour visible from above follow exactly the same tramlines.
-fn tramlines(across: f32) -> f32 {
+fn tram_distance(across: f32) -> f32 {
     let width = Crop::Oats.pitch();
     let offset = across - (across / width).round() * width;
-    1. - smooth(((offset.abs() - 0.91).abs() - 0.19) / 0.47)
+    (offset.abs() - 0.91).abs()
+}
+
+fn tramlines(across: f32) -> f32 {
+    1. - smooth((tram_distance(across) - 0.19) / 0.47)
 }
 
 // Snap the baler's discharge point to a cut swath. A bale rests across

@@ -1,5 +1,5 @@
 //! Metal shader specialization, pass layouts and depth conventions.
-use super::{SAMPLES, StudioSettings, World, drift, land, meadow, mesh, terrain, water};
+use super::{SAMPLES, StudioSettings, World, drift, land, meadow, mesh, surfaces, terrain, water};
 
 impl World {
     pub(super) fn shader(
@@ -8,6 +8,14 @@ impl World {
         body: &str,
     ) -> wgpu::ShaderModule {
         let half = device.features().contains(wgpu::Features::SHADER_F16);
+        let source = Self::shader_source(fixed, half, body);
+        device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("Precision Lab"),
+            source: wgpu::ShaderSource::Wgsl(source.into()),
+        })
+    }
+
+    pub(super) fn shader_source(fixed: Option<StudioSettings>, half: bool, body: &str) -> String {
         let settings = fixed.unwrap_or_default();
         let precision = if half {
             "enable f16; alias LightRgb = vec3<f16>;"
@@ -49,11 +57,16 @@ impl World {
             u32::from(settings.stochastic),
             settings.tone
         );
-        let source = [precision, &variant, &water::spectrum(), body].join("\n");
-        device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("Precision Lab"),
-            source: wgpu::ShaderSource::Wgsl(source.into()),
-        })
+        [
+            precision,
+            &variant,
+            &water::spectrum(),
+            &mesh::traffic::projections(),
+            mesh::weather::TREATMENTS,
+            surfaces::SHADER_LAYERS,
+            body,
+        ]
+        .join("\n")
     }
 }
 

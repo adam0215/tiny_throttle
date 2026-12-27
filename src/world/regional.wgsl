@@ -41,8 +41,27 @@ fn unpack_scan(a:vec4f,b:vec4f,mean:vec3f)->Sampled{
 fn sample_scan(k:u32,st:vec2f,dx:vec2f,dy:vec2f)->Sampled{
     let info=SCANS[k];
     let uv=st*info.w;
+    // The trace bounds the longest axis. Once the whole footprint
+    // fits in a texel the anisotropic walk resolves to the same base tap.
+    let size=f32(textureDimensions(decal_map).x)*info.w;
+    if (dot(dx,dx)+dot(dy,dy))*size*size<1. {
+        let a=textureSampleLevel(decal_map,detail_filter,uv,k*2u,0.);
+        let b=textureSampleLevel(decal_map,detail_filter,uv,k*2u+1u,0.);
+        return unpack_scan(a,b,info.rgb);
+    }
     let a=textureSampleGrad(decal_map,detail_filter,uv,k*2u,dx*info.w,dy*info.w);
     let b=textureSampleGrad(decal_map,detail_filter,uv,k*2u+1u,dx*info.w,dy*info.w);
+    return unpack_scan(a,b,info.rgb);
+}
+
+// Polished stock has little relief. Filter its colour and roughness
+// together over the pixel area, avoiding independent anisotropic walks.
+fn planed_scan(k:u32,st:vec2f,x:vec2f,y:vec2f)->Sampled{
+    let info=SCANS[k];
+    let det=x.x*y.y-x.y*y.x;
+    let lod=0.5*log2(max(1.,relief_area(x,y,det)*info.w*info.w));
+    let a=textureSampleLevel(decal_map,detail_filter,st*info.w,k*2u,lod);
+    let b=textureSampleLevel(decal_map,detail_filter,st*info.w,k*2u+1u,lod);
     return unpack_scan(a,b,info.rgb);
 }
 
@@ -116,7 +135,7 @@ fn foot_light(p:vec3f,n:vec3f)->vec3f{
     if place_id()==4. {return vec3f(1.);}
     let uv=p.xy*4./1026.+0.5;
     if n.z<0.44 || any(abs(uv-0.5)>vec2f(0.499)) {return vec3f(1.);}
-    let a=textureSampleLevel(ground_light,linear_filter,vec2f(uv.x,(1.+uv.y)*1026./f32(textureDimensions(ground_light).y)),0.);
+    let a=textureSampleLevel(ground_light,linear_filter,vec2f(uv.x,(1.+uv.y)*(1026./f32(textureDimensions(ground_light).y))),0.);
     let height=dot(a.xy,vec2f(256.,1.))*(64./257.)/max(a.z,0.001)-4.;
     let gap=height-p.z;
     let core=a.z*(1.22-0.22*a.z);
@@ -187,6 +206,12 @@ fn jetty_board(p:vec2f,dx:vec2f,dy:vec2f,foot:f32)->Sampled {
 
 fn regional(s:Surface,face:vec3f,id:u32,edit:bool,sample_mode:bool,exposure:u32)->vec4f{
     let deck=exposure==DECK;
+    // Only timber shares a finish with the bark chart. Keep garden
+    // shading out of the other specialised interior pipelines.
+    let bough=!deck && id==13u && s.local.z< -1.;
+    if place_id()==4. && !sample_mode && !edit && id!=11u && id!=18u && id!=25u && !bough {
+        return interior(s,face,id,deck);
+    }
     let p=s.point;
     let delta=p-flight.eye_showcase.xyz;
     let d=length(delta);
@@ -197,48 +222,75 @@ fn regional(s:Surface,face:vec3f,id:u32,edit:bool,sample_mode:bool,exposure:u32)
     // Let the rough indirect lobe take over once a pixel spans multiple
     // centimetres. Preserve polished metal, glass and planar water.
     let distant=smoothstep(0.018,0.065,footprint)*smoothstep(8.,26.,d);
-    let local=s.local-vec3f(0.,0.,select(0.,2.,s.local.z>1.));
+    let local=s.local;
     let extent=s.size;
     let offset=local*extent;
     let color=select(s.color.rgb,flight.finish.rgb,edit);
-    // Only timber shares a finish with the bark chart. Keep garden
-    // shading out of the other specialised interior pipelines.
-    let bough=!deck && id==13u && s.local.z< -1.;
-    if place_id()==4. && !sample_mode && !edit && id!=11u && id!=18u && id!=25u && !bough {
-        return interior(s,face,id,deck);
-    }
     let roughness=select(flight.palette[id].x,flight.finish.w,edit);
     let wear=select(0.54,flight.texture.w,edit);
     let scale=select(1.,flight.texture.z,edit);
     let strength=select(1.,flight.texture.y,edit);
     let conductor=(METALS & (1u<<id))!=0u;
     let metallic=select(select(0.,flight.palette[id].y,conductor),flight.texture.x,edit);
+    let stock=unpack4x8unorm(s.stock);
+    let seed=stock.x;
+    let rain=stock.y;
+    let age=stock.z;
+    let role=s.stock>>24u;
+    let cavity=saturate(4.*(s.color.w-round(s.color.w)));
     let steel=id==15u;
+    let sheet=id==10u;
+    let machine=role==MACHINERY;
+    let canvas=(id==4u || id==8u) && role==LINEN;
+    let vinyl=id==7u && role==VINYL;
+    let plated=id==9u && !edit;
+    let container=role==BOX_STEEL;
+    let timber=id==13u && !bough;
     let leaf=id==18u;
     let bark=bough;
     let painted=id==22u;
     let is_glass=id==11u || id==25u;
     let puddles=(id==16u || id==6u) && (deck || (wet_deck() && abs(p.z-flight.water.w)<0.17 && face.z>0.85));
+    let turf=id==23u && role==TURF;
     let organic=leaf || id==17u || id==23u;
     let scan=array<u32,26>(7,7,7,2,7,2,10,3,10,7,2,10,7,0,1,2,3,4,5,6,7,8,0,5,9,10)[id];
     // Use physical dimensions for repeated construction modules. World space
     // ties masonry courses, paving and rain stains together across panels.
-    let patina=weather_noise(p.xy*0.127+p.z*vec2f(-0.175,0.211));
+    var field:vec2f;
+    if puddles {
+        // Keep the original quay drainage in world space. The second,
+        // finer grade follows the rail beds, independently of the scans.
+        field=vec2f(weather_noise(p.xy*0.127+p.z*vec2f(-0.175,0.211)),
+                    weather_noise(p.xy*vec2f(0.33,0.72)));
+    }else{
+        field=solid_field(p*select(0.197,0.67,id==17u || bark));
+    }
+    let patina=field.x;
+    let lane=id==24u && face.z>0.96 && abs(extent.y-3.858)<0.001;
     var planar=painted_surface(p,face);
     if id==16u {
-        // A continuous low-frequency displacement bends the crack network
-        // across the quay. Keep the aggregate in real world coordinates.
-        planar+=vec2f(0.73,-0.51)*(patina-0.5)+0.183*sin(planar.yx*vec2f(0.539,0.71));
+        // Bend the cracks analytically. An 8-bit displacement would step
+        // several millimetres and turn the UV derivatives into bright dots.
+        planar+=vec2f(0.21,-0.17)*sin(planar.yx*vec2f(0.539,0.71)+planar*0.183);
     }
     // The local position of a curved hull can be closer to its stem
     // than its side. Project boards on the actual tangent plane.
-    let plane=cross(dpdx(offset),dpdy(offset));
+    let plane=stock_plane(offset);
     let panel=painted_surface(offset,plane);
     let span=painted_surface(extent,plane);
-    if id==13u || painted {
+    // Thirteen boards in scan 0. The centre of board zero lies on V=0.
+    // Keep a narrow member on one board, free of false grooves through
+    // a handrail, window frame or pile. Decks use full physical widths.
+    let board_rate=13.*SCANS[0].w;
+    let boardwalk=face.z>0.85 && min(extent.x,extent.y)>0.42;
+    let siding=painted && abs(face.z)<0.6 && extent.z>0.38;
+    if timber || painted {
         let vertical=select(span.y>span.x,abs(face.z)<0.6,painted);
         let board=select(select(panel,panel.yx,vertical),offset.xy,deck);
-        planar=board+vec2f(fract(f32(receiver_id(s))*0.745),0.);
+        let width=select(span.y,span.x,vertical);
+        let member=board.y*min(1.,0.87/max(0.01,width*board_rate));
+        let v=select(member,board.y,boardwalk || siding);
+        planar=vec2f(board.x+3.12*seed,v+floor(12.99*seed)/board_rate);
     }
     if id==19u {planar=select(panel,panel.yx,span.x<span.y);}
     // Let courses bow gently through the joins between street sections.
@@ -246,13 +298,23 @@ fn regional(s:Surface,face:vec3f,id:u32,edit:bool,sample_mode:bool,exposure:u32)
         // Long, shallow deflections carry the bond across the bends. The
         // changes in pitch are small enough to preserve a dressed kerb.
         planar+=vec2f(0.133,0.097)*sin(planar.yx*vec2f(0.33,0.48)+planar*0.135);
-        planar+=vec2f(0.12,-0.108)*(weather_noise(planar*0.207)-0.5);
+        planar+=vec2f(0.05,-0.045)*sin(dot(planar,vec2f(0.713,-0.384))-1.39);
+        // Long blocks are laid across the road in staggered rows.
+        if lane {planar=planar.yx*vec2f(0.73,1.07);}
     }
-    if steel {
-        let t=weather_noise(planar*0.14);
-        planar=mat2x2f(0.77,0.09,-0.09,0.77)*planar+vec2f(0.45*t,t);
+    if steel || sheet {
+        // The tall side of the folded shell carries rain downwards. Lock
+        // its UV to the object so corrugations don't switch projection.
+        if container || role==ROOF_SHEET {
+            planar=select(offset.xz,offset.yz,abs(local.x)>0.478);
+            if role==ROOF_SHEET || abs(plane.z)>max(abs(plane.x),abs(plane.y)) {
+                planar=offset.xy;
+            }
+        }
+        planar+=vec2f(seed,seed*2.7);
     }
-    if organic {planar+=vec2f(p.z,p.x)*0.32;}
+    if leaf || id==17u {planar+=vec2f(p.z,p.x)*0.32;}
+    if id==23u && !turf {planar=select(panel,panel.yx,span.x<span.y);}
     // Chart 13 stores metres from the baler's axis. Wrap the stems in
     // ten whole repeats. The end grain follows the rolled windrow,
     // one revolution every twelve centimetres, from either side.
@@ -297,9 +359,15 @@ fn regional(s:Surface,face:vec3f,id:u32,edit:bool,sample_mode:bool,exposure:u32)
     var occlusion=0.;
     var basis=ReliefFrame(vec3f(scale,0.,0.),vec3f(0.,scale,0.));
     if !deck {basis=relief_frame(face,dx,dy,px,py);}
-    let depth=RELIEF_M[scan]*strength;
+    // Smooth coatings have subpixel displacement. Spend their saved
+    // height reads on the layered response of the actual coating.
+    let planks=(timber || painted) && (boardwalk || siding);
+    let deep=((timber || painted) && !planks) || id==14u || id==17u || id==19u;
+    let depth=select(0.,RELIEF_M[scan]*strength,deep);
     let relief=depth*(1.-smoothstep(0.52,2.4,footprint/max(depth,0.00001)))*(1.-smoothstep(6.,16.,d));
     var a=Sampled(vec3f(1.),1.,vec2f(0.),roughness,0.5);
+    let near=1.-smoothstep(0.007,0.039,footprint);
+    let micro=micro_weight(footprint);
     if deck && id==13u {
         a=jetty_board(offset.xy,dx,dy,footprint);
     }else if cloth {
@@ -319,14 +387,36 @@ fn regional(s:Surface,face:vec3f,id:u32,edit:bool,sample_mode:bool,exposure:u32)
         let stems=mix(straw.w,loose.w,share)+0.163*gap;
         let hue=vec3f(0.957,0.986,1.04)+stems*vec3f(1.05,1.42,1.76)+0.058*cut;
         a=Sampled(hue*(1.-0.115*groove),1.-0.12*groove,straw.xy*0.58+loose.xy*0.26,straw.z,0.5);
+    }else if id==24u {
+        let view=vec3f(projected(basis,-ray),-dot(face,ray));
+        let sun=vec3f(projected(basis,flight.sun.xyz),dot(face,flight.sun.xyz));
+        let kerb=select(0.5-abs(local.x),0.5-abs(local.y),extent.x>extent.y);
+        a=cobbles(uv,dx,dy,footprint,view,sun,field,kerb*min(extent.x,extent.y),&occlusion);
     }else if bark {
-        let grain=textureSampleGrad(grain_maps,detail_filter,uv,11,dx,dy);
+        // Whole repeats on either side of the cylindrical seam, even on
+        // pale, horizontally flaking birch and the finer bark of a limb.
+        let birch=place_id()==2. && color.r>0.497 && color.b>0.403;
+        let rate=select(vec2f(1.),vec2f(1.,3.1),birch);
+        let grain=textureSampleGrad(grain_maps,detail_filter,uv*rate,11,dx*rate,dy*rate);
         let fissure=1.-grain.w;
-        let lichen=smoothstep(0.56,0.82,weather_noise(p.xy*1.27+p.z*0.931)+0.137*face.z);
-        let hue=mix(vec3f(1.11,1.103,1.083),vec3f(1.18,1.46,1.072),lichen);
-        var tint=hue*(0.446+0.844*grain.z);
+        let bloom=solid_field(p*vec3f(6.7,6.7,4.1));
+        let above=p.z-bitcast<f32>(s.stock);
+        let damp_root=1.-smoothstep(0.05,0.68,above+0.29*(bloom.y-0.5)-0.17*fissure);
+        let habitat=0.46*field.y+0.54*bloom.x+0.18*face.z+0.21*fissure+0.25*damp_root;
+        var tint=vec3f(1.16,1.144,1.125)*(0.14+1.276*grain.z)*(0.62+0.37*patina+0.28*bloom.y);
         var slope=grain.xy*2.-1.;
-        if place_id()==2. && color.r>0.497 && color.b>0.403 {
+        var crust=habitat;
+        if near>0. {
+            let fibre=microstructure(STRAW,uv.yx*3.,dx.yx*3.,dy.yx*3.);
+            tint*=1.+near*(fibre.w-0.49)*0.55;
+            slope-=fibre.yx*(near*0.39);
+            crust+=near*0.37*(fibre.w-0.49);
+            if birch {
+                let split=smoothstep(0.38,0.68,fissure+0.23*(0.5-fibre.w));
+                tint*=1.-0.67*split*near;
+            }
+        }
+        if birch && footprint<0.086 {
             // Silvery peeling bands and interrupted horizontal lenticels
             // wrap the trunk. Keep their height in metres across forks.
             let band=vec2f((p.x+p.y*0.68)*2.1,(p.z+0.018*grain.z)*8.7);
@@ -337,12 +427,56 @@ fn regional(s:Surface,face:vec3f,id:u32,edit:bool,sample_mode:bool,exposure:u32)
             tint=mix(vec3f(0.918+0.37*grain.z),tint,0.247)*(1.-0.652*flakes-0.304*slits);
             slope*=0.29+flakes+0.38*slits;
         }
-        a=Sampled(tint,1.-0.49*fissure,slope,0.913,grain.w);
+        let lichen=smoothstep(0.69,0.914,crust)*(1.-0.79*fissure);
+        let moss=mix(vec3f(1.57,1.87,1.44),vec3f(0.89,1.71,0.78),damp_root);
+        tint=mix(tint,moss*(0.51+0.63*grain.z),lichen*0.86);
+        tint*=1.-0.21*damp_root;
+        if micro>0. {
+            // Small scales break across every growth furrow, even on the
+            // fibrous roots. A full winding still crosses an integer tile.
+            let rate=vec2f(11.,6.2);
+            let scale=microstructure(GRAVEL,uv*rate,dx*rate,dy*rate);
+            let grain=micro*(scale.w-0.5);
+            tint*=1.+grain*(0.66+0.67*lichen);
+            slope+=scale.xy*(0.57*micro);
+        }
+        a=Sampled(tint,1.-0.51*fissure,slope,0.913-0.14*damp_root,grain.w);
+    }else if turf {
+        // Mown verges share the soil scan with the fields. Expose a
+        // narrow cut edge where the sod meets the granite kerb.
+        a=planed_scan(5u,uv,dx,dy);
+        let rim_turf=(0.5-abs(local.xy))*extent.xy;
+        let edge=1.-smoothstep(0.021,0.22+0.32*field.y,min(rim_turf.x,rim_turf.y));
+        let sod=saturate(0.47*edge+0.87*(1.-abs(face.z))+0.19*(a.height-0.5));
+        a.tint*=mix(vec3f(0.96,0.89,1.14),vec3f(0.82,0.56,0.47),sod);
+        a.ao*=1.-0.49*sod;
+    }else if id==23u {
+        let straw=microstructure(STRAW,uv*1.93,dx*1.93,dy*1.93);
+        a=Sampled(vec3f(0.47+straw.w),0.68+0.31*straw.w,straw.xy,straw.z,straw.w);
+    }else if canvas || vinyl {
+        // Sailcloth and the truck seat use the same physical weave and
+        // hide as the interior, at a coarser scale for outdoor stock.
+        let pitch=select(6.7,17.4,canvas);
+        let layer=select(HIDE,WEAVE,canvas);
+        let cloth=microstructure(layer,uv*pitch+seed,dx*pitch,dy*pitch);
+        a=Sampled(vec3f(0.52+cloth.w),0.84+0.29*cloth.w,cloth.xy*0.76,cloth.z,cloth.w);
+    }else if id==7u || id==4u || id==3u || id==5u || sheet || plated {
+        let layer=select(1u,3u,id==4u || id==7u);
+        let pitch=select(3.1,0.81,sheet);
+        let top=microstructure(layer,uv*pitch,dx*pitch,dy*pitch);
+        a=Sampled(vec3f(0.65+0.7*top.w),1.,top.xy*0.29,top.z,top.w);
     }else if !is_glass && id!=2u && id!=12u {
         var st=uv;
         let info=SCANS[scan];
         let rate=info.w;
-        let lod=0.5*log2(max(1.,area*rate*rate));
+        var lod=0.5*log2(max(1.,area*rate*rate));
+        if planks && near>0. {
+            // The analytic cut below replaces the scan's soft, compressed
+            // joint. Keep the centre of each board on its original swatch.
+            let v=uv.y*board_rate;
+            st.y-=(v-round(v))*(0.16*near/board_rate);
+            lod=max(lod,0.42*near);
+        }
         if relief>0.0001 {
             let eye=projected(basis,-ray)/max(0.30,-dot(ray,face));
             st=surface_uv(scan,uv,dx,dy,det,eye*relief,lod);
@@ -360,39 +494,173 @@ fn regional(s:Surface,face:vec3f,id:u32,edit:bool,sample_mode:bool,exposure:u32)
         }
     }
     let shade_var=1.+(patina-0.5)*wear*0.43;
-    let variation=select(0.39,select(0.91,0.53,painted || steel),id>=13u || id==6u);
+    let scan_gain=select(0.91,0.53,painted || steel || id==6u)-select(0.,0.22*near,planks);
+    let variation=select(0.39,scan_gain,id>=13u || id==6u);
     var tint=color*mix(vec3f(1.),a.tint,variation)*shade_var;
+    if id==6u {
+        // Old lime paste is less mottled than the general rubble scan.
+        // Fine aggregate stays sharp where the cement has been worn away.
+        let paste=0.76*micro;
+        tint=mix(tint,color*shade_var,paste)*(0.971+0.098*field.y);
+        a.ao=mix(a.ao,0.93,paste);
+        a.slope*=0.76;
+    }
     var metal=metallic;
     var rough=roughness+(a.rough-0.66)*0.38;
     var wet=0.;
     var damp=0.;
     let rim=(0.5-abs(local))*extent;
-    let edge=max(0.,min(max(rim.x,rim.y),min(max(rim.x,rim.z),max(rim.y,rim.z))));
+    let edge=edge_distance(rim);
+    let abrasion=1.-smoothstep(0.,0.023+footprint,edge+0.49*footprint);
+    let bottom=max(0.,(local.z+0.5)*extent.z);
+    let sky=saturate(0.44+0.41*face.z+0.4*(patina-0.5))*rain;
+    let faded=wear*age*sky;
+    if id==17u {
+        tint*=outcrop(p,face,field,a.height,smoothstep(0.23,0.87,p.z-mean_level()),footprint);
+    }
+    if !bark && !leaf && !is_glass && id!=2u && id!=12u {
+        tint*=1.+(seed-0.5)*0.128*wear;
+    }
     if id==24u {
-        // Sand fills low joints. Traffic scours the crowns clean while
-        // sheltered joints along the long kerbs collect organic matter.
-        let joint=1.-smoothstep(0.20,0.505,a.height);
-        let margin=select(rim.x,rim.y,extent.x>extent.y);
-        let shelter=1.-smoothstep(0.,0.17+0.34*patina,margin);
-        let weather=weather_noise(planar*vec2f(0.89,1.47));
-        let growth=shelter*smoothstep(0.33,0.92,0.68*weather+0.32*patina+0.31*joint);
-        let wheel=abs(abs(offset.y+0.15*(patina-0.5))-0.725);
-        let lane=face.z>0.96 && abs(extent.y-3.858)<0.001;
-        let traffic=select(0.,(1.-smoothstep(0.077,0.368+footprint,wheel))*(1.-joint),lane);
-        let mineral=mix(vec3f(0.88,0.959,1.052),vec3f(1.094,1.027,0.958),0.7*patina+0.3*weather);
-        tint=color*mineral*mix(vec3f(1.),a.tint,0.87)*(1.-0.091*traffic);
-        tint=mix(tint,vec3f(0.245,0.287,0.162)*a.tint.g,growth*(0.26+0.54*joint));
-        a.slope*=0.88-0.21*traffic;
-        rough=0.717+0.163*joint-0.155*traffic+0.12*(weather-0.5);
+        // A low pass clears dry fines from stone and from the loose bed.
+        let wash=downwash(p);
+        tint*=1.-wash*(0.059+0.143*(1.-a.height));
+        rough=a.rough-0.082*wash;
+        let joint=1.-smoothstep(0.31,0.63,a.height);
+        if lane {
+            let wheel=abs(abs(offset.y+0.15*(patina-0.5))-0.725);
+            let traffic=(1.-smoothstep(0.077,0.368+footprint,wheel))*(1.-joint);
+            tint*=1.-0.091*traffic;
+            a.slope*=1.-0.21*traffic;
+            rough-=0.155*traffic;
+        }
         if place_id()==3. && face.z>0.95 {
-            // The gutter is recessed 22 mm. Water lingers between the
-            // low stones and drains towards it from the cambered street.
+            // Water drains towards the 22 mm drop from street to gutter.
             let gutter=abs(extent.y-0.364)<0.001;
             let fall=select(0.19,smoothstep(0.79,1.93,abs(offset.y)),lane);
             let catchment=select(0.49*fall,0.711,gutter);
-            let moisture=smoothstep(0.467,0.848,catchment+0.28*weather+0.19*patina+0.126*joint);
+            let moisture=smoothstep(0.467,0.848,catchment+0.28*field.y+0.19*patina+0.126*joint);
             damp=moisture;
-            wet=moisture*moisture*(0.269+0.41*joint);
+            wet=moisture*moisture*(0.269+0.41*joint)*(1.-wash);
+        }
+    }
+    if timber || painted {
+        var chip=0.;
+        var pin=Fastener();
+        var joint=0.;
+        var wood_tone=1.;
+        if deck {
+            // The promenade's joints and fixings are on its own joist
+            // grid. Only close, open pores carry on across a board.
+            chip=0.61*max(0.,0.5-a.height);
+        }else if planks {
+            // Register all eight rows of fixings with the actual seams,
+            // half a board from the boundary of the scanned repeat.
+            let pitch=vec2f(1./1.92,board_rate/8.);
+            let st=uv*pitch+vec2f(-3.12*seed*pitch.x,0.5/8.);
+            let far=vec4f(0.,0.,0.68,0.48);
+            var section=far;
+            if near>0. {section=mix(far,microstructure(BOARDS,st,dx*pitch,dy*pitch),near);}
+            let dark=max(0.,0.48-section.w);
+            let check=1.-smoothstep(0.13,0.41,section.w);
+            let stain=check*smoothstep(0.28,0.6,section.z);
+            tint*=1.+(section.w-0.486)*0.87;
+            tint=mix(tint,vec3f(0.242,0.129,0.078),stain*0.52);
+            a.ao*=1.-0.42*dark;
+            a.slope=a.slope*(0.63-0.46*near)+section.xy*(0.73-0.54*near);
+            rough+=0.54*(section.z-0.68);
+            chip=dark*1.35;
+            if near>0. {
+                // In a 2 mm cut a steep view sees the bed. A grazing view
+                // sees the side of the upper board. Work in physical metres
+                // so that the bevel stays sharp under magnification.
+                let v=uv.y*board_rate;
+                let slot=(v-round(v))/board_rate;
+                let gap=0.5/board_rate-abs(slot);
+                let aa=0.00006+0.57*max(abs(dx.y),abs(dy.y));
+                let width=0.00142+0.00161*chip+0.00089*field.y;
+                let seam=1.-smoothstep(width-aa,width+aa,gap);
+                joint=seam*min(1.,width/aa)*near;
+                let lip=1.-smoothstep(width,width+0.0026+aa,gap);
+                a.slope.y-=sign(slot)*lip*(1.-seam)*near*0.93;
+                if joint>0. {
+                    let along=dot(basis.v,-ray);
+                    let wall=smoothstep(0.,width*2.,0.014*abs(along));
+                    a.slope.y=mix(a.slope.y,-sign(along)*2.1,joint*wall);
+                    a.ao*=1.-joint*(0.81-0.47*wall);
+                }
+                if footprint<0.005 {
+                    pin=nail(st.x,slot,board_rate,footprint,seed,section.z);
+                    a.slope+=pin.slope;
+                }
+            }
+        }else{
+            // The same annual rings are visible on the cross cut and
+            // along the shaft. Mip gradients include the log's curvature.
+            let st=log_frame(offset,extent,seed);
+            let u=dpdx(st);
+            let v=dpdy(st);
+            if near>0. {
+                let grain=microstructure(RINGS,st,u,v);
+                let end=1.-smoothstep(0.015,0.28,(abs(u.x)+abs(v.x))/max(footprint,1e-7));
+                let radial=relief_frame(face,u,v,px,py);
+                let slope=from_slope(face,radial,grain.xy)-face;
+                a.slope+=projected(basis,slope)*vec2f(0.42,-0.42)*near;
+                tint*=1.+near*(grain.w-0.5)*(1.12+0.94*end);
+                rough+=near*(grain.z-0.54)*0.37;
+                chip+=max(0.,0.45-grain.w);
+            }
+        }
+        if micro>0. {
+            let fibre=pores(uv,dx,dy);
+            let weight=micro*select(0.84,0.481+0.44*chip,painted);
+            wood_tone=1.+(fibre.w-0.494)*weight;
+            a.slope+=fibre.xy*(0.61*weight);
+            rough+=0.42*weight*(fibre.z-0.53);
+            // Paint breaks first over open vessels. A continuous scar
+            // should still have small islands of pigment. Let the same
+            // fibres decide both its outline and the lifted edge normal.
+            chip+=micro*(0.47-fibre.w+0.38*(fibre.z-0.56));
+        }
+        let salt=select(0.,1.-smoothstep(0.43,3.8,p.z-mean_level()),place_id()==3.);
+        let bleach=saturate(0.52*faded+0.165*salt*rain);
+        let sunwood=vec3f(0.68,0.627,0.551)*mix(vec3f(1.),a.tint,0.47-0.23*micro);
+        if painted {
+            var splash=0.;
+            if siding {
+                // A red mineral distemper is more porous and scatters
+                // a broader highlight than the oil paint on the trim.
+                let ochre=smoothstep(0.17,0.38,color.r-max(color.g,color.b));
+                rough+=ochre*(0.092+0.079*age);
+                let run=weather_noise(vec2f(dot(p.xy,vec2f(4.63,5.17)),p.z*0.442));
+                splash=(1.-smoothstep(0.,0.14+0.43*run,bottom))*(0.47+0.53*run);
+                let stain=(splash+0.38*smoothstep(0.68,0.92,run))*rain;
+                tint*=1.-stain*vec3f(0.27,0.22,0.32);
+                rough+=0.09*stain;
+            }
+            let damage=0.56*(1.-a.ao)+0.41*(1.-a.tint.b)+chip+0.39*abrasion+0.31*splash;
+            let exposure=damage+age*wear*0.57+0.16*field.y+0.23*pin.oxide;
+            let lost=smoothstep(0.67,1.08,exposure);
+            let wood=mix(vec3f(0.572,0.418,0.29)*a.tint,sunwood,bleach);
+            // The film is thinner than a millimetre. Keep the line of
+            // pale lifted pigment on the painted side of the recess.
+            let peel=micro*4.*lost*(1.-lost);
+            a.slope*=1.+1.47*peel;
+            a.ao*=1.-0.16*micro*lost;
+            tint=mix(tint+(bleach+peel)*vec3f(0.125,0.095,0.072),wood,lost);
+            rough=mix(rough,0.83,lost);
+        }else{
+            let wash=select(0.,downwash(p),face.z>0.56);
+            tint=mix(tint,sunwood,bleach);
+            tint*=1.-0.12*wash;
+            rough-=0.075*abrasion+0.164*wash;
+        }
+        tint*=wood_tone*(1.-0.465*joint);
+        if planks {
+            let head=mix(vec3f(0.45,0.469,0.487),vec3f(0.271,0.151,0.087),age);
+            tint=mix(tint,head,pin.head)*(1.-0.396*pin.oxide);
+            rough=mix(rough,0.32+0.33*age,pin.head);
+            metal=mix(metal,1.-0.72*age,pin.head);
         }
     }
     if id==19u {
@@ -400,67 +668,164 @@ fn regional(s:Surface,face:vec3f,id:u32,edit:bool,sample_mode:bool,exposure:u32)
         tint*=mix(vec3f(0.85,0.88,0.97),vec3f(1.14,1.21,1.02),fired);
         tint*=0.79+0.21*a.ao;
     }
-    if steel || painted {
-        // Water follows gravity across folds. Collect dirt at the skirting,
-        // chips on exposed arrises and intermittent trails below the lip.
-        let wall=(1.-abs(face.z))*smoothstep(0.17,0.63,extent.z);
-        let foot=max(0.,offset.z+0.5*extent.z);
-        let head=max(0.,0.5*extent.z-offset.z);
-        let u=dot(p.xy,vec2f(0.823,1.174));
-        let run=weather_noise(vec2f(u*5.42+0.24*patina,p.z*0.582));
-        let edge_aa=1.-smoothstep(0.005,0.082,footprint);
-        let splash=wall*(1.-smoothstep(0.,0.109+0.411*run,foot));
-        let streak=wall*smoothstep(0.52,0.82,run)*(1.-smoothstep(0.,0.26+2.03*run,head));
-        let edge_wear=(1.-smoothstep(0.,0.024+footprint,edge))*edge_aa;
-        let chips=0.79*(1.-a.ao)+0.43*(1.-a.tint.b);
-        let age=0.65*patina+0.35*run;
+    if steel || sheet {
+        // Runoff starts at the welds and their fixing holes. A dry
+        // rolled seam remains a shallow ridge even under a canopy.
+        let span_m=min(span.x,span.y);
+        let plate=sheet || container || span_m>0.29;
+        var streak=0.;
+        var bright=0.;
+        var fixing=Fastener();
+        if plate && footprint<0.064 {
+            let pitch=select(vec2f(0.68,0.88),vec2f(0.96,0.26),role==ROOF_SHEET);
+            let seam=microstructure(FLASHING,uv*pitch,dx*pitch,dy*pitch);
+            let weight=1.-smoothstep(0.019,0.064,footprint);
+            streak=smoothstep(0.14,0.88,seam.w)*weight;
+            bright=(1.-smoothstep(0.19,0.35,seam.z))*weight;
+            a.slope+=seam.xy*(0.77*weight);
+            if footprint<0.009 {
+                fixing=bolt(uv*pitch,pitch,footprint);
+            }
+        }
+        var scuff=abrasion;
+        var leak=0.;
+        if container {
+            // Door bars on the +X end of the 40-foot box and the 37
+            // pressed folds on the long sides (art/container.py).
+            let door=smoothstep(0.462,0.49,local.x);
+            let bar=abs(abs(abs(offset.y)-0.556)-0.276);
+            let lock=door*(1.-smoothstep(0.022,0.11,bar));
+            let proud=smoothstep(0.467,0.492,abs(local.y));
+            let rail=1.-smoothstep(0.02,0.23,rim.z);
+            let impact=1.-smoothstep(0.08,0.64,bottom);
+            scuff=max(scuff,saturate((0.18+rail*0.56+impact*0.35)*proud+0.62*lock));
+            leak=rain*max(lock,rail*0.37);
+        }
+        let run=streak*(0.38+rain*0.62);
         if steel {
-            let oxide=smoothstep(0.068,0.61,a.tint.r-a.tint.b);
-            let scar=0.42*edge_wear+0.41*splash+0.34*streak+0.271*oxide;
-            let damage=chips*0.49+0.627*age+scar+0.43*wear;
-            let worn=smoothstep(1.092,1.337,damage);
-            // A sealed marine enamel, an exposed primer and porous rust.
-            // Suppress the rusty hue of the scan under the intact paint.
-            let chalk=0.82+0.156*a.tint.g+0.069*(1.-age);
-            let skin=color*chalk*shade_var;
-            let bleed=smoothstep(0.908,1.217,damage)*0.47;
-            let primer=mix(skin,vec3f(0.417,0.254,0.149)*a.tint,bleed);
-            let scale=mix(vec3f(0.514,0.274,0.131),vec3f(0.293,0.149,0.082),age);
-            tint=mix(primer,scale*a.tint,worn)*(1.-0.192*splash-0.119*streak);
-            // Paint, primer and iron oxide are all dielectric.
-            metal=0.;
-            rough=mix(0.463+0.19*age,0.87,worn)+0.07*(1.-a.ao);
-            a.slope*=0.35+0.476*worn;
+            // Primer, cold steel and insulating iron oxide have different
+            // roughness and conductivity. Paint itself is a dielectric.
+            let scale_rust=smoothstep(0.081,0.57,a.tint.r-a.tint.b);
+            let scratch=0.59*(1.-a.ao)+0.35*(1.-a.tint.b)+0.18*(1.-a.height)+0.35*cavity;
+            // Paint survives on the broad face longer than on the
+            // folded ribs, lower rails and handled locks. Keep the
+            // primer visible on newer boxes before oxide takes over.
+            let intact=select(0.,(0.27+0.49*(1.-age))*(1.-scuff),container);
+            let breakage=scratch+0.48*scuff+0.28*scale_rust+0.22*field.y+0.32*run-intact;
+            var flakes=0.;
+            var score=0.;
+            if micro>0. {
+                // Mill scale lifts the edge of a chip. Keep the primer
+                // distinct from both the remaining paint and the rust.
+                let oxide=crystals(uv,dx,dy);
+                flakes=micro*(oxide.w-0.5);
+                // Broken mill scale scatters more than the rolled base.
+                // Thin tool scores cut through the paint before rusting.
+                let k=(seed-0.5)*0.084;
+                let scratch_axis=mat2x2f(3.9,9.3*k,0.,9.3);
+                let cut=scratch_axis*uv+vec2f(0.,0.008*flakes);
+                let scratch=microstructure(1u,cut,scratch_axis*dx,scratch_axis*dy);
+                // Scores catch on the exposed folds first. Break up long
+                // passes where intact enamel covers the rolled steel.
+                let nick=saturate(0.125+0.68*scuff+0.31*scale_rust-0.47*flakes);
+                score=micro*smoothstep(0.116,0.271,0.5-scratch.w)*nick;
+                a.slope*=1.-0.65*micro;
+                a.slope+=oxide.xy*micro*(0.66+0.76*scale_rust)+scratch.xy*(0.43*micro*nick);
+                rough+=micro*(0.47*(oxide.z-0.67)+0.23*(scratch.z-0.5)*nick);
+            }
+            let loss=smoothstep(0.69,1.03,breakage+age*wear*0.44+flakes*0.47+score*0.43);
+            let through=smoothstep(0.33,0.96,loss);
+            let rust=saturate((0.69*scale_rust+0.52*rain+0.24*leak-0.36*scuff)*through+run*0.86);
+            let iron=mix(vec3f(0.31,0.326,0.319),vec3f(0.614,0.617,0.598),scuff);
+            // Red hydrated oxide survives around a chip. Older crust
+            // darkens towards the pitted centre of exposed metal.
+            let bloom=saturate(0.213+0.86*patina+1.04*flakes+0.28*field.y-0.59*rust*loss);
+            let oxide=mix(vec3f(0.168,0.103,0.076),vec3f(0.536,0.321,0.165),bloom);
+            let primer=vec3f(0.53,0.415,0.326);
+            let coated=mix(tint,color*(0.964+0.07*patina),saturate(intact*1.72));
+            let paint_color=coated*(1.-0.14*leak)+faded*(1.-cavity)*vec3f(0.106,0.105,0.091);
+            tint=mix(paint_color,mix(primer,iron,through),loss);
+            tint=mix(tint,oxide*clamp(a.tint,vec3f(0.76),vec3f(1.15)),rust);
+            tint*=1.+(0.29+0.39*rust)*flakes-0.23*score;
+            // Chalking leaves the broad panels matte. Polishing at a
+            // lock or a folded lip also tightens the reflection lobe.
+            let enamel=max(rough,mix(0.64+0.082*age,0.41,scuff));
+            rough=mix(enamel+0.13*loss,0.314,through);
+            rough=mix(rough,0.879,rust);
+            metal=metallic*max(bright,through)*(1.-rust);
+            a.slope*=0.71;
+            if micro>0. {
+                // A lifted perimeter around the thinner, scored centre.
+                let rim=4.*loss*(1.-loss);
+                let recess=0.00029*through+0.00011*score-0.00016*rim;
+                a.slope+=cut_slope(recess,dx,dy)*micro;
+                a.ao*=1.-0.21*micro*(through+0.61*rim);
+            }
         }else{
-            let dry=0.44*age+0.291*max(0.,face.z)+wear*0.284;
-            let worn=smoothstep(0.81,1.07,chips+dry+edge_wear*0.426+splash*0.29);
-            let wood=mix(vec3f(0.381,0.294,0.19),vec3f(0.614,0.563,0.467),patina);
-            tint=mix(tint,wood*a.tint,worn);
-            tint*=1.-(splash+streak*0.51)*vec3f(0.249,0.205,0.272);
-            rough=mix(rough,0.829,worn)+0.077*splash;
+            let dirt=saturate(run+0.38*(1.-patina)*age+0.24*scuff);
+            tint*=1.-0.24*dirt;
+            tint+=faded*vec3f(0.15,0.144,0.114);
+            tint=mix(tint,vec3f(0.414,0.209,0.084),0.73*run);
+            rough+=0.25*dirt;
+            metal*=1.-0.83*run;
         }
-        if edit {
-            rough=roughness+(a.rough-0.66)*0.38;
-            metal=metallic;
+        if fixing.head+fixing.oxide>0. {
+            let corrosion=age*(0.42+0.48*rain);
+            let zinc=mix(vec3f(0.557,0.569,0.58),vec3f(0.304,0.207,0.137),corrosion);
+            tint=mix(tint,zinc*(0.81+0.42*a.height),fixing.head)*(1.-0.29*fixing.oxide);
+            rough=mix(rough,0.31+corrosion*0.46,fixing.head);
+            metal=mix(metal,0.91-0.81*corrosion,fixing.head);
+            a.slope=a.slope*(1.-0.79*fixing.head)+fixing.slope;
         }
+    }
+    if machine && (steel || sheet || id==3u || id==4u || id==5u) {
+        let polish=max(abrasion,saturate(0.35*curvature+0.33*face.z))*(1.-cavity);
+        let recess=saturate(1.-a.ao+0.27*(1.-a.height)+0.59*cavity);
+        let grease=smoothstep(0.31,0.71,recess+0.24*patina)*(1.-polish);
+        // Rolled edges expose fresh steel. A thin oil film on darkened
+        // steel still reflects the surrounding workshop in the recess.
+        let iron=vec3f(0.69,0.713,0.731);
+        let bare=select(0.,0.24*(1.-cavity),id==3u || id==5u);
+        tint=mix(tint,iron,0.46*polish+bare);
+        tint=mix(tint,vec3f(0.137,0.111,0.089),0.71*grease);
+        rough=mix(rough,0.283,max(grease,polish));
+        metal=max(metal,polish*0.85)*(1.-grease);
+    }
+    if plated {
+        // Copper, brass and zinc fittings share the older building trim
+        // swatch. Patina and green enamel interrupt conductivity.
+        let patina_mask=smoothstep(0.047,0.213,color.g-color.r+0.12*(field.y-0.5));
+        metal=0.83*(1.-patina_mask);
+        rough=0.391+0.44*(a.rough-0.49)+0.29*patina_mask-0.13*abrasion;
+        tint*=1.+(a.tint-1.)*0.38;
+    }
+    if canvas {
+        rough=0.83+0.16*(a.rough-0.7);
+        tint=mix(tint,vec3f(0.84,0.762,0.655),0.26*faded);
+    }else if vinyl {
+        rough=a.rough-0.16*abrasion;
+        tint*=1.+abrasion*0.17;
+    }else if id==7u {
+        // Dust embedded in rubber. Clean tread ridges are smoother.
+        let grit=(1.-a.height)*(0.33+patina*0.37);
+        tint+=grit*vec3f(0.105,0.092,0.066);
+        rough=0.72+0.12*grit-0.19*abrasion;
     }
     if id==14u {
         let grout=smoothstep(0.22,0.49,a.tint.b-a.tint.r+0.43*(1.-a.ao));
         tint=mix(tint,vec3f(0.61,0.56,0.51)*a.tint,grout*0.79);
     }
-    if id==6u || id==16u || id==24u {
-        let minimum=0.79+0.12*(patina-0.5);
-        let close=1.-smoothstep(0.002,0.012,footprint);
-        if close>0. && id==24u {
-            let r=mat2x2f(1.38,1.18,-1.18,1.38);
-            let lod=0.5*log2(max(1.,area*dot(r[0],r[0])));
-            let grit=textureSampleLevel(decal_map,detail_filter,r*uv,7,lod);
-            a.slope+=transpose(r)*(grit.xy-0.5)*(close*0.78);
-            tint*=1.+close*0.28*(grit.w-0.5);
-            rough+=close*0.25*(grit.z-0.6);
-        }
-        if id!=24u {rough=max(rough,minimum);}
-        if close>0. && id!=24u {
+    if id==6u || id==16u || id==17u {
+        // The large aggregate belongs to a solid volume. Varying the
+        // section through a cut exposes the same stones on adjoining faces.
+        let mineral=id==6u || id==17u;
+        if near>0. {
+            // Coarser road stone, smaller aggregate in a 14 mm mix.
+            // Cement buries most of each chip, leaving a broken rim.
+            var grit=vec4f(0.);
+            if id==17u {
+                grit=microstructure(GRAVEL,uv*1.71,dx*1.71,dy*1.71);
+            }else{
             // Rotate the small aggregate away from the underlying scan.
             // One filtered lookup for either material, also on wet decks.
             let r=mat2x2f(0.8,0.6,-0.6,0.8);
@@ -473,21 +838,59 @@ fn regional(s:Surface,face:vec3f,id:u32,edit:bool,sample_mode:bool,exposure:u32)
             let area_scale=rate*texels*width;
             let lod=0.5*log2(max(1.,area*area_scale*area_scale));
             let grain_uv=select(uv,painted_surface(p,face)*scale,id==16u);
-            let grit=ground_detail(textureSampleLevel(grain_maps,detail_filter,r*grain_uv*rate,layer,lod));
+            let stones=ground_detail(textureSampleLevel(grain_maps,detail_filter,r*grain_uv*rate,layer,lod));
             // OpenGL slopes have inverted V on both sides of the rotation.
-            a.slope+=r*grit.xy*(close*0.84);
-            tint*=1.+close*0.61*grit.w;
-            rough=mix(rough,grit.z,close*0.58);
+            grit=vec4f(r*stones.xy,stones.z,stones.w+0.5);
+            }
+            let clast=grit.w-0.496;
+            // The broad normal of the scan becomes the substrate as its
+            // individual pores leave the resolving range of the source.
+            a.slope*=1.-micro*select(0.63,0.31,id==17u);
+            a.slope+=grit.xy*(near*select(0.77,0.43,mineral));
+            tint*=1.+near*select(0.94,0.63,mineral)*clast;
+            if id==6u {
+                let stone=smoothstep(0.042,0.21,clast)*micro;
+                tint+=vec3f(0.049,0.044,0.041)*stone;
+            }
+            if id==16u {
+                let stone=smoothstep(0.18,0.39,clast)*micro;
+                tint+=vec3f(0.095,0.089,0.083)*stone;
+            }
+            rough+=near*0.28*(grit.z-0.73);
+            if mineral && !deck {
+                let fleck=solid_field(p*27.3);
+                let grain=smoothstep(0.53,0.85,fleck.x+0.32*clast);
+                let pit=1.-smoothstep(0.08,0.31,fleck.y+0.24*a.height);
+                let weight=near*(1.-smoothstep(0.009,0.027,footprint));
+                tint*=1.+(0.17*grain-0.44*pit-0.045)*weight;
+            }
         }
-        // The kart track is laid in overlapping runs along local X. The
-        // worn line follows the bend, with loose stone at the margins.
-        if id==16u && place_id()==2. && face.z>0.93 {
-            let track=abs(offset.y+0.67*(patina-0.5));
-            let rub=1.-smoothstep(0.13,0.64+footprint,abs(track-0.68));
-            let weight=rub*wear*(0.52+0.73*patina)*(1.-smoothstep(0.09,0.43,footprint));
-            a.slope*=1.-0.38*weight;
-            tint*=1.-0.21*weight;
-            rough-=0.16*weight;
+        rough=max(rough,0.763+0.127*(patina-0.5));
+        if micro>0. {
+            let gravel=crystals(uv,dx,dy);
+            let fleck=gravel.w-0.5;
+            let binder=select(1.,0.53+0.47*smoothstep(0.22,0.82,a.height),id==6u);
+            let gain=micro*binder;
+            tint*=1.+gain*fleck*select(0.97,0.68,id==17u);
+            a.slope+=gravel.xy*(gain*select(0.81,0.53,mineral));
+            rough+=0.41*gain*(gravel.z-0.67);
+            let scale_cut=select(0.624,0.96,id==6u);
+            let crack=fracture(uv*scale_cut,dx*scale_cut,dy*scale_cut,footprint*scale_cut,fleck);
+            let bare=select(0.57,1.,id==6u);
+            let depth=micro*bare*dot(crack,vec2f(0.62,0.155));
+            tint*=1.-depth;
+            a.ao*=1.-0.49*depth;
+            a.slope+=cut_slope(0.00146*depth,dx,dy)*micro;
+            rough+=0.177*depth;
+        }
+        if id==6u && face.z<0.7 {
+            let run=weather_noise(vec2f(dot(p.xy,vec2f(3.12,3.55)),p.z*0.46));
+            let leach=smoothstep(0.56,0.97,run+0.28*(1.-a.ao));
+            let fault=max(0.,0.66-a.height-0.31*a.ao);
+            let spall=saturate(0.64*abrasion+fault+0.22*field.y);
+            tint+=vec3f(0.143,0.136,0.114)*(rain*leach);
+            tint*=1.-0.37*spall*age;
+            rough+=0.12*spall;
         }
         if face.z>0.93 && id==6u && min(extent.x,extent.y)>5. {
             let size=vec2f(6.14,4.52);
@@ -502,12 +905,41 @@ fn regional(s:Surface,face:vec3f,id:u32,edit:bool,sample_mode:bool,exposure:u32)
             rough+=0.08*stain*wear;
             a.slope-=sign(joint)*channel*0.51;
         }
+        // The kart track is laid in overlapping runs along local X. The
+        // worn line follows the bend, with loose stone at the margins.
+        if id==16u && place_id()==2. && face.z>0.93 {
+            let track=abs(offset.y+0.67*(patina-0.5));
+            let rub=1.-smoothstep(0.13,0.64+footprint,abs(track-0.68));
+            let weight=rub*wear*(0.52+0.73*patina)*(1.-smoothstep(0.09,0.43,footprint));
+            a.slope*=1.-0.38*weight;
+            tint*=1.-0.21*weight;
+            rough-=0.16*weight;
+        }
     }
     if puddles {
-        let pool=patina*0.49+weather_noise(p.xy*vec2f(0.33,0.72))*0.31+0.20*(1.-a.height);
-        // Capillary staining extends outside the optically flat part.
-        wet=smoothstep(0.606,0.704,pool);
-        damp=smoothstep(0.48,0.64,pool);
+        let wash=downwash(p);
+        var yard=vec4f(rain,0.,0.,0.);
+        if place_id()==1. {
+            yard=traffic(p.xy,vec4f(1.,0.,0.,0.));
+        }
+        let track=smoothstep(0.1,0.89,yard.y+0.27*(a.height-0.5));
+        let repair=smoothstep(0.26,0.69,yard.z+0.38*(a.height-0.5));
+        let oil=smoothstep(0.13,0.63,yard.w+0.24*(field.y-0.5));
+        let path=track*(1.-0.42*repair);
+        tint*=1.-0.21*path-0.19*repair;
+        tint=mix(tint,tint*vec3f(0.29,0.263,0.211),oil);
+        a.slope*=1.-0.39*repair-0.31*path;
+        // A roof excludes direct rain, but runoff still reaches the
+        // deeper basins along the rails. Oil alone never forms a mirror.
+        // Tyres compact the aggregate and fresh patches shed water.
+        let basin=dot(field,vec2f(0.49,0.31));
+        let supply=mix(yard.x,1.,smoothstep(0.52,0.61,basin));
+        let pool=basin+0.2*(1.-a.height)+0.062*track-0.084*repair;
+        wet=smoothstep(0.606,0.704,pool)*supply*(1.-wash);
+        damp=smoothstep(0.48,0.64,pool)*supply;
+        rough=mix(rough-0.17*path-0.128*repair,0.244,oil);
+        tint*=1.-0.11*wash;
+        rough-=wash*0.124;
     }else if exposure==SHORE && flight.water.y>0. && abs(p.z-mean_level())<0.8 && !sample_mode {
         let porous=select(0.52,0.94,painted || id==13u || id==6u);
         let film=film_at(p,select(porous,0.16,metallic>0.4),patina-a.height*0.19);
@@ -523,8 +955,24 @@ fn regional(s:Surface,face:vec3f,id:u32,edit:bool,sample_mode:bool,exposure:u32)
             tint*=mix(vec3f(1.),vec3f(0.674,0.758,0.604)+0.21*(streak-0.5),stain);
             damp=max(damp,stain*0.83);
         }
+        let z=p.z-mean_level()+0.13*(a.height-0.5)+0.17*(field.y-0.5);
+        let sea=place_id()==1. || place_id()==3.;
+        let algae=(1.-smoothstep(0.083,0.34,z))*smoothstep(0.17,0.75,patina+0.23*(1.-a.ao));
+        let salt=select(0.,1.-smoothstep(0.018,0.137,abs(z-0.32)),sea);
+        tint=mix(tint,vec3f(0.184,0.242,0.119)*a.tint,algae*0.84);
+        tint+=vec3f(0.239,0.226,0.183)*salt*(1.-0.83*wet)*porous;
+        metal*=1.-algae;
+        rough+=0.15*salt;
     }
-    let bump=select(0.88,1.22,organic || id==6u || id==16u)*strength*(1.-0.98*wet);
+    if edit && (painted || steel) {
+        rough=roughness+(a.rough-0.66)*0.38;
+        metal=metallic;
+    }
+    if is_glass && near>0. && !sample_mode {
+        let reach=1.-smoothstep(0.0015,0.009,footprint);
+        if reach>0. {rough+=0.36*handling(uv,dx,dy,seed)*reach;}
+    }
+    let bump=select(0.88,1.22,organic || id==6u || id==16u || bark)*strength*(1.-0.98*wet);
     let detail_n=from_slope(face,basis,a.slope*bump);
     // Normals facing away from the pilot should not become pinpricks of
     // sky. Fade perturbations close to the geometric horizon.
@@ -533,7 +981,7 @@ fn regional(s:Surface,face:vec3f,id:u32,edit:bool,sample_mode:bool,exposure:u32)
     rough=clamp(mix(rough-0.14*damp,0.096,wet)+0.24*curvature,0.078,0.98);
     let variance=distant*smoothstep(0.405,0.596,rough)*(1.-saturate(metal*8.));
     rough+=max(0.,0.74-rough)*variance;
-    let base=pigment(min(tint,vec3f(1.)))*(1.-damp*0.27)*(1.-wet*0.24);
+    let base=pigment(clamp(tint,vec3f(0.),vec3f(1.)))*(1.-damp*0.27)*(1.-wet*0.24);
     var gi=vec3f(0.48,0.56,0.70)+0.23*face.z;
     var access=1.;
     if !sample_mode {
@@ -546,26 +994,41 @@ fn regional(s:Surface,face:vec3f,id:u32,edit:bool,sample_mode:bool,exposure:u32)
     // receiving fill from the floor. Bound that second bounce by the SH
     // irradiance and modulate it by cavity visibility.
     let ceiling=0.36*flight.ambient.rgb*vec3f(flight.skylight[0].x,flight.skylight[1].x,flight.skylight[2].x);
+    var fill=ceiling*(0.78-0.26*face.z)*a.ao;
+    if bark {
+        // Light returned from the leaves above reaches the outer ridges
+        // of a shaded trunk, with much less fill inside bark fissures.
+        fill+=flight.ambient.rgb*vec3f(0.081,0.097,0.065)*a.height*a.ao;
+    }
+    if exposure==SHORE {
+        // Open water returns cool diffuse light beneath the pier. The
+        // contribution vanishes with height and on upward-facing boards.
+        let lift=1.-smoothstep(0.16,1.97,p.z-mean_level());
+        fill+=ceiling*vec3f(0.38,0.92,1.18)*lift*(1.-face.z);
+    }
     // Reflected skylight cannot bypass a contact at the base of a prop.
-    let fill=ceiling*(0.83-0.24*face.z)*(a.ao*access);
-    gi+=max(fill-gi,vec3f(0.))*0.74;
+    gi+=max(fill*access-gi,vec3f(0.))*0.74;
     // Test the final relief normal. Translucent finishes and the shadow
     // inspector still need visibility on the side facing away from the sun.
-    var sun=1.;
-    if !sample_mode && (leaf || cloth || id==23u || is_glass || choices().y==5u || dot(n,flight.sun.xyz)>0.) {
+    // A steep chip cannot see through the back of its own panel. Fade
+    // along the geometric terminator before the perturbed slope turns
+    // towards the light. Thin leaves and glass transmit from either side.
+    let transmit=leaf || cloth || (id==23u && !turf) || is_glass || choices().y==5u;
+    var sun=select(smoothstep(-0.02,0.12,dot(face,flight.sun.xyz)),1.,transmit);
+    if !sample_mode && sun>0. && (transmit || dot(n,flight.sun.xyz)>0.) {
         if deck {
-            sun=deck_shadow(p);
+            sun*=deck_shadow(p);
         }else if cloth {
             let side=select(-face,face,dot(face,flight.sun.xyz)>0.);
-            sun=surface_shadow(p+side*0.023,side);
+            sun*=surface_shadow(p+side*0.023,side);
         }else{
-            sun=surface_shadow(p,face);
+            sun*=surface_shadow(p,face);
         }
     }
     if sun>0.02 {sun*=1.-occlusion;}
     if !sample_mode {gi+=electric(p+face*0.16);}
     if choices().y!=0u && choices().y!=7u {
-        return inspect_surface(p,base,n,rough,gi,sun,abs(s.local.z)>2.99 || s.local.z>1.);
+        return inspect_surface(p,base,n,rough,gi,sun,reduced_profile(s));
     }
     var lit=vec3f(0.);
     if cloth {
@@ -574,7 +1037,7 @@ fn regional(s:Surface,face:vec3f,id:u32,edit:bool,sample_mode:bool,exposure:u32)
         let wrap=saturate(0.84*cosine+0.16);
         let fuzz=1.-saturate(-dot(ray,n));
         lit=base*(gi+flight.key.rgb*(sun*(1.61*wrap+back)))+0.112*fuzz*fuzz*gi;
-    }else if leaf || id==23u {
+    }else if leaf || (id==23u && !turf) {
         let light=dot(n,flight.sun.xyz);
         let transmission=saturate(-dot(ray,flight.sun.xyz));
         let wrap=saturate(light*0.68+0.39);
@@ -622,7 +1085,8 @@ fn regional(s:Surface,face:vec3f,id:u32,edit:bool,sample_mode:bool,exposure:u32)
 // giving up the inspector's live tint, wear and lighting edits.
 fn fixed_finish(s:Surface,id:u32,exposure:u32)->vec4f{
     let edit=LIVE && flight.finish.w>=0. && id==flight.selected.x;
-    let face=select(distant_normal(s),vec3f(0.,0.,1.),exposure==DECK);
+    var face=vec3f(0.,0.,1.);
+    if exposure!=DECK {face=distant_normal(s);}
     return regional(s,face,id,edit,false,exposure);
 }
 @fragment fn cement(s:Surface)->@location(0) vec4f{return fixed_finish(s,6u,DRY);}
@@ -662,9 +1126,18 @@ fn pane(s:Surface,inside:bool)->vec4f{
     let ray=normalize(delta);
     let n=normalize(s.normal)*select(1.,-1.,inside);
     let cos_i=saturate(dot(-ray,n));
-    let rough=select(flight.palette[11].x,flight.finish.w,edit);
+    let uv=painted_surface(s.point,n);
+    let dx=dpdx(uv);
+    let dy=dpdy(uv);
+    var grease=0.;
+    let reach=1.-smoothstep(0.0018,0.009,sqrt(dot(dx,dx)+dot(dy,dy)));
+    if reach>0. && !inside {
+        let accessible=1.-smoothstep(1.38,1.91,(s.local.z+0.5)*s.size.z);
+        grease=handling(uv,dx,dy,unpack4x8unorm(s.stock).x)*reach*accessible;
+    }
+    let rough=clamp(select(flight.palette[11].x,flight.finish.w,edit)+0.47*grease,0.04,0.91);
     let fres=fresnel(cos_i,vec3f(0.042)).x;
-    let absorption=select(0.195,0.11,inside)/max(0.51,cos_i);
+    let absorption=(select(0.195,0.11,inside)+0.109*grease)/max(0.51,cos_i);
     let alpha=fres+(1.-fres)*absorption;
     let r=reflect(ray,n);
     let sky=textureSampleLevel(dome,linear_filter,r,rough*3.).rgb;

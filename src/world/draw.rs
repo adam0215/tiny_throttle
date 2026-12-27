@@ -23,6 +23,7 @@ pub mod passes {
 struct Frame {
     uniforms: Uniforms,
     jet: drift::Jet,
+    drifting: bool,
     water_weight: f32,
     reflect_aircraft: bool,
 }
@@ -162,6 +163,17 @@ impl World {
             && self.profile_mask & passes::AIRCRAFT != 0
             && self.profile_mask & passes::OMIT_AIRFRAME_REFLECTION == 0;
         let jet = drift::Jet::from_view(view);
+        let drifting = !view.showcase
+            && self.settings.mode != 1
+            && self.settings.debug == 0
+            && self.profile_mask & (passes::GEOMETRY | passes::OMIT_DRIFT) == passes::GEOMETRY
+            && self.site.place != Place::Blueprint;
+        let traces = if drifting {
+            self.drift
+                .advance(view.time, jet, self.site.place, self.course())
+        } else {
+            [[0.; 4]; 3]
+        };
         let frame = viewport.unwrap_or_else(|| self.dimensions.map(|d| d as f32));
         let uniforms = Uniforms {
             selected: [self.lighting.selected[0], u32::from(self.full_detail), 0, 0],
@@ -197,6 +209,7 @@ impl World {
             mirror: self.craft(view.drone).mirror(reflect_aircraft),
             rpm: view.rpm,
             wind: jet.uniform(view.wind),
+            traces,
             splash: view
                 .splash
                 .map_or([[0.; 4]; 4], |hit| hit.parameters(view.time)),
@@ -205,6 +218,7 @@ impl World {
         Frame {
             uniforms,
             jet,
+            drifting,
             water_weight,
             reflect_aircraft,
         }
@@ -225,6 +239,7 @@ impl World {
         let Frame {
             mut uniforms,
             jet,
+            drifting,
             water_weight,
             reflect_aircraft,
         } = self.prepare_view(view, preview, &frustum);
@@ -400,7 +415,7 @@ impl World {
             };
             pass.draw(0..6, 0..count);
         }
-        if scenery && geometry && self.profile_mask & passes::OMIT_DRIFT == 0 {
+        if drifting {
             self.drift.draw(
                 &mut pass,
                 queue,

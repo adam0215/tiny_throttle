@@ -4,6 +4,16 @@ use crate::world::{Place, TestSite};
 use frottle_flight::{Freestyle, Input, Quad, Tune};
 
 #[test]
+fn gallery_shots_have_unambiguous_names() {
+    for place in Place::ALL {
+        let mut names = std::collections::BTreeSet::new();
+        for (name, ..) in place.shots() {
+            assert!(names.insert(name), "{place:?} repeats the shot {name}");
+        }
+    }
+}
+
+#[test]
 fn all_launches_settle_on_the_deck_and_accelerate_into_open_air() {
     let tune = Tune::default();
     // The enclosed room has dedicated, furniture-scale launch tests.

@@ -146,7 +146,7 @@ fn static_shadow(p:vec3f,n:vec3f,softness:f32)->f32{
     let edge=max(abs(uvz.x),abs(uvz.y));
     if edge>=1. {return 1.;}
     let uv=uvz.xy*vec2f(0.5,-0.5)+0.5;
-    let visible=penumbra_visibility(uv,uvz.z,softness);
+    let visible=penumbra_visibility(uv,uvz.z,softness,n);
     return mix(visible,1.,smoothstep(0.965,1.,edge));
 }
 

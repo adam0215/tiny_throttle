@@ -20,12 +20,14 @@ pub(super) mod reflections;
 pub(super) mod scene_packet;
 #[cfg(feature = "native")]
 mod subject;
+pub(super) mod traffic;
+pub(super) mod weather;
 use wgpu::util::DeviceExt;
 
 const VERTEX: [wgpu::VertexAttribute; 3] =
     wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 6=> Float32x4];
-const INSTANCE: [wgpu::VertexAttribute; 5] = wgpu::vertex_attr_array![
-    2 => Float32x4, 3 => Float32x4, 4 => Float32x4, 5 => Float32x4, 7 => Uint32
+const INSTANCE: [wgpu::VertexAttribute; 6] = wgpu::vertex_attr_array![
+    2 => Float32x4, 3 => Float32x4, 4 => Float32x4, 5 => Unorm16x4, 7 => Uint32, 8 => Uint32
 ];
 
 pub(super) fn layouts() -> [Option<wgpu::VertexBufferLayout<'static>>; 2] {
@@ -65,8 +67,12 @@ impl Vertex {
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct Instance {
     rows: [[f32; 4]; 3],
-    paint: [f32; 4],
+    // A finish and its weathering data fit in one 64-byte instance.
+    // The alpha word is an integer finish or a distant card index.
+    // Contacts and scene packets keep their original floating-point inputs.
+    paint: [u16; 4],
     id: u32,
+    stock: u32,
 }
 
 impl Instance {
@@ -86,7 +92,7 @@ impl Instance {
         let half = (a.abs() + b.abs() + c.abs()) * 0.5;
         if z - half > level + 4. || z + half < level - 0.9 {
             Dry
-        } else if z - half > level + 0.9 && matches!(self.paint[3], 17. | 26.) {
+        } else if z - half > level + 0.9 && matches!(self.paint[3], 17 | 26) {
             // Weatherboards above the tide still catch light off the water.
             Caustics
         } else {
@@ -119,8 +125,14 @@ impl Instance {
                 transform.y_axis.to_array(),
                 transform.z_axis.to_array(),
             ],
-            paint,
+            paint: (glam::Vec4::new(paint[0], paint[1], paint[2], paint[3] / 65535.)
+                .clamp(glam::Vec4::ZERO, glam::Vec4::ONE)
+                * 65535.)
+                .round()
+                .as_u16vec4()
+                .to_array(),
             id,
+            stock: 0,
         }
     }
 }
@@ -367,8 +379,9 @@ impl Geometry {
         let panels = if std::env::var_os("TT_OCCLUSION").as_deref() == Some("0".as_ref()) {
             Vec::new()
         } else {
-            batch.surfaces().filter_map(Surface::panel).collect()
+            batch.surfaces().filter_map(|s| s.panel(place)).collect()
         };
+        let roofs = weather::Roofs::over(&batch, place);
         // The short sight lines in Köket saved under 0.4% of triangles
         // while adding two or three draws in both reference views.
         let regional = place
@@ -382,6 +395,7 @@ impl Geometry {
             }
             let tag = tags.get(id as usize).copied().unwrap_or_default();
             let mut part = s.part(id | tag);
+            part.payload.stock = roofs.finish(s, place);
             if regional && let Shape::Imported(model, group) = s.shape {
                 if group == 0 {
                     building = None;
@@ -414,7 +428,7 @@ impl Geometry {
                 instances
                     .entry((family(s, Deck), s.shape, Faces::Top))
                     .or_default()
-                    .push(s.part(id));
+                    .push(Part { ..part });
                 Faces::Sides
             } else {
                 Faces::All
@@ -773,6 +787,56 @@ mod tests {
     use glam::camera::rh::view;
 
     #[test]
+    fn distant_cards_retain_their_full_atlas_index() {
+        // The foliage pass reads Unorm16 and recovers the first view of
+        // each building. A normalised byte could silently alias these.
+        for tile in [450., 462., 474., 486., 498.] {
+            let paint = [1., 1., 1., tile];
+            let card = Instance::new(Vec3::ZERO, Vec3::ONE, Quat::IDENTITY, paint, 0);
+            let alpha = f32::from(card.paint[3]) / 65535.;
+            assert_eq!((alpha * 65535.).round(), tile);
+        }
+    }
+
+    #[test]
+    fn one_cache_line_per_instance_keeps_every_authored_finish() {
+        use crate::world::{Place, blueprint::Scene};
+        assert_eq!(size_of::<Instance>(), 64);
+        for place in Place::ALL {
+            let scene = Scene::at(place);
+            for s in scene.batch.surfaces() {
+                let packed = s.part(0).payload.paint;
+                let [r, g, b, tag] = packed.map(|v| f32::from(v) / 65535.);
+                assert_eq!((tag * 65535.).round(), s.paint[3]);
+                for (after, before) in [r, g, b].into_iter().zip(s.paint) {
+                    assert!(
+                        (before - after).abs() < 0.000008,
+                        "{place:?}, {:?}, {before} became {after}",
+                        s.shape
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn kitchen_glass_and_bark_skip_the_generic_interior_pass() {
+        use crate::world::{Place, blueprint::Scene};
+
+        let scene = Scene::at(Place::Koket);
+        for part in scene.batch.surfaces() {
+            if family(part, Dry) == Pass::General {
+                assert!(
+                    !matches!(part.paint[3], 15. | 17. | PANE),
+                    "finish {} on {:?} needs its own pass",
+                    part.paint[3],
+                    part.shape,
+                );
+            }
+        }
+    }
+
+    #[test]
     fn receiver_classification_tracks_rebakes_and_partial_chart_coverage() {
         let mut part = Instance::new(Vec3::ZERO, Vec3::ONE, Quat::IDENTITY, [0.; 4], 13);
         let mut table = [[0; 24]; 14];
@@ -901,16 +965,48 @@ mod tests {
             .try_into()
             .ok()
             .unwrap_or_else(|| unreachable!());
-        assert!(family(glass, Dry) == Pass::Pane && glass.panel().is_none());
-        assert!(family(wall, Dry) != Pass::Pane && wall.panel().is_some());
+        assert!(family(glass, Dry) == Pass::Pane && glass.panel(None).is_none());
+        assert!(family(wall, Dry) != Pass::Pane && wall.panel(None).is_some());
         assert!(family(glass, Dry) > Pass::Foliage);
+    }
+
+    #[test]
+    fn small_kitchen_panels_hide_only_what_the_solid_core_covers() -> Result<(), &'static str> {
+        use crate::world::{Place, View};
+        let kitchen = Some(Place::Koket);
+        let mut batch = Batch::default();
+        let size = Vec3::new(0.038, 0.64, 0.72);
+        batch.block(Vec3::X, size, [0.31, 0.4, 0.25, 26.]);
+        let door = batch.surfaces().next().ok_or("missing door")?;
+        assert!(door.panel(Some(Place::Varvet)).is_none());
+        let panel = door.panel(kitchen).ok_or("no cabinet panel")?;
+        let glass = Surface {
+            paint: [0.5, 0.5, 0.5, PANE],
+            ..door
+        };
+        assert!(glass.panel(kitchen).is_none());
+
+        let vp = View::projection(1., 16. / 9.) * view::look_to_mat4(Vec3::ZERO, Vec3::X, Vec3::Z);
+        let mut eye = Frustum::new(vp.transpose().to_cols_array_2d(), [0.; 3]);
+        let target = |x, y| Bounds::new([x, y, -0.01], [x + 0.02, y + 0.02, 0.01]);
+        let hidden = target(2., 0.).ok_or("missing bounds")?;
+        assert!(eye.intersects(hidden));
+        eye.cover(&[panel]);
+        assert!(!eye.intersects(hidden));
+        assert!(eye.intersects(target(0.9, 0.).ok_or("in front")?));
+        assert!(eye.intersects(target(2., 0.55).ok_or("near the bevel")?));
+        Ok(())
     }
 
     #[test]
     fn only_opaque_panels_occlude_the_authored_sight_lines() {
         for place in crate::world::Place::ALL {
             let scene = crate::world::blueprint::Scene::at(place);
-            let panels: Vec<_> = scene.batch.surfaces().filter_map(Surface::panel).collect();
+            let panels: Vec<_> = scene
+                .batch
+                .surfaces()
+                .filter_map(|s| s.panel(Some(place)))
+                .collect();
             let mut parts: Vec<_> = scene
                 .batch
                 .surfaces()
@@ -933,7 +1029,10 @@ mod tests {
                 let alloc = allocation_counter::measure(|| f.cover(&panels));
                 assert_eq!(alloc.count_total, 0);
                 let [c, d] = f.collect(&parts, &mut storage).unwrap_or_default();
-                assert!(a + b >= c + d && c + d > 0);
+                assert!(
+                    a + b >= c + d && c + d > 0,
+                    "{place:?} {shot} – {a}+{b} before cover, {c}+{d} after"
+                );
                 let grouped = f.collect_clustered(&parts, &clusters, &mut compacted);
                 assert_eq!(grouped, Ok([c, d]), "{place:?} {shot}");
                 assert!(

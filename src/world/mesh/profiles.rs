@@ -118,6 +118,12 @@ impl Profiles {
                     let mut vertex = Vertex::new(corner * 0.5, n);
                     if bevel {
                         vertex.bevel = (n - corner).extend(1.).to_array();
+                    } else {
+                        // Each proxy quad owns all four vertices. Encode
+                        // the chart plane in eighths of the unused bevel
+                        // flag before profile() applies the LOD sign.
+                        let face = n.abs().dot(Vec3::new(0., 2., 4.)) + f32::from(sign > 0.);
+                        vertex.bevel[3] = 1.125 + face * 0.125;
                     }
                     let index = self.vertex(vertex);
                     corners.push((corner, n, index));
@@ -318,6 +324,36 @@ impl Profiles {
 mod tests {
     use super::*;
     #[test]
+    fn proxy_quads_encode_a_single_unambiguous_chart_face() {
+        let mut mesh = Profiles::default();
+        mesh.profile(Shape::Block, false);
+        let mut seen = [0; 6];
+        for triangle in mesh.indices.as_chunks::<3>().0 {
+            let [a, b, c] = triangle.map(|index| {
+                let Some(v) = mesh.vertices.get(usize::from(index)) else {
+                    unreachable!()
+                };
+                let Some(face) = [-1.125, -1.25, -1.375, -1.5, -1.625, -1.75]
+                    .iter()
+                    .position(|code| v.bevel[3] == *code)
+                else {
+                    unreachable!("invalid chart code")
+                };
+                let axis = face / 2;
+                let side = if face % 2 == 0 { -0.5 } else { 0.5 };
+                assert_eq!(v.position.get(axis), Some(&side));
+                assert_eq!(v.normal.get(axis), Some(&(side * 2.)));
+                face
+            });
+            assert_eq!([a, b], [c, c]);
+            if let Some(count) = seen.get_mut(c) {
+                *count += 1;
+            }
+        }
+        assert_eq!(seen, [2; 6]);
+    }
+
+    #[test]
     fn all_profiles_have_outward_non_degenerate_triangles() {
         let mut mesh = Profiles::default();
         for shape in [
@@ -352,6 +388,10 @@ mod tests {
                             assert!(normal.dot(Vec3::from_array(v.position)) > 0.);
                         }
                         assert_eq!(v.bevel[3] < 0., !near);
+                        assert_eq!(
+                            v.bevel[3] < -1. && v.bevel[3] > -2.,
+                            !near && shape == Shape::Block
+                        );
                         let point = Vec3::from_array(v.position);
                         assert!(point.abs().max_element() <= 0.50001);
                         if v.bevel[3].abs() >= 2. {

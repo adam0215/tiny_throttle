@@ -80,16 +80,17 @@ fn shade_layer(p:vec3f,n:vec3f,v:vec3f,base:vec3f,rough:f32,metal:f32,coat:f32,b
         // estimate before skipping the box intersections and cube samples.
         let gain=max(max(f.x,f.y),f.z)*(1.-0.62*rough);
         let cutoff=0.011;
-        let probe=local*smoothstep(cutoff,2.25*cutoff,local*(gain+coat*(0.04+0.96*rim)));
+        let probe=local*smoothstep(cutoff,2.25*cutoff,local*access*(gain+coat*(0.04+0.96*rim)));
         if probe>0. {
             // The fallback already contains cavity shading. Only attenuate
             // radiance from probes that cannot resolve a local contact.
             let r=reflect(-v,n);
             var reflected=radiance(p,r,rough);
-            if place_id()==4. && reflect_frame && coat>0. {
+            if place_id()==4. && reflect_frame && (coat>0. || metal>0.) {
                 // The distant window belongs behind the reflected aircraft.
                 // Resolve it before the nearby hit and apply Fresnel once.
-                reflected+=flight.ambient.rgb*vec3f(1.48,1.36,1.14)*casement(p,r,rough);
+                let glazing=mix(vec3f(2.07,2.01,1.86),vec3f(1.35,1.29,1.18),metal);
+                reflected+=flight.ambient.rgb*glazing*casement(p,r,rough);
             }
             if reflect_frame && rough<0.35 {
                 reflected=airframe_reflection(p,r,rough,reflected);
