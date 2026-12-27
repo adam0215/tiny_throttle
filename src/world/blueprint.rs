@@ -104,14 +104,14 @@ impl Scene {
         scene
     }
 
-    pub(super) fn collision_batch(&self) -> Batch {
+    pub(super) fn collision_batch(course: frottle_flight::Course<'_>) -> (Batch, Vec<u32>) {
         let mut batch = Batch::default();
-        for b in &self.obstacles {
+        for b in course.boxes {
             let min = Vec3::from_array(b.min);
             let max = Vec3::from_array(b.max);
             batch.block((min + max) * 0.5, max - min, SIGNAL);
         }
-        for fixture in &self.fixtures {
+        for fixture in course.parts {
             let (at, size, rotation, round) = fixture.pose();
             if round {
                 batch.cylinder(at.into(), size.into(), Quat::from_array(rotation), SIGNAL);
@@ -119,7 +119,19 @@ impl Scene {
                 batch.oriented(at.into(), size.into(), Quat::from_array(rotation), SIGNAL);
             }
         }
-        batch
+        let tags = if course.water.is_some_and(|sea| !sea.moorings().is_empty()) {
+            course
+                .parts
+                .iter()
+                .map(|part| {
+                    part.mooring()
+                        .map_or(0, |i| super::mesh::mooring::key(usize::from(i)))
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        (batch, tags)
     }
 
     fn solid(&mut self, at: [f32; 3], size: [f32; 3], color: Paint) {
@@ -172,7 +184,10 @@ mod tests {
         let beam = Vec3::new(0.4, 0.4, 6.);
         scene.obb(Vec3::X, beam, q, WHITE);
         scene.pillar(Vec3::Y, beam, q, WHITE);
-        let debug = scene.collision_batch();
+        let (debug, _) = Scene::collision_batch(frottle_flight::Course {
+            parts: &scene.fixtures,
+            ..Default::default()
+        });
         let mut surfaces = debug.surfaces();
         for (center, round) in [(Vec3::X, false), (Vec3::Y, true)] {
             let Some(s) = surfaces.next() else {

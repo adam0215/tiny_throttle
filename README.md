@@ -30,7 +30,7 @@ A freestyle FPV drone simulator for Apple Silicon Macs, written in Rust.
 - **Wind and shelter** — Gusts travel across the map, slowing through foliage and behind buildings and terrain.
 - **Directional drag** — Air resistance varies with speed and the quad’s orientation, so a dive feels different from a sideways slide.
 - **Impact velocity** — Only the component of velocity perpendicular to the surface counts towards a crash.
-- **Moving water** — The renderer, collision sweeps and spatial audio share the same wave spectrum and shoreline.
+- **Moving water** — The renderer, collision sweeps and spatial audio share the same wave spectrum and shoreline. In Skäret, waves reflect from the piers, rock the moored boats and leave foam. Try the [water and smoke experiments](src/world/water/README.md).
 - **Downwash** — Rotor wash lifts dust and leaves, bends grass and sends ripples across water.
 
 ## Sound

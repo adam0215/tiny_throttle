@@ -116,7 +116,7 @@ fn foot_light(p:vec3f,n:vec3f)->vec3f{
     if place_id()==4. {return vec3f(1.);}
     let uv=p.xy*4./1026.+0.5;
     if n.z<0.44 || any(abs(uv-0.5)>vec2f(0.499)) {return vec3f(1.);}
-    let a=textureSampleLevel(ground_light,linear_filter,vec2f(uv.x,0.5+uv.y*0.5),0.);
+    let a=textureSampleLevel(ground_light,linear_filter,vec2f(uv.x,(1.+uv.y)*1026./f32(textureDimensions(ground_light).y)),0.);
     let height=dot(a.xy,vec2f(256.,1.))*(64./257.)/max(a.z,0.001)-4.;
     let gap=height-p.z;
     let core=a.z*(1.22-0.22*a.z);
@@ -513,6 +513,16 @@ fn regional(s:Surface,face:vec3f,id:u32,edit:bool,sample_mode:bool,exposure:u32)
         let film=film_at(p,select(porous,0.16,metallic>0.4),patina-a.height*0.19);
         wet=max(wet,film.x);
         damp=max(damp,film.y);
+        // Capillary staining follows individual planks and the grain of
+        // the jetty piles. Gloss follows the shorter-lived wet front.
+        if id==13u && place_id()==3. && p.z<mean_level()+0.4 {
+            let streak=weather_noise(p.xy*15.3+vec2f(2.84,-1.23)*p.z);
+            let band=0.107+0.12*streak+0.09*(a.height-0.44)+0.05*(patina-0.5);
+            let exposure_height=p.z-mean_level()-0.028*wet;
+            let stain=1.-smoothstep(band-0.046,band+0.042,exposure_height);
+            tint*=mix(vec3f(1.),vec3f(0.674,0.758,0.604)+0.21*(streak-0.5),stain);
+            damp=max(damp,stain*0.83);
+        }
     }
     let bump=select(0.88,1.22,organic || id==6u || id==16u)*strength*(1.-0.98*wet);
     let detail_n=from_slope(face,basis,a.slope*bump);
@@ -597,7 +607,7 @@ fn regional(s:Surface,face:vec3f,id:u32,edit:bool,sample_mode:bool,exposure:u32)
         }
     }
     if puddles && wet>0.001 && !sample_mode {
-        let mirror=planar_light(p,reflect(ray,n),true);
+        let mirror=planar_light(p,reflect(ray,n),true,4.7);
         let film=fresnel(dot(-ray,n),vec3f(0.0204));
         lit=mix(lit,mirror*access,film*wet);
     }

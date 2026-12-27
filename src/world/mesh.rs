@@ -12,6 +12,7 @@ use std::{
 pub(super) mod asset;
 pub(super) mod contact;
 mod distance;
+pub(super) mod mooring;
 mod optimize;
 mod profiles;
 pub(super) mod reflections;
@@ -72,7 +73,9 @@ impl Instance {
     // The upper bits spare fully charted receivers a volume query at each
     // vertex and uncharted receivers a dependent texture read per pixel.
     // Keep a third path for partially charted shapes, including thin boards.
-    const ID: u32 = 0x3fff_ffff;
+    // 24 bits for the light chart, five for a shared mooring, one for
+    // a line fixed at its far end. The upper two remain exposure flags.
+    const ID: u32 = 0x00ff_ffff;
     const CHARTS: u32 = 0x4000_0000;
     const VOLUME: u32 = 0x8000_0000;
 
@@ -92,8 +95,8 @@ impl Instance {
     }
 
     fn classify(&mut self, table: &[[u8; 24]]) {
-        self.id &= Self::ID;
-        if let Some(record) = table.get(self.id as usize) {
+        self.id &= !(Self::CHARTS | Self::VOLUME);
+        if let Some(record) = table.get((self.id & Self::ID) as usize) {
             let count = record
                 .as_chunks::<4>()
                 .0
@@ -273,6 +276,7 @@ pub(super) struct Geometry {
     indices: wgpu::Buffer,
     all: wgpu::Buffer,
     visible: wgpu::Buffer,
+    camera: Cell<Option<Frustum>>,
     groups: Vec<Group>,
     panels: Vec<Panel>,
     reflected_limits: BTreeMap<u32, (Bounds, f32)>,
@@ -307,11 +311,27 @@ impl Geometry {
     /// Recompute when a Studio bake changes quality even without new meshes.
     /// Only the visible stream needs this hint. Captures use their own light.
     pub(super) fn classify_receivers(&mut self, table: &[[u8; 24]]) {
+        self.camera.set(None);
         for group in &mut self.groups {
             for part in &mut group.parts {
                 part.payload.classify(table);
             }
         }
+    }
+
+    pub(super) fn floating_poses(
+        &self,
+        sea: Option<frottle_flight::WaterField<'_>>,
+        time: f32,
+    ) -> mooring::Poses {
+        let mut poses = [[[0.; 4]; 2]; mooring::CAPACITY];
+        if let Some(sea) = sea {
+            for (dst, boat) in poses.iter_mut().skip(1).zip(sea.moorings()) {
+                let ([x, y, z], [dx, dy]) = boat.plane(sea, time);
+                *dst = [[x, y, z, 1.], [dx, dy, 0., 0.]];
+            }
+        }
+        poses
     }
 
     pub(super) fn load(&self) -> [u64; 3] {
@@ -330,6 +350,15 @@ impl Geometry {
     }
 
     pub(super) fn upload(device: &wgpu::Device, batch: Batch, place: Option<super::Place>) -> Self {
+        Self::upload_tagged(device, batch, place, &[])
+    }
+
+    pub(super) fn upload_tagged(
+        device: &wgpu::Device,
+        batch: Batch,
+        place: Option<super::Place>,
+        tags: &[u32],
+    ) -> Self {
         let water = place.and_then(super::Place::water);
         // A single pass preserves authored IDs for lighting while grouping
         // repeated assets by mesh. Base vertices keep indices local to each
@@ -351,7 +380,8 @@ impl Geometry {
             if s.is_tuft() {
                 continue;
             }
-            let mut part = s.part(id);
+            let tag = tags.get(id as usize).copied().unwrap_or_default();
+            let mut part = s.part(id | tag);
             if regional && let Shape::Imported(model, group) = s.shape {
                 if group == 0 {
                     building = None;
@@ -563,6 +593,7 @@ impl Geometry {
             reflected_limits,
             all,
             visible,
+            camera: Cell::new(None),
             scratch: RefCell::new(scratch),
         }
     }
@@ -577,14 +608,13 @@ impl Geometry {
         frustum.cover(&self.panels);
     }
 
-    pub(super) fn draw_opaque(
-        &self,
-        queue: &wgpu::Queue,
-        pass: &mut wgpu::RenderPass<'_>,
-        frustum: &mut Frustum,
-        full_detail: bool,
-        finishes: Option<&Finishes>,
-    ) -> Option<(usize, u32)> {
+    // The visibility bounds already include wind and boat travel. These
+    // movements, along with rotor and wave animation, live in the uniforms.
+    // An unchanged frustum may reuse the compacted stream and all LOD counts.
+    fn upload_visible(&self, queue: &wgpu::Queue, frustum: &mut Frustum, full_detail: bool) {
+        if self.camera.replace(Some(*frustum)) == Some(*frustum) {
+            return;
+        }
         let mut scratch = self.scratch.borrow_mut();
         let mut remaining = &mut scratch[..];
         for group in &self.groups {
@@ -608,13 +638,24 @@ impl Geometry {
         let free = remaining.len();
         let used = scratch.len() - free;
         if used == 0 {
-            return None;
+            return;
         }
         queue.write_buffer(
             &self.visible,
             0,
             bytemuck::cast_slice(scratch.split_at(used).0),
         );
+    }
+
+    pub(super) fn draw_opaque(
+        &self,
+        queue: &wgpu::Queue,
+        pass: &mut wgpu::RenderPass<'_>,
+        frustum: &mut Frustum,
+        full_detail: bool,
+        finishes: Option<&Finishes>,
+    ) -> Option<(usize, u32)> {
+        self.upload_visible(queue, frustum, full_detail);
         self.bind(pass, &self.visible);
         let mut offset = 0;
         let mut active = Pass::General;

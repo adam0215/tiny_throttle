@@ -335,7 +335,7 @@ pub(in crate::world) fn variant(
     }
 }
 
-fn supports(
+pub(super) fn supports(
     pack: &Pack,
     center: Vec3,
     rot: Quat,

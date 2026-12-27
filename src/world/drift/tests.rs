@@ -258,17 +258,31 @@ fn each_sloop_has_one_telltale_anchored_to_the_physical_mast() {
     let scene = super::super::blueprint::Scene::at(Place::Skaret);
     let site = super::super::blueprint::Site::build(&scene);
     let course = site.course(&scene.obstacles);
-    let tips = scene
-        .batch
-        .surfaces()
-        .filter_map(|s| s.masthead())
-        .collect::<Vec<_>>();
+    let tips = mastheads(&scene.batch, &site.fleet.tags);
     assert_eq!(tips.len(), 4);
-    for tip in tips {
-        assert!(tip.z > 10.);
-        let hits = |p: Vec3| course.clearance((p - Vec3::X).into(), (p + Vec3::X).into(), 0.) < 1.;
-        assert!(hits(tip));
-        assert!(!hits(tip + Vec3::Z * 0.35));
+    let sea = course
+        .water
+        .unwrap_or_else(|| unreachable!("Skäret has a sea"));
+    for (tip, slot) in tips {
+        assert!(tip.z > 10. && slot > 0);
+        let boat = sea
+            .moorings()
+            .get(slot as usize - 1)
+            .unwrap_or_else(|| unreachable!("mast slot"));
+        for time in [0., 0.37, 1.52, 4.92, 12.] {
+            let ([x, y, h], [dx, dy]) = boat.plane(sea, time);
+            let pivot = vec3(x, y, 0.);
+            let rotation = Quat::from_rotation_arc(Vec3::Z, vec3(-dx, -dy, 1.).normalize());
+            let moved = rotation * (tip - pivot) + pivot.with_z(h);
+            let hits = |p: Vec3| {
+                course
+                    .at_time(time)
+                    .clearance((p - Vec3::X).into(), (p + Vec3::X).into(), 0.)
+                    < 1.
+            };
+            assert!(hits(moved), "{slot} {time} {moved:?}");
+            assert!(!hits(moved + Vec3::Z * 0.35));
+        }
     }
 }
 

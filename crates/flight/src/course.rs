@@ -22,6 +22,7 @@ pub struct Fixture {
     pub(crate) half: Vec3,
     pub(crate) inverse: Quat,
     pub(crate) round: bool,
+    pub(crate) mooring: Option<u8>,
 }
 
 impl Fixture {
@@ -51,6 +52,7 @@ impl Fixture {
             half,
             inverse: q.conjugate(),
             round: cylinder,
+            mooring: None,
             material: ContactMaterial::Hard,
         })
     }
@@ -59,6 +61,11 @@ impl Fixture {
     pub fn with_material(mut self, material: ContactMaterial) -> Self {
         self.material = material;
         self
+    }
+
+    /// Zero-based index of the waterplane driving this fixture, if any.
+    pub fn mooring(self) -> Option<u8> {
+        self.mooring
     }
 
     pub fn bounds(self) -> Obstacle {
@@ -296,11 +303,35 @@ impl<'a> Course<'a> {
         dry.unwrap_or((0., Vec3::Z))
     }
 
+    /// Visit intersecting fixture bounds in spatial-index order. Use this same
+    /// broad phase for local water boundaries and flight contacts.
+    pub fn visit_fixtures(self, low: [f32; 3], high: [f32; 3], visit: impl FnMut(&Fixture)) {
+        self.nearby(low.into(), high.into(), visit);
+    }
+
     pub(crate) fn nearby(self, low: Vec3, high: Vec3, mut visit: impl FnMut(&Fixture)) {
+        // One waterplane serves neighbouring proxies on the same boat.
+        // Leave the common static path free of wave evaluations.
+        let mut last = None;
         let mut scan = |parts: &[Fixture]| {
             for part in parts {
                 if part.min.cmple(high).all() && part.max.cmpge(low).all() {
-                    visit(part);
+                    if let Some(slot) = part.mooring
+                        && let Some(water) = self.water
+                        && let Some(hull) = water.moorings.get(usize::from(slot))
+                    {
+                        let pose = match last {
+                            Some((id, pose)) if id == slot => pose,
+                            _ => {
+                                let pose = hull.pose(water);
+                                last = Some((slot, pose));
+                                pose
+                            }
+                        };
+                        visit(&pose.apply(*part));
+                    } else {
+                        visit(part);
+                    }
                 }
             }
         };

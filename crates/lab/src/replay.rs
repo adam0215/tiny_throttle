@@ -67,17 +67,35 @@ struct FixtureSpec {
     center_m: [f32; 3],
     size_m: [f32; 3],
     rotation_xyzw: Option<[f32; 4]>,
+    #[serde(default)]
+    floating: bool,
 }
 
 impl FixtureSpec {
-    fn fixture(self) -> Result<Fixture> {
-        Fixture::new(
+    fn fixture(self, moorings: &mut Vec<frottle_flight::Mooring>) -> Result<Fixture> {
+        let part = Fixture::new(
             self.center_m,
             self.size_m,
             self.rotation_xyzw.unwrap_or([0., 0., 0., 1.]),
             matches!(self.shape, Shape::Cylinder),
         )
-        .ok_or_else(|| "expected positive fixture extents and a unit rotation".into())
+        .ok_or("expected positive fixture extents and a unit rotation")?;
+        if !self.floating {
+            return Ok(part);
+        }
+        let [x, y, _] = self.center_m;
+        let [length, width, _] = self.size_m;
+        let mooring = frottle_flight::Mooring::new(
+            [x, y, 0.],
+            [length * 0.4, 0.],
+            [0., width * 0.4],
+            0.,
+            0.05,
+        )
+        .ok_or("invalid floating waterplane")?;
+        let index = u8::try_from(moorings.len()).map_err(|_| "too many floating fixtures")?;
+        moorings.push(mooring);
+        Ok(mooring.attach(part, index))
     }
 }
 
@@ -91,6 +109,15 @@ struct Water {
     current_mps: [f32; 2],
     #[serde(default)]
     reflected: f32,
+    response: Option<[u8; 4]>,
+    wake: Option<Wake>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Wake {
+    height_m: f32,
+    rise_mps: f32,
 }
 
 impl Water {
@@ -193,6 +220,7 @@ struct Expected {
     crashed: Option<bool>,
     peak_impact_mps: Option<f32>,
     water_impact_mps: Option<f32>,
+    water_drag_ns: Option<[f32; 3]>,
     height_agl_m: Option<f32>,
     clearance: Option<Clearance>,
     /// World direction of the drone's local +Z axis.
@@ -279,6 +307,11 @@ impl Expected {
             ("up", self.up, Some(body.up())),
             ("forward", self.forward, Some(body.forward())),
             ("wind_mps", self.wind_mps, quad.map(Quad::wind_mps)),
+            (
+                "water_drag_ns",
+                self.water_drag_ns,
+                quad.map(Quad::water_drag_ns),
+            ),
             (
                 "body_rates_dps",
                 self.body_rates_dps,
@@ -392,6 +425,7 @@ fn telemetry(
             "voltage_v":quad.voltage_v(), "current_a":quad.current_a(),
             "impact_mps": quad.impact_mps(), "peak_impact_mps": peak,
             "water_impact_mps":quad.water_impact_mps(),
+            "water_drag_ns":quad.water_drag_ns(),
             "height_agl_m": course.at_time(quad.elapsed_s()).height(quad.position_m()), "crashed": quad.crashed()
         }),
     )
@@ -448,11 +482,15 @@ pub(super) fn run(bytes: &[u8], trace: bool) -> Result<()> {
     {
         return Err("terrain, canopies and fixtures require a quad setup".into());
     }
+    let mut moorings = Vec::new();
     let fixtures = scenario
         .fixtures
         .into_iter()
-        .map(FixtureSpec::fixture)
+        .map(|spec| spec.fixture(&mut moorings))
         .collect::<Result<Vec<_>>>()?;
+    if !moorings.is_empty() && scenario.water.is_none() {
+        return Err("floating fixtures require water".into());
+    }
     let canopies = scenario
         .canopies
         .into_iter()
@@ -474,12 +512,43 @@ pub(super) fn run(bytes: &[u8], trace: bool) -> Result<()> {
         ..Course::default()
     };
     let cells;
+    let mut response = [[128; 4]; 16];
+    let mut patch = [frottle_flight::Ripple::default(); 16];
     if let Some(water) = scenario.water {
         if quad.is_none() {
             return Err("water requires a quad setup".into());
         }
         cells = water.patch()?;
-        course.water = WaterField::new(&cells, 2, 1., water.level_m);
+        let mut field = WaterField::new(&cells, 2, 1., water.level_m)
+            .ok_or("invalid water")?
+            .with_moorings(&moorings);
+        if let Some(wake) = water.wake {
+            if !(wake.height_m.abs() <= frottle_flight::Ripple::LIMIT_M
+                && wake.rise_mps.abs() <= 5.)
+            {
+                return Err("invalid wave height or rate".into());
+            }
+            for i in [5, 6, 9, 10] {
+                if let Some(r) = patch.get_mut(i) {
+                    r.height_m = wake.height_m;
+                    r.rise_mps = wake.rise_mps;
+                }
+            }
+            field = field.with_wake(
+                frottle_flight::WakePatch::new(&patch, 4, [-1.5; 2], 1., 0.)
+                    .ok_or("invalid wake")?,
+            );
+        }
+        course.water = if let Some(value) = water.response {
+            for i in [5, 6, 9, 10] {
+                if let Some(sample) = response.get_mut(i) {
+                    *sample = value;
+                }
+            }
+            field.with_scattering(&response, 4, [-1.5; 2], 1.)
+        } else {
+            Some(field)
+        };
     }
     let mut tick = 0_u32;
     let mut first = vec![None; objects.len()];

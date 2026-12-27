@@ -80,7 +80,15 @@ Use `terrain` to supply a square row-major grid of `heights_m`, centred on the w
 
 Assert `height_agl_m` from the aircraft centre or `clearance` for the camera and sound queries. The latter takes a world-space `offset_m` from that centre, an optional `radius_m` and the expected `free_fraction` of the line before contact. Both queries sample waves at the end of the segment.
 
-The optional `water` block gives the quad a uniform patch of moving water. Specify `level_m`, `depth_m` and `amplitude` from zero to one. Supply `current_mps` in X and Y or `reflected` from zero to one to change the current or reflected wave strength. Assert `water_impact_mps` on the contact tick to distinguish a water entry from a solid impact.
+The optional `water` block gives the quad a uniform patch of moving water. Specify `level_m`, `depth_m` and `amplitude` from zero to one. Supply `current_mps` in X and Y or `reflected` from zero to one to change the current or reflected wave strength. The optional `response` gives two pairs of cosine and sine coefficients within the central metre, encoded at 0.125 mm per count about 128. In [returning swell](returning-swell.json), two 5 mm cosines lift the surface by 10 mm at the origin. A level quad 1 mm clear of this crest enters in the first 2 ms tick at about 1.02 m/s. Without the return it would still be 9 mm clear. In [floating deck](floating-deck.json) the same 10 mm return raises the half-metre deck. The quad meets the deck at 1.02 m/s while its skids are still above the static deck. The `floating` fixture uses a horizontal waterplane aligned with the world axes and no phase lag.
+
+In [rising wake](rising-wake.json), a local `wake` has 12 mm of height and rises at 0.25 m/s over a still sea. A descending quad with 0.8 mm clearance travels about 0.54 mm in 2 ms while the crest rises another 0.50 mm. The closing speed at entry is 0.25 + 9.81 × 0.002 + 0.25 ≈ 0.5196 m/s. The patch represents one 60 Hz update centred on the start of the replay.
+
+In [skimming](skimming.json) the skids already touch a still, level surface at the beginning of a tick. The full 2 ms of tangential water drag give an impulse of 0.694 × (3 − 3 / (1 + 1.8 × 3 × 0.002)) ≈ 0.022245 N·s along X. Allow 0.00006 N·s for the preceding aerodynamic step. `water_drag_ns` accumulates this impulse from launch and excludes normal impact.
+
+In [submergence](submergence.json), the first slam cuts power. The flooded model displaces 63% of its mass and has an estimated broadside drag area of 0.24 × 4 × 0.1385 × 0.1475 m². Balancing the remaining weight against ½ ρ A v² gives √(0.37 × 0.694 × 9.81 / (500 × 0.24 × 4 × 0.1385 × 0.1475)) ≈ 0.50684 m/s. The added mass changes the time to terminal speed. The 5 mm/s tolerance allows for aerodynamic drag and the split 2 ms integration.
+
+In [rising deck](rising-deck.json) two 10 mm sine terms start at zero. The initial rise is 0.01 × (√(9.81 × 1.31) + √(9.81 × 2.93)) ≈ 0.08946 m/s. In 2 ms the deck covers 0.179 mm. Gravity alone cannot close the 0.15 mm gap. The relative approach is 0.08946 + 0.01961 ≈ 0.109 m/s and the skids leave the tick moving with the deck. Assert `water_impact_mps` on the contact tick to distinguish a water entry from a solid impact.
 
 ## Wind, rotor inflow and power
 

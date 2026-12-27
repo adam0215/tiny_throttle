@@ -1,4 +1,5 @@
 //! Explicit, offscreen verification only. The interactive loop never waits for readback.
+mod fluids;
 mod kitchen;
 mod landscape;
 pub(crate) mod listen;
@@ -17,7 +18,9 @@ use crate::{
     menu::{Menu, Page, Settings},
     session::Session,
 };
-use frottle_flight::{Course, Input};
+#[cfg(test)]
+use frottle_flight::Course;
+use frottle_flight::Input;
 use glam::{Quat, Vec3};
 use std::time::{Duration, Instant};
 use tiny_throttle::world::{
@@ -158,12 +161,16 @@ fn flight_session(place: Place) -> Session {
     Session::new(flight_settings(place))
 }
 
-fn fly(s: &mut Session, frame: usize, boxes: Course<'_>) -> Result<(), Error> {
+fn fly<'a>(
+    s: &mut Session,
+    frame: usize,
+    scene: impl Into<tiny_throttle::world::FlightScene<'a>>,
+) -> Result<(), Error> {
     if frame == ENTER_CHASE && s.settings.place() != Place::Koket {
         s.settings.profile_mut().camera.boom = 2.;
         s.settings.profile_mut().camera.distance = 0.85;
     }
-    s.update(STEP, pilot(frame, s), None, boxes);
+    s.update(STEP, pilot(frame, s), None, scene);
     let [x, _, _] = s.quad.position_m();
     if s.settings.place() == Place::Koket {
         let [_, y, z] = s.quad.position_m();
@@ -340,20 +347,44 @@ pub(super) fn run(benchmark: bool) -> Result<(), Error> {
     } else {
         settings()?
     };
+    let fluid = mode
+        .as_deref()
+        .and_then(|name| fluids::Experiment::named(name, settings.place));
     let pass = match mode.as_deref() {
         None => None,
+        Some(_) if fluid.is_some() => None,
         Some("motion" | "wake" | "sticks" | "reflection") if video => None,
         Some(name) => Some(landscape::Pass::named(name, settings.place)?),
     };
+    if benchmark && std::env::var("TT_STREAM").as_deref() == Ok("1") {
+        if pass.is_some() || std::env::var("TT_PACE").as_deref() == Ok("60") {
+            return Err("TT_STREAM requires unpaced flight or a fluid experiment".into());
+        }
+        return profile::stream::run(settings, mode.as_deref().unwrap_or("flight"), fluid, runs);
+    }
     let startup = Instant::now();
     let instance = wgpu::Instance::default();
     let adapter = pollster::block_on(instance.request_adapter(&Default::default()))?;
-    let (mut renderer, world) = Renderer::offscreen(&adapter, FORMAT, size, settings)?;
+    let (mut renderer, mut world) = Renderer::offscreen(&adapter, FORMAT, size, settings)?;
     let target = tiny_throttle::readback::target(&renderer.device, FORMAT, size);
     let view = target.create_view(&Default::default());
     gpu_ready(&instance, &renderer.queue, startup);
+    let fluid = fluid
+        .map(|experiment| experiment.prepare(&mut world))
+        .transpose()?;
+    let take = landscape::Take {
+        instance: &instance,
+        renderer: &renderer,
+        world: &world,
+        target: &target,
+        video,
+        runs,
+    };
     if let Some(pass) = pass {
-        return pass.render(&instance, &renderer, &world, &target, video, runs);
+        return take.fly(pass);
+    }
+    if let (Some(mut fluid), Some(name)) = (fluid, mode.as_deref()) {
+        return take.render(name, |frame| fluid.view(&world, frame));
     }
     if fixed_sticks {
         return kitchen::sticks(world.course(), |s, _| {
@@ -398,7 +429,7 @@ pub(super) fn run(benchmark: bool) -> Result<(), Error> {
     if video {
         // Keep readback and encoding completely outside the timing lap.
         for frame in 0..WARMUP + SAMPLES {
-            fly(&mut s, frame, world.course())?;
+            fly(&mut s, frame, &world)?;
             renderer.render(&world, &mut s, &view, STEP);
             send_frame(&instance, &renderer, &target)?;
         }
@@ -425,8 +456,7 @@ pub(super) fn run(benchmark: bool) -> Result<(), Error> {
         }
         s.menu = Some(home);
     }
-    let mut samples = Vec::with_capacity(SAMPLES * runs);
-    let mut previous = Instant::now();
+    let mut bench = frottle_workers::FrameTimings::new(SAMPLES * runs);
     let frames = if benchmark {
         WARMUP + SAMPLES
     } else {
@@ -436,6 +466,9 @@ pub(super) fn run(benchmark: bool) -> Result<(), Error> {
     // every lap so all measured sections cover identical camera poses.
     for step in 0..frames * runs {
         let frame = step % frames;
+        if benchmark {
+            bench.release(frame);
+        }
         if frame == 0 && step != 0 {
             let recording = std::mem::take(&mut s.recording);
             s = Session::new(pilot_settings);
@@ -448,17 +481,14 @@ pub(super) fn run(benchmark: bool) -> Result<(), Error> {
             s.settings.profile_mut().camera.tilt =
                 flight_settings(settings.place).profile().camera.tilt;
         }
-        fly(&mut s, frame, world.course())?;
+        fly(&mut s, frame, &world)?;
         if benchmark || matches!(frame, 2 | 3 | FPV | CHASE) {
             renderer.render(&world, &mut s, &view, STEP);
         }
         if benchmark {
-            instance.poll_all(true);
-            let now = Instant::now();
-            if frame >= WARMUP {
-                samples.push(u64::try_from((now - previous).as_nanos())?);
-            }
-            previous = now;
+            bench.finish(frame >= WARMUP, || {
+                instance.poll_all(true);
+            })?;
         } else {
             let path = match frame {
                 3 => Some("target/zero.png"),
@@ -493,7 +523,7 @@ pub(super) fn run(benchmark: bool) -> Result<(), Error> {
             world.course(),
         );
         for _ in 0..100 {
-            drop.update(STEP, Buttons::default(), None, world.course());
+            drop.update(STEP, Buttons::default(), None, &world);
         }
         if !drop.quad.crashed() {
             return Err("Expected impact during capture".into());
@@ -502,14 +532,11 @@ pub(super) fn run(benchmark: bool) -> Result<(), Error> {
         capture(&instance, &renderer, &target, "target/crash.png")?;
     }
     if benchmark {
-        frottle_workers::write_samples("target/frames.json", &samples)?;
-        frottle_workers::write_samples(
-            &format!("target/{}-frames.json", settings.place.slug()),
-            &samples,
-        )?;
+        bench.save("target/frames")?;
+        bench.save(&format!("target/{}-frames", settings.place.slug()))?;
         println!(
             "{} completed offscreen frames at {WIDTH}x{HEIGHT}, serial GPU completion. Run cargo lab budget target/frames.json",
-            samples.len()
+            bench.count()
         );
     }
     Ok(())

@@ -24,7 +24,6 @@ fn jetty(s: &mut Scene, site: Site, len: f32, width: f32, bays: u16) {
             let cap = vec3(x, y, -0.219);
             site.pile(s, foot, cap, 0.264, TAR);
             site.rod(s, cap - Vec3::Z * 0.39, cap - Vec3::Z * 0.31, 0.272, IRON);
-            site.rod(s, foot, foot + Vec3::Z * 0.648, 0.268, tint(TAR, 0.57));
         }
     }
 }

@@ -25,6 +25,7 @@ fn inside([a, b, c, d]: [f32; 4], [x0, y0, z0]: [f32; 3], [x1, y1, z1]: [f32; 3]
         >= -0.0001
 }
 
+#[derive(Clone, Copy, PartialEq)]
 pub struct Frustum {
     planes: [[f32; 4]; 6],
     eye: [f32; 3],

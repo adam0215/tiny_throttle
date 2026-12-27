@@ -2,7 +2,7 @@ use crate::{
     camera::{Pose, Rig},
     controls::{self, Buttons},
     menu::{Action, Menu, Settings, quick_camera},
-    world::{Splash, View},
+    world::{FlightScene, Splash, View},
 };
 use frottle_flight::{Clock, Course, Drone, Quad};
 use frottle_workers::{AudioMix, SoundField};
@@ -202,14 +202,16 @@ impl Session {
     }
 
     // Consume UI edges before stepping. A resume frame never inherits paused time.
-    pub(crate) fn update(
+    pub(crate) fn update<'a>(
         &mut self,
         dt: Duration,
         buttons: Buttons,
         raw: Option<[f32; 4]>,
-        course: Course<'_>,
+        scene: impl Into<FlightScene<'a>>,
     ) -> bool {
         use controls::{A, DOWN, LEFT, MENU, RIGHT, UP, VIEW, X, Y};
+        let mut scene = scene.into();
+        let course = scene.course();
         let key = buttons.pressed;
         self.feedback.touch = 0.;
         self.water_impact = 0.;
@@ -319,6 +321,7 @@ impl Session {
             self.rewind
                 .record(&self.quad, self.previous, self.filtered_airflow);
             self.previous = Pose::from(&self.quad);
+            let course = scene.at(&self.quad, self.splash);
             self.quad.step_in(buttons.input, &tune, course);
             // Wind audio follows sustained load on the physics clock. Release
             // immediately when the props unload, even between display frames.
@@ -340,13 +343,21 @@ impl Session {
                 self.crash = RESPAWN_SECONDS;
             }
         }
-        self.height = course
+        self.height = scene
+            .at(&self.quad, self.splash)
             .at_time(self.quad.elapsed_s())
             .height(self.quad.position_m());
         true
     }
 
-    pub(crate) fn view(&mut self, aspect: f32, obstacles: Course<'_>, dt: f32) -> View {
+    pub(crate) fn view<'a>(
+        &mut self,
+        aspect: f32,
+        scene: impl Into<FlightScene<'a>>,
+        dt: f32,
+    ) -> View {
+        let mut scene = scene.into();
+        let obstacles = scene.at(&self.quad, self.splash);
         let pose = self
             .previous
             .blend(Pose::from(&self.quad), self.clock.alpha());

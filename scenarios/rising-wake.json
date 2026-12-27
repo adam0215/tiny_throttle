@@ -1,0 +1,16 @@
+{
+  "name": "a-local-wake-overtakes-descending-skids",
+  "quad": {},
+  "water": {
+    "level_m": 0, "depth_m": 2, "amplitude": 0,
+    "wake": { "height_m": 0.012, "rise_mps": 0.25 }
+  },
+  "position_m": [0, 0, 0.0578],
+  "velocity_mps": [0, 0, -0.25],
+  "segments": [
+    {
+      "ticks": 1, "throttle": 0,
+      "expect": {"crashed": true, "water_impact_mps": 0.5196, "tolerance": 0.0004}
+    }
+  ]
+}

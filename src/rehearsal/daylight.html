@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="sv">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Skäret · Vatten i fem ljus</title>
+<meta name="color-scheme" content="dark">
+<style>
+:root{--ink:#f2eee5;--dim:#a3b0b3;--line:#354044;--water:#96d6cf;font:16px/1.53 -apple-system,BlinkMacSystemFont,"Helvetica Neue",Arial,sans-serif;font-variant-numeric:tabular-nums;color:var(--ink);background:#0e1316}
+*{box-sizing:border-box}
+body,h1,h2,p,figure{margin:0}
+body{max-width:1670px;margin:auto;padding:0 clamp(16px,3.8vw,72px) 25px}
+header,footer,.title,figcaption,.hours,.controls{display:flex;align-items:center;justify-content:space-between;gap:14px}
+header{height:clamp(84px,11vh,124px)}
+h1,h2{font:500 clamp(31px,3.1vw,48px)/1.05 Georgia,serif;letter-spacing:-.043em}
+.title{align-items:baseline}
+.title small{font-size:clamp(14px,1.25vw,19px);letter-spacing:-.01em;color:var(--dim)}
+h2{font-size:clamp(24px,2.1vw,34px);letter-spacing:-.035em}
+button{color:inherit;cursor:pointer;background:none;font:inherit;border:0;padding:0;text-align:left}
+a{color:inherit;text-decoration:none;border-bottom:1px solid #80939072;padding-bottom:2px;font-size:.87rem}
+a:hover,button:hover,button[aria-pressed=true]{color:var(--water)}
+button:focus-visible,a:focus-visible{outline:2px solid var(--water);outline-offset:3px}
+main{display:grid;grid-template-columns:minmax(0,1fr) clamp(220px,19vw,300px);gap:clamp(20px,2.4vw,36px)}
+.view{background:#121c22;aspect-ratio:16/9;position:relative;overflow:hidden;border-radius:8px}
+img{display:block;width:100%;height:auto;object-fit:cover}
+.view img{position:absolute;inset:0;height:100%}
+.hours{color:var(--dim);gap:0;justify-content:flex-start;border-bottom:1px solid var(--line);margin:8px 0 22px}
+.hours button{text-align:center;width:20%;font-size:1.04rem;letter-spacing:-.015em;border-bottom:2px solid transparent;padding:8px 0 12px}
+.hours [aria-pressed=true]{border-color:var(--water)}
+.hours span{display:block;font-size:.79rem;margin-top:1px}
+figure p,footer{font-size:.94rem;color:var(--dim)}
+figure p{margin-top:9px;max-width:72ch}
+.cameras{display:grid;align-content:start}
+.cameras button{display:flex;gap:14px;align-items:center;padding:clamp(9px,1.32vh,16px) 0;border-top:1px solid var(--line);font-size:.96rem;font-weight:510}
+.cameras button:last-child{border-bottom:1px solid var(--line)}
+.cameras img{opacity:.68;width:44%;border-radius:4px;aspect-ratio:16/9}
+.cameras [aria-pressed=true] img,.cameras button:hover img{opacity:1}
+footer{border-top:1px solid var(--line);margin-top:34px;padding-top:20px;font-size:.85rem}
+.controls button{white-space:nowrap;color:var(--water)}
+.controls{gap:20px}
+@media(max-width:980px){
+  main{grid-template-columns:1fr}
+  .cameras{grid-template-columns:repeat(3,1fr);gap:12px}
+  .cameras button,.cameras button:last-child{display:block;border:0;padding:0;font-size:.86rem}
+  .cameras img{width:100%;margin-bottom:5px}
+}
+@media(max-width:680px){
+  header{height:74px}.title small{display:none}
+  .hours button{font-size:.92rem;padding:5px 0 9px}.hours span{font-size:.68rem}
+  .hours{margin-bottom:16px}
+  figcaption,footer{flex-wrap:wrap;gap:8px}
+  .controls,footer,a{font-size:.81rem}
+  footer{margin-top:20px}
+  .cameras{gap:10px}
+  .cameras button{font-size:.79rem}
+}
+</style>
+</head>
+<body>
+<header>
+  <div class="title"><h1>Skäret</h1><small>Vatten i fem ljus</small></div>
+  <a href="index.html">← Vatten och rök</a>
+</header>
+<main>
+  <figure>
+    <div class="view"><img id="photo" src="dagljus/15.5/tide.png" width="2560" height="1440" alt="Vid vattenlinjen i hamnen"></div>
+    <div class="hours" role="group" id="hours" aria-label="Soltid"></div>
+    <figcaption>
+      <h2 id="place">Vattenlinjen</h2>
+      <div class="controls"><a id="open" href="dagljus/15.5/tide.png" target="_blank" rel="noopener">Visa original ↗</a></div>
+    </figcaption>
+    <p id="note">Kameran står 15 cm över havets medelnivå.</p>
+  </figure>
+  <div class="cameras" id="cameras" role="group" aria-label="Kamera"></div>
+</main>
+<footer><span>Vågrörelsen är fryst vid 4,00 s. Byt soltid för att följa ljuset över samma vattenyta.</span><span>Metal &nbsp;·&nbsp; 2 560 × 1 440 &nbsp;·&nbsp; 4× MSAA</span></footer>
+<script>
+"use strict";
+const views=/*VIEWS*/;
+const hours=/*HOURS*/;
+const $=id=>document.getElementById(id);
+let view=0, hour=2, request=0;
+const file=(i,j)=>"dagljus/"+hours[j][0]+"/"+views[i][0]+".png";
+function select(i,j){
+  view=i;
+  hour=j;
+  const stamp=++request;
+  const source=file(i,j), next=new Image();
+  for(const [k,btn] of [...$("cameras").children].entries())btn.setAttribute("aria-pressed",k===view);
+  for(const [k,btn] of [...$("hours").children].entries())btn.setAttribute("aria-pressed",k===hour);
+  next.src=source;
+  next.decode().then(()=>{
+    if(stamp!==request)return;
+    const name=views[i][1]+" · "+hours[j][1];
+    $("photo").src=source;
+    $("photo").alt=name;
+    $("place").textContent=views[i][1];
+    $("open").href=source;
+    $("note").textContent=views[i][2];
+  }).catch(()=>{if(stamp===request)$("note").textContent="Bilden kunde inte läsas. Kontrollera att mappen dagljus ligger bredvid den här sidan."});
+}
+views.forEach(([key,name],i)=>{
+  const b=document.createElement("button");
+  b.innerHTML='<img alt="" src="dagljus/'+key+'.jpg">'+name;
+  b.onclick=()=>select(i,hour);
+  $("cameras").append(b);
+});
+hours.forEach(([key,t,name],j)=>{
+  const b=document.createElement("button");
+  b.innerHTML=t+"<span>"+name+"</span>";
+  b.onclick=()=>select(view,j);
+  $("hours").append(b);
+});
+document.addEventListener("keydown",event=>{
+  if(event.metaKey||event.altKey||event.ctrlKey)return;
+  if(event.key==="ArrowLeft")select(view,(hour+hours.length-1)%hours.length);
+  else if(event.key==="ArrowRight")select(view,(hour+1)%hours.length);
+  else return;
+  event.preventDefault();
+});
+select(0,2);
+</script>
+</body>
+</html>

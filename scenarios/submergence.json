@@ -1,0 +1,18 @@
+{
+  "name": "a-flooded-frame-approaches-a-terminal-descent",
+  "quad": {},
+  "water": { "level_m": 2, "depth_m": 4, "amplitude": 0 },
+  "position_m": [0, 0, 2.043],
+  "velocity_mps": [0, 0, -0.2],
+  "segments": [
+    {
+      "ticks": 1, "throttle": 0,
+      "expect": {"crashed": true, "water_impact_mps": 0.2196, "tolerance": 0.0001}
+    },
+    {
+      "ticks": 1100, "throttle": 0,
+      "expect": {"crashed": true, "velocity_mps": [0, 0, -0.5068],
+                 "water_impact_mps": 0, "tolerance": 0.005}
+    }
+  ]
+}

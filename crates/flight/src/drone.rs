@@ -56,6 +56,12 @@ impl Drone {
         self.profile().motor.max_rpm
     }
 
+    /// Static bench force of one rotor at its measured shaft speed. Inflight
+    /// forces also include inflow and proximity corrections in propulsion.
+    pub const fn static_thrust_n(self, rpm: f32) -> f32 {
+        self.profile().motor.thrust_n_per_rpm2 * rpm * rpm
+    }
+
     pub const fn wheelbase_m(self) -> f32 {
         self.profile().wheelbase_m
     }

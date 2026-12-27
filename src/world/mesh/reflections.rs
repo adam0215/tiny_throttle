@@ -22,10 +22,15 @@ pub(in crate::world) struct Silhouettes {
 fn needs_clip(part: &Part<Instance>, height: f32) -> Option<bool> {
     let [a, b, c, z] = part.payload.rows[2];
     let span = a.abs() + b.abs() + c.abs();
+    let float = if part.payload.id & 0x1f00_0000 != 0 {
+        super::mooring::SWEEP_M
+    } else {
+        0.
+    };
     // Reject parts below the clipping plane. Keep slender outlines such as
     // masts and guard rails, even if the body is below two reflection pixels.
-    (z + 0.5 * span > height + 0.015 && (part.limit_m >= 136. || span > 3.))
-        .then_some(z - 0.5 * span <= height + 0.016)
+    (z + 0.5 * span + float > height + 0.015 && (part.limit_m >= 136. || span > 3.))
+        .then_some(z - 0.5 * span - float <= height + 0.016)
 }
 
 impl Silhouettes {
@@ -56,8 +61,8 @@ impl Silhouettes {
                 } else {
                     material
                 };
-                // Reflected profiles are undeformed. Only a straddling
-                // bound requires a late per-fragment waterline test.
+                // Include the full heave of registered boats when deciding
+                // whether the mirror needs per-fragment clipping.
                 let Some(crossing) = needs_clip(p, height) else {
                     continue;
                 };

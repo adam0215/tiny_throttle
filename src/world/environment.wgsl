@@ -63,18 +63,24 @@ fn direction(face:u32,st:vec2f)->vec3f {
     }
 }
 
-@fragment
-fn prefilter(i:Mip) -> @location(0) vec4f {
-    let f=i.layer%6u;
-    let layer=i.layer/6u;
+// The previous level is sampled as cubes for seamless edges. Write the
+// next level as independent layers in the same order as the camera faces.
+@group(0) @binding(29) var rough_env:texture_storage_2d_array<rgba16float,write>;
+@compute @workgroup_size(8,8,1)
+fn prefilter(@builtin(global_invocation_id) p:vec3u) {
+    let size=textureDimensions(rough_env);
+    if any(p.xy>=size) {return;}
+    let uv=(vec2f(p.xy)+0.5)/vec2f(size)*vec2f(2.,-2.)+vec2f(-1.,1.);
+    let f=p.z%6u;
+    let layer=p.z/6u;
     let d=1.6/f32(textureDimensions(local_env).x);
     var sum=vec3f(0.);
     for(var k=0u;k<9u;k++){
         let delta=vec2f(f32(k%3u)-1.,f32(k/3u)-1.)*d;
         let w=select(1.,2.,k%3u==1u)*select(1.,2.,k/3u==1u);
-        sum+=w*textureSampleLevel(local_env,linear_filter,direction(f,i.uv+delta),layer,0.).rgb;
+        sum+=w*textureSampleLevel(local_env,linear_filter,direction(f,uv+delta),layer,0.).rgb;
     }
-    return vec4f(sum/16.,1.);
+    textureStore(rough_env,vec2i(p.xy),i32(p.z),vec4f(sum/16.,1.));
 }
 
 // Half extents and axis masks are immutable during normal flight.

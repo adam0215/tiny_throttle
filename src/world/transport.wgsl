@@ -62,7 +62,7 @@ fn bounce(p:vec3f,n:vec3f)->vec3f {
     return transport_light(vec4f(gi.rgb+local.rgb*0.5,gi.a),vec4f(b.rgb,occlusion),n,weight);
 }
 
-fn receiver_id(s:Surface)->u32 {return s.id&0x3fffffffu;}
+fn receiver_id(s:Surface)->u32 {return s.id&0x00ffffffu;}
 
 fn chart_descriptor(s:Surface,face:u32)->u32 {
     // Collision proxies have their own instance order and no charts.

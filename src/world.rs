@@ -1,4 +1,5 @@
-//! Static geometry and sun visibility are uploaded once. Flight only updates the camera and craft.
+//! Static geometry and sun visibility are uploaded once. Flight updates
+//! the camera, craft, floating fixtures and local fluid disturbances.
 pub mod bake_data;
 mod bloom;
 mod daylight;
@@ -7,6 +8,7 @@ mod decals;
 mod draw;
 pub use draw::passes;
 mod drift;
+mod fluid;
 mod pipelines;
 use pipelines::{Depth, extent, frame_attachment, pipeline, texture};
 mod environment;
@@ -49,6 +51,7 @@ pub type Shot = (&'static str, [f32; 3], [f32; 3], f32);
 pub use environment::probe_half_extents;
 pub use mesh::Model;
 pub use spray::Splash;
+pub use water::FlightScene;
 pub const PROBES: [[f32; 4]; 6] = environment::CENTERS;
 
 macro_rules! shader_files {
@@ -116,7 +119,8 @@ struct Uniforms {
     light: [f32; 16],
     shadow_scale: [f32; 4],
     receiver: [f32; 4],
-    splash: [[f32; 4]; 3],
+    splash: [[f32; 4]; 4],
+    rebound: [[f32; 4]; 2],
     eye_showcase: [f32; 4],
     sun: [f32; 4],
     phase: [f32; 4],
@@ -143,6 +147,11 @@ struct Uniforms {
     wind: [f32; 4],
     ambient: [f32; 4],
     solar: [f32; 4],
+    wake: [f32; 4],
+    immersion: [f32; 4],
+    discs: [[f32; 4]; 4],
+    moorings: mesh::mooring::Poses,
+    lattice: water::Lattice,
 }
 
 // Integrate only the elapsed simulation interval. Multiplying the latest RPM
@@ -334,15 +343,22 @@ impl World {
         let cast_sun = pipeline(device, &shader, "cast_sun", None, None);
         let (scene, baked, (detail, hit), wear, placements, site, seeds, patches) = assets.finish();
         let cover = seeds.upload(device);
-        let drift = drift::Drift::new(device, floating, &scene.batch);
+        let mut drift = drift::Drift::new(device, floating, &scene.batch, &site.fleet.tags);
+        if site.place == Place::Skaret
+            && std::env::var_os("TT_SMOKE").as_deref() == Some("1".as_ref())
+        {
+            drift.light_stove();
+        }
 
-        let collisions = Geometry::upload(device, scene.collision_batch(), None);
+        let (debug, tags) = blueprint::Scene::collision_batch(site.course(&scene.obstacles));
+        let collisions = Geometry::upload_tagged(device, debug, None, &tags);
         let mut sample = mesh::Batch::default();
         sample.sphere(Vec3::ZERO, Vec3::splat(1.2), [0.8; 4]);
         sample.block(Vec3::new(0., 0., -0.66), Vec3::new(2.6, 2.6, 0.1), [0.8; 4]);
         let swatch = Geometry::upload(device, sample, None);
         let decals = decals::upload(device, queue, &wear);
-        let geometry = Geometry::upload(device, scene.batch, Some(site.place));
+        let geometry =
+            Geometry::upload_tagged(device, scene.batch, Some(site.place), &site.fleet.tags);
         let finishes = (fixed.is_none() || settings.place != Place::Blueprint)
             .then(|| geometry.finishes(&solid, fixed.is_none(), pass));
         let mut lighting = Uniforms {
@@ -532,6 +548,19 @@ impl World {
         self.full_detail = enabled;
     }
 
+    /// Place the paired wave-tank paddles in a six-metre test patch.
+    /// Pass None to resume tracking the quad in ordinary flight.
+    pub fn set_wave_tank(&mut self, centre: Option<glam::Vec2>) {
+        if let Some(water) = &mut self.maps.water {
+            water.set_paddles(centre.filter(|p| p.is_finite()));
+        }
+    }
+
+    /// Start a smoke test at the mouth of an authored chimney.
+    pub fn light_stove(&mut self) -> Option<Vec3> {
+        self.drift.light_stove()
+    }
+
     /// Select [passes] for a profiler stage or a paired image comparison.
     pub fn set_profile_mask(&mut self, mask: u8) {
         self.profile_mask = mask;
@@ -656,10 +685,17 @@ impl World {
             self.maps.land = land::Patches::bake(&self.site).map(|p| p.upload(device));
             self.lighting.location[0] = f32::from(self.settings.place as u8);
             self.placements = placements.to_vec();
-            self.collisions = Geometry::upload(device, scene.collision_batch(), None);
+            let (debug, tags) =
+                blueprint::Scene::collision_batch(self.site.course(&scene.obstacles));
+            self.collisions = Geometry::upload_tagged(device, debug, None, &tags);
             self.maps.decals = decals::atlas(device, queue, &scene);
-            self.drift.replant(&scene.batch);
-            self.maps.scene = Geometry::upload(device, scene.batch, Some(self.site.place));
+            self.drift.replant(&scene.batch, &self.site.fleet.tags);
+            self.maps.scene = Geometry::upload_tagged(
+                device,
+                scene.batch,
+                Some(self.site.place),
+                &self.site.fleet.tags,
+            );
             self.obstacles = scene.obstacles;
         }
         self.quality = quality;

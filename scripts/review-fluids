@@ -1,0 +1,255 @@
+#!/usr/bin/env python3
+"""Film the Skäret experiments and attach matching local Metal measurements."""
+import argparse
+import csv
+import html
+import json
+import math
+import os
+from pathlib import Path
+import runpy
+import shutil
+import subprocess
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+OUT = ROOT / "target" / "fluids"
+CHECK = runpy.run_path(str(ROOT / "scripts" / "check-fluids"))
+FPS = 60
+LENGTH = 11
+SIZE = (1920, 1080)
+
+# Route, title, thumbnail caption, poster frame in seconds, description and stops.
+TAKES = (
+    (
+        "rotor", "Rotorvinden", "Fyra tryckfält", 4.32,
+        "När drönaren sjunker trycker varje rotor en egen grop i ytan. Följ ringarna när den glider åt sidan och stiger.",
+        [[1.18, "Inflygning"], [4.35, "Vid ytan"], [7.47, "Lyft"], [9.18, "Eftervågor"]],
+    ),
+    (
+        "svall", "Nedslaget", "Fritt fall", 8.1,
+        "Efter klippet vid 7,5 s faller drönaren med avstängda motorer. Vatten trängs undan i en krona. När gropen sluts reser sig en stråle ur mitten.",
+        [[4.38, "Hovring"], [7.5, "Fritt fall"], [8.1, "Krona"], [8.33, "Återstuds"], [8.85, "Skum"]],
+    ),
+    (
+        "korssjo", "Mötande vågor", "Två vågmaskiner", 6.05,
+        "Jämför en våg från varje sida med två som möts. Den brantare fronten bryts, luft blandas in och de största topparna kastar upp droppar.",
+        [[1.92, "Vänster"], [3.92, "Höger"], [6.08, "Möte"], [8.36, "Andra paret"]],
+    ),
+    (
+        "pale", "Under bryggan", "Fast hinder", 6.2,
+        "Samma vågor träffar pålen och badstegen. Se hur ytan stiger mot träet och hur vattenmärket blir kvar när vågen drar sig tillbaka.",
+        [[1.74, "Första vågen"], [4.65, "Närbild"], [6.12, "Påslag"], [8.32, "Återflöde"]],
+    ),
+    (
+        "dyning", "Röda snipan", "Rörligt skrov", 6.12,
+        "När vågen tar i långsidan börjar snipan rulla. Rörelsen lyfter och sänker även båtens kollisionsytor och skrovet förskjuter vatten tillbaka.",
+        [[1.95, "Långsida"], [5.0, "Akterifrån"], [6.18, "Rullning"], [8.46, "Nästa våg"]],
+    ),
+    (
+        "boj", "Runt bojen", "Rörlig källa", 5.86,
+        "Drönaren passerar nära bojen. Ytan sjunker under rotorerna. När drönaren stiger fortsätter vågorna bort från platsen.",
+        [[2.56, "Passage"], [5.91, "Nära bojen"], [6.64, "Stigning"], [9.32, "Kvarvarande spår"]],
+    ),
+    (
+        "branning", "Längs skäret", "Klippa och köl", 5.83,
+        "Följ det brutna solljuset över grunden, skummet runt bojen och vågorna mot segelbåtens skrov. Här driver den vanliga sjön förloppet.",
+        [[1.72, "Klippan"], [5.84, "Bojen"], [8.71, "Segelbåten"]],
+    ),
+    (
+        "hamn", "I hamnen", "Sjöbodarna", 1.65,
+        "Vid vattenlinjen syns hur vågorna bryter upp spegelbilderna. Under bryggan passerar de mellan pålarna och återvänder från kajen.",
+        [[1.46, "Sjöbodar"], [5.22, "Brygga"], [9.15, "Förtöjning"]],
+    ),
+    (
+        "dyk", "Under ytan", "Ett nedslag, tre vinklar", 5.25,
+        "Samma styrsignaler driver tre inflygningar. Se först förloppet på håll, gå nära nedslaget och följ sedan med ombord när ljuset bryts genom vattenytan.",
+        [[1.48, "Översikt"], [5.24, "Nedslag"], [5.67, "Glidspår"], [8.7, "Ombord"], [9.42, "Under ytan"]],
+    ),
+    (
+        "smoke", "Genom röken", "Skorstenen", 6.48,
+        "Varm rök stiger ur skorstenen. Drönaren trycker ned plymen och böjer den i sidled. I kontrollfilmen är kamera, tid och vind desamma.",
+        [[4.62, "Före"], [6.45, "Passage"], [7.36, "Virvel"], [9.35, "Återhämtning"]],
+    ),
+)
+LABELS = {"flight": "Flygvarv med instrument", **{c[0]: c[1] for c in TAKES}, "still": "Rök utan drönare"}
+
+
+def folder(name):
+    if Path(name).name != name or name in ("", ".", ".."):
+        raise argparse.ArgumentTypeError("Use one folder name under target/fluids")
+    return OUT / name
+
+
+def series(source, context):
+    """Check every table entry against the raw times before publishing it."""
+    if json.loads((source / "context.json").read_text()) != context:
+        raise ValueError(f"{source.name} was measured with a different build, processor or settings")
+    modes = {v: k for k, v in CHECK["MODES"].items()}
+    mode = modes[(source / "mode.txt").read_text().strip()]
+    runs = {}
+    with (source / "summary.csv").open() as summary:
+        for record in csv.DictReader(summary):
+            name = record["route"]
+            if name not in LABELS or name in runs:
+                raise ValueError(f"Unknown or repeated take {name}")
+            frames = json.loads((source / f"{name}.json").read_text())
+            measured = CHECK["measure"](name, frames)
+            if mode == "paced":
+                del measured["fps"], measured["worst_60_fps"]
+            if measured.keys() != record.keys() or any(
+                not math.isclose(value, float(record[key])) for key, value in measured.items() if key != "route"
+            ):
+                raise ValueError(f"{source.name}/{name} does not match the recorded samples")
+            runs[name] = dict(measured, series=frames)
+    if not runs:
+        raise ValueError(f"No measurements in {source}")
+    return dict(name=source.name, kind=mode, runs=runs)
+
+
+def render(out, title, routes):
+    """Send every capture straight to one encoder. No raw frames or intermediate clips on disk."""
+    metadata = [";FFMETADATA1", f"title={title}", "artist=Tiny Throttle"]
+    for i, route in enumerate(routes):
+        metadata += ["[CHAPTER]", "TIMEBASE=1/1000", f"START={LENGTH * i * 1000}",
+                     f"END={LENGTH * (i + 1) * 1000}", f"title={LABELS[route]}"]
+    with tempfile.NamedTemporaryFile(mode="w", dir=out.parent) as info:
+        info.write("\n".join(metadata) + "\n")
+        info.flush()
+        args = [
+            "ffmpeg", "-v", "error", "-n", "-f", "rawvideo", "-pix_fmt", "rgba",
+            "-video_size", f"{SIZE[0]}x{SIZE[1]}", "-framerate", str(FPS), "-i", "pipe:0",
+            "-f", "ffmetadata", "-i", info.name, "-map", "0:v:0", "-map_metadata", "1",
+            "-map_chapters", "1", "-c:v", "libx264", "-threads", "3", "-preset", "veryfast",
+            # A paused wipe jumps between unrelated chapters. Limit how
+            # many frames the browser must decode to reach either side.
+            "-g", str(FPS // 2), "-force_key_frames", f"expr:gte(t,n_forced*{LENGTH})", "-crf", "16",
+            "-pix_fmt", "yuv420p", "-movflags", "+faststart", out,
+        ]
+        env = dict(os.environ, TT_WORLD="skaret", TT_LAPS="1", TT_RECORD="0")
+        with subprocess.Popen(args, stdin=subprocess.PIPE) as encoder:
+            for name in routes:
+                print(f"{out.name} · {LABELS[name]}", flush=True)
+                subprocess.run([CHECK["GAME"], "--capture", name], cwd=ROOT, env=env,
+                               stdout=encoder.stdin, check=True)
+        if encoder.returncode:
+            raise subprocess.CalledProcessError(encoder.returncode, args)
+    check_film(out, routes)
+
+
+def check_film(path, routes=None):
+    args = [
+        "ffprobe", "-v", "error", "-select_streams", "v",
+        "-show_entries", "stream=nb_frames,width,height,r_frame_rate:chapter=start_time,end_time:chapter_tags=title",
+        "-of", "json", path,
+    ]
+    info = json.loads(subprocess.check_output(args))
+    video = info["streams"][0]
+    chapters = info["chapters"]
+    if routes is None:
+        names = {t[1]: t[0] for t in TAKES}
+        routes = [names.get(c["tags"]["title"]) for c in chapters]
+        if not routes or None in routes or len(routes) != len(set(routes)):
+            raise ValueError(f"Unknown or repeated chapters in {path}")
+    if ((video["width"], video["height"]) != SIZE or video["r_frame_rate"] != f"{FPS}/1"
+            or int(video["nb_frames"]) != LENGTH * FPS * len(routes)):
+        raise ValueError(f"Unexpected frame count, size or frame rate in {path}")
+    if len(chapters) != len(routes):
+        raise ValueError(f"Missing chapters in {path}")
+    for i, (chapter, route) in enumerate(zip(chapters, routes)):
+        times = float(chapter["start_time"]), float(chapter["end_time"])
+        if chapter["tags"]["title"] != LABELS[route] or times != (i * LENGTH, (i + 1) * LENGTH):
+            raise ValueError(f"Bad chapter for {route} in {path}")
+    return {route: i * LENGTH for i, route in enumerate(routes) if route not in ("smoke", "still")}
+
+
+VIEWS = (
+    ("tide", "Vattenlinjen", "Kameran står 15 cm över havets medelnivå. Lägg märke till hur husen speglas i vågornas framsidor medan himlen syns mellan dem."),
+    ("piles", "Under bryggan", "Pålarna ligger i skugga hela dagen. Reflexerna från öppet vatten visar var solen står. Följ det vita skummet runt den närmaste pålen."),
+    ("snipa", "Snipan", "Jämför ljuset på skrovet med den smala kanten av skum. När solen når ned mellan sjöbodarna syns ljusmönster på bordläggningen."),
+    ("cutter", "Fiskebåten", "Följ speglingen av den mörkgröna bordläggningen. I skymningen tänds ljuset ombord och på bryggan."),
+    ("sail", "Segelbåten", "I morgonens motljus är masten mörk mot himlen. På natten syns månens reflexer i de små vågorna till höger om båten."),
+    ("cove", "Viken", "Från höjden går det att följa skiftet mellan vindskyddat och öppet vatten. De minsta vågorna påverkar glittrets bredd."),
+)
+HOURS = (
+    ("6.5", "06.30", "Morgon"),
+    ("12", "12.00", "Mitt på dagen"),
+    ("15.5", "15.30", "Eftermiddag"),
+    ("18.25", "18.15", "Skymning"),
+    ("21", "21.00", "Natt"),
+)
+
+
+def daylight(out):
+    """Keep wave time and camera fixed while varying solar time."""
+    folder = out / "dagljus"
+    folder.mkdir()
+    shots = ",".join(key for key, *_ in VIEWS)
+    for hour, title, _ in HOURS:
+        print(f"Soltid {title}", flush=True)
+        take = folder / hour
+        target = take / "target"
+        target.mkdir(parents=True)
+        env = dict(os.environ, TT_WORLD="skaret", TT_HOUR=hour)
+        with (take / "gallery.log").open("w") as log:
+            subprocess.run([CHECK["GAME"], "--gallery", shots], cwd=take, env=env,
+                           stdout=log, stderr=subprocess.STDOUT, check=True)
+        for key, *_ in VIEWS:
+            (target / f"skaret-{key}.png").rename(take / f"{key}.png")
+        target.rmdir()
+    for key, *_ in VIEWS:
+        subprocess.run(["ffmpeg", "-v", "error", "-n", "-i", folder / "15.5" / f"{key}.png",
+                        "-vf", "scale=480:270", "-q:v", "2", folder / f"{key}.jpg"], check=True)
+    view = (ROOT / "src/rehearsal/daylight.html").read_text()
+    view = view.replace("/*VIEWS*/", json.dumps(VIEWS, ensure_ascii=False))
+    view = view.replace("/*HOURS*/", json.dumps(HOURS, ensure_ascii=False))
+    (out / "ljus.html").write_text(view)
+
+
+def page(out, context, results, previous=None):
+    template = (ROOT / "src/rehearsal/fluids.html").read_text()
+    template = template.replace("/*CHIP*/", html.escape(context["processor"]))
+    light = '<a class="link" href="ljus.html">Ljus</a>' if (out / "ljus.html").is_file() else ""
+    template = template.replace("<!--LIGHT-->", light)
+    for tag, obj in (("CHAPTERS", TAKES), ("NAMES", LABELS), ("RUNS", results), ("BEFORE", previous or {})):
+        value = json.dumps(obj, ensure_ascii=False, separators=(",", ":")).replace("<", "\\u003c")
+        template = template.replace("/*" + tag + "*/", value)
+    (out / "index.html").write_text(template)
+    print(out / "index.html")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("name", type=folder, help="Fresh folder for the film and player")
+    parser.add_argument("measurements", nargs="+", type=folder, help="Runs from scripts/check-fluids")
+    parser.add_argument("--light", action="store_true", help="Compare six fixed cameras under five different skies")
+    parser.add_argument("--before", type=Path, help="Older film with matching camera chapters to compare")
+    parser.add_argument("--no-build", action="store_true", help="Reuse target/release/tiny_throttle and record its actual hash")
+    args = parser.parse_args()
+    out = args.name
+    if out.exists():
+        parser.error("Choose a fresh name to keep the previous films")
+    if not args.no_build:
+        subprocess.run(["cargo", "build", "--locked", "--release", "--features", "native"], cwd=ROOT, check=True)
+    context = CHECK["context"]()
+    results = [series(folder, context) for folder in args.measurements]
+    if len(set(args.measurements)) != len(args.measurements):
+        parser.error("Each measurement folder should occur only once")
+    previous = check_film(args.before) if args.before else {}
+    out.mkdir()
+    if previous:
+        shutil.copyfile(args.before, out / "Tidigare.mp4")
+    (out / "context.json").write_text(json.dumps(context, indent=2) + "\n")
+    film = out / "Skaret.mp4"
+    render(film, "Skäret · Vatten och rök", [t[0] for t in TAKES])
+    render(out / "Utan-dronare.mp4", "Skäret · Rök utan drönare", ["still"])
+    for i, (route, _, _, poster, *_) in enumerate(TAKES):
+        subprocess.run(["ffmpeg", "-v", "error", "-n", "-ss", str(i * LENGTH + poster),
+                        "-i", film, "-frames:v", "1", "-q:v", "2", out / f"{route}.jpg"], check=True)
+    if args.light:
+        daylight(out)
+    page(out, context, results, previous)
+
+
+if __name__ == "__main__":
+    main()

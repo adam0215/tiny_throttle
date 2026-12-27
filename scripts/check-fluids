@@ -1,0 +1,157 @@
+#!/usr/bin/env python3
+"""Measure Skäret including GPU completion. Retain every deadline miss."""
+import argparse
+import csv
+import hashlib
+import json
+import os
+import platform
+from pathlib import Path
+import shutil
+import subprocess
+
+ROOT = Path(__file__).resolve().parents[1]
+TARGET = ROOT / "target"
+ROUTES = ("flight", "svall", "hamn", "branning", "boj", "rotor", "dyk", "korssjo", "pale", "dyning", "smoke", "still")
+SAMPLES = 600
+SECOND = 1_000_000_000
+GAME = TARGET / "release" / "tiny_throttle"
+MODES = {
+    "stream": "GPU finish intervals, two targets",
+    "serial": "unpaced serial completion",
+    "paced": "60 Hz absolute deadlines",
+}
+
+
+def context():
+    """Keep the original settings and identify the binary used to render the frames."""
+    digest = hashlib.sha256()
+    with GAME.open("rb") as f:
+        for chunk in iter(lambda: f.read(1024 * 1024), b""):
+            digest.update(chunk)
+    chip = platform.machine()
+    if platform.system() == "Darwin":
+        query = subprocess.run(["sysctl", "-n", "machdep.cpu.brand_string"], capture_output=True, text=True)
+        if query.returncode == 0:
+            chip = query.stdout.strip()
+    keys = ("TT_HOUR", "TT_REFLECTION", "TT_WATER", "TT_BLOOM", "TT_TONE", "TT_STOCHASTIC",
+            "TT_DEBUG", "TT_SMOKE", "TT_OCCLUSION", "TT_DISTANCE", "TT_HDR")
+    settings = {key: os.environ[key] for key in keys if key in os.environ}
+    return dict(binary=digest.hexdigest(), processor=chip, settings=settings)
+
+
+def measure(route, frames):
+    """Treat laps as independent, including for the slowest rolling second."""
+    if not frames or len(frames) % SAMPLES or any(type(t) is not int or t <= 0 for t in frames):
+        raise ValueError(f"{route} has incomplete or invalid frame times")
+
+    ordered = sorted(frames)
+    n = len(frames)
+    worst = max(
+        sum(frames[i:i + 60])
+        for start in range(0, n, SAMPLES)
+        for i in range(start, start + SAMPLES - 59)
+    )
+    return dict(
+        route=route, frames=n, fps=n * SECOND / sum(frames),
+        mean_ms=sum(frames) / n / 1e6,
+        p95_ms=ordered[n - n // 20 - 1] / 1e6,
+        p99_ms=ordered[n - n // 100 - 1] / 1e6,
+        max_ms=ordered[-1] / 1e6, worst_60_fps=60 * SECOND / worst,
+        misses_60hz=sum(t * 60 > SECOND for t in frames),
+    )
+
+
+def record(route, folder, laps, paced, stream):
+    args = [] if route == "flight" else [route]
+    frame_file = "frames.json" if not args else f"skaret-{route}-frames.json"
+    if stream:
+        frame_file = f"skaret-{route}-stream.json"
+    env = dict(os.environ, TT_WORLD="skaret", TT_LAPS=str(laps), TT_FRAME_TRACE="1")
+    env["TT_STREAM"] = "1" if stream else "0"
+    env["TT_PACE"] = "60" if paced else "0"
+    with (folder / f"{route}.log").open("w") as log:
+        subprocess.run(
+            [GAME, "--bench", *args],
+            cwd=ROOT, env=env, stdout=log, stderr=subprocess.STDOUT, check=True,
+        )
+    saved = folder / f"{route}.json"
+    shutil.copyfile(TARGET / frame_file, saved)
+    timeline = folder / f"{route}-stages.csv"
+    shutil.copyfile((TARGET / frame_file).with_suffix(".csv"), timeline)
+    frames = json.loads(saved.read_text())
+    with timeline.open() as trace:
+        rows = list(csv.DictReader(trace))
+    if stream:
+        traced = [int(r["interval_ns"]) for r in rows]
+        if any(int(r["gpu_ns"]) <= 0 or int(r["release_ns"]) + int(r["through_submit_ns"]) > int(r["observed_ns"])
+               for r in rows):
+            raise ValueError(f"Invalid GPU clock or completion in {timeline}")
+        # The GPU and host clocks have different origins. Compare durations
+        # over a whole lap, allowing a frame at each end for polling.
+        for start in range(0, len(rows), SAMPLES):
+            lap = rows[start:start + SAMPLES]
+            wall = int(lap[-1]["observed_ns"]) - int(lap[0]["observed_ns"])
+            gpu = sum(traced[start + 1:start + SAMPLES])
+            if abs(wall - gpu) * 30 > SECOND:
+                raise ValueError(f"GPU and host span disagree in {timeline}: {gpu} vs {wall} ns")
+    else:
+        traced = [int(r["through_submit_ns"]) + int(r["wait_ns"]) for r in rows]
+        if any(not 0 <= int(r["start_delay_ns"]) <= int(r["through_submit_ns"]) for r in rows):
+            raise ValueError(f"Invalid frame release in {timeline}")
+    if traced != frames:
+        raise ValueError(f"Trace disagrees with completion times in {saved}")
+    if len(frames) != SAMPLES * laps:
+        raise ValueError(f"Expected {SAMPLES * laps} samples in {saved}")
+    return frames
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("run", help="Fresh folder name in target/fluids")
+    parser.add_argument("--laps", type=int, default=3)
+    parser.add_argument("--route", choices=ROUTES, action="append", help="Repeat to select specific takes")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--stream", action="store_true", help="Time consecutive GPU finishes with at most two frames outstanding.")
+    modes.add_argument("--paced", action="store_true", help="Release at exactly 60 Hz. Count scheduling and backlog against each deadline.")
+    parser.add_argument("--no-build", action="store_true", help="Reuse target/release/tiny_throttle and record its actual hash")
+    args = parser.parse_args()
+    if Path(args.run).name != args.run or args.run in ("", ".", ".."):
+        parser.error("Use a single run name")
+    if not 1 <= args.laps <= 120:
+        parser.error("Use 1 to 120 laps")
+    folder = TARGET / "fluids" / args.run
+    if folder.exists():
+        parser.error("Run already exists. Use a fresh name to keep the previous measurements.")
+    if not args.no_build:
+        subprocess.run(["cargo", "build", "--locked", "--release", "--features", "native"], cwd=ROOT, check=True)
+    folder.mkdir(parents=True)
+    mode = MODES["stream" if args.stream else "paced" if args.paced else "serial"]
+    (folder / "context.json").write_text(json.dumps(context(), indent=2) + "\n")
+    (folder / "mode.txt").write_text(mode + "\n")
+    print(f"{folder} · {mode} · 2560×1440 · 4× MSAA · 60 warmup + {SAMPLES} timed frames per lap", flush=True)
+    # With a metronome, mean inverse latency is not throughput.
+    failed = False
+    with (folder / "summary.csv").open("w", newline="") as output:
+        writer = None
+        for route in dict.fromkeys(args.route or ROUTES):
+            frames = record(route, folder, args.laps, args.paced, args.stream)
+            row = measure(route, frames)
+            if args.paced:
+                del row["fps"], row["worst_60_fps"]
+            if writer is None:
+                writer = csv.DictWriter(output, fieldnames=row)
+                writer.writeheader()
+            writer.writerow(row)
+            output.flush()
+            mean = f"{row['mean_ms']:6.3f} ms" if args.paced else f"{row['fps']:5.1f} fps"
+            tail = "" if args.paced else f"worst 60 {row['worst_60_fps']:5.1f} fps   "
+            print(f"{route:10s} {mean}   p95 {row['p95_ms']:6.3f} ms   "
+                  f"max {row['max_ms']:6.3f} ms   {tail}"
+                  f"{row['misses_60hz']}/{len(frames)} late", flush=True)
+            failed |= row["misses_60hz"] > 0
+    return int(failed)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

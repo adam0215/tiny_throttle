@@ -1,16 +1,32 @@
 //! View-aligned air light. One invocation integrates one direction and
 //! stores its colour and transmittance at logarithmic distances. No depth
-//! readback or camera history, including on a cut or rewind.
+//! readback or temporal blending, including on a cut or rewind.
 use super::{Place, View, environment::Capture, extent};
 use glam::Vec3;
+use std::cell::Cell;
 use wgpu::*;
 
 const SIZE: [u32; 3] = [240, 136, 20];
+
+// All inputs to shaft_field that can change between relights. The sun
+// matrix, shadow atlas, place and logarithmic spacing live with Haze.
+#[derive(Clone, Copy, PartialEq)]
+struct Rays {
+    inverse: [f32; 16],
+    eye: [f32; 4],
+    dust: [f32; 4],
+    volume: [f32; 4],
+    solar: [f32; 4],
+    ambient: [f32; 4],
+    key: [f32; 3],
+    fog: f32,
+}
 
 pub(super) struct Haze {
     pub light: TextureView,
     pass: ComputePipeline,
     group: BindGroup,
+    last: Cell<Option<Rays>>,
 }
 
 impl Haze {
@@ -58,10 +74,38 @@ impl Haze {
             layout: &pass.get_bind_group_layout(0),
             entries: &resources.map(|(binding, resource)| BindGroupEntry { binding, resource }),
         });
-        Self { light, pass, group }
+        Self {
+            light,
+            pass,
+            group,
+            last: Cell::new(None),
+        }
     }
 
-    pub(super) fn render(&self, encoder: &mut CommandEncoder) {
+    pub(super) fn render(
+        &self,
+        encoder: &mut CommandEncoder,
+        frame: &super::Uniforms,
+        submit: bool,
+    ) -> bool {
+        let [r, g, b, _] = frame.key;
+        let rays = Rays {
+            inverse: frame.rays,
+            eye: frame.eye_showcase,
+            dust: frame.dust,
+            volume: frame.volume,
+            solar: frame.solar,
+            ambient: frame.ambient,
+            key: [r, g, b],
+            fog: frame.air[0],
+        };
+        // Only a split flight pass submits the map before returning.
+        // An inspector or a one-buffer proof may still discard its encoder.
+        if self.last.get() == Some(rays) {
+            return false;
+        }
+        self.last.set(submit.then_some(rays));
+
         let mut pass = encoder.begin_compute_pass(&ComputePassDescriptor {
             label: Some("Air, sunlight and dust"),
             ..Default::default()
@@ -70,6 +114,7 @@ impl Haze {
         pass.set_bind_group(0, &self.group, &[]);
         let [w, h, _] = SIZE;
         pass.dispatch_workgroups(w.div_ceil(8), h.div_ceil(8), 1);
+        true
     }
 }
 

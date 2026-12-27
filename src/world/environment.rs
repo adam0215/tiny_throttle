@@ -23,7 +23,13 @@ fn cube(device: &Device, label: &str, size: u32, layers: u32, levels: u32) -> Te
         size: extent([size, size, layers * 6]),
         dimension: TextureDimension::D2,
         format: TextureFormat::Rgba16Float,
-        usage: TextureUsages::TEXTURE_BINDING | TextureUsages::RENDER_ATTACHMENT,
+        usage: TextureUsages::TEXTURE_BINDING
+            | TextureUsages::RENDER_ATTACHMENT
+            | if levels > 1 {
+                TextureUsages::STORAGE_BINDING
+            } else {
+                TextureUsages::empty()
+            },
         mip_level_count: levels,
         sample_count: 1,
         view_formats: &[],
@@ -223,7 +229,16 @@ impl Capture<'_> {
         // Reuse it and its baked vertex colours before sky and roughness filtering.
         let hills = self.pipeline("ridge", "capture_peaks");
         let background = self.pipeline("screen", "capture_background");
-        let filter = self.pipeline("reduce", "prefilter");
+        let filter = self
+            .device
+            .create_compute_pipeline(&ComputePipelineDescriptor {
+                label: Some("Probe roughness"),
+                layout: None,
+                module: self.shader,
+                entry_point: Some("prefilter"),
+                compilation_options: Default::default(),
+                cache: None,
+            });
         let mut encoder = self.device.create_command_encoder(&Default::default());
         for (index, (position, _)) in (0u32..).zip(plan.list(self.lights.probes)) {
             for side in 0..6 {
@@ -305,25 +320,33 @@ impl Capture<'_> {
                 mip_level_count: Some(1),
                 ..Default::default()
             });
-            let bind = group(
-                self.device,
-                &filter,
-                &[
-                    (4, BindingResource::Sampler(self.sampler)),
-                    (10, BindingResource::TextureView(&source)),
-                ],
-            );
-            for side in 0..count * 6 {
-                let view = face(&probes, side, level);
-                let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
-                    label: Some("Prefilter roughness"),
-                    color_attachments: &[color(&view)],
-                    ..Default::default()
-                });
-                pass.set_pipeline(&filter);
-                pass.set_bind_group(0, &bind, &[]);
-                pass.draw(0..3, side..side + 1);
-            }
+            // Dispatch every face together. Hundreds of tiny render
+            // encoders otherwise put the Metal command pool under pressure
+            // during loading and again when the driver recycles the pool.
+            let output = probes.create_view(&TextureViewDescriptor {
+                dimension: Some(TextureViewDimension::D2Array),
+                base_mip_level: level,
+                mip_level_count: Some(1),
+                ..Default::default()
+            });
+            let resources = [
+                (4, BindingResource::Sampler(self.sampler)),
+                (10, BindingResource::TextureView(&source)),
+                (29, BindingResource::TextureView(&output)),
+            ];
+            let bind = self.device.create_bind_group(&BindGroupDescriptor {
+                label: Some("Adjacent reflection levels"),
+                layout: &filter.get_bind_group_layout(0),
+                entries: &resources.map(|(binding, resource)| BindGroupEntry { binding, resource }),
+            });
+            let mut pass = encoder.begin_compute_pass(&ComputePassDescriptor {
+                label: Some("Prefilter roughness"),
+                ..Default::default()
+            });
+            pass.set_pipeline(&filter);
+            pass.set_bind_group(0, &bind, &[]);
+            let groups = (size >> level).div_ceil(8);
+            pass.dispatch_workgroups(groups, groups, count * 6);
         }
         self.queue.submit([encoder.finish()]);
         probes.create_view(&TextureViewDescriptor {

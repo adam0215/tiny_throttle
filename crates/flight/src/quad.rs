@@ -21,6 +21,8 @@ pub struct Quad {
     solid: crate::SurfaceContact,
     impact: f32,
     water_impact: f32,
+    water_drag: Vec3,
+    flooded: bool,
     elapsed: Duration,
 }
 
@@ -66,6 +68,8 @@ impl Quad {
             solid: crate::SurfaceContact::default(),
             impact: 0.,
             water_impact: 0.,
+            water_drag: Vec3::ZERO,
+            flooded: false,
             elapsed: Duration::ZERO,
         }
     }
@@ -131,6 +135,7 @@ impl Quad {
         let course = course.at_time(timestamp);
         self.elapsed = self.elapsed.saturating_add(STEP);
         let start = self.body.position;
+        let flooded = self.flooded.then_some(self.body.velocity);
         let wind = self.wind.sample(start, timestamp, course);
         let local = self.body.orientation.conjugate() * (self.body.velocity - wind);
         let flight = self.drone.profile();
@@ -169,12 +174,16 @@ impl Quad {
         // origin for the camera, collision geometry and launch points.
         self.body.position += old_offset - self.body.orientation * flight.centre_m;
         self.omega += delta;
-        let contacts = resolve_course(flight, &mut self.body, start, course);
+        let contacts = resolve_course(flight, &mut self.body, start, course, flooded);
         self.solid = contacts.solid;
         self.impact = contacts.impact;
         self.water_impact = contacts.water.unwrap_or(0.);
+        self.water_drag += contacts.drag_ns;
+        self.flooded |= contacts.water.is_some();
         self.crashed |= self.solid.normal_mps >= flight.crash_mps || contacts.water.is_some();
-        if self.crashed && self.impact > 0. {
+        if self.flooded {
+            self.omega *= 0.966;
+        } else if self.crashed && self.impact > 0. {
             self.omega *= 0.9;
         }
     }
@@ -225,6 +234,12 @@ impl Quad {
     /// Highest approach speed along a contact normal during the last tick.
     pub fn impact_mps(&self) -> f32 {
         self.impact
+    }
+
+    /// Tangential impulse transferred to the water since launch, in N·s.
+    /// Use the difference between samples to combine arbitrary tick counts.
+    pub fn water_drag_ns(&self) -> [f32; 3] {
+        self.water_drag.to_array()
     }
 
     /// Relative approach speed along the free-surface normal.

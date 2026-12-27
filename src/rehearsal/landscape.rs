@@ -5,7 +5,6 @@ use crate::camera::{Camera, Pose, Rig};
 use frottle_flight::{Course, Drone};
 use glam::{Quat, Vec3};
 use std::f32::consts::TAU;
-use std::time::Instant;
 use tiny_throttle::world::{Place, View, World, orchard_line};
 
 type Path = fn(f32) -> Vec3;
@@ -106,23 +105,49 @@ impl<'a> Pass<'a> {
         view.time = frame as f32 * dt;
         view
     }
+}
+
+pub(super) struct Take<'a> {
+    pub instance: &'a wgpu::Instance,
+    pub renderer: &'a Renderer,
+    pub world: &'a World,
+    pub target: &'a wgpu::Texture,
+    pub video: bool,
+    pub runs: usize,
+}
+
+impl Take<'_> {
+    pub(super) fn fly(&self, pass: Pass<'_>) -> Result<(), Error> {
+        let mut rig = Rig::default();
+        self.render(pass.name, |frame| {
+            if frame == 0 {
+                rig = Rig::default();
+            }
+            Ok(pass.view(&mut rig, self.world.course(), frame))
+        })
+    }
 
     pub(super) fn render(
-        self,
-        instance: &wgpu::Instance,
-        renderer: &Renderer,
-        world: &World,
-        target: &wgpu::Texture,
-        video: bool,
-        runs: usize,
+        &self,
+        name: &str,
+        mut camera_at: impl FnMut(usize) -> Result<View, Error>,
     ) -> Result<(), Error> {
+        let Self {
+            instance,
+            renderer,
+            world,
+            target,
+            video,
+            runs,
+        } = *self;
         let view = target.create_view(&Default::default());
-        let mut samples = Vec::with_capacity(SAMPLES * runs);
+        let mut bench = frottle_workers::FrameTimings::new(SAMPLES * runs);
         for _ in 0..runs {
-            let mut rig = Rig::default();
-            let mut previous = Instant::now();
             for frame in 0..WARMUP + SAMPLES {
-                let camera = self.view(&mut rig, world.course(), frame);
+                if !video {
+                    bench.release(frame);
+                }
+                let camera = camera_at(frame)?;
                 let mut encoder = renderer.device.create_command_encoder(&Default::default());
                 drop(renderer.draw_view(world, &mut encoder, &view, &camera));
                 renderer.queue.submit([encoder.finish()]);
@@ -130,20 +155,17 @@ impl<'a> Pass<'a> {
                     send_frame(instance, renderer, target)?;
                     continue;
                 }
-                instance.poll_all(true);
-                let now = Instant::now();
-                if frame >= WARMUP {
-                    samples.push(u64::try_from((now - previous).as_nanos())?);
-                }
-                previous = now;
+                bench.finish(frame >= WARMUP, || {
+                    instance.poll_all(true);
+                })?;
             }
         }
         if !video {
-            let path = format!("target/{}-{}-frames.json", world.place().slug(), self.name);
-            frottle_workers::write_samples(&path, &samples)?;
+            let path = format!("target/{}-{}-frames", world.place().slug(), name);
+            bench.save(&path)?;
             println!(
-                "{} scenery frames at {WIDTH}x{HEIGHT}, serial GPU completion. Run cargo lab budget {path}",
-                samples.len()
+                "{} scenery frames at {WIDTH}x{HEIGHT}, serial GPU completion. Run cargo lab budget {path}.json",
+                bench.count()
             );
         }
         Ok(())

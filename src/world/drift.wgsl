@@ -16,7 +16,11 @@ struct Loft {
 // a fold along the midrib and three sections from the stem to its curled tip.
 @vertex
 fn drift(i:Debris,@builtin(vertex_index) v:u32)->Loft{
-    let center=i.center.xyz;
+    var center=i.center.xyz;
+    if i.motion.w==4. && i.motion.y>0. {
+        let m=flight.moorings[u32(i.motion.y)];
+        center=float_point(m,float_rotation(m),center);
+    }
     let size=i.center.w;
     let family=i.motion.w;
     let phase=i.motion.x;
@@ -74,8 +78,12 @@ fn drift(i:Debris,@builtin(vertex_index) v:u32)->Loft{
         let toward=saturate(-dot(eye,flight.sun.xyz));
         let scatter=toward*toward*toward;
         let tilt=i.motion.y;
-        let aspect=select(select(vec2f(1.),vec2f(1.7,0.82),family==2.),
+        var aspect=select(select(vec2f(1.),vec2f(1.7,0.82),family==2.),
                           vec2f(1.26,0.66),family==0.);
+        if family==5. {
+            let squash=i.motion.z*(0.047+0.125*abs(phase));
+            aspect=vec2f(1.+squash,1.-squash);
+        }
         let dir=vec2f(cos(tilt),sin(tilt));
         // Crop the almost transparent outer fifth of the dust in the
         // vertex stage. A close plume now covers 36% fewer fragments.
@@ -107,6 +115,20 @@ fn airborne(i:Loft)->@location(0) vec4f{
         let grain=weather_noise(local*2.64+roll*1.17-age*0.83);
         let edge=1.-smoothstep(0.,0.88,r2+(roll-0.5)*0.26);
         alpha*=edge*edge*(roll*0.74+grain*0.96+0.16);
+    } else if family==5. {
+        let detail=1.-smoothstep(0.17,0.64,footprint);
+        // Air in water. A dark inner band separates the transmitted
+        // centre from a narrow, bright lower arc of reflected sky.
+        let s=uv+vec2f(uv.y*uv.y,uv.x*uv.x)*vec2f(0.072,0.12)*phase;
+        let rr=dot(s,s);
+        let rim=smoothstep(0.43,0.615,rr);
+        let glint=1.-smoothstep(0.022,0.22,length(s-vec2f(-0.26+0.1*phase,0.62)));
+        let arc=smoothstep(0.25,0.81,-s.y+0.14*phase*s.x);
+        let sphere=0.024+(0.055+1.16*arc)*rim+2.6*glint;
+        let rounded=1.-smoothstep(0.68,0.96,rr);
+        let soft=mix(0.46,sphere,detail);
+        color*=mix(0.62,soft,age);
+        alpha*=rounded*mix(0.44,0.16+0.67*smoothstep(0.15,0.53,rr)+glint,age);
     } else if family==3. {
         let side=abs(uv.x);
         let tip=uv.y+0.11;

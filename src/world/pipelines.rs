@@ -224,13 +224,12 @@ pub(super) fn pipeline(
             },
         },
         primitive: wgpu::PrimitiveState {
-            cull_mode: (!matches!(vertex, "ridge" | "meadow" | "sprig") && !spray).then_some(
-                if inside || capture && !screen {
+            cull_mode: (!matches!(vertex, "ridge" | "meadow" | "sprig" | "ocean") && !spray)
+                .then_some(if inside || capture && !screen {
                     wgpu::Face::Front
                 } else {
                     wgpu::Face::Back
-                },
-            ),
+                }),
             ..Default::default()
         },
         // A reduction always covers the entire target at a single depth.

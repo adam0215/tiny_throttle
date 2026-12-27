@@ -31,9 +31,18 @@ impl Renderer {
         format: wgpu::TextureFormat,
         size: [u32; 2],
     ) -> Result<Self, Error> {
+        Self::with_features(adapter, format, size, wgpu::Features::empty())
+    }
+
+    pub(super) fn with_features(
+        adapter: &wgpu::Adapter,
+        format: wgpu::TextureFormat,
+        size: [u32; 2],
+        extra: wgpu::Features,
+    ) -> Result<Self, Error> {
         let (device, queue) =
             pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-                required_features: tiny_throttle::world::optional_features(adapter),
+                required_features: tiny_throttle::world::optional_features(adapter) | extra,
                 ..Default::default()
             }))?;
         let hud = Hud::new(&device, &queue, format)?;
@@ -150,7 +159,7 @@ impl Renderer {
             self.hud
                 .draw_on(&self.queue, &mut pass, session, &self.metrics, self.size);
         } else {
-            let view = session.view(w as f32 / h as f32, world.course(), dt.as_secs_f32());
+            let view = session.view(w as f32 / h as f32, world, dt.as_secs_f32());
             session.note(self.size, || crate::notes::Scene::flight(&view));
             if let Some(mut pass) = self.draw_view(world, &mut encoder, target, &view) {
                 self.hud
@@ -472,7 +481,7 @@ pub(super) fn play(test: bool) -> Result<(), Error> {
                 s.profile().precision,
             );
         }
-        if !session.update(dt, buttons, pad.map(|p| p.axes), world.course()) {
+        if !session.update(dt, buttons, pad.map(|p| p.axes), &*world) {
             break;
         }
         if measure {

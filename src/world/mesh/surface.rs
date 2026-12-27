@@ -379,6 +379,11 @@ impl Surface {
                 .rows
                 .map(|[a, b, c, _]| (a.abs() + b.abs() + c.abs()) * 0.5),
         );
+        let half = if id & !Instance::ID != 0 {
+            half + super::mooring::SWEEP_M
+        } else {
+            half
+        };
         let bounds = Bounds::new(
             (self.center - half).to_array(),
             (self.center + half).to_array(),

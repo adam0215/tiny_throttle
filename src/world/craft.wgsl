@@ -254,8 +254,12 @@ fn in_flight(s:Surface,blended:bool)->vec4f {
     let metallic=select(f32(metal),flight.texture.x,swatch);
     let coat=select(0.,0.74,kind==1. || clear || prop || optic || smoke || poly);
     let sun=static_shadow(s.point,n,softness());
-    let rgb=shade(s.point,n,v,linear_rgb(base),rough,metallic,coat,
+    var rgb=shade(s.point,n,v,linear_rgb(base),rough,metallic,coat,
                   select(0.,0.65,kind==9.),bounce(s.point,n)+electric(s.point),sun);
+    if flight.immersion.x>0. {
+        let incident=exp(-vec3f(1.38,0.72,0.56)*max(0.,mean_level()-s.point.z));
+        rgb=water_path_light(rgb*incident,-v,distance(flight.eye_showcase.xyz,s.point));
+    }
     if blended && clear {
         let film=fresnel(dot(v,n),vec3f(0.12)).x;
         return vec4f(rgb+flight.ambient.rgb*vec3f(0.02,0.06,0.13),min(0.85,film+0.33*length(rgb)));

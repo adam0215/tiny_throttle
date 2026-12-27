@@ -1,4 +1,9 @@
 // Palette values are display-referred. Convert once when writing an sRGB attachment.
+struct Mooring {
+    pivot:vec4f,
+    tilt:vec4f,
+}
+
 struct Flight {
     vp: mat4x4f,
     rays: mat4x4f,
@@ -6,7 +11,8 @@ struct Flight {
     light: mat4x4f,
     shadow_scale: vec4f,
     receiver: vec4f,
-    splash: array<vec4f,3>,
+    splash: array<vec4f,4>,
+    rebound: array<vec4f,2>,
     eye_showcase: vec4f,
     sun: vec4f,
     phase: vec4f,
@@ -33,6 +39,11 @@ struct Flight {
     wind:vec4f,
     ambient:vec4f, // diffuse colour and lamp power
     solar:vec4f,   // true sun direction and night weight
+    wake:vec4f,
+    immersion:vec4f,
+    discs:array<vec4f,4>,
+    moorings:array<Mooring,32>,
+    lattice:array<vec4f,97>,
 }
 
 @group(0) @binding(0) var<uniform> flight: Flight;
@@ -72,8 +83,31 @@ struct Instance {
 
 }
 
+// Shortest rotation from the vertical to the fitted waterplane normal.
+// Using the surveyed centre as pivot keeps disjoint swatches watertight.
+fn float_rotation(m:Mooring)->mat3x3f{
+    let n=normalize(vec3f(-m.tilt.xy,1.));
+    let a=n.xy/(1.+n.z);
+    return mat3x3f(vec3f(vec2f(1.,0.)-a*n.x,-n.x),vec3f(vec2f(0.,1.)-a*n.y,-n.y),n);
+}
+
+fn float_point(m:Mooring,r:mat3x3f,p:vec3f)->vec3f{
+    return m.pivot.xyz+r*(p-vec3f(m.pivot.xy,0.));
+}
+
 fn transform(i: Instance) -> mat4x3f {
-    return transpose(mat3x4f(i.x,i.y,i.z));
+    let model=transpose(mat3x4f(i.x,i.y,i.z));
+    let slot=(i.id>>24u)&31u;
+    if place_id()!=3. || slot==0u {return model;}
+    let m=flight.moorings[slot];
+    if m.pivot.w==0. {return model;}
+    let r=float_rotation(m);
+    if (i.id&0x20000000u)!=0u {
+        let stem=model[3]-0.5*model[2];
+        let d=float_point(m,r,stem)-stem;
+        return mat4x3f(model[0],model[1],model[2]-d,model[3]+0.5*d);
+    }
+    return mat4x3f(r*model[0],r*model[1],r*model[2],float_point(m,r,model[3]));
 }
 
 fn edge_width(size:vec3f, tag:f32) -> f32 {
@@ -308,6 +342,7 @@ fn mist(color:vec3f,ray:vec3f,d:f32,pixel:vec2f)->vec3f{
     if regional_scene() {
         // Studio material swatches have no scene-light volume.
         if choices().x==1u {return color;}
+        if flight.immersion.x>0. {return water_path_light(color,ray,d);}
         var radiance=color;
         if place_id()==4. {radiance*=garden_exposure(flight.eye_showcase.xyz+ray*d);}
         let layer=air_at(pixel*flight.atmosphere.xy,d);
@@ -650,6 +685,7 @@ fn landscape(i:Background) -> @location(0) vec4f {
     let dy=dpdy(p);
     let aa=max(sqrt(dx*dx+dy*dy),vec2f(0.00001));
     if choices().x==1u {return display(mix(vec3f(0.16,0.19,0.23),vec3f(0.48,0.54,0.62),0.5+0.5*ray.z));}
+    if flight.immersion.x>0. {return output_light(below_horizon(ray));}
     if ray.z>=0. {
         let sky=textureSampleLevel(dome,linear_filter,ray,0.).rgb;
         let delta=length(ray-flight.sun.xyz);

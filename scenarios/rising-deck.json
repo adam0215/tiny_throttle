@@ -1,0 +1,20 @@
+{
+  "name": "a-rising-deck-meets-stationary-skids-during-the-tick",
+  "quad": {},
+  "water": {
+    "level_m": 0, "depth_m": 2, "amplitude": 0,
+    "response": [128, 208, 128, 208]
+  },
+  "fixtures": [
+    {"shape": "box", "center_m": [0, 0, 0.25], "size_m": [1, 0.8, 0.5], "floating": true}
+  ],
+  "position_m": [0, 0, 0.54515],
+  "segments": [
+    {
+      "ticks": 1, "throttle": 0,
+      "expect": {"crashed": false, "water_impact_mps": 0, "peak_impact_mps": 0.109,
+                 "velocity_mps": [0, 0, 0.0895],
+                 "position_m": [0, 0, 0.54528], "tolerance": 0.0004}
+    }
+  ]
+}

@@ -17,6 +17,7 @@ pub mod passes {
     pub const OMIT_FLOOR: u8 = 16;
     pub const OMIT_POST: u8 = 32;
     pub const OMIT_DRIFT: u8 = 64;
+    pub const OMIT_WAKE: u8 = 128;
 }
 
 struct Frame {
@@ -63,7 +64,14 @@ impl World {
         target: &wgpu::TextureView,
         view: &View,
     ) -> Option<wgpu::RenderPass<'a>> {
-        self.render(queue, encoder, target, view, None, |_| {})
+        self.render(
+            queue,
+            encoder,
+            target,
+            view,
+            None,
+            None::<fn(&mut wgpu::CommandEncoder)>,
+        )
     }
 
     /// The host can start the GPU on the maps while the CPU collects the
@@ -76,7 +84,7 @@ impl World {
         view: &View,
         submit_maps: impl FnOnce(&mut wgpu::CommandEncoder),
     ) -> Option<wgpu::RenderPass<'a>> {
-        self.render(queue, encoder, target, view, None, submit_maps)
+        self.render(queue, encoder, target, view, None, Some(submit_maps))
     }
 
     /// The inspector owns the rotor angle and reserves part of the window for Rune.
@@ -95,7 +103,7 @@ impl World {
             target,
             view,
             Some((phase, viewport)),
-            |_| {},
+            None::<fn(&mut wgpu::CommandEncoder)>,
         ));
     }
 
@@ -169,6 +177,10 @@ impl World {
                 .extend(if studio { 2. } else { f32::from(view.showcase) })
                 .to_array(),
             phase,
+            moorings: self
+                .maps
+                .scene
+                .floating_poses(self.course().water, view.time),
             location: [
                 self.lighting.location[0],
                 view.time,
@@ -187,7 +199,7 @@ impl World {
             wind: jet.uniform(view.wind),
             splash: view
                 .splash
-                .map_or([[0.; 4]; 3], |hit| hit.parameters(view.time)),
+                .map_or([[0.; 4]; 4], |hit| hit.parameters(view.time)),
             ..self.lighting
         };
         Frame {
@@ -205,13 +217,13 @@ impl World {
         target: &wgpu::TextureView,
         view: &View,
         preview: Option<(f32, [f32; 2])>,
-        submit_maps: impl FnOnce(&mut wgpu::CommandEncoder),
+        submit_maps: Option<impl FnOnce(&mut wgpu::CommandEncoder)>,
     ) -> Option<wgpu::RenderPass<'a>> {
         let mut frustum = view.frustum();
         frustum.extend_detail(self.detail_scale);
         frustum.set_full_detail(self.full_detail);
         let Frame {
-            uniforms,
+            mut uniforms,
             jet,
             water_weight,
             reflect_aircraft,
@@ -225,6 +237,19 @@ impl World {
         if view.showcase {
             self.cast_key(encoder, view.drone);
         }
+        if scenery
+            && landscape
+            && let Some(water) = &self.maps.water
+        {
+            let course = self.course();
+            uniforms.discs = jet.rings(view, course, uniforms.water[0]);
+            if self.profile_mask & passes::OMIT_WAKE == 0 {
+                water.disturb(queue, view, jet, course, &mut uniforms);
+            }
+        }
+        if scenery && landscape && self.site.place == Place::Skaret && water_weight >= 0. {
+            uniforms.lattice = super::water::Lattice::around(view.eye, uniforms.water[0]);
+        }
         queue.write_buffer(&self.maps.uniform, 0, bytemuck::bytes_of(&uniforms));
         if !view.showcase && aircraft {
             let mut shadows = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -237,17 +262,21 @@ impl World {
             shadows.set_bind_group(0, &self.caster, &[]);
             craft.draw_silhouette(&mut shadows, 0);
         }
+        let submit_maps = submit_maps
+            .filter(|_| scenery && self.maps.haze.is_some() && self.profile_mask == passes::FULL);
+        let mut integrated = false;
         if !view.showcase
             && self.settings.mode != 1
             && self.profile_mask & passes::SCENERY != 0
             && let Some(haze) = &self.maps.haze
         {
-            haze.render(encoder);
+            integrated = haze.render(encoder, &uniforms, submit_maps.is_some());
         }
         if scenery
             && landscape
             && self.settings.reflection != 0
             && self.settings.water_quality >= 2
+            && uniforms.immersion[0] == 0.
             && let Some(water) = &self.maps.water
         {
             water.reflect(
@@ -262,8 +291,10 @@ impl World {
 
         // Let Metal integrate the air volume while the CPU encodes the
         // main pass. A shadow alone is too little work for a second submit.
-        if scenery && self.maps.haze.is_some() && self.profile_mask == passes::FULL {
-            submit_maps(encoder);
+        if (integrated || water_weight > 0.)
+            && let Some(submit) = submit_maps
+        {
+            submit(encoder);
         }
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("Opaque scene"),
@@ -323,7 +354,7 @@ impl World {
             {
                 pass.set_pipeline(&self.ocean);
                 pass.set_bind_group(0, &self.data, &[]);
-                water.ocean(&mut pass, view.eye);
+                water.ocean(&mut pass, view.eye, &frustum, &uniforms.lattice);
             }
         }
         let glass = foliage_or_glass.and_then(|tail| {
@@ -358,10 +389,16 @@ impl World {
                 craft.draw_flight(&mut pass, &self.aircraft, view.fpv);
             }
         }
-        if scenery && uniforms.splash[1][3] > 0. && uniforms.splash[0][3] < 0.93 {
+        let submerged = uniforms.immersion[0] > 0.;
+        if scenery && !submerged && uniforms.splash[1][3] > 0. && uniforms.splash[0][3] < 0.93 {
             pass.set_pipeline(&self.spray);
             pass.set_bind_group(0, &self.data, &[]);
-            pass.draw(0..6, 0..96);
+            let count = if uniforms.rebound[1][3] > 0. {
+                super::spray::INSTANCES + super::spray::COLUMN
+            } else {
+                super::spray::INSTANCES
+            };
+            pass.draw(0..6, 0..count);
         }
         if scenery && geometry && self.profile_mask & passes::OMIT_DRIFT == 0 {
             self.drift.draw(
@@ -370,7 +407,15 @@ impl World {
                 &self.data,
                 view,
                 jet,
-                (self.site.place, self.course()),
+                (
+                    &self.site,
+                    self.course(),
+                    self.maps
+                        .water
+                        .as_ref()
+                        .filter(|_| landscape && (water_weight >= 0. || submerged))
+                        .map(|w| (w, submerged)),
+                ),
             );
         }
         if let Some(range) = glass {

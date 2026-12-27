@@ -1,0 +1,529 @@
+<!doctype html>
+<html lang="sv">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Skäret · Tiny Throttle</title>
+<meta name="color-scheme" content="dark">
+<style>
+:root{--surface:#14191c;--paper:#f2eee5;--dim:#a3b0b3;--line:#354044;--water:#96d6cf;--late:#ff9878;--bg:#0e1316;font:16px/1.53 -apple-system,BlinkMacSystemFont,"Helvetica Neue",Arial,sans-serif;font-variant-numeric:tabular-nums;color:var(--paper);background:var(--bg)}
+*{box-sizing:border-box}
+body,h1,h2,h3,p,ol,figure{margin:0}
+main,body>header,footer{max-width:1670px;margin:auto;padding:0 clamp(16px,3.8vw,72px)}
+body>header,footer,.row,.controls,.modes,.cap,.chapter,.speed,.flags{display:flex;align-items:center}
+body>header,footer,.row,.cap{justify-content:space-between}
+body>header{height:clamp(84px,11vh,124px);gap:1.6rem}
+.brand{font-size:.84rem;font-weight:650;letter-spacing:-.02em;display:inline-flex;align-items:center;gap:.62rem}
+.brand svg{height:22px;width:26px;color:var(--water)}
+h1{font:500 clamp(31px,3.1vw,48px)/1.05 Georgia,serif;letter-spacing:-.043em}
+.title{display:flex;align-items:baseline;gap:1em}
+.title small,.dim,.caption,.sub,.meta,footer{color:var(--dim)}
+.title small{font-size:clamp(14px,1.25vw,19px);letter-spacing:-.01em}
+a{color:inherit;text-decoration:none}
+button{color:inherit;cursor:pointer;background:none;font:inherit;border:0;padding:0;text-align:inherit;border-radius:4px}
+a:hover,button:hover{color:var(--water)}
+button:focus-visible,input:focus-visible,a:focus-visible{outline:2px solid var(--water);outline-offset:3px}
+a.link{border-bottom:1px solid #80939072;padding-bottom:2px}
+nav,.nav{display:flex;align-items:center;gap:clamp(14px,2.1vw,34px);font-size:.87rem}
+.frame{display:grid;grid-template-columns:minmax(0,1fr) clamp(238px,21vw,330px);gap:clamp(20px,2.4vw,36px);align-items:start}
+.stage,.picture{position:relative;background:black;border-radius:9px;overflow:hidden}
+.picture{width:100%;aspect-ratio:16/9;border-bottom-left-radius:0;border-bottom-right-radius:0}
+video,.wipe{position:absolute;inset:0;width:100%;height:100%;object-fit:contain}
+video{display:block}
+#scene{cursor:pointer}
+[hidden]{display:none!important}
+.wipe{--split:50%;pointer-events:none}
+.wipe video{clip-path:inset(0 calc(100% - var(--split)) 0 0)}
+#wipeinput{appearance:none;pointer-events:auto;background:transparent;outline-offset:-3px;position:absolute;inset:0;width:100%;height:100%;margin:0;cursor:ew-resize}
+#wipeinput::-webkit-slider-thumb{-webkit-appearance:none;height:40px;width:1px}
+#wipeinput::-moz-range-thumb{width:1px;height:1px;background:transparent;border:0}
+.wipe::after{content:"";position:absolute;top:0;bottom:0;left:var(--split);background:var(--paper);width:1.5px;pointer-events:none}
+.wipe b{position:absolute;top:1em;left:1.2em;background:#0d1416cb;padding:.4em .8em;border-radius:3px;font-size:.81rem;font-weight:500;pointer-events:none}
+.wipe b+b{left:auto;right:1.2em}
+.wipe i{position:absolute;top:50%;left:var(--split);transform:translate(-50%,-50%);background:var(--paper);color:var(--bg);height:34px;width:34px;display:grid;place-items:center;z-index:1;border-radius:50%;font:21px/1 sans-serif;pointer-events:none}
+.controls{padding:9px 16px;gap:15px;height:50px;background:#1a2226}
+.controls svg,.compare svg{width:18px;height:18px;display:block}
+.controls button{display:grid;place-items:center;min-height:32px;min-width:24px}
+.controls .time{font:12px/1 ui-monospace,SFMono-Regular,Consolas,monospace;white-space:nowrap;letter-spacing:.02em}
+.controls .time span{color:var(--dim)}
+.controls input{min-width:44px;width:100%;margin:0;cursor:pointer;accent-color:var(--water);appearance:none;height:4px;border-radius:6px;background:linear-gradient(to right,var(--water) var(--progress,0%),#4d5b5e var(--progress,0%))}
+.controls input::-webkit-slider-thumb{-webkit-appearance:none;width:12px;height:12px;background:var(--paper);border-radius:50%}
+.speed{gap:7px;color:var(--dim)}
+.speed button{font-size:.79rem;min-width:34px}
+button[aria-pressed=true],button[aria-current=true],.hit{color:var(--water)}
+.stage:fullscreen{display:flex;flex-direction:column;justify-content:center}
+.stage:fullscreen .picture{flex:1}
+.stage:fullscreen .controls{background:#0d1012}
+.chapter{border-top:1px solid var(--line);width:100%;padding:clamp(7px,.92vh,13px) 0;border-radius:0;gap:13px;font-size:clamp(.93rem,1.03vw,1.08rem);letter-spacing:-.02em}
+.chapter:last-child{border-bottom:1px solid var(--line)}
+.chapter img{width:clamp(60px,5.25vw,88px);aspect-ratio:16/10;object-fit:cover;border-radius:4px;flex-shrink:0;opacity:.72}
+.chapter:not([aria-current=true]):hover img,.chapter[aria-current=true] img{opacity:1}
+.chapter em{font-size:.7rem;font-style:normal;color:var(--dim);display:block;text-align:left;letter-spacing:0;margin-bottom:1px}
+.chapter strong{font-weight:550;display:block}
+.chapter[aria-current=true] em{color:inherit}
+.chapter[aria-current=true]::after{content:"";height:6px;width:6px;background:currentColor;border-radius:50%;margin-left:auto;margin-right:2px}
+.caption{margin-top:19px;max-width:75ch;font-size:.98rem}
+h2{font:500 clamp(27px,2.2vw,36px)/1.2 Georgia,serif;letter-spacing:-.035em;color:var(--paper)}
+.cap{gap:12px;margin:6px 0 9px}
+.cap .id{color:var(--water);font-size:.78rem}
+.compare{display:inline-flex;gap:6px;align-items:center;color:var(--paper);padding:7px 10px;border:1px solid var(--line);font-size:.82rem}
+.flags{flex-wrap:wrap;gap:11px 20px;margin-top:12px;color:var(--paper)}
+.flags button{font-size:.84rem;white-space:nowrap}
+.flags span{font:11.5px/1.35 ui-monospace,SFMono-Regular,monospace;margin-right:5px;color:var(--water)}
+.stage~p{margin-top:10px}
+#numbers{border-top:1px solid var(--line);margin-top:52px;padding-top:35px}
+#numbers>header{display:flex;align-items:baseline;justify-content:space-between;gap:14px;flex-wrap:wrap}
+.meta{font-size:.83rem}
+.modes{gap:24px;margin-top:18px;border-bottom:1px solid var(--line);overflow:auto}
+.modes button{padding:11px 0;white-space:nowrap;color:var(--dim);border-bottom:2px solid transparent;border-radius:0;font-size:.92rem}
+.modes button[aria-pressed=true]{color:var(--paper);border-color:var(--water)}
+.sub{font-size:.95rem;max-width:85ch;margin:16px 0}
+.stat{display:grid;grid-template-columns:auto auto minmax(0,1fr);gap:5vw;padding:16px 0 6px}
+.stat label{color:var(--dim);font-size:.84rem;display:block;margin-bottom:6px}
+.stat b{font-size:clamp(23px,2.4vw,34px);font-weight:430;white-space:nowrap;letter-spacing:-.045em;line-height:1}
+.stat small{font-size:.8rem;margin-left:.4em;color:var(--dim)}
+.stat .bad b,.bad{color:var(--late)}
+.stat .good b,.good{color:var(--water)}
+.chart-head{gap:16px;font-size:.88rem;margin:27px 0 10px;display:flex;align-items:baseline;flex-wrap:wrap}
+.chart-head strong{font-size:1.02rem;letter-spacing:-.022em;font-weight:570}
+.chart-head a{margin-left:auto}
+#point{font-size:.87rem;font-weight:550;color:var(--water);display:flex;align-items:center;gap:6px;min-height:32px}
+#point:hover{text-decoration:underline}
+.plot{position:relative}
+canvas{display:block;width:100%;height:192px;cursor:crosshair;outline:none}
+#tip{position:absolute;background:var(--paper);font:12px/1.5 ui-monospace,SFMono-Regular,monospace;color:#13181a;padding:6px 10px;border-radius:5px;top:0;pointer-events:none;box-shadow:0 2px 6px #0005}
+.overflow{overflow:auto}
+table{width:100%;min-width:678px;font-size:.9rem;white-space:nowrap;border-collapse:collapse;text-align:right}
+td,th{padding:10px 12px;border-bottom:1px solid #30393d}
+th{font-size:.8rem;color:var(--dim);font-weight:450}
+td:first-child,th:first-child{text-align:left;padding-left:9px}
+td:last-child,th:last-child{padding-right:10px}
+tr[data-selected=true]{background:#182529;color:var(--water)}
+tbody tr:hover{background:#192124}
+tbody tr{cursor:pointer}
+tbody td:first-child button{width:100%}
+details{border-bottom:1px solid var(--line);padding:20px 0;font-size:.93rem}
+summary{cursor:pointer}
+details p{max-width:85ch;color:var(--dim);margin-top:12px}
+footer{padding-block:27px 40px;font-size:.84rem;gap:12px}
+code{font: .85em ui-monospace,Menlo,monospace;white-space:normal;color:#e6e5df}
+@media(min-width:1350px){.frame{grid-template-columns:minmax(0,1fr) min(23vw,333px)}}
+@media(max-width:1040px){
+  .frame{grid-template-columns:100%;gap:21px}
+  .chapters{display:flex;overflow:auto;gap:14px;padding-bottom:10px}
+  .chapter,.chapter:last-child{position:relative;min-width:137px;width:137px;border:0;display:block;padding:0}
+  .chapter img{width:100%;aspect-ratio:16/9}
+  .chapter em,.chapter[aria-current=true]::after{display:none}
+  .chapter strong{font-size:.86rem;margin-top:4px}
+  .caption{margin-top:14px;max-width:none}
+  #numbers{margin-top:22px}
+}
+@media(max-width:680px){
+  body>header{height:74px;gap:8px}.brand,.title small{display:none}
+  .nav{font-size:.80rem;gap:12px}.controls{height:45px;padding:8px;gap:9px}
+  .controls .time{font-size:11px}.controls .time span{display:none}
+  .speed{gap:0}.speed button{min-width:31px}.flags{gap:6px 16px}
+  .stat{gap:15px;display:flex;flex-wrap:wrap;justify-content:space-between}
+  .stat label{font-size:.75rem}.modes{flex-wrap:wrap;gap:0 16px}.modes button{font-size:.84rem}
+  footer{flex-direction:column;align-items:flex-start}.chart-head{gap:8px}
+  footer .nav{font-size:.8rem}.caption p{font-size:.92rem}
+}
+@media(max-width:355px){h1{font-size:27px}.controls{gap:6px}.speed button:first-child{display:none}.nav{font-size:.76rem;gap:8px}}
+</style>
+</head>
+<body>
+<header>
+  <div class="title"><h1>Skäret</h1><small>Vatten och rök</small></div>
+  <div class="nav">
+    <span class="brand"><svg viewBox="0 0 32 26" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M1 7q4-5 8 0t8 0t8 0t7 0M1 13q4-5 8 0t8 0t8 0t7 0M1 19q4-5 8 0t8 0t8 0t7 0"/></svg>Tiny Throttle</span>
+    <!--LIGHT-->
+    <a class="link" href="#numbers">Mätningar</a>
+    <a class="link" href="Skaret.mp4">Hela filmen ↗</a>
+  </div>
+</header>
+<main>
+<section class="frame" id="film" aria-label="Tio försök i Skäret">
+  <article>
+    <div class="stage" id="stage">
+      <div class="picture">
+        <video id="scene" controls preload="auto" muted playsinline poster="rotor.jpg" src="Skaret.mp4" aria-label="Tiny Throttle i Skäret"></video>
+        <div class="wipe" id="wipe" hidden>
+          <video id="ref" muted preload="metadata" playsinline src="Utan-dronare.mp4" aria-label="Samma rök utan drönare"></video>
+          <b id="beforeLabel">Utan drönare</b><b id="afterLabel">Med drönare</b><i aria-hidden="true">↔</i>
+          <input type="range" min="0" max="100" value="50" id="wipeinput" aria-label="Gräns mellan bilderna">
+        </div>
+      </div>
+      <div class="controls">
+        <button id="play" aria-label="Spela" title="Spela eller pausa (mellanslag)"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path id="playpath" d="M6 3L21 12L6 21Z"/></svg></button>
+        <div class="time"><output id="elapsed">0,00</output><span> / 11 s</span></div>
+        <input id="seek" type="range" min="0" max="659" step="1" value="0" aria-label="Bild i försöket">
+        <button id="loop" aria-pressed="false" aria-label="Upprepa försöket" title="Upprepa försöket"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 11V9a4 4 0 0 1 4-4H20m-3.5-3.5L20 5l-3.5 3.5M21.5 13v2a4 4 0 0 1-4 4H4m3.5 3.5L4 19l3.5-3.5"/></svg></button>
+        <div class="speed" role="group" aria-label="Hastighet">
+          <button data-speed=".25" aria-pressed="false">¼×</button>
+          <button data-speed=".5" aria-pressed="false">½×</button>
+          <button data-speed="1" aria-pressed="true">1×</button>
+        </div>
+        <button id="full" aria-label="Helskärm" title="Helskärm"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M3 9V3h6m6 0h6v6m0 6v6h-6m-6 0H3v-6"/></svg></button>
+      </div>
+    </div>
+    <div class="caption">
+      <div class="cap">
+        <h2 id="heading">Rotorvinden</h2>
+        <button id="compare" class="compare" hidden aria-pressed="false"><svg viewBox="0 0 22 22" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M2 4H20V18H2Z M11 1V21 M6 8L4 11 6 14 M16 8L18 11 16 14"/></svg><span>Jämför</span></button>
+        <span class="id">1080p &nbsp;·&nbsp; 60 bilder/s</span>
+      </div>
+      <p id="description"></p>
+      <div class="flags" id="marks" aria-label="Hoppa till bild"></div>
+    </div>
+  </article>
+  <div id="chapters" class="chapters" role="navigation" aria-label="Försök"></div>
+</section>
+<section id="numbers">
+  <header>
+    <h2>Bildtider på den här datorn</h2>
+    <p class="meta">/*CHIP*/ &nbsp;·&nbsp; Metal &nbsp;·&nbsp; 2 560 × 1 440 &nbsp;·&nbsp; 4× MSAA</p>
+  </header>
+  <div class="modes" id="modes" role="group" aria-label="Mätmetod"></div>
+  <p class="sub" id="method"></p>
+  <div class="stat" id="stats"></div>
+  <div class="chart-head"><strong id="graphname"></strong><span id="graphunits" class="dim"></span><button type="button" id="point" hidden></button><a class="link" id="raw" href="#" download>Rådata ↗</a></div>
+  <div class="plot">
+    <canvas id="chart" role="img" aria-label="Bildtid för varje mätt bild i vald körning"></canvas>
+    <div id="tip" hidden></div>
+  </div>
+  <div class="overflow"><table aria-label="Vätskeprovens bildtider"><thead id="labels"></thead><tbody id="results"></tbody></table></div>
+  <details>
+    <summary>Så läser du mätningen</summary>
+    <p>60 bilder/s ger 1 000/60 ≈ 16,67 ms per bild. Alla värden över den exakta gränsen räknas. Varje varv börjar med 60 uppvärmningsbilder och ger sedan 600 mätvärden. Den vita streckade linjen visar tidsgränsen. Orange markeringar visar enskilda överskridanden.</p>
+    <p>P95 är tiden som 95 procent av bilderna ryms inom. Lägsta takt över 60 bilder är den långsammaste följden av 60 bilder i ett varv. Den kan vara hög även om enstaka bilder kom för sent. Spelets ordinarie kontroll kräver fortfarande 70 bilder/s i snitt och vid P95.</p>
+    <p>Flygvarvet innehåller styrning, flygfysik och instrument. De andra proven har regisserade kameror. Mätningarna använder releaseversionen med färdiga GPU-bilder utan fönster. Fördröjning i handkontroll, skärm och videokodning ligger utanför mätningen.</p>
+    <p>Filmen har 1 920 × 1 080 pixlar och är inspelad bild för bild med en fast klocka. Uppspelningen visar rörelsen i simuleringen. Grafen visar separata mätningar med högre upplösning. I de filmade försöken kan du välja en punkt i grafen för att se motsvarande ögonblick. Första mätpunkten infaller vid 1,00 s.</p>
+    <p><a id="sheet" class="link" href="#">Alla kameror som CSV ↗</a></p>
+  </details>
+  <details>
+    <summary>Vad som simuleras</summary>
+    <p id="previousNote" hidden>I scenerna med jämförelse visar vänster sida den tidigare versionen med samma kamerarörelse och varvtal. I rökprovet är vänstersidan en kontroll utan drönare.</p>
+    <p>Sex vågtåg möter ett förberäknat svar från skär, bryggor och skrov. En rörlig ruta på 6 × 6 m beräknar de korta vågorna 60 gånger per sekund. Rotorkraft, fallande droppar och skrovets rörelse matar tillbaka energi i vattnet. Skummet följer strömmen, bryts upp i bubblor och avtar.</p>
+    <p>I vågproven vid bojen, pålen och snipan driver två virtuella vågmaskiner vattnet. Vid nedslagen beräknar spelets flygfysik rörelsen både i luften och under ytan. Vi räknar med att en vattenfylld drönare har negativ flytkraft. Vattenmotståndet bromsar fallet.</p>
+    <p>En höjd per punkt innebär att en överhängande vågkam behöver approximeras med skum och stänk. Båtarna är förtöjda. Röken använder samma flödeskärna i ett vertikalt snitt och rörliga partiklar i djupled. Både drönarens kropp och rotorerna sätter luften i rörelse.</p>
+    <p><a class="link" href="../../../src/world/water/README.md">Metod, kontrollförsök och källor ↗</a></p>
+  </details>
+</section>
+</main>
+<footer><span>Tiny Throttle &nbsp; / &nbsp; Skäret</span><div class="nav"><a class="link" href="Utan-dronare.mp4">Rök utan drönare ↗</a><a href="#film">Till filmen ↑</a></div></footer>
+<script>
+"use strict";
+const takes=/*CHAPTERS*/;
+const routeNames=/*NAMES*/;
+const tests=/*RUNS*/;
+const previous=/*BEFORE*/;
+const $=id=>document.getElementById(id);
+const scene=$("scene"), ref=$("ref"), seek=$("seek");
+const number=(x,n=1)=>Number(x).toLocaleString("sv-SE",{minimumFractionDigits:n,maximumFractionDigits:n});
+const clock=sec=>number(sec,2);
+$("previousNote").hidden=Object.keys(previous).length===0;
+let current=-1, repeat=false, compare=false, editing=false, resume=false, selected="flight", metric=0;
+let joining=false;
+const pressed=(button,yes)=>button.setAttribute("aria-pressed",String(yes));
+const button=(txt,fn)=>{const b=document.createElement("button");b.textContent=txt;b.onclick=fn;return b};
+const clamp=(v,lo,hi)=>Math.max(lo,Math.min(v,hi));
+function jump(index,local=0,play=true) {
+  joining=false;
+  change(index,true);
+  scene.removeAttribute("poster");
+  scene.currentTime=11*index+clamp(local,0,659/60);
+  if(play) scene.play().catch(()=>{});
+  else scene.pause();
+  refresh();
+}
+function align(force=false) {
+  if(!compare||!ref.readyState)return;
+  const t=(previous[takes[current][0]]||0)+clamp(scene.currentTime-current*11,0,659/60);
+  const offset=t-ref.currentTime;
+  if(scene.paused){
+    ref.pause();
+    if(Math.abs(offset)>.001){
+      if(!ref.seeking||force)ref.currentTime=t;
+    }else if(joining&&!ref.seeking&&ref.readyState>=2){
+      joining=false;
+      ref.playbackRate=scene.playbackRate;
+      ref.play().catch(()=>{});
+      scene.play().catch(()=>{});
+    }
+    return;
+  }
+  // A seek can take longer than the drift it corrects. Nudge the
+  // playback speed so the reference has time to decode its next frame.
+  if(!ref.seeking){
+    const jumpNeeded=Math.abs(offset)>(force ? .08 : .32);
+    if(jumpNeeded)ref.currentTime=t;
+    const base=scene.playbackRate;
+    const speed=base+(jumpNeeded||Math.abs(offset)<.004?0:clamp(4*offset,-.16,.16));
+    if(Math.abs(speed-ref.playbackRate)>.006)ref.playbackRate=speed;
+  }
+  if(ref.paused)ref.play().catch(()=>{});
+}
+function comparison(on) {
+  // The cover is a frame from the hover. Match both films to that
+  // instant if the first action is to drag the comparison handle.
+  if(on&&scene.hasAttribute("poster"))jump(current,takes[current][3],false);
+  // Give the second decoder a stationary target while it opens a
+  // chapter, then release both clocks together on the matching frame.
+  const resumeMain=joining&&!on;
+  joining=on&&!scene.paused;
+  if(joining)scene.pause();
+  compare=on;
+  $("wipe").hidden=!compare;
+  pressed($("compare"),compare);
+  $("compare").querySelector("span").textContent=compare?"En bild":"Jämför";
+  if(on){
+    const smoke=takes[current][0]==="smoke";
+    const source=smoke?"Utan-dronare.mp4":"Tidigare.mp4";
+    $("beforeLabel").textContent=smoke?"Utan drönare":"Tidigare";
+    $("afterLabel").textContent=smoke?"Med drönare":"Nu";
+    ref.setAttribute("aria-label",smoke?"Samma rök utan drönare":"Samma kamera i den tidigare versionen");
+    if(ref.getAttribute("src")!==source){
+      ref.src=source;
+      ref.preload="auto";
+      ref.load();
+    }
+    ref.playbackRate=scene.playbackRate;
+    align(true);
+  }else{
+    ref.pause();
+    if(resumeMain)scene.play().catch(()=>{});
+  }
+}
+function change(i,active=false) {
+  if(i===current&&!active)return;
+  if(i!==current&&compare)comparison(false);
+  current=i;
+  const [key,title,tag,_,description,points]=takes[i];
+  $("heading").textContent=title;
+  $("description").textContent=description;
+  const available=key==="smoke"||Object.hasOwn(previous,key);
+  $("compare").hidden=!available;
+  document.querySelector(".cap .id").hidden=available;
+  Array.from($("chapters").children).forEach((el,k)=>el.setAttribute("aria-current",String(k===i)));
+  $("marks").replaceChildren(...points.map(([sec,txt])=>{
+    const b=button("",()=>jump(i,Math.floor(sec*60)/60+.003,false));
+    b.innerHTML="<span>"+clock(sec)+"</span>"+txt;
+    return b;
+  }));
+  if(active&&tests[metric]?.runs[key])selectRun(key);
+}
+function refresh() {
+  const pos=scene.currentTime;
+  const i=clamp(Math.floor(pos/11),0,takes.length-1);
+  if(current>=0&&i!==current&&(repeat||compare)&&!editing) {
+    scene.currentTime=current*11;
+    align(true);
+    return;
+  }
+  if(i!==current&&!editing)change(i);
+  if(!editing){
+    let frame=clamp(Math.floor((pos-11*current)*60+.001),0,659);
+    seek.value=String(frame);
+    seek.style.setProperty("--progress",frame/659*100+"%");
+    $("elapsed").textContent=clock(frame/60);
+  }
+  align();
+}
+function toggle(){joining=false;if(scene.paused){scene.play().catch(()=>{})}else{scene.pause()}}
+function state(){
+  if(!scene.paused)scene.removeAttribute("poster");
+  $("playpath").setAttribute("d",scene.paused?"M6 3L21 12L6 21Z":"M5 4H10V20H5Z M14 4H19V20H14Z");
+  $("play").setAttribute("aria-label",scene.paused?"Spela":"Pausa");
+  align(true);
+}
+function step(n){
+  scene.pause();
+  let time=Math.floor(scene.currentTime*60+.001)+n;
+  jump(current,clamp(time-current*660,0,659)/60+.002,false);
+}
+takes.forEach(([key,title,tag],i)=>{
+  const b=button("",()=>jump(i));
+  b.className="chapter";
+  b.innerHTML='<img alt="" src="'+key+'.jpg"><div><em>'+String(i+1).padStart(2,"0")+' &nbsp; '+tag+'</em><strong>'+title+'</strong></div>';
+  $("chapters").append(b);
+});
+$("play").onclick=scene.onclick=toggle;
+$("loop").onclick=()=>{repeat=!repeat;pressed($("loop"),repeat)};
+$("compare").onclick=()=>comparison(!compare);
+$("wipeinput").oninput=e=>$("wipe").style.setProperty("--split",e.target.value+"%");
+$("full").onclick=()=>{
+  if(document.fullscreenElement)document.exitFullscreen();
+  else if($("stage").requestFullscreen)$("stage").requestFullscreen().catch(()=>{});
+  else if(scene.webkitEnterFullscreen)scene.webkitEnterFullscreen();
+};
+document.querySelectorAll("[data-speed]").forEach(b=>b.onclick=()=>{
+  scene.playbackRate=ref.playbackRate=Number(b.dataset.speed);
+  document.querySelectorAll("[data-speed]").forEach(c=>pressed(c,b===c));
+});
+seek.addEventListener("pointerdown",()=>{joining=false;editing=true;resume=!scene.paused;scene.pause()});
+seek.addEventListener("input",()=>{
+  scene.removeAttribute("poster");
+  scene.currentTime=current*11+Number(seek.value)/60+.002;
+  seek.style.setProperty("--progress",Number(seek.value)/659*100+"%");
+  $("elapsed").textContent=clock(Number(seek.value)/60);
+  align(true);
+});
+function endEdit(){if(editing){editing=false;if(resume)scene.play().catch(()=>{});refresh()}}
+window.addEventListener("pointerup",endEdit);
+window.addEventListener("pointercancel",endEdit);
+seek.addEventListener("change",endEdit);
+scene.addEventListener("play",state);
+scene.addEventListener("pause",state);
+scene.addEventListener("timeupdate",refresh);
+scene.addEventListener("seeked",()=>{refresh();align(true)});
+ref.addEventListener("loadedmetadata",()=>align(true));
+ref.addEventListener("loadeddata",()=>align(true));
+ref.addEventListener("seeked",()=>align());
+ref.addEventListener("canplay",()=>align());
+ref.addEventListener("error",()=>comparison(false));
+scene.addEventListener("ended",()=>jump((repeat||compare)?current:0));
+if("requestVideoFrameCallback" in scene){
+  const next=()=>{refresh();scene.requestVideoFrameCallback(next)};
+  scene.requestVideoFrameCallback(next);
+}
+document.addEventListener("keydown",event=>{
+  if(/^(INPUT|SUMMARY|A)$/.test(event.target.tagName)||event.metaKey||event.altKey||event.ctrlKey)return;
+  if(event.target.tagName==="BUTTON" && event.code==="Space")return;
+  if(event.code==="Space"){event.preventDefault();toggle()}
+  else if(event.key==="ArrowLeft")step(-1);
+  else if(event.key==="ArrowRight")step(1);
+});
+const methods={
+  serial:["En bild i taget","Varje mätning börjar efter föregående färdiga bild och slutar när grafikkortet är klart. Här ingår även processorns arbete och väntan på GPU:n."],
+  stream:["Löpande","Vi jämför tidsstämplarna vid slutet av två på varandra följande GPU-bilder. Två bilder får vara under arbete samtidigt. Det visar bildtakten när processorn och grafikkortet kan arbeta parallellt."],
+  paced:["Fast 60 Hz","Varje bild har en egen starttid och ska bli klar inom 16,67 ms. Försenad start och tid som återstår av den förra bilden ingår. Det här provet mäter fördröjning från planerad start."]
+};
+function selectRun(name){
+  if(!tests[metric]?.runs[name])return;
+  selected=name;
+  document.querySelectorAll("tr[data-run]").forEach(r=>r.dataset.selected=String(r.dataset.run===name));
+  const result=tests[metric].runs[name];
+  $("graphname").textContent=routeNames[name];
+  $("graphunits").textContent=number(result.frames/600,0)+" varv · "+number(result.frames,0)+" bilder · ms";
+  $("raw").href="../"+encodeURIComponent(tests[metric].name)+"/"+name+".json";
+  const point=$("point"), canShow=name!=="flight" && name!=="still";
+  point.hidden=!canShow;
+  $("chart").onclick=null;
+  $("chart").title="";
+  if(canShow) {
+    const index=takes.findIndex(t=>t[0]===name);
+    const frameTime=i=>(60+i%600)/60;
+    const show=i=>{
+      jump(index,frameTime(i)+.002,false);
+      $("stage").scrollIntoView({block:"start"});
+    };
+    const peak=result.series.reduce((k,v,i,a)=>v>a[k]?i:k,0);
+    point.textContent="Se scenen vid maxvärdet · "+clock(frameTime(peak))+" s ↗";
+    point.onclick=()=>show(peak);
+    $("chart").title="Välj en bild i filmen";
+    $("chart").onclick=e=>show(sampleAt(e.clientX-$("chart").getBoundingClientRect().left));
+  }
+  drawChart();
+}
+function sampleAt(x){
+  const n=tests[metric].runs[selected].series.length;
+  return clamp(Math.round((x-43)/($("chart").clientWidth-51)*(n-1)),0,n-1);
+}
+function drawChart(at){
+  const c=$("chart"),ctx=c.getContext("2d");
+  const width=c.clientWidth,height=c.clientHeight,px=Math.min(2,window.devicePixelRatio||1);
+  c.width=width*px;c.height=height*px;
+  ctx.scale(px,px);
+  const a=tests[metric].runs[selected].series,n=a.length,limit=1e3/60;
+  const max=Math.max(20,Math.ceil(a.reduce((b,v)=>Math.max(b,v),0)/5e6)*5);
+  const x=i=>43+i/(n-1)*(width-51),y=ms=>height-25-ms/max*(height-32);
+  ctx.strokeStyle="#334045";ctx.fillStyle="#a5b4b6";ctx.font="11px -apple-system, Helvetica, sans-serif";
+  ctx.textBaseline="middle";
+  const line=(x1,y1,x2,y2)=>{ctx.beginPath();ctx.moveTo(x1,y1);ctx.lineTo(x2,y2);ctx.stroke()};
+  for(let m of [0,10,max]){
+    line(42,y(m),width-8,y(m));ctx.fillText(String(m),4,y(m));
+  }
+  ctx.fillStyle="#d3dddb";ctx.fillText("16,67",4,y(limit));
+  ctx.setLineDash([4,4]);ctx.strokeStyle="#adb8b9";line(42,y(limit),width-8,y(limit));ctx.setLineDash([]);
+  for(let start=0;start<n;start+=600){
+    const l=x(start);
+    if(start){ctx.strokeStyle="#425055";line(l,7,l,height-22)}
+    ctx.fillStyle="#a3b0b3";
+    if(width/(n/600)>48)ctx.fillText("Varv "+(1+start/600),l+3,height-9);
+    ctx.strokeStyle="#90d5d0";ctx.lineWidth=1;ctx.beginPath();
+    for(let i=start;i<start+600;i++){
+      const tx=x(i),ty=y(a[i]/1e6);
+      if(i===start)ctx.moveTo(tx,ty);else ctx.lineTo(tx,ty);
+    }
+    ctx.stroke();
+  }
+  ctx.fillStyle="#ff9878";
+  for(let i=0;i<n;i++){if(a[i]*60>1e9){ctx.beginPath();ctx.arc(x(i),y(a[i]/1e6),2.65,0,Math.PI*2);ctx.fill()}}
+  $("tip").hidden=at==null;
+  if(at!=null){
+    const i=sampleAt(at);
+    ctx.strokeStyle="#ffffff99";line(x(i),7,x(i),height-24);
+    ctx.fillStyle=a[i]*60>1e9?"#ff9878":"#e6f4f1";
+    ctx.beginPath();ctx.arc(x(i),y(a[i]/1e6),3.7,0,Math.PI*2);ctx.fill();
+    $("tip").textContent="Varv "+(Math.floor(i/600)+1)+" · bild "+(i%600+1)+" · "+number(a[i]/1e6,3)+" ms";
+    if(!$("point").hidden)$("tip").textContent+=" · "+clock((60+i%600)/60)+" s";
+    $("tip").style.left=clamp(at+9,0,width-$("tip").offsetWidth)+"px";
+  }
+}
+function table(i){
+  metric=i;
+  const test=tests[i],paced=test.kind==="paced";
+  $("method").textContent=methods[test.kind][1];
+  $("sheet").textContent="Alla kameror i "+test.name+" som CSV ↗";
+  $("sheet").href="../"+encodeURIComponent(test.name)+"/summary.csv";
+  Array.from($("modes").children).forEach((item,k)=>pressed(item,i===k));
+  const rows=Object.values(test.runs),images=rows.reduce((n,r)=>n+r.frames,0);
+  const stat=(label,value,unit,css="")=>'<div class="'+css+'"><label>'+label+'</label><b>'+value+'</b><small>'+unit+'</small></div>';
+  const late=rows.reduce((n,r)=>n+r.misses_60hz,0);
+  const hi=Math.max(...rows.map(r=>r.p95_ms));
+  const slow=Math.max(...rows.map(r=>r.max_ms));
+  const min=Math.min(...rows.map(r=>r.worst_60_fps));
+  $("stats").innerHTML=stat(paced?"Högsta P95":"Lägsta takt över 60 bilder",number(paced?hi:min),paced?"ms":"bilder/s")
+    +stat("Längsta tid",number(slow,2),"ms")
+    +stat("Över 16,67 ms",number(late,0),"av "+number(images,0),late?"bad":"good");
+  const cols=paced?["Medel, ms","P95, ms","P99, ms","Max, ms"]:["Medel, bilder/s","Lägsta över 60","Medel, ms","P95, ms","P99, ms","Max, ms"];
+  $("labels").innerHTML="<tr><th>Försök</th>"+cols.map(c=>"<th>"+c+"</th>").join("")+"<th>Sena bilder</th></tr>";
+  $("results").replaceChildren();
+  for(let key in routeNames){
+    const r=test.runs[key];if(!r)continue;
+    const tr=document.createElement("tr");tr.dataset.run=key;
+    tr.innerHTML='<td><button>'+routeNames[key]+'</button></td>'
+      +(paced?"":"<td>"+number(r.fps)+"</td><td>"+number(r.worst_60_fps)+"</td>")
+      +[r.mean_ms,r.p95_ms,r.p99_ms,r.max_ms].map(v=>"<td>"+number(v,2)+"</td>").join("")
+      +'<td class="'+(r.misses_60hz?"bad":"good")+'">'+number(r.misses_60hz,0)+' / '+number(r.frames,0)+'</td>';
+    tr.onclick=()=>selectRun(key);
+    $("results").append(tr);
+  }
+  selectRun(test.runs[selected]?selected:rows[0].route);
+}
+tests.forEach((test,i)=>{
+  const runs=tests.filter(row=>row.kind===test.kind);
+  const title=methods[test.kind][0]+(runs.length>1?" "+(runs.indexOf(test)+1):"");
+  const tab=button(title,()=>table(i));
+  tab.title=test.name;
+  $("modes").append(tab);
+});
+$("chart").onpointermove=event=>drawChart(event.clientX-$("chart").getBoundingClientRect().left);
+$("chart").onpointerleave=()=>drawChart();
+window.addEventListener("resize",()=>drawChart());
+table(0);
+change(0);
+scene.controls=false;
+function openTake(){
+  const [key,frame]=location.hash.slice(1).split("@");
+  const i=takes.findIndex(t=>t[0]===key);
+  if(i<0)return;
+  const n=Number(frame);
+  jump(i,Number.isInteger(n)&&n>=0&&n<660?n/60+.002:takes[i][3],false);
+  if($("stage").getBoundingClientRect().top<0)$("stage").scrollIntoView();
+}
+openTake();
+window.addEventListener("hashchange",openTake);
+</script>
+</body>
+</html>

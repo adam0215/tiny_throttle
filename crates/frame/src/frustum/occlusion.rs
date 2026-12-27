@@ -74,7 +74,7 @@ impl Panel {
     }
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, PartialEq)]
 struct Plane {
     n: V,
     w: f32,
@@ -100,7 +100,7 @@ impl Plane {
     }
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, PartialEq)]
 struct Shadow([Plane; 5]);
 
 impl Shadow {
@@ -126,7 +126,7 @@ impl Shadow {
 
 /// Bounded even in the middle of a dense hall. A dropped candidate costs
 /// only potential savings. No visibility decision survives a camera move.
-#[derive(Default)]
+#[derive(Clone, Copy, Default, PartialEq)]
 pub(super) struct Screen {
     masks: [Shadow; 4],
     count: usize,

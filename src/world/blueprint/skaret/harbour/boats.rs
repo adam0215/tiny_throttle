@@ -1,6 +1,9 @@
 use super::*;
 
-use crate::world::mesh::asset;
+use crate::world::mesh::{
+    asset,
+    mooring::{BUOY_SIZE, PAINTER_DIAMETER, STEM},
+};
 
 /// The source meshes place the waterline at local Z=0. Account for the
 /// compiler centring each mesh, then scale about its waterline.
@@ -31,13 +34,13 @@ pub(super) fn alongside(s: &mut Scene, serial: u16, edge: Site, raised: f32) {
     };
     let boat = edge.shifted(vec3(offset, -gap, -edge.origin.z - raised), yaw);
     tender(s, boat, len, color);
-    let stem = boat.at(vec3(2.191, 0., 0.618) * (len / 4.5));
+    let stem = boat.at(STEM * (len / 4.5));
     let tie = edge.at(vec3(offset * 0.5, 0.21, 0.09));
     cleat(s, edge.shifted(vec3(offset * 0.5, 0.21, 0.), 0.));
     let slack = (stem + tie) * 0.5 - Vec3::Z * 0.164;
     let rope = Site::new(Vec3::ZERO, 0.);
-    rope.rod(s, stem, slack, 0.024, TAR);
-    rope.rod(s, slack, tie, 0.024, TAR);
+    rope.rod(s, stem, slack, PAINTER_DIAMETER, TAR);
+    rope.rod(s, slack, tie, PAINTER_DIAMETER, TAR);
 }
 
 pub(super) fn mooring(s: &mut Scene) {
@@ -93,7 +96,7 @@ pub(super) fn mooring(s: &mut Scene) {
         (74., -134.),
     ] {
         let at = Site::new(vec3(x, y, 0.), 0.);
-        s.batch.sphere(at.origin, vec3(0.716, 0.716, 0.895), BUOY);
+        s.batch.sphere(at.origin, BUOY_SIZE, BUOY);
         at.rod(s, Vec3::Z * 0.29, Vec3::Z * 1.751, 0.086, SNOW);
         at.rod(s, Vec3::Z * 1.487, Vec3::Z * 1.94, 0.266, RED);
     }

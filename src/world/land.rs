@@ -9,6 +9,7 @@ use std::ops::Range;
 use wgpu::{util::DeviceExt, *};
 
 const EDGE: u32 = 32;
+pub(super) const LOD_STEP: u32 = 4;
 const TILES: u32 = 16;
 const WIDTH: u32 = EDGE * TILES + 1;
 
@@ -170,9 +171,7 @@ impl Patches {
         // The channel of a stream covers only part of its valley. Only an
         // open water plane can hide a whole tile at every possible trough.
         let ocean = site.place.water().filter(|s| s.channel.is_none());
-        let submerged = ocean.map_or(f32::NEG_INFINITY, |s| {
-            s.level - frottle_flight::WaterField::MAX_RISE_M
-        });
+        let submerged = ocean.map_or(f32::NEG_INFINITY, |s| s.level - super::water::EXCURSION);
         let curved = if ocean.is_some() { 278. } else { 163. };
         let mut tiles = Vec::new();
         for row in 0..TILES {
@@ -223,8 +222,8 @@ impl Patches {
         let mut indices = Vec::new();
         let levels = [
             Row::bake(&mut indices, 1, false),
-            Row::bake(&mut indices, 4, false),
-            Row::bake(&mut indices, 4, true),
+            Row::bake(&mut indices, LOD_STEP, false),
+            Row::bake(&mut indices, LOD_STEP, true),
         ];
         let upload = |contents, usage| {
             device.create_buffer_init(&util::BufferInitDescriptor {

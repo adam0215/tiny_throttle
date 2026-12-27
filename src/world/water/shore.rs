@@ -17,6 +17,7 @@ const TILE: usize = 64;
 pub(in crate::world) struct Shore {
     pub cells: Vec<WaterCell>,
     pub atlas: Vec<u8>,
+    pub harbour: super::harbour::Harbour,
 }
 
 #[derive(Default, Copy, Clone)]
@@ -311,7 +312,15 @@ impl Shore {
         let mut cells = Vec::with_capacity(AREA);
         let mut atlas = vec![[0_u8; 4]; AREA * 4];
         for (i, (c, channels)) in field.iter().zip(packed).enumerate() {
-            let [amp, phase, echo, distance, u, v, obstacle, cover] = channels;
+            let [mut amp, phase, mut echo, distance, u, v, obstacle, cover] = channels;
+            // Long swell still enters beneath the pier. The shelter term
+            // mainly removes wind chop. Keep the exposed sea unchanged.
+            if site.place == crate::world::Place::Skaret && c.depth > -0.5 {
+                let fetch = f32::from(amp) / 255.;
+                let shoal = ((c.depth + 0.12) / 0.64).clamp(0., 1.);
+                amp = channel(fetch + (1. - fetch) * 0.43 * shoal);
+                echo /= 3;
+            }
             let convert = |b: u8| f32::from(b) * (1. / 255.);
             let signed = |b: u8| convert(b) * 2. - 1.;
             cells.push(WaterCell {
@@ -357,6 +366,7 @@ impl Shore {
             }
         }
         Self {
+            harbour: super::harbour::Harbour::build(site, &cells),
             cells,
             atlas: atlas.into_flattened(),
         }

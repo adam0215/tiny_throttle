@@ -1,6 +1,6 @@
 //! Reflected silhouettes, shallow-water transmission and wind ripples.
 //! The mirror and cached deck shadows are independent of the active colour
-//! target. All buffers and mip chains are immutable during flight.
+//! target. A small rectangle in the shore atlas carries live disturbances.
 use super::surfaces::unorm as channel;
 use super::{
     Craft, Depth, Geometry, View,
@@ -42,7 +42,7 @@ pub(super) fn spectrum() -> String {
     let mut source = format!(
         "const WARP_X=vec2f({ax:?},{ay:?}); const WARP_Y=vec2f({bx:?},{by:?});
          const WARP_SIZE=vec2f({a:?},{b:?}); const MAX_RISE={:?}; const BANDS=array(",
-        WaterField::MAX_RISE_M
+        WaterField::MAX_SWELL_M
     );
     for band in WaterField::BANDS {
         let [x, y] = band.direction;
@@ -55,7 +55,26 @@ pub(super) fn spectrum() -> String {
         )
         .unwrap_or_else(|_| unreachable!("writing into a string"));
     }
-    source.push_str(");\n");
+    writeln!(source, "); const SEA_SIDE={}u;", Lattice::SIDE)
+        .unwrap_or_else(|_| unreachable!("writing into a string"));
+    let [low, high] = WaterField::response_omega();
+    let [x, y] = harbour::ORIGIN.to_array();
+    writeln!(
+        source,
+        "const RETURN_RATE=vec2f({low:?},{high:?});
+        const RETURN_STEP={:?}; const RETURN_LIMIT={:?};
+        const BASIN_ORIGIN=vec2f({x:?},{y:?}); const BASIN_GRID={:?};
+        const BASIN_SIZE=vec2i({},{}); const CROWN_SECTIONS={}u; const CROWN_ROWS={}u; const SPRAY_COUNT={}u;",
+        WaterField::RESPONSE_UNIT_M,
+        WaterField::MAX_RETURN_M,
+        harbour::PITCH,
+        harbour::WIDTH,
+        harbour::HEIGHT,
+        super::spray::SECTORS,
+        super::spray::ROWS,
+        super::spray::INSTANCES
+    )
+    .unwrap_or_else(|_| unreachable!("writing into a string"));
 
     // Constant indices let Metal fold each direction, echo flag and speed.
     // Keep both sums in flight order even when the spectrum changes.
@@ -80,10 +99,12 @@ pub(super) fn spectrum() -> String {
 pub(super) struct Water {
     pub image: TextureView,
     pub bed: TextureView,
+    wake: std::cell::RefCell<wake::Wake>,
     samples: TextureView,
     depth: TextureView,
     indices: Buffer,
     sections: Buffer,
+    tiled: bool,
     scene: ReflectedScene,
     airframe: Mirror,
     relief: Option<Mirror>,
@@ -92,6 +113,64 @@ pub(super) struct Water {
     settings: Settings,
     pub(super) coverage: visibility::Coverage,
 }
+
+/// One immutable course plus optional water and smoke for a run of pilot
+/// ticks. The flight kernel receives only borrowed surface samples.
+pub struct FlightScene<'a> {
+    course: frottle_flight::Course<'a>,
+    air: Option<&'a super::drift::Drift>,
+    surface: Option<(std::cell::RefMut<'a, wake::Wake>, f32)>,
+}
+
+impl<'a> From<frottle_flight::Course<'a>> for FlightScene<'a> {
+    fn from(course: frottle_flight::Course<'a>) -> Self {
+        Self {
+            course,
+            air: None,
+            surface: None,
+        }
+    }
+}
+
+impl<'a> From<&'a super::World> for FlightScene<'a> {
+    fn from(world: &'a super::World) -> Self {
+        let surface = world
+            .maps
+            .water
+            .as_ref()
+            .map(|w| (w.wake.borrow_mut(), w.settings.level));
+        Self {
+            course: world.course(),
+            air: Some(&world.drift),
+            surface,
+        }
+    }
+}
+
+impl<'a> FlightScene<'a> {
+    pub fn course(&self) -> frottle_flight::Course<'a> {
+        self.course
+    }
+
+    pub fn at(
+        &mut self,
+        quad: &frottle_flight::Quad,
+        splash: Option<super::Splash>,
+    ) -> frottle_flight::Course<'_> {
+        let mut course = self.course;
+        if let Some(air) = self.air {
+            air.fly(quad);
+        }
+        if let Some((wake, level)) = &mut self.surface
+            && let Some(field) = course.water
+            && let Some((patch, boats)) = wake.contact(quad, splash, course, *level)
+        {
+            course.water = Some(field.with_wake(patch).with_moorings(boats));
+        }
+        course
+    }
+}
+
 struct ReflectedScene {
     silhouettes: Silhouettes,
     dry: Mirror,
@@ -212,12 +291,17 @@ fn upload(device: &Device, queue: &Queue, label: &str, size: u32, bytes: &[u8]) 
             queue,
             &TextureDescriptor {
                 label: Some(label),
-                size: extent([size, 2 * size, 1]),
+                size: extent([
+                    size,
+                    u32::try_from(bytes.len() / (size as usize * 4))
+                        .unwrap_or_else(|_| unreachable!("shore texture height")),
+                    1,
+                ]),
                 mip_level_count: 1,
                 sample_count: 1,
                 dimension: TextureDimension::D2,
                 format: TextureFormat::Rgba8Unorm,
-                usage: TextureUsages::TEXTURE_BINDING,
+                usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
                 view_formats: &[],
                 texture_binding_view_dimension: None,
             },
@@ -307,9 +391,37 @@ pub(super) fn waves() -> Vec<u8> {
 
 #[cfg(test)]
 mod alignment;
+mod buoyancy;
+mod crest;
+mod film;
+mod foam;
+mod harbour;
+mod lattice;
 mod shore;
+mod tank;
 mod visibility;
+mod wake;
+pub(super) use crest::Droplet;
+pub(super) use lattice::Lattice;
 pub(super) use shore::Shore;
+pub(super) use visibility::EXCURSION;
+
+impl Shore {
+    fn append_surface(&self, atlas: &mut Vec<u8>) {
+        // Keep the dynamic region in the same position in every water world.
+        let start = atlas.len();
+        atlas.resize(start + 128 * harbour::WIDTH * 4, 0);
+        if let Some(rows) = atlas.get_mut(start..) {
+            foam::write(rows);
+            let drops = bytemuck::cast_slice(&super::spray::LAUNCH);
+            if let Some(target) = rows.get_mut(256 * 4..256 * 4 + drops.len()) {
+                target.copy_from_slice(drops);
+            }
+        }
+        atlas.extend_from_slice(bytemuck::cast_slice(&self.harbour.echoes));
+        atlas.extend_from_slice(bytemuck::cast_slice(&self.harbour.boundary));
+    }
+}
 
 impl Water {
     pub(super) fn new(
@@ -329,8 +441,11 @@ impl Water {
         } else {
             height
         };
+        let tiled = site.place == super::Place::Skaret;
         let (cells, rows) = if let Some(bank) = settings.channel {
             (channel_grid(), channel_sections(bank))
+        } else if tiled {
+            (Lattice::indices(), vec![[0.; 3]])
         } else {
             (grid(), vec![[0.; 3]])
         };
@@ -364,6 +479,7 @@ impl Water {
         let mut atlas = site.shore.atlas.clone();
         debug_assert_eq!(footprints.len(), SIDE * SIDE * 4);
         atlas.extend_from_slice(footprints);
+        site.shore.append_surface(&mut atlas);
         let bed = upload(
             info.device,
             info.queue,
@@ -383,7 +499,9 @@ impl Water {
             depth,
             indices,
             sections,
+            tiled,
             bed,
+            wake: std::cell::RefCell::new(wake::Wake::new(site.fleet.outlines.clone())),
             size: [width, height],
             settings,
             coverage: visibility::Coverage::build(site, settings),
@@ -392,6 +510,47 @@ impl Water {
             relief: info.land.map(|_| clipped("relief_mirror")),
             quay: settings.wet_deck.map(|z| build("mirror_quay", z)),
         })
+    }
+
+    pub(super) fn set_paddles(&mut self, centre: Option<Vec2>) {
+        self.wake.get_mut().set_paddles(centre);
+    }
+
+    pub(super) fn disturb(
+        &self,
+        queue: &Queue,
+        view: &View,
+        jet: super::drift::Jet,
+        course: frottle_flight::Course<'_>,
+        frame: &mut super::Uniforms,
+    ) {
+        let mut wake = self.wake.borrow_mut();
+        let tile = wake.update(
+            queue,
+            self.bed.texture(),
+            view,
+            jet,
+            course,
+            self.settings.level,
+        );
+        if tile[3] > 0. {
+            wake.correct(&mut frame.moorings, view.time);
+        }
+        if view.eye.z < self.settings.level + EXCURSION
+            && let Some(field) = course.water
+        {
+            frame.immersion = wake.immersion(field, view);
+        }
+        frame.wake = tile;
+        frame.rebound = wake.surface.rebound.parameters(view.time);
+    }
+
+    pub(super) fn drift(&self) -> [f32; 2] {
+        self.settings.drift
+    }
+
+    pub(super) fn trail(&self, view: &View, release: impl FnMut(u32, Vec3, f32)) {
+        self.wake.borrow().trail(view, release);
     }
 
     pub(super) fn relight(&mut self, info: &Capture<'_>, uniform: &Buffer) {
@@ -479,7 +638,13 @@ impl Water {
         }
     }
 
-    pub(super) fn ocean(&self, pass: &mut RenderPass<'_>, eye: Vec3) {
+    pub(super) fn ocean(
+        &self,
+        pass: &mut RenderPass<'_>,
+        eye: Vec3,
+        camera: &frottle_frame::Frustum,
+        lattice: &Lattice,
+    ) {
         pass.set_vertex_buffer(0, self.sections.slice(..));
         pass.set_index_buffer(self.indices.slice(..), IndexFormat::Uint16);
         if self.settings.channel.is_some() {
@@ -493,6 +658,10 @@ impl Water {
             if !dense.is_empty() {
                 pass.draw_indexed(6..6 + 6 * u32::from(CROSS) * u32::from(STEPS), 0, dense);
             }
+        } else if self.tiled {
+            lattice.visible(camera, self.settings.level, |run| {
+                pass.draw_indexed(run, 0, 0..1)
+            });
         } else {
             pass.draw_indexed(0..EDGE * EDGE * 6, 0, 0..1);
         }

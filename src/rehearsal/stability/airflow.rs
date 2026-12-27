@@ -187,18 +187,33 @@ fn rotor_wake_lifts_loose_material_and_rewinds() -> Result<(), Error> {
         draw(&world, sample + 8);
         draw(&world, sample);
         assert_eq!(changes(&disturbed, &read()?).count(), 0);
-        // Isolate only the accumulated particles, then seek through zero
-        // and a long gap. No stale plume should remain at the same pose.
+        // Keep the entire moving surface in both sides of the particle
+        // comparison. The pressure wave travels well beyond the spray.
         world.set_profile_mask(passes::SCENERY | passes::OMIT_DRIFT);
         draw(&world, sample);
+        let surface = read()?;
+        let pixels = changes(&disturbed, &surface).count();
+        eprintln!("{} · {pixels} pixels of displaced material", place.name());
+        assert!((140..(WIDTH * HEIGHT / 3) as usize).contains(&pixels));
+
+        // Isolate the wave, then seek through zero and a long gap. Neither
+        // a stale plume nor a residual wave should remain at the same pose.
+        world.set_profile_mask(passes::SCENERY | passes::OMIT_DRIFT | passes::OMIT_WAKE);
+        draw(&world, sample);
         let empty = read()?;
+        let waves = changes(&surface, &empty).count();
+        eprintln!("{} · {waves} pixels of propagated waves", place.name());
+        if place == Place::Skaret {
+            assert!(waves > 10_000);
+            // The jet can never displace the sky above the jetty.
+            assert!(changes(&surface, &empty).all(|i| i >= WIDTH as usize * 32));
+        } else {
+            assert_eq!(waves, 0);
+        }
         world.set_profile_mask(passes::SCENERY);
         draw(&world, 0);
         draw(&world, sample);
         assert_eq!(changes(&empty, &read()?).count(), 0);
-        let pixels = changes(&disturbed, &empty).count();
-        eprintln!("{} · {pixels} pixels of displaced material", place.name());
-        assert!((140..(WIDTH * HEIGHT / 3) as usize).contains(&pixels));
     }
     Ok(())
 }

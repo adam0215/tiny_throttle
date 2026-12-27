@@ -1,6 +1,55 @@
 //! Low-frequency free surface shared by the fixed-step simulation, audio and
 //! the coastal shader. Micro-ripple normal maps never participate in contact.
-use glam::{Vec2, Vec3};
+mod ripple;
+use glam::{Vec2, Vec3, Vec4};
+pub use ripple::{Ripple, WakePatch};
+
+/// Two complex amplitudes in metres. Cosine and sine at each frequency
+/// share one spatial interpolation, including the derivatives at contact.
+#[derive(Clone, Copy)]
+struct Scattering<'a> {
+    rows: &'a [[u8; 4]],
+    width: usize,
+    origin: Vec2,
+    pitch: f32,
+}
+
+impl Scattering<'_> {
+    fn sample(self, p: Vec2, time: f32) -> (f32, Vec2, f32, Vec2) {
+        let uv = (p - self.origin) / self.pitch;
+        let edge = Vec2::new(self.width as f32, (self.rows.len() / self.width) as f32) - 1.;
+        if !uv.cmpge(Vec2::ZERO).all() || !uv.cmplt(edge).all() {
+            return (0., Vec2::ZERO, 0., Vec2::ZERO);
+        }
+        let [x, y] = uv.as_uvec2().to_array();
+        let k = x as usize + y as usize * self.width;
+        let [u, v] = uv.fract().to_array();
+        let [a, b, c, d] = [k, k + 1, k + self.width, k + self.width + 1].map(|i| {
+            let rgba = self.rows.get(i).copied().unwrap_or([128; 4]);
+            Vec4::from_array(rgba.map(|n| (f32::from(n) - 128.) * WaterField::RESPONSE_UNIT_M))
+        });
+        let mixed = d - c - b + a;
+        let value = a + u * (b - a) + v * (c - a + u * mixed);
+        let [low, high] = WaterField::response_omega();
+        let [l, h] = [low, high].map(|w| Vec2::from_angle(w * time));
+        let phase = Vec4::new(l.x, l.y, h.x, h.y);
+        let rate = Vec4::new(-low * l.y, low * l.x, -high * h.y, high * h.x);
+        let derivative = |coeff: Vec4| {
+            Vec2::new(coeff.dot(b - a + v * mixed), coeff.dot(c - a + u * mixed)) / self.pitch
+        };
+        // Deep-water potential at the surface is (∂h/∂t)/k. Its gradient
+        // recovers horizontal velocity even where incident and reflected
+        // slopes cancel and the water oscillates in a standing wave.
+        let [a, b] = WaterField::RESPONSE_BANDS.map(|wave| wave.radians_per_m);
+        let orbital = derivative(rate / Vec4::new(a, a, b, b));
+        (
+            phase.dot(value),
+            derivative(phase),
+            rate.dot(value),
+            orbital,
+        )
+    }
+}
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct WaterCell {
@@ -58,6 +107,9 @@ const fn band(direction: [f32; 2], radians_per_m: f32, mm: f32, delay_s: f32) ->
 #[derive(Clone, Copy)]
 pub struct WaterField<'a> {
     rows: &'a [WaterCell],
+    scattering: Option<Scattering<'a>>,
+    wake: Option<WakePatch<'a>>,
+    pub(crate) moorings: &'a [crate::Mooring],
     width: usize,
     pitch: f32,
     pub(crate) level_m: f32,
@@ -83,8 +135,17 @@ impl<'a> WaterField<'a> {
     // offsets are in metres, the two phase gradients in radians per metre.
     pub const REFRACTION: [([f32; 2], f32); 2] = [([0.078, -0.165], 2.15), ([0.181, 0.07], 1.58)];
 
-    /// Conservative excursion above or below the mean, including the echo.
-    pub const MAX_RISE_M: f32 = {
+    // The harbour solves the long swell and the shorter cross sea.
+    pub const RESPONSE_BANDS: [WaterBand; 2] = [Self::BANDS[0], Self::BANDS[2]];
+    pub fn response_omega() -> [f32; 2] {
+        Self::RESPONSE_BANDS.map(|b| Vec2::splat(9.81 * b.radians_per_m).sqrt().x)
+    }
+    pub const RESPONSE_UNIT_M: f32 = 0.000_125;
+    // Each signed byte is at most 16 mm. Two complex pairs can contribute
+    // 2 * sqrt(2) * 16 mm even when both frequencies arrive in phase.
+    pub const MAX_RETURN_M: f32 = 0.046;
+    pub const MAX_RISE_M: f32 = Self::MAX_SWELL_M + Self::MAX_RETURN_M;
+    pub const MAX_SWELL_M: f32 = {
         let mut height = 0.;
         let mut bands = Self::BANDS.as_slice();
         while let [first, rest @ ..] = bands {
@@ -102,11 +163,67 @@ impl<'a> WaterField<'a> {
             && level_m.is_finite())
         .then_some(Self {
             rows,
+            scattering: None,
+            wake: None,
+            moorings: &[],
             width,
             pitch,
             level_m,
             time: 0.,
         })
+    }
+
+    #[must_use]
+    pub fn with_wake(mut self, patch: WakePatch<'a>) -> Self {
+        self.wake = Some(patch);
+        self
+    }
+
+    pub(crate) fn background(mut self) -> Self {
+        self.wake = None;
+        self
+    }
+
+    pub(crate) fn crest(self) -> f32 {
+        self.level_m + Self::MAX_RISE_M + self.wake.map_or(0., |_| Ripple::LIMIT_M)
+    }
+
+    /// Fixtures use the same zero-based ordering as this slice.
+    #[must_use]
+    pub fn with_moorings(mut self, moorings: &'a [crate::Mooring]) -> Self {
+        self.moorings = moorings;
+        self
+    }
+
+    pub fn moorings(self) -> &'a [crate::Mooring] {
+        self.moorings
+    }
+
+    /// Attach the precomputed response to incident waves. The outer row
+    /// and column on each side must fade to neutral (128 in all channels).
+    pub fn with_scattering(
+        mut self,
+        rows: &'a [[u8; 4]],
+        width: usize,
+        origin: [f32; 2],
+        pitch: f32,
+    ) -> Option<Self> {
+        let origin = Vec2::from_array(origin);
+        if width < 2
+            || !rows.len().is_multiple_of(width)
+            || rows.len() / width < 2
+            || !origin.is_finite()
+            || !(pitch.is_finite() && pitch > 0.)
+        {
+            return None;
+        }
+        self.scattering = Some(Scattering {
+            rows,
+            width,
+            origin,
+            pitch,
+        });
+        Some(self)
     }
 
     pub fn sample(self, x: f32, y: f32, seconds: f32) -> WaterSample {
@@ -169,15 +286,22 @@ impl<'a> WaterField<'a> {
                 slope += echo_gradient * (band.amplitude_m * sin);
             }
         }
-        let depth = filter(|c| c.depth_m).0 + h * gain;
-        slope = slope * gain + fade * h;
-        rise *= gain;
-        let flow = current + drift * gain;
+        let (returned, tilt, speed, orbital) = self
+            .scattering
+            .map_or((0., Vec2::ZERO, 0., Vec2::ZERO), |s| s.sample(p, seconds));
+        let (ripple, bank, rate, local) = self
+            .wake
+            .map_or((0., Vec2::ZERO, 0., Vec2::ZERO), |w| w.sample(p, seconds));
+        let elevation = h * gain + returned + ripple;
+        let depth = filter(|c| c.depth_m).0 + elevation;
+        slope = slope * gain + fade * h + tilt + bank;
+        rise = rise * gain + speed + rate;
+        let flow = current + drift * gain + orbital + local;
         let t = (shore / 2.4).clamp(0., 1.);
         let edge = 1. - t * t * (3. - 2. * t);
         let strength = (slope.length() * 5. + rise.abs() * 1.5) * edge * (0.6 + 0.4 * echo);
         WaterSample {
-            height_m: self.level_m + h * gain,
+            height_m: self.level_m + elevation,
             slope: slope.into(),
             // The moving particle must remain on the graph z = h(x,y,t).
             velocity_mps: flow.extend(rise + flow.dot(slope)).into(),
@@ -197,7 +321,7 @@ impl<'a> WaterField<'a> {
     /// Static camera and audio rays can skip the entire air column above
     /// the largest crest. Only refine the first bracket that enters water.
     pub(crate) fn clearance(self, p: Vec3, delta: Vec3, limit: f32) -> f32 {
-        let top = self.level_m + Self::MAX_RISE_M;
+        let top = self.crest();
         let end = p.z + delta.z * limit;
         if p.z.min(end) > top {
             return limit;
@@ -225,7 +349,7 @@ impl<'a> WaterField<'a> {
         if a < 0. {
             return lo;
         }
-        let n = Self::intervals(delta * (limit - start));
+        let n = self.intervals(delta * (limit - start));
         for i in 1..=n {
             let mut hi = start + (limit - start) * (i as f32 / n as f32);
             let mut b = gap(hi);
@@ -249,9 +373,11 @@ impl<'a> WaterField<'a> {
         limit
     }
 
-    /// At most 12.5 cm between adjacent samples for rays up to 64 m.
-    pub(crate) fn intervals(delta: Vec3) -> u32 {
-        Vec3::splat(delta.truncate().length() * 8.)
+    /// Resolve half a local cell on short sweeps, keeping a hard cap on
+    /// long camera and acoustic rays.
+    pub(crate) fn intervals(self, delta: Vec3) -> u32 {
+        let spacing = self.wake.map_or(0.125, |w| w.spacing().min(0.125));
+        Vec3::splat(delta.truncate().length() / spacing)
             .ceil()
             .as_uvec3()
             .x
@@ -263,6 +389,40 @@ impl<'a> WaterField<'a> {
 mod tests {
     use super::*;
     use crate::{Course, HeightField, Input, Quad, STEP, Tune};
+
+    #[test]
+    fn reflected_crossing_has_the_expected_height_slope_and_vertical_speed()
+    -> Result<(), &'static str> {
+        let sea = [WaterCell {
+            depth_m: 2.,
+            ..WaterCell::default()
+        }; 4];
+        let base = WaterField::new(&sea, 2, 1., 0.).ok_or("sea")?;
+        let mut response = [[128; 4]; 16];
+        // At t=0 the cosine terms add, and only the sine terms contribute
+        // to speed. The ramp rises 8 mm over 0.5 m, with a flat cross wave.
+        response[5] = [160, 144, 144, 128];
+        response[6] = [224, 144, 144, 128];
+        response[9] = response[5];
+        response[10] = response[6];
+        let field = base
+            .with_scattering(&response, 4, [0.; 2], 0.5)
+            .ok_or("response")?;
+        let s = field.sample(0.75, 0.75, 0.);
+        assert!((s.height_m - 0.010).abs() < 1e-6);
+        assert!(
+            (s.slope[0] - 0.016).abs() < 1e-6 && s.slope[1].abs() < 1e-6,
+            "{s:?}"
+        );
+        assert!((s.rise_mps - 0.002 * (9.81_f32 * 1.31).sqrt()).abs() < 1e-6);
+        assert_eq!(field.sample(-0.2, 0.5, 0.).height_m, 0.);
+        let period = core::f32::consts::TAU / (9.81_f32 * 1.31).sqrt();
+        let quarter = field.sample(0.75, 0.75, 0.25 * period);
+        assert!(quarter.slope[0].abs() < 1e-6);
+        assert!((quarter.velocity_mps[0] + 0.016 * (9.81_f32 / 1.31).sqrt()).abs() < 1e-6);
+        assert!(base.with_scattering(&response, 3, [0.; 2], 0.5).is_none());
+        Ok(())
+    }
 
     #[test]
     fn a_long_raking_ray_meets_the_first_tall_crest() -> Result<(), &'static str> {

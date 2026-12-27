@@ -1,0 +1,16 @@
+{
+  "name": "two-returning-crests-lift-water-into-the-flight-path",
+  "quad": {},
+  "water": {
+    "level_m": 0, "depth_m": 2, "amplitude": 0,
+    "response": [168, 128, 168, 128]
+  },
+  "position_m": [0, 0, 0.056],
+  "velocity_mps": [0, 0, -1],
+  "segments": [
+    {
+      "ticks": 1, "throttle": 0,
+      "expect": {"crashed": true, "water_impact_mps": 1.02, "tolerance": 0.003}
+    }
+  ]
+}

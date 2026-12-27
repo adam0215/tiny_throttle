@@ -1,5 +1,6 @@
 //! Offscreen only. Re-render each sampled pose in seven configurations, rotating
 //! their order to avoid giving the same stage the coldest cache every time.
+pub(super) mod stream;
 pub(crate) mod water;
 
 use super::{Error, FORMAT, HEIGHT, SAMPLES, STEP, WARMUP, WIDTH, fly, settings, target};
@@ -107,8 +108,12 @@ impl Sample {
 pub(crate) fn run() -> Result<(), Error> {
     let settings = settings()?;
     let name = std::env::args().nth(2);
+    let fluid = name
+        .as_deref()
+        .and_then(|n| super::fluids::Experiment::named(n, settings.place));
     let route = name
         .as_deref()
+        .filter(|_| fluid.is_none())
         .map(|name| super::landscape::Pass::named(name, settings.place))
         .transpose()?;
     let mut camera = crate::camera::Rig::default();
@@ -122,6 +127,9 @@ pub(crate) fn run() -> Result<(), Error> {
         ..Default::default()
     }))?;
     let mut world = World::flight(&device, &queue, FORMAT, WIDTH, HEIGHT, settings);
+    let mut fluid = fluid
+        .map(|experiment| experiment.prepare(&mut world))
+        .transpose()?;
     let mut hud = Hud::new(&device, &queue, FORMAT)?;
     let metrics = Metrics::default();
     let texture = target(&device);
@@ -131,7 +139,7 @@ pub(crate) fn run() -> Result<(), Error> {
 
     let period = f64::from(queue.get_timestamp_period());
     let timers = (features.contains(wgpu::Features::TIMESTAMP_QUERY) && period > 0.)
-        .then(|| Timers::new(&device));
+        .then(|| Timers::new(&device, ROWS));
     if let Some(timers) = &timers {
         world.set_profile_queries(Some(timers.queries.clone()));
         hud.profile_queries = Some(timers.queries.clone());
@@ -141,7 +149,9 @@ pub(crate) fn run() -> Result<(), Error> {
     let mut load = Vec::with_capacity(ROWS / STAGES.len());
     for frame in 0..WARMUP + SAMPLES {
         fly(&mut session, frame, world.course())?;
-        let view = if let Some(pass) = &route {
+        let view = if let Some(pass) = &mut fluid {
+            pass.view(&world, frame)?
+        } else if let Some(pass) = &route {
             pass.view(&mut camera, world.course(), frame)
         } else {
             session.view(
@@ -207,7 +217,9 @@ pub(crate) fn run() -> Result<(), Error> {
         samples.len() / STAGES.len()
     );
     if let Some(timers) = timers {
-        timers.read(&instance, period, &mut samples)?;
+        for (sample, ticks) in samples.iter_mut().zip(timers.read(&instance)?) {
+            sample.record(ticks, period);
+        }
     } else {
         println!("No pass timestamp support. Showing serial wall time only.");
     }
@@ -236,7 +248,7 @@ struct Timers {
 }
 
 impl Timers {
-    fn new(device: &wgpu::Device) -> Self {
+    fn new(device: &wgpu::Device, rows: usize) -> Self {
         Self {
             queries: device.create_query_set(&wgpu::QuerySetDescriptor {
                 label: Some("Scene, silhouette, HUD, composite"),
@@ -251,7 +263,7 @@ impl Timers {
             }),
             rows: device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("Timestamp history"),
-                size: (ROW_BYTES * ROWS) as u64,
+                size: (ROW_BYTES * rows) as u64,
                 usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
                 mapped_at_creation: false,
             }),
@@ -273,12 +285,7 @@ impl Timers {
         }
     }
 
-    fn read(
-        &self,
-        instance: &wgpu::Instance,
-        period: f64,
-        samples: &mut [Sample],
-    ) -> Result<(), Error> {
+    fn read(&self, instance: &wgpu::Instance) -> Result<Vec<Ticks>, Error> {
         let (tx, rx) = std::sync::mpsc::sync_channel(1);
         self.rows
             .slice(..)
@@ -288,10 +295,12 @@ impl Timers {
         instance.poll_all(true);
         rx.try_recv()??;
         let bytes = self.rows.slice(..).get_mapped_range()?;
-        for (sample, row) in samples.iter_mut().zip(bytes.as_chunks::<ROW_BYTES>().0) {
-            sample.record(bytemuck::pod_read_unaligned(row), period);
-        }
-        Ok(())
+        Ok(bytes
+            .as_chunks::<ROW_BYTES>()
+            .0
+            .iter()
+            .map(|row| bytemuck::pod_read_unaligned(row))
+            .collect())
     }
 }
 

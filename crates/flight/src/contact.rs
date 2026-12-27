@@ -1,7 +1,7 @@
 //! Continuous contact against the blueprint solids and the infinite ground.
 use glam::{Quat, Vec3};
 
-use crate::{Body, ContactMaterial, Course, Drone, Fixture, STEP, WaterField, drone::Profile};
+use crate::{Body, ContactMaterial, Course, Drone, Fixture, STEP, drone::Profile};
 
 #[derive(Clone, Copy, Debug)]
 pub struct Obstacle {
@@ -61,7 +61,7 @@ pub(super) fn supports<const N: usize>(
     let mut high = Vec3::splat(f32::NEG_INFINITY);
     let mut hits = points.map(|p| {
         let (z, normal) = if let Some(field) = course.water
-            && p.z - reach > field.level_m + WaterField::MAX_RISE_M
+            && p.z - reach > field.crest()
         {
             course.ground(p).unwrap_or((field.level_m, Vec3::Z))
         } else {
@@ -250,13 +250,21 @@ impl Course<'_> {
                 return false;
             }
             let mut rise = 0_f32;
-            solid_hits(flight, self, q, envelope, at, Vec3::ZERO, |hit, _| {
-                if hit.normal.z < core::f32::consts::FRAC_1_SQRT_2 {
-                    rise = f32::INFINITY;
-                } else {
-                    rise = rise.max((hit.depth + SKIN_M) / hit.normal.z);
-                }
-            });
+            solid_hits(
+                flight,
+                self,
+                q,
+                envelope,
+                (at, Vec3::ZERO),
+                0.,
+                |hit, _, _| {
+                    if hit.normal.z < core::f32::consts::FRAC_1_SQRT_2 {
+                        rise = f32::INFINITY;
+                    } else {
+                        rise = rise.max((hit.depth + SKIN_M) / hit.normal.z);
+                    }
+                },
+            );
             if rise == 0. {
                 return true;
             }
@@ -453,6 +461,7 @@ pub(super) struct Contacts {
     pub solid: SurfaceContact,
     pub impact: f32,
     pub water: Option<f32>,
+    pub drag_ns: Vec3,
 }
 
 /// Evaluate in space and time, including a stationary aircraft hit by a
@@ -473,8 +482,8 @@ fn water_hit(
     } else {
         return None;
     };
-    // At most 77 mm of swell plus the projected five-inch airframe.
-    if start.z.min(start.z + delta.z) > level + 0.35 {
+    // Swell, harbour return and wake plus the projected airframe.
+    if start.z.min(start.z + delta.z) > level + 0.35 + crate::Ripple::LIMIT_M {
         return None;
     }
     let inspect = |t: f32| {
@@ -503,7 +512,7 @@ fn water_hit(
     }
     // 12.5 cm maximum spacing resolves the shortest 1.53 m wavelength. Typical
     // 500 Hz steps need a midpoint and endpoint. Refine only on entry.
-    let count = WaterField::intervals(delta).max(2);
+    let count = course.water.map_or(2, |f| f.intervals(delta).max(2));
     let mut lo = 0.;
     for i in 1..=count {
         let mut hi = i as f32 / count as f32;
@@ -529,9 +538,9 @@ fn solid_hits(
     course: Course<'_>,
     q: Quat,
     (below, above): (Vec3, Vec3),
-    position: Vec3,
-    delta: Vec3,
-    mut visit: impl FnMut(Hit, ContactMaterial),
+    (position, delta): (Vec3, Vec3),
+    remaining: f32,
+    mut visit: impl FnMut(Hit, ContactMaterial, Vec3),
 ) {
     let end = position + delta;
     let low = position.min(end) - below;
@@ -542,12 +551,35 @@ fn solid_hits(
         } else {
             ContactMaterial::Hard
         };
-        visit(hit, material);
+        visit(hit, material, Vec3::ZERO);
     }
+    // A broad-phase buoyancy envelope includes both ends of a tick.
+    // Sweep in the local carrier frame. Across 2 ms the angular motion of
+    // the small landing footprint is approximated by its centre velocity.
+    let dt = STEP.as_secs_f32();
+    let mut last = None;
     course.nearby(low, high, |part| {
+        let carrier = if remaining > 0.
+            && let Some(slot) = part.mooring
+            && let Some(sea) = course.water
+            && let Some(hull) = sea.moorings.get(usize::from(slot))
+        {
+            match last {
+                Some((id, v)) if id == slot => v,
+                _ => {
+                    let v = hull.velocity(sea, position);
+                    last = Some((slot, v));
+                    v
+                }
+            }
+        } else {
+            Vec3::ZERO
+        };
         let (under, over) = extents(flight, part.inverse * q);
-        if let Some(hit) = part.sweep(position, delta, under, over, Boundary::Interior) {
-            visit(hit, part.material);
+        let from = position - carrier * (dt * (1. - remaining));
+        let travel = delta - carrier * (dt * remaining);
+        if let Some(hit) = part.sweep(from, travel, under, over, Boundary::Interior) {
+            visit(hit, part.material, carrier);
         }
     });
     for obstacle in course.boxes {
@@ -563,9 +595,55 @@ fn solid_hits(
             max + below,
             Boundary::Interior,
         ) {
-            visit(hit, ContactMaterial::Hard);
+            visit(hit, ContactMaterial::Hard, Vec3::ZERO);
         }
     }
+}
+
+// The entry sweep handles the initial slam. After that, a flooded frame
+// can pass through the free surface. The pressure force includes the mass
+// of the water accelerated by the frame, then submerged drag and buoyancy.
+// The volume and effective areas are estimates for an unsealed aircraft.
+fn immerse(
+    flight: &Profile,
+    body: &mut Body,
+    start: Vec3,
+    before: Vec3,
+    course: Course<'_>,
+) -> Vec3 {
+    let Some(wave) = course.surface(start, 0.) else {
+        return Vec3::ZERO;
+    };
+    let n = wave.normal();
+    let local = Quat::from_rotation_arc(n, Vec3::Z) * body.orientation;
+    let (below, above) = extents(flight, local);
+    let depth = below.z - (start.z - wave.height_m) * n.z;
+    // Bridge the 0.1 mm sweep clearance on the first step after entry.
+    let attached = (1. + depth / 0.002).clamp(0., 1.);
+    if attached == 0. {
+        return Vec3::ZERO;
+    }
+    let fraction = (depth / (below.z + above.z)).clamp(0., 1.);
+    let added = attached * (1.12 - 0.49 * fraction);
+    let dt = STEP.as_secs_f32();
+    let relative = body.velocity - Vec3::from_array(wave.velocity_mps);
+    let normal = relative.dot(n);
+    let tangent = relative - normal * n;
+
+    // The displaced volume at full immersion balances 63% of the weight.
+    // Approximate Cd * A broadside as 24% of the rotor bounding rectangle.
+    let span = 4. * (flight.arm_x_m + flight.rim_m) * (flight.arm_y_m + flight.rim_m);
+    let broadside = 0.24 * span * 500. / flight.mass_kg;
+    let lift = 0.63 * fraction * crate::GRAVITY * n.z * dt;
+    let approach = normal + (lift - added * (body.velocity - before).dot(n)) / (1. + added);
+    let k = broadside * (0.18 * attached + 0.82 * fraction) / (1. + added);
+    let plunge = approach / (1. + k * approach.abs() * dt);
+    let drag = 1.8 * attached + 0.14 * fraction * broadside;
+    let slip = tangent / (1. + drag * tangent.length() * dt);
+    let change = (plunge - normal) * n + (slip - tangent);
+    body.velocity += change;
+    body.position += change * (0.5 * dt);
+    (tangent - slip) * flight.mass_kg
 }
 
 /// Resolve the earliest face, then sweep the remaining tangent displacement.
@@ -575,61 +653,75 @@ pub(super) fn resolve_course(
     body: &mut Body,
     start: Vec3,
     course: Course<'_>,
+    flooded: Option<Vec3>,
 ) -> Contacts {
+    let drag_ns = flooded.map_or(Vec3::ZERO, |before| {
+        immerse(flight, body, start, before, course)
+    });
     let envelope = extents(flight, body.orientation);
     let mut delta = body.position - start;
     let mut position = start;
-    let mut contacts = Contacts::default();
+    let mut contacts = Contacts {
+        drag_ns,
+        ..Contacts::default()
+    };
     let mut remaining = 1.;
     for _ in 0..3 {
         let end = position + delta;
         let mut material = ContactMaterial::Hard;
+        let mut carrier = Vec3::ZERO;
         let mut first: Option<Hit> = None;
         solid_hits(
             flight,
             course,
             body.orientation,
             envelope,
-            position,
-            delta,
-            |hit, surface| {
+            (position, delta),
+            remaining,
+            |hit, surface, velocity| {
                 if first.as_ref().is_none_or(|old| hit.time < old.time) {
                     material = surface;
+                    carrier = velocity;
                     first = Some(hit);
                 }
             },
         );
 
-        let mut water_velocity = None;
-        if let Some((hit, velocity)) =
-            water_hit(flight, course, position, delta, body.orientation, remaining)
+        let mut wet = false;
+        if flooded.is_none()
+            && let Some((hit, velocity)) =
+                water_hit(flight, course, position, delta, body.orientation, remaining)
             && first.as_ref().is_none_or(|old| hit.time <= old.time)
         {
             first = Some(hit);
-            water_velocity = Some(velocity);
+            carrier = velocity;
+            wet = true;
         }
         let Some(hit) = first else {
             position = end;
             break;
         };
         let n = hit.normal;
-        let carrier = water_velocity.unwrap_or(Vec3::ZERO);
+        let travel = carrier * (remaining * STEP.as_secs_f32());
         let incoming = (carrier - body.velocity).dot(n).max(0.);
         contacts.impact = contacts.impact.max(incoming);
         remaining *= 1. - hit.time;
 
         position += delta * hit.time + n * (hit.depth + SKIN_M);
         body.velocity += n * incoming;
-        if water_velocity.is_some() {
+        if wet {
             contacts.water = Some(contacts.water.unwrap_or(0.).max(incoming));
             let relative = body.velocity - carrier;
             let dt = remaining * STEP.as_secs_f32();
             // Quadratic drag bleeds tangential speed relative to the flow.
+            let before = body.velocity;
             body.velocity = carrier + relative / (1. + dt * relative.length() * 1.8);
+            contacts.drag_ns += (before - body.velocity) * flight.mass_kg;
             delta = body.velocity * dt;
             continue;
         }
-        let slide_mps = body.velocity.length();
+        let relative = body.velocity - carrier;
+        let slide_mps = relative.length();
         if incoming > contacts.solid.normal_mps {
             contacts.solid = SurfaceContact {
                 normal_mps: incoming,
@@ -638,8 +730,10 @@ pub(super) fn resolve_course(
             };
         }
         let friction = (FRICTION * incoming / slide_mps.max(1e-5)).min(1.);
-        body.velocity *= 1. - friction;
-        delta = (delta - n * delta.dot(n).min(0.)) * ((1. - hit.time) * (1. - friction));
+        body.velocity = carrier + relative * (1. - friction);
+        let slip = delta - travel;
+        delta = travel * (1. - hit.time)
+            + (slip - n * slip.dot(n).min(0.)) * ((1. - hit.time) * (1. - friction));
     }
     body.position = position;
     contacts
@@ -734,7 +828,7 @@ mod tests {
             orientation: Quat::from_rotation_y(-core::f32::consts::FRAC_PI_2),
         };
         assert_eq!(
-            resolve_course(FIVE, &mut body, start, Course::flat(&[WALL])).impact,
+            resolve_course(FIVE, &mut body, start, Course::flat(&[WALL]), None).impact,
             1.
         );
         assert!(body.velocity.z < -39.7);
@@ -750,7 +844,7 @@ mod tests {
             orientation: Quat::IDENTITY,
         };
         assert_eq!(
-            resolve_course(FIVE, &mut body, start, Course::flat(&[WALL])).impact,
+            resolve_course(FIVE, &mut body, start, Course::flat(&[WALL]), None).impact,
             300.
         );
         assert!(body.position.x < 0.);
@@ -767,7 +861,7 @@ mod tests {
                 velocity: travel / STEP.as_secs_f32(),
                 orientation: Quat::IDENTITY,
             };
-            resolve_course(FIVE, &mut body, start, course).impact
+            resolve_course(FIVE, &mut body, start, course, None).impact
         };
         for round in [false, true] {
             let part = Fixture::new(

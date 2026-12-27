@@ -805,6 +805,7 @@ impl Scene {
 #[derive(Default)]
 pub(in crate::world) struct Site {
     pub shore: crate::world::water::Shore,
+    pub fleet: crate::world::mesh::mooring::Fleet,
     pub parts: Vec<Fixture>,
     canopies: Vec<frottle_flight::Canopy>,
     cells: Vec<Cell>,
@@ -832,6 +833,11 @@ impl Site {
             }
         }
         assign_materials(scene, &mut parts);
+        let fleet = if place == Place::Skaret {
+            crate::world::mesh::mooring::collect(&scene.batch, &mut parts)
+        } else {
+            Default::default()
+        };
         parts.sort_unstable_by_key(|f| {
             let b = f.bounds();
             let [x, y, z] = ((Vec3::from_array(b.min) + Vec3::from_array(b.max)) / 16.)
@@ -854,6 +860,7 @@ impl Site {
         let mut site = Self {
             canopies: scene.batch.canopies().collect(),
             shore: Default::default(),
+            fleet,
             parts,
             cells,
             heights,
@@ -877,6 +884,12 @@ impl Site {
             terrain: HeightField::new(&self.heights, Self::GRID, self.pitch),
             water: self.place.water().and_then(|s| {
                 frottle_flight::WaterField::new(&self.shore.cells, Self::GRID, self.pitch, s.level)
+                    .map(|w| {
+                        self.shore
+                            .harbour
+                            .apply(w)
+                            .with_moorings(&self.fleet.planes)
+                    })
             }),
             sea: self.place.sea(),
         }

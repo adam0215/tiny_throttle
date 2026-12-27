@@ -69,7 +69,7 @@ pub(super) struct Particle {
     bed: u32,
 }
 
-fn smooth(t: f32) -> f32 {
+pub(super) fn smooth(t: f32) -> f32 {
     let v = t.clamp(0., 1.);
     v * v * (3. - 2. * v)
 }
@@ -86,11 +86,11 @@ fn inside_dust_volume(place: Place, p: Vec3) -> bool {
 impl Jet {
     // Match rotor_jet in airflow.wgsl. The central stream carries loose
     // material down. At a solid surface it turns into a radial wall jet.
-    fn local(self, p: Vec3) -> (Vec3, f32) {
-        let offset = (p - self.center) / self.scale;
-        if self.up.z <= 0.06 || offset.z >= 0. || self.pressure <= 0. {
+    pub(super) fn local(self, p: Vec3) -> (Vec3, f32) {
+        if self.up.z <= 0.06 || p.z >= self.center.z || self.pressure <= 0. {
             return (Vec3::ZERO, 0.);
         }
+        let offset = (p - self.center) / self.scale;
         let travel = -offset.z / self.up.z;
         let radial = (offset + self.up * travel).with_z(0.);
         let load = self.pressure * self.up.z * (1. - smooth((travel - 0.02) / 1.02));
@@ -177,6 +177,19 @@ impl Particle {
             self.position = next;
         }
         true
+    }
+
+    pub(super) fn bead(drop: crate::world::water::Droplet) -> Self {
+        Self {
+            kind: Kind::Drop,
+            position: drop.point,
+            velocity: drop.velocity,
+            color: vec3(0.65, 0.82, 0.91),
+            radius: drop.radius,
+            age: drop.age,
+            life: drop.life,
+            ..Self::default()
+        }
     }
 
     pub(super) fn card(mut self, view: &View, residual: f32) -> Option<Card> {
