@@ -1,0 +1,218 @@
+#!/usr/bin/env python3
+"""Build a self-contained, locally signed Tiny Throttle application for macOS."""
+import argparse
+import ctypes
+import hashlib
+import json
+import os
+from pathlib import Path
+import plistlib
+import re
+import shlex
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+TITLE = "Tiny Throttle"
+IDENTIFIER = "local.tinythrottle.rust"
+PROGRAM = "tiny_throttle"
+ICON = "TinyThrottle.icns"
+LIBRARY = "libSDL3.0.dylib"
+LOCAL_SDL = f"@loader_path/../Frameworks/{LIBRARY}"
+RESOURCE = re.compile(
+    r"art/[a-zA-Z0-9_-]+\.fmp|src/hud\.wgsl|"
+    r"crates/workers/src/devices/audio/samples/[a-zA-Z0-9_-]+\.pcm|"
+    r"src/world/(?:[a-zA-Z0-9_-]+\.wgsl|color/(?:tony\.dds|LICENSE-MIT)|"
+    r"scans/[a-zA-Z0-9_-]+\.(?:blocks|rgba|bin)|skies/[a-zA-Z0-9_-]+\.sky|"
+    r"workshop/bench\.(?:blocks|rgba|wgsl))"
+)
+
+
+def run(*args, cwd=ROOT):
+    return subprocess.run(args, cwd=cwd, check=True, text=True, stdout=subprocess.PIPE).stdout
+
+
+def inventory(report):
+    files = {}
+    for line in report.splitlines():
+        digest, _, name = line.partition("  ")
+        if (not re.fullmatch("[0-9a-f]{64}", digest) or not RESOURCE.fullmatch(name)
+                or name in files):
+            raise ValueError(f"Unexpected resource entry {line!r}")
+        files[name] = digest
+    if not files:
+        raise ValueError("Empty game inventory")
+    return files
+
+
+def regular(root, name):
+    path = root
+    for part in Path(name).parts:
+        path /= part
+        if path.is_symlink():
+            raise ValueError(f"Symbolic link in game resources: {path}")
+    if not path.is_file() or path.stat().st_size == 0:
+        raise ValueError(f"Expected a nonempty regular file: {path}")
+    return path
+
+
+def verify_sources(root, files):
+    for name, digest in files.items():
+        path = regular(root, name)
+        with path.open("rb") as stream:
+            if hashlib.file_digest(stream, "sha256").hexdigest() != digest:
+                raise ValueError(f"Resource differs from the built game: {name}")
+
+
+def verify_inputs(root, binary, files):
+    # Rustc records actual include_bytes!, include_str! and include_wgsl!
+    # inputs. A resource missing from the game's list must fail packaging.
+    inputs = binary.with_suffix(".d").read_text().split(": ", 1)[1]
+    required = set()
+    for name in shlex.split(inputs):
+        source = Path(name)
+        if source.is_relative_to(root) and source.suffix not in {".rs", ".in"}:
+            required.add(str(source.relative_to(root)))
+    if difference := required.symmetric_difference(files):
+        raise ValueError(f"Resource inventory differs from build inputs: {sorted(difference)}")
+
+
+def linked(path):
+    names = []
+    for line in run("/usr/bin/otool", "-L", path).splitlines()[1:]:
+        name = line.strip().split(" (compatibility version", 1)[0]
+        if not name.startswith(("/System/Library/", "/usr/lib/")):
+            names.append(name)
+    return names
+
+
+def seal(path):
+    run("/usr/bin/codesign", "--force", "--sign", "-", "--timestamp=none", path)
+
+
+def verify_app(app):
+    if app.is_symlink() or not app.is_dir():
+        raise ValueError(f"Expected an application directory: {app}")
+    run("/usr/bin/codesign", "--verify", "--deep", "--strict",
+        f'-R=identifier "{IDENTIFIER}"', app)
+
+
+def embed_sdl(contents, executable):
+    dependencies = linked(executable)
+    if len(dependencies) != 1 or Path(dependencies[0]).name != LIBRARY:
+        raise ValueError(f"Unexpected dynamic libraries: {dependencies}")
+    source = Path(dependencies[0])
+    if not source.is_absolute() or source.parent.name != "lib":
+        raise ValueError(f"Expected SDL in its installation prefix: {source}")
+    library = contents / "Frameworks" / LIBRARY
+    shutil.copyfile(source, library)
+    shutil.copyfile(source.parent.parent / "LICENSE.txt", contents / "Resources/Notices/SDL3.txt")
+    library.chmod(0o755)
+    run("/usr/bin/install_name_tool", "-id", f"@rpath/{LIBRARY}", library)
+    run("/usr/bin/install_name_tool", "-change", source, LOCAL_SDL, executable)
+    if linked(executable) != [LOCAL_SDL] or linked(library) != [f"@rpath/{LIBRARY}"]:
+        raise ValueError("A bundled library still depends on the development machine")
+    seal(library)
+
+
+def stage(app, binary, packages, empty):
+    report = run(binary, "--check-assets", cwd=empty)
+    files = inventory(report)
+    verify_inputs(ROOT, binary, files)
+    verify_sources(ROOT, files)
+    contents = app / "Contents"
+    resources = contents / "Resources"
+    notices = resources / "Notices"
+    for folder in (notices, contents / "MacOS", contents / "Frameworks"):
+        folder.mkdir(parents=True)
+    metadata = {
+        "CFBundleExecutable": PROGRAM,
+        "CFBundleIdentifier": IDENTIFIER,
+        "CFBundleIconFile": ICON,
+        "CFBundleDisplayName": TITLE,
+        "CFBundleName": TITLE,
+        "CFBundlePackageType": "APPL",
+        "CFBundleShortVersionString": packages[PROGRAM]["version"],
+        "CFBundleVersion": "1",
+        "CFBundleDevelopmentRegion": "en",
+        "LSApplicationCategoryType": "public.app-category.simulation-games",
+        "NSHighResolutionCapable": True,
+        "NSMicrophoneUsageDescription":
+            "Record voice notes alongside your flight when you turn the microphone on.",
+    }
+    (contents / "Info.plist").write_bytes(plistlib.dumps(metadata))
+    run("/usr/bin/plutil", "-lint", contents / "Info.plist")
+    shutil.copyfile(regular(ROOT, f"art/{ICON}"), resources / ICON)
+    shutil.copyfile(ROOT / "src/world/color/LICENSE-MIT", notices / "Tony-McMapface.txt")
+    for package, notice in (("libusb1-sys", "libusb/COPYING"),
+                            ("audiopus_sys", "opus/COPYING"),
+                            ("audio_thread_priority", "LICENSE")):
+        folder = Path(packages[package]["manifest_path"]).parent
+        shutil.copyfile(folder / notice, notices / (package + ".txt"))
+
+    executable = contents / "MacOS" / PROGRAM
+    shutil.copyfile(binary, executable)
+    executable.chmod(0o755)
+    embed_sdl(contents, executable)
+    seal(app)
+    verify_app(app)
+    if run(executable, "--check-assets", cwd=empty) != report:
+        raise ValueError("The signed application has different resources")
+    verify_sources(ROOT, files)
+
+
+def install(app, destination):
+    # Both directories live on the same volume. Exchange only a verified
+    # previous build. A first installation must fail if another build wins.
+    try:
+        previous = destination.lstat()
+    except FileNotFoundError:
+        previous = None
+    if previous:
+        if not stat.S_ISDIR(previous.st_mode):
+            raise ValueError(f"Refusing to replace {destination}")
+        verify_app(destination)
+    rename = ctypes.CDLL(None, use_errno=True).renamex_np
+    rename.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint]
+    rename.restype = ctypes.c_int
+    swap, exclusive = 0x02, 0x04  # sys/stdio.h
+    if rename(os.fsencode(app), os.fsencode(destination), swap if previous else exclusive):
+        error = ctypes.get_errno()
+        raise OSError(error, os.strerror(error), destination)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--verify", action="store_true", help="check the installed local build")
+    args = parser.parse_args()
+    if sys.platform != "darwin" or os.uname().machine != "arm64":
+        parser.error("Use an Apple Silicon Mac with the command line tools installed")
+    if not args.verify:
+        run("cargo", "build", "--release", "--locked", "--features", "native", "--bin", PROGRAM)
+    meta = json.loads(run("cargo", "metadata", "--offline", "--locked", "--format-version", "1",
+                          "--features", "native", "--filter-platform", "aarch64-apple-darwin"))
+    packages = {p["name"]: p for p in meta["packages"]}
+    output = Path(meta["target_directory"])
+    destination = output / f"{TITLE}.app"
+    with tempfile.TemporaryDirectory(prefix="bundle-", dir=output) as temp:
+        empty = Path(temp) / "empty"
+        empty.mkdir()
+        if args.verify:
+            verify_app(destination)
+            executable = destination / "Contents/MacOS" / PROGRAM
+            verify_sources(ROOT, inventory(run(executable, "--check-assets", cwd=empty)))
+        else:
+            app = Path(temp) / destination.name
+            stage(app, output / "release" / PROGRAM, packages, empty)
+            install(app, destination)
+    print(destination)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+        sys.exit(str(error))

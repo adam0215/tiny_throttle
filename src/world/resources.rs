@@ -2,9 +2,9 @@
 //! Each typed read checks the full mip chain at compile time.
 macro_rules! textures {
     ($($name:ident: $ty:ty = $path:literal;)+) => {
-        $(pub(super) const $name: &$ty = include_bytes!($path);)+
+        $(pub(super) static $name: &$ty = include_bytes!($path);)+
         #[cfg(feature = "native")]
-        const TEXTURES: &[(&str, &[u8])] = &[
+        static TEXTURES: &[(&str, &[u8])] = &[
             $((concat!("src/world/", $path), $name),)+
         ];
     };
@@ -60,11 +60,16 @@ pub fn inventory() -> Result<frottle_workers::assets::Manifest, String> {
         "src/world/color/LICENSE-MIT",
         include_bytes!("color/LICENSE-MIT"),
     )?;
-    files.add("src/world/workshop/bench.wgsl", BENCH_SHADER.as_bytes())?;
-    let bench = wgsl::parse_str(BENCH_SHADER).map_err(|e| e.emit_to_string(BENCH_SHADER))?;
-    Validator::new(ValidationFlags::all(), Capabilities::all())
-        .validate(&bench)
-        .map_err(|e| e.emit_to_string(BENCH_SHADER))?;
+    for (name, source) in [
+        ("src/world/workshop/bench.wgsl", BENCH_SHADER),
+        ("src/hud.wgsl", include_str!("../hud.wgsl")),
+    ] {
+        files.add(name, source.as_bytes())?;
+        let module = wgsl::parse_str(source).map_err(|e| e.emit_to_string(source))?;
+        Validator::new(ValidationFlags::all(), Capabilities::all())
+            .validate(&module)
+            .map_err(|e| e.emit_to_string(source))?;
+    }
     super::material_shaders_validate_for_flight_and_studio()?;
     Ok(files)
 }
@@ -77,7 +82,7 @@ fn release_inventory_covers_every_model_surface_source_and_sound() -> Result<(),
     let text = std::str::from_utf8(&report).map_err(|e| e.to_string())?;
     let count = |suffix: &str| text.lines().filter(|l| l.ends_with(suffix)).count();
     assert_eq!(count(".fmp"), super::mesh::asset::CATALOG.len());
-    assert_eq!(count(".wgsl"), super::SHADERS.len() + 1);
+    assert_eq!(count(".wgsl"), super::SHADERS.len() + 2);
     assert_eq!(count(".pcm"), 13);
     assert_eq!(count(".sky"), 3);
     assert_eq!(count(".blocks"), 4);

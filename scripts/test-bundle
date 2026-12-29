@@ -1,0 +1,82 @@
+#!/usr/bin/env python3
+"""Exercise staging failures using small, isolated source trees."""
+import hashlib
+from pathlib import Path
+import runpy
+import tempfile
+import unittest
+
+bundle = runpy.run_path(str(Path(__file__).with_name("bundle")))
+DIGEST = hashlib.sha256(b"asset").hexdigest()
+MODEL = "art/tractor.fmp"
+
+
+class Resources(unittest.TestCase):
+    def test_inventory_accepts_only_runtime_files(self):
+        parse = bundle["inventory"]
+        entry = f"{DIGEST}  {MODEL}\n"
+        self.assertEqual(parse(entry), {MODEL: DIGEST})
+        for report in ("", "bad  " + MODEL, entry * 2):
+            with self.assertRaises(ValueError):
+                parse(report)
+        for path in ("/art/bale.fmp", "art/references/box.fmp", "art/../bale.fmp",
+                     "target/settings.sqlite", "src/world/.hidden.wgsl", "art/tractor.obj"):
+            with self.subTest(path=path), self.assertRaises(ValueError):
+                parse(f"{DIGEST}  {path}")
+
+    def test_all_compiled_resources_are_required(self):
+        verify = bundle["verify_inputs"]
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            program = root / "tiny_throttle"
+            program.with_suffix(".d").write_text(
+                f"{program}: {root}/src/main.rs {root}/src/hud.wgsl {root}/{MODEL}\n")
+            verify(root, program, {MODEL, "src/hud.wgsl"})
+            with self.assertRaisesRegex(ValueError, "hud.wgsl"):
+                verify(root, program, {MODEL})
+
+    def test_unrelated_files_stay_out_and_invalid_sources_fail(self):
+        verify = bundle["verify_sources"]
+        files = {MODEL: DIGEST}
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            model = root / MODEL
+            model.parent.mkdir()
+            other = model.with_name("unrelated.pcm")
+            other.write_bytes(b"asset")
+            for bad in (None, b"", b"changed"):
+                if bad is not None:
+                    model.write_bytes(bad)
+                with self.subTest(contents=bad), self.assertRaises(ValueError):
+                    verify(root, files)
+            model.write_bytes(b"asset")
+            verify(root, files)
+            model.unlink()
+            model.symlink_to(other)
+            with self.assertRaisesRegex(ValueError, "Symbolic link"):
+                verify(root, files)
+            model.unlink()
+            model.parent.rename(root / "local")
+            model.parent.symlink_to(root / "local")
+            with self.assertRaisesRegex(ValueError, "Symbolic link"):
+                verify(root, files)
+
+    def test_unrelated_destination_is_never_replaced(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp)
+            staged = path / "staged"
+            staged.mkdir()
+            existing = path / "Tiny Throttle.app"
+            existing.write_bytes(b"personal")
+            with self.assertRaises(ValueError):
+                bundle["install"](staged, existing)
+            self.assertEqual(existing.read_bytes(), b"personal")
+            existing.unlink()
+            existing.symlink_to(staged)
+            with self.assertRaises(ValueError):
+                bundle["install"](staged, existing)
+            self.assertTrue(existing.is_symlink())
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -63,7 +63,7 @@ macro_rules! shader_files {
         pub const SHADERS: &[&str] = &[$($name),+];
         const EMBEDDED: &str = concat!($(include_str!(concat!("world/", $name)), "\n"),+);
         #[cfg(feature = "native")]
-        const SOURCES: &[(&str, &[u8])] = &[
+        static SOURCES: &[(&str, &[u8])] = &[
             $((concat!("src/world/", $name), include_bytes!(concat!("world/", $name)))),+
         ];
     };

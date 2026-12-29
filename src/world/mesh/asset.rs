@@ -40,7 +40,7 @@ macro_rules! catalog {
         )*
         pub(in crate::world) const CATALOG: &[&Model] = &[$(&$model,)*];
         #[cfg(feature = "native")]
-        const PACKS: &[(&str, &[u8])] = &[
+        static PACKS: &[(&str, &[u8])] = &[
             $((concat!("art/", $pack, ".fmp"), include_bytes!(concat!("../../../art/", $pack, ".fmp"))),)*
         ];
     };

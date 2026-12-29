@@ -3,6 +3,8 @@ set -eu
 cd "$(dirname "$0")/.."
 scripts/check-paths
 scripts/check-boundaries
+scripts/test-bundle
+scripts/test-review
 cargo fmt --all --check
 rustfmt --edition 2024 --check scripts/no-heap.rs
 scripts/check-realtime

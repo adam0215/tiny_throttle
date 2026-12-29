@@ -68,6 +68,24 @@ cargo fly
 
 You can also double-click **Tiny Throttle.command** in Finder.
 
+For a standalone Mac app, run `scripts/bundle` and open **target/Tiny Throttle.app**.
+The script signs the app locally and includes a private copy of SDL3. It checks
+the embedded resources against both the compiler's input list and the SHA-256
+hashes of the source files. A failed check leaves the previous app in place.
+Use `scripts/bundle --verify` to check the app again in this checkout.
+
+`cargo fly --help` lists the flight and inspection commands.
+`cargo fly --check-assets` checks the resources without opening a window or
+accessing your pilot profile.
+
+To inspect an existing recording, use `scripts/review-recording` or pass a
+specific session folder. By default it selects the most recent session from
+Tiny Throttle and Tiny Throttle Blood under `~/Library/Application Support`.
+Use `--at 30` for the pose at 30 seconds, add `--render` for the recorded view
+or use `--notes` to locate audible intervals locally with FFmpeg. New flight
+samples preserve all four propeller angles. The reader also accepts older
+40-channel flight samples without angles.
+
 ## Controls
 
 The wired Xbox driver takes priority. Other gamepads use SDL's mapping
