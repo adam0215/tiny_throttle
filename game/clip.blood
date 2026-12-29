@@ -96,21 +96,3 @@ pub fn Clip.sample(clip: Clip, seconds: f32) -> ClipFrame {
     }
     a
 }
-
-@derive(Copy)
-priv enum MovieState { Idle, Requested, Writing(f32), Saved, Failed, Cancelled }
-
-@derive(Copy, Eq)
-priv enum ReplayCamera { Track, Chase, Orbit, FPV, Free }
-
-priv struct Player {
-    priv active: bool = false
-    priv playing: bool = false
-    priv time: f32 = 0.0
-    priv rate: f32 = 1.0
-    priv camera: ReplayCamera = .Track
-    priv clean: bool = false
-}
-
-pub fn Session.replaying(s: Session) -> bool { s.player.active }
-pub fn Session.replay_rate(s: Session) -> f32 { s.player.rate }

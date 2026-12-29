@@ -6,7 +6,7 @@ pub enum Action { Stay, Fly, SelectDrone, ToggleRecording, ToggleMic, Depart, Qu
 @derive(Copy, Eq)
 pub enum Notice {
     None, Restored, Centered, ReleaseSticks, Connect, PadReset, Connected, Disconnected, Blocked, Saved, NoClearance,
-    Camera, Lock, HoldStill, Rewind, Recorded, RecordFailed, Switched, StorageFailed,
+    Camera, Lock, HoldStill, Rewind, EmptyReplay, Recorded, RecordFailed, Switched, StorageFailed,
 }
 
 pub fn Notice.text(n: Notice) -> str {
@@ -17,6 +17,7 @@ pub fn Notice.text(n: Notice) -> str {
         .Blocked => "Saved position obstructed", .Saved => "Spawn saved",
         .Camera => "Camera", .Lock => "THROTTLE LOCK",
         .NoClearance => "Move clear of obstacles", .HoldStill => "Hold still to save",
+        .EmptyReplay => "No flight to replay yet",
         .Rewind => "Rewinding", .Recorded => "Recording saved", .RecordFailed => "Recording failed",
         .Switched => "Aircraft selected", .StorageFailed => "Could not save settings",
     }
@@ -115,9 +116,13 @@ pub fn Menu.handle(mut m: Menu, key: u16, mut s: Settings, raw: Option<[f32; 4]>
         m.selected = 0
         return .Stay
     }
-    if m.page == .Help && key & (A | B) == 0 { return .Stay }
+    if m.page == .ReplayHelp && key & (A | B) == 0 { return .Stay }
     let list = m.page.items(s)
     let n = list.count
+    if m.page == .Help && key & (UP | DOWN) != 0 {
+        m.selected = if m.selected == n - 1 { n - 2 } else { n - 1 }
+        return .Stay
+    }
     if key & UP != 0 { m.selected = (m.selected + n - 1) % n }
     if key & DOWN != 0 { m.selected = (m.selected + 1) % n }
     let item = if m.selected < n { list.rows[m.selected] } else { Item.Back }
@@ -152,7 +157,8 @@ pub fn Menu.handle(mut m: Menu, key: u16, mut s: Settings, raw: Option<[f32; 4]>
         .Open(page) => {
             m.page = page
             m.selected = match page {
-                .Help => page.items(s).count - 1, .Drones => drone_index(s.drone), _ => 0,
+                .Help => page.items(s).count - 2, .ReplayHelp => page.items(s).count - 1,
+                .Drones => drone_index(s.drone), _ => 0,
             }
         }
         .ResetProfile => {

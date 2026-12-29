@@ -1,6 +1,7 @@
 namespace tiny_throttle
 
 pub fn Session.view(mut s: Session, aspect: f32, c: flight.Course, dt: f32) -> render.View {
+    if s.replaying() { return s.playback(aspect, c) }
     let pose = s.previous.blend(Pose.of(s.quad), s.clock.alpha())
     let camera = s.settings.profile().camera
     let preview = s.menu is .Some(m) && m.page == .Weather

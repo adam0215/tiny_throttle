@@ -93,6 +93,41 @@ priv fn instruments(mut b: overlay.Batch, font: overlay.Atlas, s: Session) {
     let _ = b.text(font, 38.0, h - 80.0, overlay.Type { size: 18.0, shadow: true }, message(s))
 }
 
+priv fn timeline(mut b: overlay.Batch, font: overlay.Atlas, s: Session) {
+    if s.player.clean && s.movie is .Idle { return }
+    let duration = s.replay_duration()
+    let width = (b.width - 76.0).min(850.0)
+    let left = (b.width - width) * 0.5
+    let y = b.height - 36.0
+    let style = overlay.Type { size: 17.0, shadow: true }
+    let camera = match s.player.camera {
+        .Track => "TRACK", .Chase => "CHASE", .Orbit => "ORBIT", .FPV => "FPV", .Free => "FREE",
+    }
+    let speed = if s.player.rate < 0.5 { "0.25×" } else if s.player.rate < 1.0 { "0.5×" }
+                else if s.player.rate < 2.0 { "1×" } else { "2×" }
+    let status = match s.movie {
+        .Requested => "Preparing video",
+        .Writing(progress) => "Exporting    ${fixed(progress * 100.0, 0)}%",
+        .Saved => "Saved to Movies/Tiny Throttle",
+        .Failed => "Video export failed",
+        .Cancelled => "Export cancelled",
+        .Idle => if s.player.playing { "REPLAY" } else { "PAUSED" },
+    }
+    let timing = "${fixed(s.player.time, 2)}  /  ${fixed(duration, 2)} s"
+    let x = b.text(font, left, y - 16.0, style, status)
+    let _ = b.text(font, x + 24.0, y - 16.0, overlay.Type { color: overlay.SOFT, ..style }, "$camera    $speed")
+    let _ = b.text(font, left + width - font.measure(style, timing), y - 16.0, style, timing)
+
+    let progress = match s.movie {
+        .Writing(percent) => percent, .Requested => 0.0, _ => s.player.time / duration,
+    }
+    let played = width * progress.clamp(0.0, 1.0)
+    b.fill([left, y - 1.0, width, 4.0], overlay.INK, 2.0)
+    b.fill([left, y - 1.0, width, 2.0], [1.0, 1.0, 1.0, 0.25], 1.0)
+    b.fill([left, y - 1.0, played, 2.0], overlay.WHITE, 1.0)
+    b.fill([left + played - 4.0, y - 4.0, 8.0, 8.0], overlay.WHITE, 4.0)
+}
+
 // The workshop moves behind a stationary panel. Keep its leading sprites
 // in the batch and replace only the live recorder and diagnostic lines.
 priv fn layout(mut labels: Labels, mut b: overlay.Batch, font: overlay.Atlas, s: Session,
@@ -115,6 +150,8 @@ priv fn layout(mut labels: Labels, mut b: overlay.Batch, font: overlay.Atlas, s:
             if s.controller_owner != "" { panel.message = "Controller in use by ${s.controller_owner}" }
         }
         b.panel(font, panel)
+    } else if s.replaying() {
+        timeline(mut b, font, s)
     } else {
         if s.crash > 0.0 {
             b.push([0.0, 0.0, w, h], [0.0; 4], [RESPAWN_SECONDS - s.crash, 0.0, 0.0, 1.0], -3.0)
@@ -124,7 +161,7 @@ priv fn layout(mut labels: Labels, mut b: overlay.Batch, font: overlay.Atlas, s:
     labels.workshop = if b.overflow { .None } else { move page }
     labels.count = b.count
     record_indicator(mut b, font, s.recording)
-    if s.settings.debug && (s.menu.is_none() || (s.menu is .Some(m) && m.page.workshop())) {
+    if s.settings.debug && !s.replaying() && (s.menu.is_none() || (s.menu is .Some(m) && m.page.workshop())) {
         let (x, y): (f32, f32) = if s.menu.is_some() { (w - 336.0, h - 78.0) } else { (38.0, 45.0) }
         let style = overlay.Type { size: 16.0, shadow: true }
         for i in 0..lines.len() { let _ = b.text(font, x, y + 20.0 * i.to_f32(), style, lines[i]) }

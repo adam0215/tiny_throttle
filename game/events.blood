@@ -139,6 +139,7 @@ priv fn Events.input(mut state: Events, mut s: Session, usb: Option<(Option<work
     // Buttons held at takeover remain visible, but only a new press can resume.
     if state.baseline { presses = 0; state.baseline = false }
     state.controls.orbit = s.menu is .Some(m) && m.page == .Drones
+    state.controls.replay = s.replaying()
     let b = state.controls.sample(pad, presses, s.settings.calibration, dt, s.menu.is_some())
     b.pressed |= state.click
     state.click = 0

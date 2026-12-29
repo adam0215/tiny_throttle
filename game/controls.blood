@@ -11,6 +11,7 @@ pub const DOWN: u16 = 1 << 9
 pub const LEFT: u16 = 1 << 10
 pub const RIGHT: u16 = 1 << 11
 pub const REWIND: u16 = 1 << 12
+pub const REPLAY: u16 = 1 << 13
 pub const DPAD: u16 = UP | DOWN | LEFT | RIGHT
 
 @derive(Copy, Eq)
@@ -78,7 +79,8 @@ pub fn Buttons.idle(b: Buttons) -> bool {
 @derive(Copy)
 pub struct Controls {
     pub orbit: bool = false
-    priv bindings: [bool; 12] = [false; 12]
+    pub replay: bool = false
+    priv bindings: [bool; 13] = [false; 13]
     priv flight_keys: [bool; 10] = [false; 10]
     priv held: u16 = 0
     priv taps: u16 = 0
@@ -91,13 +93,13 @@ pub struct Controls {
 
 // SDL keycodes for W S A D I K J L and the two Shift keys.
 priv const STICK_KEYS: [u32; 10] = [119, 115, 97, 100, 105, 107, 106, 108, 0x400000e1, 0x400000e5]
-priv const KEYS: [u32; 12] = [27, 118, 13, 32, 8, 120, 121, 114, 0x40000052, 0x40000051, 0x40000050, 0x4000004f]
-priv const ACTIONS: [u16; 12] = [MENU, VIEW, A, A, B, X, Y, REWIND, UP, DOWN, LEFT, RIGHT]
+priv const KEYS: [u32; 13] = [27, 118, 13, 32, 8, 120, 121, 114, 112, 0x40000052, 0x40000051, 0x40000050, 0x4000004f]
+priv const ACTIONS: [u16; 13] = [MENU, VIEW, A, A, B, X, Y, REWIND, REPLAY, UP, DOWN, LEFT, RIGHT]
 
 pub fn Controls.key(mut c: Controls, code: u32, down: bool) {
     for i in 0..10 { if code == STICK_KEYS[i] { c.flight_keys[i] = down } }
     let held: u16 = 0
-    for i in 0..12 {
+    for i in 0..13 {
         if code == KEYS[i] { c.bindings[i] = down }
         if c.bindings[i] { held |= ACTIONS[i] }
     }
@@ -111,6 +113,9 @@ priv fn axis(positive: bool, negative: bool) -> f32 {
 
 priv fn Controls.keyboard(mut c: Controls, dt: f32) -> [f32; 4] {
     let f = c.flight_keys
+    if c.replay {
+        return [axis(f[3], f[2]), axis(f[0], f[1]), axis(f[7], f[6]), axis(f[4], f[5])]
+    }
     c.throttle = if f[8] || f[9] { 0.0 } else { (c.throttle + axis(f[0], f[1]) * dt * 0.65).clamp(0.0, 1.0) }
     [axis(f[3], f[2]) * 0.56, c.throttle, axis(f[7], f[6]) * 0.56, axis(f[4], f[5]) * 0.56]
 }

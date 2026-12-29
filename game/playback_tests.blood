@@ -1,0 +1,151 @@
+namespace tiny_throttle
+
+// Twelve seconds on a known straight line, with no simulation or wall clock
+// involved in the camera expectations. The test only advances the player.
+priv fn replay_pass() -> Session {
+    let s = Session.new(Settings.defaults())
+    s.menu = .None
+    s.started = true
+    s.awaiting_idle = false
+    s.startled = .Some(1.0)
+    s.quad.body.velocity = flight.X.scale(2.0)
+    for i in 0..6001 {
+        s.quad.ticks = i
+        s.quad.body.position = flight.v(i.to_f32() * 0.004, 0.0, 3.2)
+        s.capture_tick([1.0, 2.0])
+    }
+    move s
+}
+
+test "instant replay opens on the last eight seconds and leaves the pilot and crash countdown frozen" {
+    let s = replay_pass()
+    let c = flight.Course {}
+    let position = s.quad.body.position
+    let hud = s.settings.hud
+    s.crash = 1.7
+    let _ = s.update(10000000, press(REPLAY), .None, c)
+    assert s.replaying() && s.player.playing && s.player.time == 4.0
+    assert s.airflow().is_none()
+    let start = s.view(1.6, c, 0.01)
+    assert start.seconds == 4.0 && start.body.x == 8.0 && start.startled == .Some(1.0)
+    assert start.aircraft && !start.fpv && start.wind == [1.0, 2.0]
+    assert !s.audio_mix().silent()
+    let _ = s.update(0, press(DOWN), .None, c)
+    let _ = s.update(0, press(DOWN), .None, c)
+    let _ = s.update(40000000, Buttons {}, .None, c)
+    assert s.replay_rate() == 0.25 && (s.player.time - 4.01).abs() < 0.0001
+    let _ = s.update(0, press(A), .None, c)
+    let _ = s.update(0, press(VIEW), .None, c)
+    assert !s.player.playing && s.player.clean && s.settings.hud == hud && s.audio_mix().silent()
+    let _ = s.update(10000000, press(LEFT), .None, c)
+    assert (s.player.time - 3.01).abs() < 0.0001
+    for _ in 0..10 { let _ = s.update(10000000, press(RIGHT), .None, c) }
+    assert s.player.time == 12.0 && !s.player.playing
+    let _ = s.update(0, press(A), .None, c)
+    assert s.player.time == 0.0 && s.player.playing
+    for _ in 0..4 { let _ = s.update(0, press(UP), .None, c) }
+    assert s.replay_rate() == 2.0
+    for _ in 0..65 { let _ = s.update(100000000, Buttons {}, .None, c) }
+    assert s.player.time == 12.0 && !s.player.playing
+    let _ = s.update(30000000, press(REPLAY), .None, c)
+    assert !s.replaying() && s.menu.is_none() && s.crash == 1.7
+    assert s.quad.ticks == 6000 && s.quad.body.position == position
+}
+
+test "a fixed ground camera tracks the subject and seeking returns to exactly the same shot" {
+    let s = replay_pass()
+    let c = flight.Course {}
+    s.open_replay(c)
+    let a = s.replay_view(c, 1.75, 0.0)
+    let b = s.replay_view(c, 1.75, 1.0)
+    assert a.lens.eye == b.lens.eye && (a.lens.eye.z - 1.4).abs() < 0.001
+    assert b.lens.forward.dot(b.body.sub(b.lens.eye).unit()) > 0.999
+    let _ = s.replay_view(c, 1.75, 11.0)
+    let again = s.replay_view(c, 1.75, 1.0)
+    assert again.lens.forward == b.lens.forward && again.lens.eye == b.lens.eye
+}
+
+test "chase, orbit, onboard and free cameras share one clock and never change the flight camera" {
+    let s = replay_pass()
+    let c = flight.Course {}
+    let original = s.settings.profile().camera
+    s.open_replay(c)
+    s.watch(0, press(A), c)
+    let first = s.replay_view(c, 1.75, 4.0)
+    for mode in [ReplayCamera.Chase, .Orbit, .FPV, .Free] {
+        s.watch(0, press(Y), c)
+        let v = s.view(1.75, c, 0.016)
+        assert s.player.camera == mode && v.fpv == (mode == .FPV)
+        assert v.body == first.body && v.seconds == first.seconds && v.orientation == first.orientation
+        if mode == .FPV {
+            let mount = v.orientation.rotate_fused(s.quad.drone.profile().camera)
+            assert v.lens.eye == v.body.add(mount)
+        } else {
+            assert v.lens.up.z > 0.7 && v.lens.forward.dot(v.body.sub(v.lens.eye).unit()) > 0.999
+        }
+    }
+    let old = s.view(1.75, c, 0.016).lens
+    s.watch(100000000, Buttons { held: REWIND, sticks: [0.0, 1.0, 0.5, 0.2] }, c)
+    let moved = s.view(1.75, c, 0.016).lens
+    assert moved.eye.z > old.eye.z && moved.eye.x == old.eye.x && moved.forward != old.forward
+    s.watch(0, press(Y), c)
+    assert s.player.camera == .Track && s.player.time == 4.0 && s.settings.profile().camera == original
+}
+
+test "a wall retracts the chase arm and the tripod stays on the visible side" {
+    let s = replay_pass()
+    let boxes = [flight.Obstacle { low: flight.v(6.0, -20.0, 0.0), high: flight.v(7.0, 20.0, 6.0) }]
+    let c = flight.Course { boxes }
+    s.open_replay(c)
+    let v = s.replay_view(c, 1.78, 4.0)
+    assert v.lens.eye.x > 7.0 && !c.blocked(v.body, v.lens.eye)
+    s.watch(0, press(Y), c)
+    let chase = s.replay_view(c, 1.78, 4.0)
+    assert chase.lens.eye.x > 7.0 && chase.lens.eye.x < 7.1 && !c.blocked(chase.body, chase.lens.eye)
+}
+
+test "export is modal and disconnect cancels before disarming" {
+    let s = replay_pass()
+    let c = flight.Course {}
+    s.open_replay(c)
+    s.watch(0, press(X), c)
+    assert s.movie is .Requested && !s.player.playing
+    s.movie = .Writing(0.35)
+    s.watch(20000000, press(Y | A | UP | RIGHT), c)
+    assert s.player.camera == .Track && s.player.time == 4.0 && s.player.rate == 1.0
+    s.watch(0, press(B), c)
+    assert s.movie is .Cancelled && s.replaying()
+    s.watch(0, press(X), c)
+    s.pause(.Disconnected)
+    assert s.movie is .Cancelled && !s.replaying() && s.awaiting_idle && s.menu.is_some()
+}
+
+test "keyboard P and controller RB share replay, and free flight leaves keyboard throttle unchanged" {
+    let controls = Controls {}
+    let cal = Calibration {}
+    controls.key(119, true)
+    let lift = controls.sample(.None, 0, cal, 0.1, false).input.throttle
+    controls.key(112, true)
+    assert controls.sample(.None, 0, cal, 0.0, false).pressed == REPLAY
+    controls.key(112, false)
+    controls.replay = true
+    let move_forward = controls.sample(.None, 0, cal, 0.1, false)
+    assert move_forward.sticks[1] == 1.0
+    controls.key(119, false)
+    controls.replay = false
+    assert controls.sample(.None, 0, cal, 0.1, false).input.throttle == lift
+    assert controls.sample(.Some(workers.Pad {}), 1 << 13, cal, 0.1, false).pressed == REPLAY
+}
+
+test "controls exposes replay bindings and back returns to the replay entry" {
+    let settings = Settings.defaults()
+    let menu = Menu { selected: 5 }
+    let _ = menu.handle(A, mut settings, .None)
+    assert menu.page == .Help && menu.current(settings) == .Open(.ReplayHelp)
+    let _ = menu.handle(A, mut settings, .None)
+    assert menu.page == .ReplayHelp && menu.current(settings) == .Back
+    let _ = menu.handle(B, mut settings, .None)
+    assert menu.page == .Help && menu.current(settings) == .Open(.ReplayHelp)
+    let _ = menu.handle(DOWN, mut settings, .None)
+    assert menu.current(settings) == .Back
+}

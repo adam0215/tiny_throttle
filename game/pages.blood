@@ -3,7 +3,7 @@ namespace tiny_throttle
 @derive(Copy, Eq, Show)
 pub enum Page {
     Home, Worlds, Drones, Parameters, Throttle, ResetDrone, Launch(world.Place), Settings
-    Rates, Camera, Input, Display, Weather, Developer, Help, Reset
+    Rates, Camera, Input, Display, Weather, Developer, Help, ReplayHelp, Reset
 }
 
 @derive(Copy, Eq)
@@ -21,7 +21,7 @@ pub fn Page.title(p: Page) -> str {
         .Throttle => "Throttle & sticks", .ResetDrone => "Reset tuning?", .Launch(place) => place.name(),
         .Settings => "Settings", .Rates => "Actual rates", .Camera => "Camera", .Input => "Controller",
         .Display => "Display & sound", .Weather => "Time & weather", .Developer => "Developer",
-        .Help => "Controls", .Reset => "Restore defaults?",
+        .Help => "Controls", .ReplayHelp => "Replay controls", .Reset => "Restore defaults?",
     }
 }
 
@@ -30,6 +30,7 @@ pub fn Page.parent(p: Page) -> Page {
         .Launch(_) => .Worlds, .Parameters => .Drones,
         .Rates | .Camera | .Throttle | .ResetDrone => .Parameters,
         .Display | .Input | .Reset => .Settings,
+        .ReplayHelp => .Help,
         _ => .Home,
     }
 }
@@ -84,7 +85,13 @@ pub fn Page.items(p: Page, s: Settings) -> Items {
             .Toggle(.Full), .Toggle(.Hud), .Toggle(.Sticks), .Adjust(.Motor), .Adjust(.Wind), .Adjust(.Ambience), .Back,
         ]),
         .Developer => items([.Record, .Microphone, .Toggle(.Debug), .Back]),
-        .Help => items([.Note(0), .Note(1), .Note(2), .Note(3), .Note(4), .Note(5), .Note(6), .Note(7), .Note(8), .Note(9), .Back]),
+        .Help => items([
+            .Note(0), .Note(1), .Note(2), .Note(3), .Note(4), .Note(5), .Note(6), .Note(7), .Note(8),
+            .Open(.ReplayHelp), .Back,
+        ]),
+        .ReplayHelp => items([
+            .Note(9), .Note(10), .Note(11), .Note(12), .Note(13), .Note(14), .Note(15), .Note(16), .Note(17), .Note(18), .Back,
+        ]),
         .Reset => items([.Back, .Defaults]),
         .ResetDrone => items([.Back, .ResetProfile]),
     }
@@ -100,8 +107,17 @@ priv fn note(index: u64) -> (str, str) {
         5 => ("Respawn", "X"),
         6 => ("Rewind", "Hold LB   /   R"),
         7 => ("Save spawn", "Hold A   /   Space"),
-        8 => ("Pause", "Menu   Esc"),
-        _ => ("Fullscreen", "F"),
+        8 => ("Pause / Fullscreen", "Menu   Esc   /   F"),
+        9 => ("Open / Close", "RB   /   P"),
+        10 => ("Play / Pause", "A   /   Space"),
+        11 => ("Seek 1 s", "Left   Right"),
+        12 => ("Speed", "Up   Down"),
+        13 => ("Camera", "Y"),
+        14 => ("Move / Look", "LS   RS   /   WASD   IJKL"),
+        15 => ("Fly vertically", "LB + LS   /   R + W S"),
+        16 => ("Timeline", "View   /   V"),
+        17 => ("Export full clip", "X"),
+        _ => ("Cancel / Close", "B   /   Esc"),
     }
 }
 
@@ -142,6 +158,7 @@ pub fn Item.row(item: Item, s: Settings, started: bool, status: workers.Status) 
         .Quit => ("Quit", ""),
         .Record => ("Debug recording", status.label()),
         .Microphone => ("Microphone", status.mic()),
+        .Open(.ReplayHelp) => ("Instant replay", "RB   /   P"),
         .Open(.ResetDrone) => ("Reset tuning", ""),
         .ResetProfile => ("Reset this drone", ""),
         .Open(.Reset) => ("Restore defaults", ""),

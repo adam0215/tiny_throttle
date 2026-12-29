@@ -26,6 +26,7 @@ pub fn Renderer.with_fleet(mut r: metal.Resources, ctx: metal.Context, format: u
 pub struct Scene {
     pub map: render.Map
     pub lists: render.Lists
+    priv playback: Vec<render.Lists> = []
     pub options: render.Options
     pub picture: Picture = .Loading
     clock_edit: Option<(f32, u64)> = .None
@@ -53,15 +54,27 @@ pub fn Scene.draw(mut scene: Scene, renderer: Renderer, mut cmd: metal.Id, canva
                   mut session: Session, dt: f32, mut hud: Hud) -> render.Stats needs { metal.Metal, std.tasks.Tasks } fails { metal.Error } {
     let aspect = canvas.width.to_f32() / canvas.height.to_f32()
     let view = view_at(scene.map.site, mut scene.lists, mut session, aspect, dt)
+    // Scrubbing must never rewind the wake or smoke used by live physics.
+    if session.replaying() {
+        if scene.playback.is_empty() { scene.playback.push(scene.map.lists_for(scene.options)) }
+        std.mem.swap(mut scene.lists, mut scene.playback[0])
+        defer std.mem.swap(mut scene.lists, mut scene.playback[0])
+        return scene.show(renderer, mut cmd, hud.compose(canvas, session)?, target, view, session.settings.hour)?
+    }
+    if !scene.playback.is_empty() { scene.playback.clear() }
     scene.show(renderer, mut cmd, hud.compose(canvas, session)?, target, view, session.settings.hour)?
 }
 
 priv fn view_at(site: world.Site, mut lists: render.Lists, mut session: Session, aspect: f32, dt: f32) -> render.View {
     let view = render.View { lens: world.Lens.look(flight.V {}, flight.X, flight.Z, 1.0, aspect) }
     site.with_course() { course =>
-        let q = session.quad
-        let hit = session.splash
-        lists.at(q, hit, course) { active => view = session.view(aspect, active, dt) }
+        if session.replaying() {
+            view = session.view(aspect, course, dt)
+        } else {
+            let q = session.quad
+            let hit = session.splash
+            lists.at(q, hit, course) { active => view = session.view(aspect, active, dt) }
+        }
     }
     view
 }

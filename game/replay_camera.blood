@@ -1,0 +1,164 @@
+namespace tiny_throttle
+
+@derive(Copy)
+priv struct Tripod { priv tick: u64, priv eye: flight.V }
+
+@derive(Copy)
+priv struct FreeCamera {
+    priv eye: flight.V = flight.V {}
+    priv yaw: f32 = 0.0
+    priv pitch: f32 = 0.0
+}
+
+priv fn camera_scale(drone: flight.Drone) -> f32 {
+    (drone.profile().reach() / flight.Drone.Freestyle.profile().reach()).sqrt()
+}
+
+priv fn bearing(f: ClipFrame) -> flight.V {
+    let v = flight.v(f.velocity.x, f.velocity.y, 0.0)
+    if v.norm2() >= 1.0 { return v.unit() }
+    let (sn, cs) = f.pose.yaw().sin_cos()
+    flight.v(cs, sn, 0.0)
+}
+
+priv fn clear_eye(course: flight.Course, target: flight.V, eye: flight.V) -> flight.V {
+    // At water entry the centre of the aircraft can already be submerged.
+    let fraction = course.clearance(target, eye, 0.012)
+    if fraction <= 0.0 { return eye }
+    target.lerp(eye, fraction)
+}
+
+priv fn tripod(clip: Clip, i: u64, course: flight.Course, scale: f32) -> flight.V {
+    let f = clip.frame(i)
+    let p = f.pose.position
+    let later = clip.frame(std.num.min(i + 425, clip.count - 1))
+    let lead = if later.run == f.run { later.pose.position.sub(p).limited(14.0 * scale) } else { flight.V {} }
+    let cross = flight.Z.cross(bearing(f)).scale(5.5 * scale)
+    let c = course.at(f.seconds)
+    // Prefer a fixed, eye-level position alongside the next pass. Try the other
+    // bank and then closer, steeper angles before retracting against a wall.
+    let best = p
+    for offset in [lead.add(cross), lead.sub(cross), cross, cross.neg(), lead.neg().add(cross)] {
+        let eye = p.add(offset)
+        eye.z = p.z + 1.6 * scale
+        eye.z -= (c.height(eye) - 1.4 * scale).clamp(0.0, 15.0 * scale)
+        let candidate = clear_eye(c, p, eye)
+        if candidate.sub(p).norm2() > best.sub(p).norm2() { best = candidate }
+        if candidate.sub(eye).norm2() < 0.001 && candidate.sub(p).norm2() >= 2.0 * scale * scale {
+            return candidate
+        }
+    }
+    best
+}
+
+// Plan once, so seeking backwards, live playback and export cut in the same frame.
+priv fn camera_plan(clip: Clip, course: flight.Course, scale: f32) -> Vec<Tripod> {
+    let shots: Vec<Tripod> = Vec.with_capacity(32)
+    let eye = flight.V {}
+    let run: u64 = 0
+    for i in 0..clip.count {
+        let f = clip.frame(i)
+        if i % 40 != 0 && run == f.run { continue }
+        let p = f.pose.position
+        let distance = eye.sub(p).length() / scale
+        if i == 0 || run != f.run || distance > 29.0 || distance < 0.65 || course.at(f.seconds).blocked(p, eye) {
+            eye = tripod(clip, i, course, scale)
+            shots.push(Tripod { tick: f.tick, eye })
+            run = f.run
+        }
+    }
+    move shots
+}
+
+priv fn track_eye(plan: [Tripod], f: ClipFrame) -> flight.V {
+    let lo: u64 = 0
+    let hi = plan.len()
+    while lo + 1 < hi {
+        let mid = (lo + hi) / 2
+        if plan[mid].tick > f.tick { hi = mid } else { lo = mid }
+    }
+    plan[lo].eye
+}
+
+priv fn chase_eye(clip: Clip, f: ClipFrame, seconds: f32, scale: f32) -> flight.V {
+    // Use the path tangent instead of the airframe's roll and pitch. The horizon
+    // stays level through a power loop and scrubbing needs no camera warm-up.
+    let before = clip.sample(seconds - 0.28)
+    let after = clip.sample(seconds + 0.12)
+    let p = f.pose.position
+    let start = if before.run == f.run { before.pose.position } else { p }
+    let end = if after.run == f.run { after.pose.position } else { p }
+    let direction = end.sub(start)
+    direction.z = 0.0
+    let forward = if direction.norm2() > 0.04 { direction.unit() } else { bearing(f) }
+    p.sub(forward.scale(2.1 * scale)).add(flight.Z.scale(0.67 * scale))
+}
+
+priv fn orbit_eye(f: ClipFrame, scale: f32) -> flight.V {
+    let (sn, cs) = (0.72 * f.seconds).sin_cos()
+    f.pose.position.add(flight.v(2.65 * cs, 2.65 * sn, 0.82).scale(scale))
+}
+
+priv fn start_free(f: ClipFrame, course: flight.Course, scale: f32) -> FreeCamera {
+    let eye = clear_eye(course.at(f.seconds), f.pose.position, orbit_eye(f, scale))
+    let delta = f.pose.position.sub(eye)
+    FreeCamera { eye, yaw: delta.y.atan2(delta.x), pitch: delta.z.atan2(delta.x.hypot(delta.y)) }
+}
+
+priv fn free_forward(cam: FreeCamera) -> flight.V {
+    let (sy, cy) = cam.yaw.sin_cos()
+    let (sp, cp) = cam.pitch.sin_cos()
+    flight.v(cy * cp, sy * cp, sp)
+}
+
+priv fn fly_camera(mut cam: FreeCamera, b: Buttons, dt: f32, course: flight.Course, scale: f32) {
+    let a = b.sticks
+    cam.yaw -= 2.1 * dt * a[2]
+    cam.pitch = (cam.pitch + 1.8 * dt * a[3]).clamp(-1.54, 1.54)
+    let ahead = free_forward(cam)
+    let right = ahead.cross(flight.Z).unit()
+    let along = if b.held & REWIND != 0 { flight.Z } else { ahead }
+    let delta = right.scale(a[0]).add(along.scale(a[1])).limited(1.0).scale(6.5 * scale * dt)
+    if delta.norm2() > 0.0 {
+        cam.eye = clear_eye(course, cam.eye, cam.eye.add(delta))
+    }
+}
+
+priv fn replay_lens(s: Session, f: ClipFrame, course: flight.Course, aspect: f32, seconds: f32) -> world.Lens {
+    let p = f.pose.position
+    let drone = s.quad.drone
+    let scale = camera_scale(drone)
+    let c = course.at(f.seconds)
+    let eye = match s.player.camera {
+        .Track => track_eye(s.player.shots, f),
+        .Chase => chase_eye(s.clip, f, seconds, scale),
+        .Orbit => orbit_eye(f, scale),
+        .FPV => {
+            let camera = Camera { chase: false, ..s.settings.profile().camera }
+            let rig = Rig {}
+            return rig.view(camera, drone, f.pose, c, aspect, 0.0)
+        }
+        .Free => {
+            let cam = s.player.free
+            return world.Lens.look(cam.eye, free_forward(cam), flight.Z, 51.0 * flight.RAD, aspect)
+        }
+    }
+    eye = clear_eye(c, p, eye)
+    let distance = eye.sub(p).length() / scale
+    let fov = match s.player.camera {
+        .Track => (2.0 * 1.42f32.atan2(distance)).clamp(0.11, 1.05),
+        .Chase => 0.83,
+        _ => 0.68,
+    }
+    world.Lens.look(eye, p.sub(eye), flight.Z, fov, aspect)
+}
+
+pub fn Session.replay_view(s: Session, course: flight.Course, aspect: f32, seconds: f32) -> render.View {
+    let f = s.clip.sample(seconds)
+    let lens = replay_lens(s, f, course, aspect, seconds)
+    render.View {
+        lens, drone: s.quad.drone, body: f.pose.position, orientation: f.pose.rotation, seconds: f.seconds
+        aircraft: true, fpv: s.player.camera == .FPV, rpm: f.rpm, phase: f.phase
+        airflow: f.airflow.array(), wind: f.wind, splash: f.splash, startled: f.startled
+    }
+}

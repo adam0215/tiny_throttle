@@ -1,0 +1,126 @@
+namespace tiny_throttle
+
+@derive(Copy)
+pub enum MovieState { Idle, Requested, Writing(f32), Saved, Failed, Cancelled }
+
+@derive(Copy, Eq)
+pub enum ReplayCamera { Track, Chase, Orbit, FPV, Free }
+
+pub struct Player {
+    priv active: bool = false
+    priv playing: bool = false
+    priv time: f32 = 0.0
+    priv rate: f32 = 1.0
+    priv camera: ReplayCamera = .Track
+    priv clean: bool = false
+    priv shots: Vec<Tripod> = []
+    priv free: FreeCamera = FreeCamera {}
+    priv listener: Acoustics = Acoustics {}
+    priv mix: sound.Mix = sound.Mix {}
+    priv generation: u32 = 0
+}
+
+pub fn Session.replaying(s: Session) -> bool { s.player.active }
+pub fn Session.replay_rate(s: Session) -> f32 { s.player.rate }
+
+pub fn Session.open_replay(mut s: Session, course: flight.Course) {
+    if s.clip.count < 2 { s.notify(.EmptyReplay); return }
+    s.history.active = false
+    s.save_hold = 0.0
+    s.saving = false
+    s.movie = .Idle
+    s.player = Player {
+        active: true, playing: true, time: (s.replay_duration() - 8.0).max(0.0)
+        shots: camera_plan(s.clip, course, camera_scale(s.quad.drone))
+        generation: s.feedback.generation.wrapping_add(1)
+    }
+}
+
+pub fn Session.close_replay(mut s: Session) {
+    if !s.player.active { return }
+    s.movie = if s.movie is .Requested | .Writing(_) { .Cancelled } else { .Idle }
+    s.player = Player {}
+}
+
+priv fn Player.seek(mut p: Player, seconds: f32, duration: f32) {
+    p.time = seconds.clamp(0.0, duration)
+    if p.time == duration { p.playing = false }
+    p.generation = p.generation.wrapping_add(1)
+    p.listener = Acoustics {}
+}
+
+pub fn Session.watch(mut s: Session, ns: u64, b: Buttons, c: flight.Course) {
+    let k = b.pressed
+    let exit = k & (REPLAY | B | MENU) != 0
+    if s.movie is .Requested | .Writing(_) {
+        if exit { s.movie = .Cancelled }
+        return
+    }
+    if exit { s.close_replay(); return }
+    if k != 0 { s.movie = .Idle }
+    if k & X != 0 {
+        s.player.playing = false
+        s.movie = .Requested
+        return
+    }
+
+    let dt = control_seconds(ns)
+    let end = s.replay_duration()
+    if k & VIEW != 0 { s.player.clean = !s.player.clean }
+    if k & UP != 0 { s.player.rate = (s.player.rate * 2.0).min(2.0) }
+    if k & DOWN != 0 { s.player.rate = (s.player.rate * 0.5).max(0.25) }
+    if k & (LEFT | RIGHT) != 0 {
+        let seek = s.player.time + axis(k & RIGHT != 0, k & LEFT != 0)
+        s.player.seek(seek, end)
+    } else if k & A != 0 {
+        if s.player.time >= end { s.player.seek(0.0, end) }
+        s.player.playing = !s.player.playing
+    } else if s.player.playing {
+        s.player.time = (s.player.time + dt * s.player.rate).min(end)
+        if s.player.time >= end { s.player.playing = false }
+    }
+
+    let scale = camera_scale(s.quad.drone)
+    if k & Y != 0 {
+        s.player.camera = match s.player.camera {
+            .Track => .Chase, .Chase => .Orbit, .Orbit => .FPV, .Free => .Track,
+            .FPV => {
+                s.player.free = start_free(s.clip.sample(s.player.time), c, scale)
+                .Free
+            }
+        }
+    }
+    if s.player.camera == .Free {
+        let frame = s.clip.sample(s.player.time)
+        fly_camera(mut s.player.free, b, dt, c.at(frame.seconds), scale)
+    }
+}
+
+pub fn Session.replay_mix(s: Session, course: flight.Course, view: render.View, seconds: f32,
+                          mut listener: Acoustics) -> sound.Mix {
+    let f = s.clip.sample(seconds)
+    let impact = f.water_impact
+    // A single water contact lasts one 2 ms tick. Retain the edge across a video frame.
+    if f.splash is .Some(hit) && f.seconds - hit.start < 0.08 { impact = hit.speed }
+    let field = listener.listen(view, course, s.settings.place, s.settings.motors > 0.0, s.settings.ambience, impact)
+    let rpm = f.rpm
+    for i in 0..4 { rpm[i] *= s.player.rate }
+    let mix = sound.Mix.new(rpm, s.settings.motors, s.settings.wind, !view.fpv, f.flow)
+    mix.radius(s.quad.drone.profile().radius)
+    mix.dynamics(f.airspeed, f.load)
+    mix.generation = s.player.generation
+    mix.impact = f.impact
+    mix.listen(field)
+    mix
+}
+
+pub fn Session.playback(mut s: Session, aspect: f32, course: flight.Course) -> render.View {
+    let time = s.player.time
+    let view = s.replay_view(course, aspect, time)
+    if s.player.playing {
+        let listener = std.mem.replace(mut s.player.listener, Acoustics {})
+        s.player.mix = s.replay_mix(course, view, time, mut listener)
+        s.player.listener = move listener
+    }
+    view
+}

@@ -62,6 +62,7 @@ pub fn Session.suspend_input(mut s: Session) {
 }
 
 pub fn Session.pause(mut s: Session, reason: Notice) {
+    s.close_replay()
     s.history.active = false
     s.suspend_input()
     if reason != .None { s.awaiting_idle = true }
@@ -69,7 +70,7 @@ pub fn Session.pause(mut s: Session, reason: Notice) {
 }
 
 pub fn Session.airflow(s: Session) -> Option<[f32; 2]> {
-    if s.menu.is_some() || s.awaiting_idle || s.rewinding() { return .None }
+    if s.menu.is_some() || s.awaiting_idle || s.rewinding() || s.replaying() { return .None }
     .Some(if s.quad.crashed { [0.0; 2] } else { s.filtered })
 }
 
@@ -169,7 +170,9 @@ pub fn Session.update_in(mut s: Session, ns: u64, b: Buttons, raw: Option<[f32; 
     s.dropped_ns = 0
     let key = b.pressed
     if s.menu is .Some(menu) { return s.navigate(menu, key, raw, c) }
+    if s.replaying() { s.watch(ns, b, c); return .Stay }
     if key & MENU != 0 { s.pause(.None); return .Stay }
+    if key & REPLAY != 0 { s.open_replay(c); return .Stay }
     if key & X != 0 { s.clear_history(); s.respawn(c) }
     let elapsed = control_seconds(ns)
     s.sticks = b.sticks

@@ -40,6 +40,7 @@ pub fn Acoustics.listen(mut a: Acoustics, view: render.View, course: flight.Cour
 }
 
 pub fn Session.audio_mix(s: Session) -> sound.Mix {
+    if s.replaying() { return if s.player.playing { s.player.mix } else { sound.Mix {} } }
     if s.airflow() is .Some(flow) {
         let q = s.quad
         let mix = sound.Mix.new(q.rpm(), s.settings.motors, s.settings.wind, s.settings.profile().camera.chase, flow)
