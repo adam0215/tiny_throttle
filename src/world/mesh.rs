@@ -326,6 +326,29 @@ struct Visibility {
 }
 
 impl Visibility {
+    fn new(groups: usize, instances: usize) -> Self {
+        Self {
+            camera: None,
+            counts: vec![[0; 3]; groups].into_boxed_slice(),
+            ids: vec![0; instances].into_boxed_slice(),
+        }
+    }
+
+    fn load(&self, groups: &[Group]) -> [u64; 3] {
+        let (mut draws, mut instances, mut triangles) = (0, 0, 0);
+        for (group, &counts) in groups.iter().zip(&self.counts) {
+            let passes = if group.pass == Pass::Pane { 2 } else { 1 };
+            for ((indices, _), n) in group.levels.iter().zip(counts) {
+                if n != 0 && !indices.is_empty() {
+                    draws += passes;
+                    instances += n as u64;
+                    triangles += passes * n as u64 * u64::from((indices.end - indices.start) / 3);
+                }
+            }
+        }
+        [draws, instances, triangles]
+    }
+
     fn collect(
         &mut self,
         groups: &[Group],
@@ -447,19 +470,7 @@ impl Geometry {
     }
 
     pub(super) fn load(&self) -> [u64; 3] {
-        let (mut draws, mut instances, mut triangles) = (0, 0, 0);
-        let visible = self.scratch.borrow();
-        for (group, &counts) in self.groups.iter().zip(&visible.counts) {
-            let passes = if group.pass == Pass::Pane { 2 } else { 1 };
-            for ((indices, _), n) in group.levels.iter().zip(counts) {
-                if n != 0 && !indices.is_empty() {
-                    draws += passes;
-                    instances += n as u64;
-                    triangles += passes * n as u64 * u64::from((indices.end - indices.start) / 3);
-                }
-            }
-        }
-        [draws, instances, triangles]
+        self.scratch.borrow().load(&self.groups)
     }
 
     #[cfg(feature = "native")]
@@ -729,11 +740,7 @@ impl Prepared {
             mut transforms,
             reflected_limits,
         } = self;
-        let scratch = Visibility {
-            camera: None,
-            counts: vec![[0; 3]; groups.len()].into_boxed_slice(),
-            ids: vec![0; transforms.len()].into_boxed_slice(),
-        };
+        let scratch = Visibility::new(groups.len(), transforms.len());
         // Even a scene without colliders has a valid inspection binding.
         if transforms.is_empty() {
             transforms.push(Instance::zeroed());
@@ -944,6 +951,60 @@ impl Geometry {
 mod tests {
     use super::*;
     use glam::camera::rh::view;
+
+    #[test]
+    #[ignore = "CPU visibility profile, run with --release --test-threads=1"]
+    fn visibility_cost() -> Result<(), &'static str> {
+        use crate::world::{
+            Place, View,
+            blueprint::{Scene, Site},
+        };
+        use std::{hint::black_box, time::Instant};
+
+        for place in Place::ALL {
+            let scene = Scene::at(place);
+            let site = Site::build(&scene);
+            let pieces = Prepared::new(&scene.batch, Some(place), &site.fleet.tags);
+            let mut selected = Selection {
+                scratch: Visibility::new(pieces.groups.len(), pieces.transforms.len()),
+                groups: pieces.groups,
+                panels: pieces.panels,
+                upload: 0,
+            };
+            let mut select = |mut camera| {
+                selected.collect(&mut camera, false, passes::GEOMETRY);
+                selected.scratch.load(&selected.groups)
+            };
+            let views: Vec<_> = place
+                .shots()
+                .iter()
+                .map(|&(_, eye, target, fov)| {
+                    let vp = View::projection(fov, 16. / 9.)
+                        * view::look_at_mat4(eye.into(), target.into(), Vec3::Z);
+                    let camera = Frustum::new(vp.transpose().to_cols_array_2d(), eye);
+                    (camera, select(camera))
+                })
+                .collect();
+            let mut ns = Vec::with_capacity(48 * views.len());
+            for _ in 0..48 {
+                for &(camera, expected) in &views {
+                    let start = Instant::now();
+                    let load = black_box(select(camera));
+                    ns.push(start.elapsed().as_nanos());
+                    assert_eq!(load, expected);
+                }
+            }
+            ns.sort_unstable();
+            let p95 = ns.iter().rev().nth(ns.len() / 20).ok_or("no cameras")?;
+            let mean = ns.iter().sum::<u128>() / ns.len() as u128;
+            eprintln!(
+                "{place:?} · {} cameras · {} frames · mean {mean} ns · p95 {p95} ns",
+                views.len(),
+                ns.len()
+            );
+        }
+        Ok(())
+    }
 
     #[test]
     fn prepare_contact_geometry_only_for_real_colliders() -> Result<(), &'static str> {
