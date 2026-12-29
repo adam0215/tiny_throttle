@@ -1,0 +1,110 @@
+namespace flight
+
+/// Closed paths, sampled in the local frame of each moving assembly.
+/// Only poses are interpolated. The collision shapes remain rigid.
+pub const TRACK_HZ: u64 = 30
+
+@derive(Copy)
+pub struct Track {
+    pub bounds: Obstacle
+    pub first: u64
+    pub count: u64
+    pub start: u64
+    pub frames: u64
+    pub hull: Option<Mooring> = .None
+}
+
+@derive(Copy)
+pub struct Traffic {
+    pub tracks: [Track] = []
+    pub keys: [Pose] = []
+    pub parts: [Fixture] = []
+}
+
+priv fn Track.at(track: Track, keys: [Pose], time: f32, sea: Water) -> Option<Pose> {
+    if track.frames == 0 || track.start.saturating_add(track.frames) > keys.len() { return .None }
+    let period = track.frames.to_f32() / TRACK_HZ.to_f32()
+    let frame = ((time - (time / period).floor() * period) * TRACK_HZ.to_f32()).max(0.0)
+    if !(frame < track.frames.to_f32()) { frame = 0.0 }
+    let i = frame.to_u64()
+    let t = frame - i.to_f32()
+    let a = keys[track.start + i]
+    let b = keys[track.start + (i + 1) % track.frames]
+    let position = a.offset.lerp(b.offset, t)
+    let rotation = a.rotation.lerp(b.rotation, t)
+    if sea.width > 0 && track.hull is .Some(base) {
+        let hull = base
+        hull.pivot = position
+        hull.along = rotation.rotate(hull.along)
+        hull.across = rotation.rotate(hull.across)
+        let (point, tilt) = hull.frame(sea, time)
+        return .Some(Pose { offset: point, rotation: tilt.mul(rotation) })
+    }
+    .Some(Pose { offset: position, rotation })
+}
+
+pub fn Course.vehicle(c: Course, index: u64) -> Option<Pose> {
+    if index >= c.traffic.tracks.len() { return .None }
+    c.traffic.tracks[index].at(c.traffic.keys, c.time, c.water)
+}
+
+/// Angular velocity matters when a landing foot rests away from the keel.
+priv fn vehicle_velocity(c: Course, index: u64, point: V) -> V {
+    let .Some(a) = c.vehicle(index) else { return V {} }
+    let .Some(b) = c.at(c.time + DT).vehicle(index) else { return V {} }
+    let arm = point.sub(a.offset)
+    let turned = b.rotation.mul(a.rotation.inverse()).rotate(arm)
+    b.offset.sub(a.offset).add(turned.sub(arm)).div(DT)
+}
+
+priv fn rotated_half(q: Q, half: V) -> V {
+    q.rotate(X).abs().scale(half.x).add(q.rotate(Y).abs().scale(half.y)).add(q.rotate(Z).abs().scale(half.z))
+}
+
+/// Cull in vehicle space, then return a world AABB for the altimeter
+/// and rotor wash. The margin covers motion during one 500 Hz step.
+priv fn traffic_until(c: Course, low: V, high: V, done: Fixture -> bool) -> bool {
+    for index in 0..c.traffic.tracks.len() {
+        let path = c.traffic.tracks[index]
+        if !path.bounds.intersects(low, high) { continue }
+        let end = path.first.saturating_add(path.count)
+        if end > c.traffic.parts.len() || index > 65535 { continue }
+        let .Some(pose) = c.vehicle(index) else { continue }
+        let inverse = pose.rotation.inverse()
+        let center = inverse.rotate(low.add(high).scale(0.5).sub(pose.offset))
+        let half = rotated_half(inverse, high.sub(low).scale(0.5)).add(V.splat(0.02))
+        let a = center.sub(half)
+        let b = center.add(half)
+        for i in path.first..end {
+            let f = c.traffic.parts[i]
+            if !f.bounds.intersects(a, b) { continue }
+            let part = pose.apply(f)
+            let radius = rotated_half(part.inverse.inverse(), part.half)
+            part.bounds = Obstacle { low: part.origin.sub(radius), high: part.origin.add(radius) }
+            part.track = .Some(index.to_u16())
+            if done(part) { return true }
+        }
+    }
+    false
+}
+
+test "a translating deck carries contacts and vacates its former position" {
+    let bounds = Obstacle { low: v(-1.0, -1.0, 1.0), high: v(3.0, 1.0, 3.0) }
+    let path = Track { bounds, first: 0, count: 1, start: 0, frames: 60 }
+    let keys = [Pose {}; 60]
+    for i in 0..60 {
+        let t = i.to_f32() / 30.0
+        keys[i].offset = v(2.0 * t.min(2.0 - t), 0.0, 2.0)
+    }
+    let .Some(deck) = Fixture.new(V {}, v(0.8, 1.6, 0.2), Q {}, false) else { assert false; return }
+    let c = Course { traffic: Traffic { tracks: [path], keys: keys[..], parts: [deck] } }
+    let probe = v(0.0, 0.0, 3.0)
+    assert (c.height(probe) - 0.9).abs() < 0.00001
+    assert c.at(1.0).height(probe) == 3.0
+    assert c.at(1.0).blocked(v(2.0, 0.0, 3.0), v(2.0, 0.0, 1.0))
+    assert !c.at(1.0).blocked(probe, Z)
+    assert (vehicle_velocity(c.at(0.25), 0, probe).x - 2.0).abs() < 0.0001
+    assert (vehicle_velocity(c.at(1.25), 0, probe).x + 2.0).abs() < 0.0001
+    assert c.at(4.0).height(probe) == c.height(probe)
+    assert c.vehicle(1).is_none()
+}

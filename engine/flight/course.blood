@@ -26,6 +26,7 @@ pub struct Fixture {
     pub inverse: Q
     pub round: bool = false
     pub mooring: Option<u64> = .None
+    pub track: Option<u16> = .None
 }
 
 pub fn Fixture.new(origin: V, size: V, q: Q, round: bool) -> Option<Fixture> {
@@ -87,6 +88,7 @@ pub struct Course {
     pub cells: [Cell] = []
     pub canopies: [Canopy] = []
     pub moorings: [Mooring] = []
+    pub traffic: Traffic = Traffic {}
     pub terrain: Field = Field {}
     pub sea: bool = false
     pub water: Water = Water {}
@@ -166,5 +168,5 @@ priv fn visit_until(c: Course, low: V, high: V, done: Fixture -> bool) -> bool {
             if done(f) { return true }
         }
     }
-    false
+    traffic_until(c, low, high, done)
 }

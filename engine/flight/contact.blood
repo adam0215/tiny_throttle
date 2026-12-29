@@ -77,6 +77,7 @@ priv fn solid_hits(p: Profile, c: Course, q: Q, shape: Envelope, pos: V, delta: 
     let high = pos.max(end).add(shape.above)
     if ground_hit(p, pos, delta, q, c, low, high) is .Some(hit) { visit(hit) }
     let last: Option<u64> = .None
+    let track: Option<u16> = .None
     let velocity = V {}
     c.nearby(low, high) { part =>
         let carrier = V {}
@@ -88,6 +89,12 @@ priv fn solid_hits(p: Profile, c: Course, q: Q, shape: Envelope, pos: V, delta: 
                 }
                 carrier = velocity
             }
+        } else if remaining > 0.0 && part.track is .Some(index) {
+            if track != .Some(index) {
+                velocity = vehicle_velocity(c, index.to_u64(), pos)
+                track = .Some(index)
+            }
+            carrier = velocity
         }
         let local = extents(p, part.inverse.mul(q))
         let start = pos.sub(carrier.scale(DT * (1.0 - remaining)))
