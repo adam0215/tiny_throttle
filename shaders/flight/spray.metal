@@ -113,6 +113,71 @@ inline Bead recoil(thread const Maps &maps, float2 st, uint index) {
     return Bead{maps.flight.vp * float4(p, 1.), float2(a, v), float4(hue, fill), 2u};
 }
 
+inline float3 local_train(thread const Maps &maps, float2 p, float t);
+
+// Sixty-four breaking patches per hull, two fragments of foam and two
+// droplets per patch. A new patch gets a fresh launch at the same station.
+// Only the view-facing cross-section depends on the camera.
+inline Bead ship_spray(thread const Maps &maps, float2 st, uint index, uint ship) {
+    auto ships = maps.flight.moorings[0];
+    auto hull = ship == 0u ? ships.pivot : ships.tilt;
+    auto scale = maps.flight.moorings[13].tilt[2u + ship];
+    auto load = length(hull.zw);
+    auto forward = hull.zw / load;
+    auto stern = hull.xy - forward * (4.43 * scale);
+    auto past = maps.flight.moorings[1u + ship].tilt.zw;
+    auto patch_id = index / 4u;
+    auto behind = (patch_id & 2u) != 0u;
+    auto aft = behind ? normalize(past - stern) : -forward;
+    auto side = float2(aft.y, -aft.x) * ((patch_id & 1u) != 0u ? 1. : -1.);
+
+    auto now = maps.flight.location.y;
+    auto seed = maps.ground_light.read(uint2(512u + patch_id, 2052u), 0);
+    auto period = 0.36 + 0.12 * seed.x;
+    auto cycle = now / period + seed.w + 0.47 * float(ship);
+    auto pulse = fract(seed.yzx + floor(cycle) * float3(0.618034, 0.414214, 0.754878));
+    auto bead = fract(maps.ground_light.read(uint2(256u + index, 2052u), 0) + pulse.yzzx);
+    auto foam = (index & 3u) < 2u;
+    auto t = fract(cycle) * period - 0.023 * bead.w;
+    auto speed = (0.66 + 0.48 * pulse.y + 0.39 * bead.y) * load * sqrt(scale) * (foam ? 0.79 : 1.);
+    auto lift = t * (speed - 4.905 * t);
+    auto empty = Bead{float4(0., 0., -1., 1.), float2(0.), float4(0.), 0u};
+    if (t < 0. || lift < -0.035) { return empty; }
+
+    // Sample the raised shoulder or the seam rolling off the screw.
+    // These are the two ridge lines in ship_profile.blood, in hull metres.
+    auto station = (float(patch_id / 4u) + pulse.x) / 16.;
+    auto a = (behind ? 0.52 + 1.39 * station : -8.09 + 2.94 * station) + 0.12 * (bead.x - 0.5);
+    auto bow = 1.94 * (1. - exp2(-0.89 * (a + 9.02)));
+    auto ridge = 0.39 + 0.218 * sqrt(max(0., a + 0.31)) + 0.092 * a;
+    auto y = (behind ? ridge : bow) + 0.13 * (pulse.z - 0.5) + 0.06 * (bead.z - 0.5);
+    auto uv = (float2(356.5, 2053.5) + float2(10. * a, 12.5 * y)) /
+              float2(uint2(maps.ground_light.get_width(), maps.ground_light.get_height()));
+    auto cap = maps.ground_light.sample(linear_filter, uv, level(0.));
+
+    // Reconstruct the release point before the hull moved on. A drop
+    // inherits some bow speed, or travels astern with the propeller jet.
+    auto origin = stern + aft * (a * scale + 1.75 * load * t) + side * (y * scale);
+    auto jet = (behind ? 0.28 : -0.42) + 0.46 * bead.x;
+    auto spread = (behind ? 0.08 : 0.49) + 0.48 * bead.z;
+    auto velocity = (aft * jet + side * spread) * load;
+    auto xy = origin + velocity * t;
+    auto range = distance(maps.flight.eye_showcase.xyz, float3(xy, mean_level(maps)));
+    if (range >= 17.) { return empty; }
+    auto wave = local_train(maps, origin, now - t).z + (cap.r * 255. - 128.) * (0.001 * scale * load);
+    auto p = float3(xy, mean_level(maps) + wave + lift);
+    auto eye = normalize(maps.flight.eye_showcase.xyz - p);
+    auto axis = float3(velocity, speed - 9.81 * t);
+    auto across = normalize(cross(eye, axis) + 0.00001);
+    auto along = cross(across, eye);
+    auto radius = (foam ? 0.013 + 0.017 * bead.x : 0.003 + 0.006 * bead.y) * scale;
+    auto q = p + radius * (across * st.x + along * (st.y * (foam ? 1.08 : 1.48)));
+    auto fade = smoothstep(0., 0.021, t) * smoothstep(-0.035, 0.007, lift) * (1. - smoothstep(10., 17., range));
+    auto alpha = fade * smoothstep(0.5, 0.94, load) * min(1., 1.4 * cap.a) * (0.72 + 0.27 * bead.w);
+    auto milk = maps.flight.ambient.rgb * float3(0.23, 0.28, 0.32) + maps.flight.key.rgb * (0.54 * visibility(maps, p));
+    return Bead{maps.flight.vp * float4(q, 1.), st, float4(milk, alpha), foam ? 3u : 0u};
+}
+
 // A short ribbon stretches along the ballistic tangent, narrowing as each
 // jet separates into drops. Each jet keeps its own azimuth and launch time.
 inline Bead eject(thread const Maps &maps, uint corner_id, uint index) {
@@ -120,7 +185,10 @@ inline Bead eject(thread const Maps &maps, uint corner_id, uint index) {
     auto lift = maps.flight.splash[1];
     auto ambient = maps.flight.splash[2];
     auto st = array<float2, 6>{float2(-1., -1.), float2(1., -1.), float2(1., 1.),
-                               float2(-1., -1.), float2(1., 1.),  float2(-1., 1.)}[corner_id];
+                               float2(-1., -1.), float2(1., 1.),  float2(-1., 1.)}[corner_id % 6u];
+    if (corner_id >= 6u) {
+        return ship_spray(maps, st, index, corner_id / 6u - 1u);
+    }
     if (index >= SPRAY_COUNT) {
         return recoil(maps, st, index - SPRAY_COUNT);
     }
@@ -156,6 +224,12 @@ inline Bead eject(thread const Maps &maps, uint corner_id, uint index) {
 }
 
 inline float4 spray(thread const Maps &maps, Bead i) {
+    if (i.sheet == 3u) {
+        auto a = i.st + float2(0.13, 0.09);
+        auto b = i.st - float2(0.36, 0.25);
+        auto d = min(1.48 * dot(a, a), 2.93 * dot(b, b));
+        return float4(i.ink.rgb * (1. - 0.16 * d), i.ink.a * (1. - smoothstep(0.58, 1., d)));
+    }
     if (i.sheet == 2u) {
         auto foam = 0.69 + 0.25 * sin(i.st.x * 11. + i.st.y * 16.) + 0.14 * sin(i.st.x * 17. - i.st.y * 22.);
         return float4(i.ink.rgb * (0.63 + 0.57 * foam), i.ink.a * (0.41 + 0.31 * foam));

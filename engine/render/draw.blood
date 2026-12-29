@@ -271,6 +271,46 @@ pub fn prepare_maps(cmd: metal.Id, p: Pipelines, canvas: Canvas, m: Map, mut lis
     Frame { u, grid, integrated, early }
 }
 
+// Include spray behind the stern even if the whole boat is out of frame.
+// A disabled wake has zero scale. At full speed the last drops land within
+// 8 m of the hull centre, and the shader fades individual drops at 17 m.
+priv fn ship_in_view(u: Uniforms, ship: u64, eye: flight.V, camera: frame.Frustum) -> bool {
+    let scale = u.values[FLEET_START + 13 * 8 + 6 + ship]
+    let at = FLEET_START + 4 * ship
+    let x = u.values[at]
+    let y = u.values[at + 1]
+    let vx = u.values[at + 2]
+    let vy = u.values[at + 3]
+    if scale <= 0.0 || vx * vx + vy * vy <= 0.25 { return false }
+    let reach = 7.0 * scale + 1.0
+    let far = 17.0 + reach
+    if eye.sub(flight.v(x, y, 0.0)).norm2() >= far * far { return false }
+    let .Some(box) = frame.Bounds.new([x - reach, y - reach, -0.3], [x + reach, y + reach, 0.5]) else { return false }
+    camera.intersects(box)
+}
+
+test "spray includes the stern but skips idle distant and disabled hulls" {
+    let rows: [[f32; 4]; 4] = [
+        [1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0],
+    ]
+    let eye = flight.V {}
+    let f = frame.Frustum.new(rows, eye.array())
+    let u = Uniforms {}
+    u.values[FLEET_START + 4] = 7.0
+    u.values[FLEET_START + 6] = 1.0
+    assert !ship_in_view(u, 1, eye, f)
+    u.values[FLEET_START + 13 * 8 + 7] = 1.0
+    assert ship_in_view(u, 1, eye, f)
+    assert !ship_in_view(u, 0, eye, f)
+    assert !ship_in_view(u, 1, flight.Z.scale(26.0), f)
+    u.values[FLEET_START + 6] = 0.49
+    assert !ship_in_view(u, 1, eye, f)
+    u.values[FLEET_START + 6] = 1.0
+    u.values[FLEET_START + 4] = 10.0
+    assert !ship_in_view(u, 1, eye, f)
+}
+
 priv fn main_pass(cmd: metal.Id, p: Pipelines, canvas: Canvas, target: metal.Id, m: Map, lists: Lists,
                   v: View, s: Options, fleet: Fleet, prepared: Frame, active: Selection) -> Stats needs { metal.Metal } {
     let water = s.includes(WATER)
@@ -329,6 +369,17 @@ priv fn main_pass(cmd: metal.Id, p: Pipelines, canvas: Canvas, target: metal.Id,
         crests(enc, p, surf, m.coast, v.lens.eye, f)
     }
     metal.Metal.set_depth(enc, p.transparent)
+    if scenery && water && m.place == .Skaret && s.water > 0 && u.values[287] >= 0.0 && u.values[340] == 0.0 {
+        // The first six vertices belong to the aircraft impact.
+        // Each following quad identifies one hull in the wake uniforms.
+        for ship in 0..2 {
+            if ship_in_view(u, ship, v.lens.eye, f) {
+                metal.Metal.culling(enc, 0)
+                metal.Metal.set_pipeline(enc, p.flight.spray)
+                metal.Metal.instanced(enc, 3, 6 * (ship + 1), 6, 256)
+            }
+        }
+    }
     if scenery && water && u.values[340] == 0.0 && u.values[79] > 0.0 && u.values[75] < 0.93 {
         metal.Metal.culling(enc, 0)
         metal.Metal.set_pipeline(enc, p.flight.spray)
