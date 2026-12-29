@@ -47,17 +47,20 @@ priv fn check_surf(c: flight.Course) {
 
 test "listen proof hears each location and exposed water breaks in short bursts" {
     provide { std.sys.Host } {
-        let checks: [(world.Place, [(str, sound.Ambient); 2]); 4] = [
-            (.Skaret, [("piles", .Lap), ("sound", .Shore)]),
-            (.Appelbacken, [("orchard", .Thrush), ("stream", .Stream)]),
-            (.Varvet, [("hall", .Rigging), ("tug", .Rigging)]),
-            (.Koket, [("island", .Fridge), ("garden", .Thrush)]),
+        let checks: [(world.Place, str, sound.Ambient); 13] = [
+            (.Skaret, "piles", .Lap), (.Skaret, "sound", .Shore), (.Skaret, "castoff", .Outboard),
+            (.Appelbacken, "orchard", .Thrush), (.Appelbacken, "stream", .Stream), (.Appelbacken, "headland", .Tractor),
+            (.Varvet, "hall", .Rigging), (.Varvet, "tug", .Rigging), (.Varvet, "hoist", .Crane),
+            (.Koket, "island", .Fridge), (.Koket, "garden", .Thrush),
+            (.Bergrummet, "tunnel", .Transformer), (.Bergrummet, "protection", .Transformer),
         ]
-        for (place, sources) in checks {
+        for place in world.PLACES {
+            if place == .Blueprint { continue }
             let site = place.scene()?.site()?
             let gallery = place.gallery()
             site.with_course() { course =>
-                for (name, voice) in sources {
+                for (location, name, voice) in checks {
+                    if place != location { continue }
                     let peak: f32 = 0.0
                     for shot in gallery {
                         if shot.name == name { peak = ambient_peak(shot, place, course, voice) }
@@ -108,7 +111,7 @@ test "listen proof preserves the reference contacts, airflow and doorway samples
         updates.clear()
         doorway_take(mut updates)?
         let room = sound.write_audio(path, updates, STEP)?
-        assert room.frames == 288005 && std.hash.crc32(std.sys.Fs.read(path)?) == 0x6aeeff81
+        assert room.frames == 288005 && std.hash.crc32(std.sys.Fs.read(path)?) == 0xd1138a41
     }
 }
 
@@ -118,8 +121,10 @@ test "listen proof preserves each stereo sample of every flight, the stream and 
         defer std.r#test.TempDir.close_quiet(move directory)
         let path = directory.join("flight.wav")?
         let updates = Vec.with_capacity<sound.Mix>(665)
-        let expected: [u32; 5] = [
-            0x712e9f7d, 0xc391c3f9, 0x1aa8d333, 0xf43c7ddf, 0x9c141d5e,
+        // The active fleet and crane paths contribute to these recordings.
+        // pilot_tests checks the original parked survey independently.
+        let expected: [u32; 6] = [
+            0x712e9f7d, 0x63321107, 0x1aa8d333, 0xd7411fa4, 0x9c141d5e, 0x6bdc1466,
         ]
         for place in world.PLACES {
             updates.clear()

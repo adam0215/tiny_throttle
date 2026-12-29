@@ -87,6 +87,16 @@ pub fn Ear.survey(ear: Ear, mut field: Field, c: flight.Course, motors: bool, tu
         field.reflections[i] = source.reflect(origin.add(ray.scale(hit)), hit * reach, gain, c, axial)
     }
 
+    let mask = if motors && ear.quad.sub(ear.at).norm2() > 0.04 { ear.obstruction(ear.quad, c) } else { 0.0 }
+    if tunnel {
+        // Both galleries stay enclosed at the cross passages. Estimate the
+        // diffuse return with the same six rays that found the first arrivals.
+        let span = 2.0 * total / count.max(1.0)
+        let hardness = 1.0 - absorption / count.max(1.0)
+        field.room(hardness.max(0.96), 27.0 + 0.1 * span.min(30.0), mask)
+        return
+    }
+
     // Skylights and aligned doors can let all the axial rays escape.
     let signs: [f32; 2] = [-1.0, 1.0]
     for x in signs {
@@ -111,11 +121,7 @@ pub fn Ear.survey(ear: Ear, mut field: Field, c: flight.Course, motors: bool, tu
     }
     let hardness = 1.0 - absorption / count.max(1.0)
     let span = if count > 0.0 { 2.0 * total / count } else { 0.0 }
-    let mask = if motors && ear.quad.sub(ear.at).norm2() > 0.04 { ear.obstruction(ear.quad, c) } else { 0.0 }
-    let coverage = covered * (0.21 + 0.79 * (sides / 0.64).min(1.0)) * hardness
-    // A long unobstructed ray is still enclosed under solid rock.
-    if tunnel { field.room(coverage.max(0.96), 27.0 + 0.1 * span.min(30.0), mask) }
-    else { field.room(coverage, span, mask) }
+    field.room(covered * (0.21 + 0.79 * (sides / 0.64).min(1.0)) * hardness, span, mask)
 }
 
 pub fn Ear.place(e: Ear, mut f: Field, c: flight.Course, kind: Ambient, p: flight.V, energy: f32) {
