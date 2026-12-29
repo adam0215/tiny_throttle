@@ -31,7 +31,7 @@ priv fn clear_eye(course: flight.Course, target: flight.V, eye: flight.V) -> fli
 priv fn tripod(clip: Clip, i: u64, course: flight.Course, scale: f32) -> flight.V {
     let f = clip.frame(i)
     let p = f.pose.position
-    let later = clip.frame(std.num.min(i + 425, clip.count - 1))
+    let later = clip.frame(std.num.min(i + 425, clip.visible() - 1))
     let lead = if later.run == f.run { later.pose.position.sub(p).limited(14.0 * scale) } else { flight.V {} }
     let cross = flight.Z.cross(bearing(f)).scale(5.5 * scale)
     let c = course.at(f.seconds)
@@ -56,7 +56,7 @@ priv fn camera_plan(clip: Clip, course: flight.Course, scale: f32) -> Vec<Tripod
     let shots: Vec<Tripod> = Vec.with_capacity(32)
     let eye = flight.V {}
     let run: u64 = 0
-    for i in 0..clip.count {
+    for i in 0..clip.visible() {
         let f = clip.frame(i)
         if i % 40 != 0 && run == f.run { continue }
         let p = f.pose.position

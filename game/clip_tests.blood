@@ -3,23 +3,36 @@ namespace tiny_throttle
 test "replay keeps the newest thirty seconds and both endpoints at simulation frequency" {
     let s = Session.new(Settings.defaults())
     assert s.replay_duration() == 0.0
-    for i in 0..16001 {
+    for i in 0..20001 {
         s.quad.ticks = i
         s.quad.body.position = flight.X.scale(i.to_f32())
         s.capture_tick([0.0; 2])
     }
-    assert s.clip.slots.len() == 15001 && s.replay_duration() == 30.0
+    assert s.clip.slots.len() == 19001 && s.replay_duration() == 30.0
     let first = s.clip.sample(-0.2)
-    assert first.pose.position.x == 1000.0 && first.seconds == 2.0
-    assert s.clip.sample(15.001).pose.position.x == 8500.5
-    assert s.clip.sample(34.0).pose.position.x == 16000.0
-    s.clip.rewind_to(14999)
-    assert s.clip.sample(30.0).tick == 14999
-    s.quad.ticks = 15000
+    assert first.pose.position.x == 5000.0 && first.seconds == 10.0
+    assert s.clip.sample(15.001).pose.position.x == 12500.5
+    assert s.clip.sample(34.0).pose.position.x == 20000.0
+    s.clip.rewind_to(16000)
+    assert s.replay_duration() == 30.0
+    assert s.clip.sample(0.0).tick == 1000
+    assert s.clip.sample(30.0).tick == 16000
+    s.quad.ticks = 16001
     s.quad.body.position = flight.Y
     s.capture_tick([0.0; 2])
     assert s.clip.sample(30.0).pose.position == flight.Y
-    assert s.clip.sample(0.0).tick == 1000
+    assert s.clip.sample(0.0).tick == 1001
+}
+
+test "an exact tick at a respawn cuts to the new pose" {
+    let s = Session.new(Settings.defaults())
+    for i in 0..253 {
+        s.quad.ticks = i
+        if i == 251 { s.clip.run = 1 }
+        s.capture_tick([0.0; 2])
+    }
+    assert s.clip.sample(0.50199).run == 0
+    assert s.clip.sample(0.502).run == 1
 }
 
 test "half a tick follows the shortest rotation and integrates spinning rotors through zero" {

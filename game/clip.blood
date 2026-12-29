@@ -4,7 +4,10 @@ namespace tiny_throttle
 // The eight-second flight history owns the PID, contact and motor integrators.
 // Playback only needs what the camera and microphone can observe.
 priv const CLIP_HZ: u64 = 1000000000 / flight.TICK_NS
-priv const CLIP_CAPACITY: u64 = 30 * CLIP_HZ + 1
+priv const CLIP_VISIBLE: u64 = 30 * CLIP_HZ + 1
+// Keep the rewind horizon behind the window. After branching eight seconds
+// back, a long flight still has a full thirty seconds available to watch.
+priv const CLIP_CAPACITY: u64 = CLIP_VISIBLE + HISTORY
 
 @derive(Copy)
 pub struct ClipFrame {
@@ -56,29 +59,34 @@ pub fn Session.capture_tick(mut s: Session, wind: [f32; 2]) {
     s.clip.count = std.num.min(CLIP_CAPACITY, s.clip.count + 1)
 }
 
+pub fn Clip.visible(clip: Clip) -> u64 { std.num.min(clip.count, CLIP_VISIBLE) }
+
 pub fn Clip.frame(clip: Clip, i: u64) -> ClipFrame {
-    clip.slots[(clip.next + CLIP_CAPACITY - clip.count + i) % CLIP_CAPACITY]
+    clip.slots[(clip.next + CLIP_CAPACITY - clip.visible() + i) % CLIP_CAPACITY]
 }
 
 // A single rewind step can skip the entire crash countdown.
 pub fn Clip.rewind_to(mut clip: Clip, tick: u64) {
     if clip.count == 0 { return }
-    let remove = clip.frame(clip.count - 1).tick.saturating_sub(tick)
+    let remove = clip.frame(clip.visible() - 1).tick.saturating_sub(tick)
     if remove >= clip.count { clip.clear(); return }
     clip.next = (clip.next + CLIP_CAPACITY - remove) % CLIP_CAPACITY
     clip.count -= remove
 }
 
 pub fn Session.replay_duration(s: Session) -> f32 {
-    s.clip.count.saturating_sub(1).to_f32() / CLIP_HZ.to_f32()
+    s.clip.visible().saturating_sub(1).to_f32() / CLIP_HZ.to_f32()
 }
 
 pub fn Clip.sample(clip: Clip, seconds: f32) -> ClipFrame {
-    let t = (seconds * CLIP_HZ.to_f32()).clamp(0.0, (clip.count - 1).to_f32())
+    let hz = CLIP_HZ.to_f32()
+    let t = (seconds * hz).clamp(0.0, (clip.visible() - 1).to_f32())
+    // An exact tick can round down by one ULP and put a cut one frame late.
+    if t.round() / hz == seconds { t = t.round() }
     let i = t.floor().to_u64()
     let x = t - i.to_f32()
     let a = clip.frame(i)
-    if x == 0.0 || i + 1 == clip.count { return a }
+    if x == 0.0 || i + 1 == clip.visible() { return a }
     let b = clip.frame(i + 1)
     // A respawn is a camera cut. Never fly through the scenery between the two launches.
     a.seconds += x * flight.DT
