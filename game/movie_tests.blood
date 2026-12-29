@@ -1,6 +1,7 @@
 namespace tiny_throttle
 
 @tag("profile")
+@timeout(ms: 30000)
 test "movie writer assembles video and audio into one MP4" {
     provide { std.sys.Host, std.tasks.PoolTasks, mac.Cinema, metal.Metal } {
         let directory = std.r#test.TempDir.with_prefix("tt-movie")?
@@ -19,7 +20,6 @@ test "movie writer assembles video and audio into one MP4" {
                 last = std.sys.Clock.now()
             } else {
                 assert std.sys.Clock.now() - last < 5000000000
-                std.sys.Clock.sleep(std.time.millis(1))
             }
         }
         assert writer.pictures == 360 && writer.blocks == 360

@@ -195,24 +195,26 @@ pub fn Voices.sample(mut v: Voices, dt: f32) -> Stereo needs { workers.AudioMath
     wet.scale(1.0 / (1.0 + ratio * ratio).sqrt())
 }
 
+priv fn motor_cycles(kind: Ambient, drive: f32) -> u64 needs { workers.AudioMath } {
+    let field = Field { drive }
+    field.set(kind, mono(1.0))
+    let voice = Voice.new(kind)
+    voice.set(field, DT)
+    let cycles: u64 = 0
+    for _ in 0..24000 {
+        let before = voice.phase
+        let _ = voice.sample(DT, DT / 0.023)
+        if voice.phase < before { cycles += 1 }
+    }
+    cycles
+}
+
 test "moving machinery follows load even when the gain stays constant" {
     provide { workers.AudioMath.Native } {
         for kind in [Ambient.Crane, .Tractor, .Outboard] {
-            let field = Field {}
-            field.set(kind, mono(1.0))
-            let voice = Voice.new(kind)
-            let idle: u64 = 0
-            for speed in [0.0f32, 1.0] {
-                field.drive = speed
-                voice.set(field, DT)
-                let cycles: u64 = 0
-                for _ in 0..24000 {
-                    let before = voice.phase
-                    let _ = voice.sample(DT, DT / 0.023)
-                    if voice.phase < before { cycles += 1 }
-                }
-                if speed == 0.0 { idle = cycles } else { assert cycles > idle + 7 }
-            }
+            let idle = motor_cycles(kind, 0.0)
+            let working = motor_cycles(kind, 1.0)
+            assert working > idle + 7
         }
     }
 }
