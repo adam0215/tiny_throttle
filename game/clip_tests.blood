@@ -1,0 +1,58 @@
+namespace tiny_throttle
+
+test "replay keeps the newest thirty seconds and both endpoints at simulation frequency" {
+    let s = Session.new(Settings.defaults())
+    assert s.replay_duration() == 0.0
+    for i in 0..16001 {
+        s.quad.ticks = i
+        s.quad.body.position = flight.X.scale(i.to_f32())
+        s.capture_tick([0.0; 2])
+    }
+    assert s.clip.slots.len() == 15001 && s.replay_duration() == 30.0
+    let first = s.clip.sample(-0.2)
+    assert first.pose.position.x == 1000.0 && first.seconds == 2.0
+    assert s.clip.sample(15.001).pose.position.x == 8500.5
+    assert s.clip.sample(34.0).pose.position.x == 16000.0
+    s.clip.rewind_to(14999)
+    assert s.clip.sample(30.0).tick == 14999
+    s.quad.ticks = 15000
+    s.quad.body.position = flight.Y
+    s.capture_tick([0.0; 2])
+    assert s.clip.sample(30.0).pose.position == flight.Y
+    assert s.clip.sample(0.0).tick == 1000
+}
+
+test "half a tick follows the shortest rotation and integrates spinning rotors through zero" {
+    let s = Session.new(Settings.defaults())
+    s.quad.body.position = flight.Z
+    s.quad.body.orientation = flight.Q.axis(flight.Z, 170.0 * flight.RAD)
+    s.phase = [1.5 * std.f32.PI; 4]
+    s.capture_tick([0.0; 2])
+    s.quad.ticks = 1
+    s.quad.body.position = flight.Z.scale(3.0)
+    s.quad.body.orientation = flight.Q.axis(flight.Z, -170.0 * flight.RAD)
+    s.capture_tick([0.0; 2])
+    s.clip.slots[0].rpm = [30000.0; 4]
+    s.clip.slots[1].rpm = [30000.0; 4]
+    let middle = s.clip.sample(0.001)
+    assert middle.pose.position.z == 2.0 && middle.pose.rotation.rotate(flight.X).x < -0.999
+    assert (middle.phase[2] - 0.5 * std.f32.PI).abs() < 0.00001
+}
+
+test "the recorded future branches on rewind and a respawn cuts without losing the previous take" {
+    let s = airborne(.Freestyle, 35.0)
+    let c = flight.Course {}
+    let _ = s.update(20000000, Buttons {}, .None, c)
+    assert s.replay_duration() == 0.02
+    let _ = s.update(10000000, press(REWIND), .None, c)
+    assert s.replay_duration() == 0.01
+    let _ = s.update(10000000, Buttons {}, .None, c)
+    let before = s.quad.body.position
+    s.settings.save_position(.Some(Spawn { position: flight.Z.scale(4.0) }))
+    let _ = s.update(2000000, press(X), .None, c)
+    assert s.replay_duration() == 0.022
+    assert s.clip.sample(0.021).pose.position == before
+    let after = s.clip.sample(0.022)
+    assert after.pose.position.z < 4.1 && after.pose.position.z > 3.9
+    assert after.run != s.clip.sample(0.019).run
+}

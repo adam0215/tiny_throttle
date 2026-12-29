@@ -1,0 +1,116 @@
+namespace tiny_throttle
+
+// Keep both endpoints so even a full ring has exactly thirty seconds to scrub.
+// The eight-second flight history owns the PID, contact and motor integrators.
+// Playback only needs what the camera and microphone can observe.
+priv const CLIP_HZ: u64 = 1000000000 / flight.TICK_NS
+priv const CLIP_CAPACITY: u64 = 30 * CLIP_HZ + 1
+
+@derive(Copy)
+pub struct ClipFrame {
+    priv tick: u64
+    priv run: u64
+    priv pose: Pose
+    priv velocity: flight.V
+    priv phase: [f32; 4]
+    priv rpm: [f32; 4]
+    priv load: [f32; 4]
+    priv flow: [f32; 2]
+    priv airspeed: f32
+    priv impact: sound.Impact
+    priv water_impact: f32
+    priv startled: Option<f32>
+    priv splash: Option<world.Splash>
+    priv wind: [f32; 2]
+    priv airflow: flight.V
+    priv seconds: f32
+}
+
+pub struct Clip {
+    priv slots: Vec<ClipFrame>
+    priv next: u64 = 0
+    priv count: u64 = 0
+    priv run: u64 = 0
+}
+
+pub fn Clip.new() -> Clip { Clip { slots: Vec.with_capacity(CLIP_CAPACITY) } }
+
+pub fn Clip.clear(mut clip: Clip) {
+    clip.count = 0
+    clip.next = 0
+    clip.run = 0
+}
+
+pub fn Session.capture_tick(mut s: Session, wind: [f32; 2]) {
+    let q = s.quad
+    let frame = ClipFrame {
+        tick: q.ticks, run: s.clip.run, pose: Pose.of(q), velocity: q.body.velocity
+        phase: s.phase, rpm: q.rpm(), load: flight.lanes(q.motors.pack.load), flow: s.filtered
+        airspeed: if q.crashed { 0.0 } else { q.airspeed() }, impact: s.feedback.sound
+        water_impact: q.water_impact, splash: s.splash, startled: s.startled
+        wind, airflow: q.wind.velocity, seconds: q.elapsed()
+    }
+    let i = s.clip.next
+    if i == s.clip.slots.len() { s.clip.slots.push(frame) } else { s.clip.slots[i] = frame }
+    s.clip.next = (i + 1) % CLIP_CAPACITY
+    s.clip.count = std.num.min(CLIP_CAPACITY, s.clip.count + 1)
+}
+
+pub fn Clip.frame(clip: Clip, i: u64) -> ClipFrame {
+    clip.slots[(clip.next + CLIP_CAPACITY - clip.count + i) % CLIP_CAPACITY]
+}
+
+// A single rewind step can skip the entire crash countdown.
+pub fn Clip.rewind_to(mut clip: Clip, tick: u64) {
+    if clip.count == 0 { return }
+    let remove = clip.frame(clip.count - 1).tick.saturating_sub(tick)
+    if remove >= clip.count { clip.clear(); return }
+    clip.next = (clip.next + CLIP_CAPACITY - remove) % CLIP_CAPACITY
+    clip.count -= remove
+    clip.run = clip.frame(clip.count - 1).run
+}
+
+pub fn Session.replay_duration(s: Session) -> f32 {
+    s.clip.count.saturating_sub(1).to_f32() / CLIP_HZ.to_f32()
+}
+
+pub fn Clip.sample(clip: Clip, seconds: f32) -> ClipFrame {
+    let t = (seconds * CLIP_HZ.to_f32()).clamp(0.0, (clip.count - 1).to_f32())
+    let i = t.floor().to_u64()
+    let x = t - i.to_f32()
+    let a = clip.frame(i)
+    if x == 0.0 || i + 1 == clip.count { return a }
+    let b = clip.frame(i + 1)
+    // A respawn is a camera cut. Never fly through the scenery between the two launches.
+    a.seconds += x * flight.DT
+    if a.run != b.run { return a }
+    a.pose = a.pose.blend(b.pose, x)
+    a.velocity = a.velocity.lerp(b.velocity, x)
+    a.airflow = a.airflow.lerp(b.airflow, x)
+    for k in 0..4 {
+        // Integrate RPM over the fractional tick, even through a wrapped revolution.
+        let rpm = a.rpm[k] + (b.rpm[k] - a.rpm[k]) * x
+        a.phase[k] += (a.rpm[k] + rpm) * (std.f32.TAU * flight.DT / 120.0) * x
+        a.phase[k] -= std.f32.TAU * (a.phase[k] / std.f32.TAU).floor()
+        a.rpm[k] = rpm
+    }
+    a
+}
+
+@derive(Copy)
+priv enum MovieState { Idle, Requested, Writing(f32), Saved, Failed, Cancelled }
+
+@derive(Copy, Eq)
+priv enum ReplayCamera { Track, Chase, Orbit, FPV, Free }
+
+priv struct Player {
+    priv active: bool = false
+    priv playing: bool = false
+    priv time: f32 = 0.0
+    priv rate: f32 = 1.0
+    priv camera: ReplayCamera = .Track
+    priv clean: bool = false
+}
+
+pub fn Session.replaying(s: Session) -> bool { s.player.active }
+pub fn Session.replay_rate(s: Session) -> f32 { s.player.rate }

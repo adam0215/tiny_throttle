@@ -25,11 +25,15 @@ pub struct Session {
     pub acoustics: Acoustics = Acoustics {}
     pub water_impact: f32 = 0.0
     pub splash: Option<world.Splash> = .None
+    pub startled: Option<f32> = .None
     pub dropped_ns: u64 = 0
     pub height: f32 = 0.12
     pub awaiting_idle: bool = true
     priv saving: bool = false
     priv history: History
+    priv clip: Clip
+    priv player: Player = Player {}
+    priv movie: MovieState = .Idle
     priv clock: flight.Clock
     priv previous: Pose
     priv rig: Rig = Rig {}
@@ -47,7 +51,7 @@ pub fn Session.new(input: Settings) -> Session {
     let settings = input
     settings.validate()
     let quad = spawn(settings)
-    Session { settings, quad, clock: flight.Clock.new(), previous: Pose.of(quad), history: history() }
+    Session { settings, quad, clock: flight.Clock.new(), previous: Pose.of(quad), history: history(), clip: Clip.new() }
 }
 
 pub fn Session.suspend_input(mut s: Session) {
@@ -77,6 +81,7 @@ pub fn Session.notify(mut s: Session, n: Notice) {
 priv fn Session.reset_controls(mut s: Session) {
     s.water_impact = 0.0
     s.splash = .None
+    if s.quad.ticks == 0 { s.startled = .None }
     s.previous = Pose.of(s.quad)
     s.clock = flight.Clock.new()
     s.rig = Rig {}
@@ -95,6 +100,7 @@ priv fn Session.reset_controls(mut s: Session) {
 priv fn Session.reset_position(mut s: Session, obstructed: bool) {
     let launch = s.settings.departure()
     s.quad.respawn(launch.position, launch.yaw)
+    s.clip.run = s.quad.ticks + 1
     s.reset_controls()
     if obstructed { s.notify(.Blocked) }
 }
@@ -125,6 +131,7 @@ priv fn Session.navigate(mut s: Session, m: Menu, key: u16, raw: Option<[f32; 4]
     match action {
         .Depart => {
             s.clear_history()
+            s.clip.clear()
             s.quad = spawn(s.settings)
             s.reset_controls()
             s.menu = .None
@@ -136,6 +143,7 @@ priv fn Session.navigate(mut s: Session, m: Menu, key: u16, raw: Option<[f32; 4]
                 let _ = s.settings.reject_obstructed(c.at(0.0))
                 s.quad = spawn(s.settings)
                 s.clear_history()
+                s.clip.clear()
                 s.reset_controls()
             }
         }

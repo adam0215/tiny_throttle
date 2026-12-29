@@ -1,0 +1,78 @@
+namespace world
+
+/// Perches sit on the timber pier at Skäret and the open quay at Varvet.
+/// A single takeoff time is enough to reconstruct the flock during rewind.
+priv fn Place.perch(place: Place, i: u64) -> flight.V {
+    match place {
+        .Skaret => match i {
+            0 => flight.v(-63.55, -0.53, 1.40),
+            1 => flight.v(-63.73, 0.76, 1.40),
+            _ => flight.v(-65.68, -1.19, 1.40),
+        },
+        .Varvet => match i {
+            0 => flight.v(-84.25, -5.34, 7.0),
+            1 => flight.v(-83.31, -4.65, 7.0),
+            _ => flight.v(-83.78, -6.12, 7.0),
+        },
+        _ => flight.V {},
+    }
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+pub fn Place.scare_gulls(p: Place, last: Option<f32>, body: flight.V, rpm: [f32; 4], seconds: f32) -> Option<f32> {
+    if p != .Skaret && p != .Varvet { return .None }
+    if last is .Some(then) && seconds - then < 12.0 { return last }
+    let distance = std.f32.INFINITY
+    for i in 0..3 { distance = distance.min(p.perch(i).sub(body).norm2()) }
+
+    // Re-arm only after the pilot has flown clear. Starting on the pier
+    // stays quiet until the props turn or the pilot gets very close.
+    if distance > 6.0 * 6.0 { return .None }
+    if last.is_some() { return last }
+    let spinning = rpm[0].max(rpm[1]).max(rpm[2]).max(rpm[3]) > 500.0
+    if distance < 1.25 * 1.25 || (spinning && distance < 4.8 * 4.8) { return .Some(seconds) }
+    .None
+}
+
+priv fn gull_phase(index: u64, elapsed: f32) -> f32 {
+    let i = index.to_f32()
+    let period = 10.8 + i * 0.39
+    let time = (elapsed - i * 0.105).clamp(0.0, period)
+    let edge = time.min(period - time)
+    let ease = (edge / 0.30).min(1.0)
+    let delay = edge * (1.0 - ease) * (1.0 - ease)
+    (time + (if time < period * 0.5 { -delay } else { delay })) / period
+}
+
+pub fn Place.gull(p: Place, index: u64, elapsed: f32) -> flight.V {
+    let perch = p.perch(index)
+    let u = gull_phase(index, elapsed)
+    if u <= 0.0 || u >= 1.0 { return perch }
+    let i = index.to_f32()
+    let (sin, cos) = (std.f32.TAU * u).sin_cos()
+    let climb = (std.f32.PI * u).sin().max(0.0).pow(0.72)
+    perch.add(flight.v((3.65 + 0.38 * i) * sin, (8.5 + 0.49 * i) * (cos - 1.0), (4.6 + 0.36 * i) * climb))
+}
+
+test "the flock notices a powered approach, circles once and waits for clearance" {
+    let p = Place.Skaret
+    let pad = flight.v(-65.0, 0.0, 1.52)
+    let rpm: [f32; 4] = [3600.0; 4]
+    assert p.scare_gulls(.None, pad, [0.0; 4], 0.0).is_none()
+    assert Place.Koket.scare_gulls(.None, pad, rpm, 0.0).is_none()
+    let takeoff = p.scare_gulls(.None, pad, rpm, 2.0)
+    assert takeoff == .Some(2.0)
+    assert p.scare_gulls(takeoff, flight.V {}, rpm, 3.0) == takeoff
+    assert p.scare_gulls(takeoff, pad, rpm, 23.0) == takeoff
+    assert p.scare_gulls(takeoff, flight.V {}, rpm, 23.0).is_none()
+    for place in [Place.Skaret, Place.Varvet] {
+        let start = place.gull(0, 0.0)
+        assert place.scare_gulls(.None, start, [0.0; 4], 3.0) == .Some(3.0)
+        assert place.gull(0, 0.2).z > start.z
+        assert place.gull(2, 0.2) == place.gull(2, 0.0)
+        let far = place.gull(0, 5.4)
+        assert (far.z - start.z - 4.6).abs() < 0.0001
+        assert (far.y - start.y + 17.0).abs() < 0.0001
+        for i in 0..3 { assert place.gull(i, 12.0) == place.gull(i, 0.0) }
+    }
+}
