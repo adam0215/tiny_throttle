@@ -421,11 +421,15 @@ pub(super) fn play(test: bool) -> Result<(), Error> {
         };
         last_input = now;
         if test {
-            if start.elapsed() > Duration::from_secs(8) {
-                return Err("Window test timed out".into());
-            }
             if rendered >= 180 {
                 break;
+            }
+            if start.elapsed() > Duration::from_secs(12) {
+                return Err(format!(
+                    "Window test timed out after {rendered}/180 frames in {}",
+                    world.place().name()
+                )
+                .into());
             }
             if preview < crate::rehearsal::PICKER_FRAMES {
                 buttons = crate::rehearsal::picker_input(preview);

@@ -79,6 +79,18 @@ struct Input {
     missing: Arc<Missing>,
 }
 
+fn stream_event(signals: &Signals, live: u64, kind: cpal::ErrorKind) {
+    use cpal::ErrorKind;
+    // Core Audio can reroute a live stream or report an overload without
+    // closing it. The packet timeout still catches a stalled input.
+    if !matches!(
+        kind,
+        ErrorKind::DeviceChanged | ErrorKind::RealtimeDenied | ErrorKind::Xrun
+    ) {
+        signals.interrupt(live);
+    }
+}
+
 fn stream<T: SizedSample>(
     device: &cpal::Device,
     config: cpal::StreamConfig,
@@ -124,7 +136,7 @@ where
                 }
             }
         },
-        move |_| failure.interrupt(live),
+        move |error| stream_event(&failure, live, error.kind()),
         None,
     )?;
     Ok(Input {
@@ -317,6 +329,25 @@ mod tests {
             gap: 0,
             mono: [0; BLOCK],
         }
+    }
+
+    #[test]
+    fn a_route_notification_keeps_the_take_open_until_the_device_is_lost() {
+        let signals = Signals::default();
+        let live = 6;
+        signals.mic.store(live, Ordering::Release);
+        for kind in [
+            cpal::ErrorKind::DeviceChanged,
+            cpal::ErrorKind::RealtimeDenied,
+            cpal::ErrorKind::Xrun,
+        ] {
+            stream_event(&signals, live, kind);
+            assert_eq!(signals.mic.load(Ordering::Acquire), live);
+            assert!(!signals.voice_error.load(Ordering::Acquire));
+        }
+        stream_event(&signals, live, cpal::ErrorKind::DeviceNotAvailable);
+        assert_eq!(signals.mic.load(Ordering::Acquire), live + 1);
+        assert!(signals.voice_error.load(Ordering::Acquire));
     }
 
     #[test]
