@@ -1,0 +1,181 @@
+namespace flight
+
+/// Port and starboard share a half-profile. The red channel is signed
+/// displacement in millimetres, with still water at byte 128.
+pub const SHIP_WAKE_WIDTH: u64 = 352
+pub const SHIP_WAKE_HEIGHT: u64 = 127
+pub const SHIP_WAKE_LIMIT: f32 = 0.128
+priv const SHIP_PIXELS: u64 = SHIP_WAKE_WIDTH * SHIP_WAKE_HEIGHT
+priv const STERN: f32 = 4.43
+priv const TRAIL_STEP: f32 = 2.5
+priv const TRAIL_SPEED: f32 = 0.31
+
+/// The two vectors describing the present hull and six past stern
+/// positions are shared by the flight sampler and the water shader.
+@derive(Copy)
+pub struct ShipWake {
+    pub hull: [f32; 4] = [0.0; 4]
+    pub trail: [[f32; 2]; 6] = [[0.0; 2]; 6]
+    pub scale: f32 = 0.0
+}
+
+priv fn valid_shipping(w: Water) -> bool {
+    if w.profile.is_empty() { return true }
+    if w.profile.len() != SHIP_PIXELS { return false }
+    for track in w.shipping.tracks {
+        if track.hull.is_none() || track.wake_scale == 0.0 { continue }
+        if !(track.wake_scale > 0.0 && track.wake_scale <= 1.0) { return false }
+        if track.frames == 0 || track.start.saturating_add(track.frames) > w.shipping.keys.len() { return false }
+        if !track.bounds.low.finite() || !track.bounds.high.finite() { return false }
+    }
+    true
+}
+
+priv fn shipping_limit(w: Water) -> f32 {
+    if w.profile.is_empty() { 0.0 } else { SHIP_WAKE_LIMIT }
+}
+
+priv fn keel(pose: Pose) -> V {
+    let axis = pose.rotation.rotate(X)
+    v(axis.x, axis.y, 0.0).unit()
+}
+
+/// Reconstruct the path from absolute time. A replay, a jump across
+/// the loop seam and a live frame at that instant see the same trail.
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+pub fn Water.ship_wake(w: Water, index: u64, seconds: f32) -> Option<ShipWake> {
+    wake_at(w, index, seconds, .None)
+}
+
+priv fn wake_at(w: Water, index: u64, seconds: f32, probe: Option<V>) -> Option<ShipWake> {
+    if w.profile.len() != SHIP_PIXELS || index >= w.shipping.tracks.len() || !seconds.is_finite() { return .None }
+    let track = w.shipping.tracks[index]
+    let scale = track.wake_scale
+    if track.hull.is_none() || !(scale > 0.0 && scale <= 1.0) { return .None }
+    let keys = w.shipping.keys
+    let .Some(now) = raw_pose(track, keys, seconds) else { return .None }
+    // Reject distant spray samples before reconstructing all six
+    // stations. Even a bent trail cannot reach past its arc length.
+    if probe is .Some(p) {
+        let reach = 40.0 * scale
+        let dx = p.x - now.offset.x
+        let dy = p.y - now.offset.y
+        if dx * dx + dy * dy > reach * reach { return .None }
+    }
+    let .Some(a) = raw_pose(track, keys, seconds - 0.125) else { return .None }
+    let .Some(b) = raw_pose(track, keys, seconds + 0.125) else { return .None }
+    let load = (b.offset.sub(a.offset).length() * 4.0 / 1.75).clamp(0.0, 1.0)
+    if load < 0.01 { return .None }
+    let forward = keel(now).scale(load)
+    let wake = ShipWake { scale, hull: [now.offset.x, now.offset.y, forward.x, forward.y] }
+    for j in 0..wake.trail.len() {
+        let age = TRAIL_STEP * (j + 1).to_f32()
+        let .Some(past) = raw_pose(track, keys, seconds - age) else { return .None }
+        let stern = past.offset.sub(keel(past).scale(STERN * scale + TRAIL_SPEED * age))
+        wake.trail[j] = [stern.x, stern.y]
+    }
+    .Some(wake)
+}
+
+priv fn profile_mm(profile: [[u8; 4]], x: f32, y: f32) -> f32 {
+    let i = std.num.min(x.to_u64(), SHIP_WAKE_WIDTH - 2)
+    let j = std.num.min(y.to_u64(), SHIP_WAKE_HEIGHT - 2)
+    let u = x - i.to_f32()
+    let v = y - j.to_f32()
+    let at = j * SHIP_WAKE_WIDTH + i
+    let a = profile[at][0].to_f32()
+    let b = profile[at + 1][0].to_f32()
+    let c = profile[at + SHIP_WAKE_WIDTH][0].to_f32()
+    let d = profile[at + SHIP_WAKE_WIDTH + 1][0].to_f32()
+    let upper = a + u * (b - a)
+    upper + v * (c + u * (d - c) - upper) - 128.0
+}
+
+// Project onto the forward half-line and then each chord behind the
+// transom. Distance down the trail follows the bends at harbour turns.
+priv fn ShipWake.read(s: ShipWake, profile: [[u8; 4]], p: V) -> Option<(f32, f32)> {
+    let direction = v(s.hull[2], s.hull[3], 0.0)
+    let load = direction.length()
+    if !(load >= 0.01 && s.scale > 0.0) || profile.len() != SHIP_PIXELS { return .None }
+    let forward = direction.div(load)
+    let prev = v(s.hull[0], s.hull[1], 0.0).sub(forward.scale(STERN * s.scale))
+    let point = v(p.x, p.y, 0.0)
+    let offset = point.sub(prev)
+    let along = (-offset.dot(forward)).min(0.0)
+    let best = offset.add(forward.scale(along)).norm2()
+    let age: f32 = 0.0
+    let distance: f32 = 0.0
+    for j in 0..s.trail.len() {
+        let next = v(s.trail[j][0], s.trail[j][1], 0.0)
+        let step = next.sub(prev)
+        let length2 = step.norm2()
+        let length = length2.sqrt()
+        let delta = point.sub(prev)
+        let t = (delta.dot(step) / length2.max(0.0001)).clamp(0.0, 1.0)
+        let d2 = delta.sub(step.scale(t)).norm2()
+        if d2 < best {
+            best = d2
+            along = distance + t * length
+            age = (j.to_f32() + t) / 6.0
+        }
+        distance += length
+        prev = next
+    }
+    let x = 100.0 + 10.0 * along / s.scale
+    let y = 12.5 * best.sqrt() / s.scale
+    if !(x >= 0.0 && x <= 351.0 && y <= 126.0) { return .None }
+    let t = ((age - 0.55) / 0.45).clamp(0.0, 1.0)
+    let gain = s.scale * load * (1.0 - t * t * (3.0 - 2.0 * t))
+    let height = profile_mm(profile, x, y) * 0.001 * gain
+    .Some((best, height.clamp(-SHIP_WAKE_LIMIT, SHIP_WAKE_LIMIT)))
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+pub fn ShipWake.height_m(s: ShipWake, profile: [[u8; 4]], p: V) -> f32 {
+    let .Some((_, h)) = s.read(profile, p) else { return 0.0 }
+    h
+}
+
+priv fn ship_height(w: Water, index: u64, p: V, time: f32) -> f32 {
+    let .Some(wake) = w.ship_wake(index, time) else { return 0.0 }
+    wake.height_m(w.profile, p)
+}
+
+priv fn ship_wave(w: Water, p: V, seconds: f32, derivatives: bool) -> WaterSample {
+    let wake = ShipWake {}
+    let best = std.f32.INFINITY
+    let source: u64 = 0
+    let sample = WaterSample {}
+    for i in 0..w.shipping.tracks.len() {
+        let track = w.shipping.tracks[i]
+        if track.hull.is_none() || track.wake_scale <= 0.0 { continue }
+        // Every chord lies inside the route bounds expanded by the
+        // longest stern offset. Allow the full 126-pixel half beam too.
+        let reach = (STERN + 126.0 / 12.5) * track.wake_scale + 6.0 * TRAIL_STEP * TRAIL_SPEED
+        if p.x < track.bounds.low.x - reach || p.x > track.bounds.high.x + reach { continue }
+        if p.y < track.bounds.low.y - reach || p.y > track.bounds.high.y + reach { continue }
+        let .Some(ship) = wake_at(w, i, seconds, .Some(p)) else { continue }
+        let .Some((d2, h)) = ship.read(w.profile, p) else { continue }
+        if d2 < best {
+            best = d2
+            source = i
+            wake = ship
+            sample.height = h
+        }
+    }
+    if !derivatives || !best.is_finite() { return sample }
+
+    // Differentiate the selected moving profile. The rise includes
+    // both the heading change at a bend and the fading older wave.
+    let dx = 0.01 * wake.scale
+    let x = X.scale(dx)
+    let y = Y.scale(dx)
+    let sx = wake.height_m(w.profile, p.add(x)) - wake.height_m(w.profile, p.sub(x))
+    let sy = wake.height_m(w.profile, p.add(y)) - wake.height_m(w.profile, p.sub(y))
+    sample.slope = v(sx, sy, 0.0).div(2.0 * dx)
+    let dt: f32 = 0.015625
+    let a = ship_height(w, source, p, seconds - dt)
+    let b = ship_height(w, source, p, seconds + dt)
+    sample.rise = (b - a) / (2.0 * dt)
+    sample
+}

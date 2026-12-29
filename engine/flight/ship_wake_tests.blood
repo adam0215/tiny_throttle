@@ -1,0 +1,101 @@
+namespace flight
+
+priv fn cutter(scale: f32) -> Track {
+    Track {
+        bounds: Obstacle { low: v(-30.0, -6.0, -1.0), high: v(8.0, 6.0, 1.0) }
+        first: 0, count: 0, start: 0, frames: 600, wake_scale: scale
+        hull: .Some(Mooring { pivot: V {}, along: X, across: Y })
+    }
+}
+
+test "a translating stern profile moves the gauge, aircraft contacts and rays together" {
+    let path = cutter(1.0)
+    let keys = [Pose {}; 600]
+    for i in 0..keys.len() {
+        let t = i.to_f32() / 30.0 - 16.0
+        keys[i].offset = X.scale(1.75 * t)
+    }
+    let rows = [WaterCell { depth: 2.0 }; 4]
+    let profile = [[188u8; 4]; 44704]
+    // A plane with +6 mm per column and +4 mm per row across a
+    // 10 by 8 cm cell. At t=16 the transom lies at x = -4.43 m.
+    let at = 3 * SHIP_WAKE_WIDTH + 90
+    profile[at][0] = 170
+    profile[at + 1][0] = 176
+    profile[at + SHIP_WAKE_WIDTH][0] = 174
+    profile[at + SHIP_WAKE_WIDTH + 1][0] = 180
+    let sea = Water {
+        width: 2, rows, profile: profile[..]
+        shipping: Traffic { tracks: [path], keys: keys[..] }
+    }
+    assert sea.valid()
+    assert sea.crest() == MAX_RISE + SHIP_WAKE_LIMIT
+    let .Some(trail) = sea.ship_wake(0, 16.0) else { assert false; return }
+    assert trail.hull[0] == 0.0 && (trail.hull[2] - 1.0).abs() < 0.00001
+    assert (trail.trail[0][0] + 9.58).abs() < 0.00001
+    assert (trail.trail[5][0] + 35.33).abs() < 0.00001
+
+    let p = v(-3.48, 0.28, 0.0)
+    let s = sea.sample(p, 16.0)
+    assert (s.height - 0.047).abs() < 0.00001
+    assert s.slope.sub(v(-0.06, 0.05, 0.0)).length() < 0.00002
+    assert (s.rise - 0.105).abs() < 0.00002 && s.velocity.z == s.rise
+    assert s.height == trail.height_m(sea.profile, p)
+    assert s.height == sea.height_depth(p, 16.0).0 && s.depth == 2.0 + s.height
+    let gauge = WaveGauge {}
+    let incident = gauge.incident(sea, p, 16.0)
+    assert incident.height == s.height && incident.slope == s.slope && incident.rise == s.rise
+
+    let c = Course { water: sea, time: 16.0 }
+    let eye = p.add(Z)
+    let t = c.clearance(eye, p.sub(Z), 0.0)
+    assert (t - 0.4765).abs() < 0.00001
+    assert c.acoustic_ray(eye, p.sub(Z)).0 == t
+    let quad = Drone.Freestyle.profile()
+    let launch = p.add(Z.scale(quad.ground + 0.02))
+    assert !c.can_launch(quad, launch, 0.0)
+    assert (Course { water: sea.background(), time: 16.0 }).can_launch(quad, launch, 0.0)
+    let hull = Mooring { pivot: p, along: X, across: Y }
+    assert hull.surface(sea, 16.0) == (p, V {})
+
+    // The undisturbed sea remains visible before, after and beside the profile.
+    for q in [X.scale(6.0), X.scale(-30.0), Y.scale(11.0)] {
+        assert trail.height_m(sea.profile, q) == 0.0
+    }
+    assert sea.ship_wake(1, 16.0).is_none()
+    assert sea.background().ship_wake(0, 16.0).is_none()
+    assert !(Water { profile: profile[..12], ..sea }).valid()
+    for quiet in [cutter(0.0), Track { hull: .None, ..path }] {
+        let still = Water { shipping: Traffic { tracks: [quiet], keys: keys[..] }, ..sea }
+        assert still.ship_wake(0, 16.0).is_none()
+        assert still.sample(p, 16.0).height == 0.0
+    }
+}
+
+test "the trail follows a turning hull across the time seam" {
+    let path = cutter(0.8)
+    let keys = [Pose {}; 600]
+    for i in 0..keys.len() {
+        let angle = std.f32.TAU * i.to_f32() / 600.0
+        let (sn, cs) = angle.sin_cos()
+        keys[i] = Pose {
+            offset: v(5.0 * cs, 5.0 * sn, 0.0)
+            rotation: Q.axis(Z, angle + std.f32.HALF_PI)
+        }
+    }
+    let profile = [[188u8; 4]; 44704]
+    let sea = Water { shipping: Traffic { tracks: [path], keys: keys[..] }, profile: profile[..] }
+    let .Some(now) = sea.ship_wake(0, 0.0) else { assert false; return }
+    let .Some(again) = sea.ship_wake(0, 20.0) else { assert false; return }
+    assert now.hull == again.hull && now.trail == again.trail
+
+    // Five seconds ago the boat was due south and pointing east.
+    // The stern offset plus the propeller drift was 3.544 + 1.55 m.
+    let anchor = v(-5.094, -5.0, 0.0)
+    assert (now.trail[1][0] - anchor.x).abs() < 0.00001
+    assert (now.trail[1][1] - anchor.y).abs() < 0.00001
+    assert (now.height_m(sea.profile, anchor) - 0.04307).abs() < 0.00005
+    let .Some(early) = sea.ship_wake(0, -0.25) else { assert false; return }
+    let .Some(late) = sea.ship_wake(0, 19.75) else { assert false; return }
+    assert early.hull == late.hull && early.trail == late.trail
+}

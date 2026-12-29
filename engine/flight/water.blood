@@ -84,6 +84,8 @@ pub struct Water {
     pub wake: Patch = Patch {}
     pub ripples: [Ripple] = []
     pub wake_time: f32 = 0.0
+    pub shipping: Traffic = Traffic {}
+    pub profile: [[u8; 4]] = []
 }
 
 /// Check borrowed geometry at the course boundary before querying any
@@ -103,15 +105,29 @@ pub fn Water.valid(w: Water) -> bool {
         if !wake.origin.finite() || !w.wake_time.is_finite() { return false }
         if !(wake.pitch >= 0.001 && wake.pitch <= 10.0) { return false }
     }
-    true
+    valid_shipping(w)
+}
+
+/// Moorings follow the underlying sea. A moving hull should never ride
+/// its own bow wave or apply its measured short-wave response twice.
+pub fn Water.background(w: Water) -> Water {
+    Water { profile: w.profile[..0], wake: Patch {}, ripples: w.ripples[..0], wake_time: 0.0, ..w }
 }
 
 pub fn Water.crest(w: Water) -> f32 {
-    w.level + MAX_RISE + if w.wake.width == 0 { 0.0 } else { RIPPLE_LIMIT }
+    let local: f32 = if w.wake.width == 0 { 0.0 } else { RIPPLE_LIMIT }
+    w.level + MAX_RISE + local + shipping_limit(w)
 }
 
 pub fn Water.intervals(w: Water, delta: V) -> u64 {
     let pitch: f32 = if w.wake.width == 0 { 0.125 } else { (w.wake.pitch * 0.5).min(0.125) }
+    if !w.profile.is_empty() {
+        for track in w.shipping.tracks {
+            if track.hull.is_some() && track.wake_scale > 0.0 {
+                pitch = pitch.min(0.04 * track.wake_scale)
+            }
+        }
+    }
     let distance = (delta.x * delta.x + delta.y * delta.y).sqrt()
     (distance / pitch).ceil().clamp(1.0, 512.0).to_u64()
 }
@@ -327,12 +343,13 @@ priv fn surface(w: Water, p: V, seconds: f32, probe: Probe, reuse: bool, mut gau
     }
     let returned = scatter(w, p, seconds)
     let local = ripple(w, p, seconds)
-    let elevation = h * gain + returned.height + local.height
+    let ship = if w.profile.is_empty() { WaterSample {} } else { ship_wave(w, p, seconds, probe != .Height) }
+    let elevation = h * gain + returned.height + local.height + ship.height
     let depth = deep + elevation
     if probe is .Height { return WaterSample { height: w.level + elevation, depth } }
 
-    slope = slope.scale(gain).add(fade.scale(h)).add(returned.slope).add(local.slope)
-    rise = rise * gain + returned.rise + local.rise
+    slope = slope.scale(gain).add(fade.scale(h)).add(returned.slope).add(local.slope).add(ship.slope)
+    rise = rise * gain + returned.rise + local.rise + ship.rise
     if probe is .Incident { return WaterSample { height: w.level + elevation, depth, slope, rise } }
 
     let (shore, _) = filter(at, cells, w.pitch) { c => c.shore }

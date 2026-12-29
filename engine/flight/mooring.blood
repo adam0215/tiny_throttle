@@ -87,7 +87,7 @@ pub fn Mooring.correct(m: Mooring, base: (V, V), time: f32) -> (V, V) {
 /// Hull stations sample the underlying sea. The short-wave response is
 /// measured on the wet perimeter and must only enter the fit once.
 pub fn Mooring.surface(m: Mooring, sea: Water, time: f32) -> (V, V) {
-    let background = Water { wake: Patch {}, ripples: [], ..sea }
+    let background = sea.background()
     let base = m.fit() { point, lag =>
         background.height_depth(point, time - lag).0 - sea.level
     }

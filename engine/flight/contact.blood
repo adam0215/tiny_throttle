@@ -142,7 +142,7 @@ priv fn immersion_at(p: Profile, c: Course, pos: V, q: Q, remaining: f32, t: f32
 priv fn water_hit(p: Profile, c: Course, start: V, delta: V, q: Q, remaining: f32) -> Option<Hit> {
     if c.water.width == 0 && !c.sea { return .None }
     let level: f32 = if c.water.width == 0 { 0.0 } else { c.water.level }
-    if start.z.min(start.z + delta.z) > level + 0.35 + RIPPLE_LIMIT { return .None }
+    if start.z.min(start.z + delta.z) > level + 0.35 + RIPPLE_LIMIT + shipping_limit(c.water) { return .None }
     if immersion_at(p, c, start, q, remaining, 0.0) is .Some(hit) { return .Some(hit) }
     let count: u64 = if c.water.width == 0 { 2 } else { std.num.max(2, c.water.intervals(delta)) }
     let lo: f32 = 0.0

@@ -11,6 +11,8 @@ pub struct Track {
     pub count: u64
     pub start: u64
     pub frames: u64
+    /// Scale of the vessel's wake profile. Zero leaves the water undisturbed.
+    pub wake_scale: f32 = 0.0
     pub hull: Option<Mooring> = .None
 }
 
@@ -21,7 +23,10 @@ pub struct Traffic {
     pub parts: [Fixture] = []
 }
 
-priv fn Track.at(track: Track, keys: [Pose], time: f32, sea: Water) -> Option<Pose> {
+// The vessel and its trailing wave follow the same closed, unpitched
+// track. Sampling this path must never query the water it displaces.
+@inline
+priv fn raw_pose(track: Track, keys: [Pose], time: f32) -> Option<Pose> {
     if track.frames == 0 || track.start.saturating_add(track.frames) > keys.len() { return .None }
     let period = track.frames.to_f32() / TRACK_HZ.to_f32()
     let frame = ((time - (time / period).floor() * period) * TRACK_HZ.to_f32()).max(0.0)
@@ -30,17 +35,20 @@ priv fn Track.at(track: Track, keys: [Pose], time: f32, sea: Water) -> Option<Po
     let t = frame - i.to_f32()
     let a = keys[track.start + i]
     let b = keys[track.start + (i + 1) % track.frames]
-    let position = a.offset.lerp(b.offset, t)
-    let rotation = a.rotation.lerp(b.rotation, t)
+    .Some(Pose { offset: a.offset.lerp(b.offset, t), rotation: a.rotation.lerp(b.rotation, t) })
+}
+
+priv fn Track.at(track: Track, keys: [Pose], time: f32, sea: Water) -> Option<Pose> {
+    let .Some(pose) = raw_pose(track, keys, time) else { return .None }
     if sea.width > 0 && track.hull is .Some(base) {
         let hull = base
-        hull.pivot = position
-        hull.along = rotation.rotate(hull.along)
-        hull.across = rotation.rotate(hull.across)
+        hull.pivot = pose.offset
+        hull.along = pose.rotation.rotate(hull.along)
+        hull.across = pose.rotation.rotate(hull.across)
         let (point, tilt) = hull.frame(sea, time)
-        return .Some(Pose { offset: point, rotation: tilt.mul(rotation) })
+        return .Some(Pose { offset: point, rotation: tilt.mul(pose.rotation) })
     }
-    .Some(Pose { offset: position, rotation })
+    .Some(pose)
 }
 
 pub fn Course.vehicle(c: Course, index: u64) -> Option<Pose> {
