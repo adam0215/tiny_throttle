@@ -38,6 +38,7 @@ Start with the throttle at idle. Use the keyboard, an Xbox controller over USB o
 | Adjust chase distance | D-pad left / right | Left / right |
 | Respawn | X | X |
 | Rewind up to eight seconds | Hold LB | Hold R |
+| Instant replay | RB | P |
 | Save launch point | Hold A for one second | Hold Space for one second |
 | Toggle instruments | View | V |
 | Pause | Menu | Esc |
@@ -54,6 +55,18 @@ Start with the throttle at idle. Use the keyboard, an Xbox controller over USB o
 | Äppelbacken | Follow the stream under the mill bridge and through the orchard. | `stream` |
 | Skäret | Slip under the boardwalk beside the moored boats. | `tide` |
 | Köket | Thread the gap between a pendant and the stone island. | `joinery` |
+| Bergrummet | Fly the main tunnel of an abandoned Swedish defence facility. Turn at the shelter and follow the echo back through the service tunnel. | `tunnel` |
+
+Watch the overhead cranes travel through Varvet, follow a boat out of
+Skäret or wait for the tractor to turn at the edge of Äppelbacken. Approach
+the gulls on either quay under power and watch them lift off. Replay follows
+the same movements and takeoff time.
+
+In **Time & weather**, adjust **Fog** and **Wetness** separately. Zero fog
+keeps the normal visibility. Wetness starts at 50%, preserving each
+surface's original finish. For a misty morning in the shipyard, try
+`TT_WORLD=varvet TT_HOUR=6.6 TT_FOG=0.68 TT_WETNESS=0.93` before the
+gallery command.
 
 The [aircraft](engine/flight/drone.blood) have different power, mass and camera positions. The Freestyle 5″ uses a six-cell pack and carries a 74 g action camera. The Tiny Whoop 65 turns 31 mm ducted propellers for indoor flight. The Scout 65 shares the wheelbase and uses 16,000 KV motors and a 3° tilt for slower practice.
 
@@ -103,6 +116,30 @@ buffers and writes no audio files. Only the scripted window test enables it.
 `TT_AUDIO_FPV=1` keeps the pilot view, sets motor volume to 33% and starts
 at 06:15. `TT_WINDOW_FULLSCREEN=1` exercises the full-screen transition.
 Both use temporary settings.
+
+## Instant replay
+
+Press **P** or **RB** in flight, or choose **Instant replay** in the pause menu.
+The game keeps the last 30 seconds in memory. Playback opens eight seconds
+from the end, with the live aircraft on hold. At the end, press Play to watch
+the whole flight segment. Close the replay to return to the same instant.
+
+| During replay | Xbox | Keyboard |
+| --- | --- | --- |
+| Play or pause | A | Space |
+| Jump one second and pause | D-pad left / right | Left / right |
+| Speed from ¼× to 2× | D-pad up / down | Up / down |
+| Cycle Track, Chase, Orbit, FPV and Free | Y | Y |
+| Move and look in Free | Left and right sticks | WASD and IJKL |
+| Rise or descend in Free | LB + left stick | R + W / S |
+| Show or hide the timeline | View | V |
+| Export the full clip | X | X |
+| Cancel export or close replay | B | Esc |
+
+Export uses the selected camera and speed for the entire buffered clip.
+It saves a 1080p60 MP4 with stereo game audio, without overlays or microphone
+audio, to `~/Movies/Tiny Throttle`. Set `TT_EXPORT_DIR` to choose another folder.
+The game uses AVFoundation on macOS.
 
 ## Record and review
 
