@@ -57,6 +57,16 @@ inline float finish_tag(Instance i) {
 
 inline float4x3 transform(thread const Maps &maps, Instance i) {
     auto model = transpose(float3x4(i.x, i.y, i.z));
+    if (place_id(maps) == 2. && (i.bevel.z == 15. || i.bevel.z == 16.)) {
+        auto wheels = maps.flight.moorings[0].pivot;
+        auto pair = choose(wheels.xy, wheels.zw, i.bevel.z == 16.);
+        auto y = normalize(model[1]);
+        auto z = normalize(model[2]);
+        auto along = y * pair.x + z * pair.y;
+        auto up = z * pair.x - y * pair.y;
+        auto origin = model[3] + (along - y) * i.bevel.x + (up - z) * i.bevel.y;
+        return float4x3(model[0], along * length(model[1]), up * length(model[2]), origin);
+    }
     auto slot = (i.id >> 24u) & 31u;
     if (place_id(maps) != 3. || slot == 0u) {
         return model;

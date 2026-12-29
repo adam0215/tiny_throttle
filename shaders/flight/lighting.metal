@@ -93,12 +93,37 @@ inline float static_shadow(thread const Maps &maps, float3 p, float3 n, float so
     return mix(visible, 1., smoothstep(0.965, 1., edge));
 }
 
+// Only active shadow projections carry a negative Y scale. The
+// aircraft's own shadow and the static light charts stay independent.
+inline float actor_visibility(thread const Maps &maps, float3 p, float3 n) {
+    auto first = maps.flight.moorings[30].pivot;
+    if (first.w >= 0.) {
+        return 1.;
+    }
+    auto clip = (maps.flight.light * float4(p + n * 0.005, 1.)).xyz;
+    auto visible = 1.;
+    float4 rects[3] = {first, maps.flight.moorings[30].tilt, maps.flight.moorings[31].pivot};
+    for (uint i = 0u; i < 3u; ++i) {
+        auto rect = rects[i];
+        auto xy = (clip.xy - rect.xy) * rect.zw;
+        auto edge = max(abs(xy.x), abs(xy.y));
+        if (rect.w >= 0. || edge >= 0.994) {
+            continue;
+        }
+        auto corner = float2(float(i & 1u), float(i >> 1u));
+        auto uv = corner * 0.5 + 0.25 + 0.25 * xy;
+        auto shadow = maps.actors.sample_compare(filtering, uv, clip.z - 0.000008, level(0));
+        visible = min(visible, mix(shadow, 1., smoothstep(0.97, 0.994, edge)));
+    }
+    return visible;
+}
+
 inline float direct_shadow(thread const Maps &maps, float3 p, float3 n) {
     auto sun = static_shadow(maps, p, n, softness(maps));
     if (sun == 0.) {
         return 0.;
     }
-    return sun * airframe_visibility(maps, p);
+    return sun * airframe_visibility(maps, p) * actor_visibility(maps, p, n);
 }
 
 inline float3 kitchen_point(float2 uv) {
@@ -141,7 +166,7 @@ inline float floor_shadow(thread const Maps &maps, float3 p, float2 uv) {
     if (sun == 0.) {
         return 0.;
     }
-    return sun * airframe_visibility(maps, p);
+    return sun * airframe_visibility(maps, p) * actor_visibility(maps, p, float3(0., 0., 1.));
 }
 
 inline float deck_shadow(thread const Maps &maps, float3 p) {

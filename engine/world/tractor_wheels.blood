@@ -1,0 +1,120 @@
+namespace world
+
+/// Axle positions are measured from the tyre proxies in the tractor
+/// pack. Each near/far material has a different origin, even on a wheel.
+priv fn wheel_code(p: flight.V, parts: [flight.Fixture]) -> u8 {
+    for i in 0..parts.len() {
+        let f = parts[i]
+        if !f.round || f.half.x < 0.45 { continue }
+        let d = p.sub(f.origin)
+        let r = f.half.x + 0.019
+        if d.y.abs() < f.half.z + 0.045 && d.x * d.x + d.z * d.z < r * r { return (i + 1).to_u8() }
+    }
+    0
+}
+
+priv fn tag_wheels(mut vertices: Vec<u8>, indices: [u8], mesh: frame.Mesh, face: Surface, parts: [flight.Fixture]) {
+    let count: u64 = 0
+    for i in mesh.first..(mesh.first + mesh.count) {
+        count = std.num.max(count, std.bytes.load_u16_le(indices, i * 2).to_u64() + 1)
+    }
+    let codes = Vec.filled<u8>(count, 0)
+    for i in 0..count {
+        let local = triple(vertices, 40 * (mesh.base + i)).mul(face.size)
+        let p = face.center.add(face.rotation.rotate(local))
+        codes[i] = wheel_code(p, parts)
+    }
+
+    // A close-fitting mudguard can enter a tyre's bounding cylinder.
+    // Keep an entire connected piece stationary if any face crosses it.
+    let changed = true
+    while changed {
+        changed = false
+        for i in 0..(mesh.count / 3) {
+            let at = (mesh.first + 3 * i) * 2
+            let a = std.bytes.load_u16_le(indices, at).to_u64()
+            let b = std.bytes.load_u16_le(indices, at + 2).to_u64()
+            let c = std.bytes.load_u16_le(indices, at + 4).to_u64()
+            if codes[a] == codes[b] && codes[b] == codes[c] { continue }
+            codes[a] = 0
+            codes[b] = 0
+            codes[c] = 0
+            changed = true
+        }
+    }
+
+    for i in 0..count {
+        if codes[i] == 0 { continue }
+        let axle = parts[codes[i].to_u64() - 1]
+        let arm = face.center.sub(axle.origin)
+        let tag: f32 = if axle.origin.x > 0.0 { 15.0 } else { 16.0 }
+        // Unused UV lanes on the moving model only. The three angular
+        // transforms (main, shadow, mirror) read the same axle metadata.
+        let at = 40 * (mesh.base + i) + 24
+        vertices.put_u32_le(at, arm.x.to_bits())
+        vertices.put_u32_le(at + 4, arm.z.to_bits())
+        vertices.put_u32_le(at + 8, tag.to_bits())
+    }
+}
+
+priv fn tractor_wheels(mut g: Geometry, surfaces: [Surface], parts: [flight.Fixture]) {
+    for group in g.plan.batches {
+        let index = std.bytes.load_u32_le(g.transforms, group.first * 64 + 56) & SURFACE_ID
+        let face = surfaces[index.to_u64()]
+        if face.shape != 6 || face.model != TRACTOR_ID { continue }
+        for i in 0..2 { tag_wheels(mut g.vertices, g.indices, group.levels[i], face, parts) }
+    }
+}
+
+priv fn wheel_distances(keys: [flight.Pose]) -> Vec<f32> {
+    let arc = Vec.filled<f32>(keys.len() + 1, 0.0)
+    for i in 0..keys.len() {
+        let step = keys[(i + 1) % keys.len()].offset.sub(keys[i].offset)
+        arc[i + 1] = arc[i] + step.length()
+    }
+    move arc
+}
+
+/// Integrate distance along the pitched lane, including the closing
+/// segment, so the wheels cross the loop boundary without resetting.
+pub fn Activity.axles(a: Activity, seconds: f32) -> [f32; 4] {
+    if a.distance.len() <= 1 { return [1.0, 0.0, 1.0, 0.0] }
+    let n = a.distance.len() - 1
+    let frame = seconds.max(0.0) * flight.TRACK_HZ.to_f32()
+    let lap = (frame / n.to_f32()).floor()
+    let at = (frame - lap * n.to_f32()).clamp(0.0, n.to_f32())
+    let i = std.num.min(at.to_u64(), n - 1)
+    let d = lap * a.distance[n] + mix(a.distance[i], a.distance[i + 1], at - i.to_f32())
+    let (front, a0) = (-d / 0.496).sin_cos()
+    let (rear, a1) = (-d / 0.778).sin_cos()
+    [a0, front, a1, rear]
+}
+
+test "packed tread turns independently of the wheel arches and advances across lap boundaries" {
+    provide { std.sys.Host } {
+        let site = Site { place: .Appelbacken, activity: activity(.Appelbacken)? }
+        let .Some(mesh) = site.animated(false)? else { assert false; return }
+        let (g, _) = move mesh
+        for detail in 0..2 {
+            let totals = [0u64; 2]
+            for group in g.plan.batches {
+                let profile = group.levels[detail]
+                for i in 0..(profile.count / 3) {
+                    let tag: f32 = 0.0
+                    for j in 0..3 {
+                        let corner = std.bytes.load_u16_le(g.indices, (profile.first + i * 3 + j) * 2).to_u64()
+                        let key = workers.scalar(g.vertices, (profile.base + corner) * 40 + 32)
+                        if j == 0 { tag = key } else { assert key == tag }
+                    }
+                    if tag == 15.0 { totals[0] += 1 }
+                    if tag == 16.0 { totals[1] += 1 }
+                }
+            }
+            assert totals[0] > 200 && totals[1] > 200
+        }
+        let a = site.activity.axles(53.999)
+        let b = site.activity.axles(54.001)
+        for i in 0..4 { assert (b[i] - a[i]).abs() < 0.02 }
+        assert (b[0] - b[2]).abs() > 0.01
+    }
+}

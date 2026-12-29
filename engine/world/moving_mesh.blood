@@ -14,10 +14,11 @@ pub struct Skin {
     priv birds: bool = false
 }
 
-priv fn moving_mesh(p: Place, surfaces: [Surface], joints: [u64], collision: bool)
+priv fn moving_mesh(p: Place, surfaces: [Surface], joints: [u64], parts: [flight.Fixture], collision: bool)
     -> (Geometry, Skin) needs { std.sys.Fs } fails { workers.Invalid } {
     let options = MeshOptions { distance: false, occlusion: false }
     let g = build_geometry(surfaces, [], .Some(p), flight.Field {}, options)?
+    if p == .Appelbacken && !collision { tractor_wheels(mut g, surfaces, parts) }
     let skin = Skin { birds: p.sea() && !collision }
     for i in 0..g.plan.parts.len() {
         let id = (std.bytes.load_u32_le(g.transforms, i * 64 + 56) & SURFACE_ID).to_u64()
@@ -36,7 +37,7 @@ pub fn Site.animated(s: Site, collision: bool) -> Option<(Geometry, Skin)>
     needs { std.sys.Fs } fails { workers.Invalid } {
     let a: view Activity = s.activity
     if a.tracks.is_empty() { return .None }
-    if !collision { return .Some(moving_mesh(s.place, a.surfaces, a.joints, false)?) }
+    if !collision { return .Some(moving_mesh(s.place, a.surfaces, a.joints, a.parts, false)?) }
     let proxy = Scene { place: s.place }
     let joints: Vec<u64> = []
     for i in 0..a.tracks.len() {
@@ -48,7 +49,7 @@ pub fn Site.animated(s: Site, collision: bool) -> Option<(Geometry, Skin)>
             joints.push(i)
         }
     }
-    .Some(moving_mesh(s.place, proxy.surfaces, joints, true)?)
+    .Some(moving_mesh(s.place, proxy.surfaces, joints, [], true)?)
 }
 
 /// Transform only the animated instance stream, never the static world.
@@ -56,7 +57,7 @@ pub fn Site.animated(s: Site, collision: bool) -> Option<(Geometry, Skin)>
 @budget(max_heap_allocs: 0, max_buffer_copies: 0)
 pub fn Skin.sample(skin: Skin, place: Place, c: flight.Course, startled: Option<f32>, batches: [frame.Batch],
                    mut rows: [u8], mut parts: [frame.Part<u32>], mut clusters: [frame.Cluster])
-    fails { workers.Invalid } {
+    -> [flight.Obstacle; 3] fails { workers.Invalid } {
     let poses = [flight.Pose {}; 29]
     assert poses.len() == PALETTE_SIZE
     if c.traffic.tracks.len() > 2 || parts.len() != skin.links.len() || rows.len() != parts.len() * 64 {
@@ -73,6 +74,9 @@ pub fn Skin.sample(skin: Skin, place: Place, c: flight.Course, startled: Option<
             gull_pose(mut poses[first..(first + GULL_BONES)], place, i, c.time, elapsed)
         }
     }
+    let bounds = [flight.Obstacle {
+        low: flight.V.splat(std.f32.INFINITY), high: flight.V.splat(std.f32.NEG_INFINITY)
+    }; 3]
     for i in 0..skin.links.len() {
         let link = skin.links[i]
         let pose = poses[link.joint]
@@ -85,6 +89,11 @@ pub fn Skin.sample(skin: Skin, place: Place, c: flight.Course, startled: Option<
         instance.stock = link.stock
         instance.store(mut rows, i * 64)
         parts[i].bounds = row_bounds(instance.rows, 0)?
+        let axes = instance.rows
+        let half = flight.v(row_span(axes[0]), row_span(axes[1]), row_span(axes[2])).scale(0.5)
+        let group = std.num.min(link.joint, 2)
+        bounds[group].low = bounds[group].low.min(face.center.sub(half))
+        bounds[group].high = bounds[group].high.max(face.center.add(half))
     }
     for group in batches {
         for k in 0..frame.cluster_count(group.count) {
@@ -93,4 +102,5 @@ pub fn Skin.sample(skin: Skin, place: Place, c: flight.Course, startled: Option<
             clusters[group.node + k] = frame.cluster(parts[start..end])
         }
     }
+    bounds
 }

@@ -59,7 +59,7 @@ priv fn reflect_scene(enc: metal.Id, stages: Stages, map: Map, basin: Basin, v: 
         draw(enc, map.geometry.indices, mesh, first, count)
     }
     if !actors.is_empty() {
-        actor_mirror(enc, clipped, slot, map.actors[0], actors[0], f)
+        actor_profile(enc, clipped, slot, map.actors[0], actors[0], f)
     }
     if !quay {
         let _ = terrain_pass(enc, map, stages.bank, f, map.place.sea())

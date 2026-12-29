@@ -14,6 +14,7 @@
         texturecube<float> dome [[texture(11)]], \
         texture2d<float> plane_light [[texture(12)]], \
         depth2d<float> silhouette [[texture(13)]], \
+        depth2d<float> actors [[texture(18)]], \
         texture2d<float> floor_sun [[texture(14)]], \
         texture3d<float> air_volume [[texture(15)]], \
         texture3d<float> fine_light [[texture(16)]], \
@@ -34,6 +35,7 @@
         inputs.dome = dome; \
         inputs.plane_light = plane_light; \
         inputs.silhouette = silhouette; \
+        inputs.actors = actors; \
         inputs.floor_sun = floor_sun; \
         inputs.air_volume = air_volume; \
         inputs.fine_light = fine_light; \

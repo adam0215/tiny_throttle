@@ -65,7 +65,7 @@ fragment float4 tt_landscape(
     texture3d<float> bent [[texture(6)]], texture2d<float> ground_light [[texture(7)]],
     texture2d_array<float> grain_maps [[texture(8)]], texturecube_array<float> local_env [[texture(10)]],
     texturecube<float> dome [[texture(11)]], texture2d<float> plane_light [[texture(12)]],
-    depth2d<float> silhouette [[texture(13)]], texture2d<float> floor_sun [[texture(14)]],
+    depth2d<float> silhouette [[texture(13)]], depth2d<float> actors [[texture(18)]], texture2d<float> floor_sun [[texture(14)]],
     texture3d<float> air_volume [[texture(15)]], texture3d<float> fine_light [[texture(16)]],
     depth2d<float> detail_shadow [[texture(19)]], texture2d_array<float> decal_map [[texture(20)]]) {
     scene::Maps inputs{uniforms};
@@ -81,7 +81,7 @@ fragment float4 tt_landscape(
     inputs.local_env = local_env;
     inputs.dome = dome;
     inputs.plane_light = plane_light;
-    inputs.silhouette = silhouette;
+    inputs.silhouette = silhouette; inputs.actors = actors;
     inputs.floor_sun = floor_sun;
     inputs.air_volume = air_volume;
     inputs.fine_light = fine_light;
@@ -285,7 +285,7 @@ fragment float4 tt_soil(scene::Field item [[stage_in]], constant scene::Flight &
                         texture3d<float> irradiance [[texture(5)]], texture3d<float> bent [[texture(6)]],
                         texture2d<float> ground_light [[texture(7)]],
                         texture2d_array<float> grain_maps [[texture(8)]],
-                        texturecube<float> dome [[texture(11)]], depth2d<float> silhouette [[texture(13)]],
+                        texturecube<float> dome [[texture(11)]], depth2d<float> silhouette [[texture(13)]], depth2d<float> actors [[texture(18)]],
                         texture3d<float> air_volume [[texture(15)]],
                         texture3d<float> fine_light [[texture(16)]],
                         depth2d<float> detail_shadow [[texture(19)]],
@@ -299,7 +299,7 @@ fragment float4 tt_soil(scene::Field item [[stage_in]], constant scene::Flight &
     inputs.ground_light = ground_light;
     inputs.grain_maps = grain_maps;
     inputs.dome = dome;
-    inputs.silhouette = silhouette;
+    inputs.silhouette = silhouette; inputs.actors = actors;
     inputs.air_volume = air_volume;
     inputs.fine_light = fine_light;
     inputs.detail_shadow = detail_shadow;
@@ -531,7 +531,7 @@ fragment float4 tt_sea_surface(
     constant uint4 *shadow_cells [[buffer(6)]], depth2d<float> atlas [[texture(1)]],
     texture2d<float> ground_light [[texture(7)]], texture2d_array<float> grain_maps [[texture(8)]],
     texturecube_array<float> local_env [[texture(10)]], texturecube<float> dome [[texture(11)]],
-    texture2d<float> plane_light [[texture(12)]], depth2d<float> silhouette [[texture(13)]],
+    texture2d<float> plane_light [[texture(12)]], depth2d<float> silhouette [[texture(13)]], depth2d<float> actors [[texture(18)]],
     texture3d<float> air_volume [[texture(15)]], texture3d<float> fine_light [[texture(16)]],
     depth2d<float> detail_shadow [[texture(19)]], texture2d_array<float> decal_map [[texture(20)]]) {
     scene::Maps inputs{uniforms};
@@ -544,7 +544,7 @@ fragment float4 tt_sea_surface(
     inputs.local_env = local_env;
     inputs.dome = dome;
     inputs.plane_light = plane_light;
-    inputs.silhouette = silhouette;
+    inputs.silhouette = silhouette; inputs.actors = actors;
     inputs.air_volume = air_volume;
     inputs.fine_light = fine_light;
     inputs.detail_shadow = detail_shadow;
@@ -567,7 +567,7 @@ fragment scene::Sheets tt_white_water(
     constant uint4 *shadow_cells [[buffer(6)]], depth2d<float> atlas [[texture(1)]],
     texture2d<float> ground_light [[texture(7)]], texture2d_array<float> grain_maps [[texture(8)]],
     texturecube_array<float> local_env [[texture(10)]], texturecube<float> dome [[texture(11)]],
-    texture2d<float> plane_light [[texture(12)]], depth2d<float> silhouette [[texture(13)]],
+    texture2d<float> plane_light [[texture(12)]], depth2d<float> silhouette [[texture(13)]], depth2d<float> actors [[texture(18)]],
     texture3d<float> air_volume [[texture(15)]], texture3d<float> fine_light [[texture(16)]],
     depth2d<float> detail_shadow [[texture(19)]], texture2d_array<float> decal_map [[texture(20)]]) {
     scene::Maps inputs{uniforms};
@@ -580,7 +580,7 @@ fragment scene::Sheets tt_white_water(
     inputs.local_env = local_env;
     inputs.dome = dome;
     inputs.plane_light = plane_light;
-    inputs.silhouette = silhouette;
+    inputs.silhouette = silhouette; inputs.actors = actors;
     inputs.air_volume = air_volume;
     inputs.fine_light = fine_light;
     inputs.detail_shadow = detail_shadow;

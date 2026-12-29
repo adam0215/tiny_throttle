@@ -56,7 +56,7 @@ priv fn gull_wing(mut s: Scene, side: f32, joint: u64) {
         s.sphere(xyz(0.0, length * 0.5 * side, 0.0), xyz(0.153, length + 0.067, 0.045), MANTLE)
         for k in 0..4 {
             let y = (0.12 + 0.25 * k.to_f32()) * length
-            s.ellipsoid(xyz(-0.062, y * side, -0.009), xyz(0.128, 0.068, 0.016),
+            s.ellipsoid(xyz(-0.062, y * side, -0.009), xyz(0.101, 0.068, 0.016),
                 turn_z(-0.21 * side), FLIGHT_FEATHER)
         }
         return
@@ -111,7 +111,8 @@ priv fn gull_pose(mut out: [flight.Pose], p: Place, i: u64, seconds: f32, elapse
     let bank = 0.237 * spread * (0.8 + 0.4 * cos)
     let pitch = -0.23 * spread * (std.f32.PI * u).cos()
     let rest = (seconds * 1.87 + i.to_f32() * 2.85).sin()
-    let rotation = turn_z(yaw).mul(turn_y(pitch)).mul(turn_x(bank))
+    let facing: f32 = match i { 0 => 0.11, 1 => -0.83, _ => 0.42 }
+    let rotation = turn_z(yaw + facing * (1.0 - spread)).mul(turn_y(pitch)).mul(turn_x(bank))
     let point = p.gull(i, elapsed)
     let body = flight.Pose { offset: point, rotation }
     out[0] = body
@@ -131,11 +132,11 @@ priv fn gull_pose(mut out: [flight.Pose], p: Place, i: u64, seconds: f32, elapse
         let anchor = xyz(0.055, 0.057 * side, 0.215)
         let q = turn_z(side * mix(1.46, 0.47, spread)).mul(turn_x(side * (0.16 * spread + 0.73 * power * beat.sin())))
         let upper = child(body, anchor, q)
-        out[origin] = child(upper, flight.V {}, turn_y((1.0 - spread) * 1.16))
+        out[origin] = child(upper, flight.V {}, turn_y((spread - 1.0) * 1.16))
         let elbow = anchor.add(q.rotate(flight.Y.scale(0.153 * side)))
         let fore = turn_z(side * mix(-1.53, -0.51, spread))
             .mul(turn_x(side * (0.1 * spread + 0.79 * power * (beat - 0.31).sin())))
-        out[origin + 1] = child(body, elbow, fore.mul(turn_y((1.0 - spread) * 1.28)))
+        out[origin + 1] = child(body, elbow, fore.mul(turn_y((spread - 1.0) * 1.28)))
         let wrist = elbow.add(fore.rotate(flight.Y.scale(0.18 * side)))
         let end = turn_z(side * mix(1.55, 0.56, spread))
             .mul(turn_x(side * (-0.095 + 0.71 * power * (beat - 0.76).sin())))

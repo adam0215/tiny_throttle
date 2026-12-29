@@ -12,14 +12,14 @@ test "moving meshes retain every joint through animation and collision inspectio
                 assert count > 0 && g.plan.parts.len() == count
                 let groups = std.mem.take(mut g.plan.batches)
                 site.with_course { c =>
-                    skin.sample(p, c.at(0.0), .None, groups, mut rows, mut g.plan.parts, mut g.plan.clusters)?
+                    let _ = skin.sample(p, c.at(0.0), .None, groups, mut rows, mut g.plan.parts, mut g.plan.clusters)?
                     let before = std.hash.crc32(rows.view_of())
-                    skin.sample(p, c.at(2.3), .Some(1.7), groups, mut rows, mut g.plan.parts, mut g.plan.clusters)?
+                    let _ = skin.sample(p, c.at(2.3), .Some(1.7), groups, mut rows, mut g.plan.parts, mut g.plan.clusters)?
                     assert std.hash.crc32(rows.view_of()) != before
                     for i in 0..count {
                         assert std.bytes.load_u32_le(rows, i * 64 + 56) == (VOLUME | i.to_u32())
                     }
-                    skin.sample(p, c.at(0.0), .None, groups, mut rows, mut g.plan.parts, mut g.plan.clusters)?
+                    let _ = skin.sample(p, c.at(0.0), .None, groups, mut rows, mut g.plan.parts, mut g.plan.clusters)?
                     assert std.hash.crc32(rows.view_of()) == before
                 }?
                 let expected: (u64, u64, u32, u64, u64) = if collision {

@@ -201,6 +201,7 @@ priv fn prepare_frame(cmd: metal.Id, p: Pipelines, canvas: Canvas, m: Map, mut l
         }
         let cover = lists.eye.adapt(v, m.place, course)
         u = Uniforms.view(m.place, v, s, course, lists.field, cover, canvas.width, canvas.height)
+        if m.place == .Appelbacken { row(mut u.values, 90, m.site.activity.axles(v.seconds)) }
         if drifting(m, s, v) {
             advance(mut lists.drift, v.seconds, v.jet(), m.place, m.sources.trees, course)
             let traces = lists.drift.frames[latest(lists.drift)].traces

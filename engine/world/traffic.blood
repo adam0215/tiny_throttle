@@ -8,6 +8,7 @@ pub struct Activity {
     joints: Vec<u64> = []
     tracks: Vec<flight.Track> = []
     keys: Vec<flight.Pose> = []
+    distance: Vec<f32> = []
     parts: Vec<flight.Fixture> = []
 }
 
@@ -85,6 +86,7 @@ priv fn moving_body(mut a: Activity, p: Place, i: u64) needs { std.sys.Fs } fail
 priv fn activity(p: Place) -> Activity needs { std.sys.Fs } fails { workers.Invalid } {
     let a = Activity {}
     for i in 0..machines(p) { moving_body(mut a, p, i)? }
+    if p == .Appelbacken { a.distance = wheel_distances(a.keys) }
     if p == .Varvet || p == .Skaret { flock(mut a, p) }
     move a
 }

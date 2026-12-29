@@ -274,6 +274,7 @@ struct Maps {
     texturecube<float> dome;
     texture2d<float> plane_light;
     depth2d<float> silhouette;
+    depth2d<float> actors;
     texture2d<float> floor_sun;
     texture3d<float> air_volume;
     texture3d<float> fine_light;
