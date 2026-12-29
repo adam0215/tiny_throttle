@@ -10,17 +10,27 @@ import struct
 from pathlib import Path
 import subprocess
 import sys
+import zlib
 
 
-ROOT = Path.home() / "Library/Application Support/Tiny Throttle/Recordings"
+SUPPORT = Path.home() / "Library/Application Support"
 
 
-def latest():
-    sessions = (p.parent for p in ROOT.glob("*/timeline.jsonl"))
-    try:
-        return max(sessions, key=lambda p: p.stat().st_mtime_ns)
-    except ValueError:
-        raise ValueError(f"No recordings under {ROOT}") from None
+def latest(support=SUPPORT):
+    newest = modified = None
+    for game in ("Tiny Throttle", "Tiny Throttle Blood"):
+        root = support / game / "Recordings"
+        if not root.is_dir():
+            continue
+        for folder in root.iterdir():
+            if folder.is_symlink() or not (folder / "timeline.jsonl").is_file():
+                continue
+            stamp = folder.stat().st_mtime_ns
+            if modified is None or stamp > modified:
+                newest, modified = folder, stamp
+    if newest is None:
+        raise ValueError(f"No local Tiny Throttle recordings under {support}")
+    return newest
 
 
 def entries(path):
@@ -30,7 +40,43 @@ def entries(path):
                 raise ValueError("Recording index line exceeds 64 KiB")
             # A writer may still be appending its final line.
             if line.endswith(b"\n"):
-                yield json.loads(line)
+                item = json.loads(line)
+                if not isinstance(item, dict):
+                    raise ValueError("Invalid recording index")
+                yield item
+
+
+def voices(path):
+    for take in entries(path):
+        for key in ("us", "hz", "samples", "missing"):
+            if type(take[key]) is not int or not 0 <= take[key] < 2**64:
+                raise ValueError("Invalid voice index")
+        if not take["hz"]:
+            raise ValueError("Missing voice sample rate")
+        if take["file"] != f"voice-{take['us']}.opus":
+            raise ValueError("Unexpected voice filename")
+        yield take
+
+
+def validate_block(block):
+    for key in ("us", "offset", "frames", "columns", "bytes"):
+        if type(block[key]) is not int or not 0 <= block[key] < 2**64:
+            raise ValueError("Invalid motion index")
+    if not (1 <= block["frames"] <= 256 and 0 < block["bytes"] <= 131072):
+        raise ValueError("Invalid motion block")
+    stage = block["state"]["stage"]
+    # The first column holds the timestamp. Legacy flights lack rotor phases.
+    match stage:
+        case "loading":
+            widths = (15,)
+        case "bench":
+            widths = (75,)
+        case {"flight": {"fpv": bool(), "showcase": bool()}}:
+            widths = (41, 45)
+        case _:
+            raise ValueError("Invalid recording stage")
+    if block["columns"] not in widths:
+        raise ValueError("Unexpected motion channels")
 
 
 def column(data, n, k):
@@ -46,9 +92,8 @@ def column(data, n, k):
 
 
 def motion_block(stream, block):
+    validate_block(block)
     count, width, length = (block[k] for k in ("frames", "columns", "bytes"))
-    if not (1 <= count <= 256 and 15 <= width <= 96 and 0 < length <= 131072):
-        raise ValueError("Invalid motion block")
     stream.seek(block["offset"])
     member = stream.read(length)
     if len(member) != length:
@@ -66,6 +111,8 @@ def pose(folder, block, at):
         data = motion_block(stream, block)
     count, width = block["frames"], block["columns"]
     times = list(column(data, count, 0))
+    if any(t < 0 for t in times):
+        raise ValueError("Invalid motion timestamp")
     i = max((i for i, t in enumerate(times) if block["us"] + t <= at), default=0)
 
     def values(k, n, scale):
@@ -76,8 +123,6 @@ def pose(folder, block, at):
                velocity_mps=values(4, 3, 1000), orientation_xyzw=values(7, 4, 100000),
                sticks=values(11, 4, 1000))
     if "flight" in state["stage"]:
-        if width not in (41, 45):
-            raise ValueError("Unexpected flight channels")
         row.update(eye_m=values(15, 3, 100000), forward=values(18, 3, 100000),
                    simulation_s=values(31, 1, 10000)[0], rpm=values(32, 4, 1))
         if width == 45:
@@ -111,10 +156,8 @@ def notes(folder):
     selected = None
     upcoming = next(blocks, None)
     count = 0
-    for take in entries(voice):
-        path = folder / f"voice-{take['us']}.opus"
-        if path.name != take["file"]:
-            raise ValueError("Unexpected voice filename")
+    for take in voices(voice):
+        path = folder / take["file"]
         result = subprocess.run(
             ["ffmpeg", "-nostdin", "-hide_banner", "-nostats", "-f", "ogg", "-i", path,
              "-af", "silencedetect=noise=-42dB:d=0.65", "-f", "null", "-"],
@@ -136,7 +179,8 @@ def notes(folder):
 
 def inspect(folder, t):
     events = entries(folder / "timeline.jsonl")
-    if next(events, {}).get("format") != "tiny-throttle-1":
+    header = next(events, {})
+    if header.get("format") != "tiny-throttle-1" or header.get("clock") != "monotonic_us":
         raise ValueError("Unknown or empty recording")
     selected = previous = end = None
     frames = 0
@@ -150,6 +194,7 @@ def inspect(folder, t):
             else:
                 break
         else:
+            validate_block(event)
             frames += event["frames"]
             state = event["state"]
             if state != previous:
@@ -165,7 +210,7 @@ def inspect(folder, t):
 
     voice = folder / "voice.jsonl"
     if voice.is_file():
-        for take in entries(voice):
+        for take in voices(voice):
             start = take["us"]
             duration = take["samples"] / take["hz"]
             if t is None:
@@ -202,5 +247,6 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except (OSError, EOFError, ValueError, KeyError, subprocess.CalledProcessError) as error:
+    except (OSError, EOFError, ValueError, KeyError, TypeError, OverflowError,
+            zlib.error, subprocess.CalledProcessError) as error:
         sys.exit(str(error))

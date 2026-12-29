@@ -1,0 +1,72 @@
+#!/usr/bin/env python3
+"""Check both recording roots, channel versions and rejected voice metadata offline."""
+import gzip
+import json
+import os
+from pathlib import Path
+import runpy
+import struct
+import tempfile
+import unittest
+
+review = runpy.run_path(str(Path(__file__).with_name("review-recording")))
+
+
+class Recordings(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+
+    def test_latest_uses_the_newer_session_in_either_edition(self):
+        newest = review["latest"]
+        with self.assertRaises(ValueError):
+            newest(self.root)
+        for i, edition in enumerate(("Tiny Throttle", "Tiny Throttle Blood")):
+            folder = self.root / edition / "Recordings/session"
+            folder.mkdir(parents=True)
+            (folder / "timeline.jsonl").touch()
+            os.utime(folder, (100 + i, 100 + i))
+            self.assertEqual(newest(self.root), folder)
+        (folder.parent / "alias").symlink_to(folder)
+        rust = self.root / "Tiny Throttle/Recordings/session"
+        os.utime(rust, (110, 110))
+        self.assertEqual(newest(self.root), rust)
+
+    def test_stages_and_legacy_rows(self):
+        flight = {"flight": {"fpv": True, "showcase": False}}
+        for stage, widths in (("loading", (15,)), ("bench", (75,)), (flight, (41, 45))):
+            for width in (15, 41, 42, 45, 75):
+                with self.subTest(stage=stage, width=width):
+                    values = [0] * width
+                    if width == 45:
+                        # The four f32 bit patterns are zigzag-coded like the fixed-point fields.
+                        values[-4:] = [struct.unpack("<I", struct.pack("<f", a))[0] << 1
+                                       for a in (0.25, 1.0, 2.0, 4.0)]
+                    member = gzip.compress(struct.pack(f"<{width}I", *values))
+                    (self.root / "motion.gz").write_bytes(member)
+                    block = dict(us=20, offset=0, frames=1, columns=width, bytes=len(member),
+                                 state=dict(stage=stage))
+                    if width not in widths:
+                        with self.assertRaises(ValueError):
+                            review["pose"](self.root, block, 20)
+                    else:
+                        pose = review["pose"](self.root, block, 20)
+                        if width == 45:
+                            self.assertEqual(pose["phase_rad"], (0.25, 1.0, 2.0, 4.0))
+                        else:
+                            self.assertNotIn("phase_rad", pose)
+
+    def test_voice_validation_and_partial_final_lines(self):
+        voice = self.root / "voice.jsonl"
+        take = dict(file="voice-0.opus", us=0, hz=48000, samples=480, missing=0)
+        voice.write_bytes(json.dumps(take).encode() + b"\n{\xff")
+        self.assertEqual(list(review["voices"](voice)), [take])
+        for bad in (dict(hz=0), dict(file="../voice-0.opus"), dict(missing=-1)):
+            voice.write_text(json.dumps(take | bad) + "\n")
+            with self.assertRaises(ValueError):
+                list(review["voices"](voice))
+
+
+if __name__ == "__main__":
+    unittest.main()
