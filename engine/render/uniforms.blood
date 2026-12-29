@@ -74,9 +74,8 @@ priv fn sun_projection(mut data: [f32], p: world.Place, sun: flight.V) {
         .Blueprint => [16.0, 0.0, 0.0, 192.0],
         .Varvet => [-12.0, 6.0, 7.0, 192.0],
         .Skaret => [0.0, 6.881, 1.8, 32.0],
-        .Bergrummet => [0.0, 0.0, 0.0, 208.0],
         .Koket => [0.0, 0.0, 0.0, 10.0],
-        .Appelbacken => [0.0; 4],
+        .Appelbacken | .Bergrummet => [0.0; 4],
     }
     row(mut data, 17, receiver)
 }
@@ -205,6 +204,11 @@ pub fn Uniforms.view(p: world.Place, v: View, s: Options, c: flight.Course, fiel
     row(mut data, 70, [s.bloom, flag(s.includes(OMIT_FLOOR)), drone.arm_x, drone.arm_y])
     row(mut data, 71, [p.id().to_f32(), v.seconds, s.water.to_f32(), if p.wet() { 1.0 } else { -1.0 }])
     hulls(mut data, p, c, v.seconds)
+    if p == .Skaret && c.traffic.tracks.len() == 2 && s.includes(OPAQUE) && !s.includes(OMIT_WAKE) {
+        // Slot zero never carries a mooring. Its two vectors describe
+        // the powered hulls without taking a berth from the local fleet.
+        for i in 0..2 { row(mut data, 90 + i, world.boat_wash(i, v.seconds)) }
+    }
     let (center, box, density) = airborne(p, v.lens.eye)
     let shafts = s.scenery(v) && s.includes(GEOMETRY) && density > 0.0
     vector(mut data, 74, center, density)

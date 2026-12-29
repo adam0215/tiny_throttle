@@ -88,7 +88,8 @@ inline float4 aircraft_light(thread const Maps &maps, Mirrored i) {
     auto rim = float3(0.044 + 0.25 * schlick(dot(v, n)));
     auto accent = maps.flight.ambient.rgb * (0.52 + 0.37 * r.z) + maps.flight.key.rgb * sun * beads(maps, r);
     auto rgb = linear_rgb(i.tint) * (key + sky) + rim * accent;
-    return float4(rgb, 1.);
+    // The main pass already accounts for the path from the mirror to the eye.
+    return aircraft_haze(maps, float4(rgb, 1.), -v, i.above / max(0.001, -v.z));
 }
 
 inline float4 reflected_color(thread const Maps &maps, Mirrored i) {
@@ -739,6 +740,39 @@ inline float3 underside(thread const Maps &maps, float3 p, float3 ray, float3 n,
     return water_path_light(maps, mix(color, white, saturate(air)), ray, d);
 }
 
+// Work in the keel frame. A divergent bow wave wraps around each
+// shoulder. A narrower stream of entrained air leaves the propeller.
+inline float3 propeller_wash(float4 hull, float2 p, float halfLength, float beam,
+                             float time, float grain, float footprint) {
+    auto offset = p - hull.xy;
+    auto speed = length(hull.zw);
+    if (speed < 0.01 || dot(offset, offset) > 25. * halfLength * halfLength) {
+        return float3(0.);
+    }
+    auto axis = hull.zw / speed;
+    auto port = float2(-axis.y, axis.x);
+    auto aft = -dot(offset, axis);
+    auto side = dot(offset, port);
+    auto bow = aft + halfLength;
+    auto stern = aft - 0.84 * halfLength;
+    auto length = halfLength * (2.1 + 1.65 * speed);
+    if (bow < -0.2 || stern > length || abs(side) > beam + 0.34 * max(0., bow)) {
+        return float3(0.);
+    }
+    auto life = smoothstep(-0.15, 0.46, bow) * (1. - smoothstep(0.0, length, stern));
+    auto crest = beam * (1. - exp2(-3.6 * max(0., bow) / halfLength)) + 0.24 * max(0., aft);
+    auto spread = 0.13 + 0.041 * bow + footprint;
+    auto edge = (abs(side) - crest + 0.13 * grain) / spread;
+    auto rim = exp2(-1.6 * edge * edge);
+    auto width = 0.23 * beam + 0.11 * max(0., stern) + footprint;
+    auto churn = smoothstep(-0.46, 0.16, stern) * exp2(-1.4 * side * side / (width * width));
+    auto stream = sin(6.6 * stern - time * 8.6 + 2.4 * grain);
+    auto train = (0.53 + 0.47 * cos(4.5 * edge + grain)) * exp2(-0.38 * edge * edge);
+    auto slope = port * sign(side) * (0.06 * rim - 0.11 * train) + axis * (0.088 * churn * stream);
+    auto air = 0.88 * rim + churn * (0.93 + 0.14 * stream);
+    return float3(slope, air) * life * (0.54 + 0.46 * speed) * (1. - smoothstep(0.12, 0.48, footprint));
+}
+
 inline float3 water_light(thread const Maps &maps, float3 p, float2 slope, float energy, float2 dx, float2 dy,
                           float2 pixel, float4 gain, float4 flow_at, float4 lip, float2 stretch) {
     auto delta = p - maps.flight.eye_showcase.xyz;
@@ -806,6 +840,13 @@ inline float3 water_light(thread const Maps &maps, float3 p, float2 slope, float
             0.) {
         bend += capillary_rings(maps, p.xy, time, tap.z, footprint);
     }
+    auto wash = float3(0.);
+    if (place_id(maps) == 3. && footprint < 0.48) {
+        auto launches = maps.flight.moorings[0];
+        wash = propeller_wash(launches.pivot, wet, 4.55, 1.75, time, tap.z, footprint)
+             + propeller_wash(launches.tilt, wet, 2.21, 0.97, time, tap.z, footprint);
+        bend += wash.xy;
+    }
     auto transient = disturbance(maps, p.xy);
     auto impact = contact_wave(maps, p.xy, footprint);
     // Air and steep short fronts excite much smaller ripples. Use the
@@ -820,7 +861,7 @@ inline float3 water_light(thread const Maps &maps, float3 p, float2 slope, float
     }
     auto n = normalize(float3(-bend - ripple - impact.xy * 0.56 - jet, 1.) + lip.xyz);
     if (maps.flight.immersion.x > 0.) {
-        auto bubbles = transient.w * (1.72 + 0.71 * tap.z) + 0.4 * impact.z;
+        auto bubbles = transient.w * (1.72 + 0.71 * tap.z) + 0.4 * impact.z + wash.z;
         return underside(maps, p, ray, n, dist, bubbles);
     }
     auto r = reflect(ray, n);
@@ -923,6 +964,7 @@ inline float3 water_light(thread const Maps &maps, float3 p, float2 slope, float
     auto path = 1. / max(0.42, abs(dot(ray, n)));
     auto air = 1. - exp2(-transient.w * (2.39 + 0.86 * path));
     auto frothiness = mix(max(bubbles, max(impact.z * 0.57, air)), 0.13 + 0.68 * lip.w, fold);
+    frothiness = max(frothiness, wash.z);
     auto film = froth(maps, wet, drift, time, frothiness, footprint, tap.z, transient.w * (1. - fold));
     auto foam = film * (1. - 0.14 * fold);
     foam = max(foam, impact.z * (0.22 + 0.47 * tap.z));
