@@ -20,3 +20,62 @@ test "movie writer assembles video and audio into one MP4" {
         assert tracks.contains("ftyp") && tracks.contains("avc1") && tracks.contains("mp4a")
     }
 }
+
+@tag("profile")
+@timeout(ms: 120000)
+test "movie cancellation and retry preserve the aircraft and clip" {
+    provide { std.sys.Host, std.tasks.PoolTasks, metal.Metal, metal.Compiler, mac.Angles, mac.AudioMath.Apple, mac.Cinema } {
+        let pool = metal.Metal.push()
+        defer metal.Metal.pop(pool)
+        let ctx = metal.Context.open(metal.RGB11F)?
+        defer ctx.close()
+        let resources = metal.Resources.new()
+        defer resources.clear()
+        let place = location()?
+        let settings = lap_settings(place)
+        settings.fog = 0.26
+        settings.wetness = 0.92
+        let opts = render.Options { cache: false, time: .Some(settings.hour), ..render.Options.at(place) }
+        let renderer = Renderer.compile(mut resources, ctx, metal.DISPLAY_BGRA, .Some((place, opts)))?
+        let data = render.prepare_with(place.scene()?, opts, false)?
+        let scene = Scene.upload(mut resources, ctx, move data, opts)?
+        let s = Session.new(settings)
+        for i in 0..=35 {
+            let input = pilot(i, s)
+            let _ = scene.advance(mut s, STEP, input, .None)
+        }
+        let parked = Pose.of(s.quad)
+        let duration = s.replay_duration()
+        for key in [REPLAY, Y, DOWN, X] {
+            let _ = scene.advance(mut s, 0, Buttons { pressed: key }, .None)
+        }
+        assert s.movie is .Requested && s.replay_rate() == 0.5
+        let directory = std.r#test.TempDir.with_prefix("tt-clip")?
+        defer std.r#test.TempDir.close_quiet(move directory)
+        let root = std.os.env("TT_EXPORT_DIR") ?? directory.join("scratch")?
+        std.sys.Fs.make_dir_all(root)?
+        let before = std.sys.Fs.list(root)?.len()
+        provide { std.sys.Env.Test } {
+            std.sys.Env.Test.set("TT_EXPORT_DIR", root)
+            let film = Movie.new()
+            defer Movie.close(move film)
+            film.update(mut s, renderer, scene, 0)
+            assert s.movie is .Writing(_)
+            let _ = scene.advance(mut s, 0, Buttons { pressed: B }, .None)
+            film.update(mut s, renderer, scene, 0)
+            assert s.movie is .Cancelled
+            assert std.sys.Fs.list(root)?.len() == before
+            let _ = scene.advance(mut s, 0, Buttons { pressed: X }, .None)
+            while s.movie is .Requested | .Writing(_) {
+                let frame = metal.Metal.push()
+                defer metal.Metal.pop(frame)
+                film.update(mut s, renderer, scene, 0)
+            }
+            assert s.movie is .Saved && s.replaying()
+            assert std.sys.Fs.list(root)?.len() == before + 1
+            assert s.replay_duration() == duration
+            assert Pose.of(s.quad).position == parked.position
+            assert Pose.of(s.quad).rotation == parked.rotation
+        }
+    }
+}
