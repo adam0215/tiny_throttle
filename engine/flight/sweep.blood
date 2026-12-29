@@ -203,7 +203,7 @@ priv fn trace(c: Course, start: V, end: V, radius: f32, query: Query) -> (f32, M
         query == .Any && t < 1.0
     }
     if blocked { return (t, material) }
-    if !c.shell.cells.is_empty() {
+    if c.shell.cells.len() > 0 {
         let stop = start.add(delta.scale(t))
         let found = visit_facets(c.shell, start.min(stop).sub(pad), start.max(stop).add(pad)) { f =>
             let crossing = if radius == 0.0 { facet_ray(f, start, delta) } else { sweep_facet(f, start, delta, pad, pad, .Closed) }

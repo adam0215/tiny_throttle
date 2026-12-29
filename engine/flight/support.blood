@@ -91,7 +91,7 @@ priv fn supports(points: [V], c: Course, up: V, radius: f32) -> Supports {
     c.nearby(low, high) { f =>
         probe(mut hits, points, up, radius, f.bounds, .Some(f))
     }
-    if !c.shell.cells.is_empty() {
+    if c.shell.cells.len() > 0 {
         let _ = visit_facets(c.shell, low, high) { face =>
             for i in 0..points.len() {
                 let p = points[i]

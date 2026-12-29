@@ -76,7 +76,7 @@ priv fn solid_hits(p: Profile, c: Course, q: Q, shape: Envelope, pos: V, delta: 
     let low = pos.min(end).sub(shape.below)
     let high = pos.max(end).add(shape.above)
     if ground_hit(p, pos, delta, q, c, low, high) is .Some(hit) { visit(hit) }
-    if !c.shell.cells.is_empty() {
+    if c.shell.cells.len() > 0 {
         let _ = visit_facets(c.shell, low, high) { face =>
             // Rotate the face into the frame so a banked craft keeps its
             // shallow vertical envelope instead of presenting a cube.
