@@ -2,6 +2,7 @@
 //! channels exchange whole values through preallocated triple buffers.
 
 mod audio;
+mod gamepads;
 pub use audio::{
     Ambient, AudioReport, ContactSound, Finish, Mix as AudioMix, Reflection, SoundField,
     write_audio, write_audio_stream,
@@ -39,6 +40,10 @@ pub struct Pad {
     pub sampled_at: Instant,
 }
 
+fn axis(n: i16) -> f32 {
+    f32::from(n) / if n < 0 { 32768. } else { 32767. }
+}
+
 #[derive(Clone, Copy)]
 enum Report {
     Offline,
@@ -59,6 +64,7 @@ pub struct Devices {
     shared: Arc<Shared>,
     reports: RefCell<CommandReader<Report>>,
     latest: Cell<Report>,
+    gamepads: RefCell<gamepads::Gamepads>,
     sound: RefCell<CommandWriter<audio::Mix>>,
     next_pulse: Cell<Option<Instant>>,
     workers: [Option<JoinHandle<()>>; 2],
@@ -81,10 +87,19 @@ impl Devices {
             shared,
             reports: RefCell::new(reports),
             latest: Cell::new(Report::Offline),
+            gamepads: RefCell::default(),
             sound: RefCell::new(sound),
             next_pulse: Cell::new(None),
             workers,
         }
+    }
+
+    pub fn listen_for_gamepads(&self, sdl: &sdl3::Sdl) {
+        self.gamepads.borrow_mut().listen(sdl);
+    }
+
+    pub fn event(&self, event: &sdl3::event::Event) {
+        self.gamepads.borrow_mut().event(event);
     }
 
     /// Retain the last report when idle. Always expose at least one disconnected
@@ -99,9 +114,24 @@ impl Devices {
         if let Some(report) = self.reports.borrow_mut().read() {
             self.latest.set(report);
         }
+        let mut gamepads = self.gamepads.borrow_mut();
         match self.latest.get() {
-            Report::Sample(pad) => Some(pad),
-            Report::Offline | Report::Busy(_) => None,
+            Report::Sample(pad) => {
+                if gamepads.suspend() {
+                    // The USB reader has taken over from SDL. Disarm before
+                    // accepting held sticks or taps from the new source.
+                    self.next_pulse.set(None);
+                    return None;
+                }
+                Some(pad)
+            }
+            Report::Offline | Report::Busy(_) => {
+                let pad = gamepads.poll();
+                if pad.is_none() {
+                    self.next_pulse.set(None);
+                }
+                pad
+            }
         }
     }
 
@@ -109,15 +139,21 @@ impl Devices {
     #[must_use]
     pub fn controller_owner(&self) -> Option<ControllerOwner> {
         match self.latest.get() {
-            Report::Busy(owner) => Some(owner),
-            Report::Offline | Report::Sample(_) => None,
+            Report::Busy(owner) if !self.gamepads.borrow().active() => Some(owner),
+            Report::Offline | Report::Busy(_) | Report::Sample(_) => None,
         }
     }
 
     /// Consume rising edges since the last call, including taps shorter than a frame.
     #[must_use]
     pub fn presses(&self) -> u16 {
-        self.shared.presses.swap(0, Ordering::Relaxed)
+        let usb = self.shared.presses.swap(0, Ordering::Relaxed);
+        let mut gamepads = self.gamepads.borrow_mut();
+        if gamepads.active() {
+            gamepads.presses()
+        } else {
+            usb
+        }
     }
 
     /// Stop both feedback paths even when no further frames will be submitted.
@@ -128,7 +164,8 @@ impl Devices {
 
     /// Airflow is normalized [loaded wake, thrust braking]. Impacts take priority.
     pub fn rumble(&self, impact_mps: f32, friction: f32, airflow: [f32; 2], gain: f32) {
-        if !matches!(self.latest.get(), Report::Sample(_)) {
+        let wired = matches!(self.latest.get(), Report::Sample(_));
+        if !wired && !self.gamepads.borrow().active() {
             return;
         }
         if let Some([low, high]) = xbox::vibration(
@@ -139,9 +176,13 @@ impl Devices {
             airflow,
             gain,
         ) {
-            // The request bit distinguishes an explicit stop from an empty slot.
-            let request = u32::from_le_bytes([low, high, 1, 0]);
-            self.shared.rumble.store(request, Ordering::Relaxed);
+            if wired {
+                // The request bit distinguishes an explicit stop from an empty slot.
+                let request = u32::from_le_bytes([low, high, 1, 0]);
+                self.shared.rumble.store(request, Ordering::Relaxed);
+            } else {
+                self.gamepads.borrow_mut().rumble([low, high]);
+            }
         }
     }
 

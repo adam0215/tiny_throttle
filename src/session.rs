@@ -104,6 +104,28 @@ impl Session {
         }
     }
 
+    /// Keep a menu opened from the keyboard on its current page. A different
+    /// input source must still prove that its throttle is at idle.
+    pub(crate) fn controller_changed(&mut self, connected: bool) {
+        self.awaiting_idle = true;
+        if connected && let Some(menu) = &mut self.menu {
+            if menu.message == Some("Controller disconnected") {
+                menu.message = None;
+            }
+        } else {
+            self.pause(Some(if connected {
+                "Controller connected"
+            } else {
+                "Controller disconnected"
+            }));
+        }
+    }
+
+    pub(crate) fn lost_focus(&mut self) {
+        self.pause(None);
+        self.awaiting_idle = true;
+    }
+
     pub(crate) fn speed(&self) -> f32 {
         Vec3::from(self.quad.velocity_mps()).length()
     }
@@ -300,7 +322,7 @@ impl Session {
             }
         }
         if self.awaiting_idle {
-            if buttons.input.throttle > 0.02 {
+            if !buttons.idle() {
                 self.notice = Some(("THROTTLE LOCK", 0.15));
                 return true;
             }
@@ -712,6 +734,64 @@ mod tests {
         assert_eq!([x, y], [2., 3.]);
         assert!((yaw - 0.5).abs() < 0.001);
         assert_eq!(spawn(s.settings).velocity_mps(), [0.; 3]);
+    }
+
+    #[test]
+    fn focus_loss_and_a_new_pad_in_the_pause_menu_require_idle() {
+        for plug_in in [true, false] {
+            let mut s = Session::new(Settings::default());
+            key(&mut s, A);
+            key(&mut s, 0);
+            assert!(!s.awaiting_idle);
+            if plug_in {
+                key(&mut s, MENU);
+                s.controller_changed(true);
+            } else {
+                s.lost_focus();
+            }
+            key(&mut s, MENU);
+            assert!(s.menu.is_none());
+            assert!(s.awaiting_idle);
+            assert!(s.airflow().is_none());
+        }
+    }
+
+    #[test]
+    fn a_masked_menu_gesture_cannot_unlock_the_throttle_after_reconnect() {
+        let mut s = Session::new(Settings::default());
+        key(&mut s, A);
+        key(&mut s, 0);
+        s.pause(Some("Controller disconnected"));
+        let before = s.quad.elapsed_s();
+        let mut input = controls::Controls::default();
+        let cal = s.settings.calibration;
+        let mut sample = |lift, press, menu| {
+            let pad = frottle_workers::Pad {
+                axes: [0., lift, 0., 0.],
+                buttons: 0,
+                sampled_at: std::time::Instant::now(),
+            };
+            input.sample(Some(pad), press, &cal, 0.01, menu)
+        };
+        sample(0., 0, true);
+        let resume = sample(0.81, MENU, true);
+        assert_ne!(resume.pressed & UP, 0);
+        s.update(Duration::ZERO, resume, None, Course::default());
+        assert!(s.menu.is_none());
+
+        let masked = sample(0.81, 0, false);
+        assert_eq!(masked.input.throttle, 0.);
+        let partial = sample(0.27, 0, false);
+        assert!(partial.input.throttle > 0.2);
+        let dt = Duration::from_millis(10);
+        for buttons in [masked, partial] {
+            s.update(dt, buttons, None, Course::default());
+            assert!(s.awaiting_idle);
+            assert_eq!(s.quad.elapsed_s(), before);
+        }
+        s.update(dt, sample(0., 0, false), None, Course::default());
+        assert!(!s.awaiting_idle);
+        assert!((s.quad.elapsed_s() - before - 0.010).abs() < 1e-6);
     }
 
     #[test]

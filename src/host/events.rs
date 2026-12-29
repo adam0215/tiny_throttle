@@ -17,6 +17,7 @@ pub(super) struct WindowState {
     pub controls: Controls,
     pub fullscreen: bool,
     pub focused: bool,
+    pub baseline: bool,
     pub dragging: bool,
     pub dirty: bool,
 }
@@ -27,9 +28,16 @@ impl WindowState {
             controls: Controls::default(),
             fullscreen: false,
             focused: true,
+            baseline: true,
             dragging: false,
             dirty: true,
         }
+    }
+
+    pub(super) fn reset_controls(&mut self) {
+        self.controls.reset();
+        self.dragging = false;
+        self.baseline = true;
     }
 
     /// A close request ends the loop before another drawable is acquired.
@@ -43,6 +51,7 @@ impl WindowState {
     ) -> Option<Pointer> {
         let mut pointer = Pointer::default();
         for event in events {
+            devices.event(&event);
             #[expect(
                 clippy::wildcard_enum_match_arm,
                 reason = "Ignore unrelated SDL event families such as touch, pen and file drop"
@@ -58,10 +67,9 @@ impl WindowState {
                     ..
                 } => {
                     self.focused = false;
-                    self.dragging = false;
                     pointer = Pointer::default();
-                    self.controls.reset();
-                    session.pause(None);
+                    self.reset_controls();
+                    session.lost_focus();
                     devices.silence();
                     self.dirty = true;
                 }

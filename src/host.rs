@@ -202,8 +202,9 @@ pub(super) fn play(test: bool) -> Result<(), Error> {
     };
     let grounded = test && std::env::var_os("TT_GROUNDED").as_deref() == Some("1".as_ref());
     // Claim a free controller while the window and Metal pipelines start up.
-    let devices = Devices::start();
     let sdl = sdl3::init()?;
+    let devices = Devices::start();
+    devices.listen_for_gamepads(&sdl);
     let video = sdl.video()?;
     let mut window = video
         .window("Tiny Throttle", 1280, 720)
@@ -313,7 +314,7 @@ pub(super) fn play(test: bool) -> Result<(), Error> {
             active = Some(world);
             renderer.metrics = Metrics::default();
             pacing = pacing::Pacing::default();
-            state.controls.reset();
+            state.reset_controls();
             previous = Instant::now();
             start = previous;
             last_input = previous;
@@ -330,19 +331,11 @@ pub(super) fn play(test: bool) -> Result<(), Error> {
         let mut presses = devices.presses();
         if connected != pad.is_some() {
             connected = pad.is_some();
-            state.controls.reset();
+            state.reset_controls();
             presses = 0;
-            if !test && (!connected || session.menu.is_none()) {
+            if !test {
                 devices.silence();
-                session.pause(Some(if connected {
-                    "Controller connected"
-                } else {
-                    "Controller disconnected"
-                }));
-            } else if let Some(menu) = &mut session.menu
-                && menu.message == Some("Controller disconnected")
-            {
-                menu.message = None;
+                session.controller_changed(connected);
             }
             state.dirty = true;
         }
@@ -362,17 +355,21 @@ pub(super) fn play(test: bool) -> Result<(), Error> {
             .as_ref()
             .is_some_and(|m| m.page == crate::menu::Page::Drones);
         let now = Instant::now();
-        let mut buttons = state.controls.sample(
-            pad,
-            presses,
-            &session.settings.calibration,
-            (now - last_input).as_secs_f32(),
-            paused && state.focused,
-        );
+        let mut buttons = if state.focused && !test {
+            if std::mem::take(&mut state.baseline) {
+                presses = 0;
+            }
+            state.controls.sample(
+                pad,
+                presses,
+                &session.settings.calibration,
+                (now - last_input).as_secs_f32(),
+                paused,
+            )
+        } else {
+            Default::default()
+        };
         last_input = now;
-        if !state.focused {
-            buttons = Default::default();
-        }
         if test {
             if start.elapsed() > Duration::from_secs(8) {
                 return Err("Window test timed out".into());
@@ -436,8 +433,9 @@ pub(super) fn play(test: bool) -> Result<(), Error> {
                 Some(latest)
             } else {
                 connected = false;
-                state.controls.reset();
-                session.pause(Some("Controller disconnected"));
+                state.reset_controls();
+                devices.silence();
+                session.controller_changed(false);
                 buttons = Default::default();
                 None
             }
@@ -599,7 +597,7 @@ pub(super) fn play(test: bool) -> Result<(), Error> {
             intervals[113]
         );
         println!(
-            "{rendered} window frames · Xbox {connected} · audio {audio} · altitude {:.2} m",
+            "{rendered} window frames · controller {connected} · audio {audio} · altitude {:.2} m",
             session.height
         );
         if rendered != 180

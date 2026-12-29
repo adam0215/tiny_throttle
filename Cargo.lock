@@ -453,6 +453,7 @@ dependencies = [
  "rapier3d",
  "rusb",
  "rusqlite",
+ "sdl3",
  "serde",
  "serde_json",
 ]

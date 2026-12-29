@@ -57,6 +57,8 @@ with tempfile.TemporaryDirectory() as tmp:
         run("git", "rm", "--cached", "-q", "--", path)
 
     run("scripts/check-boundaries")
+    inject("crates/flight/Cargo.toml", "sdl3.workspace = true",
+           "scripts/check-boundaries", reject="frottle-flight cannot depend on sdl3")
     inject("crates/studio/Cargo.toml",
            'rusqlite = "0.44"',
            "scripts/check-boundaries", reject="frottle-studio cannot depend on rusqlite")

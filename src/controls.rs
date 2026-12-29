@@ -70,7 +70,12 @@ impl Calibration {
         let zone = self.deadzone.clamp(0.0, 0.4);
         let mut axes = raw;
         for (axis, zero) in axes.iter_mut().zip(center) {
-            let delta = axis.clamp(-1.0, 1.0) - zero.clamp(-0.2, 0.2);
+            if !axis.is_finite() || !zero.is_finite() {
+                *axis = 0.0;
+                continue;
+            }
+            let zero = zero.clamp(-0.2, 0.2);
+            let delta = axis.clamp(-1.0, 1.0) - zero;
             // Keep both endpoints reachable after a center correction. A per-axis
             // deadzone lets pilots yaw without lifting the throttle.
             let fraction = (delta.abs() - zone) / (1.0 - delta.signum() * zero - zone);
@@ -104,6 +109,13 @@ pub(crate) struct Buttons {
     pub pressed: u16,
     pub sticks: [f32; 4],
     pub input: Input,
+    pub measured_throttle: f32,
+}
+
+impl Buttons {
+    pub(crate) fn idle(self) -> bool {
+        self.measured_throttle <= 0.02 && self.input.throttle <= 0.02
+    }
 }
 
 const FLIGHT_KEYS: [Keycode; 10] = [
@@ -190,6 +202,8 @@ impl Controls {
             self.keyboard(dt)
         };
 
+        // Arming needs the pilot's actual throttle even when we suppress a menu gesture.
+        let [_, measured_throttle, ..] = sticks;
         if menu && pad.is_some() {
             let previous = self.navigation;
             let [lx, ly, ..] = sticks;
@@ -235,6 +249,7 @@ impl Controls {
             pressed,
             sticks,
             input,
+            measured_throttle,
         }
     }
 
@@ -309,6 +324,14 @@ mod tests {
             buttons: 0,
             sampled_at: Instant::now(),
         })
+    }
+
+    #[test]
+    fn invalid_axes_are_neutral_and_center_correction_keeps_both_endpoints() {
+        let cal = Calibration::default();
+        let axes = cal.apply([f32::INFINITY, f32::NAN, 1., -1.], [0., 0., -0.75, 0.75]);
+        assert_eq!(axes, [0., 0., 1., -1.]);
+        assert_eq!(cal.apply([1.; 4], [f32::INFINITY; 4]), [0.; 4]);
     }
 
     #[test]

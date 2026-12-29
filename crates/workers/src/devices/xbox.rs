@@ -128,6 +128,7 @@ impl Input<'_> {
 
     fn disconnect(&mut self) {
         self.held = None;
+        self.shared.rumble.store(0, Ordering::Relaxed);
         self.reports.write(Report::Offline);
         self.shared.presses.store(0, Ordering::Relaxed);
         self.shared.disconnected.store(true, Ordering::Release);
@@ -191,9 +192,7 @@ fn decode(packet: &[u8], sampled_at: Instant) -> Option<Pad> {
     };
     let sticks = Sticks::default();
     sticks.publish_xbox(packet).then(|| Pad {
-        axes: sticks
-            .latest()
-            .map(|n| f32::from(n) / if n < 0 { 32768.0 } else { 32767.0 }),
+        axes: sticks.latest().map(super::axis),
         buttons: u16::from_le_bytes([*low, *high]),
         sampled_at,
     })
@@ -291,6 +290,7 @@ mod tests {
             shared: shared.clone(),
             reports: reader.into(),
             latest: Report::Offline.into(),
+            gamepads: Default::default(),
             next_pulse: Cell::default(),
             sound: command_writer_and_reader().0.into(),
             workers: [None, None],

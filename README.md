@@ -70,6 +70,10 @@ You can also double-click **Tiny Throttle.command** in Finder.
 
 ## Controls
 
+The wired Xbox driver takes priority. Other gamepads use SDL's mapping
+with the button positions shown below. After a disconnect, a controller
+change or loss of window focus, release the throttle before flying again.
+
 | Action | Xbox | Keyboard |
 | --- | --- | --- |
 | Navigate, select, back | Stick or D-pad, A, B | Arrows, Enter, Backspace |
