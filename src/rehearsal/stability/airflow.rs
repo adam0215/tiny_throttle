@@ -217,3 +217,60 @@ fn rotor_wake_lifts_loose_material_and_rewinds() -> Result<(), Error> {
     }
     Ok(())
 }
+
+#[test]
+#[ignore = "requires Metal"]
+fn rotor_wake_leaves_the_quay_and_puddles_intact() -> Result<(), Error> {
+    let instance = wgpu::Instance::default();
+    let adapter = pollster::block_on(instance.request_adapter(&Default::default()))?;
+    let (r, mut world) =
+        Renderer::offscreen(&adapter, FORMAT, [WIDTH, HEIGHT], Place::Varvet.lighting())?;
+    let texture = target(&r.device);
+    let view = texture.create_view(&Default::default());
+    let read = || tiny_throttle::readback::rgba(&instance, &r.device, &r.queue, &texture);
+
+    for (x, y, name) in [(-91., -4., "launch"), (-27.4, 13.8, "puddle")] {
+        let ground = Vec3::new(x, y, 7.);
+        let eye = ground + Vec3::new(-1.52, 0., 0.71);
+        let mut camera = locations::camera((name, eye.into(), ground.into(), 0.92), 0.);
+        camera.body = Mat4::from_translation(ground + Vec3::Z * 0.21);
+        camera.rpm = [16_000.; 4];
+
+        // Build up the same downwash as a sustained hover. Both frames
+        // include the aircraft, its cast shadow and its reflection.
+        let mut draw = |mask, time| {
+            world.set_profile_mask(mask);
+            camera.time = time;
+            let mut encoder = r.device.create_command_encoder(&Default::default());
+            world.draw(&r.queue, &mut encoder, &view, &camera);
+            r.queue.submit([encoder.finish()]);
+        };
+        for i in 0..=4u16 {
+            draw(passes::FULL, f32::from(i) * 0.1);
+        }
+        let hover = read()?;
+        draw(passes::FULL | passes::OMIT_DRIFT, 0.4);
+        let bare = read()?;
+        frottle_workers::write_capture(&format!("target/quay-{name}.png"), WIDTH, HEIGHT, &hover)?;
+
+        // Aim directly beneath the aircraft. Dust can cover up to a third
+        // of the central 21% × 19% window. A circular stain filled most of it.
+        let mut changed = 0;
+        for (i, (a, b)) in
+            (0u32..).zip(hover.as_chunks::<4>().0.iter().zip(bare.as_chunks::<4>().0))
+        {
+            if (i % WIDTH).abs_diff(WIDTH / 2) * 200 < WIDTH * 21
+                && (i / WIDTH).abs_diff(HEIGHT / 2) * 200 < HEIGHT * 19
+                && a.iter().zip(b).any(|(l, r)| l.abs_diff(*r) >= 3)
+            {
+                changed += 1;
+            }
+        }
+        eprintln!("Quay {name} · {changed} pixels");
+        assert!(
+            changed < WIDTH * HEIGHT / 75,
+            "rotor wash paints a disc on the quay"
+        );
+    }
+    Ok(())
+}

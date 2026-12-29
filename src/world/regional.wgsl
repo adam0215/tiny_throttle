@@ -522,10 +522,7 @@ fn regional(s:Surface,face:vec3f,id:u32,edit:bool,sample_mode:bool,exposure:u32)
         tint*=1.+(seed-0.5)*0.128*wear;
     }
     if id==24u {
-        // A low pass clears dry fines from stone and from the loose bed.
-        let wash=downwash(p);
-        tint*=1.-wash*(0.059+0.143*(1.-a.height));
-        rough=a.rough-0.082*wash;
+        rough=a.rough;
         let joint=1.-smoothstep(0.31,0.63,a.height);
         if lane {
             let wheel=abs(abs(offset.y+0.15*(patina-0.5))-0.725);
@@ -541,7 +538,7 @@ fn regional(s:Surface,face:vec3f,id:u32,edit:bool,sample_mode:bool,exposure:u32)
             let catchment=select(0.49*fall,0.711,gutter);
             let moisture=smoothstep(0.467,0.848,catchment+0.28*field.y+0.19*patina+0.126*joint);
             damp=moisture;
-            wet=moisture*moisture*(0.269+0.41*joint)*(1.-wash);
+            wet=moisture*moisture*(0.269+0.41*joint);
         }
     }
     if timber || painted {
@@ -650,10 +647,8 @@ fn regional(s:Surface,face:vec3f,id:u32,edit:bool,sample_mode:bool,exposure:u32)
             tint=mix(tint+(bleach+peel)*vec3f(0.125,0.095,0.072),wood,lost);
             rough=mix(rough,0.83,lost);
         }else{
-            let wash=select(0.,downwash(p),face.z>0.56);
             tint=mix(tint,sunwood,bleach);
-            tint*=1.-0.12*wash;
-            rough-=0.075*abrasion+0.164*wash;
+            rough-=0.075*abrasion;
         }
         tint*=wood_tone*(1.-0.465*joint);
         if planks {
@@ -917,7 +912,7 @@ fn regional(s:Surface,face:vec3f,id:u32,edit:bool,sample_mode:bool,exposure:u32)
         }
     }
     if puddles {
-        let wash=downwash(p);
+        // The rotor jet lifts dust. Drainage still sets the extent of the puddle.
         var yard=vec4f(rain,0.,0.,0.);
         if place_id()==1. {
             yard=traffic(p.xy,vec4f(1.,0.,0.,0.));
@@ -935,11 +930,9 @@ fn regional(s:Surface,face:vec3f,id:u32,edit:bool,sample_mode:bool,exposure:u32)
         let basin=dot(field,vec2f(0.49,0.31));
         let supply=mix(yard.x,1.,smoothstep(0.52,0.61,basin));
         let pool=basin+0.2*(1.-a.height)+0.062*track-0.084*repair;
-        wet=smoothstep(0.606,0.704,pool)*supply*(1.-wash);
+        wet=smoothstep(0.606,0.704,pool)*supply;
         damp=smoothstep(0.48,0.64,pool)*supply;
         rough=mix(rough-0.17*path-0.128*repair,0.244,oil);
-        tint*=1.-0.11*wash;
-        rough-=wash*0.124;
     }else if exposure==SHORE && flight.water.y>0. && abs(p.z-mean_level())<0.8 && !sample_mode {
         let porous=select(0.52,0.94,painted || id==13u || id==6u);
         let film=film_at(p,select(porous,0.16,metallic>0.4),patina-a.height*0.19);
