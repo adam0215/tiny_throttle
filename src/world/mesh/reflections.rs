@@ -38,7 +38,7 @@ impl Silhouettes {
         // A reflection uses one shader for every finish. Merge copies of
         // the same far mesh before clustering, even across material runs.
         let mut batches = BTreeMap::<_, Vec<_>>::new();
-        for group in &geometry.groups {
+        for group in geometry.groups.iter() {
             if group.camera_only() {
                 continue;
             }

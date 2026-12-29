@@ -6,6 +6,10 @@ pub mod assets;
 mod atomic_file;
 #[cfg(feature = "lighting")]
 pub mod bake;
+#[cfg(feature = "lighting")]
+mod frame;
+#[cfg(feature = "lighting")]
+pub use frame::FrameWorker;
 #[cfg(feature = "native")]
 mod devices;
 #[cfg(feature = "native")]

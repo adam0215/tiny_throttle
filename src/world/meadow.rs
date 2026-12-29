@@ -12,7 +12,7 @@ use bytemuck::{Pod, Zeroable};
 use frottle_flight::HeightField;
 use frottle_frame::{Bounds, Cluster, Frustum, Part};
 use glam::{Quat, Vec2, Vec3, vec2};
-use std::cell::RefCell;
+use std::{cell::RefCell, sync::Arc};
 use wgpu::{util::DeviceExt, *};
 
 const EDGE: usize = Site::GRID - 1;
@@ -389,9 +389,12 @@ impl Seeds {
         Some(Meadow {
             vertices: upload(bytemuck::cast_slice(&self.beds), BufferUsages::VERTEX),
             indices: upload(bytemuck::cast_slice(&indices), BufferUsages::INDEX),
-            patches: self.patches,
+            patches: self.patches.into(),
             clusters,
-            scratch: RefCell::new(scratch),
+            scratch: RefCell::new(Plants {
+                ranges: scratch,
+                counts: [0; 3],
+            }),
         })
     }
 }
@@ -399,23 +402,57 @@ impl Seeds {
 pub(super) struct Meadow {
     vertices: Buffer,
     indices: Buffer,
-    patches: Vec<Part<[u32; 3]>>,
-    clusters: Vec<Cluster>,
-    scratch: RefCell<Box<[[u32; 3]]>>,
+    patches: Arc<[Part<[u32; 3]>]>,
+    clusters: Arc<[Cluster]>,
+    scratch: RefCell<Plants>,
+}
+
+#[derive(Default)]
+struct Plants {
+    ranges: Box<[[u32; 3]]>,
+    counts: [usize; 3],
+}
+
+pub(super) struct Selection {
+    patches: Arc<[Part<[u32; 3]>]>,
+    clusters: Arc<[Cluster]>,
+    scratch: Plants,
+}
+
+impl Selection {
+    pub(super) fn collect(&mut self, mut frustum: Frustum) {
+        // Ground cover has independent shader fades, even at full detail.
+        frustum.set_full_detail(false);
+        self.scratch.counts = frustum
+            .collect_three(
+                &self.patches,
+                &self.clusters,
+                &mut self.scratch.ranges,
+                CLOSE / PANICLE,
+            )
+            .unwrap_or_else(|_| unreachable!("one range per meadow tile"));
+    }
 }
 
 impl Meadow {
-    pub(super) fn draw(&self, pass: &mut RenderPass<'_>, frustum: &Frustum) {
-        let mut scratch = self.scratch.borrow_mut();
-        let [near, middle, far] = frustum
-            .collect_three(&self.patches, &self.clusters, &mut scratch, CLOSE / PANICLE)
-            .unwrap_or_else(|_| unreachable!("one range per meadow tile"));
+    pub(super) fn selection(&self) -> Selection {
+        Selection {
+            patches: self.patches.clone(),
+            clusters: self.clusters.clone(),
+            scratch: self.scratch.take(),
+        }
+    }
+
+    pub(super) fn draw(&self, pass: &mut RenderPass<'_>, selected: Selection) {
+        self.scratch.replace(selected.scratch);
+        let scratch = self.scratch.borrow();
+        let [near, middle, far] = scratch.counts;
         if near + middle + far == 0 {
             return;
         }
         pass.set_index_buffer(self.indices.slice(..), IndexFormat::Uint16);
         pass.set_vertex_buffer(0, self.vertices.slice(..));
-        let (close, rest) = scratch.split_at(near);
+        let (close, rest) = scratch.ranges.split_at(near);
         let (tufts, distant) = rest.split_at(middle);
         for (ranges, count) in [
             (close, FULL),

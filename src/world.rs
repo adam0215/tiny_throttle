@@ -40,7 +40,7 @@ use mesh::{
     Geometry,
     model::{Craft, Fleet},
 };
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::f32::consts::TAU;
 use wgpu::util::DeviceExt;
 
@@ -206,6 +206,7 @@ pub fn optional_features(adapter: &wgpu::Adapter) -> wgpu::Features {
 pub struct World {
     revisions: mesh::scene_packet::Revisions,
     profile_mask: u32,
+    worker: Option<RefCell<frottle_workers::FrameWorker<draw::Selection>>>,
     detail_scale: f32,
     full_detail: bool,
     queries: Option<wgpu::QuerySet>,
@@ -476,6 +477,9 @@ impl World {
             revisions,
             glow,
             profile_mask: passes::FULL,
+            worker: fixed
+                .and_then(|_| frottle_workers::FrameWorker::start(draw::Selection::collect).ok())
+                .map(RefCell::new),
             detail_scale: 1.,
             full_detail: false,
             queries: None,
@@ -586,6 +590,11 @@ impl World {
     /// Select [passes] for a profiler stage or a paired image comparison.
     pub fn set_profile_mask(&mut self, mask: u32) {
         self.profile_mask = mask;
+    }
+
+    /// Recompute the same camera pose when comparing selection paths.
+    pub fn invalidate_visibility(&mut self) {
+        self.maps.scene.invalidate_visibility();
     }
 
     /// Main camera scenery only. Query after submission in the offscreen profiler.

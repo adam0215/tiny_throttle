@@ -1,5 +1,5 @@
 //! Prepare the view once for both the auxiliary maps and the main pass.
-use super::{Depth, Place, Uniforms, View, World, drift, haze};
+use super::{Depth, Place, Uniforms, View, World, drift, haze, meadow, mesh};
 use frottle_flight::Drone;
 use frottle_frame::Frustum;
 use glam::{Mat4, Vec3};
@@ -33,6 +33,60 @@ struct Frame {
     drifting: bool,
     water_weight: f32,
     reflect_aircraft: bool,
+}
+
+pub(super) struct Selection {
+    camera: Frustum,
+    layers: u32,
+    full_detail: bool,
+    objects: Option<mesh::Selection>,
+    grass: Option<meadow::Selection>,
+}
+
+impl Selection {
+    pub(super) fn collect(&mut self) {
+        if let Some(objects) = &mut self.objects {
+            objects.collect(&mut self.camera, self.full_detail, self.layers);
+        }
+        if let Some(grass) = &mut self.grass {
+            grass.collect(self.camera);
+        }
+    }
+}
+
+struct Layers {
+    draw_water: bool,
+    aircraft: bool,
+    scenery: bool,
+}
+
+enum Submission<F> {
+    Together,
+    Early(F),
+    Flight(F),
+}
+
+#[cfg(test)]
+#[test]
+fn flight_selection_reuses_scratch_after_worker_startup() -> std::io::Result<()> {
+    let mut worker = frottle_workers::FrameWorker::start(Selection::collect)?;
+    let make = || Selection {
+        camera: Frustum::new(Mat4::IDENTITY.to_cols_array_2d(), [0.; 3]),
+        layers: passes::FULL,
+        full_detail: false,
+        objects: None,
+        grass: None,
+    };
+    for _ in 0..8 {
+        worker.run(make(), || ());
+    }
+    let allocations = allocation_counter::measure(|| {
+        for _ in 0..128 {
+            worker.run(make(), || ());
+        }
+    });
+    assert_eq!(allocations.count_total, 0);
+    Ok(())
 }
 
 impl World {
@@ -78,7 +132,7 @@ impl World {
             target,
             view,
             None,
-            None::<fn(&mut wgpu::CommandEncoder)>,
+            Submission::<fn(&mut wgpu::CommandEncoder)>::Together,
         )
     }
 
@@ -92,7 +146,33 @@ impl World {
         view: &View,
         submit_maps: impl FnOnce(&mut wgpu::CommandEncoder),
     ) -> Option<wgpu::RenderPass<'a>> {
-        self.render(queue, encoder, target, view, None, Some(submit_maps))
+        self.render(
+            queue,
+            encoder,
+            target,
+            view,
+            None,
+            Submission::Flight(submit_maps),
+        )
+    }
+
+    /// The offscreen check isolates early map submission from CPU scheduling.
+    pub fn draw_split<'a>(
+        &self,
+        queue: &wgpu::Queue,
+        encoder: &'a mut wgpu::CommandEncoder,
+        target: &wgpu::TextureView,
+        view: &View,
+        submit_maps: impl FnOnce(&mut wgpu::CommandEncoder),
+    ) -> Option<wgpu::RenderPass<'a>> {
+        self.render(
+            queue,
+            encoder,
+            target,
+            view,
+            None,
+            Submission::Early(submit_maps),
+        )
     }
 
     /// The inspector owns the rotor angle and reserves part of the window for Rune.
@@ -111,7 +191,7 @@ impl World {
             target,
             view,
             Some((phase, viewport)),
-            None::<fn(&mut wgpu::CommandEncoder)>,
+            Submission::<fn(&mut wgpu::CommandEncoder)>::Together,
         ));
     }
 
@@ -234,31 +314,36 @@ impl World {
         }
     }
 
-    fn render<'a>(
+    fn layers(&self, view: &View) -> Layers {
+        Layers {
+            draw_water: self.profile_mask & passes::WATER != 0,
+            aircraft: self.settings.mode == 0 && self.profile_mask & passes::AIRCRAFT != 0,
+            scenery: !view.showcase && self.settings.mode != 1 && self.settings.debug == 0,
+        }
+    }
+
+    fn prepare_maps(
         &self,
         queue: &wgpu::Queue,
-        encoder: &'a mut wgpu::CommandEncoder,
-        target: &wgpu::TextureView,
+        encoder: &mut wgpu::CommandEncoder,
         view: &View,
         preview: Option<(f32, [f32; 2])>,
-        submit_maps: Option<impl FnOnce(&mut wgpu::CommandEncoder)>,
-    ) -> Option<wgpu::RenderPass<'a>> {
-        let mut frustum = view.frustum();
-        frustum.extend_detail(self.detail_scale);
-        frustum.set_full_detail(self.full_detail);
+        frustum: &Frustum,
+        submission: Submission<impl FnOnce(&mut wgpu::CommandEncoder)>,
+    ) -> Frame {
+        let craft = self.craft(view.drone);
+        let Layers {
+            draw_water,
+            aircraft,
+            scenery,
+        } = self.layers(view);
         let Frame {
             mut uniforms,
             jet,
             drifting,
             water_weight,
             reflect_aircraft,
-        } = self.prepare_view(view, preview, &frustum);
-        let craft = self.craft(view.drone);
-        let geometry = self.profile_mask & passes::GEOMETRY != 0;
-        let draw_water = self.profile_mask & passes::WATER != 0;
-        let aircraft = self.settings.mode == 0 && self.profile_mask & passes::AIRCRAFT != 0;
-        let scenery = !view.showcase && self.settings.mode != 1 && self.settings.debug == 0;
-
+        } = self.prepare_view(view, preview, frustum);
         if view.showcase {
             self.cast_key(encoder, view.drone);
         }
@@ -287,8 +372,15 @@ impl World {
             shadows.set_bind_group(0, &self.caster, &[]);
             craft.draw_silhouette(&mut shadows, 0);
         }
-        let submit_maps = submit_maps
-            .filter(|_| scenery && self.maps.haze.is_some() && self.profile_mask == passes::FULL);
+        let force_split = matches!(&submission, Submission::Early(_));
+        let submit_maps = match submission {
+            Submission::Early(send) => Some(send),
+            Submission::Flight(send) => {
+                (scenery && self.maps.haze.is_some() && self.profile_mask == passes::FULL)
+                    .then_some(send)
+            }
+            Submission::Together => None,
+        };
         let mut integrated = false;
         if !view.showcase
             && self.settings.mode != 1
@@ -315,11 +407,82 @@ impl World {
         }
 
         // Let Metal integrate the air volume while the CPU encodes the
-        // main pass. A shadow alone is too little work for a second submit.
-        if (integrated || water_weight > 0.)
+        // main pass. Only the diagnostic splits an unchanged map on purpose.
+        if (force_split || integrated || water_weight > 0.)
             && let Some(submit) = submit_maps
         {
             submit(encoder);
+        }
+
+        Frame {
+            uniforms,
+            jet,
+            drifting,
+            water_weight,
+            reflect_aircraft,
+        }
+    }
+
+    fn render<'a>(
+        &self,
+        queue: &wgpu::Queue,
+        encoder: &'a mut wgpu::CommandEncoder,
+        target: &wgpu::TextureView,
+        view: &View,
+        preview: Option<(f32, [f32; 2])>,
+        submission: Submission<impl FnOnce(&mut wgpu::CommandEncoder)>,
+    ) -> Option<wgpu::RenderPass<'a>> {
+        let mut frustum = view.frustum();
+        frustum.extend_detail(self.detail_scale);
+        frustum.set_full_detail(self.full_detail);
+        let craft = self.craft(view.drone);
+        let Layers {
+            draw_water,
+            aircraft,
+            scenery,
+        } = self.layers(view);
+        let scene = if view.showcase || self.profile_mask & passes::GEOMETRY == 0 {
+            None
+        } else if self.settings.mode == 1 {
+            Some(&self.swatch)
+        } else if self.settings.debug == 7 {
+            Some(&self.collisions)
+        } else {
+            Some(&self.maps.scene)
+        };
+        let grass = self
+            .cover
+            .as_ref()
+            .filter(|_| scenery && self.profile_mask & passes::GRASS != 0);
+        let mut selected = Selection {
+            camera: frustum,
+            layers: self.profile_mask,
+            full_detail: self.full_detail,
+            objects: scene.map(mesh::Geometry::selection),
+            grass: grass.map(meadow::Meadow::selection),
+        };
+        let parallel = matches!(&submission, Submission::Flight(_))
+            && selected.objects.as_ref().is_some_and(|s| s.len() >= 2048);
+        // This closure always runs on the host. The helper owns no handles
+        // and works from the same unoccluded camera as the auxiliary maps.
+        let maps = || self.prepare_maps(queue, encoder, view, preview, &frustum, submission);
+        let (selected, frame) = if let Some(worker) = self.worker.as_ref().filter(|_| parallel) {
+            worker.borrow_mut().run(selected, maps)
+        } else {
+            let frame = maps();
+            selected.collect();
+            (selected, frame)
+        };
+        let Frame {
+            uniforms,
+            jet,
+            drifting,
+            water_weight,
+            ..
+        } = frame;
+        let frustum = selected.camera;
+        if let Some((scene, objects)) = scene.zip(selected.objects) {
+            scene.upload_visible(queue, objects);
         }
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("Opaque scene"),
@@ -350,26 +513,19 @@ impl World {
         // Geometry, ground and vegetation share one conservative visibility
         // mask. A profiling pass without walls must also omit their coverage.
         let mut foliage_or_glass = None;
-        if !view.showcase && geometry {
+        if let Some(scene) = scene {
             pass.set_pipeline(&self.solid);
-            pass.set_bind_group(0, &self.data, &[]);
-            let scene = if self.settings.mode == 1 {
-                if let Some(data) = &self.maps.swatch_data {
-                    pass.set_bind_group(0, data, &[]);
-                }
-                &self.swatch
-            } else if self.settings.debug == 7 {
-                &self.collisions
+            let data = if self.settings.mode == 1 {
+                self.maps.swatch_data.as_ref().unwrap_or(&self.data)
             } else {
-                self.maps.scene.cover(&mut frustum);
-                &self.maps.scene
+                &self.data
             };
+            pass.set_bind_group(0, data, &[]);
             let finishes = self.finishes.as_ref().filter(|_| {
                 self.settings.place != Place::Blueprint
                     && self.settings.mode != 1
                     && self.settings.debug != 7
             });
-            scene.upload_visible(queue, frustum, self.full_detail, self.profile_mask);
             foliage_or_glass = scene
                 .draw_opaque(&mut pass, finishes)
                 .map(|tail| (scene, tail));
@@ -403,15 +559,10 @@ impl World {
                 .draw_foliage(&mut pass, tail, &self.foliage, &self.sprigs)
                 .map(|range| (scene, range))
         });
-        if scenery
-            && self.profile_mask & passes::GRASS != 0
-            && let Some(cover) = &self.cover
-        {
+        if let Some((cover, plants)) = grass.zip(selected.grass) {
             pass.set_pipeline(&self.grass);
             pass.set_bind_group(0, &self.data, &[]);
-            // Meadow patches have independent shader fades, unlike trees.
-            frustum.set_full_detail(false);
-            cover.draw(&mut pass, &frustum);
+            cover.draw(&mut pass, plants);
         }
         if self.profile_mask & passes::SKY != 0 {
             if scenery {

@@ -7,7 +7,7 @@ use bytemuck::{Pod, Zeroable};
 
 use frottle_frame::{Bounds, Cluster, Frustum, Panel, Part};
 use glam::{Mat4, Quat, Vec3};
-use std::{cell::RefCell, collections::BTreeMap, ops::Range};
+use std::{cell::RefCell, collections::BTreeMap, ops::Range, sync::Arc};
 pub(super) mod asset;
 pub(super) mod contact;
 mod distance;
@@ -318,6 +318,7 @@ pub(super) fn transform_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
     })
 }
 
+#[derive(Default)]
 struct Visibility {
     camera: Option<(Frustum, u32)>,
     counts: Box<[[usize; 3]]>,
@@ -356,6 +357,34 @@ impl Visibility {
     }
 }
 
+/// Keep device objects on the host. A job only borrows immutable scene
+/// data through the two shared slices and owns the camera's scratch.
+pub(super) struct Selection {
+    groups: Arc<[Group]>,
+    panels: Arc<[Panel]>,
+    scratch: Visibility,
+    upload: usize,
+}
+
+impl Selection {
+    pub(super) fn len(&self) -> usize {
+        self.scratch.ids.len()
+    }
+
+    pub(super) fn collect(&mut self, camera: &mut Frustum, full_detail: bool, mask: u32) {
+        camera.cover(&self.panels);
+        let layers = mask & passes::GEOMETRY;
+        // Wind, rotor and wave motion live in uniforms. An unchanged
+        // camera can reuse the previous upload and its draw counts.
+        if self.scratch.camera != Some((*camera, layers)) {
+            self.upload = self
+                .scratch
+                .collect(&self.groups, *camera, full_detail, layers)
+                .len();
+        }
+    }
+}
+
 pub(super) struct Geometry {
     vertices: wgpu::Buffer,
     indices: wgpu::Buffer,
@@ -363,8 +392,8 @@ pub(super) struct Geometry {
     transforms: Vec<Instance>,
     binding: wgpu::BindGroup,
     visible: wgpu::Buffer,
-    groups: Vec<Group>,
-    panels: Vec<Panel>,
+    groups: Arc<[Group]>,
+    panels: Arc<[Panel]>,
     reflected_limits: BTreeMap<u32, (Bounds, f32)>,
     scratch: RefCell<Visibility>,
 }
@@ -448,7 +477,9 @@ impl Geometry {
         // repeated assets by mesh. Base vertices keep indices local to each
         // profile, independent of how many models a level contains.
         let mut instances = BTreeMap::<_, Vec<_>>::new();
-        let panels = if std::env::var_os("TT_OCCLUSION").as_deref() == Some("0".as_ref()) {
+        let panels = if place.is_none()
+            || std::env::var_os("TT_OCCLUSION").as_deref() == Some("0".as_ref())
+        {
             Vec::new()
         } else {
             batch.surfaces().filter_map(|s| s.panel(place)).collect()
@@ -701,8 +732,8 @@ impl Geometry {
                 bytemuck::cast_slice(&profiles.indices),
                 wgpu::BufferUsages::INDEX,
             ),
-            groups,
-            panels,
+            groups: groups.into(),
+            panels: Arc::from(panels),
             reflected_limits,
             all,
             visible,
@@ -718,29 +749,25 @@ impl Geometry {
         pass.set_vertex_buffer(1, instances.slice(..));
     }
 
-    pub(super) fn cover(&self, frustum: &mut Frustum) {
-        frustum.cover(&self.panels);
+    pub(super) fn invalidate_visibility(&mut self) {
+        self.scratch.get_mut().camera = None;
     }
 
-    // The visibility bounds already include wind and boat travel. These
-    // movements, along with rotor and wave animation, live in the uniforms.
-    // An unchanged frustum may reuse the compacted stream and all LOD counts.
-    pub(super) fn upload_visible(
-        &self,
-        queue: &wgpu::Queue,
-        frustum: Frustum,
-        full_detail: bool,
-        mask: u32,
-    ) {
-        let layers = mask & passes::GEOMETRY;
-        let mut scratch = self.scratch.borrow_mut();
-        if scratch.camera == Some((frustum, layers)) {
-            return;
+    pub(super) fn selection(&self) -> Selection {
+        Selection {
+            groups: self.groups.clone(),
+            panels: self.panels.clone(),
+            scratch: self.scratch.take(),
+            upload: 0,
         }
-        let ids = scratch.collect(&self.groups, frustum, full_detail, layers);
-        if !ids.is_empty() {
+    }
+
+    pub(super) fn upload_visible(&self, queue: &wgpu::Queue, selected: Selection) {
+        if selected.upload != 0 {
+            let ids = selected.scratch.ids.split_at(selected.upload).0;
             queue.write_buffer(&self.visible, 0, bytemuck::cast_slice(ids));
         }
+        self.scratch.replace(selected.scratch);
     }
 
     fn bind_visible(&self, pass: &mut wgpu::RenderPass<'_>) {
@@ -855,7 +882,7 @@ impl Geometry {
         }
         self.bind(pass, &self.all);
         let mut offset = 0;
-        for group in &self.groups {
+        for group in self.groups.iter() {
             let [(near, base), (mid, reduced), _] = &group.levels;
             let (indices, base) = match view {
                 StaticView::Probe => (near, base),
