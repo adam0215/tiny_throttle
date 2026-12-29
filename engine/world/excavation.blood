@@ -1,9 +1,10 @@
 namespace world
 
-// Each cut removes rock up to a roof height. The watertight mesh is the
-// boundary of their union, including the returns above doors and crosscuts.
-// Samples are half a metre apart. One point ID spans every meeting face.
+// Each bit in a column marks half a metre of air. The visible and
+// physical shell is the boundary of the union of all cuts. Every
+// adjoining face shares its corner IDs, even under a raised gallery.
 priv const CUT: u32 = 12
+priv const CUT_SPHERE: u16 = 1
 
 priv struct RockMesh {
     surface: u32 = 0
@@ -19,26 +20,64 @@ priv fn rock_shell(rock: RockMesh) -> flight.Shell {
 }
 
 priv fn cut_valid(s: Surface) -> bool {
-    if s.rotation != (flight.Q {}) || s.model != 0 || s.group != 0 || s.paint[3] != 21.0 { return false }
-    if s.size.z * 0.5 != s.center.z || s.size.z > 32.0 { return false }
+    if s.rotation != (flight.Q {}) || s.group != 0 || s.paint[3] != 21.0 { return false }
     if s.size.x.min(s.size.y).min(s.size.z) < 0.5 { return false }
-    for p in [s.center.scale(2.0).sub(s.size), s.center.scale(2.0).add(s.size)] {
+    let lo = s.center.scale(2.0).sub(s.size)
+    let hi = s.center.scale(2.0).add(s.size)
+    if lo.z < 0.0 || hi.z > 64.0 { return false }
+    for p in [lo, hi] {
         for x in p.array() { if x != x.round() { return false } }
     }
-    true
+    // Existing rectangular cuts start at the slab. The drill centre
+    // and radius both lie on the half-metre lattice.
+    if s.model == 0 { return lo.z == 0.0 }
+    s.model == CUT_SPHERE && s.size == flight.V.splat(s.size.x) && s.size.x == s.size.x.round()
+}
+
+priv fn spherical_cut(center: flight.V, radius: f32, paint: [f32; 4]) -> Surface {
+    Surface {
+        center, size: flight.V.splat(radius * 2.0), rotation: flight.Q {}
+        shape: CUT, model: CUT_SPHERE, group: 0, paint
+    }
 }
 
 priv struct CutGrid {
     origin: flight.V
     stride: u64
-    roof: Vec<u32>
+    air: Vec<u64>
     shared: Vec<u32>
     points: Vec<flight.V> = []
     quads: Vec<[u64; 4]> = []
 }
 
-priv fn CutGrid.point(mut g: CutGrid, i: u64, h: u32) -> u64 {
-    let at = i + h.to_u64() * g.roof.len()
+priv fn CutGrid.carve(mut g: CutGrid, s: Surface) {
+    // All coordinates here count half-metres. A diameter in metres is
+    // the drill radius in cells. Test the voxel centre against that ball.
+    let at = s.center.scale(2.0).sub(g.origin)
+    let start = at.sub(s.size)
+    let end = at.add(s.size)
+    let column = std.u64.MAX >> (64 - end.z.to_u32())
+    for y in start.y.to_u64()..end.y.to_u64() {
+        for x in start.x.to_u64()..end.x.to_u64() {
+            let fill = column
+            if s.model == CUT_SPHERE {
+                let dx = x.to_f32() + 0.5 - at.x
+                let dy = y.to_f32() + 0.5 - at.y
+                let h2 = s.size.x * s.size.x - dx * dx - dy * dy
+                if h2 < 0.0 { continue }
+                fill = 0
+                for z in start.z.to_u64()..end.z.to_u64() {
+                    let dz = z.to_f32() + 0.5 - at.z
+                    if dz * dz <= h2 { fill |= 1u64 << z.to_u32() }
+                }
+            }
+            g.air[y * g.stride + x] |= fill
+        }
+    }
+}
+
+priv fn CutGrid.point(mut g: CutGrid, i: u64, h: u64) -> u64 {
+    let at = i + h * g.air.len()
     let slot = g.shared[at]
     if slot != 0 { return slot.to_u64() - 1 }
     let id = g.points.len()
@@ -48,30 +87,44 @@ priv fn CutGrid.point(mut g: CutGrid, i: u64, h: u32) -> u64 {
     id
 }
 
+priv fn CutGrid.cap(mut g: CutGrid, corners: [u64; 4], h: u64, floor: bool) {
+    let ids = [0u64; 4]
+    for j in 0..4 { ids[j] = g.point(corners[j], h) }
+    if floor { g.quads.push([ids[0], ids[3], ids[2], ids[1]]) }
+    else { g.quads.push(ids) }
+}
+
 priv fn CutGrid.extract(mut g: CutGrid) fails { workers.Invalid } {
     let w = g.stride
-    for i in 0..g.roof.len() {
-        let h = g.roof[i]
-        if h == 0 { continue }
-        // Clockwise from above. The ceiling normal and every side face
-        // point towards the air, including against a lower neighbouring cut.
+    for i in 0..g.air.len() {
+        let air = g.air[i]
+        if air == 0 { continue }
+        // Expose only air against rock. Ceiling winding is clockwise
+        // from above, floors face up and the slab closes level zero.
         let corners = [i, i + w, i + w + 1, i + 1]
+        let top = air & ~(air >> 1)
+        while top != 0 {
+            g.cap(corners, top.trailing_zeros() + 1, false)
+            top &= top - 1
+        }
+        let bottom = air & ~((air << 1) | 1)
+        while bottom != 0 {
+            g.cap(corners, bottom.trailing_zeros(), true)
+            bottom &= bottom - 1
+        }
+
         let adjacent = [i - 1, i + w, i + 1, i - w]
-        let top = [0u64; 4]
-        for j in 0..4 { top[j] = g.point(corners[j], h) }
-        g.quads.push(top)
         for j in 0..4 {
             let k = (j + 1) % 4
-            let bottom = g.roof[adjacent[j]]
-            if bottom >= h { continue }
-            let a = g.point(corners[j], bottom)
-            let b = g.point(corners[k], bottom)
-            for z in (bottom.to_u64() + 1)..=h.to_u64() {
-                let c = g.point(corners[k], z.to_u32())
-                let d = g.point(corners[j], z.to_u32())
+            let side = air & ~g.air[adjacent[j]]
+            while side != 0 {
+                let z = side.trailing_zeros()
+                let a = g.point(corners[j], z)
+                let b = g.point(corners[k], z)
+                let c = g.point(corners[k], z + 1)
+                let d = g.point(corners[j], z + 1)
                 g.quads.push([a, b, c, d])
-                a = d
-                b = c
+                side &= side - 1
             }
         }
         if g.quads.len() > 160000 { fail workers.Invalid { message: "Too many exposed rock faces" } }
@@ -154,7 +207,7 @@ priv fn orient_cut(rest: [flight.V], quads: [[u64; 4]], mut points: [flight.V])
 
 priv fn open_cut(move grid: CutGrid, surface: u32, deform: (flight.V, flight.V, flight.V, flight.V) -> flight.V)
     -> RockMesh fails { workers.Invalid } {
-    let CutGrid { origin: _, stride: _, roof: _, shared: _, points, quads } = move grid
+    let CutGrid { origin: _, stride: _, air: _, shared: _, points, quads } = move grid
     let count = points.len()
     let rings = Vec.filled(count, Neighbours {})
     for q in quads {
@@ -277,26 +330,15 @@ priv fn excavate(surfaces: [Surface], deform: (flight.V, flight.V, flight.V, fli
 
     // One airless cell on each side keeps exterior edges and interior
     // passages on the same path. Bound the scratch space before allocation.
-    let origin = lo.sub(flight.v(1.0, 1.0, 0.0))
+    let origin = flight.v(lo.x - 1.0, lo.y - 1.0, 0.0)
     let w = (hi.x - lo.x).to_u64() + 2
     let area = w * ((hi.y - lo.y).to_u64() + 2)
     let size = area * (hi.z.to_u64() + 1)
     if size > 3200000 { fail workers.Invalid { message: "Excavation exceeds grid limits" } }
     let g = CutGrid {
-        origin, stride: w, roof: Vec.filled(area, 0u32), shared: Vec.filled(size, 0u32)
+        origin, stride: w, air: Vec.filled(area, 0u64), shared: Vec.filled(size, 0u32)
     }
-    for i in cuts {
-        let s = surfaces[i]
-        let at = s.center.scale(2.0).sub(origin)
-        let start = at.sub(s.size)
-        let end = at.add(s.size)
-        for y in start.y.to_u64()..end.y.to_u64() {
-            for x in start.x.to_u64()..end.x.to_u64() {
-                let idx = y * w + x
-                if end.z.to_u32() > g.roof[idx] { g.roof[idx] = end.z.to_u32() }
-            }
-        }
-    }
+    for i in cuts { g.carve(surfaces[i]) }
     g.extract()?
     open_cut(move g, cuts[0].to_u32(), deform)?
 }

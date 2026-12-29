@@ -32,8 +32,8 @@ priv fn verify_rock_topology(r: RockMesh) -> f32 {
         assert a % 2 == 0 && b == a + 1
         if i > 0 { assert edge[i * 2 - 1] < a }
     }
-    // V - E + F = -4 for a surface with six boundary loops.
-    assert 2 * r.points.len() + 8 == r.faces.len() + ground
+    // Six ground loops and one raised handle give V - E + F = -6.
+    assert 2 * r.points.len() + 12 == r.faces.len() + ground
     smallest
 }
 
@@ -63,6 +63,19 @@ priv fn verify_rock_relief(r: RockMesh) -> [f32; 2] {
     let shallow = std.f32.INFINITY
     let deep: f32 = 0.0
     let c = flight.Course { shell: rock_shell(r) }
+    // The rising drill hangs above solid rock. Check the centre line
+    // against the shell alone, then the floor and crown at its summit.
+    for i in 1..BERG_DRILL.len() {
+        let a = flight.V.from_array(BERG_DRILL[i - 1])
+        let b = flight.V.from_array(BERG_DRILL[i])
+        assert c.clearance(a, b, 0.85) == 1.0
+    }
+    let high = flight.v(85.5, -25.0, 13.0)
+    for sign in [-1.0f32, 1.0] {
+        let hit = c.clearance(high, high.add(flight.Z.scale(5.0 * sign)), 0.0)
+        assert hit > 0.4 && hit < 0.8
+    }
+
     // Neither side of a crosscut may collapse back to a flat wall.
     for x in [-72.0f32, 0.0, 72.0] {
         for axis in [flight.X, flight.X.neg(), flight.Z] {

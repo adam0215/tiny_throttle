@@ -55,12 +55,19 @@ Start with the throttle at idle. Use the keyboard, an Xbox controller over USB o
 | Äppelbacken | Follow the stream under the mill bridge and through the orchard. | `stream` |
 | Skäret | Slip under the boardwalk beside the moored boats. | `tide` |
 | Köket | Thread the gap between a pendant and the stone island. | `joinery` |
-| Bergrummet | Fly the main tunnel of an abandoned Swedish defence facility. Turn at the shelter and follow the echo back through the service tunnel. | `tunnel` |
+| Bergrummet | Dive through a dismantled turbine or bank through the old cooling galleries of an abandoned Swedish defence facility. | `turbine` |
 
 Watch the overhead cranes travel through Varvet, follow a boat out of
 Skäret or wait for the tractor to turn at the edge of Äppelbacken. The
 vehicles keep moving even while the drone is parked. Replays preserve their
 positions, sounds and wakes.
+
+Start at **Turbine hall** to fly underneath unit 04, climb through its open
+centre or skim through the guide vanes. The blue lights lead to the high
+gallery and the suspended cage in **Lift shaft**. From the cage, follow
+the wall lamps up into the rock and dive back to the main tunnel.
+The amber passage takes you low between two cooling mains. Every route
+works in both directions.
 
 In **Time & weather**, adjust **Fog** and **Wetness** separately. Zero fog
 keeps the normal visibility. Wetness starts at 50%, preserving each

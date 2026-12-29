@@ -1,11 +1,24 @@
 namespace world
 
 // The old figure eights lead south into two machine halls. A high
-// connecting gallery and a low return make five independent circuits.
+// gallery and low bypass meet a rising drill back to the main tunnel.
 priv const BERG_ROCK: [f32; 4] = [0.435, 0.432, 0.41, 21.0]
 priv const BERG_CONCRETE: [f32; 4] = [0.60, 0.575, 0.525, 6.0]
 priv const BERG_SLAB: [f32; 4] = [0.455, 0.45, 0.42, 6.0]
 priv const BERG_AMBER: [f32; 4] = [0.94, 0.628, 0.106, 4.0]
+
+// The return drill leaves the lift cage above the landing, climbs
+// over solid rock and drops back behind the vehicle tunnel water main.
+priv const BERG_DRILL: [[f32; 3]; 22] = [
+    [70.0, -36.0, 8.5], [72.0, -36.0, 8.5], [74.0, -36.0, 9.0],
+    [76.0, -35.5, 9.5], [78.0, -35.0, 10.5], [80.0, -34.0, 11.0],
+    [81.5, -32.5, 12.0], [83.0, -31.0, 12.5], [84.0, -29.0, 13.0],
+    [85.0, -27.0, 13.0], [85.5, -25.0, 13.0], [85.5, -23.0, 12.5],
+    [85.5, -21.0, 11.5], [85.0, -19.0, 10.5], [84.5, -17.0, 9.0],
+    [84.0, -15.0, 7.5], [84.0, -13.0, 6.0], [84.0, -11.0, 5.0],
+    [84.0, -9.0, 4.0], [84.0, -7.0, 3.5], [84.0, -5.0, 3.5],
+    [84.0, -3.0, 3.5],
+]
 
 // Leave machine-cut rebates behind switchgear and pressure doors, easing
 // back into the blasted face beyond the frames and at the floor joint.
@@ -50,6 +63,9 @@ priv fn excavation(mut s: Scene) {
     bore(mut s, -14.5, -22.5, 7.0, 19.0, 9.0)
     bore(mut s, 0.0, -36.0, 64.0, 8.0, 12.0)
     bore(mut s, 0.0, -60.0, 134.0, 6.0, 6.0)
+    for p in BERG_DRILL {
+        s.surfaces.push(spherical_cut(flight.V.from_array(p), 3.0, BERG_ROCK))
+    }
 
     plinth(mut s, -20.0, -18.0, -13.0, -1.0)
     plinth(mut s, -11.0, 20.0, -13.0, -1.0)

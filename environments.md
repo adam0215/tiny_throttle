@@ -22,7 +22,7 @@ Tiny Throttle’s locations are fictional places in Sweden. Keep their Swedish n
 
 **Köket** is a Swedish family kitchen facing a sunlit garden. Green panelled cabinets, aged brass and herringbone oak give a sense of scale at table height. Keep the garden behind sealed windows. A 65 mm whoop can follow the chair legs, turn through the stools and climb over the fitted island between the pendants. Give the five-inch quad a clear route around the furniture.
 
-**Bergrummet** is a disused military store cut into Swedish bedrock. Dive through the idle turbine or skim its vanes, then follow the high gallery to the lift shaft. The low return splits into a straight run over the pipes and a slalom beneath them. Back in the vehicle tunnel, follow the worn stripes past the shelters and climb through a broken window on the command deck. Standing water catches the emergency lights and the distant steel doors return a long echo.
+**Bergrummet** is a Swedish defence facility blasted into bedrock. A 192 m vehicle tunnel and a lower service gallery join at three crosscuts. Keep their long sightlines open so each end wall answers a burst of throttle. South of the command deck, a high gallery and a low cooling return connect two machine halls. Leave space to bank out of the turbine, thread the tilted freight cage from either side or turn above the cooling mains. The curved bore behind the lift crests at 13 m before dropping to a choice above or below the main pipes. The work lights stay on behind the sealed doors at every hour.
 
 **Blueprint** remains the controlled training and regression environment. Keep its known flight lanes and its visual identity intact.
 

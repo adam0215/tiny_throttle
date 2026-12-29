@@ -23,9 +23,9 @@ constant WorkLight WORK_LIGHTS[16] = {
     // Portals 04 and 05
     {float3(-52., -17.5, 6.4), float3(-51.2, -8.5, 0.75), 0.275, float3(248., 103., 30.)},
     {float3(52., -17.5, 6.4), float3(51., -8.5, 0.75), 0.275, float3(82., 186., 287.)},
-    // Main bore
+    // Main bore and falling leg of the elevated return
     {float3(-76., 0., 6.24), float3(-68., -1., 0.3), 0.24, float3(100., 224., 266.)},
-    {float3(76., 0., 6.24), float3(68., 1., 0.3), 0.245, float3(102., 218., 250.)},
+    {float3(87.48, -23., 12.5), float3(83.8, -13.7, 6.35), 0.255, float3(221., 112., 34.)},
     // Blast doors
     {float3(-28., 0., 6.24), float3(-21., 1., 0.26), 0.3, float3(262., 98., 26.)},
     {float3(28., 0., 6.24), float3(21., -1., 0.26), 0.3, float3(262., 98., 26.)},
@@ -82,6 +82,7 @@ inline float3 beam_light(thread const Maps &maps, uint slot, float3 p, float3 fa
 inline float3 work_lighting(thread const Maps &maps, float3 p, float3 facing, bool dust) {
     auto x = abs(p.x);
     auto east = choose(0u, 1u, p.x > 0.);
+    if (p.x > 74. && p.y < 0.) { return beam_light(maps, 9u, p, facing, dust); }
     if (p.y < -20.) {
         if (p.y < -52.) { return float3(0.); }
         if (x > 32.) {
@@ -94,7 +95,8 @@ inline float3 work_lighting(thread const Maps &maps, float3 p, float3 facing, bo
     if (x < 19.) {
         return beam_light(maps, 4u, p, facing, dust) + beam_light(maps, 5u, p, facing, dust);
     }
-    if (x > 60.) { return beam_light(maps, 8u + east, p, facing, dust); }
+    if (p.x > 60.) { return float3(0.); }
+    if (p.x < -60.) { return beam_light(maps, 8u, p, facing, dust); }
     if (x > 37.) { return beam_light(maps, 6u + east, p, facing, dust); }
     return beam_light(maps, 10u + east, p, facing, dust);
 }

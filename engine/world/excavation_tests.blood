@@ -20,6 +20,65 @@ test "intersecting cuts share the crown and never leave a wall inside the openin
     assert rock.faces.len() == 2 * (96 + 36 * 7 - 4 * 5 + 16 * 5)
 }
 
+test "a raised drill retains its floor above a second passage and reaches the highest cell" {
+    let center = flight.v(0.0, 0.0, 29.0)
+    let cut = spherical_cut(center, 3.0, BERG_ROCK)
+    // 112 columns intersect the ball in each projection. Every one
+    // contributes two end faces, even when the lower cap hangs in air.
+    let ball = excavate([cut]) { p, _, _, _ => p }?
+    assert ball.faces.len() == 3 * 112 * 2 * 2
+    for ids in ball.faces {
+        let a = ball.points[ids[0].to_u64()]
+        let ab = ball.points[ids[1].to_u64()].sub(a)
+        let ac = ball.points[ids[2].to_u64()].sub(a)
+        assert ab.cross(ac).dot(center.sub(a)) > 0.0
+    }
+
+    let scene = Scene { place: .Bergrummet }
+    bore(mut scene, 0.0, 0.0, 8.0, 4.0, 3.0)
+    scene.surfaces.push(cut)
+    let copy = Scene.decode(.Bergrummet, scene.encode())?
+    assert copy.surfaces[0].model == 0 && copy.surfaces[1].model == CUT_SPHERE
+    let rock = excavate(copy.surfaces) { p, _, _, _ => p }?
+    assert rock.faces.len() == ball.faces.len() + 2 * (16 * 8 + 48 * 6)
+    let c = flight.Course { shell: rock_shell(rock) }
+    for sign in [-1.0f32, 1.0] {
+        let hit = c.clearance(center, center.add(flight.Z.scale(4.5 * sign)), 0.0)
+        assert hit > 0.45 && hit < 0.75
+    }
+    let low = flight.v(0.0, 0.0, 1.0)
+    assert c.clearance(low, flight.v(0.0, 0.0, 5.0), 0.0) < 0.6
+    // A flat course always stops at z = 0. Only its ground plane should
+    // intercept this ray, exactly halfway from +1 m to -1 m.
+    let below = flight.v(0.0, 0.0, -1.0)
+    assert c.clearance(low, below, 0.0) == 0.5
+    assert c.clearance(low, below, 0.0) == (flight.Course {}).clearance(low, below, 0.0)
+}
+
+test "drill packets reject malformed tools and out-of-grid cuts" {
+    let cut = spherical_cut(flight.v(0.0, 0.0, 8.5), 3.0, BERG_ROCK)
+    assert cut.valid()
+    let bad = cut
+    for z in [2.5f32, 8.25, 29.5] {
+        bad.center.z = z
+        assert !bad.valid()
+    }
+    bad = cut
+    bad.size.y = 5.0
+    assert !bad.valid()
+    bad = cut
+    bad.group = 1
+    assert !bad.valid()
+    bad = cut
+    bad.model = 0
+    assert !bad.valid()
+    bad.model = 2
+    assert !bad.valid()
+    let scene = Scene { place: .Bergrummet }
+    scene.surfaces.push(bad)
+    assert (try Scene.decode(.Bergrummet, scene.encode())).is_err()
+}
+
 test "invalid edits cannot enlarge the excavation grid without bound" {
     let s = Scene { place: .Bergrummet }
     bore(mut s, 0.0, 0.0, 480.0, 480.0, 10.0)

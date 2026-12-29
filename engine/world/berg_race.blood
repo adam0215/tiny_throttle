@@ -14,6 +14,7 @@ priv fn berg_race(mut s: Scene) {
         race_lamp(mut s, 64.0 * side, -54.0, 4.9, 6.0, BERG_WARM)
         race_collars(mut s, side)
     }
+    draft_tube(mut s)
     race_conveyor(mut s)
     race_transfer(mut s)
     race_fan_case(mut s)
@@ -34,6 +35,29 @@ priv fn race_lamp(mut s: Scene, x: f32, y: f32, z: f32, roof: f32, shade: [f32; 
     }
 }
 
+// Hang the cable on the outside of the bend. Its caged lamps rise out of
+// the headframe opening and lead back down to the water mains.
+priv fn draft_tube(mut s: Scene) {
+    let previous: Option<flight.V> = .None
+    for i in 0..(BERG_DRILL.len() - 2) {
+        let axis = flight.V.from_array(BERG_DRILL[i + 2]).sub(flight.V.from_array(BERG_DRILL[i]))
+        let wall = axis.cross(flight.Z).unit()
+        let center = flight.V.from_array(BERG_DRILL[i + 1])
+        let clip = center.add(wall.scale(2.26)).add(flight.Z.scale(0.62))
+        if previous is .Some(from) { berg_pipe(mut s, from, clip, 0.071, RACE_BLUE) }
+        previous = .Some(clip)
+        if i != 0 && i != 3 && i != 6 && i != 10 && i != 13 && i != 16 && i != 19 { continue }
+        let lamp = if i >= 6 && i <= 13 { BERG_WARM } else { BERG_COLD }
+        let light = center.add(wall.scale(1.98))
+        berg_pipe(mut s, light, center.add(wall.scale(3.78)), 0.25, BERG_IRON)
+        berg_pipe(mut s, light.add(wall.scale(0.21)), clip, 0.09, BERG_IRON)
+        berg_pipe(mut s, light.sub(flight.Z.scale(0.41)), light.add(flight.Z.scale(0.41)), 0.175, lamp)
+        for z in [-0.46f32, 0.46] {
+            s.pillar(light.add(flight.Z.scale(z)), flight.v(0.26, 0.26, 0.12), flight.Q {}, BERG_IRON)
+        }
+    }
+}
+
 priv fn race_collars(mut s: Scene, side: f32) {
     let x = 31.7 * side
     let neck = 64.0 * side
@@ -43,9 +67,12 @@ priv fn race_collars(mut s: Scene, side: f32) {
         s.solid([x, y - sign * 0.64, 2.1], [0.6, 0.15, 4.2], RACE_BLUE)
         s.trim([x, y - sign * 0.72, 1.42], [0.6, 0.016, 0.17], BERG_WHITE)
 
+        // Opposite faces of the same doorway read from inside either hall.
+        s.trim([x + side * 0.302, y, 6.72], [0.024, 0.149, 2.62], BERG_COLD)
         let pier = neck + sign * 2.67
         s.solid([pier, -51.3, 2.49], [1.14, 0.59, 4.98], BERG_CONCRETE)
         s.solid([pier - sign * 0.6, -51.3, 1.24], [0.12, 0.6, 2.48], RACE_OCHRE)
+        s.trim([pier, -50.993, 3.36], [0.123, 0.034, 1.77], BERG_WARM)
         s.trim([pier - sign * 0.67, -51.3, 1.4], [0.025, 0.6, 0.16], BERG_WHITE)
     }
     s.solid([x, -36.0, 10.92], [0.59, 8.52, 0.64], BERG_SLAB)
