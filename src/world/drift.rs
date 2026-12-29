@@ -20,7 +20,7 @@ const LIMIT: usize = 112;
 const SPRAY: usize = 224;
 const CARDS: usize = LIMIT + 8 + smoke::PUFFS + SPRAY;
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, PartialEq)]
 pub(super) struct Jet {
     pub(super) center: Vec3,
     up: Vec3,
@@ -279,8 +279,9 @@ impl Drift {
         pipeline: RenderPipeline,
         batch: &Batch,
         tags: &[u32],
+        place: Place,
     ) -> Self {
-        Self {
+        let mut drift = Self {
             pipeline,
             buffer: device.create_buffer(&BufferDescriptor {
                 label: Some("Downwash"),
@@ -289,11 +290,13 @@ impl Drift {
                 mapped_at_creation: false,
             }),
             history: RefCell::new(History::new()),
-            chimney: smoke::chimney(batch),
+            chimney: None,
             smoke: None,
             trees: Bough::collect(batch),
             masts: mastheads(batch, tags),
-        }
+        };
+        drift.stove(batch, place);
+        drift
     }
 
     pub(super) fn light_stove(&mut self) -> Option<Vec3> {
@@ -301,11 +304,22 @@ impl Drift {
         self.chimney
     }
 
-    pub(super) fn replant(&mut self, batch: &Batch, tags: &[u32]) {
+    fn stove(&mut self, batch: &Batch, place: Place) {
         self.chimney = smoke::chimney(batch);
-        if self.smoke.is_some() {
+        self.smoke = None;
+        if place == Place::Skaret && std::env::var_os("TT_SMOKE").as_deref() == Some("1".as_ref()) {
             self.light_stove();
         }
+    }
+
+    pub(super) fn preroll(&self, view: &View) {
+        if let Some(smoke) = &self.smoke {
+            smoke.borrow_mut().preroll(Jet::from_view(view), view.time);
+        }
+    }
+
+    pub(super) fn replant(&mut self, batch: &Batch, tags: &[u32], place: Place) {
+        self.stove(batch, place);
         self.trees = Bough::collect(batch);
         self.masts = mastheads(batch, tags);
         self.history.get_mut().frames.clear();

@@ -2,7 +2,34 @@
 //! presentation pacing, and are collected only with continuous redraw enabled.
 use crate::preview::{Bake, Placement, Preview, stock_mm};
 use std::time::Duration;
-use tiny_throttle::world::{BakeStats, World};
+use tiny_throttle::world::{BakeStats, Place, World};
+
+#[derive(Default)]
+struct Runtime {
+    cache: bool,
+    occlusion: bool,
+    distance: bool,
+    smoke: bool,
+    packed_hdr: bool,
+}
+
+impl Runtime {
+    fn read(get: impl Fn(&str) -> Option<std::ffi::OsString>) -> Result<Self, String> {
+        let flag = |name, default| match get(name) {
+            None => Ok(default),
+            Some(v) if v == "0" => Ok(false),
+            Some(v) if v == "1" => Ok(true),
+            Some(v) => Err(format!("{name} expects 0 or 1, got {v:?}")),
+        };
+        Ok(Self {
+            cache: flag("TT_CACHE", true)?,
+            occlusion: flag("TT_OCCLUSION", true)?,
+            distance: flag("TT_DISTANCE", true)?,
+            smoke: flag("TT_SMOKE", false)?,
+            packed_hdr: false,
+        })
+    }
+}
 
 #[derive(Default, Clone, Copy, PartialEq)]
 pub(crate) struct Readout {
@@ -21,6 +48,7 @@ pub(crate) struct Readout {
 #[derive(Default)]
 pub(crate) struct Inspector {
     pub readout: Readout,
+    runtime: Runtime,
     applied: Placement,
     probes: Option<[[f32; 4]; 6]>,
     baked_sun: Option<[f32; 2]>,
@@ -31,6 +59,13 @@ pub(crate) struct Inspector {
 }
 
 impl Inspector {
+    pub(crate) fn from_env() -> Result<Self, String> {
+        Ok(Self {
+            runtime: Runtime::read(|key| std::env::var_os(key))?,
+            ..Self::default()
+        })
+    }
+
     pub(crate) fn reloaded(&mut self, p: &Preview) {
         self.baked_sun = Some([p.settings.azimuth, p.settings.elevation]);
     }
@@ -43,6 +78,9 @@ impl Inspector {
         dragging: bool,
         p: &mut Preview,
     ) {
+        self.runtime.packed_hdr = device
+            .features()
+            .contains(wgpu::Features::RG11B10UFLOAT_RENDERABLE);
         world.set_prop_scale(p.diameter / stock_mm(p.drone));
         world.set_studio(p.gpu());
         let sun = [p.settings.azimuth, p.settings.elevation];
@@ -105,6 +143,17 @@ impl Inspector {
         state.pop();
         let r = self.readout;
         let b = r.bake;
+        let runtime = &self.runtime;
+        let hdr = if runtime.packed_hdr {
+            "rg11b10f"
+        } else {
+            "rgba16f"
+        };
+        let smoke = runtime.smoke && p.settings.place == Place::Skaret;
+        state.push_str(&format!(
+            r#","hdr":"{hdr}","cache":{},"occlusion":{},"distance":{},"smoke":{smoke}"#,
+            runtime.cache, runtime.occlusion, runtime.distance
+        ));
         let quality = match r.quality {
             Some(Bake::Quick) => "quick",
             Some(Bake::Final) => "final",
@@ -118,6 +167,29 @@ impl Inspector {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn process_settings_follow_the_world_and_stay_out_of_saved_scenes() -> Result<(), String> {
+        let defaults = Runtime::read(|_| None)?;
+        assert!(defaults.cache && defaults.occlusion && defaults.distance && !defaults.smoke);
+        for key in ["TT_CACHE", "TT_OCCLUSION", "TT_DISTANCE", "TT_SMOKE"] {
+            assert!(Runtime::read(|k| (k == key).then(|| "2".into())).is_err());
+        }
+        let stats = Inspector {
+            runtime: Runtime::read(|key| Some(if key == "TT_SMOKE" { "1" } else { "0" }.into()))?,
+            ..Inspector::default()
+        };
+        let mut p = Preview::default();
+        p.command("world skaret")?;
+        let report = stats.report(&p, 0);
+        assert!(
+            report.contains(r#""cache":false,"occlusion":false,"distance":false,"smoke":true"#)
+        );
+        assert!(!p.export().contains("smoke"));
+        p.command("world koket")?;
+        assert!(stats.report(&p, 0).contains(r#""smoke":false"#));
+        Ok(())
+    }
     #[test]
     fn profiler_reports_presentation_intervals_separately_from_submit_time() {
         let mut stats = Inspector::default();

@@ -2,6 +2,7 @@
 use crate::{Error, World, preview::Preview};
 
 pub(super) fn render(args: &str) -> Result<(), Error> {
+    let mut stats = crate::inspector::Inspector::from_env()?;
     let mut preview = Preview::default();
     let (kind, script) = args.split_once(' ').unwrap_or((args, ""));
     let inspector = kind == "proof";
@@ -26,7 +27,6 @@ pub(super) fn render(args: &str) -> Result<(), Error> {
         (1920, 1440)
     };
     let mut world = World::new(&device, &queue, format, width, height);
-    let mut stats = crate::inspector::Inspector::default();
     stats.sync(&mut world, &device, &queue, false, &mut preview);
     let image = tiny_throttle::readback::target(&device, format, [width, height]);
     let mut encoder = device.create_command_encoder(&Default::default());
@@ -36,7 +36,7 @@ pub(super) fn render(args: &str) -> Result<(), Error> {
         0.
     };
     let viewport = [width as f32 - panel_width, height as f32];
-    let view = preview.view(viewport);
+    let view = preview.prepare_view(&world, viewport);
     world.preview(
         &queue,
         &mut encoder,

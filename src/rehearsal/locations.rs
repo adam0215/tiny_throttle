@@ -182,6 +182,7 @@ pub(crate) fn gallery() -> Result<(), Error> {
             take.time = hit.preview_time();
             take.splash = Some(hit);
         }
+        world.prepare_still(&take);
         world.draw(&r.queue, &mut encoder, &view, &take);
         r.queue.submit([encoder.finish()]);
         capture(

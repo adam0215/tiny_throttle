@@ -370,6 +370,14 @@ impl Preview {
         };
     }
 
+    pub(crate) fn prepare_view(&self, world: &tiny_throttle::world::World, size: [f32; 2]) -> View {
+        let view = self.view(size);
+        if !self.playing && !view.showcase && self.subject() != Subject::Swatch {
+            world.prepare_still(&view);
+        }
+        view
+    }
+
     pub(crate) fn view(&self, size: [f32; 2]) -> View {
         let mut view = self
             .camera

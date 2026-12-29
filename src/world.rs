@@ -372,12 +372,7 @@ impl World {
             patches,
         } = data;
         let cover = seeds.upload(device);
-        let mut drift = drift::Drift::new(device, floating, &scene.batch, &site.fleet.tags);
-        if site.place == Place::Skaret
-            && std::env::var_os("TT_SMOKE").as_deref() == Some("1".as_ref())
-        {
-            drift.light_stove();
-        }
+        let drift = drift::Drift::new(device, floating, &scene.batch, &site.fleet.tags, site.place);
 
         let collisions = collisions.map(|mesh| mesh.upload(device));
         let swatch = swatch.map(|mesh| mesh.upload(device));
@@ -594,6 +589,11 @@ impl World {
         self.drift.light_stove()
     }
 
+    /// Reconstruct local smoke for a paused view without driving flight ticks.
+    pub fn prepare_still(&self, view: &View) {
+        self.drift.preroll(view);
+    }
+
     /// Select [passes] for a profiler stage or a paired image comparison.
     pub fn set_profile_mask(&mut self, mask: u32) {
         self.profile_mask = mask;
@@ -727,7 +727,8 @@ impl World {
             self.collisions = load::collisions(self.site.course(&scene.obstacles))
                 .map(|mesh| mesh.upload(device));
             self.maps.decals = decals::atlas(device, queue, &scene);
-            self.drift.replant(&scene.batch, &self.site.fleet.tags);
+            self.drift
+                .replant(&scene.batch, &self.site.fleet.tags, self.site.place);
             self.maps.scene = Geometry::upload_tagged(
                 device,
                 scene.batch,

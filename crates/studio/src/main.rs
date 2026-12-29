@@ -28,6 +28,7 @@ fn main() -> Result<(), Error> {
 }
 
 fn run() -> Result<(), Error> {
+    let mut stats = inspector::Inspector::from_env()?;
     let studio = studio::start(tiny_throttle::world::SHADERS, |script| {
         preview::Preview::default().command(script)
     })?;
@@ -61,7 +62,6 @@ fn run() -> Result<(), Error> {
     let mut world = World::new(&device, &queue, config.format, w, h);
     let mut layer = Layer::new(&device, config.format);
     let mut input = Input::default();
-    let mut stats = inspector::Inspector::default();
     let mut revision = 0;
     let mut dirty = true;
     let mut previous = Instant::now();
@@ -189,7 +189,7 @@ fn run() -> Result<(), Error> {
         let panel_width = (panel::WIDTH * width as f32 / window.size().0 as f32).round();
         let viewport = [width as f32 - panel_width, height as f32];
         layer.update(&queue, input.panel, viewport, panel_width)?;
-        let view = p.view(viewport);
+        let view = p.prepare_view(&world, viewport);
         let draw = |texture: &wgpu::Texture| {
             let target = texture.create_view(&Default::default());
             let mut encoder = device.create_command_encoder(&Default::default());

@@ -207,6 +207,20 @@ impl Smoke {
         }
     }
 
+    pub(super) fn preroll(&mut self, jet: Jet, seconds: f32) {
+        let tick = clock(seconds);
+        if self.last == Some(tick) && self.pilot.is_none() && self.trail.input(tick) == jet {
+            return;
+        }
+        self.last = None;
+        self.pilot = None;
+        // A still has no pilot history. Advance at most four seconds with
+        // the aircraft fixed at the requested pose, even for a late cut.
+        for step in tick.saturating_sub(240)..=tick {
+            self.advance(jet, step);
+        }
+    }
+
     // Only the first authoritative flight step of each air step samples
     // the motors. A slightly delayed camera must never rewind the plume.
     pub(super) fn drive(&mut self, tick: u32, rotors: impl FnOnce() -> Jet) {
@@ -277,6 +291,44 @@ mod tests {
             phase: None,
             splash: None,
         }
+    }
+
+    #[test]
+    fn a_still_rebuilds_the_live_plume_after_a_cut_without_replaying_the_day() {
+        let jet = Jet {
+            up: Vec3::Z,
+            wind: Vec3::Y,
+            scale: 1.,
+            ..Default::default()
+        };
+        let mut still = Smoke::new(Vec3::ZERO);
+        let mut live = Smoke::new(Vec3::ZERO);
+        let mut view = test_frame();
+        view.time = 0.5;
+        for n in 0..=30 {
+            live.drive(n, || jet);
+        }
+
+        let mut cards = Vec::with_capacity(PUFFS);
+        still.preroll(jet, view.time);
+        still.draw(jet, &view, &mut cards);
+        assert!(!cards.is_empty());
+        assert!(still.field.cells == live.field.cells && still.bend == live.bend);
+        let allocs = allocation_counter::measure(|| {
+            still.preroll(jet, 86400.);
+            let end = clock(86400.);
+            assert_eq!(still.last, Some(end));
+            assert_eq!(still.trail.input(end - 240).scale, 0.);
+            assert_eq!(still.trail.input(end - 239).scale, 1.);
+            still.preroll(jet, view.time);
+        });
+        assert_eq!(allocs.count_total, 0);
+        assert!(still.field.cells == live.field.cells && still.bend == live.bend);
+        still.preroll(jet, 0.);
+        cards.clear();
+        view.time = 0.;
+        still.draw(jet, &view, &mut cards);
+        assert!(cards.is_empty());
     }
 
     #[test]
