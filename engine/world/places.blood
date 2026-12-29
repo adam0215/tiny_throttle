@@ -131,10 +131,12 @@ pub fn Place.launches(p: Place) -> Vec<Launch> {
             Launch { name: "Main hall", at: flight.v(-14.0, 0.0, 0.12) },
             Launch { name: "Service tunnel", at: flight.v(-65.0, 24.0, 0.12) },
             Launch { name: "Command deck", at: flight.v(1.0, -9.0, 4.32) },
+            Launch { name: "Turbine hall", at: flight.v(-66.0, -36.0, 0.12) },
+            Launch { name: "Lift shaft", at: flight.v(36.0, -36.0, 0.12) },
         ],
     }
 }
 
 pub fn Place.start_count(p: Place) -> u64 {
-    match p { .Blueprint | .Skaret | .Koket => 3, .Varvet | .Bergrummet => 4, .Appelbacken => 5 }
+    match p { .Blueprint | .Skaret | .Koket => 3, .Varvet => 4, .Appelbacken => 5, .Bergrummet => 6 }
 }

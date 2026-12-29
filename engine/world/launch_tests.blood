@@ -53,7 +53,7 @@ priv fn verify_survey(site: Site) {
     assert std.hash.xxh64(site.atlas, 0) == atlas
 }
 
-test "all twenty-two launch sites settle and fly free of scenery" {
+test "all twenty-four launch sites settle and fly free of scenery" {
     provide { std.sys.Host } {
         let faces: u64 = 0
         let parts: u64 = 0

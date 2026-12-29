@@ -26,7 +26,27 @@ test "every gallery world and launch point can be reached from Home" {
             count += 1
         }
     }
-    assert count == 22
+    assert count == 24
+}
+
+test "Bergrummet opens on the turbine hall and retains an active pilot's named launch" {
+    let worlds = Menu { page: .Worlds }
+    for i in 0..WORLDS.len() { if WORLDS[i] == .Bergrummet { worlds.selected = i } }
+    let fresh = Settings.defaults()
+    let menu = worlds
+    assert menu.handle(A, mut fresh, .None) == .Stay
+    assert menu.page == .Launch(.Bergrummet) && menu.selected == 4
+    assert menu.panel(fresh, false).rows[4].name == "Turbine hall"
+    assert menu.handle(A, mut fresh, .None) == .Depart
+    assert fresh.departure().position == flight.v(-66.0, -36.0, 0.12)
+
+    for i in 0..world.Place.Bergrummet.start_count() {
+        fresh.launch(.Bergrummet, i)
+        let restored = Settings.decode(fresh.encode())?
+        menu = worlds
+        assert menu.handle(A, mut restored, .None) == .Stay
+        assert menu.selected == i && menu.current(restored) == .Depart(.Bergrummet, i)
+    }
 }
 
 test "tuning the preview never selects that airframe or resets a different profile" {

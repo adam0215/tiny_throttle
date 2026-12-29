@@ -171,6 +171,7 @@ pub fn Menu.handle(mut m: Menu, key: u16, mut s: Settings, raw: Option<[f32; 4]>
             m.page = page
             m.selected = match page {
                 .Help => page.items(s).count - 2, .ReplayHelp => page.items(s).count - 1,
+                .Launch(.Bergrummet) => if s.place == .Bergrummet { s.start } else { 4 },
                 .Drones => drone_index(s.drone), _ => 0,
             }
         }
