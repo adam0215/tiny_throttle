@@ -4,14 +4,13 @@ use super::{Error, FORMAT, HEIGHT, Place, Renderer, WIDTH, locations, target};
 use tiny_throttle::world::Shot;
 
 pub(super) fn run(place: Place, requested: Option<&str>) -> Result<(), Error> {
-    let images = std::env::var("TT_CHECK_IMAGES").as_deref() != Ok("0");
     let repeats = std::env::var("TT_MAP_REPEATS")
         .ok()
         .map_or(Ok(1), |value| value.parse::<usize>())?;
     if !(1..=120).contains(&repeats) {
         return Err("TT_MAP_REPEATS must be between 1 and 120".into());
     }
-    check(place, requested, images, repeats)
+    check(place, requested, repeats)
 }
 
 fn cameras(place: Place, requested: Option<&str>) -> Result<Vec<Shot>, Error> {
@@ -31,48 +30,6 @@ fn cameras(place: Place, requested: Option<&str>) -> Result<Vec<Shot>, Error> {
         .collect()
 }
 
-#[derive(Default, Debug, PartialEq, Eq)]
-struct Difference {
-    peak: u8,
-    at: usize,
-    outside: usize,
-}
-
-fn difference(reference: &[u8], actual: &[u8]) -> Difference {
-    assert_eq!(reference.len(), actual.len());
-    let mut delta = Difference::default();
-    for (at, (left, right)) in reference.iter().zip(actual).enumerate() {
-        let d = left.abs_diff(*right);
-        if d > delta.peak {
-            delta.peak = d;
-            delta.at = at;
-        }
-        delta.outside += usize::from(d > 1);
-    }
-    delta
-}
-
-fn compare(reference: &[u8], actual: &[u8], name: &str, images: bool) -> Result<u8, Error> {
-    let Difference { peak, at, outside } = difference(reference, actual);
-    if outside == 0 {
-        return Ok(peak);
-    }
-    let pixel = at / 4;
-    let (x, y) = (pixel % WIDTH as usize, pixel / WIDTH as usize);
-    let channel = at % 4;
-    if images {
-        for (kind, frame) in [("reference", reference), ("actual", actual)] {
-            frottle_workers::write_capture(
-                &format!("target/{name}-{kind}.png"),
-                WIDTH,
-                HEIGHT,
-                frame,
-            )?;
-        }
-    }
-    Err(format!("{name} changed {outside} channels beyond tolerance. Peak {peak} at ({x}, {y}), channel {channel}").into())
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Path {
     Split,
@@ -80,7 +37,7 @@ enum Path {
     Parallel,
 }
 
-fn check(place: Place, requested: Option<&str>, images: bool, repeats: usize) -> Result<(), Error> {
+fn check(place: Place, requested: Option<&str>, repeats: usize) -> Result<(), Error> {
     let shots = cameras(place, requested)?;
     let instance = wgpu::Instance::default();
     let adapter = pollster::block_on(instance.request_adapter(&Default::default()))?;
@@ -121,7 +78,7 @@ fn check(place: Place, requested: Option<&str>, images: bool, repeats: usize) ->
                 if mode == Path::Split && !sent {
                     return Err(format!("{name} did not submit the early maps").into());
                 }
-                compare(&reference, &read()?, &format!("{name}-{label}"), images)
+                super::checks::compare(&reference, &read()?, &format!("{name}-{label}"), 1)
             };
             let split = measure(Path::Split, "split")?;
             let cached = measure(Path::Cached, "cached")?;
@@ -151,26 +108,10 @@ mod tests {
     }
 
     #[test]
-    fn report_first_largest_difference_in_either_direction() {
-        let a = [0, 5, 6, 255, 0, 42, 0, 255];
-        let b = [0, 6, 8, 255, 0, 32, 0, 255];
-        assert_eq!(
-            difference(&a, &b),
-            Difference {
-                peak: 10,
-                at: 5,
-                outside: 2
-            }
-        );
-        assert_eq!(difference(&b, &a), difference(&a, &b));
-        assert_eq!(difference(&a, &a), Difference::default());
-    }
-
-    #[test]
     #[ignore = "requires Metal"]
     fn early_maps_match_a_single_submission() -> Result<(), Error> {
         for place in Place::ALL.into_iter().filter(|p| *p != Place::Blueprint) {
-            check(place, None, true, 1)?;
+            check(place, None, 1)?;
         }
         Ok(())
     }
@@ -178,7 +119,7 @@ mod tests {
     #[test]
     #[ignore = "requires Metal"]
     fn unchanged_camera_still_compares_both_submit_paths() -> Result<(), Error> {
-        check(Place::Skaret, Some("street"), true, 4)?;
-        check(Place::Koket, Some("island"), true, 2)
+        check(Place::Skaret, Some("street"), 4)?;
+        check(Place::Koket, Some("island"), 2)
     }
 }

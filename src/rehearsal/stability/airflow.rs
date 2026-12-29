@@ -1,5 +1,6 @@
 //! Keep the camera and clock fixed. Isolate rotor loading and the travelling wind field.
 use super::{Error, FORMAT, HEIGHT, Mat4, Place, Renderer, Vec3, WIDTH, locations, target};
+use crate::rehearsal::checks::compare;
 use tiny_throttle::readback::{check_image, verify};
 use tiny_throttle::world::passes;
 
@@ -203,12 +204,18 @@ fn rotor_wake_lifts_loose_material_and_rewinds() -> Result<(), Error> {
         Place::Varvet,
         Place::Skaret,
     ] {
-        loose(place)?;
+        loose(place, 1)?;
     }
     Ok(())
 }
 
-fn loose(place: Place) -> Result<(), Error> {
+#[test]
+#[ignore = "requires Metal"]
+fn rotor_wake_does_not_flicker_over_a_paused_skerry() -> Result<(), Error> {
+    loose(Place::Skaret, 120)
+}
+
+fn loose(place: Place, repeats: usize) -> Result<(), Error> {
     let instance = wgpu::Instance::default();
     let adapter = pollster::block_on(instance.request_adapter(&Default::default()))?;
     let (r, mut world) = Renderer::offscreen(&adapter, FORMAT, [WIDTH, HEIGHT], place.lighting())?;
@@ -228,17 +235,12 @@ fn loose(place: Place) -> Result<(), Error> {
         draw(&world, n);
     }
     let current = read()?;
-    check_image(
-        &format!("target/{}-wake.png", place.slug()),
-        WIDTH,
-        HEIGHT,
-        &current,
-    )?;
-    draw(&world, sample);
-    verify(
-        changes(&current, &read()?).count() == 0,
-        "Repeated pose changed the drift field",
-    )?;
+    let name = format!("{}-wake", place.slug());
+    check_image(&format!("target/{name}.png"), WIDTH, HEIGHT, &current)?;
+    for i in 0..repeats {
+        draw(&world, sample);
+        compare(&current, &read()?, &format!("{name}-pause-{i}"), 0)?;
+    }
     // Keep only receivers for comparison. Propeller phase deliberately
     // belongs to the viewer and is independent of the particle history.
     world.set_profile_mask(passes::SCENERY);
@@ -246,10 +248,7 @@ fn loose(place: Place) -> Result<(), Error> {
     let disturbed = read()?;
     draw(&world, sample + 8);
     draw(&world, sample);
-    verify(
-        changes(&disturbed, &read()?).count() == 0,
-        "Rewind failed to restore loose material",
-    )?;
+    compare(&disturbed, &read()?, &format!("{name}-rewind"), 0)?;
     // Keep the entire moving surface in both sides of the particle
     // comparison. The pressure wave travels well beyond the spray.
     world.set_profile_mask(passes::SCENERY | passes::OMIT_DRIFT);
@@ -285,10 +284,7 @@ fn loose(place: Place) -> Result<(), Error> {
     world.set_profile_mask(passes::SCENERY);
     draw(&world, 0);
     draw(&world, sample);
-    verify(
-        changes(&empty, &read()?).count() == 0,
-        "Drift remained after rewind",
-    )?;
+    compare(&empty, &read()?, &format!("{name}-reset"), 0)?;
     Ok(())
 }
 
@@ -325,6 +321,12 @@ fn rotor_wake_leaves_the_quay_and_puddles_intact() -> Result<(), Error> {
         draw(passes::FULL | passes::OMIT_DRIFT, 0.4);
         let bare = read()?;
         check_image(&format!("target/quay-{name}.png"), WIDTH, HEIGHT, &hover)?;
+        check_image(
+            &format!("target/quay-{name}-control.png"),
+            WIDTH,
+            HEIGHT,
+            &bare,
+        )?;
 
         // Aim directly beneath the aircraft. Dust can cover up to a third
         // of the central 21% × 19% window. A circular stain filled most of it.
@@ -356,5 +358,5 @@ pub(crate) fn run(place: Place) -> Result<(), Error> {
         Place::Skaret => receiver(place, "splash")?,
         Place::Blueprint => return Err("No loose material on the runway".into()),
     }
-    loose(place)
+    loose(place, 1)
 }

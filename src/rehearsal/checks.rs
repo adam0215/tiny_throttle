@@ -150,6 +150,68 @@ fn view_checks_reject_mismatched_cameras_and_worlds_before_opening_metal() {
     }
 }
 
+#[derive(Default, Debug, PartialEq, Eq)]
+struct Difference {
+    peak: u8,
+    at: usize,
+    outside: usize,
+}
+
+fn difference(reference: &[u8], actual: &[u8], tolerance: u8) -> Difference {
+    assert_eq!(reference.len(), actual.len());
+    let mut delta = Difference::default();
+    for (at, (left, right)) in reference.iter().zip(actual).enumerate() {
+        let d = left.abs_diff(*right);
+        if d > delta.peak {
+            delta.peak = d;
+            delta.at = at;
+        }
+        delta.outside += usize::from(d > tolerance);
+    }
+    delta
+}
+
+pub(super) fn compare(
+    reference: &[u8],
+    actual: &[u8],
+    name: &str,
+    tolerance: u8,
+) -> Result<u8, Error> {
+    if reference == actual {
+        return Ok(0);
+    }
+    let Difference { peak, at, outside } = difference(reference, actual, tolerance);
+    if outside == 0 {
+        return Ok(peak);
+    }
+    let pixel = at / 4;
+    let (x, y) = (pixel % WIDTH as usize, pixel / WIDTH as usize);
+    let channel = at % 4;
+    for (kind, frame) in [("reference", reference), ("actual", actual)] {
+        check_image(&format!("target/{name}-{kind}.png"), WIDTH, HEIGHT, frame)?;
+    }
+    Err(format!(
+        "{name} changed {outside} channels beyond tolerance {tolerance}. Peak {peak} at ({x}, {y}), channel {channel}"
+    ).into())
+}
+
+#[test]
+fn report_first_largest_difference_in_either_direction() {
+    let a = [0, 5, 6, 255, 0, 42, 0, 255];
+    let b = [0, 6, 8, 255, 0, 32, 0, 255];
+    assert_eq!(
+        difference(&a, &b, 1),
+        Difference {
+            peak: 10,
+            at: 5,
+            outside: 2
+        }
+    );
+    assert_eq!(difference(&b, &a, 1), difference(&a, &b, 1));
+    assert_eq!(difference(&a, &b, 0).outside, 3);
+    assert_eq!(difference(&a, &a, 0), Difference::default());
+}
+
 #[cfg_attr(test, test, ignore = "requires Metal")]
 fn shared_hud_pass_matches_the_profiler_with_and_without_instruments() -> Result<(), Error> {
     let instance = wgpu::Instance::default();
