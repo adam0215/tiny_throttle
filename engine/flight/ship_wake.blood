@@ -101,8 +101,10 @@ priv fn ShipWake.read(s: ShipWake, profile: [[u8; 4]], p: V) -> Option<(f32, f32
     let prev = v(s.hull[0], s.hull[1], 0.0).sub(forward.scale(STERN * s.scale))
     let point = v(p.x, p.y, 0.0)
     let offset = point.sub(prev)
-    let along = (-offset.dot(forward)).min(0.0)
-    let best = offset.add(forward.scale(along)).norm2()
+    // Distances are to finite chords, but the tangent projections
+    // meet smoothly across the bisector on the inside of a bend.
+    let along = -offset.dot(forward)
+    let best = offset.add(forward.scale(along.min(0.0))).norm2()
     let age: f32 = 0.0
     let distance: f32 = 0.0
     for j in 0..s.trail.len() {
@@ -111,13 +113,16 @@ priv fn ShipWake.read(s: ShipWake, profile: [[u8; 4]], p: V) -> Option<(f32, f32
         let length2 = step.norm2()
         let length = length2.sqrt()
         let delta = point.sub(prev)
-        let t = (delta.dot(step) / length2.max(0.0001)).clamp(0.0, 1.0)
+        let projection = delta.dot(step) / length2.max(0.0001)
+        let t = projection.clamp(0.0, 1.0)
         let d2 = delta.sub(step.scale(t)).norm2()
-        if d2 < best {
-            best = d2
-            along = distance + t * length
-            age = (j.to_f32() + t) / 6.0
-        }
+        let nearest = best.min(d2)
+        let width = 0.64 * s.scale * s.scale + 0.45 * nearest
+        let h = (0.5 + 0.5 * (best - d2) / width).clamp(0.0, 1.0)
+        let blend = h * h * (3.0 - 2.0 * h)
+        along += blend * (distance + length * projection - along)
+        age += blend * ((j.to_f32() + projection) / 6.0 - age)
+        best = nearest
         distance += length
         prev = next
     }

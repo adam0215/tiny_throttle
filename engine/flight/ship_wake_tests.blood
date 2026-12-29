@@ -99,3 +99,26 @@ test "the trail follows a turning hull across the time seam" {
     let .Some(late) = sea.ship_wake(0, 19.75) else { assert false; return }
     assert early.hull == late.hull && early.trail == late.trail
 }
+
+test "a crossing on the inside of a 60° bend has no height step" {
+    // At the bisector the two straight projections are 1.4 m apart.
+    // The 5 percent ramp must cross zero here without a 70 mm jump.
+    let wake = ShipWake { hull: [4.43, 0.0, 1.0, 0.0], scale: 1.0 }
+    for i in 0..wake.trail.len() {
+        let x = -2.0 * (i + 1).to_f32()
+        wake.trail[i] = [x, 1.7320508 * x]
+    }
+    let ramp = [[128u8; 4]; 44704]
+    for j in 0..SHIP_WAKE_HEIGHT {
+        for i in 0..41 {
+            ramp[j * SHIP_WAKE_WIDTH + 80 + i][0] = (28 + 5 * i).to_u8()
+        }
+    }
+    let p = v(0.7, -1.2124356, 0.0)
+    let dx = X.scale(0.001)
+    let step = wake.height_m(ramp[..], p.add(dx)) - wake.height_m(ramp[..], p.sub(dx))
+    assert step.abs() < 0.001
+    assert wake.height_m(ramp[..], p).abs() < 0.00001
+    assert wake.height_m(ramp[..], p.add(X.scale(0.3))) < -0.035
+    assert wake.height_m(ramp[..], p.sub(X.scale(0.3))) > 0.025
+}

@@ -329,9 +329,9 @@ inline ShipWave ship_wave(thread const Maps &maps, float2 p) {
         if (scale <= 0. || load < 0.01 || dot(delta, delta) > 1600. * scale * scale) { continue; }
         auto forward = hull.zw / load;
         auto origin = hull.xy - forward * (4.43 * scale);
-        auto along = min(0., dot(p - origin, -forward));
+        auto along = dot(p - origin, -forward);
         auto across = p - origin + forward * along;
-        auto best = dot(across, across);
+        auto best = dot(across, across) + max(along, 0.) * max(along, 0.);
         auto aft = -forward;
         auto age = 0.;
         auto distance = 0.;
@@ -340,16 +340,18 @@ inline ShipWave ship_wave(thread const Maps &maps, float2 p) {
             auto line = past - origin;
             auto len2 = dot(line, line);
             auto len = sqrt(len2);
-            auto u = saturate(dot(p - origin, line) / max(0.0001, len2));
+            auto projection = dot(p - origin, line) / max(0.0001, len2);
+            auto u = saturate(projection);
             auto offset = p - origin - u * line;
             auto error = dot(offset, offset);
-            if (error < best) {
-                along = distance + u * len;
-                across = offset;
-                aft = line / max(0.01, len);
-                best = error;
-                age = (float(j) + u) / 6.;
-            }
+            // Overlap the two tangent projections on the inside of a bend.
+            auto width = 0.64 * scale * scale + 0.45 * min(best, error);
+            auto blend = smoothstep(-width, width, best - error);
+            along = mix(along, distance + projection * len, blend);
+            across = mix(across, p - origin - projection * line, blend);
+            aft = mix(aft, line / max(0.01, len), blend);
+            age = mix(age, (float(j) + projection) / 6., blend);
+            best = min(best, error);
             origin = past;
             distance += len;
         }
@@ -362,11 +364,11 @@ inline ShipWave ship_wave(thread const Maps &maps, float2 p) {
         auto tap = maps.ground_light.sample(linear_filter, uv, level(0.));
         auto wave = tap.rgb * 255. - 128.;
         auto fade = min(load, 1.) * (1. - smoothstep(0.55, 1., age));
-        auto outboard = across / max(0.001, metres);
+        auto outboard = across / max(0.001, length(across));
         result.height = wave.r * (0.001 * scale * fade);
         result.slope = (aft * wave.g + outboard * wave.b) * (fade / 160.);
         result.air = tap.a * fade;
-        result.flow = aft * (0.63 - 0.42 * age) + 0.29 * outboard;
+        result.flow = aft * (0.63 - 0.42 * saturate(age)) + 0.29 * outboard;
     }
     return result;
 }
