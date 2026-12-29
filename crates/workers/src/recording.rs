@@ -499,10 +499,32 @@ mod tests {
         std::fs::remove_dir(root)
     }
 
-    // TT_TRACE points to a short TT_RECORD=1 benchmark. Only the test
-    // producer waits for space, so it can submit an hour in a few seconds.
+    // Use a seven-second TT_RECORD=1 lap when supplied. Otherwise exercise
+    // the same 40 fixed-point channels and four independent rotor angles
+    // without starting a renderer or reading a pilot's recordings.
+    fn synthetic_pose(n: u64) -> (serde_json::Value, Vec<i32>) {
+        let t = n as f32 / 70.;
+        let state = serde_json::json!({"lap": "synthetic", "size": [2560, 1440]});
+        let mut row = Vec::with_capacity(44);
+        for channel in 1..=40 {
+            let f = channel as f32;
+            let wave = (t * std::f32::consts::TAU * f / 7.).sin();
+            #[expect(
+                clippy::cast_possible_truncation,
+                reason = "Bounded fixed-point signal"
+            )]
+            row.push((wave * 100_000.).round() as i32);
+        }
+        for rpm in [12_043., 11_951., 12_029., 11_963.] {
+            let phase = (rpm * t / 60.).fract() * std::f32::consts::TAU;
+            row.push(phase.to_bits().cast_signed());
+        }
+        (state, row)
+    }
+
+    // Only the test producer waits for space.
     #[test]
-    #[ignore = "requires a recorded flight in TT_TRACE"]
+    #[ignore = "writes and seeks one hour of motion at 70 Hz"]
     fn hour_of_flight() -> io::Result<()> {
         type Pose = (serde_json::Value, Vec<i32>);
         struct Replay(Arc<Pose>);
@@ -516,14 +538,16 @@ mod tests {
             }
         }
 
-        let source = std::env::var_os("TT_TRACE")
-            .map(PathBuf::from)
-            .ok_or_else(|| io::Error::other("Set TT_TRACE to the lap folder"))?;
+        let source = std::env::var_os("TT_TRACE").map(PathBuf::from);
         let root = std::env::temp_dir().join(format!("tiny-throttle-soak-{}", std::process::id()));
         let mut lap = Vec::new();
         for n in 0..490 {
             let at = Duration::from_micros(n * 1_000_000 / 70);
-            lap.push(Arc::new(read_at(&source, at)?));
+            let pose = match &source {
+                Some(path) => read_at(path, at)?,
+                None => synthetic_pose(n),
+            };
+            lap.push(Arc::new(pose));
         }
 
         let writer = Arc::new(Signals::default());
