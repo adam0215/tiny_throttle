@@ -23,10 +23,12 @@ priv fn assembly(p: Place, i: u64) -> Scene needs { std.sys.Fs } fails { workers
             let at = coastal(flight.V {}, 0.0)
             if i == 0 { launch_boat(mut model, at, FISKARE_ID, 1.135, 0.79, COAST_OCHRE)? }
             else { launch_boat(mut model, at, SNIPA_ID, 0.31, 1.0, FALUN)? }
+            seat_crew(mut model, if i == 0 { .Cutter } else { .Tender })
         },
         .Appelbacken => {
             // The tractor pack points along +Y, whereas a track runs along +X.
             let _ = model.on_base(TRACTOR_ID.to_u64(), flight.V {}, UNIT_SCALE, turn_z(-std.f32.HALF_PI))?
+            seat_crew(mut model, .Driver)
         },
         _ => {},
     }

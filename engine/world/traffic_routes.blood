@@ -57,7 +57,7 @@ priv fn channel_run(index: u64, seconds: f32) -> Machine {
     let at = flight.v(path[0], path[1], 0.0)
     let tangent = flight.v(path[2], path[3], 0.0)
     let yaw = flight.Q.axis(flight.Z, tangent.y.atan2(tangent.x))
-    let exhaust = if cutter { flight.v(-1.0, 0.0, 3.8) } else { flight.v(-1.6, 0.0, 0.9) }
+    let exhaust = if cutter { flight.v(-1.0, 0.0, 3.8) } else { flight.v(-2.32, 0.0, 0.91) }
     Machine {
         pose: flight.Pose { offset: at, rotation: yaw }
         sound: at.add(yaw.rotate(exhaust)), load: tangent.length()

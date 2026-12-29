@@ -1,0 +1,92 @@
+namespace world
+
+priv const NAVY: [f32; 4] = [0.105, 0.172, 0.247, 4.0]
+priv const OVERALLS: [f32; 4] = [0.16, 0.315, 0.48, 4.0]
+priv const LIFEVEST: [f32; 4] = [0.943, 0.298, 0.085, 4.0]
+priv const GLOVES: [f32; 4] = [0.115, 0.084, 0.068, 7.0]
+priv const SKIN: [f32; 4] = [0.774, 0.514, 0.389, 4.0]
+priv const SUN_CAP: [f32; 4] = [0.947, 0.654, 0.146, 4.0]
+
+@derive(Copy, Eq)
+priv enum Crew { Driver, Cutter, Tender }
+
+@derive(Copy)
+priv struct Seat {
+    priv hip: flight.V
+    priv scale: flight.V
+}
+
+priv fn Seat.body(t: Seat, mut s: Scene, at: flight.V, size: flight.V, pitch: f32, paint: [f32; 4]) {
+    s.ellipsoid(t.hip.add(at.mul(t.scale)), size.mul(t.scale), turn_y(pitch), paint)
+}
+
+priv fn Seat.limb(t: Seat, mut s: Scene, a: flight.V, b: flight.V, width: f32, paint: [f32; 4]) {
+    let v = b.sub(a).mul(t.scale)
+    let radius = width * t.scale.x
+    let at = a.add(b).scale(0.5).mul(t.scale)
+    s.ellipsoid(t.hip.add(at), xyz(radius, radius, v.length() + radius * 0.75), arc(flight.Z, v.unit()), paint)
+}
+
+/// Local forward/left/up coordinates. The seat cushion, pedals, wheel
+/// rim and outboard tiller determine the three seated poses.
+priv fn seat_crew(mut s: Scene, who: Crew) {
+    let (hip, scale, coat, cap) = match who {
+        .Driver => (xyz(-1.056, 0.0, 1.802), UNIT_SCALE, OVERALLS, SUN_CAP),
+        .Cutter => (xyz(1.14, -0.18, 2.38).scale(0.79), xyz(0.79, 0.79, 0.67), NAVY, NAVY),
+        .Tender => (xyz(-1.11, -0.16, 0.437), UNIT_SCALE, LIFEVEST, NAVY),
+    }
+    let seat = Seat { hip, scale }
+    let head = xyz(0.131, 0.0, 0.573)
+    seat.body(mut s, xyz(0.06, 0.0, 0.208), xyz(0.268, 0.392, 0.512), 0.17, coat)
+    seat.body(mut s, xyz(0.092, 0.0, 0.378), xyz(0.226, 0.416, 0.16), 0.0, coat)
+    seat.body(mut s, xyz(0.105, 0.0, 0.46), xyz(0.117, 0.112, 0.159), 0.0, SKIN)
+    seat.body(mut s, head, xyz(0.187, 0.156, 0.229), 0.14, SKIN)
+    seat.body(mut s, head.add(xyz(-0.032, 0.0, 0.028)), xyz(0.166, 0.166, 0.183), 0.0, GLOVES)
+    seat.body(mut s, head.add(xyz(0.089, 0.0, -0.008)), xyz(0.04, 0.034, 0.052), 0.0, SKIN)
+    seat.body(mut s, head.add(xyz(-0.011, 0.0, 0.093)), xyz(0.218, 0.195, 0.112), 0.0, cap)
+    seat.body(mut s, head.add(xyz(0.081, 0.0, 0.067)), xyz(0.232, 0.179, 0.018), 0.04, cap)
+    for side in BOTH {
+        seat.body(mut s, head.add(xyz(0.08, side * 0.035, 0.015)), xyz(0.017, 0.047, 0.028), 0.0, GLOVES)
+        seat.body(mut s, head.add(xyz(-0.004, side * 0.076, 0.0)), xyz(0.039, 0.027, 0.051), 0.0, SKIN)
+        let knee = xyz(0.342, 0.118 * side, 0.048)
+        let ankle = xyz(0.462, 0.147 * side, if who == .Tender { -0.259 } else { -0.155 })
+        seat.limb(mut s, xyz(0.0, 0.091 * side, 0.0), knee, 0.156, NAVY)
+        seat.limb(mut s, knee, ankle, 0.112, NAVY)
+        seat.limb(mut s, ankle.sub(flight.X.scale(0.032)), ankle.add(flight.X.scale(0.124)), 0.108, GLOVES)
+
+        let shoulder = xyz(0.097, 0.166 * side, 0.379)
+        let (elbow, palm) = match who {
+            .Tender if side > 0.0 => (xyz(-0.082, 0.247, 0.183), xyz(-0.17, 0.315, 0.133)),
+            .Tender => (xyz(0.16, -0.229, 0.162), xyz(0.36, -0.15, 0.115)),
+            .Cutter => (xyz(0.354, 0.235 * side, 0.167), xyz(0.673, 0.224 * side, 0.10)),
+            .Driver => (xyz(0.237, 0.219 * side, 0.179), xyz(0.53, 0.178 * side, 0.228)),
+        }
+        let sleeve = if who == .Driver { OVERALLS } else { NAVY }
+        seat.limb(mut s, shoulder, elbow, 0.119, sleeve)
+        seat.limb(mut s, elbow, palm, 0.099, sleeve)
+        seat.limb(mut s, palm.sub(flight.X.scale(0.036)), palm.add(flight.X.scale(0.027)), 0.092, GLOVES)
+    }
+
+    // Only the open cockpit needs an extra contact. Enclosed operators
+    // are already covered by the cab and wheelhouse proxies.
+    if who == .Tender {
+        let n = s.fixtures.len()
+        s.fixture(hip.add(xyz(0.084, 0.0, 0.292)), xyz(0.29, 0.392, 0.728), flight.Q {}, false)
+        s.fixtures[n].material = .Soft
+        outboard(mut s)
+    }
+}
+
+priv fn outboard(mut s: Scene) {
+    let power = xyz(-2.32, 0.0, 0.61)
+    let alloy: [f32; 4] = [0.493, 0.544, 0.586, 10.0]
+    s.obb(power, xyz(0.421, 0.302, 0.267), flight.Q {}, NAVY)
+    s.sphere(power.add(flight.Z.scale(0.117)), xyz(0.418, 0.301, 0.102), NAVY)
+    s.block(power.sub(flight.Z.scale(0.038)), xyz(0.423, 0.305, 0.033), [0.859, 0.807, 0.696, 4.0])
+    s.obb(xyz(-2.35, 0.0, 0.116), xyz(0.142, 0.109, 0.764), turn_y(-0.132), alloy)
+    s.block(xyz(-2.207, 0.0, 0.432), xyz(0.29, 0.224, 0.113), GLOVES)
+    let hand = xyz(-1.28, 0.155, 0.57)
+    let tiller = xyz(-2.29, 0.135, 0.58)
+    rod(mut s, tiller, hand, 0.038, alloy)
+    s.cylinder(hand.sub(flight.X.scale(0.041)), xyz(0.055, 0.055, 0.212), arc(flight.Z, hand.sub(tiller).unit()), GLOVES)
+}
