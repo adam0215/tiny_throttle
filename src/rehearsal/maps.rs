@@ -200,6 +200,7 @@ mod tests {
     #[test]
     #[ignore = "requires Metal"]
     fn unchanged_camera_still_compares_both_submit_paths() -> Result<(), Error> {
+        check(Place::Skaret, Some("street"), true, 4)?;
         check(Place::Koket, Some("island"), true, 2)
     }
 }

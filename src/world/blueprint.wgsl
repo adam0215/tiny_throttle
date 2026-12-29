@@ -178,6 +178,13 @@ struct Surface {
     @location(7) @interpolate(flat) stock: u32,
 }
 
+// Keep the rasterizer's four samples on thin bevels shared by two
+// triangles. Depth still comes from the hardware at each sample.
+struct CoveredPixel {
+    @location(0) color: vec4f,
+    @builtin(sample_mask) coverage: u32,
+}
+
 // CHARTS (bit 30) is consumed by lit_mesh on the instance, while
 // receiver_id() masks both high bits. Reuse it for a flat LOD flag from
 // here on. This keeps local coordinates continuous across LOD switches.
