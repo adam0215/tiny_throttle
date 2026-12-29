@@ -13,6 +13,7 @@ priv struct Voice {
     priv phase: f32 = 0.0, priv age: f32 = 0.0, priv variation: f32 = 0.31
     priv low: f32 = 0.0, priv high: f32 = 0.0, priv band: f32 = 0.0, priv muffled: f32 = 0.0
     priv mask: f32 = 0.0, priv obstruction: f32 = 0.0, priv pole: f32 = 0.0
+    priv drive: f32 = 0.0, priv target_drive: f32 = 0.0
     priv seed: u32 = 0
 }
 
@@ -31,8 +32,15 @@ priv fn Voice.set(mut v: Voice, field: Field, dt: f32) needs { workers.AudioMath
     let gain: f32 = match v.kind {
         .Transformer => 0.033, .Fridge => 0.016, .Rigging => 0.038, .Gull => 0.023, .Thrush => 0.026,
         .Lap => 0.16, .Shore => 0.21, .Stream => 0.112, .Splash => 0.195,
+        .Crane => 0.036, .Tractor => 0.068, .Outboard => 0.049, .Flock => 0.041,
     }
-    v.target = field.level(v.kind).scale(gain)
+    let level = field.level(v.kind)
+    if v.kind == .Flock && v.target == mono(0.0) && level.sum() > 0.0 {
+        v.age = 0.0
+        v.variation = v.random()
+    }
+    v.target_drive = limit(field.drive, 1.0)
+    v.target = level.scale(gain)
     v.obstruction = field.masks[v.kind.id()]
     v.pole = 1.0 - workers.AudioMath.decay(-dt * std.f32.TAU * 824.0)
 }
@@ -60,7 +68,7 @@ priv fn Voice.call(mut s: Voice, dt: f32) -> f32 needs { workers.AudioMath } {
             let pitch = 1.0 + v * 0.07
             return halyard(t, pitch) + 0.4 * halyard(t - 0.123 - v * 0.098, pitch)
         },
-        .Gull => {
+        .Gull | .Flock => {
             if t >= 1.47 { s.next_call(9.0, 12.0); return 0.0 }
             let (u, level): (f32, f32) = if t < 0.93 { (t / 0.93, 1.0) } else { ((t - 1.11) / 0.36, 0.59) }
             if u < 0.0 { return 0.0 }
@@ -112,6 +120,26 @@ priv fn Voice.water(mut v: Voice, dt: f32) -> f32 needs { workers.AudioMath } {
     foam + 0.18 * tone * (u * 11.0).min(1.0) * ((1.0 - u) * (1.0 - u))
 }
 
+// Smooth shaft speed independently of the stereo gains so a passing
+// engine keeps its pitch as the listener turns.
+priv fn Voice.machine(mut v: Voice, dt: f32, ramp: f32) -> f32 needs { workers.AudioMath } {
+    v.drive += (v.target_drive - v.drive) * ramp * 0.24
+    if v.kind == .Crane {
+        let rail = v.noise(dt, 180.0, 2400.0)
+        let motor = oscillator(mut v.phase, 92.0 + 76.0 * v.drive, dt)
+        return 0.34 * motor + 0.18 * workers.AudioMath.sine(v.phase * 4.0) + 0.85 * rail
+    }
+    let boat = v.kind == .Outboard
+    let hz = if boat { 42.0 + 81.0 * v.drive } else { 28.0 + 29.0 * v.drive }
+    let air = v.noise(dt, 72.0, if boat { 2300.0 } else { 1450.0 })
+    let beat = oscillator(mut v.phase, hz + 2.0 * air, dt)
+    let exhaust = 0.5 * beat + 0.23 * workers.AudioMath.sine(2.0 * v.phase)
+        + 0.16 * beat * (3.0 - 4.0 * beat * beat)
+    let pulse = 0.5 + 0.5 * beat
+    let knock = pulse * pulse * pulse * pulse
+    exhaust + air * (0.41 + 1.65 * knock)
+}
+
 priv fn Voice.sample(mut v: Voice, dt: f32, ramp: f32) -> Stereo needs { workers.AudioMath } {
     if v.target == mono(0.0) && v.level == mono(0.0) { return Stereo {} }
     v.level = v.level.mix(v.target, ramp)
@@ -130,7 +158,8 @@ priv fn Voice.sample(mut v: Voice, dt: f32, ramp: f32) -> Stereo needs { workers
             let a = oscillator(mut v.phase, 48.8 + fan, dt)
             0.27 * a + 0.32 * workers.AudioMath.sine(2.0 * v.phase) + 0.11 * a * (3.0 - 4.0 * a * a) + fan
         },
-        .Rigging | .Gull | .Thrush => v.call(dt),
+        .Rigging | .Gull | .Flock | .Thrush => v.call(dt),
+        .Crane | .Tractor | .Outboard => v.machine(dt, ramp),
         _ => v.water(dt),
     }
     v.muffled += (signal - v.muffled) * v.pole
@@ -138,7 +167,7 @@ priv fn Voice.sample(mut v: Voice, dt: f32, ramp: f32) -> Stereo needs { workers
     v.level.scale(signal + v.mask * (v.muffled - signal))
 }
 
-pub struct Voices { priv sounds: [Voice; 9] = [Voice {}; 9], priv ramp: f32 = 0.0 }
+pub struct Voices { priv sounds: [Voice; 13] = [Voice {}; 13], priv ramp: f32 = 0.0 }
 
 pub fn Voices.new() -> Voices {
     let v = Voices {}
@@ -148,11 +177,11 @@ pub fn Voices.new() -> Voices {
 
 pub fn Voices.set(mut v: Voices, field: Field, dt: f32) needs { workers.AudioMath } {
     v.ramp = (dt / 0.023).min(1.0)
-    for i in 0..9 { v.sounds[i].set(field, dt) }
+    for i in 0..SOURCES.len() { v.sounds[i].set(field, dt) }
 }
 
 pub fn Voices.reset(mut v: Voices) {
-    for i in 0..9 {
+    for i in 0..SOURCES.len() {
         let s = v.sounds[i]
         v.sounds[i] = Voice { kind: s.kind, seed: s.seed, age: s.age, variation: s.variation, phase: s.phase }
     }
@@ -161,7 +190,29 @@ pub fn Voices.reset(mut v: Voices) {
 @budget(max_heap_allocs: 0, max_buffer_copies: 0)
 pub fn Voices.sample(mut v: Voices, dt: f32) -> Stereo needs { workers.AudioMath } {
     let wet = Stereo {}
-    for i in 0..9 { wet = wet.add(v.sounds[i].sample(dt, v.ramp)) }
+    for i in 0..SOURCES.len() { wet = wet.add(v.sounds[i].sample(dt, v.ramp)) }
     let ratio = wet.peak() / 0.079
     wet.scale(1.0 / (1.0 + ratio * ratio).sqrt())
+}
+
+test "moving machinery follows load even when the gain stays constant" {
+    provide { workers.AudioMath.Native } {
+        for kind in [Ambient.Crane, .Tractor, .Outboard] {
+            let field = Field {}
+            field.set(kind, mono(1.0))
+            let voice = Voice.new(kind)
+            let idle: u64 = 0
+            for speed in [0.0f32, 1.0] {
+                field.drive = speed
+                voice.set(field, DT)
+                let cycles: u64 = 0
+                for _ in 0..24000 {
+                    let before = voice.phase
+                    let _ = voice.sample(DT, DT / 0.023)
+                    if voice.phase < before { cycles += 1 }
+                }
+                if speed == 0.0 { idle = cycles } else { assert cycles > idle + 7 }
+            }
+        }
+    }
 }

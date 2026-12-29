@@ -20,14 +20,18 @@ pub fn Stereo.peak(a: Stereo) -> f32 { a.l.abs().max(a.r.abs()) }
 pub fn limit(x: f32, hi: f32) -> f32 { if x.is_finite() { x.clamp(0.0, hi) } else { 0.0 } }
 
 @derive(Copy, Eq, Show)
-pub enum Ambient { Transformer, Rigging, Gull, Thrush, Lap, Shore, Stream, Splash, Fridge }
+pub enum Ambient { Transformer, Rigging, Gull, Thrush, Lap, Shore, Stream, Splash, Fridge, Crane, Tractor, Outboard, Flock }
 
-pub const SOURCES: [Ambient; 9] = [.Transformer, .Rigging, .Gull, .Thrush, .Lap, .Shore, .Stream, .Splash, .Fridge]
+pub const SOURCES: [Ambient; 13] = [
+    .Transformer, .Rigging, .Gull, .Thrush, .Lap, .Shore, .Stream, .Splash, .Fridge,
+    .Crane, .Tractor, .Outboard, .Flock,
+]
 
 pub fn Ambient.id(a: Ambient) -> u64 {
     match a {
         .Transformer => 0, .Rigging => 1, .Gull => 2, .Thrush => 3, .Lap => 4,
         .Shore => 5, .Stream => 6, .Splash => 7, .Fridge => 8,
+        .Crane => 9, .Tractor => 10, .Outboard => 11, .Flock => 12,
     }
 }
 
@@ -41,8 +45,9 @@ pub struct Reflection {
 @derive(Copy, Eq)
 pub struct Field {
     pub reflections: [Reflection; 6] = [Reflection {}; 6]
-    pub levels: [Stereo; 9] = [Stereo {}; 9]
-    pub masks: [f32; 9] = [0.0; 9]
+    pub levels: [Stereo; 13] = [Stereo {}; 13]
+    pub masks: [f32; 13] = [0.0; 13]
+    pub drive: f32 = 0.0
     pub motor_mask: f32 = 0.0
     pub coverage: f32 = 0.0
     pub span: f32 = 0.0

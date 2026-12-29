@@ -1,0 +1,161 @@
+namespace world
+
+@derive(Copy)
+priv struct Machine {
+    priv pose: flight.Pose
+    priv sound: flight.V
+    priv load: f32
+}
+
+priv fn route_seconds(p: Place, index: u64) -> u64 {
+    match p {
+        .Varvet => if index == 0 { 44 } else { 40 },
+        .Skaret => if index == 0 { 86 } else { 64 },
+        .Appelbacken => 54,
+        _ => 0,
+    }
+}
+
+priv fn route_time(seconds: f32, period: f32) -> f32 {
+    seconds - (seconds / period).floor() * period
+}
+
+/// The two bridges run on the same pair of rails, with a four-second
+/// stop at each end. Their closest approach still leaves a full bay.
+priv fn bridge_run(index: u64, seconds: f32) -> Machine {
+    let west = index == 0
+    let half = route_seconds(.Varvet, index).to_f32() * 0.5
+    let t = route_time(seconds, 2.0 * half)
+    let u = (route_time(t, half) / (half - 4.0)).clamp(0.0, 1.0)
+    let k = smooth01(if t < half { u } else { 1.0 - u })
+    let x = if west { mix(-17.0, 1.0, k) } else { mix(32.0, 18.0, k) }
+    Machine {
+        pose: flight.Pose { offset: flight.X.scale(x) }
+        sound: flight.v(x, if west { 30.0 } else { 9.0 }, 25.65)
+        load: 4.0 * u * (1.0 - u)
+    }
+}
+
+/// Both vessels accelerate into the straight channel and slow for the
+/// harbour turn. The local +X axis runs along each keel toward the stem.
+priv fn channel_run(index: u64, seconds: f32) -> Machine {
+    let cutter = index == 0
+    let period = route_seconds(.Skaret, index).to_f32()
+    let time = route_time(seconds + if cutter { 0.0 } else { 6.0 }, period)
+    let (sin, cos) = (std.f32.TAU * time / period - std.f32.HALF_PI).sin_cos()
+    let reach: f32 = if cutter { 24.0 } else { 18.0 }
+    let center = if cutter { flight.v(0.0, -34.0, 0.0) } else { flight.v(-40.0, -35.0, 0.0) }
+    let at = center.add(flight.v(8.5 * cos, -reach * sin, 0.0))
+    let tangent = flight.v(-8.5 * sin, -reach * cos, 0.0)
+    let yaw = flight.Q.axis(flight.Z, tangent.y.atan2(tangent.x))
+    let exhaust = if cutter { flight.v(-1.0, 0.0, 3.8) } else { flight.v(-1.6, 0.0, 0.9) }
+    Machine {
+        pose: flight.Pose { offset: at, rotation: yaw }
+        sound: at.add(yaw.rotate(exhaust)), load: tangent.length() / reach
+    }
+}
+
+priv const HEADLAND: f32 = 11.2
+priv const STRAIGHT: f32 = 46.0
+
+priv fn tractor_lane(seconds: f32) -> flight.V {
+    let period = route_seconds(.Appelbacken, 0).to_f32()
+    let turn = std.f32.PI * HEADLAND
+    let s = route_time(seconds, period) / period * (2.0 * (STRAIGHT + turn))
+    let x: f32 = 0.0
+    let field: f32 = 0.0
+    if s < STRAIGHT {
+        x = -106.0 + s
+    } else if s < STRAIGHT + turn {
+        let (sin, cos) = ((s - STRAIGHT) / HEADLAND).sin_cos()
+        x = -60.0 + HEADLAND * sin
+        field = (1.0 - cos) * 0.5
+    } else if s < 2.0 * STRAIGHT + turn {
+        x = -60.0 - (s - STRAIGHT - turn)
+        field = 1.0
+    } else {
+        let (sin, cos) = ((s - 2.0 * STRAIGHT - turn) / HEADLAND).sin_cos()
+        x = -106.0 - HEADLAND * sin
+        field = (1.0 + cos) * 0.5
+    }
+    flight.v(x, mix(2.97 * (0.043 * x).sin(), -24.0, field), 0.0)
+}
+
+priv fn tyre_height(p: flight.V) -> f32 { Place.Appelbacken.footing(p.x, p.y) }
+
+/// Fit a plane to the four tyre contacts instead of snapping the cab
+/// to the normal of whichever terrain triangle is below the driver.
+priv fn tractor_run(seconds: f32) -> Machine {
+    let at = tractor_lane(seconds)
+    let tangent = tractor_lane(seconds + 0.01).sub(tractor_lane(seconds - 0.01))
+    let forward = tangent.unit()
+    let left = flight.Z.cross(forward)
+    let a = at.add(forward.scale(1.283))
+    let b = at.sub(forward.scale(1.042))
+    let fl = tyre_height(a.add(left.scale(0.828)))
+    let fr = tyre_height(a.sub(left.scale(0.828)))
+    let bl = tyre_height(b.add(left.scale(0.907)))
+    let br = tyre_height(b.sub(left.scale(0.907)))
+    let rise = (fl + fr - bl - br) / (2.0 * (1.283 + 1.042))
+    let cross = ((fl - fr) / 0.828 + (bl - br) / 0.907) * 0.25
+    at.z = (bl + br) * 0.5 + 1.042 * rise
+    let normal = flight.Z.sub(forward.scale(rise)).sub(left.scale(cross)).unit()
+    let yaw = flight.Q.axis(flight.Z, tangent.y.atan2(tangent.x))
+    let rotation = arc(flight.Z, normal).mul(yaw)
+    Machine {
+        pose: flight.Pose { offset: at, rotation }
+        sound: at.add(rotation.rotate(flight.v(0.85, 0.0, 3.25)))
+        load: (0.65 + rise * 1.4).clamp(0.24, 1.0)
+    }
+}
+
+priv fn route(p: Place, index: u64, seconds: f32) -> Machine {
+    match p {
+        .Varvet => bridge_run(index, seconds),
+        .Skaret => channel_run(index, seconds),
+        _ => tractor_run(seconds),
+    }
+}
+
+priv fn machines(p: Place) -> u64 {
+    match p {
+        .Varvet | .Skaret => 2,
+        .Appelbacken => 1,
+        _ => 0,
+    }
+}
+
+/// Location of the drive or exhaust, clear of the machine's own
+/// collision proxies, and normalized engine load for the audio mixer.
+pub fn Place.machine(p: Place, index: u64, seconds: f32) -> Option<(flight.V, f32)> {
+    if index >= machines(p) { return .None }
+    let moving = route(p, index, seconds)
+    .Some((moving.sound, moving.load))
+}
+
+test "cranes stop at the far end, bows turn seaward and the tractor uses both lanes" {
+    let west = bridge_run(0, 20.0)
+    let east = bridge_run(1, 18.0)
+    assert west.load == 0.0 && east.load == 0.0
+    assert west.pose.offset.x == 1.0 && east.pose.offset.x == 18.0
+    assert bridge_run(0, 9.0).load == 1.0
+    assert bridge_run(1, 8.0).load == 1.0
+    let dock = channel_run(0, 0.0).pose
+    let sea = channel_run(0, 21.5).pose
+    assert dock.offset.sub(flight.v(0.0, -10.0, 0.0)).length() < 0.0001
+    assert dock.rotation.rotate(flight.X).x > 0.999
+    assert sea.rotation.rotate(flight.X).y < -0.999
+    assert channel_run(0, 43.0).pose.offset.y == -58.0
+    assert tractor_lane(6.0).y > -3.0
+    assert tractor_lane(33.0).y == -24.0
+    for p in [Place.Skaret, Place.Varvet, Place.Appelbacken] {
+        assert p.machine(machines(p), 0.0).is_none()
+        for i in 0..machines(p) {
+            let period = route_seconds(p, i).to_f32()
+            let a = route(p, i, 0.0).pose
+            let b = route(p, i, period).pose
+            assert a.offset.sub(b.offset).length() < 0.0001
+            assert a.rotation.dot(b.rotation).abs() > 0.9999
+        }
+    }
+}

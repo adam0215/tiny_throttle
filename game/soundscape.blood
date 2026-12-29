@@ -12,6 +12,38 @@ priv fn source(kind: world.Ambient) -> sound.Ambient {
     }
 }
 
+// Blend engine load by power. Passing the second boat should pull the
+// pitch toward its motor without switching abruptly at the midpoint.
+priv fn moving_sources(mut field: sound.Field, ear: sound.Ear, c: flight.Course,
+                       place: world.Place, startled: Option<f32>, volume: f32) {
+    let (kind, range, idle): (sound.Ambient, f32, f32) = match place {
+        .Varvet => (.Crane, 48.0, 0.0),
+        .Skaret => (.Outboard, 53.0, 0.15),
+        .Appelbacken => (.Tractor, 64.0, 0.38),
+        _ => return,
+    }
+    let power: f32 = 0.0
+    let drive: f32 = 0.0
+    for i in 0..2 {
+        if place.machine(i, ear.time) is .Some((at, load)) {
+            let gain = sound.distance_gain(ear.at.sub(at).norm2().sqrt(), range)
+            let level = volume * (idle + (1.0 - idle) * load) * gain
+            ear.place(mut field, c, kind, at, level)
+            drive += level * level * load
+            power += level * level
+        }
+    }
+    if power > 0.0 { field.drive = drive / power }
+    if startled is .Some(launch) {
+        let age = ear.time - launch
+        if age >= 0.0 && age < 1.47 && place != .Appelbacken {
+            let at = place.gull(0, age)
+            let level = volume * sound.distance_gain(ear.at.sub(at).norm2().sqrt(), 32.0)
+            ear.place(mut field, c, .Flock, at, level)
+        }
+    }
+}
+
 /// A stationary listener follows wave energy at 30 Hz. A hard turn, impact or fast translation wakes the survey.
 @budget(max_heap_allocs: 0, max_buffer_copies: 0)
 pub fn Acoustics.listen(mut a: Acoustics, view: render.View, course: flight.Course, place: world.Place,
@@ -33,6 +65,7 @@ pub fn Acoustics.listen(mut a: Acoustics, view: render.View, course: flight.Cour
                 ear.place(mut field, c, source(e.source), e.at, level)
             }
         }
+        moving_sources(mut field, ear, c, place, view.startled, volume)
         a.water.listen(mut field, ear, c, volume, impact)
     }
     a.field = field
@@ -122,4 +155,33 @@ test "a rewind forgets the abandoned splash" {
     assert s.acoustics.listen(v, c, .Skaret, true, 1.0, 0.0).level(.Splash).peak() == 0.0
     v.seconds = 3.1
     assert s.acoustics.listen(v, c, .Skaret, true, 1.0, 0.0).level(.Splash).peak() == 0.0
+}
+
+test "passing traffic pans across the listener and follows the ambience control" {
+    let p = world.Place.Appelbacken
+    let listener = Acoustics {}
+    let c = flight.Course {}
+    let (at, _) = p.machine(0, 9.0).get()?
+    let v = hear(at.sub(flight.Y.scale(3.0)), flight.X)
+    v.seconds = 9.0
+    let left = listener.listen(v, c, p, false, 1.0, 0.0).level(.Tractor)
+    assert left.l > 2.0 * left.r && left.l > 0.1
+    v = hear(at.add(flight.Y.scale(3.0)), flight.X)
+    v.seconds = 9.0
+    let right = listener.listen(v, c, p, false, 1.0, 0.0).level(.Tractor)
+    assert right.r > 2.0 * right.l && right.r > 0.1
+    assert !listener.listen(v, c, p, false, 0.0, 0.0).audible()
+}
+
+test "the local gull calls once at lift-off" {
+    let p = world.Place.Skaret
+    let listener = Acoustics {}
+    let c = flight.Course {}
+    let v = hear(p.gull(0, 0.0).add(flight.X), flight.Y)
+    v.startled = .Some(1.0)
+    assert listener.listen(v, c, p, false, 1.0, 0.0).level(.Flock).peak() == 0.0
+    v.seconds = 1.12
+    assert listener.listen(v, c, p, false, 1.0, 0.0).level(.Flock).peak() > 0.1
+    v.seconds = 2.5
+    assert listener.listen(v, c, p, false, 1.0, 0.0).level(.Flock).peak() == 0.0
 }
