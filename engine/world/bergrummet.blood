@@ -1,6 +1,7 @@
 namespace world
 
-// Two parallel drill lines and three crosscuts make a pair of figure eights.
+// The old figure eights lead south into two machine halls. A high
+// connecting gallery and a low return make five independent circuits.
 priv const BERG_ROCK: [f32; 4] = [0.435, 0.432, 0.41, 21.0]
 priv const BERG_CONCRETE: [f32; 4] = [0.60, 0.575, 0.525, 6.0]
 priv const BERG_SLAB: [f32; 4] = [0.455, 0.45, 0.42, 6.0]
@@ -34,19 +35,31 @@ priv fn bore(mut s: Scene, x: f32, y: f32, length: f32, width: f32, roof: f32) {
 }
 
 priv fn excavation(mut s: Scene) {
-    s.solid([0.0, 7.0, -0.21], [196.0, 44.0, 0.42], BERG_SLAB)
+    s.solid([0.0, -18.0, -0.21], [196.0, 94.0, 0.42], BERG_SLAB)
     bore(mut s, 0.0, 0.0, 192.0, 9.0, 8.0)
     bore(mut s, 0.0, 0.0, 40.0, 26.0, 14.0)
     bore(mut s, 0.0, 24.0, 152.0, 6.0, 5.0)
-    for x in [-72.0f32, 0.0, 72.0] { bore(mut s, x, 12.75, 6.0, 16.5, 4.5) }
+    for x in [-72.0f32, 72.0] { bore(mut s, x, 12.75, 6.0, 16.5, 4.5) }
+    bore(mut s, 0.0, 17.0, 6.0, 8.0, 4.5)
 
-    plinth(mut s, -20.0, 20.0, -13.0, -1.0)
+    for side in [-1.0f32, 1.0] {
+        bore(mut s, side * 52.0, -36.0, 40.0, 30.0, 19.0)
+        bore(mut s, side * 52.0, -12.75, 9.0, 16.5, 8.0)
+        bore(mut s, side * 64.0, -54.0, 6.0, 6.0, 6.0)
+    }
+    bore(mut s, -14.5, -22.5, 7.0, 19.0, 9.0)
+    bore(mut s, 0.0, -36.0, 64.0, 8.0, 12.0)
+    bore(mut s, 0.0, -60.0, 134.0, 6.0, 6.0)
+
+    plinth(mut s, -20.0, -18.0, -13.0, -1.0)
+    plinth(mut s, -11.0, 20.0, -13.0, -1.0)
     plinth(mut s, -20.0, -3.0, 13.0, 1.0)
     plinth(mut s, 3.0, 20.0, 13.0, 1.0)
     plinth(mut s, -76.0, 76.0, 27.0, 1.0)
     for side in [-1.0f32, 1.0] {
         let (a, b) = if side < 0.0 { (-96.0f32, -20.0f32) } else { (20.0f32, 96.0f32) }
-        plinth(mut s, a, b, -4.5, -1.0)
+        plinth(mut s, a, 52.0 * side - 4.5, -4.5, -1.0)
+        plinth(mut s, 52.0 * side + 4.5, b, -4.5, -1.0)
         plinth(mut s, a, 72.0 * side - 3.0, 4.5, 1.0)
         plinth(mut s, 72.0 * side + 3.0, b, 4.5, 1.0)
         s.solid([side * 96.2, 0.0, 2.92], [0.7, 7.1, 5.84], BERG_CONCRETE)
@@ -59,5 +72,8 @@ priv fn bergrummet() -> Scene {
     underground_power(mut s)
     pressure_gates(mut s)
     command_post(mut s)
+    berg_turbine(mut s)
+    berg_shaft(mut s)
+    berg_race(mut s)
     move s
 }

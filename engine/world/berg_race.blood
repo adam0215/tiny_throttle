@@ -1,0 +1,259 @@
+namespace world
+
+// Ventilation works between the machine halls. The lower return carries
+// the two cooling mains, with space to get a truck around each end.
+priv const RACE_BLUE: [f32; 4] = [0.153, 0.354, 0.416, 19.0]
+priv const RACE_OCHRE: [f32; 4] = [0.71, 0.395, 0.126, 19.0]
+
+priv fn berg_race(mut s: Scene) {
+    // The emitters and the pools of light in transport use the same centres.
+    for i in 0..8 { race_lamp(mut s, -28.0 + 8.0 * i.to_f32(), -36.0, 10.6, 12.0, BERG_OPAL) }
+    for y in [-18.0f32, -26.0] { race_lamp(mut s, -14.5, y, 7.85, 9.0, BERG_OPAL) }
+    for i in 0..13 { race_lamp(mut s, -60.0 + 10.0 * i.to_f32(), -60.0, 4.9, 6.0, BERG_WARM) }
+    for side in [-1.0f32, 1.0] {
+        race_lamp(mut s, 64.0 * side, -54.0, 4.9, 6.0, BERG_WARM)
+        race_collars(mut s, side)
+    }
+    race_conveyor(mut s)
+    race_transfer(mut s)
+    race_fan_case(mut s)
+    race_cooling(mut s)
+    race_exchangers(mut s)
+}
+
+// Sealed bulkheads hang just below the rough crown. Each opal pane is
+// wide enough to throw a downward beam from its own physical bounds.
+priv fn race_lamp(mut s: Scene, x: f32, y: f32, z: f32, roof: f32, shade: [f32; 4]) {
+    let top = roof + 0.7
+    let base = z + 0.18
+    s.solid([x, y, z + 0.12], [1.73, 0.61, 0.12], BERG_IRON)
+    s.solid([x, y, z], [1.51, 0.48, 0.12], shade)
+    for side in [-1.0f32, 1.0] {
+        s.solid([x + side * 0.65, y, (base + top) * 0.5], [0.065, 0.12, top - base], ZINC)
+        s.trim([x + side * 0.79, y, z], [0.07, 0.56, 0.14], BERG_GREEN)
+    }
+}
+
+priv fn race_collars(mut s: Scene, side: f32) {
+    let x = 31.7 * side
+    let neck = 64.0 * side
+    for sign in [-1.0f32, 1.0] {
+        let y = -36.0 + sign * 3.64
+        s.solid([x, y, 5.32], [0.59, 1.24, 10.64], BERG_CONCRETE)
+        s.solid([x, y - sign * 0.64, 2.1], [0.6, 0.15, 4.2], RACE_BLUE)
+        s.trim([x, y - sign * 0.72, 1.42], [0.6, 0.016, 0.17], BERG_WHITE)
+
+        let pier = neck + sign * 2.67
+        s.solid([pier, -51.3, 2.49], [1.14, 0.59, 4.98], BERG_CONCRETE)
+        s.solid([pier - sign * 0.6, -51.3, 1.24], [0.12, 0.6, 2.48], RACE_OCHRE)
+        s.trim([pier - sign * 0.67, -51.3, 1.4], [0.025, 0.6, 0.16], BERG_WHITE)
+    }
+    s.solid([x, -36.0, 10.92], [0.59, 8.52, 0.64], BERG_SLAB)
+    s.solid([neck, -51.3, 5.3], [6.51, 0.59, 0.79], BERG_SLAB)
+    // Road markings run around the inside of the turning apron.
+    s.trim([side * 62.35, -56.45, 0.006], [0.11, 6.72, 0.012], BERG_AMBER)
+    s.trim([side * 59.65, -59.75, 0.006], [5.31, 0.11, 0.012], BERG_AMBER)
+}
+
+// The inclined belt picks up parts at the command crosscut and discharges
+// on the south wall. Follow its incline or cut diagonally underneath.
+priv fn race_conveyor(mut s: Scene) {
+    s.solid([-14.5, -30.8, 3.48], [7.28, 2.62, 0.29], BERG_CONCRETE)
+    for x in [-17.15f32, -11.85] {
+        s.solid([x, -30.8, 1.68], [0.46, 1.25, 3.36], BERG_SLAB)
+        s.trim([x, -30.8, 1.46], [0.48, 1.27, 0.18], RACE_BLUE)
+        berg_pipe(mut s, flight.v(x, -22.0, 0.0), flight.v(x, -22.0, 5.85), 0.45, RACE_BLUE)
+        berg_pipe(mut s, flight.v(x, -22.0, 5.72), flight.v(x, -30.6, 5.72), 0.45, RACE_BLUE)
+        berg_pipe(mut s, flight.v(x, -30.58, 3.62), flight.v(x, -30.58, 5.89), 0.41, BERG_IRON)
+        for z in [1.32f32, 4.61] {
+            berg_pipe(mut s, flight.v(x, -22.0, z), flight.v(x, -22.0, z + 0.14), 0.56, BERG_IRON)
+        }
+    }
+
+    let a = flight.v(-14.5, -31.4, 3.48)
+    let b = flight.v(-7.5, -38.2, 6.48)
+    let d = b.sub(a)
+    let q = turn_z(d.y.atan2(d.x)).mul(turn_y(-d.z.atan2(d.x.hypot(d.y))))
+    let mid = a.add(b).scale(0.5)
+    s.obb(mid, flight.v(d.length(), 1.51, 0.28), q, RUBBER)
+    for side in [-1.0f32, 1.0] {
+        let edge = mid.add(q.rotate(flight.v(0.0, side * 0.79, 0.045)))
+        s.obb(edge, flight.v(d.length(), 0.12, 0.45), q, RACE_BLUE)
+        s.oriented(edge.add(q.rotate(flight.v(0.0, 0.0, 0.227))), flight.v(d.length(), 0.13, 0.017), q, BERG_WHITE)
+    }
+    for i in 0..15 {
+        let at = a.lerp(b, (i.to_f32() + 0.5) / 15.0).add(q.rotate(flight.v(0.0, 0.0, 0.16)))
+        s.oriented(at, flight.v(0.055, 1.42, 0.058), q, BERG_IRON)
+    }
+}
+
+// A removable hatch in the lower slab leaves a vertical dive between the
+// two bridges. The projecting sill on the west edge is a clean take-off lip.
+priv fn race_transfer(mut s: Scene) {
+    for sign in [-1.0f32, 1.0] {
+        let y = -36.0 + sign * 2.7
+        s.solid([-1.6, y, 3.36], [8.4, 2.6, 0.24], BERG_CONCRETE)
+        for x in [-5.47f32, 2.28] {
+            s.solid([x, y, 1.62], [0.41, 0.49, 3.24], BERG_SLAB)
+            s.trim([x, y, 1.48], [0.43, 0.51, 0.16], RACE_BLUE)
+        }
+        let edge = -36.0 + sign * 1.45
+        s.solid([-1.4, edge, 3.56], [4.6, 0.1, 0.17], RACE_BLUE)
+        s.trim([-1.4, edge, 3.65], [4.6, 0.1, 0.018], BERG_AMBER)
+    }
+    for (x, length) in [(-4.75f32, 2.1f32), (1.75, 1.7)] {
+        s.solid([x, -36.0, 3.36], [length, 2.81, 0.24], RACE_BLUE)
+    }
+    s.solid([-6.34, -36.0, 3.38], [1.1, 2.8, 0.2], BERG_IRON)
+    s.solid([-6.82, -36.0, 3.55], [0.14, 2.8, 0.21], BERG_AMBER)
+    for y in [-37.24f32, -34.76] {
+        berg_pipe(mut s, flight.v(-6.82, y, 3.28), flight.v(-5.4, y, 2.8), 0.16, RACE_BLUE)
+        s.solid([-5.4, y, 3.03], [0.17, 0.19, 0.48], RACE_BLUE)
+    }
+
+    // Above the hatch the walkway rests on the rectangular supply duct.
+    s.solid([-1.85, -38.85, 6.04], [12.5, 2.03, 1.12], RACE_BLUE)
+    s.solid([5.84, -36.0, 6.46], [2.91, 8.19, 0.28], BERG_IRON)
+    for y in [-38.84f32, -33.16] {
+        s.solid([5.84, y, 3.16], [0.61, 0.55, 6.32], BERG_CONCRETE)
+        s.solid([5.84, y, 0.46], [0.85, 0.8, 0.92], RACE_BLUE)
+    }
+    for x in [-5.7f32, -2.35, 1.0, 4.35] {
+        s.solid([x, -38.85, 6.04], [0.097, 2.12, 1.18], BERG_IRON)
+        s.solid([x, -39.27, 5.41], [0.19, 3.19, 0.18], RACE_BLUE)
+        berg_pipe(mut s, flight.v(x, -37.86, 6.61), flight.v(x, -37.86, 7.59), 0.072, BERG_AMBER)
+    }
+    berg_pipe(mut s, flight.v(-5.7, -37.86, 7.59), flight.v(4.35, -37.86, 7.59), 0.082, BERG_AMBER)
+    s.trim([7.31, -36.0, 6.51], [0.034, 7.88, 0.111], BERG_AMBER)
+}
+
+// The rotor and motor have been removed from the extraction fan. Model
+// the casing as individual staves so its entire interior is flyable.
+priv fn race_fan_case(mut s: Scene) {
+    let center = flight.v(18.2, -35.8, 4.5)
+    for i in 0..16 {
+        let q = turn_x(i.to_f32() * std.f32.TAU / 16.0)
+        let radial = q.rotate(flight.Z)
+        s.obb(center.add(radial.scale(1.52)), flight.v(4.5, 0.636, 0.15), q, RACE_BLUE)
+        for sign in [-1.0f32, 1.0] {
+            let collar = center.add(flight.X.scale(2.24 * sign)).add(radial.scale(1.57))
+            s.obb(collar, flight.v(0.13, 0.677, 0.25), q, BERG_IRON)
+            s.oriented(collar.add(flight.X.scale(0.068 * sign)), flight.v(0.012, 0.61, 0.088), q, BERG_WHITE)
+        }
+    }
+    for x in [16.4f32, 20.0] {
+        s.solid([x, -35.8, 2.83], [0.41, 3.32, 0.28], RACE_BLUE)
+        for sign in [-1.0f32, 1.0] {
+            let y = -35.8 + sign * 1.22
+            s.solid([x, y, 1.36], [0.32, 0.31, 2.72], BERG_IRON)
+            s.solid([x, y, 0.21], [0.68, 0.61, 0.42], BERG_CONCRETE)
+            s.trim([x, y, 1.42], [0.34, 0.33, 0.17], BERG_AMBER)
+            s.solid([x, y, 3.26], [0.27, 0.28, 0.6], RACE_BLUE)
+        }
+    }
+}
+
+// Expansion offsets let the mains grow as the generators come online.
+// Welded elbows meet inside each other. Keep the space behind the saddles
+// open for sideways entries between the pipes.
+priv fn race_main(mut s: Scene, path: [[f32; 2]], z: f32, gauge: f32, paint: [f32; 4]) {
+    for i in 1..path.len() {
+        let a = flight.v(path[i - 1][0], path[i - 1][1], z)
+        let b = flight.v(path[i][0], path[i][1], z)
+        let overlap = b.sub(a).unit().scale(gauge * 0.22)
+        berg_pipe(mut s, a.sub(overlap), b.add(overlap), gauge, paint)
+    }
+}
+
+priv fn race_saddle(mut s: Scene, x: f32, y: f32, side: f32, pipes: [(f32, f32, [f32; 4])]) {
+    s.solid([x, y + side * 0.16, 0.16], [0.76, 1.12, 0.32], BERG_CONCRETE)
+    s.solid([x, y + side * 0.44, 1.73], [0.21, 0.19, 2.92], BERG_IRON)
+    for (z, gauge, _) in pipes {
+        let shoe = z - gauge * 0.5 - 0.075
+        s.solid([x, y + side * 0.12, shoe], [0.18, 0.82, 0.13], BERG_IRON)
+        berg_pipe(mut s, flight.v(x - 0.078, y, z), flight.v(x + 0.078, y, z), gauge + 0.10, ZINC)
+    }
+}
+
+priv fn race_cooling(mut s: Scene) {
+    let supply: [(f32, f32, [f32; 4]); 3] = [
+        (0.65, 0.44, BERG_RUST), (1.55, 0.56, BERG_RED), (2.78, 0.42, RACE_OCHRE),
+    ]
+    let west: [[f32; 2]; 8] = [
+        [-55.0, -56.3], [-55.0, -58.1], [-48.0, -58.1], [-44.0, -60.4],
+        [-31.0, -60.4], [-27.0, -58.1], [-23.0, -58.1], [-23.0, -56.3],
+    ]
+    for (z, gauge, paint) in supply { race_main(mut s, west, z, gauge, paint) }
+    for (x, y) in [(-52.0f32, -58.1f32), (-42.0, -60.4), (-33.0, -60.4), (-25.0, -58.1)] {
+        race_saddle(mut s, x, y, 1.0, supply)
+    }
+
+    // The wider double offset on the return leaves a loading recess in
+    // the middle. Skim below the first run, pop up in the recess, and
+    // follow the long oblique back towards the open eastern turn.
+    let drain: [(f32, f32, [f32; 4]); 2] = [(1.48, 0.66, BERG_GREEN), (2.78, 0.48, RACE_BLUE)]
+    let east: [[f32; 2]; 11] = [
+        [8.0, -63.8], [8.0, -61.9], [14.0, -59.55], [20.0, -59.55],
+        [22.0, -61.66], [27.0, -61.66], [29.0, -59.55], [35.0, -59.55],
+        [45.0, -61.65], [52.0, -61.65], [52.0, -63.8],
+    ]
+    for (z, gauge, paint) in drain { race_main(mut s, east, z, gauge, paint) }
+    for (x, y) in [(16.0f32, -59.55f32), (24.5, -61.66), (32.0, -59.55), (48.0, -61.65)] {
+        race_saddle(mut s, x, y, -1.0, drain)
+    }
+
+    // Mark the vehicle side of both cradles with worn paint on the slab.
+    for (x, y, length) in [(-37.5f32, -61.06f32, 13.0f32), (17.0, -58.91, 6.0), (32.0, -58.91, 6.0)] {
+        s.trim([x, y, 0.006], [length, 0.092, 0.012], BERG_WHITE)
+    }
+    s.trim([24.5, -60.95, 0.006], [4.71, 0.09, 0.012], BERG_AMBER)
+}
+
+// Two displaced heat exchangers bring the lane back across the bore.
+// Only the southern unit stands on legs, high enough for a low pass.
+priv fn race_exchangers(mut s: Scene) {
+    let units: [(f32, f32, f32, f32); 2] = [(-12.0, -62.08, 1.0, 1.02), (1.5, -57.85, -1.0, 0.26)]
+    for (x, y, side, bottom) in units {
+        let front = y + side * 1.54
+        let h = 2.94 - bottom
+        let mid = bottom + h * 0.5
+        s.solid([x, y, mid], [5.26, 3.08, h], BERG_IRON)
+        for dx in [-2.27f32, 2.27] {
+            s.solid([x + dx, y - side * 0.59, bottom * 0.5], [0.45, 1.36, bottom], BERG_SLAB)
+            s.solid([x + dx, y, bottom - 0.06], [0.51, 2.95, 0.12], BERG_GREEN)
+            s.trim([x + dx, front + side * 0.07, mid], [0.52, 0.16, h], RACE_OCHRE)
+        }
+        for i in 0..15 {
+            let at = x + (i.to_f32() - 7.0) * 0.26
+            s.trim([at, front + side * 0.055, mid], [0.111, 0.138, h - 0.17], ZINC)
+        }
+        s.solid([x, y, 3.01], [5.41, 3.29, 0.15], BERG_GREEN)
+        s.trim([x, front + side * 0.12, bottom + 0.085], [5.25, 0.06, 0.14], BERG_AMBER)
+    }
+}
+
+test "Bergrummet belt hatch fan and pipe slots have matching contacts" {
+    provide { std.sys.Host } {
+        let site = Place.Bergrummet.scene()?.site()?
+        site.with_course() { c =>
+            let r: f32 = 0.235
+            // Climb parallel to the belt, dive through the hatch or skim the
+            // raised sill to thread the fan. Loop around the outside to return.
+            assert c.clearance(flight.v(-14.5, -31.4, 4.7), flight.v(-7.5, -38.2, 7.7), r) == 1.0
+            assert c.clearance(flight.v(-1.35, -36.0, 8.85), flight.v(-1.35, -36.0, 1.1), r) == 1.0
+            assert c.clearance(flight.v(-4.75, -36.0, 8.85), flight.v(-4.75, -36.0, 1.1), r) < 1.0
+            assert c.clearance(flight.v(-14.5, -36.0, 4.25), flight.v(28.0, -36.0, 4.25), r) == 1.0
+            assert c.clearance(flight.v(18.2, -38.1, 2.1), flight.v(18.2, -38.1, 8.35), r) == 1.0
+            assert c.clearance(flight.v(18.2, -35.8, 4.5), flight.v(18.2, -35.8, 7.6), r) < 1.0
+
+            // There is room between the supply pipes, under the raised
+            // exchanger and through the loading notch on the other side.
+            assert c.clearance(flight.v(-37.0, -61.6, 2.2), flight.v(-37.0, -58.9, 2.2), r) == 1.0
+            assert c.clearance(flight.v(-37.0, -61.6, 1.55), flight.v(-37.0, -58.9, 1.55), r) < 1.0
+            assert c.clearance(flight.v(-16.0, -61.17, 0.48), flight.v(-8.0, -61.17, 0.48), r) == 1.0
+            assert c.clearance(flight.v(-16.0, -61.17, 1.46), flight.v(-8.0, -61.17, 1.46), r) < 1.0
+            assert c.clearance(flight.v(18.0, -58.5, 0.48), flight.v(18.0, -61.3, 0.48), r) == 1.0
+            assert c.clearance(flight.v(24.5, -60.0, 0.52), flight.v(24.5, -60.0, 4.1), r) == 1.0
+        }
+    }
+}

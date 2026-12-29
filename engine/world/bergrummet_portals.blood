@@ -1,0 +1,111 @@
+namespace world
+
+// Both faces point south. A pilot arriving from either direction on the
+// straight sees the number and arrow before the opening in the rock.
+priv fn turn_sign(mut s: Scene, x: f32, digit: u64, lamp: [f32; 4]) {
+    let c = flight.v(x, -2.874, 2.43)
+    s.solid(c.array(), [0.144, 1.53, 0.88], BERG_GREEN)
+    s.solid([x, -4.37, 2.43], [0.204, 1.93, 0.186], BERG_IRON)
+    for side in [-1.0f32, 1.0] {
+        let p = c.add(flight.X.scale(0.092 * side))
+        berg_number(mut s, p.add(flight.Y.scale(0.245)), flight.Y.scale(side), 0.51, digit)
+        for half in [-1.0f32, 1.0] {
+            let at = p.add(flight.v(0.0, -0.459, half * 0.121))
+            s.oriented(at, flight.v(0.048, 0.414, 0.101), turn_x(half * (std.f32.PI * 0.25)), lamp)
+        }
+    }
+}
+
+priv fn haulage_portal(mut s: Scene, x: f32, y: f32, digit: u64, lamp: [f32; 4]) {
+    let (span, clear) = if digit == 6 { (2.94f32, 6.73f32) } else { (3.97f32, 4.86f32) }
+    for side in [-1.0f32, 1.0] {
+        let xx = x + side * span
+        s.solid([xx, y, clear * 0.5], [0.463, 0.84, clear], BERG_IRON)
+        s.solid([xx, y, 0.95], [0.588, 0.923, 1.9], BERG_SLAB)
+        s.trim([xx, y + 0.474, 0.95], [0.49, 0.048, 1.77], BERG_IRON)
+        for level in 0..5 {
+            let at = flight.v(xx, y + 0.505, 0.282 + 0.334 * level.to_f32())
+            s.oriented(at, flight.v(0.475, 0.032, 0.154), turn_y(side * 0.56), BERG_AMBER)
+        }
+        for z in [2.41f32, 3.32, 4.23] {
+            s.trim([xx, y + 0.438, z], [0.294, 0.163, 0.823], BERG_GREEN)
+            s.trim([xx, y + 0.527, z], [0.169, 0.149, 0.693], lamp)
+        }
+        let brace = flight.v(xx - side * 0.598, y, clear - 0.546)
+        s.obb(brace, flight.v(1.748, 0.438, 0.234), turn_y(side * (std.f32.PI * 0.25)), BERG_IRON)
+
+        // Hang the lintel from the vault behind the water mains.
+        let top: f32 = if digit == 6 { 9.84 } else { 8.84 }
+        let rise = top - clear - 0.84
+        s.solid([xx, y - 0.27, top - rise * 0.5], [0.221, 0.234, rise], BERG_GREEN)
+    }
+
+    let h = clear + 0.42
+    s.solid([x, y, h], [span * 2.0 + 0.5, 0.78, 0.84], BERG_GREEN)
+    for face in [-1.0f32, 1.0] {
+        let at = flight.v(x, y + 0.401 * face, h)
+        s.trim(at.array(), [1.73, 0.05, 0.798], BERG_IRON)
+        berg_number(mut s, at.add(flight.Y.scale(0.039 * face)), flight.X.scale(-face), 0.605, digit)
+        for side in [-1.0f32, 1.0] {
+            let beam = span - 1.42
+            let xx = x + side * (1.094 + beam * 0.5)
+            s.trim([xx, at.y, h], [beam, 0.094, 0.243], BERG_IRON)
+            s.trim([xx, at.y + 0.054 * face, h], [beam - 0.13, 0.063, 0.094], lamp)
+        }
+    }
+}
+
+// Both approaches share a low centre line. The west catwalk leaves room
+// to loop above the railing. Two narrower east lines pass the valve.
+priv fn haulage_approach(mut s: Scene, x: f32, lamp: [f32; 4]) {
+    let y: f32 = -12.5
+    let line = if x < 0.0 { BERG_AMBER } else { BERG_WHITE }
+    for side in [-1.0f32, 1.0] {
+        for j in 0..8 {
+            let at = -3.36 - 2.22 * j.to_f32()
+            s.trim([x + side * 2.19, at, 0.002], [0.108, 1.55, 0.005], line)
+        }
+    }
+
+    if x < 0.0 {
+        s.solid([x, y, 3.55], [10.7, 1.22, 0.176], BERG_SLAB)
+        for side in [-1.0f32, 1.0] {
+            let yy = y + side * 0.57
+            s.solid([x, yy, 3.47], [10.7, 0.166, 0.324], BERG_GREEN)
+            for z in [4.1f32, 4.59] {
+                berg_pipe(mut s, flight.v(x - 5.3, yy, z), flight.v(x + 5.3, yy, z), 0.062, BERG_AMBER)
+            }
+            for i in 0..7 {
+                let xx = x + (i.to_f32() - 3.0) * 1.325
+                s.solid([xx, yy, 4.11], [0.078, 0.075, 0.99], BERG_IRON)
+            }
+            for dx in [-2.8f32, 2.8] {
+                s.trim([x + dx, yy + side * 0.088, 3.469], [1.69, 0.048, 0.083], lamp)
+            }
+        }
+    } else {
+        let riser = x + 1.74
+        let knee = flight.v(riser, y, 5.29)
+        berg_pipe(mut s, flight.v(riser, y, 0.0), knee, 0.668, BERG_GREEN)
+        berg_pipe(mut s, knee, flight.v(x - 5.3, y, knee.z), 0.668, BERG_GREEN)
+        s.sphere(knee, flight.V.splat(0.668), BERG_GREEN)
+        for z in [0.26f32, 2.14, 2.91, 4.79] {
+            let a = flight.v(riser, y, z - 0.082)
+            berg_pipe(mut s, a, flight.v(riser, y, z + 0.082), 0.819, BERG_IRON)
+        }
+        berg_pipe(mut s, flight.v(riser, y, 2.53), flight.v(x + 5.3, y, 2.53), 0.371, BERG_RUST)
+        s.solid([riser, y, 2.53], [0.904, 0.814, 0.654], BERG_IRON)
+        for side in [-1.0f32, 1.0] {
+            s.trim([riser, y + side * 0.417, 2.53], [0.617, 0.044, 0.119], lamp)
+        }
+    }
+}
+
+priv fn haulage_portals(mut s: Scene) {
+    for (x, digit, lamp) in [(-52.0f32, 4u64, BERG_WARM), (52.0, 5, BERG_COLD)] {
+        haulage_portal(mut s, x, -4.5, digit, lamp)
+        for side in [-1.0f32, 1.0] { turn_sign(mut s, x + side * 11.57, digit, lamp) }
+        haulage_approach(mut s, x, lamp)
+    }
+    haulage_portal(mut s, -14.5, -13.0, 6, BERG_OPAL)
+}

@@ -1,0 +1,322 @@
+namespace world
+
+// An empty freight cradle stopped between two loading floors. The cage
+// hangs to the east of the open well, leaving a clear dive beside it.
+
+priv const SHAFT_BLUE: [f32; 4] = [0.289, 0.483, 0.57, 19.0]
+priv const SHAFT_CHANNEL: [f32; 4] = [0.187, 0.321, 0.395, 19.0]
+priv const SHAFT_ORANGE: [f32; 4] = [0.915, 0.395, 0.126, 4.0]
+
+priv fn berg_shaft(mut s: Scene) {
+    for y in [-31.8f32, -40.2] {
+        shaft_leg(mut s, 47.0, 51.75, y)
+        shaft_leg(mut s, 62.0, 57.75, y)
+    }
+
+    // Unequal diagonal ties. The lane under the first opens above the
+    // second and the line over both continues through the empty cradle.
+    shaft_tie(mut s, flight.v(48.21, -31.8, 3.92), flight.v(49.83, -40.2, 8.19))
+    shaft_tie(mut s, flight.v(60.66, -31.8, 4.71), flight.v(61.27, -40.2, 2.85))
+    shaft_crown(mut s)
+    shaft_winding_gear(mut s)
+    s.group(flight.V {}, flight.v(57.75, -36.0, 7.19), 0.24, shaft_cradle)
+
+    shaft_landing(mut s, 45.0, 58.4, -31.8, -26.0, 4.2)
+    shaft_landing(mut s, 49.1, 59.0, -40.2, -45.0, 8.5)
+    shaft_stairs(mut s)
+    shaft_maintenance(mut s)
+    shaft_conveyor(mut s)
+    shaft_tracks(mut s)
+
+    shaft_flood(mut s, flight.v(43.0, -31.0, 17.4), flight.v(53.0, -35.3, 4.0), BERG_COLD)
+    shaft_flood(mut s, flight.v(63.0, -46.0, 17.4), flight.v(54.0, -42.0, 7.8), BERG_WARM)
+}
+
+// Rolled sections seated on separate concrete shoes. The seams are
+// bright on the flange lips and oxidised at the two splice plates.
+priv fn shaft_leg(mut s: Scene, foot: f32, top: f32, y: f32) {
+    s.solid([foot, y, 0.32], [1.71, 1.57, 0.64], BERG_CONCRETE)
+    s.solid([foot, y, 0.706], [1.39, 1.34, 0.132], BERG_IRON)
+    s.trim([foot, y, 0.574], [1.72, 1.58, 0.063], BERG_RUST)
+    for side in [-1.0f32, 1.0] {
+        for edge in [-1.0f32, 1.0] {
+            let at = flight.v(foot + side * 0.56, y + edge * 0.51, 0.819)
+            s.hex(at, flight.v(0.13, 0.13, 0.108), flight.Q {}, ZINC)
+        }
+    }
+
+    let a = flight.v(foot, y, 0.7)
+    let b = flight.v(top, y, 13.42)
+    let q = arc(flight.Z, b.sub(a).unit())
+    let length = b.sub(a).length()
+    let center = a.add(b).scale(0.5)
+    s.obb(center, flight.v(0.74, 0.22, length), q, SHAFT_BLUE)
+    for side in [-1.0f32, 1.0] {
+        let flange = center.add(q.rotate(flight.X).scale(side * 0.371))
+        s.obb(flange, flight.v(0.102, 0.684, length), q, SHAFT_CHANNEL)
+        let lip = flange.add(q.rotate(flight.X).scale(side * 0.052))
+        s.oriented(lip, flight.v(0.012, 0.534, length - 0.2), q, SHAFT_BLUE)
+    }
+    for t in [0.111f32, 0.683] {
+        let plate = a.lerp(b, t)
+        s.obb(plate, flight.v(0.891, 0.725, 0.326), q, SHAFT_CHANNEL)
+        s.oriented(plate, flight.v(0.901, 0.731, 0.149), q, if t < 0.2 { SHAFT_ORANGE } else { BERG_RUST })
+    }
+}
+
+priv fn shaft_tie(mut s: Scene, a: flight.V, b: flight.V) {
+    let q = arc(flight.Y, a.sub(b).unit())
+    let length = a.sub(b).length()
+    let center = a.add(b).scale(0.5)
+    s.obb(center, flight.v(0.369, length, 0.57), q, SHAFT_BLUE)
+    for side in [-1.0f32, 1.0] {
+        let lip = center.add(q.rotate(flight.Z).scale(side * 0.29))
+        s.obb(lip, flight.v(0.472, length, 0.075), q, SHAFT_CHANNEL)
+    }
+    for t in [0.167f32, 0.833] {
+        s.oriented(a.lerp(b, t), flight.v(0.382, 1.57, 0.161), q, SHAFT_ORANGE)
+    }
+}
+
+priv fn shaft_crown(mut s: Scene) {
+    for y in [-31.8f32, -40.2] {
+        s.solid([54.75, y, 13.325], [8.44, 0.83, 0.769], SHAFT_CHANNEL)
+        s.solid([54.75, y, 13.76], [8.62, 1.16, 0.153], SHAFT_BLUE)
+        s.trim([54.75, y, 13.492], [8.45, 0.843, 0.131], SHAFT_ORANGE)
+    }
+    for x in [51.75f32, 57.75] {
+        s.solid([x, -36.0, 13.41], [0.718, 8.86, 0.72], SHAFT_BLUE)
+        s.solid([x, -36.0, 13.819], [1.552, 9.63, 0.192], SHAFT_CHANNEL)
+        for side in [-1.0f32, 1.0] {
+            s.trim([x + side * 0.664, -36.0, 13.92], [0.101, 9.61, 0.016], SHAFT_ORANGE)
+        }
+        s.trim([x, -36.0, 13.019], [0.289, 2.291, 0.074], BERG_OPAL)
+    }
+
+    shaft_guard(mut s, flight.v(51.11, -40.68, 13.91), flight.v(51.11, -31.32, 13.91), 6)
+    s.solid([51.04, -36.0, 14.23], [0.119, 2.14, 1.483], SHAFT_CHANNEL)
+    berg_number(mut s, flight.v(50.974, -36.0, 14.23), flight.Y.neg(), 0.89, 5)
+    s.trim([50.96, -36.0, 14.906], [0.081, 2.05, 0.076], BERG_WARM)
+}
+
+// Cable falls pass outside the eastern girder. The wound drum has a
+// separate brake housing on the north bearing and a common lifting block.
+priv fn shaft_winding_gear(mut s: Scene) {
+    let axis = flight.v(57.75, -36.0, 15.18)
+    berg_pipe(mut s, axis.sub(flight.Y.scale(1.94)), axis.add(flight.Y.scale(1.94)), 0.438, BERG_IRON)
+    berg_pipe(mut s, axis.sub(flight.Y.scale(1.13)), axis.add(flight.Y.scale(1.13)), 2.162, RUBBER)
+    for j in -5i64..=5i64 {
+        let c = axis.add(flight.Y.scale(j.to_f32() * 0.205))
+        rod(mut s, c.sub(flight.Y.scale(0.029)), c.add(flight.Y.scale(0.029)), 2.209, BERG_IRON)
+    }
+    for side in [-1.0f32, 1.0] {
+        let cheek = axis.add(flight.Y.scale(side * 1.154))
+        berg_pipe(mut s, cheek.sub(flight.Y.scale(0.062)), cheek.add(flight.Y.scale(0.062)), 2.474, SHAFT_ORANGE)
+        s.solid([57.75, -36.0 + side * 1.58, 14.551], [1.459, 0.504, 1.32], SHAFT_BLUE)
+        let hub = axis.add(flight.Y.scale(side * 1.58))
+        berg_pipe(mut s, hub.sub(flight.Y.scale(0.29)), hub.add(flight.Y.scale(0.29)), 0.842, SHAFT_CHANNEL)
+        let wire = axis.add(flight.v(1.09 * side, 0.31 * side, 0.0))
+        berg_pipe(mut s, wire, flight.v(57.75 + 0.406 * side, -36.0, 11.6), 0.068, ZINC)
+    }
+    s.solid([57.75, -33.34, 14.697], [1.393, 1.65, 1.646], SHAFT_BLUE)
+    for j in 0..6 {
+        s.trim([57.041, -33.34, 14.488 + j.to_f32() * 0.127], [0.048, 1.21, 0.055], BERG_IRON)
+    }
+    s.solid([57.75, -36.0, 11.546], [0.959, 0.483, 0.712], SHAFT_ORANGE)
+    s.trim([57.75, -36.0, 11.636], [0.973, 0.502, 0.136], BERG_IRON)
+}
+
+priv fn shaft_cradle(mut s: Scene) {
+    s.solid([0.0, 0.0, -0.116], [2.77, 3.21, 0.232], SHAFT_CHANNEL)
+    s.trim([0.0, 0.0, 0.009], [2.51, 2.92, 0.024], ZINC)
+    for side in [-1.0f32, 1.0] {
+        let x = side * 1.32
+        let y = side * 1.509
+        s.solid([x, 0.0, 2.611], [0.129, 3.19, 0.202], SHAFT_ORANGE)
+        s.trim([x, 0.0, 0.007], [0.113, 3.18, 0.024], SHAFT_ORANGE)
+        s.solid([0.0, y, 0.357], [2.65, 0.138, 0.724], SHAFT_BLUE)
+        s.solid([0.0, y, 2.611], [2.68, 0.162, 0.212], SHAFT_CHANNEL)
+        s.solid([0.0, y, 1.1], [2.65, 0.076, 0.071], SHAFT_ORANGE)
+        for edge in [-1.0f32, 1.0] {
+            let post = 1.32 * edge
+            s.solid([post, y, 1.32], [0.144, 0.174, 2.64], SHAFT_ORANGE)
+            s.trim([post, y, 0.403], [0.151, 0.182, 0.212], BERG_RUST)
+            berg_pipe(mut s, flight.v(post, y, 2.677), flight.v(0.0, 0.0, 4.27), 0.063, ZINC)
+        }
+    }
+    s.trim([-1.32, 0.0, 2.495], [0.101, 1.127, 0.044], BERG_WARM)
+}
+
+// Handrails stop at the loading lips. A missing section always has a real
+// opening, including in the landing's collision geometry.
+priv fn shaft_guard(mut s: Scene, a: flight.V, b: flight.V, panels: u64) {
+    for k in 0..=panels {
+        let p = a.lerp(b, k.to_f32() / panels.to_f32())
+        berg_pipe(mut s, p, p.add(flight.Z), 0.073, SHAFT_CHANNEL)
+    }
+    for h in [0.49f32, 1.0] {
+        let v = flight.Z.scale(h)
+        berg_pipe(mut s, a.add(v), b.add(v), 0.069, if h < 0.7 { SHAFT_BLUE } else { SHAFT_ORANGE })
+    }
+}
+
+priv fn shaft_landing(mut s: Scene, left: f32, right: f32, front: f32, back: f32, z: f32) {
+    let north = back > front
+    let side: f32 = if north { 1.0 } else { -1.0 }
+    let width = right - left
+    let depth = (back - front).abs()
+    let x = 0.5 * (left + right)
+    let y = 0.5 * (front + back)
+    s.solid([x, y, z - 0.14], [width, depth, 0.28], BERG_CONCRETE)
+    for edge in [front, back] {
+        s.solid([x, edge, z - 0.392], [width, 0.308, 0.557], SHAFT_CHANNEL)
+        s.trim([x, edge, z - 0.324], [width - 0.084, 0.32, 0.218], SHAFT_BLUE)
+    }
+
+    // One bay is left free for loads moving between the floors.
+    for post in [left + 0.36, right - 0.36] {
+        for edge in [front, back] {
+            let inward = if edge == front { side } else { -side }
+            let at = edge + inward * 0.22
+            s.solid([post, at, (z - 0.29) * 0.5], [0.368, 0.396, z - 0.29], SHAFT_BLUE)
+            s.solid([post, at, 0.529], [0.692, 0.722, 1.058], BERG_SLAB)
+            s.trim([post, at, 0.832], [0.697, 0.729, 0.16], SHAFT_ORANGE)
+            let start = flight.v(post, at, z - 1.94)
+            let end = flight.v(post, at + inward * 1.212, z - 0.51)
+            let q = arc(flight.Z, end.sub(start).unit())
+            s.obb(start.add(end).scale(0.5), flight.v(0.18, 0.217, end.sub(start).length()), q, SHAFT_BLUE)
+        }
+        s.solid([post, y, z - 0.491], [0.312, depth, 0.409], SHAFT_CHANNEL)
+    }
+    for station in [0.213f32, 0.764] {
+        let lamp = left + station * width
+        s.solid([lamp, y, z - 0.372], [2.28, 0.34, 0.196], BERG_IRON)
+        s.trim([lamp, y, z - 0.487], [2.119, 0.24, 0.047], if north { BERG_OPAL } else { BERG_WARM })
+    }
+
+    // The paint is worn through where the skid shoes meet the steel angle.
+    let nose = front + side * 0.09
+    s.trim([54.5, nose, z + 0.004], [4.772, 0.326, 0.022], BERG_IRON)
+    s.trim([54.5, nose, z + 0.017], [4.61, 0.171, 0.012], SHAFT_ORANGE)
+    for worn in [53.74f32, 55.59] {
+        s.trim([worn, nose, z + 0.024], [0.232, 0.187, 0.009], ZINC)
+    }
+    shaft_guard(mut s, flight.v(left, front, z), flight.v(52.11, front, z), 4)
+    shaft_guard(mut s, flight.v(56.89, front, z), flight.v(right, front, z), 1)
+    shaft_guard(mut s, flight.v(left, back, z), flight.v(right, back, z), 7)
+    let closed = if north { right } else { left }
+    shaft_guard(mut s, flight.v(closed, front, z), flight.v(closed, back, z), 3)
+    let gate = if north { left } else { right }
+    shaft_guard(mut s, flight.v(gate, front, z), flight.v(gate, y - 1.06 * side, z), 1)
+    shaft_guard(mut s, flight.v(gate, back, z), flight.v(gate, y + 1.06 * side, z), 1)
+}
+
+priv fn shaft_stairs(mut s: Scene) {
+    for k in 0..24 {
+        let x = 37.95 + k.to_f32() * 0.3
+        let z = (k + 1).to_f32() * 0.175
+        s.solid([x, -28.9, z - 0.052], [0.312, 2.08, 0.104], BERG_SLAB)
+        s.trim([x - 0.124, -28.9, z + 0.004], [0.049, 2.03, 0.013], ZINC)
+    }
+    for y in [-29.93f32, -27.87] {
+        let a = flight.v(37.8, y, 0.0)
+        let b = flight.v(45.0, y, 4.2)
+        let q = arc(flight.X, b.sub(a).unit())
+        s.obb(a.add(b).scale(0.5), flight.v(b.sub(a).length(), 0.103, 0.256), q, SHAFT_BLUE)
+        shaft_guard(mut s, a, b, 6)
+    }
+}
+
+// A rubber incline feeds the upper floor. Low enough to dive over from
+// the deck, high enough to bank under from the southern crosscut.
+priv fn shaft_conveyor(mut s: Scene) {
+    let a = flight.v(59.0, -42.6, 8.29)
+    let b = flight.v(67.85, -42.6, 1.66)
+    let q = arc(flight.X, b.sub(a).unit())
+    let length = b.sub(a).length()
+    let middle = a.add(b).scale(0.5)
+    s.obb(middle, flight.v(length, 1.873, 0.312), q, RUBBER)
+    for k in 1..16 {
+        let cleat = a.lerp(b, k.to_f32() / 16.0).add(q.rotate(flight.Z).scale(0.173))
+        s.oriented(cleat, flight.v(0.081, 1.712, 0.074), q, BERG_IRON)
+    }
+    for side in [-1.0f32, 1.0] {
+        let track = middle.add(flight.Y.scale(side))
+        s.obb(track, flight.v(length + 0.29, 0.157, 0.674), q, SHAFT_BLUE)
+        s.oriented(track.add(q.rotate(flight.Z).scale(0.341)), flight.v(length, 0.163, 0.029), q, SHAFT_ORANGE)
+        for station in [0.26f32, 0.963] {
+            let p = a.lerp(b, station)
+            s.solid([p.x, p.y + side, p.z * 0.5], [0.233, 0.249, p.z], SHAFT_CHANNEL)
+            s.solid([p.x, p.y + side, 0.215], [0.595, 0.491, 0.43], BERG_SLAB)
+        }
+    }
+    berg_pipe(mut s, b.sub(flight.Y.scale(1.143)), b.add(flight.Y.scale(1.143)), 0.579, BERG_IRON)
+    berg_pipe(mut s, b.sub(flight.Y.scale(1.491)), b.sub(flight.Y.scale(1.126)), 0.42, SHAFT_ORANGE)
+}
+
+priv fn shaft_tracks(mut s: Scene) {
+    for y in [-36.78f32, -35.22] {
+        s.trim([52.7, y, 0.001], [29.6, 0.254, 0.006], BERG_IRON)
+        s.trim([52.7, y, 0.007], [29.6, 0.079, 0.012], ZINC)
+        s.solid([67.29, y, 0.212], [0.454, 0.291, 0.424], SHAFT_CHANNEL)
+        s.solid([67.043, y, 0.292], [0.084, 0.232, 0.231], RUBBER)
+    }
+}
+
+priv fn shaft_flood(mut s: Scene, lens: flight.V, aim: flight.V, paint: [f32; 4]) {
+    let direction = aim.sub(lens).unit()
+    let q = arc(flight.Z.neg(), direction)
+    let hub = lens.sub(direction.scale(0.218))
+    berg_pipe(mut s, hub, flight.v(hub.x, hub.y, 19.72), 0.14, SHAFT_CHANNEL)
+    s.obb(hub, flight.v(1.34, 0.839, 0.362), q, BERG_IRON)
+    s.oriented(lens, flight.v(1.214, 0.715, 0.085), q, paint)
+}
+
+priv fn shaft_maintenance(mut s: Scene) {
+    // The operator's contactor box is on the outside of the loading post.
+    s.solid([44.98, -31.58, 1.621], [0.408, 0.794, 1.097], SHAFT_CHANNEL)
+    s.trim([44.767, -31.58, 1.621], [0.032, 0.745, 1.051], SHAFT_BLUE)
+    s.trim([44.735, -31.58, 1.863], [0.045, 0.592, 0.174], BERG_IRON)
+    s.trim([44.707, -31.58, 1.863], [0.018, 0.489, 0.073], BERG_WARM)
+    for (y, paint) in [(-31.742f32, BERG_RED), (-31.418, BERG_WHITE)] {
+        berg_pipe(mut s, flight.v(44.746, y, 1.514), flight.v(44.647, y, 1.514), 0.119, paint)
+        berg_pipe(mut s, flight.v(45.074, y, 2.16), flight.v(45.074, y, 3.94), 0.058, ZINC)
+    }
+
+    // Access from the upper landing to the crown walk.
+    for x in [51.426f32, 52.074] {
+        berg_pipe(mut s, flight.v(x, -41.079, 8.5), flight.v(x, -41.079, 14.812), 0.072, SHAFT_ORANGE)
+        berg_pipe(mut s, flight.v(x, -41.079, 13.78), flight.v(x, -40.71, 13.78), 0.083, SHAFT_CHANNEL)
+    }
+    for k in 1..=18 {
+        let z = 8.5 + 0.3 * k.to_f32()
+        berg_pipe(mut s, flight.v(51.426, -41.079, z), flight.v(52.074, -41.079, z), 0.042, ZINC)
+    }
+}
+
+test "Bergrummet allows bidirectional passes through the cradle and between diagonal ties" {
+    let scene = Scene { place: .Bergrummet }
+    berg_shaft(mut scene)
+    let course = flight.Course { boxes: scene.boxes.view_of(), parts: scene.fixtures.view_of() }
+    for (a, b) in [
+        (flight.v(38.0, -36.0, 8.35), flight.v(66.0, -36.0, 8.35)),
+        (flight.v(40.0, -36.0, 4.52), flight.v(68.0, -36.0, 4.52)),
+        (flight.v(54.5, -36.0, 17.25), flight.v(54.5, -36.0, 1.0)),
+        (flight.v(54.5, -48.0, 2.1), flight.v(54.5, -23.0, 2.1)),
+        (flight.v(54.5, -42.1, 10.1), flight.v(54.5, -29.8, 5.5)),
+        (flight.v(43.0, -32.9, 1.75), flight.v(43.0, -24.0, 1.75)),
+        (flight.v(64.0, -48.0, 1.55), flight.v(64.0, -33.0, 1.55)),
+    ] {
+        assert course.clearance(a, b, 0.32) == 1.0
+        assert course.clearance(b, a, 0.32) == 1.0
+    }
+    for (a, b) in [
+        (flight.v(57.75, -36.0, 8.35), flight.v(57.75, -36.0, 5.0)),
+        (flight.v(48.0, -36.0, 8.0), flight.v(50.0, -36.0, 4.0)),
+        (flight.v(54.5, -29.0, 6.0), flight.v(54.5, -29.0, 2.0)),
+        (flight.v(64.0, -42.6, 2.0), flight.v(64.0, -42.6, 7.0)),
+    ] {
+        let t = course.clearance(a, b, 0.11)
+        assert t > 0.0 && t < 1.0
+    }
+}

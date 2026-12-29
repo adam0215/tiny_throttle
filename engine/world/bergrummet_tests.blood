@@ -1,7 +1,7 @@
 namespace world
 
 // Pair every directed edge with its reverse. The only open edges belong
-// to the three ground loops around the perimeter and the two rock piers.
+// to the six ground loops around the perimeter and the five rock piers.
 priv fn verify_rock_topology(r: RockMesh) -> f32 {
     let edge = Vec.with_capacity<u64>(r.faces.len() * 3)
     let ground: u64 = 0
@@ -32,8 +32,8 @@ priv fn verify_rock_topology(r: RockMesh) -> f32 {
         assert a % 2 == 0 && b == a + 1
         if i > 0 { assert edge[i * 2 - 1] < a }
     }
-    // V - E + F = -1 for a surface with three boundary loops.
-    assert 2 * r.points.len() + 2 == r.faces.len() + ground
+    // V - E + F = -4 for a surface with six boundary loops.
+    assert 2 * r.points.len() + 8 == r.faces.len() + ground
     smallest
 }
 
@@ -95,7 +95,67 @@ priv fn verify_rock_relief(r: RockMesh) -> [f32; 2] {
     [shallow, deep]
 }
 
-test "Bergrummet has two connected flight lanes and a sealed shell" {
+// A loop must work in either direction, including the fast approach
+// back through a narrow slot. Sweep a 47 cm envelope along each chord.
+priv fn berg_line(c: flight.Course, a: [f32; 3], b: [f32; 3]) -> bool {
+    let p = flight.V.from_array(a)
+    let q = flight.V.from_array(b)
+    c.clearance(p, q, 0.235) == 1.0 && c.clearance(q, p, 0.235) == 1.0
+}
+
+priv fn check_machine_halls(c: flight.Course) {
+    // All three numbered portals lead to the same acceleration line.
+    assert berg_line(c, [-52.0, 0.0, 2.1], [-52.0, -49.0, 2.1])
+    assert berg_line(c, [52.0, 0.0, 1.55], [52.0, -38.0, 1.55])
+    assert berg_line(c, [-14.5, 0.0, 1.55], [-14.5, -36.0, 1.55])
+    assert berg_line(c, [-68.0, -36.0, 1.55], [68.0, -36.0, 1.55])
+    assert berg_line(c, [-31.0, -36.0, 9.25], [31.0, -36.0, 9.25])
+
+    // Fly over the pipe deck, or take the slalom below it.
+    assert berg_line(c, [-64.0, -60.0, 3.95], [64.0, -60.0, 3.95])
+    assert berg_line(c, [-64.0, -60.0, 1.55], [-64.0, -49.0, 1.55])
+    assert berg_line(c, [64.0, -60.0, 1.55], [64.0, -31.0, 1.55])
+    let low: [[f32; 3]; 10] = [
+        [-64.0, -60.0, 1.55], [-50.0, -61.65, 1.55], [-27.0, -61.65, 1.55],
+        [-16.0, -59.2, 1.55], [-6.0, -59.2, 1.55], [3.0, -60.45, 1.55],
+        [12.0, -58.35, 1.55], [38.0, -58.35, 1.55], [53.0, -60.0, 1.55],
+        [64.0, -60.0, 1.55],
+    ]
+    for i in 1..low.len() { assert berg_line(c, low[i - 1], low[i]) }
+}
+
+priv fn check_dive_lines(c: flight.Course) {
+    // Under the west catwalk, pull up behind it and return over its rail.
+    let loop_line: [[f32; 3]; 5] = [
+        [-52.0, -6.5, 1.9], [-52.0, -19.4, 1.9], [-52.0, -19.4, 5.4],
+        [-52.0, -6.5, 5.4], [-52.0, -6.5, 1.9],
+    ]
+    for i in 1..loop_line.len() { assert berg_line(c, loop_line[i - 1], loop_line[i]) }
+
+    // Dive through the turbine, skim its vanes, then split the manifold.
+    assert berg_line(c, [-52.0, -36.0, 16.0], [-52.0, -36.0, 1.6])
+    assert berg_line(c, [-52.0, -36.0, 11.8], [-52.0, -24.0, 11.8])
+    assert berg_line(c, [-62.0, -36.0, 7.68], [-43.0, -36.0, 7.68])
+    assert berg_line(c, [-64.0, -50.0, 1.9], [-64.0, -24.0, 1.9])
+    for z in [1.8f32, 6.4] { assert berg_line(c, [-41.0, -49.0, z], [-41.0, -24.0, z]) }
+
+    // Above and below the smaller red branch, then down the lift shaft.
+    for z in [1.55f32, 3.57] { assert berg_line(c, [55.08, -7.0, z], [55.08, -18.0, z]) }
+    assert berg_line(c, [54.5, -36.0, 17.25], [54.5, -36.0, 1.0])
+    assert berg_line(c, [54.5, -49.0, 2.1], [54.5, -23.0, 2.1])
+
+    // Guard against accidentally turning the entire obstacle into trim.
+    for (a, b) in [
+        (flight.v(-52.0, -36.0, 6.6), flight.v(-57.0, -36.0, 6.6)),
+        (flight.v(-52.0, -12.5, 2.0), flight.v(-52.0, -12.5, 5.0)),
+        (flight.v(52.0, -12.5, 1.55), flight.v(55.0, -12.5, 1.55)),
+    ] {
+        let t = c.clearance(a, b, 0.11)
+        assert t > 0.0 && t < 1.0
+    }
+}
+
+test "Bergrummet keeps the galleries, machine halls and dive lines open inside a sealed shell" {
     provide { std.sys.Host } {
         let scene = Place.Bergrummet.scene()?
         let site = scene.site()?
@@ -117,7 +177,7 @@ test "Bergrummet has two connected flight lanes and a sealed shell" {
         verify_views(.Bergrummet, g.plan)?
         site.with_course() { c =>
             let r: f32 = 0.235
-            for z in [1.0f32, 2.5] {
+            for z in [0.52f32, 1.0, 1.65, 2.5, 2.8] {
                 assert c.clearance(flight.v(-95.0, 0.0, z), flight.v(95.0, 0.0, z), r) == 1.0
                 assert c.clearance(flight.v(-73.0, 24.0, z), flight.v(73.0, 24.0, z), r) == 1.0
                 for x in [-72.0f32, 0.0, 72.0] {
@@ -125,7 +185,10 @@ test "Bergrummet has two connected flight lanes and a sealed shell" {
                 }
             }
 
-            // Crosscuts are the only way between the long galleries.
+            check_machine_halls(c)
+            check_dive_lines(c)
+
+            // Between the openings, rock and concrete still close both sides.
             for x in [-58.0f32, 58.0] {
                 let p = flight.v(x, 0.0, 2.5)
                 assert c.clearance(p, flight.v(x, 24.0, 2.5), r) < 0.20
@@ -144,6 +207,9 @@ test "Bergrummet has two connected flight lanes and a sealed shell" {
             assert c.clearance(flight.v(5.0, -8.0, 6.05), flight.v(5.0, -11.0, 6.05), r) < 0.7
             assert c.clearance(flight.v(8.0, 0.0, 4.0), flight.v(8.0, 0.0, 9.0), r) < 0.8
             assert c.clearance(flight.v(4.0, 0.0, 4.0), flight.v(4.0, 0.0, 9.0), r) == 1.0
+            for shot in Place.Bergrummet.gallery() {
+                assert c.clearance(shot.eye, shot.eye, 0.075) == 1.0
+            }
             for p in Place.Bergrummet.probes() {
                 let at = flight.v(p[0], p[1], p[2])
                 assert c.clearance(at, at, r) == 1.0

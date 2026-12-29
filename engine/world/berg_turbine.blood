@@ -1,0 +1,225 @@
+namespace world
+
+// The runner has been lifted out of unit 04. The guide vanes and the four
+// bearing stools remain, with room for a service truck under the casing.
+priv fn berg_turbine(mut s: Scene) {
+    let center = xyz(-52.0, -36.0, 0.0)
+    for i in 0..24 {
+        let angle = i.to_f32() * (std.f32.HALF_PI / 6.0)
+        s.group(flight.V {}, center, angle) { bay => turbine_sector(mut bay, i) }
+    }
+    turbine_return(mut s)
+    turbine_rail(mut s)
+    turbine_lamp(mut s, xyz(-60.0, -29.0, 16.9), xyz(-52.0, -36.0, 3.8), BERG_OPAL)
+    turbine_lamp(mut s, xyz(-43.0, -41.5, 16.9), xyz(-52.0, -36.0, 4.0), BERG_WARM)
+}
+
+// +X points out from the shaft. Size the three polygonal courses at the
+// outer edge of each casting. The small step at alternate joints keeps
+// the horizontal faces from competing where the inner corners overlap.
+priv fn turbine_sector(mut s: Scene, i: u64) {
+    let offset: f32 = if i % 2 == 0 { 0.0 } else { 0.008 }
+    let enamel = tint(BERG_GREEN, 1.02 + 0.033 * (i * 5 % 7).to_f32())
+    s.solid([4.29, 0.0, 4.52 + offset], [1.94, 1.396, 0.54], BERG_IRON)
+    s.solid([4.17, 0.0, 5.86 + offset], [1.42, 1.294, 2.26], enamel)
+    s.solid([4.18, 0.0, 8.60 + offset], [1.84, 1.353, 0.48], enamel)
+
+    // Recessed wear strips break at the lifting seams. Bare machined lands
+    // show where the cover was pried up and the nuts spun off the studs.
+    let wear = if i % 6 == 3 { ZINC } else { tint(BERG_AMBER, 0.87) }
+    s.trim([3.47, 0.0, 8.844 + offset], [0.261, 0.831, 0.015], wear)
+    s.trim([3.455, 0.0, 6.821], [0.023, 0.88, 0.166], BERG_IRON)
+    s.trim([5.257, 0.0, 4.589], [0.028, 1.32, 0.119], wear)
+    s.hex(xyz(4.805, 0.0, 8.86 + offset), xyz(0.192, 0.192, 0.085), flight.Q {}, BERG_IRON)
+
+    if i % 2 == 1 {
+        // With the rotor gone, the opposing slots line up across the bore.
+        let blade = turn_z(0.32)
+        let at = xyz(4.161, 0.0, 7.68)
+        s.obb(at, xyz(1.63, 0.249, 1.436), blade, tint(ZINC, 0.76))
+        s.oriented(at.add(blade.rotate(flight.X).scale(0.815)), xyz(0.017, 0.233, 1.33), blade, wear)
+        s.pillar(xyz(4.16, 0.0, 8.853), xyz(0.417, 0.417, 0.114), flight.Q {}, BERG_IRON)
+        s.obb(xyz(5.017, 0.0, 5.722), xyz(0.40, 0.217, 2.075), turn_y(-0.15), enamel)
+    } else if i % 12 == 0 {
+        s.trim([4.89, 0.0, 5.88], [0.041, 1.14, 1.04], BERG_IRON)
+        berg_number(mut s, xyz(4.919, 0.0, 5.88), flight.Y, 0.689, 4)
+    } else if i % 12 == 6 {
+        // A broad diffuser throws a pool of warm light across the floor.
+        s.solid([4.4, 0.0, 4.235], [0.627, 1.226, 0.09], ZINC)
+        s.solid([4.4, 0.0, 4.16], [0.546, 1.09, 0.068], BERG_WARM)
+    } else {
+        // Access hatches on the lower casing are dogged shut.
+        let q = turn_y(std.f32.HALF_PI)
+        s.pillar(xyz(4.934, 0.0, 5.866), xyz(0.882, 0.882, 0.128), q, BERG_IRON)
+        s.cylinder(xyz(5.0, 0.0, 5.866), xyz(0.705, 0.705, 0.034), q, BERG_GREEN)
+        s.trim([5.034, 0.0, 5.866], [0.047, 0.448, 0.077], ZINC)
+    }
+    if i % 6 == 3 { turbine_stool(mut s) }
+}
+
+priv fn turbine_stool(mut s: Scene) {
+    s.solid([5.39, 0.0, 0.266], [2.614, 2.46, 0.532], BERG_SLAB)
+    s.solid([5.39, 0.0, 0.633], [2.163, 2.032, 0.203], BERG_IRON)
+    s.obb(xyz(5.0, 0.0, 2.26), xyz(1.364, 1.441, 3.308), turn_y(-0.246), BERG_CONCRETE)
+    s.solid([4.583, 0.0, 4.01], [1.847, 2.078, 0.52], BERG_GREEN)
+    s.trim([5.506, 0.0, 4.061], [0.032, 1.847, 0.196], BERG_AMBER)
+    for side in BOTH {
+        s.obb(xyz(5.0, side * 0.734, 2.26), xyz(1.609, 0.117, 3.369), turn_y(-0.246), BERG_IRON)
+        for x in [4.611f32, 6.169] {
+            s.hex(xyz(x, side * 0.895, 0.759), xyz(0.158, 0.158, 0.092), flight.Q {}, ZINC)
+        }
+    }
+    berg_pipe(mut s, xyz(6.383, 0.248, 0.5), xyz(5.475, 0.248, 3.91), 0.172, BERG_RUST)
+}
+
+// Insulated return and its much smaller drain bypass. The header has a
+// 1.75 m bend radius. Extend the cuts by one mitre so no daylight shows
+// through the back of an elbow when viewed from the south passage.
+priv fn turbine_return(mut s: Scene) {
+    let jacket = tint(BERG_GREEN, 1.29)
+    let riser: [(f32, f32, f32, [f32; 4]); 7] = [
+        (0.32, 2.48, 0.64, BERG_CONCRETE),
+        (0.731, 2.134, 0.208, BERG_IRON),
+        (4.72, 1.352, 7.98, jacket),
+        (2.37, 1.587, 0.199, BERG_IRON),
+        (2.37, 1.602, 0.062, BERG_RUST),
+        (7.5, 1.587, 0.199, BERG_IRON),
+        (7.5, 1.602, 0.062, BERG_AMBER),
+    ]
+    for side in BOTH {
+        let x = -41.0 + side * 3.75
+        for (z, diameter, height, paint) in riser {
+            s.pillar(xyz(x, -46.0, z), xyz(diameter, diameter, height), flight.Q {}, paint)
+        }
+        for i in 0..8 {
+            let q = turn_z(i.to_f32() * (std.f32.PI * 0.25))
+            let at = xyz(x, -46.0, 0.866).add(q.rotate(flight.X).scale(0.917))
+            s.hex(at, xyz(0.112, 0.112, 0.093), q, ZINC)
+        }
+
+        let a = xyz(x, -46.0, 8.65)
+        for i in 1..=4 {
+            let (sn, cs) = workers.survey_pair(i.to_f32() * (std.f32.HALF_PI / 4.0))
+            let b = xyz(-41.0 + side * (2.0 + cs * 1.75), -46.0, 8.65 + sn * 1.75)
+            let margin = b.sub(a).unit().scale(0.137)
+            berg_pipe(mut s, a.sub(margin), b.add(margin), 1.355, jacket)
+            a = b
+        }
+        let flange = xyz(-41.0 + side * 1.432, -46.0, 10.4)
+        let end = flight.X.scale(0.102)
+        berg_pipe(mut s, flange.sub(end), flange.add(end), 1.573, BERG_IRON)
+    }
+
+    let mains: [(f32, f32, f32, [f32; 4]); 2] = [
+        (10.4, 2.155, 1.352, jacket), (3.81, 3.75, 0.611, BERG_RUST),
+    ]
+    for (z, span, diameter, paint) in mains {
+        berg_pipe(mut s, xyz(-41.0 - span, -46.0, z), xyz(-41.0 + span, -46.0, z), diameter, paint)
+    }
+    for x in [-42.88f32, -39.12] {
+        let flange = xyz(x, -46.0, 3.81)
+        let collar = flight.X.scale(0.092)
+        let band = flight.X.scale(0.035)
+        berg_pipe(mut s, flange.sub(collar), flange.add(collar), 0.872, BERG_IRON)
+        berg_pipe(mut s, flange.sub(band), flange.add(band), 0.884, BERG_AMBER)
+    }
+
+    // The branch takes the pressure line diagonally across the gap to the
+    // casting, above the south-east stool. Isolate it at the nearest riser.
+    let a = xyz(-48.89, -39.11, 5.84)
+    let b = xyz(-44.75, -46.0, 5.84)
+    let end = b.sub(a).unit().scale(0.122)
+    berg_pipe(mut s, a, b, 0.95, BERG_GREEN)
+    for t in [0.196f32, 0.665, 0.785] {
+        let at = a.lerp(b, t)
+        berg_pipe(mut s, at.sub(end), at.add(end), 1.245, BERG_IRON)
+    }
+    let spindle = a.lerp(b, 0.725)
+    berg_pipe(mut s, spindle, xyz(spindle.x, spindle.y, 6.97), 0.16, ZINC)
+    s.pillar(xyz(spindle.x, spindle.y, 6.968), xyz(0.65, 0.65, 0.417), flight.Q {}, BERG_RED)
+    s.trim([spindle.x, spindle.y, 7.182], [0.496, 0.106, 0.028], BERG_WHITE)
+}
+
+// The chain hoist is parked over the north maintenance aisle. Keep the
+// underside of the beam free all the way back to the eastern passage.
+priv fn turbine_rail(mut s: Scene) {
+    let y: f32 = -26.68
+    s.solid([-52.0, y, 13.42], [40.91, 0.187, 1.074], BERG_GREEN)
+    for z in [12.87f32, 13.97] {
+        s.solid([-52.0, y, z], [40.91, 0.65, 0.113], BERG_IRON)
+    }
+    for x in [-68.0f32, -57.0, -46.0, -35.0] {
+        s.solid([x, y, 14.074], [0.644, 1.071, 0.202], BERG_GREEN)
+        for side in BOTH {
+            let foot = xyz(x, y + side * 0.362, 14.14)
+            berg_pipe(mut s, foot, xyz(x, y + side * 1.79, 19.86), 0.232, BERG_IRON)
+        }
+    }
+
+    let x: f32 = -60.86
+    s.solid([x, y, 12.498], [2.695, 1.193, 0.735], BERG_GREEN)
+    for side in BOTH {
+        s.solid([x, y + side * 0.55, 13.108], [1.961, 0.273, 0.82], BERG_AMBER)
+        for dx in [-0.672f32, 0.672] {
+            let hub = xyz(x + dx, y + side * 0.536, 13.227)
+            let end = flight.Y.scale(0.183)
+            berg_pipe(mut s, hub.sub(end), hub.add(end), 0.383, BERG_IRON)
+        }
+        let line = x + side * 0.286
+        berg_pipe(mut s, xyz(line, y, 9.64), xyz(line, y, 12.241), 0.072, ZINC)
+    }
+    s.solid([x, y, 9.716], [0.901, 0.409, 0.835], BERG_AMBER)
+    berg_pipe(mut s, xyz(x, y - 0.25, 9.716), xyz(x, y + 0.25, 9.716), 0.476, BERG_IRON)
+    let a = xyz(x, y, 9.4)
+    let hook: [(f32, f32); 5] = [
+        (0.0, 8.937), (-0.334, 8.54), (-0.231, 8.244), (0.117, 8.13), (0.435, 8.461),
+    ]
+    for (dx, z) in hook {
+        let b = xyz(x + dx, y, z)
+        let margin = b.sub(a).unit().scale(0.072)
+        berg_pipe(mut s, a.sub(margin), b.add(margin), 0.223, BERG_IRON)
+        a = b
+    }
+}
+
+priv fn turbine_lamp(mut s: Scene, lens: flight.V, target: flight.V, lamp: [f32; 4]) {
+    let axis = lens.sub(target).unit()
+    let q = arc(flight.Z, axis)
+    let back = lens.add(axis.scale(0.538))
+    berg_pipe(mut s, back, xyz(back.x, back.y, 19.86), 0.145, BERG_IRON)
+    s.pillar(back, xyz(0.644, 0.644, 0.354), q, BERG_GREEN)
+    s.pillar(lens.add(axis.scale(0.228)), xyz(1.132, 1.132, 0.427), q, BERG_IRON)
+    s.pillar(lens, xyz(0.986, 0.986, 0.043), q, lamp)
+    for dx in [-0.24f32, 0.24] {
+        s.oriented(lens.add(q.rotate(xyz(dx, 0.0, -0.035))), xyz(0.039, 0.879, 0.043), q, BERG_IRON)
+    }
+}
+
+test "Bergrummet turbine loops clear the casing, bore, rail and drain in both directions" {
+    let scene = Scene { place: .Bergrummet }
+    berg_turbine(mut scene)
+    let course = flight.Course { boxes: scene.boxes.view_of(), parts: scene.fixtures.view_of() }
+    // Swing around the whole casing or dive through just one half. The
+    // narrow drain and high monorail give two perpendicular rotations.
+    let loops: [(flight.V, flight.V, f32); 4] = [
+        (xyz(-52.0, -36.0, 7.7), flight.X.scale(8.4), 6.0),
+        (xyz(-57.1, -36.0, 6.9), flight.X.scale(5.25), 5.25),
+        (xyz(-41.0, -46.0, 3.81), flight.Y.scale(2.75), 2.75),
+        (xyz(-52.0, -26.68, 13.45), flight.Y.scale(3.6), 3.6),
+    ]
+    for (center, reach, rise) in loops {
+        let a = center.sub(flight.Z.scale(rise))
+        for i in 1..=48 {
+            let (sn, cs) = (i.to_f32() * (std.f32.TAU / 48.0)).sin_cos()
+            let b = center.add(reach.scale(sn)).sub(flight.Z.scale(rise * cs))
+            assert course.clearance(a, b, 0.32) == 1.0
+            assert course.clearance(b, a, 0.32) == 1.0
+            a = b
+        }
+    }
+
+    for p in [xyz(-56.0, -36.0, 8.6), xyz(-41.0, -46.0, 3.81), xyz(-52.0, -26.68, 13.42)] {
+        let hit = course.clearance(p.add(flight.Z.scale(1.5)), p, 0.11)
+        assert hit > 0.0 && hit < 1.0
+    }
+}

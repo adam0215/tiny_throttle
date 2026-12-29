@@ -2,6 +2,8 @@ namespace world
 
 priv fn tunnel_rib(mut s: Scene, x: f32) {
     for side in [-1.0f32, 1.0] {
+        // On the south side, the two portal jambs take over these ribs.
+        if side < 0.0 && (x.abs() == 48.0 || x.abs() == 56.0) { continue }
         s.solid([x, side * 3.92, 3.34], [0.26, 0.53, 6.68], BERG_SLAB)
         s.solid([x, side * 3.66, 3.18], [0.37, 0.093, 6.36], BERG_IRON)
         let q = turn_x(-side * (std.f32.PI * 0.25))
@@ -18,7 +20,7 @@ priv fn berg_number(mut s: Scene, center: flight.V, right: flight.V, h: f32, dig
         (0.0, 0.5), (0.3, 0.25), (0.3, -0.25), (0.0, -0.5),
         (-0.3, -0.25), (-0.3, 0.25), (0.0, 0.0),
     ]
-    let masks: [u32; 4] = [63, 6, 91, 79]
+    let masks: [u32; 7] = [63, 6, 91, 79, 102, 109, 125]
     for (offset, mask) in [(-0.385f32, masks[0]), (0.385, masks[digit])] {
         let c = center.add(right.scale(offset * h))
         for i in 0..segments.len() {
@@ -203,5 +205,6 @@ priv fn pressure_gates(mut s: Scene) {
     for (x, paint) in [(-72.0f32, BERG_AMBER), (0.0, BERG_GREEN), (72.0, BERG_RED)] {
         crosscut(mut s, x, paint)
     }
+    haulage_portals(mut s)
     berg_lanes(mut s)
 }
