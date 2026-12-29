@@ -1,10 +1,13 @@
 //! Studio's local control socket and model compiler. Neither runs on the render thread.
+mod files;
+pub use files::{Notice, SceneFiles, SceneJob};
+
 use std::{
     fs,
     io::{self, Read, Write},
     net::Shutdown,
     os::unix::{
-        fs::{FileTypeExt, PermissionsExt},
+        fs::{FileTypeExt, OpenOptionsExt, PermissionsExt},
         net::{UnixListener, UnixStream},
     },
     path::Path,
@@ -32,14 +35,31 @@ fn read_edit(input: impl Read) -> io::Result<String> {
     Ok(text)
 }
 
-fn read_script(path: &str) -> io::Result<String> {
-    let text = read_edit(fs::File::open(path)?)?;
+fn read_script(path: &Path) -> io::Result<String> {
+    let file = fs::File::options()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
+        .open(path)?;
+    let before = file.metadata()?;
+    if !before.is_file() || before.len() > MAX_EDIT_BYTES as u64 {
+        return Err(io::Error::other(
+            "Expected a regular Studio script of at most 64 KiB",
+        ));
+    }
+    let text = read_edit(&file)?;
+    let after = file.metadata()?;
+    if before.len() != text.len() as u64
+        || before.len() != after.len()
+        || before.modified()? != after.modified()?
+    {
+        return Err(io::Error::other("Studio script changed while reading"));
+    }
     // Files are data edits, never socket instructions like capture or quit.
     Ok(format!("apply {text}"))
 }
 
 pub fn saved_scene() -> io::Result<String> {
-    read_script(SCENE)
+    read_script(Path::new(SCENE))
 }
 
 pub fn export(bytes: &[u8]) -> io::Result<()> {
@@ -155,13 +175,6 @@ fn modified(path: &Path) -> Option<SystemTime> {
     }
 }
 
-pub fn file_action(save: bool) {
-    thread::spawn(move || match send(if save { "save" } else { "load" }) {
-        Ok(reply) => eprintln!("{reply}"),
-        Err(error) => eprintln!("Studio scene: {error}"),
-    });
-}
-
 fn shader_revision(names: &[&str]) -> Vec<Option<SystemTime>> {
     names
         .iter()
@@ -202,20 +215,6 @@ fn serve(mut stream: UnixStream, tx: &Sender<Request>, shaders: &[&str]) -> io::
         "reload" => Source::Model.compile(tx),
         "scenery" => Source::Scenery.compile(tx),
         "shaders" => reload_shader(tx, shaders),
-        "save" => dispatch(tx, Action::Command("export".into())).and_then(|text| {
-            if text.len() > MAX_EDIT_BYTES {
-                return Err("Studio edit exceeds 64 KiB".into());
-            }
-            crate::atomic_file::replace(Path::new(SCENE), |file| {
-                file.write_all(text.as_bytes())?;
-                file.sync_all()
-            })
-            .map_err(|e| e.to_string())?;
-            Ok(SCENE.into())
-        }),
-        "load" => saved_scene()
-            .map_err(|e| e.to_string())
-            .and_then(|text| dispatch(tx, Action::Command(text))),
         _ => dispatch(tx, Action::Command(command)),
     };
     match result {
@@ -224,7 +223,17 @@ fn serve(mut stream: UnixStream, tx: &Sender<Request>, shaders: &[&str]) -> io::
     }
 }
 
-pub fn start(shaders: &'static [&'static str]) -> io::Result<Receiver<Request>> {
+pub struct Studio {
+    // Drop the receiver first to release any load awaiting a preview reply
+    // before the file worker drains pending writes and joins.
+    pub requests: Receiver<Request>,
+    pub files: SceneFiles,
+}
+
+pub fn start(
+    shaders: &'static [&'static str],
+    validate: fn(&str) -> Result<(), String>,
+) -> io::Result<Studio> {
     fs::create_dir_all("target")?;
     let socket = Path::new(SOCKET);
     if fs::symlink_metadata(socket).is_ok_and(|m| m.file_type().is_socket())
@@ -235,6 +244,7 @@ pub fn start(shaders: &'static [&'static str]) -> io::Result<Receiver<Request>> 
     let listener = UnixListener::bind(socket)?;
     fs::set_permissions(socket, fs::Permissions::from_mode(0o600))?;
     let (tx, rx) = mpsc::channel();
+    let files = SceneFiles::start(tx.clone(), validate)?;
     let watch = tx.clone();
     thread::spawn(move || {
         let mut sources = [Source::Model, Source::Scenery].map(|s| (s, s.modified()));
@@ -249,7 +259,7 @@ pub fn start(shaders: &'static [&'static str]) -> io::Result<Receiver<Request>> 
                 if edit.is_some() {
                     thread::sleep(Duration::from_millis(120));
                     if edit_time() == edit
-                        && let Err(error) = read_script(EDIT)
+                        && let Err(error) = read_script(Path::new(EDIT))
                             .map_err(|e| e.to_string())
                             .and_then(|text| dispatch(&watch, Action::Command(text)))
                     {
@@ -291,12 +301,33 @@ pub fn start(shaders: &'static [&'static str]) -> io::Result<Receiver<Request>> 
             }
         }
     });
-    Ok(rx)
+    Ok(Studio {
+        requests: rx,
+        files,
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_script_must_be_a_regular_file_in_the_checkout() -> io::Result<()> {
+        let root = std::env::temp_dir().join(format!("frottle-script-{}", std::process::id()));
+        fs::create_dir(&root)?;
+        let file = root.join("edit");
+        let link = root.join("redirect");
+        fs::write(&file, "reset")?;
+        std::os::unix::fs::symlink(&file, &link)?;
+        let linked = read_script(&link);
+        let ordinary = read_script(&file);
+        let directory = read_script(&root);
+        fs::remove_dir_all(&root)?;
+        assert!(linked.is_err());
+        assert!(directory.is_err());
+        assert_eq!(ordinary?, "apply reset");
+        Ok(())
+    }
 
     #[test]
     fn long_edits_are_read_in_full_or_rejected() -> io::Result<()> {

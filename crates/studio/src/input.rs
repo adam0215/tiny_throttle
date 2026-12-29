@@ -12,20 +12,43 @@ use sdl3::{
 enum Drag {
     Orbit,
     Pan,
-    Slider(Control),
+    Slider { control: Control, remembered: bool },
 }
 
 #[derive(Default)]
 pub(crate) struct Input {
     pub panel: Panel,
+    pub file: Option<frottle_workers::studio::SceneJob>,
     drag: Option<Drag>,
     motion: [bool; 7],
 }
 
 impl Input {
+    pub(crate) fn release(&mut self) {
+        self.motion.fill(false);
+        self.drag = None;
+        self.panel.hover = None;
+        self.panel.notice = None;
+    }
+
     pub(crate) fn placing(&self) -> bool {
         (self.panel.preview.workspace == Workspace::World || self.panel.preview.editing_probes)
-            && matches!(self.drag, Some(Drag::Slider(_)))
+            && matches!(self.drag, Some(Drag::Slider { .. }))
+    }
+
+    fn adjust(p: &mut Preview, control: Control, x: f32, mut remembered: bool) -> Drag {
+        let before = (!remembered && p.workspace == Workspace::World).then_some(p.placement);
+        let _ = control.apply(p, x);
+        if let Some(previous) = before
+            && previous != p.placement
+        {
+            p.history.remember(&previous);
+            remembered = true;
+        }
+        Drag::Slider {
+            control,
+            remembered,
+        }
     }
 
     pub(crate) fn travel(&mut self, dt: f32) {
@@ -157,9 +180,7 @@ impl Input {
                 win_event: WindowEvent::FocusLost,
                 ..
             } => {
-                self.motion.fill(false);
-                self.drag = None;
-                self.panel.hover = None;
+                self.release();
             }
             Event::Window {
                 win_event: WindowEvent::MouseLeave,
@@ -172,6 +193,8 @@ impl Input {
                 clicks,
                 ..
             } => {
+                self.drag = None;
+                self.panel.notice = None;
                 if x < left {
                     p.stop_tour();
                     if clicks == 2 {
@@ -185,12 +208,10 @@ impl Input {
                         self.drag = Some(Drag::Orbit);
                     }
                 } else if let Some(control) = hover {
-                    if p.workspace == Workspace::World && matches!(control, Control::Adjust(_)) {
-                        p.history.remember(&p.placement);
-                    }
-                    control.apply(p, x - left);
                     if matches!(control, Control::Adjust(_)) {
-                        self.drag = Some(Drag::Slider(control));
+                        self.drag = Some(Self::adjust(p, control, x - left, false));
+                    } else {
+                        self.file = control.apply(p, x - left);
                     }
                 }
             }
@@ -223,7 +244,12 @@ impl Input {
                         };
                         p.camera.move_local(-xrel * speed, 0., yrel * speed);
                     }
-                    Some(Drag::Slider(control)) => control.apply(p, x - left),
+                    Some(Drag::Slider {
+                        control,
+                        remembered,
+                    }) => {
+                        self.drag = Some(Self::adjust(p, control, x - left, remembered));
+                    }
                     None => (),
                 }
             }
@@ -235,21 +261,33 @@ impl Input {
                 keycode: Some(k),
                 repeat: false,
                 ..
-            } => match k {
-                Keycode::F if p.subject() == Subject::World => Control::Fly.apply(p, 0.),
-                Keycode::M if p.subject() == Subject::World => p.next_world(),
-                Keycode::L if p.subject() == Subject::World => Control::Launch.apply(p, 0.),
-                Keycode::T if p.subject() == Subject::World => p.play(!p.playing),
-                Keycode::P => p.profile = !p.profile,
-                Keycode::Tab => p.compare(),
-                Keycode::R | Keycode::_1 => p.preset(Angle::ThreeQuarter),
-                Keycode::_2 => p.preset(Angle::Front),
-                Keycode::_3 => p.preset(Angle::Side),
-                Keycode::_4 => p.preset(Angle::Top),
-                Keycode::B => p.blueprint = !p.blueprint,
-                Keycode::Backspace => p.reset(),
-                _ => (),
-            },
+            } => {
+                if matches!(k, Keycode::Backspace | Keycode::Tab)
+                    || (k == Keycode::M && p.subject() == Subject::World)
+                {
+                    self.drag = None;
+                    self.panel.hover = None;
+                }
+                match k {
+                    Keycode::F if p.subject() == Subject::World => {
+                        self.file = Control::Fly.apply(p, 0.);
+                    }
+                    Keycode::M if p.subject() == Subject::World => p.next_world(),
+                    Keycode::L if p.subject() == Subject::World => {
+                        self.file = Control::Launch.apply(p, 0.);
+                    }
+                    Keycode::T if p.subject() == Subject::World => p.play(!p.playing),
+                    Keycode::P => p.profile = !p.profile,
+                    Keycode::Tab => p.compare(),
+                    Keycode::R | Keycode::_1 => p.preset(Angle::ThreeQuarter),
+                    Keycode::_2 => p.preset(Angle::Front),
+                    Keycode::_3 => p.preset(Angle::Side),
+                    Keycode::_4 => p.preset(Angle::Top),
+                    Keycode::B => p.blueprint = !p.blueprint,
+                    Keycode::Backspace => p.reset(),
+                    _ => (),
+                }
+            }
             _ => (),
         }
         true
@@ -284,6 +322,50 @@ mod tests {
             xrel: -30.,
             yrel: 20.,
         }
+    }
+
+    #[test]
+    fn a_stationary_thumb_leaves_undo_alone_until_the_drag_moves() -> Result<(), String> {
+        let mut input = Input::default();
+        let size = (1180, 720);
+        input
+            .panel
+            .preview
+            .command("workspace world; place Gate 0 0")?;
+        let before = input.panel.preview;
+        // The middle of the X slider is zero in every location.
+        input.event(down(1012., 284.), size);
+        assert_eq!(input.panel.preview.placement, before.placement);
+        assert_eq!(input.panel.preview.history, before.history);
+        input.event(motion(1080.), size);
+        input.event(motion(1100.), size);
+        assert_ne!(input.panel.preview.placement, before.placement);
+        input.panel.preview.command("undo")?;
+        assert_eq!(input.panel.preview.placement, before.placement);
+        assert_eq!(input.panel.preview.history, before.history);
+        Ok(())
+    }
+
+    #[test]
+    fn panel_save_captures_the_clicked_draft_and_load_requests_the_file() -> Result<(), String> {
+        use frottle_workers::studio::SceneJob;
+        let mut input = Input::default();
+        let size = (1180, 720);
+        input
+            .panel
+            .preview
+            .command("world varvet; place Gate 3 2")?;
+        let saved = input.panel.preview.export();
+        input.event(down(1012., 608.), size);
+        input.panel.preview.command("world koket")?;
+        let Some(SceneJob::Save(text)) = input.file.take() else {
+            return Err("Missing save request".into());
+        };
+        assert_eq!(text, saved);
+        Preview::default().command(&text)?;
+        input.event(down(1112., 608.), size);
+        assert!(matches!(input.file, Some(SceneJob::Load)));
+        Ok(())
     }
 
     #[test]

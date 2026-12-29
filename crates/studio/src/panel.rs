@@ -3,6 +3,7 @@ use crate::{
     inspector::Readout,
     preview::{Angle, Bake, DEBUG, MATERIALS, Preview, Slider, Subject, TONES, Workspace, label},
 };
+use frottle_workers::studio::{Notice, SceneJob};
 use rune::{Color, Cx, El, Family, el, row, text};
 use tiny_throttle::world::editor;
 
@@ -64,6 +65,7 @@ pub(crate) struct Panel {
     pub preview: Preview,
     pub hover: Option<Control>,
     pub readout: Readout,
+    pub notice: Option<Notice>,
 }
 
 // Keep a full-size hit target for every choice. Library modules live on
@@ -99,6 +101,7 @@ impl Panel {
         let (a, b) = (self.preview, other.preview);
         self.hover == other.hover
             && self.readout == other.readout
+            && self.notice == other.notice
             && a.workspace == b.workspace
             && a.sample == b.sample
             && a.settings == b.settings
@@ -268,7 +271,7 @@ impl Panel {
 }
 
 impl Control {
-    pub(crate) fn apply(self, p: &mut Preview, x: f32) {
+    pub(crate) fn apply(self, p: &mut Preview, x: f32) -> Option<SceneJob> {
         match self {
             Tab(w) => p.switch(w, p.sample),
             View(angle) => p.preset(angle),
@@ -308,7 +311,8 @@ impl Control {
                 p.stop_tour();
                 p.camera.free = !p.camera.free;
             }
-            SaveScene | LoadScene => frottle_workers::studio::file_action(self == SaveScene),
+            SaveScene => return Some(SceneJob::Save(p.export())),
+            LoadScene => return Some(SceneJob::Load),
             Palette => {
                 p.palette_open = !p.palette_open;
                 p.palette_page = palette_page(p.placement.palette);
@@ -364,6 +368,7 @@ impl Control {
                 }
             }
         }
+        None
     }
 
     fn caption(self, p: &Preview) -> &'static str {
@@ -694,6 +699,14 @@ pub(crate) fn layout(s: &Panel, _: &mut Cx<Panel>) -> El {
     }
     let status = if r.shader_error {
         "WGSL error    ·    Previous shaders active".into()
+    } else if let Some(notice) = s.notice {
+        match notice {
+            Notice::Saved => "Scene saved",
+            Notice::Loaded => "Scene loaded",
+            Notice::SaveError => "Could not save this scene",
+            Notice::LoadError => "Could not load this scene",
+        }
+        .into()
     } else if r.placing {
         "Release to rebuild shadows".into()
     } else if p.profile && r.samples > 0 {
@@ -714,7 +727,12 @@ pub(crate) fn layout(s: &Panel, _: &mut Cx<Panel>) -> El {
             r.bake.elapsed_ms, r.bake.hits, r.bake.stages
         )
     };
-    let cost = if p.profile && r.samples > 0 && (r.frame_p95 > 1000. / 70. || r.fps < 70.) {
+    let cost = if matches!(s.notice, Some(Notice::SaveError | Notice::LoadError))
+        || (s.notice.is_none()
+            && p.profile
+            && r.samples > 0
+            && (r.frame_p95 > 1000. / 70. || r.fps < 70.))
+    {
         Color::srgb(0xff9a5c)
     } else {
         muted

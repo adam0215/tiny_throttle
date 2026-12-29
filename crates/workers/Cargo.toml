@@ -10,7 +10,7 @@ workspace = true
 
 [features]
 lighting = ["dep:libc", "dep:rayon", "dep:xxhash-rust", "dep:zstd"]
-studio = ["dep:png", "dep:gltf"]
+studio = ["dep:png", "dep:gltf", "dep:libc"]
 native = [
     "lighting",
     "dep:flate2", "dep:ogg", "dep:opus", "dep:rusqlite", "dep:serde", "dep:serde_json",

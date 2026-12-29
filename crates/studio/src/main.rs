@@ -6,7 +6,7 @@ mod panel;
 mod preview;
 mod rehearsal;
 
-use frottle_workers::studio::{self, Action};
+use frottle_workers::studio::{self, Action, SceneJob};
 use input::Input;
 use layer::Layer;
 use preview::HELP;
@@ -28,7 +28,9 @@ fn main() -> Result<(), Error> {
 }
 
 fn run() -> Result<(), Error> {
-    let requests = studio::start(tiny_throttle::world::SHADERS)?;
+    let studio = studio::start(tiny_throttle::world::SHADERS, |script| {
+        preview::Preview::default().command(script)
+    })?;
     let sdl = sdl3::init()?;
     let video = sdl.video()?;
     let mut window = video
@@ -71,10 +73,16 @@ fn run() -> Result<(), Error> {
         input.panel.preview.advance(elapsed.as_secs_f32());
         previous = now;
         let old = input.panel;
+        if let Some(notice) = studio.files.notice() {
+            input.panel.notice = Some(notice);
+        }
         for event in events.poll_iter() {
             dirty |= matches!(event, sdl3::event::Event::Window { .. });
             if !input.event_at(event, window.size(), world.course()) {
                 return Ok(());
+            }
+            if let Some(job) = input.file.take() {
+                studio.files.submit(job, None);
             }
         }
         if window.has_input_focus() {
@@ -82,8 +90,7 @@ fn run() -> Result<(), Error> {
         }
         let mut capture = None;
         let mut reply_after_sync = None;
-        let mut export = None;
-        if let Ok(request) = requests.try_recv() {
+        if let Ok(request) = studio.requests.try_recv() {
             let p = &mut input.panel.preview;
             let response = match request.action {
                 Action::Command(cmd) if cmd == "quit" => {
@@ -94,11 +101,31 @@ fn run() -> Result<(), Error> {
                     capture = Some(request.reply.clone());
                     None
                 }
-                Action::Command(cmd) if cmd == "export" => {
-                    export = Some(request.reply.clone());
+                Action::Command(cmd) if cmd == "get" || cmd == "export" => {
+                    let text = if cmd == "get" {
+                        stats.report(p, revision)
+                    } else {
+                        p.export()
+                    };
+                    let _ = request.reply.send(Ok(text));
                     None
                 }
-                Action::Command(cmd) => Some(p.command(&cmd)),
+                Action::Command(cmd) if cmd == "save" || cmd == "load" => {
+                    let job = if cmd == "save" {
+                        SceneJob::Save(p.export())
+                    } else {
+                        SceneJob::Load
+                    };
+                    studio.files.submit(job, Some(request.reply.clone()));
+                    None
+                }
+                Action::Command(cmd) => {
+                    let result = p.command(&cmd);
+                    if result.is_ok() {
+                        input.release();
+                    }
+                    Some(result)
+                }
                 Action::Scenery(data) => Some(
                     world
                         .stage_scenery(&data)
@@ -140,9 +167,6 @@ fn run() -> Result<(), Error> {
             input.placing() && reply_after_sync.is_none() && capture.is_none(),
             &mut input.panel.preview,
         );
-        if let Some(reply) = export {
-            let _ = reply.send(Ok(input.panel.preview.export()));
-        }
         input.panel.readout = stats.readout;
         let p = input.panel.preview;
         if let Some((reply, result)) = reply_after_sync {

@@ -52,6 +52,7 @@ pub(super) fn render(args: &str) -> Result<(), Error> {
             crate::panel::Panel {
                 preview,
                 hover: None,
+                notice: None,
                 readout: stats.readout,
             },
             viewport,
