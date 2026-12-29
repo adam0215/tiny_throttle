@@ -462,6 +462,7 @@ impl Geometry {
         [draws, instances, triangles]
     }
 
+    #[cfg(feature = "native")]
     pub(super) fn upload(device: &wgpu::Device, batch: Batch, place: Option<super::Place>) -> Self {
         Self::upload_tagged(device, batch, place, &[])
     }
@@ -472,6 +473,22 @@ impl Geometry {
         place: Option<super::Place>,
         tags: &[u32],
     ) -> Self {
+        Prepared::new(&batch, place, tags).upload(device)
+    }
+}
+
+/// All topology, distances and visibility bounds are independent of Metal.
+/// Build them alongside the light maps, before creating any GPU resources.
+pub(super) struct Prepared {
+    profiles: profiles::Profiles,
+    groups: Arc<[Group]>,
+    panels: Arc<[Panel]>,
+    transforms: Vec<Instance>,
+    reflected_limits: BTreeMap<u32, (Bounds, f32)>,
+}
+
+impl Prepared {
+    pub(super) fn new(batch: &Batch, place: Option<super::Place>, tags: &[u32]) -> Self {
         let water = place.and_then(super::Place::water);
         // A single pass preserves authored IDs for lighting while grouping
         // repeated assets by mesh. Base vertices keep indices local to each
@@ -484,7 +501,7 @@ impl Geometry {
         } else {
             batch.surfaces().filter_map(|s| s.panel(place)).collect()
         };
-        let roofs = weather::Roofs::over(&batch, place);
+        let roofs = weather::Roofs::over(batch, place);
         // The short sight lines in Köket saved under 0.4% of triangles
         // while adding two or three draws in both reference views.
         let regional = place
@@ -689,6 +706,29 @@ impl Geometry {
                 }
             })
             .collect();
+        Self {
+            profiles,
+            groups: groups.into(),
+            panels: panels.into(),
+            transforms,
+            reflected_limits,
+        }
+    }
+
+    pub(super) fn classify_receivers(&mut self, table: &[[u8; 24]]) {
+        for instance in &mut self.transforms {
+            instance.classify(table);
+        }
+    }
+
+    pub(super) fn upload(self, device: &wgpu::Device) -> Geometry {
+        let Self {
+            profiles,
+            groups,
+            panels,
+            mut transforms,
+            reflected_limits,
+        } = self;
         let scratch = Visibility {
             camera: None,
             counts: vec![[0; 3]; groups.len()].into_boxed_slice(),
@@ -723,7 +763,7 @@ impl Geometry {
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        Self {
+        Geometry {
             vertices: buffer(
                 bytemuck::cast_slice(&profiles.vertices),
                 wgpu::BufferUsages::VERTEX,
@@ -732,8 +772,8 @@ impl Geometry {
                 bytemuck::cast_slice(&profiles.indices),
                 wgpu::BufferUsages::INDEX,
             ),
-            groups: groups.into(),
-            panels: Arc::from(panels),
+            groups,
+            panels,
             reflected_limits,
             all,
             visible,
@@ -742,7 +782,9 @@ impl Geometry {
             scratch: RefCell::new(scratch),
         }
     }
+}
 
+impl Geometry {
     fn bind(&self, pass: &mut wgpu::RenderPass<'_>, instances: &wgpu::Buffer) {
         pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint16);
         pass.set_vertex_buffer(0, self.vertices.slice(..));
@@ -902,6 +944,34 @@ impl Geometry {
 mod tests {
     use super::*;
     use glam::camera::rh::view;
+
+    #[test]
+    fn prepare_contact_geometry_only_for_real_colliders() -> Result<(), &'static str> {
+        use crate::world::load::collisions;
+        use frottle_flight::{Course, Obstacle};
+
+        assert!(collisions(Course::default()).is_none());
+        let boxes = [Obstacle {
+            min: [-1.; 3],
+            max: [1.; 3],
+        }];
+        let mut mesh = collisions(Course::flat(&boxes)).ok_or("missing contact box")?;
+        assert!(mesh.panels.is_empty());
+        assert_eq!(mesh.transforms.len(), 1);
+        assert_eq!(
+            mesh.groups
+                .iter()
+                .flat_map(|g| &g.parts)
+                .next()
+                .map(|p| p.payload),
+            Some(0)
+        );
+        mesh.classify_receivers(&[[1; 24]]);
+        assert_eq!(mesh.transforms.first().map(|t| t.id), Some(Instance::CHARTS));
+        mesh.classify_receivers(&[[0; 24]]);
+        assert_eq!(mesh.transforms.first().map(|t| t.id), Some(Instance::VOLUME));
+        Ok(())
+    }
 
     #[test]
     fn camera_ids_preserve_draw_offsets_through_empty_groups_and_distant_cards() {

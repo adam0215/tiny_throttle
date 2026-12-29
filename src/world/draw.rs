@@ -444,9 +444,9 @@ impl World {
         let scene = if view.showcase || self.profile_mask & passes::GEOMETRY == 0 {
             None
         } else if self.settings.mode == 1 {
-            Some(&self.swatch)
+            self.swatch.as_ref()
         } else if self.settings.debug == 7 {
-            Some(&self.collisions)
+            self.collisions.as_ref()
         } else {
             Some(&self.maps.scene)
         };

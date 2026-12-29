@@ -9,6 +9,7 @@ mod draw;
 pub use draw::passes;
 mod drift;
 mod fluid;
+mod load;
 mod pipelines;
 use pipelines::{Depth, extent, frame_attachment, pipeline, texture};
 mod environment;
@@ -218,8 +219,8 @@ pub struct World {
     data: wgpu::BindGroup,
     cast_sun: wgpu::RenderPipeline,
     caster: wgpu::BindGroup,
-    swatch: Geometry,
-    collisions: Geometry,
+    swatch: Option<Geometry>,
+    collisions: Option<Geometry>,
     placements: Vec<editor::Object>,
     settings: StudioSettings,
     stats: BakeStats,
@@ -309,12 +310,8 @@ impl World {
         let assets = frottle_workers::bake::prepare(move || {
             let mut scene = source.scene(settings.place);
             scene.place(&placements);
-            let baked = bake_data::for_settings(&scene, settings, quality);
-            let wear = decals::bake(&scene);
-            let site = blueprint::Site::build(&scene);
-            let seeds = meadow::Seeds::bake(&site, &scene);
-            let patches = land::Patches::bake(&site);
-            (scene, baked, wear, placements, site, seeds, patches)
+            let data = load::Assets::prepare(scene, settings, quality, fixed.is_none());
+            (data, placements)
         });
         let half = device.features().contains(wgpu::Features::SHADER_F16);
         let shader = Self::shader(device, fixed, body);
@@ -362,7 +359,18 @@ impl World {
         let floating = pass("drift", "airborne");
         let cast = pipeline(device, &shader, "cast_key", None, None);
         let cast_sun = pipeline(device, &shader, "cast_sun", None, None);
-        let (scene, baked, wear, placements, site, seeds, patches) = assets.finish();
+        let (data, placements) = assets.finish();
+        let load::Assets {
+            scene,
+            site,
+            baked,
+            geometry,
+            collisions,
+            swatch,
+            wear,
+            seeds,
+            patches,
+        } = data;
         let cover = seeds.upload(device);
         let mut drift = drift::Drift::new(device, floating, &scene.batch, &site.fleet.tags);
         if site.place == Place::Skaret
@@ -371,16 +379,12 @@ impl World {
             drift.light_stove();
         }
 
-        let (debug, tags) = blueprint::Scene::collision_batch(site.course(&scene.obstacles));
-        let collisions = Geometry::upload_tagged(device, debug, None, &tags);
-        let mut sample = mesh::Batch::default();
-        sample.sphere(Vec3::ZERO, Vec3::splat(1.2), [0.8; 4]);
-        sample.block(Vec3::new(0., 0., -0.66), Vec3::new(2.6, 2.6, 0.1), [0.8; 4]);
-        let swatch = Geometry::upload(device, sample, None);
+        let collisions = collisions.map(|mesh| mesh.upload(device));
+        let swatch = swatch.map(|mesh| mesh.upload(device));
         let decals = decals::upload(device, queue, &wear);
-        let geometry =
-            Geometry::upload_tagged(device, scene.batch, Some(site.place), &site.fleet.tags);
-        let finishes = (fixed.is_none() || settings.place != Place::Blueprint)
+        let geometry = geometry.upload(device);
+        let finishes = (fixed.is_none()
+            || (settings.place != Place::Blueprint && settings.mode != 1 && settings.debug != 7))
             .then(|| geometry.finishes(&solid, fixed.is_none(), scene_pass));
         let mut lighting = Uniforms {
             sun: [0., 0., 1., f32::from(format.has_srgb_suffix())],
@@ -716,9 +720,8 @@ impl World {
             self.maps.land = land::Patches::bake(&self.site).map(|p| p.upload(device));
             self.lighting.location[0] = f32::from(self.settings.place as u8);
             self.placements = placements.to_vec();
-            let (debug, tags) =
-                blueprint::Scene::collision_batch(self.site.course(&scene.obstacles));
-            self.collisions = Geometry::upload_tagged(device, debug, None, &tags);
+            self.collisions = load::collisions(self.site.course(&scene.obstacles))
+                .map(|mesh| mesh.upload(device));
             self.maps.decals = decals::atlas(device, queue, &scene);
             self.drift.replant(&scene.batch, &self.site.fleet.tags);
             self.maps.scene = Geometry::upload_tagged(
@@ -731,6 +734,9 @@ impl World {
         }
         self.quality = quality;
         self.scrubbing = false;
+        self.maps
+            .scene
+            .classify_receivers(queue, data.chart_table(self.site.place));
         self.lighting.set_sun(self.settings);
         self.maps
             .terrain
