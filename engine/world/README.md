@@ -49,6 +49,8 @@ Keep the tube positions and two failed service fittings in [the electrical insta
 
 [Site](site.blood) owns the playable survey, fixtures and moorings. The [flight spectrum](../flight/water.blood) supplies displacement and timing constants to [Metal](../render/shaders.blood). The [seabed](bathymetry.blood), [harbour](harbour.blood) and [shore](shore.blood) determine depth, reflections and run-up. The [gauge](water_gauge.blood) checks the CPU model against the [Metal surface](../../shaders/flight/water.metal). Recheck low passes, impacts, reflected waves and rewind together.
 
+The two fishing boats leave the harbour in `departure` and `outbound`. Run `TT_WORLD=skaret scripts/fly --gallery stern,rollers,turn` to see their wake from the transom, the waterline and above. Six timed stern positions bend a single [wake profile](ship_profile.blood) around each turn. [Flight](../flight/ship_wake.blood) and [water shading](../../shaders/flight/water.metal) read the same millimetre heights. Compare all 1,024 samples near the hulls and bends with `scripts/fly --check-views alignment skaret`.
+
 `Wake.contact` samples pilot impulses on the simulation clock. `Wake.with_course` lends the disturbed surface to simulation, camera and listening code. Keep the CPU data used by spray, moving boats and the collision queries alive after the GPU buffers have been uploaded. See the [water and smoke experiments](../review/README.md).
 
 ## Check a change

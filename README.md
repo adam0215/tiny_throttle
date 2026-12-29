@@ -57,10 +57,11 @@ Start with the throttle at idle. Use the keyboard, an Xbox controller over USB o
 | Köket | Thread the gap between a pendant and the stone island. | `joinery` |
 | Bergrummet | Dive through a dismantled turbine or bank through the old cooling galleries of an abandoned Swedish defence facility. | `turbine` |
 
-Watch the overhead cranes travel through Varvet, follow a boat out of
-Skäret or wait for the tractor to turn at the edge of Äppelbacken. The
-vehicles keep moving even while the drone is parked. Replays preserve their
-positions, sounds and wakes.
+Watch the cranes travel through Varvet or follow the tractor to the edge of
+Äppelbacken. In Skäret, two fishing boats leave the harbour. The empty
+skiffs stay on their moorings and rock with the swell. The scene keeps
+moving while the drone is parked. Replays preserve positions, sounds and
+wakes.
 
 Start at **Turbine hall** to fly underneath unit 04, climb through its open
 centre or skim through the guide vanes. The blue lights lead to the high

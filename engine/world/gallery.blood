@@ -110,6 +110,11 @@ pub fn Place.gallery(p: Place) -> Vec<Shot> {
         ],
         .Skaret => [
             shot("pier", flight.v(-66.0, -3.0, 2.7), flight.v(-24.0, 2.0, 3.0), 0.96),
+            shot("departure", flight.v(-7.3, -20.3, 5.1), flight.v(2.47, -11.2, 2.38), 0.81),
+            shot("outbound", flight.v(-22.8, -22.3, 4.18), flight.v(-32.93, -25.0, 2.1), 0.766),
+            shot("rollers", flight.v(-36.666, -15.665, 0.886), flight.v(-33.938, -21.813, 0.63), 1.05),
+            shot("stern", flight.v(-34.149, -21.144, 1.053), flight.v(-36.703, -13.049, -0.835), 1.01),
+            shot("turn", flight.v(-35.43, -17.32, 15.038), flight.v(-34.441, -20.219, 0.0), 1.145),
             shot("knap", flight.v(-63.68, -1.815, 1.738), flight.v(-64.124, -1.143, 1.473), 0.7),
             shot("tina", flight.v(-70.95, 0.12, 2.095), flight.v(-69.62, 0.937, 1.706), 0.81),
             shot("ring", flight.v(-18.93, 6.99, 3.407), flight.v(-20.029, 5.637, 2.867), 0.82),
