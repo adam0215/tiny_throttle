@@ -1,0 +1,22 @@
+namespace tiny_throttle
+
+@tag("profile")
+test "movie writer assembles video and audio into one MP4" {
+    provide { std.sys.Host, std.tasks.PoolTasks, mac.Cinema, metal.Metal } {
+        let directory = std.r#test.TempDir.with_prefix("tt-movie")?
+        defer std.r#test.TempDir.close_quiet(move directory)
+        let path = directory.join("fly.mp4")?
+        let writer = mac.MovieWriter.open(path, 320, 240)?
+        defer mac.MovieWriter.close(move writer)
+        let bytes = Vec.filled<u8>(320 * 240 * 4, 192)
+        let samples: [f32; 1600] = [0.0; 1600]
+        for frame in 0..4 {
+            assert writer.ready()?
+            writer.append(frame, bytes, samples)?
+        }
+        writer.finish()?
+        let file = std.sys.Fs.read(path)?
+        let tracks = std.text.from_utf8_lossy(file)
+        assert tracks.contains("ftyp") && tracks.contains("avc1") && tracks.contains("mp4a")
+    }
+}

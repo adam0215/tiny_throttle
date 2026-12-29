@@ -7,6 +7,16 @@ Package {
     ]
     ffi: Ffi {
         symbols: [
+            "NSURL", "fileURLWithPath:", "stringWithUTF8String:", "NSNumber", "numberWithUnsignedLongLong:",
+            "NSMutableDictionary", "dictionary", "setObject:forKey:", "AVAssetWriter",
+            "assetWriterWithURL:fileType:error:", "AVAssetWriterInput", "assetWriterInputWithMediaType:outputSettings:",
+            "canAddInput:", "addInput:", "AVAssetWriterInputPixelBufferAdaptor",
+            "assetWriterInputPixelBufferAdaptorWithAssetWriterInput:sourcePixelBufferAttributes:", "startWriting",
+            "startSessionAtSourceTime:", "isReadyForMoreMediaData", "appendPixelBuffer:withPresentationTime:",
+            "appendSampleBuffer:", "markAsFinished", "finishWriting", "cancelWriting", "status", "CVPixelBufferCreate",
+            "CVPixelBufferLockBaseAddress", "CVPixelBufferGetBaseAddress", "CVPixelBufferGetBytesPerRow",
+            "CVPixelBufferUnlockBaseAddress", "CMAudioFormatDescriptionCreate", "CMBlockBufferCreateWithMemoryBlock",
+            "CMBlockBufferReplaceDataBytes", "CMAudioSampleBufferCreateReadyWithPacketDescriptions",
             "opus_encoder_create", "opus_encoder_ctl", "opus_encode", "opus_encoder_destroy",
             "SDL_*", "frottle_audio_pull", "frottle_audio_postmix", "atan2f", "tanf", "__sincosf_stret", "sinf", "expf",
             "libusb_get_version", "memcpy",
@@ -18,6 +28,6 @@ Package {
             "IORegistryEntryCreateCFProperty", "CFStringCreateWithCString", "CFGetTypeID", "CFNumberGetTypeID",
             "CFStringGetTypeID", "CFNumberGetValue", "CFStringGetCString", "CFRelease",
         ]
-        macos: Link { ld_flags: ["-L/opt/homebrew/lib"], libs: ["SDL3", "usb-1.0", "opus"], frameworks: ["CoreFoundation", "IOKit"] }
+        macos: Link { ld_flags: ["-L/opt/homebrew/lib"], libs: ["SDL3", "usb-1.0", "opus"], frameworks: ["CoreFoundation", "IOKit", "AVFoundation", "CoreMedia", "CoreVideo"] }
     }
 }

@@ -1,0 +1,215 @@
+namespace mac
+
+// CMTime and AudioStreamBasicDescription, passed to Core Media in native layout.
+@repr(C) @derive(Copy)
+pub struct MovieTime {
+    priv value: i64 = 0
+    priv scale: i32 = 60
+    priv flags: u32 = 1
+    priv epoch: i64 = 0
+}
+
+@repr(C) @derive(Copy)
+pub struct Stereo {
+    priv rate: f64 = 48000.0
+    priv format: u32 = 0x6c70636d // lpcm
+    priv flags: u32 = 9 // packed native floats
+    priv packet_bytes: u32 = 8
+    priv packet_frames: u32 = 1
+    priv frame_bytes: u32 = 8
+    priv channels: u32 = 2
+    priv bits: u32 = 32
+    priv reserved: u32 = 0
+}
+
+pub shareable extern service Cinema {
+    @objc_class("NSURL") fn url_class() -> metal.Id
+    @objc("fileURLWithPath:") fn file(cls: metal.Id, path: metal.Id) -> metal.Id
+    @objc("stringWithUTF8String:") fn string(cls: metal.Id, text: std.ffi.CStr) -> metal.Id
+    @objc_class("NSNumber") fn number_class() -> metal.Id
+    @objc("numberWithUnsignedLongLong:") fn number(cls: metal.Id, value: u64) -> metal.Id
+    @objc_class("NSMutableDictionary") fn dictionary_class() -> metal.Id
+    @objc("dictionary") fn dictionary(cls: metal.Id) -> metal.Id
+    @objc("setObject:forKey:") fn put(dict: metal.Id, value: metal.Id, key: metal.Id)
+
+    @objc_class("AVAssetWriter") fn writer_class() -> metal.Id
+    @objc("assetWriterWithURL:fileType:error:")
+    fn writer(cls: metal.Id, url: metal.Id, kind: metal.Id, error: u64) -> Option<metal.Id>
+    @objc_class("AVAssetWriterInput") fn input_class() -> metal.Id
+    @objc("assetWriterInputWithMediaType:outputSettings:")
+    fn input(cls: metal.Id, kind: metal.Id, settings: metal.Id) -> metal.Id
+    @objc("canAddInput:") fn accepts(writer: metal.Id, input: metal.Id) -> bool
+    @objc("addInput:") fn add(writer: metal.Id, input: metal.Id)
+    @objc_class("AVAssetWriterInputPixelBufferAdaptor") fn adaptor_class() -> metal.Id
+    @objc("assetWriterInputPixelBufferAdaptorWithAssetWriterInput:sourcePixelBufferAttributes:")
+    fn adaptor(cls: metal.Id, input: metal.Id, attributes: u64) -> metal.Id
+    @objc("startWriting") fn start(writer: metal.Id) -> bool
+    @objc("startSessionAtSourceTime:") fn begin(writer: metal.Id, move time: MovieTime)
+    @objc("isReadyForMoreMediaData") fn ready(input: metal.Id) -> bool
+    @objc("appendPixelBuffer:withPresentationTime:")
+    fn image(adaptor: metal.Id, buffer: u64, move time: MovieTime) -> bool
+    @objc("appendSampleBuffer:") fn sound(input: metal.Id, sample: u64) -> bool
+    @objc("markAsFinished") fn end(input: metal.Id)
+    @objc("finishWriting") fn finish(writer: metal.Id) -> bool
+    @objc("cancelWriting") fn cancel(writer: metal.Id)
+    @objc("status") fn status(writer: metal.Id) -> i64
+
+    fn pixels(allocator: u64, width: u64, height: u64, format: u32, attributes: u64, @ptr mut out: [u64]) -> i32 = "CVPixelBufferCreate"
+    fn lock(buffer: u64, flags: u64) -> i32 = "CVPixelBufferLockBaseAddress"
+    fn base(buffer: u64) -> u64 = "CVPixelBufferGetBaseAddress"
+    fn stride(buffer: u64) -> u64 = "CVPixelBufferGetBytesPerRow"
+    fn unlock(buffer: u64, flags: u64) -> i32 = "CVPixelBufferUnlockBaseAddress"
+    fn format(allocator: u64, @ptr stream: [Stereo], layout_size: u64, layout: u64, cookie_size: u64,
+              cookie: u64, extensions: u64, @ptr mut out: [u64]) -> i32 = "CMAudioFormatDescriptionCreate"
+    fn block(allocator: u64, memory: u64, length: u64, owner: u64, source: u64, offset: u64,
+             size: u64, flags: u32, @ptr mut out: [u64]) -> i32 = "CMBlockBufferCreateWithMemoryBlock"
+    fn replace(@ptr samples: [f32], block: u64, offset: u64, size: u64) -> i32 = "CMBlockBufferReplaceDataBytes"
+    fn sample(allocator: u64, block: u64, format: u64, count: i64, move time: MovieTime, packets: u64,
+              @ptr mut out: [u64]) -> i32 = "CMAudioSampleBufferCreateReadyWithPacketDescriptions"
+    fn release(value: u64) = "CFRelease"
+}
+
+priv fn key(text: std.ffi.CStr) -> metal.Id needs { Cinema, metal.Metal } {
+    Cinema.string(metal.Metal.string_class(), text)
+}
+
+priv fn number(settings: metal.Id, name: std.ffi.CStr, value: u64) needs { Cinema, metal.Metal } {
+    Cinema.put(settings, Cinema.number(Cinema.number_class(), value), key(name))
+}
+
+priv fn video_input(width: u64, height: u64) -> metal.Id needs { Cinema, metal.Metal } {
+    let settings = Cinema.dictionary(Cinema.dictionary_class())
+    Cinema.put(settings, key(c"avc1"), key(c"AVVideoCodecKey"))
+    number(settings, c"AVVideoWidthKey", width)
+    number(settings, c"AVVideoHeightKey", height)
+    let compression = Cinema.dictionary(Cinema.dictionary_class())
+    number(compression, c"AverageBitRate", 20000000)
+    number(compression, c"ExpectedFrameRate", 60)
+    Cinema.put(settings, compression, key(c"AVVideoCompressionPropertiesKey"))
+    Cinema.input(Cinema.input_class(), key(c"vide"), settings)
+}
+
+priv fn audio_input() -> metal.Id needs { Cinema, metal.Metal } {
+    let settings = Cinema.dictionary(Cinema.dictionary_class())
+    number(settings, c"AVFormatIDKey", 0x61616320) // aac
+    number(settings, c"AVSampleRateKey", 48000)
+    number(settings, c"AVNumberOfChannelsKey", 2)
+    number(settings, c"AVEncoderBitRateKey", 192000)
+    Cinema.input(Cinema.input_class(), key(c"soun"), settings)
+}
+
+/// One frame of BGRA and 800 stereo samples cover the same 1/60 s interval.
+pub struct MovieWriter {
+    priv writer: metal.Id
+    priv video: metal.Id
+    priv audio: metal.Id
+    priv adaptor: metal.Id
+    priv format: u64
+    priv width: u64
+    priv height: u64
+}
+
+priv fn movie_error(writer: metal.Id) -> metal.Error needs { metal.Metal } {
+    let .Some(error) = metal.Metal.error(writer) else { return metal.Error { message: "Cannot encode replay" } }
+    let text = metal.Metal.description(error)
+    let message = metal.Metal.utf8(text).to_str() ?? "Cannot encode replay"
+    metal.Error { message: message.clone() }
+}
+
+pub fn MovieWriter.open(path: str, width: u64, height: u64) -> MovieWriter
+    needs { Cinema, metal.Metal } fails { metal.Error } {
+    let pool = metal.Metal.push()
+    defer metal.Metal.pop(pool)
+    let file = metal.Metal.string(metal.Metal.alloc(metal.Metal.string_class()), path, path.len(), 4)
+    defer metal.Metal.release(file)
+    let url = Cinema.file(Cinema.url_class(), file)
+    let .Some(writer) = Cinema.writer(Cinema.writer_class(), url, key(c"public.mpeg-4"), 0) else {
+        fail metal.Error { message: "Cannot create replay at $path" }
+    }
+    let video = video_input(width, height)
+    let audio = audio_input()
+    let adaptor = Cinema.adaptor(Cinema.adaptor_class(), video, 0)
+    if !Cinema.accepts(writer, video) { fail metal.Error { message: "H.264 unavailable" } }
+    Cinema.add(writer, video)
+    if !Cinema.accepts(writer, audio) { fail metal.Error { message: "AAC unavailable" } }
+    Cinema.add(writer, audio)
+    if !Cinema.start(writer) { fail movie_error(writer) }
+    Cinema.begin(writer, MovieTime {})
+    let out: [u64; 1] = [0]
+    if Cinema.format(0, [Stereo {}], 0, 0, 0, 0, 0, mut out) != 0 {
+        Cinema.cancel(writer)
+        fail metal.Error { message: "Cannot describe replay audio" }
+    }
+    MovieWriter { writer: metal.Metal.retain(writer), video, audio, adaptor: metal.Metal.retain(adaptor),
+                  format: out[0], width, height }
+}
+
+pub fn MovieWriter.ready(w: MovieWriter) -> bool needs { Cinema, metal.Metal } fails { metal.Error } {
+    if Cinema.status(w.writer) != 1 { fail movie_error(w.writer) }
+    Cinema.ready(w.video) && Cinema.ready(w.audio)
+}
+
+priv fn MovieWriter.picture(w: MovieWriter, bgra: [u8], time: MovieTime) -> bool needs { Cinema, metal.Metal } {
+    let row = w.width * 4
+    if bgra.len() != row * w.height { return false }
+    let out: [u64; 1] = [0]
+    if Cinema.pixels(0, w.width, w.height, 0x42475241, 0, mut out) != 0 { return false }
+    let buffer = out[0]
+    defer Cinema.release(buffer)
+    if Cinema.lock(buffer, 0) != 0 { return false }
+    let base = Cinema.base(buffer)
+    let stride = Cinema.stride(buffer)
+    if stride == row {
+        let _ = metal.Metal.copy_bytes(base, bgra, bgra.len())
+    } else {
+        for y in 0..w.height {
+            let _ = metal.Metal.copy_bytes(base + stride * y, bgra[y * row..(y + 1) * row], row)
+        }
+    }
+    Cinema.unlock(buffer, 0) == 0 && Cinema.image(w.adaptor, buffer, time)
+}
+
+priv fn MovieWriter.samples(w: MovieWriter, stereo: [f32], time: MovieTime) -> bool needs { Cinema } {
+    if stereo.len() != 1600 { return false }
+    let bytes = stereo.len() * 4
+    let out: [u64; 1] = [0]
+    if Cinema.block(0, 0, bytes, 0, 0, 0, bytes, 0, mut out) != 0 { return false }
+    let block = out[0]
+    defer Cinema.release(block)
+    if Cinema.replace(stereo, block, 0, bytes) != 0 { return false }
+    if Cinema.sample(0, block, w.format, 800, time, 0, mut out) != 0 { return false }
+    let sample = out[0]
+    defer Cinema.release(sample)
+    Cinema.sound(w.audio, sample)
+}
+
+pub fn MovieWriter.append(w: MovieWriter, frame: u64, bgra: [u8], stereo: [f32])
+    needs { Cinema, metal.Metal } fails { metal.Error } {
+    let time = MovieTime { value: frame.to_i64() }
+    if !w.picture(bgra, time) || !w.samples(stereo, time) { fail movie_error(w.writer) }
+}
+
+pub fn MovieWriter.finish(w: MovieWriter) needs { Cinema, metal.Metal, std.tasks.Tasks } fails { metal.Error } {
+    Cinema.end(w.video)
+    Cinema.end(w.audio)
+    // A direct join can steal the queued task onto the window thread.
+    // AVAssetWriter requires its synchronous flush on a background thread.
+    let writer = w.writer
+    let done = std.sync.Channel.new<bool>(1)
+    defer std.sync.Channel.release(move done)
+    scope {
+        let task = fork {
+            let _ = done.send(Cinema.finish(writer))
+        }
+        let saved = done.recv() ?? false
+        let _ = std.tasks.Task.join_ok(move task)
+        if !saved { fail movie_error(writer) }
+    }
+}
+
+pub fn MovieWriter.close(move w: MovieWriter) needs { Cinema, metal.Metal } {
+    if Cinema.status(w.writer) == 1 { Cinema.cancel(w.writer) }
+    Cinema.release(w.format)
+    metal.Metal.release(w.adaptor)
+    metal.Metal.release(w.writer)
+}
