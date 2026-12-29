@@ -7,6 +7,7 @@ mod interior;
 mod lamps;
 mod light;
 mod partitions;
+mod probes;
 mod reflections;
 mod volume;
 pub(super) use interior::foot_mask;

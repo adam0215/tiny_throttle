@@ -4,6 +4,7 @@
 use super::{super::mesh::Surface, Quality, Stages, Volume};
 use crate::world::Place;
 use glam::{Quat, Vec3, Vec4};
+use rayon::prelude::*;
 use std::hash::Hasher;
 
 pub(super) const FLOOR_REACH: f32 = 3.;
@@ -121,7 +122,13 @@ impl Grid {
         (c.x + self.width * (c.y + self.width * c.z)) as usize
     }
 
-    pub(super) fn stamp(self, solid: &Solid, reach: f32, visit: impl FnMut(usize, Vec3, Vec3)) {
+    pub(super) fn stamp_layer(
+        self,
+        solid: &Solid,
+        reach: f32,
+        layer: u32,
+        visit: impl FnMut(usize, Vec3, Vec3, Vec3, f32),
+    ) {
         self.stamp_region(
             solid,
             reach,
@@ -130,6 +137,7 @@ impl Grid {
                 y: 0,
                 width: self.width,
             },
+            layer..=layer,
             visit,
         );
     }
@@ -139,13 +147,21 @@ impl Grid {
         solid: &Solid,
         reach: f32,
         region: Region,
-        mut visit: impl FnMut(usize, Vec3, Vec3),
+        layers: std::ops::RangeInclusive<u32>,
+        mut visit: impl FnMut(usize, Vec3, Vec3, Vec3, f32),
     ) {
         let step = self.volume.span / self.width as f32;
-        let lo = glam::UVec3::new(region.x, region.y, 0);
-        let hi = lo + glam::UVec3::new(region.width - 1, region.width - 1, self.layers - 1);
+        let lo = glam::UVec3::new(region.x, region.y, *layers.start());
+        let hi = glam::UVec3::new(
+            region.x + region.width - 1,
+            region.y + region.width - 1,
+            *layers.end(),
+        );
         let min = self.coords(solid.lo - reach).max(lo);
         let max = self.coords(solid.hi + reach).min(hi);
+        if min.cmpgt(max).any() {
+            return;
+        }
         for z in min.z..=max.z {
             let layer = (z as f32 + 0.5) / self.layers as f32;
             let h = self.volume.height * layer * layer;
@@ -155,11 +171,16 @@ impl Grid {
                 2. * self.volume.height * layer / self.layers as f32,
             );
             for y in min.y..=max.y {
-                let row = region.width * (y - region.y + region.width * z);
+                let row = region.width * (y - region.y + region.width * (z - lo.z));
                 let world_y = self.volume.origin.y + (y as f32 + 0.5) * step;
-                for x in min.x..=max.x {
-                    let p = Vec3::new(self.volume.origin.x + (x as f32 + 0.5) * step, world_y, h);
-                    visit((row + x - region.x) as usize, p, stride);
+                for x in (min.x..=max.x).step_by(4) {
+                    let offset = Vec4::new(0.5, 1.5, 2.5, 3.5) + x as f32;
+                    let px = self.volume.origin.x + offset * step;
+                    let lanes = (max.x - x + 1).min(4);
+                    let base = (row + x - region.x) as usize;
+                    super::probes::visit(solid, reach, px, world_y, h, lanes, |i, p, q, d| {
+                        visit(base + i, p, stride, q, d);
+                    });
                 }
             }
         }
@@ -246,9 +267,7 @@ impl Solid {
 
     /// Approximate projected solid angle. The direction is away from the
     /// nearest surface. Nearby walls receive more weight than distant roofs.
-    fn blocking(&self, p: Vec3, reach: f32) -> Vec4 {
-        let delta = p - self.closest(p);
-        let d = delta.length();
+    fn blocking(&self, delta: Vec3, d: f32, reach: f32) -> Vec4 {
         let attenuation = (1. - d / reach).max(0.);
         let w = attenuation * attenuation * self.radius / (self.radius + d);
         (delta / d.max(0.01)).extend(1.) * (w * self.opacity)
@@ -325,29 +344,44 @@ pub(super) fn visibility(grid: Grid, solids: &[Solid], stages: &Stages<'_>) -> V
             }
         }
     }
+    if count == 1 {
+        return evaluate(
+            grid,
+            bins.first().map_or(&[], Vec::as_slice),
+            Region {
+                x: 0,
+                y: 0,
+                width: side,
+            },
+        );
+    }
+    let tiles: Vec<_> = (0..count * count)
+        .into_par_iter()
+        .zip(bins)
+        .map(|(i, bin)| {
+            let region = Region {
+                x: (i % count) * side,
+                y: (i / count) * side,
+                width: side,
+            };
+            let mut key = std::hash::DefaultHasher::new();
+            key.write(b"local-visibility-v1");
+            key.write_u32(i);
+            key.write_u32(grid.width);
+            key.write_u32(grid.layers);
+            key.write_u32(grid.volume.span.to_bits());
+            key.write_u32(grid.volume.height.to_bits());
+            for s in &bin {
+                s.hash_shape(&mut key);
+            }
+            let source = stages
+                .read(8 + i, key.finish(), region.count(grid) * 5)
+                .resolve(|| evaluate(grid, &bin, region));
+            (region, source)
+        })
+        .collect();
     let mut output = vec![0; 5 * grid.probes()];
-    for (i, bin) in (0u32..).zip(bins) {
-        let region = Region {
-            x: (i % count) * side,
-            y: (i / count) * side,
-            width: side,
-        };
-        if count == 1 {
-            return evaluate(grid, &bin, region);
-        }
-        let mut key = std::hash::DefaultHasher::new();
-        key.write(b"local-visibility-v1");
-        key.write_u32(i);
-        key.write_u32(grid.width);
-        key.write_u32(grid.layers);
-        key.write_u32(grid.volume.span.to_bits());
-        key.write_u32(grid.volume.height.to_bits());
-        for s in &bin {
-            s.hash_shape(&mut key);
-        }
-        let source = stages
-            .read(8 + i, key.finish(), region.count(grid) * 5)
-            .resolve(|| evaluate(grid, &bin, region));
+    for (region, source) in tiles {
         region.write(grid, &source, &mut output);
     }
     skylight(grid, solids, &mut output);
@@ -371,18 +405,20 @@ fn skylight(grid: Grid, solids: &[Solid], data: &mut [u8]) {
         let dir = dir.normalize();
         let depth = super::sun::Sun::raster(dir, grid.floor, solids, grid.volume);
         let energy = dir.extend(1.) * w;
-        for (z, plane) in open.chunks_exact_mut(layer).enumerate() {
-            let h = grid.volume.height * ((z as f32 + 0.5) / grid.layers as f32).powi(2);
-            for (y, row) in plane.chunks_exact_mut(grid.width as usize).enumerate() {
-                let p = grid.ground(0, y) + Vec3::Z * h;
-                for (x, v) in row.iter_mut().enumerate() {
-                    let sample = p + Vec3::X * (x as f32 * step);
-                    if depth.visible(sample) {
-                        *v += energy;
+        open.par_chunks_exact_mut(layer)
+            .enumerate()
+            .for_each(|(z, plane)| {
+                let h = grid.volume.height * ((z as f32 + 0.5) / grid.layers as f32).powi(2);
+                for (y, row) in plane.chunks_exact_mut(grid.width as usize).enumerate() {
+                    let p = grid.ground(0, y) + Vec3::Z * h;
+                    for (x, v) in row.iter_mut().enumerate() {
+                        let sample = p + Vec3::X * (x as f32 * step);
+                        if depth.visible(sample) {
+                            *v += energy;
+                        }
                     }
                 }
-            }
-        }
+            });
     }
     let (bent, sky) = data.split_at_mut(grid.probes() * 4);
     for ((ambient, dir), vis) in sky.iter_mut().zip(bent.as_chunks_mut::<4>().0).zip(open) {
@@ -399,27 +435,31 @@ fn evaluate(grid: Grid, solids: &[&Solid], region: Region) -> Vec<u8> {
     let mut moments = vec![Vec4::ZERO; region.count(grid)];
     for &solid in solids {
         let reach = support(solid);
-        grid.stamp_region(solid, reach, region, |i, p, step| {
-            let Some(sum) = moments.get_mut(i) else {
-                return;
-            };
-            let distance = p.distance(solid.closest(p));
-            if distance > reach {
-                return;
-            }
-            if distance < 0.85 * step.max_element() {
-                let offset = step * 0.25;
-                for x in [-offset.x, offset.x] {
-                    for y in [-offset.y, offset.y] {
-                        for z in [-offset.z, offset.z] {
-                            *sum += solid.blocking(p + Vec3::new(x, y, z), reach) * 0.125;
+        grid.stamp_region(
+            solid,
+            reach,
+            region,
+            0..=grid.layers - 1,
+            |i, p, step, patch, distance| {
+                let Some(sum) = moments.get_mut(i) else {
+                    return;
+                };
+                if distance < 0.85 * step.max_element() {
+                    let offset = step * 0.25;
+                    for x in [-offset.x, offset.x] {
+                        for y in [-offset.y, offset.y] {
+                            for z in [-offset.z, offset.z] {
+                                let tap = p + Vec3::new(x, y, z);
+                                let delta = tap - solid.closest(tap);
+                                *sum += solid.blocking(delta, delta.length(), reach) * 0.125;
+                            }
                         }
                     }
+                } else {
+                    *sum += solid.blocking(p - patch, distance, reach);
                 }
-            } else {
-                *sum += solid.blocking(p, reach);
-            }
-        });
+            },
+        );
     }
     let mut bytes = Vec::with_capacity(region.count(grid) * 5);
     let mut sky = Vec::with_capacity(region.count(grid));
