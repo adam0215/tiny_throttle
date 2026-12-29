@@ -1,0 +1,28 @@
+namespace tiny_throttle
+
+test "pier takeoff follows the motors through recorded flight and rewind" {
+    let pier = flight.Obstacle { low: flight.v(-70.0, -2.0, 0.0), high: flight.v(-61.0, 2.0, 1.4) }
+    let c = flight.Course { boxes: [pier] }
+    let s = Session.new(Settings { place: .Skaret, ..Settings.defaults() })
+    let start = Buttons { held: A, pressed: A }
+    assert s.update(0, start, .None, c) == .Fly
+    let _ = s.update(10000000, Buttons {}, .None, c)
+    let idle = s.quad.elapsed()
+    assert s.startled.is_none()
+
+    let power = Buttons { input: flight.Input { throttle: 0.55 } }
+    for _ in 0..6 { let _ = s.update(20000000, power, .None, c) }
+    let .Some(then) = s.startled else { assert false; return }
+    assert then > idle && then < s.quad.elapsed()
+    assert s.clip.sample(idle).startled.is_none()
+    assert s.clip.sample(s.replay_duration()).startled == .Some(then)
+    let p = s.settings.place
+    assert p.gull(0, s.quad.elapsed() - then).z > p.gull(0, 0.0).z
+
+    let rewind = Buttons { held: REWIND, pressed: REWIND }
+    for _ in 0..6 { let _ = s.update(20000000, rewind, .None, c) }
+    assert s.quad.elapsed() == idle && s.startled.is_none()
+    assert s.clip.sample(s.replay_duration()).startled.is_none()
+    let _ = s.update(20000000, power, .None, c)
+    assert s.startled == .Some(then)
+}
