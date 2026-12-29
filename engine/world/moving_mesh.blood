@@ -1,0 +1,96 @@
+namespace world
+
+@derive(Copy)
+priv struct Link {
+    priv joint: u64
+    priv face: Surface
+    priv stock: u32
+}
+
+/// Sorted in the same order as the instance stream. This keeps every
+/// material on a single rigid body in lockstep across LOD transitions.
+pub struct Skin {
+    priv links: Vec<Link> = []
+    priv birds: bool = false
+}
+
+priv fn moving_mesh(p: Place, surfaces: [Surface], joints: [u64], collision: bool)
+    -> (Geometry, Skin) needs { std.sys.Fs } fails { workers.Invalid } {
+    let options = MeshOptions { distance: false, occlusion: false }
+    let g = build_geometry(surfaces, [], .Some(p), flight.Field {}, options)?
+    let skin = Skin { birds: p.sea() && !collision }
+    for i in 0..g.plan.parts.len() {
+        let id = (std.bytes.load_u32_le(g.transforms, i * 64 + 56) & SURFACE_ID).to_u64()
+        if id >= joints.len() || id >= surfaces.len() || joints[id] >= PALETTE_SIZE {
+            fail workers.Invalid { message: "Invalid moving part" }
+        }
+        let stock = std.bytes.load_u32_le(g.transforms, i * 64 + 60)
+        skin.links.push(Link { joint: joints[id], face: surfaces[id], stock })
+    }
+    // The host creates the first stream when it has a simulation time.
+    g.transforms = []
+    (move g, move skin)
+}
+
+pub fn Site.animated(s: Site, collision: bool) -> Option<(Geometry, Skin)>
+    needs { std.sys.Fs } fails { workers.Invalid } {
+    let a: view Activity = s.activity
+    if a.tracks.is_empty() { return .None }
+    if !collision { return .Some(moving_mesh(s.place, a.surfaces, a.joints, false)?) }
+    let proxy = Scene { place: s.place }
+    let joints: Vec<u64> = []
+    for i in 0..a.tracks.len() {
+        let path = a.tracks[i]
+        for j in path.first..(path.first + path.count) {
+            let f = a.parts[j]
+            proxy.primitive(if f.round { .Cylinder } else { .Block }, f.origin, f.half.scale(2.0),
+                            f.inverse.inverse(), [1.0, 0.45, 0.13, 1.0])
+            joints.push(i)
+        }
+    }
+    .Some(moving_mesh(s.place, proxy.surfaces, joints, true)?)
+}
+
+/// Transform only the animated instance stream, never the static world.
+/// The main camera and both reflection cameras read these same rows.
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+pub fn Skin.sample(skin: Skin, place: Place, c: flight.Course, startled: Option<f32>, batches: [frame.Batch],
+                   mut rows: [u8], mut parts: [frame.Part<u32>], mut clusters: [frame.Cluster])
+    fails { workers.Invalid } {
+    let poses = [flight.Pose {}; 29]
+    assert poses.len() == PALETTE_SIZE
+    if c.traffic.tracks.len() > 2 || parts.len() != skin.links.len() || rows.len() != parts.len() * 64 {
+        fail workers.Invalid { message: "Invalid animation stream" }
+    }
+    for i in 0..c.traffic.tracks.len() {
+        let .Some(pose) = c.vehicle(i) else { fail workers.Invalid { message: "Invalid motion track" } }
+        poses[i] = pose
+    }
+    if skin.birds {
+        let elapsed = c.time - (startled ?? c.time)
+        for i in 0..GULL_COUNT {
+            let first = 2 + i * GULL_BONES
+            gull_pose(mut poses[first..(first + GULL_BONES)], place, i, c.time, elapsed)
+        }
+    }
+    for i in 0..skin.links.len() {
+        let link = skin.links[i]
+        let pose = poses[link.joint]
+        let face = link.face
+        face.center = pose.offset.add(pose.rotation.rotate(face.center))
+        face.rotation = pose.rotation.mul(face.rotation)
+        // Moving receivers sample the lighting volume, never a chart
+        // belonging to another surface from the static light bake.
+        let instance = MeshInstance.new(face, i.to_u32() | VOLUME)
+        instance.stock = link.stock
+        instance.store(mut rows, i * 64)
+        parts[i].bounds = row_bounds(instance.rows, 0)?
+    }
+    for group in batches {
+        for k in 0..frame.cluster_count(group.count) {
+            let start = group.first + k * frame.CLUSTER_WIDTH
+            let end = std.num.min(start + frame.CLUSTER_WIDTH, group.first + group.count)
+            clusters[group.node + k] = frame.cluster(parts[start..end])
+        }
+    }
+}

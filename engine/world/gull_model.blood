@@ -1,0 +1,159 @@
+namespace world
+
+// Body, head, legs, and the two three-joint wings of each gull. The
+// first two palette slots carry the working machines in both harbours.
+priv const GULL_BONES: u64 = 9
+priv const GULL_COUNT: u64 = 3
+priv const PALETTE_SIZE: u64 = 2 + GULL_BONES * GULL_COUNT
+
+priv const DOWN: [f32; 4] = [0.964, 0.96, 0.929, 0.0]
+priv const MANTLE: [f32; 4] = [0.648, 0.697, 0.741, 0.0]
+priv const FLIGHT_FEATHER: [f32; 4] = [0.819, 0.837, 0.842, 0.0]
+priv const TIP: [f32; 4] = [0.115, 0.134, 0.164, 0.0]
+priv const BILL: [f32; 4] = [0.974, 0.694, 0.205, 0.0]
+priv const FEET: [f32; 4] = [0.806, 0.472, 0.272, 0.0]
+
+priv fn gull_body(mut s: Scene) {
+    s.ellipsoid(xyz(0.0, 0.0, 0.181), xyz(0.355, 0.158, 0.163), turn_y(-0.109), DOWN)
+    s.ellipsoid(xyz(-0.047, 0.0, 0.216), xyz(0.287, 0.148, 0.105), turn_y(0.031), MANTLE)
+    s.ellipsoid(xyz(0.108, 0.0, 0.242), xyz(0.136, 0.115, 0.166), turn_y(0.53), DOWN)
+    for k in -2i64..3i64 {
+        let y = k.to_f32()
+        let q = turn_z(0.087 * y).mul(turn_y(0.102))
+        s.ellipsoid(xyz(-0.183, -0.019 * y, 0.207), xyz(0.18, 0.046, 0.017), q, DOWN)
+    }
+}
+
+priv fn gull_head(mut s: Scene) {
+    s.ellipsoid(flight.V {}, xyz(0.135, 0.104, 0.125), turn_y(0.08), DOWN)
+    for side in BOTH {
+        s.sphere(xyz(0.024, 0.046 * side, 0.012), xyz(0.016, 0.011, 0.017), BILL)
+        s.sphere(xyz(0.024, 0.049 * side, 0.012), flight.V.splat(0.0125), TIP)
+        s.sphere(xyz(0.027, 0.054 * side, 0.015), flight.V.splat(0.003), DOWN)
+    }
+    s.ellipsoid(xyz(0.082, 0.0, -0.005), xyz(0.098, 0.029, 0.027), turn_y(0.042), BILL)
+    s.ellipsoid(xyz(0.123, 0.0, -0.012), xyz(0.03, 0.019, 0.015), turn_y(0.59), BILL)
+    s.sphere(xyz(0.109, 0.0, -0.015), xyz(0.014, 0.022, 0.009), [0.705, 0.184, 0.099, 0.0])
+}
+
+priv fn gull_legs(mut s: Scene) {
+    for side in BOTH {
+        let heel = xyz(-0.012, side * 0.032, 0.006)
+        let hock = xyz(-0.032, side * 0.034, 0.068)
+        rod(mut s, hock, xyz(0.006, side * 0.031, 0.139), 0.012, FEET)
+        rod(mut s, hock, heel, 0.008, FEET)
+        s.ellipsoid(heel.add(flight.X.scale(0.024)), xyz(0.053, 0.028, 0.008), turn_z(side * 0.1), FEET)
+        for k in -1i64..2i64 {
+            let toe = heel.add(xyz(0.054 - 0.005 * k.to_f32().abs(), k.to_f32() * 0.02, -0.003))
+            rod(mut s, heel, toe, 0.005, FEET)
+        }
+    }
+}
+
+priv fn gull_wing(mut s: Scene, side: f32, joint: u64) {
+    if joint < 2 {
+        let length: f32 = if joint == 0 { 0.153 } else { 0.18 }
+        s.sphere(xyz(0.0, length * 0.5 * side, 0.0), xyz(0.153, length + 0.067, 0.045), MANTLE)
+        for k in 0..4 {
+            let y = (0.12 + 0.25 * k.to_f32()) * length
+            s.ellipsoid(xyz(-0.062, y * side, -0.009), xyz(0.128, 0.068, 0.016),
+                turn_z(-0.21 * side), FLIGHT_FEATHER)
+        }
+        return
+    }
+
+    // Long grey primaries fade to black tips and individual white mirrors.
+    s.ellipsoid(xyz(-0.007, 0.091 * side, 0.0), xyz(0.15, 0.266, 0.033), turn_z(-0.132 * side), MANTLE)
+    for k in 0..6 {
+        let t = k.to_f32() / 5.0
+        let span = 0.19 + 0.16 * t
+        let root = xyz(-0.054 + 0.097 * t, 0.021 * side, -0.008)
+        let q = turn_z((0.31 - 0.35 * t) * side)
+        let ray = q.rotate(flight.Y.scale(side * span))
+        s.ellipsoid(root.add(ray.scale(0.43)), xyz(0.049, 0.99 * span, 0.017), q, FLIGHT_FEATHER)
+        s.ellipsoid(root.add(ray.scale(0.85)), xyz(0.041, 0.36 * span, 0.016), q, TIP)
+        if k >= 3 { s.ellipsoid(root.add(ray), xyz(0.023, 0.034, 0.013), q, DOWN) }
+    }
+}
+
+priv fn flock(mut a: Activity, p: Place) {
+    for i in 0..GULL_COUNT {
+        let base = 2 + GULL_BONES * i
+        for joint in 0..GULL_BONES {
+            let s = Scene { place: p }
+            match joint {
+                0 => gull_body(mut s),
+                1 => gull_head(mut s),
+                2 => gull_legs(mut s),
+                _ => gull_wing(mut s, if joint < 6 { -1.0 } else { 1.0 }, (joint - 3) % 3),
+            }
+            attach_scenery(mut a, s, base + joint)
+        }
+    }
+}
+
+priv fn child(parent: flight.Pose, pivot: flight.V, q: flight.Q) -> flight.Pose {
+    flight.Pose { offset: parent.offset.add(parent.rotation.rotate(pivot)), rotation: parent.rotation.mul(q) }
+}
+
+priv fn joint_pose(body: flight.Pose, pivot: flight.V, q: flight.Q) -> flight.Pose {
+    child(body, pivot.sub(q.rotate(pivot)), q)
+}
+
+priv fn gull_pose(mut out: [flight.Pose], p: Place, i: u64, seconds: f32, elapsed: f32) {
+    let n = i.to_f32()
+    let age = elapsed - 0.105 * n
+    let time = age.min(10.8 + 0.39 * n - age)
+    let spread = smooth01(time / 0.35)
+    let u = gull_phase(i, elapsed)
+    let (sin, cos) = (std.f32.TAU * u).sin_cos()
+    let yaw = (-(8.5 + 0.49 * n) * sin).atan2((3.65 + 0.38 * n) * cos)
+    let bank = 0.237 * spread * (0.8 + 0.4 * cos)
+    let pitch = -0.23 * spread * (std.f32.PI * u).cos()
+    let rest = (seconds * 1.87 + i.to_f32() * 2.85).sin()
+    let rotation = turn_z(yaw).mul(turn_y(pitch)).mul(turn_x(bank))
+    let point = p.gull(i, elapsed)
+    let body = flight.Pose { offset: point, rotation }
+    out[0] = body
+    let nod = (1.0 - spread) * rest
+    out[1] = child(body, xyz(0.142 + 0.021 * spread, 0.0, 0.301 - 0.043 * spread + 0.003 * nod),
+                   turn_z(0.36 * nod).mul(turn_y(0.082 * nod - pitch)))
+    out[2] = joint_pose(body, xyz(0.0, 0.0, 0.132), turn_y(1.62 * smooth01(time / 0.71)))
+
+    // During the glide the primaries trail behind the wrists. On the
+    // ground the elbow folds back and the wrist comes forward again.
+    let beat = age * std.f32.TAU * (3.08 + 0.093 * n)
+    let glide = smooth01((time - 1.12) / 0.78) * smooth01(0.6 + 0.56 * (age * 1.49 + n).sin())
+    let power = spread * (1.0 - 0.93 * glide)
+    for wing in 0..2 {
+        let side = BOTH[wing]
+        let origin = 3 + wing * 3
+        let anchor = xyz(0.055, 0.057 * side, 0.215)
+        let q = turn_z(side * mix(1.46, 0.47, spread)).mul(turn_x(side * (0.16 * spread + 0.73 * power * beat.sin())))
+        let upper = child(body, anchor, q)
+        out[origin] = child(upper, flight.V {}, turn_y((1.0 - spread) * 1.16))
+        let elbow = anchor.add(q.rotate(flight.Y.scale(0.153 * side)))
+        let fore = turn_z(side * mix(-1.53, -0.51, spread))
+            .mul(turn_x(side * (0.1 * spread + 0.79 * power * (beat - 0.31).sin())))
+        out[origin + 1] = child(body, elbow, fore.mul(turn_y((1.0 - spread) * 1.28)))
+        let wrist = elbow.add(fore.rotate(flight.Y.scale(0.18 * side)))
+        let end = turn_z(side * mix(1.55, 0.56, spread))
+            .mul(turn_x(side * (-0.095 + 0.71 * power * (beat - 0.76).sin())))
+            .mul(turn_y(mix(1.32, 0.08 * (beat - 0.52).cos(), spread)))
+        out[origin + 2] = child(body, wrist, end)
+    }
+}
+
+test "folding wings extend to a metre and the feet tuck during the climb" {
+    let poses = [flight.Pose {}; 9]
+    gull_pose(mut poses, .Skaret, 0, 0.0, 0.0)
+    let foot = flight.v(0.014, 0.0, 0.006)
+    let at = child(poses[2], foot, flight.Q {}).offset
+    assert (at.z - 1.406).abs() < 0.0001
+    assert poses[5].offset.sub(poses[8].offset).length() < 0.20
+    gull_pose(mut poses, .Skaret, 0, 1.0, 1.0)
+    let right = child(poses[5], flight.Y.scale(-0.34), flight.Q {}).offset
+    let left = child(poses[8], flight.Y.scale(0.34), flight.Q {}).offset
+    assert right.sub(left).length() > 1.0
+    assert child(poses[2], foot, flight.Q {}).offset.z > poses[0].offset.z + 0.08
+}

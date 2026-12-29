@@ -1,0 +1,121 @@
+namespace world
+
+/// All surfaces in a moving assembly share one parent transform. Keep
+/// their contact geometry separate from the static site used by the
+/// light baker, depth atlas, harbour solver and occlusion panels.
+pub struct Activity {
+    surfaces: Vec<Surface> = []
+    joints: Vec<u64> = []
+    tracks: Vec<flight.Track> = []
+    keys: Vec<flight.Pose> = []
+    parts: Vec<flight.Fixture> = []
+}
+
+priv fn assembly(p: Place, i: u64) -> Scene needs { std.sys.Fs } fails { workers.Invalid } {
+    let model = Scene { place: p }
+    match p {
+        .Varvet => {
+            if i == 0 { hall_crane(mut model, 0.0, 30.0, 10.4)? }
+            else { hall_crane(mut model, 0.0, 9.0, 15.7)? }
+        },
+        .Skaret => {
+            let at = coastal(flight.V {}, 0.0)
+            if i == 0 { launch_boat(mut model, at, FISKARE_ID, 1.135, 0.79, COAST_OCHRE)? }
+            else { launch_boat(mut model, at, SNIPA_ID, 0.31, 1.0, FALUN)? }
+        },
+        .Appelbacken => {
+            // The tractor pack points along +Y, whereas a track runs along +X.
+            let _ = model.on_base(TRACTOR_ID.to_u64(), flight.V {}, UNIT_SCALE, turn_z(-std.f32.HALF_PI))?
+        },
+        _ => {},
+    }
+    move model
+}
+
+priv fn powered_hull(i: u64) -> flight.Mooring {
+    let id = if i == 0 { FISKARE_ID } else { SNIPA_ID }
+    let (_, extent) = model_preset(id.to_u64())
+    let span = flight.V.from_array(extent).scale(if i == 0 { 0.79 } else { 1.0 })
+    mooring(flight.V {}, flight.X, span.x * 0.325, span.y * 0.42, if i == 0 { 0.21 } else { 0.09 })
+}
+
+priv fn attach_scenery(mut a: Activity, model: Scene, joint: u64) {
+    for s in model.surfaces {
+        a.surfaces.push(s)
+        a.joints.push(joint)
+    }
+}
+
+priv fn moving_body(mut a: Activity, p: Place, i: u64) needs { std.sys.Fs } fails { workers.Invalid } {
+    let model = assembly(p, i)?
+    attach_scenery(mut a, model, i)
+    let proxy = fixtures(model)?
+    let first = a.parts.len()
+    let count = proxy.parts.len()
+    if count == 0 { fail workers.Invalid { message: "Moving assembly lacks a collision proxy" } }
+    let reach = flight.V {}
+    for k in 0..proxy.parts.len() {
+        let part = proxy.parts[k]
+        if part.material == .Hard { part.material = if p == .Skaret { .Wood } else { .Metal } }
+        a.parts.push(part)
+        reach = reach.max(part.bounds.low.abs()).max(part.bounds.high.abs())
+    }
+
+    // The bridges only translate. Bound turning hulls and wheels by
+    // their furthest corner, including heave and pitch at the waterline.
+    if p != .Varvet { reach = flight.V.splat(reach.length() + 0.5) }
+    reach = reach.add(flight.V.splat(0.02))
+    let start = a.keys.len()
+    let frames = route_seconds(p, i) * flight.TRACK_HZ
+    a.keys.reserve(frames)
+    let low = flight.V.splat(std.f32.INFINITY)
+    let high = flight.V.splat(std.f32.NEG_INFINITY)
+    for k in 0..frames {
+        let pose = route(p, i, k.to_f32() / flight.TRACK_HZ.to_f32()).pose
+        a.keys.push(pose)
+        low = low.min(pose.offset)
+        high = high.max(pose.offset)
+    }
+    let bounds = flight.Obstacle { low: low.sub(reach), high: high.add(reach) }
+    a.tracks.push(flight.Track {
+        bounds, first, count, start, frames, hull: if p == .Skaret { .Some(powered_hull(i)) } else { .None }
+    })
+}
+
+priv fn activity(p: Place) -> Activity needs { std.sys.Fs } fails { workers.Invalid } {
+    let a = Activity {}
+    for i in 0..machines(p) { moving_body(mut a, p, i)? }
+    if p == .Varvet || p == .Skaret { flock(mut a, p) }
+    move a
+}
+
+test "all moving assemblies carry their proxies through a full circuit" {
+    provide { std.sys.Host } {
+        for p in [Place.Varvet, Place.Skaret, Place.Appelbacken] {
+            let site = Site { place: p, activity: activity(p)? }
+            let a: view Activity = site.activity
+            assert a.surfaces.len() == a.joints.len()
+            assert a.tracks.len() == machines(p)
+            site.with_course { c =>
+                for i in 0..machines(p) {
+                    let track = a.tracks[i]
+                    let part = a.parts[track.first]
+                    for frame in 0..24 {
+                        let time = route_seconds(p, i).to_f32() * frame.to_f32() / 24.0
+                        let step = c.at(time)
+                        let .Some(pose) = step.vehicle(i) else { assert false; return }
+                        let exact = route(p, i, time).pose
+                        assert pose.offset.sub(exact.offset).length() < 0.005
+                        assert pose.rotation.dot(exact.rotation).abs() > 0.999
+                        let point = pose.apply(part).origin
+                        let hit = false
+                        step.nearby(point, point) { f =>
+                            if f.track == .Some(i.to_u16()) && f.origin.sub(point).length() < 0.001 { hit = true }
+                        }
+                        assert hit
+                    }
+                }
+            }
+        }
+    }
+}

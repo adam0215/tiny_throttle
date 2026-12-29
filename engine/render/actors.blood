@@ -1,0 +1,101 @@
+namespace render
+
+/// Vertex/index data remain resident. Each in-flight slot has a separate
+/// small stream for rigid transforms and visible instance references.
+priv struct Actors {
+    vertices: metal.Id
+    indices: metal.Id
+    transforms: metal.Stream
+    ids: metal.Stream
+    skin: world.Skin
+    layout: world.Plan
+}
+
+priv struct ActorFrame {
+    rows: Vec<u8>
+    plan: world.Plan
+    scratch: world.Scratch
+    visible: frame.Visible = frame.Visible {}
+}
+
+priv fn install_actors(mut r: metal.Resources, ctx: metal.Context, move data: Vec<(world.Geometry, world.Skin)>)
+    -> Vec<Actors> needs { metal.Metal } fails { metal.Error } {
+    let actors: Vec<Actors> = []
+    for mesh in move data {
+        let (g, skin) = move mesh
+        let n = g.plan.parts.len()
+        actors.push(Actors {
+            vertices: r.data(ctx, g.vertices)?, indices: r.data(ctx, g.indices)?
+            transforms: metal.Stream.new(mut r, ctx, 64 * n)?, ids: metal.Stream.new(mut r, ctx, 4 * n)?
+            skin: move skin, layout: move g.plan
+        })
+    }
+    move actors
+}
+
+priv fn actor_frame(a: Actors) -> ActorFrame {
+    let plan = world.Plan {
+        parts: a.layout.parts.clone(), batches: a.layout.batches.clone(), clusters: a.layout.clusters.clone()
+    }
+    ActorFrame {
+        rows: Vec.zeroed_u8(a.layout.parts.len() * 64), scratch: a.layout.scratch(), plan: move plan
+    }
+}
+
+priv fn actor_index(m: Map, s: Options, v: View) -> Option<u64> {
+    if v.showcase || s.mode == 1 || !s.includes(GEOMETRY) { return .None }
+    let i: u64 = if s.debug == 7 { 1 } else { 0 }
+    if i < m.actors.len() { .Some(i) } else { .None }
+}
+
+priv fn actor_buffers(a: Actors, slot: u64) -> SurfaceBuffers {
+    SurfaceBuffers { vertices: a.vertices, indices: a.indices, transforms: a.transforms.slot(slot) }
+}
+
+priv fn stage_actors(mut frame: ActorFrame, a: Actors, m: Map, v: View, s: Options,
+                     course: flight.Course, slot: u64) needs { metal.Metal } fails { metal.Error } {
+    a.skin.sample(m.place, course.at(v.seconds), v.startled, a.layout.batches, mut frame.rows,
+                  mut frame.plan.parts, mut frame.plan.clusters) catch {
+        err => fail metal.Error { message: err.message.clone() }
+    }
+    let f = v.lens.frustum()
+    f.extend_detail(s.detail)
+    f.full_detail = s.full_detail
+    if s.occlusion && s.debug != 7 { f.cover(m.objects.panels) }
+    frame.visible = visible(frame.plan, f, s.passes, mut frame.scratch)?
+    let _ = metal.Metal.copy_bytes(metal.Metal.contents(a.transforms.slot(slot)), frame.rows, frame.rows.len())
+    let _ = a.ids.words(slot, frame.scratch.ids.view_of()[0..frame.visible.instances])
+}
+
+priv fn actor_solids(enc: metal.Id, stages: Stages, slot: u64, a: Actors, frame: ActorFrame,
+                     specialized: bool) -> u64 needs { metal.Metal } {
+    let draws = frame.scratch.commands.view_of()[0..frame.visible.draws]
+    solids(enc, stages, actor_buffers(a, slot), a.ids.slot(slot), draws, specialized)
+}
+
+priv fn actor_panes(enc: metal.Id, stages: Stages, slot: u64, a: Actors, frame: ActorFrame,
+                    glass: u64, mut stats: Stats) needs { metal.Metal } {
+    let draws = frame.scratch.commands.view_of()[glass..frame.visible.draws]
+    panes(enc, stages, actor_buffers(a, slot), a.ids.slot(slot), draws)
+    let extra = scenery_stats(frame.visible, draws)
+    stats.draws += extra.draws
+    stats.instances += extra.instances
+    stats.triangles += extra.triangles
+}
+
+/// A mirror sees a different frustum from the pilot. Draw the reduced
+/// profiles of just the intersecting clusters, including the waterline.
+priv fn actor_mirror(enc: metal.Id, pipeline: metal.Id, slot: u64, a: Actors, state: ActorFrame, f: frame.Frustum)
+    needs { metal.Metal } {
+    bind(enc, actor_buffers(a, slot))
+    metal.Metal.set_pipeline(enc, pipeline)
+    for batch in state.plan.batches {
+        if batch.layer == world.GLASS { continue }
+        for i in 0..frame.cluster_count(batch.count) {
+            if !f.intersects(state.plan.clusters[batch.node + i].bounds) { continue }
+            let start = i * frame.CLUSTER_WIDTH
+            let count = std.num.min(frame.CLUSTER_WIDTH, batch.count - start)
+            draw(enc, a.indices, batch.levels[1], batch.first + start, count)
+        }
+    }
+}

@@ -112,7 +112,7 @@ priv fn yard_window(mut s: Scene, at: flight.V, size: [f32; 2],
 /// proxies share the model cache only until the last installation.
 pub fn shipyard() -> Scene needs { std.sys.Fs } fails { workers.Invalid } {
     let s = Scene {
-        place: .Varvet
+        place: .Varvet, living: true
         surfaces: Vec.with_capacity<Surface>(22000)
         boxes: Vec.with_capacity<flight.Obstacle>(600)
         fixtures: Vec.with_capacity<flight.Fixture>(5800)

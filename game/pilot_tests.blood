@@ -21,10 +21,19 @@ test "all 277200 flight and acoustic values in the five closed-loop recordings m
             let lists = render.Lists.dry()
             if place.wet() { lists.waves.push(world.Wake.new(site)) }
             let data = Vec.with_capacity<u8>(660 * LAP_VALUES * 4)
-            site.with_course() { course =>
+            site.with_course() { live =>
+                // Fly the current course. Reproduce the acoustic geometry at the
+                // recording date: both bridges parked, no passing vessels or tractor.
+                let parked = Vec.with_capacity<flight.Track>(2)
+                if place == .Varvet {
+                    assert live.traffic.tracks.len() == 2
+                    for track in live.traffic.tracks { parked.push(flight.Track { frames: 1, ..track }) }
+                }
+                let traffic = flight.Traffic { tracks: parked.view_of(), ..live.traffic }
+                let course = flight.Course { traffic, ..live }
                 for frame in 0..(WARMUP + SAMPLES) {
                     let b = pilot(frame, session)
-                    rehearsal_in(mut session, frame, course, mut lists)?
+                    rehearsal_in(mut session, frame, live, mut lists)?
                     let state = session.quad
                     let hit = session.splash
                     lists.at(state, hit, course) { c => let _ = session.view(16.0 / 9.0, c, DELTA) }

@@ -194,6 +194,9 @@ priv fn prepare_frame(cmd: metal.Id, p: Pipelines, canvas: Canvas, m: Map, mut l
     relight(cmd, p, m, mut lists, s)?
     let u = Uniforms {}
     m.site.with_course() { course =>
+        if actor_index(m, s, v) is .Some(i) {
+            stage_actors(mut lists.actors[i], m.actors[i], m, v, s, course, canvas.slot)?
+        }
         let cover = lists.eye.adapt(v, m.place, course)
         u = Uniforms.view(m.place, v, s, course, lists.field, cover, canvas.width, canvas.height)
         if drifting(m, s, v) {
@@ -201,7 +204,7 @@ priv fn prepare_frame(cmd: metal.Id, p: Pipelines, canvas: Canvas, m: Map, mut l
             let traces = lists.drift.frames[latest(lists.drift)].traces
             for i in 0..3 { row(mut u.values, 251 + i, traces[i]) }
         }
-    }
+    }?
     u
 }
 
@@ -227,6 +230,10 @@ pub fn Frame.submitted(f: Frame, mut lists: Lists) {
     if f.integrated is .Some(rays) { lists.rays = .Some(rays) }
 }
 
+/// A different camera can overwrite the shared haze texture while this
+/// list is parked. Its cached rays then describe a texture we no longer own.
+pub fn Lists.invalidate_haze(mut lists: Lists) { lists.rays = .None }
+
 pub fn prepare_maps(cmd: metal.Id, p: Pipelines, canvas: Canvas, m: Map, mut lists: Lists, v: View, s: Options, fleet: Fleet)
     -> Frame needs { metal.Metal } fails { metal.Error } {
     let airframe = v.aircraft && s.mode == 0 && s.includes(AIRCRAFT)
@@ -251,7 +258,7 @@ pub fn prepare_maps(cmd: metal.Id, p: Pipelines, canvas: Canvas, m: Map, mut lis
     }
 
     if s.scenery(v) && s.includes(WATER) && m.water is .Some(basin) {
-        reflect(cmd, p, m, basin, u, v, s, craft)
+        reflect(cmd, p, m, basin, u, v, s, craft, canvas.slot, lists)
     }
     let early = s.passes == FULL && s.scenery(v) && m.place != .Blueprint &&
                 (integrated.is_some() || u.values[287] > 0.0)
@@ -285,6 +292,11 @@ priv fn main_pass(cmd: metal.Id, p: Pipelines, canvas: Canvas, target: metal.Id,
         draw_craft(enc, p.flight.craft, craft, craft.opaque, v.fpv)
     }
     let end = solids(enc, p.flight, buffers, ids, commands, m.place != .Blueprint && s.mode != 1 && s.debug != 7)
+    let actors = actor_index(m, s, v)
+    let windows: u64 = 0
+    if actors is .Some(i) {
+        windows = actor_solids(enc, p.flight, canvas.slot, m.actors[i], lists.actors[i], s.debug != 7)
+    }
     if scenery && s.includes(TERRAIN) { let _ = terrain_pass(enc, m, p.flight.terrain, f, false) }
     if scenery && water && u.values[287] >= 0.0 && m.water is .Some(basin) {
         ocean(enc, p.flight.ocean, basin, m.place, v.lens.eye, f, prepared.grid)
@@ -320,9 +332,13 @@ priv fn main_pass(cmd: metal.Id, p: Pipelines, canvas: Canvas, target: metal.Id,
         draw_cards(enc, p.flight.drift, stream, canvas.slot, lists.cards)
     }
     panes(enc, p.flight, buffers, ids, commands[glass..])
+    let stats = scenery_stats(buildings, commands[glass..])
+    if actors is .Some(i) {
+        actor_panes(enc, p.flight, canvas.slot, m.actors[i], lists.actors[i], windows, mut stats)
+    }
     e.end()
     if !s.includes(OMIT_POST) {
         composite(cmd, p, canvas, target, u.values, m.tony, s.bloom > 0.0 && !v.showcase && s.debug == 0)
     }
-    scenery_stats(buildings, commands[glass..])
+    stats
 }

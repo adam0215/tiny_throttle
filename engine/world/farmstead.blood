@@ -44,7 +44,7 @@ priv fn farm_beam(mut s: Scene, a: flight.V, b: flight.V, width: f32, paint: [f3
 }
 
 pub fn farmstead() -> Scene needs { std.sys.Fs } fails { workers.Invalid } {
-    let scene = Scene { place: .Appelbacken }
+    let scene = Scene { place: .Appelbacken, living: true }
     farm_group(mut scene, THRESHING, barn)?
     farm_garden(mut scene)?
     harvest_press(mut scene)

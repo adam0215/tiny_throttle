@@ -36,7 +36,8 @@ priv fn reflected_craft(enc: metal.Id, stage: metal.Id, model: Craft, surface: u
     metal.Metal.indexed(enc, 3, end - first, 1, model.indices, first * 4, 1, 0, surface)
 }
 
-priv fn reflect_scene(enc: metal.Id, stages: Stages, map: Map, basin: Basin, v: View, model: Option<Craft>, n: u64)
+priv fn reflect_scene(enc: metal.Id, stages: Stages, map: Map, basin: Basin, v: View, model: Option<Craft>, n: u64,
+                      slot: u64, actors: [ActorFrame])
     needs { metal.Metal } {
     let quay = n == 1
     let height = if quay { 7.0f32 } else { map.place.level() }
@@ -57,6 +58,9 @@ priv fn reflect_scene(enc: metal.Id, stages: Stages, map: Map, basin: Basin, v: 
         }
         draw(enc, map.geometry.indices, mesh, first, count)
     }
+    if !actors.is_empty() {
+        actor_mirror(enc, clipped, slot, map.actors[0], actors[0], f)
+    }
     if !quay {
         let _ = terrain_pass(enc, map, stages.bank, f, map.place.sea())
     }
@@ -65,7 +69,8 @@ priv fn reflect_scene(enc: metal.Id, stages: Stages, map: Map, basin: Basin, v: 
     }
 }
 
-priv fn reflect(cmd: metal.Id, p: Pipelines, map: Map, basin: Basin, u: Uniforms, v: View, s: Options, craft: Craft)
+priv fn reflect(cmd: metal.Id, p: Pipelines, map: Map, basin: Basin, u: Uniforms, v: View, s: Options, craft: Craft,
+                  slot: u64, lists: Lists)
     needs { metal.Metal } {
     if s.reflection == 0 || s.water < 2 || u.values[340] > 0.0 { return }
     let water = u.values[287] > 0.0
@@ -82,8 +87,10 @@ priv fn reflect(cmd: metal.Id, p: Pipelines, map: Map, basin: Basin, u: Uniforms
     metal.Metal.set_depth(e.id, p.solid)
     metal.Metal.winding(e.id, 1)
     metal.Metal.culling(e.id, 1)
-    if water { reflect_scene(e.id, p.flight, map, basin, v, model, 0) }
-    if deck { reflect_scene(e.id, p.flight, map, basin, v, model, 1) }
+    let count: u64 = if actor_index(map, s, v).is_some() { 1 } else { 0 }
+    let actors = lists.actors.view_of()[0..count]
+    if water { reflect_scene(e.id, p.flight, map, basin, v, model, 0, slot, actors) }
+    if deck { reflect_scene(e.id, p.flight, map, basin, v, model, 1, slot, actors) }
     e.end()
 }
 

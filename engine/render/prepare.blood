@@ -7,6 +7,7 @@ pub struct Prepared {
     pub chimney: Option<flight.V>
     pub sources: Sources
     pub scenery: world.Geometry
+    actors: Vec<(world.Geometry, world.Skin)> = []
     pub swatch: Option<world.Geometry> = .None
     pub contacts: Option<world.Geometry> = .None
     pub shore: Option<Shore>
@@ -105,6 +106,11 @@ pub fn prepare_cached(scene: world.Scene, settings: Options, quick: bool, locati
             collision: true, distance: false, occlusion: false
         })?)
     }
+    let actors: Vec<(world.Geometry, world.Skin)> = []
+    if site.animated(false)? is .Some(data) { actors.push(move data) }
+    if settings.studio || settings.debug == 7 {
+        if site.animated(true)? is .Some(data) { actors.push(move data) }
+    }
     let land = site.land()
     let meadow = scene.meadow(site)
     let coast = world.Coast.new(site)
@@ -114,7 +120,7 @@ pub fn prepare_cached(scene: world.Scene, settings: Options, quick: bool, locati
     let initial = settings.day.light(settings.time)
     let horizon = scene.place.horizon(initial, field.field(initial.solar))
     Prepared {
-        sources: sources(scene, site)?, meadow: move meadow, coast: move coast
+        actors: move actors, sources: sources(scene, site)?, meadow: move meadow, coast: move coast
         chimney: scene.chimney(), shore: move shore, site: move site, scenery: move scenery, land: move land
         swatch: move samples, contacts: move debug, light: move bake, material: move material
         horizon: move horizon, field: move field, initial

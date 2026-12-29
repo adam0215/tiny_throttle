@@ -1,0 +1,43 @@
+namespace world
+
+test "moving meshes retain every joint through animation and collision inspection" {
+    provide { std.sys.Host } {
+        for p in [Place.Varvet, Place.Skaret, Place.Appelbacken] {
+            let site = Site { place: p, activity: activity(p)? }
+            for collision in [false, true] {
+                let .Some(mesh) = site.animated(collision)? else { assert false; return }
+                let (g, skin) = move mesh
+                let rows = Vec.zeroed_u8(g.plan.parts.len() * 64)
+                let count = if collision { site.activity.parts.len() } else { site.activity.surfaces.len() }
+                assert count > 0 && g.plan.parts.len() == count
+                let groups = std.mem.take(mut g.plan.batches)
+                site.with_course { c =>
+                    skin.sample(p, c.at(0.0), .None, groups, mut rows, mut g.plan.parts, mut g.plan.clusters)?
+                    let before = std.hash.crc32(rows.view_of())
+                    skin.sample(p, c.at(2.3), .Some(1.7), groups, mut rows, mut g.plan.parts, mut g.plan.clusters)?
+                    assert std.hash.crc32(rows.view_of()) != before
+                    for i in 0..count {
+                        assert std.bytes.load_u32_le(rows, i * 64 + 56) == (VOLUME | i.to_u32())
+                    }
+                    skin.sample(p, c.at(0.0), .None, groups, mut rows, mut g.plan.parts, mut g.plan.clusters)?
+                    assert std.hash.crc32(rows.view_of()) == before
+                }?
+                let expected: (u64, u64, u32, u64, u64) = if collision {
+                    (212, 744, 1592302473, 2, match p { .Varvet => 837, .Skaret => 67, _ => 9 })
+                } else {
+                    match p {
+                        .Varvet => (39710, 112962, 236826490, 39, 796),
+                        .Skaret => (50003, 157998, 2003876774, 25, 269),
+                        _ => (48473, 128133, 57261795, 11, 11),
+                    }
+                }
+                assert g.vertices.len() == expected.0 * 40 && g.indices.len() == expected.1 * 2
+                assert std.hash.crc32(g.indices.view_of()) == expected.2
+                assert groups.len() == expected.3 && count == expected.4
+                for batch in groups {
+                    for level in batch.levels { verify_range(g, level) }
+                }
+            }
+        }
+    }
+}

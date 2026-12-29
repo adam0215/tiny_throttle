@@ -52,6 +52,7 @@ pub struct Inspection {
 }
 
 pub struct Map {
+    actors: Vec<Actors> = []
     pub place: world.Place
     pub site: world.Site
     pub chimney: Option<flight.V>
@@ -80,6 +81,7 @@ pub struct Map {
 }
 
 pub struct Lists {
+    actors: Vec<ActorFrame> = []
     rays: Option<Rays> = .None
     drift: Drift = Drift {}
     cards: Cards = Cards {}
@@ -115,6 +117,7 @@ pub fn Map.lists(m: Map) -> Lists {
     if m.swatch is .Some(shape) { enlarge(mut objects, shape.plan) }
     if m.contacts is .Some(scene) { enlarge(mut objects, scene.plan) }
     let lists = Lists { objects: move objects, plants: m.meadow.scratch() }
+    for a in m.actors { lists.actors.push(actor_frame(a)) }
     if m.air.is_some() {
         lists.drift = history()
         lists.cards = empty_cards()
@@ -147,7 +150,7 @@ pub fn upload(mut r: metal.Resources, ctx: metal.Context, move data: Prepared)
     -> Map needs { metal.Metal } fails { metal.Error } {
     let Prepared {
         chimney, site, scenery, land, shore, light, material, panorama, lut, swatch, contacts
-        initial, field, horizon, meadow, coast, sources
+        initial, field, horizon, meadow, coast, sources, actors
     } = move data
     let high = light.report.quality == .Final
     let water = install_shore(mut r, ctx, site, light.footprints, move shore)?
@@ -183,6 +186,7 @@ pub fn upload(mut r: metal.Resources, ctx: metal.Context, move data: Prepared)
     let air: Option<metal.Stream> = .None
     if site.place != .Blueprint { air = .Some(metal.Stream.new(mut r, ctx, CARD_LIMIT * CARD_FLOATS * 4)?) }
     Map {
+        actors: install_actors(mut r, ctx, move actors)?
         air, sources: move sources
         meadow: move meadow, coast: move coast, beds, surf
         chimney, ids, water: move water, place: site.place, site: move site, geometry, land: ground, objects: move plan, terrain: move terrain

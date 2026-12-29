@@ -75,7 +75,7 @@ pub fn CoastalSite.pile(site: CoastalSite, mut s: Scene, a: flight.V, b: flight.
 priv const COAST_SIDES: [f32; 2] = [-1.0, 1.0]
 pub fn archipelago() -> Scene needs { std.sys.Fs } fails { workers.Invalid } {
     let s = Scene {
-        place: .Skaret,
+        place: .Skaret, living: true
         surfaces: Vec.with_capacity(24000),
         boxes: Vec.with_capacity(400),
         fixtures: Vec.with_capacity(5800),

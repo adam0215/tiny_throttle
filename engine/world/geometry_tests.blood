@@ -124,14 +124,14 @@ priv fn verify_views(p: Place, plan: Plan) fails { frame.CapacityExceeded } {
 
 test "mesh migration preserves every index stream across all five sites and gallery views" {
     provide { std.sys.Host } {
-        // Derived once from the previous engine's unit-profile archive.
-        // Authored scenes remain editable. No captured vertex data is needed.
-        let vertices: [u64; 5] = [336, 437134, 1004496, 480733, 469536]
-        let indices: [u64; 5] = [924, 1165206, 2813268, 1279914, 1333275]
-        let checksums: [u32; 5] = [1644931085, 2570651177, 914570518, 1067307735, 3805084926]
+        // Static profiles only. The two travelling bridges moved out of
+        // Varvet's atlas into the separately checked moving mesh stream.
+        let vertices: [u64; 5] = [336, 433164, 1004496, 480733, 469536]
+        let indices: [u64; 5] = [924, 1148700, 2813268, 1279914, 1333275]
+        let checksums: [u32; 5] = [1644931085, 1671629644, 914570518, 1067307735, 3805084926]
         let panels: [u64; 5] = [21, 427, 174, 226, 70]
-        let batches: [u64; 5] = [15, 221, 138, 273, 200]
-        let instances: [u64; 5] = [5148, 21268, 53128, 25197, 3581]
+        let batches: [u64; 5] = [15, 216, 138, 273, 200]
+        let instances: [u64; 5] = [5148, 20718, 53128, 25197, 3581]
         for p in [Place.Blueprint, .Varvet, .Appelbacken, .Skaret, .Koket] {
             let scene = p.scene()?
             let g = scene.geometry(scene.site()?)?

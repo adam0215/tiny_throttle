@@ -18,8 +18,7 @@ priv fn hall_build(mut s: Scene) needs { std.sys.Fs } fails { workers.Invalid } 
             hall_roof_bay(mut s, x + 6.0, index)
         }
     }
-    hall_crane(mut s, -17.0, 30.0, 10.4)?
-    hall_crane(mut s, 32.0, 9.0, 15.7)?
+    // The two travelling bridges are assembled in traffic.blood.
     hall_floor(mut s)?
     hall_mezzanine(mut s)
 }

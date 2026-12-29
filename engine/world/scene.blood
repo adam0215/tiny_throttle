@@ -15,6 +15,7 @@ pub struct Surface {
 
 pub struct Scene {
     pub place: Place
+    pub living: bool = false
     pub surfaces: Vec<Surface> = []
     pub boxes: Vec<flight.Obstacle> = []
     pub fixtures: Vec<flight.Fixture> = []

@@ -56,7 +56,7 @@ priv fn channel_run(index: u64, seconds: f32) -> Machine {
 }
 
 priv const HEADLAND: f32 = 11.2
-priv const STRAIGHT: f32 = 46.0
+priv const STRAIGHT: f32 = 49.0
 
 priv fn tractor_lane(seconds: f32) -> flight.V {
     let period = route_seconds(.Appelbacken, 0).to_f32()
@@ -65,7 +65,7 @@ priv fn tractor_lane(seconds: f32) -> flight.V {
     let x: f32 = 0.0
     let field: f32 = 0.0
     if s < STRAIGHT {
-        x = -106.0 + s
+        x = -109.0 + s
     } else if s < STRAIGHT + turn {
         let (sin, cos) = ((s - STRAIGHT) / HEADLAND).sin_cos()
         x = -60.0 + HEADLAND * sin
@@ -75,7 +75,7 @@ priv fn tractor_lane(seconds: f32) -> flight.V {
         field = 1.0
     } else {
         let (sin, cos) = ((s - 2.0 * STRAIGHT - turn) / HEADLAND).sin_cos()
-        x = -106.0 - HEADLAND * sin
+        x = -109.0 - HEADLAND * sin
         field = (1.0 + cos) * 0.5
     }
     flight.v(x, mix(2.97 * (0.043 * x).sin(), -24.0, field), 0.0)
