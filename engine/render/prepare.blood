@@ -27,7 +27,7 @@ priv fn sky_name(place: world.Place) -> str {
         .Blueprint => "",
         .Varvet => "industrial_sunset",
         .Appelbacken => "evening_road_01",
-        .Skaret | .Koket => "kloppenheim_06",
+        .Skaret | .Koket | .Bergrummet => "kloppenheim_06",
     }
 }
 

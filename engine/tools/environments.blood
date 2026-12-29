@@ -1,12 +1,12 @@
 namespace tools
 
-priv const LOCATIONS: [str; 5] = ["varvet", "skaret", "appelbacken", "koket", "blueprint"]
+priv const LOCATIONS: [str; 6] = ["varvet", "skaret", "appelbacken", "koket", "bergrummet", "blueprint"]
 priv const FLIGHTS: str = "target/flights"
 priv const RUN_USAGE: str = """
 Usage  scripts/check-environments NAME [--against NAME] [--world WORLD]... [--laps 1..120]
 Record a flight and independent timing laps under target/flights/NAME.
   --against NAME  Replay the camera tracks from a previous run.
-  --world WORLD   Select varvet, skaret, appelbacken, koket or blueprint. Repeat for several.
+  --world WORLD   Select varvet, skaret, appelbacken, koket, bergrummet or blueprint. Repeat for several.
   --laps N        Time N complete laps per world. The default is one.
 """
 

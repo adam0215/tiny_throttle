@@ -12,7 +12,7 @@ priv fn floats(mut data: Vec<u8>, values: [f32]) {
 
 test "all 277200 flight and acoustic values in the five closed-loop recordings match" {
     provide { std.sys.Host, mac.Angles } {
-        for place in world.PLACES {
+        for place in [world.Place.Blueprint, .Varvet, .Appelbacken, .Skaret, .Koket] {
             let site = place.scene()?.site()?
             let session = Session.new(lap_settings(place))
             let lists = render.Lists.dry()

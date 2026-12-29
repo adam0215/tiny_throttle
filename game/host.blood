@@ -198,6 +198,8 @@ priv fn host(window: mac.Window, ctx: metal.Context, fleet: render.Fleet, mut hu
         let diagnostics = s.settings.debug && (!paused || (s.menu is .Some(m) && m.page.workshop()))
         let before = if diagnostics { mac.SDL.ticks() } else { 0 }
         let action = scene.advance(mut s, ns, b, raw)
+        scene.options.fog = s.settings.fog
+        scene.options.wetness = s.settings.wetness
         if scene.update_clock(s.settings.hour, s.menu.is_some(), now) && s.menu.is_none() { resumed = true }
         let simulated = if diagnostics { mac.SDL.ticks() } else { 0 }
         if !scripted { pending.update(saves, s.settings) }

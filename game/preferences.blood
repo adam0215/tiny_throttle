@@ -35,6 +35,8 @@ priv struct Preferences {
     priv hour: f32 = 15.5
     priv wind_mps: f32 = 0.0
     priv wind_from_deg: f32 = 180.0
+    priv fog_density: f32 = 0.0
+    priv wetness: f32 = 0.5
     priv ambience: f32 = 0.25
     priv rumble: f32 = 0.5
 }
@@ -48,6 +50,7 @@ pub fn Settings.encode(s: Settings) -> str {
         calibration: SavedPad { deadzone: c.deadzone, invert_pitch: c.invert_pitch, center: if c.zero is .Some(z) { .Some(z[0..4].to_vec()) } else { .None } }
         hud: s.hud, sticks: s.sticks, fullscreen: s.fullscreen, debug: s.debug
         motors: s.motors, wind: s.wind, hour: s.hour, wind_mps: s.wind_mps, wind_from_deg: s.wind_from_deg
+        fog_density: s.fog, wetness: s.wetness
         ambience: s.ambience, rumble: s.rumble
     }
     for pad in s.saved_starts { file.saved_starts.push(pad) }
@@ -88,6 +91,7 @@ priv fn decode(data: str) -> Settings fails { std.json.Bad } {
         calibration: Calibration { deadzone: cal.deadzone, invert_pitch: cal.invert_pitch, zero }
         hud: file.hud, sticks: file.sticks, fullscreen: file.fullscreen, debug: file.debug
         motors: file.motors, wind: file.wind, hour: file.hour, wind_mps: file.wind_mps, wind_from_deg: file.wind_from_deg
+        fog: file.fog_density, wetness: file.wetness
         ambience: file.ambience, rumble: file.rumble, ..Settings.defaults()
     }
     if file.profiles is .Some(all) {
@@ -108,7 +112,7 @@ priv fn decode(data: str) -> Settings fails { std.json.Bad } {
     if cal.precision is .Some(value) {
         for i in 0..3 { s.profiles[i].precision = value }
     }
-    for i in 0..std.num.min(5, file.saved_starts.len()) { s.saved_starts[i] = file.saved_starts[i] }
+    for i in 0..std.num.min(s.saved_starts.len(), file.saved_starts.len()) { s.saved_starts[i] = file.saved_starts[i] }
     if file.world_revision == 0 {
         s.saved_starts[world.Place.Koket.id()] = .None
         if s.place == .Koket { s.spawn = .None; s.start = 0 }

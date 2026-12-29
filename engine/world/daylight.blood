@@ -27,6 +27,12 @@ pub fn Day.light(d: Day, time: Option<f32>) -> Daylight {
     let w = ((6500.0 - d.temperature) / 4000.0).clamp(-0.5, 1.0)
     let key = flight.v(1.0 - 0.33 * (-w).max(0.0), 1.0 - 0.37 * w.abs(), 1.0 - 0.78 * w.max(0.0))
     let sun = d.sun()
+    if d.enclosed {
+        return Daylight {
+            direction: sun, direct: flight.V {}, ambient: flight.v(0.22, 0.26, 0.31)
+            solar: sun, night: 1.0, lamps: 1.0
+        }
+    }
     let .Some(selected) = time else {
         return Daylight {
             direction: sun, direct: key, ambient: flight.V.splat(1.0), solar: sun, night: 0.0, lamps: -1.0
@@ -57,6 +63,13 @@ pub fn Day.light(d: Day, time: Option<f32>) -> Daylight {
     }
     let direction = flight.v(source.x, source.y, source.z.max(0.002)).unit()
     Daylight { direction, direct, ambient, solar, night, lamps }
+}
+
+test "rock cover blocks the sun and leaves the emergency circuit running all day" {
+    let day = Place.Bergrummet.lighting()
+    let light = day.light(.None)
+    assert light.direct == flight.V {} && light.lamps == 1.0
+    assert light == day.light(.Some(12.0)) && light == day.light(.Some(0.0))
 }
 
 test "local solar time preserves authored afternoon and changes light source at dusk" {

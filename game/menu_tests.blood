@@ -6,7 +6,7 @@ priv fn menu_keys(mut m: Menu, mut s: Settings, keys: [u16]) {
 
 test "every gallery world and launch point can be reached from Home" {
     let count: u64 = 0
-    for i in 0..5 {
+    for i in 0..WORLDS.len() {
         let p = WORLDS[i]
         let launches = p.launches()
         assert p.start_count() == launches.len()
@@ -26,7 +26,7 @@ test "every gallery world and launch point can be reached from Home" {
             count += 1
         }
     }
-    assert count == 18
+    assert count == 22
 }
 
 test "tuning the preview never selects that airframe or resets a different profile" {

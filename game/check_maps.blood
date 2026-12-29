@@ -69,6 +69,7 @@ priv fn map_cameras(place: world.Place, requested: str) -> Vec<world.Shot> fails
         .Skaret => ["boardwalk", "street", "tide"],
         .Varvet => ["quay", "hall", "splash"],
         .Appelbacken => ["orchard", "canopy", "stream"],
+        .Bergrummet => ["tunnel", "hall", "crossover"],
         .Koket => ["joinery", "island", "book"],
         .Blueprint => fail workers.Invalid { message: "No early maps on the runway" }
     }

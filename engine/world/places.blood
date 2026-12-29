@@ -1,9 +1,9 @@
 namespace world
 
 @derive(Copy, Eq, Show)
-pub enum Place { Blueprint, Varvet, Appelbacken, Skaret, Koket }
+pub enum Place { Blueprint, Varvet, Appelbacken, Skaret, Koket, Bergrummet }
 
-pub const PLACES: [Place; 5] = [.Blueprint, .Varvet, .Appelbacken, .Skaret, .Koket]
+pub const PLACES: [Place; 6] = [.Blueprint, .Varvet, .Appelbacken, .Skaret, .Koket, .Bergrummet]
 
 pub fn Place.named(name: str) -> Option<Place> {
     for p in PLACES {
@@ -13,9 +13,11 @@ pub fn Place.named(name: str) -> Option<Place> {
 }
 
 pub fn Place.id(p: Place) -> u64 {
-    match p { .Blueprint => 0, .Varvet => 1, .Appelbacken => 2, .Skaret => 3, .Koket => 4 }
+    match p { .Blueprint => 0, .Varvet => 1, .Appelbacken => 2, .Skaret => 3, .Koket => 4, .Bergrummet => 5 }
 }
 
+/// Indoor rock and the training floor are authored entirely as solids.
+pub fn Place.terrain(p: Place) -> bool { p != .Blueprint && p != .Bergrummet }
 pub fn Place.sea(p: Place) -> bool { p == .Varvet || p == .Skaret }
 pub fn Place.wet(p: Place) -> bool { p.sea() || p == .Appelbacken }
 pub fn Place.level(p: Place) -> f32 { if p == .Appelbacken { 10.0 } else { 0.0 } }
@@ -23,6 +25,7 @@ pub fn Place.level(p: Place) -> f32 { if p == .Appelbacken { 10.0 } else { 0.0 }
 @derive(Copy)
 pub struct Day {
     pub azimuth: f32, pub elevation: f32, pub temperature: f32, pub fog: f32, pub exposure: f32
+    pub enclosed: bool = false
 }
 
 priv fn day(azimuth: f32, elevation: f32, temperature: f32, fog: f32, exposure: f32) -> Day {
@@ -57,6 +60,7 @@ pub fn Place.slug(p: Place) -> str {
         .Appelbacken => "appelbacken",
         .Skaret => "skaret",
         .Koket => "koket",
+        .Bergrummet => "bergrummet",
     }
 }
 
@@ -67,6 +71,7 @@ pub fn Place.name(p: Place) -> str {
         .Appelbacken => "Äppelbacken",
         .Skaret => "Skäret",
         .Koket => "Köket",
+        .Bergrummet => "Bergrummet",
     }
 }
 
@@ -77,6 +82,7 @@ pub fn Place.lighting(p: Place) -> Day {
         .Appelbacken => day(140.0, 18.0, 4400.0, 0.36, 1.09),
         .Skaret => day(320.0, 25.0, 5100.0, 0.42, 1.09),
         .Koket => day(311.0, 21.0, 4300.0, 0.25, 1.29),
+        .Bergrummet => Day { enclosed: true, ..day(308.0, 37.0, 4500.0, 0.12, 1.65) },
     }
 }
 
@@ -86,7 +92,7 @@ pub fn Place.pitch(p: Place) -> f32 {
         .Varvet => 1.5,
         .Appelbacken => 2.0,
         .Skaret => 1.0,
-        .Koket => 1.0,
+        .Koket | .Bergrummet => 1.0,
     }
 }
 
@@ -120,9 +126,15 @@ pub fn Place.launches(p: Place) -> Vec<Launch> {
             Launch { name: "Dining table", at: flight.v(-2.5, -0.15, 0.87) },
             Launch { name: "Island", at: flight.v(0.61, 0.08, 1.045) },
         ],
+        .Bergrummet => [
+            Launch { name: "Intake tunnel", at: flight.v(-84.0, 0.0, 0.12) },
+            Launch { name: "Main hall", at: flight.v(-14.0, 0.0, 0.12) },
+            Launch { name: "Service tunnel", at: flight.v(-65.0, 24.0, 0.12) },
+            Launch { name: "Command deck", at: flight.v(1.0, -9.0, 4.32) },
+        ],
     }
 }
 
 pub fn Place.start_count(p: Place) -> u64 {
-    match p { .Blueprint | .Skaret | .Koket => 3, .Varvet => 4, .Appelbacken => 5 }
+    match p { .Blueprint | .Skaret | .Koket => 3, .Varvet | .Bergrummet => 4, .Appelbacken => 5 }
 }

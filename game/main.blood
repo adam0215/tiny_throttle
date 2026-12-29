@@ -91,7 +91,7 @@ pub fn main() -> u8 needs { std.sys.Clock, std.sys.Stdio, std.sys.Env, std.sys.F
 priv const HELP: str = r#"Tiny Throttle · Apple Silicon
 
 Run tiny_throttle without arguments to fly.
-Choose a world with TT_WORLD=blueprint, varvet, appelbacken, skaret or koket.
+Choose a world with TT_WORLD=blueprint, varvet, appelbacken, skaret, koket or bergrummet.
 
 Capture and review
   --gallery [SHOT,...]            Save named cameras or every view in this world

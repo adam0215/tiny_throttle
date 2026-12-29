@@ -39,7 +39,7 @@ pub struct Settings {
     pub place: world.Place = .Blueprint
     pub start: u64 = 0
     pub spawn: Option<Spawn> = .None
-    pub saved_starts: [Option<Spawn>; 5] = [.None; 5]
+    pub saved_starts: [Option<Spawn>; 6] = [.None; 6]
     pub hud: bool = true
     pub sticks: bool = true
     pub debug: bool = false
@@ -49,6 +49,8 @@ pub struct Settings {
     pub hour: f32 = world.AFTERNOON
     pub wind_mps: f32 = 0.0
     pub wind_from_deg: f32 = 180.0
+    pub fog: f32 = 0.0
+    pub wetness: f32 = 0.5
     pub ambience: f32 = 0.25
     pub rumble: f32 = 0.5
     pub calibration: Calibration = Calibration {}
@@ -110,7 +112,7 @@ pub fn Settings.outside_wind(s: Settings) -> flight.V {
 }
 
 pub fn Settings.mean_wind(s: Settings) -> flight.V {
-    if s.place == .Koket { flight.V {} } else { s.outside_wind() }
+    if s.place == .Koket || s.place == .Bergrummet { flight.V {} } else { s.outside_wind() }
 }
 
 pub fn Settings.validate(mut s: Settings) {
@@ -120,7 +122,7 @@ pub fn Settings.validate(mut s: Settings) {
         for control in TUNING_PARAMS { control.validate(mut s, defaults, drone) }
     }
     if s.start >= s.place.start_count() { s.start = 0 }
-    for i in 0..5 {
+    for i in 0..s.saved_starts.len() {
         if s.saved_starts[i] is .Some(p) && !p.valid() { s.saved_starts[i] = .None }
     }
     if s.spawn is .Some(p) && !p.valid() { s.spawn = .None }

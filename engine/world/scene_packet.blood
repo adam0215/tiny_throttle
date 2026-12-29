@@ -57,7 +57,7 @@ pub fn base_revision() -> u64 {
         for launch in place.launches() { put_floats(mut row, launch.at.array()) }
         for probe in place.probes() { put_floats(mut row, probe) }
         hash.update(row)
-        if place == .Blueprint { continue }
+        if !place.terrain() { continue }
         for j in 0..GRID {
             row.clear()
             let y = (j.to_f32() - half) * place.pitch()

@@ -1,0 +1,37 @@
+namespace world
+
+test "Bergrummet has two connected flight lanes and a sealed shell" {
+    provide { std.sys.Host } {
+        let scene = Place.Bergrummet.scene()?
+        let site = scene.site()?
+        let g = scene.geometry(site)?
+        verify_plan(g, scene)
+        verify_views(.Bergrummet, g.plan)?
+        site.with_course() { c =>
+            let r: f32 = 0.235
+            for z in [1.0f32, 2.5] {
+                assert c.clearance(flight.v(-95.0, 0.0, z), flight.v(95.0, 0.0, z), r) == 1.0
+                assert c.clearance(flight.v(-73.0, 24.0, z), flight.v(73.0, 24.0, z), r) == 1.0
+                for x in [-72.0f32, 0.0, 72.0] {
+                    assert c.clearance(flight.v(x, 0.0, z), flight.v(x, 24.0, z), r) == 1.0
+                }
+            }
+
+            // Crosscuts are the only way between the long galleries.
+            for x in [-58.0f32, 58.0] {
+                let p = flight.v(x, 0.0, 2.5)
+                assert c.clearance(p, flight.v(x, 24.0, 2.5), r) < 0.20
+                assert c.clearance(p, flight.v(x, -6.0, 2.5), r) < 0.80
+                assert c.clearance(p, flight.v(x, 0.0, 10.0), r) < 0.80
+            }
+            for side in [-1.0f32, 1.0] {
+                let stop = flight.v(96.0 * side, 0.0, 2.0)
+                assert c.clearance(stop.sub(flight.X.scale(side)), stop.add(flight.X.scale(side)), r) < 0.5
+            }
+            for p in Place.Bergrummet.probes() {
+                let at = flight.v(p[0], p[1], p[2])
+                assert c.clearance(at, at, r) == 1.0
+            }
+        }
+    }
+}

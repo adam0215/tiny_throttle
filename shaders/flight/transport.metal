@@ -2,6 +2,7 @@ namespace scene {
 
 // Matches engine/lighting/volume.blood. Coordinates are metres in all maps.
 inline float3 field_span(thread const Maps &maps) {
+    if (place_id(maps) == 5.) return float3(-104., -96., 208.);
     if (place_id(maps) == 4.) {
         return float3(-12., -12., 24.);
     }
@@ -10,6 +11,7 @@ inline float3 field_span(thread const Maps &maps) {
 }
 
 inline float field_height(thread const Maps &maps) {
+    if (place_id(maps) == 5.) return 20.;
     if (place_id(maps) == 4.) {
         return 8.;
     }
@@ -163,8 +165,66 @@ inline float3 electric(thread const Maps &maps, float3 p) {
     // The kitchen pendants and task lights already illuminate their own
     // surfaces in room_light. Only add the diffuse spill from this field,
     // both in the room and in the local reflection captures.
-    auto spill = choose(1., 0.068, place_id(maps) == 4.);
+    auto spill = choose(choose(1., 0.29, place_id(maps) == 5.), 0.068, place_id(maps) == 4.);
     return amplitude * amplitude * (2. * maps.flight.ambient.w * spill);
+}
+
+// Both tubes share a broad reflector. The closest point on their 2.36 m
+// centreline gives the direction, the housing cuts off light above it.
+inline float strip_irradiance(float3 delta, float3 n, float reach) {
+    delta.x -= clamp(delta.x, -1.18, 1.18);
+    auto d2 = dot(delta, delta);
+    auto inv = rsqrt(d2 + 0.3);
+    auto beam = 0.21 + 0.79 * saturate(delta.z * inv);
+    auto cosine = saturate(dot(n, delta) * inv);
+    auto fade = 1. - smoothstep(reach * 0.38, reach, d2);
+    return beam * cosine * fade * smoothstep(-0.4, 0.45, delta.z) / (d2 + 3.);
+}
+
+// Keep the spacing and circuit colours in sync with bergrummet_power.
+// Only the two neighbouring fittings in each row can reach a fragment.
+inline float3 tunnel_light(float3 p, float3 n) {
+    auto cool = float3(0.69, 0.935, 0.97);
+    auto warm = float3(1., 0.455, 0.124);
+    auto light = float3(0.);
+    auto x = abs(p.x);
+    auto station = floor((p.x - 4.) / 8.) * 8. + 4.;
+    if (x > 12. && abs(p.y) < 7.) {
+        for (int i = 0; i < 2; ++i) {
+            auto a = station + 8. * float(i);
+            auto d = float3(a, 0., 6.24) - p;
+            if (abs(a) >= 20. && abs(a) <= 92.)
+                light += choose(cool, warm, abs(a) == 28.) * (27. * strip_irradiance(d, n, 106.));
+        }
+    }
+    if (x < 23. && p.y < 15.) {
+        auto bay = floor((p.x - 5.) / 10.) * 10. + 5.;
+        for (int i = 0; i < 2; ++i) {
+            auto a = bay + 10. * float(i);
+            if (abs(a) <= 15.) {
+                auto d = float3(a, -5., 10.4) - p;
+                auto pair = strip_irradiance(d, n, 244.)
+                            + strip_irradiance(d + float3(0., 10., 0.), n, 244.);
+                light += cool * (41. * pair * (1. - smoothstep(20., 23., x)));
+            }
+        }
+    }
+    if (p.y > 18.) {
+        for (int i = 0; i < 2; ++i) {
+            auto a = station + 8. * float(i);
+            auto d = float3(a, 24., 3.92) - p;
+            if (abs(a) <= 68.)
+                light += choose(cool, warm, abs(a) == 52.) * (13. * strip_irradiance(d, n, 64.));
+        }
+    }
+    auto crosscut = clamp(round(p.x / 72.), -1., 1.) * 72.;
+    if (abs(p.x - crosscut) < 5. && p.y > 0. && p.y < 24.) {
+        auto d = float3(crosscut, 16., 3.77) - p;
+        auto pair = strip_irradiance(d, n, 64.);
+        if (crosscut != 0.) pair += strip_irradiance(d - float3(0., 8., 0.), n, 64.);
+        light += cool * (13. * pair * (1. - smoothstep(3., 5., abs(p.x - crosscut))));
+    }
+    return light;
 }
 
 } // namespace scene

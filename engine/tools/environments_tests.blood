@@ -5,7 +5,7 @@ test "flight comparisons require a fresh single directory and complete laps" {
     assert opts.name == "revision" && opts.against == "initial"
     assert opts.worlds.len() == 1 && opts.worlds[0] == "koket" && opts.laps == 120
     let all = run_options(["holiday test"])?
-    assert all.worlds.len() == 5 && all.laps == 1
+    assert all.worlds.len() == 6 && all.laps == 1
     for name in ["", ".", "..", "x/y", "../base", "a\\b", "two\nlines"] {
         assert (try run_name(name)) is .Err(_)
     }

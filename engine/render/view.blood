@@ -16,6 +16,9 @@ pub struct Options {
     pub passes: u32 = FULL
     pub time: Option<f32> = .None
     pub preview_clock: bool = false
+    // Additional low-lying fog and moisture relative to the authored midpoint.
+    pub fog: f32 = 0.0
+    pub wetness: f32 = 0.5
     pub bloom: f32 = 1.0
     pub indirect: f32 = 1.0
     pub softness: f32 = 1.0
@@ -68,6 +71,7 @@ pub fn LightMap.at(p: world.Place) -> LightMap {
         .Varvet => region_light(245.0),
         .Appelbacken => region_light(380.0),
         .Skaret => region_light(208.0),
+        .Bergrummet => region_light(140.0),
         .Koket => LightMap { center: flight.v(0.0, 0.0, 1.5), x: 8.0, y: 7.0, range: 48.0 },
     }
 }

@@ -13,7 +13,7 @@ pub const COLOR: [Slider; 8] = [.Red, .Green, .Blue, .Roughness, .Metallic, .Nor
 pub const LIGHT: [Slider; 8] = [.Azimuth, .Elevation, .Temperature, .Exposure, .Fog, .Indirect, .Softness, .Bloom]
 
 pub fn limit(place: world.Place) -> f32 {
-    match place { .Blueprint => 100.0, .Appelbacken => 512.0, .Koket => 12.0, .Varvet | .Skaret => 256.0 }
+    match place { .Blueprint => 100.0, .Appelbacken => 512.0, .Koket => 12.0, .Varvet | .Skaret => 256.0, .Bergrummet => 104.0 }
 }
 
 pub struct Binding {

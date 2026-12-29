@@ -61,7 +61,7 @@ pub fn shader_layers() -> str {
 priv fn layers(place: world.Place) -> u64 {
     match place {
         .Blueprint => CRYSTALS + 1
-        .Varvet | .Appelbacken => FRACTURE + 1
+        .Varvet | .Appelbacken | .Bergrummet => FRACTURE + 1
         .Skaret => SETTS + 1
         .Koket => LAYERS
     }

@@ -42,6 +42,11 @@ pub fn Place.emitters(p: Place, visit: Emitter -> ()) {
             visit(Emitter { source: .Thrush, at: flight.v(20.0, 30.0, 6.8), radius: 24.0 })
             visit(Emitter { source: .Thrush, at: flight.v(-57.0, 30.0, 6.8), radius: 24.0 })
         }
+        .Bergrummet => {
+            visit(Emitter { source: .Transformer, at: flight.v(-28.0, -1.32, 4.05), radius: 32.0 })
+            visit(Emitter { source: .Transformer, at: flight.v(28.0, 1.32, 4.05), radius: 32.0 })
+            visit(Emitter { source: .Transformer, at: flight.v(0.0, 24.0, 3.4), radius: 28.0 })
+        }
         .Koket => {
             visit(Emitter { source: .Fridge, at: flight.v(-0.38, 2.48, 0.26), radius: 9.0 })
             visit(Emitter { source: .Thrush, at: flight.v(1.8, -6.8, 2.4), radius: 20.0 })

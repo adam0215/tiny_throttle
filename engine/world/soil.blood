@@ -12,7 +12,7 @@ priv fn soil_bits(silt: u8, cover: f32) -> i16 {
 priv fn grid_point(i: u64, pitch: f32) -> f32 { (i.to_f32() - 256.0) * pitch }
 
 priv fn elevations(p: Place) -> Vec<f32> {
-    if p == .Blueprint { return [] }
+    if !p.terrain() { return [] }
     let pitch = p.pitch()
     Vec.from_fn(SAMPLES) { i =>
         p.ground(grid_point(i % GRID, pitch), grid_point(i / GRID, pitch))

@@ -147,7 +147,7 @@ priv fn check_switch(ctx: metal.Context)
     defer recorder.shutdown()
     recorder.toggle()
     visit_workshop(mut t, mut s, recorder)?
-    for place in [world.Place.Varvet, .Appelbacken, .Skaret, .Koket, .Blueprint] {
+    for place in WORLDS {
         switch_visit(mut t, mut maps, mut s, recorder, place)?
     }
 }

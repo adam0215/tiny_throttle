@@ -156,7 +156,7 @@ priv const DOME: [[f32; 4]; 4] = [
 ]
 
 pub fn Place.horizon(p: Place, sky: Daylight, diffuse: [[f32; 4]; 4] = DOME) -> Horizon {
-    if p == .Koket { return Horizon {} }
+    if p == .Koket || p == .Bergrummet { return Horizon {} }
     let r = horizon_region(p, sky, diffuse)
     if p == .Blueprint { training_horizon(r) } else { regional_horizon(r) }
 }

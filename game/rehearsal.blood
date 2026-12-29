@@ -233,6 +233,8 @@ pub fn rehearse(ctx: metal.Context, mut r: metal.Resources, args: [str])
     let t = Take.new(mut r, ctx, place, w, h)?
     let settings = lap_settings(place)
     settings.hour = t.scene.options.time ?? world.AFTERNOON
+    settings.fog = t.scene.options.fog
+    settings.wetness = t.scene.options.wetness
     if mode != "" && mode != "motion" { fail workers.Invalid { message: "Unknown capture $mode" } }
     if video && args.len() > 2 {
         let .Some(d) = flight.Drone.from_id(args[2]) else { fail workers.Invalid { message: "Unknown aircraft ${args[2]}" } }

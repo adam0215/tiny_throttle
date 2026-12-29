@@ -170,7 +170,8 @@ priv fn compare(width: u64, height: u64, reference: [u8], current: [u8], warp: W
 
 priv fn stability_shot(place: world.Place, requested: Option<str>) -> world.Shot fails { workers.Invalid } {
     let name = requested ?? match place {
-        .Skaret => "tide", .Koket => "kitchen", .Appelbacken => "orchard", .Blueprint => "launch", .Varvet => "quay"
+        .Skaret => "tide", .Koket => "kitchen", .Appelbacken => "orchard", .Blueprint => "launch", .Varvet => "quay",
+        .Bergrummet => "tunnel"
     }
     for shot in place.gallery() {
         if shot.name == name {

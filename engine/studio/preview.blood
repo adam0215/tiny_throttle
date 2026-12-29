@@ -65,7 +65,7 @@ priv struct Variant {
 pub struct Preview {
     pub active: Draft
     pub runtime: Runtime = Runtime {}
-    pub drafts: [Option<Draft>; 5] = [.None, .None, .None, .None, .None]
+    pub drafts: [Option<Draft>; 6] = [.None, .None, .None, .None, .None, .None]
     pub playing: bool = false
     pub workspace: Workspace = .Model
     pub sample: Subject = .Swatch

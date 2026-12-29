@@ -2,7 +2,7 @@ namespace world
 
 pub fn Place.ground(p: Place, x: f32, y: f32) -> f32 {
     match p {
-        .Blueprint => 0.0,
+        .Blueprint | .Bergrummet => 0.0,
         .Koket => -0.26,
         .Appelbacken => orchard_height(x, y),
         .Skaret => contour(x, y).0,
@@ -46,7 +46,7 @@ priv fn garden_cover(x: f32, y: f32) -> [f32; 4] {
 
 pub fn Place.biome(p: Place, x: f32, y: f32) -> [f32; 4] {
     match p {
-        .Blueprint => [0.0; 4],
+        .Blueprint | .Bergrummet => [0.0; 4],
         .Koket => garden_cover(x, y),
         .Appelbacken => orchard_planting(x, y).0,
         .Skaret => foreshore_cover(x, y),

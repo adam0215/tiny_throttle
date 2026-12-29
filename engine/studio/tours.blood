@@ -130,6 +130,7 @@ priv fn route(d: Draft, t: f32) -> flight.V {
         .Varvet => [117.0f32, 86.0, 106.0, -102.0][i],
         .Appelbacken => [40.0f32, -1.0, 14.0, start.x, 107.0][i],
         .Skaret => [76.0f32, 80.0, 71.0][i],
+        .Bergrummet => [91.0f32, 76.0, 71.0, 5.0][i],
         .Koket => [3.5f32, 3.42, 3.4][i],
     }
     let x = start.x + (end - start.x) * t
@@ -203,6 +204,7 @@ test "Blueprint gallery and launch lanes" { provide { std.sys.Host } { verify_ca
 test "Varvet gallery and launch lanes" { provide { std.sys.Host } { verify_cameras(.Varvet)? } }
 test "Äppelbacken gallery and launch lanes" { provide { std.sys.Host } { verify_cameras(.Appelbacken)? } }
 test "Skäret gallery and launch lanes" { provide { std.sys.Host } { verify_cameras(.Skaret)? } }
+test "Bergrummet gallery and launch lanes" { provide { std.sys.Host } { verify_cameras(.Bergrummet)? } }
 test "Köket gallery and launch lanes" { provide { std.sys.Host } { verify_cameras(.Koket)? } }
 
 test "an intercepted drop resolves again after adding or undoing an obstacle" {

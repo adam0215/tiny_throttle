@@ -74,6 +74,7 @@ priv fn sun_projection(mut data: [f32], p: world.Place, sun: flight.V) {
         .Blueprint => [16.0, 0.0, 0.0, 192.0],
         .Varvet => [-12.0, 6.0, 7.0, 192.0],
         .Skaret => [0.0, 6.881, 1.8, 32.0],
+        .Bergrummet => [0.0, 0.0, 0.0, 208.0],
         .Koket => [0.0, 0.0, 0.0, 10.0],
         .Appelbacken => [0.0; 4],
     }
@@ -160,6 +161,10 @@ pub fn Uniforms.view(p: world.Place, v: View, s: Options, c: flight.Course, fiel
     vector(mut data, 11, v.body, 1.0)
     let light = s.day.light(s.time)
     daylight(mut data, p, s, light, field)
+    // Keep weather out of the baked maps. Zero in either spare lane
+    // preserves the authored atmosphere and moisture.
+    data[67] = 0.055 * s.fog * s.fog // shadow_scale.w, extinction per metre
+    data[143] = 2.0 * s.wetness - 1.0 // selected.w as float
     data[123] *= 1.0 + 0.77 * cover
     if !v.aircraft || !s.includes(AIRCRAFT) { data[142] = std.f32.from_bits(1) }
     if v.splash is .Some(hit) {

@@ -89,6 +89,22 @@ test "durable aircraft IDs survive unknown models and missing settings" {
     assert Settings.decode("{}")? == Settings.defaults()
 }
 
+test "legacy saves keep the authored weather until adjusted" {
+    let s = Settings.decode(r#"{"hour":8.5}"#)?
+    assert s.fog == 0.0 && s.wetness == 0.5
+    let m = Menu { page: .Weather, selected: 3 }
+    for key in [RIGHT, DOWN] { let _ = m.handle(key, mut s, .None) }
+    m.drag(mut s, 414.0)
+    assert s.hour == 8.5 && s.fog == 0.05 && s.wetness == 1.0
+    assert Settings.decode(s.encode())? == s
+    m.drag(mut s, 0.0)
+    assert s.wetness == 0.0
+    s.fog = 1.8
+    s.wetness = std.f32.NAN
+    s.validate()
+    assert s.fog == 1.0 && s.wetness == 0.5
+}
+
 test "legacy audio and physical wind remain independent through validation and camera shortcuts" {
     let s = Settings.decode(r#"{"wind":0.17}"#)?
     assert s.mean_wind() == (flight.V {})

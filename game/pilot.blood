@@ -126,7 +126,7 @@ pub fn rehearsal_in(mut s: Session, frame: u64, course: flight.Course, mut lists
     }
 }
 
-test "all five timed laps and the Scout orbit clear their checkpoints" {
+test "all six timed laps and the Scout orbit clear their checkpoints" {
     provide { std.sys.Host, mac.Angles } {
         for place in WORLDS {
             let site = place.scene()?.site()?

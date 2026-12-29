@@ -13,14 +13,14 @@ pub enum Item {
     Adjust(Parameter), Toggle(Switch)
 }
 
-pub const WORLDS: [world.Place; 5] = [.Varvet, .Appelbacken, .Skaret, .Koket, .Blueprint]
+pub const WORLDS: [world.Place; 6] = [.Varvet, .Appelbacken, .Skaret, .Koket, .Bergrummet, .Blueprint]
 
 pub fn Page.title(p: Page) -> str {
     match p {
         .Home => "Tiny Throttle", .Worlds => "Worlds", .Drones => "Drones", .Parameters => "Tuning",
         .Throttle => "Throttle & sticks", .ResetDrone => "Reset tuning?", .Launch(place) => place.name(),
         .Settings => "Settings", .Rates => "Actual rates", .Camera => "Camera", .Input => "Controller",
-        .Display => "Display & sound", .Weather => "Time of day", .Developer => "Developer",
+        .Display => "Display & sound", .Weather => "Time & weather", .Developer => "Developer",
         .Help => "Controls", .Reset => "Restore defaults?",
     }
 }
@@ -54,8 +54,8 @@ pub fn Page.items(p: Page, s: Settings) -> Items {
     match p {
         .Home => items([.Play, .Open(.Worlds), .Open(.Drones), .Open(.Weather), .Open(.Settings), .Open(.Help), .Quit]),
         .Worlds => {
-            let result = Items { count: 6 }
-            for i in 0..5 { result.rows[i] = .Open(.Launch(WORLDS[i])) }
+            let result = Items { count: WORLDS.len() + 1 }
+            for i in 0..WORLDS.len() { result.rows[i] = .Open(.Launch(WORLDS[i])) }
             result
         }
         .Drones => items([.Aircraft(.Freestyle), .Aircraft(.Whoop), .Aircraft(.Scout), .Back]),
@@ -79,7 +79,7 @@ pub fn Page.items(p: Page, s: Settings) -> Items {
         .Camera => items([.Toggle(.Chase), .Adjust(.Tilt), .Adjust(.Fov), .Adjust(.Boom), .Adjust(.Length), .Back]),
         .Throttle => items([.Adjust(.ThrottleMid), .Adjust(.ThrottleExpo), .Adjust(.Precision), .Back]),
         .Input => items([.Adjust(.Zone), .Toggle(.Invert), .Adjust(.Rumble), .Calibrate, .ResetSpawn, .Back]),
-        .Weather => items([.Adjust(.Hour), .Adjust(.WindSpeed), .Adjust(.WindFrom), .Back]),
+        .Weather => items([.Adjust(.Hour), .Adjust(.WindSpeed), .Adjust(.WindFrom), .Adjust(.Fog), .Adjust(.Wetness), .Back]),
         .Display => items([
             .Toggle(.Full), .Toggle(.Hud), .Toggle(.Sticks), .Adjust(.Motor), .Adjust(.Wind), .Adjust(.Ambience), .Back,
         ]),

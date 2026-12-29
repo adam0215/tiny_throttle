@@ -158,6 +158,15 @@ pub fn Place.gallery(p: Place) -> Vec<Shot> {
             shot("rock", flight.v(-74.55, -13.21, 1.53), flight.v(-74.3, -12.1, 0.81), 0.82),
             shot("paint", flight.v(-52.584, -4.235, 2.06), flight.v(-52.14, -3.711, 2.139), 0.61),
         ],
+        .Bergrummet => [
+            shot("tunnel", flight.v(-81.0, -2.16, 1.52), flight.v(-32.0, 0.0, 2.4), 0.81),
+            shot("hall", flight.v(-17.3, 1.84, 2.2), flight.v(4.0, -3.3, 5.6), 1.02),
+            shot("shelter", flight.v(16.0, 2.0, 2.74), flight.v(1.0, -8.4, 4.2), 0.94),
+            shot("crossover", flight.v(-72.0, 16.9, 1.81), flight.v(-72.0, 0.0, 2.21), 0.95),
+            shot("service", flight.v(-58.0, 25.32, 1.3), flight.v(-2.0, 24.0, 2.27), 0.88),
+            shot("blast", flight.v(39.0, 1.6, 1.45), flight.v(23.0, -0.45, 3.8), 1.09),
+            shot("sump", flight.v(-14.0, 0.38, 0.4), flight.v(-8.0, -0.63, 0.38), 0.7),
+        ],
         .Koket => [
             shot("kitchen", flight.v(-2.78, -2.72, 1.47), flight.v(1.52, 0.77, 1.18), 0.91),
             shot("joinery", flight.v(-1.57, -2.24, 1.33), flight.v(1.51, 0.43, 1.117), 0.707),

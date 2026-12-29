@@ -40,19 +40,20 @@ priv fn depart(c: flight.Course, start: flight.V, drone: flight.Drone, indoor: b
 // checks before replacing only the changed value printed by the test.
 priv fn verify_survey(site: Site) {
     let empty: u64 = 17241709254077376921
-    let expected: [(u64, u64); 5] = [
+    let expected: [(u64, u64); 6] = [
         (empty, empty),                                // Blueprint
         (9177046549014890524, 4238875514574540008),    // Varvet
         (10424343205362662337, 8267287314850125884),   // Äppelbacken
         (7531488540154240667, 2688574252542175281),    // Skäret
         (11198923624412830751, empty),                 // Köket
+        (empty, empty),                                // Bergrummet
     ]
     let (ground, atlas) = expected[site.place.id()]
     assert std.hash.xxh64(site.ground, 0) == ground
     assert std.hash.xxh64(site.atlas, 0) == atlas
 }
 
-test "all eighteen launch sites settle and fly free of scenery" {
+test "all twenty-two launch sites settle and fly free of scenery" {
     provide { std.sys.Host } {
         let faces: u64 = 0
         let parts: u64 = 0
@@ -60,11 +61,14 @@ test "all eighteen launch sites settle and fly free of scenery" {
             let scene = p.scene()?
             let site = scene.site()?
             verify_survey(site)
-            faces += scene.surfaces.len()
-            parts += site.parts.len() + site.boxes.len()
+            // Preserve the five original TFL1 survey totals separately.
+            if p != .Bergrummet {
+                faces += scene.surfaces.len()
+                parts += site.parts.len() + site.boxes.len()
+            }
             site.with_course() { c =>
                 for launch in p.launches() {
-                    if p == .Koket {
+                    if p == .Koket || p == .Bergrummet {
                         for d in flight.DRONES { depart(c, launch.at, d, true) }
                     } else { depart(c, launch.at, .Freestyle, false) }
                 }

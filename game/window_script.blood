@@ -27,7 +27,7 @@ test "a picker visit previews another quad without changing the flight" {
 pub fn window_input(frame: u64, grounded: bool, place: world.Place, menu: Option<Menu>) -> Buttons {
     if frame > 0 && menu is .Some(m) {
         let row: u64 = 0
-        for i in 0..5 { if WORLDS[i] == place { row = i } }
+        for i in 0..WORLDS.len() { if WORLDS[i] == place { row = i } }
         let next = (m.page == .Home && m.selected == 0) || (m.page == .Worlds && m.selected < row)
         return Buttons { pressed: if next { DOWN } else { A } }
     }

@@ -129,5 +129,6 @@ pub fn Place.scene(p: Place) -> Scene needs { std.sys.Fs } fails { workers.Inval
         .Appelbacken => farmstead()?,
         .Skaret => archipelago()?,
         .Koket => kitchen()?,
+        .Bergrummet => bergrummet(),
     }
 }

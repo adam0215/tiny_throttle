@@ -4,14 +4,14 @@ namespace tiny_throttle
 pub enum Parameter {
     Roll, Pitch, Yaw, RollCenter, PitchCenter, YawCenter, RollExpo, PitchExpo, YawExpo
     Tilt, Boom, Length, Fov, Precision, ThrottleMid, ThrottleExpo
-    Motor, Hour, WindSpeed, WindFrom, Wind, Ambience, Rumble, Zone
+    Motor, Hour, WindSpeed, WindFrom, Fog, Wetness, Wind, Ambience, Rumble, Zone
 }
 
 priv const TUNING_PARAMS: [Parameter; 16] = [
     .Roll, .Pitch, .Yaw, .RollCenter, .PitchCenter, .YawCenter, .RollExpo, .PitchExpo, .YawExpo,
     .Tilt, .Boom, .Length, .Fov, .Precision, .ThrottleMid, .ThrottleExpo,
 ]
-priv const GLOBAL_PARAMS: [Parameter; 8] = [.Motor, .Hour, .WindSpeed, .WindFrom, .Wind, .Ambience, .Rumble, .Zone]
+priv const GLOBAL_PARAMS: [Parameter; 10] = [.Motor, .Hour, .WindSpeed, .WindFrom, .Fog, .Wetness, .Wind, .Ambience, .Rumble, .Zone]
 
 /// One binding for rendering, persisted value validation, pointer drift and key steps.
 priv fn Parameter.bind(p: Parameter, mut s: Settings, d: flight.Drone,
@@ -38,6 +38,8 @@ priv fn Parameter.bind(p: Parameter, mut s: Settings, d: flight.Drone,
         .Hour => f("Time of day", mut s.hour, 0.0, 24.0, 0.25, "hour"),
         .WindSpeed => f("Wind speed", mut s.wind_mps, 0.0, 15.0, 0.5, "m/s"),
         .WindFrom => f("Wind from", mut s.wind_from_deg, 0.0, 360.0, 15.0, "bearing"),
+        .Fog => f("Fog", mut s.fog, 0.0, 1.0, 0.05, "%"),
+        .Wetness => f("Wetness", mut s.wetness, 0.0, 1.0, 0.05, "%"),
         .Wind => f("Airflow", mut s.wind, 0.0, 1.0, 0.05, "%"),
         .Ambience => f("Ambience", mut s.ambience, 0.0, 1.0, 0.05, "%"),
         .Rumble => f("Vibration", mut s.rumble, 0.0, 1.0, 0.05, "%"),

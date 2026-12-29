@@ -28,6 +28,11 @@ pub fn probe_half_extents(place: world.Place, id: u64, scale: f32) -> flight.V {
             5 => flight.v(14.0, 21.0, 7.0),
             _ => flight.v(26.0, 19.0, 14.0),
         },
+        .Bergrummet => match id {
+            0 | 1 => flight.v(38.1, 4.5, 4.0),
+            2 | 3 => flight.v(11.0, 13.0, 7.0),
+            _ => flight.v(38.0, 3.0, 2.5),
+        },
         .Koket => match id {
             0 => flight.v(2.78, 2.27, 1.77),
             1 => flight.v(2.86, 2.34, 1.86),
@@ -49,6 +54,7 @@ pub fn Reflections.satellite_extent(plan: Reflections) -> flight.V {
     match plan.place {
         .Varvet => flight.v(24.0, 20.0, 13.0),
         .Appelbacken => flight.v(28.0, 24.0, 15.0),
+        .Bergrummet => flight.v(3.0, 9.0, 2.5),
         .Koket => flight.v(2.4, 1.8, 1.5),
         .Skaret => flight.v(18.0, 15.0, 9.0),
         .Blueprint => flight.V {},

@@ -132,7 +132,7 @@ test "mesh migration preserves every index stream across all five sites and gall
         let panels: [u64; 5] = [21, 427, 174, 226, 70]
         let batches: [u64; 5] = [15, 221, 138, 273, 200]
         let instances: [u64; 5] = [5148, 21268, 53128, 25197, 3581]
-        for p in PLACES {
+        for p in [Place.Blueprint, .Varvet, .Appelbacken, .Skaret, .Koket] {
             let scene = p.scene()?
             let g = scene.geometry(scene.site()?)?
             let id = p.id()

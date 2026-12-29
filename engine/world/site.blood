@@ -51,7 +51,7 @@ pub fn Scene.site_cached(scene: Scene, cache: workers.Cache) -> Site needs { std
     let place = scene.place
     if place == .Skaret { fleet(scene, mut site)? }
     partition_site(mut site)
-    if place == .Blueprint { return move site }
+    if !place.terrain() { return move site }
 
     site.heights = elevations(place)
     let sediment = drainage(place, site.heights, cache, mut site.cache_write_failures)

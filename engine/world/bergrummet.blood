@@ -1,0 +1,93 @@
+namespace world
+
+// Two parallel drill lines and three crosscuts make a pair of figure eights.
+// The continuous core behind each cut keeps the mine sealed at every seam.
+priv const BERG_ROCK: [f32; 4] = [0.435, 0.432, 0.41, 21.0]
+priv const BERG_CONCRETE: [f32; 4] = [0.60, 0.575, 0.525, 6.0]
+priv const BERG_SLAB: [f32; 4] = [0.455, 0.45, 0.42, 6.0]
+priv const BERG_AMBER: [f32; 4] = [0.94, 0.628, 0.106, 4.0]
+
+priv fn rock_wall(mut s: Scene, mut rng: LeafSeed, x0: f32, x1: f32, y: f32, side: f32, roof: f32) {
+    let x = (x0 + x1) * 0.5
+    let length = x1 - x0
+    s.solid([x, y + side * 0.5, roof * 0.5], [length, 1.0, roof], tint(BERG_ROCK, 0.74))
+
+    let lo = x0
+    while lo < x1 - 0.35 {
+        let span = rng.range(1.15, 2.65).min(x1 - lo)
+        let dip = rng.range(-0.43, 0.23)
+        let shade = rng.range(0.76, 1.12)
+        let base: f32 = 0.76
+        while base < roof {
+            let rise = rng.range(1.05, 2.52)
+            let bias = rng.range(0.025, 0.215)
+            let turn = rng.range(-0.235, 0.235)
+            let lean = rng.range(-0.18, 0.18)
+            let q = turn_z(turn).mul(turn_y(dip)).mul(turn_x(lean))
+            let at = flight.v(lo + span * 0.5, y + side * bias, base + rise * 0.5)
+            let size = flight.v(span * 1.16, 0.81, rise * 1.18)
+            s.obb(at, size, q, tint(BERG_ROCK, shade * rng.range(0.89, 1.12)))
+            base += rise
+        }
+        lo += span
+    }
+
+    // Cast plinths hold back loose stone and give a level datum in the dark.
+    s.solid([x, y - side * 0.28, 0.54], [length, 0.68, 1.08], BERG_CONCRETE)
+    s.trim([x, y - side * 0.625, 0.86], [length, 0.02, 0.096], BERG_AMBER)
+    s.solid([x, y - side * 0.63, 0.13], [length, 0.31, 0.26], BERG_SLAB)
+}
+
+priv fn excavation(mut s: Scene) {
+    let rng = LeafSeed { state: 1948 }
+    s.solid([0.0, 7.0, -0.21], [196.0, 44.0, 0.42], BERG_SLAB)
+
+    // High bay with end walls wrapping round both main tunnel portals.
+    s.solid([0.0, 0.0, 14.5], [42.0, 28.0, 1.0], BERG_ROCK)
+    rock_wall(mut s, mut rng, -20.0, 20.0, -13.0, -1.0, 14.0)
+    rock_wall(mut s, mut rng, -20.0, -3.0, 13.0, 1.0, 14.0)
+    rock_wall(mut s, mut rng, 3.0, 20.0, 13.0, 1.0, 14.0)
+    s.solid([0.0, 13.5, 9.25], [6.0, 1.0, 9.5], BERG_CONCRETE)
+
+    for side in [-1.0f32, 1.0] {
+        for bank in [-1.0f32, 1.0] {
+            s.solid([20.5 * side, 9.25 * bank, 7.0], [1.0, 9.5, 14.0], BERG_CONCRETE)
+            let bevel = turn_x(-bank * (std.f32.PI * 0.25))
+            s.obb(flight.v(58.0 * side, 3.82 * bank, 7.32), flight.v(76.0, 3.32, 1.26), bevel, BERG_ROCK)
+            s.obb(flight.v(0.0, 11.84 * bank, 12.84), flight.v(40.0, 4.8, 1.8), bevel, BERG_ROCK)
+        }
+        s.solid([20.5 * side, 0.0, 11.0], [1.0, 9.0, 6.0], BERG_CONCRETE)
+        s.solid([58.0 * side, 0.0, 8.5], [76.0, 11.0, 1.0], BERG_ROCK)
+        s.solid([96.5 * side, 0.0, 4.0], [1.0, 11.0, 8.0], BERG_CONCRETE)
+        let (a, b) = if side < 0.0 { (-96.0f32, -20.0f32) } else { (20.0f32, 96.0f32) }
+        rock_wall(mut s, mut rng, a, b, -4.5, -1.0, 8.0)
+        rock_wall(mut s, mut rng, a, 72.0 * side - 3.0, 4.5, 1.0, 8.0)
+        rock_wall(mut s, mut rng, 72.0 * side + 3.0, b, 4.5, 1.0, 8.0)
+        s.solid([72.0 * side, 5.0, 6.25], [6.0, 1.0, 3.5], BERG_CONCRETE)
+    }
+
+    // Leave a clear opening six metres across at all three junctions.
+    s.solid([0.0, 24.0, 5.5], [154.0, 8.0, 1.0], BERG_SLAB)
+    rock_wall(mut s, mut rng, -76.0, 76.0, 27.0, 1.0, 5.0)
+    for side in [-1.0f32, 1.0] {
+        s.solid([76.5 * side, 24.0, 2.5], [1.0, 8.0, 5.0], BERG_CONCRETE)
+        s.solid([75.5 * side, 20.5, 2.5], [1.0, 1.0, 5.0], BERG_CONCRETE)
+        s.solid([36.0 * side, 20.5, 2.5], [66.0, 1.0, 5.0], BERG_CONCRETE)
+    }
+    for x in [-72.0f32, 0.0, 72.0] {
+        let start: f32 = if x == 0.0 { 13.0 } else { 4.5 }
+        let y = (start + 21.0) * 0.5
+        let length = 21.0 - start
+        s.solid([x, y, 4.94], [6.0, length, 0.88], BERG_SLAB)
+        for side in [-1.0f32, 1.0] {
+            s.solid([x + side * 3.5, y, 2.25], [1.0, length, 4.5], BERG_CONCRETE)
+        }
+    }
+}
+
+priv fn bergrummet() -> Scene {
+    let s = Scene { place: .Bergrummet }
+    excavation(mut s)
+    s.solid([0.0, -9.0, 4.0], [16.0, 6.0, 0.4], BERG_CONCRETE)
+    move s
+}
