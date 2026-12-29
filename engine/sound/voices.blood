@@ -32,7 +32,7 @@ priv fn Voice.set(mut v: Voice, field: Field, dt: f32) needs { workers.AudioMath
     let gain: f32 = match v.kind {
         .Transformer => 0.033, .Fridge => 0.016, .Rigging => 0.038,
         .Lap => 0.16, .Shore => 0.21, .Stream => 0.112, .Splash => 0.195,
-        .Crane => 0.036, .Tractor => 0.068, .Outboard => 0.049,
+        .Crane => 0.036, .Tractor => 0.068, .MarineDiesel => 0.049,
     }
     let level = field.level(v.kind)
     v.target_drive = limit(field.drive, 1.0)
@@ -98,9 +98,10 @@ priv fn Voice.machine(mut v: Voice, dt: f32, ramp: f32) -> f32 needs { workers.A
         let motor = oscillator(mut v.phase, 92.0 + 76.0 * v.drive, dt)
         return 0.34 * motor + 0.18 * workers.AudioMath.sine(v.phase * 4.0) + 0.85 * rail
     }
-    let boat = v.kind == .Outboard
-    let hz = if boat { 42.0 + 81.0 * v.drive } else { 28.0 + 29.0 * v.drive }
-    let air = v.noise(dt, 72.0, if boat { 2300.0 } else { 1450.0 })
+    let boat = v.kind == .MarineDiesel
+    // Four cylinders firing every other revolution, 720 to 1860 rpm.
+    let hz = if boat { 24.0 + 38.0 * v.drive } else { 28.0 + 29.0 * v.drive }
+    let air = v.noise(dt, 72.0, if boat { 980.0 } else { 1450.0 })
     let beat = oscillator(mut v.phase, hz + 2.0 * air, dt)
     let exhaust = 0.5 * beat + 0.23 * workers.AudioMath.sine(2.0 * v.phase)
         + 0.16 * beat * (3.0 - 4.0 * beat * beat)
@@ -128,7 +129,7 @@ priv fn Voice.sample(mut v: Voice, dt: f32, ramp: f32) -> Stereo needs { workers
             0.27 * a + 0.32 * workers.AudioMath.sine(2.0 * v.phase) + 0.11 * a * (3.0 - 4.0 * a * a) + fan
         },
         .Rigging => v.rigging(),
-        .Crane | .Tractor | .Outboard => v.machine(dt, ramp),
+        .Crane | .Tractor | .MarineDiesel => v.machine(dt, ramp),
         _ => v.water(dt),
     }
     v.muffled += (signal - v.muffled) * v.pole
@@ -180,7 +181,7 @@ priv fn motor_cycles(kind: Ambient, drive: f32) -> u64 needs { workers.AudioMath
 
 test "moving machinery follows load even when the gain stays constant" {
     provide { workers.AudioMath.Native } {
-        for kind in [Ambient.Crane, .Tractor, .Outboard] {
+        for kind in [Ambient.Crane, .Tractor, .MarineDiesel] {
             let idle = motor_cycles(kind, 0.0)
             let working = motor_cycles(kind, 1.0)
             assert working > idle + 7

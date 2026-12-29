@@ -27,11 +27,11 @@ test "moving meshes retain every joint through animation and collision inspectio
                     assert std.hash.crc32(rows.view_of()) == before
                 }?
                 let expected: (u64, u64, u32, u64, u64) = if collision {
-                    (212, 744, 1592302473, 2, match p { .Varvet => 837, .Skaret => 70, _ => 9 })
+                    (212, 744, 1592302473, 2, match p { .Varvet => 837, .Skaret => 80, _ => 9 })
                 } else {
                     match p {
                         .Varvet => (39166, 109722, 2659897774, 37, 550),
-                        .Skaret => (50083, 158358, 452138720, 30, 78),
+                        .Skaret => (40884, 131205, 1678984697, 17, 78),
                         _ => (49017, 131373, 2832848031, 13, 35),
                     }
                 }

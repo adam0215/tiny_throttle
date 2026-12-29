@@ -21,9 +21,10 @@ priv fn assembly(p: Place, i: u64) -> Scene needs { std.sys.Fs } fails { workers
         },
         .Skaret => {
             let at = coastal(flight.V {}, 0.0)
-            if i == 0 { launch_boat(mut model, at, FISKARE_ID, 1.135, 0.79, COAST_OCHRE)? }
-            else { launch_boat(mut model, at, SNIPA_ID, 0.31, 1.0, FALUN)? }
-            seat_crew(mut model, if i == 0 { .Cutter } else { .Tender })
+            let scale = cutter_scale(i)
+            let paint = if i == 0 { COAST_OCHRE } else { FALUN }
+            launch_boat(mut model, at, FISKARE_ID, 1.135, scale, paint)?
+            seat_crew(mut model, .Cutter(scale))
         },
         .Appelbacken => {
             // The tractor pack points along +Y, whereas a track runs along +X.
@@ -36,10 +37,9 @@ priv fn assembly(p: Place, i: u64) -> Scene needs { std.sys.Fs } fails { workers
 }
 
 priv fn powered_hull(i: u64) -> flight.Mooring {
-    let id = if i == 0 { FISKARE_ID } else { SNIPA_ID }
-    let (_, extent) = model_preset(id.to_u64())
-    let span = flight.V.from_array(extent).scale(if i == 0 { 0.79 } else { 1.0 })
-    mooring(flight.V {}, flight.X, span.x * 0.325, span.y * 0.42, if i == 0 { 0.21 } else { 0.09 })
+    let (_, extent) = model_preset(FISKARE_ID.to_u64())
+    let span = flight.V.from_array(extent).scale(cutter_scale(i))
+    mooring(flight.V {}, flight.X, span.x * 0.325, span.y * 0.42, 0.21)
 }
 
 priv fn attach_scenery(mut a: Activity, model: Scene, joint: u64) {
@@ -90,6 +90,43 @@ priv fn activity(p: Place) -> Activity needs { std.sys.Fs } fails { workers.Inva
     for i in 0..machines(p) { moving_body(mut a, p, i)? }
     if p == .Appelbacken { a.distance = wheel_distances(a.keys) }
     move a
+}
+
+test "only enclosed cutters are powered and both helmsmen stay below their cabin roofs" {
+    provide { std.sys.Host } {
+        assert machines(.Skaret) == 2
+        for i in 0..2 {
+            let boat = assembly(.Skaret, i)?
+            let scale: f32 = if i == 0 { 0.79 } else { 0.66 }
+            let color = if i == 0 { COAST_OCHRE } else { FALUN }
+            assert boat.surfaces[0].paint == [color[0], color[1], color[2], 17.0]
+            assert boat.fixtures.len() == 40 && boat.boxes.is_empty()
+            let windows = false
+            let seated = false
+            for part in boat.surfaces {
+                if part.imported() is .Some((model, _)) {
+                    assert model == FISKARE_ID
+                    if part.paint[3] == 29.0 { windows = true }
+                } else {
+                    // In the full-sized model the wheelhouse floor is at
+                    // 2.16 m and the underside of the headliner at 3.011 m.
+                    assert part.shape == 2
+                    let up = part.rotation.inverse().rotate(flight.Z)
+                    let radius = part.size.mul(up).length() * 0.5
+                    assert part.center.z - radius > 2.16 * scale
+                    assert part.center.z + radius < 3.011 * scale
+                    assert part.center.x > 0.0 && part.center.x < 2.7 * scale
+                    assert part.center.y.abs() < 1.2 * scale
+                    seated = true
+                }
+            }
+            assert windows && seated
+            let hull = powered_hull(i)
+            assert hull.lag == 0.21 && hull.max_slope == 0.016
+            assert (hull.along.x - 11.946054 * scale * 0.325).abs() < 0.0001
+            assert (hull.across.y - 4.543004 * scale * 0.42).abs() < 0.0001
+        }
+    }
 }
 
 test "all moving assemblies carry their proxies through a full circuit" {

@@ -36,15 +36,21 @@ priv fn bridge_run(index: u64, seconds: f32) -> Machine {
     }
 }
 
+priv const CUTTER_SCALE: f32 = 0.79
+
+priv fn cutter_scale(index: u64) -> f32 {
+    if index == 0 { CUTTER_SCALE } else { 0.66 }
+}
+
 /// Both vessels accelerate into the straight channel and slow for the
 /// harbour turn. The local +X axis runs along each keel toward the stem.
 pub fn boat_wash(index: u64, seconds: f32) -> [f32; 4] {
-    let cutter = index == 0
+    let east = index == 0
     let period = route_seconds(.Skaret, index).to_f32()
-    let time = route_time(seconds + if cutter { 0.0 } else { 6.0 }, period)
+    let time = route_time(seconds + if east { 0.0 } else { 6.0 }, period)
     let (sin, cos) = (std.f32.TAU * time / period - std.f32.HALF_PI).sin_cos()
-    let reach: f32 = if cutter { 24.0 } else { 18.0 }
-    let center = if cutter { flight.v(0.0, -34.0, 0.0) } else { flight.v(-40.0, -35.0, 0.0) }
+    let reach: f32 = if east { 24.0 } else { 18.0 }
+    let center = if east { flight.v(0.0, -34.0, 0.0) } else { flight.v(-40.0, -35.0, 0.0) }
     let at = center.add(flight.v(8.5 * cos, -reach * sin, 0.0))
     // The shader follows the same tangent as the boat, normalized
     // by the top speed on the long axis of its route.
@@ -52,12 +58,11 @@ pub fn boat_wash(index: u64, seconds: f32) -> [f32; 4] {
 }
 
 priv fn channel_run(index: u64, seconds: f32) -> Machine {
-    let cutter = index == 0
     let path = boat_wash(index, seconds)
     let at = flight.v(path[0], path[1], 0.0)
     let tangent = flight.v(path[2], path[3], 0.0)
     let yaw = flight.Q.axis(flight.Z, tangent.y.atan2(tangent.x))
-    let exhaust = if cutter { flight.v(-1.0, 0.0, 3.8) } else { flight.v(-2.32, 0.0, 0.91) }
+    let exhaust = flight.v(-1.0, 0.0, 3.8).scale(cutter_scale(index) / CUTTER_SCALE)
     Machine {
         pose: flight.Pose { offset: at, rotation: yaw }
         sound: at.add(yaw.rotate(exhaust)), load: tangent.length()
@@ -155,6 +160,11 @@ test "cranes stop at the far end, bows turn seaward and the tractor uses both la
     assert dock.rotation.rotate(flight.X).x > 0.999
     assert sea.rotation.rotate(flight.X).y < -0.999
     assert channel_run(0, 43.0).pose.offset.y == -58.0
+    let quay = channel_run(1, 58.0)
+    assert quay.pose.offset.sub(flight.v(-40.0, -17.0, 0.0)).length() < 0.0001
+    assert quay.sound.sub(flight.v(-40.83544, -17.0, 3.174684)).length() < 0.0001
+    assert channel_run(1, 10.0).pose.rotation.rotate(flight.X).y < -0.999
+    assert channel_run(1, 26.0).pose.offset.y == -53.0
     assert tractor_lane(6.0).y > -3.0
     assert tractor_lane(33.0).y == -24.0
     for p in [Place.Skaret, Place.Varvet, Place.Appelbacken] {

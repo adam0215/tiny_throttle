@@ -48,7 +48,7 @@ priv fn check_surf(c: flight.Course) {
 test "listen proof hears each location and exposed water breaks in short bursts" {
     provide { std.sys.Host } {
         let checks: [(world.Place, str, sound.Ambient); 12] = [
-            (.Skaret, "piles", .Lap), (.Skaret, "sound", .Shore), (.Skaret, "castoff", .Outboard),
+            (.Skaret, "piles", .Lap), (.Skaret, "sound", .Shore), (.Skaret, "castoff", .MarineDiesel),
             (.Appelbacken, "stream", .Stream), (.Appelbacken, "headland", .Tractor),
             (.Varvet, "hall", .Rigging), (.Varvet, "tug", .Rigging), (.Varvet, "hoist", .Crane),
             (.Koket, "island", .Fridge), (.Koket, "joinery", .Fridge),
@@ -67,7 +67,15 @@ test "listen proof hears each location and exposed water breaks in short bursts"
                     }
                     assert peak > 0.005
                 }
-                if place == .Skaret { check_surf(course) }
+                if place == .Skaret {
+                    check_surf(course)
+                    // The red dinghy can roll at its mooring without making engine noise.
+                    let moored = flight.Course { traffic: flight.Traffic {}, ..course }
+                    let view = hear(flight.v(-49.461, -12.254, 1.0), flight.X)
+                    let listener = Acoustics {}
+                    let field = listener.listen(view, moored, place, false, 1.0, 0.0)
+                    assert field.level(.MarineDiesel).peak() == 0.0
+                }
             }
         }
     }
@@ -121,10 +129,11 @@ test "listen proof preserves each stereo sample of every flight, the stream and 
         defer std.r#test.TempDir.close_quiet(move directory)
         let path = directory.join("flight.wav")?
         let updates = Vec.with_capacity<sound.Mix>(665)
-        // Moving machinery and the excavated walls contribute to these recordings.
+        // The live laps include the bridges, tractor and both cutter diesels
+        // and reflections in the rising return behind the freight cage.
         // pilot_tests checks the original parked survey independently.
         let expected: [u32; 6] = [
-            0x712e9f7d, 0xf140d10b, 0xe84a2371, 0x42994436, 0x14a48073, 0x44533af7,
+            0x712e9f7d, 0xf140d10b, 0xe84a2371, 0x618a7f73, 0x14a48073, 0x0ab1f565,
         ]
         for place in world.PLACES {
             updates.clear()

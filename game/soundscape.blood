@@ -18,13 +18,14 @@ priv fn moving_sources(mut field: sound.Field, ear: sound.Ear, c: flight.Course,
                        place: world.Place, volume: f32) {
     let (kind, range, idle): (sound.Ambient, f32, f32) = match place {
         .Varvet => (.Crane, 48.0, 0.0),
-        .Skaret => (.Outboard, 53.0, 0.15),
+        .Skaret => (.MarineDiesel, 53.0, 0.15),
         .Appelbacken => (.Tractor, 64.0, 0.38),
         _ => return,
     }
     let power: f32 = 0.0
     let drive: f32 = 0.0
     for i in 0..2 {
+        if place == .Skaret && i >= c.traffic.tracks.len() { break }
         if place.machine(i, ear.time) is .Some((at, load)) {
             let gain = sound.distance_gain(ear.at.sub(at).norm2().sqrt(), range)
             let level = volume * (idle + (1.0 - idle) * load) * gain

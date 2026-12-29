@@ -20,16 +20,16 @@ pub fn Stereo.peak(a: Stereo) -> f32 { a.l.abs().max(a.r.abs()) }
 pub fn limit(x: f32, hi: f32) -> f32 { if x.is_finite() { x.clamp(0.0, hi) } else { 0.0 } }
 
 @derive(Copy, Eq, Show)
-pub enum Ambient { Transformer, Rigging, Crane, Tractor, Lap, Shore, Stream, Splash, Fridge, Outboard }
+pub enum Ambient { Transformer, Rigging, Crane, Tractor, Lap, Shore, Stream, Splash, Fridge, MarineDiesel }
 
 pub const SOURCES: [Ambient; 10] = [
-    .Transformer, .Rigging, .Crane, .Tractor, .Lap, .Shore, .Stream, .Splash, .Fridge, .Outboard,
+    .Transformer, .Rigging, .Crane, .Tractor, .Lap, .Shore, .Stream, .Splash, .Fridge, .MarineDiesel,
 ]
 
 pub fn Ambient.id(a: Ambient) -> u64 {
     match a {
         .Transformer => 0, .Rigging => 1, .Crane => 2, .Tractor => 3, .Lap => 4,
-        .Shore => 5, .Stream => 6, .Splash => 7, .Fridge => 8, .Outboard => 9,
+        .Shore => 5, .Stream => 6, .Splash => 7, .Fridge => 8, .MarineDiesel => 9,
     }
 }
 
