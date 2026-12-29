@@ -29,11 +29,16 @@ impl FrameTimings {
         }
     }
 
+    pub fn tracing(&self) -> bool {
+        self.splits.is_some()
+    }
+
     pub fn release(&mut self, frame: usize) {
+        if frame == 0 {
+            self.epoch = Instant::now();
+            self.previous = self.epoch;
+        }
         if self.paced {
-            if frame == 0 {
-                self.epoch = Instant::now();
-            }
             self.previous = self.epoch + Duration::from_secs_f64(frame as f64 / 60.);
             // The OS may coalesce a single 5 ms sleep with a timer more
             // than 2 ms later. Recheck the same deadline after each short
@@ -106,6 +111,24 @@ impl FrameTimings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_unpaced_lap_gets_a_new_trace_origin() -> Result<(), Error> {
+        let mut clock = FrameTimings::new(2);
+        clock.paced = false;
+        clock.splits = Some(Vec::new());
+        for _ in 0..2 {
+            clock.release(0);
+            clock.finish(true, || {})?;
+        }
+        let rows = clock.splits.ok_or("missing trace")?;
+        assert_eq!(rows.len(), 2);
+        assert!(
+            rows.iter()
+                .all(|[release, delay, ..]| *release == 0 && *delay == 0)
+        );
+        Ok(())
+    }
 
     #[test]
     fn a_late_frame_keeps_its_original_deadline_after_warmup() -> Result<(), Error> {

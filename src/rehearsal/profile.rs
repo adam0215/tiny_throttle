@@ -1,5 +1,6 @@
 //! Offscreen only. Re-render each sampled pose in twelve configurations, rotating
 //! their order to avoid giving the same stage the coldest cache every time.
+pub(super) mod serial;
 pub(super) mod stream;
 pub(crate) mod water;
 
@@ -285,9 +286,18 @@ impl Timers {
     }
 
     fn resolve(&self, encoder: &mut wgpu::CommandEncoder, stage: Stage, row: usize) {
+        self.resolve_ranges(encoder, stage.queries(), row);
+    }
+
+    fn resolve_ranges(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        ranges: &[(u32, u32)],
+        row: usize,
+    ) {
         // Resolve at the required aligned offset, then copy only the written
         // slots into their natural positions in the tightly packed readback.
-        for &(start, end) in stage.queries() {
+        for &(start, end) in ranges {
             encoder.resolve_query_set(&self.queries, start..end, &self.resolve, 0);
             encoder.copy_buffer_to_buffer(
                 &self.resolve,

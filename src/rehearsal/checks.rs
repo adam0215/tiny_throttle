@@ -182,6 +182,7 @@ fn shared_hud_pass_matches_the_profiler_with_and_without_instruments() -> Result
         {
             let mut pass = r
                 .draw_view(&world, &mut encoder, &view, &camera)
+                .0
                 .ok_or("missing composite pass")?;
             r.hud.draw_on(&r.queue, &mut pass, &s, &r.metrics, size);
         }

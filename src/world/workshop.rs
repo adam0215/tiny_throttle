@@ -504,6 +504,7 @@ impl Workshop {
         };
         let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
             label: Some("Workshop"),
+            timestamp_writes: world.stamps(0),
             color_attachments: &[
                 resolve(&world.color, &world.glow.scene),
                 resolve(&source.depth_samples, &source.depth),
@@ -554,6 +555,7 @@ impl Workshop {
 
         let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
             label: Some("Workshop lens"),
+            timestamp_writes: world.stamps(6),
             color_attachments: &[environment::color(target)],
             ..Default::default()
         });

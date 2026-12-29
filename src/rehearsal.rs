@@ -416,7 +416,9 @@ pub(super) fn run(benchmark: bool) -> Result<(), Error> {
     let startup = Instant::now();
     let instance = wgpu::Instance::default();
     let adapter = pollster::block_on(instance.request_adapter(&Default::default()))?;
-    let (mut renderer, mut world) = Renderer::offscreen(&adapter, FORMAT, size, settings)?;
+    let samples = if benchmark { SAMPLES * runs } else { 0 };
+    let (mut renderer, mut world, mut bench) =
+        profile::serial::Benchmark::open(&adapter, size, settings, samples)?;
     let target = tiny_throttle::readback::target(&renderer.device, FORMAT, size);
     let view = target.create_view(&Default::default());
     gpu_ready(&instance, &renderer.queue, startup);
@@ -432,10 +434,10 @@ pub(super) fn run(benchmark: bool) -> Result<(), Error> {
         runs,
     };
     if let Some(pass) = pass {
-        return take.fly(pass);
+        return take.fly(pass, bench);
     }
     if let (Some(mut fluid), Some(name)) = (fluid, mode.as_deref()) {
-        return take.render(name, |frame| fluid.view(&world, frame));
+        return take.render(name, bench, |frame| fluid.view(&world, frame));
     }
     if fixed_sticks {
         return kitchen::sticks(world.course(), |s, _| {
@@ -507,7 +509,6 @@ pub(super) fn run(benchmark: bool) -> Result<(), Error> {
         }
         s.menu = Some(home);
     }
-    let mut bench = frottle_workers::FrameTimings::new(SAMPLES * runs);
     let frames = if benchmark {
         WARMUP + SAMPLES
     } else {
@@ -533,13 +534,9 @@ pub(super) fn run(benchmark: bool) -> Result<(), Error> {
                 flight_settings(settings.place).profile().camera.tilt;
         }
         fly(&mut s, frame, &world)?;
-        if benchmark || matches!(frame, 2 | 3 | FPV | CHASE) {
-            renderer.render(&world, &mut s, &view, STEP);
-        }
         if benchmark {
-            bench.finish(frame >= WARMUP, || {
-                instance.poll_all(true);
-            })?;
+            let commands = renderer.encode(&world, &mut s, &view, STEP);
+            bench.submit(&instance, &renderer.queue, commands, frame >= WARMUP)?;
         } else {
             let path = match frame {
                 3 => Some("target/zero.png"),
@@ -549,6 +546,7 @@ pub(super) fn run(benchmark: bool) -> Result<(), Error> {
                 _ => None,
             };
             if let Some(path) = path {
+                renderer.render(&world, &mut s, &view, STEP);
                 capture(&instance, &renderer, &target, path)?;
             }
         }
@@ -583,11 +581,10 @@ pub(super) fn run(benchmark: bool) -> Result<(), Error> {
         capture(&instance, &renderer, &target, "target/crash.png")?;
     }
     if benchmark {
-        bench.save("target/frames")?;
-        bench.save(&format!("target/{}-frames", settings.place.slug()))?;
+        let stem = format!("target/{}-frames", settings.place.slug());
+        let count = bench.save(&instance, &["target/frames", &stem])?;
         println!(
-            "{} completed offscreen frames at {WIDTH}x{HEIGHT}, serial GPU completion. Run cargo lab budget target/frames.json",
-            bench.count()
+            "{count} completed offscreen frames at {WIDTH}x{HEIGHT}, serial GPU completion. Run cargo lab budget target/frames.json"
         );
     }
     Ok(())

@@ -25,6 +25,12 @@ pub(super) struct Renderer {
     size: [u32; 2],
 }
 
+pub(super) struct FrameCommands {
+    pub encoder: wgpu::CommandEncoder,
+    /// False when the silhouette already went to the queue with the maps.
+    pub shadow_first: bool,
+}
+
 impl Renderer {
     pub(super) fn new(
         adapter: &wgpu::Adapter,
@@ -58,7 +64,7 @@ impl Renderer {
         })
     }
 
-    fn prepare(&self, lighting: StudioSettings) -> bake::Preparation<World> {
+    pub(super) fn prepare(&self, lighting: StudioSettings) -> bake::Preparation<World> {
         let device = self.device.clone();
         let queue = self.queue.clone();
         let format = self.format;
@@ -120,10 +126,13 @@ impl Renderer {
         encoder: &'a mut wgpu::CommandEncoder,
         target: &wgpu::TextureView,
         view: &View,
-    ) -> Option<wgpu::RenderPass<'a>> {
-        world.draw_flight(&self.queue, encoder, target, view, |maps| {
-            self.submit_maps(maps)
-        })
+    ) -> (Option<wgpu::RenderPass<'a>>, bool) {
+        let mut shadow_first = !view.showcase;
+        let pass = world.draw_flight(&self.queue, encoder, target, view, |maps| {
+            self.submit_maps(maps);
+            shadow_first = false;
+        });
+        (pass, shadow_first)
     }
 
     pub(super) fn submit_maps(&self, encoder: &mut wgpu::CommandEncoder) {
@@ -139,8 +148,20 @@ impl Renderer {
         target: &wgpu::TextureView,
         dt: Duration,
     ) {
+        let commands = self.encode(world, session, target, dt);
+        self.queue.submit([commands.encoder.finish()]);
+    }
+
+    pub(super) fn encode(
+        &mut self,
+        world: &World,
+        session: &mut Session,
+        target: &wgpu::TextureView,
+        dt: Duration,
+    ) -> FrameCommands {
         let [w, h] = self.size;
         let mut encoder = self.device.create_command_encoder(&Default::default());
+        let mut shadow_first = false;
         if let Some(workshop) = &mut self.workshop
             && let Some(drone) = session
                 .menu
@@ -161,12 +182,17 @@ impl Renderer {
         } else {
             let view = session.view(w as f32 / h as f32, world, dt.as_secs_f32());
             session.note(self.size, || crate::notes::Scene::flight(&view));
-            if let Some(mut pass) = self.draw_view(world, &mut encoder, target, &view) {
+            let (pass, shadow) = self.draw_view(world, &mut encoder, target, &view);
+            shadow_first = shadow;
+            if let Some(mut pass) = pass {
                 self.hud
                     .draw_on(&self.queue, &mut pass, session, &self.metrics, self.size);
             }
         }
-        self.queue.submit([encoder.finish()]);
+        FrameCommands {
+            encoder,
+            shadow_first,
+        }
     }
 }
 

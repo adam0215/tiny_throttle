@@ -1,6 +1,6 @@
 //! Picker captures and timed laps use the same menu input as the game.
 use super::{
-    A, Buttons, DOWN, Duration, Error, FORMAT, Instant, Page, Renderer, SAMPLES, Session, Settings,
+    A, Buttons, DOWN, Duration, Error, FORMAT, Instant, Page, SAMPLES, Session, Settings,
     StudioSettings, WARMUP, capture, capture_size, laps, record_if_requested, send_frame,
 };
 
@@ -15,9 +15,21 @@ pub(crate) fn run() -> Result<(), Error> {
     }
     let motion = mode.as_deref() == Some("motion");
     let replay = mode.as_deref() == Some("replay");
-    let size = capture_size(motion || replay, mode.as_deref() == Some("bench"));
-    let (mut renderer, world) =
-        Renderer::offscreen(&adapter, FORMAT, size, StudioSettings::default())?;
+    let benchmark = mode.as_deref() == Some("bench");
+    let size = capture_size(motion || replay, benchmark);
+    let runs = if benchmark {
+        let raw = std::env::var_os("TT_LAPS");
+        laps(raw.as_deref().map(|v| v.to_str().unwrap_or("")))?
+    } else {
+        1
+    };
+    let samples = if benchmark { SAMPLES * runs } else { 0 };
+    let (mut renderer, world, mut timer) = super::profile::serial::Benchmark::open(
+        &adapter,
+        size,
+        StudioSettings::default(),
+        samples,
+    )?;
     let ready = renderer.prepare_workshop();
     renderer.hud.workshop_labels(Settings::default())?;
     let mut bench = ready.finish();
@@ -41,19 +53,12 @@ pub(crate) fn run() -> Result<(), Error> {
     for key in [DOWN, DOWN, A] {
         press(&mut s, key);
     }
-    if replay || mode.as_deref() == Some("bench") {
+    if replay || benchmark {
         use crate::controls::{B, LEFT, RIGHT, UP};
 
         // Use the real picker, HUD and lens. Include UI updates, reversals
         // and holds in the 600 frames, and report first entry separately.
         instance.poll_all(true);
-        let raw = std::env::var_os("TT_LAPS");
-        let runs = if replay {
-            1
-        } else {
-            laps(raw.as_deref().map(|v| v.to_str().unwrap_or("")))?
-        };
-        let mut samples = Vec::with_capacity(SAMPLES * runs);
         for lap in 0..runs {
             if lap != 0 {
                 let recording = std::mem::take(&mut s.recording);
@@ -67,6 +72,9 @@ pub(crate) fn run() -> Result<(), Error> {
                 }
             }
             for frame in 0..WARMUP + SAMPLES {
+                if benchmark {
+                    timer.release(frame);
+                }
                 let start = Instant::now();
                 let key = match frame {
                     168 | 237 | 330 | 446 | 471 | 530 => DOWN,
@@ -95,24 +103,21 @@ pub(crate) fn run() -> Result<(), Error> {
                     );
                 }
                 renderer.workshop_time = frame as f32 / 70.;
-                renderer.render(&world, &mut s, &view, Duration::ZERO);
                 if replay {
                     // Same button sequence, on a separate untimed run.
+                    renderer.render(&world, &mut s, &view, Duration::ZERO);
                     send_frame(&instance, &renderer, &target)?;
                     continue;
                 }
-                instance.poll_all(true);
-                let elapsed = start.elapsed();
+                let commands = renderer.encode(&world, &mut s, &view, Duration::ZERO);
+                timer.submit(&instance, &renderer.queue, commands, frame >= WARMUP)?;
                 if frame == 0 {
-                    eprintln!("Workshop entry {elapsed:?}");
-                }
-                if frame >= WARMUP {
-                    samples.push(u64::try_from(elapsed.as_nanos())?);
+                    eprintln!("Workshop entry {:?}", start.elapsed());
                 }
             }
         }
-        if !replay {
-            frottle_workers::write_samples("target/workshop-frames.json", &samples)?;
+        if benchmark {
+            timer.save(&instance, &["target/workshop-frames"])?;
         }
         return Ok(());
     }

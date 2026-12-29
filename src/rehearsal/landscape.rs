@@ -1,7 +1,9 @@
 //! Repeatable scenery stress passes. Keep these out of the standard
 //! end-to-end flight budget, which also includes physics and instruments.
+use super::profile::serial::Benchmark;
 use super::{Error, HEIGHT, Renderer, SAMPLES, WARMUP, WIDTH, send_frame};
 use crate::camera::{Camera, Pose, Rig};
+use crate::host::FrameCommands;
 use frottle_flight::{Course, Drone};
 use glam::{Quat, Vec3};
 use std::f32::consts::TAU;
@@ -117,9 +119,9 @@ pub(super) struct Take<'a> {
 }
 
 impl Take<'_> {
-    pub(super) fn fly(&self, pass: Pass<'_>) -> Result<(), Error> {
+    pub(super) fn fly(&self, pass: Pass<'_>, bench: Benchmark) -> Result<(), Error> {
         let mut rig = Rig::default();
-        self.render(pass.name, |frame| {
+        self.render(pass.name, bench, |frame| {
             if frame == 0 {
                 rig = Rig::default();
             }
@@ -130,6 +132,7 @@ impl Take<'_> {
     pub(super) fn render(
         &self,
         name: &str,
+        mut bench: Benchmark,
         mut camera_at: impl FnMut(usize) -> Result<View, Error>,
     ) -> Result<(), Error> {
         let Self {
@@ -141,7 +144,6 @@ impl Take<'_> {
             runs,
         } = *self;
         let view = target.create_view(&Default::default());
-        let mut bench = frottle_workers::FrameTimings::new(SAMPLES * runs);
         for _ in 0..runs {
             for frame in 0..WARMUP + SAMPLES {
                 if !video {
@@ -149,23 +151,28 @@ impl Take<'_> {
                 }
                 let camera = camera_at(frame)?;
                 let mut encoder = renderer.device.create_command_encoder(&Default::default());
-                drop(renderer.draw_view(world, &mut encoder, &view, &camera));
-                renderer.queue.submit([encoder.finish()]);
+                let shadow_first = {
+                    let (pass, shadow) = renderer.draw_view(world, &mut encoder, &view, &camera);
+                    drop(pass);
+                    shadow
+                };
                 if video {
+                    renderer.queue.submit([encoder.finish()]);
                     send_frame(instance, renderer, target)?;
                     continue;
                 }
-                bench.finish(frame >= WARMUP, || {
-                    instance.poll_all(true);
-                })?;
+                let commands = FrameCommands {
+                    encoder,
+                    shadow_first,
+                };
+                bench.submit(instance, &renderer.queue, commands, frame >= WARMUP)?;
             }
         }
         if !video {
             let path = format!("target/{}-{}-frames", world.place().slug(), name);
-            bench.save(&path)?;
+            let count = bench.save(instance, &[&path])?;
             println!(
-                "{} scenery frames at {WIDTH}x{HEIGHT}, serial GPU completion. Run cargo lab budget {path}.json",
-                bench.count()
+                "{count} scenery frames at {WIDTH}x{HEIGHT}, serial GPU completion. Run cargo lab budget {path}.json"
             );
         }
         Ok(())
