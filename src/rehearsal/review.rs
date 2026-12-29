@@ -8,12 +8,49 @@ use crate::{
 use glam::Mat4;
 use std::{path::Path, time::Duration};
 
+fn review_time(text: &str) -> Result<Duration, Error> {
+    let seconds = text.parse::<f64>()?;
+    if !(0.0..18_446_744_073_709.).contains(&seconds) {
+        return Err("Expected non-negative seconds within the recording clock".into());
+    }
+    // Match Python's round(seconds * 1e6) in scripts/review-recording.
+    // Truncating a nanosecond duration can select the previous frame.
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "The seconds limit keeps the rounded microseconds within u64"
+    )]
+    let micros = (seconds * 1e6).round_ties_even() as u64;
+    Ok(Duration::from_micros(micros))
+}
+
+#[test]
+fn rendered_time_matches_the_recording_inspector_at_microsecond_boundaries() -> Result<(), Error> {
+    for (time, us) in [
+        ("5.00123", 5_001_230),
+        ("1.000001", 1_000_001),
+        ("1.0000006", 1_000_001),
+        ("1.0000004", 1_000_000),
+        ("0.0000005", 0),
+        ("0.0000015", 2),
+        ("1e12", 1_000_000_000_000_000_000),
+    ] {
+        assert_eq!(review_time(time)?.as_micros(), us, "{time}");
+    }
+    for invalid in ["NaN", "-1", "inf", "18446744073709"] {
+        assert!(review_time(invalid).is_err());
+    }
+    Ok(())
+}
+
 pub(crate) fn run() -> Result<(), Error> {
+    if std::env::args_os().len() != 4 {
+        return Err("Use --review RECORDING_FOLDER SECONDS".into());
+    }
     let dir = std::env::args_os()
         .nth(2)
         .ok_or("Expected recording folder")?;
-    let time =
-        Duration::try_from_secs_f64(std::env::args().nth(3).ok_or("Expected seconds")?.parse()?)?;
+    let time = review_time(&std::env::args().nth(3).ok_or("Expected seconds")?)?;
     let (state, row) = frottle_workers::recording::read_at(Path::new(&dir), time)?;
     let frame = Frame::<String>::unpack(state, &row)?;
     println!(
@@ -28,10 +65,14 @@ pub(crate) fn run() -> Result<(), Error> {
     let [width, height] = frame.size;
     println!("{} · {} · {:.2} h", place.name(), drone.name(), frame.hour);
     if let Some(menu) = frame.menu {
-        println!(
-            "{} / {} · {:?} · {:?}",
-            menu.page, menu.item, menu.value, menu.preview
-        );
+        print!("{} / {}", menu.page, menu.item);
+        if let Some(value) = menu.value {
+            print!(" · {value}");
+        }
+        if let Some(preview) = menu.preview {
+            print!(" · {preview}");
+        }
+        println!();
     }
     if matches!(frame.scene, Scene::Loading) {
         return Err("Loading at this timestamp. Select a time before or after the switch.".into());
