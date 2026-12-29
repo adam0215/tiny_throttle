@@ -21,7 +21,7 @@ priv fn variant(fixed: Option<(world.Place, Options)>) -> str {
     source.push("constant bool CLIP_CHANNEL = ${live || p == .Appelbacken};\n")
     source.push("constant bool WET_DECK = ${p == .Varvet};\n")
     source.push("constant float WATER_MODE = ${s.water}.0;\n")
-    source.push("constant bool FLOOR_MAP = ${p != .Appelbacken};\n")
+    source.push("constant bool FLOOR_MAP = ${floor_shadow(p)};\n")
     source.push("constant bool UNIT_SOFTNESS = ${!live && s.softness == 1.0};\n")
     source.push("constant float MIRROR_APERTURE = $APERTURE;\n")
     source.push("constant uint METALS = ${mask}u;\n")

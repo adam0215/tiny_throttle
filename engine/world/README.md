@@ -8,6 +8,7 @@ Start with the [environment principles](../../environments.md). Choose an approa
 | Varvet | [Shipyard](shipyard.blood) | `hall`, `quay`, `splash` |
 | Äppelbacken | [Farmstead](farmstead.blood) | `orchard`, `canopy`, `stream` |
 | Skäret | [Archipelago](archipelago.blood) | `street`, `boardwalk`, `tide` |
+| Bergrummet | [Mobilisation store](bergrummet.blood) | `hall`, `blast`, `service`, `protection`, `sump` |
 | Köket | [Kitchen](kitchen.blood) | `joinery`, `island`, `book` |
 
 [Place](places.blood) holds stable IDs, lighting, grid spacing and launch points. [Gallery](gallery.blood) holds camera poses and [probes](probes.blood) supplies the six authored local reflection probes per location. [Place.scene](scene.blood) builds the same scene for the game, [Studio](../studio/README.md) and CPU tests.
@@ -27,6 +28,12 @@ Use the [model workbench](../../art/README.md) for imported assemblies. Append n
 - Finish 2 marks a luminous strip or bulb. Finish 16 marks an opal diffuser. Give each bulb a separate connected component. [Lamp placement](../lighting/lamps.blood) uses the emitting bounds, so keep the housing separate. A broad, thin horizontal diffuser can light the floor below.
 - Finish 15 makes a reflective window on a sealed building. Finish 29 draws a transparent pane after opaque geometry. Model the interior and frame. Supply a separate contact for closed glass.
 - [Daylight](daylight.blood) controls the sun, sky and twilight. Changes to static geometry and lightmap receivers require a new bake. Compare the same camera at noon and dusk, then inspect the lamps at night. Keep source captures local and outside the build.
+
+## Bergrummet
+
+The 192 m vehicle tunnel follows Y = 0. The return tunnel runs along Y = 24. Three crosscuts at X = −72, 0 and 72 m connect the two lanes. The [command gallery](bergrummet_command.blood) has two open window bays at X = 3 and 11 m. The [flight checks](bergrummet_tests.blood) cover both lanes, the window gaps, the bridge and the sealed ends.
+
+Keep the tube positions and two failed service fittings in [the electrical installation](bergrummet_power.blood), [diffuse lighting](../../shaders/flight/transport.metal) and [puddle reflections](../../shaders/flight/regional.metal) in sync. The slab receives contact shadows and seepage at Z = 0. The [listener](../sound/listener.blood) traces longer axial paths to the actual pressure doors. Compare `TT_WORLD=bergrummet scripts/fly --listen` with `TT_WORLD=bergrummet scripts/fly --listen tunnel`.
 
 ## Water and moving scenery
 

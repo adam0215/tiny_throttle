@@ -265,7 +265,7 @@ inline float4 in_flight(thread const Maps &maps, Surface s, bool blended) {
     auto rough = clamp(sqrt(soft), 0.12, 0.92);
     auto metallic = choose(float(metalness), maps.flight.material.x, swatch);
     auto coat = choose(0., 0.74, kind == 1. || clear || prop || optic || smoke || poly);
-    auto sun = static_shadow(maps, s.point, n, softness(maps));
+    auto sun = place_id(maps) == 5. ? 0. : static_shadow(maps, s.point, n, softness(maps));
     auto indirect = bounce(maps, s.point, n) + electric(maps, s.point);
     if (place_id(maps) == 5.) indirect += tunnel_light(s.point, n);
     auto rgb = shade(maps, s.point, n, v, linear_rgb(base), rough, metallic, coat,

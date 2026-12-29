@@ -61,7 +61,7 @@ test "shades direct the strongest light down and walls block spill" {
     assert energy(fixtures[0], p.add(flight.Y.scale(9.0)), walls) == (flight.V {})
 }
 
-// The unoptimised suite visits the lamp volume of all five worlds.
+// The unoptimised suite visits the lamp volume of every world.
 @timeout(ms: 120000)
 test "every course has both illuminated and dark cells" {
     provide { std.sys.Host, std.tasks.PoolTasks } {

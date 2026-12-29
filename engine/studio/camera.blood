@@ -45,7 +45,7 @@ pub fn Camera.overview(place: world.Place, a: Angle) -> Camera {
         .Varvet => (flight.v(-37.0, 9.0, 10.0), -145.0, 29.0),
         .Appelbacken => (flight.v(-4.0, -1.0, 28.0), -151.0, 28.0),
         .Skaret => (flight.v(-15.0, 3.0, 3.0), -117.0, 19.0),
-        .Bergrummet => (flight.v(-17.3, 1.84, 2.2), -13.6, 8.8),
+        .Bergrummet => (flight.v(-17.3, 1.84, 2.2), 166.43, -8.82),
         .Koket => (flight.v(-2.78, -2.72, 1.47), -141.0, 3.0),
     }
     let camera = Camera.at(a)
@@ -54,7 +54,7 @@ pub fn Camera.overview(place: world.Place, a: Angle) -> Camera {
         camera.yaw = yaw * flight.RAD
         camera.elevation = elevation * flight.RAD
     }
-    if place == .Koket {
+    if place == .Koket || place == .Bergrummet {
         camera.free = true
         camera.focus = camera.focus.sub(camera.direction().scale(DISTANCE))
     }
@@ -112,6 +112,12 @@ pub fn Camera.lens(c: Camera, aspect: f32, subject: Subject, drone: flight.Drone
     let eye = focus.add(c.focus).add(back.scale(distance))
     let right = c.right()
     world.Lens.look(eye, back.neg(), back.cross(right), 2.0 * tan_y.atan2(c.zoom), aspect)
+}
+
+test "the Bergrummet overview starts inside the vault facing the pipe bridge" {
+    let v = Camera.overview(.Bergrummet, .ThreeQuarter).lens(16.0 / 9.0, .World, .Freestyle, flight.V {})
+    assert v.eye.sub(flight.v(-17.3, 1.84, 2.2)).length() < 0.001
+    assert v.project(flight.v(4.0, -3.3, 5.6)) is .Some(p) && p.x.abs() < 0.005 && p.y.abs() < 0.005
 }
 
 test "all four disc edges fit every preset in portrait and landscape" {

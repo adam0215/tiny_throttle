@@ -12,7 +12,7 @@ test "mesh sloping roofs shelter the floor and leave the ridge exposed" {
     assert grid.rain(flight.v(-305.0, 1.0, 0.0)) > 0.99
 }
 
-test "mesh treatments match the shader palette across all five sites" {
+test "mesh treatments match the shader palette at every site" {
     provide { std.sys.Host } {
         let seen = [false; 13]
         let code = treatments()

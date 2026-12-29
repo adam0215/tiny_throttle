@@ -130,7 +130,8 @@ test "reflection take frames the airframe and its mirror image in every location
 }
 
 test "wake stand runs up to rated speed and spins down" {
-    for p in [world.Place.Koket, world.Place.Varvet, world.Place.Skaret, world.Place.Appelbacken] {
+    for p in WORLDS {
+        if p == .Blueprint { continue }
         let (_, speed) = wake_stand(p)?
         assert stand_speed(speed, 0.2) == 0.0 && stand_speed(speed, 1.75) == speed
         assert (stand_speed(speed, 1.9) - speed).abs() < 0.1

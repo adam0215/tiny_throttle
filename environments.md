@@ -22,6 +22,8 @@ Tiny Throttle’s locations are fictional places in Sweden. Keep their Swedish n
 
 **Köket** is a Swedish family kitchen facing a sunlit garden. Green panelled cabinets, aged brass and herringbone oak give a sense of scale at table height. Keep the garden behind sealed windows. A 65 mm whoop can follow the chair legs, turn through the stools and climb over the fitted island between the pendants. Give the five-inch quad a clear route around the furniture.
 
+**Bergrummet** is a disused military store cut into Swedish bedrock. Start between the lamps and the numbered pressure doors or launch from the command deck. Three crosscuts turn the vehicle and service tunnels into two intersecting circuits. Follow the worn stripes past the shelters, then climb through the broken windows and over the pipe bridge. The emergency lights stay on at midday. Standing water collects in the hall and the distant steel doors return a long echo.
+
 **Blueprint** remains the controlled training and regression environment. Keep its known flight lanes and its visual identity intact.
 
 ## Review a change

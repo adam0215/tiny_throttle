@@ -284,7 +284,7 @@ test "contact sheet tiles average every channel and retain subpixel detail" {
     assert levels([0, 5, 250, 255]) == "127.500,25.0000,25.0000"
 }
 
-test "recorded benchmark rays and clocks round-trip exactly in all five worlds" {
+test "recorded benchmark rays and clocks round-trip exactly in every world" {
     provide { std.sys.Host, mac.Angles } {
         for place in WORLDS {
             let path = record_track(place.scene()?.site()?)?

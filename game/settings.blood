@@ -107,12 +107,13 @@ pub fn Settings.departure(s: Settings) -> Spawn {
 }
 
 pub fn Settings.outside_wind(s: Settings) -> flight.V {
+    if s.place == .Bergrummet { return flight.V {} }
     let (east, north) = (s.wind_from_deg * flight.RAD).sin_cos()
     flight.v(-east * s.wind_mps, -north * s.wind_mps, 0.0)
 }
 
 pub fn Settings.mean_wind(s: Settings) -> flight.V {
-    if s.place == .Koket || s.place == .Bergrummet { flight.V {} } else { s.outside_wind() }
+    if s.place == .Koket { flight.V {} } else { s.outside_wind() }
 }
 
 pub fn Settings.validate(mut s: Settings) {

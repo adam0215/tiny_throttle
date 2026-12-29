@@ -70,9 +70,12 @@ priv fn depth_image(mut r: metal.Resources, ctx: metal.Context, width: u64) -> m
     r.texture(ctx, metal.Texture { width, height: width, format: metal.DEPTH, storage: 2, usage: 5 })?
 }
 
+// Only level receivers exposed to the sun need a dedicated shadow atlas.
+priv fn floor_shadow(place: world.Place) -> bool { place != .Appelbacken && place != .Bergrummet }
+
 priv fn floor_image(mut r: metal.Resources, ctx: metal.Context, p: world.Place, runway: metal.Id, k: u64)
     -> metal.Id needs { metal.Metal } fails { metal.Error } {
-    if p == .Appelbacken { return runway }
+    if !floor_shadow(p) { return runway }
     r.texture(ctx, metal.Texture { width: 1536 * k, height: 1536 * k, format: metal.R8, storage: 2, usage: 5 })?
 }
 

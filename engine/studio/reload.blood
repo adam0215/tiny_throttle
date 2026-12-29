@@ -123,7 +123,7 @@ priv fn compile(entry: str) -> Vec<u8> needs { std.sys.Process } fails { Error }
 }
 
 /// A manual reload and the file watcher share one compiler slot. Publishing
-/// follows validation of all aircraft or all five scenes as a single revision.
+/// follows validation of all aircraft or all scenes as a single revision.
 pub fn Source.reload(source: Source, q: Inbox, compiler: Compiler) -> str
     needs { std.sys.Fs, std.sys.Process } fails { Error } {
     if source == .Edit { return q.dispatch(Action.script(read_script(EDIT)?))? }

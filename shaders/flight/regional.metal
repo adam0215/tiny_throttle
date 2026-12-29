@@ -1104,6 +1104,7 @@ inline float4 regional(thread const Maps &maps, Surface s, float3 face, uint id,
     // towards the light. Thin leaves and glass transmit from either side.
     auto transmit = leaf || cloth || (id == 23u && !turf) || is_glass || choices(maps).y == 5u;
     auto sun = choose(smoothstep(-0.02, 0.12, dot(face, maps.flight.sun.xyz)), 1., transmit);
+    if (place_id(maps) == 5.) sun = 0.;
     if (!sample_mode && sun > 0. && (transmit || dot(n, maps.flight.sun.xyz) > 0.)) {
         if (deck) {
             sun *= deck_shadow(maps, p);

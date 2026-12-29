@@ -139,6 +139,12 @@ priv fn reflection_plan(place: world.Place, surfaces: [world.Surface]) -> Reflec
     let volume = Volume.at(place)
     let plan = Reflections { place, volume }
     if place == .Blueprint { return plan }
+    if place == .Bergrummet {
+        // The six artist boxes cover both galleries. A surface centroid
+        // behind their walls lies outdoors. Capture inside each crosscut.
+        plan.auto = [flight.v(-72.0, 12.75, 2.25), flight.v(0.0, 17.0, 2.25), flight.v(72.0, 12.75, 2.25)]
+        return plan
+    }
 
     let manual = plan.list(place.probes())
     let extra: Vec<(flight.V, flight.V)> = []

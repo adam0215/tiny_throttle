@@ -5,6 +5,20 @@ priv fn dry_run(scene: world.Scene, sun: flight.V, q: Quality)
     manual(scene, sun, q, workers.Cache { root: "" })?
 }
 
+test "enclosed floor stays clear through paint and darkens at the command posts" {
+    provide { std.sys.Host } {
+        let scene = world.Place.Bergrummet.scene()?
+        let g = grid_for(.Bergrummet, .Quick)
+        let (physical, _) = world.receivers(scene.surfaces, false)?
+        let field = floor_field(g, as_solids(physical))
+        let step = g.volume.span / g.floor.to_f32()
+        let (a, b) = field_uv(g, flight.v(1.75, -6.25, 0.0), step)
+        let (x, y) = field_uv(g, flight.v(1.75, -1.69, 0.0), step)
+        assert field[(b * g.floor + a) * 4 + 3] < 100
+        assert field[(y * g.floor + x) * 4 + 3] > 232
+    }
+}
+
 test "training volume resolves sky above the runway and lamps beside it" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let g = grid_for(.Blueprint, .Quick)

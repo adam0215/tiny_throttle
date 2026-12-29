@@ -24,6 +24,22 @@ test "projection boxes retain every corner under the shader's normalization" {
     }
 }
 
+test "rock cover keeps every reflection capture inside a gallery or crosscut" {
+    provide { std.sys.Host } {
+        let scene = world.Place.Bergrummet.scene()?
+        let plan = reflection_plan(scene.place, scene.surfaces)
+        assert plan.auto.len() == 3
+        let site = scene.site()?
+        site.with_course() { c =>
+            for (p, _) in plan.list(scene.place.probes()) {
+                assert c.clearance(p, p, 0.21) == 1.0
+                assert c.clearance(p, p.add(flight.Z.scale(16.0)), 0.1) < 1.0
+                assert c.clearance(p, p.sub(flight.Z.scale(16.0)), 0.1) < 1.0
+            }
+        }
+    }
+}
+
 test "a cabinet 2.8 m above the kitchen floor uses slice 179" {
     let plan = Reflections { place: .Koket, volume: Volume.at(.Koket) }
     let probes = plan.place.probes()

@@ -82,6 +82,10 @@ test "time of day, wind and audio remain independent" {
     assert s.wind_mps == 7.5 && s.wind == 0.24
     s.place = .Koket
     assert s.mean_wind() == (flight.V {}) && s.outside_wind().y > 7.4
+    s.place = .Bergrummet
+    assert s.mean_wind() == (flight.V {}) && s.outside_wind() == (flight.V {})
+    s.place = .Varvet
+    assert s.mean_wind().y > 7.4
     Parameter.Ambience.drag(mut s, .Whoop, 0.0)
     assert s.ambience == 0.0 && s.wind == 0.24 && s.motors == 0.38
 }

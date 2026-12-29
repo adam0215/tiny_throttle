@@ -28,6 +28,14 @@ test "Bergrummet has two connected flight lanes and a sealed shell" {
                 let stop = flight.v(96.0 * side, 0.0, 2.0)
                 assert c.clearance(stop.sub(flight.X.scale(side)), stop.add(flight.X.scale(side)), r) < 0.5
             }
+            // The two broken panes open onto the operations desk. The
+            // intact panes between them and the pipe bridge remain solid.
+            for x in [3.0f32, 11.0] {
+                assert c.clearance(flight.v(x, -8.0, 6.05), flight.v(x, -11.0, 6.05), r) == 1.0
+            }
+            assert c.clearance(flight.v(5.0, -8.0, 6.05), flight.v(5.0, -11.0, 6.05), r) < 0.7
+            assert c.clearance(flight.v(8.0, 0.0, 4.0), flight.v(8.0, 0.0, 9.0), r) < 0.8
+            assert c.clearance(flight.v(4.0, 0.0, 4.0), flight.v(4.0, 0.0, 9.0), r) == 1.0
             for p in Place.Bergrummet.probes() {
                 let at = flight.v(p[0], p[1], p[2])
                 assert c.clearance(at, at, r) == 1.0
