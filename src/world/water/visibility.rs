@@ -148,6 +148,7 @@ mod tests {
                 drone: Default::default(),
                 airflow: [0.; 3],
                 wind: [0.; 2],
+                phase: None,
                 splash: None,
             };
             area.weight(&pose, rays)
@@ -223,6 +224,7 @@ mod tests {
                 drone: Default::default(),
                 airflow: [0.; 3],
                 wind: [0.; 2],
+                phase: None,
                 splash: None,
             };
             let rays = (vp * Mat4::from_translation(eye)).inverse();

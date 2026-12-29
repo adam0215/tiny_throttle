@@ -6,8 +6,8 @@ use crate::{
 };
 use frottle_flight::{Clock, Course, Drone, Quad};
 use frottle_workers::{AudioMix, SoundField};
-use glam::Vec3;
-use std::time::Duration;
+use glam::{Vec3, Vec4};
+use std::{f32::consts::TAU, time::Duration};
 pub(crate) mod acoustics;
 mod feedback;
 mod rewind;
@@ -36,6 +36,7 @@ pub(crate) struct Session {
     previous: Pose,
     rig: Rig,
     filtered_airflow: [f32; 2],
+    phase: Vec4,
     awaiting_idle: bool,
     saving: bool,
 }
@@ -66,6 +67,7 @@ impl Session {
             previous: Pose::from(&quad),
             rig: Rig::default(),
             filtered_airflow: [0.; 2],
+            phase: Vec4::ZERO,
             crash: 0.,
             notice: None,
             save_hold: 0.,
@@ -200,6 +202,7 @@ impl Session {
         self.clock = Clock::default();
         self.rig = Rig::default();
         self.filtered_airflow = [0.; 2];
+        self.phase = Vec4::ZERO;
         self.feedback.reset();
         self.height = self.quad.position_m()[2];
         self.crash = 0.;
@@ -341,10 +344,18 @@ impl Session {
         self.dropped = steps.dropped;
         for step in steps {
             self.rewind
-                .record(&self.quad, self.previous, self.filtered_airflow);
+                .record(&self.quad, self.previous, self.filtered_airflow, self.phase);
             self.previous = Pose::from(&self.quad);
             let course = scene.at(&self.quad, self.splash);
+            let before = Vec4::from(self.quad.rpm());
             self.quad.step_in(buttons.input, &tune, course);
+
+            // Integrate the mean shaft speed over this tick, independently of
+            // which frames reach the display. Each rotor keeps its own angle.
+            let after = Vec4::from(self.quad.rpm());
+            self.phase += (before + after) * (TAU * step.as_secs_f32() / 120.);
+            self.phase -= (self.phase / TAU).floor() * TAU;
+
             // Wind audio follows sustained load on the physics clock. Release
             // immediately when the props unload, even between display frames.
             let attack = step.as_secs_f32() / 0.060;
@@ -408,6 +419,7 @@ impl Session {
                 * glam::Quat::from_rotation_x(0.04);
             view.body = glam::Mat4::from_rotation_translation(angle, center);
             view.showcase = true;
+            view.phase = Some([0.; 4]);
             return view;
         }
         // The visual pose interpolates between the same two simulation
@@ -424,6 +436,7 @@ impl Session {
             if self.menu.is_some() { 0. } else { dt },
         );
         view.rpm = self.quad.rpm();
+        view.phase = Some(self.phase.to_array());
         let [east, north, _] = self.settings.outside_wind();
         view.airflow = self.quad.wind_mps();
         view.wind = [east, north];

@@ -65,6 +65,7 @@ fn sample(row: &str) -> Result<(TimeOfDay, View), Error> {
         drone: Default::default(),
         wind: [1.6, 0.6],
         airflow: [0.; 3],
+        phase: None,
         splash: None,
     };
     if tilt > 0. {

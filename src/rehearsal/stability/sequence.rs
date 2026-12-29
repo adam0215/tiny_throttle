@@ -88,6 +88,7 @@ fn decode(record: &str, legacy: bool) -> Result<View, Error> {
         drone,
         wind,
         airflow,
+        phase: None,
         splash: None,
         vp,
         body,

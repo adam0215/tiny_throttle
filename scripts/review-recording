@@ -6,6 +6,7 @@ import io
 import json
 import math
 import re
+import struct
 from pathlib import Path
 import subprocess
 import sys
@@ -75,10 +76,16 @@ def pose(folder, block, at):
                velocity_mps=values(4, 3, 1000), orientation_xyzw=values(7, 4, 100000),
                sticks=values(11, 4, 1000))
     if "flight" in state["stage"]:
-        if width != 41:
+        if width not in (41, 45):
             raise ValueError("Unexpected flight channels")
         row.update(eye_m=values(15, 3, 100000), forward=values(18, 3, 100000),
                    simulation_s=values(31, 1, 10000)[0], rpm=values(32, 4, 1))
+        if width == 45:
+            bits = [list(column(data, count, c))[i] for c in range(41, 45)]
+            angles = struct.unpack("<4f", struct.pack("<4i", *bits))
+            if not all(abs(v) <= 6.2831855 for v in angles):
+                raise ValueError("Invalid rotor angle")
+            row["phase_rad"] = angles
     return row
 
 

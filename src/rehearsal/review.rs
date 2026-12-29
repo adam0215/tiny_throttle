@@ -26,9 +26,6 @@ pub(crate) fn run() -> Result<(), Error> {
         .lighting()
         .at_time(TimeOfDay::new(frame.hour).ok_or("Invalid hour")?);
     let [width, height] = frame.size;
-    if width == 0 || height == 0 || width > 8192 || height > 8192 || width * height > 16_777_216 {
-        return Err("Invalid recording dimensions".into());
-    }
     println!("{} · {} · {:.2} h", place.name(), drone.name(), frame.hour);
     if let Some(menu) = frame.menu {
         println!(
@@ -71,6 +68,7 @@ pub(crate) fn run() -> Result<(), Error> {
             showcase,
             time,
             rpm,
+            phase,
             wind,
             airflow,
         } => {
@@ -91,6 +89,7 @@ pub(crate) fn run() -> Result<(), Error> {
                 showcase,
                 time,
                 rpm,
+                phase,
                 wind,
                 airflow,
                 splash: None,

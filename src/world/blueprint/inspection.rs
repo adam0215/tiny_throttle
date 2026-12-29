@@ -31,6 +31,7 @@ fn capture_lab() -> Result<(), Box<dyn std::error::Error>> {
             drone: Default::default(),
             airflow: [0.; 3],
             wind: [0.; 2],
+            phase: None,
             splash: None,
         };
         let render = |world: &World| {

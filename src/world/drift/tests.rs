@@ -87,6 +87,7 @@ fn matched_tip_speed_gives_the_whoop_a_smaller_footprint() {
             wind: [0.; 2],
             airflow: [0.; 3],
             time: 0.,
+            phase: None,
             splash: None,
         })
     };

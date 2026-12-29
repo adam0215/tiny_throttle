@@ -96,6 +96,8 @@ pub struct View {
     pub body: Mat4,
     pub time: f32,
     pub rpm: [f32; 4],
+    /// Measured shaft angles in radians. Speed-only camera tracks use the viewer clock.
+    pub phase: Option<[f32; 4]>,
     pub airflow: [f32; 3],
     pub wind: [f32; 2],
     pub splash: Option<Splash>,
@@ -840,6 +842,7 @@ fn render_offscreen() -> Result<(), Box<dyn std::error::Error>> {
         drone: Default::default(),
         airflow: [0.; 3],
         wind: [0.; 2],
+        phase: None,
         splash: None,
     };
     world.draw(&queue, &mut encoder, &target, &camera);

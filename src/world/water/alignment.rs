@@ -136,6 +136,7 @@ fn live_wake(scene: &TestSite, map: &TextureView, queue: &Queue, frame: &mut Uni
             rpm: [0.; 4],
             airflow: [0.; 3],
             wind: [0.; 2],
+            phase: None,
             splash: None,
         };
         frame.wake = wake.update(

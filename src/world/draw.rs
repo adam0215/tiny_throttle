@@ -116,6 +116,8 @@ impl World {
     ) -> Frame {
         let (phase, viewport) = if let Some((angle, size)) = preview {
             ([angle; 4], Some(size))
+        } else if let Some(phase) = view.phase {
+            (phase, None)
         } else {
             let rotors = self.rotors.get().advance(view.drone, view.time, view.rpm);
             self.rotors.set(rotors);

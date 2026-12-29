@@ -288,6 +288,7 @@ mod tests {
             drone: Default::default(),
             airflow: [0.; 3],
             wind: [0.; 2],
+            phase: None,
             splash: None,
         }
     }

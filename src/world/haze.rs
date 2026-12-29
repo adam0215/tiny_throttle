@@ -217,6 +217,7 @@ fn rewind_adapts_smoothly_at_doorways_but_cuts_on_large_jumps() {
         rpm: [0.; 4],
         wind: [0.; 2],
         airflow: [0.; 3],
+        phase: None,
         splash: None,
     };
     assert_eq!(eye.adapt(&view, Place::Varvet, course), 0.);

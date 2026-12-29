@@ -148,6 +148,7 @@ impl Rig {
             rpm: [0.; 4],
             wind: [0.; 2],
             airflow: [0.; 3],
+            phase: None,
             splash: None,
         }
     }

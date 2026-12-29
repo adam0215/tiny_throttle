@@ -1,6 +1,6 @@
 //! Keep the complete flight state, including PID memory, rotor wakes and
 //! weather. Seeking consumes the future, so the next live tick can branch.
-use super::{Buttons, Clock, Course, Pose, Quad, Session, controls::REWIND};
+use super::{Buttons, Clock, Course, Pose, Quad, Session, Vec4, controls::REWIND};
 use std::{collections::VecDeque, time::Duration};
 
 const CAPACITY: usize = 8 * 500; // Eight seconds at 500 Hz.
@@ -9,6 +9,7 @@ struct Snapshot {
     quad: Quad,
     previous: Pose,
     airflow: [f32; 2],
+    phase: Vec4,
 }
 
 pub(super) struct History {
@@ -29,7 +30,7 @@ impl History {
         self.states.clear();
     }
 
-    pub(super) fn record(&mut self, quad: &Quad, previous: Pose, airflow: [f32; 2]) {
+    pub(super) fn record(&mut self, quad: &Quad, previous: Pose, airflow: [f32; 2], phase: Vec4) {
         // Go straight back to flying, even just after an automatic respawn.
         if quad.crashed() {
             return;
@@ -41,6 +42,7 @@ impl History {
             quad: *quad,
             previous,
             airflow,
+            phase,
         });
     }
 }
@@ -80,6 +82,7 @@ impl Session {
             self.quad = frame.quad;
             self.previous = frame.previous;
             self.filtered_airflow = frame.airflow;
+            self.phase = frame.phase;
             self.splash = None;
             self.crash = 0.;
         }
@@ -123,6 +126,40 @@ mod tests {
     }
 
     #[test]
+    fn shaft_travel_matches_elapsed_revolutions_at_any_display_rate() {
+        let mut single = airborne(Drone::Scout, 20.);
+        let mut batched = airborne(Drone::Scout, 20.);
+        let course = Course::default();
+        let mut revolutions = [0_f64; 4];
+        for throttle in [0.2, 0.9, 0.7, 0.4, 0., 0.6] {
+            let input = Buttons {
+                input: Input {
+                    throttle,
+                    axes: [0.25, 0.1, -0.06],
+                },
+                ..Buttons::default()
+            };
+            for _ in 0..15 {
+                let start = single.quad.rpm();
+                single.update(STEP, input, None, course);
+                for ((total, a), b) in revolutions.iter_mut().zip(start).zip(single.quad.rpm()) {
+                    // A linear ramp traverses the same distance as its midpoint speed.
+                    *total += f64::midpoint(a.into(), b.into()) / 60. / 500.;
+                }
+            }
+            batched.update(STEP * 15, input, None, course);
+            assert_eq!(single.phase, batched.phase);
+            for (angle, turns) in single.phase.to_array().into_iter().zip(revolutions) {
+                assert!((0.0..std::f32::consts::TAU).contains(&angle));
+                let error = f64::from(angle) - turns * std::f64::consts::TAU;
+                assert!((error * 0.5).sin().abs() < 0.00005, "{error}");
+            }
+        }
+        single.update(Duration::ZERO, press(X), None, course);
+        assert_eq!(single.phase, Vec4::ZERO);
+    }
+
+    #[test]
     fn reversing_returns_to_the_same_pose_and_reflying_recovers_rotor_and_wind_state() {
         for &drone in Drone::ALL {
             let mut session = airborne(drone, 20.);
@@ -141,11 +178,14 @@ mod tests {
             let interval = Duration::from_micros(17_500);
             session.update(interval, commands, None, course);
             let future = session.quad;
+            let phase = session.phase;
             session.update(interval, press(REWIND), None, course);
             let back = session.view(1.6, course, 0.016);
             assert_eq!(back.body, before.body);
             assert_eq!(back.time, before.time);
             assert_eq!(back.rpm, before.rpm);
+            assert_eq!(back.phase, before.phase);
+            assert_ne!(session.phase, phase);
             assert!(session.vibration().is_none());
             session.update(interval, commands, None, course);
             assert!(!session.rewinding());
@@ -156,6 +196,7 @@ mod tests {
             assert_eq!(session.quad.wind_mps(), future.wind_mps());
             assert_eq!(session.quad.rotor_loss(), future.rotor_loss());
             assert_eq!(session.quad.rpm(), future.rpm());
+            assert_eq!(session.phase, phase);
             assert_eq!(session.quad.voltage_v(), future.voltage_v());
         }
     }
