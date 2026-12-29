@@ -28,6 +28,7 @@ priv fn check_alignment(ctx: metal.Context, place: world.Place)
         workers.Invalid { message } => fail workers.Invalid { message: "$name · $message" }
     }
     if place == .Skaret {
+        std.sys.Stdio.eprintln("Maximum ship height errors in metres, hull and bend per boat · ${gauge_line(peak.ships)}")
         std.sys.Stdio.eprintln("Peak foam travel ${peak.excursion} m · maximum interpolation error ${peak.travel} m")
         std.sys.Stdio.eprintln("${peak.retained} retained marks · maximum elevation error ${peak.film} m")
         std.sys.Stdio.eprintln("Wake dx, dy, height, air at nodes and cell centres · ${gauge_line(peak.transient)}")

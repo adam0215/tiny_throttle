@@ -43,13 +43,20 @@ pub fn gauge(mut r: metal.Resources, ctx: metal.Context, cmd: metal.Id, site: wo
     let u = Uniforms {}
     site.with_course { c =>
         let view = View { lens }
-        u = Uniforms.view(p, view, Options.at(p), c, [[0.0; 4]; 4], 0.0, width, height)
+        let options = Options.at(p)
+        if p == .Skaret {
+            view.seconds = world.gauge_seconds(world.GAUGE_LAST_FRAME)
+            // This pass has no reflections. Use their slots for the
+            // station centres and grid pitches without altering the hulls.
+            for i in 0..world.SHIP_GAUGES.len() { options.probes[i] = world.SHIP_GAUGES[i] }
+        }
+        u = Uniforms.view(p, view, options, c, [[0.0; 4]; 4], 0.0, width, height)
         if p == .Skaret {
             // Drive the real 60 Hz tank for 6.2 seconds at five uploads
             // per second. Only the last revision is sampled by this pass.
             wake.set_paddles(.Some([-52.0, -23.5625]))
-            for frame in 0..32 {
-                let t = (frame * 12).to_f32() * world.FLUID_DT
+            for frame in 0..=world.GAUGE_LAST_FRAME {
+                let t = world.gauge_seconds(frame)
                 let field = wake.update(world.Rotors { seconds: t }, c)
                 row(mut u.values, 84, field)
             }

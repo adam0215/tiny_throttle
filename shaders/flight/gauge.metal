@@ -10,6 +10,11 @@ inline float gauge(thread const Maps &maps, float2 pixel) {
 
     // The final traffic sample must find a stripe exactly one texel high.
     if (cell.y == 329u) {
+        if (place_id(maps) == 3.) {
+            auto station = maps.flight.probes[i / 256u];
+            auto offset = float2(uint2(i % 16u, (i / 16u) % 16u)) - 7.5;
+            return ship_wave(maps, station.xy + offset * station.w).height;
+        }
         auto q = float2(pixel.x, 513.5) / 1026. - 0.5;
         return maps.ground_light.sample(linear_filter, traffic_uv(maps, q), level(0.)).x;
     }

@@ -1,12 +1,25 @@
 namespace world
 
 // Each group of eight R32 pixels is one observation. The final ten rows
-// sample the material grid and the traffic page independently of the sea.
+// sample the material grid and either traffic or the two ships' wakes.
 priv const GAUGE_SIDE: u64 = 128
 priv const GAUGE_WAKE: u64 = GAUGE_SIDE + 64
 priv const GAUGE_FILM: u64 = GAUGE_WAKE + GAUGE_SIDE
 pub const GAUGE_WIDTH: u64 = GAUGE_SIDE * 8
 pub const GAUGE_HEIGHT: u64 = GAUGE_FILM + 10
+pub const GAUGE_LAST_FRAME: u64 = 31
+
+pub fn gauge_seconds(frame: u64) -> f32 { (frame * 12).to_f32() * FLUID_DT }
+
+// At the last tank upload both boats have a bend in their wake. Survey
+// a 16 × 16 grid at each hull and a wider one over its curved trail.
+// Keep these stations fixed in world space so stale poses fail the test.
+pub const SHIP_GAUGES: [[f32; 4]; 4] = [
+    [3.0, -11.0, 0.0, 0.5],
+    [-8.0, -14.0, 0.0, 1.0],
+    [-33.0, -26.0, 0.0, 0.5],
+    [-42.0, -15.0, 0.0, 1.0],
+]
 
 pub struct GaugeErrors {
     pub waves: [f32; 8] = [0.0; 8]
@@ -15,6 +28,7 @@ pub struct GaugeErrors {
     pub travel: f32 = 0.0
     pub excursion: f32 = 0.0
     pub film: f32 = 0.0
+    pub ships: [f32; 4] = [0.0; 4]
     pub retained: u64 = 0
 }
 
@@ -134,12 +148,41 @@ priv fn gauge_material(film: Film, place: Place, data: [u8], mut result: GaugeEr
     }
 }
 
+priv fn gauge_ships(water: flight.Water, data: [u8], mut result: GaugeErrors) fails { workers.Invalid } {
+    let start = (GAUGE_HEIGHT - 1) * GAUGE_WIDTH
+    for id in 0..SHIP_GAUGES.len() {
+        let .Some(ship) = water.ship_wake(id / 2, gauge_seconds(GAUGE_LAST_FRAME)) else {
+            fail workers.Invalid { message: "Missing moving ship for grid $id" }
+        }
+        let station = SHIP_GAUGES[id]
+        let crest: f32 = 0.0
+        let trough: f32 = 0.0
+        for i in 0..256 {
+            let x = station[0] + ((i % 16).to_f32() - 7.5) * station[3]
+            let y = station[1] + ((i / 16).to_f32() - 7.5) * station[3]
+            let expected = ship.height_m(water.profile, flat(x, y))
+            let pixel = start + id * 256 + i
+            // The profile stores one millimetre per red-channel step.
+            let error = gauge_error(data, pixel, expected, 0.0011)?
+            result.ships[id] = result.ships[id].max(error)
+            let actual = workers.scalar(data, pixel * 4)
+            crest = crest.max(actual)
+            trough = trough.min(actual)
+        }
+        if trough >= -0.01 || crest <= 0.02 {
+            fail workers.Invalid { message: "Ship grid $id lacks a crest or trough ($trough to $crest m)" }
+        }
+    }
+}
+
 priv fn gauge_samples(water: flight.Water, wake: Wake, place: Place, data: [u8]) -> GaugeErrors fails { workers.Invalid } {
     if data.len() != GAUGE_WIDTH * GAUGE_HEIGHT * 4 || !water.valid() || !place.wet() {
         fail workers.Invalid { message: "Invalid water gauge inputs" }
     }
     let result = GaugeErrors {}
     gauge_material(wake.surface.view_of()[0].film, place, data, mut result)?
+    if place == .Skaret { gauge_ships(water, data, mut result)? }
+    let background = water.background()
     let limits = [0.003f32, 0.003, 0.00035, 0.003]
     for y in 0..GAUGE_FILM {
         let local = y >= GAUGE_WAKE
@@ -147,7 +190,7 @@ priv fn gauge_samples(water: flight.Water, wake: Wake, place: Place, data: [u8])
             let start = y * GAUGE_WIDTH + x * 8
             let values = if local {
                 wake_reference(wake.grid, x, y - GAUGE_WAKE)
-            } else { wave_reference(water.background(), x, y) }
+            } else { wave_reference(background, x, y) }
             for k in 0..8 {
                 let limit = if local { limits[k % 4] } else { 0.00015 }
                 let error = gauge_error(data, start + k, values[k], limit)?
