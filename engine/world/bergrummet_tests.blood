@@ -105,8 +105,14 @@ test "Bergrummet has two connected flight lanes and a sealed shell" {
         verify_rock_stream(g, site.rock)
         let relief = verify_rock_relief(site.rock)
         std.sys.Stdio.eprintln("Smallest triangle $area m² · crosscut relief ${relief[0]}–${relief[1]} m")
-        let wall = scene.subject(site, flight.v(-72.0, 12.25, 2.2), flight.X)? ?? ""
-        assert wall.starts_with("Blasted granite · finish 21 · hit ")
+        let seen = false
+        for shot in Place.Bergrummet.gallery() {
+            if shot.name != "fracture" { continue }
+            let wall = scene.subject(site, shot.eye, shot.target.sub(shot.eye))? ?? ""
+            assert wall.starts_with("Blasted granite · finish 21 · hit ")
+            seen = true
+        }
+        assert seen
         verify_plan(g, scene)
         verify_views(.Bergrummet, g.plan)?
         site.with_course() { c =>
