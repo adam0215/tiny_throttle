@@ -200,10 +200,13 @@ pub(super) fn play(test: bool) -> Result<(), Error> {
     } else {
         Default::default()
     };
-    let grounded = test && std::env::var_os("TT_GROUNDED").as_deref() == Some("1".as_ref());
+    let scripted = |name| test && std::env::var(name).as_deref() == Ok("1");
+    let grounded = scripted("TT_GROUNDED");
+    let fpv = scripted("TT_AUDIO_FPV");
+    let picker = scripted("TT_PICKER");
+    let monitor = scripted("TT_AUDIO_CHECK");
     // Claim a free controller while the window and Metal pipelines start up.
     let sdl = sdl3::init()?;
-    let monitor = test && std::env::var("TT_AUDIO_CHECK").as_deref() == Ok("1");
     let devices = Devices::with_monitor(monitor);
     devices.listen_for_gamepads(&sdl);
     let video = sdl.video()?;
@@ -236,7 +239,16 @@ pub(super) fn play(test: bool) -> Result<(), Error> {
     let low_latency = std::env::var_os("TT_LOW_LATENCY").as_deref() == Some("1".as_ref());
     config.desired_maximum_frame_latency = if low_latency { 1 } else { 2 };
     let (mut store, settings) = if test {
-        (None, Settings::default())
+        let mut s = Settings {
+            debug: true,
+            fullscreen: scripted("TT_WINDOW_FULLSCREEN"),
+            ..Default::default()
+        };
+        if fpv {
+            s.motors = 0.33;
+            s.hour = 6.25;
+        }
+        (None, s)
     } else {
         let (store, settings) = Store::open()?;
         (Some(store), settings)
@@ -245,10 +257,15 @@ pub(super) fn play(test: bool) -> Result<(), Error> {
     surface.configure(&renderer.device, &config);
     let mut active = None;
     let mut loading = Some(renderer.depart(settings)?);
-    let mut workshop = (!test).then(|| renderer.prepare_workshop());
+    let mut workshop = (!test || picker).then(|| renderer.prepare_workshop());
     // Drop the input gate before waiting for any pending world loads on error.
     let mut session = Session::new(settings);
-    if !test {
+    if scripted("TT_RECORD") {
+        session
+            .recording
+            .start_in("target/recordings-test".into())?;
+    }
+    if !test || picker {
         renderer.hud.workshop_labels(settings)?;
     }
     let mut entered = None;
@@ -263,6 +280,11 @@ pub(super) fn play(test: bool) -> Result<(), Error> {
     let mut start = previous;
     let mut last_input = previous;
     let mut rendered = 0_u64;
+    let mut preview = if picker {
+        0
+    } else {
+        crate::rehearsal::PICKER_FRAMES
+    };
     let mut intervals = [Duration::ZERO; 120];
     let mut pacing = pacing::Pacing::default();
     let adaptive = std::env::var_os("TT_PACING").as_deref() != Some("0".as_ref());
@@ -405,12 +427,19 @@ pub(super) fn play(test: bool) -> Result<(), Error> {
             if rendered >= 180 {
                 break;
             }
-            buttons = crate::rehearsal::window_input(
-                rendered,
-                grounded,
-                destination,
-                session.menu.as_ref(),
-            );
+            if preview < crate::rehearsal::PICKER_FRAMES {
+                buttons = crate::rehearsal::picker_input(preview);
+            } else {
+                buttons = crate::rehearsal::window_input(
+                    rendered,
+                    grounded,
+                    destination,
+                    session.menu.as_ref(),
+                );
+                if fpv && rendered == 38 {
+                    buttons.pressed = 0;
+                }
+            }
         }
         buttons.pressed |= pointer.click;
         if buttons.pressed != 0 {
@@ -419,7 +448,7 @@ pub(super) fn play(test: bool) -> Result<(), Error> {
         let due = clock_edit.is_some_and(|at: Instant| now >= at);
         let moving = entered.is_some() && state.focused;
         let redraw_menu = state.dirty || buttons.pressed != 0 || due;
-        if paused && !redraw_menu && !moving {
+        if paused && !redraw_menu && !moving && !test {
             // No frame is in progress. Sleep only in the paused event loop.
             sdl3::timer::delay(if state.focused { 8 } else { 50 });
             continue;
@@ -551,10 +580,12 @@ pub(super) fn play(test: bool) -> Result<(), Error> {
             clock_edit = None;
         }
         let feedback = session.vibration();
-        if let Some((touch, friction, airflow)) = feedback {
-            devices.rumble(touch, friction, airflow, s.rumble);
-        } else {
-            devices.silence();
+        if !test {
+            if let Some((touch, friction, airflow)) = feedback {
+                devices.rumble(touch, friction, airflow, s.rumble);
+            } else {
+                devices.silence();
+            }
         }
         // This camera uses wall time. Neither physics nor Rune needs to tick
         // during the move. Other menu pages sleep until the next input.
@@ -599,14 +630,18 @@ pub(super) fn play(test: bool) -> Result<(), Error> {
             dt,
         );
         // The listener follows the actual camera, including a retracted boom.
-        if feedback.is_some() {
+        if test || feedback.is_some() {
             devices.sound(session.audio_mix());
         }
         if measure && bench == moving {
             renderer.metrics.submitted(&renderer.queue);
         }
         renderer.queue.present(output);
-        rendered += 1;
+        if preview < crate::rehearsal::PICKER_FRAMES {
+            preview += 1;
+        } else {
+            rendered += 1;
+        }
         state.dirty = false;
         if state.fullscreen != s.fullscreen {
             window.set_fullscreen(s.fullscreen)?;
@@ -632,15 +667,19 @@ pub(super) fn play(test: bool) -> Result<(), Error> {
         if rendered != 180
             || world.place() != destination
             || session.quad.crashed()
-            || !session.settings.profile().camera.chase
+            || session.settings.profile().camera.chase == fpv
             || (!grounded && session.height < 1.)
         {
             return Err("Window test did not complete the scripted flight".into());
         }
         let report = devices.finish();
+        session.recording.finish();
+        if session.recording.status() == frottle_workers::recording::Status::Failed {
+            return Err("Window test recording failed".into());
+        }
         println!(
-            "Output · {} frames · {} shortfalls · {} device faults",
-            report.frames, report.shortfalls, report.faults
+            "Output · {} frames · {} shortfalls · {} driver overloads · {} device faults",
+            report.frames, report.shortfalls, report.overloads, report.faults
         );
         if monitor {
             println!(

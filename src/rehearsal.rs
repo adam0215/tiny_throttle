@@ -45,6 +45,26 @@ const RETURN_TO_FPV: usize = 350;
 // A hidden or unpaced surface can accept hundreds of submissions per second.
 // The scripted takeoff still needs three simulated seconds, just like the lab.
 pub(super) const WINDOW_STEP: Duration = Duration::from_nanos(16_666_667);
+pub(super) const PICKER_FRAMES: u64 = 84;
+
+pub(super) fn picker_input(frame: u64) -> Buttons {
+    use crate::controls::{B, LEFT, RIGHT, UP};
+    let pressed = match frame {
+        0 | 1 | 40 => DOWN,
+        2 | 60 => A,
+        59 => RIGHT,
+        67 | 79 => B,
+        68 => LEFT,
+        75 | 80 | 81 => UP,
+        _ => 0,
+    };
+    let orbit = if (45..55).contains(&frame) { 0.66 } else { 0. };
+    Buttons {
+        pressed,
+        sticks: [0., 0., orbit, 0.],
+        ..Default::default()
+    }
+}
 
 // Keep real stick drift, held buttons and menu repeat out of the replay.
 pub(super) fn window_input(
@@ -831,6 +851,31 @@ mod tests {
             instance.poll_all(true);
         }
         Ok(())
+    }
+
+    #[test]
+    fn picker_preview_returns_home_without_committing_the_aircraft() {
+        use frottle_flight::Drone;
+        let mut s = Session::new(Settings::default());
+        for i in 0..PICKER_FRAMES {
+            assert!(s.update(WINDOW_STEP, picker_input(i), None, Course::default()));
+            if i == 42 {
+                assert_eq!(
+                    s.menu.as_ref().and_then(|m| m.preview(&s.settings)),
+                    Some(Drone::Whoop)
+                );
+            }
+            if i == 63 {
+                assert!(s.menu.as_ref().is_some_and(|m| m.page == Page::Parameters));
+            }
+        }
+        assert!(
+            s.menu
+                .as_ref()
+                .is_some_and(|m| m.page == Page::Home && m.selected == 0)
+        );
+        assert_eq!(s.quad.drone(), Drone::Freestyle);
+        assert_eq!(s.quad.elapsed_s(), 0.);
     }
 
     #[test]

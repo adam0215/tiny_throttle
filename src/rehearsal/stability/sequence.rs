@@ -40,7 +40,8 @@ fn track(place: Place, views: &[View]) -> Result<String, Error> {
 fn valid_projection(vp: Mat4, eye: Vec3) -> bool {
     let depth = vp.row(2);
     let ray = vp.row(3).truncate();
-    if depth.truncate() != Vec3::ZERO || depth.w <= 0. || (ray.length_squared() - 1.).abs() > 0.0001 {
+    if depth.truncate() != Vec3::ZERO || depth.w <= 0. || (ray.length_squared() - 1.).abs() > 0.0001
+    {
         return false;
     }
 
@@ -63,7 +64,9 @@ fn rigid_body(body: Mat4) -> bool {
     let y = body.y_axis.truncate();
     let z = body.z_axis.truncate();
     body.row(3) == glam::Vec4::W
-        && [x, y, z].iter().all(|v| (v.length_squared() - 1.).abs() <= 0.001)
+        && [x, y, z]
+            .iter()
+            .all(|v| (v.length_squared() - 1.).abs() <= 0.001)
         && x.dot(y).abs() <= 0.001
         && x.cross(y).distance_squared(z) <= 0.000001
         && body.inverse().is_finite()
@@ -197,7 +200,8 @@ pub(crate) fn run() -> Result<(), Error> {
     let settings = locations::environment()?;
     let place = settings.place;
     let base = format!("target/{}-flight", place.slug());
-    let recorded = std::env::args_os().nth(2)
+    let recorded = std::env::args_os()
+        .nth(2)
         .map(|file| replay(place, &frottle_workers::read_flight_track(&file)?))
         .transpose()?;
     let start = Instant::now();

@@ -229,7 +229,8 @@ impl<T> Recorder<T> {
         }
     }
 
-    fn finish(&mut self) {
+    /// Shutdown only. Close the gate and wait for both motion and voice.
+    pub fn finish(&mut self) {
         self.stop();
         if let Some(writer) = self.writer.take() {
             self.last = match writer
