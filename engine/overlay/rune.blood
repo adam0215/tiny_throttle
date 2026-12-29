@@ -78,7 +78,11 @@ pub fn Batch.panel(mut b: Batch, font: Atlas, panel: Panel) {
             b.fill(a.rect(x + delta - 2.0, cy - 8.0, 4.0, 16.0), color, 0.0)
         }
     }
-    if panel.message != "" { a.label(mut b, font, 14.0, 614.0, small, panel.message) }
+    if panel.message != "" {
+        let last = layout.row(panel.rows.len().saturating_sub(1))
+        let baseline = (last.y + last.height + 24.0).max(614.0)
+        a.label(mut b, font, 14.0, baseline, small, panel.message)
+    }
 }
 
 pub fn Batch.loading(mut b: Batch, font: Atlas, destination: str, elapsed: f32) {
@@ -101,6 +105,19 @@ test "play time shows whole minutes without wrapping at one day" {
 // character without depending on installed fonts or a graphics device.
 priv fn marker_font() -> Atlas {
     Atlas { glyphs: Vec.from_fn(384) { i => Glyph { uv: [i.to_f32(), 0.0, 9.0, 16.0], advance: 10.0 } } }
+}
+
+test "the eighth pause row leaves room for controller notices" {
+    let b = Batch.new()
+    let font = marker_font()
+    let p = Panel { title: "P", layout: .Home, selected: 7, message: "M" }
+    for _ in 0..8 { p.rows.push(Row { name: "R" }) }
+    b.start(1280, 720)
+    b.panel(font, p)
+    let top = b.data[(b.count - 1) * 16 + 1]
+    let last = p.layout.row(7)
+    let a = area(b.width, b.height)
+    assert (1.0 - top) * b.height * 0.5 > a.y + (last.y + last.height + 16.0) * a.scale
 }
 
 test "loading spells the chosen world in display capitals before three dots" {

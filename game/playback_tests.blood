@@ -149,3 +149,15 @@ test "controls exposes replay bindings and back returns to the replay entry" {
     let _ = menu.handle(DOWN, mut settings, .None)
     assert menu.current(settings) == .Back
 }
+
+test "the replay window script waits for export before resuming the exact live tick" {
+    let s = replay_pass()
+    let check = ReplayCheck {}
+    for i in 0..21 {
+        let b = check.input(s)?
+        let _ = s.update(WINDOW_STEP, b, .None, flight.Course {})
+        if i == 17 { assert s.movie is .Requested; s.movie = .Writing(0.5) }
+        if i == 19 { assert s.replaying() && !check.finished; s.movie = .Saved }
+    }
+    assert check.finished && !s.replaying() && s.quad.ticks == 6000
+}
