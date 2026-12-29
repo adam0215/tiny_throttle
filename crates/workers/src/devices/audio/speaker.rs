@@ -18,6 +18,29 @@ use std::time::{Duration, Instant};
 const BLOCK: usize = 256;
 const POLL: Duration = Duration::from_millis(25);
 
+// Core Audio schedules its own callback. The separate producer also has a
+// deadline, but only while mixing, never during device setup or reconnect.
+#[cfg(target_os = "macos")]
+struct Deadline(Option<audio_thread_priority::RtPriorityHandle>);
+
+#[cfg(target_os = "macos")]
+impl Deadline {
+    fn for_output(out: &Output) -> Self {
+        Self(
+            audio_thread_priority::promote_current_thread_to_real_time(out.period(), out.rate).ok(),
+        )
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl Drop for Deadline {
+    fn drop(&mut self) {
+        if let Some(handle) = self.0.take() {
+            let _ = audio_thread_priority::demote_current_thread_from_real_time(handle);
+        }
+    }
+}
+
 #[derive(Default, Debug)]
 pub struct Playback {
     pub frames: u64,
@@ -98,6 +121,8 @@ impl Player {
     fn pump(&mut self, synth: &mut Synth, shared: &Shared) -> io::Result<()> {
         let mut block = [Frame::ZERO; BLOCK];
         let dt = 1. / self.output.rate as f32;
+        #[cfg(target_os = "macos")]
+        let _deadline = Deadline::for_output(&self.output);
         while !shared.stop.load(Ordering::Acquire) {
             if self.ready(synth)? {
                 synth.render(&mut block, dt);
@@ -161,6 +186,8 @@ pub fn check_output(seconds: u64, stall_ms: u64) -> io::Result<()> {
     let mut peak = 0_f32;
     let mut longest = Duration::ZERO;
     let mut render = Duration::ZERO;
+    #[cfg(target_os = "macos")]
+    let deadline = Deadline::for_output(&player.output);
     let start = Instant::now();
     let mut last = start;
     let mut next = start + Duration::from_millis(500);
@@ -183,6 +210,12 @@ pub fn check_output(seconds: u64, stall_ms: u64) -> io::Result<()> {
         } else {
             thread::park_timeout(POLL);
         }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let scheduled = deadline.0.is_some();
+        drop(deadline);
+        eprintln!("Real-time producer {scheduled}");
     }
     let mut report = Playback::default();
     let rate = player.output.rate;
