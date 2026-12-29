@@ -1,6 +1,6 @@
 //! Named views give art reviews the same rays in game, Studio and regression runs.
-use super::{Error, FORMAT, HEIGHT, Renderer, WIDTH, capture, gpu_ready, target};
-use crate::world::{Place, Shot, StudioSettings, View};
+use super::{Error, FORMAT, HEIGHT, Renderer, WIDTH, capture, gpu_ready, still_size};
+use crate::world::{Place, Shot, Splash, StudioSettings, View, World};
 use glam::{Mat4, Vec3, camera::rh::view};
 use std::time::Instant;
 
@@ -151,6 +151,18 @@ pub(super) fn environment() -> Result<StudioSettings, Error> {
     })
 }
 
+/// Stills have no preceding flight ticks. Start the splash and smoke at
+/// the same instant for the gallery and every stability probe.
+pub(super) fn still(world: &World, shot: Shot) -> View {
+    let mut take = camera(shot, 4.);
+    if let Some(hit) = Splash::rehearsal(shot, world.course()) {
+        take.time = hit.preview_time();
+        take.splash = Some(hit);
+    }
+    world.prepare_still(&take);
+    take
+}
+
 pub(crate) fn gallery() -> Result<(), Error> {
     let settings = environment()?;
     let place = settings.place;
@@ -162,11 +174,18 @@ pub(crate) fn gallery() -> Result<(), Error> {
             }
         }
     }
+    let directory = match std::env::var("TT_GALLERY_DIR") {
+        Ok(path) if path.is_empty() => return Err("TT_GALLERY_DIR is empty".into()),
+        Ok(path) => path,
+        Err(std::env::VarError::NotPresent) => "target".into(),
+        Err(e) => return Err(e.into()),
+    };
+    let size = still_size([960, 540]);
     let start = Instant::now();
     let instance = wgpu::Instance::default();
     let adapter = pollster::block_on(instance.request_adapter(&Default::default()))?;
-    let (r, world) = Renderer::offscreen(&adapter, FORMAT, [WIDTH, HEIGHT], settings)?;
-    let target = target(&r.device);
+    let (r, world) = Renderer::offscreen(&adapter, FORMAT, size, settings)?;
+    let target = tiny_throttle::readback::target(&r.device, FORMAT, size);
     let view = target.create_view(&Default::default());
     gpu_ready(&instance, &r.queue, start);
     for &shot in place.shots() {
@@ -177,19 +196,14 @@ pub(crate) fn gallery() -> Result<(), Error> {
             continue;
         }
         let mut encoder = r.device.create_command_encoder(&Default::default());
-        let mut take = camera(shot, 4.);
-        if let Some(hit) = crate::world::Splash::rehearsal(shot, world.course()) {
-            take.time = hit.preview_time();
-            take.splash = Some(hit);
-        }
-        world.prepare_still(&take);
+        let take = still(&world, shot);
         world.draw(&r.queue, &mut encoder, &view, &take);
         r.queue.submit([encoder.finish()]);
         capture(
             &instance,
             &r,
             &target,
-            &format!("target/{}-{}.png", place.slug(), shot.0),
+            &format!("{directory}/{}-{}.png", place.slug(), shot.0),
         )?;
     }
     Ok(())

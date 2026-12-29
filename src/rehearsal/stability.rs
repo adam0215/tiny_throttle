@@ -27,19 +27,17 @@ pub(crate) fn run() -> Result<(), Error> {
     let start = Instant::now();
     let instance = wgpu::Instance::default();
     let adapter = pollster::block_on(instance.request_adapter(&Default::default()))?;
-    let (r, world) = Renderer::offscreen(&adapter, FORMAT, [WIDTH, HEIGHT], settings)?;
-    let target = target(&r.device);
+    let [width, height] = super::still_size([960, 540]);
+    let size = UVec2::new(width, height);
+    let (r, world) = Renderer::offscreen(&adapter, FORMAT, size.to_array(), settings)?;
+    let target = tiny_throttle::readback::target(&r.device, FORMAT, size.to_array());
     let output = target.create_view(&Default::default());
     gpu_ready(&instance, &r.queue, start);
 
-    let impact = crate::world::Splash::rehearsal(shot, world.course());
-    let render = |warp: Mat4| {
-        let mut view = locations::camera(shot, 4.);
-        if let Some(hit) = impact {
-            view.time = hit.preview_time();
-            view.splash = Some(hit);
-        }
-        view.vp = warp * view.vp;
+    let mut view = locations::still(&world, shot);
+    let vp = view.vp;
+    let mut render = |warp: Mat4| {
+        view.vp = warp * vp;
         let mut encoder = r.device.create_command_encoder(&Default::default());
         world.draw(&r.queue, &mut encoder, &output, &view);
         r.queue.submit([encoder.finish()]);
@@ -48,14 +46,14 @@ pub(crate) fn run() -> Result<(), Error> {
 
     let stem = format!("target/{}-{}-stability", place.slug(), shot.0);
     let rgba = render(Mat4::IDENTITY)?;
-    frottle_workers::write_capture(&format!("{stem}.png"), WIDTH, HEIGHT, &rgba)?;
+    frottle_workers::write_capture(&format!("{stem}.png"), width, height, &rgba)?;
     let reference = luminance(&rgba);
     drop(rgba);
     let mut peaks = vec![[0, 0, 0, 255]; reference.len()];
 
-    for (name, warp) in motions(shot.3) {
+    for (name, warp) in motions(shot.3, size) {
         let image = luminance(&render(warp)?);
-        let sample = compare(SIZE, &reference, &image, warp, &mut peaks);
+        let sample = compare(size, &reference, &image, warp, &mut peaks);
         if sample.count == 0 {
             return Err("No pixels in the overlapping fields of view".into());
         }
@@ -64,29 +62,25 @@ pub(crate) fn run() -> Result<(), Error> {
 
     frottle_workers::write_capture(
         &format!("{stem}-residual.png"),
-        WIDTH,
-        HEIGHT,
+        width,
+        height,
         peaks.as_flattened(),
     )?;
     eprintln!("Wrote {stem}.png and {stem}-residual.png");
     Ok(())
 }
 
-fn motions(fov: f32) -> [(&'static str, Mat4); 6] {
+fn motions(fov: f32, size: UVec2) -> [(&'static str, Mat4); 6] {
     // At 70 Hz these turns correspond to 560 and 770 degrees per second.
-    let p = View::projection(fov, WIDTH as f32 / HEIGHT as f32);
+    let [width, height] = size.as_vec2().to_array();
+    let p = View::projection(fov, width / height);
     let turn = |yaw: f32, roll: f32| {
         let rotation =
             Mat4::from_rotation_z(roll.to_radians()) * Mat4::from_rotation_y(yaw.to_radians());
         p * rotation * p.inverse()
     };
-    let shift = |x: f32, y: f32| {
-        Mat4::from_translation(Vec3::new(
-            2. * x / WIDTH as f32,
-            -2. * y / HEIGHT as f32,
-            0.,
-        ))
-    };
+    let shift =
+        |x: f32, y: f32| Mat4::from_translation(Vec3::new(2. * x / width, -2. * y / height, 0.));
     [
         ("repeat", Mat4::IDENTITY),
         ("subpixel-a", shift(0.375, -0.25)),
@@ -229,6 +223,15 @@ fn compare(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preview_shifts_are_measured_in_output_pixels() {
+        for size in [SIZE, UVec2::new(960, 540)] {
+            let (_, shift) = motions(1.2, size)[1];
+            let offset = shift.w_axis.truncate().truncate() * size.as_vec2() * Vec2::new(0.5, -0.5);
+            assert!(offset.abs_diff_eq(Vec2::new(0.375, -0.25), 1e-6));
+        }
+    }
 
     #[test]
     fn scenes_have_reproducible_defaults_and_keep_tide_at_fifteen_centimetres() -> Result<(), Error>

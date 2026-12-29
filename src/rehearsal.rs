@@ -312,6 +312,24 @@ fn target(device: &wgpu::Device) -> wgpu::Texture {
     tiny_throttle::readback::target(device, FORMAT, [WIDTH, HEIGHT])
 }
 
+fn still_size(preview: [u32; 2]) -> [u32; 2] {
+    if std::env::var("TT_PREVIEW").as_deref() == Ok("1") {
+        preview
+    } else {
+        [WIDTH, HEIGHT]
+    }
+}
+
+fn capture_size(video: bool, benchmark: bool) -> [u32; 2] {
+    if benchmark {
+        [WIDTH, HEIGHT]
+    } else if video {
+        VIDEO
+    } else {
+        still_size([1280, 720])
+    }
+}
+
 // Flush deferred texture uploads as well as submitted GPU bakes. This fence
 // belongs only in rehearsal, before any warmup or measured flight frames.
 fn gpu_ready(instance: &wgpu::Instance, queue: &wgpu::Queue, startup: Instant) {
@@ -367,7 +385,7 @@ fn record_if_requested(session: &mut Session) -> Result<(), Error> {
 pub(super) fn run(benchmark: bool) -> Result<(), Error> {
     let mode = std::env::args().nth(2);
     let video = !benchmark && mode.is_some();
-    let size = if video { VIDEO } else { [WIDTH, HEIGHT] };
+    let size = capture_size(video, benchmark);
     let runs = if benchmark {
         let raw = std::env::var_os("TT_LAPS");
         laps(raw.as_deref().map(|v| v.to_str().unwrap_or("")))?
@@ -582,7 +600,7 @@ fn capture(
     path: &str,
 ) -> Result<(), Error> {
     let rgba = tiny_throttle::readback::rgba(instance, &r.device, &r.queue, target)?;
-    frottle_workers::write_capture(path, WIDTH, HEIGHT, &rgba)?;
+    frottle_workers::write_capture(path, target.width(), target.height(), &rgba)?;
     println!("{path}");
     Ok(())
 }
@@ -590,6 +608,12 @@ fn capture(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preview_never_changes_benchmark_or_video_dimensions() {
+        assert_eq!(capture_size(false, true), [2560, 1440]);
+        assert_eq!(capture_size(true, false), [1920, 1080]);
+    }
 
     #[test]
     fn picker_preview_returns_home_without_committing_the_aircraft() {

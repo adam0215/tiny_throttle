@@ -1,7 +1,7 @@
 //! Picker captures and timed laps use the same menu input as the game.
 use super::{
-    A, Buttons, DOWN, Duration, Error, FORMAT, HEIGHT, Instant, Page, Renderer, SAMPLES, Session,
-    Settings, StudioSettings, VIDEO, WARMUP, WIDTH, capture, laps, record_if_requested, send_frame,
+    A, Buttons, DOWN, Duration, Error, FORMAT, Instant, Page, Renderer, SAMPLES, Session, Settings,
+    StudioSettings, WARMUP, capture, capture_size, laps, record_if_requested, send_frame,
 };
 
 pub(crate) fn run() -> Result<(), Error> {
@@ -15,11 +15,7 @@ pub(crate) fn run() -> Result<(), Error> {
     }
     let motion = mode.as_deref() == Some("motion");
     let replay = mode.as_deref() == Some("replay");
-    let size = if motion || replay {
-        VIDEO
-    } else {
-        [WIDTH, HEIGHT]
-    };
+    let size = capture_size(motion || replay, mode.as_deref() == Some("bench"));
     let (mut renderer, world) =
         Renderer::offscreen(&adapter, FORMAT, size, StudioSettings::default())?;
     let ready = renderer.prepare_workshop();

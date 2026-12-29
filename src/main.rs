@@ -38,6 +38,7 @@ const HELP: &str = "Tiny Throttle
 
 Run tiny_throttle without arguments to fly. Set TT_WORLD to blueprint,
 varvet, appelbacken, skaret or koket to select a rehearsal location.
+TT_PREVIEW=1 renders smaller stills. TT_GALLERY_DIR sets the gallery folder.
 
   --smoke                        Check flight, input and visibility
   --check-assets                 Validate embedded resources and print SHA-256 hashes

@@ -188,15 +188,13 @@ def daylight(out):
     for hour, title, _ in HOURS:
         print(f"Soltid {title}", flush=True)
         take = folder / hour
-        target = take / "target"
-        target.mkdir(parents=True)
-        env = dict(os.environ, TT_WORLD="skaret", TT_HOUR=hour)
+        take.mkdir()
+        env = dict(os.environ, TT_WORLD="skaret", TT_HOUR=hour, TT_GALLERY_DIR=str(take))
         with (take / "gallery.log").open("w") as log:
-            subprocess.run([CHECK["GAME"], "--gallery", shots], cwd=take, env=env,
+            subprocess.run([CHECK["GAME"], "--gallery", shots], cwd=ROOT, env=env,
                            stdout=log, stderr=subprocess.STDOUT, check=True)
         for key, *_ in VIEWS:
-            (target / f"skaret-{key}.png").rename(take / f"{key}.png")
-        target.rmdir()
+            (take / f"skaret-{key}.png").rename(take / f"{key}.png")
     for key, *_ in VIEWS:
         subprocess.run(["ffmpeg", "-v", "error", "-n", "-i", folder / "15.5" / f"{key}.png",
                         "-vf", "scale=480:270", "-q:v", "2", folder / f"{key}.jpg"], check=True)

@@ -104,6 +104,9 @@ pub fn write_capture(
     height: u32,
     rgba: &[u8],
 ) -> Result<(), Box<dyn std::error::Error>> {
+    if let Some(folder) = std::path::Path::new(name).parent() {
+        std::fs::create_dir_all(folder)?;
+    }
     let mut png = png::Encoder::new(std::fs::File::create(name)?, width, height);
     png.set_color(png::ColorType::Rgba);
     png.set_compression(png::Compression::Fastest);

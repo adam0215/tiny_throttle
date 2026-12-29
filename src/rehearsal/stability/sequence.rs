@@ -251,7 +251,7 @@ pub(crate) fn run() -> Result<(), Error> {
         let white = reference.iter().filter(|&&v| v > 250).count() as f64 * 100. / pixels;
         let vp = view.vp;
         let fov = 2. * vp.row(1).truncate().length().recip().atan();
-        for (name, warp) in motions(fov) {
+        for (name, warp) in motions(fov, SIZE) {
             if !matches!(name, "subpixel-a" | "roll" | "yaw") {
                 continue;
             }
