@@ -873,18 +873,24 @@ inline float3 water_light(thread const Maps &maps, float3 p, float2 slope, float
         bend += capillary_rings(maps, p.xy, time, tap.z, footprint);
     }
     auto wash = ShipWave{};
+    float breaking = 0.;
+    float bright = 0.;
     if (place_id(maps) == 3. && footprint < 0.65) {
         wash = ship_wave(maps, p.xy);
         auto resolve = 1. - smoothstep(0.13, 0.65, footprint);
         bend += wash.slope * resolve;
         wash.air *= resolve;
         if (wash.air > 0.003) {
-            // Short eddies advect down the propeller jet. Keep some
-            // open water between the breaking seams even in full sun.
-            auto boil = short_waves(maps, wet * 1.81 - wash.flow * (0.32 * sin(time * 1.48)),
-                                    1.81 * sx, 1.81 * sy);
-            bend += (0.49 * boil.xy + 0.26 * tap.xy) * wash.air;
-            wash.air *= clamp(1.02 + 1.09 * boil.z + 0.74 * tap.z, 0.28, 1.58);
+            // Entrained air persists below the surface. The white rafts
+            // are thinner and collect on the forward lip of each roller.
+            auto boil = short_waves(maps, wet * 1.91 + 0.095 * tap.xy, 1.91 * sx, 1.91 * sy);
+            auto trail = wet + 0.18 * tap.xy + 0.076 * boil.xy;
+            auto cell = bubble_patch(maps, trail * 0.131, 0.);
+            auto foam = 0.84 * cell.y + 0.48 * cell.x + 0.56 * boil.z + 0.46 * tap.z;
+            bright = saturate(0.36 + 8.3 * wash.height + 0.49 * tap.z + 0.33 * boil.z);
+            bend += (0.41 * boil.xy + 0.28 * tap.xy) * wash.air;
+            wash.air *= clamp(0.69 + 0.56 * foam, 0.28, 1.25);
+            breaking = saturate(1.16 * wash.air) * saturate(0.69 * foam + 0.61 * bright - 0.18);
         }
     }
     auto transient = disturbance(maps, p.xy);
@@ -978,11 +984,11 @@ inline float3 water_light(thread const Maps &maps, float3 p, float2 slope, float
     auto glow = fold * (0.24 + 0.52 * lip.w) * (0.93 + 0.73 * tap.z);
     auto veil = (stirred * transient.w + glow + beam * (0.083 + 0.36 * back)) * float3(0.038, 0.135, 0.151) *
                 (incident + 0.37);
-    // Light scattered below the crests reaches the surface before
-    // white caps cover it. The subsurface plume survives clear windows.
-    auto plume = maps.flight.ambient.rgb * float3(0.036, 0.15, 0.168) +
-                 maps.flight.key.rgb * float3(0.11, 0.29, 0.32) * incident;
-    auto aerated = mix(lit, plume, saturate(0.91 * wash.air));
+    // A hollow shows through the bubbles in blue-green. The crest
+    // above it transmits and scatters much more of the incident light.
+    auto plume = maps.flight.ambient.rgb * float3(0.017, 0.112, 0.138) +
+                 maps.flight.key.rgb * float3(0.047, 0.235, 0.265) * incident;
+    auto aerated = mix(lit, plume * (0.43 + 0.98 * bright), saturate(0.84 * wash.air));
     auto color = mix(aerated + veil, mirror, reflectance) + spark;
     auto front = 1. - smoothstep(0.015, 0.46 + 0.18 * tap.z, reach);
     auto load = mix(energy, saturate(9. * length(packet.xy) + 10. * packet.z), smoothstep(11., 17., dist));
@@ -1009,7 +1015,7 @@ inline float3 water_light(thread const Maps &maps, float3 p, float2 slope, float
     auto path = 1. / max(0.42, abs(dot(ray, n)));
     auto air = 1. - exp2(-transient.w * (2.39 + 0.86 * path));
     auto frothiness = mix(max(bubbles, max(impact.z * 0.57, air)), 0.13 + 0.68 * lip.w, fold);
-    frothiness = max(frothiness, wash.air);
+    frothiness = max(frothiness, breaking);
     drift += wash.flow * saturate(1.36 * wash.air);
     auto film = froth(maps, wet, drift, time, frothiness, footprint, tap.z, transient.w * (1. - fold));
     auto foam = film * (1. - 0.14 * fold);
@@ -1017,7 +1023,8 @@ inline float3 water_light(thread const Maps &maps, float3 p, float2 slope, float
     auto milk = maps.flight.ambient.rgb * float3(0.23, 0.28, 0.32) * (1. - 0.5 * flow.w) +
                 maps.flight.key.rgb * (0.54 * incident);
     auto facing = saturate(dot(n, maps.flight.sun.xyz));
-    milk *= 1. + min(1., wash.air) * (0.64 * facing - 0.16);
+    auto churn = clamp(0.37 + 0.56 * bright + 0.49 * facing, 0.41, 1.29);
+    milk *= 1. + saturate(wash.air * 2.) * (churn - 1.);
     auto fringe = front * front * (1. - foam);
     auto slope_light = 1. - fold * 0.48 * (1. - saturate(dot(n, maps.flight.sun.xyz)));
     return mist(maps, mix(color * (1. - 0.19 * fringe), milk * slope_light, saturate(foam)), ray, dist,
