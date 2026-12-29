@@ -45,6 +45,7 @@ sdl3 = { version = "0.23", features = ["raw-window-handle", "use-pkg-config"] }
 wgpu = { version = "31", default-features = false, features = ["std", "metal", "wgsl"] }
 glam = { version = "0.34" }
 pollster = { version = "0.4" }
+rayon = "1.12"
 rune = { git = "https://github.com/anomalyco/rune", rev = "d58f7ea879c0fd0757fbf0556172a854e539e528", default-features = false, features = ["cpu-boot", "accessibility", "metal-backend", "retained-paint", "text-edit", "layer-effects", "embedded-fonts", "svg"] }
 frottle-flight = { path = "crates/flight" }
 frottle-frame = { path = "crates/frame" }
@@ -63,7 +64,7 @@ workspace = true
 
 [features]
 # Compile the world and its CPU tests without a window or device drivers.
-world = ["dep:bytemuck", "dep:glam", "dep:pollster", "dep:wgpu"]
+world = ["dep:bytemuck", "dep:glam", "dep:pollster", "dep:wgpu", "frottle-workers/lighting"]
 graphics = ["world", "dep:raw-window-handle", "dep:sdl3", "dep:send_wrapper"]
 native = [
     "graphics", "dep:arrayvec", "dep:fontdue", "dep:serde",

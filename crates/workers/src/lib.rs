@@ -2,7 +2,9 @@
 //! Publish the latest complete sample instead of queueing obsolete control input.
 
 pub mod assets;
+#[cfg(any(feature = "lighting", feature = "studio", test))]
 mod atomic_file;
+#[cfg(feature = "lighting")]
 pub mod bake;
 #[cfg(feature = "native")]
 mod devices;

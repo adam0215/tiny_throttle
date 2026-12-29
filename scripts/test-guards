@@ -70,7 +70,10 @@ hidden = { package = "frottle-workers", path = "../workers" }""",
            """[target.'cfg(windows)'.dependencies]
 db = { package = "rusqlite", version = "0.44" }""",
            "scripts/check-boundaries", reject="cannot depend on rusqlite")
-    for codec, version in (("flate2", "1.1"), ("ogg", "0.9"), ("opus", "0.3.1")):
+    inject("crates/flight/Cargo.toml", "rayon.workspace = true",
+           "scripts/check-boundaries", reject="frottle-flight cannot depend on rayon")
+    for codec, version in (("flate2", "1.1"), ("ogg", "0.9"), ("opus", "0.3.1"),
+                           ("libc", "0.2"), ("zstd", "0.13"), ("xxhash-rust", "0.8")):
         inject("Cargo.toml",
                f"""[target.'cfg(windows)'.dependencies]
 hidden = {{ package = "{codec}", version = "{version}" }}""",
