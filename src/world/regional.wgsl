@@ -592,11 +592,12 @@ fn regional(s:Surface,face:vec3f,id:u32,edit:bool,sample_mode:bool,exposure:u32)
                 }
             }
         }else{
-            // The same annual rings are visible on the cross cut and
-            // along the shaft. Mip gradients include the log's curvature.
+            // Keep the same log's axis and core on both sides of each
+            // gradient, even when a helper pixel falls off the timber.
             let st=log_frame(offset,extent,seed);
-            let u=dpdx(st);
-            let v=dpdy(st);
+            let side=1.-2.*vec2f(vec2u(s.clip.xy)&vec2u(1u));
+            let u=side.x*(log_frame(offset+dpdx(s.local)*extent*side.x,extent,seed)-st);
+            let v=side.y*(log_frame(offset+dpdy(s.local)*extent*side.y,extent,seed)-st);
             if near>0. {
                 let grain=microstructure(RINGS,st,u,v);
                 let end=1.-smoothstep(0.015,0.28,(abs(u.x)+abs(v.x))/max(footprint,1e-7));

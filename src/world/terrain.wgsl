@@ -182,8 +182,14 @@ fn bed_gradient(p:vec2f,track:vec4f,span:f32)->vec2f {
     return g*FARM_MAP.xy*(f32(textureDimensions(ground_light).x)*0.1075*rise);
 }
 
+// Preserve the terrain's sample coverage where rock, water and sky
+// share a pixel. A stationary reflection must keep the same shoreline.
 @fragment
-fn soil(i:Field)->@location(0) vec4f{
+fn soil(i: Field, @builtin(sample_mask) coverage: u32) -> CoveredPixel {
+    return CoveredPixel(soil_color(i), coverage);
+}
+
+fn soil_color(i: Field) -> vec4f {
     let p=i.point;
     let px=dpdx(p);
     let py=dpdy(p);
