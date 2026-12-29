@@ -43,8 +43,15 @@ pub fn Place.emitters(p: Place, visit: Emitter -> ()) {
             visit(Emitter { source: .Thrush, at: flight.v(-57.0, 30.0, 6.8), radius: 24.0 })
         }
         .Bergrummet => {
+            visit(Emitter { source: .Transformer, at: flight.v(-84.0, 0.0, 6.03), radius: 13.0 })
             visit(Emitter { source: .Transformer, at: flight.v(-28.0, -1.32, 4.05), radius: 32.0 })
             visit(Emitter { source: .Transformer, at: flight.v(28.0, 1.32, 4.05), radius: 32.0 })
+            visit(Emitter { source: .Transformer, at: flight.v(84.0, 0.0, 6.03), radius: 13.0 })
+            visit(Emitter { source: .Transformer, at: flight.v(-52.0, 21.76, 2.71), radius: 18.0 })
+            visit(Emitter { source: .Transformer, at: flight.v(52.0, 21.76, 2.71), radius: 18.0 })
+            visit(Emitter { source: .Fridge, at: flight.v(-12.0, 10.77, 3.11), radius: 29.0 })
+            visit(Emitter { source: .Fridge, at: flight.v(12.0, 10.77, 3.11), radius: 29.0 })
+            visit(Emitter { source: .Rigging, at: flight.v(8.0, 4.81, 6.91), radius: 21.0 })
             visit(Emitter { source: .Transformer, at: flight.v(0.0, 24.0, 3.4), radius: 28.0 })
         }
         .Koket => {

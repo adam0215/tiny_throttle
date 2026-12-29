@@ -1,6 +1,7 @@
 namespace sound
 
-priv const DELAY: u64 = 16384
+// A 660 ms tunnel return at 96 kHz fits in a power-of-two history.
+priv const DELAY: u64 = 65536
 
 priv struct Line {
     priv samples: Vec<f32> = Vec.filled<f32>(DELAY, 0.0)
@@ -26,12 +27,12 @@ priv struct Tap {
 
 priv fn Tap.set(mut t: Tap, path: Reflection, dt: f32) {
     let g = path.gain
-    if !path.delay.is_finite() || path.delay < 0.0 || path.delay > 0.16 || !path.cutoff.is_finite()
+    if !path.delay.is_finite() || path.delay < 0.0 || path.delay > 0.66 || !path.cutoff.is_finite()
         || !g.l.is_finite() || !g.r.is_finite() || g.l.max(g.r) <= 0.0 {
         t.target = Stereo {}
         return
     }
-    let delay = (path.delay / dt).round().clamp(1.0, 16383.0).to_u64()
+    let delay = (path.delay / dt).round().clamp(1.0, (DELAY - 1).to_f32()).to_u64()
     if delay != t.next {
         t.old = if t.current == mono(0.0) { delay } else { t.next }
         t.next = delay
@@ -123,6 +124,26 @@ test "echo delay follows excess distance and resets between rooms" {
             echoes.reset()
             echoes.set(field, 1.0 / rate.to_f32())
             for _ in 0..(delay + 1) { assert echoes.reflect(mono(0.0)) == mono(0.0) }
+        }
+    }
+}
+
+test "long echoes retain the entire round trip across devices and history wraps" {
+    provide { workers.AudioMath.Native } {
+        for rate in [44100u64, 48000, 96000] {
+            let field = Field {}
+            field.reflections[0] = Reflection { delay: 0.6, gain: pair(0.107, 0.058), cutoff: 2500.0 }
+            let echoes = Returns.new()
+            echoes.set(field, 1.0 / rate.to_f32())
+            let quiet = Stereo {}
+            for _ in 0..(DELAY - 13) { let _ = echoes.reflect(quiet) }
+            assert echoes.reflect(mono(1.0)) == quiet
+            for _ in 1..(rate * 3 / 5) { assert echoes.reflect(quiet) == quiet }
+            let pulse = echoes.reflect(quiet)
+            assert pulse.l > pulse.r && pulse.r > 0.004
+            echoes.reset()
+            echoes.set(field, 1.0 / rate.to_f32())
+            assert echoes.reflect(quiet) == quiet
         }
     }
 }

@@ -42,24 +42,28 @@ priv fn Ear.obstruction(e: Ear, p: flight.V, c: flight.Course) -> f32 {
     mask
 }
 
-priv fn Ear.reflect(e: Ear, p: flight.V, distance: f32, gain: f32, c: flight.Course) -> Reflection {
+priv fn Ear.reflect(e: Ear, p: flight.V, distance: f32, gain: f32, c: flight.Course, axial: bool) -> Reflection {
     let length = distance + e.at.sub(p).length()
     let direct = e.at.sub(e.quad).length()
     let excess = (length - direct).max(0.0)
-    if excess >= 343.0 * 0.154 { return Reflection {} }
+    let limit = 343.0 * (if axial { 0.66f32 } else { 0.154f32 })
+    if excess >= limit { return Reflection {} }
     let exposed: f32 = if direct > 0.2 && e.blocked(p, c) { 0.11 } else { 1.0 }
     let behind = (-e.ahead.dot(p.sub(e.at).unit())).max(0.0)
-    let u = excess / (343.0 * 0.154)
-    let level = 0.146 * gain * exposed * (1.0 - u * u) / (1.0 + length * 0.036)
+    // Hard parallel walls guide sound along the tunnel. Side reflections
+    // and ordinary rooms keep their shorter, more absorbent paths.
+    let u = excess / limit
+    let (power, loss, damping) = if axial { (0.194f32, 0.006f32, 0.015f32) } else { (0.146f32, 0.036f32, 0.029f32) }
+    let level = power * gain * exposed * (1.0 - u * u) / (1.0 + length * loss)
     Reflection {
         delay: (excess / 343.0).max(0.0002), gain: e.pan(p, level)
-        cutoff: (6900.0 - 4990.0 * behind) / (1.0 + length * 0.029)
+        cutoff: (6900.0 - 4990.0 * behind) / (1.0 + length * damping)
     }
 }
 
 /// Estimate direct occlusion, six arrivals and the diffuse room from the collision geometry.
 @budget(max_heap_allocs: 0, max_buffer_copies: 0)
-pub fn Ear.survey(ear: Ear, mut field: Field, c: flight.Course, motors: bool) {
+pub fn Ear.survey(ear: Ear, mut field: Field, c: flight.Course, motors: bool, tunnel: bool = false) {
     let source = if motors { ear } else { Ear { quad: ear.at, ..ear } }
     let origin = source.quad
     let axes = [flight.X, flight.X.neg(), flight.Y, flight.Y.neg(), flight.Z, flight.Z.neg()]
@@ -70,15 +74,17 @@ pub fn Ear.survey(ear: Ear, mut field: Field, c: flight.Course, motors: bool) {
     let absorption: f32 = 0.0
     for i in 0..6 {
         let axis = axes[i]
-        let ray = axis.scale(48.0)
+        let axial = tunnel && i < 2
+        let reach: f32 = if axial { 115.0 } else { 48.0 }
+        let ray = axis.scale(reach)
         let (hit, mat) = c.acoustic_ray(origin, origin.add(ray))
         if hit <= 0.0 || hit >= 1.0 { continue }
         count += 1.0
-        total += hit * 48.0
+        total += hit * reach
         if axis.z == 0.0 { sides += 0.25 } else if axis.z > 0.0 { covered += 0.2 }
         let gain: f32 = match mat { .Metal | .Glass => 1.1, .Hard => 1.0, .Wood => 0.73, .Soft => 0.28 }
         absorption += (1.0 - gain).max(0.0)
-        field.reflections[i] = source.reflect(origin.add(ray.scale(hit)), hit * 48.0, gain, c)
+        field.reflections[i] = source.reflect(origin.add(ray.scale(hit)), hit * reach, gain, c, axial)
     }
 
     // Skylights and aligned doors can let all the axial rays escape.
@@ -106,7 +112,10 @@ pub fn Ear.survey(ear: Ear, mut field: Field, c: flight.Course, motors: bool) {
     let hardness = 1.0 - absorption / count.max(1.0)
     let span = if count > 0.0 { 2.0 * total / count } else { 0.0 }
     let mask = if motors && ear.quad.sub(ear.at).norm2() > 0.04 { ear.obstruction(ear.quad, c) } else { 0.0 }
-    field.room(covered * (0.21 + 0.79 * (sides / 0.64).min(1.0)) * hardness, span, mask)
+    let coverage = covered * (0.21 + 0.79 * (sides / 0.64).min(1.0)) * hardness
+    // A long unobstructed ray is still enclosed under solid rock.
+    if tunnel { field.room(coverage.max(0.96), 27.0 + 0.1 * span.min(30.0), mask) }
+    else { field.room(coverage, span, mask) }
 }
 
 pub fn Ear.place(e: Ear, mut f: Field, c: flight.Course, kind: Ambient, p: flight.V, energy: f32) {

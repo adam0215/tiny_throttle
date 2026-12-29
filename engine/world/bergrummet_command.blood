@@ -83,7 +83,7 @@ priv fn operations_room(mut s: Scene) {
         }
     }
     s.solid([-1.0, -6.07, 4.659], [3.91, 0.179, 2.213], BERG_GREEN)
-    berg_number(mut s, flight.v(-1.0, -5.969, 4.68), flight.X, 1.41, 3)
+    berg_number(mut s, flight.v(-1.0, -5.969, 4.68), flight.X.neg(), 1.41, 3)
     s.trim([-1.0, -5.918, 5.764], [2.16, 0.084, 0.091], BERG_WARM)
 }
 
