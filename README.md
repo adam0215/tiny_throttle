@@ -141,6 +141,16 @@ It saves a 1080p60 MP4 with stereo game audio, without overlays or microphone
 audio, to `~/Movies/Tiny Throttle`. Set `TT_EXPORT_DIR` to choose another folder.
 The game uses AVFoundation on macOS.
 
+To check a full replay in the game window, run the first command below. It cycles
+through all five cameras, saves a half-speed clip and checks that the live flight
+resumes at the same instant. The second command checks the granite up close
+under small camera movements.
+
+```sh
+TT_WORLD=bergrummet TT_REPLAY=1 TT_EXPORT_DIR="$PWD/target/replays-test" scripts/fly --window-test
+TT_WORLD=bergrummet scripts/fly --stability fracture
+```
+
 ## Record and review
 
 Move left on the home page to open the developer menu and start a recording. The microphone stays muted until you opt in from the menu or press **M** while recording. Press **M** again to mute. The recording folder contains the timeline, motion data and any voice notes in Ogg Opus segments.
