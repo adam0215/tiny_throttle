@@ -313,6 +313,17 @@ inline float2 painted_surface(float3 p, float3 n) {
     return choose(choose(p.xy, p.xz, a.y > a.z), p.yz, a.x > max(a.y, a.z));
 }
 
+// Set the layer at quay and farmyard height. A layer tied to
+// sea level alone would leave the farm clear even at maximum density.
+inline float fog_floor(thread const Maps &maps) {
+    return choose(choose(0., 6., place_id(maps) == 1.), 24., place_id(maps) == 2.);
+}
+
+inline float layer_density(float a, float b) {
+    auto span = abs(a - b);
+    return exp(-0.09 * min(a, b)) / (1. + 0.045 * span * (1. + 0.012 * span));
+}
+
 inline float room_mist(thread const Maps &maps, float3 ray, float d) {
     auto extinction = maps.flight.shadow_scale.w;
     // The sealed galleries have suspended dust even when the air outside is clear.
@@ -324,13 +335,28 @@ inline float room_mist(thread const Maps &maps, float3 ray, float d) {
     // in the salt haze even when the camera climbs well above it.
     auto a = max(0., maps.flight.eye_showcase.z);
     auto b = max(0., maps.flight.eye_showcase.z + ray.z * d);
-    auto span = abs(a - b);
-    auto low = exp(-0.09 * min(a, b)) / (1. + 0.045 * span * (1. + 0.012 * span));
+    auto low = layer_density(a, b);
     auto sea = choose(0.0031, 0.0043, place_id(maps) == 3.);
     auto density = 0.00106 + choose(sea, 0.0014, place_id(maps) == 4.) * low;
     auto path = d * (0.22 + 0.78 * smoothstep(3., 68., d));
-    auto outdoor = choose(d, max(0., d - 4.), place_id(maps) == 4.);
-    return 1. - exp(-((path * density + 0.000009 * d * d) * maps.flight.air.x + extinction * low * outdoor));
+    auto depth = (path * density + 0.000009 * d * d) * maps.flight.air.x;
+    if (extinction > 0.) {
+        auto outdoor = d;
+        if (place_id(maps) == 4.) {
+            // Exclude the kitchen itself, right up to the window panes.
+            auto eye = maps.flight.eye_showcase.xy;
+            auto inv = choose(float2(-1.), float2(1.), ray.xy >= float2(0.)) / max(abs(ray.xy), float2(0.00001));
+            auto center = -eye * inv;
+            auto extent = float2(4.93, 3.38) * abs(inv);
+            auto near = center - extent;
+            auto far = center + extent;
+            outdoor -= max(0., min(d, min(far.x, far.y)) - max(0., max(near.x, near.y)));
+        }
+        auto floor_z = fog_floor(maps);
+        auto cloud = layer_density(max(0., a - floor_z), max(0., b - floor_z));
+        depth += extinction * cloud * outdoor;
+    }
+    return 1. - exp(-depth);
 }
 
 inline float3 airlight(thread const Maps &maps, float3 ray) {
@@ -355,7 +381,8 @@ inline float3 fogged_sky(thread const Maps &maps, float3 sky, float3 ray, float 
     if (extinction == 0.) {
         return sky;
     }
-    auto path = exp(-0.09 * max(0., height)) / (0.09 * max(0.035, ray.z));
+    auto z = height - fog_floor(maps);
+    auto path = (max(0., -z) + exp(-0.09 * max(0., z)) / 0.09) / max(0.035, ray.z);
     return mix(airlight(maps, ray), sky, exp(-extinction * path));
 }
 
