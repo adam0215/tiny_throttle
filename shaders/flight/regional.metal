@@ -370,7 +370,10 @@ inline float4 regional(thread const Maps &maps, Surface s, float3 face, uint id,
     // Keep a narrow member on one board, free of false grooves through
     // a handrail, window frame or pile. Decks use full physical widths.
     auto board_rate = 13. * SCANS[0].w;
-    auto boardwalk = face.z > 0.85 && min(extent.x, extent.y) > 0.42;
+    // Tie deck seams to fixed planks. A clinker edge or mooring rope
+    // can tilt through this limit as a boat rolls on a wave.
+    auto moored = place_id(maps) == 3. && !quad_chart(s) && ((s.id >> 24u) & 31u) != 0u;
+    auto boardwalk = !moored && face.z > 0.85 && min(extent.x, extent.y) > 0.42;
     auto siding = painted && abs(face.z) < 0.6 && extent.z > 0.38;
     if (timber || painted) {
         auto vertical = choose(span.y > span.x, abs(face.z) < 0.6, painted);
