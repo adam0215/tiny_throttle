@@ -114,7 +114,7 @@ inline float4 reflected_color(thread const Maps &maps, Mirrored i) {
 inline float3 planar_light(thread const Maps &maps, float3 p, float3 r, bool quay, float path) {
     auto h = choose(mean_level(maps), maps.flight.water.w, quay);
     if (choices(maps).z == 0u || water_mode(maps) < 2. || (!quay && maps.flight.location.w <= 0.)) {
-        return maps.dome.sample(linear_filter, r, level(0.)).rgb;
+        return fogged_sky(maps, maps.dome.sample(linear_filter, r, level(0.)).rgb, r, p.z);
     }
     // Project the perturbation in world space. A screen-space shift changes
     // its length on roll, and fading to sky inside the screen reveals a band.
@@ -141,7 +141,7 @@ inline float3 planar_light(thread const Maps &maps, float3 p, float3 r, bool qua
     auto w = (1. - smoothstep(0.477, 0.5, max(abs(q.x - 0.5), abs(q.y - 0.5)))) *
              choose(maps.flight.location.w, 1., quay);
     if (w <= 0.) {
-        return maps.dome.sample(linear_filter, r, level(0.)).rgb;
+        return fogged_sky(maps, maps.dome.sample(linear_filter, r, level(0.)).rgb, r, p.z);
     }
     auto uv = float2(q.x, (q.y + float(quay)) * choose(1., 0.5, wet_deck(maps)));
     auto t = float4(0.);
@@ -164,7 +164,7 @@ inline float3 planar_light(thread const Maps &maps, float3 p, float3 r, bool qua
     if (t.a * w >= 1.) {
         return t.rgb;
     }
-    auto sky = maps.dome.sample(linear_filter, r, level(0.)).rgb;
+    auto sky = fogged_sky(maps, maps.dome.sample(linear_filter, r, level(0.)).rgb, r, p.z);
     return sky * (1. - t.a * w) + t.rgb * w;
 }
 

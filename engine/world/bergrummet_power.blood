@@ -1,0 +1,121 @@
+namespace world
+
+priv const BERG_GREEN: [f32; 4] = [0.252, 0.393, 0.328, 19.0]
+priv const BERG_IRON: [f32; 4] = [0.222, 0.237, 0.226, 19.0]
+priv const BERG_RUST: [f32; 4] = [0.56, 0.247, 0.121, 19.0]
+priv const BERG_RED: [f32; 4] = [0.692, 0.176, 0.101, 19.0]
+priv const BERG_WHITE: [f32; 4] = [0.834, 0.811, 0.716, 4.0]
+priv const BERG_OPAL: [f32; 4] = [0.845, 0.98, 0.955, 2.0]
+priv const BERG_WARM: [f32; 4] = [0.99, 0.695, 0.33, 2.0]
+
+priv fn berg_pipe(mut s: Scene, a: flight.V, b: flight.V, diameter: f32, paint: [f32; 4]) {
+    let axis = b.sub(a)
+    let size = flight.v(diameter, diameter, axis.length())
+    s.pillar(a.add(b).scale(0.5), size, arc(flight.Z, axis.unit()), paint)
+}
+
+priv fn fluorescent(mut s: Scene, x: f32, y: f32, z: f32, roof: f32, paint: [f32; 4]) {
+    s.solid([x, y, z + 0.111], [2.50, 0.32, 0.13], BERG_GREEN)
+    s.trim([x, y, z + 0.042], [2.47, 0.30, 0.018], BERG_WHITE)
+    for sign in [-1.0f32, 1.0] {
+        let xx = x + sign * 0.963
+        let drop = roof - z - 0.17
+        s.solid([xx, y, roof - drop * 0.5], [0.036, 0.036, drop], BERG_IRON)
+        s.trim([x + sign * 1.203, y, z], [0.057, 0.277, 0.11], BERG_WHITE)
+        let yy = y + sign * 0.082
+        rod(mut s, flight.v(x - 1.18, yy, z), flight.v(x + 1.18, yy, z), 0.045, paint)
+    }
+}
+
+priv fn cable_ladder(mut s: Scene, x: f32, y: f32, z: f32, length: f32, roof: f32) {
+    let a = x - length * 0.5
+    let b = x + length * 0.5
+    for side in [-1.0f32, 1.0] {
+        s.solid([x, y + side * 0.324, z], [length, 0.047, 0.15], ZINC)
+    }
+    for i in 0..(length * 2.0).to_u64() {
+        let rung = a + i.to_f32() * 0.5 + 0.25
+        s.trim([rung, y, z - 0.042], [0.044, 0.641, 0.037], BERG_IRON)
+        if i % 8 == 3 {
+            let top = z - 0.118
+            s.solid([rung, y, top], [0.075, 0.81, 0.084], BERG_IRON)
+            for side in [-1.0f32, 1.0] {
+                s.solid([rung, y + side * 0.379, (roof + top) * 0.5], [0.041, 0.041, roof - top], ZINC)
+            }
+        }
+    }
+
+    let cables: [(f32, f32, [f32; 4]); 5] = [
+        (-0.223, 0.104, RUBBER), (-0.099, 0.116, RUBBER), (0.023, 0.087, BERG_RED),
+        (0.117, 0.067, BERG_IRON), (0.221, 0.089, RUBBER),
+    ]
+    for (shift, gauge, paint) in cables {
+        let at = z + gauge * 0.5 - 0.02
+        berg_pipe(mut s, flight.v(a, y + shift, at), flight.v(b, y + shift, at), gauge, paint)
+    }
+}
+
+priv fn fire_main(mut s: Scene, side: f32) {
+    let a = side * 20.0
+    let b = side * 96.0
+    for (z, diameter, paint) in [(4.18f32, 0.52f32, BERG_GREEN), (3.61, 0.213, BERG_RED)] {
+        berg_pipe(mut s, flight.v(a, -3.27, z), flight.v(b, -3.27, z), diameter, paint)
+        for i in 0..9 {
+            let x = side * (24.0 + 8.0 * i.to_f32())
+            let at = flight.v(x, -3.27, z)
+            let flange = flight.X.scale(0.066)
+            berg_pipe(mut s, at.sub(flange), at.add(flange), diameter + 0.11, BERG_IRON)
+        }
+    }
+    for i in 0..19 {
+        let x = side * (22.0 + 4.0 * i.to_f32())
+        s.solid([x, -3.74, 3.443], [0.112, 1.48, 0.11], BERG_IRON)
+        s.solid([x, -3.58, 4.15], [0.112, 0.08, 1.43], BERG_IRON)
+        s.solid([x, -4.0, 4.801], [0.112, 0.81, 0.072], BERG_IRON)
+    }
+    for i in [40.0f32, 64.0, 88.0] {
+        let x = side * i
+        berg_pipe(mut s, flight.v(x, -3.27, 3.61), flight.v(x, -3.27, 0.0), 0.14, BERG_RED)
+        s.solid([x, -3.334, 1.33], [0.67, 0.32, 0.89], BERG_RED)
+        s.trim([x, -3.166, 1.33], [0.539, 0.024, 0.739], BERG_RUST)
+        s.trim([x, -3.141, 1.46], [0.301, 0.033, 0.086], BERG_WHITE)
+        s.trim([x, -3.141, 1.46], [0.086, 0.033, 0.301], BERG_WHITE)
+        s.trim([x + 0.215, -3.116, 1.27], [0.028, 0.063, 0.121], BERG_IRON)
+    }
+}
+
+// Reflectors use the same positions and emergency circuits as tunnel_light in transport.metal.
+priv fn underground_power(mut s: Scene) {
+    for i in 0..24 {
+        let x = -92.0 + 8.0 * i.to_f32()
+        if x.abs() >= 20.0 {
+            let lamp = if x.abs() == 28.0 { BERG_WARM } else { BERG_OPAL }
+            fluorescent(mut s, x, 0.0, 6.24, 8.0, lamp)
+        }
+    }
+    for i in 0..18 {
+        let x = -68.0 + 8.0 * i.to_f32()
+        let lamp = if x.abs() == 52.0 { BERG_WARM } else { BERG_OPAL }
+        fluorescent(mut s, x, 24.0, 3.92, 5.0, lamp)
+    }
+    for x in [-72.0f32, 0.0, 72.0] {
+        if x != 0.0 { fluorescent(mut s, x, 8.0, 3.77, 4.5, BERG_OPAL) }
+        fluorescent(mut s, x, 16.0, 3.77, 4.5, BERG_OPAL)
+    }
+    for x in [-15.0f32, -5.0, 5.0, 15.0] {
+        for y in [-5.0f32, 5.0] { fluorescent(mut s, x, y, 10.4, 14.0, BERG_OPAL) }
+    }
+    for side in [-1.0f32, 1.0] {
+        cable_ladder(mut s, side * 58.0, 2.71, 4.96, 76.0, 8.0)
+        fire_main(mut s, side)
+    }
+    cable_ladder(mut s, 0.0, 22.02, 3.32, 152.0, 5.0)
+    for (z, gauge, paint) in [(2.63f32, 0.30f32, BERG_GREEN), (2.24, 0.118, BERG_RUST)] {
+        berg_pipe(mut s, flight.v(-76.0, 25.90, z), flight.v(76.0, 25.90, z), gauge, paint)
+    }
+    for i in 0..25 {
+        let x = -72.0 + 6.0 * i.to_f32()
+        s.solid([x, 26.36, 2.12], [0.105, 1.18, 0.085], BERG_IRON)
+        s.trim([x, 25.79, 2.48], [0.054, 0.067, 0.67], ZINC)
+    }
+}

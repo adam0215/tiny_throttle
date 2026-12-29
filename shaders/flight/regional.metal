@@ -186,6 +186,40 @@ inline Sampled jetty_board(thread const Maps &maps, float2 p, float2 dx, float2 
                    mix(0.69, wood.rough, fade) + 0.08 * seam - 0.18 * fastener, 0.5 - 0.31 * seam};
 }
 
+// The ceiling tubes are thinner than a texel in most reflection probes.
+// Project the mirrored ray to the nearest pair in this room and filter its
+// two 90 mm strips over the footprint. The probe supplies the room itself.
+inline float3 tunnel_mirror(thread const Maps &maps, float3 p, float3 r, float rough, float foot) {
+    auto hall = abs(p.x) < 20. && p.y < 13.;
+    auto side = p.y > 21.;
+    auto crosscut = !hall && !side && p.y > 4.5;
+    auto height = choose(choose(6.24, 3.92, side), choose(10.4, 3.77, crosscut), hall || crosscut);
+    auto path = height / max(0.03, r.z);
+    auto hit = p.xy + r.xy * path;
+    float2 lamp;
+    auto warm = false;
+    if (hall) {
+        lamp = float2(clamp(floor(hit.x / 10.) * 10. + 5., -15., 15.), choose(-5., 5., hit.y > 0.));
+    } else if (crosscut) {
+        auto x = round(p.x / 72.) * 72.;
+        lamp = float2(x, choose(8., 16., hit.y > 12. || x == 0.));
+    } else {
+        auto x = floor(hit.x / 8.) * 8. + 4.;
+        auto station = choose(sign(p.x) * clamp(sign(p.x) * x, 20., 92.), clamp(x, -68., 68.), side);
+        lamp = float2(station, choose(0., 24., side));
+        warm = abs(station) == choose(28., 52., side);
+    }
+    auto q = abs(hit - lamp);
+    auto distance = length(float2(max(0., q.x - 1.18), q.y - 0.082));
+    auto blur = clamp(0.004 * path + foot, 0.015, 0.43);
+    auto strip = 1. - smoothstep(0.015, 0.076 + blur, distance);
+    auto light = choose(float3(0.69, 0.935, 0.97), float3(1., 0.455, 0.124), warm);
+    auto glint = light * (2.45 * strip / (1. + 8. * blur)) * abs(maps.flight.ambient.w);
+    auto room = radiance(maps, p, r, rough) + glint;
+    auto reflected = mix(room, airlight(maps, r), room_mist(maps, r, min(path, 26.)));
+    return airframe_reflection(maps, p, r, rough, reflected);
+}
+
 inline float4 regional(thread const Maps &maps, Surface s, float3 face, uint id, bool edit, bool sample_mode,
                        uint exposure) {
     auto deck = exposure == DECK;
@@ -218,6 +252,7 @@ inline float4 regional(thread const Maps &maps, Surface s, float3 face, uint id,
     auto stock = unpack4x8unorm(s.stock);
     auto seed = stock.x;
     auto rain = stock.y;
+    auto moisture_delta = weather_wetness(maps);
     auto age = stock.z;
     auto role = s.stock >> 24u;
     auto cavity = saturate(4. * (s.color.w - round(s.color.w)));
@@ -233,8 +268,9 @@ inline float4 regional(thread const Maps &maps, Surface s, float3 face, uint id,
     auto bark = bough;
     auto painted = id == 22u;
     auto is_glass = id == 11u || id == 25u;
-    auto puddles = (id == 16u || id == 6u) &&
-                   (deck || (wet_deck(maps) && abs(p.z - maps.flight.water.w) < 0.17 && face.z > 0.85));
+    auto passage = place_id(maps) == 5. && id == 6u && face.z > 0.98 && abs(p.z) < 0.02;
+    auto puddles = passage || ((id == 16u || id == 6u) &&
+                   (deck || (wet_deck(maps) && abs(p.z - maps.flight.water.w) < 0.17 && face.z > 0.85)));
     auto turf = id == 23u && role == TURF;
     auto organic = leaf || id == 17u || id == 23u;
     auto scan =
@@ -540,8 +576,8 @@ inline float4 regional(thread const Maps &maps, Surface s, float3 face, uint id,
             auto gutter = abs(extent.y - 0.364) < 0.001;
             auto fall = choose(0.19, smoothstep(0.79, 1.93, abs(offset.y)), lane);
             auto catchment = choose(0.49 * fall, 0.711, gutter);
-            auto moisture =
-                smoothstep(0.467, 0.848, catchment + 0.28 * field.y + 0.19 * patina + 0.126 * joint);
+            auto run = catchment + 0.28 * field.y + 0.19 * patina + 0.126 * joint;
+            auto moisture = smoothstep(0.467, 0.848, run + 0.18 * moisture_delta) * saturate(1. + moisture_delta);
             damp = moisture;
             wet = moisture * moisture * (0.269 + 0.41 * joint);
         }
@@ -927,7 +963,22 @@ inline float4 regional(thread const Maps &maps, Surface s, float3 face, uint id,
             rough -= 0.16 * weight;
         }
     }
-    if (puddles) {
+    if (passage) {
+        // Moisture seeps through the gallery joints. The repaired patch
+        // below the western lights has a low lip and drains last.
+        auto hollow = (p.xy + float2(12., 0.)) / float2(3.2, 1.94);
+        auto lip = dot(hollow, hollow) + 0.49 * (field.y - 0.5) + 0.13 * (a.height - 0.5);
+        auto low = 1. - smoothstep(0.24, 1.21, lip);
+        auto basin = dot(field, float2(0.54, 0.28)) + 0.18 * (1. - a.height);
+        auto level = max(basin, 0.42 + 0.29 * low + 0.074 * (field.y - 0.5)) + 0.118 * moisture_delta;
+        wet = smoothstep(0.58, 0.644, level);
+        damp = 0.16 + 0.84 * smoothstep(0.36, 0.59, level);
+    } else if (place_id(maps) == 5. && (id == 17u || id == 6u)) {
+        auto seep = 0.36 * patina + 0.43 * field.y + 0.21 * (1. - a.height);
+        auto foot = 1. - smoothstep(0.08, 1.57, p.z);
+        damp = smoothstep(0.36, 0.86, seep + 0.12 * moisture_delta + 0.17 * foot);
+        wet = damp * damp * 0.36;
+    } else if (puddles) {
         // The rotor jet lifts dust. Drainage still sets the extent of the puddle.
         auto yard = float4(rain, 0., 0., 0.);
         if (place_id(maps) == 1.) {
@@ -944,10 +995,10 @@ inline float4 regional(thread const Maps &maps, Surface s, float3 face, uint id,
         // deeper basins along the rails. Oil alone never forms a mirror.
         // Tyres compact the aggregate and fresh patches shed water.
         auto basin = dot(field, float2(0.49, 0.31));
-        auto supply = mix(yard.x, 1., smoothstep(0.52, 0.61, basin));
-        auto pool = basin + 0.2 * (1. - a.height) + 0.062 * track - 0.084 * repair;
+        auto supply = mix(yard.x, 1., smoothstep(0.52, 0.61, basin)) * saturate(1. + moisture_delta);
+        auto pool = basin + 0.2 * (1. - a.height) + 0.062 * track - 0.084 * repair + 0.175 * moisture_delta;
         wet = smoothstep(0.606, 0.704, pool) * supply;
-        damp = smoothstep(0.48, 0.64, pool) * supply;
+        damp = max(smoothstep(0.48, 0.64, pool), 0.7 * moisture_delta) * supply;
         rough = mix(rough - 0.17 * path - 0.128 * repair, 0.244, oil);
     } else if (exposure == SHORE && maps.flight.water.y > 0. && abs(p.z - mean_level(maps)) < 0.8 &&
                !sample_mode) {
@@ -973,6 +1024,17 @@ inline float4 regional(thread const Maps &maps, Surface s, float3 face, uint id,
         tint += float3(0.239, 0.226, 0.183) * salt * (1. - 0.83 * wet) * porous;
         metalness *= 1. - algae;
         rough += 0.15 * salt;
+    }
+    // Sealed finishes shed water. Porous timber and stone darken first.
+    // The existing rain shadow protects surfaces under roofs and eaves.
+    if (moisture_delta > 0. && !puddles && !sample_mode && place_id(maps) < 4.) {
+        auto mineral = id == 6u || id == 16u || id == 17u || id == 24u;
+        auto sealed = painted || conductor || container;
+        if (timber || sealed || mineral) {
+            auto film = moisture_delta * sky * saturate(0.84 + 0.31 * field.y - 0.32 * a.height);
+            damp = max(damp, film * choose(1., 0.54, sealed));
+            wet = max(wet, film * choose(0.38, 0.65, sealed));
+        }
     }
     if (edit && (painted || steel)) {
         rough = roughness + (a.rough - 0.66) * 0.38;
@@ -1043,6 +1105,7 @@ inline float4 regional(thread const Maps &maps, Surface s, float3 face, uint id,
     }
     if (!sample_mode) {
         gi += electric(maps, p + face * 0.16);
+        if (place_id(maps) == 5.) gi += tunnel_light(p, n) * access * (0.25 + 0.75 * a.ao);
     }
     if (choices(maps).y != 0u && choices(maps).y != 7u) {
         return inspect_surface(maps, p, base, n, rough, gi, sun, reduced_profile(s));
@@ -1068,7 +1131,7 @@ inline float4 regional(thread const Maps &maps, Surface s, float3 face, uint id,
         if (choices(maps).z != 0u) {
             // The broad probe sees the opaque frame. Return skylight lost
             // to self-occlusion on thin glazing, weighted by local exposure.
-            auto sky = maps.dome.sample(linear_filter, outward, level(rough * 3.)).rgb;
+            auto sky = fogged_sky(maps, maps.dome.sample(linear_filter, outward, level(rough * 3.)).rgb, outward, p.z);
             auto open = smoothstep(0.06, 0.42, gi.b + 0.21 * sun);
             auto coverage = smoothstep(-0.34, 0.23, outward.z) * open;
             reflection = mix(reflection, sky, 0.63 * coverage);
@@ -1078,8 +1141,7 @@ inline float4 regional(thread const Maps &maps, Surface s, float3 face, uint id,
         auto front = f + 0.236 * (1. - f);
         lit = mix(interior, reflection, front) + base * gi * 0.36;
     } else {
-        // The puddle has one air interface. Its specular reflection comes
-        // from the planar pass, which also includes nearby occluders.
+        // A pool has one air interface. Apply its reflection only once.
         auto direct = maps.flight.key.rgb * (sun * 1.72 * saturate(dot(n, maps.flight.sun.xyz)));
         if (puddles && wet >= 0.985) {
             lit = base * (gi + direct);
@@ -1089,7 +1151,13 @@ inline float4 regional(thread const Maps &maps, Surface s, float3 face, uint id,
         }
     }
     if (puddles && wet > 0.001 && !sample_mode) {
-        auto mirror = planar_light(maps, p, reflect(ray, n), true, 4.7);
+        auto outward = reflect(ray, n);
+        auto mirror = lit;
+        if (passage) {
+            if (choices(maps).z != 0u) mirror = tunnel_mirror(maps, p, outward, rough, footprint);
+        } else {
+            mirror = planar_light(maps, p, outward, true, 4.7);
+        }
         auto film = fresnel(dot(-ray, n), float3(0.0204));
         lit = mix(lit, mirror * access, film * wet);
     }

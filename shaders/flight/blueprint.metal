@@ -16,6 +16,10 @@ inline bool wet_deck(thread const Maps &maps) {
     return choose(WET_DECK, maps.flight.water.y > 0. && maps.flight.water.w > -90., LIVE);
 }
 
+inline float weather_wetness(thread const Maps &maps) {
+    return as_type<float>(maps.flight.selected.w);
+}
+
 inline float softness(thread const Maps &maps) {
     return choose(maps.flight.air.z, 1., UNIT_SOFTNESS);
 }
@@ -310,6 +314,11 @@ inline float2 painted_surface(float3 p, float3 n) {
 }
 
 inline float room_mist(thread const Maps &maps, float3 ray, float d) {
+    auto extinction = maps.flight.shadow_scale.w;
+    // The sealed galleries have suspended dust even when the air outside is clear.
+    if (place_id(maps) == 5.) {
+        return 1. - exp(-d * (0.012 + extinction));
+    }
     // Approximate the mean density along the ray through an exponential
     // height layer. Integrating from the lower endpoint keeps the far shore
     // in the salt haze even when the camera climbs well above it.
@@ -320,17 +329,34 @@ inline float room_mist(thread const Maps &maps, float3 ray, float d) {
     auto sea = choose(0.0031, 0.0043, place_id(maps) == 3.);
     auto density = 0.00106 + choose(sea, 0.0014, place_id(maps) == 4.) * low;
     auto path = d * (0.22 + 0.78 * smoothstep(3., 68., d));
-    return 1. - exp(-(path * density + 0.000009 * d * d) * maps.flight.air.x);
+    auto outdoor = choose(d, max(0., d - 4.), place_id(maps) == 4.);
+    return 1. - exp(-((path * density + 0.000009 * d * d) * maps.flight.air.x + extinction * low * outdoor));
 }
 
 inline float3 airlight(thread const Maps &maps, float3 ray) {
+    if (place_id(maps) == 5.) {
+        return maps.flight.ambient.rgb * float3(0.235, 0.31, 0.32);
+    }
     auto cosine = saturate(dot(ray, maps.flight.solar.xyz));
     auto facing = cosine * cosine;
     auto gold = (1. - smoothstep(0.08, 0.58, maps.flight.solar.z)) * (1. - maps.flight.solar.w);
     auto veil = mix(float3(0.405, 0.603, 0.84), float3(1.14, 0.77, 0.48), gold * (0.09 + 0.91 * facing));
     // Broad skylight plus a narrow forward lobe shared with water and sky.
     auto scatter = 0.195 * facing * facing + 0.19 / (1. + 31. * (1. - cosine));
-    return maps.flight.ambient.rgb * veil + maps.flight.key.rgb * scatter;
+    auto overcast = saturate(18. * maps.flight.shadow_scale.w);
+    return maps.flight.ambient.rgb * mix(veil, float3(0.68, 0.72, 0.76), overcast)
+         + maps.flight.key.rgb * (scatter * (1. - 0.65 * overcast));
+}
+
+// Limit of the same low cloud layer along an unobstructed ray. Apply it
+// after sampling the baked dome so slider edits never rebuild the sky.
+inline float3 fogged_sky(thread const Maps &maps, float3 sky, float3 ray, float height) {
+    auto extinction = maps.flight.shadow_scale.w;
+    if (extinction == 0.) {
+        return sky;
+    }
+    auto path = exp(-0.09 * max(0., height)) / (0.09 * max(0.035, ray.z));
+    return mix(airlight(maps, ray), sky, exp(-extinction * path));
 }
 
 // The three open decks are the only places where the camera can fly
@@ -709,24 +735,27 @@ inline float3 ground(thread const Maps &maps, float2 p, float2 aa, float3 ray, f
     auto bump = decal.xy +
                 ((grain.xy - 0.5) * (0.22 + micro * 0.27) + (broad.xy - 0.5) * 0.027) * float2(1., -1.) -
                 sign(seam) * bevel * 0.091;
-    auto n = normalize(float3(bump * choose(1., maps.flight.material.y, edit), 1.));
+    // A thin film follows the slower variations in the epoxy.
+    auto film = saturate(weather_wetness(maps)) * smoothstep(0.18, 0.72, broad.w + 0.12 * (tile_value - 0.5)) * (1. - joint);
+    auto n = normalize(float3(bump * choose(1., maps.flight.material.y, edit) * (1. - 0.68 * film), 1.));
     auto variation = 0.928 + 0.144 * tile_value +
                      wear * ((grain.w - 0.5) * (1.12 + 0.97 * micro) + (broad.w - 0.5) * 0.54);
-    auto base = pigment(floor_color) * decal.w * variation * (1. - joint * 0.64) * (1. + edge * 0.052);
+    auto base = pigment(floor_color) * decal.w * variation * (1. - joint * 0.64) * (1. + edge * 0.052) * (1. - 0.29 * film);
     // A maintained strip along the runway still takes a reflection.
     // Keep the lane paint, rubber seals and scuffs substantially duller.
     auto apron = 1. - smoothstep(2.2, 5.1, axis);
     auto lane = apron * (1. - smoothstep(28., 38., abs(p.x - 28.)));
     auto polish = (1. - paint) * (1. - joint) * lane;
-    auto rough =
+    auto dry =
         clamp(choose(0.504 - 0.248 * polish, maps.flight.finish.w, edit) + 0.085 * ink + paint * 0.19 +
                   (grain.z - 0.5) * 0.32 + (broad.z - 0.5) * 0.19 + 0.12 * joint + decal.z,
               0.17, 0.92);
+    auto rough = mix(dry, 0.12, film);
     if (choices(maps).y != 0u && choices(maps).y != 7u) {
         return inspect_surface(maps, point, base, n, rough, indirect, sun, distance > 45.).rgb;
     }
     auto metalness = choose(0., maps.flight.material.x, edit);
-    auto lit = shade_layer(maps, point, n, -ray, base, rough, metalness, 0.102 * polish, 0., indirect, sun,
+    auto lit = shade_layer(maps, point, n, -ray, base, rough, metalness, 0.102 * polish + 0.14 * film, 0., indirect, sun,
                            1., rough < 0.35) +
                abs(maps.flight.ambient.w) * runway(maps, p, -ray) +
                maps.flight.key.rgb * (paint * sun * beads(maps, -ray));
@@ -809,18 +838,20 @@ inline float4 landscape(thread const Maps &maps, Background i) {
     if (ray.z >= 0.) {
         auto sky = maps.dome.sample(linear_filter, ray, level(0.)).rgb;
         auto delta = length(ray - maps.flight.sun.xyz);
+        float3 radiance;
         if (maps.flight.solar.z < 0.) {
-            return output_light(moon(maps, ray, sky, delta));
-        }
-        if (regional_scene(maps)) {
+            radiance = moon(maps, ray, sky, delta);
+        } else if (regional_scene(maps)) {
             // The halo is in the captured radiance. Keep only the 0.53°
             // solar disc analytic so it stays sharp through a camera roll.
             auto disc = 1. - smoothstep(0.0038, 0.0055, delta);
             auto gain = choose(1., 1. + maps.flight.ambient.r * 2.7, place_id(maps) == 4.);
-            return output_light(sky * gain + maps.flight.key.rgb * (12. * disc));
+            radiance = sky * gain + maps.flight.key.rgb * (12. * disc);
+        } else {
+            radiance = sky + maps.flight.key.rgb * (10. * (1. - smoothstep(0.008, 0.010, delta)) +
+                                                     0.79 * exp(-26. * delta));
         }
-        return output_light(sky + maps.flight.key.rgb * (10. * (1. - smoothstep(0.008, 0.010, delta)) +
-                                                         0.79 * exp(-26. * delta)));
+        return output_light(fogged_sky(maps, radiance, ray, eye.z));
     }
     if (maps.flight.effects.y > 0.) {
         return float4(0.);

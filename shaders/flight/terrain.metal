@@ -45,7 +45,7 @@ inline float4 horizon_light(thread const Maps &maps, Horizon i) {
         auto shade = 1. + (grain - 0.5) * 0.43 * (1. - smoothstep(680., 1450., d));
         return output_light(mix(i.radiance * shade, airlight(maps, ray), fog));
     }
-    auto fog = 1. - exp(-length(v) * 0.00115 * maps.flight.air.x);
+    auto fog = 1. - exp(-length(v) * (0.00115 * maps.flight.air.x + maps.flight.shadow_scale.w));
     auto rock = i.point.xy * 0.27 + i.point.z * float2(0.1, 0.035);
     auto strata = noise(rock) + 0.47 * noise(rock * 3.43);
     auto frost = smoothstep(80., 160., i.point.z + 24. * strata);
@@ -294,10 +294,14 @@ inline float4 soil(thread const Maps &maps, Field i) {
         gradient += float3(stamp.xy, 0.);
         cleat = stamp.z;
     }
-    auto pool =
-        smoothstep(0.991, 1.21, tracks.g + 0.33 * field.y + 0.16 * relief + 0.12 * silt + 0.091 * cleat) *
-        rut * smoothstep(0.93, 0.995, face.z);
-    auto wet = max(film.x * 0.71 + film.y * 0.29, pool);
+    // Saturation reaches hollows in the wheel tracks first. A receding
+    // river still leaves its own wet mark even when the soil is dry.
+    auto weather = weather_wetness(maps);
+    auto hollow = tracks.g + 0.33 * field.y + 0.16 * relief + 0.12 * silt + 0.091 * cleat;
+    auto pool = smoothstep(0.991, 1.21, hollow + 0.19 * weather)
+              * rut * smoothstep(0.93, 0.995, face.z) * saturate(1. + weather);
+    auto soil = saturate(weather) * saturate(0.55 + 0.26 * field.x + 0.19 * relief) * saturate(0.61 + face.z);
+    auto wet = max(max(film.x * 0.71 + film.y * 0.29, pool), soil * (0.39 - 0.31 * lawn));
     auto moss = wet * smoothstep(0.32, 0.74, weathering + 0.18 * field.x) * (1. - cover);
     auto tint = mix(i.tint.rgb, float3(0.29, 0.32, 0.155), moss * 0.74);
     if (farm) {
@@ -409,7 +413,7 @@ inline float4 soil(thread const Maps &maps, Field i) {
     }
     auto gi = (bounce(maps, p + face * 0.24, n) + electric(maps, p + face * 0.16)) * (0.22 + 0.78 * scan.ao) *
               foot_light(maps, p, face);
-    auto damp = max(film.y, max(0.53 * rut, 0.38 * silt));
+    auto damp = max(max(film.y, soil), max(0.53 * rut, 0.38 * silt) * saturate(1. + weather));
     auto base =
         pigment(clamp(color, float3(0.), float3(1.))) * (1. - damp * 0.36 - 0.21 * pool);
     auto rough = mix(mix(scan.rough, 0.91, silt), 0.17, wet);
@@ -452,7 +456,7 @@ inline float4 soil(thread const Maps &maps, Field i) {
         // they cannot turn into a continuous white rim at grazing angles.
         auto r = reflect(ray, n);
         auto horizon = smoothstep(-0.02, 0.42, r.z);
-        auto sky = maps.dome.sample(linear_filter, r, level(1. + 2. * rough)).rgb;
+        auto sky = fogged_sky(maps, maps.dome.sample(linear_filter, r, level(1. + 2. * rough)).rgb, r, p.z);
         auto gloss = saturate(dot(r, maps.flight.sun.xyz));
         auto disk = max(0., 1. - (1. - gloss) / (0.007 + rough * rough));
         auto reflected = mix(gi * 0.24, sky, horizon) * (1. - 0.52 * pool) +

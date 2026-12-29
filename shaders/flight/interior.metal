@@ -209,9 +209,12 @@ inline float4 interior(thread const Maps &maps, Surface s, float3 face, uint id,
     if (deck || (id == 13u && face.z > 0.999 && s.size.x >= 9. && abs(p.z) < 0.001)) {
         auto oak = parquet(maps, p.xy, px.xy, py.xy);
         tint *= 1. + oak.w * float3(0.96, 1.09, 1.22);
-        n = normalize(face + float3(oak.xy, 0.));
-        rough = oak.z;
-        coat = 0.065;
+        // A damp floor picks up the window while fittings stay dry.
+        auto film = saturate(weather_wetness(maps)) * saturate(0.78 + oak.w);
+        tint *= 1. - 0.112 * film;
+        n = normalize(face + float3(oak.xy * (1. - 0.56 * film), 0.));
+        rough = mix(oak.z, 0.183, film);
+        coat = 0.065 + 0.19 * film;
     } else if (id == 13u || id == 22u) {
         // Follow a log through all six cut faces of a rail. Veneer adds
         // longitudinal pores to the sides. End grain is the radial field.
@@ -402,7 +405,7 @@ inline float4 interior(thread const Maps &maps, Surface s, float3 face, uint id,
     // Narrow reflections on metal and polished stone keep their direction.
     auto blocked = (1. - smoothstep(0.57, 0.92, room.w)) * smoothstep(0.22, 0.39, rough);
     auto visible = (1. - blocked * (1. - metalness)) * contact;
-    auto polished = metalness > 0. || id == 17u || fired;
+    auto polished = metalness > 0. || id == 17u || fired || (deck && weather_wetness(maps) > 0. && rough < 0.32);
     auto lit = shade_layer(maps, p, n, -ray, base, rough, metalness, coat, brush, gi, sun, visible, polished);
     if (plant) {
         lit += base * daylight * (0.27 + 0.39 * saturate(-dot(n, maps.flight.sun.xyz)));

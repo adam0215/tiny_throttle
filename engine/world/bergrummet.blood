@@ -88,6 +88,8 @@ priv fn excavation(mut s: Scene) {
 priv fn bergrummet() -> Scene {
     let s = Scene { place: .Bergrummet }
     excavation(mut s)
-    s.solid([0.0, -9.0, 4.0], [16.0, 6.0, 0.4], BERG_CONCRETE)
+    underground_power(mut s)
+    pressure_gates(mut s)
+    command_post(mut s)
     move s
 }

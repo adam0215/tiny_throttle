@@ -254,8 +254,10 @@ inline float4 in_flight(thread const Maps &maps, Surface s, bool blended) {
     auto metallic = choose(float(metalness), maps.flight.material.x, swatch);
     auto coat = choose(0., 0.74, kind == 1. || clear || prop || optic || smoke || poly);
     auto sun = static_shadow(maps, s.point, n, softness(maps));
+    auto indirect = bounce(maps, s.point, n) + electric(maps, s.point);
+    if (place_id(maps) == 5.) indirect += tunnel_light(s.point, n);
     auto rgb = shade(maps, s.point, n, v, linear_rgb(base), rough, metallic, coat,
-                     choose(0., 0.65, kind == 9.), bounce(maps, s.point, n) + electric(maps, s.point), sun);
+                     choose(0., 0.65, kind == 9.), indirect, sun);
     if (maps.flight.immersion.x > 0.) {
         auto incident = exp(-float3(1.38, 0.72, 0.56) * max(0., mean_level(maps) - s.point.z));
         rgb = water_path_light(maps, rgb * incident, -v, distance(maps.flight.eye_showcase.xyz, s.point));
