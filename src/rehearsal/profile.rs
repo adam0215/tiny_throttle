@@ -1,4 +1,4 @@
-//! Offscreen only. Re-render each sampled pose in seven configurations, rotating
+//! Offscreen only. Re-render each sampled pose in twelve configurations, rotating
 //! their order to avoid giving the same stage the coldest cache every time.
 pub(super) mod stream;
 pub(crate) mod water;
@@ -8,19 +8,25 @@ use crate::{hud::Hud, metrics::Metrics};
 use std::time::Instant;
 use tiny_throttle::world::{World, optional_features, passes};
 
-// Keep the total draw count close to the usual benchmark and finish the
-// last group even when the frame count is not a multiple of the stage count.
-const STAGES: [Stage; 7] = [Clear, Geometry, Sky, Ground, Aircraft, Post, HudPass];
-const ROWS: usize = SAMPLES.div_ceil(STAGES.len()) * STAGES.len();
+// Keep the same 10 Hz camera samples even when more stages are measured.
+const STRIDE: usize = 7;
+const STAGES: [Stage; 12] = [
+    Clear, Opaque, Foliage, Geometry, Terrain, Water, Grass, Sky, Ground, Aircraft, Post, HudPass,
+];
+const ROWS: usize = SAMPLES.div_ceil(STRIDE) * STAGES.len();
 type Ticks = [u64; 8];
 const ROW_BYTES: usize = size_of::<Ticks>();
-type Pair = [Sample; STAGES.len()];
 
 #[derive(Default, Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Stage {
     #[default]
     Clear,
+    Opaque,
+    Foliage,
     Geometry,
+    Terrain,
+    Water,
+    Grass,
     Sky,
     Ground,
     Aircraft,
@@ -30,11 +36,17 @@ enum Stage {
 use Stage::*;
 
 impl Stage {
-    fn world_mask(self) -> u8 {
+    fn world_mask(self) -> u32 {
         use passes::{FULL, GEOMETRY, OMIT_FLOOR, OMIT_POST, SCENERY};
+        let terrain = OMIT_POST | GEOMETRY | passes::TERRAIN;
         match self {
             Clear => OMIT_POST,
+            Opaque => OMIT_POST | passes::OPAQUE,
+            Foliage => OMIT_POST | passes::OPAQUE | passes::FOLIAGE,
             Geometry => OMIT_POST | GEOMETRY,
+            Terrain => terrain,
+            Water => terrain | passes::WATER,
+            Grass => terrain | passes::WATER | passes::GRASS,
             Sky => OMIT_POST | OMIT_FLOOR | SCENERY,
             Ground => OMIT_POST | SCENERY,
             Aircraft => OMIT_POST | FULL,
@@ -46,7 +58,9 @@ impl Stage {
     /// compositing (6 and 7) executes first.
     fn queries(self) -> &'static [(u32, u32)] {
         match self {
-            Clear | Geometry | Sky | Ground => &[(0, 2)],
+            Clear | Opaque | Foliage | Geometry | Terrain | Water | Grass | Sky | Ground => {
+                &[(0, 2)]
+            }
             Aircraft => &[(0, 4)],
             Post => &[(0, 4), (6, 8)],
             HudPass => &[(0, 8)],
@@ -161,12 +175,12 @@ pub(crate) fn run() -> Result<(), Error> {
             )
         };
         let index = frame.saturating_sub(WARMUP);
-        if !index.is_multiple_of(STAGES.len()) {
+        if !index.is_multiple_of(STRIDE) {
             continue;
         }
 
         let mut order = STAGES;
-        order.rotate_left(index / STAGES.len() % STAGES.len());
+        order.rotate_left(index / STRIDE % STAGES.len());
         let stages: &[Stage] = if frame < WARMUP { &[HudPass] } else { &order };
         for &stage in stages {
             world.set_profile_mask(stage.world_mask());
@@ -305,7 +319,8 @@ impl Timers {
 }
 
 fn milliseconds(start: u64, end: u64, ns_per_tick: f64) -> Option<f64> {
-    (start > 0 && end > start && end < u64::MAX).then(|| (end - start) as f64 * ns_per_tick / 1e6)
+    (start > 0 && end > start && end < u64::MAX && ns_per_tick.is_finite() && ns_per_tick > 0.)
+        .then(|| (end - start) as f64 * ns_per_tick / 1e6)
 }
 
 fn report(samples: &mut [Sample]) {
@@ -316,60 +331,69 @@ fn report(samples: &mut [Sample]) {
     println!(
         "Signed differences between paired draws. Passes may overlap. Wall includes encode, submit and wait."
     );
-    let show = |label: &str, value: fn(&Pair) -> Option<f64>| {
-        let mut times: Vec<_> = groups.iter().filter_map(value).collect();
-        if let Some((mean, p95)) = summary(&mut times) {
-            println!(
-                "{label:<26} mean {mean:>7.3} ms   p95 {p95:>7.3} ms   n={}",
-                times.len()
-            );
-        }
-    };
-    show("Wall full", |[.., f]| Some(f.wall));
-    show("CPU encode", |[.., f]| Some(f.encode));
-    show("CPU clear", |[a, ..]| Some(a.encode));
-    show("CPU + geometry", |[a, b, ..]| Some(b.encode - a.encode));
-    show("CPU + sky, land and water", |[_, b, c, ..]| {
-        Some(c.encode - b.encode)
+    let show =
+        |label: &str, stage: Stage, previous: Option<Stage>, metric: fn(&Sample) -> Option<f64>| {
+            let mut times: Vec<_> = groups
+                .iter()
+                .filter_map(|row| {
+                    let time = metric(row.get(stage as usize)?)?;
+                    match previous {
+                        Some(earlier) => Some(time - metric(row.get(earlier as usize)?)?),
+                        None => Some(time),
+                    }
+                })
+                .collect();
+            if let Some((mean, p95)) = summary(&mut times) {
+                println!(
+                    "{label:<26} mean {mean:>7.3} ms   p95 {p95:>7.3} ms   n={}",
+                    times.len()
+                );
+            }
+        };
+    let wall = |s: &Sample| Some(s.wall);
+    let encode = |s: &Sample| Some(s.encode);
+    let scene = |s: &Sample| s.scene;
+    show("Wall full", HudPass, None, wall);
+    show("CPU encode", HudPass, None, encode);
+    show("CPU clear", Clear, None, encode);
+    show("CPU + geometry", Geometry, Some(Clear), encode);
+    show("CPU + sky, land and water", Sky, Some(Geometry), encode);
+    show("CPU + aircraft and shadow", Aircraft, Some(Ground), encode);
+    show("CPU + post and HUD", HudPass, Some(Aircraft), encode);
+    show("CPU submit", HudPass, None, |s| Some(s.submit));
+    show("Wait for completion", HudPass, None, |s| {
+        Some(s.wall - s.submit - s.encode)
     });
-    show("CPU + aircraft and shadow", |[.., d, e, _, _]| {
-        Some(e.encode - d.encode)
-    });
-    show("CPU + post and HUD", |[.., e, _, g]| {
-        Some(g.encode - e.encode)
-    });
-    show("CPU submit", |[.., f]| Some(f.submit));
-    show("Wait for completion", |[.., f]| {
-        Some(f.wall - f.submit - f.encode)
-    });
-    show("Wall clear", |[a, ..]| Some(a.wall));
-    show("Wall + geometry", |[a, b, ..]| Some(b.wall - a.wall));
-    show("Wall + sky and hills", |[_, b, c, ..]| {
-        Some(c.wall - b.wall)
-    });
-    show("Wall + ground", |[_, _, c, d, ..]| Some(d.wall - c.wall));
-    show("Wall + aircraft and shadow", |[.., d, e, _, _]| {
-        Some(e.wall - d.wall)
-    });
-    show("Wall + bloom and post", |[.., e, f, _]| {
-        Some(f.wall - e.wall)
-    });
-    show("Wall + HUD", |[.., f, g]| Some(g.wall - f.wall));
-    show("GPU full", |[.., f]| f.gpu);
-    show("GPU main pass", |[.., f]| f.scene);
-    show("GPU clear", |[a, ..]| a.scene);
-    show("GPU + geometry", |[a, b, ..]| Some(b.scene? - a.scene?));
-    show("GPU + sky and hills", |[_, b, c, ..]| {
-        Some(c.scene? - b.scene?)
-    });
-    show("GPU + ground", |[_, _, c, d, ..]| Some(d.scene? - c.scene?));
-    show("GPU + aircraft", |[.., d, e, _, _]| {
-        Some(e.scene? - d.scene?)
-    });
-    show("GPU shadow pass", |[.., f]| f.shadow);
-    show("GPU bloom and post tail", |[.., f]| f.post_tail);
-    show("GPU composite pass", |[.., f]| f.composite);
-    show("GPU HUD after post", |[.., f]| f.hud_tail);
+
+    let layers = [
+        ("opaque", Opaque, Clear),
+        ("foliage", Foliage, Opaque),
+        ("glass and drift", Geometry, Foliage),
+        ("geometry", Geometry, Clear),
+        ("terrain", Terrain, Geometry),
+        ("water", Water, Terrain),
+        ("grass", Grass, Water),
+        ("sky and hills", Sky, Grass),
+        ("background floor", Ground, Sky),
+    ];
+    show("Wall clear", Clear, None, wall);
+    for (name, stage, previous) in layers {
+        show(&format!("Wall + {name}"), stage, Some(previous), wall);
+    }
+    show("Wall + aircraft and shadow", Aircraft, Some(Ground), wall);
+    show("Wall + bloom and post", Post, Some(Aircraft), wall);
+    show("Wall + HUD", HudPass, Some(Post), wall);
+    show("GPU full", HudPass, None, |s| s.gpu);
+    show("GPU main pass", HudPass, None, scene);
+    show("GPU clear", Clear, None, scene);
+    for (name, stage, previous) in layers {
+        show(&format!("GPU + {name}"), stage, Some(previous), scene);
+    }
+    show("GPU + aircraft", Aircraft, Some(Ground), scene);
+    show("GPU shadow pass", HudPass, None, |s| s.shadow);
+    show("GPU bloom and post tail", HudPass, None, |s| s.post_tail);
+    show("GPU composite pass", HudPass, None, |s| s.composite);
+    show("GPU HUD after post", HudPass, None, |s| s.hud_tail);
 }
 
 fn summary(values: &mut [f64]) -> Option<(f64, f64)> {
@@ -400,7 +424,8 @@ mod tests {
 
     #[test]
     fn only_resolve_timestamps_written_by_each_mask() {
-        for stage in STAGES {
+        for (index, stage) in STAGES.into_iter().enumerate() {
+            assert_eq!(stage as usize, index);
             let mask = stage.world_mask();
             let requested: Vec<_> = stage.queries().iter().flat_map(|&(a, b)| a..b).collect();
             let mut written = vec![0, 1];
@@ -415,12 +440,26 @@ mod tests {
             }
             assert_eq!(requested, written, "{stage:?}");
         }
+        assert_eq!(ROWS, 86 * 12);
+        assert_eq!(Opaque.world_mask() ^ Clear.world_mask(), passes::OPAQUE);
+        assert_eq!(Foliage.world_mask() ^ Opaque.world_mask(), passes::FOLIAGE);
+        assert_eq!(
+            Geometry.world_mask() ^ Foliage.world_mask(),
+            passes::TRANSLUCENT
+        );
+        assert_eq!(
+            Terrain.world_mask() ^ Geometry.world_mask(),
+            passes::TERRAIN
+        );
+        assert_eq!(Water.world_mask() ^ Terrain.world_mask(), passes::WATER);
+        assert_eq!(Grass.world_mask() ^ Water.world_mask(), passes::GRASS);
+        assert_eq!(
+            Sky.world_mask() ^ Grass.world_mask(),
+            passes::SKY | passes::OMIT_FLOOR
+        );
         assert_eq!(Sky.world_mask() ^ Ground.world_mask(), passes::OMIT_FLOOR);
         assert_eq!(Post.world_mask() ^ Aircraft.world_mask(), passes::OMIT_POST);
-        assert_eq!(
-            ROWS,
-            (0..SAMPLES).step_by(STAGES.len()).count() * STAGES.len()
-        );
+        assert_eq!(ROWS, (0..SAMPLES).step_by(STRIDE).count() * STAGES.len());
     }
 
     #[test]
@@ -448,6 +487,8 @@ mod tests {
         assert_eq!(milliseconds(0, 0, 2.), None);
         assert_eq!(milliseconds(500, 300, 1.), None);
         assert_eq!(milliseconds(1, u64::MAX, 1.), None);
+        assert_eq!(milliseconds(1, 2, f64::NAN), None);
+        assert_eq!(milliseconds(1, 2, 0.), None);
     }
 
     #[test]

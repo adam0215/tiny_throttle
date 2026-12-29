@@ -205,7 +205,7 @@ pub fn optional_features(adapter: &wgpu::Adapter) -> wgpu::Features {
 
 pub struct World {
     revisions: mesh::scene_packet::Revisions,
-    profile_mask: u8,
+    profile_mask: u32,
     detail_scale: f32,
     full_detail: bool,
     queries: Option<wgpu::QuerySet>,
@@ -558,7 +558,7 @@ impl World {
     }
 
     /// Isolate the moving reflection without removing the aircraft or its shadow.
-    pub const OMIT_AIRFRAME_REFLECTION: u8 = passes::OMIT_AIRFRAME_REFLECTION;
+    pub const OMIT_AIRFRAME_REFLECTION: u32 = passes::OMIT_AIRFRAME_REFLECTION;
 
     /// Offline cameras can afford finer meshes beyond gameplay distances.
     pub fn set_detail_scale(&mut self, scale: f32) {
@@ -584,7 +584,7 @@ impl World {
     }
 
     /// Select [passes] for a profiler stage or a paired image comparison.
-    pub fn set_profile_mask(&mut self, mask: u8) {
+    pub fn set_profile_mask(&mut self, mask: u32) {
         self.profile_mask = mask;
     }
 

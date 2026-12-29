@@ -1,5 +1,8 @@
 //! Shared unit meshes. Every instance stores three affine rows and a material.
-use super::foliage::{Habit, Spread};
+use super::{
+    foliage::{Habit, Spread},
+    passes,
+};
 use bytemuck::{Pod, Zeroable};
 
 use frottle_frame::{Bounds, Cluster, Frustum, Panel, Part};
@@ -270,6 +273,14 @@ struct Group {
 }
 
 impl Group {
+    fn layer(&self) -> u32 {
+        match self.pass {
+            Pass::General | Pass::Surface(_) => passes::OPAQUE,
+            Pass::Foliage | Pass::Sprigs => passes::FOLIAGE,
+            Pass::Pane => passes::TRANSLUCENT,
+        }
+    }
+
     fn camera_only(&self) -> bool {
         self.card || self.pass == Pass::Sprigs
     }
@@ -308,16 +319,26 @@ pub(super) fn transform_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
 }
 
 struct Visibility {
-    camera: Option<Frustum>,
+    camera: Option<(Frustum, u32)>,
     counts: Box<[[usize; 3]]>,
     ids: Box<[u32]>,
 }
 
 impl Visibility {
-    fn collect(&mut self, groups: &[Group], mut frustum: Frustum, full_detail: bool) -> &[u32] {
-        self.camera = Some(frustum);
+    fn collect(
+        &mut self,
+        groups: &[Group],
+        mut frustum: Frustum,
+        full_detail: bool,
+        layers: u32,
+    ) -> &[u32] {
+        self.camera = Some((frustum, layers));
         let mut remaining = &mut self.ids[..];
         for (group, counts) in groups.iter().zip(&mut self.counts) {
+            if layers & group.layer() == 0 {
+                *counts = [0; 3];
+                continue;
+            }
             // Shoots have their own projected-size fade even at full detail.
             frustum.set_full_detail(full_detail && group.pass != Pass::Sprigs);
             *counts = frustum
@@ -704,12 +725,19 @@ impl Geometry {
     // The visibility bounds already include wind and boat travel. These
     // movements, along with rotor and wave animation, live in the uniforms.
     // An unchanged frustum may reuse the compacted stream and all LOD counts.
-    fn upload_visible(&self, queue: &wgpu::Queue, frustum: Frustum, full_detail: bool) {
+    pub(super) fn upload_visible(
+        &self,
+        queue: &wgpu::Queue,
+        frustum: Frustum,
+        full_detail: bool,
+        mask: u32,
+    ) {
+        let layers = mask & passes::GEOMETRY;
         let mut scratch = self.scratch.borrow_mut();
-        if scratch.camera == Some(frustum) {
+        if scratch.camera == Some((frustum, layers)) {
             return;
         }
-        let ids = scratch.collect(&self.groups, frustum, full_detail);
+        let ids = scratch.collect(&self.groups, frustum, full_detail, layers);
         if !ids.is_empty() {
             queue.write_buffer(&self.visible, 0, bytemuck::cast_slice(ids));
         }
@@ -722,13 +750,9 @@ impl Geometry {
 
     pub(super) fn draw_opaque(
         &self,
-        queue: &wgpu::Queue,
         pass: &mut wgpu::RenderPass<'_>,
-        frustum: &mut Frustum,
-        full_detail: bool,
         finishes: Option<&Finishes>,
     ) -> Option<(usize, u32)> {
-        self.upload_visible(queue, *frustum, full_detail);
         self.bind_visible(pass);
         let visible = self.scratch.borrow();
         let mut offset = 0;
@@ -890,12 +914,30 @@ mod tests {
         let mut f = Frustum::new(vp.transpose().to_cols_array_2d(), [0.; 3]);
         let allocations = allocation_counter::measure(|| {
             assert_eq!(
-                visible.collect(&groups, f, false),
+                visible.collect(&groups, f, false, passes::GEOMETRY),
                 &[0, 1, 3, 8, 6, 10, 11, 13]
             );
             assert_eq!(&*visible.counts, &[[1, 1, 1], [0, 2, 0], [1, 1, 1]]);
+            assert_eq!(
+                visible.collect(&groups, f, false, passes::OPAQUE),
+                &[0, 1, 3]
+            );
+            assert_eq!(&*visible.counts, &[[1, 1, 1], [0; 3], [0; 3]]);
+            assert_eq!(
+                visible.collect(&groups, f, false, passes::FOLIAGE),
+                &[8, 6, 10, 11, 13]
+            );
+            assert!(
+                visible
+                    .collect(&groups, f, false, passes::TRANSLUCENT)
+                    .is_empty()
+            );
+            assert_eq!(&*visible.counts, &[[0; 3]; 3]);
             f.set_full_detail(true);
-            assert_eq!(visible.collect(&groups, f, true), &[0, 1, 3, 4, 10, 11, 13]);
+            assert_eq!(
+                visible.collect(&groups, f, true, passes::GEOMETRY),
+                &[0, 1, 3, 4, 10, 11, 13]
+            );
             assert_eq!(&*visible.counts, &[[4, 0, 0], [0; 3], [1, 1, 1]]);
         });
         assert_eq!(allocations.count_total, 0);

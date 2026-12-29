@@ -7,17 +7,24 @@ use glam::{Mat4, Vec3};
 /// Shared by the renderer and offscreen comparisons. Each omission
 /// removes one contribution without changing the other passes.
 pub mod passes {
-    pub const GEOMETRY: u8 = 1;
-    pub const LANDSCAPE: u8 = 2;
-    pub const AIRCRAFT: u8 = 4;
-    pub const SCENERY: u8 = GEOMETRY | LANDSCAPE;
-    pub const FULL: u8 = SCENERY | AIRCRAFT;
+    pub const OPAQUE: u32 = 1;
+    pub const FOLIAGE: u32 = 1 << 1;
+    pub const TRANSLUCENT: u32 = 1 << 2;
+    pub const TERRAIN: u32 = 1 << 3;
+    pub const WATER: u32 = 1 << 4;
+    pub const GRASS: u32 = 1 << 5;
+    pub const SKY: u32 = 1 << 6;
+    pub const AIRCRAFT: u32 = 1 << 7;
+    pub const GEOMETRY: u32 = OPAQUE | FOLIAGE | TRANSLUCENT;
+    pub const LANDSCAPE: u32 = TERRAIN | WATER | GRASS | SKY;
+    pub const SCENERY: u32 = GEOMETRY | LANDSCAPE;
+    pub const FULL: u32 = SCENERY | AIRCRAFT;
 
-    pub const OMIT_AIRFRAME_REFLECTION: u8 = 8;
-    pub const OMIT_FLOOR: u8 = 16;
-    pub const OMIT_POST: u8 = 32;
-    pub const OMIT_DRIFT: u8 = 64;
-    pub const OMIT_WAKE: u8 = 128;
+    pub const OMIT_AIRFRAME_REFLECTION: u32 = 1 << 8;
+    pub const OMIT_FLOOR: u32 = 1 << 9;
+    pub const OMIT_POST: u32 = 1 << 10;
+    pub const OMIT_DRIFT: u32 = 1 << 11;
+    pub const OMIT_WAKE: u32 = 1 << 12;
 }
 
 struct Frame {
@@ -168,7 +175,8 @@ impl World {
         let drifting = !view.showcase
             && self.settings.mode != 1
             && self.settings.debug == 0
-            && self.profile_mask & (passes::GEOMETRY | passes::OMIT_DRIFT) == passes::GEOMETRY
+            && self.profile_mask & (passes::TRANSLUCENT | passes::OMIT_DRIFT)
+                == passes::TRANSLUCENT
             && self.site.place != Place::Blueprint;
         let traces = if drifting {
             self.drift
@@ -247,7 +255,7 @@ impl World {
         } = self.prepare_view(view, preview, &frustum);
         let craft = self.craft(view.drone);
         let geometry = self.profile_mask & passes::GEOMETRY != 0;
-        let landscape = self.profile_mask & passes::LANDSCAPE != 0;
+        let draw_water = self.profile_mask & passes::WATER != 0;
         let aircraft = self.settings.mode == 0 && self.profile_mask & passes::AIRCRAFT != 0;
         let scenery = !view.showcase && self.settings.mode != 1 && self.settings.debug == 0;
 
@@ -255,7 +263,7 @@ impl World {
             self.cast_key(encoder, view.drone);
         }
         if scenery
-            && landscape
+            && draw_water
             && let Some(water) = &self.maps.water
         {
             let course = self.course();
@@ -264,7 +272,7 @@ impl World {
                 water.disturb(queue, view, jet, course, &mut uniforms);
             }
         }
-        if scenery && landscape && self.site.place == Place::Skaret && water_weight >= 0. {
+        if scenery && draw_water && self.site.place == Place::Skaret && water_weight >= 0. {
             uniforms.lattice = super::water::Lattice::around(view.eye, uniforms.water[0]);
         }
         queue.write_buffer(&self.maps.uniform, 0, bytemuck::bytes_of(&uniforms));
@@ -290,7 +298,7 @@ impl World {
             integrated = haze.render(encoder, &uniforms, submit_maps.is_some());
         }
         if scenery
-            && landscape
+            && draw_water
             && self.settings.reflection != 0
             && self.settings.water_quality >= 2
             && uniforms.immersion[0] == 0.
@@ -361,21 +369,25 @@ impl World {
                     && self.settings.mode != 1
                     && self.settings.debug != 7
             });
+            scene.upload_visible(queue, frustum, self.full_detail, self.profile_mask);
             foliage_or_glass = scene
-                .draw_opaque(queue, &mut pass, &mut frustum, self.full_detail, finishes)
+                .draw_opaque(&mut pass, finishes)
                 .map(|tail| (scene, tail));
         }
 
         // Finish the opaque scenery before foliage starts using alpha to
         // coverage. Metal can then reject hidden samples across the tile.
         let mut wet_edge = None;
-        if scenery && landscape {
-            if let Some(land) = &self.maps.land {
+        if scenery {
+            if self.profile_mask & passes::TERRAIN != 0
+                && let Some(land) = &self.maps.land
+            {
                 pass.set_pipeline(&self.earth);
                 pass.set_bind_group(0, &self.data, &[]);
                 land.draw(&mut pass, &frustum);
             }
-            if water_weight >= 0.
+            if draw_water
+                && water_weight >= 0.
                 && let Some(water) = &self.maps.water
             {
                 pass.set_pipeline(&self.ocean);
@@ -391,15 +403,18 @@ impl World {
                 .draw_foliage(&mut pass, tail, &self.foliage, &self.sprigs)
                 .map(|range| (scene, range))
         });
-        if landscape {
+        if scenery
+            && self.profile_mask & passes::GRASS != 0
+            && let Some(cover) = &self.cover
+        {
+            pass.set_pipeline(&self.grass);
+            pass.set_bind_group(0, &self.data, &[]);
+            // Meadow patches have independent shader fades, unlike trees.
+            frustum.set_full_detail(false);
+            cover.draw(&mut pass, &frustum);
+        }
+        if self.profile_mask & passes::SKY != 0 {
             if scenery {
-                if let Some(cover) = &self.cover {
-                    pass.set_pipeline(&self.grass);
-                    pass.set_bind_group(0, &self.data, &[]);
-                    // Meadow patches have independent shader fades, unlike trees.
-                    frustum.set_full_detail(false);
-                    cover.draw(&mut pass, &frustum);
-                }
                 pass.set_pipeline(&self.hills);
                 pass.set_bind_group(0, &self.data, &[]);
                 self.maps.terrain.draw(&mut pass);
@@ -425,7 +440,12 @@ impl World {
             coast.draw(&mut pass, &self.runup, view.eye, &frustum);
         }
         let submerged = uniforms.immersion[0] > 0.;
-        if scenery && !submerged && uniforms.splash[1][3] > 0. && uniforms.splash[0][3] < 0.93 {
+        if scenery
+            && draw_water
+            && !submerged
+            && uniforms.splash[1][3] > 0.
+            && uniforms.splash[0][3] < 0.93
+        {
             pass.set_pipeline(&self.spray);
             pass.set_bind_group(0, &self.data, &[]);
             let count = if uniforms.rebound[1][3] > 0. {
@@ -448,7 +468,7 @@ impl World {
                     self.maps
                         .water
                         .as_ref()
-                        .filter(|_| landscape && (water_weight >= 0. || submerged))
+                        .filter(|_| draw_water && (water_weight >= 0. || submerged))
                         .map(|w| (w, submerged)),
                 ),
             );
