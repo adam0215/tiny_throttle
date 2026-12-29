@@ -187,6 +187,9 @@ inline Surface assemble(thread const Maps &maps, Instance i) {
         auto wraps = max(1., round(size.x * 3.47));
         auto phase = fract(dot(m[3], float3(0.107, 0.313, 0.279)));
         chart = float3(i.bevel.xy * float2(wraps, size.z * 0.888) + phase, choose(-2., -4., i.bevel.w < 0.));
+    } else if (i.bevel.z == 18.) {
+        // Unwrapped bed and cross-joint phases before the rock was split.
+        chart = float3(i.bevel.xy, -2.);
     } else if (i.bevel.z == 14.) {
         chart = float3(i.bevel.xy, choose(-2., -4., i.bevel.w < 0.));
     } else if (i.bevel.z == 13.) {

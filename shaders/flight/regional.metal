@@ -274,6 +274,7 @@ inline float4 regional(thread const Maps &maps, Surface s, float3 face, uint id,
     auto bark = bough;
     auto painted = id == 22u;
     auto is_glass = id == 11u || id == 25u;
+    auto mine = place_id(maps) == 5. && id == 17u && local.z < -1.;
     auto passage = place_id(maps) == 5. && id == 6u && face.z > 0.98 && abs(p.z) < 0.02;
     auto puddles = passage || ((id == 16u || id == 6u) &&
                    (deck || (wet_deck(maps) && abs(p.z - maps.flight.water.w) < 0.17 && face.z > 0.85)));
@@ -349,7 +350,9 @@ inline float4 regional(thread const Maps &maps, Surface s, float3 face, uint id,
         }
         planar += float2(seed, seed * 2.7);
     }
-    if (leaf || id == 17u) {
+    if (mine) {
+        planar = local.xy * float2(1.79, 2.73);
+    } else if (leaf || id == 17u) {
         planar += float2(p.z, p.x) * 0.32;
     }
     if (id == 23u && !turf) {
@@ -412,7 +415,13 @@ inline float4 regional(thread const Maps &maps, Surface s, float3 face, uint id,
     auto a = Sampled{float3(1.), 1., float2(0.), roughness, 0.5};
     auto near = 1. - smoothstep(0.007, 0.039, footprint);
     auto micro = micro_weight(footprint);
-    if (deck && id == 13u) {
+    auto granite = float3(0.);
+    if (mine) {
+        // The coastal granite scan blends over walls, crown and crosscuts.
+        // Keep its world gradient separate from the cuts in the joint chart.
+        a = stone(maps, p * scale, face, px * scale, py * scale, &granite);
+        a.slope = float2(0.);
+    } else if (deck && id == 13u) {
         a = jetty_board(maps, offset.xy, dx, dy, footprint);
     } else if (cloth) {
         // Warp and weft stay attached as the cloth moves. Attenuate each
@@ -564,7 +573,29 @@ inline float4 regional(thread const Maps &maps, Surface s, float3 face, uint id,
     auto bottom = max(0., (local.z + 0.5) * extent.z);
     auto sky = saturate(0.44 + 0.41 * face.z + 0.4 * (patina - 0.5)) * rain;
     auto faded = wear * age * sky;
-    if (id == 17u) {
+    auto seepage = 0.;
+    if (mine) {
+        // Invert the fissure map's (u-v, u+2v) so both signed distances
+        // follow the two displaced joints through a change in wall direction.
+        auto phase = local.xy;
+        auto st = float2(2. * phase.x + phase.y, phase.y - phase.x) / 3.;
+        auto x = dfdx(st);
+        auto y = dfdy(st);
+        auto span = pixel_span(float3(x, 0.), float3(y, 0.));
+        auto crack = fracture(maps, st, x, y, span, a.height - 0.5);
+        auto split = dot(crack, float2(0.61, 0.21)) * (1. - smoothstep(0.008, 0.032, span));
+        auto gap = abs(phase - round(phase)) * float2(1.79, 2.73);
+        auto rim = min(gap.x, gap.y) + 0.041 * (a.height - 0.5);
+        auto lip = 1. - smoothstep(0.012, 0.13 + footprint, rim);
+        auto spar = lip * smoothstep(0.5, 0.82, field.x + 0.27 * a.height);
+        auto oxide = lip * smoothstep(0.37, 0.81, field.y + 0.21 * (1. - a.height));
+        tint *= 1. + float3(0.32, 0.34, 0.38) * spar - float3(0.08, 0.29, 0.41) * oxide;
+        tint *= 1. - split;
+        a.ao *= 1. - 0.51 * split;
+        a.slope += cut_slope(0.007 * split, dx, dy);
+        rough += 0.14 * split;
+        seepage = 0.16 * oxide + 0.09 * lip;
+    } else if (id == 17u) {
         tint *= outcrop(p, face, field, a.height, smoothstep(0.23, 0.87, p.z - mean_level(maps)), footprint);
     }
     if (!bark && !leaf && !is_glass && id != 2u && id != 12u) {
@@ -988,7 +1019,7 @@ inline float4 regional(thread const Maps &maps, Surface s, float3 face, uint id,
         wet = smoothstep(0.58, 0.644, level);
         damp = 0.16 + 0.84 * smoothstep(0.36, 0.59, level);
     } else if (place_id(maps) == 5. && (id == 17u || id == 6u)) {
-        auto seep = 0.36 * patina + 0.43 * field.y + 0.21 * (1. - a.height);
+        auto seep = 0.36 * patina + 0.43 * field.y + 0.21 * (1. - a.height) + seepage;
         auto foot = 1. - smoothstep(0.08, 1.57, p.z);
         damp = smoothstep(0.36, 0.86, seep + 0.12 * moisture_delta + 0.17 * foot);
         wet = damp * damp * 0.36;
@@ -1062,6 +1093,10 @@ inline float4 regional(thread const Maps &maps, Surface s, float3 face, uint id,
     }
     auto bump = choose(0.88, 1.22, organic || id == 6u || id == 16u || bark) * strength * (1. - 0.98 * wet);
     auto detail_n = from_slope(face, basis, a.slope * bump);
+    if (mine) {
+        auto tangent = granite - face * dot(granite, face);
+        detail_n = normalize(detail_n + tangent * bump * (1. - 0.31 * micro));
+    }
     // Normals facing away from the pilot should not become pinpricks of
     // sky. Fade perturbations close to the geometric horizon.
     auto g = smoothstep(0., 0.35, -dot(face, ray));
