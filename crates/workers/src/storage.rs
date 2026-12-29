@@ -289,15 +289,24 @@ pub fn read_flight_track(path: &std::ffi::OsStr) -> io::Result<String> {
     Ok(text)
 }
 
+fn report(path: &str, data: &[u8]) -> io::Result<()> {
+    use std::io::Write;
+    let path = Path::new(path);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    crate::atomic_file::replace(path, |file| file.write_all(data))
+}
+
 pub fn write_flight_report(stem: &str, csv: &str, recording: Option<&str>) -> io::Result<()> {
     if let Some(track) = recording {
-        std::fs::write(format!("{stem}.track"), track)?;
+        report(&format!("{stem}.track"), track.as_bytes())?;
     }
-    std::fs::write(format!("{stem}.csv"), csv)
+    report(&format!("{stem}.csv"), csv.as_bytes())
 }
 
 pub fn write_samples(path: &str, samples: &[u64]) -> Result<(), Error> {
-    std::fs::write(path, serde_json::to_vec(samples)?)?;
+    report(path, &serde_json::to_vec(samples)?)?;
     Ok(())
 }
 

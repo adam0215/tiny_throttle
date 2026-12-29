@@ -75,10 +75,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some("--gallery") => return rehearsal::locations::gallery(),
         Some("--stability") => return rehearsal::stability::run(),
         Some("--sequence") => return rehearsal::stability::sequence::run(),
-        Some("--trailer") => return rehearsal::trailer::run(),
+        Some("--trailer") => return video(rehearsal::trailer::run()),
         Some("--review") => return rehearsal::review::run(),
-        Some("--workshop") => return rehearsal::workshop::run(),
-        Some("--capture") => return rehearsal::run(false),
+        Some("--workshop") => return video(rehearsal::workshop::run()),
+        Some("--capture") => return video(rehearsal::run(false)),
         Some("--bake") => return rehearsal::prewarm(),
         Some("--bench") => return rehearsal::run(true),
         Some("--profile") => return rehearsal::profile::run(),
@@ -91,6 +91,29 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     smoke().map_err(Into::into)
+}
+
+/// An encoder may request just the first few frames and close its input.
+#[cfg(feature = "native")]
+fn video(result: Result<(), Error>) -> Result<(), Error> {
+    match result {
+        Err(e)
+            if e.downcast_ref::<std::io::Error>()
+                .is_some_and(|io| io.kind() == std::io::ErrorKind::BrokenPipe) =>
+        {
+            Ok(())
+        }
+        other => other,
+    }
+}
+
+#[cfg(feature = "native")]
+#[test]
+fn an_encoder_can_stop_early_but_output_errors_still_fail() {
+    use std::io::{Error, ErrorKind};
+    assert!(video(Err(Error::from(ErrorKind::BrokenPipe).into())).is_ok());
+    assert!(video(Err(Error::from(ErrorKind::WriteZero).into())).is_err());
+    assert!(video(Err("invalid camera".into())).is_err());
 }
 
 fn smoke() -> Result<(), &'static str> {

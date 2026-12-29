@@ -70,6 +70,22 @@ pub fn probe_native() -> Result<(u16, u16, u16), &'static str> {
 mod tests {
     use super::*;
 
+    #[cfg(any(feature = "native", feature = "studio"))]
+    #[test]
+    fn incomplete_capture_leaves_the_previous_image_intact()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = std::env::temp_dir().join(format!("frottle-png-{}", std::process::id()));
+        let path = root.join("afternoon/harbour.png");
+        let name = path.to_str().ok_or("invalid temporary path")?;
+        write_capture(name, 1, 1, &[64, 128, 32, 255])?;
+        let first = std::fs::read(&path)?;
+        assert!(write_capture(name, 1, 1, &[0; 3]).is_err());
+        let next = std::fs::read(&path)?;
+        std::fs::remove_dir_all(root)?;
+        assert_eq!(next, first);
+        Ok(())
+    }
+
     #[test]
     fn reads_latest_whole_report_and_ignores_truncation() {
         let sticks = Sticks::default();
@@ -104,13 +120,19 @@ pub fn write_capture(
     height: u32,
     rgba: &[u8],
 ) -> Result<(), Box<dyn std::error::Error>> {
-    if let Some(folder) = std::path::Path::new(name).parent() {
+    let path = std::path::Path::new(name);
+    if let Some(folder) = path.parent() {
         std::fs::create_dir_all(folder)?;
     }
-    let mut png = png::Encoder::new(std::fs::File::create(name)?, width, height);
-    png.set_color(png::ColorType::Rgba);
-    png.set_compression(png::Compression::Fastest);
-    png.write_header()?.write_image_data(rgba)?;
+    atomic_file::replace(path, |file| {
+        let mut png = png::Encoder::new(file, width, height);
+        png.set_color(png::ColorType::Rgba);
+        png.set_compression(png::Compression::Fastest);
+        let mut writer = png.write_header()?;
+        writer.write_image_data(rgba)?;
+        writer.finish()?;
+        Ok(())
+    })?;
     Ok(())
 }
 
