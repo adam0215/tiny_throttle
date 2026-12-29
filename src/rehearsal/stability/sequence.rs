@@ -35,6 +35,40 @@ fn track(place: Place, views: &[View]) -> Result<String, Error> {
     Ok(out)
 }
 
+// A recorded lens may be off-axis. Test the basis after removing the
+// forward component, but keep the original planes for ray reconstruction.
+fn valid_projection(vp: Mat4, eye: Vec3) -> bool {
+    let depth = vp.row(2);
+    let ray = vp.row(3).truncate();
+    if depth.truncate() != Vec3::ZERO || depth.w <= 0. || (ray.length_squared() - 1.).abs() > 0.0001 {
+        return false;
+    }
+
+    let forward = ray.normalize();
+    let side = vp.row(0).truncate().reject_from_normalized(forward);
+    let top = vp.row(1).truncate().reject_from_normalized(forward);
+    let aspect = top.length() / side.length();
+    let tan_y = top.length().recip();
+    aspect.is_finite()
+        && aspect > 0.
+        && tan_y.is_finite()
+        && tan_y > 0.
+        && side.normalize().cross(forward).dot(top.normalize()) > 0.99999
+        && vp.inverse().is_finite()
+        && (vp * Mat4::from_translation(eye)).inverse().is_finite()
+}
+
+fn rigid_body(body: Mat4) -> bool {
+    let x = body.x_axis.truncate();
+    let y = body.y_axis.truncate();
+    let z = body.z_axis.truncate();
+    body.row(3) == glam::Vec4::W
+        && [x, y, z].iter().all(|v| (v.length_squared() - 1.).abs() <= 0.001)
+        && x.dot(y).abs() <= 0.001
+        && x.cross(y).distance_squared(z) <= 0.000001
+        && body.inverse().is_finite()
+}
+
 fn decode(record: &str, legacy: bool) -> Result<View, Error> {
     let mut values = record.split_ascii_whitespace();
     let drone = if legacy {
@@ -76,8 +110,11 @@ fn decode(record: &str, legacy: bool) -> Result<View, Error> {
     };
     let vp = matrix()?;
     let body = matrix()?;
-    if values.next().is_some() || !vp.inverse().is_finite() || !body.inverse().is_finite() {
+    if values.next().is_some() || !valid_projection(vp, eye) {
         return Err("Invalid camera transform".into());
+    }
+    if !rigid_body(body) {
+        return Err("Invalid body transform".into());
     }
     Ok(View {
         fpv,
@@ -160,6 +197,9 @@ pub(crate) fn run() -> Result<(), Error> {
     let settings = locations::environment()?;
     let place = settings.place;
     let base = format!("target/{}-flight", place.slug());
+    let recorded = std::env::args_os().nth(2)
+        .map(|file| replay(place, &frottle_workers::read_flight_track(&file)?))
+        .transpose()?;
     let start = Instant::now();
     let instance = wgpu::Instance::default();
     let adapter = pollster::block_on(instance.request_adapter(&Default::default()))?;
@@ -169,8 +209,8 @@ pub(crate) fn run() -> Result<(), Error> {
     gpu_ready(&instance, &r.queue, start);
 
     let mut saved = None;
-    let mut path = if let Some(file) = std::env::args_os().nth(2) {
-        replay(place, &frottle_workers::read_flight_track(&file)?)?
+    let mut path = if let Some(views) = recorded {
+        views
     } else {
         let views = record(place, world.course())?;
         saved = Some(track(place, &views)?);
@@ -240,6 +280,63 @@ pub(crate) fn run() -> Result<(), Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recorded_matrices_keep_skewed_rays_and_reject_non_rigid_poses() -> Result<(), Error> {
+        let place = Place::Varvet;
+        let shot = *place.shots().first().ok_or("No camera")?;
+        let mut view = locations::camera(shot, 0.);
+        let round_trip = |v: &View| -> Result<View, Error> {
+            let data = track(place, std::slice::from_ref(v))?;
+            decode(data.lines().nth(1).ok_or("No record")?, false)
+        };
+        // Move the principal point and skew the horizontal plane slightly.
+        // A roll close to half a turn must keep the original body basis.
+        let mut planes = view.vp.transpose();
+        planes.x_axis += planes.w_axis * 0.1 + planes.y_axis * 0.001;
+        planes.y_axis -= planes.w_axis * 0.04;
+        view.vp = planes.transpose();
+        view.body = Mat4::from_rotation_y(std::f32::consts::PI - 0.0001);
+        let kept = round_trip(&view)?;
+        assert_eq!(kept.vp, view.vp);
+        assert_eq!(kept.body, view.body);
+
+        for bad in [
+            Mat4::IDENTITY,
+            Mat4 {
+                w_axis: -planes.w_axis,
+                ..planes
+            }
+            .transpose(),
+            Mat4 {
+                z_axis: -planes.z_axis,
+                ..planes
+            }
+            .transpose(),
+            Mat4 {
+                x_axis: planes.x_axis + planes.y_axis,
+                ..planes
+            }
+            .transpose(),
+        ] {
+            view.vp = bad;
+            assert!(round_trip(&view).is_err(), "{bad:?}");
+        }
+        view.vp = kept.vp;
+        for bad in [
+            Mat4::from_scale(Vec3::splat(1.02)),
+            Mat4::from_scale(Vec3::new(1., -1., 1.)),
+            Mat4 {
+                x_axis: view.body.x_axis.with_w(0.1),
+                ..view.body
+            },
+        ] {
+            view.body = bad;
+            assert!(round_trip(&view).is_err(), "{bad:?}");
+        }
+        Ok(())
+    }
+
     #[test]
     fn exact_camera_replay_rejects_mismatched_or_damaged_tracks() -> Result<(), Error> {
         let place = Place::Varvet;
