@@ -93,9 +93,18 @@ priv fn instruments(mut b: overlay.Batch, font: overlay.Atlas, s: Session) {
     let _ = b.text(font, 38.0, h - 80.0, overlay.Type { size: 18.0, shadow: true }, message(s))
 }
 
+priv fn timeline_clock(s: Session) -> (f32, f32) {
+    if s.movie is .Requested | .Writing(_) {
+        let duration = movie_frames(s.replay_duration(), s.replay_rate()).to_f32() / 60.0
+        let progress = if s.movie is .Writing(value) { value } else { 0.0 }
+        return (progress * duration, duration)
+    }
+    (s.player.time, s.replay_duration())
+}
+
 priv fn timeline(mut b: overlay.Batch, font: overlay.Atlas, s: Session) {
     if s.player.clean && s.movie is .Idle { return }
-    let duration = s.replay_duration()
+    let (elapsed, duration) = timeline_clock(s)
     let width = (b.width - 76.0).min(850.0)
     let left = (b.width - width) * 0.5
     let y = b.height - 36.0
@@ -113,15 +122,12 @@ priv fn timeline(mut b: overlay.Batch, font: overlay.Atlas, s: Session) {
         .Cancelled => "Export cancelled",
         .Idle => if s.player.playing { "REPLAY" } else { "PAUSED" },
     }
-    let timing = "${fixed(s.player.time, 2)}  /  ${fixed(duration, 2)} s"
+    let timing = "${fixed(elapsed, 2)}  /  ${fixed(duration, 2)} s"
     let x = b.text(font, left, y - 16.0, style, status)
     let _ = b.text(font, x + 24.0, y - 16.0, overlay.Type { color: overlay.SOFT, ..style }, "$camera    $speed")
     let _ = b.text(font, left + width - font.measure(style, timing), y - 16.0, style, timing)
 
-    let progress = match s.movie {
-        .Writing(percent) => percent, .Requested => 0.0, _ => s.player.time / duration,
-    }
-    let played = width * progress.clamp(0.0, 1.0)
+    let played = width * (elapsed / duration).clamp(0.0, 1.0)
     b.fill([left, y - 1.0, width, 4.0], overlay.INK, 2.0)
     b.fill([left, y - 1.0, width, 2.0], [1.0, 1.0, 1.0, 0.25], 1.0)
     b.fill([left, y - 1.0, played, 2.0], overlay.WHITE, 1.0)

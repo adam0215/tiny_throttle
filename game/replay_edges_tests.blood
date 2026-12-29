@@ -42,7 +42,10 @@ test "clean replay hides the crash effect and diagnostics but keeps export and m
     b.start(1280, 720)
     layout(mut labels, mut b, atlas, s, .None, lines)
     assert b.count == 0
+    s.watch(0, press(DOWN), c)
+    assert timeline_clock(s) == (4.0, 12.0)
     s.movie = .Writing(0.75)
+    assert timeline_clock(s) == (18.0, 24.0)
     b.start(1280, 720)
     layout(mut labels, mut b, atlas, s, .None, lines)
     assert b.count > 30 && !b.overflow

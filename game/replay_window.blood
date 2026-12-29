@@ -2,6 +2,7 @@ namespace tiny_throttle
 
 // TT_REPLAY=1 adds a round trip through the real player and movie writer after
 // the measured window lap. Export time must not enter the presentation statistics.
+@derive(Copy)
 pub struct ReplayCheck {
     priv step: u64 = 0
     priv tick: u64 = 0
