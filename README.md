@@ -89,6 +89,11 @@ change or loss of window focus, release the throttle before flying again.
 | Pause | Menu | Esc |
 | Fullscreen | Display & sound | F |
 
+Preferences and playtime live in `~/Library/Application Support/Tiny Throttle/pilot.sqlite`.
+On first launch, if this file is missing, the game can read an existing Tiny Throttle
+Blood pilot. Each window adds only its own elapsed time when saving settings or
+quitting. Closing an unchanged window preserves edits made in another window.
+
 ## Headless development on Linux
 
 Use a Linux checkout with Bash, Git, curl, a C compiler and Python 3.11 or newer. From the repository root, run this once per fresh machine or use the first line as the Cloud setup command.

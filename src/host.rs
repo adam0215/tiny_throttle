@@ -253,6 +253,8 @@ pub(super) fn play(test: bool) -> Result<(), Error> {
     let mut state = events::WindowState::new();
     let mut connected = false;
     let mut controller_owner = None;
+    let mut save_failed = false;
+    let mut play_minutes = 0;
     let mut clock_edit = None;
     let mut resumed = false;
     let mut previous = Instant::now();
@@ -341,6 +343,30 @@ pub(super) fn play(test: bool) -> Result<(), Error> {
         }
         if let Some(db) = &mut store {
             db.flush();
+            let failed = db.save_failed();
+            if failed != save_failed {
+                const WARNING: &str = "Could not save settings";
+                if let Some(menu) = &mut session.menu {
+                    if failed {
+                        menu.message = Some(WARNING);
+                    } else if menu.message == Some(WARNING) {
+                        menu.message = None;
+                    }
+                } else if failed {
+                    session.notice = Some((WARNING, 2.));
+                }
+                save_failed = failed;
+                state.dirty = true;
+            }
+            if session
+                .menu
+                .as_ref()
+                .is_some_and(|m| m.page == crate::menu::Page::Home)
+            {
+                let minutes = db.playtime().as_secs() / 60;
+                state.dirty |= minutes != play_minutes;
+                play_minutes = minutes;
+            }
         }
         if let Some(menu) = &mut session.menu {
             let status = session.recording.status();
