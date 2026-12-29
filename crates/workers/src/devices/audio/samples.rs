@@ -3,27 +3,31 @@
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(super) struct Clip(&'static [u8]);
 
-pub(super) const CRACK: Clip = Clip(include_bytes!("samples/crack.pcm"));
-pub(super) const SHEET: Clip = Clip(include_bytes!("samples/sheet.pcm"));
-pub(super) const HARD: [Clip; 2] = [
-    Clip(include_bytes!("samples/hard1.pcm")),
-    Clip(include_bytes!("samples/hard2.pcm")),
-];
-pub(super) const WOOD: [Clip; 2] = [
-    Clip(include_bytes!("samples/wood1.pcm")),
-    Clip(include_bytes!("samples/wood2.pcm")),
-];
-pub(super) const SOFT: [Clip; 2] = [
-    Clip(include_bytes!("samples/soft1.pcm")),
-    Clip(include_bytes!("samples/soft2.pcm")),
-];
-pub(super) const ALLOY: [Clip; 2] = [
-    Clip(include_bytes!("samples/alloy1.pcm")),
-    Clip(include_bytes!("samples/alloy2.pcm")),
-];
-pub(super) const PLANK: Clip = Clip(include_bytes!("samples/plank.pcm"));
-pub(super) const CEMENT: Clip = Clip(include_bytes!("samples/cement.pcm"));
-pub(super) const RAIL: Clip = Clip(include_bytes!("samples/rail.pcm"));
+macro_rules! recordings {
+    ($($name:ident => $file:literal),+ $(,)?) => {
+        $(pub(super) const $name: Clip = Clip(include_bytes!(concat!("samples/", $file)));)+
+        pub(crate) const SAMPLES: &[(&str, &[u8])] = &[
+            $((concat!("crates/workers/src/devices/audio/samples/", $file), $name.0)),+
+        ];
+    };
+}
+
+recordings! {
+    CRACK => "crack.pcm",
+    SHEET => "sheet.pcm",
+    HARD1 => "hard1.pcm", HARD2 => "hard2.pcm",
+    WOOD1 => "wood1.pcm", WOOD2 => "wood2.pcm",
+    SOFT1 => "soft1.pcm", SOFT2 => "soft2.pcm",
+    ALLOY1 => "alloy1.pcm", ALLOY2 => "alloy2.pcm",
+    PLANK => "plank.pcm",
+    CEMENT => "cement.pcm",
+    RAIL => "rail.pcm",
+}
+
+pub(super) const HARD: [Clip; 2] = [HARD1, HARD2];
+pub(super) const WOOD: [Clip; 2] = [WOOD1, WOOD2];
+pub(super) const SOFT: [Clip; 2] = [SOFT1, SOFT2];
+pub(super) const ALLOY: [Clip; 2] = [ALLOY1, ALLOY2];
 
 impl Clip {
     fn value(self, frame: usize) -> f32 {

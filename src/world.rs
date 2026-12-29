@@ -11,7 +11,10 @@ mod drift;
 mod fluid;
 mod load;
 mod pipelines;
+mod resources;
 use pipelines::{Depth, extent, frame_attachment, pipeline, texture};
+#[cfg(feature = "native")]
+pub use resources::inventory;
 mod environment;
 mod foliage;
 mod haze;
@@ -59,6 +62,10 @@ macro_rules! shader_files {
     ($($name:literal),+) => {
         pub const SHADERS: &[&str] = &[$($name),+];
         const EMBEDDED: &str = concat!($(include_str!(concat!("world/", $name)), "\n"),+);
+        #[cfg(feature = "native")]
+        const SOURCES: &[(&str, &[u8])] = &[
+            $((concat!("src/world/", $name), include_bytes!(concat!("world/", $name)))),+
+        ];
     };
 }
 shader_files!(
@@ -809,8 +816,8 @@ impl World {
 
 // Exercise the exact concatenation and specialisations sent to wgpu.
 // This also runs without an adapter on machines that cannot boot Metal.
-#[cfg(test)]
-#[test]
+#[cfg(any(test, feature = "native"))]
+#[cfg_attr(test, test)]
 fn material_shaders_validate_for_flight_and_studio() -> Result<(), String> {
     use wgpu::naga::{
         front::wgsl,
@@ -839,7 +846,9 @@ fn material_shaders_validate_for_flight_and_studio() -> Result<(), String> {
                     None
                 }
             });
-            assert_eq!(size, Some(size_of::<Uniforms>()));
+            if size != Some(size_of::<Uniforms>()) {
+                return Err("Flight shader and host uniform sizes differ".into());
+            }
             let packed = module.types.iter().find_map(|(_, ty)| {
                 if ty.name.as_deref() == Some("Transform")
                     && let wgpu::naga::TypeInner::Struct { span, members } = &ty.inner
@@ -849,7 +858,9 @@ fn material_shaders_validate_for_flight_and_studio() -> Result<(), String> {
                     None
                 }
             });
-            assert_eq!(packed, Some((64, vec![0, 16, 32, 48, 56, 60])));
+            if packed != Some((64, vec![0, 16, 32, 48, 56, 60])) {
+                return Err("Transform layout differs between host and shader".into());
+            }
         }
     }
     Ok(())

@@ -17,7 +17,7 @@ use super::Place;
 pub(super) use finish::SHADER_LAYERS;
 
 // github.com/h3r2tic/tony-mc-mapface @ 0f249d366c9e960aa9828818786a6d5900fd85d9
-const TONY: &[u8; 148 + 48 * 48 * 48 * 4] = include_bytes!("color/tony.dds");
+use super::resources::TONY;
 const TONY_FORMAT: TextureFormat = TextureFormat::Rgb9e5Ufloat;
 
 const RES: u32 = 256;

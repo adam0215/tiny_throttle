@@ -2,6 +2,7 @@
 //! channels exchange whole values through preallocated triple buffers.
 
 mod audio;
+pub(crate) use audio::SAMPLES;
 mod gamepads;
 pub use audio::{
     Ambient, AudioReport, ContactSound, Finish, Mix as AudioMix, Playback, Reflection, SoundField,

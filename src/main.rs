@@ -33,10 +33,39 @@ mod host;
 #[cfg(feature = "native")]
 mod rehearsal;
 
+#[cfg(feature = "native")]
+const HELP: &str = "Tiny Throttle
+
+Run tiny_throttle without arguments to fly. Set TT_WORLD to blueprint,
+varvet, appelbacken, skaret or koket to select a rehearsal location.
+
+  --smoke                        Check flight, input and visibility
+  --check-assets                 Validate embedded resources and print SHA-256 hashes
+  --window-test                  Fly 180 frames with temporary settings
+  --audio-test [SECONDS]         Measure the audio queue with silent output
+  --check-views maps [WORLD [SHOT]]
+  --gallery [SHOT,...]            Render named cameras
+  --stability [SHOT]             Check subpixel shifts, yaw and roll
+  --sequence [TRACK]             Render a camera track
+  --capture [motion [DRONE]|sticks|wake|reflection|PASS]
+  --workshop [motion|bench|replay]
+  --review FOLDER SECONDS
+  --trailer WIDTH DETAIL [radio|-] [full]
+  --listen [SHOT|whoop|airflow|doorway|contacts|trailer]
+  --bake [quick|final] [AZIMUTH ELEVATION]
+  --bench [PASS]                 Measure complete frames, including the GPU
+  --profile [PASS]               Time cumulative passes
+  --profile-water SHOT";
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(feature = "native")]
     match std::env::args().nth(1).as_deref() {
+        Some("-h" | "--help") => {
+            println!("{HELP}");
+            return Ok(());
+        }
         Some("--smoke") => {}
+        Some("--check-assets") => return world::inventory()?.print().map_err(Into::into),
         Some("--listen") => return rehearsal::listen::run(),
         Some("--audio-test") => return rehearsal::audio_test(),
         Some("--check-views") => return rehearsal::maps::run(),
@@ -53,8 +82,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some("--profile-water") => return rehearsal::profile::water::run(),
         Some("--window-test") => return host::play(true),
         None => return host::play(false),
-        Some(_) => {
-            return Err("Use --smoke, --window-test, --check-views maps [WORLD [CAMERA]], --gallery [SHOT], --stability [SHOT], --sequence [TRACK], --listen [SHOT|whoop|airflow|doorway|contacts|trailer], --trailer WIDTH DETAIL [radio|-] [full], --capture [motion [DRONE]|sticks|wake|reflection|PASS], --workshop [motion|bench|replay], --review FOLDER SECONDS, --bake [quick|final] [AZIMUTH ELEVATION], --profile [PASS], --profile-water SHOT or --bench [PASS]".into());
+        Some(arg) => {
+            return Err(format!("Unknown command {arg:?}. Run tiny_throttle --help.").into());
         }
     }
     smoke().map_err(Into::into)

@@ -12,12 +12,13 @@ workspace = true
 lighting = ["dep:libc", "dep:rayon", "dep:xxhash-rust", "dep:zstd"]
 studio = ["dep:png", "dep:gltf", "dep:libc"]
 native = [
-    "lighting", "dep:audio_thread_priority",
+    "lighting", "dep:audio_thread_priority", "dep:sha2",
     "dep:flate2", "dep:ogg", "dep:opus", "dep:rusqlite", "dep:serde", "dep:serde_json",
     "dep:png", "dep:rusb", "dep:kira", "dep:rtrb", "dep:rapier3d", "dep:gltf", "dep:sdl3",
 ]
 
 [dependencies]
+sha2 = { version = "0.10", default-features = false, optional = true }
 libc = { version = "0.2", optional = true }
 rayon = { workspace = true, optional = true }
 xxhash-rust = { version = "0.8", features = ["xxh64"], optional = true }

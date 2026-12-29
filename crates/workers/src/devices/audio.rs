@@ -7,6 +7,7 @@ mod foley;
 mod proof;
 mod rotors;
 mod samples;
+pub(crate) use samples::SAMPLES;
 mod space;
 mod voices;
 pub use proof::{AudioReport, write_audio, write_audio_stream};

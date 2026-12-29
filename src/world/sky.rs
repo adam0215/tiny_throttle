@@ -24,7 +24,7 @@ pub(super) fn key(place: Place, lights: &super::Uniforms) -> Key {
 const BLOCKS: usize = 1_048_576 + 262_144 + 65_536 + 16_384;
 const WIDTH: usize = 512;
 const HEIGHT: usize = 128;
-type File = [u8; 8 + BLOCKS + WIDTH * HEIGHT * 4];
+pub(super) type File = [u8; 8 + BLOCKS + WIDTH * HEIGHT * 4];
 
 struct Panorama {
     altitude: f32,
@@ -35,9 +35,9 @@ struct Panorama {
 fn panorama(place: Place) -> Option<Panorama> {
     let source: &File = match place {
         Place::Blueprint => return None,
-        Place::Varvet => include_bytes!("skies/industrial_sunset.sky"),
-        Place::Appelbacken => include_bytes!("skies/evening_road_01.sky"),
-        Place::Skaret | Place::Koket => include_bytes!("skies/kloppenheim_06.sky"),
+        Place::Varvet => super::resources::INDUSTRIAL,
+        Place::Appelbacken => super::resources::EVENING,
+        Place::Skaret | Place::Koket => super::resources::KLOPPENHEIM,
     };
     let (meta, data) = source.split_at(8);
     let [b'F', b'S', b'K', b'2', a, b, c, d] = *meta else {

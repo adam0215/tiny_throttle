@@ -6,6 +6,10 @@ mod compile;
 mod simplify;
 #[cfg(feature = "studio")]
 pub use compile::compile;
+#[cfg(feature = "native")]
+mod manifest;
+#[cfg(feature = "native")]
+pub use manifest::Manifest;
 
 use std::sync::LazyLock;
 

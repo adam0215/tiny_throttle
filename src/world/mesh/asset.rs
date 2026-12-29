@@ -39,7 +39,28 @@ macro_rules! catalog {
             pub(in crate::world) const $id: usize = Order::$title as usize;
         )*
         pub(in crate::world) const CATALOG: &[&Model] = &[$(&$model,)*];
+        #[cfg(feature = "native")]
+        const PACKS: &[(&str, &[u8])] = &[
+            $((concat!("art/", $pack, ".fmp"), include_bytes!(concat!("../../../art/", $pack, ".fmp"))),)*
+        ];
     };
+}
+
+#[cfg(feature = "native")]
+pub(in crate::world) fn verify(
+    files: &mut frottle_workers::assets::Manifest,
+) -> Result<(), String> {
+    let path = "src/world/scans/distance.bin";
+    files.add(path, super::distance::DATA)?;
+    for (model, &(name, bytes)) in PACKS.iter().enumerate() {
+        files.add(name, bytes)?;
+        let pack = Pack::decode(bytes).map_err(|why| format!("{name}: {why}"))?;
+        let far =
+            super::distance::payload(model).ok_or_else(|| format!("{path}: missing {name}"))?;
+        pack.distance_meshes(far)
+            .map_err(|why| format!("{path} ({name}): {why}"))?;
+    }
+    Ok(())
 }
 
 catalog! {

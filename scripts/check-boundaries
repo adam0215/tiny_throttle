@@ -14,7 +14,7 @@ allowed = {
     "frottle-lab": {"frottle-frame", "frottle-flight", "serde", "serde_json"},
     "frottle-frame": {"glam"},
     "frottle-overlay": {"rune", "rune-kit"},
-    "frottle-workers": {"flate2", "ogg", "opus", "gltf", "kira", "rtrb", "audio_thread_priority", "rapier3d", "rusb", "rusqlite", "serde", "serde_json", "png", "sdl3", "libc", "rayon", "xxhash-rust", "zstd"},
+    "frottle-workers": {"flate2", "ogg", "opus", "gltf", "kira", "rtrb", "audio_thread_priority", "sha2", "rapier3d", "rusb", "rusqlite", "serde", "serde_json", "png", "sdl3", "libc", "rayon", "xxhash-rust", "zstd"},
 }
 
 root = Path(__file__).resolve().parents[1]

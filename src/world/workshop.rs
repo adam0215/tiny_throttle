@@ -144,7 +144,7 @@ impl Workshop {
     pub fn new(device: &Device, queue: &Queue, format: TextureFormat) -> Self {
         let shader = device.create_shader_module(ShaderModuleDescriptor {
             label: Some("Hobby workshop"),
-            source: ShaderSource::Wgsl(include_str!("workshop/bench.wgsl").into()),
+            source: ShaderSource::Wgsl(super::resources::BENCH_SHADER.into()),
         });
         let camera = device.create_buffer(&BufferDescriptor {
             label: Some("Crane"),
@@ -195,14 +195,10 @@ impl Workshop {
                     block: AstcBlock::B8x8,
                     channel: AstcChannel::Unorm,
                 },
-                include_bytes!("workshop/bench.blocks"),
+                super::resources::BENCH,
             )
         } else {
-            (
-                128,
-                TextureFormat::Rgba8Unorm,
-                include_bytes!("workshop/bench.rgba"),
-            )
+            (128, TextureFormat::Rgba8Unorm, super::resources::BENCH_RGBA)
         };
         let materials = device
             .create_texture_with_data(
