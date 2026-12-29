@@ -22,3 +22,6 @@ disallowed-types = [
     "std::fs::File", "std::fs::OpenOptions", "std::process::Command",
     "std::net::TcpStream", "std::net::TcpListener", "std::net::UdpSocket",
 ]
+
+# Floating-point lanes have the same overflow behaviour as scalar f32.
+arithmetic-side-effects-allowed = ["glam::Vec4"]

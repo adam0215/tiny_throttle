@@ -159,6 +159,31 @@ impl Frustum {
 }
 
 impl Screen {
+    #[inline]
+    pub(super) fn all(&self) -> u8 {
+        (1u8 << self.count).wrapping_sub(1)
+    }
+
+    #[inline]
+    pub(super) fn exposed(&self, bounds: &super::packets::Corners, mask: u8, mut live: u32) -> u32 {
+        for shadow in super::selected(&self.masks, mask) {
+            if live == 0 {
+                break;
+            }
+            // Any exposed corner at any face keeps that part in the draw.
+            let mut covered = live;
+            for face in shadow.0 {
+                let nearest = bounds.support(face.n, false);
+                covered &= nearest.cmpgt(glam::Vec4::splat(face.w)).bitmask();
+                if covered == 0 {
+                    break;
+                }
+            }
+            live &= !covered;
+        }
+        live
+    }
+
     // For each mask find a separating plane using the opposite support
     // corner. A straddling cluster still needs individual coverage tests.
     #[inline]

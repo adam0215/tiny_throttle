@@ -57,6 +57,11 @@ with tempfile.TemporaryDirectory() as tmp:
         run("git", "rm", "--cached", "-q", "--", path)
 
     run("scripts/check-boundaries")
+    for kernel in ("frame", "flight"):
+        inject(f"crates/{kernel}/Cargo.toml",
+               """[target.'cfg(windows)'.dependencies]
+glam = '0.32'""",
+               "scripts/check-boundaries", reject="keep kernel math isolated")
     inject("crates/flight/Cargo.toml", "sdl3.workspace = true",
            "scripts/check-boundaries", reject="frottle-flight cannot depend on sdl3")
     inject("crates/studio/Cargo.toml",
@@ -90,6 +95,8 @@ hidden = {{ package = "{codec}", version = "{version}" }}""",
     sleep = """use std::thread::sleep as pause;
 pub fn wait() { pause(core::time::Duration::ZERO); }"""
     lint = ["cargo", "clippy", "--locked", "--lib", "-p"]
+    inject("crates/frame/src/lib.rs", "pub fn overflowing(n: u32) -> u32 { n + 1 }",
+           *lint, "frottle-frame", reject="arithmetic operation")
     inject("crates/workers/src/lib.rs", sleep, *lint, "frottle-workers")
     inject("crates/overlay/src/lib.rs", "extern crate std;\n" + sleep,
            *lint, "frottle-overlay", reject="disallowed method")

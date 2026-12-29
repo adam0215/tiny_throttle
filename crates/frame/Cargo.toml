@@ -7,3 +7,6 @@ publish.workspace = true
 
 [lints]
 workspace = true
+
+[dependencies]
+glam = { version = "0.32", default-features = false, features = ["libm"] }

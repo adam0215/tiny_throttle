@@ -12,7 +12,7 @@ allowed = {
     "tiny_throttle": {"frottle-flight", "frottle-frame", "frottle-overlay", "frottle-workers", "sdl3", "wgpu", "glam", "bytemuck", "send_wrapper", "raw-window-handle", "arrayvec", "serde", "pollster", "fontdue", "rayon"},
     "frottle-flight": {"glam"},
     "frottle-lab": {"frottle-frame", "frottle-flight", "serde", "serde_json"},
-    "frottle-frame": set(),
+    "frottle-frame": {"glam"},
     "frottle-overlay": {"rune", "rune-kit"},
     "frottle-workers": {"flate2", "ogg", "opus", "gltf", "kira", "rapier3d", "rusb", "rusqlite", "serde", "serde_json", "png", "sdl3", "libc", "rayon", "xxhash-rust", "zstd"},
 }
@@ -48,10 +48,10 @@ for pkg in metadata["packages"]:
         target = dep["name"]
         if name == "tiny_throttle" and target == "allocation-counter" and dep["kind"] == "dev":
             continue
-        if name == "frottle-flight" and target == "glam" and (
+        if name in {"frottle-flight", "frottle-frame"} and target == "glam" and (
             dep["req"] != "^0.32" or dep["uses_default_features"] or dep["features"] != ["libm"]
         ):
-            sys.exit(f"{path}: keep flight math isolated with glam 0.32, no defaults and only libm")
+            sys.exit(f"{path}: keep kernel math isolated with glam 0.32, no defaults and only libm")
         if target not in allowed[name]:
             sys.exit(f"{path}: {name} cannot depend on {target}. Allowed: "
                      f"{', '.join(sorted(allowed[name])) or 'core only'}. Pass data across the boundary.")
@@ -65,4 +65,4 @@ tree = subprocess.check_output(
 )
 math = [row for row in tree.splitlines() if row.startswith("glam v0.32.")]
 if not math or any(row.split("|")[1].removesuffix(" (*)") != "libm" for row in math):
-    sys.exit("frottle-flight needs a separate no_std glam 0.32 with libm only. Check cargo tree -e features.")
+    sys.exit("The kernels need a separate no_std glam 0.32 with libm only. Check cargo tree -e features.")

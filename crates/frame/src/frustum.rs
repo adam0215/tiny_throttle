@@ -1,6 +1,7 @@
 //! Conservative Metal clip planes and projected detail selection. No GPU types.
 use super::{Bounds, CapacityExceeded};
 mod occlusion;
+mod packets;
 pub use occlusion::Panel;
 
 // Walk just the planes or blockers that still intersect this cluster.
@@ -179,7 +180,8 @@ impl Frustum {
         source: &[Part<T>],
         storage: &mut [T],
     ) -> Result<[usize; 2], CapacityExceeded> {
-        self.compact(core::iter::once((None, source)), source.len(), storage)
+        let [a, b, _] = self.compact(source, None, storage, 0.)?;
+        Ok([a, b])
     }
 
     /// Build clusters once, after sorting. Never mutate the source between
@@ -190,44 +192,14 @@ impl Frustum {
         clusters: &[Cluster],
         storage: &mut [T],
     ) -> Result<[usize; 2], CapacityExceeded> {
-        let groups = source.chunks(Cluster::WIDTH);
-        if clusters.len() != groups.len() {
-            return Err(CapacityExceeded);
-        }
-        self.compact(clusters.iter().map(Some).zip(groups), source.len(), storage)
-    }
-
-    fn compact<'a, T: Copy + 'a>(
-        &self,
-        source: impl Iterator<Item = (Option<&'a Cluster>, &'a [Part<T>])>,
-        capacity: usize,
-        storage: &mut [T],
-    ) -> Result<[usize; 2], CapacityExceeded> {
-        let output = storage.get_mut(..capacity).ok_or(CapacityExceeded)?;
-        let mut slots = output.iter_mut();
-        let mut near = 0usize;
-        self.visit(source, |item, d| {
-            let slot = if d <= self.zoom_squared * item.detail_m * item.detail_m {
-                near = near.saturating_add(1);
-                slots.next()
-            } else {
-                slots.next_back()
-            };
-            *slot.ok_or(CapacityExceeded)? = item.payload;
-            Ok(())
-        })?;
-        let start = near.saturating_add(slots.len());
-        let far = output.len().saturating_sub(start);
-        if start > near && far > 0 {
-            output.copy_within(start.., near);
-        }
-        Ok([near, far])
+        let [a, b, _] = self.collect_three(source, clusters, storage, 0.)?;
+        Ok([a, b])
     }
 
     /// Partition in one pass into caller-owned storage. Grow the first two
     /// levels from the front and the last from the back. Inserting a near
     /// item displaces at most one middle item. Order within an opaque level
-    /// is unspecified. A zero factor keeps the original two-way fast path.
+    /// is unspecified. A zero factor selects just two levels.
     pub fn collect_three<T: Copy>(
         &self,
         source: &[Part<T>],
@@ -235,27 +207,32 @@ impl Frustum {
         storage: &mut [T],
         factor: f32,
     ) -> Result<[usize; 3], CapacityExceeded> {
-        if factor == 0. {
-            let [a, b] = self.collect_clustered(source, clusters, storage)?;
-            return Ok([a, b, 0]);
-        }
+        self.compact(source, Some(clusters), storage, factor)
+    }
+
+    fn compact<T: Copy>(
+        &self,
+        source: &[Part<T>],
+        clusters: Option<&[Cluster]>,
+        storage: &mut [T],
+        factor: f32,
+    ) -> Result<[usize; 3], CapacityExceeded> {
         let groups = source.chunks(Cluster::WIDTH);
-        if clusters.len() != groups.len() {
+        if clusters.is_some_and(|nodes| nodes.len() != groups.len()) {
             return Err(CapacityExceeded);
         }
         let output = storage.get_mut(..source.len()).ok_or(CapacityExceeded)?;
         let mut near = 0usize;
         let mut front = 0usize;
         let mut tail = output.len();
-        let factor2 = factor * factor;
-        self.visit(clusters.iter().map(Some).zip(groups), |item, d| {
-            let threshold = self.zoom_squared * item.detail_m * item.detail_m;
-            if d > threshold * factor2 {
+        let factor2 = if factor == 0. { 1. } else { factor * factor };
+        let mut keep = |item: &Part<T>, close: bool, far: bool| {
+            if far || (factor == 0. && !close) {
                 tail = tail.saturating_sub(1);
                 *output.get_mut(tail).ok_or(CapacityExceeded)? = item.payload;
             } else {
                 let mut value = item.payload;
-                if d <= threshold {
+                if close {
                     if near != front {
                         core::mem::swap(output.get_mut(near).ok_or(CapacityExceeded)?, &mut value);
                     }
@@ -265,21 +242,11 @@ impl Frustum {
                 front = front.saturating_add(1);
             }
             Ok(())
-        })?;
-        let far = output.len().saturating_sub(tail);
-        if tail > front && far > 0 {
-            output.copy_within(tail.., front);
-        }
-        Ok([near, front.saturating_sub(near), far])
-    }
+        };
 
-    fn visit<'a, T: 'a>(
-        &self,
-        source: impl Iterator<Item = (Option<&'a Cluster>, &'a [Part<T>])>,
-        mut emit: impl FnMut(&Part<T>, f32) -> Result<(), CapacityExceeded>,
-    ) -> Result<(), CapacityExceeded> {
-        for (cluster, parts) in source {
-            let tests = if let Some(node) = cluster {
+        for (i, parts) in groups.enumerate() {
+            let (clip, blockers) = if let Some(nodes) = clusters {
+                let node = nodes.get(i).ok_or(CapacityExceeded)?;
                 if !self.within_range(node) {
                     continue;
                 }
@@ -289,27 +256,51 @@ impl Frustum {
                 let Some(blockers) = self.screen.blockers(node.bounds) else {
                     continue;
                 };
-                Some((clip, blockers))
+                (clip, blockers)
             } else {
-                None
+                (0b11_1111, self.screen.all())
             };
-            let visible = |b: Bounds| match tests {
-                Some((clip, blockers)) => {
-                    selected(&self.planes, clip).all(|&p| inside(p, b.min, b.max))
-                        && !self.screen.hidden_by(b, blockers)
+
+            // Widely scattered groups touch many planes and masks. Most of
+            // their members fail early, at different planes in each lane.
+            let (packets, rest) = if blockers != 0 && clip.count_ones() >= 4 {
+                ([].as_slice(), parts)
+            } else {
+                parts.as_chunks::<4>()
+            };
+            for packet in packets {
+                let (live, close, far) = self.visible_lanes(packet, clip, blockers, factor2);
+                for (lane, item) in packet.iter().enumerate() {
+                    let bit = 1 << lane;
+                    if live & bit != 0 {
+                        keep(item, close & bit != 0, far & bit != 0)?;
+                    }
                 }
-                None => self.intersects(b),
-            };
-            for item in parts {
+            }
+
+            for item in rest {
                 let b = item.bounds;
                 let d = self.distance_squared(b);
-                if d > self.zoom_squared * item.limit_m * item.limit_m || !visible(b) {
+                if d > self.zoom_squared * item.limit_m * item.limit_m
+                    || !selected(&self.planes, clip).all(|&p| inside(p, b.min, b.max))
+                    || self.screen.hidden_by(b, blockers)
+                {
                     continue;
                 }
-                emit(item, d)?;
+                let threshold = self.zoom_squared * item.detail_m * item.detail_m;
+                keep(item, d <= threshold, d > threshold * factor2)?;
             }
         }
-        Ok(())
+
+        let far = output.len().saturating_sub(tail);
+        if tail > front && far > 0 {
+            output.copy_within(tail.., front);
+        }
+        if factor == 0. {
+            Ok([near, far, 0])
+        } else {
+            Ok([near, front.saturating_sub(near), far])
+        }
     }
 }
 
@@ -411,6 +402,42 @@ mod tests {
         assert_eq!(out[0], [3., 1., 0.]);
         assert_eq!(out[1], [6., 4., 0.]);
         Ok(())
+    }
+
+    #[test]
+    fn four_lanes_match_scalar_clipping_masks_and_distance_boundaries() {
+        let mut f = camera();
+        let walls = [-2., -0.5, 0.75, 2.].map(|y| {
+            Panel::new([3., y, 0.], [0.2, 0.5, 0.], [0., 0., 1.]).unwrap_or_else(|| unreachable!())
+        });
+        f.cover(&walls);
+        for full in [false, true] {
+            f.set_full_detail(full);
+            for step in -36i16..=36 {
+                for x in [0.8, 2., 3., 6., 8., 11.2] {
+                    let parts = [-1., -0.01, 0., 0.3].map(|offset| {
+                        let point = [x, f32::from(step) * 0.22 + offset, offset * 1.7];
+                        Part {
+                            bounds: Bounds::around(point, 0.13).unwrap_or_else(|| unreachable!()),
+                            limit_m: 9.,
+                            detail_m: 3.,
+                            payload: (),
+                        }
+                    });
+                    let (live, close, far) = f.visible_lanes(&parts, 63, f.screen.all(), 4.);
+                    for (i, part) in parts.iter().enumerate() {
+                        let bit = 1 << i;
+                        let d = f.distance_squared(part.bounds);
+                        let visible = d <= 81. && f.intersects(part.bounds);
+                        assert_eq!(live & bit != 0, visible);
+                        if visible {
+                            assert_eq!(close & bit != 0, d <= 9.);
+                            assert_eq!(far & bit != 0, d > 36.);
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]
