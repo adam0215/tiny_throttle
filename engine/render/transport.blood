@@ -112,7 +112,7 @@ pub fn Sun.new(mut r: metal.Resources, ctx: metal.Context, p: world.Place, high:
               else { metal.Texture { width: 240, height: 136, depth: 20 } }
     Sun {
         atlas: depth_image(mut r, ctx, 2048 * k)?
-        tiles: depth_image(mut r, ctx, 3 * size)?
+        tiles: depth_image(mut r, ctx, if p == .Bergrummet { 1 } else { 3 * size })?
         tile_size: size
         key: depth_image(mut r, ctx, 1536)?
         silhouette: depth_image(mut r, ctx, 256)?

@@ -234,10 +234,18 @@ inline float4 finish(thread const Maps &maps, Surface s) {
 // A replay camera can sit across the quay. Integrate the same layer as
 // the scenery without sampling the main view's volume in a mirror pass.
 inline float4 aircraft_haze(thread const Maps &maps, float4 color, float3 ray, float d) {
-    auto weight = choose(smoothstep(5., 9., d), 1., maps.flight.shadow_scale.w > 0. || place_id(maps) == 5.);
+    auto weight = choose(smoothstep(5., 9., d), 1., maps.flight.shadow_scale.w > 0.);
     if (maps.flight.immersion.x > 0. || weight == 0.) return color;
     auto amount = weight * room_mist(maps, ray, d);
     return float4(mix(color.rgb, airlight(maps, ray), amount), color.a);
+}
+
+inline float4 aircraft_in_mist(thread const Maps &maps, float2 pixel, float4 color, float3 ray, float d) {
+    if (place_id(maps) == 5.) {
+        auto air = air_at(maps, pixel * maps.flight.atmosphere.xy, d);
+        return float4(color.rgb * air.w + air.rgb, color.a);
+    }
+    return aircraft_haze(maps, color, ray, d);
 }
 
 inline float4 in_flight(thread const Maps &maps, Surface s, bool blended) {
@@ -246,7 +254,7 @@ inline float4 in_flight(thread const Maps &maps, Surface s, bool blended) {
     if (blended && round(s.color.w) == 7.) {
         // Time-averaged coverage of three chords around each annulus.
         auto rotor = float4(display(maps, s.color.rgb * 0.86).rgb, rotor_coverage(maps, length(s.local.xy)));
-        return aircraft_haze(maps, rotor, delta / max(1e-8, d), d);
+        return aircraft_in_mist(maps, s.clip.xy, rotor, delta / max(1e-8, d), d);
     }
     auto m = aircraft_coating(maps, s, false);
     auto n = m.n;
@@ -267,7 +275,7 @@ inline float4 in_flight(thread const Maps &maps, Surface s, bool blended) {
     auto coat = choose(0., 0.74, kind == 1. || clear || prop || optic || smoke || poly);
     auto sun = place_id(maps) == 5. ? 0. : static_shadow(maps, s.point, n, softness(maps));
     auto indirect = bounce(maps, s.point, n) + electric(maps, s.point);
-    if (place_id(maps) == 5.) indirect += tunnel_light(s.point, n);
+    if (place_id(maps) == 5.) indirect += tunnel_light(maps, s.point, n);
     auto rgb = shade(maps, s.point, n, v, linear_rgb(base), rough, metallic, coat,
                      choose(0., 0.65, kind == 9.), indirect, sun);
     if (maps.flight.immersion.x > 0.) {
@@ -278,9 +286,9 @@ inline float4 in_flight(thread const Maps &maps, Surface s, bool blended) {
         auto film = fresnel(dot(v, n), float3(0.12)).x;
         auto glass = float4(rgb + maps.flight.ambient.rgb * float3(0.02, 0.06, 0.13),
                             min(0.85, film + 0.33 * length(rgb)));
-        return aircraft_haze(maps, glass, -v, d);
+        return aircraft_in_mist(maps, s.clip.xy, glass, -v, d);
     }
-    return aircraft_haze(maps, float4(rgb, choose(1., opacity, blended)), -v, d);
+    return aircraft_in_mist(maps, s.clip.xy, float4(rgb, choose(1., opacity, blended)), -v, d);
 }
 
 inline float4 showcase(thread const Maps &maps, Surface s) {

@@ -192,7 +192,8 @@ fragment AircraftPixel tt_shell(
     depth2d<float> atlas [[texture(1)]], texture3d<float> airframes [[texture(3)]],
     texture3d<float> irradiance [[texture(5)]], texture3d<float> bent [[texture(6)]],
     texture2d_array<float> grain_maps [[texture(8)]], texturecube_array<float> local_env [[texture(10)]],
-    texture3d<float> fine_light [[texture(16)]], depth2d<float> detail_shadow [[texture(19)]]) {
+    texture3d<float> air_volume [[texture(15)]], texture3d<float> fine_light [[texture(16)]],
+    depth2d<float> detail_shadow [[texture(19)]]) {
     scene::Maps inputs{uniforms};
     inputs.addresses = addresses;
     inputs.regions = regions;
@@ -203,6 +204,7 @@ fragment AircraftPixel tt_shell(
     inputs.bent = bent;
     inputs.grain_maps = grain_maps;
     inputs.local_env = local_env;
+    inputs.air_volume = air_volume;
     inputs.fine_light = fine_light;
     inputs.detail_shadow = detail_shadow;
     return {scene::shell(inputs, item), coverage};
@@ -215,7 +217,8 @@ fragment AircraftPixel tt_finish(
     depth2d<float> atlas [[texture(1)]], texture3d<float> airframes [[texture(3)]],
     texture3d<float> irradiance [[texture(5)]], texture3d<float> bent [[texture(6)]],
     texture2d_array<float> grain_maps [[texture(8)]], texturecube_array<float> local_env [[texture(10)]],
-    texture3d<float> fine_light [[texture(16)]], depth2d<float> detail_shadow [[texture(19)]]) {
+    texture3d<float> air_volume [[texture(15)]], texture3d<float> fine_light [[texture(16)]],
+    depth2d<float> detail_shadow [[texture(19)]]) {
     scene::Maps inputs{uniforms};
     inputs.addresses = addresses;
     inputs.regions = regions;
@@ -226,6 +229,7 @@ fragment AircraftPixel tt_finish(
     inputs.bent = bent;
     inputs.grain_maps = grain_maps;
     inputs.local_env = local_env;
+    inputs.air_volume = air_volume;
     inputs.fine_light = fine_light;
     inputs.detail_shadow = detail_shadow;
     return {scene::finish(inputs, item), coverage};

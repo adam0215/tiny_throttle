@@ -181,9 +181,72 @@ inline float strip_irradiance(float3 delta, float3 n, float reach) {
     return beam * cosine * fade * smoothstep(-0.4, 0.45, delta.z) / (d2 + 3.);
 }
 
+// The ceiling circuit gives the eye a line out of each chamber. Keep the
+// narrow overhead keys separate from this broad return off damp concrete.
+inline float3 machine_light(float3 p, float3 n) {
+    auto opal = float3(0.58, 0.86, 0.97);
+    auto warm = float3(1., 0.49, 0.165);
+    auto x = abs(p.x);
+    auto light = float3(0.);
+    if (p.y > -28. && x > 40. && x < 64.) {
+        auto d = float3(52. * sign(p.x), -8.5, 6.4) - p;
+        auto pair = strip_irradiance(d, n, 106.) + strip_irradiance(d - float3(0., 9., 0.), n, 106.);
+        light += choose(warm, opal, p.x > 0.) * (26. * pair);
+    }
+    if (x < 26. && p.y > -38.) {
+        auto d = float3(-14.5, -18., 7.85) - p;
+        auto pair = strip_irradiance(d, n, 164.) + strip_irradiance(d - float3(0., 8., 0.), n, 164.);
+        light += opal * (33. * pair);
+    }
+    if (p.y < -22. && p.y > -50. && x < 42.) {
+        auto station = floor((p.x - 4.) / 8.) * 8. + 4.;
+        for (auto i = 0; i < 2; i++) {
+            auto a = station + 8. * float(i);
+            if (abs(a) <= 28.) {
+                light += opal * (47. * strip_irradiance(float3(a, -36., 10.6) - p, n, 247.));
+            }
+        }
+    }
+    if (p.y < -46.) {
+        auto station = floor(p.x / 10.) * 10.;
+        for (auto i = 0; i < 2; i++) {
+            auto a = station + 10. * float(i);
+            if (abs(a) <= 60.) {
+                light += warm * (23. * strip_irradiance(float3(a, -60., 4.9) - p, n, 83.));
+            }
+        }
+        light += warm * (18. * strip_irradiance(float3(64. * sign(p.x), -54., 4.9) - p, n, 70.));
+    }
+    if (x > 28. && p.y < -17. && p.y > -55.) {
+        // A little light from above and a warm bounce back up under the
+        // decks. Fade into the tunnel circuit on both sides of the portals.
+        auto center = float2(x - 52., p.y + 36.);
+        auto edges = abs(center) - float2(16., 11.);
+        auto hall = 1. - smoothstep(0., 7., max(edges.x, edges.y));
+        auto sky = 0.56 + 0.44 * n.z;
+        light += mix(float3(0.085, 0.061, 0.049), float3(0.14, 0.24, 0.30), sky) * hall;
+        if (p.x < 0.) {
+            auto d = float3(-52., -31.6, 4.16) - p;
+            light += warm * (21. * (strip_irradiance(d, n, 61.)
+                + strip_irradiance(d - float3(0., 8.8, 0.), n, 61.)));
+        } else {
+            auto a = float3(47.85, -28.9, 3.71) - p;
+            auto b = float3(51.21, -42.6, 8.01) - p;
+            auto c = float3(51.75, -36., 13.02) - p;
+            light += opal * (18. * (strip_irradiance(a, n, 56.)
+                + strip_irradiance(a + float3(7.39, 0., 0.), n, 56.)));
+            light += warm * (30. * (strip_irradiance(b, n, 120.)
+                + strip_irradiance(b + float3(5.45, 0., 0.), n, 120.)));
+            light += opal * (29. * (strip_irradiance(c, n, 180.)
+                + strip_irradiance(c + float3(6., 0., 0.), n, 180.)));
+        }
+    }
+    return light;
+}
+
 // Keep the spacing and circuit colours in sync with bergrummet_power.
 // Only the two neighbouring fittings in each row can reach a fragment.
-inline float3 tunnel_light(float3 p, float3 n) {
+inline float3 tunnel_light(thread const Maps &maps, float3 p, float3 n) {
     auto cool = float3(0.69, 0.935, 0.97);
     auto warm = float3(1., 0.455, 0.124);
     auto light = float3(0.);
@@ -234,7 +297,8 @@ inline float3 tunnel_light(float3 p, float3 n) {
         if (crosscut != 0.) pair += strip_irradiance(d - float3(0., 8., 0.), n, 64.);
         light += cool * (13. * pair * (1. - smoothstep(3., 5., abs(p.x - crosscut))));
     }
-    return light;
+    if (p.y < 1.) light += machine_light(p, n);
+    return 0.82 * light + work_lighting(maps, p + 0.021 * n, n, false);
 }
 
 } // namespace scene

@@ -107,7 +107,9 @@ inline float4 shadow(thread const Maps &maps, Instance i) {
     if (finish_tag(i) == 29. || (regional_scene(maps) && finish_tag(i) == 15.)) {
         return float4(0., 0., 2., 1.);
     }
-    return maps.flight.light * float4(m * float4(position(i, size), 1.), 1.);
+    auto p = m * float4(position(i, size), 1.);
+    if (place_id(maps) == 5.) return beam_clip(work_light(uint(maps.flight.light[0].x)), p);
+    return maps.flight.light * float4(p, 1.);
 }
 
 // A reduced quad has a single chart for all four vertices. Its descriptor

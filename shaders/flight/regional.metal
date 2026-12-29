@@ -191,10 +191,65 @@ inline Sampled jetty_board(thread const Maps &maps, float2 p, float2 dx, float2 
                    mix(0.69, wood.rough, fade) + 0.08 * seam - 0.18 * fastener, 0.5 - 0.31 * seam};
 }
 
+// In the southern works the old tube rows stop at the thresholds.
+// Select the fittings seen in the reflected ray, not those above the eye.
+// Work lights use the same occlusion as the floor below them.
+inline float3 wet_lens(thread const Maps &maps, uint slot, float3 p, float3 r, float foot) {
+    auto lamp = work_light(slot);
+    auto d = lamp.lens - p;
+    auto t = dot(d, r);
+    auto radius = length(d - t * r);
+    auto blur = min(0.75, foot + 0.005 * t);
+    if (t < 0. || radius > 0.53 + blur) { return float3(0.); }
+    auto disk = 1. - smoothstep(0.35 - blur, 0.53 + blur, radius);
+    auto away = normalize(d);
+    auto light = beam_light(maps, slot, p + float3(0., 0., 0.02), away, false);
+    return light * (2.6 * disk / (1. + 2. * blur));
+}
+
+inline float3 works_glint(thread const Maps &maps, float3 p, float3 r, float foot) {
+    auto x = abs(p.x);
+    auto opal = float3(0.58, 0.86, 0.97);
+    auto warm = float3(1., 0.49, 0.165);
+    auto shaft = p.y < -21. && p.y > -51. && x > 32.;
+    if (shaft) {
+        auto slot = choose(0u, 2u, p.x > 0.);
+        return wet_lens(maps, slot, p, r, foot) + wet_lens(maps, slot + 1u, p, r, foot);
+    }
+
+    auto bypass = p.y <= -51.;
+    auto main = x > 32.;
+    auto spur = !main && p.y > -32.;
+    auto height = choose(choose(10.6, 7.85, spur), 6.4, main);
+    auto path = choose(height, 4.9, bypass) / max(0.03, r.z);
+    auto hit = p.xy + r.xy * path;
+    auto lamp = float2(clamp(floor(hit.x / 8.) * 8. + 4., -28., 28.), -36.);
+    if (bypass) {
+        lamp = float2(clamp(round(hit.x / 10.) * 10., -60., 60.), -60.);
+        if (hit.y > -57.) { lamp = float2(64. * sign(p.x), -54.); }
+    } else if (main) {
+        lamp = float2(sign(p.x) * 52., choose(-17.5, -8.5, hit.y > -13.));
+    } else if (spur) {
+        lamp = float2(-14.5, choose(-26., -18., hit.y > -22.));
+    }
+    auto tubes = main && !bypass;
+    auto span = choose(float2(0.74, 0.226), float2(1.18, 0.13), tubes);
+    auto distance = length(max(abs(hit - lamp) - span, float2(0.)));
+    auto blur = clamp(0.005 * path + foot, 0.015, 0.42);
+    auto lamp_color = choose(opal, warm, bypass || (main && p.x < 0.));
+    return lamp_color * (2.8 * (1. - smoothstep(0., 0.072 + blur, distance)) / (1. + 5. * blur));
+}
+
 // The ceiling tubes are thinner than a texel in most reflection probes.
 // Project the mirrored ray to the nearest pair in this room and filter its
 // two 90 mm strips over the footprint. The probe supplies the room itself.
 inline float3 tunnel_mirror(thread const Maps &maps, float3 p, float3 r, float rough, float foot) {
+    if (p.y < -13. || (p.y < -4.5 && abs(p.x) > 20.)) {
+        auto room = radiance(maps, p, r, rough) + works_glint(maps, p, r, foot);
+        auto path = min(28., 9. / max(0.03, r.z));
+        auto reflected = mix(room, airlight(maps, r), room_mist(maps, r, path));
+        return airframe_reflection(maps, p, r, rough, reflected);
+    }
     auto hall = abs(p.x) < 20. && p.y < 13.;
     auto side = p.y > 21.;
     auto crosscut = !hall && !side && p.y > 4.5;
@@ -792,6 +847,12 @@ inline float4 regional(thread const Maps &maps, Surface s, float3 face, uint id,
             // primer visible on newer boxes before oxide takes over.
             auto intact = choose(0., (0.27 + 0.49 * (1. - age)) * (1. - scuff), container);
             auto breakage = scratch + 0.48 * scuff + 0.28 * scale_rust + 0.22 * field.y + 0.32 * run - intact;
+            // Most buried steel keeps its enamel. Rust collects along wet
+            // seams and the bottom edge before it reaches the broad faces.
+            if (place_id(maps) == 5.) {
+                auto dry = smoothstep(0.06, 0.72, bottom) * (1. - 0.63 * scuff);
+                breakage -= 0.06 + dry * (0.12 + 0.14 * patina);
+            }
             auto flakes = 0.;
             auto score = 0.;
             if (micro > 0.) {
@@ -1104,6 +1165,10 @@ inline float4 regional(thread const Maps &maps, Surface s, float3 face, uint id,
     rough = clamp(mix(rough - 0.14 * damp, 0.096, wet) + 0.24 * curvature, 0.078, 0.98);
     auto variance = distant * smoothstep(0.405, 0.596, rough) * (1. - saturate(metalness * 8.));
     rough += max(0., 0.74 - rough) * variance;
+    if (place_id(maps) == 5. && (steel || id == 4u)) {
+        auto gray = dot(tint, float3(0.26, 0.63, 0.11));
+        tint = mix(tint, float3(gray), choose(0.14, 0.20, steel));
+    }
     auto base = pigment(clamp(tint, float3(0.), float3(1.))) * (1. - damp * 0.27) * (1. - wet * 0.24);
     auto gi = float3(0.48, 0.56, 0.70) + 0.23 * face.z;
     auto access = 1.;
@@ -1155,7 +1220,7 @@ inline float4 regional(thread const Maps &maps, Surface s, float3 face, uint id,
     }
     if (!sample_mode) {
         gi += electric(maps, p + face * 0.16);
-        if (place_id(maps) == 5.) gi += tunnel_light(p, n) * access * (0.25 + 0.75 * a.ao);
+        if (place_id(maps) == 5.) gi += tunnel_light(maps, p, n) * access * (0.25 + 0.75 * a.ao);
     }
     if (choices(maps).y != 0u && choices(maps).y != 7u) {
         return inspect_surface(maps, p, base, n, rough, gi, sun, reduced_profile(s));

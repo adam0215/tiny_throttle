@@ -36,6 +36,37 @@ inline float4 sun_path(thread const Maps &maps, float3 ray, float2 interval) {
     return result;
 }
 
+// Integrate only as far as each surface. Store the running sum, so a
+// camera can slip behind a beam without a screen-space halo following it.
+// Midpoints stay locked to the ray as the drone banks and when replay stops.
+inline void air_column(thread const Maps &maps, uint2 pixel, uint layers, float3 ray) {
+    auto extinction = 0.012 + maps.flight.shadow_scale.w;
+    auto scatter = 0.0085 + 0.31 * maps.flight.shadow_scale.w;
+    auto haze = airlight(maps, ray);
+    auto paths = float3(0.);
+    auto start = 0.;
+    for (auto i = 0u; i < layers; i++) {
+        auto d = (exp2(float(i) / maps.flight.atmosphere.w) - 1.) / maps.flight.atmosphere.z;
+        auto end = min(90., d);
+        auto span = end - start;
+        if (span > 0.) {
+            auto count = min(8u, uint(ceil(span * 0.93)));
+            auto step = span / float(count);
+            for (auto j = 0u; j < count; j++) {
+                auto t = start + step * (float(j) + 0.5);
+                auto p = maps.flight.eye_showcase.xyz + t * ray;
+                auto lit = work_lighting(maps, p, ray, true);
+                auto fade = 1. - smoothstep(59., 90., t);
+                paths += lit * (step * scatter * fade * exp(-extinction * t));
+            }
+        }
+        auto through = exp(-extinction * d);
+        auto air = float4(haze * (1. - through) + paths, through);
+        maps.integral.write(air, uint3(pixel, i));
+        start = end;
+    }
+}
+
 // Air is smooth across the screen. Integrate once per view ray and store
 // premultiplied in-scattering and transmittance in a logarithmic depth grid.
 // Every surface samples at its own depth, even along a thin antenna.
@@ -46,6 +77,10 @@ inline void shaft_field(thread const Maps &maps, uint3 id) {
     }
     auto ndc = (float2(id.xy) + 0.5) / float2(size.xy) * float2(2., -2.) + float2(-1., 1.);
     auto ray = normalize((maps.flight.rays * float4(ndc, 0.5, 1.)).xyz);
+    if (place_id(maps) == 5.) {
+        air_column(maps, id.xy, size.z, ray);
+        return;
+    }
     auto haze = airlight(maps, ray);
     auto span = ray_interval(maps, ray);
     auto thickness = maps.flight.dust.w * maps.flight.air.x * maps.flight.volume.w;

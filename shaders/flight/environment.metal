@@ -16,7 +16,7 @@ inline float3 capture_diffuse(thread const Maps &maps, float3 p, float3 n, float
         bounce_light = room_light(maps, p, n, bounce_light).rgb;
     }
     auto indirect = bounce_light + electric(maps, p + choose(0.16, 0.07, indoor) * n);
-    if (place_id(maps) == 5.) indirect += tunnel_light(p, n);
+    if (place_id(maps) == 5.) indirect += tunnel_light(maps, p, n);
     auto radiance_rgb = swatch * (indirect + maps.flight.key.rgb * (sunlight * 1.72));
     if (indoor) {
         radiance_rgb *= garden_exposure(maps, p);

@@ -82,8 +82,8 @@ priv fn flight_source(fixed: Option<(world.Place, Options)>) -> std.bytes.Bytes 
     text.push_bytes(surfaces.shader_layers())
     text.push_bytes(spectrum())
     text.push_bytes("}\n")
-    let flight_files: [str; 26] = [
-        "forward", "blueprint", "lighting", "transport", "atmosphere", "environment",
+    let flight_files: [str; 27] = [
+        "forward", "worklights", "blueprint", "lighting", "transport", "atmosphere", "environment",
         "craft", "materials", "terrain", "interior", "penumbra", "stock", "paving",
         "regional", "airflow", "foliage", "meadow", "spray", "drift", "water", "runup",
         "haze", "decals", "spectrum", "passes", "finishes",

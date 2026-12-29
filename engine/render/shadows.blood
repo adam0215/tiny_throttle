@@ -94,6 +94,25 @@ priv fn shadow_maps(cmd: metal.Id, stages: Stages, depth: metal.Id, map: Map, su
     let global = metal.Pass { depth: .Some(sun.atlas), far: 1.0, save_depth: true }
     let full = global.begin(cmd)
     shadow_setup(full.id, depth)
+    if map.place == .Bergrummet {
+        // With no sun underground the global atlas holds four rows of
+        // four perspective views. The shadow vertex stage reads the slot
+        // in place of the first word of the sun matrix.
+        let data = u.values
+        let tile: u64 = if high { 1024 } else { 512 }
+        for slot in 0..16 {
+            data[48] = slot.to_f32()
+            let x = (slot % 4) * tile
+            let y = (slot / 4) * tile
+            metal.Metal.viewport(full.id, metal.Viewport {
+                x: x.to_f64(), y: y.to_f64(), width: tile.to_f64(), height: tile.to_f64()
+            })
+            metal.Metal.scissor(full.id, metal.Rect { x, y, width: tile, height: tile })
+            shadow_view(full.id, stages, map, data, .Sun)
+        }
+        full.end()
+        return [0; 256]
+    }
     shadow_view(full.id, stages, map, u.values, if high { .Sun } else { .Coarse })
     full.end()
 
