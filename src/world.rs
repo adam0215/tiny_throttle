@@ -31,10 +31,14 @@ mod spray;
 mod surfaces;
 mod terrain;
 mod water;
+#[cfg(any(test, feature = "native"))]
+pub use water::alignment::check_alignment;
 mod workshop;
 pub use settings::{BakeStats, StudioSettings};
 pub use workshop::{Camera as BenchCamera, Workshop};
 mod blueprint;
+#[cfg(feature = "native")]
+pub use blueprint::inspection::capture_lab;
 mod mesh;
 
 use bytemuck::{Pod, Zeroable};
@@ -628,9 +632,16 @@ impl World {
             })
     }
 
-    pub fn set_studio(&mut self, settings: StudioSettings) {
+    /// Studio adjusts material and light uniforms in place. A clock change
+    /// also needs a lamp table and refreshed maps. Reject it without applying
+    /// partial settings and let the caller use set_time.
+    pub fn set_studio(&mut self, settings: StudioSettings) -> bool {
+        if settings.time != self.settings.time {
+            return false;
+        }
         self.settings = settings;
         self.lighting.tune(settings);
+        true
     }
 
     pub fn time(&self) -> Option<TimeOfDay> {
@@ -870,34 +881,7 @@ fn material_shaders_validate_for_flight_and_studio() -> Result<(), String> {
 #[test]
 #[ignore = "requires a Metal device"]
 fn render_offscreen() -> Result<(), Box<dyn std::error::Error>> {
-    use glam::camera::rh::view;
-    let instance = wgpu::Instance::default();
-    let adapter = pollster::block_on(instance.request_adapter(&Default::default()))?;
-    let (device, queue) = pollster::block_on(adapter.request_device(&Default::default()))?;
-    let format = wgpu::TextureFormat::Bgra8UnormSrgb;
-    let mut world = World::new(&device, &queue, format, 320, 240);
-    world.resize(&device, 640, 360);
-    let output = crate::readback::target(&device, format, [640, 360]);
-    let target = output.create_view(&Default::default());
-    let mut encoder = device.create_command_encoder(&Default::default());
-    let eye = Vec3::new(-1.5, 0., 1.4);
-    let camera = View {
-        showcase: false,
-        fpv: false,
-        vp: View::projection(1.2, 640. / 360.) * view::look_to_mat4(eye, Vec3::X, Vec3::Z),
-        eye,
-        body: Mat4::from_translation(Vec3::Z),
-        time: 1.,
-        rpm: [8500.; 4],
-        drone: Default::default(),
-        airflow: [0.; 3],
-        wind: [0.; 2],
-        phase: None,
-        splash: None,
-    };
-    world.draw(&queue, &mut encoder, &target, &camera);
-    queue.submit([encoder.finish()]);
-    Ok(())
+    crate::readback::gpu_test()
 }
 
 #[cfg(test)]

@@ -83,7 +83,7 @@ impl Film {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "native"))]
     pub(super) fn heights(&self) -> &[f32] {
         &self.marks
     }

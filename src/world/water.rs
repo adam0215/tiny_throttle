@@ -442,8 +442,8 @@ pub(super) fn waves() -> Vec<u8> {
     result
 }
 
-#[cfg(test)]
-mod alignment;
+#[cfg(any(test, feature = "native"))]
+pub(super) mod alignment;
 mod buoyancy;
 mod crest;
 mod film;

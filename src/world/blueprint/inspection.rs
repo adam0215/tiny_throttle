@@ -2,15 +2,20 @@
 use crate::world::{StudioSettings, View, World};
 use glam::{Mat4, Vec3, camera::rh::view};
 
-#[test]
-#[ignore = "requires Metal and writes reference frames in target/"]
-fn capture_lab() -> Result<(), Box<dyn std::error::Error>> {
+#[cfg_attr(
+    test,
+    test,
+    ignore = "requires Metal and writes reference frames in target/"
+)]
+pub fn capture_lab() -> Result<(), Box<dyn std::error::Error>> {
     let instance = wgpu::Instance::default();
     let adapter = pollster::block_on(instance.request_adapter(&Default::default()))?;
     let (device, queue) = pollster::block_on(adapter.request_device(&Default::default()))?;
     let format = wgpu::TextureFormat::Rgba8UnormSrgb;
     let (width, height) = (1600, 900);
     let mut world = World::new(&device, &queue, format, width, height);
+    crate::readback::check_resize(&mut world, &instance, &device, &queue, format)?;
+    world.resize(&device, width, height);
     let texture = crate::readback::target(&device, format, [width, height]);
     let target = texture.create_view(&Default::default());
     for (name, position, aim, vfov) in [
@@ -54,11 +59,23 @@ fn capture_lab() -> Result<(), Box<dyn std::error::Error>> {
                 .map(|(a, b)| a.abs_diff(b))
                 .max()
                 .unwrap_or_default();
-            assert!((1..=12).contains(&peak), "runway light A/B peak {peak}/255");
+            crate::readback::verify(
+                (1..=12).contains(&peak),
+                format!("runway light A/B peak {peak}/255"),
+            )?;
             world.set_studio(defaults);
-            assert!(render(&world)? == image, "a still camera must not shimmer");
+            crate::readback::verify(
+                render(&world)? == image,
+                "The original runway light did not return",
+            )?;
+            eprintln!("Blueprint · runway light difference {peak}/255 · restored all bytes");
         }
-        frottle_workers::write_capture(&format!("target/lab-{name}.png"), width, height, &image)?;
+        crate::readback::check_image(&format!("target/lab-{name}.png"), width, height, &image)?;
     }
-    Ok(())
+    let night = crate::world::TimeOfDay::new(0.).ok_or("invalid hour")?;
+    let accepted = world.set_studio(StudioSettings::default().at_time(night));
+    crate::readback::verify(
+        !accepted && world.time().is_none(),
+        "A manual bake accepted clock-only settings",
+    )
 }

@@ -3,21 +3,7 @@
 use super::{Error, FORMAT, HEIGHT, Place, Renderer, WIDTH, locations, target};
 use tiny_throttle::world::Shot;
 
-const SURVEY: [Place; 4] = [
-    Place::Skaret,
-    Place::Varvet,
-    Place::Appelbacken,
-    Place::Koket,
-];
-
-pub(crate) fn run() -> Result<(), Error> {
-    let args: Vec<_> = std::env::args().skip(2).collect();
-    let [mode, rest @ ..] = args.as_slice() else {
-        return Err("Use --check-views maps [WORLD [CAMERA]]".into());
-    };
-    if mode != "maps" || rest.len() > 2 {
-        return Err("Use --check-views maps [WORLD [CAMERA]]".into());
-    }
+pub(super) fn run(place: Place, requested: Option<&str>) -> Result<(), Error> {
     let images = std::env::var("TT_CHECK_IMAGES").as_deref() != Ok("0");
     let repeats = std::env::var("TT_MAP_REPEATS")
         .ok()
@@ -25,15 +11,7 @@ pub(crate) fn run() -> Result<(), Error> {
     if !(1..=120).contains(&repeats) {
         return Err("TT_MAP_REPEATS must be between 1 and 120".into());
     }
-    if let Some(name) = rest.first() {
-        let place = Place::named(name).ok_or_else(|| format!("Unknown world {name:?}"))?;
-        check(place, rest.get(1).map(String::as_str), images, repeats)
-    } else {
-        for place in SURVEY {
-            check(place, None, images, repeats)?;
-        }
-        Ok(())
-    }
+    check(place, requested, images, repeats)
 }
 
 fn cameras(place: Place, requested: Option<&str>) -> Result<Vec<Shot>, Error> {
@@ -191,7 +169,7 @@ mod tests {
     #[test]
     #[ignore = "requires Metal"]
     fn early_maps_match_a_single_submission() -> Result<(), Error> {
-        for place in SURVEY {
+        for place in Place::ALL.into_iter().filter(|p| *p != Place::Blueprint) {
             check(place, None, true, 1)?;
         }
         Ok(())

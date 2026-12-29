@@ -41,9 +41,11 @@ varvet, appelbacken, skaret or koket to select a rehearsal location.
 
   --smoke                        Check flight, input and visibility
   --check-assets                 Validate embedded resources and print SHA-256 hashes
+  --gpu-test                     Compile the shaders and verify MSAA after resizing
   --window-test                  Fly 180 frames with temporary settings
   --audio-test [SECONDS]         Measure the audio queue with silent output
-  --check-views maps [WORLD [SHOT]]
+  --check-views [all|reflection|wake|maps|daylight|hud|switch|alignment|lab] [WORLD]
+  --check-views maps WORLD SHOT
   --gallery [SHOT,...]            Render named cameras
   --stability [SHOT]             Check subpixel shifts, yaw and roll
   --sequence [TRACK]             Render a camera track
@@ -68,7 +70,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some("--check-assets") => return world::inventory()?.print().map_err(Into::into),
         Some("--listen") => return rehearsal::listen::run(),
         Some("--audio-test") => return rehearsal::audio_test(),
-        Some("--check-views") => return rehearsal::maps::run(),
+        Some("--check-views") => return rehearsal::checks::run(),
         Some("--gallery") => return rehearsal::locations::gallery(),
         Some("--stability") => return rehearsal::stability::run(),
         Some("--sequence") => return rehearsal::stability::sequence::run(),
@@ -80,6 +82,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some("--bench") => return rehearsal::run(true),
         Some("--profile") => return rehearsal::profile::run(),
         Some("--profile-water") => return rehearsal::profile::water::run(),
+        Some("--gpu-test") => return tiny_throttle::readback::gpu_test(),
         Some("--window-test") => return host::play(true),
         None => return host::play(false),
         Some(arg) => {

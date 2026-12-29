@@ -1,6 +1,7 @@
 //! Reconstruct real shore samples on Metal. Use one R32 pixel per component
 //! so neither colour conversion nor 8-bit encoding can hide a slope error.
 use super::{group, pipeline, texture, upload, wake::Wake};
+use crate::readback::verify;
 use crate::world::{EMBEDDED, Place, TestSite, Uniforms, World, environment};
 use crate::world::{
     View,
@@ -154,6 +155,10 @@ fn live_wake(scene: &TestSite, map: &TextureView, queue: &Queue, frame: &mut Uni
 #[test]
 #[ignore = "requires Metal"]
 fn near_water_matches_flight_height_and_normal() -> Result<(), Box<dyn std::error::Error>> {
+    check_alignment(None)
+}
+
+pub fn check_alignment(only: Option<Place>) -> Result<(), Box<dyn std::error::Error>> {
     let instance = Instance::default();
     let adapter = pollster::block_on(instance.request_adapter(&Default::default()))?;
     let (device, queue) = pollster::block_on(adapter.request_device(&Default::default()))?;
@@ -169,7 +174,10 @@ fn near_water_matches_flight_height_and_normal() -> Result<(), Box<dyn std::erro
         TextureUsages::COPY_SRC,
     );
     let mut worst = 0_f32;
-    for place in Place::ALL.into_iter().filter(|p| p.water().is_some()) {
+    for place in Place::ALL
+        .into_iter()
+        .filter(|p| p.has_water() && only.is_none_or(|place| place == *p))
+    {
         let scene = TestSite::for_place(place);
         let water = scene.course().water.ok_or("missing water")?;
         let mut frame = Uniforms::zeroed();
@@ -224,13 +232,14 @@ fn near_water_matches_flight_height_and_normal() -> Result<(), Box<dyn std::erro
         let count = SIDE as usize * 8 * 4;
         let (data, stripe) = data.split_at(data.len() - count);
         if traffic {
-            assert!(
+            verify(
                 stripe
                     .as_chunks::<4>()
                     .0
                     .iter()
-                    .all(|v| f32::from_ne_bytes(*v) > 0.999)
-            );
+                    .all(|v| f32::from_ne_bytes(*v) > 0.999),
+                "Moving hull mask no longer covers its receiver",
+            )?;
         }
         let (data, samples) = data.split_at(data.len() - count * 9);
         let (marks, travel) = samples.split_at(count);
@@ -248,31 +257,40 @@ fn near_water_matches_flight_height_and_normal() -> Result<(), Box<dyn std::erro
                 let expected =
                     0.25 * (sample(i)? + sample(i + x)? + sample(i + y)? + sample(i + x + y)?);
                 let error = (f32::from_ne_bytes(*bytes) - expected).abs();
-                assert!(error.is_finite());
+                verify(error.is_finite(), "Non-finite travelling wave error")?;
                 excursion = excursion.max(expected.abs());
                 travel_error = travel_error.max(error);
             }
         }
         if place == Place::Skaret {
             eprintln!("peak foam travel {excursion} m, max interpolation error {travel_error} m");
-            assert!(excursion > 0.002);
+            verify(excursion > 0.002, "Missing coastal excursion")?;
         }
-        assert!(travel_error < 0.00015);
+        verify(
+            travel_error < 0.00015,
+            format!("Travelling wave differs from flight by {travel_error}"),
+        )?;
         let mut wet = 0;
         let mut film_error = 0_f32;
-        assert_eq!(marks.len(), 4 * wake.marks().len());
+        verify(
+            marks.len() == 4 * wake.marks().len(),
+            "Wet surface mask has the wrong length",
+        )?;
         for (bytes, &height) in marks.as_chunks::<4>().0.iter().zip(wake.marks()) {
             let actual = f32::from_ne_bytes(*bytes);
             let error = (actual - height).abs();
-            assert!(error.is_finite());
+            verify(error.is_finite(), "Non-finite film depth")?;
             film_error = film_error.max(error);
             wet += usize::from(height > -0.25);
         }
         if place == Place::Skaret {
             eprintln!("{wet} retained marks, max elevation error {film_error} m");
-            assert!(wet > 0);
+            verify(wet > 0, "No wet cells under the wake")?;
         }
-        assert!(film_error < 0.0011);
+        verify(
+            film_error < 0.0011,
+            format!("Water film error {film_error} exceeds tolerance"),
+        )?;
         let mut peak = [0_f32; 8];
         let mut transient = [0_f32; 8];
         let mut signal = 0_f32;
@@ -288,7 +306,7 @@ fn near_water_matches_flight_height_and_normal() -> Result<(), Box<dyn std::erro
                     .zip(expect.into_iter().zip(&mut transient))
                 {
                     let actual = f32::from_ne_bytes(*bytes);
-                    assert!(actual.is_finite());
+                    verify(actual.is_finite(), "Non-finite water height or normal")?;
                     *limit = limit.max((actual - value).abs());
                     signal = signal.max(value.abs());
                 }
@@ -341,23 +359,29 @@ fn near_water_matches_flight_height_and_normal() -> Result<(), Box<dyn std::erro
                 record.as_chunks::<4>().0.iter().zip(values).zip(&mut peak)
             {
                 let error = (f32::from_ne_bytes(*bytes) - reference).abs();
-                assert!(error.is_finite());
+                verify(error.is_finite(), "Non-finite wake error")?;
                 *limit = limit.max(error);
                 worst = worst.max(error);
             }
         }
         if place == Place::Skaret {
             eprintln!("wake dx,dy,height,air at nodes and cell centres {transient:?}");
-            assert!(signal > 0.02);
+            verify(signal > 0.02, "Missing wake signal")?;
         }
         for (error, limit) in transient
             .into_iter()
             .zip([0.003, 0.003, 0.00035, 0.003].into_iter().cycle())
         {
-            assert!(error < limit, "{error} >= {limit}");
+            verify(
+                error < limit,
+                format!("Wake error {error} exceeds tolerance {limit}"),
+            )?;
         }
         eprintln!("{place:?} maximum errors dx, dy, height, marks, crest/rise, film/lift {peak:?}");
     }
-    assert!(worst < 0.00015);
+    verify(
+        worst < 0.00015,
+        format!("Maximum water error {worst} exceeds tolerance"),
+    )?;
     Ok(())
 }

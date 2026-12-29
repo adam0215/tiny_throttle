@@ -19,8 +19,8 @@ mod library;
 use library::MODULES;
 #[path = "editor.rs"]
 pub mod editor;
-#[cfg(all(test, feature = "native"))]
-mod inspection;
+#[cfg(feature = "native")]
+pub(super) mod inspection;
 mod structure;
 use super::mesh::Batch;
 use frottle_flight::Obstacle;

@@ -594,6 +594,10 @@ impl Place {
         matches!(self, Self::Varvet | Self::Skaret)
     }
 
+    pub fn has_water(self) -> bool {
+        self.water().is_some()
+    }
+
     pub(in crate::world) fn water(self) -> Option<crate::world::water::Settings> {
         use crate::world::water::Settings;
         match self {

@@ -3,6 +3,7 @@
 use super::{Error, FORMAT, HEIGHT, Place, Renderer, WIDTH, locations, target};
 use frottle_flight::Drone;
 use glam::{Mat4, Vec3};
+use tiny_throttle::readback::{check_image, verify};
 use tiny_throttle::world::{View, World, passes};
 
 fn check(place: Place, shots: &[(View, Vec3, &str)]) -> Result<(), Error> {
@@ -22,11 +23,11 @@ fn check(place: Place, shots: &[(View, Vec3, &str)]) -> Result<(), Error> {
         let full = render(&world, camera)?;
         let ndc = camera.vp.project_point3(*image);
         let path = format!("target/{}-reflection-{name}.png", place.slug());
-        frottle_workers::write_capture(&path, WIDTH, HEIGHT, &full)?;
+        check_image(&path, WIDTH, HEIGHT, &full)?;
         world.set_profile_mask(passes::FULL | passes::OMIT_AIRFRAME_REFLECTION);
         let bare = render(&world, camera)?;
         let control = format!("target/{}-reflection-{name}-control.png", place.slug());
-        frottle_workers::write_capture(&control, WIDTH, HEIGHT, &bare)?;
+        check_image(&control, WIDTH, HEIGHT, &bare)?;
         let mut changed = 0;
         let pixels = full.as_chunks::<4>().0.iter().zip(bare.as_chunks::<4>().0);
         for (index, (a, b)) in (0u32..).zip(pixels) {
@@ -40,13 +41,12 @@ fn check(place: Place, shots: &[(View, Vec3, &str)]) -> Result<(), Error> {
             }
         }
         eprintln!("{name} · {changed} reflected pixels at {ndc:?}");
-        assert!(changed > 500, "aircraft missing from {path}");
+        verify(changed > 500, format!("Aircraft missing from {path}"))?;
     }
     Ok(())
 }
 
-#[test]
-#[ignore = "requires Metal"]
+#[cfg_attr(test, test, ignore = "requires Metal")]
 fn reflected_airframe_moves_below_the_waterline() -> Result<(), Error> {
     let shots = [(-0.25, 0., "idle"), (0.25, 22_000., "hover")].map(|(shift, speed, name)| {
         let mut camera = locations::camera(
@@ -61,8 +61,7 @@ fn reflected_airframe_moves_below_the_waterline() -> Result<(), Error> {
     check(Place::Skaret, &shots)
 }
 
-#[test]
-#[ignore = "requires Metal"]
+#[cfg_attr(test, test, ignore = "requires Metal")]
 fn the_shaded_stream_bank_does_not_reflect_a_strip_of_sky() -> Result<(), Error> {
     let instance = wgpu::Instance::default();
     let adapter = pollster::block_on(instance.request_adapter(&Default::default()))?;
@@ -100,12 +99,11 @@ fn the_shaded_stream_bank_does_not_reflect_a_strip_of_sky() -> Result<(), Error>
     }
     let area = rows.len() * columns.len();
     eprintln!("Eastern bank · {sky} of {area} pixels");
-    assert!(sky * 400 < area, "sky visible under the river bank");
+    verify(sky * 400 < area, "Sky visible under the river bank")?;
     Ok(())
 }
 
-#[test]
-#[ignore = "requires Metal"]
+#[cfg_attr(test, test, ignore = "requires Metal")]
 fn reflected_airframe_survives_the_stream_current_and_prop_wash() -> Result<(), Error> {
     let path = tiny_throttle::world::orchard_line("willows").ok_or("Missing stream pass")?;
     let shots = [(-25., "south"), (42., "north")].map(|(y, name)| {
@@ -124,8 +122,7 @@ fn reflected_airframe_survives_the_stream_current_and_prop_wash() -> Result<(), 
     check(Place::Appelbacken, &shots)
 }
 
-#[test]
-#[ignore = "requires Metal"]
+#[cfg_attr(test, test, ignore = "requires Metal")]
 fn reflected_airframe_uses_the_quay_height_above_the_harbour() -> Result<(), Error> {
     // Both planes share the same atlas. A 7 m error puts the aircraft
     // completely outside these puddles even while the sky is correct.
@@ -150,8 +147,7 @@ fn reflected_airframe_uses_the_quay_height_above_the_harbour() -> Result<(), Err
     check(Place::Varvet, &shots)
 }
 
-#[test]
-#[ignore = "requires Metal"]
+#[cfg_attr(test, test, ignore = "requires Metal")]
 fn reflected_airframe_survives_the_clear_runway_coat() -> Result<(), Error> {
     let at = Vec3::new(2.477, 1.131, 0.161);
     let image = at.with_z(-at.z);
@@ -161,8 +157,7 @@ fn reflected_airframe_survives_the_clear_runway_coat() -> Result<(), Error> {
     check(Place::Blueprint, &[(camera, image, "apron")])
 }
 
-#[test]
-#[ignore = "requires Metal"]
+#[cfg_attr(test, test, ignore = "requires Metal")]
 fn reflected_airframe_crosses_the_polished_stone_on_the_island() -> Result<(), Error> {
     let at = Vec3::new(1.588, -0.17, 0.975);
     let image = at.with_z(2. * 0.925 - at.z);
@@ -176,8 +171,7 @@ fn reflected_airframe_crosses_the_polished_stone_on_the_island() -> Result<(), E
     check(Place::Koket, &[(camera, image, "stone")])
 }
 
-#[test]
-#[ignore = "requires Metal"]
+#[cfg_attr(test, test, ignore = "requires Metal")]
 fn reflected_airframe_is_visible_from_the_front_camera_in_the_oven_door() -> Result<(), Error> {
     let shots = [Drone::Whoop, Drone::Scout].map(|drone| {
         let at = Vec3::new(0.595, 2.47, 0.95);
@@ -191,4 +185,20 @@ fn reflected_airframe_is_visible_from_the_front_camera_in_the_oven_door() -> Res
         (camera, image, drone.id())
     });
     check(Place::Koket, &shots)
+}
+
+pub(super) fn run(place: Place) -> Result<(), Error> {
+    match place {
+        Place::Skaret => reflected_airframe_moves_below_the_waterline(),
+        Place::Varvet => reflected_airframe_uses_the_quay_height_above_the_harbour(),
+        Place::Blueprint => reflected_airframe_survives_the_clear_runway_coat(),
+        Place::Appelbacken => {
+            reflected_airframe_survives_the_stream_current_and_prop_wash()?;
+            the_shaded_stream_bank_does_not_reflect_a_strip_of_sky()
+        }
+        Place::Koket => {
+            reflected_airframe_crosses_the_polished_stone_on_the_island()?;
+            reflected_airframe_is_visible_from_the_front_camera_in_the_oven_door()
+        }
+    }
 }

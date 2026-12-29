@@ -88,17 +88,17 @@ impl Wake {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "native"))]
     pub(super) fn survey(&self) -> &Grid {
         &self.grid
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "native"))]
     pub(super) fn marks(&self) -> &[f32] {
         self.surface.film.heights()
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "native"))]
     pub(super) fn foam_offsets(&self) -> &[material::Map; 2] {
         self.surface.film.foam.offsets()
     }

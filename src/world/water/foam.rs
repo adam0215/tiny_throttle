@@ -149,7 +149,7 @@ impl Coordinates {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "native"))]
     pub(super) fn offsets(&self) -> &[Map; 2] {
         &self.0
     }
