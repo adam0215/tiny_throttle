@@ -188,10 +188,9 @@ fn interior(s:Surface,face:vec3f,id:u32,deck:bool)->vec4f {
 
     if deck || (id==13u && face.z>0.999 && s.size.x>=9. && abs(p.z)<0.001) {
         let oak=parquet(p.xy,px.xy,py.xy);
-        let wash=downwash(p);
-        tint*=1.+oak.w*vec3f(0.96,1.09,1.22)-0.051*wash;
+        tint*=1.+oak.w*vec3f(0.96,1.09,1.22);
         n=normalize(face+vec3f(oak.xy,0.));
-        rough=oak.z-0.097*wash;
+        rough=oak.z;
         coat=0.065;
     }else if id==13u || id==22u {
         // Follow a log through all six cut faces of a rail. Veneer adds
@@ -265,7 +264,6 @@ fn interior(s:Surface,face:vec3f,id:u32,deck:bool)->vec4f {
         tint*=1.-0.094*rim_wear;
         rough+=0.097*rim_wear;
         coat=0.102;
-        if face.z>0.92 {rough-=0.052*downwash(p);}
     }else if textile {
         let weave=planed_scan(14u,grain,dx,dy);
         tint*=1.+0.82*(weave.tint-1.);

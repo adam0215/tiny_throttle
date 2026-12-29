@@ -732,13 +732,6 @@ fn ground(p:vec2f,aa:vec2f,ray:vec3f,distance:f32,dx:vec2f,dy:vec2f) -> vec3f {
     let indirect=(flight.ambient.rgb*(vec3f(0.39,0.54,0.76)*(0.29+0.71*gi.a)+gi.rgb*1.36)+electric(point))*(1.-contact);
     let sun=floor_shadow(point,uv);
     let decal=floor_decal(p,dx,dy);
-    // A passing propeller clears a thin surface film. Use the existing
-    // planar receiver here, which does not simulate loose particles.
-    var wash=0.;
-    if flight.wind.w>0. && gap.z>0. && gap.z*flight.wind.z<1.04 {
-        let jet=rotor_jet(point);
-        wash=jet.z*(1.-smoothstep(0.03,0.52,dot(jet.xy,jet.xy)));
-    }
     // The survey lines are paint. Only the offset expansion joints
     // interrupt the clear epoxy. Filter their rolled shoulders in metres.
     let seam=(fract((p-0.05)/5.+0.5)-0.5)*5.;
@@ -748,7 +741,7 @@ fn ground(p:vec2f,aa:vec2f,ray:vec3f,distance:f32,dx:vec2f,dy:vec2f) -> vec3f {
     let edge=max(bevel.x,bevel.y);
     let bump=decal.xy+((grain.xy-0.5)*(0.22+micro*0.27)+(broad.xy-0.5)*0.027)*vec2f(1.,-1.)-sign(seam)*bevel*0.091;
     let n=normalize(vec3f(bump*select(1.,flight.texture.y,edit),1.));
-    let variation=0.928+0.144*tile_value+wear*((grain.w-0.5)*(1.12+0.97*micro)+(broad.w-0.5)*0.54)-0.092*wash;
+    let variation=0.928+0.144*tile_value+wear*((grain.w-0.5)*(1.12+0.97*micro)+(broad.w-0.5)*0.54);
     let base=pigment(floor_color)*decal.w*variation*(1.-joint*0.64)*(1.+edge*0.052);
     // A maintained strip along the runway still takes a reflection.
     // Keep the lane paint, rubber seals and scuffs substantially duller.
@@ -756,7 +749,7 @@ fn ground(p:vec2f,aa:vec2f,ray:vec3f,distance:f32,dx:vec2f,dy:vec2f) -> vec3f {
     let lane=apron*(1.-smoothstep(28.,38.,abs(p.x-28.)));
     let polish=(1.-paint)*(1.-joint)*lane;
     let rough=clamp(select(0.504-0.248*polish,flight.finish.w,edit)+0.085*ink+paint*0.19
-        +(grain.z-0.5)*0.32+(broad.z-0.5)*0.19+0.12*joint+decal.z-0.121*wash,0.17,0.92);
+        +(grain.z-0.5)*0.32+(broad.z-0.5)*0.19+0.12*joint+decal.z,0.17,0.92);
     if choices().y!=0u && choices().y!=7u {
         return inspect_surface(point,base,n,rough,indirect,sun,distance>45.).rgb;
     }

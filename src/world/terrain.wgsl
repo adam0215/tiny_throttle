@@ -210,7 +210,6 @@ fn soil(i:Field)->@location(0) vec4f{
     let field=solid_field(p*0.67);
     let detail=field.x;
     let variation=0.56*weathering+0.44*detail;
-    let wash=downwash(p);
     var tracks=vec4f(0.,0.5,0.5,0.5);
     if farm {tracks=traffic(p.xy,tracks);}
     let crossing=smoothstep(0.09,0.34,abs(tracks.a-0.5))*smoothstep(0.499,0.586,tracks.g);
@@ -218,7 +217,7 @@ fn soil(i:Field)->@location(0) vec4f{
     let bank=1.-smoothstep(0.32,0.495,tracks.g);
     let beach=place_id()==3.;
     let canopy=max(select(0.,i.cover,farm),tracks.r*(1.-0.68*bank));
-    let litter=smoothstep(0.308,0.835,canopy+0.29*(field.y-0.5))*(1.-0.83*wash);
+    let litter=smoothstep(0.308,0.835,canopy+0.29*(field.y-0.5));
     // The eroded cut rises above the wet film. Keep the line broken
     // by slumps in the bank, even where vertex grass cover is uniform.
     let lift=p.z-mean_level()+0.57*(field.y-0.5);
@@ -291,7 +290,7 @@ fn soil(i:Field)->@location(0) vec4f{
         cleat=stamp.z;
     }
     let pool=smoothstep(0.991,1.21,tracks.g+0.33*field.y+0.16*relief+0.12*silt+0.091*cleat)
-             *rut*smoothstep(0.93,0.995,face.z)*(1.-wash);
+             *rut*smoothstep(0.93,0.995,face.z);
     let wet=max(film.x*0.71+film.y*0.29,pool);
     let moss=wet*smoothstep(0.32,0.74,weathering+0.18*field.x)*(1.-cover);
     var tint=mix(i.tint.rgb,vec3f(0.29,0.32,0.155),moss*0.74);
@@ -356,7 +355,7 @@ fn soil(i:Field)->@location(0) vec4f{
         color*=1.+(clast.w-0.49)*gravel;
         scan.rough+=gravel*(clast.z-0.74)*0.38;
     }
-    let scatter=max(litter,tracks.r*(1.-wash)*0.73);
+    let scatter=max(litter,tracks.r*0.73);
     // Fine grains persist between the roots and in gaps in the turf.
     let fleck=micro_weight(span)*(1.-pool);
     var flecks=0.;
@@ -374,7 +373,8 @@ fn soil(i:Field)->@location(0) vec4f{
         // RGB is premultiplied, so fine stems survive partial coverage.
         let uv=p.xy*1.37+0.15*field;
         let cover=textureSampleLevel(grain_maps,detail_filter,uv,0,detail_lod(px.xy*1.37,py.xy*1.37));
-        let lift=scatter*close;
+        // Clear only the individual fallen leaves. Keep the soil and water beneath them intact.
+        let lift=scatter*close*(1.-downwash(p));
         let ochre=mix(vec3f(0.523,0.559,0.273),vec3f(0.923,0.493,0.186),field.x);
         // Restore the torn edges at close range. The lower mips retain
         // their exact integrated coverage during flight.
@@ -399,7 +399,7 @@ fn soil(i:Field)->@location(0) vec4f{
     if nl>0. || choices().y==5u {sun=direct_shadow(p,face);}
     let gi=(bounce(p+face*0.24,n)+electric(p+face*0.16))*(0.22+0.78*scan.ao)*foot_light(p,face);
     let damp=max(film.y,max(0.53*rut,0.38*silt));
-    let base=pigment(clamp(color,vec3f(0.),vec3f(1.)))*(1.-damp*0.36-0.21*pool)*(1.-0.18*wash);
+    let base=pigment(clamp(color,vec3f(0.),vec3f(1.)))*(1.-damp*0.36-0.21*pool);
     let rough=mix(mix(scan.rough,0.91,silt),0.17,wet);
     if choices().y!=0u {
         return inspect_surface(p,base,n,rough,gi,sun,dist>76.);
