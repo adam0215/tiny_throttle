@@ -78,6 +78,12 @@ Use `scripts/bundle --verify` to check the app again in this checkout.
 `cargo fly --check-assets` checks the resources without opening a window or
 accessing your pilot profile.
 
+For a quick look at a scene, try
+`TT_PREVIEW=1 TT_WORLD=skaret cargo fly --gallery harbour`.
+Gallery and stability previews use 960 × 540. Flight and workshop stills
+use 1280 × 720 in preview mode. Videos, camera tracks and timing laps keep
+their normal dimensions. Set `TT_GALLERY_DIR` to choose a gallery folder.
+
 To inspect an existing recording, use `scripts/review-recording` or pass a
 specific session folder. By default it selects the most recent session from
 Tiny Throttle and Tiny Throttle Blood under `~/Library/Application Support`.
@@ -131,6 +137,14 @@ Setup installs rustup for the current user if missing, downloads locked dependen
 | Run CPU world tests | `cargo test --locked --features world --lib world::` |
 | Compare [scenery packs](art/README.md) across platforms | `scripts/check-models --portable` |
 | Run the checks for this host | `scripts/check` |
+| Run the headless checks on either host | `scripts/check --portable` |
+| Include Metal resize, five gallery frames and the view comparisons | `scripts/check --metal` |
+
+Use `cargo fly --check-views all` for the image comparisons alone.
+To repeat a single pose, run
+`TT_MAP_REPEATS=120 cargo fly --check-views maps koket island`.
+`TT_CHECK_IMAGES=0` skips diagnostic PNGs while retaining every comparison.
+`TT_CACHE=0` bypasses on-disk lighting and material caches.
 
 Linux checks include the simulation, CPU world tests, asset tools, allocation and timing tests, and dependency guards. Use the Mac for the native game, Studio, Metal rendering, controller and audio checks. Run `scripts/check` on the Mac for full native coverage and measure frame times there with [the release benchmark](AGENTS.md#graphics-checks).
 

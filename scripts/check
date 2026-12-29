@@ -1,6 +1,19 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")/.."
+mode=${1:-}
+case "$#:$mode" in
+    0:|1:--portable|1:--metal) ;;
+    *) echo "Use scripts/check [--portable|--metal]" >&2; exit 2 ;;
+esac
+if [ "$(uname -s)" = Linux ]; then
+    if [ "$mode" = --metal ]; then
+        echo "Metal checks require an Apple Silicon Mac" >&2
+        exit 2
+    fi
+    mode=--portable
+fi
+
 scripts/check-paths
 scripts/check-boundaries
 scripts/test-bundle
@@ -9,19 +22,31 @@ cargo fmt --all --check
 rustfmt --edition 2024 --check scripts/no-heap.rs
 scripts/check-realtime
 
-if [ "$(uname -s)" = Linux ]; then
-    echo "Headless checks: CPU worlds and model tools, without the Mac game or Studio UI"
+if [ "$mode" = --portable ]; then
+    echo "Checking CPU worlds and model tools headlessly"
     set -- --exclude frottle-studio --features world,frottle-workers/studio
 else
     set -- --all-features
 fi
 cargo clippy --locked --workspace --all-targets "$@" -- -D warnings
 cargo test --locked --workspace "$@"
-if [ "$(uname -s)" = Linux ]; then
+if [ "$mode" = --portable ]; then
     cargo run --locked -- --smoke
+    scripts/check-models --portable
 else
     cargo run --locked --features native -- --smoke
+    cargo run --locked --features native -- --check-assets >/dev/null
 fi
 cargo lab check
 cargo test --locked --release --test frame_budget -- --ignored --nocapture
 scripts/test-guards
+
+if [ "$mode" = --metal ]; then
+    cargo build --locked --release --features native --bin tiny_throttle
+    game="${CARGO_TARGET_DIR:-target}/release/tiny_throttle"
+    "$game" --gpu-test
+    for shot in blueprint:launch varvet:hall appelbacken:orchard skaret:tide koket:joinery; do
+        TT_WORLD="${shot%:*}" "$game" --gallery "${shot#*:}"
+    done
+    "$game" --check-views all
+fi
