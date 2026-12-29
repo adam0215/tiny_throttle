@@ -42,7 +42,7 @@ impl Ear {
         // Stop just before the emitter so its own mounting surface does not
         // obstruct a transformer, a rigging wire or a point on a wave.
         let end = p + (self.at - p).clamp_length_max(0.075);
-        course.clearance(self.at.into(), end.into(), 0.) < 1.
+        course.blocked(self.at.into(), end.into())
     }
 
     fn obstruction(self, p: Vec3, course: Course<'_>) -> f32 {

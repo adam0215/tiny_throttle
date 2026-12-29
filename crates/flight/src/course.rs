@@ -310,6 +310,19 @@ impl<'a> Course<'a> {
     }
 
     pub(crate) fn nearby(self, low: Vec3, high: Vec3, mut visit: impl FnMut(&Fixture)) {
+        self.visit_until(low, high, |part| {
+            visit(part);
+            false
+        });
+    }
+
+    /// The first sufficient hit can terminate an indexed or a linear scan.
+    pub(crate) fn visit_until(
+        self,
+        low: Vec3,
+        high: Vec3,
+        mut found: impl FnMut(&Fixture) -> bool,
+    ) -> bool {
         // One waterplane serves neighbouring proxies on the same boat.
         // Leave the common static path free of wave evaluations.
         let mut last = None;
@@ -328,33 +341,39 @@ impl<'a> Course<'a> {
                                 pose
                             }
                         };
-                        visit(&pose.apply(*part));
-                    } else {
-                        visit(part);
+                        if found(&pose.apply(*part)) {
+                            return true;
+                        }
+                    } else if found(part) {
+                        return true;
                     }
                 }
             }
+            false
         };
         if self.cells.is_empty() {
-            scan(self.parts);
-        } else {
-            let mut cells = self.cells.iter();
-            while let Some(cell) = cells.next() {
-                let overlaps = cell.min.cmple(high).all() && cell.max.cmpge(low).all();
-                match cell.contents {
-                    Contents::Children(n) => {
-                        if !overlaps {
-                            cells = cells.as_slice().get(n..).unwrap_or_default().iter();
-                        }
+            return scan(self.parts);
+        }
+        let mut cells = self.cells.iter();
+        while let Some(cell) = cells.next() {
+            let overlaps = cell.min.cmple(high).all() && cell.max.cmpge(low).all();
+            match cell.contents {
+                Contents::Children(n) => {
+                    if !overlaps {
+                        cells = cells.as_slice().get(n..).unwrap_or_default().iter();
                     }
-                    Contents::Parts(start, end) => {
-                        if overlaps && let Some(items) = self.parts.get(start..end) {
-                            scan(items);
-                        }
+                }
+                Contents::Parts(start, end) => {
+                    if overlaps
+                        && let Some(items) = self.parts.get(start..end)
+                        && scan(items)
+                    {
+                        return true;
                     }
                 }
             }
         }
+        false
     }
 }
 

@@ -1,4 +1,5 @@
 //! Continuous contact against the blueprint solids and the infinite ground.
+mod rays;
 use glam::{Quat, Vec3};
 
 use crate::{Body, ContactMaterial, Course, Drone, Fixture, STEP, drone::Profile};
@@ -278,81 +279,6 @@ impl Course<'_> {
 
     pub fn height(self, at: [f32; 3]) -> f32 {
         height_over(at.into(), self)
-    }
-
-    /// Camera boom sweep, also useful for acoustic visibility.
-    pub fn clearance(self, from: [f32; 3], to: [f32; 3], radius: f32) -> f32 {
-        self.trace(from, to, radius, false).0
-    }
-
-    /// Ignore fixtures enclosing the microphone, which otherwise mask all
-    /// further reflections when a gallery camera overlaps a detail.
-    pub fn acoustic_ray(self, from: [f32; 3], to: [f32; 3]) -> (f32, ContactMaterial) {
-        self.trace(from, to, 0., true)
-    }
-
-    fn trace(
-        self,
-        from: [f32; 3],
-        to: [f32; 3],
-        radius: f32,
-        acoustic: bool,
-    ) -> (f32, ContactMaterial) {
-        let mut material = ContactMaterial::Hard;
-        let p = Vec3::from_array(from);
-        let q = Vec3::from_array(to);
-        let delta = q - p;
-        let pad = Vec3::splat(radius);
-        let mut t = 1_f32;
-        for b in self.boxes {
-            if let Some(hit) = Hit::sweep(
-                p,
-                delta,
-                Vec3::from_array(b.min) - pad,
-                Vec3::from_array(b.max) + pad,
-                Boundary::Closed,
-            ) && (!acoustic || hit.time > 0.)
-            {
-                t = t.min(hit.time);
-            }
-        }
-        self.nearby(p.min(q) - pad, p.max(q) + pad, |part| {
-            if let Some(hit) = part.sweep(p, delta, pad, pad, Boundary::Closed)
-                && hit.time < t
-                && (!acoustic || hit.time > 0.)
-            {
-                t = hit.time;
-                material = part.material;
-            }
-        });
-        let p = p - Vec3::Z * radius;
-        if let Some(terrain) = self.terrain {
-            let ground = terrain.clearance(p, delta, t);
-            if ground < t {
-                material = ContactMaterial::Soft;
-                t = ground;
-            }
-        }
-        if let Some(water) = self.water {
-            let surface = water.clearance(p, delta, t);
-            return (
-                surface,
-                if surface < t {
-                    ContactMaterial::Hard
-                } else {
-                    material
-                },
-            );
-        }
-        if self.sea || self.terrain.is_none() {
-            if p.z < 0. {
-                return (0., ContactMaterial::Hard);
-            }
-            if p.z + t * delta.z < 0. {
-                return (-p.z / delta.z, ContactMaterial::Hard);
-            }
-        }
-        (t, material)
     }
 }
 
