@@ -3,12 +3,13 @@
 //! A rendered cross section may fold back over itself near the crest.
 use super::{
     EXCURSION, Settings, Site, View,
-    crest::{Droplet, Jet, noise},
+    crest::{Droplet, Jet, REACH as SPRAY_REACH, SPRAY_SPEED, can_shed, crest_age, noise},
 };
 use bytemuck::{Pod, Zeroable};
-use frottle_flight::{Fixture, HeightField, WaterField};
+use frottle_flight::{Fixture, HeightField, WaterField, WaveGauge};
 use frottle_frame::{Bounds, Frustum};
 use glam::{Quat, Vec2, Vec3};
+use std::cell::RefCell;
 use std::ops::Range;
 use wgpu::{util::DeviceExt, *};
 
@@ -18,7 +19,6 @@ pub(super) const REACH: f32 = 9.5;
 pub(super) const BANK_GAUGE: f32 = 0.34;
 pub(super) const POST_GAUGE: f32 = 0.081;
 pub(super) const DELAY: f32 = 0.081;
-const SPRAY_REACH: f32 = 7.5;
 const TILE: f32 = 3.;
 
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -203,7 +203,17 @@ pub(in crate::world) struct Coast {
     indices: Buffer,
     patches: Vec<Patch>,
     sources: Vec<Station>,
+    gauges: RefCell<Box<[WaveGauge]>>,
     level: f32,
+}
+
+// Patches are sorted by (x, y). Omit whole columns before reading bounds.
+// Use the same subtraction as the exact distance test at tile boundaries.
+fn strip(patches: &[Patch], x: f32, reach: f32) -> &[Patch] {
+    let radius = reach + TILE;
+    let first = patches.partition_point(|p| x - p.centre.x > radius);
+    let last = patches.partition_point(|p| x - p.centre.x >= -radius);
+    patches.get(first..last).unwrap_or_default()
 }
 
 impl Coast {
@@ -277,6 +287,9 @@ impl Coast {
                 BufferUsages::INDEX,
             ),
             patches,
+            gauges: RefCell::new(
+                vec![WaveGauge::default(); sources.len().min(1024)].into_boxed_slice(),
+            ),
             sources,
             level,
         })
@@ -288,22 +301,34 @@ impl Coast {
         if z.abs() > SPRAY_REACH {
             return;
         }
+        let mut gauges = self.gauges.borrow_mut();
+        let slots = gauges.len();
+        if slots == 0 {
+            return;
+        }
         let camera = view.frustum();
-        for patch in &self.patches {
-            if (eye.truncate() - patch.centre).extend(z).length_squared()
-                > (SPRAY_REACH + TILE).powi(2)
-                || !camera.intersects(patch.bounds)
-            {
-                continue;
-            }
+        for patch in self.visible(eye, &camera, SPRAY_REACH) {
             if let Some(sources) = self.sources.get(patch.sources.clone()) {
-                for source in sources {
-                    if let Some(jet) = source.breaker(field, self.level, eye, view.time) {
+                for (i, source) in patch.sources.clone().zip(sources) {
+                    let gauge = gauges
+                        .get_mut(i % slots)
+                        .unwrap_or_else(|| unreachable!("nonempty bank gauges"));
+                    if let Some(jet) = source.breaker(gauge, field, self.level, eye, view.time) {
                         jet.draw(view.time, emit);
                     }
                 }
             }
         }
+    }
+
+    fn visible(&self, eye: Vec3, camera: &Frustum, reach: f32) -> impl Iterator<Item = &Patch> {
+        let z = eye.z - self.level;
+        strip(&self.patches, eye.x, reach)
+            .iter()
+            .filter(move |patch| {
+                (eye.truncate() - patch.centre).extend(z).length_squared() <= (reach + TILE).powi(2)
+                    && camera.intersects(patch.bounds)
+            })
     }
 
     pub(in crate::world) fn draw(
@@ -320,12 +345,7 @@ impl Coast {
         let mut bound = false;
         let mut run = 0..0;
         let count = u32::from(ROWS - 1) * 6;
-        for patch in &self.patches {
-            if (eye.truncate() - patch.centre).extend(z).length_squared() > (REACH + TILE).powi(2)
-                || !camera.intersects(patch.bounds)
-            {
-                continue;
-            }
+        for patch in self.visible(eye, camera, REACH) {
             if !bound {
                 pass.set_pipeline(pipeline);
                 pass.set_vertex_buffer(0, self.spans.slice(..));
@@ -364,7 +384,14 @@ pub(super) fn breaker_head(pulse: f32, post: bool) -> f32 {
 impl Station {
     // Sample the launch, not the current wave. Rewinding thus restores
     // the same drops without a second history or a readback from Metal.
-    fn breaker(&self, field: WaterField<'_>, level: f32, eye: Vec3, now: f32) -> Option<Jet> {
+    fn breaker(
+        &self,
+        probe: &mut WaveGauge,
+        field: WaterField<'_>,
+        level: f32,
+        eye: Vec3,
+        now: f32,
+    ) -> Option<Jet> {
         let point = Vec2::from_array(self.point);
         if point.extend(level).distance_squared(eye) > SPRAY_REACH * SPRAY_REACH {
             return None;
@@ -372,7 +399,7 @@ impl Station {
         let salt = point.x.to_bits().rotate_left(17) ^ point.y.to_bits();
         let seed = salt.wrapping_mul(0x85eb_ca6b);
         let period = 0.33 + 0.26 * noise(seed.rotate_left(11));
-        let age = (now + period * noise(seed)).rem_euclid(period);
+        let age = crest_age(now + period * noise(seed), period);
         if age >= 0.25 {
             return None;
         }
@@ -385,7 +412,7 @@ impl Station {
         let k = ((0.88 - out.dot(incoming)) / 1.88).clamp(0., 1.);
         let incidence = k * k * (3. - 2. * k);
         let delay = (self.radius * 1.35).clamp(0., 0.32) * (1. - incidence);
-        let wave = field.sample(gauge.x, gauge.y, time - delay - DELAY);
+        let wave = probe.incident(field, gauge.x, gauge.y, time - delay - DELAY);
         let rise = wave.rise_mps;
         if wave.depth_m <= 0. || rise < 0.018 {
             return None;
@@ -396,6 +423,10 @@ impl Station {
             return None;
         }
         let pulse = 1. - (-51. * force).exp2();
+        let speed = (0.45 + 0.46 * pulse + 1.9 * rise).min(SPRAY_SPEED);
+        if !can_shed(now - time, speed) {
+            return None;
+        }
         let head = breaker_head(pulse, post) * self.strength;
         // The gauge is offshore. Use it to place the foot along the
         // slope, then measure the actual surface below the falling bead.
@@ -405,9 +436,8 @@ impl Station {
         if post {
             at += (incoming - incoming.dot(out) * out) * (2.1 * head * 0.124);
         }
-        let height = field.sample(at.x, at.y, time).height_m + head * 0.94;
+        let height = field.height_depth(at.x, at.y, time).0 + head * 0.94;
         let turn = noise(seed.rotate_right(11)) - 0.5;
-        let speed = (0.45 + 0.46 * pulse + 1.9 * rise).min(1.19);
         let throw = out * (0.13 + 0.42 * pulse) + out.perp() * (turn * 0.91);
         Some(Jet {
             at: at.extend(height),
@@ -422,6 +452,33 @@ impl Station {
 mod tests {
     use super::*;
     use crate::world::{Place, TestSite};
+
+    #[test]
+    fn a_shore_strip_keeps_both_columns_at_the_exact_reach() -> Result<(), &'static str> {
+        let bounds = Bounds::new([-1.; 3], [1.; 3]).ok_or("bounds")?;
+        let columns = [-12., -10.5, -10.5, 0., 10.5, 10.5, 12.];
+        let patches = columns.map(|x| Patch {
+            centre: Vec2::new(x, 0.),
+            bounds,
+            spans: 0..1,
+            sources: 0..1,
+        });
+        for x in [-120., -1.5, 0., 1.5, 120.] {
+            for reach in [SPRAY_REACH, REACH] {
+                let expected = columns
+                    .iter()
+                    .copied()
+                    .filter(|v| (x - v).abs() <= reach + TILE);
+                assert!(
+                    strip(&patches, x, reach)
+                        .iter()
+                        .map(|p| p.centre.x)
+                        .eq(expected)
+                );
+            }
+        }
+        Ok(())
+    }
 
     #[test]
     fn a_rising_front_runs_higher_than_its_return_and_drains_to_zero() {
@@ -536,20 +593,21 @@ mod tests {
             strength: 1.,
         };
         let eye = Vec3::Z;
+        let mut probe = WaveGauge::default();
         let mut count = 0;
         let allocations = allocation_counter::measure(|| {
             for frame in 0..1200 {
                 let now = frame as f32 / 60.;
-                assert!(face.breaker(flat, 0., eye, now).is_none());
-                assert!(face.breaker(waves, 0., eye * 9., now).is_none());
-                if let Some(jet) = face.breaker(waves, 0., eye, now) {
+                assert!(face.breaker(&mut probe, flat, 0., eye, now).is_none());
+                assert!(face.breaker(&mut probe, waves, 0., eye * 9., now).is_none());
+                if let Some(jet) = face.breaker(&mut probe, waves, 0., eye, now) {
                     let at = Vec2::from_array(face.point) + 0.081 * Vec2::from_array(face.normal);
                     let strike = waves.sample(at.x, at.y, jet.time - 0.081);
                     let base = waves.sample(jet.at.x, jet.at.y, jet.time);
                     assert!(strike.rise_mps > 0. && jet.at.z > base.height_m);
                     assert!(jet.velocity.dot(Vec3::new(-0.8, -0.6, 0.)) > 0.);
-                    let _ = face.breaker(waves, 0., eye, now + 5.);
-                    assert!(face.breaker(waves, 0., eye, now) == Some(jet));
+                    let _ = face.breaker(&mut probe, waves, 0., eye, now + 5.);
+                    assert!(face.breaker(&mut probe, waves, 0., eye, now) == Some(jet));
                     jet.draw(now, &mut |drop| {
                         let initial = drop.velocity.z + GRAVITY * drop.age;
                         let lift = drop.age * (initial - 0.5 * GRAVITY * drop.age);

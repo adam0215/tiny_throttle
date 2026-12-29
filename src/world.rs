@@ -362,7 +362,7 @@ impl World {
         let (data, placements) = assets.finish();
         let load::Assets {
             scene,
-            site,
+            mut site,
             baked,
             geometry,
             collisions,
@@ -465,6 +465,9 @@ impl World {
             ],
         );
         let (data, transport) = maps.bind(device, queue, lighting, baked, &site);
+        if fixed.is_some() {
+            site.shore.uploaded();
+        }
         let stats = BakeStats {
             elapsed_ms: start.elapsed().as_secs_f32() * 1000.,
             hits: report.hits + u32::from(hit),
@@ -713,6 +716,7 @@ impl World {
         if self.revisions.dirty
             || self.placements != placements
             || self.site.place != self.settings.place
+            || (self.site.place.water().is_some() && self.site.shore.atlas.is_empty())
         {
             self.revisions.dirty = false;
             self.site = blueprint::Site::build(&scene);

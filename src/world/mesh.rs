@@ -967,9 +967,15 @@ mod tests {
             Some(0)
         );
         mesh.classify_receivers(&[[1; 24]]);
-        assert_eq!(mesh.transforms.first().map(|t| t.id), Some(Instance::CHARTS));
+        assert_eq!(
+            mesh.transforms.first().map(|t| t.id),
+            Some(Instance::CHARTS)
+        );
         mesh.classify_receivers(&[[0; 24]]);
-        assert_eq!(mesh.transforms.first().map(|t| t.id), Some(Instance::VOLUME));
+        assert_eq!(
+            mesh.transforms.first().map(|t| t.id),
+            Some(Instance::VOLUME)
+        );
         Ok(())
     }
 

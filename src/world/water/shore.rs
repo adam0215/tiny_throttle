@@ -288,6 +288,13 @@ fn tiles(field: &[Shoreline], pitch: f32, s: Settings, region: u32) -> Vec<[u8; 
 }
 
 impl Shore {
+    /// Flight keeps the sampled water and acoustic echoes. The GPU and
+    /// the sparse wall index now own everything needed from these pages.
+    pub(in crate::world) fn uploaded(&mut self) {
+        self.atlas = Vec::new();
+        self.harbour.boundary = Vec::new();
+    }
+
     pub(in crate::world) fn build(site: &Site) -> Self {
         let Some(s) = site.place.water() else {
             return Self::default();

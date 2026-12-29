@@ -343,13 +343,9 @@ impl Drift {
         data: &BindGroup,
         view: &View,
         jet: Jet,
-        site: (
-            &super::blueprint::Site,
-            Course<'_>,
-            Option<(&super::water::Water, bool)>,
-        ),
+        scene: (Course<'_>, Option<(&super::water::Water, bool)>),
     ) {
-        let (site, course, water) = site;
+        let (course, water) = scene;
         let mut history = self.history.borrow_mut();
         let History { frames, cards, .. } = &mut *history;
         let Some(frame) = frames.back() else {
@@ -362,13 +358,13 @@ impl Drift {
         if let (Some((water, submerged)), Some(surface)) = (water, course.water) {
             if submerged {
                 cards.clear();
-                let lens = surface.sample(view.eye.x, view.eye.y, view.time);
-                submerged::draw(water, lens.height_m, view, cards);
+                let (height, _) = surface.height_depth(view.eye.x, view.eye.y, view.time);
+                submerged::draw(water, height, view, cards);
                 self.submit(pass, queue, data, cards, cards.len());
                 return;
             }
             let limit = cards.len() + SPRAY;
-            water.whitecaps(&site.shore, surface, view, |drop| {
+            water.whitecaps(surface, view, |drop| {
                 if cards.len() < limit
                     && let Some(card) = particles::Particle::bead(drop).card(view, 0.)
                 {

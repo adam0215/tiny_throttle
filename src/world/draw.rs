@@ -614,7 +614,6 @@ impl World {
                 view,
                 jet,
                 (
-                    &self.site,
                     self.course(),
                     self.maps
                         .water
