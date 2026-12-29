@@ -16,7 +16,7 @@ pub struct Skin {
 priv fn moving_mesh(p: Place, surfaces: [Surface], joints: [u64], parts: [flight.Fixture], collision: bool)
     -> (Geometry, Skin) needs { std.sys.Fs } fails { workers.Invalid } {
     let options = MeshOptions { distance: false, occlusion: false }
-    let g = build_geometry(surfaces, [], .Some(p), flight.Field {}, options)?
+    let g = build_geometry(surfaces, [], .Some(p), flight.Field {}, options, RockMesh {})?
     if p == .Appelbacken && !collision { tractor_wheels(mut g, surfaces, parts) }
     let skin = Skin {}
     for i in 0..g.plan.parts.len() {

@@ -121,10 +121,10 @@ test "listen proof preserves each stereo sample of every flight, the stream and 
         defer std.r#test.TempDir.close_quiet(move directory)
         let path = directory.join("flight.wav")?
         let updates = Vec.with_capacity<sound.Mix>(665)
-        // The active fleet and crane paths contribute to these recordings.
+        // Moving machinery and the excavated walls contribute to these recordings.
         // pilot_tests checks the original parked survey independently.
         let expected: [u32; 6] = [
-            0x712e9f7d, 0xf140d10b, 0xe84a2371, 0x42994436, 0x14a48073, 0x6bdc1466,
+            0x712e9f7d, 0xf140d10b, 0xe84a2371, 0x42994436, 0x14a48073, 0x44533af7,
         ]
         for place in world.PLACES {
             updates.clear()

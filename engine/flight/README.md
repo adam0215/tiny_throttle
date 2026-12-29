@@ -19,6 +19,8 @@ Keep the saved ID stable in `drone.blood`. Use the same build for `Quad.launch`,
 
 Supply a validated `Field` and `Water` when a course uses sampled terrain or waves. Attach hull contacts before `partition`, with exactly `cells_needed(parts.len())` slots of caller-owned scratch. Validate saved poses with `Course.at(seconds)` and `Course.can_launch`. Contact and camera queries need the same water phase as the aircraft.
 
+For excavated spaces, `Course.shell` borrows [triangles](facets.blood) and a depth-first cell tree from the [site](../world/excavation.blood). Use the same point and face arrays for rendering, clearance and acoustic paths. Body contacts sweep the aircraft envelope against each candidate triangle in body coordinates. The [edge tests](facet_tests.blood) cover both halves of a shared edge and the empty part of a triangle’s bounding box.
+
 ## Checks
 
 Run `blood test engine/flight` from the project root. `blood test engine/flight --release --guard --skip-tag vm` checks the optimized native path. The default run also exercises the reversible clock property with Blood's shrinking test inputs. The batch tests enforce zero heap allocations and zero buffer copies for catch-up frames with 128 solids or 4,096 tree crowns.

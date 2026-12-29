@@ -131,3 +131,23 @@ priv fn headlands(x: f32, y: f32, land: f32) -> (f32, f32) {
     let margin = (256.0 - x.abs().max(y.abs())) / 12.0
     (-5.0 + (z + 5.0) * ease(margin), j.seam)
 }
+
+// Shift a pair of dipping fracture planes through the same warped joints
+// that shape the granite on the coast. Jitter belongs to the original
+// lattice point, so opening a neighbouring passage never reseeds a wall.
+priv fn split_rock(point: flight.V, n: flight.V, cell: flight.V) -> (flight.V, [f32; 2]) {
+    let a = cell.x.to_i32().cast_unsigned().wrapping_mul(73856093)
+    let b = cell.y.to_i32().cast_unsigned().wrapping_mul(19349663)
+    let c = cell.z.to_i32().cast_unsigned().wrapping_mul(83492791)
+    let seed = LeafSeed { state: a ^ b ^ c }
+    let jitter = flight.v(seed.range(-0.085, 0.085), seed.range(-0.085, 0.085), seed.range(-0.085, 0.085))
+    let p = point.add(jitter)
+    let j = joints((p.x + 0.38 * p.z) * 1.83, (p.y - 0.63 * p.z) * 1.83, [0.8, 0.6])
+    let bed = p.z + 0.16 * p.x - 0.24 * p.y + 0.083 * j.dip
+    let cut = 0.64 * p.x + 0.77 * p.y - 0.31 * p.z + 0.13 * j.relief
+    let notch = gap(bed, 1.79, 0.39)
+    let cleft = gap(cut, 2.73, 0.52)
+    let lift = break_up(j, 0.0, 1.0) * 0.098 + 0.191
+    let relief = lift - (0.193 + 0.112 * j.seam) * notch - 0.257 * cleft
+    (jitter.add(n.scale(relief.clamp(-0.49, 0.56))), [bed / 1.79, cut / 2.73])
+}

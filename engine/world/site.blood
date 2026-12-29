@@ -24,6 +24,7 @@ pub struct Site {
     pub echoes: Vec<[u8; 4]> = []
     pub boundary: Vec<u8> = []
     walls: WallSpray = WallSpray {}
+    rock: RockMesh = RockMesh {}
 }
 
 pub fn Site.with_course(s: Site, run: flight.Course -> () fails E) fails E {
@@ -32,6 +33,7 @@ pub fn Site.with_course(s: Site, run: flight.Course -> () fails E) fails E {
     }
     let p = s.place
     let course = flight.Course {
+        shell: rock_shell(s.rock)
         boxes: s.boxes.view_of(), parts: s.parts.view_of(), cells: s.cells.view_of()
         traffic: flight.Traffic {
             tracks: s.activity.tracks.view_of(), keys: s.activity.keys.view_of(), parts: s.activity.parts.view_of()
@@ -53,6 +55,9 @@ pub fn Site.with_course(s: Site, run: flight.Course -> () fails E) fails E {
 pub fn Scene.site_cached(scene: Scene, cache: workers.Cache) -> Site needs { std.sys.Fs } fails { workers.Invalid } {
     let site = fixtures(scene)?
     let place = scene.place
+    site.rock = excavate(scene.surfaces) { p, n, cell, offset =>
+        if place == .Bergrummet { blast_profile(p, n, cell, offset) } else { p.add(offset) }
+    }?
     if scene.living { site.activity = activity(place)? }
     if place == .Skaret { fleet(scene, mut site)? }
     partition_site(mut site)

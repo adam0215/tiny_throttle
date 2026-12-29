@@ -150,17 +150,24 @@ priv fn crosscut(mut s: Scene, x: f32, paint: [f32; 4]) {
     let length = 21.0 - start
     let y = (start + 21.0) * 0.5
     for side in [-1.0f32, 1.0] {
-        s.trim([x + side * 2.98, y, 1.37], [0.061, length, 0.488], paint)
-        s.trim([x + side * 2.98, y, 1.73], [0.061, length, 0.045], paint)
+        let rail = x + side * 2.51
+        let bays: u64 = if x == 0.0 { 4 } else { 8 }
+        for i in 0..=bays {
+            let at = start + 0.24 + (length - 0.48) * i.to_f32() / bays.to_f32()
+            s.solid([rail, at, 0.46], [0.133, 0.139, 0.92], BERG_IRON)
+            s.trim([rail, at, 0.23], [0.145, 0.15, 0.11], BERG_WHITE)
+        }
+        s.solid([rail, y, 0.84], [0.17, length, 0.192], paint)
+        s.solid([rail, y, 0.49], [0.124, length, 0.08], BERG_IRON)
         for yy in [start + 0.24, 20.76] {
-            s.solid([x + side * 2.854, yy, 2.25], [0.371, 0.48, 4.5], BERG_IRON)
-            s.solid([x + side * 2.854, yy, 0.64], [0.44, 0.55, 1.28], paint)
-            s.trim([x + side * 2.854, yy, 1.13], [0.455, 0.562, 0.102], BERG_WHITE)
+            s.solid([rail, yy, 2.07], [0.235, 0.31, 4.14], BERG_IRON)
+            s.solid([rail, yy, 0.64], [0.286, 0.35, 1.28], paint)
+            s.trim([rail, yy, 1.13], [0.305, 0.36, 0.102], BERG_WHITE)
         }
     }
     for yy in [start + 0.24, 20.76] {
-        s.solid([x, yy, 4.37], [5.66, 0.48, 0.26], BERG_IRON)
-        s.trim([x, yy, 4.37], [1.258, 0.502, 0.117], BERG_WARM)
+        s.solid([x, yy, 4.1], [5.26, 0.32, 0.26], BERG_IRON)
+        s.trim([x, yy, 4.1], [1.258, 0.342, 0.117], BERG_WARM)
     }
 }
 

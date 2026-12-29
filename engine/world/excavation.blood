@@ -1,0 +1,302 @@
+namespace world
+
+// Each cut removes rock up to a roof height. The watertight mesh is the
+// boundary of their union, including the returns above doors and crosscuts.
+// Samples are half a metre apart. One point ID spans every meeting face.
+priv const CUT: u32 = 12
+
+priv struct RockMesh {
+    surface: u32 = 0
+    points: Vec<flight.V> = []
+    faces: Vec<[u32; 3]> = []
+    cells: Vec<flight.Cell> = []
+    normals: Vec<flight.V> = []
+    grain: Vec<[f32; 4]> = []
+}
+
+priv fn rock_shell(rock: RockMesh) -> flight.Shell {
+    flight.Shell { points: rock.points.view_of(), faces: rock.faces.view_of(), cells: rock.cells.view_of() }
+}
+
+priv fn cut_valid(s: Surface) -> bool {
+    if s.rotation != (flight.Q {}) || s.model != 0 || s.group != 0 || s.paint[3] != 21.0 { return false }
+    if s.size.z * 0.5 != s.center.z || s.size.z > 32.0 { return false }
+    if s.size.x.min(s.size.y).min(s.size.z) < 0.5 { return false }
+    for p in [s.center.scale(2.0).sub(s.size), s.center.scale(2.0).add(s.size)] {
+        for x in p.array() { if x != x.round() { return false } }
+    }
+    true
+}
+
+priv struct CutGrid {
+    origin: flight.V
+    stride: u64
+    roof: Vec<u32>
+    shared: Vec<u32>
+    points: Vec<flight.V> = []
+    quads: Vec<[u64; 4]> = []
+}
+
+priv fn CutGrid.point(mut g: CutGrid, i: u64, h: u32) -> u64 {
+    let at = i + h.to_u64() * g.roof.len()
+    let slot = g.shared[at]
+    if slot != 0 { return slot.to_u64() - 1 }
+    let id = g.points.len()
+    g.shared[at] = (id + 1).to_u32()
+    let local = flight.v((i % g.stride).to_f32(), (i / g.stride).to_f32(), h.to_f32())
+    g.points.push(g.origin.add(local).scale(0.5))
+    id
+}
+
+priv fn CutGrid.extract(mut g: CutGrid) fails { workers.Invalid } {
+    let w = g.stride
+    for i in 0..g.roof.len() {
+        let h = g.roof[i]
+        if h == 0 { continue }
+        // Clockwise from above. The ceiling normal and every side face
+        // point towards the air, including against a lower neighbouring cut.
+        let corners = [i, i + w, i + w + 1, i + 1]
+        let adjacent = [i - 1, i + w, i + 1, i - w]
+        let top = [0u64; 4]
+        for j in 0..4 { top[j] = g.point(corners[j], h) }
+        g.quads.push(top)
+        for j in 0..4 {
+            let k = (j + 1) % 4
+            let bottom = g.roof[adjacent[j]]
+            if bottom >= h { continue }
+            let a = g.point(corners[j], bottom)
+            let b = g.point(corners[k], bottom)
+            for z in (bottom.to_u64() + 1)..=h.to_u64() {
+                let c = g.point(corners[k], z.to_u32())
+                let d = g.point(corners[j], z.to_u32())
+                g.quads.push([a, b, c, d])
+                a = d
+                b = c
+            }
+        }
+        if g.quads.len() > 160000 { fail workers.Invalid { message: "Too many exposed rock faces" } }
+    }
+}
+
+// Jacobi steps use only the four sides of a patch. Picking a diagonal
+// before rounding the crowns would bias every tunnel towards a corner.
+@derive(Copy)
+priv struct Neighbours {
+    ids: [u64; 6] = [0; 6]
+    count: u64 = 0
+}
+
+priv fn round_cut(mut points: Vec<flight.V>, rings: [Neighbours]) {
+    let scratch = Vec.filled(points.len(), flight.V {})
+    for _ in 0..20 {
+        for i in 0..points.len() {
+            let p = points[i]
+            let q = p
+            if p.z != 0.0 {
+                let around = rings[i]
+                let sum = flight.V {}
+                for k in 0..around.count {
+                    let j = around.ids[k]
+                    sum = sum.add(points[j])
+                }
+                q = p.scale(0.25).add(sum.scale(0.75 / around.count.to_f32()))
+            }
+            scratch[i] = q
+        }
+        std.mem.swap(mut points, mut scratch)
+    }
+}
+
+// Check both triangles against the undisturbed crown. The closest pair
+// of opposite corners is usually the better diagonal, but a deep notch
+// at a tight turn can fold that diagonal back through the tunnel wall.
+priv fn forward_pair(points: [flight.V], q: [u64; 4], k: u64, n: flight.V) -> bool {
+    let a = points[q[k]]
+    let ab = points[q[k + 1]].sub(a)
+    let ac = points[q[k + 2]].sub(a)
+    let ad = points[q[(k + 3) % 4]].sub(a)
+    ab.cross(ac).dot(n) > 0.0001 && ac.cross(ad).dot(n) > 0.0001
+}
+
+priv fn orient_cut(rest: [flight.V], quads: [[u64; 4]], mut points: [flight.V])
+    -> Vec<u64> fails { workers.Invalid } {
+    let diagonal = Vec.filled(quads.len(), 0u64)
+    let marked = Vec.filled(points.len(), false)
+    for _ in 0..=12 {
+        let folded = false
+        for i in 0..quads.len() {
+            let q = quads[i]
+            let a = rest[q[2]].sub(rest[q[0]])
+            let b = rest[q[3]].sub(rest[q[1]])
+            let n = a.cross(b).unit()
+            let ac = points[q[2]].sub(points[q[0]])
+            let bd = points[q[3]].sub(points[q[1]])
+            let k: u64 = if ac.norm2() <= bd.norm2() { 0 } else { 1 }
+            if forward_pair(points, q, k, n) { diagonal[i] = k }
+            else if forward_pair(points, q, 1 - k, n) { diagonal[i] = 1 - k }
+            else {
+                folded = true
+                for id in q { marked[id] = true }
+            }
+        }
+        if !folded { return move diagonal }
+
+        // Retract each shared point just once, then recheck its neighbours.
+        // This keeps the result independent of the order of the cuts.
+        for i in 0..points.len() {
+            if !marked[i] { continue }
+            points[i] = points[i].add(rest[i]).scale(0.5)
+            marked[i] = false
+        }
+    }
+    fail workers.Invalid { message: "Folded or degenerate rock face" }
+}
+
+priv fn open_cut(move grid: CutGrid, surface: u32, deform: (flight.V, flight.V, flight.V, flight.V) -> flight.V)
+    -> RockMesh fails { workers.Invalid } {
+    let CutGrid { origin: _, stride: _, roof: _, shared: _, points, quads } = move grid
+    let count = points.len()
+    let rings = Vec.filled(count, Neighbours {})
+    for q in quads {
+        for k in 0..4 {
+            let at = q[k]
+            let n = rings[at].count
+            if n == 6 { fail workers.Invalid { message: "Invalid rock junction" } }
+            rings[at].ids[n] = q[(k + 1) % 4]
+            rings[at].count = n + 1
+        }
+    }
+
+    let rock = RockMesh {
+        surface, points: points.clone(), faces: Vec.with_capacity(quads.len() * 2)
+        normals: Vec.filled(count, flight.V {}), grain: Vec.with_capacity(count)
+    }
+    round_cut(mut rock.points, rings)
+    let rest = rock.points.clone()
+    for q in quads {
+        let a = rock.points[q[2]].sub(rock.points[q[0]])
+        let b = rock.points[q[3]].sub(rock.points[q[1]])
+        let n = a.cross(b)
+        for i in q { rock.normals[i] = rock.normals[i].add(n) }
+    }
+    for i in 0..count {
+        let cell = points[i].scale(2.0)
+        let n = rock.normals[i].unit()
+        let (offset, phase) = split_rock(rock.points[i], n, cell)
+        rock.points[i] = deform(rock.points[i], n, cell, offset)
+        // The shader interpolates the two geological coordinates across
+        // each facet, including where a fractured bed turns a corner.
+        rock.grain.push([phase[0], phase[1], 18.0, 0.0])
+        rock.normals[i] = flight.V {}
+    }
+
+    let diagonal = orient_cut(rest, quads, mut rock.points)?
+    let order = Vec.with_capacity<SortedFacet>(quads.len() * 2)
+    for patch in 0..quads.len() {
+        let q = quads[patch]
+        let k = diagonal[patch]
+        for j in 1..=2 {
+            let ids = [q[k], q[k + j], q[(k + j + 1) % 4]]
+            let a = rock.points[ids[0]]
+            let b = rock.points[ids[1]]
+            let c = rock.points[ids[2]]
+            let n = b.sub(a).cross(c.sub(a))
+            for i in ids { rock.normals[i] = rock.normals[i].add(n) }
+            let key = spatial_key(a.add(b).add(c).scale(2.0 / 3.0))
+            order.push(SortedFacet { key, a: ids[0].to_u32(), b: ids[1].to_u32(), c: ids[2].to_u32() })
+        }
+    }
+    // A ridge sees the full hemisphere. Recesses inherit less indirect
+    // light from the surrounding rock, independent of the chosen diagonal.
+    for i in 0..count {
+        let n = rock.normals[i].unit()
+        rock.normals[i] = n
+        let around = rings[i]
+        let cavity: f32 = 0.0
+        for k in 0..around.count {
+            let d = rock.points[around.ids[k]].sub(rock.points[i])
+            cavity += n.dot(d.unit()).max(0.0)
+        }
+        rock.grain[i][3] = 2.0 + (1.0 - 1.14 * cavity / around.count.to_f32()).clamp(0.62, 1.0)
+    }
+    order.sort()
+    for f in order { rock.faces.push([f.a, f.b, f.c]) }
+    let _ = index_rock(mut rock, 0, order.len())
+    move rock
+}
+
+@derive(Copy, Eq, Ord)
+priv struct SortedFacet { key: u32, a: u32, b: u32, c: u32 }
+
+// Morton order keeps both ray leaves and mesh batches local at bends.
+// Store branch sizes once so the real-time traversal needs no stack.
+priv fn index_rock(mut r: RockMesh, start: u64, end: u64) -> flight.Obstacle {
+    let at = r.cells.len()
+    r.cells.push(flight.Cell {})
+    let lo = flight.V.splat(std.f32.INFINITY)
+    let hi = flight.V.splat(std.f32.NEG_INFINITY)
+    if end - start <= 8 {
+        for i in start..end {
+            for id in r.faces[i] {
+                let p = r.points[id.to_u64()]
+                lo = lo.min(p)
+                hi = hi.max(p)
+            }
+        }
+    } else {
+        let size = (end - start + 7) / 8
+        let first = start
+        while first < end {
+            let stop = std.num.min(first + size, end)
+            let b = index_rock(mut r, first, stop)
+            lo = lo.min(b.low)
+            hi = hi.max(b.high)
+            first = stop
+        }
+    }
+    let bounds = flight.Obstacle { low: lo, high: hi }
+    let skip = r.cells.len() - at - 1
+    r.cells[at] = flight.Cell { bounds, start, count: end - start, skip }
+    bounds
+}
+
+priv fn excavate(surfaces: [Surface], deform: (flight.V, flight.V, flight.V, flight.V) -> flight.V)
+    -> RockMesh fails { workers.Invalid } {
+    let lo = flight.V.splat(std.f32.INFINITY)
+    let hi = flight.V.splat(std.f32.NEG_INFINITY)
+    let cuts: Vec<u64> = []
+    for i in 0..surfaces.len() {
+        let s = surfaces[i]
+        if s.shape != CUT { continue }
+        if !s.valid() || cuts.len() >= 64 { fail workers.Invalid { message: "Invalid excavation" } }
+        lo = lo.min(s.center.scale(2.0).sub(s.size))
+        hi = hi.max(s.center.scale(2.0).add(s.size))
+        cuts.push(i)
+    }
+    if cuts.is_empty() { return RockMesh {} }
+
+    // One airless cell on each side keeps exterior edges and interior
+    // passages on the same path. Bound the scratch space before allocation.
+    let origin = lo.sub(flight.v(1.0, 1.0, 0.0))
+    let w = (hi.x - lo.x).to_u64() + 2
+    let area = w * ((hi.y - lo.y).to_u64() + 2)
+    let size = area * (hi.z.to_u64() + 1)
+    if size > 3200000 { fail workers.Invalid { message: "Excavation exceeds grid limits" } }
+    let g = CutGrid {
+        origin, stride: w, roof: Vec.filled(area, 0u32), shared: Vec.filled(size, 0u32)
+    }
+    for i in cuts {
+        let s = surfaces[i]
+        let at = s.center.scale(2.0).sub(origin)
+        let start = at.sub(s.size)
+        let end = at.add(s.size)
+        for y in start.y.to_u64()..end.y.to_u64() {
+            for x in start.x.to_u64()..end.x.to_u64() {
+                let idx = y * w + x
+                if end.z.to_u32() > g.roof[idx] { g.roof[idx] = end.z.to_u32() }
+            }
+        }
+    }
+    g.extract()?
+    open_cut(move g, cuts[0].to_u32(), deform)?
+}

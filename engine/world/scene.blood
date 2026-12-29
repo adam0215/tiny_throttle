@@ -43,6 +43,7 @@ pub fn Surface.valid(s: Surface) -> bool {
         6 => model_group(s.model, s.group),
         7 => s.group == 0 && s.model < 9,
         11 => s.group == 0 && s.model <= 1,
+        12 => cut_valid(s),
         _ => s.shape <= 10 && s.group == 0 && s.model == 0,
     }
 }

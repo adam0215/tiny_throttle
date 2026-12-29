@@ -104,6 +104,8 @@ pub fn receivers(surfaces: [Surface], kitchen: bool) -> (Vec<(u64, Surface)>, [V
     let points: Vec<(flight.V, u64)> = []
     for id in 0..surfaces.len() {
         let item = surfaces[id]
+        // The cut encloses air. Its mesh carries the local cavity term.
+        if item.shape == CUT { continue }
         if item.shape != 6 {
             result.push((id, item))
             continue

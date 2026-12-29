@@ -19,6 +19,7 @@ priv fn fluorescent(mut s: Scene, x: f32, y: f32, z: f32, roof: f32, paint: [f32
     s.trim([x, y, z + 0.042], [2.47, 0.30, 0.018], BERG_WHITE)
     for sign in [-1.0f32, 1.0] {
         let xx = x + sign * 0.963
+        let roof = roof + 0.8
         let drop = roof - z - 0.17
         s.solid([xx, y, roof - drop * 0.5], [0.036, 0.036, drop], BERG_IRON)
         s.trim([x + sign * 1.203, y, z], [0.057, 0.277, 0.11], BERG_WHITE)
@@ -30,6 +31,7 @@ priv fn fluorescent(mut s: Scene, x: f32, y: f32, z: f32, roof: f32, paint: [f32
 priv fn cable_ladder(mut s: Scene, x: f32, y: f32, z: f32, length: f32, roof: f32) {
     let a = x - length * 0.5
     let b = x + length * 0.5
+    let roof = roof + 0.8
     for side in [-1.0f32, 1.0] {
         s.solid([x, y + side * 0.324, z], [length, 0.047, 0.15], ZINC)
     }

@@ -1,0 +1,51 @@
+namespace world
+
+test "intersecting cuts share the crown and never leave a wall inside the opening" {
+    let s = Scene { place: .Bergrummet }
+    bore(mut s, 0.0, 0.0, 6.0, 3.0, 3.5)
+    bore(mut s, 0.0, 2.5, 2.0, 4.0, 2.5)
+    let packet = s.encode()
+    let copy = Scene.decode(.Bergrummet, packet)?
+    assert copy.surfaces[0].profile_shape() == .Cut && copy.surfaces[1].profile_shape() == .Cut
+    let rock = excavate(copy.surfaces) { p, _, _, _ => p }?
+    let c = flight.Course { shell: rock_shell(rock) }
+    let from = flight.v(0.0, 0.0, 0.65)
+    let doorway = flight.v(0.0, 1.5, 0.65)
+    let end = flight.v(0.0, 5.0, 0.65)
+    assert c.clearance(from, doorway, 0.15) == 1.0
+    let t = c.clearance(from, end, 0.0)
+    assert t > 0.71 && t < 0.92
+    let h = c.clearance(from, from.add(flight.Z.scale(5.0)), 0.0)
+    assert h > 0.4 && h < 0.58
+    assert rock.faces.len() == 2 * (96 + 36 * 7 - 4 * 5 + 16 * 5)
+}
+
+test "invalid edits cannot enlarge the excavation grid without bound" {
+    let s = Scene { place: .Bergrummet }
+    bore(mut s, 0.0, 0.0, 480.0, 480.0, 10.0)
+    let failed = try excavate(s.surfaces) { p, _, _, _ => p }
+    assert failed.is_err()
+    s.surfaces[0].center.x = 0.07
+    assert !s.surfaces[0].valid()
+}
+
+test "a notch switches diagonal before a folded crown retracts the shared points" {
+    let rest = [flight.V {}, flight.X, flight.X.add(flight.Y), flight.Y]
+    let quad: [[u64; 4]; 1] = [[0, 1, 2, 3]]
+    let p = rest
+    // A tall peak makes B-D shorter in 3D, but it crosses the outside
+    // of the concave patch in projection. A-C still preserves the peak.
+    p[2] = flight.v(0.35, 0.35, 2.0)
+    let chosen = orient_cut(rest, quad, mut p)?
+    assert chosen[0] == 0 && p[2].z == 2.0
+
+    // Opposite corners have crossed. Both diagonals fold and the four
+    // shared vertices need one simultaneous step towards the clean cut.
+    p[2] = flight.v(-0.2, -0.2, 0.0)
+    let repaired = orient_cut(rest, quad, mut p)?
+    assert p[2] == flight.v(0.4, 0.4, 0.0)
+    assert forward_pair(p, quad[0], repaired[0], flight.Z)
+
+    let flat = [flight.X; 4]
+    assert (try orient_cut([flight.X; 4], quad, mut flat)).is_err()
+}

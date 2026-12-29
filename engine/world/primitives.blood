@@ -15,6 +15,7 @@ pub fn Shape.packet(shape: Shape) -> (u32, u16, u16) {
         .Bough => (9, 0, 0),
         .Tuft => (10, 0, 0),
         .Reed(head) => (11, if head { 1 } else { 0 }, 0),
+        .Cut => (CUT, 0, 0),
     }
 }
 

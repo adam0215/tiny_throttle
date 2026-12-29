@@ -55,14 +55,14 @@ pub fn Spread.ranges(width: f32) -> [f32; 2] {
 @derive(Copy, Eq, Ord, Hash, Show)
 pub enum Shape {
     Block, Cylinder, Sphere, Hex, Gable, Crown, Bough, Tuft, Reed(bool),
-    Imported(u16, u16), Leaves(Habit), Needles
+    Imported(u16, u16), Leaves(Habit), Needles, Cut
 }
 
 pub fn Surface.profile_shape(s: Surface) -> Shape {
     match s.shape {
         0 => .Block, 1 => .Cylinder, 2 => .Sphere, 3 => .Hex, 4 => .Gable, 5 => .Crown,
         6 => .Imported(s.model, s.group), 7 => .Leaves(HABITS[s.model.to_u64()]),
-        8 => .Needles, 9 => .Bough, 10 => .Tuft, _ => .Reed(s.model == 1),
+        8 => .Needles, 9 => .Bough, 10 => .Tuft, 11 => .Reed(s.model == 1), _ => .Cut,
     }
 }
 

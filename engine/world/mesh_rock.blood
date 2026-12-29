@@ -1,0 +1,26 @@
+namespace world
+
+// Positions stay in survey metres. Identical vertex coordinates on the two
+// sides of a draw boundary are also the points used by the flight kernel.
+priv fn rock_profile(r: RockMesh, cell: flight.Cell) -> Profiles {
+    let count = cell.count * 3
+    let mesh = Profiles { vertices: Vec.with_capacity(count), indices: Vec.with_capacity(count) }
+    for i in cell.start..(cell.start + cell.count) {
+        let ids = r.faces[i]
+        let a = r.points[ids[0].to_u64()]
+        let b = r.points[ids[1].to_u64()]
+        let c = r.points[ids[2].to_u64()]
+        let face = b.sub(a).cross(c.sub(a)).unit()
+        for id in ids {
+            let at = id.to_u64()
+            let n = r.normals[at]
+            // Keep the lip of an open fracture sharp beyond forty degrees.
+            let normal = if n.dot(face) > 0.76604 { face.lerp(n, 0.65).unit() } else { face }
+            let v = mesh.vertex(ProfileVertex {
+                position: r.points[at], normal, bevel: r.grain[at]
+            })
+            mesh.indices.push(v)
+        }
+    }
+    move mesh
+}

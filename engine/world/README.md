@@ -33,6 +33,10 @@ Use the [model workbench](../../art/README.md) for imported assemblies. Append n
 
 The 192 m vehicle tunnel follows Y = 0. The return tunnel runs along Y = 24. Three crosscuts at X = −72, 0 and 72 m connect the two lanes. The [command gallery](bergrummet_command.blood) has two open window bays at X = 3 and 11 m. The [flight checks](bergrummet_tests.blood) cover both lanes, the window gaps, the bridge and the sealed ends.
 
+Each `bore` in [the plan](bergrummet.blood) removes rock from floor to crown on a half-metre lattice. [Excavation](excavation.blood) joins all six cuts before rounding the crowns and triangulating. To widen a passage, move its edges in half-metre steps and follow with the railings, pipes and suspension rods. Check the sides of each junction with `TT_WORLD=bergrummet scripts/fly --gallery crossover`.
+
+The [coastal granite model](geology.blood) supplies the dipping beds and cross joints. The [mesh](mesh_rock.blood) carries their two continuous phases in `bevel.xy`, marker 18 in `bevel.z` and cavity exposure in `bevel.w`. Keep the coordinates unwrapped when crossing a draw boundary. The [flight shell](../flight/facets.blood) uses the same point IDs, winding and diagonals as the render mesh. Inspect normals with `TT_DEBUG=2` and collision with `TT_DEBUG=7`.
+
 Keep the tube positions and two failed service fittings in [the electrical installation](bergrummet_power.blood), [diffuse lighting](../../shaders/flight/transport.metal) and [puddle reflections](../../shaders/flight/regional.metal) in sync. The slab receives contact shadows and seepage at Z = 0. The [listener](../sound/listener.blood) traces longer axial paths to the actual pressure doors. Compare `TT_WORLD=bergrummet scripts/fly --listen` with `TT_WORLD=bergrummet scripts/fly --listen tunnel`.
 
 ## Water and moving scenery

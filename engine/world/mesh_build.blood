@@ -84,6 +84,44 @@ priv fn Geometry.store(mut g: Geometry, profile: Profiles) -> frame.Mesh {
     frame.Mesh { first, base, count: profile.indices.len() }
 }
 
+// Stream neighbouring faces under one set of bounds. Reuse the collision
+// tree to split draws and keep each range inside the local 16-bit index.
+priv fn Geometry.rock(mut g: Geometry, r: RockMesh, surfaces: [Surface], debug: bool) fails { workers.Invalid } {
+    if r.cells.is_empty() { return }
+    let id: u32 = if debug { 0 } else { r.surface }
+    if !debug && (id.to_u64() >= surfaces.len() || surfaces[id.to_u64()].shape != CUT) {
+        fail workers.Invalid { message: "Rock surface and flight course disagree" }
+    }
+    let paint = if debug { [1.0f32, 0.45, 0.13, 1.0] } else { surfaces[id.to_u64()].paint }
+    let s = Surface {
+        center: flight.V {}, size: flight.V.splat(1.0), rotation: flight.Q {}
+        shape: CUT, model: 0, group: 0, paint
+    }
+    let layer = family(s, .Dry)
+    let instance = MeshInstance.new(s, id | VOLUME)
+    let i: u64 = 0
+    while i < r.cells.len() {
+        let cell = r.cells[i]
+        i += 1
+        if cell.count > 4096 { continue }
+        i += cell.skip
+        let .Some(bounds) = frame.Bounds.new(cell.bounds.low.array(), cell.bounds.high.array()) else {
+            fail workers.Invalid { message: "Invalid rock bounds" }
+        }
+        let mesh = g.store(rock_profile(r, cell))
+        let first = g.plan.parts.len()
+        let node = g.plan.clusters.len()
+        instance.write(mut g.transforms)
+        g.plan.parts.push(frame.Part {
+            bounds, detail_m: 0.0, limit_m: 800.0, payload: first.to_u32()
+        })
+        g.plan.clusters.push(frame.cluster(g.plan.parts.view_of()[first..]))
+        g.plan.batches.push(frame.Batch {
+            layer, levels: [mesh; 3], first, count: 1, factor: 0.0, node
+        })
+    }
+}
+
 // Keep broadleaf sprays and the six primary spruce whorls. Secondary
 // needles and the closed heart of the crown would fill every gap in sun.
 priv fn Geometry.canopy_shadow(mut g: Geometry, full: frame.Mesh) -> frame.Mesh {
@@ -159,8 +197,9 @@ priv fn BuildQueue.distance_factor(q: BuildQueue, first: u64, end: u64, key: Run
 priv fn BuildQueue.fill(mut q: BuildQueue, mut g: Geometry, catalog: MeshCatalog, regional: bool) {
     q.order.sort()
     let offsets = Map.new<ProfileKey, Levels>()
-    g.transforms = Vec.zeroed_u8(q.order.len() * 64)
-    g.plan.parts = Vec.with_capacity(q.order.len())
+    let base = g.plan.parts.len()
+    g.transforms.resize_u8((base + q.order.len()) * 64, 0)
+    g.plan.parts.reserve(q.order.len())
     let first: u64 = 0
     while first < q.order.len() {
         let key = q.order[first].key
@@ -178,22 +217,22 @@ priv fn BuildQueue.fill(mut q: BuildQueue, mut g: Geometry, catalog: MeshCatalog
         for i in first..end {
             let part = q.parts[q.order[i].index]
             g.plan.parts.push(frame.Part {
-                bounds: part.bounds, detail_m: part.detail_m, limit_m: part.limit_m, payload: i.to_u32()
+                bounds: part.bounds, detail_m: part.detail_m, limit_m: part.limit_m, payload: (base + i).to_u32()
             })
-            part.payload.store(mut g.transforms, i * 64)
+            part.payload.store(mut g.transforms, (base + i) * 64)
         }
         let node = g.plan.clusters.len()
         for i in 0..frame.cluster_count(end - first) {
             let at = first + i * frame.CLUSTER_WIDTH
             let stop = std.num.min(at + frame.CLUSTER_WIDTH, end)
-            g.plan.clusters.push(frame.cluster(g.plan.parts.view_of()[at..stop]))
+            g.plan.clusters.push(frame.cluster(g.plan.parts.view_of()[(base + at)..(base + stop)]))
         }
         let shadow = if key.pass == FOLIAGE && key.profile.faces == .All {
             g.canopy_shadow(levels.meshes[0])
         } else { frame.Mesh { base: levels.meshes[0].base } }
         let layer = if key.profile.faces == .Card { CARDS } else { key.pass }
         g.plan.batches.push(frame.Batch {
-            layer, factor, levels: levels.meshes, shadow, first, count: end - first, node, adaptive_detail: layer == SPRIGS
+            layer, factor, levels: levels.meshes, shadow, first: base + first, count: end - first, node, adaptive_detail: layer == SPRIGS
         })
         first = end
     }
@@ -206,12 +245,14 @@ priv struct Handoff {
     priv cut: f32
 }
 
-priv fn build_geometry(surfaces: [Surface], tags: [u32], place: Option<Place>, field: flight.Field, options: MeshOptions)
+priv fn build_geometry(surfaces: [Surface], tags: [u32], place: Option<Place>, field: flight.Field,
+                       options: MeshOptions, rock: RockMesh)
     -> Geometry needs { std.sys.Fs } fails { workers.Invalid } {
     if surfaces.len() > SURFACE_ID.to_u64() + 1 {
         fail workers.Invalid { message: "Scenery exceeds the 24-bit surface index" }
     }
     let g = Geometry {}
+    g.rock(rock, surfaces, options.collision)?
     let site = place ?? Place.Blueprint
     let water: Option<f32> = if site.wet() { .Some(site.level()) } else { .None }
     let regional = options.distance && site.wet()
@@ -227,7 +268,7 @@ priv fn build_geometry(surfaces: [Surface], tags: [u32], place: Option<Place>, f
             if s.panel(site) is .Some(panel) { g.plan.panels.push(panel) }
         }
         // Ground vegetation is drawn by the separate meadow pass.
-        if s.is_tuft() { continue }
+        if s.is_tuft() || s.shape == CUT { continue }
         let id = index.to_u32()
         let tag: u32 = if index < tags.len() { tags[index] } else { 0 }
         if (tag & 0xc0ffffff) != 0 { fail workers.Invalid { message: "Invalid mooring tag on surface $index" } }
@@ -292,20 +333,20 @@ priv fn collision_geometry(site: Site, options: MeshOptions) -> Geometry needs {
             paint, shape: if f.round { 1 } else { 0 }, model: 0, group: 0
         })
     }
-    build_geometry(surfaces, tags, .None, flight.Field {}, options)?
+    build_geometry(surfaces, tags, .None, flight.Field {}, options, site.rock)?
 }
 
 pub fn Scene.geometry_with(s: Scene, site: Site, options: MeshOptions) -> Geometry
     needs { std.sys.Fs } fails { workers.Invalid } {
     if options.collision { return collision_geometry(site, options)? }
-    if options.preview { return build_geometry(s.surfaces, [], .None, flight.Field {}, options)? }
+    if options.preview { return build_geometry(s.surfaces, [], .None, flight.Field {}, options, RockMesh {})? }
     if s.place != site.place || (!site.heights.is_empty() && site.heights.len() != SAMPLES) {
         fail workers.Invalid { message: "Geometry and terrain refer to different sites" }
     }
     let terrain = flight.Field {
         heights: site.heights.view_of(), width: if site.heights.is_empty() { 0 } else { GRID }, pitch: s.place.pitch()
     }
-    build_geometry(s.surfaces, site.tags, .Some(s.place), terrain, options)?
+    build_geometry(s.surfaces, site.tags, .Some(s.place), terrain, options, site.rock)?
 }
 
 pub fn Scene.geometry(s: Scene, site: Site) -> Geometry needs { std.sys.Fs } fails { workers.Invalid } {

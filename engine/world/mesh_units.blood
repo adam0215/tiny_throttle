@@ -66,7 +66,7 @@ pub fn Profiles.unit(shape: Shape, near: bool, catalog: MeshCatalog) -> Profiles
         .Gable => mesh.gable(),
         .Crown => mesh.crown(near),
         .Bough => if near { mesh.wood(16, 7) } else { mesh.wood(8, 2) },
-        .Tuft | .Reed(_) => return move mesh,
+        .Tuft | .Reed(_) | .Cut => return move mesh,
         .Leaves(_) => mesh.leaves(near),
         .Needles => mesh.needles(near),
         .Imported(model, group) => {
@@ -107,7 +107,7 @@ pub fn Profiles.third(shape: Shape, catalog: MeshCatalog) -> Option<(Profiles, f
             let profile = material_profile(model, asset.pack.size, asset.pack.parts[index], extra, false, true)
             return .Some((move profile, 1.95))
         },
-        .Block | .Hex | .Gable | .Crown | .Tuft | .Reed(_) => return .None,
+        .Block | .Hex | .Gable | .Crown | .Tuft | .Reed(_) | .Cut => return .None,
     }
     for i in 0..mesh.vertices.len() { mesh.vertices[i].bevel[3] = -mesh.vertices[i].bevel[3].max(1.0) }
     .Some((move mesh, factor))

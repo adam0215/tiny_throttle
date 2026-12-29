@@ -147,7 +147,7 @@ priv fn command_post(mut s: Scene) {
 
     for x in [-16.0f32, -8.0, 0.0, 8.0, 16.0] {
         for side in [-1.0f32, 1.0] {
-            s.solid([x, side * 8.31, 12.31], [0.31, 0.31, 3.38], BERG_IRON)
+            s.solid([x, side * 8.31, 12.71], [0.31, 0.31, 4.18], BERG_IRON)
             let q = turn_x(side * (std.f32.PI * 0.25))
             s.obb(flight.v(x, side * 9.5, 11.84), flight.v(0.35, 3.69, 0.32), q, BERG_IRON)
         }

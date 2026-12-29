@@ -37,7 +37,7 @@ priv fn nearest_subject(scene: Scene, eye: flight.V, ray: flight.V, limit: f32) 
     let surfaces: Vec<Surface> = []
     for index in 0..scene.surfaces.len() {
         let s = scene.surfaces[index]
-        if s.is_tuft() { continue }
+        if s.is_tuft() || s.shape == CUT { continue }
         let local = s.rotation.inverse()
         let origin = local.rotate_fused(eye.sub(s.center))
         let direction = local.rotate_fused(ray)
@@ -107,6 +107,7 @@ priv fn subject_name(scene: Scene, s: Surface, hit: flight.V) -> str {
         .Block => "Block", .Cylinder => "Cylinder", .Sphere => "Sphere", .Hex => "Hex",
         .Gable => "Gable", .Crown => "Crown", .Bough => "Bough", .Needles => "Needles",
         .Leaves(habit) => "Leaves(${leaf_name(habit)})", .Reed(_) => "Reed", .Tuft => "Tuft", .Imported(_, _) => "Model",
+        .Cut => "Blasted rock",
     }
     for i in 0..FINISHES.len() {
         if FINISHES[i].0.to_f32() == s.paint[3] { return "$name (${FINISHES[i].2})" }
@@ -122,15 +123,21 @@ priv fn position_text(p: flight.V) -> str {
 }
 
 /// Inspect the static, full-detail scene from the same center ray used in
-/// flight review. Ground and water shorten the ray before any model lookup.
+/// flight review. Terrain, water and excavations clip the ray before model lookup.
 pub fn Scene.subject(s: Scene, site: Site, eye: flight.V, direction: flight.V) -> Option<str>
     needs { std.sys.Fs } fails { workers.Invalid } {
     let ray = direction.unit()
     if ray.norm2() == 0.0 || !eye.finite() { return .None }
     let limit: f32 = 800.0
+    let granite = false
     site.with_course { course =>
         let land = flight.Course { boxes: [], parts: [], cells: [], ..course }
-        limit = 800.0 * land.clearance(eye, eye.add(ray.scale(800.0)), 0.0)
+        let end = eye.add(ray.scale(800.0))
+        limit = 800.0 * land.clearance(eye, end, 0.0)
+        if !course.shell.faces.is_empty() && limit < 800.0 {
+            let terrain = flight.Course { shell: flight.Shell {}, ..land }
+            granite = limit < 800.0 * terrain.clearance(eye, end, 0.0)
+        }
     }
     if nearest_subject(s, eye, ray, limit)? is .Some(found) {
         let hit = eye.add(ray.scale(found.distance))
@@ -139,6 +146,7 @@ pub fn Scene.subject(s: Scene, site: Site, eye: flight.V, direction: flight.V) -
         let finish = part.paint[3].to_u32()
         return .Some("$name #${found.index} · finish $finish · hit ${position_text(hit)} m · part centre ${position_text(part.center)} m")
     }
+    if granite { return .Some("Blasted granite · finish 21 · hit ${position_text(eye.add(ray.scale(limit)))} m") }
     if limit < 800.0 { return .Some("Ground or water at ${position_text(eye.add(ray.scale(limit)))} m") }
     .None
 }
