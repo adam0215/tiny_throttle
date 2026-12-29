@@ -170,7 +170,8 @@ impl Maps {
         data: bake_data::Bake,
         site: &super::blueprint::Site,
     ) -> (BindGroup, Transport) {
-        self.scene.classify_receivers(data.chart_table(site.place));
+        self.scene
+            .classify_receivers(queue, data.chart_table(site.place));
         let upload = |label, dims, dimension, bytes: &[u8]| {
             device
                 .create_texture_with_data(

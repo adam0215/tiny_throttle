@@ -87,6 +87,31 @@ struct Instance {
     @location(8) stock: u32,
 }
 
+// The camera reorders just one index per visible instance. Keep the
+// packed rows shared with the static vertex stream used by shadow maps.
+struct Transform {
+    x: vec4f,
+    y: vec4f,
+    z: vec4f,
+    paint: vec2u,
+    id: u32,
+    stock: u32,
+}
+@group(1) @binding(0) var<storage, read> transforms: array<Transform>;
+
+struct IndexedVertex {
+    @location(0) p: vec3f,
+    @location(1) normal: vec3f,
+    @location(2) index: u32,
+    @location(6) bevel: vec4f,
+}
+
+fn instance(v: IndexedVertex) -> Instance {
+    let t = transforms[v.index];
+    let color = vec4f(unpack2x16unorm(t.paint.x), unpack2x16unorm(t.paint.y));
+    return Instance(v.p, v.normal, t.x, t.y, t.z, color, v.bevel, t.id, t.stock);
+}
+
 // Shortest rotation from the vertical to the fitted waterplane normal.
 // Using the surveyed centre as pivot keeps disjoint swatches watertight.
 fn float_rotation(m:Mooring)->mat3x3f{
@@ -284,7 +309,13 @@ fn mesh(i:Instance)->Surface {
 }
 
 @vertex
-fn lit_mesh(i:Instance)->Surface {
+fn pane_mesh(v: IndexedVertex) -> Surface {
+    return assemble(instance(v));
+}
+
+@vertex
+fn lit_mesh(v: IndexedVertex) -> Surface {
+    let i = instance(v);
     var s=assemble(i);
     if regional_scene() && i.bevel.w<= -2. && i.bevel.z>=32. {
         s=transfer(i,s);
@@ -316,7 +347,8 @@ fn lit_mesh(i:Instance)->Surface {
 // are affine in local XY, so interpolation avoids a dependent address read
 // per pixel. A missing chart still uses the normal volume-lighting path.
 @vertex
-fn level_mesh(i:Instance)->Surface {
+fn level_mesh(v: IndexedVertex) -> Surface {
+    let i = instance(v);
     var s=assemble(i);
     let desc=chart_descriptor(s,5u);
     if desc==0u {

@@ -4,11 +4,7 @@ use bytemuck::{Pod, Zeroable};
 
 use frottle_frame::{Bounds, Cluster, Frustum, Panel, Part};
 use glam::{Mat4, Quat, Vec3};
-use std::{
-    cell::{Cell, RefCell},
-    collections::BTreeMap,
-    ops::Range,
-};
+use std::{cell::RefCell, collections::BTreeMap, ops::Range};
 pub(super) mod asset;
 pub(super) mod contact;
 mod distance;
@@ -30,7 +26,9 @@ const INSTANCE: [wgpu::VertexAttribute; 6] = wgpu::vertex_attr_array![
     2 => Float32x4, 3 => Float32x4, 4 => Float32x4, 5 => Unorm16x4, 7 => Uint32, 8 => Uint32
 ];
 
-pub(super) fn layouts() -> [Option<wgpu::VertexBufferLayout<'static>>; 2] {
+const INDEX: [wgpu::VertexAttribute; 1] = wgpu::vertex_attr_array![2 => Uint32];
+
+pub(super) fn layouts(indexed: bool) -> [Option<wgpu::VertexBufferLayout<'static>>; 2] {
     [
         Some(wgpu::VertexBufferLayout {
             array_stride: size_of::<Vertex>() as u64,
@@ -38,9 +36,13 @@ pub(super) fn layouts() -> [Option<wgpu::VertexBufferLayout<'static>>; 2] {
             attributes: &VERTEX,
         }),
         Some(wgpu::VertexBufferLayout {
-            array_stride: size_of::<Instance>() as u64,
+            array_stride: if indexed {
+                size_of::<u32>()
+            } else {
+                size_of::<Instance>()
+            } as u64,
             step_mode: wgpu::VertexStepMode::Instance,
-            attributes: &INSTANCE,
+            attributes: if indexed { &INDEX } else { &INSTANCE },
         }),
     ]
 }
@@ -260,12 +262,11 @@ fn family(s: Surface, exposure: Exposure) -> Pass {
 struct Group {
     pass: Pass,
     clusters: Vec<Cluster>,
-    parts: Vec<Part<Instance>>,
+    parts: Vec<Part<u32>>,
     levels: [(Range<u32>, i32); 3],
     canopy_shadow: Option<Range<u32>>,
     factor: f32,
     card: bool,
-    visible: Cell<[usize; 3]>,
 }
 
 impl Group {
@@ -288,16 +289,63 @@ impl Group {
     }
 }
 
+/// The camera uploads one word per visible instance. Shadow and reflection
+/// passes still fetch the static stream directly in their own draw order.
+pub(super) fn transform_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("Scene transforms"),
+        entries: &[wgpu::BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::VERTEX,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Storage { read_only: true },
+                has_dynamic_offset: false,
+                min_binding_size: wgpu::BufferSize::new(size_of::<Instance>() as u64),
+            },
+            count: None,
+        }],
+    })
+}
+
+struct Visibility {
+    camera: Option<Frustum>,
+    counts: Box<[[usize; 3]]>,
+    ids: Box<[u32]>,
+}
+
+impl Visibility {
+    fn collect(&mut self, groups: &[Group], mut frustum: Frustum, full_detail: bool) -> &[u32] {
+        self.camera = Some(frustum);
+        let mut remaining = &mut self.ids[..];
+        for (group, counts) in groups.iter().zip(&mut self.counts) {
+            // Shoots have their own projected-size fade even at full detail.
+            frustum.set_full_detail(full_detail && group.pass != Pass::Sprigs);
+            *counts = frustum
+                .collect_three(&group.parts, &group.clusters, remaining, group.factor)
+                .unwrap_or_else(|_| unreachable!("one scratch slot per instance"));
+            if group.card {
+                let [near, cards, _] = *counts;
+                remaining.copy_within(near..near + cards, 0);
+                *counts = [0, cards, 0];
+            }
+            remaining = remaining.split_at_mut(counts.iter().sum()).1;
+        }
+        let free = remaining.len();
+        self.ids.split_at(self.ids.len() - free).0
+    }
+}
+
 pub(super) struct Geometry {
     vertices: wgpu::Buffer,
     indices: wgpu::Buffer,
     all: wgpu::Buffer,
+    transforms: Vec<Instance>,
+    binding: wgpu::BindGroup,
     visible: wgpu::Buffer,
-    camera: Cell<Option<Frustum>>,
     groups: Vec<Group>,
     panels: Vec<Panel>,
     reflected_limits: BTreeMap<u32, (Bounds, f32)>,
-    scratch: RefCell<Box<[Instance]>>,
+    scratch: RefCell<Visibility>,
 }
 
 impl Geometry {
@@ -325,15 +373,12 @@ impl Geometry {
         })
     }
 
-    /// Recompute when a Studio bake changes quality even without new meshes.
-    /// Only the visible stream needs this hint. Captures use their own light.
-    pub(super) fn classify_receivers(&mut self, table: &[[u8; 24]]) {
-        self.camera.set(None);
-        for group in &mut self.groups {
-            for part in &mut group.parts {
-                part.payload.classify(table);
-            }
+    /// Recompute after a Studio rebake, even if the geometry hasn't changed.
+    pub(super) fn classify_receivers(&mut self, queue: &wgpu::Queue, table: &[[u8; 24]]) {
+        for instance in &mut self.transforms {
+            instance.classify(table);
         }
+        queue.write_buffer(&self.all, 0, bytemuck::cast_slice(&self.transforms));
     }
 
     pub(super) fn floating_poses(
@@ -353,9 +398,10 @@ impl Geometry {
 
     pub(super) fn load(&self) -> [u64; 3] {
         let (mut draws, mut instances, mut triangles) = (0, 0, 0);
-        for group in &self.groups {
+        let visible = self.scratch.borrow();
+        for (group, &counts) in self.groups.iter().zip(&visible.counts) {
             let passes = if group.pass == Pass::Pane { 2 } else { 1 };
-            for ((indices, _), n) in group.levels.iter().zip(group.visible.get()) {
+            for ((indices, _), n) in group.levels.iter().zip(counts) {
                 if n != 0 && !indices.is_empty() {
                     draws += passes;
                     instances += n as u64;
@@ -476,6 +522,7 @@ impl Geometry {
         }
         let mut profiles = profiles::Profiles::default();
         let mut offsets = BTreeMap::new();
+        let mut transforms = Vec::new();
         let groups: Vec<_> = instances
             .into_iter()
             .map(|((pass, shape, faces), mut parts)| {
@@ -563,6 +610,20 @@ impl Geometry {
                 }
                 parts.sort_unstable_by_key(|item| spatial_key(&item.payload));
                 let clusters = Cluster::build(&parts).collect();
+                let parts = parts
+                    .into_iter()
+                    .map(|part| {
+                        let index = u32::try_from(transforms.len())
+                            .unwrap_or_else(|_| unreachable!("bounded scene buffer"));
+                        transforms.push(part.payload);
+                        Part {
+                            bounds: part.bounds,
+                            detail_m: part.detail_m,
+                            limit_m: part.limit_m,
+                            payload: index,
+                        }
+                    })
+                    .collect();
                 let canopy_shadow = (pass == Pass::Foliage && faces == Faces::All)
                     .then(|| profiles.canopy_shadow(&levels[0]));
                 Group {
@@ -573,16 +634,17 @@ impl Geometry {
                     canopy_shadow,
                     factor,
                     card: faces == Faces::Card,
-                    visible: Cell::new([0; 3]),
                 }
             })
             .collect();
-        let mut scratch: Box<[_]> = groups
-            .iter()
-            .flat_map(|group| group.parts.iter().map(|p| p.payload))
-            .collect();
-        if scratch.is_empty() {
-            scratch = Box::new([Instance::zeroed()]);
+        let scratch = Visibility {
+            camera: None,
+            counts: vec![[0; 3]; groups.len()].into_boxed_slice(),
+            ids: vec![0; transforms.len()].into_boxed_slice(),
+        };
+        // Even a scene without colliders has a valid inspection binding.
+        if transforms.is_empty() {
+            transforms.push(Instance::zeroed());
         }
         let buffer = |contents, usage| {
             device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -591,10 +653,21 @@ impl Geometry {
                 usage,
             })
         };
-        let all = buffer(bytemuck::cast_slice(&scratch), wgpu::BufferUsages::VERTEX);
+        let all = buffer(
+            bytemuck::cast_slice(&transforms),
+            wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+        );
+        let binding = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Scene transforms"),
+            layout: &transform_layout(device),
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: all.as_entire_binding(),
+            }],
+        });
         let visible = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Visible Precision Lab instances"),
-            size: all.size(),
+            size: (transforms.len() * size_of::<u32>()) as u64,
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -612,7 +685,8 @@ impl Geometry {
             reflected_limits,
             all,
             visible,
-            camera: Cell::new(None),
+            transforms,
+            binding,
             scratch: RefCell::new(scratch),
         }
     }
@@ -630,40 +704,20 @@ impl Geometry {
     // The visibility bounds already include wind and boat travel. These
     // movements, along with rotor and wave animation, live in the uniforms.
     // An unchanged frustum may reuse the compacted stream and all LOD counts.
-    fn upload_visible(&self, queue: &wgpu::Queue, frustum: &mut Frustum, full_detail: bool) {
-        if self.camera.replace(Some(*frustum)) == Some(*frustum) {
-            return;
-        }
+    fn upload_visible(&self, queue: &wgpu::Queue, frustum: Frustum, full_detail: bool) {
         let mut scratch = self.scratch.borrow_mut();
-        let mut remaining = &mut scratch[..];
-        for group in &self.groups {
-            // Individual shoots follow the shader's projected leaf size.
-            // Keep the full tree meshes, including branches in the distance.
-            frustum.set_full_detail(full_detail && group.pass != Pass::Sprigs);
-            let mut count = frustum
-                .collect_three(&group.parts, &group.clusters, remaining, group.factor)
-                .unwrap_or_else(|_| unreachable!("one scratch slot per instance"));
-            if group.card {
-                let [near, cards, _] = count;
-                remaining.copy_within(near..near + cards, 0);
-                count = [0, cards, 0];
-            }
-            remaining = std::mem::take(&mut remaining)
-                .split_at_mut(count.iter().sum())
-                .1;
-            group.visible.set(count);
-        }
-        frustum.set_full_detail(full_detail);
-        let free = remaining.len();
-        let used = scratch.len() - free;
-        if used == 0 {
+        if scratch.camera == Some(frustum) {
             return;
         }
-        queue.write_buffer(
-            &self.visible,
-            0,
-            bytemuck::cast_slice(scratch.split_at(used).0),
-        );
+        let ids = scratch.collect(&self.groups, frustum, full_detail);
+        if !ids.is_empty() {
+            queue.write_buffer(&self.visible, 0, bytemuck::cast_slice(ids));
+        }
+    }
+
+    fn bind_visible(&self, pass: &mut wgpu::RenderPass<'_>) {
+        self.bind(pass, &self.visible);
+        pass.set_bind_group(1, &self.binding, &[]);
     }
 
     pub(super) fn draw_opaque(
@@ -674,12 +728,12 @@ impl Geometry {
         full_detail: bool,
         finishes: Option<&Finishes>,
     ) -> Option<(usize, u32)> {
-        self.upload_visible(queue, frustum, full_detail);
-        self.bind(pass, &self.visible);
+        self.upload_visible(queue, *frustum, full_detail);
+        self.bind_visible(pass);
+        let visible = self.scratch.borrow();
         let mut offset = 0;
         let mut active = Pass::General;
-        for (index, group) in self.groups.iter().enumerate() {
-            let counts = group.visible.get();
+        for (index, (group, &counts)) in self.groups.iter().zip(&visible.counts).enumerate() {
             if counts == [0, 0, 0] {
                 continue;
             }
@@ -710,8 +764,14 @@ impl Geometry {
         sprigs: &wgpu::RenderPipeline,
     ) -> Option<(usize, u32)> {
         let mut active = None;
-        for (index, group) in self.groups.iter().enumerate().skip(first) {
-            let counts = group.visible.get();
+        let visible = self.scratch.borrow();
+        for (index, (group, &counts)) in self
+            .groups
+            .iter()
+            .zip(&visible.counts)
+            .enumerate()
+            .skip(first)
+        {
             if counts == [0, 0, 0] {
                 continue;
             }
@@ -723,7 +783,7 @@ impl Geometry {
                     Pass::General | Pass::Surface(_) => unreachable!("opaque prefix already drawn"),
                 };
                 if active.is_none() {
-                    self.bind(pass, &self.visible);
+                    self.bind_visible(pass);
                 }
                 pass.set_pipeline(pipeline);
                 active = Some(group.pass);
@@ -740,12 +800,13 @@ impl Geometry {
         (first, start): (usize, u32),
         panes: &[wgpu::RenderPipeline; 2],
     ) {
-        self.bind(pass, &self.visible);
+        self.bind_visible(pass);
+        let visible = self.scratch.borrow();
         for pipeline in panes {
             pass.set_pipeline(pipeline);
             let mut offset = start;
-            for group in self.groups.iter().skip(first) {
-                group.draw(pass, &mut offset, group.visible.get());
+            for (group, &counts) in self.groups.iter().zip(&visible.counts).skip(first) {
+                group.draw(pass, &mut offset, counts);
             }
         }
     }
@@ -792,6 +853,55 @@ mod tests {
     use glam::camera::rh::view;
 
     #[test]
+    fn camera_ids_preserve_draw_offsets_through_empty_groups_and_distant_cards() {
+        let group = |first: u32, pass, card| {
+            let parts: Vec<_> = [2., 4., -1., 8., 14.]
+                .into_iter()
+                .zip(first..)
+                .map(|(x, payload)| Part {
+                    bounds: Bounds::around([x, 0., 0.], 0.1).unwrap_or_else(|| unreachable!()),
+                    detail_m: 3.,
+                    limit_m: 10.,
+                    payload,
+                })
+                .collect();
+            Group {
+                pass,
+                clusters: Cluster::build(&parts).collect(),
+                parts,
+                levels: Default::default(),
+                canopy_shadow: None,
+                factor: if card { 0. } else { 2. },
+                card,
+            }
+        };
+        let groups = [
+            group(0, Pass::General, false),
+            group(5, Pass::Foliage, true),
+            group(10, Pass::Sprigs, false),
+        ];
+        let mut visible = Visibility {
+            camera: None,
+            counts: Box::new([[0; 3]; 3]),
+            ids: Box::new([0; 15]),
+        };
+        let vp = crate::world::View::projection(1.35, 16. / 9.)
+            * view::look_to_mat4(Vec3::ZERO, Vec3::X, Vec3::Z);
+        let mut f = Frustum::new(vp.transpose().to_cols_array_2d(), [0.; 3]);
+        let allocations = allocation_counter::measure(|| {
+            assert_eq!(
+                visible.collect(&groups, f, false),
+                &[0, 1, 3, 8, 6, 10, 11, 13]
+            );
+            assert_eq!(&*visible.counts, &[[1, 1, 1], [0, 2, 0], [1, 1, 1]]);
+            f.set_full_detail(true);
+            assert_eq!(visible.collect(&groups, f, true), &[0, 1, 3, 4, 10, 11, 13]);
+            assert_eq!(&*visible.counts, &[[4, 0, 0], [0; 3], [1, 1, 1]]);
+        });
+        assert_eq!(allocations.count_total, 0);
+    }
+
+    #[test]
     fn distant_cards_retain_their_full_atlas_index() {
         // The foliage pass reads Unorm16 and recovers the first view of
         // each building. A normalised byte could silently alias these.
@@ -807,6 +917,11 @@ mod tests {
     fn one_cache_line_per_instance_keeps_every_authored_finish() {
         use crate::world::{Place, blueprint::Scene};
         assert_eq!(size_of::<Instance>(), 64);
+        assert_eq!(std::mem::offset_of!(Instance, paint), 48);
+        assert_eq!(std::mem::offset_of!(Instance, id), 56);
+        assert_eq!(std::mem::offset_of!(Instance, stock), 60);
+        assert_eq!(layouts(true)[1].as_ref().map(|l| l.array_stride), Some(4));
+        assert_eq!(layouts(false)[1].as_ref().map(|l| l.array_stride), Some(64));
         for place in Place::ALL {
             let scene = Scene::at(place);
             for s in scene.batch.surfaces() {

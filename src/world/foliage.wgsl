@@ -86,7 +86,8 @@ fn card(i:Instance, m:mat4x3f)->Frond {
 }
 
 @vertex
-fn branch(i:Instance)->Frond{
+fn branch(vertex: IndexedVertex) -> Frond {
+    let i = instance(vertex);
     let m=transform(i);
     if i.bevel.z>=450. {return card(i,m);}
     var p=m*vec4f(i.p,1.);
@@ -193,7 +194,8 @@ fn foliage(s:Frond)->@location(0) vec4f{
 // Individual terminal twigs and folded leaves. Distance is evaluated at
 // each petiole so the near edge of a large tree opens before the far edge.
 @vertex
-fn sprig(i:Instance)->Frond{
+fn sprig(vertex: IndexedVertex) -> Frond {
+    let i = instance(vertex);
     let m=transform(i);
     let anchor=m*vec4f(i.p,1.);
     let delta=anchor-flight.eye_showcase.xyz;

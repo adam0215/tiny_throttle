@@ -323,8 +323,14 @@ impl World {
             bind_group_layouts: &[Some(&layout)],
             ..Default::default()
         });
+        let indexed = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("Visible scene"),
+            bind_group_layouts: &[Some(&layout), Some(&mesh::transform_layout(device))],
+            ..Default::default()
+        });
         let hdr = bloom::format(device);
         let pass = |v, f| pipeline(device, &shader, v, Some((f, hdr)), Some(&shared));
+        let scene_pass = |v, f| pipeline(device, &shader, v, Some((f, hdr)), Some(&indexed));
         let aircraft = ["shell", "finish"].map(|entry| pass("craft", entry));
         let showcase = pipeline(device, &shader, "craft", Some(("showcase", hdr)), None);
         let bench_aircraft = ["bench_solid", "bench_finish"]
@@ -335,13 +341,16 @@ impl World {
         let furnishings = fixed.is_some_and(|s| {
             s.place == Place::Koket && s.mode != 1 && s.debug != 7 && s.roughness < 0.
         });
-        let solid = pass(
+        let solid = scene_pass(
             "lit_mesh",
             if furnishings { "furnishings" } else { "paint" },
         );
-        let foliage = pass("branch", "foliage");
-        let sprigs = pass("sprig", "leaf");
-        let panes = [pass("mesh", "inside_pane"), pass("mesh", "outside_pane")];
+        let foliage = scene_pass("branch", "foliage");
+        let sprigs = scene_pass("sprig", "leaf");
+        let panes = [
+            scene_pass("pane_mesh", "inside_pane"),
+            scene_pass("pane_mesh", "outside_pane"),
+        ];
         let horizon = pass("screen", "landscape");
         let hills = pass("ridge", "peaks");
         let earth = pass("relief", "soil");
@@ -371,7 +380,7 @@ impl World {
         let geometry =
             Geometry::upload_tagged(device, scene.batch, Some(site.place), &site.fleet.tags);
         let finishes = (fixed.is_none() || settings.place != Place::Blueprint)
-            .then(|| geometry.finishes(&solid, fixed.is_none(), pass));
+            .then(|| geometry.finishes(&solid, fixed.is_none(), scene_pass));
         let mut lighting = Uniforms {
             sun: [0., 0., 1., f32::from(format.has_srgb_suffix())],
             probes: settings.place.probes(),
@@ -811,6 +820,16 @@ fn material_shaders_validate_for_flight_and_studio() -> Result<(), String> {
                 }
             });
             assert_eq!(size, Some(size_of::<Uniforms>()));
+            let packed = module.types.iter().find_map(|(_, ty)| {
+                if ty.name.as_deref() == Some("Transform")
+                    && let wgpu::naga::TypeInner::Struct { span, members } = &ty.inner
+                {
+                    Some((*span, members.iter().map(|m| m.offset).collect::<Vec<_>>()))
+                } else {
+                    None
+                }
+            });
+            assert_eq!(packed, Some((64, vec![0, 16, 32, 48, 56, 60])));
         }
     }
     Ok(())

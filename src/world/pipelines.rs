@@ -175,7 +175,11 @@ pub(super) fn pipeline(
         vertex,
         "mirror_model" | "mirror_airframe" | "mirror_quay" | "relief_mirror"
     );
-    let buffers = mesh::layouts();
+    let indexed = matches!(
+        vertex,
+        "lit_mesh" | "level_mesh" | "branch" | "sprig" | "pane_mesh"
+    );
+    let buffers = mesh::layouts(indexed);
     let aircraft = matches!(vertex, "craft" | "cast_key" | "cast_sun");
     let inside = matches!(fragment, Some(("inside_pane", _)));
     let spray = matches!(vertex, "eject" | "drift");

@@ -337,25 +337,25 @@ impl World {
         if !view.showcase && geometry {
             pass.set_pipeline(&self.solid);
             pass.set_bind_group(0, &self.data, &[]);
-            if self.settings.mode == 1 {
+            let scene = if self.settings.mode == 1 {
                 if let Some(data) = &self.maps.swatch_data {
                     pass.set_bind_group(0, data, &[]);
                 }
-                self.swatch.draw(&mut pass);
+                &self.swatch
             } else if self.settings.debug == 7 {
-                self.collisions.draw(&mut pass);
+                &self.collisions
             } else {
                 self.maps.scene.cover(&mut frustum);
-                foliage_or_glass = self.maps.scene.draw_opaque(
-                    queue,
-                    &mut pass,
-                    &mut frustum,
-                    self.full_detail,
-                    self.finishes
-                        .as_ref()
-                        .filter(|_| self.settings.place != Place::Blueprint),
-                );
-            }
+                &self.maps.scene
+            };
+            let finishes = self.finishes.as_ref().filter(|_| {
+                self.settings.place != Place::Blueprint
+                    && self.settings.mode != 1
+                    && self.settings.debug != 7
+            });
+            foliage_or_glass = scene
+                .draw_opaque(queue, &mut pass, &mut frustum, self.full_detail, finishes)
+                .map(|tail| (scene, tail));
         }
 
         // Finish the opaque scenery before foliage starts using alpha to
@@ -378,10 +378,10 @@ impl World {
                 }
             }
         }
-        let glass = foliage_or_glass.and_then(|tail| {
-            self.maps
-                .scene
+        let glass = foliage_or_glass.and_then(|(scene, tail)| {
+            scene
                 .draw_foliage(&mut pass, tail, &self.foliage, &self.sprigs)
+                .map(|range| (scene, range))
         });
         if landscape {
             if scenery {
@@ -445,9 +445,9 @@ impl World {
                 ),
             );
         }
-        if let Some(range) = glass {
+        if let Some((scene, range)) = glass {
             pass.set_bind_group(0, &self.data, &[]);
-            self.maps.scene.draw_panes(&mut pass, range, &self.panes);
+            scene.draw_panes(&mut pass, range, &self.panes);
         }
         drop(pass);
         if self.profile_mask & passes::OMIT_POST != 0 {

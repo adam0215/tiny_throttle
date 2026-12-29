@@ -46,24 +46,24 @@ impl Silhouettes {
             for material in &group.parts {
                 // Impostor handoffs apply to the camera only. Reflect the
                 // original material with its own bounds and draw distance.
-                let restored;
-                let p = if let Some(&(bounds, limit_m)) = geometry
+                let payload = *geometry
+                    .transforms
+                    .get(material.payload as usize)
+                    .unwrap_or_else(|| unreachable!("static transform index"));
+                let (bounds, limit_m) = geometry
                     .reflected_limits
-                    .get(&(material.payload.id & Instance::ID))
-                {
-                    restored = Part {
-                        bounds,
-                        limit_m,
-                        detail_m: material.detail_m,
-                        payload: material.payload,
-                    };
-                    &restored
-                } else {
-                    material
+                    .get(&(payload.id & Instance::ID))
+                    .copied()
+                    .unwrap_or((material.bounds, material.limit_m));
+                let p = Part {
+                    bounds,
+                    limit_m,
+                    detail_m: material.detail_m,
+                    payload,
                 };
                 // Include the full heave of registered boats when deciding
                 // whether the mirror needs per-fragment clipping.
-                let Some(crossing) = needs_clip(p, height) else {
+                let Some(crossing) = needs_clip(&p, height) else {
                     continue;
                 };
                 batches
