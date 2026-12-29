@@ -240,12 +240,13 @@ pub(super) fn play(test: bool) -> Result<(), Error> {
         let (store, settings) = Store::open()?;
         (Some(store), settings)
     };
-    let mut session = Session::new(settings);
     let mut renderer = Renderer::new(&adapter, config.format, [w, h])?;
     surface.configure(&renderer.device, &config);
     let mut active = None;
-    let mut loading = Some(renderer.depart(session.settings)?);
+    let mut loading = Some(renderer.depart(settings)?);
     let mut workshop = (!test).then(|| renderer.prepare_workshop());
+    // Drop the input gate before waiting for any pending world loads on error.
+    let mut session = Session::new(settings);
     if !test {
         renderer.hud.workshop_labels(settings)?;
     }
@@ -612,6 +613,7 @@ pub(super) fn play(test: bool) -> Result<(), Error> {
             state.dirty = true;
         }
     }
+    session.recording.stop();
     if test {
         let world = active.as_ref().ok_or("Window test ended during loading")?;
         let audio = devices.audio_available();

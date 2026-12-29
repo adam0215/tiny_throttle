@@ -157,7 +157,7 @@ struct Time {
     end_us: Option<u64>,
 }
 
-fn read_line(log: &mut impl BufRead, line: &mut Vec<u8>) -> io::Result<bool> {
+pub(super) fn read_line(log: &mut impl BufRead, line: &mut Vec<u8>) -> io::Result<bool> {
     line.clear();
     let n = log.take(MAX_LINE as u64 + 1).read_until(b'\n', line)?;
     if n > MAX_LINE {

@@ -8,17 +8,20 @@ use std::io::{self, BufWriter, Write};
 use std::path::PathBuf;
 use std::sync::{
     Arc,
-    atomic::{AtomicU8, AtomicU64, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
     mpsc,
 };
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime};
 pub use track::{Trace, read_at};
 
-const MUTED: u8 = 0;
-const OPENING: u8 = 1;
-const LIVE: u8 = 2;
-const UNAVAILABLE: u8 = 3;
+// Low bits hold the state. Each toggle changes the ticket so a late device
+// callback or permission reply can only affect the take that requested it.
+const STATE: u64 = 3;
+const MUTED: u64 = 0;
+const OPENING: u64 = 1;
+const LIVE: u64 = 2;
+const UNAVAILABLE: u64 = 3;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 pub enum Microphone {
@@ -68,9 +71,35 @@ struct Sample<T> {
 
 #[derive(Default)]
 struct Signals {
-    mic: AtomicU8,
+    mic: AtomicU64,
+    voice_error: AtomicBool,
     lost: AtomicU64,
     stop_us: AtomicU64,
+}
+
+impl Signals {
+    fn resume(&self, request: u64, play: impl FnOnce() -> bool) -> bool {
+        if self.mic.load(Ordering::Acquire) != request || self.stop_us.load(Ordering::Acquire) != 0
+        {
+            return false;
+        }
+        let started = play();
+        let next = if started { request + 1 } else { request + 2 };
+        self.mic
+            .compare_exchange(request, next, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+            && started
+    }
+
+    fn interrupt(&self, live: u64) {
+        if self
+            .mic
+            .compare_exchange(live, live + 1, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+        {
+            self.voice_error.store(true, Ordering::Release);
+        }
+    }
 }
 
 struct Feed<T> {
@@ -148,14 +177,17 @@ impl<T: Trace> Recorder<T> {
     pub fn toggle_mic(&self) {
         if let Some(feed) = &self.feed {
             // Gate the callback immediately, independently of disk latency.
-            let mic = &feed.control.mic;
-            let _ = mic.try_update(Ordering::AcqRel, Ordering::Acquire, |state| {
-                Some(if matches!(state, MUTED | UNAVAILABLE) {
-                    OPENING
-                } else {
-                    MUTED
-                })
-            });
+            let _ = feed
+                .control
+                .mic
+                .try_update(Ordering::AcqRel, Ordering::Acquire, |old| {
+                    if feed.control.stop_us.load(Ordering::Acquire) != 0 {
+                        return None;
+                    }
+                    let ticket = (old & !STATE).wrapping_add(4);
+                    let open = matches!(old & STATE, MUTED | UNAVAILABLE);
+                    Some(ticket | if open { OPENING } else { MUTED })
+                });
         }
     }
 }
@@ -167,7 +199,7 @@ impl<T> Recorder<T> {
 
     pub fn status(&self) -> Status {
         if let Some(feed) = &self.feed {
-            let microphone = match feed.control.mic.load(Ordering::Acquire) {
+            let microphone = match feed.control.mic.load(Ordering::Acquire) & STATE {
                 OPENING => Microphone::Opening,
                 LIVE => Microphone::Live,
                 UNAVAILABLE => Microphone::Unavailable,
@@ -187,7 +219,7 @@ impl<T> Recorder<T> {
         }
     }
 
-    fn stop(&mut self) {
+    pub fn stop(&mut self) {
         if let Some(feed) = self.feed.take() {
             feed.control.mic.store(MUTED, Ordering::Release);
             feed.control
@@ -255,7 +287,8 @@ fn write<T: Trace>(
     let frames = (|| -> io::Result<()> {
         let mut last = Instant::now();
         loop {
-            if audio.is_none() && signals.mic.load(Ordering::Acquire) == OPENING {
+            let request = signals.mic.load(Ordering::Acquire);
+            if audio.is_none() && request & STATE == OPENING {
                 let path = folder.clone();
                 let shared = signals.clone();
                 match thread::Builder::new()
@@ -263,7 +296,10 @@ fn write<T: Trace>(
                     .spawn(move || mic::run(&path, origin, &shared))
                 {
                     Ok(job) => audio = Some(job),
-                    Err(_) => signals.mic.store(UNAVAILABLE, Ordering::Release),
+                    Err(_) => {
+                        signals.resume(request, || false);
+                        signals.voice_error.store(true, Ordering::Release);
+                    }
                 }
             }
             match rx.recv_timeout(Duration::from_millis(40)) {
@@ -289,10 +325,18 @@ fn write<T: Trace>(
             .stop_us
             .store(micros(origin.elapsed()).max(1), Ordering::Release);
     }
-    let voice = audio.map_or(Ok(()), |job| {
-        job.join()
-            .unwrap_or_else(|_| Err(io::Error::other("Microphone worker failed")))
-    });
+    let voice = audio
+        .map_or(Ok(()), |job| {
+            job.join()
+                .unwrap_or_else(|_| Err(io::Error::other("Microphone worker failed")))
+        })
+        .and_then(|()| {
+            if signals.voice_error.load(Ordering::Acquire) {
+                Err(io::Error::other("Microphone signal was interrupted"))
+            } else {
+                Ok(())
+            }
+        });
     frames?;
     writeln!(
         log,
@@ -311,6 +355,52 @@ fn write<T: Trace>(
 mod tests {
     use super::*;
 
+    #[test]
+    fn late_permission_cannot_start_a_second_recording() {
+        let control = Arc::new(Signals::default());
+        let (tx, _rx) = mpsc::sync_channel(1);
+        let mut writer = Recorder::<[u32; 2]> {
+            feed: Some(Feed {
+                origin: Instant::now(),
+                control: control.clone(),
+                tx,
+            }),
+            writer: None,
+            last: Status::Off,
+        };
+        writer.toggle_mic();
+        let first = control.mic.load(Ordering::Acquire);
+        writer.toggle_mic();
+        writer.toggle_mic();
+        assert_eq!(writer.status(), Status::Active(Microphone::Opening));
+        let second = control.mic.load(Ordering::Acquire);
+        assert_ne!(first, second);
+        assert!(!control.resume(first, || unreachable!()));
+        assert!(!control.resume(second, || {
+            writer.toggle_mic();
+            true
+        }));
+        assert_eq!(writer.status(), Status::Active(Microphone::Muted));
+        writer.toggle_mic();
+        let third = control.mic.load(Ordering::Acquire);
+        assert!(!control.resume(third, || false));
+        assert_eq!(writer.status(), Status::Active(Microphone::Unavailable));
+        assert!(!control.voice_error.load(Ordering::Acquire));
+        writer.toggle_mic();
+        let fourth = control.mic.load(Ordering::Acquire);
+        assert!(control.resume(fourth, || true));
+        control.interrupt(first + 1);
+        assert_eq!(writer.status(), Status::Active(Microphone::Live));
+        assert!(!control.voice_error.load(Ordering::Acquire));
+        control.interrupt(fourth + 1);
+        assert_eq!(writer.status(), Status::Active(Microphone::Unavailable));
+        assert!(control.voice_error.load(Ordering::Acquire));
+        writer.stop();
+        writer.toggle_mic();
+        assert_eq!(control.mic.load(Ordering::Acquire), MUTED);
+        assert!(control.stop_us.load(Ordering::Acquire) > 0);
+    }
+
     impl Trace for [u32; 2] {
         type State = u32;
         fn pack(self, row: &mut Vec<i32>) -> u32 {
@@ -318,6 +408,33 @@ mod tests {
             row.push(i32::from_ne_bytes(tick.to_ne_bytes()));
             world
         }
+    }
+
+    #[test]
+    fn interrupted_voice_still_leaves_seekable_motion() -> io::Result<()> {
+        let root = std::env::temp_dir().join(format!("tiny-interrupted-{}", std::process::id()));
+        let mut writer = Recorder::<[u32; 2]>::default();
+        writer.start_in(root.clone())?;
+        let feed = writer
+            .feed
+            .as_ref()
+            .ok_or_else(|| io::Error::other("no feed"))?;
+        feed.control.voice_error.store(true, Ordering::Release);
+        writer.sample(feed.origin, || [3, 42]);
+        writer.finish();
+        assert_eq!(writer.status(), Status::Failed);
+        let folder = std::fs::read_dir(&root)?
+            .next()
+            .ok_or_else(|| io::Error::other("no recording"))??
+            .path();
+        let log = std::fs::read_to_string(folder.join("timeline.jsonl"))?;
+        assert!(
+            log.lines()
+                .last()
+                .is_some_and(|s| s.contains(r#""voice_error":true"#))
+        );
+        assert_eq!(read_at::<u32>(&folder, Duration::ZERO)?, (3, vec![42]));
+        std::fs::remove_dir_all(root)
     }
 
     #[test]
