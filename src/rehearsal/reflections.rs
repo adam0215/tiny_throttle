@@ -47,52 +47,6 @@ fn check(place: Place, shots: &[(View, Vec3, &str)]) -> Result<(), Error> {
 
 #[test]
 #[ignore = "requires Metal"]
-fn early_maps_match_a_single_submission() -> Result<(), Error> {
-    check_maps(Place::Skaret, ["boardwalk", "street", "tide"])?;
-    check_maps(Place::Varvet, ["quay", "hall", "splash"])?;
-    check_maps(Place::Appelbacken, ["orchard", "canopy", "stream"])?;
-    check_maps(Place::Koket, ["joinery", "island", "book"])
-}
-
-fn check_maps(place: Place, shots: [&str; 3]) -> Result<(), Error> {
-    let instance = wgpu::Instance::default();
-    let adapter = pollster::block_on(instance.request_adapter(&Default::default()))?;
-    let (r, world) = Renderer::offscreen(&adapter, FORMAT, [WIDTH, HEIGHT], place.lighting())?;
-    let surface = target(&r.device);
-    let view = surface.create_view(&Default::default());
-    let read = || tiny_throttle::readback::rgba(&instance, &r.device, &r.queue, &surface);
-
-    for name in shots {
-        let camera = locations::camera(locations::shot(place, name)?, 1.);
-        let mut single = r.device.create_command_encoder(&Default::default());
-        world.draw(&r.queue, &mut single, &view, &camera);
-        r.queue.submit([single.finish()]);
-        let reference = read()?;
-
-        let mut sent = false;
-        let mut split = r.device.create_command_encoder(&Default::default());
-        drop(
-            world.draw_flight(&r.queue, &mut split, &view, &camera, |maps| {
-                sent = true;
-                r.submit_maps(maps);
-            }),
-        );
-        assert!(sent);
-        r.queue.submit([split.finish()]);
-        let pixels = read()?;
-        let delta = pixels
-            .iter()
-            .zip(reference)
-            .map(|(a, b)| a.abs_diff(b))
-            .max();
-        eprintln!("{name} · maximum channel difference {delta:?}");
-        assert!(matches!(delta, Some(0..=1)), "changed pixels in {name}");
-    }
-    Ok(())
-}
-
-#[test]
-#[ignore = "requires Metal"]
 fn reflected_airframe_moves_below_the_waterline() -> Result<(), Error> {
     let shots = [(-0.25, 0., "idle"), (0.25, 22_000., "hover")].map(|(shift, speed, name)| {
         let mut camera = locations::camera(

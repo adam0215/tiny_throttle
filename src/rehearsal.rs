@@ -4,6 +4,7 @@ mod kitchen;
 mod landscape;
 pub(crate) mod listen;
 pub(crate) mod locations;
+pub(crate) mod maps;
 pub(crate) mod profile;
 #[cfg(test)]
 mod reflections;
