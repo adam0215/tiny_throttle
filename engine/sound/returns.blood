@@ -204,9 +204,9 @@ test "walls absorb treble until the direct path opens" {
     provide { workers.AudioMath.Native } {
         let field = Field {}
         field.room(0.0, 0.0, 1.0)
-        field.receive(.Gull, mono(0.09), 1.0)
-        field.receive(.Gull, mono(0.63), 0.0)
-        assert (field.masks[Ambient.Gull.id()] - 0.02).abs() < 0.00001
+        field.receive(.Rigging, mono(0.09), 1.0)
+        field.receive(.Rigging, mono(0.63), 0.0)
+        assert (field.masks[Ambient.Rigging.id()] - 0.02).abs() < 0.00001
         let r = Returns.new()
         r.set(field, DT)
         let pulse = mono(0.6)

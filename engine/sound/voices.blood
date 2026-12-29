@@ -18,7 +18,7 @@ priv struct Voice {
 }
 
 priv fn Voice.new(kind: Ambient) -> Voice {
-    let age: f32 = match kind { .Rigging => -0.75, .Gull => -1.32, .Thrush => -0.46, _ => 0.0 }
+    let age: f32 = if kind == .Rigging { -0.75 } else { 0.0 }
     let seed: u32 = 0x9e3779b9
     Voice { kind, age, seed: seed.wrapping_mul(1 + kind.id().to_u32()) }
 }
@@ -30,15 +30,11 @@ priv fn Voice.random(mut v: Voice) -> f32 {
 
 priv fn Voice.set(mut v: Voice, field: Field, dt: f32) needs { workers.AudioMath } {
     let gain: f32 = match v.kind {
-        .Transformer => 0.033, .Fridge => 0.016, .Rigging => 0.038, .Gull => 0.023, .Thrush => 0.026,
+        .Transformer => 0.033, .Fridge => 0.016, .Rigging => 0.038,
         .Lap => 0.16, .Shore => 0.21, .Stream => 0.112, .Splash => 0.195,
-        .Crane => 0.036, .Tractor => 0.068, .Outboard => 0.049, .Flock => 0.041,
+        .Crane => 0.036, .Tractor => 0.068, .Outboard => 0.049,
     }
     let level = field.level(v.kind)
-    if v.kind == .Flock && v.target == mono(0.0) && level.sum() > 0.0 {
-        v.age = 0.0
-        v.variation = v.random()
-    }
     v.target_drive = limit(field.drive, 1.0)
     v.target = level.scale(gain)
     v.obstruction = field.masks[v.kind.id()]
@@ -58,39 +54,12 @@ priv fn halyard(time: f32, pitch: f32) -> f32 needs { workers.AudioMath } {
     env * (0.49 * workers.AudioMath.sine(893.0 * a) + 0.26 * workers.AudioMath.sine(1463.0 * a) + 0.18 * workers.AudioMath.sine(2543.0 * a))
 }
 
-priv fn Voice.call(mut s: Voice, dt: f32) -> f32 needs { workers.AudioMath } {
+priv fn Voice.rigging(mut s: Voice) -> f32 needs { workers.AudioMath } {
     let t = s.age
     if t < 0.0 { return 0.0 }
-    let v = s.variation
-    let (hz, env): (f32, f32) = match s.kind {
-        .Rigging => {
-            if t >= 1.15 { s.next_call(4.0, 8.0); return 0.0 }
-            let pitch = 1.0 + v * 0.07
-            return halyard(t, pitch) + 0.4 * halyard(t - 0.123 - v * 0.098, pitch)
-        },
-        .Gull | .Flock => {
-            if t >= 1.47 { s.next_call(9.0, 12.0); return 0.0 }
-            let (u, level): (f32, f32) = if t < 0.93 { (t / 0.93, 1.0) } else { ((t - 1.11) / 0.36, 0.59) }
-            if u < 0.0 { return 0.0 }
-            let arch = workers.AudioMath.sine(std.f32.PI * u)
-            let pitch = 744.0 + 419.0 * arch - 194.0 * u + 85.0 * v + 22.0 * workers.AudioMath.sine(36.0 * u)
-            (pitch, level * arch * (0.91 + 0.09 * workers.AudioMath.sine(64.0 * t)))
-        },
-        .Thrush => {
-            if t >= 0.99 { s.next_call(4.5, 8.0); return 0.0 }
-            let syllable = t / 0.26
-            let u = (syllable - syllable.floor()) / 0.76
-            if u > 1.0 { return 0.0 }
-            let pitch = 2280.0 + 710.0 * v + 525.0 * workers.AudioMath.sine(syllable.floor() * 1.91)
-                + 712.0 * u + 356.0 * workers.AudioMath.sine(5.4 * u)
-            let shape = workers.AudioMath.sine(std.f32.PI * u)
-            (pitch, shape * shape)
-        },
-        _ => return 0.0,
-    }
-    let note = oscillator(mut s.phase, hz, dt)
-    let overtone = note * (3.0 - 4.0 * note * note)
-    env * (0.8 * note + 0.2 * overtone)
+    if t >= 1.15 { s.next_call(4.0, 8.0); return 0.0 }
+    let pitch = 1.0 + s.variation * 0.07
+    halyard(t, pitch) + 0.4 * halyard(t - 0.123 - s.variation * 0.098, pitch)
 }
 
 priv fn Voice.noise(mut v: Voice, dt: f32, lo: f32, hi: f32) -> f32 {
@@ -158,7 +127,7 @@ priv fn Voice.sample(mut v: Voice, dt: f32, ramp: f32) -> Stereo needs { workers
             let a = oscillator(mut v.phase, 48.8 + fan, dt)
             0.27 * a + 0.32 * workers.AudioMath.sine(2.0 * v.phase) + 0.11 * a * (3.0 - 4.0 * a * a) + fan
         },
-        .Rigging | .Gull | .Flock | .Thrush => v.call(dt),
+        .Rigging => v.rigging(),
         .Crane | .Tractor | .Outboard => v.machine(dt, ramp),
         _ => v.water(dt),
     }
@@ -167,7 +136,7 @@ priv fn Voice.sample(mut v: Voice, dt: f32, ramp: f32) -> Stereo needs { workers
     v.level.scale(signal + v.mask * (v.muffled - signal))
 }
 
-pub struct Voices { priv sounds: [Voice; 13] = [Voice {}; 13], priv ramp: f32 = 0.0 }
+pub struct Voices { priv sounds: [Voice; 10] = [Voice {}; 10], priv ramp: f32 = 0.0 }
 
 pub fn Voices.new() -> Voices {
     let v = Voices {}

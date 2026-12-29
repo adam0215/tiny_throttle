@@ -11,7 +11,6 @@ priv struct Link {
 /// material on a single rigid body in lockstep across LOD transitions.
 pub struct Skin {
     priv links: Vec<Link> = []
-    priv birds: bool = false
 }
 
 priv fn moving_mesh(p: Place, surfaces: [Surface], joints: [u64], parts: [flight.Fixture], collision: bool)
@@ -19,10 +18,10 @@ priv fn moving_mesh(p: Place, surfaces: [Surface], joints: [u64], parts: [flight
     let options = MeshOptions { distance: false, occlusion: false }
     let g = build_geometry(surfaces, [], .Some(p), flight.Field {}, options)?
     if p == .Appelbacken && !collision { tractor_wheels(mut g, surfaces, parts) }
-    let skin = Skin { birds: p.sea() && !collision }
+    let skin = Skin {}
     for i in 0..g.plan.parts.len() {
         let id = (std.bytes.load_u32_le(g.transforms, i * 64 + 56) & SURFACE_ID).to_u64()
-        if id >= joints.len() || id >= surfaces.len() || joints[id] >= PALETTE_SIZE {
+        if id >= joints.len() || id >= surfaces.len() || joints[id] >= machines(p) {
             fail workers.Invalid { message: "Invalid moving part" }
         }
         let stock = std.bytes.load_u32_le(g.transforms, i * 64 + 60)
@@ -55,28 +54,20 @@ pub fn Site.animated(s: Site, collision: bool) -> Option<(Geometry, Skin)>
 /// Transform only the animated instance stream, never the static world.
 /// The main camera and both reflection cameras read these same rows.
 @budget(max_heap_allocs: 0, max_buffer_copies: 0)
-pub fn Skin.sample(skin: Skin, place: Place, c: flight.Course, startled: Option<f32>, batches: [frame.Batch],
+pub fn Skin.sample(skin: Skin, c: flight.Course, batches: [frame.Batch],
                    mut rows: [u8], mut parts: [frame.Part<u32>], mut clusters: [frame.Cluster])
-    -> [flight.Obstacle; 3] fails { workers.Invalid } {
-    let poses = [flight.Pose {}; 29]
-    assert poses.len() == PALETTE_SIZE
-    if c.traffic.tracks.len() > 2 || parts.len() != skin.links.len() || rows.len() != parts.len() * 64 {
+    -> [flight.Obstacle; 2] fails { workers.Invalid } {
+    let poses = [flight.Pose {}; 2]
+    if c.traffic.tracks.len() > poses.len() || parts.len() != skin.links.len() || rows.len() != parts.len() * 64 {
         fail workers.Invalid { message: "Invalid animation stream" }
     }
     for i in 0..c.traffic.tracks.len() {
         let .Some(pose) = c.vehicle(i) else { fail workers.Invalid { message: "Invalid motion track" } }
         poses[i] = pose
     }
-    if skin.birds {
-        let elapsed = c.time - (startled ?? c.time)
-        for i in 0..GULL_COUNT {
-            let first = 2 + i * GULL_BONES
-            gull_pose(mut poses[first..(first + GULL_BONES)], place, i, c.time, elapsed)
-        }
-    }
     let bounds = [flight.Obstacle {
         low: flight.V.splat(std.f32.INFINITY), high: flight.V.splat(std.f32.NEG_INFINITY)
-    }; 3]
+    }; 2]
     for i in 0..skin.links.len() {
         let link = skin.links[i]
         let pose = poses[link.joint]
@@ -91,7 +82,7 @@ pub fn Skin.sample(skin: Skin, place: Place, c: flight.Course, startled: Option<
         parts[i].bounds = row_bounds(instance.rows, 0)?
         let axes = instance.rows
         let half = flight.v(row_span(axes[0]), row_span(axes[1]), row_span(axes[2])).scale(0.5)
-        let group = std.num.min(link.joint, 2)
+        let group = link.joint
         bounds[group].low = bounds[group].low.min(face.center.sub(half))
         bounds[group].high = bounds[group].high.max(face.center.add(half))
     }

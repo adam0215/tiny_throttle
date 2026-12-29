@@ -10,7 +10,6 @@ pub fn location() -> world.Place needs { std.sys.Env } fails { workers.Invalid }
 /// must start from the same plume and impact before moving the camera.
 priv fn gallery_view(shot: world.Shot, aspect: f32, site: world.Site, mut plumes: [world.Smoke]) -> render.View {
     let view = render.View { lens: shot.lens(aspect), seconds: 4.0 }
-    if shot.name == "wingbeat" { view.startled = .Some(3.38) }
     site.with_course() { course => view.splash = world.Splash.rehearsal(shot, course) }
     if view.splash is .Some(hit) { view.seconds = hit.preview_time() }
     for plume in mut plumes { plume.preroll(view.jet(), view.seconds) }

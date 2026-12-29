@@ -58,9 +58,9 @@ Start with the throttle at idle. Use the keyboard, an Xbox controller over USB o
 | Bergrummet | Fly the main tunnel of an abandoned Swedish defence facility. Turn at the shelter and follow the echo back through the service tunnel. | `tunnel` |
 
 Watch the overhead cranes travel through Varvet, follow a boat out of
-Skäret or wait for the tractor to turn at the edge of Äppelbacken. Approach
-the gulls on either quay under power and watch them lift off. Replay follows
-the same movements and takeoff time.
+Skäret or wait for the tractor to turn at the edge of Äppelbacken. The
+vehicles keep moving even while the drone is parked. Replays preserve their
+positions, sounds and wakes.
 
 In **Time & weather**, adjust **Fog** and **Wetness** separately. Zero fog
 keeps the normal visibility. Wetness starts at 50%, preserving each

@@ -13,7 +13,7 @@ priv struct Actors {
 }
 
 priv struct ActorFrame {
-    bounds: [flight.Obstacle; 3] = [flight.Obstacle { low: flight.V {}, high: flight.V {} }; 3]
+    bounds: [flight.Obstacle; 2] = [flight.Obstacle { low: flight.V {}, high: flight.V {} }; 2]
     rows: Vec<u8>
     plan: world.Plan
     scratch: world.Scratch
@@ -24,7 +24,9 @@ priv fn install_actors(mut r: metal.Resources, ctx: metal.Context, move data: Ve
     -> Vec<Actors> needs { metal.Metal } fails { metal.Error } {
     let actors: Vec<Actors> = []
     if data.is_empty() { return move actors }
-    let shadows = depth_image(mut r, ctx, 2 * ACTOR_TILE)?
+    let shadows = r.texture(ctx, metal.Texture {
+        width: 2 * ACTOR_TILE, height: ACTOR_TILE, format: metal.DEPTH, storage: 2, usage: 5
+    })?
     for mesh in move data {
         let (g, skin) = move mesh
         let n = g.plan.parts.len()
@@ -58,7 +60,7 @@ priv fn actor_buffers(a: Actors, slot: u64) -> SurfaceBuffers {
 
 priv fn stage_actors(mut frame: ActorFrame, a: Actors, m: Map, v: View, s: Options,
                      course: flight.Course, slot: u64) needs { metal.Metal } fails { metal.Error } {
-    frame.bounds = a.skin.sample(m.place, course.at(v.seconds), v.startled, a.layout.batches,
+    frame.bounds = a.skin.sample(course.at(v.seconds), a.layout.batches,
                                  mut frame.rows, mut frame.plan.parts, mut frame.plan.clusters) catch {
         err => fail metal.Error { message: err.message.clone() }
     }
@@ -106,7 +108,7 @@ priv fn actor_profile(enc: metal.Id, pipeline: metal.Id, slot: u64, a: Actors, s
 
 priv const ACTOR_TILE: u64 = 512
 
-/// Give each assembly and the flock its own crop of the sun projection.
+/// Give each assembly its own crop of the sun projection.
 /// Snap to shadow texels to keep the sill and thin cable shadows stable.
 priv fn actor_crop(light: [[f32; 4]; 4], field: LightMap, b: flight.Obstacle) -> [f32; 4] {
     let diameter = b.high.sub(b.low).length()
@@ -127,24 +129,22 @@ priv fn actor_shadows(cmd: metal.Id, p: Pipelines, slot: u64, a: Actors, state: 
     let light = rows(u.values, 12)
     let field = LightMap.at(place)
     let data = u.values
-    for i in 0..3 {
+    for i in 0..state.bounds.len() {
         let b = state.bounds[i]
         if !b.low.finite() { continue }
         let crop = actor_crop(light, field, b)
-        // The last two mooring slots are unused by the authored fleet.
-        // Leave imported fleets with 30 or more boats completely intact.
-        row(mut u.values, 150 + i, crop)
+        // The two crops share the last unused mooring slot.
+        row(mut u.values, 152 + i, crop)
         let matrix = light
         for k in 0..2 {
             matrix[k][3] -= crop[k]
             for j in 0..4 { matrix[k][j] *= crop[k + 2].abs() }
         }
         columns(mut data, 12, matrix)
-        let x = (i % 2) * ACTOR_TILE
-        let y = (i / 2) * ACTOR_TILE
+        let x = i * ACTOR_TILE
         let size = ACTOR_TILE.to_f64()
-        metal.Metal.viewport(e.id, metal.Viewport { x: x.to_f64(), y: y.to_f64(), width: size, height: size })
-        metal.Metal.scissor(e.id, metal.Rect { x, y, width: ACTOR_TILE, height: ACTOR_TILE })
+        metal.Metal.viewport(e.id, metal.Viewport { x: x.to_f64(), y: 0.0, width: size, height: size })
+        metal.Metal.scissor(e.id, metal.Rect { x, y: 0, width: ACTOR_TILE, height: ACTOR_TILE })
         metal.Metal.vertex_uniform(e.id, data, data.len() * 4, 0)
         actor_profile(e.id, p.flight.shadow, slot, a, state, frame.Frustum.new(matrix, [0.0; 3]))
     }

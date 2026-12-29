@@ -14,33 +14,16 @@ pub fn Place.emitters(p: Place, visit: Emitter -> ()) {
             visit(Emitter { source: .Transformer, at: flight.v(1.0, 34.5, 15.51), radius: 33.0 })
             visit(Emitter { source: .Transformer, at: flight.v(-79.0, 56.9, 12.3), radius: 28.0 })
             visit(Emitter { source: .Transformer, at: flight.v(124.0, 2.0, 9.0), radius: 35.0 })
-            visit(Emitter { source: .Gull, at: flight.v(-81.0, -20.0, 21.0), radius: 52.0 })
-            visit(Emitter { source: .Gull, at: flight.v(-57.0, -84.0, 13.0), radius: 72.0 })
-            visit(Emitter { source: .Gull, at: flight.v(80.0, -89.0, 17.0), radius: 72.0 })
         }
         .Appelbacken => {
-            visit(Emitter { source: .Thrush, at: flight.v(-126.0, 58.0, 44.1), radius: 30.0 })
-            visit(Emitter { source: .Thrush, at: flight.v(-86.0, 62.0, 38.0), radius: 38.0 })
             visit(Emitter { source: .Transformer, at: flight.v(18.0, -26.65, 26.0), radius: 12.0 })
-            visit(Emitter { source: .Thrush, at: flight.v(-57.0, 48.0, 35.0), radius: 38.0 })
-            visit(Emitter { source: .Thrush, at: flight.v(-24.0, -16.0, 28.4), radius: 34.0 })
-            visit(Emitter { source: .Thrush, at: flight.v(89.0, 5.0, 15.7), radius: 29.0 })
-            visit(Emitter { source: .Thrush, at: flight.v(-44.0, -104.0, 23.0), radius: 32.0 })
             visit(Emitter { source: .Rigging, at: flight.v(13.0, -4.9, 28.0), radius: 14.0 })
         }
         .Skaret => {
-            visit(Emitter { source: .Gull, at: flight.v(-59.0, -13.0, 12.0), radius: 51.0 })
-            visit(Emitter { source: .Gull, at: flight.v(-56.0, -71.0, 17.0), radius: 57.0 })
-            visit(Emitter { source: .Gull, at: flight.v(32.0, -19.0, 12.0), radius: 53.0 })
-            visit(Emitter { source: .Gull, at: flight.v(121.0, -99.0, 23.0), radius: 63.0 })
-            visit(Emitter { source: .Gull, at: flight.v(124.0, -27.0, 25.0), radius: 49.0 })
             visit(Emitter { source: .Rigging, at: flight.v(53.0, -32.0, 7.5), radius: 33.0 })
             visit(Emitter { source: .Rigging, at: flight.v(-19.0, -66.0, 7.5), radius: 33.0 })
             visit(Emitter { source: .Rigging, at: flight.v(24.0, -114.0, 7.5), radius: 33.0 })
             visit(Emitter { source: .Rigging, at: flight.v(111.0, -81.0, 7.5), radius: 33.0 })
-            visit(Emitter { source: .Thrush, at: flight.v(-8.0, 28.0, 8.2), radius: 21.0 })
-            visit(Emitter { source: .Thrush, at: flight.v(20.0, 30.0, 6.8), radius: 24.0 })
-            visit(Emitter { source: .Thrush, at: flight.v(-57.0, 30.0, 6.8), radius: 24.0 })
         }
         .Bergrummet => {
             visit(Emitter { source: .Transformer, at: flight.v(-84.0, 0.0, 6.03), radius: 13.0 })
@@ -56,7 +39,6 @@ pub fn Place.emitters(p: Place, visit: Emitter -> ()) {
         }
         .Koket => {
             visit(Emitter { source: .Fridge, at: flight.v(-0.38, 2.48, 0.26), radius: 9.0 })
-            visit(Emitter { source: .Thrush, at: flight.v(1.8, -6.8, 2.4), radius: 20.0 })
         }
     }
 }

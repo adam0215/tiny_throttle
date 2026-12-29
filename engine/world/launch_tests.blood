@@ -66,12 +66,9 @@ test "all twenty-two launch sites settle and fly free of scenery" {
                 faces += scene.surfaces.len()
                 parts += site.parts.len() + site.boxes.len()
                 // The two original bridges have moved out of the baked
-                // geometry. Count their faces and fixtures once, excluding
-                // the new gulls and the vehicles on the other routes.
+                // geometry. Count their faces and fixtures once.
                 if p == .Varvet {
-                    for joint in site.activity.joints {
-                        if joint < machines(p) { faces += 1 }
-                    }
+                    faces += site.activity.surfaces.len()
                     parts += site.activity.parts.len()
                 }
             }

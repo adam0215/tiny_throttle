@@ -12,22 +12,26 @@ test "moving meshes retain every joint through animation and collision inspectio
                 assert count > 0 && g.plan.parts.len() == count
                 let groups = std.mem.take(mut g.plan.batches)
                 site.with_course { c =>
-                    let _ = skin.sample(p, c.at(0.0), .None, groups, mut rows, mut g.plan.parts, mut g.plan.clusters)?
+                    let _ = skin.sample(c.at(0.0), groups, mut rows, mut g.plan.parts, mut g.plan.clusters)?
                     let before = std.hash.crc32(rows.view_of())
-                    let _ = skin.sample(p, c.at(2.3), .Some(1.7), groups, mut rows, mut g.plan.parts, mut g.plan.clusters)?
+                    let bounds = skin.sample(c.at(2.3), groups, mut rows, mut g.plan.parts, mut g.plan.clusters)?
+                    for i in 0..bounds.len() {
+                        assert bounds[i].low.finite() == (i < machines(p))
+                        assert bounds[i].high.finite() == (i < machines(p))
+                    }
                     assert std.hash.crc32(rows.view_of()) != before
                     for i in 0..count {
                         assert std.bytes.load_u32_le(rows, i * 64 + 56) == (VOLUME | i.to_u32())
                     }
-                    let _ = skin.sample(p, c.at(0.0), .None, groups, mut rows, mut g.plan.parts, mut g.plan.clusters)?
+                    let _ = skin.sample(c.at(0.0), groups, mut rows, mut g.plan.parts, mut g.plan.clusters)?
                     assert std.hash.crc32(rows.view_of()) == before
                 }?
                 let expected: (u64, u64, u32, u64, u64) = if collision {
                     (212, 744, 1592302473, 2, match p { .Varvet => 837, .Skaret => 70, _ => 9 })
                 } else {
                     match p {
-                        .Varvet => (39710, 112962, 236826490, 39, 796),
-                        .Skaret => (50083, 158358, 1275694403, 32, 324),
+                        .Varvet => (39166, 109722, 2659897774, 37, 550),
+                        .Skaret => (50083, 158358, 452138720, 30, 78),
                         _ => (49017, 131373, 2832848031, 13, 35),
                     }
                 }

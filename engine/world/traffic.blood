@@ -89,7 +89,6 @@ priv fn activity(p: Place) -> Activity needs { std.sys.Fs } fails { workers.Inva
     let a = Activity {}
     for i in 0..machines(p) { moving_body(mut a, p, i)? }
     if p == .Appelbacken { a.distance = wheel_distances(a.keys) }
-    if p == .Varvet || p == .Skaret { flock(mut a, p) }
     move a
 }
 

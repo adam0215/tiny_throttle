@@ -53,7 +53,6 @@ pub struct View {
     pub fpv: bool = false
     pub aircraft: bool = false
     pub splash: Option<world.Splash> = .None
-    pub startled: Option<f32> = .None
     pub showcase: bool = false
     pub seconds: f32 = 0.0
 }

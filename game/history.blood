@@ -8,7 +8,6 @@ priv struct Snapshot {
     priv previous: Pose
     priv phase: [f32; 4]
     priv flow: [f32; 2]
-    priv startled: Option<f32>
     priv run: u64
 }
 
@@ -21,10 +20,9 @@ priv struct History {
 
 priv fn history() -> History { History { slots: Vec.with_capacity(HISTORY) } }
 
-priv fn History.record(mut h: History, q: flight.Quad, previous: Pose, flow: [f32; 2], phase: [f32; 4],
-                       startled: Option<f32>, run: u64) {
+priv fn History.record(mut h: History, q: flight.Quad, previous: Pose, flow: [f32; 2], phase: [f32; 4], run: u64) {
     if q.crashed { return }
-    let snapshot = Snapshot { quad: q, previous, flow, phase, startled, run }
+    let snapshot = Snapshot { quad: q, previous, flow, phase, run }
     if h.head == h.slots.len() { h.slots.push(snapshot) } else { h.slots[h.head] = snapshot }
     h.head = (h.head + 1) % HISTORY
     h.count = std.num.min(HISTORY, h.count + 1)
@@ -58,7 +56,6 @@ pub fn Session.rewind(mut s: Session, ns: u64, b: Buttons, c: flight.Course) -> 
         s.previous = state.previous
         s.filtered = state.flow
         s.phase = state.phase
-        s.startled = state.startled
         s.clip.run = state.run
         s.splash = .None
         s.crash = 0.0
@@ -78,7 +75,7 @@ pub fn Session.fly(mut s: Session, ns: u64, input: flight.Input, c: flight.Cours
     let steps = s.clock.advance(ns)
     s.dropped_ns = steps.dropped_ns
     for _ in 0..steps.count() {
-        s.history.record(s.quad, s.previous, s.filtered, s.phase, s.startled, s.clip.run)
+        s.history.record(s.quad, s.previous, s.filtered, s.phase, s.clip.run)
         s.previous = Pose.of(s.quad)
         let before = s.quad.rpm()
         let q = s.quad
@@ -90,7 +87,6 @@ pub fn Session.fly(mut s: Session, ns: u64, input: flight.Input, c: flight.Cours
             }
         }
         let after = s.quad.rpm()
-        s.startled = s.settings.place.scare_gulls(s.startled, s.quad.body.position, after, s.quad.elapsed())
         for motor in 0..4 {
             s.phase[motor] += (before[motor] + after[motor]) * (std.f32.TAU * flight.DT / 120.0)
             s.phase[motor] -= std.f32.TAU * (s.phase[motor] / std.f32.TAU).floor()

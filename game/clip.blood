@@ -22,7 +22,6 @@ pub struct ClipFrame {
     priv airspeed: f32
     priv impact: sound.Impact
     priv water_impact: f32
-    priv startled: Option<f32>
     priv splash: Option<world.Splash>
     priv wind: [f32; 2]
     priv airflow: flight.V
@@ -50,7 +49,7 @@ pub fn Session.capture_tick(mut s: Session, wind: [f32; 2]) {
         tick: q.ticks, run: s.clip.run, pose: Pose.of(q), velocity: q.body.velocity
         phase: s.phase, rpm: q.rpm(), load: flight.lanes(q.motors.pack.load), flow: s.filtered
         airspeed: if q.crashed { 0.0 } else { q.airspeed() }, impact: s.feedback.sound
-        water_impact: q.water_impact, splash: s.splash, startled: s.startled
+        water_impact: q.water_impact, splash: s.splash
         wind, airflow: q.wind.velocity, seconds: q.elapsed()
     }
     let i = s.clip.next

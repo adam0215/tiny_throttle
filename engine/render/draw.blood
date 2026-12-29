@@ -242,7 +242,7 @@ pub fn prepare_maps(cmd: metal.Id, p: Pipelines, canvas: Canvas, m: Map, mut lis
     let airframe = v.aircraft && s.mode == 0 && s.includes(AIRCRAFT)
     let craft = fleet.select(v.drone)
     let u = prepare_frame(cmd, p, canvas, m, mut lists, v, s)?
-    if s.scenery(v) && s.includes(OPAQUE) && !m.actors.is_empty() && m.site.moorings.len() < 30 {
+    if s.scenery(v) && s.includes(OPAQUE) && !m.actors.is_empty() && m.site.moorings.len() < 31 {
         actor_shadows(cmd, p, canvas.slot, m.actors[0], lists.actors[0], m.place, mut u)
     }
     let grid = world.Lattice {}

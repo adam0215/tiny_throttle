@@ -162,6 +162,6 @@ pub fn Session.replay_view(s: Session, course: flight.Course, aspect: f32, secon
     render.View {
         lens, drone: s.quad.drone, body: f.pose.position, orientation: f.pose.rotation, seconds: f.seconds
         aircraft: true, fpv: s.player.camera == .FPV, rpm: f.rpm, phase: f.phase
-        airflow: f.airflow.array(), wind: f.wind, splash: f.splash, startled: f.startled
+        airflow: f.airflow.array(), wind: f.wind, splash: f.splash
     }
 }

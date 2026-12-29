@@ -7,7 +7,6 @@ priv fn replay_pass() -> Session {
     s.menu = .None
     s.started = true
     s.awaiting_idle = false
-    s.startled = .Some(1.0)
     s.quad.body.velocity = flight.X.scale(2.0)
     for i in 0..6001 {
         s.quad.ticks = i
@@ -27,7 +26,7 @@ test "instant replay opens on the last eight seconds and leaves the pilot and cr
     assert s.replaying() && s.player.playing && s.player.time == 4.0
     assert s.airflow().is_none()
     let start = s.view(1.6, c, 0.01)
-    assert start.seconds == 4.0 && start.body.x == 8.0 && start.startled == .Some(1.0)
+    assert start.seconds == 4.0 && start.body.x == 8.0
     assert start.aircraft && !start.fpv && start.wind == [1.0, 2.0]
     assert !s.audio_mix().silent()
     let _ = s.update(0, press(DOWN), .None, c)

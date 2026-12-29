@@ -20,18 +20,16 @@ pub fn Stereo.peak(a: Stereo) -> f32 { a.l.abs().max(a.r.abs()) }
 pub fn limit(x: f32, hi: f32) -> f32 { if x.is_finite() { x.clamp(0.0, hi) } else { 0.0 } }
 
 @derive(Copy, Eq, Show)
-pub enum Ambient { Transformer, Rigging, Gull, Thrush, Lap, Shore, Stream, Splash, Fridge, Crane, Tractor, Outboard, Flock }
+pub enum Ambient { Transformer, Rigging, Crane, Tractor, Lap, Shore, Stream, Splash, Fridge, Outboard }
 
-pub const SOURCES: [Ambient; 13] = [
-    .Transformer, .Rigging, .Gull, .Thrush, .Lap, .Shore, .Stream, .Splash, .Fridge,
-    .Crane, .Tractor, .Outboard, .Flock,
+pub const SOURCES: [Ambient; 10] = [
+    .Transformer, .Rigging, .Crane, .Tractor, .Lap, .Shore, .Stream, .Splash, .Fridge, .Outboard,
 ]
 
 pub fn Ambient.id(a: Ambient) -> u64 {
     match a {
-        .Transformer => 0, .Rigging => 1, .Gull => 2, .Thrush => 3, .Lap => 4,
-        .Shore => 5, .Stream => 6, .Splash => 7, .Fridge => 8,
-        .Crane => 9, .Tractor => 10, .Outboard => 11, .Flock => 12,
+        .Transformer => 0, .Rigging => 1, .Crane => 2, .Tractor => 3, .Lap => 4,
+        .Shore => 5, .Stream => 6, .Splash => 7, .Fridge => 8, .Outboard => 9,
     }
 }
 
@@ -45,8 +43,8 @@ pub struct Reflection {
 @derive(Copy, Eq)
 pub struct Field {
     pub reflections: [Reflection; 6] = [Reflection {}; 6]
-    pub levels: [Stereo; 13] = [Stereo {}; 13]
-    pub masks: [f32; 13] = [0.0; 13]
+    pub levels: [Stereo; 10] = [Stereo {}; 10]
+    pub masks: [f32; 10] = [0.0; 10]
     pub drive: f32 = 0.0
     pub motor_mask: f32 = 0.0
     pub coverage: f32 = 0.0
@@ -135,8 +133,8 @@ pub fn Mix.silent(m: Mix) -> bool { m.motor + m.rush + m.wash + m.brake + m.ambi
 
 test "ambient masking is weighted by power and survives invalid sources" {
     let f = Field {}
-    f.receive(.Gull, pair(0.3, 0.4), 0.0)
-    f.receive(.Gull, pair(0.4, 0.3), 1.0)
-    f.receive(.Gull, mono(std.f32.from_bits(0x7fc00000)), 0.1)
-    assert f.level(.Gull) == mono(0.5) && (f.masks[2] - 0.5).abs() < 0.00001
+    f.receive(.Rigging, pair(0.3, 0.4), 0.0)
+    f.receive(.Rigging, pair(0.4, 0.3), 1.0)
+    f.receive(.Rigging, mono(std.f32.from_bits(0x7fc00000)), 0.1)
+    assert f.level(.Rigging) == mono(0.5) && (f.masks[Ambient.Rigging.id()] - 0.5).abs() < 0.00001
 }

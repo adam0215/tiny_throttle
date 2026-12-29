@@ -48,7 +48,7 @@ priv fn shot(move name: str, eye: flight.V, target: flight.V, fov: f32) -> Shot 
 }
 
 @derive(Copy, Eq, Show)
-pub enum Ambient { Transformer, Rigging, Gull, Thrush, Fridge }
+pub enum Ambient { Transformer, Rigging, Fridge }
 
 @derive(Copy)
 pub struct Emitter { pub source: Ambient, pub at: flight.V, pub radius: f32 }

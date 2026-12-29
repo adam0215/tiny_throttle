@@ -25,7 +25,6 @@ pub struct Session {
     pub acoustics: Acoustics = Acoustics {}
     pub water_impact: f32 = 0.0
     pub splash: Option<world.Splash> = .None
-    pub startled: Option<f32> = .None
     pub dropped_ns: u64 = 0
     pub height: f32 = 0.12
     pub awaiting_idle: bool = true
@@ -82,7 +81,6 @@ pub fn Session.notify(mut s: Session, n: Notice) {
 priv fn Session.reset_controls(mut s: Session) {
     s.water_impact = 0.0
     s.splash = .None
-    if s.quad.ticks == 0 { s.startled = .None }
     s.previous = Pose.of(s.quad)
     s.clock = flight.Clock.new()
     s.rig = Rig {}

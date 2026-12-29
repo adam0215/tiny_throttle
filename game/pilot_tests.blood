@@ -1,19 +1,19 @@
 namespace tiny_throttle
 
-// Apple Silicon recordings contain 33 pilot, body and motor values, six
-// reflection paths and nine stereo sources with their occlusion factors.
-// Keep this independent of the lab's open-loop input traces.
-priv const RECORDED: [sound.Ambient; 9] = [
-    .Transformer, .Rigging, .Gull, .Thrush, .Lap, .Shore, .Stream, .Splash, .Fridge,
+// Read exactly the seven retained stereo channels of the original flight
+// survey in their recording order, independent of the current mixer layout.
+// The reference is the dfeed62 capture with columns 63 through 68 omitted.
+priv const RECORDED: [sound.Ambient; 7] = [
+    .Transformer, .Rigging, .Lap, .Shore, .Stream, .Splash, .Fridge,
 ]
-priv const LAP_VALUES: u64 = 33 + 6 * 4 + 9 * 3
-priv const LAP_CRC: [u32; 5] = [0x1ee43eda, 0xdef44ecc, 0xfe503c61, 0x4a50b558, 0xc56bbd51]
+priv const LAP_VALUES: u64 = 33 + 6 * 4 + 7 * 3
+priv const LAP_CRC: [u32; 5] = [0xfc9ce743, 0x53aa2d18, 0x09fbefb6, 0xef926794, 0x854b54ff]
 
 priv fn floats(mut data: Vec<u8>, values: [f32]) {
     for x in values { data.push_u32_le(x.to_bits()) }
 }
 
-test "all 277200 flight and acoustic values in the five closed-loop recordings match" {
+test "all 257400 flight and acoustic values in the five closed-loop recordings match" {
     provide { std.sys.Host, mac.Angles } {
         for place in [world.Place.Blueprint, .Varvet, .Appelbacken, .Skaret, .Koket] {
             let site = place.scene()?.site()?

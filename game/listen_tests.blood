@@ -47,11 +47,11 @@ priv fn check_surf(c: flight.Course) {
 
 test "listen proof hears each location and exposed water breaks in short bursts" {
     provide { std.sys.Host } {
-        let checks: [(world.Place, str, sound.Ambient); 13] = [
+        let checks: [(world.Place, str, sound.Ambient); 12] = [
             (.Skaret, "piles", .Lap), (.Skaret, "sound", .Shore), (.Skaret, "castoff", .Outboard),
-            (.Appelbacken, "orchard", .Thrush), (.Appelbacken, "stream", .Stream), (.Appelbacken, "headland", .Tractor),
+            (.Appelbacken, "stream", .Stream), (.Appelbacken, "headland", .Tractor),
             (.Varvet, "hall", .Rigging), (.Varvet, "tug", .Rigging), (.Varvet, "hoist", .Crane),
-            (.Koket, "island", .Fridge), (.Koket, "garden", .Thrush),
+            (.Koket, "island", .Fridge), (.Koket, "joinery", .Fridge),
             (.Bergrummet, "tunnel", .Transformer), (.Bergrummet, "protection", .Transformer),
         ]
         for place in world.PLACES {
@@ -121,10 +121,10 @@ test "listen proof preserves each stereo sample of every flight, the stream and 
         defer std.r#test.TempDir.close_quiet(move directory)
         let path = directory.join("flight.wav")?
         let updates = Vec.with_capacity<sound.Mix>(665)
-        // The active fleet, including the tender’s outboard, and crane paths contribute to these recordings.
+        // The active fleet and crane paths contribute to these recordings.
         // pilot_tests checks the original parked survey independently.
         let expected: [u32; 6] = [
-            0x712e9f7d, 0x63321107, 0x1aa8d333, 0xcb531bb4, 0x9c141d5e, 0x6bdc1466,
+            0x712e9f7d, 0xf140d10b, 0xe84a2371, 0x42994436, 0x14a48073, 0x6bdc1466,
         ]
         for place in world.PLACES {
             updates.clear()
@@ -141,7 +141,7 @@ test "listen proof preserves each stereo sample of every flight, the stream and 
         updates.clear()
         let _ = whoop_take(mut updates)?
         let _ = sound.write_audio(path, updates, STEP)?
-        assert std.hash.crc32(std.sys.Fs.read(path)?) == 0xeb0881b6
+        assert std.hash.crc32(std.sys.Fs.read(path)?) == 0xcf0b952a
     }
 }
 

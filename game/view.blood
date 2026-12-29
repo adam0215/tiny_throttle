@@ -22,7 +22,7 @@ pub fn Session.view(mut s: Session, aspect: f32, c: flight.Course, dt: f32) -> r
     let view = render.View {
         lens, drone, body: pose.position, orientation: pose.rotation, seconds: time
         aircraft: true, fpv: !camera.chase, rpm: s.quad.rpm(), phase: s.phase
-        airflow: s.quad.wind.velocity.array(), wind: [wind.x, wind.y], splash: s.splash, startled: s.startled
+        airflow: s.quad.wind.velocity.array(), wind: [wind.x, wind.y], splash: s.splash
     }
     if s.airflow().is_some() {
         let _ = s.acoustics.listen(view, c, s.settings.place, s.settings.motors > 0.0, s.settings.ambience, s.water_impact)

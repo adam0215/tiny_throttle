@@ -99,7 +99,7 @@ blood --frozen test --release --engine native --tag profile engine/surfaces/bake
 TT_AUDIO_STALL_MS=15 ./target/tiny_throttle --audio-test 20
 TT_CACHE=0 TT_WORLD=varvet TT_AUDIO_FPV=1 TT_AUDIO_CHECK=1 \
     SDL_AUDIO_DEVICE_SAMPLE_FRAMES=1024 ./target/tiny_throttle --window-test
-blood --frozen test game -k 277200
+blood --frozen test game -k 257400
 TT_CACHE=0 TT_CHECK_IMAGES=0 MTL_DEBUG_LAYER=1 ./target/tiny_throttle --check-views all
 TT_CACHE=0 TT_CHECK_IMAGES=0 TT_MAP_REPEATS=120 ./target/tiny_throttle --check-views maps koket island
 TT_CACHE=0 TT_WORLD=skaret ./target/tiny_throttle --profile
