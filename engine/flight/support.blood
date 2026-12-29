@@ -20,6 +20,11 @@ priv fn inspect(mut s: Surface, radius: f32, p: V, up: V, b: Obstacle, part: Opt
         }
         delta = f.inverse.inverse().rotate(at.sub(nearest))
     }
+    s.influence(radius, up, delta)
+}
+
+priv fn Surface.influence(mut s: Surface, radius: f32, up: V, delta: V) {
+    let reach: f32 = 4.0 * radius
     let gap = delta.length()
     if gap < 0.000001 || gap >= reach { return }
     let n = delta.div(gap)
@@ -85,6 +90,19 @@ priv fn supports(points: [V], c: Course, up: V, radius: f32) -> Supports {
     }
     c.nearby(low, high) { f =>
         probe(mut hits, points, up, radius, f.bounds, .Some(f))
+    }
+    if !c.shell.cells.is_empty() {
+        let _ = visit_facets(c.shell, low, high) { face =>
+            for i in 0..points.len() {
+                let p = points[i]
+                if radius > 0.0 { hits.flow[i].influence(radius, up, p.sub(nearest_facet(face, p))) }
+                if facet_ray(face, p, Z.scale(-hits.gap[i])) is .Some(hit) {
+                    hits.gap[i] *= hit.time
+                    hits.normal[i] = hit.normal
+                }
+            }
+            false
+        }
     }
     hits
 }

@@ -76,6 +76,21 @@ priv fn solid_hits(p: Profile, c: Course, q: Q, shape: Envelope, pos: V, delta: 
     let low = pos.min(end).sub(shape.below)
     let high = pos.max(end).add(shape.above)
     if ground_hit(p, pos, delta, q, c, low, high) is .Some(hit) { visit(hit) }
+    if !c.shell.cells.is_empty() {
+        let _ = visit_facets(c.shell, low, high) { face =>
+            // Rotate the face into the frame so a banked craft keeps its
+            // shallow vertical envelope instead of presenting a cube.
+            let inv = q.inverse()
+            let local = Facet {
+                a: inv.rotate(face.a.sub(pos)), b: inv.rotate(face.b.sub(pos)), c: inv.rotate(face.c.sub(pos))
+            }
+            let hull = extents(p, Q {})
+            if sweep_facet(local, V {}, inv.rotate(delta), hull.below, hull.above, .Interior) is .Some(hit) {
+                visit(Hit { normal: q.rotate(hit.normal), ..hit })
+            }
+            false
+        }
+    }
     let last: Option<u64> = .None
     let track: Option<u16> = .None
     let velocity = V {}

@@ -203,6 +203,18 @@ priv fn trace(c: Course, start: V, end: V, radius: f32, query: Query) -> (f32, M
         query == .Any && t < 1.0
     }
     if blocked { return (t, material) }
+    if !c.shell.cells.is_empty() {
+        let stop = start.add(delta.scale(t))
+        let found = visit_facets(c.shell, start.min(stop).sub(pad), start.max(stop).add(pad)) { f =>
+            let crossing = if radius == 0.0 { facet_ray(f, start, delta) } else { sweep_facet(f, start, delta, pad, pad, .Closed) }
+            if crossing is .Some(hit) && hit.time < t && (!acoustic || hit.time > 0.0) {
+                t = hit.time
+                material = .Hard
+                query == .Any
+            } else { false }
+        }
+        if found { return (t, material) }
+    }
     let p = start.sub(Z.scale(radius))
     if c.terrain.width > 0 {
         let ground = c.terrain.clearance(p, delta, t)

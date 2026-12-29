@@ -1,0 +1,129 @@
+namespace flight
+
+/// One vertex stream for the visual surface, camera, echoes and contacts.
+/// Cells are depth-first, with the same subtree skips as the fixture index.
+@derive(Copy)
+pub struct Shell {
+    pub points: [V] = []
+    pub faces: [[u32; 3]] = []
+    pub cells: [Cell] = []
+}
+
+@derive(Copy)
+priv struct Facet { a: V, b: V, c: V }
+
+priv fn visit_facets(s: Shell, low: V, high: V, done: Facet -> bool) -> bool {
+    let i: u64 = 0
+    while i < s.cells.len() {
+        let cell = s.cells[i]
+        i += 1
+        if !cell.bounds.intersects(low, high) {
+            i = i.saturating_add(cell.skip)
+            continue
+        }
+        if cell.skip != 0 { continue }
+        let end = cell.start.saturating_add(cell.count)
+        if end > s.faces.len() { continue }
+        for j in cell.start..end {
+            let face = s.faces[j]
+            if face[0].to_u64() >= s.points.len() || face[1].to_u64() >= s.points.len()
+                || face[2].to_u64() >= s.points.len() { continue }
+            let a = s.points[face[0].to_u64()]
+            let b = s.points[face[1].to_u64()]
+            let c = s.points[face[2].to_u64()]
+            let bounds = Obstacle { low: a.min(b).min(c), high: a.max(b).max(c) }
+            if bounds.intersects(low, high) && done(Facet { a, b, c }) { return true }
+        }
+    }
+    false
+}
+
+priv fn Facet.contains(t: Facet, p: V, n: V) -> bool {
+    // Shared vertices are identical. Keep either face of a shared edge
+    // when a long ray rounds its crossing point a few ulps to one side.
+    t.b.sub(t.a).cross(p.sub(t.a)).dot(n) >= -0.00001
+        && t.c.sub(t.b).cross(p.sub(t.b)).dot(n) >= -0.00001
+        && t.a.sub(t.c).cross(p.sub(t.c)).dot(n) >= -0.00001
+}
+
+priv fn facet_ray(t: Facet, p: V, delta: V) -> Option<Hit> {
+    let n = t.b.sub(t.a).cross(t.c.sub(t.a)).unit()
+    let speed = delta.dot(n)
+    if speed == 0.0 { return .None }
+    let time = t.a.sub(p).dot(n) / speed
+    if time < 0.0 || time > 1.0 || !t.contains(p.add(delta.scale(time)), n) { return .None }
+    .Some(Hit { time, normal: if speed < 0.0 { n } else { n.neg() } })
+}
+
+priv fn nearest_facet(t: Facet, p: V) -> V {
+    let n = t.b.sub(t.a).cross(t.c.sub(t.a)).unit()
+    let foot = p.add(n.scale(t.a.sub(p).dot(n)))
+    if t.contains(foot, n) { return foot }
+    let q = t.a
+    for (a, b) in [(t.a, t.b), (t.b, t.c), (t.c, t.a)] {
+        let d = b.sub(a)
+        let at = a.add(d.scale((p.sub(a).dot(d) / d.norm2()).clamp(0.0, 1.0)))
+        if at.sub(p).norm2() < q.sub(p).norm2() { q = at }
+    }
+    q
+}
+
+@derive(Copy)
+priv struct Interval {
+    enter: f32 = std.f32.NEG_INFINITY
+    exit: f32 = std.f32.INFINITY
+    face: V = V {}
+    depth: f32 = std.f32.INFINITY
+    outward: V = V {}
+}
+
+// Intersect time intervals on the triangle normal, the three box axes
+// and each edge cross product. Testing the whole sweep catches even a
+// fast strike against a zero-thickness face or a grazing ridge.
+priv fn Interval.clip(mut w: Interval, axis: V, t: Facet, half: V, delta: V, edge: Edge) -> bool {
+    if axis.norm2() < 1.0e-14 { return true }
+    let n = axis.unit()
+    let r = n.abs().dot(half)
+    let a = t.a.dot(n)
+    let b = t.b.dot(n)
+    let c = t.c.dot(n)
+    let lo = a.min(b).min(c) - r
+    let hi = a.max(b).max(c) + r
+    if -lo < w.depth {
+        w.depth = -lo
+        w.outward = n.neg()
+    }
+    if hi < w.depth {
+        w.depth = hi
+        w.outward = n
+    }
+    let speed = n.dot(delta)
+    if speed == 0.0 { return overlaps(edge, (-lo).min(hi)) }
+    let near = lo / speed
+    let far = hi / speed
+    if near.min(far) > w.enter {
+        w.enter = near.min(far)
+        w.face = if speed < 0.0 { n } else { n.neg() }
+    }
+    w.exit = w.exit.min(near.max(far))
+    w.enter <= 1.0 && w.exit >= 0.0 && overlaps(edge, w.exit - w.enter)
+}
+
+priv fn sweep_facet(t: Facet, p: V, delta: V, below: V, above: V, edge: Edge) -> Option<Hit> {
+    let half = below.add(above).scale(0.5)
+    let origin = p.add(above.sub(below).scale(0.5))
+    let local = Facet { a: t.a.sub(origin), b: t.b.sub(origin), c: t.c.sub(origin) }
+    let ab = t.b.sub(t.a)
+    let ac = t.c.sub(t.a)
+    let w = Interval {}
+    if !w.clip(ab.cross(ac), local, half, delta, edge) { return .None }
+    for axis in [X, Y, Z] {
+        if !w.clip(axis, local, half, delta, edge) { return .None }
+        for d in [ab, ac, t.c.sub(t.b)] {
+            if !w.clip(axis.cross(d), local, half, delta, edge) { return .None }
+        }
+    }
+    if w.depth > 0.0 { return .Some(Hit { normal: w.outward, depth: w.depth }) }
+    if w.enter < 0.0 { return .None }
+    .Some(Hit { time: w.enter, normal: w.face })
+}

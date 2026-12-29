@@ -90,6 +90,7 @@ pub struct Course {
     pub moorings: [Mooring] = []
     pub traffic: Traffic = Traffic {}
     pub terrain: Field = Field {}
+    pub shell: Shell = Shell {}
     pub sea: bool = false
     pub water: Water = Water {}
     pub time: f32 = 0.0
