@@ -203,7 +203,8 @@ pub(super) fn play(test: bool) -> Result<(), Error> {
     let grounded = test && std::env::var_os("TT_GROUNDED").as_deref() == Some("1".as_ref());
     // Claim a free controller while the window and Metal pipelines start up.
     let sdl = sdl3::init()?;
-    let devices = Devices::start();
+    let monitor = test && std::env::var("TT_AUDIO_CHECK").as_deref() == Ok("1");
+    let devices = Devices::with_monitor(monitor);
     devices.listen_for_gamepads(&sdl);
     let video = sdl.video()?;
     let mut window = video
@@ -635,6 +636,18 @@ pub(super) fn play(test: bool) -> Result<(), Error> {
             || (!grounded && session.height < 1.)
         {
             return Err("Window test did not complete the scripted flight".into());
+        }
+        let report = devices.finish();
+        println!(
+            "Output · {} frames · {} shortfalls · {} device faults",
+            report.frames, report.shortfalls, report.faults
+        );
+        if monitor {
+            println!(
+                "Device buffer · {} active · {} changed · {} callbacks · longest {} ns",
+                report.active, report.changed, report.callbacks, report.longest_ns
+            );
+            report.check()?;
         }
     }
     if let Some(db) = store {

@@ -477,6 +477,7 @@ dependencies = [
  "png",
  "rapier3d",
  "rayon",
+ "rtrb",
  "rusb",
  "rusqlite",
  "sdl3",

@@ -38,6 +38,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     match std::env::args().nth(1).as_deref() {
         Some("--smoke") => {}
         Some("--listen") => return rehearsal::listen::run(),
+        Some("--audio-test") => return rehearsal::audio_test(),
         Some("--check-views") => return rehearsal::maps::run(),
         Some("--gallery") => return rehearsal::locations::gallery(),
         Some("--stability") => return rehearsal::stability::run(),

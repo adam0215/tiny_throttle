@@ -4,8 +4,8 @@
 mod audio;
 mod gamepads;
 pub use audio::{
-    Ambient, AudioReport, ContactSound, Finish, Mix as AudioMix, Reflection, SoundField,
-    write_audio, write_audio_stream,
+    Ambient, AudioReport, ContactSound, Finish, Mix as AudioMix, Playback, Reflection, SoundField,
+    check_output, write_audio, write_audio_stream,
 };
 mod xbox;
 pub use xbox::Owner as ControllerOwner;
@@ -67,22 +67,26 @@ pub struct Devices {
     gamepads: RefCell<gamepads::Gamepads>,
     sound: RefCell<CommandWriter<audio::Mix>>,
     next_pulse: Cell<Option<Instant>>,
-    workers: [Option<JoinHandle<()>>; 2],
+    usb: Option<JoinHandle<()>>,
+    speaker: Option<JoinHandle<Playback>>,
 }
 
 impl Devices {
     #[must_use]
     pub fn start() -> Self {
+        Self::with_monitor(false)
+    }
+
+    #[must_use]
+    pub fn with_monitor(monitor: bool) -> Self {
         let shared = Arc::new(Shared::default());
         let (pad, reports) = command_writer_and_reader();
         let (sound, mix) = command_writer_and_reader();
 
         let usb = shared.clone();
         let output = shared.clone();
-        let workers = [
-            spawn("xbox", move || xbox::run(&usb, pad)),
-            spawn("motors", move || audio::run(&output, mix)),
-        ];
+        let usb = spawn("xbox", move || xbox::run(&usb, pad));
+        let speaker = spawn("motors", move || audio::run(&output, mix, monitor));
         Self {
             shared,
             reports: RefCell::new(reports),
@@ -90,7 +94,8 @@ impl Devices {
             gamepads: RefCell::default(),
             sound: RefCell::new(sound),
             next_pulse: Cell::new(None),
-            workers,
+            usb,
+            speaker,
         }
     }
 
@@ -192,11 +197,36 @@ impl Devices {
 
     #[must_use]
     pub fn audio_available(&self) -> bool {
-        self.shared.audio_available.load(Ordering::Relaxed)
+        self.shared.audio_available.load(Ordering::Acquire)
+    }
+
+    #[must_use]
+    pub fn finish(mut self) -> Playback {
+        self.shutdown()
+    }
+
+    fn shutdown(&mut self) -> Playback {
+        self.shared.stop.store(true, Ordering::Release);
+        if let Some(worker) = &self.usb {
+            worker.thread().unpark();
+        }
+        if let Some(worker) = &self.speaker {
+            worker.thread().unpark();
+        }
+        if let Some(worker) = self.usb.take() {
+            let _ = worker.join();
+        }
+        self.speaker
+            .take()
+            .and_then(|job| job.join().ok())
+            .unwrap_or_default()
     }
 }
 
-fn spawn(name: &str, run: impl FnOnce() + Send + 'static) -> Option<JoinHandle<()>> {
+fn spawn<T: Send + 'static>(
+    name: &str,
+    run: impl FnOnce() -> T + Send + 'static,
+) -> Option<JoinHandle<T>> {
     thread::Builder::new()
         .name(name.into())
         .spawn(run)
@@ -208,12 +238,6 @@ impl Drop for Devices {
     fn drop(&mut self) {
         // Shutdown only, after leaving the frame loop. Release the claimed interface
         // before another simulator instance can try to open it.
-        self.shared.stop.store(true, Ordering::Release);
-        for worker in self.workers.iter().flatten() {
-            worker.thread().unpark();
-        }
-        for worker in self.workers.iter_mut().filter_map(Option::take) {
-            let _ = worker.join();
-        }
+        self.shutdown();
     }
 }

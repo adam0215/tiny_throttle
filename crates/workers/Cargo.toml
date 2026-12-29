@@ -14,7 +14,7 @@ studio = ["dep:png", "dep:gltf"]
 native = [
     "lighting",
     "dep:flate2", "dep:ogg", "dep:opus", "dep:rusqlite", "dep:serde", "dep:serde_json",
-    "dep:png", "dep:rusb", "dep:kira", "dep:rapier3d", "dep:gltf", "dep:sdl3",
+    "dep:png", "dep:rusb", "dep:kira", "dep:rtrb", "dep:rapier3d", "dep:gltf", "dep:sdl3",
 ]
 
 [dependencies]
@@ -27,6 +27,7 @@ flate2 = { version = "1.1", optional = true }
 ogg = { version = "0.9", optional = true }
 opus = { version = "0.3.1", optional = true }
 rusb = { version = "0.9", features = ["vendored"], optional = true }
+rtrb = { version = "0.4", optional = true }
 kira = { version = "0.12", default-features = false, features = ["cpal", "wav", "pcm"], optional = true }
 rapier3d = { version = "0.36", optional = true }
 gltf = { version = "1.4", default-features = false, features = ["utils", "names"], optional = true }

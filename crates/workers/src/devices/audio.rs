@@ -1,12 +1,4 @@
-use std::convert::Infallible;
-use std::sync::atomic::Ordering;
-use std::thread;
-use std::time::Duration;
-
-use kira::command::CommandReader;
-use kira::info::Info;
-use kira::sound::{Sound, SoundData};
-use kira::{AudioManager, DefaultBackend, Frame};
+use kira::{Frame, command::CommandReader};
 
 use super::Shared;
 mod contact;
@@ -20,21 +12,9 @@ mod voices;
 pub use proof::{AudioReport, write_audio, write_audio_stream};
 pub use space::{Ambient, Reflection, SoundField};
 
-pub(super) fn run(shared: &Shared, changes: CommandReader<Mix>) {
-    while !shared.stop.load(Ordering::Acquire) {
-        if let Ok(mut mixer) = AudioManager::<DefaultBackend>::new(Default::default()) {
-            let synth = Synth::new(changes);
-            if mixer.play(synth).is_ok() {
-                shared.audio_available.store(true, Ordering::Relaxed);
-                while !shared.stop.load(Ordering::Acquire) {
-                    thread::park();
-                }
-            }
-            return;
-        }
-        thread::park_timeout(Duration::from_secs(2));
-    }
-}
+mod speaker;
+pub(super) use speaker::run;
+pub use speaker::{Playback, check_output};
 
 #[derive(Default, Clone, Copy)]
 pub struct Mix {
@@ -164,6 +144,12 @@ impl Synth {
         }
     }
 
+    fn resume(&mut self) {
+        self.gate = 0.;
+        self.splice = 0.;
+        self.last = Frame::ZERO;
+    }
+
     fn reset(&mut self) {
         self.reflections.reset();
         self.voices.reset();
@@ -255,29 +241,6 @@ impl Synth {
                 self.last = *frame;
             }
         }
-    }
-}
-
-impl SoundData for Synth {
-    type Error = Infallible;
-    type Handle = ();
-
-    fn into_sound(self) -> Result<(Box<dyn Sound>, ()), Infallible> {
-        Ok((Box::new(self), ()))
-    }
-}
-
-impl Sound for Synth {
-    fn process(&mut self, out: &mut [Frame], dt: f64, _: &Info) {
-        #[expect(
-            clippy::cast_possible_truncation,
-            reason = "Kira samples have f32 precision"
-        )]
-        self.render(out, dt as f32);
-    }
-
-    fn finished(&self) -> bool {
-        false
     }
 }
 

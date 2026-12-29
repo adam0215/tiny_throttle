@@ -305,6 +305,18 @@ fn gpu_ready(instance: &wgpu::Instance, queue: &wgpu::Queue, startup: Instant) {
     );
 }
 
+pub(super) fn audio_test() -> Result<(), Error> {
+    let mut args = std::env::args().skip(2);
+    let seconds = option("Audio duration", args.next().as_deref(), 10, 600)?;
+    let stall = std::env::var("TT_AUDIO_STALL_MS").ok();
+    let stall = option("TT_AUDIO_STALL_MS", stall.as_deref(), 0, 1000)?;
+    if seconds == 0 || args.next().is_some() {
+        return Err("Use --audio-test [1..600]".into());
+    }
+    frottle_workers::check_output(seconds.into(), stall.into())?;
+    Ok(())
+}
+
 fn laps(value: Option<&str>) -> Result<usize, Error> {
     let count = option("TT_LAPS", value, 1, 120)?;
     if count == 0 {

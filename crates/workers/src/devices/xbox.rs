@@ -293,7 +293,8 @@ mod tests {
             gamepads: Default::default(),
             next_pulse: Cell::default(),
             sound: command_writer_and_reader().0.into(),
-            workers: [None, None],
+            usb: None,
+            speaker: None,
         };
         let mut input = Input {
             shared: &shared,

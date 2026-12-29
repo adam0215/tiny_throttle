@@ -14,8 +14,8 @@ pub use frame::FrameWorker;
 mod devices;
 #[cfg(feature = "native")]
 pub use devices::{
-    Ambient, AudioMix, AudioReport, ContactSound, ControllerOwner, Devices, Finish, Pad,
-    Reflection, SoundField, write_audio, write_audio_stream,
+    Ambient, AudioMix, AudioReport, ContactSound, ControllerOwner, Devices, Finish, Pad, Playback,
+    Reflection, SoundField, check_output, write_audio, write_audio_stream,
 };
 
 use std::sync::atomic::{AtomicU64, Ordering};
