@@ -1,5 +1,113 @@
 //! Inspect freshly compiled shaders without taking over a live editor.
 use crate::{Error, World, preview::Preview};
+use frottle_workers::studio::Client;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Mode {
+    Live,
+    Test,
+    Reload,
+}
+
+#[derive(Default)]
+pub(super) struct Trial {
+    reference: Option<Vec<u8>>,
+}
+
+impl Trial {
+    pub(super) fn compare(
+        &mut self,
+        pixels: Vec<u8>,
+        width: u32,
+        viewport: u32,
+    ) -> Result<(), Error> {
+        if viewport == 0 || viewport > width {
+            return Err("Missing Studio viewport".into());
+        }
+        let stride = width as usize * 4;
+        let scene = viewport as usize * 4;
+        let Some(reference) = &self.reference else {
+            if !pixels.chunks_exact(stride).any(|line| {
+                let mut row = line.split_at(scene).0.as_chunks::<4>().0.iter();
+                let first = row.next();
+                row.any(|pixel| Some(pixel) != first)
+            }) {
+                return Err("Empty Studio preview".into());
+            }
+            self.reference = Some(pixels);
+            return Ok(());
+        };
+        // The panel reports the rejected shader. Compare the actual scene.
+        if pixels.len() != reference.len()
+            || !pixels
+                .chunks_exact(stride)
+                .zip(reference.chunks_exact(stride))
+                .all(|(a, b)| a.split_at(scene).0 == b.split_at(scene).0)
+        {
+            return Err("Studio preview changed during shader recovery".into());
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn check(client: &Client, mode: Mode) -> Result<(), String> {
+    let check = |command: &str, field: &str| {
+        let state = client.send(command)?;
+        if !state.contains(field) {
+            return Err(format!("Unexpected response for {command}: {state}"));
+        }
+        Ok(())
+    };
+    check("drone whoop; orbit -45 34; zoom 1.12", r#""model":"whoop""#)?;
+    check(
+        "workspace material; material steel; set wear 0.6",
+        r#""subject":"swatch""#,
+    )?;
+    check(
+        "world blueprint; place Gate 5 4 3 0.8 9 6 -23; focus; debug collision",
+        r#""kind":"Gate""#,
+    )?;
+    let setup = client.send("export")?;
+    if client.send("clear; world missing").is_ok() || client.send("export")? != setup {
+        return Err("A rejected edit changed the scene".into());
+    }
+    check(
+        "workspace lighting; probes on; probe 3 6 8 4 1.4",
+        r#""probe":3"#,
+    )?;
+    check("capture", "Matched")?;
+    if client.malformed_shader().is_ok() {
+        return Err("Accepted a malformed shader".into());
+    }
+    check("get", r#""shader_error":true"#)?;
+    check("capture", "Matched")?;
+    check("shaders", r#""shader_error":false"#)?;
+    check("capture", "Matched")?;
+    if mode == Mode::Reload {
+        check("reload", r#""model":"whoop""#)?;
+        check("scenery", r#""kind":"Gate""#)?;
+    }
+    for place in tiny_throttle::world::Place::ALL {
+        let slug = place.slug();
+        check(
+            &format!("world {slug}; launch 1; tour 3.5"),
+            &format!(r#""world":"{slug}""#),
+        )?;
+        let stove = place == tiny_throttle::world::Place::Skaret
+            && std::env::var("TT_SMOKE").as_deref() == Ok("1");
+        check("get", &format!(r#""smoke":{stove}"#))?;
+    }
+    check(&setup, r#""kind":"Gate""#)?;
+    for (name, field) in [("TT_DISTANCE", "distance"), ("TT_OCCLUSION", "occlusion")] {
+        let enabled = std::env::var(name).as_deref() != Ok("0");
+        check("get", &format!(r#""{field}":{enabled}"#))?;
+    }
+    if std::env::var("TT_HDR").as_deref() == Ok("16") {
+        check("get", r#""hdr":"rgba16f""#)?;
+    }
+    check("get", r#""cache":false"#)?;
+    Ok(())
+}
 
 pub(super) fn render(args: &str) -> Result<(), Error> {
     let mut stats = crate::inspector::Inspector::from_env()?;

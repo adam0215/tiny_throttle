@@ -59,6 +59,11 @@ pub(crate) struct Inspector {
 }
 
 impl Inspector {
+    pub(crate) fn isolate(&mut self) {
+        frottle_workers::bake::Cache::disable_disk();
+        self.runtime.cache = false;
+    }
+
     pub(crate) fn from_env() -> Result<Self, String> {
         Ok(Self {
             runtime: Runtime::read(|key| std::env::var_os(key))?,

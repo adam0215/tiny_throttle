@@ -15,6 +15,7 @@ const MAGIC: [u8; 8] = *b"FRTLITE3";
 const HEADER_BYTES: usize = 24;
 const TILE: usize = 1 << 20;
 const PARALLEL_MIN: usize = 2 * TILE;
+static DISK_CACHE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 
 /// One startup job. Consume it before entering the frame loop.
 pub struct Preparation<T>(std::thread::JoinHandle<T>);
@@ -92,8 +93,14 @@ fn unpack(mut payload: &[u8], size: usize) -> Option<Vec<u8>> {
 }
 
 impl Cache {
+    /// Call before preparing any worlds in an isolated rehearsal process.
+    pub fn disable_disk() {
+        let _ = DISK_CACHE.set(false);
+    }
+
     pub fn local() -> Option<Self> {
-        if std::env::var_os("TT_CACHE").as_deref() == Some("0".as_ref()) {
+        if !DISK_CACHE.get_or_init(|| std::env::var_os("TT_CACHE").as_deref() != Some("0".as_ref()))
+        {
             return None;
         }
         Some(Self::at(

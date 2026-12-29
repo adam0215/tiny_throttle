@@ -10,6 +10,7 @@ use frottle_workers::studio::{self, Action, SceneJob};
 use input::Input;
 use layer::Layer;
 use preview::HELP;
+use rehearsal::Mode;
 use std::time::Instant;
 use tiny_throttle::world::World;
 
@@ -18,7 +19,9 @@ type Error = Box<dyn std::error::Error>;
 fn main() -> Result<(), Error> {
     let command = std::env::args().skip(1).collect::<Vec<_>>().join(" ");
     match command.as_str() {
-        "" => run()?,
+        "" => run(Mode::Live)?,
+        "--window-test" => run(Mode::Test)?,
+        "--window-test reload" => run(Mode::Reload)?,
         "render" | "proof" => rehearsal::render(&command)?,
         s if s.starts_with("render ") || s.starts_with("proof ") => rehearsal::render(s)?,
         "--help" | "help" => println!("{HELP}"),
@@ -27,19 +30,22 @@ fn main() -> Result<(), Error> {
     Ok(())
 }
 
-fn run() -> Result<(), Error> {
+fn run(mode: Mode) -> Result<(), Error> {
     let mut stats = inspector::Inspector::from_env()?;
-    let studio = studio::start(tiny_throttle::world::SHADERS, |script| {
-        preview::Preview::default().command(script)
-    })?;
+    let testing = mode != Mode::Live;
+    if testing {
+        stats.isolate();
+    }
     let sdl = sdl3::init()?;
     let video = sdl.video()?;
-    let mut window = video
-        .window("Frottle Studio", 1180, 720)
-        .high_pixel_density()
-        .position_centered()
-        .resizable()
-        .build()?;
+    let mut builder = video.window("Frottle Studio", 1180, 720);
+    builder.high_pixel_density().position_centered().resizable();
+    if testing {
+        builder.hidden();
+        let flags = builder.flags() | sdl3::video::WindowFlags::NOT_FOCUSABLE;
+        builder.set_window_flags(u32::try_from(flags.bits())?);
+    }
+    let mut window = builder.build()?;
     window.set_minimum_size(840, 640)?;
     let mut events = sdl.event_pump()?;
     let instance = wgpu::Instance::default();
@@ -61,6 +67,16 @@ fn run() -> Result<(), Error> {
     surface.configure(&device, &config);
     let mut world = World::new(&device, &queue, config.format, w, h);
     let mut layer = Layer::new(&device, config.format);
+    let validate = |script: &str| preview::Preview::default().command(script);
+    let shaders = tiny_throttle::world::SHADERS;
+    let studio = if testing {
+        studio::rehearse(shaders, validate, move |client| {
+            rehearsal::check(client, mode)
+        })?
+    } else {
+        studio::start(shaders, validate)?
+    };
+    let mut trial = rehearsal::Trial::default();
     let mut input = Input::default();
     let mut revision = 0;
     let mut dirty = true;
@@ -76,23 +92,30 @@ fn run() -> Result<(), Error> {
         if let Some(notice) = studio.files.notice() {
             input.panel.notice = Some(notice);
         }
-        for event in events.poll_iter() {
-            dirty |= matches!(event, sdl3::event::Event::Window { .. });
-            if !input.event_at(event, window.size(), world.course()) {
-                return Ok(());
+        if !testing {
+            for event in events.poll_iter() {
+                dirty |= matches!(event, sdl3::event::Event::Window { .. });
+                if !input.event_at(event, window.size(), world.course()) {
+                    return Ok(());
+                }
+                if let Some(job) = input.file.take() {
+                    studio.files.submit(job, None);
+                }
             }
-            if let Some(job) = input.file.take() {
-                studio.files.submit(job, None);
+            if window.has_input_focus() {
+                input.travel(elapsed.as_secs_f32());
             }
-        }
-        if window.has_input_focus() {
-            input.travel(elapsed.as_secs_f32());
         }
         let mut capture = None;
         let mut reply_after_sync = None;
         if let Ok(request) = studio.requests.try_recv() {
             let p = &mut input.panel.preview;
             let response = match request.action {
+                Action::EndTrial(result) => {
+                    result?;
+                    println!("Studio · 4 workspaces · 5 worlds · shader recovery · private socket");
+                    return Ok(());
+                }
                 Action::Command(cmd) if cmd == "quit" => {
                     let _ = request.reply.send(Ok("Closed".into()));
                     return Ok(());
@@ -186,8 +209,11 @@ fn run() -> Result<(), Error> {
             surface.configure(&device, &config);
             world.resize(&device, width, height);
         }
-        let panel_width = (panel::WIDTH * width as f32 / window.size().0 as f32).round();
-        let viewport = [width as f32 - panel_width, height as f32];
+        let points = window.size().0.max(1);
+        let panel_pixels = (panel::WIDTH_PX * width + points / 2) / points;
+        let visible = width.saturating_sub(panel_pixels);
+        let panel_width = panel_pixels as f32;
+        let viewport = [visible as f32, height as f32];
         layer.update(&queue, input.panel, viewport, panel_width)?;
         let view = p.prepare_view(&world, viewport);
         let draw = |texture: &wgpu::Texture| {
@@ -201,10 +227,24 @@ fn run() -> Result<(), Error> {
         if let Some(reply) = capture {
             let image = tiny_throttle::readback::target(&device, config.format, [width, height]);
             draw(&image);
-            let path = "target/studio.png";
             let result = tiny_throttle::readback::rgba(&instance, &device, &queue, &image)
-                .and_then(|pixels| frottle_workers::write_capture(path, width, height, &pixels));
-            let _ = reply.send(result.map(|()| path.into()).map_err(|e| e.to_string()));
+                .and_then(|pixels| {
+                    if testing {
+                        trial.compare(pixels, width, visible)?;
+                        return Ok("Matched".into());
+                    }
+                    let path = "target/studio.png";
+                    frottle_workers::write_capture(path, width, height, &pixels)?;
+                    Ok(path.into())
+                });
+            let _ = reply.send(result.map_err(|e| e.to_string()));
+            continue;
+        }
+        if testing {
+            // A hidden Metal surface can be occluded indefinitely.
+            let image = tiny_throttle::readback::target(&device, config.format, [width, height]);
+            draw(&image);
+            dirty = false;
             continue;
         }
         use wgpu::CurrentSurfaceTexture as Current;

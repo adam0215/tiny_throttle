@@ -45,6 +45,14 @@ cargo studio render 'workspace lighting; tone agx; sun 68 14; bake final'
 
 `render` writes a clean 1920 × 1440 image to `target/model.png`. `proof` includes the Rune panel in `target/studio-proof.png` at 1770 × 1080. Both accept a command script, three camera numbers (yaw, elevation, zoom) or `load` for the last saved setup.
 
+Use `TT_SMOKE=1` to light the chimney in Skäret. A paused view simulates up to four seconds of rising smoke at the chosen pose. The fire starts at `time 0`. Use the same command with `TT_SMOKE=0` for comparison.
+
+```sh
+TT_SMOKE=1 cargo studio proof 'world skaret; fly -5.776 15.987 14.700 99.36 -14.14; zoom 1.56; time 4'
+```
+
+`get` and `proof` report the actual HDR format, disk cache, panel occlusion, distance meshes and smoke. Set `TT_HDR=16` to request RGBA16F. The four switches `TT_CACHE`, `TT_OCCLUSION`, `TT_DISTANCE` and `TT_SMOKE` accept 0 or 1. They belong to the process and stay out of exported scenes.
+
 ## Control the open editor
 
 Use `cargo studio get` or call the already built executable directly. The latter also works while a Rust edit fails to compile.
@@ -108,6 +116,14 @@ Save any WGSL file listed in [the renderer](../../src/world.rs) to validate and 
 
 ```sh
 cargo test -p frottle-studio --bin frottle-studio -- failed_shader_edit --ignored
+```
+
+Use the hidden window to exercise all four workspaces, five locations and a failed shader edit followed by repair. The check compares preview pixels at each step of the repair. It uses private socket pairs, ignores human input and leaves the active editor, scene files and disk cache alone. Add `reload` to rebuild and reinstall both exporters in the test window.
+
+```sh
+cargo studio --window-test
+TT_HDR=16 cargo studio --window-test reload
+TT_SMOKE=1 TT_DISTANCE=0 TT_OCCLUSION=0 cargo studio --window-test
 ```
 
 ## Editing the model

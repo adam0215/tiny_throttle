@@ -1,6 +1,8 @@
 //! Studio's local control socket and model compiler. Neither runs on the render thread.
 mod files;
+mod trial;
 pub use files::{Notice, SceneFiles, SceneJob};
+pub use trial::{Client, rehearse};
 
 use std::{
     fs,
@@ -67,9 +69,13 @@ pub fn export(bytes: &[u8]) -> io::Result<()> {
 }
 
 pub fn send(command: &str) -> io::Result<String> {
-    let mut socket = UnixStream::connect(SOCKET).map_err(|e| {
+    let socket = UnixStream::connect(SOCKET).map_err(|e| {
         io::Error::other(format!("Start cargo studio in this checkout first ({e})"))
     })?;
+    exchange(socket, command)
+}
+
+fn exchange(mut socket: UnixStream, command: &str) -> io::Result<String> {
     socket.set_read_timeout(Some(TIMEOUT))?;
     socket.write_all(command.as_bytes())?;
     socket.shutdown(Shutdown::Write)?;
@@ -86,6 +92,7 @@ pub enum Action {
     Model(Vec<u8>),
     Scenery(Vec<u8>),
     Shader(String),
+    EndTrial(Result<(), String>),
 }
 
 pub struct Request {

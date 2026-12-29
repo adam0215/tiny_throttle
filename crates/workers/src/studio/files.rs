@@ -77,7 +77,7 @@ impl SceneFiles {
         Self::open(SCENE.into(), main, validate)
     }
 
-    fn open(
+    pub(super) fn open(
         path: std::path::PathBuf,
         main: Sender<Request>,
         validate: fn(&str) -> Result<(), String>,
