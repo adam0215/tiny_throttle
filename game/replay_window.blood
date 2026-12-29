@@ -1,0 +1,57 @@
+namespace tiny_throttle
+
+// TT_REPLAY=1 adds a round trip through the real player and movie writer after
+// the measured window lap. Export time must not enter the presentation statistics.
+pub struct ReplayCheck {
+    priv step: u64 = 0
+    priv tick: u64 = 0
+    pub finished: bool = false
+}
+
+pub fn ReplayCheck.input(mut proof: ReplayCheck, s: Session) -> Buttons fails { workers.Invalid } {
+    if proof.step == 0 {
+        proof.tick = s.quad.ticks
+        if s.replay_duration() < 1.0 { fail workers.Invalid { message: "Window test produced no replay" } }
+    } else if !s.replaying() || s.quad.ticks != proof.tick {
+        fail workers.Invalid { message: "Live flight advanced during replay" }
+    }
+    if proof.step == 18 {
+        if s.movie is .Requested | .Writing(_) { return Buttons {} }
+        if !(s.movie is .Saved) { fail workers.Invalid { message: "Could not export window replay" } }
+        proof.finished = true
+        return Buttons { pressed: B }
+    }
+    let frame = proof.step
+    proof.step += 1
+    if frame == 6 {
+        if s.player.camera != .Free { fail workers.Invalid { message: "Free replay camera missing" } }
+        return Buttons { held: REWIND, sticks: [0.2, 0.5, 0.1, 0.2] }
+    }
+    if frame == 17 && (s.player.camera != .Track || s.replay_rate() != 0.5 || s.player.clean) {
+        fail workers.Invalid { message: "Replay controls lost before export" }
+    }
+    let key = match frame {
+        0 => REPLAY, 1 | 12 => A, 2 | 3 | 4 | 5 | 9 => Y, 7 | 8 => VIEW,
+        10 => RIGHT, 11 => DOWN, 17 => X, _ => 0,
+    }
+    Buttons { pressed: key }
+}
+
+pub fn ReplayCheck.verify(proof: ReplayCheck, s: Session) needs { std.sys.Stdio } fails { workers.Invalid } {
+    if !proof.finished || s.quad.ticks != proof.tick || s.replaying() || s.menu.is_some() {
+        fail workers.Invalid { message: "Replay did not return to the suspended flight" }
+    }
+    std.sys.Stdio.eprintln("Replay · five cameras · ${fixed(s.replay_duration(), 2)} s at 0.5× · export saved")
+}
+
+test "the replay window script waits for export before resuming the exact live tick" {
+    let s = replay_pass()
+    let check = ReplayCheck {}
+    for i in 0..21 {
+        let b = check.input(s)?
+        let _ = s.update(WINDOW_STEP, b, .None, flight.Course {})
+        if i == 17 { assert s.movie is .Requested; s.movie = .Writing(0.5) }
+        if i == 19 { assert s.replaying() && !check.finished; s.movie = .Saved }
+    }
+    assert check.finished && !s.replaying() && s.quad.ticks == 6000
+}
