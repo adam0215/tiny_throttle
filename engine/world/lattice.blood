@@ -64,8 +64,8 @@ pub fn Lattice.visible(grid: Lattice, f: frame.Frustum, level: f32, emit: (u64, 
     let end: u64 = 0
     for y in 0..BLOCKS {
         for x in 0..BLOCKS {
-            let lo = [grid.cuts[8 * x][0] - 0.001, grid.cuts[8 * y][1] - 0.001, level - WATER_EXCURSION - 0.001]
-            let hi = [grid.cuts[8 * x + 8][0] + 0.001, grid.cuts[8 * y + 8][1] + 0.001, level + WATER_EXCURSION + 0.001]
+            let lo = [grid.cuts[8 * x][0] - 0.001, grid.cuts[8 * y][1] - 0.001, level - HARBOR_EXCURSION - 0.001]
+            let hi = [grid.cuts[8 * x + 8][0] + 0.001, grid.cuts[8 * y + 8][1] + 0.001, level + HARBOR_EXCURSION + 0.001]
             if frame.Bounds.new(lo, hi) is .Some(bounds) && !f.intersects(bounds) {
                 if start != end { emit(start, end - start) }
                 start = end + BLOCK_INDICES

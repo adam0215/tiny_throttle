@@ -308,6 +308,69 @@ inline float4 disturbance(thread const Maps &maps, float2 p) {
     return float4((f.xyz * 255. - 128.) * (float3(0.5, 0.5, 0.0625) / 127.), f.w) * maps.flight.wake.w;
 }
 
+// Match flight.ShipWake. The two unused lanes after each mooring's
+// slopes carry history in world metres, even on a replay seek.
+struct ShipWave {
+    float height;
+    float2 slope;
+    float air;
+    float2 flow;
+};
+
+inline ShipWave ship_wave(thread const Maps &maps, float2 p) {
+    auto result = ShipWave{};
+    auto nearest = 1e6;
+    auto ships = maps.flight.moorings[0];
+    for (uint i = 0; i < 2; i++) {
+        auto scale = maps.flight.moorings[13].tilt[2 + i];
+        auto hull = i == 0 ? ships.pivot : ships.tilt;
+        auto delta = p - hull.xy;
+        auto load = length(hull.zw);
+        if (scale <= 0. || load < 0.01 || dot(delta, delta) > 1600. * scale * scale) { continue; }
+        auto forward = hull.zw / load;
+        auto origin = hull.xy - forward * (4.43 * scale);
+        auto along = min(0., dot(p - origin, -forward));
+        auto across = p - origin + forward * along;
+        auto best = dot(across, across);
+        auto aft = -forward;
+        auto age = 0.;
+        auto distance = 0.;
+        for (uint j = 0; j < 6; j++) {
+            auto past = maps.flight.moorings[1 + j * 2 + i].tilt.zw;
+            auto line = past - origin;
+            auto len2 = dot(line, line);
+            auto len = sqrt(len2);
+            auto u = saturate(dot(p - origin, line) / max(0.0001, len2));
+            auto offset = p - origin - u * line;
+            auto error = dot(offset, offset);
+            if (error < best) {
+                along = distance + u * len;
+                across = offset;
+                aft = line / max(0.01, len);
+                best = error;
+                age = (float(j) + u) / 6.;
+            }
+            origin = past;
+            distance += len;
+        }
+        auto metres = sqrt(best);
+        auto q = float2(100. + 10. * along / scale, 12.5 * metres / scale);
+        if (best >= nearest || q.x < 0. || q.x > 351. || q.y > 126.) { continue; }
+        nearest = best;
+        auto uv = (q + float2(256.5, 2053.5)) /
+                  float2(uint2(maps.ground_light.get_width(), maps.ground_light.get_height()));
+        auto tap = maps.ground_light.sample(linear_filter, uv, level(0.));
+        auto wave = tap.rgb * 255. - 128.;
+        auto fade = min(load, 1.) * (1. - smoothstep(0.55, 1., age));
+        auto outboard = across / max(0.001, metres);
+        result.height = wave.r * (0.001 * scale * fade);
+        result.slope = (aft * wave.g + outboard * wave.b) * (fade / 160.);
+        result.air = tap.a * fade;
+        result.flow = aft * (0.63 - 0.42 * age) + 0.29 * outboard;
+    }
+    return result;
+}
+
 inline Swell ocean(thread const Maps &maps, uint id, float3 section) {
     auto cell = float2(float(id % 145u), float(id / 145u)) - 72.;
     auto axis = cell / 72.;
@@ -337,7 +400,9 @@ inline Swell ocean(thread const Maps &maps, uint id, float3 section) {
     if (amp > 0.) {
         wave = local_train(maps, xy, maps.flight.location.y);
     }
-    auto p = float3(xy, mean_level(maps) + (wave.z + disturbance(maps, xy).z) * amp);
+    auto h = wave.z + disturbance(maps, xy).z;
+    if (place_id(maps) == 3. && amp > 0.) { h += ship_wave(maps, xy).height; }
+    auto p = float3(xy, mean_level(maps) + h * amp);
     // Resolve the three advected crests once per vertex inside the
     // dense part of the grid. The overlap covers a full ring of cells.
     auto energy = 0.;
@@ -740,39 +805,6 @@ inline float3 underside(thread const Maps &maps, float3 p, float3 ray, float3 n,
     return water_path_light(maps, mix(color, white, saturate(air)), ray, d);
 }
 
-// Work in the keel frame. A divergent bow wave wraps around each
-// shoulder. A narrower stream of entrained air leaves the propeller.
-inline float3 propeller_wash(float4 hull, float2 p, float halfLength, float beam,
-                             float time, float grain, float footprint) {
-    auto offset = p - hull.xy;
-    auto speed = length(hull.zw);
-    if (speed < 0.01 || dot(offset, offset) > 25. * halfLength * halfLength) {
-        return float3(0.);
-    }
-    auto axis = hull.zw / speed;
-    auto port = float2(-axis.y, axis.x);
-    auto aft = -dot(offset, axis);
-    auto side = dot(offset, port);
-    auto bow = aft + halfLength;
-    auto stern = aft - 0.84 * halfLength;
-    auto length = halfLength * (2.1 + 1.65 * speed);
-    if (bow < -0.2 || stern > length || abs(side) > beam + 0.34 * max(0., bow)) {
-        return float3(0.);
-    }
-    auto life = smoothstep(-0.15, 0.46, bow) * (1. - smoothstep(0.0, length, stern));
-    auto crest = beam * (1. - exp2(-3.6 * max(0., bow) / halfLength)) + 0.24 * max(0., aft);
-    auto spread = 0.13 + 0.041 * bow + footprint;
-    auto edge = (abs(side) - crest + 0.13 * grain) / spread;
-    auto rim = exp2(-1.6 * edge * edge);
-    auto width = 0.23 * beam + 0.11 * max(0., stern) + footprint;
-    auto churn = smoothstep(-0.46, 0.16, stern) * exp2(-1.4 * side * side / (width * width));
-    auto stream = sin(6.6 * stern - time * 8.6 + 2.4 * grain);
-    auto train = (0.53 + 0.47 * cos(4.5 * edge + grain)) * exp2(-0.38 * edge * edge);
-    auto slope = port * sign(side) * (0.06 * rim - 0.11 * train) + axis * (0.088 * churn * stream);
-    auto air = 0.88 * rim + churn * (0.93 + 0.14 * stream);
-    return float3(slope, air) * life * (0.54 + 0.46 * speed) * (1. - smoothstep(0.12, 0.48, footprint));
-}
-
 inline float3 water_light(thread const Maps &maps, float3 p, float2 slope, float energy, float2 dx, float2 dy,
                           float2 pixel, float4 gain, float4 flow_at, float4 lip, float2 stretch) {
     auto delta = p - maps.flight.eye_showcase.xyz;
@@ -840,12 +872,20 @@ inline float3 water_light(thread const Maps &maps, float3 p, float2 slope, float
             0.) {
         bend += capillary_rings(maps, p.xy, time, tap.z, footprint);
     }
-    auto wash = float3(0.);
-    if (place_id(maps) == 3. && footprint < 0.48) {
-        auto launches = maps.flight.moorings[0];
-        wash = propeller_wash(launches.pivot, wet, 4.55, 1.75, time, tap.z, footprint)
-             + propeller_wash(launches.tilt, wet, 2.21, 0.97, time, tap.z, footprint);
-        bend += wash.xy;
+    auto wash = ShipWave{};
+    if (place_id(maps) == 3. && footprint < 0.65) {
+        wash = ship_wave(maps, p.xy);
+        auto resolve = 1. - smoothstep(0.13, 0.65, footprint);
+        bend += wash.slope * resolve;
+        wash.air *= resolve;
+        if (wash.air > 0.003) {
+            // Short eddies advect down the propeller jet. Keep some
+            // open water between the breaking seams even in full sun.
+            auto boil = short_waves(maps, wet * 1.81 - wash.flow * (0.32 * sin(time * 1.48)),
+                                    1.81 * sx, 1.81 * sy);
+            bend += (0.49 * boil.xy + 0.26 * tap.xy) * wash.air;
+            wash.air *= clamp(1.02 + 1.09 * boil.z + 0.74 * tap.z, 0.28, 1.58);
+        }
     }
     auto transient = disturbance(maps, p.xy);
     auto impact = contact_wave(maps, p.xy, footprint);
@@ -861,7 +901,7 @@ inline float3 water_light(thread const Maps &maps, float3 p, float2 slope, float
     }
     auto n = normalize(float3(-bend - ripple - impact.xy * 0.56 - jet, 1.) + lip.xyz);
     if (maps.flight.immersion.x > 0.) {
-        auto bubbles = transient.w * (1.72 + 0.71 * tap.z) + 0.4 * impact.z + wash.z;
+        auto bubbles = transient.w * (1.72 + 0.71 * tap.z) + 0.4 * impact.z + wash.air;
         return underside(maps, p, ray, n, dist, bubbles);
     }
     auto r = reflect(ray, n);
@@ -938,7 +978,12 @@ inline float3 water_light(thread const Maps &maps, float3 p, float2 slope, float
     auto glow = fold * (0.24 + 0.52 * lip.w) * (0.93 + 0.73 * tap.z);
     auto veil = (stirred * transient.w + glow + beam * (0.083 + 0.36 * back)) * float3(0.038, 0.135, 0.151) *
                 (incident + 0.37);
-    auto color = mix(lit + veil, mirror, reflectance) + spark;
+    // Light scattered below the crests reaches the surface before
+    // white caps cover it. The subsurface plume survives clear windows.
+    auto plume = maps.flight.ambient.rgb * float3(0.036, 0.15, 0.168) +
+                 maps.flight.key.rgb * float3(0.11, 0.29, 0.32) * incident;
+    auto aerated = mix(lit, plume, saturate(0.91 * wash.air));
+    auto color = mix(aerated + veil, mirror, reflectance) + spark;
     auto front = 1. - smoothstep(0.015, 0.46 + 0.18 * tap.z, reach);
     auto load = mix(energy, saturate(9. * length(packet.xy) + 10. * packet.z), smoothstep(11., 17., dist));
     auto across = abs(dot(bank, swell));
@@ -964,12 +1009,15 @@ inline float3 water_light(thread const Maps &maps, float3 p, float2 slope, float
     auto path = 1. / max(0.42, abs(dot(ray, n)));
     auto air = 1. - exp2(-transient.w * (2.39 + 0.86 * path));
     auto frothiness = mix(max(bubbles, max(impact.z * 0.57, air)), 0.13 + 0.68 * lip.w, fold);
-    frothiness = max(frothiness, wash.z);
+    frothiness = max(frothiness, wash.air);
+    drift += wash.flow * saturate(1.36 * wash.air);
     auto film = froth(maps, wet, drift, time, frothiness, footprint, tap.z, transient.w * (1. - fold));
     auto foam = film * (1. - 0.14 * fold);
     foam = max(foam, impact.z * (0.22 + 0.47 * tap.z));
     auto milk = maps.flight.ambient.rgb * float3(0.23, 0.28, 0.32) * (1. - 0.5 * flow.w) +
                 maps.flight.key.rgb * (0.54 * incident);
+    auto facing = saturate(dot(n, maps.flight.sun.xyz));
+    milk *= 1. + min(1., wash.air) * (0.64 * facing - 0.16);
     auto fringe = front * front * (1. - foam);
     auto slope_light = 1. - fold * 0.48 * (1. - saturate(dot(n, maps.flight.sun.xyz)));
     return mist(maps, mix(color * (1. - 0.19 * fringe), milk * slope_light, saturate(foam)), ray, dist,

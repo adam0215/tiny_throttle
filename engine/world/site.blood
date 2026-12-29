@@ -21,6 +21,7 @@ pub struct Site {
     pub ground: Vec<u8> = []
     pub water: Vec<flight.WaterCell> = []
     pub atlas: Vec<u8> = []
+    pub profile: Vec<[u8; 4]> = []
     pub echoes: Vec<[u8; 4]> = []
     pub boundary: Vec<u8> = []
     walls: WallSpray = WallSpray {}
@@ -32,12 +33,13 @@ pub fn Site.with_course(s: Site, run: flight.Course -> () fails E) fails E {
         flight.Patch { width: SHORE, origin: HARBOR_ORIGIN, pitch: HARBOR_STEP }
     }
     let p = s.place
+    let traffic = flight.Traffic {
+        tracks: s.activity.tracks.view_of(), keys: s.activity.keys.view_of(), parts: s.activity.parts.view_of()
+    }
     let course = flight.Course {
         shell: rock_shell(s.rock)
         boxes: s.boxes.view_of(), parts: s.parts.view_of(), cells: s.cells.view_of()
-        traffic: flight.Traffic {
-            tracks: s.activity.tracks.view_of(), keys: s.activity.keys.view_of(), parts: s.activity.parts.view_of()
-        }
+        traffic
         canopies: s.canopies.view_of(), moorings: s.moorings.view_of(), sea: p.sea()
         terrain: flight.Field {
             heights: s.heights.view_of(), width: if s.heights.is_empty() { 0 } else { GRID }, pitch: p.pitch()
@@ -45,6 +47,7 @@ pub fn Site.with_course(s: Site, run: flight.Course -> () fails E) fails E {
         water: flight.Water {
             rows: s.water.view_of(), width: if s.water.is_empty() { 0 } else { GRID }, pitch: p.pitch()
             level: p.level(), chop: p.sea(), echoes: patch, response: s.echoes.view_of()
+            shipping: traffic, profile: s.profile.view_of()
         }
     }
     run(course)?
@@ -58,7 +61,10 @@ pub fn Scene.site_cached(scene: Scene, cache: workers.Cache) -> Site needs { std
     site.rock = excavate(scene.surfaces) { p, n, cell, offset =>
         if place == .Bergrummet { blast_profile(p, n, cell, offset) } else { p.add(offset) }
     }?
-    if scene.living { site.activity = activity(place)? }
+    if scene.living {
+        site.activity = activity(place)?
+        if place == .Skaret { site.profile = ship_profile() }
+    }
     if place == .Skaret { fleet(scene, mut site)? }
     partition_site(mut site)
     if !place.terrain() { return move site }

@@ -44,7 +44,7 @@ priv fn cutter_scale(index: u64) -> f32 {
 
 /// Both vessels accelerate into the straight channel and slow for the
 /// harbour turn. The local +X axis runs along each keel toward the stem.
-pub fn boat_wash(index: u64, seconds: f32) -> [f32; 4] {
+priv fn boat_track(index: u64, seconds: f32) -> [f32; 4] {
     let east = index == 0
     let period = route_seconds(.Skaret, index).to_f32()
     let time = route_time(seconds + if east { 0.0 } else { 6.0 }, period)
@@ -52,13 +52,12 @@ pub fn boat_wash(index: u64, seconds: f32) -> [f32; 4] {
     let reach: f32 = if east { 24.0 } else { 18.0 }
     let center = if east { flight.v(0.0, -34.0, 0.0) } else { flight.v(-40.0, -35.0, 0.0) }
     let at = center.add(flight.v(8.5 * cos, -reach * sin, 0.0))
-    // The shader follows the same tangent as the boat, normalized
-    // by the top speed on the long axis of its route.
+    // Normalise the forward velocity by the top speed on the long axis.
     [at.x, at.y, -8.5 * sin / reach, -cos]
 }
 
 priv fn channel_run(index: u64, seconds: f32) -> Machine {
-    let path = boat_wash(index, seconds)
+    let path = boat_track(index, seconds)
     let at = flight.v(path[0], path[1], 0.0)
     let tangent = flight.v(path[2], path[3], 0.0)
     let yaw = flight.Q.axis(flight.Z, tangent.y.atan2(tangent.x))

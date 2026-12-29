@@ -81,7 +81,9 @@ priv fn moving_body(mut a: Activity, p: Place, i: u64) needs { std.sys.Fs } fail
     }
     let bounds = flight.Obstacle { low: low.sub(reach), high: high.add(reach) }
     a.tracks.push(flight.Track {
-        bounds, first, count, start, frames, hull: if p == .Skaret { .Some(powered_hull(i)) } else { .None }
+        bounds, first, count, start, frames
+        hull: if p == .Skaret { .Some(powered_hull(i)) } else { .None }
+        wake_scale: if p == .Skaret { cutter_scale(i) / cutter_scale(0) } else { 0.0 }
     })
 }
 

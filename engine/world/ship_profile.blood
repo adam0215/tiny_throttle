@@ -1,0 +1,86 @@
+namespace world
+
+// The two sides of the wake share a half-section. Ahead of the
+// propeller a is negative. y measures metres out from the centreline.
+priv fn wake_ramp(low: f32, high: f32, x: f32) -> f32 {
+    smooth01(((x - low) / (high - low)).clamp(0.0, 1.0))
+}
+
+priv fn wake_bell(x: f32) -> f32 { (-1.443 * x * x).exp2() }
+
+priv fn wake_section(a: f32, y: f32) -> (f32, f32) {
+    let from_bow = (a + 9.02).max(0.0)
+    let aft = a.max(0.0)
+    let entry = wake_ramp(0.0, 0.94, from_bow)
+    let exit = 1.0 - wake_ramp(6.7, 24.7, aft)
+    let clear = wake_ramp(-0.74, 0.84, a)
+    let life = entry * exit * (1.0 - wake_ramp(9.38, 10.02, y))
+
+    // The bow pushes a ridge out beyond the shoulders. Its steep face
+    // leads a darker trough and a second, slower train inside the V.
+    let bow = 1.94 * (1.0 - (-0.89 * from_bow).exp2())
+    let flank = bow + 0.22 * (a + 4.65).max(0.0) + 0.096 * aft
+    let u = (y - flank) / (0.25 + 0.014 * from_bow)
+    let diverging = wake_bell(u)
+    let hollow = wake_bell((u + 1.69) * 0.76)
+    let overtone = wake_bell((u + 3.34) * 0.92)
+    let shoulder = 0.081 + 0.038 * wake_bell((a + 6.43) * 0.53)
+    let lift = shoulder * (diverging - 0.62 * hollow + 0.35 * overtone)
+
+    // Flow closes behind the transom in two rolling seams. A much
+    // narrower plume from the screw fills the water between them.
+    let widening = (aft + 0.31).sqrt()
+    let ridge = 0.39 + 0.218 * widening + 0.092 * aft
+    let lip = wake_bell((y - ridge) / (0.27 + 0.074 * widening))
+    let screw = wake_bell(y / (0.29 + 0.147 * widening + 0.052 * aft))
+    let spread = wake_bell(y / (1.27 + 0.18 * aft))
+    let boil = (3.17 * aft + 0.86 * y * y).cos()
+    let energy = clear * (-0.094 * aft).exp2()
+    let roller = 0.086 * lip - 0.034 * screw + 0.036 * spread * boil
+
+    let height = life * (lift + energy * roller)
+    let broken = 0.29 + 0.59 * wake_bell((a + 6.69) * 0.46)
+    let cap = broken * diverging + 0.09 * overtone
+    let froth = (0.84 + 0.14 * boil) * lip + 0.93 * screw + 0.19 * spread
+    (height, life * (cap + clear * froth))
+}
+
+priv fn ship_byte(value: f32) -> u8 { (value + 128.0).clamp(0.0, 255.0).round().to_u8() }
+
+// Millimetres in R, signed derivatives along and across in GB and
+// entrained air in A. Differentiate before rounding the displacement.
+priv fn ship_profile() -> Vec<[u8; 4]> {
+    Vec.from_fn(flight.SHIP_WAKE_WIDTH * flight.SHIP_WAKE_HEIGHT) { index =>
+        let a = (index % flight.SHIP_WAKE_WIDTH).to_f32() * 0.1 - 10.0
+        let y = (index / flight.SHIP_WAKE_WIDTH).to_f32() * 0.08
+        let (h, air) = wake_section(a, y)
+        let fore = wake_section(a + 0.05, y).0 - wake_section(a - 0.05, y).0
+        let side = wake_section(a, y + 0.04).0 - wake_section(a, (y - 0.04).abs()).0
+        [ship_byte(1000.0 * h), ship_byte(1600.0 * fore), ship_byte(2000.0 * side), soil_byte(air)]
+    }
+}
+
+test "the fishing boat shoulders and screw displace water beyond the foam" {
+    let (crest, _) = wake_section(1.0, 3.28)
+    let (hollow, _) = wake_section(1.0, 2.62)
+    let (rolling, bubbles) = wake_section(1.0, 0.73)
+    let (shaft, air) = wake_section(1.0, 0.0)
+    assert crest > 0.065 && hollow < -0.035
+    assert rolling > shaft + 0.065 && bubbles > 0.8 && air > 0.8
+    for i in 0..flight.SHIP_WAKE_HEIGHT {
+        let y = i.to_f32() * 0.08
+        assert wake_section(-10.0, y).0 == 0.0 && wake_section(25.1, y).0 == 0.0
+    }
+
+    let profile = ship_profile()
+    let sheet = water_sheet(profile)
+    for i in 0..profile.len() {
+        let x = 256 + i % flight.SHIP_WAKE_WIDTH
+        let y = 1 + i / flight.SHIP_WAKE_WIDTH
+        for j in 0..4 {
+            let code = profile[i][j]
+            if j < 3 { assert code > 0 && code < 255 }
+            assert sheet[(y * SHORE + x) * 4 + j] == code
+        }
+    }
+}

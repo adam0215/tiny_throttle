@@ -1,6 +1,7 @@
 namespace world
 
 pub const WATER_EXCURSION: f32 = flight.MAX_RISE + flight.RIPPLE_LIMIT
+pub const HARBOR_EXCURSION: f32 = WATER_EXCURSION + flight.SHIP_WAKE_LIMIT
 priv const RIDGE_STEP: u64 = 4
 priv const RIDGE_WIDTH: u64 = (GRID - 1) / RIDGE_STEP
 priv const INLAND_CONES: u64 = 20
@@ -127,7 +128,7 @@ pub fn WaterCoverage.new(s: Site) -> WaterCoverage {
 /// A negative result skips the entire water pass. Zero keeps the surface
 /// but only reflects the sky. Nearby water also samples the planar image.
 pub fn WaterCoverage.weight(c: WaterCoverage, lens: Lens) -> f32 {
-    let top = c.height + WATER_EXCURSION + if c.open { 0.18 } else { 0.0 }
+    let top = c.height + if c.open { HARBOR_EXCURSION + 0.18 } else { WATER_EXCURSION }
     let eye = lens.eye
     let (right, up, axis) = lens.rays()
     if eye.z > top && axis.z > right.z.abs() + up.z.abs() { return -1.0 }
@@ -175,7 +176,7 @@ test "water visibility agrees with independent height field intersections" {
             let aim = flight.v(0.52 * t.sin(), 1.0, -0.15 - (0.32 * t).cos() * 0.35)
             let up = flight.v((0.31 * t).cos(), 0.0, 1.0)
             let lens = Lens.look(eye, aim, up, 0.66 + 0.2 * (0.77 * t).sin(), 1.77)
-            if !ridge.blocks_sea(lens, WATER_EXCURSION) { continue }
+            if !ridge.blocks_sea(lens, HARBOR_EXCURSION) { continue }
             hidden += 1
             for y in 0..9 {
                 for x in 0..13 {

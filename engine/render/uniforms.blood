@@ -205,9 +205,19 @@ pub fn Uniforms.view(p: world.Place, v: View, s: Options, c: flight.Course, fiel
     row(mut data, 71, [p.id().to_f32(), v.seconds, s.water.to_f32(), if p.wet() { 1.0 } else { -1.0 }])
     hulls(mut data, p, c, v.seconds)
     if p == .Skaret && c.traffic.tracks.len() == 2 && s.includes(OPAQUE) && !s.includes(OMIT_WAKE) {
-        // Slot zero never carries a mooring. Its two vectors describe
-        // the powered hulls without taking a berth from the local fleet.
-        for i in 0..2 { row(mut data, 90 + i, world.boat_wash(i, v.seconds)) }
+        // Mooring zero is reserved. The other berths only use two
+        // slopes, leaving tilt.zw free even with a full harbour.
+        for i in 0..2 {
+            if c.water.ship_wake(i, v.seconds) is .Some(wake) {
+                row(mut data, 90 + i, wake.hull)
+                data[FLEET_START + 13 * 8 + 6 + i] = wake.scale
+                for j in 0..wake.trail.len() {
+                    let slot = 1 + j * 2 + i
+                    data[FLEET_START + slot * 8 + 6] = wake.trail[j][0]
+                    data[FLEET_START + slot * 8 + 7] = wake.trail[j][1]
+                }
+            }
+        }
     }
     let (center, box, density) = airborne(p, v.lens.eye)
     let shafts = s.scenery(v) && s.includes(GEOMETRY) && density > 0.0

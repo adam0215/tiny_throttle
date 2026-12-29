@@ -38,7 +38,7 @@ pub fn gauge(mut r: metal.Resources, ctx: metal.Context, cmd: metal.Id, site: wo
     let height = world.GAUGE_HEIGHT
     let target = r.texture(ctx, metal.Texture { width, height, format: GAUGE_FORMAT, usage: 4 })?
     let p = site.place
-    let bed = seabed(mut r, ctx, site, world.water_sheet(), traffic_stripe(p))?
+    let bed = seabed(mut r, ctx, site, world.water_sheet(site.profile), traffic_stripe(p))?
     let lens = world.Lens.look(flight.Y, flight.X, flight.Z, 1.0, width.to_f32() / height.to_f32())
     let u = Uniforms {}
     site.with_course { c =>

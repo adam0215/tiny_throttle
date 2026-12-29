@@ -147,7 +147,7 @@ priv fn gauge_samples(water: flight.Water, wake: Wake, place: Place, data: [u8])
             let start = y * GAUGE_WIDTH + x * 8
             let values = if local {
                 wake_reference(wake.grid, x, y - GAUGE_WAKE)
-            } else { wave_reference(water, x, y) }
+            } else { wave_reference(water.background(), x, y) }
             for k in 0..8 {
                 let limit = if local { limits[k % 4] } else { 0.00015 }
                 let error = gauge_error(data, start + k, values[k], limit)?

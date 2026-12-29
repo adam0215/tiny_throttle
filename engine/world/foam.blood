@@ -43,7 +43,7 @@ priv fn bubbles(p: flight.V, n: i32, caps: bool) -> (u8, u8) {
     (soil_byte(radius), soil_byte(1.0 - (second.sqrt() - radius) * 4.0))
 }
 
-pub fn water_sheet() -> Vec<u8> {
+pub fn water_sheet(profile: [[u8; 4]]) -> Vec<u8> {
     let rows = Vec.zeroed_u8(SHORE * 128 * 4)
     for y in 0..128 {
         for x in 0..128 {
@@ -59,11 +59,19 @@ pub fn water_sheet() -> Vec<u8> {
     let drops = Splash.launch()
     assert drops.len() == 352 * 4
     for i in 0..drops.len() { rows[256 * 4 + i] = drops[i] }
+    // A single, immutable cross section nestles directly below the
+    // launch vectors, between the two patches of airborne bubbles.
+    for i in 0..profile.len() {
+        let x = 256 + i % flight.SHIP_WAKE_WIDTH
+        let y = 1 + i / flight.SHIP_WAKE_WIDTH
+        let a = profile[i]
+        water_pixel(mut rows, y * SHORE + x, a[0], a[1], a[2], a[3])
+    }
     move rows
 }
 
 test "the foam filter wraps on both axes without overwriting the spray" {
-    let bytes = water_sheet()
+    let bytes = water_sheet(ship_profile())
     let drops = Splash.launch()
     for i in 0..drops.len() { assert bytes[256 * 4 + i] == drops[i] }
     for start in [128u64, 608u64] {

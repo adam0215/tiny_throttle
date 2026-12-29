@@ -21,7 +21,7 @@ priv fn shoreline(site: world.Site, g: world.Geometry) -> Option<Shore> {
     let sections = if channel { world.channel_sections() } else { Vec.filled<f32>(3, 0.0) }
     .Some(Shore {
         coverage: world.WaterCoverage.new(site), indices: move indices, sections: move sections
-        mirrors: move mirrors, sheet: world.water_sheet()
+        mirrors: move mirrors, sheet: world.water_sheet(site.profile)
     })
 }
 
@@ -140,7 +140,7 @@ priv fn disturb(cmd: metal.Id, map: Map, basin: Basin, mut wake: world.Wake, slo
             if at[3] > 0.0 {
                 wake.correct_poses(v.seconds, mut u.values[FLEET_START..FLEET_END])
             }
-            if v.lens.eye.z < level + world.WATER_EXCURSION {
+            if v.lens.eye.z < level + world.HARBOR_EXCURSION {
                 row(mut u.values, 85, wake.immersion(course, v.lens.eye, v.seconds))
             }
             let column = wake.rebound(v.seconds)
