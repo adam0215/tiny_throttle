@@ -230,8 +230,22 @@ fn aircraft_coating(s: Surface,bench: bool)->AircraftCoating {
     return AircraftCoating(n,v,base,kind,soft,metal,opacity,swatch);
 }
 
-@fragment fn shell(s:Surface)->@location(0) vec4f {return in_flight(s,false);}
-@fragment fn finish(s:Surface)->@location(0) vec4f {return in_flight(s,true);}
+// Keep the rasterizer's four samples on thin bevels shared by two
+// triangles. Depth still comes from the hardware at each sample.
+struct AircraftPixel {
+    @location(0) color: vec4f,
+    @builtin(sample_mask) coverage: u32,
+}
+
+@fragment
+fn shell(s: Surface, @builtin(sample_mask) coverage: u32) -> AircraftPixel {
+    return AircraftPixel(in_flight(s, false), coverage);
+}
+
+@fragment
+fn finish(s: Surface, @builtin(sample_mask) coverage: u32) -> AircraftPixel {
+    return AircraftPixel(in_flight(s, true), coverage);
+}
 
 fn in_flight(s:Surface,blended:bool)->vec4f {
     if blended && round(s.color.w)==7. {

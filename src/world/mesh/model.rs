@@ -322,19 +322,19 @@ impl Craft {
         self.draw_instances(pass, 0..1);
     }
 
-    pub(in crate::world) fn draw_flight(
+    pub(in crate::world) fn draw_layer(
         &self,
         pass: &mut wgpu::RenderPass<'_>,
-        pipelines: &[wgpu::RenderPipeline; 2],
+        pipeline: &wgpu::RenderPipeline,
         fpv: bool,
+        transparent: bool,
     ) {
-        self.bind(pass);
-        for (layer, pipeline) in self.layers.iter().zip(pipelines) {
-            let span = layer.range(fpv);
-            if !span.is_empty() {
-                pass.set_pipeline(pipeline);
-                pass.draw_indexed(span, 0, 0..1);
-            }
+        let [shell, glass] = &self.layers;
+        let span = if transparent { glass } else { shell }.range(fpv);
+        if !span.is_empty() {
+            self.bind(pass);
+            pass.set_pipeline(pipeline);
+            pass.draw_indexed(span, 0, 0..1);
         }
     }
 

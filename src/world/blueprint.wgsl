@@ -197,10 +197,16 @@ fn distant_normal(s:Surface) -> vec3f {
     let d=max((0.5-abs(s.local))*s.size,vec3f(0.));
     let r=edge_width(s.size,round(s.color.w));
     let inset=max(vec3f(r)-d,vec3f(0.));
-    let depth=dot(inset,inset)/(2.*max(r,0.00001));
-    let p=dpdx(s.point);
-    let q=dpdy(s.point);
-    let slope=vec2f(dpdx(depth),dpdy(depth));
+    // Keep this face's radius and dimensions at both ends of a derivative.
+    // Helper pixels across a silhouette may belong to a different finish.
+    let side = 1. - 2. * vec2f(vec2u(s.clip.xy) & vec2u(1u));
+    let x = s.local + side.x * dpdx(s.local);
+    let y = s.local + side.y * dpdy(s.local);
+    let a = clamp((abs(x) - 0.5) * s.size + r, vec3f(0.), vec3f(r));
+    let b = clamp((abs(y) - 0.5) * s.size + r, vec3f(0.), vec3f(r));
+    let p = dpdx(s.point);
+    let q = dpdy(s.point);
+    let slope = side * (vec2f(dot(a,a), dot(b,b)) - dot(inset,inset)) / (2. * max(r, 0.00001));
     let du=cross(q,n);
     let dv=cross(n,p);
     let det=dot(p,du);

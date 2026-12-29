@@ -331,6 +331,14 @@ impl World {
         if let Some((_, [width, height])) = preview {
             pass.set_viewport(0., 0., width, height, 0., 1.);
         }
+        // Submit the solid aircraft before any alpha-to-coverage foliage.
+        // Leave glass and moving rotor envelopes until the sky is in place.
+        let [shell, clear] = &self.aircraft;
+        if aircraft && !view.showcase {
+            pass.set_bind_group(0, &self.data, &[]);
+            craft.draw_layer(&mut pass, shell, view.fpv, false);
+        }
+
         // Geometry, ground and vegetation share one conservative visibility
         // mask. A profiling pass without walls must also omit their coverage.
         let mut foliage_or_glass = None;
@@ -407,7 +415,7 @@ impl World {
                 craft.draw(&mut pass);
             } else {
                 pass.set_bind_group(0, &self.data, &[]);
-                craft.draw_flight(&mut pass, &self.aircraft, view.fpv);
+                craft.draw_layer(&mut pass, clear, view.fpv, true);
             }
         }
         // The thin crest writes a sample mask. Keep it after the opaque
