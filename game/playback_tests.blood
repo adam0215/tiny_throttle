@@ -59,6 +59,14 @@ test "a fixed ground camera tracks the subject and seeking returns to exactly th
     let b = s.replay_view(c, 1.75, 1.0)
     assert a.lens.eye == b.lens.eye && (a.lens.eye.z - 1.4).abs() < 0.001
     assert b.lens.forward.dot(b.body.sub(b.lens.eye).unit()) > 0.999
+    // A ground shot spans seven rotor-to-rotor widths at the subject.
+    // Switching between the window and 16:9 export must retain that framing.
+    let diameter = 2.0 * s.quad.drone.profile().reach()
+    for aspect in [1.6f32, 16.0 / 9.0, 2.4] {
+        let v = s.replay_view(c, aspect, 1.0)
+        let width = 2.0 * v.body.sub(v.lens.eye).length() * v.lens.tan_y * aspect
+        assert (width / diameter - 7.0).abs() < 0.001
+    }
     let _ = s.replay_view(c, 1.75, 11.0)
     let again = s.replay_view(c, 1.75, 1.0)
     assert again.lens.forward == b.lens.forward && again.lens.eye == b.lens.eye

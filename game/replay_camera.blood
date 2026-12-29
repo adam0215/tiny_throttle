@@ -147,9 +147,14 @@ priv fn replay_lens(s: Session, f: ClipFrame, course: flight.Course, aspect: f32
         }
     }
     eye = clear_eye(c, p, eye)
-    let distance = eye.sub(p).length() / scale
     let fov = match s.player.camera {
-        .Track => (2.0 * 1.42f32.atan2(distance)).clamp(0.11, 1.05),
+        .Track => {
+            // Frame the aircraft across the sensor. Lens.look takes a vertical angle.
+            let distance = eye.sub(p).length()
+            let half = (7.0 * drone.profile().reach()).atan2(distance).clamp(3.5 * flight.RAD, 34.0 * flight.RAD)
+            let (sn, cs) = half.sin_cos()
+            2.0 * (sn / (cs * aspect)).atan()
+        },
         .Chase => 0.83,
         _ => 0.68,
     }
