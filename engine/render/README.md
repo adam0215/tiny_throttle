@@ -10,6 +10,7 @@ TT_WORLD=varvet scripts/fly --gallery hall
 TT_WORLD=appelbacken scripts/fly --gallery stream
 TT_WORLD=skaret TT_HOUR=0 scripts/fly --gallery street
 TT_WORLD=koket scripts/fly --gallery joinery
+TT_WORLD=bergrummet scripts/fly --gallery sump
 TT_WORLD=blueprint scripts/fly --capture
 scripts/fly --workshop
 ```
@@ -57,7 +58,7 @@ TT_WORLD=skaret scripts/fly --sequence target/skaret-before/skaret-flight.track
 
 On Apple Silicon, `blood --frozen test --release --engine native --tag profile engine/surfaces/bake_tests.blood` compares all forty generated materials and nine levels per material to the original uncompressed atlas. See the [material tests](../surfaces/bake_tests.blood).
 
-Use `scripts/check --metal` for the full check, five gallery frames and the automated view checks. Set `TT_CACHE=0 TT_CHECK_IMAGES=0` to skip persistent caches and diagnostic PNGs. The gallery still writes five PNGs.
+Use `scripts/check --metal` for the full check, a gallery frame from each location and the automated view checks. Set `TT_CACHE=0 TT_CHECK_IMAGES=0` to skip persistent caches and diagnostic PNGs. The gallery still writes one PNG per location.
 
 ```sh
 TT_CACHE=0 MTL_DEBUG_LAYER=1 scripts/fly --check-views all
@@ -75,7 +76,7 @@ The window test uses fresh in-memory settings. It selects a location through the
 ## Measure through GPU completion
 
 ```sh
-for world in blueprint varvet appelbacken skaret koket
+for world in blueprint varvet appelbacken skaret koket bergrummet
 do
     TT_WORLD="$world" TT_LAPS=3 scripts/fly --bench &&
     scripts/lab budget "target/$world-frames.json" || exit 1
@@ -100,7 +101,7 @@ Choose fresh names for each run. `target/flights/<name>/<world>/` holds the flig
 
 | Variable | Values |
 | --- | --- |
-| `TT_WORLD` | `blueprint`, `varvet`, `appelbacken`, `skaret`, `koket` |
+| `TT_WORLD` | `blueprint`, `varvet`, `appelbacken`, `skaret`, `koket`, `bergrummet` |
 | `TT_HOUR` | Decimal hour from 0 to 24 for offscreen jobs |
 | `TT_HDR` | 16 uses RGBA16Float for the scene and bloom in both game and Studio. The default uses RG11B10Float |
 | `TT_GALLERY_DIR` | Directory for named gallery PNGs, defaults to `target` |

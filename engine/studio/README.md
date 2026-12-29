@@ -15,7 +15,7 @@ Drag to orbit, middle-drag to pan and scroll or pinch to zoom. Double-click or p
 
 ## Visit a location
 
-Choose **World** and click the location name or press **M** to cycle through Blueprint, Varvet, Äppelbacken, Skäret and Köket. Click a camera name for the same framing as a game capture. The camera list appears when the location has no placed modules. Use `shot NAME` at any time.
+Choose **World** and click the location name or press **M** to cycle through Blueprint, Varvet, Äppelbacken, Skäret, Köket and Bergrummet. Click a camera name for the same framing as a game capture. The camera list appears when the location has no placed modules. Use `shot NAME` at any time.
 
 Press **L** to cycle through the launch points. **T** plays or pauses a twelve-second pass through the selected lane. Each location keeps its own camera, placements, undo history, sun, material, time and six reflection probes. The world does a quick bake when you switch.
 
@@ -23,7 +23,7 @@ The [shared gallery](../world/gallery.blood) lists all named camera angles. `TT_
 
 Use `shot splash` at any water location to inspect a simulated drop. The current course, including placed objects, determines the impact. Adding a platform can intercept the drop. Undo restores the splash. The default frame shows the first spray 118 ms later. Scrub with `time 0.4`, `time 0.6` and `time 1.1` to compare approach, ejection and the trailing ripple.
 
-**Sun & Sky** bakes a [photographic sky](../../art/skies/) for each outdoor location. The azimuth and elevation controls move the bright region, diffuse fill and reflections together. Blueprint keeps its procedural cloud deck.
+**Sun & Sky** bakes a [photographic sky](../../art/skies/) for each outdoor location. The azimuth and elevation controls move the bright region, diffuse fill and reflections together. Blueprint keeps its procedural cloud deck. In Bergrummet the fluorescent tubes and emergency lamps stay on at every hour.
 
 ## Match the game settings
 
@@ -51,6 +51,7 @@ scripts/studio render -40 24 1.2
 scripts/studio render 'world skaret; shot harbour; time 3'
 scripts/studio proof 'drone whoop; orbit -45 34; zoom 1.12'
 scripts/studio proof 'world varvet; launch 2; tour 5.25'
+scripts/studio proof 'world bergrummet; launch 4; tour 6.0'
 scripts/studio proof 'world appelbacken; shot barn; workspace lighting; probes on'
 scripts/studio proof 'workspace world; place Tractor 5 4 1.5 2.4 4 3 -23; focus'
 scripts/studio proof 'world skaret; place Tugboat 38 -50 5.186 20.887 7.762 13.932 8; focus'
@@ -85,7 +86,7 @@ For live edits, write commands to `target/studio.edit` while Studio is open. Sep
 | Command | Effect |
 | --- | --- |
 | `get` | Read JSON state including revision, colliders, bake time, cache hits, stale flag and profiling samples |
-| `world koket` | Visit blueprint, varvet, appelbacken, skaret or koket. Swedish spellings work too |
+| `world koket` | Visit blueprint, varvet, appelbacken, skaret, koket or bergrummet. Swedish spellings work too |
 | `launch 1`, `shot harbour` | Select a numbered start or a named camera. Varvet has `launch 4` (Container run). Äppelbacken has `launch 4` (Woodland) and `launch 5` (Mill bridge) |
 | `tour on`, `tour off`, `tour 3.5` | Play, pause or seek to a time from 0 to 12 seconds |
 | `time 4` | Freeze the environment at the specified time in seconds without moving the camera |
@@ -133,7 +134,7 @@ scripts/studio --window-test reload
 TT_SMOKE=1 TT_DISTANCE=0 TT_OCCLUSION=0 scripts/studio --window-test
 ```
 
-These commands exercise all four workspaces, switch between the five locations, reject a malformed batch and compare pixels before and after a failed and repaired shader. `reload` also compiles and installs the aircraft and scenery exporters. The test owns a separate socket and closes its window automatically.
+These commands exercise all four workspaces, visit each location, reject a malformed batch and compare pixels before and after a failed and repaired shader. `reload` also compiles and installs the aircraft and scenery exporters. The test owns a separate socket and closes its window automatically.
 
 ## Editing the model
 

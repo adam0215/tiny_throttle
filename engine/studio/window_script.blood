@@ -57,6 +57,6 @@ pub fn check_window(ctx: metal.Context, q: Inbox, path: str, compile: bool, runt
         let replies = std.tasks.Task.join_ok(move client)
         host?
         replies?
-        std.sys.Stdio.eprintln("Studio · 4 workspaces · 5 worlds · shader recovery · private socket")
+        std.sys.Stdio.eprintln("Studio · 4 workspaces · ${world.PLACES.len()} worlds · shader recovery · private socket")
     }
 }

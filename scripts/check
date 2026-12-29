@@ -49,7 +49,7 @@ target/tiny_throttle --smoke
 target/tiny_throttle --check-assets > /dev/null
 if [ "${1:-}" = --metal ]; then
     target/tiny_throttle --gpu-test
-    for shot in blueprint:launch varvet:hall appelbacken:orchard skaret:tide koket:joinery; do
+    for shot in blueprint:launch varvet:hall appelbacken:orchard skaret:tide koket:joinery bergrummet:hall; do
         TT_WORLD="${shot%:*}" target/tiny_throttle --gallery "${shot#*:}"
     done
     target/tiny_throttle --check-views all
