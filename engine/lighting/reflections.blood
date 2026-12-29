@@ -8,7 +8,7 @@ pub const LIMIT: u64 = 12
 pub struct Reflections {
     pub place: world.Place
     pub volume: Volume
-    pub auto: Vec<flight.V> = []
+    pub auto: Vec<(flight.V, flight.V)> = []
 }
 
 pub fn probe_half_extents(place: world.Place, id: u64, scale: f32) -> flight.V {
@@ -67,8 +67,7 @@ pub fn Reflections.list(plan: Reflections, probes: [[f32; 4]; 6]) -> Vec<(flight
         let p = probes[i]
         result.push((flight.v(p[0], p[1], p[2]), probe_half_extents(plan.place, i, p[3])))
     }
-    let extent = plan.satellite_extent()
-    for at in plan.auto { result.push((at, extent)) }
+    for probe in plan.auto { result.push(probe) }
     result
 }
 
@@ -116,16 +115,22 @@ priv fn candidates(surfaces: [world.Surface]) -> Vec<Candidate> {
     ranked
 }
 
-priv fn clear_of_boxes(surfaces: [world.Surface], at: flight.V) -> bool {
+priv fn clear_of_boxes(surfaces: [world.Surface], at: flight.V, underground: bool) -> bool {
+    let inside = !underground
     for s in surfaces {
         let d = at.sub(s.center)
         // The circumscribed radius of the padded half-box is bounded by
         // sqrt(3) * (max(size)/2 + 0.42), always below max(size) + 1.
         if largest(d.abs()) >= largest(s.size) + 1.0 { continue }
         let local = s.rotation.inverse().rotate_fused(d)
-        if largest(local.abs().sub(s.size.scale(0.5))) < 0.42 { return false }
+        let margin = largest(local.abs().sub(s.size.scale(0.5)))
+        // Excavation boxes contain air. Keep the near plane inside one
+        // of them and clear of every fixture, including edited partitions.
+        if underground && s.profile_shape() == .Cut {
+            if margin <= -0.42 { inside = true }
+        } else if margin < 0.42 { return false }
     }
-    true
+    inside
 }
 
 priv fn uncovered(probes: [(flight.V, flight.V)], at: flight.V, tolerance: f32) -> bool {
@@ -140,14 +145,23 @@ priv fn reflection_plan(place: world.Place, surfaces: [world.Surface]) -> Reflec
     let plan = Reflections { place, volume }
     if place == .Blueprint { return plan }
     if place == .Bergrummet {
-        // The six artist boxes cover both galleries. A surface centroid
-        // behind their walls lies outdoors. Capture inside each crosscut.
-        plan.auto = [flight.v(-72.0, 12.75, 2.25), flight.v(0.0, 17.0, 2.25), flight.v(72.0, 12.75, 2.25)]
+        // Low eyes see under the machinery. Project upward reflections
+        // to the crown. The volume clips the lower half at floor level.
+        let crosscut = plan.satellite_extent()
+        for (at, half) in [
+            (flight.v(-72.0, 12.75, 2.25), crosscut),
+            (flight.v(0.0, 17.0, 2.25), crosscut),
+            (flight.v(72.0, 12.75, 2.25), crosscut),
+            (flight.v(-52.0, -36.0, 2.2), flight.v(20.0, 15.0, 19.0 - 2.2)),
+            (flight.v(0.0, -36.0, 2.65), flight.v(32.0, 4.0, 12.0 - 2.65)),
+            (flight.v(52.0, -36.0, 7.0), flight.v(20.0, 15.0, 19.0 - 7.0)),
+        ] {
+            if clear_of_boxes(surfaces, at, true) { plan.auto.push((at, half)) }
+        }
         return plan
     }
 
     let manual = plan.list(place.probes())
-    let extra: Vec<(flight.V, flight.V)> = []
     let extent = plan.satellite_extent()
     let directions = [flight.V {}, flight.X, flight.X.neg(), flight.Y, flight.Y.neg(), flight.Z]
     for b in candidates(surfaces) {
@@ -158,10 +172,9 @@ priv fn reflection_plan(place: world.Place, surfaces: [world.Surface]) -> Reflec
             at.z = at.z.max(place.ground(at.x, at.y).max(0.0) + 1.6)
             let q = at.sub(volume.origin)
             if smallest(q) < 0.0 || largest(q.sub(volume.extent())) >= 0.0 { continue }
-            if !uncovered(manual, at, 1.09) || !uncovered(extra, at, 1.24) { continue }
-            if clear_of_boxes(surfaces, at) {
-                plan.auto.push(at)
-                extra.push((at, extent))
+            if !uncovered(manual, at, 1.09) || !uncovered(plan.auto, at, 1.24) { continue }
+            if clear_of_boxes(surfaces, at, false) {
+                plan.auto.push((at, extent))
                 break
             }
         }

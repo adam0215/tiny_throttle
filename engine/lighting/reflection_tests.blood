@@ -2,42 +2,87 @@ namespace lighting
 
 priv fn corner(mask: u64, i: u64) -> f32 { if (mask & i) == 0 { -0.999 } else { 0.999 } }
 
-test "projection boxes retain every corner under the shader's normalization" {
-    for place in world.PLACES {
-        let v = Volume.at(place)
-        let plan = Reflections { place, volume: v }
-        let probes = place.probes()
-        let data = plan.clusters(probes)
-        let list = plan.list(probes)
-        for id in 0..list.len() {
-            let (at, half) = list[id]
-            for mask in 0..8 {
-                let sign = flight.v(corner(mask, 1), corner(mask, 2), corner(mask, 4))
-                let unit = at.add(half.mul(sign)).sub(v.origin).quotient(v.extent())
-                let cell = unit.mul(flight.v(1024.0, 1024.0, 512.0)).clamp(0.0, 1023.0).array()
-                for axis in 0..3 {
-                    let i = HEADER + axis * SLICES + cell[axis].to_u64()
-                    assert (data[i] & (1 << id.to_u32())) != 0
-                }
+priv fn check_projection(plan: Reflections) {
+    let v = plan.volume
+    let probes = plan.place.probes()
+    let data = plan.clusters(probes)
+    let list = plan.list(probes)
+    for id in 0..list.len() {
+        let (at, half) = list[id]
+        for mask in 0..8 {
+            let sign = flight.v(corner(mask, 1), corner(mask, 2), corner(mask, 4))
+            let unit = at.add(half.mul(sign)).sub(v.origin).quotient(v.extent())
+            let cell = unit.mul(flight.v(1024.0, 1024.0, 512.0)).clamp(0.0, 1023.0).array()
+            for axis in 0..3 {
+                let i = HEADER + axis * SLICES + cell[axis].to_u64()
+                assert (data[i] & (1 << id.to_u32())) != 0
             }
         }
     }
+}
+
+test "projection boxes retain every corner under the shader's normalization" {
+    for place in world.PLACES { check_projection(Reflections { place, volume: Volume.at(place) }) }
 }
 
 test "rock cover keeps every reflection capture inside a gallery or crosscut" {
     provide { std.sys.Host } {
         let scene = world.Place.Bergrummet.scene()?
         let plan = reflection_plan(scene.place, scene.surfaces)
-        assert plan.auto.len() == 3
+        assert plan.auto.len() + MANUAL == LIMIT
+        check_projection(plan)
         let site = scene.site()?
         site.with_course() { c =>
             for (p, _) in plan.list(scene.place.probes()) {
                 assert c.clearance(p, p, 0.21) == 1.0
-                assert c.clearance(p, p.add(flight.Z.scale(16.0)), 0.1) < 1.0
-                assert c.clearance(p, p.sub(flight.Z.scale(16.0)), 0.1) < 1.0
+                assert c.clearance(p, p.add(flight.Z.scale(24.0)), 0.1) < 1.0
+                assert c.clearance(p, p.sub(flight.Z.scale(24.0)), 0.1) < 1.0
             }
         }
+
+        for x in [-72.0f32, 0.0, 72.0] {
+            assert !uncovered(plan.auto, flight.v(x, 15.0, 0.0), 1.0)
+        }
+        // Each hall covers the wet floor at full strength and stops at
+        // the walls and crown, even after removing a neighbouring probe.
+        for (x, bounds) in [
+            (-52.0f32, flight.v(20.0, 15.0, 19.0)),
+            (0.0, flight.v(32.0, 4.0, 12.0)),
+            (52.0, flight.v(20.0, 15.0, 19.0)),
+        ] {
+            let floor = flight.v(x, -36.0, 0.0)
+            assert !uncovered(plan.auto, floor, 0.72)
+            for (p, half) in plan.auto {
+                if largest(p.sub(floor).abs().quotient(half)) >= 1.0 { continue }
+                assert p.x == x && p.y == floor.y && p.add(half) == floor.add(bounds)
+            }
+        }
+
+        let crosscut = flight.v(0.0, 17.0, 2.25)
+        let shaft = flight.v(52.0, -36.0, 7.0)
+        scene.block(crosscut, flight.V.splat(1.0), [0.5, 0.5, 0.5, 6.0])
+        scene.block(shaft, flight.V.splat(1.0), [0.5, 0.5, 0.5, 6.0])
+        let edited = reflection_plan(scene.place, scene.surfaces)
+        let expected: Vec<(flight.V, flight.V)> = []
+        for (p, half) in plan.auto {
+            if p != crosscut && p != shaft { expected.push((p, half)) }
+        }
+        assert edited.auto.len() == 4 && edited.auto == expected
     }
+}
+
+test "a shaft capture requires clear air on both sides of the near plane" {
+    let scene = world.Scene { place: .Bergrummet }
+    let shaft = flight.v(52.0, -36.0, 9.5)
+    let size = flight.v(40.0, 30.0, 19.0)
+    scene.primitive(.Cut, shaft, size, flight.Q {}, [0.435, 0.432, 0.41, 21.0])
+    let plan = reflection_plan(scene.place, scene.surfaces)
+    assert plan.auto.len() == 1
+    let (eye, half) = plan.auto[0]
+    assert eye == flight.v(52.0, -36.0, 7.0) && half == flight.v(20.0, 15.0, 12.0)
+
+    scene.surfaces[0].center.x += 20.0
+    assert reflection_plan(scene.place, scene.surfaces).auto.is_empty()
 }
 
 test "a cabinet 2.8 m above the kitchen floor uses slice 179" {
@@ -71,7 +116,7 @@ test "automatic probes fill uncovered neighbourhoods in deterministic order" {
             let active: u32 = 0
             for i in HEADER..data.len() { active |= data[i] }
             assert active == (1 << (a.auto.len() + MANUAL).to_u32()) - 1
-            for p in a.auto { assert p.z >= 1.6 && p.z > place.ground(p.x, p.y) }
+            for (p, _) in a.auto { assert p.z >= 1.6 && p.z > place.ground(p.x, p.y) }
         }
     }
 }
