@@ -53,6 +53,7 @@ impl<'a> WakePatch<'a> {
         self.pitch * 0.5
     }
 
+    #[inline]
     pub(super) fn sample(self, p: Vec2, seconds: f32) -> (f32, Vec2, f32, Vec2) {
         let uv = (p - self.origin) / self.pitch;
         let dt = seconds - self.time;

@@ -78,7 +78,7 @@ impl Mooring {
         // The six stations can be inside the hull, where a local solver
         // has no water. Its response is measured on the wet perimeter.
         let sea = sea.background();
-        let base = self.fit(|[x, y], lag| sea.sample(x, y, time - lag).height_m - sea.level_m);
+        let base = self.fit(|[x, y], lag| sea.height_depth(x, y, time - lag).0 - sea.level_m);
         self.correct(base, time)
     }
 

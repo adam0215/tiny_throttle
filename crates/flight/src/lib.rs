@@ -19,7 +19,9 @@ pub use drone::{Drone, Freestyle};
 pub use mooring::Mooring;
 pub use motion::{Body, Control, GRAVITY};
 pub use quad::Quad;
-pub use water::{Ripple, WakePatch, WaterBand, WaterCell, WaterField, WaterSample};
+pub use water::{
+    Incident, Ripple, WakePatch, WaterBand, WaterCell, WaterField, WaterSample, WaveGauge,
+};
 pub use wind::Canopy;
 
 use core::time::Duration;

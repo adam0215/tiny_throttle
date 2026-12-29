@@ -1,6 +1,9 @@
 //! Low-frequency free surface shared by the fixed-step simulation, audio and
 //! the coastal shader. Micro-ripple normal maps never participate in contact.
+mod gauge;
 mod ripple;
+use gauge::Bands;
+pub use gauge::{Incident, WaveGauge};
 use glam::{Vec2, Vec3, Vec4};
 pub use ripple::{Ripple, WakePatch};
 
@@ -15,6 +18,7 @@ struct Scattering<'a> {
 }
 
 impl Scattering<'_> {
+    #[inline]
     fn sample(self, p: Vec2, time: f32) -> (f32, Vec2, f32, Vec2) {
         let uv = (p - self.origin) / self.pitch;
         let edge = Vec2::new(self.width as f32, (self.rows.len() / self.width) as f32) - 1.;
@@ -245,7 +249,28 @@ impl<'a> WaterField<'a> {
     }
 
     pub fn sample(self, x: f32, y: f32, seconds: f32) -> WaterSample {
-        let p = Vec2::new(x, y);
+        self.surface::<true, true>(Vec2::new(x, y), seconds, None)
+    }
+
+    /// The launch of a breaker needs slope and rise, without particle motion.
+    pub fn incident(self, x: f32, y: f32, seconds: f32) -> Incident {
+        self.surface::<true, false>(Vec2::new(x, y), seconds, None)
+            .into()
+    }
+
+    /// Height and water depth for a sight line or a mooring.
+    pub fn height_depth(self, x: f32, y: f32, seconds: f32) -> (f32, f32) {
+        let s = self.surface::<false, false>(Vec2::new(x, y), seconds, None);
+        (s.height_m, s.depth_m)
+    }
+
+    #[inline]
+    fn surface<const GRADIENTS: bool, const VELOCITY: bool>(
+        self,
+        p: Vec2,
+        seconds: f32,
+        gauge: Option<&mut WaveGauge>,
+    ) -> WaterSample {
         let edge = (self.width - 1) as f32;
         let uv = p / self.pitch + 0.5 * edge;
         let at = uv.clamp(Vec2::ZERO, Vec2::splat(edge));
@@ -268,47 +293,25 @@ impl<'a> WaterField<'a> {
                 derivative * Vec2::new(b - a + v * mixed, c - a + u * mixed),
             )
         };
-        let (phase, shift) = filter(|c| c.phase_m);
         let (gain, fade) = filter(|c| c.amplitude);
         let (echo, echo_gradient) = filter(|c| c.reflected);
-        let shore = filter(|c| c.shore_m).0;
-        let current = Vec2::new(
-            filter(|c| c.current_mps[0]).0,
-            filter(|c| c.current_mps[1]).0,
-        );
-        let mut h = 0.;
-        let mut slope = Vec2::ZERO;
-        let mut rise = 0.;
-        let mut drift = Vec2::ZERO;
-        let [(sx, dx), (sy, dy)] = Self::REFRACTION.map(|(axis, distance)| {
-            let axis = Vec2::from_array(axis);
-            let [cos, sin] = Vec2::from_angle(p.dot(axis)).to_array();
-            (distance * sin, axis * (distance * cos))
-        });
-        let q = p + Vec2::new(sx, sy);
-        let short = if self.chop {
-            Self::CHOP.as_slice()
+        let Bands {
+            h,
+            slope,
+            rise,
+            drift,
+        } = if gain != 0. || (GRADIENTS && fade != Vec2::ZERO) {
+            Bands::at::<GRADIENTS, VELOCITY>(
+                p,
+                seconds,
+                filter(|c| c.phase_m),
+                (echo, echo_gradient),
+                self.chop,
+                gauge,
+            )
         } else {
-            &[]
+            Bands::default()
         };
-        for &band in Self::BANDS.iter().chain(short) {
-            let dir = Vec2::from_array(band.direction);
-            let k = band.radians_per_m;
-            let amplitude = band.amplitude_m * if band.echo { echo } else { 1. };
-            let omega = Vec2::splat(9.81 * k).sqrt().x;
-            let angle = k * (q.dot(dir) + phase) - omega * (seconds + band.delay_s);
-            let [cos, sin] = Vec2::from_angle(angle).to_array();
-            h += amplitude * sin;
-            rise -= amplitude * omega * cos;
-            // Pull the phase gradient back to the unwarped surface. The
-            // particle velocity must follow that same local wave normal.
-            let normal = dir + dx * dir.x + dy * dir.y + shift;
-            drift += normal.normalize_or_zero() * (amplitude * omega * sin);
-            slope += normal * (amplitude * k * cos);
-            if band.echo {
-                slope += echo_gradient * (band.amplitude_m * sin);
-            }
-        }
         let (returned, tilt, speed, orbital) = self
             .scattering
             .map_or((0., Vec2::ZERO, 0., Vec2::ZERO), |s| s.sample(p, seconds));
@@ -316,24 +319,46 @@ impl<'a> WaterField<'a> {
             .wake
             .map_or((0., Vec2::ZERO, 0., Vec2::ZERO), |w| w.sample(p, seconds));
         let elevation = h * gain + returned + ripple;
-        let depth = filter(|c| c.depth_m).0 + elevation;
-        slope = slope * gain + fade * h + tilt + bank;
-        rise = rise * gain + speed + rate;
+        let depth_m = filter(|c| c.depth_m).0 + elevation;
+        let height_m = self.level_m + elevation;
+        if !GRADIENTS {
+            return WaterSample {
+                height_m,
+                depth_m,
+                ..WaterSample::default()
+            };
+        }
+        let slope = slope * gain + fade * h + tilt + bank;
+        let rise = rise * gain + speed + rate;
+        if !VELOCITY {
+            return WaterSample {
+                height_m,
+                depth_m,
+                slope: slope.into(),
+                rise_mps: rise,
+                ..WaterSample::default()
+            };
+        }
+        let shore = filter(|c| c.shore_m).0;
+        let current = Vec2::new(
+            filter(|c| c.current_mps[0]).0,
+            filter(|c| c.current_mps[1]).0,
+        );
         let flow = current + drift * gain + orbital + local;
         let t = (shore / 2.4).clamp(0., 1.);
         let edge = 1. - t * t * (3. - 2. * t);
         let strength = (slope.length() * 5. + rise.abs() * 1.5) * edge * (0.6 + 0.4 * echo);
         WaterSample {
-            height_m: self.level_m + elevation,
+            height_m,
             slope: slope.into(),
             // The moving particle must remain on the graph z = h(x,y,t).
             velocity_mps: flow.extend(rise + flow.dot(slope)).into(),
             current_mps: current.into(),
             rise_mps: rise,
-            depth_m: depth,
+            depth_m,
             amplitude: gain,
             shore_m: shore,
-            breaking: if depth > 0. {
+            breaking: if depth_m > 0. {
                 strength.clamp(0., 1.)
             } else {
                 0.
@@ -350,13 +375,13 @@ impl<'a> WaterField<'a> {
             return limit;
         }
         if delta.x == 0. && delta.y == 0. {
-            let wave = self.sample(p.x, p.y, self.time);
-            return if wave.depth_m <= 0. {
+            let (height, depth) = self.height_depth(p.x, p.y, self.time);
+            return if depth <= 0. {
                 limit
-            } else if p.z < wave.height_m {
+            } else if p.z < height {
                 0.
-            } else if end < wave.height_m {
-                (wave.height_m - p.z) / delta.z
+            } else if end < height {
+                (height - p.z) / delta.z
             } else {
                 limit
             };
@@ -364,8 +389,8 @@ impl<'a> WaterField<'a> {
         let start = if p.z > top { (top - p.z) / delta.z } else { 0. };
         let gap = |t: f32| {
             let at = p + delta * t;
-            let wave = self.sample(at.x, at.y, self.time);
-            (at.z - wave.height_m).max(-wave.depth_m)
+            let (height, depth) = self.height_depth(at.x, at.y, self.time);
+            (at.z - height).max(-depth)
         };
         let mut lo = start;
         let mut a = gap(lo);
