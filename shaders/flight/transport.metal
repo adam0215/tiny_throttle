@@ -181,6 +181,13 @@ inline float strip_irradiance(float3 delta, float3 n, float reach) {
     return beam * cosine * fade * smoothstep(-0.4, 0.45, delta.z) / (d2 + 3.);
 }
 
+inline float caged_light(float3 delta, float3 n) {
+    auto d = delta - float3(0., 0., clamp(delta.z, -0.41, 0.41));
+    auto r2 = dot(d, d);
+    auto incidence = saturate(dot(n, d) * rsqrt(r2 + 0.3));
+    return (0.32 + 0.68 * incidence) * (1. - smoothstep(13., 49., r2)) / (r2 + 2.25);
+}
+
 // The ceiling circuit gives the eye a line out of each chamber. Keep the
 // narrow overhead keys separate from this broad return off damp concrete.
 inline float3 machine_light(float3 p, float3 n) {
@@ -188,6 +195,18 @@ inline float3 machine_light(float3 p, float3 n) {
     auto warm = float3(1., 0.49, 0.165);
     auto x = abs(p.x);
     auto light = float3(0.);
+    // Caged tubes on the outside of the rising return. Keep the low
+    // side of the bend readable between pools of light.
+    if (p.x > 64. && p.y > -45.) {
+        auto cold = caged_light(float3(72., -37.98, 8.5) - p, n)
+                 + caged_light(float3(78.7, -36.85, 10.5) - p, n)
+                 + caged_light(float3(85.98, -11., 5.) - p, n)
+                 + caged_light(float3(85.98, -5., 3.5) - p, n);
+        auto amber = caged_light(float3(84.61, -32.15, 12.5) - p, n)
+                  + caged_light(float3(87.48, -23., 12.5) - p, n)
+                  + caged_light(float3(86.42, -16.52, 9.) - p, n);
+        light += (opal * cold + warm * amber) * (4.6 * (1. - smoothstep(-1.5, 1., p.y)));
+    }
     if (p.y > -28. && x > 40. && x < 64.) {
         auto d = float3(52. * sign(p.x), -8.5, 6.4) - p;
         auto pair = strip_irradiance(d, n, 106.) + strip_irradiance(d - float3(0., 9., 0.), n, 106.);
