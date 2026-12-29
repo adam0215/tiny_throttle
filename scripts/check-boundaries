@@ -9,7 +9,7 @@ import tomllib
 # New crates and even optional, renamed, dev and target-specific edges require review here.
 allowed = {
     "frottle-studio": {"frottle-workers", "tiny_throttle", "frottle-flight", "frottle-overlay", "glam", "pollster", "rune", "sdl3", "wgpu"},
-    "tiny_throttle": {"frottle-flight", "frottle-frame", "frottle-overlay", "frottle-workers", "sdl3", "wgpu", "glam", "bytemuck", "send_wrapper", "raw-window-handle", "arrayvec", "serde", "pollster", "fontdue"},
+    "tiny_throttle": {"frottle-flight", "frottle-frame", "frottle-overlay", "frottle-workers", "sdl3", "wgpu", "glam", "bytemuck", "send_wrapper", "raw-window-handle", "arrayvec", "serde", "pollster", "fontdue", "rayon"},
     "frottle-flight": {"glam"},
     "frottle-lab": {"frottle-frame", "frottle-flight", "serde", "serde_json"},
     "frottle-frame": set(),

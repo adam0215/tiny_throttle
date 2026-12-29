@@ -5,6 +5,7 @@ use super::{
     field::{Grid, Solid, pack},
 };
 use glam::{UVec3, Vec3, Vec4};
+use rayon::prelude::*;
 
 #[cfg(test)]
 pub(super) const CELLS: usize = 48 * 48 * 12;
@@ -255,9 +256,13 @@ pub(super) struct Layout {
     pub used: usize,
 }
 
+pub(super) fn intervals(quality: Quality) -> u32 {
+    if quality == Quality::Quick { 4 } else { 8 }
+}
+
 impl Layout {
     pub(super) fn new(solids: &[Solid], quality: Quality, grid: Grid) -> Self {
-        let intervals = if quality == Quality::Quick { 4 } else { 8 };
+        let intervals = intervals(quality);
         let mut bins = Bins::new(grid.volume);
         let mut cuts = vec![false; grid.volume.cells().z as usize];
         for (i, s) in solids.iter().enumerate() {
@@ -350,75 +355,113 @@ impl Layout {
                 | crate::world::Place::Skaret
                 | crate::world::Place::Koket
         );
+        // A slab usually contains a complete 2×2×3 tile. A brick on a
+        // boundary visits both slabs, with disjoint output rows in each.
+        let depth = 1 + 3 * self.intervals;
+        let stride = (width * height * 4) as usize;
+        let mut slabs = vec![Vec::new(); self.dims[2].div_ceil(depth) as usize];
         for slot in &self.slots {
-            let origin = slot.origin;
-            let n = slot.intervals;
-            let edge = n + 1;
-            let spacing = CELL / n as f32;
-            let bin = &slot.nearby;
-            let base = slot.position;
-            // Tests independently recompute both sides of every shared face.
-            let skip = if cfg!(test) { UVec3::ZERO } else { slot.skip };
-            // Evaluate the topography once per column, not once per texel.
-            let mut heights = [0_f32; 81];
-            if terrain {
-                for (i, z) in heights.iter_mut().take((edge * edge) as usize).enumerate() {
-                    let k = u32::try_from(i).unwrap_or_default();
-                    let p = origin + UVec3::new(k % edge, k / edge, 0).as_vec3() * spacing;
-                    *z = grid.place.ground(p.x, p.y);
-                }
-            }
-            let min = base.x + width * (base.y + height * base.z);
-            for z in skip.z..edge {
-                for y in skip.y..edge {
-                    let row = (min + width * (y + height * z)) as usize;
-                    let Some(dst) = tex.as_chunks_mut::<4>().0.get_mut(row..row + edge as usize)
-                    else {
-                        continue;
-                    };
-                    for (x, pixel) in (0..).zip(dst).skip(skip.x as usize) {
-                        let p = origin + UVec3::new(x, y, z).as_vec3() * spacing;
-                        let mut delta = Vec4::ZERO;
-                        if terrain && let Some(&height) = heights.get((x + y * edge) as usize) {
-                            let falloff = (1. - (p.z - height).abs() / REACH).max(0.).powi(2);
-                            if height > 0. && falloff > 0. {
-                                let [r, g, b, _] = grid.place.biome(p.x, p.y);
-                                let tint = Vec3::new(r, g, b);
-                                delta += (tint * tint * 0.038).extend(0.103) * falloff;
-                            }
-                        }
-                        for &j in bin {
-                            let Some(s) = solids.get(j) else { continue };
-                            let nearest = s.closest(p);
-                            let d2 = p.distance_squared(nearest);
-                            if d2 >= REACH * REACH {
-                                continue;
-                            }
-                            let d = d2.sqrt();
-                            let gain = (1. - d / REACH).powi(2);
-                            if s.lamp {
-                                if !panels.blocked(p, nearest) {
-                                    delta += (s.color * (0.14 * gain)).extend(0.);
-                                }
-                            } else {
-                                let [r, g, b, _] =
-                                    rgb.get(grid.nearest(nearest)).copied().unwrap_or_default();
-                                let incoming =
-                                    Vec3::new(f32::from(r), f32::from(g), f32::from(b)) / 255.;
-                                let visibility = gain * s.radius * s.opacity / (s.radius + d);
-                                delta += (s.color * incoming * 0.16).extend(0.35) * visibility;
-                            }
-                        }
-                        let value = pack(delta.truncate() * 2., delta.w / (1. + delta.w));
-                        #[cfg(test)]
-                        if UVec3::new(x, y, z).cmplt(slot.skip).any() {
-                            assert_eq!(*pixel, value, "shared brick face at {p}");
-                        }
-                        *pixel = value;
-                    }
+            let z = slot.position.z;
+            for slab in z / depth..=(z + slot.intervals) / depth {
+                if let Some(jobs) = slabs.get_mut(slab as usize) {
+                    jobs.push(slot);
                 }
             }
         }
+        tex.par_chunks_mut(stride * depth as usize)
+            .zip(slabs)
+            .enumerate()
+            .for_each(|(i, (out, slots))| {
+                let first = u32::try_from(i).unwrap_or_default() * depth;
+                let pixels = out.as_chunks_mut::<4>().0;
+                for slot in slots {
+                    let origin = slot.origin;
+                    let n = slot.intervals;
+                    let edge = n + 1;
+                    let spacing = CELL / n as f32;
+                    let bin = &slot.nearby;
+                    let base = slot.position;
+                    // Tests independently recompute both sides of every shared face.
+                    let skip = if cfg!(test) { UVec3::ZERO } else { slot.skip };
+                    // Evaluate the topography once per column, not once per texel.
+                    let mut columns = [Vec4::ZERO; 81];
+                    if terrain {
+                        for (i, column) in
+                            columns.iter_mut().take((edge * edge) as usize).enumerate()
+                        {
+                            let k = u32::try_from(i).unwrap_or_default();
+                            let p = origin + UVec3::new(k % edge, k / edge, 0).as_vec3() * spacing;
+                            let h = grid.place.ground(p.x, p.y);
+                            if h > 0. && h >= origin.z - REACH && h <= origin.z + CELL + REACH {
+                                let [r, g, b, _] = grid.place.biome(p.x, p.y);
+                                let tint = Vec3::new(r, g, b);
+                                *column = (tint * tint * 0.038).extend(h);
+                            }
+                        }
+                    }
+                    let start = skip.z.max(first.saturating_sub(base.z));
+                    let end = edge.min(first + depth - base.z);
+                    for z in start..end {
+                        for y in skip.y..edge {
+                            let row = (base.x
+                                + width * (base.y + y + height * (base.z + z - first)))
+                                as usize;
+                            let Some(dst) = pixels.get_mut(row..row + edge as usize) else {
+                                continue;
+                            };
+                            for (x, pixel) in (0..).zip(dst).skip(skip.x as usize) {
+                                let p = origin + UVec3::new(x, y, z).as_vec3() * spacing;
+                                let mut delta = Vec4::ZERO;
+                                if terrain
+                                    && let Some(column) = columns.get((x + y * edge) as usize)
+                                    && column.w > 0.
+                                {
+                                    let falloff =
+                                        (1. - (p.z - column.w).abs() / REACH).max(0.).powi(2);
+                                    delta += column.truncate().extend(0.103) * falloff;
+                                }
+                                for &j in bin {
+                                    let Some(s) = solids.get(j) else { continue };
+                                    // Discard distant probes before either quaternion rotation.
+                                    if (s.lo - p).max(p - s.hi).max_element() > REACH + 0.001 {
+                                        continue;
+                                    }
+                                    let nearest = s.closest(p);
+                                    let d2 = p.distance_squared(nearest);
+                                    if d2 >= REACH * REACH {
+                                        continue;
+                                    }
+                                    let d = d2.sqrt();
+                                    let gain = (1. - d / REACH).powi(2);
+                                    if s.lamp {
+                                        if !panels.blocked(p, nearest) {
+                                            delta += (s.color * (0.14 * gain)).extend(0.);
+                                        }
+                                    } else {
+                                        let [r, g, b, _] = rgb
+                                            .get(grid.nearest(nearest))
+                                            .copied()
+                                            .unwrap_or_default();
+                                        let incoming =
+                                            Vec3::new(f32::from(r), f32::from(g), f32::from(b))
+                                                / 255.;
+                                        let visibility =
+                                            gain * s.radius * s.opacity / (s.radius + d);
+                                        delta +=
+                                            (s.color * incoming * 0.16).extend(0.35) * visibility;
+                                    }
+                                }
+                                let value = pack(delta.truncate() * 2., delta.w / (1. + delta.w));
+                                #[cfg(test)]
+                                if UVec3::new(x, y, z).cmplt(slot.skip).any() {
+                                    assert_eq!(*pixel, value, "shared brick face at {p}");
+                                }
+                                *pixel = value;
+                            }
+                        }
+                    }
+                }
+            });
         tex
     }
 }

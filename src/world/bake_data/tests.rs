@@ -1,5 +1,51 @@
 use super::*;
 
+/// Run with TT_CACHE=0 to exclude existing terrain caches as well. Hash one bake
+/// at a time to keep the coastal light field out of memory during the next pass.
+#[test]
+#[ignore = "bakes all ten lighting variants twice"]
+fn compare_cold_and_cached_fields_in_every_world() -> std::io::Result<()> {
+    let root = std::env::temp_dir().join(format!("frottle-all-fields-{}", std::process::id()));
+    let cache = Cache::at(root.clone());
+    for place in crate::world::Place::ALL {
+        let scene = Scene::at(place);
+        for quality in [Quality::Quick, Quality::Quality] {
+            let run = || {
+                let bake =
+                    prepare_fields(&scene, place.lighting().sun(), quality, Some(&cache), true);
+                let interest: Vec<_> = bake.shadow_interest.iter().map(|p| p.to_array()).collect();
+                let hashes = [
+                    &bake.direction[..],
+                    &bake.irradiance,
+                    &bake.floor,
+                    &bake.bricks,
+                    &bake.charts,
+                    &bake.footprints,
+                    bytemuck::cast_slice(&bake.addresses),
+                    bytemuck::cast_slice(&interest),
+                ]
+                .map(|field| {
+                    let mut hash = DefaultHasher::new();
+                    hash.write(field);
+                    hash.finish()
+                });
+                (bake.report, hashes)
+            };
+            let (cold, before) = run();
+            let (warm, after) = run();
+            println!(
+                "{} {quality:?} {before:016x?} · cold {cold} · warm {warm}",
+                place.slug()
+            );
+            assert_eq!(cold.hits, 0);
+            assert_eq!(warm.stages, warm.hits);
+            assert_eq!(before, after);
+            std::fs::remove_dir_all(&root)?;
+        }
+    }
+    Ok(())
+}
+
 fn texel(tex: &[u8], index: usize) -> Result<[u8; 4], &'static str> {
     tex.as_chunks::<4>()
         .0

@@ -2607,6 +2607,7 @@ dependencies = [
  "glam 0.34.4",
  "pollster",
  "raw-window-handle",
+ "rayon",
  "sdl3",
  "send_wrapper",
  "serde",

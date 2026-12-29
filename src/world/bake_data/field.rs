@@ -309,7 +309,7 @@ fn support(s: &Solid) -> f32 {
 // Keep the global exact-hit file, while caching disjoint columns of local
 // visibility. An edit near a boundary invalidates every touched column,
 // including the full support of the colour-independent occlusion kernel.
-pub(super) fn visibility(grid: Grid, solids: &[Solid], stages: &mut Stages<'_>) -> Vec<u8> {
+pub(super) fn visibility(grid: Grid, solids: &[Solid], stages: &Stages<'_>) -> Vec<u8> {
     let count = if grid.place == Place::Blueprint { 1 } else { 8 };
     let side = grid.width / count;
     let mut bins = vec![Vec::<&Solid>::new(); (count * count) as usize];
@@ -345,9 +345,9 @@ pub(super) fn visibility(grid: Grid, solids: &[Solid], stages: &mut Stages<'_>) 
         for s in &bin {
             s.hash_shape(&mut key);
         }
-        let source = stages.resolve(8 + i, key.finish(), region.count(grid) * 5, |_| {
-            evaluate(grid, &bin, region)
-        });
+        let source = stages
+            .read(8 + i, key.finish(), region.count(grid) * 5)
+            .resolve(|| evaluate(grid, &bin, region));
         region.write(grid, &source, &mut output);
     }
     skylight(grid, solids, &mut output);

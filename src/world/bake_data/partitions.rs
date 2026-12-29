@@ -57,6 +57,10 @@ pub(super) struct Partitions {
 }
 
 impl Partitions {
+    pub(super) fn casts_shadow(s: &Solid) -> bool {
+        Partition::new(s).is_some()
+    }
+
     pub(super) fn new(volume: Volume, solids: &[Solid]) -> Self {
         let mut index = Bins::new(volume);
         let mut faces = Vec::new();

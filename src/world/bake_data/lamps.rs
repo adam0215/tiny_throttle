@@ -1,7 +1,9 @@
 //! Sparse one-metre irradiance samples, independent of solar time.
 //! Each occupied four-metre cell owns its high edges for trilinear filtering.
-use super::{Solid, Volume, bricks::Bins, field::pack, partitions::Partitions};
+use super::{Solid, Stages, Volume, bricks::Bins, field::pack, partitions::Partitions};
 use glam::{UVec3, Vec3};
+use rayon::prelude::*;
+use std::hash::{DefaultHasher, Hasher};
 
 // Broad horizontal diffusers have room for a downward reflector.
 // The narrow axis rules out long LED strips and the sides of lanterns.
@@ -47,10 +49,26 @@ fn energy(lamp: &Solid, p: Vec3, walls: &Partitions) -> Vec3 {
     lamp.color * (flux * edge * edge / (1. + d2) + beam)
 }
 
-pub(super) fn field(volume: Volume, solids: &[Solid]) -> Vec<u32> {
-    let walls = Partitions::new(volume, solids);
+const TILE: usize = 5 * 5 * 5 * 4;
+
+pub(super) fn field(volume: Volume, solids: &[Solid], stages: &Stages<'_>) -> Vec<u32> {
     let mut bins = Bins::new(volume);
-    for (i, s) in solids.iter().enumerate().filter(|(_, s)| s.lamp) {
+    let mut key = DefaultHasher::new();
+    key.write(b"electric-cells-v1");
+    key.write(bytemuck::bytes_of(&volume.origin.to_array()));
+    key.write_u32(volume.span.to_bits());
+    key.write_u32(volume.height.to_bits());
+    for (i, s) in solids.iter().enumerate() {
+        if !s.lamp {
+            if Partitions::casts_shadow(s) {
+                key.write_u8(0);
+                s.hash_shape(&mut key);
+            }
+            continue;
+        }
+        key.write_u8(1);
+        s.hash_shape(&mut key);
+        key.write(bytemuck::bytes_of(&s.color.to_array()));
         if aperture(s) > 0. {
             // A 30 degree half-angle at 32 m reaches at most 16 m sideways.
             volume.visit(
@@ -63,24 +81,50 @@ pub(super) fn field(volume: Volume, solids: &[Solid]) -> Vec<u32> {
         }
     }
     let mut words = vec![0; volume.count()];
-    for (cell, bin) in bins.occupied() {
-        let start = words.len();
-        let origin = volume.origin_of(cell);
-        for k in 0..125 {
-            let p = origin + UVec3::new(k % 5, k / 5 % 5, k / 25).as_vec3();
-            let rgb: Vec3 = bin
-                .iter()
-                .filter_map(|&i| solids.get(i))
-                .map(|s| energy(s, p, &walls))
-                .sum();
-            // Quantise amplitude so dim tails survive in eight bits.
-            words.push(u32::from_le_bytes(pack((0.5 * rgb).map(f32::sqrt), 0.)));
-        }
-        if words.iter().skip(start).all(|&w| w == 0) {
-            words.truncate(start);
-        } else if let Some(slot) = words.get_mut(cell) {
-            *slot = u32::try_from(start)
+    let rows: Vec<_> = bins.occupied().collect();
+    if rows.is_empty() {
+        return words;
+    }
+
+    // Cache the texels alone. Rebuild all GPU addresses from the scene's
+    // occupied cells, independent of the order in which the tiles finish.
+    let bytes = stages
+        .read(72, key.finish(), TILE * rows.len())
+        .resolve(|| {
+            let walls = Partitions::new(volume, solids);
+            let mut bytes = vec![0; TILE * rows.len()];
+            bytes
+                .par_chunks_exact_mut(TILE)
+                .zip(&rows)
+                .with_min_len(16)
+                .for_each(|(tile, &(cell, bin))| {
+                    let origin = volume.origin_of(cell);
+                    for (k, pixel) in (0u32..).zip(tile.as_chunks_mut::<4>().0) {
+                        let p = origin + UVec3::new(k % 5, k / 5 % 5, k / 25).as_vec3();
+                        let rgb: Vec3 = bin
+                            .iter()
+                            .filter_map(|&i| solids.get(i))
+                            .map(|s| energy(s, p, &walls))
+                            .sum();
+                        *pixel = pack((0.5 * rgb).map(f32::sqrt), 0.);
+                    }
+                });
+            bytes
+        });
+    for ((cell, _), tile) in rows.into_iter().zip(bytes.as_chunks::<TILE>().0) {
+        if tile.iter().any(|&v| v != 0) {
+            let start = u32::try_from(words.len())
                 .unwrap_or_else(|_| unreachable!("lamp volume fits in GPU address space"));
+            if let Some(slot) = words.get_mut(cell) {
+                *slot = start;
+                words.extend(
+                    tile.as_chunks::<4>()
+                        .0
+                        .iter()
+                        .copied()
+                        .map(u32::from_le_bytes),
+                );
+            }
         }
     }
     words
@@ -157,6 +201,40 @@ mod tests {
     }
 
     #[test]
+    fn electric_tiles_depend_on_walls_and_bulbs_but_ignore_wall_paint() -> std::io::Result<()> {
+        let root = std::env::temp_dir().join(format!("frottle-lamps-{}", std::process::id()));
+        let cache = super::super::Cache::at(root.clone());
+        let volume = Volume::new(Place::Blueprint);
+        let run = |height, paint, bulb| {
+            let mut scene = Scene::default();
+            scene.batch.block(
+                Vec3::new(0., 0., 5.),
+                Vec3::splat(0.25),
+                [bulb, 0.6, 0.7, 2.],
+            );
+            scene.batch.block(
+                Vec3::Z * height,
+                Vec3::new(8., 8., 0.25),
+                [paint, 0., 0., 0.],
+            );
+            let solids: Vec<_> = scene.batch.surfaces().filter_map(Solid::new).collect();
+            let stages = Stages {
+                cache: Some(&cache),
+                ..Stages::default()
+            };
+            let words = field(volume, &solids, &stages);
+            (stages.hits.into_inner(), words)
+        };
+        let (cold, original) = run(2.5, 0.2, 1.);
+        let (paint, repainted) = run(2.5, 0.9, 1.);
+        let (wall, moved) = run(8.5, 0.9, 1.);
+        let (bulb, dimmed) = run(8.5, 0.9, 0.1);
+        assert_eq!([cold, paint, wall, bulb], [0, 1, 0, 0]);
+        assert!(original == repainted && original != moved && moved != dimmed);
+        std::fs::remove_dir_all(root)
+    }
+
+    #[test]
     fn high_bay_lights_reach_the_workshop_floor_but_stop_at_a_mezzanine() -> Result<(), &'static str>
     {
         let mut scene = Scene::default();
@@ -194,7 +272,7 @@ mod tests {
                 .filter_map(|(_, s)| Solid::new(s))
                 .collect();
             let volume = Volume::new(place);
-            let words = field(volume, &solids);
+            let words = field(volume, &solids, &Stages::default());
             let cells = words
                 .iter()
                 .take(volume.count())

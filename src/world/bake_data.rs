@@ -15,7 +15,7 @@ use volume::Volume;
 mod sun;
 use super::{
     blueprint::Scene,
-    mesh::{asset, contact, traffic},
+    mesh::{Surface, asset, contact, traffic},
 };
 use field::{Grid, Solid};
 use frottle_workers::bake::Cache;
@@ -23,6 +23,7 @@ use glam::Vec3;
 use std::{
     fmt,
     hash::{DefaultHasher, Hasher},
+    sync::atomic::{AtomicU32, Ordering},
     time::{Duration, Instant},
 };
 
@@ -148,36 +149,50 @@ pub(super) fn for_scene(scene: &Scene, sun: Vec3, quality: Quality, cached: bool
     generate(scene, sun, quality, cache.as_ref())
 }
 
+#[derive(Default)]
 struct Stages<'a> {
     base: u32,
     cache: Option<&'a Cache>,
-    report: Report,
+    hits: AtomicU32,
+    reads: AtomicU32,
 }
 
-impl Stages<'_> {
-    fn resolve(
-        &mut self,
-        slot: u32,
-        key: u64,
-        size: usize,
-        build: impl FnOnce(&mut Self) -> Vec<u8>,
-    ) -> Vec<u8> {
-        self.report.stages += 1;
-        let slot = self.base
-            + if self.report.quality == Quality::Quick {
-                slot
-            } else {
-                slot + 100
-            };
-        if let Some(data) = self.cache.and_then(|cache| cache.read(slot, key, size)) {
-            self.report.hits += 1;
+struct Field<'a> {
+    cache: Option<&'a Cache>,
+    slot: u32,
+    key: u64,
+    size: usize,
+    bytes: Option<Vec<u8>>,
+}
+
+impl<'a> Stages<'a> {
+    fn read(&self, slot: u32, key: u64, size: usize) -> Field<'a> {
+        let slot = self.base + slot;
+        let bytes = self.cache.and_then(|cache| cache.read(slot, key, size));
+        self.reads.fetch_add(1, Ordering::Relaxed);
+        if bytes.is_some() {
+            self.hits.fetch_add(1, Ordering::Relaxed);
+        }
+        Field {
+            cache: self.cache,
+            slot,
+            key,
+            size,
+            bytes,
+        }
+    }
+}
+
+impl Field<'_> {
+    fn resolve(self, build: impl FnOnce() -> Vec<u8>) -> Vec<u8> {
+        if let Some(data) = self.bytes {
             return data;
         }
-        let bytes = build(self);
-        debug_assert_eq!(bytes.len(), size);
+        let bytes = build();
+        debug_assert_eq!(bytes.len(), self.size);
         if let Some(cache) = self.cache {
             // The game can always run with an unwritable or absent cache.
-            let _ = cache.write(slot, key, &bytes);
+            let _ = cache.write(self.slot, self.key, &bytes);
         }
         bytes
     }
@@ -215,13 +230,10 @@ fn prepare_fields(
     clock: bool,
 ) -> Bake {
     let start = Instant::now();
-    let mut stages = Stages {
-        base: stage_base(scene.place, clock),
+    let stages = Stages {
+        base: stage_base(scene.place, clock) + if quality == Quality::Quick { 0 } else { 100 },
         cache,
-        report: Report {
-            quality,
-            ..Report::default()
-        },
+        ..Stages::default()
     };
     let grid = Grid::for_place(scene.place, quality);
     let surfaces: Vec<_> = scene.batch.surfaces().collect();
@@ -233,14 +245,148 @@ fn prepare_fields(
     // A clock-driven scene keeps electric light separate from diffuse daylight.
     // The latter uses one reference sun for every hour, including midnight.
     let mut lamps = if clock {
-        let lamps = lamps::field(grid.volume, &solids);
+        let lamps = lamps::field(grid.volume, &solids, &stages);
         solids.retain(|s| !s.lamp);
         lamps
     } else {
         vec![0]
     };
-    let bricks = bricks::Layout::new(&solids, quality, grid);
-    let charts = charts::Layout::new(&surfaces, quality, grid.volume);
+    let ground = || {
+        let footprints = if scene.place.water().is_some() {
+            // Slot zero precedes the lighting stages and the 64 visibility
+            // tiles. Clock and illumination edits never move rain shadows.
+            let tracks = if matches!(
+                scene.place,
+                super::Place::Appelbacken | super::Place::Varvet
+            ) {
+                let key = traffic::key(&scene.batch, scene.place);
+                stages
+                    .read(0, key, traffic::BYTES)
+                    .resolve(|| traffic::bake(&scene.batch, scene.place))
+            } else {
+                Vec::new()
+            };
+            contact::atlas(&physical, scene.place, &tracks)
+        } else {
+            Vec::new()
+        };
+        // Rank projected cells by small fittings and luminous gate strips.
+        // The full geometry is still drawn for every crop to retain distant casters.
+        let shadow_interest = surfaces
+            .iter()
+            .map(|s| {
+                let weight = if s.paint[3] == 2. {
+                    10.
+                } else if s.size.min_element() < 0.1 {
+                    1.
+                } else {
+                    0.35
+                };
+                s.center.extend(weight)
+            })
+            .collect();
+
+        (
+            footprints,
+            Reflections::plan(scene.place, &surfaces),
+            shadow_interest,
+        )
+    };
+    let layout = || bricks::Layout::new(&solids, quality, grid);
+    let daylight = || daylight(grid, quality, &solids, &surfaces, &physical, sun, &stages);
+    let ((bricks, (footprints, reflections, shadow_interest)), light) =
+        rayon::join(|| rayon::join(layout, ground), daylight);
+    let Daylight {
+        charts,
+        direction,
+        irradiance,
+        floor,
+        atlas,
+        occlusion_key,
+        brick_key,
+    } = light;
+    let count = grid.probes();
+
+    // Neither atlas writes the other's texels. Both borrow the finished bounce.
+    let (mut near_light, faces) = rayon::join(
+        || {
+            stages
+                .read(5, brick_key, bricks.size())
+                .resolve(|| bricks.build(grid, &solids, &irradiance))
+        },
+        || {
+            atlas.resolve(|| {
+                let occlusion = stages
+                    .read(6, occlusion_key, charts.texels * 4)
+                    .resolve(|| charts.occlusion(&physical));
+                charts.build(grid, &irradiance, &direction, &occlusion, &bricks)
+            })
+        },
+    );
+    // Append after cache lookup. Changing lamp positions leaves the daylight
+    // tiles and their persisted addresses intact.
+    let mut brick_dims = bricks.dims;
+    lamps::append(
+        grid.volume.count(),
+        &mut lamps,
+        &mut brick_dims,
+        &mut near_light,
+    );
+    let addresses = addresses(&faces, grid.volume.count(), surfaces.len(), lamps);
+    let report = Report {
+        elapsed: start.elapsed(),
+        probes: count + bricks.used,
+        refined: bricks.used,
+        bytes: direction.len()
+            + irradiance.len()
+            + floor.len()
+            + near_light.len()
+            + faces.len()
+            + footprints.len()
+            + addresses.len() * 4,
+        quality,
+        hits: stages.hits.into_inner(),
+        stages: stages.reads.into_inner(),
+    };
+    Bake {
+        addresses,
+        reflections,
+        footprints,
+        shadow_interest,
+        dims: [grid.width, grid.width, grid.layers],
+        floor_size: grid.floor,
+        brick_dims,
+        bricks: near_light,
+        chart_size: charts.size,
+        chart_height: charts.height,
+        charts: faces,
+        irradiance,
+        direction,
+        floor,
+        report,
+    }
+}
+
+struct Daylight<'a> {
+    direction: Vec<u8>,
+    irradiance: Vec<u8>,
+    floor: Vec<u8>,
+    charts: charts::Layout,
+    atlas: Field<'a>,
+    occlusion_key: u64,
+    brick_key: u64,
+}
+
+fn daylight<'a>(
+    grid: Grid,
+    quality: Quality,
+    solids: &[Solid],
+    surfaces: &[Surface],
+    physical: &[(usize, Surface)],
+    sun: Vec3,
+    stages: &Stages<'a>,
+) -> Daylight<'a> {
+    let charts = charts::Layout::new(surfaces, quality, grid.volume);
     let mut contacts = DefaultHasher::new();
     contacts.write(b"directional-face-ao-v6");
     contacts.write_u32(grid.volume.span.to_bits());
@@ -249,7 +395,7 @@ fn prepare_fields(
     // The address table reserves six slots per draw instance, even when
     // the instance shares all its occluders with other material groups.
     contacts.write_usize(surfaces.len());
-    for &(id, s) in &physical {
+    for &(id, s) in physical {
         contacts.write_usize(id);
         contacts.write(bytemuck::bytes_of(&s.center.to_array()));
         contacts.write(bytemuck::bytes_of(&s.size.to_array()));
@@ -272,7 +418,7 @@ fn prepare_fields(
     material.write(b"diffuse-v9");
     let columns = light::columns(grid);
     material.write(bytemuck::cast_slice(&columns));
-    for solid in &solids {
+    for solid in solids {
         let color = solid.color.to_array();
         if !solid.lamp {
             solid.hash_shape(&mut shapes);
@@ -296,10 +442,10 @@ fn prepare_fields(
     composite.write(b"ground-v1");
     composite.write_u64(floor_key.finish());
     composite.write_u64(material.finish());
-    let feet = if scene.place == super::Place::Koket {
+    let feet = if grid.place == super::Place::Koket {
         composite.write(b"interior-planes-v4");
         composite.write_u64(contacts.finish());
-        let feet = interior::feet(&surfaces);
+        let feet = interior::feet(surfaces);
         for plane in &feet {
             composite.write_usize(plane.len());
             composite.write(bytemuck::cast_slice(plane));
@@ -311,117 +457,59 @@ fn prepare_fields(
 
     let count = grid.probes();
     let floor_bytes = grid.pixels() * 4;
-    let mut direction = stages.resolve(1, shapes.finish(), 5 * count, |stages| {
-        field::visibility(grid, &solids, stages)
-    });
-    let sky = direction.split_off(4 * count);
-    let irradiance = stages.resolve(2, material.finish(), 4 * count, |_| {
-        light::bounce(grid, &columns, &solids, &sky, sun, quality)
-    });
-    // A cached composite already contains the intermediate contact term.
-    // Only read that file when the sun or incident light actually changed.
-    let floor = stages.resolve(4, composite.finish(), floor_bytes, |stages| {
-        if let Some(feet) = &feet {
-            return interior::contacts(grid.floor, &physical, &surfaces, feet);
-        }
-        let contact = stages.resolve(3, floor_key.finish(), floor_bytes, |_| {
-            field::floor(grid, &solids)
-        });
-        light::compose(grid, &irradiance, contact)
-    });
     let mut local = DefaultHasher::new();
     local.write(b"near-field-v7");
     local.write_u64(material.finish());
-    local.write_u32(bricks.intervals);
-    local.write(bytemuck::cast_slice(scene.place.starts()));
-    let mut near_light = stages.resolve(5, local.finish(), bricks.size(), |_| {
-        bricks.build(grid, &solids, &irradiance)
-    });
+    local.write_u32(bricks::intervals(quality));
+    local.write(bytemuck::cast_slice(grid.place.starts()));
+    let brick_key = local.finish();
     local.write(b"packed-atlas-v5");
     local.write_u64(contacts.finish());
-    let faces = stages.resolve(
-        7,
-        local.finish(),
-        (charts.size * charts.height * 4) as usize,
-        |stages| {
-            let occlusion = stages.resolve(6, contacts.finish(), charts.texels * 4, |_| {
-                charts.occlusion(&physical)
-            });
-            charts.build(grid, &irradiance, &direction, &occlusion, &bricks)
+
+    // Fetch independently. A composite hit never needs its intermediate tiles.
+    let ((visibility, bounce), (ground, atlas)) = rayon::join(
+        || {
+            rayon::join(
+                || stages.read(1, shapes.finish(), 5 * count),
+                || stages.read(2, material.finish(), 4 * count),
+            )
+        },
+        || {
+            rayon::join(
+                || stages.read(4, composite.finish(), floor_bytes),
+                || {
+                    stages.read(
+                        7,
+                        local.finish(),
+                        (charts.size * charts.height * 4) as usize,
+                    )
+                },
+            )
         },
     );
-    // Append after cache lookup. Changing lamp positions leaves the daylight
-    // tiles and their persisted addresses intact.
-    let mut brick_dims = bricks.dims;
-    lamps::append(
-        grid.volume.count(),
-        &mut lamps,
-        &mut brick_dims,
-        &mut near_light,
-    );
-    let addresses = addresses(&faces, grid.volume.count(), surfaces.len(), lamps);
-    let footprints = if scene.place.water().is_some() {
-        // Slot zero precedes the lighting stages and the 64 visibility
-        // tiles. Clock and illumination edits never move rain shadows.
-        let tracks = if matches!(
-            scene.place,
-            super::Place::Appelbacken | super::Place::Varvet
-        ) {
-            let key = traffic::key(&scene.batch, scene.place);
-            stages.resolve(0, key, traffic::BYTES, |_| {
-                traffic::bake(&scene.batch, scene.place)
-            })
-        } else {
-            Vec::new()
-        };
-        contact::atlas(&physical, scene.place, &tracks)
-    } else {
-        Vec::new()
-    };
-    let report = Report {
-        elapsed: start.elapsed(),
-        probes: count + bricks.used,
-        refined: bricks.used,
-        bytes: direction.len()
-            + irradiance.len()
-            + floor.len()
-            + near_light.len()
-            + faces.len()
-            + footprints.len()
-            + addresses.len() * 4,
-        ..stages.report
-    };
-    // Rank projected cells by small fittings and luminous gate strips.
-    // The full geometry is still drawn for every crop to retain distant casters.
-    let shadow_interest = surfaces
-        .iter()
-        .map(|s| {
-            let weight = if s.paint[3] == 2. {
-                10.
-            } else if s.size.min_element() < 0.1 {
-                1.
-            } else {
-                0.35
-            };
-            s.center.extend(weight)
-        })
-        .collect();
-    Bake {
-        addresses,
-        reflections: Reflections::plan(scene.place, &surfaces),
-        footprints,
-        shadow_interest,
-        dims: [grid.width, grid.width, grid.layers],
-        floor_size: grid.floor,
-        brick_dims,
-        bricks: near_light,
-        chart_size: charts.size,
-        chart_height: charts.height,
-        charts: faces,
-        irradiance,
+    let mut direction = visibility.resolve(|| field::visibility(grid, solids, stages));
+    let irradiance = bounce.resolve(|| {
+        let (_, sky) = direction.split_at(4 * count);
+        light::bounce(grid, &columns, solids, sky, sun, quality)
+    });
+    direction.truncate(4 * count);
+    let floor = ground.resolve(|| {
+        if let Some(feet) = &feet {
+            return interior::contacts(grid.floor, physical, surfaces, feet);
+        }
+        let contact = stages
+            .read(3, floor_key.finish(), floor_bytes)
+            .resolve(|| field::floor(grid, solids));
+        light::compose(grid, &irradiance, contact)
+    });
+    Daylight {
         direction,
+        irradiance,
         floor,
-        report,
+        charts,
+        atlas,
+        brick_key,
+        occlusion_key: contacts.finish(),
     }
 }
 
