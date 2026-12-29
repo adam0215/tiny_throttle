@@ -6,14 +6,23 @@ test "movie writer assembles video and audio into one MP4" {
         let directory = std.r#test.TempDir.with_prefix("tt-movie")?
         defer std.r#test.TempDir.close_quiet(move directory)
         let path = directory.join("fly.mp4")?
-        let writer = mac.MovieWriter.open(path, 320, 240)?
+        let writer = mac.MovieWriter.open(path, 320, 240, 360)?
         defer mac.MovieWriter.close(move writer)
         let bytes = Vec.filled<u8>(320 * 240 * 4, 192)
         let samples: [f32; 1600] = [0.0; 1600]
-        for frame in 0..4 {
-            assert writer.ready()?
-            writer.append(frame, bytes, samples)?
+        let last = std.sys.Clock.now()
+        while writer.progress() < 1.0 {
+            let (video, audio) = writer.ready()?
+            if video { writer.append_picture(bytes)? }
+            if audio { writer.append_samples(samples)? }
+            if video || audio {
+                last = std.sys.Clock.now()
+            } else {
+                assert std.sys.Clock.now() - last < 5000000000
+                std.sys.Clock.sleep(std.time.millis(1))
+            }
         }
+        assert writer.pictures == 360 && writer.blocks == 360
         writer.finish()?
         let file = std.sys.Fs.read(path)?
         let tracks = std.text.from_utf8_lossy(file)
@@ -40,7 +49,7 @@ test "movie cancellation and retry preserve the aircraft and clip" {
         let data = render.prepare_with(place.scene()?, opts, false)?
         let scene = Scene.upload(mut resources, ctx, move data, opts)?
         let s = Session.new(settings)
-        for i in 0..=35 {
+        for i in 0..=70 {
             let input = pilot(i, s)
             let _ = scene.advance(mut s, STEP, input, .None)
         }
@@ -59,17 +68,17 @@ test "movie cancellation and retry preserve the aircraft and clip" {
             std.sys.Env.Test.set("TT_EXPORT_DIR", root)
             let film = Movie.new()
             defer Movie.close(move film)
-            film.update(mut s, renderer, scene, 0)
+            film.update(mut s, renderer, mut scene, 0)
             assert s.movie is .Writing(_)
             let _ = scene.advance(mut s, 0, Buttons { pressed: B }, .None)
-            film.update(mut s, renderer, scene, 0)
+            film.update(mut s, renderer, mut scene, 0)
             assert s.movie is .Cancelled
             assert std.sys.Fs.list(root)?.len() == before
             let _ = scene.advance(mut s, 0, Buttons { pressed: X }, .None)
             while s.movie is .Requested | .Writing(_) {
                 let frame = metal.Metal.push()
                 defer metal.Metal.pop(frame)
-                film.update(mut s, renderer, scene, 0)
+                film.update(mut s, renderer, mut scene, 0)
             }
             assert s.movie is .Saved && s.replaying()
             assert std.sys.Fs.list(root)?.len() == before + 1

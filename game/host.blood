@@ -166,8 +166,10 @@ priv fn host(window: mac.Window, ctx: metal.Context, fleet: render.Fleet, mut hu
         let paused = s.menu.is_some()
         if scene.update_clock(s.settings.hour, paused, sampled) { state.dirty = true }
         if testing_replay {
-            if sampled - start > 90000000000 { fail workers.Invalid { message: "Replay export timed out" } }
-            b = proof.input(s)?
+            if sampled - start > 90000000000 {
+                let progress = if s.movie is .Writing(value) { value } else { 0.0 }
+                fail workers.Invalid { message: "Replay export timed out at ${fixed(progress * 100.0, 1)}%" }
+            }
         } else if scripted {
             if sampled - start > 12000000000 { fail workers.Invalid { message: "Window test timed out" } }
             b = if prelude < PICKER_FRAMES { picker_script(prelude) } else { window_input(count, grounded, destination, s.menu) }
@@ -205,10 +207,12 @@ priv fn host(window: mac.Window, ctx: metal.Context, fleet: render.Fleet, mut hu
         }
         let diagnostics = s.settings.debug && (!paused || (s.menu is .Some(m) && m.page.workshop()))
         let before = if diagnostics { mac.SDL.ticks() } else { 0 }
+        if testing_replay { b = proof.input(s)? }
         let action = scene.advance(mut s, ns, b, raw)
         scene.options.fog = s.settings.fog
         scene.options.wetness = s.settings.wetness
-        film.update(mut s, renderer, scene, slot)
+        film.update(mut s, renderer, mut scene, slot)
+        if testing_replay { proof.report(s) }
         if scene.update_clock(s.settings.hour, s.menu.is_some(), now) && s.menu.is_none() { resumed = true }
         let simulated = if diagnostics { mac.SDL.ticks() } else { 0 }
         if !scripted { pending.update(saves, s.settings) }

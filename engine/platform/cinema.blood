@@ -86,6 +86,12 @@ priv fn video_input(width: u64, height: u64) -> metal.Id needs { Cinema, metal.M
     number(compression, c"AverageBitRate", 20000000)
     number(compression, c"ExpectedFrameRate", 60)
     Cinema.put(settings, compression, key(c"AVVideoCompressionPropertiesKey"))
+    let colors = Cinema.dictionary(Cinema.dictionary_class())
+    let space = key(c"ITU_R_709_2")
+    Cinema.put(colors, space, key(c"ColorPrimaries"))
+    Cinema.put(colors, space, key(c"TransferFunction"))
+    Cinema.put(colors, space, key(c"YCbCrMatrix"))
+    Cinema.put(settings, colors, key(c"AVVideoColorPropertiesKey"))
     Cinema.input(Cinema.input_class(), key(c"vide"), settings)
 }
 
@@ -107,6 +113,9 @@ pub struct MovieWriter {
     priv format: u64
     priv width: u64
     priv height: u64
+    priv frames: u64
+    pub pictures: u64 = 0
+    pub blocks: u64 = 0
 }
 
 priv fn movie_error(writer: metal.Id) -> metal.Error needs { metal.Metal } {
@@ -116,7 +125,7 @@ priv fn movie_error(writer: metal.Id) -> metal.Error needs { metal.Metal } {
     metal.Error { message: message.clone() }
 }
 
-pub fn MovieWriter.open(path: str, width: u64, height: u64) -> MovieWriter
+pub fn MovieWriter.open(path: str, width: u64, height: u64, frames: u64) -> MovieWriter
     needs { Cinema, metal.Metal } fails { metal.Error } {
     let pool = metal.Metal.push()
     defer metal.Metal.pop(pool)
@@ -141,12 +150,19 @@ pub fn MovieWriter.open(path: str, width: u64, height: u64) -> MovieWriter
         fail metal.Error { message: "Cannot describe replay audio" }
     }
     MovieWriter { writer: metal.Metal.retain(writer), video, audio, adaptor: metal.Metal.retain(adaptor),
-                  format: out[0], width, height }
+                  format: out[0], width, height, frames }
 }
 
-pub fn MovieWriter.ready(w: MovieWriter) -> bool needs { Cinema, metal.Metal } fails { metal.Error } {
+/// AVAssetWriter interleaves its inputs. Once a track fills its internal
+/// buffer it can stay blocked until *more* data arrives on the other one.
+/// Each input therefore owns its timestamp and marks its own end of stream.
+pub fn MovieWriter.ready(w: MovieWriter) -> (bool, bool) needs { Cinema, metal.Metal } fails { metal.Error } {
     if Cinema.status(w.writer) != 1 { fail movie_error(w.writer) }
-    Cinema.ready(w.video) && Cinema.ready(w.audio)
+    (w.pictures < w.frames && Cinema.ready(w.video), w.blocks < w.frames && Cinema.ready(w.audio))
+}
+
+pub fn MovieWriter.progress(w: MovieWriter) -> f32 {
+    std.num.min(w.pictures, w.blocks).to_f32() / w.frames.to_f32()
 }
 
 priv fn MovieWriter.picture(w: MovieWriter, bgra: [u8], time: MovieTime) -> bool needs { Cinema, metal.Metal } {
@@ -159,6 +175,10 @@ priv fn MovieWriter.picture(w: MovieWriter, bgra: [u8], time: MovieTime) -> bool
     if Cinema.lock(buffer, 0) != 0 { return false }
     let base = Cinema.base(buffer)
     let stride = Cinema.stride(buffer)
+    if base == 0 || stride < row {
+        let _ = Cinema.unlock(buffer, 0)
+        return false
+    }
     if stride == row {
         let _ = metal.Metal.copy_bytes(base, bgra, bgra.len())
     } else {
@@ -183,15 +203,21 @@ priv fn MovieWriter.samples(w: MovieWriter, stereo: [f32], time: MovieTime) -> b
     Cinema.sound(w.audio, sample)
 }
 
-pub fn MovieWriter.append(w: MovieWriter, frame: u64, bgra: [u8], stereo: [f32])
+pub fn MovieWriter.append_picture(mut w: MovieWriter, bgra: [u8])
     needs { Cinema, metal.Metal } fails { metal.Error } {
-    let time = MovieTime { value: frame.to_i64() }
-    if !w.picture(bgra, time) || !w.samples(stereo, time) { fail movie_error(w.writer) }
+    if !w.picture(bgra, MovieTime { value: w.pictures.to_i64() }) { fail movie_error(w.writer) }
+    w.pictures += 1
+    if w.pictures == w.frames { Cinema.end(w.video) }
+}
+
+pub fn MovieWriter.append_samples(mut w: MovieWriter, stereo: [f32])
+    needs { Cinema, metal.Metal } fails { metal.Error } {
+    if !w.samples(stereo, MovieTime { value: w.blocks.to_i64() }) { fail movie_error(w.writer) }
+    w.blocks += 1
+    if w.blocks == w.frames { Cinema.end(w.audio) }
 }
 
 pub fn MovieWriter.finish(w: MovieWriter) needs { Cinema, metal.Metal, std.tasks.Tasks } fails { metal.Error } {
-    Cinema.end(w.video)
-    Cinema.end(w.audio)
     // A direct join can steal the queued task onto the window thread.
     // AVAssetWriter requires its synchronous flush on a background thread.
     let writer = w.writer

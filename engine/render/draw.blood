@@ -88,6 +88,8 @@ priv fn flight_maps(enc: metal.Id, map: Map, fleet: Fleet, slot: u64, lists: Lis
     metal.Metal.fragment_texture(enc, map.sun.volume, 15)
     metal.Metal.fragment_texture(enc, light.bricks, 16)
     metal.Metal.fragment_texture(enc, light.charts, 17)
+    let actors = if map.actors.is_empty() { map.sun.silhouette } else { map.actors[0].shadows }
+    metal.Metal.fragment_texture(enc, actors, 18)
     metal.Metal.fragment_texture(enc, map.sun.tiles, 19)
     metal.Metal.fragment_texture(enc, light.decals, 20)
     metal.Metal.fragment_texture(enc, map.sky, 25)
@@ -239,6 +241,9 @@ pub fn prepare_maps(cmd: metal.Id, p: Pipelines, canvas: Canvas, m: Map, mut lis
     let airframe = v.aircraft && s.mode == 0 && s.includes(AIRCRAFT)
     let craft = fleet.select(v.drone)
     let u = prepare_frame(cmd, p, canvas, m, mut lists, v, s)?
+    if s.scenery(v) && s.includes(OPAQUE) && !m.actors.is_empty() && m.site.moorings.len() < 30 {
+        actor_shadows(cmd, p, canvas.slot, m.actors[0], lists.actors[0], m.place, mut u)
+    }
     let grid = world.Lattice {}
     if s.scenery(v) && s.includes(WATER) && m.water is .Some(basin) {
         grid = disturb(cmd, m, basin, mut lists.waves[0], canvas.slot, v, s, mut u)

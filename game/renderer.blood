@@ -61,7 +61,10 @@ pub fn Scene.draw(mut scene: Scene, renderer: Renderer, mut cmd: metal.Id, canva
         defer std.mem.swap(mut scene.lists, mut scene.playback[0])
         return scene.show(renderer, mut cmd, hud.compose(canvas, session)?, target, view, session.settings.hour)?
     }
-    if !scene.playback.is_empty() { scene.playback.clear() }
+    if !scene.playback.is_empty() {
+        scene.lists.invalidate_haze()
+        scene.playback.clear()
+    }
     scene.show(renderer, mut cmd, hud.compose(canvas, session)?, target, view, session.settings.hour)?
 }
 

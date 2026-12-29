@@ -5,6 +5,7 @@ namespace tiny_throttle
 pub struct ReplayCheck {
     priv step: u64 = 0
     priv tick: u64 = 0
+    priv next_report: f32 = 0.0
     pub finished: bool = false
 }
 
@@ -35,6 +36,13 @@ pub fn ReplayCheck.input(mut proof: ReplayCheck, s: Session) -> Buttons fails { 
         10 => RIGHT, 11 => DOWN, 17 => X, _ => 0,
     }
     Buttons { pressed: key }
+}
+
+pub fn ReplayCheck.report(mut proof: ReplayCheck, s: Session) needs { std.sys.Stdio } {
+    if s.movie is .Writing(progress) && progress >= proof.next_report {
+        std.sys.Stdio.eprintln("Replay export · ${fixed(progress * 100.0, 1)}%")
+        proof.next_report += 0.25
+    }
 }
 
 pub fn ReplayCheck.verify(proof: ReplayCheck, s: Session) needs { std.sys.Stdio } fails { workers.Invalid } {

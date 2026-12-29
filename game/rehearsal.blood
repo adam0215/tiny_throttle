@@ -189,6 +189,9 @@ priv fn Take.photos(mut t: Take, settings: Settings, rec: Recorder)
     }
     let detached = Recorder.new()
     defer Recorder.close(move detached)
+    let _ = t.scene.advance(mut s, 0, Buttons { pressed: REPLAY }, .None)
+    let _ = t.scene.advance(mut s, 0, Buttons { pressed: RIGHT | DOWN }, .None)
+    t.capture(mut s, "replay", detached)?
     t.capture_fall(lap_settings(settings.place), detached)?
 }
 

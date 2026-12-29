@@ -95,7 +95,7 @@ Choose a world with TT_WORLD=blueprint, varvet, appelbacken, skaret, koket or be
 
 Capture and review
   --gallery [SHOT,...]            Save named cameras or every view in this world
-  --capture                       Save the menu, launch, FPV, chase and crash
+  --capture                       Save menu, launch, FPV, chase, replay and crash views
   --capture motion [DRONE]        Stream a 70 Hz flight to stdout as raw RGBA
   --capture sticks|wake|reflection|PASS
   --listen [SHOT|whoop|airflow|doorway|contacts|trailer]
