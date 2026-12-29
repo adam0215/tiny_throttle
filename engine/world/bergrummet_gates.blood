@@ -84,6 +84,44 @@ priv fn tunnel_end(mut s: Scene, side: f32) {
     s.trim([x - side * 0.266, 0.0, 5.61], [0.146, 1.47, 0.148], BERG_WARM)
 }
 
+priv fn sign_stroke(mut s: Scene, origin: flight.V, paint: [f32; 4], points: [[f32; 2]]) {
+    let a = origin.add(flight.v(-points[0][0] * 0.032, 0.0, points[0][1] * 0.034))
+    for i in 1..points.len {
+        let b = origin.add(flight.v(-points[i][0] * 0.032, 0.0, points[i][1] * 0.034))
+        let d = b.sub(a)
+        let size = flight.v(d.length() + 0.016, 0.016, 0.031)
+        s.oriented(a.add(b).scale(0.5), size, arc(flight.X, d.unit()), paint)
+        a = b
+    }
+}
+
+priv fn shelter_sign(mut s: Scene, x: f32, y: f32, blue: [f32; 4]) {
+    s.trim([x, y + 0.283, 2.739], [2.019, 0.122, 0.334], BERG_WHITE)
+    let letters = ["S", "K", "Y", "D", "D", "S", "R", "U", "M"]
+    for i in 0..letters.len() {
+        let p = flight.v(x + 0.884 - 0.205 * i.to_f32(), y + 0.354, 2.638)
+        match letters[i] {
+            "S" => sign_stroke(mut s, p, blue, [[4.0, 6.0], [0.0, 6.0], [0.0, 3.0], [4.0, 3.0], [4.0, 0.0], [0.0, 0.0]]),
+            "K" => {
+                sign_stroke(mut s, p, blue, [[0.0, 0.0], [0.0, 6.0]])
+                sign_stroke(mut s, p, blue, [[4.0, 6.0], [0.0, 3.0], [4.0, 0.0]])
+            }
+            "Y" => {
+                sign_stroke(mut s, p, blue, [[0.0, 6.0], [2.0, 3.0], [4.0, 6.0]])
+                sign_stroke(mut s, p, blue, [[2.0, 3.0], [2.0, 0.0]])
+            }
+            "D" => sign_stroke(mut s, p, blue, [[0.0, 0.0], [0.0, 6.0], [3.0, 6.0], [4.0, 5.0], [4.0, 1.0], [3.0, 0.0], [0.0, 0.0]]),
+            "R" => {
+                sign_stroke(mut s, p, blue, [[0.0, 0.0], [0.0, 6.0], [4.0, 6.0], [4.0, 3.0], [0.0, 3.0]])
+                sign_stroke(mut s, p, blue, [[1.0, 3.0], [4.0, 0.0]])
+            }
+            "U" => sign_stroke(mut s, p, blue, [[0.0, 6.0], [0.0, 0.0], [4.0, 0.0], [4.0, 6.0]]),
+            "M" => sign_stroke(mut s, p, blue, [[0.0, 0.0], [0.0, 6.0], [2.0, 3.0], [4.0, 6.0], [4.0, 0.0]]),
+            _ => { assert false }
+        }
+    }
+}
+
 priv fn shelter(mut s: Scene, x: f32, y: f32) {
     s.solid([x, y + 0.058, 1.51], [4.27, 0.33, 3.02], BERG_SLAB)
     s.solid([x, y + 0.229, 1.275], [2.25, 0.19, 2.55], BERG_IRON)
@@ -100,12 +138,11 @@ priv fn shelter(mut s: Scene, x: f32, y: f32) {
     // Civil defence triangle on a faded orange backing.
     s.trim([x - 1.57, y + 0.234, 1.75], [0.729, 0.064, 0.669], BERG_AMBER)
     let blue: [f32; 4] = [0.103, 0.221, 0.357, 4.0]
-    for i in 0..15 {
-        let step = i.to_f32()
-        s.trim([x - 1.57, y + 0.272, 1.519 + 0.033 * step], [0.56 - 0.036 * step, 0.014, 0.034], blue)
-    }
-    s.solid([x, y + 0.283, 2.756], [1.251, 0.198, 0.196], BERG_IRON)
-    s.trim([x, y + 0.394, 2.756], [1.103, 0.069, 0.116], BERG_WARM)
+    let badge = flight.v(x - 1.57, y + 0.272, 1.75)
+    s.gable(badge, flight.v(0.014, 0.56, 0.496), turn_z(std.f32.HALF_PI), blue)
+    shelter_sign(mut s, x, y, blue)
+    s.solid([x, y + 0.283, 3.018], [1.251, 0.198, 0.151], BERG_IRON)
+    s.trim([x, y + 0.394, 3.018], [1.103, 0.069, 0.089], BERG_WARM)
 }
 
 priv fn crosscut(mut s: Scene, x: f32, paint: [f32; 4]) {

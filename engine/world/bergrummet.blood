@@ -15,18 +15,23 @@ priv fn rock_wall(mut s: Scene, mut rng: LeafSeed, x0: f32, x1: f32, y: f32, sid
     let lo = x0
     while lo < x1 - 0.35 {
         let span = rng.range(1.15, 2.65).min(x1 - lo)
-        let dip = rng.range(-0.43, 0.23)
+        let dip = rng.range(-0.74, 0.36)
         let shade = rng.range(0.76, 1.12)
         let base: f32 = 0.76
         while base < roof {
             let rise = rng.range(1.05, 2.52)
-            let bias = rng.range(0.025, 0.215)
-            let turn = rng.range(-0.235, 0.235)
-            let lean = rng.range(-0.18, 0.18)
+            let bias = rng.range(0.064, 0.244)
+            let turn = rng.range(-0.311, 0.311)
+            let lean = rng.range(-0.226, 0.226)
             let q = turn_z(turn).mul(turn_y(dip)).mul(turn_x(lean))
             let at = flight.v(lo + span * 0.5, y + side * bias, base + rise * 0.5)
             let size = flight.v(span * 1.16, 0.81, rise * 1.18)
             s.obb(at, size, q, tint(BERG_ROCK, shade * rng.range(0.89, 1.12)))
+            if turn.abs() > 0.209 {
+                let edge = flight.v(lo + span * 0.46, y - side * 0.253, base + rise * 0.57)
+                let flake = flight.v(span * 0.96, 0.287, rise * 0.337)
+                s.obb(edge, flake, q.mul(turn_y(0.613)), tint(BERG_ROCK, shade * 1.057))
+            }
             base += rise
         }
         lo += span

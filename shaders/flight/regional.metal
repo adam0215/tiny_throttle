@@ -111,6 +111,11 @@ inline float2 surface_uv(thread const Maps &maps, uint k, float2 st, float2 dx, 
 // Premultiplying support elevation by visibility keeps filtered contact
 // heights stable at the edge of a footprint and over blank texels.
 inline float3 foot_light(thread const Maps &maps, float3 p, float3 n) {
+    if (place_id(maps) == 5.) {
+        if (n.z < 0.44 || abs(p.z) > 0.06) return float3(1.);
+        auto floor = maps.ground_light.sample(linear_filter, field_uv(maps, p.xy), level(0.));
+        return float3(floor.a);
+    }
     // The dry indoor scene uses a separate mapping on its four work surfaces.
     if (place_id(maps) == 4.) {
         return float3(1.);
@@ -213,6 +218,7 @@ inline float3 tunnel_mirror(thread const Maps &maps, float3 p, float3 r, float r
     auto distance = length(float2(max(0., q.x - 1.18), q.y - 0.082));
     auto blur = clamp(0.004 * path + foot, 0.015, 0.43);
     auto strip = 1. - smoothstep(0.015, 0.076 + blur, distance);
+    if (side && (lamp.x == -12. || lamp.x == -4.)) strip = 0.;
     auto light = choose(float3(0.69, 0.935, 0.97), float3(1., 0.455, 0.124), warm);
     auto glint = light * (2.45 * strip / (1. + 8. * blur)) * abs(maps.flight.ambient.w);
     auto room = radiance(maps, p, r, rough) + glint;
@@ -278,7 +284,10 @@ inline float4 regional(thread const Maps &maps, Surface s, float3 face, uint id,
     // Use physical dimensions for repeated construction modules. World space
     // ties masonry courses, paving and rain stains together across panels.
     float2 field = {};
-    if (puddles) {
+    if (passage) {
+        field = float2(weather_noise(maps, (p.xy + 0.17 * p.yx) * float2(0.28, 0.36)),
+                       weather_noise(maps, p.xy * float2(1.13, 1.53)));
+    } else if (puddles) {
         // Keep the original quay drainage in world space. The second,
         // finer grade follows the rail beds, independently of the scans.
         field = float2(weather_noise(maps, p.xy * 0.127 + p.z * float2(-0.175, 0.211)),
@@ -966,11 +975,16 @@ inline float4 regional(thread const Maps &maps, Surface s, float3 face, uint id,
     if (passage) {
         // Moisture seeps through the gallery joints. The repaired patch
         // below the western lights has a low lip and drains last.
-        auto hollow = (p.xy + float2(12., 0.)) / float2(3.2, 1.94);
-        auto lip = dot(hollow, hollow) + 0.49 * (field.y - 0.5) + 0.13 * (a.height - 0.5);
-        auto low = 1. - smoothstep(0.24, 1.21, lip);
+        auto hollow = abs(p.xy + float2(12., 0.)) / float2(3.5, 2.1);
+        auto lip = max(hollow.x, hollow.y) + 0.31 * hollow.x * hollow.y;
+        auto low = 1. - smoothstep(0.28, 1.26, lip + 0.53 * (field.y - 0.5) + 0.26 * (a.height - 0.5));
         auto basin = dot(field, float2(0.54, 0.28)) + 0.18 * (1. - a.height);
-        auto level = max(basin, 0.42 + 0.29 * low + 0.074 * (field.y - 0.5)) + 0.118 * moisture_delta;
+        // Rust carried by seepage collects around the eight iron drain grilles.
+        auto drain = abs(abs(abs(p.x) - 19.) - 12.);
+        auto lip_distance = length(max(float2(drain, abs(abs(p.y) - 2.79)) - float2(0.905, 0.265), float2(0.)));
+        auto stain = 1. - smoothstep(0.04, 0.36 + 0.62 * patina, lip_distance + 0.19 * (a.height - 0.5));
+        tint *= 1. - float3(0.22, 0.44, 0.56) * stain;
+        auto level = max(basin, 0.38 + 0.36 * low + 0.10 * (0.5 - a.height)) + 0.118 * moisture_delta + 0.11 * stain;
         wet = smoothstep(0.58, 0.644, level);
         damp = 0.16 + 0.84 * smoothstep(0.36, 0.59, level);
     } else if (place_id(maps) == 5. && (id == 17u || id == 6u)) {

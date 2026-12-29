@@ -160,6 +160,8 @@ priv fn floor_field(g: Grid, solids: [Solid]) -> Vec<u8> {
     let field = Vec.filled(pixels(g), splat(0.0))
     for solid in solids {
         if solid.lo.z >= FLOOR_REACH { continue }
+        // The poured slab, paint and recessed drains are the receiving plane.
+        if g.place == .Bergrummet && solid.hi.z <= 0.035 { continue }
         let (x0, y0) = field_uv(g, offset(solid.lo, -FLOOR_REACH), step)
         let (x1, y1) = field_uv(g, offset(solid.hi, FLOOR_REACH), step)
         for y in y0..=y1 {

@@ -29,7 +29,7 @@ pub fn Day.light(d: Day, time: Option<f32>) -> Daylight {
     let sun = d.sun()
     if d.enclosed {
         return Daylight {
-            direction: sun, direct: flight.V {}, ambient: flight.v(0.22, 0.26, 0.31)
+            direction: sun, direct: flight.V {}, ambient: flight.v(0.16, 0.19, 0.235)
             solar: sun, night: 1.0, lamps: 1.0
         }
     }

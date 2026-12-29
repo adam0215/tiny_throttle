@@ -84,6 +84,42 @@ priv fn fire_main(mut s: Scene, side: f32) {
     }
 }
 
+// The disconnected circuit opens onto a rusted fuse bank.
+priv fn switchgear(mut s: Scene) {
+    for x in [-36.0f32, -8.0, 36.0] {
+        for side in [-1.0f32, 1.0] {
+            let xx = x + side * 0.617
+            s.solid([xx, 21.281, 1.363], [1.187, 0.569, 2.61], BERG_GREEN)
+            for dx in [-0.236f32, 0.236] {
+                berg_pipe(mut s, flight.v(xx + dx, 21.32, 2.61), flight.v(xx + dx, 21.32, 4.97), 0.102, BERG_IRON)
+            }
+            if x == -8.0 && side < 0.0 {
+                s.trim([xx, 21.569, 1.37], [1.052, 0.043, 2.436], BERG_IRON)
+                for i in 0..5 {
+                    let z = 0.628 + i.to_f32() * 0.379
+                    s.trim([xx, 21.616, z], [0.931, 0.092, 0.195], RUBBER)
+                    let fuse = if i == 2 { BERG_RUST } else { BERG_WHITE }
+                    for j in 0..5 {
+                        let a = flight.v(xx + (j.to_f32() - 2.0) * 0.166, 21.638, z)
+                        rod(mut s, a, a.add(flight.Y.scale(0.099)), 0.119, fuse)
+                    }
+                }
+                let hinge = flight.v(xx - 0.58, 21.57, 1.36)
+                let q = turn_z(1.746)
+                s.obb(hinge.add(q.rotate(flight.X).scale(0.563)), flight.v(1.126, 0.073, 2.52), q, BERG_GREEN)
+            } else {
+                s.trim([xx, 21.576, 1.37], [1.123, 0.069, 2.511], tint(BERG_GREEN, 1.14))
+                s.trim([xx, 21.637, 2.097], [0.449, 0.071, 0.314], BERG_IRON)
+                s.trim([xx, 21.678, 2.097], [0.366, 0.023, 0.236], BERG_WHITE)
+                s.trim([xx - 0.43, 21.661, 1.20], [0.068, 0.103, 0.38], BERG_IRON)
+                for row in 0..6 {
+                    s.trim([xx, 21.612, 0.333 + row.to_f32() * 0.063], [0.721, 0.031, 0.024], BERG_IRON)
+                }
+            }
+        }
+    }
+}
+
 // Reflectors use the same positions and emergency circuits as tunnel_light in transport.metal.
 priv fn underground_power(mut s: Scene) {
     for i in 0..24 {
@@ -96,7 +132,9 @@ priv fn underground_power(mut s: Scene) {
     for i in 0..18 {
         let x = -68.0 + 8.0 * i.to_f32()
         let lamp = if x.abs() == 52.0 { BERG_WARM } else { BERG_OPAL }
-        fluorescent(mut s, x, 24.0, 3.92, 5.0, lamp)
+        // The two fittings before the centre junction have lost their circuit.
+        let tubes = if x == -12.0 || x == -4.0 { [0.39f32, 0.44, 0.41, 4.0] } else { lamp }
+        fluorescent(mut s, x, 24.0, 3.92, 5.0, tubes)
     }
     for x in [-72.0f32, 0.0, 72.0] {
         if x != 0.0 { fluorescent(mut s, x, 8.0, 3.77, 4.5, BERG_OPAL) }
@@ -110,6 +148,7 @@ priv fn underground_power(mut s: Scene) {
         fire_main(mut s, side)
     }
     cable_ladder(mut s, 0.0, 22.02, 3.32, 152.0, 5.0)
+    switchgear(mut s)
     for (z, gauge, paint) in [(2.63f32, 0.30f32, BERG_GREEN), (2.24, 0.118, BERG_RUST)] {
         berg_pipe(mut s, flight.v(-76.0, 25.90, z), flight.v(76.0, 25.90, z), gauge, paint)
     }

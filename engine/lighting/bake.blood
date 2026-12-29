@@ -19,7 +19,7 @@ pub fn generate(
         heights: site.heights.view_of(), pitch: site.place.pitch()
         width: if site.heights.is_empty() { 0 } else { world.GRID }
     }
-    bake_scene(scene, terrain, day.sun(), quality, clock, cache)?
+    bake_scene(scene, terrain, day.sun(), quality, clock || day.enclosed, cache)?
 }
 
 priv fn as_solids(physical: [(u64, world.Surface)]) -> Vec<Solid> {
@@ -106,7 +106,9 @@ priv fn bake_scene(
                 kitchen_contacts(g.floor, physical, scene.surfaces, feet)
             } else {
                 let contact = resolve(mut cold, 3, keys.floor, 4 * pixels(g)) { _ => floor_field(g, solids) }
-                compose(g, irradiance, move contact)
+                // The underground floor only needs the contact term. Its diffuse
+                // illumination follows the tubes instead of the lowest sky layer.
+                if place == .Bergrummet { move contact } else { compose(g, irradiance, move contact) }
             }
         }
 

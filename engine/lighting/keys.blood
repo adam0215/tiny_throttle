@@ -54,6 +54,7 @@ priv fn lighting_keys(
     hash_word(mut shapes, g.width)
     hash_word(mut shapes, g.layers)
     let floor = digest("contact-v4")
+    if g.place == .Bergrummet { floor.update("underground-slab-v1") }
     hash_word(mut floor, g.floor)
     let material = digest("diffuse-v9")
     hash_pixels(mut material, surface)

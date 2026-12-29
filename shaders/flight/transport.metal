@@ -205,7 +205,17 @@ inline float3 tunnel_light(float3 p, float3 n) {
                 auto d = float3(a, -5., 10.4) - p;
                 auto pair = strip_irradiance(d, n, 244.)
                             + strip_irradiance(d + float3(0., 10., 0.), n, 244.);
-                light += cool * (41. * pair * (1. - smoothstep(20., 23., x)));
+                // Keep the arcade under the deck and the service bridge in
+                // shade. Project both footprints along the fluorescent banks.
+                auto time = saturate((4.04 - p.z) / max(0.01, 10.4 - p.z));
+                auto deck = abs(mix(p.xy, float2(a, -5.), time) - float2(7.5, -9.5)) - float2(11.5, 3.5);
+                auto shade = 1. - smoothstep(-0.2, 0.48, max(deck.x, deck.y));
+                auto lift = saturate((8.05 - p.z) / max(0.01, 10.4 - p.z));
+                auto beam = abs(mix(p.x, a, lift) - 8.);
+                auto bridge = 1. - smoothstep(0.83, 1.54, beam);
+                auto cover = 1. - max(0.93 * shade * (1. - smoothstep(3.92, 4.1, p.z)),
+                                      0.87 * bridge * (1. - smoothstep(7.78, 8.12, p.z)));
+                light += cool * (41. * pair * cover * (1. - smoothstep(20., 23., x)));
             }
         }
     }
@@ -213,7 +223,7 @@ inline float3 tunnel_light(float3 p, float3 n) {
         for (int i = 0; i < 2; ++i) {
             auto a = station + 8. * float(i);
             auto d = float3(a, 24., 3.92) - p;
-            if (abs(a) <= 68.)
+            if (abs(a) <= 68. && a != -12. && a != -4.)
                 light += choose(cool, warm, abs(a) == 52.) * (13. * strip_irradiance(d, n, 64.));
         }
     }
