@@ -1,7 +1,7 @@
 namespace tiny_throttle
 
 pub fn play(ctx: metal.Context, mut r: metal.Resources, scripted: bool)
-    needs { metal.Compiler, workers.AudioMath, std.tasks.Tasks, std.sys.Clock, overlay.Quartz, mac.SDL, mac.Audio, mac.Opus, mac.Usb, mac.Registry, metal.Metal, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { metal.Error, workers.Invalid } {
+    needs { metal.Compiler, workers.AudioMath, std.tasks.Tasks, std.sys.Clock, overlay.Quartz, mac.SDL, mac.Audio, mac.Opus, mac.Cinema, mac.Usb, mac.Registry, metal.Metal, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { metal.Error, workers.Invalid } {
     if !mac.SDL.init(0x2020) { fail mac.error("Initialize video and controllers") }
     defer mac.SDL.quit()
     let fast = (std.os.env("TT_LOW_LATENCY") ?? "") == "1"
@@ -70,7 +70,7 @@ pub fn play(ctx: metal.Context, mut r: metal.Resources, scripted: bool)
 priv fn host(window: mac.Window, ctx: metal.Context, fleet: render.Fleet, mut hud: Hud, mut state: Events, mut surfaces: metal.Resources,
              mut maps: metal.Resources, scripted: bool, archive: Archive, mut pending: Pending,
              saves: std.sync.Channel<Settings>, failed: std.sync.Atomic<bool>, audio: std.sync.Channel<sound.Mix>, wire: Wire, rec: Recorder)
-    needs { metal.Compiler, std.tasks.Tasks, mac.SDL, metal.Metal, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock }
+    needs { metal.Compiler, workers.AudioMath, std.tasks.Tasks, mac.SDL, mac.Cinema, metal.Metal, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock }
     fails { metal.Error, workers.Invalid } {
     let destination = if scripted { location()? } else { world.Place.Blueprint }
     let grounded = scripted && (std.os.env("TT_GROUNDED") ?? "") == "1"
@@ -78,6 +78,8 @@ priv fn host(window: mac.Window, ctx: metal.Context, fleet: render.Fleet, mut hu
     let s = Session.new(archive.settings)
     if scripted { s.settings.debug = true }
     let fpv = scripted && enabled("TT_AUDIO_FPV")
+    let exercise = scripted && enabled("TT_REPLAY")
+    let proof = ReplayCheck {}
     if fpv { s.settings.motors = 0.33; s.settings.hour = 6.25 }
     if scripted && enabled("TT_WINDOW_FULLSCREEN") { s.settings.fullscreen = true }
     let frames = metal.Presentations.new(enabled("TT_LOW_LATENCY"))
@@ -92,6 +94,8 @@ priv fn host(window: mac.Window, ctx: metal.Context, fleet: render.Fleet, mut hu
     defer targets.clear()
     let bench = Bench.open(mut furniture, renderer, metal.DISPLAY_BGRA, assets)?
     let scene = move initial
+    let film = Movie.new()
+    defer Movie.close(move film)
     let (w, h) = window.dimensions(true)
     if w == 0 || h == 0 { fail mac.error("Get initial window size") }
     window.resize(w, h)
@@ -108,7 +112,8 @@ priv fn host(window: mac.Window, ctx: metal.Context, fleet: render.Fleet, mut hu
     // Close the capture gate before waiting for final settings or GPU cleanup.
     defer rec.stop()
     loop {
-        if scripted && count == 180 { break }
+        let testing_replay = scripted && count == 180
+        if testing_replay && (!exercise || proof.finished) { break }
         if scene.map.place != s.settings.place {
             let entering = mac.SDL.ticks()
             let .Some((next, program, _)) = arrive(window, ctx, fleet, mut hud, mut state, mut s, mut maps, mut frames, wire, rec, scripted, .Switch)? else { break }
@@ -160,7 +165,10 @@ priv fn host(window: mac.Window, ctx: metal.Context, fleet: render.Fleet, mut hu
         last_input = sampled
         let paused = s.menu.is_some()
         if scene.update_clock(s.settings.hour, paused, sampled) { state.dirty = true }
-        if scripted {
+        if testing_replay {
+            if sampled - start > 90000000000 { fail workers.Invalid { message: "Replay export timed out" } }
+            b = proof.input(s)?
+        } else if scripted {
             if sampled - start > 12000000000 { fail workers.Invalid { message: "Window test timed out" } }
             b = if prelude < PICKER_FRAMES { picker_script(prelude) } else { window_input(count, grounded, destination, s.menu) }
             if fpv && count == 38 { b.pressed = 0 }
@@ -183,7 +191,7 @@ priv fn host(window: mac.Window, ctx: metal.Context, fleet: render.Fleet, mut hu
         let interval = now - previous
         previous = now
         if adaptive && (!paused || moving) && !resumed { pacing.observe(interval, now - requested) }
-        if scripted && count >= 60 { intervals.push(interval) }
+        if scripted && count >= 60 && count < 180 { intervals.push(interval) }
         let ns = if paused || resumed { 0 } else if scripted { WINDOW_STEP } else { interval }
         resumed = false
         if raw.is_some() && !paused && !scripted {
@@ -200,6 +208,7 @@ priv fn host(window: mac.Window, ctx: metal.Context, fleet: render.Fleet, mut hu
         let action = scene.advance(mut s, ns, b, raw)
         scene.options.fog = s.settings.fog
         scene.options.wetness = s.settings.wetness
+        film.update(mut s, renderer, scene, slot)
         if scene.update_clock(s.settings.hour, s.menu.is_some(), now) && s.menu.is_none() { resumed = true }
         let simulated = if diagnostics { mac.SDL.ticks() } else { 0 }
         if !scripted { pending.update(saves, s.settings) }
@@ -244,7 +253,7 @@ priv fn host(window: mac.Window, ctx: metal.Context, fleet: render.Fleet, mut hu
             metrics.observe(cmd, sent, submitted)
             metrics.record(mut hud.debug, interval, s.dropped_ns, state.report, before, simulated, submitted)
         }
-        if prelude < PICKER_FRAMES { prelude += 1 } else { count += 1 }
+        if prelude < PICKER_FRAMES { prelude += 1 } else if !testing_replay { count += 1 }
         state.dirty = false
         if state.fullscreen != s.settings.fullscreen {
             if !mac.SDL.fullscreen(window.id, s.settings.fullscreen) { fail mac.error("Change fullscreen") }
@@ -253,6 +262,7 @@ priv fn host(window: mac.Window, ctx: metal.Context, fleet: render.Fleet, mut hu
         }
     }
     if scripted {
+        if exercise { proof.verify(s)? }
         window_report(s, destination, grounded, state, canvas, count, mut intervals, fpv)?
         for line in hud.debug { std.sys.Stdio.eprintln(line) }
     }

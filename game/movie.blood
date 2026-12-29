@@ -1,0 +1,135 @@
+namespace tiny_throttle
+
+// One encoder frame per available host slot keeps cancellation responsive.
+// The export owns its canvas and time-dependent render and sound state.
+priv const MOVIE_WIDTH: u64 = 1920
+priv const MOVIE_HEIGHT: u64 = 1080
+
+pub struct Movie {
+    priv surfaces: metal.Resources = metal.Resources.new()
+    // Allocate the synth and render scratch only for an active export.
+    priv jobs: Vec<MovieJob> = []
+}
+
+priv struct MovieJob {
+    writer: mac.MovieWriter
+    part: str
+    path: str
+    canvas: render.Canvas
+    target: metal.Id
+    lists: render.Lists
+    options: render.Options
+    bank: sound.Bank
+    synth: sound.Synth = sound.Synth.new()
+    listener: Acoustics = Acoustics {}
+    rate: f32
+    count: u64
+    frame: u64 = 0
+}
+
+pub fn Movie.new() -> Movie { Movie {} }
+
+priv fn Movie.stop(mut film: Movie) needs { mac.Cinema, metal.Metal, std.sys.Fs } {
+    if (try film.jobs.pop()) is .Ok(job) {
+        mac.MovieWriter.close(move job.writer)
+        let _ = try std.sys.Fs.remove(job.part)
+    }
+    film.surfaces.clear()
+}
+
+pub fn Movie.close(move film: Movie) needs { mac.Cinema, metal.Metal, std.sys.Fs } {
+    film.stop()
+}
+
+priv fn movie_folder() -> str needs { std.sys.Env } fails { workers.Invalid } {
+    if (try std.os.env("TT_EXPORT_DIR")) is .Ok(path) { return move path }
+    let home = std.os.env("HOME") catch { _ => fail workers.Invalid { message: "Missing home directory" } }
+    "$home/Movies/Tiny Throttle"
+}
+
+priv fn Movie.begin(mut film: Movie, s: Session, renderer: Renderer, scene: Scene)
+    needs { mac.Cinema, metal.Metal, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { metal.Error, workers.Invalid } {
+    let root = movie_folder()?
+    std.sys.Fs.make_dir_all(root) catch { _ => fail workers.Invalid { message: "Cannot create $root" } }
+    let ms = std.sys.Clock.wall().ns / 1000000
+    let name = "${s.settings.place.slug()}-$ms"
+    let path = "$root/$name.mp4"
+    let part = "$root/.$name.mp4"
+    if (std.sys.Fs.exists(path) ?? true) || (std.sys.Fs.exists(part) ?? true) {
+        fail workers.Invalid { message: "Cannot create $path" }
+    }
+    let canvas = render.canvas(mut film.surfaces, renderer.ctx, MOVIE_WIDTH, MOVIE_HEIGHT)?
+    let target = film.surfaces.texture(renderer.ctx, metal.Texture {
+        format: metal.DISPLAY_BGRA, width: MOVIE_WIDTH, height: MOVIE_HEIGHT, usage: 5
+    })?
+    let options = render.Options { time: .Some(s.settings.hour), fog: s.settings.fog, wetness: s.settings.wetness, ..scene.options }
+    let bank = sound.Bank.load()?
+    let rate = s.replay_rate()
+    let count = (s.replay_duration() * 60.0 / rate).ceil().max(1.0).to_u64()
+    let writer = mac.MovieWriter.open(part, MOVIE_WIDTH, MOVIE_HEIGHT) catch {
+        metal.Error { message } => {
+            let _ = try std.sys.Fs.remove(part)
+            fail metal.Error { message: move message }
+        }
+    }
+    film.jobs.push(MovieJob {
+        writer: move writer, part: move part, path: move path, canvas, target, lists: scene.map.lists_for(options)
+        options, bank: move bank, rate, count
+    })
+}
+
+priv fn MovieJob.next(mut job: MovieJob, s: Session, renderer: Renderer, scene: Scene, slot: u64) -> MovieState
+    needs { mac.Cinema, metal.Metal, workers.AudioMath, std.tasks.Tasks, std.sys.Fs, std.sys.Stdio } fails { metal.Error, workers.Invalid } {
+    if !job.writer.ready()? { return .Writing(job.frame.to_f32() / job.count.to_f32()) }
+    let seconds = job.frame.to_f32() * job.rate / 60.0
+    let aspect = MOVIE_WIDTH.to_f32() / MOVIE_HEIGHT.to_f32()
+    let view = render.View { lens: world.Lens.look(flight.V {}, flight.X, flight.Z, 1.0, aspect) }
+    let mix = sound.Mix {}
+    scene.map.site.with_course() { course =>
+        view = s.replay_view(course, aspect, seconds)
+        mix = s.replay_mix(course, view, seconds, mut job.listener)
+    }
+    let stereo: [f32; 1600] = [0.0; 1600]
+    job.synth.set(mix, sound.DT)
+    job.synth.render(job.bank, mut stereo, sound.DT)
+
+    // The host has acquired this slot. Finish using its shared map buffers
+    // before the display pass rewrites them with the paused preview camera.
+    job.canvas.slot = slot
+    let cmd = metal.Metal.command(renderer.ctx.queue)
+    let _ = render.draw_frame(cmd, renderer.p, job.canvas, job.target, scene.map, mut job.lists, view, job.options, renderer.fleet)?
+    complete(cmd)?
+    let bgra = pixels(job.target, MOVIE_WIDTH, MOVIE_HEIGHT)
+    job.writer.append(job.frame, bgra, stereo)?
+    job.frame += 1
+    if job.frame < job.count { return .Writing(job.frame.to_f32() / job.count.to_f32()) }
+
+    job.writer.finish()?
+    std.sys.Fs.rename(job.part, job.path) catch { _ => fail workers.Invalid { message: "Cannot save ${job.path}" } }
+    std.sys.Stdio.eprintln("Replay saved to ${job.path}")
+    .Saved
+}
+
+priv fn Movie.step(mut film: Movie, s: Session, renderer: Renderer, scene: Scene, slot: u64) -> MovieState
+    needs { mac.Cinema, metal.Metal, workers.AudioMath, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio }
+    fails { metal.Error, workers.Invalid } {
+    if s.movie is .Requested {
+        film.stop()
+        film.begin(s, renderer, scene)?
+    }
+    if film.jobs.is_empty() { return .Cancelled }
+    film.jobs[0].next(s, renderer, scene, slot)?
+}
+
+pub fn Movie.update(mut film: Movie, mut s: Session, renderer: Renderer, scene: Scene, slot: u64)
+    needs { mac.Cinema, metal.Metal, workers.AudioMath, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    if !s.replaying() || !(s.movie is .Requested | .Writing(_)) {
+        if !film.jobs.is_empty() { film.stop() }
+        return
+    }
+    s.movie = film.step(s, renderer, scene, slot) catch {
+        metal.Error { message } => { std.sys.Stdio.eprintln(message); .Failed }
+        workers.Invalid { message } => { std.sys.Stdio.eprintln(message); .Failed }
+    }
+    if !(s.movie is .Writing(_)) { film.stop() }
+}

@@ -33,7 +33,7 @@ priv fn command(args: [str]) -> Command fails { workers.Invalid } {
 
 priv fn start(args: [str])
     needs { metal.Compiler, mac.Angles, workers.AudioMath, std.tasks.Tasks, std.sys.Clock, mac.SDL,
-            mac.Audio, mac.Opus, mac.Usb, mac.Registry, overlay.Quartz, metal.Metal, std.sys.Env,
+            mac.Audio, mac.Opus, mac.Cinema, mac.Usb, mac.Registry, overlay.Quartz, metal.Metal, std.sys.Env,
             std.sys.Fs, std.sys.Stdio } fails { metal.Error, workers.Invalid } {
     let job = match command(args)? {
         .Help => return say(HELP)?,
@@ -76,7 +76,7 @@ priv fn start(args: [str])
 }
 
 pub fn main() -> u8 needs { std.sys.Clock, std.sys.Stdio, std.sys.Env, std.sys.Fs } {
-    provide { mac.Angles, mac.AudioMath.Apple, std.tasks.PoolTasks, mac.SDL, mac.Audio, mac.Opus,
+    provide { mac.Angles, mac.AudioMath.Apple, std.tasks.PoolTasks, mac.SDL, mac.Audio, mac.Opus, mac.Cinema,
               mac.Usb, mac.Registry, overlay.Quartz, metal.Metal, metal.Compiler } {
         provide { AppFiles(mac.resources()) } {
             start(std.os.args()) catch {
