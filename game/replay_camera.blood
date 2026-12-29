@@ -120,7 +120,10 @@ priv fn fly_camera(mut cam: FreeCamera, b: Buttons, dt: f32, course: flight.Cour
     let along = if b.held & REWIND != 0 { flight.Z } else { ahead }
     let delta = right.scale(a[0]).add(along.scale(a[1])).limited(1.0).scale(6.5 * scale * dt)
     if delta.norm2() > 0.0 {
-        cam.eye = clear_eye(course, cam.eye, cam.eye.add(delta))
+        let travel = course.clearance(cam.eye, cam.eye.add(delta), 0.012)
+        // Leave a small skin so that touching a wall still allows backing away.
+        let step = if travel < 1.0 { (travel - 0.001).max(0.0) } else { 1.0 }
+        cam.eye = cam.eye.add(delta.scale(step))
     }
 }
 

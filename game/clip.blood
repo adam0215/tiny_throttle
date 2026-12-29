@@ -67,7 +67,6 @@ pub fn Clip.rewind_to(mut clip: Clip, tick: u64) {
     if remove >= clip.count { clip.clear(); return }
     clip.next = (clip.next + CLIP_CAPACITY - remove) % CLIP_CAPACITY
     clip.count -= remove
-    clip.run = clip.frame(clip.count - 1).run
 }
 
 pub fn Session.replay_duration(s: Session) -> f32 {

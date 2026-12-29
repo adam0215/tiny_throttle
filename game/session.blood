@@ -66,7 +66,7 @@ pub fn Session.pause(mut s: Session, reason: Notice) {
     s.history.active = false
     s.suspend_input()
     if reason != .None { s.awaiting_idle = true }
-    if s.menu is .None || reason != .None { s.menu = .Some(Menu { message: reason, recording: s.recording }) }
+    if s.menu is .None || reason != .None { s.menu = .Some(Menu { message: reason, recording: s.recording, replay: s.clip.count > 1 }) }
 }
 
 pub fn Session.airflow(s: Session) -> Option<[f32; 2]> {
@@ -128,8 +128,10 @@ priv fn Session.navigate(mut s: Session, m: Menu, key: u16, raw: Option<[f32; 4]
     let menu = m
     let action = menu.handle(key, mut s.settings, raw)
     menu.recording = s.recording
+    menu.replay = s.clip.count > 1 && s.quad.drone == s.settings.drone
     s.menu = .Some(menu)
     match action {
+        .InstantReplay => s.open_replay(c),
         .Depart => {
             s.clear_history()
             s.clip.clear()

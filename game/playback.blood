@@ -8,6 +8,7 @@ pub enum ReplayCamera { Track, Chase, Orbit, FPV, Free }
 
 pub struct Player {
     priv active: bool = false
+    priv pause: Option<Menu> = .None
     priv playing: bool = false
     priv time: f32 = 0.0
     priv rate: f32 = 1.0
@@ -30,15 +31,17 @@ pub fn Session.open_replay(mut s: Session, course: flight.Course) {
     s.saving = false
     s.movie = .Idle
     s.player = Player {
-        active: true, playing: true, time: (s.replay_duration() - 8.0).max(0.0)
+        active: true, pause: s.menu, playing: true, time: (s.replay_duration() - 8.0).max(0.0)
         shots: camera_plan(s.clip, course, camera_scale(s.quad.drone))
         generation: s.feedback.generation.wrapping_add(1)
     }
+    s.menu = .None
 }
 
 pub fn Session.close_replay(mut s: Session) {
     if !s.player.active { return }
     s.movie = if s.movie is .Requested | .Writing(_) { .Cancelled } else { .Idle }
+    s.menu = s.player.pause
     s.player = Player {}
 }
 
@@ -72,6 +75,7 @@ pub fn Session.watch(mut s: Session, ns: u64, b: Buttons, c: flight.Course) {
     if k & (LEFT | RIGHT) != 0 {
         let seek = s.player.time + axis(k & RIGHT != 0, k & LEFT != 0)
         s.player.seek(seek, end)
+        s.player.playing = false
     } else if k & A != 0 {
         if s.player.time >= end { s.player.seek(0.0, end) }
         s.player.playing = !s.player.playing

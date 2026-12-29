@@ -1,7 +1,7 @@
 namespace tiny_throttle
 
 @derive(Copy, Eq, Show)
-pub enum Action { Stay, Fly, SelectDrone, ToggleRecording, ToggleMic, Depart, Quit }
+pub enum Action { Stay, Fly, SelectDrone, ToggleRecording, ToggleMic, Depart, InstantReplay, Quit }
 
 @derive(Copy, Eq)
 pub enum Notice {
@@ -27,6 +27,7 @@ pub fn Notice.text(n: Notice) -> str {
 pub struct Menu {
     pub page: Page = .Home
     pub selected: u64 = 0
+    pub replay: bool = false
     pub recording: workers.Status = .Off
     pub tuning: Option<flight.Drone> = .None
     pub message: Notice = .None
@@ -42,8 +43,18 @@ pub fn Menu.layout(m: Menu) -> overlay.Layout {
     }
 }
 
-pub fn Menu.current(m: Menu, s: Settings) -> Item {
+priv fn Menu.items(m: Menu, s: Settings) -> Items {
     let list = m.page.items(s)
+    if m.page == .Home && m.replay {
+        list.rows[list.count - 1] = .InstantReplay
+        list.rows[list.count] = .Quit
+        list.count += 1
+    }
+    list
+}
+
+pub fn Menu.current(m: Menu, s: Settings) -> Item {
+    let list = m.items(s)
     if m.selected < list.count { list.rows[m.selected] } else { .Back }
 }
 
@@ -54,7 +65,7 @@ pub fn Menu.preview(m: Menu, s: Settings) -> Option<flight.Drone> {
 }
 
 pub fn Menu.press(mut m: Menu, s: Settings, x: f32, y: f32) -> (bool, u16) {
-    let list = m.page.items(s)
+    let list = m.items(s)
     let layout = m.layout()
     let .Some(row) = layout.hit(list.count, x, y) else { return (false, 0) }
     let item = list.rows[row]
@@ -85,7 +96,7 @@ pub fn Menu.panel(m: Menu, settings: Settings, started: bool) -> overlay.Panel {
     let title = if started && m.page == .Home { "Paused" }
                 else if m.page == .Parameters { s.drone.name() } else { m.page.title() }
     let panel = overlay.Panel { title: move title, selected: m.selected, layout: m.layout(), message: m.message.text() }
-    let list = m.page.items(s)
+    let list = m.items(s)
     for i in 0..list.count { panel.rows.push(list.rows[i].row(s, started, m.recording)) }
     move panel
 }
@@ -111,13 +122,14 @@ pub fn Menu.handle(mut m: Menu, key: u16, mut s: Settings, raw: Option<[f32; 4]>
     if key == 0 { return .Stay }
     m.message = .None
     if key & MENU != 0 { return .Fly }
+    if m.page == .Home && m.replay && key & REPLAY != 0 { return .InstantReplay }
     if m.page == .Home && key == LEFT {
         m.page = .Developer
         m.selected = 0
         return .Stay
     }
     if m.page == .ReplayHelp && key & (A | B) == 0 { return .Stay }
-    let list = m.page.items(s)
+    let list = m.items(s)
     let n = list.count
     if m.page == .Help && key & (UP | DOWN) != 0 {
         m.selected = if m.selected == n - 1 { n - 2 } else { n - 1 }
@@ -151,6 +163,7 @@ pub fn Menu.handle(mut m: Menu, key: u16, mut s: Settings, raw: Option<[f32; 4]>
         }
         .Saved(place) => { s.launch(place, 0); return .Depart }
         .Depart(place, i) => { s.launch(place, i); s.spawn = .None; return .Depart }
+        .InstantReplay => return .InstantReplay,
         .Quit => return .Quit,
         .Record => return .ToggleRecording,
         .Microphone => return .ToggleMic,

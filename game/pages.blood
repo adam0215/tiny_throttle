@@ -8,7 +8,7 @@ pub enum Page {
 
 @derive(Copy, Eq)
 pub enum Item {
-    Play, Aircraft(flight.Drone), Depart(world.Place, u64), Saved(world.Place), Open(Page), Quit
+    Play, InstantReplay, Aircraft(flight.Drone), Depart(world.Place, u64), Saved(world.Place), Open(Page), Quit
     Defaults, ResetProfile, ResetSpawn, Calibrate, Record, Microphone, Back, Note(u64)
     Adjust(Parameter), Toggle(Switch)
 }
@@ -155,6 +155,7 @@ pub fn Item.row(item: Item, s: Settings, started: bool, status: workers.Status) 
         .Saved(_) => ("Saved position", ""),
         .Depart(p, i) => (p.launches()[i].name.clone(), ""),
         .Play => (if started { "Resume" } else { "Fly" }, ""),
+        .InstantReplay => ("Instant replay", ""),
         .Quit => ("Quit", ""),
         .Record => ("Debug recording", status.label()),
         .Microphone => ("Microphone", status.mic()),

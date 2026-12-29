@@ -1,0 +1,93 @@
+namespace tiny_throttle
+
+test "rewinding to the very first tick of a respawn preserves the cut on refly" {
+    let c = flight.Course {}
+    let s = airborne(.Freestyle, 35.0)
+    let _ = s.update(20000000, Buttons {}, .None, c)
+    let before = s.quad.body.position
+    s.settings.save_position(.Some(Spawn { position: flight.Z.scale(4.0) }))
+    let _ = s.update(2000000, press(X), .None, c)
+    let _ = s.update(2000000, press(REWIND), .None, c)
+    assert s.quad.ticks == 10 && s.quad.body.position.z == 4.0
+    let _ = s.update(2000000, Buttons {}, .None, c)
+    assert s.clip.sample(0.021).pose.position == before
+    assert s.clip.sample(0.022).pose.position.z < 4.1
+}
+
+test "holding free camera movement against a wall never tunnels through it" {
+    let boxes = [flight.Obstacle { low: flight.v(1.0, -2.0, 0.0), high: flight.v(1.2, 2.0, 2.0) }]
+    let c = flight.Course { boxes }
+    let cam = FreeCamera { eye: flight.Z }
+    let steps = Buttons { sticks: [0.0, 1.0, 0.0, 0.0] }
+    for _ in 0..10 { fly_camera(mut cam, steps, 0.1, c, 1.0) }
+    assert cam.eye.x > 0.95 && cam.eye.x < 1.0
+    fly_camera(mut cam, Buttons { sticks: [0.0, -1.0, 0.0, 0.0] }, 0.1, c, 1.0)
+    assert cam.eye.x < 0.4
+}
+
+test "clean replay hides the crash effect and diagnostics but keeps export and microphone status" {
+    let s = replay_pass()
+    let c = flight.Course {}
+    s.crash = 1.8
+    s.settings.debug = true
+    s.open_replay(c)
+    let labels = Labels {}
+    let atlas = test_glyphs()
+    let b = overlay.Batch.new()
+    let lines = ["FPS", "SIM", "PAD"]
+    b.start(1280, 720)
+    layout(mut labels, mut b, atlas, s, .None, lines)
+    assert b.count > 30 && !b.overflow
+    s.watch(0, press(VIEW), c)
+    b.start(1280, 720)
+    layout(mut labels, mut b, atlas, s, .None, lines)
+    assert b.count == 0
+    s.movie = .Writing(0.75)
+    b.start(1280, 720)
+    layout(mut labels, mut b, atlas, s, .None, lines)
+    assert b.count > 30 && !b.overflow
+    s.movie = .Idle
+    s.recording = .Active(.Live)
+    b.start(1280, 720)
+    layout(mut labels, mut b, atlas, s, .None, lines)
+    assert b.count == 1 + "REC   MIC".len() * 2
+}
+
+test "a paused replay restores the same pause row and clears when the aircraft changes" {
+    let s = replay_pass()
+    let c = flight.Course {}
+    s.pause(.None)
+    let _ = s.update(0, press(UP), .None, c)
+    let _ = s.update(0, press(UP), .None, c)
+    assert s.menu is .Some(m) && m.current(s.settings) == .InstantReplay
+    let _ = s.update(0, press(A), .None, c)
+    assert s.replaying() && s.menu.is_none()
+    let _ = s.update(0, press(MENU), .None, c)
+    assert !s.replaying() && s.menu is .Some(m) && m.current(s.settings) == .InstantReplay
+    let _ = s.update(0, press(REPLAY), .None, c)
+    assert s.replaying()
+    let _ = s.update(0, press(B), .None, c)
+    s.menu = .Some(Menu { page: .Drones, selected: 1, replay: true })
+    let _ = s.update(0, press(A), .None, c)
+    assert s.settings.drone == .Whoop && s.replay_duration() == 0.0
+    assert s.menu is .Some(m) && !m.replay
+}
+
+// Cross the ring boundary and overwrite a discarded branch under the same
+// budget as the live physics loop.
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn overwrite_clip(mut s: Session) {
+    for tick in 0..15030 {
+        s.quad.ticks = tick
+        s.capture_tick([0.0; 2])
+    }
+    s.clip.rewind_to(14999)
+    s.quad.ticks = 15000
+    s.capture_tick([0.0; 2])
+}
+
+test "the rolling clip overwrites in place with no new allocations" {
+    let s = Session.new(Settings.defaults())
+    overwrite_clip(mut s)
+    assert s.clip.sample(30.0).tick == 15000
+}
