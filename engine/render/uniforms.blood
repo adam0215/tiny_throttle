@@ -120,6 +120,27 @@ priv fn hulls(mut data: [f32], p: world.Place, course: flight.Course, seconds: f
 @derive(Copy)
 pub struct Uniforms { pub values: [f32; 1016] = [0.0; 1016] }
 
+test "weather adjusts live uniforms without changing baked light or material selection" {
+    let v = View { lens: world.Lens.look(flight.Y, flight.X, flight.Z, 1.0, 1.0) }
+    let field: [[f32; 4]; 4] = [[0.0; 4]; 4]
+    for place in [world.Place.Varvet, world.Place.Bergrummet] {
+        let options = Options.at(place)
+        let defaults = Uniforms.view(place, v, options, flight.Course {}, field, 0.0, 320, 180)
+        assert defaults.values[67] == 0.0 && defaults.values[143] == 0.0
+        options.fog = 0.5
+        options.wetness = 1.0
+        let live = Uniforms.view(place, v, options, flight.Course {}, field, 0.0, 320, 180)
+        assert live.values[67] == 0.01375 && live.values[143] == 1.0
+        assert live.values[140] == defaults.values[140] && live.values[142] == defaults.values[142]
+        let baked = capture_uniforms(place, options, options.day.light(.None), field)
+        assert baked.values[67] == 0.0 && baked.values[143] == 0.0
+        options.wetness = 0.0
+        let dry = Uniforms.view(place, v, options, flight.Course {}, field, 0.0, 320, 180)
+        assert dry.values[143] == -1.0 && air_rays(dry) == air_rays(live)
+        assert air_rays(defaults) != air_rays(live)
+    }
+}
+
 test "static light captures ignore the aircraft, gusts, simulated time and mooring motion" {
     let p = world.Place.Skaret
     let options = Options { time: .Some(0.0), ..Options.at(p) }
