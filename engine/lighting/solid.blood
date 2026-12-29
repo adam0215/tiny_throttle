@@ -1,0 +1,74 @@
+namespace lighting
+
+priv struct Solid {
+    center: flight.V
+    rotation: flight.Q
+    half: flight.V
+    opacity: f32
+    lo: flight.V
+    hi: flight.V
+    color: flight.V
+    lamp: bool
+    radius: f32
+}
+
+priv fn linear_rgb(c: f32) -> f32 {
+    if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).pow(2.4) }
+}
+
+priv fn world_half(q: flight.Q, size: flight.V) -> flight.V {
+    let a = q.rotate_fused(flight.X).abs().scale(size.x)
+    let b = q.rotate_fused(flight.Y).abs().scale(size.y)
+    let c = q.rotate_fused(flight.Z).abs().scale(size.z)
+    a.add(b).add(c).scale(0.5)
+}
+
+priv fn as_solid(s: world.Surface) -> Option<Solid> {
+    let tag = s.paint[3]
+    let lamp = tag == 2.0 || tag == 16.0
+    let size = s.size.abs()
+    if s.uses_round_proxy() {
+        let ratio = (std.f32.PI * 0.25).sqrt()
+        size.x *= ratio
+        size.y *= ratio
+    }
+
+    // Keep thin structural webs. A painted seam must not become a wall.
+    let middle = sum(size) - largest(size) - smallest(size)
+    let web = smallest(size) >= 0.06 && middle >= 0.22 && largest(size) >= 1.0
+    if !lamp && smallest(size) < 0.15 && !web { return .None }
+
+    let half = world_half(s.rotation, size)
+    let opacity: f32 = match tag.to_u32() {
+        15 => 0.24, 29 => 0.12, 22 => 0.39, 27 => 0.18, _ => 1.0,
+    }
+    let color = flight.v(linear_rgb(s.paint[0]), linear_rgb(s.paint[1]), linear_rgb(s.paint[2]))
+    .Some(Solid {
+        center: s.center, rotation: s.rotation, half: size.scale(0.5), opacity
+        lo: s.center.sub(half), hi: s.center.add(half)
+        color, lamp, radius: middle.clamp(0.2, 6.0)
+    })
+}
+
+priv fn hash_shape(mut h: std.hash.Xxh64, s: Solid) {
+    hash_vec(mut h, s.center)
+    hash_quat(mut h, s.rotation)
+    hash_vec(mut h, s.half)
+    hash_float(mut h, s.opacity)
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn closest(s: Solid, p: flight.V) -> flight.V {
+    if s.rotation.w.abs() >= 0.9999999 { return p.max(s.lo).min(s.hi) }
+    let local = s.rotation.inverse().rotate_fused(p.sub(s.center))
+    let clamped = local.max(s.half.neg()).min(s.half)
+    s.center.add(s.rotation.rotate_fused(clamped))
+}
+
+/// RGB is the weighted direction away from an obstruction, A its weight.
+priv fn blocking(s: Solid, delta: flight.V, d: f32, reach: f32) -> simd<f32, 4> {
+    let direction = rgba(delta, d) / rgba(flight.V.splat(d.max(0.01)), reach)
+    let attenuation = (1.0 - alpha(direction)).max(0.0)
+    let w = square(attenuation) * s.radius / (s.radius + d)
+    rgba(rgb(direction), 1.0) * splat(w * s.opacity)
+}

@@ -1,0 +1,59 @@
+namespace world
+
+priv fn ease(t: f32) -> f32 {
+    let v = t.clamp(0.0, 1.0)
+    v * v * (3.0 - 2.0 * v)
+}
+
+priv fn blend_height(a: f32, b: f32, t: f32) -> f32 { a + (b - a) * t }
+
+/// The riverbanks, moving water and stream pass share a single centreline.
+pub fn stream(y: f32) -> f32 {
+    let bend = workers.survey_sin(y * 0.051) * 6.218 + workers.survey_sin(y * 0.028) * 7.821 + workers.survey_sin(y * 0.189) * 1.882
+    96.0 + bend * ease((y.abs() - 6.0) / 24.0)
+}
+
+pub fn ride(x: f32) -> f32 {
+    54.0 - 5.2 * workers.survey_sin(x * 0.073) * ease((-x - 146.0) / 29.0)
+}
+
+pub fn bridleway(x: f32) -> f32 {
+    let fork = ease((-x - 151.0) / 42.0) * ease((x + 271.0) / 45.0)
+    ride(x) + fork * (23.0 + 4.7 * workers.survey_cos(0.117 * x))
+}
+
+priv fn clearing(x: f32, y: f32, cx: f32, cy: f32, rx: f32, ry: f32, skirt: f32) -> f32 {
+    let dx = ((x - cx).abs() - rx).max(0.0)
+    let dy = ((y - cy).abs() - ry).max(0.0)
+    1.0 - ease((dx * dx + dy * dy).sqrt() / skirt)
+}
+
+/// Flat terraces meet the moraine ridge and a meandering mill stream.
+/// This gradient is sampled by both the launch pads and the flight course.
+priv fn orchard_height(x: f32, y: f32) -> f32 {
+    let rolls = 4.7 * workers.survey_cos(y * 0.023 + x * 0.003) + 2.4 * workers.survey_sin(y * 0.045 - x * 0.018)
+        + 1.3 * workers.survey_sin(y * 0.062 + x * 0.073)
+    let ridge = 15.0 * (-x / 230.0).clamp(0.0, 1.0)
+    let z = 22.0 + ridge + rolls - workers.survey_sin(x * 0.016 + y * 0.006) * 10.0
+    let orchard = blend_height(39.0, 24.0, ease((x + 124.0) / 100.0))
+    z = blend_height(z, orchard, clearing(x, y, -78.0, 64.0, 59.0, 22.0, 32.0))
+    z = blend_height(z, 39.0, clearing(x, y, -132.0, 54.0, 8.0, 7.0, 36.0))
+    z = blend_height(z, 24.0, clearing(x, y, -2.0, -6.0, 40.0, 38.0, 50.0))
+    z = blend_height(z, 18.0, clearing(x, y, -74.0, -167.0, 136.0, 87.0, 36.0))
+    z = blend_height(z, 36.45, clearing(x, y, -266.0, 56.0, 2.0, 2.0, 7.0))
+
+    let d = (x - stream(y)).abs()
+    let erosion = ease((y.abs() - 3.0) / 12.0)
+        * (0.573 * workers.survey_cos(y * 0.134 + x * 0.122) + 0.349 * workers.survey_sin(x * 0.84 - y * 0.396))
+    let bed = 10.0 - 0.872 + 3.331 * ease((d - 1.42 + erosion) / 5.28)
+    let reach = blend_height(54.0, 13.0, ease((-y - 24.0) / 54.0))
+    blend_height(bed, z, ease((d - 9.0) / reach))
+}
+
+test "ride and bridleway join at the glade and gate" {
+    assert stream(-6.0) == 96.0 && stream(6.0) == 96.0
+    assert ride(-139.0) == bridleway(-139.0) && ride(-271.0) == bridleway(-271.0)
+    assert bridleway(-210.0) > ride(-210.0) + 18.0
+    assert orchard_height(-132.0, 54.0) == 39.0
+}
+

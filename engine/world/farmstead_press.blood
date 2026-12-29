@@ -1,0 +1,149 @@
+namespace world
+
+/// The roadside press leaves an opening above the counter and under each side brace.
+priv const STALL: Plot = Plot { pivot: [0.0, 0.0], origin: [-10.31, 6.84], yaw: -0.563 }
+priv const HONEY: [f32; 4] = [0.818, 0.568, 0.21, 26.0]
+priv const CREAM: [f32; 4] = [0.944, 0.852, 0.681, 26.0]
+priv const BLUEBERRY: [f32; 4] = [0.124, 0.258, 0.283, 26.0]
+
+priv fn harvest_press(mut s: Scene) {
+    farm_group(mut s, STALL, press_stall)
+    let p = flight.v(-15.27, 8.82, YARD)
+    s.group(p, flight.V {}, -0.239) { mut g => fruit_basket(mut g, p) }
+}
+
+priv fn press_stall(mut s: Scene) {
+    let p = flight.Z.scale(YARD)
+    for side in FARM_SIDES {
+        for end in FARM_SIDES {
+            let at = p.add(flight.v(1.958 * end, 1.074 * side, 0.0))
+            let height = 2.757 - 0.147 * side
+            let oak = tint(FARM_TIMBER, 1.04 + end * 0.073 + side * 0.022)
+            s.solid(at.add(flight.Z.scale(height * 0.5)).array(), [0.119, 0.119, height], oak)
+            s.block(at.add(flight.Z.scale(0.136)), flight.v(0.139, 0.139, 0.272), ZINC)
+            for shift in [flight.X.scale(-end), flight.Y.scale(-side)] {
+                let a = at.add(flight.Z.scale(height - 0.671))
+                let b = at.add(flight.Z.scale(height - 0.153)).add(shift.scale(0.49))
+                farm_beam(mut s, a, b, 0.083, oak)
+            }
+        }
+        let at = p.add(flight.v(0.0, 1.074 * side, 2.682 - side * 0.147))
+        s.solid(at.array(), [4.318, 0.132, 0.159], FARM_TIMBER)
+        for x in [-1.461f32, 1.461] {
+            let pin = at.add(flight.v(x, side * 0.075, 0.0))
+            s.cylinder(pin, flight.v(0.058, 0.058, 0.036), turn_x(std.f32.HALF_PI), FARM_TAR)
+        }
+    }
+
+    let tilt = turn_x(-0.139)
+    let roof = p.add(flight.v(0.0, -0.111, 2.822))
+    s.obb(roof, flight.v(4.51, 2.941, 0.104), tilt, tint(ZINC, 0.641))
+    for i in 0..11 {
+        let x = (i.to_f32() - 5.0) * 0.404
+        let stripe = if i % 2 == 1 { OXBLOOD } else { CREAM }
+        let cap = roof.add(tilt.rotate_fused(flight.v(x, -0.924, 0.066)))
+        s.oriented(cap, flight.v(0.407, 1.117, 0.032), tilt, stripe)
+        s.block(cap.add(flight.v(0.0, -0.559, -0.021)), flight.v(0.406, 0.041, 0.204), stripe)
+    }
+    for k in 0..15 {
+        let x = (k.to_f32() - 7.0) * 0.306
+        let at = roof.add(tilt.rotate_fused(flight.v(x, 0.564, 0.06)))
+        s.oriented(at, flight.v(0.019, 1.815, 0.018), tilt, ZINC)
+    }
+
+    // Reclaimed boarding, tighter and less bleached at the knockboard.
+    s.collider(p.add(flight.v(0.0, 1.074, 1.091)), flight.v(3.9, 0.07, 2.181))
+    for i in 0..21 {
+        let x = (i.to_f32() - 10.0) * 0.181
+        let board = tint(SILVER_WOOD, 0.82 + (x * 37.34).cos() * 0.162)
+        s.block(p.add(flight.v(x, 1.074, 1.091)), flight.v(0.176, 0.053, 2.181), board)
+    }
+    let table = p.add(flight.v(0.0, -0.939, 0.874))
+    s.solid(table.array(), [3.864, 0.668, 0.096], FARM_TIMBER)
+    s.solid(table.sub(flight.Z.scale(0.428)).array(), [3.715, 0.541, 0.813], BLUEBERRY)
+    for x in [-1.746f32, 1.766] {
+        s.block(table.add(flight.v(x, -0.29, -0.441)), flight.v(0.094, 0.075, 0.786), HONEY)
+    }
+    press_sign(mut s, table.add(flight.v(0.0, -0.33, -0.398)))
+    for x in [-1.132f32, 0.84] {
+        s.block(p.add(flight.v(x, 0.872, 1.233)), flight.v(1.376, 0.381, 0.055), FARM_TIMBER)
+        for side in FARM_SIDES {
+            let a = p.add(flight.v(x + 0.539 * side, 1.046, 0.847))
+            let b = p.add(flight.v(x + 0.539 * side, 0.799, 1.232))
+            farm_beam(mut s, a, b, 0.042, BARK)
+        }
+    }
+    press_stock(mut s, p, table)
+    let bin = p.add(flight.v(2.831, -0.745, 0.0))
+    s.group(bin, flight.V {}, 0.226) { mut g => fruit_basket(mut g, bin) }
+}
+
+priv fn press_stock(mut s: Scene, p: flight.V, table: flight.V) {
+    let seed = LeafSeed { state: 0xa6c8 }
+    let rows: [(u64, f32, f32); 5] = [
+        (4, -1.42, 0.894), (7, 0.614, 0.809), (3, 1.211, -0.879),
+        (2, 1.273, -1.064), (1, -0.274, -0.863),
+    ]
+    for (count, start, depth) in rows {
+        for i in 0..count {
+            let x = start + i.to_f32() * 0.132 + seed.range(-0.016, 0.016)
+            let y = depth + seed.range(-0.058, 0.046)
+            let z: f32 = if y > 0.0 { 1.262 } else { 0.922 }
+            press_bottle(mut s, p.add(flight.v(x, y, z)), seed.range(0.903, 1.027))
+        }
+    }
+    let till = table.add(flight.v(0.325, -0.113, 0.121))
+    s.block(till, flight.v(0.322, 0.293, 0.152), SAGE)
+    s.block(till.add(flight.Z.scale(0.085)), flight.v(0.343, 0.307, 0.033), tint(SAGE, 1.264))
+    s.block(till.add(flight.v(-0.026, 0.0, 0.105)), flight.v(0.108, 0.018, 0.008), RUBBER)
+    for offset in [flight.v(-1.27, -0.97, 0.922), flight.v(-0.756, -0.91, 0.922)] {
+        let at = p.add(offset)
+        s.block(at.add(flight.Z.scale(0.061)), flight.v(0.434, 0.351, 0.122), FARM_TIMBER)
+        for i in 0..14 {
+            let x = (i % 4).to_f32() * 0.093 - 0.14
+            let y = (i / 4).to_f32() * 0.087 - 0.122
+            let color = if i % 4 == 0 { HONEY } else { FALU }
+            let apple_at = at.add(flight.v(x, y, seed.range(0.121, 0.159)))
+            s.sphere(apple_at, flight.v(0.091, 0.089, 0.092), tint(color, seed.range(0.96, 1.261)))
+        }
+    }
+}
+
+priv fn press_bottle(mut s: Scene, p: flight.V, scale: f32) {
+    let glass = [0.327f32, 0.222, 0.116, 15.0]
+    let parts: [(f32, f32, f32, [f32; 4]); 5] = [
+        (0.117, 0.091, 0.234, glass), (0.248, 0.043, 0.107, glass),
+        (0.119, 0.096, 0.114, CREAM), (0.084, 0.098, 0.023, BLUEBERRY),
+        (0.299, 0.049, 0.029, OXBLOOD),
+    ]
+    for (z, d, h, color) in parts {
+        s.cylinder(p.add(flight.Z.scale(z * scale)), flight.v(d, d, h).scale(scale), flight.Q {}, color)
+    }
+    s.sphere(p.add(flight.Z.scale(0.228 * scale)), flight.v(0.089, 0.09, 0.063).scale(scale), glass)
+}
+
+priv fn brush_point(p: flight.V, x: f32, i: u64) -> flight.V {
+    let u = ((i / 3).to_f32() - 1.0) * 0.131
+    let z: f32 = match i % 3 { 0 => -0.161, 1 => 0.162, _ => 0.007 }
+    p.add(flight.v(x + u, -0.042, z))
+}
+
+priv fn press_glyph(mut s: Scene, p: flight.V, x: f32, strokes: [(u64, u64)]) {
+    for (a, b) in strokes {
+        farm_beam(mut s, brush_point(p, x, a), brush_point(p, x, b), 0.039, CREAM)
+    }
+}
+
+priv fn press_sign(mut s: Scene, p: flight.V) {
+    s.block(p, flight.v(2.261, 0.066, 0.556), tint(BLUEBERRY, 0.754))
+    press_glyph(mut s, p, -0.731, [(0, 1), (1, 5), (5, 7), (7, 6)])
+    press_glyph(mut s, p, -0.236, [(1, 0), (0, 6), (6, 7)])
+    press_glyph(mut s, p, 0.243, [(7, 1), (1, 2), (2, 8), (8, 6), (6, 0)])
+    press_glyph(mut s, p, 0.71, [(1, 7), (4, 3)])
+    for x in [-1.036f32, 1.034] {
+        for h in [-0.185f32, 0.183] {
+            let at = p.add(flight.v(x, -0.042, h))
+            s.cylinder(at, flight.V.splat(0.031), turn_x(std.f32.HALF_PI), ZINC)
+        }
+    }
+}

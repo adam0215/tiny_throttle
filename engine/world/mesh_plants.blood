@@ -1,0 +1,69 @@
+namespace world
+
+// Append species in scene-packet order. Older packets default to broadleaf.
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum Habit { Broadleaf, Apple, Oak, Birch, Willow, Shrub, Pine, Spruce, Blossom }
+
+pub const HABITS: [Habit; 9] = [.Broadleaf, .Apple, .Oak, .Birch, .Willow, .Shrub, .Pine, .Spruce, .Blossom]
+
+pub fn Habit.id(h: Habit) -> u16 {
+    match h {
+        .Broadleaf => 0, .Apple => 1, .Oak => 2, .Birch => 3, .Willow => 4,
+        .Shrub => 5, .Pine => 6, .Spruce => 7, .Blossom => 8,
+    }
+}
+
+/// Each template keeps an independent sequence. Adjusting the shape of one
+/// shrub cannot change the arrangement of the next row of trees.
+@derive(Copy)
+pub struct LeafSeed { pub state: u32 }
+
+pub fn LeafSeed.range(mut seed: LeafSeed, low: f32, high: f32) -> f32 {
+    seed.state = seed.state.wrapping_mul(1664525).wrapping_add(1013904223)
+    let unit = std.f32.from_bits(0x3f800000 | (seed.state >> 9)) - 1.0
+    low + (high - low) * unit
+}
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum Spread { Shoot, Small, Medium, Large, Stand }
+
+pub fn Spread.for_span(width: f32) -> Spread {
+    if width < 1.02 { return .Shoot }
+    if width < 2.15 { return .Small }
+    if width < 4.25 { return .Medium }
+    if width < 7.1 { return .Large }
+    .Stand
+}
+
+pub fn Spread.radius(s: Spread) -> f32 {
+    match s { .Shoot => 0.63, .Small => 0.57, .Medium | .Large | .Stand => 0.54 }
+}
+
+// Every blade remains down to 22.5 pixels, then the common subset down to
+// 14.06 pixels. The foliage shader finishes fading before each handoff.
+pub const SUBSET: f32 = 1.6
+
+pub fn Spread.ranges(width: f32) -> [f32; 2] {
+    let leaf = (width * 0.058).clamp(0.026, 0.072)
+    let detail = 720.0 * leaf / 22.5
+    let limit = (720.0 * width / 180.0).clamp(detail * SUBSET * 1.23, 16.5)
+    [detail, limit]
+}
+
+// Packet codes remain stable as the drawing order evolves. Coverage-tested
+// leaves follow the opaque shapes for early depth rejection.
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum Shape {
+    Block, Cylinder, Sphere, Hex, Gable, Crown, Bough, Tuft, Reed(bool),
+    Imported(u16, u16), Leaves(Habit), Needles
+}
+
+pub fn Surface.profile_shape(s: Surface) -> Shape {
+    match s.shape {
+        0 => .Block, 1 => .Cylinder, 2 => .Sphere, 3 => .Hex, 4 => .Gable, 5 => .Crown,
+        6 => .Imported(s.model, s.group), 7 => .Leaves(HABITS[s.model.to_u64()]),
+        8 => .Needles, 9 => .Bough, 10 => .Tuft, _ => .Reed(s.model == 1),
+    }
+}
+
+pub const WASH_LINE: flight.V = flight.V { x: 0.0, y: 0.10815, z: 1.46045 }

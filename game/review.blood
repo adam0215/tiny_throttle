@@ -1,0 +1,76 @@
+namespace tiny_throttle
+
+pub fn say(text: str) needs { std.sys.Stdio } fails { workers.Invalid } {
+    std.sys.Stdio.write_out("$text\n") catch { _ => fail workers.Invalid { message: "Cannot write to stdout" } }
+}
+
+priv fn coordinates(p: flight.V) -> str { "[${p.x}, ${p.y}, ${p.z}]" }
+
+priv fn review_time(text: str) -> u64 fails { workers.Invalid } {
+    let t = std.num.parse_f64(text) catch { std.Malformed {} => fail workers.Invalid { message: "Expected non-negative seconds" } }
+    if !(t >= 0.0 && t < 18446744073709.0) { fail workers.Invalid { message: "Expected non-negative seconds" } }
+    // Match review-recording --at when choosing the last pose at this time.
+    (t * 1e6).round_ties_even().to_u64()
+}
+
+priv fn Replay.fit(f: Replay) -> (u64, u64) {
+    let x = f.width.to_f64()
+    let y = f.height.to_f64()
+    let fit = (2560.0 / x).min(1440.0 / y).min(1.0)
+    ((x * fit).round().max(1.0).to_u64(), (y * fit).round().max(1.0).to_u64())
+}
+
+pub fn review(ctx: metal.Context, mut r: metal.Resources, args: [str])
+    needs { metal.Compiler, metal.Metal, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.tasks.Tasks, overlay.Quartz } fails { workers.Invalid, metal.Error } {
+    if args.len() != 3 { fail workers.Invalid { message: "Usage: --review RECORDING_FOLDER SECONDS" } }
+    let us = review_time(args[2])?
+    let (info, row) = workers.read_at(args[1], us)?
+    let f = unpack(info, row)?
+    let place = f.place
+    say("Position ${coordinates(f.pose.position)} m · velocity ${coordinates(f.velocity)} m/s")?
+    say("${place.name()} · ${f.drone.name()} · ${fixed(info.hour, 2)} h")?
+    if info.menu is .Some(m) {
+        let value = if m.value is .Some(v) { " · $v" } else { "" }
+        let preview = if m.preview is .Some(name) { " · $name" } else { "" }
+        say("${m.page} / ${m.item}$value$preview")?
+    }
+    if f.picture is .Loading {
+        fail workers.Invalid { message: "Loading at this timestamp. Select a time before or after the switch." }
+    }
+    let (width, height) = f.fit()
+    let authored = place.scene()?
+    let lighting = render.Options { time: .Some(info.hour), ..reference_options(place)? }
+    let t = Take.at(mut r, ctx, authored, width, height, lighting)?
+    let cmd = metal.Metal.command(ctx.queue)
+    if f.picture is .Flight(view) {
+        say("Eye ${coordinates(view.lens.eye)} · direction ${coordinates(view.lens.forward)}")?
+        if !view.showcase {
+            let subject = authored.subject(t.scene.map.site, view.lens.eye, view.lens.forward)? ?? "No static object"
+            say("Centre estimate · $subject")?
+        }
+        let _ = t.scene.show(t.renderer, mut cmd, t.canvas, t.target, view, info.hour)?
+    } else if f.picture is .Bench(camera) {
+        let bench = render.Workbench.new(mut r, ctx, t.renderer.library, metal.DISPLAY_RGBA, render.Furnishings.load()?)?
+        let focus = render.Focus.new(mut r, ctx, t.canvas)?
+        bench.draw(cmd, t.renderer.p, t.renderer.fleet.craft, t.canvas, focus, camera, t.target)
+    }
+    complete(cmd)?
+    t.snapshot("review-${place.slug()}-$us")?
+}
+
+test "review rejects invalid time and preserves microseconds" {
+    assert review_time("5.00123")? == 5001230
+    assert review_time("1e12")? == 1000000000000000000
+    assert (try review_time("-1")) is .Err(_)
+    assert (try review_time("nan")) is .Err(_)
+    assert (try review_time("18446744073709")) is .Err(_)
+}
+
+test "review renders the same frame selected by --at at a microsecond boundary" {
+    // At 1.000001 s the f64 product is just below 1000001 µs.
+    assert review_time("1.000001")? == 1000001
+    assert review_time("1.0000006")? == 1000001
+    assert review_time("1.0000004")? == 1000000
+    assert review_time("0.0000005")? == 0
+    assert review_time("0.0000015")? == 2
+}

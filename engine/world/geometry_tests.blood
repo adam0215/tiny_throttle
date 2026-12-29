@@ -1,0 +1,170 @@
+namespace world
+
+priv fn verify_range(g: Geometry, mesh: frame.Mesh) {
+    assert mesh.first + mesh.count <= g.indices.len() / 2 && mesh.count % 3 == 0
+    for i in mesh.first..(mesh.first + mesh.count) {
+        let local = std.bytes.load_u16_le(g.indices, i * 2)
+        assert local.to_u64() + mesh.base < g.vertices.len() / 40
+    }
+}
+
+priv fn verify_plan(g: Geometry, scene: Scene) {
+    assert workers.finite(g.vertices)
+    assert g.transforms.len() == g.plan.parts.len() * 64
+    let parts: u64 = 0
+    let clusters: u64 = 0
+    for batch in g.plan.batches {
+        if batch.layer < FOLIAGE && scene.place != .Blueprint { assert scene.place.uses_finish(batch.layer) }
+        assert batch.first == parts && batch.count > 0 && batch.node == clusters
+        assert batch.layer <= CARDS && batch.adaptive_detail == (batch.layer == SPRIGS)
+        assert batch.factor == 0.0 || batch.factor >= 1.0
+        for mesh in batch.levels { verify_range(g, mesh) }
+        verify_range(g, batch.shadow)
+        if batch.layer == FOLIAGE {
+            assert batch.shadow.count == 64 * 3 || batch.shadow.count == 72 * 3
+            assert static_mesh(batch, .Sun).count == batch.shadow.count
+        } else { assert batch.shadow.count == 0 }
+        if camera_only(batch.layer) {
+            assert static_mesh(batch, .Sun).count == 0
+            assert static_mesh(batch, .Probe).count == 0
+            assert static_mesh(batch, .Coarse).count == 0
+        } else {
+            assert static_mesh(batch, .Probe).count == batch.levels[0].count
+            assert static_mesh(batch, .Coarse).count == batch.levels[1].count
+        }
+        let previous: u32 = 0
+        for i in batch.first..(batch.first + batch.count) {
+            let at = i * 64
+            let part = g.plan.parts[i]
+            assert part.payload.to_u64() == i && part.limit_m > 0.0 && part.detail_m >= 0.0
+            assert workers.finite(g.transforms.view_of()[at..(at + 48)])
+            let tag = std.bytes.load_u16_le(g.transforms, at + 54)
+            if batch.layer == CARDS {
+                assert tag >= 450 && tag <= 498 && (tag - 450) % 12 == 0
+                continue
+            }
+            let id = (std.bytes.load_u32_le(g.transforms, at + 56) & SURFACE_ID).to_u64()
+            let face = scene.surfaces[id]
+            assert !face.is_tuft()
+            assert tag.to_f32() == face.paint[3]
+            for k in 0..3 {
+                let rgb = std.bytes.load_u16_le(g.transforms, at + 48 + 2 * k)
+                assert (rgb.to_f32() / 65535.0 - face.paint[k]).abs() < 0.000008
+            }
+            let cell = spatial_key(face.center)
+            assert previous <= cell
+            previous = cell
+        }
+        parts += batch.count
+        clusters += frame.cluster_count(batch.count)
+    }
+    assert g.plan.parts.len() == parts && g.plan.clusters.len() == clusters
+}
+
+// Compare the real, packed draw stream to direct per-part selection.
+// Clustering and the holes left by camera-only levels must preserve every ID.
+priv fn verify_compaction(plan: Plan, view: frame.Frustum, scratch: Scratch, submitted: frame.Visible,
+                          mut expected: [u32]) fails { frame.CapacityExceeded } {
+    let f = view
+    f.cover(plan.panels)
+    let draws: u64 = 0
+    let ids: u64 = 0
+    let plain: [frame.Cluster; 0] = []
+    for batch in plan.batches {
+        f.full_detail = view.full_detail && !batch.adaptive_detail
+        let end = batch.first + batch.count
+        let parts = plan.parts.view_of()[batch.first..end]
+        let counts = f.collect(parts, plain, mut expected, batch.factor)?
+        let offset: u64 = 0
+        for level in 0..3 {
+            let count = counts[level]
+            if count == 0 { continue }
+            if batch.levels[level].count > 0 {
+                let cmd = scratch.commands[draws]
+                assert cmd.layer == batch.layer && cmd.detail == level
+                assert cmd.start == ids && cmd.count == count
+                for i in 0..count { assert scratch.ids[ids + i] == expected[offset + i] }
+                ids += count
+                draws += 1
+            }
+            offset += count
+        }
+    }
+    assert submitted.draws == draws && submitted.instances == ids
+}
+
+priv fn verify_views(p: Place, plan: Plan) fails { frame.CapacityExceeded } {
+    let scratch = plan.scratch()
+    let expected = Vec.filled<u32>(plan.parts.len(), 0)
+    let hidden: u64 = 0
+    for shot in p.gallery() {
+        let f = shot.lens(16.0 / 9.0).frustum()
+        let open = plan.visible(f, false, mut scratch)?
+        let drawn = plan.visible(f, true, mut scratch)?
+        assert drawn.instances <= open.instances && open.instances <= plan.parts.len()
+        assert drawn.triangles <= open.triangles
+        // The splash camera looks down at the stream. Its water and ground
+        // are separate draws, outside the static instance stream.
+        if p == .Appelbacken && shot.name == "splash" { assert open.instances == 0 }
+        else { assert drawn.triangles > 0 }
+        hidden += open.instances - drawn.instances
+        let instances: u64 = 0
+        let triangles: u64 = 0
+        for i in 0..drawn.draws {
+            let call = scratch.commands[i]
+            assert call.start == instances && call.count > 0 && call.mesh.count > 0
+            instances += call.count
+            triangles += call.count * (call.mesh.count / 3)
+        }
+        assert instances == drawn.instances && triangles == drawn.triangles
+        verify_compaction(plan, f, scratch, drawn, mut expected)?
+    }
+    if p != .Blueprint { assert hidden > 0 }
+}
+
+test "mesh migration preserves every index stream across all five sites and gallery views" {
+    provide { std.sys.Host } {
+        // Derived once from the previous engine's unit-profile archive.
+        // Authored scenes remain editable. No captured vertex data is needed.
+        let vertices: [u64; 5] = [336, 437134, 1004496, 480733, 469536]
+        let indices: [u64; 5] = [924, 1165206, 2813268, 1279914, 1333275]
+        let checksums: [u32; 5] = [1644931085, 2570651177, 914570518, 1067307735, 3805084926]
+        let panels: [u64; 5] = [21, 427, 174, 226, 70]
+        let batches: [u64; 5] = [15, 221, 138, 273, 200]
+        let instances: [u64; 5] = [5148, 21268, 53128, 25197, 3581]
+        for p in PLACES {
+            let scene = p.scene()?
+            let g = scene.geometry(scene.site()?)?
+            let id = p.id()
+            assert g.vertices.len() == vertices[id] * 40 && g.indices.len() == indices[id] * 2
+            assert std.hash.crc32(g.indices.view_of()) == checksums[id]
+            assert g.plan.panels.len() == panels[id] && g.plan.batches.len() == batches[id]
+            assert g.plan.parts.len() == instances[id]
+            verify_plan(g, scene)
+            verify_views(p, g.plan)?
+        }
+    }
+}
+
+test "mesh launch culls offscreen parts and retains both detail levels over a full turn" {
+    provide { std.sys.Host } {
+        let scene = Place.Blueprint.scene()?
+        let g = scene.geometry(Site { place: .Blueprint })?
+        let scratch = g.plan.scratch()
+        let expected = Vec.filled<u32>(g.plan.parts.len(), 0)
+        let eye = flight.Z.scale(1.5)
+        for i in 0..8 {
+            let turn = flight.Q.axis(flight.Z, i.to_f32() * (std.f32.PI / 4.0))
+            let f = Lens.look(eye, turn.rotate(flight.X), flight.Z, 1.35, 16.0 / 9.0).frustum()
+            let visible = g.plan.visible(f, true, mut scratch)?
+            verify_compaction(g.plan, f, scratch, visible, mut expected)?
+            assert visible.instances < g.plan.parts.len()
+            let near: u64 = 0
+            for k in 0..visible.draws {
+                let command = scratch.commands[k]
+                if command.detail == 0 { near += command.count }
+            }
+            assert near > 0 && near < visible.instances
+        }
+    }
+}

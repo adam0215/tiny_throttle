@@ -1,0 +1,77 @@
+namespace world
+
+test "catalogue packs keep every FMP frame and third profile within bounds" {
+    provide { std.sys.Host } {
+        let near: u64 = 0
+        let mid: u64 = 0
+        let distant: u64 = 0
+        let data = workers.asset("art/scans/distance.bin")?
+        let seen = Set.new<str>()
+        for i in 0..MODELS {
+            let (name, size) = model_preset(i)
+            assert seen.insert(move name)
+            let pack = model_pack(i.to_u16())?
+            assert pack.size == size
+            let reduced = horizon(pack, i, data)?
+            assert reduced.len() == pack.parts.len()
+            for j in 0..pack.parts.len() {
+                let part = pack.parts[j]
+                assert model_group(i.to_u16(), j.to_u16())
+                near += part.near.triangles.len()
+                mid += part.far.triangles.len()
+                if reduced[j] is .Some(extra) {
+                    assert extra.triangles.len() * 5 < part.far.triangles.len() * 4
+                    for v in extra.vertices {
+                        for k in 0..3 {
+                            assert (v.point[k] - part.center[k]).abs() < 0.5001 * part.size[k]
+                        }
+                    }
+                    distant += extra.triangles.len()
+                } else { distant += part.far.triangles.len() }
+            }
+            assert !model_group(i.to_u16(), pack.parts.len().to_u16())
+        }
+        assert MODELS == (MeshCatalog {}).slots.len() && BALE_ID == 75
+        assert near > mid && distant * 4 < mid * 3
+    }
+}
+
+test "catalogue placements share trim and all proxies between finish variants" {
+    provide { std.sys.Host } {
+        let palette = Scene { place: .Blueprint }
+        let replacement: [f32; 4] = [0.71, 0.226, 0.074, 19.0]
+        let origin = flight.v(54.0, 3.0, 7.0)
+        let rotation = flight.Q.axis(flight.Z, -0.312)
+        for id in 0..MODELS {
+            let (_, extent) = model_preset(id)
+            let before = palette.surfaces.len()
+            let supports = palette.fixtures.len()
+            let size = flight.V.from_array(extent)
+            palette.place_model(id, origin, size, rotation)?
+            let count = palette.surfaces.len() - before
+            let n = palette.fixtures.len() - supports
+            assert count > 0
+            palette.variant(id, origin, size, rotation, .Some(replacement))?
+            assert palette.surfaces.len() == before + 2 * count
+            assert palette.fixtures.len() == supports + 2 * n
+            for i in 0..count {
+                let a = palette.surfaces[before + i]
+                let b = palette.surfaces[before + count + i]
+                assert a.center == b.center && a.rotation == b.rotation && a.size == b.size
+                assert a.imported() == b.imported()
+                assert b.paint == (if i == 0 { replacement } else { a.paint })
+            }
+            for i in 0..n {
+                let a = palette.fixtures[supports + i]
+                let b = palette.fixtures[supports + n + i]
+                assert a.origin == b.origin && a.half == b.half && a.inverse == b.inverse && a.round == b.round
+            }
+        }
+        assert palette.placements.len() == MODELS
+        let prev = palette.surfaces.len()
+        palette.forget_placements()
+        assert palette.placements.is_empty() && palette.surfaces.len() == prev
+        assert (try palette.place_model(0, origin, flight.V {}, rotation)) is .Err(_)
+        assert palette.surfaces.len() == prev
+    }
+}

@@ -1,0 +1,260 @@
+namespace world
+
+pub const RUNUP_LIFT: f32 = 0.18
+pub const RUNUP_ROWS: u64 = 14
+pub const RUNUP_REACH: f32 = 9.5
+pub const RUNUP_BANK_GAUGE: f32 = 0.34
+pub const RUNUP_POST_GAUGE: f32 = 0.081
+pub const RUNUP_DELAY: f32 = 0.081
+pub const RUNUP_INDICES: u64 = (RUNUP_ROWS - 1) * 6
+priv const RUNUP_TILE: f32 = 3.0
+
+/// Each span carries two directions for a rising wave, out onto the water
+/// and up the actual bank. A plumb post has no horizontal climb.
+@derive(Copy)
+priv struct WetStation {
+    point: flight.V
+    normal: flight.V
+    climb: flight.V
+    radius: f32
+    strength: f32
+}
+
+@derive(Copy)
+priv struct WetSpan { a: WetStation, b: WetStation }
+
+/// Always approach an edge from the wet side. Neighbouring triangles
+/// then share bit-identical end points on the heightfield diagonal.
+priv fn cut_bank(a: flight.V, b: flight.V, c: flight.V) -> Option<(flight.V, flight.V)> {
+    let first: Option<flight.V> = .None
+    for (p, q) in [(a, b), (b, c), (c, a)] {
+        let (wet, dry) = if p.z < q.z { (p, q) } else { (q, p) }
+        if wet.z >= 0.0 || dry.z < 0.0 { continue }
+        let edge = if dry.z == 0.0 { horizontal(dry) } else {
+            horizontal(mix_vector(wet, dry, -wet.z / (dry.z - wet.z)))
+        }
+        if first is .Some(start) {
+            if start == edge { return .None }
+            return .Some((start, edge))
+        }
+        first = .Some(edge)
+    }
+    .None
+}
+
+priv fn bank_station(field: flight.Field, point: flight.V) -> WetStation {
+    let dx = flight.X.scale(0.115)
+    let dy = flight.Y.scale(0.115)
+    let x = field.sample(point.sub(dx)).height - field.sample(point.add(dx)).height
+    let y = field.sample(point.sub(dy)).height - field.sample(point.add(dy)).height
+    let down = flat(x, y).div(0.23)
+    let normal = down.unit()
+    let grade = down.length()
+    WetStation {
+        point, normal, climb: normal.neg().div(grade.max(0.52))
+        radius: 0.0, strength: ((grade - 0.17) / 0.48).clamp(0.0, 1.0)
+    }
+}
+
+priv fn water_spans(mut spans: Vec<WetSpan>, length: f32, pitch: f32, at: f32 -> WetStation) {
+    let steps = (length / pitch).ceil().to_u64()
+    let a = at(0.0)
+    for i in 1..=steps {
+        let b = at(i.to_f32() / steps.to_f32())
+        if a.strength + b.strength > 0.0 { spans.push(WetSpan { a, b }) }
+        a = b
+    }
+}
+
+priv fn rock_spans(mut spans: Vec<WetSpan>, terrain: flight.Field, level: f32) {
+    let pitch = terrain.pitch
+    let half = (terrain.width / 2).to_f32()
+    for y in 0..(terrain.width - 1) {
+        for x in 0..(terrain.width - 1) {
+            let at = y * terrain.width + x
+            let a = terrain.heights[at]
+            let b = terrain.heights[at + 1]
+            let c = terrain.heights[at + terrain.width]
+            let d = terrain.heights[at + terrain.width + 1]
+            if a.min(b).min(c).min(d) >= level || a.max(b).max(c).max(d) < level { continue }
+            let x0 = (x.to_f32() - half) * pitch
+            let y0 = (y.to_f32() - half) * pitch
+            let x1 = ((x + 1).to_f32() - half) * pitch
+            let y1 = ((y + 1).to_f32() - half) * pitch
+            let low = flight.v(x0, y0, a - level)
+            let high = flight.v(x1, y1, d - level)
+            let cuts = [
+                cut_bank(low, flight.v(x1, y0, b - level), high),
+                cut_bank(low, high, flight.v(x0, y1, c - level)),
+            ]
+            for cut in cuts {
+                let .Some((start, end)) = cut else { continue }
+                water_spans(mut spans, start.sub(end).length(), 0.013) { u =>
+                    bank_station(terrain, mix_vector(start, end, u))
+                }
+            }
+        }
+    }
+}
+
+priv fn wall_station(
+    f: flight.Fixture, field: flight.Field, level: f32, axis: flight.V, q: flight.V, n: flight.V,
+) -> WetStation {
+    let rotation = f.inverse.inverse()
+    let face = f.origin.add(rotation.rotate_fused(q))
+    let h = (level - face.z) / axis.z
+    let point = horizontal(face.add(axis.scale(h)))
+    let normal = horizontal(rotation.rotate_fused(n)).unit()
+    let wet = h.abs() < f.half.z && field.sample(point).height < level + 0.01
+    WetStation {
+        point, normal, climb: horizontal(axis).div(axis.z)
+        radius: if f.round { f.half.x } else { -1.0 }
+        strength: if wet { 1.0 } else { 0.0 }
+    }
+}
+
+priv fn wall_spans(mut spans: Vec<WetSpan>, f: flight.Fixture, terrain: flight.Field, level: f32) {
+    if f.mooring.is_some() || f.bounds.low.z > level - 0.04 || f.bounds.high.z < level + 0.09 { return }
+    let half = f.half
+    let axis = f.inverse.inverse().rotate_fused(flight.Z)
+    if axis.z.abs() < 0.7 || half.x.min(half.y) < 0.018 { return }
+    if f.round {
+        water_spans(mut spans, half.x * std.f32.TAU, (half.x * 0.066).min(0.0105)) { u =>
+            let (sin, cos) = (std.f32.TAU * u.fract()).sin_cos()
+            let n = flat(cos, sin)
+            wall_station(f, terrain, level, axis, n.scale(half.x), n)
+        }
+        return
+    }
+
+    for n in [flight.X, flight.Y, flight.X.neg(), flight.Y.neg()] {
+        let perp = flat(-n.y, n.x)
+        let side = perp.mul(half)
+        let center = n.mul(half)
+        water_spans(mut spans, 2.0 * side.length(), 0.015) { u =>
+            wall_station(f, terrain, level, axis, center.add(side.scale(2.0 * u - 1.0)), n)
+        }
+        // A square corner fans the returning front into the remaining
+        // quadrant. Two straight edges alone would leave a dry gap.
+        water_spans(mut spans, 0.5 * std.f32.PI, 0.14) { u =>
+            wall_station(f, terrain, level, axis, center.add(side), mix_vector(n, perp, u).unit())
+        }
+    }
+}
+
+@derive(Copy, Eq, Ord)
+priv struct ShoreTile { x: i32, y: i32 }
+
+priv fn wet_tile(span: WetSpan) -> ShoreTile {
+    let at = span.a.point.div(RUNUP_TILE)
+    ShoreTile { x: at.x.floor().to_i32(), y: at.y.floor().to_i32() }
+}
+
+@derive(Copy)
+priv struct CoastPatch {
+    center: flight.V
+    bounds: frame.Bounds
+    first: u64
+    last: u64
+    source: u64
+    end: u64
+}
+
+pub struct Coast {
+    pub spans: Vec<u8> = []
+    pub indices: Vec<u8> = []
+    patches: Vec<CoastPatch> = []
+    sources: Vec<WetStation> = []
+    level: f32 = 0.0
+}
+
+priv fn pack_station(mut bytes: Vec<u8>, s: WetStation) {
+    for v in [s.point.x, s.point.y, s.normal.x, s.normal.y, s.climb.x, s.climb.y, s.radius, s.strength] {
+        bytes.push_u32_le(v.to_bits())
+    }
+}
+
+pub fn Coast.new(site: Site) -> Coast {
+    if !site.place.sea() || site.heights.len() != SAMPLES { return Coast {} }
+    let field = flight.Field { heights: site.heights.view_of(), width: GRID, pitch: site.place.pitch() }
+    let level = site.place.level()
+    let spans: Vec<WetSpan> = []
+    rock_spans(mut spans, field, level)
+    for f in site.parts { wall_spans(mut spans, f, field, level) }
+    if spans.is_empty() { return Coast {} }
+    spans.sort_by_key() { span => wet_tile(span) }
+
+    let coast = Coast { level, spans: Vec.with_capacity(64 * spans.len()), indices: Vec.with_capacity(2 * RUNUP_INDICES) }
+    let first = 0u64
+    while first < spans.len() {
+        let tile = wet_tile(spans[first])
+        let center = flat(tile.x.to_f32() + 0.5, tile.y.to_f32() + 0.5).scale(RUNUP_TILE)
+        let extent = RUNUP_TILE * 0.5 + 1.25
+        let lo = flight.v(center.x - extent, center.y - extent, level - WATER_EXCURSION)
+        let hi = flight.v(center.x + extent, center.y + extent, level + WATER_EXCURSION + RUNUP_LIFT)
+        let .Some(bounds) = frame.Bounds.new(lo.array(), hi.array()) else { assert false; return Coast {} }
+        let source = coast.sources.len()
+        let last = first
+        while last < spans.len() && wet_tile(spans[last]) == tile {
+            let span = spans[last]
+            pack_station(mut coast.spans, span.a)
+            pack_station(mut coast.spans, span.b)
+            if (last - first) % 3 == 0 && span.a.strength > 0.52 && span.a.point != span.b.point {
+                coast.sources.push(span.a)
+            }
+            last += 1
+        }
+        coast.patches.push(CoastPatch { center, bounds, first, last, source, end: coast.sources.len() })
+        first = last
+    }
+    for i in 0..(RUNUP_ROWS - 1) {
+        let v = 2 * i
+        pack_triangle(mut coast.indices, v, v + 1, v + 2)
+        pack_triangle(mut coast.indices, v + 2, v + 1, v + 3)
+    }
+    move coast
+}
+
+pub fn Coast.uploaded(mut coast: Coast) {
+    coast.spans = []
+    coast.indices = []
+}
+
+/// Tiles are sorted by (x, y). The x component alone excludes both
+/// ends of the list before we load bounds and test the camera planes.
+priv fn shore_strip(patches: [CoastPatch], x: f32, range: f32) -> (u64, u64) {
+    let radius = range + RUNUP_TILE
+    let start = std.slice.partition_point(patches) { p => x - p.center.x > radius }
+    let end = std.slice.partition_point(patches) { p => x - p.center.x >= -radius }
+    (start, end)
+}
+
+priv fn sees_shore(p: CoastPatch, eye: flight.V, z: f32, range: f32, camera: frame.Frustum) -> bool {
+    let delta = flight.v(eye.x - p.center.x, eye.y - p.center.y, z)
+    let radius = range + RUNUP_TILE
+    delta.norm2() <= radius * radius && camera.intersects(p.bounds)
+}
+
+pub fn Coast.visible(coast: Coast, lens: Lens, emit: (u64, u64) -> () fails E) fails E {
+    coast.visible_in(lens.eye, lens.frustum(), emit)?
+}
+
+/// Use the same covered frustum as the sea lattice. A hidden patch
+/// breaks the run, so merging its neighbours cannot restore it.
+pub fn Coast.visible_in(coast: Coast, eye: flight.V, camera: frame.Frustum,
+                        emit: (u64, u64) -> () fails E) fails E {
+    let z = eye.z - coast.level
+    if z.abs() > RUNUP_REACH { return }
+    let first = 0u64
+    let last = 0u64
+    let (a, b) = shore_strip(coast.patches, eye.x, RUNUP_REACH)
+    for patch in coast.patches.view_of()[a..b] {
+        if !sees_shore(patch, eye, z, RUNUP_REACH, camera) { continue }
+        if patch.first != last {
+            if last > first { emit(first, last - first)? }
+            first = patch.first
+        }
+        last = patch.last
+    }
+    if last > first { emit(first, last - first)? }
+}

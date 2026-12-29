@@ -1,0 +1,156 @@
+namespace lighting
+
+priv fn manual(scene: world.Scene, sun: flight.V, q: Quality, cache: workers.Cache)
+    -> Bake needs { std.sys.Fs, std.tasks.Tasks } fails { workers.Invalid } {
+    bake_scene(scene, flight.Field {}, sun, q, false, cache)?
+}
+
+priv fn equal_fields(a: Bake, b: Bake) -> bool {
+    a.direction == b.direction && a.irradiance == b.irradiance && a.floor == b.floor
+        && a.charts == b.charts && a.bricks == b.bricks && a.addresses == b.addresses
+        && a.footprints == b.footprints && a.shadow_interest == b.shadow_interest
+        && a.reflections.auto == b.reflections.auto && a.report.bytes == b.report.bytes
+}
+
+test "a light field stays usable when a file prevents creating the cache directory" {
+    provide { std.sys.MemFs(), std.tasks.PoolTasks } {
+        std.sys.Fs.write("/occupied", std.bytes.of_str("keep"))?
+        let cache = workers.Cache { root: "/occupied/lighting" }
+        let s = stages(.Blueprint, .Quick, false, cache)
+        let field = prefetch(s, 1, 23, 4)
+        let data = materialize(mut s, move field) { _ => std.bytes.of_str("bake") }
+        assert data == std.bytes.of_str("bake")
+        assert s.report.stages == 1 && s.report.hits == 0 && s.report.write_failures == 1
+        assert std.sys.Fs.read("/occupied")? == std.bytes.of_str("keep")
+    }
+}
+
+test "sun changes reuse visibility, floor contacts and face occlusion" {
+    provide { std.sys.Host } {
+        let scene = world.Place.Blueprint.scene()?
+        provide { std.sys.MemFs(), std.tasks.PoolTasks } {
+            let cache = workers.Cache { root: "/bake" }
+            let first = manual(scene, flight.X, .Quick, cache)?
+            let same = manual(scene, flight.X, .Quick, cache)?
+            let changed = manual(scene, flight.X.neg(), .Quick, cache)?
+            assert first.report.stages == 7 && first.report.hits == 0
+            assert same.report.stages == 5 && same.report.hits == 5
+            assert changed.report.stages == 7 && changed.report.hits == 3
+            assert equal_fields(first, same)
+            assert first.direction == changed.direction && first.irradiance != changed.irradiance
+            assert first.floor != changed.floor && first.charts != changed.charts
+        }
+    }
+}
+
+test "a local edit invalidates one visibility tile and preserves the road page" {
+    provide { std.sys.MemFs(), std.tasks.PoolTasks } {
+        let cache = workers.Cache { root: "/yard" }
+        let scene = world.Scene { place: .Varvet }
+        scene.surfaces.push(fixture(flight.v(26.0, 26.0, 2.0), flight.v(0.6, 2.0, 4.0), 0, 1.0))
+        let first = manual(scene, flight.Z, .Quick, cache)?.report
+        scene.surfaces.push(fixture(flight.v(28.0, 29.0, 2.0), flight.V.splat(1.0), 0, 1.0))
+        let changed = manual(scene, flight.Z, .Quick, cache)?
+        let cold = manual(scene, flight.Z, .Quick, workers.Cache { root: "" })?
+        let same = manual(scene, flight.Z, .Quick, cache)?.report
+        assert first.stages == 72 && changed.report.hits == 64
+        assert same.hits == same.stages && equal_fields(changed, cold)
+    }
+}
+
+test "clock, manual and quality slots stay separate from the material and water caches" {
+    let cache = workers.Cache { root: "" }
+    for p in world.PLACES {
+        let first = p.id() * 1000
+        assert stages(p, .Quick, false, cache).base == first
+        assert stages(p, .Final, false, cache).base == first + 100
+        assert stages(p, .Quick, true, cache).base == first + 200
+        assert stages(p, .Final, true, cache).base == first + 300
+    }
+}
+
+test "clock mode isolates electric light from daytime transport" {
+    provide { std.sys.MemFs(), std.tasks.PoolTasks } {
+        let cache = workers.Cache { root: "/clock" }
+        let scene = world.Scene { place: .Blueprint }
+        let site = world.Site { place: scene.place }
+        let day = scene.place.lighting()
+        scene.surfaces.push(fixture(flight.v(0.0, 0.0, 3.0), flight.V.splat(0.15), 0, 2.0))
+        let original = generate(scene, site, day, .Quick, true, cache)?
+        scene.surfaces[0].paint[0] = 0.07
+        let dimmed = generate(scene, site, day, .Quick, true, cache)?
+        assert dimmed.report.hits + 1 == dimmed.report.stages
+        let warm = generate(scene, site, day, .Quick, true, cache)?
+        assert warm.report.hits == warm.report.stages && equal_fields(dimmed, warm)
+        assert original.direction == dimmed.direction && original.irradiance == dimmed.irradiance
+        assert original.bricks != dimmed.bricks
+        let manual = generate(scene, site, day, .Quick, false, cache)?
+        assert !manual.report.clock && dimmed.report.clock && warm.report.clock
+        assert manual.report.hits == 0 && manual.irradiance != dimmed.irradiance
+    }
+}
+
+test "offline quick and final bakes independently verify fixed azimuth and elevation" {
+    provide { std.sys.MemFs(), std.tasks.PoolTasks } {
+        let scene = world.Scene { place: .Blueprint }
+        scene.surfaces.push(fixture(flight.v(2.0, 0.0, 2.0), flight.v(0.5, 5.0, 4.0), 0, 18.0))
+        scene.surfaces.push(fixture(flight.v(0.0, 0.0, 2.4), flight.V.splat(0.19), 0, 2.0))
+        let site = world.Site { place: scene.place }
+        let day = world.Day { azimuth: 32.0, elevation: 16.0, ..scene.place.lighting() }
+        let cache = workers.Cache { root: "/fixed" }
+        let probes: u64 = 0
+        for quality in [Quality.Quick, Quality.Final] {
+            // The renderer bakes inside its scene preparation task. Exercise
+            // that nested scheduler path before verifying the disk lookup.
+            scope {
+                let task = fork { try generate(scene, site, day, quality, false, cache) }
+                let generated = std.tasks.Task.join_ok(move task)
+                let cold = generated?
+                let hot = generate(scene, site, day, quality, false, cache)?
+                assert cold.report.hits == 0 && cold.report.write_failures == 0
+                assert hot.report.hits == hot.report.stages && hot.report.write_failures == 0
+                assert cold.report.quality == quality && equal_fields(cold, hot)
+                assert cold.report.probes > probes
+                probes = cold.report.probes
+            }
+        }
+        let quick = generate(scene, site, day, .Quick, false, cache)?.report
+        assert quick.hits == quick.stages
+    }
+}
+
+test "lamp cache follows occluders and emitters independently of diffuse paint" {
+    provide { std.sys.MemFs(), std.tasks.PoolTasks } {
+        let wall = fixture(flight.v(0.0, 1.0, 3.0), flight.v(0.17, 5.0, 6.0), 0, 18.0)
+        let lamp = fixture(flight.v(0.5, 1.0, 2.0), flight.V.splat(0.13), 0, 2.0)
+        let state = stages(.Blueprint, .Quick, true, workers.Cache { root: "/electric" })
+        let volume = Volume.at(.Blueprint)
+        let a = lamp_field(volume, as_solids([(0, wall), (1, lamp)]), mut state)
+        wall.paint[1] = 0.19
+        let b = lamp_field(volume, as_solids([(0, wall), (1, lamp)]), mut state)
+        assert a == b && state.report.hits == 1
+        wall.center.y += 7.0
+        let c = lamp_field(volume, as_solids([(0, wall), (1, lamp)]), mut state)
+        assert c != a && state.report.hits == 1
+        lamp.paint[0] = 0.18
+        let d = lamp_field(volume, as_solids([(0, wall), (1, lamp)]), mut state)
+        assert d != c && state.report.hits == 1 && state.report.stages == 4
+    }
+}
+
+test "a damaged cached atlas reuses the other fields and its own face occlusion" {
+    provide { std.sys.Host } {
+        let scene = world.Place.Blueprint.scene()?
+        provide { std.sys.MemFs(), std.tasks.PoolTasks } {
+            let cache = workers.Cache { root: "/partial" }
+            let reference = manual(scene, flight.Z, .Quick, cache)?
+            std.sys.Fs.write("/partial/stage-7.bin", [0u8, 1, 2])?
+            let repaired = manual(scene, flight.Z, .Quick, cache)?
+            let restored = manual(scene, flight.Z, .Quick, cache)?
+
+            assert repaired.report.stages == 6 && repaired.report.hits == 5
+            assert restored.report.stages == 5 && restored.report.hits == 5
+            assert equal_fields(reference, repaired) && equal_fields(reference, restored)
+        }
+    }
+}

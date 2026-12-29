@@ -1,0 +1,102 @@
+namespace lighting
+
+/// An opaque panel may sit between probes, with neither probe inside it.
+/// Reject a transport link only where it crosses the panel's mid-plane.
+@derive(Copy)
+priv struct Partition {
+    center: flight.V
+    normal: flight.V
+    u: flight.V
+    v: flight.V
+    width: f32
+    height: f32
+}
+
+priv struct Partitions {
+    index: Bins
+    faces: Vec<Partition> = []
+    volume: Volume
+}
+
+priv fn partition(s: Solid) -> Option<Partition> {
+    if s.lamp || s.opacity < 0.7 || s.radius < 0.8 { return .None }
+    let h = s.half
+    let (n, u, v, width, height) = if h.x <= smallest(h) {
+        (flight.X, flight.Y, flight.Z, h.y, h.z)
+    } else if h.y <= smallest(h) {
+        (flight.Y, flight.X, flight.Z, h.x, h.z)
+    } else {
+        (flight.Z, flight.X, flight.Y, h.x, h.y)
+    }
+    if smallest(h) > 0.55 * width.min(height) { return .None }
+    .Some(Partition {
+        center: s.center, normal: s.rotation.rotate_fused(n)
+        u: s.rotation.rotate_fused(u), v: s.rotation.rotate_fused(v), width, height
+    })
+}
+
+priv fn partitions(volume: Volume, solids: [Solid]) -> Partitions {
+    let walls = Partitions { index: bins(volume), volume }
+    for s in solids {
+        let .Some(face) = partition(s) else { continue }
+        let i = walls.faces.len()
+        visit(volume, offset(s.lo, -4.0), offset(s.hi, 4.0)) { cell => add_to(mut walls.index, cell, i) }
+        walls.faces.push(face)
+    }
+    walls
+}
+
+priv fn separates(face: Partition, a: flight.V, b: flight.V) -> bool {
+    let start = a.sub(face.center)
+    let da = start.dot(face.normal)
+    let db = b.sub(face.center).dot(face.normal)
+    if da * db >= 0.0 { return false }
+    let cut = start.add(b.sub(a).scale(da / (da - db)))
+    cut.dot(face.u).abs() < face.width && cut.dot(face.v).abs() < face.height
+}
+
+priv fn blocked_at(walls: Partitions, a: flight.V, b: flight.V, midpoint: flight.V) -> bool {
+    let cell = index_at(walls.volume, midpoint)
+    let row = walls.index.map[cell].to_u64()
+    if row == 0 { return false }
+    for i in walls.index.rows[row - 1].items {
+        if separates(walls.faces[i], a, b) { return true }
+    }
+    false
+}
+
+priv fn blocked(walls: Partitions, a: flight.V, b: flight.V) -> bool {
+    blocked_at(walls, a, b, a.add(b).scale(0.5))
+}
+
+/// Four midpoints cover a 32 m beam. Use the original endpoints even for
+/// panels that lie exactly on the boundary of two segments.
+priv fn beam_blocked(walls: Partitions, a: flight.V, b: flight.V) -> bool {
+    for t in [0.125f32, 0.375, 0.625, 0.875] {
+        if blocked_at(walls, a, b, a.scale(1.0 - t).add(b.scale(t))) { return true }
+    }
+    false
+}
+
+test "rotated partitions admit light around their edges and through glass" {
+    let q = flight.Q.axis(flight.Z, 0.61)
+    let center = flight.v(34.0, -4.0, 4.0)
+    let solids: Vec<Solid> = []
+    for (height, tag) in [(0.0f32, 18.0f32), (6.0, 15.0)] {
+        let surface = world.Surface {
+            center: center.add(flight.Z.scale(height)), size: flight.v(0.12, 6.0, 5.0)
+            rotation: q, paint: [1.0, 1.0, 1.0, tag], shape: 0, model: 0, group: 0
+        }
+        let .Some(s) = as_solid(surface) else { assert false; return }
+        solids.push(s)
+    }
+    let walls = partitions(Volume.at(.Varvet), solids)
+    let x = q.rotate(flight.X)
+    for (y, z, dark) in [(2.98f32, 2.4f32, true), (3.02, 0.0, false), (0.0, 6.0, false)] {
+        let p = center.add(q.rotate(flight.v(0.0, y, z)))
+        assert blocked(walls, p.sub(x), p.add(x)) == dark
+        let beam = x.scale(15.999)
+        assert beam_blocked(walls, p.sub(beam), p.add(beam)) == dark
+    }
+    assert !blocked(walls, center.add(x), center.add(x.scale(2.0)))
+}

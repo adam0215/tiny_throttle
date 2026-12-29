@@ -1,0 +1,50 @@
+namespace tiny_throttle
+
+priv layer FullVoiceDisk: std.sys.Fs needs { std.sys.Fs } {
+    fn write_all(fd: std.os.Fd, bytes: [u8]) fails { std.sys.IoError } {
+        // Fail during a JSON row, after the Ogg stream has been finalized.
+        if bytes.len() > 7 && bytes[0] == 123 {
+            std.sys.Fs.write_all(fd, bytes[0..7])?
+            fail std.sys.IoError { kind: .Other { code: 28 }, path: "voice.jsonl" }
+        }
+        std.sys.Fs.write_all(fd, bytes)?
+    }
+    ..
+}
+
+test "an interrupted voice index replacement preserves the previous recording" {
+    provide { std.sys.MemFs(), mac.Opus } {
+        simulated_note(".")?
+        let before = std.sys.Fs.read("voice.jsonl")?
+        let q = std.sync.Channel.new<MicBlock>(1)
+        defer std.sync.Channel.release(move q)
+        assert q.try_send(MicBlock { us: 500000, count: 480 }) is .Ok(_)
+        q.close()
+        provide { FullVoiceDisk } {
+            assert (try write_voice(q, ".")) is .Err(_)
+        }
+        assert std.sys.Fs.read("voice.jsonl")? == before
+    }
+}
+
+test "a retry after a partial voice index write keeps both complete takes readable" {
+    provide { std.sys.MemFs(), mac.Opus } {
+        simulated_note(".")?
+        let first = std.sys.Fs.read_text("voice.jsonl")?
+        let data = std.sys.Fs.read("voice-44100.opus")?
+        // Simulate running out of space partway through an older index append.
+        let broken = first.clone()
+        broken.push(r#"{"file":"#)
+        std.sys.write_text("voice.jsonl", broken)?
+        let q = std.sync.Channel.new<MicBlock>(1)
+        defer std.sync.Channel.release(move q)
+        assert q.try_send(MicBlock { us: 700000, count: 480 }) is .Ok(_)
+        q.close()
+        write_voice(q, ".")?
+        let text = std.sys.Fs.read_text("voice.jsonl")?
+        assert text.starts_with(first) && text.ends_with("\n")
+        let second = std.json.decode<Segment>(text[first.len()..])?
+        assert second.us == 700000 && second.samples == 480
+        assert std.sys.Fs.read("voice-44100.opus")? == data
+    }
+}

@@ -1,0 +1,97 @@
+namespace world
+
+priv fn farm_size(actual: flight.V, expected: flight.V) -> bool {
+    let v = actual.sub(expected).abs()
+    v.x <= 0.0001 && v.y <= 0.0001 && v.z <= 0.0001
+}
+
+test "farmstead baler follows the slope and stays out of the drive" {
+    provide { std.sys.Host } {
+        let scene = Scene { place: .Appelbacken }
+        farm_meadow(mut scene)?
+        let size = flight.v(1.45, 1.45, 1.31)
+        let contacts: Vec<flight.Fixture> = []
+        for f in scene.fixtures {
+            if f.round && farm_size(f.half.scale(2.0), size) { contacts.push(f) }
+        }
+        let count: u64 = 0
+        for part in scene.surfaces {
+            if part.paint[3] != STRAW[3] || !farm_size(part.size, size) { continue }
+            assert count < contacts.len()
+            let bale = contacts[count]
+            assert farm_size(part.center, bale.origin)
+            assert part.rotation.dot(bale.inverse.inverse()).abs() > 0.99999
+            let axis = part.rotation.rotate_fused(flight.Z).scale(part.size.z * 0.5)
+            assert dirt(part.center.x, part.center.y) < 0.22
+            for end in [part.center.sub(axis), part.center.add(axis)] {
+                let gap = end.z - farm_earth(end.x, end.y).z - part.size.x * 0.5
+                assert gap < 0.031
+            }
+            count += 1
+        }
+        assert count == contacts.len() && count > 37
+    }
+}
+
+priv fn headland_sample(y: f32) -> [f32; 4] {
+    let grass = swatch(0.43, 0.51, 0.24, 0.928)
+    let (ground, _) = cut_field(-3.0, y, stream(y), grass, 0.0, 0.0)
+    std.simd.f32x4.to_array(ground)
+}
+
+test "farmstead headland turns across swaths and leaves the cart track clear" {
+    let head = headland_sample(-48.0)
+    let stubble = headland_sample(-58.0)
+    let edge = headland_sample(-44.0)
+    assert head[0] > 0.6 && stubble[0] > 0.6
+    assert edge[0] < 0.47 && edge[3] > 0.72
+    assert (head[3] - stubble[3]).abs() > 0.065
+    let x = -31.0 + 4.9 * (-58.0f32 * 0.069).sin() + 0.934
+    assert Place.Appelbacken.biome(x, -58.0)[3] < 0.1
+}
+
+priv fn hawthorn_support(scene: Scene, p: flight.V) -> bool {
+    for s in scene.surfaces {
+        if s.paint != BARK { continue }
+        let shaft = s.rotation.rotate_fused(flight.Z).scale(s.size.z * 0.5)
+        let base = s.center.sub(shaft)
+        if s.center.add(shaft).sub(p).norm2() < 0.00001 && base.z <= farm_earth(base.x, base.y).z {
+            return true
+        }
+    }
+    false
+}
+
+test "farmstead hedges stay rooted without adding hidden colliders" {
+    let scene = Scene { place: .Appelbacken }
+    thicket(mut scene, flight.v(-53.0, -46.6, 0.0), flight.v(12.0, -42.37, 0.0))
+    assert scene.boxes.is_empty() && scene.fixtures.is_empty()
+    let grass: u64 = 0
+    let shrubs: u64 = 0
+    for plant in scene.surfaces {
+        if plant.is_tuft() {
+            let root = plant.lower_end()
+            let depth = farm_earth(root.x, root.y).z - root.z
+            assert depth >= -0.0001 && depth < 0.28
+            grass += 1
+        } else if plant.paint[3] == 22.0 {
+            let p = plant.center
+            let soil = farm_earth(p.x, p.y).z
+            assert p.z - plant.size.z * 0.371 < soil || hawthorn_support(scene, p)
+            shrubs += 1
+        }
+    }
+    assert grass > 38 && shrubs > 5
+}
+
+test "farmstead standing grain remains in the unharvested rows" {
+    let scene = Scene { place: .Appelbacken }
+    standing_oats(mut scene)
+    for stem in scene.surfaces {
+        let p = stem.lower_end()
+        assert p.z <= farm_earth(p.x, p.y).z
+        assert wood_edge(p.x, p.y) < -3.99
+        assert dirt(p.x, p.y) < 0.229
+    }
+    assert scene.surfaces.len() > 200 && scene.fixtures.is_empty()
+}

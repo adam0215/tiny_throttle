@@ -1,0 +1,179 @@
+namespace models
+
+/// Only loose objects cast onto the worktop in the lamp map.
+@budget(max_heap_allocs: 2, max_buffer_copies: 0)
+pub fn tools() -> workers.Aircraft {
+    let b = Builder.new(88000, 410000)
+    six_cell(mut b, v(-224.0, -27.0, PAD_MM), 0.32)
+    six_cell(mut b, v(92.0, 227.0, 0.0), 1.82)
+    spare_prop(mut b, v(373.0, -105.0, PAD_MM + 3.0), 0.2, 0.75, VERMILION)
+    spare_prop(mut b, v(391.0, -99.0, PAD_MM + 10.0), 0.66, 0.75, GRAPHITE)
+    driver(mut b, v(-11.0, -144.0, PAD_MM), 0.38 + std.f32.PI, 1.0)
+
+    // Zip ties and loose locknuts.
+    for i in 0..4 {
+        let q = rz(0.089 * i.to_f32() - 1.34)
+        let lock = v(152.0 + i.to_f32() * 9.0, -66.0 - i.to_f32() * 2.0, PAD_MM + 1.6)
+        b.slab(lock, q, v(5.0, 5.0, 3.2), 0.6, JACKET)
+        b.slab(lock.add(Z.scale(1.66)), q, v(2.4, 2.4, 0.25), 0.1, DARK_RUBBER)
+        let p = lock.add(q.rotate_fused(X).scale(55.0)).sub(Z.scale(0.76))
+        b.slab(p, q, v(108.0, 3.3, 1.3), 0.4, JACKET)
+        b.slab(p.sub(Z.scale(0.02)), q, v(106.0, 1.9, 1.5), 0.14, DARK_RUBBER)
+    }
+    for (x, y) in [(91.0f32, -141.0f32), (106.0, -137.0), (120.0, -140.0), (122.0, -122.0)] {
+        let p = v(x, y, PAD_MM)
+        b.turn(p.add(Z.scale(2.7)), I, 5.6, 5.4, 6, NICKEL)
+        b.ring(p.add(Z.scale(5.45)), I, 4.6, 3.8, 1.22, STEEL)
+        b.ring(p.add(Z.scale(5.61)), I, 3.83, 2.3, 0.7, [0.05, 0.12, 0.24, 14.0])
+        b.disc(p.add(Z.scale(5.45)), I, 2.32, 0.12, DARK_RUBBER)
+    }
+    b.ring(v(-254.0, 165.0, PAD_MM + 1.0), I, 5.0, 2.5, 2.0, WARM_BRASS)
+    b.hose([
+        v(-254.0, 165.0, PAD_MM + 3.0), v(-261.0, 278.0, 36.0),
+        v(-374.0, 191.0, 0.0), v(-373.0, 324.0, 5.0),
+    ], 2.0, DARK_RUBBER)
+    soldering(mut b)
+    reel(mut b)
+    tray(mut b)
+    meter(mut b)
+    mug(mut b)
+    connectors(mut b)
+    Builder.finish(move b)
+}
+
+// Six-cell pack with heat-shrink lips, straps, XT60 and balance connector.
+priv fn six_cell(mut b: Builder, center: flight.V, angle: f32) {
+    let q = rz(angle)
+    let p = Mount { center, rotation: q }
+    b.slab(p.at(0.0, 0.0, 18.5), q, v(40.0, 80.0, 37.0), 5.0, JACKET)
+    for k in 0..6 {
+        b.slab(p.at(0.0, 0.0, k.to_f32() * 5.8 + 3.1), q, v(40.3, 79.6, 5.75), 4.7, JACKET)
+    }
+    b.slab(p.at(0.0, 0.0, 36.2), q, v(38.0, 76.0, 1.7), 3.0, JACKET)
+    sticker(mut b, p.at(0.0, -14.0, 37.12), q, 33.0, 38.0, .SixCell)
+    for sign in SIDES {
+        b.slab(p.at(sign * 20.14, -12.0, 16.0), q, v(0.65, 46.0, 27.0), 0.3, INK)
+        for i in 0..3 {
+            let at = p.at(sign * 20.55, -28.0 + i.to_f32() * 6.0, 18.0)
+            b.slab(at, q.mul(rx(0.38)), v(0.41, 3.0, 15.0), 0.14, if i == 0 { VERMILION } else { STEEL })
+        }
+    }
+    b.slab(p.at(0.0, 15.0, 38.1), q, v(42.0, 18.0, 4.0), 0.6, RIBBED)
+    for y in [10.0f32, 20.0] {
+        b.slab(p.at(0.0, y, 40.34), q, v(38.0, 1.0, 0.6), 0.2, GRAPHITE)
+    }
+    b.slab(p.at(0.0, 15.0, 40.55), q, v(21.0, 5.0, 0.4), 0.16, VERMILION)
+    b.slab(p.at(0.0, 16.0, 18.5), q, v(41.0, 12.0, 39.0), 2.0, RIBBED)
+    for (x, paint) in [(-3.0f32, DARK_RUBBER), (3.0, VERMILION)] {
+        b.hose([
+            p.at(x, 37.0, 26.0), p.at(x, 78.0, 31.0), p.at(58.0 + x, 70.0, 16.0), p.at(56.0 + x, 30.0, 4.0),
+        ], 2.35, paint)
+    }
+    b.slab(p.at(56.0, 22.0, 5.0), q, v(14.0, 21.0, 10.0), 1.8, ORANGE)
+    b.slab(p.at(56.0, 27.0, 5.0), q, v(15.0, 7.0, 11.0), 1.5, DARK_RUBBER)
+    for x in [52.7f32, 59.3] {
+        let t = q.mul(rx(RIGHT_ANGLE))
+        b.disc(p.at(x, 11.3, 5.0), t, 2.52, 0.8, WARM_BRASS)
+        b.disc(p.at(x, 10.8, 5.0), t, 1.64, 0.45, DARK_RUBBER)
+    }
+    for i in 0..5 {
+        let x = i.to_f32() * 1.8 - 4.0
+        b.hose([
+            p.at(x, 40.0, 17.0), p.at(x, 60.0, 3.0), p.at(x - 16.0, 54.0, 3.0), p.at(x - 28.0, 43.0, 4.0),
+        ], 0.72, if i == 0 { VERMILION } else { DARK_RUBBER })
+    }
+    b.slab(p.at(-28.0, 41.0, 4.0), q, v(12.0, 9.0, 8.0), 0.75, CREAM)
+}
+
+priv fn handle(origin: flight.V, q: flight.Q, scale: f32, x: f32) -> flight.V {
+    origin.add(Z.scale(8.0).add(q.rotate_fused(Z).scale(x)).scale(scale))
+}
+
+priv fn driver(mut b: Builder, origin: flight.V, angle: f32, scale: f32) {
+    let q = rz(angle).mul(ry(RIGHT_ANGLE))
+    let sections: [(f32, f32, f32, [f32; 4]); 7] = [
+        (-41.0, 1.46, 63.0, STEEL), (-73.0, 1.18, 7.0, GRAPHITE), (-10.0, 4.7, 13.0, NICKEL),
+        (-1.0, 6.1, 9.0, STEEL), (32.0, 7.14, 62.0, JACKET), (62.0, 7.98, 7.0, NICKEL),
+        (68.0, 7.82, 5.0, GRAPHITE),
+    ]
+    for (x, r, length, color) in sections {
+        b.turn(handle(origin, q, scale, x), q, r * scale, length * scale, 34, color)
+    }
+    // Machined collars and two diamond-cut gripping surfaces.
+    for x in [0.0f32, 1.5, 3.0, 22.0, 24.0, 25.7, 27.1, 60.0, 62.0, 64.0] {
+        b.turn(handle(origin, q, scale, x), q, 8.0 * scale, 1.33 * scale, 36, STEEL)
+    }
+    for (x, length, count) in [(5.0f32, 15.5f32, 9u64), (28.0, 31.0, 18)] {
+        b.loft(96, count * 4, NICKEL) { i, j =>
+            let d = radial(i, 96)
+            let across = Z.cross(d)
+            let u = i.to_f32() * RIGHT_ANGLE
+            let across_angle = j.to_f32() * RIGHT_ANGLE
+            let t = j.to_f32() / (count * 4).to_f32()
+            let (left, l) = (u + across_angle).sin_cos()
+            let (right, r) = (u - across_angle).sin_cos()
+            let slope = across.scale(left + right).add(Z.scale(left - right))
+            let normal = d.add(slope.scale(0.45)).unit()
+            let p = handle(origin, q, scale, x + length * t)
+            (p.add(q.rotate_fused(d).scale(7.58 + 0.17 * (l + r)).scale(scale)), q.rotate_fused(normal))
+        }
+    }
+}
+
+priv fn spare_prop(mut b: Builder, hub: flight.V, angle: f32, size: f32, paint: [f32; 4]) {
+    b.ring(hub, I, 6.0 * size, 2.4 * size, 6.0 * size, paint)
+    for k in 0..3 {
+        let q = rz(angle + k.to_f32() * std.f32.TAU / 3.0)
+        b.loft(10, 12, paint) { i, j =>
+            let t = j.to_f32() / 12.0
+            let a = radial(i, 10)
+            let root = v(4.0 + 55.0 * t, 6.0 * t * t, 0.0)
+            let width = (4.0 + 4.4 * t.sqrt()) * (1.0 - t * square(fourth(t))).sqrt()
+            let tilt = rx(0.48 - 0.31 * t)
+            let point = root.add(tilt.rotate_fused(v(0.0, a.x * width, a.y * 0.68)))
+            let n = v(0.0, 0.12 * a.x, a.y).unit()
+            (hub.add(q.rotate_fused(point).scale(size)), q.mul(tilt).rotate_fused(n))
+        }
+    }
+}
+
+@budget(max_heap_allocs: 2, max_buffer_copies: 0)
+pub fn micro() -> workers.Aircraft {
+    let b = Builder.new(19000, 97000)
+    let q = rz(0.36)
+    let p = Mount { center: v(172.0, 49.0, PAD_MM), rotation: q }
+    b.slab(p.at(0.0, 0.0, 3.4), q, v(13.0, 48.0, 6.8), 1.1, STEEL)
+    b.slab(p.at(0.0, 0.0, 3.5), q, v(13.5, 43.0, 7.1), 1.1, CREAM)
+    sticker(mut b, p.at(0.0, -3.0, 7.14), q.mul(rz(RIGHT_ANGLE)), 27.0, 12.7, .SingleCell)
+    for sign in SIDES {
+        for y in [-22.0f32, 22.0] {
+            b.slab(p.at(sign * 5.0, y, 3.65), q, v(2.0, 3.0, 6.9), 0.8, RIBBED)
+        }
+    }
+    for i in 0..13 {
+        b.slab(p.at(i.to_f32() * 0.84 - 5.0, -23.8, 3.2), q, v(0.42, 0.74, 4.2), 0.16, GRAPHITE)
+    }
+    b.slab(p.at(0.0, 23.0, 3.7), q, v(12.0, 4.0, 6.4), 0.5, INK)
+    b.slab(p.at(0.0, 14.0, 7.1), q, v(13.4, 8.0, 0.3), 0.3, TEAL)
+    b.slab(p.at(0.0, 19.0, 7.1), q, v(13.3, 1.3, 0.3), 0.3, ORANGE)
+    for (x, paint) in [(-1.0f32, VERMILION), (1.0, DARK_RUBBER)] {
+        b.hose([
+            p.at(x, 24.0, 4.0), p.at(x, 34.0, 8.0), p.at(-8.0 + x, 27.0, 5.0), p.at(-12.0 + x, 32.0, 3.0),
+        ], 0.7, paint)
+    }
+    b.slab(p.at(-12.0, 35.0, 3.0), q, v(6.0, 8.0, 4.0), 1.0, CREAM)
+    for x in [-13.3f32, -10.7] {
+        let insert = q.mul(rx(-RIGHT_ANGLE))
+        b.disc(p.at(x, 39.1, 3.0), insert, 1.1, 0.5, WARM_BRASS)
+        b.disc(p.at(x, 39.4, 3.0), insert, 0.67, 0.35, DARK_RUBBER)
+    }
+    driver(mut b, v(306.0, 121.0, PAD_MM), -0.032, 0.54)
+    spare_prop(mut b, v(293.0, -37.0, PAD_MM + 0.9), 0.32, 0.26, ORANGE)
+    spare_prop(mut b, v(299.0, -35.0, PAD_MM + 2.6), 0.91, 0.26, GRAPHITE)
+    for (x, y) in [(306.0f32, 11.0f32), (315.0, 16.0), (313.0, 7.0), (307.0, 22.0)] {
+        let c = v(x, y, PAD_MM)
+        b.turn(c.add(Z.scale(0.66)), I, 1.6, 1.3, 10, STEEL)
+        b.turn(c.add(Z.scale(2.8)), I, 0.61, 3.2, 8, GRAPHITE)
+    }
+    Builder.finish(move b)
+}

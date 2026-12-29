@@ -1,0 +1,238 @@
+namespace world
+
+@derive(Copy, Eq)
+priv enum Crop { Hay, Clover, Oats, Fallow }
+
+priv const WINDROW: f32 = 9.76
+
+priv fn Crop.pitch(c: Crop) -> f32 {
+    match c { .Hay => WINDROW, .Clover => 12.23, .Oats => 15.86, .Fallow => 11.46 }
+}
+
+@derive(Copy)
+priv struct Parcel {
+    crop: Crop
+    margin: f32
+    across: f32
+}
+
+priv fn parcel(crop: Crop, side: f32, end: f32, across: f32) -> Option<Parcel> {
+    .Some(Parcel { crop, margin: side.min(end), across })
+}
+
+priv fn span(x: f32, a: f32, b: f32) -> f32 { (x - a).min(b - x) }
+
+/// Plot boundaries share the local stream bend with the field colours and tyre tracks.
+priv fn holding(x: f32, y: f32, river: f32) -> Option<Parcel> {
+    if x > -148.0 && x < 42.0 && y > -82.0 && y < -4.0 {
+        if y < -39.0 {
+            let wall = -43.15 + 0.065 * x + 0.61 * (x * 0.217).sin()
+            let along = span(x + 0.19 * (y + 60.0), -60.0, 35.0)
+            let low = -72.0 + (x * 0.091).sin() * 2.45
+            let v = y - wall
+            return parcel(.Hay, span(y, low, wall - 1.07), along, v + 0.41 * (x * 0.126).sin())
+        }
+        let edge = -32.0 + 0.069 * (x + 115.0) + 0.72 * (x * 0.167).sin()
+        return parcel(.Hay, span(y, edge + 0.32, -4.6), span(x - 0.13 * y, -137.0, -48.0), y - edge)
+    }
+    if x > -146.0 && x < -55.0 && (y >= 3.4 && y < 34.0) {
+        // The narrow grain field stops short of the oak by the lane.
+        // Bend the headland along the fence rather than cutting a rectangle.
+        let edge = 28.7 + 0.039 * (x + 112.0) + 0.71 * (0.14 * x).sin()
+        return parcel(.Oats, span(y, 5.2 + 0.76 * (x * 0.096).sin(), edge), span(x + 0.136 * y, -137.0, -61.0), 48.0 + y - 0.055 * (x + 102.0) + 0.41 * (0.087 * x).sin())
+    }
+    if (x >= -148.0 && x < 17.0) && y > -316.0 && y < 104.0 {
+        return .None
+    }
+    // A compact hay field above the mill. Leave the old oak and packing gate
+    // on a narrow lip of coarse grass between this cut and the next.
+    if (x >= 17.0 && x < 76.0) && (y >= 32.0 && y < 144.0) {
+        let u = x - 0.091 * y + 2.9 * (0.054 * y).sin()
+        let top = 121.0 + x * 0.14 + 2.2 * (0.143 * x).cos()
+        return parcel(.Hay, span(u, 14.0, 54.0), span(y, 37.6, top), u)
+    }
+    let east = x - river
+    if east.abs() < 12.0 {
+        return .None
+    }
+    // Narrow crofts along the opposite bank, with a grass access lane
+    // between them and the larger fields climbing the far shoulder.
+    if east > 0.0 && x < 128.0 - 0.077 * y && (y >= -123.0 && y < 132.0) {
+        let lip = river + 12.8 + 0.94 * (y * 0.156).cos()
+        let side = span(x, lip, 125.1 - 0.077 * y)
+        let pass = y + 0.17 * (x - 116.0) + (0.119 * x).cos()
+        if y < 0.0 {
+            return parcel(.Oats, side, span(pass, -119.0, -7.0), pass + 151.0)
+        }
+        return parcel(.Clover, side, span(pass, 6.0, 127.0), x + 0.093 * y)
+    }
+    // Narrow floodplain strips. The lower headland bows out around inlets.
+    if x > 40.0 && east < 0.0 && y > -113.0 && y < 43.0 {
+        let u = x + (y * 0.074).sin() * 1.62
+        let edge = 50.8 - 0.058 * y + (y * 0.166).sin()
+        let low = if y < 0.0 { -91.0 } else { 6.0 }
+        let high = if y < 0.0 { -5.0 } else { 32.0 + 0.11 * x }
+        return parcel(if y < 0.0 { .Clover } else { .Oats }, span(x, edge + 1.5, river - 14.8), span(y, low, high), u)
+    }
+
+    let u = x + (y * 0.029).sin() * 8.86 + 3.12 * (y * 0.067 + 1.95).sin()
+    let v = y + 6.7 * (x * 0.037).cos() + 2.9 * (x * 0.083 + 0.014 * y).cos()
+    // Three of the outer holdings run all the way up to the wind farm.
+    // Ploughing crosses the contour on the dry side and skirts the wet hollow.
+    let south = v - 0.127 * x
+    if south < -270.0 && y < -263.0 {
+        let w = u + 0.162 * y
+        if w < -198.0 {
+            return parcel(.Clover, span(w, -451.0, -204.0), span(south, -424.0, -287.0), x + 0.367 * y)
+        }
+        if w < 62.0 {
+            return parcel(.Oats, span(w, -195.0, 59.0), span(south, -409.0, -306.0), y - 0.134 * x + 398.0)
+        }
+        return parcel(.Fallow, span(w, 67.0, 365.0), span(south, -462.0, -294.0), 0.721 * x - 0.674 * y)
+    }
+    if v > 261.0 {
+        let shoulder = u + 0.284 * y
+        return if shoulder > 82.0 {
+            parcel(.Hay, span(shoulder, 85.0, 398.0), span(v, 269.0, 412.0), x + 0.248 * y)
+        } else {
+            parcel(.Oats, span(shoulder, -280.0, 78.0), span(v, 264.0, 382.0), y - 0.293 * x - 271.0)
+        }
+    }
+    if east > 0.0 {
+        let edge = (river + 14.0).max(127.9 - 0.077 * y)
+        let ridge = u - 0.123 * y
+        let split = v - 0.087 * (x - 130.0)
+        if ridge < 258.0 {
+            let side = (x - edge).min(253.0 - ridge)
+            if split < -7.0 {
+                return parcel(.Hay, side, span(split, -212.0, -9.0), x - 0.135 * y + 0.29 * (u - x))
+            }
+            if split < 119.0 {
+                return parcel(.Oats, side, span(split, -3.0, 116.0), y + 0.197 * x + 0.4 * (v - y))
+            }
+            return parcel(.Clover, side, span(split, 120.0, 244.0), 0.82 * x - 0.573 * y)
+        }
+        let cut = v + 0.29 * x
+        let side = span(ridge, 260.0, 377.0)
+        return if cut < 58.0 {
+            parcel(.Fallow, side, span(cut, -169.0, 55.0), y + 0.29 * x)
+        } else {
+            parcel(.Hay, side, span(cut, 61.0, 311.0), x - 0.11 * y)
+        }
+    }
+
+    if x < -153.0 {
+        let west = u + 0.148 * y
+        let divide = v - 0.17 * x
+        if divide < -70.0 {
+            return parcel(.Oats, span(west, -399.0, -242.0), span(divide, -295.0, -76.0), x + 0.154 * y + 362.0)
+        }
+        if divide < 117.0 {
+            let lane = span(west, -349.0, -202.0)
+            if lane > -5.0 {
+                return parcel(.Hay, lane, span(divide, -68.0, 113.0), y - 0.17 * x + 0.31 * (v - y))
+            }
+            let side = span(u, -198.0, -158.0).min(-155.0 - x)
+            return parcel(.Clover, side, span(v, -68.0, 111.0), x + 0.12 * y)
+        }
+        return parcel(.Fallow, span(west, -308.0, -145.0), span(divide, 121.0, 252.0), 0.557 * x + 0.831 * y)
+    }
+    if y > 101.0 {
+        let split = u - 0.17 * (y - 100.0)
+        if split < 9.0 {
+            return parcel(.Oats, span(split, -145.0, 6.0), span(v, 111.0, 221.0), y + 0.046 * x - 104.0)
+        }
+        return parcel(.Clover, span(split, 12.0, 47.0), span(v, 142.0, 267.0), x - 0.15 * y)
+    }
+    .None
+}
+
+priv const RUT: f32 = 0.683
+
+priv fn swath(x: f32, y: f32) -> (f32, f32) {
+    let rolls = (x * 0.042 + y * 0.023).cos()
+    (rolls, rolls * 0.47 + (y * 0.07 - x * 0.11).sin() * 0.33)
+}
+
+/// The turning strip follows the field edge. Its wheel impressions share
+/// the same phase as the colour and height of the cut.
+priv fn Parcel.tramline(p: Parcel, variation: f32) -> (f32, f32) {
+    let d = (p.across + 0.347 * variation) / p.crop.pitch()
+    let row = ((d - d.round()) * 2.0).abs()
+    let turn = ease((6.83 - p.margin) / 2.71)
+    let edge = (p.margin - 3.61).abs() * 0.334
+    (blend_height(row, edge.min(1.0), turn), turn)
+}
+
+priv fn oat_track(across: f32) -> f32 {
+    let crop: Crop = .Oats
+    let width = crop.pitch()
+    let offset = across - (across / width).round() * width
+    (offset.abs() - 0.91).abs()
+}
+
+priv fn tyres(x: f32, y: f32, river: f32) -> Option<(f32, f32)> {
+    let .Some(p) = holding(x, y, river) else { return .None }
+    if p.margin <= 1.0 { return .None }
+    let gain = 0.63 * ease((p.margin - 1.0) / 4.0)
+    if p.crop == .Oats { return .Some((oat_track(p.across), gain)) }
+    let (_, variation) = swath(x, y)
+    let (line, turn) = p.tramline(variation)
+    let metres = blend_height(p.crop.pitch() * 0.5, 1.0 / 0.334, turn)
+    .Some(((line - RUT).abs() * metres, gain))
+}
+
+/// Keep the unwrapped pass number. A single terrain triangle can cross
+/// more than half of a mower's pass.
+priv fn tracks(x: f32, y: f32) -> Option<f32> {
+    let .Some(p) = holding(x, y, stream(y)) else { return .None }
+    if p.margin < 1.65 || wood_edge(x, y) > -2.0 || dirt(x, y) > 0.21 { return .None }
+    .Some(p.across / p.crop.pitch())
+}
+
+priv fn swatch(r: f32, g: f32, b: f32, cover: f32) -> simd<f32, 4> {
+    std.simd.f32x4.from_array([r, g, b, cover])
+}
+
+priv fn shade(weight: f32) -> simd<f32, 4> { std.simd.f32x4.splat(weight) }
+
+priv fn soil_tint(a: simd<f32, 4>, b: simd<f32, 4>, t: f32) -> simd<f32, 4> {
+    a * shade(1.0 - t) + b * shade(t)
+}
+
+priv fn Crop.colour(c: Crop) -> simd<f32, 4> {
+    match c {
+        .Hay => swatch(0.716, 0.589, 0.324, 0.44),
+        .Clover => swatch(0.327, 0.461, 0.164, 0.728),
+        .Oats => swatch(0.751, 0.604, 0.306, 0.93),
+        .Fallow => swatch(0.473, 0.339, 0.225, 0.173),
+    }
+}
+
+priv fn cut_field(
+    x: f32, y: f32, river: f32, grass: simd<f32, 4>, variation: f32, tuft: f32,
+) -> (simd<f32, 4>, f32) {
+    let .Some(p) = holding(x, y, river) else { return (grass, 0.0) }
+    if p.margin <= -3.4 { return (grass, 0.0) }
+    let rough = soil_tint(grass, swatch(0.309, 0.378, 0.142, 1.0), ease((p.margin + 3.4) * 0.39) * 0.79)
+    let penetration = ease((p.margin + 0.67 + 0.472 * tuft) * 0.64)
+    if penetration == 0.0 { return (rough, 0.0) }
+
+    let (line, turn) = p.tramline(variation)
+    let windrow = 1.0 - ease(line * 2.64)
+    let rut = 1.0 - ease((line - RUT).abs() * 3.27)
+    let light = 0.095 * windrow - 0.083 * rut + 0.053 * variation + 0.014 * tuft
+    let cut = p.crop.colour() + swatch(light, light * 0.88, light * 0.327, 0.13 * windrow - 0.227 * rut)
+    let grain: f32 = 0.0
+    if p.crop == .Oats {
+        // The combine stopped part way across. Crop stands in the last
+        // rows and runs out several metres before the headland.
+        grain = ease((p.across - 29.0 + 0.764 * tuft) * 0.19) * (1.0 - turn)
+        let stubble = swatch(0.641, 0.5, 0.297, 0.382)
+        cut = soil_tint(stubble + shade(light), cut, grain)
+    } else if p.crop == .Clover {
+        let clipped = ease((0.51 + 0.221 * variation - line) * 2.5)
+        cut = cut + swatch(0.103, 0.04, 0.016, -0.317) * shade(clipped)
+    }
+    (soil_tint(rough, cut, penetration), grain * penetration)
+}

@@ -1,0 +1,38 @@
+namespace world
+
+/// A still has no preceding flight ticks. Reconstruct the plume at the
+/// requested time with up to four seconds of the same solver used in flight.
+/// The caller opts in only for paused editor views and gallery stills.
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+pub fn Smoke.preroll(mut s: Smoke, jet: Jet, seconds: f32) {
+    let tick = fluid_tick(seconds)
+    if s.last == .Some(tick) && s.pilot.is_none() {
+        let prior = flow_input(s.history, tick)
+        if prior.center == jet.center && prior.up == jet.up && prior.wind == jet.wind
+            && prior.scale == jet.scale && prior.pressure == jet.pressure { return }
+    }
+    let first = tick.saturating_sub(240)
+    s.last = .None
+    s.pilot = .None
+    advance_smoke(mut s, jet, first)
+    for i in first..tick { advance_smoke(mut s, jet, i + 1) }
+}
+
+test "a still shows the same smoke as a continuous take and cuts have a bounded preroll" {
+    let jet = Jet { up: flight.Z, scale: 1.0, wind: flight.Y }
+    let still = Smoke.new(flight.V {})
+    let live = Smoke.new(flight.V {})
+    for n in 0..=30 { live.drive(jet, n.to_f32() * FLUID_DT) }
+    still.preroll(jet, 0.5)
+    assert std.slice.eq(still.field.cells, live.field.cells) && still.bend == live.bend
+    let visible = false
+    still.draw(jet, 0.5) { _, color, _ => visible = visible || color[3] > 0.0 }
+    assert visible
+    still.preroll(jet, 86400.0)
+    let end = fluid_tick(86400.0)
+    assert still.last == .Some(end)
+    assert flow_input(still.history, end - 240).scale == 0.0
+    assert flow_input(still.history, end - 239).scale == 1.0
+    still.preroll(jet, 0.5)
+    assert std.slice.eq(still.field.cells, live.field.cells) && still.bend == live.bend
+}

@@ -1,0 +1,112 @@
+namespace tools
+
+priv fn copy_file(source: str, dest: str) needs { std.sys.Fs } fails { workers.Invalid } {
+    let _ = std.sys.Fs.copy_file(source, dest) catch { _ => fail error("Cannot copy $source to $dest") }
+}
+
+priv fn copy_manifest(temp: Scratch, folder: str) needs { std.sys.Fs } fails { workers.Invalid } {
+    let dest = "${temp.folder}/$folder"
+    ensure_dir(dest)?
+    copy_file("$folder/package.blood", "$dest/package.blood")?
+}
+
+priv fn rejection(temp: Scratch, name: str, source: str, expected: str)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { workers.Invalid } {
+    let file = "${package_dir(name)?}/package.blood"
+    let path = "${temp.folder}/$file"
+    forge.write(path, source)?
+    let result = try check_member(temp.folder, name)
+    copy_file(file, path)?
+    if result is .Err(reason) {
+        if reason.message.contains(expected) {
+            say("Blocked $name · $expected")?
+            return
+        }
+        fail error("Unexpected rejection for $name\n${reason.message}")
+    }
+    fail error("Guard failed to block $name · $expected")
+}
+
+// Mutate only isolated copies of the manifests. The resolver reads the
+// same lock and uses frozen mode. This never edits a checkout or Git index.
+priv fn test_guards(args: [str]) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { workers.Invalid } {
+    let usage = "Usage  scripts/test-guards\nVerify that forbidden dependencies and capabilities are rejected."
+    if help(args, usage)? { return }
+    if !args.is_empty() { fail error(usage) }
+    let temp = Scratch.new()?
+    defer Scratch.close(move temp)
+    for file in ["workspace.blood", "package.lock"] { copy_file(file, "${temp.folder}/$file")? }
+    copy_manifest(temp, "game")?
+    for folder in ENGINE { copy_manifest(temp, "engine/$folder")? }
+    boundaries(temp.folder)?
+
+    rejection(temp, "frottle-frame", """
+    Package {
+        name: "frottle-frame"
+        caps: []
+        deps: [Dep { name: "frottle-workers", caps: [] }]
+    }
+    """, "cannot depend on frottle-workers")?
+    rejection(temp, "frottle-flight", """
+    Package {
+        name: "frottle-flight"
+        caps: [.Process]
+    }
+    """, "cannot request Process")?
+    rejection(temp, "frottle-overlay", """
+    Package {
+        name: "frottle-overlay"
+        caps: [.Clock]
+    }
+    """, "cannot request Clock")?
+    rejection(temp, "frottle-frame", """
+    Package {
+        name: "frottle-frame"
+        caps: []
+        test_deps: [Dep { name: "frottle-workers", caps: [.Fs] }]
+    }
+    """, "cannot add test dependencies")?
+    rejection(temp, "frottle-flight", """
+    Package {
+        name: "frottle-flight"
+        caps: []
+        test_caps: [.Net]
+    }
+    """, "cannot request .Net for tests")?
+    rejection(temp, "frottle-workers", """
+    Package {
+        name: "frottle-workers"
+        caps: [.Fs]
+        test_caps: [.Process]
+    }
+    """, "cannot request .Process for tests")?
+    rejection(temp, "frottle-studio", """
+    Package {
+        name: "frottle-studio"
+        caps: []
+        deps: [Dep { name: "frottle-pilot", caps: [] }]
+    }
+    """, "cannot depend on frottle-pilot")?
+    rejection(temp, "tiny_throttle", """
+    Package {
+        name: "tiny_throttle"
+        entry: "tiny_throttle.main"
+        caps: []
+        deps: [Dep { name: "frottle-foley", caps: [] }]
+    }
+    """, "cannot depend on frottle-foley")?
+
+    let extra = "${temp.folder}/engine/unreviewed"
+    ensure_dir(extra)?
+    forge.write("$extra/package.blood", r"Package {}")?
+    if (try validate_members(temp.folder)) is .Ok(_) { fail error("An undeclared engine package was accepted") }
+
+    for path in ["References/work", "dir/DOCS/x", "target/studio.scene", "pilot.sqlite-wal", ".env.local", "local.key"] {
+        let data = std.bytes.Bytes.new()
+        data.push_str(path)
+        data.push_byte(0)
+        if (try tracked("fixture", data.view_of())) is .Ok(_) { fail error("A local path was accepted by Git policy") }
+    }
+    if forbidden(".env.example") { fail error("Public configuration example was rejected") }
+    say("Undeclared packages and local-only files blocked. Checkout and index unchanged.")?
+}

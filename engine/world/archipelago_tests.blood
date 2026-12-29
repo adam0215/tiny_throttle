@@ -1,0 +1,135 @@
+namespace world
+
+priv fn check_coast_approaches(c: flight.Course) {
+    // Chandlery: the floats sit against solid shelves beside a clear lane.
+    for z in [2.46f32, 2.71] {
+        assert c.clearance(flight.v(1.73, 23.0, z), flight.v(1.73, 22.28, z), 0.03) < 1.0
+    }
+    assert c.clearance(flight.v(-1.0, 23.2, 2.6), flight.v(4.0, 23.2, 2.6), 0.18) == 1.0
+
+    // Both café doors and the aisle line up. Seats and rails exclude
+    // lower approaches, and the wall still flanks the passage.
+    assert c.clearance(flight.v(40.0, -12.0, 3.449), flight.v(40.0, 7.2, 3.449), 0.183) == 1.0
+    assert c.clearance(flight.v(40.0, -12.0, 2.62), flight.v(40.0, 7.2, 2.62), 0.183) < 1.0
+    assert c.clearance(flight.v(41.7, -12.0, 3.449), flight.v(41.7, 7.2, 3.449), 0.183) < 1.0
+
+    // Each cabin and the diving stage have both a passage and a solid
+    // reference, catching missing models as well as closed apertures.
+    let passages = [
+        (flight.v(-82.0, 0.0, 2.55), flight.v(-66.0, 0.0, 2.55), flight.v(0.0, 1.43, 0.0)),
+        (flight.v(86.43, -33.0, 2.98), flight.v(86.43, -21.0, 2.98), flight.v(1.68, 0.0, 0.0)),
+        (flight.v(79.57, -34.0, 3.11), flight.v(79.57, -28.43, 3.11), flight.v(0.0, 0.0, 1.02)),
+    ]
+    for (a, b, offset) in passages {
+        assert c.clearance(a, b, 0.183) == 1.0
+        assert c.clearance(a.add(offset), b.add(offset), 0.183) < 1.0
+    }
+}
+
+priv fn check_mooring_depth(c: flight.Course) {
+    for view in Place.Skaret.gallery() {
+        assert view.eye.z - c.terrain.sample(view.eye).height > 0.09
+    }
+    let sloop = coastal(flight.v(110.0, -81.0, 0.0), -0.66)
+    for x in [-5.4f32, 0.0, 5.4] {
+        for y in [-1.64f32, 1.64] {
+            let at = sloop.at(flight.v(x, y, 0.0))
+            assert c.terrain.sample(at).height < -1.32
+        }
+    }
+    assert c.terrain.sample(flight.v(74.0, -134.0, 0.0)).height < -1.0
+    assert c.clearance(flight.v(128.0, -40.0, 1.24), flight.v(128.0, 20.0, 1.24), 0.183) == 1.0
+    assert c.clearance(flight.v(129.0, -39.0, 1.24), flight.v(101.0, -81.0, 1.24), 0.183) == 1.0
+
+    // The propulsion model sees water under the shed and the planks
+    // above it as distinct surfaces.
+    let at = flight.v(-49.0, 0.0, 0.713)
+    let water = c.water.sample(at, 0.0)
+    assert (c.height(at) - (at.z - water.height)).abs() < 0.003
+    assert (c.height(flight.v(-48.9, -4.82, 1.992)) - 0.192).abs() < 0.003
+    assert c.clearance(flight.v(-49.0, 0.0, 0.5), flight.v(-49.0, 0.0, 2.8), 0.18) < 0.5
+    assert c.clearance(flight.v(-54.0, 0.0, 0.5), flight.v(-54.0, 0.0, 2.8), 0.18) > 0.99
+}
+
+priv fn check_cottage_foundations(scene: Scene, bed: flight.Field) {
+    let count: u64 = 0
+    for part in scene.surfaces {
+        if part.uses_round_proxy() || part.paint != GRANITE { continue }
+        if part.size.x < 7.0 || part.size.x >= 11.0 || part.size.y <= 6.0 { continue }
+        count += 1
+        for i in 0..11 {
+            let u = (i.to_f32() - 5.0) * 0.1
+            for d in [-0.5f32, 0.5] {
+                for (x, y) in [(d, u), (u, d)] {
+                    let local = flight.v(x, y, -0.5).mul(part.size)
+                    let p = part.center.add(part.rotation.rotate_fused(local))
+                    let depth = bed.sample(p).height - p.z
+                    assert depth > 0.1 && depth < part.size.z - 0.1
+                }
+            }
+        }
+    }
+    assert count == 27
+}
+
+priv fn check_coast_routes(scene: Scene, c: flight.Course, catalog: MeshCatalog) {
+    let starts = Place.Skaret.launches()
+    assert starts.len() == 3
+    for launch in starts {
+        let p = launch.at
+        assert (c.height(p) - 0.12).abs() < 0.005
+        assert c.clearance(p, p.add(flight.Z.scale(1.48)), 0.08) == 1.0
+    }
+    let lanes = [
+        (flight.v(-81.35, -29.72, 0.563), flight.v(-77.95, -34.136, 0.563)),
+        (flight.v(-62.0, 0.0, 0.74), flight.v(77.0, 0.0, 0.74)),
+        (flight.v(-76.0, 6.8, 2.788), flight.v(80.0, 6.8, 2.788)),
+        (flight.v(-75.0, 25.0, 3.2), flight.v(71.0, 25.0, 3.2)),
+        (flight.v(5.0, -16.0, 3.64), flight.v(5.0, 28.0, 3.64)),
+        (flight.v(-2.2, 22.341, 3.258), flight.v(2.351, 22.341, 3.258)),
+        (flight.v(128.0, -42.0, 5.0), flight.v(128.0, 21.0, 5.0)),
+    ]
+    for (a, b) in lanes {
+        for part in scene.surfaces {
+            assert !part.blocks_line(a, b, 0.183, catalog)
+        }
+        assert c.clearance(a, b, 0.183) == 1.0
+    }
+}
+
+priv fn check_boardwalk(c: flight.Course) {
+    let lift = flight.Z.scale(0.65)
+    for i in 1..BOARDWALK.len() {
+        let a = flight.V.from_array(BOARDWALK[i - 1])
+        let b = flight.V.from_array(BOARDWALK[i])
+        assert c.clearance(a.add(lift), b.add(lift), 0.18) == 1.0
+    }
+    let at = flight.V.from_array(BOARDWALK[10])
+    let rise = (BRIDGE_WEST.z - at.z) / 5.0
+    for i in 0..5 {
+        let run = if i % 2 == 0 { WALK_RUN } else { -WALK_RUN }
+        let top = at.add(flight.v(0.0, run, rise))
+        assert c.clearance(at.add(lift), top.add(lift), 0.18) == 1.0
+        at = top.sub(flight.X.scale(WALK_WIDTH))
+    }
+    assert c.clearance(BRIDGE_WEST.add(lift), BRIDGE_EAST.add(lift), 0.18) == 1.0
+}
+
+test "archipelago flight lines clear both contact shapes and visual trim" {
+    provide { std.sys.Host } {
+        let scene = archipelago()?
+        assert scene.surfaces.len() == 23585 && scene.boxes.len() == 385
+        assert scene.fixtures.len() == 5691 && scene.placements.is_empty()
+        for part in scene.surfaces { assert part.valid() }
+
+        let catalog = MeshCatalog.load(scene.surfaces, true)?
+        let site = scene.site()?
+        site.with_course() { course =>
+            check_coast_approaches(course)
+            check_mooring_depth(course)
+            check_cottage_foundations(scene, course.terrain)
+            check_coast_routes(scene, course, catalog)
+            check_boardwalk(course)
+        }
+    }
+}

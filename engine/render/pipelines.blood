@@ -1,0 +1,58 @@
+namespace render
+
+@derive(Copy)
+pub struct Pipelines {
+    pub flight: Stages
+    pub extract: metal.Id
+    pub spread: metal.Id
+    pub gather: metal.Id
+    pub post: metal.Id
+    pub solid: metal.Id
+    pub transparent: metal.Id
+    pub sun: metal.Id
+}
+
+
+pub fn pipelines(mut r: metal.Resources, ctx: metal.Context, lib: metal.Id, format: u64,
+                 fixed: Option<(world.Place, Options)>)
+    -> Pipelines needs { metal.Compiler } fails { metal.Error } {
+    let small = metal.Target { format: ctx.radiance }
+    Pipelines {
+        flight: stages(mut r, ctx, lib, fixed)?
+        extract: r.pipeline(ctx, lib, "fullscreen", "extract_bloom", small)?
+        spread: r.pipeline(ctx, lib, "fullscreen", "spread_bloom", small)?
+        gather: r.pipeline(ctx, lib, "fullscreen", "gather_bloom", small)?
+        post: r.pipeline(ctx, lib, "fullscreen", "display", metal.Target { format })?
+        solid: r.depth(ctx, 6, true)?, transparent: r.depth(ctx, 6, false)?, sun: r.depth(ctx, 3, true)?
+    }
+}
+
+@derive(Copy)
+pub struct Canvas {
+    pub samples: Option<metal.CounterRow> = .None
+    pub sprites: Option<metal.Sprites> = .None
+    pub slot: u64 = 0
+    pub width: u64
+    pub height: u64
+    pub msaa: metal.Id
+    pub depth: metal.Id
+    pub hdr: metal.Id
+    pub bloom: [metal.Id; 3]
+}
+
+pub fn canvas(mut r: metal.Resources, ctx: metal.Context, width: u64, height: u64)
+    -> Canvas needs { metal.Metal } fails { metal.Error } {
+    let multisample = metal.Texture { width, height, samples: 4, usage: 4, storage: 3, format: ctx.radiance }
+    let image = metal.Texture { width, height, storage: 2, usage: 5, format: ctx.radiance }
+    let small = metal.Texture { width: (width + 7) / 8, height: (height + 7) / 8, ..image }
+    Canvas {
+        width, height
+        msaa: r.texture(ctx, multisample)?
+        depth: r.texture(ctx, metal.Texture { format: metal.DEPTH, ..multisample })?
+        hdr: r.texture(ctx, image)?
+        bloom: [
+            r.texture(ctx, metal.Texture { width: (width + 3) / 4, height: (height + 3) / 4, ..image })?
+            r.texture(ctx, small)?, r.texture(ctx, small)?,
+        ]
+    }
+}

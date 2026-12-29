@@ -1,0 +1,62 @@
+namespace surfaces
+
+priv const BYTES: u64 = LAYER_BYTES * LAYERS
+priv const SLOT: u64 = 500
+priv const VERSION: u64 = 36
+
+priv fn layer_data(layer: u64, mut data: [u8]) {
+    match layer {
+        WAVES => {
+            ripples(mut data)
+            return
+        }
+        LATTICE | SEBUM | FRACTURE => {
+            for i in 0..PIXELS {
+                let x = i % SIDE
+                let y = i / SIDE
+                let pixel = match layer {
+                    LATTICE => planes(x, y)
+                    SEBUM => oil(centre(x, y), noise(x + 57, y + 91))
+                    _ => crack_profile(centre(x, y))
+                }
+                put(mut data, i, pixel)
+            }
+        }
+        0 | 5 | 6 | 7 | 9 | 10 | 12 | 13 | OATS | 21 | 22 | 23 | 24 | 25 => mask(mut data, layer)
+        _ => {
+            let heights = Vec.filled(PIXELS, flight.V {})
+            relief(mut data, layer, mut heights)
+        }
+    }
+    let sums = Vec.filled(PIXELS / 4, std.simd.u32x4.splat(0))
+    filter(mut data, mut sums)
+}
+
+/// Stream a single material through the offline encoder without retaining
+/// the entire library. The renderer uses the same layer writer below.
+pub fn bake_layer(index: u64) -> Atlas {
+    assert index < LAYERS
+    let bytes = Vec.filled<u8>(LAYER_BYTES, 0)
+    layer_data(index, mut bytes)
+    Atlas { width: SIDE, levels: LEVELS, layers: 1, tile: 1, bytes: move bytes }
+}
+
+/// Layer-major RGBA8 for the renderer.
+/// Workers own disjoint byte ranges, including all mips. The only shared
+/// allocation is the final atlas. One worker uses at most 1 MiB scratch.
+pub fn bake() -> Vec<u8> needs { std.tasks.Tasks } {
+    let data = Vec.filled<u8>(BYTES, 0)
+    std.tasks.par_for_chunks_mut(mut data, LAYER_BYTES, layer_data)
+    move data
+}
+
+pub fn detail(cache: workers.Cache) -> (Vec<u8>, bool, Option<str>) needs { std.sys.Fs, std.tasks.Tasks } {
+    if cache.read(SLOT, VERSION, BYTES) is .Some(data) { return (move data, true, .None) }
+    let data = bake()
+    // A read-only cache only costs a cold bake. Preserve the reason for diagnostics.
+    let warning: Option<str> = try {
+        cache.write(SLOT, VERSION, data)?
+        .None
+    } catch { workers.Invalid { message } => .Some(move message) }
+    (move data, false, move warning)
+}

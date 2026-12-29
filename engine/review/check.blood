@@ -1,0 +1,93 @@
+namespace review
+
+@derive(std.Json, Eq)
+priv struct Context {
+    binary: str
+    processor: str
+    settings: Map<str, str>
+}
+
+priv fn fingerprint() -> str needs { std.sys.Fs } fails { workers.Invalid } {
+    let binary = std.sys.Fs.open(GAME, .Read) catch { _ => fail error("Cannot open $GAME") }
+    defer std.sys.Fs.close_quiet(move binary)
+    let digest = std.crypto.Sha256.new()
+    let buffer = std.bytes.Bytes.with_capacity(1024 * 1024)
+    loop {
+        buffer.clear()
+        let count = std.sys.Fs.read_some(binary, mut buffer) catch { _ => fail error("Cannot read $GAME") }
+        if count == 0 { break }
+        digest.update(buffer.view_of())
+    }
+    std.enc.hex_32(digest.finish())
+}
+
+priv fn context(rebuild: bool) -> Context
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { workers.Invalid } {
+    if rebuild { build()? }
+    let binary = fingerprint()?
+    let query = try std.sys.Process.run_status(command("sysctl", ["-n", "machdep.cpu.brand_string"]))
+    let processor = if query is .Ok(chip) && chip.status == .Code(0) && chip.stdout.trim() != "" {
+        chip.stdout.trim()
+    } else {
+        execute(command("uname", ["-m"]))?.stdout.trim()
+    }
+    let settings = Map.new<str, str>()
+    for key in ["TT_HOUR", "TT_REFLECTION", "TT_WATER", "TT_BLOOM", "TT_TONE", "TT_STOCHASTIC",
+                "TT_DEBUG", "TT_SMOKE", "TT_OCCLUSION", "TT_DISTANCE", "TT_HDR"] {
+        if std.sys.Env.var(key) is .Some(value) { settings.insert(key.clone(), move value) }
+    }
+    Context { binary: move binary, processor: move processor, settings: move settings }
+}
+
+priv fn prepare(out: str, info: Context) needs { std.sys.Fs } fails { workers.Invalid } {
+    std.sys.Fs.make_dir_all(OUT) catch { _ => fail error("Cannot create $OUT") }
+    folder(out)?
+    write("$out/context.json", "${std.json.encode_pretty(info)}\n")?
+}
+
+priv fn samples(path: str) -> Vec<u64> needs { std.sys.Fs } fails { workers.Invalid } {
+    std.json.decode<Vec<u64>>(read(path)?) catch { _ => fail error("Invalid frame times in $path") }
+}
+
+priv fn record(c: Check, out: str, name: str) -> Run
+    needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { workers.Invalid } {
+    let args: Vec<str> = ["--bench"]
+    if name != "flight" { args.push(name.clone()) }
+    let stream = c.mode == .Stream
+    let cmd = game(args, [
+        ("TT_WORLD", "skaret"), ("TT_LAPS", "${c.laps}"), ("TT_FRAME_TRACE", "1"),
+        ("TT_STREAM", if stream { "1" } else { "0" }), ("TT_PACE", if c.mode == .Paced { "60" } else { "0" })
+    ])?
+    logged(move cmd, "$out/$name.log")?
+    let source = if stream { "target/skaret-$name-stream" }
+                 else if name == "flight" { "target/frames" } else { "target/skaret-$name-frames" }
+    let path = "$out/$name.json"
+    let stages = "$out/$name-stages.csv"
+    copy("$source.json", path)?
+    copy("$source.csv", stages)?
+    let frames = samples(path)?
+    if frames.len() != SAMPLES * c.laps { fail error("Expected ${SAMPLES * c.laps} samples in $path") }
+    trace(c.mode, name, frames, read(stages)?)?
+    measure(name, c.mode, move frames)?
+}
+
+priv fn check_fluids(c: Check) -> u8
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { workers.Invalid } {
+    let out = "$OUT/${c.run}"
+    if exists(out)? { fail error("Use a fresh name to keep the previous measurements") }
+    prepare(out, context(c.build)?)?
+    let label = mode_label(c.mode)
+    write("$out/mode.txt", "$label\n")?
+    say("$out · $label · 2560×1440 · 4× MSAA · 60 warmup + $SAMPLES timed frames per lap")?
+    let csv = "${columns(c.mode)}\r\n"
+    let status = 0u8
+    for name in c.routes {
+        let run = record(c, out, name)?
+        csv.push("${csv_row(run)}\r\n")
+        // Publish each completed take. A later miss or failed subprocess must not discard it.
+        write("$out/summary.csv", csv)?
+        say(summary(run))?
+        if run.misses_60hz > 0 { status = 1 }
+    }
+    status
+}

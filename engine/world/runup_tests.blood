@@ -1,0 +1,184 @@
+namespace world
+
+priv fn crest_lift(rise: f32, incidence: f32, post: bool) -> f32 {
+    let load = incident_load(0.007, rise, 0.0, incidence, post)
+    breaker_head(1.0 - (-51.0 * load).exp2(), post)
+}
+
+test "a rising wet sheet climbs higher than its return and drains to zero" {
+    let post = crest_lift(0.1, 1.0, true)
+    let rock = crest_lift(0.1, 1.0, false)
+    assert post > crest_lift(0.1, 0.0, true) && post > crest_lift(-0.1, 1.0, true)
+    assert rock > post && rock < RUNUP_LIFT
+    assert incident_load(0.0, -0.1, -0.03, 1.0, false) == 0.0
+    assert breaker_head(0.0, true) == 0.0 && breaker_head(1.0, false) < RUNUP_LIFT
+}
+
+test "neighbouring wet triangles share the same diagonal point" {
+    let a = flight.v(0.0, 0.0, -0.5)
+    let b = flight.v(1.0, 0.0, 0.25)
+    let c = flight.v(0.0, 1.0, -0.25)
+    let d = flight.v(1.0, 1.0, 0.5)
+    let .Some((start, mid)) = cut_bank(a, b, d) else { assert false; return }
+    let .Some((shared, end)) = cut_bank(a, d, c) else { assert false; return }
+    assert mid == shared && mid == flat(0.5, 0.5)
+    assert start.sub(flat(2.0 / 3.0, 0.0)).length() < 0.000001
+    assert end.sub(flat(1.0 / 3.0, 1.0)).length() < 0.000001
+    assert cut_bank(a, horizontal(b), c).is_none()
+    assert cut_bank(a, c, flight.v(1.0, 1.0, -0.2)).is_none()
+}
+
+test "a ten-centimetre rise slides the film up a sloped bank" {
+    let heights: [f32; 4] = [-0.75, 0.25, -0.25, 0.75]
+    let field = flight.Field { heights: heights[..], width: 2 }
+    let face = bank_station(field, flight.V {})
+    let p = face.climb.scale(0.1)
+    assert p.sub(flat(0.08, 0.04)).length() < 0.000001
+    assert (field.sample(p).height - 0.1).abs() < 0.000001 && p.dot(face.normal) < 0.0
+}
+
+test "a raking post is wet all around while a raised beam stays dry" {
+    let heights: [f32; 4] = [-2.0; 4]
+    let field = flight.Field { heights: heights[..], width: 2 }
+    let q = flight.Q.axis(flight.Y, 0.41)
+    let .Some(f) = flight.Fixture.new(flight.V {}, flight.v(0.24, 0.24, 2.0), q, true)
+        else { assert false; return }
+    let spans: Vec<WetSpan> = []
+    wall_spans(mut spans, f, field, 0.0)
+    assert spans.len() > 0 && spans[0].a.point == spans[spans.len() - 1].b.point
+    let levels: [f32; 3] = [-0.06, 0.0, 0.12]
+    for span in spans {
+        let a = span.a
+        assert a.point.sub(span.b.point).length() < 0.022
+        for z in levels {
+            let at = a.point.add(a.climb.scale(z))
+            let local = q.inverse().rotate_fused(flight.v(at.x, at.y, z))
+            assert (horizontal(local).length() - 0.12).abs() < 0.000001
+        }
+    }
+    let .Some(beam) = flight.Fixture.new(flight.Z, flight.v(1.0, 0.2, 0.3), flight.Q {}, false)
+        else { assert false; return }
+    spans.clear()
+    wall_spans(mut spans, beam, field, 0.0)
+    assert spans.is_empty()
+}
+
+priv fn return_front(s: WetStation) -> flight.V { s.point.add(s.normal.scale(0.25)) }
+
+test "a square pile has a continuous returning front at every corner" {
+    let heights: [f32; 4] = [-2.0; 4]
+    let field = flight.Field { heights: heights[..], width: 2 }
+    let .Some(pile) = flight.Fixture.new(flight.V {}, flight.v(0.26, 0.19, 1.0), flight.Q {}, false)
+        else { assert false; return }
+    let spans: Vec<WetSpan> = []
+    wall_spans(mut spans, pile, field, 0.0)
+    assert !spans.is_empty()
+    for i in 0..spans.len() {
+        let a = return_front(spans[i].a)
+        let b = return_front(spans[i].b)
+        let c = return_front(spans[(i + 1) % spans.len()].a)
+        assert a.sub(b).length() < 0.045 && b.sub(c).length() < 0.000001
+    }
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn breaker_trajectories(still: flight.Water, waves: flight.Water) {
+    let face = WetStation {
+        point: flat(-0.08, -0.06), normal: flat(-0.8, -0.6)
+        climb: flight.V {}, radius: 0.1, strength: 1.0
+    }
+    let drops = 0u64
+    let probe = flight.WaveGauge {}
+    for i in 0..1200 {
+        let now = i.to_f32() / 60.0
+        assert breaker(mut probe, face, still, 0.0, flight.Z, now).is_none()
+        assert breaker(mut probe, face, waves, 0.0, flight.Z.scale(9.0), now).is_none()
+        let .Some(jet) = breaker(mut probe, face, waves, 0.0, flight.Z, now) else { continue }
+        let at = face.point.add(face.normal.scale(0.081))
+        let strike = waves.sample(at, jet.time - 0.081)
+        let base = waves.sample(jet.at, jet.time)
+        assert strike.rise > 0.0 && jet.at.z > base.height && jet.velocity.dot(face.normal) > 0.0
+        let _ = breaker(mut probe, face, waves, 0.0, flight.Z, now + 5.0)
+        assert breaker(mut probe, face, waves, 0.0, flight.Z, now) == .Some(jet)
+        shed_drops(jet, now) { drop =>
+            let initial = drop.velocity.z + flight.GRAVITY * drop.age
+            let lift = drop.age * (initial - 0.5 * flight.GRAVITY * drop.age)
+            assert (drop.point.z - jet.at.z - lift).abs() < 0.000001
+            drops += 1
+        }
+    }
+    assert drops > 0
+}
+
+test "spray follows ballistic arcs and rewinds without history" {
+    let calm = [flight.WaterCell { depth: 2.0 }; 4]
+    let sea = [flight.WaterCell { depth: 2.0, amplitude: 1.0 }; 4]
+    let still = flight.Water { rows: calm[..], width: 2 }
+    let waves = flight.Water { rows: sea[..], width: 2, chop: true }
+    breaker_trajectories(still, waves)
+}
+
+priv fn check_coast_cut(site: Site, c: flight.Course) {
+    let rock = flat(-62.0, -18.5)
+    let spans: Vec<WetSpan> = []
+    rock_spans(mut spans, c.terrain, 0.0)
+    let found = false
+    for span in spans {
+        if rock.sub(span.a.point).length() < 0.15 && span.a.strength > 0.5 { found = true }
+        assert span.a.point.sub(span.b.point).length() < 0.035
+        assert c.terrain.sample(span.a.point).height.abs() < 0.001
+        assert c.terrain.sample(span.b.point).height.abs() < 0.001
+    }
+    assert found
+    spans.clear()
+    for f in site.parts { wall_spans(mut spans, f, c.terrain, 0.0) }
+    let post = flat(-50.382, -5.428)
+    let count = 0u64
+    for span in spans {
+        if post.sub(span.a.point).length() < 0.16 && span.a.radius > 0.0 { count += 1 }
+    }
+    assert count >= 32
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn coast_draws(mut w: Wake, site: Site, course: flight.Course, coast: Coast, total: u64) {
+    let at = flight.v(-51.5, -5.1, 0.46)
+    let lens = Lens.look(at, flight.v(-50.382, -5.428, 0.0).sub(at), flight.Z, 1.21, 16.0 / 9.0)
+    let end = 0u64
+    let visible = 0u64
+    coast.visible(lens) { first, count =>
+        assert count > 0 && first + count <= total
+        if visible > 0 { assert first > end }
+        end = first + count
+        visible += count
+    }
+    assert visible > 0 && visible < total
+    let high = Lens.look(flight.Z.scale(21.0), flight.Z.neg(), flight.X, 1.1, 1.0)
+    coast.visible(high) { _, _ => assert false }
+    let drops = 0u64
+    for t in 0..60 {
+        w.whitecaps(site, course, coast, lens, t.to_f32() / 60.0) { d =>
+            assert d.point.finite() && d.velocity.finite() && d.age < d.life
+            drops += 1
+        }
+    }
+    assert drops > 0
+}
+
+test "pier and skerry have wet edges and keep their visible runs after upload" {
+    provide { std.sys.Host } {
+        let site = Place.Skaret.scene()?.site()?
+        site.with_course() { c => check_coast_cut(site, c) }
+        let coast = Coast.new(site)
+        let count = coast.spans.len() / 64
+        assert count > 0 && coast.spans.len() == count * 64
+        assert coast.indices.len() == RUNUP_INDICES * 2
+        for i in 0..RUNUP_INDICES {
+            assert std.bytes.load_u16_le(coast.indices, 2 * i).to_u64() < 2 * RUNUP_ROWS
+        }
+        let w = Wake.new(site)
+        coast.uploaded()
+        assert coast.spans.is_empty() && coast.indices.is_empty()
+        site.with_course() { c => coast_draws(mut w, site, c, coast, count) }
+    }
+}

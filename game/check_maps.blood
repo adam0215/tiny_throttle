@@ -1,0 +1,141 @@
+namespace tiny_throttle
+
+// Submit the light and reflection maps on the same queue as the scene.
+// The scene consumes them in queue order. Its completion also covers the
+// preceding map buffer, whose status is checked before reading the frame.
+priv fn split_picture(mut take: Take, view: render.View)
+    -> Vec<u8> needs { metal.Metal } fails { metal.Error } {
+    let pool = metal.Metal.push()
+    defer metal.Metal.pop(pool)
+    let renderer = take.renderer
+    let early = metal.Metal.command(renderer.ctx.queue)
+    let maps = render.prepare_maps(early, renderer.p, take.canvas, take.scene.map,
+        mut take.scene.lists, view, take.scene.options, renderer.fleet)?
+    metal.Metal.commit(early)
+    maps.submitted(mut take.scene.lists)
+
+    let cmd = metal.Metal.command(renderer.ctx.queue)
+    let _ = render.draw_scene(cmd, renderer.p, take.canvas, take.target, take.scene.map,
+        mut take.scene.lists, view, take.scene.options, renderer.fleet, maps)?
+    complete(cmd)?
+    metal.check(early)?
+    pixels(take.target, take.canvas.width, take.canvas.height)
+}
+
+// Run the game's actual worker path at the survey sun, exactly like
+// the serial reference above. The flight menu usually overrides the hour.
+priv fn live_picture(mut t: Take, view: render.View)
+    -> Vec<u8> needs { metal.Metal, std.tasks.Tasks } fails { metal.Error } {
+    let pool = metal.Metal.push()
+    defer metal.Metal.pop(pool)
+    let r = t.renderer
+    let cmd = metal.Metal.command(r.ctx.queue)
+    let _ = render.draw_live(mut cmd, r.ctx, r.p, t.canvas, t.target, t.scene.map, mut t.scene.lists,
+                             view, t.scene.options, r.fleet)?
+    complete(cmd)?
+    pixels(t.target, t.canvas.width, t.canvas.height)
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn largest_gap(first: [u8], second: [u8]) -> u8 {
+    assert first.len() == second.len() && !first.is_empty()
+    let largest = 0u8
+    for i in 0..first.len() {
+        largest = std.num.max(largest, channel_gap(first[i], second[i]))
+    }
+    largest
+}
+
+priv fn map_evidence(first: [u8], second: [u8], w: u64, h: u64, name: str, images: bool)
+    needs { std.sys.Stdio, std.sys.Fs } fails { workers.Invalid } {
+    let count = 0u64
+    let peak = 0u8
+    let at = 0u64
+    for i in 0..first.len() {
+        let d = channel_gap(first[i], second[i])
+        if d > 1 { count += 1 }
+        if d > peak { peak = d; at = i }
+    }
+    let pixel = at / 4
+    std.sys.Stdio.eprintln("$name · channels outside tolerance $count · peak $peak at (${pixel % w}, ${pixel / w}), channel ${at % 4} · ${first[at]} → ${second[at]}")
+    if images {
+        workers.capture("target/$name-reference.png", first, w, h)?
+        workers.capture("target/$name-actual.png", second, w, h)?
+    }
+}
+
+priv fn map_cameras(place: world.Place, requested: str) -> Vec<world.Shot> fails { workers.Invalid } {
+    let names: [str; 3] = match place {
+        .Skaret => ["boardwalk", "street", "tide"],
+        .Varvet => ["quay", "hall", "splash"],
+        .Appelbacken => ["orchard", "canopy", "stream"],
+        .Koket => ["joinery", "island", "book"],
+        .Blueprint => fail workers.Invalid { message: "No early maps on the runway" }
+    }
+    let cameras = Vec.with_capacity<world.Shot>(3)
+    if requested.is_empty() {
+        for name in names { cameras.push(stability_shot(place, .Some(name.clone()))?) }
+    } else {
+        cameras.push(stability_shot(place, .Some(requested.clone()))?)
+    }
+    move cameras
+}
+
+priv fn check_maps(mut take: Take, place: world.Place, requested: str, images: bool)
+    needs { metal.Metal, std.tasks.Tasks, std.sys.Env, std.sys.Stdio, std.sys.Fs } fails { metal.Error, workers.Invalid } {
+    let shots = map_cameras(place, requested)?
+    let repeats = number("TT_MAP_REPEATS", 1, 120)?
+    if repeats == 0 { fail workers.Invalid { message: "TT_MAP_REPEATS must be positive" } }
+    for i in 0..(repeats.to_u64() * shots.len()) {
+        let shot = shots[i % shots.len()]
+        let name = shot.name
+        let view = observer(shot.eye, shot.target, shot.fov, 1.0)
+        let reference = check_frame(mut take, view, render.FULL)?
+        let split = split_picture(mut take, view)?
+        let delta = largest_gap(reference, split)
+        let warm = check_frame(mut take, view, render.FULL)?
+        let cached = largest_gap(reference, warm)
+        let live = live_picture(mut take, view)?
+        let parallel = largest_gap(reference, live)
+        std.sys.Stdio.eprintln("${place.name()} $name · maximum channel difference $delta · cached $cached · parallel $parallel")
+        if delta > 1 || cached > 1 || parallel > 1 {
+            let path = "maps-${place.slug()}-$name-$i"
+            let c = take.canvas
+            if parallel > 1 { map_evidence(reference, live, c.width, c.height, "$path-parallel", images)? }
+            if delta > 1 { map_evidence(reference, split, c.width, c.height, "$path-split", images)? }
+            if cached > 1 { map_evidence(reference, warm, c.width, c.height, "$path-cached", images)? }
+        }
+        verify_view(parallel <= 1, "Parallel visibility changed $name")?
+        verify_view(cached <= 1, "Cached air volume changed $name")?
+        verify_view(delta <= 1, "Early map submission changed $name")?
+    }
+}
+
+test "the edge regression can hold the island camera without changing the full survey" {
+    let one = map_cameras(.Koket, "island")?
+    let all_shots = map_cameras(.Koket, "")?
+    assert one.len() == 1 && all_shots.len() == 3
+    assert one[0].name == "island" && one[0].eye == all_shots[1].eye
+    assert one[0].target == all_shots[1].target && one[0].fov == all_shots[1].fov
+    assert (try map_cameras(.Varvet, "island")) is .Err(_)
+    assert (try map_cameras(.Blueprint, "launch")) is .Err(_)
+}
+
+test "split submission measures the largest absolute channel difference in either direction" {
+    let a = [0u8, 13, 184, 255]
+    let b = [0u8, 12, 186, 255]
+    assert largest_gap(a, a) == 0
+    assert largest_gap(a, b) == 2 && largest_gap(b, a) == 2
+}
+
+test "map diagnostics can report a failed channel without writing images" {
+    provide { std.sys.Stdio.Capture, std.sys.MemFs() } {
+        let a = [0u8, 0, 0, 255, 0, 42, 0, 255]
+        let b = [0u8, 1, 0, 255, 0, 32, 0, 255]
+        map_evidence(a, b, 2, 1, "probe", false)?
+        let log = std.sys.Stdio.Capture.stderr_text()?
+        assert log.contains("channels outside tolerance 1") && log.contains("peak 10 at (1, 0), channel 1")
+        assert !std.sys.Fs.exists("target/probe-reference.png")?
+        assert !std.sys.Fs.exists("target/probe-actual.png")?
+    }
+}

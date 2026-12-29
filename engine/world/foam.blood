@@ -1,0 +1,79 @@
+namespace world
+
+priv fn bubble_center(x: i32, y: i32, n: i32) -> flight.V {
+    let a = ((x % n + n) % n + n * ((y % n + n) % n)).to_u32()
+    let h = a.wrapping_mul(0x9e3779b9)
+    h = (h ^ (h >> 16)).wrapping_mul(0x85ebca6b)
+    h ^= h >> 13
+    flat((h & 65535).to_f32(), (h >> 16).to_f32()).div(65536.0)
+}
+
+/// Nearest two cells give the shape of the bubble walls. The cap layers
+/// add disconnected pores with lit rims as water recedes.
+priv fn bubbles(p: flight.V, n: i32, caps: bool) -> (u8, u8) {
+    let q = p.scale(n.to_f32())
+    let x = q.x.floor().to_i32()
+    let y = q.y.floor().to_i32()
+    let closest: f32 = 4.0
+    let second: f32 = 4.0
+    let film = flight.V {}
+    let pixel = n.to_f32() / 127.0
+    for j in 0..3 {
+        for i in 0..3 {
+            let u = x + i.to_i32() - 1
+            let v = y + j.to_i32() - 1
+            let at = flat(u.to_f32(), v.to_f32()).add(bubble_center(u, v, n))
+            let delta = q.sub(at)
+            let d = delta.norm2()
+            if !caps {
+                second = second.min(closest.max(d))
+                closest = closest.min(d)
+            } else if d <= 0.49 {
+                let r = 0.118 + 0.348 * bubble_center(v + 3, u - 5, n).x
+                let gap = r - d.sqrt()
+                let air = (0.5 + gap / pixel).clamp(0.0, 1.0)
+                let rim = (1.0 - gap.abs() / (0.041 + pixel)).max(0.0)
+                let light = (0.61 + delta.dot(flat(0.37, -0.24)) / r).clamp(0.0, 1.0)
+                film = film.max(flat(air, rim * light))
+            }
+        }
+    }
+    if caps { return (soil_byte(film.x), soil_byte(film.y)) }
+    let radius = closest.sqrt()
+    (soil_byte(radius), soil_byte(1.0 - (second.sqrt() - radius) * 4.0))
+}
+
+pub fn water_sheet() -> Vec<u8> {
+    let rows = Vec.zeroed_u8(SHORE * 128 * 4)
+    for y in 0..128 {
+        for x in 0..128 {
+            let p = flat((x % 127).to_f32(), (y % 127).to_f32()).div(127.0)
+            let (a, b) = bubbles(p, 6, false)
+            let (c, d) = bubbles(p, 17, false)
+            water_pixel(mut rows, y * SHORE + 128 + x, a, b, c, d)
+            let (e, f) = bubbles(p, 13, true)
+            let (g, h) = bubbles(p, 31, true)
+            water_pixel(mut rows, y * SHORE + 608 + x, e, f, g, h)
+        }
+    }
+    let drops = Splash.launch()
+    assert drops.len() == 352 * 4
+    for i in 0..drops.len() { rows[256 * 4 + i] = drops[i] }
+    move rows
+}
+
+test "the foam filter wraps on both axes without overwriting the spray" {
+    let bytes = water_sheet()
+    let drops = Splash.launch()
+    for i in 0..drops.len() { assert bytes[256 * 4 + i] == drops[i] }
+    for start in [128u64, 608u64] {
+        for i in 0..128 {
+            let a = (i * SHORE + start) * 4
+            let b = (start + i) * 4
+            for k in 0..4 {
+                assert bytes[a + k] == bytes[a + k + 127 * 4]
+                assert bytes[b + k] == bytes[b + k + 127 * SHORE * 4]
+            }
+        }
+    }
+}

@@ -1,0 +1,65 @@
+namespace tiny_throttle
+
+pub const WINDOW_STEP: u64 = 16666667
+
+pub const PICKER_FRAMES: u64 = 84
+
+pub fn picker_script(frame: u64) -> Buttons {
+    let key = match frame {
+        0 | 1 | 40 => DOWN, 2 | 60 => A, 59 => RIGHT, 67 | 79 => B,
+        68 => LEFT, 75 | 80 | 81 => UP, _ => 0,
+    }
+    let orbit: f32 = if frame >= 45 && frame < 55 { 0.66 } else { 0.0 }
+    Buttons { pressed: key, sticks: [0.0, 0.0, orbit, 0.0] }
+}
+
+test "a picker visit previews another quad without changing the flight" {
+    let s = Session.new(Settings.defaults())
+    for i in 0..PICKER_FRAMES {
+        let _ = s.update(WINDOW_STEP, picker_script(i), .None, flight.Course {})
+        if i == 42 { assert s.menu is .Some(m) && m.preview(s.settings) == .Some(.Whoop) }
+        if i == 63 { assert s.menu is .Some(m) && m.page == .Parameters }
+    }
+    assert s.menu is .Some(m) && m.page == .Home && m.selected == 0
+    assert s.quad.drone == .Freestyle && s.quad.elapsed() == 0.0
+}
+
+pub fn window_input(frame: u64, grounded: bool, place: world.Place, menu: Option<Menu>) -> Buttons {
+    if frame > 0 && menu is .Some(m) {
+        let row: u64 = 0
+        for i in 0..5 { if WORLDS[i] == place { row = i } }
+        let next = (m.page == .Home && m.selected == 0) || (m.page == .Worlds && m.selected < row)
+        return Buttons { pressed: if next { DOWN } else { A } }
+    }
+    let b = Buttons { pressed: if frame == 38 { Y } else { 0 } }
+    if frame > 9 && !grounded {
+        b.input.throttle = if place != .Koket { 0.48 } else if frame < 32 { 0.42 } else if frame < 60 { 0.205 } else { 0.30 }
+    }
+    b
+}
+
+pub fn window_report(s: Session, place: world.Place, grounded: bool, events: Events, canvas: render.Canvas,
+                     count: u64, mut intervals: Vec<u64>, fpv: bool) needs { std.sys.Stdio } fails { workers.Invalid } {
+    if count != 180 || intervals.len() != 120 { fail workers.Invalid { message: "Window closed during test" } }
+    intervals.sort()
+    let sum: u64 = 0
+    for ns in intervals { sum += ns }
+    let mean = std.text.fmt_f32_fixed(sum.to_f32() / 120000000.0, 3)
+    let p95 = std.text.fmt_f32_fixed(intervals[113].to_f32() / 1000000.0, 3)
+    std.sys.Stdio.eprintln("${s.settings.place.name()} · Window ${canvas.width}×${canvas.height} · submission interval mean $mean ms · p95 $p95 ms")
+    std.sys.Stdio.eprintln("$count window frames · controller ${events.connected} · altitude ${std.text.fmt_f32_fixed(s.height, 2)} m")
+    if s.settings.place != place || s.quad.crashed || s.settings.profile().camera.chase == fpv || (!grounded && s.height < 1.0) {
+        fail workers.Invalid { message: "Window test did not complete the scripted flight" }
+    }
+}
+
+test "window script launches from every location using standard menu input" {
+    for place in WORLDS {
+        let s = Session.new(Settings.defaults())
+        for frame in 0..10 {
+            let b = window_input(frame, false, place, s.menu)
+            let _ = s.update(WINDOW_STEP, b, .None, flight.Course {})
+        }
+        assert s.settings.place == place && s.menu.is_none() && !s.awaiting_idle
+    }
+}

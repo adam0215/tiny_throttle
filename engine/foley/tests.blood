@@ -1,0 +1,65 @@
+namespace foley
+
+test "all thirteen cuts match the original recipe on synthetic noise" {
+    // Independent PCM16 goldens from the old bake script. Every impact
+    // starts with 4 ms of silence to cover onset detection and pre-roll.
+    let sizes: [u64; 13] = [
+        5208, 5688, 5931, 6411, 6415, 7855, 5928, 5688, 7852, 4297, 41280, 52080, 27120,
+    ]
+    let sums: [u32; 13] = [
+        0xcb26c5a2, 0x753bb5ea, 0x78cc04ca, 0x4d154225, 0x05db0676, 0x949ae503,
+        0xaacae1bc, 0x07c5897e, 0x7799ab65, 0x4a7e32e1, 0xe94850a4, 0xad275597,
+        0xa99de657,
+    ]
+    for i in 0..CUTS.len() {
+        let cut = CUTS[i]
+        let n = frames(cut.end - cut.start)
+        let input = Vec.filled<f32>(n, 0.0)
+        let state = cut.source.to_u32()
+        for j in 0..n {
+            state = state.wrapping_mul(1664525).wrapping_add(1013904223)
+            if cut.overlap > 0 || j >= 96 {
+                input[j] = std.f32.from_bits(0x3f800000 | (state >> 9)) * 2.0 - 3.0
+            }
+        }
+        let clip = bake(cut, input)?
+        assert clip.bytes.len() == 2 * sizes[i]
+        assert std.hash.crc32(clip.bytes) == sums[i]
+        if cut.overlap == 0 {
+            assert clip.top <= 0.900001 && clip.rms <= 0.22
+            assert std.bytes.load_u16_le(clip.bytes, 0) == 0
+            assert std.bytes.load_u16_le(clip.bytes, clip.bytes.len() - 2) == 0
+        } else {
+            assert (clip.rms - 0.19).abs() < 1.0e-12
+        }
+    }
+}
+
+test "incomplete, silent or corrupt takes never replace a good cut" {
+    for k in [0u64, 10] {
+        let cut = CUTS[k]
+        let n = frames(cut.end - cut.start)
+        let bad = Vec.filled<f32>(n, 0.0)
+        assert (try bake(cut, bad[0..(n - 1)])).is_err()
+        assert (try bake(cut, bad)).is_err()
+        bad[n / 2] = std.f32.from_bits(0x7fc00000)
+        assert (try bake(cut, bad)).is_err()
+    }
+}
+
+test "master lookup requires exactly one original per source ID" {
+    let names = [
+        std.sys.DirEntry { name: "556648__folder", kind: .Dir },
+        std.sys.DirEntry { name: "556648_drop.wav", kind: .File },
+        std.sys.DirEntry { name: "556648__Toolbox drops.wav", kind: .File },
+        std.sys.DirEntry { name: "556648__copy.wav", kind: .Symlink },
+    ]
+    assert (try master(names[0..2], 556648)).is_err()
+    assert master(names[0..3], 556648)? == "556648__Toolbox drops.wav"
+    assert (try master(names, 556648)).is_err()
+}
+
+test "reports use the original fixed columns and three decimal seconds" {
+    let clip = Clip { bytes: Vec.filled<u8>(82560, 0), top: 0.547, rms: 0.19 }
+    assert report("cement", clip) == "cement       1.720s  peak 0.55  RMS 0.190\n"
+}

@@ -1,0 +1,144 @@
+namespace world
+
+// Two-sided triangle intersections for offline voice-note picking. A hollow
+// model should not hide the object seen through a doorway or between posts.
+@budget(max_heap_allocs: 0)
+priv fn triangle_hit(origin: flight.V, direction: flight.V, a: flight.V, b: flight.V, c: flight.V) -> Option<f32> {
+    let edge = b.sub(a)
+    let across = c.sub(a)
+    let p = direction.cross(across)
+    let det = edge.dot(p)
+    if det.abs() < 1e-10 { return .None }
+    let from = origin.sub(a)
+    let u = from.dot(p) / det
+    let q = from.cross(edge)
+    let v = direction.dot(q) / det
+    let t = across.dot(q) / det
+    if u >= 0.0 && v >= 0.0 && u + v <= 1.0 && t >= NEAR { .Some(t) } else { .None }
+}
+
+@derive(Copy)
+priv struct SubjectRay {
+    priv index: u64
+    priv origin: flight.V
+    priv direction: flight.V
+    priv entry: f32
+}
+
+@derive(Copy)
+priv struct SubjectHit {
+    priv index: u64
+    priv distance: f32
+}
+
+priv fn nearest_subject(scene: Scene, eye: flight.V, ray: flight.V, limit: f32) -> Option<SubjectHit>
+    needs { std.sys.Fs } fails { workers.Invalid } {
+    let candidates: Vec<SubjectRay> = []
+    let surfaces: Vec<Surface> = []
+    for index in 0..scene.surfaces.len() {
+        let s = scene.surfaces[index]
+        if s.is_tuft() { continue }
+        let local = s.rotation.inverse()
+        let origin = local.rotate_fused(eye.sub(s.center))
+        let direction = local.rotate_fused(ray)
+        let half = s.size.scale(0.5)
+        let .Some(box) = frame.Bounds.new(half.neg().array(), half.array()) else { continue }
+        let end = origin.add(direction.scale(limit))
+        let .Some(at) = box.entry(origin.array(), end.array()) else { continue }
+        if !s.valid() { fail workers.Invalid { message: "Invalid surface $index on the subject ray" } }
+        candidates.push(SubjectRay { index, origin, direction, entry: at * limit })
+        surfaces.push(s)
+    }
+
+    // Decode only the packs touched by the ray and share each unit mesh.
+    // Visit candidates in authoring order to keep ties between coplanar faces
+    // stable when the draw batches or level-of-detail thresholds change.
+    let catalog = MeshCatalog.load(surfaces, false)?
+    let meshes: Vec<Profiles> = []
+    let slots = Map.new<Shape, u64>()
+    let found: Option<SubjectHit> = .None
+    let nearest = limit
+    for i in 0..candidates.len() {
+        let candidate = candidates[i]
+        if candidate.entry > nearest { continue }
+        let s = surfaces[i]
+        let shape = s.profile_shape()
+        let slot = match slots.lookup(shape) {
+            .Some(saved) => saved,
+            .None => {
+                let key = meshes.len()
+                slots.insert(shape, key)
+                meshes.push(Profiles.unit(shape, true, catalog))
+                key
+            },
+        }
+        let mesh: view Profiles = meshes[slot]
+        for face in 0..(mesh.indices.len() / 3) {
+            let at = face * 3
+            let a = mesh.vertices[mesh.indices[at].to_u64()].position.mul(s.size)
+            let b = mesh.vertices[mesh.indices[at + 1].to_u64()].position.mul(s.size)
+            let c = mesh.vertices[mesh.indices[at + 2].to_u64()].position.mul(s.size)
+            if triangle_hit(candidate.origin, candidate.direction, a, b, c) is .Some(t) {
+                if t < nearest {
+                    found = .Some(SubjectHit { index: candidate.index, distance: t })
+                    nearest = t
+                }
+            }
+        }
+    }
+    found
+}
+
+priv fn leaf_name(h: Habit) -> str {
+    match h {
+        .Broadleaf => "Broadleaf", .Apple => "Apple", .Oak => "Oak", .Birch => "Birch",
+        .Willow => "Willow", .Shrub => "Shrub", .Pine => "Pine", .Spruce => "Spruce", .Blossom => "Blossom",
+    }
+}
+
+priv fn subject_name(scene: Scene, s: Surface, hit: flight.V) -> str {
+    if scene.freight_at(hit) is .Some(number) { return "Container $number" }
+    if s.shape == 6 { return model_preset(s.model.to_u64()).0 }
+    if s.deck(scene.place) {
+        if scene.place == .Skaret { return "Timber promenade" }
+        if scene.place == .Koket { return "Parquet floor" }
+    }
+    let name = match s.profile_shape() {
+        .Block => "Block", .Cylinder => "Cylinder", .Sphere => "Sphere", .Hex => "Hex",
+        .Gable => "Gable", .Crown => "Crown", .Bough => "Bough", .Needles => "Needles",
+        .Leaves(habit) => "Leaves(${leaf_name(habit)})", .Reed(_) => "Reed", .Tuft => "Tuft", .Imported(_, _) => "Model",
+    }
+    for i in 0..FINISHES.len() {
+        if FINISHES[i].0.to_f32() == s.paint[3] { return "$name (${FINISHES[i].2})" }
+    }
+    move name
+}
+
+priv fn position_text(p: flight.V) -> str {
+    let x = std.text.fmt_f32_fixed_ties_even(p.x, 3)
+    let y = std.text.fmt_f32_fixed_ties_even(p.y, 3)
+    let z = std.text.fmt_f32_fixed_ties_even(p.z, 3)
+    "[$x, $y, $z]"
+}
+
+/// Inspect the static, full-detail scene from the same center ray used in
+/// flight review. Ground and water shorten the ray before any model lookup.
+pub fn Scene.subject(s: Scene, site: Site, eye: flight.V, direction: flight.V) -> Option<str>
+    needs { std.sys.Fs } fails { workers.Invalid } {
+    let ray = direction.unit()
+    if ray.norm2() == 0.0 || !eye.finite() { return .None }
+    let limit: f32 = 800.0
+    site.with_course { course =>
+        let land = flight.Course { boxes: [], parts: [], cells: [], ..course }
+        limit = 800.0 * land.clearance(eye, eye.add(ray.scale(800.0)), 0.0)
+    }
+    if nearest_subject(s, eye, ray, limit)? is .Some(found) {
+        let hit = eye.add(ray.scale(found.distance))
+        let part = s.surfaces[found.index]
+        let name = subject_name(s, part, hit)
+        let finish = part.paint[3].to_u32()
+        return .Some("$name #${found.index} · finish $finish · hit ${position_text(hit)} m · part centre ${position_text(part.center)} m")
+    }
+    if limit < 800.0 { return .Some("Ground or water at ${position_text(eye.add(ray.scale(limit)))} m") }
+    .None
+}

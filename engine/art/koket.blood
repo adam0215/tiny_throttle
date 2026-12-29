@@ -1,0 +1,696 @@
+namespace art.koket
+
+// Köket, in metres. Chair tenons, rolled rims and hems remain in the near mesh.
+
+priv const OAK: str = "Oiled oak@17"
+priv const STAIN: str = "Fumed oak@17"
+priv const BLACK: str = "Black green lacquer@26"
+priv const IVORY: str = "Ivory enamel@4"
+priv const BRASS: str = "Polished brass@5"
+priv const BRUSHED: str = "Brushed brass@10"
+priv const SOCKET: str = "Bakelite@0"
+priv const OPAL: str = "Opal diffuser@16"
+priv const CREAM: str = "Unbleached linen@7"
+priv const RUST: str = "Madder stripe@7"
+priv const PALE: str = "Linen piping@7"
+priv const PLASTER: str = "Lime render@6"
+priv const STEEL: str = "Brush polished steel@5"
+priv const BONE: str = "Hand glazed stoneware@23"
+priv const LEAF: str = "Fresh cut@0"
+priv const OLIVE: str = "Olive green@0"
+priv const CREST: str = "Meadow flower@4"
+
+priv fn between(a: [f64; 3], b: [f64; 3], t: f64) -> [f64; 3] needs { art.Angles } {
+    return art.add(a, art.mul(art.sub(b, a), t))
+}
+
+priv fn support(mut kit: art.Kit, a: [f64; 3], b: [f64; 3], diameter: f64) needs { art.Angles } {
+    let axis = art.sub(b, a)
+    kit.proxy(between(a, b, 0.5), [diameter, diameter, art.length(axis)], axis, true)
+}
+
+@derive(Copy, Eq)
+priv enum Pattern { Solid, Runner, Curtain }
+
+priv fn tint(pattern: Pattern, paint: str, i: u64, j: u64, rows: u64, widths: [f64]) -> str {
+    if pattern == .Solid { return paint.clone() }
+    if i == 0 || i + 2 == rows { return PALE }
+    if pattern == .Curtain { return if i == 1 { PALE } else { CREAM } }
+    let x = (0.5*(widths[j] + widths[j+1])).abs()
+    if (0.161 < x && x < 0.164) || (0.174 < x && x < 0.184) || (0.188 < x && x < 0.194) {
+        return BLACK
+    }
+    if x < 0.221 { CREAM } else { PALE }
+}
+
+// Connect successive cross sections, with a continuous normal at the seam.
+priv fn surface(mut kit: art.Kit, paint: str, rows: [Vec<[f64; 3]>],
+                closed: bool = true, reverse: bool = false, both: bool = false,
+                pattern: Pattern = .Solid, widths: [f64] = []) {
+    let n = rows.len()
+    let across = rows[0].len()
+    let normals = Vec.with_capacity<[f64; 3]>(n*across)
+    for i in 0..n {
+        let below = if i == 0 { 0 } else { i - 1 }
+        let above = if i + 1 < n { i+1 } else { i }
+        for j in 0..across {
+            let prev = if closed { (j + across - 1) % across } else { if j > 0 { j-1 } else { j } }
+            let next = if closed { (j + 1) % across } else { if j + 1 < across { j+1 } else { j } }
+            let along = art.sub(rows[i][next], rows[i][prev])
+            let up = art.sub(rows[above][j], rows[below][j])
+            normals.push(art.unit(art.cross(along, up)))
+        }
+    }
+
+    let faces = if closed { across } else { across - 1 }
+    let sides: u64 = if both { 2 } else { 1 }
+    for i in 0..(n-1) {
+        for j in 0..faces {
+            let k = (j+1) % across
+            let ids = [[i,j], [i,k], [i+1,k], [i+1,j]]
+            let color = tint(pattern, paint, i, j, n, widths)
+            for side in 0..sides {
+                let flip = if both { side == 1 } else { reverse }
+                let corners = [art.ZERO; 4]
+                let shading = [art.ZERO; 4]
+                for c in 0..4 {
+                    let id = ids[if flip { 3 - c } else { c }]
+                    corners[c] = rows[id[0]][id[1]]
+                    shading[c] = art.mul(normals[id[0]*across + id[1]], if flip { -1.0 } else { 1.0 })
+                }
+                kit.face(color, corners, shading)
+            }
+        }
+    }
+}
+
+priv fn leg(mut kit: art.Kit, a: [f64; 3], b: [f64; 3], radius: f64, paint: str = BLACK) needs { art.Angles } {
+    // A tapered turning with a small shoulder below the mortise.
+    let length_m = art.length(art.sub(b, a))
+    kit.shell(
+        paint, a, art.sub(b, a),
+        [[pair[0]*length_m, pair[1]*radius] for pair in [
+            [0.0f64, 0.0], [0.0, 0.63], [0.007, 0.73], [0.04, 0.75], [0.34, 0.87], [0.69, 1.0], [0.857, 1.045],
+            [0.902, 0.956], [0.946, 0.92], [1.0, 0.92], [1.0, 0.0]
+        ]],
+        16, true
+    )
+    support(mut kit, a, b, 1.84*radius)
+    kit.cylinder(SOCKET, a, art.Z, 0.66*radius, 0.005, 12)
+}
+
+priv fn power(x: f64) -> f64 {
+    let scale = x.abs().pow(0.677)
+    if x < 0.0 { -scale } else { scale }
+}
+
+priv fn seat(r: f64, h: f64, angle: f64) -> [f64; 3] needs { art.Angles } {
+    let u = power(art.Angles.cos(angle))
+    let v = power(art.Angles.sin(angle))
+    [0.232*r*u*(1.0 + 0.098*r*v), 0.218*r*v, h + r*r*(0.011*u*u - 0.008*v)]
+}
+
+priv fn crest(t: f64) -> [f64; 3] { [0.236*t, -0.273 + 0.091*t*t, 0.897 - 0.036*t*t] }
+
+priv fn pinnstol(mut kit: art.Kit) needs { art.Angles } {
+    // Concave saddle. The back is 46 mm narrower than the waterfall edge.
+    let sections: [[f64; 2]; 16] = [
+        [0.052, 0.412], [0.47, 0.413], [0.82, 0.417], [0.931, 0.421], [0.974, 0.426], [0.994, 0.431],
+        [1.0, 0.438], [0.998, 0.443], [0.982, 0.45], [0.951, 0.453], [0.864, 0.454], [0.72, 0.451],
+        [0.57, 0.446], [0.34, 0.442], [0.17, 0.441], [0.052, 0.441]
+    ]
+    let rows: Vec<Vec<[f64; 3]>> = [[seat(pair[0], pair[1], art.TAU*j.to_f64()/48.0) for j in 0..48] for pair in sections]
+    surface(mut kit, OAK, rows)
+    kit.wound(OAK, rows[0], true)
+    kit.face(OAK, rows[rows.len() - 1])
+    kit.proxy([0.0, 0.0, 0.438], [0.42, 0.405, 0.045])
+    for sign in art.SIDES {
+        for end in art.SIDES {
+            let a: [f64; 3] = [0.208*sign, 0.201*end, 0.0025]
+            let b: [f64; 3] = [0.151*sign, 0.132*end, 0.442]
+            leg(mut kit, a, b, 0.0202)
+            kit.cylinder(STAIN, art.add(b, [0.0, 0.0, 0.013 - (0.005*end)]), art.Z, 0.0105, 0.0018, 18)
+        }
+        let a: [f64; 3] = [0.184*sign, -0.175, 0.185]
+        let b: [f64; 3] = [0.184*sign, 0.175, 0.185]
+        kit.tube(BLACK, [art.sample(a, 0.011), [0.184*sign, 0.0, 0.185, 0.014], art.sample(b, 0.011)], 12)
+        support(mut kit, a, b, 0.024)
+    }
+
+    // Seven bowed spindles splay towards the steam-bent back.
+    for step in 0..7 {
+        let i = step.to_f64() - 3.0
+        let t = i/3.0
+        let foot: [f64; 3] = [0.165*t, -0.18 + (0.046*t*t), 0.437]
+        let top = crest(0.91*t)
+        let r: f64 = if i.abs() == 3.0 { 0.0134 } else { 0.0091 }
+        kit.tube(BLACK, art.bezier(art.sample(foot, 1.11*r), [
+            art.span(
+                art.sample(art.add(foot, [0.007*t, -0.014, 0.147]), 0.862*r),
+                art.sample(art.add(top, [-0.021*t, 0.043, -0.145]), 0.856*r), art.sample(top, r), 7
+            )
+        ]), 12)
+        support(mut kit, foot, top, 2.0*r)
+    }
+
+    // A continuous oval crest, with radiused ends and flush brass pins.
+    let curve: Vec<[f64; 2]> = [[-1.07, 0.002], [-1.061, 0.008], [-1.04, 0.012]]
+    for i in 0..33 {
+        let t = (i.to_f64() - 16.0)/16.0
+        curve.push([t, 0.014 + 0.003*(1.0 - t*t)])
+    }
+    curve.append_copy([[1.04, 0.012], [1.061, 0.008], [1.07, 0.002]])
+    kit.tube(BLACK, [art.sample(crest(pair[0]), pair[1]) for pair in curve], 16, false, 1.84)
+    for step in 0..6 {
+        let i = step.to_f64() - 3.0
+        support(mut kit, crest(i*0.35), crest((i + 1.0)*0.35), 0.044)
+    }
+    for t in [-0.912f64, 0.912] {
+        kit.cylinder(BRASS, art.add(crest(t), [0.0, 0.013, 0.0]), art.Y, 0.005, 0.006, 16)
+    }
+}
+
+priv fn pall(mut kit: art.Kit) needs { art.Angles } {
+    // Turned oak top, softly hollowed, carried by a splayed lacquered frame.
+    kit.shell(OAK, art.ZERO, art.Z, [
+        [0.605, 0.0], [0.605, 0.153], [0.606, 0.172], [0.613, 0.18], [0.626, 0.184], [0.639, 0.181],
+        [0.644, 0.175], [0.646, 0.16], [0.645, 0.136], [0.642, 0.11], [0.638, 0.059], [0.637, 0.0]
+    ], 48, true)
+    kit.proxy([0.0, 0.0, 0.626], [0.36, 0.36, 0.042], art.Z, true)
+    for x in art.SIDES {
+        for y in art.SIDES {
+            leg(mut kit, [0.158*x, 0.158*y, 0.0025], [0.089*x, 0.089*y, 0.613], 0.0207)
+        }
+        for row in [[0.134f64, 0.219], [0.133, 0.243]] {
+            let t = row[0]
+            let z = row[1]
+            let p: [f64; 3] = [t*x, -t, z]
+            let q: [f64; 3] = [t*x, t, z]
+            if z > 0.22 {
+                p = [p[1], p[0], z]
+                q = [q[1], q[0], z]
+            }
+            kit.tube(BLACK, [art.sample(p, 0.0105), art.sample(q, 0.0105)], 12)
+            support(mut kit, p, q, 0.021)
+        }
+    }
+}
+
+priv fn pendel(mut kit: art.Kit) needs { art.Angles } {
+    // Shallow spun enamel, rolled edge and a brass E27 cap.
+    kit.shell(IVORY, art.ZERO, art.Z, [
+        [0.109, 0.032], [0.105, 0.064], [0.098, 0.099], [0.086, 0.142], [0.072, 0.181], [0.071, 0.192],
+        [0.074, 0.194], [0.077, 0.193], [0.081, 0.181], [0.096, 0.141], [0.108, 0.099], [0.114, 0.064],
+        [0.116, 0.036], [0.117, 0.0]
+    ], 64, true)
+    kit.shell(BRASS, art.ZERO, art.Z, [
+        [0.106, 0.0], [0.107, 0.037], [0.115, 0.039], [0.126, 0.039], [0.128, 0.035], [0.131, 0.029],
+        [0.133, 0.028], [0.136, 0.026], [0.139, 0.026], [0.14, 0.027], [0.144, 0.026], [0.177, 0.026],
+        [0.179, 0.027], [0.184, 0.026], [0.19, 0.019], [0.192, 0.012], [0.203, 0.01], [0.21, 0.006],
+        [0.21, 0.0]
+    ], 32, true)
+    kit.cylinder(BRUSHED, [0.0, 0.0, 0.105], art.Z, 0.023, 0.009, 32)
+    kit.shell(OPAL, art.ZERO, art.Z, [
+        [0.0, 0.0], [0.002, 0.013], [0.007, 0.021], [0.015, 0.029], [0.026, 0.035], [0.039, 0.036],
+        [0.049, 0.034], [0.055, 0.031], [0.067, 0.022], [0.079, 0.016], [0.101, 0.016], [0.103, 0.0]
+    ], 32, true)
+    kit.proxy([0.0, 0.0, 0.087], [0.382, 0.382, 0.035], art.Z, true)
+    kit.proxy([0.0, 0.0, 0.102], [0.068, 0.068, 0.204], art.Z, true)
+}
+
+priv fn profile(mut kit: art.Kit, material: str, levels: [[f64; 3]]) needs { art.Angles } {
+    kit.loft(material, art.ZERO, [[q[0], q[1], q[2]/2.0, -q[2]/2.0] for q in levels], 0.007)
+}
+
+priv fn spiskapa(mut kit: art.Kit) needs { art.Angles } {
+    // A lime-plastered coving with a concave sweep and two graded cornices.
+    // -Y faces into the room. Keep the rear edge flat against the tile.
+    profile(mut kit, IVORY, [
+        [0.006, 0.643, 0.549], [0.012, 0.649, 0.555], [0.024, 0.649, 0.555], [0.029, 0.638, 0.544],
+        [0.033, 0.632, 0.538], [0.082, 0.632, 0.538], [0.088, 0.637, 0.545], [0.093, 0.643, 0.552],
+        [0.096, 0.643, 0.552], [0.098, 0.64, 0.549], [0.103, 0.641, 0.55], [0.112, 0.652, 0.561],
+        [0.125, 0.652, 0.561], [0.132, 0.629, 0.539]
+    ])
+    kit.proxy([0.0, -0.274, 0.066], [1.29, 0.548, 0.132])
+    let section: Vec<[f64; 3]> = []
+    for i in 0..25 {
+        let t = i.to_f64()/24.0
+        let z = 0.13 + (1.162*t)
+        let x = 0.362 + (0.255*(1.0 - t).pow(1.89))
+        let d = 0.356 + (0.169*(1.0 - t).pow(2.12))
+        if i % 4 == 2 {
+            kit.proxy([0.0, -d/2.0, z], [2.0*x, d, 1.162/6.0])
+        }
+        section.push([z, x, d])
+    }
+    profile(mut kit, PLASTER, section)
+    profile(mut kit, IVORY, [
+        [1.285, 0.361, 0.355], [1.298, 0.371, 0.368], [1.306, 0.371, 0.368], [1.316, 0.393, 0.384],
+        [1.324, 0.395, 0.386], [1.336, 0.401, 0.391], [1.355, 0.426, 0.413], [1.369, 0.431, 0.419],
+        [1.375, 0.432, 0.42], [1.379, 0.447, 0.435], [1.391, 0.447, 0.435], [1.401, 0.453, 0.441],
+        [1.411, 0.459, 0.447], [1.433, 0.459, 0.447]
+    ])
+    kit.proxy([0.0, -0.21, 1.36], [0.853, 0.42, 0.146])
+    kit.box(STEEL, [0.0, -0.303, 0.005], [0.934, 0.359, 0.01])
+    for sign in art.SIDES {
+        let x = 0.207*sign
+        kit.box(SOCKET, [x, -0.279, -0.0003], [0.393, 0.277, 0.003])
+        for step in 0..37 {
+            let i = step.to_f64() - 18.0
+            kit.box(STEEL, [x + (i*0.0105), -0.279, -0.002], [0.0072, 0.273, 0.006])
+        }
+        kit.cylinder(BRUSHED, [sign*0.517, -0.398, 0.003], art.Z, 0.041, 0.014, 24)
+        kit.cylinder(OPAL, [sign*0.517, -0.398, -0.004], art.Z, 0.033, 0.006, 24)
+        kit.box(STEEL, [x, -0.37, -0.006], [0.051, 0.02, 0.006])
+    }
+    for step in 0..5 {
+        let i = step.to_f64() - 2.0
+        kit.cylinder(SOCKET, [i*0.022, -0.451, -0.001], art.Z, 0.0071, 0.003, 16)
+    }
+}
+
+priv fn skalkopp(mut kit: art.Kit) needs { art.Angles } {
+    // Cast half-moon cup pull. Its lower lip stands proud of the door.
+    let rows: Vec<Vec<[f64; 3]>> = []
+    for a in 0..10 {
+        let theta = 1.553*a.to_f64()/9.0
+        let row: Vec<[f64; 3]> = []
+        // Keep end normals well defined at the two fixing ears.
+        row.push([0.045, -0.0005, 0.0001*a.to_f64()])
+        for i in 1..24 {
+            let angle = art.PI*i.to_f64()/24.0
+            let s = art.Angles.sin(angle)
+            row.push([0.045*art.Angles.cos(angle), -0.031*s*art.Angles.cos(theta), 0.037*s*art.Angles.sin(theta)])
+        }
+        row.push([-0.045, -0.0005, 0.0001*a.to_f64()])
+        rows.push(move row)
+    }
+    surface(mut kit, BRASS, rows, false, true)
+    kit.tube(BRUSHED, [art.sample(p, 0.00165) for p in rows[0]], 8)
+    kit.tube(BRUSHED, [art.sample(p, 0.0021) for p in rows[rows.len() - 1]], 8)
+    for sign in art.SIDES {
+        kit.cylinder(BRASS, [0.0465*sign, -0.003, 0.005], art.Y, 0.0058, 0.006, 12)
+        kit.cylinder(BRUSHED, [0.0465*sign, -0.006, 0.005], art.Y, 0.003, 0.002, 12)
+    }
+    kit.proxy([0.0, -0.012, 0.014], [0.092, 0.021, 0.03])
+}
+
+priv fn blandare(mut kit: art.Kit) needs { art.Angles } {
+    // Classic bridge mixer with a swan neck and ceramic quarter-turn levers.
+    kit.shell(BRUSHED, art.ZERO, art.Z, [
+        [0.0, 0.0], [0.0, 0.036], [0.004, 0.037], [0.009, 0.036], [0.011, 0.032], [0.016, 0.031],
+        [0.021, 0.027], [0.029, 0.026], [0.034, 0.024], [0.037, 0.024], [0.039, 0.026], [0.045, 0.026],
+        [0.049, 0.024], [0.119, 0.024], [0.125, 0.027], [0.131, 0.027], [0.134, 0.025], [0.136, 0.021],
+        [0.147, 0.019], [0.15, 0.016], [0.151, 0.0]
+    ], 32, true)
+    support(mut kit, art.ZERO, [0.0, 0.0, 0.149], 0.052)
+    let points: Vec<[f64; 4]> = [[0.0, 0.0, 0.14, 0.0125], [0.0, 0.0, 0.284, 0.0125]]
+    for i in 1..33 {
+        let angle = art.PI*i.to_f64()/32.0
+        points.push([0.0, 0.122*(art.Angles.cos(angle) - 1.0), 0.284 + 0.122*art.Angles.sin(angle), 0.0125])
+    }
+    points.push([0.0, -0.244, 0.239, 0.0125])
+    kit.tube(BRASS, points, 24)
+    let prev = art.point(points[0])
+    for i in 1..points.len() {
+        if i % 4 == 1 || i + 1 == points.len() {
+            let p = art.point(points[i])
+            support(mut kit, prev, p, 0.026)
+            prev = p
+        }
+    }
+    kit.shell(BRUSHED, [0.0, -0.244, 0.0], art.Z, [
+        [0.227, 0.011], [0.227, 0.014], [0.229, 0.015], [0.236, 0.015], [0.239, 0.013], [0.244, 0.014],
+        [0.249, 0.014], [0.251, 0.012]
+    ], 24, true)
+    kit.cylinder(SOCKET, [0.0, -0.244, 0.228], art.Z, 0.011, 0.001, 24)
+    for sign in art.SIDES {
+        kit.shell(BRASS, [0.0, 0.0, 0.087], art.mul(art.X, sign), [
+            [0.019, 0.019], [0.032, 0.019], [0.037, 0.016], [0.045, 0.016], [0.049, 0.019], [0.054, 0.019],
+            [0.057, 0.014], [0.058, 0.014], [0.061, 0.019], [0.073, 0.019], [0.079, 0.016], [0.081, 0.012],
+            [0.083, 0.0]
+        ], 24, true)
+        let q: [f64; 3] = [0.068*sign, 0.0, 0.087]
+        kit.shell(BRASS, q, [0.0, -0.15, 1.0], [
+            [0.0, 0.006], [0.025, 0.006], [0.03, 0.005], [0.082, 0.005], [0.096, 0.007], [0.101, 0.007],
+            [0.104, 0.005], [0.105, 0.0]
+        ], 16, true)
+        support(mut kit, q, art.add(q, [0.0, -0.015, 0.104]), 0.012)
+    }
+    support(mut kit, [-0.079, 0.0, 0.087], [0.079, 0.0, 0.087], 0.038)
+}
+
+priv fn cloth(x: f64, y: f64, z: f64) -> [f64; 3] needs { art.Angles } {
+    let t = 0.0f64.max(-z/0.23)
+    let waves = art.Angles.sin(57.0*x + y*6.0 + t*3.0) + 0.25*art.Angles.sin(83.0*x - 0.8*y + 5.0*t)
+    let hem = 0.0f64.max(x.abs() - 0.216)
+    [
+        x + 0.004*t*art.Angles.sin(12.0*x + t), y + 0.009*t*waves,
+        z + 0.0013*waves + 0.013*t*art.Angles.sin(36.0*x + y*4.0) + 0.238*hem
+    ]
+}
+
+priv fn lopare(mut kit: art.Kit) needs { art.Angles } {
+    // A striped, washed-linen runner. Its weave rolls over a 38 mm oak slab.
+    let edge: [f64; 10] = [0.154, 0.161, 0.164, 0.174, 0.184, 0.188, 0.194, 0.211, 0.222, 0.226]
+    let widths: Vec<f64> = [-edge[edge.len()-1-i] for i in 0..edge.len()]
+    for i in 0..17 { widths.push((i.to_f64() - 8.0)*0.017) }
+    for x in edge { widths.push(x) }
+    let end: [[f64; 2]; 12] = [
+        [0.503, 0.003], [0.518, 0.002], [0.524, 0.0018], [0.528, 0.001], [0.53, -0.01], [0.531, -0.04],
+        [0.534, -0.09], [0.535, -0.14], [0.535, -0.18], [0.534, -0.215], [0.535, -0.228], [0.536, -0.231]
+    ]
+    let sections: Vec<[f64; 2]> = []
+    for i in 0..end.len() {
+        let q = end[end.len()-1-i]
+        sections.push([-q[0], q[1]])
+    }
+    for i in 0..23 { sections.push([(i.to_f64() - 11.0)*0.042, 0.003]) }
+    for q in end { sections.push(q) }
+    let rows: Vec<Vec<[f64; 3]>> = [[cloth(x, q[0], q[1]) for x in widths] for q in sections]
+    surface(mut kit, CREAM, rows, false, false, true, .Runner, widths)
+    for sign in art.SIDES {
+        kit.proxy([0.0, 0.534*sign, -0.114], [0.449, 0.012, 0.229])
+    }
+}
+
+priv fn pleat(x: f64, t: f64) -> [f64; 3] needs { art.Angles } {
+    let a = art.TAU*(5.0*x + 0.041*art.Angles.sin(3.0*t + 9.0*x) + 0.028*t*art.Angles.sin(15.0*x + 4.0*t))
+    let lift = (0.011*art.Angles.sin(13.0*x) + 0.005*art.Angles.cos(a) + 0.008*x)*(1.0 - t).pow(4.0)
+    let ripple = (0.043 + 0.006*art.Angles.sin(2.0*t + 13.0*x))*art.Angles.cos(a) + 0.007*art.Angles.cos(a*2.0)
+    [
+        (x - 0.5)*(0.31 + 0.123*(1.0 - t).pow(2.0)) + 0.009*art.Angles.sin(4.0*t + 6.0*x),
+        ripple + 0.033*(1.0 - t) + 0.014*(1.0 - t)*art.Angles.sin(13.0*x + 3.0*t), 2.682*t + lift
+    ]
+}
+
+priv fn gardin(mut kit: art.Kit) needs { art.Angles } {
+    // Six rings pick up the sewn header. Gravity opens the pleats toward the floor.
+    let sections: Vec<f64> = [0.0, 0.003, 0.009, 0.019, 0.04]
+    for j in 1..18 { sections.push(j.to_f64()/18.0) }
+    sections.append_copy([0.962, 0.977, 0.992, 0.997, 1.0])
+    let rows: Vec<Vec<[f64; 3]>> = [[pleat(i.to_f64()/70.0, t) for i in 0..71] for t in sections]
+    surface(mut kit, CREAM, rows, false, false, true, .Curtain)
+    kit.proxy([0.0, 0.018, 1.343], [0.376, 0.111, 2.686])
+    for j in 0..6 {
+        let x = pleat(j.to_f64()/5.0, 1.0)[0]
+        kit.tube(
+            BRASS,
+            [[
+                x, 0.024*art.Angles.sin(art.TAU*i.to_f64()/16.0),
+                2.708 + (0.024*art.Angles.cos(art.TAU*i.to_f64()/16.0)), 0.0025
+            ] for i in 0..16],
+            7, true
+        )
+        kit.cylinder(BRASS, [x, 0.002, 2.683], art.Z, 0.004, 0.022, 10)
+        kit.cylinder(BRASS, [x, 0.026, 2.677], art.Y, 0.003, 0.064, 8)
+    }
+}
+
+priv fn blomstervas(mut kit: art.Kit) needs { art.Angles } {
+    // Hand-thrown stoneware with a rolled neck and a pale foot.
+    kit.shell(BONE, art.ZERO, art.Z, [
+        [0.0, 0.0], [0.0, 0.056], [0.006, 0.061], [0.013, 0.06], [0.02, 0.07], [0.046, 0.081],
+        [0.083, 0.088], [0.116, 0.088], [0.142, 0.083], [0.166, 0.072], [0.181, 0.059], [0.194, 0.048],
+        [0.204, 0.046], [0.216, 0.048], [0.221, 0.055], [0.229, 0.058], [0.233, 0.057], [0.236, 0.052],
+        [0.234, 0.048], [0.223, 0.046], [0.216, 0.042], [0.201, 0.041], [0.181, 0.05], [0.171, 0.06],
+        [0.169, 0.0]
+    ], 44, true)
+    kit.shell(IVORY, art.ZERO, art.Z, [
+        [0.004, 0.061], [0.008, 0.0615], [0.011, 0.061], [0.012, 0.06]
+    ], 36, true)
+    kit.cylinder(OLIVE, [0.0, 0.0, 0.187], art.Z, 0.048, 0.002, 24)
+    kit.proxy([0.0, 0.0, 0.083], [0.168, 0.168, 0.166], art.Z, true)
+    kit.proxy([0.0, 0.0, 0.198], [0.107, 0.107, 0.067], art.Z, true)
+    for j in 0..11 {
+        let a = j.to_f64()*2.399
+        let radius = 0.045 + (0.015*j.to_f64())
+        let height = 0.534 - (0.013*j.to_f64()) + (0.043*art.Angles.sin(j.to_f64()*4.0))
+        let root: [f64; 3] = [0.027*art.Angles.cos(a), 0.027*art.Angles.sin(a), 0.17]
+        let end: [f64; 3] = [radius*art.Angles.cos(a), radius*art.Angles.sin(a), height]
+        let path = art.bezier(art.sample(root, 0.00245), [
+            art.span(
+                art.sample(art.add(root, [0.0, 0.0, 0.154]), 0.00195),
+                [end[0]*0.91, end[1]*0.9, height - 0.091, 0.00175], art.sample(end, 0.0012), 8
+            )
+        ])
+        kit.tube(LEAF, path, 6)
+        for k in 3..8 {
+            let b = a + (k.to_f64()*3.481)
+            let stem = path[k][0..3]
+            let x = stem[0]
+            let y = stem[1]
+            let z = stem[2]
+            let span = 0.051 + (0.021*art.Angles.sin(b))
+            let rows: Vec<Vec<[f64; 3]>> = []
+            for v in 0..6 {
+                let t = v.to_f64()/5.0
+                let width = 0.011*(art.Angles.sin(t*art.PI) + 0.031)
+                let dx = span*t
+                let row: Vec<[f64; 3]> = []
+                for u in [-1.0f64, 0.0, 1.0] {
+                    let dy = width*u
+                    row.push([
+                        x + dx*art.Angles.cos(b) - dy*art.Angles.sin(b),
+                        y + dx*art.Angles.sin(b) + dy*art.Angles.cos(b),
+                        z + 0.023*art.Angles.sin(t*2.04) + 0.005*t - 0.0021*u.abs()
+                    ])
+                }
+                rows.push(move row)
+            }
+            surface(mut kit, if k % 2 != 0 { LEAF } else { OLIVE }, rows, false, false, true)
+        }
+
+        // Compound umbels. Five gently cupped lobes surround each pollen centre.
+        for k in 0..8 {
+            let phi = k.to_f64()*2.4 + j.to_f64()
+            let length_m = 0.012 + (0.0037*k.to_f64())
+            let seed = art.add(end, [
+                length_m*art.Angles.cos(phi), length_m*art.Angles.sin(phi),
+                0.025 + (0.016*art.Angles.cos(0.4*k.to_f64()))
+            ])
+            kit.tube(OLIVE, [art.sample(end, 0.0007), art.sample(seed, 0.00046)], 4)
+            for m in 0..5 {
+                let b = phi + (m.to_f64()*art.TAU/5.0)
+                let q = if m == 0 { seed } else { art.add(seed, [
+                    0.006*art.Angles.cos(b), 0.006*art.Angles.sin(b), 0.002*art.Angles.sin(3.0*b)
+                ]) }
+                let r = 0.0038 + (0.0009*art.Angles.sin(k.to_f64()*j.to_f64() + b))
+                for n in 0..5 {
+                    let angle = b + (art.TAU*n.to_f64()/5.0)
+                    let corners: Vec<[f64; 3]> = [q]
+                    for u in [-0.68f64, 0.0, 0.68] {
+                        corners.push(art.add(q, [r*art.Angles.cos(angle + u), r*art.Angles.sin(angle + u), 0.0015]))
+                    }
+                    kit.face(if k % 3 != 0 { CREST } else { IVORY }, corners)
+                    kit.wound(if k % 3 != 0 { CREST } else { IVORY }, corners, true)
+                }
+            }
+        }
+    }
+    kit.proxy([0.0, 0.0, 0.322], [0.107, 0.107, 0.176], art.Z, true)
+}
+
+priv fn ugn(mut kit: art.Kit) needs { art.Angles } {
+    // 60 cm built-in fan oven. The window opens onto a full-depth dark cavity.
+    for sign in art.SIDES {
+        kit.box(SOCKET, [0.272*sign, 0.217, 0.242], [0.064, 0.441, 0.48])
+        kit.box(STEEL, [0.302*sign, -0.003, 0.307], [0.005, 0.006, 0.614])
+        kit.box(BLACK, [0.271*sign, -0.009, 0.239], [0.062, 0.008, 0.472])
+        for z in [0.109f64, 0.157, 0.205, 0.253, 0.301, 0.349] {
+            kit.box(STEEL, [0.237*sign, 0.214, z], [0.008, 0.389, 0.004])
+        }
+    }
+    kit.box(SOCKET, [0.0, 0.426, 0.247], [0.51, 0.042, 0.493])
+    for z in [0.033f64, 0.438] {
+        kit.box(SOCKET, [0.0, 0.212, z], [0.515, 0.435, 0.068])
+        kit.box(BLACK, [0.0, -0.008, z], [0.488, 0.009, 0.067])
+    }
+
+    // The cavity and handle are sealed by one proxy. The trim sits outside.
+    kit.proxy([0.0, 0.216, 0.309], [0.611, 0.476, 0.62])
+    kit.shell(SOCKET, [0.0, 0.382, 0.246], art.Y, [
+        [0.0, 0.0], [0.0, 0.094], [0.009, 0.109], [0.025, 0.121]
+    ], 32, true)
+    for i in 0..24 {
+        let a = art.TAU*i.to_f64()/24.0
+        let x = 0.077*art.Angles.cos(a)
+        let z = 0.077*art.Angles.sin(a)
+        kit.box(
+            BLACK, [x, 0.38, 0.246 + z], [0.034, 0.009, 0.002],
+            [[art.Angles.cos(a), 0.0, art.Angles.sin(a)], art.Y, [-art.Angles.sin(a), 0.0, art.Angles.cos(a)]]
+        )
+    }
+    kit.box(BLACK, [0.0, 0.211, 0.12], [0.478, 0.39, 0.025])
+    for step in 0..27 {
+        let x = step.to_f64() - 13.0
+        kit.cylinder(STEEL, [0.017*x, 0.215, 0.246], art.Y, 0.002, 0.396, 6)
+    }
+    for y in [0.018f64, 0.404] {
+        kit.cylinder(STEEL, [0.0, y, 0.246], art.X, 0.003, 0.475, 8)
+    }
+    for z in [0.006f64, 0.466, 0.611] {
+        kit.box(STEEL, [0.0, -0.015, z], [0.593, 0.009, 0.004])
+    }
+    kit.box(SOCKET, [0.0, 0.023, 0.541], [0.605, 0.073, 0.148])
+    kit.box(BLACK, [0.0, -0.016, 0.545], [0.598, 0.009, 0.111])
+    for side in art.SIDES {
+        let x = 0.191*side
+        kit.shell(STEEL, [x, -0.018, 0.552], [0.0, -1.0, 0.0], [
+            [0.0, 0.0], [0.0, 0.028], [0.006, 0.029], [0.009, 0.025], [0.033, 0.025], [0.035, 0.024],
+            [0.036, 0.021], [0.036, 0.0]
+        ], 24, true)
+        kit.cylinder(SOCKET, [x, -0.054, 0.552], art.Y, 0.021, 0.003, 24)
+        kit.box(IVORY, [x, -0.056, 0.566], [0.002, 0.003, 0.009])
+        for step in 0..15 {
+            let j = step.to_f64() - 7.0
+            let b = 0.347*j
+            kit.box(
+                IVORY, [x + (0.036*art.Angles.sin(b)), -0.021, 0.552 + (0.036*art.Angles.cos(b))],
+                [0.002, 0.002, 0.0035]
+            )
+        }
+    }
+    kit.box(STEEL, [0.0, -0.022, 0.55], [0.123, 0.003, 0.054])
+    kit.box(SOCKET, [0.0, -0.024, 0.55], [0.119, 0.003, 0.05])
+
+    // A quiet seven-segment clock behind the smoked fascia.
+    let digits: [(str, f64); 4] = [("bc", -0.035), ("afgcd", -0.015), ("abcdg", 0.015), ("abcdef", 0.035)]
+    for row in digits {
+        let (digit, x) = row
+        let digits: [(str, f64, f64); 7] = [("a", 0.0, 0.012), ("b", 0.006, 0.006), ("c", 0.006, -0.006), ("d", 0.0, -0.012), ("e", -0.006, -0.006), ("f", -0.006, 0.006), ("g", 0.0, 0.0)]
+        for entry in digits {
+            let (key, u, v) = entry
+            if digit.contains(key) {
+                let shape: [f64; 3] = if u == 0.0 { [0.01, 0.002, 0.0016] } else { [0.0016, 0.002, 0.01] }
+                kit.box(IVORY, [x + u, -0.026, 0.55 + v], shape)
+            }
+        }
+    }
+    for dz in [-0.005f64, 0.005] {
+        kit.box(IVORY, [0.0, -0.026, 0.55 + dz], [0.002, 0.002, 0.002])
+    }
+    for x in [-0.243f64, 0.243] {
+        kit.shell(STEEL, [x, 0.0, 0.427], [0.0, -1.0, 0.0], [
+            [0.0, 0.017], [0.016, 0.017], [0.023, 0.011], [0.053, 0.011], [0.061, 0.014], [0.065, 0.012]
+        ], 18, true)
+        kit.cylinder(BRASS, [x, -0.023, 0.427], art.Y, 0.012, 0.003, 16)
+    }
+    kit.shell(STEEL, [0.0, -0.067, 0.427], art.X, [
+        [-0.264, 0.0], [-0.264, 0.011], [-0.261, 0.013], [0.261, 0.013], [0.264, 0.011], [0.264, 0.0]
+    ], 24, true)
+    kit.cylinder(SOCKET, [0.0, -0.067, 0.427], art.X, 0.0135, 0.455, 24)
+    support(mut kit, [-0.263, -0.067, 0.427], [0.263, -0.067, 0.427], 0.027)
+    for step in 0..31 {
+        let x = step.to_f64() - 15.0
+        kit.box(BLACK, [x*0.017, -0.015, 0.032], [0.012, 0.008, 0.003])
+    }
+}
+
+priv fn krus(mut kit: art.Kit) needs { art.Angles } {
+    // A storage jar with an inset neck, ear handles and an oak lid.
+    kit.shell(BONE, art.ZERO, art.Z, [
+        [0.0, 0.0], [0.0, 0.062], [0.006, 0.065], [0.013, 0.066], [0.028, 0.075], [0.053, 0.081],
+        [0.092, 0.083], [0.109, 0.079], [0.124, 0.069], [0.129, 0.058], [0.134, 0.056], [0.149, 0.057],
+        [0.154, 0.062], [0.161, 0.062], [0.165, 0.058], [0.165, 0.055], [0.16, 0.049], [0.155, 0.0]
+    ], 32, true)
+    kit.shell(STAIN, art.ZERO, art.Z, [
+        [0.161, 0.052], [0.165, 0.056], [0.173, 0.055], [0.176, 0.052], [0.179, 0.0]
+    ], 32, true)
+    kit.cylinder(BRASS, [0.0, 0.0, 0.184], art.Z, 0.013, 0.012, 16)
+    for sign in art.SIDES {
+        kit.tube(
+            BONE,
+            [[
+                sign*(0.073 + (0.024*art.Angles.sin(art.PI*i.to_f64()/12.0))), 0.0,
+                0.105 + (0.024*art.Angles.cos(art.PI*i.to_f64()/12.0)), 0.007
+            ] for i in 0..13],
+            8
+        )
+    }
+    kit.proxy([0.0, 0.0, 0.089], [0.166, 0.166, 0.178], art.Z, true)
+}
+
+priv fn xy(t: f64) -> [f64; 3] needs { art.Angles } {
+    [-0.116 + 0.189*t + 0.049*art.Angles.sin(6.0*t), -0.028, 0.104 + 0.766*t]
+}
+
+priv fn print_point(p: [f64; 3], side: f64, span: f64, u: f64, v: f64) -> [f64; 3] needs { art.Angles } {
+    let z = p[2] + 0.053*art.Angles.sin(2.12*u) + 0.033*u + 0.037*v*art.Angles.sin(art.PI*u)
+    [p[0] + side*u*span, -0.03, z]
+}
+
+priv fn herbarium(mut kit: art.Kit) needs { art.Angles } {
+    // An original two-colour block print of a swaying branch. The backing
+    // sits against the wall and the oak frame comes 38 mm forward.
+    let paper = PALE
+    let ink = BLACK
+    kit.box(paper, [0.0, -0.012, 0.507], [0.728, 0.024, 1.014])
+    kit.box(CREAM, [0.0, -0.0245, 0.507], [0.564, 0.002, 0.831])
+    kit.proxy([0.0, -0.019, 0.507], [0.744, 0.038, 1.024])
+    for sign in art.SIDES {
+        kit.box(STAIN, [0.362*sign, -0.021, 0.507], [0.022, 0.042, 1.024])
+        kit.box(STAIN, [0.0, -0.021, 0.507 + (0.501*sign)], [0.706, 0.042, 0.022])
+        kit.box(BRASS, [0.349*sign, -0.031, 0.507], [0.003, 0.004, 0.985])
+    }
+    kit.cylinder(RUST, [0.108, -0.026, 0.71], art.Y, 0.117, 0.002, 48)
+    kit.tube(ink, [art.sample(xy(i.to_f64()/24.0), 0.004 - (0.002*i.to_f64()/24.0)) for i in 0..25], 6)
+    for j in 0..12 {
+        let t = 0.092 + (j.to_f64()*0.072)
+        let p = xy(t)
+        let x = p[0]
+        let side: f64 = if j % 2 == 0 { 1.0 } else { -1.0 }
+        let span = (0.207 + (0.056*art.Angles.cos(j.to_f64()))).min(0.269 - (side*x))
+        let leaf = if j % 3 == 0 { OLIVE } else { LEAF }
+        for i in 0..12 {
+            let a = i.to_f64()/12.0
+            let b = (i+1).to_f64()/12.0
+            let contour = [
+                print_point(p, side, span, a, -1.0), print_point(p, side, span, b, -1.0),
+                print_point(p, side, span, b, 1.0), print_point(p, side, span, a, 1.0)
+            ]
+            kit.wound(leaf, contour, side < 0.0)
+        }
+        let line: Vec<[f64; 4]> = []
+        for i in 0..9 {
+            let q = print_point(p, side, span, i.to_f64()/12.0, 0.0)
+            line.push([q[0], -0.0315, q[2], 0.0011])
+        }
+        kit.tube(CREAM, line, 4)
+    }
+}
+
+pub fn build(mut kit: art.Kit, name: str) needs { art.Angles } {
+    kit.paint(OAK, [192, 146, 95])
+    kit.paint(STAIN, [139, 94, 58])
+    kit.paint(BLACK, [35, 36, 31])
+    kit.paint(IVORY, [246, 239, 218])
+    kit.paint(BRASS, [251, 204, 119])
+    kit.paint(BRUSHED, [225, 175, 95])
+    kit.paint(SOCKET, [27, 29, 28])
+    kit.paint(OPAL, [255, 223, 178])
+    kit.paint(CREAM, [218, 204, 174])
+    kit.paint(RUST, [171, 75, 49])
+    kit.paint(PALE, [252, 240, 218])
+    kit.paint(PLASTER, [237, 228, 203])
+    kit.paint(STEEL, [164, 170, 172])
+    kit.paint(BONE, [226, 205, 176])
+    kit.paint(LEAF, [86, 123, 51])
+    kit.paint(OLIVE, [130, 149, 74])
+    kit.paint(CREST, [252, 243, 212])
+
+    match name {
+        "pinnstol" => pinnstol(mut kit)
+        "pall" => pall(mut kit)
+        "pendel" => pendel(mut kit)
+        "spiskapa" => spiskapa(mut kit)
+        "skalkopp" => skalkopp(mut kit)
+        "blandare" => blandare(mut kit)
+        "lopare" => lopare(mut kit)
+        "gardin" => gardin(mut kit)
+        "blomstervas" => blomstervas(mut kit)
+        "ugn" => ugn(mut kit)
+        "krus" => krus(mut kit)
+        _ => herbarium(mut kit)
+    }
+}

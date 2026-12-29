@@ -1,0 +1,143 @@
+namespace tiny_throttle
+
+priv const HISTORY_FRAMES: u64 = 120
+
+@derive(Copy)
+priv struct Sample {
+    frame: u64 = 0
+    sim: u64 = 0
+    cpu: u64 = 0
+    lost: u64 = 0
+}
+
+priv struct Probe {
+    cmd: metal.Id
+    sent: f64
+}
+
+pub struct Metrics {
+    priv samples: [Sample; 120] = [Sample {}; 120]
+    priv cursor: u64 = 0
+    priv count: u64 = 0
+    priv refresh: u64 = 0
+    priv next_probe: u64 = 0
+    priv pending: Option<Probe> = .None
+    priv queue_ms: Option<f32> = .None
+    priv gpu_ms: Option<f32> = .None
+}
+
+pub fn Metrics.close(mut m: Metrics) needs { metal.Metal } {
+    if m.pending is .Some(p) {
+        metal.Metal.release(p.cmd)
+        m.pending = .None
+    }
+}
+
+// Read only completed command buffers. The hardware timestamps let us
+// distinguish time spent on the GPU from the delay until completion.
+pub fn Metrics.observe(mut m: Metrics, cmd: metal.Id, sent: f64, now: u64) needs { metal.Metal } {
+    if m.pending is .Some(p) {
+        let status = metal.Metal.status(p.cmd)
+        if status < 4 { return }
+        if status == 4 {
+            let start = metal.Metal.gpu_start(p.cmd)
+            let end = metal.Metal.gpu_end(p.cmd)
+            if start > 0.0 && end >= start {
+                m.gpu_ms = .Some(((end - start) * 1000.0).to_f32())
+                m.queue_ms = .Some((std.num.max(0.0, end - p.sent) * 1000.0).to_f32())
+            }
+        }
+        m.close()
+    }
+    if now >= m.next_probe {
+        m.pending = .Some(Probe { cmd: metal.Metal.retain(cmd), sent })
+        m.next_probe = now + 500000000
+    }
+}
+
+priv fn millis(ns: u64) -> f32 { ns.to_f32() * 1.0e-6 }
+
+priv fn elapsed(mut line: str, value: Option<f32>) {
+    if value is .Some(ms) { line.push_f32_ties_even(ms, 1) } else { line.push("--") }
+}
+
+priv fn Metrics.summarize(m: Metrics, mut lines: [str; 3], age: Option<u64>) {
+    let sorted: [u64; 120] = [0; 120]
+    let total = Sample {}
+    for i in 0..m.count {
+        let s = m.samples[i]
+        total.frame += s.frame
+        total.sim += s.sim
+        total.cpu += s.cpu
+        total.lost += s.lost
+        let j = i
+        while j > 0 && sorted[j - 1] > s.frame {
+            sorted[j] = sorted[j - 1]
+            j -= 1
+        }
+        sorted[j] = s.frame
+    }
+    let n = m.count.to_f32()
+    let mean = millis(total.frame) / n
+    let p95 = millis(sorted[m.count - m.count / 20 - 1])
+    // Keep the backing storage between refreshes, including when a
+    // controller first supplies age or a GPU timestamp becomes available.
+    for i in 0..3 {
+        lines[i].clear()
+        lines[i].reserve(96)
+    }
+    lines[0].push_f32_ties_even(1000.0 / mean, 0)
+    lines[0].push(" FPS  ")
+    lines[0].push_f32_ties_even(mean, 1)
+    lines[0].push(" ms  P95 ")
+    lines[0].push_f32_ties_even(p95, 1)
+    lines[0].push(" ms")
+
+    lines[1].push("SIM ")
+    lines[1].push_f32_ties_even(millis(total.sim) / n, 2)
+    lines[1].push("  CPU ")
+    lines[1].push_f32_ties_even(millis(total.cpu) / n, 2)
+    lines[1].push("  QUEUE ")
+    elapsed(mut lines[1], m.queue_ms)
+    lines[1].push("  GPU ")
+    elapsed(mut lines[1], m.gpu_ms)
+    lines[1].push(" ms")
+
+    if age is .Some(ns) {
+        lines[2].push("PAD AGE ")
+        lines[2].push_f32_ties_even(millis(ns), 1)
+        lines[2].push(" ms")
+    } else { lines[2].push("PAD --") }
+    lines[2].push("  DROP ")
+    lines[2].push_f32_ties_even(millis(total.lost), 1)
+    lines[2].push(" ms")
+}
+
+pub fn Metrics.record(mut m: Metrics, mut lines: [str; 3], frame: u64, lost: u64, report: Option<u64>,
+                      before: u64, simulated: u64, submitted: u64) {
+    if frame == 0 { return }
+    m.samples[m.cursor] = Sample { frame, lost, sim: simulated - before, cpu: submitted - simulated }
+    m.cursor = (m.cursor + 1) % HISTORY_FRAMES
+    m.count = std.num.min(m.count + 1, HISTORY_FRAMES)
+    if submitted >= m.refresh {
+        let age: Option<u64> = if report is .Some(t) { .Some(before.saturating_sub(t)) } else { .None }
+        m.summarize(mut lines, age)
+        m.refresh = submitted + 250000000
+    }
+}
+
+test "diagnostics use nearest rank, total dropped time and the latest report" {
+    let m = Metrics { queue_ms: .Some(8.75), gpu_ms: .Some(3.0) }
+    let lines = ["", "", ""]
+    for i in 0..121 {
+        let frame: u64 = if i == 0 { 100000000 } else if i <= 114 { 10000000 } else { 30000000 }
+        let now = i * 250000000
+        m.record(mut lines, frame, 1000000, .None, now, now + 450000, now + 450000)
+    }
+    assert lines[0] == "91 FPS  11.0 ms  P95 10.0 ms"
+    assert lines[1] == "SIM 0.45  CPU 0.00  QUEUE 8.8  GPU 3.0 ms"
+    assert lines[2] == "PAD --  DROP 120.0 ms"
+    m.record(mut lines, 30000000, 0, .Some(30996000000), 31000000000, 31000000000, 31000000000)
+    assert lines[2] == "PAD AGE 4.0 ms  DROP 119.0 ms"
+    assert lines[0].ends_with("P95 30.0 ms")
+}

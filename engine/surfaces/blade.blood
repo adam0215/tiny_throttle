@@ -1,0 +1,87 @@
+namespace surfaces
+
+// Two 128 × 256 leaves per layer. Fold and curl belong to the geometry.
+// Vein relief, pigmentation and serrations share a growth line.
+priv fn flecks(x: u64, y: u64, scale: u64) -> f32 {
+    let a = x / scale
+    let b = y / scale
+    let u = (x % scale).to_f32() / scale.to_f32()
+    let v = (y % scale).to_f32() / scale.to_f32()
+    blend(blend(noise(a, b), noise(a + 1, b), u),
+          blend(noise(a, b + 1), noise(a + 1, b + 1), u), v)
+}
+
+priv fn crease(x: f32, radius: f32) -> f32 { (1.0 - x.abs() / radius).clamp(0.0, 1.0) }
+
+priv fn blade(species: u64, x: u64, y: u64) -> [u8; 4] {
+    let t = (y.to_f32() - 4.5) / 246.0
+    if t < 0.0 || t >= 1.0 { return [0; 4] }
+    let stem = 0.027 * (t * std.f32.TAU).sin() + 0.011 * (t * 13.47).sin()
+    let across = (x.to_f32() - 63.5) / 49.0 - stem
+    let u = across.abs()
+    let sign = across.signum()
+    let fine = noise(x + 79, y + 93)
+    let blotch = flecks(x, y, 13)
+    let grain = flecks(x + 26, y + 63, 4)
+    let v = ((t - 0.081) / 0.919).max(0.0)
+    let side = v + 0.013 * sign
+    let teeth = (side * 23.0 + blotch * 0.396).fract()
+    let lobes = (side * 31.7 + 0.641 * (v * 8.19).sin()).cos()
+    let width: f32 = match species {
+        0 => (4.39 - 1.051 * v) * (0.983 + 0.044 * teeth)
+        1 => (6.6 - 4.47 * v) * (0.884 + 0.077 * teeth + 0.082 * lobes)
+        2 => (3.99 + 0.26 * v) * (0.839 + 0.176 * lobes)
+        _ => 3.91
+    }
+    let envelope = (width * v * (1.0 - v)).max(0.038 - t * 0.037)
+    let edge = envelope - u + grain * 0.029
+    let hilum = crease(across, 0.052 - t * 0.029)
+    let branch = (t - 0.197 * u + 0.031 * u * u + 0.02 * sign) * 9.18
+        + blotch * 0.134 + (t * 17.63).cos() * 0.087
+    let vein = branch - branch.round()
+    let rib = crease(vein, 0.103) * (1.0 - u * 0.58)
+    if species == 3 {
+        // The narrow needles separate towards the end of each fascicle.
+        let ray = across / (0.118 + v * 0.971)
+        let aligned = (ray * 3.71 + blotch * 0.093).fract().abs()
+        let needle = aligned.min(1.0 - aligned)
+        edge = edge.min((0.273 - needle) * 0.149 + 0.036 * (1.0 - v))
+        hilum = crease(u, 0.043)
+        rib = crease(needle, 0.264)
+    }
+    let alpha = (edge * 51.0 + 0.5).clamp(0.0, 1.0)
+    if alpha == 0.0 { return [0; 4] }
+    let speck = (grain + 0.69 * fine - 0.499).max(0.0) * 1.39
+    let minor = (branch * 4.28 + 6.18 * u + grain * 0.418).sin()
+    let ridge = 0.071 * rib + 0.021 * minor + 0.182 * hilum
+    let light = 0.533 + 0.123 * t + 0.089 * u + 0.198 * blotch + 0.109 * grain + 0.077 * fine + ridge - speck
+    let dx = 0.5 + sign * (0.089 * u - 0.314 * hilum) + 0.147 * grain
+    let dy = 0.5 + 0.159 * rib * vein.signum() + minor * 0.049 + fine * 0.103
+    rgba(dx.clamp(0.0, 1.0) * alpha, dy.clamp(0.0, 1.0) * alpha, light.clamp(0.0, 1.0) * alpha, alpha)
+}
+
+priv fn blades(mut data: [u8], layer: u64) {
+    for y in 0..SIDE {
+        for x in 0..SIDE {
+            let species = (layer - 24) * 2 + x / 128
+            put(mut data, tile(x, y), blade(species, x % 128, y))
+        }
+    }
+}
+
+test "leaf variants have clear borders and premultiplied detail" {
+    for species in 0..4 {
+        let covered: u64 = 0
+        let bright: u64 = 0
+        for y in 0..SIDE {
+            for x in 0..128 {
+                let px = blade(species, x, y)
+                for c in 0..3 { assert px[c] <= px[3] }
+                if px[3] > 127 { covered += 1 }
+                if px[2] > 180 { bright += 1 }
+                if x == 0 || x == 127 || y == 0 || y == 255 { assert px[3] == 0 }
+            }
+        }
+        assert covered >= 3000 && covered < 19000 && bright > 100
+    }
+}

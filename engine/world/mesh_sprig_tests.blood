@@ -1,0 +1,81 @@
+namespace world
+
+test "mesh sprigs share three nested levels within the expanded crown" {
+    for habit in HABITS {
+        assert HABITS[habit.id().to_u64()] == habit
+        let spans: [f32; 5] = [0.5, 1.5, 3.0, 5.0, 9.0]
+        for width in spans {
+            let spread = Spread.for_span(width)
+            let mesh = Profiles {}
+            let counts = mesh.sprigs(habit, spread)
+            let mid = counts[0]
+            let far = counts[1]
+            assert far > 0 && far < mid && mid < mesh.indices.len()
+            assert mesh.vertices.len() <= 65535
+            for v in mesh.vertices {
+                let tag = v.bevel[3]
+                let scale: f32 = if tag >= 1.0 && tag < 16.0 { 1.49 } else { 1.0 }
+                let p = v.position.add(v.normal.scale(scale))
+                assert p.length() <= spread.radius()
+                assert v.bevel[2] == v.bevel[2].trunc() && v.bevel[2] < 16777216.0
+            }
+            for i in 0..mesh.indices.len() {
+                let tag = mesh.vertices[mesh.indices[i].to_u64()].bevel[3]
+                if i < far { assert tag >= 32.0 && tag < 48.0 }
+                else if i < mid { assert tag < 16.0 }
+                else { assert tag >= 16.0 && tag < 32.0 }
+            }
+        }
+    }
+}
+
+@derive(Copy, Eq, Hash)
+priv struct BlossomKey { priv x: u32, priv y: u32, priv z: u32, priv tag: u32 }
+
+test "mesh blossom retires complete five-petalled flowers" {
+    let mesh = Profiles {}
+    let _ = mesh.sprigs(.Blossom, .Shoot)
+    let heads = Map.new<BlossomKey, u64>()
+    for v in mesh.vertices {
+        if v.normal != (flight.V {}) || v.bevel[3] < 1.0 || v.bevel[3] >= 32.0 { continue }
+        let p = v.position
+        let key = BlossomKey { x: p.x.to_bits(), y: p.y.to_bits(), z: p.z.to_bits(), tag: v.bevel[3].to_bits() }
+        let count = heads.lookup(key) ?? 0
+        heads.insert(key, count + 1)
+    }
+    assert heads.len() == 30
+    for key in heads.keys_view() { assert heads.lookup(key) == .Some(5) }
+}
+
+priv fn blade_attached(v: ProfileVertex, stems: [(ProfileVertex, ProfileVertex)]) -> bool {
+    let bend = (v.bevel[3] * 256.0).fract()
+    for pair in stems {
+        let (a, b) = pair
+        let line = b.position.sub(a.position)
+        let t = (v.position.sub(a.position).dot(line) / line.norm2()).clamp(0.0, 1.0)
+        let anchor = between(a.position, b.position, t)
+        if v.position.sub(anchor).length() >= 0.00001 { continue }
+        let low = (a.bevel[3] * 256.0).fract()
+        let high = (b.bevel[3] * 256.0).fract()
+        if (bend - (low + (high - low) * t)).abs() < 0.001 { return true }
+    }
+    false
+}
+
+test "mesh gusts keep each apple blade anchored to its bending twig" {
+    let mesh = Profiles {}
+    let _ = mesh.sprigs(.Apple, .Small)
+    let stems: Vec<(ProfileVertex, ProfileVertex)> = []
+    for face in 0..(mesh.indices.len() / 3) {
+        let a = mesh.vertices[mesh.indices[face * 3].to_u64()]
+        let b = mesh.vertices[mesh.indices[face * 3 + 2].to_u64()]
+        if a.bevel[3] < 1.0 && a.position != b.position { stems.push((a, b)) }
+    }
+    let count: u64 = 0
+    for v in mesh.vertices {
+        if v.normal != (flight.V {}) || v.bevel[3] < 1.0 || v.bevel[3] >= 32.0 { continue }
+        assert blade_attached(v, stems)
+        count += 1
+    }
+    assert count > 650
+}

@@ -1,0 +1,6 @@
+Package {
+    name: "frottle-pilot"
+    caps: [.Clock, .Fs, .Stdio]
+    test_caps: [.Env]
+    deps: [Dep { name: "bsqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio] }]
+}

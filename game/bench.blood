@@ -1,0 +1,40 @@
+namespace tiny_throttle
+
+pub struct Bench {
+    priv room: render.Workbench
+    priv rig: render.Crane
+    priv focus: Option<render.Focus> = .None
+    pub entered: Option<u64> = .None
+}
+
+pub fn Bench.open(mut r: metal.Resources, renderer: Renderer, format: u64, assets: render.Furnishings) -> Bench
+    needs { metal.Compiler, metal.Metal } fails { metal.Error } {
+    let room = render.Workbench.new(mut r, renderer.ctx, renderer.library, format, assets)?
+    let cmd = metal.Metal.command(renderer.ctx.queue)
+    room.prepare(cmd, renderer.p, renderer.fleet.craft)
+    metal.Metal.commit(cmd)
+    Bench { room, rig: render.Crane.new() }
+}
+
+pub fn Bench.leave(mut b: Bench, mut targets: metal.Resources) needs { metal.Metal } {
+    b.entered = .None
+    b.focus = .None
+    b.rig = render.Crane.new()
+    targets.clear()
+}
+
+pub fn Bench.render(mut b: Bench, mut targets: metal.Resources, renderer: Renderer, cmd: metal.Id, canvas: render.Canvas,
+                    target: metal.Id, s: Session, orbit: f32, seconds: f32) -> Picture
+    needs { metal.Metal } fails { metal.Error } {
+    let .Some(m) = s.menu else { fail metal.Error { message: "Expected the drone picker" } }
+    let .Some(d) = m.preview(s.settings) else { fail metal.Error { message: "Left the workshop" } }
+    let aspect = canvas.width.to_f32() / canvas.height.to_f32()
+    let camera = b.rig.frame(d, d == s.settings.drone, orbit, aspect, seconds)
+    if !(b.focus is .Some(f) && f.width == canvas.width && f.height == canvas.height) {
+        targets.clear()
+        b.focus = .Some(render.Focus.new(mut targets, renderer.ctx, canvas)?)
+    }
+    let .Some(focus) = b.focus else { fail metal.Error { message: "Missing lens" } }
+    b.room.draw(cmd, renderer.p, renderer.fleet.craft, canvas, focus, camera, target)
+    .Bench(camera)
+}

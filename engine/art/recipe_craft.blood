@@ -1,0 +1,293 @@
+namespace art.recipe_craft
+
+// Small-craft fittings in metres. The boat builders choose the final
+// materials for these slots when a fitting is mounted.
+
+priv fn tread(i: u64, z: f64, start: f64, end: f64) -> Vec<[f64; 3]> {
+    let a = art.TAU * (i.to_f64() + start) / 20.0
+    let b = art.TAU * (i.to_f64() + end) / 20.0
+    [
+        [0.469*a.cos(), 0.469*a.sin(), z], [0.492*a.cos(), 0.492*a.sin(), z],
+        [0.492*b.cos(), 0.492*b.sin(), z], [0.469*b.cos(), 0.469*b.sin(), z],
+    ]
+}
+
+// The bead stays open all the way through. Stagger the tread blocks
+// across both shoulders of the tyre.
+priv fn tyre() -> art.Form {
+    let m = art.Form { name: "tyre" }
+    let half: [[f64; 2]; 6] = [
+        [0.081, 0.249], [0.105, 0.260], [0.116, 0.311],
+        [0.118, 0.377], [0.108, 0.439], [0.080, 0.483],
+    ]
+    let profile: Vec<[f64; 2]> = []
+    for row in half { profile.push([-row[0], row[1]]) }
+    for i in 0..half.len() { profile.push(half[half.len() - 1 - i]) }
+    profile.push([-half[0][0], half[0][1]])
+    m.turn(art.ZERO, art.Z, profile, 20, 0, false)
+    for i in 0..20 {
+        m.loft([
+            tread(i, -0.078, 0.054, 0.733),
+            tread(i, -0.004, 0.229, 0.910),
+            tread(i, 0.078, 0.019, 0.685),
+        ])
+    }
+    move m
+}
+
+priv fn pilot() -> art.Form {
+    let m = art.Form { name: "pilot" }
+    let levels: [(f64, f64, f64, f64); 4] = [
+        (0.0, -0.183, 0.216, 0.192), (0.026, -0.222, 0.246, 0.258),
+        (0.091, -0.222, 0.269, 0.249), (0.124, -0.214, 0.243, 0.212),
+    ]
+    let seat: Vec<Vec<[f64; 3]>> = []
+    for (z, rear, x, y) in levels {
+        seat.push(Vec.from_fn(16) { i =>
+            let t = art.TAU * i.to_f64() / 16.0
+            let length = if i < 5 || i > 11 { x } else { -rear }
+            [length*t.cos(), y*t.sin(), z]
+        })
+    }
+    m.loft(seat, 0, true, [1, 1, 0, 0, 0])
+
+    // The shaped back wraps under the shoulders. Mirror the port wing
+    // without duplicating either vertex at the centre.
+    let stations: [(f64, f64, f64); 5] = [
+        (0.061, -0.181, 0.187), (0.160, -0.209, 0.235), (0.387, -0.241, 0.238),
+        (0.482, -0.253, 0.219), (0.512, -0.261, 0.183),
+    ]
+    let path: Vec<[f64; 2]> = [
+        [0.073, 0.0], [0.088, 0.61], [0.129, 0.861], [0.121, 0.97],
+        [0.078, 1.0], [0.009, 0.847], [-0.042, 0.52], [-0.051, 0.0],
+    ]
+    let last = path.len() - 1
+    for i in 1..last {
+        let p = path[last - i]
+        path.push([p[0], -p[1]])
+    }
+    let back: Vec<Vec<[f64; 3]>> = []
+    for (z, x, width) in stations {
+        back.push([[x + p[0], width*p[1], z] for p in path])
+    }
+    m.loft(back)
+
+    for sign in art.SIDES {
+        let trim: Vec<[f64; 3]> = []
+        for (z, x, w) in stations { trim.push([x + 0.12, sign*w*0.888, z]) }
+        m.pipe(trim, 0.008, 5, 2)
+        m.pipe([
+            [-0.139, sign*0.184, 0.041], [-0.092, sign*0.246, 0.197],
+            [-0.039, sign*0.252, 0.221], [0.119, sign*0.252, 0.221],
+        ], 0.014, 6, 3)
+        let arm: [[f64; 2]; 6] = [
+            [-0.097, -0.027], [0.144, -0.027], [0.161, -0.011],
+            [0.161, 0.011], [0.144, 0.027], [-0.097, 0.027],
+        ]
+        m.plate([[p[0], sign*0.252 + p[1]] for p in arm], 0.214, 0.253, 1, 0.009)
+    }
+    for j in 0..3 {
+        let z = 0.201 + 0.071*j.to_f64()
+        let x = -0.125 - 0.010*j.to_f64()
+        m.pipe([[x + 0.011, -0.129, z], [x, 0.0, z - 0.008], [x + 0.011, 0.129, z]], 0.008, 5, 1, false)
+    }
+    move m
+}
+
+priv fn bezel(x: f64, w: f64, h: f64) -> Vec<[f64; 3]> {
+    let corners: [(f64, f64); 4] = [(1.0, 1.0), (-1.0, 1.0), (-1.0, -1.0), (1.0, -1.0)]
+    let radius = 0.029f64
+    let path: Vec<[f64; 3]> = []
+    for side in 0..4 {
+        let (sy, sz) = corners[side]
+        for step in [0.0f64, 0.5, 1.0] {
+            let a = art.PI * (side.to_f64() + step) / 2.0
+            let y = (w - radius)*sy + radius*a.cos()
+            let z = (h - radius)*sz + radius*a.sin()
+            path.push([x + 0.157*z, y, z])
+        }
+    }
+    move path
+}
+
+priv fn plotter() -> art.Form {
+    let m = art.Form { name: "plotter" }
+    // From the recessed glass out to the aft-facing bezel and its hood.
+    m.loft([
+        bezel(-0.051, 0.190, 0.116), bezel(-0.059, 0.195, 0.122), bezel(-0.059, 0.209, 0.135),
+        bezel(-0.047, 0.217, 0.143), bezel(0.024, 0.217, 0.143), bezel(0.044, 0.207, 0.132),
+        bezel(0.064, 0.150, 0.081),
+    ], 0, true, [2, 1, 4, 0, 0, 1, 0, 0])
+    m.plate([
+        [0.0, -0.216], [0.020, -0.192], [0.020, 0.193], [-0.020, 0.219],
+        [-0.144, 0.217], [-0.157, 0.176], [-0.157, -0.179], [-0.131, -0.216],
+    ], 0.131, 0.148, 0, 0.005)
+    for sign in art.SIDES {
+        for i in 0..3 {
+            let x = -0.024 + i.to_f64()*0.017
+            m.pipe([[x, sign*0.217, 0.027], [x + 0.009, sign*0.217, 0.081]], 0.0045, 4, 1, false)
+        }
+        m.turn([0.0, sign*0.215, -0.031], [0.0, sign, 0.0],
+            [[0.0, 0.038], [0.022, 0.034], [0.023, 0.018], [0.035, 0.013]], 8, 3)
+        m.pipe([
+            [0.0, sign*0.225, -0.031], [0.028, sign*0.223, -0.162],
+            [0.042, sign*0.206, -0.184], [0.044, 0.0, -0.184],
+        ], 0.017, 5)
+    }
+    m.turn([0.044, 0.0, -0.219], art.Z,
+        [[0.0, 0.102], [0.015, 0.091], [0.021, 0.058], [0.044, 0.041]], 10, 3)
+    move m
+}
+
+// The raised leather sleeve protects the shaft. A slight hollow gives
+// the laminated blade its spoon shape and the tip a separate end strip.
+priv fn oar() -> art.Form {
+    let m = art.Form { name: "oar" }
+    m.turn(art.ZERO, art.X, [
+        [0.0, 0.016], [0.014, 0.018], [0.129, 0.019], [0.168, 0.026],
+        [0.555, 0.031], [1.35, 0.024], [1.941, 0.029],
+    ], 10)
+    m.turn(art.ZERO, art.X, [
+        [0.548, 0.033], [0.559, 0.046], [0.585, 0.046],
+        [0.595, 0.036], [0.791, 0.035], [0.803, 0.031],
+    ], 10, 1, true, [1, 2, 2, 2, 1, 2, 1])
+    let panels: [(f64, f64, f64, f64); 7] = [
+        (1.818, 0.026, 0.024, 0.0), (1.947, 0.044, 0.021, 0.0),
+        (2.031, 0.081, 0.019, -0.005), (2.224, 0.101, 0.018, -0.018),
+        (2.568, 0.105, 0.015, -0.029), (2.612, 0.098, 0.014, -0.031),
+        (2.635, 0.083, 0.009, -0.031),
+    ]
+    let contour: [[f64; 2]; 10] = [
+        [1.0, 0.0], [0.87, 0.53], [0.207, 0.87], [0.0, 1.15], [-0.207, 0.87],
+        [-0.87, 0.53], [-1.0, 0.0], [-0.82, -0.58], [0.0, -0.96], [0.82, -0.58],
+    ]
+    let blade: Vec<Vec<[f64; 3]>> = []
+    for (x, w, h, z) in panels {
+        blade.push([[x, p[0]*w, z + p[1]*h + 0.009*p[0]*p[0]] for p in contour])
+    }
+    m.loft(blade, 1, true, [1, 1, 1, 1, 1, 1, 2, 2])
+    move m
+}
+
+priv fn locker() -> art.Form {
+    let m = art.Form { name: "locker" }
+    let outline: [[f64; 2]; 8] = [
+        [-0.930, -0.181], [0.917, -0.181], [0.943, -0.154], [0.943, 0.140],
+        [0.911, 0.174], [-0.923, 0.174], [-0.944, 0.122], [-0.944, -0.144],
+    ]
+    m.plate(outline, 0.0, 0.199, 0, 0.026)
+    m.plate(outline, 0.201, 0.232, 1, 0.011)
+    for j in 0..4 {
+        let y = 0.081*j.to_f64() - 0.121
+        m.plate([
+            [-0.918, y - 0.036], [0.913, y - 0.036], [0.913, y + 0.036], [-0.918, y + 0.036],
+        ], 0.228, 0.251, 2, 0.005)
+    }
+    for x in [-0.774f64, 0.730] {
+        m.plate([
+            [x - 0.059, 0.11], [x + 0.059, 0.11], [x + 0.059, 0.184], [x - 0.059, 0.184],
+        ], 0.248, 0.264, 3, 0.005)
+        m.turn([x, 0.176, 0.257], art.X, [[-0.059, 0.016], [0.059, 0.016]], 6, 3)
+    }
+    m.turn([0.0, -0.181, 0.119], [0.0, -1.0, 0.0],
+        [[0.0, 0.068], [0.017, 0.068], [0.020, 0.049], [0.011, 0.040]], 12, 3)
+    m.pipe([
+        [-0.816, 0.232, 0.148], [-0.738, 0.238, 0.366], [0.830, 0.244, 0.366], [0.847, 0.246, 0.118],
+    ], 0.031, 7, 3)
+    let back: Vec<Vec<[f64; 3]>> = []
+    for (x, height) in [(-0.863f64, 0.066f64), (-0.794, 0.104), (0.807, 0.104), (0.881, 0.051)] {
+        back.push(Vec.from_fn(10) { i =>
+            let t = art.TAU*i.to_f64()/10.0
+            [x, 0.213 + 0.066*t.cos(), 0.364 + height*t.sin()]
+        })
+    }
+    m.loft(back, 4)
+    move m
+}
+
+// Sag the sail cover between seven ties. The lower fold follows one
+// continuous longitudinal seam, including the pinched sections.
+priv fn boom() -> art.Form {
+    let m = art.Form { name: "boom" }
+    let wraps: u64 = 7
+    let first = [art.ZERO; 12]
+    let previous = [art.ZERO; 12]
+    for i in 0..=(4 * wraps) {
+        let k = i.to_f64()
+        let x = 4.322*k / (4*wraps).to_f64()
+        let r = 0.158 + 0.057*x/4.322
+        let tie = i % 4 == 2
+        let z = 0.014*(k*1.3).sin() - 0.011*(art.TAU*k/4.0).cos()
+        let column = [art.ZERO; 12]
+        for j in 0..12 {
+            let t = j.to_f64()*art.TAU/12.0
+            let wrinkle = 0.013*(k*2.39 + 3.0*t).sin() + 0.011*(k*0.7 + 4.0*t).sin()
+            let radius = if tie { r - 0.013 } else { r + wrinkle }
+            column[j] = [x, t.cos()*radius, z + t.sin()*radius*0.906]
+        }
+        if i == 0 { first = column }
+        else {
+            for j in 0..12 {
+                let a = (j + 11) % 12
+                m.face([previous[a], previous[j], column[j], column[a]], if j == 10 { 1 } else { 0 })
+            }
+        }
+        previous = column
+        if tie {
+            m.turn([x, 0.0, z], art.X, [[-0.03, r + 0.012], [0.03, r + 0.012]], 12, 2, false)
+            m.plate([
+                [x - 0.048, -0.031], [x + 0.048, -0.031], [x + 0.048, 0.031], [x - 0.048, 0.031],
+            ], z + r*0.892, z + r + 0.028, 3, 0.009)
+        }
+    }
+    m.face([first[11 - i] for i in 0..12], 1)
+    m.face(previous, 1)
+    move m
+}
+
+priv fn capstan() -> art.Form {
+    let m = art.Form { name: "capstan" }
+    m.turn(art.ZERO, art.Z, [
+        [0.0, 0.113], [0.024, 0.117], [0.037, 0.106], [0.056, 0.081],
+        [0.129, 0.074], [0.149, 0.094], [0.166, 0.093], [0.170, 0.075],
+        [0.187, 0.082], [0.200, 0.082], [0.208, 0.064],
+    ], 12, 0, true, [1, 1, 0, 0, 0, 0, 0, 1, 1, 0, 0, 1])
+    m.turn([0.0, 0.0, 0.21], art.Z, [[0.0, 0.037], [0.012, 0.034]], 8, 1)
+    m.pipe([
+        [0.082, -0.011, 0.143], [0.123, 0.0, 0.168], [0.131, 0.048, 0.203], [0.086, 0.076, 0.203],
+    ], 0.013, 6)
+    let rope = Vec.from_fn(31) { i =>
+        let t = i.to_f64()
+        let a = t*art.TAU/10.0
+        let r = 0.082 + 0.018*(1.0 - t/5.0).max(0.0)
+        [r*a.cos(), r*a.sin(), 0.056 + t*0.0024]
+    }
+    m.pipe(rope, 0.011, 5, 2)
+    move m
+}
+
+pub fn build() -> Vec<art.Form> {
+    [tyre(), pilot(), oar(), locker(), boom(), capstan(), plotter()]
+}
+
+test "coastal recipe leaves a through hole in each tyre and a continuous folded seam along the boom" {
+    let fender = tyre()
+    for face in fender.faces {
+        for p in face.points { assert p[0]*p[0] + p[1]*p[1] > 0.24*0.24 }
+    }
+
+    let sail = boom()
+    let last: Option<[[f64; 3]; 2]> = .None
+    let caps = 0u64
+    for face in sail.faces {
+        if face.slot != 1 { continue }
+        if face.points.len() > 4 { caps += 1; continue }
+        let p = face.points.view_of()
+        if last is .Some(edge) {
+            assert p[0] == edge[0] && p[1] == edge[1]
+        } else { assert p[0][0] == 0.0 }
+        assert p[2][0] > p[1][0]
+        last = .Some([p[3], p[2]])
+    }
+    assert caps == 2 && last.is_some()
+}

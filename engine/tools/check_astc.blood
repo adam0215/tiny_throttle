@@ -1,0 +1,163 @@
+namespace tools
+
+priv const FINISHES: [str; 40] = [
+    "litter", "brushed", "concrete", "resin", "trim", "broadleaf", "spruce", "grass",
+    "waves", "fir_tree", "birch_tree", "bark", "fescue", "herbs", "lattice", "asphalt",
+    "cement", "sand", "floor_litter", "stubble", "oats", "bracken", "yarrow", "shoots",
+    "blades_a", "blades_b", "crystals", "gravel", "vessels", "rings", "sebum", "weave",
+    "hide", "straw", "boards", "flashing", "fracture", "setts", "glaze", "marble"
+]
+
+@derive(Copy, std.Json)
+priv struct Channels { slope_x: u64, slope_y: u64, roughness: u64, coverage: u64 }
+
+@derive(Copy, std.Json)
+priv struct Quality {
+    rgba_psnr_db: Option<f64>
+    p95_abs_error_u8: Channels
+    max_abs_error_u8: u64
+}
+
+@derive(std.Json)
+priv struct Audit {
+    encoder: str
+    profile: str = "linear 4x4 thorough"
+    layers: Map<str, Quality>
+    rgba_psnr_db: Option<f64>
+    p95_abs_error_u8: Channels
+    max_abs_error_u8: u64
+    rgba_bytes: u64
+    astc_bytes: u64
+    elapsed_seconds: f64
+}
+
+priv struct Histogram {
+    bins: [[u64; 256]; 4] = [[0; 256]; 4]
+    samples: u64 = 0
+    sum: u64 = 0
+    worst: u64 = 0
+}
+
+// Exact integer histograms avoid allocating one error per sample and
+// sorting four temporary planes for each of the 40 materials.
+priv fn Histogram.measure(mut h: Histogram, raw: [u8], restored: [u8]) {
+    assert raw.len() == restored.len() && raw.len()%4 == 0
+    h.samples += raw.len()/4
+    for i in 0..raw.len() {
+        let a = raw[i].to_u64()
+        let b = restored[i].to_u64()
+        let delta = if a >= b { a-b } else { b-a }
+        h.sum += delta*delta
+        h.bins[i%4][delta] += 1
+        if delta > h.worst { h.worst = delta }
+    }
+}
+
+priv fn Histogram.add(mut all: Histogram, layer: Histogram) {
+    for c in 0..4 {
+        for d in 0..256 { all.bins[c][d] += layer.bins[c][d] }
+    }
+    all.samples += layer.samples
+    all.sum += layer.sum
+    if layer.worst > all.worst { all.worst = layer.worst }
+}
+
+priv fn Histogram.p95(h: Histogram, index: u64) -> u64 {
+    let count: u64 = 0
+    for i in 0..256 {
+        count += h.bins[index][i]
+        if count >= h.samples-h.samples/20 { return i }
+    }
+    255
+}
+
+priv fn hundredths(n: f64) -> f64 { (n*100.0).round_ties_even()/100.0 }
+
+priv fn Histogram.report(h: Histogram) -> Quality {
+    let psnr: Option<f64> = if h.sum == 0 { .None } else {
+        let mse = h.sum.to_f64() / (4*h.samples).to_f64()
+        .Some(hundredths(10.0*(65025.0/mse).log10()))
+    }
+    let channels = Channels { slope_x: h.p95(0), slope_y: h.p95(1), roughness: h.p95(2), coverage: h.p95(3) }
+    Quality { rgba_psnr_db: psnr, p95_abs_error_u8: channels, max_abs_error_u8: h.worst }
+}
+
+// Keep a single material and all its mip levels together. Each worker
+// owns the encoder's scratch files until the final level is decoded.
+priv fn measure_layer(exe: str, version: str, index: u64) -> (Histogram, u64)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { workers.Invalid } {
+    let codec = Encoder.reserve(exe, version)?
+    defer Encoder.close(move codec)
+    let raw = surfaces.bake_layer(index)
+    let encoded = std.bytes.Bytes.new()
+    let layer = Histogram {}
+    let offset: u64 = 0
+    for level in 0..raw.levels {
+        let side = raw.width >> level.to_u32()
+        let end = offset + 4 * side * side
+        let pixels = raw.bytes.view_of()[offset..end]
+        Encoder.compress(codec, pixels, side, side, mut encoded, true)?
+        let restored = Encoder.restore(codec, side)?
+        layer.measure(pixels, restored)
+        offset = end
+    }
+    assert offset == raw.bytes.len()
+    (move layer, encoded.len())
+}
+
+priv fn check_astc(args: [str])
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks } fails { workers.Invalid } {
+    if help(args, texture_usage(.Astc))? { return }
+    let input = source_paths(args, .Astc)?
+    if FINISHES.len() != surfaces.LAYERS { fail error("Update the material names for the current atlas") }
+    let version = Encoder.identify(input.encoder)?
+    let start = std.sys.Clock.now()
+    let indices = Vec.from_fn(surfaces.LAYERS) { i => i }
+    let results = std.tasks.par_map_dynamic(indices, 1) { i =>
+        try measure_layer(input.encoder, version, i)
+    }
+
+    // Merge in atlas order, independent of which worker finished first.
+    let layers = Map.new<str, Quality>()
+    let all = Histogram {}
+    let size: u64 = 0
+    for result in move results {
+        let (layer, bytes) = result?
+        let name = FINISHES[layers.len()]
+        layers.insert(name.clone(), layer.report())
+        all.add(layer)
+        size += bytes
+    }
+
+    let stats = all.report()
+    let report = Audit {
+        encoder: move version
+        layers: move layers
+        rgba_psnr_db: stats.rgba_psnr_db
+        p95_abs_error_u8: stats.p95_abs_error_u8
+        max_abs_error_u8: stats.max_abs_error_u8
+        rgba_bytes: 4 * all.samples
+        astc_bytes: size
+        elapsed_seconds: hundredths((std.sys.Clock.now()-start).to_f64()/1000000000.0)
+    }
+    let json = std.json.encode_pretty(report)
+    ensure_dir("target/astc-test")?
+    forge.write("target/astc-test/metrics.json", "$json\n")?
+    say(json)?
+}
+
+test "ASTC p95 is per channel while PSNR includes the complete four-lane sample" {
+    let raw = [0u8; 80]
+    let copy = raw
+    let histogram = Histogram {}
+    copy[0] = 60
+    copy[3] = 15
+    copy[7] = 15
+    histogram.measure(raw, copy)
+    let report = histogram.report()
+    assert report.p95_abs_error_u8.slope_x == 0 && report.p95_abs_error_u8.coverage == 15
+    assert report.max_abs_error_u8 == 60
+    let exact = Histogram {}
+    exact.measure(raw, raw)
+    assert exact.report().rgba_psnr_db.is_none()
+}

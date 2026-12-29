@@ -1,0 +1,170 @@
+namespace scene {
+
+// Matches engine/lighting/volume.blood. Coordinates are metres in all maps.
+inline float3 field_span(thread const Maps &maps) {
+    if (place_id(maps) == 4.) {
+        return float3(-12., -12., 24.);
+    }
+    auto coast = choose(float3(-208., -208., 416.), float3(-400., -400., 800.), place_id(maps) == 2.);
+    return choose(coast, float3(-80., -96., 192.), !regional_scene(maps));
+}
+
+inline float field_height(thread const Maps &maps) {
+    if (place_id(maps) == 4.) {
+        return 8.;
+    }
+    return choose(choose(80., 96., place_id(maps) == 2.), 48., !regional_scene(maps));
+}
+
+inline uint3 brick_count(thread const Maps &maps) {
+    auto edge = uint(field_span(maps).z) / 4u;
+    return uint3(edge, edge, uint(field_height(maps)) / 4u);
+}
+
+inline float3 hemisphere_light(thread const Maps &maps, float3 n) {
+    auto basis = float4(1., n);
+    return max(float3(0.025), float3(dot(maps.flight.skylight[0], basis), dot(maps.flight.skylight[1], basis),
+                                     dot(maps.flight.skylight[2], basis)));
+}
+
+inline float3 transport_light(thread const Maps &maps, float4 gi, float4 b, float3 n, float weight) {
+    auto hemisphere = hemisphere_light(maps, n);
+    // Occluded corners lose more skylight than bounced light. Preserve
+    // the colour of the nearby wall instead of darkening both equally.
+    auto sky = (0.18 + 0.82 * gi.a) * (0.82 + 0.23 * dot(n, b.rgb * 2. - 1.));
+    auto open = b.a * (0.56 + 0.44 * b.a);
+    auto fill = hemisphere * (sky * open) + gi.rgb * (1.73 * b.a);
+    return maps.flight.ambient.rgb * mix(hemisphere, fill, weight * maps.flight.air.y);
+}
+
+inline float3 bounce(thread const Maps &maps, float3 p, float3 n) {
+    return diffuse_volume(maps, p, n, false);
+}
+
+inline float3 diffuse_volume(thread const Maps &maps, float3 p, float3 n, bool canopy) {
+    auto coord = float3(field_uv(maps, p.xy), sqrt(max(0., p.z) / field_height(maps)));
+    auto weight = field_weight(coord.xy) * (1. - smoothstep(0.90, 1., coord.z));
+    if (weight == 0. || maps.flight.air.y == 0.) {
+        return maps.flight.ambient.rgb * hemisphere_light(maps, n);
+    }
+    auto gi = maps.irradiance.sample(linear_filter, coord, level(0.));
+    auto b = maps.bent.sample(linear_filter, coord, level(0.));
+    if (canopy) {
+        // The two sides of a translucent spray share diffuse light. Fine
+        // contact occlusion against a solid wall would blacken floating
+        // tips and requires a dependent brick lookup for every leaf.
+        // Keep the full bent hemisphere, transferring some sky to the back.
+        auto sky = gi.a + (1. - gi.a) * (0.145 - 0.108 * n.z);
+        return transport_light(maps, float4(gi.rgb, sky), float4(b.rgb, 0.64 + 0.36 * b.a), n, weight);
+    }
+    auto dims = brick_count(maps);
+    auto cell = float3(coord.xy * float2(dims.xy), max(p.z, 0.) * 0.25);
+    auto at = uint3(clamp(cell, float3(0.), float3(dims) - 1.));
+    auto brick = maps.addresses[2u + maps.addresses[0] + at.x + dims.x * (at.y + dims.y * at.z)];
+    auto local = float4(0.);
+    if (brick != 0u) {
+        auto base = (uint3(brick) >> uint3(0, 8, 16)) & uint3(255, 255, 4095);
+        auto uvw = float3(base) + fract(cell) * float(brick >> 28u) + 0.5;
+        local = maps.fine_light.sample(
+            linear_filter,
+            uvw / float3(uint3(maps.fine_light.get_width(), maps.fine_light.get_height(),
+                               maps.fine_light.get_depth())),
+            level(0.));
+    }
+    auto occlusion = (0.42 + 0.58 * b.a) * (1. - local.a);
+    return transport_light(maps, float4(gi.rgb + local.rgb * 0.5, gi.a), float4(b.rgb, occlusion), n, weight);
+}
+
+inline uint receiver_id(Surface s) {
+    return s.id & 0x00ffffffu;
+}
+
+inline uint chart_descriptor(thread const Maps &maps, Surface s, uint face) {
+    // Collision proxies have their own instance order and no charts.
+    if (choices(maps).y == 7u) {
+        return 0u;
+    }
+    return maps.addresses[2u + receiver_id(s) * 6u + face];
+}
+
+// Direction and intensity share the same row in adjacent charts.
+inline float3 chart_coordinates(thread const Maps &maps, uint desc, float2 local) {
+    auto pixel = float2(uint2(desc, desc >> 11u) & uint2(2047u));
+    auto span = float2(uint2(desc >> 22u, desc >> 27u) & uint2(31u));
+    auto texel = pixel + 0.5 + saturate(local + 0.5) * span;
+    auto step = 1. / float2(uint2(maps.charts.get_width(), maps.charts.get_height()));
+    return float3(texel * step, (span.x + 1.) * step.x);
+}
+
+inline float2 face_uv(float3 local, uint axis) {
+    return choose(choose(local.xy, local.xz, axis == 1u), local.yz, axis == 0u);
+}
+
+inline float3 chart_light(thread const Maps &maps, float3 st, float3 n) {
+    auto gi = maps.charts.sample(linear_filter, st.xy, level(0.));
+    auto dir = maps.charts.sample(linear_filter, st.xy + float2(st.z, 0.), level(0.));
+    return transport_light(maps, gi, dir, n, 1.);
+}
+
+inline float3 static_bounce(thread const Maps &maps, Surface s, float3 face_n, float3 n) {
+    return surface_bounce(maps, s, face_n, n, false);
+}
+
+inline float3 surface_bounce(thread const Maps &maps, Surface s, float3 face_n, float3 n, bool deck) {
+    // The pixel centre can be outside a triangle at an MSAA edge.
+    // Clamp to the chart *after* interpolating the local coordinates.
+    if (!deck && regional_scene(maps) && quad_chart(s)) {
+        return chart_light(maps, chart_coordinates(maps, s.id, s.ambient.xy), n);
+    }
+    if (regional_scene(maps) && (s.id & 0x80000000u) != 0u) {
+        return s.ambient;
+    }
+    if (deck) {
+        return chart_light(maps, s.ambient, n);
+    }
+    // The distant proxy retains the same chart and local coordinates.
+    auto local = s.local;
+    auto a = abs(local);
+    auto axis = choose(choose(2u, 1u, a.y > a.z), 0u, a.x > max(a.y, a.z));
+    auto desc = chart_descriptor(maps, s, axis * 2u + uint(local[axis] > 0.));
+    if (desc == 0u) {
+        // Small fittings and curved parts interpolate the probe field.
+        // Blueprint's relief normal participates in its per-pixel lookup.
+        if (regional_scene(maps)) {
+            return s.ambient;
+        }
+        return bounce(maps, s.point + face_n * 0.12, n);
+    }
+    return chart_light(maps, chart_coordinates(maps, desc, face_uv(local, axis)), n);
+}
+
+inline float3 electric(thread const Maps &maps, float3 p) {
+    if (maps.flight.ambient.w <= 0.) {
+        return float3(0.);
+    }
+    auto point = p - float3(field_span(maps).xy, 0.);
+    auto dims = brick_count(maps);
+    if (any(point < float3(0.)) || any(point >= 4. * float3(dims))) {
+        return float3(0.);
+    }
+    auto c = uint3(point * 0.25);
+    auto base = maps.addresses[2u + maps.addresses[1] + c.x + dims.x * (c.y + dims.y * c.z)];
+    if (base == 0u) {
+        return float3(0.);
+    }
+    auto tile = (uint3(base) >> uint3(0, 8, 16)) & uint3(255, 255, 65535);
+    auto uvw = float3(tile) + (point - float3(c) * 4.) + 0.5;
+    auto amplitude = maps.fine_light
+                         .sample(linear_filter,
+                                 uvw / float3(uint3(maps.fine_light.get_width(), maps.fine_light.get_height(),
+                                                    maps.fine_light.get_depth())),
+                                 level(0.))
+                         .rgb;
+    // The kitchen pendants and task lights already illuminate their own
+    // surfaces in room_light. Only add the diffuse spill from this field,
+    // both in the room and in the local reflection captures.
+    auto spill = choose(1., 0.068, place_id(maps) == 4.);
+    return amplitude * amplitude * (2. * maps.flight.ambient.w * spill);
+}
+
+} // namespace scene

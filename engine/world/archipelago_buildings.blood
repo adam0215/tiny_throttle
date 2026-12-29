@@ -1,0 +1,85 @@
+namespace world
+
+// Eaves mark the top of the rectangular shell. Both roof slopes are
+// solid, leaving precise clearance beneath their projecting tips.
+priv fn coastal_roof(mut s: Scene, site: CoastalSite, size: flight.V, paint: [f32; 4], tiles: [f32; 4]) {
+    flashing(mut s, site, size, tiles == SLATE)
+    let pitch = workers.survey_atan2(size.z, size.y * 0.5)
+    let half = 0.5 * size.y + 0.29
+    let rafter = half / pitch.cos()
+    s.gable(site.at(flight.Z.scale(size.z * 0.5)), size, site.yaw, paint)
+    for side in COAST_SIDES {
+        let q = site.yaw.mul(turn_x(-side * pitch))
+        let center = site.at(flight.v(0.0, half * 0.5 * side, size.z - half * 0.5 * pitch.tan()))
+        s.obb(center, flight.v(size.x + 0.64, rafter + 0.05, 0.17), q, tiles)
+        for end in COAST_SIDES {
+            let at = flight.v(end * (size.x * 0.5 + 0.32), 0.0, -0.058)
+            s.oriented(center.add(q.rotate_fused(at)), flight.v(0.082, rafter + 0.12, 0.22), q, SNOW)
+        }
+        let edge = flight.v(0.0, side * half, -0.29 * pitch.tan() - 0.075)
+        let reach = flight.X.scale(size.x * 0.5 + 0.22)
+        site.rod(mut s, edge.sub(reach), edge.add(reach), 0.128, ZINC)
+    }
+    let a = flight.v(-size.x * 0.5 - 0.33, 0.0, size.z + 0.054)
+    let b = flight.v(size.x * 0.5 + 0.33, 0.0, size.z + 0.054)
+    site.rod(mut s, a, b, 0.18, tint(tiles, 0.9))
+}
+
+priv fn coastal_sash(mut s: Scene, site: CoastalSite, width: f32, height: f32) {
+    let half = width * 0.5
+    let top = height * 0.5
+    site.trim(mut s, flight.v(-0.027, 0.0, 0.0), flight.v(0.072, width, height), BLUE_GLASS)
+    for sign in COAST_SIDES {
+        site.trim(mut s, flight.v(-0.062, half * sign, 0.0), flight.v(0.122, 0.115, height + 0.12), SNOW)
+        site.trim(mut s, flight.v(-0.083, 0.0, sign * top), flight.v(0.201, width + 0.21, 0.097), SNOW)
+        site.trim(mut s, flight.v(-0.071, 0.0, sign * height * 0.17), flight.v(0.04, width, 0.034), SNOW)
+    }
+    site.trim(mut s, flight.v(-0.069, 0.0, 0.0), flight.v(0.063, 0.063, height), SNOW)
+}
+
+priv fn coastal_entrance(mut s: Scene, site: CoastalSite, paint: [f32; 4]) {
+    let width: f32 = 1.02
+    let sides: f32 = 2.14
+    let center = flight.v(-0.039, 0.0, 0.5 * sides)
+    site.trim(mut s, center, flight.v(0.113, width, sides), paint)
+    for side in COAST_SIDES {
+        let p = center.add(flight.v(-0.039, side * (width * 0.5 + 0.04), 0.0))
+        site.trim(mut s, p, flight.v(0.161, 0.113, sides), SNOW)
+    }
+    site.trim(mut s, flight.v(-0.103, 0.0, 1.62), flight.v(0.028, width * 0.73, 0.55), BLUE_GLASS)
+    site.trim(mut s, flight.v(-0.14, 0.367, 1.03), flight.v(0.144, 0.052, 0.16), ZINC)
+    site.trim(mut s, flight.v(-0.206, 0.304, 1.057), flight.v(0.043, 0.16, 0.038), ZINC)
+    site.trim(mut s, flight.v(-0.076, 0.0, sides), flight.v(0.202, width + 0.31, 0.129), SNOW)
+}
+
+priv fn coastal_fascia(mut s: Scene, site: CoastalSite, size: flight.V) {
+    for sign in COAST_SIDES {
+        for edge in COAST_SIDES {
+            let p = flight.v(sign * (size.x * 0.5 - 0.028), edge * (size.y * 0.5 - 0.028), size.z * 0.5)
+            site.trim(mut s, p, flight.v(0.158, 0.156, size.z + 0.025), SNOW)
+        }
+        let foot = flight.v(sign * (size.x * 0.5 - 0.29), sign * (size.y * 0.5 + 0.08), 0.13)
+        let joint = flight.v(foot.x, foot.y, size.z - 0.62)
+        site.rod(mut s, foot, joint, 0.107, ZINC)
+        site.rod(mut s, joint, joint.add(flight.v(0.0, 0.206 * sign, 0.418)), 0.107, ZINC)
+        site.rod(mut s, foot, foot.add(flight.v(0.0, 0.21 * sign, -0.09)), 0.111, ZINC)
+    }
+}
+
+priv fn coastal_porch(mut s: Scene, site: CoastalSite) -> CoastalSite {
+    let half: f32 = 1.71
+    let out: f32 = 1.89
+    site.solid(mut s, flight.v(-out * 0.5, 0.0, -0.127), flight.v(out, 2.0 * half, 0.255), DECKING)
+    let top = site.at(flight.v(-out * 0.5, 0.0, 2.81))
+    s.obb(top, flight.v(out + 0.36, 2.0 * half + 0.5, 0.135), site.yaw.mul(turn_y(-0.161)), SLATE)
+    for sign in COAST_SIDES {
+        let y = sign * (half - 0.107)
+        site.solid(mut s, flight.v(0.14 - out, y, 1.297), flight.v(0.141, 0.141, 2.65), SNOW)
+        site.trim(mut s, flight.v(-out * 0.49, y, 0.847), flight.v(out - 0.11, 0.121, 0.109), SNOW)
+        for n in 0..8 {
+            let x = -0.13 - n.to_f32() * ((out - 0.42) / 7.0)
+            site.trim(mut s, flight.v(x, y, 0.421), flight.v(0.046, 0.071, 0.837), SNOW)
+        }
+    }
+    site.shifted(flight.X.scale(-out), 0.0)
+}

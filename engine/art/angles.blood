@@ -1,0 +1,10 @@
+namespace art
+
+/// The GLBs were surveyed and exported on Apple Silicon. One final-bit
+/// difference in a circular sweep can move the cross product of adjacent
+/// chord tangents across zero. Use the same platform rounding only when
+/// authoring assets, keeping the simulator and FMP decoder independent.
+pub shareable extern service Angles {
+    fn sin(radians: f64) -> f64 = "sin"
+    fn cos(radians: f64) -> f64 = "cos"
+}

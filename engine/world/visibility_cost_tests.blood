@@ -1,0 +1,38 @@
+namespace world
+
+// Rotate through authored cameras. Keep mesh building, assertions and
+// timer sorting outside the measurement of the actual game selection.
+@tag("profile")
+@timeout(ms: 120000)
+test "visibility_cost" {
+    provide { std.sys.Host } {
+        for p in PLACES {
+            let scene = p.scene()?
+            let g = scene.geometry(scene.site()?)?
+            let out = g.plan.scratch()
+            let gallery = p.gallery()
+            let views = Vec.from_fn(gallery.len()) { i => gallery[i].lens(16.0 / 9.0).frustum() }
+            let reference = Vec.with_capacity<frame.Visible>(views.len())
+            for f in views { reference.push(g.plan.visible(f, true, mut out)?) }
+
+            let ns = Vec.filled<u64>(views.len() * 48, 0)
+            for i in 0..ns.len() {
+                let k = i % views.len()
+                let f = views[k]
+                let before = std.perf.now_ns()
+                let draw = g.plan.visible(f, true, mut out)?
+                let _ = draw.instances.black_box()
+                ns[i] = std.perf.now_ns() - before
+                let want = reference[k]
+                assert draw.instances == want.instances && draw.draws == want.draws && draw.triangles == want.triangles
+            }
+            ns.sort()
+            let count = ns.len()
+            let total = 0u64
+            for sample in ns { total += sample }
+            let mean = total / count
+            let p95 = ns[count - 1 - count / 20]
+            std.sys.Stdio.eprintln("Visibility ${p.slug()} · ${views.len()} views · $count frames · mean $mean ns · p95 $p95 ns")
+        }
+    }
+}

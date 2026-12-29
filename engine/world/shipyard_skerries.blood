@@ -1,0 +1,87 @@
+namespace world
+
+// Glacial ridges close off the works to the north. Southern reefs part
+// just west of the fairway mark, leaving a run to the quay.
+
+priv fn islets_build(mut s: Scene) {
+    islets_daymark(mut s)
+    for (x, y, span, scale) in [
+        (-201.0f32, 187.0f32, 15.0f32, 0.71f32),
+        (-124.0, 185.0, 21.0, 1.0),
+        (-38.0, 199.0, 24.0, 0.86),
+        (-7.0, 190.0, 15.0, 1.22),
+        (16.0, 204.0, 14.0, 0.71),
+        (65.0, 194.0, 25.0, 0.93),
+        (166.0, 199.0, 19.0, 1.09),
+        (-177.0, -243.0, 21.0, 0.79),
+        (-107.0, -252.0, 10.0, 0.56),
+        (145.0, -253.0, 15.0, 0.84),
+        (269.0, -117.0, 9.0, 0.72),
+    ] {
+        for i in 0..10 {
+            let t = i.to_f32()
+            let a = x + 2.4 * t
+            let (c, d) = a.sin_cos()
+            let dx = WORKS_STRIKE[0] * c - WORKS_DIP[1] * d * 0.57
+            let dy = WORKS_STRIKE[1] * c + WORKS_DIP[0] * d * 0.57
+            let p = xyz(x, y, 0.0).add(xyz(dx, dy, 0.0).scale(t.sqrt()).scale(span).scale(0.346))
+            let z = Place.Varvet.footing(p.x, p.y)
+            if z < 3.1 || (Place.Varvet.footing(p.x + 0.61, p.y - 0.3) - z).abs() > 0.48 {
+                continue
+            }
+            let root = xyz(p.x, p.y, z - 0.21)
+            let height = scale * (5.82 + c + (3.4 * a).sin() * 1.15)
+            let top = root.add(xyz(0.109 + d * 0.052, c * 0.043, 0.83).scale(height))
+            s.limb(root, top, height * 0.041, YARD_OAK)
+            let size = xyz(0.61 + d * 0.081, 0.53, 0.81).scale(height)
+            let needles = [0.189 + c * 0.061, 0.276 + d * 0.036, 0.182 + c * 0.041, 22.0]
+            s.conifer(top.sub(flight.Z.scale(height).scale(0.21)), size, needles)
+        }
+    }
+}
+
+priv fn mark_foot(x: f32, y: f32) -> flight.V {
+    xyz(x, y, Place.Varvet.footing(x, y) - 0.09)
+}
+
+// A slatted daymark on the west lip of the cut. Pin each brace to its
+// own point on the sloping rock.
+priv fn islets_daymark(mut s: Scene) {
+    let root = mark_foot(-56.0, -201.0)
+    let top = root.add(flight.Z.scale(4.65))
+    yard_pipe(mut s, root, top, 0.162, ZINC)
+    for angle in [0.17f32, 2.26, 4.36] {
+        let foot = mark_foot(-56.0 + angle.cos() * 1.41, -201.0 + angle.sin() * 1.41)
+        yard_pipe(mut s, foot, foot.add(flight.Z.scale(0.32)), 0.184, YARD_OXIDE)
+        yard_pipe(mut s, foot.add(flight.Z.scale(0.19)), root.add(flight.Z.scale(2.45)), 0.071, ZINC)
+    }
+    for angle in [-0.31f32, 1.26] {
+        let rot = turn_z(angle)
+        let post = top.sub(flight.Z.scale(1.15))
+        for i in -5i64..6i64 {
+            let k = i.to_f32()
+            let slat = xyz(2.15 - k.abs() * 0.35, 0.063, 0.156)
+            let paint = if k.abs() <= 1.0 { YARD_OXIDE } else { YARD_CREAM }
+            for sign in BOTH {
+                let centre = post.add(rot.rotate_fused(xyz(sign * (slat.x * 0.25 + 0.061), 0.0, k * 0.197)))
+                s.obb(centre, xyz(slat.x * 0.5, slat.y, slat.z), rot, paint)
+            }
+        }
+    }
+}
+
+test "dredged basins and the open sea stay below the deepest trough" {
+    let pitch = Place.Varvet.pitch()
+    assert pitch > 0.0
+    for row in -256i64..257i64 {
+        let y = row.to_f32() * pitch
+        for column in -256i64..257i64 {
+            let x = column.to_f32() * pitch
+            let port = x >= -192.0 && x <= 182.0 && y >= -158.0 && y <= 146.0
+            let approach = x > 165.0 && y >= -61.0 && y <= -7.0
+            if port || approach || row.abs() >= 251 || column.abs() >= 251 {
+                assert Place.Varvet.ground(x, y) == -5.0
+            }
+        }
+    }
+}

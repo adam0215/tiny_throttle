@@ -1,0 +1,101 @@
+namespace models
+
+// The two diagonals counter-rotate. Keep the windings fixed while the bells spin.
+priv fn shaft(mut b: Builder, c: flight.V, index: u64) -> f32 {
+    let sign: f32 = if index == 0 || index == 3 { 1.0 } else { -1.0 }
+    b.shaft = [c.x, c.y, (1.0 + index.to_f32()) * sign]
+    sign
+}
+
+priv fn motor(mut b: Builder, c: flight.V, index: u64) {
+    b.disc(c.sub(Z.scale(22.8)), I, 13.2, 2.4, GUN)
+    b.disc(c.sub(Z.scale(16.0)), I, 7.6, 11.0, GUN)
+    for tooth in 0..12 {
+        let axis = radial(tooth, 12)
+        let across = Z.cross(axis)
+        let p = c.add(axis.scale(8.6)).sub(Z.scale(15.3))
+        for k in 0..5 {
+            let center = p.add(axis.scale((k.to_f32() - 2.0) * 0.82))
+            b.loft(6, 14, COPPER) { i, j =>
+                let a = radial(j, 14)
+                let winding = across.scale(a.x).add(Z.scale(a.y))
+                let wire = radial(i, 6)
+                let normal = axis.scale(wire.x).add(winding.scale(wire.y))
+                let point = center.add(across.scale(a.x).scale(1.93)).add(Z.scale(a.y * 4.85))
+                (point.add(normal.scale(0.49)), normal)
+            }
+        }
+    }
+    let sign = shaft(mut b, c, index)
+    b.ring(c.sub(Z.scale(13.6)), I, 13.85, 11.9, 11.6, [0.26, 0.28, 0.3, 9.0])
+    b.ring(c.sub(Z.scale(8.3)), I, 13.96, 12.4, 1.35, ANODIZED)
+    b.ring(c.sub(Z.scale(18.0)), I, 13.91, 13.1, 0.38, TITANIUM)
+    for k in 0..7 {
+        let a = radial(k, 7)
+        let q = rz(a.y.atan2(a.x) + 0.26 * sign).mul(ry(0.28))
+        b.slab(c.add(a.scale(8.8)).sub(Z.scale(6.92)), q, v(10.0, 2.55, 1.55), 1.0, GUN)
+    }
+    b.disc(c.sub(Z.scale(6.0)), I, 5.75, 4.0, GUN)
+    b.disc(c.sub(Z.scale(3.86)), I, 5.8, 0.66, TITANIUM)
+    b.disc(c.sub(Z.scale(0.8)), I, 6.6, 5.8, ANODIZED)
+    b.disc(c.add(Z.scale(2.52)), I, 5.48, 0.95, GUN)
+    b.turn(c.add(Z.scale(4.65)), I, 4.7, 3.8, 6, TITANIUM)
+    b.ring(c.add(Z.scale(6.6)), I, 3.92, 2.35, 1.37, GUN)
+    b.disc(c.add(Z.scale(7.0)), I, 2.32, 1.94, TITANIUM)
+    b.turn(c.add(Z.scale(8.0)), I, 1.45, 0.08, 6, RUBBER)
+    b.shaft = [0.0; 3]
+}
+
+// Keep the small positive powers exact in f32, especially at the tip.
+priv fn square(x: f32) -> f32 { x * x }
+priv fn cube(x: f32) -> f32 { x * x * x }
+priv fn fourth(x: f32) -> f32 { square(square(x)) }
+
+/// Both faces of the swept disc. Each station gives its radius, height and half-thickness.
+@inline
+priv fn envelope(mut b: Builder, hub: flight.V, paint: [f32; 4], profile: f32 -> (f32, f32, f32)) {
+    for side in SIDES {
+        b.loft(64, 5, [paint[0], paint[1], paint[2], 7.0]) { i, j =>
+            let u = j.to_f32() / 5.0
+            let (r, z, h) = profile(if side > 0.0 { 1.0 - u } else { u })
+            (hub.add(radial(i, 64).scale(r)).add(Z.scale(z + side * h)), Z.scale(side))
+        }
+    }
+}
+
+/// Cosine stations cluster at the rounded tip. Estimate the chord and span
+/// directions just shy of the taper so the last ring has defined normals.
+priv fn foil(mut b: Builder, hub: flight.V, azimuth: flight.Q, paint: [f32; 4],
+             section: (f32, f32) -> flight.V) {
+    b.loft(16, 26, paint) { i, j =>
+        let angle = std.f32.TAU * i.to_f32() / 16.0
+        let t = (j.to_f32() / 26.0 * RIGHT_ANGLE).sin()
+        let chord = section(t.min(0.999), angle + 0.01).sub(section(t.min(0.999), angle - 0.01))
+        let span = section((t + 0.001).min(1.0), angle).sub(section(t - 0.001, angle))
+        let n = chord.cross(span).unit()
+        (hub.add(azimuth.rotate_fused(section(t, angle))), azimuth.rotate_fused(n))
+    }
+}
+
+priv fn propeller(mut b: Builder, c: flight.V, index: u64, radius: f32) {
+    let sign = shaft(mut b, c, index)
+    for k in 0..3 {
+        let theta = k.to_f32() * std.f32.TAU / 3.0 + 0.34 + index.to_f32() * 1.23
+        foil(mut b, c.sub(Z.scale(0.8)), rz(theta), BLADE) { t, angle =>
+            let r = 4.5 + (radius - 4.5) * t
+            let t8 = square(fourth(t))
+            let chord = (3.3 + 4.3 * (t * 3.0).min(1.0) - 2.1 * t * t) * (1.0 - square(t) * t8).max(0.0).sqrt()
+            let (s, x) = angle.sin_cos()
+            let camber = 0.76 * (1.0 - x * x)
+            let thickness = (0.19 + 0.98 * cube(1.0 - t) + 0.25 * (1.0 - t)) * (1.0 - cube(t8)).sqrt()
+            let pitch = sign * (0.66 - 0.47 * t)
+            let section = rx(pitch).rotate_fused(v(0.0, x * chord, camber + s * thickness * (1.0 + 0.37 * x * sign)))
+            let sweep = -sign * 7.7 * cube(t)
+            v((r * r - sweep * sweep).sqrt(), sweep, 1.3 * t - 2.6 * fourth(t)).add(section)
+        }
+    }
+    envelope(mut b, c, BLADE) { t =>
+        (6.0 + t * (radius - 6.0), -0.3 - 1.6 * fourth(t), 0.25 + 1.6 * (1.0 - t))
+    }
+    b.shaft = [0.0; 3]
+}

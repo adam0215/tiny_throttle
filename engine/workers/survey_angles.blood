@@ -1,0 +1,122 @@
+namespace workers
+
+// Reproduce the rounding of the Apple Silicon asset pipeline. One
+// last bit can move a riverbank across a texel or change an entire tree
+// whose seed comes from the bits of its coordinates. It can also alter
+// the normal from two closely spaced sections of a propeller blade.
+//
+// For each reduced interval, fit an odd or even polynomial to independent
+// macOS samples. Each sample constrains the fit between the midpoints to
+// its two adjacent f32 values. The scalar and paired functions have
+// different rounding. Flight and rendering use the standard library.
+priv const SURVEY_RANGE: f32 = 8192.0
+priv const PI_TAIL: f64 = 1.2246467991473532e-16
+
+/// Reduce to ±π/4. The split constant preserves small remainders near
+/// an exact quadrant, including the turns on the quayside.
+priv fn survey_quadrant(angle: f32) -> (u32, f64) {
+    let a = angle.to_f64()
+    if a == 0.0 { return (0, a) }
+    let n = (a * (2.0 / std.f64.PI)).round()
+    let x = std.f64.fma(-n, 0.5 * std.f64.PI, a) - n * (0.5 * PI_TAIL)
+    (n.to_i32().cast_unsigned() & 3, x)
+}
+
+priv fn survey_wave(angle: f32, cosine: bool) -> f32 {
+    let (q, x) = survey_quadrant(angle)
+    let t = x * x
+    let y = if ((q & 1) == 0) == cosine {
+        let c = -0.0013886680899110662 + t * 0.000024383483924434487
+        1.0 + t * (-0.4999999969434962 + t * (0.04166662033848048 + t * c))
+    } else {
+        let s = 0.008332160748320187 - t * 0.00019515281290322223
+        x * (1.0 + t * (-0.16666654609315554 + t * s))
+    }
+    let negate = if cosine { q == 1 || q == 2 } else { q >= 2 }
+    if negate { -y.to_f32() } else { y.to_f32() }
+}
+
+pub fn survey_sin(x: f32) -> f32 {
+    if x.abs() < 120.0 { return survey_wave(x, false) }
+    if !(x.abs() < SURVEY_RANGE) { return x.sin() }
+    // Beyond 120 radians the scalar sine uses a degree-nine fit on ±π/2.
+    let a = x.to_f64()
+    let n = (a * (1.0 / std.f64.PI)).round()
+    let v = std.f64.fma(-n, std.f64.PI, a) - n * PI_TAIL
+    let t = v * v
+    let p = -0.0001979029061372763 + t * 0.0000025660777273871627
+    let y = v * (1.0 + t * (-0.16666647880811541 + t * (0.008332783993095446 + t * p)))
+    if (n.to_i32().cast_unsigned() & 1) == 0 { y.to_f32() } else { -y.to_f32() }
+}
+
+pub fn survey_cos(x: f32) -> f32 {
+    if x.abs() < SURVEY_RANGE { survey_wave(x, true) } else { x.cos() }
+}
+
+/// Preserve the angle of each road and roof section before deriving
+/// both its appearance and its oriented collision box. Reduce to the
+/// first octant, then fit atan(u) with an odd degree-17 polynomial.
+pub fn survey_atan2(y: f32, x: f32) -> f32 {
+    if x == 0.0 || y == 0.0 || !x.is_finite() || !y.is_finite() { return y.atan2(x) }
+    let a = x.abs()
+    let b = y.abs()
+    let u = a.min(b).to_f64() / a.max(b).to_f64()
+    let t = u * u
+    let p = -0.016440270152850843 + t * 0.002935286664292217
+    p = -0.07566834866846231 + t * (0.04335529168546566 + t * p)
+    p = -0.1421350174563542 + t * (0.10674164818987475 + t * p)
+    p = -0.33333173803348404 + t * (0.19994132337480838 + t * p)
+    let angle = u + u * t * p
+    if b > a { angle = 0.5 * std.f64.PI - angle }
+    if x < 0.0 { angle = std.f64.PI - angle }
+    std.f32.copysign(angle.to_f32(), y)
+}
+
+/// Axis rotations use the paired function's simultaneous approximation.
+/// Keep sine and cosine on the same reduction to avoid phase drift.
+pub fn survey_pair(angle: f32) -> (f32, f32) {
+    if !(angle.abs() < SURVEY_RANGE) { return angle.sin_cos() }
+    let (q, x) = survey_quadrant(angle)
+    let t = x * x
+    let us = -0.00019839199017165798 + t * 0.0000027172984088268905
+    let vs = -0.16666666631657537 + t * (0.008333328779260577 + t * us)
+    let uc = -0.0013886622616904043 + t * 0.000024380449506073856
+    let vc = -0.49999999615561525 + t * (0.04166661679615954 + t * uc)
+    let s = (x * (0.9999999999957162 + t * vs)).to_f32()
+    let c = (0.9999999999524127 + t * vc).to_f32()
+    match q {
+        0 => (s, c), 1 => (c, -s), 2 => (-s, -c), _ => (-c, s)
+    }
+}
+
+priv fn within_survey_ulp(actual: f32, exact: f64) -> bool {
+    let reference = exact.to_f32()
+    actual == reference || (actual.to_bits().to_i64() - reference.to_bits().to_i64()).abs() <= 1
+}
+
+priv fn check_survey_angle(a: f32) {
+    let (s, c) = a.to_f64().sin_cos()
+    let (u, v) = survey_pair(a)
+    assert within_survey_ulp(survey_sin(a), s) && within_survey_ulp(survey_cos(a), c)
+    assert within_survey_ulp(u, s) && within_survey_ulp(v, c)
+    assert within_survey_ulp(survey_atan2(u, v), u.to_f64().atan2(v.to_f64()))
+}
+
+test "survey angles stay within one float of the double precision reference" {
+    let steps: [f32; 3] = [0.0009765625, 0.02953, 1.99719]
+    for step in steps {
+        for i in 0..8193 { check_survey_angle((i.to_f32() - 4096.0) * step) }
+    }
+    // Include both adjacent floats at each reduction boundary.
+    for a in [0.5 * std.f32.PI, std.f32.PI, 120.0, SURVEY_RANGE] {
+        let bits = a.to_bits()
+        for b in [bits - 1, bits, bits + 1] {
+            let angle = std.f32.from_bits(b)
+            check_survey_angle(angle)
+            check_survey_angle(-angle)
+        }
+    }
+    let negative_zero = std.f32.from_bits(0x80000000)
+    assert survey_sin(negative_zero).to_bits() == 0x80000000
+    assert survey_pair(negative_zero).0.to_bits() == 0x80000000
+}

@@ -1,0 +1,136 @@
+namespace overlay
+
+// Linear-light RGB. The sRGB attachment encodes the blended result.
+pub const WHITE: [f32; 4] = [1.0; 4]
+pub const SOFT: [f32; 4] = [1.0, 1.0, 1.0, 0.78]
+pub const DARK: [f32; 4] = [0.005, 0.012, 0.02, 1.0]
+pub const INK: [f32; 4] = [0.001, 0.003, 0.006, 0.68]
+pub const CAPACITY: u64 = 2048
+
+pub struct Batch {
+    pub width: f32 = 0.0
+    pub height: f32 = 0.0
+    pub scale: f32 = 1.0
+    pub count: u64 = 0
+    pub overflow: bool = false
+    priv data: Vec<f32>
+}
+
+pub fn Batch.new() -> Batch { Batch { data: Vec.filled<f32>(CAPACITY * 16, 0.0) } }
+
+pub fn Batch.start(mut b: Batch, w: u64, h: u64) {
+    b.scale = (h.to_f32() / 720.0).min(w.to_f32() / 960.0)
+    b.width = w.to_f32() / b.scale
+    b.height = h.to_f32() / b.scale
+    b.count = 0
+    b.overflow = false
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+pub fn Batch.push(mut b: Batch, rect: [f32; 4], uv: [f32; 4], color: [f32; 4], radius: f32) {
+    if b.count >= CAPACITY { b.overflow = true; return }
+    let i = b.count * 16
+    let x = 2.0 / b.width
+    let y = -2.0 / b.height
+    b.data[i] = rect[0] * x - 1.0
+    b.data[i + 1] = rect[1] * y + 1.0
+    b.data[i + 2] = rect[2] * x
+    b.data[i + 3] = rect[3] * y
+    for j in 0..4 {
+        b.data[i + 4 + j] = uv[j]
+        b.data[i + 8 + j] = color[j]
+    }
+    b.data[i + 12] = rect[2]
+    b.data[i + 13] = rect[3]
+    b.data[i + 14] = radius
+    b.data[i + 15] = b.scale
+    b.count += 1
+}
+
+pub fn Batch.fill(mut b: Batch, rect: [f32; 4], color: [f32; 4], radius: f32) {
+    if rect[2] > 0.0 && rect[3] > 0.0 { b.push(rect, [0.0; 4], color, radius) }
+}
+
+@derive(Copy)
+pub struct Type {
+    pub size: f32
+    pub face: Face = .Instrument
+    pub color: [f32; 4] = WHITE
+    pub spacing: f32 = 0.0
+    pub shadow: bool = false
+}
+
+pub fn Atlas.measure(atlas: Atlas, style: Type, text: str) -> f32 {
+    let width: f32 = 0.0
+    let scale = style.size / style.face.size()
+    for c in std.text.chars(text) {
+        width += atlas.glyphs[style.face.base() + slot(c)].advance * scale + style.spacing
+    }
+    width
+}
+
+pub fn Batch.text(mut b: Batch, atlas: Atlas, at: f32, y: f32, style: Type, text: str) -> f32 {
+    let scale = style.size / style.face.size()
+    let x = at
+    for c in std.text.chars(text) {
+        let g = atlas.glyphs[style.face.base() + slot(c)]
+        if g.uv[2] > 0.0 {
+            let left = x + g.left * scale
+            let top = y + g.top * scale
+            let w = g.uv[2] * scale
+            let h = g.uv[3] * scale
+            if style.shadow { b.push([left, top + 1.4, w, h], g.uv, INK, -1.0) }
+            b.push([left, top, w, h], g.uv, style.color, -1.0)
+        }
+        x += g.advance * scale + style.spacing
+    }
+    x
+}
+
+pub struct Layer {
+    pub samples: Option<metal.CounterRow> = .None
+    pub atlas: Atlas
+    pub batch: Batch
+    priv texture: metal.Id
+    priv pipeline: metal.Id
+    priv sprites: metal.Stream
+}
+
+pub fn Layer.new(mut r: metal.Resources, ctx: metal.Context, lib: metal.Id, format: u64, ui_font: [u8] = []) -> Layer
+    needs { metal.Compiler, metal.Metal, Quartz } fails { metal.Error } {
+    let target = metal.Target { format, blend: .Alpha }
+    let (font, texture) = atlas(mut r, ctx, ui_font)?
+    Layer {
+        atlas: move font, texture, batch: Batch.new()
+        sprites: metal.Stream.new(mut r, ctx, CAPACITY * 64)?
+        pipeline: r.pipeline(ctx, lib, "sprite", "paint", target)?
+    }
+}
+
+pub fn Layer.stage(l: Layer, slot: u64) -> Option<metal.Sprites> needs { metal.Metal } fails { metal.Error } {
+    if l.batch.overflow { fail metal.Error { message: "Too many overlay sprites" } }
+    let count = l.batch.count
+    if count == 0 { return .None }
+    let vertices = l.sprites.floats(slot, l.batch.data.view_of()[0..(16 * count)])
+    .Some(metal.Sprites { pipeline: l.pipeline, vertices, atlas: l.texture, count })
+}
+
+pub fn Layer.submit(l: Layer, slot: u64, cmd: metal.Id, target: metal.Id, clear: bool)
+    needs { metal.Metal } fails { metal.Error } {
+    let .Some(sprites) = l.stage(slot)? else { return }
+    let background = metal.Color { red: 0.002, green: 0.005, blue: 0.009 }
+    let pass = metal.Pass { color: .Some(target), clear: background, load: !clear }
+    let enc = pass.begin_sampled(cmd, l.samples, .Overlay)
+    sprites.draw(enc.id)
+    enc.end()
+}
+
+test "overlay stops before capacity and resets its overflow on the next frame" {
+    let batch = Batch.new()
+    batch.start(2560, 1440)
+    assert batch.width == 1280.0 && batch.height == 720.0
+    for _ in 0..(CAPACITY + 1) { batch.fill([1.0; 4], WHITE, 0.0) }
+    assert batch.count == CAPACITY && batch.overflow
+    batch.start(1024, 768)
+    assert !batch.overflow && batch.count == 0
+}

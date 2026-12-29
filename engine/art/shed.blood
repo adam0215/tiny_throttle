@@ -1,0 +1,127 @@
+namespace art.shed
+
+// Forged door straps, lock rail, verge moulding and eaves of a net shed.
+// Both models face local -X. The low course on the rack is the bearing height.
+
+
+priv const PAINT: str = "Stain@26"
+priv const WHITE: str = "Flax white@4"
+priv const WOOD: str = "End grain@17"
+priv const PINE: str = "Fir@17"
+priv const STEEL: str = "Blacksmith@3"
+priv const BLACK: str = "Tar@7"
+priv const BRASS: str = "Pin@10"
+priv const FACE: [[f64; 3]; 3] = [[0.0, -1.0, 0.0], art.Z, [-1.0, 0.0, 0.0]]
+
+priv fn nail(mut kit: art.Kit, y: f64, z: f64, x: f64 = -0.201) needs { art.Angles } {
+    kit.shell(STEEL, [x, y, z], art.X, [[-0.02, 0.008], [-0.014, 0.022], [0.019, 0.022]], 6)
+}
+
+priv fn strap(mut kit: art.Kit, fittings: art.Fittings, y: f64, z: f64, sign: f64) fails { workers.Invalid } {
+    // A tapered leaf ends in a forged spear. The hinge barrel protrudes
+    // beyond the trim so the whole door can rotate past the jamb.
+    let axes: [[f64; 3]; 3] = [art.mul(art.Y, -sign), art.mul(art.Z, sign), [-1.0, 0.0, 0.0]]
+    kit.place(fittings, "strap", [-0.189, y, z], [STEEL, BLACK, BRASS], axes, 0.68)?
+}
+
+priv fn gate(mut kit: art.Kit) needs { art.Angles, std.sys.Fs } fails { workers.Invalid } {
+    let fittings = art.Fittings.load(["coast/store"])?
+    kit.box(BLACK, [0.009, 0.0, 1.215], [0.089, 2.214, 2.434])
+    for sign in art.SIDES {
+        for i in 0..7 {
+            let y = (0.086 + (0.151*i.to_f64()))*sign
+            let tip = 0.037 + (0.012*art.Angles.sin(i.to_f64()*3.247 + sign))
+
+            // Chamfers on the stave faces remain legible as the hinges recede.
+            let path: [[f64; 2]; 6] = [
+                [-0.072, tip], [-0.061, tip - 0.012], [0.066, tip - 0.01], [0.072, tip], [0.072, 2.395],
+                [-0.072, 2.395]
+            ]
+            kit.plate(PAINT, [-0.058, y, 0.0], path, 0.078, FACE, 0.009, WOOD)
+        }
+        let a: [f64; 3] = [-0.132, 0.133*sign, 0.332]
+        let b: [f64; 3] = [-0.132, 0.926*sign, 2.059]
+        kit.beam(PAINT, a, b, 0.071, 0.104)
+        for t in [0.0f64, 0.17, 0.643, 1.0] {
+            let at = art.add(art.mul(a, 1.0 - t), art.mul(b, t))
+            nail(mut kit, at[1], at[2], -0.169)
+        }
+        kit.box(WHITE, [-0.074, sign*1.133, 1.218], [0.197, 0.154, 2.431])
+        kit.box(PINE, [-0.028, sign*1.233, 1.227], [0.101, 0.053, 2.487])
+        for z in [0.256f64, 2.146] {
+            kit.box(PAINT, [-0.13, sign*0.547, z], [0.076, 1.019, 0.15])
+            strap(mut kit, fittings, sign*1.048, z, sign)?
+            for y in [0.112f64, 0.196] {
+                nail(mut kit, y*sign, z, -0.175)
+            }
+        }
+    }
+    kit.box(WHITE, [-0.093, 0.0, 2.452], [0.214, 2.527, 0.136])
+    kit.box(STEEL, [-0.158, 0.0, 2.531], [0.297, 2.584, 0.024])
+    kit.box(WOOD, [-0.103, 0.0, 0.035], [0.213, 2.141, 0.065])
+
+    // Cast hand ring, staple and padlock, offset on the active leaf.
+    kit.box(STEEL, [-0.138, 0.005, 1.141], [0.088, 0.37, 0.077])
+    kit.place(fittings, "latch", [-0.225, 0.064, 1.145], [BRASS, STEEL, BLACK], art.AXES, 0.68)?
+    kit.tube(
+        STEEL,
+        [[
+            -0.228, -0.218 + (0.081*art.Angles.cos(i.to_f64()*art.TAU/16.0)),
+            1.061 + (0.114*art.Angles.sin(i.to_f64()*art.TAU/16.0)), 0.014
+        ] for i in 0..16],
+        8, true
+    )
+    kit.rod(BLACK, [-0.231, -0.218, 1.175], [-0.064, -0.218, 1.175], 0.025, 8)
+    kit.proxy([-0.076, 0.0, 1.25], [0.197, 2.424, 2.5])
+}
+
+priv fn header(mut kit: art.Kit) needs { art.Angles } {
+    // Nominal 5 m gable and 1.8 m rise. Cut ends of the bargeboards are
+    // visible from below, with the plank laps ending behind the lower lip.
+    for sign in art.SIDES {
+        for n in 0..15 {
+            let y = sign*(0.0845 + (0.166*n.to_f64()))
+            let top = 1.764 - (0.72*y.abs())
+            if top > 0.078 {
+                kit.box(PAINT, [-0.024, y, top/2.0 - 0.015], [0.068, 0.16, top + 0.062])
+                kit.box(PAINT, [-0.069, y - (sign*0.083), top/2.0], [0.043, 0.046, top])
+            }
+        }
+        let a: [f64; 3] = [-0.322, 0.0, 1.836]
+        let b: [f64; 3] = [-0.322, sign*2.911, -0.262]
+        kit.beam(WHITE, a, b, 0.103, 0.188)
+        kit.beam(PINE, art.add(a, [-0.02, 0.0, -0.124]), art.add(b, [-0.02, 0.0, -0.124]), 0.072, 0.055)
+        kit.beam(STEEL, art.add(a, [-0.017, 0.0, 0.104]), art.add(b, [-0.017, 0.0, 0.104]), 0.131, 0.027)
+
+        // Scrolled corbel supporting the projecting verge.
+        for u in [0.834f64, 1.627, 2.393] {
+            let z = 1.717 - (0.72*u)
+            kit.box(WHITE, [-0.185, u*sign, z], [0.298, 0.131, 0.131])
+            kit.beam(PINE, [-0.046, u*sign, z - 0.231], [-0.299, u*sign, z], 0.067, 0.079)
+            nail(mut kit, sign*u, z + 0.124, -0.374)
+        }
+        let p: [f64; 3] = [-0.362, sign*2.784, -0.238]
+        kit.tube(WHITE, [art.sample(art.add(p, [0.0, sign*pair[0], pair[1]]), 0.028) for pair in art.bezier([0.0, 0.0, 0.0, 0.0], [
+            art.span([0.023, -0.133, 0.0, 0.0], [-0.079, -0.163, 0.0, 0.0], [-0.12, -0.09, 0.0, 0.0], 6),
+            art.span([-0.163, -0.022, 0.0, 0.0], [-0.098, -0.041, 0.0, 0.0], [-0.099, -0.076, 0.0, 0.0], 4)
+        ])], 6)
+    }
+    kit.plate(WHITE, [-0.389, 0.0, 1.814], [
+        [-0.203, -0.029], [0.0, -0.29], [0.203, -0.029], [0.161, 0.036], [0.0, 0.149], [-0.161, 0.036]
+    ], 0.081, FACE, 0.014)
+    kit.cylinder(BRASS, [-0.437, 0.0, 1.783], art.X, 0.049, 0.034, 12)
+    kit.proxy([-0.017, 0.0, 0.423], [0.049, 2.315, 0.837])
+}
+
+pub fn build(mut kit: art.Kit, name: str) needs { art.Angles, std.sys.Fs } fails { workers.Invalid } {
+    kit.paint(PAINT, [189, 195, 176])
+    kit.paint(WHITE, [236, 234, 212])
+    kit.paint(WOOD, [123, 92, 63])
+    kit.paint(PINE, [193, 149, 98])
+    kit.paint(STEEL, [52, 48, 41])
+    kit.paint(BLACK, [28, 29, 30])
+    kit.paint(BRASS, [178, 135, 72])
+
+    if name == "port" { gate(mut kit)? }
+    else { header(mut kit) }
+}

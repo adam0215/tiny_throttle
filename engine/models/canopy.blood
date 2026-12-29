@@ -1,0 +1,91 @@
+namespace models
+
+priv const HOOD: [f32; 4] = [0.229, 0.235, 0.255, -1.0]
+
+// Solid visor, swept cheeks and three louvres on each side of the sensor.
+priv fn scout_shell(mut b: Builder) {
+    b.slab(v(-1.26, 0.0, 12.93), I, v(10.24, 10.96, 2.77), 3.64, PETROL)
+    b.slab(v(-0.88, 0.0, 14.34), I, v(8.67, 1.56, 0.31), 0.65, TANGERINE)
+    for s in SIDES {
+        let q = rx(-s * RIGHT_ANGLE)
+        b.slab(v(-2.51, s * 5.36, 8.29), q.mul(rz(-s * 0.42)), v(10.42, 8.13, 1.61), 2.71, PETROL)
+        for j in 0..3 {
+            let i = j.to_f32()
+            let p = v(-5.09 + i * 1.41, s * 6.19, 7.77 + i * 0.69)
+            b.slab(p, q.mul(rz(-s * 0.49)), v(0.69, 3.54, 0.23), 0.34, [0.024, 0.142, 0.158, 0.0])
+        }
+    }
+}
+
+priv fn canopy(mut b: Builder, frame: flight.Profile) {
+    let scout = frame.drone == .Scout
+    let hood = if scout { PETROL } else { HOOD }
+    // Two thin bows suspend the camera above the front screw.
+    for s in SIDES {
+        let hinge = v(1.38, s * 6.51, 6.1)
+        let crown = v(1.51, s * 3.54, 12.41)
+        let front = v(17.9, s * 0.0, -0.64)
+        let side = v(0.0, s * 17.9, -0.64)
+        let aft = v(-17.9, s * 0.0, -0.64)
+        let antenna = v(-9.15, s * 1.73, 9.81)
+        let cross = Y.scale(s)
+        b.rail([front, v(11.02, s * 0.44, 0.24), v(10.49, s * 6.85, 2.44), hinge], Z, 2.16, 1.68, hood)
+        b.rail([side, v(4.84, s * 16.3, -1.31), v(14.86, s * 9.64, 1.8), hinge], Z, 2.09, 1.95, hood)
+        b.rail([side, v(-1.61, s * 13.07, 0.36), v(-1.42, s * 8.48, 1.7), hinge], Z, 1.89, 1.62, hood)
+        b.rail([hinge, v(4.2, s * 6.91, 8.7), v(4.92, s * 5.32, 12.01), crown], X, 2.17, 2.48, hood)
+        b.rail([crown, v(-0.74, s * 4.27, 13.11), v(-4.3, s * 4.0, 13.41), antenna], Z, 2.36, 1.89, hood)
+        b.rail([antenna, v(-14.21, s * 1.55, 7.53), v(-12.93, s * 1.3, 1.23), aft], Z, 2.64, 1.57, hood)
+        b.slab(v(1.29, s * 6.08, 6.1), rx(RIGHT_ANGLE), v(7.5, 6.82, 1.63), 2.71, hood)
+        let q = rx(-RIGHT_ANGLE * s)
+        b.disc(hinge.add(cross.scale(0.47)), q, 1.77, 0.58, if scout { TANGERINE } else { GUN })
+        b.screw(hinge.add(cross.scale(0.91)), q, 1.13)
+    }
+    b.rail([
+        v(1.45, -4.01, 12.41), v(1.52, -2.61, 13.54), v(1.52, 2.61, 13.54), v(1.45, 4.01, 12.41),
+    ], Z, 2.43, 1.74, hood)
+    b.rail([
+        v(5.23, -4.18, 2.37), v(9.4, -3.34, 0.92), v(9.4, 3.34, 0.92), v(5.23, 4.18, 2.37),
+    ], Z, 2.54, 1.96, hood)
+    for i in 0..4 {
+        let p = radial(i, 4).scale(17.9)
+        b.disc(p.sub(Z.scale(1.08)), I, 2.72, 1.5, hood)
+        b.disc(p.sub(Z.scale(0.1)), I, 1.43, 0.64, GUN)
+        for angle in [0.0f32, RIGHT_ANGLE] {
+            b.slab(p.add(Z.scale(0.21)), rz(angle + RIGHT_ANGLE * 0.5), v(1.91, 0.46, 0.09), 0.18, RUBBER)
+        }
+    }
+
+    // Flexible sleeved dipole with exposed feed and heat-shrink collar.
+    let whip = ry(-1.36)
+    let seat = v(-9.19, 0.0, 9.85)
+    let parts: [(f32, f32, f32, [f32; 4]); 6] = [
+        (0.0, 2.84, 5.41, hood),
+        (3.15, 1.16, 2.57, RUBBER),
+        (7.2, 1.71, 7.64, RUBBER),
+        (11.0, 1.41, 1.54, if scout { TANGERINE } else { PLASTIC }),
+        (12.52, 0.58, 2.19, BRASS),
+        (17.97, 0.29, 9.16, TITANIUM),
+    ]
+    for (height, radius, length, paint) in parts {
+        b.disc(seat.add(whip.rotate_fused(Z).scale(height)), whip, radius, length, paint)
+    }
+
+    // Camera barrel collar, lens seat and convex coated cover.
+    let face = frame.camera.scale(1000.0)
+    let q = ry(RIGHT_ANGLE - 25.0 * flight.RAD)
+    let axis = q.rotate_fused(Z)
+    b.slab(face.sub(axis.scale(8.29)), q, v(10.68, 11.46, 4.12), 1.83, RUBBER)
+    b.slab(face.sub(axis.scale(10.63)), q, v(10.56, 11.02, 0.82), 0.96, PLASTIC)
+    b.disc(face.sub(axis.scale(3.84)), q, 4.51, 5.74, RUBBER)
+    b.ring(face.sub(axis.scale(5.17)), q, 4.94, 4.24, 2.61, hood)
+    for i in 0..3 {
+        b.ring(face.sub(axis.scale(1.85 + 0.69 * i.to_f32())), q, 4.67, 4.19, 0.34, PLASTIC)
+    }
+    b.disc(face.sub(axis.scale(1.19)), q, 5.11, 1.49, GUN)
+    if scout {
+        scout_shell(mut b)
+        b.ring(face.sub(axis.scale(1.14)), q, 5.42, 4.93, 1.14, TANGERINE)
+    }
+    lens(mut b, face, q, 5.03)
+    cover(mut b, face, q, 4.69)
+}

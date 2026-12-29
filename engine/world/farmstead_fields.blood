@@ -1,0 +1,134 @@
+namespace world
+
+priv fn windrow(p: flight.V) -> Option<f32> {
+    let .Some(strip) = holding(p.x, p.y, stream(p.y)) else { return .None }
+    if strip.crop != .Hay || strip.margin <= 2.2 { return .None }
+    .Some(strip.across)
+}
+
+/// Snap the baler's discharge point to a cut swath. Both ends of the
+/// cylinder follow the slope across the direction of travel.
+priv fn bale_pose(p: flight.V, mut seed: LeafSeed) -> Option<(flight.V, flight.Q)> {
+    let .Some(v) = windrow(p) else { return .None }
+    let .Some(x) = windrow(p.add(flight.X)) else { return .None }
+    let .Some(y) = windrow(p.add(flight.Y)) else { return .None }
+    let normal = flight.v(x - v, y - v, 0.0).unit()
+    if normal.norm2() == 0.0 { return .None }
+    let drift = seed.range(-0.49, 0.48)
+    let at = p.add(normal.scale((v / WINDROW).round() * WINDROW - v + drift))
+    if windrow(at).is_none() || dirt(at.x, at.y) >= 0.22
+        || wood_edge(at.x, at.y) > -5.0 || wood_verge(at.x, at.y) < 0.0 {
+        return .None
+    }
+    let foot = farm_earth(at.x, at.y)
+    let (sn, cs) = seed.range(-0.23, 0.31).sin_cos()
+    let axis = normal.scale(cs).add(farm_perp(normal).scale(sn)).scale(0.641)
+    let high = farm_earth(at.x + axis.x, at.y + axis.y)
+    let low = farm_earth(at.x - axis.x, at.y - axis.y)
+    .Some((foot, arc(flight.Z, high.sub(low).unit())))
+}
+
+priv fn hay_bales(mut s: Scene) needs { std.sys.Fs } fails { workers.Invalid } {
+    let seed = LeafSeed { state: 1903 }
+    let patches: [(f32, f32, f32, f32); 5] = [
+        (-82.0, -9.0, 53.0, 22.0), (196.0, -124.0, 92.0, 129.0),
+        (-268.0, 2.0, 73.0, 111.0), (38.0, 96.0, 41.0, 60.0), (-14.0, -57.0, 65.0, 16.0),
+    ]
+    for (cx, cy, dx, dy) in patches {
+        let bales = [flight.V {}; 13]
+        let count: u64 = 0
+        for _ in 0..31 {
+            let p = flight.v(cx + seed.range(-0.5, 0.5) * dx, cy + seed.range(-0.5, 0.5) * dy, 0.0)
+            let .Some((at, q)) = bale_pose(p, mut seed) else { continue }
+            let clear = for i in 0..count {
+                if bales[i].sub(at).norm2() <= 15.0 { break false }
+            } else { true }
+            if !clear { continue }
+            let color = LeafSeed { state: at.x.to_bits().rotate_left(11) ^ at.y.to_bits() }
+            let paint = tint(STRAW, color.range(0.935, 1.045))
+            let center = at.add(flight.Z.scale(0.675))
+            s.variant(BALE_ID.to_u64(), center, flight.v(1.45, 1.45, 1.31), q, .Some(paint))?
+            bales[count] = at
+            count += 1
+            if count == bales.len() { break }
+        }
+    }
+}
+
+/// Sink the edges of a wind-blown card into the same bank as the root.
+priv fn field_base(foot: flight.V, spread: f32) -> flight.V {
+    let low = foot.z
+    for dir in [flight.X, flight.Y, flight.X.neg(), flight.Y.neg()] {
+        let q = foot.add(dir.scale(spread))
+        low = low.min(farm_earth(q.x, q.y).z)
+    }
+    flight.v(foot.x, foot.y, low)
+}
+
+/// The tall strip follows the broken line of each stone wall. Hawthorn
+/// colonies leave bare gaps where grazing animals reach through.
+priv fn thicket(mut s: Scene, a: flight.V, b: flight.V) {
+    let seed = LeafSeed { state: a.x.to_bits() ^ b.y.to_bits().rotate_left(11) }
+    let tangent = b.sub(a).unit()
+    let side = farm_perp(tangent)
+    let d: f32 = 0.59
+    let phase = seed.range(0.0, std.f32.TAU)
+    let bank: f32 = if phase < 2.7 { -1.0 } else { 1.0 }
+    let outward = side.scale(bank)
+    let lean = arc(flight.Z, outward.scale(0.236).add(flight.Z).unit())
+    while d < a.sub(b).length() - 0.7 {
+        let age = workers.survey_sin(phase + d * 0.371) + 0.57 * workers.survey_cos(phase + d * 0.693)
+        let p = field_boundary(a, b, d).add(outward.scale(seed.range(0.39, 0.83)))
+        d += seed.range(0.397, 1.107)
+        if dirt(p.x, p.y) > 0.29 { continue }
+        let foot = farm_earth(p.x, p.y)
+        let width = seed.range(0.42, 0.872)
+        let h = seed.range(0.37, 0.632) + 0.104 * age
+        let straw = tint([0.603, 0.539, 0.223, 27.0], seed.range(0.817, 1.112))
+        let base = field_base(foot, width * 0.38)
+        s.tuft(base.add(lean.rotate_fused(flight.Z).scale(h * 0.5)), flight.v(width, width, h), lean, straw)
+        if age < 0.536 { continue }
+
+        let hue: [f32; 4] = if age > 0.957 { [0.483, 0.422, 0.127, 22.0] } else { [0.298, 0.386, 0.138, 22.0] }
+        let height = (0.257 + 0.81 * age) * seed.range(0.831, 1.045)
+        let salt = seed.range(0.748, 1.183)
+        let crown = foot.add(flight.Z.scale(height * 0.211))
+        s.foliage(.Shrub, crown, flight.v(1.38, 1.67, 1.0).scale(height), tint(hue, salt))
+        if age > 0.97 {
+            let at = p.add(side.scale(seed.range(-0.257, 0.428))).add(tangent.scale(seed.range(-0.42, 0.238)))
+            let root = farm_earth(at.x, at.y)
+            let limb = root.add(outward.scale(0.284).add(flight.Z.scale(height * seed.range(0.517, 0.807))))
+            offshoot(mut s, root.sub(flight.Z.scale(0.047)), limb, 0.039, BARK)
+            s.foliage(.Shrub, limb, flight.v(0.987, 0.811, 0.757).scale(height), tint(hue, salt * 1.093))
+        }
+    }
+}
+
+/// Work across narrow strips so nearby blades of standing oats share a culling bound.
+priv fn standing_oats(mut s: Scene) {
+    let seed = LeafSeed { state: 0x513a1 }
+    let fields: [(f32, f32, u64, u64); 6] = [
+        (51.0, 6.0, 38, 34), (128.0, 2.0, 47, 46), (-61.0, 136.0, 58, 31),
+        (-118.0, 132.0, 47, 38), (-135.0, 6.0, 82, 31), (102.0, -88.0, 33, 108),
+    ]
+    for (x, y, nx, ny) in fields {
+        for row in 0..ny {
+            for col in 0..nx {
+                let px = x + col.to_f32() * 0.886 + seed.range(-0.233, 0.217)
+                let py = y + row.to_f32() * 0.731 + seed.range(-0.279, 0.314)
+                let .Some(p) = holding(px, py, stream(py)) else { continue }
+                if p.crop != .Oats || p.margin < 5.3 || p.across < 29.0 { continue }
+                if wood_edge(px, py) > -4.0 || dirt(px, py) > 0.228 { continue }
+                if 1.0 - smooth01((oat_track(p.across) - 0.19) / 0.47) > 0.16 { continue }
+                let edge = smooth01((p.margin - 5.2) * 0.587)
+                let patch = workers.survey_cos(px * 0.282 + py * 0.156)
+                let h = seed.range(0.58, 0.89) * edge + 0.148 * patch + 0.134
+                if h < 0.284 { continue }
+                let root = field_base(farm_earth(px, py), 0.45).sub(flight.Z.scale(0.042))
+                let lean = turn_y(0.194 + 0.151 * patch)
+                let warm = tint([0.613, 0.511, 0.263, 27.0], seed.range(0.711, 1.053))
+                s.tuft(root.add(lean.rotate_fused(flight.Z).scale(h * 0.5)), flight.v(1.122, 1.064, h), lean, warm)
+            }
+        }
+    }
+}

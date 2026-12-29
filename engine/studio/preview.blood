@@ -1,0 +1,263 @@
+namespace studio
+
+@derive(Copy, Eq)
+pub enum Workspace { Model, Material, World, Lighting }
+
+pub const WORKSPACES: [Workspace; 4] = [.Model, .Material, .World, .Lighting]
+
+pub fn Workspace.name(w: Workspace) -> str {
+    match w { .Model => "model", .Material => "material", .World => "world", .Lighting => "lighting" }
+}
+
+@derive(Copy, Eq)
+pub enum Bake { Quick, Final }
+
+pub fn Bake.name(q: Bake) -> str { if q == .Quick { "quick" } else { "final" } }
+
+pub const MAX_RPM: f32 = 360.0
+pub const DEBUG: [str; 9] = ["Shaded", "Albedo", "Normals", "Roughness", "Indirect", "Sun", "Probes", "Collision", "LOD"]
+pub const TONES: [str; 4] = ["Neutral", "AgX", "Tony", "Film"]
+pub const REFLECTIONS: [str; 3] = ["Off", "Single", "Local"]
+pub fn stock_mm(drone: flight.Drone) -> f32 { (drone.profile().radius * 2000.0).round() }
+
+@derive(Copy)
+pub struct Bookmark {
+    pub place: world.Place
+    pub camera: Camera
+    pub workspace: Workspace
+    pub subject: Subject
+}
+
+pub struct Draft {
+    pub place: world.Place
+    pub settings: render.Options
+    pub probe: u64 = 0
+    pub placement: Placement = Placement {}
+    pub history: History = History {}
+    pub camera: Camera
+    pub launch: u64 = 0
+    pub anchor: flight.V
+    pub time: f32 = 0.0
+    pub splash: Option<Drop> = .None
+}
+
+/// Flight launches 12 cm above the pad. Studio objects and routes are
+/// specified relative to the pad itself.
+pub fn pad(at: flight.V) -> flight.V { at.sub(flight.Z.scale(0.12)) }
+
+pub fn Draft.new(place: world.Place) -> Draft {
+    let settings = render.Options.at(place)
+    settings.probes = place.probes()
+    Draft { place, settings, anchor: pad(place.launch(0)), camera: Camera.overview(place, .ThreeQuarter) }
+}
+
+priv struct Variant {
+    priv settings: render.Options
+    priv placement: Placement
+    priv history: History
+    priv drone: flight.Drone
+    priv diameter: f32
+    priv backdrop: bool
+}
+
+/// Edits affect one location. Camera slots and the aircraft follow the user
+/// between locations, while placement history and lighting stay with each draft.
+pub struct Preview {
+    pub active: Draft
+    pub runtime: Runtime = Runtime {}
+    pub drafts: [Option<Draft>; 5] = [.None, .None, .None, .None, .None]
+    pub playing: bool = false
+    pub workspace: Workspace = .Model
+    pub sample: Subject = .Swatch
+    pub editing_probes: bool = false
+    pub palette_open: bool = false
+    pub palette_page: u64 = 0
+    pub gallery_page: u64 = 0
+    pub camera: Camera
+    priv model: Camera
+    priv swatch: Camera
+    pub saved: [Option<Bookmark>; 2] = [.None; 2]
+    priv reference: Option<Variant> = .None
+    pub showing_a: bool = false
+    pub backdrop: bool = false
+    pub drone: flight.Drone = .Freestyle
+    pub rpm: f32 = 0.0
+    pub diameter: f32
+    pub phase: f32 = 0.0
+    pub profile: bool = false
+    pub bake: Option<Bake> = .None
+}
+
+pub fn Preview.new() -> Preview {
+    let camera = Camera.at(.ThreeQuarter)
+    Preview { active: Draft.new(.Blueprint), camera, model: camera, swatch: camera, diameter: stock_mm(.Freestyle) }
+}
+
+pub fn Preview.select_drone(mut p: Preview, d: flight.Drone) {
+    if p.drone == d { return }
+    p.drone = d
+    p.diameter = stock_mm(d)
+    p.camera.focus = flight.V {}
+}
+
+pub fn Preview.subject(p: Preview) -> Subject {
+    match p.workspace { .Model => .Model, .Material => p.sample, .World | .Lighting => .World }
+}
+
+pub fn Preview.switch(mut p: Preview, workspace: Workspace, sample: Subject) {
+    match p.subject() {
+        .Model => p.model = p.camera,
+        .Swatch => p.swatch = p.camera,
+        .World => p.active.camera = p.camera,
+    }
+    p.workspace = workspace
+    p.sample = sample
+    p.palette_open = false
+    p.camera = match p.subject() { .Model => p.model, .Swatch => p.swatch, .World => p.active.camera }
+    if p.subject() != .World { p.playing = false }
+    if workspace == .Material && p.active.settings.roughness < 0.0 {
+        let id = p.active.settings.material
+        p.active.settings.select_material(id)
+    }
+}
+
+pub fn Preview.enter(mut p: Preview, workspace: Workspace) {
+    let sample = p.sample
+    p.switch(workspace, sample)
+}
+
+pub fn Preview.world_view(mut p: Preview) {
+    if p.subject() != .World { p.enter(.World) }
+}
+
+pub fn Preview.authored(mut p: Preview) {
+    p.active.settings.roughness = -1.0
+    p.active.settings.material = 0
+    p.active.settings.tint = flight.V.splat(1.0)
+    p.active.settings.metallic = 0.0
+}
+
+pub fn Preview.gpu(p: Preview) -> render.Options {
+    let s = p.active.settings
+    s.mode = match p.subject() { .Model => 0, .Swatch => 1, .World => 2 }
+    s.studio = true
+    s.cache = p.runtime.cache
+    s.occlusion = p.runtime.occlusion
+    s.distance = p.runtime.distance
+    s.stove = p.runtime.smoke && p.active.place == .Skaret
+    s.diameter_scale = p.diameter / stock_mm(p.drone)
+    s
+}
+
+pub fn Preview.preset(mut p: Preview, angle: Angle) {
+    p.playing = false
+    p.camera = if p.subject() == .World { Camera.overview(p.active.place, angle) } else { Camera.at(angle) }
+}
+
+pub fn Preview.view(p: Preview, aspect: f32) -> render.View {
+    let subject = p.subject()
+    let body = flight.v(0.0, 0.0, 1.45)
+    if subject == .Model && p.backdrop { body = body.add(p.active.anchor) }
+    render.View {
+        lens: p.camera.lens(aspect, subject, p.drone, body), drone: p.drone, body
+        phase: [p.phase; 4], seconds: p.active.time, aircraft: subject == .Model
+        showcase: subject == .Model && !p.backdrop
+        splash: if subject == .World { p.active.impact() } else { .None }
+    }
+}
+
+pub fn Preview.focus_block(mut p: Preview) fails { Error } {
+    let i = p.active.placement.selected
+    if i >= p.active.placement.count { fail Error { message: "Select an object first" } }
+    let obj = p.active.placement.objects[i]
+    p.world_view()
+    p.preset(.ThreeQuarter)
+    p.camera.focus = obj.center.sub(CENTER)
+    p.camera.zoom = (24.0 / obj.size.x.max(obj.size.y).max(obj.size.z)).clamp(0.52, 5.0)
+}
+
+pub fn Preview.reset(mut p: Preview) {
+    let day = p.active.settings.day
+    let runtime = p.runtime
+    p = Preview.new()
+    p.runtime = runtime
+    if day.azimuth != p.active.settings.day.azimuth || day.elevation != p.active.settings.day.elevation {
+        p.bake = .Some(.Quick)
+    }
+}
+
+pub fn Preview.snapshot(p: Preview) -> Draft {
+    let draft = p.active.clone()
+    if p.subject() == .World { draft.camera = p.camera }
+    move draft
+}
+
+pub fn Preview.set_world(mut p: Preview, place: world.Place) {
+    if p.active.place == place { return }
+    if p.subject() == .World { p.active.camera = p.camera }
+    let next = std.mem.take(mut p.drafts[place.id()]) ?? Draft.new(place)
+    let previous = std.mem.replace(mut p.active, move next)
+    let slot = previous.place.id()
+    p.drafts[slot] = .Some(move previous)
+    p.gallery_page = 0
+    if p.subject() == .World { p.camera = p.active.camera }
+    p.playing = false
+    p.reference = .None
+    p.showing_a = false
+    p.bake = .Some(.Quick)
+}
+
+pub fn Preview.next_world(mut p: Preview) {
+    let next = (p.active.place.id() + 1) % world.PLACES.len()
+    p.set_world(world.PLACES[next])
+}
+
+pub fn Preview.has_reference(p: Preview) -> bool { p.reference.is_some() }
+
+pub fn Preview.pin(mut p: Preview) {
+    p.reference = .Some(Variant {
+        settings: p.active.settings, placement: p.active.placement.clone(), history: p.active.history.clone()
+        drone: p.drone, diameter: p.diameter, backdrop: p.backdrop
+    })
+    p.showing_a = false
+}
+
+/// A/B comparisons use the same camera pose, simulation time and rotor phase.
+pub fn Preview.compare(mut p: Preview) {
+    let .Some(other) = std.mem.take(mut p.reference) else { p.pin(); return }
+    let day = p.active.settings.day
+    if day.azimuth != other.settings.day.azimuth || day.elevation != other.settings.day.elevation {
+        p.bake = .Some(.Quick)
+    }
+    std.mem.swap(mut p.active.settings, mut other.settings)
+    std.mem.swap(mut p.active.placement, mut other.placement)
+    std.mem.swap(mut p.active.history, mut other.history)
+    std.mem.swap(mut p.drone, mut other.drone)
+    std.mem.swap(mut p.diameter, mut other.diameter)
+    std.mem.swap(mut p.backdrop, mut other.backdrop)
+    p.reference = .Some(move other)
+    p.showing_a = !p.showing_a
+}
+
+pub fn Preview.bookmark(mut p: Preview, slot: u64, save: bool) fails { Error } {
+    if slot >= p.saved.len() { fail Error { message: "Expected camera slot a or b" } }
+    p.playing = false
+    if save {
+        p.saved[slot] = .Some(Bookmark {
+            place: p.active.place, camera: p.camera, workspace: p.workspace, subject: p.subject()
+        })
+        return
+    }
+    let .Some(saved) = p.saved[slot] else { fail Error { message: "Save this camera first" } }
+    p.set_world(saved.place)
+    if saved.subject != p.subject() || saved.workspace != p.workspace {
+        let subject = if saved.workspace == .Material { saved.subject } else { p.sample }
+        p.switch(saved.workspace, subject)
+    }
+    p.camera = saved.camera
+}
+
+pub fn Preview.camera_for(p: Preview, subject: Subject) -> Camera {
+    if subject == p.subject() { return p.camera }
+    match subject { .Model => p.model, .Swatch => p.swatch, .World => p.active.camera }
+}

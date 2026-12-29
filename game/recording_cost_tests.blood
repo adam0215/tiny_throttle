@@ -1,0 +1,173 @@
+namespace tiny_throttle
+
+// BLOOD_NO_VERDICT_CACHE=1 blood test --release --tag profile --show-output game/recording_cost_tests.blood
+// TT_TRACE may name a seven-second TT_RECORD benchmark. Without it the
+// source is generated in a private temporary directory. Neither test opens a device.
+priv const SOAK_RATE: u64 = 70
+priv const SOAK_LAP: u64 = 7 * SOAK_RATE
+priv const SOAK_FRAMES: u64 = 3600 * SOAK_RATE
+priv const SOAK_END: u64 = 3600000000
+
+priv struct SampledPose { context: workers.Context, row: Vec<i32> }
+
+priv fn synthetic_lap(folder: str) needs { std.sys.Fs } fails { workers.Invalid } {
+    let log = workers.Track.open(folder)?
+    defer { let _ = try workers.Track.close(move log) }
+    let s = Session.new(Settings.defaults())
+    s.menu = .None
+    let row = Vec.with_capacity<i32>(workers.FLIGHT_CHANNELS)
+    let spin = SpinClock {}
+    for i in 0..SOAK_LAP {
+        let us = i * 1000000 / SOAK_RATE
+        let t = i.to_f32() / SOAK_RATE.to_f32()
+        let speed = 6.28318530718f32 / 7.0
+        let angle = speed * t
+        let (sin, cos) = angle.sin_cos()
+        let position = flight.v(5.0 * sin, -5.0 * cos, 3.0 + 0.3 * sin)
+        let orientation = flight.Q.axis(flight.Z, angle)
+        s.quad.body.position = position
+        s.quad.body.velocity = flight.v(5.0 * cos, 5.0 * sin, 0.3 * cos).scale(speed)
+        s.quad.body.orientation = orientation
+        s.sticks = [0.42 + 0.05 * cos, 0.0, 0.0, 0.15]
+        let rpm = 12000.0 + 400.0 * cos
+        let view = render.View {
+            lens: world.Lens.mounted(position, orientation, 1.8, 16.0 / 9.0)
+            body: position, orientation, fpv: true, seconds: t
+            rpm: [rpm + 43.0, rpm - 49.0, rpm + 29.0, rpm - 37.0]
+        }
+        spin.advance(mut view)
+        let note = s.note(us, 2560, 1440, .Flight(view))
+        let state = note.pack(mut row)
+        log.append(us, move state, row)?
+    }
+    log.end(7000000, 0, false)?
+}
+
+priv fn save_hour(path: str, lap: [SampledPose], queue: std.sync.Channel<u64>)
+    needs { std.sys.Fs } fails { workers.Invalid } {
+    defer queue.close()
+    let track = workers.Track.open(path)?
+    let result = try {
+        while (try queue.recv()) is .Ok(i) {
+            let frame = lap[i % SOAK_LAP]
+            track.append(i * 1000000 / SOAK_RATE, frame.context.clone(), frame.row)?
+        }
+        track.end(SOAK_END, 0, false)?
+    }
+    let close = try workers.Track.close(move track)
+    if result is .Err(reason) { fail reason }
+    if close is .Err(reason) { fail reason }
+}
+
+@tag("profile")
+@timeout(ms: 180000)
+test "hour_of_flight" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let root = std.r#test.TempDir.with_prefix("tt-motion-hour")?
+        defer std.r#test.TempDir.close_quiet(move root)
+        let path = root.join("output")?
+        let source = if std.sys.Env.var("TT_TRACE") is .Some(trace) {
+            trace.clone()
+        } else {
+            let folder = root.join("source")?
+            synthetic_lap(folder)?
+            move folder
+        }
+        let lap = Vec.with_capacity<SampledPose>(SOAK_LAP)
+        for i in 0..SOAK_LAP {
+            let (context, row) = workers.read_at(source, i * 1000000 / SOAK_RATE)?
+            lap.push(SampledPose { context: move context, row: move row })
+        }
+        // Only this test's producer waits for space. The live host never blocks on a save.
+        let queue = std.sync.Channel.new<u64>(256)
+        defer std.sync.Channel.release(move queue)
+        let start = std.sys.Clock.now()
+        scope {
+            let writer = fork { try save_hour(path, lap, queue) }
+            for i in 0..SOAK_FRAMES {
+                if queue.send(i) is .Err(_) { break }
+            }
+            queue.close()
+            let result = std.tasks.Task.join_ok(move writer)
+            result?
+        }
+        let elapsed = std.sys.Clock.now() - start
+        let log = workers.Index.timeline(path)?
+        defer workers.Index.close(move log)
+        let count = 0u64
+        let closed = false
+        while log.event()? is .Some(event) {
+            match event {
+                .Motion(block) => {
+                    assert block.frames > 0 && block.frames <= 256
+                    count += block.frames
+                }
+                .End(end) => {
+                    assert end.end_us == SOAK_END && end.dropped_frames == 0 && !end.voice_error
+                    closed = true
+                }
+            }
+        }
+        assert closed && count == SOAK_FRAMES
+        let index = std.sys.Fs.stat("$path/timeline.jsonl")?.len
+        let bytes = std.sys.Fs.stat("$path/motion.gz")?.len
+        let seek = std.sys.Clock.now()
+        let (context, us, row) = workers.read_frame(path, SOAK_END)?
+        let latency = std.sys.Clock.now() - seek
+        let last = lap[(count - 1) % SOAK_LAP]
+        assert us == (count - 1) * 1000000 / SOAK_RATE && context == last.context && row == last.row
+        std.sys.Stdio.eprintln("$count frames in ${elapsed / 1000000} ms, $bytes bytes + $index index bytes, seek ${latency / 1000} µs")
+    }
+}
+
+@tag("profile")
+@timeout(ms: 180000)
+test "hour_of_silence" {
+    provide { std.sys.Host, mac.Opus, std.tasks.PoolTasks } {
+        let root = std.r#test.TempDir.with_prefix("tt-opus-hour")?
+        defer std.r#test.TempDir.close_quiet(move root)
+        let folder = root.join("silent")?
+        std.sys.Fs.make_dir_all(folder)?
+        let total = 3600u64 * 48000
+        let queue = std.sync.Channel.new<MicBlock>(256)
+        defer std.sync.Channel.release(move queue)
+        scope {
+            let writer = fork { try write_voice(queue, folder) }
+            let written = 0u64
+            while written < total {
+                let us = written * 1000000 / HZ
+                let block = MicBlock { us }
+                let count = std.num.min(total - written, block.mono.len())
+                block.count = count
+                if queue.send(move block) is .Err(_) { break }
+                written += count
+            }
+            queue.close()
+            let result = std.tasks.Task.join_ok(move writer)
+            if result is .Err(e) {
+                std.sys.Stdio.eprintln("After $written samples · ${e.message}")
+                fail e
+            }
+            assert written == total
+        }
+        let log = std.sys.Fs.read_text("$folder/voice.jsonl")?
+        let samples = 0u64
+        let bytes = log.len()
+        let takes = 0u64
+        for line in log.lines() {
+            let entry = std.json.decode<Segment>(line)?
+            assert entry.missing == 0 && entry.hz == 48000 && entry.samples == 120 * 48000
+            assert entry.us == samples * 1000000 / 48000 && entry.file == "voice-${entry.us}.opus"
+            let data = std.sys.Fs.read("$folder/${entry.file}")?
+            let .Some(end) = std.bytes.rfind(data, "OggS") else { assert false; return }
+            assert end > 90 && data[end + 5] == 4
+            let delay = std.bytes.load_u16_le(data, 38).to_u64()
+            assert std.bytes.load_u64_le(data, end + 6) == entry.samples + delay
+            samples += entry.samples
+            bytes += data.len()
+            takes += 1
+        }
+        assert samples == total && takes == 30
+        std.sys.Stdio.eprintln("$samples silent samples in $takes synchronized Opus takes, $bytes bytes")
+    }
+}

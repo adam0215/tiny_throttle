@@ -1,0 +1,98 @@
+namespace surfaces
+
+// The two solid noise fields share the lattice. Each plane advances by
+// (37,17), including where world coordinates change sign.
+priv fn lattice(x: u64, y: u64) -> u8 {
+    let a = ((x + 128) % SIDE).to_f32() - 128.0
+    let b = ((y + 128) % SIDE).to_f32() - 128.0
+    let v = flight.v(a * 0.1031, b * 0.103, a * 0.0973)
+    v = v.sub(flight.v(v.x.floor(), v.y.floor(), v.z.floor()))
+    let offset = v.dot(flight.v(v.y, v.z, v.x).add(flight.V.splat(33.33)))
+    v = v.add(flight.V.splat(offset))
+    let value = (v.x + v.y) * v.z
+    unorm(value - value.floor())
+}
+
+priv fn planes(x: u64, y: u64) -> [u8; 4] {
+    [lattice(x, y), lattice(x + 37, y + 17), lattice(x + 91, y + 67), lattice(x + 128, y + 84)]
+}
+
+priv fn line(d: f32, radius: f32) -> f32 { (radius + 0.5 - d.abs()).clamp(0.0, 1.0) }
+
+priv fn band(x: f32, width: f32) -> f32 { x.rem_euclid(width) - width * 0.5 }
+
+// Heights in texels, perceptual roughness and albedo multiplier.
+priv fn profile(strip: u64, p: flight.V) -> flight.V {
+    let y = p.y.abs()
+    match strip {
+        0 => {
+            // Folded sheet with a countersink and hex drive.
+            let d = point(band(p.x, 128.0), p.y).abs()
+            let r = d.length()
+            let socket = d.x.max(d.dot(point(0.5, 0.866)))
+            let head = line(r, 7.0)
+            let cut = line(r - 8.0, 1.15) + line(socket, 2.85)
+            let lip = line(y - 21.0, 1.2)
+            let groove = line(y - 17.5, 0.95)
+            flight.v(0.48 * head + 0.85 * lip - 0.78 * cut - 0.56 * groove,
+                     0.5 - 0.16 * head + 0.28 * cut + 0.15 * groove,
+                     1.0 - 0.74 * cut - 0.37 * groove - 0.08 * head)
+        }
+        1 => {
+            // Stamped louvers.
+            let x = band(p.x, 32.0) + p.y * 0.16
+            let d = point(x, (y - 12.0).max(0.0)).length()
+            let opening = line(d, 4.0)
+            let rim = line(d - 6.0, 1.85)
+            let lift = ((x + 8.0) / 16.0).clamp(0.0, 1.0)
+            flight.v(rim * lift - 0.91 * opening,
+                     0.5 + 0.26 * opening - 0.17 * rim,
+                     1.0 - 0.82 * opening - rim * (0.25 - 0.2 * lift))
+        }
+        2 => {
+            // Interlocking covers, recessed latch.
+            let x = band(p.x, 256.0).abs()
+            let seam = line(x - 116.0, 1.0)
+            let recess = line(y - 24.0, 1.0)
+            let d = point(((x - 90.0).abs() - 6.0).max(0.0), y).length()
+            let slot = line(d, 4.0)
+            let bevel = line(d - 5.0, 1.0)
+            let bar = line(x - 90.0, 1.5) * line(y, 3.0)
+            flight.v(0.62 * bevel + bar - 0.96 * slot - 0.75 * seam - 0.5 * recess,
+                     0.5 + 0.19 * (slot + seam) - 0.11 * bevel - 0.16 * bar,
+                     1.0 - 0.49 * seam - 0.37 * recess - 0.78 * slot + 0.55 * bar)
+        }
+        _ => {
+            // Rubber gasket between welded rails.
+            let gasket = line(y, 5.0)
+            let rail = line(y - 12.0, 3.5)
+            let d = point(band(p.x, 8.0) * 0.65, y - 18.0).length()
+            let bead = (1.0 - d / 4.0).max(0.0)
+            flight.v(0.55 * rail + 1.33 * bead - 0.72 * gasket,
+                     0.5 + 0.25 * gasket - 0.18 * rail + 0.1 * bead,
+                     1.0 - 0.74 * gasket - 0.12 * rail - 0.21 * bead)
+        }
+    }
+}
+
+// Padding around the four strips keeps the first three mips independent.
+priv fn trim(x: u64, y: u64) -> flight.V {
+    let p = point(x.to_f32() + 0.5, (y % 64).to_f32() - 31.5)
+    let fade = ((27.0 - p.y.abs()) * 0.5).clamp(0.0, 1.0)
+    between(flight.v(0.0, 0.5, 1.0), profile(y / 64, p), fade)
+}
+
+test "the solid noise lattice is continuous across both packed planes" {
+    let data = Vec.filled<u8>(LAYER_BYTES, 0)
+    let sums = Vec.filled(PIXELS / 4, std.simd.u32x4.splat(0))
+    for i in 0..PIXELS {
+        let x = i % SIDE
+        let y = i / SIDE
+        let here = planes(x, y)
+        let next = planes((x + 37) % SIDE, (y + 17) % SIDE)
+        assert here[1] == next[0] && here[3] == next[2]
+        put(mut data, i, here)
+    }
+    filter(mut data, mut sums)
+    assert std.hash.crc32(data) == 0x96cbb403
+}

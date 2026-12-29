@@ -1,0 +1,236 @@
+namespace world
+
+test "mesh lazy outline only measures small profiles and shares their subpixel threshold" {
+    provide { std.sys.Host } {
+        let scene = Scene { place: .Koket }
+        let unit = flight.V.splat(1.0)
+        for id in [KOPP_ID, BRYGGARE_ID, BLANDARE_ID, PELARGON_ID, TUGBOAT_ID] {
+            let _ = scene.on_base(id.to_u64(), flight.V {}, unit, flight.Q {})?
+        }
+        let c = MeshCatalog.load(scene.surfaces, false)?
+        for i in 0..c.assets.len() { assert c.assets[i].outline.get().is_none() }
+        for s in scene.surfaces {
+            let asset: view MeshAsset = c.assets[c.slots[s.model.to_u64()]]
+            let width = longest_size(s.size)
+            let d = asset_range(asset, s.group, s.size, width)
+            if s.model == TUGBOAT_ID {
+                assert asset.outline.get().is_none()
+                continue
+            }
+            let .Some(error) = asset.outline.get() else {
+                fail workers.Invalid { message: "Expected measured silhouette" }
+            }
+            assert d >= 1.5 && d < 19.0 && 720.0 * error / d <= 0.751
+            let first = flight.V.from_array(asset.pack.parts[0].size)
+            assert asset_range(asset, 0, first, longest_size(first)) == d
+            let larger = asset_range(asset, s.group, s.size.scale(2.0), width * 2.0)
+            assert larger >= d && 1440.0 * error / larger <= 0.8
+        }
+    }
+}
+
+test "mesh harbour trim uses distant geometry without taking projected atlas tiles" {
+    provide { std.sys.Host } {
+        let scene = Scene { place: .Skaret }
+        for id in [KNAP_ID, TINA_ID, KRANS_ID] {
+            let _ = scene.on_base(id.to_u64(), flight.V {}, flight.V.splat(1.0), flight.Q {})?
+        }
+        let c = MeshCatalog.load(scene.surfaces, true)?
+        for id in [KNAP_ID, TINA_ID, KRANS_ID] {
+            let asset: view MeshAsset = c.assets[c.slots[id.to_u64()]]
+            assert asset.pack.proxies.is_empty()
+            let triangles: u64 = 0
+            for i in 0..asset.pack.parts.len() {
+                let .Some(v) = Profiles.third(.Imported(id, i.to_u16()), c) else {
+                    fail workers.Invalid { message: "Missing harbour profile" }
+                }
+                let (profile, _) = move v
+                triangles += profile.indices.len() / 3
+                for vertex in profile.vertices {
+                    assert vertex.bevel[2] == 0.0 && vertex.bevel[3] <= -2.0
+                }
+            }
+            assert triangles > 0 && triangles < 450
+        }
+    }
+}
+
+test "mesh hay layers retain their common spindle and exact baked shade at every level" {
+    provide { std.sys.Host } {
+        let bale = model_pack(BALE_ID)?
+        assert bale.proxies.len() == 1 && bale.parts.len() == 2
+        let distant = horizon(bale, BALE_ID.to_u64(), workers.asset("art/scans/distance.bin")?)?
+        let budget: u64 = 0
+        for i in 0..bale.parts.len() {
+            let part: view workers.Part = bale.parts[i]
+            assert part.paint[3] == 27.0
+            let .Some(far) = distant[i] else { fail workers.Invalid { message: "Missing bale profile" } }
+            budget += far.triangles.len()
+            for level in 0..3 {
+                let mesh: view workers.Mesh = if level == 0 { part.near } else if level == 1 { part.far } else { far }
+                let profile = material_profile(BALE_ID, bale.size, part, mesh, level == 0, level == 2)
+                let sign: f32 = if level == 0 { 1.0 } else { -1.0 }
+                assert profile.vertices.len() == mesh.vertices.len()
+                for j in 0..profile.vertices.len() {
+                    let source = mesh.vertices[j]
+                    let expected = [source.point[0], source.point[1], 13.0, sign * (2.0 + source.ambient)]
+                    assert profile.vertices[j].bevel == expected
+                }
+            }
+        }
+        assert budget <= 256
+    }
+}
+
+test "mesh linen hangs from the rope and rigid pegs stay fixed over every handoff" {
+    provide { std.sys.Host } {
+        let scene = Scene { place: .Skaret }
+        let _ = scene.on_base(TVATT_ID.to_u64(), flight.V {}, flight.V.splat(1.0), flight.Q {})?
+        let c = MeshCatalog.load(scene.surfaces, true)?
+        let asset: view MeshAsset = c.assets[0]
+        assert asset.pack.proxies.len() == 6
+        for i in 0..asset.pack.parts.len() {
+            let part: view workers.Part = asset.pack.parts[i]
+            let size = flight.V.from_array(part.size)
+            let range = asset_range(asset, i.to_u16(), size, longest_size(size))
+            let fabric = part.paint[3] == 24.0
+            for level in 0..3 {
+                let tolerance = if level == 0 { 0.001 } else if level == 1 { range / 720.0 } else { range * 1.95 / 720.0 }
+                let profile = if level == 0 {
+                    material_profile(TVATT_ID, asset.pack.size, part, part.near, true, false)
+                } else if level == 2 && asset.distant[i] is .Some(far) {
+                    material_profile(TVATT_ID, asset.pack.size, part, far, false, true)
+                } else {
+                    material_profile(TVATT_ID, asset.pack.size, part, part.far, false, false)
+                }
+                let pinned = false
+                let free = false
+                for v in profile.vertices {
+                    let x = v.bevel[0]
+                    let drop = v.bevel[1]
+                    let tag = v.bevel[2]
+                    if fabric {
+                        assert tag == 14.0 && x.abs() < 3.8 && drop >= 0.0 && drop < 1.73
+                        if drop < tolerance { pinned = true }
+                        if drop > 0.34 { free = true }
+                    } else { assert [x, drop, tag] == [0.0; 3] }
+                }
+                if fabric { assert pinned && free }
+            }
+        }
+    }
+}
+
+test "mesh flower tips bend from the rim without displacing their pots" {
+    provide { std.sys.Host } {
+        let models = [BASILIKA_ID, PELARGON_ID, SYREN_ID, BLOMSTERVAS_ID, CITRONER_ID, BRYGGARE_ID]
+        let rims: [f32; 6] = [0.118, 0.134, 0.185, 0.236, std.f32.INFINITY, std.f32.INFINITY]
+        for i in 0..models.len() {
+            let model = models[i]
+            let pack = model_pack(model)?
+            let rim = rims[i]
+            for near in [true, false] {
+                let largest: f32 = 0.0
+                let fixed: u64 = 0
+                for part in pack.parts {
+                    let profile = if near {
+                        material_profile(model, pack.size, part, part.near, true, false)
+                    } else {
+                        material_profile(model, pack.size, part, part.far, false, false)
+                    }
+                    for v in profile.vertices {
+                        let z = v.position.z * part.size[2] + part.center[2] + pack.size[2] * 0.5
+                        if z <= rim {
+                            assert v.bevel[0] == 0.0 && v.bevel[2] == 0.0
+                            fixed += 1
+                        } else if z > rim + 0.001 {
+                            assert v.bevel[2] == 12.0 && v.bevel[0] > 0.0
+                        }
+                        if v.bevel[2] == 12.0 { largest = largest.max(v.bevel[0]) }
+                    }
+                }
+                assert fixed > 0 && (largest > 0.01) == rim.is_finite()
+            }
+        }
+    }
+}
+
+test "mesh plate stacks rest on the ground and keep rotated support gaps open" {
+    provide { std.sys.Host } {
+        let scene = Scene { place: .Blueprint }
+        let base = flight.v(-8.0, 7.0, 2.0)
+        let rotation = flight.Q.axis(flight.Z, -0.74)
+        let size = scene.on_base(PLATES_ID.to_u64(), base, flight.V.splat(1.0), rotation)?
+        for fixture in scene.fixtures {
+            assert fixture.bounds.low.z >= base.z - 0.0001
+            assert fixture.bounds.high.z <= base.z + size.z + 0.0001
+        }
+        let course = flight.Course { parts: scene.fixtures.view_of() }
+        let checks: [(f32, bool); 3] = [(0.1, true), (0.3, false), (1.33, true)]
+        for check in checks {
+            let (height, clear) = check
+            let a = base.add(rotation.rotate(flight.v(0.0, -2.7, height)))
+            let b = base.add(rotation.rotate(flight.v(0.0, 2.7, height)))
+            assert (course.clearance(a, b, 0.02) == 1.0) == clear
+        }
+    }
+}
+
+test "mesh copies reuse tractor profiles and rotate each individual collider" {
+    provide { std.sys.Host } {
+        let scene = Scene { place: .Blueprint }
+        let id = TRACTOR_ID.to_u64()
+        let unit = flight.V.splat(1.0)
+        let _ = scene.on_base(id, flight.V {}, unit, flight.Q {})?
+        let _ = scene.on_base(id, flight.X.scale(10.0), unit, flight.Q.axis(flight.Z, std.f32.PI * 0.5))?
+        assert scene.placements.len() == 1
+        assert scene.fixtures.len() == 2 * scene.placements[0].proxies.len()
+        let g = scene.geometry(Site { place: .Blueprint })?
+        assert g.plan.batches.len() == scene.placements[0].parts.len()
+        for batch in g.plan.batches { assert batch.count == 2 }
+        let course = flight.Course { parts: scene.fixtures.view_of() }
+        let side = course.clearance(flight.v(-4.0, -0.8, 2.1), flight.v(0.0, -0.8, 2.1), 0.0)
+        let back = course.clearance(flight.v(14.0, 0.0, 2.1), flight.v(10.0, 0.0, 2.1), 0.0)
+        assert side >= 0.79 && side < 0.86 && back >= 0.56 && back < 0.63
+        assert course.clearance(flight.v(-4.0, 0.0, 0.15), flight.v(4.0, 0.0, 0.15), 0.0) == 1.0
+    }
+}
+
+test "mesh failed placement rolls back both lists even at the last contact" {
+    provide { std.sys.Host } {
+        let scene = Scene { place: .Blueprint }
+        let id = TRACTOR_ID.to_u64()
+        let scale = flight.V.splat(1.0)
+        let _ = scene.on_base(id, flight.V {}, scale, flight.Q {})?
+        let surfaces = scene.surfaces.len()
+        let count = scene.fixtures.len()
+        assert count >= 2 && surfaces > 0
+        scene.placements[0].proxies[count - 1].size[2] = 0.0
+        assert (try scene.on_base(id, flight.X.scale(4.0), scale, flight.Q {})).is_err()
+        assert scene.surfaces.len() == surfaces && scene.fixtures.len() == count
+    }
+}
+
+test "mesh farm tractor windscreen keeps a closed cab from both sides" {
+    provide { std.sys.Host } {
+        let pack = model_pack(TRACTOR_ID)?
+        let glass = false
+        for part in pack.parts {
+            if part.paint[3] == 29.0 {
+                assert part.near.triangles.len() >= 8 && !part.far.triangles.is_empty()
+                glass = true
+            }
+        }
+        assert glass
+        let scene = Place.Appelbacken.scene()?
+        let site = scene.site()?
+        site.with_course { course =>
+            let roof = course.clearance(flight.v(7.0, -16.5, 29.0), flight.v(7.0, -16.5, 24.0), 0.0)
+            assert roof >= 0.41 && roof < 0.49
+            for sign in [-1.0f32, 1.0f32] {
+                let t = course.clearance(flight.v(7.3 + sign * 2.4, -16.8, 26.1), flight.v(7.3, -16.8, 26.1), 0.02)
+                assert t >= 0.60 && t < 0.72
+            }
+        }
+    }
+}

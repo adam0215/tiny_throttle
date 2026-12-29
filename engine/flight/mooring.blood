@@ -1,0 +1,115 @@
+namespace flight
+
+pub const MAX_HEAVE: f32 = 0.046
+
+@derive(Copy)
+pub struct Mooring {
+    pub pivot: V
+    pub along: V
+    pub across: V
+    pub lag: f32 = 0.0
+    pub max_slope: f32 = 0.05
+    pub time: f32 = 0.0
+    pub plane: V = V {}
+    pub velocity: V = V {}
+}
+
+pub fn Mooring.valid(m: Mooring) -> bool {
+    let a = m.along.length()
+    let b = m.across.length()
+    m.pivot.finite() && m.along.z == 0.0 && m.across.z == 0.0
+        && a >= 0.01 && a <= 100.0 && b >= 0.01 && b <= 100.0
+        && m.along.unit().dot(m.across.unit()).abs() < 0.001
+        && m.lag >= 0.0 && m.lag <= 2.0 && m.max_slope >= 0.0 && m.max_slope <= 0.25
+}
+
+/// Keep the last complete short-wave response if a solver sample is invalid.
+pub fn Mooring.responding(m: Mooring, time: f32, plane: V, velocity: V) -> Mooring {
+    if !time.is_finite() || !plane.finite() || !velocity.finite() { return m }
+    Mooring { time, plane, velocity, ..m }
+}
+
+/// The furthest corner moves by heave plus the arc swept by its lever arm.
+pub fn Mooring.excursion(m: Mooring, arm: f32) -> f32 {
+    MAX_RISE + MAX_HEAVE + arm * m.max_slope
+}
+
+pub fn Mooring.attach(m: Mooring, f: Fixture, index: u64) -> Fixture {
+    let arm = f.origin.sub(m.pivot).length() + f.half.length()
+    let pad = V.splat(m.excursion(arm))
+    let bounds = Obstacle { low: f.bounds.low.sub(pad), high: f.bounds.high.add(pad) }
+    Fixture { bounds, mooring: .Some(index), ..f }
+}
+
+@derive(Copy)
+pub struct Pose {
+    pub rotation: Q = Q {}
+    pub offset: V = V {}
+}
+
+pub fn Pose.apply(p: Pose, part: Fixture) -> Fixture {
+    Fixture {
+        origin: p.rotation.rotate(part.origin).add(p.offset)
+        inverse: part.inverse.mul(p.rotation.inverse())
+        ..part
+    }
+}
+
+/// Fit a plane to the six waterline samples below the hull, weighting the middle twice.
+pub fn Mooring.fit(m: Mooring, displacement: (V, f32) -> f32) -> (V, V) {
+    let levels: [V; 3] = [V {}; 3]
+    for i in 0..3 {
+        let at = m.pivot.add(m.along.scale(i.to_f32() - 1.0))
+        let port = displacement(at.sub(m.across), m.lag)
+        let starboard = displacement(at.add(m.across), m.lag)
+        levels[i] = v(port, starboard, 0.0)
+    }
+    let sides = levels[0].add(levels[1].scale(2.0)).add(levels[2])
+    let heave = (sides.x + sides.y) * 0.125
+    let change = levels[2].sub(levels[0])
+    let pitch = (change.x + change.y) * 0.25
+    let roll = (sides.y - sides.x) * 0.125
+    let gradient = m.along.scale(pitch / m.along.norm2()).add(m.across.scale(roll / m.across.norm2()))
+    (m.pivot.add(Z.scale(heave)), gradient.limited(m.max_slope))
+}
+
+pub fn Mooring.correct(m: Mooring, base: (V, V), time: f32) -> (V, V) {
+    let (point, tilt) = base
+    let dt = time - m.time
+    if dt >= -0.003 && dt <= RIPPLE_PERIOD + 0.003 {
+        let motion = m.plane.add(m.velocity.scale(dt))
+        point.z += motion.z.clamp(-MAX_HEAVE, MAX_HEAVE)
+        tilt = tilt.add(v(motion.x, motion.y, 0.0)).limited(m.max_slope)
+    }
+    (point, tilt)
+}
+
+/// Hull stations sample the underlying sea. The short-wave response is
+/// measured on the wet perimeter and must only enter the fit once.
+pub fn Mooring.surface(m: Mooring, sea: Water, time: f32) -> (V, V) {
+    let background = Water { wake: Patch {}, ripples: [], ..sea }
+    let base = m.fit() { point, lag =>
+        background.height_depth(point, time - lag).0 - sea.level
+    }
+    m.correct(base, time)
+}
+
+pub fn Mooring.frame(m: Mooring, sea: Water, time: f32) -> (V, Q) {
+    let (pivot, tilt) = m.surface(sea, time)
+    let n = v(-tilt.x, -tilt.y, 1.0).unit()
+    let q = Q { xyz: v(-n.y, n.x, 0.0), w: 1.0 + n.z }.normalized()
+    (pivot, q)
+}
+
+pub fn Mooring.pose(m: Mooring, sea: Water, time: f32) -> Pose {
+    let (at, rotation) = m.frame(sea, time)
+    Pose { rotation, offset: at.sub(rotation.rotate(m.pivot)) }
+}
+
+pub fn Mooring.carrier(m: Mooring, sea: Water, time: f32, point: V) -> V {
+    let (now, a) = m.frame(sea, time)
+    let (next, b) = m.frame(sea, time + DT)
+    let arm = point.sub(now)
+    let turn = b.mul(a.inverse()).rotate(arm)
+    next.sub(now).add(turn.sub(arm)).div(DT)
+}

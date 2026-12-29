@@ -1,0 +1,56 @@
+namespace workers
+
+/// All object counts on disk are little-endian u32. Widen them before byte arithmetic.
+pub fn take(mut r: std.bytes.Reader, bytes: u64) -> [u8] fails { Invalid } {
+    let .Some(s) = r.take(bytes) else { fail Invalid { message: "Truncated data at byte ${r.pos()}" } }
+    s
+}
+
+pub fn word(mut r: std.bytes.Reader) -> u64 fails { Invalid } {
+    let .Some(n) = r.u32_le() else { fail Invalid { message: "Missing length at byte ${r.pos()}" } }
+    n.to_u64()
+}
+
+pub fn records(mut r: std.bytes.Reader, stride: u64, limit: u64) -> [u8] fails { Invalid } {
+    let n = word(mut r)?
+    if stride == 0 || n > limit || n > r.remaining() / stride {
+        fail Invalid { message: "Invalid record count $n at byte ${r.pos()}" }
+    }
+    take(mut r, n * stride)?
+}
+
+pub fn magic(mut r: std.bytes.Reader, tag: str) fails { Invalid } {
+    let bytes = take(mut r, tag.len())?
+    let expected: [u8] = tag
+    for i in 0..tag.len() {
+        if bytes[i] != expected[i] { fail Invalid { message: "Expected $tag header" } }
+    }
+}
+
+pub fn end(r: std.bytes.Reader) fails { Invalid } {
+    if !r.is_empty() { fail Invalid { message: "Trailing data at byte ${r.pos()}" } }
+}
+
+pub fn copy_bytes(b: [u8]) -> Vec<u8> {
+    let out = Vec.filled<u8>(b.len(), 0)
+    out.copy_from_slice(0, b, 0, b.len())
+    move out
+}
+
+pub fn finite(b: [u8]) -> bool {
+    if b.len() % 4 != 0 { return false }
+    for i in 0..(b.len() / 4) {
+        if !scalar(b, i * 4).is_finite() { return false }
+    }
+    true
+}
+
+test "binary records never trust a length prefix past the end" {
+    let b: [u8; 8] = [255, 255, 255, 255, 0, 0, 0, 0]
+    let r = std.bytes.Reader.new(b)
+    let bad = try records(mut r, 44, 100000)
+    assert bad is .Err(_)
+    let empty = records(mut r, 44, 100000)?
+    assert empty.len() == 0
+    end(r)?
+}

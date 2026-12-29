@@ -1,0 +1,50 @@
+namespace lighting
+
+/// A sample keeps RGB beside an independent weight. Each lane is linear.
+priv fn rgba(rgb: flight.V, alpha: f32) -> simd<f32, 4> {
+    std.simd.f32x4.from_array([rgb.x, rgb.y, rgb.z, alpha])
+}
+
+priv fn rgb(v: simd<f32, 4>) -> flight.V {
+    let a = std.simd.f32x4.to_array(v)
+    flight.v(a[0], a[1], a[2])
+}
+
+priv fn alpha(v: simd<f32, 4>) -> f32 { std.simd.f32x4.lane(v, 3) }
+priv fn splat(value: f32) -> simd<f32, 4> { std.simd.f32x4.splat(value) }
+
+priv fn pack(v: simd<f32, 4>) -> u32 {
+    let scaled = std.simd.f32x4.clamp(v, 0.0, 1.0) * splat(255.0) + splat(0.5)
+    let lane = std.simd.u32x4.to_array(std.simd.f32x4.to_u32(scaled))
+    lane[0] | (lane[1] << 8) | (lane[2] << 16) | (lane[3] << 24)
+}
+
+priv fn texel(bytes: [u8], i: u64) -> simd<f32, 4> {
+    let start = 4 * i
+    std.simd.f32x4.from_array([
+        bytes[start].to_f32(), bytes[start + 1].to_f32(), bytes[start + 2].to_f32(), bytes[start + 3].to_f32(),
+    ]) / splat(255.0)
+}
+
+priv fn store(mut bytes: [u8], i: u64, pixel: simd<f32, 4>) {
+    std.bytes.store_u32_le_slice(mut bytes, i * 4, pack(pixel))
+}
+
+priv fn square(x: f32) -> f32 { x * x }
+priv fn unorm(x: f32) -> u8 { (255.0 * x.clamp(0.0, 1.0)).round().to_u8() }
+priv fn smallest(v: flight.V) -> f32 { v.x.min(v.y).min(v.z) }
+priv fn largest(v: flight.V) -> f32 { v.x.max(v.y).max(v.z) }
+priv fn sum(v: flight.V) -> f32 { v.x + v.y + v.z }
+priv fn offset(v: flight.V, d: f32) -> flight.V { v.add(flight.V.splat(d)) }
+
+test "four linear channels round to UNORM bytes with little endian descriptors" {
+    let bytes = Vec.filled<u8>(8, 0)
+    store(mut bytes, 1, rgba(flight.v(-2.0, 0.2, 0.5), 1.1))
+    assert std.bytes.load_u32_le(bytes, 4) == 0xff803300
+    for i in 0..256 {
+        let v = i.to_f32() / 255.0
+        assert pack(splat(v)) == i.to_u32() * 0x01010101
+        store(mut bytes, 0, splat(v))
+        assert alpha(texel(bytes, 0)) == v
+    }
+}

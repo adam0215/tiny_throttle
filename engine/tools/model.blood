@@ -1,0 +1,55 @@
+namespace tools
+
+priv fn distance(output: str, inputs: [str]) needs { std.sys.Fs } fails { workers.Invalid } {
+    let table = forge.Distance {}
+    let i: u64 = 0
+    while i < inputs.len() {
+        if inputs[i] == "--horizon" {
+            if i + 2 >= inputs.len() { fail error("--horizon requires source and replacement models") }
+            let source = forge.read_pack(inputs[i + 1])?
+            let horizon = forge.read_pack(inputs[i + 2])?
+            table.add(source, .Some(move horizon))?
+            i += 3
+        } else {
+            table.add(forge.read_pack(inputs[i])?)?
+            i += 1
+        }
+    }
+    forge.write(output, forge.Distance.finish(move table))?
+}
+
+priv fn compile_model(args: [str]) needs { std.sys.Fs, std.sys.Stdio } fails { workers.Invalid } {
+    let usage = """
+    Usage  scripts/compile-model INPUT.glb OUTPUT.fmp [AUDIT.obj]
+           scripts/compile-model --distance TABLE.bin [MODEL.fmp | --horizon MODEL.fmp FAR.fmp] ...
+           scripts/compile-model --compare-portable ACTUAL.fmp EXPECTED.fmp
+    """
+    if help(args, usage)? { return }
+    if args.len() == 3 && args[0] == "--compare-portable" {
+        if !forge.same(forge.read_pack(args[1])?, forge.read_pack(args[2])?, true) {
+            fail error("Scenery differs in ${args[2]}")
+        }
+    } else if args.len() >= 2 && args[0] == "--distance" {
+        distance(args[1], args[2..args.len()])?
+    } else if (args.len() == 2 || args.len() == 3) && !args[0].starts_with("-") {
+        let audit: Option<str> = if args.len() == 3 { .Some(args[2].clone()) } else { .None }
+        let pack = forge.compile(args[0], args[1], audit)?
+        say(forge.report(pack))?
+    } else {
+        fail error(usage)
+    }
+}
+
+priv fn model(args: [str]) needs { std.sys.Fs, std.sys.Stdio, art.Angles } fails { workers.Invalid } {
+    let usage = "Usage  scripts/model NAME [OUTPUT.glb] [--horizon]"
+    if help(args, usage)? { return }
+    if args.is_empty() || args.len() > 3 { fail error(usage) }
+    let horizon = args[args.len() - 1] == "--horizon"
+    let name = args[0]
+    let n = if horizon { args.len() - 1 } else { args.len() }
+    if n < 1 || n > 2 { fail error(usage) }
+    let path = if n == 1 { "target/$name.glb" } else { args[1] }
+    let kit = art.build(name, horizon)?
+    forge.write(path, kit.glb("Tiny Throttle / $name")?)?
+    say("$path · ${kit.summary()}")?
+}

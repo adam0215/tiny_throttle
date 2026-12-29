@@ -1,0 +1,91 @@
+namespace tools
+
+priv const COAST: [str; 12] = [
+    "weathered_brown_planks", "brick_wall_02", "rusty_metal_02", "asphalt_02",
+    "rock_face_03", "leafy_grass", "roof_tiles", "rough_plaster_broken",
+    "brown_mud_leaves_01", "granite_setts", "concrete_floor_02", "forrest_ground_01"
+]
+priv const INTERIOR: [str; 3] = ["oak_veneer_01", "white_marble", "rough_linen"]
+priv const GRANITE: u64 = 9
+priv const PAIR_BLOCKS: u64 = 699136
+priv const PAIR_BYTES: u64 = 43688
+
+priv fn recipe_for(codec: Encoder, procedural: bool) -> str needs { std.sys.Fs, std.sys.Process } fails { workers.Invalid } {
+    let inputs: Vec<str> = [codec.version.clone()]
+    for file in ["astc", "mips", "surfaces", "photos", "scans"] {
+        inputs.push(fingerprint("engine/tools/$file.blood")?)
+    }
+    if procedural {
+        inputs.push(fingerprint("engine/tools/grain.blood")?)
+        inputs.push(fingerprint("engine/tools/granite.blood")?)
+    } else {
+        inputs.push(output("magick", ["-version"])?)
+    }
+    cache_key(inputs)
+}
+
+priv fn scan_key(recipe: str, folder: str, name: str) -> str needs { std.sys.Fs } fails { workers.Invalid } {
+    let inputs: Vec<str> = [recipe.clone(), name.clone()]
+    if name != COAST[GRANITE] {
+        for channel in ["diff", "arm", "nor_gl", "disp"] {
+            if name == "white_marble" && channel == "nor_gl" { break }
+            inputs.push(fingerprint("$folder/${name}_$channel.jpg")?)
+        }
+    }
+    cache_key(inputs)
+}
+
+priv fn surface_pair(codec: Encoder, folder: str, name: str, key: str) -> (Vec<u8>, Vec<u8>)
+    needs { std.sys.Fs, std.sys.Process } fails { workers.Invalid } {
+    let prefix = "target/surface-cache/$key"
+    if cache_read("$prefix.blocks", PAIR_BLOCKS) is .Some(blocks) &&
+       cache_read("$prefix.rgba", PAIR_BYTES) is .Some(raw) {
+        return (move blocks, move raw)
+    }
+    let maps = if name == COAST[GRANITE] { granite() } else { scanned_maps(folder, name)? }
+    let layers = Layers {}
+    Layers.material(mut layers, codec, move maps, SCAN, 64)?
+    if layers.blocks.len() != PAIR_BLOCKS || layers.fallback.len() != PAIR_BYTES {
+        fail error("Unexpected $name layer lengths")
+    }
+    cache_write("$prefix.blocks", layers.blocks.view_of())?
+    cache_write("$prefix.rgba", layers.fallback.view_of())?
+    (std.bytes.Bytes.into_vec(move layers.blocks), std.bytes.Bytes.into_vec(move layers.fallback))
+}
+
+priv fn update_pair(path: str, bytes: [u8]) -> Vec<u8> needs { std.sys.Fs } fails { workers.Invalid } {
+    let expected = COAST.len()*bytes.len()
+    let data = forge.read_bounded(path, expected)?
+    if data.len() != expected { fail error("Unexpected surface array size in $path") }
+    data.copy_from_slice(GRANITE*bytes.len(), bytes, 0, bytes.len())
+    move data
+}
+
+priv fn pack_surfaces(args: [str]) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { workers.Invalid } {
+    if help(args, texture_usage(.Surfaces))? { return }
+    let input = source_paths(args, .Surfaces)?
+    let codec = Encoder.open(input.encoder)?
+    defer Encoder.close(move codec)
+    ensure_dir("target/surface-cache")?
+    let count: u64 = if input.granite { 1 } else if input.interior { INTERIOR.len() } else { COAST.len() }
+    let blocks = Vec.with_capacity<u8>(PAIR_BLOCKS*count)
+    let rgba = Vec.with_capacity<u8>(PAIR_BYTES*count)
+    let scanned = if input.granite { "" } else { recipe_for(codec, false)? }
+    let paving = if input.interior { "" } else { recipe_for(codec, true)? }
+    for i in 0..count {
+        let name = if input.granite { COAST[GRANITE] } else if input.interior { INTERIOR[i] } else { COAST[i] }
+        let recipe = if name == COAST[GRANITE] { paving } else { scanned }
+        let key = scan_key(recipe, input.folder, name)?
+        let (encoded, fallback) = surface_pair(codec, input.folder, name, key)?
+        blocks.append_move(move encoded)
+        rgba.append_move(move fallback)
+        say(name)?
+    }
+    let prefix = if input.interior { "art/scans/interior" } else { "art/scans/coast" }
+    if input.granite {
+        blocks = update_pair("$prefix.blocks", blocks)?
+        rgba = update_pair("$prefix.rgba", rgba)?
+    }
+    publish("$prefix.blocks", blocks, input.verify)?
+    publish("$prefix.rgba", rgba, input.verify)?
+}

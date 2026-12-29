@@ -1,0 +1,193 @@
+namespace flight
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn hold(mut craft: Quad, ticks: u64, throttle: f32, axes: V) {
+    let tune = craft.drone.tune()
+    let sticks = Input { throttle, axes }
+    for _ in 0..ticks { craft.step(sticks, tune, Course {}) }
+}
+
+priv fn within(a: V, b: V, limit: f32) -> bool {
+    let d = a.sub(b).abs()
+    d.x <= limit && d.y <= limit && d.z <= limit
+}
+
+test "wash needs loaded rotors and braking needs opposing thrust" {
+    let craft = Quad.launch(.Freestyle, Z.scale(30.0), 0.0)
+    let hover = craft.drone.profile().hover
+    craft.body.velocity = Z.scale(-8.0)
+    hold(mut craft, 10, 0.0, V {})
+    assert craft.motors.airflow == [0.0, 0.0]
+    hold(mut craft, 100, hover, V {})
+    let flow = craft.motors.airflow
+    assert flow[0] >= 0.95 && flow[0] <= 1.0 && flow[1] >= 0.18 && flow[1] < 0.32
+    craft.body.velocity = v(20.0, 0.0, -8.0)
+    hold(mut craft, 1, hover, V {})
+    assert craft.motors.airflow[0] < 0.05 && craft.motors.airflow[1] > 0.2
+    craft.body.velocity = Z.scale(8.0)
+    hold(mut craft, 1, hover, V {})
+    assert craft.motors.airflow == [0.0, 0.0]
+}
+
+test "quadratic drag sets the fall distance and a hard impact cuts power" {
+    let craft = Quad.launch(.Freestyle, Z.scale(10.0), 0.0)
+    hold(mut craft, 250, 0.0, V {})
+    // ln(cosh(t√(gk)))/k at t = 0.5 s with k = 0.5 × 1.225 × 0.026 / 0.694 per metre.
+    assert (craft.body.position.z - (10.0 - 1.2145071)).abs() < 0.001 && !craft.crashed
+    hold(mut craft, 600, 0.0, V {})
+    assert craft.crashed
+    hold(mut craft, 250, 1.0, X)
+    assert craft.rpm() == [0.0; 4] && craft.body.position.z <= 0.046
+}
+
+test "loaded trim balances gravity upright and doubles acceleration inverted" {
+    let craft = Quad.launch(.Freestyle, Z.scale(20.0), 0.0)
+    let hover = craft.drone.profile().hover
+    // The front pair carry (75 + 4.372) / 150 of the mass. Split the
+    // loads evenly left and right, then solve F = k RPM² for each speed.
+    let balanced = rotors([11062.773, 11062.773, 10435.667, 10435.667])
+    craft.motors.rpm = balanced
+    hold(mut craft, 2000, hover, V {})
+    for delta in lanes(craft.motors.rpm - balanced) { assert delta.abs() < 0.02 }
+    assert (craft.body.position.z - 20.0).abs() < 0.001 && craft.body.velocity.length() < 0.001
+    craft.body.orientation = Q.axis(X, std.f32.PI)
+    hold(mut craft, 50, hover, V {})
+    assert (craft.body.velocity.z + 0.2 * GRAVITY).abs() < 0.02
+}
+
+test "Freestyle tracks each axis at idle, hover and full throttle" {
+    let tune = Drone.Freestyle.tune()
+    for axis in [X, Y, Z] {
+        for throttle in [0.0f32, tune.throttle_mid, 1.0] {
+            let craft = Quad.launch(.Freestyle, Z.scale(40.0), 0.0)
+            hold(mut craft, 250, throttle, axis)
+            assert within(craft.omega.scale(DEG), tune.rates.mul(axis), 12.0)
+            hold(mut craft, 250, throttle, V {})
+            assert craft.omega.length() < 0.12
+        }
+    }
+}
+
+test "Whoop holds a level punch through single cell sag and recovers on release" {
+    let craft = Quad.launch(.Whoop, Z, 0.0)
+    assert craft.volts() == 4.35
+    for _ in 0..500 {
+        hold(mut craft, 1, 1.0, V {})
+        assert craft.omega.scale(DEG).length() < 5.0
+    }
+    let velocity = craft.body.velocity
+    assert velocity.z > 20.0 && v(velocity.x, velocity.y, 0.0).length() < 0.1
+    assert craft.volts() >= 3.7 && craft.volts() < 3.95
+    assert craft.motors.pack.amps >= 16.0 && craft.motors.pack.amps < 21.0
+    hold(mut craft, 500, 0.0, V {})
+    assert craft.volts() > 4.349
+    let time = craft.elapsed()
+    craft.respawn(V {}, 0.0)
+    assert craft.drone == .Whoop && craft.elapsed() == time && craft.body.position.z == 0.016
+}
+
+priv fn climb_speed(drone: Drone) -> f32 {
+    let craft = Quad.launch(drone, Z.scale(1.55), 0.0)
+    hold(mut craft, 125, drone.profile().hover, V {})
+    hold(mut craft, 250, 1.0, V {})
+    craft.body.velocity.z
+}
+
+test "Scout keeps flip power and a gentle climb on the guarded frame" {
+    let p = Drone.Scout.profile()
+    let tune = Drone.Scout.tune()
+    let hover = tune.collective(p, tune.throttle_mid)
+    let mid = tune.collective(p, 0.5) / hover
+    assert 1.0 / hover >= 2.2 && 1.0 / hover < 2.3
+    assert mid >= 1.02 && mid < 1.035
+    let speed = climb_speed(.Scout)
+    assert speed >= 5.0 && speed < 5.6 && speed < 0.35 * climb_speed(.Whoop)
+}
+
+test "both ducted aircraft track rates through their own wakes at each throttle rail" {
+    for drone in [Drone.Whoop, Drone.Scout] {
+        let tune = drone.tune()
+        for axis in [X, Y, Z] {
+            for throttle in [0.0f32, tune.throttle_mid, 0.6, 1.0] {
+                let craft = Quad.launch(drone, Z.scale(40.0), 0.0)
+                let target = tune.rates.mul(axis)
+                hold(mut craft, 200, throttle, axis)
+                // Bound both the transient and the tracking error over 100 ms.
+                let mean = V {}
+                for _ in 0..50 {
+                    hold(mut craft, 1, throttle, axis)
+                    let actual = craft.omega.scale(DEG)
+                    assert within(actual, target, 30.0)
+                    mean = mean.add(actual.div(50.0))
+                }
+                assert within(mean, target, 8.0)
+                hold(mut craft, 250, throttle, V {})
+                assert craft.omega.length() < 0.15
+            }
+        }
+    }
+}
+
+test "releasing the stick arrests roll while retaining the bank angle" {
+    let craft = Quad.launch(.Freestyle, Z.scale(40.0), 0.0)
+    let hover = craft.drone.profile().hover
+    hold(mut craft, 50, hover, X)
+    hold(mut craft, 125, hover, V {})
+    let up = craft.body.up()
+    assert up.y < -0.95
+    hold(mut craft, 250, hover, V {})
+    assert within(craft.body.up(), up, 0.02)
+}
+
+test "Whoop survives the chair drop and Freestyle also survives the counter drop" {
+    let drops: [(Drone, f32, bool); 3] = [(.Whoop, 0.45, false), (.Whoop, 0.90, true), (.Freestyle, 0.90, false)]
+    for (drone, distance, crashed) in drops {
+        let rest = drone.profile().ground
+        let craft = Quad.launch(drone, Z.scale(rest + distance), 0.0)
+        hold(mut craft, 300, 0.0, V {})
+        assert (craft.body.position.z - rest).abs() < 0.001 && craft.crashed == crashed
+    }
+}
+
+test "a soft landing permits an immediate zero yaw takeoff" {
+    let craft = Quad.launch(.Freestyle, Z.scale(0.5), 0.0)
+    hold(mut craft, 300, 0.0, V {})
+    assert !craft.crashed && craft.body.position.z < 0.046
+    hold(mut craft, 100, 1.0, V {})
+    assert craft.body.position.z > 1.0 && craft.body.velocity.z > 10.0
+}
+
+test "the altimeter and landing gear agree on the deck below an overhead beam" {
+    let boxes = [
+        Obstacle { low: v(-3.0, -3.0, 0.0), high: v(3.0, 3.0, 2.0) },
+        Obstacle { low: v(-3.0, -3.0, 4.0), high: v(3.0, 3.0, 5.0) },
+    ]
+    let course = Course { boxes }
+    let craft = Quad.launch(.Freestyle, Z.scale(3.0), 0.0)
+    assert course.height(craft.body.position) == 1.0
+    let tune = craft.drone.tune()
+    for _ in 0..400 { craft.step(Input {}, tune, course) }
+    assert !craft.crashed
+    assert (course.height(craft.body.position) - craft.drone.profile().ground).abs() < 0.001
+}
+
+priv fn rail(tick: u64, period: u64) -> f32 {
+    if tick / period % 2 == 0 { 1.0 } else { -1.0 }
+}
+
+test "twenty seconds of repeated saturation keep each motor and attitude in bounds" {
+    for drone in DRONES {
+        let craft = Quad.launch(drone, Z.scale(1200.0), 0.0)
+        let tune = Tune { rates: V.splat(1500.0), ..drone.tune() }
+        let max_rpm = drone.profile().motor.max_rpm
+        for tick in 0..10000 {
+            let axes = v(rail(tick, 181), rail(tick, 149), rail(tick, 213))
+            let throttle = rail(tick, 27).max(0.0)
+            craft.step(Input { throttle, axes }, tune, Course {})
+            let q = craft.body.orientation
+            assert craft.body.finite() && (q.dot(q) - 1.0).abs() < 0.0001
+            for rpm in craft.rpm() { assert rpm >= 0.0 && rpm <= max_rpm }
+        }
+        assert !craft.crashed
+    }
+}

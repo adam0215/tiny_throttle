@@ -1,0 +1,43 @@
+{
+  "name": "deep-vertical-drop-and-loaded-pullout",
+  "quad": {},
+  "position_m": [0, 0, 100],
+  "segments": [
+    {
+      "ticks": 2000, "throttle": 0,
+      "expect": {
+        "position_m": [0, 0, 46.547], "velocity_mps": [0, 0, -19.764],
+        "airflow": [0, 0], "tolerance": 0.02, "crashed": false
+      }
+    },
+    {
+      "ticks": 175, "throttle": 0.3,
+      "expect": {
+        "velocity_mps": [0, 0, -17.23], "airflow": [0, 0.574],
+        "tolerance": 0.035, "crashed": false
+      }
+    },
+    {
+      "ticks": 75, "throttle": 1,
+      "expect": { "airflow": [1, 1], "tolerance": 0.1, "crashed": false }
+    },
+    {
+      "ticks": 75, "throttle": 1,
+      "expect": {
+        "position_m": [0, 0, 37.30],
+        "tolerance": 0.35, "crashed": false
+      }
+    },
+    {
+      "ticks": 50, "throttle": 1,
+      "expect": {
+        "velocity_mps": [0, 0, 6.28],
+        "tolerance": 0.95, "crashed": false
+      }
+    },
+    {
+      "ticks": 1, "throttle": 1,
+      "expect": {"airflow": [0, 0], "crashed": false}
+    }
+  ]
+}

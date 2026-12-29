@@ -1,0 +1,94 @@
+namespace forge
+
+/// A workbench has one freely positioned node per editable object. The
+/// object's local coordinates and numbered material slots are its contract
+/// with an assembly. Table offsets never become part of the source mesh.
+pub struct ComponentFace {
+    pub slot: u64
+    pub points: [[f64; 3]; 3]
+}
+
+pub struct Component {
+    pub name: str
+    pub faces: Vec<ComponentFace> = []
+    // Unused mounting datums in an editable OBJ stay outside the GLB draw.
+    pub loose: Vec<[f64; 3]> = []
+}
+
+priv fn finish_slot(doc: Document, primitive: Primitive) -> u64 fails { workers.Invalid } {
+    let .Some(index) = primitive.material else { fail invalid("A workbench face needs a numbered material") }
+    if index >= doc.materials.len() { fail invalid("Missing workbench material") }
+    let label = doc.materials[index].name
+    let fields = std.text.splitn(label, " ", 2)
+    let slot = std.num.parse_u64(fields[0]) catch { _ => fail invalid("Preserve the slot number on $label") }
+    if slot >= 128 { fail invalid("Workbenches support up to 128 material slots") }
+    slot
+}
+
+priv fn Component.read(mut section: Component, m: Model, p: Primitive, mut budget: u64) fails { workers.Invalid } {
+    if p.mode != 4 || !p.targets.is_empty() { fail invalid("Export triangulated workbench meshes") }
+    let slot = finish_slot(m.doc, p)?
+    let positions = Model.vectors(m, p.attributes.position)?
+    let bytes = m.buffers[positions.buffer].view_of()
+    let ids = Model.indices(m, p.indices, positions.count)?
+    if ids.len() % 3 != 0 || ids.len()/3 > budget { fail invalid("Invalid or excessive workbench face count") }
+    budget -= ids.len()/3
+    for i in 0..(ids.len()/3) {
+        let face = ComponentFace { slot, points: [[0.0; 3]; 3] }
+        for j in 0..3 {
+            let v = Stream.vector(positions, bytes, ids[i*3+j])
+            if !v.finite() || v.x.abs() > 8192.0 || v.y.abs() > 8192.0 || v.z.abs() > 8192.0 {
+                fail invalid("Invalid workbench position on ${section.name}")
+            }
+            face.points[j] = [v.x.to_f64(), -v.z.to_f64(), v.y.to_f64()]
+        }
+        section.faces.push(face)
+    }
+}
+
+/// Keep each object's raw topology. Unlike an assembled scenery pack,
+/// this step neither centres the mesh nor merges equal finish groups.
+pub fn components(data: [u8]) -> Vec<Component> needs { std.sys.Fs } fails { workers.Invalid } {
+    if data.len() < 4 || !std.bytes.eq(data[0..4], "glTF") { fail invalid("Use a binary glTF workbench") }
+    let m = model(data, ".")?
+    if m.doc.scene >= m.doc.scenes.len() { fail invalid("A workbench needs an active scene") }
+    let result: Vec<Component> = []
+    let names = Set.new<str>()
+    let budget = MAX_FACES
+    for id in m.doc.scenes[m.doc.scene].nodes {
+        if id >= m.doc.nodes.len() { fail invalid("Missing workbench object") }
+        let node = m.doc.nodes[id]
+        if !node.children.is_empty() { fail invalid("Each fitting must stay an independent object") }
+        let .Some(index) = node.mesh else { continue }
+        if index >= m.doc.meshes.len() { fail invalid("Missing workbench mesh") }
+        let mesh = m.doc.meshes[index]
+        let label = node.name ?? mesh.name.clone()
+        if label == "" || !names.insert(label.clone()) { fail invalid("Give each fitting a unique name") }
+        let section = Component { name: label.clone() }
+        for p in mesh.primitives { section.read(m, p, mut budget)? }
+        if section.faces.is_empty() { fail invalid("Empty fitting ${section.name}") }
+        result.push(move section)
+    }
+    if result.is_empty() { fail invalid("No editable fittings in this workbench") }
+    move result
+}
+
+test "workbench import ignores table offsets and rejects renamed finish slots" {
+    let source = r#"{
+        "asset":{"version":"2.0"},"scenes":[{"nodes":[0]}],
+        "nodes":[{"mesh":0,"name":"arm","translation":[1,2,3]}],
+        "meshes":[{"primitives":[{"attributes":{"POSITION":0},"material":0}]}],
+        "materials":[{"name":"2 Steel"}],
+        "buffers":[{"byteLength":36}],
+        "bufferViews":[{"buffer":0,"byteLength":36}],
+        "accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"}]
+    }"#
+    let points: [f32; 9] = [0.0,0.0,0.0, 1.0,0.0,0.0, 0.0,1.0,2.0]
+    provide { std.sys.Host } {
+        let sections = components(glb(source, points))?
+        assert sections.len() == 1 && sections[0].name == "arm"
+        assert sections[0].faces[0].slot == 2 && sections[0].faces[0].points[2] == [0.0,-2.0,1.0]
+        assert (try components(glb(std.text.replace(source, "2 Steel", "Steel"), points))) is .Err(_)
+        assert (try components(triangle_source())) is .Err(_)
+    }
+}

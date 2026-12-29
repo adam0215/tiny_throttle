@@ -1,0 +1,110 @@
+namespace tiny_throttle
+
+pub struct Archive {
+    pub path: str
+    pub settings: Settings
+    pub millis: u64
+    priv opened: u64
+}
+
+pub fn Archive.open(scripted: bool) -> Archive needs { std.sys.Env, std.sys.Fs, std.sys.Clock } fails { workers.Invalid } {
+    let now = std.sys.Clock.now()
+    if scripted { return Archive { path: "", settings: Settings.defaults(), millis: 0, opened: now } }
+    let home = std.os.env("HOME") catch { _ => fail workers.Invalid { message: "Missing home directory" } }
+    let support = "$home/Library/Application Support"
+    let path = "$support/Tiny Throttle Blood/pilot.sqlite"
+    let record = pilot.load(path, "$support/Tiny Throttle/pilot.sqlite") catch {
+        pilot.Error { message } => fail workers.Invalid { message: move message }
+    }
+    let settings = Settings.decode(record.preferences)?
+    Archive { path: move path, settings, millis: record.millis, opened: now }
+}
+
+pub fn Archive.playtime(a: Archive) -> u64 needs { std.sys.Clock } {
+    a.millis.saturating_add((std.sys.Clock.now() - a.opened) / 1000000)
+}
+
+pub struct Pending {
+    pub current: Settings
+    priv dirty: bool = false
+}
+
+pub fn Pending.update(mut pending: Pending, queue: std.sync.Channel<Settings>, value: Settings) {
+    if value != pending.current { pending.current = value; pending.dirty = true }
+    if pending.dirty && queue.try_send(value) is .Ok(_) { pending.dirty = false }
+}
+
+priv fn writer(a: Archive, queue: std.sync.Channel<Settings>, failed: std.sync.Atomic<bool>)
+    -> Option<str> needs { std.sys.Fs, std.sys.Clock } {
+    let error: Option<str> = .None
+    if a.path == "" { return .None }
+    let progress = pilot.Progress.new(a.millis)
+    let saved = a.settings
+    loop {
+        let latest = queue.recv() catch { std.sync.ChannelClosed {} => break }
+        while queue.try_recv() is .Ok(next) { latest = next }
+        let elapsed = (std.sys.Clock.now() - a.opened) / 1000000
+        let result = try progress.save(a.path, latest.encode(), elapsed, latest != saved)
+        match move result {
+            .Ok(_) => { saved = latest; error = .None; failed.store(false, .Release) }
+            .Err(e) => { error = .Some(move e.message); failed.store(true, .Release) }
+        }
+    }
+    move error
+}
+
+/// Save only whole snapshots. The last update may block once, after the window loop has ended.
+@inline
+pub fn Archive.with_writer(a: Archive,
+    run: (mut Pending, std.sync.Channel<Settings>, std.sync.Atomic<bool>) -> Result<(), workers.Invalid>)
+    needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { workers.Invalid } {
+    let queue = std.sync.Channel.new<Settings>(1)
+    defer std.sync.Channel.release(move queue)
+    let pending = Pending { current: a.settings }
+    let failed = std.sync.Atomic.new(false)
+    scope {
+        let task = fork { writer(a, queue, failed) }
+        let result = run(mut pending, queue, failed)
+        let delivered = queue.send(pending.current)
+        queue.close()
+        let error = std.tasks.Task.join_ok(move task)
+        if result is .Err(e) { fail e }
+        if error is .Some(message) { fail workers.Invalid { message: message.clone() } }
+        if delivered is .Err(_) { fail workers.Invalid { message: "Pilot writer disconnected" } }
+    }
+}
+
+test "an unchanged window closing preserves a second window's tuning and playtime" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("tt-two-pilots")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let a = Archive { path: dir.join("pilot.sqlite")?, settings: Settings.defaults(), millis: 3000, opened: std.sys.Clock.now() }
+        let other = a.settings
+        other.profiles[2].rates[1] = 925.0
+        let second = pilot.Progress.new(a.millis)
+        second.save(a.path, other.encode(), 630000, true)?
+        a.with_writer() { _, _, _ => .Ok(()) }?
+        let stored = pilot.load(a.path, "")?
+        assert stored.millis >= 633000
+        assert Settings.decode(stored.preferences)? == other
+    }
+}
+
+test "a full writer queue keeps the most recent profile for the final save" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("tt-profile")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let a = Archive { path: dir.join("pilot.sqlite")?, settings: Settings.defaults(), millis: 93200, opened: std.sys.Clock.now() }
+        a.with_writer() { mut head, queue, _ =>
+            let settings = Settings.defaults()
+            for i in 0..2500 {
+                settings.profiles[2].rates[1] = 300.0 + (i % 901).to_f32()
+                head.update(queue, settings)
+            }
+            .Ok(())
+        }?
+        let record = pilot.load(a.path, "")?
+        assert record.millis >= 93200
+        assert Settings.decode(record.preferences)?.profiles[2].rates[1] == 997.0
+    }
+}

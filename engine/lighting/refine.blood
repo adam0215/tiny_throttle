@@ -1,0 +1,118 @@
+namespace lighting
+
+/// A brick samples each terrain column once. The topographic colour is
+/// needed only if some sample in the column can receive that bounce.
+@derive(Copy)
+priv struct TerrainColumn {
+    height: f32 = 0.0
+    tint: flight.V = flight.V {}
+}
+
+priv fn topography(place: world.Place, p: flight.V) -> TerrainColumn {
+    let z = place.ground(p.x, p.y)
+    if z <= 0.0 || z < p.z - REACH || z > p.z + 4.0 + REACH { return TerrainColumn {} }
+    let paint = place.biome(p.x, p.y)
+    let c = flight.v(paint[0], paint[1], paint[2])
+    TerrainColumn { height: z, tint: c.mul(c).scale(0.038) }
+}
+
+priv fn detail_sample(
+    g: Grid, p: flight.V, land: TerrainColumn, nearby: [u64], solids: [Solid],
+    walls: Partitions, indirect: [u8],
+) -> u32 {
+    let delta = splat(0.0)
+    if land.height > 0.0 {
+        let falloff = square((1.0 - (p.z - land.height).abs() / REACH).max(0.0))
+        delta += rgba(land.tint, 0.103) * splat(falloff)
+    }
+    for j in nearby {
+        let s = solids[j]
+        // A cell can touch many objects without every probe being close
+        // to them. Test the world bounds before either rotation.
+        if largest(s.lo.sub(p).max(p.sub(s.hi))) > REACH + 0.001 { continue }
+        let q = closest(s, p)
+        let d2 = p.sub(q).norm2()
+        if d2 >= REACH * REACH { continue }
+        let d = d2.sqrt()
+        let gain = square(1.0 - d / REACH)
+        if s.lamp {
+            if !blocked(walls, p, q) { delta += rgba(s.color.scale(0.14 * gain), 0.0) }
+        } else {
+            let incoming = rgb(texel(indirect, nearest(g, q)))
+            let vis = gain * s.radius * s.opacity / (s.radius + d)
+            delta += rgba(s.color.mul(incoming).scale(0.16), 0.35) * splat(vis)
+        }
+    }
+    pack(rgba(rgb(delta).scale(2.0), alpha(delta) / (1.0 + alpha(delta))))
+}
+
+/// Workers borrow the geometry and indirect field, with each worker owning
+/// a disjoint range of atlas depth slices. Group complete 2×2×3 tiles where
+/// possible so columns can share one terrain query across their height.
+priv fn build_bricks(
+    layout: BrickLayout, g: Grid, solids: [Solid], indirect: [u8], check_edges: bool,
+) -> Vec<u8> needs { std.tasks.Tasks } {
+    let bytes = Vec.filled<u8>(brick_bytes(layout), 0)
+    let walls = partitions(g.volume, solids)
+    let depth = 1 + 3 * layout.intervals
+    let count = (layout.dims[2] + depth - 1) / depth
+    let work: Vec<Vec<u32>> = Vec.from_fn(count) { _ => [] }
+    // Preserve cell order within each slice. In the edge test this lets
+    // adjacent bricks recompute a face and verify the earlier result.
+    for index in layout.bins.map {
+        if index == 0 { continue }
+        let slot = layout.slots[index.to_u64() - 1]
+        let z = slot.position[2]
+        for i in z / depth..=(z + slot.intervals) / depth { work[i].push(index - 1) }
+    }
+    let stride = layout.dims[0] * layout.dims[1] * 4
+    std.tasks.par_for_chunks_mut(mut bytes, stride * depth) { i, mut chunk =>
+        refine_slices(layout, g, solids, walls, indirect, check_edges, work[i], i * depth, mut chunk)
+    }
+    bytes
+}
+
+priv fn refine_slices(
+    layout: BrickLayout, g: Grid, solids: [Solid], walls: Partitions, indirect: [u8],
+    check_edges: bool, jobs: [u32], start: u64, mut bytes: [u8],
+) {
+    let width = layout.dims[0]
+    let height = layout.dims[1]
+    let end = start + bytes.len / (width * height * 4)
+    let terrain = g.place == .Appelbacken || g.place == .Skaret || g.place == .Koket
+    for job in jobs {
+        let id = job.to_u64()
+        let slot = layout.slots[id]
+        let edge = slot.intervals + 1
+        let spacing = 4.0 / slot.intervals.to_f32()
+        let skip = if check_edges { [0u64; 3] } else { slot.skip }
+        let pos = slot.position
+        let low = std.num.max(start, pos[2] + skip[2]) - pos[2]
+        let high = std.num.min(end, pos[2] + edge) - pos[2]
+        if low >= high { continue }
+        let columns = [TerrainColumn {}; 81]
+        if terrain {
+            for y in skip[1]..edge {
+                for x in skip[0]..edge {
+                    let xy = flight.v(x.to_f32(), y.to_f32(), 0.0)
+                    columns[x + y * edge] = topography(g.place, slot.origin.add(xy.scale(spacing)))
+                }
+            }
+        }
+        let nearby = layout.bins.rows[id].items.view_of()
+        for z in low..high {
+            for y in skip[1]..edge {
+                let row = pos[0] + width * (pos[1] + y + height * (pos[2] + z - start))
+                for x in skip[0]..edge {
+                    let p = slot.origin.add(flight.v(x.to_f32(), y.to_f32(), z.to_f32()).scale(spacing))
+                    let pixel = detail_sample(g, p, columns[x + y * edge], nearby, solids, walls, indirect)
+                    let at = (row + x) * 4
+                    if check_edges && (x < slot.skip[0] || y < slot.skip[1] || z < slot.skip[2]) {
+                        assert std.bytes.load_u32_le(bytes, at) == pixel
+                    }
+                    std.bytes.store_u32_le_slice(mut bytes, at, pixel)
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,142 @@
+namespace world
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn sample_wall_spray(site: Site, sea: flight.Water, eye: flight.V) {
+    let rows = [flight.WaterCell { depth: 2.0, current: [0.65, 0.21] }; 4]
+    let steady = flight.Water { rows: rows[..], width: 2, pitch: 200.0 }
+    let count: u64 = 0
+    let peak: u64 = 0
+    let quiet: u64 = 0
+    let probes = [flight.WaveGauge {}; 4]
+    for step in 1..=240 {
+        let t = step.to_f32() * FLUID_DT
+        let visible: u64 = 0
+        wall_spray(mut probes, site, steady, eye, t) { _ => quiet += 1 }
+        wall_spray(mut probes, site, sea, eye, t) { drop =>
+            assert drop.point.finite() && drop.point.z.abs() < 0.2
+            assert drop.life > drop.age && drop.age >= 0.0
+            visible += 1
+        }
+        count += visible
+        peak = std.num.max(peak, visible)
+    }
+    assert count > 0 && peak <= 224 && quiet == 0
+}
+
+test "a crest keeps its launch on either side of a rounded period" {
+    for period in [0.33f32, 0.51, 0.582271, 0.9091] {
+        for turns in [1.0f32, 9.0, 60.0, 997.0, 180000.0, 16777216.0] {
+            let at = (turns * period).to_bits()
+            for bits in (at - 1)..=(at + 1) {
+                let t = std.f32.from_bits(bits)
+                for clock in [t, -t] {
+                    assert crest_age(clock, period).to_bits() == clock.rem_euclid(period).to_bits()
+                }
+            }
+        }
+    }
+}
+
+priv fn wall_replay(site: Site) -> Vec<Droplet> {
+    let lens = Lens.look(flight.v(-52.0, -25.0, 0.6), flight.v(0.0, 1.0, -0.15), flight.Z, 1.21, 16.0 / 9.0)
+    let visible: Vec<Droplet> = []
+    let probes = [flight.WaveGauge {}; 4]
+    site.with_course() { c =>
+        for step in 1..=120 {
+            wall_spray(mut probes, site, c.water, lens.eye, step.to_f32() * FLUID_DT) { drop =>
+                if lens.project(drop.point) is .Some(q) {
+                    if q.x.abs() < 1.0 && q.y.abs() < 1.0 { visible.push(drop) }
+                }
+            }
+        }
+    }
+    move visible
+}
+
+test "visible wall spray survives the harbour texture upload" {
+    provide { std.sys.Host } {
+        let site = Place.Skaret.scene()?.site()?
+        let before = wall_replay(site)
+        // The original atlas scan projects 284 beads over these 120 ticks.
+        assert before.len() == 284
+        site.atlas = []
+        site.boundary = []
+        let after = wall_replay(site)
+        assert before == after
+    }
+}
+
+test "spray at the real harbour wall requires a rising sea" {
+    provide { std.sys.Host } {
+        let site = Place.Skaret.scene()?.site()?
+        site.with_course() { c =>
+            for eye in [flight.v(-52.0, -25.0, 0.6), flight.v(-61.0, -22.0, 1.0), flight.v(-34.0, -14.0, 1.0)] {
+                sample_wall_spray(site, c.water, eye)
+            }
+        }
+    }
+}
+
+test "colliding waves shed drops only while breaking" {
+    let rows = [flight.WaterCell { depth: 2.0 }; 4]
+    let sea = flight.Water { rows: rows[..], width: 2, pitch: 200.0 }
+    let starts = [20u32, 141u32, 262u32]
+    let peaks = [0u64; 3]
+    for k in 0..3 {
+        let g = flow_grid()
+        let crests = Crests {}
+        for i in 0..155 {
+            let tick = i.to_u32()
+            if tick < 56 { drive_paddles(mut g, starts[k] + tick) }
+            step_crests(mut crests, mut g, sea, tick, flight.V {})
+            let count: u64 = 0
+            breaking_drops(crests, tick.to_f32() * FLUID_DT) { drop =>
+                if (drop.point.x - 3.0).abs() < 0.35 { count += 1 }
+            }
+            peaks[k] = std.num.max(peaks[k], count)
+        }
+        let count = 0u64
+        breaking_drops(crests, 10.0) { _ => count += 1 }
+        assert count == 0
+    }
+    assert peaks[2] > std.num.max(peaks[0], peaks[1])
+}
+
+priv fn gallery_contact(site: Site, c: flight.Course, s: Splash) {
+    assert s.start >= 0.3 && s.start < 0.66
+    assert (s.normal.length() - 1.0).abs() < 0.00001
+    assert s.strike(0.0, s.start) && !s.strike(s.start, s.preview_time())
+    assert s.parameters(s.start - 0.001) == [[0.0; 4]; 4]
+    assert s.parameters(s.start + 1.4) == [[0.0; 4]; 4]
+    let event = s.parameters(s.preview_time())
+    assert (event[0][3] - 0.118).abs() < 0.00001 && event[1][3] >= 0.5 && event[1][3] < 2.2
+    let gallery = Wake.new(site)
+    let preview = Rotors { seconds: s.preview_time(), splash: .Some(s) }
+    let _ = gallery.update(preview, c)
+    assert std.slice.any(gallery.grid.cells) { a => a.dye > 0.3 }
+    let live = Wake.new(site)
+    for i in 0..=fluid_tick(preview.seconds) {
+        let _ = live.update(Rotors { seconds: i.to_f32() * FLUID_DT, ..preview }, c)
+    }
+    assert std.slice.eq(live.grid.cells, gallery.grid.cells)
+    assert live.pixels == gallery.pixels && live.film == gallery.film
+}
+
+test "each wet gallery reproduces exactly one real flight impact" {
+    provide { std.sys.Host } {
+        for p in PLACES {
+            let site = p.scene()?.site()?
+            let seen = false
+            site.with_course() { c =>
+                for shot in p.gallery() {
+                    if Splash.rehearsal(shot, c) is .Some(s) {
+                        assert !seen
+                        gallery_contact(site, c, s)
+                        seen = true
+                    }
+                }
+            }
+            assert seen == p.wet()
+        }
+    }
+}

@@ -1,0 +1,4 @@
+#!/bin/sh
+. "$(dirname "$0")/blood-env"
+blood --frozen build review.main -o target/review >&2
+exec target/review check-fluids "$@"

@@ -1,0 +1,44 @@
+namespace tools
+
+priv fn error(move message: str) -> workers.Invalid { workers.Invalid { message: move message } }
+
+priv fn say(message: str) needs { std.sys.Stdio } fails { workers.Invalid } {
+    std.sys.Stdio.write_out("$message\n") catch { _ => fail error("Cannot write output") }
+}
+
+priv fn run(cmd: str, args: [str]) needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Clock, std.tasks.Tasks, art.Angles } fails { workers.Invalid } {
+    match cmd {
+        "bundle" => bundle_game(args)?,
+        "compile-model" => compile_model(args)?,
+        "model" => model(args)?,
+        "check-models" => check_models(args)?,
+        "pack-distance" => pack_distance(args)?,
+        "pack-skies" => pack_skies(args)?,
+        "pack-workshop" => pack_workshop(args)?,
+        "pack-surfaces" => pack_surfaces(args)?,
+        "check-astc" => check_astc(args)?,
+        "check-paths" => check_paths(args)?,
+        "check-boundaries" => check_boundaries(args)?,
+        "test-guards" => test_guards(args)?,
+        "check-realtime" => check_realtime(args)?,
+        "check-environments" => check_environments(args)?,
+        "check-lighting" => check_lighting(args)?,
+        "assembly" => assembly(args)?,
+        "fittings" => fittings(args)?,
+        _ => fail error("Unknown tool $cmd")
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Clock } {
+    let args = std.os.args()
+    if args.is_empty() { std.sys.Stdio.eprintln("Pass a tool name"); return 2 }
+    provide { std.tasks.PoolTasks, art.Angles } {
+        run(args[0], args[1..args.len()]) catch {
+            workers.Invalid { message } => {
+                std.sys.Stdio.eprintln("${args[0]} · $message")
+                return 1
+            }
+        }
+    }
+    0
+}

@@ -1,0 +1,286 @@
+namespace tiny_throttle
+
+// Only this worker touches the input device. A closed queue still delivers
+// everything accepted before mute, even if Opus or the disk fell behind.
+priv struct MicBlock {
+    us: u64
+    count: u64 = 0
+    gap: u64 = 0
+    mono: [i16; 1024] = [0; 1024]
+}
+
+priv fn mic_lost(samples: i32, wait_ns: u64) -> bool {
+    samples < 0 || (samples == 0 && wait_ns >= 2000000000)
+}
+
+test "a microphone timeout rejects only empty reads after two seconds" {
+    assert !mic_lost(512, 2100000000)
+    assert !mic_lost(0, 1999999999)
+    assert mic_lost(0, 2000000000)
+    assert mic_lost(-1, 0)
+}
+
+priv fn Recorder.offer(r: Recorder, live: u64, queue: std.sync.Channel<MicBlock>, move block: MicBlock) -> Option<u64> {
+    if r.gate.load(.Acquire) != live { return .None }
+    match queue.try_send(move block) {
+        .Ok(_) => .Some(0),
+        .Err(.Full { item }) => .Some(item.gap + item.count),
+        .Err(.Closed { .. }) => .None,
+    }
+}
+
+priv fn MicBlock.read(mut block: MicBlock, device: mac.Microphone, origin: u64) -> i32
+    needs { mac.Audio, std.sys.Clock } {
+    let ready = device.available()
+    if ready <= 0 { return ready }
+    let buffered = ready.to_u64()
+    block.us = elapsed_us(origin).saturating_sub(buffered * 1000000 / HZ)
+    device.read(mut block.mono[0..std.num.min(buffered, block.mono.len())])
+}
+
+// Keep the timestamp of the first dropped sample. Closing the device or
+// waiting for the writer must not move that gap past the end of the visit.
+priv struct MicLoss {
+    us: u64 = 0
+    gap: u64 = 0
+    interrupted: bool = false
+}
+
+@inline
+priv fn Recorder.feed_mic(r: Recorder, live: u64, queue: std.sync.Channel<MicBlock>,
+                          read: (mut MicBlock) -> i32) -> MicLoss needs { std.sys.Clock } {
+    let last = std.sys.Clock.now()
+    let loss = MicLoss {}
+    while r.gate.load(.Acquire) == live {
+        let block = MicBlock { us: 0, gap: loss.gap }
+        let count = read(mut block)
+        let now = std.sys.Clock.now()
+        if mic_lost(count, now.saturating_sub(last)) {
+            let (_, lost) = r.gate.compare_exchange(live, live + 1, .AcqRel, .Acquire)
+            if lost { loss.interrupted = true }
+            break
+        }
+        if count == 0 { std.sys.Clock.sleep(std.time.millis(4)); continue }
+        last = now
+        block.count = count.to_u64()
+        if loss.gap > 0 { block.us = loss.us }
+        let first = block.us
+        let .Some(dropped) = r.offer(live, queue, move block) else { break }
+        loss.gap = dropped
+        if dropped > 0 {
+            loss.us = first
+            loss.interrupted = true
+        }
+    }
+    loss
+}
+
+priv fn MicLoss.finish(loss: MicLoss, queue: std.sync.Channel<MicBlock>) {
+    if loss.gap > 0 { let _ = queue.send(MicBlock { us: loss.us, gap: loss.gap }) }
+    queue.close()
+}
+
+// A permission dialog can outlive a mute or a second request. Check the
+// ticket before starting the paused stream and again after the device call.
+@inline
+priv fn Recorder.start_mic(r: Recorder, request: u64, resume: () -> bool) -> bool {
+    if r.gate.load(.Acquire) != request || r.end_us.load(.Acquire) != 0 { return false }
+    let started = resume()
+    let next = if started { request + 1 } else { request + 2 }
+    let (_, current) = r.gate.compare_exchange(request, next, .AcqRel, .Acquire)
+    current && started
+}
+
+priv fn Recorder.capture_mic(r: Recorder, request: u64, folder: str, origin: u64)
+    needs { mac.Audio, mac.Opus, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } fails { workers.Invalid } {
+    if r.gate.load(.Acquire) != request || r.end_us.load(.Acquire) != 0 { return }
+    let .Some(device) = mac.Microphone.open() else {
+        let (_, current) = r.gate.compare_exchange(request, request + 2, .AcqRel, .Acquire)
+        if current { std.sys.Stdio.eprintln("Microphone unavailable") }
+        return
+    }
+    let opened = r.start_mic(request) { device.resume() }
+    if !opened {
+        mac.Microphone.close(move device)
+        if r.gate.load(.Acquire) == request + 2 { std.sys.Stdio.eprintln("Cannot start microphone") }
+        return
+    }
+    let live = request + 1
+    let queue = std.sync.Channel.new<MicBlock>(256)
+    defer std.sync.Channel.release(move queue)
+    scope {
+        let writer = fork { try write_voice(queue, folder) }
+        let loss = r.feed_mic(live, queue) { mut block => block.read(device, origin) }
+        mac.Microphone.close(move device)
+        loss.finish(queue)
+        let result = std.tasks.Task.join_ok(move writer)
+        result?
+        if loss.interrupted { fail workers.Invalid { message: "Microphone signal was interrupted" } }
+    }
+}
+
+pub fn Recorder.listen(r: Recorder, folder: str, origin: u64) -> bool
+    needs { mac.Audio, mac.Opus, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } {
+    let ok = true
+    while r.end_us.load(.Acquire) == 0 {
+        let request = r.gate.load(.Acquire)
+        if request % 4 != OPENING { std.sys.Clock.sleep(std.time.millis(25)); continue }
+        let result = try r.capture_mic(request, folder, origin)
+        if result is .Err(e) {
+            let _ = r.gate.compare_exchange(request + 1, request + 2, .AcqRel, .Acquire)
+            std.sys.Stdio.eprintln("Cannot save voice note · ${e.message}")
+            ok = false
+        }
+    }
+    r.gate.store(MUTED, .Release)
+    ok
+}
+
+test "mute drains accepted voice packets after a slow write and rejects stale tickets" {
+    provide { std.sys.MemFs(), mac.Opus, std.sys.Clock.Fixed } {
+        let r = Recorder.new()
+        defer Recorder.close(move r)
+        r.toggle()
+        r.gate.store(LIVE, .Release)
+        let q = std.sync.Channel.new<MicBlock>(2)
+        defer std.sync.Channel.release(move q)
+        assert r.offer(LIVE, q, MicBlock { us: 100, count: 512 }) == .Some(0)
+        assert r.offer(LIVE, q, MicBlock { us: 10766, count: 441 }) == .Some(0)
+        r.microphone()
+        r.microphone()
+        assert r.offer(LIVE, q, MicBlock { us: 19954, count: 400 }) == .None
+        q.close()
+        write_voice(q, ".")?
+        let note = std.json.decode<Segment>(std.sys.Fs.read_text("voice.jsonl")?)?
+        assert note.us == 100 && note.samples == 953 && note.missing == 0
+    }
+}
+
+test "a full voice queue accounts for every dropped sample in the next packet" {
+    provide { std.sys.MemFs(), mac.Opus } {
+        let r = Recorder.new()
+        defer Recorder.close(move r)
+        r.gate.store(LIVE, .Release)
+        let q = std.sync.Channel.new<MicBlock>(1)
+        defer std.sync.Channel.release(move q)
+        assert r.offer(LIVE, q, MicBlock { us: 0, count: 480 }) == .Some(0)
+        assert r.offer(LIVE, q, MicBlock { us: 10000, count: 512 }) == .Some(512)
+        assert r.offer(LIVE, q, MicBlock { us: 10000, count: 256, gap: 512 }) == .Some(768)
+        assert q.try_recv() is .Ok(_)
+        assert r.offer(LIVE, q, MicBlock { us: 10000, count: 192, gap: 768 }) == .Some(0)
+        q.close()
+        write_voice(q, ".")?
+        let note = std.json.decode<Segment>(std.sys.Fs.read_text("voice.jsonl")?)?
+        assert note.us == 10000 && note.samples == 960 && note.missing == 768
+    }
+}
+
+test "a voice writer that cannot open its file disconnects the microphone queue" {
+    provide { std.sys.MemFs(), mac.Opus } {
+        std.sys.write_text("voice-100.opus", "unchanged")?
+        let q = std.sync.Channel.new<MicBlock>(1)
+        defer std.sync.Channel.release(move q)
+        assert q.try_send(MicBlock { us: 100, count: 512 }) is .Ok(_)
+        assert (try write_voice(q, ".")) is .Err(_)
+        assert q.try_send(MicBlock { us: 10766, count: 512 }) is .Err(.Closed { .. })
+        assert std.sys.Fs.read_text("voice-100.opus")? == "unchanged"
+        assert !std.sys.Fs.exists("voice.jsonl")?
+    }
+}
+
+test "stopping rejects new voice packets before the final save finishes" {
+    provide { std.sys.Clock.Fixed } {
+        let r = Recorder.new()
+        defer Recorder.close(move r)
+        let q = std.sync.Channel.new<MicBlock>(2)
+        defer std.sync.Channel.release(move q)
+        r.toggle()
+        r.microphone()
+        let ticket = r.gate.load(.Acquire)
+        let live = ticket + 1
+        let (_, started) = r.gate.compare_exchange(ticket, live, .AcqRel, .Acquire)
+        assert started
+        assert r.offer(live, q, MicBlock { us: 0, count: 480 }) == .Some(0)
+        r.stop()
+        assert r.status() == .Saving
+        assert r.offer(live, q, MicBlock { us: 10000, count: 480 }) == .None
+        r.shutdown()
+        assert q.len() == 1
+    }
+}
+
+test "a late permission response leaves the stream paused and a denied start can be retried" {
+    provide { std.sys.Clock.Fixed } {
+        let r = Recorder.new()
+        defer Recorder.close(move r)
+        r.toggle()
+        r.microphone()
+        let pending = r.gate.load(.Acquire)
+        r.microphone()
+        r.microphone()
+        let called = false
+        let stale = r.start_mic(pending) { called = true; true }
+        assert !called && !stale && r.status() == .Active(.Opening)
+
+        let denied = r.start_mic(r.gate.load(.Acquire)) { false }
+        assert !denied && r.status() == .Active(.Unavailable)
+        r.microphone()
+        let muted = r.start_mic(r.gate.load(.Acquire)) { r.microphone(); true }
+        assert !muted && r.status() == .Active(.Muted)
+        r.shutdown()
+    }
+}
+
+test "a lost microphone preserves the accepted audio and reports an interrupted take" {
+    provide { std.sys.Clock.Fixed, std.sys.MemFs(), mac.Opus } {
+        let r = Recorder.new()
+        defer Recorder.close(move r)
+        r.toggle()
+        r.microphone()
+        let opened = r.start_mic(r.gate.load(.Acquire)) { true }
+        assert opened
+        let q = std.sync.Channel.new<MicBlock>(2)
+        defer std.sync.Channel.release(move q)
+        let first = true
+        let live = r.gate.load(.Acquire)
+        let loss = r.feed_mic(live, q) { mut block =>
+            if first {
+                first = false
+                block.us = 32000
+                480
+            } else { -1 }
+        }
+        assert loss.interrupted && r.status() == .Active(.Unavailable)
+        loss.finish(q)
+        write_voice(q, ".")?
+        let note = std.json.decode<Segment>(std.sys.Fs.read_text("voice.jsonl")?)?
+        assert note.us == 32000 && note.samples == 480 && note.missing == 0
+        r.shutdown()
+    }
+}
+
+test "mute at a full queue dates the last gap from the first dropped sample" {
+    provide { std.sys.Clock.Fixed } {
+        let r = Recorder.new()
+        defer Recorder.close(move r)
+        r.toggle()
+        r.microphone()
+        let opened = r.start_mic(r.gate.load(.Acquire)) { true }
+        assert opened
+        let q = std.sync.Channel.new<MicBlock>(1)
+        defer std.sync.Channel.release(move q)
+        let us = 0u64
+        let live = r.gate.load(.Acquire)
+        let loss = r.feed_mic(live, q) { mut block =>
+            block.us = us
+            if us == 30000 { r.microphone() }
+            us += 10000
+            480
+        }
+        assert loss.interrupted && r.status() == .Active(.Muted)
+        assert q.try_recv() is .Ok(first) && first.us == 0 && first.count == 480
+        loss.finish(q)
+        assert q.try_recv() is .Ok(tail) && tail.us == 10000 && tail.count == 0 && tail.gap == 960
+        r.shutdown()
+    }
+}

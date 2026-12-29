@@ -1,0 +1,134 @@
+namespace models
+
+priv fn soldering(mut b: Builder) {
+    let q = rz(0.19)
+    let front = q.mul(rx(RIGHT_ANGLE))
+    let p = Mount { center: v(-526.0, 194.0, 0.0), rotation: q }
+
+    // Rubber stand-offs, aluminium chassis, elastomer bumpers and heat vents.
+    for sign in SIDES {
+        for end in SIDES {
+            b.disc(p.at(76.0 * sign, 71.0 * end, 6.0), I, 12.0, 12.0, DARK_RUBBER)
+            cap_screw(mut b, p.at(84.0 * sign, -103.0, 64.0 + end * 41.0), front, 3.8)
+        }
+    }
+    b.slab(p.at(0.0, 0.0, 66.0), q, v(201.0, 187.0, 115.0), 9.0, INK)
+    for y in [-89.0f32, 85.0] {
+        b.slab(p.at(0.0, y, 67.0), q, v(206.0, 13.0, 119.0), 6.0, DARK_RUBBER)
+    }
+    for i in 0..15 {
+        let y = 66.0 - i.to_f32() * 6.0
+        b.slab(p.at(0.0, y, 123.7), q, v(142.0, 3.0, 1.0), 1.4, DARK_RUBBER)
+        for side in SIDES {
+            b.slab(p.at(100.6 * side, y, 69.0), q, v(1.0, 3.0, 61.0), 0.4, DARK_RUBBER)
+        }
+    }
+    b.slab(p.at(0.0, -97.0, 65.0), front, v(190.0, 102.0, 9.0), 6.0, GRAPHITE)
+    b.slab(p.at(-27.0, -102.0, 81.0), front, v(96.0, 48.0, 5.0), 6.0, DARK_RUBBER)
+    sticker(mut b, p.at(-27.0, -104.7, 81.0), front, 86.0, 40.0, .Display)
+    sticker(mut b, p.at(-43.0, -101.7, 32.0), front, 47.0, 21.0, .Case)
+    let knob = p.at(55.0, -105.0, 77.0)
+    let out = front.rotate_fused(Z)
+    b.disc(knob, front, 25.0, 9.0, DARK_RUBBER)
+    b.disc(knob.add(out.scale(6.0)), front, 21.0, 8.0, WARM_BRASS)
+    b.disc(knob.add(out.scale(16.0)), front, 19.0, 18.0, RIBBED)
+    b.disc(knob.add(out.scale(24.0)), front, 18.0, 2.8, GRAPHITE)
+    for i in 0..32 {
+        let n = radial(i, 32)
+        let ridge = knob.add(front.rotate_fused(n.scale(19.0).add(Z.scale(16.0))))
+        b.turn(ridge, front, 0.72, 15.0, 6, INK)
+        if i % 2 == 0 {
+            let mark = knob.add(front.rotate_fused(n.scale(28.0).sub(Z.scale(3.0))))
+            b.turn(mark, front, 0.58, 1.0, 6, CREAM)
+        }
+    }
+    let pointer = knob.add(front.rotate_fused(v(-3.0, 12.0, 25.7)))
+    b.slab(pointer, front.mul(rz(0.24)), v(1.7, 9.0, 0.6), 0.4, CREAM)
+    b.slab(p.at(55.0, -104.0, 33.0), front, v(25.0, 15.0, 7.0), 2.0, DARK_RUBBER)
+    b.slab(p.at(49.0, -108.0, 33.0), front, v(3.0, 7.0, 1.0), 1.0, [0.29, 1.0, 0.72, 15.0])
+
+    // Lock ring, plug and soft strain relief.
+    let parts: [(f32, f32, f32, [f32; 4]); 4] = [
+        (-104.0, 12.0, 6.0, DARK_RUBBER), (-110.0, 9.6, 8.0, STEEL),
+        (-121.0, 8.3, 17.0, INK), (-137.0, 6.0, 17.0, RIBBED),
+    ]
+    for (y, r, length, color) in parts {
+        b.turn(p.at(0.0, y, 35.0), front, r, length, 16, color)
+    }
+    for i in 0..5 {
+        b.turn(p.at(0.0, -128.0 - i.to_f32() * 3.0, 35.0), front, 6.7, 1.8, 14, DARK_RUBBER)
+    }
+    let a = p.at(0.0, -145.0, 35.0)
+    let c = v(-741.0, -88.0, 7.0)
+    let end = v(-750.0, 122.0, 118.0)
+    b.hose([a, a.sub(q.rotate_fused(Y).scale(116.0)), c.add(v(93.0, -67.0, 0.0)), c], 3.7, DARK_RUBBER)
+    b.hose([c, c.add(v(-77.0, 47.0, 0.0)), end.sub(v(12.0, 60.0, -30.0)), end], 3.7, DARK_RUBBER)
+
+    let rest = v(-739.0, 262.0, 0.0)
+    b.slab(rest.add(Z.scale(11.0)), I, v(133.0, 167.0, 22.0), 8.0, GRAPHITE)
+    b.slab(rest.add(v(0.0, -42.0, 22.0)), I, v(99.0, 54.0, 5.0), 6.0, DARK_RUBBER)
+    b.slab(rest.add(v(0.0, -42.0, 25.0)), I, v(95.0, 46.0, 4.0), 5.0, [0.77, 0.57, 0.15, 13.0])
+    let tip = rest.add(v(0.0, 54.0, 42.0))
+    let axis = end.sub(tip).unit()
+    let turn = from_z(axis)
+    b.rod(tip, end, 5.5, STEEL)
+    b.rod(mix(tip, end, 0.51), end, 14.0, TEAL)
+    b.disc(end, turn, 16.0, 8.0, DARK_RUBBER)
+    b.disc(mix(tip, end, 0.52), turn, 18.0, 9.0, INK)
+    b.rod(rest.add(Z.scale(12.0)), tip.add(axis.scale(24.0)), 8.0, GRAPHITE)
+    coil(mut b, tip, tip.add(axis.scale(98.0)), 17.0, 2.2, 12)
+}
+
+priv fn reel(mut b: Builder) {
+    let p = v(-334.0, 116.0, 0.0)
+    b.disc(p.add(Z.scale(31.0)), I, 35.0, 54.0, STEEL)
+    coil(mut b, p.add(Z.scale(4.8)), p.add(Z.scale(57.0)), 35.6, 0.86, 32)
+    for z in [2.0f32, 60.0] {
+        b.disc(p.add(Z.scale(z)), I, 45.5, 4.0, TEAL)
+        b.ring(p.add(Z.scale(z)), I, 46.0, 44.0, 5.0, INK)
+    }
+    sticker(mut b, p.add(Z.scale(62.1)), I, 82.0, 82.0, .Solder)
+    b.ring(p.add(Z.scale(63.0)), I, 15.0, 9.0, 5.0, TEAL)
+    b.disc(p.add(Z.scale(63.0)), I, 9.0, 2.0, DARK_RUBBER)
+    b.hose([
+        p.add(v(34.0, -4.0, 17.0)), p.add(v(57.0, -105.0, 27.0)),
+        p.add(v(33.0, -82.0, -2.0)), p.add(v(48.0, -126.0, 2.0)),
+    ], 0.71, STEEL)
+}
+
+priv fn tray(mut b: Builder) {
+    let q = rz(-0.2)
+    let p = Mount { center: v(-364.0, -92.0, 0.0), rotation: q }
+    b.slab(p.at(0.0, 0.0, 2.0), q, v(127.0, 84.0, 4.0), 6.0, GRAPHITE)
+    b.slab(p.at(0.0, 0.0, 4.0), q, v(124.0, 81.0, 1.4), 5.0, DARK_RUBBER)
+    for sign in SIDES {
+        b.slab(p.at(62.0 * sign, 0.0, 6.0), q, v(2.0, 76.0, 12.0), 0.85, GRAPHITE)
+        b.slab(p.at(0.0, 40.0 * sign, 6.0), q, v(121.0, 2.0, 12.0), 0.85, GRAPHITE)
+    }
+    b.slab(p.at(4.0, 0.0, 7.0), q, v(2.0, 81.0, 8.0), 0.8, GRAPHITE)
+    for i in 0..23 {
+        let x = (i % 5).to_f32() * 8.0 + 14.0
+        let y = (i / 5).to_f32() * 12.0 - 26.0 + 3.0 * i.to_f32().cos()
+        let r = p.at(x, y, 7.0)
+        if i % 4 == 0 {
+            b.ring(r, I, 3.8, 2.0, 4.0, if i % 3 == 0 { WARM_BRASS } else { STEEL })
+        } else {
+            let axis = radial(i * 7, 33)
+            b.rod(r.sub(axis.scale(4.0)), r.add(axis.scale(4.0)), 1.3, GRAPHITE)
+            cap_screw(mut b, r.add(axis.scale(4.0)), from_z(axis), 2.6)
+        }
+    }
+
+    // Open spare bell with a copper-wound stator beside it.
+    for i in 0..2 {
+        let hub = p.at(-39.0 + i.to_f32() * 19.0, -13.0 + i.to_f32() * 27.0, 5.0)
+        b.disc(hub.add(Z.scale(2.0)), I, 14.0, 4.0, GRAPHITE)
+        b.ring(hub.add(Z.scale(8.0)), I, 14.0, 12.6, 12.0, INK)
+        b.ring(hub.add(Z.scale(14.0)), I, 14.4, 12.4, 1.3, [0.83, 0.14, 0.07, 12.0])
+        b.ring(hub.add(Z.scale(9.0)), I, 5.7, 2.4, 12.0, WARM_BRASS)
+        for j in 0..12 {
+            let d = radial(j, 12)
+            b.turn(hub.add(d.scale(9.0)).add(Z.scale(8.0)), I, 2.24, 10.0, 8, [0.91, 0.41, 0.12, 12.0])
+        }
+    }
+}

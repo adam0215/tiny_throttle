@@ -1,0 +1,123 @@
+namespace world
+
+priv const BANK_TILE: u64 = 64
+priv const HALO: u64 = 23
+
+@derive(Copy)
+priv struct BankTile { x: u64, y: u64, right: u64, top: u64 }
+
+/// The upstream halo is as wide as the longest fetch ray. Keying it
+/// allows a Studio edit to invalidate just the tiles that can see it.
+priv fn BankTile.key(tile: BankTile, place: Place, field: [Bank]) -> u64 {
+    let h = std.hash.Xxh64.new(5)
+    h.update("shore")
+    let row = std.bytes.Bytes.with_capacity((BANK_TILE + 2 * HALO + 4) * 16)
+    row.push_u64_le(tile.x)
+    row.push_u64_le(tile.y)
+    row.push_u32_le(place.level().to_bits())
+    row.push_u32_le(place.water_wind().to_bits())
+    row.push_u32_le(place.drift().x.to_bits())
+    row.push_u32_le(place.drift().y.to_bits())
+    row.push_u32_le(place.pitch().to_bits())
+    for y in tile.y.saturating_sub(HALO)..std.num.min(tile.top + HALO, GRID) {
+        for x in tile.x.saturating_sub(HALO)..std.num.min(tile.right + HALO, GRID) {
+            let b = field[y * GRID + x]
+            row.push_u32_le(b.depth.to_bits())
+            row.push_u32_le(b.structure.to_bits())
+            row.push_u32_le(b.distance.to_bits())
+            row.push_u32_le(b.shelter.to_bits())
+        }
+        h.update(row)
+        row.clear()
+    }
+    h.finish()
+}
+
+priv fn BankTile.bake(tile: BankTile, place: Place, field: [Bank], cache: workers.Cache, mut failures: u64)
+    -> Vec<u8> needs { std.sys.Fs } {
+    let slot = 50000 + 100 * place.id() + 9 * (tile.y / BANK_TILE) + tile.x / BANK_TILE
+    let size = (tile.top - tile.y) * (tile.right - tile.x) * 8
+    let key = if cache.root == "" { 0 } else { tile.key(place, field) }
+    if cache.read(slot, key, size) is .Some(data) { return move data }
+    let bytes = std.bytes.Bytes.with_capacity(size)
+    for y in tile.y..tile.top {
+        for x in tile.x..tile.right { bytes.push_bytes(bank_response(field, y * GRID + x, place)) }
+    }
+    cache.write(slot, key, bytes) catch { workers.Invalid { .. } => failures += 1 }
+    bytes.into_vec()
+}
+
+priv fn channel_float(b: u8) -> f32 { b.to_f32() * (1.0 / 255.0) }
+priv fn signed_float(b: u8) -> f32 { channel_float(b) * 2.0 - 1.0 }
+
+priv fn water_pixel(mut out: [u8], at: u64, r: u8, g: u8, b: u8, a: u8) {
+    let pixel = r.to_u32() | (g.to_u32() << 8) | (b.to_u32() << 16) | (a.to_u32() << 24)
+    std.bytes.store_u32_le_slice(mut out, 4 * at, pixel)
+}
+
+/// Build the CPU cells and four atlas quadrants from one quantized result.
+/// The GPU's depth, slope, fetch, flow and obstacles use the same samples.
+priv fn water_cell(
+    place: Place, field: [Bank], i: u64, channels: [u8], mut atlas: [u8],
+) -> flight.WaterCell {
+    let c = field[i]
+    let pitch = place.pitch()
+    let amp = channels[0]
+    let phase = channels[1]
+    let echo = channels[2]
+    let distance = channels[3]
+    let u = channels[4]
+    let v = channels[5]
+    // Long waves still enter beneath the pier. Shelter mainly removes chop.
+    if place == .Skaret && c.depth > -0.5 {
+        let fetch = amp.to_f32() / 255.0
+        let shoal = ((c.depth + 0.12) / 0.64).clamp(0.0, 1.0)
+        amp = soil_byte(fetch + (1.0 - fetch) * 0.43 * shoal)
+        echo = echo / 3
+    }
+    let dz = bank_slope(field, i, pitch) { b => b.depth }
+    let dir = bank_slope(field, i, pitch) { b => b.distance }.unit()
+    let z = (c.depth * 0.0625 + 0.5).clamp(0.0, 1.0)
+    let extra = (z * 255.0).fract()
+    let address = i % GRID + (i / GRID) * SHORE
+    water_pixel(mut atlas, address, soil_byte(z - extra / 255.0), soil_byte(extra),
+        soil_byte(0.5 + 0.25 * dz.x), soil_byte(0.5 + 0.25 * dz.y))
+    water_pixel(mut atlas, address + GRID, amp, phase, echo, distance)
+    water_pixel(mut atlas, address + 2 * SAMPLES, u, v, channels[6], channels[7])
+    water_pixel(mut atlas, address + 2 * SAMPLES + GRID, soil_byte(dir.x * 0.5 + 0.5),
+        soil_byte(dir.y * 0.5 + 0.5), soil_byte(c.obstruction_top / 16.0), soil_byte(c.overhang_base / 16.0))
+    flight.WaterCell {
+        depth: c.depth, amplitude: channel_float(amp)
+        phase: signed_float(phase), reflected: channel_float(echo)
+        current: [signed_float(u), signed_float(v)]
+        shore: channel_float(distance) * SHORE_LIMIT
+    }
+}
+
+priv fn bathymetry(mut site: Site, cache: workers.Cache) needs { std.sys.Fs } {
+    let place = site.place
+    let pitch = place.pitch()
+    let banks = bottom_profile(place, site.heights)
+    for f in site.parts { mark_bank(mut banks, pitch, place.level(), f) }
+    bank_distances(mut banks, pitch)
+    site.water = Vec.filled(SAMPLES, flight.WaterCell {})
+    site.atlas = Vec.filled(SAMPLES * 16, 0)
+    let tiles = (GRID + BANK_TILE - 1) / BANK_TILE
+    for row in 0..tiles {
+        for col in 0..tiles {
+            let x = col * BANK_TILE
+            let y = row * BANK_TILE
+            let tile = BankTile { x, y, right: std.num.min(x + BANK_TILE, GRID), top: std.num.min(y + BANK_TILE, GRID) }
+            let bytes = tile.bake(place, banks, cache, mut site.cache_write_failures)
+            let packed = bytes.view_of()
+            let k: u64 = 0
+            for v in tile.y..tile.top {
+                for u in tile.x..tile.right {
+                    let i = v * GRID + u
+                    site.water[i] = water_cell(place, banks, i, packed[k..(k + 8)], mut site.atlas)
+                    k += 8
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,56 @@
+namespace tiny_throttle
+
+/// A fast acquisition followed by a missed refresh can mean a burst of drawables.
+/// Only space requests when this has happened twice within eight observations.
+@derive(Copy)
+pub struct Pacing {
+    priv quick: bool = false
+    priv stalls: u32 = 0
+    priv clear: u32 = 0
+    priv spacing: u64 = 0
+}
+
+pub fn Pacing.observe(mut p: Pacing, ns: u64, acquire: u64) {
+    let paced = p.spacing != 0
+    let stall = p.quick && ns >= 17000000 && acquire >= (if paced { 5000000 } else { 15000000 })
+    p.quick = ns < 14000000
+    p.stalls = ((p.stalls << 1) & 255) | (if stall { 1 } else { 0 })
+    if stall {
+        p.clear = 0
+        if paced || p.stalls > 1 {
+            p.spacing = std.num.min(11100000, std.num.max(10750000, p.spacing + 500000))
+            p.stalls = 0
+        }
+    } else if paced {
+        p.clear += 1
+        if p.clear == 120 {
+            p.clear = 0
+            p.spacing -= 500000
+            if p.spacing < 9000000 { p.spacing = 0 }
+        }
+    }
+}
+
+pub fn Pacing.remaining_ms(p: Pacing, elapsed: u64) -> u32 {
+    if elapsed >= p.spacing { 0 } else { ((p.spacing - elapsed) / 1000000).to_u32() }
+}
+
+test "only repeated stalls in the drawable queue space requests" {
+    let p = Pacing {}
+    for _ in 0..60 {
+        p.observe(8000000, 5000000)
+        p.observe(25000000, 1000000)
+        p.observe(17000000, 16000000)
+    }
+    p.observe(8000000, 6000000)
+    p.observe(25000000, 22000000)
+    assert p.remaining_ms(0) == 0
+    p.observe(8000000, 6000000)
+    p.observe(25000000, 22000000)
+    assert p.remaining_ms(3000000) == 7 && p.remaining_ms(12000000) == 0
+    p.observe(12000000, 1000000)
+    p.observe(19000000, 8000000)
+    assert p.remaining_ms(3000000) == 8
+    for _ in 0..600 { p.observe(11000000, 1000000) }
+    assert p.remaining_ms(0) == 0
+}

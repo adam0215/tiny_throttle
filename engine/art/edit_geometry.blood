@@ -1,0 +1,181 @@
+namespace art
+
+// Share a position across paint boundaries, but never round to the OBJ
+// grid here. A recipe's small bevels and clearances are still editable.
+priv struct EditIndex {
+    points: Map<Joint, u32> = Map.new()
+    edges: Map<u64, u32> = Map.new()
+    faces: Map<u32, Vec<u64>> = Map.new()
+}
+
+priv fn edit_point(p: [f64; 3], name: str) -> [f32; 3] fails { workers.Invalid } {
+    let v = narrow(p)
+    for x in v {
+        if !x.is_finite() { fail invalid("Invalid vertex on $name") }
+    }
+    v
+}
+
+priv fn EditIndex.point(mut index: EditIndex, mut m: EditMesh, p: [f64; 3]) -> u32 fails { workers.Invalid } {
+    let v = edit_point(p, m.name)?
+    let key = Joint { at: bits(wide(v)) }
+    if index.points.lookup(key) is .Some(id) { return id }
+    let id = m.points.len().to_u32()
+    index.points.insert(key, id)
+    m.points.push(v)
+    id
+}
+
+priv fn EditIndex.edge(mut index: EditIndex, mut m: EditMesh, a: u32, b: u32) -> u32 {
+    let low = std.num.min(a, b)
+    let high = std.num.max(a, b)
+    let pair = (low.to_u64() << 32) | high.to_u64()
+    if index.edges.lookup(pair) is .Some(id) { return id }
+    let id = m.edges.len().to_u32()
+    index.edges.insert(pair, id)
+    m.edges.push([low, high])
+    id
+}
+
+priv fn has_corner(corners: [u32], point: u32) -> bool {
+    for corner in corners { if corner == point { return true } }
+    false
+}
+
+// Blender checks the set of vertices regardless of winding, first corner
+// or material. Only faces sharing the same lowest index can coincide.
+priv fn EditIndex.overprint(mut index: EditIndex, m: EditMesh, first: u64, low: u32) -> bool {
+    let ids = m.vertices.view_of()
+    let corners = ids[first..]
+    let copy = false
+    let bucket = index.faces.ensure(low, [])
+    index.faces.with_value_mut(bucket) { mut faces =>
+        for face in faces {
+            let a = m.starts[face].to_u64()
+            let b = m.starts[face + 1].to_u64()
+            if b - a != corners.len() { continue }
+            copy = true
+            for point in ids[a..b] {
+                if !has_corner(corners, point) { copy = false; break }
+            }
+            if copy { break }
+        }
+        if !copy { faces.push(m.slots.len()) }
+    }
+    copy
+}
+
+pub fn EditIndex.face(mut index: EditIndex, mut m: EditMesh, points: [[f64; 3]], slot: u64)
+    fails { workers.Invalid } {
+    if points.len() < 3 { fail invalid("Incomplete polygon on ${m.name}") }
+    if slot >= m.finishes.len() { fail invalid("Unknown material $slot on ${m.name}") }
+
+    let first = m.vertices.len()
+    let low = std.u32.MAX
+    for p in points {
+        let id = index.point(mut m, p)?
+        if has_corner(m.vertices.view_of()[first..], id) { fail invalid("Collapsed polygon on ${m.name}") }
+        low = std.num.min(low, id)
+        m.vertices.push(id)
+    }
+    let end = m.vertices.len()
+    if index.overprint(m, first, low) {
+        // Preserve both sides of the twine and every dot over Ö. Separate
+        // indices let either layer be selected and reshaped independently.
+        for i in first..end {
+            let p = m.points[m.vertices[i].to_u64()]
+            m.vertices[i] = m.points.len().to_u32()
+            m.points.push(p)
+        }
+    }
+    for i in first..end {
+        let a = m.vertices[i]
+        let b = m.vertices[if i + 1 < end { i + 1 } else { first }]
+        let edge = index.edge(mut m, a, b)
+        m.segments.push(edge)
+    }
+    m.slots.push(slot.to_u32())
+    m.starts.push(end.to_u32())
+}
+
+// Mounting datums are deliberately unconnected, including a datum that
+// happens to land at an existing corner after a local adjustment.
+pub fn EditMesh.datums(mut m: EditMesh, points: [[f64; 3]]) fails { workers.Invalid } {
+    for p in points {
+        let v = edit_point(p, m.name)?
+        m.points.push(v)
+    }
+}
+
+// Invert placement() for an object with its own local Z-up vertices.
+// The collider matrices also encode the dimensions of each unit shape.
+pub fn EditMesh.place(mut m: EditMesh, matrix: [f64]) fails { workers.Invalid } {
+    if matrix.len() != 16 { fail invalid("Missing transform on ${m.name}") }
+    m.position = [matrix[12], -matrix[14], matrix[13]]
+    let axes: [[f64; 3]; 3] = [
+        [matrix[0], -matrix[2], matrix[1]],
+        [-matrix[8], matrix[10], -matrix[9]],
+        [matrix[4], -matrix[6], matrix[5]],
+    ]
+    for i in 0..3 {
+        let size = length(axes[i])
+        if size <= 0.0 || !size.is_finite() { fail invalid("Invalid scale on ${m.name}") }
+        m.scale[i] = size
+        m.axes[i] = mul(axes[i], 1.0 / size)
+    }
+}
+
+pub fn EditProject.add(mut project: EditProject, move m: EditMesh) fails { workers.Invalid } {
+    if m.name.is_empty() || m.slots.is_empty() || m.finishes.is_empty() { fail invalid("Empty editable mesh ${m.name}") }
+    for previous in project.meshes {
+        if previous.name == m.name { fail invalid("Duplicate editable object ${m.name}") }
+    }
+    project.meshes.push(move m)
+}
+
+priv fn edit_fitting(work: Table, name: str, i: u64) -> EditMesh fails { workers.Invalid } {
+    let (matrix, colors) = lay_out(work, name, i)?
+    let m = EditMesh { name: name.clone() }
+    EditMesh.place(mut m, matrix)?
+    for slot in 0..colors.len() {
+        let (label, rgb) = colors[slot]
+        let finish = Finish {
+            base_color_factor: [rgb[0], rgb[1], rgb[2], 1.0]
+            metallic_factor: 0.0, roughness_factor: 0.53
+        }
+        m.finishes.push(Material { name: "$slot $label", pbr_metallic_roughness: move finish })
+    }
+    move m
+}
+
+priv fn edit_workbench(stem: str, replacement: [u8], changes: [u8], procedural: bool) -> EditProject
+    needs { std.sys.Fs } fails { workers.Invalid } {
+    let work = table(stem)?
+    let project = EditProject {}
+    if procedural && replacement.is_empty() && changes.is_empty() {
+        // Keep the original quads and n-gons until the author chooses a
+        // triangulated exchange format or applies a component adjustment.
+        let forms = recipe(stem)?
+        for i in 0..forms.len() {
+            let form = forms[i]
+            let m = edit_fitting(work, form.name, i)?
+            let index = EditIndex {}
+            for patch in form.faces { index.face(mut m, patch.points, patch.slot)? }
+            EditMesh.datums(mut m, form.loose)?
+            EditProject.add(mut project, move m)?
+        }
+    } else {
+        let parts = if procedural { sculpted_parts(recipe(stem)?)? } else { components(stem)? }
+        if !replacement.is_empty() { edits(mut parts, replacement)? }
+        if !changes.is_empty() { revise(mut parts, changes)? }
+        for i in 0..parts.len() {
+            let part = parts[i]
+            let m = edit_fitting(work, part.name, i)?
+            let index = EditIndex {}
+            for face in part.faces { index.face(mut m, face.points, face.slot)? }
+            EditMesh.datums(mut m, part.loose)?
+            EditProject.add(mut project, move m)?
+        }
+    }
+    move project
+}

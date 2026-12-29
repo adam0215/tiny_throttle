@@ -1,0 +1,138 @@
+namespace art
+
+// Edit in local metres before rounding to the source grid. One change
+// applies to every copy of a shared point so seams stay closed across
+// both triangle boundaries and material changes.
+@derive(std.Json) @std.Json(deny_unknown_fields)
+priv struct Adjustment {
+    shape: str
+    min_m: Vec<f64> = [-8192.0, -8192.0, -8192.0]
+    max_m: Vec<f64> = [8192.0, 8192.0, 8192.0]
+    feather_m: f64 = 0.0
+    origin_m: Vec<f64> = [0.0, 0.0, 0.0]
+    scale: Vec<f64> = [1.0, 1.0, 1.0]
+    angles_deg: Vec<f64> = [0.0, 0.0, 0.0]
+    offset_m: Vec<f64> = [0.0, 0.0, 0.0]
+    twist_deg_m: f64 = 0.0
+    taper_per_m: f64 = 0.0
+}
+
+priv fn triple(v: [f64]) -> [f64; 3] fails { workers.Invalid } {
+    if v.len() != 3 || !v.all({ c => c.is_finite() }) { fail invalid("Use three finite coordinates per vector") }
+    [v[0], v[1], v[2]]
+}
+
+priv struct Deformation {
+    low: [f64; 3]
+    high: [f64; 3]
+    feather: f64
+    pivot: [f64; 3]
+    scale: [f64; 3]
+    angles: [f64; 3]
+    offset: [f64; 3]
+    twist: f64
+    taper: f64
+}
+
+priv fn dimensions(spec: Adjustment) -> Deformation fails { workers.Invalid } {
+    let edit = Deformation {
+        low: triple(spec.min_m)?, high: triple(spec.max_m)?, feather: spec.feather_m
+        pivot: triple(spec.origin_m)?, scale: triple(spec.scale)?, angles: mul(triple(spec.angles_deg)?, PI/180.0)
+        offset: triple(spec.offset_m)?, twist: spec.twist_deg_m * PI/180.0, taper: spec.taper_per_m
+    }
+    for i in 0..3 {
+        if edit.high[i] < edit.low[i] || edit.scale[i] <= 0.0 {
+            fail invalid("Use ordered limits and a positive scale for ${spec.shape}")
+        }
+    }
+    if edit.feather < 0.0 || !edit.feather.is_finite() || !edit.twist.is_finite() || !edit.taper.is_finite() {
+        fail invalid("Use a nonnegative feather and finite twist and taper")
+    }
+    edit
+}
+
+priv fn Deformation.apply(d: Deformation, p: [f64; 3]) -> Option<[f64; 3]> fails { workers.Invalid } {
+    let gap: f64 = 0.0
+    for i in 0..3 { gap = gap.max(d.low[i] - p[i]).max(p[i] - d.high[i]) }
+    if gap > d.feather { return .None }
+    let fraction = if d.feather == 0.0 { 1.0 } else { 1.0 - gap/d.feather }
+    let weight = fraction*fraction*(3.0 - 2.0*fraction)
+    if weight == 0.0 { return .None }
+    let v = sub(p, d.pivot)
+    let factor = 1.0 + v[2] * d.taper
+    if factor <= 0.0 { fail invalid("Taper would turn a surface inside out") }
+    let angles = d.angles
+    angles[2] += d.twist * v[2]
+    for i in 0..3 { v[i] *= d.scale[i] }
+    v[0] *= factor
+    v[1] *= factor
+    for i in 0..3 {
+        if angles[i] == 0.0 { continue }
+        let (s, c) = angles[i].sin_cos()
+        let x = (i+1)%3
+        let y = (i+2)%3
+        let a = v[x]
+        let b = v[y]
+        v[x] = c*a - s*b
+        v[y] = s*a + c*b
+    }
+    let delta = sub(add(v, d.pivot, d.offset), p)
+    let result = add(p, mul(delta, weight))
+    for value in result {
+        if !value.is_finite() || value.abs() > 8192.0 { fail invalid("Fitting exceeds the 8,192 m coordinate limit") }
+    }
+    .Some(result)
+}
+
+priv fn revise(mut parts: Vec<forge.Component>, recipe: [u8]) fails { workers.Invalid } {
+    let changes = std.json.decode_bytes<Vec<Adjustment>>(recipe) catch { _ => fail invalid("Invalid fitting adjustments") }
+    for spec in changes {
+        let edit = dimensions(spec)?
+        let touched = false
+        for part in mut parts {
+            if part.name != spec.shape { continue }
+            for p in mut part.loose {
+                if edit.apply(p)? is .Some(q) { p = q; touched = true }
+            }
+            for face in mut part.faces {
+                for j in 0..3 {
+                    if edit.apply(face.points[j])? is .Some(p) {
+                        face.points[j] = p
+                        touched = true
+                    }
+                }
+            }
+        }
+        if !touched { fail invalid("No vertices selected on ${spec.shape}") }
+    }
+
+    // Quantise once in double precision before narrowing into glTF. A
+    // decimal half-way value must not fall on opposite sides in two files.
+    for part in mut parts {
+        for p in mut part.loose { p = on_grid(grid(p)) }
+        for face in mut part.faces {
+            for j in 0..3 { face.points[j] = on_grid(grid(face.points[j])) }
+        }
+    }
+}
+
+test "fitting deformations respect local boxes, taper, twist and feathering" {
+    let change = Adjustment {
+        shape: "coil", max_m: [1.0, 9.0, 9.0], feather_m: 2.0,
+        taper_per_m: 0.5, twist_deg_m: 90.0
+    }
+    let d = dimensions(change)?
+    let .Some(end) = d.apply([1.0, 0.0, 1.0])? else { assert false; return }
+    assert length(sub(end, [0.0, 1.5, 1.0])) < 1e-12
+    let .Some(mid) = d.apply([2.0, 0.0, 1.0])? else { assert false; return }
+    assert length(sub(mid, [1.0, 1.5, 1.0])) < 1e-12
+    assert d.apply([3.0, 0.0, 1.0])?.is_none()
+    assert (try d.apply([0.0, 0.0, -2.0])) is .Err(_)
+}
+
+test "workbench changes reject typos, flat geometry and empty selections" {
+    let parts: Vec<forge.Component> = []
+    assert (try revise(mut parts, r#"[{"shape":"pin","offset":[1,2,3]}]"#)) is .Err(_)
+    assert (try revise(mut parts, r#"[{"shape":"missing"}]"#)) is .Err(_)
+    assert (try dimensions(Adjustment { shape: "pin", scale: [1.0, 0.0, 1.0] })) is .Err(_)
+}

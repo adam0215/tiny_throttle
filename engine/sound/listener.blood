@@ -1,0 +1,200 @@
+namespace sound
+
+@derive(Copy)
+pub struct Ear {
+    pub at: flight.V
+    pub left: flight.V
+    pub ahead: flight.V
+    pub quad: flight.V
+    pub time: f32
+}
+
+pub fn Ear.near(a: Ear, b: Ear) -> bool {
+    let elapsed = a.time - b.time
+    elapsed >= 0.0 && elapsed < 1.0 / 30.0
+        && b.at.sub(a.at).norm2() < 0.64 && b.quad.sub(a.quad).norm2() < 0.64
+        && b.left.dot(a.left) > 0.935 && b.ahead.dot(a.ahead) > 0.935
+}
+
+priv fn Ear.pan(e: Ear, p: flight.V, level: f32) -> Stereo {
+    let dir = p.sub(e.at).unit()
+    let pan = e.left.dot(dir) * 0.43
+    let gain = level * (1.0 - 0.27 * (-e.ahead.dot(dir)).max(0.0))
+    pair(gain * (0.5 + pan).sqrt(), gain * (0.5 - pan).sqrt())
+}
+
+priv fn Ear.blocked(e: Ear, p: flight.V, c: flight.Course) -> bool {
+    // Stop short of the emitter to ignore its own mounting surface.
+    c.blocked(e.at, p.add(e.at.sub(p).limited(0.075)))
+}
+
+priv fn Ear.obstruction(e: Ear, p: flight.V, c: flight.Course) -> f32 {
+    if !e.blocked(p, c) { return 0.0 }
+    let ray = p.sub(e.at)
+    let tangent = ray.cross(flight.Z).unit()
+    if tangent.norm2() == 0.0 { tangent = flight.X }
+    let offset = tangent.scale((0.094 * ray.length()).min(0.58))
+    let mask: f32 = 1.0
+    for side in [offset.neg(), offset] {
+        let shifted = Ear { at: e.at.add(side), ..e }
+        if !shifted.blocked(p.add(side), c) { mask -= 0.327 }
+    }
+    mask
+}
+
+priv fn Ear.reflect(e: Ear, p: flight.V, distance: f32, gain: f32, c: flight.Course) -> Reflection {
+    let length = distance + e.at.sub(p).length()
+    let direct = e.at.sub(e.quad).length()
+    let excess = (length - direct).max(0.0)
+    if excess >= 343.0 * 0.154 { return Reflection {} }
+    let exposed: f32 = if direct > 0.2 && e.blocked(p, c) { 0.11 } else { 1.0 }
+    let behind = (-e.ahead.dot(p.sub(e.at).unit())).max(0.0)
+    let u = excess / (343.0 * 0.154)
+    let level = 0.146 * gain * exposed * (1.0 - u * u) / (1.0 + length * 0.036)
+    Reflection {
+        delay: (excess / 343.0).max(0.0002), gain: e.pan(p, level)
+        cutoff: (6900.0 - 4990.0 * behind) / (1.0 + length * 0.029)
+    }
+}
+
+/// Estimate direct occlusion, six arrivals and the diffuse room from the collision geometry.
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+pub fn Ear.survey(ear: Ear, mut field: Field, c: flight.Course, motors: bool) {
+    let source = if motors { ear } else { Ear { quad: ear.at, ..ear } }
+    let origin = source.quad
+    let axes = [flight.X, flight.X.neg(), flight.Y, flight.Y.neg(), flight.Z, flight.Z.neg()]
+    let count: f32 = 0.0
+    let total: f32 = 0.0
+    let sides: f32 = 0.0
+    let covered: f32 = 0.0
+    let absorption: f32 = 0.0
+    for i in 0..6 {
+        let axis = axes[i]
+        let ray = axis.scale(48.0)
+        let (hit, mat) = c.acoustic_ray(origin, origin.add(ray))
+        if hit <= 0.0 || hit >= 1.0 { continue }
+        count += 1.0
+        total += hit * 48.0
+        if axis.z == 0.0 { sides += 0.25 } else if axis.z > 0.0 { covered += 0.2 }
+        let gain: f32 = match mat { .Metal | .Glass => 1.1, .Hard => 1.0, .Wood => 0.73, .Soft => 0.28 }
+        absorption += (1.0 - gain).max(0.0)
+        field.reflections[i] = source.reflect(origin.add(ray.scale(hit)), hit * 48.0, gain, c)
+    }
+
+    // Skylights and aligned doors can let all the axial rays escape.
+    let signs: [f32; 2] = [-1.0, 1.0]
+    for x in signs {
+        for y in signs {
+            let ray = flight.v(0.39 * x, 0.44 * y, 0.81).scale(48.0)
+            let (t, _) = c.acoustic_ray(ear.at, ear.at.add(ray))
+            if t > 0.0 && t < 1.0 { covered += 0.2 }
+        }
+    }
+    if covered > 0.0 && sides < 0.75 {
+        for x in signs {
+            for y in signs {
+                let ray = flight.v(0.62 * x, 0.72 * y, 0.31).scale(48.0)
+                let (t, _) = c.acoustic_ray(origin, origin.add(ray))
+                if t > 0.0 && t < 1.0 {
+                    sides += 0.16
+                    count += 1.0
+                    total += t * ray.length()
+                }
+            }
+        }
+    }
+    let hardness = 1.0 - absorption / count.max(1.0)
+    let span = if count > 0.0 { 2.0 * total / count } else { 0.0 }
+    let mask = if motors && ear.quad.sub(ear.at).norm2() > 0.04 { ear.obstruction(ear.quad, c) } else { 0.0 }
+    field.room(covered * (0.21 + 0.79 * (sides / 0.64).min(1.0)) * hardness, span, mask)
+}
+
+pub fn Ear.place(e: Ear, mut f: Field, c: flight.Course, kind: Ambient, p: flight.V, energy: f32) {
+    if energy <= 0.002 { return }
+    let mask = e.obstruction(p, c)
+    f.receive(kind, e.pan(p, energy * (1.0 - 0.89 * mask)), mask)
+}
+
+pub fn distance_gain(distance: f32, range: f32) -> f32 {
+    let t = (distance / range).clamp(0.0, 1.0)
+    let fade = 1.0 - t * t
+    fade * fade / (1.0 + 4.0 * t * t)
+}
+
+test "a gallery listener hears the room around the camera" {
+    let boxes = [
+        flight.Obstacle { low: flight.v(-3.0, -2.0, 0.0), high: flight.v(-2.0, 2.0, 4.0) }
+        flight.Obstacle { low: flight.v(2.0, -2.0, 0.0), high: flight.v(3.0, 2.0, 4.0) }
+        flight.Obstacle { low: flight.v(-2.0, -3.0, 0.0), high: flight.v(2.0, -2.0, 4.0) }
+        flight.Obstacle { low: flight.v(-2.0, 2.0, 0.0), high: flight.v(2.0, 3.0, 4.0) }
+        flight.Obstacle { low: flight.v(-2.0, -2.0, 4.0), high: flight.v(2.0, 2.0, 5.0) }
+    ]
+    let ear = Ear { at: flight.v(0.0, 0.0, 2.0), quad: flight.v(105.0, 0.0, 8.0), left: flight.Y, ahead: flight.X, time: 0.0 }
+    let room = Field {}
+    ear.survey(mut room, flight.Course { boxes }, false)
+    for tap in room.reflections { assert (tap.delay - 4.0 / 343.0).abs() < 0.000001 }
+    assert room.coverage == 1.0 && room.span == 4.0 && room.motor_mask == 0.0
+
+    // Removing only the roof preserves all four wall distances while
+    // opening the upward diagonals to the sky.
+    let open = Field {}
+    ear.survey(mut open, flight.Course { boxes: boxes[0..4] }, false)
+    room.reflections[4] = Reflection {}
+    room.room(0.0, 4.0, 0.0)
+    assert open == room
+}
+priv fn facing_east(at: flight.V) -> Ear {
+    Ear { at, quad: at, left: flight.Y, ahead: flight.X, time: 0.0 }
+}
+
+test "a thin post shades a source less than a full wall" {
+    let source = flight.v(4.0, 0.0, 1.0)
+    let ear = facing_east(flight.Z)
+    assert ear.obstruction(source, flight.Course {}) == 0.0
+    for radius in [0.073f32, 1.0] {
+        let wall = flight.Obstacle { low: flight.v(2.0, -radius, 0.0), high: flight.v(2.05, radius, 2.0) }
+        let mask = ear.obstruction(source, flight.Course { boxes: [wall] })
+        if radius == 1.0 { assert mask == 1.0 } else { assert mask > 0.0 && mask < 0.5 }
+    }
+}
+
+test "turning exchanges left and right reflections while preserving the acoustic path" {
+    let walls = [
+        flight.Obstacle { low: flight.v(-6.0, -5.0, 0.0), high: flight.v(-5.0, 5.0, 4.0) }
+        flight.Obstacle { low: flight.v(-5.0, 3.0, 0.0), high: flight.v(5.0, 3.2, 4.0) }
+        flight.Obstacle { low: flight.v(-5.0, -5.0, 4.0), high: flight.v(5.0, 5.0, 4.1) }
+    ]
+    let ear = facing_east(flight.Z)
+    let turned = Ear { ahead: flight.X.neg(), left: flight.Y.neg(), ..ear }
+    let outdoors = Field {}
+    ear.survey(mut outdoors, flight.Course {}, true)
+    for i in 0..6 { assert (outdoors.reflections[i].delay > 0.0) == (i == 5) }
+
+    let course = flight.Course { boxes: walls }
+    let a = Field {}
+    let b = Field {}
+    ear.survey(mut a, course, true)
+    turned.survey(mut b, course, true)
+    for i in 0..6 { assert a.reflections[i].delay == b.reflections[i].delay }
+    assert (a.reflections[4].delay - 6.0 / 343.0).abs() < 0.000001
+    assert (a.reflections[1].delay - 10.0 / 343.0).abs() < 0.000001
+    assert a.reflections[1].cutoff < b.reflections[1].cutoff * 0.4
+    let side = a.reflections[2].gain
+    let reverse = b.reflections[2].gain
+    assert side.l > 3.0 * side.r && reverse.r > 3.0 * reverse.l
+}
+
+test "clearing a wall restores the direct level of a rigging source" {
+    let wall = flight.Obstacle { low: flight.v(-1.0, 2.0, 0.0), high: flight.v(1.0, 2.2, 4.0) }
+    let course = flight.Course { boxes: [wall] }
+    let source = flight.v(0.0, 4.0, 1.0)
+    let shadow = Field {}
+    let open = Field {}
+    facing_east(flight.Z).place(mut shadow, course, .Rigging, source, 0.8)
+    facing_east(flight.v(2.7, 0.0, 1.0)).place(mut open, course, .Rigging, source, 0.8)
+    let behind = shadow.level(.Rigging).l
+    let direct = open.level(.Rigging)
+    assert behind > 0.0 && direct.l > 5.0 * behind && direct.l > direct.r
+    assert distance_gain(5.0, 30.0) > distance_gain(11.0, 30.0)
+    assert distance_gain(31.0, 30.0) == 0.0
+}

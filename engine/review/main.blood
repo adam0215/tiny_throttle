@@ -1,0 +1,20 @@
+namespace review
+
+priv fn run(task: Task) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process } fails { workers.Invalid } {
+    match task {
+        .Help(text) => say(text)?
+        .Measure(options) => return check_fluids(options)?
+        .Publish(options) => review_fluids(options)?
+        .Inspect(options) => review_recording(options)?
+    }
+    0
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process } {
+    let task = parse(std.os.args()) catch {
+        workers.Invalid { message } => { std.sys.Stdio.eprintln(message); return 2 }
+    }
+    run(task) catch {
+        workers.Invalid { message } => { std.sys.Stdio.eprintln(message); return 1 }
+    }
+}

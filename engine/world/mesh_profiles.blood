@@ -1,0 +1,268 @@
+namespace world
+
+priv const SPRAY_RANGE: f32 = 13.0
+priv const CYLINDER_SIDES: u64 = 8
+priv const SPHERE_SIDES: u64 = 12
+
+// At 1440 lines and a vertical angle of 90 degrees, the focal length is
+// 720 pixels. The projection adjusts this distance at draw time.
+priv fn chord_range(diameter: f32, sides: u64) -> f32 {
+    let sagitta = 0.5 * (1.0 - (std.f32.PI / sides.to_f32()).cos())
+    diameter * sagitta * (720.0 / 0.48)
+}
+
+@derive(Copy)
+pub struct ProfileVertex {
+    priv position: flight.V
+    priv normal: flight.V
+    priv bevel: [f32; 4] = [0.0; 4]
+}
+
+// Keep indices local to a profile. Its base vertex is supplied when drawing,
+// so the scene as a whole can contain more than 65536 vertices.
+pub struct Profiles {
+    priv vertices: Vec<ProfileVertex> = []
+    priv indices: Vec<u16> = []
+}
+
+pub fn Profiles.vertex(mut m: Profiles, v: ProfileVertex) -> u16 {
+    let id = m.vertices.len()
+    assert id <= 65535
+    m.vertices.push(v)
+    id.to_u16()
+}
+
+pub fn Profiles.point(mut m: Profiles, position: flight.V, normal: flight.V) -> u16 {
+    m.vertex(ProfileVertex { position, normal })
+}
+
+pub fn Profiles.triangle(mut m: Profiles, a: u16, b: u16, c: u16) {
+    m.indices.push(a)
+    m.indices.push(b)
+    m.indices.push(c)
+}
+
+pub fn Profiles.quad(mut m: Profiles, a: u16, b: u16, c: u16, d: u16) {
+    m.triangle(a, b, c)
+    m.triangle(a, c, d)
+}
+
+priv fn Profiles.plane(mut m: Profiles, points: [flight.V; 4], normal: flight.V) {
+    let face = [0u16; 4]
+    for i in 0..4 { face[i] = m.point(points[i], normal) }
+    m.quad(face[0], face[1], face[2], face[3])
+}
+
+/// The optimized deck keeps a separate index set for the level floor pass.
+/// Fillet vertices which slide down the rim still start at Z = 0.5.
+pub fn Profiles.select_deck(mut m: Profiles, top: bool) {
+    let keep: Vec<u16> = []
+    for i in 0..(m.indices.len() / 3) {
+        let rank = i * 3
+        let flat = true
+        for k in rank..(rank + 3) {
+            let v = m.vertices[m.indices[k].to_u64()]
+            if v.position.z != 0.5 || v.bevel[2] != 0.0 { flat = false }
+        }
+        if flat == top { for k in rank..(rank + 3) { keep.push(m.indices[k]) } }
+    }
+    m.indices = move keep
+}
+
+priv fn rounded(p: flight.V, n: flight.V) -> ProfileVertex {
+    let d = n.sub(p)
+    ProfileVertex { position: p.scale(0.5), normal: n, bevel: [d.x, d.y, d.z, 1.0] }
+}
+
+// Three sign bits select the corner. A non-empty subset of axes selects
+// its face, fillet sample, or pole. No floating-point key lookup is needed.
+priv fn corner(p: flight.V, n: flight.V) -> u64 {
+    let x: u64 = if p.x > 0.0 { 8 } else { 0 }
+    let y: u64 = if p.y > 0.0 { 16 } else { 0 }
+    let z: u64 = if p.z > 0.0 { 32 } else { 0 }
+    x | y | z | n.x.abs().to_u64() | (n.y.abs().to_u64() << 1) | (n.z.abs().to_u64() << 2)
+}
+
+pub fn Profiles.block(mut m: Profiles, bevel: bool) {
+    let corners = [0u16; 64]
+    let axes = [[flight.X, flight.Y], [flight.Y, flight.Z], [flight.Z, flight.X]]
+    let signs: [f32; 2] = [-1.0, 1.0]
+    for pair in axes {
+        let u = pair[0]
+        for sign in signs {
+            let v = pair[1].scale(sign)
+            let n = u.cross(v)
+            let positions = [n.sub(u).sub(v), n.add(u).sub(v), n.add(u).add(v), n.sub(u).add(v)]
+            let ids = [0u16; 4]
+            for i in 0..4 {
+                let p = positions[i]
+                let vertex = rounded(p, n)
+                if !bevel {
+                    // In a proxy quad every vertex stores the chart plane in
+                    // eighths of the unused bevel channel.
+                    let face = n.abs().dot(flight.v(0.0, 2.0, 4.0)) + (if sign > 0.0 { 1.0 } else { 0.0 })
+                    vertex.bevel = [0.0, 0.0, 0.0, 1.125 + face * 0.125]
+                }
+                ids[i] = m.vertex(vertex)
+                corners[corner(p, n)] = ids[i]
+            }
+            m.quad(ids[0], ids[1], ids[2], ids[3])
+        }
+    }
+    if !bevel { return }
+
+    for pair in axes {
+        for sx in signs {
+            for sy in signs {
+                let a = pair[0].scale(sx)
+                let b = pair[1].scale(sy)
+                let ab = a.add(b)
+                let tangent = a.cross(b)
+                let lo = ab.sub(tangent)
+                let hi = ab.add(tangent)
+                let n = ab.unit()
+                let start = m.vertex(rounded(lo, n))
+                let end = m.vertex(rounded(hi, n))
+                corners[corner(lo, ab)] = start
+                corners[corner(hi, ab)] = end
+                m.quad(corners[corner(lo, a)], start, end, corners[corner(hi, a)])
+                m.quad(start, corners[corner(lo, b)], corners[corner(hi, b)], end)
+            }
+        }
+    }
+
+    for sx in signs {
+        for sy in signs {
+            for sz in signs {
+                let p = flight.v(sx, sy, sz)
+                let x = flight.X.scale(sx)
+                let y = flight.Y.scale(sy)
+                let z = flight.Z.scale(sz)
+                let pole = m.vertex(rounded(p, p.unit()))
+                let ring = [x, x.add(y), y, y.add(z), z, z.add(x)]
+                for i in 0..6 {
+                    let a = corners[corner(p, ring[i])]
+                    let b = corners[corner(p, ring[(i + 1) % 6])]
+                    if sx * sy * sz > 0.0 { m.triangle(pole, a, b) }
+                    else { m.triangle(pole, b, a) }
+                }
+            }
+        }
+    }
+}
+
+priv fn circle(i: u64, count: u64) -> flight.V {
+    let (y, x) = (i.to_f32() * std.f32.TAU / count.to_f32()).sin_cos()
+    flight.v(x, y, 0.0)
+}
+
+pub fn Profiles.hex(mut m: Profiles, near: bool) {
+    let low = flight.Z.scale(-0.5)
+    let top = m.point(low.neg(), flight.Z)
+    let base = m.point(low, flight.Z.neg())
+    let crest = flight.Z.scale(if near { 0.31 } else { 0.5 })
+    let radius: f32 = if near { 0.82 } else { 1.0 }
+    for i in 0..6 {
+        let a = circle(i, 6).scale(0.5)
+        let b = circle((i + 1) % 6, 6).scale(0.5)
+        let normal = a.add(b).unit()
+        let u = a.scale(radius).sub(low)
+        let v = b.scale(radius).sub(low)
+        m.plane([a.add(low), b.add(low), b.add(crest), a.add(crest)], normal)
+        if near { m.plane([a.add(crest), b.add(crest), v, u], normal.add(flight.Z).unit()) }
+        let c = m.point(u, flight.Z)
+        let d = m.point(v, flight.Z)
+        let e = m.point(a.add(low), flight.Z.neg())
+        let f = m.point(b.add(low), flight.Z.neg())
+        m.triangle(top, c, d)
+        m.triangle(base, f, e)
+    }
+}
+
+pub fn Profiles.cylinder(mut m: Profiles, count: u64) {
+    let top = m.point(flight.Z.scale(0.5), flight.Z)
+    let base = m.point(flight.Z.scale(-0.5), flight.Z.neg())
+    let ring = Vec.with_capacity<[u16; 4]>(count)
+    for i in 0..count {
+        let axis = circle(i, count)
+        let low = axis.sub(flight.Z).scale(0.5)
+        let high = axis.add(flight.Z).scale(0.5)
+        ring.push([m.point(low, axis), m.point(high, axis), m.point(low, flight.Z.neg()), m.point(high, flight.Z)])
+    }
+    for i in 0..count {
+        let a = ring[i]
+        let b = ring[(i + 1) % count]
+        m.quad(a[0], b[0], b[1], a[1])
+        m.triangle(top, a[3], b[3])
+        m.triangle(base, b[2], a[2])
+    }
+}
+
+pub fn Profiles.gable(mut m: Profiles) {
+    let roof = flight.Z.scale(0.5)
+    let left = flight.Y.scale(0.5).sub(roof)
+    let right = flight.Y.scale(-0.5).sub(roof)
+    let far = flight.X.scale(0.5)
+    for pair in [[right, left], [left, roof], [roof, right]] {
+        let u = pair[0]
+        let v = pair[1]
+        m.plane([u.sub(far), v.sub(far), v.add(far), u.add(far)], v.sub(u).cross(flight.X).unit())
+    }
+    for sign in [1.0f32, -1.0f32] {
+        let scale = flight.v(1.0, sign, 1.0)
+        let n = flight.X.scale(sign)
+        for p in [right.mul(scale), left.mul(scale), roof] {
+            let index = m.point(p.add(far.scale(sign)), n)
+            m.indices.push(index)
+        }
+    }
+}
+
+pub fn Profiles.card(mut m: Profiles, tile: f32) {
+    let uv: [[f32; 2]; 4] = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]
+    for p in uv {
+        m.vertices.push(ProfileVertex {
+            position: flight.v(p[0] - 0.5, p[1] - 0.5, 0.0)
+            normal: flight.Z, bevel: [p[0], p[1], tile, -3.0]
+        })
+    }
+    m.quad(0, 1, 2, 3)
+}
+
+pub fn Profiles.sphere(mut m: Profiles, count: u64) {
+    let bottom = m.point(flight.Z.scale(-0.5), flight.Z.neg())
+    let top = m.point(flight.Z.scale(0.5), flight.Z)
+    for row in 1..(count / 2) {
+        let (z, r) = (std.f32.TAU * row.to_f32() / count.to_f32() - std.f32.HALF_PI).sin_cos()
+        let start = m.vertices.len()
+        for i in 0..count {
+            let n = circle(i, count).scale(r).add(flight.Z.scale(z))
+            let _ = m.point(n.scale(0.5), n)
+        }
+        if row > 1 {
+            for i in 0..count {
+                let a = start + i
+                let b = start + (i + 1) % count
+                m.quad((a - count).to_u16(), (b - count).to_u16(), b.to_u16(), a.to_u16())
+            }
+        }
+        if row == 1 || row + 1 == count / 2 {
+            for i in 0..count {
+                let a = (start + i).to_u16()
+                let b = (start + (i + 1) % count).to_u16()
+                if row == 1 { m.triangle(bottom, b, a) }
+                else { m.triangle(top, a, b) }
+            }
+        }
+    }
+}
+
+pub fn Profiles.crown(mut m: Profiles, near: bool) {
+    m.sphere(if near { 16 } else { 8 })
+    for i in 0..m.vertices.len() {
+        let n = m.vertices[i].normal
+        let d = (n.x * 22.0 + n.y * 15.0 + n.z * 6.0).sin() * (n.y * 13.0 + n.z * 18.0).cos()
+        m.vertices[i].position = n.scale(0.446 + 0.054 * d)
+        m.vertices[i].normal = n.add(flight.v(d, 0.0, 0.3).scale(0.3)).unit()
+    }
+}

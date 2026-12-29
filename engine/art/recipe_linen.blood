@@ -1,0 +1,233 @@
+namespace art.recipe_linen
+
+// Metres from the middle of the orchard clothesline. The flight contacts,
+// pegs and cloth all use the same cut lengths and the same sag.
+@derive(Copy)
+pub struct Sheet {
+    pub x: f64
+    pub width: f64
+    pub drop: f64
+    pub dye: u64
+}
+
+pub const SHEETS: [Sheet; 6] = [
+    Sheet { x: -3.215, width: 0.947, drop: 0.849, dye: 2 },
+    Sheet { x: -2.154, width: 0.667, drop: 0.417, dye: 0 },
+    Sheet { x: -0.976, width: 1.380, drop: 1.654, dye: 0 },
+    Sheet { x:  0.672, width: 1.504, drop: 1.394, dye: 1 },
+    Sheet { x:  2.093, width: 0.610, drop: 0.575, dye: 3 },
+    Sheet { x:  3.025, width: 0.895, drop: 0.762, dye: 2 },
+]
+
+pub fn wire(x: f64) -> f64 { 2.15 + 0.01375*x*x }
+
+priv fn cord() -> art.Form {
+    let m = art.Form { name: "cord" }
+    let line = Vec.from_fn(33) { i =>
+        let x = i.to_f64()/4.0 - 4.0
+        [x, 0.0, wire(x)]
+    }
+    m.pipe(line, 0.0061, 6, 6)
+    for side in art.SIDES {
+        // A screw eye and two tight turns of the free end at each post.
+        m.turn([3.937*side, 0.0, 2.37], art.mul(art.X, side), [[-0.027, 0.008], [0.017, 0.008]], 6, 5)
+        let eye = Vec.from_fn(13) { j =>
+            let a = art.TAU*j.to_f64()/12.0
+            [(3.891 + 0.024*a.cos())*side, 0.0, 2.37 + 0.024*a.sin()]
+        }
+        m.pipe(eye, 0.005, 6, 5, false)
+        let knot = Vec.with_capacity<[f64; 3]>(19)
+        for j in 0..17 {
+            let x = 3.875 - j.to_f64()*0.0015
+            let a = art.TAU*j.to_f64()/8.0
+            knot.push([x*side, 0.0105*a.cos(), wire(x) + 0.0105*a.sin()])
+        }
+        knot.push([3.831*side, 0.012, 2.345])
+        knot.push([3.824*side, 0.012, 2.316])
+        m.pipe(knot, 0.0059, 5, 6)
+    }
+    move m
+}
+
+@derive(Copy)
+priv struct Peg { x: f64, sin: f64, cos: f64 }
+
+priv fn Peg.at(p: Peg, dx: f64, y: f64, z: f64) -> [f64; 3] {
+    [p.x + dx, y*p.cos - z*p.sin, wire(p.x) + y*p.sin + z*p.cos]
+}
+
+priv fn peg(mut m: art.Form, x: f64, angle: f64) {
+    // The slot inside each birch jaw straddles the rope and folded hem.
+    let p = Peg { x, sin: angle.sin(), cos: angle.cos() }
+    let jaw: [[f64; 2]; 11] = [
+        [0.007, -0.014], [0.017, -0.012], [0.016, 0.037], [0.023, 0.077],
+        [0.014, 0.079], [0.004, 0.033], [0.008, 0.027], [0.005, 0.019],
+        [0.005, 0.008], [0.010, 0.0], [0.006, -0.008],
+    ]
+    for side in art.SIDES {
+        let sections: Vec<Vec<[f64; 3]>> = []
+        for dx in [-0.008f64, 0.008] {
+            let rim = Vec.from_fn(jaw.len()) { i =>
+                let q = jaw[if side > 0.0 { i } else { jaw.len() - 1 - i }]
+                p.at(dx, q[0]*side, q[1])
+            }
+            sections.push(move rim)
+        }
+        m.loft(sections, 4)
+    }
+    m.turn(p.at(0.0, 0.0, 0.028), art.X, [
+        [-0.0092, 0.006], [-0.007, 0.0077], [0.007, 0.0077], [0.0092, 0.006],
+    ], 8, 5)
+    m.pipe([
+        p.at(-0.009, -0.015, 0.039), p.at(-0.009, 0.0, 0.028),
+        p.at(-0.008, 0.0158, 0.015), p.at(0.008, 0.0158, 0.015),
+        p.at(0.009, 0.0, 0.028), p.at(0.009, -0.015, 0.039),
+    ], 0.0015, 4, 5)
+}
+
+priv fn clips() -> art.Form {
+    let m = art.Form { name: "clips" }
+    for i in 0..SHEETS.len() {
+        let sheet = SHEETS[i]
+        for side in art.SIDES {
+            peg(mut m, sheet.x + side*sheet.width*0.432, 0.09*(2.78*i.to_f64() + side).sin())
+        }
+    }
+    move m
+}
+
+// The first six rows cross the turned-back strip and the rope. Narrow
+// pairs of rows at the free end give the towels their woven stripes.
+priv fn folds(tall: bool) -> Vec<f64> {
+    let rows: Vec<f64> = [-0.082, -0.049, -0.017, -0.0001, 0.0, 0.0001, 0.017, 0.067, 0.159, 0.288]
+    if tall {
+        for i in 6..16 { rows.push(i.to_f64()/16.0) }
+    } else {
+        for v in [0.453f64, 0.615, 0.745, 0.837, 0.855, 0.882, 0.895, 0.95] { rows.push(v) }
+    }
+    rows.push(0.989)
+    rows.push(1.0)
+    move rows
+}
+
+priv fn fold(sheet: Sheet, phase: f64, u: f64, v: f64) -> [f64; 3] {
+    let x = sheet.x + sheet.width*u
+    if v.abs() <= 0.0001 {
+        return [x, 0.009*v/0.0001, wire(x) + 0.009*(1.0 - v.abs()/0.0001)]
+    }
+    if v < 0.0 {
+        let drop = v*(1.0 + 0.102*(phase + u*5.0).sin())
+        return [x, -0.009 + v*(0.14 + 0.063*(23.0*u + phase).sin()), wire(x) + drop]
+    }
+
+    // Diagonal tension radiates from each peg. Differential shrinkage
+    // gathers the side seams and pulls one corner above the other.
+    let free = 1.0 - (-v*6.1).exp()
+    let pull = (u.abs() - 0.432)/(0.075 + 0.44*v)
+    let weight = (-pull*pull).exp()
+    let waves = if sheet.drop > 1.0 { 31.0f64 } else { 22.0 }
+    let ripple = (phase + u*waves + 2.7*v).sin()
+    let low = (phase - 12.4*u + v).cos()
+    x += free*sheet.width*(0.013*(phase + v*3.4).sin() - 0.031*u*v + 0.004*ripple)
+    let z = wire(x) - v*sheet.drop + free*(0.021*phase.sin()*u + 0.008*low)
+    z += 0.013*free*weight
+    let y = 0.009 + v*(sheet.drop*0.154).min(0.137)
+    y += free*sheet.width*(0.029*ripple + 0.032*low + 0.022*(7.0*pull).sin()*weight)
+    [x, y, z]
+}
+
+priv fn stripe(index: u64, v: f64) -> u64 {
+    let s = SHEETS[index]
+    let towel = s.drop <= 1.0
+    if towel && (v == 0.855 || v == 0.895) {
+        if index == 1 { return 3 }
+        return if s.dye == 0 { 1 } else { 0 }
+    }
+    if !towel && v == 0.989 { return if s.dye == 0 { 1 } else { 0 } }
+    s.dye
+}
+
+priv fn panel(mut m: art.Form, q: [[f64; 3]; 4], slot: u64, flip: bool) {
+    if flip { m.face([q[3], q[2], q[1], q[0]], slot) }
+    else { m.face(q, slot) }
+}
+
+priv fn wash(mut m: art.Form, index: u64) {
+    let s = SHEETS[index]
+    let phase = (index + 1).to_f64()*2.399
+    let nx: u64 = if s.drop > 1.0 { 30 } else { 20 }
+    let rows = folds(s.drop > 1.0)
+    let stride = nx + 1
+
+    // Exactly 1.8 mm separates the faces. At the crest the return lies
+    // below the outer face, then follows it down the opposite side.
+    let outside = Vec.with_capacity<[f64; 3]>(rows.len()*stride)
+    let inside = Vec.with_capacity<[f64; 3]>(rows.len()*stride)
+    for v in rows {
+        for i in 0..stride {
+            let p = fold(s, phase, i.to_f64()/nx.to_f64() - 0.5, v)
+            outside.push(p)
+            if v == 0.0 { p[2] -= 0.0018 }
+            else if v < 0.0 { p[1] += 0.0018 }
+            else { p[1] -= 0.0018 }
+            inside.push(p)
+        }
+    }
+    for flip in [false, true] {
+        let grid = if flip { inside.view_of() } else { outside.view_of() }
+        for j in 1..rows.len() {
+            let slot = stripe(index, rows[j])
+            for i in 0..nx {
+                let b = j*stride + i
+                let a = b - stride
+                panel(mut m, [grid[a], grid[a + 1], grid[b + 1], grid[b]], slot, flip)
+            }
+        }
+    }
+    // Close all four edges around the same cut, including the free hem.
+    for flip in [false, true] {
+        let col = if flip { nx } else { 0 }
+        let row = if flip { rows.len() - 1 } else { 0 }
+        for j in 0..(rows.len() - 1) {
+            let a = j*stride + col
+            let b = a + stride
+            panel(mut m, [outside[a], outside[b], inside[b], inside[a]], s.dye, flip)
+        }
+        for j in 0..nx {
+            let a = row*stride + j
+            let b = a + 1
+            panel(mut m, [outside[b], outside[a], inside[a], inside[b]], s.dye, flip)
+        }
+    }
+}
+
+pub fn build() -> Vec<art.Form> {
+    let m = art.Form { name: "linen" }
+    for i in 0..SHEETS.len() { wash(mut m, i) }
+    [cord(), clips(), move m]
+}
+
+test "each folded sheet encloses a thin layer with no open hem" {
+    for index in 0..SHEETS.len() {
+        let m = art.Form { name: "cut" }
+        wash(mut m, index)
+        // The signed area vectors cancel on a closed surface. The volume
+        // also checks the winding and includes the short return above the line.
+        let balance = art.ZERO
+        let volume = 0.0f64
+        for face in m.faces {
+            let a = face.points[0]
+            for i in 2..face.points.len() {
+                let b = art.sub(face.points[i - 1], a)
+                let c = art.sub(face.points[i], a)
+                let normal = art.cross(b, c)
+                balance = art.add(balance, normal)
+                volume += art.dot(a, normal)/6.0
+            }
+        }
+        assert art.length(balance) < 1.0e-10
+        let s = SHEETS[index]
+        let thickness = volume/(s.width*s.drop)
+        assert thickness > 0.0016 && thickness < 0.0025
+    }
+}

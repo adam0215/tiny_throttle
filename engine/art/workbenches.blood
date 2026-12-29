@@ -1,0 +1,81 @@
+namespace art
+
+pub const WORKBENCHES: [str; 10] = [
+    "bale", "farm/cycle", "farm/linen", "farm/machine", "yard/fittings",
+    "coast/craft", "coast/fittings", "coast/store", "home/appliances", "home/books"
+]
+
+priv struct Table {
+    site: str
+    pitch: f64
+    colors: Vec<(str, [f64; 3])> = []
+}
+
+priv fn tint(s: Swatch, power: f64) -> [f64; 3] {
+    let v = ZERO
+    for i in 0..3 { v[i] = (s.rgb[i].to_f64()/255.0).pow(power) }
+    v
+}
+
+priv fn table(stem: str) -> Table fails { workers.Invalid } {
+    match stem {
+        "bale" => Table { site: "Äppelbacken", pitch: 0.0, colors: [
+            ("Stubble@27", [0.54, 0.31, 0.077]), ("Binding@27", [0.229, 0.122, 0.032])
+        ] }
+        "farm/cycle" | "farm/linen" => {
+            let k = Kit {}
+            let cycle = stem == "farm/cycle"
+            if cycle { cycle_palette(mut k) } else { linen_palette(mut k) }
+            let work = Table { site: "Äppelbacken", pitch: if cycle { 1.91 } else { 8.5 } }
+            for swatch in k.swatches { work.colors.push((swatch.name.clone(), tint(swatch, 2.2))) }
+            move work
+        }
+        "farm/machine" => Table { site: "Äppelbacken", pitch: 1.6, colors: [
+            ("Cast", [0.088, 0.099, 0.107]), ("Detail", [0.153, 0.137, 0.114]),
+            ("Rim", [0.411, 0.209, 0.104]), ("Light", [0.62, 0.572, 0.426]),
+            ("Bulb", [0.951, 0.841, 0.632])
+        ] }
+        "yard/fittings" => Table { site: "Varvet", pitch: 2.35, colors: [
+            ("Body", [0.831, 0.42, 0.045]), ("Trim", [0.076, 0.094, 0.104])
+        ] }
+        "coast/craft" => Table { site: "Skäret", pitch: 4.7, colors: [
+            ("Enamel", [0.17, 0.224, 0.273]), ("Trim", [0.029, 0.032, 0.044]),
+            ("Rope", [0.624, 0.486, 0.38]), ("Alloy", [0.504, 0.511, 0.519]),
+            ("Canvas", [0.018, 0.06, 0.139])
+        ] }
+        "coast/fittings" => Table { site: "Skäret", pitch: 1.25, colors: [
+            ("Enamel", [0.73, 0.138, 0.033]), ("Trim", [0.784, 0.726, 0.597]),
+            ("Rope", [0.148, 0.146, 0.118]), ("Marker", [0.817, 0.146, 0.026]),
+            ("Stripe", [0.851, 0.783, 0.639]), ("Lead", [0.47, 0.35, 0.211])
+        ] }
+        "coast/store" => Table { site: "Skäret", pitch: 0.94, colors: [
+            ("Enamel", [0.208, 0.282, 0.237]), ("Red", [0.636, 0.076, 0.044]),
+            ("Brass", [0.667, 0.352, 0.116]), ("Canvas", [0.806, 0.714, 0.526])
+        ] }
+        "home/appliances" => Table { site: "Köket", pitch: 0.27, colors: [
+            ("Nickel", [0.58, 0.62, 0.65]), ("Coffee", [0.046, 0.02, 0.01]), ("Cork", [0.512, 0.256, 0.131])
+        ] }
+        "home/books" => Table { site: "Köket", pitch: 0.0 }
+        _ => fail invalid("Choose a workbench from ${std.text.join([s.clone() for s in WORKBENCHES], ", ")}")
+    }
+}
+
+// One mesh per editable component. Slots are local to the mesh and can be
+// repainted independently by each instance of the same fitting in game.
+priv fn lay_out(work: Table, name: str, i: u64) -> (Vec<f64>, Vec<(str, [f64; 3])>)
+    fails { workers.Invalid } {
+    if !work.colors.is_empty() {
+        let p = [(i%3).to_f64() * work.pitch, (i/3).to_f64() * work.pitch, 0.0]
+        return (placement(p), work.colors.clone())
+    }
+    let bindings = Kit {}
+    art.kokbok.palette(mut bindings)
+    let (base, axes, names) = art.kokbok.binding(name)?
+    let colors: Vec<(str, [f64; 3])> = []
+    for label in names {
+        for swatch in bindings.swatches {
+            if label == swatch.name { colors.push((label.clone(), tint(swatch, 1.0))) }
+        }
+    }
+    (placement(base, axes), move colors)
+}

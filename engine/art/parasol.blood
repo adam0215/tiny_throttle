@@ -1,0 +1,153 @@
+namespace art.parasol
+
+// Pier dining. Cut fabric under tension over radiating ribs and bentwood seats.
+
+priv const STRIPE: str = "Canvas@8"
+priv const CLOTH: str = "Linen@8"
+priv const WOOD: str = "Teak@17"
+priv const CHAIR: str = "Painted timber@26"
+priv const IRON: str = "Lacquered steel@9"
+priv const METAL: str = "Stainless@9"
+priv const GLASS: str = "Bottle@15"
+
+priv fn canvas(i: f64, u: f64, v: f64, down: f64 = 0.0) -> [f64; 3] needs { art.Angles } {
+    let a = (i + u)*art.TAU/12.0
+    let pull = art.Angles.sin(art.PI*u).pow(1.37)
+    let r = (1.527 - 0.038*pull)*v
+    let z = 2.933 - 0.385*v - 0.199*v.pow(2.0) - 0.068*pull*v - down
+    [r*art.Angles.cos(a), r*art.Angles.sin(a), z]
+}
+
+priv fn shelter(mut kit: art.Kit) needs { art.Angles } {
+    for i in 0..12 {
+        let colour = if i % 2 != 0 { STRIPE } else { CLOTH }
+        let previous: Vec<[f64; 3]> = []
+        for column in 0..9 {
+            let u = column.to_f64()/8.0
+            let points: Vec<[f64; 3]> = [canvas(i.to_f64(), u, t) for t in [0.044f64, 0.139, 0.312, 0.536, 0.823, 1.0]]
+            points.push(canvas(i.to_f64(), u, 1.0, 0.112 + (0.081*art.Angles.sin(art.PI*u))))
+            if column > 0 {
+                for j in 1..points.len() {
+                    let a = previous[j - 1]
+                    let b = previous[j]
+                    let c = points[j]
+                    let d = points[j - 1]
+                    // Winding on both sides of the cloth permits over- and
+                    // under-flight with the normal backface culling policy.
+                    kit.face(colour, [a, b, c, d])
+                    kit.face(colour, [d, c, b, a])
+                }
+            }
+            previous = move points
+        }
+        kit.tube(CLOTH, [art.sample(canvas(i.to_f64(), 0.0, v, -0.007), 0.012) for v in [0.04f64, 0.19, 0.42, 0.67, 1.0]], 5)
+        kit.tube(IRON, [art.sample(canvas(i.to_f64(), 0.0, v, 0.013), 0.018) for v in [0.04f64, 0.19, 0.42, 0.67, 0.992]], 6)
+        kit.rod(METAL, [0.0, 0.0, 2.057], canvas(i.to_f64(), 0.0, 0.584, 0.033), 0.011, 6)
+    }
+    kit.shell(WOOD, [0.0, 0.0, 0.0], art.Z, [
+        [0.73, 0.037], [2.018, 0.037], [2.034, 0.061], [2.115, 0.061], [2.145, 0.037], [2.784, 0.037],
+        [2.822, 0.095], [2.893, 0.095], [2.921, 0.083], [2.983, 0.031], [3.001, 0.0]
+    ], 12)
+    kit.proxy([0.0, 0.0, 1.821], [0.073, 0.073, 2.139], art.Z, true)
+
+    // Split the sloping canopy so approaching under the rim is possible.
+    for row in [
+        [2.297f64, 1.493, 0.154], [2.473, 1.274, 0.179], [2.641, 0.922, 0.166], [2.805, 0.487, 0.183]
+    ] {
+        let z = row[0]
+        let r = row[1]
+        let h = row[2]
+        kit.proxy([0.0, 0.0, z], [2.0*r, 2.0*r, h], art.Z, true)
+    }
+}
+
+@derive(Copy)
+priv struct Seat { x: [f64; 3], y: [f64; 3], radius: f64 }
+
+priv fn Seat.p(s: Seat, u: f64, v: f64, z: f64) -> [f64; 3] {
+    art.add(art.mul(s.x, s.radius + u), art.mul(s.y, v), [0.0, 0.0, z])
+}
+
+priv fn chair(mut kit: art.Kit, a: f64, radius: f64) needs { art.Angles } {
+    let x: [f64; 3] = [art.Angles.cos(a), art.Angles.sin(a), 0.0]
+    let y: [f64; 3] = [-art.Angles.sin(a), art.Angles.cos(a), 0.0]
+    let seat = Seat { x, y, radius }
+    kit.shell(CHAIR, seat.p(0.0, 0.0, 0.443), art.Z, [
+        [-0.037, 0.0], [-0.031, 0.179], [-0.009, 0.229], [0.021, 0.233], [0.038, 0.199], [0.038, 0.0]
+    ], 16)
+    for sign in art.SIDES {
+        for end in art.SIDES {
+            let top = seat.p(0.108*end, 0.133*sign, 0.421)
+            kit.rod(WOOD, seat.p(0.167*end, 0.169*sign, 0.009), top, 0.019, 7)
+        }
+        kit.tube(
+            WOOD,
+            [
+                art.sample(seat.p(0.138, 0.147*sign, 0.332), 0.017),
+                art.sample(seat.p(0.147, 0.163*sign, 0.556), 0.017),
+                art.sample(seat.p(0.166, 0.173*sign, 0.74), 0.017),
+                art.sample(seat.p(0.19, 0.168*sign, 0.878), 0.016)
+            ],
+            7
+        )
+    }
+    for h in [0.699f64, 0.768, 0.837] {
+        kit.tube(
+            CHAIR,
+            [art.sample(seat.p(
+                0.132 + (0.087*art.Angles.cos((j.to_f64() - 4.0)*0.28)),
+                0.215*art.Angles.sin((j.to_f64() - 4.0)*0.28), h
+            ), 0.019) for j in 0..9],
+            7, false, 1.28
+        )
+    }
+    kit.proxy(seat.p(0.0, 0.0, 0.435), [0.441, 0.441, 0.067], art.Z, true)
+    kit.proxy(seat.p(0.181, 0.0, 0.688), [0.212, 0.212, 0.414], art.Z, true)
+}
+
+priv fn places(mut kit: art.Kit) needs { art.Angles } {
+    kit.shell(IRON, [0.0, 0.0, 0.0], art.Z, [
+        [0.0, 0.0], [0.008, 0.279], [0.026, 0.283], [0.051, 0.241], [0.073, 0.116], [0.124, 0.052],
+        [0.684, 0.052], [0.71, 0.222]
+    ], 16)
+    kit.shell(WOOD, [0.0, 0.0, 0.0], art.Z, [
+        [0.702, 0.0], [0.702, 0.547], [0.721, 0.583], [0.748, 0.586], [0.768, 0.567], [0.768, 0.0]
+    ], 32)
+    kit.proxy([0.0, 0.0, 0.359], [0.108, 0.108, 0.718], art.Z, true)
+    kit.proxy([0.0, 0.0, 0.739], [1.163, 1.163, 0.066], art.Z, true)
+    let angles: [f64; 4] = [0.067f64, 1.608, 3.271, 4.573]
+    for i in 0..angles.len() {
+        let angle = angles[i]
+        chair(mut kit, angle, [0.834f64, 0.899, 0.719, 0.865][i])
+        let x: [f64; 3] = [art.Angles.cos(angle), art.Angles.sin(angle), 0.0]
+        let y: [f64; 3] = [-art.Angles.sin(angle), art.Angles.cos(angle), 0.0]
+        let plate = art.mul(x, 0.376)
+        kit.shell(CLOTH, plate, art.Z, [
+            [0.769, 0.077], [0.789, 0.122], [0.792, 0.109], [0.778, 0.071], [0.778, 0.0]
+        ], 16)
+        kit.cylinder(GLASS, art.add(plate, art.mul(y, 0.203), art.mul(art.Z, 0.842)), art.Z, 0.047, 0.145, 10)
+        for side in art.SIDES {
+            kit.box(
+                METAL, art.add(plate, art.mul(y, 0.152*side), art.mul(art.Z, 0.772)), [0.164, 0.019, 0.009],
+                [x, y, art.Z]
+            )
+        }
+    }
+    kit.shell(GLASS, [0.12, 0.105, 0.0], art.Z, [
+        [0.766, 0.054], [0.987, 0.054], [1.039, 0.021], [1.114, 0.021], [1.124, 0.024], [1.132, 0.0]
+    ], 10)
+    kit.cylinder(CLOTH, [0.12, 0.105, 0.873], art.Z, 0.055, 0.098, 10)
+}
+
+pub fn build(mut kit: art.Kit, canopy: bool) needs { art.Angles } {
+    kit.paint(STRIPE, [182, 52, 36])
+    kit.paint(CLOTH, [241, 229, 201])
+    kit.paint(WOOD, [147, 110, 77])
+    kit.paint(CHAIR, [31, 78, 66])
+    kit.paint(IRON, [49, 54, 51])
+    kit.paint(METAL, [175, 179, 164])
+    kit.paint(GLASS, [75, 105, 89])
+
+    if canopy { shelter(mut kit) }
+    places(mut kit)
+}

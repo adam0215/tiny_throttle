@@ -1,0 +1,73 @@
+namespace mac
+
+pub shareable extern service Registry {
+    fn matching(class: std.ffi.CStr) -> Option<Handle> = "IOServiceMatching"
+    fn services(port: u32, spec: Handle, @ptr mut iterator: [u32]) -> i32 = "IOServiceGetMatchingServices"
+    fn next(iterator: u32) -> u32 = "IOIteratorNext"
+    fn release(entry: u32) -> i32 = "IOObjectRelease"
+    fn property(entry: u32, key: Handle, allocator: u64, options: u32) -> Option<Handle> = "IORegistryEntryCreateCFProperty"
+    fn key(allocator: u64, name: std.ffi.CStr, encoding: u32) -> Option<Handle> = "CFStringCreateWithCString"
+    fn type_id(value: Handle) -> u64 = "CFGetTypeID"
+    fn number_id() -> u64 = "CFNumberGetTypeID"
+    fn string_id() -> u64 = "CFStringGetTypeID"
+    fn number(value: Handle, kind: i64, @ptr mut out: [i32]) -> bool = "CFNumberGetValue"
+    fn string(value: Handle, @ptr mut out: [u8], capacity: i64, encoding: u32) -> bool = "CFStringGetCString"
+    fn drop(value: Handle) = "CFRelease"
+}
+
+priv const UTF8: u32 = 0x08000100
+
+priv fn attribute(entry: u32, name: std.ffi.CStr) -> Option<Handle> needs { Registry } {
+    let .Some(key) = Registry.key(0, name, UTF8) else { return .None }
+    defer Registry.drop(key)
+    Registry.property(entry, key, 0, 0)
+}
+
+priv fn matches(entry: u32, name: std.ffi.CStr, expected: i32) -> bool needs { Registry } {
+    let .Some(value) = attribute(entry, name) else { return false }
+    defer Registry.drop(value)
+    let out: [i32; 1] = [0]
+    Registry.type_id(value) == Registry.number_id() && Registry.number(value, 3, mut out) && out[0] == expected
+}
+
+priv fn owner_name(text: str) -> Option<str> {
+    let parts = std.text.split_once(text, ", ") catch { std.NotFound {} => return .None }
+    let name = std.text.trim(parts.after)
+    if name == "" { return .None }
+    let end = std.text.floor_char_boundary(name, std.num.min(name.len(), 32))
+    let bytes: [u8] = name
+    .Some(std.text.from_utf8_lossy(bytes[0..end]))
+}
+
+priv fn interface_owner(entry: u32) -> Option<str> needs { Registry } {
+    if !matches(entry, c"bInterfaceNumber", 0) || !matches(entry, c"idVendor", 0x045e)
+        || !matches(entry, c"idProduct", 0x02dd) { return .None }
+    let .Some(value) = attribute(entry, c"UsbExclusiveOwner") else { return .None }
+    defer Registry.drop(value)
+    let bytes: [u8; 1024] = [0; 1024]
+    if Registry.type_id(value) != Registry.string_id() || !Registry.string(value, mut bytes, 1024, UTF8) { return .None }
+    let end: u64 = 0
+    while end < 1024 && bytes[end] != 0 { end += 1 }
+    owner_name(std.text.from_utf8_lossy(bytes[0..end]))
+}
+
+/// Query only a busy controller's input interface. IOServiceGetMatchingServices consumes the dictionary.
+pub fn xbox_owner() -> Option<str> needs { Registry } {
+    let .Some(spec) = Registry.matching(c"IOUSBHostInterface") else { return .None }
+    let iterator: [u32; 1] = [0]
+    if Registry.services(0, spec, mut iterator) != 0 { return .None }
+    defer { let _ = Registry.release(iterator[0]) }
+    loop {
+        let entry = Registry.next(iterator[0])
+        if entry == 0 { return .None }
+        let name = interface_owner(entry)
+        let _ = Registry.release(entry)
+        if name.is_some() { return move name }
+    }
+}
+
+test "USB owner is a bounded display name without the pid" {
+    assert owner_name("pid 42, Example Browser") == .Some("Example Browser")
+    assert owner_name("pid 42, ") is .None && owner_name("missing") is .None
+    assert owner_name("pid 2, 1234567890123456789012345678901äö") == .Some("1234567890123456789012345678901")
+}

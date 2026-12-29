@@ -1,0 +1,141 @@
+namespace tiny_throttle
+
+@derive(Copy, Eq)
+pub struct Profile {
+    pub rates: [f32; 3], pub center: [f32; 3], pub expo: [f32; 3]
+    pub throttle_mid: f32, pub throttle_expo: f32, pub precision: f32
+    pub camera: Camera
+}
+
+pub fn drone_index(d: flight.Drone) -> u64 { match d { .Freestyle => 0, .Whoop => 1, .Scout => 2 } }
+
+pub fn Profile.preset(d: flight.Drone) -> Profile {
+    let tune = d.tune()
+    let camera = match d {
+        .Freestyle => Camera {},
+        .Whoop => Camera { tilt: 8.0, distance: 0.5 },
+        .Scout => Camera { tilt: 3.0, distance: 0.5 },
+    }
+    Profile {
+        rates: tune.rates.array(), center: tune.center.array(), expo: tune.expo.array()
+        throttle_mid: tune.throttle_mid, throttle_expo: tune.throttle_expo
+        precision: if d == .Scout { 0.50 } else { 0.35 }, camera
+    }
+}
+
+@derive(Copy, Eq)
+pub struct Spawn { pub position: flight.V, pub yaw: f32 = 0.0 }
+
+pub fn Spawn.valid(p: Spawn) -> bool {
+    if !p.yaw.is_finite() { return false }
+    for x in p.position.array() { if !(x.abs() <= 100000.0) { return false } }
+    true
+}
+
+@derive(Copy, Eq)
+pub struct Settings {
+    pub drone: flight.Drone = .Freestyle
+    pub profiles: [Profile; 3]
+    pub place: world.Place = .Blueprint
+    pub start: u64 = 0
+    pub spawn: Option<Spawn> = .None
+    pub saved_starts: [Option<Spawn>; 5] = [.None; 5]
+    pub hud: bool = true
+    pub sticks: bool = true
+    pub debug: bool = false
+    pub fullscreen: bool = false
+    pub motors: f32 = 0.38
+    pub wind: f32 = 0.24
+    pub hour: f32 = world.AFTERNOON
+    pub wind_mps: f32 = 0.0
+    pub wind_from_deg: f32 = 180.0
+    pub ambience: f32 = 0.25
+    pub rumble: f32 = 0.5
+    pub calibration: Calibration = Calibration {}
+}
+
+pub fn Settings.defaults() -> Settings {
+    Settings { profiles: [Profile.preset(.Freestyle), Profile.preset(.Whoop), Profile.preset(.Scout)] }
+}
+
+pub fn Settings.profile(s: Settings) -> Profile { s.profiles[drone_index(s.drone)] }
+
+pub fn Settings.tune(s: Settings) -> flight.Tune {
+    let a = s.profile()
+    flight.Tune {
+        rates: flight.V.from_array(a.rates), center: flight.V.from_array(a.center), expo: flight.V.from_array(a.expo)
+        throttle_mid: a.throttle_mid, throttle_expo: a.throttle_expo, ..s.drone.tune()
+    }
+}
+
+pub fn Settings.saved(s: Settings, p: world.Place) -> Option<Spawn> {
+    if p == s.place && s.spawn.is_some() { return s.spawn }
+    s.saved_starts[p.id()]
+}
+
+pub fn Settings.save_position(mut s: Settings, pad: Option<Spawn>) {
+    s.spawn = pad
+    s.saved_starts[s.place.id()] = pad
+}
+
+priv fn Settings.release(mut s: Settings) {
+    if s.spawn.is_some() {
+        s.saved_starts[s.place.id()] = s.spawn
+        s.spawn = .None
+    }
+}
+
+pub fn Settings.reject_obstructed(mut s: Settings, c: flight.Course) -> bool {
+    if s.spawn is .Some(p) && !c.can_launch(s.drone.profile(), p.position, p.yaw) {
+        s.release()
+        return true
+    }
+    false
+}
+
+pub fn Settings.launch(mut s: Settings, p: world.Place, index: u64) {
+    s.release()
+    s.spawn = s.saved(p)
+    s.place = p
+    s.start = if index < p.start_count() { index } else { 0 }
+}
+
+pub fn Settings.departure(s: Settings) -> Spawn {
+    s.spawn ?? Spawn { position: s.place.launch(s.start) }
+}
+
+pub fn Settings.outside_wind(s: Settings) -> flight.V {
+    let (east, north) = (s.wind_from_deg * flight.RAD).sin_cos()
+    flight.v(-east * s.wind_mps, -north * s.wind_mps, 0.0)
+}
+
+pub fn Settings.mean_wind(s: Settings) -> flight.V {
+    if s.place == .Koket { flight.V {} } else { s.outside_wind() }
+}
+
+pub fn Settings.validate(mut s: Settings) {
+    let defaults = Settings.defaults()
+    for control in GLOBAL_PARAMS { control.validate(mut s, defaults, s.drone) }
+    for drone in flight.DRONES {
+        for control in TUNING_PARAMS { control.validate(mut s, defaults, drone) }
+    }
+    if s.start >= s.place.start_count() { s.start = 0 }
+    for i in 0..5 {
+        if s.saved_starts[i] is .Some(p) && !p.valid() { s.saved_starts[i] = .None }
+    }
+    if s.spawn is .Some(p) && !p.valid() { s.spawn = .None }
+    if s.calibration.zero is .Some(axes) && !s.calibration.center(axes) { s.calibration.zero = .None }
+}
+
+test "choosing a named start never erases a custom start in another world" {
+    let s = Settings.defaults()
+    let pad = Spawn { position: flight.v(5.0, 3.0, 1.0), yaw: 0.4 }
+    s.spawn = .Some(pad)
+    s.launch(.Skaret, 1)
+    assert s.spawn is .None && s.start == 1
+    s.launch(.Blueprint, 0)
+    assert s.spawn == .Some(pad)
+    s.launch(.Blueprint, 1)
+    s.spawn = .None
+    assert s.saved(.Blueprint) == .Some(pad)
+}

@@ -1,0 +1,116 @@
+namespace surfaces
+
+// Validate the shader's assumptions independently of the cache fingerprint.
+priv fn ranges(bytes: [u8], spread: u32) -> [f32; 4] {
+    let count = bytes.len() / 4
+    let mean: [f32; 4] = [0.0; 4]
+    for c in 0..4 {
+        let low: u32 = 255
+        let high: u32 = 0
+        let sum: u32 = 0
+        for i in 0..count {
+            let v = bytes[i * 4 + c].to_u32()
+            if v < low { low = v }
+            if v > high { high = v }
+            sum += v
+        }
+        assert high - low > spread
+        mean[c] = sum.to_f32() / count.to_f32()
+    }
+    mean
+}
+
+priv fn check_strips(base: [u8]) {
+    let neutral: [u8; 4] = [128, 128, 128, 255]
+    let rows: [u64; 4] = [0, 3, 60, 63]
+    for strip in 0..4 {
+        let start = strip * 64 * SIDE * 4
+        for row in rows {
+            for x in 0..SIDE {
+                let at = start + (row * SIDE + x) * 4
+                for c in 0..4 { assert base[at + c] == neutral[c] }
+            }
+        }
+        let _ = ranges(base[start..start + 64 * SIDE * 4], 24)
+    }
+}
+
+priv fn check_joints(base: [u8]) {
+    let sand: u64 = 0
+    let edge: u64 = 0
+    for i in 0..PIXELS {
+        let x = base[i * 4]
+        if x < 128 { sand += 1 }
+        if x >= 105 && x < 151 { edge += 1 }
+    }
+    assert sand >= PIXELS / 8 && sand < PIXELS / 3 && edge > PIXELS / 20
+}
+
+priv fn check_relief(base: [u8], layer: u64) {
+    if layer == 4 { check_strips(base) }
+    if layer == SETTS { check_joints(base) }
+    if layer >= ASPHALT && layer <= STUBBLE {
+        let mean = ranges(base, 32)
+        assert (mean[0] - 127.5).abs() < 0.6 && (mean[1] - 127.5).abs() < 0.6
+        assert mean[2] >= 110.0 && mean[2] < 225.0
+        assert mean[3] >= 109.0 && mean[3] < 146.0
+    } else if layer >= CRYSTALS || (layer >= 1 && layer <= 3) {
+        let _ = ranges(base, 1)
+    }
+}
+
+// Recompute one interior and one seam texel per mip directly from the
+// unfiltered channels. Include the 1×1 average of all 65,536 texels.
+priv fn check_mips(bytes: [u8]) {
+    let at = PIXELS
+    for level in 1..LEVELS {
+        let width = SIDE >> level.to_u32()
+        let side = SIDE / width
+        for i in [width / 2, width - 1] {
+            let sum: [u32; 4] = [0; 4]
+            for y in 0..side {
+                for x in 0..side {
+                    let src = ((i * side + y) * SIDE + i * side + x) * 4
+                    for c in 0..4 { sum[c] += bytes[src + c].to_u32() }
+                }
+            }
+            let count = (side * side).to_u32()
+            let dst = (at + i * width + i) * 4
+            for c in 0..4 {
+                assert bytes[dst + c].to_u32() == (sum[c] + count / 2) / count
+            }
+        }
+        at += width * width
+    }
+    assert at * 4 == bytes.len()
+}
+
+test "all filtered layers retain relief, gutters and exact box averages" {
+    provide { std.tasks.PoolTasks } {
+        let bytes = bake()
+        assert bytes.len() == LAYERS * LAYER_BYTES
+        for layer in 0..LAYERS {
+            let at = layer * LAYER_BYTES
+            let data = bytes.view_of()[at..at + LAYER_BYTES]
+            if layer == WAVES || layer == LAYERS - 1 {
+                let single = bake_layer(layer)
+                assert single.layers == 1 && single.width == SIDE && single.levels == LEVELS
+                assert std.bytes.eq(single.bytes, data)
+            }
+            if layer == WAVES { continue }
+            check_relief(data[0..PIXELS * 4], layer)
+            check_mips(data)
+        }
+    }
+}
+
+// Baseline from slot 500, revision 36 on Apple Silicon. Keep this explicit
+// release comparison separate from the portable geometric checks above.
+@tag("profile")
+test "forty materials and all mip levels match the reference atlas" {
+    provide { std.tasks.PoolTasks } {
+        let bytes = bake()
+        assert bytes.len() == 13980960
+        assert std.enc.hex_32(std.crypto.sha256(bytes)) == "7579c2e0636f70ef426f154b2fcb4d7fe3d75507e37c51dfb8fe5febec7ff45b"
+    }
+}

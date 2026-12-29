@@ -1,0 +1,84 @@
+namespace world
+
+pub fn Scene.trim(mut s: Scene, at: [f32; 3], size: [f32; 3], paint: [f32; 4]) {
+    s.block(flight.V.from_array(at), flight.V.from_array(size), paint)
+}
+
+pub fn Scene.collider(mut s: Scene, center: flight.V, size: flight.V) {
+    let half = size.scale(0.5)
+    s.boxes.push(flight.Obstacle { low: center.sub(half), high: center.add(half) })
+}
+
+pub fn Scene.solid(mut s: Scene, at: [f32; 3], size: [f32; 3], paint: [f32; 4]) {
+    let center = flight.V.from_array(at)
+    let span = flight.V.from_array(size)
+    s.collider(center, span)
+    s.block(center, span, paint)
+}
+
+pub fn Scene.fixture(mut s: Scene, center: flight.V, size: flight.V, rotation: flight.Q, round: bool) {
+    let .Some(part) = flight.Fixture.new(center, size, rotation, round) else { assert false; return }
+    s.fixtures.push(part)
+}
+
+pub fn Scene.obb(mut s: Scene, center: flight.V, size: flight.V, rotation: flight.Q, paint: [f32; 4]) {
+    s.fixture(center, size, rotation, false)
+    s.oriented(center, size, rotation, paint)
+}
+
+pub fn Scene.pillar(mut s: Scene, center: flight.V, size: flight.V, rotation: flight.Q, paint: [f32; 4]) {
+    s.fixture(center, size, rotation, true)
+    s.cylinder(center, size, rotation, paint)
+}
+
+/// Sink branch cuts inside the next joint. Larger trunks use two tapered
+/// contacts, while thin offshoots can bend away from the contact axis.
+pub fn Scene.limb_contact(mut s: Scene, a: flight.V, b: flight.V, diameter: f32) -> (flight.V, flight.V, flight.Q) {
+    let axis = b.sub(a)
+    let center = a.add(b).scale(0.5)
+    let size = flight.v(diameter, diameter, axis.length() + diameter * 0.197)
+    let q = arc(flight.Z, axis.unit())
+    if diameter > 0.483 {
+        for (shift, scale) in [(-0.25f32, 0.805f32), (0.25f32, 0.642f32)] {
+            let at = center.add(q.rotate_fused(flight.Z).scale(shift).scale(size.z))
+            s.fixture(at, flight.v(diameter * scale, diameter * scale, size.z * 0.5), q, true)
+        }
+    } else {
+        s.fixture(center, flight.v(diameter * 0.771, diameter * 0.771, size.z), q, true)
+    }
+    (center, size, q)
+}
+
+pub fn Scene.limb(mut s: Scene, a: flight.V, b: flight.V, diameter: f32, paint: [f32; 4]) {
+    let (center, size, q) = s.limb_contact(a, b, diameter)
+    s.bough(center, size, q, paint)
+}
+
+priv fn pivot_point(point: flight.V, pivot: flight.V, origin: flight.V, q: flight.Q) -> flight.V {
+    origin.add(q.rotate_fused(point.sub(pivot)))
+}
+
+/// Rotate a structure, its visible fittings and the flight contacts around
+/// the same hinge. A failed builder leaves the destination scene untouched.
+pub fn Scene.group(mut s: Scene, pivot: flight.V, offset: flight.V, yaw: f32, build: (mut Scene) -> () fails E) fails E {
+    let group = Scene { place: s.place }
+    std.mem.swap(mut s.placements, mut group.placements)
+    build(mut group)?
+    std.mem.swap(mut s.placements, mut group.placements)
+    let q = turn_z(yaw)
+    let origin = pivot.add(offset)
+    for surface in group.surfaces {
+        let part = surface
+        part.center = pivot_point(part.center, pivot, origin, q)
+        part.rotation = q.mul(part.rotation).normalized()
+        s.surfaces.push(part)
+    }
+    for box in group.boxes {
+        let center = box.low.add(box.high).scale(0.5)
+        s.fixture(pivot_point(center, pivot, origin, q), box.high.sub(box.low), q, false)
+    }
+    for part in group.fixtures {
+        let center = pivot_point(part.origin, pivot, origin, q)
+        s.fixture(center, part.half.scale(2.0), q.mul(part.inverse.inverse()).normalized(), part.round)
+    }
+}

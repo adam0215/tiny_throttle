@@ -1,0 +1,61 @@
+namespace world
+
+/// Build a Studio preset about its local pivot. The placement step applies
+/// the user's rotation and non-uniform scale to the surfaces and contacts.
+pub fn module(id: u64) -> Scene {
+    let local = Scene { place: .Blueprint }
+    if id == 0 || id >= IMPORTS { return move local }
+    let (_, dimensions) = module_preset(id)
+    let native = flight.V.from_array(dimensions)
+    let pivot = flight.Z.scale(native.z).scale(0.5)
+    let origin = flight.V {}
+    match id {
+        1 => local.gate(0.0, 0.0, 8.0, 5.5),
+        2 => local.deck(0.0, 0.0, 3),
+        3 => local.tower(0.0, 0.0, 27.0, 1.0),
+        4 => {
+            local.rail(0.0)
+            pivot.x = 19.0
+        },
+        5 => local.practice_block(0.0, 0.0, 3.0),
+        6 => local.strip(origin, flight.Q {}, native.x, native.y),
+        7 => local.drain(pivot),
+        8 => local.column(origin, native.x, native.z),
+        9 => local.grate(pivot, native.z),
+        10 => {
+            local.block(pivot, xyz(native.x, 0.042, 0.254), STEEL)
+            for sign in BOTH {
+                local.block(pivot.add(flight.Z.scale(sign * 0.14)), xyz(native.x, native.y, 0.04), WHITE)
+            }
+        },
+        11 => {
+            local.truss(pivot, flight.X, native.x, 8, WHITE)
+            local.collider(pivot, native)
+        },
+        12 => local.vent(pivot),
+        13 => local.spotlight(pivot, 0.0),
+        14 => {
+            local.block(pivot.sub(flight.Z.scale(0.01)), xyz(native.x, native.y, 0.036), ZINC)
+            for dx in [-0.29f32, 0.29] {
+                for dy in [-0.16f32, 0.16] { local.bolt(pivot.add(xyz(dx, dy, 0.008)), flight.Z) }
+            }
+        },
+        15 => local.channel(pivot),
+        16 => {
+            for sign in BOTH {
+                local.block(pivot.add(flight.Y.scale(0.079 * sign)), xyz(native.x, 0.022, 0.136), STEEL)
+                local.block(pivot.add(flight.Z.scale(0.079 * sign)), xyz(native.x, 0.18, 0.022), ZINC)
+            }
+        },
+        _ => { assert false },
+    }
+    if local.boxes.is_empty() { local.collider(pivot, native) }
+    for i in 0..local.surfaces.len() {
+        local.surfaces[i].center = local.surfaces[i].center.sub(pivot)
+    }
+    for i in 0..local.boxes.len() {
+        local.boxes[i].low = local.boxes[i].low.sub(pivot)
+        local.boxes[i].high = local.boxes[i].high.sub(pivot)
+    }
+    move local
+}

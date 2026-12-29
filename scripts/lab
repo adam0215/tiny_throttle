@@ -1,0 +1,10 @@
+#!/bin/sh
+origin=$PWD
+. "$(dirname "$0")/blood-env"
+blood --frozen build lab.main -o target/lab >&2
+lab=$PWD/target/lab
+
+# Explicit scenarios and timing data belong to the caller. A bare check
+# and parity use the project's scenario directory and reference data.
+if [ "$#" -gt 1 ]; then cd "$origin"; fi
+exec "$lab" "$@"

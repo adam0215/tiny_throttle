@@ -1,0 +1,102 @@
+namespace render
+
+/// A one-band fit of the photographed sky. Texture coordinates here and in
+/// atmosphere.metal share the same elevation warp around the sun.
+pub struct Sky {
+    pub altitude: f32 = 0.0
+    priv panorama: Vec<u8> = []
+    priv radiance: [f32; 256] = [0.0; 256]
+}
+
+pub fn Sky.decode(bytes: [u8]) -> Sky {
+    if bytes.is_empty() { return Sky {} }
+    let small = 512 * 128 * 4
+    let field = Sky { altitude: workers.scalar(bytes, 4), panorama: bytes[(bytes.len() - small)..].to_vec() }
+    for i in 0..256 {
+        field.radiance[i] = ((i.to_f32() * (6.0 / 255.0)).exp2() - 1.0) / 7.0
+    }
+    move field
+}
+
+priv fn Sky.color(s: Sky, x: u64, y: u64) -> flight.V {
+    let at = (x + 512 * std.num.min(y, 127)) * 4
+    let pixels = s.panorama
+    flight.v(s.radiance[pixels[at].to_u64()], s.radiance[pixels[at + 1].to_u64()], s.radiance[pixels[at + 2].to_u64()])
+}
+
+priv fn Sky.sample(s: Sky, x: u64, z: f32) -> flight.V {
+    let v = ((1.0 - z.clamp(0.0, 1.0).asin() * (2.0 / std.f32.PI)) * 128.0 - 0.5).max(0.0)
+    let y = v.to_u64()
+    s.color(x, y).lerp(s.color(x, y + 1), v.fract())
+}
+
+priv fn chart(z: f32, front: f32, solar: f32, source: f32, slope: f32) -> f32 {
+    let d = z - solar
+    let (reach, span) = if d < 0.0 { (source, solar) } else { (1.0 - source, 1.0 - solar) }
+    let warped = source + d * (slope + (reach / span - slope) * d.abs() / span)
+    let t = front.max(0.0)
+    z + (warped - z) * (t * t)
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+pub fn Sky.field(s: Sky, sun: flight.V) -> [[f32; 4]; 4] {
+    let result: [[f32; 4]; 4] = [
+        [0.2975, 0.0, 0.0, 0.2325], [0.4095, 0.0, 0.0, 0.2705],
+        [0.5800, 0.0, 0.0, 0.3200], [0.0; 4],
+    ]
+    if s.panorama.is_empty() { return result }
+    let axis = flight.v(sun.x, sun.y, 0.0).unit()
+    let altitude = sun.z.abs().clamp(0.001, 0.999999)
+    let ratio = (s.altitude / altitude).min((1.0 - s.altitude) / (1.0 - altitude))
+    let slope = ratio * (2.0 - ratio)
+    let sum = [splat(0.0); 3]
+
+    // Equal solid-angle cells. The atlas already includes the direct disc.
+    for azimuth in 0..128 {
+        let x = azimuth * 4 + 2
+        let phi = (0.5 - (x.to_f32() + 0.5) / 512.0) * std.f32.TAU
+        let (left, front) = phi.sin_cos()
+        let east = axis.x * front - axis.y * left
+        let north = axis.y * front + axis.x * left
+        for i in 0..28 {
+            let z = (i.to_f32() + 0.5) / 28.0
+            let d = (1.0 - z * z).sqrt()
+            let src = chart(z, front, altitude, s.altitude, slope)
+            let light = s.sample(x, src).min(flight.V.splat(3.0))
+            let basis = flight.rotors([0.5, east * d, north * d, z])
+            sum[0] += basis * splat(light.x)
+            sum[1] += basis * splat(light.y)
+            sum[2] += basis * splat(light.z)
+        }
+    }
+
+    let ground: [f32; 3] = [0.091, 0.128, 0.16]
+    for i in 0..3 {
+        let lower = flight.rotors([0.5, 0.0, 0.0, -0.5]) * splat(ground[i])
+        let sh = sum[i] / splat(128.0 * 28.0) + lower
+        let base = flight.rotors(result[i])
+        result[i] = flight.lanes(base + (sh - base) * splat(0.73))
+    }
+    result[3] = [axis.x, axis.y, s.altitude, slope]
+    result
+}
+
+test "diffuse sky follows the sun continuously at the photographic centre" {
+    let field = (Sky {}).field(flight.Z)
+    assert field[1][0] == 0.4095 && field[3][2] == 0.0
+    for degree in 1..90 {
+        let angle = degree.to_f32() * flight.RAD
+        let sun = angle.sin()
+        let source: f32 = 0.31
+        let ratio = (source / sun).min((1.0 - source) / (1.0 - sun))
+        let slope = ratio * (2.0 - ratio)
+        assert chart(sun, 1.0, sun, source, slope) - source < 0.000001
+        let last: f32 = 0.0
+        for i in 0..257 {
+            let next = chart(i.to_f32() / 256.0, 1.0, sun, source, slope)
+            assert next + 0.000001 >= last
+            last = next
+        }
+        assert (last - 1.0).abs() < 0.00001
+    }
+}

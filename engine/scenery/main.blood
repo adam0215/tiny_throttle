@@ -1,0 +1,12 @@
+namespace scenery
+
+/// Studio launches this isolated compiler target after an authoring edit.
+/// Keep only one world and its encoded packet alive at a time.
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, workers.Invalid } {
+    std.sys.Stdio.write_out(world.revision_header(world.base_revision()))?
+    for place in world.PLACES {
+        let scene = place.scene()?
+        std.sys.Stdio.write_out(scene.encode())?
+    }
+    0
+}

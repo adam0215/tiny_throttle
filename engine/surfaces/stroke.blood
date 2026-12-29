@@ -1,0 +1,65 @@
+namespace surfaces
+
+priv fn vary(i: u64) -> f32 { noise(i, 119) * 2.0 }
+priv fn alternating(i: u64) -> f32 { if i % 2 == 0 { 1.0 } else { -1.0 } }
+
+// RG encodes the slope, B the exposure, A the projected coverage. Compose
+// over previous strokes in draw order. Premultiplication lets the box
+// filter integrate the leaf all the way to its edge.
+priv fn over(mut data: [u8], x: u64, y: u64, slope: flight.V, light: f32, alpha: f32) {
+    let value: [f32; 4] = [0.5 + slope.x, 0.5 + slope.y, light, 1.0]
+    let at = (y * SIDE + x) * 4
+    for channel in 0..4 {
+        let front = value[channel].clamp(0.0, 1.0) * (255.0 * alpha)
+        let back = data[at + channel].to_f32() * (1.0 - alpha)
+        data[at + channel] = (front + back).round().to_u8()
+    }
+}
+
+// Signed distance across a leaf determines the fold at its midvein and
+// the arc towards the margins. Only the wrapped litter can touch an edge.
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn stroke(mut data: [u8], a: flight.V, b: flight.V, width: f32, light: f32, leaf: bool, gutter: f32) {
+    let span = b.sub(a)
+    let along = span.div(span.norm2().max(0.001))
+    let side = normal(span.unit())
+    let broad = leaf && width > 3.7
+    let curl = if broad { 0.37 * side.x * width } else { 0.0 }
+    let margin = flight.V.splat(width + curl.abs() + 1.0)
+    let lo = a.min(b).sub(margin).clamp(gutter, SIDE.to_f32() - gutter)
+    let hi = a.max(b).add(margin).clamp(gutter, SIDE.to_f32() - gutter)
+    for y in lo.y.to_u64()..hi.y.to_u64() {
+        for x in lo.x.to_u64()..hi.x.to_u64() {
+            let p = centre(x, y).sub(a)
+            let t = p.dot(along)
+            if t < 0.0 || t >= 1.0 { continue }
+            let radius = if leaf { width * t * (1.0 - t) * (4.72 - 1.51 * t) } else { width * (1.0 - t * 0.49) }
+            let u = p.dot(side) - curl * (4.0 * t * (1.0 - t))
+            if broad {
+                let tooth = (t * 9.0 - u.abs() * 0.072).fract()
+                radius *= 1.02 - 0.147 * (tooth - 0.5).abs()
+            }
+            let alpha = line(u, radius)
+            if alpha == 0.0 { continue }
+            let edge = (u / radius.max(0.1)).clamp(-1.0, 1.0)
+            let rib = if leaf { (1.0 - u.abs()).max(0.0) } else { 0.0 }
+            let slope = side.scale(edge * 0.32 - u.signum() * (0.116 - rib * 0.14))
+            let lum = light * (0.826 + 0.236 * t + 0.097 * edge + noise(x, y) * 0.09)
+            if broad {
+                let lateral = t * 5.5 - u.abs() * 0.174
+                let vein = (1.0 - 6.7 * (lateral - lateral.round()).abs()).max(0.0)
+                lum *= 1.06 - 0.24 * edge.abs() + 0.144 * vein
+                slope = slope.add(normal(side).scale((0.44 - t) * 0.415 + 0.067 * vein))
+            }
+            over(mut data, x, y, slope, lum + 0.175 * rib, alpha)
+        }
+    }
+}
+
+priv fn twig(mut data: [u8], a: flight.V, b: flight.V, width: f32, light: f32) {
+    stroke(mut data, a, b, width, light, false, 1.0)
+}
+
+priv fn leaf(mut data: [u8], a: flight.V, b: flight.V, width: f32, light: f32) {
+    stroke(mut data, a, b, width, light, true, 1.0)
+}

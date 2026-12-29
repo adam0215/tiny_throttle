@@ -1,0 +1,436 @@
+namespace world
+
+// A hull on keel blocks, laid out by stations. Every rib shares its
+// hard chines with the stringers and the first runs of shell plating.
+
+priv fn dock_build(mut s: Scene) needs { std.sys.Fs } fails { workers.Invalid } {
+    for sign in BOTH {
+        dock_ledges(mut s, sign)
+        for x in [-93.0f32, -30.0, 43.0, 79.0] {
+            dock_descent(mut s, x, sign)
+        }
+    }
+    for i in -7i64..8i64 {
+        let n = i + 7
+        dock_section(mut s, i)?
+        if n > 0 {
+            dock_panels(mut s, i - 1)
+        }
+    }
+    for (x, side, height) in [
+        (-45.8f32, 1.0f32, 2u64),
+        (-24.0, -1.0, 4),
+        (-22.2, 1.0, 3),
+        (12.0, 1.0, 4),
+        (17.7, 1.0, 3),
+        (39.0, -1.0, 4),
+        (56.6, -1.0, 2),
+    ] {
+        dock_shoring(mut s, x, side, height)
+    }
+    dock_fitting_out(mut s)
+    dock_passage(mut s, 88.0)
+    dock_caisson(mut s)
+}
+
+priv fn dock_ledges(mut s: Scene, sign: f32) {
+    for j in 0..5 {
+        let step = j.to_f32()
+        let y = -33.0 + sign * (14.5 + step)
+        let h = 1.33 * (step + 1.0)
+        let paint = if j < 2 { YARD_SLIP } else { YARD_CEMENT }
+
+        // Slight setbacks produce a row of dark wet reveals below the
+        // worn stone coping. Only the step itself is solid.
+        s.solid([4.0, y, 0.35 + 0.5 * h], [220.0, 1.0, h], paint)
+        s.trim([4.0, y - 0.464 * sign, 0.19 + h], [220.0, 0.154, 0.281], YARD_SLIP)
+        for n in -10i64..11i64 {
+            s.trim([4.0 + n.to_f32() * 10.4, y - 0.5 * sign, h - 0.44], [0.107, 0.024, 0.95], YARD_IRON)
+        }
+    }
+
+    // A continuous clear rail just outside each lip. The transfer cranes
+    // sit on two pairs of these rails.
+    for offset in [20.4f32, 22.3] {
+        let y = -33.0 + sign * offset
+        s.trim([4.0, y, 7.004], [226.0, 0.39, 0.01], YARD_IRON)
+        s.trim([4.0, y, 7.018], [226.0, 0.125, 0.023], ZINC)
+        for j in -9i64..10i64 {
+            s.trim([4.0 + j.to_f32() * 11.5, y, 7.009], [0.287, 0.507, 0.014], ZINC)
+        }
+    }
+    s.trim([4.0, -33.0 + sign * 19.35, 7.006], [220.0, 0.298, 0.013], YARD_YELLOW)
+    for j in -10i64..11i64 {
+        let x = 4.0 + j.to_f32() * 10.33
+        let p = xyz(x, -33.0 + sign * 13.96, 1.12)
+        yard_wire(mut s, p, p.sub(flight.Y.scale(sign).scale(0.154)), 0.83, YARD_RUST)
+        yard_wire(mut s, p.sub(flight.Y.scale(sign).scale(0.14)),
+            p.sub(flight.Y.scale(sign).scale(0.21)), 0.651, RUBBER)
+        for t in -2i64..3i64 {
+            let at = p.add(xyz(t.to_f32() * 0.111, -0.22 * sign, 0.0))
+            let reach = flight.Z.scale((0.104 - 0.01235 * (t * t).to_f32()).sqrt())
+            yard_wire(mut s, at.sub(reach), at.add(reach), 0.032, YARD_IRON)
+        }
+        let light = xyz(x, -33.0 + sign * 17.82, 5.21)
+        s.block(light, xyz(1.81, 0.356, 0.379), YARD_IRON)
+        s.block(light.sub(flight.Y.scale(0.196).scale(sign)), xyz(1.63, 0.105, 0.192), YARD_WARM)
+    }
+}
+
+priv fn dock_descent(mut s: Scene, x: f32, sign: f32) {
+    let a = xyz(x, -33.0 + 13.0 * sign, 0.45)
+    let b = xyz(x, -33.0 + 19.3 * sign, 7.05)
+    let rot = turn_x(sign * 0.809)
+    s.obb(a.add(b).scale(0.5), xyz(1.62, a.sub(b).length(), 0.263), rot, YARD_IRON)
+    for n in 0..30 {
+        let p = lerp_point(a, b, (n.to_f32() + 0.4) / 30.0).add(flight.Z.scale(0.093))
+        s.block(p, xyz(1.61, 0.242, 0.078), ZINC)
+    }
+    for dx in [-0.791f32, 0.791] {
+        yard_handrail(mut s, a.add(flight.X.scale(dx)), b.add(flight.X.scale(dx)), 6, YARD_YELLOW)
+    }
+}
+
+priv fn dock_station(i: i64, sign: f32) -> [flight.V; 5] {
+    let u = i.to_f32() / 7.0
+    let flare = u * u * u * u
+    let x = i.to_f32() * 9.0
+    let half = (10.68 - 5.8 * flare) * sign
+    let sheer = 2.24 * flare + 0.81 * u
+    let bow = u * flare
+    let lines: [(f32, f32); 4] = [(0.56, 2.52), (0.81, 4.36), (0.96, 8.35), (1.0, 15.46)]
+    let points = [xyz(x, -33.0, 2.21); 5]
+    for j in 0..lines.len() {
+        let (y, z) = lines[j]
+        points[j + 1] = xyz(x + (0.32 + 4.08 * (z - 2.52) / 12.94) * bow,
+                            -33.0 + half * y, z + (0.182 + 0.818 * (z - 2.52) / 12.94) * sheer)
+    }
+    points
+}
+
+priv fn dock_section(mut s: Scene, i: i64) needs { std.sys.Fs } fails { workers.Invalid } {
+    let x = i.to_f32() * 9.0
+    let at = xyz(x, -33.0, 0.35)
+
+    // Wedges on the timber block are a common sight in a graving dock.
+    s.solid(at.add(flight.Z.scale(0.65)).array(), [1.82, 4.5, 1.3], YARD_CEMENT)
+    for z in [1.435f32, 1.704] {
+        s.trim(at.add(flight.Z.scale(z)).array(), [1.82, 4.08, 0.266], YARD_OAK)
+    }
+    s.collider(at.add(flight.Z.scale(1.568)), xyz(1.82, 4.08, 0.536))
+    let paint = if i % 4 == 0 {
+        YARD_OXIDE
+    } else if i % 2 == 0 {
+        YARD_RUST
+    } else {
+        YARD_IRON
+    }
+    for side in BOTH {
+        let points = dock_station(i, side)
+        let keel = points[0]
+        let p = points[1]
+        let q = points[2]
+        let r = points[3]
+        let t = points[4]
+        yard_girder(mut s, keel, p, 0.426, paint)
+
+        // Keep both stringers tangent to the hand-lofted bilge. The hull
+        // narrows toward the ends and the last frames rake toward the stem.
+        let rake = xyz(t.x - p.x, 0.0, t.z - p.z)
+        let slope = turn_y(workers.survey_atan2(rake.x, rake.z))
+        let turn = if side < 0.0 {
+            turn_z(std.f32.PI)
+        } else {
+            flight.Q {}
+        }
+        let orientation = slope.mul(turn)
+        let scale = xyz(1.0, (t.y + 33.0).abs() / 10.68, rake.length() / 12.94)
+        let center = p.add(orientation.rotate_fused(scale.mul(xyz(0.0, 8.4441 - 5.981, 8.79486 - 2.52))))
+        s.variant(RIB_ID.to_u64(), center, scale.mul(yard_size(RIB_ID)), orientation, .Some(paint))?
+        if i <= -5 || (side < 0.0 && (i == 1 || i == 2 || i == 4)) {
+            dock_dogs(mut s, r, side, orientation)
+        }
+        let bracket = xyz(x, p.y, 0.35)
+        if i % 2 == 0 {
+            s.solid(bracket.add(flight.Z.scale(0.46)).array(), [1.26, 2.31, 0.92], YARD_SLIP)
+            yard_girder(mut s, bracket.add(flight.Z.scale(0.91)), p, 0.74, YARD_OAK)
+            let foot = xyz(x, r.y + side * 1.18, 0.38)
+            yard_girder(mut s, foot, q, 0.33, YARD_OXIDE)
+            s.trim(foot.array(), [1.12, 1.12, 0.17], YARD_IRON)
+        }
+        if i % 3 == 0 {
+            let p = xyz(t.x, -33.0, t.z)
+            yard_girder(mut s, p, t, 0.39, YARD_TEAL)
+            yard_girder(mut s, t.sub(flight.Z.scale(2.4)),
+                t.sub(flight.Y.scale(side).scale(2.0)), 0.174, YARD_TEAL)
+        }
+    }
+}
+
+// Removable strongbacks and jack screws hold the open runs at the correct
+// breadth until the next shell plate arrives. Seat both jaws on the web.
+priv fn dock_dogs(mut s: Scene, p: flight.V, side: f32, q: flight.Q) {
+    let up = q.rotate_fused(flight.Z)
+    let across = q.rotate_fused(flight.X)
+    let inside = flight.Y.scale(-side)
+    let root = p.add(inside.scale(0.227))
+    let bracket = root.add(inside.scale(0.301))
+    s.oriented(bracket, xyz(0.113, 0.158, 1.543), q, YARD_OXIDE)
+    for sign in BOTH {
+        let takeup = bracket.add(up.scale(sign * 0.638))
+        let shoe = takeup.sub(inside.scale(0.371))
+        s.oriented(takeup.sub(inside.scale(0.178)), xyz(0.23, 0.526, 0.194), q, YARD_IRON)
+        yard_wire(mut s, shoe.sub(inside.scale(0.19)), takeup.add(inside.scale(0.208)), 0.113, ZINC)
+        let head = takeup.add(inside.scale(0.191))
+        yard_wire(mut s, head, head.add(inside.scale(0.068)), 0.178, YARD_RUST)
+        let handle = across.scale(0.316).add(up.scale(sign).scale(0.136))
+        yard_wire(mut s, head.sub(handle), head.add(handle), 0.043, YARD_CRANE)
+    }
+}
+
+priv fn dock_work_lamp(mut s: Scene, at: flight.V, drop: f32) {
+    let lower = at.sub(flight.Z.scale(drop))
+    yard_column(mut s, at, 0.081, 0.211, YARD_IRON)
+    yard_wire(mut s, at, lower, 0.032, RUBBER)
+    yard_column(mut s, lower, 0.146, 0.158, YARD_CRANE)
+    yard_column(mut s, lower.sub(flight.Z.scale(0.169)), 0.102, 0.228, YARD_WARM)
+    yard_column(mut s, lower.sub(flight.Z.scale(0.291)), 0.126, 0.042, YARD_IRON)
+    for dx in [-0.113f32, 0.113] {
+        let a = lower.add(flight.X.scale(dx))
+        yard_wire(mut s, a, a.sub(flight.Z.scale(0.291)), 0.023, YARD_IRON)
+    }
+}
+
+priv fn dock_panels(mut s: Scene, i: i64) {
+    for sign in BOTH {
+        let a = dock_station(i, sign)
+        let b = dock_station(i + 1, sign)
+        let starboard: i64 = if sign > 0.0 { 1 } else { 0 }
+        for level in 0..a.len() {
+            if sign > 0.0 && level == 0 { continue }
+            let u = a[level]
+            let v = b[level]
+            yard_girder(mut s, u, v, 0.27, YARD_IRON)
+            if level == 3 && (i < -3 || (i >= 2 && i < 4 && sign < 0.0)) {
+                let offset = xyz(0.0, -sign * 0.163, 0.111)
+                let start = u.add(offset)
+                let end = v.add(offset)
+                let sag = 0.449 + 0.157 * (i.to_f32() * 3.411 + sign).sin()
+                yard_catenary(mut s, start, end, sag, 0.049, RUBBER)
+                if (i + starboard) % 2 == 0 {
+                    let center = start.add(end).scale(0.5).sub(flight.Z.scale(sag))
+                    dock_work_lamp(mut s, center, 0.337 + 0.69 * sag)
+                }
+            }
+            if level >= 2 {
+                let edge = xyz(0.0, -sign * 0.154, 0.0)
+                let along = v.sub(u)
+                let paint = if level == 4 { YARD_TEAL } else { yard_weathered(YARD_RUST, 0.85) }
+                s.oriented(u.add(v).scale(0.5).add(edge),
+                    xyz(along.length(), 0.089, 0.41), arc(flight.X, along.unit()), paint)
+            }
+        }
+
+        // Alternate open stations give lateral exits from the plated runs.
+        for level in 0..(a.len() - 1) {
+            if level >= 2 && (i < -5 || i % 3 != 0 || (sign > 0.0 && level == 3)) { continue }
+            let tint = if level == 3 {
+                YARD_SEA_GREEN
+            } else if (i - starboard) % 3 == 0 {
+                YARD_RUST
+            } else {
+                YARD_OXIDE
+            }
+
+            // Narrower strakes near the stem follow the rapid change of pitch.
+            let halves: u64 = if i < -3 || i > 3 { 3 } else { 2 }
+            for j in 0..halves {
+                let from = j.to_f32() / halves.to_f32()
+                let to = (j + 1).to_f32() / halves.to_f32()
+                let panel = [
+                    lerp_point(a[level], b[level], from), lerp_point(a[level + 1], b[level + 1], from),
+                    lerp_point(a[level], b[level], to), lerp_point(a[level + 1], b[level + 1], to),
+                ]
+                let t = i.to_f32() * 3.713 + j.to_f32() * 2.87 + sign * 7.911
+                dock_strake(mut s, panel, sign,
+                    yard_weathered(tint, 0.93 + 0.091 * t.sin()), level == 0, t)
+            }
+        }
+    }
+}
+
+// Read the frame from its largest quaternion component. This keeps the
+// nearly vertical plates on either side of the keel well-conditioned.
+priv fn plate_frame(x: flight.V, y: flight.V, z: flight.V) -> flight.Q {
+    let q = if z.z <= 0.0 {
+        let d = y.y - x.x
+        if d <= 0.0 {
+            flight.Q { xyz: xyz(1.0 - z.z - d, y.x + x.y, z.x + x.z), w: y.z - z.y }
+        } else {
+            flight.Q { xyz: xyz(y.x + x.y, 1.0 - z.z + d, y.z + z.y), w: z.x - x.z }
+        }
+    } else {
+        let d = y.y + x.x
+        if d <= 0.0 {
+            flight.Q { xyz: xyz(z.x + x.z, y.z + z.y, 1.0 + z.z - d), w: x.y - y.x }
+        } else {
+            flight.Q { xyz: xyz(y.z - z.y, z.x - x.z, x.y - y.x), w: 1.0 + z.z + d }
+        }
+    }
+
+    // Reconstruct the basis before the final normalization so mirrored
+    // plate edges keep the same rounding as their moulds.
+    let dominant = q.xyz.x.max(q.xyz.y).max(q.xyz.z).max(q.w)
+    let scale = 0.5 / dominant.sqrt()
+    flight.Q { xyz: q.xyz.scale(scale), w: q.w * scale }.normalized()
+}
+
+priv fn dock_strake(mut s: Scene, panel: [flight.V; 4],
+    sign: f32, paint: [f32; 4], bottom: bool, phase: f32) {
+    let a = panel[0]
+    let b = panel[1]
+    let c = panel[2]
+    let d = panel[3]
+    let line = c.add(d).sub(a).sub(b).scale(0.5)
+    let across = b.sub(a).add(d).sub(c).scale(0.5)
+    let x = line.unit()
+    let z = x.cross(across).unit()
+    let y = z.cross(x)
+    let rot = plate_frame(x, y, z)
+    let length = a.sub(d).dot(x).abs().max(b.sub(c).dot(x).abs()) + 0.029
+    let width = a.sub(d).dot(y).abs().max(b.sub(c).dot(y).abs()) + 0.022
+    let center = a.add(b).add(c).add(d).scale(0.25).sub(z.scale(sign).scale(0.178))
+    s.obb(center, xyz(length, width, 0.074), rot, paint)
+
+    let seam = center.sub(x.scale(length * 0.5 - 0.053)).add(z.scale(sign).scale(0.042))
+    s.oriented(seam, xyz(0.13, width, 0.016), rot, YARD_IRON)
+    if !bottom { return }
+    for offset in [-0.245f32, 0.264] {
+        let at = center.add(y.scale(width * offset)).add(z.scale(sign).scale(0.061))
+        s.oriented(at, xyz(length, 0.085, 0.069), rot, yard_weathered(paint, 0.721))
+        let upper = at.add(z.scale(sign).scale(0.064))
+        s.oriented(upper, xyz(length, 0.133, 0.064), rot, paint)
+    }
+    if phase.cos() > 0.361 {
+        let start = seam.add(y.scale(width * 0.371 * phase.sin())).add(z.scale(sign).scale(0.022))
+        for k in 0..3 {
+            let at = start.add(x.scale(0.183 + k.to_f32() * 0.234))
+            s.oriented(at, xyz(0.113, 0.037, 0.009), rot, YARD_CREAM)
+        }
+    }
+}
+
+priv fn dock_corner(i: i64, side: f32, lower: bool) -> flight.V {
+    let points = dock_station(i, side)
+    let splice = if lower { points[3] } else { points[4] }
+    splice.add(xyz(0.0, -side * 0.897, -0.307))
+}
+
+priv fn dock_fitting_out(mut s: Scene) {
+    // Temporary side platforms follow the open frames. One bank is at
+    // rivet height, the other at the sheer. A pilot can enter between them.
+    let platforms: [(i64, i64, f32, bool); 3] = [
+        (-5, -3, 1.0, true),
+        (-2, 1, -1.0, false),
+        (2, 5, 1.0, true),
+    ]
+    for (start, end, side, lower) in platforms {
+        for index in start..end {
+            let a = dock_corner(index, side, lower)
+            let b = dock_corner(index + 1, side, lower)
+            let along = b.sub(a)
+            let turn = arc(flight.X, along.unit())
+            s.obb(a.add(b).scale(0.5), xyz(along.length() + 0.042, 1.091, 0.157), turn, YARD_OAK)
+            for j in BOTH {
+                s.oriented(a.add(b).scale(0.5).add(xyz(0.0, j * 0.184, 0.084)),
+                    xyz(along.length(), 0.043, 0.022), turn, YARD_IRON)
+            }
+            let edge = xyz(0.0, -side * 0.511, 0.088)
+            yard_handrail(mut s, a.add(edge), b.add(edge), 4, yard_weathered(YARD_YELLOW, 0.91))
+            let brace = xyz(0.0, side * 0.864, -1.47)
+            yard_girder(mut s, a.add(edge), a.add(brace), 0.123, YARD_TEAL)
+            if index == end - 1 {
+                yard_girder(mut s, b.add(edge), b.add(brace), 0.123, YARD_TEAL)
+            }
+            yard_catenary(mut s, a.add(edge), b.add(edge), 1.51 + 0.377 * side, 0.038, RUBBER)
+            if index == start {
+                let p = a.add(edge).add(flight.Z.scale(1.056))
+                let top = p.add(xyz(0.0, -side * 0.261, 1.498))
+                yard_pipe(mut s, p, top, 0.065, YARD_IRON)
+                s.block(top, xyz(0.68, 0.216, 0.331), YARD_TEAL)
+                s.block(top.sub(flight.Y.scale(side).scale(0.114)), xyz(0.572, 0.057, 0.271), YARD_WARM)
+                let anchor = a.add(xyz(0.0, -side * 0.718, 0.0))
+                let low = xyz(a.x, anchor.y, 2.781)
+                yard_wire(mut s, p, anchor, 0.056, RUBBER)
+                yard_wire(mut s, anchor, low, 0.056, RUBBER)
+
+                // The worker's ladder stops short of the hot weld line.
+                if lower {
+                    let foot = xyz(anchor.x, -33.0 + side * 5.58, 2.582)
+                    let head = anchor.add(flight.Z.scale(0.583))
+                    for dx in [-0.391f32, 0.391] {
+                        let shift = flight.X.scale(dx)
+                        yard_pipe(mut s, foot.add(shift), head.add(shift), 0.079, ZINC)
+                    }
+                    for step in 1..17 {
+                        let p = lerp_point(foot, head, step.to_f32() / 18.0)
+                        yard_wire(mut s, p.sub(flight.X.scale(0.389)),
+                            p.add(flight.X.scale(0.389)), 0.047, ZINC)
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn dock_shoring(mut s: Scene, x: f32, sign: f32, levels: u64) {
+    let at = xyz(x, -33.0 + sign * 12.23, 0.35)
+    for dx in [-2.64f32, 2.64] {
+        for dy in [-0.64f32, 0.64] {
+            let p = at.add(xyz(dx, dy, 0.0))
+            yard_pipe(mut s, p, p.add(flight.Z.scale(3.54 * levels.to_f32())), 0.13, ZINC)
+            s.block(p.add(flight.Z.scale(0.169)), xyz(0.42, 0.41, 0.33), YARD_IRON)
+        }
+    }
+    for index in 0..levels {
+        let h = index.to_f32() * 3.54
+        let p = at.add(flight.Z.scale(h))
+        s.solid(p.add(flight.Z.scale(3.48)).array(), [5.63, 1.51, 0.153], YARD_OAK)
+        let edge = p.add(flight.Y.scale(sign).scale(0.64))
+        let dir: f32 = if index % 2 == 0 { 1.0 } else { -1.0 }
+        yard_wire(mut s, edge.sub(flight.X.scale(dir).scale(2.66)),
+            edge.add(xyz(dir * 2.66, 0.0, 3.54)), 0.095, ZINC)
+        yard_handrail(mut s, edge.add(xyz(-2.66, 0.0, 3.54)),
+            edge.add(xyz(2.66, 0.0, 3.54)), 2, YARD_YELLOW)
+    }
+}
+
+priv fn dock_passage(mut s: Scene, x: f32) {
+    let mid = xyz(x, -33.0, 8.37)
+    for sign in BOTH {
+        s.solid(mid.add(flight.X.scale(sign).scale(1.23)).array(), [0.26, 38.43, 0.556], YARD_SEA_GREEN)
+        yard_handrail(mut s, mid.add(xyz(sign * 1.38, -19.0, 0.44)),
+            mid.add(xyz(sign * 1.38, 19.0, 0.44)), 17, YARD_CREAM)
+        let base = mid.add(flight.Y.scale(sign).scale(19.0))
+        s.obb(base.add(xyz(0.0, sign * 2.5, -0.533)),
+            xyz(3.0, 5.46, 0.21), turn_x(-sign * 0.325), YARD_OAK)
+        yard_girder(mut s, mid.add(flight.Y.scale(sign).scale(11.4)),
+            mid.add(xyz(0.0, sign * 16.95, -3.89)), 0.4, YARD_TEAL)
+    }
+    s.solid(mid.add(flight.Z.scale(0.343)).array(), [3.0, 38.29, 0.199], YARD_OAK)
+}
+
+priv fn dock_caisson(mut s: Scene) {
+    // Retractable steel gate. The walkway is open above both ends.
+    let x: f32 = 114.0
+    s.solid([x, -33.0, 3.69], [1.84, 28.0, 6.71], YARD_TEAL)
+    s.solid([x, -33.0, 7.14], [2.67, 37.93, 0.35], YARD_SEA_GREEN)
+    yard_handrail(mut s, xyz(x - 1.09, -51.0, 7.32), xyz(x - 1.09, -15.0, 7.32), 15, YARD_YELLOW)
+    for i in -6i64..7i64 {
+        let yy = -33.0 + i.to_f32() * 2.1
+        s.trim([x - 0.97, yy, 3.717], [0.31, 0.231, 6.52], YARD_IRON)
+        if i % 3 == 0 {
+            s.trim([x - 1.144, yy, 5.19], [0.114, 0.381, 1.81], YARD_CREAM)
+        }
+    }
+}

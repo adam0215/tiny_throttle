@@ -1,0 +1,26 @@
+namespace art
+
+// The round bale turns about local Z. Both levels keep the same material
+// order so the simplified windings can share the original GPU uniforms.
+priv fn bale(mut k: Kit, horizon: bool) needs { std.sys.Fs, Angles } fails { workers.Invalid } {
+    let stubble = "Stubble@27"
+    let binding = "Binding@27"
+    k.paint(stubble, [193, 152, 78])
+    k.paint(binding, [142, 107, 57])
+    if horizon {
+        // At twenty pixels across the fine fibres disappear first. Keep
+        // the round shoulders and the two bindings just above the surface.
+        k.shell(stubble, ZERO, Z, [
+            [-0.643, 0.000], [-0.639, 0.651], [-0.587, 0.706], [-0.335, 0.713],
+            [ 0.335, 0.713], [ 0.587, 0.706], [ 0.639, 0.651], [ 0.643, 0.000]
+        ], 16, true)
+        for side in SIDES {
+            k.shell(binding, [0.0, 0.0, side * 0.338], Z, [[-0.013, 0.717], [0.013, 0.717]], 16)
+        }
+    } else {
+        // Smooth across the bindings but preserve each sharp fibre crease.
+        let shapes = Fittings.load(["bale"])?
+        k.place(shapes, "Bale", ZERO, [stubble, binding], AXES, 0.6000000000000001)?
+    }
+    k.proxy(ZERO, [1.45, 1.45, 1.31], Z, true)
+}

@@ -1,0 +1,113 @@
+namespace world
+
+priv const FARM_SIDES: [f32; 2] = [-1.0, 1.0]
+priv const LOFT: f32 = 4.65
+priv const EAVES: f32 = 7.0
+priv const RISE: f32 = 4.6
+priv const HALF_BARN: f32 = 8.0
+priv const PEAK: f32 = EAVES + RISE
+priv const BARN_IRON: [f32; 4] = [0.27, 0.255, 0.23, 19.0]
+
+priv fn barn(mut s: Scene) needs { std.sys.Fs } fails { workers.Invalid } {
+    let angle = (RISE / HALF_BARN).atan()
+    let sheet = HALF_BARN.hypot(RISE) + 0.78
+    s.solid([12.0, 0.0, YARD - 0.085], [24.3, 16.0, 0.22], SHALE)
+    for side in FARM_SIDES {
+        barn_facade(mut s, side)?
+        barn_flank(mut s, side)?
+        let roof = flight.v(12.0, side * 4.3, YARD + PEAK - 4.3 * angle.tan())
+        let turn = turn_x(-side * angle)
+        s.obb(roof, flight.v(25.25, sheet, 0.16), turn, BARN_IRON)
+        for i in -28i32..=28 {
+            let at = roof.add(turn.rotate_fused(flight.v(i.to_f32() * 0.44, 0.0, 0.091)))
+            s.oriented(at, flight.v(0.026, sheet, 0.041), turn, tint(BARN_IRON, 0.72))
+        }
+
+        let edge = roof.add(turn.rotate_fused(flight.v(0.0, side * sheet * 0.5, -0.035)))
+        s.block(edge, flight.v(25.29, 0.115, 0.23), LINSEED)
+        let gutter = edge.add(flight.v(0.0, side * 0.086, 0.044))
+        s.cylinder(gutter, flight.v(0.146, 0.146, 25.31), turn_y(std.f32.HALF_PI), ZINC)
+        for end in FARM_SIDES {
+            let eave = roof.add(flight.v(end * 12.63, 0.0, -0.04))
+            s.oriented(eave, flight.v(0.11, sheet, 0.33), turn, LINSEED)
+            let throat = edge.add(flight.v(end * 11.6, side * 0.09, 0.0))
+            let pipe = flight.v(throat.x, side * 8.19, YARD + 6.0)
+            farm_beam(mut s, throat, pipe, 0.103, ZINC)
+            s.cylinder(pipe.sub(flight.Z.scale(2.92)), flight.v(0.107, 0.107, 5.86), flight.Q {}, ZINC)
+        }
+    }
+    s.trim([12.0, 0.0, YARD + PEAK + 0.08], [25.3, 0.32, 0.15], ZINC)
+    hay_loft(mut s)
+    for (x, scale, angle) in [(3.1f32, 1.08f32, 1.788f32), (21.0, 0.876, 1.789)] {
+        let base = flight.v(x, 0.0, YARD + PEAK - 0.47 * scale)
+        let _ = s.on_base(CUPOLA_ID.to_u64(), base, flight.V.splat(scale), turn_z(angle))?
+    }
+    hay_store(mut s)
+}
+
+/// Boards and joists stop at the edge of the six by five metre drop.
+priv fn hay_loft(mut s: Scene) {
+    for side in FARM_SIDES {
+        let x = 12.0 + side * 7.5
+        s.solid([x, 0.0, YARD + LOFT - 0.095], [9.0, 15.94, 0.19], FARM_TIMBER)
+        s.solid([12.0, side * 5.25, YARD + LOFT - 0.095], [6.0, 5.5, 0.19], FARM_TIMBER)
+        for joist in 0..=6 {
+            let at = 12.0 + side * (3.15 + joist.to_f32() * 1.4)
+            s.solid([at, 0.0, YARD + LOFT - 0.305], [0.16, 15.94, 0.24], BARK)
+        }
+        for y in [-2.64f32, 2.64] {
+            s.trim([x, y, YARD + LOFT - 0.38], [8.97, 0.255, 0.31], FARM_TIMBER)
+            for offset in [3.19f32, 7.65, 11.78] {
+                let px = 12.0 + side * offset
+                s.solid([px, y, YARD + 2.1], [0.24, 0.24, 4.2], FARM_TIMBER)
+                for sign in FARM_SIDES {
+                    let a = flight.v(px, y, YARD + 3.19)
+                    let b = flight.v(px + sign * 0.78, y, YARD + 4.2)
+                    farm_beam(mut s, a, b, 0.133, FARM_TIMBER)
+                }
+            }
+        }
+
+        for i in 0..=4 {
+            let x = 3.5 + i.to_f32() * 3.9
+            let a = flight.v(x, side * 7.18, YARD + 7.17)
+            farm_beam(mut s, a, flight.v(x, 0.0, YARD + PEAK - 0.12), 0.18, FARM_TIMBER)
+            farm_beam(mut s, a, flight.v(x, side * 3.0, YARD + LOFT), 0.145, FARM_TIMBER)
+            if i != 2 { s.solid([x, side * 3.2, YARD + 6.9], [0.18, 0.18, 4.5], FARM_TIMBER) }
+        }
+    }
+
+    s.solid([12.0, 0.0, YARD + 9.89], [24.0, 0.22, 0.25], FARM_TIMBER)
+    s.trim([12.0, 0.0, YARD + 9.69], [26.0, 0.13, 0.15], FARM_TAR)
+    for x in [3.5f32, 7.4, 11.3, 15.2, 19.1] {
+        s.trim([x, 0.0, YARD + 10.1], [0.185, 5.0, 0.22], BARK)
+        s.trim([x, 0.0, YARD + 10.8], [0.17, 0.15, 1.53], BARK)
+    }
+}
+
+priv fn hay_store(mut s: Scene) {
+    let stacks: [(f32, f32, f32, i32); 4] = [
+        (4.0, -6.3, LOFT, 2), (20.0, 6.4, LOFT, 2),
+        (5.0, 6.4, 0.04, 4), (19.0, -6.0, 0.04, 3),
+    ]
+    for (x, y, level, layers) in stacks {
+        for tier in 0..layers {
+            let z = YARD + level + 0.32 + tier.to_f32() * 0.64
+            for k in (tier - 3)..=(3 - tier) {
+                let bale = flight.v(x + k.to_f32() * 0.99, y, z)
+                s.solid(bale.array(), [0.985, 1.41, 0.638], tint(STRAW, 0.85 + 0.05 * k.to_f32()))
+                for shift in [-0.27f32, 0.27] {
+                    s.block(bale.add(flight.X.scale(shift)), flight.v(0.027, 1.42, 0.652), SILVER_WOOD)
+                }
+            }
+        }
+    }
+
+    for x in [15.3f32, 15.84] {
+        farm_beam(mut s, flight.v(x, 3.96, YARD), flight.v(x, 2.53, YARD + 4.89), 0.076, FARM_TIMBER)
+    }
+    for i in 0..14 {
+        let z = i.to_f32() * 0.326 + 0.23
+        s.trim([15.57, 3.96 - z * 1.43 / 4.89, YARD + z], [0.55, 0.05, 0.06], SILVER_WOOD)
+    }
+}

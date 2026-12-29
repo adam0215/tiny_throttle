@@ -1,0 +1,73 @@
+namespace art
+
+priv fn tangent(a: [f64; 2], b: [f64; 2]) -> [f64; 2] {
+    let dz = b[0] - a[0]
+    let dr = a[1] - b[1]
+    let factor = 1.0 / (dz*dz + dr*dr).sqrt()
+    [dz * factor, dr * factor]
+}
+
+priv fn radial_normal(t: [f64; 2], spoke: [f64; 3], axis: [f64; 3]) -> [f64; 3] {
+    add(mul(spoke, t[0]), mul(axis, t[1]))
+}
+
+/// Turn an axial distance and radius profile about a spindle. A zero radius
+/// closes a cap. Optionally span the neighbouring facets when shading.
+pub fn Kit.shell(mut k: Kit, mat: str, p: [f64; 3], axis: [f64; 3], profile: [[f64; 2]],
+                 segments: u64 = 32, smooth: bool = false) needs { Angles } {
+    assert profile.len() >= 2 && segments >= 3
+    let axes = frame(axis)
+    let spokes = Vec.with_capacity<[f64; 3]>(segments)
+    for j in 0..segments {
+        let angle = TAU * j.to_f64() / segments.to_f64()
+        spokes.push(add(mul(axes[0], Angles.cos(angle)), mul(axes[1], Angles.sin(angle))))
+    }
+    let rings = Vec.with_capacity<[f64; 3]>(segments * profile.len())
+    for row in profile {
+        for spoke in spokes { rings.push(add(p, mul(axes[2], row[0]), mul(spoke, row[1]))) }
+    }
+
+    for i in 0..(profile.len() - 1) {
+        let a = i * segments
+        let b = a + segments
+        let start = if smooth && i > 0 { i - 1 } else { i }
+        let end = if smooth && i + 2 < profile.len() { i + 2 } else { i + 1 }
+        let n1 = tangent(profile[start], profile[i + 1])
+        let n2 = tangent(profile[i], profile[end])
+        for j in 0..segments {
+            let next = (j + 1) % segments
+            if profile[i][1] == 0.0 {
+                k.face(mat, [rings[a+j], rings[b+next], rings[b+j]])
+            } else if profile[i+1][1] == 0.0 {
+                k.face(mat, [rings[a+j], rings[a+next], rings[b+j]])
+            } else {
+                let corners = [rings[a+j], rings[a+next], rings[b+next], rings[b+j]]
+                k.face(mat, corners, [
+                    radial_normal(n1, spokes[j], axes[2]), radial_normal(n1, spokes[next], axes[2]),
+                    radial_normal(n2, spokes[next], axes[2]), radial_normal(n2, spokes[j], axes[2])
+                ])
+            }
+        }
+    }
+}
+
+pub fn Kit.cylinder(mut k: Kit, mat: str, center: [f64; 3], axis: [f64; 3], radius: f64,
+                    depth: f64, segments: u64 = 14) needs { Angles } {
+    let d = depth / 2.0
+    k.shell(mat, center, axis, [[-d, 0.0], [-d, radius], [d, radius], [d, 0.0]], segments)
+}
+
+pub fn Kit.rod(mut k: Kit, mat: str, a: [f64; 3], b: [f64; 3], radius: f64, segments: u64 = 10) needs { Angles } {
+    let axis = sub(b, a)
+    k.cylinder(mat, mul(add(a,b), 0.5), axis, radius, length(axis), segments)
+}
+
+test "turned open sleeves and capped rods triangulate without coincident poles" {
+    provide { Angles } {
+        let k = Kit {}
+        k.rod("Steel", ZERO, Z, 0.25, 16)
+        k.shell("Paint", ZERO, X, [[-0.1, 0.25], [0.1, 0.25]], 16)
+        assert k.sections.get_view("Steel") is .Some(part) && part.indices.len() == 16 * 4 * 3
+        assert k.sections.get_view("Paint") is .Some(part) && part.indices.len() == 16 * 2 * 3
+    }
+}

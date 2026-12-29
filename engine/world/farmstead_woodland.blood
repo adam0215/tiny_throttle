@@ -1,0 +1,116 @@
+namespace world
+
+/// The signed edge shared with field colours and the forest floor also
+/// governs the changing density of young trees on the three ridge lines.
+@derive(Copy, Eq)
+priv enum WoodKind { Spruce, Pine, Birch, Alder, Aspen, Lime, Willow }
+
+priv fn wood_hue(kind: WoodKind) -> [f32; 4] {
+    match kind {
+        .Spruce => [0.163, 0.289, 0.193, 22.0],
+        .Pine => [0.261, 0.357, 0.191, 22.0],
+        .Birch => [0.753, 0.659, 0.178, 22.0],
+        .Alder => [0.295, 0.396, 0.124, 22.0],
+        .Aspen => [0.815, 0.414, 0.104, 22.0],
+        .Lime => [0.549, 0.568, 0.157, 22.0],
+        .Willow => [0.451, 0.531, 0.229, 22.0],
+    }
+}
+
+priv fn wood_habit(kind: WoodKind) -> Habit {
+    match kind {
+        .Birch => .Birch,
+        .Pine => .Pine,
+        .Willow => .Willow,
+        _ => .Broadleaf,
+    }
+}
+
+priv const WHITE_BARK: [f32; 4] = [0.756, 0.721, 0.637, 17.0]
+
+priv fn farm_woodland(mut s: Scene) {
+    // Stratified sampling holds planting density while correlated gaps
+    // through the middle of a stand create short weaving routes.
+    let seed = LeafSeed { state: 0xa9124357 }
+    for j in -59i32..=54 {
+        for i in -67i32..=62 {
+            let y = j.to_f32() * 5.95 + seed.range(-2.41, 2.41)
+            let x = i.to_f32() * 6.46 + seed.range(-2.69, 2.69) + workers.survey_sin(y * 0.243) * 1.97
+            let d = wood_edge(x, y)
+            if d < -6.0 || wood_verge(x, y) < -0.5 || dirt(x, y) > 0.205 { continue }
+            let rng = LeafSeed { state: x.to_bits().rotate_left(11) ^ y.to_bits() }
+            let age = smooth01(0.55 + workers.survey_cos(x * 0.092 - y * 0.071) * 0.43 + rng.range(-0.174, 0.196))
+            let wet = workers.survey_cos(y * 0.049 + x * 0.079)
+            let interior = smooth01((d + 2.0) * 0.097)
+            let root = farm_earth(x, y)
+            if d > 0.0 && (d > 2.3 || rng.range(0.0, 1.0) < 0.66) {
+                let height = (7.4 + age * 10.74) * (0.7 + 0.42 * interior) * rng.range(0.823, 1.119)
+                let shade = rng.range(0.0, 1.0) + 0.19 * wet
+                let kind: WoodKind = if shade < 0.39 * interior { .Spruce }
+                    else if shade < 0.591 * interior { .Pine }
+                    else if shade < 0.59 { .Birch }
+                    else if shade < 0.878 { .Alder }
+                    else { .Aspen }
+                woodland_tree(mut s, root, height, kind, mut rng)
+            }
+            let chance: f32 = if d < 2.0 { 0.72 } else { 0.22 }
+            if rng.range(0.0, 1.0) < chance { woodland_scrub(mut s, root, age, wet, mut rng) }
+        }
+    }
+    ride_margins(mut s)
+}
+
+priv fn woodland_tree(mut s: Scene, foot: flight.V, h: f32, kind: WoodKind, mut rng: LeafSeed) {
+    let bend = flight.v(rng.range(-0.079, 0.067), rng.range(-0.087, 0.07), 0.852)
+    let top = foot.add(bend.scale(h))
+    let bark = match kind {
+        .Birch => WHITE_BARK,
+        .Pine => [0.47f32, 0.264, 0.135, 17.0],
+        _ => BARK,
+    }
+    let gauge: f32 = if kind == .Birch { 0.021 } else { 0.029 }
+    s.limb(foot.sub(flight.Z.scale(0.341)), top, (h * gauge).min(0.475), bark)
+    let foliage = tint(wood_hue(kind), rng.range(0.772, 1.166))
+    if kind == .Spruce {
+        let w = h * rng.range(0.337, 0.56)
+        s.conifer(lerp_point(foot, top, 0.684), flight.v(w, w * 0.942, h * 0.893), foliage)
+        return
+    }
+
+    let habit = wood_habit(kind)
+    let wind = farm_direction(rng.range(0.0, std.f32.TAU))
+    let (broad, tall, start) = match kind {
+        .Pine => (0.501f32, 0.255f32, 0.783f32),
+        .Birch => (0.341f32, 0.543f32, 0.535f32),
+        _ => (0.622f32, 0.492f32, 0.57f32),
+    }
+    let width = broad * h
+    let mass = flight.v(width, width * rng.range(0.769, 1.045), h * tall)
+    let fork = lerp_point(foot, top, start)
+    s.foliage(habit, fork.add(wind.scale(0.143 * width)), mass, tint(foliage, 0.884))
+    s.foliage(habit, top.sub(wind.scale(0.151 * width)), mass.mul(flight.v(0.79, 0.925, 0.871)), foliage)
+    if kind == .Pine || (h > 11.0 && foot.x * foot.x + foot.y * foot.y < 31000.0) {
+        let branch = fork.add(wind.scale(width * 0.46)).add(flight.Z.scale(h * 0.165))
+        s.limb(fork, branch, h * 0.013, bark)
+        s.foliage(habit, branch, mass.scale(0.581), tint(foliage, 1.117))
+    }
+}
+
+priv fn woodland_scrub(mut s: Scene, foot: flight.V, age: f32, wet: f32, mut rng: LeafSeed) {
+    let h = rng.range(0.57, 1.39) + age * 1.37
+    let hue: [f32; 4] = if wet > 0.38 { [0.541, 0.393, 0.112, 22.0] } else { [0.323, 0.414, 0.116, 22.0] }
+    let offset = farm_direction(rng.range(0.0, std.f32.TAU))
+    let p = foot.add(offset.scale(h).scale(0.631))
+    let bush = farm_earth(p.x, p.y)
+    s.foliage(.Shrub, bush.add(flight.Z.scale(h * 0.202)), flight.v(1.63, 1.453, 1.0).scale(h), tint(hue, 0.8))
+    let stem = bush.add(offset.scale(h).scale(0.22).add(flight.Z.scale(h * 0.683)))
+    offshoot(mut s, bush.sub(flight.Z.scale(0.104)), stem, 0.042, BARK)
+    s.foliage(.Shrub, stem, flight.v(1.112, 0.988, 0.849).scale(h), hue)
+    if foot.x * foot.x + foot.y * foot.y < 36100.0 {
+        let at = p.add(farm_perp(offset).scale(1.131))
+        let root = farm_earth(at.x, at.y).sub(flight.Z.scale(0.111))
+        let height = rng.range(0.531, 1.031)
+        let center = root.add(flight.Z.scale(height * 0.5))
+        s.tuft(center, flight.v(0.766, 0.697, height), flight.Q {}, [0.347, 0.467, 0.142, 27.0])
+    }
+}

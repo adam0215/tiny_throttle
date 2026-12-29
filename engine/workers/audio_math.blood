@@ -1,0 +1,15 @@
+namespace workers
+
+/// Pitch errors accumulate as a call sweeps through a frequency range.
+/// A pole close to unity can shift a long decay in the same way. Use a
+/// single rounding convention on the recording and playback paths.
+pub shareable service AudioMath default AudioMath.Native {
+    fn sine(phase: f32) -> f32
+    fn decay(exponent: f32) -> f32
+}
+
+// Round the filter coefficient once, then keep the feedback loop in f32.
+pub layer AudioMath.Native: AudioMath {
+    fn sine(phase: f32) -> f32 { phase.sin() }
+    fn decay(exponent: f32) -> f32 { exponent.to_f64().exp().to_f32() }
+}

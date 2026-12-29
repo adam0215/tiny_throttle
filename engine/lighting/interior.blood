@@ -1,0 +1,131 @@
+namespace lighting
+
+/// One channel per horizontal receiver. A seat can shade the floor below
+/// it without darkening the table, island or lower shelf.
+priv const ROOM_SPAN: f32 = 10.0
+
+priv fn room_coord(p: f32, side: u64) -> u64 {
+    ((p / ROOM_SPAN + 0.5) * side.to_f32()).clamp(0.0, side.to_f32()).to_u64()
+}
+
+priv fn room_sample(i: u64, pitch: f32) -> f32 {
+    (i.to_f32() + 0.5) * pitch - 0.5 * ROOM_SPAN
+}
+
+priv fn darken(mut bytes: [u8], at: u64, shade: f32) {
+    bytes[at] = std.num.min(bytes[at], unorm(1.0 - shade))
+}
+
+/// Equal-area disk approximation to the solid angle of the seat.
+priv fn seat_shadow(mut bytes: [u8], side: u64, pitch: f32, part: world.Surface) {
+    let z = part.center.z - part.size.z * 0.5
+    if z < 0.3 || z >= 0.8 || part.size.x.min(part.size.y) < 0.22
+        || part.size.z > 0.12 || part.rotation.rotate_fused(flight.Z).z.abs() < 0.99 { return }
+
+    let disk: f32 = if part.uses_round_proxy() { 0.25 } else { 0.3183098861837907 }
+    let r2 = part.size.x * part.size.y * disk
+    let h2 = square(z)
+    let reach = (h2 + r2).sqrt() * 1.65
+    let cx = part.center.x + 0.5 * ROOM_SPAN
+    let cy = part.center.y + 0.5 * ROOM_SPAN
+    let x0 = ((cx - reach) / pitch).clamp(0.0, side.to_f32()).to_u64()
+    let x1 = ((cx + reach + pitch) / pitch).clamp(0.0, side.to_f32()).to_u64()
+    let y0 = ((cy - reach) / pitch).clamp(0.0, side.to_f32()).to_u64()
+    let y1 = ((cy + reach + pitch) / pitch).clamp(0.0, side.to_f32()).to_u64()
+    for y in y0..y1 {
+        let v = (y.to_f32() + 0.5) * pitch - cy
+        for x in x0..x1 {
+            let u = (x.to_f32() + 0.5) * pitch - cx
+            let d2 = square(u) + square(v)
+            let d = h2 + d2
+            let fade = (2.0 - 2.0 * d2 / square(reach)).clamp(0.0, 1.0)
+            darken(mut bytes, (y * side + x) * 4, fade * r2 * h2 / (d * (d + r2)))
+        }
+    }
+}
+
+priv fn room_gap(local: flight.V, half: flight.V, round: bool) -> f32 {
+    if !round { return local.sub(half).max(flight.V {}).length() }
+    let radial = (square(local.x / half.x) + square(local.y / half.y)).sqrt()
+    let r = ((radial - 1.0) * half.x.min(half.y)).max(0.0)
+    (square(r) + square((local.z - half.z).max(0.0))).sqrt()
+}
+
+priv fn part_shadow(mut bytes: [u8], side: u64, pitch: f32, part: world.Surface, imported: bool) {
+    let q = part.rotation
+    let half = part.size.scale(0.5)
+    let extent = world_half(q, part.size)
+    let lo = part.center.sub(extent)
+    let hi = part.center.add(extent)
+    let leg = imported && half.z > 0.14 && half.z > 4.0 * half.x.max(half.y) && lo.z.abs() < 0.012
+    let shoulder = (0.012 + smallest(extent) * 1.8).min(0.23)
+    let reach = if leg { (0.07 + 5.2 * half.x.min(half.y)).clamp(shoulder, 0.23) } else { shoulder }
+    let x0 = room_coord(lo.x - reach, side)
+    let y0 = room_coord(lo.y - reach, side)
+    let x1 = room_coord(hi.x + reach + pitch, side)
+    let y1 = room_coord(hi.y + reach + pitch, side)
+    if x0 >= x1 || y0 >= y1 { return }
+
+    let round = part.uses_round_proxy()
+    let inverse = q.inverse()
+    for channel in 0..4 {
+        let height = world.COUNTERS[channel]
+        let floor_leg = leg && channel == 0
+        let radius = if floor_leg { reach } else { shoulder }
+        if hi.z < height + 0.002 || lo.z >= height + radius { continue }
+        let fitted = imported && part.size.length() < 0.96 && (lo.z - height).abs() < 0.004
+        let opacity: f32 = if floor_leg { 0.66 } else if fitted { 0.39 } else { 0.78 }
+        for y in y0..y1 {
+            let v = room_sample(y, pitch)
+            for x in x0..x1 {
+                let p = flight.v(room_sample(x, pitch), v, height)
+                let local = inverse.rotate_fused(p.sub(part.center)).abs()
+                let gap = room_gap(local, half, round)
+                if gap < radius {
+                    darken(mut bytes, (y * side + x) * 4 + channel, square(1.0 - gap / radius) * opacity)
+                }
+            }
+        }
+    }
+}
+
+/// Shade along a continuous segment to keep wires and narrow handles
+/// connected even when their projected mesh vertices are far apart.
+priv fn support_edge(mut bytes: [u8], side: u64, pitch: f32, channel: u64, edge: [f32; 4]) {
+    let radius = (pitch * 1.5).max(0.015)
+    let dx = edge[2] - edge[0]
+    let dy = edge[3] - edge[1]
+    let length2 = (square(dx) + square(dy)).max(1.0e-12)
+    let tx = dx / length2
+    let ty = dy / length2
+    let x0 = room_coord(edge[0].min(edge[2]) - radius, side)
+    let y0 = room_coord(edge[1].min(edge[3]) - radius, side)
+    let x1 = room_coord(edge[0].max(edge[2]) + radius + pitch, side)
+    let y1 = room_coord(edge[1].max(edge[3]) + radius + pitch, side)
+    for y in y0..y1 {
+        let v = room_sample(y, pitch) - edge[1]
+        for x in x0..x1 {
+            let u = room_sample(x, pitch) - edge[0]
+            let t = (u * tx + v * ty).clamp(0.0, 1.0)
+            let d2 = square(u - dx * t) + square(v - dy * t)
+            let weight = (1.0 - d2 / square(radius)).max(0.0)
+            darken(mut bytes, (y * side + x) * 4 + channel, 0.951 * weight * weight)
+        }
+    }
+}
+
+priv fn kitchen_contacts(
+    side: u64, parts: [(u64, world.Surface)], draw: [world.Surface], feet: [Vec<[f32; 4]>; 4],
+) -> Vec<u8> {
+    let pitch = ROOM_SPAN / side.to_f32()
+    let bytes = Vec.filled<u8>(4 * side * side, 255)
+    for (id, part) in parts {
+        let imported = id < draw.len && draw[id].imported().is_some()
+        if imported { seat_shadow(mut bytes, side, pitch, part) }
+        part_shadow(mut bytes, side, pitch, part, imported)
+    }
+    for channel in 0..4 {
+        for edge in feet[channel] { support_edge(mut bytes, side, pitch, channel, edge) }
+    }
+    bytes
+}

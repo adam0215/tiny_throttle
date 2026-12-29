@@ -1,0 +1,172 @@
+namespace lighting
+
+@derive(Copy)
+pub struct Report {
+    pub quality: Quality
+    pub clock: bool
+    pub hits: u64 = 0
+    pub write_failures: u64 = 0
+    pub stages: u64 = 0
+    pub probes: u64 = 0
+    pub refined: u64 = 0
+    pub bytes: u64 = 0
+}
+
+pub struct Bake {
+    pub addresses: Vec<u32>
+    pub reflections: Reflections
+    pub dims: [u64; 3]
+    pub floor_size: u64
+    pub brick_dims: [u64; 3]
+    pub bricks: Vec<u8>
+    pub footprints: Vec<u8>
+    pub shadow_interest: Vec<[f32; 4]>
+    pub chart_size: u64
+    pub chart_height: u64
+    pub charts: Vec<u8>
+    pub irradiance: Vec<u8>
+    pub direction: Vec<u8>
+    pub floor: Vec<u8>
+    pub report: Report
+}
+
+priv struct Stages {
+    base: u64
+    cache: workers.Cache
+    report: Report
+}
+
+priv fn stages(place: world.Place, quality: Quality, clock: bool, cache: workers.Cache) -> Stages {
+    let base = place.id() * 1000
+    if quality == .Final { base += 100 }
+    if clock { base += 200 }
+    Stages { base, cache: workers.Cache { root: cache.root.clone() }, report: Report { quality, clock } }
+}
+
+/// Join counters for a disjoint set of cache slots after its worker exits.
+priv fn include_stages(mut s: Stages, part: Report) {
+    s.report.stages += part.stages
+    s.report.hits += part.hits
+    s.report.write_failures += part.write_failures
+}
+
+// The light fields can be read independently. On a miss, keep the key
+// and expected byte count with the result until the inputs are ready.
+priv struct FieldSlot {
+    slot: u64
+    key: u64
+    size: u64
+    cached: Option<Vec<u8>>
+}
+
+priv fn prefetch(s: Stages, slot: u64, key: u64, size: u64) -> FieldSlot needs { std.sys.Fs, std.tasks.Tasks } {
+    let cached = s.cache.read_field(s.base + slot, key, size)
+    FieldSlot { slot, key, size, cached: move cached }
+}
+
+priv fn count_lookup(mut s: Stages, hit: bool) {
+    s.report.stages += 1
+    if hit { s.report.hits += 1 }
+}
+
+priv fn lookup(mut s: Stages, slot: u64, key: u64, size: u64) -> Option<Vec<u8>> needs { std.sys.Fs } {
+    let data = s.cache.read(s.base + slot, key, size)
+    count_lookup(mut s, data.is_some())
+    move data
+}
+
+priv fn publish(mut s: Stages, slot: u64, key: u64, bytes: [u8]) needs { std.sys.Fs } {
+    s.cache.write(s.base + slot, key, bytes) catch { workers.Invalid { .. } => s.report.write_failures += 1 }
+}
+
+/// Do not read intermediate tiles on a hit in their composite. Cache storage
+/// is optional, so read-only launch directories can still run the game.
+@inline
+priv fn resolve(mut s: Stages, slot: u64, key: u64, size: u64, build: (mut Stages) -> Vec<u8>)
+    -> Vec<u8> needs { std.sys.Fs } {
+    if lookup(mut s, slot, key, size) is .Some(data) { return data }
+    let bytes = build(mut s)
+    assert bytes.len() == size
+    publish(mut s, slot, key, bytes)
+    bytes
+}
+
+@inline
+priv fn materialize(mut s: Stages, move field: FieldSlot, build: (mut Stages) -> Vec<u8>)
+    -> Vec<u8> needs { std.sys.Fs, std.tasks.Tasks } {
+    let FieldSlot { slot, key, size, cached } = move field
+    count_lookup(mut s, cached.is_some())
+    if cached is .Some(data) { return data }
+    let bytes = build(mut s)
+    assert bytes.len() == size
+    s.cache.write_field(s.base + slot, key, bytes) catch {
+        workers.Invalid { .. } => s.report.write_failures += 1
+    }
+    bytes
+}
+
+priv fn digest(label: str) -> std.hash.Xxh64 {
+    std.hash.Xxh64.new(std.hash.xxh64(label, 0))
+}
+
+priv fn hash_word(mut h: std.hash.Xxh64, word: u64) {
+    let bytes = [0u8; 8]
+    std.bytes.store_u64_le_slice(mut bytes, 0, word)
+    h.update(bytes)
+}
+
+priv fn hash_float(mut h: std.hash.Xxh64, x: f32) {
+    let bytes = [0u8; 4]
+    std.bytes.store_u32_le_slice(mut bytes, 0, x.to_bits())
+    h.update(bytes)
+}
+
+priv fn hash_vec(mut h: std.hash.Xxh64, v: flight.V) {
+    let bytes = [0u8; 12]
+    std.bytes.store_u32_le_slice(mut bytes, 0, v.x.to_bits())
+    std.bytes.store_u32_le_slice(mut bytes, 4, v.y.to_bits())
+    std.bytes.store_u32_le_slice(mut bytes, 8, v.z.to_bits())
+    h.update(bytes)
+}
+
+priv fn hash_quat(mut h: std.hash.Xxh64, q: flight.Q) {
+    hash_vec(mut h, q.xyz)
+    hash_float(mut h, q.w)
+}
+
+/// The shader reads exact 32-bit words. Its table starts with two offsets,
+/// then six signed faces per draw instance, brick addresses and lamp cells.
+priv fn addresses(charts: [u8], cells: u64, receivers: u64, lamps: [u32]) -> Vec<u32> {
+    let count = receivers * 6
+    let words = Vec.with_capacity<u32>(2 + count + cells + lamps.len())
+    words.push(count.to_u32())
+    words.push((count + cells).to_u32())
+    for i in 0..count {
+        let start = 4 * (cells + i)
+        words.push(if start + 4 <= charts.len { std.bytes.load_u32_le(charts, start) } else { 0 })
+    }
+    for i in 0..cells { words.push(std.bytes.load_u32_le(charts, i * 4)) }
+    for lamp in lamps { words.push(lamp) }
+    words
+}
+
+test "packed addresses leave missing charts on the volume fallback" {
+    let bytes = [1u8, 2, 3, 4, 5, 6, 7, 8]
+    let words = addresses(bytes, 1, 1, [9])
+    assert words.len() == 10 && words[0] == 6 && words[1] == 7
+    assert words[2] == 0x08070605 && words[3] == 0 && words[7] == 0
+    assert words[8] == 0x04030201 && words[9] == 9
+}
+
+test "a cached composite skips even the lookup of inner passes" {
+    provide { std.sys.MemFs() } {
+        let s = stages(.Appelbacken, .Final, true, workers.Cache { root: "/stages" })
+        assert s.base == 2300
+        for pass in 0..2 {
+            let outer = resolve(mut s, 4, 1, 17) { mut cold =>
+                resolve(mut cold, 3, 2, 17) { _ => Vec.filled(17, 9u8) }
+            }
+            assert outer[8] == 9 && s.report.stages == 2 + pass && s.report.hits == pass
+        }
+    }
+}

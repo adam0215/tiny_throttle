@@ -1,0 +1,157 @@
+namespace review
+
+@derive(std.Json)
+priv struct Segment {
+    file: str
+    us: u64
+    hz: u64
+    samples: u64
+    missing: u64
+    @std.Json(omit_empty) offset_s: Option<f64> = .None
+}
+
+priv fn next_segment(mut index: workers.Index) -> Option<Segment> needs { std.sys.Fs } fails { workers.Invalid } {
+    let .Some(line) = index.line()? else { return .None }
+    let take = std.json.decode_bytes<Segment>(line) catch { _ => fail error("Invalid voice index") }
+    if take.file != "voice-${take.us}.opus" { fail error("Unexpected voice filename") }
+    if take.hz == 0 { fail error("Missing voice sample rate") }
+    .Some(move take)
+}
+
+priv fn voices(path: str, seek: Option<u64>) -> Option<Segment>
+    needs { std.sys.Fs, std.sys.Stdio } fails { workers.Invalid } {
+    if !exists(path)? { return .None }
+    let index = workers.Index.open(path)?
+    defer workers.Index.close(move index)
+    let selected: Option<Segment> = .None
+    while next_segment(mut index)? is .Some(take) {
+        let duration = take.samples.to_f64() / take.hz.to_f64()
+        if seek is .Some(us) {
+            if us >= take.us && (us - take.us).to_f64() < duration * 1e6 {
+                take.offset_s = .Some((us - take.us).to_f64() / 1e6)
+                selected = .Some(move take)
+            }
+        } else {
+            say("${fixed(take.us.to_f64() / 1e6, 3, 10)}s  ${take.file}  ${fixed(duration, 3, 0)}s  missing=${take.missing}")?
+        }
+    }
+    move selected
+}
+
+// Keep the local inspector's flat JSON schema stable for existing recordings.
+@derive(std.Json)
+priv struct Pose {
+    world: str
+    hour: f32
+    drone: str
+    size: Vec<u32>
+    menu: Option<workers.Selection>
+    rewind: bool
+    crashed: bool
+    stage: workers.Stage
+    us: u64
+    position_m: Vec<f64>
+    velocity_mps: Vec<f64>
+    orientation_xyzw: Vec<f64>
+    sticks: Vec<f64>
+    @std.Json(omit_empty) eye_m: Option<Vec<f64>> = .None
+    @std.Json(omit_empty) forward: Option<Vec<f64>> = .None
+    @std.Json(omit_empty) simulation_s: Option<f64> = .None
+    @std.Json(omit_empty) rpm: Option<Vec<f64>> = .None
+    @std.Json(omit_empty) voice: Option<Segment> = .None
+}
+
+priv fn triple(v: [i32], i: u64, scale: f64) -> Vec<f64> {
+    [v[i].to_f64() / scale, v[i + 1].to_f64() / scale, v[i + 2].to_f64() / scale]
+}
+
+priv fn four(v: [i32], i: u64, scale: f64) -> Vec<f64> {
+    [v[i].to_f64() / scale, v[i + 1].to_f64() / scale, v[i + 2].to_f64() / scale, v[i + 3].to_f64() / scale]
+}
+
+priv fn pose(state: workers.Context, us: u64, row: [i32]) -> Pose fails { workers.Invalid } {
+    if !state.stage.accepts_channels(row.len()) { fail error("Invalid motion block") }
+    let p = Pose {
+        world: state.world.clone(), hour: state.hour, drone: state.drone.clone(), size: state.size.clone()
+        menu: state.menu.clone(), rewind: state.rewind, crashed: state.crashed, stage: state.stage, us
+        position_m: triple(row, 0, 10000.0), velocity_mps: triple(row, 3, 1000.0)
+        orientation_xyzw: four(row, 6, 100000.0), sticks: four(row, 10, 1000.0)
+    }
+    if state.stage is .Flight { .. } {
+        p.eye_m = .Some(triple(row, 14, 100000.0))
+        p.forward = .Some(triple(row, 17, 100000.0))
+        p.simulation_s = .Some(row[30].to_f64() / 10000.0)
+        p.rpm = .Some(four(row, 31, 1.0))
+    }
+    move p
+}
+
+priv fn inspect(folder: str, seek: Option<u64>) needs { std.sys.Fs, std.sys.Stdio } fails { workers.Invalid } {
+    let voice = "$folder/voice.jsonl"
+    if seek is .Some(us) {
+        let (state, actual, row) = workers.read_frame(folder, us)?
+        let p = pose(state, actual, row)?
+        // The camera is sampled at a frame boundary. Keep voice seek time continuous.
+        p.voice = voices(voice, seek)?
+        say(std.json.encode_pretty(p))?
+        return
+    }
+    let log = workers.Index.timeline(folder)?
+    defer workers.Index.close(move log)
+    let frames = 0u64
+    let previous: Option<workers.Context> = .None
+    let result = "Recording in progress or incomplete"
+    while log.event()? is .Some(event) {
+        match event {
+            .End(end) => { result = std.json.encode(end); break }
+            .Motion(block) => {
+                if block.frames > std.u64.MAX - frames { fail error("Invalid pose count") }
+                frames += block.frames
+                if previous is .Some(state) && state == block.state { continue }
+                say("${fixed(block.us.to_f64() / 1e6, 3, 10)}s  ${std.json.encode(block.state)}")?
+                previous = .Some(move block.state)
+            }
+        }
+    }
+    say("$frames poses  $result")?
+    let _ = voices(voice, .None)?
+}
+
+priv fn latest() -> str needs { std.sys.Env, std.sys.Fs } fails { workers.Invalid } {
+    let home = std.os.env("HOME") catch { _ => fail error("Missing home directory") }
+    let support = "$home/Library/Application Support"
+    let chosen = ""
+    let modified = std.i64.MIN
+    for game in ["Tiny Throttle Blood", "Tiny Throttle"] {
+        let root = "$support/$game/Recordings"
+        if !exists(root)? { continue }
+        let entries = std.sys.Fs.list(root) catch { _ => fail error("Cannot list recordings under $root") }
+        for entry in entries {
+            let path = "$root/${entry.name}"
+            if entry.kind != .Dir || !exists("$path/timeline.jsonl")? { continue }
+            let .Ok(info) = try std.sys.Fs.stat(path) else { continue }
+            if chosen == "" || info.modified.ns > modified {
+                chosen = move path
+                modified = info.modified.ns
+            }
+        }
+    }
+    if chosen == "" { fail error("No local Tiny Throttle recordings under $support") }
+    move chosen
+}
+
+priv fn review_recording(r: Recording)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process } fails { workers.Invalid } {
+    let path = if r.folder is .Some(input) { resolve(input)? } else { latest()? }
+    std.sys.Stdio.eprintln(path)
+    if r.notes { notes(path)?; return }
+    let seek: Option<u64> = if r.at is .Some(t) { .Some((t * 1e6).round_ties_even().to_u64()) } else { .None }
+    inspect(path, seek)?
+    if r.render && r.at is .Some(seconds) {
+        build()?
+        let cmd = command(GAME, ["--review", path.clone(), "$seconds"])
+        cmd.stdout = .Inherit
+        cmd.stderr = .Inherit
+        let _ = execute(cmd)?
+    }
+}

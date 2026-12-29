@@ -1,0 +1,153 @@
+namespace world
+
+test "terrain triangles are positively wound and seal every edge sample" {
+    let steps: [u64; 2] = [1, LOD_STEP]
+    for step in steps {
+        let tile = terrain_patch(step)
+        let area: i64 = 0
+        for i in 0..(tile.len() / 3) {
+            let a = tile[i * 3].to_i64()
+            let b = tile[i * 3 + 1].to_i64()
+            let c = tile[i * 3 + 2].to_i64()
+            let w = GRID.to_i64()
+            let t = (b % w - a % w) * (c / w - a / w) - (b / w - a / w) * (c % w - a % w)
+            assert t > 0
+            area += t
+        }
+        assert area == (EDGE * EDGE * 2).to_i64()
+        for k in 0..=EDGE {
+            for index in [k, GRID * EDGE + k, k * GRID, k * GRID + EDGE] {
+                assert tile.contains(index.to_u16())
+            }
+        }
+    }
+}
+
+test "terrain row draws preserve every index across gaps and reversed LODs" {
+    let atlas: Vec<u8> = []
+    let levels = terrain_atlas(mut atlas)
+    let bases: Vec<u32> = []
+    for i in 0..TILES { bases.push((i * EDGE).to_u32()) }
+    bases.push((GRID * EDGE).to_u32())
+    bases.push((GRID * EDGE + 2 * EDGE).to_u32())
+    for i in 0..3 {
+        let tile = terrain_patch(if i == 0 { 1 } else { LOD_STEP })
+        if i == 2 { bases.reverse() }
+        let offset: u64 = 0
+        let draws = terrain_runs(levels[i], bases, i == 2) { mesh =>
+            assert mesh.count % tile.len() == 0
+            for j in mesh.first..(mesh.first + mesh.count) {
+                let actual = std.bytes.load_u16_le(atlas, j * 2).to_u64() + mesh.base
+                let expected = tile[offset % tile.len()].to_u64() + bases[offset / tile.len()].to_u64()
+                assert actual == expected
+                offset += 1
+            }
+        }
+        assert draws == 3 && offset == tile.len() * bases.len()
+    }
+}
+
+test "terrain rows compact an entire flat map and keep the river bank at full resolution" {
+    let site = Site {
+        place: .Appelbacken, heights: Vec.filled(SAMPLES, 0.0), ground: Vec.zeroed_u8(SAMPLES * 24)
+    }
+    let land = site.land()
+    let f = frame.Frustum.new([[0.0; 4]; 4], [0.0; 3])
+    f.full_detail = true
+    let row: u64 = 0
+    let visible = land.plan.for_ground(f, false) { mesh =>
+        assert mesh.base == row * EDGE * GRID
+        assert mesh.count == 6 * EDGE * EDGE * TILES && mesh.first == 0
+        row += 1
+    }
+    assert row == TILES && visible.draws == TILES && visible.instances == TILE_COUNT
+    assert visible.triangles == 2 * EDGE * EDGE * TILE_COUNT
+    let coarse = land.plan.for_ground(f, true) { mesh =>
+        assert mesh.first == land.plan.batches[0].levels[1].first
+        assert mesh.count == land.plan.batches[0].levels[1].count * TILES
+    }
+    assert coarse.draws == TILES && coarse.triangles < visible.triangles
+}
+
+test "terrain wave troughs and crop envelopes exclude only hidden seabed" {
+    let dry = -(flight.MAX_RISE + flight.RIPPLE_LIMIT)
+    let site = Site {
+        place: .Skaret, heights: Vec.filled(SAMPLES, dry - 0.01), ground: Vec.zeroed_u8(SAMPLES * 24)
+    }
+    assert site.land().plan.parts.is_empty()
+    site.heights[GRID * EDGE + EDGE] = dry
+    let sea = site.land()
+    assert sea.plan.parts.len() == 4
+    assert sea.plan.parts[0].payload == 0 && sea.plan.parts[1].payload == EDGE.to_u32()
+    assert sea.plan.parts[2].payload == (GRID * EDGE).to_u32()
+    assert sea.plan.parts[3].payload == ((GRID + 1) * EDGE).to_u32()
+
+    site.place = .Appelbacken
+    site.heights[GRID * EDGE + EDGE] = dry - 0.01
+    // At -255 the lane carries only runoff. -256 is one unit of grain.
+    std.bytes.store_u16_le_slice(mut site.ground, 18, 65281)
+    std.bytes.store_u16_le_slice(mut site.ground, (EDGE + 1) * 24 + 18, 65280)
+    site.heights[GRID + 2 * EDGE + 1] = 2.0
+    let river = site.land()
+    assert river.plan.parts.len() == TILE_COUNT
+    assert river.plan.parts[0].detail_m == 54.0
+    assert river.plan.parts[1].detail_m == 146.0
+    assert river.plan.parts[2].detail_m == 312.0
+    let eye: [f32; 3] = [-430.0, -500.0, 0.5]
+    assert river.plan.parts[1].bounds.entry(eye, eye).is_some()
+    assert site.heights[EDGE + 1] == dry - 0.01
+}
+
+priv fn check_ground_view(land: Land, f: frame.Frustum, coarse: bool) fails { frame.CapacityExceeded } {
+    let expected: [u32; 256] = [0; 256]
+    let nodes: [frame.Cluster; 0] = []
+    let counts = f.collect(land.plan.parts, nodes, mut expected, 0.0)?
+    let seen: u64 = 0
+    let triangles: u64 = 0
+    let draws: u64 = 0
+    let batches = land.plan.for_ground(f, coarse) { mesh =>
+        let reverse = seen >= counts[0]
+        let levels = land.plan.batches[0].levels
+        let row = if reverse { levels[2] } else if coarse { levels[1] } else { levels[0] }
+        let n = mesh.count / row.count
+        assert n > 0 && n <= TILES && mesh.count == n * row.count
+        let start = if reverse { row.first + (TILES - n) * row.count } else { row.first }
+        assert mesh.first == start
+        assert mesh.first + mesh.count <= land.indices.len() / 2
+        for i in 0..n {
+            let slot = if reverse { n - 1 - i } else { i }
+            assert expected[seen].to_u64() == mesh.base + slot * EDGE
+            seen += 1
+        }
+        triangles += mesh.count / 3
+        draws += 1
+    }
+    assert seen == counts[0] + counts[1] && seen == batches.instances
+    assert draws == batches.draws && triangles == batches.triangles
+}
+
+test "terrain culling and draw order match individual patches across every gallery lens" {
+    provide { std.sys.Host } {
+        let tiles: [u64; 5] = [0, 62, 256, 166, 256]
+        let checksums: [u32; 5] = [0, 2505377231, 4153705809, 57610685, 4153705809]
+        for p in PLACES {
+            let land = p.scene()?.site()?.land()
+            assert land.plan.parts.len() == tiles[p.id()]
+            let bases: Vec<u8> = []
+            for part in land.plan.parts { bases.push_u32_le(part.payload) }
+            assert std.hash.crc32(bases.view_of()) == checksums[p.id()]
+            if p == .Blueprint { assert land.indices.is_empty() }
+            else {
+                assert land.indices.len() == 250368
+                assert std.hash.crc32(land.indices.view_of()) == 1520894777
+            }
+            for shot in p.gallery() {
+                let f = shot.lens(16.0 / 9.0).frustum()
+                check_ground_view(land, f, false)?
+                if p.sea() { check_ground_view(land, f, true)? }
+                f.full_detail = true
+                check_ground_view(land, f, false)?
+            }
+        }
+    }
+}

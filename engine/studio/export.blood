@@ -1,0 +1,101 @@
+namespace studio
+
+priv fn on(value: bool) -> str { if value { "on" } else { "off" } }
+
+pub fn Preview.scene(p: Preview) -> str {
+    if p.backdrop { p.active.place.slug() } else { "studio" }
+}
+
+/// Emit the shortest representation that round-trips each single precision
+/// value. In particular, keep the thickness of a 5 mm drain and the FMP sizes.
+priv fn row(mut text: str, command: str, values: [f32]) {
+    text.push(command)
+    for x in values {
+        text.push(" ")
+        std.text.push_f32_shortest(mut text, x)
+    }
+    text.push("\n")
+}
+
+priv fn emit_camera(mut text: str, workspace: Workspace, subject: Subject, c: Camera) {
+    if workspace == .Material { text.push("sample ${subject.name()}\n") }
+    else { text.push("workspace ${workspace.name()}\n") }
+    if c.preset is .Some(angle) { text.push("view ${angle.name()}\n") }
+    else { row(mut text, "orbit", [(c.yaw * flight.DEG) % 360.0, (c.elevation * flight.DEG).clamp(-90.0, 90.0)]) }
+    row(mut text, "offset", c.focus.array())
+    row(mut text, "zoom", [c.zoom])
+    if subject == .World { text.push("free ${on(c.free)}\n") }
+}
+
+priv fn emit_finish(mut text: str, s: render.Options) {
+    if s.roughness < 0.0 { text.push("material authored\n") }
+    else {
+        text.push("material ${render.MATERIALS[s.material.to_u64()]}\n")
+        row(mut text, "set roughness", [s.roughness])
+    }
+    row(mut text, "tint", s.tint.array())
+    row(mut text, "set metallic", [s.metallic])
+}
+
+priv fn Draft.emit(d: Draft, mut text: str) {
+    let s = d.settings
+    text.push("world ${d.place.slug()}\nlaunch ${d.launch + 1}\n")
+    if d.splash.is_some() { text.push("shot splash\n") }
+    if !(d.splash is .Some(drop) && drop.auto_time) { row(mut text, "time", [d.time]) }
+    row(mut text, "set normal", [s.normal])
+    row(mut text, "set scale", [s.scale])
+    row(mut text, "set wear", [s.wear])
+    row(mut text, "set temperature", [s.day.temperature])
+    row(mut text, "set indirect", [s.indirect])
+    row(mut text, "set softness", [s.softness])
+    row(mut text, "set fog", [s.day.fog])
+    row(mut text, "set bloom", [s.bloom])
+    row(mut text, "set exposure", [s.day.exposure])
+    row(mut text, "sun", [s.day.azimuth, s.day.elevation])
+    text.push("tone ${TONES[s.tone.to_u64()]}\nreflection ${REFLECTIONS[s.reflection.to_u64()]}\n")
+    text.push("stochastic ${on(s.stochastic)}\ndebug ${DEBUG[s.debug.to_u64()]}\n")
+    for i in 0..s.probes.len() { row(mut text, "probe ${i + 1}", s.probes[i]) }
+    text.push("probe ${d.probe + 1}\n")
+    let p = d.placement
+    for i in 0..p.count {
+        let o = p.objects[i]
+        let c = o.center
+        let e = o.size
+        row(mut text, "place ${module_name(o.kind)}", [c.x, c.y, c.z, e.x, e.y, e.z, o.yaw])
+    }
+    text.push("palette ${module_name(p.palette)}\n")
+    if p.count > 0 { text.push("select ${p.selected + 1}\n") }
+    emit_camera(mut text, .World, .World, d.camera)
+    emit_finish(mut text, s)
+}
+
+/// Replay camera slots first. Visiting a bookmark must never replace a
+/// location's working camera, timeline or probe configuration.
+pub fn Preview.export(p: Preview) -> str {
+    let text = "reset\n"
+    for i in 0..p.saved.len() {
+        let .Some(saved) = p.saved[i] else { continue }
+        text.push("world ${saved.place.slug()}\n")
+        emit_camera(mut text, saved.workspace, saved.subject, saved.camera)
+        let slot = if i == 0 { "a" } else { "b" }
+        text.push("bookmark save $slot\n")
+    }
+    text.push("drone ${p.drone.id()}\n")
+    emit_camera(mut text, .Model, .Model, p.camera_for(.Model))
+    emit_camera(mut text, .Material, .Swatch, p.camera_for(.Swatch))
+    if p.sample != .Swatch { text.push("sample ${p.sample.name()}\n") }
+    for draft in p.drafts {
+        if draft is .Some(d) { d.emit(mut text) }
+    }
+    p.snapshot().emit(mut text)
+    text.push("scene ${p.scene()}\n")
+    row(mut text, "diameter", [p.diameter])
+    row(mut text, "phase", [(p.phase * flight.DEG).clamp(0.0, 360.0)])
+    row(mut text, "rpm", [p.rpm])
+    text.push("probes ${on(p.editing_probes)}\nprofile ${on(p.profile)}\n")
+    emit_camera(mut text, p.workspace, p.subject(), p.camera)
+    if p.workspace == .Material && p.active.settings.roughness < 0.0 { emit_finish(mut text, p.active.settings) }
+    if p.playing { text.push("tour on\n") }
+    text.push("bake quick\n")
+    move text
+}

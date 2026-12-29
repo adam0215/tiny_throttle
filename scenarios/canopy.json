@@ -1,0 +1,10 @@
+{
+  "name": "porous-canopy-over-open-flight-line",
+  "quad": {},
+  "wind_mps": [8, 0, 0],
+  "position_m": [0, 0, 10],
+  "canopies": [{"center_m":[-4,0,10], "size_m":[4,1,4], "drag_per_m":0.25}],
+  "segments": [
+    {"ticks":1,"throttle":0,"expect":{"wind_mps":[6.212923076923077,0,0],"tolerance":0.001,"crashed":false}}
+  ]
+}

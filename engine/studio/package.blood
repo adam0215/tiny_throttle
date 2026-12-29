@@ -1,0 +1,17 @@
+Package {
+    name: "frottle-studio"
+    entry: "studio.main"
+    caps: [.Env, .Fs, .Stdio, .Clock, .Scheduler, .Process, .Net]
+    deps: [
+        Dep { name: "frottle-flight", caps: [] }
+        Dep { name: "frottle-frame", caps: [] }
+        Dep { name: "frottle-overlay", caps: [], allow_ffi: true }
+        Dep { name: "frottle-world", caps: [.Fs] }
+        Dep { name: "frottle-lighting", caps: [.Fs, .Scheduler] }
+        Dep { name: "frottle-models", caps: [.Fs, .Stdio] }
+        Dep { name: "frottle-render", caps: [.Fs, .Scheduler, .Stdio], allow_ffi: true }
+        Dep { name: "frottle-workers", caps: [.Fs] }
+        Dep { name: "frottle-metal", caps: [], allow_ffi: true }
+        Dep { name: "frottle-platform", caps: [.Fs], allow_ffi: true }
+    ]
+}

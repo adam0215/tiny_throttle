@@ -1,0 +1,304 @@
+namespace art.pavilion
+
+// Timber dining pavilion. The two open doors align across a 2.26 m aisle.
+
+priv const OCHRE: str = "Ochre siding@26"
+priv const CREAM: str = "Ivory edge@26"
+priv const GREEN: str = "Door frame@26"
+priv const WOOD: str = "Oak@17"
+priv const TILES: str = "Clay@23"
+priv const LEAD: str = "Flashing@9"
+priv const GLASS: str = "Glazing@15"
+priv const CLEAR: str = "Sea windows@29"
+priv const LAMP: str = "Milk glass@2"
+priv const CANVAS: str = "Canvas@4"
+priv const WHITE: str = "Sailcloth@4"
+
+priv fn wall(mut kit: art.Kit, end: f64, side: f64, material: str,
+             y: f64, z: f64, w: f64, d: f64, h: f64) {
+    kit.box(material, [end*4.045, side*y, z], [w, d, h])
+}
+
+priv fn walls(mut kit: art.Kit) needs { art.Angles } {
+    // Projecting, stepped sills each side of the fully retractable doors.
+    for side in art.SIDES {
+        for end in art.SIDES {
+            wall(mut kit, end, side, OCHRE, 3.54, 0.397, 5.789, 0.219, 0.794)
+            wall(mut kit, end, side, GREEN, 3.562, 0.131, 5.818, 0.259, 0.25)
+            wall(mut kit, end, side, CREAM, 3.579, 0.779, 5.868, 0.324, 0.141)
+            wall(mut kit, end, side, GREEN, 3.626, 0.876, 5.862, 0.158, 0.057)
+            wall(mut kit, end, side, OCHRE, 3.543, 3.431, 5.861, 0.231, 0.842)
+            wall(mut kit, end, side, CREAM, 3.538, 3.126, 5.881, 0.308, 0.181)
+            wall(mut kit, end, side, CREAM, 3.635, 3.706, 5.811, 0.278, 0.173)
+            kit.proxy([end*4.081, side*3.548, 1.916], [5.819, 0.218, 3.832])
+            for j in 0..4 {
+                let x = end*(1.191 + (j.to_f64()*1.904))
+                kit.box(CREAM, [x, side*3.552, 1.917], [0.217, 0.304, 3.834])
+                kit.box(GREEN, [x, side*3.714, 1.967], [0.117, 0.044, 2.273])
+                for z in [0.951f64, 2.982] {
+                    kit.box(CREAM, [x, side*3.568, z], [0.271, 0.373, 0.161])
+                }
+            }
+            for j in 0..3 {
+                let x = end*(2.143 + (j.to_f64()*1.904))
+                kit.box(CLEAR, [x, side*3.515, 1.946], [1.718, 0.014, 2.252])
+                for k in [-1.0f64, 0.0, 1.0] {
+                    kit.box(CREAM, [x + (0.566*k), side*3.55, 1.949], [0.047, 0.132, 2.109])
+                }
+                for z in [1.846f64, 2.53] {
+                    kit.box(CREAM, [x, side*3.548, z], [1.799, 0.136, 0.047])
+                }
+
+                // Applied cover battens catch the low western sun.
+                for step in 0..9 {
+                    let k = step.to_f64() - 4.0
+                    kit.box(OCHRE, [x + (0.182*k), side*3.665, 0.471], [0.045, 0.044, 0.456])
+                }
+            }
+        }
+        kit.box(OCHRE, [0.0, side*3.556, 3.242], [2.315, 0.264, 1.153])
+        kit.proxy([0.0, side*3.556, 3.242], [2.315, 0.264, 1.153])
+        kit.box(CREAM, [0.0, side*3.571, 2.743], [2.524, 0.36, 0.175])
+        for end in art.SIDES {
+            kit.box(GREEN, [end*1.093, side*3.53, 1.341], [0.136, 0.35, 2.682])
+
+            // The folded door leaves sit flat against the interior.
+            kit.box(GREEN, [end*1.644, side*3.361, 1.298], [1.027, 0.1, 2.584])
+            kit.box(GLASS, [end*1.644, side*3.294, 1.647], [0.811, 0.048, 1.481])
+        }
+        kit.box(OCHRE, [side*6.912, 0.0, 1.911], [0.221, 7.218, 3.822])
+        kit.proxy([side*6.912, 0.0, 1.911], [0.221, 7.218, 3.822])
+        kit.plate(OCHRE, [side*6.913, 0.0, 0.0], [
+            [-3.65, 3.79], [3.65, 3.79], [0.0, 6.42]
+        ], 0.216, [art.Y, art.Z, art.X])
+        for d in art.SIDES {
+            kit.box(CREAM, [side*7.016, d*3.598, 1.947], [0.191, 0.211, 3.895])
+        }
+        for step in 0..39 {
+            let j = step.to_f64() - 19.0
+            let y = 0.173*j
+            let h = 6.232 - (y.abs()*0.719)
+            kit.box(OCHRE, [side*7.035, y, h*0.5], [0.048, 0.041, h])
+        }
+        kit.box(CREAM, [side*7.045, 0.0, 3.543], [0.142, 7.459, 0.185])
+
+        // Porthole and projecting oval fish sign with brass eye.
+        let centre: [f64; 3] = [side*7.08, 0.0, 4.612]
+        let normal = art.mul(art.X, side)
+        kit.shell(CREAM, centre, normal, [
+            [0.01, 0.0], [0.01, 0.864], [0.129, 0.816], [0.14, 0.711], [0.086, 0.633]
+        ], 32)
+        kit.cylinder(GLASS, art.add(centre, art.mul(normal, 0.076)), normal, 0.648, 0.051, 32)
+        kit.box(CREAM, art.add(centre, art.mul(normal, 0.131)), [0.063, 0.064, 1.35])
+        kit.box(CREAM, art.add(centre, art.mul(normal, 0.131)), [0.063, 1.35, 0.065])
+        let fish: [[f64; 2]; 8] = [
+            [-1.114, 0.0], [-0.639, -0.302], [0.043, -0.407], [0.947, -0.163], [1.188, 0.009],
+            [0.574, 0.319], [0.163, 0.386], [-0.398, 0.342]
+        ]
+        kit.plate(GREEN, [side*7.148, 0.0, 2.287], fish, 0.169, [art.Y, art.Z, art.X], 0.043, CREAM)
+        kit.plate(GREEN, [side*7.152, 0.0, 2.287], [
+            [-1.682, -0.412], [-0.964, 0.0], [-1.682, 0.412]
+        ], 0.167, [art.Y, art.Z, art.X], 0.045, CREAM)
+        kit.cylinder(CREAM, [side*7.245, 0.637, 2.372], normal, 0.097, 0.058)
+        kit.cylinder(GREEN, [side*7.281, 0.637, 2.372], normal, 0.042, 0.032)
+    }
+}
+
+priv fn roof(mut kit: art.Kit) needs { art.Angles } {
+    let pitch = 2.608f64.atan2(3.626)
+    for side in art.SIDES {
+        let up: [f64; 3] = [0.0, side*art.Angles.sin(pitch), art.Angles.cos(pitch)]
+        let across: [f64; 3] = [0.0, art.Angles.cos(pitch), -side*art.Angles.sin(pitch)]
+        let p: [f64; 3] = [0.0, side*2.008, 4.981]
+        let size: [f64; 3] = [14.874, 4.976, 0.179]
+        kit.box(TILES, p, size, [art.X, across, up])
+        kit.proxy(p, size, up)
+        kit.box(WOOD, art.add(p, art.mul(up, -0.091)), [14.599, 4.839, 0.059], [art.X, across, up])
+        for x in [-7.408f64, 7.408] {
+            kit.box(CREAM, art.add(p, [x, 0.0, 0.0]), [0.141, 5.021, 0.312], [art.X, across, up])
+            kit.box(LEAD, art.add(p, [x, 0.0, 0.0], art.mul(up, 0.169)), [0.184, 5.051, 0.051], [art.X, across, up])
+        }
+        kit.rod(LEAD, [-7.396, side*3.997, 3.431], [7.397, side*3.997, 3.431], 0.071)
+        for step in 0..31 {
+            let i = step.to_f64() - 15.0
+            kit.beam(WOOD, [0.469*i, side*4.006, 3.289], [0.469*i, 0.0, 6.212], 0.072, 0.133)
+        }
+    }
+    for step in 0..35 {
+        let i = step.to_f64() - 17.0
+        let x = i*0.428
+        kit.shell(TILES, [x, 0.0, 6.524], art.X, [
+            [-0.224, 0.146], [0.138, 0.134], [0.168, 0.152], [0.219, 0.152]
+        ], 10)
+    }
+    for x in [-5.91f64, -3.19, -1.34, 1.34, 3.19, 5.91] {
+        kit.beam(GREEN, [x, -3.609, 3.634], [x, 3.609, 3.634], 0.189, 0.212)
+        for d in art.SIDES {
+            kit.beam(GREEN, [x, 0.0, 6.219], [x, d*2.989, 3.609], 0.169, 0.138)
+            kit.beam(GREEN, [x, d*3.57, 2.719], [x, d*2.624, 3.634], 0.128, 0.128)
+        }
+        kit.beam(GREEN, [x, 0.0, 6.221], [x, 0.0, 3.621], 0.121, 0.121)
+    }
+    let x: f64 = 4.897
+    kit.box(LEAD, [x, 0.652, 6.284], [0.657, 0.661, 1.621])
+    kit.box(CREAM, [x, 0.652, 7.086], [0.793, 0.822, 0.144])
+    kit.cylinder(LEAD, [x, 0.652, 7.348], art.Z, 0.219, 0.407)
+    kit.shell(LEAD, [x, 0.652, 7.346], art.Z, [[0.128, 0.346], [0.249, 0.082], [0.249, 0.0]], 14)
+    kit.proxy([x, 0.652, 6.464], [0.657, 0.661, 2.132])
+}
+
+priv fn cloth(x: f64, t: f64) -> [f64; 3] needs { art.Angles } {
+    [x, -3.679 - 1.947*t, 3.292 - 0.403*t - 0.104*art.Angles.sin(art.PI*t)]
+}
+
+priv fn awning(mut kit: art.Kit) needs { art.Angles } {
+    // Tensioned strips sag between their anchors, with alternating sewn
+    // scallops and a timber roller behind the front trim.
+    let width = 13.971/31.0
+    for i in 0..31 {
+        let x = (i.to_f64() - 15.0)*width
+        let mat = if i % 2 != 0 { CANVAS } else { WHITE }
+        for j in 0..5 {
+            let a = cloth(x - (width*0.5), j.to_f64()/5.0)
+            let b = cloth(x + (width*0.5), j.to_f64()/5.0)
+            let c = cloth(x + (width*0.5), (j.to_f64() + 1.0)/5.0)
+            let d = cloth(x - (width*0.5), (j.to_f64() + 1.0)/5.0)
+            kit.face(mat, [a, d, c, b])
+            kit.face(mat, [a, b, c, d])
+        }
+        let before = [art.ZERO; 2]
+        for j in 0..9 {
+            let knot = x + (width*(j.to_f64()/8.0 - 0.5))
+            let top = cloth(knot, 1.0)
+            let points: [[f64; 3]; 2] = [art.add(top, [
+                0.0, -0.068, -0.168 - (0.109*art.Angles.sin(art.PI*j.to_f64()/8.0))
+            ]), top]
+            if j > 0 {
+                let a = before[0]
+                let b = before[1]
+                let c = points[0]
+                let d = points[1]
+                kit.face(mat, [a, c, d, b])
+                kit.face(mat, [a, b, d, c])
+            }
+            before = points
+        }
+    }
+    kit.rod(LEAD, [-6.984, -5.606, 2.814], [6.984, -5.606, 2.814], 0.056)
+    kit.proxy([0.0, -4.659, 3.023], [13.952, 1.988, 0.135], [0.0, -0.201, 0.979])
+    for x in [-6.836f64, -4.099, -1.341, 1.341, 4.099, 6.836] {
+        kit.rod(CREAM, [x, -3.654, 2.751], [x, -5.6, 2.814], 0.026, 7)
+        kit.rod(CREAM, [x, -3.694, 3.212], [x, -5.6, 2.814], 0.026, 7)
+    }
+    for side in art.SIDES {
+        for x in [-3.81f64, 3.81] {
+            let p: [f64; 3] = [x, side*1.681, 0.0]
+            kit.rod(LEAD, art.add(p, [0.0, 0.0, 2.698]), art.add(p, [0.0, 0.0, 5.04]), 0.018, 6)
+            kit.shell(GREEN, p, art.Z, [
+                [2.398, 0.327], [2.451, 0.316], [2.562, 0.154], [2.623, 0.073], [2.759, 0.049],
+                [2.789, 0.0]
+            ], 16)
+            kit.shell(LAMP, p, art.Z, [[2.218, 0.029], [2.286, 0.127], [2.435, 0.104]], 12, true)
+        }
+    }
+}
+
+priv fn interior(mut kit: art.Kit) needs { art.Angles } {
+    // A curved counter, kick rail and pendant-lit bar behind the open bay.
+    let cushions: [(f64, f64, f64, f64, str); 3] = [
+        (0.124, 0.622, 2.539, 0.219, GREEN), (0.594, 0.553, 2.493, 0.815, WOOD), (1.046, 0.699, 2.612, 0.108, CREAM)
+    ]
+    for entry in cushions {
+        let (z, dx, dy, h, mat) = entry
+        kit.loft(mat, [-4.352, 0.0, 0.0], [[z - (h/2.0), dx, dy, 0.0], [z + (h/2.0), dx, dy, 0.0]], 0.311)
+    }
+    kit.proxy([-4.352, 0.0, 0.542], [1.284, 5.117, 1.086])
+    for step in 0..25 {
+        let y = step.to_f64() - 12.0
+        kit.box(GREEN, [-3.775, y*0.166, 0.578], [0.074, 0.042, 0.822])
+    }
+    kit.rod(LEAD, [-3.591, -2.179, 0.241], [-3.591, 2.179, 0.241], 0.042, 8)
+    for y in [-1.766f64, -0.596, 0.595, 1.768] {
+        let x: f64 = -3.023
+        kit.shell(LEAD, [x, y, 0.0], art.Z, [
+            [0.016, 0.246], [0.049, 0.252], [0.083, 0.041], [0.681, 0.041], [0.71, 0.136]
+        ], 12)
+        kit.cylinder(GREEN, [x, y, 0.734], art.Z, 0.216, 0.072)
+        kit.proxy([x, y, 0.389], [0.336, 0.336, 0.746], art.Z, true)
+    }
+    for z in [1.167f64, 1.768, 2.317] {
+        kit.box(WOOD, [-6.526, 0.0, z], [0.512, 5.376, 0.093])
+        for step in 0..21 {
+            let i = step.to_f64() - 10.0
+            // The bottle colours and heights repeat after 84 bays.
+            let index = step + 84 - 10
+            let h = 0.193 + ((index*4837 % 21).to_f64()*0.008)
+            let body = if index % 4 == 2 { GREEN } else { if index % 3 == 1 { WOOD } else { GLASS } }
+            let x = -6.472 + (0.049*art.Angles.sin(i*1.521 + z))
+            kit.shell(body, [x, i*0.223, z + 0.046], art.Z, [
+                [0.0, 0.071], [h, 0.071], [h + 0.052, 0.033], [h + 0.138, 0.033], [h + 0.145, 0.0]
+            ], 7)
+            if index % 4 != 0 {
+                kit.cylinder(CREAM, [x, i*0.223, z + 0.104 + (h*0.27)], art.Z, 0.074, h*0.46, 7)
+            }
+            kit.cylinder(if index % 2 != 0 { OCHRE } else { LEAD }, [x, i*0.223, z + 0.193 + h], art.Z, 0.036, 0.023, 7)
+        }
+    }
+
+    // Cups, saucers, a gooseneck tap and the polished dispensing column.
+    for row in [[-4.312f64, -1.89], [-4.467, 0.688], [-4.376, 0.978], [-4.156, 1.921]] {
+        let x = row[0]
+        let y = row[1]
+        kit.cylinder(CREAM, [x, y, 1.11], art.Z, 0.115, 0.019, 16)
+        kit.shell(CREAM, [x, y, 1.124], art.Z, [
+            [0.0, 0.045], [0.032, 0.065], [0.098, 0.071], [0.099, 0.063], [0.067, 0.061], [0.065, 0.0]
+        ], 16)
+        kit.cylinder(WOOD, [x, y, 1.197], art.Z, 0.061, 0.006, 16)
+        kit.tube(CREAM, [
+            [x + 0.051, y, 1.205, 0.008], [x + 0.093, y, 1.201, 0.008], [x + 0.095, y, 1.164, 0.008],
+            [x + 0.052, y, 1.158, 0.008]
+        ], 6)
+    }
+    kit.cylinder(LEAD, [-4.827, -0.871, 1.387], art.Z, 0.073, 0.572, 12)
+    kit.cylinder(GREEN, [-4.827, -0.871, 1.64], art.Z, 0.082, 0.124)
+    kit.tube(LEAD, [
+        [-4.827, -0.871, 1.701, 0.027], [-4.827, -0.871, 1.736, 0.027], [-4.877, -0.871, 1.814, 0.027],
+        [-4.941, -0.871, 1.827, 0.027], [-5.008, -0.871, 1.788, 0.027], [-5.027, -0.871, 1.732, 0.027]
+    ], 10)
+    for sign in art.SIDES {
+        let p: [f64; 3] = [4.591, sign*1.632, 0.736]
+        kit.loft(WOOD, p, [[-0.038, 1.375, 0.598, 0.0], [0.037, 1.375, 0.598, 0.0]], 0.182)
+        kit.proxy(p, [2.75, 1.196, 0.079])
+        for x in [3.616f64, 5.579] {
+            kit.cylinder(LEAD, [x, p[1], 0.367], art.Z, 0.083, 0.696)
+            kit.proxy([x, p[1], 0.367], [0.165, 0.165, 0.724], art.Z, true)
+        }
+        for side in art.SIDES {
+            let q = art.add(p, [0.0, side*0.838, -0.304])
+            kit.box(GREEN, q, [2.703, 0.357, 0.132])
+            kit.proxy(q, [2.703, 0.357, 0.132])
+            for x in [-1.072f64, 1.072] {
+                kit.box(WOOD, art.add(q, [x, 0.0, -0.194]), [0.126, 0.289, 0.394])
+            }
+        }
+    }
+}
+
+pub fn build(mut kit: art.Kit) needs { art.Angles } {
+    kit.paint(OCHRE, [206, 137, 67])
+    kit.paint(CREAM, [230, 223, 197])
+    kit.paint(GREEN, [31, 74, 63])
+    kit.paint(WOOD, [131, 88, 56])
+    kit.paint(TILES, [157, 62, 42])
+    kit.paint(LEAD, [68, 72, 72])
+    kit.paint(GLASS, [52, 72, 85])
+    kit.paint(LAMP, [243, 198, 132])
+    kit.paint(CANVAS, [37, 91, 78])
+    kit.paint(WHITE, [237, 218, 180])
+    kit.paint(CLEAR, [31, 78, 88])
+
+    walls(mut kit)
+    roof(mut kit)
+    awning(mut kit)
+    interior(mut kit)
+}

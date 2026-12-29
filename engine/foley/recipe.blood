@@ -1,0 +1,162 @@
+namespace foley
+
+priv struct Invalid { priv message: str }
+
+// Source IDs identify the CC0 masters listed in art/samples. All times
+// are integer milliseconds. Every millisecond spans exactly 24 frames.
+priv struct Cut {
+    priv name: str
+    priv source: u64
+    priv start: u64
+    priv end: u64
+    priv low: u64 = 80
+    priv high: u64 = 8900
+    priv overlap: u64 = 0
+}
+
+priv const CUTS: [Cut; 13] = [
+    Cut { name: "hard1", source: 556648, start: 1390, end: 1610 },
+    Cut { name: "hard2", source: 556648, start: 2500, end: 2740 },
+    Cut { name: "wood1", source: 556648, start: 8930, end: 9180, low: 75, high: 5400 },
+    Cut { name: "wood2", source: 556648, start: 10440, end: 10710, low: 75, high: 5400 },
+    Cut { name: "soft1", source: 556648, start: 24860, end: 25130, low: 75, high: 2300 },
+    Cut { name: "soft2", source: 556648, start: 27030, end: 27360, low: 75, high: 2300 },
+    Cut { name: "alloy1", source: 238897, start: 21900, end: 22150 },
+    Cut { name: "alloy2", source: 238897, start: 22740, end: 22980 },
+    Cut { name: "sheet", source: 262516, start: 0, end: 330, low: 125, high: 7900 },
+    Cut { name: "crack", source: 332036, start: 48748, end: 48930, low: 190, high: 6800 },
+    Cut { name: "cement", source: 422431, start: 360, end: 760, low: 210, high: 6800, overlap: 80 },
+    Cut { name: "plank", source: 104013, start: 1060, end: 3460, low: 130, high: 5200, overlap: 230 },
+    Cut { name: "rail", source: 238897, start: 1680, end: 2960, low: 220, high: 8100, overlap: 150 },
+]
+
+// In the original 400 ms cement scrape the same squeak comes around
+// several times a second. Overlap 100 ms grains with different offsets.
+// These are the starts selected by PCG64 with seed 422431.
+priv const GRAINS: [u64; 57] = [
+    3645, 889, 1767, 3938, 1938, 3691, 5522, 1851, 2570, 2677, 3272, 7001,
+    72, 1445, 770, 4089, 6225, 6890, 3252, 3051, 337, 1995, 4576, 2884,
+    4594, 6455, 3619, 4911, 683, 2293, 234, 4911, 5182, 3087, 6907, 6194,
+    1820, 14, 553, 7043, 4559, 4926, 5545, 1456, 1803, 2386, 5431, 2719,
+    1146, 1593, 2304, 5286, 6420, 6720, 3527, 641, 3864,
+]
+
+priv fn stretch(input: [f64]) -> Vec<f64> {
+    let bed = Vec.filled<f64>(2 * RATE, 0.0)
+    for i in 0..2400 {
+        let hann = 0.5 - 0.5 * (2.0 * std.f64.PI * i.to_f64() / 2399.0).cos()
+        for grain in 0..GRAINS.len() {
+            bed[grain * 800 + i] += input[GRAINS[grain] + i] * hann
+        }
+    }
+    move bed
+}
+
+priv fn frames(ms: u64) -> u64 { ms * (RATE / 1000) }
+
+priv fn peak(x: [f64]) -> f64 {
+    let level: f64 = 0.0
+    for v in x { level = level.max(v.abs()) }
+    level
+}
+
+priv fn deviation(x: [f64]) -> f64 {
+    let mean: f64 = 0.0
+    for v in x { mean += v }
+    mean /= x.len().to_f64()
+    let power: f64 = 0.0
+    for v in x { power += (v - mean) * (v - mean) }
+    (power / x.len().to_f64()).sqrt()
+}
+
+// Equal-power overlap. Discarding the head leaves two neighbours from
+// the same take either side of the loop boundary.
+priv fn sustain(mut x: [f64], n: u64) -> f64 {
+    for i in 0..n {
+        let t = (std.f64.PI * 0.5) * i.to_f64() / (n - 1).to_f64()
+        let (sin, cos) = t.sin_cos()
+        let j = x.len() - n + i
+        x[j] = x[j] * cos + x[i] * sin
+    }
+    let drive = 3.4 * deviation(x[n..])
+    if drive == 0.0 { return 0.0 }
+    for i in n..x.len() { x[i] = (x[i] / drive).tanh() }
+    0.19 / deviation(x[n..])
+}
+
+// Keep 1 ms before the first onset. Fade across 12 samples on the way
+// in and square the last 28 ms of gain on the way out.
+priv fn strike(mut x: [f64]) -> (u64, f64) {
+    let trigger = 0.055 * peak(x)
+    let tap: u64 = 0
+    while tap < x.len() && x[tap].abs() < trigger { tap += 1 }
+    let start = if tap > 24 { tap - 24 } else { 0 }
+    for i in 0..12 { x[start + i] *= i.to_f64() / 11.0 }
+    let n = if x.len() - start < frames(28) { x.len() - start } else { frames(28) }
+    for i in 0..n {
+        let gain = 1.0 - i.to_f64() / (n - 1).to_f64()
+        x[x.len() - n + i] *= gain * gain
+    }
+
+    // Match the loudest 20 ms while leaving 10% peak headroom.
+    let width = frames(20)
+    let sum: f64 = 0.0
+    let loudest: f64 = 0.0
+    for i in start..x.len() {
+        let v = x[i]
+        sum += v * v
+        if i >= start + width {
+            let prev = x[i - width]
+            sum -= prev * prev
+        }
+        loudest = loudest.max(sum)
+    }
+    let rms = (loudest / width.to_f64()).sqrt()
+    if rms == 0.0 { return (start, 0.0) }
+    (start, (0.90 / peak(x[start..])).min(0.22 / rms))
+}
+
+priv struct Clip {
+    priv bytes: Vec<u8>
+    priv top: f64
+    priv rms: f64
+}
+
+priv fn finish(cut: Cut, mut x: [f64]) -> Clip fails { Invalid } {
+    let (begin, gain) = if cut.overlap == 0 {
+        strike(mut x)
+    } else {
+        let n = frames(cut.overlap)
+        (n, sustain(mut x, n))
+    }
+    if gain <= 0.0 || !gain.is_finite() {
+        fail Invalid { message: "No usable signal in ${cut.name}" }
+    }
+    let bytes = Vec.with_capacity<u8>((x.len() - begin) * 2)
+    for i in begin..x.len() {
+        let v = x[i] * gain
+        if !v.is_finite() || v.abs() >= 1.0 {
+            fail Invalid { message: "Invalid or clipped audio in ${cut.name}" }
+        }
+        let integer = (v * 32767.0).round_ties_even().to_i32()
+        bytes.push_u16_le((if integer < 0 { integer + 65536 } else { integer }).to_u16())
+        x[i] = v
+    }
+    Clip { bytes: move bytes, top: peak(x[begin..]), rms: deviation(x[begin..]) }
+}
+
+priv fn bake(cut: Cut, input: [f32]) -> Clip fails { Invalid } {
+    if input.len() != frames(cut.end - cut.start) {
+        fail Invalid { message: "Incomplete cut ${cut.name}" }
+    }
+    for v in input {
+        if !v.is_finite() { fail Invalid { message: "Invalid sample in ${cut.name}" } }
+    }
+    let data = equalize(input, cut.low, cut.high)
+    let x = data.slice_mut(PAD, PAD + input.len())
+    if cut.name == "cement" {
+        let bed = stretch(x)
+        return finish(cut, mut bed.slice_mut(2400, 2 * RATE - 2400))?
+    }
+    finish(cut, mut x)?
+}

@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleExecutable</key>
+    <string>tiny_throttle</string>
+    <key>CFBundleIdentifier</key>
+    <string>local.tinythrottle.blood</string>
+    <key>CFBundleIconFile</key>
+    <string>TinyThrottle.icns</string>
+    <key>CFBundleDisplayName</key>
+    <string>Tiny Throttle</string>
+    <key>CFBundleName</key>
+    <string>Tiny Throttle</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleShortVersionString</key>
+    <string>0.1.0</string>
+    <key>CFBundleVersion</key>
+    <string>2</string>
+    <key>CFBundleDevelopmentRegion</key>
+    <string>en</string>
+    <key>LSApplicationCategoryType</key>
+    <string>public.app-category.simulation-games</string>
+    <key>NSHighResolutionCapable</key>
+    <true/>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>Record voice notes alongside your flight when you turn the microphone on.</string>
+</dict>
+</plist>

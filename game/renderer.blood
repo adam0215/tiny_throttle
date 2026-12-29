@@ -1,0 +1,120 @@
+namespace tiny_throttle
+
+@derive(Copy)
+pub struct Renderer {
+    pub ctx: metal.Context
+    pub library: metal.Id
+    pub p: render.Pipelines
+    pub fleet: render.Fleet
+}
+
+pub fn Renderer.compile(mut r: metal.Resources, ctx: metal.Context, format: u64,
+                        fixed: Option<(world.Place, render.Options)>) -> Renderer
+    needs { metal.Compiler, metal.Metal, std.sys.Fs } fails { metal.Error } {
+    let fleet = render.Fleet.new(mut r, ctx)?
+    Renderer.with_fleet(mut r, ctx, format, fixed, fleet)?
+}
+
+pub fn Renderer.with_fleet(mut r: metal.Resources, ctx: metal.Context, format: u64,
+                           fixed: Option<(world.Place, render.Options)>, fleet: render.Fleet) -> Renderer
+    needs { metal.Compiler, std.sys.Fs } fails { metal.Error } {
+    let library = render.library_for(mut r, ctx, fixed)?
+    let p = render.pipelines(mut r, ctx, library, format, fixed)?
+    Renderer { ctx, library, p, fleet }
+}
+
+pub struct Scene {
+    pub map: render.Map
+    pub lists: render.Lists
+    pub options: render.Options
+    pub picture: Picture = .Loading
+    clock_edit: Option<(f32, u64)> = .None
+}
+
+pub fn Scene.upload(mut r: metal.Resources, ctx: metal.Context, move data: render.Prepared, options: render.Options) -> Scene
+    needs { metal.Metal } fails { metal.Error } {
+    let map = render.upload(mut r, ctx, move data)?
+    let lists = map.lists_for(options)
+    Scene { map: move map, lists: move lists, options }
+}
+
+priv fn advance_at(site: world.Site, mut lists: render.Lists, mut s: Session, ns: u64,
+                   b: Buttons, raw: Option<[f32; 4]>) -> Action {
+    let action = Action.Stay
+    site.with_course() { course => action = s.update_in(ns, b, raw, course, mut lists) }
+    action
+}
+
+pub fn Scene.advance(mut scene: Scene, mut s: Session, ns: u64, b: Buttons, raw: Option<[f32; 4]>) -> Action {
+    advance_at(scene.map.site, mut scene.lists, mut s, ns, b, raw)
+}
+
+pub fn Scene.draw(mut scene: Scene, renderer: Renderer, mut cmd: metal.Id, canvas: render.Canvas, target: metal.Id,
+                  mut session: Session, dt: f32, mut hud: Hud) -> render.Stats needs { metal.Metal, std.tasks.Tasks } fails { metal.Error } {
+    let aspect = canvas.width.to_f32() / canvas.height.to_f32()
+    let view = view_at(scene.map.site, mut scene.lists, mut session, aspect, dt)
+    scene.show(renderer, mut cmd, hud.compose(canvas, session)?, target, view, session.settings.hour)?
+}
+
+priv fn view_at(site: world.Site, mut lists: render.Lists, mut session: Session, aspect: f32, dt: f32) -> render.View {
+    let view = render.View { lens: world.Lens.look(flight.V {}, flight.X, flight.Z, 1.0, aspect) }
+    site.with_course() { course =>
+        let q = session.quad
+        let hit = session.splash
+        lists.at(q, hit, course) { active => view = session.view(aspect, active, dt) }
+    }
+    view
+}
+
+pub fn Scene.show(mut scene: Scene, renderer: Renderer, mut cmd: metal.Id, canvas: render.Canvas, target: metal.Id,
+                  view: render.View, hour: f32) -> render.Stats needs { metal.Metal, std.tasks.Tasks } fails { metal.Error } {
+    let options = render.Options { time: .Some(hour), preview_clock: scene.clock_edit.is_some(), ..scene.options }
+    scene.picture = .Flight(view)
+    render.draw_live(mut cmd, renderer.ctx, renderer.p, canvas, target, scene.map, mut scene.lists, view, options, renderer.fleet)?
+}
+
+test "clock gestures preview immediately, settle after 160 ms and commit on resume" {
+    let pending: Option<(f32, u64)> = .None
+    let committed: Option<f32> = .Some(world.AFTERNOON)
+    assert !clock_change(mut pending, mut committed, world.AFTERNOON, true, 0)
+    assert clock_change(mut pending, mut committed, 20.25, true, 1)
+    assert clock_change(mut pending, mut committed, 20.5, true, 50000000)
+    assert committed == .Some(world.AFTERNOON)
+    assert !clock_change(mut pending, mut committed, 20.5, true, 209999999)
+    assert pending.is_some() && committed == .Some(world.AFTERNOON)
+    assert clock_change(mut pending, mut committed, 20.5, true, 210000000)
+    assert pending.is_none() && committed == .Some(20.5)
+    assert !clock_change(mut pending, mut committed, 20.5, false, 210000001)
+    assert clock_change(mut pending, mut committed, 23.0, true, 210000002)
+    assert clock_change(mut pending, mut committed, 23.0, false, 210000003)
+    assert pending.is_none() && committed == .Some(23.0)
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn clock_change(mut pending: Option<(f32, u64)>, mut committed: Option<f32>,
+                     hour: f32, paused: bool, now: u64) -> bool {
+    if pending.is_none() && committed == .Some(hour) { return false }
+    if paused {
+        if pending is .Some((previous, start)) && previous == hour {
+            if now - start < 160000000 { return false }
+        } else {
+            pending = .Some((hour, now))
+            return true
+        }
+    }
+    pending = .None
+    committed = .Some(hour)
+    true
+}
+
+/// Poll before the paused loop goes idle and again after applying input.
+/// A world loaded at an existing selection needs its full maps immediately.
+pub fn Scene.update_clock(mut scene: Scene, hour: f32, paused: bool, now: u64) -> bool {
+    let preview = paused && scene.lists.lit.is_some()
+    clock_change(mut scene.clock_edit, mut scene.options.time, hour, preview, now)
+}
+
+pub fn Scene.prepare_clock(mut scene: Scene, mut r: metal.Resources, ctx: metal.Context)
+    needs { metal.Metal } fails { metal.Error } {
+    if scene.clock_edit.is_some() { scene.map.prepare_clock(mut r, ctx)? }
+}

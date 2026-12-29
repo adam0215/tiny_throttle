@@ -1,0 +1,132 @@
+namespace surfaces
+
+// Granite courses repeat every six stones. Encode a signed joint distance
+// so the shader can still resolve the lip below the texel spacing.
+priv const COURSES: i32 = 6
+priv const PITCH: f32 = 256.0 / 6.0
+
+priv fn bend(p: flight.V) -> f32 {
+    7.4 * field(p, 8, 7) + 2.63 * field(p, 18, 19) + 1.17 * field(p, 53, 49)
+}
+
+priv fn course(j: i32) -> f32 { j.to_f32() * PITCH + 8.3 * noise(17, wrap(j, COURSES)) }
+
+priv fn end(i: i32, offset: f32, row: u64) -> f32 {
+    i.to_f32() * PITCH + offset + 11.6 * noise(wrap(i, COURSES), row + 93)
+}
+
+priv fn sett(p: flight.V) -> flight.V {
+    let split = field(p, 31, 29)
+    let cleft = field(p, 11, 12)
+    let chip = (split + 0.41 * cleft - 0.19).max(0.0) * 4.8
+    let at = p.add(point(bend(p), bend(p.add(point(87.0, -33.0)))))
+    let x0 = (at.x / PITCH).floor().to_i32() - 1
+    let y0 = (at.y / PITCH).floor().to_i32() - 1
+    let best = point(-PITCH, 0.0)
+    for row in 0..3 {
+        let j = y0 + row.to_i32()
+        let y = wrap(j, COURSES)
+        let dy = (at.y - course(j)).min(course(j + 1) - at.y)
+        if dy < best.x { continue }
+        let offset = PITCH * (0.19 * (y & 1).to_f32() + 0.47 * noise(y, 43))
+        for column in 0..3 {
+            let i = x0 + column.to_i32()
+            let dx = (at.x - end(i, offset, y)).min(end(i + 1, offset, y) - at.x)
+            if dx.min(dy) < best.x { continue }
+            let x = wrap(i, COURSES)
+            let inset = 2.19 + chip + 2.12 * noise(x + 19, y)
+            let radius = 5.12 + 6.24 * noise(x, y)
+            let corner = point(inset + radius - dx, inset + radius - dy)
+            let d = radius - corner.max(flight.V {}).length() - corner.x.max(corner.y).min(0.0)
+            if d > best.x {
+                best = point(d, 0.53 + 0.62 * noise(x + 17, y + 61) + 0.37 * cleft - 0.19 * split - 0.17 * chip)
+            }
+        }
+    }
+    best
+}
+
+// The closest crystal contributes reflectance and tilt. The runner-up
+// gives the crevice width without a circular ridge around the seed.
+priv fn crystal(p: flight.V, period: i32) -> flight.V {
+    let q = p.scale(period.to_f32() / SIDE.to_f32())
+    let x0 = q.x.floor().to_i32()
+    let y0 = q.y.floor().to_i32()
+    let f = q.sub(point(q.x.floor(), q.y.floor()))
+    let first: f32 = 5.0
+    let second: f32 = 5.0
+    let value: f32 = 0.0
+    let tilt: f32 = 0.0
+    for a in 0..3 {
+        let i = a.to_i32() - 1
+        let x = wrap(x0 + i, period)
+        for b in 0..3 {
+            let j = b.to_i32() - 1
+            let y = wrap(y0 + j, period)
+            let seed = point(noise(x + 11, y), noise(y, x + 17))
+            let ray = point(i.to_f32() + 0.5, j.to_f32() + 0.5).add(seed.scale(0.93)).sub(f)
+            let d = ray.norm2()
+            if d < first {
+                second = first
+                first = d
+                value = noise(x + 121, y + 67)
+                tilt = seed.x * ray.y - seed.y * ray.x
+            } else { second = second.min(d) }
+        }
+    }
+    flight.v(value, second.sqrt() - first.sqrt(), tilt)
+}
+
+priv fn aggregate(p: flight.V, dust: f32) -> flight.V {
+    let support = field(p, 13, 11)
+    let joint = field(p, 57, 48)
+    let q = p.add(point(joint, field(p, 39, 43)).scale(2.67))
+    let rock = crystal(q, 28)
+    let gravel = crystal(q.add(point(15.0, 23.0)).add(point(0.63 * dust, 0.63 * dust)), 53)
+    let clast = ramp(6.0 * (rock.y - 0.089 + 0.12 * dust)) * ramp(5.2 * (rock.x + 0.21 * support + 0.18))
+    let grit = ramp(7.7 * (gravel.y - 0.131)) * ramp(4.5 * (gravel.x + 0.32)) * (1.0 - clast)
+    let pit = ramp((-dust - 0.39 + 0.37 * joint) * 9.0) * (1.0 - clast)
+    let stone = clast * (0.25 + 0.73 * rock.x) + 0.88 * grit * gravel.x
+    let height = 0.63 * clast + 0.26 * grit + 0.16 * stone + 0.52 * rock.z * clast + 0.29 * gravel.z * grit
+        - 0.46 * pit
+    flight.v(height + 0.19 * joint + 0.21 * dust,
+             0.827 + 0.12 * dust - 0.179 * clast - 0.09 * grit + 0.12 * pit,
+             0.435 + 0.62 * stone + 0.09 * grit + 0.23 * dust + 0.24 * support + 0.11 * joint - 0.241 * pit)
+}
+
+priv fn mineral(p: flight.V, dust: f32) -> flight.V {
+    let vein = field(p, 9, 13)
+    let grain = field(p, 113, 101)
+    let warp = point(field(p, 26, 33), field(p, 41, 38)).scale(3.4)
+    let q = p.add(warp).add(point(grain * 1.46, grain * 1.46))
+    let c = crystal(q, 31)
+    let small = crystal(q.add(point(15.0, 71.0)).add(point(0.64 * dust, 0.64 * dust)), 65)
+    let branch = (0.32 - 0.97 * vein + 0.84 * grain).clamp(0.0, 1.0)
+    let shape = between(c, small, branch)
+    let boundary = (1.0 - shape.y * 8.0).max(0.0)
+    let mica = ((-small.x - 0.404 + 0.15 * vein + 0.061 * dust) * 13.0).clamp(0.0, 1.0)
+    let quartz = ((c.x - 0.16 + 0.23 * grain + 0.24 * dust) * 4.0).clamp(0.0, 1.0)
+    let weather = 0.32 * dust + 0.26 * grain + 0.113 * vein
+    flight.v(0.24 * shape.z + 0.51 * weather - 0.094 * boundary - 0.12 * mica,
+             0.68 + 0.14 * boundary + 0.21 * weather - 0.21 * quartz - 0.26 * mica,
+             0.529 + weather + shape.x * 0.19 + 0.112 * quartz - 0.38 * mica - 0.079 * boundary)
+}
+
+priv fn near(a: flight.V, b: flight.V, limit: f32) -> bool {
+    let d = a.sub(b).abs()
+    d.x.max(d.y).max(d.z) <= limit
+}
+
+test "quarry joints, aggregate and inclusions meet across both tile seams" {
+    for i in 0..SIDE {
+        for axis in [flight.X, flight.Y] {
+            let step = axis.scale(256.0)
+            let along = normal(axis).abs()
+            let p = along.scale(i.to_f32()).add(axis.scale(0.125))
+            assert near(sett(p), sett(p.add(step)), 0.0008)
+            let q = along.scale(i.to_f32() + 0.5).add(axis.scale(0.25))
+            assert near(aggregate(q, 0.25), aggregate(q.add(step), 0.25), 0.0007)
+            assert near(mineral(q, 0.25), mineral(q.add(step), 0.25), 0.0007)
+        }
+    }
+}

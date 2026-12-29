@@ -1,0 +1,90 @@
+namespace tiny_throttle
+
+// Finder chooses the working directory. Intercept only immutable game
+// resources. Replays, settings and explicit CLI paths keep their locations.
+priv layer AppFiles(move root: str): std.sys.Fs needs { std.sys.Fs } {
+    fn read(path: str) -> Vec<u8> fails { std.sys.IoError } {
+        if root != "" && (path.starts_with("art/") || path.starts_with("shaders/")) {
+            return std.sys.Fs.read("$root$path")?
+        }
+        std.sys.Fs.read(path)?
+    }
+    ..
+}
+
+// A build observes precisely the reads made by the regular decoders.
+// Run it again inside the signed app to catch missing or changed resources.
+priv layer Inventory: std.sys.Fs needs { std.sys.Fs, std.sys.Stdio } {
+    fn read(path: str) -> Vec<u8> fails { std.sys.IoError } {
+        let bytes = std.sys.Fs.read(path)?
+        let hash = std.enc.hex_32(std.crypto.sha256(bytes))
+        std.sys.Stdio.write_out("$hash  $path\n")?
+        move bytes
+    }
+    ..
+}
+
+priv fn check_assets() needs { std.sys.Fs, std.sys.Stdio, overlay.Quartz } fails { workers.Invalid, metal.Error } {
+    provide { Inventory } {
+        overlay.check_menu_font(menu_font()?)?
+        for notice in ["art/fonts/Inter-LICENSE.txt", "art/color/LICENSE-MIT"] {
+            if workers.asset(notice)?.is_empty() { fail workers.Invalid { message: "Empty license $notice" } }
+        }
+        let _ = sound.Bank.load()?
+        render.check_assets()?
+        world.check_models()?
+    }
+}
+
+test "a missing or empty menu face prevents releasing an unusable app" {
+    provide { std.sys.MemFs() } {
+        std.sys.Fs.make_dir_all("art/fonts")?
+        assert (try menu_font()) is .Err(e) && e.message.contains("Inter-Medium.ttf")
+        std.sys.write_text("art/fonts/Inter-Medium.ttf", "")?
+        assert (try menu_font()) is .Err(why) && why.message.contains("Empty")
+    }
+}
+
+priv fn game_cache(enabled: bool, packaged: bool) -> workers.Cache needs { std.sys.Env } {
+    if !enabled { return workers.Cache { root: "" } }
+    if !packaged { return workers.Cache {} }
+    let home = std.os.env("HOME") ?? ""
+    workers.Cache { root: if home.starts_with("/") { "$home/Library/Caches/Tiny Throttle Blood/lighting" } else { "" } }
+}
+
+test "bundled tasks use only the packaged assets while replays still use caller paths" {
+    provide { std.sys.MemFs(), std.tasks.PoolTasks } {
+        let root = "/Spel med å/Tiny Throttle.app/Contents/Resources/"
+        std.sys.Fs.make_dir_all("${root}art/fonts")?
+        std.sys.Fs.make_dir_all("${root}shaders")?
+        std.sys.Fs.make_dir_all("art/fonts")?
+        std.sys.write_text("${root}art/fonts/face.ttf", "font")?
+        std.sys.write_text("${root}shaders/gpu.metal", "metal")?
+        std.sys.write_text("art/fonts/face.ttf", "other")?
+        std.sys.write_text("art/missing.fmp", "wrong game")?
+        provide { AppFiles(move root) } {
+            scope {
+                let font = fork { try workers.asset("art/fonts/face.ttf") }
+                let shader = try workers.asset("shaders/gpu.metal")
+                let face = std.tasks.Task.join_ok(move font)?
+                assert face == std.bytes.of_str("font") && shader? == std.bytes.of_str("metal")
+            }
+            assert (try workers.asset("art/missing.fmp")) is .Err(_)
+            std.sys.write_text("replay", "pilot")?
+            assert workers.asset("replay")? == std.bytes.of_str("pilot")
+        }
+        assert workers.asset("art/fonts/face.ttf")? == std.bytes.of_str("other")
+        assert workers.asset("replay")? == std.bytes.of_str("pilot")
+    }
+}
+
+test "the packaged game keeps cache files outside the app and respects TT_CACHE" {
+    provide { std.sys.Env.Test } {
+        assert game_cache(true, false).root == "target/lighting"
+        assert game_cache(true, true).root == ""
+        std.sys.Env.Test.set("HOME", "/Users/Åsa")
+        assert game_cache(true, true).root == "/Users/Åsa/Library/Caches/Tiny Throttle Blood/lighting"
+        assert game_cache(false, true).root == ""
+        assert game_cache(false, false).root == ""
+    }
+}

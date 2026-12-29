@@ -1,0 +1,61 @@
+namespace lighting
+
+priv fn beam(center: flight.V, half: flight.V, rotation: flight.Q, radius: f32) -> Solid {
+    let extent = world_half(rotation, half.scale(2.0))
+    Solid {
+        center, half, rotation, radius, opacity: 1.0
+        lo: center.sub(extent), hi: center.add(extent), color: flight.V.splat(1.0), lamp: false
+    }
+}
+
+test "two branches can together merit a finer brick" {
+    let half = flight.v(0.1, 0.1, 0.75)
+    let solids = [
+        beam(flight.v(5.04, 1.8, 2.0), half, flight.Q {}, 0.2),
+        beam(flight.v(5.04, 2.2, 2.0), half, flight.Q {}, 0.2),
+    ]
+    assert (gap_to_cell(flight.V {}, solids[0]) - 0.94).abs() < 0.0001
+    assert !needs_detail(flight.V {}, [0], solids)
+    assert needs_detail(flight.V {}, [0, 1], solids)
+}
+
+test "projected gap is conservative at every lattice point around a tilted beam" {
+    let q = flight.Q.axis(flight.Y, 0.95).mul(flight.Q.axis(flight.Z, 1.08))
+    let s = beam(flight.V {}, flight.v(0.37, 3.6, 0.17), q, 0.74)
+    for k in 0..64 {
+        let xyz = coords(k, [4, 4, 4])
+        let start = flight.v(xyz[0].to_f32(), xyz[1].to_f32(), xyz[2].to_f32())
+        let origin = offset(start, -2.0).scale(4.0)
+        let gap = gap_to_cell(origin, s)
+        for i in 0..125 {
+            let v = coords(i, [5, 5, 5])
+            let p = origin.add(flight.v(v[0].to_f32(), v[1].to_f32(), v[2].to_f32()))
+            assert p.sub(closest(s, p)).length() + 0.0001 >= gap
+        }
+    }
+}
+
+test "parallel atlas slices match a serial recomputation of every shared face" {
+    let q = flight.Q.axis(flight.Z, 0.17)
+    let solids = [
+        beam(flight.v(10.0, 5.0, 16.0), flight.v(3.2, 2.4, 1.3), q, 4.0),
+        beam(flight.v(1.0, -2.0, 24.0), flight.v(4.3, 1.0, 0.1), q, 2.0),
+    ]
+    for quality in [Quality.Quick, Quality.Final] {
+        let g = grid_for(.Blueprint, quality)
+        let layout = brick_layout(g, solids, quality, [])?
+        // Offset this tiny atlas so a brick crosses the worker boundary.
+        let padding = 3 * layout.intervals - 1
+        layout.dims[2] += padding
+        for slot in mut layout.slots { slot.position[2] += padding }
+        assert layout.dims[2] > 3 * layout.intervals + 1
+        let indirect = Vec.filled<u8>(probes(g) * 4, 97)
+        let serial = provide { std.tasks.Tasks.Deterministic } {
+            build_bricks(layout, g, solids, indirect, true)
+        }
+        let parallel = provide { std.tasks.PoolTasks } {
+            build_bricks(layout, g, solids, indirect, false)
+        }
+        assert serial == parallel
+    }
+}

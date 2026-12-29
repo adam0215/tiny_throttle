@@ -1,0 +1,57 @@
+namespace studio
+
+priv fn run() needs {
+    std.sys.Clock, std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Unix,
+    std.tasks.Tasks, metal.Metal, metal.Compiler, mac.SDL, overlay.Quartz
+} fails { Error, workers.Invalid, metal.Error, std.sys.IoError } {
+    let command = std.text.join(std.os.args(), " ")
+    if command == "--help" || command == "help" || command == "-h" {
+        std.sys.Stdio.write_out("$HELP\n")?
+        return
+    }
+    let scripted = command == "--window-test" || command == "--window-test reload"
+    let panels = command == "--panels"
+    let proof = command == "proof" || command.starts_with("proof ")
+    let render_only = command == "render" || command.starts_with("render ")
+    if !command.is_empty() && !proof && !render_only && !scripted && !panels {
+        let text = send_command(SOCKET, command)?
+        std.sys.Stdio.write_out("$text\n")?
+        return
+    }
+
+    let runtime = if panels { Runtime {} } else { Runtime.read()? }
+    std.sys.Fs.make_dir_all("target")?
+    let pool = metal.Metal.push()
+    defer metal.Metal.pop(pool)
+    let ctx = metal.Context.open(runtime.radiance)?
+    defer ctx.close()
+    if panels {
+        inspect_panels(ctx)?
+        return
+    }
+    if proof || render_only {
+        let count = if proof { 5u64 } else { 6u64 }
+        offline(ctx, if proof { Output.Proof } else { Output.Render }, command[count..].clone(), runtime)?
+        return
+    }
+    if scripted {
+        let path = "target/.frottle-test-${std.sys.Process.pid()}.sock"
+        with_server(path) { q => try check_window(ctx, q, path, command.ends_with(" reload"), runtime) }?
+    } else {
+        with_server(SOCKET) { q => try interactive(ctx, q, runtime, .Editor) }?
+    }
+}
+
+pub fn main() -> u8 needs {
+    std.sys.Clock, std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Unix
+} {
+    provide { std.tasks.PoolTasks, metal.Metal, metal.Compiler, mac.SDL, overlay.Quartz } {
+        run() catch {
+            Error { message } => { std.sys.Stdio.eprintln(message); return 1 }
+            metal.Error { message } => { std.sys.Stdio.eprintln(message); return 1 }
+            workers.Invalid { message } => { std.sys.Stdio.eprintln(message); return 1 }
+            std.sys.IoError { path, kind, .. } => { std.sys.Stdio.eprintln("$path · ${kind.message()}"); return 1 }
+        }
+        0
+    }
+}

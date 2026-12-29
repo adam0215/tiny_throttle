@@ -1,0 +1,413 @@
+namespace world
+
+// Each joint stores both its anchor and its bend weight. Interpolation must
+// move a blade with its twig and a twig with its parent branch in a gust.
+@derive(Copy)
+priv struct Joint {
+    priv p: flight.V
+    priv bend: f32
+}
+
+priv fn Joint.new(p: flight.V) -> Joint {
+    Joint { p, bend: (p.norm2() * 4.93).min(0.988) }
+}
+
+priv fn between(a: flight.V, b: flight.V, t: f32) -> flight.V {
+    a.scale(1.0 - t).add(b.scale(t))
+}
+
+priv fn Joint.lerp(a: Joint, b: Joint, t: f32) -> Joint {
+    Joint { p: between(a.p, b.p, t), bend: a.bend + (b.bend - a.bend) * t }
+}
+
+priv fn shorten(v: flight.V, radius: f32) -> flight.V {
+    let n2 = v.norm2()
+    if n2 > radius * radius { v.div(n2.sqrt()).scale(radius) } else { v }
+}
+
+// No branch needs more than seven joints. A fixed array keeps growth on
+// the stack even for stands with hundreds of twigs.
+@derive(Copy)
+priv struct Branch {
+    priv joints: [Joint; 7]
+    priv count: u64
+}
+
+@budget(max_heap_allocs: 0)
+priv fn Branch.grow(root: Joint, direction: flight.V, tip: flight.V, axis: flight.V, count: u64) -> Branch {
+    assert count >= 2 && count <= 7
+    let span = tip.sub(root.p).length()
+    let heel = root.p.add(direction.unit().scale(span * 0.417))
+    let head = tip.sub(axis.unit().scale(span * 0.353))
+    let joints = [root; 7]
+    for i in 1..count {
+        let t = i.to_f32() / (count - 1).to_f32()
+        let hinge = between(heel, head, t)
+        let low = between(between(root.p, heel, t), hinge, t)
+        let high = between(hinge, between(head, tip, t), t)
+        joints[i] = Joint.new(between(low, high, t))
+    }
+    Branch { joints, count }
+}
+
+priv fn Branch.at(branch: Branch, t: f32) -> (Joint, flight.V) {
+    let d = t.clamp(0.0, 1.0) * (branch.count - 1).to_f32()
+    // A whole-number offset belongs to the preceding segment.
+    let index = d.ceil().to_u64().saturating_sub(1)
+    let a = branch.joints[index]
+    let b = branch.joints[index + 1]
+    (a.lerp(b, d - index.to_f32()), b.p.sub(a.p).unit())
+}
+
+priv struct Growth {
+    priv habit: Habit
+    priv radius: f32
+    priv length: f32
+    priv width: f32
+    priv sag: f32
+    priv curl: f32
+    priv seed: LeafSeed
+    priv sprays: Profiles = Profiles {}
+    priv main: Profiles = Profiles {}
+    priv fine: Profiles = Profiles {}
+}
+
+priv fn Profiles.extend_growth(mut m: Profiles, extra: Profiles) {
+    let base = m.vertices.len()
+    assert base + extra.vertices.len() <= 65535
+    m.vertices.append_copy(extra.vertices)
+    for index in extra.indices { m.indices.push(base.to_u16() + index) }
+}
+
+/// Return nested index prefixes for the middle and distant levels. The
+/// three draws share a vertex stream and never need to remap the blades.
+pub fn Profiles.sprigs(mut m: Profiles, habit: Habit, spread: Spread) -> [u64; 2] {
+    // Large templates grow more twigs to keep individual leaf size stable.
+    let (arms, twigs, nodes, length): (u64, u64, u64, f32) = match spread {
+        .Shoot => (9, 4, 10, 0.089),
+        .Small => (12, 7, 15, 0.051),
+        .Medium => (21, 8, 20, 0.032),
+        .Large => (26, 11, 24, 0.023),
+        .Stand => (32, 12, 24, 0.0197),
+    }
+    let (scale, width, sag, curl): (f32, f32, f32, f32) = match habit {
+        .Broadleaf => (1.0, 0.327, 0.061, 0.114),
+        .Apple => (1.014, 0.3178, 0.104, 0.244),
+        .Oak => (1.173, 0.268, 0.133, 0.138),
+        .Birch => (1.0, 0.364, 0.429, 0.036),
+        .Willow => (1.504, 0.113, 1.024, 0.018),
+        .Shrub => (1.061, 0.302, 0.139, 0.319),
+        .Pine => (1.446, 0.192, 0.023, 0.379),
+        .Spruce => (1.333, 0.171, 0.299, 0.024),
+        .Blossom => (1.0, 0.424, 0.0, 0.0),
+    }
+    let g = Growth {
+        habit, radius: spread.radius(), length: length * scale, width, sag, curl
+        seed: LeafSeed { state: 0xa32ad425 ^ habit.id().to_u32().wrapping_mul(91431) }
+    }
+    if habit == .Blossom { g.blossom() } else { g.framework(arms, twigs, nodes) }
+
+    std.mem.swap(mut m, mut g.sprays)
+    let distant = m.indices.len()
+    m.extend_growth(g.main)
+    let shared = m.indices.len()
+    m.extend_growth(g.fine)
+    [shared, distant]
+}
+
+// The position and normal slots carry the anchor and blade offset. A
+// packed RGB normal fits in a float exactly. The last channel combines
+// the material class and phase with the joint's interpolated bend weight.
+priv fn Profiles.bud(mut m: Profiles, root: Joint, delta: flight.V, n: flight.V, uv: [f32; 2], kind: f32) -> u16 {
+    let rgb = n.unit().add(flight.V.splat(1.0)).scale(127.5)
+    let packed = rgb.x.round().to_u32() | (rgb.y.round().to_u32() << 8) | (rgb.z.round().to_u32() << 16)
+    let phase = (kind.fract() * 256.0).floor()
+    let tag = kind.trunc() + (phase + root.bend) / 256.0
+    m.vertex(ProfileVertex { position: root.p, normal: delta, bevel: [uv[0], uv[1], packed.to_f32(), tag] })
+}
+
+// Transport the previous basis onto the new normal plane so grain and
+// taper stay continuous, even on an upright stem or a drooping willow.
+priv fn transported(v: flight.V, axis: flight.V) -> flight.V {
+    let basis = v.sub(axis.scale(v.dot(axis))).unit()
+    if basis.norm2() > 0.0 { basis } else { tangent_at(axis) }
+}
+
+priv fn Profiles.stem(mut m: Profiles, joints: [Joint], sides: u64, radius: f32, taper: f32) {
+    let basis = flight.V {}
+    for i in 0..joints.len() {
+        let joint = joints[i]
+        let prev = joints[i.saturating_sub(1)]
+        let next = joints[std.num.min(i + 1, joints.len() - 1)]
+        let axis = next.p.sub(prev.p).unit()
+        basis = transported(basis, axis)
+        let across = axis.cross(basis)
+        let t = i.to_f32() / (joints.len() - 1).to_f32()
+        let size = radius * (taper + (1.0 - taper) * (1.0 - t) * (1.0 - 0.181 * t))
+        let first = m.vertices.len()
+        for j in 0..sides {
+            let (s, c) = (std.f32.TAU * j.to_f32() / sides.to_f32()).sin_cos()
+            let n = basis.scale(c).add(across.scale(s))
+            let uv = [0.311 * c + 0.236 * s + joint.p.x, t + joint.p.z]
+            let _ = m.bud(joint, n.scale(size), n.add(axis.scale(0.136)), uv, 0.0)
+        }
+        if i > 0 {
+            for j in 0..sides {
+                let b = first + j
+                let d = first + (j + 1) % sides
+                m.quad((b - sides).to_u16(), (d - sides).to_u16(), d.to_u16(), b.to_u16())
+            }
+        }
+    }
+}
+
+priv fn Profiles.branch(mut m: Profiles, branch: Branch, sides: u64, radius: f32, taper: f32) {
+    m.stem(branch.joints[0..branch.count], sides, radius, taper)
+}
+
+priv fn Profiles.blade(mut m: Profiles, root: Joint, along: flight.V, side: flight.V, shoulder: f32, kind: f32) {
+    let n = along.cross(side).unit()
+    let radius = side.length()
+    let forward = along.unit()
+    let bias = kind.fract() - 0.5
+    let narrow = kind >= 16.0
+    // Each margin meets a raised midrib at its own angle. The narrower
+    // blades retrace their silhouette with two fewer edge samples.
+    let points: [[f32; 3]; 7] = [
+        [0.0, 0.0, 0.0], [0.0, 0.496, 0.193], [0.0, 1.0, -0.39],
+        if narrow { [-1.688, shoulder + 0.152, 0.677] } else { [-1.207, shoulder, 0.648] },
+        if narrow { [1.678, shoulder + 0.134, 0.559] } else { [1.207, shoulder + 0.028, 0.539] },
+        [-0.969, 0.742, 0.214], [0.988, 0.734, 0.278]
+    ]
+    let count: u64 = if narrow { 5 } else { 7 }
+    let start = m.vertices.len().to_u16()
+    for i in 0..count {
+        let u = points[i][0]
+        let v = points[i][1]
+        let lift = points[i][2]
+        let normal = n.add(forward.scale(0.784 * v - 0.36)).sub(side.scale(0.549 * u / radius))
+        let roll = lift + bias * (0.31 * u - 0.941 * v * v)
+        let d = along.scale(v).add(side.scale(u + bias * 0.28 * v * v)).add(n.scale(roll * radius))
+        let _ = m.bud(root, d, normal, [u, v], kind)
+    }
+    let rim: [u16; 6] = if narrow { [0, 4, 2, 3, 0, 0] } else { [0, 4, 6, 2, 5, 3] }
+    for i in 0..(count - 1) {
+        m.triangle(start + rim[i], start + 1, start + rim[(i + 1) % (count - 1)])
+    }
+}
+
+priv fn Profiles.petal(mut m: Profiles, center: Joint, n: flight.V, dir: flight.V, kind: f32) {
+    let side = n.cross(dir)
+    let points: [[f32; 2]; 11] = [
+        [0.0, 0.502], [0.0, 0.0], [0.398, 0.407], [0.481, 0.724], [0.302, 0.956],
+        [0.114, 1.0], [0.0, 0.948], [-0.127, 0.99], [-0.329, 0.91], [-0.482, 0.681], [-0.377, 0.381]
+    ]
+    let core = m.vertices.len().to_u16()
+    let reach = dir.length()
+    for uv in points {
+        let u = uv[0]
+        let v = uv[1]
+        let lift = v * v * (0.18 + kind.fract() * 0.29) + u * u * 0.47
+        let d = dir.scale(v).add(side.scale(u)).add(n.scale(lift * reach))
+        let normal = n.sub(dir.scale(0.41 * v).add(side.scale(0.81 * u)).div(reach))
+        let _ = m.bud(center, d, normal, uv, kind)
+    }
+    for i in 0..10 { m.triangle(core, core + 1 + i.to_u16(), core + 1 + ((i + 1) % 10).to_u16()) }
+}
+
+// A window-box geranium carries thirty five-petalled flowers. Retire
+// complete florets before their surrounding cluster takes over.
+priv fn Growth.blossom(mut g: Growth) {
+    g.length = 0.116
+    let root = Joint { p: flight.Z.scale(-0.436), bend: 0.0 }
+    let hub = Joint.new(flight.Z.scale(-0.109))
+    g.main.stem([root, hub], 5, 0.017, 0.617)
+    for j in 0..30 {
+        let azimuth = j.to_f32() * 2.399963 + g.seed.range(-0.177, 0.181)
+        let z = j.to_f32() * 0.05 - 0.478
+        let side = flight.v(azimuth.cos(), azimuth.sin(), 0.0)
+        let axis = side.scale((1.0 - z * z).sqrt()).add(flight.Z.scale(z))
+        let tip = Joint.new(axis.scale(g.seed.range(0.237, 0.334)))
+        let bow = Joint.new(between(hub.p, tip.p, 0.575).sub(flight.Z.scale(0.061)))
+        let secondary = j % 3 == 2
+        let n = axis.add(flight.Z.scale(0.363)).unit()
+        if j % 3 == 1 { g.spray(tip.p.scale(0.742), n, 24, azimuth) }
+        let phase = g.seed.range(0.0, 0.999)
+        let tag = 1.0 + g.habit.id().to_f32() + phase + (if secondary { 16.0 } else { 0.0 })
+        g.main.stem([hub, bow, tip], 3, 0.0061, 0.478)
+        let tangent = tangent_at(n)
+        for i in 0..5 {
+            let turn = phase * std.f32.TAU + i.to_f32() * (std.f32.TAU / 5.0)
+            let radial = tangent.scale(turn.cos()).add(n.cross(tangent).scale(turn.sin()))
+            let dir = radial.scale(g.seed.range(0.086, 0.119))
+            if secondary { g.fine.petal(tip, n, dir, tag) }
+            else { g.main.petal(tip, n, dir, tag) }
+        }
+    }
+}
+
+priv fn Growth.framework(mut g: Growth, arms: u64, twigs: u64, nodes: u64) {
+    let spruce = g.habit == .Spruce
+    let bottom: f32 = if spruce { -0.411 } else if g.habit == .Shrub { -0.393 } else { 0.0 }
+    let root = Joint { p: flight.Z.scale(bottom), bend: 0.0 }
+    let top = if spruce { flight.Z.scale(0.433) } else { flight.v(0.034, -0.029, 0.158) }
+    let trunk = Branch.grow(root, flight.Z, top, flight.v(-0.175, 0.119, 1.0), 6)
+    g.main.branch(trunk, 6, 0.0167, 0.341)
+
+    // Start with a few irregular lateral branches on the central leader.
+    // Leave the lower half of an apple spur open underneath.
+    let scaffolds = [trunk; 5]
+    if !spruce {
+        for i in 0..5 {
+            let t = (i.to_f32() + g.seed.range(0.056, 0.846)) * 0.186
+            let turn = i.to_f32() * 2.399963 + g.seed.range(-0.333, 0.399)
+            let side = flight.v(turn.cos(), turn.sin(), 0.0)
+            let tangent = side.cross(flight.Z)
+            let (origin, dir) = trunk.at(t)
+            let aim = side.scale(g.seed.range(0.119, 0.158)).add(flight.Z.scale(t * 0.162 - 0.059))
+            let lift = g.seed.range(0.13, 0.411) + g.curl - g.sag * 0.172
+            let heel = dir.scale(0.487).add(side).add(tangent.scale(g.seed.range(-0.773, 0.617)))
+            let branch = Branch.grow(origin, heel, aim, side.add(flight.Z.scale(lift)), 6)
+            g.main.branch(branch, 5, 0.00862, 0.381)
+            scaffolds[i] = branch
+        }
+    }
+    for i in 0..arms {
+        let t = (i.to_f32() + 0.5) / arms.to_f32()
+        let turn = i.to_f32() * 2.399963 + g.seed.range(-0.297, 0.283)
+        let radial = flight.v(turn.cos(), turn.sin(), 0.0)
+        if spruce {
+            let (base, tangent) = trunk.at(0.057 + 0.912 * t)
+            g.arm(base, tangent, radial, 0.411 * (1.0 - 0.851 * t), twigs, nodes)
+        } else {
+            let z = 1.821 * t - 0.855
+            let axis = radial.scale((1.0 - z * z).sqrt()).add(flight.Z.scale(z))
+            let guide = scaffolds[0]
+            let best: f32 = -std.f32.INFINITY
+            for branch in scaffolds {
+                let score = branch.joints[branch.count - 1].p.dot(axis)
+                if score >= best {
+                    best = score
+                    guide = branch
+                }
+            }
+            let at = ((i % 5).to_f32() + g.seed.range(0.15, 0.894)) * 0.157 + 0.168
+            let (base, tangent) = guide.at(at)
+            let reach = g.seed.range(0.309, 0.423)
+            g.arm(base, tangent, axis, reach, twigs, nodes)
+        }
+    }
+}
+
+priv fn Growth.arm(mut g: Growth, base: Joint, tangent: flight.V, axis: flight.V, reach: f32, twigs: u64, nodes: u64) {
+    let spruce = g.habit == .Spruce
+    let heel = if spruce { base.p } else { flight.V {} }
+    let side = axis.cross(flight.Z).unit()
+    let lift = axis.cross(side)
+    let cant = g.seed.range(-0.293, 0.278)
+    let tip = heel.add(axis.add(side.scale(cant)).scale(reach * g.seed.range(0.629, 0.836)))
+    let aim = tip.sub(base.p).unit()
+    let pitch = flight.Z.scale(g.curl - g.sag * 0.456)
+    let arm = Branch.grow(base, aim.scale(0.643).add(tangent), tip, axis.add(pitch).sub(side.scale(cant)), 7)
+    g.main.branch(arm, 5, 0.00431, 0.298)
+    let phase = g.seed.range(0.0, std.f32.TAU)
+    let groups = (twigs + 2) / 3
+
+    for j in 0..groups {
+        let along = (j.to_f32() + g.seed.range(0.241, 0.924)) / groups.to_f32()
+        let (start, dir) = arm.at(0.235 + 0.76 * along)
+        let turn = phase + j.to_f32() * 2.61 + g.seed.range(-0.373, 0.332)
+        let spread = if spruce { reach * 0.425 } else { g.seed.range(0.107, 0.174) }
+        let out = side.scale(turn.cos()).add(lift.scale(turn.sin()))
+        let cluster = heel.add(axis.scale(reach * (0.627 + 0.413 * along))).add(out.scale(spread * 0.764))
+        let end = shorten(cluster.add(pitch.scale(spread).scale(0.471)), 0.418)
+        let lobe = Branch.grow(start, dir.add(out.scale(0.613)), end, axis.add(out.scale(0.789)).add(pitch), 5)
+        g.main.branch(lobe, 4, 0.00247, 0.279)
+
+        let count = twigs / groups + (if j < twigs % groups { 1 } else { 0 })
+        let center = flight.V {}
+        let direction = flight.V {}
+        let angle0 = g.seed.range(0.0, std.f32.TAU)
+        for k in 0..count {
+            let t = (k.to_f32() + g.seed.range(0.199, 0.873)) / count.to_f32()
+            let (origin, guide) = lobe.at(0.191 + t * 0.807)
+            let angle = angle0 + k.to_f32() * 2.464 + g.seed.range(-0.371, 0.374)
+            let lateral = side.scale(angle.cos()).add(lift.scale(angle.sin()))
+            let next = axis.scale(0.244 + 0.306 * t).add(out.scale(0.316)).add(lateral.scale(0.824))
+            let weight = flight.Z.scale(g.curl - g.sag * 0.919)
+            let span = g.seed.range(0.582, 1.168) * spread
+            let target = origin.p.add(next.unit().add(weight.scale(0.648)).scale(span))
+            let bud = shorten(target, 0.509 - g.length * 0.947)
+            let root = guide.add(next.scale(0.596))
+            let head = next.add(lateral.scale(0.253)).add(weight)
+            let twig = Branch.grow(origin, root, bud, head, 4)
+            g.main.branch(twig, 3, 0.00133, 0.179)
+            g.shoot(twig, nodes)
+            center = center.add(twig.at(0.63).0.p)
+            direction = direction.add(bud.sub(origin.p))
+        }
+        let normal = direction.unit().add(out.scale(0.558)).unit()
+        g.spray(center.div(count.to_f32()), normal, count * nodes, turn + std.f32.TAU)
+    }
+}
+
+priv fn Growth.spray(mut g: Growth, center: flight.V, axis: flight.V, nodes: u64, turn: f32) {
+    let phase = (turn / std.f32.TAU).fract()
+    let kind = 33.0 + g.habit.id().to_f32() + phase * 0.999
+    let area = g.width * nodes.to_f32()
+    let extent: f32 = match g.habit { .Willow | .Pine => 0.548, .Birch => 0.483, _ => 0.502 }
+    let overlap = 1.0 + nodes.saturating_sub(35).to_f32() * 0.0021
+    let radius = g.length * area.sqrt() * extent * overlap
+    let across = tangent_at(axis)
+    let side = across.scale(turn.cos()).add(axis.cross(across).scale(turn.sin()))
+    let root = Joint.new(center)
+    let uv: [[f32; 2]; 4] = [[-1.0, 0.0], [1.0, 0.0], [1.0, 1.0], [-1.0, 1.0]]
+    for i in 0..2 {
+        let tangent = if i == 0 { side } else { axis.cross(side) }
+        let sign: f32 = if i == 0 { -1.0 } else { 1.0 }
+        let normal = axis.cross(tangent)
+        let width = tangent.scale(radius)
+        let stem = axis.add(normal.scale(sign * 0.362)).scale(radius * 1.157)
+        let first = g.sprays.vertices.len().to_u16()
+        for pair in uv {
+            let x = pair[0]
+            let y = pair[1]
+            let along = y * 2.0 - 1.0
+            let warp = normal.scale(radius * (x * along * 0.277 + 0.228 * sign))
+            let delta = stem.scale(along).add(width.scale(x * (1.0 - 0.193 * y))).add(warp)
+            let p = shorten(center.add(delta), 0.537)
+            let n = normal.add(tangent.scale(x * 0.438)).add(axis.scale(0.193 * along))
+            let _ = g.sprays.bud(root, p.sub(center), n, pair, kind)
+        }
+        g.sprays.quad(first, first + 1, first + 2, first + 3)
+    }
+}
+
+priv fn Growth.shoot(mut g: Growth, twig: Branch, nodes: u64) {
+    let turn = g.seed.range(0.0, std.f32.TAU)
+    let step: f32 = match g.habit { .Pine | .Spruce => 2.399963, .Apple | .Oak => 2.772, _ => 3.072 }
+    let shoulder: f32 = match g.habit { .Birch => 0.281, .Oak | .Willow => 0.375, _ => 0.34 }
+    let u = tangent_at(twig.at(0.0).1)
+    for node in 0..nodes {
+        let t = (node.to_f32() + g.seed.range(0.1, 0.89)) / nodes.to_f32()
+        let (root, axis) = twig.at(0.109 + t * 0.891)
+        u = transported(u, axis)
+        let v = axis.cross(u)
+        turn += step + g.seed.range(-0.344, 0.331)
+        let radial = u.scale(turn.cos()).add(v.scale(turn.sin()))
+        let lateral = axis.cross(radial)
+        let reach = g.length * g.seed.range(0.747, 1.259) * (1.0 - 0.079 * t)
+        let length = reach.min((g.radius - root.p.length()) * 0.615)
+        let growth = g.seed.range(0.17, 0.613) + t * 0.517
+        let dir = radial.add(axis.scale(growth)).sub(flight.Z.scale(g.sag)).unit()
+        let twist = g.seed.range(-0.631, 0.632)
+        let rolled = lateral.add(dir.cross(lateral).scale(twist))
+        let side = rolled.sub(dir.scale(rolled.dot(dir))).unit()
+        let primary = node % 3 == 0
+        let kind = 1.0 + g.habit.id().to_f32() + g.seed.range(0.0, 0.999) + (if primary { 0.0 } else { 16.0 })
+        let along = dir.scale(length)
+        let margin = side.scale(length * g.width)
+        if primary { g.main.blade(root, along, margin, shoulder, kind) }
+        else { g.fine.blade(root, along, margin, shoulder, kind) }
+    }
+}

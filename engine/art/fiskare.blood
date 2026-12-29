@@ -1,0 +1,457 @@
+namespace art.fishing
+
+// Coastal net cutter. Raked, projecting bridge over a short working deck.
+
+@derive(Copy)
+priv struct Pane {
+    a: [f64; 2]
+    b: [f64; 2]
+    rise: f64
+    outward: [f64; 3]
+}
+
+priv fn Pane.at(w: Pane, u: f64, v: f64, depth: f64) -> [f64; 3] {
+    let x = w.a[0]*(1.0-u) + w.b[0]*u
+    let y = w.a[1]*(1.0-u) + w.b[1]*u
+    let k = v*w.rise
+    let p: [f64; 3] = [x+(x-1.018)*k, y*(1.0+k), 2.163+v*(3.054-2.163)]
+    art.add(p, art.mul(w.outward, depth))
+}
+
+// The bridge splays as it rises. Roll two gaskets around each light.
+priv fn glazing(mut kit: art.Kit, a: [f64; 2], b: [f64; 2], rise: f64) needs { art.Angles } {
+    let outward = art.unit([b[1] - a[1], a[0] - b[0], 0.0])
+    let pane = Pane { a, b, rise, outward }
+    let paths: Vec<Vec<[f64; 3]>> = []
+    for row in [[0.0f64, 0.0], [0.036, 0.0], [0.059, 0.041], [0.089, 0.041], [0.11, 0.014]] {
+        let pad = row[0]
+        let offset = row[1]
+        let k = pad
+        let r: f64 = 0.071
+        let contour: [[f64; 2]; 8] = [
+            [k + r, k], [1.0 - k - r, k], [1.0 - k, k + r], [1.0 - k, 1.0 - k - r], [1.0 - k - r, 1.0 - k],
+            [k + r, 1.0 - k], [k, 1.0 - k - r], [k, k + r]
+        ]
+        paths.push([pane.at(pair[0], pair[1], offset) for pair in contour])
+    }
+    let materials = [CREAM, TEAK, RAIL, BLACK]
+    for k in 0..4 {
+        let outer = paths[k]
+        let inner = paths[k+1]
+        for i in 0..outer.len() {
+            let prev = (i + outer.len() - 1) % outer.len()
+            kit.face(materials[k], [outer[prev], outer[i], inner[i], inner[prev]])
+        }
+    }
+    let glass = paths[4]
+    kit.face(WINDOW, glass)
+    let reveal: Vec<[f64; 3]> = [art.add(p, art.mul(outward, -0.051)) for p in glass]
+    for j in 0..reveal.len() {
+        let prev = (j + reveal.len() - 1) % reveal.len()
+        kit.face(TEAK, [glass[prev], glass[j], reveal[j], reveal[prev]])
+    }
+    kit.rod(CREAM, pane.at(0.0, -0.01, 0.0), pane.at(0.0, 1.015, 0.0), 0.065, 8)
+    if a[0] > 2.52 {
+        kit.rod(BLACK, pane.at(0.39, 1.05, 0.095), pane.at(0.66, 0.27, 0.092), 0.016, 6)
+        kit.rod(BLACK, pane.at(0.63, 0.64, 0.093), pane.at(0.69, 0.17, 0.093), 0.024, 6)
+    }
+    if b[1] == a[1] && a[1].abs() > 1.0 {
+        // Clamped metal eyebrow. A rolled drip edge holds rain away
+        // from the rubber seal and stops short of the corner post.
+        kit.tube(RAIL, [art.sample(pane.at(pair[0], 1.011, pair[1]), 0.023) for pair in [
+            [0.064f64, 0.033], [0.113, 0.107], [0.904, 0.107], [0.947, 0.033]]
+        ], 6)
+    }
+    for row in [[0.114f64, 0.071], [0.877, 0.071], [0.877, 0.93], [0.114, 0.93]] {
+        let u = row[0]
+        let v = row[1]
+        kit.cylinder(BLACK, pane.at(u, v, 0.046), [outward[0], outward[1], -0.126], 0.014, 0.012, 6)
+    }
+}
+
+priv fn wheelhouse(mut kit: art.Kit, fittings: art.Fittings) needs { art.Angles } fails { workers.Invalid } {
+    // The sight line through the raked windows crosses the wheel and binnacle.
+    kit.loft(TEAK, [2.24, 0.0, 0.0], [[2.14, 0.323, 1.034, 0.0], [2.35, 0.36, 1.107, 0.0]], 0.119)
+    kit.loft(BLACK, [2.24, 0.0, 0.0], [
+        [2.35, 0.373, 1.108, 0.0], [2.38, 0.373, 1.108, 0.0]
+    ], 0.129)
+
+    // Turned spokes on a lightly inclined steering column.
+    let hub: [f64; 3] = [1.84, -0.173, 2.441]
+    let axis = art.unit([-1.0, 0.0, 0.39])
+    kit.rod(RAIL, [2.09, -0.173, 2.344], hub, 0.041)
+    ring(mut kit, hub, axis, 0.238, 0.019, TEAK)
+    kit.cylinder(RAIL, hub, axis, 0.058, 0.077)
+    for k in 0..8 {
+        let a = art.TAU*(k.to_f64() + 0.26)/8.0
+        let radial: [f64; 3] = [-axis[2]*art.Angles.sin(a), art.Angles.cos(a), axis[0]*art.Angles.sin(a)]
+        kit.rod(RAIL, hub, art.add(hub, art.mul(radial, 0.24)), 0.012, 6)
+        kit.rod(TEAK, art.add(hub, art.mul(radial, 0.232)), art.add(hub, art.mul(radial, 0.278)), 0.018, 6)
+    }
+    kit.shell(RAIL, [2.3, -0.27, 2.38], art.Z, [
+        [0.0, 0.108], [0.084, 0.098], [0.11, 0.123], [0.13, 0.108]
+    ], 16)
+    kit.shell(GLASS, [2.3, -0.27, 2.51], art.Z, [
+        [0.0, 0.105], [0.053, 0.08], [0.069, 0.0]
+    ], 16)
+
+    // Two throttles, a hooded chart plotter and its swivelling bracket.
+    for j in 0..2 {
+        let tip: [f64; 3] = [2.074 + (j.to_f64()*0.036), -0.734 - (j.to_f64()*0.055), 2.537]
+        kit.rod(RAIL, [2.14, tip[1], 2.37], tip, 0.012, 7)
+        kit.cylinder([RED, BLACK][j], tip, art.Y, 0.033, 0.048, 8)
+    }
+    kit.place(fittings, "plotter", [2.15, 0.54, 2.59], [NAVY, BLACK, SEA, RAIL, CREAM], art.AXES, 0.68)?
+    let chart = art.decal([2.084, 0.54, 2.59], art.mul(art.Y, -1.0), [0.157, 0.0, 1.0])
+    chart.patch(mut kit, OAK, [[-0.18, 0.017], [-0.112, 0.042], [-0.074, 0.096], [-0.18, 0.096]])
+    chart.patch(mut kit, OAK, [
+        [-0.019, -0.062], [0.073, -0.089], [0.101, -0.036], [0.08, -0.02], [0.039, -0.007]
+    ])
+    chart.patch(mut kit, CREAM, [[-0.089, -0.044], [-0.046, -0.039], [-0.03, 0.024]])
+    chart.stripe(mut kit, NAVY, 0.146, 0.0, 0.049, 0.201)
+    for k in 0..3 {
+        kit.cylinder([RED, RAIL, CREAM][k], chart.point(0.148, k.to_f64()*0.055 - 0.057, 0.006), chart.normal, 0.019, 0.02, 7)
+    }
+    for y in [0.035f64, 0.184] {
+        let center: [f64; 3] = [2.148, y, 2.413]
+        axis = [-0.688, 0.0, 0.725]
+        kit.shell(RAIL, center, axis, [[-0.101, 0.071], [0.046, 0.071], [0.059, 0.061]], 10)
+        kit.cylinder(CREAM, art.add(center, art.mul(axis, 0.062)), axis, 0.051, 0.012, 10)
+        let spindle = art.add(center, art.mul(axis, 0.073))
+        kit.rod(RED, spindle, art.add(spindle, [0.021, y*0.216 - 0.017, 0.02]), 0.008, 5)
+    }
+
+    // Padded pilot chair and belted head rest. The cabin floor is just below
+    // the tops of the coamings. Use a dark headliner for bounce and parallax.
+    kit.cylinder(RAIL, [1.13, -0.18, 2.24], art.Z, 0.056, 0.163)
+    kit.place(fittings, "pilot", [1.13, -0.18, 2.294], [NAVY, BLACK, CREAM, RAIL], art.AXES, 0.68)?
+    kit.shell(BLACK, [1.13, -0.18, 2.167], art.Z, [
+        [0.0, 0.179], [0.029, 0.172], [0.047, 0.084], [0.053, 0.05]
+    ], 12)
+    for y in [-0.067f64, -0.293] {
+        kit.rod(RAIL, [0.915, y, 2.774], [0.915, y, 2.851], 0.012, 7)
+    }
+    kit.loft(BLACK, [0.915, -0.18, 0.0], [
+        [2.838, 0.063, 0.168, 0.0], [2.94, 0.058, 0.148, 0.0]
+    ], 0.055)
+    kit.box(TEAK, [1.037, 0.0, 3.03], [3.17, 2.381, 0.038])
+    for y in [-0.74f64, 0.74] {
+        kit.rod(OAK, [-0.42, y, 2.971], [2.527, y, 2.971], 0.025, 8)
+        for x in [-0.41f64, 2.521] {
+            kit.rod(RAIL, [x, y, 2.965], [x, y, 3.03], 0.022, 6)
+        }
+    }
+
+    // Headset radio and curled cable hang from the aft panel.
+    kit.box(BLACK, [-0.456, 0.44, 2.934], [0.243, 0.415, 0.157])
+    kit.box(LAMP, [-0.327, 0.51, 2.934], [0.018, 0.148, 0.043])
+    line(mut kit, [-0.41, 0.27, 2.87], [-0.45, 0.04, 2.789], 0.211, 0.013, BLACK)
+    kit.box(NAVY, [-0.45, 0.051, 2.806], [0.073, 0.091, 0.143])
+}
+
+priv fn bridge(mut kit: art.Kit, fittings: art.Fittings) needs { art.Angles } fails { workers.Invalid } {
+    // The lower cabin has a rolled coaming and a varnished sill. The bright
+    // edge of the spray cowl casts a continuous shadow over the steering lights.
+    let c: [f64; 3] = [1.018, 0.0, 0.0]
+    kit.loft(CREAM, c, [
+        [0.76, 1.904, 1.348, 0.0], [1.017, 1.882, 1.342, 0.0], [2.07, 1.772, 1.268, 0.0]
+    ], 0.285)
+    kit.loft(HULL, c, [[0.79, 1.919, 1.364, 0.0], [1.105, 1.889, 1.355, 0.0]], 0.291)
+    kit.loft(TEAK, c, [
+        [2.054, 1.833, 1.3, 0.0], [2.132, 1.843, 1.314, 0.0], [2.181, 1.787, 1.268, 0.0]
+    ], 0.203)
+    let lights: [[f64; 2]; 14] = [
+        [2.718, -0.807], [2.718, 0.0], [2.718, 0.807], [2.318, 1.207], [1.403, 1.207], [0.5, 1.207],
+        [-0.31, 1.207], [-0.677, 0.871], [-0.677, 0.0], [-0.677, -0.871], [-0.31, -1.207], [0.5, -1.207],
+        [1.403, -1.207], [2.318, -1.207]
+    ]
+    for i in 0..lights.len() {
+        let b = lights[i]
+        glazing(mut kit, lights[(i + lights.len() - 1) % lights.len()], b, 0.105)
+    }
+    wheelhouse(mut kit, fittings)?
+    kit.loft(CREAM, c, [
+        [3.043, 1.956, 1.431, 0.0], [3.136, 2.117, 1.512, 0.0], [3.178, 2.09, 1.49, 0.0]
+    ], 0.409)
+    kit.loft(HULL, c, [
+        [3.137, 2.144, 1.534, 0.0], [3.231, 2.121, 1.504, 0.0], [3.272, 2.039, 1.45, 0.0]
+    ], 0.437)
+    kit.loft(CREAM, c, [
+        [3.257, 2.029, 1.449, 0.0], [3.345, 1.905, 1.337, 0.0], [3.4, 1.456, 0.939, 0.0]
+    ], 0.435)
+    kit.proxy([1.018, 0.0, 2.031], [3.691, 2.61, 2.502])
+    kit.proxy([1.018, 0.0, 3.221], [4.13, 2.946, 0.209])
+    for sign in art.SIDES {
+        for x in [0.47f64, 1.318, 2.164] {
+            let p: [f64; 3] = [x, sign*1.314, 1.625]
+            let out = art.unit([0.0, sign, 0.065])
+            kit.shell(TEAK, p, out, [[-0.02, 0.218], [0.039, 0.218], [0.042, 0.144]], 18)
+            ring(mut kit, art.add(p, art.mul(out, 0.056)), out, 0.167, 0.026, RAIL, 18)
+            kit.cylinder(GLASS, art.add(p, art.mul(out, 0.044)), out, 0.154, 0.03, 18)
+        }
+        let p: [f64; 3] = [-0.346, sign*1.386, 1.601]
+        kit.place(fittings, "krans_far", p, [RED, CREAM, ROPE], [art.X, art.mul(art.Y, -sign), art.Z], 0.68)?
+        for dx in [-0.135f64, 0.135] {
+            kit.tube(
+                RAIL,
+                [[p[0] + dx, pair[0]*sign, pair[1], 0.018] for pair in [[1.264f64, 1.937], [1.331, 1.871], [1.456, 1.87], [1.463, 1.977]]],
+                7
+            )
+        }
+
+        // Two overlapping louvres keep rain and spray out of the
+        // enclosed engine compartment under the helm.
+        kit.box(NAVY, [1.304, sign*1.301, 1.894], [1.17, 0.064, 0.141])
+        for z in [1.864f64, 1.921] {
+            kit.box(CREAM, [1.304, sign*1.353, z], [1.082, 0.051, 0.022])
+        }
+        for x in [0.818f64, 1.786] {
+            kit.cylinder(RAIL, [x, sign*1.347, 1.895], art.Y, 0.023, 0.032, 6)
+        }
+        for x in [0.25f64, 2.28] {
+            kit.rod(RAIL, [x, sign*1.543, 1.081], [x, sign*1.543, 1.447], 0.028, 6)
+        }
+        kit.rod(RAIL, [0.25, sign*1.543, 1.447], [2.28, sign*1.543, 1.447], 0.027, 6)
+
+        // Enamel name plate on the coaming, numerals aligned to the outward normal.
+        kit.box(NAVY, [1.38, sign*1.351, 1.342], [1.093, 0.056, 0.289])
+        art.decal([1.38, sign*1.396, 1.342], art.mul(art.X, -sign), art.Z).stencil(mut kit, CREAM, [0.0, 0.0], "214", 0.214)
+    }
+
+    // Companionway and latch facing the winch.
+    kit.box(TEAK, [-0.864, 0.0, 1.761], [0.127, 0.865, 1.945])
+    kit.box(HULL, [-0.944, 0.0, 1.789], [0.065, 0.704, 1.814])
+    kit.cylinder(RAIL, [-0.98, 0.0, 2.245], art.X, 0.256, 0.033, 16)
+    kit.cylinder(GLASS, [-1.007, 0.0, 2.245], art.X, 0.221, 0.036, 16)
+    kit.rod(RAIL, [-1.044, 0.287, 1.66], [-1.044, 0.103, 1.66], 0.025, 7)
+}
+
+priv fn breadth_at(stations: [[f64; 2]], x: f64) -> f64 fails { workers.Invalid } {
+    for k in 1..stations.len() {
+        let a = stations[k-1]
+        let b = stations[k]
+        if a[0] <= x && x <= b[0] {
+            return a[1] + (b[1]-a[1])*(x-a[0])/(b[0]-a[0])
+        }
+    }
+    fail workers.Invalid { message: "Sling beyond the end of the gunwale" }
+}
+
+@derive(Copy)
+priv struct Sling {
+    fender: [f64; 3]
+    eye: [f64; 3]
+    side: f64
+    sign: f64
+}
+
+priv fn Sling.tyre(s: Sling, dx: f64, dy: f64, dz: f64) -> [f64; 4] {
+    art.sample(art.add(s.fender, [s.side*dx, s.sign*dy, dz]))
+}
+
+priv fn Sling.wrap(s: Sling, dy: f64, dz: f64) -> [f64; 4] {
+    art.sample(art.add(s.eye, [0.0, s.sign*dy, dz]))
+}
+
+// Both ends of the sling pass through the bead. At the top they turn
+// around a thimble drilled into the actual gunwale, including its sheer.
+priv fn sling(mut kit: art.Kit, fender: [f64; 3], side: f64, sign: f64, stations: [[f64; 2]])
+    needs { art.Angles } fails { workers.Invalid } {
+    let x = fender[0] + side*0.306
+    let y = breadth_at(stations, x)?
+    let t = x/5.93
+    let lead: [f64; 3] = [x, sign*(y*1.014), 1.214 + (0.399*(t*t + (0.46*t.pow(3.0))))]
+    kit.cylinder(RAIL, lead, art.Y, 0.057, 0.067, 8)
+    let eye = art.add(lead, [0.0, sign*0.056, 0.0])
+    ring(mut kit, eye, art.X, 0.052, 0.015, RAIL, 9)
+    let rope = Sling { fender, eye, side, sign }
+    let outside = rope.tyre(0.167, 0.134, 0.347)
+    let inside = rope.tyre(0.124, -0.084, 0.214)
+    let path = art.bezier(rope.wrap(0.028, 0.018), [
+        art.span(rope.wrap(0.088, 0.014), rope.tyre(0.227, 0.134, 0.456), outside, 4),
+        art.span(rope.tyre(0.091, 0.134, 0.191), rope.tyre(0.116, 0.096, 0.185), rope.tyre(0.104, 0.052, 0.185), 3),
+        art.span(rope.tyre(0.097, -0.033, 0.185), rope.tyre(0.103, -0.054, 0.19), inside, 2),
+        art.span(rope.tyre(0.167, -0.117, 0.292), rope.wrap(-0.027, -0.117), rope.wrap(-0.026, -0.026), 3)
+    ])
+    kit.tube(ROPE, [art.sample(art.point(point), 0.016) for point in path], 5, true)
+}
+
+priv fn mirrored(sign: f64, x: f64, y: f64, z: f64) -> [f64; 3] { [x, y*sign, z] }
+
+priv fn fishing_gear(mut kit: art.Kit, fittings: art.Fittings, stations: [[f64; 2]])
+    needs { art.Angles } fails { workers.Invalid } {
+    // Twin trawl gallows carry a grooved drum and the bridle blocks.
+    for sign in art.SIDES {
+        let points = [
+            mirrored(sign, -5.0, 1.432, 0.827),
+            mirrored(sign, -4.339, 1.422, 3.691),
+            mirrored(sign, -4.245, 1.272, 3.89),
+            mirrored(sign, -4.21, 0.0, 3.89)
+        ]
+        kit.tube(HULL, [art.sample(pos, 0.103) for pos in points], 10)
+        let a = points[0]
+        let b = points[1]
+        kit.proxy(art.mul(art.add(a, b), 0.5), [0.204, 0.204, 2.95], art.sub(b, a), true)
+        kit.rod(CREAM, mirrored(sign, -3.644, 1.511, 0.834), mirrored(sign, -4.315, 1.422, 3.528), 0.064, 8)
+        line(mut kit, mirrored(sign, -4.31, 1.416, 3.64), mirrored(sign, -0.318, 1.417, 3.201), 0.231, 0.023, BLACK)
+        let block = mirrored(sign, -4.327, 1.121, 3.692)
+        kit.cylinder(RED, block, art.Y, 0.196, 0.172, 14)
+        ring(mut kit, block, art.Y, 0.198, 0.034, BLACK, 14)
+        kit.cylinder(RAIL, block, art.Y, 0.059, 0.243, 9)
+        line(mut kit, block, mirrored(sign, -3.089, 0.849, 1.481), 0.156, 0.018)
+        kit.box(SEA, mirrored(sign, -3.095, 1.01, 1.116), [0.784, 0.157, 0.837])
+        kit.cylinder(RED, mirrored(sign, -3.095, 0.909, 1.427), art.Y, 0.595, 0.071, 22)
+        kit.cylinder(BLACK, mirrored(sign, -3.095, 1.138, 1.427), art.Y, 0.201, 0.258, 12)
+        for row in [[-5.172f64, 1.55], [-2.323, 1.966], [0.032, 1.94], [2.844, 1.477]] {
+            let x = row[0]
+            let y = row[1]
+            let fender = mirrored(sign, x, y + 0.14, 0.716 + (0.091*art.Angles.sin(x + sign)))
+            let axis = art.unit([0.082, sign, 0.086])
+            kit.place(fittings, "tyre", fender, [BLACK], art.frame(axis), 0.68)?
+
+            // The raised shoulder bead follows the old maximum width
+            // exactly, including where the tyre is hung at a slight cant.
+            kit.shell(BLACK, fender, axis, [
+                [0.116, 0.355], [0.122, 0.377], [0.115, 0.396]
+            ], 21, true)
+            kit.proxy(fender, [0.928, 0.928, 0.214], axis, true)
+            for d in art.SIDES {
+                sling(mut kit, fender, d, sign, stations)?
+            }
+        }
+    }
+    kit.proxy([-4.21, 0.0, 3.89], [0.207, 0.207, 2.784], art.Y, true)
+
+    // One irregular winding across the entire drum, interrupted by
+    // pale header rope. The rounded shoulders finish inside the flanges.
+    let center: [f64; 3] = [-3.095, 0.0, 1.427]
+    let winding: Vec<[f64; 2]> = []
+    for i in 0..18 {
+        let y = 0.098*i.to_f64() - 0.846
+        let r = 0.518 + (0.017*art.Angles.sin(i.to_f64()*1.68))
+        winding.append_copy([[y, r - 0.037], [y + 0.036, r], [y + 0.082, r - 0.016]])
+    }
+    kit.shell(NET, center, art.Y, winding, 17, true)
+    for i in 0..5 {
+        let y = 0.373*i.to_f64() - 0.763
+        kit.shell(ROPE, center, art.Y, [
+            [y - 0.028, 0.493], [y - 0.019, 0.544], [y + 0.019, 0.543], [y + 0.028, 0.501]
+        ], 16, true)
+    }
+    for side in art.SIDES {
+        // Gearbox cover, four retaining bolts and a triangular brace.
+        let cover: [[f64; 2]; 4] = [
+            [side*1.253, 0.165], [side*1.317, 0.165], [side*1.324, 0.147], [side*1.324, 0.0]
+        ]
+        let order = if side < 0.0 { [cover[3], cover[2], cover[1], cover[0]] } else { cover }
+        kit.shell(HULL, center, art.Y, order, 12)
+        for k in 0..4 {
+            let a = k.to_f64()*art.TAU/4.0
+            kit.cylinder(
+                RAIL, [-3.095 + (0.107*art.Angles.cos(a)), side*1.332, 1.427 + (0.107*art.Angles.sin(a))], art.Y,
+                0.02, 0.031, 6
+            )
+        }
+        for sign in art.SIDES {
+            kit.beam(HULL, [-3.095 + (sign*0.509), side*1.073, 0.813], [-3.095, side*1.088, 1.413], 0.083)
+        }
+    }
+    kit.proxy([-3.095, 0.0, 1.36], [1.18, 1.18, 2.19], art.Y, true)
+    for i in 0..10 {
+        let p: [f64; 3] = [
+            -2.188 + (0.053*art.Angles.sin(i.to_f64()*1.61)), -1.42 + (0.304*i.to_f64()),
+            1.157 + (0.086*art.Angles.cos(i.to_f64()*4.86))
+        ]
+        kit.shell(if i % 3 != 0 { RED } else { CREAM }, p, art.Z, [
+            [-0.213, 0.011], [-0.121, 0.142], [0.046, 0.163], [0.164, 0.109], [0.193, 0.034], [0.22, 0.02]
+        ], 9, true)
+    }
+    line(mut kit, [-2.2, -1.57, 1.43], [-2.2, 1.57, 1.43], 0.23, 0.021)
+}
+
+priv fn rig(mut kit: art.Kit, fittings: art.Fittings) needs { art.Angles } fails { workers.Invalid } {
+    for row in [[-0.21f64, 6.897], [4.134, 4.545]] {
+        let x = row[0]
+        let top = row[1]
+        let low: f64 = if x < 0.0 { 3.284 } else { 0.819 }
+        kit.shell(TEAK, [x, 0.0, 0.0], art.Z, [
+            [low, 0.093], [low + 0.25, 0.129], [top - 0.8, 0.063], [top, 0.041]
+        ], 12)
+        kit.proxy([x, 0.0, (top + low)/2.0], [0.151, 0.151, top - low], art.Z, true)
+        kit.cylinder(LAMP, [x, 0.0, top], art.Z, 0.082, 0.179, 10)
+        kit.rod(RAIL, [x, -1.071, top - 1.44], [x, 1.071, top - 1.44], 0.043, 7)
+        for sign in art.SIDES {
+            line(mut kit, [x, 0.0, top - 0.132], [x - 0.213, sign*1.04, low + 0.008], 0.129, 0.016, BLACK)
+        }
+    }
+    line(mut kit, [-0.21, 0.0, 6.461], [4.134, 0.0, 4.448], 0.42, 0.014, BLACK)
+    line(mut kit, [-0.21, 0.0, 6.469], [-4.235, 0.0, 3.913], 0.364, 0.018)
+    kit.cylinder(RAIL, [1.731, 0.0, 3.636], art.Z, 0.093, 0.634, 11)
+    kit.shell(CREAM, [1.731, 0.0, 3.83], art.Z, [
+        [0.0, 0.028], [0.03, 0.361], [0.205, 0.378], [0.274, 0.331], [0.285, 0.0]
+    ], 20)
+    kit.cylinder(NAVY, [1.731, 0.0, 3.912], art.Z, 0.382, 0.047, 20)
+    for i in 0..3 {
+        kit.rod(
+            RAIL, [0.43, 0.49 + (i.to_f64()*0.25), 3.296],
+            [0.46 + (i.to_f64()*0.133), 0.49 + (i.to_f64()*0.25), 4.618 + (0.451*i.to_f64())], 0.018, 6
+        )
+    }
+    for k in 0..4 {
+        ring(
+            mut kit, [3.47, 0.146, 0.843 + (0.057*k.to_f64())], art.Z,
+            0.419 + (0.031*art.Angles.sin(k.to_f64()*2.0)), 0.031, ROPE, 20
+        )
+    }
+    kit.place(fittings, "capstan", [4.72, 0.0, 0.819], [RAIL, BLACK, ROPE], [art.mul(art.X, 1.48), art.mul(art.Y, 1.48), art.mul(art.Z, 1.641)], 0.68)?
+    for side in art.SIDES {
+        for row in [[4.31f64, 0.786], [-4.906, 1.228]] {
+            let x = row[0]
+            let y = row[1]
+            kit.place(fittings, "knap_far", [x, side*y, 0.817], [RAIL, BLACK, RAIL], [art.mul(art.X, 1.5), art.Y, art.mul(art.Z, 1.47)], 0.68)?
+        }
+
+        // A pair of opposed compressor horns on a rubber-isolated foot.
+        let stand: [f64; 3] = [2.103, side*0.941, 3.465]
+        kit.cylinder(BLACK, [2.103, side*0.941, 3.365], art.Z, 0.084, 0.13, 9)
+        kit.shell(RAIL, stand, art.X, [
+            [-0.117, 0.082], [0.066, 0.068], [0.17, 0.046], [0.321, 0.087], [0.374, 0.119], [0.406, 0.121],
+            [0.413, 0.105]
+        ], 12)
+        kit.shell(BLACK, stand, art.X, [[0.406, 0.105], [0.321, 0.079], [0.26, 0.0]], 12)
+    }
+}
+
+priv fn stanchion(sign: f64, x: f64, y: f64) -> [f64; 3] {
+    let t = x/5.93
+    [x, sign*y, 1.27 + 0.399*(t*t + 0.46*t.pow(3.0))]
+}
+
+priv fn cutter(mut kit: art.Kit, fittings: art.Fittings) needs { art.Angles } fails { workers.Invalid } {
+    let stations = hull(mut kit, 11.86, 3.98, 1.135, 1.253, 0.385, 0.399, 0.817)
+    bridge(mut kit, fittings)?
+    fishing_gear(mut kit, fittings, stations)?
+    rig(mut kit, fittings)?
+    for sign in art.SIDES {
+        let peak: Vec<[f64; 3]> = [stanchion(sign, s[0], s[1]) for s in stations[15..stations.len()]]
+        for i in 0..peak.len() {
+            if i%3 != 0 { continue }
+            let row = peak[i]
+            let x = row[0]
+            let y = row[1]
+            let z = row[2]
+            kit.rod(RAIL, [x, y, z], [x, y, z + 0.449], 0.026, 7)
+        }
+        for h in [0.183f64, 0.447] {
+            kit.tube(RAIL, [[pair[0], pair[1], pair[2] + h, 0.022] for pair in peak], 7)
+        }
+        for i in [4u64, 7, 10, 13] {
+            let row = stations[i]
+            let x = row[0]
+            let y = row[1]
+            let p = stanchion(sign, x, y)
+            kit.cylinder(BLACK, art.add(p, [0.0, 0.0, -0.189]), art.Y, 0.074, 0.083, 10)
+            ring(mut kit, art.add(p, [0.0, 0.044*sign, -0.189]), art.Y, 0.083, 0.023, RAIL, 12)
+        }
+    }
+}

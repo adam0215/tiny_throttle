@@ -1,0 +1,133 @@
+namespace tiny_throttle
+
+priv fn test_glyphs() -> overlay.Atlas {
+    overlay.Atlas { glyphs: Vec.filled<overlay.Glyph>(384, overlay.Glyph {
+        uv: [0.0, 0.0, 20.0, 20.0], advance: 20.0
+    }) }
+}
+
+test "flight control, camera and instruments stay allocation free across diagnostic refreshes" {
+    let labels = Labels {}
+    let b = overlay.Batch.new()
+    let atlas = test_glyphs()
+    let s = Session.new(Settings.defaults())
+    s.settings.debug = true
+    let m = Metrics {}
+    let lines = ["", "", ""]
+    let c = flight.Course {}
+    let dt: u64 = 16000000
+    let _ = s.update(dt, Buttons { pressed: A }, .None, c)
+    let _ = s.update(dt, Buttons {}, .None, c)
+    let _ = s.view(16.0 / 9.0, c, 0.016)
+    m.record(mut lines, dt, 0, .None, 0, 400000, 1100000)
+    b.start(1280, 720)
+    layout(mut labels, mut b, atlas, s, .None, lines)
+
+    let before = std.perf.heap_allocs()
+    let copies = std.perf.buffer_copies()
+    let keys: [u16; 6] = [0, UP, Y, RIGHT, VIEW, VIEW]
+    for i in 1..61 {
+        let _ = s.update(dt, Buttons { pressed: keys[(i - 1) % 6] }, .None, c)
+        let _ = s.view(16.0 / 9.0, c, 0.016).lens.eye.x.black_box()
+        let now = i * dt
+        m.record(mut lines, dt, s.dropped_ns, .Some(now - 100000), now, now + 400000, now + 1100000)
+        b.start(1280, 720)
+        layout(mut labels, mut b, atlas, s, .None, lines)
+        let _ = b.count.black_box()
+    }
+    assert std.perf.heap_allocs() == before
+    assert std.perf.buffer_copies() == copies
+    assert b.count > 12 && !b.overflow
+    assert lines[2] == "PAD AGE 0.1 ms  DROP 0.0 ms"
+}
+
+test "the animated workshop reuses its labels while diagnostic values change" {
+    let labels = Labels {}
+    let b = overlay.Batch.new()
+    let atlas = test_glyphs()
+    let s = Session.new(Settings.defaults())
+    s.menu = .Some(Menu { page: .Rates })
+    s.settings.debug = true
+    let lines = ["60 FPS", "SIM 10 ms", "PAD --"]
+    b.start(1280, 720)
+    layout(mut labels, mut b, atlas, s, .None, lines)
+    let base = b.count
+    let before = std.perf.heap_allocs()
+    let copies = std.perf.buffer_copies()
+    for i in 0..60 {
+        b.start(1280, 720)
+        lines[0] = if i % 2 == 0 { "70 FPS" } else { "120 FPS" }
+        layout(mut labels, mut b, atlas, s, .None, lines)
+        assert b.count == base + 2 * (i % 2)
+    }
+    assert std.perf.heap_allocs() == before
+    assert std.perf.buffer_copies() == copies
+}
+
+test "a tuning change, a resize and a return from flight each invalidate the workshop" {
+    let labels = Labels {}
+    let b = overlay.Batch.new()
+    let atlas = test_glyphs()
+    let s = Session.new(Settings.defaults())
+    s.menu = .Some(Menu { page: .Camera, tuning: .Some(.Whoop) })
+    b.start(1280, 720)
+    layout(mut labels, mut b, atlas, s, .None, [])
+    let short = b.count
+
+    // An extra digit on the preview airframe must replace the old readout.
+    s.settings.profiles[1].camera.tilt = 18.0
+    b.start(2560, 1440)
+    layout(mut labels, mut b, atlas, s, .None, [])
+    assert b.count == short + 1
+    let .Some(page) = labels.workshop else { assert false; return }
+    assert page.scale == 2.0
+
+    s.menu = .None
+    s.settings.hud = false
+    b.start(2560, 1440)
+    layout(mut labels, mut b, atlas, s, .None, [])
+    assert labels.workshop.is_none() && b.count == 0
+    s.menu = .Some(Menu { page: .Camera, tuning: .Some(.Whoop) })
+    b.start(2560, 1440)
+    layout(mut labels, mut b, atlas, s, .None, [])
+    assert b.count == short + 1
+}
+
+test "hidden instruments keep safety notices and the recording indicator" {
+    let labels = Labels {}
+    let b = overlay.Batch.new()
+    let atlas = test_glyphs()
+    let s = Session.new(Settings.defaults())
+    let lines = ["FPS", "SIM", "PAD"]
+    s.menu = .None
+    s.settings.hud = false
+    s.settings.sticks = true
+    b.start(1280, 720)
+    layout(mut labels, mut b, atlas, s, .None, lines)
+    assert b.count == 0
+    s.notify(.Lock)
+    b.start(1280, 720)
+    layout(mut labels, mut b, atlas, s, .None, lines)
+    assert b.count == "THROTTLE LOCK".len() * 2
+
+    s.save_hold = 0.125
+    assert message(s) == "SAVE SPAWN    12%"
+    s.crash = 1.25
+    assert message(s) == "RESPAWN    1.2 s"
+    s.history.active = true
+    assert message(s) == "REWIND"
+    s.pause(.None)
+    b.start(1280, 720)
+    layout(mut labels, mut b, atlas, s, .Some(0), lines)
+    let home = b.count
+    s.recording = .Active(.Muted)
+    s.settings.debug = true
+    b.start(1280, 720)
+    layout(mut labels, mut b, atlas, s, .Some(0), lines)
+    assert b.count == home + 7
+
+    s.menu = .Some(Menu { page: .Drones })
+    b.start(1280, 720)
+    layout(mut labels, mut b, atlas, s, .None, lines)
+    assert b.count == labels.count + 7 + 18
+}

@@ -1,0 +1,85 @@
+namespace world
+
+/// These two scalars are shared with the CPU gauge used to check the
+/// pressure and lift of Metal's wet sheet between shoreline samples.
+pub fn incident_load(h: f32, rise: f32, approach: f32, incidence: f32, post: bool) -> f32 {
+    let drive = (h + 0.046 * rise + 0.038 * approach).max(0.0)
+        + 0.128 * rise.max(0.0) + 0.044 * approach.max(0.0)
+    drive * (0.52 + 0.48 * incidence) * if post { 1.21 } else { 1.95 }
+}
+
+pub fn breaker_head(pulse: f32, post: bool) -> f32 {
+    let lift: f32 = if post { 0.073 } else { 0.151 }
+    0.17 * (1.0 - (-9.24 * lift * pulse).exp2())
+}
+
+/// Sample the incident wave at launch time. Rewinding thus restores
+/// the same spray without a second history or a readback from Metal.
+priv fn breaker(
+    mut probe: flight.WaveGauge, s: WetStation, field: flight.Water, level: f32, eye: flight.V, now: f32,
+) -> Option<CrestJet> {
+    let p = s.point
+    if flight.v(p.x, p.y, level).sub(eye).norm2() > SPRAY_REACH * SPRAY_REACH { return .None }
+    let salt = p.x.to_bits().rotate_left(17) ^ p.y.to_bits()
+    let seed = salt.wrapping_mul(0x85ebca6b)
+    let period = 0.33 + 0.26 * crest_noise(seed.rotate_left(11))
+    let age = crest_age(now + period * crest_noise(seed), period)
+    if age >= 0.25 { return .None }
+    let time = now - age
+    let post = s.radius > 0.0
+    let out = s.normal
+    let gauge = p.add(out.scale(if post { RUNUP_POST_GAUGE } else { RUNUP_BANK_GAUGE }))
+    let primary = flight.WAVES[0]
+    let incoming = flat(primary.x, primary.y)
+    let incidence = ease((0.88 - out.dot(incoming)) / 1.88)
+    let delay = (s.radius * 1.35).clamp(0.0, 0.32) * (1.0 - incidence)
+    let wave = probe.incident(field, gauge, time - delay - RUNUP_DELAY)
+    if wave.depth <= 0.0 || wave.rise < 0.018 { return .None }
+    let force = incident_load(wave.height - level, wave.rise, wave.slope.dot(out), incidence, post)
+    if force < 0.008 + 0.019 * crest_noise(seed.rotate_left(8)) { return .None }
+    let pulse = 1.0 - (-51.0 * force).exp2()
+    let speed = (0.45 + 0.46 * pulse + 1.9 * wave.rise).min(SPRAY_SPEED)
+    if !can_shed(now - time, speed) { return .None }
+    let head = breaker_head(pulse, post) * s.strength
+
+    // Place the foot along the actual slope, then measure the surface
+    // directly below the falling bead.
+    let distance: f32 = if post { 0.022 } else { 0.036 }
+    let at = p.add(s.climb.scale(wave.height - level + head)).add(out.scale(distance))
+    if post { at = at.add(incoming.sub(out.scale(incoming.dot(out))).scale(2.1 * head * 0.124)) }
+    let (surface, _) = field.height_depth(at, time)
+    let height = surface + head * 0.94
+    let turn = crest_noise(seed.rotate_right(11)) - 0.5
+    let toss = out.scale(0.13 + 0.42 * pulse).add(flat(-out.y, out.x).scale(turn * 0.91))
+    .Some(CrestJet { at: flight.v(at.x, at.y, height), velocity: flight.v(toss.x, toss.y, speed), time, seed })
+}
+
+priv fn bank_spray(
+    mut gauges: [flight.WaveGauge], coast: Coast, field: flight.Water, lens: Lens, seconds: f32,
+    emit: Droplet -> () fails E,
+) fails E {
+    let z = lens.eye.z - coast.level
+    if z.abs() > SPRAY_REACH { return }
+    let camera = lens.frustum()
+    let (a, b) = shore_strip(coast.patches, lens.eye.x, SPRAY_REACH)
+    let slots = gauges.len()
+    for patch in coast.patches.view_of()[a..b] {
+        if !sees_shore(patch, lens.eye, z, SPRAY_REACH, camera) { continue }
+        for i in patch.source..patch.end {
+            let shot = breaker(mut gauges[i % slots], coast.sources[i], field, coast.level, lens.eye, seconds)
+            if shot is .Some(jet) {
+                shed_drops(jet, seconds, emit)?
+            }
+        }
+    }
+}
+
+pub fn Wake.whitecaps(
+    mut w: Wake, site: Site, course: flight.Course, coast: Coast, lens: Lens, seconds: f32,
+    emit: Droplet -> () fails E,
+) fails E {
+    if course.water.width == 0 { return }
+    breaking_drops(w.surface.view_of()[0].crests, seconds, emit)?
+    bank_spray(mut w.bank_gauges, coast, course.water, lens, seconds, emit)?
+    wall_spray(mut w.wall_gauges, site, course.water, lens.eye, seconds, emit)?
+}

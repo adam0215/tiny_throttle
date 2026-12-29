@@ -1,0 +1,54 @@
+Package {
+    name: "frottle-metal"
+    caps: []
+    ffi: Ffi {
+        symbols: [
+            "CACurrentMediaTime", "GPUEndTime", "GPUStartTime", "MTLCreateSystemDefaultDevice",
+            "MTLDepthStencilDescriptor", "MTLRenderPassDescriptor", "MTLRenderPipelineDescriptor",
+            "MTLTextureDescriptor", "NSString", "UTF8String", "alloc", "blitCommandEncoder",
+            "colorAttachments", "commandBuffer", "commit", "computeCommandEncoder", "contents",
+            "copyFromBuffer:sourceOffset:sourceBytesPerRow:sourceBytesPerImage:sourceSize:toTexture:destinationSlice:destinationLevel:destinationOrigin:",
+            "copyFromBuffer:sourceOffset:toBuffer:destinationOffset:size:", "depthAttachment",
+            "dispatchThreadgroups:threadsPerThreadgroup:",
+            "drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:instanceCount:baseVertex:baseInstance:",
+            "drawPrimitives:vertexStart:vertexCount:",
+            "drawPrimitives:vertexStart:vertexCount:instanceCount:",
+            "drawPrimitives:vertexStart:vertexCount:instanceCount:baseInstance:", "endEncoding",
+            "error", "generateMipmapsForTexture:", "getBytes:bytesPerRow:fromRegion:mipmapLevel:",
+            "initWithBytes:length:encoding:", "length", "localizedDescription", "memcpy", "name",
+            "new", "newBufferWithBytes:length:options:", "newBufferWithLength:options:",
+            "newCommandQueue", "newComputePipelineStateWithFunction:error:",
+            "newDepthStencilStateWithDescriptor:", "newFunctionWithName:",
+            "newLibraryWithSource:options:error:", "newRenderPipelineStateWithDescriptor:error:",
+            "newTextureViewWithPixelFormat:textureType:levels:slices:", "newTextureWithDescriptor:",
+            "nextDrawable", "objc_autoreleasePoolPop", "objc_autoreleasePoolPush",
+            "objectAtIndexedSubscript:", "presentDrawable:", "release",
+            "renderCommandEncoderWithDescriptor:",
+            "replaceRegion:mipmapLevel:slice:withBytes:bytesPerRow:bytesPerImage:", "retain",
+            "setAlphaToCoverageEnabled:", "setArrayLength:", "setBlendingEnabled:",
+            "setBuffer:offset:atIndex:", "setBytes:length:atIndex:", "setClearColor:",
+            "setClearDepth:", "setComputePipelineState:", "setCullMode:", "setDepth:",
+            "setDepthAttachmentPixelFormat:", "setDepthBias:slopeScale:clamp:",
+            "setDepthCompareFunction:", "setDepthStencilState:", "setDepthWriteEnabled:",
+            "setDestinationAlphaBlendFactor:", "setDestinationRGBBlendFactor:", "setDevice:",
+            "setDisplaySyncEnabled:", "setDrawableSize:", "setFragmentBuffer:offset:atIndex:",
+            "setFragmentBytes:length:atIndex:", "setFragmentFunction:", "setFragmentTexture:atIndex:",
+            "setFrontFacingWinding:", "setHeight:", "setLevel:", "setLoadAction:",
+            "setMaximumDrawableCount:", "setMipmapLevelCount:", "setPixelFormat:",
+            "setRasterSampleCount:", "setRenderPipelineState:", "setResolveTexture:",
+            "setSampleCount:", "setScissorRect:", "setSlice:", "setSourceAlphaBlendFactor:",
+            "setSourceRGBBlendFactor:", "setStorageMode:", "setStoreAction:", "setTexture:",
+            "setTexture:atIndex:", "setTextureType:", "setUsage:", "setVertexBuffer:offset:atIndex:",
+            "setVertexBufferOffset:atIndex:", "setVertexBytes:length:atIndex:", "setVertexFunction:",
+            "setVertexTexture:atIndex:", "setViewport:", "setWidth:", "status",
+            "supportsTextureSampleCount:", "texture", "waitUntilCompleted",
+
+            "MTLCounterSampleBufferDescriptor", "count", "counterSets", "getBytes:length:",
+            "newCounterSampleBufferWithDescriptor:error:", "resolveCounterRange:",
+            "sampleBufferAttachments", "sampleTimestamps:gpuTimestamp:", "setCounterSet:",
+            "setEndOfFragmentSampleIndex:", "setEndOfVertexSampleIndex:", "setSampleBuffer:",
+            "setStartOfFragmentSampleIndex:", "setStartOfVertexSampleIndex:", "supportsCounterSampling:",
+        ]
+        macos: Link { frameworks: ["Metal", "Foundation", "QuartzCore"] }
+    }
+}

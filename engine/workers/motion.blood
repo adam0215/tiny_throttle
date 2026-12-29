@@ -1,0 +1,83 @@
+namespace workers
+
+// One seekable gzip member per block. Keep channels in separate byte planes,
+// with two backward differences so steady movement costs as little as rest.
+priv const MAX_FRAMES: u64 = 256
+priv const MAX_CHANNELS: u64 = 96
+
+priv fn transpose(rows: [i32], width: u64, mut planes: Vec<u8>) {
+    let n = rows.len() / width
+    planes.resize_u8(rows.len() * 4, 0)
+    for col in 0..width {
+        let last: i32 = 0
+        let velocity: i32 = 0
+        for i in 0..n {
+            let v = rows[i * width + col]
+            let step = v.wrapping_sub(last)
+            let d = step.wrapping_sub(velocity)
+            velocity = step
+            last = v
+            let code = (d.cast_unsigned() << 1) ^ (d >> 31).cast_unsigned()
+            let k = col * n * 4 + i
+            planes[k] = (code & 255).to_u8()
+            planes[k + n] = ((code >> 8) & 255).to_u8()
+            planes[k + 2 * n] = ((code >> 16) & 255).to_u8()
+            planes[k + 3 * n] = (code >> 24).to_u8()
+        }
+    }
+}
+
+priv fn select_motion(data: [u8], width: u64, n: u64, elapsed: u64) -> (u64, Vec<i32>) fails { Invalid } {
+    if n == 0 || n > MAX_FRAMES || width == 0 || width > MAX_CHANNELS || data.len() > 131072 {
+        fail Invalid { message: "Invalid motion block dimensions" }
+    }
+    let bytes = 4 * width * n
+    let planes = std.compress.gzip.decompress(data, bytes) catch { _ => fail Invalid { message: "Corrupt motion block" } }
+    if planes.len() != bytes { fail Invalid { message: "Incomplete motion block" } }
+    let row: Vec<i32> = Vec.with_capacity(width - 1)
+    let selected: u64 = 0
+    let timestamp: u64 = 0
+    for col in 0..width {
+        let v: i32 = 0
+        let velocity: i32 = 0
+        for i in 0..n {
+            let k = col * n * 4 + i
+            let code = planes[k].to_u32() | (planes[k + n].to_u32() << 8)
+                     | (planes[k + 2 * n].to_u32() << 16) | (planes[k + 3 * n].to_u32() << 24)
+            let d = (code >> 1).to_i32() ^ -(code & 1).to_i32()
+            let prev = v
+            velocity = velocity.wrapping_add(d)
+            v = v.wrapping_add(velocity)
+            if col == 0 {
+                if v < prev { fail Invalid { message: "Invalid motion timestamp" } }
+                if i == 0 || v.to_u64() <= elapsed {
+                    selected = i
+                    timestamp = v.to_u64()
+                }
+            } else if i == selected {
+                row.push(v)
+                break
+            }
+        }
+    }
+    (timestamp, move row)
+}
+
+test "seek motion with wrapping deltas across the entire signed range" (seed: u64, mut random: std.Tape) {
+    let rows: Vec<i32> = []
+    let n = 1 + random.pick(MAX_FRAMES)
+    for i in 0..n {
+        rows.push((i * 17000).to_i32())
+        rows.push(random.pick(4294967296).to_u32().cast_signed())
+        rows.push(if i % 2 == 0 { std.i32.MIN } else { std.i32.MAX })
+    }
+    let planes: Vec<u8> = []
+    transpose(rows, 3, mut planes)
+    let data = std.compress.gzip.compress_level(planes, 4)
+    let i = random.pick(n)
+    let (timestamp, row) = select_motion(data, 3, n, i * 17000 + 16999)?
+    assert timestamp == i * 17000
+    assert row[0] == rows[i * 3 + 1] && row[1] == rows[i * 3 + 2]
+    data[data.len() - 6] ^= 128
+    assert (try select_motion(data, 3, n, 0)) is .Err(_)
+}

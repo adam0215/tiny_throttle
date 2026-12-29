@@ -1,0 +1,59 @@
+namespace tools
+
+priv fn command(program: str, args: [str]) -> std.sys.Command {
+    let cmd = std.sys.command(program)
+    // Realtime probes, tests and benchmark builds must use the same
+    // dependency graph as the gate that launched them.
+    if program == "blood" && !args.any({ arg => arg == "--frozen" }) {
+        cmd.args.push("--frozen")
+    }
+    for arg in args { cmd.args.push(arg.clone()) }
+    move cmd
+}
+
+priv fn checked(cmd: std.sys.Command) -> std.sys.Output needs { std.sys.Process } fails { workers.Invalid } {
+    std.sys.Process.run(cmd) catch {
+        std.sys.Nonzero { output } => fail error("${cmd.program} failed\n${output.stderr}${output.stdout}")
+        _ => fail error("Cannot run ${cmd.program}")
+    }
+}
+
+priv fn output(program: str, args: [str]) -> str needs { std.sys.Process } fails { workers.Invalid } {
+    let result = checked(command(program, args))?
+    move result.stdout
+}
+
+priv fn binary(program: str, args: [str], limit: u64) -> Vec<u8> needs { std.sys.Process } fails { workers.Invalid } {
+    let result = std.sys.run_bytes(command(program, args), limit) catch { _ => fail error("Cannot run $program") }
+    if result.truncated { fail error("$program exceeded its $limit byte output limit") }
+    if result.status != .Code(0) {
+        let detail = std.text.from_utf8_lossy(result.stderr)
+        fail error("$program failed\n$detail")
+    }
+    move result.stdout
+}
+
+priv fn ensure_dir(path: str) needs { std.sys.Fs } fails { workers.Invalid } {
+    std.sys.Fs.make_dir_all(path) catch { _ => fail error("Cannot create $path") }
+}
+
+priv fn exists(path: str) -> bool needs { std.sys.Fs } fails { workers.Invalid } {
+    std.sys.Fs.exists(path) catch { _ => fail error("Cannot inspect $path") }
+}
+
+/// The directory is private to this invocation. Even when an encoder
+/// fails mid-level, the caller's deferred close consumes the directory.
+priv linear struct Scratch { folder: str }
+
+pub fn Scratch.new() -> Scratch needs { std.sys.Fs } fails { workers.Invalid } {
+    ensure_dir("target")?
+    let (pid, nonce) = std.sys.Fs.temp_seed("frottle")
+    let folder = "target/.frottle-$pid-$nonce"
+    std.sys.Fs.create_dir_mode(folder, 0o700) catch { _ => fail error("Cannot reserve $folder") }
+    Scratch { folder: move folder }
+}
+
+pub fn Scratch.close(move temp: Scratch) needs { std.sys.Fs, std.sys.Stdio } {
+    let Scratch { folder } = move temp
+    std.sys.Fs.remove_tree(folder) catch { _ => std.sys.Stdio.eprintln("Cannot remove temporary directory $folder") }
+}

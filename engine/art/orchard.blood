@@ -1,0 +1,39 @@
+namespace art
+
+priv fn cycle_palette(mut k: Kit) {
+    k.paint("Petrol enamel@26", [42, 84, 89])
+    k.paint("Pinstripe@4", [214, 174, 98])
+    k.paint("Grips@7", [49, 44, 37])
+    k.paint("Canvas wall@7", [165, 133, 87])
+    k.paint("Leather@0", [117, 62, 33])
+    k.paint("Chrome@5", [175, 179, 176])
+    k.paint("Oxide@10", [87, 81, 69])
+    k.paint("Stop lamp@4", [180, 39, 20])
+    k.paint("Frosted glass@15", [216, 205, 173])
+    k.paint("Brass@5", [175, 123, 51])
+}
+
+priv fn cycle(mut k: Kit) needs { std.sys.Fs } fails { workers.Invalid } {
+    cycle_palette(mut k)
+    k.place_all(Fittings.load(["farm/cycle"])?, 0.62)?
+}
+
+priv fn linen_palette(mut k: Kit) {
+    k.paint("Bleached flax@24", [240, 230, 209])
+    k.paint("Undyed damask@24", [224, 212, 187])
+    k.paint("Indigo bath linen@24", [86, 122, 150])
+    k.paint("Madder bath linen@24", [155, 64, 49])
+    k.paint("Birch@17", [178, 132, 82])
+    k.paint("Wire spring@5", [119, 124, 114])
+    k.paint("Hemp@19", [82, 69, 48])
+}
+
+priv fn linen(mut k: Kit) needs { std.sys.Fs } fails { workers.Invalid } {
+    linen_palette(mut k)
+
+    for s in art.recipe_linen.SHEETS {
+        let z = art.recipe_linen.wire(s.x) - s.drop/2.0
+        k.proxy([s.x, 0.094, z], [s.width, 0.189, s.drop])
+    }
+    k.place_all(Fittings.load(["farm/linen"])?, 0.56)?
+}

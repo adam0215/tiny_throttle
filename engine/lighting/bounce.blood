@@ -1,0 +1,172 @@
+namespace lighting
+
+/// Reuse the same sparse links across bounces. The largest grid has
+/// 2,207,744 probes, so each pair of indices fits into eight bytes.
+@derive(Copy)
+priv struct Link {
+    receiver: u32
+    source: u32
+    tint: flight.V
+}
+
+/// Terrain columns are both solver inputs and cache inputs. Terrain edits
+/// can affect indirect light even where no object has moved.
+priv fn columns(g: Grid) -> Vec<[f32; 4]> needs { std.tasks.Tasks } {
+    let count = g.width * g.width
+    if g.place == .Blueprint { return Vec.filled(count, [0.012, 0.030, 0.058, 0.0]) }
+    let surface = Vec.filled(count, [0.009f32, 0.021, 0.030, 0.0])
+    std.tasks.par_for_chunks_mut(mut surface, g.width) { y, mut row =>
+        for x in 0..g.width {
+            let p = ground(g, x, y)
+            let z = g.place.ground(p.x, p.y)
+            if z < 0.0 { continue }
+            let c = g.place.biome(p.x, p.y)
+            row[x] = [square(c[0]) * 0.157, square(c[1]) * 0.157, square(c[2]) * 0.157, z]
+        }
+    }
+    surface
+}
+
+/// Every receiver belongs to one horizontal layer, while a link can draw
+/// energy from any other layer. Keep each receiver's links in scene order.
+priv struct LightLayer {
+    light: Vec<flight.V>
+    links: Vec<Link> = []
+}
+
+priv fn floor_light(g: Grid, surface: [[f32; 4]], sky: [u8], depth: Sun) -> Vec<LightLayer> {
+    let base = Vec.with_capacity<flight.V>(surface.len)
+    for i in 0..surface.len {
+        let c = surface[i]
+        let at = ground(g, i % g.width, i / g.width).add(flight.Z.scale(c[3]))
+        let open = sky[nearest(g, at)].to_f32() / 255.0
+        let direct: f32 = if visible(depth, at) { depth.toward.z.max(0.0) } else { 0.0 }
+        base.push(flight.v(c[0], c[1], c[2]).scale(0.48 + 0.32 * open + 0.45 * direct))
+    }
+
+    Vec.from_fn(g.layers) { layer =>
+        let z = g.volume.height * square((layer.to_f32() + 0.5) / g.layers.to_f32())
+        let light = Vec.from_fn(base.len()) { i =>
+            base[i].div(1.0 + (z - surface[i][3]).abs() * 0.16)
+        }
+        LightLayer { light: move light }
+    }
+}
+
+priv fn gather(
+    g: Grid, layer: u64, solids: [Solid], sky: [u8], depth: Sun, walls: Partitions, mut light: [flight.V],
+) -> Vec<Link> {
+    let tile = Tile { width: g.width, first: layer, last: layer }
+    let start = layer * light.len
+    let links: Vec<Link> = []
+    let weights = Vec.filled<f32>(light.len, 0.0)
+    for solid in solids {
+        let lamp_size = largest(solid.half).min(1.8)
+        let reach = if solid.lamp { 3.0 + 2.0 * lamp_size } else { (solid.radius + 3.0).min(7.0) }
+        stamp(g, solid, reach, tile) { i, p, step, patch, d =>
+            if d < reach && (solid.lamp || d >= 0.01) && !blocked(walls, p, patch) {
+                let falloff = square(1.0 - d / reach)
+                if solid.lamp {
+                    let flux = 0.13 + 0.23 * lamp_size
+                    light[i] = light[i].add(solid.color.scale(flux * falloff / (1.0 + 1.4 * d * d)))
+                } else {
+                    // Sample just outside the patch to avoid gathering its own interior.
+                    let normal = p.sub(patch).div(d)
+                    let source = nearest(g, patch.add(normal.mul(step).scale(0.65)))
+                    let open = sky[source].to_f32() / 255.0
+                    let weight = falloff * solid.radius * solid.opacity / (solid.radius + d)
+                    let tint = solid.color.min(flight.V.splat(1.0)).scale(weight)
+                    let facing = normal.dot(depth.toward)
+                    let direct = if facing > 0.0 && visible(depth, patch) {
+                        flight.v(0.12, 0.09, 0.065).scale(facing)
+                    } else { flight.V {} }
+                    let incoming = direct.add(flight.v(0.024, 0.032, 0.044))
+                    light[i] = light[i].add(tint.mul(incoming).scale(open))
+                    if weight > 0.01 && source != start + i {
+                        weights[i] += weight
+                        links.push(Link { source: source.to_u32(), receiver: i.to_u32(), tint: tint.scale(0.23) })
+                    }
+                }
+            }
+        }
+    }
+
+    // Coincident flanges share one receiver's energy budget.
+    for link in mut links {
+        link.tint = link.tint.div(weights[link.receiver.to_u64()].max(2.0) * 0.5)
+    }
+    links
+}
+
+priv fn diffuse(mut layers: [LightLayer], size: u64, quality: Quality) needs { std.tasks.Tasks } {
+    let previous = Vec.with_capacity<flight.V>(layers.len * size)
+    for layer in layers { previous.append_copy(layer.light) }
+    let next = Vec.filled(previous.len(), flight.V {})
+    let passes: u64 = if quality == .Quick { 1 } else { 4 }
+    for _ in 0..passes {
+        std.tasks.par_for_chunks_mut(mut next, size) { z, mut values =>
+            std.slice.fill(mut values, flight.V {})
+            for link in layers[z].links {
+                let i = link.receiver.to_u64()
+                let incident = previous[link.source.to_u64()]
+                values[i] = values[i].add(link.tint.mul(incident))
+            }
+        }
+        for z in 0..layers.len {
+            for i in 0..size {
+                layers[z].light[i] = layers[z].light[i].add(next[z * size + i])
+            }
+        }
+        std.mem.swap(mut previous, mut next)
+    }
+}
+
+priv fn bounce(g: Grid, surface: [[f32; 4]], solids: [Solid], sky: [u8], sun: flight.V, quality: Quality)
+    -> Vec<u8> needs { std.tasks.Tasks } {
+    let depth = raster(sun, g.floor, solids, g.volume)
+    let layers = floor_light(g, surface, sky, depth)
+    let walls = partitions(g.volume, solids)
+    std.tasks.par_for_chunks_mut(mut layers, 1) { z, mut part =>
+        part[0].links = gather(g, z, solids, sky, depth, walls, mut part[0].light)
+    }
+
+    let size = g.width * g.width
+    diffuse(mut layers, size, quality)
+    let bytes = Vec.filled<u8>(probes(g) * 4, 0)
+    std.tasks.par_for_chunks_mut(mut bytes, size * 4) { z, mut out =>
+        for i in 0..size {
+            store(mut out, i, rgba(layers[z].light[i], sky[z * size + i].to_f32() / 255.0))
+        }
+    }
+    bytes
+}
+
+priv fn mix(a: simd<f32, 4>, b: simd<f32, 4>, f: f32) -> simd<f32, 4> {
+    a * splat(1.0 - f) + b * splat(f)
+}
+
+/// Bilinearly resample the lowest layer onto the contact map. Keeping
+/// spill and occlusion separate until here makes changing the sun cheap.
+priv fn compose(g: Grid, light: [u8], move contact: Vec<u8>) -> Vec<u8> {
+    let layer = Vec.from_fn(g.width * g.width) { i => texel(light, i) }
+    let axes = Vec.from_fn(g.floor) { i =>
+        let value = (i.to_f32() + 0.5) * g.width.to_f32() / g.floor.to_f32()
+        let v = (value - 0.5).clamp(0.0, (g.width - 1).to_f32())
+        let lo = v.to_u64()
+        (lo, std.num.min(lo + 1, g.width - 1), v - v.floor())
+    }
+    for y in 0..g.floor {
+        let (y0, y1, fy) = axes[y]
+        for x in 0..g.floor {
+            let (x0, x1, fx) = axes[x]
+            let a = mix(layer[y0 * g.width + x0], layer[y0 * g.width + x1], fx)
+            let b = mix(layer[y1 * g.width + x0], layer[y1 * g.width + x1], fx)
+            let gi = mix(a, b, fy)
+            let i = x + y * g.floor
+            let lit = rgb(gi).add(rgb(texel(contact, i)))
+            let ao = alpha(gi) * contact[i * 4 + 3].to_f32() / 255.0
+            store(mut contact, i, rgba(lit, ao))
+        }
+    }
+    contact
+}

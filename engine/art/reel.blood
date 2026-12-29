@@ -1,0 +1,146 @@
+namespace art.reel
+
+// Ship cable on a stave-built drum with steel-rimmed flanges and chocks.
+
+priv const CABLE: str = "Jacket@7"
+priv const BOARD: str = "Wood slats@17"
+priv const STAVE: str = "New pine@17"
+priv const BLACK: str = "Axle and joints@7"
+priv const RIM: str = "Hoops@19"
+priv const HUB: str = "Hub@5"
+priv const INK: str = "Roll markings@4"
+priv const CENTER: [f64; 3] = [0.0, 0.0, 0.961]
+
+priv fn winding(mut kit: art.Kit) needs { art.Angles } {
+    // One helical jacket with a continuous pitch. Only the exposed half
+    // of each turn needs a surface. The buried winding closes the grooves.
+    kit.shell(BLACK, CENTER, art.Y, [[-0.585, 0.568], [0.585, 0.568]], 20)
+    let before = [art.ZERO; 5]
+    let normals = [art.ZERO; 5]
+    for j in 0..241 {
+        let angle = art.TAU*j.to_f64()/20.0
+        let out = [art.Angles.cos(angle), 0.0, -art.Angles.sin(angle)]
+        let p = art.add(CENTER, [0.0, -0.528 + 0.088*j.to_f64()/20.0, 0.0], art.mul(out, 0.575))
+        let strip = [art.ZERO; 5]
+        let surface = [art.ZERO; 5]
+        for i in 0..5 {
+            let alpha = (i.to_f64() - 2.0)*art.TAU/8.0
+            surface[i] = art.add(art.mul(out, art.Angles.cos(alpha)), art.mul(art.Y, art.Angles.sin(alpha)))
+            strip[i] = art.add(p, art.mul(surface[i], 0.044))
+        }
+        if j != 0 {
+            for i in 0..4 {
+                kit.face(CABLE, [before[i], strip[i], strip[i+1], before[i+1]],
+                         [normals[i], surface[i], surface[i+1], normals[i+1]])
+            }
+        }
+        before = strip
+        normals = surface
+    }
+    kit.tube(CABLE, art.bezier([0.575, 0.528, 0.961, 0.044], [
+        art.span([0.638, 0.523, 0.549, 0.044], [0.558, -0.221, 0.411, 0.044], [0.269, -0.556, 0.303, 0.044], 11)
+    ]), 8)
+
+    // Two webbing bands cinch the winding against the drum.
+    for y in [-0.406f64, 0.389] {
+        kit.shell(RIM, art.add(CENTER, [0.0, y, 0.0]), art.Y, [[-0.031, 0.622], [0.031, 0.622]], 20)
+    }
+    kit.proxy(CENTER, [1.24, 1.24, 1.144], art.Y, true)
+}
+
+priv fn arc(radius: f64, angle: f64) -> [f64; 2] needs { art.Angles } {
+    [radius*art.Angles.cos(angle), radius*art.Angles.sin(angle)]
+}
+
+priv fn stamp(mut kit: art.Kit, face: art.Decal, side: f64) needs { art.Angles } {
+    // A roll arrow follows the direction in which the jacket tightens.
+    // The two faces carry different inspection and load markings.
+    for i in 0..17 {
+        if i == 4 || i == 12 {
+            continue
+        }
+        let a = 0.478 + (0.121*i.to_f64())
+        let b = a + 0.121
+        face.patch(mut kit, INK, [arc(0.527, a), arc(0.622, a), arc(0.622, b), arc(0.527, b)])
+    }
+    if side > 0.0 {
+        face.patch(mut kit, INK, [[0.398, 0.205], [0.59, 0.034], [0.634, 0.318]])
+        face.stripe(mut kit, BLACK, 0.0, -0.519, 0.471, 0.251)
+        face.stencil(mut kit, INK, [0.0, -0.517], "2t", 0.16, 0.004)
+        for x in [-0.181f64, 0.181] {
+            face.stripe(mut kit, HUB, x, -0.519, 0.021, 0.022, 0.0, 0.004)
+        }
+    } else {
+        face.patch(mut kit, INK, [[-0.64, 0.413], [-0.576, 0.135], [-0.351, 0.264]])
+        face.stripe(mut kit, INK, 0.0, -0.535, 0.46, 0.244)
+        for i in 0..8 {
+            face.stripe(
+                mut kit, BLACK, -0.175 + (i.to_f64()*0.049), -0.543, if i % 3 != 0 { 0.031 } else { 0.017 },
+                if i % 4 != 0 { 0.144 } else { 0.172 }, 0.0, 0.004
+            )
+        }
+    }
+    let rng = art.Grain.seed((432.0 + side).to_u32())
+    for _ in 0..19 {
+        let chip = arc(rng.uniform(0.506, 0.624), rng.uniform(0.457, 2.52))
+        let x = chip[0]
+        let y = chip[1]
+        face.wear(mut kit, BOARD, x, y, rng.uniform(0.012, 0.044), rng.uniform(0.017, 0.099), mut rng, 0.004, 5)
+    }
+}
+
+priv fn chock(mut kit: art.Kit, sign: f64, side: f64) {
+    // The cut face touches the rolling ring on a tangent. Hold the wedge
+    // down with an iron strap across the heel.
+    let profile: [[f64; 2]; 5] = [[0.245, 0.0], [0.763, 0.0], [0.763, 0.224], [0.661, 0.224], [0.245, 0.011]]
+    let axes: [[f64; 3]; 3] = [art.mul(art.X, sign), art.Z, art.mul(art.Y, -sign)]
+    kit.plate(STAVE, [0.0, side*0.669, 0.0], profile, 0.247, axes, 0.004)
+    let face = art.decal([0.0, side*0.797, 0.0], art.mul(art.X, -side), art.Z)
+    face.stripe(mut kit, BLACK, -side*sign*0.704, 0.109, 0.061, 0.218)
+    face.stripe(mut kit, HUB, -side*sign*0.704, 0.116, 0.034, 0.039, 0.0, 0.004)
+}
+
+priv fn flange(mut kit: art.Kit, side: f64, fittings: art.Fittings) needs { art.Angles } fails { workers.Invalid } {
+    let axis = art.mul(art.Y, side)
+    let right = art.mul(art.X, -side)
+    let p = art.add(CENTER, art.mul(axis, 0.669))
+    kit.shell(BOARD, p, axis, [[-0.097, 0.0], [-0.097, 0.937], [0.067, 0.937]], 32)
+    kit.shell(BLACK, p, axis, [[0.074, 0.89], [0.074, 0.0]], 32)
+    kit.shell(RIM, p, axis, [
+        [-0.101, 0.917], [-0.101, 0.949], [-0.085, 0.961], [0.078, 0.961], [0.101, 0.941], [0.101, 0.883]
+    ], 32)
+    kit.place(fittings, "timber", art.add(p, art.mul(axis, 0.083)), [BOARD, STAVE], [right, art.Z, axis])?
+    kit.place(fittings, "boss", art.add(p, art.mul(axis, 0.093)), [HUB, BLACK], [right, art.Z, axis])?
+    kit.shell(BLACK, p, axis, [[0.1, 0.118], [0.1, 0.0]], 20)
+    stamp(mut kit, art.decal(art.add(p, art.mul(axis, 0.099)), right, art.Z), side)
+    for j in 0..6 {
+        let a = art.TAU*j.to_f64()/6.0
+        for row in [[0.197f64, 0.116], [0.733, 0.092]] {
+            let radius = row[0]
+            let lift = row[1]
+            let stud = art.add(p, [radius*art.Angles.cos(a), side*lift, radius*art.Angles.sin(a)])
+            kit.shell(BLACK, stud, axis, [[0.006, 0.06], [0.006, 0.0]], 8)
+            kit.shell(HUB, stud, axis, [[0.0, 0.037], [0.05, 0.037], [0.05, 0.0]], 6)
+        }
+    }
+    for sign in art.SIDES {
+        chock(mut kit, sign, side)
+    }
+    kit.proxy(p, [1.922, 1.922, 0.196], art.Y, true)
+}
+
+pub fn build(mut kit: art.Kit) needs { art.Angles, std.sys.Fs } fails { workers.Invalid } {
+    kit.paint(CABLE, [49, 51, 52])
+    kit.paint(BOARD, [155, 114, 81])
+    kit.paint(STAVE, [199, 157, 107])
+    kit.paint(BLACK, [40, 35, 29])
+    kit.paint(RIM, [178, 57, 25])
+    kit.paint(HUB, [157, 155, 139])
+    kit.paint(INK, [242, 222, 171])
+
+    let pieces = art.Fittings.load(["yard/fittings"])?
+    winding(mut kit)
+    for side in art.SIDES {
+        flange(mut kit, side, pieces)?
+    }
+}

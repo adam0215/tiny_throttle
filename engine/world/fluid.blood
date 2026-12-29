@@ -1,0 +1,227 @@
+namespace world
+
+pub const FLUID_SIZE: u64 = 96
+pub const FLUID_CELLS: u64 = FLUID_SIZE * FLUID_SIZE
+pub const FLUID_DX: f32 = 0.0625
+pub const FLUID_DT: f32 = flight.RIPPLE_PERIOD
+priv const FLOW_RATIO: f32 = FLUID_DT / FLUID_DX
+priv const FLOW_DEPTH: f32 = 0.17
+priv const FLOW_GRAVITY: f32 = 9.81
+priv const FLOW_MID: u64 = FLUID_SIZE / 2 * (FLUID_SIZE + 1)
+priv const FLOW_HALF: f32 = 3.0
+priv const FLOW_PACKETS: u64 = FLUID_CELLS / 4
+
+/// A recorded timestamp n/60 can be one fraction of an ulp below n.
+pub fn fluid_tick(seconds: f32) -> u32 {
+    (seconds * 60.0 + 0.0001).clamp(0.0, 4294967040.0).to_u32()
+}
+
+priv fn flat(x: f32, y: f32) -> flight.V { flight.v(x, y, 0.0) }
+
+priv fn horizontal(p: flight.V) -> flight.V { flat(p.x, p.y) }
+
+priv fn flat_offset(p: flight.V, d: f32) -> flight.V { flat(p.x + d, p.y + d) }
+
+priv fn mix_vector(a: flight.V, b: flight.V, t: f32) -> flight.V {
+    a.scale(1.0 - t).add(b.scale(t))
+}
+
+/// Head and tracer live at cell centres. The two velocities are stored
+/// on the east and north faces, shared by adjacent cells.
+@derive(Copy, Eq)
+priv struct FlowCell {
+    head: f32 = 0.0
+    vx: f32 = 0.0
+    vy: f32 = 0.0
+    dye: f32 = 0.0
+}
+
+/// Four consecutive cells share one flux packet. The next stencil
+/// consumes each packet directly, without scattering its six channels.
+@derive(Copy)
+priv struct FaceFlow {
+    flow: simd<f32, 4> = flow4(0.0)
+    mass: simd<f32, 4> = flow4(0.0)
+    dye: simd<f32, 4> = flow4(0.0)
+}
+
+priv struct Flux {
+    east: FaceFlow = FaceFlow {}
+    north: FaceFlow = FaceFlow {}
+}
+
+@derive(Copy, Eq)
+priv enum Medium { Water, Smoke }
+
+priv struct FlowGrid {
+    cells: Vec<FlowCell> = Vec.filled(FLUID_CELLS, FlowCell {})
+    open: Vec<bool>
+    origin: flight.V = flight.V {}
+    scratch: Vec<FlowCell> = Vec.filled(FLUID_CELLS, FlowCell {})
+    flux: Vec<Flux> = Vec.filled(FLOW_PACKETS, Flux {})
+    pressure: Vec<f32> = Vec.filled(FLUID_CELLS, 0.0)
+    sponge: Vec<f32>
+}
+
+priv fn flow_grid() -> FlowGrid {
+    assert FLUID_SIZE % 4 == 0
+    let open: Vec<bool> = Vec.with_capacity(FLUID_CELLS)
+    let sponge: Vec<f32> = Vec.with_capacity(FLUID_CELLS)
+    for i in 0..FLUID_CELLS {
+        let x = i % FLUID_SIZE
+        let y = i / FLUID_SIZE
+        let d = std.num.min(std.num.min(x, FLUID_SIZE - 1 - x), std.num.min(y, FLUID_SIZE - 1 - y))
+        open.push(d > 0)
+        let edge = (1.0 - d.to_f32() / 12.0).max(0.0)
+        sponge.push(1.0 - edge * edge * 0.32)
+    }
+    FlowGrid { open: move open, sponge: move sponge }
+}
+
+priv fn flow_cell_point(i: u64) -> flight.V {
+    flat((i % FLUID_SIZE).to_f32() * FLUID_DX, (i / FLUID_SIZE).to_f32() * FLUID_DX)
+}
+
+priv fn flow_position(g: FlowGrid, i: u64) -> flight.V { g.origin.add(flow_cell_point(i)) }
+
+/// Cell coordinates are inclusive. Exclude the one-cell ghost ring.
+priv fn fluid_rect(lo: flight.V, hi: flight.V, visit: (u64, flight.V) -> ()) {
+    let a = lo.x.floor().max(1.0)
+    let b = lo.y.floor().max(1.0)
+    let end = (FLUID_SIZE - 2).to_f32()
+    let c = hi.x.ceil().min(end)
+    let d = hi.y.ceil().min(end)
+    if a > c || b > d { return }
+    for y in b.to_u64()..=d.to_u64() {
+        for x in a.to_u64()..=c.to_u64() {
+            visit(y * FLUID_SIZE + x, flat(x.to_f32(), y.to_f32()))
+        }
+    }
+}
+
+/// Shift the patch by whole cells without moving existing waves in
+/// world space. Resetting also opens the interior for fresh boundaries.
+priv fn move_grid(mut g: FlowGrid, center: flight.V, reset: bool) {
+    let origin = flat((center.x / FLUID_DX).round() * FLUID_DX - FLOW_HALF,
+        (center.y / FLUID_DX).round() * FLUID_DX - FLOW_HALF)
+    let delta = origin.sub(g.origin).div(FLUID_DX)
+    let dx = delta.x.round().to_i64()
+    let dy = delta.y.round().to_i64()
+    g.origin = origin
+    for i in 0..FLUID_CELLS {
+        let x = i % FLUID_SIZE
+        let y = i / FLUID_SIZE
+        let open = x > 0 && y > 0 && x < FLUID_SIZE - 1 && y < FLUID_SIZE - 1
+        g.open[i] = open
+        let u = x.to_i64() + dx
+        let v = y.to_i64() + dy
+        if open && !reset && u >= 0 && v >= 0 && u < FLUID_SIZE.to_i64() && v < FLUID_SIZE.to_i64() {
+            g.scratch[i] = g.cells[v.to_u64() * FLUID_SIZE + u.to_u64()]
+        } else {
+            g.scratch[i] = FlowCell {}
+        }
+    }
+    std.mem.swap(mut g.cells, mut g.scratch)
+}
+
+/// A sustained load adds pressure head. It leaves the volume unchanged.
+priv fn fluid_press(mut g: FlowGrid, center: flight.V, radius: f32, head: f32, air: f32) {
+    let uv = horizontal(center).sub(g.origin).div(FLUID_DX)
+    let r = radius / FLUID_DX
+    fluid_rect(flat_offset(uv, -r), flat_offset(uv, r)) { i, at =>
+        if g.open[i] {
+            let q = (1.0 - at.sub(uv).norm2() / (r * r)).max(0.0)
+            g.pressure[i] += head * q * q
+            g.cells[i].dye = (g.cells[i].dye + air * 4.0 * q * (1.0 - q)).min(1.0)
+        }
+    }
+}
+
+/// Normalize short impulses on the lattice. A blocked portion of a disc
+/// transfers its share of the load to the structure.
+priv fn fluid_impulse(mut g: FlowGrid, at: flight.V, radius: f32, momentum: f32, air: f32) {
+    let r = radius / FLUID_DX
+    let uv = horizontal(at).sub(g.origin).div(FLUID_DX)
+    let total: f32 = 0.0
+    fluid_rect(flat_offset(uv, -r), flat_offset(uv, r)) { _, p =>
+        let q = (1.0 - p.sub(uv).norm2() / (r * r)).max(0.0)
+        total += q * q
+    }
+    let area = total * (FLUID_DX * FLUID_DX)
+    if area > 0.0 {
+        fluid_press(mut g, at, radius, momentum / (FLUID_DT * 1000.0 * FLOW_GRAVITY * area), air)
+    }
+}
+
+priv fn spline_weight(x: f32) -> f32 {
+    if x.abs() < 0.5 { return 0.75 - x * x }
+    let y = (1.5 - x.abs()).max(0.0)
+    0.5 * (y * y)
+}
+
+/// The quadratic B-spline integrates to one on either staggered lattice.
+priv fn fluid_drag(mut g: FlowGrid, at: flight.V, impulse: flight.V) {
+    let uv = horizontal(at).sub(g.origin).div(FLUID_DX)
+    fluid_rect(flat_offset(uv, -2.0), flat_offset(uv, 1.5)) { i, p =>
+        if g.open[i] {
+            let v = uv.sub(p)
+            let x = if g.open[i + 1] { spline_weight(v.x - 0.5) * spline_weight(v.y) } else { 0.0 }
+            let y = if g.open[i + FLUID_SIZE] { spline_weight(v.y - 0.5) * spline_weight(v.x) } else { 0.0 }
+            let a = g.cells[i]
+            let mass: f32 = 1000.0 * FLUID_DX * FLUID_DX
+            let dx = impulse.x * x / (mass * (FLOW_DEPTH + 0.5 * (g.cells[i + 1].head + a.head)))
+            let dy = impulse.y * y / (mass * (FLOW_DEPTH + 0.5 * (g.cells[i + FLUID_SIZE].head + a.head)))
+            a.vx += dx
+            a.vy += dy
+            a.dye = (a.dye + ((dx * dx + dy * dy).sqrt() - 0.0015).max(0.0) * 4.2).min(1.0)
+            g.cells[i] = a
+        }
+    }
+}
+
+/// Fill one ghost sample at a reflecting bank. An isolated one-cell wall
+/// between two pools stays opaque because their levels can differ.
+priv fn fluid_bank(g: FlowGrid, i: u64) -> Option<(u64, u64)> {
+    if i < FLUID_SIZE || i >= FLUID_CELLS - FLUID_SIZE || i % FLUID_SIZE == 0
+        || i % FLUID_SIZE == FLUID_SIZE - 1 { return .None }
+    let w = i - 1
+    let e = i + 1
+    let s = i - FLUID_SIZE
+    let n = i + FLUID_SIZE
+    if (g.open[w] && g.open[e]) || (g.open[s] && g.open[n]) { return .None }
+    let first = FLUID_CELLS
+    for j in [w, e, s, n] {
+        if g.open[j] {
+            if first < FLUID_CELLS { return .Some((first, j)) }
+            first = j
+        }
+    }
+    if first < FLUID_CELLS { .Some((first, first)) } else { .None }
+}
+
+priv fn ripple_node(g: FlowGrid, i: u64, weight: f32) -> flight.Ripple {
+    let a = g.cells[i]
+    let x = g.cells[i - 1].vx
+    let y = g.cells[i - FLUID_SIZE].vy
+    let divergence = (a.vx - x + (a.vy - y)) / FLUID_DX
+    flight.Ripple {
+        height: weight * a.head, rise: -weight * (FLOW_DEPTH + a.head) * divergence
+        vx: (a.vx + x) * (0.5 * weight), vy: (a.vy + y) * (0.5 * weight)
+    }
+}
+
+/// Reconstruct rise from continuity so a restored state needs only one
+/// time level. The flight kernel samples centred velocities.
+priv fn sample_ripples(g: FlowGrid, mut nodes: [flight.Ripple], weight: f32) {
+    for i in 0..FLUID_CELLS {
+        if g.open[i] {
+            nodes[i] = ripple_node(g, i, weight)
+        } else if fluid_bank(g, i) is .Some((u, v)) {
+            let a = ripple_node(g, u, weight)
+            let b = ripple_node(g, v, weight)
+            nodes[i] = flight.Ripple { height: 0.5 * (a.height + b.height), rise: 0.5 * (a.rise + b.rise) }
+        } else {
+            nodes[i] = flight.Ripple {}
+        }
+    }
+}

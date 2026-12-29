@@ -1,0 +1,116 @@
+namespace world
+
+test "Köket keeps every tree crown outside the four walls" {
+    let garden = Scene { place: .Koket }
+    kitchen_garden(mut garden)
+    for tree in garden.surfaces {
+        if tree.paint[3] != KITCHEN_GARDEN_LEAF[3] { continue }
+        let reach = 0.5 * tree.size.x.max(tree.size.y)
+        let gap = tree.center.abs().sub(xyz(4.8, 3.25, 0.0))
+        assert gap.x.max(gap.y) > reach
+    }
+}
+
+test "Köket keeps all imported contact materials and releases the placement cache" {
+    provide { std.sys.Host } {
+        let s = kitchen()?
+        assert s.surfaces.len() == 3184 && s.boxes.len() == 13 && s.fixtures.len() == 637
+        assert s.placements.is_empty()
+        for part in s.surfaces { assert part.valid() }
+        // These finishes are attached to the individual objects before
+        // applying the room's colours and partitioning the collision scene.
+        let finishes: [u64; 5] = [0; 5]
+        for part in s.fixtures {
+            let kind: u64 = match part.material {
+                .Hard => 0, .Metal => 1, .Wood => 2, .Glass => 3, .Soft => 4,
+            }
+            finishes[kind] += 1
+        }
+        assert finishes == [603, 13, 10, 10, 1]
+    }
+}
+
+// The shelf faces west. Each upright book has its own depth, and
+// every volume in the horizontal stack is exactly 42 mm thick.
+priv fn book_front(room: flight.Course, y: f32, z: f32) -> f32 {
+    0.106 + 0.45 * room.clearance(xyz(0.1, y, z), xyz(0.55, y, z), 0.006)
+}
+
+priv fn check_books(room: flight.Course) {
+    let spines: [(f32, f32); 7] = [
+        (0.501, 0.369), (0.447, 0.358), (0.401, 0.38), (0.35, 0.335),
+        (0.294, 0.395), (0.248, 0.39), (0.21, 0.395),
+    ]
+    for (y, x) in spines { assert (book_front(room, y, 0.32) - x).abs() < 0.001 }
+    for z in [0.543f32, 0.585, 0.627, 0.669] {
+        assert (book_front(room, 0.35, z) - 0.3635).abs() < 0.001
+    }
+    assert room.clearance(xyz(0.1, 0.35, 0.764), xyz(0.55, 0.35, 0.764), 0.006) == 1.0
+}
+
+priv fn check_furniture(room: flight.Course) {
+    let whoop = flight.Drone.Whoop.profile().reach() + 0.018
+    let large = flight.Drone.Freestyle.profile().reach()
+    // Low lines through chairs, stools and the mixer.
+    let open = [
+        (xyz(-4.18, 0.08, 0.371), xyz(-0.28, 0.08, 0.371), large),
+        (xyz(-2.5, -1.68, 0.283), xyz(-2.5, 1.73, 0.283), whoop),
+        (xyz(1.631, -1.34, 0.416), xyz(1.631, -0.29, 0.416), whoop),
+        (xyz(4.534, -0.42, 1.066), xyz(4.534, 0.42, 1.066), whoop),
+    ]
+    for (a, b, r) in open { assert room.clearance(a, b, r) == 1.0 }
+
+    // Shift those paths into a seat, the spout and the solid island base.
+    let closed = [
+        (xyz(-2.50, -1.62, 0.44), xyz(-2.50, -0.5, 0.44)),
+        (xyz(4.467, -0.36, 1.184), xyz(4.467, 0.36, 1.184)),
+        (xyz(1.72, -0.29, 0.413), xyz(1.72, 0.28, 0.413)),
+    ]
+    for (a, b) in closed { assert room.clearance(a, b, whoop) < 1.0 }
+
+    // The pot and coffee maker are solid. Leave the low pass above the island open.
+    for (x, z) in [(1.966f32, 1.00f32), (3.606, 1.03)] {
+        assert room.clearance(xyz(x, 2.42, z), xyz(x, 3.1, z), 0.016) < 0.8
+    }
+    for y in [-0.18f32, 0.0, 0.18] {
+        assert room.clearance(xyz(1.77, y, 1.0), xyz(2.86, y, 1.0), 0.05) == 1.0
+    }
+}
+
+priv fn check_walls(room: flight.Course) {
+    let panes = [
+        (xyz(-2.86, -2.61, 1.77), xyz(-2.86, -3.82, 1.77)),
+        (xyz(0.18, -2.61, 1.74), xyz(0.18, -3.82, 1.74)),
+        (xyz(2.66, -2.61, 1.72), xyz(2.66, -3.82, 1.72)),
+        (xyz(4.18, -0.23, 1.73), xyz(5.40, -0.23, 1.73)),
+    ]
+    for (a, b) in panes { assert room.acoustic_ray(a, b).1 == .Glass }
+    let radius = flight.Drone.Whoop.profile().reach()
+    for i in 0..97 {
+        let x = (i.to_f32() - 48.0) * 0.1
+        let y = x * 0.672
+        for sign in BOTH {
+            for z in [0.09f32, 0.735, 1.069, 1.96, 2.553, 2.925] {
+                assert room.clearance(xyz(x, sign * 2.35, z), xyz(x, sign * 3.63, z), radius) < 1.0
+                assert room.clearance(xyz(sign * 4.06, y, z), xyz(sign * 5.25, y, z), radius) < 1.0
+            }
+            assert room.clearance(xyz(x, 1.87, 1.6), xyz(x, 1.87, 1.6 + sign * 2.0), radius) < 1.0
+        }
+    }
+}
+
+test "Köket seals the walls while keeping book, furniture and counter gaps flyable" {
+    provide { std.sys.Host } {
+        assert model_pack(KOKBOK_ID)?.proxies.len() == 11
+        let scene = kitchen()?
+        let site = scene.site_cached(workers.Cache { root: "" })?
+        site.with_course() { room =>
+            check_books(room)
+            check_furniture(room)
+            check_walls(room)
+            for launch in scene.place.launches() {
+                assert (room.height(launch.at) - 0.12).abs() < 0.005
+            }
+        }
+    }
+}

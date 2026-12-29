@@ -1,0 +1,105 @@
+namespace world
+
+priv const RETRO: [f32; 4] = [0.93, 0.96, 1.0, 9.0]
+
+/// Positions are centres except for a column's foot.
+pub fn Scene.column(mut s: Scene, foot: flight.V, width: f32, h: f32) {
+    s.block(foot.add(flight.Z.scale(h * 0.5)), xyz(width - 0.045, width - 0.045, h), CONCRETE)
+    let bands: [(f32, f32, [f32; 4]); 4] = [
+        (0.117, 0.234, STEEL), (0.96, 0.23, SIGNAL), (1.13, 0.055, RETRO), (h - 0.095, 0.19, ZINC),
+    ]
+    for (z, thickness, color) in bands {
+        s.block(foot.add(flight.Z.scale(z)), xyz(width, width, thickness), color)
+    }
+    for sign in BOTH {
+        for y in [-0.12f32, 0.12] {
+            s.bolt(foot.add(xyz(sign * width * 0.5, y, 0.114)), flight.X.scale(sign))
+        }
+    }
+}
+
+pub fn Scene.vent(mut s: Scene, center: flight.V) {
+    s.block(center.add(flight.Y.scale(0.017)), xyz(0.82, 0.016, 0.43), RUBBER)
+    for side in BOTH {
+        s.block(center.add(flight.X.scale(side * 0.392)), xyz(0.036, 0.05, 0.43), ALUMINIUM)
+        s.block(center.add(flight.Z.scale(side * 0.195)), xyz(0.748, 0.05, 0.04), ALUMINIUM)
+    }
+    for i in 0..7 {
+        let p = center.add(xyz(0.0, -0.005, 0.05 * (i.to_f32() - 3.0)))
+        s.oriented(p, xyz(0.754, 0.049, 0.014), turn_x(0.55), STEEL)
+    }
+}
+
+pub fn Scene.spotlight(mut s: Scene, center: flight.V, tilt: f32) {
+    let q = turn_y(tilt)
+    let parts: [(f32, f32, f32, [f32; 4]); 7] = [
+        (0.078, 0.14, 0.084, ZINC), (0.0, 0.19, 0.102, STEEL),
+        (-0.069, 0.21, 0.047, WHITE), (-0.097, 0.198, 0.015, RUBBER),
+        (-0.108, 0.173, 0.011, BLUE_GLASS), (-0.114, 0.151, 0.007, OPAL), (-0.118, 0.124, 0.004, LIGHT),
+    ]
+    for (z, d, h, paint) in parts {
+        s.cylinder(center.add(q.rotate_fused(flight.Z).scale(z)), xyz(d, d, h), q, paint)
+    }
+    for sign in BOTH {
+        s.block(center.add(xyz(0.0, sign * 0.095, 0.042)), xyz(0.062, 0.015, 0.145), STEEL)
+        s.bolt(center.add(xyz(0.0, sign * 0.103, 0.0)), flight.Y.scale(sign))
+    }
+}
+
+pub fn Scene.grate(mut s: Scene, c: flight.V, depth: f32) {
+    let k = depth / 0.045
+    s.block(c.sub(flight.Z.scale(0.018 * k)), xyz(2.4, 1.2, 0.009 * k), RUBBER)
+    for side in BOTH {
+        s.block(c.add(flight.X.scale(side * 1.168)), xyz(0.064, 1.2, 0.045 * k), ALUMINIUM)
+        s.block(c.add(flight.Y.scale(side * 0.568)), xyz(2.272, 0.064, 0.045 * k), ALUMINIUM)
+    }
+    for i in 0..21 {
+        let at = c.add(xyz((i.to_f32() - 10.0) * 0.108, 0.0, 0.005 * k))
+        s.block(at, xyz(0.026, 1.073, 0.034 * k), ZINC)
+    }
+    for i in 0..9 {
+        let at = c.add(xyz(0.0, (i.to_f32() - 4.0) * 0.118, 0.0))
+        s.block(at, xyz(2.275, 0.018, 0.026 * k), STEEL)
+    }
+}
+
+pub fn Scene.drain(mut s: Scene, c: flight.V) {
+    s.block(c.sub(flight.Z.scale(0.0015)), xyz(1.23, 0.22, 0.002), ZINC)
+    s.block(c.sub(flight.Z.scale(0.0005)), xyz(1.18, 0.17, 0.002), RUBBER)
+    for i in 0..17 {
+        s.block(c.add(xyz((i.to_f32() - 8.0) * 0.067, 0.0, 0.001)), xyz(0.026, 0.18, 0.003), STEEL)
+    }
+}
+
+/// Lighting and drainage sit flush with the ground and add no solid proxies.
+pub fn Scene.ground_inlays(mut s: Scene) {
+    for side in BOTH {
+        s.grate(xyz(5.0, side * 4.68, 0.003), 0.006)
+        for x in [6.0f32, 20.0, 36.0, 52.0] { s.drain(xyz(x, side * 3.35, 0.0025)) }
+        // Stainless joint lips and inset cats' eyes align with the long straight.
+        for x in [12.0f32, 28.0, 44.0, 60.0] {
+            let p = xyz(x, side * 1.95, 0.0)
+            s.block(p.add(flight.Z.scale(0.003)), xyz(0.184, 0.127, 0.006), ZINC)
+            for sign in BOTH {
+                let at = p.add(xyz(sign * 0.052, 0.0, 0.007))
+                s.oriented(at, xyz(0.059, 0.096, 0.005), turn_y(sign * 0.078), RETRO)
+            }
+        }
+        for x in [10.0f32, 30.0, 50.0] {
+            let seam = xyz(x, side * 8.75, 0.0009)
+            s.block(seam, xyz(0.031, 12.0, 0.0018), RUBBER)
+            for dx in [-0.024f32, 0.024] {
+                s.block(seam.add(flight.X.scale(dx)), xyz(0.017, 12.0, 0.002), ZINC)
+            }
+        }
+    }
+}
+
+pub fn Scene.channel(mut s: Scene, c: flight.V) {
+    s.block(c.sub(flight.Z.scale(0.036)), xyz(4.0, 0.18, 0.014), ZINC)
+    for sign in BOTH {
+        s.block(c.add(xyz(0.0, sign * 0.082, 0.006)), xyz(4.0, 0.016, 0.074), ALUMINIUM)
+        let conduit = c.add(xyz(0.0, sign * 0.035, 0.0))
+        s.cylinder(conduit, xyz(0.058, 0.058, 3.98), turn_y(std.f32.HALF_PI), RUBBER)
+    }
+}

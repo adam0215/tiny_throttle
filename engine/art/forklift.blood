@@ -1,0 +1,327 @@
+namespace art.forklift
+
+// A counterbalanced yard truck. The forks point down local +X.
+// The lower lift rails are fixed to the front axle. The reeved chains and
+// inner carriage slide together. Fork height is measured at the heel.
+
+priv const BODY: str = "Golden ochre@4"
+priv const TRIM: str = "Edge primer@19"
+priv const CAB: str = "Green black@4"
+priv const RUBBER: str = "Elastomer@7"
+priv const VINYL: str = "Seat and hoses@7"
+priv const RIM: str = "Wheel paint@0"
+priv const IRON: str = "Forged tines@10"
+priv const ROD: str = "Piston rod@5"
+priv const IVORY: str = "Transfer@4"
+priv const RED: str = "Stop lens@4"
+priv const AMBER: str = "Beacon@2"
+
+priv fn wheel(mut kit: art.Kit, x: f64, side: f64, radius: f64, depth: f64) needs { art.Angles } {
+    let y = side*(0.735 - (depth/2.0))
+    let mid: [f64; 3] = [x, y, radius]
+    let axis = art.mul(art.Y, side)
+    let shoulder = depth/2.0
+    kit.shell(RUBBER, mid, axis, [
+        [-shoulder, 0.0], [-shoulder, radius*0.81], [0.05 - shoulder, radius - 0.017],
+        [shoulder - 0.05, radius - 0.017], [shoulder, radius*0.86], [shoulder, radius*0.806],
+        [shoulder + 0.009, radius*0.783], [shoulder + 0.006, radius*0.671],
+        [shoulder - 0.021, radius*0.533]
+    ], 24)
+    for i in 0..24 {
+        let t = i.to_f64()*art.TAU/24.0
+        let out: [f64; 3] = [art.Angles.cos(t), 0.0, art.Angles.sin(t)]
+        let along: [f64; 3] = [-art.Angles.sin(t), 0.0, art.Angles.cos(t)]
+        let center = art.add(mid, art.mul(out, radius - 0.022))
+        let u = art.add(art.mul(art.Y, 0.966), art.mul(along, 0.259))
+        let v = art.add(art.mul(art.Y, -0.259), art.mul(along, 0.966))
+        kit.box(RUBBER, center, [depth - 0.084, radius*0.191, 0.037], [u, v, out])
+    }
+    kit.shell(RIM, mid, axis, [
+        [-0.098, 0.0], [-0.098, 0.603*radius], [shoulder - 0.019, radius*0.603], [shoulder, radius*0.567],
+        [shoulder, 0.498*radius], [shoulder - 0.04, radius*0.438], [shoulder - 0.028, 0.273*radius],
+        [shoulder - 0.028, 0.0]
+    ], 18)
+    kit.cylinder(CAB, art.add(mid, art.mul(axis, shoulder - 0.02)), art.Y, 0.234*radius, 0.087, 16)
+    kit.cylinder(BODY, art.add(mid, art.mul(axis, shoulder + 0.021)), art.Y, 0.145*radius, 0.019, 8)
+    for i in 0..6 {
+        let t = art.TAU*i.to_f64()/6.0
+        let stud = art.add(mid, art.mul(axis, shoulder - 0.021), art.mul([art.Angles.cos(t), 0.0, art.Angles.sin(t)], radius*0.342))
+        kit.cylinder(ROD, stud, axis, 0.021, 0.056, 6)
+    }
+    kit.proxy(mid, [2.0*radius, 2.0*radius, depth], axis, true)
+}
+
+priv fn counterweight(mut kit: art.Kit, mut grain: art.Grain, side: f64) needs { art.Angles } {
+    // Riveted fleet number. Scuffs collect on the rocker below the plate.
+    let u = art.mul(art.X, -side)
+    let at: [f64; 3] = [-0.955, side*0.658, 0.902]
+    let outline: [[f64; 2]; 8] = [
+        [-0.317, -0.076], [-0.284, -0.115], [0.28, -0.115], [0.317, -0.079], [0.317, 0.083],
+        [0.286, 0.115], [-0.29, 0.115], [-0.317, 0.079]
+    ]
+    kit.plate(CAB, at, outline, 0.023, [u, art.Z, art.mul(art.Y, side)], 0.006, "", RIM)
+    let face = art.decal([-0.955, side*0.675, 0.902], u, art.Z)
+    face.stencil(mut kit, IVORY, [0.0, 0.0], "24", 0.158)
+    for sign in art.SIDES {
+        face.stripe(mut kit, BODY, 0.19*sign, 0.0, 0.059, 0.144, 0.053)
+        face.stripe(mut kit, ROD, 0.279*sign, 0.0, 0.023, 0.023)
+    }
+    let wear = art.decal([-0.937, side*0.654, 0.776], u, art.Z)
+    for _ in 0..14 {
+        wear.wear(
+            mut kit, TRIM, grain.uniform(-0.3, 0.3), grain.uniform(-0.079, 0.017), grain.uniform(0.01, 0.086),
+            grain.uniform(0.006, 0.021), mut grain, 0.0, 5
+        )
+    }
+}
+
+priv fn body(mut kit: art.Kit, mut grain: art.Grain, fittings: art.Fittings) needs { art.Angles } fails { workers.Invalid } {
+    // Curved rear counterweight with recessed towing socket, ventilation
+    // grille, a ground-down lower rubbing strip and a separate engine hatch.
+    kit.loft(BODY, [-0.95, 0.0, 0.752], [
+        [-0.478, 0.465, 0.529, 0.0], [-0.287, 0.563, 0.628, 0.0], [0.203, 0.625, 0.66, 0.0],
+        [0.394, 0.578, 0.614, 0.0], [0.454, 0.482, 0.56, 0.0]
+    ], 0.248)
+    kit.loft(CAB, [-0.964, 0.0, 1.229], [[-0.027, 0.473, 0.526, 0.0], [0.031, 0.451, 0.524, 0.0]], 0.185)
+    let aft: [[f64; 3]; 3] = [[0.0, -1.0, 0.0], art.Z, [-1.0, 0.0, 0.0]]
+    kit.loft(VINYL, [-1.574, 0.0, 0.92], [[-0.058, 0.415, 0.127, 0.0], [0.007, 0.397, 0.119, 0.0]], 0.072, aft)
+    for j in 0..5 {
+        kit.box(CAB, [-1.589, 0.0, 0.824 + (0.042*j.to_f64())], [0.028, 0.716, 0.014])
+    }
+    let face = art.decal([-1.597, 0.0, 0.952], art.mul(art.Y, -1.0), art.Z)
+    face.stencil(mut kit, IVORY, [0.0, -0.031], "24", 0.165)
+    kit.box(CAB, [-1.511, 0.0, 0.484], [0.149, 0.477, 0.17])
+    kit.cylinder(ROD, [-1.603, 0.0, 0.484], art.Z, 0.04, 0.228, 10)
+    kit.proxy([-0.994, 0.0, 0.789], [1.078, 1.196, 0.899])
+
+    // Load-bearing frame and step wells.
+    kit.loft(BODY, [0.127, 0.0, 0.554], [
+        [-0.291, 1.032, 0.522, 0.0], [-0.214, 1.13, 0.61, 0.0], [0.181, 1.13, 0.61, 0.0],
+        [0.261, 1.014, 0.574, 0.0]
+    ], 0.098)
+    kit.loft(CAB, [-0.098, 0.0, 0.918], [
+        [-0.125, 0.654, 0.569, 0.0], [0.028, 0.634, 0.566, 0.0], [0.062, 0.584, 0.488, 0.0]
+    ], 0.052)
+    kit.proxy([0.334, 0.0, 0.566], [1.823, 1.17, 0.608])
+    for sign in art.SIDES {
+        wheel(mut kit, -0.953, sign, 0.341, 0.257)
+        wheel(mut kit, 0.843, sign, 0.441, 0.307)
+        let axis = art.mul(art.Y, sign)
+        let u = art.mul(art.X, -sign)
+        for row in [[-0.953f64, 0.341], [0.843, 0.441]] {
+            let cx = row[0]
+            let r = row[1]
+            kit.place(fittings, "fender", [cx, sign*0.614, r], [CAB, RIM], [art.mul(art.X, r), art.mul(axis, 0.416), art.mul(art.Z, r)])?
+        }
+        kit.box(CAB, [-0.118, sign*0.62, 0.556], [0.672, 0.054, 0.317])
+        kit.box(IRON, [-0.125, sign*0.667, 0.419], [0.613, 0.196, 0.049])
+        for j in 0..6 {
+            kit.box(RUBBER, [-0.367 + (j.to_f64()*0.099), sign*0.689, 0.446], [0.062, 0.163, 0.018])
+        }
+        let tread = art.decal([-0.125, sign*0.7705, 0.423], u, art.Z)
+        for step in 0..7 {
+            let i = step.to_f64() - 3.0
+            tread.stripe(mut kit, BODY, 0.084*i, 0.0, 0.045, 0.038, 0.023)
+        }
+        counterweight(mut kit, mut grain, sign)
+        kit.box(CAB, [-1.491, sign*0.409, 1.074], [0.158, 0.251, 0.123])
+        kit.box(RED, [-1.574, sign*0.365, 1.074], [0.036, 0.131, 0.08])
+        kit.box(AMBER, [-1.574, sign*0.468, 1.074], [0.036, 0.055, 0.08])
+    }
+}
+
+priv fn guard(mut kit: art.Kit) needs { art.Angles } {
+    for side in art.SIDES {
+        let y = side*0.577
+        for sign in art.SIDES {
+            let foot: [f64; 3] = [sign*0.777 + 0.015, y, 0.888]
+            let head: [f64; 3] = [sign*0.617 - 0.039, y*0.923, 2.402]
+            kit.beam(CAB, foot, head, 0.093, 0.075)
+            kit.proxy(art.mul(art.add(foot, head), 0.5), [0.093, 0.075, 1.52], art.sub(head, foot))
+        }
+        kit.box(CAB, [0.0, y, 2.405], [1.512, 0.134, 0.091])
+        kit.box(CAB, [0.652, y, 2.311], [0.235, 0.198, 0.146])
+        kit.box(IVORY, [0.777, y, 2.311], [0.014, 0.147, 0.096])
+        kit.cylinder(IRON, [0.686, y, 2.081], art.Z, 0.026, 0.306)
+        kit.beam(IRON, [0.686, y, 2.218], [0.591, y*1.231, 2.224], 0.021)
+        kit.box(CAB, [0.583, y*1.232, 2.155], [0.065, 0.118, 0.152])
+        kit.box(ROD, [0.546, y*1.232, 2.155], [0.01, 0.086, 0.122])
+
+        // Form a grab handle around the entry pillar, leaving the grip clear.
+        kit.tube(BODY, art.bezier([0.706, y, 1.137, 0.019], [
+            art.span([0.559, y*1.124, 1.124, 0.022], [0.526, y*1.173, 1.108, 0.021], [0.512, y*1.173, 1.249, 0.022], 4),
+            art.span([0.472, y*1.173, 1.663, 0.021], [0.424, y*1.173, 1.763, 0.021], [0.661, y, 1.782, 0.019], 6)
+        ]), 7)
+        kit.box(BODY, [0.0, y*1.09, 2.411], [1.182, 0.045, 0.149])
+        let band = art.decal([0.0, y*1.09 + (side*0.026), 2.411], art.mul(art.X, -side), art.Z)
+        for step in 0..7 {
+            let i = step.to_f64() - 3.0
+            band.stripe(mut kit, CAB, 0.147*i, 0.0, 0.07, 0.142, 0.092)
+        }
+    }
+    for j in 0..8 {
+        kit.box(CAB, [-0.69 + (j.to_f64()*0.199), 0.0, 2.409], [0.105, 1.136, 0.093])
+    }
+    kit.proxy([0.0, 0.0, 2.405], [1.512, 1.273, 0.103])
+    kit.cylinder(CAB, [-0.441, -0.391, 2.482], art.Z, 0.109, 0.059)
+    kit.shell(AMBER, [-0.441, -0.391, 2.511], art.Z, [
+        [0.0, 0.089], [0.123, 0.089], [0.154, 0.069], [0.154, 0.0]
+    ], 14)
+
+    // Horizontal gas bottle on the engine deck. Rubber strap over the valve
+    // and a flexible fuel line to the manifold.
+    let tank: [f64; 3] = [-1.011, 0.0, 1.466]
+    kit.shell(IVORY, tank, art.Y, [
+        [-0.481, 0.0], [-0.481, 0.079], [-0.449, 0.144], [-0.392, 0.18], [0.329, 0.18], [0.381, 0.148],
+        [0.428, 0.068], [0.428, 0.0]
+    ], 18, true)
+    for side in art.SIDES {
+        kit.shell(ROD, tank, art.mul(art.Y, side), [
+            [0.188, 0.182], [0.194, 0.188], [0.239, 0.188], [0.245, 0.182]
+        ], 18)
+        kit.box(CAB, [-1.01, side*0.227, 1.299], [0.329, 0.134, 0.098])
+    }
+    kit.shell(RED, tank, art.Y, [[-0.424, 0.171], [-0.357, 0.182]], 18)
+    let cap = art.decal([-1.011, -0.486, 1.466], art.X, art.Z)
+    cap.patch(mut kit, RED, [[-0.071, 0.0], [0.0, -0.071], [0.071, 0.0], [0.0, 0.071]])
+    cap.stripe(mut kit, IVORY, 0.0, 0.013, 0.013, 0.048, 0.0, 0.004)
+    cap.stripe(mut kit, IVORY, 0.0, -0.026, 0.013, 0.013, 0.0, 0.004)
+    kit.cylinder(RED, [-1.011, 0.475, 1.466], art.Y, 0.057, 0.103)
+    kit.tube(VINYL, art.bezier([-1.011, 0.52, 1.466, 0.018], [
+        art.span([-1.026, 0.748, 1.466, 0.018], [-0.769, 0.549, 1.207, 0.018], [-0.656, 0.464, 1.176, 0.018], 9)
+    ]), 7)
+    kit.proxy(tank, [0.368, 0.368, 0.892], art.Y, true)
+}
+
+priv fn panel(mut kit: art.Kit) needs { art.Angles } {
+    let axis = art.unit([-0.87, 0.0, 0.49])
+    let u = art.mul(art.Y, -1.0)
+    let v: [f64; 3] = [axis[2], 0.0, -axis[0]]
+    let center: [f64; 3] = [0.621, 0.0, 1.298]
+    kit.box(CAB, center, [0.913, 0.227, 0.109], [u, v, axis])
+    let base = art.add(center, art.mul(axis, 0.058))
+    let face = art.decal(base, u, v)
+    for j in 0..3 {
+        let p = face.point(-0.312 + (j.to_f64()*0.15), 0.0)
+        kit.shell(ROD, p, axis, [[0.0, 0.067], [0.019, 0.061], [0.019, 0.053]], 12)
+        kit.shell(RUBBER, p, axis, [[0.014, 0.055], [0.014, 0.0]], 12)
+        let dial = art.decal(art.add(p, art.mul(axis, 0.02)), u, v)
+        dial.stripe(mut kit, RED, 0.0, 0.011, 0.009, 0.047, 0.029 - (j.to_f64()*0.024))
+        for t in 0..5 {
+            dial.stripe(
+                mut kit, IVORY, 0.042*art.Angles.cos(t.to_f64()*art.PI/4.0),
+                0.042*art.Angles.sin(t.to_f64()*art.PI/4.0), 0.008, 0.008
+            )
+        }
+    }
+    for j in 0..4 {
+        let x = 0.156 + (j.to_f64()*0.064)
+        face.stripe(mut kit, VINYL, x, 0.0, 0.049, 0.139)
+        face.stripe(mut kit, if j == 0 { RED } else { IVORY }, x, 0.045, 0.033, 0.034, 0.0, 0.005)
+    }
+}
+
+priv fn cockpit(mut kit: art.Kit, fittings: art.Fittings) needs { art.Angles } fails { workers.Invalid } {
+    let p: [f64; 3] = [-0.157, -0.031, 1.193]
+    kit.place(fittings, "seat", p, [VINYL, CAB])?
+    kit.box(IRON, [-0.157, -0.031, 1.192], [0.55, 0.524, 0.075])
+    kit.box(RUBBER, [-0.157, -0.031, 1.064], [0.36, 0.422, 0.188])
+    for j in 0..3 {
+        kit.box(VINYL, [-0.157, -0.031, 0.996 + (0.058*j.to_f64())], [0.398, 0.467, 0.035])
+    }
+    kit.rod(RUBBER, [-0.293, 0.21, 1.176], [-0.215, 0.271, 1.295], 0.026)
+    kit.box(RED, [-0.215, 0.271, 1.295], [0.074, 0.052, 0.048])
+    kit.proxy([-0.152, -0.031, 1.178], [0.704, 0.569, 0.428])
+    kit.box(CAB, [0.738, 0.0, 1.066], [0.371, 1.036, 0.372])
+    panel(mut kit)
+    p = [0.325, 0.099, 1.557]
+    let axis = art.unit([-0.434, 0.0, 0.74])
+    let axes = art.frame(axis)
+    kit.rod(CAB, [0.712, 0.099, 0.831], p, 0.071)
+    let rim: [[f64; 4]; 24] = [[0.0; 4]; 24]
+    for j in 0..24 {
+        let t = art.TAU*j.to_f64()/24.0
+        let u = art.mul(axes[0], 0.194*art.Angles.cos(t))
+        let v = art.mul(axes[1], 0.194*art.Angles.sin(t))
+        rim[j] = art.sample(art.add(p, u, v), 0.021)
+    }
+    kit.tube(VINYL, rim, 7, true)
+    for j in 0..3 {
+        kit.rod(CAB, p, art.point(rim[j*8]), 0.016)
+        kit.rod(IRON, [0.597, -0.376 + (j.to_f64()*0.091), 1.141], [0.476, -0.376 + (j.to_f64()*0.091), 1.462], 0.014)
+        kit.cylinder(RUBBER, [0.476, -0.376 + (j.to_f64()*0.091), 1.462], art.Z, 0.034, 0.078, 8)
+    }
+}
+
+priv fn mast(mut kit: art.Kit, heel: f64) needs { art.Angles } {
+    for side in art.SIDES {
+        let y = side*0.481
+
+        // Three faces of each load channel. The piston sits in the reveal.
+        kit.box(CAB, [1.286, y, 1.56], [0.195, 0.066, 2.81])
+        for x in [1.207f64, 1.368] {
+            kit.box(CAB, [x, y, 1.56], [0.055, 0.179, 2.817])
+        }
+        kit.box(IRON, [1.311, y*0.812, 1.572], [0.106, 0.065, 2.691])
+        kit.proxy([1.286, y, 1.56], [0.195, 0.176, 2.814])
+        kit.cylinder(CAB, [1.191, y*0.638, 0.969], art.Z, 0.072, 1.41)
+        kit.cylinder(ROD, [1.191, y*0.638, 2.189], art.Z, 0.046, 1.193)
+        kit.cylinder(CAB, [1.279, y*0.431, 2.738], art.Y, 0.114, 0.113)
+        kit.box(IRON, [1.375, y*0.431, (2.753 + heel)/2.0], [0.028, 0.063, 2.753 - heel])
+        kit.rod(ROD, [1.183, y*0.431, 0.61], [1.183, y*0.431, 2.739], 0.018)
+        kit.tube(VINYL, art.bezier([0.894, y*0.807, 0.663, 0.025], [
+            art.span([1.002, y, 0.994, 0.025], [1.079, y, 1.13, 0.025], [1.136, y, 1.626, 0.025], 6),
+            art.span([1.143, y, 1.804, 0.025], [1.186, y, 1.808, 0.025], [1.299, y, 1.739, 0.025], 5)
+        ]), 7)
+
+        // Tapered tine. The 12 mm leading edge can slide below a pallet.
+        let outline: [[f64; 2]; 6] = [
+            [0.0, 0.0], [0.302, 0.0], [1.538, 0.062], [1.538, 0.074], [0.078, 0.094], [0.0, 0.094]
+        ]
+        kit.plate(IRON, [1.504, y*0.79, heel], outline, 0.134, [art.X, art.Z, art.mul(art.Y, -1.0)], 0.005, "", ROD)
+        let tip = art.decal([2.891, y*0.79, heel + 0.081], [1.0, 0.0, -0.0137], art.Y)
+        for shift in [-0.035f64, 0.035] {
+            tip.stripe(mut kit, BODY, shift, 0.0, 0.039, 0.125, -0.018)
+        }
+        kit.box(IRON, [1.548, y*0.79, heel + 0.398], [0.088, 0.134, 0.728])
+        kit.proxy([2.245, y*0.79, heel + 0.05], [1.483, 0.135, 0.071])
+    }
+    for z in [0.307f64, 2.882] {
+        kit.box(CAB, [1.264, 0.0, z], [0.174, 0.941, 0.151])
+        kit.proxy([1.264, 0.0, z], [0.174, 0.941, 0.151])
+    }
+    let crossbar = art.decal([1.356, 0.0, 2.882], art.Y, art.Z)
+    for step in 0..5 {
+        let j = step.to_f64() - 2.0
+        crossbar.stripe(mut kit, BODY, j*0.15, 0.0, 0.072, 0.123, 0.082)
+    }
+    for z in [0.15f64, 0.638, 1.031] {
+        kit.box(CAB, [1.454, 0.0, heel + z], [0.124, 1.295, 0.106])
+    }
+    for step in 0..9 {
+        let j = step.to_f64() - 4.0
+        kit.box(CAB, [1.467, j*0.151, heel + 0.591], [0.068, 0.041, 0.863])
+    }
+    kit.proxy([1.454, 0.0, heel + 0.592], [0.116, 1.291, 0.951])
+}
+
+pub fn build(mut kit: art.Kit) needs { art.Angles, std.sys.Fs } fails { workers.Invalid } {
+    kit.paint(BODY, [248, 167, 41])
+    kit.paint(TRIM, [140, 72, 32])
+    kit.paint(CAB, [57, 78, 76])
+    kit.paint(RUBBER, [47, 45, 43])
+    kit.paint(VINYL, [78, 75, 67])
+    kit.paint(RIM, [208, 181, 119])
+    kit.paint(IRON, [116, 113, 109])
+    kit.paint(ROD, [178, 181, 172])
+    kit.paint(IVORY, [234, 229, 205])
+    kit.paint(RED, [189, 41, 28])
+    kit.paint(AMBER, [235, 119, 21])
+
+    let grain = art.Grain.seed(592)
+    let pieces = art.Fittings.load(["yard/fittings"])?
+    body(mut kit, mut grain, pieces)?
+    guard(mut kit)
+    cockpit(mut kit, pieces)?
+    mast(mut kit, 0.109)
+}

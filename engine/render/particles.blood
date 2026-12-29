@@ -1,0 +1,246 @@
+namespace render
+
+priv const DRIFT_HZ: f32 = 60.0
+priv const DRIFT_DT: f32 = 1.0 / DRIFT_HZ
+priv const MATERIAL_LIMIT: u64 = 112
+
+@derive(Copy, Eq)
+priv struct Seed { value: u32 = 0xba128801 }
+
+priv fn jitter(mut seed: Seed) -> f32 {
+    seed.value = seed.value.wrapping_mul(1664525).wrapping_add(1013904223)
+    std.f32.from_bits(0x3f800000 | (seed.value >> 9)) - 1.0
+}
+
+priv fn bearing(radians: f32) -> flight.V {
+    let (y, x) = radians.sin_cos()
+    flight.v(x, y, 0.0)
+}
+
+priv fn random_bearing(mut seed: Seed) -> flight.V { bearing(std.f32.TAU * jitter(mut seed)) }
+
+priv fn dust_volume(place: world.Place, p: flight.V) -> bool {
+    let (center, half, density) = airborne(place, flight.V {})
+    let d = p.sub(center).abs()
+    density >= 0.005 && d.x <= half.x && d.y <= half.y && d.z <= half.z
+}
+
+@derive(Copy, Eq)
+priv enum Kind { Cloud, Mote, Drop, Leaf }
+
+@derive(Copy, Eq)
+priv struct Particle {
+    kind: Kind = .Cloud
+    position: flight.V = flight.V {}
+    velocity: flight.V = flight.V {}
+    color: flight.V = flight.V {}
+    radius: f32 = 0.0
+    phase: f32 = 0.0
+    spin: f32 = 0.0
+    age: f32 = 0.0
+    life: f32 = 0.0
+    bed: u32 = 0
+}
+
+priv fn bead(d: world.Droplet) -> Particle {
+    Particle {
+        kind: .Drop, position: d.point, velocity: d.velocity, color: flight.v(0.65, 0.82, 0.91)
+        radius: d.radius, age: d.age, life: d.life
+    }
+}
+
+priv fn Particle.flutter(mut p: Particle, jet: world.Jet, radial: flight.V, pressure: f32) {
+    let turn = bearing(p.phase)
+    if (p.velocity == flight.V {}) {
+        let load = pressure + 0.003 * jet.wind.norm2()
+        if load < 0.043 + 0.064 * turn.y.abs() {
+            p.spin *= 0.81
+            return
+        }
+        let axis = radial.add(turn.scale(0.087)).unit()
+        let speed = (load * jet.scale).sqrt()
+        p.velocity = axis.scale(3.7).add(flight.Z.scale(4.1)).scale(speed).add(jet.wind.scale(0.16))
+        p.spin = 0.47
+    }
+
+    p.velocity = p.velocity.lerp(jet.wind, DRIFT_DT * 3.7)
+    p.velocity = p.velocity.add(turn.scale(5.2).add(radial.scale(18.0 * pressure)).scale(DRIFT_DT))
+    p.velocity.z -= (flight.GRAVITY - 1.35 * turn.x) * DRIFT_DT
+    p.velocity.z = p.velocity.z.max(-1.3 + 0.33 * turn.y)
+    p.spin += (1.0 - p.spin) * 0.23
+    p.phase += (5.4 + p.radius * 74.0 + pressure * 6.0) * DRIFT_DT
+}
+
+priv fn Particle.step(mut p: Particle, jet: world.Jet, course: flight.Course) -> bool {
+    p.age += DRIFT_DT
+    let settled = p.bed != 0 && p.velocity == flight.V {}
+    let range = if settled { 10.0f32 } else { 100.0f32 }
+    if p.age > p.life || p.position.sub(jet.center).norm2() > range { return false }
+    let (radial, pressure) = jet.local(p.position)
+    if pressure > 0.001 && course.clearance(jet.center, p.position, 0.0) < 1.0 { pressure = 0.0 }
+
+    match p.kind {
+        .Leaf => p.flutter(jet, radial, pressure),
+        .Drop => {
+            p.velocity = p.velocity.lerp(jet.wind, 1.3 * DRIFT_DT)
+            p.velocity.z -= flight.GRAVITY * DRIFT_DT
+        },
+        .Cloud | .Mote => {
+            let t = p.phase + p.age * 5.6
+            let curl = flight.v(t.cos(), t.sin(), 0.42 * (t * 1.83).sin())
+            let updraft = (radial.length() - 0.21) * 8.0
+            let flow = jet.wind.scale(0.82).add(radial.scale(9.2).add(flight.Z.scale(updraft)).scale(pressure))
+                          .add(curl.scale(0.32))
+            p.velocity = p.velocity.lerp(flow, 2.7 * DRIFT_DT)
+            p.velocity.z -= 0.27 * DRIFT_DT
+        },
+    }
+
+    if (p.velocity == flight.V {}) { return true }
+    let next = p.position.add(p.velocity.scale(DRIFT_DT))
+    let hit = course.clearance(p.position, next, 0.0)
+    if hit >= 1.0 { p.position = next; return true }
+    if p.kind != .Leaf { return false }
+    let above = p.position.lerp(next, hit).add(flight.Z.scale(0.005))
+    if p.velocity.z < 0.0 && course.height(above) < 0.015 {
+        p.position = above
+        p.velocity = flight.V {}
+    } else {
+        p.velocity = flight.v(-0.31 * p.velocity.x, -0.31 * p.velocity.y, -0.48)
+    }
+    true
+}
+
+@derive(Copy, Eq)
+priv struct DriftFrame {
+    tick: u32 = 0
+    count: u64 = 0
+    seed: Seed = Seed {}
+    flow: f32 = 0.0
+    traces: [[f32; 4]; 3] = [[0.0; 4]; 3]
+    material: [Particle; 112] = [Particle {}; 112]
+}
+
+priv fn deposit(mut f: DriftFrame, p: Particle) {
+    if f.count == MATERIAL_LIMIT { return }
+    f.material[f.count] = p
+    f.count += 1
+}
+
+priv fn suspend_dust(mut f: DriftFrame, jet: world.Jet, place: world.Place, c: flight.Course) {
+    if jitter(mut f.seed) > 0.14 { return }
+    let offset = random_bearing(mut f.seed).scale(0.36 + jitter(mut f.seed) * 1.83)
+    offset.z = jitter(mut f.seed) * 2.84 - 1.16
+    let point = jet.center.add(offset)
+    if !dust_volume(place, point) || c.clearance(jet.center, point, 0.0) < 1.0 { return }
+    let grain = Particle {
+        kind: .Mote, position: point, velocity: random_bearing(mut f.seed).scale(0.06)
+        color: flight.v(0.985, 0.943, 0.813), radius: 0.00062 + jitter(mut f.seed) * 0.00076
+        phase: jitter(mut f.seed) * std.f32.TAU, life: 2.7
+    }
+    deposit(mut f, grain)
+}
+
+priv fn mark(mut f: DriftFrame, point: flight.V, pressure: f32, scale: f32) {
+    let spot = f.traces[0]
+    let center = flight.v(spot[0], spot[1], spot[2])
+    if spot[3] == 0.0 || center.sub(point).norm2() > 0.041 * scale * scale {
+        f.traces[2] = f.traces[1]
+        f.traces[1] = spot
+        center = point
+        spot[3] = 0.0
+    }
+    let strength = (spot[3] + pressure * (DRIFT_DT * 11.0)).min(1.0)
+    f.traces[0] = extend(center.lerp(point, 0.42), strength)
+}
+
+priv fn cloud_fraction(place: world.Place, finish: flight.Material, p: flight.V) -> f32 {
+    if place == .Koket || place == .Blueprint { return 0.0 }
+    if finish == .Metal { return 0.037 }
+    if place == .Appelbacken && finish == .Soft { return 0.45 - 0.34 * place.biome(p.x, p.y)[3] }
+    if place == .Varvet && dust_volume(place, p.add(flight.Z.scale(0.01))) { return 0.37 }
+    0.12
+}
+
+priv fn grain(mut seed: Seed, place: world.Place, cloud: f32, wet: Option<flight.WaterSample>,
+              position: flight.V, dir: flight.V, jet: world.Jet, scale: f32, power: f32) -> Particle {
+    let speed = (1.71 + jitter(mut seed) * 2.07) * scale * power
+    let lateral = flight.v(jet.up.x, jet.up.y, 0.0)
+    let p = Particle { position, velocity: dir.sub(lateral).scale(speed) }
+    if wet is .Some(wave) {
+        p.velocity = p.velocity.add(wave.velocity)
+        p.velocity.z += (0.31 + 0.62 * jitter(mut seed)) * speed
+        p.kind = .Drop
+        p.color = flight.v(0.72, 0.88, 0.95)
+        p.radius = 0.00074 + 0.00219 * jitter(mut seed)
+        p.life = 0.57
+    } else {
+        p.velocity.z += (0.18 + 0.47 * jitter(mut seed)) * speed
+        p.color = match place {
+            .Appelbacken => flight.v(0.793, 0.613, 0.378),
+            .Varvet => flight.v(0.62, 0.54, 0.45),
+            _ => flight.v(0.81, 0.77, 0.63),
+        }
+        if jitter(mut seed) < cloud {
+            p.kind = .Cloud
+            p.radius = 0.096 + jitter(mut seed) * 0.094
+            p.life = 1.36
+        } else {
+            p.kind = .Mote
+            p.radius = 0.00086 + jitter(mut seed) * 0.0017
+            p.life = 0.95
+        }
+    }
+    p.radius *= scale
+    p.life *= 0.72 + jitter(mut seed) * 0.61
+    p.phase = jitter(mut seed) * std.f32.TAU
+    p
+}
+
+priv fn scatter(mut f: DriftFrame, jet: world.Jet, place: world.Place, c: flight.Course) {
+    for i in 0..3 { f.traces[i][3] = (f.traces[i][3] - DRIFT_DT * 0.49).max(0.0) }
+    if jet.pressure < 0.016 || jet.up.z <= 0.06 { return }
+    let end = jet.center.sub(jet.up.scale(1.04 * jet.scale))
+    let (fraction, finish) = c.acoustic_ray(jet.center, end)
+    if fraction >= 1.0 || finish == .Glass { return }
+    let source = jet.center.lerp(end, fraction)
+    let (_, pressure) = jet.local(source)
+    let power = pressure.sqrt()
+    if power < 0.12 { return }
+
+    let wet: Option<flight.WaterSample> = .None
+    if c.water.width > 0 {
+        let w = c.water.sample(source, f.tick.to_f32() * DRIFT_DT)
+        if w.depth > 0.0 && (w.height - source.z).abs() < 0.005 { wet = .Some(w) }
+    }
+    if wet.is_none() { mark(mut f, source, pressure, jet.scale) }
+    let scale = jet.scale.sqrt()
+    let cloud = cloud_fraction(place, finish, source)
+    f.flow += 108.0 * DRIFT_DT * power * scale
+    while f.flow >= 1.0 && f.count < MATERIAL_LIMIT {
+        f.flow -= 1.0
+        let dir = random_bearing(mut f.seed)
+        let point = source.add(flight.Z.scale(0.029 * jet.scale))
+                          .add(dir.scale(0.056 + jitter(mut f.seed) * 0.117).scale(jet.scale))
+        if c.clearance(jet.center, point, 0.0) < 1.0 { continue }
+        let p = grain(mut f.seed, place, cloud, wet, point, dir, jet, scale, power)
+        deposit(mut f, p)
+    }
+    f.flow -= f.flow.floor()
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn stir(mut f: DriftFrame, jet: world.Jet, place: world.Place, trees: [Bough], course: flight.Course) {
+    let kept = 0u64
+    for i in 0..f.count {
+        let p = f.material[i]
+        if p.step(jet, course) {
+            f.material[kept] = p
+            kept += 1
+        }
+    }
+    f.count = kept
+    if f.tick % 4 == 0 && place != .Koket { windfall(mut f, jet, trees, course) }
+    scatter(mut f, jet, place, course)
+    suspend_dust(mut f, jet, place, course)
+}

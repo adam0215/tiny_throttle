@@ -1,0 +1,151 @@
+namespace world
+
+// Construct a tangent without normalizing a nearly parallel cross product.
+// The pole choice also fixes the deterministic orientation of every spray.
+priv fn tangent_at(n: flight.V) -> flight.V {
+    let sign: f32 = if n.z < 0.0 { -1.0 } else { 1.0 }
+    let a = -1.0 / (sign + n.z)
+    flight.v(n.x * n.y * a, sign + n.y * n.y * a, -n.y)
+}
+
+priv fn shoot_axis(i: u64, count: u64) -> flight.V {
+    let z = (i.to_f32() + 0.5) * 2.0 / count.to_f32() - 1.0
+    let (s, c) = (2.399963 * i.to_f32()).sin_cos()
+    let radius = (1.0 - z * z).sqrt()
+    flight.v(c * radius, s * radius, z)
+}
+
+// The low three bits select a texture. A positive quotient encodes the
+// retirement distance in crown widths for secondary growth.
+priv fn spray_layer(layer: f32, secondary: bool) -> f32 {
+    if secondary { layer + 8.0 * SPRAY_RANGE } else { layer }
+}
+
+priv fn Profiles.leaflet(mut m: Profiles, position: flight.V, normal: flight.V, exposure: f32, uvw: flight.V) -> u16 {
+    m.vertex(ProfileVertex { position, normal: normal.unit(), bevel: [uvw.x, uvw.y, uvw.z, 2.0 + exposure] })
+}
+
+priv fn Profiles.outward(mut m: Profiles, a: u16, b: u16, c: u16) {
+    let p = m.vertices[a.to_u64()].position
+    let q = m.vertices[b.to_u64()].position
+    let r = m.vertices[c.to_u64()].position
+    if q.sub(p).cross(r.sub(p)).dot(p) < 0.0 { m.triangle(a, c, b) }
+    else { m.triangle(a, b, c) }
+}
+
+/// The centerline ends are fixed across all three levels of detail.
+pub fn Profiles.wood(mut m: Profiles, sides: u64, rings: u64) {
+    let previous: u64 = 0
+    for index in 0..=rings {
+        let t = index.to_f32() / rings.to_f32()
+        let bow = 4.0 * t * (1.0 - t)
+        let center = flight.v(0.064 * bow, 0.036 * (t * std.f32.TAU).sin(), t - 0.5)
+        let start = m.vertices.len()
+        let water = 1.0 - t
+        let square = water * water
+        let flare = 0.029 * (square * square * water)
+        // The last vertex duplicates the seam with a complete U wrap.
+        for i in 0..=sides {
+            let u = std.f32.TAU * (i % sides).to_f32() / sides.to_f32() + t * 0.224
+            let axis = flight.v(u.cos(), u.sin(), 0.0)
+            let furrow = (u * 5.0 + t * 2.67).sin()
+            let grain = (u * 3.0 - t * 1.611).sin()
+            let radius = 0.427 - 0.153 * t + flare + 0.021 * furrow + 0.018 * grain
+            let tilt = axis.cross(flight.Z).scale(furrow * 0.135 + grain * 0.061)
+            let normal = axis.add(flight.Z.scale(0.157 + 2.7 * flare)).add(tilt)
+            let shade = 1.032 + furrow * 0.053 + grain * 0.081
+            let uv = flight.v(i.to_f32() / sides.to_f32(), t, 11.0)
+            let _ = m.leaflet(center.add(axis.scale(radius)), normal, shade, uv)
+        }
+        if index == 0 || index == rings {
+            let dir = flight.Z.scale(t * 2.0 - 1.0)
+            let cap = m.leaflet(center, dir, 0.804, flight.v(0.5, t, 11.0))
+            for k in 0..sides {
+                let a = (start + k).to_u16()
+                if index == 0 { m.triangle(cap, a + 1, a) }
+                else { m.triangle(cap, a, a + 1) }
+            }
+        }
+        if index > 0 {
+            for k in 0..sides {
+                let a = (previous + k).to_u16()
+                let b = (start + k).to_u16()
+                m.quad(a, a + 1, b + 1, b)
+            }
+        }
+        previous = start
+    }
+}
+
+pub fn Profiles.leaves(mut m: Profiles, near: bool) {
+    m.sphere(6)
+    for i in 0..m.vertices.len() {
+        let n = m.vertices[i].normal
+        let folds = (n.x * 17.0 + n.y * 23.0 + n.z * 16.0).cos()
+        m.vertices[i].position = n.scale(0.251 + 0.067 * folds)
+        m.vertices[i].bevel[3] = 2.797
+    }
+
+    // Keep the 16 primary sprays in both profiles. Alternating new shoots
+    // between them preserves the same gaps at the silhouette handoff.
+    for i in 0..48 {
+        let secondary = i % 3 != 0
+        if secondary && (!near || i % 2 == 0) { continue }
+        let layer = spray_layer(5.0, secondary)
+        let seed = i.to_f32()
+        let axis = shoot_axis(i, 48)
+        let (s, c) = (seed * 7.526).sin_cos()
+        let tangent = tangent_at(axis)
+        let along = tangent.scale(s).add(axis.cross(tangent).scale(c))
+        let across = axis.cross(along)
+        let lobe = axis.dot(flight.v(5.11, 2.4, -3.87)).cos()
+        let reach = 0.372 + 0.047 * lobe + 0.032 * c
+        let stem = axis.scale(0.194).sub(along.scale(0.117))
+        let drift = along.scale(0.157 + 0.043 * seed.cos())
+        let end = axis.scale(reach).add(drift)
+        let mid = axis.scale(reach - 0.055).add(drift.scale(0.137))
+        let spread = across.scale(if secondary { 0.137 + 0.021 * s } else { 0.219 })
+        let n = axis.sub(along.scale(0.44)).add(flight.Z.scale(0.17))
+        let light = 1.0 + 0.137 * (seed * 32.741).sin()
+        let anchor = m.leaflet(stem, axis, 0.657, flight.v(0.5, 0.0, layer))
+        let left = m.leaflet(mid.sub(spread), n.sub(across.scale(0.57)), light * 0.91, flight.v(0.0, 0.5, layer))
+        let right = m.leaflet(mid.add(spread), n.add(across.scale(0.51)), light, flight.v(1.0, 0.5, layer))
+        let tip = m.leaflet(end, axis.add(along.scale(0.52)), light * 1.122, flight.v(0.5, 1.0, layer))
+        m.outward(anchor, left, tip)
+        m.outward(anchor, tip, right)
+    }
+}
+
+priv fn Profiles.whorl(mut m: Profiles, t: f32, secondary: bool) {
+    let layer = spray_layer(6.0, secondary)
+    let base = -0.417 + t * 0.913
+    let apex = (base + 0.335 - 0.13 * t).min(0.5)
+    let radius = (if secondary { 0.397f32 } else { 0.427f32 }) * (1.0 - t * 0.871)
+    let tip = m.leaflet(flight.Z.scale(apex), flight.Z, 1.05, flight.v(0.5, 0.0, layer))
+    let foot = m.leaflet(flight.Z.scale(base + 0.013), flight.Z.neg(), 0.49, flight.v(0.5, 0.0, layer))
+    let skirt = [0u16; 6]
+    for i in 0..6 {
+        let yaw = t * 9.378 + std.f32.TAU * i.to_f32() / 6.0
+        let axis = flight.v(yaw.cos(), yaw.sin(), 0.0)
+        let wave = (yaw * 21.174).sin()
+        let span = radius * (0.953 + 0.184 * wave)
+        let height = base + (-0.027 + wave * 0.052) * (1.0 - t)
+        let p = axis.scale(span).add(flight.Z.scale(height))
+        let n = axis.add(flight.Z.scale(0.313 + 0.355 * wave))
+        skirt[i] = m.leaflet(p, n, 1.07 + wave * 0.12, flight.v((i % 2).to_f32(), 1.0, layer))
+    }
+    for i in 0..6 {
+        let a = skirt[i]
+        let b = skirt[(i + 1) % 6]
+        m.triangle(tip, a, b)
+        m.triangle(foot, b, a)
+    }
+}
+
+pub fn Profiles.needles(mut m: Profiles, near: bool) {
+    for tier in 0..6 {
+        let t = tier.to_f32() / 6.0
+        m.whorl(t, false)
+        if near && (tier == 1 || tier == 3) { m.whorl(t + 0.091, true) }
+    }
+}

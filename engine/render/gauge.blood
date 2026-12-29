@@ -1,0 +1,78 @@
+namespace render
+
+// MTLPixelFormatR32Float keeps the sign and precision of every component.
+// The extra fragment is compiled only for the offscreen alignment check.
+priv const GAUGE_FORMAT: u64 = 55
+
+priv fn gauge_source() -> std.bytes.Bytes needs { std.sys.Fs } fails { metal.Error } {
+    let source = flight_source(.None)?
+    shader_file(mut source, "flight/gauge")?
+    move source
+}
+
+priv fn gauge_pipeline(mut r: metal.Resources, ctx: metal.Context) -> metal.Id
+    needs { std.sys.Fs, metal.Compiler } fails { metal.Error } {
+    let source = gauge_source()?
+    let shader = source.to_str() catch { _ => fail metal.Error { message: "Invalid gauge shader" } }
+    let lib = r.compile(ctx, shader)?
+    r.pipeline(ctx, lib, "tt_reduce", "tt_gauge", metal.Target { format: GAUGE_FORMAT })?
+}
+
+priv fn traffic_stripe(place: world.Place) -> Vec<u8> {
+    let traffic = place == .Varvet || place == .Appelbacken
+    let feet = Vec.filled<u8>(if traffic { PAGE * 2 } else { PAGE }, 0)
+    if traffic {
+        // A one-row stripe reveals a stale atlas scale or an overwrite.
+        let first = (world.SHORE + world.SHORE / 2) * STRIDE
+        for i in first..(first + STRIDE) { feet[i] = 255 }
+    }
+    move feet
+}
+
+/// Use the same seabed, atlas upload, wake patches and flight uniforms as
+/// the main pass. This isolated encoder needs no horizon or lighting bake.
+pub fn gauge(mut r: metal.Resources, ctx: metal.Context, cmd: metal.Id, site: world.Site, mut wake: world.Wake) -> metal.Id
+    needs { std.sys.Fs, metal.Compiler, metal.Metal } fails { metal.Error } {
+    let pipeline = gauge_pipeline(mut r, ctx)?
+    let width = world.GAUGE_WIDTH
+    let height = world.GAUGE_HEIGHT
+    let target = r.texture(ctx, metal.Texture { width, height, format: GAUGE_FORMAT, usage: 4 })?
+    let p = site.place
+    let bed = seabed(mut r, ctx, site, world.water_sheet(), traffic_stripe(p))?
+    let lens = world.Lens.look(flight.Y, flight.X, flight.Z, 1.0, width.to_f32() / height.to_f32())
+    let u = Uniforms {}
+    site.with_course { c =>
+        let view = View { lens }
+        u = Uniforms.view(p, view, Options.at(p), c, [[0.0; 4]; 4], 0.0, width, height)
+        if p == .Skaret {
+            // Drive the real 60 Hz tank for 6.2 seconds at five uploads
+            // per second. Only the last revision is sampled by this pass.
+            wake.set_paddles(.Some([-52.0, -23.5625]))
+            for frame in 0..32 {
+                let t = (frame * 12).to_f32() * world.FLUID_DT
+                let field = wake.update(world.Rotors { seconds: t }, c)
+                row(mut u.values, 84, field)
+            }
+        }
+    }
+    if wake.changed { stream_wake(cmd, bed, r.buffer(ctx, WAKE_BYTES + FILM_BYTES)?, wake) }
+    let pass = metal.Pass { color: .Some(target) }
+    let e = pass.begin(cmd)
+    metal.Metal.set_pipeline(e.id, pipeline)
+    metal.uniforms(e.id, u.values)
+    metal.Metal.fragment_texture(e.id, bed, 7)
+    metal.Metal.draw(e.id, 3, 0, 3)
+    e.end()
+    target
+}
+
+test "gauge reserves traffic space only where the client has a traffic page" {
+    for p in [world.Place.Varvet, .Appelbacken, .Skaret] {
+        let pages = traffic_stripe(p)
+        if p == .Skaret { assert pages.len() == PAGE; continue }
+        assert pages.len() == 2 * PAGE
+        let first = PAGE + PAGE / 2
+        assert pages[first - 1] == 0 && pages[first + STRIDE] == 0
+        for byte in pages[first..(first + STRIDE)] { assert byte == 255 }
+    }
+}

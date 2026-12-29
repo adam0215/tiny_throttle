@@ -1,0 +1,30 @@
+namespace tiny_throttle
+
+pub fn Session.view(mut s: Session, aspect: f32, c: flight.Course, dt: f32) -> render.View {
+    let pose = s.previous.blend(Pose.of(s.quad), s.clock.alpha())
+    let camera = s.settings.profile().camera
+    let preview = s.menu is .Some(m) && m.page == .Weather
+    let drone = s.quad.drone
+    if !s.started && !preview {
+        let scale = drone.profile().reach() / flight.Drone.Freestyle.profile().reach()
+        let center = flight.v(0.0, -0.14, 1.369)
+        let eye = flight.v(-0.74, 0.0, 1.4).add(flight.Drone.Freestyle.profile().camera)
+        let overview = Pose { position: center.add(eye.sub(center).scale(scale)).sub(drone.profile().camera) }
+        let lens = s.rig.view(Camera { tilt: 0.0, fov: 51.0 }, drone, overview, c, aspect, 0.0)
+        let rotation = flight.Q.axis(flight.Z, 2.42).mul(flight.Q.axis(flight.Y, 0.65)).mul(flight.Q.axis(flight.X, 0.04))
+        return render.View { lens, drone, body: center, orientation: rotation, aircraft: true, showcase: true }
+    }
+    let time = (s.quad.elapsed() - (1.0 - s.clock.alpha()) * flight.DT).max(0.0)
+    let delta = if s.menu.is_some() { 0.0f32 } else { dt }
+    let lens = s.rig.view(camera, drone, pose, c.at(time), aspect, delta)
+    let wind = s.settings.outside_wind()
+    let view = render.View {
+        lens, drone, body: pose.position, orientation: pose.rotation, seconds: time
+        aircraft: true, fpv: !camera.chase, rpm: s.quad.rpm(), phase: s.phase
+        airflow: s.quad.wind.velocity.array(), wind: [wind.x, wind.y], splash: s.splash
+    }
+    if s.airflow().is_some() {
+        let _ = s.acoustics.listen(view, c, s.settings.place, s.settings.motors > 0.0, s.settings.ambience, s.water_impact)
+    }
+    view
+}

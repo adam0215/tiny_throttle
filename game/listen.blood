@@ -1,0 +1,236 @@
+namespace tiny_throttle
+
+priv fn quiet(mut updates: Vec<sound.Mix>, count: u64) {
+    for _ in 0..count { updates.push(sound.Mix {}) }
+}
+
+priv fn whoop_take(mut updates: Vec<sound.Mix>) -> f32 needs { std.sys.Fs } fails { workers.Invalid } {
+    let site = world.Place.Koket.scene()?.site()?
+    let settings = lap_settings(.Koket)
+    let s = Session.new(settings)
+    let peak: f32 = 0.0
+    site.with_course() { course =>
+        for frame in 0..350 {
+            let b = Buttons {}
+            if frame == 0 { b.pressed = A }
+            else if frame >= 105 && frame < 110 { b.input.throttle = 1.0 }
+            else if frame >= 36 && frame < 292 {
+                let target: f32 = if frame < 105 { 0.52 } else if frame < 210 { 1.65 } else { 0.10 }
+                let error = target - s.quad.body.position.z
+                let climb = s.quad.body.velocity.z
+                b.input.throttle = (settings.profile().throttle_mid + 0.24 * error - 0.137 * climb).clamp(0.0, 0.8)
+            }
+            let _ = s.update(STEP, b, .None, course)
+            if s.quad.crashed { fail workers.Invalid { message: "Whoop interrupted at frame $frame" } }
+            for rpm in s.quad.rpm() { peak = peak.max(rpm) }
+            let _ = s.view(16.0 / 9.0, course, DELTA)
+            updates.push(s.audio_mix())
+        }
+    }?
+    quiet(mut updates, 5)
+    peak
+}
+
+priv fn approach(height: f32, velocity: flight.V, c: flight.Course) -> Session {
+    let s = Session.new(Settings.defaults())
+    let _ = s.update(STEP, Buttons { pressed: A }, .None, c)
+    s.quad = flight.Quad.from_body(.Freestyle, flight.Body { position: flight.v(0.0, 0.0, height), velocity })
+    move s
+}
+
+priv fn airflow_take(mut updates: Vec<sound.Mix>) -> [[f32; 2]; 3] fails { workers.Invalid } {
+    let peaks: [[f32; 2]; 3] = [[0.0; 2]; 3]
+    let velocity = [flight.Z, flight.v(0.0, 0.0, -8.0), flight.v(14.0, 0.0, -24.0)]
+    let hover = flight.Drone.Freestyle.tune().throttle_mid
+    let throttle: [f32; 3] = [0.62, hover, 0.92]
+    let course = flight.Course {}
+    for i in 0..3 {
+        let s = approach(120.0, velocity[i], course)
+        for frame in 0..133 {
+            let b = Buttons {}
+            if frame > 0 { b.input.throttle = if frame < 60 { throttle[i] } else { hover } }
+            let _ = s.update(STEP, b, .None, course)
+            let .Some(flow) = s.airflow() else { fail workers.Invalid { message: "Flight paused" } }
+            for j in 0..2 { peaks[i][j] = peaks[i][j].max(flow[j]) }
+            updates.push(s.audio_mix())
+        }
+        quiet(mut updates, 14)
+    }
+    peaks
+}
+
+priv fn contact_take(mut updates: Vec<sound.Mix>) fails { workers.Invalid } {
+    let materials: [flight.Material; 3] = [.Hard, .Wood, .Metal]
+    for finish in materials {
+        let .Some(floor) = flight.Fixture.new(flight.Z, flight.v(80.0, 20.0, 2.0), flight.Q {}, false) else {
+            fail workers.Invalid { message: "Invalid floor" }
+        }
+        let parts = [flight.Fixture { material: finish, ..floor }]
+        let course = flight.Course { parts }
+        let heights: [f32; 2] = [2.13, 3.65]
+        let speeds = [flight.v(6.0, 0.0, -0.65), flight.v(0.0, 0.0, -8.0)]
+        for i in 0..2 {
+            let s = approach(heights[i], speeds[i], course)
+            for _ in 0..79 {
+                let _ = s.update(STEP, Buttons {}, .None, course)
+                updates.push(s.audio_mix())
+            }
+            quiet(mut updates, 9)
+        }
+    }
+}
+
+priv fn doorway_take(mut updates: Vec<sound.Mix>) needs { std.sys.Fs } fails { workers.Invalid } {
+    let site = world.Place.Varvet.scene()?.site()?
+    let listener = Acoustics {}
+    site.with_course() { c =>
+        for i in 0..420 {
+            let t = i.to_f32() * DELTA
+            let eye = flight.v(-10.0 - t * 10.0, 20.0, 11.0)
+            let view = render.View { lens: world.Lens.look(eye, flight.X.neg(), flight.Z, 1.0, 16.0 / 9.0), body: eye, seconds: t }
+            let field = listener.listen(view, c, .Varvet, true, 0.0, 0.0)
+            let phase = i % 210
+            let load: f32 = if (phase >= 29 && phase <= 51) || (phase >= 103 && phase <= 128) { 0.63 }
+                else if phase >= 175 && phase <= 201 { 0.91 } else { 0.08 }
+            let rpm: [f32; 4] = [1.0, 1.014, 0.98, 1.034]
+            for j in 0..4 { rpm[j] *= 2800.0 + load * 14500.0 }
+            let m = sound.Mix.new(rpm, 0.38, 0.0, false, [0.0; 2])
+            m.dynamics(10.0, [load; 4])
+            m.listen(field)
+            updates.push(m)
+        }
+    }
+}
+
+// The static microphone follows the horizontal and depth rows of
+// the projected view. Normalize after projection as on the flight camera.
+priv fn microphone(shot: world.Shot) -> render.View {
+    let lens = shot.lens(16.0 / 9.0)
+    let (sin, cos) = (shot.fov * 0.5).sin_cos()
+    lens.right = lens.right.scale((cos / sin) / lens.aspect).unit()
+    lens.forward = lens.forward.unit()
+    render.View { lens }
+}
+
+priv fn location_take(mut updates: Vec<sound.Mix>, place: world.Place, name: str)
+    needs { mac.Angles, std.sys.Fs } fails { workers.Invalid } {
+    let site = place.scene()?.site()?
+    let s = Session.new(lap_settings(place))
+    if name == "" {
+        site.with_course() { course =>
+            for frame in 0..(WARMUP + SAMPLES) {
+                rehearsal_step(mut s, frame, course)?
+                let _ = s.view(16.0 / 9.0, course, DELTA)
+                updates.push(s.audio_mix())
+            }
+        }?
+    } else {
+        let shots = place.gallery()
+        let listener = Acoustics {}
+        for shot in shots {
+            if shot.name != name { continue }
+            let v = microphone(shot)
+            site.with_course() { course =>
+                let splash = world.Splash.rehearsal(shot, course)
+                for frame in 0..(WARMUP + SAMPLES) {
+                    let before = v.seconds
+                    v.seconds = frame.to_f32() * DELTA
+                    v.body = flight.V {}
+                    let impact: f32 = 0.0
+                    if splash is .Some(event) && event.strike(before, v.seconds) {
+                        v.body = event.origin
+                        impact = event.speed
+                    }
+                    let field = listener.listen(v, course, place, false, s.settings.ambience, impact)
+                    let m = sound.Mix {}
+                    m.listen(field)
+                    updates.push(m)
+                }
+            }
+            break
+        }
+        if updates.is_empty() { fail workers.Invalid { message: "Unknown view $name in ${place.name()}" } }
+    }
+    quiet(mut updates, 5)
+}
+
+priv fn rotor_mix(line: str) -> sound.Mix fails { workers.Invalid } {
+    let fields = std.text.split_whitespace(line)
+    if fields.len() != 4 { fail workers.Invalid { message: "Expected four rotor speeds" } }
+    let rpm: [f32; 4] = [0.0; 4]
+    let load: [f32; 4] = [0.0; 4]
+    for i in 0..4 {
+        let v = std.num.parse_f32(fields[i]) catch { _ => fail workers.Invalid { message: "Invalid rotor speed" } }
+        if !(v >= 0.0 && v <= 120000.0) { fail workers.Invalid { message: "Invalid rotor speed" } }
+        rpm[i] = v
+        let ratio = (v / 25000.0).min(1.0)
+        load[i] = ratio * ratio
+    }
+    if rpm == [0.0; 4] { return sound.Mix {} }
+    let m = sound.Mix.new(rpm, 0.38, 0.0, false, [0.0; 2])
+    m.dynamics(0.0, load)
+    m
+}
+
+priv fn rotor_row(mut reader: TrailerInput) -> Option<sound.Mix>
+    needs { std.sys.Stdio } fails { workers.Invalid } {
+    if trailer_row(mut reader)? is .Some(row) { return .Some(rotor_mix(row)?) }
+    .None
+}
+
+priv fn air_levels(levels: [f32; 2]) -> str {
+    "[${std.text.fmt_f32_fixed(levels[0], 3)}, ${std.text.fmt_f32_fixed(levels[1], 3)}]"
+}
+
+priv fn mix_summary(report: sound.Report, extra: Option<str>) -> str {
+    let peak = std.text.fmt_f32_fixed(report.peak, 5)
+    if extra is .Some(suffix) { return "peak $peak$suffix" }
+    let left = std.text.fmt_f32_fixed(report.rms[0], 5)
+    let right = std.text.fmt_f32_fixed(report.rms[1], 5)
+    "${report.frames} samples · peak $peak · RMS $left L $right R"
+}
+
+pub fn listen(args: [str]) needs { mac.Angles, workers.AudioMath, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { workers.Invalid } {
+    let place = location()?
+    if args.len() > 2 { fail workers.Invalid { message: "Use --listen [SHOT|whoop|airflow|doorway|contacts|trailer]" } }
+    let name = if args.len() == 2 { args[1].clone() } else { "" }
+    if name == "trailer" {
+        std.sys.Fs.make_dir_all("target/trailer") catch { _ => fail workers.Invalid { message: "Cannot create trailer folder" } }
+        let reader = TrailerInput {}
+        let _ = sound.write_stream("target/trailer/fpv.wav", 10000000) { try rotor_row(mut reader) }?
+        return
+    }
+    let updates = Vec.with_capacity<sound.Mix>(WARMUP + SAMPLES + 5)
+    let path = "target/$name.wav"
+    let extra: Option<str> = match name {
+        "whoop" => .Some(" · ${whoop_take(mut updates)?.round().to_u32()} rpm"),
+        "doorway" => { doorway_take(mut updates)?; .Some("") }
+        "contacts" => { contact_take(mut updates)?; .Some("") }
+        "airflow" => {
+            let peaks = airflow_take(mut updates)?
+            let climb = air_levels(peaks[0])
+            let wake = air_levels(peaks[1])
+            let brake = air_levels(peaks[2])
+            .Some(" · [wash, brake] [$climb, $wake, $brake]")
+        }
+        _ => {
+            location_take(mut updates, place, name)?
+            let take = if name == "" { "flight" } else { name.clone() }
+            path = "target/${place.slug()}-$take.wav"
+            .None
+        }
+    }
+    let report = sound.write_audio(path, updates, STEP)?
+    std.sys.Stdio.write_out("$path · 48 kHz stereo · ${mix_summary(report, extra)}\n") catch {
+        _ => fail workers.Invalid { message: "Cannot write audio report to stdout" }
+    }
+}
+
+test "trailer audio accepts only four bounded shaft speeds on each row" {
+    assert rotor_mix("0  0 0  0")?.silent()
+    assert rotor_mix("1200 2400 600 120000")?.shaft[3] == 2000.0
+    for line in ["", "0 0", "0 1 2 3 4", "0 0 1 NaN", "0 0 0 120001", "0 0 0 -1"] {
+        let result = try rotor_mix(line)
+        assert result is .Err(_)
+    }
+}

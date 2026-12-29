@@ -1,0 +1,20 @@
+namespace workers
+
+@derive(Copy, Eq, Show)
+pub enum Microphone { Muted, Opening, Live, Unavailable }
+
+@derive(Copy, Eq, Show)
+pub enum Status { Off, Active(Microphone), Saving, Saved, Failed }
+
+pub fn Status.label(s: Status) -> str {
+    match s {
+        .Off => "Off", .Active(_) => "On", .Saving => "Saving", .Saved => "Saved", .Failed => "Save failed",
+    }
+}
+
+pub fn Status.mic(s: Status) -> str {
+    match s {
+        .Active(.Muted) => "Muted", .Active(.Opening) => "Opening",
+        .Active(.Live) => "Live", .Active(.Unavailable) => "Unavailable", _ => "Off",
+    }
+}

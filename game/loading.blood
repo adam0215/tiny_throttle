@@ -1,0 +1,111 @@
+namespace tiny_throttle
+
+priv fn loading_frame(window: mac.Window, ctx: metal.Context, mut hud: Hud, mut frames: metal.Presentations,
+                      s: Session, elapsed: f32)
+    needs { mac.SDL, metal.Metal } fails { metal.Error } {
+    let (w, h) = window.dimensions(true)
+    if w == 0 || h == 0 { return }
+    let .Some(slot) = frames.available()? else { return }
+    window.resize(w, h)
+    let .Some(drawable) = metal.Metal.drawable(window.layer) else { return }
+    let cmd = metal.Metal.command(ctx.queue)
+    hud.loading(cmd, metal.Metal.drawable_texture(drawable), slot, w, h, elapsed, s.settings.place, s.recording)?
+    frames.send(cmd, drawable)
+}
+
+pub fn Hud.loading(mut hud: Hud, cmd: metal.Id, target: metal.Id, slot: u64,
+                    width: u64, height: u64, elapsed: f32, place: world.Place, recording: workers.Status)
+    needs { metal.Metal } fails { metal.Error } {
+    hud.labels = Labels {}
+    hud.layer.batch.start(width, height)
+    hud.layer.batch.loading(hud.layer.atlas, place.name(), elapsed)
+    record_indicator(mut hud.layer.batch, hud.layer.atlas, recording)
+    hud.layer.submit(slot, cmd, target, true)?
+}
+
+@derive(Copy, Eq)
+pub enum Visit { Startup, Switch }
+
+priv fn prepare_visit(place: world.Place, options: render.Options, visit: Visit, cache: workers.Cache) -> (render.Prepared, Option<render.Furnishings>)
+    needs { std.sys.Fs, std.tasks.Tasks } fails { workers.Invalid } {
+    let site = render.prepare_cached(place.scene()?, options, false, cache)?
+    let workshop: Option<render.Furnishings> = if visit == .Startup { .Some(render.Furnishings.load()?) } else { .None }
+    (move site, move workshop)
+}
+
+// A worker can compile immutable pipelines while geometry and lighting are
+// being prepared. Only the host acquires drawables or submits GPU commands.
+priv fn compile_visit(ctx: metal.Context, fleet: render.Fleet, place: world.Place, options: render.Options,
+                      format: u64) -> (metal.Resources, Result<Renderer, metal.Error>) needs { metal.Compiler, std.sys.Fs } {
+    let pool = metal.Compiler.push()
+    defer metal.Compiler.pop(pool)
+    let resources = metal.Resources.new()
+    let program = try Renderer.with_fleet(mut resources, ctx, format, .Some((place, options)), fleet)
+    (move resources, move program)
+}
+
+/// Loading never advances the session or holds a drawable across a wait.
+pub fn arrive(window: mac.Window, ctx: metal.Context, fleet: render.Fleet, mut hud: Hud, mut state: Events, mut s: Session,
+              mut resources: metal.Resources, mut frames: metal.Presentations,
+              wire: Wire, rec: Recorder, scripted: bool, visit: Visit)
+    -> Option<(Scene, Renderer, Option<render.Furnishings>)>
+    needs { metal.Compiler, mac.SDL, metal.Metal, std.sys.Fs, std.sys.Env, std.sys.Clock, std.tasks.Tasks } fails { metal.Error, workers.Invalid } {
+    let place = s.settings.place
+    let options = render.Options { time: .Some(world.AFTERNOON), ..runtime_options(place)? }
+    let cache = game_cache(options.cache, mac.resources() != "")
+    let compiled = std.sync.Atomic.new(false)
+    let done = std.sync.Atomic.new(false)
+    let entering = mac.SDL.ticks()
+    let last = entering
+    let quit = false
+    let issue: Option<metal.Error> = .None
+    resources.clear()
+    // A held menu gesture must not become a flight control on arrival.
+    state.loading = true
+    defer { state.loading = false; state.reset_controls() }
+    scope {
+        let shaders = fork {
+            let item = compile_visit(ctx, fleet, place, options, metal.DISPLAY_BGRA)
+            compiled.store(true, .Release)
+            move item
+        }
+        let job = fork {
+            let item = try prepare_visit(place, options, visit, cache)
+            done.store(true, .Release)
+            move item
+        }
+        while !done.load(.Acquire) || !compiled.load(.Acquire) {
+            let pool = metal.Metal.push()
+            defer metal.Metal.pop(pool)
+            if !state.poll(window, mut s, wire, scripted) {
+                rec.stop()
+                quit = true
+                break
+            }
+            if state.toggle_mic { rec.microphone() }
+            let _ = rec.update(mut s)
+            let (buttons, _) = state.sample(mut s, wire, 0.0, scripted)
+            if buttons.pressed & MENU != 0 { s.pause(.None) }
+            let now = mac.SDL.ticks()
+            if state.focused && now - last >= 33333333 {
+                last = now
+                let time = (now - entering).to_f32() * 1.0e-9
+                loading_frame(window, ctx, mut hud, mut frames, s, time) catch { e => {
+                    rec.stop()
+                    issue = .Some(move e)
+                    break
+                } }
+            }
+            mac.SDL.delay(4)
+        }
+        let result = std.tasks.Task.join_ok(move job)
+        let (objects, program) = std.tasks.Task.join_ok(move shaders)
+        resources = move objects
+        if quit { return .None }
+        if move issue is .Some(e) { fail e }
+        let renderer = program?
+        let (data, workshop) = result?
+        state.dirty = true
+        return .Some((Scene.upload(mut resources, ctx, move data, options)?, renderer, move workshop))
+    }
+}

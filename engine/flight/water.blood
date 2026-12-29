@@ -1,0 +1,404 @@
+namespace flight
+
+/// Water, contact and sound all read the same spectrum, gradients and velocities.
+@derive(Copy)
+pub struct Band {
+    pub x: f32, pub y: f32
+    pub k: f32, pub mm: f32, pub delay: f32
+    pub echo: bool = false
+}
+
+pub const WAVES: [Band; 9] = [
+    Band { x: 0.8, y: 0.6, k: 1.31, mm: 21.0, delay: 0.0 },
+    Band { x: 0.986, y: 0.166, k: 1.651, mm: 15.0, delay: 0.66 },
+    Band { x: -0.385, y: 0.923, k: 2.93, mm: 9.0, delay: 3.1 },
+    Band { x: 0.328, y: 0.945, k: 2.473, mm: 6.0, delay: 2.61 },
+    Band { x: 0.736, y: -0.677, k: 4.117, mm: 5.0, delay: 1.27 },
+    Band { x: -0.8, y: -0.6, k: 1.31, mm: 21.0, delay: 0.0, echo: true },
+    Band { x: 0.740, y: 0.673, k: 6.42, mm: 10.5, delay: 0.34 },
+    Band { x: 0.964, y: -0.266, k: 9.37, mm: 6.1, delay: 1.52 },
+    Band { x: 0.270, y: 0.963, k: 12.60, mm: 3.9, delay: 1.70 },
+]
+
+// Sum the long and short trains separately in f32. Rounding 97.5 mm
+// in one step clips the upper edge used by sweep and culling tests.
+pub const MAX_SWELL: f32 = 0.09750001
+pub const MAX_RETURN: f32 = 0.046
+pub const MAX_RISE: f32 = MAX_SWELL + MAX_RETURN
+pub const RESPONSE_UNIT: f32 = 0.000125
+pub const WARP_X: V = V { x: 0.078, y: -0.165 }
+pub const WARP_Y: V = V { x: 0.181, y: 0.07 }
+pub const REFRACTION: [f32; 2] = [2.15, 1.58]
+pub const RIPPLE_LIMIT: f32 = 0.0625
+pub const RIPPLE_PERIOD: f32 = 1.0 / 60.0
+
+@derive(Copy)
+pub struct WaterCell {
+    pub depth: f32 = 0.0
+    pub amplitude: f32 = 0.0
+    pub current: [f32; 2] = [0.0; 2]
+    pub phase: f32 = 0.0
+    pub reflected: f32 = 0.0
+    pub shore: f32 = 0.0
+}
+
+@derive(Copy)
+pub struct WaterSample {
+    pub height: f32 = 0.0
+    pub slope: V = V {}
+    pub velocity: V = V {}
+    pub current: V = V {}
+    pub rise: f32 = 0.0
+    pub depth: f32 = 0.0
+    pub amplitude: f32 = 0.0
+    pub shore: f32 = 0.0
+    pub breaking: f32 = 0.0
+}
+
+pub fn WaterSample.normal(s: WaterSample) -> V { v(-s.slope.x, -s.slope.y, 1.0).unit() }
+
+@derive(Copy)
+pub struct Ripple {
+    pub height: f32 = 0.0
+    pub rise: f32 = 0.0
+    pub vx: f32 = 0.0
+    pub vy: f32 = 0.0
+}
+
+@derive(Copy)
+pub struct Patch {
+    pub width: u64 = 0
+    pub origin: V = V {}
+    pub pitch: f32 = 1.0
+}
+
+@derive(Copy)
+pub struct Water {
+    pub rows: [WaterCell] = []
+    pub width: u64 = 0
+    pub pitch: f32 = 1.0
+    pub level: f32 = 0.0
+    pub chop: bool = false
+    pub echoes: Patch = Patch {}
+    pub response: [[u8; 4]] = []
+    pub wake: Patch = Patch {}
+    pub ripples: [Ripple] = []
+    pub wake_time: f32 = 0.0
+}
+
+/// Check borrowed geometry at the course boundary before querying any
+/// cells. Harbour responses may be rectangular, while wakes are square.
+pub fn Water.valid(w: Water) -> bool {
+    if w.width < 2 || w.width.saturating_mul(w.width) != w.rows.len() { return false }
+    if !w.pitch.is_finite() || w.pitch <= 0.0 || !w.level.is_finite() { return false }
+    let echo = w.echoes
+    if echo.width > 0 || !w.response.is_empty() {
+        let n = w.response.len()
+        if echo.width < 2 || n % echo.width != 0 || n / echo.width < 2 { return false }
+        if !echo.origin.finite() || !echo.pitch.is_finite() || echo.pitch <= 0.0 { return false }
+    }
+    let wake = w.wake
+    if wake.width > 0 || !w.ripples.is_empty() {
+        if wake.width < 2 || wake.width.saturating_mul(wake.width) != w.ripples.len() { return false }
+        if !wake.origin.finite() || !w.wake_time.is_finite() { return false }
+        if !(wake.pitch >= 0.001 && wake.pitch <= 10.0) { return false }
+    }
+    true
+}
+
+pub fn Water.crest(w: Water) -> f32 {
+    w.level + MAX_RISE + if w.wake.width == 0 { 0.0 } else { RIPPLE_LIMIT }
+}
+
+pub fn Water.intervals(w: Water, delta: V) -> u64 {
+    let pitch: f32 = if w.wake.width == 0 { 0.125 } else { (w.wake.pitch * 0.5).min(0.125) }
+    let distance = (delta.x * delta.x + delta.y * delta.y).sqrt()
+    (distance / pitch).ceil().clamp(1.0, 512.0).to_u64()
+}
+
+priv fn filter(at: Pixel, cells: [WaterCell; 4], pitch: f32, read: WaterCell -> f32) -> (f32, V) {
+    let a = read(cells[0])
+    let b = read(cells[1])
+    let c = read(cells[2])
+    let d = read(cells[3])
+    let mixed = d - c - b + a
+    let inverse: f32 = 1.0 / pitch
+    let x = if at.inside_x { inverse * (b - a + at.v * mixed) } else { 0.0 }
+    let y = if at.inside_y { inverse * (c - a + at.u * mixed) } else { 0.0 }
+    (a + at.u * (b - a) + at.v * (c - a + at.u * mixed), v(x, y, 0.0))
+}
+
+priv fn local_patch(patch: Patch, p: V, n: u64) -> Option<Pixel> {
+    let w = patch.width
+    if w < 2 || n / w < 2 { return .None }
+    let uv = p.sub(patch.origin).div(patch.pitch)
+    if uv.x < 0.0 || uv.y < 0.0 || uv.x >= (w - 1).to_f32() || uv.y >= (n / w - 1).to_f32() {
+        return .None
+    }
+    .Some(Pixel {
+        index: uv.x.to_u64() + uv.y.to_u64() * w
+        u: uv.x.fract(), v: uv.y.fract(), inside_x: true, inside_y: true
+    })
+}
+
+priv fn corners(p: Pixel, width: u64) -> [u64; 4] {
+    [p.index, p.index + 1, p.index + width, p.index + width + 1]
+}
+
+@inline
+priv fn ripple(w: Water, p: V, seconds: f32) -> WaterSample {
+    let dt = seconds - w.wake_time
+    if dt < -0.003 || dt > RIPPLE_PERIOD + 0.003 { return WaterSample {} }
+    let .Some(at) = local_patch(w.wake, p, w.ripples.len()) else { return WaterSample {} }
+    let ids = corners(at, w.wake.width)
+    let nodes: [simd<f32, 4>; 4] = [all(0.0); 4]
+    for i in 0..4 {
+        let r = w.ripples[ids[i]]
+        let raw = r.height + dt * r.rise
+        let h = raw.clamp(-RIPPLE_LIMIT, RIPPLE_LIMIT)
+        nodes[i] = rotors([h, if h == raw { r.rise } else { 0.0 }, r.vx, r.vy])
+    }
+    let mixed = nodes[3] - nodes[2] - nodes[1] + nodes[0]
+    let x = nodes[1] - nodes[0]
+    let y = nodes[2] - nodes[0]
+    let value = lanes(nodes[0] + all(at.u) * x + all(at.v) * (y + all(at.u) * mixed))
+    WaterSample {
+        height: value[0], rise: value[1], velocity: v(value[2], value[3], 0.0)
+        slope: v(lanes(x)[0] + at.v * lanes(mixed)[0], lanes(y)[0] + at.u * lanes(mixed)[0], 0.0).div(w.wake.pitch)
+    }
+}
+
+@inline
+priv fn scatter(w: Water, p: V, seconds: f32) -> WaterSample {
+    let .Some(at) = local_patch(w.echoes, p, w.response.len()) else { return WaterSample {} }
+    let ids = corners(at, w.echoes.width)
+    let nodes: [simd<f32, 4>; 4] = [all(0.0); 4]
+    for i in 0..4 {
+        let c = w.response[ids[i]]
+        nodes[i] = (rotors([c[0].to_f32(), c[1].to_f32(), c[2].to_f32(), c[3].to_f32()]) - all(128.0)) * all(RESPONSE_UNIT)
+    }
+    let mixed = nodes[3] - nodes[2] - nodes[1] + nodes[0]
+    let x = nodes[1] - nodes[0]
+    let y = nodes[2] - nodes[0]
+    let value = nodes[0] + all(at.u) * x + all(at.v) * (y + all(at.u) * mixed)
+    let dx = x + all(at.v) * mixed
+    let dy = y + all(at.u) * mixed
+    let a = WAVES[0].k
+    let b = WAVES[2].k
+    let low = (a * 9.81).sqrt()
+    let high = (b * 9.81).sqrt()
+    let (sl, cl) = (low * seconds).sin_cos()
+    let (sh, ch) = (high * seconds).sin_cos()
+    let phase = rotors([cl, sl, ch, sh])
+    let rate = rotors([-low * sl, low * cl, -high * sh, high * ch])
+    let orbital = rate / rotors([a, a, b, b])
+    WaterSample {
+        height: sum(phase * value), rise: sum(rate * value)
+        slope: v(sum(phase * dx), sum(phase * dy), 0.0).div(w.echoes.pitch)
+        velocity: v(sum(orbital * dx), sum(orbital * dy), 0.0).div(w.echoes.pitch)
+    }
+}
+
+@derive(Copy, Eq)
+priv enum Probe { Height, Incident, Full }
+
+@derive(Copy)
+pub struct Incident {
+    pub height: f32, pub slope: V
+    pub rise: f32, pub depth: f32
+}
+
+/// A fixed gauge often sees the same launch on successive frames. Keep
+/// only the travelling waves here. The shore, tide, current, scattering
+/// and live ripple field are applied afresh, even at the same instant.
+@derive(Copy)
+pub struct WaveGauge {
+    key: Option<WaveInput> = .None
+    height: f32 = 0.0
+    slope: V = V {}
+    rise: f32 = 0.0
+    drift: V = V {}
+}
+
+// Compare every input to the band sum by its exact bits. The sampled
+// coefficients and their gradients can change independently.
+@derive(Copy, Eq)
+priv struct WaveInput {
+    position: [u32; 3]
+    seconds: u32
+    phase: u32
+    shift: [u32; 3]
+    echo: u32
+    gradient: [u32; 3]
+    chop: bool
+    probe: Probe
+}
+
+priv fn wave_point(p: V) -> [u32; 3] { [p.x.to_bits(), p.y.to_bits(), p.z.to_bits()] }
+
+pub fn Water.sample(w: Water, p: V, seconds: f32) -> WaterSample {
+    let scratch = WaveGauge {}
+    surface(w, p, seconds, .Full, false, mut scratch)
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+pub fn WaveGauge.sample(mut g: WaveGauge, w: Water, p: V, seconds: f32) -> WaterSample {
+    surface(w, p, seconds, .Full, true, mut g)
+}
+
+priv fn incident_from(wave: WaterSample) -> Incident {
+    Incident { height: wave.height, slope: wave.slope, rise: wave.rise, depth: wave.depth }
+}
+
+/// Wave gauges need the time derivative and gradient but no orbital velocity.
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+pub fn Water.incident(w: Water, p: V, seconds: f32) -> Incident {
+    let scratch = WaveGauge {}
+    incident_from(surface(w, p, seconds, .Incident, false, mut scratch))
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+pub fn WaveGauge.incident(mut g: WaveGauge, w: Water, p: V, seconds: f32) -> Incident {
+    incident_from(surface(w, p, seconds, .Incident, true, mut g))
+}
+
+/// The same displacement as sample(), without the current, particle motion
+/// or surface normals. Rays still see every band, harbour echo and live wake.
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+pub fn Water.height_depth(w: Water, p: V, seconds: f32) -> (f32, f32) {
+    let scratch = WaveGauge {}
+    let wave = surface(w, p, seconds, .Height, false, mut scratch)
+    (wave.height, wave.depth)
+}
+
+// Specialize for the channels each caller needs. Direct queries use
+// neither the lookup nor the stored result.
+@inline
+priv fn surface(w: Water, p: V, seconds: f32, probe: Probe, reuse: bool, mut gauge: WaveGauge) -> WaterSample {
+    if w.width < 2 { return WaterSample { height: w.level } }
+    let at = pixel(p, w.width, w.pitch)
+    let ids = corners(at, w.width)
+    let cells: [WaterCell; 4] = [w.rows[ids[0]], w.rows[ids[1]], w.rows[ids[2]], w.rows[ids[3]]]
+    let (phase, shift) = filter(at, cells, w.pitch) { c => c.phase }
+    let (gain, fade) = filter(at, cells, w.pitch) { c => c.amplitude }
+    let (echo, gradient) = filter(at, cells, w.pitch) { c => c.reflected }
+    let (deep, _) = filter(at, cells, w.pitch) { c => c.depth }
+    let h: f32 = 0.0
+    let slope = V {}
+    let rise: f32 = 0.0
+    let drift = V {}
+    if gain != 0.0 || fade != (V {}) {
+        let key = WaveInput {
+            position: wave_point(p), seconds: seconds.to_bits(), phase: phase.to_bits()
+            shift: wave_point(shift), echo: echo.to_bits(), gradient: wave_point(gradient)
+            chop: w.chop, probe
+        }
+        if reuse && gauge.key == .Some(key) {
+            h = gauge.height
+            rise = gauge.rise
+            slope = gauge.slope
+            drift = gauge.drift
+        } else {
+            let ax = WARP_X
+            let ay = WARP_Y
+            let (sx, cx) = p.dot(ax).sin_cos()
+            let (sy, cy) = p.dot(ay).sin_cos()
+            let dx = ax.scale(REFRACTION[0] * cx)
+            let dy = ay.scale(REFRACTION[1] * cy)
+            let q = p.add(v(REFRACTION[0] * sx, REFRACTION[1] * sy, 0.0))
+            let count: u64 = if w.chop { 9 } else { 6 }
+            for i in 0..count {
+                let band = WAVES[i]
+                let dir = v(band.x, band.y, 0.0)
+                let amplitude = band.mm * 0.001 * if band.echo { echo } else { 1.0 }
+                let omega = (band.k * 9.81).sqrt()
+                let angle = band.k * (q.dot(dir) + phase) - omega * (seconds + band.delay)
+                let (s, c) = angle.sin_cos()
+                h += amplitude * s
+                if probe is .Height { continue }
+                rise -= amplitude * omega * c
+                let normal = dir.add(dx.scale(dir.x)).add(dy.scale(dir.y)).add(shift)
+                if probe is .Full { drift = drift.add(normal.unit().scale(amplitude * omega * s)) }
+                slope = slope.add(normal.scale(amplitude * band.k * c))
+                if band.echo { slope = slope.add(gradient.scale(band.mm * 0.001 * s)) }
+            }
+            if reuse { gauge = WaveGauge { key: .Some(key), height: h, rise, slope, drift } }
+        }
+    }
+    let returned = scatter(w, p, seconds)
+    let local = ripple(w, p, seconds)
+    let elevation = h * gain + returned.height + local.height
+    let depth = deep + elevation
+    if probe is .Height { return WaterSample { height: w.level + elevation, depth } }
+
+    slope = slope.scale(gain).add(fade.scale(h)).add(returned.slope).add(local.slope)
+    rise = rise * gain + returned.rise + local.rise
+    if probe is .Incident { return WaterSample { height: w.level + elevation, depth, slope, rise } }
+
+    let (shore, _) = filter(at, cells, w.pitch) { c => c.shore }
+    let (vx, _) = filter(at, cells, w.pitch) { c => c.current[0] }
+    let (vy, _) = filter(at, cells, w.pitch) { c => c.current[1] }
+    let current = v(vx, vy, 0.0)
+    let flow = current.add(drift.scale(gain)).add(returned.velocity).add(local.velocity)
+    let t = (shore / 2.4).clamp(0.0, 1.0)
+    let edge: f32 = 1.0 - t * t * (3.0 - 2.0 * t)
+    let strength = (slope.length() * 5.0 + rise.abs() * 1.5) * edge * (0.6 + 0.4 * echo)
+    WaterSample {
+        height: w.level + elevation, slope, velocity: v(flow.x, flow.y, rise + flow.dot(slope))
+        current, rise, depth, amplitude: gain, shore
+        breaking: if depth > 0.0 { strength.clamp(0.0, 1.0) } else { 0.0 }
+    }
+}
+
+priv fn gap(w: Water, at: V, time: f32) -> f32 {
+    let (height, depth) = w.height_depth(at, time)
+    (at.z - height).max(-depth)
+}
+
+pub fn Water.clearance(w: Water, p: V, delta: V, limit: f32, time: f32) -> f32 {
+    let top = w.crest()
+    let end = p.z + delta.z * limit
+    if p.z.min(end) > top { return limit }
+    if delta.x == 0.0 && delta.y == 0.0 {
+        let (height, depth) = w.height_depth(p, time)
+        if depth <= 0.0 { return limit }
+        if p.z < height { return 0.0 }
+        if end < height { return (height - p.z) / delta.z }
+        return limit
+    }
+    let start = if p.z > top { (top - p.z) / delta.z } else { 0.0 }
+    let lo = start
+    let a = gap(w, p.add(delta.scale(lo)), time)
+    if a < 0.0 { return lo }
+    let n = w.intervals(delta.scale(limit - start))
+    for i in 1..=n {
+        let hi = start + (limit - start) * (i.to_f32() / n.to_f32())
+        let b = gap(w, p.add(delta.scale(hi)), time)
+        if b < 0.0 {
+            for _ in 0..7 {
+                let mid: f32 = 0.5 * (lo + hi)
+                let m = gap(w, p.add(delta.scale(mid)), time)
+                if m < 0.0 {
+                    hi = mid
+                    b = m
+                } else {
+                    lo = mid
+                    a = m
+                }
+            }
+            return lo + (hi - lo) * (a / (a - b))
+        }
+        lo = hi
+        a = b
+    }
+    limit
+}
+
+test "long waves and wind chop displace the vertical sweep by the same amount" {
+    let cells: [WaterCell; 4] = [WaterCell { depth: 10.0, amplitude: 1.0 }; 4]
+    let sea = Water { rows: cells, width: 2, chop: true }
+    let s = sea.sample(V {}, DT)
+    assert (s.height + 0.01662).abs() < 0.00001
+    let fraction = sea.clearance(Z.scale(0.5), Z.neg(), 1.0, DT)
+    assert (fraction + s.height - 0.5).abs() < 0.000001
+}

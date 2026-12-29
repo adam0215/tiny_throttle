@@ -1,0 +1,124 @@
+namespace tiny_throttle
+
+pub struct Acoustics {
+    priv previous: Option<(sound.Ear, world.Place, bool, f32)> = .None
+    priv field: sound.Field = sound.Field {}
+    priv water: sound.Crest = sound.Crest.new()
+}
+
+priv fn source(kind: world.Ambient) -> sound.Ambient {
+    match kind {
+        .Transformer => .Transformer, .Rigging => .Rigging, .Gull => .Gull, .Thrush => .Thrush, .Fridge => .Fridge,
+    }
+}
+
+/// A stationary listener follows wave energy at 30 Hz. A hard turn, impact or fast translation wakes the survey.
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+pub fn Acoustics.listen(mut a: Acoustics, view: render.View, course: flight.Course, place: world.Place,
+    motors: bool, volume: f32, impact: f32) -> sound.Field {
+    let lens = view.lens
+    let ear = sound.Ear { at: lens.eye, left: lens.right.neg(), ahead: lens.forward, quad: view.body, time: view.seconds }
+    if impact <= 0.0 && a.previous is .Some((previous, location, active, level)) {
+        if location == place && motors == active && level == volume && ear.near(previous) { return a.field }
+    }
+    a.previous = .Some((ear, place, motors, volume))
+    let c = course.at(ear.time)
+    let field = sound.Field {}
+    if motors || volume > 0.0 { ear.survey(mut field, c, motors) }
+    if volume > 0.0 {
+        place.emitters() { e =>
+            let d2 = ear.at.sub(e.at).norm2()
+            if d2 < e.radius * e.radius {
+                let level = volume * sound.distance_gain(d2.sqrt(), e.radius)
+                ear.place(mut field, c, source(e.source), e.at, level)
+            }
+        }
+        a.water.listen(mut field, ear, c, volume, impact)
+    }
+    a.field = field
+    field
+}
+
+pub fn Session.audio_mix(s: Session) -> sound.Mix {
+    if s.airflow() is .Some(flow) {
+        let q = s.quad
+        let mix = sound.Mix.new(q.rpm(), s.settings.motors, s.settings.wind, s.settings.profile().camera.chase, flow)
+        mix.radius(q.drone.profile().radius)
+        mix.dynamics(if q.crashed { 0.0 } else { q.airspeed() }, flight.lanes(q.motors.pack.load))
+        mix.generation = s.feedback.generation
+        mix.impact = s.feedback.sound
+        mix.listen(s.acoustics.field)
+        return mix
+    }
+    sound.Mix {}
+}
+
+priv fn hear(eye: flight.V, ahead: flight.V) -> render.View {
+    render.View { lens: world.Lens.look(eye, ahead, flight.Z, 1.0, 16.0 / 9.0), body: eye }
+}
+
+test "all 34 fixed sources clear the flight geometry" {
+    provide { std.sys.Host } {
+        let count: u64 = 0
+        for p in world.PLACES {
+            let site = p.scene()?.site()?
+            site.with_course() { c =>
+                p.emitters() { e =>
+                    assert c.height(e.at) > 0.05 && c.clearance(e.at, e.at, 0.05) == 1.0
+                    count += 1
+                }
+            }
+        }
+        assert count == 34
+    }
+}
+
+test "room coverage falls away through the plate shop portal" {
+    provide { std.sys.Host } {
+        let site = world.Place.Varvet.scene()?.site()?
+        let listener = Acoustics {}
+        site.with_course() { c =>
+            for at in [flight.v(-29.0, 20.0, 11.0), flight.v(-21.39, 27.14, 11.49), flight.v(-32.0, 15.0, 9.0)] {
+                assert listener.listen(hear(at, flight.X.neg()), c, .Varvet, true, 0.0, 0.0).coverage > 0.7
+            }
+            let quay = hear(flight.v(-56.0, 18.0, 7.68), flight.X.neg())
+            let open = hear(flight.v(-88.0, -9.0, 12.0), flight.X.neg())
+            assert listener.listen(quay, c, .Varvet, true, 0.0, 0.0).coverage < 0.3
+            assert listener.listen(open, c, .Varvet, true, 0.0, 0.0).coverage < 0.1
+        }
+    }
+}
+
+test "kitchen returns are short and the garden is behind glass" {
+    provide { std.sys.Host } {
+        let site = world.Place.Koket.scene()?.site()?
+        let v = hear(flight.v(2.8, -1.76, 1.46), flight.Y.neg())
+        site.with_course() { c =>
+            let (hit, surface) = c.acoustic_ray(v.lens.eye, flight.v(1.8, -6.8, 2.4))
+            assert hit < 1.0 && surface == .Glass
+            let listener = Acoustics {}
+            let room = listener.listen(v, c, .Koket, true, 1.0, 0.0)
+            assert room.coverage > 0.65
+            for tap in room.reflections { assert tap.delay >= 0.0001 && tap.delay < 0.057 }
+            let muted = listener.listen(v, c, .Koket, true, 0.0, 0.0)
+            assert muted.reflections == room.reflections && !muted.audible()
+            let open = listener.listen(v, flight.Course {}, .Koket, true, 1.0, 0.0)
+            let birds = room.level(.Thrush).power().sqrt()
+            assert birds > 0.005 && birds < 0.25 * open.level(.Thrush).power().sqrt()
+        }
+    }
+}
+
+test "a rewind forgets the abandoned splash" {
+    let cells = [flight.WaterCell { depth: 2.0 }; 4]
+    let c = flight.Course { water: flight.Water { rows: cells, width: 2, pitch: 40.0 } }
+    let v = hear(flight.Z, flight.X)
+    let s = Session.new(Settings.defaults())
+    v.seconds = 3.0
+    assert s.acoustics.listen(v, c, .Skaret, true, 1.0, 7.0).level(.Splash).peak() > 0.0
+    s.suspend_input()
+    v.seconds = 2.8
+    assert s.acoustics.listen(v, c, .Skaret, true, 1.0, 0.0).level(.Splash).peak() == 0.0
+    v.seconds = 3.1
+    assert s.acoustics.listen(v, c, .Skaret, true, 1.0, 0.0).level(.Splash).peak() == 0.0
+}

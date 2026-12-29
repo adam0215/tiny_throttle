@@ -1,0 +1,238 @@
+namespace flight
+
+/// Rays include tangencies. A moving airframe must enter the interior to catch a face.
+@derive(Copy)
+priv enum Edge { Closed, Interior }
+
+priv fn overlaps(edge: Edge, distance: f32) -> bool {
+    match edge { .Closed => distance >= 0.0, .Interior => distance > 0.0 }
+}
+
+@derive(Copy)
+priv struct Hit {
+    priv time: f32 = 0.0
+    priv normal: V
+    priv depth: f32 = 0.0
+    priv material: Material = .Hard
+    priv carrier: V = V {}
+}
+
+priv fn slab(start: V, delta: V, low: V, high: V, edge: Edge) -> Option<Hit> {
+    let enter = std.f32.NEG_INFINITY
+    let exit = std.f32.INFINITY
+    let face = V {}
+    let depth = std.f32.INFINITY
+    let outward = V {}
+    let axes: [V; 3] = [X, Y, Z]
+    for axis in axes {
+        let lo = axis.dot(low.sub(start))
+        let hi = axis.dot(high.sub(start))
+        let speed = axis.dot(delta)
+        if -lo < depth {
+            depth = -lo
+            outward = axis.neg()
+        }
+        if hi < depth {
+            depth = hi
+            outward = axis
+        }
+        if speed == 0.0 {
+            if !overlaps(edge, (-lo).min(hi)) { return .None }
+            continue
+        }
+        let a = lo / speed
+        let b = hi / speed
+        if a.min(b) > enter {
+            enter = a.min(b)
+            face = axis.scale(-speed.signum())
+        }
+        exit = exit.min(a.max(b))
+        if enter > 1.0 || !overlaps(edge, exit - enter) { return .None }
+    }
+    if depth > 0.0 { return .Some(Hit { normal: outward, depth }) }
+    if enter < 0.0 { return .None }
+    .Some(Hit { time: enter, normal: face })
+}
+
+priv fn radial(a: V, r: V) -> V {
+    let n = a.quotient(r).unit()
+    if n == (V {}) { X } else { n }
+}
+
+@inline(always)
+priv fn cylinder(start: V, delta: V, lo: V, hi: V, edge: Edge) -> Option<Hit> {
+    let r = hi.sub(lo).scale(0.5)
+    let a = start.sub(hi.add(lo).scale(0.5)).quotient(r)
+    let b = delta.quotient(r)
+    let s = v(a.x, a.y, 0.0)
+    let d = v(b.x, b.y, 0.0)
+    let aa = d.norm2()
+    let bb = s.dot(d)
+    let cc = s.norm2() - 1.0
+    if (aa == 0.0 && !overlaps(edge, -cc)) || (b.z == 0.0 && !overlaps(edge, 1.0 - a.z.abs())) {
+        return .None
+    }
+    if cc < 0.0 && a.z.abs() < 1.0 {
+        let depth: f32 = (1.0 - s.length()) * r.x.min(r.y)
+        let cap: f32 = (1.0 - a.z.abs()) * r.z
+        let normal = if cap < depth { Z.scale(a.z.signum()) } else { radial(s, r) }
+        return .Some(Hit { normal, depth: cap.min(depth) })
+    }
+
+    let side = std.f32.NEG_INFINITY
+    let back = std.f32.INFINITY
+    if aa != 0.0 {
+        if cc == 0.0 {
+            let other: f32 = -2.0 * bb / aa
+            side = other.min(0.0)
+            back = other.max(0.0)
+        } else {
+            let middle = -bb / aa
+            let chord: f32 = 1.0 - s.add(d.scale(middle)).norm2()
+            if !overlaps(edge, chord) { return .None }
+            let half = (chord / aa).sqrt()
+            side = middle - half
+            back = middle + half
+        }
+    }
+    let cap = std.f32.NEG_INFINITY
+    let end = std.f32.INFINITY
+    if b.z != 0.0 {
+        cap = (-b.z.signum() - a.z) / b.z
+        end = (b.z.signum() - a.z) / b.z
+    }
+    let t = side.max(cap)
+    if t < 0.0 || t > 1.0 || !overlaps(edge, back.min(end) - t) { return .None }
+    let normal = if cap > side { Z.scale(-b.z.signum()) } else { radial(s.add(d.scale(t)), r) }
+    .Some(Hit { time: t, normal })
+}
+
+@inline(always)
+priv fn local_segment(f: Fixture, p: V, delta: V, below: V, above: V) -> (V, V, V, V) {
+    (
+        f.inverse.rotate(p.sub(f.origin)), f.inverse.rotate(delta),
+        f.half.neg().sub(above), f.half.add(below)
+    )
+}
+
+priv fn sweep(f: Fixture, p: V, delta: V, below: V, above: V, edge: Edge) -> Option<Hit> {
+    let (start, travel, lo, hi) = local_segment(f, p, delta, below, above)
+    let result = if f.round { cylinder(start, travel, lo, hi, edge) } else { slab(start, travel, lo, hi, edge) }
+    let .Some(hit) = result else { return .None }
+    .Some(Hit { normal: f.inverse.inverse().rotate(hit.normal), material: f.material, ..hit })
+}
+
+priv fn scalar_time(start: V, delta: V, low: V, high: V) -> f32 {
+    let .Some(hit) = slab(start, delta, low, high, .Closed) else { return 1.0 }
+    hit.time
+}
+
+// A sight line needs just the closed entry fraction. Test all three
+// slabs together with an inert fourth lane. Multiplying by a reciprocal
+// could move a tangent, so each lane uses the same division as slab().
+@inline(always)
+priv fn box_time(start: V, delta: V, low: V, high: V) -> f32 {
+    let l = low.sub(start)
+    let h = high.sub(start)
+    let lo = std.simd.f32x4.from_array([l.x, l.y, l.z, -1.0])
+    let hi = std.simd.f32x4.from_array([h.x, h.y, h.z, 1.0])
+    let speed = std.simd.f32x4.from_array([delta.x, delta.y, delta.z, 0.0])
+    let bound = all(std.f32.MAX)
+    let valid = (lo.abs() <= bound) & (hi.abs() <= bound) & (speed.abs() <= bound)
+    if std.simd.boolx4.bitmask(valid) != 15 { return scalar_time(start, delta, low, high) }
+
+    let parallel = speed == all(0.0)
+    if std.simd.boolx4.bitmask(parallel & ((lo > all(0.0)) | (hi < all(0.0)))) != 0 { return 1.0 }
+    let d = std.simd.f32x4.select(parallel, all(1.0), speed)
+    let a = lo / d
+    let b = hi / d
+    let enter = peak(std.simd.f32x4.select(parallel, all(std.f32.NEG_INFINITY), a.min(b)))
+    let exit = least(std.simd.f32x4.select(parallel, all(std.f32.INFINITY), a.max(b)))
+    if enter >= 1.0 || exit < enter { return 1.0 }
+    if enter > 0.0 { return enter }
+    if enter < 0.0 {
+        return if std.simd.boolx4.bitmask((lo < all(0.0)) & (hi > all(0.0))) == 15 { 0.0 } else { 1.0 }
+    }
+    // Respect the original X/Y/Z tie break and sign of zero on a face.
+    scalar_time(start, delta, low, high)
+}
+
+@inline(always)
+priv fn part_time(f: Fixture, p: V, delta: V, pad: V) -> f32 {
+    let (start, travel, lo, hi) = local_segment(f, p, delta, pad, pad)
+    if !f.round { return box_time(start, travel, lo, hi) }
+    let .Some(hit) = cylinder(start, travel, lo, hi, .Closed) else { return 1.0 }
+    hit.time
+}
+
+pub fn Course.clearance(c: Course, start: V, end: V, radius: f32) -> f32 {
+    trace(c, start, end, radius, .Nearest).0
+}
+
+pub fn Course.acoustic_ray(c: Course, start: V, end: V) -> (f32, Material) {
+    trace(c, start, end, 0.0, .Reflection)
+}
+
+/// A blocked direct path needs no distance or material. Later hits can
+/// only shorten the segment, so the first solid inside it is conclusive.
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+pub fn Course.blocked(c: Course, start: V, end: V) -> bool {
+    trace(c, start, end, 0.0, .Any).0 < 1.0
+}
+
+@derive(Copy, Eq)
+priv enum Query { Nearest, Reflection, Any }
+
+priv fn trace(c: Course, start: V, end: V, radius: f32, query: Query) -> (f32, Material) {
+    let acoustic = query == .Reflection
+    let delta = end.sub(start)
+    let pad = V.splat(radius)
+    let t: f32 = 1.0
+    let material = Material.Hard
+    for b in c.boxes {
+        let hit = box_time(start, delta, b.low.sub(pad), b.high.add(pad))
+        if !acoustic || hit > 0.0 { t = t.min(hit) }
+        if query == .Any && t < 1.0 { return (t, material) }
+    }
+    let blocked = visit_until(c, start.min(end).sub(pad), start.max(end).add(pad)) { f =>
+        let hit = part_time(f, start, delta, pad)
+        if hit < t && (!acoustic || hit > 0.0) {
+            t = hit
+            material = f.material
+        }
+        query == .Any && t < 1.0
+    }
+    if blocked { return (t, material) }
+    let p = start.sub(Z.scale(radius))
+    if c.terrain.width > 0 {
+        let ground = c.terrain.clearance(p, delta, t)
+        if ground < t {
+            if query == .Any { return (ground, .Soft) }
+            material = .Soft
+            t = ground
+        }
+    }
+    if c.water.width > 0 {
+        let surface = c.water.clearance(p, delta, t, c.time)
+        if surface < t { return (surface, .Hard) }
+    } else if c.sea || c.terrain.width == 0 {
+        if p.z < 0.0 { return (0.0, .Hard) }
+        if p.z + t * delta.z < 0.0 { return (-p.z / delta.z, .Hard) }
+    }
+    (t, material)
+}
+
+test "the hit material survives the spatial index and acoustic query" {
+    let post = Fixture {
+        bounds: Obstacle { low: v(1.0, -1.0, 0.0), high: v(3.0, 1.0, 2.0) }
+        origin: v(2.0, 0.0, 1.0), half: V.splat(1.0), inverse: Q {}, round: true, material: .Metal
+    }
+    let parts: [Fixture; 1] = [post]
+    let cells: [Cell; 2] = [Cell {}; 2]
+    assert partition(parts, mut cells)
+    let course = Course { parts, cells }
+    let (t, material) = course.acoustic_ray(Z, v(4.0, 0.0, 1.0))
+    assert material == .Metal && t == 0.25
+    let w = Wind { mean: X.scale(8.0) }
+    assert w.sample(Z.scale(10.0), course).x > 7.99
+}

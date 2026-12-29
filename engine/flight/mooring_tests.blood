@@ -1,0 +1,81 @@
+namespace flight
+
+test "pitch gives the bow and stern opposite carrier velocities" {
+    let rows = [WaterCell {}; 4]
+    // A pure sine response has an odd ramp through zero at x = 0.
+    // The time derivative at x = 1 is 5 mm times the angular frequency.
+    let response: [[u8; 4]; 25] = [[128; 4]; 25]
+    for i in 0..25 { response[i][1] = (48 + 40 * (i % 5)).to_u8() }
+    let echoes = Patch { width: 5, origin: v(-2.0, -2.0, 0.0) }
+    let sea = Water { rows, width: 2, echoes, response }
+    let hull = Mooring { pivot: V {}, along: X, across: Y.scale(0.4) }
+    assert hull.valid()
+    let speed = 0.005 * (9.81f32 * 1.31).sqrt()
+    let bow = hull.carrier(sea, 0.0, X)
+    let stern = hull.carrier(sea, 0.0, X.neg())
+    let mast = hull.carrier(sea, 0.0, Z.scale(2.0))
+    assert bow.sub(Z.scale(speed)).length() < 0.0001
+    assert stern.add(bow).length() < 0.0001
+    assert mast.add(X.scale(2.0 * speed)).length() < 0.0002
+}
+
+test "six waterline stations recover both slopes of an inclined plane in every bearing" {
+    let rows = [WaterCell {}; 4]
+    // At t = 0 the first cosine channel is elevation. Each byte step
+    // represents 0.125 mm, so the slopes are 2 and −3 mm per metre.
+    let response: [[u8; 4]; 25] = [[128; 4]; 25]
+    for i in 0..25 {
+        response[i][0] = (176 + (i % 5) * 16 - (i / 5) * 24).to_u8()
+    }
+    let echoes = Patch { width: 5, origin: v(-2.0, -2.0, 0.0) }
+    let sea = Water { rows, width: 2, echoes, response }
+    for yaw in [0.0f32, 0.58, 1.57] {
+        let along = v(yaw.cos(), yaw.sin(), 0.0)
+        let hull = Mooring { pivot: V {}, along, across: Z.cross(along).scale(0.43) }
+        assert hull.valid()
+        let (point, tilt) = hull.surface(sea, 0.0)
+        assert (point.z - 0.004).abs() < 0.000001
+        assert tilt.sub(v(0.002, -0.003, 0.0)).length() < 0.000001
+    }
+}
+
+test "waterline axes must lie in the horizontal plane" {
+    let hull = Mooring { pivot: V {}, along: X, across: Z }
+    assert !hull.valid()
+}
+
+test "a short wave response has bounded travel and expires after one fluid sample" {
+    let hull = Mooring { pivot: Z.scale(0.7), along: X, across: Y.scale(0.4), lag: 0.1 }
+    let base = hull.fit() { p, lag => 0.002 * p.x - 0.003 * p.y + lag * 0.1 }
+    assert (base.0.z - 0.71).abs() < 0.000001
+    assert base.1.sub(v(0.002, -0.003, 0.0)).length() < 0.000001
+    let moving = hull.responding(1.0, v(0.0, 0.1, 0.04), v(0.0, 0.1, 2.0))
+    let (at, tilt) = moving.correct(base, 1.01)
+    assert (at.z - base.0.z - MAX_HEAVE).abs() < 0.000001
+    assert (tilt.length() - hull.max_slope).abs() < 0.000001
+    assert moving.correct(base, 1.03) == base && moving.correct(base, 0.99) == base
+
+    let stale = moving.responding(1.01, V.splat(std.f32.NAN), V {})
+    assert stale.correct(base, 1.01) == (at, tilt)
+    let invalid = stale.responding(std.f32.INFINITY, V {}, V {})
+    assert invalid.correct(base, 1.01) == (at, tilt)
+}
+
+test "a moving deck remains inside its expanded spatial leaf across a full heave" {
+    let rows = [WaterCell { depth: 2.0 }; 4]
+    let water = Water { rows, width: 2 }
+    let hull = Mooring { pivot: V {}, along: X, across: Y.scale(0.4) }
+    let active = hull.responding(0.0, Z.scale(MAX_HEAVE), Z.scale(-0.2))
+    let .Some(deck) = Fixture.new(Z.scale(0.5), v(2.0, 1.5, 0.1), Q {}, false) else { assert false; return }
+    let parts = [active.attach(deck, 0)]
+    let cells = [Cell {}; 2]
+    assert partition(parts, mut cells)
+    let moorings = [active]
+    let c = Course { parts, cells, water, moorings }
+    let gap = c.height(Z)
+    assert (gap - (1.0 - 0.55 - MAX_HEAVE)).abs() < 0.000001
+    c.time = 0.01
+    assert (c.height(Z) - gap - 0.002).abs() < 0.000001
+    c.time = 0.03
+    assert (c.height(Z) - 0.45).abs() < 0.000001
+}

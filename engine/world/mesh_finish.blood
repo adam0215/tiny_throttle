@@ -1,0 +1,101 @@
+namespace world
+
+@derive(Copy, Eq)
+priv enum Exposure { Dry, Caustics, Shore, Deck }
+
+// Layers 1–31 select specialized shaders. Zero is the general finish.
+// A level apron receives the floor shadow independently of its four sides.
+priv const FINISHES: [(u16, Exposure, str); 31] = [
+    (6, .Dry, "cement"),
+    (17, .Dry, "timber"),
+    (18, .Dry, "brick"),
+    (19, .Dry, "oxidised"),
+    (20, .Dry, "paving"),
+    (21, .Dry, "granite"),
+    (23, .Dry, "tiles"),
+    (26, .Dry, "cladding"),
+    (15, .Dry, "glazing"),
+    (28, .Dry, "setts"),
+    (3, .Dry, "bare_steel"),
+    (4, .Dry, "enamel"),
+    (10, .Dry, "zinc"),
+    (7, .Dry, "rubber"),
+    (17, .Caustics, "beam"),
+    (26, .Caustics, "weatherboard"),
+    (0, .Shore, "buoy_skin"),
+    (3, .Shore, "wet_steel"),
+    (4, .Shore, "wet_enamel"),
+    (7, .Shore, "fender"),
+    (10, .Shore, "wet_zinc"),
+    (6, .Shore, "quay"),
+    (17, .Shore, "pier"),
+    (19, .Shore, "ironwork"),
+    (20, .Shore, "apron"),
+    (21, .Shore, "shore_granite"),
+    (26, .Shore, "boathouse"),
+    (28, .Shore, "landing"),
+    (6, .Deck, "level_cement"),
+    (20, .Deck, "level_paving"),
+    (17, .Deck, "level_timber"),
+]
+
+pub fn finish_name(layer: u32) -> str {
+    let i = layer.to_u64()
+    if i == 0 || i > FINISHES.len() { return "" }
+    FINISHES[i - 1].2
+}
+
+/// Deck vertices carry a single light chart on a level top. Dry scenes
+/// never classify a surface as a shore or caustic receiver.
+pub fn level_finish(layer: u32) -> bool {
+    layer > 0 && layer < FOLIAGE && FINISHES[layer.to_u64() - 1].1 == .Deck
+}
+
+pub fn Place.uses_finish(p: Place, layer: u32) -> bool {
+    if layer == 0 { return true }
+    if layer >= FOLIAGE || p == .Blueprint { return false }
+    let (paint, light, _) = FINISHES[layer.to_u64() - 1]
+    match light {
+        .Dry => true,
+        .Shore | .Caustics => p.wet(),
+        .Deck => if paint == 17 { p == .Koket || p == .Skaret } else { p == .Varvet },
+    }
+}
+
+priv fn exposure(instance: MeshInstance, water: Option<f32>) -> Exposure {
+    let .Some(level) = water else { return .Dry }
+    let row = instance.rows[2]
+    let half = 0.5 * row_span(row)
+    let low = row[3] - half
+    let high = row[3] + half
+    if low > level + 4.0 || high < level - 0.9 { return .Dry }
+    let finish = instance.paint[3]
+    if low > level + 0.9 && (finish == 17 || finish == 26) { return .Caustics }
+    .Shore
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn family(s: Surface, light: Exposure) -> u32 {
+    if s.paint[3] == 29.0 { return GLASS }
+    if s.is_foliage() { return FOLIAGE }
+    for i in 0..FINISHES.len() {
+        if FINISHES[i].0.to_f32() == s.paint[3] && FINISHES[i].1 == light { return i.to_u32() + 1 }
+    }
+    0
+}
+
+@derive(Copy, Eq)
+pub enum StaticView { Probe, Coarse, Sun }
+
+pub fn camera_only(layer: u32) -> bool { layer == SPRIGS || layer == CARDS }
+
+/// Glass participates in every static capture. Sunlight keeps the detailed
+/// canopy silhouette but passes through its open fringe.
+pub fn static_mesh(batch: frame.Batch, view: StaticView) -> frame.Mesh {
+    if camera_only(batch.layer) { return frame.Mesh {} }
+    match view {
+        .Coarse => batch.levels[1],
+        .Sun if batch.shadow.count > 0 => batch.shadow,
+        .Sun | .Probe => batch.levels[0],
+    }
+}

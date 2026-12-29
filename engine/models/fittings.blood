@@ -1,0 +1,98 @@
+namespace models
+
+priv fn meter(mut b: Builder) {
+    let q = rz(-0.36)
+    let p = Mount { center: v(569.0, -39.0, 0.0), rotation: q }
+    b.slab(p.at(0.0, 0.0, 17.0), q, v(106.0, 178.0, 34.0), 12.0, [0.82, 0.49, 0.045, 13.0])
+    b.slab(p.at(0.0, 0.0, 33.0), q, v(95.0, 165.0, 8.0), 9.0, DARK_RUBBER)
+    b.slab(p.at(0.0, 55.0, 37.0), q, v(84.0, 43.0, 4.0), 4.0, INK)
+    b.slab(p.at(0.0, 55.0, 39.3), q, v(76.0, 34.0, 1.0), 1.4, [0.45, 0.51, 0.44, 14.0])
+    for i in 0..4 {
+        let color = if i == 0 { ORANGE } else { GRAPHITE }
+        b.slab(p.at(i.to_f32() * 21.0 - 31.0, 23.0, 39.0), q, v(14.0, 8.0, 5.0), 2.0, color)
+    }
+    let dial = p.at(0.0, -14.0, 39.0)
+    b.disc(dial, I, 26.0, 8.0, GRAPHITE)
+    b.slab(dial.add(Z.scale(7.0)), q.mul(rz(0.3)), v(11.0, 52.0, 13.0), 5.0, RIBBED)
+    for i in 0..20 {
+        let d = radial(i, 20)
+        if d.y > -0.8 { b.turn(dial.add(q.rotate_fused(d).scale(30.0)).sub(Z), I, 1.5, 3.0, 8, CREAM) }
+    }
+    for (s, color) in [(-1.0f32, DARK_RUBBER), (1.0, VERMILION)] {
+        let c = p.at(27.0 * s, -65.0, 38.0)
+        b.ring(c, I, 9.0, 6.0, 6.0, STEEL)
+        b.disc(c.add(Z.scale(6.0)), I, 7.0, 14.0, color)
+        let start = p.at(27.0 * s, -65.0, 50.0)
+        let bend = p.at(77.0 * s, -157.0, 4.0)
+        let side = q.rotate_fused(X).scale(s)
+        let along = q.rotate_fused(Y)
+        b.hose([start, start.add(v(0.0, -40.0, 4.0)), bend.sub(side.scale(65.0)), bend], 2.1, color)
+        let probe = p.at(95.0 * s, -50.0, 7.0)
+        b.hose([bend, bend.add(side.scale(50.0)), probe.sub(along.scale(79.0)), probe], 2.1, color)
+        b.rod(probe, probe.add(along.scale(95.0)), 6.8, color)
+        b.rod(probe.add(along.scale(95.0)), probe.add(along.scale(122.0)), 1.4, STEEL)
+        b.disc(probe.add(along.scale(84.0)), q.mul(rx(RIGHT_ANGLE)), 10.0, 6.0, color)
+    }
+}
+
+priv fn mug(mut b: Builder) {
+    let p = v(413.0, 262.0, 0.0)
+    b.disc(p.add(Z.scale(4.0)), I, 39.0, 8.0, CREAM)
+    b.ring(p.add(Z.scale(55.0)), I, 43.0, 38.0, 104.0, [0.21, 0.26, 0.29, 14.0])
+    b.ring(p.add(Z.scale(107.0)), I, 44.0, 38.0, 5.0, CREAM)
+    b.hose([
+        p.add(v(41.0, 0.0, 87.0)), p.add(v(97.0, 4.0, 86.0)),
+        p.add(v(85.0, 0.0, 29.0)), p.add(v(41.0, 0.0, 29.0)),
+    ], 5.4, CREAM)
+    for i in 0..6 {
+        let d = radial(i, 6)
+        let base = p.add(d.scale(16.0)).add(Z.scale(48.0))
+        let top = p.add(d.scale(54.0)).add(Z.scale(195.0 + i.to_f32() * 6.0))
+        let axis = top.sub(base).unit()
+        let q = from_z(axis)
+        let color = match i % 3 { 0 => ORANGE, 1 => TEAL, _ => VERMILION }
+        b.rod(base, top, 3.0, STEEL)
+        b.rod(top.sub(axis.scale(63.0)), top, 9.0, RIBBED)
+        for j in 0..3 {
+            b.turn(top.sub(axis.scale(12.0 + j.to_f32() * 4.0)), q, 9.3, 2.0, 16, color)
+        }
+        b.turn(top, q, 10.0, 7.0, 18, color)
+        b.turn(top.add(axis.scale(4.0)), q, 6.0, 1.5, 6, INK)
+    }
+}
+
+// Removable dividers with a low front lip so the used bullet connectors
+// remain visible even as the camera enters the workshop.
+priv fn connectors(mut b: Builder) {
+    let q = rz(-0.15)
+    let p = Mount { center: v(-204.0, 291.0, 0.0), rotation: q }
+    let wall: [f32; 4] = [0.185, 0.213, 0.227, 14.0]
+    b.slab(p.at(0.0, 0.0, 3.0), q, v(262.0, 137.0, 6.0), 5.0, INK)
+    for side in SIDES {
+        b.slab(p.at(0.0, 66.0 * side, 21.0), q, v(256.0, 4.0, 39.0), 1.8, wall)
+        b.slab(p.at(0.0, 66.0 * side, 41.0), q, v(259.0, 5.0, 4.0), 1.9, GRAPHITE)
+        b.slab(p.at(129.0 * side, 0.0, 21.0), q, v(4.0, 135.0, 39.0), 1.9, wall)
+        b.slab(p.at(72.0 * side, -71.0, 37.0), q, v(40.0, 8.0, 19.0), 2.0, DARK_RUBBER)
+    }
+    b.slab(p.at(0.0, 0.0, 21.0), q, v(256.0, 2.0, 30.0), 1.0, wall)
+    for i in 0..4 {
+        let x = i.to_f32() * 52.0 - 77.0
+        b.slab(p.at(x, 0.0, 21.0), q, v(2.0, 130.0, 35.0), 1.0, wall)
+    }
+    for i in 0..5 {
+        let x = i.to_f32() * 52.0 - 103.0
+        for j in 0..3 {
+            let y = j.to_f32() * 17.0 + 14.0
+            let t = q.mul(rz(0.34 * j.to_f32() - 0.25))
+            let plug = if i % 3 == 0 { ORANGE } else if i % 2 == 0 { VERMILION } else { INK }
+            let z = 13.0 + j.to_f32() * 8.0
+            b.slab(p.at(x, -y, z), t, v(24.0, 14.0, 14.0), 2.0, plug)
+            for s in SIDES {
+                let at = p.at(x, -y, z).add(t.rotate_fused(v(12.0, 3.3 * s, 0.0)))
+                b.disc(at, t.mul(ry(RIGHT_ANGLE)), 2.6, 7.0, WARM_BRASS)
+            }
+            b.turn(p.at(x, y, z), t, 9.0, 15.0, 12, GRAPHITE)
+            b.ring(p.at(x, y, z + 7.0), t, 8.4, 4.0, 2.0, WARM_BRASS)
+        }
+    }
+}

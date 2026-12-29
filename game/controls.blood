@@ -1,0 +1,180 @@
+namespace tiny_throttle
+
+pub const MENU: u16 = 1 << 2
+pub const VIEW: u16 = 1 << 3
+pub const A: u16 = 1 << 4
+pub const B: u16 = 1 << 5
+pub const X: u16 = 1 << 6
+pub const Y: u16 = 1 << 7
+pub const UP: u16 = 1 << 8
+pub const DOWN: u16 = 1 << 9
+pub const LEFT: u16 = 1 << 10
+pub const RIGHT: u16 = 1 << 11
+pub const REWIND: u16 = 1 << 12
+pub const DPAD: u16 = UP | DOWN | LEFT | RIGHT
+
+@derive(Copy, Eq)
+pub struct Calibration {
+    pub deadzone: f32 = 0.07
+    pub invert_pitch: bool = false
+    pub zero: Option<[f32; 4]> = .None
+}
+
+priv fn neutral(raw: [f32; 4], limit: f32) -> bool {
+    for value in raw { if !(value.abs() <= limit) { return false } }
+    true
+}
+
+pub fn Calibration.center(mut c: Calibration, raw: [f32; 4]) -> bool {
+    if !neutral(raw, 0.20) { return false }
+    c.zero = .Some(raw)
+    true
+}
+
+pub fn Calibration.apply(c: Calibration, raw: [f32; 4], initial: [f32; 4]) -> [f32; 4] {
+    let center = c.zero ?? initial
+    let zone = c.deadzone.clamp(0.0, 0.4)
+    let axes: [f32; 4] = [0.0; 4]
+    for i in 0..4 {
+        if !raw[i].is_finite() || !center[i].is_finite() { continue }
+        let zero = center[i].clamp(-0.2, 0.2)
+        let x = raw[i].clamp(-1.0, 1.0) - zero
+        let sign: f32 = if x < 0.0 { -1.0 } else { 1.0 }
+        let span = 1.0 - sign * zero - zone
+        axes[i] = sign * ((x.abs() - zone) / span).clamp(0.0, 1.0)
+    }
+    axes
+}
+
+priv fn fine(x: f32, window: f32, precision: f32) -> f32 {
+    let t = (1.0 - x.abs() / window).max(0.0)
+    x * (1.0 - precision * t * t)
+}
+
+/// A cubic with a unit slope at each edge preserves full stick and adds no filtering delay.
+pub fn shape_xbox(input: flight.Input, hover: f32, precision: f32) -> flight.Input {
+    let a = input.axes
+    let delta = input.throttle - hover
+    flight.Input {
+        throttle: if delta.abs() < 0.18 { hover + fine(delta, 0.18, precision) } else { input.throttle }
+        axes: flight.v(fine(a.x, 1.0, precision), fine(a.y, 1.0, precision), fine(a.z, 1.0, precision))
+    }
+}
+
+@derive(Copy)
+pub struct Buttons {
+    pub held: u16 = 0
+    pub pressed: u16 = 0
+    pub sticks: [f32; 4] = [0.0; 4]
+    pub input: flight.Input = flight.Input {}
+    priv measured_throttle: f32 = 0.0
+}
+
+/// Hiding a held navigation gesture must never synthesize an idle reading.
+pub fn Buttons.idle(b: Buttons) -> bool {
+    b.measured_throttle <= 0.02 && b.input.throttle <= 0.02
+}
+
+@derive(Copy)
+pub struct Controls {
+    pub orbit: bool = false
+    priv bindings: [bool; 12] = [false; 12]
+    priv flight_keys: [bool; 10] = [false; 10]
+    priv held: u16 = 0
+    priv taps: u16 = 0
+    priv throttle: f32 = 0.0
+    priv initial: Option<[f32; 4]> = .None
+    priv navigation: Option<u16> = .None
+    priv repeat: u16 = 0
+    priv delay: f32 = 0.0
+}
+
+// SDL keycodes for W S A D I K J L and the two Shift keys.
+priv const STICK_KEYS: [u32; 10] = [119, 115, 97, 100, 105, 107, 106, 108, 0x400000e1, 0x400000e5]
+priv const KEYS: [u32; 12] = [27, 118, 13, 32, 8, 120, 121, 114, 0x40000052, 0x40000051, 0x40000050, 0x4000004f]
+priv const ACTIONS: [u16; 12] = [MENU, VIEW, A, A, B, X, Y, REWIND, UP, DOWN, LEFT, RIGHT]
+
+pub fn Controls.key(mut c: Controls, code: u32, down: bool) {
+    for i in 0..10 { if code == STICK_KEYS[i] { c.flight_keys[i] = down } }
+    let held: u16 = 0
+    for i in 0..12 {
+        if code == KEYS[i] { c.bindings[i] = down }
+        if c.bindings[i] { held |= ACTIONS[i] }
+    }
+    c.taps |= held & ~c.held
+    c.held = held
+}
+
+priv fn axis(positive: bool, negative: bool) -> f32 {
+    if positive == negative { 0.0 } else if positive { 1.0 } else { -1.0 }
+}
+
+priv fn Controls.keyboard(mut c: Controls, dt: f32) -> [f32; 4] {
+    let f = c.flight_keys
+    c.throttle = if f[8] || f[9] { 0.0 } else { (c.throttle + axis(f[0], f[1]) * dt * 0.65).clamp(0.0, 1.0) }
+    [axis(f[3], f[2]) * 0.56, c.throttle, axis(f[7], f[6]) * 0.56, axis(f[4], f[5]) * 0.56]
+}
+
+priv const RELEASE: f32 = 0.28
+
+priv fn stronger(a: f32, b: f32) -> f32 { if a.abs() >= b.abs() { a } else { b } }
+
+priv fn navigate(s: [f32; 4], previous: Option<u16>) -> Option<u16> {
+    let x = stronger(s[0], s[2])
+    let y = stronger(s[1], s[3])
+    let deflection = x.abs().max(y.abs())
+    if deflection <= RELEASE { return .Some(0) }
+    if previous != .Some(0) || deflection < 0.58 { return previous }
+    if x.abs() > y.abs() { return .Some(if x > 0.0 { RIGHT } else { LEFT }) }
+    .Some(if y > 0.0 { UP } else { DOWN })
+}
+
+pub fn Controls.sample(mut c: Controls, pad: Option<workers.Pad>, presses: u16, cal: Calibration,
+                       seconds: f32, menu: bool) -> Buttons {
+    let dt = seconds.clamp(0.0, 0.1)
+    let held = c.held
+    let pressed = c.taps
+    c.taps = 0
+    let sticks = if pad is .Some(p) {
+        c.throttle = 0.0
+        held |= p.buttons
+        pressed |= presses
+        if c.initial is .None {
+            c.initial = .Some(if neutral(p.axes, 0.13) { p.axes } else { [0.0; 4] })
+        }
+        cal.apply(p.axes, c.initial ?? [0.0; 4])
+    } else {
+        c.initial = .None
+        c.keyboard(dt)
+    }
+
+    let measured_throttle = sticks[1]
+    if menu && pad.is_some() {
+        let previous = c.navigation
+        let s = if c.orbit { [sticks[0], sticks[1], 0.0, 0.0] } else { sticks }
+        c.navigation = navigate(s, previous)
+        if (held | pressed) & DPAD == 0 && c.navigation is .Some(direction) {
+            held |= direction
+            if previous != c.navigation { pressed |= direction }
+        }
+    } else if c.navigation.is_some() && pad.is_some() && !neutral(sticks, RELEASE) {
+        sticks = [0.0; 4]
+    } else { c.navigation = .None }
+
+    let direction = held & DPAD
+    if direction != c.repeat || pressed & DPAD != 0 {
+        c.repeat = direction
+        c.delay = 0.36
+    } else if direction != 0 {
+        c.delay -= dt
+        if c.delay <= 0.0 {
+            pressed |= direction
+            c.delay += 0.085
+        }
+    }
+    let input = flight.Input {
+        throttle: sticks[1].max(0.0)
+        axes: flight.v(sticks[2], if cal.invert_pitch { -sticks[3] } else { sticks[3] }, -sticks[0])
+    }
+    Buttons { held, pressed, sticks, input, measured_throttle }
+}

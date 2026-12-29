@@ -1,0 +1,430 @@
+namespace art.pier
+
+// One-window ice cream shop and a hauling trolley on a pair of steel rails.
+
+priv const BLUE: str = "Cornflower@26"
+priv const WHITE: str = "Cream@26"
+priv const RED: str = "Scarlet@0"
+priv const MINT: str = "Mint@8"
+priv const BERRY: str = "Berry@8"
+priv const MILK: str = "Vanilla@8"
+priv const WAFER: str = "Waffle@8"
+priv const CAFE: str = "Cocoa@8"
+priv const WOOD: str = "Oak@17"
+priv const OAK: str = "Blackened timber@17"
+priv const PAINT: str = "Winch red@19"
+priv const GLASS: str = "Glazing@15"
+priv const CLEAR: str = "Clear guard@29"
+priv const STEEL: str = "Stainless@9"
+priv const TIN: str = "Pale enamel@0"
+priv const IRON: str = "Steel@19"
+priv const RUBBER: str = "Rubber@7"
+priv const SLATE: str = "Standing seam@9"
+
+priv fn solid(mut kit: art.Kit, material: str, center: [f64; 3], size: [f64; 3]) needs { art.Angles } {
+    kit.box(material, center, size)
+    kit.proxy(center, size)
+}
+
+priv fn ice_cream(mut kit: art.Kit) needs { art.Angles } {
+    // The projecting shop sign has alternating waffle ridges which follow
+    // the taper and three lobes. It is held clear of the dormer by two pins.
+    let base: [f64; 3] = [0.0, -2.147, 2.788]
+    kit.shell(WAFER, base, art.Z, [
+        [0.0, 0.019], [0.537, 0.197], [0.674, 0.228], [0.693, 0.196], [0.701, 0.0]
+    ], 24)
+    for i in 0..10 {
+        for side in art.SIDES {
+            let curve: Vec<[f64; 4]> = []
+            for j in 0..8 {
+                let r = 0.056 + (0.0248*j.to_f64())
+                let a = art.TAU*i.to_f64()/10.0 + (side*0.173*j.to_f64())
+                curve.push(art.sample(art.add(base, [
+                    r*art.Angles.cos(a), r*art.Angles.sin(a), 0.103 + (0.078*j.to_f64())
+                ]), 0.008))
+            }
+            kit.tube(MILK, curve, 4)
+        }
+    }
+    let profile: [[f64; 2]; 8] = [
+        [-0.163, 0.0], [-0.147, 0.118], [-0.116, 0.165], [-0.073, 0.176], [0.027, 0.186], [0.101, 0.151],
+        [0.171, 0.082], [0.189, 0.0]
+    ]
+    let scoops: [(str, f64, f64); 3] = [(MILK, -0.138, 0.777), (BERRY, 0.139, 0.786), (MINT, 0.0, 1.001)]
+    for entry in scoops {
+        let (material, x, z) = entry
+        kit.shell(material, art.add(base, [x, 0.0, z]), art.Z, profile, 16, true)
+    }
+    for z in [0.396f64, 0.75] {
+        kit.rod(IRON, art.add(base, [0.0, 0.0, z]), art.add(base, [0.0, 0.678, z]), 0.033)
+    }
+    kit.proxy(art.add(base, [0.0, 0.0, 0.697]), [0.471, 0.393, 0.937])
+}
+
+priv fn letter(mut kit: art.Kit, offset: f64, stroke: [[f64; 2]]) needs { art.Angles } {
+    let path: Vec<[f64; 4]> = [
+        [offset*0.289 + (q[0] - 0.5)*0.212, -1.814, 0.554 + (q[1] - 0.5)*0.286, 0.021] for q in stroke
+    ]
+    kit.tube(WHITE, path, 7)
+}
+
+priv fn legend(mut kit: art.Kit) needs { art.Angles } {
+    // A row of raised glass letters on a hand-painted enamel cartouche.
+    let p: [f64; 3] = [0.0, -1.752, 0.554]
+    kit.loft(RED, p, [
+        [-0.037, 0.918, 0.221, 0.0], [0.043, 0.918, 0.221, 0.0]
+    ], 0.153, [art.X, art.Z, art.mul(art.Y, -1.0)])
+    letter(mut kit, -2.0, [
+        [0.92,0.766], [0.814,0.919], [0.58,0.982], [0.263,0.93], [0.084,0.71], [0.084,0.297],
+        [0.217,0.116], [0.456,0.023], [0.791,0.079], [0.903,0.176], [0.903,0.446], [0.559,0.446]
+    ])
+    letter(mut kit, -1.0, [[0.152,0.965], [0.152,0.064], [0.905,0.064]])
+    letter(mut kit, 0.0, [[0.049,0.04], [0.407,0.951], [0.556,0.951], [0.941,0.032]])
+    letter(mut kit, 0.0, [[0.231,0.353], [0.773,0.353]])
+    for offset in [1.0f64, 2.0] {
+        letter(mut kit, offset, [
+            [0.879,0.819], [0.703,0.947], [0.291,0.947], [0.109,0.794], [0.118,0.641], [0.309,0.546],
+            [0.731,0.436], [0.889,0.329], [0.879,0.194], [0.696,0.052], [0.248,0.052], [0.084,0.181]
+        ])
+    }
+}
+
+priv fn arc(x: f64, t: f64) -> [f64; 3] needs { art.Angles } {
+    [x, -1.682 - 1.119*art.Angles.sin(t*1.217), 2.378 + 0.362*art.Angles.cos(t*1.217)]
+}
+
+priv fn awning(mut kit: art.Kit) needs { art.Angles } {
+    // Sheets are cut narrower than their stitched outside edge. Five curved
+    // battens support an ogee canopy with a scalloped, weighted valance.
+    for i in 0..13 {
+        let material = if i % 2 == 0 { RED } else { WHITE }
+        let before: Vec<[f64; 3]> = []
+        for j in 0..9 {
+            let u = j.to_f64()/8.0
+            let x = (i.to_f64() - 6.5 + u)*0.334
+            let section: Vec<[f64; 3]> = [arc(x, k.to_f64()/6.0) for k in 0..7]
+            section.push(art.add(section[section.len() - 1], [0.0, -0.023, -0.113 - (0.083*art.Angles.sin(art.PI*u))]))
+            if j > 0 {
+                for k in 1..section.len() {
+                    let a = before[k-1]
+                    let b = before[k]
+                    let c = section[k]
+                    let d = section[k-1]
+                    kit.face(material, [a, b, c, d])
+                    kit.face(material, [a, d, c, b])
+                }
+            }
+            before = move section
+        }
+    }
+    for step in 0..5 {
+        let i = step.to_f64() - 2.0
+        let x = i*1.071
+        kit.tube(IRON, [art.sample(art.add(arc(x, k.to_f64()/8.0), [0.0, 0.0, -0.028]), 0.019) for k in 0..9], 7)
+        kit.rod(IRON, [x, -1.633, 2.347], [x, -2.698, 2.487], 0.017, 7)
+    }
+    kit.proxy([0.0, -2.206, 2.549], [4.342, 1.083, 0.177], [0.0, -0.232, 0.973])
+}
+
+priv fn flavours(mut kit: art.Kit, fittings: art.Fittings) needs { art.Angles } fails { workers.Invalid } {
+    // Six separate wells in a common chill cabinet. The blade leaves a
+    // broad, shallow hollow near the well's edge where the last scoop came out.
+    kit.box(SLATE, [-0.589, -1.378, 1.061], [2.028, 0.387, 0.052])
+    let colors: [str; 6] = [CAFE, BERRY, MILK, MINT, CAFE, MILK]
+    for i in 0..colors.len() {
+        let surface = colors[i]
+        let p: [f64; 3] = [-1.432 + (0.337*i.to_f64()), -1.373, 1.043]
+        kit.place(fittings, "pan", p, [TIN, SLATE], art.AXES, 0.68)?
+        let fill = ["ripple", "scoop", "churn"][i % 3]
+        kit.place(
+            fittings, fill, p, [surface.clone()], [if i < 3 { art.X } else { art.mul(art.X, -1.0) }, art.Y, art.Z],
+            0.25
+        )?
+        if i == 0 || i == 2 || i == 5 {
+            kit.place(fittings, "server", art.add(p, [0.054, 0.066, 0.188]), [TIN, if i == 2 { BLUE } else { WOOD }], art.AXES, 0.68)?
+        }
+
+        // Folded metal holders and a little drawing of a waffle cone.
+        let center: [f64; 3] = [p[0], -1.623, 1.098]
+        kit.box(SLATE, center, [0.279, 0.018, 0.104])
+        let card = art.decal(art.add(center, [0.0, -0.014, 0.0]), art.X, art.Z)
+        card.patch(mut kit, WAFER, [[-0.109, 0.002], [-0.083, -0.037], [-0.058, 0.002]])
+        kit.cylinder(surface, card.point(-0.083, 0.013), art.Y, 0.023, 0.011, 8)
+        card.stripe(mut kit, WHITE, 0.0, 0.013, 0.089, 0.012)
+        card.stripe(mut kit, WHITE, -0.012, -0.014, 0.064, 0.009)
+        card.stencil(mut kit, WHITE, [0.092, 0.0], "24", 0.044)
+    }
+    for n in 0..3 {
+        let p: [f64; 3] = [0.882 + (0.166*n.to_f64()), -1.503, 1.04]
+        kit.shell(TIN, p, art.Z, [
+            [0.0, 0.072], [0.017, 0.076], [0.183, 0.078], [0.192, 0.081], [0.201, 0.077], [0.202, 0.061]
+        ], 14, true)
+        let count = [4.0f64, 7.0, 5.0][n]
+        for j in 0..count.to_u64() {
+            kit.shell(WAFER, art.add(p, [0.0, 0.0, 0.124 + (0.044*j.to_f64())]), art.Z, [
+                [0.0, 0.014], [0.112, 0.063], [0.121, 0.065], [0.123, 0.057]
+            ], 9)
+        }
+        kit.place(fittings, "cone", art.add(p, [0.0, 0.0, 0.095 + (count*0.044)]), [WAFER, MILK], art.AXES, 0.68)?
+    }
+    kit.box(WHITE, [1.133, -1.146, 1.227], [0.721, 0.366, 0.409])
+    kit.box(SLATE, [1.133, -1.344, 1.274], [0.582, 0.061, 0.159])
+    kit.box(RED, [1.113, -1.387, 1.221], [0.399, 0.013, 0.013])
+
+    // Service side. Stack paper cups within reach and keep topping jars
+    // on the raised shelf. Breaks in the stacks show what has been used.
+    for j in 0..3 {
+        let z = 0.963 + (j.to_f64()*0.498)
+        kit.box(WOOD, [0.0, 1.302, z], [4.212, 0.394, 0.071])
+        for i in [-6.0f64, -3.0, 0.0, 3.0, 6.0] {
+            let x = i*0.277
+            kit.beam(WHITE, [x, 1.477, z - 0.186], [x, 1.131, z - 0.034], 0.044)
+        }
+        for step in 0..15 {
+            let i = step.to_f64() - 7.0
+            // The three shelf patterns repeat after 120 positions. Shift
+            // the signed bay by a full period for unsigned indexing.
+            let index = step + 120 - 7
+            let gap = (index + j*3) % 8
+            if gap == 2 || gap == 3 {
+                continue
+            }
+            let color = [BLUE, WHITE, BERRY, RED, MINT][(index/3 + j) % 5]
+            let p: [f64; 3] = [i*0.257, 1.297 + (0.041*art.Angles.sin(i)), z + 0.035]
+            if j == 1 && -3.0 <= i && i <= 3.0 {
+                kit.shell([CAFE, BERRY, MILK][index % 3], p, art.Z, [
+                    [0.0, 0.081], [0.013, 0.092], [0.247, 0.092], [0.274, 0.067], [0.301, 0.067]
+                ], 12, true)
+                kit.cylinder(TIN, art.add(p, [0.0, 0.0, 0.306]), art.Z, 0.075, 0.031, 12)
+                kit.cylinder(WHITE, art.add(p, [0.0, 0.0, 0.145]), art.Z, 0.094, 0.114, 12)
+            } else {
+                let count = 2.0 + (((index*7 + j) % 5).to_f64())
+                let h = 0.148 + (count*0.031)
+                kit.shell(color, p, art.Z, [
+                    [0.0, 0.068], [0.148, 0.106], [h, 0.106], [h + 0.011, 0.111], [h + 0.018, 0.098],
+                    [h + 0.018, 0.0]
+                ], 10)
+                for k in 0..count.to_u64() {
+                    kit.shell(WHITE, art.add(p, [0.0, 0.0, 0.161 + (0.031*k.to_f64())]), art.Z, [
+                        [0.0, 0.11], [0.009, 0.11]
+                    ], 10)
+                }
+            }
+        }
+    }
+}
+
+priv fn kiosk(mut kit: art.Kit, fittings: art.Fittings) needs { art.Angles } fails { workers.Invalid } {
+    // A shallow shop on the quay. The wide hatch and glass side lights
+    // read as independent apertures when circling the serving counter.
+    solid(mut kit, BLUE, [0.0, 1.546, 1.414], [4.727, 0.141, 2.829])
+    solid(mut kit, BLUE, [0.0, -1.546, 0.468], [4.728, 0.156, 0.936])
+    solid(mut kit, WHITE, [0.0, -1.551, 2.579], [4.759, 0.179, 0.547])
+    for side in art.SIDES {
+        let x = side*2.347
+        solid(mut kit, BLUE, [x, 0.0, 1.418], [0.138, 3.151, 2.836])
+        solid(mut kit, BLUE, [side*1.989, -1.546, 1.617], [0.761, 0.172, 1.399])
+        for end in art.SIDES {
+            kit.box(WHITE, [x, end*1.553, 1.439], [0.183, 0.199, 2.867])
+        }
+        kit.box(WHITE, [side*1.661, -1.636, 1.643], [0.126, 0.188, 1.414])
+        kit.box(WHITE, [side*1.716, -1.702, 1.014], [0.154, 0.204, 0.161])
+        kit.box(WOOD, [side*1.882, -1.782, 0.468], [0.089, 0.096, 0.936])
+        kit.beam(WHITE, [side*1.506, -1.603, 0.505], [side*1.506, -2.131, 0.916], 0.081, 0.087)
+        kit.shell(WHITE, [side*2.429, 0.0, 1.728], art.mul(art.X, side), [
+            [0.0, 0.592], [0.087, 0.556], [0.108, 0.479], [0.034, 0.449]
+        ], 28)
+        kit.cylinder(GLASS, [side*2.469, 0.0, 1.728], art.X, 0.469, 0.074, 28)
+        kit.box(WHITE, [side*2.517, 0.0, 1.728], [0.071, 0.061, 0.941])
+        kit.box(WHITE, [side*2.517, 0.0, 1.728], [0.071, 0.939, 0.062])
+        for step in 0..17 {
+            let n = step.to_f64() - 8.0
+            let y = 0.173*n
+            if y.abs() > 0.57 {
+                kit.box(BLUE, [side*2.43, y, 1.431], [0.049, 0.04, 2.85])
+            }
+        }
+        let center: [f64; 3] = [0.0, side*1.547, 0.0]
+        kit.plate(WHITE, center, [
+            [-2.409, 2.81], [2.409, 2.81], [0.0, 4.061]
+        ], 0.154, [art.X, art.Z, art.mul(art.Y, -1.0)])
+        let up: [f64; 3] = [0.456*side, 0.0, 0.89]
+        let across: [f64; 3] = [0.89, 0.0, -0.456*side]
+        let p: [f64; 3] = [1.322*side, 0.0, 3.392]
+        let size: [f64; 3] = [3.027, 3.891, 0.117]
+        kit.box(SLATE, p, size, [across, art.Y, up])
+        kit.proxy(p, size, up)
+        for step in 0..11 {
+            let j = step.to_f64() - 5.0
+            kit.box(
+                IRON, art.add(p, art.mul(up, 0.066), art.mul(art.Y, j*0.383)), [3.039, 0.042, 0.049],
+                [across, art.Y, up]
+            )
+        }
+        for end in art.SIDES {
+            kit.box(
+                WHITE, art.add(p, art.mul(up, -0.096), art.mul(art.Y, end*1.89)), [3.146, 0.121, 0.156],
+                [across, art.Y, up]
+            )
+        }
+    }
+    kit.cylinder(SLATE, [0.0, 0.0, 4.109], art.Y, 0.087, 3.937)
+    for step in 0..27 {
+        let n = step.to_f64() - 13.0
+        kit.box(BLUE, [n*0.173, -1.641, 0.443], [0.051, 0.042, 0.856])
+    }
+    kit.box(WHITE, [0.0, -1.661, 0.097], [4.769, 0.159, 0.124])
+    kit.loft(WOOD, [0.0, -1.621, 0.986], [[-0.052, 1.952, 0.613, 0.0], [0.052, 1.952, 0.613, 0.0]], 0.188)
+    kit.proxy([0.0, -1.621, 0.986], [3.904, 1.226, 0.104])
+
+    // Narrow glass guard at the edge of the tubs.
+    solid(mut kit, CLEAR, [-0.618, -1.586, 1.293], [2.095, 0.012, 0.517])
+    for x in [-1.666f64, 0.437] {
+        kit.box(STEEL, [x, -1.585, 1.298], [0.043, 0.045, 0.528])
+    }
+    kit.box(STEEL, [-0.614, -1.588, 1.55], [2.126, 0.04, 0.031])
+    flavours(mut kit, fittings)?
+    awning(mut kit)
+    legend(mut kit)
+    ice_cream(mut kit)
+}
+
+priv fn winch(mut kit: art.Kit) needs { art.Angles } {
+    // A bolted bed carries the worm gearbox, a paid-out length of line
+    // and two loose wraps. Shaft centres coincide with the cable drum.
+    let y: f64 = 7.412
+    solid(mut kit, OAK, [0.0, y, 0.093], [2.196, 1.091, 0.261])
+    solid(mut kit, IRON, [0.0, y, 0.291], [1.623, 0.966, 0.151])
+    for side in art.SIDES {
+        let x = side*0.489
+        let outline: [[f64; 2]; 4] = [[-0.413, 0.338], [0.448, 0.338], [0.135, 0.977], [-0.129, 0.977]]
+        kit.plate(PAINT, [x, y, 0.0], outline, 0.089, [art.Y, art.Z, art.X], 0.014)
+        kit.cylinder(IRON, [x, y, 0.759], art.X, 0.157, 0.186)
+        kit.cylinder(STEEL, [x, y, 0.759], art.X, 0.122, 0.205)
+        kit.cylinder(IRON, [side*0.38, y, 0.759], art.X, 0.356, 0.058, 20)
+        for sign in art.SIDES {
+            kit.cylinder(STEEL, [x, y + (0.39*sign), 0.38], art.Z, 0.043, 0.049, 6)
+        }
+    }
+    kit.cylinder(IRON, [0.0, y, 0.759], art.X, 0.226, 0.766, 20)
+    kit.proxy([0.0, y, 0.708], [1.163, 0.742, 0.786])
+    kit.tube(
+        STEEL,
+        [[
+            -0.344 + (0.693*j.to_f64()/264.0), y + (0.228*art.Angles.cos(j.to_f64()*art.PI/6.0)),
+            0.759 + (0.228*art.Angles.sin(j.to_f64()*art.PI/6.0)), 0.014
+        ] for j in 0..265],
+        5
+    )
+    kit.cylinder(PAINT, [0.738, y, 0.759], art.X, 0.191, 0.31, 12)
+    kit.cylinder(IRON, [0.917, y, 0.759], art.X, 0.091, 0.065, 10)
+    kit.rod(PAINT, [0.959, y, 0.759], [0.959, y + 0.176, 1.014], 0.049)
+    kit.cylinder(RUBBER, [1.062, y + 0.176, 1.014], art.X, 0.049, 0.209)
+    kit.rod(STEEL, [0.0, y, 0.54], [0.0, 3.817, 0.468], 0.019, 7)
+}
+
+priv fn bogie(mut kit: art.Kit) needs { art.Angles } {
+    for sign in art.SIDES {
+        let x = 1.281*sign
+        solid(mut kit, PAINT, [x, 1.741, 0.379], [0.246, 4.234, 0.289])
+        for end in art.SIDES {
+            let y = 1.737 + (1.692*end)
+            kit.shell(IRON, [x, y, 0.172], art.X, [
+                [-0.104, 0.0], [-0.103, 0.196], [-0.079, 0.196], [-0.073, 0.169], [0.063, 0.169],
+                [0.071, 0.196], [0.098, 0.196], [0.098, 0.0]
+            ], 20)
+            kit.cylinder(STEEL, [x, y, 0.172], art.X, 0.073, 0.301)
+            kit.cylinder(IRON, [x + (0.151*sign), y, 0.172], art.X, 0.031, 0.053, 6)
+            kit.box(IRON, [x + (0.107*sign), y, 0.261], [0.061, 0.296, 0.296])
+            let fixture: [f64; 3] = [0.922*sign, y, 1.031]
+            let a: [f64; 3] = [0.276*sign, y, 0.514]
+            kit.beam(PAINT, a, fixture, 0.148, 0.137)
+            kit.proxy(
+                art.mul(art.add(a, fixture), 0.5), [0.148, 0.137, art.length(art.sub(fixture, a))],
+                art.sub(fixture, a)
+            )
+            kit.beam(PAINT, [x, y, 0.446], fixture, 0.128, 0.136)
+            kit.cylinder(IRON, fixture, art.Y, 0.097, 0.285)
+            for dx in [-0.106f64, 0.106] {
+                kit.cylinder(STEEL, [fixture[0], y + dx, fixture[2]], art.Y, 0.036, 0.082, 6)
+            }
+        }
+        let tilt = 0.57*sign
+        let across: [f64; 3] = [art.Angles.cos(tilt), 0.0, art.Angles.sin(tilt)]
+        let normal: [f64; 3] = [-art.Angles.sin(tilt), 0.0, art.Angles.cos(tilt)]
+        let p: [f64; 3] = [0.904*sign, 1.724, 1.151]
+        kit.box(OAK, p, [0.286, 4.171, 0.187], [across, art.Y, normal])
+        kit.box(RUBBER, art.add(p, art.mul(normal, 0.106)), [0.294, 4.192, 0.042], [across, art.Y, normal])
+        kit.proxy(p, [0.298, 4.182, 0.23], normal)
+        for y in [0.043f64, 3.427] {
+            kit.beam(PAINT, [x, y, 0.355], [0.0, 1.745, 0.314], 0.069, 0.108)
+        }
+    }
+    for y in [0.041f64, 1.721, 3.417] {
+        solid(mut kit, PAINT, [0.0, y, 0.426], [2.746, 0.164, 0.143])
+        kit.box(RUBBER, [0.0, y, 0.535], [0.322, 0.196, 0.1])
+    }
+}
+
+priv fn slip(mut kit: art.Kit) needs { art.Angles } {
+    // The entire rail assembly, winch and cradle share one pitch at runtime.
+    // The datum is the running surface on the two rails.
+    for sign in art.SIDES {
+        let x = sign*1.281
+        for row in [[0.157f64, -0.143, 0.031], [0.047, -0.089, 0.1], [0.112, -0.023, 0.053]] {
+            let width = row[0]
+            let z = row[1]
+            let height = row[2]
+            kit.box(IRON, [x, 0.0, z], [width, 16.18, height])
+        }
+        kit.proxy([x, 0.0, -0.081], [0.161, 16.18, 0.16])
+        kit.box(STEEL, [x, 0.0, -0.001], [0.081, 16.169, 0.012])
+        for end in art.SIDES {
+            solid(mut kit, RED, [x, end*7.932, 0.107], [0.216, 0.119, 0.218])
+        }
+        for i in 0..13 {
+            let y = 1.209*(i.to_f64() - 6.0)
+            kit.box(IRON, [x, y, -0.132], [0.291, 0.179, 0.073])
+            for dx in [-0.104f64, 0.104] {
+                kit.cylinder(STEEL, [x + dx, y, -0.082], art.Z, 0.024, 0.044, 6)
+            }
+        }
+
+        // Timber bearers continue into the shallow rock bed.
+        for i in 0..6 {
+            let y = 1.209*(2.0*i.to_f64() - 5.0)
+            kit.box(OAK, [x, y, -1.452], [0.263, 0.251, 2.237])
+            kit.proxy([x, y, -1.452], [0.263, 0.251, 2.237])
+        }
+    }
+    for n in 0..13 {
+        let y = 1.209*(n.to_f64() - 6.0)
+        solid(mut kit, OAK, [0.0, y, -0.257], [3.361, 0.237, 0.212])
+    }
+    winch(mut kit)
+    bogie(mut kit)
+}
+
+pub fn build(mut kit: art.Kit, name: str) needs { art.Angles, std.sys.Fs } fails { workers.Invalid } {
+    kit.paint(BLUE, [77, 125, 155])
+    kit.paint(WHITE, [244, 235, 214])
+    kit.paint(RED, [176, 43, 32])
+    kit.paint(MINT, [155, 189, 147])
+    kit.paint(BERRY, [220, 121, 118])
+    kit.paint(MILK, [241, 218, 162])
+    kit.paint(WAFER, [191, 127, 59])
+    kit.paint(CAFE, [98, 55, 33])
+    kit.paint(WOOD, [176, 139, 92])
+    kit.paint(OAK, [77, 58, 43])
+    kit.paint(PAINT, [151, 50, 27])
+    kit.paint(GLASS, [38, 64, 76])
+    kit.paint(STEEL, [168, 176, 178])
+    kit.paint(IRON, [61, 68, 71])
+    kit.paint(RUBBER, [35, 37, 43])
+    kit.paint(SLATE, [54, 78, 83])
+    kit.paint(CLEAR, [31, 78, 88])
+    kit.paint(TIN, [202, 214, 220])
+
+    if name == "kiosk" { kiosk(mut kit, art.Fittings.load(["coast/store"])?)? }
+    else { slip(mut kit) }
+}

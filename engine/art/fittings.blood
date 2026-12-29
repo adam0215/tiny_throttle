@@ -1,0 +1,156 @@
+namespace art
+
+priv struct Triangle {
+    slot: u64
+    points: [[f64; 3]; 3]
+}
+
+/// A small Wavefront library. Coordinates stay in the local, Z-up frame
+/// of each tool. The assembly chooses which swatch each slot maps to.
+pub struct Fittings {
+    shapes: Map<str, Vec<Triangle>> = Map.new()
+    order: Vec<str> = []
+    loose: Vec<(u64, [f64; 3])> = []
+}
+
+priv fn invalid(move message: str) -> workers.Invalid { workers.Invalid { message: move message } }
+
+priv fn Fittings.parse(mut f: Fittings, text: str, file: str, editable: bool = false) fails { workers.Invalid } {
+    let vertices: Vec<[f64; 3]> = [ZERO]
+    let base = f.order.len()
+    let starts: Vec<u64> = []
+    let used: Vec<bool> = []
+    let slot: Option<u64> = .None
+    let shape: Option<u64> = .None
+    let row: u64 = 0
+    for line in text.lines_views() {
+        row += 1
+        let fields = line.split_whitespace()
+        if fields.is_empty() || fields[0].starts_with("#") { continue }
+        match fields[0] {
+            "o" if fields.len() == 2 => {
+                if f.shapes.contains(fields[1]) { fail invalid("Duplicate shape ${fields[1]} in $file") }
+                shape = .Some(f.shapes.ensure_str(fields[1], []))
+                f.order.push(fields[1].clone())
+                if editable { starts.push(vertices.len()) }
+                slot = .None
+            }
+            "v" if fields.len() == 4 => {
+                let v = ZERO
+                for i in 0..3 {
+                    v[i] = std.num.parse_f64(fields[i+1]) catch { _ => fail invalid("Invalid vertex in $file at $row") }
+                    if !v[i].is_finite() { fail invalid("Non-finite vertex in $file at $row") }
+                }
+                vertices.push(v)
+                if editable { used.push(false) }
+            }
+            "usemtl" if fields.len() == 2 => {
+                let value = std.num.parse_u64(fields[1]) catch { _ => fail invalid("Invalid finish in $file at $row") }
+                slot = .Some(value)
+            }
+            "f" if fields.len() == 4 => {
+                let .Some(group) = shape else { fail invalid("A face needs an object in $file at $row") }
+                let .Some(material) = slot else { fail invalid("A face needs a finish in $file at $row") }
+                let points = [ZERO; 3]
+                for i in 0..3 {
+                    let id = std.num.parse_u64(fields[i+1]) catch { _ => fail invalid("Invalid index in $file at $row") }
+                    if id < 1 || id >= vertices.len() { fail invalid("Index out of range in $file at $row") }
+                    points[i] = vertices[id]
+                    if editable { used[id-1] = true }
+                }
+                f.shapes.with_value_mut(group) { mut faces => faces.push(Triangle { slot: material, points }) }
+            }
+            _ => fail invalid("Expected triangulated fittings in $file at $row")
+        }
+    }
+    // Preserve unreferenced mounting points for the next export, even
+    // when an editor discarded them. Assembly only needs the triangles.
+    for i in 0..starts.len() {
+        let end = if i+1 < starts.len() { starts[i+1] } else { vertices.len() }
+        for j in starts[i]..end { if !used[j-1] { f.loose.push((base+i, vertices[j])) } }
+    }
+}
+
+pub fn Fittings.load(stems: [str], editable: bool = false) -> Fittings needs { std.sys.Fs } fails { workers.Invalid } {
+    let f = Fittings {}
+    for stem in stems {
+        let path = "art/$stem.obj"
+        let data = forge.read_bounded(path, 16 * 1024 * 1024)?
+        let text = std.bytes.Bytes.into_str(std.bytes.Bytes.from_vec(move data)) catch {
+            _ => fail invalid("Expected UTF-8 in $path")
+        }
+        f.parse(text, path, editable)?
+    }
+    move f
+}
+
+@derive(Copy, Eq, Hash)
+priv struct Joint { at: [u64; 3] }
+
+priv struct Facet { face: Triangle, normal: [f64; 3] }
+
+priv fn corner_normal(adjacent: [[f64; 3]], normal: [f64; 3], smooth: f64) -> [f64; 3] {
+    let sum = [Sum {}; 3]
+    for n in adjacent {
+        if dot(n, normal) >= smooth {
+            for j in 0..3 { Sum.include(mut sum[j], n[j]) }
+        }
+    }
+    unit([Sum.get(sum[0]), Sum.get(sum[1]), Sum.get(sum[2])])
+}
+
+/// Mirrored mounts reverse winding. Smooth only where the dihedral passes
+/// the selected cosine threshold, allowing finish changes on curved metal.
+pub fn Kit.place(mut k: Kit, f: Fittings, name: str, center: [f64; 3], materials: [str],
+                 axes: [[f64; 3]; 3] = AXES, smooth: f64 = 2.0) fails { workers.Invalid } {
+    let .Some(faces) = f.shapes.get_view(name) else { fail invalid("Unknown fitting $name") }
+    let mirrored = dot(cross(axes[0], axes[1]), axes[2]) < 0.0
+    let adjacent = Map.new<Joint, Vec<[f64; 3]>>()
+    let facets: Vec<Facet> = []
+    for face in faces {
+        if face.slot >= materials.len() { fail invalid("Missing finish ${face.slot} on $name") }
+        let p = [ZERO; 3]
+        for j in 0..3 {
+            let at = if mirrored { 2 - j } else { j }
+            p[at] = add(center, oriented(axes, face.points[j]))
+        }
+        if smooth > 1.0 {
+            k.face(materials[face.slot], p)
+            continue
+        }
+        let plane = cross(sub(p[1], p[0]), sub(p[2], p[0]))
+        if length(plane) < 1.0e-12 { fail invalid("Collapsed triangle on $name") }
+        let n = unit(plane)
+        facets.push(Facet { face: Triangle { points: p, slot: face.slot }, normal: n })
+        for v in p {
+            let index = adjacent.ensure(Joint { at: bits(v) }, [])
+            adjacent.with_value_mut(index) { mut list => list.push(n) }
+        }
+    }
+    for facet in facets {
+        let tri = facet.face
+        let normals = [ZERO; 3]
+        for i in 0..3 {
+            let .Some(ns) = adjacent.get_view(Joint { at: bits(tri.points[i]) }) else { fail invalid("Missing corner on $name") }
+            normals[i] = corner_normal(ns.view_of(), facet.normal, smooth)
+        }
+        k.face(materials[tri.slot], tri.points, normals)
+    }
+}
+
+pub fn Kit.place_all(mut k: Kit, f: Fittings, smooth: f64) fails { workers.Invalid } {
+    let palette: Vec<str> = []
+    for swatch in k.swatches { palette.push(swatch.name.clone()) }
+    for name in f.order { k.place(f, name, ZERO, palette, AXES, smooth)? }
+}
+
+test "fittings repair mirror winding and reject invalid slot and vertex references" {
+    let f = Fittings {}
+    let s = "o arm\nv 0 0 0\nv 1 0 0\nv 0 1 0\nusemtl 0\nf 1 2 3\n"
+    f.parse(s, "sample")?
+    let k = Kit {}
+    k.place(f, "arm", ZERO, ["Iron"], [mul(X,-1.0), Y, Z], 0.65)?
+    assert k.sections.get_view("Iron") is .Some(part) && part.vertices[0].normal == gltf(Z)
+    assert (try k.place(f, "arm", ZERO, [])) is .Err(_)
+    assert (try f.parse("o hub\nusemtl 0\nf 1 2 3\n", "bad")) is .Err(_)
+}

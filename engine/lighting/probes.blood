@@ -1,0 +1,51 @@
+namespace lighting
+
+// Adjacent probes share Y, Z and the same obstruction. Keep the four
+// coordinates independent, with the same rounding as Q.rotate_fused.
+@derive(Copy)
+priv struct Probes4 {
+    x: simd<f32, 4>
+    y: simd<f32, 4>
+    z: simd<f32, 4>
+}
+
+@inline(always)
+priv fn rotate4(q: flight.Q, p: Probes4) -> Probes4 {
+    let u = q.xyz
+    let x = std.simd.f32x4.fma(splat(-u.z), p.y, splat(u.y) * p.z)
+    let y = std.simd.f32x4.fma(splat(-u.x), p.z, splat(u.z) * p.x)
+    let z = std.simd.f32x4.fma(splat(-u.y), p.x, splat(u.x) * p.y)
+    let a = splat(q.w * q.w - u.dot(u))
+    let b = (p.x * splat(u.x) + p.y * splat(u.y) + p.z * splat(u.z)) * splat(2.0)
+    let c = splat(q.w * 2.0)
+    Probes4 {
+        x: p.x * a + splat(u.x) * b + x * c
+        y: p.y * a + splat(u.y) * b + y * c
+        z: p.z * a + splat(u.z) * b + z * c
+    }
+}
+
+@inline(always)
+priv fn clamp4(p: Probes4, lo: flight.V, hi: flight.V) -> Probes4 {
+    Probes4 {
+        x: p.x.max(splat(lo.x)).min(splat(hi.x))
+        y: p.y.max(splat(lo.y)).min(splat(hi.y))
+        z: p.z.max(splat(lo.z)).min(splat(hi.z))
+    }
+}
+
+@inline(always)
+priv fn closest4(s: Solid, p: Probes4) -> Probes4 {
+    if s.rotation.w.abs() >= 0.9999999 { return clamp4(p, s.lo, s.hi) }
+    let x = splat(s.center.x)
+    let y = splat(s.center.y)
+    let z = splat(s.center.z)
+    let local = rotate4(s.rotation.inverse(), Probes4 { x: p.x - x, y: p.y - y, z: p.z - z })
+    let delta = rotate4(s.rotation, clamp4(local, s.half.neg(), s.half))
+    Probes4 { x: x + delta.x, y: y + delta.y, z: z + delta.z }
+}
+
+@inline(always)
+priv fn point4(p: Probes4, i: u64) -> flight.V {
+    flight.v(std.simd.f32x4.to_array(p.x)[i], std.simd.f32x4.to_array(p.y)[i], std.simd.f32x4.to_array(p.z)[i])
+}

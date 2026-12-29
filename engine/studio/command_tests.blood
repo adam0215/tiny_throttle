@@ -1,0 +1,211 @@
+namespace studio
+
+priv fn replay(p: Preview, catalog: Catalog) -> Preview fails { Error } {
+    let script = p.export()
+    assert script.len() < 65536
+    let restored = Preview.new()
+    restored.command(catalog, script)?
+    restored
+}
+
+priv fn unchanged(p: Preview, catalog: Catalog, invalid: [str]) {
+    let copy = p.clone()
+    let script = p.export()
+    for cmd in invalid {
+        assert (try copy.command(catalog, cmd)).is_err()
+        assert copy.export() == script
+        assert copy.active.history.count == p.active.history.count
+    }
+}
+
+test "aircraft selection frames the new model and validates the diameter" {
+    let p = Preview.new()
+    let catalog = Catalog.new()
+    p.command(catalog, "drone whoop; diameter 28; phase 11; reference")?
+    assert p.drone == .Whoop && p.diameter == 28.0
+    unchanged(p, catalog, ["diameter 32", "drone unknown"])
+    let report = p.report(catalog, 12, Readout {})
+    let json = std.json.Cursor.new(report)
+    assert json.field("revision")?.as_u64()? == 12
+    assert report.contains(r#""model":"whoop""#)
+    p.command(catalog, "drone freestyle")?
+    assert p.diameter == 127.0
+    unchanged(p, catalog, ["diameter 31"])
+    p.command(catalog, "compare")?
+    let restored = replay(p, catalog)?
+    assert restored.drone == .Whoop && restored.diameter == 28.0
+    let v = restored.view(4.0 / 3.0)
+    assert v.drone == .Whoop && v.lens.eye.sub(v.body).length() < 0.2
+}
+
+test "absolute edits reject invalid numbers, missing arguments and trailing words" {
+    let p = Preview.new()
+    let catalog = Catalog.new()
+    p.command(catalog, "orbit 90 -90; zoom 2; rpm 60")?
+    p.advance(0.25)
+    assert (p.phase - std.f32.HALF_PI).abs() < 0.00001
+    p.command(catalog, "phase 45")?
+    p.advance(1.0)
+    assert (p.phase - 0.5 * std.f32.HALF_PI).abs() < 0.00001
+    unchanged(p, catalog, [
+        "orbit 30 NaN", "rpm -1", "zoom inf", "diameter 0", "scene x",
+        "place", "probe", "probe 1 4", "set", "view side extra", "free on",
+        "bookmark recall a", "compare", "drone whoop; phase 361",
+    ])
+    p.command(catalog, "reset")?
+    assert p.export() == Preview.new().export()
+}
+
+test "a rejected edit batch preserves both lighting and object history" {
+    let p = Preview.new()
+    let catalog = Catalog.new()
+    p.command(catalog, "workspace material; material steel; set wear 0.6; workspace world; place 4 3 2 2 2 4; sun 54 11; set temperature 4200; reflection single; debug normals; stochastic off")?
+    unchanged(p, catalog, ["set temperature 5500; place 8 8 1 4 4 -2"])
+    let restored = replay(p, catalog)?
+    assert p.report(catalog, 0, Readout {}) == restored.report(catalog, 0, Readout {})
+    assert restored.active.placement == p.active.placement && restored.workspace == p.workspace
+}
+
+test "free look pivots about the eye and comparison preserves the working camera" {
+    let p = Preview.new()
+    let catalog = Catalog.new()
+    p.command(catalog, "fly 4 7 3 45 12; bookmark save a; reference; set exposure 1.8")?
+    p.camera.orbit(120.0, 22.0)
+    assert p.view(4.0 / 3.0).lens.eye.sub(flight.v(4.0, 7.0, 3.0)).length() < 0.0001
+    let before = p.camera
+    p.command(catalog, "workspace lighting; compare")?
+    assert p.active.settings.day.exposure == 1.0 && p.camera == before
+    p.command(catalog, "compare; bookmark recall a")?
+    assert p.active.settings.day.exposure == 1.8 && p.camera != before
+}
+
+test "camera slots and selection replay across workspaces" {
+    let p = Preview.new()
+    let catalog = Catalog.new()
+    p.command(catalog, "view top; bookmark save a; fly 8 -4 3 35 -5; bookmark save b; place 1 4 2 4 4 4; place 2 8 1 2 2 2; select 1; set height 5; focus")?
+    let copy = replay(p, catalog)?
+    assert copy.active.placement == p.active.placement
+    let o = copy.active.placement.objects[0]
+    assert o.center == flight.v(1.0, 4.0, 2.0) && o.size == flight.v(4.0, 4.0, 5.0)
+    copy.command(catalog, "bookmark recall a")?
+    assert copy.subject() == .Model && copy.camera.preset == .Some(.Top)
+    copy.command(catalog, "bookmark recall b")?
+    assert copy.subject() == .World
+    assert copy.view(16.0 / 9.0).lens.eye.sub(flight.v(8.0, -4.0, 3.0)).length() < 0.0001
+}
+
+test "comparison swaps geometry and sun and requests a fresh bake" {
+    let p = Preview.new()
+    let catalog = Catalog.new()
+    p.command(catalog, "workspace lighting; reference; place 3 3 1 2 2 2; sun 22 17; compare")?
+    assert p.active.placement.count == 0 && p.active.settings.day.azimuth == 32.0
+    assert p.bake == .Some(.Quick)
+    p.command(catalog, "compare")?
+    assert p.active.placement.count == 1 && p.active.settings.day.azimuth == 22.0
+}
+
+test "every module including small parts replays with the original bounds" {
+    let catalog = Catalog.new()
+    let id: u64 = 0
+    while id < world.MODULES {
+        let p = Preview.new()
+        p.command(catalog, "workspace lighting; probes on; probe 3 6 8 4 1.4; set bloom 0.6")?
+        while id < world.MODULES && p.active.placement.count < CAPACITY {
+            p.command(catalog, "place ${module_name(id)} 2 4; set yaw 24")?
+            id += 1
+        }
+        let copy = replay(p, catalog)?
+        assert copy.active.placement == p.active.placement
+        assert copy.active.settings.probes == p.active.settings.probes && copy.active.probe == p.active.probe
+        assert copy.editing_probes && copy.report(catalog, 0, Readout {}) == p.report(catalog, 0, Readout {})
+        unchanged(copy, catalog, ["probe 0", "probe 7", "probe 1 4 3 2 0", "place unknown 3 4", "set yaw NaN"])
+        copy.command(catalog, "reference; probe reset; bloom off; compare")?
+        assert copy.active.settings.probes == p.active.settings.probes && copy.active.settings.bloom == 0.6
+    }
+    assert id > 0 && id == world.MODULES
+}
+
+test "undo restores selection, order and rotated geometry" {
+    let p = Preview.new()
+    let catalog = Catalog.new()
+    p.command(catalog, "place Gate 4 7; place Tower 10 5; select 1")?
+    let before = p.active.placement.clone()
+    p.command(catalog, "set yaw -30; delete; undo")?
+    assert p.active.placement.objects[0].yaw == -30.0
+    p.command(catalog, "undo")?
+    assert p.active.placement == before
+    p.command(catalog, "clear; undo; undo")?
+    assert p.active.placement == before
+}
+
+test "each location keeps its launch, edits and probe settings across bookmarks" {
+    let p = Preview.new()
+    let catalog = Catalog.new()
+    p.command(catalog, "world Äppelbacken; launch 2; tour 2; bookmark save a; place Gate -132 54; probe 6 -108 54 41 1.7; sun 115 18")?
+    let orchard = p.snapshot()
+    let eye = p.view(16.0 / 9.0).lens.eye
+    p.command(catalog, "world skaret; launch 3; shot harbour; bookmark save b; place Beam 201 120 3.2; probe 2 -38 3 2 1.1")?
+    let coast = p.snapshot()
+    p.command(catalog, "world varvet; launch 2; shot dock; workspace lighting; set exposure 1.8; probes on")?
+    let copy = replay(p, catalog)?
+    assert copy.workspace == .Lighting && copy.active.settings.day.exposure == 1.8
+    assert copy.active.settings.probes == world.Place.Varvet.probes() && copy.launch_title(catalog) == "Assembly hall"
+    copy.command(catalog, "bookmark recall a")?
+    assert copy.active.settings.probes == orchard.settings.probes && copy.active.placement == orchard.placement
+    assert copy.launch_title(catalog) == "Orchard"
+    assert copy.view(16.0 / 9.0).lens.eye.sub(eye).length() < 0.0001
+    copy.command(catalog, "bookmark recall b")?
+    assert copy.active.settings.probes == coast.settings.probes && copy.active.placement == coast.placement
+    assert copy.launch_title(catalog) == "Village"
+    copy.command(catalog, "probe reset")?
+    assert copy.active.settings.probes == world.Place.Skaret.probes() && copy.active.time == 4.0
+}
+
+test "backdrop translates the eye and aircraft to the launch pad" {
+    let p = Preview.new()
+    let catalog = Catalog.new()
+    p.command(catalog, "scene varvet")?
+    let v = p.view(1024.0 / 720.0)
+    let pad = world.Place.Varvet.launch(0)
+    assert !v.showcase && v.body.sub(pad.add(flight.Z.scale(1.33))).length() < 0.0001
+    let .Some(pixel) = v.lens.project(v.body) else { assert false; return }
+    assert pixel.x.abs().max(pixel.y.abs()) < 0.0001
+}
+
+test "save replay accepts every Add slot at every launch" {
+    let catalog = Catalog.new()
+    for place in world.PLACES {
+        for launch in 0..place.start_count() {
+            let p = Preview.new()
+            p.set_world(place)
+            p.launch(catalog, launch)?
+            p.command(catalog, "palette Drain")?
+            for _ in 0..CAPACITY { p.add_near_view()? }
+            let copy = replay(p, catalog)?
+            assert copy.active.placement == p.active.placement
+        }
+    }
+}
+
+test "save replay keeps a free camera and bookmark at the edge of the flight range" {
+    let catalog = Catalog.new()
+    let p = Preview.new()
+    p.command(catalog, "fly -10000 0 1 180 0; bookmark save a; fly 0 10000 2 -90 0")?
+    let copy = replay(p, catalog)?
+    let eye = copy.view(1.0).lens.eye
+    assert eye.sub(flight.v(0.0, 10000.0, 2.0)).length() < 0.001
+    copy.command(catalog, "bookmark recall a")?
+    assert copy.view(1.0).lens.eye.sub(flight.v(-10000.0, 0.0, 1.0)).length() < 0.001
+}
+
+test "save replay restores the last material sample when another tab was open" {
+    let catalog = Catalog.new()
+    for sample in ["model", "world", "swatch"] {
+        let p = Preview.new()
+        p.command(catalog, "sample $sample; workspace world; material authored")?
+        let copy = replay(p, catalog)?
+        assert copy.workspace == .World && copy.active.settings.roughness < 0.0
+        copy.enter(.Material)
+        assert copy.subject().name() == sample
+    }
+}

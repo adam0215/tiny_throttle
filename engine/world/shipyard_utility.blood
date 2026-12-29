@@ -1,0 +1,155 @@
+namespace world
+
+// Steam feed from the boiler house, with flanged joints, shaped
+// expansion loops and branch lines into the fabrication shop.
+
+priv fn power_build(mut s: Scene) {
+    for (x, y, h, r) in [(109.0f32, 88.0f32, 53.0f32, 2.83f32), (-65.0, 99.0, 34.0, 2.16)] {
+        power_stack(mut s, xyz(x, y, 7.0), h, r)
+    }
+    for (x, y, h, r) in [
+        (132.0f32, 8.0f32, 18.0f32, 9.0f32),
+        (152.0, 8.0, 18.0, 9.0),
+        (141.0, 30.0, 23.0, 10.0),
+        (129.0, -12.9, 12.0, 6.2),
+        (146.0, -13.1, 14.0, 5.7),
+    ] {
+        power_tank(mut s, xyz(x, y, 7.0), h, r)
+    }
+    for n in 0..17 {
+        let x = -130.0 + 16.0 * n.to_f32()
+        for y in [57.29f32, 61.07] {
+            s.solid([x, y, 10.06], [0.284, 0.294, 6.12], YARD_IRON)
+            s.trim([x, y, 7.33], [0.59, 0.59, 0.66], YARD_SLIP)
+            yard_girder(mut s, xyz(x, y, 11.44), xyz(x, 59.18, 13.07), 0.17, YARD_TEAL)
+        }
+        s.solid([x, 59.18, 13.18], [0.48, 4.35, 0.361], YARD_TEAL)
+    }
+    for (y, r, tint) in [
+        (58.0f32, 0.44f32, YARD_OXIDE),
+        (59.34, 0.656, ZINC),
+        (60.58, 0.359, YARD_TEAL),
+    ] {
+        let start = xyz(-130.0, y, 13.345 + r)
+        for x in [-78.0f32, -15.0, 48.0, 93.0] {
+            let at = xyz(x, y, start.z)
+            yard_pipe(mut s, start, at, r * 2.0, tint)
+            let last = at
+            for (dx, dz) in [(0.0f32, 3.18f32), (6.0, 3.18), (6.0, 0.0)] {
+                let p = at.add(xyz(dx, 0.0, dz))
+                yard_pipe(mut s, last, p, r * 2.0, tint)
+                s.sphere(p, uniform_size(2.0 * r), tint)
+                last = p
+            }
+            s.sphere(at, uniform_size(2.0 * r), tint)
+            start = last
+        }
+        let end = xyz(139.0, y, start.z)
+        yard_pipe(mut s, start, end, 2.0 * r, tint)
+        for (x, endpoint) in [
+            (-130.0f32, 65.5f32),
+            (-2.0, 40.0),
+            (28.0, 40.0),
+            (75.0, 74.5),
+            (139.0, 30.0),
+        ] {
+            let p = xyz(x, y, start.z)
+            let approach: f32 = if endpoint > y { 1.0 } else { -1.0 }
+
+            // Each pipe takes its own lane on the cross-over.
+            let delta = xyz((y - 59.34) * 1.59, 0.0, 0.0)
+            let elbow = p.add(delta)
+            let wall = if x == -130.0 {
+                shop_south_wall(YARD_RAIL, elbow.x)
+            } else if x == 75.0 {
+                shop_south_wall(YARD_FOUNDRY, elbow.x)
+            } else {
+                endpoint
+            }
+            let finish = xyz(elbow.x, wall, start.z)
+            s.sphere(elbow, uniform_size(2.0 * r), tint)
+            yard_pipe(mut s, elbow, finish, 2.0 * r, tint)
+            for offset in [2.0f32, 5.0] {
+                let p = finish.sub(flight.Y.scale(offset).scale(approach))
+                yard_wire(mut s, p.sub(flight.Y.scale(0.135)),
+                    p.add(flight.Y.scale(0.135)), 2.38 * r, YARD_IRON)
+            }
+        }
+        for j in -8i64..9i64 {
+            let p = xyz(16.0 * j.to_f32() - 2.0, y, start.z)
+            for dx in [-0.126f32, 0.126] {
+                let at = p.add(flight.X.scale(dx))
+                yard_wire(mut s, at.sub(flight.X.scale(0.092)),
+                    at.add(flight.X.scale(0.092)), 2.32 * r, YARD_IRON)
+            }
+        }
+    }
+}
+
+priv fn power_stack(mut s: Scene, p: flight.V, h: f32, r: f32) {
+    s.solid(p.add(flight.Z.scale(2.7)).array(), [r * 2.47, r * 2.47, 5.4], YARD_BRICK)
+    let slice = h / 15.0
+    for i in 1..15 {
+        let t = i.to_f32()
+        let width = (1.0 - 0.023 * t) * r
+        let bottom = p.add(flight.Z.scale(slice).scale(t))
+        let paint = match i {
+            9 | 11 | 13 => YARD_CREAM,
+            10 | 12 | 14 => YARD_RED,
+            _ => YARD_BRICK,
+        }
+        yard_pipe(mut s, bottom, bottom.add(flight.Z.scale(slice)), 2.0 * width, paint)
+        yard_column(mut s, bottom, width + 0.098, 0.237, YARD_IRON)
+        if i == 7 || i == 13 {
+            yard_column(mut s, bottom, width + 1.474, 0.382, YARD_TEAL)
+            power_rail(mut s, bottom, width + 1.23, 14, 1.35, 0.078, 0.072, YARD_YELLOW)
+        }
+    }
+    let top = p.add(flight.Z.scale(h))
+    yard_column(mut s, top, 0.681 * r, 0.397, YARD_IRON)
+    yard_column(mut s, top.add(flight.Z.scale(0.22)), 0.553 * r, 0.091, RUBBER)
+    for side in BOTH {
+        yard_column(mut s, top.add(xyz(side * r * 0.633, 0.0, 0.38)), 0.146, 0.41, YARD_BEACON)
+    }
+}
+
+priv fn power_tank(mut s: Scene, p: flight.V, h: f32, r: f32) {
+    yard_pipe(mut s, p, p.add(flight.Z.scale(h)), 2.0 * r, YARD_CREAM)
+    yard_column(mut s, p.add(flight.Z.scale(0.37)), r + 0.56, 0.74, YARD_SLIP)
+    yard_column(mut s, p.add(flight.Z.scale(1.66)), r + 0.036, 1.81, YARD_SEA_GREEN)
+    let top = p.add(flight.Z.scale(h))
+    yard_column(mut s, top, r + 0.229, 0.335, YARD_ROOF)
+    for i in 1..5 {
+        yard_column(mut s, p.add(flight.Z.scale(h).scale(0.198).scale(i.to_f32())),
+            r + 0.06, 0.104, ZINC)
+    }
+    for offset in [0.273f32, 0.788] {
+        let theta = offset * std.f32.TAU
+        let vent = top.add(xyz(theta.cos(), theta.sin(), 0.0).scale(r * 0.69))
+        yard_column(mut s, vent.add(flight.Z.scale(0.7)), 0.49, 1.37, ZINC)
+        yard_column(mut s, vent.add(flight.Z.scale(1.38)), 0.67, 0.112, YARD_IRON)
+    }
+    for sign in BOTH {
+        let base = p.add(xyz(0.407 * sign, -r - 0.44, 0.0))
+        yard_wire(mut s, base, base.add(flight.Z.scale(h + 1.1)), 0.102, YARD_IRON)
+    }
+    for i in 0..43 {
+        s.block(p.add(xyz(0.0, -r - 0.44, (h + 0.91) * i.to_f32() / 43.0)),
+            xyz(0.86, 0.068, 0.075), ZINC)
+    }
+    power_rail(mut s, top, r - 0.29, 20, 1.32, 0.083, 0.082, YARD_IRON)
+}
+
+priv fn power_rail(mut s: Scene, base: flight.V, radius: f32, sectors: u64,
+    height: f32, gauge: f32, rim: f32, finish: [f32; 4]) {
+    let n = sectors.to_f32()
+    let rise = flight.Z.scale(height)
+    for i in 0..sectors {
+        let start = i.to_f32() * std.f32.TAU / n
+        let end = start + std.f32.TAU / n
+        let a = base.add(xyz(start.cos(), start.sin(), 0.0).scale(radius))
+        let b = base.add(xyz(end.cos(), end.sin(), 0.0).scale(radius))
+        yard_wire(mut s, a, a.add(rise), gauge, finish)
+        yard_wire(mut s, a.add(rise), b.add(rise), rim, YARD_YELLOW)
+    }
+}

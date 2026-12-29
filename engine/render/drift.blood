@@ -1,0 +1,207 @@
+namespace render
+
+priv const DRIFT_FRAMES: u64 = 8 * 60 + 1
+priv const SPRAY_LIMIT: u64 = 224
+priv const CARD_LIMIT: u64 = MATERIAL_LIMIT + 8 + world.PUFFS + SPRAY_LIMIT
+priv const CARD_FLOATS: u64 = 12
+
+priv struct Drift {
+    frames: Vec<DriftFrame> = []
+    next: u64 = 0
+    count: u64 = 0
+    last: world.Jet = world.Jet {}
+}
+
+priv fn history() -> Drift {
+    Drift { frames: Vec.filled(DRIFT_FRAMES, DriftFrame {}) }
+}
+
+priv fn latest(h: Drift) -> u64 { (h.next + DRIFT_FRAMES - 1) % DRIFT_FRAMES }
+
+priv fn record(mut h: Drift, frame: DriftFrame) {
+    h.frames[h.next] = frame
+    h.next = (h.next + 1) % DRIFT_FRAMES
+    h.count = std.num.min(h.count + 1, DRIFT_FRAMES)
+}
+
+/// The cursor owns the future. Seeking backwards drops it in place,
+/// and an exact hit restores its random sequence and its three traces.
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn advance(mut h: Drift, time: f32, jet: world.Jet, place: world.Place, trees: [Bough], course: flight.Course) {
+    let tick = (time * DRIFT_HZ).clamp(0.0, 4294967040.0).to_u32()
+    let seeking = h.count != 0 && h.frames[latest(h)].tick > tick
+    while h.count != 0 && h.frames[latest(h)].tick > tick {
+        h.next = latest(h)
+        h.count -= 1
+    }
+    let previous = h.last
+    h.last = jet
+    let earlier = if h.count == 0 { tick } else { h.frames[latest(h)].tick }
+    if seeking && h.count != 0 && earlier == tick { return }
+    let dt = tick - earlier
+    if h.count == 0 || dt > 12 || previous.center.sub(jet.center).norm2() > 25.0 || previous.scale != jet.scale {
+        record(mut h, DriftFrame { tick })
+        return
+    }
+
+    while h.frames[latest(h)].tick < tick {
+        let f = h.frames[latest(h)]
+        f.tick += 1
+        let t = (f.tick - earlier).to_f32() / dt.to_f32()
+        let source = world.Jet {
+            center: previous.center.lerp(jet.center, t)
+            up: previous.up.lerp(jet.up, t).unit()
+            ..jet
+        }
+        stir(mut f, source, place, trees, course.at(f.tick.to_f32() * DRIFT_DT))
+        record(mut h, f)
+    }
+}
+
+priv fn drifting(m: Map, s: Options, v: View) -> bool {
+    s.scenery(v) && s.includes(TRANSLUCENT) && !s.includes(OMIT_DRIFT) && m.place != .Blueprint
+}
+
+priv struct Cards {
+    values: Vec<f32> = []
+    count: u64 = 0
+    split: u64 = 0
+}
+
+priv fn empty_cards() -> Cards { Cards { values: Vec.filled(CARD_LIMIT * CARD_FLOATS, 0.0) } }
+
+priv fn card(mut cards: Cards, center: [f32; 4], color: [f32; 4], motion: [f32; 4]) {
+    assert cards.count < CARD_LIMIT
+    let i = cards.count * 3
+    row(mut cards.values, i, center)
+    row(mut cards.values, i + 1, color)
+    row(mut cards.values, i + 2, motion)
+    cards.count += 1
+}
+
+@derive(Copy)
+priv struct Screen {
+    x: flight.V
+    y: flight.V
+    w: flight.V
+    offset: flight.V
+}
+
+priv fn screen(v: View) -> Screen {
+    let m = v.lens.rows()
+    Screen {
+        x: flight.v(m[0][0], m[0][1], m[0][2])
+        y: flight.v(m[1][0], m[1][1], m[1][2])
+        w: flight.v(m[3][0], m[3][1], m[3][2])
+        offset: flight.v(m[0][3], m[1][3], m[3][3])
+    }
+}
+
+priv fn clip(s: Screen, p: flight.V) -> flight.V {
+    flight.v(s.x.dot(p), s.y.dot(p), s.w.dot(p)).add(s.offset)
+}
+
+/// Interpolate the latest completed simulation step. Extrapolation can
+/// show a grain on the wrong side of a roof or a leaf below the ground.
+priv fn particle_card(mut cards: Cards, p: Particle, s: Screen, view: View, residual: f32) {
+    let point = p.position.sub(p.velocity.scale(residual))
+    let q = clip(s, point)
+    if q.z < 0.012 || q.x.abs().max(q.y.abs()) > q.z + p.radius * 2.0 { return }
+    let distance = point.sub(view.lens.eye).length()
+    let t = p.age / p.life
+    let fade = ease(p.age * 18.0) * (1.0 - ease((t - 0.52) * 2.09))
+    fade *= 1.0 - ease((distance - 4.5) / 4.5)
+    let radius = p.radius
+    let alpha = 1.0f32
+    let kind = match p.kind {
+        .Leaf => {
+            if p.bed != 0 && (p.velocity == flight.V {}) {
+                fade *= 1.0 - ease((point.sub(view.body).length() - 2.2) / 0.95)
+            }
+            3.0f32
+        },
+        .Cloud => {
+            radius *= 0.53 + 1.62 * t
+            fade *= ease((distance / radius - 3.0) * 0.37)
+            alpha = 0.18 / (1.0 + 2.7 * t)
+            0.0f32
+        },
+        .Drop => { alpha = 0.54; 2.0f32 },
+        .Mote => { alpha = 0.58; 1.0f32 },
+    }
+    if fade < 0.01 { return }
+    let angle = if p.kind == .Leaf { p.spin } else { s.y.dot(p.velocity).atan2(s.x.dot(p.velocity)) }
+    card(mut cards, extend(point, radius), extend(p.color, fade * alpha), [p.phase, angle, p.age, kind])
+}
+
+priv fn wind_cards(mut cards: Cards, f: DriftFrame, sources: Sources, s: Screen, v: View) {
+    let time = v.seconds * DRIFT_HZ
+    let residual = (1.0 - (time - time.floor())) * DRIFT_DT
+    for leaves in [false, true] {
+        for i in 0..f.count {
+            let p = f.material[i]
+            if (p.kind == .Leaf) == leaves { particle_card(mut cards, p, s, v, residual) }
+        }
+        if !leaves { cards.split = cards.count }
+    }
+    for mast in sources.masts {
+        if cards.count == CARD_LIMIT { break }
+        let point = mast.head
+        let distance = point.sub(v.lens.eye).length()
+        let q = clip(s, point)
+        if distance < 72.0 && q.x.abs().max(q.y.abs()) < q.z + 2.0 {
+            let tint = [0.96f32, 0.21, 0.064, ((72.0 - distance) / 18.0).min(1.0)]
+            card(mut cards, extend(point, 0.82), tint, [point.x + point.y, mast.slot.to_f32(), v.seconds, 4.0])
+        }
+    }
+}
+
+priv fn loose_material(mut cards: Cards, h: Drift, mut plumes: [world.Smoke], mut waves: [world.Wake],
+                       m: Map, s: Options, v: View, u: Uniforms) {
+    cards.count = 0
+    cards.split = 0
+    if h.count == 0 { return }
+    let camera = screen(v)
+    if s.stove && !plumes.is_empty() {
+        plumes[0].draw(v.jet(), v.seconds) { center, color, motion =>
+            card(mut cards, center, color, motion)
+        }
+    }
+
+    let below = u.values[340] > 0.0
+    if s.includes(WATER) && (u.values[287] >= 0.0 || below) && !waves.is_empty() {
+        if below {
+            cards.count = 0
+            m.site.with_course() { course =>
+                let level = course.water.sample(v.lens.eye, v.seconds).height
+                submerged(mut cards, camera, v, waves[0], m, level)
+            }
+            cards.split = cards.count
+            return
+        }
+        let limit = cards.count + SPRAY_LIMIT
+        m.site.with_course() { course =>
+            waves[0].whitecaps(m.site, course, m.coast, v.lens, v.seconds) { drop =>
+                if cards.count < limit { particle_card(mut cards, bead(drop), camera, v, 0.0) }
+            }
+        }
+    }
+    wind_cards(mut cards, h.frames[latest(h)], m.sources, camera, v)
+}
+
+/// One contiguous upload per in-flight slot. The second span reuses the
+/// same data layout but folds six quads into each leaf and pennant.
+priv fn draw_cards(enc: metal.Id, pipeline: metal.Id, stream: metal.Stream, slot: u64, cards: Cards) needs { metal.Metal } {
+    if cards.count == 0 { return }
+    let buffer = stream.floats(slot, cards.values.view_of()[0..(cards.count * CARD_FLOATS)])
+    metal.Metal.culling(enc, 0)
+    metal.Metal.set_pipeline(enc, pipeline)
+    if cards.split != 0 {
+        metal.Metal.vertex_buffer(enc, buffer, 0, 1)
+        metal.Metal.instanced(enc, 3, 0, 6, cards.split)
+    }
+    if cards.count > cards.split {
+        metal.Metal.vertex_buffer(enc, buffer, cards.split * CARD_FLOATS * 4, 1)
+        metal.Metal.instanced(enc, 3, 0, 36, cards.count - cards.split)
+    }
+}

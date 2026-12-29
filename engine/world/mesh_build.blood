@@ -1,0 +1,313 @@
+namespace world
+
+@derive(Copy)
+pub struct MeshOptions {
+    pub occlusion: bool = true
+    pub distance: bool = true
+    pub preview: bool = false
+    pub collision: bool = false
+}
+
+@derive(Copy, Eq, Ord, Hash)
+priv enum Faces { All, Top, Sides, Card, Sprigs(Spread) }
+
+@derive(Copy, Eq, Ord, Hash)
+priv struct ProfileKey {
+    priv shape: Shape
+    priv faces: Faces
+}
+
+@derive(Copy, Eq, Ord)
+priv struct RunKey {
+    priv pass: u32
+    priv profile: ProfileKey
+}
+
+// Sort only keys and offsets. Moving full transforms at every comparison
+// costs more than one final sequential upload in the selected order.
+@derive(Copy, Eq, Ord)
+priv struct Ranked {
+    priv key: RunKey
+    priv cell: u32
+    priv index: u64
+}
+
+priv struct BuildQueue {
+    priv parts: Vec<frame.Part<MeshInstance>>
+    priv order: Vec<Ranked>
+}
+
+priv fn BuildQueue.add(mut q: BuildQueue, pass: u32, shape: Shape, faces: Faces, part: frame.Part<MeshInstance>) {
+    let key = RunKey { pass, profile: ProfileKey { shape, faces } }
+    q.order.push(Ranked { key, cell: spatial_key(part.payload.center()), index: q.parts.len() })
+    q.parts.push(part)
+}
+
+@derive(Copy)
+priv struct Levels {
+    priv meshes: [frame.Mesh; 3]
+    priv factor: f32
+}
+
+// Metal reads tightly packed 40-byte vertices. Use explicit SIMD lanes to
+// preserve the byte layout without imposing an ABI on the editing structs.
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn pack_vertices(mut bytes: [u8], at: u64, vertices: [ProfileVertex]) {
+    for i in 0..vertices.len() {
+        let v = vertices[i]
+        let p = v.position
+        let n = v.normal
+        let start = at + i * 40
+        std.simd.f32x4.store(std.simd.f32x4.from_array([p.x, p.y, p.z, n.x]), mut bytes, start)
+        std.simd.f32x2.store(std.simd.f32x2.from_array([n.y, n.z]), mut bytes, start + 16)
+        std.simd.f32x4.store(std.simd.f32x4.from_array(v.bevel), mut bytes, start + 24)
+    }
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn pack_indices(mut bytes: [u8], at: u64, indices: [u16]) {
+    let i: u64 = 0
+    while i + 16 <= indices.len() {
+        std.simd.u16x16.store(std.simd.u16x16.load_slice(indices, i), mut bytes, at + 2 * i)
+        i += 16
+    }
+    for k in i..indices.len() { std.bytes.store_u16_le_slice(mut bytes, at + 2 * k, indices[k]) }
+}
+
+priv fn Geometry.store(mut g: Geometry, profile: Profiles) -> frame.Mesh {
+    let first = g.indices.len() / 2
+    let base = g.vertices.len() / 40
+    g.vertices.resize_u8((base + profile.vertices.len()) * 40, 0)
+    g.indices.resize_u8((first + profile.indices.len()) * 2, 0)
+    pack_vertices(mut g.vertices, 40 * base, profile.vertices)
+    pack_indices(mut g.indices, 2 * first, profile.indices)
+    frame.Mesh { first, base, count: profile.indices.len() }
+}
+
+// Keep broadleaf sprays and the six primary spruce whorls. Secondary
+// needles and the closed heart of the crown would fill every gap in sun.
+priv fn Geometry.canopy_shadow(mut g: Geometry, full: frame.Mesh) -> frame.Mesh {
+    let start = g.indices.len() / 2
+    for face in 0..(full.count / 3) {
+        let at = (full.first + 3 * face) * 2
+        let index = std.bytes.load_u16_le(g.indices, at)
+        let layer = workers.scalar(g.vertices, 40 * (full.base + index.to_u64()) + 32)
+        if layer > 0.0 && layer != spray_layer(6.0, true) {
+            let b = std.bytes.load_u16_le(g.indices, at + 2)
+            let c = std.bytes.load_u16_le(g.indices, at + 4)
+            g.indices.push_u16_le(index)
+            g.indices.push_u16_le(b)
+            g.indices.push_u16_le(c)
+        }
+    }
+    frame.Mesh { first: start, count: g.indices.len() / 2 - start, base: full.base }
+}
+
+priv fn Geometry.levels(mut g: Geometry, key: ProfileKey, catalog: MeshCatalog, regional: bool) -> Levels {
+    let shape = key.shape
+    if key.faces == .Card {
+        let card = Profiles {}
+        card.card(450.0)
+        return Levels { meshes: [frame.Mesh {}, g.store(card), frame.Mesh {}], factor: 0.0 }
+    }
+    if key.faces is .Sprigs(spread) {
+        let habit = match shape { .Leaves(h) => h, _ => Habit.Spruce }
+        let leaves = Profiles {}
+        let counts = leaves.sprigs(habit, spread)
+        let full = g.store(leaves)
+        let mid = frame.Mesh { count: counts[0], ..full }
+        let far = frame.Mesh { count: counts[1], ..full }
+        return Levels { meshes: [full, mid, far], factor: SUBSET }
+    }
+
+    let meshes = [frame.Mesh {}; 3]
+    for i in 0..2 {
+        let profile = Profiles.unit(shape, i == 0, catalog)
+        if key.faces != .All { profile.select_deck(key.faces == .Top) }
+        meshes[i] = g.store(profile)
+    }
+    if regional {
+        if Profiles.third(shape, catalog) is .Some(extra) {
+            let (mesh, factor) = extra
+            meshes[2] = g.store(mesh)
+            return Levels { meshes, factor }
+        }
+    }
+    meshes[2] = meshes[1]
+    Levels { meshes, factor: 0.0 }
+}
+
+priv fn BuildQueue.distance_factor(q: BuildQueue, first: u64, end: u64, key: RunKey, levels: Levels,
+                                  catalog: MeshCatalog) -> f32 {
+    if key.pass == GLASS || levels.factor == 0.0 { return 0.0 }
+    let .Imported(model, group) = key.profile.shape else { return levels.factor }
+    let saved = levels.meshes[1].count.saturating_sub(levels.meshes[2].count)
+    // A few bolts are cheaper to keep than a third draw per material.
+    if end - first > 1 && saved < 3 * 256 { return 0.0 }
+    let pack: view workers.Pack = catalog.assets[catalog.slots[model.to_u64()]].pack
+    let edge = longest_size(flight.V.from_array(pack.size))
+    let source = flight.V.from_array(pack.parts[group.to_u64()].size)
+    let factor = levels.factor
+    for i in first..end {
+        let part = q.parts[q.order[i].index]
+        let scale = longest_size(part.payload.extent().quotient(source))
+        factor = factor.max(36.0 * edge * scale / part.detail_m)
+    }
+    factor
+}
+
+priv fn BuildQueue.fill(mut q: BuildQueue, mut g: Geometry, catalog: MeshCatalog, regional: bool) {
+    q.order.sort()
+    let offsets = Map.new<ProfileKey, Levels>()
+    g.transforms = Vec.zeroed_u8(q.order.len() * 64)
+    g.plan.parts = Vec.with_capacity(q.order.len())
+    let first: u64 = 0
+    while first < q.order.len() {
+        let key = q.order[first].key
+        let end = first + 1
+        while end < q.order.len() && q.order[end].key == key { end += 1 }
+        let levels = match offsets.lookup(key.profile) {
+            .Some(saved) => saved,
+            .None => {
+                let built = g.levels(key.profile, catalog, regional)
+                offsets.insert(key.profile, built)
+                built
+            },
+        }
+        let factor = q.distance_factor(first, end, key, levels, catalog)
+        for i in first..end {
+            let part = q.parts[q.order[i].index]
+            g.plan.parts.push(frame.Part {
+                bounds: part.bounds, detail_m: part.detail_m, limit_m: part.limit_m, payload: i.to_u32()
+            })
+            part.payload.store(mut g.transforms, i * 64)
+        }
+        let node = g.plan.clusters.len()
+        for i in 0..frame.cluster_count(end - first) {
+            let at = first + i * frame.CLUSTER_WIDTH
+            let stop = std.num.min(at + frame.CLUSTER_WIDTH, end)
+            g.plan.clusters.push(frame.cluster(g.plan.parts.view_of()[at..stop]))
+        }
+        let shadow = if key.pass == FOLIAGE && key.profile.faces == .All {
+            g.canopy_shadow(levels.meshes[0])
+        } else { frame.Mesh { base: levels.meshes[0].base } }
+        let layer = if key.profile.faces == .Card { CARDS } else { key.pass }
+        g.plan.batches.push(frame.Batch {
+            layer, factor, levels: levels.meshes, shadow, first, count: end - first, node, adaptive_detail: layer == SPRIGS
+        })
+        first = end
+    }
+}
+
+@derive(Copy)
+priv struct Handoff {
+    priv end: u64
+    priv bounds: frame.Bounds
+    priv cut: f32
+}
+
+priv fn build_geometry(surfaces: [Surface], tags: [u32], place: Option<Place>, field: flight.Field, options: MeshOptions)
+    -> Geometry needs { std.sys.Fs } fails { workers.Invalid } {
+    if surfaces.len() > SURFACE_ID.to_u64() + 1 {
+        fail workers.Invalid { message: "Scenery exceeds the 24-bit surface index" }
+    }
+    let g = Geometry {}
+    let site = place ?? Place.Blueprint
+    let water: Option<f32> = if site.wet() { .Some(site.level()) } else { .None }
+    let regional = options.distance && site.wet()
+    let catalog = MeshCatalog.load(surfaces, regional)?
+    let roofs = Roofs.over(surfaces, site)
+    let q = BuildQueue { parts: Vec.with_capacity(surfaces.len()), order: Vec.with_capacity(surfaces.len()) }
+    let handoff: Option<Handoff> = .None
+
+    for index in 0..surfaces.len() {
+        let s = surfaces[index]
+        if !s.valid() { fail workers.Invalid { message: "Invalid scenery surface $index" } }
+        if options.occlusion {
+            if s.panel(site) is .Some(panel) { g.plan.panels.push(panel) }
+        }
+        // Ground vegetation is drawn by the separate meadow pass.
+        if s.is_tuft() { continue }
+        let id = index.to_u32()
+        let tag: u32 = if index < tags.len() { tags[index] } else { 0 }
+        if (tag & 0xc0ffffff) != 0 { fail workers.Invalid { message: "Invalid mooring tag on surface $index" } }
+        let part = s.draw_part(id | tag, catalog)?
+        part.payload.stock = roofs.finish(s, place, field)
+        let shape = s.profile_shape()
+        if regional && s.shape == 6 {
+            if s.group == 0 {
+                handoff = .None
+                if building(surfaces[index..], catalog)? is .Some(candidate) {
+                    let (count, card) = candidate
+                    handoff = .Some(Handoff { end: index + count, bounds: card.bounds, cut: card.detail_m })
+                    q.add(FOLIAGE, shape, .Card, card)
+                }
+            }
+            if handoff is .Some(shared) {
+                if index < shared.end {
+                    g.plan.reflected.push(ReflectedLimit { id, bounds: part.bounds, limit_m: part.limit_m })
+                    part.bounds = shared.bounds
+                    part.limit_m = shared.cut
+                }
+            }
+        }
+
+        // Both floor and sides retain the original light index and bounds.
+        let faces = Faces.All
+        if place.is_some() && s.deck(site) {
+            q.add(family(s, .Deck), shape, .Top, part)
+            faces = .Sides
+        }
+        if s.is_foliage() {
+            let width = part.detail_m / SPRAY_RANGE
+            let band = Spread.for_span(width)
+            q.add(SPRIGS, shape, .Sprigs(band), sprig_part(part, band, width)?)
+            // Individual species differ only within leaf range.
+            if s.is_broadleaf() { shape = .Leaves(.Broadleaf) }
+        }
+        q.add(family(s, exposure(part.payload, water)), shape, faces, part)
+    }
+    q.fill(mut g, catalog, regional)
+    move g
+}
+
+priv fn collision_geometry(site: Site, options: MeshOptions) -> Geometry needs { std.sys.Fs } fails { workers.Invalid } {
+    let paint: [f32; 4] = [1.0, 0.45, 0.13, 1.0]
+    let count = site.boxes.len() + site.parts.len()
+    let surfaces = Vec.with_capacity<Surface>(count)
+    let tags = Vec.filled(count, 0u32)
+    for box in site.boxes {
+        surfaces.push(Surface {
+            center: box.low.add(box.high).scale(0.5), size: box.high.sub(box.low), rotation: flight.Q {}
+            paint, shape: 0, model: 0, group: 0
+        })
+    }
+    for f in site.parts {
+        if f.mooring is .Some(slot) {
+            if slot >= 31 { fail workers.Invalid { message: "Collision mooring exceeds the uniform array" } }
+            tags[surfaces.len()] = (slot.to_u32() + 1) << 24
+        }
+        surfaces.push(Surface {
+            center: f.origin, size: f.half.scale(2.0), rotation: f.inverse.inverse()
+            paint, shape: if f.round { 1 } else { 0 }, model: 0, group: 0
+        })
+    }
+    build_geometry(surfaces, tags, .None, flight.Field {}, options)?
+}
+
+pub fn Scene.geometry_with(s: Scene, site: Site, options: MeshOptions) -> Geometry
+    needs { std.sys.Fs } fails { workers.Invalid } {
+    if options.collision { return collision_geometry(site, options)? }
+    if options.preview { return build_geometry(s.surfaces, [], .None, flight.Field {}, options)? }
+    if s.place != site.place || (!site.heights.is_empty() && site.heights.len() != SAMPLES) {
+        fail workers.Invalid { message: "Geometry and terrain refer to different sites" }
+    }
+    let terrain = flight.Field {
+        heights: site.heights.view_of(), width: if site.heights.is_empty() { 0 } else { GRID }, pitch: s.place.pitch()
+    }
+    build_geometry(s.surfaces, site.tags, .Some(s.place), terrain, options)?
+}
+
+pub fn Scene.geometry(s: Scene, site: Site) -> Geometry needs { std.sys.Fs } fails { workers.Invalid } {
+    s.geometry_with(site, MeshOptions {})?
+}

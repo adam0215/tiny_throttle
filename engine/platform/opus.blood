@@ -1,0 +1,60 @@
+namespace mac
+
+@repr(C)
+pub struct Delay { pub frames: i32 = 0 }
+
+// The variadic boundary matters on Apple Silicon. Encoder controls pass the
+// third argument on the stack, including the pointer for GET_LOOKAHEAD.
+pub shareable extern service Opus {
+    fn create(hz: i32, channels: i32, application: i32, @ptr mut error: [i32]) -> Option<Handle> = "opus_encoder_create"
+    fn set(encoder: Handle, request: i32, ...value: i32) -> i32 = "opus_encoder_ctl"
+    fn get(encoder: Handle, request: i32, ...mut delay: Delay) -> i32 = "opus_encoder_ctl"
+    fn encode(encoder: Handle, @ptr samples: [i16], count: i32, @ptr mut output: [u8], capacity: i32) -> i32 = "opus_encode"
+    fn destroy(encoder: Handle) = "opus_encoder_destroy"
+}
+
+pub linear struct Encoder {
+    priv encoder: Handle
+    pub delay: u16
+}
+
+pub fn Encoder.open() -> Encoder needs { Opus } fails { workers.Invalid } {
+    let code: [i32; 1] = [0]
+    let .Some(encoder) = Opus.create(48000, 1, 2048, mut code) else {
+        fail workers.Invalid { message: "Cannot open the Opus encoder" }
+    }
+    errdefer Opus.destroy(encoder)
+    // Voice, wideband, 16 kbit/s, complexity 5, variable rate and silence detection.
+    let controls: [(i32, i32); 6] = [(4024, 3001), (4004, 1103), (4002, 16000), (4010, 5), (4006, 1), (4016, 1)]
+    for pair in controls {
+        let (key, value) = pair
+        if Opus.set(encoder, key, value) < 0 { fail workers.Invalid { message: "Opus rejected control $key" } }
+    }
+    let delay = Delay {}
+    if Opus.get(encoder, 4027, mut delay) < 0 || delay.frames < 1 || delay.frames > 65535 {
+        fail workers.Invalid { message: "Invalid Opus encoder delay" }
+    }
+    Encoder { encoder, delay: delay.frames.to_u16() }
+}
+
+pub fn Encoder.packet(e: Encoder, samples: [i16; 1920], mut output: [u8; 1275]) -> u64
+    needs { Opus } fails { workers.Invalid } {
+    let n = Opus.encode(e.encoder, samples, 1920, mut output, 1275)
+    if n < 1 || n > 1275 { fail workers.Invalid { message: "Cannot encode voice note" } }
+    n.to_u64()
+}
+
+pub fn Encoder.close(move e: Encoder) needs { Opus } {
+    let Encoder { encoder, delay: _ } = move e
+    Opus.destroy(encoder)
+}
+
+test "Opus reports its real delay and accepts a 40 ms mono packet" {
+    provide { Opus } {
+        let e = Encoder.open()?
+        defer Encoder.close(move e)
+        let output: [u8; 1275] = [0; 1275]
+        assert e.delay > 0 && e.delay < 1920
+        assert e.packet([0; 1920], mut output)? > 0
+    }
+}

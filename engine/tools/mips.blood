@@ -1,0 +1,111 @@
+namespace tools
+
+priv struct Maps {
+    color: Vec<simd<f32, 4>>
+    detail: Vec<simd<f32, 4>>
+}
+
+priv struct Layers {
+    blocks: std.bytes.Bytes = std.bytes.Bytes.new()
+    fallback: std.bytes.Bytes = std.bytes.Bytes.new()
+}
+
+priv fn pixel(r: f32, g: f32, b: f32, a: f32) -> simd<f32, 4> {
+    std.simd.f32x4.from_array([r, g, b, a])
+}
+
+priv fn unit(byte: u8) -> f32 { byte.to_f32() / 255.0 }
+
+// The first three lanes of a diffuse plane carry linear energy. Its
+// fourth is ambient visibility and never goes through the transfer curve.
+priv fn linear_table() -> [f32; 256] {
+    let curve = [0.0f32; 256]
+    for i in 0..256 { curve[i] = unit(i.to_u8()).pow(2.2) }
+    curve
+}
+
+priv fn pack_plane(plane: [simd<f32, 4>], diffuse: bool) -> Vec<u8> {
+    let bytes = Vec.filled<u8>(4*plane.len(), 0)
+    for i in 0..plane.len() {
+        let color = std.simd.f32x4.to_array(plane[i])
+        for c in 0..4 {
+            let v = if diffuse && c < 3 { color[c].pow(5.0/11.0) } else { color[c] }
+            bytes[4*i+c] = (v.clamp(0.0, 1.0)*255.0).round_ties_even().to_u8()
+        }
+    }
+    move bytes
+}
+
+// The normal plane filters four independent channels in SIMD. Convert
+// disappearing tangent slope variance into additional microfacet roughness.
+priv fn smaller(plane: [simd<f32, 4>], side: u64, diffuse: bool) -> Vec<simd<f32, 4>> {
+    let next = Vec.with_capacity<simd<f32, 4>>(plane.len()/4)
+    let quarter = std.simd.f32x4.splat(0.25)
+    for y in 0..(side/2) {
+        for x in 0..(side/2) {
+            let i = (y*side+x)*2
+            let a = plane[i]
+            let b = plane[i+1]
+            let c = plane[i+side]
+            let d = plane[i+side+1]
+            let mean = (a+b+c+d)*quarter
+            if diffuse {
+                next.push(mean)
+            } else {
+                let da = a-mean
+                let db = b-mean
+                let dc = c-mean
+                let dd = d-mean
+                let variance = (da*da+db*db+dc*dc+dd*dd)*quarter
+                let slopes = variance.lane(0) + variance.lane(1)
+                let roughness = (mean.lane(2)*mean.lane(2) + 2.0*slopes).sqrt().min(1.0)
+                next.push(pixel(mean.lane(0), mean.lane(1), roughness, mean.lane(3)))
+            }
+        }
+    }
+    move next
+}
+
+pub fn Layers.add(mut layers: Layers, codec: Encoder, move plane: Vec<simd<f32, 4>>,
+                  diffuse: bool, side: u64, fallback: u64)
+    needs { std.sys.Fs, std.sys.Process } fails { workers.Invalid } {
+    let current = move plane
+    let size = side
+    loop {
+        if current.len() != size*size { fail error("Expected a square ${size}×${size} material") }
+        let bytes = pack_plane(current, diffuse)
+        Encoder.compress(codec, bytes, size, size, mut layers.blocks)?
+        if size <= fallback { layers.fallback.push_bytes(bytes) }
+        if size == 1 { break }
+        current = smaller(current, size, diffuse)
+        size /= 2
+    }
+}
+
+pub fn Layers.material(mut layers: Layers, codec: Encoder, move maps: Maps, side: u64, fallback: u64)
+    needs { std.sys.Fs, std.sys.Process } fails { workers.Invalid } {
+    let Maps { color, detail } = move maps
+    layers.add(codec, move color, true, side, fallback)?
+    layers.add(codec, move detail, false, side, fallback)?
+}
+
+test "diffuse filters radiance before display encoding and keeps occlusion linear" {
+    let black = pixel(0.0, 0.0, 0.0, 0.0)
+    let white = pixel(1.0, 1.0, 1.0, 1.0)
+    let level = smaller([black, white, black, white], 2, true)
+    assert std.bytes.eq(pack_plane(level, true), [186, 186, 186, 128])
+}
+
+test "the inverse transfer exponent rounds once at near-half-byte boundaries" {
+    let edge = pixel(0.0007187923, 0.09991306, 0.053713057, 1.0)
+    assert std.bytes.eq(pack_plane([edge], true), [9, 89, 67, 255])
+}
+
+test "only disappearing tangent slope energy broadens the filtered highlight" {
+    let a = pixel(0.25, 0.5, 0.25, 0.0)
+    let b = pixel(0.75, 0.5, 0.25, 1.0)
+    let level = smaller([a, b, a, b], 2, false)
+    let rough = level[0].lane(2)
+    assert (rough*rough - 0.1875).abs() < 1.0e-6
+    assert level[0].lane(0) == 0.5 && level[0].lane(3) == 0.5
+}

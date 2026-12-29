@@ -1,0 +1,86 @@
+namespace models
+
+priv fn point(stream: [u8], at: u64) -> flight.V {
+    v(workers.scalar(stream, at), workers.scalar(stream, at + 4), workers.scalar(stream, at + 8))
+}
+
+priv fn vertex_id(indices: [u8], at: u64) -> u64 { std.bytes.load_u32_le(indices, at).to_u64() }
+
+priv fn append_span(mut spans: Vec<workers.Span>, start: u64) {
+    let count = spans.len()
+    if count > 0 && spans[count - 1].end == start {
+        spans[count - 1].end += 3
+    } else {
+        spans.push(workers.Span { start, front: start, end: start + 3 })
+    }
+}
+
+/// At rest the guards transmit light, the red blades are solid and the swept
+/// discs disappear. Coalesce adjacent triples to keep draw calls short.
+pub fn parked(mesh: workers.Aircraft, ordered: [u8]) -> [Vec<workers.Span>; 2] {
+    let solid: Vec<workers.Span> = []
+    let glass: Vec<workers.Span> = []
+    for i in 0..(ordered.len() / 12) {
+        let first = vertex_id(ordered, i * 12)
+        let tag = workers.scalar(mesh.points, first * 52 + 36)
+        if tag == 7.0 { continue }
+        if tag == -1.0 || tag == -2.0 || tag == -4.0 || tag == 5.0 {
+            append_span(mut glass, i * 3)
+        } else {
+            append_span(mut solid, i * 3)
+        }
+    }
+    [move solid, move glass]
+}
+
+// Weld only vertices with identical finish and rotor bits. This keeps a
+// blade from sticking to its bell even when both occupy the same texel.
+@derive(Copy, Eq, Hash)
+priv struct Weld {
+    x: i32, y: i32, z: i32
+    rg: u64, finish: u64
+    hub: u64, shaft: u32
+}
+
+priv fn texel_mm(drone: flight.Drone) -> f32 {
+    let relative = (drone.profile().radius / 0.0635).clamp(0.28, 1.0)
+    560.0 * relative / 256.0
+}
+
+priv fn representatives(drone: flight.Drone, mesh: workers.Aircraft) -> Vec<u32> {
+    let scale = 1.0 / (texel_mm(drone) * 0.53)
+    let count = mesh.points.len() / 52
+    let cells: std.Map<Weld, u32> = std.Map.with_capacity(count / 2)
+    let ids: Vec<u32> = Vec.with_capacity(count)
+    for i in 0..count {
+        let at = i * 52
+        let p = point(mesh.points, at).scale(scale)
+        let key = Weld {
+            x: p.x.round().to_i32_sat(), y: p.y.round().to_i32_sat(), z: p.z.round().to_i32_sat()
+            rg: std.bytes.load_u64_le(mesh.points, at + 24)
+            finish: std.bytes.load_u64_le(mesh.points, at + 32)
+            hub: std.bytes.load_u64_le(mesh.points, at + 40)
+            shaft: std.bytes.load_u32_le(mesh.points, at + 48)
+        }
+        let id = cells.get_or_insert_with(key) { => i.to_u32() }
+        ids.push(id)
+    }
+    move ids
+}
+
+/// Secondary views share the full model's vertex buffer.
+pub fn silhouette(drone: flight.Drone, mesh: workers.Aircraft) -> Vec<u8> {
+    let map = representatives(drone, mesh)
+    let reduced: Vec<u8> = Vec.with_capacity(mesh.faces.len())
+    for i in 0..(mesh.faces.len() / 12) {
+        let at = i * 12
+        let a = map[vertex_id(mesh.faces, at)]
+        let b = map[vertex_id(mesh.faces, at + 4)]
+        let c = map[vertex_id(mesh.faces, at + 8)]
+        if a == b || b == c || c == a { continue }
+        reduced.push_u32_le(a)
+        reduced.push_u32_le(b)
+        reduced.push_u32_le(c)
+    }
+    move reduced
+}

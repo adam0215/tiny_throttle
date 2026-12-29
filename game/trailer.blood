@@ -1,0 +1,259 @@
+namespace tiny_throttle
+
+@derive(Copy)
+priv struct Trailer {
+    priv width: u64
+    priv detail: f32
+    priv radio: bool = false
+    priv full: bool = false
+}
+
+priv fn Trailer.parse(args: [str]) -> Trailer fails { workers.Invalid } {
+    if args.len() < 2 { fail workers.Invalid { message: "Use --trailer WIDTH DETAIL [radio|-] [full]" } }
+    let width_arg: Option<u64> = try std.num.parse_u64(args[0])
+    let width = match width_arg {
+        .Some(w) if w >= 320 && w <= 3840 && w % 32 == 0 => w,
+        _ => fail workers.Invalid { message: "Trailer width must be a multiple of 32 between 320 and 3840" },
+    }
+    let scale_arg: Option<f32> = try std.num.parse_f32(args[1])
+    let detail = match scale_arg {
+        .Some(scale) if scale >= 1.0 && scale <= 3.0 => scale,
+        _ => fail workers.Invalid { message: "Trailer detail scale must be between 1 and 3" },
+    }
+    let full = args.len() > 2 && args[args.len() - 1] == "full"
+    let end = if full { args.len() - 1 } else { args.len() }
+    let set = if end > 2 { args[2].clone() } else { "" }
+    if end > 3 || !(set == "" || set == "-" || set == "radio") {
+        fail workers.Invalid { message: "Expected optional trailer arguments [radio|-] [full]" }
+    }
+    Trailer { width, detail, radio: set == "radio", full }
+}
+
+priv struct Exposure {
+    priv hour: f32
+    priv view: render.View
+    priv cue: Option<f32> = .None
+}
+
+priv fn exposure(line: str, radio: bool) -> Exposure fails { workers.Invalid } {
+    let fields = std.text.split_whitespace(line)
+    let n = fields.len()
+    if n != 21 && n != 23 && !(n == 24 && radio) { fail workers.Invalid { message: "Invalid trailer row" } }
+    let values = [0.0f32; 24]
+    for i in 0..n {
+        let v = std.num.parse_f32(fields[i]) catch { _ => fail workers.Invalid { message: "Invalid trailer number" } }
+        if !v.is_finite() { fail workers.Invalid { message: "Invalid trailer camera" } }
+        values[i] = v
+    }
+    if values[0] < 0.0 || values[0] > 24.0 { fail workers.Invalid { message: "Invalid hour" } }
+    let hour = if values[0] == 24.0 { 0.0f32 } else { values[0] }
+    let fov = values[2]
+    let eye = flight.v(values[3], values[4], values[5])
+    let forward = flight.v(values[6], values[7], values[8])
+    let up = flight.v(values[9], values[10], values[11])
+    let q = flight.Q.from_array([values[15], values[16], values[17], values[18]])
+    let dx = values[21]
+    let dy = values[22]
+    if fov < 0.1 || fov >= 3.0 || forward.cross(up).length() < 0.001
+       || (q.dot(q) - 1.0).abs() > 0.0001 || dx.abs() >= 0.01 || dy.abs() >= 0.01 {
+        fail workers.Invalid { message: "Invalid trailer camera" }
+    }
+    // Offset the projection without moving the eye or the airframe.
+    let neutral = world.Lens.look(eye, forward, up.unit(), fov, TAKE_ASPECT)
+    if neutral.forward.norm2() < 0.99 || neutral.up.norm2() < 0.99 {
+        fail workers.Invalid { message: "Invalid trailer camera" }
+    }
+    let lens = Warp.offset(dx, dy).project(neutral)?
+    let view = render.View {
+        lens, seconds: values[1], aircraft: true, rpm: [values[19]; 4], wind: [1.6, 0.6]
+        body: flight.v(values[12], values[13], values[14]), orientation: q
+    }
+    let tilt = values[20]
+    if tilt > 0.0 {
+        let front = forward.unit()
+        let left = up.cross(front).unit()
+        let aim = camera_rotation(front, left, front.cross(left))?
+        view.orientation = aim.mul(flight.Q.axis(flight.Y, tilt * flight.RAD))
+        // Higher and further aft than the racing camera, keeping both front
+        // rotor arcs in the lower corners of the virtual lens.
+        view.body = eye.sub(view.orientation.rotate_fused(flight.v(0.032, 0.0, 0.020)))
+        view.fpv = true
+    }
+    Exposure { hour, view, cue: if n == 24 { .Some(values[23]) } else { .None } }
+}
+
+// Camera samples and motor audio share the inclusive 4 KiB row limit,
+// counting CR and LF. One extra byte distinguishes overflow from EOF.
+priv const MAX_ROW: u64 = 4096
+priv const ROW_BYTES: u64 = MAX_ROW + 1
+priv const INPUT_BYTES: u64 = ROW_BYTES * 2
+priv struct TrailerInput {
+    priv bytes: std.bytes.Bytes = std.bytes.Bytes.with_capacity(INPUT_BYTES)
+    priv start: u64 = 0
+    priv cut: u64 = 0
+}
+
+priv fn trailer_row(mut input: TrailerInput) -> Option<str> needs { std.sys.Stdio } fails { workers.Invalid } {
+    let end = input.start
+    loop {
+        while end < input.bytes.len() {
+            let b = input.bytes.byte(end)
+            end += 1
+            if end - input.start > MAX_ROW { fail workers.Invalid { message: "Trailer row exceeds 4 KiB" } }
+            if b == 10 { break }
+        }
+        if end > input.start && input.bytes.byte(end - 1) == 10 { break }
+        // Compact at most one row once half the buffer has been consumed.
+        let remaining = end - input.start
+        if input.start >= remaining && input.start != 0 {
+            input.bytes.copy_within(0, input.start, remaining)
+            input.bytes.truncate(remaining)
+            input.start = 0
+            end = remaining
+        }
+        let n = std.sys.Stdio.read_in_max(mut input.bytes, ROW_BYTES - remaining) catch {
+            e => fail workers.Invalid { message: "Cannot read trailer input: ${e.kind.message()}" }
+        }
+        if n == 0 { break }
+    }
+    if end == input.start { return .None }
+    let row = input.bytes.to_str_range(input.start, end) catch { _ => fail workers.Invalid { message: "Invalid trailer row" } }
+    input.start = end
+    .Some(move row)
+}
+
+priv fn TrailerInput.next(mut input: TrailerInput, radio: bool) -> Option<Exposure> needs { std.sys.Stdio } fails { workers.Invalid } {
+    loop {
+        let .Some(line) = trailer_row(mut input)? else { return .None }
+        if line.trim().is_empty() {
+            input.cut += 1
+            continue
+        }
+        return .Some(exposure(line, radio)?)
+    }
+}
+
+@derive(Copy)
+priv struct Clearance {
+    priv cut: u64 = 0
+    priv warned: bool = false
+    priv previous: Option<(flight.V, flight.V)> = .None
+}
+
+priv fn Clearance.observe(mut check: Clearance, site: world.Site, cut: u64, view: render.View) needs { std.sys.Stdio } {
+    if check.cut != cut { check = Clearance { cut } }
+    if !check.warned && check.previous is .Some(pair) {
+        let (from, previous) = pair
+        let hit = false
+        site.with_course() { course =>
+            hit = course.clearance(from, view.lens.eye, 0.035) < 1.0
+                || (view.rpm != [0.0; 4] && course.clearance(previous, view.body, 0.11) < 1.0)
+        }
+        if hit {
+            let seconds = std.text.fmt_f32_fixed(view.seconds, 3)
+            std.sys.Stdio.eprintln("${site.place.slug()} shot $cut check clearance at ${seconds}s")
+            check.warned = true
+        }
+    }
+    check.previous = .Some((view.lens.eye, view.body))
+}
+
+test "trailer validates settings before it reads the first frame" {
+    for set in ["", "-", "radio"] {
+        let shot = Trailer.parse(["1920", "2", set.clone(), "full"])?
+        assert shot.radio == (set == "radio") && shot.full
+    }
+    let plain = Trailer.parse(["1280", "1"])?
+    assert !plain.radio && !plain.full
+    assert Trailer.parse(["1280", "1", "full"])?.full
+    assert (try Trailer.parse(["1280", "1", "raido"])) is .Err(_)
+    assert (try Trailer.parse(["1280", "1", "-", "ful"])) is .Err(_)
+    assert (try Trailer.parse(["1280", "1", "radio", "full", "extra"])) is .Err(_)
+    assert (try Trailer.parse(["321", "1"])) is .Err(_)
+    assert (try Trailer.parse(["1280", "NaN"])) is .Err(_)
+}
+
+test "only dressed exposures accept a flyby clock" {
+    let row = "15 4.5 0.94 -29 20 7.38 1 0 0 0 0 1 -29 20 7.84 0 0 0 1 22500 0 0 0"
+    assert exposure(row, true)?.cue.is_none()
+    assert exposure("$row -0.125", true)?.cue == .Some(-0.125)
+    assert (try exposure("$row -0.125", false)) is .Err(_)
+    assert (try exposure("$row NaN", true)) is .Err(_)
+}
+
+test "subpixel shutter offsets leave the FPV lens and airframe in place" {
+    let row = "24 4.5 0.94 -29 20 7.38 1 0 0 0 0 1 -29 20 7.84 0 0 0 1 22500 25"
+    let a = exposure(row, false)?
+    let b = exposure("$row 0.003 -0.002", false)?
+    assert a.hour == 0.0 && b.view.fpv && a.view.body == b.view.body && a.view.lens.eye == b.view.lens.eye
+    let mount = b.view.body.add(b.view.orientation.rotate(flight.v(0.032, 0.0, 0.02)))
+    assert mount.sub(b.view.lens.eye).length() < 0.00001
+    let point = a.view.lens.eye.add(flight.X.scale(50.0))
+    let .Some(uv) = b.view.lens.project(point) else { assert false; return }
+    assert (uv.x - 0.003).abs() < 0.00001 && (uv.y + 0.002).abs() < 0.00001
+    assert (try exposure("$row 0.01 0", false)) is .Err(_)
+    assert (try exposure("25 4.5 0.94 -29 20 7.38 1 0 0 0 0 1 -29 20 7.84 0 0 0 1 22500 25", false)) is .Err(_)
+}
+
+test "bounded trailer input preserves cuts and the final row without a newline" {
+    provide { std.sys.Stdio.Capture } {
+        std.sys.Stdio.Capture.feed_text("1 2 3 4\r\n\n")
+        std.sys.Stdio.Capture.feed_text("9".repeat(MAX_ROW + 1))
+        let input = TrailerInput {}
+        assert trailer_row(mut input)? == .Some("1 2 3 4\r\n")
+        assert trailer_row(mut input)? == .Some("\n")
+        assert (try trailer_row(mut input)) is .Err(_)
+    }
+    provide { std.sys.Stdio.Capture } {
+        let row = "15 4.5 0.94 -29 20 7.38 1 0 0 0 0 1 -29 20 7.84 0 0 0 1 22500 0"
+        std.sys.Stdio.Capture.feed_text("\n$row\n \n$row")
+        let input = TrailerInput {}
+        assert input.next(false)?.is_some() && input.cut == 1
+        assert input.next(false)?.is_some() && input.cut == 2
+        assert input.next(false)?.is_none()
+    }
+    provide { std.sys.Stdio.Capture } {
+        std.sys.Stdio.Capture.feed_text("9".repeat(MAX_ROW))
+        let input = TrailerInput {}
+        assert trailer_row(mut input)? is .Some(line) && line.len() == MAX_ROW
+        assert trailer_row(mut input)?.is_none()
+    }
+}
+
+priv fn trailer(ctx: metal.Context, mut r: metal.Resources, place: world.Place, args: [str])
+    needs { metal.Compiler, metal.Metal, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.tasks.Tasks, overlay.Quartz } fails { metal.Error, workers.Invalid } {
+    let options = Trailer.parse(args)?
+    if options.radio && place != .Varvet {
+        fail workers.Invalid { message: "The radio set requires TT_WORLD=varvet" }
+    }
+    let input = TrailerInput {}
+    let .Some(first) = input.next(options.radio)? else { fail workers.Invalid { message: "No frames" } }
+    let settings = runtime_options(place)?
+    settings.time = .Some(first.hour)
+    settings.detail = options.detail
+    settings.full_detail = options.full
+    let t = Take.fixed(mut r, ctx, place, options.width, options.width * 9 / 16, settings)?
+    let set: Option<Receiver> = .None
+    if options.radio {
+        let workshop = place.scene()?
+        let receiver = Receiver.dress(mut workshop)
+        let geometry = workshop.geometry(t.scene.map.site)?
+        receiver.upload(move geometry, mut r, ctx, mut t.scene)?
+        set = .Some(move receiver)
+    }
+
+    let check = Clearance {}
+    let spin = SpinClock {}
+    let frame = move first
+    loop {
+        let view = frame.view
+        check.observe(t.scene.map.site, input.cut, view)
+        t.scene.options.time = .Some(frame.hour)
+        if set is .Some(receiver) { receiver.pose(mut t.scene, frame.cue ?? -2.0)? }
+        spin.advance(mut view)
+        t.expose(view)?
+        if !t.send()? { break }
+        let .Some(next) = input.next(options.radio)? else { break }
+        frame = move next
+    }
+}

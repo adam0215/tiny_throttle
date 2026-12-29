@@ -1,0 +1,41 @@
+namespace lighting
+
+priv fn room_fixture(model: u16, at: flight.V, q: flight.Q) -> Vec<u8> needs { std.sys.Fs } fails { workers.Invalid } {
+    let scene = world.Scene { place: .Koket }
+    let _ = scene.on_base(model.to_u64(), at, flight.V.splat(1.0), q)?
+    let (parts, feet) = world.receivers(scene.surfaces, true)?
+    kitchen_contacts(1024, parts, scene.surfaces, feet)
+}
+
+test "a stool shades the floor between its feet" {
+    provide { std.sys.Host } {
+        let map = room_fixture(world.PALL_ID, flight.V {}, flight.Q {})?
+        let center: u64 = 4 * (512 * 1024 + 512)
+        let foot = map[4 * (528 * 1024 + 528)]
+        let edge = map[4 * (528 * 1024 + 534)]
+        for i in 1..4 { assert map[center + i] == 255 }
+        assert map[4 * (512 * 1024 + 680)] == 255
+        assert map[center] >= 220 && map[center] < 248
+        assert foot < 60 && edge > foot && edge < map[center]
+    }
+}
+
+test "the cup's base casts a sharper contact than the bowl" {
+    provide { std.sys.Host } {
+        let map = room_fixture(world.KOPP_ID, flight.v(3.364, 2.765, 0.925), flight.Q.axis(flight.Z, -0.37))?
+        let rim: u64 = 4 * (795 * 1024 + 858)
+        assert map[rim] == 255 && map[rim + 1] == 255 && map[rim + 3] == 255
+        assert map[rim - 4 + 2] < 52 && map[rim + 2] > 110 && map[rim + 28 + 2] > 220
+    }
+}
+
+test "woodwork shades only its own receiver" {
+    let top = world.COUNTERS[1]
+    let table = fixture(flight.v(0.0, 0.0, top - 0.02), flight.v(2.4, 1.0, 0.04), 0, 0.0)
+    let cup = fixture(flight.v(0.0, 0.0, top + 0.07), flight.v(0.17, 0.17, 0.14), 1, 0.0)
+    let map = kitchen_contacts(256, [(0, table), (1, cup)], [], [[], [], [], []])
+    let center: u64 = 4 * (128 * 256 + 128)
+    assert map[center] == 255 && map[center + 2] == 255 && map[center + 3] == 255
+    assert map[center + 1] < 80
+    assert std.bytes.load_u32_le(map, 4 * (128 * 256 + 149)) == 0xffffffff
+}

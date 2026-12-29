@@ -1,0 +1,155 @@
+namespace art.girder
+
+// A nine metre castellated crane span. Full-depth openings and radius returns.
+
+priv const ENAMEL: str = "Shell@4"
+priv const STEEL: str = "Steel@10"
+priv const BACK: str = "Weld@19"
+priv const CHIP: str = "Rust streak@4"
+priv const PALE: str = "Worn margins@10"
+priv const GUARD: str = "Safety yellow@4"
+priv const RUBBER: str = "Seal@7"
+priv const IVORY: str = "Transfer@4"
+
+priv fn ring(x: f64, halfwidth: f64, rise: f64, radius: f64, depth: f64) -> [[f64; 3]; 20]
+    needs { art.Angles } {
+    let path = [art.ZERO; 20]
+    for j in 0..4 {
+        let w = if j == 0 || j == 3 { halfwidth - radius } else { radius - halfwidth }
+        let h = if j < 2 { rise - radius } else { radius - rise }
+        for i in 0..5 {
+            let a = art.PI/2.0*(i.to_f64()/4.0 + j.to_f64())
+            path[j*5+i] = [x + (w + radius*art.Angles.cos(a)), depth, h + radius*art.Angles.sin(a)]
+        }
+    }
+    path
+}
+
+priv fn join(mut kit: art.Kit, a: [[f64; 3]], b: [[f64; 3]], mat: str, reverse: bool = false) {
+    for i in 0..a.len() {
+        let j = (i + a.len() - 1) % a.len()
+        kit.wound(mat, [a[j], a[i], b[i], b[j]], reverse)
+    }
+}
+
+priv fn bay(mut kit: art.Kit, mut grain: art.Grain, x: f64) needs { art.Angles } {
+    // The outer edge of each module meets the next on a straight weld.
+    // An inward rolled collar blends into the vertical load-carrying web.
+    for sign in art.SIDES {
+        let a = ring(x, 1.125, 0.827, 0.035, sign*0.074)
+        let profiles: [(f64, f64, f64, f64, str); 6] = [
+            (0.931, 0.567, 0.312, 0.074, ENAMEL), (0.898, 0.528, 0.292, 0.106, GUARD),
+            (0.874, 0.504, 0.262, 0.111, GUARD), (0.857, 0.490, 0.249, 0.103, PALE),
+            (0.839, 0.469, 0.241, 0.077, STEEL), (0.839, 0.469, 0.241, 0.000, BACK)
+        ]
+        for row in profiles {
+            let (width, z, r, depth, mat) = row
+            let b = ring(x, width, z, r, sign*depth)
+            join(mut kit, a, b, mat, sign > 0.0)
+            a = b
+        }
+        let mark = art.decal([x, sign*0.082, 0.0], art.mul(art.X, -sign), art.Z)
+        for _ in 0..6 {
+            mark.wear(
+                mut kit, CHIP, grain.uniform(-0.951, 0.951), grain.uniform(-0.754, -0.681),
+                grain.uniform(0.033, 0.162), grain.uniform(0.066, 0.211), mut grain, 0.0, 7
+            )
+        }
+    }
+
+    // Proxies leave an actual opening, including its four radiused corners.
+    for sign in art.SIDES {
+        kit.proxy([x, 0.0, sign*0.635], [2.25, 0.148, 0.329])
+        for side in art.SIDES {
+            kit.proxy([x + (side*0.844), 0.0, sign*0.41], [0.161, 0.182, 0.123])
+            kit.proxy([x + (side*0.771), 0.0, sign*0.452], [0.122, 0.182, 0.071])
+        }
+    }
+}
+
+priv fn splice(mut kit: art.Kit, x: f64) needs { art.Angles } {
+    for sign in art.SIDES {
+        let axes: [[f64; 3]; 3] = [art.mul(art.X, -sign), art.Z, art.mul(art.Y, sign)]
+        let p: [f64; 3] = [x, sign*0.169, 0.0]
+        kit.plate(BACK, p, [
+            [-0.138, -0.796], [0.138, -0.796], [0.149, -0.653], [0.149, 0.651], [0.132, 0.796],
+            [-0.132, 0.796], [-0.149, 0.651], [-0.149, -0.653]
+        ], 0.223, axes, 0.021, "", PALE)
+        for dz in [-0.535f64, -0.379, 0.379, 0.535] {
+            kit.cylinder(STEEL, art.add(p, [0.0, 0.127*sign, dz]), art.Y, 0.039, 0.066, 6)
+        }
+        for direction in art.SIDES {
+            // Gussets return onto the rolled edge rather than ending on a face.
+            let a = art.mul(art.Y, sign)
+            let b = art.mul(art.Z, direction)
+            kit.plate(ENAMEL, [x, 0.0, 0.0], [
+                [0.219, 0.532], [0.406, 0.783], [0.406, 0.827], [0.219, 0.827]
+            ], 0.092, [a, b, art.mul(art.X, sign*direction)], 0.019, GUARD)
+        }
+    }
+    kit.proxy([x, 0.0, 0.0], [0.31, 0.548, 1.632])
+}
+
+priv fn rail(mut kit: art.Kit, mut grain: art.Grain, sign: f64) needs { art.Angles } {
+    let corners: [[f64; 2]; 8] = [
+        [-4.5, -0.436], [-4.444, -0.511], [4.441, -0.511], [4.5, -0.441], [4.5, 0.436], [4.444, 0.511],
+        [-4.436, 0.511], [-4.5, 0.427]
+    ]
+    kit.plate(GUARD, [0.0, 0.0, sign*0.862], corners, 0.157, art.AXES, 0.026, ENAMEL, GUARD)
+    kit.box(BACK, [0.0, 0.0, sign*0.765], [8.992, 0.557, 0.102])
+    kit.proxy([0.0, 0.0, sign*0.865], [9.0, 1.02, 0.246])
+
+    // Top and bottom stringers sit on the flange with a separate running strip.
+    if sign > 0.0 {
+        kit.box(STEEL, [0.0, 0.0, 0.957], [8.994, 0.127, 0.072])
+        kit.box(PALE, [0.0, 0.0, 1.011], [8.998, 0.176, 0.041])
+    } else {
+        for xx in [-3.881f64, 3.881] {
+            for y in [-0.337f64, 0.337] {
+                kit.cylinder(RUBBER, [xx, y, -0.951], art.Z, 0.059, 0.069, 7)
+            }
+        }
+        kit.box(STEEL, [0.0, 0.0, -0.979], [8.921, 0.284, 0.077])
+    }
+    for side in art.SIDES {
+        let face = art.decal([0.0, side*0.517, sign*0.861], art.mul(art.X, -side), art.Z)
+        for _ in 0..18 {
+            face.wear(
+                mut kit, BACK, grain.uniform(-4.387, 4.399), 0.0, grain.uniform(0.083, 0.271), 0.084, mut grain,
+                0.0, 5
+            )
+        }
+    }
+}
+
+pub fn build(mut kit: art.Kit) needs { art.Angles } {
+    kit.paint(ENAMEL, [222, 127, 23])
+    kit.paint(STEEL, [87, 91, 82])
+    kit.paint(BACK, [142, 76, 45])
+    kit.paint(CHIP, [124, 71, 38])
+    kit.paint(PALE, [181, 165, 128])
+    kit.paint(GUARD, [248, 174, 49])
+    kit.paint(RUBBER, [47, 42, 38])
+    kit.paint(IVORY, [241, 219, 169])
+
+    let grain = art.Grain.seed(4534)
+    for i in 0..4 {
+        bay(mut kit, mut grain, -3.375 + (i.to_f64()*2.25))
+    }
+    for x in [-2.25f64, 0.0, 2.25] {
+        splice(mut kit, x)
+        kit.proxy([x, 0.0, 0.0], [0.568, 0.217, 1.59])
+    }
+    for sign in art.SIDES {
+        rail(mut kit, mut grain, sign)
+        let x = sign*4.388
+        kit.box(ENAMEL, [x, 0.0, 0.0], [0.221, 0.764, 1.57])
+        kit.proxy([x, 0.0, 0.0], [0.222, 0.746, 1.571])
+        for y in [-0.4f64, 0.4] {
+            let card = art.decal([x, y, 0.0], art.mul(art.X, if y > 0.0 { -1.0 } else { 1.0 }), art.Z)
+            for i in 0..5 {
+                card.stripe(mut kit, IVORY, 0.0, -0.342 + (i.to_f64()*0.176), 0.112, 0.058, 0.074)
+            }
+        }
+    }
+}

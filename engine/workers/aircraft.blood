@@ -1,0 +1,66 @@
+namespace workers
+
+/// A single index stream serves chase and FPV. The front propellers form its suffix.
+pub struct Aircraft {
+    pub points: Vec<u8>
+    pub faces: Vec<u8>
+    pub front: u64
+}
+
+pub fn aircraft(bytes: [u8]) -> Aircraft fails { Invalid } {
+    let r = std.bytes.Reader.new(bytes)
+    magic(mut r, "FRO2")?
+    let front = word(mut r)?
+    let .Some(n) = r.u64_le() else { fail Invalid { message: "Missing aircraft point count" } }
+    if r.remaining() > 33554432 || n > r.remaining() / 52 { fail Invalid { message: "Invalid aircraft size" } }
+    let points = take(mut r, n * 52)?
+    if !finite(points) { fail Invalid { message: "Non-finite aircraft vertex" } }
+    let v = copy_bytes(points)
+    let len = r.remaining()
+    if len == 0 || len % 12 != 0 || front % 3 != 0 || front > len / 4 {
+        fail Invalid { message: "Invalid FPV range" }
+    }
+    let faces = take(mut r, len)?
+    for i in 0..(len / 4) {
+        if std.bytes.load_u32_le(faces, i * 4).to_u64() >= n { fail Invalid { message: "Bad aircraft index" } }
+    }
+    Aircraft { points: move v, faces: copy_bytes(faces), front }
+}
+
+@derive(Copy)
+pub struct Span {
+    pub start: u64 = 0, pub front: u64 = 0, pub end: u64 = 0
+}
+
+pub struct Layers {
+    pub ordered: Vec<u8>
+    pub opaque: Span
+    pub clear: Span
+}
+
+priv fn transparent(tag: f32) -> bool {
+    tag == -4.0 || tag == -2.0 || tag == 3.0 || tag == 5.0 || tag == 7.0
+}
+
+priv fn append_layer(m: Aircraft, mut out: Vec<u8>, clear: bool) -> Span {
+    let span = Span { start: out.len() / 4 }
+    for i in 0..(m.faces.len() / 12) {
+        if i * 3 == m.front { span.front = out.len() / 4 }
+        let at = i * 12
+        let vertex = std.bytes.load_u32_le(m.faces, at).to_u64()
+        if transparent(scalar(m.points, vertex * 52 + 36)) == clear {
+            out.push_bytes(m.faces.view_of()[at..(at + 12)])
+        }
+    }
+    span.end = out.len() / 4
+    if m.front == m.faces.len() / 4 { span.front = span.end }
+    span
+}
+
+/// Stable partition on complete triangles, preserving the front-only suffix in both passes.
+pub fn Aircraft.layers(m: Aircraft) -> Layers {
+    let ordered: Vec<u8> = Vec.with_capacity(m.faces.len())
+    let opaque = append_layer(m, mut ordered, false)
+    let clear = append_layer(m, mut ordered, true)
+    Layers { ordered: move ordered, opaque, clear }
+}

@@ -1,0 +1,117 @@
+namespace tools
+
+// An empty name denotes a positional argument. Preserve its bytes verbatim,
+// including any '=' in a file name or anything after the '--' separator.
+priv struct Argument {
+    name: str = ""
+    value: str = ""
+}
+
+priv fn arguments(args: [str], valued: [str]) -> Vec<Argument> fails { workers.Invalid } {
+    let result: Vec<Argument> = []
+    let options = true
+    let i: u64 = 0
+    while i < args.len() {
+        let arg = args[i]
+        i += 1
+        if options && arg == "--" {
+            options = false
+        } else if !options || !arg.starts_with("-") || arg == "-" {
+            result.push(Argument { value: arg.clone() })
+        } else {
+            let name = if (try arg.find("=")) is .Ok(n) { arg[0..n].clone() } else { arg.clone() }
+            if !valued.any({ flag => flag == name }) {
+                if name != arg { fail error("Unexpected value for $name") }
+                result.push(Argument { name: move name })
+                continue
+            }
+            let value = if arg.len() > name.len() {
+                arg[name.len()+1..].clone()
+            } else {
+                if i == args.len() || args[i].starts_with("-") { fail error("$name requires a value") }
+                i += 1
+                args[i-1].clone()
+            }
+            if value == "" { fail error("$name requires a value") }
+            result.push(Argument { name: move name, value: move value })
+        }
+    }
+    move result
+}
+
+priv fn help(args: [str], usage: str) -> bool needs { std.sys.Stdio } fails { workers.Invalid } {
+    for arg in args {
+        if arg == "--" { break }
+        if arg == "-h" || arg == "--help" {
+            say(usage)?
+            return true
+        }
+    }
+    false
+}
+
+@derive(Copy, Eq)
+priv enum TextureTool { Surfaces, Workshop, Distance, Skies, Astc }
+
+priv fn texture_usage(tool: TextureTool) -> str {
+    match tool {
+        .Surfaces => "Usage  scripts/pack-surfaces (FOLDER [--interior] | --setts) [--encoder ASTCENC] [--verify]\nPack coastal or interior scans, or regenerate the procedural granite setts."
+        .Workshop => "Usage  scripts/pack-workshop FOLDER [--encoder ASTCENC] [--verify]\nPack workshop textures and their mip levels."
+        .Distance => "Usage  scripts/pack-distance [--encoder ASTCENC] [--verify]\nBake distant scenery, orthographic relief maps and cutouts."
+        .Skies => "Usage  scripts/pack-skies INPUT_DIRECTORY [ASTCENC | --encoder ASTCENC] [--verify]\nPack 4K Radiance panoramas."
+        .Astc => "Usage  scripts/check-astc [ASTCENC | --encoder ASTCENC]\nMeasure ASTC 4×4 compression on the generated RGBA8 surfaces."
+    }
+}
+
+priv struct Sources {
+    folder: str = ""
+    encoder: str = "astcenc"
+    granite: bool = false
+    interior: bool = false
+    verify: bool = false
+}
+
+priv fn sources(args: [str], tool: TextureTool) -> Sources fails { workers.Invalid } {
+    let opts = Sources {}
+    let folder = tool == .Surfaces || tool == .Workshop || tool == .Skies
+    let named = false
+    let positional = false
+    for arg in arguments(args, ["--encoder"])? {
+        match arg.name {
+            "--encoder" if !positional => {
+                opts.encoder = arg.value.clone()
+                named = true
+            }
+            "--setts" if tool == .Surfaces => opts.granite = true
+            "--interior" if tool == .Surfaces => opts.interior = true
+            "--verify" if tool != .Astc => opts.verify = true
+            "" if arg.value == "" => fail error(texture_usage(tool))
+            "" if folder && opts.folder == "" => opts.folder = arg.value.clone()
+            "" if (tool == .Skies || tool == .Astc) && !named && !positional => {
+                opts.encoder = arg.value.clone()
+                positional = true
+            }
+            _ => fail error(texture_usage(tool))
+        }
+    }
+    if opts.granite {
+        if opts.folder != "" || opts.interior { fail error(texture_usage(tool)) }
+    } else if folder && opts.folder == "" { fail error(texture_usage(tool)) }
+    move opts
+}
+
+// Keep output and cache paths rooted in the workspace while accepting
+// inputs from a different directory. Bare executables still use PATH.
+priv fn source_paths(args: [str], tool: TextureTool) -> Sources needs { std.sys.Env } fails { workers.Invalid } {
+    let opts = sources(args, tool)?
+    let origin = std.os.env("TT_ASSET_ORIGIN") ?? ""
+    if origin != "" {
+        if opts.folder != "" && !opts.folder.starts_with("/") {
+            opts.folder = std.path.join(origin, opts.folder)
+        }
+        if opts.encoder.contains("/") && !opts.encoder.starts_with("/") {
+            opts.encoder = std.path.join(origin, opts.encoder)
+        }
+    }
+    move opts
+}

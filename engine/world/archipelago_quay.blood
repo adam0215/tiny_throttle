@@ -1,0 +1,91 @@
+namespace world
+
+priv const QUAY_STEPS: [f32; 6] = [-78.0, -56.0, -33.0, 5.0, 39.0, 68.0]
+
+// Dressed granite coping, interrupted by stair heads. The long joints
+// drain out through the darker strip at the edge of the wooden promenade.
+priv fn granite_quay(mut s: Scene) {
+    let seed = LeafSeed { state: 0xc03a2271 }
+    let a: f32 = -85.95
+    while a < 85.94 {
+        let next = a + seed.range(0.984, 1.819)
+        let b = if next > 85.481 { 85.95 } else { next }
+        let x = 0.5 * (a + b)
+        let length = b - a
+        let tinting = seed.range(0.868, 1.148)
+        let edge = coastal(flight.v(x, 8.86, 2.22), 0.0)
+        let cap = flight.v(length - 0.015, 0.253, 0.329)
+        edge.trim(mut s, flight.Z.scale(-0.171), cap, tint(GRANITE, tinting))
+        let steps = false
+        for mid in QUAY_STEPS { if (x - mid).abs() < 2.262 { steps = true } }
+        let top = if steps { 0.011 } else { seed.range(0.043, 0.069) }
+        let t = flight.v(0.0, 0.074, top - 0.084)
+        edge.solid(mut s, t, flight.v(length - 0.012, 0.326, 0.168), tint(GRANITE, tinting * 1.22))
+        let drain = flight.v(length - 0.006, 0.214, 0.017)
+        edge.trim(mut s, flight.v(0.0, 0.347, 0.0), drain, tint(VILLAGE_SETTS, 0.661))
+        if !steps && seed.range(0.0, 1.0) > 0.67 {
+            for _ in 0..4 {
+                let p = edge.at(flight.v(seed.range(-0.291, 0.351), 0.258, 0.007))
+                let size = flight.v(0.104, 0.157, seed.range(0.057, 0.132))
+                s.tuft(p, size, turn_z(seed.range(0.0, std.f32.TAU)), VILLAGE_GRASS)
+            }
+        }
+        a = b
+    }
+}
+
+priv fn incline_point(y: f32) -> flight.V {
+    let x = 5.0 + 3.6 * ((y - 27.36) * 0.094).sin()
+    flight.v(x, y, contour(x, y).0)
+}
+
+priv fn village_lane(mut s: Scene) {
+    granite_quay(mut s)
+    s.solid([0.0, 10.624, 1.57], [172.0, 3.625, 1.299], VILLAGE_SETTS)
+    s.solid([0.0, 8.874, 0.145], [172.0, 0.298, 3.81], GRANITE)
+    for x in QUAY_STEPS {
+        s.solid([x, 8.666, 1.872], [3.32, 0.352, 0.149], GRANITE)
+        s.solid([x, 8.951, 2.029], [3.302, 0.336, 0.154], GRANITE)
+    }
+    village_paving(mut s)
+    for side in COAST_SIDES {
+        s.solid([5.0 + side * 2.26, 17.598, 2.151], [0.155, 10.476, 0.22], GRANITE)
+    }
+    let crossings: [(f32, f32); 3] = [(5.0, 4.52), (-31.0, 3.2), (40.0, 2.91)]
+    for (x, w) in crossings { s.solid([x, 17.556, 2.153], [w, 10.42, 0.152], VILLAGE_SETTS) }
+
+    // A continuous paved incline with the same profile as the granite beneath.
+    for i in 0..21 {
+        let one = 27.36 + 2.0 * i.to_f32()
+        let a = incline_point(one)
+        let b = incline_point(one + 2.0)
+        let q = arc(flight.Y, b.sub(a).unit())
+        let d = b.sub(a).length()
+        let at = a.add(b).scale(0.5).sub(flight.Z.scale(0.075))
+        s.obb(at, flight.v(3.218, d + 0.568, 0.36), q, VILLAGE_SETTS)
+        for sign in COAST_SIDES {
+            let p = at.add(q.rotate_fused(flight.v(sign * 1.62, 0.0, 0.075)))
+            s.oriented(p, flight.v(0.213, d + 0.61, 0.359), q, GRANITE)
+        }
+    }
+    let stairs: [f32; 4] = [-67.0, -13.0, 36.0, 67.0]
+    let rail = coastal(flight.V {}, 0.0)
+    for x in stairs {
+        for step in 0..63 {
+            let y = 30.12 + 0.526 * step.to_f32()
+            let z = contour(x, y + 0.28).0
+            s.solid([x, y, z - 0.128], [2.12, 0.535, 0.454], GRANITE)
+        }
+        for sign in COAST_SIDES {
+            let rx = x + sign * 1.05
+            for k in 0..7 {
+                let y = 30.12 + 4.734 * k.to_f32()
+                let a = flight.v(rx, y, contour(rx, y).0 + 1.074)
+                let b = flight.v(rx, y + 4.734, contour(rx, y + 4.734).0 + 1.074)
+                rail.pile(mut s, a.sub(flight.Z.scale(1.144)), a, 0.061, ZINC)
+                rail.pile(mut s, a, b, 0.069, ZINC)
+                if k == 6 { rail.pile(mut s, b.sub(flight.Z.scale(1.144)), b, 0.061, ZINC) }
+            }
+        }
+    }
+}

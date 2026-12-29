@@ -1,0 +1,74 @@
+namespace tiny_throttle
+
+// Exercise the real synthesizer, device queue, and wakeups. Send an equal
+// amount of silence so the check can run without playing an audible tone.
+priv fn audio_trial(bank: sound.Bank, seconds: u64, stall: u64)
+    needs { mac.Audio, workers.AudioMath, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks }
+    fails { workers.Invalid } {
+    let .Some(s) = mac.Speaker.open(false) else { fail workers.Invalid { message: "Cannot open the default audio output" } }
+    defer mac.Speaker.close(move s)
+    let (rate, period) = s.period()
+    let output = Playback { goal: s.target() }
+    let mix = sound.Mix.new([18000.0; 4], 0.9, 0.7, false, [0.11, 0.05])
+    let quiet: [f32; 512] = [0.0; 512]
+    let low = output.goal
+    let peak: f32 = 0.0
+    let delivered: u64 = 0
+    let longest: u64 = 0
+    let render: u64 = 0
+    let start = std.sys.Clock.now()
+    let last = start
+    let next = start + 500000000
+
+    while last - start < seconds * 1000000000 {
+        let now = std.sys.Clock.now()
+        let queued = s.frames()
+        if queued < 0 { fail workers.Invalid { message: "Cannot read the audio queue" } }
+        if now > last { longest = std.num.max(longest, now - last) }
+        last = now
+        low = std.num.min(low, queued)
+
+        if !output.ready(s, queued) {
+            if stall > 0 && now >= next {
+                next = now + 500000000
+                std.tasks.sleep(std.time.nanos(stall)) catch {
+                    std.tasks.Cancelled {} => fail workers.Invalid { message: "Audio check cancelled" }
+                }
+            } else { s.wait() }
+            continue
+        }
+
+        output.synth.set(mix, sound.DT)
+        output.render(bank)
+        render = std.num.max(render, std.sys.Clock.now() - now)
+        for sample in output.buffer { peak = peak.max(sample.abs()) }
+        if !s.push(quiet) { fail workers.Invalid { message: "Cannot queue audio" } }
+        delivered += 256
+    }
+
+    let short = s.shortfalls()
+    std.sys.Stdio.eprintln("Output $rate Hz · period $period · target ${output.goal} frames · $seconds s · $delivered frames · shortfalls $short")
+    std.sys.Stdio.eprintln("Minimum queue $low frames · longest interval $longest ns · longest mix $render ns · peak $peak")
+    if short != 0 || delivered == 0 || peak <= 0.0 || !peak.is_finite() {
+        fail workers.Invalid { message: "Audio continuity check failed" }
+    }
+}
+
+pub fn check_speaker(args: [str])
+    needs { mac.SDL, mac.Audio, workers.AudioMath, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks, std.sys.Fs, std.sys.Env }
+    fails { workers.Invalid, metal.Error } {
+    let seconds = if args.len() == 1 { 10u64 } else { std.num.parse_u64(args[1]) ?? 0 }
+    let ms = std.num.parse_u64(std.os.env("TT_AUDIO_STALL_MS") ?? "0") ?? 1001
+    if args.len() > 2 || seconds < 1 || seconds > 600 || ms > 1000 {
+        fail workers.Invalid { message: "Usage  --audio-test [1..600 seconds] with optional TT_AUDIO_STALL_MS=0..1000" }
+    }
+    if !mac.SDL.init(0) { fail mac.error("Initialize SDL") }
+    defer mac.SDL.quit()
+    if !mac.start_audio() { fail mac.error("Initialize audio") }
+    let bank = sound.Bank.load()?
+    scope {
+        let stream = fork { try audio_trial(bank, seconds, ms * 1000000) }
+        let done = std.tasks.Task.join_ok(move stream)
+        done?
+    }
+}

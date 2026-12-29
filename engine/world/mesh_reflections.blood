@@ -1,0 +1,116 @@
+namespace world
+
+@derive(Copy)
+priv struct MirrorRun {
+    priv crossing: bool
+    priv mesh: frame.Mesh
+    priv first: u64
+    priv count: u64
+    priv node: u64
+}
+
+/// Reflections use the camera atlas but a separate static instance stream.
+/// Selection emits whole visible cluster runs without another upload.
+pub struct Reflection {
+    pub transforms: Vec<u8> = []
+    priv runs: Vec<MirrorRun> = []
+    priv clusters: Vec<frame.Cluster> = []
+}
+
+@derive(Copy, Eq, Ord)
+priv struct Silhouette {
+    priv crossing: bool
+    priv first: u64
+    priv count: u64
+    priv base: u64
+}
+
+@derive(Copy, Eq, Ord)
+priv struct MirrorOrder {
+    priv key: Silhouette
+    priv cell: u32
+    priv slot: u64
+}
+
+priv fn clip_at_water(row: [f32; 4], id: u32, limit: f32, height: f32) -> Option<bool> {
+    let span = row_span(row)
+    let heave: f32 = if (id & 0x1f000000) != 0 { VESSEL_TRAVEL } else { 0.0 }
+    // Preserve long thin masts even when their other dimensions cover
+    // less than two mirror pixels. Submerged objects need no draw at all.
+    if row[3] + 0.5 * span + heave <= height + 0.015 || (limit < 136.0 && span <= 3.0) { return .None }
+    .Some(row[3] - 0.5 * span - heave <= height + 0.016)
+}
+
+priv fn material_limit(saved: [ReflectedLimit], id: u32, original: frame.Part<u32>) -> frame.Part<u32> {
+    let low: u64 = 0
+    let high = saved.len()
+    while low < high {
+        let mid = low + (high - low) / 2
+        let hit = saved[mid]
+        if hit.id == id { return frame.Part { bounds: hit.bounds, limit_m: hit.limit_m, ..original } }
+        if hit.id < id { low = mid + 1 } else { high = mid }
+    }
+    original
+}
+
+pub fn Geometry.reflection(g: Geometry, height: f32) -> Reflection {
+    let parts: Vec<frame.Part<u32>> = []
+    let order: Vec<MirrorOrder> = []
+    for batch in g.plan.batches {
+        let medium = static_mesh(batch, .Coarse)
+        if medium.count == 0 { continue }
+        for i in batch.first..(batch.first + batch.count) {
+            let at = i * 64
+            let id = std.bytes.load_u32_le(g.transforms, at + 56)
+            let part = material_limit(g.plan.reflected, id & SURFACE_ID, g.plan.parts[i])
+            let row = quad(g.transforms, at + 32)
+            let .Some(crossing) = clip_at_water(row, id, part.limit_m, height) else { continue }
+            let key = Silhouette { crossing, first: medium.first, count: medium.count, base: medium.base }
+            let center = flight.v(workers.scalar(g.transforms, at + 12), workers.scalar(g.transforms, at + 28), row[3])
+            order.push(MirrorOrder { key, cell: spatial_key(center), slot: parts.len() })
+            parts.push(frame.Part { detail_m: 0.0, limit_m: (part.limit_m * 0.42).max(85.0), ..part })
+        }
+    }
+
+    // One shader serves every finish. Merge identical profiles before
+    // clustering so adjacent quays and rails can share draw calls.
+    order.sort()
+    let result = Reflection { transforms: Vec.with_capacity(order.len() * 64) }
+    let cluster = Vec.with_capacity<frame.Part<u32>>(frame.CLUSTER_WIDTH)
+    let first: u64 = 0
+    while first < order.len() {
+        let key = order[first].key
+        let mesh = frame.Mesh { first: key.first, count: key.count, base: key.base }
+        let node = result.clusters.len()
+        let end = first
+        while end < order.len() && order[end].key == key {
+            let part = parts[order[end].slot]
+            let start = part.payload.to_u64() * 64
+            result.transforms.push_bytes(g.transforms.view_of()[start..(start + 64)])
+            cluster.push(part)
+            if cluster.len() == frame.CLUSTER_WIDTH {
+                result.clusters.push(frame.cluster(cluster))
+                cluster.clear()
+            }
+            end += 1
+        }
+        if !cluster.is_empty() {
+            result.clusters.push(frame.cluster(cluster))
+            cluster.clear()
+        }
+        result.runs.push(MirrorRun { crossing: key.crossing, mesh, first, count: end - first, node })
+        first = end
+    }
+    if result.transforms.is_empty() { result.transforms = Vec.zeroed_u8(64) }
+    move result
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+pub fn Reflection.for_visible(r: Reflection, view: frame.Frustum, draw: (frame.Mesh, u64, u64, bool) -> ()) {
+    for run in r.runs {
+        let end = run.node + frame.cluster_count(run.count)
+        view.ranges(r.clusters.view_of()[run.node..end], run.count) { start, stop =>
+            draw(run.mesh, run.first + start, stop - start, run.crossing)
+        }
+    }
+}

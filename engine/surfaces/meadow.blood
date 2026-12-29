@@ -1,0 +1,154 @@
+namespace surfaces
+
+priv fn stalk(start: flight.V, delta: flight.V, bend: flight.V, t: f32) -> flight.V {
+    start.add(delta.scale(t)).add(bend.scale(t).scale(t))
+}
+
+priv fn grass(mut data: [u8], heads: u64) {
+    for i in 0..heads {
+        let x = 128.0 + vary(i + 56) * 92.0
+        let root = point(x, -7.0)
+        let tip = point(x + vary(i + 33) * 31.0, 215.0 + vary(i + 12) * 27.0)
+        let stem = tip.sub(root).unit()
+        twig(mut data, root, tip, 1.65, 0.634)
+        for j in 0..11 {
+            let t = j.to_f32() / 11.0
+            let base = tip.sub(stem.scale(t * 35.0 + 2.64))
+            let wing = normal(stem).scale(-alternating(j)).scale(1.29 + t * 5.37)
+            let grain = base.add(stem.scale(8.57 + 3.173 * t)).add(wing)
+            leaf(mut data, base, grain, 1.23, 0.715 + 0.138 * vary(j + i))
+        }
+    }
+    let count: u64 = if heads == 0 { 77 } else { 51 }
+    for i in 0..count {
+        let x = vary(i + heads * 13)
+        let start = point(128.0 + x * 94.0, -19.0)
+        let arch = 0.5 + 0.5 * vary(i + 81)
+        let bend = point(44.0 * vary(i + 11) + 41.0 * x, -43.0 * x.abs() - 69.0 * arch * arch)
+        let delta = point(35.0 * vary(i + 24), 203.0 + 61.0 * vary(i + 31))
+        let width = 1.74 + 1.05 * vary(i + 4)
+        let shade = 0.682 + 0.259 * vary(i + 2)
+        for k in 0..5 {
+            let f = k.to_f32() * 0.2
+            let a = stalk(start, delta, bend, f)
+            let b = stalk(start, delta, bend, f + 0.209)
+            twig(mut data, a, b, width * (1.0 - f * 0.973), shade * (0.73 + f * 0.42))
+        }
+    }
+}
+
+// Thin nodding panicles above the broader, curling flag leaves.
+priv fn oats(mut data: [u8]) {
+    for i in 0..21 {
+        let x = 22.0 + 10.5 * i.to_f32() + vary(i) * 4.8
+        let root = point(x, -4.0)
+        let neck = root.add(point(20.0 * vary(i + 72), 172.0 + 30.0 * vary(i + 108)))
+        let lean = vary(i + 53)
+        let tip = neck.add(point(14.0 * lean, 47.0 + 7.0 * vary(i + 179)))
+        let shade = 0.62 + 0.146 * vary(i + 22)
+        let bend = between(root, neck, 0.562).sub(point(6.7 * lean, 0.0))
+        twig(mut data, root, bend, 1.31, shade * 0.74)
+        twig(mut data, bend, neck, 1.12, shade)
+        twig(mut data, neck, tip, 0.95, shade + 0.147)
+        for k in 0..3 {
+            let at = if k < 2 { between(root, bend, 0.287 + k.to_f32() * 0.458) } else { between(bend, neck, 0.31) }
+            let extent = -alternating(k + i)
+            let high = 25.0 + 12.0 * vary(i * 3 + k + 384)
+            let crest = at.add(point(extent * 9.3, high))
+            let end = at.add(point(extent * (31.0 + 13.0 * lean), high + 6.7 * vary(i + k)))
+            twig(mut data, at, crest, 2.34, shade * 0.762)
+            leaf(mut data, crest, end, 2.13, shade)
+        }
+        // Stagger the pairs so that a view from below has openings.
+        for j in 0..8 {
+            let seed = i * 8 + j
+            let t = (j.to_f32() + 0.38 + 0.35 * vary(seed + 274)) / 8.0
+            let a = between(neck, tip, t)
+            let side = alternating(j)
+            let arm = (12.0 - t * 8.0) * (1.0 + 0.38 * vary(seed + 37))
+            let b = a.add(point(side * arm + 1.8 * lean, 6.9 + 3.6 * vary(seed + 164)))
+            let husk = b.add(point(side * (4.2 + 2.3 * lean), -9.8 + vary(seed) * 3.9))
+            twig(mut data, a, b, 0.82, 0.79)
+            leaf(mut data, b, husk, 1.65, 0.834 + 0.13 * vary(seed + 31))
+        }
+    }
+}
+
+priv fn frond(root: flight.V, slope: flight.V, bend: flight.V, t: f32) -> flight.V {
+    root.add(slope.add(bend.scale(t)).scale(t))
+}
+
+priv fn bracken(mut data: [u8]) {
+    for i in 0..7 {
+        let spread = i.to_f32() / 3.0 - 1.0
+        let root = point(128.0 + 34.0 * spread, -13.0)
+        let slope = point(12.0 * vary(i + 73), 247.0 + 14.0 * vary(i + 33))
+        let bend = point(74.0 * spread, -103.0 * spread.abs())
+        for j in 0..18 {
+            let t = j.to_f32() / 18.0
+            let a = frond(root, slope, bend, t)
+            let b = frond(root, slope, bend, t + 0.058)
+            let u = b.sub(a).unit()
+            twig(mut data, a, b, 2.37 - 1.61 * t, 0.68)
+            if j < 3 { continue }
+            let sides: [f32; 2] = [-1.0, 1.0]
+            for side in sides {
+                let start = between(a, b, 0.3 + side * 0.17)
+                let length = 37.0 * (1.0 - t * t) + 2.5 * vary(i + j)
+                let axis = normal(u).scale(side).add(u.scale(0.353 + t * 0.46))
+                leaf(mut data, start, start.add(axis.scale(length)), 3.97 - 1.72 * t, 0.48 + 0.26 * t + side * 0.063)
+            }
+        }
+    }
+}
+
+// Reserve the top quarter of B for petals so their colour survives mip
+// filtering without an extra texture or another draw over the meadow.
+priv fn yarrow(mut data: [u8]) {
+    for i in 0..7 {
+        let x = 33.0 + 31.0 * i.to_f32()
+        let root = point(x + vary(i + 53) * 11.0, -7.0)
+        let stem = point(x + vary(i + 17) * 13.0, 169.0 + vary(i + 47) * 33.0)
+        let elbow = between(root, stem, 0.56).add(point(5.0 * vary(i + 72), 0.0))
+        twig(mut data, root, elbow, 1.91, 0.323)
+        twig(mut data, elbow, stem, 1.28, 0.438)
+        for j in 0..9 {
+            let t = j.to_f32() / 9.0
+            let base = between(root, elbow, 0.173 + 0.84 * t)
+            let side = -alternating(i + j)
+            let delta = point(side * (23.0 + 11.0 * vary(i * 9 + j)), 21.0 + t * 9.0)
+            leaf(mut data, base, base.add(delta), 3.43, 0.387 + 0.064 * vary(j + 72))
+        }
+        for j in 0..5 {
+            let reach = j.to_f32() - 2.0
+            let top = stem.add(point(reach * 8.0, 33.0 - 2.0 * reach * reach + vary(i * 5 + j) * 4.0))
+            let bend = between(stem, top, 0.61).add(point(1.71 * reach, -6.0))
+            twig(mut data, stem, bend, 0.96, 0.43)
+            twig(mut data, bend, top, 0.71, 0.51)
+            for k in 0..7 {
+                let seed = i * 35 + j * 7 + k
+                let petal = heading(k.to_f32() * 2.399 + 0.137 * vary(seed))
+                let centre = top.add(petal.scale(1.76 + 2.28 * vary(seed + 13)))
+                leaf(mut data, centre, centre.add(petal.scale(4.93)), 1.86, 0.89 + 0.094 * vary(seed + 3))
+            }
+        }
+    }
+}
+
+priv fn herbs(mut data: [u8]) {
+    for i in 0..16 {
+        let x = vary(i + 83)
+        let root = point(128.0 + x * 51.0, -7.0)
+        let tip = point(128.0 + x * 106.0, 156.0 + 54.0 * vary(i + 13))
+        twig(mut data, root, tip, 2.43, 0.523)
+        let up = tip.sub(root).unit()
+        for j in 0..7 {
+            let t = j.to_f32() / 7.0
+            let node = between(root, tip, t)
+            let axis = normal(up).scale(-alternating(j)).scale(34.0 - t * 14.0)
+            let reach = up.scale(23.0 + 14.0 * vary(i * 7 + j)).add(axis)
+            leaf(mut data, node, node.add(reach), 5.91 + 2.35 * vary(i + j + 22), 0.51 + t * 0.36)
+        }
+        leaf(mut data, tip.sub(up.scale(15.0)), tip.add(up.scale(23.0)), 6.79, 0.841)
+    }
+}

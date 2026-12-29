@@ -1,0 +1,57 @@
+namespace metal
+
+@repr(C)
+pub struct Failure { priv value: u64 = 0 }
+
+pub fn Failure.error(f: Failure, label: str) -> Error needs { Metal } {
+    if f.value == 0 { return Error { message: label.clone() } }
+    let text = Metal.description(Id { raw: f.value })
+    let reason = Metal.utf8(text).to_str() catch { std.Malformed {} => "invalid error text" }
+    Error { message: "$label · $reason" }
+}
+
+priv fn diagnostic(f: Failure, label: str) -> Error needs { Compiler } {
+    if f.value == 0 { return Error { message: label.clone() } }
+    let text = Compiler.description(Id { raw: f.value })
+    let reason = Compiler.utf8(text).to_str() catch { std.Malformed {} => "invalid error text" }
+    Error { message: "$label · $reason" }
+}
+
+/// Objects in a set share the lifetime of a scene, the drawable size, or the renderer.
+/// Release in reverse order, including partly built sets on a failed upload.
+pub struct Resources {
+    priv owned: Vec<Id> = []
+}
+
+pub fn Resources.keep(mut r: Resources, item: Id) -> Id {
+    r.owned.push(item)
+    item
+}
+
+pub fn Resources.clear(mut r: Resources) needs { Metal } {
+    while !r.owned.is_empty() {
+        let id = r.owned.pop() catch { std.NotFound {} => break }
+        Metal.release(id)
+    }
+}
+
+priv fn ns(text: str) -> Id needs { Compiler } {
+    Compiler.string(Compiler.alloc(Compiler.string_class()), text, text.len(), 4)
+}
+
+pub fn Resources.compile(mut r: Resources, ctx: Context, source: str) -> Id needs { Compiler } fails { Error } {
+    let src = ns(source)
+    defer Compiler.release(src)
+    let e = Failure {}
+    let .Some(lib) = Compiler.library(ctx.device, src, .None, mut e) else { fail diagnostic(e, "Metal library") }
+    r.keep(lib)
+}
+
+priv fn shader(lib: Id, name: str) -> Id needs { Compiler } fails { Error } {
+    let text = ns(name)
+    defer Compiler.release(text)
+    let .Some(fn_id) = Compiler.shader(lib, text) else { fail Error { message: "Missing Metal function $name" } }
+    fn_id
+}
+
+pub fn Resources.new() -> Resources { Resources {} }

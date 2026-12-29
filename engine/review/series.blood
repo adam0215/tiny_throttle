@@ -1,0 +1,53 @@
+namespace review
+
+@derive(std.Json)
+priv struct Series { name: str, kind: str, runs: Map<str, Run> }
+
+priv fn close_enough(a: str, b: str) -> bool {
+    let .Ok(x) = try std.num.parse_f64(a) else { return false }
+    let .Ok(y) = try std.num.parse_f64(b) else { return false }
+    x.is_finite() && y.is_finite() && (x - y).abs() <= 1e-9 * x.abs().max(y.abs())
+}
+
+priv fn table_order(header: str, mode: Mode) -> Vec<u64> fails { workers.Invalid } {
+    let columns = columns(mode).split(",")
+    let names = header.split(",")
+    if names.len() != columns.len() { fail error("Unexpected columns in summary.csv") }
+    let order: Vec<u64> = []
+    for field in columns {
+        for i in 0..names.len() {
+            if names[i] == field { order.push(i); break }
+        }
+    }
+    if order.len() != names.len() { fail error("Missing or repeated column in summary.csv") }
+    move order
+}
+
+// Read the original samples even when a summary is present. Every published
+// number must agree with the times measured by this binary on this machine.
+priv fn series(name: str, current: Context) -> Series needs { std.sys.Fs } fails { workers.Invalid } {
+    let source = "$OUT/$name"
+    let saved = std.json.decode<Context>(read("$source/context.json")?) catch { _ => fail error("Invalid context in $source") }
+    if saved != current { fail error("$name was measured with a different build, processor or settings") }
+    let mode = mode_of(read("$source/mode.txt")?)?
+    let lines = read("$source/summary.csv")?.lines()
+    if lines.is_empty() { fail error("Empty summary in $source") }
+    let order = table_order(lines[0].trim(), mode)?
+    let runs = Map.new<str, Run>()
+    for i in 1..lines.len() {
+        let line = lines[i].trim()
+        if line == "" { continue }
+        let row = line.split(",")
+        if row.len() != order.len() { fail error("Invalid row in $source/summary.csv") }
+        let route = row[order[0]]
+        if !known_route(route) || runs.contains(route) { fail error("Unknown or repeated take $route") }
+        let measured = measure(route, mode, samples("$source/$route.json")?)?
+        let expected = csv_row(measured).split(",")
+        for j in 1..order.len() {
+            if !close_enough(expected[j], row[order[j]]) { fail error("$name/$route does not match the recorded samples") }
+        }
+        runs.insert(route.clone(), move measured)
+    }
+    if runs.is_empty() { fail error("No measurements in $source") }
+    Series { name: name.clone(), kind: mode_key(mode), runs: move runs }
+}

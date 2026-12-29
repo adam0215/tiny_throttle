@@ -1,0 +1,173 @@
+namespace forge
+
+priv struct Source {
+    slot: u64 = 0
+    paint: [f32; 4]
+    faces: Vec<[workers.Vertex; 3]> = []
+}
+
+priv struct Assembly {
+    visited: Set<u64> = Set.new()
+    groups: Vec<Source> = []
+    proxies: Vec<workers.Proxy> = []
+    bounds: Bounds = Bounds {}
+    count: u64 = 0
+}
+
+priv fn srgb(v: f32) -> f32 fails { workers.Invalid } {
+    if !(v >= 0.0 && v <= 1.0) { fail invalid("Invalid base colour") }
+    // The FMP1 palette was authored using Apple's single-precision
+    // transfer. Of all 256 swatches only 210 rounds differently with the
+    // standard library's wider intermediate. Keep that colour portable.
+    if v == 0.6444796919822693 { return 210.0 / 255.0 }
+    if v <= 0.0031308 { 12.92 * v } else { 1.055 * v.pow(1.0 / 2.4) - 0.055 }
+}
+
+priv fn paint(m: Material) -> [f32; 4] fails { workers.Invalid } {
+    let finish = m.pbr_metallic_roughness
+    if finish.base_color_texture.is_some() || finish.metallic_roughness_texture.is_some() ||
+       m.normal_texture.is_some() || m.emissive_texture.is_some() || m.occlusion_texture.is_some() {
+        fail invalid("Use material colours without image textures")
+    }
+    let factor = finish.base_color_factor
+    let emitter = m.emissive_factor
+    if factor.len() != 4 || emitter.len() != 3 { fail invalid("Incorrect glTF colour dimensions") }
+    let names = m.name.split("@")
+    let tag: f32 = if names.len() > 1 {
+        let n = std.num.parse_u64(names[names.len() - 1]) catch { _ => fail invalid("Expected a finish number after @") }
+        if n > 29 || (n >= 11 && n <= 14) { fail invalid("Unsupported model finish $n") }
+        n.to_f32()
+    } else if emitter[0] > 0.0 || emitter[1] > 0.0 || emitter[2] > 0.0 { 2.0 }
+    else if finish.metallic_factor > 0.5 { 5.0 }
+    else if finish.roughness_factor > 0.7 { 6.0 }
+    else { 4.0 }
+    [srgb(factor[0])?, srgb(factor[1])?, srgb(factor[2])?, tag]
+}
+
+priv fn Assembly.group(mut a: Assembly, doc: Document, id: Option<u64>) -> u64 fails { workers.Invalid } {
+    let slot: u64 = 0
+    if id is .Some(index) {
+        if index >= doc.materials.len() { fail invalid("Missing material $index") }
+        slot = index + 1
+    }
+    for i in 0..a.groups.len() {
+        if a.groups[i].slot == slot { return i }
+    }
+    if a.groups.len() >= 128 { fail invalid("More than 128 material groups") }
+    let color: [f32; 4] = if slot == 0 { [srgb(1.0)?, srgb(1.0)?, srgb(1.0)?, 5.0] }
+                            else { paint(doc.materials[slot - 1])? }
+    a.groups.push(Source { slot, paint: color })
+    a.groups.len() - 1
+}
+
+priv fn Assembly.primitive(mut a: Assembly, m: Model, f: Frame, p: Primitive, proxy: bool, mut bounds: Bounds)
+    fails { workers.Invalid } {
+    if p.mode != 4 || !p.targets.is_empty() { fail invalid("Export triangulated static meshes") }
+    let source = Model.vectors(m, p.attributes.position)?
+    let positions = m.buffers[source.buffer].view_of()
+    let ids = Model.indices(m, p.indices, source.count)?
+    if ids.len() % 3 != 0 || ids.len() / 3 > MAX_FACES - a.count {
+        fail invalid("Invalid or excessive triangle count")
+    }
+    a.count += ids.len() / 3
+    let points = Vec.with_capacity<flight.V>(source.count)
+    for i in 0..source.count {
+        let local = Stream.vector(source, positions, i)
+        let v = if proxy { local } else { Frame.point(f, local) }
+        if !v.finite() || v.x.abs() > 8192.0 || v.y.abs() > 8192.0 || v.z.abs() > 8192.0 {
+            fail invalid("Non-finite or out-of-bounds glTF position")
+        }
+        points.push(v)
+    }
+    let normals: Vec<flight.V> = []
+    if p.attributes.normal is .Some(index) {
+        let stream = Model.vectors(m, index)?
+        if stream.count != source.count { fail invalid("Mismatched normal count") }
+        if !proxy {
+            let buffer = m.buffers[stream.buffer].view_of()
+            normals = Vec.with_capacity(source.count)
+            for i in 0..source.count { normals.push(Frame.normal(f, Stream.vector(stream, buffer, i))?) }
+        }
+    }
+
+    // Accessors can be shared across primitives. Only referenced vertices
+    // define the placement datum and the LOD simplifier's physical scale.
+    if proxy {
+        for id in ids { Bounds.extend(mut bounds, points[id]) }
+        return
+    }
+    let part = a.group(m.doc, p.material)?
+    let reversed = Frame.determinant(f) < 0.0
+    for i in 0..(ids.len() / 3) {
+        let key = [ids[i*3], ids[i*3 + 1], ids[i*3 + 2]]
+        if reversed { key = [key[0], key[2], key[1]] }
+        let x = points[key[0]]
+        let y = points[key[1]]
+        let z = points[key[2]]
+        let .Some(flat) = unit(y.sub(x).cross(z.sub(x))) else { continue }
+        let face = [workers.Vertex { point: x.array(), normal: flat.array(), ambient: 1.0 }; 3]
+        for j in 0..3 {
+            let point = points[key[j]]
+            Bounds.extend(mut a.bounds, point)
+            face[j].point = point.array()
+            if !normals.is_empty() { face[j].normal = normals[key[j]].array() }
+        }
+        a.groups[part].faces.push(face)
+    }
+}
+
+priv fn Assembly.visit(mut a: Assembly, m: Model, index: u64, parent: Frame, depth: u64)
+    fails { workers.Invalid } {
+    if index >= m.doc.nodes.len() || depth > 64 || !a.visited.insert(index) {
+        fail invalid("Invalid or excessively deep glTF node hierarchy")
+    }
+    let node = m.doc.nodes[index]
+    let frame = Frame.compose(parent, node_frame(node)?)?
+    if node.mesh is .Some(id) {
+        if id >= m.doc.meshes.len() { fail invalid("Missing mesh $id") }
+        let mesh = m.doc.meshes[id]
+        let name = node.name ?? mesh.name.clone()
+        let proxy = name.starts_with("COLLIDER_")
+        let round = name.starts_with("COLLIDER_cylinder")
+        if proxy && !round && !name.starts_with("COLLIDER_box") {
+            fail invalid("Collision nodes use COLLIDER_box or COLLIDER_cylinder")
+        }
+        let bounds = Bounds {}
+        for p in mesh.primitives { a.primitive(m, frame, p, proxy, mut bounds)? }
+        if proxy {
+            if a.proxies.len() >= 512 { fail invalid("More than 512 collision proxies") }
+            a.proxies.push(Frame.proxy(frame, bounds, round)?)
+        }
+    }
+    for child in node.children { a.visit(m, child, frame, depth + 1)? }
+}
+
+priv fn assemble(m: Model) -> Assembly fails { workers.Invalid } {
+    if m.doc.scene >= m.doc.scenes.len() { fail invalid("Missing default scene") }
+    let batch = Assembly {}
+    for id in m.doc.scenes[m.doc.scene].nodes {
+        batch.visit(m, id, z_up(), 0)?
+    }
+    if batch.groups.is_empty() || !batch.bounds.low.finite() { fail invalid("No visible triangles") }
+    batch.groups.sort_by { a, b => std.Ord.cmp(a.slot, b.slot) }
+    let pivot = Bounds.center(batch.bounds)
+    for group in mut batch.groups {
+        for face in mut group.faces {
+            for i in 0..3 {
+                face[i].point = flight.V.from_array(face[i].point).sub(pivot).array()
+            }
+        }
+    }
+    for collider in mut batch.proxies {
+        collider.center = flight.V.from_array(collider.center).sub(pivot).array()
+    }
+    move batch
+}
+
+test "glTF parser refuses cycles and images before making an FMP" {
+    let cycle = document(r#"{"asset":{"version":"2.0"},"scenes":[{"nodes":[0]}],"nodes":[{"children":[0]}]}"#)?
+    let result = try assemble(Model { doc: move cycle })
+    assert result is .Err(_)
+    let doc = document(r#"{"asset":{"version":"2.0"},"materials":[{"normalTexture":{"index":2}}]}"#)?
+    assert (try paint(doc.materials[0])) is .Err(_)
+}

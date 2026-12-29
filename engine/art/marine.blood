@@ -1,0 +1,46 @@
+namespace art.marine
+
+/// A measured half-section, from keel to cockpit. Give each strip the
+/// finish of its upper edge. Keep fore-and-aft shading continuous across
+/// frame stations while retaining the hard turn between adjacent strakes.
+pub struct Frame {
+    pub x: f64
+    pub half: f64
+    pub flare: f64
+    pub points: Vec<[f64; 3]> = []
+    pub finishes: Vec<str> = []
+}
+
+pub fn Frame.mark(mut f: Frame, z: f64, breadth: f64, rake: f64, paint: str) {
+    f.points.push([f.x + rake*f.flare, f.half*breadth, z])
+    f.finishes.push(paint.clone())
+}
+
+priv fn normal(frames: [Frame], i: u64, j: u64, side: f64) -> [f64; 3] {
+    let a = if i > 0 { i-1 } else { i }
+    let b = if i+1 < frames.len() { i+1 } else { i }
+    let tangent = art.sub(frames[b].points[j], frames[a].points[j])
+    let rise = art.sub(frames[i].points[j], frames[i].points[j-1])
+    art.mul(art.unit(art.cross(rise, tangent)), side)
+}
+
+pub fn plate(mut kit: art.Kit, frames: [Frame], side: f64) {
+    for i in 1..frames.len() {
+        let a = frames[i-1].points
+        let b = frames[i].points
+        assert a.len() == b.len()
+        for j in 1..a.len() {
+            let paint = frames[i-1].finishes[j]
+            let u = normal(frames, i-1, j, side)
+            let v = normal(frames, i, j, side)
+            if side > 0.0 { kit.face(paint, [a[j-1], a[j], b[j], b[j-1]], [u, u, v, v]) }
+            else { kit.face(paint, [b[j-1], b[j], a[j], a[j-1]], [v, v, u, u]) }
+        }
+    }
+}
+
+pub fn close(mut kit: art.Kit, halves: [Vec<Frame>], i: u64, j: u64, finish: str, reverse: bool) {
+    let a = halves[0]
+    let b = halves[1]
+    kit.wound(finish, [a[i-1].points[j], a[i].points[j], b[i].points[j], b[i-1].points[j]], reverse)
+}

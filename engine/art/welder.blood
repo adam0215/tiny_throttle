@@ -1,0 +1,189 @@
+namespace art.welder
+
+// Wheeled MIG set with a captive gas bottle, feed drum and a returned torch.
+
+priv const BODY: str = "Casing@4"
+priv const CAP: str = "Grille@7"
+priv const IRON: str = "Wheel rims@19"
+priv const ALLOY: str = "Zinc@10"
+priv const STEEL: str = "Charcoal@10"
+priv const COPPER: str = "Copper wire@10"
+priv const BOTTLE: str = "Cylinder@4"
+priv const WHITE: str = "White enamel@4"
+priv const RUBBER: str = "Hose@7"
+
+priv fn chassis(mut kit: art.Kit) needs { art.Angles } {
+    // A bent pan joins the rear axle, the caster forks and the bottle saddle.
+    kit.loft(STEEL, [0.0, 0.0, 0.0], [
+        [0.179, 0.682, 0.332, 0.0], [0.206, 0.706, 0.357, 0.0], [0.259, 0.704, 0.357, 0.0],
+        [0.272, 0.686, 0.349, 0.0]
+    ], 0.034)
+    kit.proxy([0.0, 0.0, 0.225], [1.376, 0.688, 0.096])
+    for row in [[-0.414f64, 0.206, 0.387], [0.544, 0.092, 0.259]] {
+        let x = row[0]
+        let r = row[1]
+        let offset = row[2]
+        for side in art.SIDES {
+            let axle: [f64; 3] = [x, side*offset, r]
+            let axis = art.mul(art.Y, side)
+            kit.shell(RUBBER, axle, axis, [
+                [-0.047, 0.54*r], [-0.046, 0.92*r], [-0.029, r], [0.028, r], [0.049, 0.89*r],
+                [0.052, 0.51*r]
+            ], 20, true)
+            kit.cylinder(IRON, axle, axis, 0.612*r, 0.097, 16)
+            kit.cylinder(ALLOY, art.add(axle, art.mul(axis, 0.049)), axis, 0.391*r, 0.029, 16)
+            kit.cylinder(STEEL, art.add(axle, art.mul(axis, 0.069)), axis, 0.202*r, 0.028, 6)
+            kit.proxy(axle, [2.0*r, 2.0*r, 0.124], axis, true)
+            if x > 0.0 {
+                kit.rod(STEEL, art.add(axle, [0.0, 0.0, 0.063]), [x + 0.034, side*offset, 0.211], 0.044, 9)
+                for dy in [-0.058f64, 0.058] {
+                    kit.beam(ALLOY, art.add(axle, [0.0, dy, 0.0]), art.add(axle, [0.039, dy, 0.111]), 0.021, 0.067)
+                }
+            } else {
+                for i in 0..6 {
+                    let a = art.TAU*i.to_f64()/6.0
+                    kit.cylinder(
+                        CAP, art.add(axle, [0.106*art.Angles.cos(a), side*0.051, 0.106*art.Angles.sin(a)]), axis,
+                        0.015, 0.013, 8
+                    )
+                }
+            }
+        }
+    }
+    kit.rod(STEEL, [-0.414, -0.439, 0.206], [-0.414, 0.439, 0.206], 0.047)
+}
+
+priv fn cabinet(mut kit: art.Kit, mut grain: art.Grain) needs { art.Angles } {
+    let at: [f64; 3] = [0.203, 0.0, 0.0]
+    kit.loft(CAP, at, [
+        [0.259, 0.433, 0.289, 0.0], [0.311, 0.468, 0.321, 0.0], [0.831, 0.468, 0.321, 0.0],
+        [0.863, 0.43, 0.294, 0.0]
+    ], 0.059)
+    kit.loft(BODY, at, [
+        [0.341, 0.423, 0.329, 0.0], [0.799, 0.423, 0.329, 0.0], [0.846, 0.421, 0.319, 0.0]
+    ], 0.044)
+    kit.proxy(art.add(at, [0.0, 0.0, 0.567]), [0.925, 0.653, 0.592])
+    for side in art.SIDES {
+        let p: [f64; 3] = [0.209, side*0.337, 0.577]
+        let skin = art.decal(p, art.mul(art.X, -side), art.Z)
+        skin.stripe(mut kit, CAP, 0.0, 0.074, 0.742, 0.138)
+        skin.stencil(mut kit, WHITE, [0.21, 0.074], "210", 0.084, 0.009)
+        for j in 0..8 {
+            kit.box(CAP, art.add(p, [-0.241 + (j.to_f64()*0.061), 0.0, -0.116]), [0.024, 0.017, 0.122])
+        }
+        for x in [-0.341f64, 0.341] {
+            for z in [-0.191f64, 0.191] {
+                kit.cylinder(ALLOY, art.add(p, [x, 0.0, z]), art.Y, 0.015, 0.027, 6)
+            }
+        }
+        for _ in 0..13 {
+            skin.wear(
+                mut kit, IRON, grain.uniform(-0.349, 0.349), grain.uniform(0.156, 0.207),
+                grain.uniform(0.019, 0.064), 0.033, mut grain, 0.006
+            )
+        }
+        kit.tube(ALLOY, art.bezier([0.402, side*0.286, 0.821, 0.018], [
+            art.span(
+                [0.456, side*0.286, 1.116, 0.018], [0.664, side*0.284, 1.146, 0.018],
+                [0.69, side*0.281, 0.784, 0.018], 10
+            )
+        ]), 7)
+    }
+    for y in [-0.187f64, -0.065, 0.062, 0.183] {
+        kit.cylinder(ALLOY, [0.673, y, 0.683], art.X, 0.049, 0.036, 12)
+        kit.cylinder(CAP, [0.701, y, 0.683], art.X, 0.039, 0.037, 12)
+        kit.cylinder(WHITE, [0.722, y + 0.013, 0.705], art.X, 0.009, 0.009, 7)
+    }
+    for z in [0.353f64, 0.401, 0.449, 0.497, 0.545] {
+        kit.box(STEEL, [0.678, 0.061, z], [0.028, 0.344, 0.024])
+    }
+    for y in [-0.221f64, -0.101] {
+        kit.cylinder(COPPER, [0.681, y, 0.464], art.X, 0.051, 0.041, 12)
+        kit.cylinder(RUBBER, [0.719, y, 0.464], art.X, 0.043, 0.054, 12)
+    }
+    kit.box(IRON, [0.678, 0.0, 0.791], [0.025, 0.356, 0.075])
+    kit.box(WHITE, [0.693, 0.079, 0.791], [0.014, 0.152, 0.051])
+}
+
+priv fn gas(mut kit: art.Kit) needs { art.Angles } {
+    let p: [f64; 3] = [-0.482, 0.0, 0.0]
+    kit.shell(BOTTLE, p, art.Z, [
+        [0.251, 0.0], [0.252, 0.124], [0.288, 0.146], [0.367, 0.151], [1.478, 0.151], [1.54, 0.136],
+        [1.588, 0.092], [1.609, 0.052], [1.647, 0.051], [1.647, 0.0]
+    ], 18, true)
+    kit.proxy(art.add(p, [0.0, 0.0, 0.948]), [0.302, 0.302, 1.375], art.Z, true)
+    kit.cylinder(WHITE, art.add(p, [0.0, 0.0, 1.463]), art.Z, 0.154, 0.094, 16)
+    kit.cylinder(COPPER, art.add(p, [0.0, 0.0, 1.67]), art.Z, 0.043, 0.124, 8)
+    kit.cylinder(BODY, art.add(p, [0.0, 0.0, 1.752]), art.Z, 0.082, 0.039, 12)
+    kit.rod(COPPER, art.add(p, [0.0, -0.147, 1.684]), art.add(p, [0.0, 0.151, 1.684]), 0.027)
+    for side in art.SIDES {
+        let axis = art.mul(art.Y, side)
+        let dial = art.add(p, art.mul(axis, 0.151), [0.0, 0.0, 1.697])
+        kit.cylinder(STEEL, dial, axis, 0.076, 0.061, 14)
+        kit.cylinder(WHITE, art.add(dial, art.mul(axis, 0.032)), axis, 0.062, 0.013, 14)
+        let a = art.add(dial, art.mul(axis, 0.044))
+        kit.rod(CAP, a, art.add(a, [-0.029*side, 0.0, 0.032]), 0.006, 5)
+        kit.beam(IRON, [-0.266, side*0.229, 0.273], [-0.335, side*0.17, 1.107], 0.041)
+    }
+    for z in [0.511f64, 1.027] {
+        kit.cylinder(IRON, art.add(p, [0.0, 0.0, z]), art.Z, 0.164, 0.063, 16)
+        kit.box(STEEL, [-0.306, 0.0, z], [0.119, 0.349, 0.071])
+    }
+    kit.tube(RUBBER, art.bezier([-0.482, 0.11, 1.682, 0.014], [
+        art.span([-0.637, 0.212, 1.513, 0.014], [-0.67, 0.221, 0.481, 0.014], [-0.181, 0.226, 0.572, 0.014], 14)
+    ]), 6)
+}
+
+priv fn feeder(mut kit: art.Kit) needs { art.Angles } {
+    let drum: [f64; 3] = [0.131, 0.0, 1.145]
+    for side in art.SIDES {
+        let y = 0.149*side
+        kit.cylinder(STEEL, art.add(drum, [0.0, y, 0.0]), art.Y, 0.247, 0.043, 20)
+        kit.cylinder(ALLOY, art.add(drum, [0.0, y, 0.0]), art.Y, 0.116, 0.061, 14)
+        kit.cylinder(CAP, art.add(drum, [0.0, y, 0.0]), art.Y, 0.058, 0.081, 8)
+    }
+    kit.cylinder(COPPER, drum, art.Y, 0.213, 0.268, 23)
+    for j in 0..8 {
+        kit.cylinder(COPPER, art.add(drum, [0.0, -0.118 + (j.to_f64()*0.033), 0.0]), art.Y, 0.224, 0.017, 18)
+    }
+    kit.proxy(drum, [0.485, 0.485, 0.32], art.Y, true)
+    kit.plate(IRON, [0.131, 0.222, 1.026], [
+        [-0.186, -0.174], [0.193, -0.174], [0.073, 0.176], [-0.063, 0.176]
+    ], 0.047, [art.X, art.Z, art.mul(art.Y, -1.0)], 0.012, ALLOY)
+    kit.rod(STEEL, art.add(drum, [0.0, 0.166, 0.0]), art.add(drum, [0.0, 0.235, 0.0]), 0.053, 9)
+
+    // Return the torch lead over a hook. The coils share an actual helical path.
+    kit.rod(IRON, [0.22, -0.221, 0.812], [0.22, -0.501, 0.984], 0.029, 9)
+    let coil = Vec.with_capacity<[f64; 4]>(49)
+    for j in 0..49 {
+        let t = art.TAU*j.to_f64()/24.0
+        coil.push([0.22 + 0.291*art.Angles.cos(t), -0.417 - 0.009*t, 0.663 + 0.291*art.Angles.sin(t), 0.019])
+    }
+    kit.tube(RUBBER, art.bezier([0.743, -0.221, 0.464, 0.022], [
+        art.span([0.964, -0.238, 0.438, 0.019], [0.964, -0.414, 0.391, 0.019], coil[0], 9)
+    ]), 7)
+    kit.tube(RUBBER, coil, 7)
+    kit.tube(RUBBER, art.bezier(coil[coil.len() - 1], [
+        art.span([0.557, -0.531, 0.258, 0.019], [0.872, -0.395, 0.488, 0.018], [0.757, -0.35, 0.776, 0.018], 9)
+    ]), 7)
+    kit.rod(BODY, [0.757, -0.35, 0.776], [0.612, -0.31, 1.044], 0.037)
+    kit.rod(COPPER, [0.612, -0.31, 1.044], [0.47, -0.255, 1.144], 0.019)
+}
+
+pub fn build(mut kit: art.Kit) needs { art.Angles } {
+    kit.paint(BODY, [226, 98, 36])
+    kit.paint(CAP, [39, 43, 42])
+    kit.paint(IRON, [92, 81, 69])
+    kit.paint(ALLOY, [171, 173, 166])
+    kit.paint(STEEL, [66, 75, 79])
+    kit.paint(COPPER, [194, 125, 62])
+    kit.paint(BOTTLE, [32, 99, 121])
+    kit.paint(WHITE, [221, 223, 212])
+    kit.paint(RUBBER, [23, 24, 24])
+
+    let grain = art.Grain.seed(4002)
+    chassis(mut kit)
+    cabinet(mut kit, mut grain)
+    gas(mut kit)
+    feeder(mut kit)
+}

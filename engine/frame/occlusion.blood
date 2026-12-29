@@ -1,0 +1,104 @@
+namespace frame
+
+priv fn dot(a: [f32; 3], b: [f32; 3]) -> f32 { a[0] * b[0] + a[1] * b[1] + a[2] * b[2] }
+priv fn cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+}
+priv fn add(a: [f32; 3], b: [f32; 3]) -> [f32; 3] { [a[0] + b[0], a[1] + b[1], a[2] + b[2]] }
+priv fn neg(a: [f32; 3]) -> [f32; 3] { [-a[0], -a[1], -a[2]] }
+
+@derive(Copy)
+pub struct Panel {
+    priv center: [f32; 3]
+    priv u: [f32; 3]
+    priv v: [f32; 3]
+    priv normal: [f32; 3]
+    priv extent: f32
+}
+
+pub fn Panel.new(center: [f32; 3], u: [f32; 3], v: [f32; 3]) -> Option<Panel> {
+    let normal = cross(u, v)
+    let extent = dot(u, u) + dot(v, v)
+    let area = dot(normal, normal)
+    if !extent.is_finite() || !area.is_finite() || area <= 0.00001 { return .None }
+    for x in center { if !x.is_finite() { return .None } }
+    .Some(Panel { center, u, v, normal, extent })
+}
+
+priv fn rank(p: Panel, f: Frustum) -> f32 {
+    let axis = add(p.center, neg(f.eye))
+    let d = dot(axis, axis)
+    if d > f.zoom2 * 800.0 * 800.0 { return 0.0 }
+    let distance = d + p.extent * 0.25
+    let area = dot(axis, p.normal)
+    let weight = area * area / (distance * distance * distance)
+    if weight < 0.00016 { return 0.0 }
+    for i in 0..6 {
+        let n = f.planes[i].n
+        let spread = dot(n, p.u).abs() + dot(n, p.v).abs()
+        let center = dot(n, p.center) + f.planes[i].w
+        if center + spread <= 0.0 || (i >= 4 && center - spread <= 0.0) { return 0.0 }
+    }
+    weight
+}
+
+priv fn facing(normal: [f32; 3], point: [f32; 3], target: [f32; 3]) -> Plane {
+    let n = if dot(normal, target) < 0.0 { neg(normal) } else { normal }
+    let margin: f32 = 0.005 * (n[0].abs() + n[1].abs() + n[2].abs())
+    Plane { n, w: -(dot(n, point) + margin) }
+}
+
+@derive(Copy)
+priv struct Shadow { priv faces: [Plane; 5] = [Plane {}; 5] }
+
+priv fn project(p: Panel, eye: [f32; 3]) -> Shadow {
+    let ray = add(p.center, neg(eye))
+    Shadow { faces: [
+        facing(p.normal, p.center, ray),
+        facing(cross(add(ray, p.u), p.v), eye, ray),
+        facing(cross(add(ray, neg(p.u)), p.v), eye, ray),
+        facing(cross(add(ray, p.v), p.u), eye, ray),
+        facing(cross(add(ray, neg(p.v)), p.u), eye, ray),
+    ] }
+}
+
+priv fn covers(s: Shadow, low: [f32; 3], high: [f32; 3]) -> bool {
+    for face in s.faces {
+        if support(face, high, low) <= 0.0 { return false }
+    }
+    true
+}
+
+pub fn Frustum.cover(mut f: Frustum, panels: [Panel]) {
+    let scores: [f32; 4] = [0.0; 4]
+    let top: [u64; 4] = [0; 4]
+    for i in 0..panels.len() {
+        let score = rank(panels[i], f)
+        if score <= scores[3] { continue }
+        let j: u64 = 3
+        while j > 0 && score > scores[j - 1] {
+            scores[j] = scores[j - 1]
+            top[j] = top[j - 1]
+            j -= 1
+        }
+        scores[j] = score
+        top[j] = i
+    }
+    f.count = 0
+    for i in 0..4 {
+        if scores[i] == 0.0 { break }
+        f.masks[i] = project(panels[top[i]], f.eye)
+        f.count += 1
+    }
+}
+
+priv fn screens_for(f: Frustum, b: Bounds) -> Option<u32> {
+    let mask: u32 = 0
+    for i in 0..f.count {
+        if covers(f.masks[i], b.high, b.low) {
+            if covers(f.masks[i], b.low, b.high) { return .None }
+            mask |= 1 << i.to_u32()
+        }
+    }
+    .Some(mask)
+}

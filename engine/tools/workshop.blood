@@ -1,0 +1,32 @@
+namespace tools
+
+priv fn pack_workshop(args: [str]) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { workers.Invalid } {
+    if help(args, texture_usage(.Workshop))? { return }
+    let input = source_paths(args, .Workshop)?
+    let codec = Encoder.open(input.encoder)?
+    defer Encoder.close(move codec)
+    let layers = Layers {}
+    for file in ["garage.png", "mat.png"] {
+        let plane = photo("${input.folder}/$file")?
+        Layers.add(mut layers, codec, move plane, true, 2048, 128)?
+        say("$file ready")?
+    }
+    let wood = workshop_wood(input.folder)?
+    Layers.material(mut layers, codec, move wood, 2048, 128)?
+    say("Wood color and relief ready")?
+    let labels = photo("art/workshop/labels.svg")?
+    Layers.add(mut layers, codec, move labels, true, 2048, 128)?
+    say("Labels ready")?
+
+    if layers.blocks.len() != 6990720 || layers.fallback.len() != 436900 { fail error("Unexpected workbench layout") }
+    publish("art/workshop/bench.blocks", layers.blocks.view_of(), input.verify)?
+    publish("art/workshop/bench.rgba", layers.fallback.view_of(), input.verify)?
+}
+
+test "surface updates are scoped to either a source directory or one procedural pair" {
+    let options = sources(["--interior", "scan directory", "--encoder", "/path with spaces", "--verify"], .Surfaces)?
+    assert options.interior && options.folder == "scan directory" && options.encoder == "/path with spaces"
+    assert (try sources(["--setts", "--interior"], .Surfaces)) is .Err(_)
+    assert (try sources(["--setts", "folder"], .Surfaces)) is .Err(_)
+    assert (try sources(["--setts"], .Workshop)) is .Err(_)
+}

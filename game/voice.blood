@@ -1,0 +1,135 @@
+namespace tiny_throttle
+
+priv const HZ: u64 = 48000
+priv const PACKET: u64 = 1920
+priv const TAKE_SAMPLES: u64 = 120 * HZ
+
+@derive(std.Json)
+priv struct Segment {
+    file: str
+    us: u64
+    hz: u64
+    samples: u64
+    missing: u64
+}
+
+priv linear struct Voice {
+    encoder: mac.Encoder
+    file: std.os.Fd
+    stream: workers.Ogg
+    info: Segment
+    pcm: [i16; 1920] = [0; 1920]
+    filled: u64 = 0
+    encoded: u64 = 0
+}
+
+priv fn Voice.open(folder: str, us: u64) -> Voice needs { mac.Opus, std.sys.Fs } fails { workers.Invalid } {
+    let encoder = mac.Encoder.open()?
+    errdefer mac.Encoder.close(move encoder)
+    let name = "voice-$us.opus"
+    let file = workers.new_file("$folder/$name")?
+    errdefer std.sys.Fs.close_quiet(move file)
+    let stream = workers.Ogg.new()
+    stream.headers(file, encoder.delay)?
+    let info = Segment { file: move name, us, hz: HZ, samples: 0, missing: 0 }
+    Voice { encoder: move encoder, file: move file, stream: move stream, info: move info }
+}
+
+priv fn Voice.emit(mut v: Voice, end: Option<u64>) needs { mac.Opus, std.sys.Fs } fails { workers.Invalid } {
+    let data: [u8; 1275] = [0; 1275]
+    let n = v.encoder.packet(v.pcm, mut data)?
+    v.stream.packet(data[0..n])?
+    v.encoded += PACKET
+    v.filled = 0
+    if end.is_some() || v.encoded % HZ == 0 { v.stream.flush(v.file, end ?? v.encoded, end.is_some())? }
+}
+
+priv fn Voice.append(mut v: Voice, gap: u64, mono: [i16]) needs { mac.Opus, std.sys.Fs } fails { workers.Invalid } {
+    let count = gap + mono.len()
+    for i in 0..count {
+        v.pcm[v.filled] = if i < gap { 0 } else { mono[i - gap] }
+        v.filled += 1
+        if v.filled == PACKET { v.emit(.None)? }
+    }
+    v.info.samples += count
+    v.info.missing += gap
+}
+
+priv fn Voice.pad(mut v: Voice) needs { mac.Opus, std.sys.Fs } fails { workers.Invalid } {
+    let end = v.info.samples + v.encoder.delay.to_u64()
+    while v.encoded < end {
+        for i in v.filled..PACKET { v.pcm[i] = 0 }
+        v.emit(if v.encoded + PACKET >= end { .Some(end) } else { .None })?
+    }
+}
+
+// Publish only complete rows. Older recordings may end with part of a line
+// after a disk error, including just the first byte of a UTF-8 character.
+priv fn voice_index(file: std.os.Fd, path: str, info: Segment) needs { std.sys.Fs } fails { workers.Invalid } {
+    let exists = std.sys.Fs.exists(path) catch { _ => fail workers.Invalid { message: "Cannot inspect $path" } }
+    if exists {
+        let previous = workers.Index.open(path)?
+        defer workers.Index.close(move previous)
+        while previous.line()? is .Some(row) {
+            row.push(10)
+            workers.write_bytes(file, row)?
+        }
+    }
+    workers.write_bytes(file, "${std.json.encode(info)}\n")?
+}
+
+priv fn Voice.close(move voice: Voice, folder: str, commit: bool) needs { mac.Opus, std.sys.Fs } fails { workers.Invalid } {
+    let v = move voice
+    let result = try { if commit { v.pad()? } }
+    let Voice { encoder, file, stream: _, info, pcm: _, filled: _, encoded: _ } = move v
+    mac.Encoder.close(move encoder)
+    let closed = try std.sys.Fs.close(move file)
+    if result is .Err(e) { fail e }
+    if closed is .Err(_) { fail workers.Invalid { message: "Cannot close voice note" } }
+    if !commit { return }
+    let path = "$folder/voice.jsonl"
+    workers.replace<()>(path) { index => try voice_index(index, path, info) }?
+}
+
+priv fn simulated_note(folder: str) needs { std.sys.Fs, mac.Opus } fails { workers.Invalid } {
+    let v = Voice.open(folder, 44100)?
+    let packet: [i16; 441] = [0; 441]
+    let result = try {
+        v.append(0, packet)?
+        v.append(3959, packet)?
+    }
+    let saved = try Voice.close(move v, folder, result is .Ok(_))
+    if result is .Err(e) { fail e }
+    if saved is .Err(e) { fail e }
+}
+
+test "voice packets keep gaps and trim encoder delay to the last captured sample" {
+    provide { std.sys.MemFs(), mac.Opus } {
+        simulated_note(".")?
+        let index = std.json.decode<Segment>(std.sys.Fs.read_text("voice.jsonl")?)?
+        assert index.missing == 3959 && index.samples == 4841
+        let bytes = std.sys.Fs.read(index.file)?
+        let delay = std.bytes.load_u16_le(bytes, 38).to_u64()
+        let .Some(end) = std.bytes.rfind(bytes, "OggS") else { assert false; return }
+        assert end > 90 && bytes[end + 5] == 4 && delay != 0
+        assert std.bytes.load_u64_le(bytes, end + 6) == index.samples + delay
+    }
+}
+
+priv fn write_voice(queue: std.sync.Channel<MicBlock>, folder: str)
+    needs { mac.Opus, std.sys.Fs } fails { workers.Invalid } {
+    defer queue.close()
+    while (try queue.recv()) is .Ok(first) {
+        let v = Voice.open(folder, first.us)?
+        let result = try {
+            v.append(first.gap, first.mono[0..first.count])?
+            while v.info.samples < TAKE_SAMPLES {
+                let .Ok(block) = try queue.recv() else { break }
+                v.append(block.gap, block.mono[0..block.count])?
+            }
+        }
+        let saved = try Voice.close(move v, folder, result is .Ok(_))
+        if result is .Err(e) { fail e }
+        if saved is .Err(e) { fail e }
+    }
+}

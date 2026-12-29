@@ -1,0 +1,192 @@
+namespace tiny_throttle
+
+@derive(std.Json)
+priv struct SavedProfiles {
+    priv freestyle: Option<Curve>
+    priv whoop: Option<Curve>
+    priv scout: Option<Curve>
+}
+
+@derive(std.Json)
+priv struct SavedPad {
+    priv deadzone: f32 = 0.07
+    priv invert_pitch: bool = false
+    priv center: Option<Vec<f32>> = .None
+    @std.Json(omit_empty) priv precision: Option<f32> = .None
+}
+
+@derive(std.Json)
+priv struct Preferences {
+    priv drone: str = "freestyle"
+    priv tuning_revision: u8 = 0
+    priv profiles: Option<SavedProfiles>
+    priv world_revision: u8 = 0
+    priv location: u64 = 0
+    priv start: u64 = 0
+    priv spawn: Option<Spawn>
+    priv saved_starts: Vec<Option<Spawn>> = []
+    priv calibration: SavedPad = SavedPad {}
+    priv hud: bool = true
+    priv sticks: bool = true
+    priv fullscreen: bool = false
+    priv debug: bool = false
+    priv motors: f32 = 0.38
+    priv wind: f32 = 0.24
+    priv hour: f32 = 15.5
+    priv wind_mps: f32 = 0.0
+    priv wind_from_deg: f32 = 180.0
+    priv ambience: f32 = 0.25
+    priv rumble: f32 = 0.5
+}
+
+pub fn Settings.encode(s: Settings) -> str {
+    let c = s.calibration
+    let profiles = SavedProfiles { freestyle: .Some(Curve.of(s.profiles[0])), whoop: .Some(Curve.of(s.profiles[1])), scout: .Some(Curve.of(s.profiles[2])) }
+    let file = Preferences {
+        drone: s.drone.id(), profiles: .Some(move profiles), tuning_revision: 1
+        world_revision: 1, location: s.place.id(), start: s.start, spawn: s.spawn
+        calibration: SavedPad { deadzone: c.deadzone, invert_pitch: c.invert_pitch, center: if c.zero is .Some(z) { .Some(z[0..4].to_vec()) } else { .None } }
+        hud: s.hud, sticks: s.sticks, fullscreen: s.fullscreen, debug: s.debug
+        motors: s.motors, wind: s.wind, hour: s.hour, wind_mps: s.wind_mps, wind_from_deg: s.wind_from_deg
+        ambience: s.ambience, rumble: s.rumble
+    }
+    for pad in s.saved_starts { file.saved_starts.push(pad) }
+    std.json.encode(file)
+}
+
+priv fn migrate(mut s: Settings, old: Profile) {
+    let defaults = Profile.preset(.Freestyle)
+    if s.drone == .Whoop { defaults.camera.tilt = 14.0; defaults.camera.distance = 0.5 }
+    let p = Profile.preset(s.drone)
+    for i in 0..3 {
+        if old.rates[i] != defaults.rates[i] { p.rates[i] = old.rates[i] }
+        if old.center[i] != defaults.center[i] { p.center[i] = old.center[i] }
+        if old.expo[i] != defaults.expo[i] { p.expo[i] = old.expo[i] }
+    }
+    if old.throttle_mid != defaults.throttle_mid { p.throttle_mid = old.throttle_mid }
+    if old.throttle_expo != defaults.throttle_expo { p.throttle_expo = old.throttle_expo }
+    let camera = old.camera
+    if camera.tilt == defaults.camera.tilt { camera.tilt = p.camera.tilt }
+    if camera.distance == defaults.camera.distance { camera.distance = p.camera.distance }
+    p.camera = camera
+    s.profiles[drone_index(s.drone)] = p
+    if s.drone != .Freestyle { s.profiles[0] = Profile { camera: Camera {}, ..old } }
+}
+
+priv fn decode(data: str) -> Settings fails { std.json.Bad } {
+    let file = std.json.decode<Preferences>(data)?
+    let cal = file.calibration
+    let zero: Option<[f32; 4]> = .None
+    if cal.center is .Some(z) {
+        if z.len() != 4 { fail std.json.Bad { at: 0, expected: "four controller axes", found: .Other } }
+        zero = .Some([z[0], z[1], z[2], z[3]])
+    }
+    let place = if file.location < world.PLACES.len() { world.PLACES[file.location] } else { world.Place.Blueprint }
+    let s = Settings {
+        drone: flight.Drone.from_id(file.drone) ?? flight.Drone.Freestyle
+        place, start: file.start, spawn: file.spawn
+        calibration: Calibration { deadzone: cal.deadzone, invert_pitch: cal.invert_pitch, zero }
+        hud: file.hud, sticks: file.sticks, fullscreen: file.fullscreen, debug: file.debug
+        motors: file.motors, wind: file.wind, hour: file.hour, wind_mps: file.wind_mps, wind_from_deg: file.wind_from_deg
+        ambience: file.ambience, rumble: file.rumble, ..Settings.defaults()
+    }
+    if file.profiles is .Some(all) {
+        if all.freestyle is .Some(p) { s.profiles[0] = p.profile()? }
+        if all.whoop is .Some(profile) {
+            let p = profile.profile()?
+            if file.tuning_revision == 0 {
+                let fresh = Profile.preset(.Whoop)
+                if p.rates == [850.0, 850.0, 650.0] { p.rates = fresh.rates }
+                if p.expo == [0.83, 0.83, 0.75] { p.expo = fresh.expo }
+            }
+            s.profiles[1] = p
+        }
+        if all.scout is .Some(p) { s.profiles[2] = p.profile()? }
+    } else {
+        migrate(mut s, std.json.decode<Curve>(data)?.profile()?)
+    }
+    if cal.precision is .Some(value) {
+        for i in 0..3 { s.profiles[i].precision = value }
+    }
+    for i in 0..std.num.min(5, file.saved_starts.len()) { s.saved_starts[i] = file.saved_starts[i] }
+    if file.world_revision == 0 {
+        s.saved_starts[world.Place.Koket.id()] = .None
+        if s.place == .Koket { s.spawn = .None; s.start = 0 }
+    }
+    s.validate()
+    s
+}
+
+pub fn Settings.decode(data: str) -> Settings fails { workers.Invalid } {
+    if data == "" { return Settings.defaults() }
+    decode(data) catch { bad => fail workers.Invalid { message: "Invalid pilot settings · ${bad.format()}" } }
+}
+
+@derive(std.Json)
+priv struct Curve {
+    priv rates: Vec<f32> = [850.0, 850.0, 650.0]
+    priv center: Vec<f32> = [120.0, 120.0, 100.0]
+    priv expo: Vec<f32> = [0.45, 0.45, 0.40]
+    priv throttle_mid: f32 = 0.30
+    priv throttle_expo: f32 = 0.25
+    priv precision: f32 = 0.35
+    priv camera: Camera = Camera {}
+}
+
+priv fn Curve.of(p: Profile) -> Curve {
+    Curve {
+        rates: p.rates[0..3].to_vec(), center: p.center[0..3].to_vec(), expo: p.expo[0..3].to_vec()
+        throttle_mid: p.throttle_mid, throttle_expo: p.throttle_expo, precision: p.precision, camera: p.camera
+    }
+}
+
+priv fn axes(v: [f32]) -> [f32; 3] fails { std.json.Bad } {
+    if v.len() != 3 { fail std.json.Bad { at: 0, expected: "three axes", found: .Other } }
+    [v[0], v[1], v[2]]
+}
+
+priv fn Curve.profile(c: Curve) -> Profile fails { std.json.Bad } {
+    Profile {
+        rates: axes(c.rates)?, center: axes(c.center)?, expo: axes(c.expo)?
+        throttle_mid: c.throttle_mid, throttle_expo: c.throttle_expo, precision: c.precision, camera: c.camera
+    }
+}
+
+priv fn punctuation(bytes: [u8], mut at: u64, expected: std.json.Token, name: str) fails { std.json.Bad } {
+    let start = at
+    let found = std.json.lex(bytes, mut at)
+    if found != expected { fail std.json.Bad { at: start, expected: name.clone(), found } }
+}
+
+/// The save format has always represented a spawn as [[east, north, up], yaw].
+impl std.Json for Spawn {
+    fn to_json(p: Spawn, mut out: [u8], mut at: u64) {
+        std.json.put(mut out, mut at, "[[")
+        std.json.put_f32(mut out, mut at, p.position.x)
+        std.json.put(mut out, mut at, ",")
+        std.json.put_f32(mut out, mut at, p.position.y)
+        std.json.put(mut out, mut at, ",")
+        std.json.put_f32(mut out, mut at, p.position.z)
+        std.json.put(mut out, mut at, "],")
+        std.json.put_f32(mut out, mut at, p.yaw)
+        std.json.put(mut out, mut at, "]")
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> Spawn fails { std.json.Bad } {
+        std.json.check_depth_at(bytes, at, 0)?
+        std.Json.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Spawn fails { std.json.Bad } {
+        punctuation(bytes, mut at, .OpenList, "[")?
+        let v: Vec<f32> = std.Json.from_json_at(bytes, mut at, depth + 1)?
+        punctuation(bytes, mut at, .Comma, ",")?
+        let yaw: f32 = std.Json.from_json_at(bytes, mut at, depth + 1)?
+        punctuation(bytes, mut at, .CloseList, "]")?
+        Spawn { position: flight.V.from_array(axes(v)?), yaw }
+    }
+
+    fn absent() -> Spawn fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, expected: "spawn", found: .Missing }
+    }
+}

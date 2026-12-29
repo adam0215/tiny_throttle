@@ -1,0 +1,129 @@
+namespace tiny_throttle
+
+pub const TRACK_WIDTH: u64 = 2560
+pub const TRACK_HEIGHT: u64 = 1440
+
+priv fn Take.encode(mut t: Take, view: render.View) -> metal.Id needs { std.tasks.Tasks, metal.Metal } fails { metal.Error } {
+    let cmd = metal.Metal.command(t.renderer.ctx.queue)
+    let hour = t.scene.options.time ?? world.AFTERNOON
+    let _ = t.scene.show(t.renderer, mut cmd, t.canvas, t.target, view, hour)?
+    cmd
+}
+
+pub fn Take.expose(mut t: Take, view: render.View) needs { std.tasks.Tasks, metal.Metal } fails { metal.Error } {
+    let pool = metal.Metal.push()
+    defer metal.Metal.pop(pool)
+    complete(t.encode(view)?)?
+}
+
+pub fn Take.picture(mut t: Take, view: render.View) -> Vec<u8> needs { std.tasks.Tasks, metal.Metal } fails { metal.Error } {
+    t.expose(view)?
+    pixels(t.target, t.canvas.width, t.canvas.height)
+}
+
+priv fn Take.sticks(mut t: Take) needs { std.tasks.Tasks, metal.Metal, std.sys.Stdio } fails { metal.Error, workers.Invalid } {
+    let session = scout_session()
+    let controls = Controls {}
+    for frame in 0..(WARMUP + SAMPLES) {
+        let pool = metal.Metal.push()
+        defer metal.Metal.pop(pool)
+        t.scene.map.site.with_course() { course => stick_step(mut session, mut controls, frame, course)? }?
+        let cmd = metal.Metal.command(t.renderer.ctx.queue)
+        let _ = t.scene.draw(t.renderer, mut cmd, t.canvas, t.target, mut session, DELTA, mut t.hud)?
+        complete(cmd)?
+        if !t.send()? { return }
+    }
+}
+
+priv fn Take.stand(mut t: Take, wake: bool) needs { std.tasks.Tasks, metal.Metal, std.sys.Stdio } fails { metal.Error, workers.Invalid } {
+    let place = t.scene.map.place
+    let frames: u64 = if wake { 180 } else { 350 }
+    let clock = SpinClock {}
+    let (camera, speed) = if wake { wake_stand(place)? } else { (reflection(place, 0.0), 0.0f32) }
+    for i in 0..frames {
+        if wake {
+            camera.seconds = i.to_f32() / 60.0
+            camera.rpm = [stand_speed(speed, camera.seconds); 4]
+        } else {
+            camera = reflection(place, i.to_f32() / 70.0)
+        }
+        clock.advance(mut camera)
+        t.expose(camera)?
+        if !t.send()? { return }
+    }
+}
+
+priv fn Take.pass(mut t: Take, mut pass: NamedPass, name: str, video: bool, runs: u64)
+    needs { std.tasks.Tasks, metal.Metal, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Env } fails { metal.Error, workers.Invalid } {
+    pass.setup(mut t.scene)?
+    let timing = Timings.new(SAMPLES * runs)
+    for _ in 0..runs {
+        for frame in 0..(WARMUP + SAMPLES) {
+            let pool = metal.Metal.push()
+            defer metal.Metal.pop(pool)
+            if !video { timing.release(frame) }
+            let view = pass.view(mut t.scene, frame)?
+            let cmd = t.encode(view)?
+            if video {
+                complete(cmd)?
+                if !t.send()? { return }
+            } else {
+                wait_frame(cmd, mut timing, frame)?
+            }
+        }
+    }
+    if !video {
+        let path = "target/${t.scene.map.place.slug()}-$name-frames"
+        timing.save(path)?
+        say("${timing.frames.len()} scenery frames at 2560x1440, serial GPU completion. Run lab budget $path.json")?
+    }
+}
+
+// The Scout test owns its location and light. Bake with the same clock
+// the session uses for rendering so the electric lights share its hour.
+priv fn sticks_options() -> render.Options needs { std.sys.Env } fails { workers.Invalid } {
+    render.Options { time: .Some(world.AFTERNOON), ..reference_options(.Koket)? }
+}
+
+priv fn capture_pass(ctx: metal.Context, mut r: metal.Resources, name: str, video: bool)
+    needs { metal.Compiler, std.tasks.Tasks, overlay.Quartz, metal.Metal, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Env }
+    fails { metal.Error, workers.Invalid } {
+    if video && name == "sticks" {
+        let t = Take.fixed(mut r, ctx, .Koket, 1920, 1080, sticks_options()?)?
+        return t.sticks()?
+    }
+    let place = location()?
+    if video && (name == "wake" || name == "reflection") {
+        let t = Take.new(mut r, ctx, place, 1920, 1080)?
+        return t.stand(name == "wake")?
+    }
+    let runs = if video { 1u64 } else { laps()? }
+    let pass = NamedPass.new(name, place)?
+    let (w, h) = if video { (1920u64, 1080u64) } else { (TRACK_WIDTH, TRACK_HEIGHT) }
+    let t = Take.new(mut r, ctx, place, w, h)?
+    t.pass(mut pass, name, video, runs)?
+}
+
+pub fn takes(ctx: metal.Context, mut r: metal.Resources, args: [str])
+    needs { metal.Compiler, mac.Angles, std.tasks.Tasks, overlay.Quartz, metal.Metal, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Env }
+    fails { metal.Error, workers.Invalid } {
+    let name: Option<str> = if args.len() > 1 { .Some(args[1].clone()) } else { .None }
+    match args[0] {
+        "--trailer" => trailer(ctx, mut r, location()?, args[1..])?,
+        "--stability" => stability(ctx, mut r, location()?, name)?,
+        "--sequence" => sequence(ctx, mut r, location()?, name)?,
+        "--bench" | "--capture" => capture_pass(ctx, mut r, name ?? "", args[0] == "--capture")?,
+        _ => fail workers.Invalid { message: "Invalid capture arguments" }
+    }
+}
+
+test "the Scout stick trial always bakes the kitchen at its flight hour" {
+    let env = std.sys.EnvMap.from([("TT_WORLD", "varvet"), ("TT_HOUR", "9"), ("TT_CACHE", "0")])?
+    provide { std.sys.Env.Fixed(move env) } {
+        let options = sticks_options()?
+        let settings = scout_session().settings
+        assert settings.place == .Koket && settings.drone == .Scout
+        assert options.time == .Some(settings.hour) && settings.hour == world.AFTERNOON
+        assert !options.cache && options.day.sun() == settings.place.lighting().sun()
+    }
+}

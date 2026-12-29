@@ -1,0 +1,167 @@
+namespace flight
+
+@derive(Copy, Eq, Show)
+pub enum Drone { Freestyle, Whoop, Scout }
+
+pub const DRONES: [Drone; 3] = [.Freestyle, .Whoop, .Scout]
+pub fn Drone.id(d: Drone) -> str {
+    match d { .Freestyle => "freestyle", .Whoop => "whoop", .Scout => "scout" }
+}
+pub fn Drone.name(d: Drone) -> str {
+    match d { .Freestyle => "Freestyle 5\"", .Whoop => "Tiny Whoop 65", .Scout => "Scout 65" }
+}
+pub fn Drone.from_id(id: str) -> Option<Drone> {
+    for d in DRONES {
+        if id == d.id() { return .Some(d) }
+    }
+    .None
+}
+
+@derive(Copy)
+pub struct Payload {
+    pub center: V = V {}
+    pub half: V = V {}
+    pub tilt_deg: f32 = 0.0
+}
+
+@derive(Copy)
+pub enum Esc { Limited { duty: f32 }, FullDuty { bench_amps: f32 } }
+
+/// Shaft drag is fitted to propeller geometry independently of ESC headroom.
+@derive(Copy)
+pub enum Prop { Gf51466, Gf1219s }
+
+@derive(Copy)
+pub struct Motor {
+    pub prop: Prop
+    pub kv: f32
+    pub max_rpm: f32
+    pub thrust: f32
+    pub inertia: f32
+    pub spin_up: f32
+    pub ohms: f32
+    pub burst: f32
+    pub esc: Esc
+    pub reaction: f32
+}
+
+pub fn Motor.max_force(m: Motor) -> f32 { m.thrust * m.max_rpm * m.max_rpm }
+pub fn Motor.kt(m: Motor) -> f32 { 60.0 / (std.f32.TAU * m.kv) }
+
+@derive(Copy)
+pub struct Battery {
+    pub cells: u32
+    pub capacity_mah: u32
+    pub nominal: f32
+    pub open_v: f32
+    pub ohms: f32
+    pub polarization: f32
+    pub relax: f32
+}
+
+@derive(Copy)
+pub struct Profile {
+    pub drone: Drone
+    pub wheelbase: f32
+    pub ground: f32
+    pub camera: V
+    pub hover: f32
+    pub mass: f32
+    pub crash: f32
+    pub center: V
+    pub inertia: Inertia
+    pub arm_x: f32
+    pub arm_y: f32
+    pub radius: f32
+    pub rim: f32
+    pub rim_z: [f32; 2]
+    pub foot: [f32; 2]
+    pub payload: [Payload; 2]
+    pub area_cd: V
+    pub angular_drag: f32
+    pub planar_drag: f32
+    pub wake_load: f32
+    pub motor: Motor
+    pub battery: Battery
+}
+
+pub fn Profile.arms(p: Profile) -> V { v(p.arm_y, p.arm_x, p.motor.reaction) }
+pub fn Profile.reach(p: Profile) -> f32 { 0.5 * p.wheelbase + p.rim }
+
+pub fn Profile.discs(p: Profile) -> f32 { 4.0 * std.f32.PI * p.radius * p.radius }
+
+pub fn Profile.hubs(p: Profile) -> [V; 4] {
+    let x = p.arm_x
+    let y = p.arm_y
+    [v(x, y, 0.0), v(x, -y, 0.0), v(-x, y, 0.0), v(-x, -y, 0.0)]
+}
+pub fn Drone.profile(d: Drone) -> Profile {
+    match d { .Freestyle => freestyle(), .Whoop | .Scout => guarded(d) }
+}
+
+priv fn freestyle() -> Profile {
+    let mass: f32 = 0.620 + 0.074
+    let camera = v(0.041, 0.0, 0.047)
+    // Parallel-axis theorem for a rigid frame and its 38 mm action camera.
+    let reduced: f32 = 0.620 * 0.074 / mass
+    let cube: f32 = 0.074 * 0.038 * 0.038 / 6.0
+    let x = camera.x
+    let z = camera.z
+    let diagonal = v(0.0024 + cube + reduced * (z * z),
+                     0.0027 + cube + reduced * (x * x + z * z),
+                     0.0040 + cube + reduced * (x * x))
+    Profile {
+        drone: .Freestyle, wheelbase: 0.22521989, ground: 0.045
+        camera: v(0.068, 0.0, -0.004), hover: 0.30
+        mass, crash: 6.0, center: camera.scale(0.074 / mass)
+        inertia: Inertia { diagonal, xz: -reduced * x * z }
+        arm_x: 0.075, arm_y: 0.084, radius: 0.0635, rim: 0.0635
+        rim_z: [-0.045, 0.045], foot: [0.0, 0.0]
+        payload: [Payload { center: camera, half: v(0.019, 0.019, 0.019), tilt_deg: 25.0 }, Payload {}]
+        area_cd: v(0.018, 0.023, 0.026), angular_drag: 0.00008
+        planar_drag: 0.32 * 0.620, wake_load: 1.5
+        motor: Motor {
+            kv: 1850.0, max_rpm: 1850.0 * (6.0 * 3.7) * 0.74, thrust: 1.4712852e-8
+            inertia: 3.0e-6, spin_up: 0.016, ohms: 0.16776, burst: 60.0
+            prop: .Gf51466, esc: .Limited(0.947), reaction: 0.0104
+        }
+        battery: Battery {
+            cells: 6, capacity_mah: 1400, nominal: 6.0 * 3.7, open_v: 6.0 * 3.95
+            ohms: 0.012, polarization: 0.005, relax: 0.223
+        }
+    }
+}
+
+priv fn guarded(d: Drone) -> Profile {
+    let scout = d == .Scout
+    let arm: f32 = 0.5 * 0.065 * 0.7071067811865476
+    let mass: f32 = 0.0174 + 0.00711
+    let kv: f32 = if scout { 16000.0 } else { 30000.0 }
+    let rpm: f32 = if scout { 48500.0 } else { 80000.0 }
+    let amps: f32 = if scout { 1.53 } else { 5.15 }
+
+    Profile {
+        drone: d, wheelbase: 0.065, ground: 0.016
+        camera: v(0.008, 0.0, 0.009), hover: if scout { 0.45 } else { 0.44 }
+        mass, crash: 3.8, center: v(0.00017748, 0.0, -0.00521)
+        inertia: Inertia { diagonal: v(6.621e-6, 8.284e-6, 13.118e-6), xz: -5.31e-8 }
+        arm_x: arm, arm_y: arm, radius: 0.0155, rim: 0.01725
+        rim_z: [-0.006, 0.002], foot: [0.0045, -0.0124]
+        payload: [
+            Payload { center: v(0.0, 0.0, -0.01275), half: v(0.027, 0.0055, 0.00325) },
+            Payload { center: v(0.0, 0.0, 0.007), half: v(0.010, 0.008, 0.008) },
+        ]
+        area_cd: v(0.00155, 0.0018, 0.00225), angular_drag: 1.6e-7
+        planar_drag: 0.5 * mass, wake_load: 0.22 * mass * GRAVITY
+        motor: Motor {
+            kv, max_rpm: rpm, thrust: 0.0372 * GRAVITY / (80000.0 * 80000.0)
+            inertia: 1.8e-8, spin_up: if scout { 0.010 } else { 0.008 }
+            ohms: (4.0 - rpm / kv) / amps, burst: if scout { 3.2 } else { 6.0 }
+            prop: .Gf1219s, esc: .FullDuty(amps), reaction: if scout { 0.00682 } else { 0.0045 }
+        }
+        battery: Battery {
+            cells: 1, capacity_mah: 260, nominal: 4.0, open_v: 4.35
+            ohms: 0.021, polarization: 0.007, relax: 0.15
+        }
+    }
+}

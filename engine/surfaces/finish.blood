@@ -1,0 +1,129 @@
+namespace surfaces
+
+// Height in texels, perceptual roughness and a material-specific mask.
+// Signed distances share these coordinates with the close-up shader.
+priv fn distance(x: f32, pitch: f32) -> f32 { x - (x / pitch).round() * pitch }
+
+// Grinding cuts leave a polished shoulder and a dull, recessed centre.
+priv fn brush(p: flight.V, dust: f32) -> flight.V {
+    let pass = field(p, 3, 191)
+    let hair = field(p, 7, 243)
+    let score = ramp((pass.abs() - 0.32) * 9.0)
+    let cut = field(p.add(point(16.0, 0.0)), 2, 71)
+    flight.v(0.13 * hair + 0.28 * pass - 0.18 * score + 0.037 * dust,
+             0.49 + 0.36 * pass + 0.31 * score + 0.21 * cut,
+             0.5 + 0.18 * hair - 0.27 * score)
+}
+
+// Main fracture and branch. Gate each before the opposite sign of the
+// periodic distance can bleed through the far side of the repeat.
+priv fn fissure(p: flight.V, chip: f32, fines: f32) -> flight.V {
+    let cut = p.x - p.y + 32.0 * field(p, 4, 5) + 10.0 * field(p, 13, 13) + 6.0 * chip
+    let branch = p.y * 2.0 + p.x + 19.0 * field(p, 7, 5) + 6.0 * fines
+    point(distance(cut, 256.0), distance(branch, 256.0))
+}
+
+priv fn crack_profile(p: flight.V) -> [u8; 4] {
+    let d = fissure(p, field(p, 53, 65), field(p, 114, 132))
+    let age = field(p, 8, 9)
+    let rough = field(p, 41, 47)
+    let width = ramp(0.66 + 0.98 * age + 0.44 * rough)
+    let branch = ramp(1.0 - d.x.abs() / 90.0) * ramp(0.52 + rough - 0.51 * age)
+    rgba(0.5 + d.x / 16.0, 0.5 + d.y / 16.0,
+         width * ramp(1.0 - d.x.abs() / 23.0), branch * ramp(1.0 - d.y.abs() / 23.0))
+}
+
+// Calcium migrates to the porous shoulders of the same cut.
+priv fn concrete(p: flight.V, dust: f32) -> flight.V {
+    let chip = field(p, 53, 65)
+    let fines = field(p, 114, 132)
+    let d = fissure(p, chip, fines).abs()
+    let crack = ramp(1.3 - d.x) + ramp(1.0 - d.y) * ramp(1.0 - d.x / 90.0)
+    let lime = ramp(1.0 - d.x / 13.0) * ramp(0.45 + 1.65 * field(p, 11, 12))
+    let pebble = ramp(7.0 * (chip + 0.38 * fines - 0.085))
+    let pit = ramp((-fines - dust * 0.49 - 0.38) * 6.0)
+    flight.v(0.36 * pebble + 0.23 * dust - 0.65 * pit - 0.82 * crack,
+             0.57 - 0.18 * pebble + 0.21 * pit + 0.33 * crack,
+             0.48 + 0.27 * dust + 0.18 * pebble + 0.29 * lime - 0.37 * pit - 0.54 * crack)
+}
+
+priv fn epoxy(p: flight.V, dust: f32) -> flight.V {
+    let roller = field(p, 6, 79)
+    let bubbles = ramp((0.42 * roller - dust - 0.45) * 9.0)
+    let arc = point(distance(p.x - 133.0, 256.0), distance(p.y - 141.0, 256.0))
+    let radius = arc.length()
+    let scar = ramp(1.0 - distance(radius, 4.0).abs())
+        * ramp((26.0 - (radius - 82.0).abs()) * 0.15)
+        * ramp((arc.x - 52.0) * 0.11)
+    flight.v(0.26 * dust + 0.4 * roller - 0.44 * bubbles - 0.35 * scar,
+             0.47 + 0.32 * dust + 0.21 * roller + 0.38 * scar,
+             0.51 + 0.21 * dust - 0.33 * bubbles - 0.26 * scar)
+}
+
+// Gravity is −V. A raised rolled seam traps water under a fixing. The
+// dry stain widens faster than the interrupted bleed below the fixing.
+priv fn flashing(p: flight.V, dust: f32) -> flight.V {
+    let z = (p.y + 3.0).rem_euclid(256.0)
+    let drop = 256.0 - z
+    let x = distance(p.x, 128.0)
+    let ripple = field(p, 32, 6)
+    let fold = ramp(3.2 - x.abs())
+    let bead = ramp(2.1 - distance(z, 256.0).abs()) * (0.62 + 0.24 * (p.x * std.f32.TAU / 4.0).cos())
+    let bolt = point(x - 6.0, distance(z, 256.0) + 6.0).length()
+    let fixing = ramp(3.1 - bolt)
+    let groove = ramp(1.5 - (bolt - 3.0).abs())
+    let spill = ramp((drop - 5.0) * 0.3) * ramp(1.0 - drop * (0.006 + 0.006 * ripple))
+    let striation = field(p, 143, 9)
+    let chip = field(p, 78, 71)
+    let line = x - 6.0 + ripple * 3.9 + 1.37 * chip
+    let stain = ramp(1.2 - line.abs() / (2.31 + 0.057 * drop))
+    let flow = ramp(1.46 - line.abs() / (0.69 + 0.012 * drop))
+    let rust = (0.38 * stain + 0.69 * flow) * spill * (1.08 + 0.82 * striation + 0.52 * chip)
+    let scale = ramp(0.92 * groove + rust + 0.43 * bead + 0.32 * fold + 0.36 * dust)
+    flight.v(1.27 * fold + 0.49 * bead + 0.8 * fixing - 0.46 * groove + 0.09 * dust,
+             0.45 + 0.36 * scale - 0.29 * fixing + 0.08 * ripple,
+             scale)
+}
+
+// Cooling tension opens minute cracks in the thicker pockets of glaze.
+priv fn glaze(p: flight.V, dust: f32) -> flight.V {
+    let ripple = field(p, 9, 8)
+    let clay = field(p, 35, 29)
+    let pin = ramp(15.0 * (dust + 0.22 * clay + 0.19 * ripple - 0.516))
+    let seam = crystal(p.add(point(clay, ripple).scale(3.5)), 14).y
+    let craze = ramp(1.0 - 10.0 * seam) * ramp(0.55 - 3.8 * ripple)
+    flight.v(0.68 * ripple + 0.24 * clay + 0.033 * dust - 0.16 * pin - 0.044 * craze,
+             0.34 + 0.14 * ripple + 0.16 * clay + 0.19 * pin + 0.048 * craze,
+             0.52 + 0.096 * ripple + 0.071 * clay + 0.042 * dust - 0.271 * pin - 0.081 * craze)
+}
+
+// Three fingerprints fade out before the edge of a 76 mm repeat. The
+// fourth channel holds a continuous wipe across repeats.
+priv fn touch(q: flight.V, tilt: f32, radius: f32, drag: f32, dust: f32) -> f32 {
+    let r = point(q.x + q.y * tilt, (q.y + 0.006 * q.x * q.x) * 0.71)
+    let whorl = (r.length() * std.f32.TAU / 2.95 + r.x * 0.11 + drag * 2.1).cos()
+    let pad = ramp((radius - r.length()) * 0.074) * (0.67 + 0.36 * dust)
+    pad * (0.61 + 0.39 * whorl)
+}
+
+priv fn oil(p: flight.V, dust: f32) -> [u8; 4] {
+    let drag = field(p, 7, 9)
+    let wipe = field(p, 3, 7) + 0.17 * field(p, 8, 66)
+    rgba(touch(p.sub(point(99.0, 116.0)), 0.24, 36.0, drag, dust),
+         touch(p.sub(point(188.0, 89.0)), 0.42, 30.0, drag, dust),
+         touch(p.sub(point(153.0, 180.0)), -0.56, 38.0, drag, dust),
+         0.5 + 0.49 * wipe)
+}
+
+// Mineral veins split into finer branches in a folded stratum.
+priv fn marble(p: flight.V, dust: f32) -> flight.V {
+    let small = field(p, 28, 21)
+    let warp = field(p, 3, 4) * 38.0 + field(p, 10, 9) * 13.0 + small * 4.0
+    let main = distance(p.y + warp - p.x, 128.0).abs()
+    let hair = distance(p.y * 3.0 + warp * 2.0 + 7.0 * small - p.x, 128.0).abs()
+    let vein = ramp(1.0 - main / 4.0) + 0.58 * ramp(1.0 - hair / 2.0) * ramp(1.0 - main / 38.0)
+    let spar = ramp((dust + small - 0.56) * 4.0)
+    flight.v(0.1 * small + 0.048 * spar,
+             0.32 + 0.12 * vein + 0.1 * small,
+             0.53 - 0.37 * vein + 0.085 * dust + 0.12 * spar + 0.13 * small)
+}

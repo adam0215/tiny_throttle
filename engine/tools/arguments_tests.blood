@@ -1,0 +1,111 @@
+namespace tools
+
+test "flight comparisons mix joined and separate values and preserve repeated world order" {
+    let plan = run_options(["--world=skaret", "revision", "--world", "koket", "--laps=3", "--against=base=1"])?
+    assert plan.name == "revision" && plan.laps == 3 && plan.against == "base=1"
+    assert plan.worlds.len() == 2 && plan.worlds[0] == "skaret" && plan.worlds[1] == "koket"
+    assert (try run_options(["test", "--world=skaret", "--world", "skaret"])) is .Err(_)
+    assert (try run_options(["test", "--laps="])) is .Err(_)
+    assert (try run_options(["test", "--against", "--laps=3"])) is .Err(_)
+    let literal = run_options(["--laps=2", "--", "--help"])?
+    assert literal.name == "--help" && literal.laps == 2
+}
+
+test "texture recipes preserve spaces and equals in an encoder path and reject missing values" {
+    let stone = sources(["--setts", "--encoder=/local tools/a=b", "--verify"], .Surfaces)?
+    assert stone.granite && stone.verify && stone.encoder == "/local tools/a=b"
+    let bench = sources(["--encoder=a=b", "--", "--help"], .Workshop)?
+    assert bench.folder == "--help" && bench.encoder == "a=b"
+    assert (try sources(["folder", "--encoder="], .Workshop)) is .Err(_)
+    assert (try sources(["folder", "--encoder", "--verify"], .Surfaces)) is .Err(_)
+    assert (try sources(["folder", "--verify=false"], .Workshop)) is .Err(_)
+}
+
+test "texture inputs and explicit encoder paths are relative to the caller" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("TT_ASSET_ORIGIN", "/outside/source files")
+        let bench = source_paths(["--encoder=bin/astc=a", "my photos"], .Workshop)?
+        assert bench.folder == "/outside/source files/my photos"
+        assert bench.encoder == "/outside/source files/bin/astc=a"
+        let scans = source_paths(["/Volumes/Textures", "--encoder", "astcenc"], .Surfaces)?
+        assert scans.folder == "/Volumes/Textures" && scans.encoder == "astcenc"
+        let relief = source_paths(["--encoder", "/opt/bin/codec"], .Distance)?
+        assert relief.folder == "" && relief.encoder == "/opt/bin/codec"
+        let check = source_paths(["tools/codec"], .Astc)?
+        assert check.encoder == "/outside/source files/tools/codec"
+    }
+    provide { std.sys.Env.Empty } {
+        let direct = source_paths(["garage"], .Workshop)?
+        assert direct.folder == "garage" && direct.encoder == "astcenc"
+    }
+}
+
+test "distance and sky packing accept named encoders alongside the old positional forms" {
+    let relief = sources(["--verify", "--encoder=bin/astc=a"], .Distance)?
+    assert relief.encoder == "bin/astc=a" && relief.verify
+    let sky = sources(["skies", "local codec", "--verify"], .Skies)?
+    assert sky.folder == "skies" && sky.encoder == "local codec" && sky.verify
+    let named = sources(["--encoder=local codec", "skies"], .Skies)?
+    assert named.encoder == sky.encoder && named.folder == sky.folder
+    let check = sources(["my codec"], .Astc)?
+    assert check.encoder == "my codec"
+    assert (try sources(["unexpected"], .Distance)) is .Err(_)
+    assert (try sources(["--verify"], .Astc)) is .Err(_)
+    assert (try sources(["skies", "local", "--encoder=next"], .Skies)) is .Err(_)
+}
+
+test "help returns without requiring a source directory or starting a recording" {
+    provide { std.sys.Fs.Empty, std.sys.Env.Empty, std.sys.Stdio.Capture, std.sys.Process.Test } {
+        check_environments(["--help"])?
+        check_lighting(["-h"])?
+        pack_surfaces(["-h"])?
+        pack_workshop(["--help"])?
+        pack_skies(["--help"])?
+        let text = std.sys.Stdio.Capture.stdout_text()?
+        for name in ["check-environments", "check-lighting", "pack-surfaces", "pack-workshop", "pack-skies"] {
+            assert text.contains("scripts/$name")
+        }
+        assert !help(["--", "--help"], "unexpected")?
+        assert std.sys.Stdio.Capture.stderr_text()? == ""
+    }
+}
+
+test "gate help works outside a repository without reading files or launching subprocesses" {
+    provide { std.sys.Fs.Empty, std.sys.Stdio.Capture, std.sys.Process.Test } {
+        check_realtime(["-h"])?
+        check_boundaries(["--help"])?
+        check_paths(["-h"])?
+        test_guards(["--help"])?
+        compile_model(["--help"])?
+        let text = std.sys.Stdio.Capture.stdout_text()?
+        for name in ["check-realtime", "check-boundaries", "check-paths", "test-guards", "compile-model"] {
+            assert text.contains("scripts/$name")
+        }
+        assert std.sys.Stdio.Capture.stderr_text()? == ""
+    }
+}
+
+test "nested Blood commands freeze both realtime profiles and release builds" {
+    for action in ["build", "test"] {
+        for profile in ["--dev", "--release"] {
+            let cmd = command("blood", [action.clone(), profile.clone()])
+            assert cmd.args.len() == 3 && cmd.args[0] == "--frozen"
+            assert cmd.args[1] == action && cmd.args[2] == profile
+        }
+    }
+    let info = command("blood", ["--json", "--frozen", "pkg", "info"])
+    assert info.args.len() == 4 && info.args.contains("--frozen")
+    let codec = command("astcenc", ["-version"])
+    assert codec.args.len() == 1 && codec.args[0] == "-version"
+}
+
+test "hooks and standalone gates use the checked in dependency lock" {
+    provide { std.sys.Host } {
+        let hook = std.sys.Fs.read_text(".githooks/pre-commit")?
+        assert hook.contains("blood --frozen build") && hook.contains("blood --frozen lint")
+        for name in ["check-paths", "check-boundaries", "check-realtime", "test-guards"] {
+            let gate = std.sys.Fs.read_text("scripts/$name")?
+            assert gate.contains("blood --frozen build")
+        }
+    }
+}

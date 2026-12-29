@@ -1,0 +1,14 @@
+Package {
+    name: "frottle-render"
+    caps: [.Fs, .Scheduler, .Stdio]
+    deps: [
+        Dep { name: "frottle-models", caps: [.Fs, .Stdio] }
+        Dep { name: "frottle-lighting", caps: [.Fs, .Scheduler] }
+        Dep { name: "frottle-surfaces", caps: [.Fs, .Scheduler] }
+        Dep { name: "frottle-world", caps: [.Fs] }
+        Dep { name: "frottle-workers", caps: [.Fs] }
+        Dep { name: "frottle-flight", caps: [] }
+        Dep { name: "frottle-frame", caps: [] }
+        Dep { name: "frottle-metal", caps: [], allow_ffi: true }
+    ]
+}

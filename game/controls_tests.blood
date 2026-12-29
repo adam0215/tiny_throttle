@@ -1,0 +1,164 @@
+namespace tiny_throttle
+
+test "space and return share a button without losing releases or short taps" {
+    let c = Controls {}
+    let cal = Calibration {}
+    for (first, second) in [(13u32, 32u32), (32, 13)] {
+        c.key(first, true)
+        assert c.sample(.None, 0, cal, 0.01, false).pressed == A
+        c.key(second, true)
+        c.key(first, false)
+        let held = c.sample(.None, 0, cal, 0.01, false)
+        assert held.held == A && held.pressed == 0
+        c.key(second, false)
+    }
+    c.key(114, true)
+    c.key(114, false)
+    let tap = c.sample(.None, 0, cal, 0.01, false)
+    assert tap.held == 0 && tap.pressed == REWIND
+}
+
+test "each connection learns neutral once and never learns raised throttle" {
+    let c = Controls {}
+    let cal = Calibration {}
+    let zero: [f32; 4] = [-0.07, 0.04, 0.08, -0.035]
+    let drift = workers.Pad { axes: zero }
+    let yaw = workers.Pad { axes: [1.0, 0.06, 0.08, -0.035] }
+    assert c.sample(.Some(drift), 0, cal, 0.01, false).sticks == [0.0; 4]
+    let b = c.sample(.Some(yaw), 0, cal, 0.01, false)
+    assert b.input.throttle == 0.0 && b.input.axes == flight.Z.neg()
+    let _ = c.sample(.None, 0, cal, 0.01, false)
+    let high = workers.Pad { axes: [0.0, 0.45, 0.0, 0.0] }
+    assert c.sample(.Some(high), 0, cal, 0.01, false).input.throttle > 0.40
+    assert cal.center(zero) && !cal.center([std.f32.NAN; 4])
+    let full = workers.Pad { axes: [-1.0, 1.0, 1.0, 1.0] }
+    let all = c.sample(.Some(full), 0, cal, 0.01, false)
+    assert all.input.throttle == 1.0 && all.input.axes == flight.V.splat(1.0)
+    cal.invert_pitch = true
+    let low = workers.Pad { axes: [0.0, -1.0, -1.0, 1.0] }
+    let cut = c.sample(.Some(low), 0, cal, 0.01, false)
+    assert cut.input.throttle == 0.0 && cut.input.axes.x == -1.0 && cut.input.axes.y == -1.0
+}
+
+test "calibration preserves endpoints and rejects intentional deflection" {
+    let c = Calibration {}
+    assert c.center([0.12, -0.07, 0.0, -0.14])
+    assert !c.center([0.12, -0.07, 0.5, 0.0])
+    let ends: [f32; 4] = [-1.0, 1.0, 1.0, -1.0]
+    assert c.apply(ends, [0.0; 4]) == ends
+    assert c.apply([0.12, -0.07, 0.0, -0.14], [0.0; 4]) == [0.0; 4]
+}
+
+test "orbit uses the right stick independently of menu navigation" {
+    let c = Controls { orbit: true }
+    let cal = Calibration {}
+    let look = workers.Pad { axes: [0.0, 0.0, 1.0, 0.0] }
+    let both = workers.Pad { axes: [1.0, 0.0, -1.0, 0.0] }
+    let _ = c.sample(.Some(workers.Pad {}), 0, cal, 0.01, true)
+    let orbit = c.sample(.Some(look), 0, cal, 0.01, true)
+    assert orbit.pressed == 0 && orbit.sticks[2] == 1.0
+    assert c.sample(.Some(both), 0, cal, 0.01, true).pressed == RIGHT
+    let _ = c.sample(.Some(look), 0, cal, 0.01, true)
+    c.orbit = false
+    assert c.sample(.Some(look), 0, cal, 0.01, false).input.axes == (flight.V {})
+    let _ = c.sample(.Some(workers.Pad {}), 0, cal, 0.01, false)
+    let roll = c.sample(.Some(look), 0, cal, 0.01, false)
+    assert roll.input.axes == flight.X && roll.pressed == 0
+}
+
+test "rewind remains held on either R or LB and only directional input repeats" {
+    let c = Controls {}
+    let cal = Calibration {}
+    c.key(114, true)
+    let r = c.sample(.None, 0, cal, 0.016, false)
+    assert r.held == REWIND && r.pressed == REWIND
+    c.key(114, false)
+    let pad = workers.Pad { buttons: 0x1000 }
+    let lb = c.sample(.Some(pad), 0x1000, cal, 0.016, false)
+    assert lb.held == REWIND && lb.pressed == REWIND
+    let held = c.sample(.Some(pad), 0, cal, 0.016, false)
+    assert held.held == REWIND && held.pressed == 0
+    assert c.sample(.None, 0, cal, 0.016, false).held == 0
+    c.key(27, true)
+    c.key(27, false)
+    c.key(120, true)
+    c.key(0x40000050, true)
+    let first = c.sample(.None, 0, cal, 0.01, false)
+    assert first.held == (X | LEFT) && first.pressed == (MENU | X | LEFT)
+    for _ in 0..3 { assert c.sample(.None, 0, cal, 0.1, false).pressed == 0 }
+    assert c.sample(.None, 0, cal, 0.1, false).pressed == LEFT
+}
+
+test "menu motion needs neutral before navigation and before flying" {
+    let c = Controls {}
+    let cal = Calibration {}
+    let up = workers.Pad { axes: [0.4, 0.84, 0.0, 0.0] }
+    let right = workers.Pad { axes: [0.9, 0.6, 0.0, 0.0] }
+    let zero = workers.Pad {}
+    assert c.sample(.Some(up), 0, cal, 0.01, true).pressed == 0
+    let _ = c.sample(.Some(zero), 0, cal, 0.01, true)
+    assert c.sample(.Some(up), 0, cal, 0.01, true).pressed == UP
+    for _ in 0..3 {
+        let b = c.sample(.Some(right), 0, cal, 0.1, true)
+        assert b.pressed == 0 && b.held == UP
+    }
+    assert c.sample(.Some(up), 0, cal, 0.1, true).pressed == UP
+    let resume = c.sample(.Some(up), 0, cal, 0.01, false)
+    assert resume.input.throttle == 0.0 && resume.input.axes == (flight.V {})
+    let _ = c.sample(.Some(zero), 0, cal, 0.01, false)
+    assert c.sample(.Some(up), 0, cal, 0.01, false).input.throttle > 0.7
+}
+
+test "precision keeps cut hover and full stick and stays monotone" {
+    for h in [0.20f32, 0.30, 0.44, 0.45, 0.50] {
+        for amount in [0.0f32, 0.35, 0.80, 0.90] {
+            let previous = flight.Input {}
+            for i in 1..1001 {
+                let raw = i.to_f32() / 1000.0
+                let input = flight.Input { throttle: raw, axes: flight.v(raw, -raw, 0.0) }
+                let next = shape_xbox(input, h, amount)
+                assert next.throttle > previous.throttle && next.axes.x > previous.axes.x
+                assert next.axes.y == -next.axes.x && next.axes.z == 0.0
+                if amount == 0.0 { assert (next.throttle - raw).abs() < 0.000001 && next.axes == input.axes }
+                previous = next
+            }
+            assert previous.axes == flight.v(1.0, -1.0, 0.0)
+            for x in [0.0f32, h, 1.0] { assert shape_xbox(flight.Input { throttle: x }, h, amount).throttle == x }
+            let near = shape_xbox(flight.Input { throttle: h + 0.001 }, h, amount).throttle
+            assert ((near - h) * 1000.0 - (1.0 - amount)).abs() < 0.01
+        }
+    }
+}
+
+test "keyboard axes respect Mode 2 and released throttle holds until either Shift key" {
+    for shift in [0x400000e1u32, 0x400000e5] {
+        let c = Controls {}
+        let cal = Calibration {}
+        for key in [119u32, 100, 105, 106] { c.key(key, true) }
+        let raised = c.sample(.None, 0, cal, 0.08, false).input
+        assert raised.axes == flight.v(-0.56, 0.56, -0.56) && raised.throttle > 0.0
+        c.key(119, false)
+        assert c.sample(.None, 0, cal, 0.08, false).input.throttle == raised.throttle
+        c.key(shift, true)
+        assert c.sample(.None, 0, cal, 0.08, false).input.throttle == 0.0
+        c.key(27, true)
+        c = Controls {}
+        let idle = c.sample(.None, 0, cal, 0.08, false)
+        assert idle.held == 0 && idle.pressed == 0 && idle.sticks == [0.0; 4]
+    }
+}
+
+test "keyboard cut overrides throttle and disconnect resets keyboard throttle" {
+    let c = Controls {}
+    let cal = Calibration {}
+    c.key(119, true)
+    for _ in 0..5 { let _ = c.sample(.None, 0, cal, 0.1, false) }
+    assert c.sample(.None, 0, cal, 0.0, false).input.throttle > 0.3
+    c.key(0x400000e5, true)
+    assert c.sample(.None, 0, cal, 0.0, false).input.throttle == 0.0
+    c.key(0x400000e5, false)
+    let _ = c.sample(.None, 0, cal, 0.1, false)
+    let _ = c.sample(.Some(workers.Pad {}), 0, cal, 0.01, false)
+    c.key(119, false)
+    assert c.sample(.None, 0, cal, 0.0, false).input.throttle == 0.0
+}

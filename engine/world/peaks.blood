@@ -1,0 +1,63 @@
+namespace world
+
+priv const RIDGES: u64 = 384
+
+priv fn ridge_angle(i: u64) -> f32 { (i % RIDGES).to_f32() * std.f32.TAU / RIDGES.to_f32() }
+
+priv fn ridge_point(angle: f32, t: f32, range: f32, peak: f32) -> flight.V {
+    let (y, x) = angle.sin_cos()
+    let fold = (angle * 17.0 + range * 0.52 + t * 3.0).sin()
+    let crest = 0.56 + 0.21 * (angle * 5.0 + range).cos() + 0.12 * fold
+        + 0.08 * (angle * 43.0 + t).sin() + 0.04 * (angle * 95.0).sin()
+    let radius = range * (1.0 + 0.34 * t + 0.04 * fold)
+    let z = peak * crest * (1.0 - (t * 1.6 - 1.0).abs()).max(0.0)
+    flight.v(x * radius, y * radius, z)
+}
+
+priv fn ridge_facet(mut h: Horizon, sky: Daylight, a: flight.V, b: flight.V, c: flight.V) {
+    let n = b.sub(a).cross(c.sub(a)).unit()
+    if n.z < 0.0 { n = n.neg() }
+    let p = a.add(b).add(c).div(3.0)
+    let snow = ((p.z - 92.0) * 0.032 + n.z * 1.4 - 0.8).clamp(0.0, 1.0)
+    let rock = mix_vector(flight.v(0.125, 0.154, 0.188), flight.v(0.85, 0.93, 0.99), snow)
+    let base = mix_vector(flight.v(0.039, 0.091, 0.082), rock, (p.z / 48.0).min(1.0))
+    let key = sky.direct.scale(1.5).scale(n.dot(sky.direction).max(0.0))
+    let rgb = base.mul(sky.ambient.mul(flight.v(0.57, 0.72, 0.94)).add(key))
+    for v in [a, b, c] {
+        let id = horizon_vertex(mut h, v, rgb, 0.0, 0.0)
+        h.indices.push_u32_le(id)
+    }
+}
+
+/// The calibration course keeps its three original alpine ridges.
+priv fn training_horizon(r: Region) -> Horizon {
+    let h = Horizon {
+        vertices: Vec.with_capacity(32 * RIDGES * 3 * (8 * 6 + 9))
+        indices: Vec.with_capacity(4 * RIDGES * 3 * (8 * 6 + 18))
+    }
+    for (range, peak) in [(255.0f32, 34.0f32), (490.0f32, 112.0f32), (870.0f32, 290.0f32)] {
+        for i in 0..RIDGES {
+            let from = ridge_angle(i)
+            let to = ridge_angle(i + 1)
+            let a = ridge_point(from, 0.0, range, peak)
+            let b = ridge_point(to, 0.0, range, peak)
+            for j in 1..=8 {
+                let t = j.to_f32() * 0.125
+                let c = ridge_point(to, t, range, peak)
+                let d = ridge_point(from, t, range, peak)
+                ridge_facet(mut h, r.sky, a, b, c)
+                ridge_facet(mut h, r.sky, a, c, d)
+                a = d
+                b = c
+            }
+        }
+    }
+    h.coarse = h.indices.len() / 4
+    for i in 0..(RIDGES * 3) {
+        let angle = ridge_angle(i / 3) + (i % 3).to_f32() * 0.00545
+        let t = 0.05 + 0.28 * (i.to_f32() * 1.71).sin().abs()
+        let root = ridge_point(angle, t, 255.0, 34.0).sub(flight.Z.scale(2.0))
+        horizon_crown(mut h, r, root, i.to_u32() * 157)
+    }
+    move h
+}

@@ -1,0 +1,168 @@
+namespace render
+
+/// Pure CPU selection. Both encoders consume the same camera and
+/// compaction order, including the occluders used for grass and water.
+priv struct Selection {
+    camera: frame.Frustum
+    buffers: SurfaceBuffers
+    buildings: frame.Visible
+    shoots: u64
+}
+
+priv fn visible(p: world.Plan, f: frame.Frustum, passes: u32, mut out: world.Scratch)
+    -> frame.Visible fails { metal.Error } {
+    try {
+        if (passes & GEOMETRY) == GEOMETRY { return p.visible(f, false, mut out)? }
+        f.draw_layers(p.batches, p.parts, p.clusters, mut out.ids, mut out.commands) { layer =>
+            let group = if layer < world.FOLIAGE { OPAQUE } else if layer == world.GLASS { TRANSLUCENT } else { FOLIAGE }
+            (passes & group) != 0
+        }?
+    } catch { _ => fail metal.Error { message: "Visibility buffer too small" } }
+}
+
+priv fn structures(s: Options, objects: world.Plan, swatch: Option<Inspection>, contacts: Option<Inspection>,
+                   mut f: frame.Frustum, mut scratch: world.Scratch)
+    -> (frame.Visible, Option<SurfaceBuffers>) fails { metal.Error } {
+    if s.mode == 1 && swatch is .Some(sample) {
+        return (visible(sample.plan, f, s.passes, mut scratch)?, .Some(sample.buffers))
+    }
+    if s.debug == 7 {
+        // A scene made entirely of decorative surfaces has no colliders.
+        let .Some(collision) = contacts else { return (frame.Visible {}, .None) }
+        return (visible(collision.plan, f, s.passes, mut scratch)?, .Some(collision.buffers))
+    }
+    if s.occlusion { f.cover(objects.panels) }
+    (visible(objects, f, s.passes, mut scratch)?, .None)
+}
+
+priv fn select(m: Map, v: View, s: Options, mut objects: world.Scratch, mut meadow: world.MeadowScratch)
+    -> Selection fails { metal.Error } {
+    let f = v.lens.frustum()
+    f.extend_detail(s.detail)
+    f.full_detail = s.full_detail
+    let buildings = frame.Visible {}
+    let buffers = m.geometry
+    if !v.showcase && s.includes(GEOMETRY) {
+        let (draws, inspection) = structures(s, m.objects, m.swatch, m.contacts, mut f, mut objects)?
+        buildings = draws
+        buffers = inspection ?? m.geometry
+    }
+    let shoots = 0u64
+    if s.scenery(v) && s.includes(GRASS) && m.beds.is_some() {
+        let close = f
+        close.full_detail = false
+        shoots = m.meadow.try_visible(close, mut meadow) catch {
+            _ => fail metal.Error { message: "Meadow visibility buffer too small" }
+        }
+    }
+    Selection { camera: f, buffers, buildings, shoots }
+}
+
+priv fn prepare_cards(m: Map, mut lists: Lists, v: View, s: Options, frame: Frame) {
+    if drifting(m, s, v) {
+        loose_material(mut lists.cards, lists.drift, mut lists.plumes, mut lists.waves, m, s, v, frame.u)
+    }
+}
+
+/// Studio, captures and the reference path can use a single submission.
+pub fn draw_scene(cmd: metal.Id, p: Pipelines, canvas: Canvas, target: metal.Id, m: Map, mut lists: Lists,
+                  v: View, s: Options, fleet: Fleet, prepared: Frame) -> Stats needs { metal.Metal } fails { metal.Error } {
+    let active = select(m, v, s, mut lists.objects, mut lists.plants)?
+    prepare_cards(m, mut lists, v, s, prepared)
+    main_pass(cmd, p, canvas, target, m, lists, v, s, fleet, prepared, active)
+}
+
+priv fn start_maps(mut cmd: metal.Id, ctx: metal.Context, p: Pipelines, canvas: Canvas, m: Map,
+                   mut lists: Lists, v: View, s: Options, fleet: Fleet) -> Frame needs { metal.Metal } fails { metal.Error } {
+    let maps = prepare_maps(cmd, p, canvas, m, mut lists, v, s, fleet)?
+    if maps.early {
+        metal.Metal.commit(cmd)
+        maps.submitted(mut lists)
+        cmd = metal.Metal.command(ctx.queue)
+    }
+    prepare_cards(m, mut lists, v, s, maps)
+    move maps
+}
+
+/// The worker owns just the two CPU scratch buffers. Queue submission
+/// and all Metal bindings stay on the host. Return the scratch before
+/// propagating either failure so a subsequent frame may reuse it.
+pub fn draw_live(mut cmd: metal.Id, ctx: metal.Context, p: Pipelines, canvas: Canvas, target: metal.Id,
+                 m: Map, mut lists: Lists, v: View, s: Options, fleet: Fleet)
+    -> Stats needs { metal.Metal, std.tasks.Tasks } fails { metal.Error } {
+    if v.showcase || !s.includes(GEOMETRY) || m.objects.parts.len() < 2048 {
+        let maps = start_maps(mut cmd, ctx, p, canvas, m, mut lists, v, s, fleet)?
+        let active = select(m, v, s, mut lists.objects, mut lists.plants)?
+        return main_pass(cmd, p, canvas, target, m, lists, v, s, fleet, maps, active)
+    }
+
+    let scratch = std.mem.replace(mut lists.objects, world.Scratch { ids: [], commands: [] })
+    let garden = std.mem.replace(mut lists.plants, world.Meadow {}.scratch())
+    let work = std.sync.Mutex.new((move scratch, move garden))
+    scope {
+        let task = fork {
+            work.with { mut pair => try select(m, v, s, mut pair.0, mut pair.1) }
+        }
+        let prep = try start_maps(mut cmd, ctx, p, canvas, m, mut lists, v, s, fleet)
+        let result = std.tasks.Task.join_ok(move task)
+        let (objects, meadow) = std.sync.Mutex.into_inner(move work)
+        lists.objects = move objects
+        lists.plants = move meadow
+        let maps = prep?
+        let active = result?
+        return main_pass(cmd, p, canvas, target, m, lists, v, s, fleet, maps, active)
+    }
+}
+
+test "a decorative mesh is visible in Studio and absent from an empty collision inspection" {
+    let .Some(bounds) = frame.Bounds.around([3.0, 0.0, 0.0], 0.5) else { assert false; return }
+    let objects = world.Plan {}
+    objects.parts.push(frame.Part { bounds, detail_m: 5.0, limit_m: 10.0, payload: 0 })
+    objects.clusters.push(frame.cluster(objects.parts))
+    objects.batches.push(frame.Batch {
+        layer: 0, levels: [frame.Mesh { count: 6 }; 3], factor: 1.0, first: 0, count: 1, node: 0
+    })
+    let view = world.Lens.look(flight.V {}, flight.X, flight.Z, 1.1, 1.8).frustum()
+    let out = objects.scratch()
+    let s = Options { studio: true, ..Options.at(.Blueprint) }
+    let (scene, _) = structures(s, objects, .None, .None, mut view, mut out)?
+    assert scene.draws == 1 && scene.instances == 1
+    s.debug = 7
+    let (contacts, _) = structures(s, objects, .None, .None, mut view, mut out)?
+    assert contacts.draws == 0 && contacts.instances == 0
+}
+
+
+test "partial profiles upload only the transforms drawn by each selected finish" {
+    let .Some(bounds) = frame.Bounds.around([3.0, 0.0, 0.0], 0.5) else { assert false; return }
+    let objects = world.Plan {}
+    for layer in [2u32, world.FOLIAGE, world.CARDS, world.SPRIGS, world.GLASS] {
+        let first = objects.parts.len()
+        objects.parts.push(frame.Part { bounds, detail_m: 5.0, limit_m: 10.0, payload: layer })
+        objects.clusters.push(frame.cluster(objects.parts.view_of()[first..]))
+        objects.batches.push(frame.Batch {
+            layer, levels: [frame.Mesh { count: 6 }; 3], factor: 1.0, first, count: 1, node: first
+        })
+    }
+    let view = world.Lens.look(flight.V {}, flight.X, flight.Z, 1.1, 1.8).frustum()
+    let out = objects.scratch()
+    let s = Options { occlusion: false, ..Options.at(.Appelbacken) }
+    for mask in [OPAQUE, FOLIAGE, TRANSLUCENT, OPAQUE | TRANSLUCENT, GEOMETRY] {
+        s.passes = mask
+        let (drawn, _) = structures(s, objects, .None, .None, mut view, mut out)?
+        let expected: Vec<u32> = []
+        if (mask & OPAQUE) != 0 { expected.push(2) }
+        if (mask & FOLIAGE) != 0 {
+            expected.push(world.FOLIAGE)
+            expected.push(world.CARDS)
+            expected.push(world.SPRIGS)
+        }
+        if (mask & TRANSLUCENT) != 0 { expected.push(world.GLASS) }
+        assert drawn.instances == expected.len() && drawn.draws == expected.len()
+        assert drawn.triangles == 2 * expected.len()
+        for i in 0..expected.len() {
+            assert out.ids[i] == expected[i] && out.commands[i].layer == expected[i]
+            assert out.commands[i].start == i && out.commands[i].count == 1
+        }
+    }
+}

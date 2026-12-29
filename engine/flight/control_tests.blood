@@ -1,0 +1,130 @@
+namespace flight
+
+test "uneven display intervals conserve elapsed time between simulation ticks" {
+    let c = Clock.new()
+    let ticks: u64 = 0
+    for ms in [1u64, 16, 13, 10] {
+        let steps = c.advance(ms * 1000000)
+        assert steps.dropped_ns == 0
+        ticks += steps.count()
+    }
+    assert ticks == 20 && c.alpha() == 0.0
+    assert c.advance(3000000).count() == 1 && c.alpha() == 0.5
+    assert c.advance(1000000).count() == 1 && c.alpha() == 0.0
+}
+
+test "rewind borrows an entire tick at the boundary and caps a long stall" {
+    let c = Clock.new()
+    assert c.advance(15750000).count() == 7
+    assert c.rewind(9500000).count() == 4 && c.alpha() == 0.125
+    assert c.rewind(250000).count() == 0 && c.alpha() == 0.0
+    assert c.rewind(1000).count() == 1
+    assert c.advance(1000).count() == 1 && c.alpha() == 0.0
+    let steps = c.rewind(std.u64.MAX)
+    assert steps.dropped_ns == std.u64.MAX - MAX_STEPS * TICK_NS
+    assert steps.count() == MAX_STEPS && c.alpha() == 0.0
+}
+
+test "ideal inputs reject nonfinite values and enforce thrust and rate limits" {
+    for throttle in [std.f32.NAN, -0.01, 1.1] {
+        assert Control.ideal(throttle, V {}) is .None
+    }
+    for speed in [std.f32.NAN, std.f32.INFINITY, -2000.1, 2000.1] {
+        assert Control.ideal(0.0, V.splat(speed)) is .None
+    }
+    assert Control.ideal(1.0, v(2000.0, -2000.0, 0.0)) is .Some(_)
+}
+
+test "one minute of sustained roll finishes upright after 120 revolutions" {
+    let body = Body {}
+    let .Some(input) = Control.ideal(0.0, X.scale(720.0)) else { assert false; return }
+    for _ in 0..30000 { body.step(input) }
+    let q = body.orientation
+    assert body.finite() && (q.dot(q) - 1.0).abs() < 0.00001
+    assert q.xyz.length() < 0.001 && (q.w - 1.0).abs() < 0.001
+}
+
+test "production IDs map to balanced airframes with four nonoverlapping discs" {
+    let names = ["freestyle", "whoop", "scout"]
+    for i in 0..DRONES.len() {
+        let drone = DRONES[i]
+        assert drone.id() == names[i] && Drone.from_id(names[i]) == .Some(drone)
+        let p = drone.profile()
+        let hub = p.hubs()
+        assert hub[0].x > 0.0 && hub[0].y > 0.0 && hub[1].x > 0.0 && hub[1].y < 0.0
+        assert hub[0] == hub[3].neg() && hub[1] == hub[2].neg()
+        assert (hub[0].sub(hub[3]).length() - p.wheelbase).abs() < 1.0e-7
+        assert hub[0].sub(hub[2]).length().min(hub[0].sub(hub[1]).length()) > 2.0 * p.radius
+        assert p.rim >= p.radius
+
+        // Verify symmetry, a positive determinant and the inverse with
+        // each body axis independently, including roll to yaw coupling.
+        let tensor = p.inertia
+        let a = tensor.apply(X)
+        let b = tensor.apply(Y)
+        let c = tensor.apply(Z)
+        assert a.y == b.x && a.z == c.x && b.z == c.y
+        assert a.dot(b.cross(c)) > 0.0
+        for axis in [X, Y, Z] {
+            assert tensor.solve(tensor.apply(axis)).sub(axis).length() < 0.000001
+        }
+    }
+    assert Drone.from_id("") is .None
+}
+
+test "Actual Rates agree with independent samples at half and full travel" {
+    let t = Drone.Freestyle.tune()
+    assert t.target_dps(v(1.0, -1.0, 0.0)) == v(850.0, -850.0, 0.0)
+    let rate = t.target_dps(v(0.5, -0.5, 0.5))
+    assert (rate.x - 165.50781).abs() < 0.001 && rate.y == -rate.x
+    assert (rate.z - 135.9375).abs() < 0.001
+    assert t.target_dps(v(std.f32.NAN, std.f32.INFINITY, 2.0)) == Z.scale(650.0)
+}
+
+test "guarded builds soften the centre and keep full roll available" {
+    let scout = Drone.Scout.tune()
+    let race = Drone.Whoop.tune()
+    let reference = Tune { rates: v(850.0, 850.0, 650.0), expo: v(0.83, 0.83, 0.75), ..race }
+    let low = V.splat(0.25)
+    let high = V.splat(0.9)
+    for i in 0..3 {
+        assert scout.target_dps(low).array()[i] < race.target_dps(low).array()[i]
+        assert race.target_dps(low).array()[i] < reference.target_dps(low).array()[i]
+        assert race.target_dps(high).array()[i] > reference.target_dps(high).array()[i]
+    }
+    assert scout.target_dps(V.splat(1.0)) == reference.target_dps(V.splat(1.0))
+}
+
+test "full range and monotone thrust survive pilot tuning extremes and a profile change" {
+    for drone in DRONES {
+        let p = drone.profile()
+        let weight = p.mass * GRAVITY
+        let full = 4.0 * p.motor.max_force()
+        for mid in [0.20f32, p.hover, 0.50] {
+            for expo in [0.0f32, 0.25, 0.50, 0.80, 0.85] {
+                let t = Tune { throttle_mid: mid, throttle_expo: expo, ..drone.tune() }
+                assert t.collective(p, -1.0) == 0.0 && t.collective(p, std.f32.NAN) == 0.0
+                assert t.collective(p, 1.0) == 1.0
+                assert (t.collective(p, mid) * full - weight).abs() < 0.0001
+                let last: f32 = 0.0
+                for i in 1..=1000 {
+                    let force = t.collective(p, i.to_f32() / 1000.0)
+                    assert force > last
+                    last = force
+                }
+            }
+        }
+        for previous in DRONES {
+            let t = previous.tune()
+            assert (t.collective(p, t.throttle_mid) * full - weight).abs() < 0.0001
+        }
+    }
+}
+
+test "a 70 Hz display frame rounds the remainder in seconds before interpolation" {
+    let clock = Clock.new()
+    assert clock.advance(14285714).count() == 7
+    // 285714 ns converted to f32 seconds, then divided by 0.002f32.
+    // Recorded poses and the acoustic listener share this exact fraction.
+    assert clock.alpha().to_bits() == 0x3e12491a
+}

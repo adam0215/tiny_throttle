@@ -1,0 +1,130 @@
+namespace world
+
+priv fn picket_fence(mut s: Scene, at: CoastalSite, length: f32, count: u64) {
+    let rails: [f32; 2] = [0.219, 0.647]
+    for h in rails {
+        at.solid(mut s, flight.Z.scale(h), flight.v(length, 0.069, 0.105), SNOW)
+    }
+    for n in 0..=count {
+        let x = (n.to_f32() / count.to_f32() - 0.5) * length
+        if n % 8 == 0 || n == count {
+            at.solid(mut s, flight.v(x, 0.0, 0.498), flight.v(0.109, 0.114, 0.999), LIMEWASH)
+            at.trim(mut s, flight.v(x, 0.0, 1.013), flight.v(0.148, 0.139, 0.037), SNOW)
+        } else {
+            at.trim(mut s, flight.v(x, 0.071, 0.453), flight.v(0.114, 0.065, 0.845), SNOW)
+        }
+    }
+}
+
+priv fn cottage_garden(mut s: Scene, x: f32, paint: [f32; 4]) {
+    let curb = street_at(x)
+    let base = curb.shifted(flight.v(0.0, 4.938, 0.05), 0.041 * (x * 0.4).sin())
+    let lawn = flight.v(10.941, 4.419, 0.24)
+    let top: f32 = -0.005
+    base.solid(mut s, flight.Z.scale(top - lawn.z * 0.5), lawn, VILLAGE_GRASS)
+    for sign in COAST_SIDES {
+        picket_fence(mut s, base.shifted(flight.v(3.428 * sign, -2.121, 0.0), 0.0), 4.19, 16)
+    }
+    let bed = base.shifted(flight.v(-3.416, -1.747, 0.0), 0.0)
+    let offsets: [f32; 2] = [-0.102, 0.095]
+    for n in 0..15 {
+        let f = n.to_f32()
+        let p = bed.at(flight.v(0.26 * f - 1.847, 0.11 * (f * 3.23).cos(), 0.373 + 0.117 * (f * 1.48).sin()))
+        s.foliage(.Shrub, p, flight.v(0.444, 0.749, 0.827), [0.251, 0.394, 0.089, 22.0])
+        for offset in offsets {
+            let bloom = p.add(flight.v(offset, -0.197, 0.313 + offset))
+            s.foliage(.Blossom, bloom, flight.V.splat(0.175), paint)
+        }
+    }
+
+    // The worn path narrows beyond the gate. Taller grass survives against
+    // fence posts and around the tree, out of reach of a mower.
+    let seed = LeafSeed { state: x.to_bits().rotate_left(8) }
+    let bend = seed.range(-0.41, 0.46)
+    for i in 0..8 {
+        let t = i.to_f32() / 7.0
+        let p = flight.v(t * bend + seed.range(-0.047, 0.06), t * 3.764 - 1.907, top)
+        let stone = base.shifted(p, seed.range(-0.093, 0.067))
+        let level = flight.Z.scale(seed.range(-0.046, -0.038))
+        let size = flight.v(1.13 - 0.32 * t, seed.range(0.448, 0.505), 0.126)
+        stone.trim(mut s, level, size, tint(GRANITE, seed.range(0.85, 1.26)))
+    }
+    let trunk = flight.v(seed.range(2.824, 3.379), seed.range(-0.267, 0.446), top)
+    for i in 0..65 {
+        let angle = i.to_f32() * 2.4
+        let patch = if i < 29 {
+            trunk.add(flight.v(angle.sin(), angle.cos(), 0.0).scale(seed.range(0.14, 0.698)))
+        } else {
+            flight.v(seed.range(1.45, 5.26), seed.range(-2.146, -1.737), top)
+        }
+        let size = flight.v(0.336, 0.272, seed.range(0.105, 0.274))
+        s.tuft(base.at(patch), size, turn_z(angle), tint(VILLAGE_GRASS, seed.range(0.76, 1.16)))
+    }
+    let foot = base.at(trunk)
+    let height = 0.858 + 0.094 * (x * 0.39).sin()
+    apple(mut s, foot, height, true) { a, b =>
+        let p = flight.v(a, b, foot.z)
+        let delta = base.yaw.inverse().rotate_fused(p.sub(base.origin))
+        if (delta.x.abs() - lawn.x * 0.5).max(delta.y.abs() - lawn.y * 0.5) > 0.0 {
+            p.z = Place.Skaret.footing(a, b)
+        }
+        p
+    }
+}
+
+priv fn fishing_village(mut s: Scene) needs { std.sys.Fs } fails { workers.Invalid } {
+    village_lane(mut s)
+    gatehouse(mut s)?
+
+    // Lots follow the property boundaries on the cut terrace. Two shallow
+    // cottages make room for the bend and the washing line.
+    let lots: [(f32, f32, f32, f32, f32, f32, [f32; 4]); 10] = [
+        (-69.18, 17.65, 0.151, 7.98, 8.67, 5.621, LIMEWASH),
+        (-51.63, 16.91, -0.164, 7.37, 6.78, 3.74, FALUN),
+        (-39.21, 17.19, 0.087, 8.42, 7.38, 4.06, SNOW),
+        (-23.86, 17.84, -0.203, 7.63, 8.26, 3.26, SEA_BLUE),
+        (-7.81, 17.42, 0.065, 8.43, 7.17, 5.843, LIMEWASH),
+        (19.69, 17.16, -0.178, 7.74, 6.23, 3.761, COAST_SAGE),
+        (31.08, 17.64, 0.132, 8.16, 8.31, 3.611, SNOW),
+        (48.71, 18.12, -0.061, 9.02, 7.72, 4.593, COAST_OCHRE),
+        (59.18, 17.12, -0.151, 7.23, 6.81, 5.42, LIMEWASH),
+        (73.14, 17.66, 0.237, 7.98, 7.25, 3.433, FALUN),
+    ]
+    for id in 0..lots.len() {
+        let (x, y, yaw, depth, width, eaves, paint) = lots[id]
+        let site = coastal(flight.v(x, y, 2.598), std.f32.HALF_PI + yaw)
+        cottage(mut s, site, flight.v(depth, width, eaves), paint, id + 1)?
+    }
+
+    // Gardens alternate with the landings of stone stairs up to the ridge.
+    let gardens: [(f32, [f32; 4]); 7] = [
+        (-55.72, LIMEWASH), (-40.1, COAST_OCHRE), (-24.0, FALUN), (-4.0, SNOW),
+        (21.0, LIMEWASH), (49.0, COAST_SAGE), (60.66, OXIDE),
+    ]
+    for id in 0..gardens.len() {
+        let (x, paint) = gardens[id]
+        let bloom: [f32; 4] = if id % 2 == 0 { [0.812, 0.293, 0.366, 22.0] } else { [0.712, 0.534, 0.791, 22.0] }
+        cottage_garden(mut s, x, bloom)
+        let base = flight.v(x, 36.874 + 0.72 * (x * 0.42).cos(), 4.928)
+        let site = coastal(base, std.f32.HALF_PI + 0.209 * (x * 0.217).sin())
+        let width = 7.26 + 0.713 * (x * 0.536).cos()
+        let height = 3.85 + 0.52 * (x * 0.341).sin()
+        cottage(mut s, site, flight.v(9.49, width, height), paint, id + 12)?
+    }
+
+    // Surveyed floor positions also set the limits of the hillside cuts.
+    let ridge: [(f32, [f32; 4]); 9] = [
+        (1.389, SEA_BLUE), (1.4, SNOW), (0.348, FALUN),
+        (1.673, LIMEWASH), (0.06, LIMEWASH), (1.685, COAST_OCHRE),
+        (1.34, SNOW), (2.16, FALUN), (1.69, SEA_BLUE),
+    ]
+    assert ridge.len() == HILLSIDE.len()
+    for id in 0..ridge.len() {
+        let (x, y, z) = HILLSIDE[id]
+        let (heading, paint) = ridge[id]
+        let site = coastal(flight.v(x, y, z), heading)
+        cottage(mut s, site, flight.v(9.782, 7.283, 3.626), paint, id + 21)?
+    }
+    coastal_chapel(mut s, flight.v(36.0, 76.0, 15.498))?
+    street_props(mut s)?
+}

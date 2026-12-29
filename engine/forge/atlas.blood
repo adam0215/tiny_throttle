@@ -1,0 +1,118 @@
+namespace forge
+
+/// Optional lightmap coordinates for DCC export, regenerated from either
+/// level of detail. Corner order follows the original index buffer.
+pub struct Atlas {
+    pub charts: Vec<[[f32; 2]; 3]> = []
+    pub resolution: u64 = 0
+}
+
+@derive(Copy)
+priv struct Projection {
+    index: u64
+    first: u64
+    width: f32
+    height: f32
+    apex: f32
+}
+
+priv const GUTTER: f32 = 1.0
+priv const MIN_SPAN: f32 = 2.0
+
+priv fn place(mut atlas: Atlas, faces: [Projection], density: f32) -> bool {
+    let side = atlas.resolution.to_f32()
+    let x: f32 = 0.0
+    let y: f32 = 0.0
+    let row: f32 = 0.0
+    for f in faces {
+        let w = (f.width * density).max(MIN_SPAN)
+        let h = (f.height * density).max(MIN_SPAN)
+        let advance = w.ceil() + GUTTER * 2.0
+        if x + advance > side { x = 0.0; y += row }
+        if x == 0.0 {
+            row = h.ceil() + GUTTER * 2.0
+            if y + row > side || advance > side { return false }
+        }
+        let uv: [[f32; 2]; 3] = [[0.0; 2]; 3]
+        uv[f.first] = [(x + GUTTER) / side, (y + GUTTER) / side]
+        uv[(f.first + 1) % 3] = [(x + w + GUTTER) / side, (y + GUTTER) / side]
+        uv[(f.first + 2) % 3] = [(x + f.apex * w + GUTTER) / side, (y + h + GUTTER) / side]
+        atlas.charts[f.index] = uv
+        x += advance
+    }
+    true
+}
+
+pub fn atlas(pack: workers.Pack, near: bool = true) -> Atlas {
+    let faces: Vec<Projection> = []
+    let result = Atlas {}
+    for part in pack.parts {
+        let mesh = if near { part.near } else { part.far }
+        for tri in mesh.triangles {
+            for id in tri {
+                if id.to_u64() >= mesh.vertices.len() { return Atlas {} }
+            }
+            let b = longest([mesh.vertices[tri[0].to_u64()], mesh.vertices[tri[1].to_u64()], mesh.vertices[tri[2].to_u64()]])
+            let width = b.squared.sqrt()
+            let height = b.along.cross(b.across).length() / width
+            if !(width > 0.0 && height > 0.0 && height.is_finite()) { return Atlas {} }
+            let apex = (b.along.dot(b.across) / b.squared).clamp(0.0, 1.0)
+            faces.push(Projection { index: faces.len(), first: b.first, width, height, apex })
+            result.charts.push([[0.0; 2]; 3])
+        }
+    }
+
+    let columns: u64 = 1
+    while columns * columns < faces.len() { columns *= 2 }
+    result.resolution = std.num.max(columns * 8, 32)
+    let side = result.resolution.to_f32()
+    if faces.is_empty() { return move result }
+
+    // Longest edges run along U. Packing by height at a common texel
+    // density leaves a one-pixel border on each side, even on slivers.
+    faces.sort_by { a, b =>
+        if a.height == b.height { std.Ord.cmp(a.index, b.index) }
+        else { std.Ord.cmp(b.height.to_bits(), a.height.to_bits()) }
+    }
+    let area: f32 = 0.0
+    let span: f32 = 0.0
+    for f in faces { area += f.width * f.height; span = span.max(f.width) }
+    let density = (0.85 * side / area.sqrt()).min((side - 2.0 * GUTTER) / span)
+    for _ in 0..10 {
+        if place(mut result, faces, density) { return move result }
+        density *= 0.76
+    }
+    // With four pixels per cell the fallback always fits.
+    assert place(mut result, faces, 0.0)
+    move result
+}
+
+pub fn obj(pack: workers.Pack, uv: Atlas) -> Vec<u8> fails { workers.Invalid } {
+    let out = std.bytes.Bytes.new()
+    let first: u64 = 1
+    let chart: u64 = 0
+    for i in 0..pack.parts.len() {
+        let mesh = pack.parts[i].near
+        out.push_str("o material_$i\n")
+        for vertex in mesh.vertices {
+            let p = vertex.point
+            let n = vertex.normal
+            out.push_str("v ${p[0]} ${p[2]} ${-p[1]}\nvn ${n[0]} ${n[2]} ${-n[1]}\n")
+        }
+        for tri in mesh.triangles {
+            if chart >= uv.charts.len() { fail invalid("UV atlas mismatch") }
+            for coord in uv.charts[chart] { out.push_str("vt ${coord[0]} ${coord[1]}\n") }
+            out.push_byte('f')
+            for j in 0..3 {
+                let v = first + tri[j].to_u64()
+                let t = chart * 3 + j + 1
+                out.push_str(" $v/$t/$v")
+            }
+            out.push_byte('\n')
+            chart += 1
+        }
+        first += mesh.vertices.len()
+    }
+    if chart != uv.charts.len() { fail invalid("UV atlas mismatch") }
+    std.bytes.Bytes.into_vec(move out)
+}

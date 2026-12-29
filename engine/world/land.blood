@@ -1,0 +1,190 @@
+namespace world
+
+priv const EDGE: u64 = 32
+priv const TILES: u64 = (GRID - 1) / EDGE
+priv const TILE_COUNT: u64 = TILES * TILES
+priv const LOD_STEP: u64 = 4
+
+pub struct Land {
+    pub indices: Vec<u8> = []
+    pub plan: Plan = Plan {}
+}
+
+priv fn triangle(mut out: Vec<u16>, a: u64, b: u64, c: u64) {
+    out.push(a.to_u16())
+    out.push(b.to_u16())
+    out.push(c.to_u16())
+}
+
+/// A coarse boundary cell fans out to every surveyed vertex along the
+/// outer edge. Neighbours can change detail without opening a crack.
+priv fn terrain_patch(step: u64) -> Vec<u16> {
+    let n = EDGE / step
+    let out = Vec.with_capacity<u16>(6 * n * n)
+    for row in 0..n {
+        for col in 0..n {
+            let x = col * step
+            let y = row * step
+            let a = y * GRID + x
+            let b = a + step
+            let c = b + step * GRID
+            let d = a + step * GRID
+            if step == 1 || (x > 0 && y > 0 && x + step < EDGE && y + step < EDGE) {
+                triangle(mut out, a, b, c)
+                triangle(mut out, a, c, d)
+                continue
+            }
+            let center = a + (step / 2) * (GRID + 1)
+            let edge = [y == 0, x + step == EDGE, y + step == EDGE, x == 0]
+            let corners = [a, b, c, d, a]
+            for k in 0..4 {
+                let u = corners[k]
+                let v = corners[k + 1]
+                let segments = if edge[k] { step } else { 1 }
+                let previous = u
+                for i in 1..=segments {
+                    let next = (u * (segments - i) + v * i) / segments
+                    triangle(mut out, center, previous, next)
+                    previous = next
+                }
+            }
+        }
+    }
+    move out
+}
+
+/// One row fits in u16. Its mesh count is the stride of a single patch,
+/// so shadows can still draw just that patch with its own vertex base.
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn terrain_row(mut atlas: [u8], first: u64, tile: [u16], reverse: bool) -> frame.Mesh {
+    for i in 0..TILES {
+        let column = if reverse { TILES - 1 - i } else { i }
+        let offset = (column * EDGE).to_u16()
+        let delta = std.simd.u16x16.splat(offset)
+        let at = 2 * (first + i * tile.len())
+        let j: u64 = 0
+        while j + 16 <= tile.len() {
+            let indices = std.simd.u16x16.load_slice(tile, j) + delta
+            std.simd.u16x16.store(indices, mut atlas, at + 2 * j)
+            j += 16
+        }
+        for k in j..tile.len() {
+            std.bytes.store_u16_le_slice(mut atlas, at + 2 * k, tile[k] + offset)
+        }
+    }
+    frame.Mesh { first, count: tile.len() }
+}
+
+priv fn terrain_atlas(mut indices: Vec<u8>) -> [frame.Mesh; 3] {
+    let fine = terrain_patch(1)
+    let coarse = terrain_patch(LOD_STEP)
+    let forward = TILES * fine.len()
+    let backward = forward + TILES * coarse.len()
+    indices = Vec.zeroed_u8(2 * (backward + TILES * coarse.len()))
+    let near = terrain_row(mut indices, 0, fine, false)
+    let reduced = terrain_row(mut indices, forward, coarse, false)
+    let far = terrain_row(mut indices, backward, coarse, true)
+    [near, reduced, far]
+}
+
+/// Frustum compaction writes the distant patches backwards. Use the end
+/// of the reversed row so every run starts at its lowest vertex address.
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn terrain_runs(row: frame.Mesh, bases: [u32], reverse: bool, emit: frame.Mesh -> ()) -> u64 {
+    let step = if reverse { -EDGE.to_i64() } else { EDGE.to_i64() }
+    let draws: u64 = 0
+    let start: u64 = 0
+    while start < bases.len() {
+        let end = start + 1
+        while end < bases.len() && bases[end].to_i64() - bases[end - 1].to_i64() == step {
+            end += 1
+        }
+        let n = end - start
+        let first = if reverse { row.first + (TILES - n) * row.count } else { row.first }
+        let base = if reverse { bases[end - 1] } else { bases[start] }
+        emit(frame.Mesh { first, count: n * row.count, base: base.to_u64() })
+        draws += 1
+        start = end
+    }
+    draws
+}
+
+/// Issue one indexed draw per contiguous run, without uploading visible
+/// tile IDs. Only an open-sea mirror can safely reduce the near bank.
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+pub fn Plan.for_ground(plan: Plan, f: frame.Frustum, coarse: bool, emit: frame.Mesh -> ()) -> frame.Visible {
+    if plan.parts.is_empty() { return frame.Visible {} }
+    let bases: [u32; 256] = [0; 256]
+    let .Ok(counts) = try f.collect(plan.parts, plan.clusters, mut bases, 0.0) else {
+        // A terrain plan has exactly one slot per surveyed patch.
+        assert false
+        return frame.Visible {}
+    }
+    let levels = plan.batches[0].levels
+    let near = if coarse { levels[1] } else { levels[0] }
+    let far = levels[2]
+    let visible = counts[0] + counts[1]
+    let front = terrain_runs(near, bases[0..counts[0]], false, emit)
+    let tail = terrain_runs(far, bases[counts[0]..visible], true, emit)
+    frame.Visible {
+        draws: front + tail, instances: visible
+        triangles: (counts[0] * near.count + counts[1] * far.count) / 3
+    }
+}
+
+pub fn Site.land(s: Site) -> Land {
+    let result = Land {}
+    if s.heights.is_empty() { return move result }
+    let levels = terrain_atlas(mut result.indices)
+    let sea = s.place.sea()
+    let pitch = s.place.pitch()
+    let curve: f32 = if sea { 278.0 } else { 163.0 }
+    // A river covers only part of its valley. Reject tiles only when the
+    // whole seabed stays hidden at the lowest possible wave trough.
+    let submerged = if sea { s.place.level() - (flight.MAX_RISE + flight.RIPPLE_LIMIT) }
+                    else { std.f32.NEG_INFINITY }
+    result.plan.parts = Vec.with_capacity(TILE_COUNT)
+    for row in 0..TILES {
+        for column in 0..TILES {
+            let x = column * EDGE
+            let y = row * EDGE
+            let low = std.f32.INFINITY
+            let high = std.f32.NEG_INFINITY
+            let bend: f32 = 0.0
+            let crop = false
+            for v in y..=(y + EDGE) {
+                for u in x..=(x + EDGE) {
+                    let i = v * GRID + u
+                    let z = s.heights[i]
+                    low = low.min(z)
+                    high = high.max(z)
+                    if std.bytes.load_i16_le(s.ground, i * 24 + 18) < -255 { crop = true }
+                    if u > x && u < x + EDGE && v > y && v < y + EDGE {
+                        bend = bend.max((2.0 * z - s.heights[i - 1] - s.heights[i + 1]).abs())
+                            .max((2.0 * z - s.heights[i - GRID] - s.heights[i + GRID]).abs())
+                    }
+                }
+            }
+            if high < submerged { continue }
+            // Only the visual canopy reaches above the surveyed surface.
+            let detail: f32 = if crop { 146.0 } else { 54.0 }
+            if crop { high += 0.84 }
+            let a = (x.to_f32() - 256.0) * pitch
+            let b = (y.to_f32() - 256.0) * pitch
+            let edge = EDGE.to_f32() * pitch
+            let .Some(bounds) = frame.Bounds.new([a, b, low], [a + edge, b + edge, high]) else { continue }
+            result.plan.parts.push(frame.Part {
+                bounds, detail_m: (curve * bend).clamp(detail, 312.0), limit_m: 3200.0
+                payload: (y * GRID + x).to_u32()
+            })
+        }
+    }
+    let count = result.plan.parts.len()
+    for i in 0..frame.cluster_count(count) {
+        let start = i * frame.CLUSTER_WIDTH
+        let end = std.num.min(start + frame.CLUSTER_WIDTH, count)
+        result.plan.clusters.push(frame.cluster(result.plan.parts.view_of()[start..end]))
+    }
+    result.plan.batches.push(frame.Batch { layer: 0, levels, factor: 0.0, first: 0, count, node: 0 })
+    move result
+}

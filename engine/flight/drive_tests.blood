@@ -1,0 +1,117 @@
+namespace flight
+
+priv fn electrical_fit(drone: Drone, volts: f32, points: [(f32, f32)], tolerance: f32) {
+    let motor = drone.profile().motor
+    for (grams, amps) in points {
+        let force = grams * GRAVITY / 1000.0
+        let rpm = (force / motor.thrust).sqrt()
+        let phase = lanes(shaft_torque(motor, all(force)))[0] / motor.kt()
+        let applied = rpm / motor.kv + motor.ohms * phase
+        let predicted = phase * applied / volts
+        assert (predicted / amps - 1.0).abs() < tolerance
+        assert applied <= volts + 0.001
+    }
+}
+
+test "six 24 V bench samples including the three held out of the fit" {
+    let samples: [(f32, f32); 6] = [
+        (864.0, 8.23), (1021.0, 11.86), (1208.0, 17.63),
+        (1339.0, 22.48), (1509.0, 27.38), (1685.0, 35.08),
+    ]
+    electrical_fit(.Freestyle, 24.0, samples, 0.05)
+}
+
+test "one cell drive matches the 0702 II on three blade 31 mm props" {
+    let samples: [(f32, f32); 5] = [
+        (18.75, 2.87), (24.0, 3.30), (28.6, 3.80), (32.4, 4.23), (37.2, 5.15),
+    ]
+    electrical_fit(.Whoop, 4.0, samples, 0.04)
+}
+
+test "shaft torque follows the propeller when only the ESC duty limit changes" {
+    for drone in DRONES {
+        let motor = drone.profile().motor
+        let esc: Esc = match motor.esc { .Limited(_) => .FullDuty(5.15), .FullDuty(_) => .Limited(0.947) }
+        let force = rotors([0.0, 0.25, 0.5, 1.0]) * all(motor.max_force())
+        let before = shaft_torque(motor, force)
+        let after = shaft_torque(Motor { esc, ..motor }, force)
+        assert lanes(before) == lanes(after)
+    }
+}
+
+test "uneven loads share one bus and active braking dissipates energy locally" {
+    let p = Drone.Freestyle.profile()
+    let m = p.motor
+    let pack = Pack {}
+    let rpm = all(30100.0)
+    let load = rotors([1.12, 0.95, 1.12, 0.95])
+    let next = spin(p, mut pack, rpm, all(m.max_rpm), load)
+    let speeds = lanes(next)
+    assert speeds[0] < speeds[1] && speeds[0] == speeds[2]
+    let phase = (next - rpm) * all(std.f32.TAU * m.inertia / (60.0 * m.kt() * DT))
+        + shaft_torque(m, rpm * rpm * all(m.thrust)) / all(m.kt()) * load
+    let watts = sum(phase * (rpm / all(m.kv) + all(m.ohms) * phase))
+    assert (watts - pack.volts(p.battery) * pack.amps).abs() < 2.0
+    let braking = spin(p, mut pack, next, all(0.0), load)
+    assert peak(braking - next) < 0.0 && pack.amps == 0.0
+}
+
+test "camera shifts the centre of mass and couples roll to yaw" {
+    let p = Drone.Freestyle.profile()
+    assert p.center.sub(v(0.004372, 0.0, 0.005012)).length() < 1.0e-6
+    let roll = p.inertia.apply(X)
+    assert roll.sub(v(0.002564, 0.0, -0.000127)).length() < 1.0e-6
+    assert (p.inertia.apply(Y).y - 0.002975).abs() < 1.0e-6
+    assert (p.inertia.apply(Z).z - 0.004129).abs() < 1.0e-6
+}
+
+test "voltage sag limits speed and the training battery recovers across repeated punches" {
+    let p = Drone.Freestyle.profile()
+    let motors = Motors {}
+    let open = motors.pack.volts(p.battery)
+    let speeds: [f32; 2] = [0.0; 2]
+    for speed in mut speeds {
+        for _ in 0..1000 { let _ = propel(mut motors, p, 1.0, V {}, V {}, Boundary {}) }
+        speed = peak(motors.rpm)
+        assert motors.pack.amps >= 89.0 && motors.pack.amps < 94.0
+        assert motors.pack.volts(p.battery) < 22.2
+        assert speed < p.motor.max_rpm * 0.999 && speed > p.motor.max_rpm * 0.964
+        let _ = propel(mut motors, p, 0.0, V {}, V {}, Boundary {})
+        assert peak(motors.rpm) > 20000.0 && motors.pack.amps == 0.0
+        for _ in 0..1000 { let _ = propel(mut motors, p, 0.0, V {}, V {}, Boundary {}) }
+        assert motors.pack.amps < 0.0001 && (motors.pack.volts(p.battery) - open).abs() < 0.001
+    }
+    assert (speeds[0] - speeds[1]).abs() < 0.1
+}
+
+test "Whoop thrust on the loaded rail follows the four volt bench" {
+    let p = Drone.Whoop.profile()
+    let bench: f32 = 4.0 * 37.2 / 24.51
+    let weight = p.mass * GRAVITY
+    assert (4.0 * p.motor.max_force() / weight - bench).abs() < 0.00001
+    let motors = Motors {}
+    let thrust: f32 = 0.0
+    for _ in 0..1000 {
+        let (force, torque) = propel(mut motors, p, 1.0, V {}, V {}, Boundary {})
+        assert torque.length() < 0.000001
+        thrust = force.z
+    }
+    // A 4.35 V cell driving 20 A through 28 mΩ reaches 3.79 V.
+    // The target follows speed, and thrust follows its square.
+    let loaded = bench * (3.79 / 4.0) * (3.79 / 4.0)
+    assert (thrust / weight - loaded).abs() < 0.1
+    assert motors.pack.amps >= 17.0 && motors.pack.amps < 20.6
+}
+
+test "the mixer preserves a requested torque at idle and full thrust" {
+    let p = Drone.Freestyle.profile()
+    let torque = v(0.2, -0.4, 0.03)
+    for collective in [0.0f32, 0.5, 1.0] {
+        let (request, clipped) = mix(p, collective, torque)
+        assert !clipped && least(request) >= 0.0 && peak(request) <= 1.0
+        let lift = request * all(p.motor.max_force())
+        let axes = v(sum(rotors(ROLL) * lift), sum(rotors(PITCH) * lift), sum(rotors(YAW) * lift))
+        let actual = axes.mul(p.arms()).sub(p.center.cross(Z.scale(sum(lift))))
+        assert actual.sub(torque).length() < 0.00001
+    }
+}

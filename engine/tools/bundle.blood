@@ -1,0 +1,210 @@
+namespace tools
+
+priv const GAME_BUNDLE: str = "target/Tiny Throttle.app"
+priv const APP_ID: str = "local.tinythrottle.blood"
+
+priv fn game_resource(path: str) -> bool {
+    if forbidden(path) { return false }
+    for part in path.split("/") {
+        if part == "" || part.starts_with(".") { return false }
+    }
+    if path.starts_with("shaders/") { return path.ends_with(".metal") }
+    if !path.starts_with("art/") { return false }
+    if path == "art/fonts/Inter-LICENSE.txt" || path == "art/color/LICENSE-MIT" { return true }
+    for extension in [".fmp", ".blocks", ".bin", ".sky", ".pcm", ".dds", ".ttf"] {
+        if path.ends_with(extension) { return true }
+    }
+    false
+}
+
+priv fn asset_error(report: str, reason: str) -> workers.Invalid {
+    let detail = reason.trim()
+    if detail.contains("art/") || detail.contains("shaders/") { return error(detail.clone()) }
+    let path = ""
+    for line in report.lines() {
+        let fields = line.split("  ")
+        if fields.len() == 2 && game_resource(fields[1]) { path = fields[1].clone() }
+    }
+    if path == "" { return error("Cannot check game files · $detail") }
+    error("$path · $detail")
+}
+
+priv fn check_files(executable: str, folder: str) -> str needs { std.sys.Process } fails { workers.Invalid } {
+    let cmd = command(executable, ["--check-assets"])
+    cmd.cwd = folder.clone()
+    let result = std.sys.Process.run(cmd) catch {
+        std.sys.Nonzero { output } => fail asset_error(output.stdout, output.stderr),
+        _ => fail error("Cannot start $executable in $folder")
+    }
+    move result.stdout
+}
+
+// The executable reports files it actually read, including attribution.
+// Repeated uses of the same sky require only one copy in the application.
+priv fn inventory(report: str) -> Set<str> fails { workers.Invalid } {
+    let files = Set.new<str>()
+    for line in report.lines() {
+        let fields = line.split("  ")
+        if fields.len() != 2 || fields[0].len() != 64 || !oid(fields[0]) || !game_resource(fields[1]) {
+            fail error("Unexpected game resource ${std.text.fmt_quoted(line)}")
+        }
+        let _ = files.insert(fields[1].clone())
+    }
+    if files.is_empty() { fail error("The game reported no resources") }
+    move files
+}
+
+// Only traverse real, non-local directories. Group each directory's files
+// into a single clone request on APFS. Other volumes use ordinary copies.
+priv fn collect_game(folder: str, root: str, mut required: Set<str>)
+    needs { std.sys.Fs, std.sys.Process } fails { workers.Invalid } {
+    let files: Vec<str> = []
+    for item in directory(folder)? {
+        if item.name.starts_with(".") || local_dir(std.text.ascii_lower_str(item.name)) { continue }
+        let path = "$folder/${item.name}"
+        if item.kind == .Dir {
+            let prefix = "$path/"
+            if required.items_view().any({ file => file.starts_with(prefix) }) {
+                collect_game(path, root, mut required)?
+            }
+        }
+        if item.kind == .File && required.remove(path) { files.push(move path) }
+    }
+    if files.is_empty() { return }
+
+    let dest = "$root/$folder"
+    ensure_dir(dest)?
+    let copy = command("/bin/cp", ["-c"])
+    for file in files { copy.args.push(file.clone()) }
+    copy.args.push(move dest)
+    if (try checked(copy)) is .Err(_) {
+        for file in files { copy_file(file, "$root/$file")? }
+    }
+}
+
+priv fn seal(path: str) needs { std.sys.Process } fails { workers.Invalid } {
+    let _ = output("/usr/bin/codesign", ["--force", "--sign", "-", "--timestamp=none", path.clone()])?
+}
+
+priv fn verify_app(path: str) needs { std.sys.Process } fails { workers.Invalid } {
+    let _ = output("/usr/bin/codesign", ["--verify", "--deep", "--strict", "-R=identifier \"$APP_ID\"", path.clone()])?
+}
+
+priv fn linked_files(path: str, library: str = "") needs { std.sys.Process } fails { workers.Invalid } {
+    let rows = output("/usr/bin/otool", ["-L", path.clone()])?
+    for row in rows.lines() {
+        let line = row.trim()
+        if line.ends_with(":") || line.starts_with("/System/Library/") || line.starts_with("/usr/lib/") ||
+           (library == "" && line.starts_with("@loader_path/../Frameworks/")) ||
+           (library != "" && line.starts_with("@rpath/$library ")) { continue }
+        fail error("Unexpected dependency in $path · $line")
+    }
+}
+
+priv struct Library { prefix: str, file: str, notice: str = "COPYING" }
+
+// Rewrite only private copies. The command-line binary and the installed
+// libraries keep their original names and signatures.
+priv fn embed_library(contents: str, dependency: Library) needs { std.sys.Fs, std.sys.Process } fails { workers.Invalid } {
+    let prefix = dependency.prefix
+    let file = dependency.file
+    let source = "/opt/homebrew/opt/$prefix"
+    let original = "$source/lib/$file"
+    let local = "$contents/Frameworks/$file"
+    let program = "$contents/MacOS/tiny_throttle"
+    copy_file(original, local)?
+    copy_file("$source/${dependency.notice}", "$contents/Resources/Notices/$prefix.txt")?
+    let _ = output("/bin/chmod", ["755", local.clone()])?
+    let _ = output("/usr/bin/install_name_tool", ["-id", "@rpath/$file", local.clone()])?
+    let _ = output("/usr/bin/install_name_tool",
+                   ["-change", original.clone(), "@loader_path/../Frameworks/$file", program.clone()])?
+    linked_files(local, file)?
+    seal(local)?
+}
+
+priv fn stage_game(path: str) needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { workers.Invalid } {
+    let report = check_files("target/tiny_throttle", ".")?
+    let required = inventory(report)?
+    let contents = "$path/Contents"
+    let resources = "$contents/Resources"
+    let _ = output("/usr/bin/plutil", ["-lint", "game/Info.plist"])?
+    ensure_dir("$contents/MacOS")?
+    ensure_dir("$contents/Frameworks")?
+    ensure_dir("$resources/Notices/Blood")?
+    copy_file("game/Info.plist", "$contents/Info.plist")?
+    copy_file("target/tiny_throttle", "$contents/MacOS/tiny_throttle")?
+    for name in ["LICENSE", "THIRD-PARTY-NOTICES.md", "UNICODE-LICENSE.txt"] {
+        copy_file("engine/tools/notices/$name", "$resources/Notices/Blood/$name")?
+    }
+    let icon = "$path.iconset"
+    icon_set(icon)?
+    let _ = output("/usr/bin/iconutil", ["-c", "icns", "-o", "$resources/TinyThrottle.icns", move icon])?
+
+    collect_game("art", resources, mut required)?
+    collect_game("shaders", resources, mut required)?
+    if !required.is_empty() { fail error("Missing regular game file ${required.items_view()[0]}") }
+
+    embed_library(contents, Library { prefix: "sdl3", file: "libSDL3.0.dylib", notice: "LICENSE.txt" })?
+    embed_library(contents, Library { prefix: "libusb", file: "libusb-1.0.0.dylib" })?
+    embed_library(contents, Library { prefix: "opus", file: "libopus.0.dylib" })?
+    linked_files("$contents/MacOS/tiny_throttle")?
+    seal(path)?
+    verify_app(path)?
+
+    // Run outside the source tree. A missing resource must never fall back
+    // to the developer’s checkout when validating the self-contained app.
+    if check_files("./Contents/MacOS/tiny_throttle", path)? != report {
+        fail error("Bundled resources differ from the verified source")
+    }
+}
+
+priv fn bundle_game(args: [str]) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { workers.Invalid } {
+    if !args.is_empty() { fail error("Usage  scripts/bundle") }
+    let scratch = Scratch.new()?
+    defer Scratch.close(move scratch)
+    let app = "${scratch.folder}/Tiny Throttle.app"
+    stage_game(app)?
+
+    if exists(GAME_BUNDLE)? {
+        verify_app(GAME_BUNDLE) catch {
+            _ => fail error("Move the modified or unrelated app at $GAME_BUNDLE before building again")
+        }
+        std.sys.Fs.exchange(app, GAME_BUNDLE) catch { _ => fail error("Cannot exchange $GAME_BUNDLE") }
+    } else {
+        std.sys.Fs.rename(app, GAME_BUNDLE) catch { _ => fail error("Cannot install $GAME_BUNDLE") }
+    }
+    // The exchange has committed. A closed terminal cannot undo it.
+    say(GAME_BUNDLE) catch { _ => std.sys.Stdio.eprintln(GAME_BUNDLE) }
+}
+
+test "a decoder failure identifies the resource without printing the whole manifest" {
+    let log = "first  art/samples/rail.pcm\nsecond  art/tractor.fmp\n"
+    assert asset_error(log, "Truncated data\n").message == "art/tractor.fmp · Truncated data"
+    let missing = "Cannot read art/fonts/Inter-Medium.ttf"
+    assert asset_error(log, missing).message == missing
+}
+
+test "only files reported by the game can enter a bundle" {
+    let digest = "f3289235cc34375a04390149102c854d0d5f09f9ee4c113c1571bf60dc09acbd"
+    let path = "art/fonts/Inter-Medium.ttf"
+    let files = inventory("$digest  $path\n$digest  $path\n")?
+    assert !files.remove("art/utkast/privat.pcm")
+    assert files.remove(path) && files.is_empty()
+    for report in ["", "bad  $path", "$digest  /$path", "$digest  art/references/sample.pcm",
+                   "$digest  art/../private.bin", "$digest  shaders/flight/.notes.metal"] {
+        assert (try inventory(report)) is .Err(_)
+    }
+}
+
+test "the application carries runtime formats and licenses, leaving source and reference files out" {
+    for name in ["art/fonts/Inter-LICENSE.txt", "art/fonts/Inter-Medium.ttf", "art/color/LICENSE-MIT",
+                 "art/scans/distance.bin", "art/scans/coast.blocks", "shaders/flight/layout.metal",
+                 "art/bale.fmp", "art/color/tony.dds", "art/skies/evening.sky", "art/samples/rail.pcm"] {
+        assert game_resource(name)
+    }
+    for name in ["art/bale.obj", "art/README.md", "media/cover.png", "art/skies/build.sh",
+                 "references/source.fmp", "art/references/raw.pcm", "art/workshop/layout.blend",
+                 "shaders/flight/test.txt", "target/pilot.sqlite"] {
+        assert !game_resource(name)
+    }
+}

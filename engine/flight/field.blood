@@ -1,0 +1,119 @@
+namespace flight
+
+/// A cell uses the same lower-left to upper-right diagonal in the flight and graphics meshes.
+@derive(Copy)
+pub struct Field {
+    pub heights: [f32] = []
+    pub width: u64 = 0
+    pub pitch: f32 = 1.0
+}
+
+@derive(Copy)
+priv struct Pixel {
+    priv index: u64
+    priv u: f32
+    priv v: f32
+    priv inside_x: bool
+    priv inside_y: bool
+}
+
+priv fn pixel(p: V, width: u64, pitch: f32) -> Pixel {
+    let edge = (width - 1).to_f32()
+    let x = p.x / pitch + 0.5 * edge
+    let y = p.y / pitch + 0.5 * edge
+    let x0 = x.clamp(0.0, edge)
+    let y0 = y.clamp(0.0, edge)
+    let i = std.num.min(x0.to_u64(), width - 2)
+    let j = std.num.min(y0.to_u64(), width - 2)
+    Pixel {
+        index: i + width * j, u: x0 - i.to_f32(), v: y0 - j.to_f32()
+        inside_x: x == x0, inside_y: y == y0
+    }
+}
+
+pub fn Field.valid(f: Field) -> bool {
+    if f.width < 2 || f.width.saturating_mul(f.width) != f.heights.len() { return false }
+    if !f.pitch.is_finite() || f.pitch <= 0.0 { return false }
+    for h in f.heights {
+        if !h.is_finite() { return false }
+    }
+    true
+}
+
+@derive(Copy)
+pub struct Plane { pub height: f32 = 0.0, pub normal: V = Z }
+
+@inline(always)
+pub fn Field.sample(f: Field, p: V) -> Plane {
+    if f.width < 2 { return Plane {} }
+    let at = pixel(p, f.width, f.pitch)
+    let k = at.index
+    let a = f.heights[k]
+    let b = f.heights[k + 1]
+    let c = f.heights[k + f.width]
+    let d = f.heights[k + f.width + 1]
+    let (dx, dy) = if at.u >= at.v { (b - a, d - b) } else { (d - c, c - a) }
+    Plane {
+        height: a + dx * at.u + dy * at.v
+        normal: v(if at.inside_x { -dx } else { 0.0 }, if at.inside_y { -dy } else { 0.0 }, f.pitch).unit()
+    }
+}
+
+pub fn Field.below(f: Field, low: V, high: V) -> bool {
+    let edge = (f.width - 1).to_f32()
+    let x0 = (low.x / f.pitch + 0.5 * edge).clamp(0.0, edge).to_u64()
+    let y0 = (low.y / f.pitch + 0.5 * edge).clamp(0.0, edge).to_u64()
+    let x1 = (high.x / f.pitch + 0.5 * edge).clamp(0.0, edge).ceil().to_u64()
+    let y1 = (high.y / f.pitch + 0.5 * edge).clamp(0.0, edge).ceil().to_u64()
+    if x1 > x0 + 3 || y1 > y0 + 3 { return false }
+    for y in y0..=y1 {
+        for x in x0..=x1 {
+            if f.heights[y * f.width + x] > low.z { return false }
+        }
+    }
+    true
+}
+
+/// Walk X, Y and diagonal edges. The gap varies linearly between successive crossings.
+pub fn Field.clearance(f: Field, p: V, delta: V, limit: f32) -> f32 {
+    let previous = p.z - f.sample(p).height
+    if previous < 0.0 { return 0.0 }
+    let ray = v(delta.x, delta.y, delta.x - delta.y).div(f.pitch).array()
+    let origin = v(p.x, p.y, p.x - p.y).div(f.pitch).array()
+    let span = v(0.5, 0.5, 1.0).scale((f.width - 1).to_f32()).array()
+    let edge: [f32; 3] = [0.0; 3]
+    let stride: [f32; 3] = [0.0; 3]
+    for i in 0..3 {
+        origin[i] *= ray[i].signum()
+        if ray[i] != 0.0 { stride[i] = 1.0 / ray[i].abs() }
+        edge[i] = ((origin[i] + span[i]).floor() + 1.0 - span[i]).max(-span[i])
+    }
+    let start: f32 = 0.0
+    for _ in 0..(4 * f.width) {
+        let times: [f32; 3] = [limit; 3]
+        let next = limit
+        for i in 0..3 {
+            if edge[i] <= span[i] && ray[i] != 0.0 {
+                times[i] = (edge[i] - origin[i]) * stride[i]
+                next = next.min(times[i])
+            }
+        }
+        let at = p.add(delta.scale(next))
+        let current = at.z - f.sample(at).height
+        if current < 0.0 { return start + (next - start) * (previous / (previous - current)) }
+        if next >= limit { break }
+        for i in 0..3 {
+            if times[i] == next { edge[i] += 1.0 }
+        }
+        previous = current
+        start = next
+    }
+    limit
+}
+
+test "a ridge can obstruct an otherwise clear line of sight" {
+    let heights: [f32; 9] = [0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0]
+    let f = Field { heights, width: 3 }
+    assert f.valid()
+    assert f.clearance(v(-1.0, 0.0, 0.5), X.scale(2.0), 1.0) == 0.25
+}

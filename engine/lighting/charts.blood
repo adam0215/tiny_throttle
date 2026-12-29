@@ -1,0 +1,186 @@
+namespace lighting
+
+/// A signed face has two adjacent charts of equal dimensions. One stores
+/// incoming light, the other first-order direction and ambient occlusion.
+priv struct Face {
+    key: u64
+    center: flight.V
+    n: flight.V
+    u: flight.V
+    v: flight.V
+    width: f32
+    height: f32
+    w: u64
+    h: u64
+    x: u64 = 0
+    y: u64 = 0
+}
+
+priv struct ChartLayout {
+    size: u64
+    height: u64
+    texels: u64
+    faces: Vec<Face>
+    volume: Volume
+}
+
+priv fn descriptor(f: Face) -> u32 {
+    (f.x | (f.y << 11) | ((f.w - 1) << 22) | ((f.h - 1) << 27)).to_u32()
+}
+
+priv fn chart_faces(surfaces: [world.Surface], size: u64, quality: Quality, volume: Volume) -> Vec<Face> {
+    let faces: Vec<Face> = []
+    let limit: f32 = if quality == .Quick { 16.0 } else { 32.0 }
+    for i in 0..surfaces.len {
+        let s = surfaces[i]
+        if s.uses_round_proxy() || largest(s.size) < 0.1 { continue }
+        let d = s.size.abs()
+        let axes = [
+            (flight.X, flight.Y, flight.Z, d.x, d.y, d.z),
+            (flight.Y, flight.X, flight.Z, d.y, d.x, d.z),
+            (flight.Z, flight.X, flight.Y, d.z, d.x, d.y),
+        ]
+        for axis in 0..3 {
+            let (n, u, v, depth, width, height) = axes[axis]
+            if width.min(height) < 0.04 { continue }
+            let density: f32 = if width.max(height) <= 0.9 { 40.0 } else { 10.0 }
+            let w = (width * density * (size.to_f32() / 2048.0) + 1.0).clamp(2.0, limit).to_u64()
+            let h = (height * density * (size.to_f32() / 2048.0) + 1.0).clamp(2.0, limit).to_u64()
+            for side in 0..2 {
+                let normal = s.rotation.rotate_fused(n).scale(if side == 0 { -1.0 } else { 1.0 })
+                faces.push(Face {
+                    key: volume.count() + i * 6 + axis * 2 + side
+                    center: s.center.add(normal.scale(depth).scale(0.5)), n: normal
+                    u: s.rotation.rotate_fused(u), v: s.rotation.rotate_fused(v)
+                    width, height, w, h
+                })
+            }
+        }
+    }
+    faces
+}
+
+priv fn spare(capacity: u64, header: u64) -> f32 {
+    if capacity <= header { 0.0 } else { (capacity - header).to_f32() * 0.90 }
+}
+
+priv fn refined(f: Face) -> (u64, u64) {
+    let w = (f.width * 15.0 + 1.0).clamp(2.0, 32.0).to_u64()
+    let h = (f.height * 15.0 + 1.0).clamp(2.0, 32.0).to_u64()
+    (std.num.max(f.w, w), std.num.max(f.h, h))
+}
+
+priv fn refine_faces(mut faces: [Face], room: f32) {
+    let wanted: u64 = 0
+    for f in faces {
+        let (w, h) = refined(f)
+        wanted += 2 * w * h
+    }
+    if wanted.to_f32() > room { return }
+    for f in mut faces {
+        let (w, h) = refined(f)
+        f.w = w
+        f.h = h
+    }
+}
+
+priv fn fit_faces(mut faces: [Face], room: f32) {
+    for _ in 0..4 {
+        let used: u64 = 0
+        for f in faces { used += 2 * f.w * f.h }
+        if used.to_f32() <= room { break }
+        let factor = (room / used.to_f32()).sqrt()
+        for f in mut faces {
+            f.w = (f.w.to_f32() * factor).max(2.0).to_u64()
+            f.h = (f.h.to_f32() * factor).max(2.0).to_u64()
+        }
+    }
+}
+
+priv fn chart_layout(surfaces: [world.Surface], quality: Quality, volume: Volume) -> ChartLayout {
+    let size: u64 = if quality == .Quick && volume.span <= 192.0 { 1024 } else { 2048 }
+    let faces = chart_faces(surfaces, size, quality, volume)
+    let header = volume.count() + surfaces.len * 6
+    if quality == .Final { refine_faces(mut faces, spare(size * size, header)) }
+    if volume.span > 192.0 {
+        let rows: u64 = if quality == .Quick { 1024 } else { 2048 }
+        fit_faces(mut faces, spare(size * rows, header))
+    }
+
+    // Highest shelves first. Equal heights retain the authored order, so
+    // locations remain deterministic across sorting implementations.
+    faces.sort_by { a, b =>
+        if a.h > b.h || (a.h == b.h && a.key < b.key) { .Less }
+        else if a.key == b.key { .Equal }
+        else { .Greater }
+    }
+
+    let x: u64 = 0
+    let y = (header + size - 1) / size
+    let row: u64 = 0
+    let n: u64 = 0
+    let texels: u64 = 0
+    for i in 0..faces.len() {
+        let f = faces[i]
+        if x + 2 * f.w > size {
+            x = 0
+            y += row
+            row = 0
+        }
+        if y + f.h > size { continue }
+        let w = f.w
+        let h = f.h
+        faces[i].x = x
+        faces[i].y = y
+        if n != i { faces.swap(i, n) }
+        n += 1
+        row = std.num.max(row, h)
+        x += 2 * w
+        texels += w * h
+    }
+    faces.truncate(n)
+    ChartLayout { size, height: std.num.min(y + row, size), texels, faces: move faces, volume }
+}
+
+@inline
+priv fn visit_face(f: Face, write: (u64, flight.V) -> ()) {
+    let diagonal = f.u.scale(f.width).add(f.v.scale(f.height))
+    let start = f.center.add(f.n.scale(0.12)).sub(diagonal.scale(0.5))
+    let du = f.u.scale(f.width / (f.w - 1).to_f32())
+    let dv = f.v.scale(f.height / (f.h - 1).to_f32())
+    for y in 0..f.h {
+        for x in 0..f.w {
+            write(x + f.w * y, start.add(du.scale(x.to_f32())).add(dv.scale(y.to_f32())))
+        }
+    }
+}
+
+priv fn build_charts(
+    layout: ChartLayout, g: Grid, indirect: [u8], bent: [u8], contact: [u8], bricks: BrickLayout,
+) -> Vec<u8> {
+    let atlas = Vec.filled<u8>(layout.size * layout.height * 4, 0)
+    brick_table(bricks, mut atlas)
+    let start: u64 = 0
+    for f in layout.faces {
+        std.bytes.store_u32_le_slice(mut atlas, f.key * 4, descriptor(f))
+        visit_face(f) { i, p =>
+            let at = (f.y + i / f.w) * layout.size + f.x + i % f.w
+            let effects = texel(contact, start + i)
+            let light = splat(0.0)
+            let direction = splat(0.0)
+            let weight = interpolate(g, p, f.n) { index, t =>
+                light += texel(indirect, index) * splat(t)
+                direction += texel(bent, index) * splat(t)
+            }
+            light /= splat(weight)
+            direction /= splat(weight)
+            let local = offset(rgb(effects).scale(2.0), -1.0).scale(1.4)
+            let axis = offset(rgb(direction).scale(2.0), -1.0).add(local).unit()
+            let ao = alpha(effects) * (0.42 + 0.58 * alpha(direction))
+            store(mut atlas, at, light)
+            store(mut atlas, at + f.w, rgba(offset(axis.scale(0.5), 0.5), ao))
+        }
+        start += f.w * f.h
+    }
+    atlas
+}

@@ -1,0 +1,58 @@
+namespace world
+
+/// Äppelbacken uses one survey for its buildings, wheel paths and terrain.
+/// Floor levels are metres above the same datum as the flight course.
+priv const YARD: f32 = 24.0
+priv const RIDGE: f32 = 39.0
+priv const PADDOCK: f32 = 18.0
+priv const MILL_WATER: f32 = 10.0
+priv const FARM_BRIDGE: flight.V = flight.V { x: 96.0, y: 0.0, z: MILL_WATER + 2.59 }
+
+priv const FALU: [f32; 4] = [0.63, 0.18, 0.125, 26.0]
+priv const OXBLOOD: [f32; 4] = [0.38, 0.09, 0.065, 26.0]
+priv const LINSEED: [f32; 4] = [0.94, 0.89, 0.76, 26.0]
+priv const FARM_TIMBER: [f32; 4] = [0.46, 0.32, 0.21, 17.0]
+priv const SILVER_WOOD: [f32; 4] = [0.52, 0.48, 0.39, 17.0]
+priv const SHALE: [f32; 4] = [0.35, 0.34, 0.31, 21.0]
+priv const FARM_TAR: [f32; 4] = [0.17, 0.155, 0.135, 19.0]
+priv const TERRACOTTA: [f32; 4] = [0.65, 0.31, 0.195, 23.0]
+priv const SAGE: [f32; 4] = [0.25, 0.355, 0.265, 26.0]
+priv const STRAW: [f32; 4] = [0.755, 0.595, 0.305, 27.0]
+
+priv fn farm_group(mut s: Scene, survey: Plot, build: (mut Scene) -> () fails E) fails E {
+    let pivot = flight.v(survey.pivot[0], survey.pivot[1], YARD)
+    let origin = flight.v(survey.origin[0], survey.origin[1], YARD)
+    s.group(pivot, origin.sub(pivot), survey.yaw, build)?
+}
+
+priv fn plot_world(survey: Plot, x: f32, y: f32) -> (f32, f32) {
+    let (s, c) = survey.yaw.sin_cos()
+    let a = x - survey.pivot[0]
+    let b = y - survey.pivot[1]
+    (survey.origin[0] + (c * a - s * b), survey.origin[1] + (s * a + c * b))
+}
+
+priv fn farm_xy(point: [f32; 2]) -> flight.V { flight.v(point[0], point[1], 0.0) }
+
+priv fn farm_earth(x: f32, y: f32) -> flight.V {
+    flight.v(x, y, Place.Appelbacken.footing(x, y))
+}
+
+priv fn farm_beam(mut s: Scene, a: flight.V, b: flight.V, width: f32, paint: [f32; 4]) {
+    let axis = b.sub(a)
+    s.oriented(a.add(b).scale(0.5), flight.v(width, width, axis.length()), arc(flight.Z, axis.unit()), paint)
+}
+
+pub fn farmstead() -> Scene needs { std.sys.Fs } fails { workers.Invalid } {
+    let scene = Scene { place: .Appelbacken }
+    farm_group(mut scene, THRESHING, barn)?
+    farm_garden(mut scene)?
+    harvest_press(mut scene)
+    kart_circuit(mut scene)?
+    farm_meadow(mut scene)?
+    farm_grove(mut scene)
+    farm_woodland(mut scene)
+    standing_oats(mut scene)
+    scene.forget_placements()
+    move scene
+}

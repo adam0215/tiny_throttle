@@ -1,0 +1,236 @@
+namespace art
+
+@derive(std.Json)
+priv struct Asset { version: str = "2.0", generator: str }
+
+@derive(std.Json)
+priv struct Scene {
+    @std.Json(omit_empty) name: str = ""
+    nodes: Vec<u64> = []
+}
+
+@derive(std.Json)
+priv struct Node {
+    name: str
+    @std.Json(omit_empty) mesh: Option<u64> = .None
+    @std.Json(omit_empty) matrix: Vec<f64> = []
+    @std.Json(omit_empty) children: Vec<u64> = []
+    @std.Json(omit_empty) camera: Option<u64> = .None
+    @std.Json(omit_empty) extensions: Option<LampNode> = .None
+}
+
+@derive(Copy, std.Json)
+priv struct Attributes {
+    @std.Json(rename: "POSITION") position: u64
+    @std.Json(rename: "NORMAL") normal: u64
+}
+
+@derive(Copy, std.Json)
+priv struct Primitive {
+    attributes: Attributes
+    indices: u64
+    @std.Json(omit_empty) material: Option<u64>
+}
+
+@derive(std.Json)
+priv struct Mesh { name: str, primitives: Vec<Primitive> }
+
+@derive(Copy, std.Json) @std.Json(rename_all: "camelCase")
+priv struct Buffer { byte_length: u64 }
+
+@derive(Copy, std.Json) @std.Json(rename_all: "camelCase")
+priv struct BufferView { buffer: u64 = 0, byte_offset: u64, byte_length: u64 }
+
+@derive(std.Json) @std.Json(rename_all: "camelCase")
+priv struct Accessor {
+    buffer_view: u64
+    count: u64
+    component_type: u64
+    @std.Json(rename: "type") shape: str
+    @std.Json(omit_empty) min: Vec<f64> = []
+    @std.Json(omit_empty) max: Vec<f64> = []
+}
+
+@derive(std.Json) @std.Json(rename_all: "camelCase")
+priv struct Finish {
+    base_color_factor: Vec<f64>
+    metallic_factor: f64
+    roughness_factor: f64
+}
+
+@derive(std.Json) @std.Json(rename_all: "camelCase")
+priv struct Material {
+    name: str
+    pbr_metallic_roughness: Finish
+    @std.Json(omit_empty) emissive_factor: Vec<f64> = []
+    @std.Json(omit_empty) extensions: Option<Optics> = .None
+}
+
+@derive(std.Json) @std.Json(rename_all: "camelCase")
+priv struct Document {
+    asset: Asset
+    scene: u64 = 0
+    scenes: Vec<Scene> = []
+    nodes: Vec<Node> = []
+    meshes: Vec<Mesh> = []
+    accessors: Vec<Accessor> = []
+    buffer_views: Vec<BufferView> = []
+    materials: Vec<Material> = []
+    buffers: Vec<Buffer> = []
+    @std.Json(omit_empty) cameras: Vec<Camera> = []
+    @std.Json(omit_empty) extensions_used: Vec<str> = []
+    @std.Json(omit_empty) extensions: Option<Lamps> = .None
+}
+
+priv struct Writer { doc: Document, body: std.bytes.Bytes = std.bytes.Bytes.new() }
+
+// Accessors contain only triples of float32 or scalar uint32 values. Every
+// buffer view starts aligned without any padding between adjacent streams.
+priv fn Writer.stream(mut w: Writer, s: Section, normal: bool) -> u64 {
+    let first = w.body.len()
+    let low = [std.f64.INFINITY; 3]
+    let high = [std.f64.NEG_INFINITY; 3]
+    for v in s.vertices {
+        let p = if normal { v.normal } else { v.point }
+        for i in 0..3 {
+            let value = p[i].to_f32()
+            w.body.push_u32_le(value.to_bits())
+            low[i] = low[i].min(value.to_f64())
+            high[i] = high[i].max(value.to_f64())
+        }
+    }
+    let id = w.doc.accessors.len()
+    w.doc.buffer_views.push(BufferView { byte_offset: first, byte_length: w.body.len() - first })
+    w.doc.accessors.push(Accessor {
+        buffer_view: id, count: s.vertices.len(), component_type: 5126, shape: "VEC3"
+        min: [low[0], low[1], low[2]], max: [high[0], high[1], high[2]]
+    })
+    id
+}
+
+pub fn Writer.primitive(mut w: Writer, s: Section, material: Option<u64>) -> Primitive {
+    let position = w.stream(s, false)
+    let normal = w.stream(s, true)
+    let first = w.body.len()
+    for id in s.indices { w.body.push_u32_le(id) }
+    let indices = w.doc.accessors.len()
+    w.doc.buffer_views.push(BufferView { byte_offset: first, byte_length: w.body.len() - first })
+    w.doc.accessors.push(Accessor {
+        buffer_view: indices, count: s.indices.len(), component_type: 5125, shape: "SCALAR"
+    })
+    Primitive { attributes: Attributes { position, normal }, indices, material }
+}
+
+priv fn Writer.mesh(mut w: Writer, name: str, s: Section, material: Option<u64> = .None) -> u64 {
+    let primitive = w.primitive(s, material)
+    let id = w.doc.meshes.len()
+    w.doc.meshes.push(Mesh { name: name.clone(), primitives: [move primitive] })
+    id
+}
+
+priv fn finish_for(swatch: Swatch) -> Material {
+    let rgba: Vec<f64> = [1.0, 1.0, 1.0, 1.0]
+    for i in 0..3 { rgba[i] = ((swatch.rgb[i].to_f64() / 255.0 + 0.055) / 1.055).pow(2.4) }
+    let label = swatch.name
+    let finish = Finish {
+        base_color_factor: move rgba
+        metallic_factor: if label.ends_with("@19") || label.ends_with("@10") { 1.0 } else { 0.0 }
+        roughness_factor: if label.ends_with("@7") { 0.86 } else { 0.37 }
+    }
+    Material { name: label.clone(), pbr_metallic_roughness: finish }
+}
+
+priv fn Writer.paint(mut w: Writer, swatch: Swatch, s: Section) {
+    let label = swatch.name
+    let index = w.doc.materials.len()
+    w.doc.materials.push(finish_for(swatch))
+    let mesh = w.mesh(label, s, .Some(index))
+    w.doc.nodes.push(Node { name: label.clone(), mesh: .Some(mesh) })
+}
+
+pub fn Writer.shapes(mut w: Writer, colliders: [Collider]) needs { Angles } fails { workers.Invalid } {
+    if colliders.is_empty() { return }
+    let shapes = Kit {}
+    shapes.box("Box", ZERO, [1.0; 3])
+    shapes.cylinder("Cylinder", ZERO, Z, 0.5, 1.0, 16)
+    let .Some(box) = shapes.sections.get_view("Box") else { fail workers.Invalid { message: "Empty box" } }
+    let .Some(cylinder) = shapes.sections.get_view("Cylinder") else { fail workers.Invalid { message: "Empty cylinder" } }
+    let square = w.mesh("Box", box)
+    let round = w.mesh("Cylinder", cylinder)
+    for i in 0..colliders.len() {
+        let proxy = colliders[i]
+        let axes = frame(proxy.axis)
+        let x = gltf(mul(axes[0], proxy.size[0]))
+        let y = gltf(mul(axes[2], proxy.size[2]))
+        let z = gltf(mul(axes[1], -proxy.size[1]))
+        let p = gltf(proxy.point)
+        let matrix: Vec<f64> = [
+            x[0], x[1], x[2], 0.0, y[0], y[1], y[2], 0.0,
+            z[0], z[1], z[2], 0.0, p[0], p[1], p[2], 1.0
+        ]
+        let kind = if proxy.round { "cylinder" } else { "box" }
+        let mesh = if proxy.round { round } else { square }
+        w.doc.nodes.push(Node { name: "COLLIDER_${kind}_$i", mesh: .Some(mesh), matrix: move matrix })
+    }
+}
+
+/// Self-contained glTF 2.0 with a single scene, interleaved by finish order.
+/// Omit unused paints so one palette can serve an entire group of props.
+pub fn Kit.glb(k: Kit, generator: str) -> Vec<u8> needs { Angles } fails { workers.Invalid } {
+    let w = Writer { doc: Document { asset: Asset { generator: generator.clone() } } }
+    for swatch in k.swatches {
+        let .Some(part) = k.sections.get_view(swatch.name) else { continue }
+        if !part.indices.is_empty() { w.paint(swatch, part) }
+    }
+    for name in k.sections.keys_view() {
+        if !k.swatches.any({ paint => paint.name == name }) {
+            fail workers.Invalid { message: "Missing paint for $name" }
+        }
+    }
+    if w.doc.nodes.is_empty() { fail workers.Invalid { message: "No geometry in $generator" } }
+    w.shapes(k.colliders)?
+    let scene = Scene {}
+    for i in 0..w.doc.nodes.len() { scene.nodes.push(i) }
+    w.doc.scenes.push(move scene)
+    Writer.finish(move w)?
+}
+
+pub fn Writer.finish(move w: Writer) -> Vec<u8> fails { workers.Invalid } {
+    w.doc.buffers.push(Buffer { byte_length: w.body.len() })
+    let json = std.json.encode(w.doc)
+    let n = (json.len() + 3) / 4 * 4
+    let total = n + w.body.len() + 28
+    if total > 128 * 1024 * 1024 { fail workers.Invalid { message: "Oversized model" } }
+    let out = std.bytes.Bytes.with_capacity(total)
+    out.push_str("glTF")
+    out.push_u32_le(2)
+    out.push_u32_le(total.to_u32())
+    out.push_u32_le(n.to_u32())
+    out.push_str("JSON")
+    out.push_str(json)
+    while out.len() % 4 != 0 { out.push_byte(' ') }
+    out.push_u32_le(w.body.len().to_u32())
+    out.push_u32_le(0x004e4942)
+    out.push_bytes(w.body.view_of())
+    std.bytes.Bytes.into_vec(move out)
+}
+
+test "one material, box and cylinder survive GLB and FMP roundtrip in metres" {
+    provide { Angles } {
+        let k = Kit {}
+        k.paint("Hull@17", [193, 128, 27])
+        k.paint("Unused@7", [91, 83, 73])
+        k.box("Hull@17", ZERO, [1.0, 2.0, 3.0])
+        k.proxy(ZERO, [1.0, 2.0, 3.0])
+        k.proxy([0.3, 0.2, 0.1], [1.0, 1.0, 2.0], X, true)
+        let out = k.glb("Harbour test")?
+        provide { std.sys.Host } {
+            let pack = forge.import_model(out, ".")?
+            let _ = forge.encode(pack)?
+            assert pack.parts.len() == 1 && pack.parts[0].paint[3] == 17.0
+            assert pack.size == [1.0, 2.0, 3.0]
+            assert pack.proxies.len() == 2 && !pack.proxies[0].round && pack.proxies[1].round
+            assert pack.proxies[1].size == [1.0, 1.0, 2.0] && pack.proxies[1].axes[2] == [1.0, 0.0, 0.0]
+        }
+    }
+}

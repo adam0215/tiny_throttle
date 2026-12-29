@@ -1,0 +1,162 @@
+namespace world
+
+/// Position, radiance and two silhouette coordinates per 32-byte vertex.
+/// Probe captures stop at the coarse index count, before individual crowns.
+pub struct Horizon {
+    pub vertices: Vec<u8> = []
+    pub indices: Vec<u8> = []
+    pub coarse: u64 = 0
+}
+
+@derive(Copy)
+priv struct HillStation {
+    id: u32
+    at: flight.V
+    density: f32
+}
+
+@derive(Copy)
+priv struct Stand { root: flight.V, seed: u32 }
+
+priv const OUTER_RINGS: [f32; 29] = [
+    9.0, 19.0, 30.0, 43.0, 58.0, 74.0, 93.0, 115.0, 140.0, 169.0,
+    202.0, 240.0, 284.0, 335.0, 394.0, 462.0, 541.0, 632.0, 737.0, 859.0,
+    1000.0, 1162.0, 1350.0, 1567.0, 1817.0, 2106.0, 2440.0, 2825.0, 3270.0,
+]
+
+priv fn horizon_vertex(mut h: Horizon, p: flight.V, c: flight.V, u: f32, v: f32) -> u32 {
+    let id = (h.vertices.len() / 32).to_u32()
+    for x in [p.x, p.y, p.z, c.x, c.y, c.z, u, v] { h.vertices.push_u32_le(x.to_bits()) }
+    id
+}
+
+priv fn ring_point(k: u64, n: u64, radius: f32) -> flight.V {
+    let edge = (k % n).to_f32() / n.to_f32() * 2.0 - 1.0
+    let at = match k / n % 4 {
+        0 => flat(1.0, edge),
+        1 => flat(-edge, 1.0),
+        2 => flat(-1.0, -edge),
+        _ => flat(edge, -1.0),
+    }
+    at.scale(radius)
+}
+
+priv fn hill_ring(mut h: Horizon, r: Region, edge: f32, width: u64, seed: u32) -> Vec<HillStation> {
+    let radius = r.rim + edge
+    let jitter = edge.min(radius * 2.0 / width.to_f32()) * 0.16
+    let stations: Vec<HillStation> = Vec.with_capacity(4 * width + 1)
+    for k in 0..=(4 * width) {
+        let hash_id = seed + (k % (width * 4)).to_u32()
+        let displacement = flat(hill_hash(hash_id) - 0.5, hill_hash(hash_id + 913) - 0.5)
+        let pos = ring_point(k, width, radius).add(displacement.scale(jitter * 2.0))
+        let soil = highland(r, pos)
+        let at = flight.v(pos.x, pos.y, soil.altitude)
+        let light = if at.z < -0.75 { flight.v(0.027, 0.038, 0.032) } else { hill_light(r, pos, soil) }
+        let id = horizon_vertex(mut h, at, light, 0.0, 0.0)
+        stations.push(HillStation { id, at, density: soil.wood })
+    }
+    move stations
+}
+
+/// Projected triangle area sets the tree density. Each root is a
+/// barycentric point on the visible facet, including at a change of LOD.
+priv fn hill_patch(mut h: Horizon, mut plants: Vec<Stand>, a: HillStation, b: HillStation, c: HillStation) {
+    if a.at.z.max(b.at.z).max(c.at.z) < -0.1 { return }
+    for id in [a.id, b.id, c.id] { h.indices.push_u32_le(id) }
+    let density = (a.density + b.density + c.density) / 3.0
+    if density < 0.24 || a.at.z.min(b.at.z).min(c.at.z) < 1.0 { return }
+    let u = b.at.sub(a.at)
+    let v = c.at.sub(a.at)
+    let normal = u.cross(v)
+    let range = horizontal(a.at).norm2()
+    if normal.z.abs() < normal.length() * 0.72 || range > 1800.0 * 1800.0 { return }
+    let key = a.id.wrapping_mul(47) ^ b.id.wrapping_mul(731) ^ c.id
+    let rate = normal.z.abs() * 0.5 * density / (42.0 + range * 0.0012)
+    for i in 0..4 {
+        let seed = key + 17 * i.to_u32()
+        if rate < i.to_f32() + hill_hash(seed) { break }
+        let x = hill_hash(seed + 1)
+        let y = hill_hash(seed + 2)
+        if x + y > 1.0 {
+            x = 1.0 - x
+            y = 1.0 - y
+        }
+        plants.push(Stand { root: a.at.add(u.scale(x)).add(v.scale(y)), seed })
+    }
+}
+
+priv fn hill_band(mut h: Horizon, mut plants: Vec<Stand>, inner: [HillStation], outer: [HillStation]) {
+    let ratio = (inner.len() - 1) / (outer.len() - 1)
+    let half = ratio / 2
+    for i in 0..(outer.len() - 1) {
+        let start = i * ratio
+        let a = outer[i]
+        let b = outer[i + 1]
+        for j in 0..ratio {
+            hill_patch(mut h, mut plants, inner[start + j], inner[start + j + 1], if j < half { a } else { b })
+        }
+        hill_patch(mut h, mut plants, a, b, inner[start + half])
+    }
+}
+
+/// Two stationary cuts share a trunk. The integer part of U selects a
+/// silhouette layer and the fraction addresses its mip chain.
+priv fn horizon_crown(mut h: Horizon, r: Region, root: flight.V, seed: u32) {
+    let birch = hill_hash(seed + 6) > 0.72
+    let height = (6.2 + hill_hash(seed + 3) * 9.1) * if r.place == .Appelbacken { 1.09 } else { 0.83 }
+    let radius = height * (0.25 + 0.12 * hill_hash(seed + 4) + if birch { 0.21 } else { 0.0 })
+    let blend = if birch { hill_hash(seed + 5) } else { 0.0 }
+    let green = mix_vector(flight.v(0.028, 0.059, 0.035), flight.v(0.13, 0.145, 0.044), blend)
+    let tint = green.scale(0.73 + hill_hash(seed + 7) * 0.63)
+    let slant = flight.v(-0.064 + 0.13 * hill_hash(seed + 8), 0.072 - 0.145 * hill_hash(seed + 9), 1.0)
+    let sky = hill_ambient(r, flight.Z)
+    let base = root.sub(flight.Z)
+    let tip = root.add(slant.scale(height))
+    let (sin, cos) = (hill_hash(seed + 11) * std.f32.TAU).sin_cos()
+    let pattern: f32 = if birch { 10.0 } else { 9.0 }
+    let left = pattern + 0.001
+    let right = pattern + 0.999
+    let trunk = horizon_vertex(mut h, base, tint.mul(sky).scale(0.32), pattern + 0.5, 0.0)
+    let shade = tint.mul(sky).scale(0.31)
+    for axis in [flat(cos, sin), flat(-sin, cos)] {
+        let offset = axis.scale(radius)
+        let sun = axis.dot(r.sky.direction)
+        let west = tint.mul(sky.scale(0.94).add(r.sky.direct.scale(0.52 - 0.39 * sun)))
+        let east = tint.mul(sky.scale(0.94).add(r.sky.direct.scale(0.52 + 0.39 * sun)))
+        let a = horizon_vertex(mut h, base.sub(offset), shade, left, 0.0)
+        let b = horizon_vertex(mut h, tip.sub(offset), west, left, 1.0)
+        let c = horizon_vertex(mut h, tip.add(offset), east, right, 1.0)
+        let d = horizon_vertex(mut h, base.add(offset), shade, right, 0.0)
+        for id in [trunk, a, b, trunk, b, c, trunk, c, d] { h.indices.push_u32_le(id) }
+    }
+}
+
+priv fn regional_horizon(r: Region) -> Horizon {
+    let farm = r.place == .Appelbacken
+    let h = Horizon { vertices: Vec.with_capacity(32 * 12800), indices: Vec.with_capacity(4 * 74000) }
+    let plants: Vec<Stand> = []
+    let ring = hill_ring(mut h, r, 0.0, if farm { 512 } else { 128 }, 0)
+    for i in 0..OUTER_RINGS.len() {
+        let edge = OUTER_RINGS[i]
+        let width: u64 = if edge >= 734.0 || (farm && edge >= 58.0) { 64 } else { 128 }
+        let next = hill_ring(mut h, r, edge, width, 2000 + i.to_u32() * 8329)
+        hill_band(mut h, mut plants, ring, next)
+        ring = move next
+    }
+    h.coarse = h.indices.len() / 4
+    h.indices.reserve(plants.len() * 4 * 18)
+    h.vertices.reserve(plants.len() * 32 * 9)
+    for stand in plants { horizon_crown(mut h, r, stand.root, stand.seed) }
+    move h
+}
+
+priv const DOME: [[f32; 4]; 4] = [
+    [0.2975, 0.0, 0.0, 0.2325], [0.4095, 0.0, 0.0, 0.2705],
+    [0.5800, 0.0, 0.0, 0.3200], [0.0; 4],
+]
+
+pub fn Place.horizon(p: Place, sky: Daylight, diffuse: [[f32; 4]; 4] = DOME) -> Horizon {
+    if p == .Koket { return Horizon {} }
+    let r = horizon_region(p, sky, diffuse)
+    if p == .Blueprint { training_horizon(r) } else { regional_horizon(r) }
+}

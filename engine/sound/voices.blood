@@ -1,0 +1,167 @@
+namespace sound
+
+priv fn oscillator(mut phase: f32, hz: f32, dt: f32) -> f32 needs { workers.AudioMath } {
+    phase += std.f32.TAU * hz * dt
+    if phase >= std.f32.TAU { phase -= std.f32.TAU }
+    workers.AudioMath.sine(phase)
+}
+
+@derive(Copy)
+priv struct Voice {
+    priv kind: Ambient = .Transformer
+    priv level: Stereo = Stereo {}, priv target: Stereo = Stereo {}
+    priv phase: f32 = 0.0, priv age: f32 = 0.0, priv variation: f32 = 0.31
+    priv low: f32 = 0.0, priv high: f32 = 0.0, priv band: f32 = 0.0, priv muffled: f32 = 0.0
+    priv mask: f32 = 0.0, priv obstruction: f32 = 0.0, priv pole: f32 = 0.0
+    priv seed: u32 = 0
+}
+
+priv fn Voice.new(kind: Ambient) -> Voice {
+    let age: f32 = match kind { .Rigging => -0.75, .Gull => -1.32, .Thrush => -0.46, _ => 0.0 }
+    let seed: u32 = 0x9e3779b9
+    Voice { kind, age, seed: seed.wrapping_mul(1 + kind.id().to_u32()) }
+}
+
+priv fn Voice.random(mut v: Voice) -> f32 {
+    v.seed = v.seed.wrapping_mul(1664525).wrapping_add(1013904223)
+    std.f32.from_bits(0x3f800000 | (v.seed >> 9)) - 1.0
+}
+
+priv fn Voice.set(mut v: Voice, field: Field, dt: f32) needs { workers.AudioMath } {
+    let gain: f32 = match v.kind {
+        .Transformer => 0.033, .Fridge => 0.016, .Rigging => 0.038, .Gull => 0.023, .Thrush => 0.026,
+        .Lap => 0.16, .Shore => 0.21, .Stream => 0.112, .Splash => 0.195,
+    }
+    v.target = field.level(v.kind).scale(gain)
+    v.obstruction = field.masks[v.kind.id()]
+    v.pole = 1.0 - workers.AudioMath.decay(-dt * std.f32.TAU * 824.0)
+}
+
+priv fn Voice.next_call(mut v: Voice, gap: f32, variation: f32) {
+    v.variation = v.random()
+    v.age = -(gap + v.random() * variation)
+    v.phase = 0.0
+}
+
+priv fn halyard(time: f32, pitch: f32) -> f32 needs { workers.AudioMath } {
+    if time < 0.0 { return 0.0 }
+    let a = std.f32.TAU * pitch * time
+    let env = (time * 550.0).min(1.0) * workers.AudioMath.decay(-8.4 * time)
+    env * (0.49 * workers.AudioMath.sine(893.0 * a) + 0.26 * workers.AudioMath.sine(1463.0 * a) + 0.18 * workers.AudioMath.sine(2543.0 * a))
+}
+
+priv fn Voice.call(mut s: Voice, dt: f32) -> f32 needs { workers.AudioMath } {
+    let t = s.age
+    if t < 0.0 { return 0.0 }
+    let v = s.variation
+    let (hz, env): (f32, f32) = match s.kind {
+        .Rigging => {
+            if t >= 1.15 { s.next_call(4.0, 8.0); return 0.0 }
+            let pitch = 1.0 + v * 0.07
+            return halyard(t, pitch) + 0.4 * halyard(t - 0.123 - v * 0.098, pitch)
+        },
+        .Gull => {
+            if t >= 1.47 { s.next_call(9.0, 12.0); return 0.0 }
+            let (u, level): (f32, f32) = if t < 0.93 { (t / 0.93, 1.0) } else { ((t - 1.11) / 0.36, 0.59) }
+            if u < 0.0 { return 0.0 }
+            let arch = workers.AudioMath.sine(std.f32.PI * u)
+            let pitch = 744.0 + 419.0 * arch - 194.0 * u + 85.0 * v + 22.0 * workers.AudioMath.sine(36.0 * u)
+            (pitch, level * arch * (0.91 + 0.09 * workers.AudioMath.sine(64.0 * t)))
+        },
+        .Thrush => {
+            if t >= 0.99 { s.next_call(4.5, 8.0); return 0.0 }
+            let syllable = t / 0.26
+            let u = (syllable - syllable.floor()) / 0.76
+            if u > 1.0 { return 0.0 }
+            let pitch = 2280.0 + 710.0 * v + 525.0 * workers.AudioMath.sine(syllable.floor() * 1.91)
+                + 712.0 * u + 356.0 * workers.AudioMath.sine(5.4 * u)
+            let shape = workers.AudioMath.sine(std.f32.PI * u)
+            (pitch, shape * shape)
+        },
+        _ => return 0.0,
+    }
+    let note = oscillator(mut s.phase, hz, dt)
+    let overtone = note * (3.0 - 4.0 * note * note)
+    env * (0.8 * note + 0.2 * overtone)
+}
+
+priv fn Voice.noise(mut v: Voice, dt: f32, lo: f32, hi: f32) -> f32 {
+    let n = v.random() * 2.0 - 1.0
+    let upper = dt * std.f32.TAU * hi
+    let rolloff = upper / (1.0 + upper)
+    v.high += (n - v.high) * rolloff
+    v.low += (v.high - v.low) * (dt * std.f32.TAU * lo).min(1.0)
+    v.band += (v.high - v.low - v.band) * rolloff
+    1.42 * v.band
+}
+
+priv fn Voice.water(mut v: Voice, dt: f32) -> f32 needs { workers.AudioMath } {
+    let (lo, hi): (f32, f32) = match v.kind {
+        .Lap => (86.0, 670.0), .Shore => (128.0, 1980.0),
+        .Stream => (271.0, 3360.0), .Splash => (62.0, 6120.0), _ => return 0.0,
+    }
+    let foam = v.noise(dt, lo, hi)
+    if v.kind == .Shore || v.kind == .Splash { return foam }
+
+    // Rising bubbles over the noise of the current, with a longer gap at a hull.
+    if v.age > 0.042 { v.next_call(0.005, if v.kind == .Lap { 0.227 } else { 0.067 }) }
+    if v.age < 0.0 { return foam }
+    let u = v.age / 0.042
+    let base: f32 = if v.kind == .Lap { 285.0 } else { 715.0 }
+    let tone = oscillator(mut v.phase, base * (0.63 + 1.23 * v.variation + 0.45 * u), dt)
+    foam + 0.18 * tone * (u * 11.0).min(1.0) * ((1.0 - u) * (1.0 - u))
+}
+
+priv fn Voice.sample(mut v: Voice, dt: f32, ramp: f32) -> Stereo needs { workers.AudioMath } {
+    if v.target == mono(0.0) && v.level == mono(0.0) { return Stereo {} }
+    v.level = v.level.mix(v.target, ramp)
+    if v.target == mono(0.0) && v.level.peak() < 0.000001 {
+        v.level = Stereo {}
+        return Stereo {}
+    }
+    v.age += dt
+    let signal = match v.kind {
+        .Transformer => {
+            let a = oscillator(mut v.phase, 100.0, dt)
+            0.58 * a + 0.25 * workers.AudioMath.sine(2.0 * v.phase) + 0.17 * a * (3.0 - 4.0 * a * a)
+        },
+        .Fridge => {
+            let fan = v.noise(dt, 75.0, 760.0)
+            let a = oscillator(mut v.phase, 48.8 + fan, dt)
+            0.27 * a + 0.32 * workers.AudioMath.sine(2.0 * v.phase) + 0.11 * a * (3.0 - 4.0 * a * a) + fan
+        },
+        .Rigging | .Gull | .Thrush => v.call(dt),
+        _ => v.water(dt),
+    }
+    v.muffled += (signal - v.muffled) * v.pole
+    v.mask += (v.obstruction - v.mask) * ramp
+    v.level.scale(signal + v.mask * (v.muffled - signal))
+}
+
+pub struct Voices { priv sounds: [Voice; 9] = [Voice {}; 9], priv ramp: f32 = 0.0 }
+
+pub fn Voices.new() -> Voices {
+    let v = Voices {}
+    for kind in SOURCES { v.sounds[kind.id()] = Voice.new(kind) }
+    v
+}
+
+pub fn Voices.set(mut v: Voices, field: Field, dt: f32) needs { workers.AudioMath } {
+    v.ramp = (dt / 0.023).min(1.0)
+    for i in 0..9 { v.sounds[i].set(field, dt) }
+}
+
+pub fn Voices.reset(mut v: Voices) {
+    for i in 0..9 {
+        let s = v.sounds[i]
+        v.sounds[i] = Voice { kind: s.kind, seed: s.seed, age: s.age, variation: s.variation, phase: s.phase }
+    }
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+pub fn Voices.sample(mut v: Voices, dt: f32) -> Stereo needs { workers.AudioMath } {
+    let wet = Stereo {}
+    for i in 0..9 { wet = wet.add(v.sounds[i].sample(dt, v.ramp)) }
+    let ratio = wet.peak() / 0.079
+    wet.scale(1.0 / (1.0 + ratio * ratio).sqrt())
+}

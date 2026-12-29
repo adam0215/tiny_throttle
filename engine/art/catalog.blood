@@ -1,0 +1,83 @@
+namespace art
+
+pub fn has_horizon(name: str) -> bool {
+    name == "bale" || name == "knap" || name == "tina" || name == "krans"
+}
+
+pub fn build(name: str, horizon: bool = false) -> Kit needs { std.sys.Fs, Angles } fails { workers.Invalid } {
+    if horizon && !has_horizon(name) { fail invalid("$name uses an automatic horizon") }
+    let k = Kit {}
+    match name {
+        "bale" => bale(mut k, horizon)?
+        "cykel" => cycle(mut k)?
+        "tvatt" => linen(mut k)?
+        "knap" | "tina" | "krans" => art.coast.fitting(mut k, name, horizon)?
+        "hoist" => art.hoist.build(mut k)
+        "sling" => art.sling.build(mut k)
+        "portal" => art.portal.build(mut k)
+        "container" => art.container.build(mut k)?
+        "bogie" => art.bogie.build(mut k)
+        "cabin" => art.cabin.build(mut k)
+        "enginehouse" => art.enginehouse.build(mut k)
+        "stanchion" => art.stanchion.build(mut k)
+        "reel" => art.reel.build(mut k)?
+        "plates" => art.plates.build(mut k)
+        "fanlight" => art.fanlight.build(mut k)
+        "girder" => art.girder.build(mut k)
+        "winch" => art.winch.build(mut k)
+        "welder" => art.welder.build(mut k)
+        "forklift" => art.forklift.build(mut k)?
+        "timing" => art.timing.build(mut k)
+        "rib" => art.rib.build(mut k)
+        "sash" | "veranda" | "verge" => art.carpentry.build(mut k, name)
+        "cupola" | "haylift" => art.barn.build(mut k, name)
+        "port" | "vindskiva" => art.shed.build(mut k, name)?
+        "bryggare" | "vattenkokare" | "gryta" | "redskap" | "kvarnar" | "brador" | "basilika" => art.kitchenware.build(mut k, name)?
+        "fika" | "servering" | "dressing" | "handduk" | "kopp" | "ljusstakar" | "diskmedel" => art.kitchenware.build(mut k, name)?
+        "syren" | "pelargon" | "applen" | "citroner" => art.blomster.build(mut k, name)
+        "pinnstol" | "pall" | "pendel" | "spiskapa" | "skalkopp" | "blandare" => art.koket.build(mut k, name)
+        "lopare" | "gardin" | "blomstervas" | "ugn" | "krus" | "herbarium" => art.koket.build(mut k, name)
+        "kokbok" => art.kokbok.build(mut k)?
+        "parasol" | "bord" => art.parasol.build(mut k, name == "parasol")
+        "bank" | "lykta" => art.promenade.build(mut k, name)
+        "fyr" | "kummel" => art.seamarks.build(mut k, name)
+        "bastu" | "badhus" | "hopptorn" => art.baths.build(mut k, name)
+        "kiosk" | "slip" => art.pier.build(mut k, name)?
+        "handel" => art.handel.build(mut k)?
+        "tractor" => art.tractor.build(mut k)?
+        "estate" => art.estate.build(mut k)
+        "chapel" => art.chapel.build(mut k)
+        "pavilion" => art.pavilion.build(mut k)
+        "launch" => art.launch.build(mut k)
+        "workboat" => art.workboat.build(mut k)
+        "snipa" | "seglare" | "fiskare" => art.fishing.build(mut k, name)?
+        _ => fail invalid("No model named $name")
+    }
+    move k
+}
+
+pub fn generate(name: str, horizon: bool = false) -> Vec<u8> needs { std.sys.Fs, Angles } fails { workers.Invalid } {
+    build(name, horizon)?.glb("Tiny Throttle / $name")?
+}
+
+/// Normalised model bounds lose the footing offset. Report it with every
+/// GLB so a prop can be placed back on its original surveyed datum.
+pub fn Kit.summary(k: Kit) -> str {
+    let lo = [std.f64.INFINITY; 3]
+    let hi = [std.f64.NEG_INFINITY; 3]
+    let count: u64 = 0
+    for part in k.sections.values_view() {
+        count += part.indices.len() / 3
+        for v in part.vertices {
+            let at = [v.point[0], -v.point[2], v.point[1]]
+            for j in 0..3 {
+                lo[j] = lo[j].min(at[j])
+                hi[j] = hi[j].max(at[j])
+            }
+        }
+    }
+    let c = mul(add(lo, hi), 0.5)
+    let base = [c[0], c[1], lo[2]]
+    for i in 0..3 { base[i] = (base[i] * 1000000.0).round_ties_even() / 1000000.0 }
+    "$count source triangles · base offset [${base[0]}, ${base[1]}, ${base[2]}] m"
+}

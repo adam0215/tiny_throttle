@@ -1,0 +1,301 @@
+namespace tiny_throttle
+
+/// Explicit GPU waits and readbacks are confined to offline runs.
+pub fn complete(cmd: metal.Id) needs { metal.Metal } fails { metal.Error } {
+    metal.Metal.commit(cmd)
+    metal.Metal.wait(cmd)
+    metal.check(cmd)?
+}
+
+pub fn pixels(texture: metal.Id, width: u64, height: u64) -> Vec<u8> needs { metal.Metal } {
+    let bytes = Vec.filled<u8>(width * height * 4, 0)
+    let area = metal.Region { width, height }
+    metal.Metal.read(texture, mut bytes, width * 4, area, 0)
+    move bytes
+}
+
+priv const CHECK: str = r#"
+#include <metal_stdlib>
+using namespace metal;
+vertex float4 cover(uint i [[vertex_id]]) {
+    return float4(float(i & 1u)*4-1, float(i & 2u)*2-1, 0.5, 1.0);
+}
+fragment float4 ink(float4 p [[position]]) { return float4(p.xy/16.0, 0.75, 1.0); }
+"#
+
+priv fn proof(ctx: metal.Context, mut r: metal.Resources) needs { metal.Compiler, metal.Metal, std.sys.Stdio } fails { metal.Error } {
+    let library = r.compile(ctx, CHECK)?
+    let ms = r.texture(ctx, metal.Texture { width: 16, height: 16, storage: 3, usage: 4, samples: 4 })?
+    let single = r.texture(ctx, metal.Texture { width: 16, height: 16, usage: 5 })?
+    let target = metal.Target { format: metal.RGBA8, samples: 4 }
+    let pipeline = r.pipeline(ctx, library, "cover", "ink", target)?
+    let cmd = metal.Metal.command(ctx.queue)
+    let pass = metal.Pass { color: .Some(ms), resolve: .Some(single) }
+    let e = pass.begin(cmd)
+    metal.Metal.set_pipeline(e.id, pipeline)
+    metal.Metal.draw(e.id, 3, 0, 3)
+    e.end()
+    complete(cmd)?
+    let rgba = pixels(single, 16, 16)
+    std.sys.Stdio.eprintln("readback ${rgba[0]}, ${rgba[1]}, ${rgba[2]}, ${rgba[3]} → ${rgba[1020]}, ${rgba[1021]}")
+    if rgba[2] != 191 || rgba[3] != 255 || rgba[1020] < 245 { fail metal.Error { message: "Bad color resolve" } }
+}
+
+pub struct Take {
+    pub renderer: Renderer
+    pub scene: Scene
+    pub hud: Hud
+    pub canvas: render.Canvas
+    pub target: metal.Id
+}
+
+pub fn Take.new(mut r: metal.Resources, ctx: metal.Context, place: world.Place, w: u64, h: u64) -> Take
+    needs { metal.Compiler, metal.Metal, overlay.Quartz, std.sys.Fs, std.sys.Env, std.tasks.Tasks } fails { metal.Error, workers.Invalid } {
+    Take.fixed(mut r, ctx, place, w, h, options(place)?)?
+}
+
+/// Fixed lighting for editor batches and the stick test, independent of gallery overrides.
+pub fn Take.fixed(mut r: metal.Resources, ctx: metal.Context, place: world.Place, w: u64, h: u64, settings: render.Options)
+    -> Take needs { metal.Compiler, metal.Metal, overlay.Quartz, std.sys.Fs, std.tasks.Tasks } fails { metal.Error, workers.Invalid } {
+    Take.at(mut r, ctx, place.scene()?, w, h, settings)?
+}
+
+pub fn Take.at(mut r: metal.Resources, ctx: metal.Context, authoring: world.Scene, w: u64, h: u64, settings: render.Options)
+    -> Take needs { metal.Compiler, metal.Metal, overlay.Quartz, std.sys.Fs, std.tasks.Tasks } fails { metal.Error, workers.Invalid } {
+    let renderer = Renderer.compile(mut r, ctx, metal.DISPLAY_RGBA, .Some((authoring.place, settings)))?
+    Take.using(mut r, renderer, authoring, w, h, settings)?
+}
+
+pub fn Take.using(mut r: metal.Resources, renderer: Renderer, authoring: world.Scene,
+                   w: u64, h: u64, settings: render.Options)
+    -> Take needs { metal.Compiler, metal.Metal, overlay.Quartz, std.sys.Fs, std.tasks.Tasks } fails { metal.Error, workers.Invalid } {
+    let ctx = renderer.ctx
+    let hud = Hud.new(mut r, renderer, metal.DISPLAY_RGBA)?
+    let loaded = render.prepare_with(authoring, settings, false)?
+    let scene = Scene.upload(mut r, ctx, move loaded, settings)?
+    let canvas = render.canvas(mut r, ctx, w, h)?
+    let target = r.texture(ctx, metal.Texture { format: metal.DISPLAY_RGBA, width: w, height: h, usage: 5 })?
+    Take { renderer, hud: move hud, scene: move scene, canvas, target }
+}
+
+pub fn Take.draw(mut t: Take, mut s: Session, dt: f32, rec: Recorder) -> metal.Id needs { std.tasks.Tasks, metal.Metal, std.sys.Clock } fails { metal.Error } {
+    let ctx = t.renderer.ctx
+    let cmd = metal.Metal.command(ctx.queue)
+    let _ = rec.update(mut s)
+    let _ = t.scene.draw(t.renderer, mut cmd, t.canvas, t.target, mut s, dt, mut t.hud)?
+    rec.sample(s, t.canvas, t.scene.picture)
+    cmd
+}
+
+pub fn Take.capture(mut t: Take, mut s: Session, name: str, rec: Recorder)
+    needs { std.tasks.Tasks, metal.Metal, std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { metal.Error, workers.Invalid } {
+    let pool = metal.Metal.push()
+    defer metal.Metal.pop(pool)
+    let cmd = t.draw(mut s, DELTA, rec)?
+    complete(cmd)?
+    t.snapshot(name)?
+}
+
+pub fn Take.snapshot(t: Take, name: str)
+    needs { metal.Metal, std.sys.Fs, std.sys.Stdio } fails { workers.Invalid } {
+    let bytes = pixels(t.target, t.canvas.width, t.canvas.height)
+    let path = "target/$name.png"
+    workers.capture(path, bytes, t.canvas.width, t.canvas.height)?
+    std.sys.Stdio.eprintln(path)
+}
+
+/// A downstream reader may deliberately stop at its chosen frame.
+pub fn Take.send(t: Take) -> bool needs { metal.Metal, std.sys.Stdio } fails { workers.Invalid } {
+    let rgba = pixels(t.target, t.canvas.width, t.canvas.height)
+    write_video(rgba)?
+}
+
+priv fn write_video(rgba: [u8]) -> bool needs { std.sys.Stdio } fails { workers.Invalid } {
+    std.sys.Stdio.write_out_no_sigpipe(rgba) catch { e => {
+        if e.kind == .BrokenPipe { return false }
+        fail workers.Invalid { message: "Cannot write video frame: ${e.kind.message()}" }
+    } }
+    true
+}
+
+test "video can finish early on a closed pipe and still reports other failures" {
+    provide { std.sys.Stdio.BrokenPipe } { assert !write_video([1, 2, 3, 255])? }
+    provide { std.sys.Stdio.Full } { assert (try write_video([1, 2, 3, 255])) is .Err(_) }
+    provide { std.sys.Stdio.Capture } {
+        assert write_video([1, 2, 3, 255])?
+        assert std.sys.Stdio.Capture.stdout_bytes().len() == 4
+    }
+}
+
+pub fn wait_frame(cmd: metal.Id, mut timer: Timings, frame: u64) needs { metal.Metal, std.sys.Clock } fails { metal.Error } {
+    let sent = if timer.trace { metal.Metal.now() } else { 0.0 }
+    metal.Metal.commit(cmd)
+    let submit = if timer.trace { std.sys.Clock.now() } else { 0 }
+    metal.Metal.wait(cmd)
+    timer.finish(frame >= WARMUP, submit)
+    metal.check(cmd)?
+    if timer.trace && frame >= WARMUP {
+        let observed = metal.Metal.now()
+        timer.gpu(sent, metal.Metal.gpu_start(cmd), metal.Metal.gpu_end(cmd), observed)
+    }
+}
+
+pub fn Take.replay(mut t: Take, mut s: Session, frame: u64) needs { mac.Angles } fails { workers.Invalid } {
+    replay_at(t.scene.map.site, mut t.scene.lists, mut s, frame)?
+}
+
+priv fn replay_at(site: world.Site, mut lists: render.Lists, mut s: Session, frame: u64)
+    needs { mac.Angles } fails { workers.Invalid } {
+    site.with_course() { course => rehearsal_in(mut s, frame, course, mut lists)? }?
+}
+
+priv fn Take.capture_menu(mut t: Take, mut s: Session, rec: Recorder)
+    needs { std.tasks.Tasks, metal.Metal, std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { metal.Error, workers.Invalid } {
+    let shots: [(Page, str); 4] = [
+        (.Home, "blueprint"), (.Developer, "developer"), (.Rates, "rates"), (.Weather, "time-of-day"),
+    ]
+    let home = s.menu
+    for (page, path) in shots {
+        s.menu = .Some(Menu { page, recording: s.recording })
+        t.capture(mut s, path, rec)?
+    }
+    s.menu = home
+}
+
+priv fn Take.capture_fall(mut t: Take, settings: Settings, rec: Recorder)
+    needs { std.tasks.Tasks, metal.Metal, std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { metal.Error, workers.Invalid } {
+    let position = settings.place.launch(settings.start)
+    position.z = if settings.place == .Koket { 2.9 } else { position.z + 5.88 }
+    let crash = Session.new(Settings { spawn: .Some(Spawn { position }), ..settings })
+    let _ = t.scene.advance(mut crash, STEP, Buttons { pressed: A }, .None)
+    for _ in 0..100 { let _ = t.scene.advance(mut crash, STEP, Buttons {}, .None) }
+    if !crash.quad.crashed { fail workers.Invalid { message: "Expected impact during capture" } }
+    t.capture(mut crash, "crash", rec)?
+}
+
+priv fn Take.photos(mut t: Take, settings: Settings, rec: Recorder)
+    needs { std.tasks.Tasks, mac.Angles, metal.Metal, std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { metal.Error, workers.Invalid } {
+    let s = Session.new(settings)
+    t.capture_menu(mut s, rec)?
+    let index = drone_index(s.settings.drone)
+    for i in 0..(CHASE + 1) {
+        if i == 3 { s.settings.profiles[index].camera.tilt = 0.0 }
+        if i == 4 { s.settings.profiles[index].camera.tilt = settings.profile().camera.tilt }
+        t.replay(mut s, i)?
+        if i == 2 { t.capture(mut s, "launch", rec)? }
+        if i == 3 { t.capture(mut s, "zero", rec)? }
+        if i == FPV { t.capture(mut s, "fpv", rec)? }
+        if i == CHASE { t.capture(mut s, "chase", rec)? }
+    }
+    let detached = Recorder.new()
+    defer Recorder.close(move detached)
+    t.capture_fall(lap_settings(settings.place), detached)?
+}
+
+pub fn Timings.publish(timer: Timings, p: world.Place) needs { std.sys.Fs, std.sys.Stdio } fails { workers.Invalid } {
+    timer.save("target/frames")?
+    timer.save("target/${p.slug()}-frames")?
+    std.sys.Stdio.eprintln("${timer.frames.len()} completed frames at 2560×1440 · serial GPU completion · scripts/lab budget target/frames.json")
+}
+
+priv fn Take.lap(mut t: Take, settings: Settings, benchmark: bool, rec: Recorder)
+    needs { std.tasks.Tasks, mac.Angles, metal.Metal, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Env } fails { metal.Error, workers.Invalid } {
+    let runs = if benchmark { laps()? } else { 1 }
+    let timer = Timings.new(SAMPLES * runs)
+    for _ in 0..runs {
+        let s = Session.new(settings)
+        for i in 0..(WARMUP + SAMPLES) {
+            let pool = metal.Metal.push()
+            defer metal.Metal.pop(pool)
+            if benchmark { timer.release(i) }
+            t.replay(mut s, i)?
+            let cmd = t.draw(mut s, DELTA, rec)?
+            if benchmark {
+                wait_frame(cmd, mut timer, i)?
+            } else {
+                complete(cmd)?
+                if !t.send()? { return }
+            }
+        }
+    }
+    if benchmark { timer.publish(settings.place)? }
+}
+
+pub fn rehearse(ctx: metal.Context, mut r: metal.Resources, args: [str])
+    needs { metal.Compiler, mac.Angles, mac.Audio, mac.Opus, std.tasks.Tasks, overlay.Quartz, metal.Metal, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock }
+    fails { metal.Error, workers.Invalid } {
+    let benchmark = args[0] == "--bench"
+    let mode = if args.len() > 1 { args[1].clone() } else { "" }
+    let video = !benchmark && mode != ""
+    let place = location()?
+    let (w, h): (u64, u64) = if video { (1920, 1080) } else if !benchmark && enabled("TT_PREVIEW") { (1280, 720) }
+                             else { (2560, 1440) }
+    let t = Take.new(mut r, ctx, place, w, h)?
+    let settings = lap_settings(place)
+    settings.hour = t.scene.options.time ?? world.AFTERNOON
+    if mode != "" && mode != "motion" { fail workers.Invalid { message: "Unknown capture $mode" } }
+    if video && args.len() > 2 {
+        let .Some(d) = flight.Drone.from_id(args[2]) else { fail workers.Invalid { message: "Unknown aircraft ${args[2]}" } }
+        settings.drone = d
+    }
+    let rec = Recorder.new()
+    defer Recorder.close(move rec)
+    scope {
+        let job = fork { rec.run("target/recordings-test") }
+        if enabled("TT_RECORD") { rec.toggle() }
+        let result: Result<(), workers.Invalid> = try {
+            if benchmark || video { t.lap(settings, benchmark, rec)? } else { t.photos(settings, rec)? }
+            .Ok(())
+        } catch {
+            metal.Error { message } => .Err(workers.Invalid { message: move message })
+            workers.Invalid { message } => .Err(workers.Invalid { message: move message })
+        }
+        rec.shutdown()
+        let _ = std.tasks.Task.join_ok(move job)
+        result?
+        if rec.status() == .Failed { fail workers.Invalid { message: "Failed to write the flight recording" } }
+    }
+}
+
+priv struct StreamQueue { commands: [Option<metal.Id>; 2] = [.None; 2] }
+
+priv fn StreamQueue.drain(mut q: StreamQueue) needs { metal.Metal } {
+    for slot in 0..2 {
+        if q.commands[slot].take() is .Some(cmd) {
+            metal.Metal.wait(cmd)
+            metal.Metal.release(cmd)
+        }
+    }
+}
+
+priv fn StreamQueue.retire(mut q: StreamQueue, i: u64, mut frames: [StreamFrame], epoch: u64)
+    needs { metal.Metal, std.sys.Clock } fails { metal.Error } {
+    let .Some(cmd) = q.commands[i % 2].take() else { fail metal.Error { message: "Missing submission" } }
+    defer metal.Metal.release(cmd)
+    metal.Metal.wait(cmd)
+    frames[i].observed = std.sys.Clock.now() - epoch
+    metal.check(cmd)?
+}
+
+priv fn stream_lap(mut t: Take, settings: Settings, mut camera: Option<NamedPass>, targets: [metal.Id; 2],
+                   timers: ProfileTimers, mut frames: [StreamFrame], epoch: u64, first: u64)
+    needs { std.tasks.Tasks, mac.Angles, metal.Metal, std.sys.Clock } fails { metal.Error, workers.Invalid } {
+    let queue = StreamQueue {}
+    defer queue.drain()
+    let s = Session.new(settings)
+    let instruments = camera.is_none()
+    for frame in 0..STREAM_LAP {
+        let pool = metal.Metal.push()
+        defer metal.Metal.pop(pool)
+        let i = first + frame
+        if frame >= 2 { queue.retire(i - 2, mut frames, epoch)? }
+        let release = std.sys.Clock.now()
+        let v = stream_camera(mut t, mut s, frame, mut camera)?
+        let (cmd, mask) = stream_draw(mut t, s, v, targets[i % 2], instruments, i, timers)?
+        queue.commands[i % 2] = .Some(metal.Metal.retain(cmd))
+        metal.Metal.commit(cmd)
+        frames[i] = StreamFrame { release: release - epoch, submitted: std.sys.Clock.now() - release, mask }
+    }
+    queue.retire(first + STREAM_LAP - 2, mut frames, epoch)?
+    queue.retire(first + STREAM_LAP - 1, mut frames, epoch)?
+}

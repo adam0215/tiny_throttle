@@ -1,0 +1,18 @@
+{
+  "name": "air-mode-full-roll",
+  "quad": {"rates_dps": [720, 720, 600]},
+  "position_m": [0, 0, 20],
+  "segments": [
+    {
+      "ticks": 250,
+      "throttle": 0,
+      "axes": [1, 0, 0],
+      "expect": {"body_rates_dps": [720, 0, 0], "tolerance": 12}
+    },
+    {
+      "ticks": 150,
+      "throttle": 0,
+      "expect": {"up": [0, 0, 1], "tolerance": 0.12, "crashed": false}
+    }
+  ]
+}

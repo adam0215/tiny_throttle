@@ -1,0 +1,58 @@
+namespace workers
+
+test "FMP reader keeps both tractor meshes in the same bounds" {
+    provide { std.sys.Host } {
+        let p = Pack.decode(asset("art/tractor.fmp")?)?
+        let round = false
+        for proxy in p.proxies { round = round || proxy.round }
+        assert round
+        let near: u64 = 0
+        let far: u64 = 0
+        for part in p.parts {
+            near += part.near.triangles.len()
+            far += part.far.triangles.len()
+            for v in part.near.vertices {
+                for k in 0..3 {
+                    assert (v.point[k] - part.center[k]).abs() <= 0.5 * part.size[k]
+                }
+            }
+        }
+        assert near > 5000 && 2 * far < near
+        assert p.outline_error_m() < 0.2
+        let rays = directions()
+        let worst: f32 = 0.0
+        for d in rays {
+            assert (fmp_dot(d, d) - 1.0).abs() < 1.0e-6
+            for part in p.parts {
+                worst = worst.max((part.near.support(d) - part.far.support(d)).abs())
+            }
+        }
+        assert p.outline_error_m() == worst
+    }
+}
+
+test "FMP reader rejects bad extent, paint, lengths, indices and malformed distance levels" {
+    provide { std.sys.Host } {
+        let b = asset("art/tractor.fmp")?
+        let sizes: [u64; 5] = [0, 4, 19, 64, b.len() - 1]
+        for n in sizes { assert (try Pack.decode(b.view_of()[0..n])) is .Err(_) }
+        let bytes = b.clone()
+        let triangle = 48 + 28 * std.bytes.load_u32_le(b, 40).to_u64()
+        let words: [u64; 6] = [4, 16, 36, 44, 60, triangle]
+        for i in words {
+            std.bytes.store_u32_le_slice(mut bytes, i, 0xffffffff)
+            assert (try Pack.decode(bytes)) is .Err(_)
+            std.bytes.store_u32_le_slice(mut bytes, i, std.bytes.load_u32_le(b, i))
+        }
+        std.bytes.store_u32_le_slice(mut bytes, 36, 11.0f32.to_bits())
+        assert (try Pack.decode(bytes)) is .Err(_)
+        let pack = Pack.decode(b)?
+        let flags = Vec.filled<u8>(pack.parts.len(), 0)
+        let horizon = pack.distance_meshes(flags)?
+        assert horizon.len() == flags.len() && horizon[0].is_none()
+        flags[0] = 2
+        assert (try pack.distance_meshes(flags)) is .Err(_)
+        flags[0] = 1
+        assert (try pack.distance_meshes(flags)) is .Err(_)
+    }
+}

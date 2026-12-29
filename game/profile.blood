@@ -1,0 +1,152 @@
+namespace tiny_throttle
+
+// Sample the replay at 10 Hz regardless of the number of draw stages.
+// Rotate which stage draws first, so each sees a cold cache in turn.
+priv const PROFILE_STRIDE: u64 = 7
+
+priv fn profile_rows(frames: u64) -> u64 {
+    ((frames + PROFILE_STRIDE - 1) / PROFILE_STRIDE) * PROFILE_STAGES.len()
+}
+
+priv fn profile_slot(serial: u64) -> u64 {
+    let n = PROFILE_STAGES.len()
+    let group = serial / n
+    group * n + (serial + group) % n
+}
+
+priv fn elapsed_ms(start: u64, end: u64) -> f64 { (end - start).to_f64() / 1000000.0 }
+
+priv fn profile_ready(ctx: metal.Context, startup: u64)
+    needs { metal.Metal, std.sys.Clock, std.sys.Stdio } fails { metal.Error } {
+    let fence = std.sys.Clock.now()
+    complete(metal.Metal.command(ctx.queue))?
+    let done = std.sys.Clock.now()
+    let total = std.text.fmt_f64_fixed(elapsed_ms(startup, done), 2)
+    let wait = std.text.fmt_f64_fixed(elapsed_ms(fence, done), 2)
+    std.sys.Stdio.eprintln("Renderer startup to GPU ready $total ms · final wait $wait ms")
+}
+
+priv fn profile_draw(mut t: Take, session: Session, view: render.View, stage: ProfileStage,
+                     stamps: Option<metal.CounterRow>) -> (ProfileSample, render.Stats)
+    needs { std.tasks.Tasks, metal.Metal, std.sys.Clock } fails { metal.Error } {
+    let pool = metal.Metal.push()
+    defer metal.Metal.pop(pool)
+    t.scene.options.passes = stage.mask()
+    t.canvas.samples = stamps
+    t.hud.layer.samples = stamps
+    let start = std.sys.Clock.now()
+    let cmd = metal.Metal.command(t.renderer.ctx.queue)
+    let stats = t.scene.show(t.renderer, mut cmd, t.canvas, t.target, view, session.settings.hour)?
+    if stage == .Hud { t.hud.draw(cmd, t.target, t.canvas, session)? }
+    let encoded = std.sys.Clock.now()
+    let (submitted, done) = profile_completion(cmd)?
+    let shadow = view.aircraft && !view.showcase && t.scene.options.mode == 0
+    let sample = ProfileSample {
+        pairs: counter_pairs(stage, shadow, t.hud.layer.batch.count > 0)
+        wall: elapsed_ms(start, done), encode: elapsed_ms(start, encoded), submit: elapsed_ms(encoded, submitted)
+    }
+    (move sample, stats)
+}
+
+priv fn profile_lap(mut t: Take, timers: Option<ProfileTimers>, name: str, warmup: u64, frames: u64,
+                    mut camera: Option<NamedPass>)
+    needs { std.tasks.Tasks, mac.Angles, metal.Metal, std.sys.Clock, std.sys.Stdio } fails { workers.Invalid, metal.Error } {
+    let ctx = t.renderer.ctx
+    let settings = lap_settings(t.scene.map.place)
+    settings.hour = t.scene.options.time ?? world.AFTERNOON
+    let session = Session.new(settings)
+    let rows = profile_rows(frames)
+    let samples = Vec.from_fn(rows) { _ => ProfileSample {} }
+    let stages = PROFILE_STAGES.len()
+    let load = Vec.with_capacity<render.Stats>(rows / stages)
+    for frame in 0..(warmup + frames) {
+        let view = profile_camera(mut t, mut session, frame, mut camera)?
+        if frame < warmup {
+            let _ = profile_draw(mut t, session, view, .Hud, .None)?
+            continue
+        }
+        let offset = frame - warmup
+        if offset % PROFILE_STRIDE != 0 { continue }
+        let index = offset / PROFILE_STRIDE * stages
+        for serial in index..(index + stages) {
+            let slot = profile_slot(serial)
+            let stage = PROFILE_STAGES[slot % stages]
+            let stamps: Option<metal.CounterRow> = if timers is .Some(clock) { .Some(clock.row(serial)) } else { .None }
+            let (sample, stats) = profile_draw(mut t, session, view, stage, stamps)?
+            samples[slot] = move sample
+            if stage == .Hud { load.push(stats) }
+        }
+    }
+
+    let period: f64 = 0.0
+    if timers is .Some(clock) {
+        if clock.period(ctx) is .Some(ns) {
+            period = ns
+            for serial in 0..rows {
+                let slot = profile_slot(serial)
+                let ticks = read_profile_row(clock, serial, samples[slot].pairs)?
+                samples[slot].ticks = ticks
+            }
+        }
+    }
+    if name != "" { say("Scenery pass $name · HUD sampled from the standard flight")? }
+    say("${metal.device_name(ctx.device)} · ${t.canvas.width}×${t.canvas.height} · ${load.len()} paired poses")?
+    if period == 0.0 { say("No pass timestamp support. Showing serial wall time only.")? }
+    report_profile(samples, period, load)?
+}
+
+priv fn profile_camera(mut t: Take, mut s: Session, frame: u64, mut camera: Option<NamedPass>) -> render.View
+    needs { mac.Angles } fails { workers.Invalid } {
+    let .Some(pass) = camera.take() else {
+        t.replay(mut s, frame)?
+        return view_at(t.scene.map.site, mut t.scene.lists, mut s, TAKE_ASPECT, DELTA)
+    }
+    // The HUD follows the normal flight. Its rotor wash must not
+    // disturb the independent camera experiment.
+    t.scene.map.site.with_course { course => rehearsal_step(mut s, frame, course)? }?
+    let view = pass.view(mut t.scene, frame)?
+    camera = .Some(move pass)
+    view
+}
+
+pub fn profile(ctx: metal.Context, mut r: metal.Resources, args: [str])
+    needs { metal.Compiler, mac.Angles, std.tasks.Tasks, overlay.Quartz, metal.Metal, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock }
+    fails { metal.Error, workers.Invalid } {
+    let place = location()?
+    let settings = options(place)?
+    if !args.is_empty() && args[0] == "--profile-water" {
+        if args.len() != 2 { fail workers.Invalid { message: "Use --profile-water SHOT" } }
+        return profile_water(ctx, mut r, place, settings, args[1])?
+    }
+    if args.is_empty() || args.len() > 2 || args[0] != "--profile" {
+        fail workers.Invalid { message: "Use --profile [PASS]" }
+    }
+    let name = if args.len() == 2 { args[1].clone() } else { "" }
+    let pending: Option<NamedPass> = if name == "" { .None } else { .Some(NamedPass.new(name, place)?) }
+    let startup = std.sys.Clock.now()
+    let t = Take.fixed(mut r, ctx, place, TRACK_WIDTH, TRACK_HEIGHT, settings)?
+    let camera: Option<NamedPass> = match move pending {
+        .Some(pass) => { pass.setup(mut t.scene)?; .Some(move pass) }
+        .None => .None
+    }
+    profile_ready(ctx, startup)?
+    let timers = ProfileTimers.open(mut r, ctx, profile_rows(SAMPLES))?
+    profile_lap(mut t, timers, name, WARMUP, SAMPLES, mut camera)?
+}
+
+test "profile rotates every stage through every slot and keeps the final group whole" {
+    let n = PROFILE_STAGES.len()
+    assert n == 12 && profile_rows(SAMPLES) == 1032 && profile_rows(0) == 0
+    assert profile_rows(7) == n && profile_rows(8) == 2 * n
+    let seen = [[false; 12]; 12]
+    for i in 0..(n * n) {
+        let slot = profile_slot(i)
+        let stage = slot % n
+        assert slot / n == i / n && stage_offset(PROFILE_STAGES[stage]) == stage
+        assert !seen[i % n][stage]
+        seen[i % n][stage] = true
+    }
+    let count: u64 = 0
+    for i in 0..SAMPLES { if i % PROFILE_STRIDE == 0 { count += n } }
+    assert count == profile_rows(SAMPLES) && profile_slot(count - 1) < count
+}

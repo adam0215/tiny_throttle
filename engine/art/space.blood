@@ -1,0 +1,73 @@
+namespace art
+
+/// Author at double precision in right-handed metres, Z up. A model only
+/// crosses into the game's single precision at the GLB export boundary.
+pub const ZERO: [f64; 3] = [0.0; 3]
+pub const X: [f64; 3] = [1.0, 0.0, 0.0]
+pub const Y: [f64; 3] = [0.0, 1.0, 0.0]
+pub const Z: [f64; 3] = [0.0, 0.0, 1.0]
+pub const AXES: [[f64; 3]; 3] = [X, Y, Z]
+pub const SIDES: [f64; 2] = [-1.0, 1.0]
+pub const PI: f64 = std.f64.PI
+pub const TAU: f64 = 2.0 * PI
+
+// Compensated addition preserves a fine inset on a large centre coordinate.
+// It matters at mitres and when averaging coincident face normals.
+@derive(Copy)
+priv struct Sum { total: f64 = 0.0, residual: f64 = 0.0 }
+
+pub fn Sum.include(mut s: Sum, x: f64) {
+    let v = s.total + x
+    if s.total.abs() >= x.abs() { s.residual += (s.total - v) + x }
+    else { s.residual += (x - v) + s.total }
+    s.total = v
+}
+
+pub fn Sum.get(s: Sum) -> f64 { s.total + s.residual }
+
+priv fn sum(a: f64, b: f64, c: f64, d: f64 = 0.0) -> f64 {
+    let s = Sum { total: a }
+    s.include(b)
+    s.include(c)
+    s.include(d)
+    s.get()
+}
+
+pub fn add(a: [f64; 3], b: [f64; 3], c: [f64; 3] = ZERO, d: [f64; 3] = ZERO) -> [f64; 3] {
+    [sum(a[0], b[0], c[0], d[0]), sum(a[1], b[1], c[1], d[1]), sum(a[2], b[2], c[2], d[2])]
+}
+
+pub fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+pub fn mul(a: [f64; 3], k: f64) -> [f64; 3] { [a[0]*k, a[1]*k, a[2]*k] }
+
+pub fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [a[1]*b[2] - a[2]*b[1], a[2]*b[0] - a[0]*b[2], a[0]*b[1] - a[1]*b[0]]
+}
+
+pub fn dot(a: [f64; 3], b: [f64; 3]) -> f64 { sum(a[0]*b[0], a[1]*b[1], a[2]*b[2]) }
+pub fn length(a: [f64; 3]) -> f64 { dot(a, a).sqrt() }
+pub fn unit(a: [f64; 3]) -> [f64; 3] { mul(a, 1.0 / length(a)) }
+
+pub fn frame(direction: [f64; 3]) -> [[f64; 3]; 3] {
+    let w = unit(direction)
+    let u = unit(cross(if w[1].abs() < 0.9 { Y } else { Z }, w))
+    [u, cross(w, u), w]
+}
+
+pub fn oriented(axes: [[f64; 3]; 3], p: [f64; 3]) -> [f64; 3] {
+    add(mul(axes[0], p[0]), mul(axes[1], p[1]), mul(axes[2], p[2]))
+}
+
+priv fn gltf(p: [f64; 3]) -> [f64; 3] { [p[0], p[2], -1.0 * p[1]] }
+
+test "authoring frame is right-handed and radial near each pole" {
+    for axis in AXES {
+        let f = frame(axis)
+        assert f[2] == axis && dot(cross(f[0], f[1]), axis) == 1.0
+    }
+    assert frame(Z) == AXES
+    assert add([1.0e21, 0.0, 1.0], X, [-1.0e21, 0.0, 0.0]) == [1.0, 0.0, 1.0]
+}

@@ -1,0 +1,100 @@
+namespace review
+
+priv fn triplets(rows: [[str; 3]]) -> str {
+    let list: Vec<Vec<str>> = []
+    for row in rows { list.push([row[0].clone(), row[1].clone(), row[2].clone()]) }
+    std.json.encode(list)
+}
+
+priv fn daylight(out: str) needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { workers.Invalid } {
+    let root = "$out/dagljus"
+    folder(root)?
+    let shots: Vec<str> = []
+    for view in VIEWS { shots.push(view[0].clone()) }
+    let names = std.text.join(shots, ",")
+    for hour in HOURS {
+        say("Soltid ${hour[1]}")?
+        let take = "$root/${hour[0]}"
+        folder(take)?
+        // Keep the game at its asset root and isolate each hour's output.
+        let cmd = game(["--gallery", names.clone()], [
+            ("TT_WORLD", "skaret"), ("TT_HOUR", hour[0].clone()), ("TT_GALLERY_DIR", take.clone())
+        ])?
+        logged(move cmd, "$take/gallery.log")?
+        for key in shots {
+            std.sys.Fs.rename("$take/skaret-$key.png", "$take/$key.png") catch { _ => fail error("Missing $key in $take") }
+        }
+    }
+    for key in shots {
+        let _ = execute(command("ffmpeg", [
+            "-v", "error", "-n", "-i", "$root/15.5/$key.png", "-vf", "scale=480:270", "-q:v", "2", "$root/$key.jpg"
+        ]))?
+    }
+    let view = read("engine/review/daylight.html")?
+    write("$out/ljus.html", view.replace("/*VIEWS*/", triplets(VIEWS)).replace("/*HOURS*/", triplets(HOURS)))?
+}
+
+// Chapter arrays retain the player's original positional format. Encode
+// every text field separately, including the titles of the playback stops.
+priv fn chapter_data(takes: [Chapter]) -> str {
+    let chapters: Vec<str> = []
+    for t in takes {
+        let stops: Vec<str> = []
+        for (at, title) in t.stops { stops.push("[${std.json.encode(at)},${std.json.encode(title)}]") }
+        let shots = std.text.join(stops, ",")
+        let name = "${std.json.encode(t.route)},${std.json.encode(t.title)},${std.json.encode(t.caption)}"
+        chapters.push("[$name,${std.json.encode(t.poster)},${std.json.encode(t.description)},[$shots]]")
+    }
+    let body = std.text.join(chapters, ",")
+    "[$body]"
+}
+
+priv fn html(text: str) -> str {
+    text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;").replace("'", "&#x27;")
+}
+
+priv fn page(out: str, chip: str, takes: [Chapter], names: Map<str, str>, results: Vec<Series>, before: Map<str, u64>)
+    needs { std.sys.Fs, std.sys.Stdio } fails { workers.Invalid } {
+    let text = read("engine/review/fluids.html")?
+    let light = if exists("$out/ljus.html")? { r#"<a class="link" href="ljus.html">Ljus</a>"# } else { "" }
+    text = text.replace("<!--LIGHT-->", light)
+    text = text.replace("/*CHAPTERS*/", chapter_data(takes).replace("<", "\\u003c"))
+    text = text.replace("/*NAMES*/", std.json.encode(names).replace("<", "\\u003c"))
+    text = text.replace("/*BEFORE*/", std.json.encode(before))
+    text = text.replace("/*RUNS*/", std.json.encode(results).replace("<", "\\u003c"))
+    text = text.replace("/*CHIP*/", html(chip))
+    write("$out/index.html", text)?
+    say("$out/index.html")?
+}
+
+priv fn review_fluids(f: Film)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { workers.Invalid } {
+    let out = "$OUT/${f.name}"
+    if exists(out)? { fail error("Choose a fresh name to keep the previous films") }
+    let current = context(f.build)?
+    let tests: Vec<Series> = []
+    for name in f.measurements { tests.push(series(name, current)?) }
+    let takes = chapters()
+    let names = labels(takes)
+    let before = Map.new<str, u64>()
+    let source = ""
+    if f.before is .Some(path) {
+        source = resolve(path)?
+        before = probe(source, [], names)?
+    }
+    prepare(out, current)?
+    if before.len() > 0 { copy(source, "$out/Tidigare.mp4")? }
+    let routes: Vec<str> = []
+    for take in takes { routes.push(take.route.clone()) }
+    film(out, "Skaret.mp4", "Skäret · Vatten och rök", routes, names)?
+    film(out, "Utan-dronare.mp4", "Skäret · Rök utan drönare", ["still"], names)?
+    for i in 0..takes.len() {
+        let at = (i * SECONDS).to_f64() + takes[i].poster
+        let _ = execute(command("ffmpeg", [
+            "-v", "error", "-n", "-ss", fixed(at, 3, 0), "-i", "$out/Skaret.mp4",
+            "-frames:v", "1", "-q:v", "2", "$out/${takes[i].route}.jpg"
+        ]))?
+    }
+    if f.light { daylight(out)? }
+    page(out, current.processor, takes, names, tests, before)?
+}

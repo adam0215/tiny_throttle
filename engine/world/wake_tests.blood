@@ -1,0 +1,314 @@
+namespace world
+
+priv fn hover_load(tick: u64, x: f32, rpm: f32) -> Rotors {
+    Rotors {
+        body: flight.v(x, 0.0, 0.22), seconds: (tick.to_f32() + 0.001) * FLUID_DT
+        rpm: [rpm; 4]
+    }
+}
+
+priv fn pond_wake() -> Wake { Wake.new(Site { place: .Skaret }) }
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn dip(mut w: Wake, c: flight.Course) {
+    let q = flight.Quad.from_body(.Freestyle, flight.Body {
+        position: flight.Z.scale(0.051), velocity: flight.v(1.71, 0.0, -1.02)
+    })
+    let tune = q.drone.tune()
+    let anchors = [flight.V {}; 61]
+    let splash: Option<Splash> = .None
+    let observed: Option<u32> = .None
+    let submerged = 0u64
+    for _ in 0..=500 {
+        let time = q.elapsed()
+        let step = fluid_tick(time)
+        let eye = q.body.position
+        if observed != .Some(step) {
+            anchors[step.to_u64()] = eye
+            observed = .Some(step)
+        }
+        w.contact(q, splash, c)
+        let above: f32 = 0.0
+        w.with_course(c) { active =>
+            above = active.water.sample(eye, time).height - eye.z
+            q.step(flight.Input {}, tune, active)
+            if splash.is_none() { splash = Splash.from_contact(q, active.water) }
+        }
+        let depth = w.immersion(c, eye, time)[0]
+        assert (depth - above.max(0.0)).abs() < 0.00001
+        if depth > 0.0 { submerged += 1 }
+    }
+    let emitted = 0u64
+    w.trail(splash, 1.0) { step, origin, age =>
+        assert anchors[step.to_u64()] == origin
+        assert age >= 0.0 && age < 0.8
+        emitted += 1
+    }
+    assert submerged > 350 && emitted == 48
+    w.trail(.None, 1.0) { _, _, _ => emitted += 1 }
+    assert emitted == 48
+}
+
+test "immersion and trapped bubbles follow the flown path" {
+    let rows = [flight.WaterCell { depth: 2.0 }; 4]
+    let base = flight.Course { sea: true, water: flight.Water { rows: rows[..], width: 2, pitch: 8.0 } }
+    let wake = pond_wake()
+    dip(mut wake, base)
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn skim_pass(mut w: Wake, base: flight.Course) -> flight.V {
+    let q = flight.Quad.from_body(.Freestyle, flight.Body {
+        position: flight.Z.scale(0.043), velocity: flight.v(3.0, 0.0, -0.2)
+    })
+    let tune = q.drone.tune()
+    for _ in 0..125 {
+        for _ in 0..3 { w.contact(q, .None, base) }
+        q.step(flight.Input {}, tune, base)
+    }
+    w.contact(q, .None, base)
+    let impulse = flight.V {}
+    for tick in 1..=15 {
+        if flow_input(w.history, tick.to_u32()).skim is .Some(s) { impulse = impulse.add(s.impulse) }
+    }
+    let lost = horizontal(q.water_drag)
+    assert lost.x > 0.15 && lost.sub(impulse).length() < 0.00001
+    assert std.slice.any(w.grid.cells) { a => a.dye > 0.001 }
+    assert std.slice.any(w.grid.cells) { a => a.head > 0.0001 }
+    q.body.position
+}
+
+test "skimming across the two clocks replays the same impulse once" {
+    let rows = [flight.WaterCell { depth: 2.0 }; 4]
+    let base = flight.Course { sea: true, water: flight.Water { rows: rows[..], width: 2, pitch: 8.0 } }
+    let wake = pond_wake()
+    let position = skim_pass(mut wake, base)
+    let first = Vec.from_fn(FLUID_CELLS) { i => wake.grid.cells[i] }
+    assert position == skim_pass(mut wake, base)
+    assert std.slice.eq(first, wake.grid.cells)
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn fly_into_water(mut w: Wake, base: flight.Course, draw: u64, coupled: bool) -> (u64, f32, f32, flight.V) {
+    let q = flight.Quad.launch(.Freestyle, flight.Z.scale(0.27), 0.0)
+    let tune = q.drone.tune()
+    let splash: Option<Splash> = .None
+    let wet_tick = 0u64
+    let speed: f32 = 0.0
+    let gap: f32 = 0.0
+    for step in 0..490 {
+        w.contact(q, splash, base)
+        w.with_course(base) { active =>
+            let c = if coupled { active } else { base }
+            if !q.crashed {
+                let t = q.elapsed()
+                let p = q.body.position
+                gap = gap.max((c.at(t).height(p) - base.at(t).height(p)).abs())
+            }
+            q.step(flight.Input { throttle: 0.14 }, tune, c)
+            if splash.is_none() && q.water_impact > 0.0 {
+                splash = Splash.from_contact(q, c.water)
+                wet_tick = step
+                speed = q.water_impact
+            }
+        }
+        if step % draw == 0 {
+            let frame = Rotors { seconds: (q.elapsed() - 0.002).max(0.0) }
+            let _ = w.update(frame, base)
+            if w.changed {
+                let _ = w.update(frame, base)
+                assert !w.changed
+            }
+        }
+    }
+    (wet_tick, speed, gap, q.body.position)
+}
+
+test "a skipped draw cannot skip an impulse or advance the pilot" {
+    let rows = [flight.WaterCell { depth: 2.0 }; 4]
+    let base = flight.Course { sea: true, water: flight.Water { rows: rows[..], width: 2, pitch: 8.0 } }
+    let live = pond_wake()
+    let sparse = pond_wake()
+    let stale = pond_wake()
+    let a = fly_into_water(mut live, base, 8, true)
+    let b = fly_into_water(mut sparse, base, 39, true)
+    let (_, dry, _, _) = fly_into_water(mut stale, base, 8, false)
+    let (_, speed, gap, _) = a
+    assert a == b
+    assert speed > 0.65 && gap > 0.0001 && (speed - dry).abs() > 0.00001
+    assert std.slice.eq(live.grid.cells, sparse.grid.cells)
+    assert live.surface.view_of()[0].rebound == sparse.surface.view_of()[0].rebound
+    assert std.slice.any(live.grid.cells) { a => a.dye > 0.05 }
+}
+
+test "a rising wall contact holds its height and foam against the pier" {
+    let w = pond_wake()
+    move_grid(mut w.grid, flight.V {}, true)
+    for y in 1..(FLUID_SIZE - 1) {
+        for x in 1..(FLUID_SIZE - 1) {
+            let i = y * FLUID_SIZE + x
+            if x < FLUID_SIZE / 2 {
+                w.grid.cells[i].head = 0.023
+                w.grid.cells[i].dye = 0.38
+            } else if x < FLUID_SIZE / 2 + 3 { w.grid.open[i] = false }
+        }
+    }
+    w.grid.cells[FLOW_MID - 2].vx = 0.064
+    sample_ripples(w.grid, mut w.nodes, 1.0)
+    let rows = [flight.WaterCell { depth: 2.0 }; 4]
+    let sea = flight.Water {
+        rows: rows[..], width: 2, pitch: 8.0, ripples: w.nodes.view_of()
+        wake: flight.Patch { width: FLUID_SIZE, origin: w.grid.origin, pitch: FLUID_DX }
+    }
+    let dt = FLUID_DT * 0.75
+    let expected = 0.023 + dt * (0.17 + 0.023) * 0.064 / FLUID_DX
+    let wave = sea.sample(flat(-0.5 * FLUID_DX, 0.0), dt)
+    assert (wave.height - expected).abs() < 0.000001 && wave.slope.x.abs() < 0.00001
+    assert sea.sample(flat(2.5 * FLUID_DX, 0.0), dt).height == 0.0
+    wake_pixels(w.grid, mut w.pixels)
+    let edge = 4 * FLOW_MID
+    assert w.pixels[edge + 2] == w.pixels[edge - 2] && w.pixels[edge + 3] == w.pixels[edge - 1]
+    assert std.bytes.load_u32_le(w.pixels, edge + 4) == 0x00808080
+    assert w.grid.cells[FLOW_MID].head == 0.0
+}
+
+priv fn rotor_trial(mut w: Wake, c: flight.Course, height: f32, rpm: f32) -> (f32, f32) {
+    w.tick = .None
+    for i in 0..=60 {
+        let r = hover_load(i, 0.0, rpm)
+        r.body.z = height
+        let _ = advance_water(mut w, r, c, .None)
+    }
+    let peak: f32 = 0.0
+    let area: f32 = 0.0
+    for cell in w.grid.cells {
+        peak = peak.max(-cell.head)
+        area += cell.dye
+    }
+    (peak, area * FLUID_DX * FLUID_DX)
+}
+
+test "steep rotor dimples entrain more air than hover" {
+    let rows = [flight.WaterCell { depth: 2.0 }; 4]
+    let c = flight.Course { sea: true, water: flight.Water { rows: rows[..], width: 2, pitch: 8.0 } }
+    let w = pond_wake()
+    let (a, high) = rotor_trial(mut w, c, 0.65, 10760.0)
+    let (b, hover) = rotor_trial(mut w, c, 0.22, 10760.0)
+    let (d, low) = rotor_trial(mut w, c, 0.11, 10760.0)
+    let (e, burst) = rotor_trial(mut w, c, 0.11, 21000.0)
+    assert a > 0.0 && a < b && b < d && d < e
+    assert high < 0.0001 && hover < 0.018
+    assert high < hover && hover < low && low < burst
+}
+
+test "rotor force integrates over the tank and a plank filters each disc" {
+    let rows = [flight.WaterCell { depth: 2.0 }; 4]
+    let c = flight.Course { sea: true, water: flight.Water { rows: rows[..], width: 2, pitch: 8.0 } }
+    let r = hover_load(60, 0.0, 10760.0)
+    let profile = r.drone.profile()
+    let hubs = profile.hubs()
+    let loads = r.water_load(c)
+    let force: f32 = 0.0
+    for i in 0..4 {
+        let .Some(prop) = loads[i] else { assert false; return }
+        assert prop.at.sub(horizontal(hubs[i])).length() < 0.0001
+        let column: f32 = 0.0
+        for y in 0..=16 {
+            for x in 0..=16 {
+                let p = flat(x.to_f32() - 8.0, y.to_f32() - 8.0).scale(FLUID_DX)
+                let q = (1.0 - p.sub(prop.at).norm2() / (prop.radius * prop.radius)).max(0.0)
+                column += q * q * prop.head
+            }
+        }
+        force += column * FLUID_DX * FLUID_DX * 9810.0
+    }
+    let weight = profile.mass * 9.81
+    assert force >= 0.82 * weight && force < 0.97 * weight
+    let .Some(deck) = flight.Fixture.new(flight.v(0.0, 0.25, 0.11), flight.v(1.0, 0.5, 0.02), flight.Q {}, false)
+        else { assert false; return }
+    let parts = [deck]
+    let shield = flight.Course { parts: parts[..], ..c }
+    let discs = r.rings(shield)
+    for i in 0..4 { assert (discs[i][3] > 0.0) == (i % 2 == 1) }
+    r.rpm = [0.0; 4]
+    assert r.rings(shield) == [[0.0; 4]; 4]
+    r.rpm = [0.0, 20000.0, 0.0, 10000.0]
+    let jets = r.water_load(c)
+    let .Some(full) = jets[1] else { assert false; return }
+    let .Some(half) = jets[3] else { assert false; return }
+    assert (full.head - 4.0 * half.head).abs() < 0.00001
+}
+
+test "a deck shields water and an expired patch is fresh on restart" {
+    let rows = [flight.WaterCell { depth: 2.0 }; 4]
+    let c = flight.Course { sea: true, water: flight.Water { rows: rows[..], width: 2, pitch: 8.0 } }
+    let .Some(deck) = flight.Fixture.new(flight.Z.scale(0.11), flight.v(1.0, 1.0, 0.02), flight.Q {}, false)
+        else { assert false; return }
+    let parts = [deck]
+    let bridge = flight.Course { parts: parts[..], ..c }
+    let w = pond_wake()
+    for t in 0..12 {
+        assert w.update(hover_load(t, 0.0, 21000.0), bridge) == [0.0; 4]
+        assert !w.changed
+    }
+    let _ = w.update(hover_load(12, 0.0, 0.0), c)
+    assert w.until == 0
+    let _ = w.update(hover_load(13, 0.0, 21000.0), c)
+    assert std.slice.any(w.grid.cells) { a => a.head < 0.0 && a.dye > 0.0 }
+    let last = 13 + WAKE_LIFE.to_u64()
+    for t in 14..=last { let _ = w.update(hover_load(t, 0.0, 0.0), c) }
+    assert w.tick == .Some(w.until) && !w.changed
+    let _ = w.update(hover_load(last + 1, 8.0, 21000.0), c)
+    let fresh = pond_wake()
+    let _ = fresh.update(hover_load(last, 8.0, 0.0), c)
+    let _ = fresh.update(hover_load(last + 1, 8.0, 21000.0), c)
+    assert std.slice.eq(fresh.grid.cells, w.grid.cells)
+}
+
+priv fn traverse_pool(mut w: Wake, c: flight.Course, first: u64, last: u64) {
+    for tick in first..=last {
+        let _ = w.update(hover_load(tick, tick.to_f32() * 0.042, 21300.0), c)
+    }
+}
+
+test "scroll pause rewind and replay preserve the surface" {
+    let rows = [flight.WaterCell { depth: 2.0, current: [0.17, 0.07] }; 4]
+    let c = flight.Course { sea: true, water: flight.Water { rows: rows[..], width: 2, pitch: 8.0 } }
+    let w = pond_wake()
+    traverse_pool(mut w, c, 3, 5)
+    let start = Vec.from_fn(FLUID_CELLS) { i => w.grid.cells[i] }
+    let origin = w.grid.origin
+    traverse_pool(mut w, c, 6, 67)
+    let end = Vec.from_fn(FLUID_CELLS) { i => w.grid.cells[i] }
+    assert origin != w.grid.origin
+    assert std.slice.any(end) { a => a.dye > 0.1 }
+    traverse_pool(mut w, c, 67, 67)
+    assert !w.changed && std.slice.eq(end, w.grid.cells)
+    traverse_pool(mut w, c, 68, 100)
+    traverse_pool(mut w, c, 67, 67)
+    assert std.slice.eq(end, w.grid.cells)
+    traverse_pool(mut w, c, 5, 5)
+    assert std.slice.eq(start, w.grid.cells) && origin == w.grid.origin
+    traverse_pool(mut w, c, 6, 67)
+    assert std.slice.eq(end, w.grid.cells)
+}
+
+test "wake channels retain scalar rounding on both sides of each half step" {
+    let pixel = [0u8; 4]
+    for i in 0..255 {
+        let middle = i.to_f32() + 0.5
+        let bits = middle.to_bits()
+        for code in [bits - 1, bits, bits + 1] {
+            let value = std.f32.from_bits(code)
+            let x = (value - 128.0) / 127.0
+            let y = -x
+            let h = x * flight.RIPPLE_LIMIT
+            let dye = value / 255.0
+            pack_wake(mut pixel, 0, x, y, h, dye)
+            assert pixel[0] == soil_byte((128.0 + x * 127.0) / 255.0)
+            assert pixel[1] == soil_byte((128.0 + y * 127.0) / 255.0)
+            assert pixel[2] == soil_byte((128.0 + h / flight.RIPPLE_LIMIT * 127.0) / 255.0)
+            assert pixel[3] == soil_byte(dye)
+        }
+    }
+}

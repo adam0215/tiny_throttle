@@ -1,0 +1,246 @@
+namespace models
+
+// The bench and tools allow sub-micrometre position differences. Keep every
+// index, paint, shaft and UV bit and both streams of every aircraft exact.
+priv fn bench_fingerprint(m: workers.Aircraft) -> u32 {
+    let normalized: Vec<u8> = Vec.with_capacity(m.points.len())
+    for i in 0..(m.points.len() / 52) {
+        let start = i * 52
+        for j in 0..6 {
+            let k: f32 = if j < 3 { 1000.0 } else { 128.0 }
+            let x = workers.scalar(m.points, start + j * 4)
+            normalized.push_u32_le((x * k).round().to_bits())
+        }
+        normalized.push_bytes(m.points.view_of()[(start + 24)..(start + 52)])
+    }
+    std.hash.crc32(normalized)
+}
+
+priv fn geometry(m: workers.Aircraft, vertices: u64, indices: u64, front: u64, points: u32, faces: u32) {
+    assert m.points.len() == vertices * 52
+    assert m.faces.len() == indices * 4
+    assert m.front == front && indices % 3 == 0
+    assert std.hash.crc32(m.faces) == faces
+    let fingerprint = if front == 0 { bench_fingerprint(m) } else { std.hash.crc32(m.points) }
+    assert fingerprint == points
+    for i in 0..vertices {
+        let start = i * 52
+        assert point(m.points, start).finite()
+        let normal = point(m.points, start + 12)
+        assert (normal.norm2() - 1.0).abs() < 0.001
+        let paint = workers.scalar(m.points, start + 36)
+        if front == 0 { assert paint >= 10.0 }
+        else { assert paint < 10.0 }
+    }
+    for i in 0..indices { assert vertex_id(m.faces, i * 4) < vertices }
+}
+
+test "all three aircraft preserve every original FRO2 vertex and triangle bit" {
+    geometry(aircraft(.Freestyle), 108818, 521856, 499200, 0x7b8db248, 0x0e3c3ba3)
+    geometry(aircraft(.Whoop), 68936, 336912, 239496, 0xfd5e63e5, 0x02f63888)
+    geometry(aircraft(.Scout), 70604, 344496, 245160, 0x48fc2729, 0xef52a0f2)
+}
+
+test "every triangle, physical finish and UV of the bench matches the reference meshes" {
+    geometry(garage(), 33836, 158016, 0, 0x69574630, 0x5dab3795)
+    geometry(tools(), 87712, 409080, 0, 0x4aa6d17a, 0xac1b75f3)
+    geometry(micro(), 18552, 96630, 0, 0xf28a2a94, 0xb62f87b9)
+}
+
+test "live reload validates a whole fleet and rejects truncation, trailing bytes and wrong identities" {
+    let bytes = export_all()
+    let fleet = decode_all(bytes)?
+    for i in 0..flight.DRONES.len() {
+        let mesh = aircraft(flight.DRONES[i])
+        assert std.bytes.eq(fleet[i].points, mesh.points)
+        assert std.bytes.eq(fleet[i].faces, mesh.faces)
+        assert fleet[i].front == mesh.front
+    }
+    let short = try decode_all(bytes.view_of()[0..(bytes.len() - 1)])
+    assert short is .Err(_)
+    bytes.push(0)
+    let extra = try decode_all(bytes)
+    assert extra is .Err(_)
+    bytes[0] = 0
+    let wrong = try decode_all(bytes.view_of()[0..(bytes.len() - 1)])
+    assert wrong is .Err(_)
+}
+
+test "FRO2 requires complete triangles, in-range indices and finite attributes" {
+    let bytes = encode(aircraft(.Freestyle))
+    let parsed = workers.aircraft(bytes)?
+    assert std.bytes.eq(encode(parsed), bytes)
+    let short = try workers.aircraft(bytes.view_of()[0..(bytes.len() - 1)])
+    assert short is .Err(_)
+    let last = bytes.len() - 1
+    let saved = bytes[last]
+    bytes[last] = 255
+    let bad_id = try workers.aircraft(bytes)
+    assert bad_id is .Err(_)
+    bytes[last] = saved
+    bytes[18] = 255
+    bytes[19] = 127
+    let nan = try workers.aircraft(bytes)
+    assert nan is .Err(_)
+}
+
+test "the 65 mm builds clear their guards and rest on the pack cage" {
+    let drones: [flight.Drone; 2] = [.Whoop, .Scout]
+    for drone in drones {
+        let mesh = aircraft(drone)
+        let frame = drone.profile()
+        let hubs = frame.hubs()
+        let spin: [f32; 4] = [1.0, -2.0, -3.0, 4.0]
+        let radius: [f32; 4] = [0.0; 4]
+        let bottom: f32 = 0.0
+        let top: f32 = 0.0
+        let extent: f32 = 0.0
+        for i in 0..(mesh.points.len() / 52) {
+            let at = i * 52
+            let p = point(mesh.points, at)
+            top = top.max(p.z)
+            bottom = bottom.min(p.z)
+            extent = extent.max(v(p.x, p.y, 0.0).length())
+            let rotor = point(mesh.points, at + 40)
+            if rotor.z == 0.0 { continue }
+            let j = rotor.z.abs().to_u64() - 1
+            assert j < 4 && spin[j] == rotor.z
+            let hub = hubs[j].scale(1000.0)
+            assert hub.x == rotor.x && hub.y == rotor.y
+            if workers.scalar(mesh.points, at + 36) == -2.0 {
+                radius[j] = radius[j].max(v(p.x - hub.x, p.y - hub.y, 0.0).length())
+            }
+        }
+        for r in radius { assert (r - 15.5).abs() < 0.001 }
+        assert (extent - 49.75).abs() < 0.01
+        assert top >= 14.0 && top <= 15.0
+        assert (bottom + frame.ground * 1000.0).abs() < 0.01
+    }
+}
+
+test "the FPV range includes only the forward assembly and never the rear motors" {
+    for drone in flight.DRONES {
+        let mesh = aircraft(drone)
+        assert mesh.front > 0 && mesh.front * 4 < mesh.faces.len()
+        for i in mesh.front..(mesh.faces.len() / 4) {
+            let at = vertex_id(mesh.faces, i * 4) * 52
+            let p = point(mesh.points, at)
+            assert p.x > 0.0
+            if drone == .Freestyle {
+                let rotor = point(mesh.points, at + 40)
+                let tag = workers.scalar(mesh.points, at + 36)
+                assert rotor.x > 0.0 && (tag == 3.0 || tag == 7.0)
+                let radius = v(p.x - rotor.x, p.y - rotor.y, 0.0).length()
+                assert radius <= drone.profile().radius * 1000.0 + 0.05
+            }
+        }
+    }
+}
+
+test "both FPV and chase preserve triangle order in the solid and blended passes" {
+    for drone in flight.DRONES {
+        let mesh = workers.aircraft(encode(aircraft(drone)))?
+        let layers = mesh.layers()
+        let a = layers.opaque
+        let b = layers.clear
+        assert layers.ordered.len() == mesh.faces.len()
+        assert a.end == b.start && b.end > b.front
+        assert a.end - a.front + (b.end - b.front) == mesh.faces.len() / 4 - mesh.front
+        let disks: u64 = 0
+        let cursor = [a.start, b.start]
+        for face in 0..(mesh.faces.len() / 12) {
+            let at = face * 12
+            if face * 3 == mesh.front {
+                assert cursor[0] == a.front && cursor[1] == b.front
+            }
+            let id = vertex_id(mesh.faces, at)
+            let tag = workers.scalar(mesh.points, id * 52 + 36)
+            let clear = tag == -4.0 || tag == -2.0 || tag == 3.0 || tag == 5.0 || tag == 7.0
+            let k: u64 = if clear { 1 } else { 0 }
+            let next = cursor[k] * 4
+            assert std.bytes.eq(mesh.faces.view_of()[at..(at + 12)], layers.ordered.view_of()[next..(next + 12)])
+            if tag == 7.0 && cursor[k] >= b.front { disks += 1 }
+            cursor[k] += 3
+        }
+        assert disks > 0 && cursor[0] == a.end && cursor[1] == b.end
+    }
+}
+
+test "the bench omits swept discs, keeps red blades solid and transmits light through the guards" {
+    let totals: [[u64; 2]; 3] = [[499584, 6912], [191088, 130464], [195984, 133152]]
+    for i in 0..flight.DRONES.len() {
+        let mesh = aircraft(flight.DRONES[i])
+        let layers = mesh.layers()
+        let spans = parked(mesh, layers.ordered)
+        for k in 0..2 {
+            let count: u64 = 0
+            let last: u64 = 0
+            for span in spans[k] {
+                assert span.start < span.end && span.start % 3 == 0 && span.end % 3 == 0
+                assert last == 0 || last < span.start
+                for j in (span.start / 3)..(span.end / 3) {
+                    let id = vertex_id(layers.ordered, j * 12)
+                    let tag = workers.scalar(mesh.points, id * 52 + 36)
+                    let glass = tag == -1.0 || tag == -2.0 || tag == -4.0 || tag == 5.0
+                    assert tag != 7.0 && glass == (k == 1)
+                }
+                count += span.end - span.start
+                last = span.end
+            }
+            assert count == totals[i][k]
+        }
+    }
+}
+
+test "secondary views keep separate rotor and paint groups within one sun texel" {
+    let reference: [u32; 3] = [0xd3b4a020, 0x98e881ed, 0x9280c41d]
+    for i in 0..flight.DRONES.len() {
+        let drone = flight.DRONES[i]
+        let mesh = aircraft(drone)
+        let map = representatives(drone, mesh)
+        assert map.len() * 52 == mesh.points.len()
+        for j in 0..map.len() {
+            let a = j * 52
+            let b = map[j].to_u64() * 52
+            assert std.bytes.eq(mesh.points.view_of()[(a + 24)..(a + 52)], mesh.points.view_of()[(b + 24)..(b + 52)])
+            let error = point(mesh.points, a).sub(point(mesh.points, b)).length()
+            assert error < texel_mm(drone)
+        }
+        let indices = silhouette(drone, mesh)
+        assert !indices.is_empty() && indices.len() < mesh.faces.len()
+        for j in 0..(indices.len() / 12) {
+            let a = vertex_id(indices, j * 12)
+            let b = vertex_id(indices, j * 12 + 4)
+            let c = vertex_id(indices, j * 12 + 8)
+            assert a != b && b != c && c != a
+        }
+        assert std.hash.crc32(indices) == reference[i]
+    }
+}
+
+priv fn distance(grid: [u32], p: flight.V) -> u32 {
+    let .Some(at) = address(p) else { assert false; return 255 }
+    grid[at] >> 24
+}
+
+test "the reflection field keeps the core and all four motor bells" {
+    // Reference from an independent separable Manhattan distance transform.
+    let reference: [u32; 3] = [0x3644c75d, 0x56b50253, 0xc9621efa]
+    for i in 0..flight.DRONES.len() {
+        let drone = flight.DRONES[i]
+        let mesh = aircraft(drone)
+        let grid = bake(drone, mesh)
+        let params = mirror(drone, true)
+        assert params[2] == (i * DEPTH).to_f32() && params[3] == 1.0
+        assert mirror(drone, false)[3] == 0.0
+        assert distance(grid, CENTER) < 5
+        for hub in drone.profile().hubs() {
+            assert distance(grid, CENTER.add(hub.scale(params[1]))) <= 2
+        }
+        assert distance(grid, CENTER.add(v(0.8, 0.8, 0.5).scale(CENTER.x))) > 5
+        for cell in grid { assert cell != std.u32.MAX }
+        let rgba = volume(drone, mesh)
+        assert rgba.len() == WIDTH * WIDTH * DEPTH * 4
+        assert std.hash.crc32(rgba) == reference[i]
+    }
+}

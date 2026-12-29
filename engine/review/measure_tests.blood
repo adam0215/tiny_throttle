@@ -1,0 +1,107 @@
+namespace review
+
+test "measure each lap independently including the 60-frame window and p95 boundary" {
+    let times = Vec.filled<u64>(1200, 10000000)
+    for i in 570..630 { times[i] = 30000000 }
+    let r = measure("dyk", .Serial, times.clone())?
+    assert r.frames == 1200 && r.misses_60hz == 60
+    assert r.mean_ms == 11.0 && r.p95_ms == 10.0 && r.p99_ms == 30.0 && r.max_ms == 30.0
+    assert r.worst_60_fps == .Some(50.0)
+    assert r.fps == .Some(1000.0 / 11.0)
+    assert csv_row(r).split(",").len() == columns(.Serial).split(",").len()
+    assert summary(r).contains("60/1200 late")
+    let paced = measure("dyk", .Paced, move times)?
+    assert !summary(paced).contains("fps") && !csv_row(paced).contains("50")
+    assert !std.json.encode(paced).contains("fps")
+    assert csv_row(paced).split(",").len() == columns(.Paced).split(",").len()
+}
+
+test "deadline and sample validation use exact nanoseconds" {
+    let times = Vec.filled<u64>(600, 16666666)
+    times[599] = 16666667
+    assert measure("flight", .Stream, times.clone())?.misses_60hz == 1
+    times[0] = 0
+    assert (try measure("flight", .Serial, times.clone())) is .Err(_)
+    times[0] = std.u64.MAX
+    assert (try measure("flight", .Serial, move times)) is .Err(_)
+    assert (try measure("flight", .Serial, [])) is .Err(_)
+    assert (try measure("flight", .Serial, [1])) is .Err(_)
+}
+
+test "release and completion traces agree with the saved times and both clocks" {
+    let times = Vec.filled<u64>(1200, 10000000)
+    let serial = "release_ns,start_delay_ns,through_submit_ns,wait_ns\n"
+    let stream = "interval_ns,gpu_ns,release_ns,through_submit_ns,observed_ns\n"
+    for i in 0..1200 {
+        let start = (i % 600) * 10000000
+        serial.push("$start,500,5000000,5000000\n")
+        stream.push("10000000,4000000,$start,5000000,${start + 10000000}\n")
+    }
+    trace(.Stream, "flight", times, stream)?
+    trace(.Paced, "dyk", times, serial)?
+    assert (try trace(.Serial, "dyk", times, serial.replace(",500,", ",5100000,"))) is .Err(_)
+    assert (try trace(.Stream, "dyk", times, stream.replace(",4000000,", ",0,"))) is .Err(_)
+    assert (try trace(.Stream, "dyk", times, stream.replace(",6000000000\n", ",6033333334\n"))) is .Err(_)
+    times[599] -= 1
+    assert (try trace(.Serial, "flight", times, serial)) is .Err(_)
+    assert (try trace(.Stream, "flight", times, stream)) is .Err(_)
+}
+
+test "film and timing flags preserve route order and reject overwrites and mixed modes" {
+    let .Measure(c) = parse(["check-fluids", "test", "--route", "rotor", "--route=strand", "--route=rotor", "--stream"])? else {
+        assert false
+        return
+    }
+    assert c.mode == .Stream && c.laps == 3 && c.build
+    assert c.routes.len() == 2 && c.routes[0] == "rotor" && c.routes[1] == "strand"
+    assert (try parse(["check-fluids", "bad", "--paced", "--stream"])) is .Err(_)
+    assert (try parse(["check-fluids", "bad", "--laps", "121"])) is .Err(_)
+    assert (try parse(["check-fluids", "bad", "--route", "bad"])) is .Err(_)
+    assert (try parse(["review-fluids", "x", "y", "y"])) is .Err(_)
+    assert (try parse(["review-fluids", "../outside", "run"])) is .Err(_)
+    assert (try parse(["review-fluids", "x", ".."])) is .Err(_)
+    let .Publish(f) = parse(["review-fluids", "film", "raw", "--before=old film.mp4", "--no-build", "--light"])? else {
+        assert false
+        return
+    }
+    assert f.before == .Some("old film.mp4") && !f.build && f.light
+}
+
+test "retain deadline misses and verify the raw samples, binary and original settings before publishing" {
+    provide { std.sys.MemFs(), std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Process.Test } {
+        std.sys.Fs.make_dir_all("target")?
+        std.sys.Env.Test.set("TT_HOUR", "6.5")
+        std.sys.Env.Test.set("TT_WATER", "2")
+        std.sys.Env.Test.set("OTHER", "local")
+        write(GAME, "fixture binary")?
+        let csv = "release_ns,start_delay_ns,through_submit_ns,wait_ns\n"
+        csv.push("100,0,5000000,15000000\n".repeat(600))
+        let times = std.json.encode(Vec.filled<u64>(600, 20000000))
+        for stem in ["frames", "skaret-rotor-frames"] {
+            write("target/$stem.json", times)?
+            write("target/$stem.csv", csv)?
+        }
+        let c = Check { run: "miss", laps: 1, build: false, routes: ["flight", "rotor"] }
+        assert check_fluids(c)? == 1
+        let info = context(false)?
+        assert info.binary == std.enc.hex_32(std.crypto.sha256("fixture binary"))
+        assert info.settings.len() == 2 && info.settings.get("TT_HOUR")? == "6.5"
+        let report = series("miss", info)?
+        assert report.runs.len() == 2 && report.runs.get("flight")?.misses_60hz == 600
+        assert report.runs.get("rotor")?.fps == .Some(50.0)
+        assert (try check_fluids(c)) is .Err(_)
+        std.sys.Env.Test.set("TT_HOUR", "12")
+        let noon = context(false)?
+        assert (try series("miss", noon)) is .Err(_)
+        write("$OUT/miss/rotor.json", std.json.encode(Vec.filled<u64>(600, 19000000)))?
+        assert (try series("miss", info)) is .Err(_)
+        write("$OUT/miss/rotor.json", times)?
+        let table = read("$OUT/miss/summary.csv")?
+        write("$OUT/miss/summary.csv", table.replace("rotor", "flight"))?
+        assert (try series("miss", info)) is .Err(_)
+        for malformed in ["[true]", "[1.5]", "[-1]", "null"] {
+            write("invalid", malformed)?
+            assert (try samples("invalid")) is .Err(_)
+        }
+    }
+}

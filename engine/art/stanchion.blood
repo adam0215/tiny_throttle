@@ -1,0 +1,145 @@
+namespace art.stanchion
+
+// A rolled and plated gantry leg with hinged shoe and hot-riveted splices.
+
+priv const ENAMEL: str = "Bedplate@4"
+priv const STEEL: str = "Grease@10"
+priv const BACK: str = "Weld@19"
+priv const CHIP: str = "Rust trail@4"
+priv const PALE: str = "Worn margins@10"
+priv const GUARD: str = "Safety yellow@4"
+priv const RUBBER: str = "Seal@7"
+priv const IVORY: str = "Transfer@4"
+
+priv fn shoe(mut kit: art.Kit) needs { art.Angles } {
+    kit.loft(STEEL, [0.0, 0.0, 0.0], [
+        [0.0, 1.115, 1.05, 0.0], [0.19, 1.211, 1.112, 0.0], [0.383, 1.211, 1.112, 0.0],
+        [0.456, 1.137, 1.002, 0.0]
+    ], 0.153)
+    kit.cylinder(RUBBER, [0.0, 0.0, 0.412], art.Z, 0.994, 0.226, 16)
+    kit.cylinder(STEEL, [0.0, 0.0, 1.0], art.Y, 0.611, 2.724, 16)
+    kit.proxy([0.0, 0.0, 0.782], [2.28, 2.103, 1.564])
+    for sign in art.SIDES {
+        let p: [f64; 3] = [0.0, sign*0.948, 1.0]
+        let s = art.mul(art.Y, sign)
+        kit.plate(ENAMEL, p, [
+            [-1.14, -0.521], [1.142, -0.521], [1.071, 0.317], [0.723, 1.275], [-0.723, 1.275],
+            [-1.083, 0.318]
+        ], 0.343, [art.mul(art.X, -sign), art.Z, s], 0.062, BACK, GUARD)
+        kit.shell(STEEL, p, s, [
+            [0.127, 0.534], [0.153, 0.661], [0.199, 0.716], [0.307, 0.716], [0.381, 0.654], [0.382, 0.423],
+            [0.427, 0.397], [0.447, 0.0]
+        ], 20)
+        kit.shell(PALE, p, s, [[0.433, 0.386], [0.497, 0.318], [0.517, 0.294], [0.518, 0.0]], 18)
+        for i in 0..10 {
+            let a = art.TAU*i.to_f64()/10.0
+            let q = art.add(p, [0.544*art.Angles.cos(a), sign*0.413, 0.544*art.Angles.sin(a)])
+            kit.cylinder(PALE, q, art.Y, 0.067, 0.117, 6)
+        }
+        kit.cylinder(BACK, art.add(p, [0.0, sign*0.541, 0.0]), art.Y, 0.154, 0.064, 6)
+        for x in [-0.892f64, 0.892] {
+            kit.cylinder(PALE, [x, sign*0.834, 0.479], art.Z, 0.108, 0.174, 6)
+        }
+    }
+}
+
+priv fn body(mut kit: art.Kit, mut grain: art.Grain) needs { art.Angles } {
+    // The taper follows the leg rather than world vertical. Narrower at the
+    // hinge, larger at the knee, with a forged flare into the upper beam.
+    let widths: [[f64; 3]; 9] = [
+        [1.26, 0.711, 0.742], [2.164, 0.841, 0.789], [3.0, 0.869, 0.807], [15.0, 0.921, 0.834],
+        [26.0, 0.976, 0.887], [35.0, 1.092, 0.928], [40.1, 1.172, 0.992], [41.989, 1.284, 1.128],
+        [42.76, 1.284, 1.128]
+    ]
+    for i in 0..(widths.len() - 1) {
+        let z = widths[i][0]
+        let a = widths[i][1]
+        let b = widths[i][2]
+        let end = widths[i+1][0]
+        let c = widths[i+1][1]
+        let d = widths[i+1][2]
+        kit.loft(ENAMEL, [0.0, 0.0, 0.0], [[z, a, b, 0.0], [end, c, d, 0.0]], 0.132)
+        kit.proxy([0.0, 0.0, (z + end)*0.5], [a + c, b + d, end - z])
+
+        // Welded channels down each corner stiffen the tapered plates.
+        for u in art.SIDES {
+            for v in art.SIDES {
+                kit.beam(GUARD, [(a - 0.084)*u, (b - 0.035)*v, z], [(c - 0.084)*u, (d - 0.035)*v, end], 0.179, 0.144)
+            }
+        }
+        for sign in art.SIDES {
+            let face = art.decal([0.0, sign*(b + 0.038), z], art.mul(art.X, -sign), [0.0, sign*(d - b), end - z])
+            face.stripe(mut kit, CHIP, 0.0, 0.135, a*1.73, 0.062)
+            if i >= 2 {
+                for _ in 0..10 {
+                    let x = grain.uniform(-0.661, 0.661)
+                    face.wear(
+                        mut kit, CHIP, x, grain.uniform(0.064, 0.413), grain.uniform(0.097, 0.307),
+                        grain.uniform(0.209, 0.662), mut grain, 0.0, 7
+                    )
+                }
+            }
+        }
+    }
+
+    // Joint plates, access doors and stiffeners are separate from the
+    // rolled shell. Their spacing follows the individual assembly lengths.
+    for row in widths[2..widths.len() - 1] {
+        let z = row[0]
+        let a = row[1]
+        let b = row[2]
+        kit.loft(BACK, [0.0, 0.0, z], [
+            [-0.127, a + 0.159, b + 0.148, 0.0], [0.127, a + 0.159, b + 0.148, 0.0]
+        ], 0.172)
+        kit.loft(GUARD, [0.0, 0.0, z], [
+            [-0.036, a + 0.166, b + 0.163, 0.0], [0.036, a + 0.166, b + 0.163, 0.0]
+        ], 0.161)
+        for sign in art.SIDES {
+            for dx in [-0.612f64, 0.612] {
+                let p: [f64; 3] = [dx, sign*(b + 0.069), z]
+                let axes: [[f64; 3]; 3] = [art.mul(art.X, -sign), art.Z, art.mul(art.Y, sign)]
+                kit.plate(ENAMEL, p, [
+                    [-0.169, -0.649], [0.169, -0.649], [0.172, 0.65], [-0.172, 0.65]
+                ], 0.129, axes, 0.033, "", PALE)
+                for dz in [-0.431f64, -0.235, 0.242, 0.423] {
+                    kit.cylinder(STEEL, art.add(p, [0.0, 0.125*sign, dz]), art.Y, 0.058, 0.084, 6)
+                }
+            }
+        }
+    }
+    for sign in art.SIDES {
+        let panel = art.mul(art.X, sign)
+        let axes: [[f64; 3]; 3] = [art.mul(art.Y, sign), art.Z, panel]
+        let p: [f64; 3] = [0.917*sign, 0.0, 4.658]
+        let cut: [[f64; 2]; 8] = [
+            [-0.502, -0.801], [-0.391, -0.951], [0.391, -0.951], [0.502, -0.801], [0.502, 0.823],
+            [0.367, 0.995], [-0.367, 0.995], [-0.502, 0.823]
+        ]
+        kit.plate(STEEL, p, cut, 0.168, axes, 0.055, "", BACK)
+        let inset = cut
+        for i in 0..cut.len() { inset[i] = [cut[i][0]*0.937, cut[i][1]*0.936] }
+        kit.plate(GUARD, art.add(p, art.mul(panel, 0.119)), inset, 0.114, axes, 0.038, BACK)
+        let face = art.decal(art.add(p, art.mul(panel, 0.206)), axes[0], art.Z)
+        face.stripe(mut kit, IVORY, 0.0, 0.511, 0.671, 0.352)
+        face.stencil(mut kit, RUBBER, [0.0, 0.519], "12", 0.219, 0.039)
+        for y in [-0.316f64, 0.316] {
+            kit.rod(STEEL, [sign*1.129, y, 4.293], [sign*1.129, y, 4.638], 0.059, 7)
+        }
+    }
+    kit.loft(BACK, [0.0, 0.0, 0.0], [[42.396, 1.418, 1.246, 0.0], [42.76, 1.482, 1.321, 0.0]], 0.221)
+}
+
+pub fn build(mut kit: art.Kit) needs { art.Angles } {
+    kit.paint(ENAMEL, [222, 127, 23])
+    kit.paint(STEEL, [87, 91, 82])
+    kit.paint(BACK, [142, 76, 45])
+    kit.paint(CHIP, [124, 71, 38])
+    kit.paint(PALE, [181, 165, 128])
+    kit.paint(GUARD, [248, 174, 49])
+    kit.paint(RUBBER, [47, 42, 38])
+    kit.paint(IVORY, [241, 219, 169])
+
+    let grain = art.Grain.seed(823)
+    shoe(mut kit)
+    body(mut kit, mut grain)
+}

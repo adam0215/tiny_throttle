@@ -1,0 +1,114 @@
+namespace world
+
+priv fn plant_lip(model: u16, height: f32) -> f32 {
+    let lip: f32 = match model {
+        workers.BASILIKA_ID => 0.118, workers.PELARGON_ID => 0.134, workers.SYREN_ID => 0.185, workers.BLOMSTERVAS_ID => 0.236,
+        _ => return std.f32.INFINITY,
+    }
+    lip - height * 0.5
+}
+
+/// Project a far vertex along its dominant normal into the distance atlas.
+/// The first 450 tiles store the six object-space views of 75 models.
+priv fn projection(model: u16, point: flight.V, n: flight.V, size: flight.V) -> flight.V {
+    let p = point.quotient(size).add(flight.V.splat(0.5))
+    let (axis, uvw, sign): (u16, flight.V, f32) = if n.x.abs() >= n.y.abs().max(n.z.abs()) {
+        (0, flight.v(p.y, p.z, p.x), n.x)
+    } else if n.y.abs() >= n.z.abs() {
+        (2, flight.v(p.z, p.x, p.y), n.y)
+    } else { (4, p, n.z) }
+    let tile = model * 6 + axis + (if sign < 0.0 { 1 } else { 0 })
+    let height = if sign < 0.0 { 1.0 - uvw.z } else { uvw.z }
+    flight.v(uvw.x, uvw.y, 32.0 + 2.0 * tile.to_f32() + height.clamp(0.0, 1.0))
+}
+
+priv fn material_profile(model: u16, full: [f32; 3], part: workers.Part, source: workers.Mesh,
+                         near: bool, transfer: bool) -> Profiles {
+    let size = flight.V.from_array(part.size)
+    let center = flight.V.from_array(part.center)
+    let stem = plant_lip(model, full[2])
+    let mesh = Profiles {
+        vertices: Vec.with_capacity(source.vertices.len()), indices: Vec.with_capacity(source.triangles.len() * 3)
+    }
+    for v in source.vertices {
+        let p = flight.V.from_array(v.point)
+        let n = flight.V.from_array(v.normal)
+        // The inverse transpose in the vertex shader removes this scale.
+        let local = p.sub(center).quotient(size)
+        let normal = n.mul(size).unit()
+        let free = p.z - stem
+        let uvw = if model == BALE_ID {
+            // Both finishes wrap the same spindle.
+            flight.v(p.x, p.y, 13.0)
+        } else if model == TVATT_ID && part.paint[3] == 24.0 {
+            let at = WASH_LINE.add(p)
+            flight.v(at.x, (2.15 + 0.01375 * at.x * at.x - at.z).max(0.0), 14.0)
+        } else if free > 0.0001 {
+            // Free length squared fixes both position and slope at the rim.
+            flight.v((0.66 * free * free).min(0.055), 0.0, 12.0)
+        } else if transfer && model < 75 {
+            projection(model, p, n, flight.V.from_array(full))
+        } else { flight.V {} }
+        let ao = if near { 2.0 + v.ambient } else { -2.0 - v.ambient }
+        mesh.vertices.push(ProfileVertex { position: local, normal, bevel: [uvw.x, uvw.y, uvw.z, ao] })
+    }
+    for t in source.triangles { mesh.triangle(t[0], t[1], t[2]) }
+    move mesh
+}
+
+pub fn Profiles.unit(shape: Shape, near: bool, catalog: MeshCatalog) -> Profiles {
+    let mesh = Profiles {}
+    match shape {
+        .Block => mesh.block(near),
+        .Cylinder => mesh.cylinder(if near { 24 } else { CYLINDER_SIDES }),
+        .Sphere => mesh.sphere(if near { 32 } else { SPHERE_SIDES }),
+        .Hex => mesh.hex(near),
+        .Gable => mesh.gable(),
+        .Crown => mesh.crown(near),
+        .Bough => if near { mesh.wood(16, 7) } else { mesh.wood(8, 2) },
+        .Tuft | .Reed(_) => return move mesh,
+        .Leaves(_) => mesh.leaves(near),
+        .Needles => mesh.needles(near),
+        .Imported(model, group) => {
+            let pack: view workers.Pack = catalog.assets[catalog.slots[model.to_u64()]].pack
+            let part: view workers.Part = pack.parts[group.to_u64()]
+            if near { return material_profile(model, pack.size, part, part.near, true, false) }
+            return material_profile(model, pack.size, part, part.far, false, false)
+        },
+    }
+    mesh.optimize(shape, near)
+    move mesh
+}
+
+pub fn Profiles.third(shape: Shape, catalog: MeshCatalog) -> Option<(Profiles, f32)> {
+    let mesh = Profiles {}
+    let factor: f32 = match shape {
+        .Leaves(_) | .Needles => {
+            mesh.card(if shape == .Needles { 511.0 } else { 510.0 })
+            return .Some((move mesh, 90.0 / SPRAY_RANGE))
+        },
+        .Cylinder => {
+            mesh.cylinder(5)
+            2.6
+        },
+        .Sphere => {
+            mesh.sphere(6)
+            3.8
+        },
+        .Bough => {
+            mesh.wood(5, 1)
+            2.5
+        },
+        .Imported(model, group) => {
+            let asset: view MeshAsset = catalog.assets[catalog.slots[model.to_u64()]]
+            let index = group.to_u64()
+            if index >= asset.distant.len() { return .None }
+            let .Some(extra) = asset.distant[index] else { return .None }
+            let profile = material_profile(model, asset.pack.size, asset.pack.parts[index], extra, false, true)
+            return .Some((move profile, 1.95))
+        },
+        .Block | .Hex | .Gable | .Crown | .Tuft | .Reed(_) => return .None,
+    }
+    for i in 0..mesh.vertices.len() { mesh.vertices[i].bevel[3] = -mesh.vertices[i].bevel[3].max(1.0) }
+    .Some((move mesh, factor))
+}

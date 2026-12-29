@@ -1,0 +1,151 @@
+namespace tiny_throttle
+
+@derive(Eq)
+priv struct WorkshopPage {
+    priv menu: Menu
+    priv selected: flight.Drone
+    priv profile: Profile
+    priv width: f32, priv height: f32, priv scale: f32
+}
+
+priv struct Labels {
+    priv workshop: Option<WorkshopPage> = .None
+    priv count: u64 = 0
+}
+
+pub struct Hud {
+    priv labels: Labels = Labels {}
+    pub layer: overlay.Layer
+    pub playtime_ms: Option<u64> = .None
+    pub debug: [str; 3] = ["", "", ""]
+}
+
+priv fn menu_font() -> Vec<u8> needs { std.sys.Fs } fails { workers.Invalid } {
+    let font = workers.asset("art/fonts/Inter-Medium.ttf")?
+    if font.is_empty() { fail workers.Invalid { message: "Empty menu font" } }
+    move font
+}
+
+pub fn Hud.from_library(mut r: metal.Resources, ctx: metal.Context, lib: metal.Id, format: u64) -> Hud
+    needs { metal.Compiler, metal.Metal, overlay.Quartz, std.sys.Fs } fails { metal.Error, workers.Invalid } {
+    let font = menu_font()?
+    Hud { layer: overlay.Layer.new(mut r, ctx, lib, format, font)? }
+}
+
+pub fn Hud.new(mut r: metal.Resources, renderer: Renderer, format: u64) -> Hud
+    needs { metal.Compiler, metal.Metal, overlay.Quartz, std.sys.Fs } fails { metal.Error, workers.Invalid } {
+    Hud.from_library(mut r, renderer.ctx, renderer.library, format)?
+}
+
+priv fn stick(mut b: overlay.Batch, x: f32, y: f32, dx: f32, dy: f32) {
+    let line: [f32; 4] = [1.0, 1.0, 1.0, 0.56]
+    b.fill([x - 21.0, y - 0.5, 42.0, 1.0], line, 0.0)
+    b.fill([x - 0.5, y - 21.0, 1.0, 42.0], line, 0.0)
+    let u = x + 20.0 * dx
+    let v = y - 20.0 * dy
+    b.fill([u - 4.0, v - 3.0, 8.0, 8.0], overlay.INK, 4.0)
+    b.fill([u - 3.5, v - 3.5, 7.0, 7.0], overlay.WHITE, 3.5)
+}
+
+priv fn record_indicator(mut b: overlay.Batch, font: overlay.Atlas, status: workers.Status) {
+    let .Active(mic) = status else { return }
+    let text = match mic {
+        .Live => "REC   MIC", .Unavailable => "REC   MIC ERR", .Opening => "REC   MIC ...", .Muted => "REC",
+    }
+    let w = b.width
+    let style = overlay.Type { size: 15.0, shadow: true }
+    b.fill([w - 40.0, 29.0, 9.0, 9.0], [1.0, 0.18, 0.09, 1.0], 4.5)
+    let _ = b.text(font, w - 56.0 - font.measure(style, text), 39.0, style, text)
+}
+
+pub fn fixed(n: f32, places: u64) -> str { std.text.fmt_f32_fixed_ties_even(n, places) }
+
+priv fn message(s: Session) -> str {
+    if s.rewinding() { return "REWIND" }
+    if s.crash > 0.0 { return "RESPAWN    ${fixed(s.crash, 1)} s" }
+    if s.save_hold > 0.0 { return "SAVE SPAWN    ${fixed(s.save_hold * 100.0, 0)}%" }
+    if s.notice == .Camera {
+        let c = s.settings.profile().camera
+        if c.chase { return "CHASE    ${fixed(c.boom, 0)}°     ${fixed(c.distance, 1)} m" }
+        return "FPV    ${fixed(c.tilt, 0)}°"
+    }
+    s.notice.text()
+}
+
+priv fn instruments(mut b: overlay.Batch, font: overlay.Atlas, s: Session) {
+    let h = b.height
+    let w = b.width
+    if s.settings.hud {
+        let y = h - 34.0
+        let big = overlay.Type { size: 30.0, shadow: true }
+        let unit = overlay.Type { size: 14.0, shadow: true, color: overlay.SOFT }
+        let speed = s.quad.body.velocity.length() * 3.6
+        let x = b.text(font, 38.0, y, big, fixed(speed, 0))
+        x = b.text(font, x + 6.0, y, unit, "KM/H")
+        b.fill([x + 16.0, y - 19.0, 1.0, 19.0], [1.0, 1.0, 1.0, 0.48], 0.0)
+        x = b.text(font, x + 33.0, y, big, fixed(s.height, 1))
+        let _ = b.text(font, x + 6.0, y, unit, "M")
+        if s.settings.sticks {
+            stick(mut b, w - 117.0, h - 54.0, s.sticks[0], s.sticks[1])
+            stick(mut b, w - 58.0, h - 54.0, s.sticks[2], s.sticks[3])
+        }
+    }
+    let _ = b.text(font, 38.0, h - 80.0, overlay.Type { size: 18.0, shadow: true }, message(s))
+}
+
+// The workshop moves behind a stationary panel. Keep its leading sprites
+// in the batch and replace only the live recorder and diagnostic lines.
+priv fn layout(mut labels: Labels, mut b: overlay.Batch, font: overlay.Atlas, s: Session,
+               playtime: Option<u64>, lines: [str]) {
+    let w = b.width
+    let h = b.height
+    let page: Option<WorkshopPage> = if s.menu is .Some(m) && m.page.workshop() {
+        let d = m.tuning ?? s.settings.drone
+        .Some(WorkshopPage {
+            menu: m, selected: s.settings.drone, profile: s.settings.profiles[drone_index(d)]
+            width: w, height: h, scale: b.scale
+        })
+    } else { .None }
+    if page.is_some() && page == labels.workshop {
+        b.count = labels.count
+    } else if s.menu is .Some(m) {
+        let panel = m.panel(s.settings, s.started)
+        if m.page == .Home {
+            panel.playtime_ms = playtime
+            if s.controller_owner != "" { panel.message = "Controller in use by ${s.controller_owner}" }
+        }
+        b.panel(font, panel)
+    } else {
+        if s.crash > 0.0 {
+            b.push([0.0, 0.0, w, h], [0.0; 4], [RESPAWN_SECONDS - s.crash, 0.0, 0.0, 1.0], -3.0)
+        }
+        instruments(mut b, font, s)
+    }
+    labels.workshop = if b.overflow { .None } else { move page }
+    labels.count = b.count
+    record_indicator(mut b, font, s.recording)
+    if s.settings.debug && (s.menu.is_none() || (s.menu is .Some(m) && m.page.workshop())) {
+        let (x, y): (f32, f32) = if s.menu.is_some() { (w - 336.0, h - 78.0) } else { (38.0, 45.0) }
+        let style = overlay.Type { size: 16.0, shadow: true }
+        for i in 0..lines.len() { let _ = b.text(font, x, y + 20.0 * i.to_f32(), style, lines[i]) }
+    }
+}
+
+priv fn Hud.arrange(mut hud: Hud, canvas: render.Canvas, s: Session) {
+    hud.layer.batch.start(canvas.width, canvas.height)
+    layout(mut hud.labels, mut hud.layer.batch, hud.layer.atlas, s, hud.playtime_ms, hud.debug)
+}
+
+pub fn Hud.compose(mut hud: Hud, canvas: render.Canvas, s: Session) -> render.Canvas
+    needs { metal.Metal } fails { metal.Error } {
+    hud.arrange(canvas, s)
+    render.Canvas { sprites: hud.layer.stage(canvas.slot)?, ..canvas }
+}
+
+// The workshop, standalone profiler and comparison captures use a separate
+// transparent layer. The main flight encodes the same sprites during post.
+pub fn Hud.draw(mut hud: Hud, cmd: metal.Id, target: metal.Id, canvas: render.Canvas, s: Session)
+    needs { metal.Metal } fails { metal.Error } {
+    hud.arrange(canvas, s)
+    hud.layer.submit(canvas.slot, cmd, target, false)?
+}

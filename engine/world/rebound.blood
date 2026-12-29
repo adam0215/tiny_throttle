@@ -1,0 +1,64 @@
+namespace world
+
+@derive(Copy, Eq)
+priv struct Column {
+    origin: flight.V
+    velocity: flight.V
+    radius: f32
+    start: f32
+}
+
+@derive(Copy, Eq)
+priv struct Rebound {
+    bottom: f32 = 0.0
+    head: f32 = 0.0
+    fastest: f32 = 0.0
+    jet: Option<Column> = .None
+}
+
+priv fn cavity_head(g: FlowGrid, point: flight.V) -> Option<f32> {
+    let uv = point.sub(g.origin).div(FLUID_DX)
+    if uv.x.min(uv.y) < 1.0 || uv.x.max(uv.y) > (FLUID_SIZE - 2).to_f32() { return .None }
+    let i = uv.y.to_u64() * FLUID_SIZE + uv.x.to_u64()
+    let a = g.cells[i].head
+    let b = g.cells[i + 1].head
+    let c = g.cells[i + FLUID_SIZE].head
+    let d = g.cells[i + FLUID_SIZE + 1].head
+    let x = uv.x - uv.x.floor()
+    let y = uv.y - uv.y.floor()
+    .Some((a + (b - a) * x) * (1.0 - y) + (c + (d - c) * x) * y)
+}
+
+/// A closing cavity must rise through zero, so a glancing strike that
+/// never opened one leaves just a wake. Interpolate the crossing time.
+priv fn observe_cavity(mut r: Rebound, hit: Splash, now: f32, g: FlowGrid, sea: flight.Water) {
+    let age = now - hit.start
+    if r.jet.is_some() || age < 0.0 || age >= 0.48 { return }
+    let p = horizontal(hit.origin.add(hit.motion.scale(0.32 * age)))
+    let .Some(h) = cavity_head(g, p) else { return }
+    let previous = r.head
+    r.head = h
+    r.bottom = r.bottom.min(h)
+    r.fastest = r.fastest.max((h - previous) / FLUID_DT)
+    if previous >= 0.0 || h < 0.0 || r.bottom > -0.009 || r.fastest < 0.26 || sea.width == 0 { return }
+    let start = now - FLUID_DT * (h / (h - previous))
+    let wave = sea.sample(p, start)
+    if wave.depth < 0.07 { return }
+    let focus = 0.79 * (-2.0 * flight.GRAVITY * r.bottom).sqrt()
+    let speed = ((r.fastest + focus) * hit.scale().sqrt()).min(0.52 * hit.speed).min(2.6)
+    r.jet = .Some(Column {
+        origin: flight.v(p.x, p.y, wave.height)
+        velocity: hit.normal.scale(speed).add(hit.motion.scale(0.26))
+        radius: hit.drone.profile().reach() * 0.32, start
+    })
+}
+
+priv fn column_parameters(r: Rebound, seconds: f32) -> [[f32; 4]; 2] {
+    if r.jet is .Some(j) {
+        let age = seconds - j.start
+        if age >= 0.0 && age * flight.GRAVITY < 2.0 * j.velocity.z {
+            return [spray_vector(j.origin, age), spray_vector(j.velocity, j.radius)]
+        }
+    }
+    [[0.0; 4]; 2]
+}

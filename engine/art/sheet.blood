@@ -1,0 +1,141 @@
+namespace art
+
+@derive(Copy)
+priv struct SheetCell {
+    corners: [u64; 4]
+    adjacent: [Option<u64>; 4] = [.None; 4]
+    normal: [f64; 3]
+}
+
+priv fn sheet_cells(p: [[f64; 3]], columns: u64) -> Vec<SheetCell> {
+    let width = columns - 1
+    let height = p.len() / columns - 1
+    let cells = Vec.with_capacity<SheetCell>(width * height)
+    for row in 0..height {
+        for col in 0..width {
+            let at = row * columns + col
+            let a = sub(p[at + columns + 1], p[at])
+            let b = sub(p[at + columns], p[at + 1])
+            let cell = SheetCell {
+                corners: [at, at + 1, at + columns + 1, at + columns]
+                normal: unit(cross(a, b))
+            }
+            let i = cells.len()
+            if row > 0 { cell.adjacent[0] = .Some(i - width) }
+            if col + 1 < width { cell.adjacent[1] = .Some(i + 1) }
+            if row + 1 < height { cell.adjacent[2] = .Some(i + width) }
+            if col > 0 { cell.adjacent[3] = .Some(i - 1) }
+            cells.push(cell)
+        }
+    }
+    move cells
+}
+
+priv fn bend_angle(a: [f64; 3], b: [f64; 3]) -> f64 {
+    length(cross(a, b)).atan2(dot(a, b))
+}
+
+/// A tight fold dominates a shallow one. Weight each edge bisector by
+/// the angle of its fold. A free edge contributes a right angle.
+priv fn sheet_normals(cells: [SheetCell], count: u64) -> Vec<[f64; 3]> {
+    let normals = Vec.filled(count, ZERO)
+    for i in 0..cells.len() {
+        let c = cells[i]
+        for k in 0..4 {
+            let n = mul(c.normal, PI * 0.5)
+            if c.adjacent[k] is .Some(j) {
+                if j < i { continue }
+                let other = cells[j].normal
+                n = mul(unit(add(c.normal, other)), bend_angle(c.normal, other))
+            }
+            let a = c.corners[k]
+            let b = c.corners[(k + 1) % 4]
+            normals[a] = add(normals[a], n)
+            normals[b] = add(normals[b], n)
+        }
+    }
+    for c in cells {
+        for i in c.corners {
+            if length(normals[i]) < 1.0e-12 { normals[i] = c.normal }
+        }
+    }
+    for n in mut normals { n = unit(n) }
+    move normals
+}
+
+/// Measure thickness perpendicular to each face. A corner shared by
+/// several faces uses their interior angles to average the offsets.
+priv fn sheet_back(p: [[f64; 3]], cells: [SheetCell], thickness: f64) -> Vec<[f64; 3]> {
+    let n = sheet_normals(cells, p.len())
+    let weight = Vec.filled(p.len(), 0.0f64)
+    let reach = Vec.filled(p.len(), 0.0f64)
+    for cell in cells {
+        let ids = cell.corners
+        for k in 0..4 {
+            let i = ids[k]
+            let a = sub(p[ids[(k + 3) % 4]], p[i])
+            let b = sub(p[ids[(k + 1) % 4]], p[i])
+            let angle = bend_angle(a, b)
+            weight[i] += angle
+            reach[i] += angle / dot(cell.normal, n[i]).abs()
+        }
+    }
+    let back = Vec.with_capacity<[f64; 3]>(p.len())
+    for i in 0..p.len() { back.push(sub(p[i], mul(n[i], thickness * reach[i] / weight[i]))) }
+    move back
+}
+
+/// Thicken a row-major grid of quads inward. The outside winding runs
+/// along a row, then to the following row. Each strip keeps its own
+/// finish on both skins and on the exposed boundary.
+pub fn Form.sheet(mut m: Form, vertices: [[f64; 3]], columns: u64, thickness: f64, slots: [u64]) {
+    assert columns >= 2 && slots.len() == columns - 1 && thickness > 0.0
+    assert vertices.len() % columns == 0 && vertices.len() / columns >= 2
+    let front = Vec.with_capacity<[f64; 3]>(vertices.len())
+    for p in vertices { front.push(single(p)) }
+    let cells = sheet_cells(front, columns)
+    let back = sheet_back(front, cells, thickness)
+    for cell in cells {
+        let ids = cell.corners
+        let slot = slots[ids[0] % columns]
+        m.face([front[ids[0]], front[ids[1]], front[ids[2]], front[ids[3]]], slot)
+        m.face([back[ids[3]], back[ids[2]], back[ids[1]], back[ids[0]]], slot)
+        for k in 0..4 {
+            if cell.adjacent[k].is_some() { continue }
+            let a = ids[k]
+            let b = ids[(k + 1) % 4]
+            m.face([front[b], front[a], back[a], back[b]], slot)
+        }
+    }
+}
+
+test "folding a sheet preserves normal thickness and closes only the perimeter" {
+    let m = Form { name: "angle" }
+    m.sheet([
+        [-1.0, 0.0, 0.0], ZERO, Z,
+        [-1.0, 1.0, 0.0], Y, add(Y, Z),
+    ], 3, 0.1, [1, 0])
+    assert m.faces.len() == 10
+    let ridge = single([0.1, 0.0, -0.1])
+    let n = 0u64
+    let trim = 0u64
+    for f in m.faces {
+        if f.slot == 1 { trim += 1 }
+        for p in f.points { if p == ridge { n += 1 } }
+    }
+    assert trim == 5 && n == 4
+}
+
+test "a flat interior has no bend to weight and follows the sheet plane" {
+    let m = Form { name: "blank" }
+    let vertices = Vec.from_fn(9) { i => [(i%3).to_f64(), (i/3).to_f64(), 0.0] }
+    m.sheet(vertices, 3, 0.012, [0, 0])
+    let centre = single([1.0, 1.0, -0.012])
+    let corners = 0u64
+    for face in m.faces {
+        for p in face.points {
+            if p == centre { corners += 1 }
+        }
+    }
+    assert corners == 4 && m.faces.len() == 16
+}

@@ -1,0 +1,233 @@
+namespace tiny_throttle
+
+pub struct Events {
+    pub focused: bool = true
+    pub loading: bool = false
+    pub dirty: bool = true
+    pub connected: bool = false
+    pub report: Option<u64> = .None
+    priv wired: Option<workers.Pad> = .None
+    pub fullscreen: bool = false
+    pub controller: mac.Controller = mac.Controller.new()
+    pub toggle_mic: bool = false
+    priv dragging: bool = false
+    priv silence: bool = false
+    priv baseline: bool = false
+    priv click: u16 = 0
+    priv controls: Controls = Controls {}
+    priv rumble: workers.Rumble = workers.Rumble.new()
+}
+
+pub fn Events.reset_controls(mut state: Events) {
+    state.controls = Controls {}
+    state.dragging = false
+    state.click = 0
+    state.baseline = true
+}
+
+priv fn Events.blur(mut state: Events, mut s: Session) {
+    state.focused = false
+    state.reset_controls()
+    state.silence = true
+    state.rumble = workers.Rumble.new()
+    s.pause(.None)
+    s.awaiting_idle = true
+}
+
+/// Minimization can prevent any further drawable from being presented.
+pub fn Events.silence_audio(mut state: Events, audio: std.sync.Channel<sound.Mix>) {
+    if !state.silence { return }
+    state.silence = false
+    publish_audio(audio, sound.Mix {})
+}
+
+priv fn Events.pointer(mut state: Events, window: mac.Window, mut s: Session, event: mac.Event) needs { mac.SDL } {
+    let .Some(m) = s.menu else { return }
+    let down = event.kind == mac.DOWN && event.button() == 1
+    let up = event.kind == mac.UP && event.button() == 1
+    if !down && !(state.dragging && (event.kind == mac.MOTION || up)) { return }
+    let (width, height) = window.dimensions(false)
+    if width == 0 || height == 0 { return }
+    let (x, y) = event.xy()
+    let (u, v) = overlay.area(width.to_f32(), height.to_f32()).pointer(x, y)
+    let menu = m
+    if down {
+        let (drag, click) = menu.press(s.settings, u, v)
+        state.dragging = drag
+        state.click = click
+        s.menu = .Some(menu)
+    }
+    if state.dragging { menu.drag(mut s.settings, u) }
+    if up { state.dragging = false }
+    state.dirty = true
+}
+
+pub fn Events.poll(mut state: Events, window: mac.Window, mut s: Session, wire: Wire, scripted: bool) -> bool needs { mac.SDL } {
+    let event = mac.Event.new()
+    state.toggle_mic = false
+    while mac.SDL.poll(mut event) {
+        let kind = event.kind
+        if kind == mac.QUIT || kind == mac.CLOSE { return false }
+        if kind >= 0x650 && kind < 0x660 { state.controller.event(event) }
+        if kind >= 0x202 && kind <= 0x218 { state.dirty = true }
+        if scripted { continue }
+        if kind == mac.BLUR || kind == 0x209 {
+            state.blur(mut s)
+            state.haptics(wire, [0, 0])
+        } else if kind == mac.FOCUS {
+            state.focused = true
+        } else if kind == 0x217 || kind == 0x218 {
+            state.fullscreen = kind == 0x217
+            s.settings.fullscreen = state.fullscreen
+        } else if kind == mac.KEY_UP {
+            state.controls.key(event.key(), false)
+        } else if state.focused && kind == mac.KEY_DOWN && !event.repeat() {
+            if event.key() == 102 { s.settings.fullscreen = !s.settings.fullscreen }
+            else if event.key() == 109 { state.toggle_mic = !state.toggle_mic }
+            else { state.controls.key(event.key(), true) }
+            state.dirty = true
+        } else if state.focused && !state.loading && kind >= mac.MOTION && kind <= mac.UP {
+            state.pointer(window, mut s, event)
+        }
+    }
+    true
+}
+
+pub fn Events.sample(mut state: Events, mut s: Session, wire: Wire, dt: f32, scripted: bool) -> (Buttons, Option<[f32; 4]>)
+    needs { mac.SDL } {
+    let report = state.controller.poll()
+    let from_pad = state.connected && state.wired.is_none()
+    let buttons = state.input(mut s, wire.poll(), report, dt, scripted)
+    if from_pad && state.wired.is_some() { state.controller.feedback([0, 0]) }
+    buttons
+}
+
+priv fn Events.input(mut state: Events, mut s: Session, usb: Option<(Option<workers.Pad>, u16, str)>,
+                     report: (Option<workers.Pad>, u16), dt: f32, scripted: bool) -> (Buttons, Option<[f32; 4]>) {
+    let (pad, presses) = report
+    let previous = state.wired.is_some()
+    let edges: u16 = 0
+    if usb is .Some((sample, taps, owner)) {
+        state.wired = sample
+        edges = taps
+        let message = if pad.is_some() { "" } else { owner.clone() }
+        if s.controller_owner != message { s.controller_owner = move message; state.dirty = true }
+    }
+    let wired = state.wired.is_some()
+    if wired || previous {
+        // Expose an unplug even if SDL has a second source ready in this same frame.
+        pad = state.wired
+        presses = edges
+    }
+    state.report = if pad is .Some(sample) { .Some(sample.sampled_ns) } else { .None }
+    if state.connected != pad.is_some() || previous != wired {
+        state.connected = pad.is_some()
+        state.reset_controls()
+        state.rumble = workers.Rumble.new()
+        state.dirty = true
+        if !scripted {
+            state.silence = true
+            s.awaiting_idle = true
+            if !state.connected || s.menu.is_none() {
+                s.pause(if state.connected { .Connected } else { .Disconnected })
+            } else if s.menu is .Some(m) && m.message == .Disconnected {
+                s.menu = .Some(Menu { message: .None, ..m })
+            }
+        }
+    }
+    if !state.focused || scripted { return (Buttons {}, .None) }
+    // Buttons held at takeover remain visible, but only a new press can resume.
+    if state.baseline { presses = 0; state.baseline = false }
+    state.controls.orbit = s.menu is .Some(m) && m.page == .Drones
+    let b = state.controls.sample(pad, presses, s.settings.calibration, dt, s.menu.is_some())
+    b.pressed |= state.click
+    state.click = 0
+    if b.pressed != 0 { state.dragging = false; state.dirty = true }
+    let raw: Option<[f32; 4]> = if pad is .Some(p) { .Some(p.axes) } else { .None }
+    (b, raw)
+}
+
+pub fn Events.haptics(state: Events, wire: Wire, force: [u8; 2]) needs { mac.SDL } {
+    if state.wired.is_some() { wire.feedback(force) } else { state.controller.feedback(force) }
+}
+
+pub fn Events.feedback(mut state: Events, s: Session, wire: Wire, now: u64) needs { mac.SDL } {
+    if !state.connected { return }
+    let f = s.feedback
+    let gain = if s.airflow().is_some() { s.settings.rumble } else { 0.0 }
+    if state.rumble.pulse(now, f.touch, f.rub, f.flow[0], f.flow[1], gain) is .Some(force) {
+        state.haptics(wire, force)
+    }
+}
+
+test "a wired takeover cannot fly on taps queued before the first host frame" {
+    let s = Session.new(Settings.defaults())
+    let e = Events {}
+    s.menu = .None
+    s.awaiting_idle = false
+    let _ = e.input(mut s, .None, (.Some(workers.Pad {}), 0), 0.01, false)
+    s.menu = .None
+    s.awaiting_idle = false
+    let held = workers.Pad { buttons: A | MENU }
+    let (b, raw) = e.input(mut s, .Some((.Some(held), A | MENU, "")), (.Some(workers.Pad {}), X), 0.01, false)
+    assert b.pressed == 0 && b.held == (A | MENU)
+    assert raw == .Some([0.0; 4]) && s.awaiting_idle
+    assert s.menu is .Some(m) && m.message == .Connected
+    assert e.input(mut s, .Some((.Some(held), A, "")), (.None, 0), 0.01, false).0.pressed == A
+}
+
+test "a pad connected during keyboard pause must still return to idle" {
+    let s = Session.new(Settings.defaults())
+    let e = Events {}
+    s.started = true
+    s.awaiting_idle = false
+    s.menu = .Some(Menu { page: .Input })
+    let high = workers.Pad { axes: [0.0, 0.72, 0.0, 0.0] }
+    let (b, _) = e.input(mut s, .None, (.Some(high), A), 0.01, false)
+    assert s.awaiting_idle && b.pressed == 0
+    assert s.menu is .Some(m) && m.page == .Input
+    s.menu = .None
+    let (lift, _) = e.input(mut s, .None, (.Some(high), 0), 0.01, false)
+    assert s.awaiting_idle && lift.input.throttle > 0.02
+}
+
+test "an unplug pauses before automatic fallback and discards the replacement pad's taps" {
+    let s = Session.new(Settings.defaults())
+    let e = Events {}
+    let _ = e.input(mut s, .Some((.Some(workers.Pad {}), 0, "")), (.None, 0), 0.01, false)
+    s.menu = .None
+    s.awaiting_idle = false
+    let pad = workers.Pad { buttons: MENU }
+    let (offline, zero) = e.input(mut s, .Some((.None, 0, "")), (.Some(pad), MENU), 0.01, false)
+    assert !e.connected && offline.pressed == 0 && zero.is_none()
+    assert s.menu is .Some(m) && m.message == .Disconnected
+    let (fresh, axes) = e.input(mut s, .Some((.None, 0, "")), (.Some(pad), MENU), 0.01, false)
+    assert e.connected && fresh.pressed == 0 && fresh.held == MENU
+    assert axes.is_some() && s.awaiting_idle
+}
+
+test "focus loss and loading clear pending gestures before a drawable is available" {
+    let e = Events {}
+    let s = Session.new(Settings.defaults())
+    s.menu = .None
+    s.awaiting_idle = false
+    e.controls.key(119, true)
+    e.dragging = true
+    e.click = A
+    e.blur(mut s)
+    assert e.silence && s.awaiting_idle && s.menu.is_some()
+    assert !e.focused && !e.dragging && e.click == 0
+    let queue = std.sync.Channel.new<sound.Mix>(2)
+    defer std.sync.Channel.release(move queue)
+    e.silence_audio(queue)
+    e.silence_audio(queue)
+    assert queue.len() == 1
+    assert queue.try_recv() is .Ok(mix) && mix.silent()
+    e.controls.key(114, true)
+    e.dragging = true
+    e.click = A
+    e.reset_controls()
+    let b = e.controls.sample(.None, 0, Calibration {}, 0.1, false)
+    assert !e.dragging && e.click == 0
+    assert b.pressed == 0 && b.held == 0 && b.input.throttle == 0.0
+}

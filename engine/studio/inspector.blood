@@ -1,0 +1,150 @@
+namespace studio
+
+@derive(Copy, Eq)
+pub struct Readout {
+    pub fps: f32 = 0.0
+    pub frame_p95: f32 = 0.0
+    pub cpu_ms: f32 = 0.0
+    pub objects: u64 = 0
+    pub bake_ms: f32 = 0.0
+    pub hits: u64 = 0
+    pub stages: u64 = 0
+    pub quality: Option<Bake> = .None
+    pub stale: bool = false
+    pub placing: bool = false
+    pub preparing: Option<Bake> = .None
+    pub shader_error: bool = false
+    pub samples: u64 = 0
+}
+
+@derive(Copy)
+priv struct SampleWindow {
+    count: u64 = 0
+    cpu: f32 = 0.0
+    elapsed: f32 = 0.0
+    longest: f32 = 0.0
+    second: f32 = 0.0
+}
+
+pub struct Inspector {
+    pub readout: Readout = Readout {}
+    priv applied: Placement = Placement {}
+    priv place: Option<world.Place> = .None
+    priv probes: [[f32; 4]; 6] = [[0.0; 4]; 6]
+    priv sun: [f32; 2] = [0.0; 2]
+    priv profiling: bool = false
+    priv window: SampleWindow = SampleWindow {}
+}
+
+pub fn Inspector.reloaded(mut i: Inspector, p: Preview) {
+    let day = p.active.settings.day
+    i.sun = [day.azimuth, day.elevation]
+    i.readout.stale = false
+}
+
+/// Defer scene work during a drag. A changing sun marks the current bake stale
+/// until the artist requests a bake, or releases a changed module or probe.
+pub fn Inspector.pending(mut i: Inspector, p: Preview, dragging: bool) -> Option<Bake> {
+    let a = p.active
+    let day = a.settings.day
+    let geometry = i.place != .Some(a.place) || !i.applied.same_objects(a.placement)
+    let changed = geometry || i.probes != a.settings.probes
+    i.readout.placing = changed && dragging
+    i.readout.stale = i.sun != [day.azimuth, day.elevation]
+    if i.profiling != p.profile {
+        i.profiling = p.profile
+        i.window = SampleWindow {}
+        i.readout.samples = 0
+        i.readout.fps = 0.0
+        i.readout.frame_p95 = 0.0
+        i.readout.cpu_ms = 0.0
+    }
+    if i.readout.placing { return .None }
+    // Probe locations feed the renderer's live reflection pass. A probe-only
+    // adjustment can retain every static map, including a previous final bake.
+    if !geometry && !i.readout.stale && p.bake.is_none() {
+        i.probes = a.settings.probes
+        return .None
+    }
+    if changed { return .Some(p.bake ?? .Quick) }
+    p.bake
+}
+
+/// While a probe is being dragged only its handles move. The GPU captures the
+/// final position once, on release, using the existing scene.
+pub fn Inspector.settings(i: Inspector, p: Preview) -> render.Options {
+    let settings = p.gpu()
+    settings.probes = i.probes
+    settings
+}
+
+pub fn Inspector.commit(mut i: Inspector, mut p: Preview, quality: Option<Bake>) {
+    if p.active.splash is .Some(drop) {
+        p.active.splash = .Some(Drop { impact: .Pending, ..drop })
+    }
+    i.applied = p.active.placement.clone()
+    i.place = .Some(p.active.place)
+    i.probes = p.active.settings.probes
+    i.readout.placing = false
+    i.readout.quality = quality
+    i.reloaded(p)
+    p.bake = .None
+}
+
+/// Nearest-rank p95 of 30 samples is the second longest interval. Retaining
+/// both maxima also handles repeated frame times without sorting or allocating.
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+pub fn Inspector.frame(mut i: Inspector, elapsed_ms: f32, submit_ms: f32) {
+    let w = i.window
+    w.second = w.second.max(w.longest.min(elapsed_ms))
+    w.longest = w.longest.max(elapsed_ms)
+    w.count += 1
+    w.elapsed += elapsed_ms
+    w.cpu += submit_ms
+    if w.count < 30 { i.window = w; return }
+    i.readout.frame_p95 = w.second
+    i.readout.fps = 30000.0 / w.elapsed.max(0.001)
+    i.readout.cpu_ms = w.cpu / 30.0
+    i.readout.samples = i.readout.samples.saturating_add(w.count)
+    i.window = SampleWindow {}
+}
+
+test "presentation intervals and CPU submission times are independent" {
+    let i = Inspector {}
+    for j in 0..30 { i.frame(if j < 28 { 10.0 } else { 40.0 }, 2.0) }
+    assert i.readout.frame_p95 == 40.0 && i.readout.samples == 30
+    assert (i.readout.fps - 83.3333).abs() < 0.001
+    assert i.readout.cpu_ms == 2.0
+}
+
+test "dragging updates the ruler and requests a single bake on release" {
+    let i = Inspector {}
+    let p = Preview.new()
+    i.commit(mut p, .None)
+    assert i.pending(p, false).is_none() && !i.readout.stale
+    p.active.settings.day.azimuth += 1.0
+    assert i.pending(p, false).is_none() && i.readout.stale
+    p.add_near_view()?
+    assert i.pending(p, true).is_none() && i.readout.placing
+    assert i.pending(p, false) == .Some(.Quick)
+    i.commit(mut p, .Some(.Quick))
+    assert i.pending(p, false).is_none() && !i.readout.placing && !i.readout.stale
+    p.active.settings.probes[0][1] += 1.0
+    p.bake = .Some(.Final)
+    assert i.pending(p, false) == .Some(.Final)
+}
+
+test "probe handles move without recapturing static maps or losing a final bake" {
+    let p = Preview.new()
+    let i = Inspector {}
+    i.commit(mut p, .Some(.Final))
+    let baked = i.settings(p)
+    p.active.settings.probes[0][2] += 2.0
+    assert i.pending(p, true).is_none() && i.readout.placing
+    assert i.settings(p).probes == baked.probes
+    assert i.pending(p, false).is_none() && !i.readout.placing
+    assert i.settings(p).probes == p.active.settings.probes
+    assert i.readout.quality == .Some(.Final)
+    p.bake = .Some(.Quick)
+    assert i.pending(p, false) == .Some(.Quick)
+}

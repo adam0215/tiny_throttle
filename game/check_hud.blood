@@ -1,0 +1,64 @@
+namespace tiny_throttle
+
+// Keep the wall beneath the instruments stationary. A separate submission
+// serves as the reference for both profiling and shared-pass drawing.
+priv fn instrument_frame(mut t: Take, view: render.View, s: Session)
+    -> Vec<u8> needs { metal.Metal } fails { metal.Error } {
+    let pool = metal.Metal.push()
+    defer metal.Metal.pop(pool)
+    render_check(mut t, view, render.FULL)?
+    let cmd = metal.Metal.command(t.renderer.ctx.queue)
+    t.hud.draw(cmd, t.target, t.canvas, s)?
+    complete(cmd)?
+    pixels(t.target, t.canvas.width, t.canvas.height)
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn altered_bytes(a: [u8], b: [u8]) -> u64 {
+    assert a.len() == b.len()
+    let count = 0u64
+    for i in 0..a.len() {
+        if a[i] != b[i] { count += 1 }
+    }
+    count
+}
+
+priv fn check_hud(mut t: Take)
+    needs { std.tasks.Tasks, mac.Angles, metal.Metal, std.sys.Clock, std.sys.Stdio } fails { metal.Error, workers.Invalid } {
+    let s = Session.new(lap_settings(.Koket))
+    for frame in 0..=WARMUP { t.replay(mut s, frame)? }
+    let wall = observer(flight.v(-4.3, 1.1, 2.4), flight.v(-4.9, 1.1, 2.4), 0.37, 1.0)
+    let resources = metal.Resources.new()
+    defer resources.clear()
+    let timers = ProfileTimers.open(mut resources, t.renderer.ctx, 2)?
+    let bare: Vec<u8> = []
+    for i in 0..2 {
+        s.settings.hud = i == 1
+        s.settings.sticks = i == 1
+        let image = instrument_frame(mut t, wall, s)?
+        let row: Option<metal.CounterRow> = if timers is .Some(page) { .Some(page.row(i)) } else { .None }
+        let _ = profile_draw(mut t, s, wall, .Hud, row)?
+        t.canvas.samples = .None
+        t.hud.layer.samples = .None
+        let profile = pixels(t.target, t.canvas.width, t.canvas.height)
+        verify_view(image == profile, "Profiling changed the HUD with instruments ${s.settings.hud}")?
+        let cmd = metal.Metal.command(t.renderer.ctx.queue)
+        let canvas = t.hud.compose(t.canvas, s)?
+        let _ = t.scene.show(t.renderer, mut cmd, canvas, t.target, wall, s.settings.hour)?
+        complete(cmd)?
+        let merged = pixels(t.target, t.canvas.width, t.canvas.height)
+        let changed = altered_bytes(image, merged)
+        verify_view(changed == 0, "Shared HUD pass changed $changed bytes with instruments ${s.settings.hud}")?
+        if i == 0 { bare = move image } else {
+            let count = altered_bytes(image, bare)
+            std.sys.Stdio.eprintln("Köket · $count bytes changed by instruments")
+            verify_view(count > 1000, "Instruments missing from the HUD")?
+        }
+    }
+}
+
+test "HUD comparison counts channels independently, including alpha" {
+    let base = [50u8, 10, 0, 255, 0, 0, 0, 0]
+    assert altered_bytes(base, base) == 0
+    assert altered_bytes(base, [51, 10, 1, 255, 0, 0, 0, 255]) == 3
+}

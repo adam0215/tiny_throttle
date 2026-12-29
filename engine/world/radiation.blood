@@ -1,0 +1,111 @@
+namespace world
+
+priv fn sea_pair(cell: flight.WaterCell) -> flight.V { flight.v(cell.amplitude, cell.phase, 0.0) }
+
+priv fn incident_band(q: flight.V, shift: f32, lag: f32, wave: flight.Band) -> (f32, f32) {
+    let k = wave.k
+    let phase = k * (q.x * wave.x + q.y * wave.y + shift) + (9.81 * k).sqrt() * (lag - wave.delay)
+    let (s, c) = phase.sin_cos()
+    let amplitude = wave.mm * 0.001
+    (s * amplitude, -c * amplitude)
+}
+
+/// Same incident phase and refraction as flight. A hull stops local
+/// fetch while the wave arriving at its side carries offshore momentum.
+priv fn incident(p: flight.V, cells: [flight.WaterCell], pitch: f32, lag: f32) -> simd<f32, 4> {
+    let x = (p.x / pitch + 256.0).clamp(0.0, 512.0)
+    let y = (p.y / pitch + 256.0).clamp(0.0, 512.0)
+    let i = std.num.min(x.to_u64(), GRID - 2)
+    let j = std.num.min(y.to_u64(), GRID - 2)
+    let u = x - i.to_f32()
+    let v = y - j.to_f32()
+    let k = i + j * GRID
+    let a = sea_pair(cells[k]).scale(1.0 - u).add(sea_pair(cells[k + 1]).scale(u))
+    let b = sea_pair(cells[k + GRID]).scale(1.0 - u).add(sea_pair(cells[k + GRID + 1]).scale(u))
+    let field = a.scale(1.0 - v).add(b.scale(v))
+    let q = flight.v(p.x + 2.15 * workers.survey_sin(p.x * 0.078 - p.y * 0.165),
+        p.y + 1.58 * workers.survey_sin(p.x * 0.181 + p.y * 0.07), 0.0)
+    let (sx, cx) = incident_band(q, field.y, lag, flight.WAVES[0])
+    let (sy, cy) = incident_band(q, field.y, lag, flight.WAVES[2])
+    std.simd.f32x4.from_array([sx, sy, cx, cy]) * std.simd.f32x4.splat(0.24 + 0.42 * field.x)
+}
+
+@derive(Copy)
+priv struct Radiator {
+    center: flight.V
+    rise: simd<f32, 4>
+    dx: simd<f32, 4>
+    dy: simd<f32, 4>
+    area: f32 = 0.0
+    faces: f32 = 0.0
+}
+
+priv struct Radiation {
+    owner: Vec<u8>
+    hulls: Vec<Radiator> = []
+}
+
+/// Fit the two complex bands simultaneously at the same six stations
+/// as Mooring.frame. Each lane carries one sine or cosine coefficient.
+priv fn radiator(m: flight.Mooring, cells: [flight.WaterCell], pitch: f32) -> Radiator {
+    let port = [std.simd.f32x4.splat(0.0); 3]
+    let starboard = [std.simd.f32x4.splat(0.0); 3]
+    for i in 0..3 {
+        let p = m.pivot.add(m.along.scale(i.to_f32() - 1.0))
+        port[i] = incident(p.sub(m.across), cells, pitch, m.lag)
+        starboard[i] = incident(p.add(m.across), cells, pitch, m.lag)
+    }
+    let a = port[0] + std.simd.f32x4.splat(2.0) * port[1] + port[2]
+    let b = starboard[0] + std.simd.f32x4.splat(2.0) * starboard[1] + starboard[2]
+    let rise = (a + b) * std.simd.f32x4.splat(0.125)
+    let along = (port[2] - port[0] + (starboard[2] - starboard[0])) * std.simd.f32x4.splat(0.25)
+    let roll = (b - a) * std.simd.f32x4.splat(0.125)
+    let u = std.simd.f32x4.to_array(along / std.simd.f32x4.splat(m.along.norm2()))
+    let v = std.simd.f32x4.to_array(roll / std.simd.f32x4.splat(m.across.norm2()))
+    let dx: [f32; 4] = [0.0; 4]
+    let dy: [f32; 4] = [0.0; 4]
+    for i in 0..4 {
+        let tilt = m.along.scale(u[i]).add(m.across.scale(v[i])).limited(m.max_slope)
+        dx[i] = tilt.x
+        dy[i] = tilt.y
+    }
+    Radiator { center: m.pivot, rise, dx: std.simd.f32x4.from_array(dx), dy: std.simd.f32x4.from_array(dy) }
+}
+
+/// Distribute the volume flux over the exposed faces. One half escapes
+/// under the keel. The second derivative brings in the squared frequency.
+priv fn hull_force(r: Radiation, i: u64) -> simd<f32, 4> {
+    let id = r.owner[i].to_u64()
+    if id >= r.hulls.len() { return std.simd.f32x4.splat(0.0) }
+    let h = r.hulls[id]
+    let d = basin_point(i).sub(h.center)
+    let lift = h.rise + std.simd.f32x4.splat(d.x) * h.dx + std.simd.f32x4.splat(d.y) * h.dy
+    let a = flight.WAVES[0].k * HARBOR_STEP
+    let b = flight.WAVES[2].k * HARBOR_STEP
+    let band = std.simd.f32x4.from_array([a * a, b * b, a * a, b * b])
+    band * lift * std.simd.f32x4.splat(0.5 * h.area / h.faces.max(1.0))
+}
+
+priv fn radiation(mut distance: [f32], site: Site) -> Radiation {
+    let result = Radiation { owner: Vec.filled(HARBOR, 255) }
+    for id in 0..site.moorings.len() {
+        let h = radiator(site.moorings[id], site.water, site.place.pitch())
+        site.hulls[id].stamp(HARBOR_ORIGIN, HARBOR_STEP, SHORE, HARBOR_ROWS, 0.015) { i =>
+            if distance[i] > 0.0 {
+                result.owner[i] = id.to_u8()
+                distance[i] = 0.0
+                h.area += 1.0
+            }
+        }
+        result.hulls.push(h)
+    }
+    for i in 0..HARBOR {
+        let id = result.owner[i].to_u64()
+        if id >= result.hulls.len() || i % SHORE == 0 || (i + 1) % SHORE == 0 { continue }
+        if distance[i - 1] > 0.0 { result.hulls[id].faces += 1.0 }
+        if distance[i + 1] > 0.0 { result.hulls[id].faces += 1.0 }
+        if i >= SHORE && distance[i - SHORE] > 0.0 { result.hulls[id].faces += 1.0 }
+        if i + SHORE < HARBOR && distance[i + SHORE] > 0.0 { result.hulls[id].faces += 1.0 }
+    }
+    move result
+}

@@ -1,0 +1,141 @@
+namespace tiny_throttle
+
+@derive(Copy, Eq)
+priv enum Graphics {
+    Game, WindowTest, GpuTest, Views, Gallery, Capture, Bench, Take, Workshop, Review, Profile,
+}
+
+@derive(Copy, Eq)
+priv enum Command { Help, Smoke, Assets, AudioTest, Bake, Listen, Draw(Graphics) }
+
+priv fn command(args: [str]) -> Command fails { workers.Invalid } {
+    if args.is_empty() { return .Draw(.Game) }
+    match args[0] {
+        "-h" | "--help" => .Help,
+        "--smoke" => .Smoke,
+        "--check-assets" => .Assets,
+        "--audio-test" => .AudioTest,
+        "--bake" => .Bake,
+        "--listen" => .Listen,
+        "--window-test" => .Draw(.WindowTest),
+        "--gpu-test" => .Draw(.GpuTest),
+        "--check-views" => .Draw(.Views),
+        "--gallery" => .Draw(.Gallery),
+        "--bench" => .Draw(.Bench),
+        "--capture" if args.len() == 1 || args[1] == "motion" => .Draw(.Capture),
+        "--capture" | "--trailer" | "--sequence" | "--stability" => .Draw(.Take),
+        "--workshop" => .Draw(.Workshop),
+        "--review" => .Draw(.Review),
+        "--profile" | "--profile-water" => .Draw(.Profile),
+        _ => fail workers.Invalid { message: "Unknown command ${std.text.fmt_quoted(args[0])}. Run tiny_throttle --help." },
+    }
+}
+
+priv fn start(args: [str])
+    needs { metal.Compiler, mac.Angles, workers.AudioMath, std.tasks.Tasks, std.sys.Clock, mac.SDL,
+            mac.Audio, mac.Opus, mac.Usb, mac.Registry, overlay.Quartz, metal.Metal, std.sys.Env,
+            std.sys.Fs, std.sys.Stdio } fails { metal.Error, workers.Invalid } {
+    let job = match command(args)? {
+        .Help => return say(HELP)?,
+        .Smoke => return smoke_test()?,
+        .Assets => return check_assets()?,
+        .AudioTest => return check_speaker(args)?,
+        .Bake => return prewarm(args)?,
+        .Listen => return listen(args)?,
+        .Draw(mode) => mode,
+    }
+
+    let pool = metal.Metal.push()
+    defer metal.Metal.pop(pool)
+    let ctx = metal.Context.open(metal.radiance_format(std.os.env("TT_HDR") ?? ""))?
+    defer ctx.close()
+    let gpu = metal.device_name(ctx.device)
+    let msaa = metal.Metal.supports_samples(ctx.device, 4)
+    std.sys.Stdio.eprintln("Tiny Throttle · $gpu · 4× MSAA $msaa")
+
+    let r = metal.Resources.new()
+    defer r.clear()
+    let streamed = job == .Bench && enabled("TT_STREAM")
+    match job {
+        .Game | .WindowTest => play(ctx, mut r, job == .WindowTest)?,
+        .Bench if streamed => stream(ctx, mut r, args)?,
+        .Bench if args.len() > 1 => takes(ctx, mut r, args)?,
+        .Capture | .Bench => rehearse(ctx, mut r, args)?,
+        .Take => takes(ctx, mut r, args)?,
+        .Workshop => workshop(ctx, mut r, args)?,
+        .Review => review(ctx, mut r, args)?,
+        .Profile => profile(ctx, mut r, args)?,
+        .Views => check_views(ctx, args)?,
+        .GpuTest => {
+            let lib = render.library(mut r, ctx)?
+            let _ = render.stages(mut r, ctx, lib, .None)?
+            proof(ctx, mut r)?
+        }
+        .Gallery => gallery(ctx, mut r, if args.len() > 1 { args[1].clone() } else { "" })?,
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Clock, std.sys.Stdio, std.sys.Env, std.sys.Fs } {
+    provide { mac.Angles, mac.AudioMath.Apple, std.tasks.PoolTasks, mac.SDL, mac.Audio, mac.Opus,
+              mac.Usb, mac.Registry, overlay.Quartz, metal.Metal, metal.Compiler } {
+        provide { AppFiles(mac.resources()) } {
+            start(std.os.args()) catch {
+                metal.Error { message } => { std.sys.Stdio.eprintln(message); return 1 }
+                workers.Invalid { message } => { std.sys.Stdio.eprintln(message); return 1 }
+            }
+        }
+        return 0
+    }
+}
+
+priv const HELP: str = r#"Tiny Throttle · Apple Silicon
+
+Run tiny_throttle without arguments to fly.
+Choose a world with TT_WORLD=blueprint, varvet, appelbacken, skaret or koket.
+
+Capture and review
+  --gallery [SHOT,...]            Save named cameras or every view in this world
+  --capture                       Save the menu, launch, FPV, chase and crash
+  --capture motion [DRONE]        Stream a 70 Hz flight to stdout as raw RGBA
+  --capture sticks|wake|reflection|PASS
+  --listen [SHOT|whoop|airflow|doorway|contacts|trailer]
+  --workshop [motion|bench|replay]
+  --review FOLDER SECONDS
+  --sequence [TRACK]
+  --trailer WIDTH DETAIL [radio|-] [full]
+
+Test and measure
+  --smoke                         Run a synthetic frame without a display
+  --check-assets                  Validate and list runtime files without opening a window
+  --audio-test [SECONDS]          Measure the flight audio queue using silent output
+  --gpu-test                      Compile shaders and check an MSAA readback
+  --window-test                   Run a short flight with temporary settings
+  --check-views [CHECK [WORLD]]   Inspect lighting, motion and render passes
+  --check-views maps WORLD SHOT   Compare submissions at one gallery camera
+  --stability [SHOT]              Check subpixel shifts, yaw and roll
+  --bench [PASS]                  Save completed frame times to target/frames.json
+  --profile [PASS]
+  --profile-water SHOT
+  --bake [quick|final] [AZIMUTH ELEVATION]
+
+See engine/render/README.md for the checks, camera list and timing contract."#
+
+test "command errors and help are available before creating a Metal device" {
+    assert command([])? == .Draw(.Game)
+    assert command(["--help"])? == .Help && command(["-h"])? == .Help
+    assert command(["--smoke"])? == .Smoke
+    assert command(["--check-assets"])? == .Assets
+    assert command(["--audio-test", "3"])? == .AudioTest
+    assert command(["--listen", "contacts"])? == .Listen
+    assert command(["--bake", "final"])? == .Bake
+    assert (try command(["--unknown"])) is .Err(e) && e.message.contains("--help")
+}
+
+test "a flight capture and a named pass share flags but have different camera tracks" {
+    assert command(["--capture"])? == .Draw(.Capture)
+    assert command(["--capture", "motion", "scout"])? == .Draw(.Capture)
+    assert command(["--bench", "wake"])? == .Draw(.Bench)
+    for name in ["sticks", "wake", "reflection", "hall"] {
+        assert command(["--capture", name.clone()])? == .Draw(.Take)
+    }
+}

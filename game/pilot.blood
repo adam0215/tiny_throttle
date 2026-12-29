@@ -1,0 +1,145 @@
+namespace tiny_throttle
+
+pub const STEP: u64 = 14286000
+pub const DELTA: f32 = 0.014286
+pub const WARMUP: u64 = 60
+pub const SAMPLES: u64 = 600
+pub const FPV: u64 = 158
+pub const CHASE: u64 = 310
+pub const SWITCH: u64 = 175
+pub const RETURN: u64 = 350
+
+pub fn lap_settings(place: world.Place) -> Settings {
+    let settings = Settings.defaults()
+    if place == .Koket { settings.drone = .Whoop }
+    settings.launch(place, if place == .Skaret { 1 } else { 0 })
+    settings
+}
+
+pub fn movement(pressed: u16, roll: f32, pitch: f32, yaw: f32, throttle: f32) -> Buttons {
+    Buttons {
+        pressed, sticks: [-yaw, throttle, roll, pitch]
+        input: flight.Input { throttle, axes: flight.v(roll, pitch, yaw) }
+    }
+}
+
+priv fn yaw_error(angle: f32, q: flight.Q) -> f32 needs { mac.Angles } {
+    let forward = q.rotate(flight.X)
+    let delta = angle - mac.Angles.angle(forward.y, forward.x)
+    mac.shortest(delta)
+}
+
+/// Invert the installed stick curves in parallel. Attitude and lift stay under ordinary pilot control.
+pub fn demand(settings: Settings, dps: flight.V, lift: f32, pressed: u16) -> Buttons {
+    let tune = settings.tune()
+    let profile = settings.drone.profile()
+    let target = tune.collective(profile, tune.throttle_mid) * lift.clamp(0.2, 2.65)
+    let goal = flight.rotors([dps.x.abs(), dps.y.abs(), dps.z.abs(), target])
+    let low = std.simd.f32x4.splat(0.0)
+    let high = std.simd.f32x4.splat(1.0)
+    let half = std.simd.f32x4.splat(0.5)
+    for _ in 0..15 {
+        let mid = (low + high) * half
+        let a = flight.lanes(mid)
+        let rates = tune.target_dps(flight.v(a[0], a[1], a[2]))
+        let value = flight.rotors([rates.x, rates.y, rates.z, tune.collective(profile, a[3])])
+        let below = value < goal
+        low = std.simd.f32x4.select(below, mid, low)
+        high = std.simd.f32x4.select(below, high, mid)
+    }
+    let stick = flight.lanes((low + high) * half)
+    movement(pressed, stick[0].copysign(dps.x), stick[1].copysign(dps.y), stick[2].copysign(dps.z), stick[3])
+}
+
+priv fn orbit(s: Session, frame: u64, pressed: u16) -> Buttons needs { mac.Angles } {
+    let rate = std.f32.TAU / 8.6
+    let (a, b) = mac.circle(rate * (frame.to_f32() * DELTA - 0.6) - 0.85)
+    let offset = flight.v(3.1 * a, -1.73 * b, 0.0)
+    let target = offset.add(flight.v(-0.2, -0.07, 1.35 - 0.14 * b))
+    let tangent = flight.v(3.1 * b, 1.73 * a, 0.0).scale(rate)
+    let body = s.quad.body
+    let error = target.sub(body.position)
+    let v = body.velocity
+    let q = body.orientation
+    let accel = error.scale(4.5).add(tangent.sub(v).scale(3.2)).sub(offset.scale(rate).scale(rate))
+    accel.z = 9.81
+    let local = q.inverse().rotate_fused(accel.unit())
+    let yaw = yaw_error(mac.Angles.angle(tangent.y, tangent.x) + 0.42, q)
+    let dps = flight.v(-local.y * 480.0, local.x * 480.0, yaw * 230.0)
+    let up = q.rotate(flight.Z).z.max(0.65)
+    demand(s.settings, dps, (1.0 + 0.92 * error.z - 0.48 * v.z) / up, pressed)
+}
+
+pub fn pilot(frame: u64, s: Session) -> Buttons needs { mac.Angles } {
+    let pressed: u16 = if frame == 0 { A } else if frame == SWITCH || frame == RETURN { Y } else { 0 }
+    if frame < 4 { return Buttons { pressed } }
+    if s.settings.place == .Koket { return orbit(s, frame, pressed) }
+    let launch = s.settings.place.launch(s.settings.start)
+    let body = s.quad.body
+    let y = body.position.y - launch.y
+    let z = body.position.z - (launch.z - 0.12)
+    let v = body.velocity
+    let q = body.orientation
+    let speed: f32 = if frame >= 285 && frame < 312 { 10.0 } else if frame < 355 { 15.0 }
+                     else if frame < 480 { 0.0 } else { -15.0 }
+    let height: f32 = if frame >= 355 && frame < 465 { 4.0 } else { 1.55 }
+    let tilt = (2.3 * speed + 5.0 * (speed - v.x)).clamp(-57.0, 57.0)
+    let up = flight.v(mac.Angles.tangent(tilt * flight.RAD), -0.5 * y - 0.4 * v.y, 1.0).unit()
+    let local = q.inverse().rotate_fused(up)
+    let roll = (-local.y * 1.8).clamp(-0.75, 0.75)
+    let pitch = (local.x * 1.8).clamp(-0.75, 0.75)
+    let yaw = if frame < 415 { 0.0f32 } else if frame < 428 { 0.5 * std.f32.PI } else { std.f32.PI }
+    let turn = (yaw_error(yaw, q) * 1.5).clamp(-0.85, 0.85)
+    let speed_ratio = v.x / 15.0
+    let trim = s.settings.profile().throttle_mid + 0.25 * (1.0 - q.rotate(flight.Z).z) + 0.026 * (speed_ratio * speed_ratio)
+    movement(pressed, roll, pitch, turn, (trim + 0.12 * (height - z) - 0.058 * v.z).clamp(0.10, 0.85))
+}
+
+pub fn rehearsal_step(mut s: Session, frame: u64, course: flight.Course) needs { mac.Angles } fails { workers.Invalid } {
+    let dry = render.Lists.dry()
+    rehearsal_in(mut s, frame, course, mut dry)?
+}
+
+pub fn rehearsal_in(mut s: Session, frame: u64, course: flight.Course, mut lists: render.Lists)
+    needs { mac.Angles } fails { workers.Invalid } {
+    let place = s.settings.place
+    if frame == SWITCH && place != .Koket {
+        let i = drone_index(s.settings.drone)
+        s.settings.profiles[i].camera.boom = 2.0
+        s.settings.profiles[i].camera.distance = 0.85
+    }
+    let b = pilot(frame, s)
+    let _ = s.update_in(STEP, b, .None, course, mut lists)
+    let p = s.quad.body.position
+    if place == .Koket {
+        if s.quad.crashed || p.x.abs() >= 4.8 || p.y.abs() >= 3.25 || p.z >= 3.05 || (frame >= WARMUP && p.z < 0.65)
+            || (frame == RETURN && (p.x < 1.5 || p.y < 0.45)) || (frame == SAMPLES && p.x > -1.5) {
+            fail workers.Invalid { message: "Kitchen lap interrupted at $frame, (${p.x}, ${p.y}, ${p.z})" }
+        }
+        return
+    }
+    if s.quad.crashed || (frame >= WARMUP && s.height < 0.5) {
+        fail workers.Invalid { message: "${place.name()} interrupted on frame $frame, x=${p.x} m" }
+    }
+    if frame == RETURN && p.x <= place.launch(s.settings.start).x + 60.0 {
+        fail workers.Invalid { message: "Flight did not reach the fourth gate" }
+    }
+}
+
+test "all five timed laps and the Scout orbit clear their checkpoints" {
+    provide { std.sys.Host, mac.Angles } {
+        for place in WORLDS {
+            let site = place.scene()?.site()?
+            let settings = lap_settings(place)
+            let runs: u64 = if place == .Koket { 2 } else { 1 }
+            for run in 0..runs {
+                if run == 1 { settings.drone = .Scout }
+                let s = Session.new(settings)
+                site.with_course() { course =>
+                    for frame in 0..(WARMUP + SAMPLES) { rehearsal_step(mut s, frame, course)? }
+                }?
+                assert !s.quad.crashed && s.started
+            }
+        }
+    }
+}

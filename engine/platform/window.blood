@@ -1,0 +1,130 @@
+namespace mac
+
+@repr(transparent) @derive(Copy, Eq)
+pub struct Handle { priv raw: u64 }
+
+pub extern service SDL {
+    fn base_path() -> Option<std.ffi.CStr> = "SDL_GetBasePath"
+    fn version() -> i32 = "SDL_GetVersion"
+    fn hint(key: std.ffi.CStr, value: std.ffi.CStr) -> bool = "SDL_SetHint"
+    fn init(flags: u32) -> bool = "SDL_Init"
+    fn subsystem(flags: u32) -> bool = "SDL_InitSubSystem"
+    fn quit() = "SDL_Quit"
+    fn error() -> std.ffi.CStr = "SDL_GetError"
+    fn window(title: std.ffi.CStr, width: i32, height: i32, flags: u64) -> Option<Handle> = "SDL_CreateWindow"
+    fn minimum(window: Handle, w: i32, h: i32) -> bool = "SDL_SetWindowMinimumSize"
+    fn destroy(window: Handle) = "SDL_DestroyWindow"
+    fn size(window: Handle, @ptr mut w: [i32], @ptr mut h: [i32]) -> bool = "SDL_GetWindowSize"
+    fn pixels(window: Handle, @ptr mut w: [i32], @ptr mut h: [i32]) -> bool = "SDL_GetWindowSizeInPixels"
+    fn fullscreen(window: Handle, on: bool) -> bool = "SDL_SetWindowFullscreen"
+    fn flags(window: Handle) -> u64 = "SDL_GetWindowFlags"
+    fn view(window: Handle) -> Option<Handle> = "SDL_Metal_CreateView"
+    fn dispose(view: Handle) = "SDL_Metal_DestroyView"
+    fn layer(view: Handle) -> Option<metal.Id> = "SDL_Metal_GetLayer"
+    fn poll(mut event: Event) -> bool = "SDL_PollEvent"
+    fn ticks() -> u64 = "SDL_GetTicksNS"
+    fn delay(ms: u32) = "SDL_Delay"
+    fn connected(gamepad: Handle) -> bool = "SDL_GamepadConnected"
+    fn gamepad(id: u32) -> Option<Handle> = "SDL_OpenGamepad"
+    fn close_pad(gamepad: Handle) = "SDL_CloseGamepad"
+    fn axis(gamepad: Handle, axis: i32) -> i16 = "SDL_GetGamepadAxis"
+    fn button(gamepad: Handle, which: i32) -> bool = "SDL_GetGamepadButton"
+    fn rumble(gamepad: Handle, low: u16, high: u16, ms: u32) -> bool = "SDL_RumbleGamepad"
+}
+
+/// SDL returns Contents/Resources for an application and the executable
+/// directory for a command-line process. Copy the path before SDL quits.
+pub fn resources() -> str needs { SDL } {
+    let .Some(folder) = SDL.base_path() else { return "" }
+    let root = folder.to_str() ?? ""
+    if root.ends_with(".app/Contents/Resources/") { root.clone() } else { "" }
+}
+
+pub fn error(operation: str) -> metal.Error needs { SDL } {
+    let details = SDL.error().to_str() catch { std.Malformed {} => "SDL error" }
+    metal.Error { message: "$operation · $details" }
+}
+
+@derive(Copy)
+pub struct Window {
+    pub id: Handle
+    pub layer: metal.Id
+    priv view: Handle
+}
+
+@derive(Copy, Eq)
+pub enum Buffering { Double, Triple }
+
+pub fn Window.open(ctx: metal.Context, title: std.ffi.CStr, low_latency: bool) -> Window
+    needs { SDL, metal.Metal } fails { metal.Error } {
+    let buffering: Buffering = if low_latency { .Double } else { .Triple }
+    Window.sized(ctx, title, buffering, [1280, 720], [800, 500], false)?
+}
+
+pub fn Window.sized(ctx: metal.Context, title: std.ffi.CStr, buffering: Buffering,
+                    size: [i32; 2], minimum: [i32; 2], hidden: bool) -> Window
+    needs { SDL, metal.Metal } fails { metal.Error } {
+    // Test windows are hidden and non-focusable before SDL creates their native view.
+    let flags: u64 = 0x20002020 | if hidden { 0x80000008 } else { 0 }
+    let .Some(id) = SDL.window(title, size[0], size[1], flags) else { fail error("Create window") }
+    let _ = SDL.minimum(id, minimum[0], minimum[1])
+    let .Some(view) = SDL.view(id) else {
+        SDL.destroy(id)
+        fail error("Create Metal view")
+    }
+    let .Some(layer) = SDL.layer(view) else {
+        SDL.dispose(view)
+        SDL.destroy(id)
+        fail error("Get Metal layer")
+    }
+    metal.Metal.layer_device(layer, ctx.device)
+    metal.Metal.pixel_format(layer, metal.DISPLAY_BGRA)
+    metal.Metal.drawable_count(layer, if buffering == .Double { 2 } else { 3 })
+    metal.Metal.vsync(layer, true)
+    Window { id, view, layer }
+}
+
+pub fn Window.close(w: Window) needs { SDL } {
+    SDL.dispose(w.view)
+    SDL.destroy(w.id)
+}
+
+pub fn Window.dimensions(w: Window, physical: bool) -> (u64, u64) needs { SDL } {
+    let x: [i32; 1] = [0]
+    let y: [i32; 1] = [0]
+    let ok = if physical { SDL.pixels(w.id, mut x, mut y) } else { SDL.size(w.id, mut x, mut y) }
+    if !ok || x[0] <= 0 || y[0] <= 0 { return (0, 0) }
+    (x[0].to_u64(), y[0].to_u64())
+}
+
+pub fn Window.resize(w: Window, width: u64, height: u64) needs { metal.Metal } {
+    metal.Metal.drawable_size(w.layer, metal.Size { width: width.to_f64(), height: height.to_f64() })
+}
+
+/// SDL3 events share a 16-byte header. Keep unknown variants opaque and preserve 8-byte alignment.
+@repr(C) @derive(Copy)
+pub struct Event {
+    pub kind: u32 = 0
+    priv reserved: u32 = 0
+    pub timestamp: u64 = 0
+    pub words: [u32; 28] = [0; 28]
+}
+
+pub fn Event.repeat(e: Event) -> bool { e.words[5] & 0x100 != 0 }
+pub fn Event.key(e: Event) -> u32 { e.words[3] }
+pub fn Event.xy(e: Event) -> (f32, f32) { (std.f32.from_bits(e.words[3]), std.f32.from_bits(e.words[4])) }
+pub fn Event.button(e: Event) -> u32 { e.words[2] & 255 }
+pub fn Event.clicks(e: Event) -> u32 { (e.words[2] >> 16) & 255 }
+
+pub const QUIT: u32 = 0x100
+pub const FOCUS: u32 = 0x20e
+pub const BLUR: u32 = 0x20f
+pub const CLOSE: u32 = 0x210
+pub const KEY_DOWN: u32 = 0x300
+pub const KEY_UP: u32 = 0x301
+pub const MOTION: u32 = 0x400
+pub const DOWN: u32 = 0x401
+pub const UP: u32 = 0x402
+pub const WHEEL: u32 = 0x403
+
+pub fn Event.new() -> Event { Event {} }

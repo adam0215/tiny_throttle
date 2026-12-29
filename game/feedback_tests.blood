@@ -1,0 +1,88 @@
+namespace tiny_throttle
+
+test "a light landing pulses once and only a slide keeps the grips active" {
+    let .Some(rail) = flight.Fixture.new(flight.Z, flight.v(40.0, 10.0, 2.0), flight.Q {}, false)
+        else { assert false; return }
+    rail.material = .Metal
+    let course = flight.Course { parts: [rail] }
+    for speed in [0.0f32, 6.0] {
+        let s = Session.new(Settings.defaults())
+        let _ = s.update(16000000, Buttons { pressed: A }, .None, course)
+        s.quad = flight.Quad.from_body(.Freestyle, flight.Body {
+            position: flight.v(0.0, 0.0, 2.052), velocity: flight.v(speed, 0.0, -0.42)
+        })
+        let pulses: u64 = 0
+        let slide: f32 = 0.0
+        for _ in 0..24 {
+            let _ = s.update(16000000, Buttons {}, .None, course)
+            assert s.airflow().is_some()
+            if s.feedback.touch >= 0.22 {
+                pulses += 1
+                assert s.feedback.touch < 1.0 && s.feedback.sound.finish == .Metal
+            }
+            slide = slide.max(s.feedback.rub)
+        }
+        assert pulses == 1 && s.feedback.sound.strike == 1
+        assert (slide > 0.4) == (speed > 0.0)
+        s.pause(.None)
+        assert s.airflow().is_none()
+        assert s.feedback.sound.normal == 0.0 && s.feedback.sound.friction == 0.0
+        assert s.feedback.rub == 0.0 && s.feedback.touch == 0.0
+        assert s.feedback.sound.strike == 1
+    }
+}
+
+test "a powered descent reaches the controller before the wind audio and stops on pause" {
+    let s = Session.new(Settings.defaults())
+    s.quad = flight.Quad.from_body(.Freestyle, flight.Body {
+        position: flight.Z.scale(20.0), velocity: flight.Z.scale(-8.0)
+    })
+    let c = flight.Course {}
+    let _ = s.update(16000000, Buttons { pressed: A }, .None, c)
+    let _ = s.update(16000000, Buttons {}, .None, c)
+    assert s.airflow() == .Some([0.0, 0.0])
+    let powered = Buttons { input: flight.Input { throttle: 0.30 } }
+    for _ in 0..3 { let _ = s.update(16000000, powered, .None, c) }
+    assert s.quad.motors.airflow[0] > 0.8 && s.feedback.flow[0] > 0.65
+    let .Some(early) = s.airflow() else { assert false; return }
+    assert early[0] < 0.6
+    for _ in 3..30 { let _ = s.update(16000000, powered, .None, c) }
+    let .Some(flow) = s.airflow() else { assert false; return }
+    assert flow[0] > 0.8 && flow[1] > 0.1
+    let _ = s.update(16000000, Buttons { pressed: MENU }, .None, c)
+    assert s.airflow().is_none() && s.feedback.flow == [0.0, 0.0]
+    let _ = s.update(16000000, Buttons { pressed: A }, .None, c)
+    assert s.airflow() == .Some(flow)
+    s.pause(.Disconnected)
+    let _ = s.update(16000000, Buttons { pressed: A }, .None, c)
+    let _ = s.update(16000000, powered, .None, c)
+    assert s.airflow().is_none() && s.awaiting_idle && s.notice == .Lock
+}
+
+test "impact hold rejects support impulses but a harder strike can replace a tap" {
+    let f = Feedback {}
+    let q = flight.Quad.launch(.Freestyle, flight.Z, 0.0)
+    q.solid = flight.SurfaceContact { normal_mps: 0.219, material: .Wood }
+    f.step(q)
+    assert f.sound.strike == 0
+    q.solid.normal_mps = 0.22
+    f.step(q)
+    assert f.sound.strike == 1 && f.sound.normal == 0.22
+    q.solid.normal_mps = 0.28
+    f.step(q)
+    assert f.sound.strike == 1
+    q.solid.normal_mps = 0.30
+    f.step(q)
+    assert f.sound.strike == 2 && f.sound.normal == 0.30
+    q.solid = flight.SurfaceContact { normal_mps: 0.055, slide_mps: 14.35, material: .Glass }
+    f.step(q)
+    assert f.sound.finish == .Wood && f.sound.friction > 0.99 && f.rub > 0.99
+    q.solid = flight.SurfaceContact {}
+    for _ in 0..12 { f.step(q) }
+    assert f.sound.friction < 0.32 && f.rub > 0.55
+    for _ in 0..40 { f.step(q) }
+    assert f.sound.normal == 0.0
+    q.water_impact = 0.9
+    f.step(q)
+    assert f.touch == 0.9 && f.sound.strike == 2
+}

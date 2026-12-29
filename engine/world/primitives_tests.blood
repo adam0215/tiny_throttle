@@ -1,0 +1,65 @@
+namespace world
+
+test "profile tags retain species, reed head and imported material group" {
+    let scene = Scene { place: .Appelbacken }
+    let paint: [f32; 4] = [0.2, 0.3, 0.1, 22.0]
+    for habit in HABITS {
+        scene.foliage(habit, flight.X, flight.V.splat(1.0), paint)
+    }
+    for i in 0..HABITS.len() {
+        let surface = scene.surfaces[i]
+        assert surface.valid() && surface.profile_shape() == .Leaves(HABITS[i])
+    }
+    let axis = flight.v(0.35, -0.75, 0.5)
+    let root = flight.v(1.0, 3.0, 2.0)
+    scene.reed(root, axis, paint, true)
+    let reed = scene.surfaces[HABITS.len()]
+    assert reed.profile_shape() == .Reed(true)
+    assert reed.lower_end().sub(root).length() < 0.00001
+    let shape = Shape.Imported(22, 111)
+    let (tag, id, group) = shape.packet()
+    assert tag == 6 && id == 22 && group == 111
+    assert scene.fixtures.is_empty() && scene.boxes.is_empty()
+}
+
+test "group rotates every contact around the fitting hinge" {
+    let scene = Scene { place: .Skaret }
+    let paint: [f32; 4] = [0.8, 0.9, 0.95, 4.0]
+    scene.group(flight.X, flight.Z, std.f32.HALF_PI) { local =>
+        local.solid([2.0, 0.0, 0.0], [1.0, 3.0, 2.0], paint)
+        local.pillar(flight.Y, flight.V.splat(0.1), flight.Q.axis(flight.Y, 0.39), paint)
+    }
+    assert scene.surfaces.len() == 2 && scene.fixtures.len() == 2
+    assert scene.surfaces[0].center.sub(flight.v(1.0, 1.0, 1.0)).length() < 0.00001
+    for i in 0..2 {
+        let s = scene.surfaces[i]
+        let f = scene.fixtures[i]
+        assert f.origin == s.center && f.half.scale(2.0) == s.size
+        assert (1.0 - f.inverse.dot(s.rotation.inverse())).abs() < 0.000001
+        assert s.uses_round_proxy() == f.round
+    }
+}
+
+test "a rejected group cannot leave half a building in a scene" {
+    let scene = Scene { place: .Koket }
+    let built = try scene.group(flight.X, flight.Y, 0.3) { local =>
+        local.collider(flight.Z, flight.V.splat(1.0))
+        fail workers.Invalid { message: "Invalid fitting" }
+    }
+    assert built.is_err()
+    assert scene.surfaces.is_empty() && scene.boxes.is_empty() && scene.fixtures.is_empty()
+}
+
+test "tapered contacts follow the same axis as the visible branch" {
+    for direction in [flight.Z, flight.Z.neg(), flight.X, flight.v(1.0, -0.1, 0.5).unit()] {
+        let scene = Scene { place: .Appelbacken }
+        scene.limb(flight.V {}, direction.scale(2.0), 0.51, [0.63, 0.55, 0.49, 17.0])
+        assert scene.fixtures.len() == 2 && scene.surfaces.len() == 1
+        let up = scene.surfaces[0].rotation.rotate(flight.Z)
+        assert up.sub(direction).length() < 0.00001
+        for f in scene.fixtures {
+            assert f.round && f.inverse.rotate(direction).sub(flight.Z).length() < 0.00001
+            assert f.origin.cross(direction).length() < 0.00001
+        }
+    }
+}

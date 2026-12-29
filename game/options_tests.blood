@@ -1,0 +1,59 @@
+namespace tiny_throttle
+
+test "benchmark laps default to one and stay within the opt-in limit" {
+    provide { std.sys.Env.Test } {
+        assert laps()? == 1
+        std.sys.Env.Test.set("TT_LAPS", "10")
+        assert laps()? == 10
+        std.sys.Env.Test.set("TT_LAPS", "120")
+        assert laps()? == 120
+        for invalid in ["0", "121", "-1", ""] {
+            std.sys.Env.Test.set("TT_LAPS", invalid)
+            assert (try laps()) is .Err(_)
+        }
+    }
+}
+
+test "each offscreen override respects the shader's available modes" {
+    provide { std.sys.Env.Test } {
+        assert options(.Blueprint)?.tone == 3
+        std.sys.Env.Test.set("TT_TONE", "0")
+        assert options(.Blueprint)?.tone == 0
+        for (key, high) in [
+            ("TT_TONE", "4"), ("TT_WATER", "3"), ("TT_REFLECTION", "3"), ("TT_DEBUG", "9"),
+            ("TT_STOCHASTIC", "2"), ("TT_CACHE", "2"), ("TT_BLOOM", "2"), ("TT_OCCLUSION", "2"),
+            ("TT_DISTANCE", "2"),
+        ] {
+            for invalid in ["-1", high.clone(), "1.5", ""] {
+                std.sys.Env.Test.set(key, invalid)
+                assert (try options(.Blueprint)) is .Err(_)
+            }
+            std.sys.Env.Test.set(key, "0")
+            let _ = options(.Blueprint)?
+        }
+        for invalid in ["-1", "24.0001", "NaN", "inf", ""] {
+            std.sys.Env.Test.set("TT_HOUR", invalid)
+            assert (try options(.Blueprint)) is .Err(_)
+        }
+        std.sys.Env.Test.set("TT_HOUR", "24")
+        assert options(.Blueprint)?.time == .Some(24.0)
+    }
+}
+
+test "live controls and captures build identical scenery without applying the gallery light to the pilot" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("TT_SMOKE", "1")
+        std.sys.Env.Test.set("TT_OCCLUSION", "0")
+        std.sys.Env.Test.set("TT_DISTANCE", "0")
+        std.sys.Env.Test.set("TT_HOUR", "9")
+        for place in world.PLACES {
+            let live = runtime_options(place)?
+            let still = options(place)?
+            assert live.stove == (place == .Skaret) && still.stove == live.stove
+            assert !live.occlusion && !live.distance && !still.occlusion && !still.distance
+            assert live.time.is_none() && still.time == .Some(9.0)
+        }
+        std.sys.Env.Test.set("TT_SMOKE", "2")
+        assert (try runtime_options(.Skaret)) is .Err(_)
+    }
+}

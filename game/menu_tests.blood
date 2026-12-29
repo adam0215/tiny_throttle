@@ -1,0 +1,264 @@
+namespace tiny_throttle
+
+priv fn menu_keys(mut m: Menu, mut s: Settings, keys: [u16]) {
+    for key in keys { let _ = m.handle(key, mut s, .None) }
+}
+
+test "every gallery world and launch point can be reached from Home" {
+    let count: u64 = 0
+    for i in 0..5 {
+        let p = WORLDS[i]
+        let launches = p.launches()
+        assert p.start_count() == launches.len()
+        for j in 0..launches.len() {
+            let s = Settings.defaults()
+            let m = Menu { selected: 1 }
+            assert m.handle(A, mut s, .None) == .Stay
+            assert m.page == .Worlds
+            m.selected = i
+            let _ = m.handle(A, mut s, .None)
+            assert m.page == .Launch(p)
+            m.selected = j
+            let panel = m.panel(s, false)
+            assert panel.rows[j].name == launches[j].name
+            assert m.handle(A, mut s, .None) == .Depart
+            assert s.place == p && s.start == j && s.departure().position == launches[j].at
+            count += 1
+        }
+    }
+    assert count == 18
+}
+
+test "tuning the preview never selects that airframe or resets a different profile" {
+    let s = Settings.defaults()
+    let m = Menu { page: .Drones }
+    let (dragging, key) = m.press(s, 241.0, 187.0)
+    assert !dragging && key == A && m.tuning == .Some(.Whoop)
+    assert m.handle(key, mut s, .None) == .Stay
+    assert m.page == .Parameters && s.drone == .Freestyle
+    m.selected = 2
+    let _ = m.handle(A, mut s, .None)
+    assert m.page == .Camera
+    let (drag, _) = m.press(s, 230.0, 181.0)
+    assert drag && m.selected == 1
+    m.drag(mut s, 293.0)
+    assert s.profiles[1].camera.tilt == 65.0 && s.profile().camera.tilt == 25.0
+    let _ = m.handle(B, mut s, .None)
+    assert m.page == .Parameters && m.selected == 2
+    let _ = m.handle(DOWN | A, mut s, .None)
+    assert m.page == .ResetDrone && m.selected == 0
+    let _ = m.handle(DOWN | A, mut s, .None)
+    assert s.profiles[1].camera.tilt == 8.0 && s.drone == .Freestyle
+}
+
+test "developer directions never trigger recording" {
+    let s = Settings.defaults()
+    let m = Menu {}
+    for page in [Page.Home, .Settings, .Input, .Display] {
+        let list = page.items(s)
+        for i in 0..list.count {
+            let item = list.rows[i]
+            assert item != .Open(.Developer) && item != .Record && item != .Microphone && item != .Toggle(.Debug)
+        }
+    }
+    assert m.handle(LEFT, mut s, .None) == .Stay && m.page == .Developer
+    assert m.handle(LEFT, mut s, .None) == .Stay
+    assert m.handle(RIGHT, mut s, .None) == .Stay
+    assert m.handle(A, mut s, .None) == .ToggleRecording
+    assert m.handle(DOWN | A, mut s, .None) == .ToggleMic
+    menu_keys(mut m, mut s, [DOWN, RIGHT, B])
+    assert s.debug && m.page == .Home && m.selected == 0
+}
+
+test "time of day, wind and audio remain independent" {
+    let s = Settings.defaults()
+    let m = Menu { page: .Weather }
+    let _ = m.handle(RIGHT, mut s, .None)
+    assert m.panel(s, true).rows[0].value == "15:45"
+    m.drag(mut s, 414.0)
+    assert s.hour == 24.0
+    m.selected = 1
+    m.drag(mut s, 322.0)
+    assert s.wind_mps == 7.5 && s.wind == 0.24
+    s.place = .Koket
+    assert s.mean_wind() == (flight.V {}) && s.outside_wind().y > 7.4
+    Parameter.Ambience.drag(mut s, .Whoop, 0.0)
+    assert s.ambience == 0.0 && s.wind == 0.24 && s.motors == 0.38
+}
+
+test "controller calibration and spawn notices preserve their action cues" {
+    let s = Settings.defaults()
+    let menu = Menu { page: .Input, selected: 3 }
+    assert menu.handle(A, mut s, .None) == .Stay
+    assert menu.panel(s, true).message == "Connect an Xbox One via USB or another supported controller first."
+    let _ = menu.handle(A, mut s, .Some([0.0, 0.21, 0.0, 0.0]))
+    assert menu.panel(s, true).message == "Release both sticks, then try again."
+    let _ = menu.handle(A, mut s, .Some([0.0; 4]))
+    assert menu.panel(s, true).message == "Centers saved."
+    assert Notice.Blocked.text() == "Saved position obstructed"
+    assert Notice.Saved.text() == "Spawn saved"
+    assert Notice.NoClearance.text() == "Move clear of obstacles"
+}
+
+test "slider labels round decimal ties to the even digit" {
+    let s = Settings.defaults()
+    s.wind_mps = 2.25
+    s.profiles[0].camera.tilt = 12.5
+    s.profiles[0].expo[0] = 0.125
+    assert Parameter.WindSpeed.slider(s, s.drone).text() == "2.2 m/s"
+    assert Parameter.Tilt.slider(s, s.drone).text() == "12°"
+    assert Parameter.RollExpo.slider(s, s.drone).text() == "0.12"
+}
+
+test "named and custom launch rows agree with the recorded selection across worlds" {
+    let s = Session.new(Settings.defaults())
+    let row: Vec<i32> = []
+    let saved = Spawn { position: flight.v(-17.0, 11.0, 6.0), yaw: -0.225 }
+    let other = Spawn { position: flight.v(4.0, 5.0, 6.0) }
+    for place in world.PLACES {
+        let active = if place == .Blueprint { world.Place.Skaret } else { world.Place.Blueprint }
+        let pads = place.launches()
+        for custom in [false, true] {
+            s.settings = Settings.defaults()
+            s.settings.launch(place, 0)
+            if custom { s.settings.save_position(.Some(saved)) }
+            s.settings.launch(active, 0)
+            s.settings.save_position(.Some(other))
+            let menu = Menu { page: .Launch(place) }
+            let panel = menu.panel(s.settings, true)
+            let count = pads.len() + if custom { 2 } else { 1 }
+            assert panel.rows.len() == count && panel.rows[count - 1].name == "Back"
+            for i in 0..count {
+                menu.selected = i
+                s.menu = .Some(menu)
+                let context = s.note(0, 1280, 720, .Loading).pack(mut row)
+                assert context.menu is .Some(selection) && selection.row == i && selection.item == panel.rows[i].name
+                if i + 1 == count { continue }
+                let next = s.settings
+                assert menu.handle(A, mut next, .None) == .Depart
+                assert next.place == place && next.saved(active) == .Some(other)
+                if i == pads.len() {
+                    assert panel.rows[i].name == "Saved position" && next.spawn == .Some(saved)
+                } else {
+                    assert next.start == i && next.spawn.is_none() && panel.rows[i].name == pads[i].name
+                    if custom { assert next.saved(place) == .Some(saved) }
+                }
+            }
+        }
+    }
+}
+
+test "pitch keys and the active tuning slider share the same steps and limits" {
+    let m = Menu {}
+    let s = Settings.defaults()
+    menu_keys(mut m, mut s, [DOWN, DOWN, A, RIGHT, A, DOWN, A, DOWN, RIGHT])
+    assert s.tune().rates == flight.v(850.0, 875.0, 650.0)
+    let row = m.current(s).row(s, true, .Off)
+    assert row.name == "Pitch" && row.value == "875°/s"
+    for _ in 0..60 { let _ = m.handle(LEFT, mut s, .None) }
+    assert s.tune().rates == flight.v(850.0, 300.0, 650.0)
+    assert m.current(s).row(s, true, .Off).progress == .Some(0.0)
+}
+
+test "every controller tuning route edits only its selected aircraft" {
+    let m = Menu {}
+    let s = Settings.defaults()
+    s.calibration.deadzone = 0.13
+    s.profiles[0].camera.tilt = 38.0
+    let outdoor = s.profile()
+    menu_keys(mut m, mut s, [DOWN, DOWN, A, DOWN])
+    assert m.preview(s) == .Some(.Whoop) && s.profile() == outdoor
+    assert m.handle(A, mut s, .None) == .SelectDrone
+    for key in [RIGHT, A, A, LEFT, DOWN, LEFT, DOWN, RIGHT] {
+        assert m.handle(key, mut s, .None) == .Stay
+        assert m.preview(s) == .Some(.Whoop)
+    }
+    assert m.current(s) == .Adjust(.Precision)
+    assert (s.tune().throttle_mid - 0.43).abs() < 0.00001
+    assert (s.tune().throttle_expo - 0.79).abs() < 0.00001
+    assert (s.profile().precision - 0.40).abs() < 0.00001
+    menu_keys(mut m, mut s, [B, DOWN, A, LEFT, B, DOWN, A, DOWN, RIGHT, B])
+    assert s.profile().camera.tilt == 9.0 && s.tune().rates.x == 845.0
+    let adjusted = s.profile()
+    menu_keys(mut m, mut s, [DOWN, A, A])
+    assert s.profile() == adjusted
+    menu_keys(mut m, mut s, [A, DOWN, A])
+    assert s.profile() == Profile.preset(.Whoop) && s.calibration.deadzone == 0.13
+    menu_keys(mut m, mut s, [B, LEFT, UP, A])
+    assert s.profile() == outdoor && s.calibration.deadzone == 0.13
+}
+
+test "a preview keeps the current aircraft checked until its main tile is confirmed" {
+    let m = Menu {}
+    let s = Settings.defaults()
+    let original = s.profile()
+    menu_keys(mut m, mut s, [DOWN, DOWN, A, DOWN, RIGHT])
+    let panel = m.panel(s, false)
+    assert panel.rows.len() == 4 && panel.rows[0].value == "✓"
+    assert panel.layout == .Picker { models: 3, parameters: true }
+    for key in [A, DOWN, A, RIGHT, B, DOWN, A, A, B, B] {
+        assert m.handle(key, mut s, .None) == .Stay
+        assert m.preview(s) == .Some(.Whoop)
+        assert s.drone == .Freestyle && s.profile() == original
+    }
+    assert m.page == .Drones && m.selected == 1 && m.tuning == .Some(.Whoop)
+    let _ = m.handle(LEFT, mut s, .None)
+    assert m.handle(A, mut s, .None) == .SelectDrone
+    assert s.profile().rates[0] == 895.0 && s.profile().camera.chase
+}
+
+test "mouse drags clamp the Scout throttle while its flight model remains unselected" {
+    let m = Menu { page: .Drones }
+    let s = Settings.defaults()
+    let original = s.profile()
+    let (drag, click) = m.press(s, 251.0, 245.0)
+    assert !drag && click == A
+    let _ = m.handle(click, mut s, .None)
+    assert m.panel(s, false).title == flight.Drone.Scout.name()
+    let _ = m.handle(A, mut s, .None)
+    assert m.press(s, 186.0, 133.0).0
+    m.drag(mut s, -15.0)
+    assert s.profile() == original && s.profiles[2].throttle_mid == 0.2
+    menu_keys(mut m, mut s, [B, B])
+    let (_, activate) = m.press(s, 94.0, 245.0)
+    assert m.handle(activate, mut s, .None) == .SelectDrone
+    assert s.drone == .Scout && s.tune().throttle_mid == 0.2
+}
+
+test "restoring settings starts on Back and always requires confirmation" {
+    let m = Menu {}
+    let s = Settings {
+        spawn: .Some(Spawn { position: flight.v(5.0, 4.0, 1.0), yaw: 0.3 })
+        hud: false, motors: 0.0, ..Settings.defaults()
+    }
+    s.profiles[0].expo = [0.2; 3]
+    let original = s
+    menu_keys(mut m, mut s, [DOWN, DOWN, DOWN, DOWN, A, UP, UP, A, A])
+    assert s == original && m.current(s) == .Open(.Reset)
+    menu_keys(mut m, mut s, [A, B, A, DOWN, A])
+    assert s == Settings.defaults() && m.current(s) == .Play
+}
+
+test "the clock accepts the same pointer and key edits at every launch site" {
+    let s = Settings.decode(r#"{"wind":0.21}"#)?
+    assert s.hour == world.AFTERNOON
+    let m = Menu {}
+    menu_keys(mut m, mut s, [DOWN, DOWN, DOWN, A, RIGHT, DOWN])
+    assert s.hour == 15.75
+    let (x, y) = overlay.area(1280.0, 720.0).pointer(70.4 + 322.0, 40.0 + 141.0)
+    assert m.press(s, x, y) == (true, 0)
+    m.drag(mut s, x)
+    assert s.hour == 12.0
+    m.drag(mut s, -20.0)
+    assert m.panel(s, true).rows[0].value == "00:00"
+    m.drag(mut s, 999.0)
+    assert m.panel(s, true).rows[0].value == "24:00"
+    let _ = m.handle(LEFT, mut s, .None)
+    for p in world.PLACES {
+        s.launch(p, 0)
+        assert s.hour == 23.75
+    }
+    s.hour = std.f32.NAN
+    s.validate()
+    assert s.hour == world.AFTERNOON && s.wind == 0.21
+}

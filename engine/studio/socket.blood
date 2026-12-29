@@ -1,0 +1,165 @@
+namespace studio
+
+priv const IO_NS: u64 = 2000000000
+priv const REPLY_NS: u64 = 90000000000
+
+/// Wait off the render thread. A single deadline covers the entire request,
+/// including a client that sends a partial command and then goes silent.
+priv fn pause(deadline: u64) needs { std.sys.Clock } fails { Error } {
+    if std.sys.Clock.now() >= deadline { fail Error { message: "Studio socket timed out" } }
+    std.sys.Clock.sleep(std.time.millis(2))
+}
+
+priv fn receive(fd: std.os.Fd, limit: u64, budget: u64) -> str
+    needs { std.sys.Net, std.sys.Clock } fails { Error } {
+    let end = std.sys.Clock.now().saturating_add(budget)
+    let bytes = std.bytes.Bytes.with_capacity(1024)
+    while bytes.len() <= limit {
+        let n = std.num.min(limit + 1 - bytes.len(), 8192)
+        let count = std.sys.Net.recv_upto(fd, mut bytes, n) catch {
+            std.sys.IoError { kind: .WouldBlock, .. } => { pause(end)?; continue }
+            _ => fail Error { message: "Cannot read Studio socket" },
+        }
+        if count == 0 {
+            return bytes.to_str() catch { _ => fail Error { message: "Studio requires UTF-8 commands" } }
+        }
+        if std.sys.Clock.now() >= end { fail Error { message: "Studio socket timed out" } }
+    }
+    fail Error { message: TOO_LONG }
+}
+
+priv fn transmit(fd: std.os.Fd, text: str) needs { std.sys.Net, std.sys.Clock } fails { Error } {
+    let end = std.sys.Clock.now().saturating_add(IO_NS)
+    let bytes = std.bytes.Bytes.with_capacity(text.len())
+    bytes.push_str(text)
+    let sent: u64 = 0
+    while sent < bytes.len() {
+        let n = std.sys.Net.send_from(fd, bytes, sent) catch {
+            std.sys.IoError { kind: .WouldBlock, .. } => { pause(end)?; continue }
+            _ => fail Error { message: "Cannot write Studio socket" },
+        }
+        if n == 0 { fail Error { message: "Studio client disconnected" } }
+        sent += n
+    }
+}
+
+priv fn enable_deadlines(fd: std.os.Fd) needs { std.sys.Net } fails { Error } {
+    std.sys.Net.set_nonblocking(fd, true) catch { _ => fail Error { message: "Cannot set Studio socket options" } }
+}
+
+pub fn send_command(path: str, text: str) -> str
+    needs { std.sys.Unix, std.sys.Net, std.sys.Clock } fails { Error } {
+    if text.len() > MAX_EDIT { fail Error { message: TOO_LONG } }
+    let fd = std.sys.Unix.connect(path) catch {
+        _ => fail Error { message: "Start scripts/studio in this checkout first" },
+    }
+    defer std.sys.Net.close_quiet(move fd)
+    enable_deadlines(fd)?
+    transmit(fd, text)?
+    std.sys.Net.shutdown_write(fd) catch { _ => fail Error { message: "Cannot send Studio command" } }
+    let answer = receive(fd, MAX_EDIT + 4096, REPLY_NS)?
+    if answer.starts_with("OK ") { return answer[3..].clone() }
+    if answer.is_empty() { fail Error { message: "Studio closed without a reply" } }
+    fail Error { message: move answer }
+}
+
+priv fn socket_entry(info: std.sys.Stat) -> bool { info.mode & 0xf000 == 0xc000 }
+
+priv fn release_socket(path: str, original: std.sys.Stat) needs { std.sys.Fs, std.sys.Stdio } {
+    let current = std.sys.Fs.lstat(path) catch {
+        std.sys.IoError { kind: .NotFound, .. } => return,
+        std.sys.IoError { kind, .. } => {
+            std.sys.Stdio.eprintln("Cannot inspect $path · ${kind.message()}")
+            return
+        }
+    }
+    if socket_entry(current) && current.dev == original.dev && current.inode == original.inode {
+        std.sys.Fs.remove(path) catch {
+            std.sys.IoError { kind: .NotFound, .. } => return,
+            std.sys.IoError { kind, .. } => std.sys.Stdio.eprintln("Cannot remove $path · ${kind.message()}"),
+        }
+    }
+}
+
+priv fn reclaim(path: str) needs { std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Stdio } fails { Error } {
+    let info = std.sys.Fs.lstat(path) catch {
+        std.sys.IoError { kind: .NotFound, .. } => return,
+        _ => fail Error { message: "Cannot inspect $path" },
+    }
+    if !socket_entry(info) { fail Error { message: "Another file already occupies $path" } }
+    let fd = std.sys.Unix.connect(path) catch {
+        std.sys.IoError { kind: .Other { code }, .. } if code == std.os.ECONNREFUSED => {
+            release_socket(path, info)
+            return
+        }
+        _ => fail Error { message: "Socket unavailable at $path" },
+    }
+    std.sys.Net.close_quiet(move fd)
+    fail Error { message: "Studio is already running in this checkout" }
+}
+
+pub linear struct Endpoint {
+    priv path: str
+    priv initial: std.sys.Stat
+    priv fd: std.os.Fd
+}
+
+pub fn Endpoint.open(path: str) -> Endpoint needs { std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Stdio } fails { Error } {
+    reclaim(path)?
+    let fd = std.sys.Unix.listen_with_mode(path, 8, 384) catch {
+        _ => fail Error { message: "Cannot listen on $path" },
+    }
+    errdefer std.sys.Net.close_quiet(move fd)
+    let info = std.sys.Fs.lstat(path) catch { _ => fail Error { message: "Cannot inspect $path" } }
+    errdefer release_socket(path, info)
+    enable_deadlines(fd)?
+    Endpoint { path: path.clone(), initial: info, fd: move fd }
+}
+
+pub fn Endpoint.close(move endpoint: Endpoint) needs { std.sys.Fs, std.sys.Net, std.sys.Stdio } {
+    let Endpoint { path, initial, fd } = move endpoint
+    std.sys.Net.close_quiet(move fd)
+    release_socket(path, initial)
+}
+
+pub fn Endpoint.accept(endpoint: Endpoint) -> Option<std.os.Fd> needs { std.sys.Unix } fails { Error } {
+    let client = std.sys.Unix.accept(endpoint.fd) catch {
+        std.sys.IoError { kind: .WouldBlock, .. } => return .None,
+        _ => fail Error { message: "Cannot accept Studio client" },
+    }
+    .Some(move client)
+}
+
+pub fn read_command(fd: std.os.Fd) -> str needs { std.sys.Net, std.sys.Clock } fails { Error } {
+    enable_deadlines(fd)?
+    receive(fd, MAX_EDIT, IO_NS)?
+}
+
+pub fn send_reply(fd: std.os.Fd, text: str) needs { std.sys.Net, std.sys.Clock } fails { Error } {
+    transmit(fd, text)?
+}
+
+test "socket framing accepts a complete UTF-8 request and half-closes before replying" {
+    provide { std.sys.Host } {
+        let (client, host) = std.sys.Unix.pair_nonblocking()?
+        defer std.sys.Net.close_quiet(move client)
+        defer std.sys.Net.close_quiet(move host)
+        transmit(client, "world Äppelbacken; " )?
+        transmit(client, "launch 3")?
+        std.sys.Net.shutdown_write(client)?
+        assert read_command(host)? == "world Äppelbacken; launch 3"
+        send_reply(host, "OK ready")?
+        std.sys.Net.shutdown_write(host)?
+        assert receive(client, MAX_EDIT, IO_NS)? == "OK ready"
+    }
+}
+
+test "oversized socket input fails before a command prefix can be committed" {
+    provide { std.sys.Host } {
+        let (client, host) = std.sys.Unix.pair_nonblocking()?
+        defer std.sys.Net.close_quiet(move client)
+        defer std.sys.Net.close_quiet(move host)
+        transmit(client, "reset; quit")?
+        assert (try receive(host, 5, IO_NS)).is_err()
+    }
+}

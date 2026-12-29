@@ -1,0 +1,161 @@
+namespace review
+
+test "chapter order and frame counts accept prior camera cuts and reject duplicates" {
+    let takes = chapters()
+    let names = labels(takes)
+    let routes: Vec<str> = []
+    let marks: Vec<Mark> = []
+    assert names.len() == 12 && takes.len() == 10
+    for i in 0..takes.len() {
+        let c = takes[i]
+        routes.push(c.route.clone())
+        assert c.poster > 0.0 && c.poster < 11.0
+        let last = 0.0f64
+        for (t, title) in c.stops {
+            assert t >= last && t < 11.0 && title != ""
+            last = t
+        }
+        marks.push(Mark {
+            start_time: "${i * 11}.000000", end_time: "${i * 11 + 11}.000000", tags: Tags { title: c.title.clone() }
+        })
+    }
+    let track = metadata("Skäret · Vatten och rök", routes, names)?
+    assert track.contains("START=99000\nEND=110000\ntitle=Genom röken\n")
+    assert track.starts_with(";FFMETADATA1\n")
+    let info = Media {
+        streams: [Video { nb_frames: "6600", width: 1920, height: 1080, r_frame_rate: "60/1" }]
+        chapters: move marks
+    }
+    let old = validate("earlier", info, [], names)?
+    assert old.len() == 9 && !old.contains("smoke") && old.get("dyk")? == 88
+    assert old == validate("new", info, routes, names)?
+    info.streams[0].nb_frames = "6599"
+    assert (try validate("short", info, [], names)) is .Err(_)
+    info.streams[0].nb_frames = "6600"
+    info.streams[0].width = 1280
+    assert (try validate("small", info, [], names)) is .Err(_)
+    info.streams[0].width = 1920
+    info.chapters[2].tags.title = "Rotorvinden"
+    assert (try validate("duplicate", info, [], names)) is .Err(_)
+    info.chapters[2].tags.title = "Mötande vågor"
+    info.chapters[2].end_time = "33.001"
+    assert (try validate("late", info, routes, names)) is .Err(_)
+}
+
+test "FFprobe exports the smoke control alone and never as an earlier comparison" {
+    let raw = """
+    {
+      "programs": [],
+      "streams": [{"width":1920,"height":1080,"r_frame_rate":"60/1","nb_frames":"660"}],
+      "chapters": [{"start_time":"0.000000","end_time":"11.000000","tags":{"title":"Rök utan drönare"}}]
+    }
+    """
+    let clip = std.json.decode<Media>(raw)?
+    let names = labels(chapters())
+    assert validate("control", clip, ["still"], names)?.len() == 0
+    assert (try validate("control", clip, [], names)) is .Err(_)
+    assert (try validate("control", clip, ["smoke"], names)) is .Err(_)
+    let cmd = encoder("chapters", "control")
+    assert cmd.args.contains("expr:gte(t,n_forced*11)") && cmd.args.contains("pipe:0") && cmd.args.contains("30")
+}
+
+test "player receives ten ordered experiments and thirty fixed time and camera pairs" {
+    let data = chapter_data(chapters())
+    let doc = std.json.Cursor.new(data)
+    assert doc.index(0)?.index(1)?.as_str()? == "Rotorvinden"
+    assert doc.index(8)?.index(5)?.index(2)?.index(0)?.as_f64()? == 5.67
+    assert doc.index(9)?.index(0)?.as_str()? == "smoke"
+    let views = std.json.decode<Vec<Vec<str>>>(triplets(VIEWS))?
+    let hours = std.json.decode<Vec<Vec<str>>>(triplets(HOURS))?
+    assert views.len() * hours.len() == 30
+    assert views[0][0] == "tide" && hours[3][0] == "18.25"
+    assert html("<&>\"'") == "&lt;&amp;&gt;&quot;&#x27;"
+}
+
+test "offline player escapes local names and preserves the earlier zero-time chapter" {
+    provide { std.sys.MemFs(), std.sys.Stdio.Capture } {
+        std.sys.Fs.make_dir_all("engine/review")?
+        let template = "/*CHIP*/ <!--LIGHT--> /*CHAPTERS*/ /*NAMES*/ /*RUNS*/ /*BEFORE*/"
+        write("engine/review/fluids.html", template)?
+        folder("film")?
+        write("film/ljus.html", "ok")?
+        let runs = Map.new<str, Run>()
+        runs.insert("rotor", measure("rotor", .Serial, Vec.filled<u64>(600, 10000000))?)
+        let tests: Vec<Series> = [Series { name: "</script>", kind: "serial", runs: move runs }]
+        let before = Map.new<str, u64>()
+        before.insert("rotor", 0)
+        let takes = chapters()
+        page("film", "<&", takes, labels(takes), tests, before)?
+        let result = read("film/index.html")?
+        assert !result.contains("</script>") && !result.contains("/*") && result.contains("ljus.html")
+        assert result.contains("Rotorvinden") && result.contains("\"rotor\":0") && result.contains("&lt;&amp;")
+        assert result.contains("\"series\":[10000000,") && result.contains("\"fps\":100")
+    }
+}
+
+// Exercise the actual native pipes without Metal, an encoder, or a media file.
+// A NUL and non-UTF-8 byte in each packet catch accidental text conversions.
+test "consecutive capture processes share one encoder pipe and report a short take" {
+    provide { std.sys.SystemProcess } {
+        let sink = std.sys.spawn_stdin(command("/usr/bin/wc", ["-c"]))?
+        let producer = command("/usr/bin/printf", ["\\000\\377%s", " ".repeat(70000)])
+        let result = try {
+            pipe(producer, mut sink, 70002)?
+            pipe(producer, mut sink, 70002)?
+        }
+        let count = std.sys.PipeChild.close(move sink)?
+        assert result is .Ok(_) && count.status == .Code(0) && count.stdout.trim() == "140004"
+        let second = std.sys.spawn_stdin(command("/usr/bin/wc", ["-c"]))?
+        let short = try pipe(producer, mut second, 70003)
+        let partial = std.sys.PipeChild.close(move second)?
+        assert short is .Err(_) && partial.stdout.trim() == "70002"
+    }
+}
+
+// Stand in for the two local commands while the production file moves,
+// hour selection and HTML generation still run in full.
+priv layer GalleryFixture: std.sys.Process needs { std.sys.Process, std.sys.Fs } {
+    fn run_status(cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
+        if cmd.program == GAME {
+            assert cmd.args.len() == 2 && cmd.args[0] == "--gallery"
+            assert cmd.args[1] == "tide,piles,snipa,cutter,sail,cove"
+            let settings = cmd.env ?? []
+            assert settings.contains("TT_WORLD=skaret")
+            let hour = ""
+            for entry in settings {
+                if entry.starts_with("TT_HOUR=") { hour = entry[8..].clone() }
+            }
+            let take = "film/dagljus/$hour"
+            assert settings.contains("TT_GALLERY_DIR=$take")
+            assert cmd.stdout == .File { path: "$take/gallery.log" } && cmd.stderr == .MergeStdout
+            for key in cmd.args[1].split(",") { std.sys.write_text("$take/skaret-$key.png", "$key/$hour")? }
+        } else {
+            assert cmd.program == "ffmpeg" && cmd.args.len() == 10 && cmd.args[6] == "scale=480:270"
+            let _ = std.sys.Fs.copy_file(cmd.args[4], cmd.args[9])?
+        }
+        std.sys.Output { status: .Code(0), stdout: "", stderr: "" }
+    }
+    ..
+}
+
+test "daylight isolates every solar time and picks afternoon thumbnails" {
+    provide { std.sys.MemFs(), std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Process.Test, GalleryFixture } {
+        std.sys.Env.Test.set("TT_HOUR", "9.0")
+        std.sys.Env.Test.set("TT_WORLD", "koket")
+        std.sys.Fs.make_dir_all("engine/review")?
+        write("engine/review/daylight.html", "/*VIEWS*/ /*HOURS*/")?
+        folder("film")?
+        daylight("film")?
+        for view in VIEWS {
+            let key = view[0]
+            assert read("film/dagljus/$key.jpg")? == "$key/15.5"
+            for time in HOURS {
+                let hour = time[0]
+                assert read("film/dagljus/$hour/$key.png")? == "$key/$hour"
+            }
+        }
+        let html = read("film/ljus.html")?
+        assert html.contains("Vattenlinjen") && html.contains("Skymning") && !html.contains("/*")
+        assert std.sys.Env.var("TT_HOUR") == .Some("9.0") && std.sys.Env.var("TT_WORLD") == .Some("koket")
+    }
+}

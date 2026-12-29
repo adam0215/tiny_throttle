@@ -1,0 +1,83 @@
+namespace lighting
+
+/// Coarse orthographic depth for indirect illumination. The direct-light
+/// shadow maps use the GPU and track the camera separately.
+priv struct Sun {
+    toward: flight.V
+    right: flight.V
+    up: flight.V
+    size: u64
+    span: f32
+    depth: Vec<f32>
+}
+
+priv fn project(s: Sun, p: flight.V) -> (f32, f32) {
+    let factor = s.size.to_f32() / s.span
+    (s.right.dot(p) * factor, s.up.dot(p) * factor)
+}
+
+priv fn pixel_coord(value: f32, width: u64) -> u64 {
+    std.num.min(value.max(0.0).to_u64(), width - 1)
+}
+
+priv fn sun_face(mut s: Sun, center: flight.V, u: flight.V, v: flight.V) {
+    let (ax, ay) = project(s, u)
+    let (bx, by) = project(s, v)
+    let area = ax * by - ay * bx
+    if area.abs() < 0.00001 { return }
+
+    let (cx, cy) = project(s, center)
+    let ox = cx + 0.5 * s.size.to_f32()
+    let oy = cy + 0.5 * s.size.to_f32()
+    let ex = ax.abs() + bx.abs()
+    let ey = ay.abs() + by.abs()
+    let x0 = pixel_coord(ox - ex, s.size)
+    let x1 = pixel_coord(ox + ex, s.size)
+    let y0 = pixel_coord(oy - ey, s.size)
+    let y1 = pixel_coord(oy + ey, s.size)
+    for y in y0..=y1 {
+        let py = y.to_f32() + 0.5 - oy
+        for x in x0..=x1 {
+            let px = x.to_f32() + 0.5 - ox
+            let a = (px * by - py * bx) / area
+            let b = (ax * py - ay * px) / area
+            if a.abs().max(b.abs()) <= 1.0 {
+                let at = y * s.size + x
+                let depth = s.toward.dot(center.add(u.scale(a)).add(v.scale(b)))
+                s.depth[at] = s.depth[at].max(depth)
+            }
+        }
+    }
+}
+
+priv fn raster(toward: flight.V, size: u64, solids: [Solid], volume: Volume) -> Sun {
+    let right = toward.cross(flight.Z).unit()
+    if right == (flight.V {}) { right = flight.X }
+    let map = Sun {
+        toward, right, up: right.cross(toward), size
+        span: (volume.span * 1.415).max(304.0)
+        depth: Vec.filled(size * size, std.f32.NEG_INFINITY)
+    }
+    for s in solids {
+        if s.lamp || s.opacity < 0.3 { continue }
+        let x = s.rotation.rotate_fused(flight.X).scale(s.half.x)
+        let y = s.rotation.rotate_fused(flight.Y).scale(s.half.y)
+        let z = s.rotation.rotate_fused(flight.Z).scale(s.half.z)
+        for (n, u, v) in [(x, y, z), (y, z, x), (z, x, y)] {
+            let facing = toward.dot(n)
+            if facing.abs() > 0.0001 {
+                sun_face(mut map, s.center.add(n.scale(facing.signum())), u, v)
+            }
+        }
+    }
+    map
+}
+
+priv fn visible(s: Sun, p: flight.V) -> bool {
+    let (px, py) = project(s, p)
+    let size = s.size.to_f32()
+    let x = px + 0.5 * size
+    let y = py + 0.5 * size
+    if x.min(y) < 0.0 || x.max(y) >= size { return true }
+    s.depth[y.to_u64() * s.size + x.to_u64()] <= s.toward.dot(p) + s.span / size
+}

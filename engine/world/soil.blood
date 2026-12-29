@@ -1,0 +1,92 @@
+namespace world
+
+priv fn soil_byte(v: f32) -> u8 { (v.clamp(0.0, 1.0) * 255.0).round().to_u8() }
+
+/// The sign distinguishes standing grain from litter or sand. Seven
+/// magnitude bits leave room for a full byte of silt without -32768.
+priv fn soil_bits(silt: u8, cover: f32) -> i16 {
+    let bits = ((soil_byte(cover.abs()) >> 1).to_i16() << 8) | silt.to_i16()
+    if cover < 0.0 { -bits } else { bits }
+}
+
+priv fn grid_point(i: u64, pitch: f32) -> f32 { (i.to_f32() - 256.0) * pitch }
+
+priv fn elevations(p: Place) -> Vec<f32> {
+    if p == .Blueprint { return [] }
+    let pitch = p.pitch()
+    Vec.from_fn(SAMPLES) { i =>
+        p.ground(grid_point(i % GRID, pitch), grid_point(i / GRID, pitch))
+    }
+}
+
+priv fn soil_normal(heights: [f32], pitch: f32, i: u64) -> flight.V {
+    let x = i % GRID
+    let y = i / GRID
+    let left = if x == 0 { i } else { i - 1 }
+    let right = if x + 1 == GRID { i } else { i + 1 }
+    let below = if y == 0 { i } else { i - GRID }
+    let above = if y + 1 == GRID { i } else { i + GRID }
+    flight.v(heights[left] - heights[right], heights[below] - heights[above], 2.0 * pitch).unit()
+}
+
+priv fn short_bits(v: i16) -> u16 { (v.to_i32().cast_unsigned() & 65535).to_u16() }
+priv fn snorm16(v: f32) -> u16 { short_bits((v * 32767.0).round().to_i16()) }
+
+/// Metal receives float3 position, short4 normal and soil, uchar4 cover.
+/// In the valley the upward normal is reconstructible, freeing its lane
+/// for the continuous pass number that keeps distant tramlines aligned.
+priv fn soil(place: Place, heights: [f32], sediment: [u8]) -> Vec<u8> {
+    let pitch = place.pitch()
+    let out = std.bytes.Bytes.with_capacity(heights.len() * 24)
+    for i in 0..heights.len() {
+        let p = flight.v(grid_point(i % GRID, pitch), grid_point(i / GRID, pitch), heights[i])
+        let n = soil_normal(heights, pitch, i)
+        let silt = sediment[i]
+        let (biome, cover) = ground_cover(place, p, n.z, silt.to_f32() / 255.0)
+        if place == .Appelbacken {
+            n.z = match tracks(p.x, p.y) { .Some(t) => t / 64.0, .None => -1.0 }
+        }
+        out.push_u32_le(p.x.to_bits())
+        out.push_u32_le(p.y.to_bits())
+        out.push_u32_le(p.z.to_bits())
+        out.push_u16_le(snorm16(n.x))
+        out.push_u16_le(snorm16(n.y))
+        out.push_u16_le(snorm16(n.z))
+        out.push_u16_le(short_bits(soil_bits(silt, cover)))
+        for channel in biome { out.push_byte(soil_byte(channel)) }
+    }
+    out.into_vec()
+}
+
+test "signed cover and runoff survive SNORM16 vertex fetch" {
+    for s in 0..256 {
+        let silt = s.to_u8()
+        for i in 0..128 {
+            let cover = i.to_f32() / 127.0
+            let packed = soil_bits(silt, cover)
+            let value = packed.to_f32() / 32767.0
+            let bits = (value * 32767.0).round().to_u64()
+            assert bits % 256 == s && bits / 256 == i
+            if i > 0 { assert soil_bits(silt, -cover) == -packed && packed > 0 }
+        }
+    }
+}
+
+priv fn cover_at(place: Place, x: f32, y: f32) -> f32 {
+    let pitch = place.pitch()
+    let dx = place.ground(x + pitch, y) - place.ground(x - pitch, y)
+    let dy = place.ground(x, y + pitch) - place.ground(x, y - pitch)
+    let up = flight.v(dx, dy, 2.0 * pitch).unit().z
+    ground_cover(place, flight.v(x, y, place.ground(x, y)), up, 0.0).1
+}
+
+test "oats litter and sand reach their closeups but leave routes and cliffs clear" {
+    let farm: Place = .Appelbacken
+    let oats = flight.v(-270.0, -240.0, farm.ground(-270.0, -240.0))
+    assert ground_cover(farm, oats, 1.0, 0.6).1 < -0.9
+    assert cover_at(.Appelbacken, -194.0, 10.0) > 0.9
+    assert cover_at(.Appelbacken, -62.0, -90.0) == 0.0
+    assert cover_at(.Skaret, -88.0, -18.0) > 0.9
+    assert ground_cover(.Skaret, flight.v(-88.0, -18.0, 0.31), 0.42, 1.0).1 == 0.0
+    assert ground_cover(.Skaret, flight.v(-88.0, -18.0, 3.0), 1.0, 1.0).1 == 0.0
+}

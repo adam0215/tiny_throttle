@@ -1,0 +1,133 @@
+namespace overlay
+
+priv fn Area.rect(a: Area, x: f32, y: f32, w: f32, h: f32) -> [f32; 4] {
+    [a.x + x * a.scale, a.y + y * a.scale, w * a.scale, h * a.scale]
+}
+
+priv fn Area.label(a: Area, mut b: Batch, font: Atlas, x: f32, y: f32, style: Type, message: str) {
+    let scaled = Type { size: style.size * a.scale, spacing: style.spacing * a.scale, ..style }
+    let _ = b.text(font, a.x + x * a.scale, a.y + y * a.scale, scaled, message)
+}
+
+priv fn tuning(mut b: Batch, a: Area, x: f32, y: f32, h: f32, selected: bool) {
+    let color = if selected { DARK } else { WHITE }
+    let fill: [f32; 4] = if selected { WHITE } else { [0.055, 0.067, 0.084, 0.76] }
+    b.fill(a.rect(x, y, h, h), fill, 0.0)
+    let cx = x + h * 0.5
+    let cy = y + h * 0.5
+    let shifts: [f32; 3] = [-4.0, 5.0, -2.0]
+    for i in 0..3 {
+        let v = cy + 8.0 * (i.to_f32() - 1.0)
+        b.fill(a.rect(cx - 11.0, v - 1.0, 22.0, 2.0), color, 0.0)
+        b.fill(a.rect(cx + shifts[i] - 2.0, v - 3.0, 4.0, 6.0), color, 0.0)
+    }
+}
+
+pub fn playtime(ms: u64) -> str {
+    let m = ms / 60000
+    let pad = if m % 60 < 10 { "0" } else { "" }
+    "Time played   ${m / 60}h $pad${m % 60}m"
+}
+
+pub fn Batch.panel(mut b: Batch, font: Atlas, panel: Panel) {
+    let w = b.width
+    let h = b.height
+    let layout = panel.layout
+    let home = layout == .Home
+    let alpha: f32 = match layout { .Home => 0.78, .Picker { .. } => 0.74, .Tuning => 0.80, .Settings => 0.91 }
+    b.push([0.0, 0.0, w, h], [0.0; 4], [0.001, 0.004, 0.009, alpha], -2.0)
+    let a = area(w, h)
+    let title = Type { size: if home { 84.0 } else { 58.0 }, face: .Display, spacing: 0.2 }
+    a.label(mut b, font, 12.0, if home { 134.0 } else { 84.0 }, title, std.text.upper(panel.title))
+    let small = Type { size: 16.0, face: .Text }
+    if panel.playtime_ms is .Some(ms) {
+        a.label(mut b, font, 14.0, 172.0, Type { color: [1.0, 1.0, 1.0, 0.8], ..small }, playtime(ms))
+    }
+    for i in 0..panel.rows.len() {
+        let r = layout.row(i)
+        let cy = r.y + r.height * 0.5
+        let split = layout.split(i)
+        let active = panel.selected == i
+        let button = active && split.is_some() && layout is .Picker { parameters: true, .. }
+        let selected = active && !button
+        let color = if selected { DARK } else { WHITE }
+        let width = if split is .Some(edge) { edge - 2.0 } else { r.width }
+        if selected || split.is_some() {
+            let fill: [f32; 4] = if selected { WHITE } else { [0.025, 0.034, 0.045, 0.70] }
+            b.fill(a.rect(0.0, r.y, width, r.height), fill, 0.0)
+        }
+        if split is .Some(edge) { tuning(mut b, a, edge, r.y, r.height, button) }
+        let row = panel.rows[i]
+        let label = Type { face: .Display, size: if home { 33.0 } else { 25.0 }, spacing: 0.6, color }
+        a.label(mut b, font, 14.0, cy + 0.36 * label.size, label, std.text.upper(row.name))
+        if row.value == "✓" {
+            b.fill(a.rect(width - 34.0, cy - 11.0, 22.0, 22.0), color, -4.0)
+        } else if row.value != "" {
+            let x = if layout is .Picker { .. } { width - 34.0 } else if layout == .Tuning { 310.0 }
+                    else if row.progress.is_some() { 448.0 } else { 350.0 }
+            let face = if layout == .Tuning { Face.Instrument } else { Face.Text }
+            a.label(mut b, font, x, cy + 6.0, Type { face, color, ..small }, row.value)
+        }
+        if row.progress is .Some(progress) {
+            let (x, length) = layout.track()
+            let delta = length * progress.clamp(0.0, 1.0)
+            let muted = color
+            muted[3] = 0.32
+            b.fill(a.rect(x, cy - 1.0, length, 2.0), muted, 0.0)
+            b.fill(a.rect(x, cy - 1.0, delta, 2.0), color, 0.0)
+            b.fill(a.rect(x + delta - 2.0, cy - 8.0, 4.0, 16.0), color, 0.0)
+        }
+    }
+    if panel.message != "" { a.label(mut b, font, 14.0, 614.0, small, panel.message) }
+}
+
+pub fn Batch.loading(mut b: Batch, font: Atlas, destination: str, elapsed: f32) {
+    let a = area(b.width, b.height)
+    let title = Type { size: 58.0, face: .Display, spacing: 0.2 }
+    a.label(mut b, font, 12.0, 84.0, title, std.text.upper(destination))
+    for i in 0..3 {
+        let alpha = 0.60 + 0.38 * (elapsed * 5.0 - i.to_f32()).cos()
+        let x = a.x + (14.0 + 10.0 * i.to_f32()) * a.scale
+        b.fill([x, a.y + 112.0 * a.scale, 4.0, 4.0], [1.0, 1.0, 1.0, alpha], 2.0)
+    }
+}
+
+test "play time shows whole minutes without wrapping at one day" {
+    assert playtime(59999) == "Time played   0h 00m"
+    assert playtime(25 * 3600000 + 180000) == "Time played   25h 03m"
+}
+
+// Encode the glyph index in U so these tests see the selected face and
+// character without depending on installed fonts or a graphics device.
+priv fn marker_font() -> Atlas {
+    Atlas { glyphs: Vec.from_fn(384) { i => Glyph { uv: [i.to_f32(), 0.0, 9.0, 16.0], advance: 10.0 } } }
+}
+
+test "loading spells the chosen world in display capitals before three dots" {
+    let b = Batch.new()
+    let font = marker_font()
+    for (name, heading) in [("Köket", "KÖKET"), ("Äppelbacken", "ÄPPELBACKEN"), ("Skäret", "SKÄRET")] {
+        b.start(2560, 1440)
+        b.loading(font, name, 0.0)
+        let i: u64 = 0
+        for c in std.text.chars(heading) {
+            assert b.data[i * 16 + 4] == (Face.Display.base() + slot(c)).to_f32()
+            i += 1
+        }
+        assert b.count == i + 3
+        for j in i..b.count { assert b.data[j * 16 + 14] == 2.0 }
+    }
+}
+
+test "tuning uses the instrument face while ordinary settings use the UI face" {
+    let b = Batch.new()
+    let font = marker_font()
+    for layout in [Layout.Tuning, .Settings] {
+        let p = Panel { title: "T", layout, selected: 0, rows: [Row { name: "R", value: "7" }] }
+        b.start(1280, 720)
+        b.panel(font, p)
+        let face = if layout == .Tuning { Face.Instrument } else { Face.Text }
+        assert b.count == 5
+        assert b.data[4 * 16 + 4] == (face.base() + slot('7')).to_f32()
+    }
+}

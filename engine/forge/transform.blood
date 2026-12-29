@@ -1,0 +1,128 @@
+namespace forge
+
+@derive(Copy)
+priv struct Bounds {
+    low: flight.V = flight.V.splat(std.f32.INFINITY)
+    high: flight.V = flight.V.splat(std.f32.NEG_INFINITY)
+}
+
+pub fn Bounds.extend(mut b: Bounds, p: flight.V) {
+    b.low = b.low.min(p)
+    b.high = b.high.max(p)
+}
+
+pub fn Bounds.center(b: Bounds) -> flight.V { b.low.add(b.high).scale(0.5) }
+pub fn Bounds.size(b: Bounds) -> flight.V { b.high.sub(b.low).max(flight.V.splat(0.001)) }
+
+priv fn unit(v: flight.V) -> Option<flight.V> {
+    let n = v.length()
+    if n.is_finite() && n > 1.0e-12 { .Some(v.div(n)) } else { .None }
+}
+
+@derive(Copy)
+priv struct Frame {
+    x: flight.V = flight.X
+    y: flight.V = flight.Y
+    z: flight.V = flight.Z
+    origin: flight.V = flight.V {}
+}
+
+priv fn z_up() -> Frame { Frame { y: flight.Z, z: flight.v(0.0, -1.0, 0.0) } }
+
+pub fn Frame.vector(f: Frame, p: flight.V) -> flight.V {
+    f.x.scale(p.x).add(f.y.scale(p.y)).add(f.z.scale(p.z))
+}
+
+pub fn Frame.point(f: Frame, p: flight.V) -> flight.V { f.origin.add(f.vector(p)) }
+pub fn Frame.determinant(f: Frame) -> f32 { f.x.cross(f.y).dot(f.z) }
+
+pub fn Frame.compose(f: Frame, child: Frame) -> Frame fails { workers.Invalid } {
+    let local = Frame {
+        x: f.vector(child.x), y: f.vector(child.y), z: f.vector(child.z), origin: f.point(child.origin)
+    }
+    let det = local.determinant()
+    if !local.origin.finite() || !det.is_finite() || det.abs() <= 1.0e-12 { fail invalid("Singular glTF transform") }
+    local
+}
+
+// Inverse transpose up to scale. A mirror reverses both winding and the sign
+// of the determinant, even when it comes from an ancestor node.
+pub fn Frame.normal(f: Frame, v: flight.V) -> flight.V fails { workers.Invalid } {
+    let basis = Frame { x: f.y.cross(f.z), y: f.z.cross(f.x), z: f.x.cross(f.y) }
+    let n = basis.vector(v)
+    let .Some(direction) = unit(if f.determinant() < 0.0 { n.neg() } else { n }) else {
+        fail invalid("Invalid glTF normal")
+    }
+    direction
+}
+
+pub fn Frame.proxy(f: Frame, b: Bounds, round: bool) -> workers.Proxy fails { workers.Invalid } {
+    let size = b.size()
+    if !b.low.finite() || !size.finite() { fail invalid("Empty collision node") }
+    let .Some(right) = unit(f.x) else { fail invalid("Invalid proxy X axis") }
+    let .Some(front) = unit(f.z.scale(-1.0)) else { fail invalid("Invalid proxy Y axis") }
+    let .Some(up) = unit(f.y) else { fail invalid("Invalid proxy Z axis") }
+    if f.determinant() < 0.0 { right = right.neg() }
+    if right.cross(front).dot(up) < 0.99999 {
+        fail invalid("Apply non-uniform parent scale before exporting collision shapes")
+    }
+    workers.Proxy {
+        center: f.point(b.center()).array(), axes: [right.array(), front.array(), up.array()], round
+        size: [size.x * f.x.length(), size.z * f.z.length(), size.y * f.y.length()]
+    }
+}
+
+priv fn triple(v: [f32], at: u64) -> flight.V { flight.v(v[at], v[at + 1], v[at + 2]) }
+
+priv fn node_frame(node: Node) -> Frame fails { workers.Invalid } {
+    if node.matrix is .Some(m) {
+        if node.translation.is_some() || node.rotation.is_some() || node.scale.is_some() {
+            fail invalid("A glTF node uses a matrix or separate components")
+        }
+        if m.len() != 16 || m[3] != 0.0 || m[7] != 0.0 || m[11] != 0.0 || m[15] != 1.0 {
+            fail invalid("Non-affine glTF matrix")
+        }
+        return Frame { x: triple(m, 0), y: triple(m, 4), z: triple(m, 8), origin: triple(m, 12) }
+    }
+    let f = Frame {}
+    if node.translation is .Some(t) {
+        if t.len() != 3 { fail invalid("Expected three translation components") }
+        f.origin = triple(t, 0)
+    }
+    if node.rotation is .Some(q) {
+        if q.len() != 4 { fail invalid("Expected four rotation components") }
+        let x = q[0]
+        let y = q[1]
+        let z = q[2]
+        let w = q[3]
+        if ((x*x + y*y + z*z + w*w) - 1.0).abs() > 0.0001 { fail invalid("Invalid rotation quaternion") }
+        f.x = flight.v(1.0 - 2.0*y*y - 2.0*z*z, 2.0*x*y + 2.0*z*w, 2.0*x*z - 2.0*y*w)
+        f.y = flight.v(2.0*x*y - 2.0*z*w, 1.0 - 2.0*x*x - 2.0*z*z, 2.0*y*z + 2.0*x*w)
+        f.z = flight.v(2.0*x*z + 2.0*y*w, 2.0*y*z - 2.0*x*w, 1.0 - 2.0*x*x - 2.0*y*y)
+    }
+    if node.scale is .Some(scale) {
+        if scale.len() != 3 { fail invalid("Expected three scale components") }
+        f.x = f.x.scale(scale[0])
+        f.y = f.y.scale(scale[1])
+        f.z = f.z.scale(scale[2])
+    }
+    f
+}
+
+test "mirrored hierarchy maps the normal and cylinder shaft into world axes" {
+    let f = z_up().compose(Frame {
+        x: flight.X.scale(2.0), y: flight.Y.scale(3.0), z: flight.Z.scale(-4.0)
+        origin: flight.v(11.0, 12.0, 13.0)
+    })?
+    assert f.point(flight.v(1.0, 2.0, 3.0)) == flight.v(13.0, -1.0, 18.0)
+    assert f.normal(flight.Z)? == flight.Y
+    let b = Bounds {}
+    b.extend(flight.V.splat(-1.0))
+    b.extend(flight.V.splat(1.0))
+    let p = f.proxy(b, true)?
+    assert p.size == [4.0, 8.0, 6.0]
+    assert p.axes[2] == flight.Z.array()
+    let x = flight.V.from_array(p.axes[0])
+    let y = flight.V.from_array(p.axes[1])
+    assert x.cross(y).dot(flight.V.from_array(p.axes[2])) > 0.9999
+}

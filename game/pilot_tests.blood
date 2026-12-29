@@ -1,0 +1,52 @@
+namespace tiny_throttle
+
+// Apple Silicon recordings contain 33 pilot, body and motor values, six
+// reflection paths and nine stereo sources with their occlusion factors.
+// Keep this independent of the lab's open-loop input traces.
+priv const LAP_VALUES: u64 = 33 + 6 * 4 + 9 * 3
+priv const LAP_CRC: [u32; 5] = [0x1ee43eda, 0xdef44ecc, 0xfe503c61, 0x4a50b558, 0xc56bbd51]
+
+priv fn floats(mut data: Vec<u8>, values: [f32]) {
+    for x in values { data.push_u32_le(x.to_bits()) }
+}
+
+test "all 277200 flight and acoustic values in the five closed-loop recordings match" {
+    provide { std.sys.Host, mac.Angles } {
+        for place in world.PLACES {
+            let site = place.scene()?.site()?
+            let session = Session.new(lap_settings(place))
+            let lists = render.Lists.dry()
+            if place.wet() { lists.waves.push(world.Wake.new(site)) }
+            let data = Vec.with_capacity<u8>(660 * LAP_VALUES * 4)
+            site.with_course() { course =>
+                for frame in 0..(WARMUP + SAMPLES) {
+                    let b = pilot(frame, session)
+                    rehearsal_in(mut session, frame, course, mut lists)?
+                    let state = session.quad
+                    let hit = session.splash
+                    lists.at(state, hit, course) { c => let _ = session.view(16.0 / 9.0, c, DELTA) }
+                    let q = session.quad
+                    let m = session.audio_mix()
+                    data.push_u32_le(b.input.throttle.to_bits())
+                    floats(mut data, b.input.axes.array())
+                    floats(mut data, q.rpm())
+                    floats(mut data, q.body.position.array())
+                    floats(mut data, q.body.velocity.array())
+                    floats(mut data, q.body.orientation.array())
+                    floats(mut data, flight.lanes(q.motors.pack.load))
+                    floats(mut data, m.shaft)
+                    floats(mut data, [m.motor, m.tip, m.rush, m.wash, m.brake, m.speed, m.field.coverage])
+                    for tap in m.field.reflections {
+                        floats(mut data, [tap.delay, tap.gain.l, tap.gain.r, tap.cutoff])
+                    }
+                    for source in sound.SOURCES {
+                        let level = m.field.level(source)
+                        floats(mut data, [level.l, level.r, m.field.masks[source.id()]])
+                    }
+                }
+            }?
+            assert data.len() == 660 * LAP_VALUES * 4
+            assert std.hash.crc32(data) == LAP_CRC[place.id()]
+        }
+    }
+}

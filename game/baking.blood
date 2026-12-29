@@ -1,0 +1,84 @@
+namespace tiny_throttle
+
+@derive(Copy)
+priv struct BakeRequest {
+    place: world.Place
+    quality: lighting.Quality
+    day: world.Day
+    clock: bool
+}
+
+priv fn bake_settings(place: world.Place, args: [str]) -> BakeRequest fails { workers.Invalid } {
+    let quality: lighting.Quality = if args.len == 0 || args[0] == "final" { .Final }
+    else if args[0] == "quick" { .Quick }
+    else { fail workers.Invalid { message: "Use --bake [quick|final] [AZIMUTH ELEVATION]" } }
+
+    let day = place.lighting()
+    if args.len < 2 { return BakeRequest { place, quality, day, clock: true } }
+    if args.len != 3 { fail workers.Invalid { message: "Provide both azimuth and elevation in degrees" } }
+
+    day.azimuth = std.num.parse_f32(args[1]) catch {
+        _ => fail workers.Invalid { message: "Expected a finite azimuth in degrees" }
+    }
+    day.elevation = std.num.parse_f32(args[2]) catch {
+        _ => fail workers.Invalid { message: "Expected an elevation between 2 and 89.9 degrees" }
+    }
+    if !day.azimuth.is_finite() || !(day.elevation >= 2.0 && day.elevation <= 89.9) {
+        fail workers.Invalid { message: "Expected finite azimuth and elevation between 2 and 89.9 degrees" }
+    }
+    BakeRequest { place, quality, day, clock: false }
+}
+
+@derive(Copy)
+priv struct BakePass {
+    report: lighting.Report
+    nanos: u64
+}
+
+/// Match the renderer's parallel CPU work. Discard the full textures at
+/// the end of each pass before reading the published files back.
+priv fn bake_pass(spec: BakeRequest, scene: world.Scene, site: world.Site, cache: workers.Cache)
+    -> BakePass needs { std.sys.Clock, std.sys.Fs, std.tasks.Tasks } fails { workers.Invalid } {
+    let begin = std.sys.Clock.now()
+    scope {
+        let grain = fork { surfaces.detail(cache) }
+        let light = try lighting.generate(scene, site, spec.day, spec.quality, spec.clock, cache)
+        let (material, cached, warning) = std.tasks.Task.join_ok(move grain)
+        let report = light?.report
+        if warning is .Some(message) { fail workers.Invalid { message: message.clone() } }
+        if report.write_failures != 0 {
+            fail workers.Invalid { message: "Could not write ${report.write_failures} lighting stages to ${cache.root}" }
+        }
+        report.bytes += material.len()
+        report.stages += 1
+        if cached { report.hits += 1 }
+        return BakePass { report, nanos: std.sys.Clock.now() - begin }
+    }
+}
+
+priv fn bake_summary(pass: BakePass) -> str {
+    let r = pass.report
+    let level = if r.quality == .Quick { "Quick" } else { "Final" }
+    let ms = fixed(pass.nanos.to_f32() / 1000000.0, 2)
+    let mib = fixed(r.bytes.to_f32() / 1048576.0, 2)
+    "$level · $ms ms · ${r.hits}/${r.stages} cached · ${r.probes} probes (${r.refined} refined) · $mib MiB"
+}
+
+/// No GPU is required. Clock-mode and fixed-sun entries stay independent
+/// even if both use the same azimuth and elevation.
+pub fn prewarm(args: [str])
+    needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } fails { workers.Invalid } {
+    let spec = bake_settings(location()?, args[1..])?
+    let cache = workers.Cache {}
+    let scene = spec.place.scene()?
+    let site = scene.site_cached(cache)?
+    let first = bake_pass(spec, scene, site, cache)?
+    let hot = bake_pass(spec, scene, site, cache)?
+    if hot.report.hits != hot.report.stages {
+        fail workers.Invalid { message: "Could not verify the lighting cache in ${cache.root}. Check concurrent scene edits." }
+    }
+
+    let sun = "${spec.day.azimuth}° / ${spec.day.elevation}°"
+    say("CPU lighting and materials · ${spec.place.name()} · sun $sun · ${bake_summary(first)}")?
+    say("Verified cache · ${bake_summary(hot)}")?
+}

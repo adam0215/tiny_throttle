@@ -1,0 +1,25 @@
+namespace world
+
+test "mesh receivers reconstruct a cup and trace the foot without shading its lip" {
+    provide { std.sys.Host } {
+        let scene = Scene { place: .Koket }
+        let _ = scene.on_base(KOPP_ID.to_u64(), flight.v(0.0, 0.0, 0.925), flight.V.splat(1.0), flight.Q {})?
+        let cup = scene.surfaces[0]
+        assert cup.foot_mask() > 250
+        cup.center.z += 0.012
+        assert cup.foot_mask() >= 124 && cup.foot_mask() <= 130
+        cup.center.z += 0.018
+        assert cup.foot_mask() == 0
+
+        let (solids, strokes) = receivers(scene.surfaces, true)?
+        assert solids.len() == scene.fixtures.len() && !solids.is_empty()
+        assert strokes[0].is_empty() && strokes[1].is_empty() && strokes[3].is_empty()
+        assert !strokes[2].is_empty()
+        for pair in solids {
+            let (id, s) = pair
+            assert id == 0 && s.shape != 6
+        }
+        let (_, empty) = receivers(scene.surfaces, false)?
+        for edges in empty { assert edges.is_empty() }
+    }
+}

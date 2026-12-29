@@ -1,0 +1,81 @@
+namespace world
+
+// Packed meshes are centred, so restore the draft and scale around the
+// waterline. The planks follow the keel. Upperworks keep their own finish.
+priv fn launch_boat(mut s: Scene, at: CoastalSite, model: u16, draft: f32, scale: f32, color: [f32; 4])
+    needs { std.sys.Fs } fails { workers.Invalid } {
+    let (_, extent) = model_preset(model.to_u64())
+    let size = flight.V.from_array(extent).scale(scale)
+    let center = at.origin.add(flight.Z.scale(size.z * 0.5 - draft * scale))
+    let hull: [f32; 4] = [color[0], color[1], color[2], 17.0]
+    s.variant(model.to_u64(), center, size, at.yaw, .Some(hull))?
+}
+
+priv fn tender(mut s: Scene, at: CoastalSite, length: f32, color: [f32; 4])
+    needs { std.sys.Fs } fails { workers.Invalid } {
+    launch_boat(mut s, at, SNIPA_ID, 0.31, length / 4.5, color)?
+}
+
+priv fn cleat(mut s: Scene, at: CoastalSite) needs { std.sys.Fs } fails { workers.Invalid } {
+    at.model(mut s, KNAP_ID, flight.V {})?
+}
+
+// The deck height varies from house to house. The waterline stays at zero.
+// Register the painter at the actual deck fitting so it follows the hull.
+priv fn alongside(mut s: Scene, serial: u64, edge: CoastalSite, raised: f32)
+    needs { std.sys.Fs } fails { workers.Invalid } {
+    let (offset, gap, yaw, len, color): (f32, f32, f32, f32, [f32; 4]) = match serial {
+        2 => (2.55, 3.93, 1.82, 4.395, TIMBER)
+        3 => (0.193, 3.48, 1.74, 4.187, tint(SNOW, 0.81))
+        4 => (-2.32, 3.75, 1.24, 3.907, PINE_GREEN)
+        13 => (-1.88, 3.76, 1.724, 4.762, SEA_BLUE)
+        _ => return
+    }
+    let boat = edge.shifted(flight.v(offset, -gap, -edge.origin.z - raised), yaw)
+    tender(mut s, boat, len, color)?
+    let stem = boat.at(STEM.scale(len / 4.5))
+    let tie = edge.at(flight.v(offset * 0.5, 0.21, 0.09))
+    cleat(mut s, edge.shifted(flight.v(offset * 0.5, 0.21, 0.0), 0.0))?
+    let slack = stem.add(tie).scale(0.5).sub(flight.Z.scale(0.164))
+    let rope = coastal(flight.V {}, 0.0)
+    rope.rod(mut s, stem, slack, PAINTER_DIAMETER, TAR)
+    rope.rod(mut s, slack, tie, PAINTER_DIAMETER, TAR)
+}
+
+priv fn moored_boats(mut s: Scene) needs { std.sys.Fs } fails { workers.Invalid } {
+    let west = coastal(flight.v(-41.64, -10.279, 0.0), 0.104)
+    let east = coastal(flight.v(17.0, -10.113, 0.0), std.f32.PI + 0.08)
+    launch_boat(mut s, west, FISKARE_ID, 1.135, 1.0, PINE_GREEN)?
+    launch_boat(mut s, east, FISKARE_ID, 1.135, 0.864, SEA_BLUE)?
+
+    let dinghies: [(f32, f32, f32, [f32; 4]); 6] = [
+        (-67.0, -3.137, 0.19, COAST_OCHRE),
+        (-49.461, -12.254, 1.43, FALUN),
+        (-17.237, -7.452, -0.172, SEA_BLUE),
+        (53.0, -7.44, 0.226, LIMEWASH),
+        (74.538, -21.075, 0.15, SNOW),
+        (130.0, -87.5, -0.386, FALUN),
+    ]
+    for (x, y, angle, color) in dinghies {
+        let at = coastal(flight.v(x, y, 0.0), angle)
+        tender(mut s, at, 4.43 + 0.29 * (x * 0.473).cos(), color)?
+    }
+    let sloops: [(f32, f32, f32); 4] = [
+        (52.0, -32.0, 0.313), (-20.0, -66.0, -0.174),
+        (23.0, -114.0, 0.243), (110.0, -81.0, -0.66),
+    ]
+    for (x, y, angle) in sloops {
+        let at = coastal(flight.v(x, y, 0.0), angle)
+        launch_boat(mut s, at, SEGLARE_ID, 1.176, 0.925 + 0.105 * (y * 0.36).sin(), LIMEWASH)?
+    }
+    let buoys: [(f32, f32); 7] = [
+        (-52.0, -23.0), (-20.0, -15.0), (31.0, -19.0), (65.0, -43.0),
+        (-88.0, -63.0), (-94.0, -79.0), (74.0, -134.0),
+    ]
+    for (x, y) in buoys {
+        let at = coastal(flight.v(x, y, 0.0), 0.0)
+        s.sphere(at.origin, BUOY_SIZE, BUOY)
+        at.rod(mut s, flight.Z.scale(0.29), flight.Z.scale(1.751), 0.086, SNOW)
+        at.rod(mut s, flight.Z.scale(1.487), flight.Z.scale(1.94), 0.266, FALUN)
+    }
+}

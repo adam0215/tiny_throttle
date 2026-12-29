@@ -1,0 +1,269 @@
+namespace studio
+
+pub const HELP: str = "scripts/studio [get | drone freestyle|whoop|scout | world blueprint|varvet|appelbacken|skaret|koket | shot NAME | launch INDEX | tour on|off|SECONDS | time SECONDS | workspace model|material|world|lighting | view three-quarter|front|side|top | orbit YAW ELEVATION | offset X Y Z | zoom FACTOR | fly X Y Z YAW PITCH | free on|off | bookmark save|recall a|b | scene studio|WORLD | rpm SPEED | diameter MM | phase DEGREES | material NAME|authored | sample swatch|model|world | tint R G B | set PARAMETER VALUE | sun AZIMUTH ELEVATION | tone neutral|agx|tony|film | stochastic on|off | reflection off|single|local | palette NAME | place [NAME] X Y [Z [W D H [YAW]]] | select INDEX | focus | delete | undo | clear | probe INDEX [X Y Z RADIUS] | probe reset | probes on|off | bloom on|off | shaders | export | debug MODE | profile on|off | bake quick|final | reference | compare | save | load | reload | scenery | capture | render [SCRIPT] | proof [SCRIPT] | --panels | --window-test [reload] | reset | quit]"
+
+priv fn toggle(value: str) -> bool fails { Error } {
+    match value {
+        "on" => true,
+        "off" => false,
+        _ => fail Error { message: "Expected on or off" },
+    }
+}
+
+priv fn location(name: str) -> world.Place fails { Error } {
+    let key = std.text.lower(name)
+    for place in world.PLACES {
+        if key == place.slug() || key == std.text.lower(place.name()) { return place }
+    }
+    fail Error { message: "Expected blueprint, varvet, appelbacken, skaret or koket" }
+}
+
+priv fn index(name: str, labels: [str]) -> u32 fails { Error } {
+    let key = std.text.lower(name)
+    for i in 0..labels.len() {
+        if std.text.lower(labels[i]) == key { return i.to_u32() }
+    }
+    fail Error { message: "Unknown choice $name" }
+}
+
+priv fn slot(value: str) -> u64 fails { Error } {
+    let n = std.num.parse_u64(value) catch {
+        std.Malformed { .. } | std.Overflow { .. } => fail Error { message: "Expected an index starting at 1" },
+    }
+    if n == 0 { fail Error { message: "Expected an index starting at 1" } }
+    n - 1
+}
+
+priv fn xyz(w: [str], span: f32) -> flight.V fails { Error } {
+    flight.v(number(w[1], -span, span)?, number(w[2], -span, span)?, number(w[3], -span, span)?)
+}
+
+priv fn yaw(value: str) -> f32 fails { Error } { number(value, -360.0, 360.0)? * flight.RAD }
+priv fn pitch(value: str) -> f32 fails { Error } { number(value, -90.0, 90.0)? * flight.RAD }
+
+priv fn Preview.place(mut p: Preview, w: [str]) fails { Error } {
+    let start: u64 = 1
+    if w.len() > 1 && kind(w[1]) is .Some(id) {
+        p.active.placement.palette = id
+        start = 2
+    }
+    let count = w.len() - start
+    if count != 2 && count != 3 && count != 6 && count != 7 {
+        fail Error { message: "Expected place [NAME] X Y [Z [W D H [YAW]]]" }
+    }
+    p.active.placement.add(mut p.active.history, flight.V {})?
+    for i in 0..count { TRANSFORM[i].set(mut p, w[start + i])? }
+    if count == 2 {
+        let i = p.active.placement.selected
+        let c = p.active.placement.objects[i].center
+        p.active.placement.objects[i].center.z += p.active.place.ground(c.x, c.y).max(0.0)
+    }
+}
+
+pub fn Preview.reset_probe(mut p: Preview) {
+    let i = p.active.probe
+    p.active.settings.probes[i] = p.active.place.probes()[i]
+}
+
+priv fn Preview.choose_shot(mut p: Preview, catalog: Catalog, name: str) fails { Error } {
+    let key = std.text.lower(name)
+    let id = p.active.place.id()
+    for i in 0..catalog.shots[id].len() {
+        if std.text.lower(catalog.shots[id][i].name) == key {
+            p.shot(catalog, i)
+            return
+        }
+    }
+    let names: Vec<str> = []
+    for shot in catalog.shots[id] { names.push(shot.name.clone()) }
+    fail Error { message: "Expected one of ${std.text.join(names, ", ")}" }
+}
+
+priv fn Preview.edit(mut p: Preview, catalog: Catalog, w: [str]) fails { Error } {
+    let n = w.len()
+    if n == 0 { return }
+    match w[0] {
+        "drone" if n == 2 => {
+            let .Some(d) = flight.Drone.from_id(w[1]) else { fail Error { message: "Unknown aircraft" } }
+            p.enter(.Model)
+            p.select_drone(d)
+        }
+        "world" if n == 2 => {
+            p.set_world(location(w[1])?)
+            p.world_view()
+        }
+        "shot" if n == 2 => p.choose_shot(catalog, w[1])?,
+        "launch" if n == 2 => p.launch(catalog, slot(w[1])?)?,
+        "tour" if n == 2 => {
+            if w[1] == "on" || w[1] == "off" { p.play(toggle(w[1])?) }
+            else {
+                p.playing = false
+                p.seek(number(w[1], 0.0, TOUR_LENGTH)?)
+            }
+        }
+        "time" if n == 2 => p.timestamp(number(w[1], 0.0, 86400.0)?),
+        "workspace" if n == 2 => {
+            for workspace in WORKSPACES {
+                if workspace.name() == w[1] { p.enter(workspace); return }
+            }
+            fail Error { message: "Expected model, material, world or lighting" }
+        }
+        "view" if n == 2 => {
+            for angle in ANGLES {
+                if angle.name() == w[1] { p.preset(angle); return }
+            }
+            fail Error { message: "Expected three-quarter, front, side or top" }
+        }
+        "orbit" if n == 3 => {
+            p.playing = false
+            p.camera.preset = .None
+            p.camera.yaw = yaw(w[1])?
+            p.camera.elevation = pitch(w[2])?
+            p.camera.free = false
+        }
+        "offset" if n == 4 => p.camera.focus = xyz(w, FOCUS_LIMIT)?,
+        "fly" if n == 6 => {
+            p.playing = false
+            p.world_view()
+            p.camera.point(xyz(w, EYE_LIMIT)?, yaw(w[4])? + std.f32.PI, -pitch(w[5])?)
+        }
+        "free" if n == 2 && p.subject() == .World => p.camera.free = toggle(w[1])?,
+        "bookmark" if n == 3 && (w[1] == "save" || w[1] == "recall") => {
+            p.bookmark(index(w[2], ["a", "b"])?.to_u64(), w[1] == "save")?
+        }
+        "zoom" if n == 2 => p.camera.zoom = number(w[1], 0.52, 5.0)?,
+        "scene" if n == 2 => {
+            p.backdrop = w[1] != "studio"
+            if p.backdrop { p.set_world(location(w[1])?) }
+        }
+        "rpm" if n == 2 => Slider.Speed.set(mut p, w[1])?,
+        "diameter" if n == 2 => Slider.Diameter.set(mut p, w[1])?,
+        "phase" if n == 2 => {
+            p.phase = number(w[1], 0.0, 360.0)? * flight.RAD
+            p.rpm = 0.0
+        }
+        "material" if n == 2 => {
+            if w[1] == "authored" { p.authored() }
+            else { p.active.settings.select_material(index(w[1], render.MATERIALS)?) }
+        }
+        "sample" if n == 2 => {
+            for subject in [Subject.Swatch, .Model, .World] {
+                if subject.name() == w[1] { p.switch(.Material, subject); return }
+            }
+            fail Error { message: "Expected swatch, model or world" }
+        }
+        "tint" if n == 4 => {
+            for i in 0..3 { COLOR[i].set(mut p, w[i + 1])? }
+        }
+        "set" if n == 3 => {
+            let old = p.active.placement.selection()
+            let k = Slider.named(p, w[1])?
+            k.set(mut p, w[2])?
+            let _ = p.active.history.remember(p.active.placement, old)
+        }
+        "bloom" if n == 2 => p.active.settings.bloom = if toggle(w[1])? { 1.0 } else { 0.0 },
+        "probe" if n == 2 && w[1] == "reset" => p.reset_probe(),
+        "probes" if n == 2 => p.editing_probes = toggle(w[1])?,
+        "probe" if n == 2 || n == 6 => {
+            let i = slot(w[1])?
+            if i >= p.active.settings.probes.len() { fail Error { message: "Expected a probe number from 1 to 6" } }
+            p.active.probe = i
+            if n == 6 {
+                for j in 0..PROBE.len() { PROBE[j].set(mut p, w[j + 2])? }
+            }
+        }
+        "sun" if n == 3 => {
+            Slider.Azimuth.set(mut p, w[1])?
+            Slider.Elevation.set(mut p, w[2])?
+        }
+        "tone" if n == 2 => p.active.settings.tone = index(w[1], TONES)?,
+        "reflection" if n == 2 => p.active.settings.reflection = index(w[1], REFLECTIONS)?,
+        "stochastic" if n == 2 => p.active.settings.stochastic = toggle(w[1])?,
+        "palette" if n == 2 => {
+            let .Some(id) = kind(w[1]) else { fail Error { message: "Unknown module" } }
+            p.active.placement.palette = id
+        }
+        "place" => p.place(w)?,
+        "select" if n == 2 => p.active.placement.select(slot(w[1])?)?,
+        "focus" if n == 1 => p.focus_block()?,
+        "undo" if n == 1 => p.active.history.undo(mut p.active.placement),
+        "delete" if n == 1 => p.active.placement.remove(mut p.active.history),
+        "clear" if n == 1 => {
+            while p.active.placement.count > 0 { p.active.placement.remove(mut p.active.history) }
+        }
+        "debug" if n == 2 => p.active.settings.debug = index(w[1], DEBUG)?,
+        "profile" if n == 2 => p.profile = toggle(w[1])?,
+        "bake" if n == 2 && w[1] == "quick" => p.bake = .Some(.Quick),
+        "bake" if n == 2 && w[1] == "final" => p.bake = .Some(.Final),
+        "reference" if n == 1 => p.pin(),
+        "compare" if n == 1 && p.has_reference() => p.compare(),
+        "reset" if n == 1 => p.reset(),
+        _ => fail Error { message: "Unknown command or invalid arguments. Run scripts/studio help" },
+    }
+}
+
+priv fn statements(text: str, visit: str -> bool fails E) fails E {
+    let body = std.text.strip_prefix(text, "apply ") catch { std.NotFound {} => text.clone() }
+    for line in std.text.lines(body) {
+        let code = std.text.splitn(line, "#", 2)
+        for statement in std.text.split(code[0], ";") {
+            let item = std.text.trim(statement)
+            if !item.is_empty() && item != "get" && !visit(item)? { return }
+        }
+    }
+}
+
+/// A read-only script must leave a live drag and the held flight keys alone.
+pub fn Action.script(move text: str) -> Action {
+    if text == "get" { return .Report }
+    let editing = false
+    statements(text) { _ => editing = true; false }
+    if editing { .Preview(.Edit(move text)) } else { .Report }
+}
+
+/// The socket, file watcher and offline renderer commit a complete batch or
+/// leave the inspector untouched, including undo history and pending bakes.
+pub fn Preview.command(mut p: Preview, catalog: Catalog, command: str) fails { Error } {
+    p = p.edited(catalog, command)?
+}
+
+pub fn Preview.edited(p: Preview, catalog: Catalog, command: str) -> Preview fails { Error } {
+    let draft = p.clone()
+    statements(command) { text =>
+        draft.edit(catalog, std.text.split_whitespace(text)) catch {
+            Error { message } => fail Error { message: "Invalid edit ‘$text’ · $message" },
+        }
+        true
+    }?
+    move draft
+}
+
+test "world switches keep independent histories and reject invalid timelines atomically" {
+    let p = Preview.new()
+    let catalog = Catalog.new()
+    p.command(catalog, "apply world Skäret; place 5 0 2; place 6 0 2 # quay\nworld varvet; place Deck 15 24 6; world skaret; undo")?
+    assert p.active.placement.count == 1
+    p.command(catalog, "world VARVET; undo")?
+    assert p.active.placement.count == 0
+    for cmd in ["world missing", "world skaret; launch 0", "world skaret; launch 4", "tour NaN", "world skaret; shot quay; tour 12.1", "shot barn"] {
+        assert (try p.command(catalog, cmd)).is_err()
+        assert p.active.place == .Varvet && p.active.placement.count == 0
+    }
+    p.command(catalog, "world skaret; launch 1; tour on")?
+    p.advance(3.0)
+    let eye = p.view(16.0 / 9.0).lens.eye
+    p.command(catalog, "tour 3")?
+    assert p.view(16.0 / 9.0).lens.eye == eye
+    assert (eye.z - 0.74).abs() < 0.0001
+    p.command(catalog, "tour on")?
+    p.advance(19.0)
+    assert p.active.time == 12.0 && !p.playing
+}
+
+test "query batches ignore comments and avoid releasing input" {
+    assert Action.script("get; get # drag\n # untouched") is .Report
+    assert Action.script("apply # no changes\n") is .Report
+    assert Action.script("get; workspace world") is .Preview(.Edit(_))
+    let error = try Preview.new().edited(Catalog.new(), "OK invalid")
+    assert error is .Err(e) && !e.message.starts_with("OK ")
+}

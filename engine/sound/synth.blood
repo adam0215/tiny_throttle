@@ -1,0 +1,201 @@
+namespace sound
+
+pub struct Synth {
+    priv target: Mix = Mix {}, priv current: Mix = Mix {}
+    priv since_update: f32 = 0.0
+    priv phase: simd<f32, 4> = flight.rotors([0.0, 1.7, 4.1, 5.2])
+    priv noise: u32 = 0xcafebabe
+    priv contact: Contact = Contact.new(), priv rotors: Rotors = Rotors.new()
+    priv reflections: Returns = Returns.new(), priv voices: Voices = Voices.new()
+    priv playing: bool = false, priv gate: f32 = 0.0
+    priv last: Stereo = Stereo {}, priv splice: f32 = 0.0
+}
+
+pub fn Synth.new() -> Synth { Synth {} }
+
+/// Resume from an actual gap without resetting rotor phases or echo delays.
+pub fn Synth.resume(mut s: Synth) {
+    s.gate = 0.0
+    s.splice = 0.0
+    s.last = Stereo {}
+}
+
+priv fn Synth.reset(mut s: Synth) {
+    s.reflections.reset()
+    s.voices.reset()
+    s.contact = Contact.new()
+    s.rotors = Rotors.new()
+    s.current = Mix {}
+    s.playing = false
+    s.gate = 0.0
+}
+
+/// A new generation also clears old room returns if a transient mute was coalesced by the host.
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+pub fn Synth.set(mut s: Synth, update: Mix, dt: f32) needs { workers.AudioMath } {
+    if !update.silent() && update.generation != s.current.generation {
+        s.splice = if s.playing { 1.0 } else { 0.0 }
+        s.reset()
+        s.current.generation = update.generation
+    }
+    s.target = update
+    s.since_update = 0.0
+    if update.motor > 0.0 {
+        s.current.tip = update.tip
+        s.contact.set(update.impact, dt)
+    } else { s.contact.set(Impact {}, dt) }
+    s.reflections.set(update.field, dt)
+    s.voices.set(update.field, dt)
+}
+
+@inline
+priv fn smooth(mut now: f32, target: f32, slew: f32) {
+    now += (target - now) * slew
+    if now < 0.000001 { now = 0.0 }
+}
+
+priv fn Synth.sample(mut s: Synth, bank: Bank, dt: f32, mut slew: f32) -> Stereo needs { workers.AudioMath } {
+    s.since_update += dt
+    if s.since_update > 0.25 && !s.target.silent() {
+        s.target = Mix {}
+        slew = (dt / 0.003).min(1.0)
+    }
+    smooth(mut s.current.motor, s.target.motor, slew)
+    smooth(mut s.current.wash, s.target.wash, slew)
+    smooth(mut s.current.brake, s.target.brake, slew)
+    smooth(mut s.current.rush, s.target.rush, slew)
+    smooth(mut s.current.speed, s.target.speed, slew)
+    smooth(mut s.current.ambience, s.target.ambience, slew)
+    if s.current.silent() {
+        if s.playing {
+            s.reset()
+            s.last = Stereo {}
+            s.splice = 0.0
+        }
+        return Stereo {}
+    }
+    s.playing = true
+    smooth(mut s.gate, if s.target.silent() { 0.0 } else { 1.0 }, slew)
+    for i in 0..4 {
+        smooth(mut s.current.shaft[i], s.target.shaft[i], slew)
+        smooth(mut s.current.load[i], s.target.load[i], slew)
+    }
+    let dry = s.rotors.sample(s.current, mut s.phase, mut s.noise, dt)
+    let hit = s.contact.sample(bank, dt) * s.current.motor
+    let ambient = if s.current.ambience > 0.0 { s.voices.sample(dt).scale(s.current.ambience) } else { Stereo {} }
+    let frame = s.reflections.render(dry.add(mono(hit)), ambient).scale(s.gate)
+    if s.splice > 0.0 {
+        frame = frame.add(s.last.scale(s.splice))
+        s.splice = (s.splice - dt / 0.002).max(0.0)
+    } else { s.last = frame }
+    frame
+}
+
+/// Both the offline recorder and SDL consume interleaved floating-point stereo.
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+pub fn Synth.render(mut s: Synth, bank: Bank, mut output: [f32], dt: f32) needs { workers.AudioMath } {
+    let ramp: f32 = if s.target.silent() { 0.003 } else { 0.008 }
+    let slew = (dt / ramp).min(1.0)
+    for i in 0..(output.len() / 2) {
+        let frame = s.sample(bank, dt, mut slew)
+        output[2 * i] = frame.l
+        output[2 * i + 1] = frame.r
+    }
+}
+
+test "individual rotors track shaft RPM and pan to their own side" {
+    provide { std.sys.Host, workers.AudioMath.Native } {
+        let bank = Bank.load()?
+        let out = Vec.filled<f32>(9600, 0.0)
+        for i in 0..4 {
+            let synth = Synth.new()
+            let rpm = 6000.0 * (i + 1).to_f32()
+            let values: [f32; 4] = [0.0; 4]
+            values[i] = rpm
+            synth.set(Mix.new(values, 1.0, 0.0, false, [0.0; 2]), DT)
+            synth.render(bank, mut out, DT)
+            synth.render(bank, mut out, DT)
+            let left: f32 = 0.0
+            let right: f32 = 0.0
+            let cycles: f32 = 0.0
+            for j in 0..4800 {
+                left += out[j * 2].abs()
+                right += out[j * 2 + 1].abs()
+                if j > 0 && out[j * 2 - 2] < 0.0 && out[j * 2] >= 0.0 { cycles += 1.0 }
+            }
+            assert (left > right) == (i % 2 == 0)
+            assert (cycles - rpm / 200.0).abs() <= 1.0
+        }
+    }
+}
+
+test "respawn cuts off the previous impact without a click even after a skipped mute" {
+    provide { std.sys.Host, workers.AudioMath.Native } {
+        let bank = Bank.load()?
+        let synth = Synth.new()
+        let block: [f32; 960] = [0.0; 960]
+        let quiet = Mix.new([0.0; 4], 0.38, 0.0, false, [0.0; 2])
+        let crash = quiet
+        crash.field.room(1.0, 38.0, 0.0)
+        crash.impact = Impact { finish: .Metal, strike: 1, normal: 8.0, friction: 0.8 }
+        for _ in 0..10 { synth.set(crash, DT); synth.render(bank, mut block, DT) }
+        let peak: f32 = 0.0
+        for x in block { peak = peak.max(x.abs()) }
+        assert peak > 0.001
+        let last = synth.last
+        quiet.generation = 1
+        synth.set(quiet, DT)
+        synth.render(bank, mut block, DT)
+        assert pair(block[0], block[1]) == last
+        for i in 200..960 { assert block[i] == 0.0 }
+        for _ in 0..20 {
+            synth.render(bank, mut block, DT)
+            for x in block { assert x == 0.0 }
+        }
+    }
+}
+
+test "steady throttle stays sample accurate across SDL block boundaries" {
+    provide { std.sys.Host, workers.AudioMath.Native } {
+        let bank = Bank.load()?
+        let mix = Mix.new([18000.0; 4], 0.9, 0.7, false, [0.11, 0.05])
+        mix.field.room(0.8, 24.0, 0.1)
+        mix.field.reflections[0] = Reflection { delay: 0.015, gain: pair(0.12, 0.07), cutoff: 3600.0 }
+        let reference = Synth.new()
+        let speaker = Synth.new()
+        let continuous = Vec.filled<f32>(16384, 0.0)
+        let block: [f32; 512] = [0.0; 512]
+
+        reference.set(mix, DT)
+        reference.render(bank, mut continuous, DT)
+        let peak: f32 = 0.0
+        for n in 0..32 {
+            if n % 3 == 0 { speaker.set(mix, DT) }
+            speaker.render(bank, mut block, DT)
+            for i in 0..512 {
+                assert block[i] == continuous[n * 512 + i]
+                peak = peak.max(block[i].abs())
+            }
+        }
+        assert peak > 0.05 && peak < 1.0
+    }
+}
+
+test "resuming after a starved output ramps from silence without losing the motor phase" {
+    provide { std.sys.Host, workers.AudioMath.Native } {
+        let bank = Bank.load()?
+        let s = Synth.new()
+        let mix = Mix.new([18000.0; 4], 0.9, 0.7, false, [0.11, 0.05])
+        let block: [f32; 512] = [0.0; 512]
+        s.set(mix, DT)
+        for _ in 0..8 { s.render(bank, mut block, DT) }
+        let phase = flight.lanes(s.phase)
+        s.resume()
+        assert flight.lanes(s.phase) == phase
+        s.render(bank, mut block, DT)
+        assert block[0].abs() < 0.003 && block[1].abs() < 0.003
+        let peak: f32 = 0.0
+        for sample in block { peak = peak.max(sample.abs()) }
+        assert peak > 0.01
+    }
+}

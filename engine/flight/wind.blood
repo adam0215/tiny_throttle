@@ -1,0 +1,107 @@
+namespace flight
+
+@derive(Copy)
+pub struct Canopy {
+    pub center: V
+    pub radius: f32
+    pub inverse: Q
+    pub scale: V
+    pub drag: f32
+}
+
+pub fn Canopy.new(center: V, size: V, rotation: Q, drag: f32) -> Option<Canopy> {
+    if !center.finite() || !size.finite() || !((rotation.dot(rotation) - 1.0).abs() <= 0.0001)
+       || !(drag >= 0.001 && drag <= 10.0) { return .None }
+    for x in size.array() {
+        if x < 0.001 || x > 100.0 { return .None }
+    }
+    let radius = size.x.max(size.y).max(size.z) * 0.5
+    .Some(Canopy { center, radius, inverse: rotation.inverse(), scale: V.splat(2.0).quotient(size), drag })
+}
+
+priv fn depth(c: Canopy, p: V, ray: V, limit: f32) -> f32 {
+    let offset = c.center.sub(p)
+    let closest = ray.scale((offset.dot(ray) / ray.norm2()).clamp(0.0, limit))
+    if offset.sub(closest).norm2() >= c.radius * c.radius { return 0.0 }
+    let o = c.inverse.rotate(offset).mul(c.scale)
+    let d = c.inverse.rotate(ray).mul(c.scale)
+    let a = d.norm2()
+    let b = o.dot(d)
+    let disc = b * b - a * (o.norm2() - 1.0)
+    if disc <= 0.0 { return 0.0 }
+    let half = disc.sqrt()
+    let start = ((b - half) / a).max(0.0)
+    let end = ((b + half) / a).min(limit)
+    c.drag * ray.length() * (end - start).max(0.0) * (1.0 - 0.5 * (start + end))
+}
+
+@derive(Copy)
+pub struct Wind {
+    pub mean: V = V {}
+    pub velocity: V = V {}
+    priv target: f32 = 0.0
+    priv exposure: f32 = 0.0
+    priv tick: u64 = 0
+}
+
+pub fn Wind.set(mut w: Wind, incoming: V) {
+    let mean = if incoming.finite() { incoming.clamp(-40.0, 40.0).limited(40.0) } else { V {} }
+    if w.mean != mean { w = Wind { mean } }
+}
+
+priv fn shelter(p: V, direction: V, side: V, c: Course) -> f32 {
+    let solid = Course { water: Water {}, ..c }
+    let upstream = direction.scale(-16.0)
+    let span = side.scale(3.5)
+    let rays: [V; 3] = [upstream, upstream.sub(span), upstream.add(span)]
+    let limits: [f32; 3] = [0.0; 3]
+    for i in 0..3 {
+        limits[i] = solid.clearance(p, p.add(rays[i]), 0.0)
+    }
+    let center = p.add(upstream.scale(0.5))
+    let radius = upstream.scale(0.5).add(span).length()
+    let tau: [f32; 3] = [0.0; 3]
+    for crown in c.canopies {
+        let reach = radius + crown.radius
+        if center.sub(crown.center).norm2() > reach * reach { continue }
+        for i in 0..3 { tau[i] += depth(crown, p, rays[i], limits[i]) }
+    }
+    let transmission: f32 = 0.0
+    for i in 0..3 {
+        let t = limits[i]
+        let d = tau[i]
+        let weight: f32 = if i == 0 { 0.5 } else { 0.25 }
+        transmission += weight * t * t * (3.0 - 2.0 * t) / (1.0 + d + 0.5 * d * d)
+    }
+    0.12 + 0.88 * transmission
+}
+
+pub fn Wind.sample(mut w: Wind, p: V, c: Course) -> V {
+    if w.mean == (V {}) { return V {} }
+    let speed = w.mean.length()
+    let direction = w.mean.unit()
+    let side = Z.cross(direction).unit()
+    if w.tick == 0 {
+        w.target = shelter(p, direction, side, c)
+        if w.exposure == 0.0 { w.exposure = w.target }
+    }
+    w.tick = (w.tick + 1) % 8
+    w.exposure += (w.target - w.exposure) * 0.041
+    let floor = c.ground(p) ?? Plane {}
+    if c.water.width > 0 && floor.height < c.water.level { floor = Plane { height: c.water.level } }
+    let height = (p.z - floor.height).max(0.0)
+    let shear = (height + 0.48) / (height + 1.6) * (11.6 / 10.48)
+    let at = p.sub(w.mean.scale(c.time))
+    let along = at.dot(direction)
+    let cross = at.dot(side)
+    let slow = (along * 0.073 + cross * 0.041 - c.time * 0.39).sin()
+    let eddy = (along * 0.221 - cross * 0.18 - c.time * 0.77).sin()
+    let gust = (cross * 0.493 + along * 0.327 + c.time * 1.14).sin()
+    let turbulence: f32 = 0.058 + 0.124 * (1.0 - w.exposure)
+    let flow = w.mean.scale(1.0 + 0.202 * slow + 0.083 * eddy)
+        .add(side.scale(speed).scale(0.135 * eddy + turbulence * gust))
+        .add(Z.scale(speed).scale(turbulence).scale(0.57 * eddy - 0.44 * gust))
+    let bend = (1.0f32 - height / 8.0).max(0.0) * flow.dot(floor.normal)
+    w.velocity = flow.sub(floor.normal.scale(bend)).scale(shear * w.exposure)
+    w.velocity
+}

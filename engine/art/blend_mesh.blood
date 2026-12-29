@@ -1,0 +1,88 @@
+namespace art
+
+// A Mesh block uses one AttributeStorage. The six records in the layout
+// pair each serialized column with its own array and sharing identity.
+priv const MESH_BLOCK: u64 = 1099
+priv const MATERIAL_BLOCK: u64 = 1135
+priv const OBJECT_BLOCK: u64 = 1055
+
+priv fn mesh_column(m: EditMesh, column: u64) -> (u64, Vec<u8>) {
+    let count = [m.points.len(), m.vertices.len(), m.segments.len(), m.slots.len(), m.edges.len(), m.slots.len()]
+    let values: Vec<u8> = []
+    let n = count[column]
+    match column {
+        0 => {
+            values.reserve(n*12)
+            for point in m.points {
+                for value in point { values.push_u32_le(value.to_bits()) }
+            }
+        }
+        1 => { values.reserve(n*4); for i in m.vertices { values.push_u32_le(i) } }
+        2 => { values.reserve(n*4); for i in m.segments { values.push_u32_le(i) } }
+        3 => values = Vec.filled<u8>(n, 1)
+        4 => {
+            values.reserve(n*8)
+            for edge in m.edges { values.push_u32_le(edge[0]); values.push_u32_le(edge[1]) }
+        }
+        _ => { values.reserve(n*4); for i in m.slots { values.push_u32_le(i) } }
+    }
+    (n, move values)
+}
+
+priv fn emit_mesh(layout: [BlendBlock], mut out: std.bytes.Bytes, owner: u64, mesh: EditMesh, palette: [u64])
+    fails { workers.Invalid } {
+    let shell = copy_block(layout, owner, MESH_BLOCK)
+    shell.named(mesh.name)?
+    shell.pointer(424, blend_id(owner, MESH_BLOCK+1))
+    shell.number(432, mesh.points.len())
+    shell.number(436, mesh.edges.len())
+    shell.number(440, mesh.slots.len())
+    shell.number(444, mesh.vertices.len())
+    shell.pointer(448, blend_id(owner, MESH_BLOCK+21))
+    shell.pointer(456, blend_id(owner, MESH_BLOCK+2))
+    std.bytes.store_u16_le_slice(mut shell.data, 1618, palette.len().to_u16())
+    shell.emit(mut out)
+
+    let links = std.bytes.Bytes.with_capacity(8 * palette.len())
+    for slot in palette { links.push_u64_le(blend_id(slot, MATERIAL_BLOCK)) }
+    payload(layout, mut out, owner, MESH_BLOCK+1, std.bytes.Bytes.into_vec(move links))
+
+    let storage = copy_block(layout, owner, MESH_BLOCK+2)
+    for i in 0..6 {
+        let start = MESH_BLOCK + 3 + 3*i
+        storage.pointer(24*i, blend_id(owner, start))
+        storage.pointer(24*i+16, blend_id(owner, start+2))
+    }
+    storage.emit(mut out)
+    for i in 0..6 {
+        // Name, contiguous values, AttributeArray { data, sharing_info, size }.
+        let start = MESH_BLOCK + 3 + 3*i
+        let (size, values) = mesh_column(mesh, i)
+        copy_block(layout, owner, start).emit(mut out)
+        payload(layout, mut out, owner, start+1, move values)
+        let array = copy_block(layout, owner, start+2)
+        array.pointer(0, blend_id(owner, start+1))
+        array.pointer(8, blend_id(owner, 2000+i))
+        array.pointer(16, size)
+        array.emit(mut out)
+    }
+
+    let offsets = Vec.with_capacity<u8>(4 * mesh.starts.len())
+    for i in mesh.starts { offsets.push_u32_le(i) }
+    payload(layout, mut out, owner, MESH_BLOCK+21, move offsets)
+}
+
+test "the Blender mesh columns retain a loose vertex and a four-sided face" {
+    let m = EditMesh {
+        name: "Plate"
+        points: [[0.0,0.0,0.0], [1.0,0.0,0.0], [1.0,1.0,0.0], [0.0,1.0,0.0], [0.0,0.0,2.0]]
+        edges: [[0,1], [1,2], [2,3], [3,0]]
+        vertices: [0,1,2,3], segments: [0,1,2,3], starts: [0,4], slots: [1]
+    }
+    let (n, points) = mesh_column(m, 0)
+    assert n == 5 && std.bytes.load_u32_le(points, 56) == 2.0f32.to_bits()
+    let (count, edges) = mesh_column(m, 4)
+    assert count == 4 && std.bytes.load_u32_le(edges, 24) == 3 && std.bytes.load_u32_le(edges, 28) == 0
+    let (faces, slots) = mesh_column(m, 5)
+    assert faces == 1 && std.bytes.load_u32_le(slots, 0) == 1
+}

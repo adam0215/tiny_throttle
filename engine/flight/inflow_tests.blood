@@ -1,0 +1,160 @@
+namespace flight
+
+priv fn steady_flow(velocity: V, force: simd<f32, 4>) -> [f32; 4] {
+    let flow = Transport {}
+    let p = Drone.Freestyle.profile()
+    for _ in 0..32 { let _ = transport(mut flow, p, velocity, force, all(0.0)) }
+    lanes(transport(mut flow, p, velocity, force, all(0.0)))
+}
+
+priv fn equal_flow(value: simd<f32, 4>, expected: [f32; 4]) -> bool {
+    let factors = lanes(value)
+    for i in 0..4 {
+        if !((factors[i] - expected[i]).abs() < 0.000001) { return false }
+    }
+    true
+}
+
+test "only a loaded upstream rotor disturbs the air reaching the downstream pair" {
+    let force = all(1.7)
+    let advance = X.scale(21.0)
+    assert steady_flow(V {}, force) == [1.0; 4]
+    assert steady_flow(advance, rotors([0.0, 0.0, 2.0, 2.0])) == [1.0; 4]
+    let straight = steady_flow(advance, force)
+    assert straight[0] == 1.0 && straight[1] == 1.0
+    assert straight[2] < 0.99 && straight[2] == straight[3]
+    assert steady_flow(advance.neg(), force) == [straight[2], straight[3], 1.0, 1.0]
+    let side = steady_flow(Y.scale(21.0), force)
+    assert side[0] == 1.0 && side[2] == 1.0
+    assert side[1] < 0.99 && side[1] == side[3]
+    assert steady_flow(advance.add(Z.scale(33.0)), force)[2] > straight[2]
+}
+
+test "a diagonal wake carries donor turbulence through a five tick crossing" {
+    let t = Transport {}
+    let p = Drone.Freestyle.profile()
+    // 150 by 168 mm at (15, 16.8) m/s. An induced speed of 8.03 m/s
+    // drops the wake around 80 mm before it reaches the opposite corner.
+    let velocity = v(15.0, 16.8, 0.0)
+    let donor = rotors([1.0, 0.0, 0.0, 0.0])
+    for tick in 0..8 {
+        let force = if tick < 2 { donor * all(2.0) } else { all(0.0) }
+        let eddy = if tick == 0 { donor } else { donor * all(-1.0) }
+        let factor = lanes(transport(mut t, p, velocity, force, eddy))[3]
+        match tick {
+            5 => assert (factor - 0.9861).abs() < 0.0001,
+            6 => assert (factor - 0.9928).abs() < 0.0001,
+            _ => assert (factor - 1.0).abs() < 0.000001,
+        }
+    }
+}
+
+test "a 5 ms wake survives motor cut and splits equally between ticks two and three" {
+    let t = Transport {}
+    let p = Drone.Freestyle.profile()
+    let load = rotors([2.0, 0.0, 0.0, 0.0])
+    assert lanes(transport(mut t, p, X.scale(30.0), load, all(0.0))) == [1.0; 4]
+    let first: [f32; 4] = [1.0; 4]
+    for tick in 1..=67 {
+        let flow = transport(mut t, p, V {}, all(0.0), all(0.0))
+        if tick == 2 {
+            first = lanes(flow)
+            assert first[2] < 1.0 && first[0] == 1.0 && first[1] == 1.0 && first[3] == 1.0
+        } else if tick == 3 {
+            assert equal_flow(flow, first)
+        } else {
+            assert lanes(flow) == [1.0; 4]
+        }
+    }
+}
+
+test "a round post leaves empty corners clear and a repeated panel adds no draw" {
+    let .Some(post) = Fixture.new(V {}, V.splat(2.0), Q {}, true) else { assert false; return }
+    let flow = Surface {}
+    let radius = Drone.Freestyle.profile().radius
+    inspect(mut flow, radius, v(1.04, 1.04, 0.0), Z, post.bounds, .Some(post))
+    assert flow.draw == V {} && flow.ceiling == 0.0 && flow.wall == 0.0
+    let at = X.scale(1.11)
+    inspect(mut flow, radius, at, Z, post.bounds, .Some(post))
+    let first = flow
+    assert first.draw.x < 0.0 && first.wall > 0.0
+    inspect(mut flow, radius, at, Z, post.bounds, .Some(post))
+    assert first.draw == flow.draw && first.wall == flow.wall
+}
+
+test "the smaller guarded discs change the wake speed and range of floor lift" {
+    let p = Drone.Whoop.profile()
+    let five = Drone.Freestyle.profile()
+    let motors = Motors {}
+    let dive = Z.scale(-12.0)
+    let weight = p.mass * GRAVITY
+    let (wash, exposure) = prop_wash(mut motors, p, dive, weight)
+    assert lanes(wash) == [1.0; 4] && exposure == 0.0
+    assert prop_wash(mut motors, five, dive, five.mass * GRAVITY).1 > 0.8
+    assert prop_wash(mut motors, p, dive, 3.0 * weight).1 == 1.0
+    assert equal_flow(cushion(p, Z.scale(0.031), Q {}, Course {}).factor, [1.05; 4])
+    assert lanes(cushion(p, Z.scale(0.063), Q {}, Course {}).factor) == [1.0; 4]
+}
+
+test "lateral speed leaves the wake and inverted rotors lose the ground cushion" {
+    let p = Drone.Freestyle.profile()
+    let motors = Motors {}
+    let weight = p.mass * GRAVITY
+    let (climb, exposure) = prop_wash(mut motors, p, Z.scale(10.0), weight)
+    assert lanes(climb) == [1.0; 4] && exposure == 0.0
+    let (wash, _) = prop_wash(mut motors, p, Z.scale(-8.0), weight)
+    assert peak(wash) < 1.0 && least(wash) < peak(wash)
+    assert least(prop_wash(mut motors, p, v(20.0, 0.0, -8.0), weight).0) > 0.99
+    let at = Z.scale(0.05)
+    assert least(cushion(p, at, Q {}, Course {}).factor) > 1.1
+    assert lanes(cushion(p, at, Q.axis(X, std.f32.PI), Course {}).factor) == [1.0; 4]
+    assert lanes(cushion(p, Z, Q {}, Course {}).factor) == [1.0; 4]
+}
+
+test "a deep dive outruns the hover wake until the motors load" {
+    let p = Drone.Freestyle.profile()
+    let weight = p.mass * GRAVITY
+    let motors = Motors {}
+    let dive = Z.scale(-17.0)
+    for load in [0.0f32, weight] {
+        let (wash, exposure) = prop_wash(mut motors, p, dive, load)
+        assert lanes(wash) == [1.0; 4] && exposure == 0.0
+    }
+    assert prop_wash(mut motors, p, dive, 4.0 * weight).1 == 1.0
+    let last: f32 = 1.0
+    for i in 0..=50 {
+        let velocity = Z.scale(-10.0 - 0.1 * i.to_f32())
+        let exposure = prop_wash(mut motors, p, velocity, weight).1
+        assert exposure >= 0.0 && exposure <= last
+        last = exposure
+    }
+    assert last == 0.0
+}
+
+test "yaw shifts extra lift from the left pair to the front pair over a partial deck" {
+    let .Some(deck) = Fixture.new(v(0.0, 1.0, 1.0), V.splat(2.0), Q {}, false) else { assert false; return }
+    let parts = [deck]
+    let course = Course { parts }
+    let at = Z.scale(2.127)
+    let p = Drone.Freestyle.profile()
+    // Halfway through the 254 mm envelope gives 0.20 × 0.5².
+    let left = cushion(p, at, Q {}, course)
+    let front = cushion(p, at, Q.axis(Z, std.f32.HALF_PI), course)
+    assert equal_flow(left.factor, [1.05, 1.0, 1.05, 1.0])
+    assert equal_flow(front.factor, [1.05, 1.05, 1.0, 1.0])
+    assert lanes(cushion(p, at.add(Z), Q {}, course).factor) == [1.0; 4]
+}
+
+test "the rear right rotor receives two axial wakes and one diagonal wake together" {
+    let flow = Transport {}
+    let p = Drone.Freestyle.profile()
+    let force = rotors([2.6, 1.3, 4.6, 0.0])
+    let _ = transport(mut flow, p, v(30.0, 30.0, -8.0), force, all(0.0))
+    // At 30 m/s on both axes the crossings take 1.25, 1.40 and 2.65 ticks.
+    // Tick two sums all three deficits. Replays depend on the exact f32 sum.
+    let reference: [u32; 3] = [1065329804, 1065213242, 1065110360]
+    for expected in reference {
+        let factor = transport(mut flow, p, V {}, all(0.0), all(0.0))
+        assert lanes(factor)[3].to_bits() == expected
+    }
+}

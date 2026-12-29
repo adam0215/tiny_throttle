@@ -1,0 +1,236 @@
+namespace art.timing
+
+// The kart club's timing box, viewed from the start line on local +Y.
+
+priv const GREEN: str = "Chrome green@19"
+priv const GLAZING: str = "Smoked glass@15"
+priv const STEEL: str = "Galvanized@10"
+priv const IVORY: str = "Faded ivory@4"
+priv const TAR: str = "Black oxide@19"
+priv const RUBBER: str = "Glazing rubbers@7"
+priv const ACCENT: str = "Sunshades@19"
+
+priv fn ring(dx: f64, dy: f64, z: f64, chamfer: f64) -> [[f64; 3]; 8] {
+    // Eight rails. The two sides of the timing box have different sightlines.
+    let a = chamfer
+    let b = chamfer*1.52
+    return [
+        [-dx + a, -dy, z], [dx - a, -dy, z], [dx, -dy + a, z], [dx, dy - b, z], [dx - b, dy, z],
+        [-dx + b, dy, z], [-dx, dy - b, z], [-dx, -dy + a, z]
+    ]
+}
+
+priv fn skirt(mut kit: art.Kit, material: str, sections: [[[f64; 3]; 8]], cap: bool = false) {
+    for row in 1..sections.len() {
+        let lower = sections[row - 1]
+        let upper = sections[row]
+        for i in 0..8 {
+            let j = (i + 7) % 8
+            kit.face(material, [lower[j], lower[i], upper[i], upper[j]])
+        }
+    }
+    if cap {
+        kit.wound(material, sections[0], true)
+        kit.face(material, sections[sections.len() - 1])
+    }
+}
+
+priv fn railing(mut kit: art.Kit, a: [f64; 3], b: [f64; 3], n: u64, top_height: f64 = 0.999) needs { art.Angles } {
+    let normal = art.mul(art.Z, top_height)
+    for i in 0..(n + 1) {
+        let p = art.add(a, art.mul(art.sub(b, a), i.to_f64()/n.to_f64()))
+        kit.rod(STEEL, p, art.add(p, normal), 0.027, 7)
+        kit.cylinder(TAR, p, art.Z, 0.065, 0.047, 7)
+    }
+    for t in [0.51f64, 1.0] {
+        let d = art.mul(normal, t)
+        kit.rod(STEEL, art.add(a, d), art.add(b, d), if t == 1.0 { 0.034 } else { 0.021 }, 8)
+    }
+}
+
+priv fn footing(mut kit: art.Kit) needs { art.Angles } {
+    for side in art.SIDES {
+        let x = side*2.347
+        for sign in art.SIDES {
+            let y = sign*1.536
+            let at: [f64; 3] = [x, y, 0.0]
+            kit.cylinder(IVORY, art.add(at, [0.0, 0.0, 0.149]), art.Z, 0.294, 0.298, 11)
+            kit.box(TAR, art.add(at, [0.0, 0.0, 0.324]), [0.369, 0.369, 0.059])
+            let column = art.add(at, [0.0, 0.0, 1.723])
+            kit.beam(TAR, art.add(at, [0.0, 0.0, 0.344]), art.add(at, [0.0, 0.0, 3.111]), 0.181, 0.078)
+            for k in art.SIDES {
+                kit.box(TAR, art.add(column, [0.0, k*0.095, 0.0]), [0.211, 0.027, 2.77])
+            }
+            kit.proxy(art.add(at, [0.0, 0.0, 1.573]), [0.212, 0.222, 3.146])
+            kit.proxy(art.add(at, [0.0, 0.0, 0.163]), [0.562, 0.562, 0.325], art.Z, true)
+            for delta in [[-side*0.824, 0.0], [0.0, -sign*0.917]] {
+                let a = art.add(at, [0.0, 0.0, 2.194])
+                let b = art.add(at, [delta[0], delta[1], 3.083])
+                kit.beam(TAR, a, b, 0.113)
+                kit.proxy(art.mul(art.add(a, b), 0.5), [0.113, 0.113, art.length(art.sub(a, b))], art.sub(b, a))
+            }
+            for z in [2.251f64, 2.353, 2.936] {
+                kit.cylinder(STEEL, art.add(at, [0.0, 0.0, z]), art.Y, 0.026, 0.253, 6)
+            }
+        }
+        kit.box(TAR, [x, 0.0, 3.036], [0.165, 3.696, 0.221])
+    }
+    for j in 0..6 {
+        kit.box(TAR, [0.0, 0.66*j.to_f64() - 1.65, 3.062], [5.562, 0.157, 0.152])
+    }
+    kit.proxy([0.0, 0.0, 3.079], [5.54, 3.58, 0.194])
+}
+
+priv fn booth(mut kit: art.Kit) needs { art.Angles } {
+    footing(mut kit)
+    skirt(mut kit, IVORY, [ring(2.842, 1.957, 3.126, 0.372), ring(2.842, 1.957, 3.314, 0.372)], true)
+    skirt(mut kit, GREEN, [ring(2.723, 1.819, 3.293, 0.312), ring(2.723, 1.819, 4.223, 0.312)], true)
+    skirt(mut kit, IVORY, [ring(2.766, 1.855, 4.193, 0.344), ring(2.779, 1.873, 4.286, 0.342)], true)
+
+    // Tilt each pane outwards to keep the reflections of the timing desk
+    // low. Individual gaskets and the steel posts follow that same rake.
+    let sill = ring(2.704, 1.816, 4.263, 0.303)
+    let head = ring(2.891, 2.067, 5.513, 0.438)
+    skirt(mut kit, GLAZING, [sill, head], true)
+    let bays: [u64; 8] = [1, 4, 1, 2, 1, 5, 1, 2]
+    for i in 0..bays.len() {
+        let previous = (i + 7) % 8
+        for j in 0..bays[i] {
+            let u = j.to_f64()/bays[i].to_f64()
+            let a = art.add(art.mul(sill[previous], 1.0 - u), art.mul(sill[i], u))
+            let b = art.add(art.mul(head[previous], 1.0 - u), art.mul(head[i], u))
+            kit.rod(RUBBER, a, b, 0.057, 8)
+            let x = art.add(a, art.mul(art.unit([a[0], a[1], 0.0]), 0.028))
+            let y = art.add(b, art.mul(art.unit([b[0], b[1], 0.0]), 0.028))
+            kit.rod(IVORY, x, y, 0.041, 8)
+        }
+        kit.rod(RUBBER, sill[previous], sill[i], 0.051, 8)
+        kit.rod(IVORY, head[previous], head[i], 0.094, 8)
+    }
+    for i in 0..25 {
+        let x = (i.to_f64() - 12.0)*0.178
+        kit.box(GREEN, [x, 1.837, 3.746], [0.039, 0.054, 0.873])
+        kit.box(GREEN, [x, -1.827, 3.746], [0.039, 0.054, 0.873])
+    }
+
+    // Checkerboard on one end, worn on alternating corners.
+    for i in 0..8 {
+        for j in 0..3 {
+            kit.box(
+                if (i + j) % 2 != 0 { IVORY } else { TAR },
+                [2.745, -0.83 + (i.to_f64()*0.21), 3.516 + (j.to_f64()*0.21)], [0.062, 0.204, 0.204]
+            )
+        }
+    }
+    for z in [3.511f64, 4.002] {
+        kit.box(STEEL, [-2.741, 0.0, z], [0.068, 2.617, 0.039])
+    }
+    kit.proxy([0.0, 0.0, 3.702], [5.473, 3.629, 1.155])
+    kit.proxy([0.0, 0.0, 4.861], [5.573, 3.74, 1.232])
+
+    // Aluminium roof with a rolled drip and an independent projecting visor.
+    skirt(mut kit, IVORY, [ring(3.094, 2.244, 5.536, 0.437), ring(3.25, 2.368, 5.681, 0.515)], true)
+    skirt(
+        mut kit, GREEN,
+        [ring(3.243, 2.361, 5.679, 0.516), ring(3.243, 2.361, 5.746, 0.516), ring(3.171, 2.291, 5.779, 0.491)], true
+    )
+    kit.proxy([0.0, 0.0, 5.657], [6.242, 4.42, 0.233])
+    for i in 0..13 {
+        kit.box(GREEN, [(i.to_f64() - 6.0)*0.426, 0.0, 5.78], [0.034, 4.49, 0.041])
+    }
+    for i in 0..2 {
+        let u: [f64; 3] = [0.0, art.Angles.cos(0.224), -art.Angles.sin(0.224)]
+        let n: [f64; 3] = [0.0, art.Angles.sin(0.224), art.Angles.cos(0.224)]
+        let s: [f64; 3] = [0.0, 2.367, 5.451 - (i.to_f64()*0.145)]
+        kit.box(ACCENT, s, [4.832, 0.692, 0.058], [art.X, u, n])
+        kit.rod(ACCENT, art.add(s, [-2.423, 0.337, -0.078]), art.add(s, [2.423, 0.337, -0.078]), 0.047)
+    }
+    kit.proxy([0.0, 2.317, 5.436], [4.834, 0.681, 0.232])
+    for x in [-2.197f64, -0.518, 0.518, 2.197] {
+        kit.beam(IVORY, [x, 2.081, 5.562], [x, 2.501, 5.272], 0.047)
+    }
+    antenna(mut kit)
+    steps(mut kit)
+}
+
+priv fn antenna(mut kit: art.Kit) needs { art.Angles } {
+    for x in art.SIDES {
+        let stem: [f64; 3] = [x*2.52, 0.27, 5.819]
+        kit.cylinder(STEEL, stem, art.Z, 0.111, 0.146, 8)
+        kit.rod(STEEL, stem, art.add(stem, [0.0, 0.0, 0.687]), 0.024)
+        let direction = art.unit([x, 0.376, -0.233])
+        let center = art.add(stem, [x*0.076, 0.059, 0.536])
+        kit.shell(IVORY, center, direction, [
+            [-0.175, 0.0], [-0.174, 0.061], [-0.081, 0.061], [0.17, 0.173], [0.219, 0.233], [0.239, 0.236],
+            [0.234, 0.212]
+        ], 16)
+        kit.shell(TAR, center, direction, [[0.234, 0.212], [0.178, 0.148], [-0.037, 0.039], [-0.041, 0.0]], 16)
+        kit.proxy(art.add(stem, [0.0, 0.0, 0.507]), [0.524, 0.448, 0.416])
+    }
+    let p: [f64; 3] = [0.81, -0.513, 5.768]
+    kit.shell(TAR, p, art.Z, [
+        [0.0, 0.134], [0.104, 0.128], [0.138, 0.057], [0.441, 0.022], [1.786, 0.019], [2.061, 0.011]
+    ], 8)
+    for i in 0..5 {
+        let h = art.add(p, [0.0, 0.0, 1.457 + (i.to_f64()*0.126)])
+        kit.rod(STEEL, art.add(h, [-0.329, 0.0, 0.0]), art.add(h, [0.329, 0.0, 0.0]), 0.012, 6)
+    }
+    kit.proxy(art.add(p, [0.0, 0.0, 1.0]), [0.068, 0.068, 2.024], art.Z, true)
+}
+
+priv fn steps(mut kit: art.Kit) needs { art.Angles } {
+    // The spine of the staircase sits outside the tower. Rail contacts are
+    // individual rods so the two flanks and the space under the run stay open.
+    let landing: [f64; 3] = [-3.283, 0.0, 3.206]
+    kit.box(TAR, landing, [1.186, 2.104, 0.171])
+    kit.proxy(landing, [1.186, 2.104, 0.171])
+    for sign in art.SIDES {
+        let y = 0.961*sign
+        let low: [f64; 3] = [-7.611, y, 0.051]
+        let high: [f64; 3] = [-3.84, y, 3.291]
+        kit.beam(TAR, low, high, 0.113, 0.208)
+        kit.proxy(art.mul(art.add(low, high), 0.5), [0.199, 0.107, art.length(art.sub(high, low))], art.sub(high, low))
+        railing(mut kit, low, high, 4)
+        railing(mut kit, high, [-2.772, y, 3.291], 1)
+        for t in [0.51f64, 0.999] {
+            let shift = art.mul(art.Z, t)
+            kit.proxy(
+                art.add(art.mul(art.add(low, high), 0.5), shift), [0.061, 0.061, art.length(art.sub(high, low))],
+                art.sub(high, low), true
+            )
+            kit.proxy(art.add([-3.306, y, 3.291], shift), [0.061, 0.061, 1.068], art.X, true)
+        }
+        for i in 0..5 {
+            let p = art.add(low, art.mul(art.sub(high, low), i.to_f64()*0.25), [0.0, 0.0, 0.498])
+            kit.proxy(p, [0.054, 0.054, 1.0], art.Z, true)
+        }
+        kit.beam(TAR, [-2.35, y*1.583, 1.949], [-3.667, y, 3.178], 0.109)
+    }
+    for i in 0..17 {
+        let p: [f64; 3] = [-7.61 + (3.777*(i.to_f64() + 0.52)/17.0), 0.0, 0.163 + (3.221*i.to_f64()/17.0)]
+        kit.box(STEEL, p, [0.248, 1.853, 0.056])
+        kit.box(TAR, art.add(p, [-0.108, 0.0, -0.032]), [0.031, 1.853, 0.061])
+        kit.proxy(p, [0.248, 1.853, 0.074])
+    }
+    kit.box(IVORY, [-2.855, 0.0, 4.343], [0.124, 1.118, 2.108])
+    kit.box(GREEN, [-2.927, 0.0, 4.341], [0.048, 0.941, 1.974])
+    kit.box(RUBBER, [-2.962, 0.0, 4.691], [0.041, 0.765, 0.902])
+    kit.box(GLAZING, [-2.985, 0.0, 4.694], [0.018, 0.673, 0.836])
+    kit.box(STEEL, [-2.969, 0.0, 3.461], [0.042, 0.867, 0.182])
+    kit.cylinder(STEEL, [-2.988, -0.397, 4.118], art.X, 0.047, 0.107)
+    kit.rod(STEEL, [-3.039, -0.389, 4.117], [-3.039, -0.242, 4.117], 0.021)
+    kit.proxy([-2.858, 0.0, 4.341], [0.239, 1.086, 2.086])
+}
+
+pub fn build(mut kit: art.Kit) needs { art.Angles } {
+    kit.paint(GREEN, [44, 89, 82])
+    kit.paint(GLAZING, [43, 66, 79])
+    kit.paint(STEEL, [141, 143, 134])
+    kit.paint(IVORY, [218, 210, 182])
+    kit.paint(TAR, [54, 51, 43])
+    kit.paint(RUBBER, [36, 37, 29])
+    kit.paint(ACCENT, [182, 77, 32])
+
+    booth(mut kit)
+
+}

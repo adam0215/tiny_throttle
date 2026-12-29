@@ -1,0 +1,100 @@
+namespace world
+
+pub const HARBOR_ORIGIN: flight.V = flight.V { x: -85.5, y: -39.0 }
+pub const HARBOR_STEP: f32 = 1.0 / 6.0
+pub const HARBOR_ROWS: u64 = 320
+priv const RETURN_METRES: f32 = 0.000125
+
+priv fn basin_point(i: u64) -> flight.V {
+    flight.v(HARBOR_ORIGIN.x + (i % SHORE).to_f32() * HARBOR_STEP,
+        HARBOR_ORIGIN.y + (i / SHORE).to_f32() * HARBOR_STEP, 0.0)
+}
+
+priv fn basin_grid(p: flight.V) -> flight.V { p.sub(HARBOR_ORIGIN).div(HARBOR_STEP) }
+
+/// Keep fixed walls and posts. A valid hull has a much finer outline
+/// than its collision proxies and gets its own pressure boundary below.
+priv fn basin_bottom(site: Site) -> Vec<f32> {
+    let terrain = flight.Field { heights: site.heights.view_of(), width: GRID, pitch: site.place.pitch() }
+    let distance: Vec<f32> = Vec.from_fn(HARBOR) { i =>
+        if terrain.sample(basin_point(i)).height >= 0.0 { 0.0 } else { 4.0 }
+    }
+    for f in site.parts {
+        if f.mooring is .Some(id) {
+            if id < site.hulls.len() && site.hulls[id].valid() { continue }
+        }
+        let b = f.bounds
+        if b.low.z > 0.04 || b.high.z < -0.035 { continue }
+        let lo = basin_grid(b.low).sub(flight.V.splat(1.0)).max(flight.V {})
+        let hi = basin_grid(b.high).add(flight.V.splat(1.0))
+            .min(flight.v(SHORE.to_f32() - 1.0, HARBOR_ROWS.to_f32() - 1.0, 0.0))
+        if lo.x > hi.x || lo.y > hi.y { continue }
+        for y in lo.y.to_u64()..=hi.y.to_u64() {
+            for x in lo.x.to_u64()..=hi.x.to_u64() {
+                let i = y * SHORE + x
+                let local = f.inverse.rotate_fused(basin_point(i).sub(f.origin))
+                if local.z.abs() < f.half.z + 0.04 {
+                    // A half-covered post must still interrupt flux.
+                    distance[i] = distance[i].min(post_distance(f, local) - 0.032)
+                }
+            }
+        }
+    }
+    move distance
+}
+
+priv fn basin_distances(mut field: [f32]) {
+    let diagonal = HARBOR_STEP * SQRT_TWO
+    for reverse in [false, true] {
+        for j in (SHORE + 1)..(HARBOR - SHORE - 1) {
+            let i = if reverse { HARBOR - 1 - j } else { j }
+            if i % SHORE == 0 || (i + 1) % SHORE == 0 { continue }
+            let side = if reverse { i + 1 } else { i - 1 }
+            let row = if reverse { i + SHORE } else { i - SHORE }
+            let d = field[side].min(field[row]).max(0.0) + HARBOR_STEP
+            let e = field[row - 1].min(field[row + 1]).max(0.0) + diagonal
+            field[i] = field[i].min(d.min(e))
+        }
+    }
+}
+
+priv fn basin_exposure(phasor: [u8; 4]) -> f32 {
+    let a = phasor[0].to_f32() - 128.0
+    let b = phasor[1].to_f32() - 128.0
+    let c = phasor[2].to_f32() - 128.0
+    let d = phasor[3].to_f32() - 128.0
+    (a.hypot(b) + c.hypot(d)) * RETURN_METRES
+}
+
+priv fn basin_boundary(distance: [f32], echoes: [[u8; 4]]) -> Vec<u8> {
+    let bytes = std.bytes.Bytes.with_capacity(4 * HARBOR)
+    for i in 0..HARBOR {
+        let d = distance[i]
+        let right = if i + 1 == HARBOR { d } else { distance[i + 1] }
+        let left = if i == 0 { d } else { distance[i - 1] }
+        let top = if i + SHORE >= HARBOR { d } else { distance[i + SHORE] }
+        let bottom = if i < SHORE { d } else { distance[i - SHORE] }
+        let n = flight.v(right - left, top - bottom, 0.0).unit()
+        bytes.push_byte(soil_byte(0.5 + 0.5 * n.x))
+        bytes.push_byte(soil_byte(0.5 + 0.5 * n.y))
+        bytes.push_byte(soil_byte(d * 0.25))
+        bytes.push_byte(soil_byte(basin_exposure(echoes[i]) / 0.019))
+    }
+    bytes.into_vec()
+}
+
+priv fn harbour(mut site: Site) {
+    let distance = basin_bottom(site)
+    let driver = radiation(mut distance, site)
+    basin_distances(mut distance)
+    let pitch = site.place.pitch()
+    let cells = site.water.view_of()
+    let echoes = scatter_waves(distance) { i, j =>
+        let a = incident(basin_point(i), cells, pitch, 0.0)
+        let b = incident(basin_point(j), cells, pitch, 0.0)
+        a - b + hull_force(driver, j)
+    }
+    site.boundary = basin_boundary(distance, echoes)
+    site.walls = wall_sources(site.boundary)
+    site.echoes = move echoes
+}

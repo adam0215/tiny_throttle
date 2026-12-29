@@ -1,0 +1,105 @@
+namespace lighting
+
+/// Project a neighbouring proxy onto a chart. Contacts are evaluated in
+/// face coordinates so fine edges survive even on steeply tilted surfaces.
+priv fn face_contact(f: Face, other: world.Surface, mut moments: [simd<f32, 4>]) {
+    let delta = other.center.sub(f.center)
+    let half = other.size.abs().scale(0.5)
+    let q = other.rotation.inverse()
+    let w = delta.dot(f.n)
+    let depth = q.rotate_fused(f.n).abs().dot(half)
+    let reach = (depth * 2.0 + 0.045).min(0.35)
+    if w + depth < 0.0005 || w - depth >= reach { return }
+
+    let sx = q.rotate_fused(f.u).abs().dot(half)
+    let sy = q.rotate_fused(f.v).abs().dot(half)
+    let px = f.width / (f.w - 1).to_f32()
+    let py = f.height / (f.h - 1).to_f32()
+    let cx = (delta.dot(f.u) + 0.5 * f.width) / px
+    let cy = (delta.dot(f.v) + 0.5 * f.height) / py
+    let rx = (sx + reach) / px
+    let ry = (sy + reach) / py
+    let x0 = (cx - rx).max(0.0).to_u64()
+    let y0 = (cy - ry).max(0.0).to_u64()
+    let x1 = std.num.min(f.w, (cx + rx + 1.0).max(0.0).to_u64())
+    let y1 = std.num.min(f.h, (cy + ry + 1.0).max(0.0).to_u64())
+    if x0 >= x1 || y0 >= y1 { return }
+
+    let separation = (w - depth).max(0.0)
+    let round = other.uses_round_proxy() && other.rotation.rotate_fused(flight.Z).dot(f.n).abs() > 0.99
+    for y in y0..y1 {
+        let dy = (y.to_f32() - cy) * py
+        for x in x0..x1 {
+            let dx = (x.to_f32() - cx) * px
+            let gap = if round {
+                (square(dx) + square(dy)).sqrt() - sx.max(sy)
+            } else {
+                (square((dx.abs() - sx).max(0.0)) + square((dy.abs() - sy).max(0.0))).sqrt()
+            }
+            let d = separation.max(gap)
+            if d >= reach { continue }
+            let amount = square(1.0 - d / reach) * 0.82
+            let dir = f.u.scale(dx).add(f.v.scale(dy)).unit()
+            moments[x + f.w * y] += rgba(dir, 1.0) * splat(amount)
+        }
+    }
+}
+
+priv fn occlusion(layout: ChartLayout, surfaces: [(u64, world.Surface)]) -> Vec<u8> {
+    let b = bins(layout.volume)
+    for i in 0..surfaces.len {
+        let (_, s) = surfaces[i]
+        let half = world_half(s.rotation, s.size)
+        visit(layout.volume, s.center.sub(half), s.center.add(half)) { id => add_to(mut b, id, i) }
+    }
+
+    // One stamp per receiver prevents duplicate contributions when a
+    // long beam spans several cells. Every chart fits in this scratch.
+    let result = Vec.filled<u8>(layout.texels * 4, 0)
+    let seen = Vec.filled<u64>(surfaces.len, 0)
+    let moments = Vec.filled(32 * 32, splat(0.0))
+    let start: u64 = 0
+    for f in layout.faces {
+        let count = f.w * f.h
+        std.slice.fill(mut moments.slice_mut(0, count), splat(0.0))
+        let span = f.u.abs().scale(f.width).add(f.v.abs().scale(f.height))
+        let half = offset(span.scale(0.5), 0.36)
+        let receiver = (f.key - layout.volume.count()) / 6
+        visit(layout.volume, f.center.sub(half), f.center.add(half)) { cell =>
+            let row = b.map[cell].to_u64()
+            if row > 0 {
+                for i in b.rows[row - 1].items {
+                    if seen[i] == f.key { continue }
+                    seen[i] = f.key
+                    let (id, s) = surfaces[i]
+                    if id != receiver { face_contact(f, s, mut moments) }
+                }
+            }
+        }
+        for i in 0..count {
+            let denom = 1.0 + alpha(moments[i])
+            let bent = offset(rgb(moments[i]).scale(0.5).div(denom), 0.5)
+            store(mut result, start + i, rgba(bent, 1.0 / denom))
+        }
+        start += count
+    }
+    result
+}
+
+test "all eligible training faces fit both atlas sizes" {
+    provide { std.sys.Host } {
+        let scene = world.Place.Blueprint.scene()?
+        let expected: u64 = 0
+        for s in scene.surfaces {
+            if s.uses_round_proxy() || largest(s.size) < 0.1 { continue }
+            let d = s.size
+            for value in [d.x.min(d.y), d.y.min(d.z), d.z.min(d.x)] {
+                if value >= 0.04 { expected += 2 }
+            }
+        }
+        for quality in [Quality.Quick, Quality.Final] {
+            let layout = chart_layout(scene.surfaces, quality, Volume.at(.Blueprint))
+            assert layout.faces.len() == expected
+        }
+    }
+}

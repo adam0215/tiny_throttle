@@ -1,0 +1,133 @@
+namespace review
+
+@derive(std.Json)
+priv struct Video { nb_frames: str, width: u64, height: u64, r_frame_rate: str }
+
+@derive(std.Json)
+priv struct Tags { title: str }
+
+@derive(std.Json)
+priv struct Mark { start_time: str, end_time: str, tags: Tags }
+
+@derive(std.Json)
+priv struct Media { streams: Vec<Video>, chapters: Vec<Mark> }
+
+priv fn label(names: Map<str, str>, key: str) -> str fails { workers.Invalid } {
+    names.get(key) catch { _ => fail error("Unknown take $key") }
+}
+
+priv fn metadata(title: str, routes: [str], names: Map<str, str>) -> str fails { workers.Invalid } {
+    let text = ";FFMETADATA1\ntitle=$title\nartist=Tiny Throttle\n"
+    for i in 0..routes.len() {
+        let start = i * SECONDS * 1000
+        text.push("[CHAPTER]\nTIMEBASE=1/1000\nSTART=$start\nEND=${start + SECONDS * 1000}\n")
+        text.push("title=${label(names, routes[i])?}\n")
+    }
+    move text
+}
+
+priv fn validate(path: str, info: Media, routes: [str], names: Map<str, str>) -> Map<str, u64> fails { workers.Invalid } {
+    if info.chapters.is_empty() || (routes.len() > 0 && info.chapters.len() != routes.len()) {
+        fail error("Missing chapters in $path")
+    }
+    if info.streams.is_empty() { fail error("Missing video in $path") }
+    let stream = info.streams[0]
+    let frames = std.num.parse_u64(stream.nb_frames) catch { _ => fail error("Missing frame count in $path") }
+    if stream.width != 1920 || stream.height != 1080 || stream.r_frame_rate != "$RATE/1" ||
+       frames != SECONDS * RATE * info.chapters.len() {
+        fail error("Unexpected frame count, size or frame rate in $path")
+    }
+    let previous = Map.new<str, u64>()
+    let seen = Set.new<str>()
+    for i in 0..info.chapters.len() {
+        let chapter = info.chapters[i]
+        let title = chapter.tags.title
+        let route = ""
+        if routes.len() == 0 {
+            // An earlier cut may contain fewer chapters in a different order.
+            for key in names.keys_view() {
+                if key != "still" && key != "flight" && label(names, key)? == title { route = key.clone(); break }
+            }
+        } else {
+            route = routes[i].clone()
+        }
+        if route == "" || !seen.insert(route.clone()) { fail error("Unknown or repeated chapters in $path") }
+        let start = std.num.parse_f64(chapter.start_time) catch { _ => fail error("Invalid chapter time in $path") }
+        let end = std.num.parse_f64(chapter.end_time) catch { _ => fail error("Invalid chapter time in $path") }
+        if title != label(names, route)? || start != (i * SECONDS).to_f64() || end != ((i + 1) * SECONDS).to_f64() {
+            fail error("Bad chapter for $route in $path")
+        }
+        if route != "smoke" && route != "still" { previous.insert(move route, i * SECONDS) }
+    }
+    move previous
+}
+
+priv fn probe(path: str, routes: [str], names: Map<str, str>) -> Map<str, u64> needs { std.sys.Process } fails { workers.Invalid } {
+    let output = execute(command("ffprobe", [
+        "-v", "error", "-protocol_whitelist", "file", "-select_streams", "v",
+        "-show_entries", "stream=nb_frames,width,height,r_frame_rate:chapter=start_time,end_time:chapter_tags=title",
+        "-of", "json", path.clone()
+    ]))?
+    let info = std.json.decode<Media>(output.stdout) catch { _ => fail error("Invalid video or chapters in $path") }
+    validate(path, info, routes, names)?
+}
+
+priv fn encoder(info: str, out: str) -> std.sys.Command {
+    command("ffmpeg", [
+        "-v", "error", "-n", "-f", "rawvideo", "-pix_fmt", "rgba",
+        "-video_size", "1920x1080", "-framerate", "$RATE", "-i", "pipe:0",
+        "-f", "ffmetadata", "-i", info.clone(), "-map", "0:v:0", "-map_metadata", "1",
+        "-map_chapters", "1", "-c:v", "libx264", "-threads", "3", "-preset", "veryfast",
+        // Bound decoding work when a paused wipe jumps between unrelated chapters.
+        "-g", "${RATE / 2}", "-force_key_frames", "expr:gte(t,n_forced*$SECONDS)", "-crf", "16",
+        "-pix_fmt", "yuv420p", "-movflags", "+faststart", out.clone()
+    ])
+}
+
+/// Consume stdout as bytes and keep stderr separate. Both children are
+/// reaped on success, a short capture, a closed pipe or an encoder failure.
+priv fn pipe(cmd: std.sys.Command, mut sink: std.sys.PipeChild, expected: u64) needs { std.sys.Process } fails { workers.Invalid } {
+    let child = std.sys.spawn_stdin(cmd) catch { _ => fail error("Cannot run ${cmd.program}") }
+    child.close_stdin()
+    let result = try {
+        let chunk = std.bytes.Bytes.with_capacity(65536)
+        let received = 0u64
+        loop {
+            chunk.clear()
+            let n = child.read_some(mut chunk) catch { _ => fail error("Cannot read ${cmd.program} output") }
+            if n == 0 { break }
+            if n > expected - received { fail error("Capture exceeded $expected bytes") }
+            sink.write_all(chunk.view_of()) catch { _ => fail error("Encoder closed its input") }
+            received += n
+        }
+        received
+    }
+    if result is .Err(reason) { std.sys.PipeChild.abort(move child); fail reason.clone() }
+    let output = std.sys.PipeChild.close(move child) catch { _ => fail error("Cannot finish ${cmd.program}") }
+    if output.status != .Code(0) { fail error("${cmd.program} failed\n${output.stderr}") }
+    if result is .Ok(bytes) && bytes != expected { fail error("Short capture. Received $bytes of $expected bytes") }
+}
+
+priv fn capture(mut sink: std.sys.PipeChild, file: str, routes: [str], names: Map<str, str>)
+    needs { std.sys.Process, std.sys.Env, std.sys.Stdio } fails { workers.Invalid } {
+    for name in routes {
+        say("$file · ${label(names, name)?}")?
+        let cmd = game(["--capture", name.clone()], [("TT_WORLD", "skaret"), ("TT_LAPS", "1"), ("TT_RECORD", "0")])?
+        cmd.stderr = .Inherit
+        pipe(cmd, mut sink, 1920 * 1080 * 4 * SECONDS * RATE)?
+    }
+}
+
+priv fn film(out: str, file: str, title: str, routes: [str], names: Map<str, str>)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio } fails { workers.Invalid } {
+    let path = "$out/$file"
+    let info = "$out/.chapters.ffmetadata"
+    write(info, metadata(title, routes, names)?)?
+    defer { let _ = try std.sys.Fs.remove(info) }
+    let sink = std.sys.spawn_stdin(encoder(info, path)) catch { _ => fail error("Cannot run ffmpeg") }
+    let result = try capture(mut sink, file, routes, names)
+    let output = std.sys.PipeChild.close(move sink) catch { _ => fail error("Cannot finish $path") }
+    if output.status != .Code(0) { fail error("Cannot encode $path\n${output.stderr}") }
+    if result is .Err(reason) { fail reason }
+    let _ = probe(path, routes, names)?
+}

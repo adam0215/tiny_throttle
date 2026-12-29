@@ -1,0 +1,178 @@
+namespace studio
+
+pub struct Error { pub message: str }
+
+pub const CAPACITY: u64 = 32
+
+pub fn module_name(id: u64) -> str {
+    let (name, _) = world.module_preset(id)
+    move name
+}
+
+pub fn kind(name: str) -> Option<u64> {
+    let normalized = std.text.lower(name)
+    for i in 0..world.MODULES {
+        if std.text.lower(module_name(i)) == normalized { return .Some(i) }
+    }
+    .None
+}
+
+@derive(Copy, Eq)
+pub struct Object {
+    pub kind: u64 = 0
+    pub center: flight.V = flight.V {}
+    pub size: flight.V = flight.V {}
+    pub yaw: f32 = 0.0
+}
+
+pub fn Object.rotation(o: Object) -> flight.Q { flight.Q.axis(flight.Z, o.yaw * flight.RAD) }
+
+/// Pick the module as one unit, including openings between decorative parts.
+pub fn Object.hit(o: Object, eye: flight.V, ray: flight.V) -> Option<f32> {
+    let h = o.size.scale(0.5)
+    let .Some(box) = frame.Bounds.new(h.neg().array(), h.array()) else { return .None }
+    let inverse = o.rotation().inverse()
+    let start = inverse.rotate(eye.sub(o.center))
+    let end = start.add(inverse.rotate(ray).scale(1000.0))
+    box.entry(start.array(), end.array())
+}
+
+@derive(Eq)
+pub struct Placement {
+    pub objects: [Object; 32] = [Object {}; 32]
+    pub count: u64 = 0
+    pub selected: u64 = 0
+    pub palette: u64 = 0
+}
+
+@derive(Copy)
+priv enum Change {
+    Added(u64)
+    Edited(u64, Object)
+    Removed(u64, Object)
+}
+
+/// The oldest edit drops out when the ring wraps. Recording one slider drag
+/// stores one previous transform, independent of the number of motion events.
+pub struct History {
+    priv edits: [Option<Change>; 32] = [.None; 32]
+    priv next: u64 = 0
+    pub count: u64 = 0
+}
+
+priv fn History.push(mut h: History, edit: Change) {
+    h.edits[h.next] = .Some(edit)
+    h.next = (h.next + 1) % CAPACITY
+    h.count = std.num.min(h.count + 1, CAPACITY)
+}
+
+pub fn Placement.selection(p: Placement) -> Option<Object> {
+    if p.selected < p.count { .Some(p.objects[p.selected]) } else { .None }
+}
+
+/// A slider can only change the selected transform. Keep the prior object
+/// alone so a live drag never copies the rest of the placement list.
+pub fn History.remember(mut h: History, p: Placement, before: Option<Object>) -> bool {
+    let .Some(old) = before else { return false }
+    if p.selected >= p.count || p.objects[p.selected] == old { return false }
+    h.push(.Edited(p.selected, old))
+    true
+}
+
+pub fn History.undo(mut h: History, mut p: Placement) {
+    if h.count == 0 { return }
+    h.next = (h.next + CAPACITY - 1) % CAPACITY
+    let .Some(edit) = h.edits[h.next] else { return }
+    h.edits[h.next] = .None
+    h.count -= 1
+    match edit {
+        .Added(previous) => {
+            p.count -= 1
+            p.objects[p.count] = Object {}
+            p.selected = previous
+        }
+        .Edited(i, obj) => {
+            p.selected = i
+            p.objects[i] = obj
+        }
+        .Removed(i, obj) => {
+            let j = p.count
+            while j > i {
+                p.objects[j] = p.objects[j - 1]
+                j -= 1
+            }
+            p.count += 1
+            p.selected = i
+            p.objects[i] = obj
+        }
+    }
+}
+
+pub fn Placement.add(mut p: Placement, mut history: History, point: flight.V) fails { Error } {
+    if p.count == CAPACITY { fail Error { message: "Placement limit reached ($CAPACITY)" } }
+    let (_, dimensions) = world.module_preset(p.palette)
+    let size = flight.V.from_array(dimensions)
+    let center = point.add(flight.Z.scale(size.z * 0.5))
+    p.objects[p.count] = Object { kind: p.palette, size, center }
+    history.push(.Added(p.selected))
+    p.selected = p.count
+    p.count += 1
+}
+
+pub fn Placement.remove(mut p: Placement, mut history: History) {
+    if p.count == 0 { return }
+    history.push(.Removed(p.selected, p.objects[p.selected]))
+    p.count -= 1
+    for i in p.selected..p.count { p.objects[i] = p.objects[i + 1] }
+    p.objects[p.count] = Object {}
+    p.selected = std.num.min(p.selected, p.count.saturating_sub(1))
+}
+
+pub fn Placement.select(mut p: Placement, i: u64) fails { Error } {
+    if i >= p.count { fail Error { message: "No such object" } }
+    p.selected = i
+}
+
+pub fn Placement.cycle(mut p: Placement, next: bool) {
+    if p.count == 0 { return }
+    let delta = if next { 1 } else { p.count - 1 }
+    p.selected = (p.selected + delta) % p.count
+}
+
+pub fn Placement.same_objects(a: Placement, b: Placement) -> bool {
+    if a.count != b.count { return false }
+    for i in 0..a.count { if a.objects[i] != b.objects[i] { return false } }
+    true
+}
+
+test "all palette entries round-trip their names, including imported modules" {
+    for i in 0..world.MODULES {
+        let (name, size) = world.module_preset(i)
+        assert kind(name) == .Some(i)
+        for extent in size { assert extent > 0.0 }
+    }
+}
+
+test "the undo ring restores a clear in order and evicts the oldest edits" {
+    let p = Placement {}
+    let h = History {}
+    for i in 0..CAPACITY {
+        p.palette = i
+        p.add(mut h, flight.X.scale(i.to_f32()))?
+    }
+    let full = p.clone()
+    assert (try p.add(mut h, flight.V {})).is_err()
+    while p.count != 0 { p.remove(mut h) }
+    for _ in 0..CAPACITY { h.undo(mut p) }
+    h.undo(mut p)
+    assert h.count == 0 && p == full
+}
+
+test "picking an angled module follows its local axes" {
+    let object = Object { size: flight.v(20.0, 0.2, 1.0), yaw: 32.0 }
+    let q = object.rotation()
+    let origin = q.rotate(flight.v(-11.0, 0.22, 0.0))
+    assert object.hit(origin, q.rotate(flight.X)).is_none()
+    let .Some(distance) = object.hit(q.rotate(flight.Y), q.rotate(flight.Y.neg())) else { assert false; return }
+    assert (distance * 1000.0 - 0.9).abs() < 0.0001
+}

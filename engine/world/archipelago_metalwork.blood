@@ -1,0 +1,135 @@
+namespace world
+
+priv const ALLOY: [f32; 4] = [0.478, 0.519, 0.541, 9.0]
+priv const WEATHER_FACE: [f32; 4] = [0.232, 0.317, 0.34, 19.0]
+priv const COPPER: [f32; 4] = [0.407, 0.299, 0.186, 9.0]
+
+// Folded metal and painted joinery follow the roof planes. Local X runs
+// along the ridge and the weather face looks down the negative X axis.
+priv fn flashing(mut s: Scene, top: CoastalSite, size: flight.V, standing: bool) {
+    let pitch = workers.survey_atan2(size.z, size.y * 0.5)
+    let half = size.y * 0.5 + 0.29
+    let extent = size.x * 0.5 + 0.32
+    let span = half / pitch.cos()
+    let bolts: [f32; 3] = [-0.765, 0.0, 0.765]
+    for sign in COAST_SIDES {
+        let q = top.yaw.mul(turn_x(-sign * pitch))
+        let anchor = top.at(flight.v(0.0, sign * half * 0.5, size.z - half * 0.5 * pitch.tan()))
+        for side in COAST_SIDES {
+            let at = flight.v(side * (extent + 0.008), 0.0, 0.102)
+            let lip = at.add(flight.v(side * 0.056, 0.0, -0.027))
+            s.oriented(anchor.add(q.rotate_fused(at)), flight.v(0.129, span + 0.171, 0.041), q, ALLOY)
+            s.oriented(anchor.add(q.rotate_fused(lip)), flight.v(0.018, span + 0.181, 0.061), q, WEATHER_FACE)
+        }
+        let edge = flight.v(0.0, sign * half, -0.29 * pitch.tan() - 0.075)
+        for f in bolts {
+            let p = edge.add(flight.X.scale(extent * f))
+            top.rod(mut s, p.sub(flight.X.scale(0.045)), p.add(flight.X.scale(0.045)), 0.146, WEATHER_FACE)
+        }
+        if standing {
+            for i in 0..17 {
+                let x = (i.to_f32() - 8.0) * (size.x + 0.441) / 17.0
+                let p = anchor.add(q.rotate_fused(flight.v(x, 0.0, 0.104)))
+                s.oriented(p, flight.v(0.035, span + 0.041, 0.047), q, WEATHER_FACE)
+            }
+        }
+    }
+}
+
+// Vapour vents on the fish stores have low hipped caps and slatted
+// openings. Smaller smoke pipes belong to the heated workshops.
+priv fn shed_vent(mut s: Scene, crest: CoastalSite, serial: u64) {
+    let knee = crest.shifted(flight.v(0.0, 0.0, -0.31), 0.0)
+    if serial is 1 | 6 | 8 | 12 {
+        knee.solid(mut s, flight.Z.scale(0.471), flight.v(1.13, 0.922, 0.968), TAR)
+        for u in COAST_SIDES {
+            for v in COAST_SIDES {
+                knee.trim(mut s, flight.v(u * 0.526, v * 0.437, 0.471), flight.v(0.134, 0.119, 0.968), SNOW)
+            }
+        }
+        for i in 0..4 {
+            let slat = flight.v(0.0, 0.0, 0.479 + 0.118 * i.to_f32())
+            knee.trim(mut s, slat, flight.v(1.172, 0.989, 0.068), LIMEWASH)
+        }
+        for side in COAST_SIDES {
+            let center = knee.at(flight.v(0.0, side * 0.334, 1.067))
+            s.obb(center, flight.v(1.546, 0.749, 0.076), knee.yaw.mul(turn_x(-side * 0.342)), WEATHER_FACE)
+        }
+        knee.rod(mut s, flight.v(-0.818, 0.0, 1.183), flight.v(0.818, 0.0, 1.183), 0.099, ALLOY)
+    } else if serial is 0 | 3 | 5 | 11 | 13 {
+        knee.pile(mut s, flight.V {}, flight.Z.scale(1.387), 0.227, SLATE)
+        let collars: [(f32, f32, f32); 3] = [(0.442, 0.339, 0.269), (0.589, 0.283, 0.054), (1.344, 0.276, 0.092)]
+        for (z, w, h) in collars {
+            knee.rod(mut s, flight.Z.scale(z - h * 0.5), flight.Z.scale(z + h * 0.5), w, ALLOY)
+        }
+        for sign in COAST_SIDES {
+            let x = sign * 0.094
+            knee.rod(mut s, flight.v(x, 0.0, 1.371), flight.v(x, 0.0, 1.536), 0.021, ZINC)
+        }
+        knee.rod(mut s, flight.Z.scale(1.532), flight.Z.scale(1.581), 0.442, WEATHER_FACE)
+        knee.rod(mut s, flight.Z.scale(1.574), flight.Z.scale(1.62), 0.294, WEATHER_FACE)
+    }
+}
+
+priv fn loft(mut s: Scene, front: CoastalSite, h: f32, serial: u64, accent: [f32; 4]) {
+    if !(serial is 1 | 4 | 7 | 9 | 12) { return }
+    let porch = front.shifted(flight.v(0.0, if serial == 4 { 0.28 } else { 0.0 }, h - 0.342), 0.0)
+    let w: f32 = if serial == 4 { 1.047 } else { 1.193 }
+    let d: f32 = if serial == 9 { 0.837 } else { 1.196 }
+    porch.solid(mut s, flight.v(-d * 0.5, 0.0, -0.048), flight.v(d, w * 2.0, 0.106), DECKING)
+    let rails: [f32; 3] = [0.135, 0.471, 0.721]
+    for side in COAST_SIDES {
+        let y = side * (w - 0.086)
+        porch.trim(mut s, flight.v(-d * 0.5, y, -0.132), flight.v(d + 0.049, 0.108, 0.139), TAR)
+        porch.pile(mut s, flight.v(-0.042, y, -1.018), flight.v(-d * 0.901, y, -0.148), 0.101, TIMBER)
+        let uprights: [f32; 2] = [-0.101, -d + 0.047]
+        for x in uprights {
+            porch.solid(mut s, flight.v(x, y, 0.468), flight.v(0.093, 0.093, 1.08), accent)
+            porch.trim(mut s, flight.v(x, y, 1.017), flight.v(0.117, 0.117, 0.049), ZINC)
+        }
+        porch.solid(mut s, flight.v(-d * 0.5, y, 0.937), flight.v(d, 0.131, 0.082), accent)
+        for z in rails { porch.rod(mut s, flight.v(-d, y, z), flight.v(0.0, y, z), 0.028, IRON) }
+    }
+    let lip = -d + 0.044
+    porch.solid(mut s, flight.v(lip, 0.0, 0.937), flight.v(0.115, 2.0 * w, 0.089), accent)
+    porch.trim(mut s, flight.v(lip, 0.0, 0.134), flight.v(0.067, 2.0 * w, 0.079), accent)
+    for i in 0..11 {
+        let y = (i.to_f32() - 5.0) * (w - 0.089) / 6.0
+        porch.trim(mut s, flight.v(lip, y, 0.539), flight.v(0.052, 0.068, 0.827), accent)
+    }
+}
+
+priv fn awning(mut s: Scene, frame: CoastalSite, width: f32, cloth: Option<[f32; 4]>) {
+    let depth: f32 = if cloth.is_some() { 0.854 } else { 0.628 }
+    let pitch: f32 = 0.342
+    let q = frame.yaw.mul(turn_y(-pitch))
+    let mid = frame.at(flight.v(-depth * 0.5, 0.0, 0.0))
+    let length = depth / pitch.cos()
+    s.obb(mid, flight.v(length + 0.091, width, 0.068), q, cloth ?? WEATHER_FACE)
+    let end = flight.v(-depth - 0.024, 0.0, -depth * 0.5 * pitch.tan())
+    if cloth is .Some(colour) {
+        for j in 0..11 {
+            let stripe = if j % 2 == 1 { colour } else { SNOW }
+            let y = flight.Y.scale((j.to_f32() - 5.0) * width / 11.0)
+            let center = mid.add(q.rotate_fused(y.add(flight.Z.scale(0.038))))
+            s.oriented(center, flight.v(length + 0.076, width / 11.0, 0.021), q, stripe)
+            let lip = end.add(y)
+            frame.trim(mut s, lip.sub(flight.Z.scale(0.083)), flight.v(0.039, width / 11.0 - 0.003, 0.202), stripe)
+            let a = lip.add(flight.v(-0.019, 0.0, -0.172))
+            let b = lip.add(flight.v(0.019, 0.0, -0.172))
+            frame.rod(mut s, a, b, width / 11.0 - 0.004, stripe)
+        }
+    } else {
+        frame.trim(mut s, end, flight.v(0.06, width + 0.038, 0.108), ALLOY)
+        for i in 0..5 {
+            let offset = flight.v(0.0, (i.to_f32() - 2.0) * width / 5.0, 0.046)
+            s.oriented(mid.add(q.rotate_fused(offset)), flight.v(length + 0.076, 0.027, 0.037), q, ZINC)
+        }
+    }
+    for sign in COAST_SIDES {
+        let y = sign * (width * 0.5 - 0.124)
+        let tip = flight.v(end.x, y, end.z)
+        frame.rod(mut s, flight.v(-0.056, y, -0.731), tip, 0.046, IRON)
+        frame.rod(mut s, flight.v(-0.056, y, 0.102), tip, 0.047, COPPER)
+    }
+}

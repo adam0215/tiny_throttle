@@ -1,0 +1,158 @@
+namespace review
+
+priv const HELP: str = "Usage: target/review check-fluids | review-fluids | review-recording [arguments]\n"
+priv const CHECK: str = """
+Usage: scripts/check-fluids RUN [--laps N] [--route NAME] [--paced | --stream] [--no-build]
+Measure Skäret including GPU completion. Keep all misses in target/fluids/RUN.
+  --laps N        1 to 120 independent laps per take (default 3)
+  --route NAME    Repeat to select flight, svall, hamn, branning, boj, rotor, dyk,
+                  korssjo, pale, dyning, smoke, still or the extra strand pass
+  --stream        Time consecutive GPU finishes with at most two frames in flight
+  --paced         Release at 60 Hz and charge backlog against each deadline
+  --no-build      Reuse target/tiny_throttle and record its actual hash
+"""
+priv const FILM: str = """
+Usage: scripts/review-fluids NAME MEASUREMENTS... [--before FILE] [--light] [--no-build]
+Film the Skäret experiments and attach matching local Metal measurements.
+  NAME            Fresh folder under target/fluids
+  MEASUREMENTS    One or more runs from scripts/check-fluids
+  --before FILE   Older film with matching camera chapters to compare
+  --light         Compare six fixed cameras under five different skies
+  --no-build      Reuse target/tiny_throttle and record its actual hash
+"""
+priv const RECORDING: str = """
+Usage: scripts/review-recording [FOLDER] [--at SECONDS [--render] | --notes]
+Read a local Tiny Throttle recording without starting the game or uploading audio.
+  FOLDER          Defaults to the newest local recording
+  --at SECONDS    Inspect a pose at elapsed seconds
+  --render        Render that camera on Metal
+  --notes         Find audible intervals and their locations offline with ffmpeg
+"""
+
+@derive(Copy, Eq)
+priv enum Mode { Serial, Paced, Stream }
+
+priv struct Check {
+    run: str = ""
+    mode: Mode = .Serial
+    laps: u64 = 3
+    routes: Vec<str> = []
+    build: bool = true
+}
+
+priv struct Film {
+    name: str = ""
+    measurements: Vec<str> = []
+    before: Option<str> = .None
+    light: bool = false
+    build: bool = true
+}
+
+priv struct Recording {
+    folder: Option<str> = .None
+    at: Option<f64> = .None
+    notes: bool = false
+    render: bool = false
+}
+
+priv enum Task { Help(str), Measure(Check), Publish(Film), Inspect(Recording) }
+
+priv fn error(move message: str) -> workers.Invalid { workers.Invalid { message: move message } }
+
+priv fn single(name: str) -> str fails { workers.Invalid } {
+    if name == "" || name == "." || name == ".." || name.contains("/") {
+        fail error("Use a single folder name under target/fluids")
+    }
+    name.clone()
+}
+
+priv fn argument(args: [str], mut i: u64, flag: str) -> str fails { workers.Invalid } {
+    let value = if args[i].len() > flag.len() {
+        args[i][flag.len() + 1..].clone()
+    } else {
+        i += 1
+        if i >= args.len() || args[i].starts_with("--") { fail error("$flag requires a value") }
+        args[i].clone()
+    }
+    if value.is_empty() { fail error("$flag requires a value") }
+    move value
+}
+
+priv fn parse(args: [str]) -> Task fails { workers.Invalid } {
+    if args.is_empty() || args[0] == "--help" || args[0] == "-h" { return .Help(HELP) }
+    let check = args[0] == "check-fluids"
+    let film = args[0] == "review-fluids"
+    let recording = args[0] == "review-recording"
+    if !check && !film && !recording { fail error(HELP.clone()) }
+    let c = Check {}
+    let f = Film {}
+    let r = Recording {}
+    let flags = true
+    let i = 1u64
+    while i < args.len() {
+        let arg = args[i]
+        if flags && arg == "--" {
+            flags = false
+        } else if flags && (arg == "--help" || arg == "-h") {
+            return .Help(if check { CHECK } else if film { FILM } else { RECORDING })
+        } else if flags && arg.starts_with("-") {
+            let flag = if (try arg.find("=")) is .Ok(n) { arg[0..n].clone() } else { arg.clone() }
+            if check && flag == "--laps" {
+                let value = argument(args, mut i, flag)?
+                c.laps = std.num.parse_u64(value) catch { _ => fail error("Use 1 to 120 laps") }
+                if c.laps < 1 || c.laps > 120 { fail error("Use 1 to 120 laps") }
+            } else if check && flag == "--route" {
+                let name = argument(args, mut i, flag)?
+                if !known_route(name) && name != "strand" { fail error("Unknown take $name") }
+                if !c.routes.contains(name) { c.routes.push(move name) }
+            } else if check && (arg == "--stream" || arg == "--paced") {
+                let mode: Mode = if arg == "--stream" { .Stream } else { .Paced }
+                if c.mode != .Serial && c.mode != mode { fail error("Choose either --paced or --stream") }
+                c.mode = mode
+            } else if (check || film) && arg == "--no-build" {
+                c.build = false
+                f.build = false
+            } else if film && arg == "--light" {
+                f.light = true
+            } else if film && flag == "--before" {
+                f.before = .Some(argument(args, mut i, flag)?)
+            } else if recording && flag == "--at" {
+                let value = argument(args, mut i, flag)?
+                let seconds = std.num.parse_f64(value) catch { _ => fail error("Expected elapsed seconds") }
+                if !(seconds >= 0.0 && seconds <= 1e12) { fail error("Expected elapsed seconds") }
+                r.at = .Some(seconds)
+            } else if recording && arg == "--render" {
+                r.render = true
+            } else if recording && arg == "--notes" {
+                r.notes = true
+            } else {
+                fail error("Unknown option $arg")
+            }
+        } else if check && c.run == "" {
+            c.run = single(arg)?
+        } else if film && f.name == "" {
+            f.name = single(arg)?
+        } else if film {
+            if f.measurements.contains(arg) { fail error("Each measurement folder should occur only once") }
+            f.measurements.push(single(arg)?)
+        } else if recording && r.folder.is_none() {
+            r.folder = .Some(arg.clone())
+        } else {
+            fail error("Unexpected argument $arg")
+        }
+        i += 1
+    }
+    if check {
+        if c.run == "" { fail error(CHECK.clone()) }
+        if c.routes.is_empty() { for route in ROUTES { c.routes.push(route.clone()) } }
+        return .Measure(move c)
+    }
+    if film {
+        if f.measurements.is_empty() { fail error(FILM.clone()) }
+        return .Publish(move f)
+    }
+    if r.notes && r.at.is_some() { fail error("Choose either --at or --notes") }
+    if r.render && r.at.is_none() { fail error("--render requires --at SECONDS") }
+    .Inspect(move r)
+}
+

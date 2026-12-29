@@ -1,0 +1,240 @@
+namespace studio
+
+pub const TOUR_LENGTH: f32 = 12.0
+
+pub struct Catalog {
+    pub shots: Vec<Vec<world.Shot>> = []
+    pub starts: Vec<Vec<world.Launch>> = []
+}
+
+pub fn Catalog.new() -> Catalog {
+    let c = Catalog {}
+    for place in world.PLACES {
+        c.shots.push(place.gallery())
+        c.starts.push(place.launches())
+    }
+    move c
+}
+
+/// A drop can miss the water after an edit and reach it again on Undo.
+/// Keep the chosen shot and time policy across changes to the course.
+@derive(Copy)
+pub enum Impact { Pending, Resolved(Option<world.Splash>) }
+
+@derive(Copy)
+pub struct Drop {
+    pub index: u64
+    pub auto_time: bool = true
+    pub impact: Impact = .Pending
+}
+
+pub fn Draft.impact(d: Draft) -> Option<world.Splash> {
+    let .Some(drop) = d.splash else { return .None }
+    match drop.impact { .Pending => .None, .Resolved(hit) => hit }
+}
+
+pub fn Preview.resolve_drop(mut p: Preview, catalog: Catalog, site: world.Site) {
+    let .Some(drop) = p.active.splash else { return }
+    if site.place != p.active.place || !(drop.impact is .Pending) { return }
+    let shot = catalog.shots[site.place.id()][drop.index]
+    let impact: Option<world.Splash> = .None
+    site.with_course() { course => impact = world.Splash.rehearsal(shot, course) }
+    p.active.splash = .Some(Drop { impact: .Resolved(impact), ..drop })
+    if drop.auto_time {
+        p.active.time = if impact is .Some(hit) { hit.preview_time() } else { 4.0 }
+    }
+}
+
+pub fn Preview.timestamp(mut p: Preview, seconds: f32) {
+    p.playing = false
+    p.active.time = seconds
+    if p.active.splash is .Some(drop) {
+        p.active.splash = .Some(Drop { auto_time: false, ..drop })
+    }
+}
+
+pub fn Preview.shot(mut p: Preview, catalog: Catalog, index: u64) {
+    let id = p.active.place.id()
+    if index >= catalog.shots[id].len() { return }
+    let photo = catalog.shots[id][index]
+    let back = photo.eye.sub(photo.target)
+    p.world_view()
+    p.playing = false
+    p.gallery_page = index / SHOTS
+    p.camera.zoom = 0.52f32.tan() / (photo.fov * 0.5).tan()
+    p.camera.point(photo.eye, back.y.atan2(back.x), back.z.atan2((back.x * back.x + back.y * back.y).sqrt()))
+    p.active.splash = if photo.name == "splash" { .Some(Drop { index }) } else { .None }
+    p.active.time = 4.0
+}
+
+pub fn Preview.launch_title(p: Preview, catalog: Catalog) -> str {
+    catalog.starts[p.active.place.id()][p.active.launch].name.clone()
+}
+
+pub fn Preview.launch(mut p: Preview, catalog: Catalog, index: u64) fails { Error } {
+    let id = p.active.place.id()
+    let count = catalog.starts[id].len()
+    if index >= count { fail Error { message: "Expected a launch point from 1 to $count" } }
+    p.world_view()
+    p.playing = false
+    p.active.launch = index
+    p.active.anchor = pad(catalog.starts[id][index].at)
+    p.camera.zoom = 1.0
+    p.seek(0.0)
+}
+
+pub fn Preview.play(mut p: Preview, run: bool) {
+    if run {
+        let start = if p.active.time >= TOUR_LENGTH { 0.0 } else { p.active.time }
+        p.seek(start)
+    }
+    p.playing = run
+}
+
+pub fn Preview.advance(mut p: Preview, seconds: f32) {
+    if p.rpm > 0.0 { p.phase = (p.phase + seconds * p.rpm * std.f32.TAU / 60.0) % std.f32.TAU }
+    if p.playing {
+        let next = p.active.time + seconds
+        p.seek(next)
+        if p.active.time >= TOUR_LENGTH { p.playing = false }
+    }
+}
+
+pub fn Preview.seek(mut p: Preview, seconds: f32) {
+    p.world_view()
+    p.active.splash = .None
+    p.active.time = seconds.clamp(0.0, TOUR_LENGTH)
+    let t = p.active.time / TOUR_LENGTH
+    let eye = route(p.active, t)
+    let ahead = route(p.active, t + 0.018).sub(eye)
+    let horizontal = (ahead.x * ahead.x + ahead.y * ahead.y).sqrt()
+    p.camera.point(eye, std.f32.PI + ahead.y.atan2(ahead.x), -ahead.z.atan2(horizontal))
+}
+
+priv fn smooth(t: f32) -> f32 {
+    let x = t.clamp(0.0, 1.0)
+    x * x * (3.0 - 2.0 * x)
+}
+
+priv fn route(d: Draft, t: f32) -> flight.V {
+    let place = d.place
+    let i = d.launch
+    if place == .Appelbacken && i == 3 {
+        let x = -139.0 - 128.0 * (1.0 - t)
+        let y = world.ride(x)
+        return flight.v(x, y, place.footing(x, y) + 1.68)
+    }
+    let start = d.anchor
+    let end: f32 = match place {
+        .Blueprint => [64.0f32, 26.0, 30.0][i],
+        .Varvet => [117.0f32, 86.0, 106.0, -102.0][i],
+        .Appelbacken => [40.0f32, -1.0, 14.0, start.x, 107.0][i],
+        .Skaret => [76.0f32, 80.0, 71.0][i],
+        .Koket => [3.5f32, 3.42, 3.4][i],
+    }
+    let x = start.x + (end - start.x) * t
+    let y = start.y
+    let z = match (place, i) {
+        (.Blueprint, 1) => 4.6 - 2.6 * smooth((x + 16.0) / 15.0),
+        (.Appelbacken, 1) => place.ground(x, y) + 1.65,
+        (.Koket, _) => 1.4,
+        (.Skaret, 0) => 2.43 - (2.43 - 0.74) * smooth((x + 62.75) / 9.5),
+        (.Varvet, 2) => 6.0,
+        _ => start.z + 1.04,
+    }
+    flight.v(x, y, z)
+}
+
+pub fn Preview.add_near_view(mut p: Preview) fails { Error } {
+    let offset = p.active.placement.count
+    let anchor = p.active.anchor
+    let place = p.active.place
+    // Eight columns and four rows should fit the room even at the island.
+    let stride: f32 = if place == .Koket { 0.5 } else { 4.0 }
+    let x = anchor.x + stride * (1 + offset % 8).to_f32()
+    let y = anchor.y + stride * (1 + offset / 8).to_f32()
+    let z = anchor.z + place.ground(x, y).max(0.0) - place.ground(anchor.x, anchor.y).max(0.0)
+    p.active.placement.add(mut p.active.history, flight.v(x, y, z.max(0.0)))?
+}
+
+/// Construct the surveyed course once per location. Test both stationary
+/// framing and every segment the moving camera traverses against that course.
+priv fn verify_cameras(place: world.Place) needs { std.sys.Fs } fails { workers.Invalid, Error } {
+    let site = place.scene()?.site_cached(workers.Cache { root: "" })?
+    let catalog = Catalog.new()
+    let p = Preview.new()
+    p.set_world(place)
+    let id = place.id()
+    for i in 0..catalog.shots[id].len() {
+        let shot = catalog.shots[id][i]
+        p.shot(catalog, i)
+        assert p.gallery_page == i / SHOTS
+        p.resolve_drop(catalog, site)
+        let v = p.view(16.0 / 9.0)
+        assert v.lens.eye.sub(shot.eye).length() < 0.0001
+        assert (v.lens.tan_y - (0.5 * shot.fov).tan()).abs() < 0.0001
+        let .Some(pixel) = v.lens.project(shot.target) else { assert false; return }
+        assert pixel.x.abs().max(pixel.y.abs()) < 0.0001
+        if shot.name == "splash" {
+            assert v.splash is .Some(hit) && v.seconds == hit.preview_time()
+            assert v.seconds >= 0.55 && v.seconds < 0.66
+            p.shot(catalog, i)
+            p.timestamp(0.9)
+            p.resolve_drop(catalog, site)
+            assert p.active.time == 0.9
+        } else { assert v.seconds == 4.0 && v.splash.is_none() }
+    }
+    for i in 0..place.start_count() {
+        p.launch(catalog, i)?
+        let last = p.view(16.0 / 9.0).lens.eye
+        site.with_course() { course =>
+            for j in 1..=240 {
+                p.seek(TOUR_LENGTH * j.to_f32() / 240.0)
+                let lens = p.view(16.0 / 9.0).lens
+                assert course.clearance(last, lens.eye, 0.095) == 1.0
+                assert lens.forward.dot(lens.eye.sub(last).unit()) > 0.95
+                last = lens.eye
+            }
+        }
+    }
+}
+
+test "Blueprint gallery and launch lanes" { provide { std.sys.Host } { verify_cameras(.Blueprint)? } }
+test "Varvet gallery and launch lanes" { provide { std.sys.Host } { verify_cameras(.Varvet)? } }
+test "Äppelbacken gallery and launch lanes" { provide { std.sys.Host } { verify_cameras(.Appelbacken)? } }
+test "Skäret gallery and launch lanes" { provide { std.sys.Host } { verify_cameras(.Skaret)? } }
+test "Köket gallery and launch lanes" { provide { std.sys.Host } { verify_cameras(.Koket)? } }
+
+test "an intercepted drop resolves again after adding or undoing an obstacle" {
+    let p = Preview.new()
+    let catalog = Catalog.new()
+    let inspector = Inspector {}
+    let site = world.Site {
+        place: .Skaret
+        water: Vec.filled(world.SAMPLES, flight.WaterCell { depth: 4.0 })
+    }
+    p.command(catalog, "world skaret; shot splash")?
+    inspector.commit(mut p, .Some(.Quick))
+    p.resolve_drop(catalog, site)
+    let first = p.view(1.0)
+    assert first.splash.is_some()
+
+    p.command(catalog, "place Block -59 -9 0.35 2 2 0.7")?
+    let o = p.active.placement.objects[0]
+    let .Some(fixture) = flight.Fixture.new(o.center, o.size, o.rotation(), false) else { assert false; return }
+    site.parts.push(fixture)
+    inspector.commit(mut p, .Some(.Quick))
+    p.resolve_drop(catalog, site)
+    assert p.view(1.0).splash.is_none()
+    assert p.export().contains("shot splash")
+
+    p.command(catalog, "undo")?
+    site.parts.clear()
+    inspector.commit(mut p, .Some(.Quick))
+    p.resolve_drop(catalog, site)
+    assert p.view(1.0).splash == first.splash && p.active.time == first.seconds
+    p.timestamp(0.9)
+    inspector.commit(mut p, .Some(.Quick))
+    p.resolve_drop(catalog, site)
+    assert p.active.time == 0.9
+}

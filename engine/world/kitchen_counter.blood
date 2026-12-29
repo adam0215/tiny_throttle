@@ -1,0 +1,111 @@
+namespace world
+
+priv const WORKTOP: f32 = 0.925
+
+priv fn counter_finish(model: u16) -> Option<flight.Material> {
+    if model == GRYTA_ID || model == VATTENKOKARE_ID { return .Some(.Metal) }
+    if model == BRADOR_ID || model == KVARNAR_ID { return .Some(.Wood) }
+    if model == HANDDUK_ID { return .Some(.Soft) }
+    if model == DRESSING_ID || model == SYREN_ID || model == DISKMEDEL_ID { return .Some(.Glass) }
+    .None
+}
+
+// Each item and its contacts use the same local datum in the imported pack.
+priv fn counter(mut s: Scene) needs { std.sys.Fs } fails { workers.Invalid } {
+    let objects: [(u16, f32, f32, f32, f32); 18] = [
+        // Leave the right pair of rings clear for a low pass under the extractor.
+        (BRADOR_ID, 1.187, 3.135, WORKTOP, 0.0),
+        (REDSKAP_ID, 1.549, 2.992, WORKTOP, -0.24),
+        (KVARNAR_ID, 1.672, 2.801, WORKTOP, -0.23),
+        (GRYTA_ID, 1.966, 2.764, 0.941, 0.18),
+        (DRESSING_ID, 2.849, 3.093, WORKTOP, -0.23),
+        (BRYGGARE_ID, 3.555, 3.0475, WORKTOP, 0.0),
+        (KOPP_ID, 3.364, 2.765, WORKTOP, -0.37),
+        (VATTENKOKARE_ID, 4.630, -1.931, WORKTOP, -std.f32.HALF_PI),
+        (BASILIKA_ID, 4.579, -1.237, WORKTOP, 1.48),
+        (DISKMEDEL_ID, 4.534, -0.558, WORKTOP, -1.02),
+        // Two plants share the left sill. Turn the third towards the sink.
+        (PELARGON_ID, 4.712, 0.843, 1.071, 1.25),
+        (PELARGON_ID, 4.708, 0.484, 1.071, -0.65),
+        (PELARGON_ID, 4.726, -0.729, 1.071, 2.95),
+        (APPLEN_ID, -3.118, -0.17, 0.753, 0.63),
+        (SYREN_ID, 1.304, 0.150, WORKTOP, 0.0),
+        (LJUSSTAKAR_ID, 1.089, 0.28, WORKTOP, -0.28),
+        (CITRONER_ID, 2.164, 0.403, WORKTOP, 0.27),
+        // The folded hem falls 178 mm below the nose of the stone.
+        (HANDDUK_ID, 2.511, -0.347, WORKTOP - 0.178, 0.0),
+    ]
+    for (model, x, y, z, angle) in objects {
+        let start = s.fixtures.len()
+        let _ = s.on_base(model.to_u64(), xyz(x, y, z), flight.V.splat(1.0), turn_z(angle))?
+        if model == PELARGON_ID { shade_feet(mut s, start, z, LINEN_PAINT) }
+
+        // Imported contacts share a default finish. Preserve the material of
+        // each placed object for sliding, impacts and the room's acoustic rays.
+        let .Some(finish) = counter_finish(model) else { continue }
+        for i in start..s.fixtures.len() { s.fixtures[i].material = finish }
+    }
+
+    // One bay of oak each side of the window, anchored at the rear edge.
+    for side in BOTH {
+        let p = xyz(4.799, 1.89 * side, 0.0)
+        s.group(flight.V {}, p, -std.f32.HALF_PI) { bay =>
+            shelf(mut bay, 1.492)
+            shelf(mut bay, 1.951)
+            if side < 0.0 {
+                on_shelf(mut bay, FIKA_ID, 0.0, 1.492, 1.0, 0.0)?
+                on_shelf(mut bay, SERVERING_ID, -0.035, 1.951, 1.0, 0.0)?
+            } else {
+                on_shelf(mut bay, SERVERING_ID, 0.014, 1.492, 0.899, 0.0)?
+                on_shelf(mut bay, BASILIKA_ID, -0.367, 1.951, 0.81, -0.35)?
+                on_shelf(mut bay, DRESSING_ID, 0.278, 1.951, 1.11, 0.34)?
+            }
+        }?
+    }
+}
+
+priv fn on_shelf(mut s: Scene, model: u16, x: f32, z: f32, scale: f32, angle: f32)
+    needs { std.sys.Fs } fails { workers.Invalid } {
+    let start = s.fixtures.len()
+    let _ = s.on_base(model.to_u64(), xyz(x, -0.124, z), flight.V.splat(scale), turn_z(angle))?
+    shade_feet(mut s, start, z, KITCHEN_OAK)
+}
+
+// Shelves and sills sit above the baked contact planes. Feather an occlusion
+// ring around each actual foot, omitting cup handles and raised parts.
+priv fn shade_feet(mut s: Scene, start: u64, z: f32, surface: [f32; 4]) {
+    let rings: [(f32, f32, f32); 3] = [
+        (1.15, 0.944, 0.0002), (0.96, 0.865, 0.0004), (0.77, 0.755, 0.0006),
+    ]
+    for i in start..s.fixtures.len() {
+        let f = s.fixtures[i]
+        if !f.round || (f.origin.z - f.half.z - z).abs() > 0.002 { continue }
+        let base = xyz(f.origin.x, f.origin.y, z)
+        for (extent, shade, lift) in rings {
+            disc(mut s, base, f.half.x * 2.0 * extent, lift * 2.0, tint(surface, shade))
+        }
+    }
+}
+
+priv fn bracket(x: f32, z: f32, i: u64) -> flight.V {
+    let angle = std.f32.HALF_PI * i.to_f32() / 8.0
+    xyz(x, -0.185 + 0.174 * angle.cos(), z - 0.209 + 0.166 * angle.sin())
+}
+
+priv fn shelf(mut s: Scene, z: f32) {
+    s.solid([0.0, -0.124, z - 0.017], [1.12, 0.248, 0.034], KITCHEN_OAK)
+    s.trim([0.0, -0.247, z - 0.026], [1.12, 0.006, 0.009], tint(KITCHEN_OAK, 0.83))
+    for x in [-0.484f32, 0.484] {
+        let foot = xyz(x, -0.007, z - 0.14)
+        s.solid(foot.array(), [0.033, 0.014, 0.212], BRASS)
+        s.solid([x, -0.114, z - 0.04], [0.024, 0.222, 0.012], BRASS)
+        for h in [-0.085f32, 0.084] {
+            let at = foot.add(xyz(0.0, -0.008, h))
+            rod(mut s, at, at.sub(flight.Y.scale(0.004)), 0.011, tint(BRASS, 0.72))
+        }
+        // Keep a real daylight gap through each curved bracket.
+        for i in 0..8 {
+            bar(mut s, bracket(x, z, i), bracket(x, z, i + 1), 0.012, BRASS)
+        }
+    }
+}

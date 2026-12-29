@@ -1,0 +1,84 @@
+namespace art
+
+// Read the tightly packed streams produced by Writer.primitive directly.
+// This path shares the model builders, finish optics and contact shapes
+// with the inspection GLB without opening a second copy of the scene.
+priv fn edit_primitive(w: Writer, part: Primitive, mut index: EditIndex, mut m: EditMesh)
+    fails { workers.Invalid } {
+    let slot = m.finishes.len()
+    if part.material is .Some(id) {
+        m.finishes.push(w.doc.materials[id].clone())
+    } else {
+        m.finishes.push(inspection_finish(Swatch { name: "Contact", rgb: [162; 3] }))
+    }
+    let points = w.doc.accessors[part.attributes.position]
+    let indices = w.doc.accessors[part.indices]
+    let first = w.doc.buffer_views[points.buffer_view].byte_offset
+    let start = w.doc.buffer_views[indices.buffer_view].byte_offset
+    let data = w.body.view_of()
+    for i in 0..(indices.count / 3) {
+        let triangle = [ZERO; 3]
+        for j in 0..3 {
+            let id = std.bytes.load_u32_le(data, start + 4*(3*i + j)).to_u64()
+            let at = first + 12*id
+            // Convert local (x, z, -y) in the stream back to Z up.
+            triangle[j] = wide([workers.scalar(data, at), -workers.scalar(data, at+8), workers.scalar(data, at+4)])
+        }
+        EditIndex.face(mut index, mut m, triangle, slot)?
+    }
+}
+
+priv fn edit_node(w: Writer, source: Node, move name: str) -> EditMesh fails { workers.Invalid } {
+    let .Some(id) = source.mesh else { fail invalid("Missing inspection geometry on $name") }
+    let m = EditMesh { name: move name }
+    EditMesh.place(mut m, source.matrix)?
+    let index = EditIndex {}
+    for part in w.doc.meshes[id].primitives { edit_primitive(w, part, mut index, mut m)? }
+    move m
+}
+
+priv fn edit_name(project: EditProject, label: str) -> str {
+    let name = label.clone()
+    let number: u64 = 1
+    while project.meshes.any({ m => m.name == name }) {
+        number += 1
+        name = "$label $number"
+    }
+    move name
+}
+
+priv fn edit_assembly(name: str) -> EditProject needs { std.sys.Fs, Angles } fails { workers.Invalid } {
+    let asset = Asset { generator: "Tiny Throttle / $name inspection" }
+    let a = Arrangement { writer: Writer { doc: Document { asset: move asset } } }
+    let view = Arrangement.layout(mut a, name)?
+    rig(mut a.writer, mut a.models, view)?
+
+    let project = EditProject { camera: .Some(move view) }
+    let roots = Map.new<str, u64>()
+    for id in a.models.nodes {
+        let source = a.writer.doc.nodes[id]
+        if source.mesh.is_none() { continue }
+        let m = edit_node(a.writer, source, edit_name(project, source.name))?
+        // The studio floor, posts and shelf remain available for rendering.
+        m.hidden = source.name.starts_with("Inspection ")
+        if !m.hidden { roots.insert("${source.name} contacts", project.meshes.len()) }
+        EditProject.add(mut project, move m)?
+    }
+
+    // Each contact group repeats the master's placement. Use that master
+    // directly as the parent and keep the child's own local transform.
+    for id in a.contacts.nodes {
+        let group = a.writer.doc.nodes[id]
+        let .Some(root) = roots.lookup(group.name) else { fail invalid("No model for ${group.name}") }
+        let label = project.meshes[root].name.clone()
+        for child in group.children {
+            let source = a.writer.doc.nodes[child]
+            let m = edit_node(a.writer, source, "${source.name} $label")?
+            m.hidden = true
+            m.collider = true
+            m.parent = .Some(root)
+            EditProject.add(mut project, move m)?
+        }
+    }
+    move project
+}

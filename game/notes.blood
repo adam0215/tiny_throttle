@@ -1,0 +1,234 @@
+namespace tiny_throttle
+
+@derive(Copy)
+pub enum Picture {
+    Loading
+    Bench([f32; 60])
+    Flight(render.View)
+}
+
+/// A fixed-size message. All labels, quantization and compression belong to the writer.
+@derive(Copy)
+pub struct Note {
+    pub us: u64
+    priv settings: Settings
+    priv menu: Option<Menu>
+    priv started: bool
+    priv size: [u32; 2]
+    priv pose: Pose
+    priv velocity: flight.V
+    priv sticks: [f32; 4]
+    priv rewind: bool
+    priv crashed: bool
+    priv picture: Picture
+}
+
+pub fn Session.note(s: Session, us: u64, w: u64, h: u64, picture: Picture) -> Note {
+    Note {
+        us, settings: s.settings, menu: s.menu, started: s.started
+        size: [w.to_u32(), h.to_u32()], pose: Pose.of(s.quad), velocity: s.quad.body.velocity
+        sticks: s.sticks, rewind: s.rewinding(), crashed: s.quad.crashed, picture
+    }
+}
+
+priv fn Note.selection(n: Note) -> Option<workers.Selection> {
+    let .Some(m) = n.menu else { return .None }
+    let s = n.settings
+    let d = m.tuning ?? s.drone
+    let item = m.current(s)
+    let (label, value): (str, Option<f32>) = match item {
+        .Adjust(p) => {
+            let slider = p.slider(s, d)
+            (move slider.name, .Some(slider.value))
+        }
+        .Toggle(k) => {
+            let (name, on) = k.read(s, d)
+            (move name, .Some(if on { 1.0 } else { 0.0 }))
+        }
+        _ => (item.row(s, n.started, m.recording).name.clone(), .None),
+    }
+    let preview: Option<str> = if m.preview(s) is .Some(drone) { .Some(drone.id()) } else { .None }
+    .Some(workers.Selection {
+        page: m.page.title(), row: m.selected, item: move label, value, preview: move preview, tuning: m.tuning.is_some()
+    })
+}
+
+priv fn store_fixed(mut row: Vec<i32>, values: [f32], scale: f32) {
+    for i in 0..values.len() {
+        let v = (values[i] * scale).round()
+        if v >= 2147483648.0 { row.push(std.i32.MAX) }
+        else if v <= -2147483648.0 { row.push(std.i32.MIN) }
+        else { row.push(v.to_i32()) }
+    }
+}
+
+pub fn Note.pack(n: Note, mut row: Vec<i32>) -> workers.Context {
+    row.clear()
+    store_fixed(mut row, n.pose.position.array(), 10000.0)
+    store_fixed(mut row, n.velocity.array(), 1000.0)
+    store_fixed(mut row, n.pose.rotation.array(), 100000.0)
+    store_fixed(mut row, n.sticks, 1000.0)
+    let stage: workers.Stage = match n.picture {
+        .Loading => .Loading,
+        .Bench(camera) => {
+            store_fixed(mut row, camera, 100000.0)
+            .Bench
+        }
+        .Flight(v) => {
+            store_fixed(mut row, v.lens.eye.array(), 100000.0)
+            store_fixed(mut row, v.lens.forward.array(), 100000.0)
+            store_fixed(mut row, v.lens.up.div(v.lens.tan_y).array(), 100000.0)
+            store_fixed(mut row, v.body.array(), 100000.0)
+            store_fixed(mut row, v.orientation.array(), 100000.0)
+            store_fixed(mut row, [v.seconds], 10000.0)
+            store_fixed(mut row, v.rpm, 1.0)
+            store_fixed(mut row, v.wind, 1000.0)
+            store_fixed(mut row, v.airflow, 1000.0)
+            // A stopped propeller can point anywhere. Append the actual angles
+            // without rounding or shifting any of the original forty channels.
+            for angle in v.phase { row.push(angle.to_bits().cast_signed()) }
+            .Flight { fpv: v.fpv, showcase: v.showcase }
+        }
+    }
+    workers.Context {
+        world: n.settings.place.slug(), drone: n.settings.drone.id(), hour: n.settings.hour
+        size: [n.size[0], n.size[1]], menu: n.selection(), rewind: n.rewind, crashed: n.crashed, stage
+    }
+}
+
+@derive(Copy)
+pub struct Replay {
+    pub place: world.Place
+    pub drone: flight.Drone
+    pub width: u64
+    pub height: u64
+    pub pose: Pose
+    pub velocity: flight.V
+    pub sticks: [f32; 4]
+    pub picture: Picture
+}
+
+priv fn triple(v: [i32], i: u64, scale: f32) -> flight.V {
+    flight.v(v[i].to_f32(), v[i + 1].to_f32(), v[i + 2].to_f32()).div(scale)
+}
+
+priv fn four(v: [i32], i: u64, scale: f32) -> [f32; 4] {
+    [v[i].to_f32() / scale, v[i + 1].to_f32() / scale, v[i + 2].to_f32() / scale, v[i + 3].to_f32() / scale]
+}
+
+pub fn unpack(c: workers.Context, row: [i32]) -> Replay fails { workers.Invalid } {
+    let .Some(place) = world.Place.named(c.world) else { fail workers.Invalid { message: "Unknown world in recording" } }
+    let .Some(drone) = flight.Drone.from_id(c.drone) else { fail workers.Invalid { message: "Unknown aircraft in recording" } }
+    if !(c.hour >= 0.0 && c.hour <= 24.0) { fail workers.Invalid { message: "Invalid hour in recording" } }
+    if c.size.len() != 2 { fail workers.Invalid { message: "Missing recording dimensions" } }
+    let width = c.size[0].to_u64()
+    let height = c.size[1].to_u64()
+    if width == 0 || height == 0 || width > 8192 || height > 8192 || width * height > 16777216 {
+        fail workers.Invalid { message: "Invalid recording dimensions" }
+    }
+    if !c.stage.accepts_channels(row.len()) { fail workers.Invalid { message: "Unexpected motion channels" } }
+    let pose = Pose { position: triple(row, 0, 10000.0), rotation: flight.Q.from_array(four(row, 6, 100000.0)) }
+    let picture: Picture = match c.stage {
+        .Loading => .Loading,
+        .Bench => {
+            let camera: [f32; 60] = [0.0; 60]
+            for i in 0..60 { camera[i] = row[i + 14].to_f32() / 100000.0 }
+            .Bench(camera)
+        }
+        .Flight { fpv, showcase } => {
+            let eye = triple(row, 14, 100000.0)
+            let forward = triple(row, 17, 100000.0).unit()
+            let up = triple(row, 20, 100000.0)
+            let q = flight.Q.from_array(four(row, 26, 100000.0))
+            if q.dot(q) < 0.5 || forward.cross(up).norm2() < 0.0001 {
+                fail workers.Invalid { message: "Invalid recorded pose" }
+            }
+            let aspect = width.to_f32() / height.to_f32()
+            let lens = world.Lens.look(eye, forward, up.unit(), 2.0 * (1.0 / up.length()).atan(), aspect)
+            let view = render.View {
+                lens, drone, body: triple(row, 23, 100000.0), orientation: q.normalized()
+                fpv, aircraft: true, showcase, seconds: row[30].to_f32() / 10000.0
+                rpm: four(row, 31, 1.0), wind: [row[35].to_f32() / 1000.0, row[36].to_f32() / 1000.0]
+                airflow: triple(row, 37, 1000.0).array()
+            }
+            if row.len() == workers.ROTOR_OFFSET {
+                // Legacy stills used the first camera sample to start the rotor clock.
+                let clock = SpinClock {}
+                clock.advance(mut view)
+            } else {
+                for i in 0..4 {
+                    let angle = std.f32.from_bits(row[workers.ROTOR_OFFSET + i].cast_unsigned())
+                    if !(angle.abs() <= std.f32.TAU) { fail workers.Invalid { message: "Invalid rotor angle" } }
+                    view.phase[i] = angle
+                }
+            }
+            .Flight(view)
+        }
+    }
+    Replay { place, drone, width, height, pose, velocity: triple(row, 3, 1000.0), sticks: four(row, 10, 1000.0), picture }
+}
+
+test "review reconstructs individual blade angles from a 40-channel recording" {
+    let s = Session.new(Settings.defaults())
+    let view = render.View {
+        lens: world.Lens.look(flight.X, flight.Y, flight.Z, 1.0, 1.6)
+        aircraft: true, seconds: 1.0, rpm: [615.0, 630.0, 645.0, 0.0]
+    }
+    let row: Vec<i32> = []
+    let c = s.note(1, 2560, 1600, .Flight(view)).pack(mut row)
+    let replay = unpack(c, row[0..40])?
+    let .Flight(v) = replay.picture else { assert false; return }
+
+    // At one second these speeds give ten full turns plus one, two or three quarters.
+    for i in 0..3 {
+        assert (v.phase[i] - (i + 1).to_f32() * std.f32.TAU / 4.0).abs() < 0.00001
+    }
+    assert v.phase[3] == 0.0
+}
+
+test "review preserves all four displayed blade angles after the motors stop" {
+    let s = Session.new(Settings.defaults())
+    let view = render.View {
+        lens: world.Lens.look(flight.X, flight.Y, flight.Z, 1.0, 1.6)
+        aircraft: true, seconds: 27.1, phase: [0.10007243, 2.003456, 3.1415927, 6.28317]
+    }
+    let row: Vec<i32> = []
+    let c = s.note(1, 2560, 1600, .Flight(view)).pack(mut row)
+    let replay = unpack(c, row)?
+    let .Flight(v) = replay.picture else { assert false; return }
+    assert v.phase == view.phase
+    assert row.len() == 44
+    row[40] = 0x7fc00000
+    assert (try unpack(c, row)) is .Err(_)
+}
+
+test "a recorded bank preserves lens roll and the interpolated aircraft within a fifth pixel" {
+    let s = Session.new(Settings.defaults())
+    let eye = flight.v(-83.41527, 4.329174, 2.45)
+    let forward = flight.v(0.7, 0.3, -0.5).unit()
+    let up = forward.cross(flight.Y).unit()
+    let lens = world.Lens.look(eye, forward, up, 1.13, 1.6)
+    let original = render.View {
+        lens, body: eye.sub(up), orientation: flight.Q.axis(flight.X, 2.373)
+        seconds: 3577.25, rpm: [22010.0, 24018.0, 22808.0, 19023.0]
+        wind: [-1.135, 0.35], airflow: [0.771, 0.0, 0.127]
+    }
+    let note = s.note(1, 2560, 1600, .Flight(original))
+    let row: Vec<i32> = []
+    let c = note.pack(mut row)
+    assert row.len() == 44
+    let decoded = unpack(c, row)?
+    let .Flight(v) = decoded.picture else { assert false; return }
+    assert v.seconds == original.seconds && v.rpm == original.rpm
+    assert v.body.sub(original.body).length() < 0.00002
+    assert v.orientation.rotate(flight.Z).sub(original.orientation.rotate(flight.Z)).length() < 0.00002
+    let depths: [f32; 3] = [0.5, 2.0, 40.0]
+    for depth in depths {
+        let p = eye.add(forward.add(up.scale(0.4)).scale(depth))
+        let .Some(a) = lens.project(p) else { assert false; return }
+        let .Some(b) = v.lens.project(p) else { assert false; return }
+        assert a.sub(b).length() * 1280.0 < 0.2
+    }
+    let _ = row.pop()?
+    assert (try unpack(c, row)) is .Err(_)
+}

@@ -1,0 +1,109 @@
+namespace world
+
+priv const LICHEN: [f32; 4] = [0.49, 0.49, 0.39, 21.0]
+
+priv fn mill_creek(mut s: Scene) {
+    let seed = LeafSeed { state: 237 }
+    for side in FARM_SIDES {
+        let y: f32 = -184.0
+        while y < 192.0 {
+            y += seed.range(0.39, 1.694)
+            if y.abs() < 4.25 { continue }
+            let x = stream(y) + side * seed.range(2.654, 6.192)
+            let foot = farm_earth(x, y)
+            let cluster = (y * 0.437 + side * 2.0).sin()
+            if cluster > -0.624 {
+                let w = seed.range(0.214, 1.623)
+                let outcrop = flight.v(w * seed.range(0.72, 1.16), w, w * seed.range(0.451, 0.819))
+                s.crown(foot, outcrop, tint(LICHEN, seed.range(0.627, 1.131)))
+                if w > 0.71 {
+                    s.collider(foot, outcrop.mul(flight.v(0.691, 0.774, 0.693)))
+                }
+            }
+            if cluster < 0.24 && y.abs() < 108.0 {
+                let h = seed.range(0.618, 1.556)
+                let at = foot.add(flight.Z.scale(h * 0.276))
+                s.foliage(.Shrub, at, flight.v(h * 1.196, h * 1.63, h), [0.315, 0.368, 0.117, 22.0])
+            }
+            if y.abs() > 84.0 { continue }
+            for _ in 0..5 {
+                let bank = stream(y) + side * seed.range(2.227, 4.914)
+                let p = farm_earth(bank, y + seed.range(-0.541, 0.629))
+                if p.z < MILL_WATER - 0.18 { continue }
+                let h = seed.range(0.346, 0.837)
+                let lean = turn_y(side * seed.range(-0.284, 0.042))
+                let paint = tint([0.457, 0.449, 0.165, 27.0], seed.range(0.829, 1.262))
+                let head = p.z < MILL_WATER + 0.464 && seed.range(0.0, 1.0) > 0.442
+                s.reed(p, lean.rotate_fused(flight.Z).scale(h), paint, head)
+            }
+        }
+    }
+
+    // Coppice only one bank at a time. Leave the opposite bank open for
+    // the low entry under the bridge and an upward turn into the oak forks.
+    for y in [-31.6f32, -21.58, -9.6, 17.4, 28.28, 30.77, 51.48] {
+        let sign: f32 = if y > 0.0 { 1.0 } else { -1.0 }
+        let base = farm_earth(stream(y) + sign * 5.973, y)
+        for j in -2i32..=2 {
+            let shoot = base.add(flight.v(seed.range(-1.298, 1.037), j.to_f32() * 0.794, seed.range(2.032, 4.417)))
+            salix(mut s, base.sub(flight.Z.scale(0.29)), shoot, seed.range(0.124, 0.271))
+            let leaves = tint([0.428, 0.453, 0.169, 22.0], seed.range(0.65, 1.136))
+            s.foliage(.Willow, shoot, flight.v(2.231, 2.528, 3.376), leaves)
+        }
+    }
+}
+
+/// Keep the surveyed core. New growth arches away from the passage.
+/// Its independent seed means a branch cannot move the next willow.
+priv fn salix(mut s: Scene, foot: flight.V, tip: flight.V, width: f32) {
+    let (_, _, q) = s.limb_contact(foot, tip, width)
+    let buds = LeafSeed { state: foot.y.to_bits().rotate_left(11) ^ tip.x.to_bits() }
+    let turn = buds.range(0.0, std.f32.TAU)
+    let across = q.rotate_fused(flight.v(turn.cos(), turn.sin(), 0.0))
+    let low = lerp_point(foot, tip, buds.range(0.207, 0.336)).add(across.scale(0.193 * width))
+    let high = lerp_point(foot, tip, buds.range(0.517, 0.736)).sub(across.scale(0.171 * width))
+    let bark = tint(BARK, buds.range(1.05, 1.32))
+    offshoot(mut s, foot, low, width * 1.064, BARK)
+    offshoot(mut s, low, high, width * 0.953, bark)
+    offshoot(mut s, high, tip, width * 0.721, bark)
+
+    for (base, side) in [(lerp_point(low, high, buds.range(0.21, 0.69)), -1.0f32), (high, 1.0)] {
+        let out = across.scale(side * buds.range(0.49, 0.812))
+        let end = tip.add(out).sub(flight.Z.scale(buds.range(0.471, 0.972)))
+        let elbow = lerp_point(base, end, 0.398).add(flight.Z.scale(buds.range(0.121, 0.437)))
+        offshoot(mut s, base, elbow, width * 0.302, bark)
+        offshoot(mut s, elbow, end, width * 0.137, tint(bark, 1.159))
+    }
+}
+
+priv fn mill_bridge(mut s: Scene) {
+    let p = FARM_BRIDGE
+    s.solid(p.sub(flight.Z.scale(0.129)).array(), [14.2, 4.65, 0.258], FARM_TIMBER)
+    for sign in FARM_SIDES {
+        let x = sign * 6.43
+        s.solid(p.add(flight.v(x, 0.0, -1.03)).array(), [1.32, 5.31, 1.75], SHALE)
+        let ramp = p.add(flight.v(sign * 8.29, 0.0, -0.162))
+        s.obb(ramp, flight.v(2.42, 4.66, 0.18), turn_y(sign * 0.062), FARM_TIMBER)
+        for y in [-1.87f32, 1.87] {
+            s.block(p.add(flight.v(x, y, -0.36)), flight.v(1.48, 0.71, 0.135), LICHEN)
+        }
+        let rail = p.add(flight.Y.scale(sign * 2.2))
+        s.solid(rail.add(flight.Z.scale(1.176)).array(), [14.23, 0.14, 0.115], SILVER_WOOD)
+        s.solid(rail.sub(flight.Z.scale(0.293)).array(), [14.09, 0.23, 0.229], BARK)
+        for i in -3i32..=3 {
+            let peg = rail.add(flight.X.scale(2.31 * i.to_f32()))
+            s.solid(peg.add(flight.Z.scale(0.532)).array(), [0.146, 0.147, 1.221], FARM_TIMBER)
+            if i != 3 {
+                let a = peg.add(flight.Z.scale(0.13))
+                let b = peg.add(flight.Z.scale(1.11))
+                farm_beam(mut s, a, peg.add(flight.v(2.31, 0.0, 1.11)), 0.087, SILVER_WOOD)
+                farm_beam(mut s, b, peg.add(flight.v(2.31, 0.0, 0.13)), 0.082, SILVER_WOOD)
+            }
+        }
+    }
+    for i in -31i32..=31 {
+        let at = p.add(flight.X.scale(i.to_f32() * 0.225))
+        let paint = tint(SILVER_WOOD, 0.83 + 0.037 * ((i + 35) % 5).to_f32())
+        s.block(at, flight.v(0.219, 4.62, 0.037), paint)
+    }
+}

@@ -1,0 +1,143 @@
+namespace lab
+
+priv struct Check {
+    priv tick: u64
+    priv tolerance: f32
+    priv physical: bool
+    priv seen: bool = false
+}
+
+priv fn readings(values: [f32]) -> str {
+    let line = "["
+    for i in 0..values.len() {
+        if i > 0 { line.push(", ") }
+        line.push("${values[i]}")
+    }
+    line.push("]")
+    line
+}
+
+priv fn check_values(mut check: Check, name: str, expected: [f32], actual: [f32], low: f32, high: f32) fails { Invalid } {
+    check.seen = true
+    if expected.len() != actual.len() {
+        fail Invalid { message: "tick ${check.tick}, $name requires ${actual.len()} values" }
+    }
+    for i in 0..expected.len() {
+        let want = expected[i]
+        let got = actual[i]
+        if !(want >= low && want <= high) || !got.is_finite() || (want - got).abs() > check.tolerance {
+            fail Invalid {
+                message: "tick ${check.tick}, ${name}: expected ${readings(expected)} ± ${check.tolerance}, got ${readings(actual)}"
+            }
+        }
+    }
+}
+
+priv fn require_quad(check: Check) fails { Invalid } {
+    if !check.physical { fail Invalid { message: "quad expectations require a quad setup" } }
+}
+
+priv fn measurement(mut check: Check, key: str, expected: Option<f32>, got: f32) fails { Invalid } {
+    if expected is .Some(value) {
+        require_quad(check)?
+        check_values(mut check, key, [value], [got], 0.0, std.f32.MAX)?
+    }
+}
+
+priv fn verify(e: Expected, q: flight.Quad, physical: bool, peak: f32, objects: [frame.Instance],
+               c: flight.Course) fails { Invalid } {
+    let check = Check { tick: q.ticks, tolerance: e.tolerance, physical }
+    if e.tolerance < 0.0 || !e.tolerance.is_finite() { fail Invalid { message: "expected a nonnegative finite tolerance" } }
+    let body = q.body
+    if e.position_m is .Some(values) {
+        check_values(mut check, "position_m", values, body.position.array(), std.f32.MIN, std.f32.MAX)?
+    }
+    if e.velocity_mps is .Some(values) {
+        check_values(mut check, "velocity_mps", values, body.velocity.array(), std.f32.MIN, std.f32.MAX)?
+    }
+    if e.up is .Some(values) {
+        check_values(mut check, "up", values, body.up().array(), std.f32.MIN, std.f32.MAX)?
+    }
+    if e.forward is .Some(values) {
+        check_values(mut check, "forward", values, body.forward().array(), std.f32.MIN, std.f32.MAX)?
+    }
+    if e.wind_mps is .Some(values) {
+        require_quad(check)?
+        check_values(mut check, "wind_mps", values, q.wind.velocity.array(), std.f32.MIN, std.f32.MAX)?
+    }
+    if e.water_drag_ns is .Some(values) {
+        require_quad(check)?
+        check_values(mut check, "water_drag_ns", values, q.water_drag.array(), std.f32.MIN, std.f32.MAX)?
+    }
+    if e.body_rates_dps is .Some(values) {
+        require_quad(check)?
+        check_values(mut check, "body_rates_dps", values, q.omega.scale(flight.DEG).array(), std.f32.MIN, std.f32.MAX)?
+    }
+    measurement(mut check, "airspeed_mps", e.airspeed_mps, q.airspeed())?
+    measurement(mut check, "voltage_v", e.voltage_v, q.volts())?
+    measurement(mut check, "current_a", e.current_a, q.motors.pack.amps)?
+    measurement(mut check, "peak_impact_mps", e.peak_impact_mps, peak)?
+    measurement(mut check, "water_impact_mps", e.water_impact_mps, q.water_impact)?
+    if e.rpm is .Some(values) {
+        require_quad(check)?
+        check_values(mut check, "rpm", values, q.rpm(), 0.0, std.f32.MAX)?
+    }
+    if e.motor_load is .Some(values) {
+        require_quad(check)?
+        check_values(mut check, "motor_load", values, flight.lanes(q.motors.pack.load), 0.0, 1.0)?
+    }
+    if e.rotor_loss is .Some(values) {
+        require_quad(check)?
+        check_values(mut check, "rotor_loss", values, flight.lanes(q.motors.rotor_loss), 0.0, 1.0)?
+    }
+    if e.airflow is .Some(values) {
+        require_quad(check)?
+        check_values(mut check, "airflow", values, q.motors.airflow, 0.0, 1.0)?
+    }
+    if e.height_agl_m.is_some() {
+        measurement(mut check, "height_agl_m", e.height_agl_m, c.height(body.position))?
+    }
+    if e.clearance is .Some(ray) {
+        require_quad(check)?
+        let to = body.position.add(triple(ray.offset_m)?)
+        if !to.finite() || !ray.radius_m.is_finite() || ray.radius_m < 0.0
+            || !(ray.free_fraction >= 0.0 && ray.free_fraction <= 1.0) {
+            fail Invalid { message: "invalid clearance offset, radius or free fraction" }
+        }
+        let fraction = c.clearance(body.position, to, ray.radius_m)
+        check_values(mut check, "clearance", [ray.free_fraction], [fraction], 0.0, 1.0)?
+    }
+    if e.crashed is .Some(crashed) {
+        require_quad(check)?
+        check.seen = true
+        if crashed != q.crashed {
+            fail Invalid { message: "tick ${q.ticks}: expected crashed=$crashed, got ${q.crashed}" }
+        }
+    }
+    if e.r#view is .Some(camera) {
+        check.seen = true
+        let .Some(bounds) = frame.Bounds.around(body.position.array(), camera.radius_m)
+            else { fail Invalid { message: "invalid view radius" } }
+        let ids = Vec.filled<u32>(objects.len(), 0)
+        let count = frame.visible(bounds, objects, mut ids) catch {
+            frame.CapacityExceeded {} => fail Invalid { message: "view overflow" }
+        }
+        ids.truncate(count)
+        if ids != camera.visible_ids {
+            fail Invalid { message: "tick ${q.ticks}: expected visible ${camera.visible_ids}, got $ids" }
+        }
+    }
+    if !check.seen { fail Invalid { message: "empty expectation" } }
+}
+
+test "tolerance cannot allow negative RPM or missing channels" {
+    let q = flight.Quad.from_body(.Freestyle, flight.Body {})
+    let scene = flight.Course {}
+    let objects: Vec<frame.Instance> = []
+    let e = std.json.decode<Expected>(r#"{"rpm":[-1,0,0,0],"tolerance":10000}"#)?
+    let result = try verify(e, q, true, 0.0, objects, scene)
+    assert result.is_err()
+    let missing = std.json.decode<Expected>(r#"{"crashed":false}"#)?
+    let second = try verify(missing, q, false, 0.0, objects, scene)
+    assert second.is_err()
+}

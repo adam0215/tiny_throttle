@@ -1,0 +1,109 @@
+namespace tiny_throttle
+
+// Measure the display image. A bright ember or window must remain warm
+// without hiding a washed-out night behind an average of the RGB channels.
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn mean_green(image: [u8]) -> u8 {
+    assert image.len() > 0 && image.len() % 4 == 0
+    let total = 0u64
+    for i in 0..(image.len() / 4) { total += image[i * 4 + 1].to_u64() }
+    (total / (image.len() / 4)).to_u8()
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn warm_window(image: [u8]) -> bool {
+    for i in 0..(image.len() / 4) {
+        let start = 4 * i
+        let red = image[start]
+        let green = image[start + 1]
+        if red > 190 && red > green && green > image[start + 2] { return true }
+    }
+    false
+}
+
+priv fn moon_camera(day: world.Day, height: u64) -> (render.View, u64) fails { workers.Invalid } {
+    let light = day.light(.Some(0.0)).direction
+    let eye = flight.v(-61.0, -66.0, 2.1)
+    let view = observer(eye, eye.add(flight.v(light.x, light.y, 0.24)), 0.93, 4.0)
+    let .Some(image) = view.lens.project(eye.add(light))
+        else { fail workers.Invalid { message: "Moon behind the camera" } }
+    let y = (1.0 - image.y) * 0.5 * height.to_f32()
+    for row in 0..height {
+        if (row.to_f32() - y).abs() <= 0.5 { return (view, row) }
+    }
+    fail workers.Invalid { message: "Moon outside the frame" }
+}
+
+priv fn check_moon(mut take: Take, images: bool) needs { metal.Metal, std.sys.Fs } fails { metal.Error, workers.Invalid } {
+    let (w, h) = (take.canvas.width, take.canvas.height)
+    let (view, row) = moon_camera(take.scene.options.day, h)?
+    let sky = check_frame(mut take, view, render.FULL)?
+    if images { workers.capture("target/skaret-moon.png", sky, w, h)? }
+    verify_view(sky[4 * (w * row + w / 2)] > 170, "Missing lunar disc over the water")?
+}
+
+// The session previews a clock change without replacing the survey.
+// Its temporary maps contain one shadow projection and only sky radiance.
+priv fn preview_hour(mut take: Take, view: render.View, hour: f32) -> Vec<u8>
+    needs { std.tasks.Tasks, metal.Metal } fails { metal.Error } {
+    let pool = metal.Metal.push()
+    defer metal.Metal.pop(pool)
+    let cmd = metal.Metal.command(take.renderer.ctx.queue)
+    let _ = take.scene.show(take.renderer, mut cmd, take.canvas, take.target, view, hour)?
+    complete(cmd)?
+    pixels(take.target, take.canvas.width, take.canvas.height)
+}
+
+priv fn mapped(words: [u32]) -> bool {
+    for word in words { if word != 0 { return true } }
+    false
+}
+
+priv fn check_daylight(mut take: Take, mut resources: metal.Resources, images: bool)
+    needs { std.tasks.Tasks, metal.Metal, std.sys.Fs, std.sys.Stdio } fails { metal.Error, workers.Invalid } {
+    let shot = stability_shot(.Skaret, .Some("street"))?
+    let view = observer(shot.eye, shot.target, shot.fov, 4.0)
+    let day = check_frame(mut take, view, render.FULL)?
+    let afternoon = mean_green(day)
+    verify_view(take.scene.map.clock_maps.is_none(), "Allocated preview maps before editing the clock")?
+    for (hour, label) in [(18.0f32, "18"), (0.0, "0"), (world.AFTERNOON, "15.5")] {
+        let previous = take.scene.options.time
+        verify_view(take.scene.update_clock(hour, true, 0), "Missed clock edit")?
+        take.scene.prepare_clock(mut resources, take.renderer.ctx)?
+        let preview = preview_hour(mut take, view, hour)?
+        verify_view(take.scene.options.time == previous, "Preview overwrote the current hour")?
+        verify_view(!mapped(take.scene.lists.cells) && !mapped(take.scene.lists.regions),
+                    "Clock preview retained detail shadows or local reflection masks")?
+        verify_view(take.scene.update_clock(hour, true, 160000000), "Missed same-hour clock commit")?
+        if hour == world.AFTERNOON {
+            // A different wave and wind phase at capture time must not
+            // imprint a moving boat into the next static shadow atlas.
+            let other = render.View { seconds: 17.625, wind: [3.0, 0.6], ..view }
+            render_check(mut take, other, render.GEOMETRY | render.OMIT_DRIFT | render.OMIT_WAKE)?
+        }
+        let image = check_frame(mut take, view, render.FULL)?
+        verify_view(mapped(take.scene.lists.cells) && mapped(take.scene.lists.regions),
+                    "Full shadow and reflection maps missing after clock commit")?
+        let green = mean_green(image)
+        std.sys.Stdio.eprintln("Skäret · $label h · mean green $green")
+        verify_view(take.scene.options.time == .Some(hour), "Clock did not retain the selected hour")?
+        verify_view(channel_gap(mean_green(preview), green) < 14, "Daylight changed after committing $label h")?
+        if hour == 0.0 {
+            verify_view(green > 5 && green.to_u32() < afternoon.to_u32() * 3 / 4, "Midnight exposure outside the expected range")?
+            verify_view(warm_window(image), "No warm electric lights after dusk")?
+            check_moon(mut take, images)?
+        }
+        if hour == world.AFTERNOON { verify_view(day == image, "Repeated hour changed the image")? }
+        if images { workers.capture("target/skaret-$label.png", image, take.canvas.width, take.canvas.height)? }
+    }
+}
+
+test "daylight readings ignore alpha and distinguish warm windows from a neutral sky" {
+    let rgba = [190u8, 177, 80, 255, 201, 202, 25, 0, 222, 222, 211, 255]
+    assert mean_green(rgba) == 200
+    assert !warm_window(rgba)
+    rgba[4] = 203
+    assert warm_window(rgba)
+    let (_, row) = moon_camera(world.Place.Skaret.lighting(), TRACK_HEIGHT)?
+    assert row > 0 && row < TRACK_HEIGHT / 2
+}

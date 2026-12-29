@@ -1,0 +1,104 @@
+namespace world
+
+/// Sort downhill in one pass over integer keys. Flipping the sign bit
+/// on nonnegative floats and complementing negative ones preserves all
+/// finite elevations in ascending order, including negative sea beds.
+priv fn rainfall_order(heights: [f32]) -> Vec<u64> {
+    let order: Vec<u64> = Vec.with_capacity(heights.len())
+    for i in 0..heights.len() {
+        let bits = heights[i].to_bits()
+        let ascending = if (bits & 0x80000000) != 0 { ~bits } else { bits ^ 0x80000000 }
+        order.push(((~ascending).to_u64() << 32) | i)
+    }
+    order.sort_u64()
+    move order
+}
+
+/// Each square metre receives one unit of rain. Split the outflow over
+/// the lower neighbours using squared slope, halved on a diagonal.
+priv fn accumulate(heights: [f32], width: u64, pitch: f32) -> Vec<u8> {
+    assert width > 0 && heights.len() == width * width && heights.len() <= 0xffffffff
+    let sediment: Vec<u8> = Vec.filled(heights.len(), 0)
+    let runoff: Vec<f32> = Vec.filled(heights.len(), 0.0)
+    for cell in rainfall_order(heights) {
+        let index = cell & 0xffffffff
+        let z = heights[index]
+        let x = index % width
+        let y = index / width
+        let branches: [(u64, f32); 8] = [(0, 0.0); 8]
+        let count: u64 = 0
+        let total: f32 = 0.0
+        let steepest: f32 = 0.0
+        for row in y.saturating_sub(1)..std.num.min(y + 2, width) {
+            for col in x.saturating_sub(1)..std.num.min(x + 2, width) {
+                let i = row * width + col
+                let drop = z - heights[i]
+                if drop <= 0.0 { continue }
+                let weight: f32 = if col != x && row != y { 0.5 } else { 1.0 }
+                let slope = drop * drop * weight
+                steepest = steepest.max(slope)
+                total += slope
+                branches[count] = (i, slope)
+                count += 1
+            }
+        }
+        let incoming = runoff[index]
+        let load = incoming / (incoming + 32.0)
+        let settling = pitch / (pitch + 3.0 * steepest.sqrt())
+        sediment[index] = soil_byte(load * (0.32 + 0.68 * settling))
+        if total > std.f32.EPSILON {
+            let flow = (incoming + pitch * pitch) / total
+            for b in 0..count {
+                let (i, weight) = branches[b]
+                runoff[i] += weight * flow
+            }
+        }
+    }
+    move sediment
+}
+
+/// A change on a ridge can alter a basin hundreds of metres away. Hash
+/// the entire survey and pitch, keeping drainage independent of light,
+/// water and scenery. The cache is optional even on read-only volumes.
+priv fn drainage(place: Place, heights: [f32], cache: workers.Cache, mut failures: u64)
+    -> Vec<u8> needs { std.sys.Fs } {
+    let pitch = place.pitch()
+    if cache.root == "" { return accumulate(heights, GRID, pitch) }
+    let slot = 51000 + place.id()
+    let h = std.hash.Xxh64.new(1)
+    h.update("drainage")
+    let row = std.bytes.Bytes.with_capacity((GRID + 1) * 4)
+    row.push_u32_le(pitch.to_bits())
+    for i in 0..GRID {
+        for j in 0..GRID { row.push_u32_le(heights[i * GRID + j].to_bits()) }
+        h.update(row)
+        row.clear()
+    }
+    let key = h.finish()
+    if cache.read(slot, key, heights.len()) is .Some(bytes) { return move bytes }
+    let data = accumulate(heights, GRID, pitch)
+    cache.write(slot, key, data) catch { workers.Invalid { .. } => failures += 1 }
+    move data
+}
+
+test "rain collects in a hollow but never crosses a divide" {
+    let h: [f32; 25] = [0.0; 25]
+    for i in 0..5 {
+        h[i * 5] = 2.0
+        h[i * 5 + 2] = 4.0
+        h[i * 5 + 3] = 1.0
+        h[i * 5 + 4] = 2.0
+    }
+    let a = accumulate(h, 5, 1.0)
+    for i in 0..5 { h[i * 5] = 0.0 }
+    let b = accumulate(h, 5, 1.0)
+    assert a[11] > b[11] && a[13] == b[13] && a[12] == 0
+    for silt in accumulate([2.0; 25], 5, 1.0) { assert silt == 0 }
+}
+
+test "eight one-metre cells feed the same basin at sea level" {
+    let h: [f32; 9] = [1.0, 1.0, 1.0, 1.0, -0.5, 1.0, 1.0, 1.0, 1.0]
+    let map = accumulate(h, 3, 1.0)
+    assert map[4] == 51
+    for i in 0..9 { assert i == 4 || map[i] == 0 }
+}

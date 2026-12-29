@@ -1,0 +1,35 @@
+namespace world
+
+priv fn lighthouse(mut s: Scene) needs { std.sys.Fs } fails { workers.Invalid } {
+    let z = contour(121.0, -108.0).0 + 0.478
+    let base = coastal(flight.v(121.0, -108.0, z), -0.617)
+    base.pile(mut s, flight.Z.scale(-2.67), flight.V {}, 9.245, GRANITE)
+    base.model(mut s, FYR_ID, flight.v(-0.52175, 0.0, -0.007))?
+
+    // A cut stone apron turns towards the keeper's steps.
+    for i in 0..5 {
+        let n = i.to_f32()
+        let p = flight.v(-4.524 - n * 0.31, 0.0, -0.509 - n * 0.142)
+        base.solid(mut s, p, flight.v(0.344, 2.218, 1.016), GRANITE)
+    }
+    let house = coastal(flight.v(108.0, -107.0, 13.427), 1.378)
+    cottage(mut s, house, flight.v(9.554, 6.719, 3.578), FALUN, 3)?
+}
+
+priv fn beacon(mut s: Scene) needs { std.sys.Fs } fails { workers.Invalid } {
+    let frame = coastal(flight.v(-119.0, 4.0, contour(-119.0, 4.0).0 + 0.38), 0.548)
+    frame.model(mut s, KUMMEL_ID, flight.v(0.000877, 0.0, -0.73))?
+    let anchors: [(f32, f32, f32); 2] = [(1.598, -0.27, 0.68), (4.256, -0.363, 0.291)]
+
+    // Sink each footing and stay anchor into the rock at its own elevation.
+    for i in 0..4 {
+        let leg = frame.shifted(flight.V {}, std.f32.HALF_PI * i.to_f32())
+        for (x, z, r) in anchors {
+            let at = leg.at(flight.v(x, 0.0, 0.0))
+            let floor = (contour(at.x, at.y).0 - at.z - 0.523).min(z - 0.212)
+            leg.pile(mut s, flight.v(x, 0.0, floor), flight.v(x, 0.0, z), r, GRANITE)
+        }
+        let toe = flight.v(4.256, 0.0, -0.365)
+        leg.rod(mut s, toe, toe.add(flight.v(-0.213, 0.0, 0.233)), 0.065, IRON)
+    }
+}

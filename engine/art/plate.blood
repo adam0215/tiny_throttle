@@ -1,0 +1,78 @@
+namespace art
+
+priv fn inward(a: [f64; 2], b: [f64; 2]) -> [f64; 2] {
+    let x = a[1] - b[1]
+    let y = b[0] - a[0]
+    let factor = 1.0 / (x*x + y*y).sqrt()
+    [x*factor, y*factor]
+}
+
+priv fn inset(outline: [[f64; 2]], i: u64, bevel: f64) -> [f64; 2] {
+    let p = outline[i]
+    let a = inward(outline[previous(i, outline.len())], p)
+    let b = inward(p, outline[(i + 1) % outline.len()])
+    let r = bevel / (1.0 + a[0]*b[0] + a[1]*b[1])
+    [p[0] + (a[0]+b[0])*r, p[1] + (a[1]+b[1])*r]
+}
+
+priv fn skin(mut k: Kit, mat: str, rings: [[f64; 3]], width: u64, level: u64) {
+    for j in 0..width {
+        let a = level * width + previous(j, width)
+        let b = level * width + j
+        k.face(mat, [rings[a], rings[b], rings[b + width], rings[a + width]])
+    }
+}
+
+/// Extrude a convex, counterclockwise outline. At each mitre the two inward
+/// normals share one offset so the worn lip stays the same width.
+pub fn Kit.plate(mut k: Kit, mat: str, p: [f64; 3], outline: [[f64; 2]], thickness: f64,
+                 axes: [[f64; 3]; 3] = AXES, bevel: f64 = 0.0, edge: str = "", lip: str = "") {
+    let h = thickness / 2.0
+    assert outline.len() >= 3 && bevel >= 0.0 && bevel < h
+    let levels: u64 = if bevel == 0.0 { 2 } else { 4 }
+    let rings = Vec.with_capacity<[f64; 3]>(levels * outline.len())
+    for i in 0..levels {
+        let roof = i == 0 || i + 1 == levels
+        let z = if i == 0 { -h } else if roof { h } else if i == 1 { bevel - h } else { h - bevel }
+        for j in 0..outline.len() {
+            let at = if roof && bevel != 0.0 { inset(outline, j, bevel) } else { outline[j] }
+            rings.push(add(p, oriented(axes, [at[0], at[1], z])))
+        }
+    }
+
+    let side = if edge == "" { mat } else { edge }
+    for i in 0..(levels - 1) {
+        let finish = if levels == 4 && i != 1 && lip != "" { lip } else { side }
+        skin(mut k, finish, rings, outline.len(), i)
+    }
+    cap(mut k, mat, rings, outline.len())
+}
+
+/// Rounded rectangular sections ordered by height, each carrying a half
+/// width, half depth and lateral offset. Useful for castings and upholstery.
+pub fn Kit.loft(mut k: Kit, mat: str, p: [f64; 3], sections: [[f64; 4]], radius: f64,
+                axes: [[f64; 3]; 3] = AXES, caps: bool = true) needs { Angles } {
+    assert sections.len() >= 2
+    let signs: [[f64; 2]; 4] = [[1.0,1.0], [-1.0,1.0], [-1.0,-1.0], [1.0,-1.0]]
+    let rings = Vec.with_capacity<[f64; 3]>(sections.len() * 20)
+    for row in sections {
+        for i in 0..4 {
+            for j in 0..5 {
+                let angle = PI * (i.to_f64() + j.to_f64() / 4.0) / 2.0
+                let x = (row[1] - radius) * signs[i][0] + radius * Angles.cos(angle)
+                let y = row[3] + (row[2] - radius) * signs[i][1] + radius * Angles.sin(angle)
+                rings.push(add(p, oriented(axes, [x, y, row[0]])))
+            }
+        }
+    }
+    for i in 0..(sections.len() - 1) { skin(mut k, mat, rings, 20, i) }
+    if caps { cap(mut k, mat, rings, 20) }
+}
+
+test "bevel wear runs around both ends and leaves the plate caps intact" {
+    let k = Kit {}
+    k.plate("Top", ZERO, [[0.0,0.0],[2.0,0.0],[2.0,1.0],[0.0,1.0]], 0.2, AXES, 0.04, "Edge", "Wear")
+    assert k.sections.get_view("Top") is .Some(top) && top.indices.len() == 12
+    assert k.sections.get_view("Edge") is .Some(edge) && edge.indices.len() == 24
+    assert k.sections.get_view("Wear") is .Some(wear) && wear.indices.len() == 48
+}

@@ -1,0 +1,129 @@
+namespace art
+
+@derive(Copy, Eq, Hash)
+priv struct Key {
+    point: [u64; 3]
+    normal: [u64; 3]
+}
+
+priv fn bits(v: [f64; 3]) -> [u64; 3] {
+    [(v[0] + 0.0).to_bits(), (v[1] + 0.0).to_bits(), (v[2] + 0.0).to_bits()]
+}
+
+@derive(Copy)
+priv struct Corner {
+    point: [f64; 3]
+    normal: [f64; 3]
+}
+
+priv struct Section {
+    shared: Map<Key, u32> = Map.new()
+    vertices: Vec<Corner> = []
+    indices: Vec<u32> = []
+}
+
+priv fn Section.corner(mut s: Section, p: [f64; 3], n: [f64; 3]) -> u32 {
+    let key = Key { point: bits(p), normal: bits(n) }
+    if s.shared.lookup(key) is .Some(i) { return i }
+    let id = s.vertices.len().to_u32()
+    s.shared.insert(key, id)
+    s.vertices.push(Corner { point: gltf(p), normal: gltf(n) })
+    id
+}
+
+priv fn Section.face(mut s: Section, points: [[f64; 3]], normals: [[f64; 3]]) {
+    assert points.len() >= 3 && (normals.is_empty() || normals.len() == points.len())
+    let normal = cross(sub(points[1], points[0]), sub(points[2], points[0]))
+    if length(normal) < 1.0e-10 { return }
+    let flat = unit(normal)
+    let first: u32 = 0
+    let previous: u32 = 0
+    for i in 0..points.len() {
+        let id = s.corner(points[i], if normals.is_empty() { flat } else { normals[i] })
+        if i == 0 { first = id }
+        if i >= 2 { s.indices.push(first); s.indices.push(previous); s.indices.push(id) }
+        previous = id
+    }
+}
+
+priv struct Swatch { name: str, rgb: [u8; 3] }
+
+priv struct Collider {
+    point: [f64; 3]
+    size: [f64; 3]
+    axis: [f64; 3]
+    round: bool
+}
+
+/// Every recipe builds into a fresh kit. Group by finish in the GLB and keep
+/// the named contact shapes separate from the detailed visible mesh.
+pub struct Kit {
+    swatches: Vec<Swatch> = []
+    sections: Map<str, Section> = Map.new()
+    colliders: Vec<Collider> = []
+}
+
+pub fn Kit.paint(mut k: Kit, name: str, rgb: [u8; 3]) {
+    for row in mut k.swatches {
+        if row.name == name { row.rgb = rgb; return }
+    }
+    k.swatches.push(Swatch { name: name.clone(), rgb })
+}
+
+/// Ceramic pieces and kitchen flowers group their finishes in drawing order.
+/// Restore that order after applying a palette shared between several pieces.
+pub fn Kit.order_by_use(mut k: Kit) {
+    let ordered: Vec<Swatch> = []
+    for name in k.sections.keys_view() {
+        for paint in k.swatches {
+            if paint.name == name {
+                ordered.push(Swatch { name: name.clone(), rgb: paint.rgb })
+                break
+            }
+        }
+    }
+    k.swatches = move ordered
+}
+
+pub fn Kit.proxy(mut k: Kit, point: [f64; 3], size: [f64; 3], axis: [f64; 3] = Z, round: bool = false) {
+    k.colliders.push(Collider { point, size, axis, round })
+}
+
+pub fn Kit.face(mut k: Kit, mat: str, points: [[f64; 3]], normals: [[f64; 3]] = []) {
+    let i = k.sections.ensure_str(mat, Section {})
+    k.sections.with_value_mut(i) { mut part => part.face(points, normals) }
+}
+
+pub fn Kit.box(mut k: Kit, mat: str, point: [f64; 3], size: [f64; 3], axes: [[f64; 3]; 3] = AXES) {
+    for i in 0..3 {
+        let side = mul(axes[i], size[i] / 2.0)
+        let u = mul(axes[(i+1) % 3], size[(i+1) % 3] / 2.0)
+        let v = mul(axes[(i+2) % 3], size[(i+2) % 3] / 2.0)
+        for sign in SIDES {
+            let p = add(point, mul(side, sign))
+            let a = mul(u, -1.0)
+            let b = mul(v, -sign)
+            let c = mul(v, sign)
+            k.face(mat, [add(p,a,b), add(p,u,b), add(p,u,c), add(p,a,c)])
+        }
+    }
+}
+
+pub fn Kit.beam(mut k: Kit, mat: str, a: [f64; 3], b: [f64; 3], width: f64, thickness: f64 = 0.0) {
+    let delta = sub(b, a)
+    let height = if thickness == 0.0 { width } else { thickness }
+    k.box(mat, mul(add(a,b), 0.5), [width, height, length(delta)], frame(delta))
+}
+
+test "boxes share each quad's corners but preserve the normal discontinuity" {
+    let kit = Kit {}
+    kit.box("Timber@17", ZERO, [1.0; 3])
+    let .Some(s) = kit.sections.lookup("Timber@17") else { fail workers.Invalid { message: "Missing timber" } }
+    assert s.vertices.len() == 24 && s.indices.len() == 36
+}
+pub fn Kit.wound(mut k: Kit, mat: str, points: [[f64; 3]], reverse: bool) {
+    if !reverse { k.face(mat, points); return }
+    let path = Vec.with_capacity<[f64; 3]>(points.len())
+    for i in 0..points.len() { path.push(points[points.len() - 1 - i]) }
+    k.face(mat, path)
+}

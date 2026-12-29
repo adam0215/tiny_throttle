@@ -1,0 +1,132 @@
+namespace art.fanlight
+
+// A rolled steel shop light with a projecting vent and one repaired bay.
+
+priv const ENAMEL: str = "Iron oxide@19"
+priv const STEEL: str = "Steel@10"
+priv const BACK: str = "Weld@19"
+priv const CHIP: str = "Rust trail@4"
+priv const PALE: str = "Worn margins@10"
+priv const GLASS: str = "Shop glass@29"
+priv const GREEN: str = "Frosted glass@15"
+priv const RUBBER: str = "Seal@7"
+priv const IVORY: str = "Transfer@4"
+
+priv fn sash(mut kit: art.Kit, p: [f64; 3], width: f64, height: f64, pitch: f64, mat: str) needs { art.Angles } {
+    // The pivot axis follows X and stays aligned with the upper catch.
+    let u = art.X
+    let v: [f64; 3] = [0.0, art.Angles.cos(pitch), art.Angles.sin(pitch)]
+    let w: [f64; 3] = [0.0, -art.Angles.sin(pitch), art.Angles.cos(pitch)]
+    let axes: [[f64; 3]; 3] = [u, v, w]
+    let center = art.add(p, art.mul(w, -height*0.5))
+    if mat == GLASS {
+        // A single physical pane. Inside and outside reflections run in
+        // separate passes, so an enclosing box would double the absorption.
+        kit.face(mat, [art.add(center, art.mul(u, pair[0]*width), art.mul(w, pair[1]*height)) for pair in [
+            [-0.5f64, -0.5], [0.5, -0.5], [0.5, 0.5], [-0.5, 0.5]]
+        ])
+    } else {
+        kit.box(mat, center, [width, 0.043, height], axes)
+    }
+    for sign in art.SIDES {
+        let m = art.add(center, art.mul(w, sign*(height*0.5 - 0.035)))
+        kit.box(STEEL, m, [width, 0.127, 0.067], axes)
+        let n = art.add(center, art.mul(u, sign*(width*0.5 - 0.026)))
+        kit.box(ENAMEL, n, [0.055, 0.141, height], axes)
+        if pitch != 0.0 {
+            // A flat keeper link reaches from the fixed stile to the moving frame.
+            let k = art.add(n, art.mul(w, -0.297))
+            let target = art.add(k, [-sign*0.041, -k[1], 0.21])
+            kit.rod(PALE, k, target, 0.018, 6)
+            kit.cylinder(BACK, k, art.X, 0.034, 0.088, 7)
+            kit.cylinder(PALE, art.add(n, art.mul(w, 0.5*height)), art.X, 0.041, 0.217, 9)
+        }
+    }
+
+    // Even in a partly open vent the maximum clear gap is below
+    // frame size. Give the moving leaf a matching inclined contact.
+    if pitch != 0.0 {
+        kit.proxy(center, [width, 0.105, height], w)
+        let rim = art.add(p, art.mul(w, -height))
+        kit.tube(PALE, [art.sample(art.add(rim, off), 0.022) for off in [
+            [-0.139f64, 0.0, 0.0], [-0.132, 0.119, 0.0], [0.106, 0.119, 0.0], [0.112, 0.0, 0.0]]
+        ], 6)
+    } else {
+        kit.proxy(center, [width, 0.07, height])
+    }
+}
+
+priv fn frame(mut kit: art.Kit, mut grain: art.Grain) needs { art.Angles } {
+    for x in [-5.713f64, -2.849, 0.0, 2.849, 5.713] {
+        kit.box(STEEL, [x, 0.0, 0.0], [0.054, 0.313, 4.667])
+        for sign in art.SIDES {
+            kit.box(ENAMEL, [x, sign*0.154, 0.0], [0.147, 0.045, 4.674])
+            for z in [-2.116f64, 1.144, 2.128] {
+                kit.cylinder(PALE, [x, sign*0.197, z], art.Y, 0.034, 0.067, 6)
+            }
+        }
+    }
+    for z in [-2.276f64, -0.608, 1.103, 2.269] {
+        kit.box(ENAMEL, [0.0, 0.0, z], [11.604, 0.287, 0.141])
+        for sign in art.SIDES {
+            kit.box(STEEL, [0.0, sign*0.147, z + 0.038], [11.604, 0.089, 0.056])
+        }
+    }
+    for j in 0..8 {
+        let x = (j.to_f64() - 3.5)*1.425
+        let band: [[f64; 2]; 3] = [[-0.663, 1.556], [1.044, 1.571], [2.211, 1.041]]
+        for n in 0..3 {
+            let open = n == 2 && (j == 1 || j == 2 || j == 6)
+            let green = (n == 1 && (j == 2 || j == 4 || j == 5)) || (n == 2 && j == 3)
+            let pitch: f64 = if open { -0.169 } else { 0.0 }
+            sash(mut kit, [x, 0.0, band[n][0]], 1.423, band[n][1], pitch, if green { GREEN } else { GLASS })
+        }
+    }
+
+    // Galvanised sill and the drip return along the head.
+    for sign in art.SIDES {
+        let p: [f64; 3] = [0.0, sign*0.138, 2.329]
+        kit.box(PALE, p, [11.627, 0.169, 0.034])
+        kit.box(STEEL, [0.0, sign*0.231, 2.293], [11.631, 0.042, 0.087])
+        let wear = art.decal([0.0, sign*0.254, 2.283], art.mul(art.X, -sign), art.Z)
+        for _ in 0..13 {
+            wear.wear(mut kit, CHIP, grain.uniform(-5.601, 5.627), 0.0, 0.211, 0.062, mut grain, 0.0, 5)
+        }
+    }
+    kit.box(BACK, [0.0, -0.139, -2.324], [11.67, 0.532, 0.077])
+    kit.box(RUBBER, [0.0, -0.401, -2.371], [11.657, 0.045, 0.089])
+}
+
+priv fn service(mut kit: art.Kit, mut grain: art.Grain) needs { art.Angles } {
+    // A missing lower pane was plugged with a galvanised, screwed patch.
+    let p: [f64; 3] = [3.564, -0.108, -1.43]
+    let blank: [[f64; 2]; 7] = [
+        [-0.642, -0.725], [0.612, -0.725], [0.647, -0.656], [0.647, 0.712], [0.563, 0.739],
+        [-0.593, 0.739], [-0.642, 0.681]
+    ]
+    kit.plate(BACK, p, blank, 0.076, [art.X, art.Z, art.mul(art.Y, -1.0)], 0.019, PALE)
+    let decal = art.decal(art.add(p, [0.0, -0.052, 0.0]), art.X, art.Z)
+    for x in [-0.551f64, 0.551] {
+        for z in [-0.624f64, 0.0, 0.624] {
+            kit.cylinder(PALE, art.add(p, [x, -0.066, z]), art.Y, 0.039, 0.068, 6)
+            decal.wear(mut kit, CHIP, x, z - 0.098, 0.041, 0.219, mut grain, 0.0, 5)
+        }
+    }
+    decal.stripe(mut kit, IVORY, 0.0, 0.541, 0.499, 0.037)
+}
+
+pub fn build(mut kit: art.Kit) needs { art.Angles } {
+    kit.paint(ENAMEL, [58, 92, 87])
+    kit.paint(STEEL, [76, 89, 82])
+    kit.paint(BACK, [123, 72, 48])
+    kit.paint(CHIP, [124, 71, 38])
+    kit.paint(PALE, [181, 165, 128])
+    kit.paint(GLASS, [31, 78, 88])
+    kit.paint(GREEN, [83, 106, 108])
+    kit.paint(RUBBER, [47, 42, 38])
+    kit.paint(IVORY, [241, 219, 169])
+
+    let grain = art.Grain.seed(1977)
+    frame(mut kit, mut grain)
+    service(mut kit, mut grain)
+}

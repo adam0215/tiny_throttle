@@ -1,0 +1,50 @@
+namespace lighting
+
+// BLOOD_NO_VERDICT_CACHE=1 blood test --release --tag profile --show-output engine/lighting/field_cost_tests.blood
+// This measures full fixed-sun fields, including physical lights. The
+// regular atlas tests only pack the descriptors and check capacity.
+@tag("profile")
+@timeout(ms: 180000)
+test "rehearse_all_field_sizes" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let uncached = workers.Cache { root: "" }
+        for place in world.PLACES {
+            if place == .Blueprint { continue }
+            let scene = place.scene()?
+            let site = scene.site_cached(uncached)?
+            let start = std.sys.Clock.now()
+            let data = generate(scene, site, place.lighting(), .Final, false, uncached)?
+            let elapsed = std.sys.Clock.now() - start
+            let ms = std.text.fmt_f64_fixed_ties_even(elapsed.to_f64() / 1000000.0, 2)
+            let r = data.report
+            let mib = std.text.fmt_f64_fixed_ties_even(r.bytes.to_f64() / 1048576.0, 2)
+            let w = data.brick_dims[0]
+            let h = data.brick_dims[1]
+            let d = data.brick_dims[2]
+            let count = "${r.probes} probes (${r.refined} refined)"
+            let size = "bricks $w×$h×$d · atlas ${data.chart_size}×${data.chart_height}"
+            std.sys.Stdio.eprintln("${place.name()} · Final · $ms ms · ${r.hits}/${r.stages} cached · $count · $mib MiB · $size")
+
+            let volume = Volume.at(place)
+            let faces = 6 * scene.surfaces.len()
+            let prefix = volume.count() + faces
+            assert r.hits == 0 && r.write_failures == 0 && r.quality == .Final
+            assert data.chart_size <= 2048 && data.chart_height <= 2048
+            assert data.charts.len() == 4 * data.chart_size * data.chart_height
+            assert data.charts.len() >= 4 * prefix
+            for edge in data.brick_dims { assert edge <= 2048 }
+            assert data.bricks.len() == 4 * w * h * d
+            assert data.bricks.len() < 100 * 1024 * 1024
+
+            for at in starts(place) {
+                let found = false
+                visit(volume, offset(at, -0.18), offset(at, 0.18)) { cell =>
+                    let descriptor = std.bytes.load_u32_le(data.charts, 4 * cell)
+                    assert data.addresses[2 + faces + cell] == descriptor
+                    if descriptor >> 28 == 8 { found = true }
+                }
+                assert found
+            }
+        }
+    }
+}

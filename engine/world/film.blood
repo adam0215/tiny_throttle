@@ -1,0 +1,82 @@
+namespace world
+
+priv const DRY_MARK: f32 = -0.25
+priv const FOAM_PERIOD: u32 = 36
+
+/// Absolute high-water marks and two alternating foam coordinate maps.
+/// Each map resets only while its contribution to the shader is zero.
+@derive(Copy, Eq)
+priv struct Film {
+    marks: [f32; 1024] = [DRY_MARK; 1024]
+    foam: [TracerMap; 2] = [TracerMap {}; 2]
+}
+
+priv fn scroll_film(mut film: Film, movement: flight.V) -> flight.V {
+    let x = (movement.x / MATERIAL_PITCH).round().to_i64()
+    let y = (movement.y / MATERIAL_PITCH).round().to_i64()
+    for map in mut film.foam { shift_material(mut map.values, x, y, flight.V {}) }
+    shift_material(mut film.marks, x, y, DRY_MARK)
+    flat(x.to_f32(), y.to_f32()).scale(MATERIAL_PITCH)
+}
+
+priv fn advect_foam(mut film: Film, pool: FlowGrid, tick: u32) {
+    for k in 0..2 {
+        if tick % FOAM_PERIOD == k.to_u32() * (FOAM_PERIOD / 2) {
+            film.foam[k] = TracerMap {}
+            continue
+        }
+        let old = film.foam[k]
+        tracer_patches(pool) { p =>
+            film.foam[k].values[p.slot] = tracer_sample(p, old).add(p.step)
+        }
+    }
+}
+
+/// A crest leaves a mark only at a solid face. Include the run-up head
+/// of the approaching water, since the face itself has zero flux.
+priv fn wet_film(mut film: Film, pool: FlowGrid, sea: flight.Water, seconds: f32) {
+    for height in mut film.marks { height = (height - 0.024 * FLUID_DT).max(DRY_MARK) }
+    for i in FLUID_SIZE..(FLUID_CELLS - FLUID_SIZE) {
+        let c = pool.cells[i]
+        if c.head <= 0.002 || !pool.open[i] { continue }
+        let x = i % FLUID_SIZE
+        let y = i / FLUID_SIZE
+        if x < 2 || y < 2 || x >= FLUID_SIZE - 2 || y >= FLUID_SIZE - 2 { continue }
+        let adjacent = [i - 1, i + 1, i - FLUID_SIZE, i + FLUID_SIZE]
+        if pool.open[adjacent[0]] && pool.open[adjacent[1]] && pool.open[adjacent[2]] && pool.open[adjacent[3]] {
+            continue
+        }
+        let base = sea.sample(flow_position(pool, i), seconds).height - sea.level
+        let speed = [-c.vx, pool.cells[i - 1].vx, -c.vy, pool.cells[i - FLUID_SIZE].vy]
+        for k in 0..4 {
+            let j = adjacent[k]
+            if pool.open[j] { continue }
+            let v = speed[k].max(0.0)
+            let mark = base + c.head + v * v / (2.0 * flight.GRAVITY)
+            for cell in [i, j] {
+                let slot = material_index(cell)
+                film.marks[slot] = film.marks[slot].max(mark)
+            }
+        }
+    }
+}
+
+priv fn foam_code(value: f32) -> u16 {
+    (value * 65536.0 + 32768.0).round().clamp(0.0, 65535.0).to_u16()
+}
+
+/// Decode high * 256 + low after linear filtering. A carry between
+/// bytes then interpolates without pinning a slowly moving raft.
+priv fn film_pixels(film: Film, mut out: [u8]) {
+    assert out.len() == 12 * PUFFS
+    for i in 0..PUFFS {
+        water_pixel(mut out, i, soil_byte((film.marks[i] - DRY_MARK) * 2.0), 0, 0, 0)
+        for k in 0..2 {
+            let p = film.foam[k].values[i]
+            let x = foam_code(p.x)
+            let y = foam_code(p.y)
+            water_pixel(mut out, i + (k + 1) * PUFFS, (x >> 8).to_u8(), (y >> 8).to_u8(),
+                (x & 255).to_u8(), (y & 255).to_u8())
+        }
+    }
+}

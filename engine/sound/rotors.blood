@@ -1,0 +1,157 @@
+namespace sound
+
+priv fn splat(x: f32) -> simd<f32, 4> { std.simd.f32x4.splat(x) }
+
+/// All four oscillators already wrap at one turn. Fold each to ±π/2 and
+/// evaluate the two Chebyshev polynomials over the same squared angle.
+priv fn shaft(phase: simd<f32, 4>) -> (simd<f32, 4>, simd<f32, 4>) {
+    let half = splat(std.f32.PI) - phase
+    let x = std.simd.f32x4.abs(half) - splat(0.5 * std.f32.PI)
+    let t = x * x
+    let cosine = std.simd.f32x4.fma(splat(2.3152417e-5), t, splat(-0.0013853629))
+    cosine = std.simd.f32x4.fma(cosine, t, splat(0.041663572))
+    cosine = std.simd.f32x4.fma(cosine, t, splat(-0.49999905))
+    cosine = std.simd.f32x4.fma(cosine, t, splat(0.99999994))
+    let sinc = std.simd.f32x4.fma(splat(2.6051077e-6), t, splat(-0.00019809017))
+    sinc = std.simd.f32x4.fma(sinc, t, splat(0.00833305))
+    sinc = std.simd.f32x4.fma(sinc, t, splat(-0.16666658))
+    sinc = std.simd.f32x4.fma(sinc, t, splat(1.0))
+    let magnitude = std.simd.f32x4.abs(cosine)
+    (std.simd.f32x4.select(half < splat(0.0), splat(0.0) - magnitude, magnitude), x * sinc)
+}
+
+@derive(Copy)
+priv struct Drift {
+    priv at: f32 = 0.0, priv start: f32 = 0.0, priv end: f32 = 0.0
+}
+
+priv fn Drift.read(mut d: Drift, step: f32, mut seed: u32) -> f32 {
+    d.at += step.min(1.0)
+    if d.at >= 1.0 {
+        d.at -= 1.0
+        d.start = d.end
+        seed ^= seed << 13
+        seed ^= seed >> 17
+        seed ^= seed << 5
+        d.end = std.f32.from_bits(0x3f800000 | (seed >> 9)) * 2.0 - 3.0
+    }
+    let t = d.at * d.at * (3.0 - 2.0 * d.at)
+    d.start + t * (d.end - d.start)
+}
+
+@derive(Copy)
+priv struct Pressure {
+    priv front: Drift = Drift {}, priv side: Drift = Drift {}
+    priv low: f32 = 0.0, priv lateral: f32 = 0.0
+}
+
+priv fn Pressure.read(mut p: Pressure, delta: f32, mut seed: u32) -> Stereo {
+    let front = p.front.read(delta, mut seed)
+    let side = p.side.read(delta * 1.31, mut seed)
+    let cut = (std.f32.TAU * 0.19 * delta).min(1.0)
+    p.low += cut * (front - p.low)
+    p.lateral += cut * (side - p.lateral)
+    let mid = front - p.low
+    let width = 0.37 * (side - p.lateral)
+    pair(mid + width, mid - width)
+}
+
+pub struct Rotors {
+    priv flutter: [Drift; 4] = [Drift {}; 4]
+    priv passage: [Drift; 4] = [Drift {}; 4]
+    priv envelope: Drift = Drift {}
+    priv wake: Pressure = Pressure {}, priv slip: Pressure = Pressure {}
+}
+
+pub fn Rotors.new() -> Rotors { Rotors {} }
+
+priv fn sum(a: simd<f32, 4>) -> f32 {
+    let v = flight.lanes(a)
+    v[0] + v[1] + v[2] + v[3]
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+pub fn Rotors.sample(mut r: Rotors, m: Mix, mut phase: simd<f32, 4>, mut seed: u32, dt: f32) -> Stereo {
+    let hz = flight.rotors(m.shaft)
+    let load = flight.rotors(m.load)
+    let tau = splat(std.f32.TAU)
+    phase += tau * hz * splat(dt)
+    phase = std.simd.f32x4.select(phase >= tau, phase - tau, phase)
+    let noise: [f32; 4] = [0.0; 4]
+    let turbulence: [f32; 4] = [0.0; 4]
+    for i in 0..4 {
+        noise[i] = r.flutter[i].read(dt * (22.0 + 0.26 * m.shaft[i]), mut seed)
+        turbulence[i] = r.passage[i].read(dt * 3.0 * m.shaft[i], mut seed)
+    }
+    let flutter = flight.rotors(noise)
+    let pressure = flight.rotors(turbulence)
+    let (s, c) = shaft(phase)
+    let blade = s * (splat(3.0) - splat(4.0) * s * s)
+    let cosine = c * (splat(4.0) * c * c - splat(3.0))
+    let harmonic = splat(2.0) * blade * cosine
+    let edge = blade * (splat(3.0) - splat(4.0) * blade * blade)
+    let taper = std.simd.f32x4.max(splat(0.0), splat(1.0) - splat(20.0) * hz * splat(dt))
+    let passage = splat(0.49) * blade + harmonic * (splat(0.088) + splat(0.052) * load)
+                + edge * (splat(0.022) + splat(0.025) * load) * taper
+    let tone = splat(0.295) * s + passage * (splat(1.0) + splat(0.068) * c + splat(0.114) * flutter)
+             + splat(0.057) * cosine * flutter
+             + pressure * (splat(0.12) + load * splat(0.070)) * (cosine + splat(0.41) * harmonic + splat(0.25) * c)
+    let amplitude = std.simd.f32x4.sqrt(std.simd.f32x4.min(hz * splat(m.tip) / splat(540.0), splat(1.0)))
+    let signal = amplitude * (splat(0.94) + splat(0.16) * load) * tone
+    let left = sum(signal * flight.rotors([1.0, 0.36, 0.85, 0.40]))
+    let right = sum(signal * flight.rotors([0.36, 1.0, 0.40, 0.85]))
+    let dry = pair(left, right).scale(m.motor)
+    if m.wash + m.brake + m.rush == 0.0 { return dry }
+    let speed = sum(hz) * 0.25
+    let burst = r.envelope.read(dt * (9.0 + 0.014 * speed), mut seed)
+    let wake = r.wake.read((124.0 + speed * 0.43) * dt, mut seed)
+    let slip = r.slip.read((453.0 + 13.0 * m.speed) * dt, mut seed)
+    let low = m.wash + 0.57 * m.brake + m.rush
+    let high = 0.15 * m.wash + m.brake + 0.48 * m.rush
+    dry.add(wake.scale(low).add(slip.scale(high)).scale(0.74 + 0.26 * burst))
+}
+
+test "all four SIMD lanes track shaft and blade tones across 65536 angles" {
+    for i in 0..16384 {
+        let inputs: [f32; 4] = [0.0; 4]
+        for j in 0..4 { inputs[j] = std.f32.TAU * ((4 * i + j).to_f32() / 65535.0) }
+        let (s, c) = shaft(flight.rotors(inputs))
+        for j in 0..4 {
+            let a = flight.lanes(s)[j]
+            let b = flight.lanes(c)[j]
+            let (sine, cosine) = inputs[j].sin_cos()
+            assert (a - sine).abs().max((b - cosine).abs()) < 4.0e-7
+            let blade = a * (3.0 - 4.0 * a * a)
+            let harmonic = 2.0 * blade * b * (4.0 * b * b - 3.0)
+            let edge = blade * (3.0 - 4.0 * blade * blade)
+            assert (blade.to_f64() - (3.0 * inputs[j].to_f64()).sin()).abs() < 0.00002
+            assert (harmonic.to_f64() - (6.0 * inputs[j].to_f64()).sin()).abs() < 0.00002
+            assert (edge.to_f64() - (9.0 * inputs[j].to_f64()).sin()).abs() < 0.00002
+        }
+    }
+}
+
+priv fn response(load: f32) -> (f32, f32, f32) {
+    let mix = Mix.new([12000.0, 0.0, 0.0, 0.0], 1.0, 0.0, false, [0.0; 2])
+    mix.dynamics(0.0, [load, 0.0, 0.0, 0.0])
+    let r = Rotors.new()
+    let phases = splat(0.0)
+    let seed: u32 = 37
+    let bins = [Stereo {}; 3]
+    let hz: [f32; 3] = [600.0, 1200.0, 605.0]
+    for i in 0..9600 {
+        let x = r.sample(mix, mut phases, mut seed, DT).l
+        for j in 0..3 {
+            let (s, c) = (std.f32.TAU * hz[j] * i.to_f32() / 48000.0).sin_cos()
+            bins[j] = bins[j].add(pair(s, c).scale(x))
+        }
+    }
+    (bins[0].power().sqrt(), bins[1].power().sqrt(), bins[2].power().sqrt())
+}
+
+test "raising motor load strengthens the first overtone at constant rotor speed" {
+    let (a, b, near) = response(0.0)
+    let (high, harmonic, adjacent) = response(1.0)
+    assert a > 10.0 * near && high > 10.0 * adjacent
+    assert harmonic / high > 1.25 * b / a
+}

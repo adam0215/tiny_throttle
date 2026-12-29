@@ -1,0 +1,359 @@
+namespace art.recipe_books
+
+// Small single-line capitals. Each pair of digits locates a pen point on
+// the four by six grid, with room above the cap height for the two dots.
+priv const A_DIAERESIS: u32 = 0x00c4
+priv const O_DIAERESIS: u32 = 0x00d6
+
+priv fn strokes(letter: u32) -> [str; 3] {
+    match letter {
+        'A' | 0x00c4 => ["002640", "1333", ""]
+        'B' => ["00063645443303", "3342413000", ""]
+        'D' => ["00062645413000", "", ""]
+        'F' => ["000646", "0333", ""]
+        'H' => ["0006", "0343", "4046"]
+        'I' => ["2620", "", ""]
+        'K' => ["0006", "0346", "1340"]
+        'L' => ["060040", "", ""]
+        'M' => ["0006234640", "", ""]
+        'O' | 0x00d6 => ["010516364541301001", "", ""]
+        'R' => ["00063645443303", "2340", ""]
+        'S' => ["453616050413334341301001", "", ""]
+        'T' => ["0646", "2620", ""]
+        'U' => ["060110304146", "", ""]
+        'V' => ["062046", "", ""]
+        _ => { assert false; ["", "", ""] }
+    }
+}
+
+priv fn point(path: str, i: u64) -> (f64, f64) {
+    ((std.text.byte(path, i) - '0').to_f64(), (std.text.byte(path, i + 1) - '0').to_f64())
+}
+
+// Split long downstrokes so that the foil follows the curved spine.
+priv fn stroke(mut marks: Vec<[[f64; 2]; 4]>, path: str, origin: f64) {
+    for k in 1..(path.len() / 2) {
+        let (x0, y0) = point(path, 2 * k - 2)
+        let (x1, y1) = point(path, 2 * k)
+        let direction = art.normalized([(x1 - x0).to_f32(), (y1 - y0).to_f32(), 0.0])
+        let tip = art.wide(art.scaled(direction, 0.464))
+        let u = tip[0]
+        let v = tip[1]
+        let run = x1 - x0 + 2.0 * u
+        let rise = y1 - y0 + 2.0 * v
+        let steps = std.num.max(1, (rise.abs() / 2.65).ceil().to_u64())
+        let last = [[0.0f64; 2]; 2]
+        for j in 0..=steps {
+            let t = j.to_f64() / steps.to_f64()
+            let x = origin + x0 - u + run * t
+            let y = y0 - v + rise * t
+            let row = [[x + v, y - u], [x - v, y + u]]
+            if j > 0 { marks.push([last[0], row[0], row[1], last[1]]) }
+            last = row
+        }
+    }
+}
+
+// The original lettering tool appended the dots to a reusable A or O
+// outline. Keep the existing overprints, local to one run through the shelf.
+@derive(Copy)
+priv struct Press { a: u64 = 0, o: u64 = 0 }
+
+priv fn Press.title(mut press: Press, text: str) -> Vec<[[f64; 2]; 4]> {
+    let marks: Vec<[[f64; 2]; 4]> = []
+    let index: u64 = 0
+    for letter in std.text.chars(text) {
+        let origin = 6.24 * index.to_f64()
+        for path in strokes(letter) {
+            if path.len() > 0 { stroke(mut marks, path, origin) }
+        }
+        let repeats: u64 = 0
+        if letter == A_DIAERESIS { press.a += 1; repeats = press.a }
+        if letter == O_DIAERESIS { press.o += 1; repeats = press.o }
+        for _ in 0..repeats {
+            stroke(mut marks, "1718", origin)
+            stroke(mut marks, "3738", origin)
+        }
+        index += 1
+    }
+    move marks
+}
+
+@derive(Copy)
+priv struct Spine { radius: f64, bow: f64 }
+
+priv fn Spine.arc(s: Spine, x: f64, z: f64, raised: f64 = 0.0) -> [f64; 3] {
+    let t = x / s.radius
+    [x, 0.9 + s.bow * (t * t) - raised, z]
+}
+
+priv fn Spine.lettering(s: Spine, mut m: art.Form, book: art.kokbok.Volume, mut press: Press) {
+    let unit = (book.width * 0.481).min(23.8) / 6.0
+    let level: f64 = if book.shelf > 0 { 0.593 } else { 0.549 }
+    let base = book.height * level + 3.12 * unit * std.text.char_count(book.title).to_f64()
+    let offset: f64 = if book.title.contains("Ö") || book.title.contains("Ä") { 3.65 } else { 3.0 }
+    for corners in press.title(book.title) {
+        let points = [art.ZERO; 4]
+        for i in 0..4 {
+            let p = corners[i]
+            points[i] = s.arc((p[1] - offset) * unit, base - p[0] * unit, 0.9)
+        }
+        m.face(points, 1)
+    }
+}
+
+priv fn Spine.stamp(s: Spine, mut m: art.Form, book: art.kokbok.Volume, shape: [[f64; 2]], slot: u64 = 1) {
+    let size = (0.58 * (book.width * 0.5)).min(12.0)
+    let center = book.height * 0.234
+    let points = Vec.with_capacity<[f64; 3]>(shape.len())
+    for p in shape { points.push(s.arc(p[0] * size, center + p[1] * size, 0.9)) }
+    m.face(points, slot)
+}
+
+priv fn Spine.ornament(s: Spine, mut m: art.Form, book: art.kokbok.Volume) {
+    match book.title {
+        "HAV" | "SALT" | "RÖK" => {
+            s.stamp(mut m, book, [
+                [-0.49, 0.0], [-0.31, -0.63], [0.0, -0.93], [0.32, -0.59],
+                [0.51, 0.11], [0.31, 0.63], [0.0, 0.99], [-0.37, 0.61],
+            ])
+            s.stamp(mut m, book, [[-0.51, -1.65], [0.51, -1.65], [0.0, -0.986]])
+        }
+        "BRÖD" | "ÖRT" | "MAT" | "FIKA" => {
+            let leaf: [[f64; 2]; 4] = [[0.081, 0.0], [0.47, 0.12], [0.733, 0.649], [0.221, 0.44]]
+            for i in 0..3 {
+                for sign in art.SIDES {
+                    let shape = [[0.0f64; 2]; 4]
+                    for j in 0..4 {
+                        let p = leaf[if sign > 0.0 { j } else { 3 - j }]
+                        shape[j] = [sign * p[0], p[1] + 0.693 * (i.to_f64() - 1.0) - 0.421]
+                    }
+                    s.stamp(mut m, book, shape)
+                }
+            }
+        }
+        _ => s.stamp(mut m, book, [[-0.78, 0.0], [0.0, -1.071], [0.78, 0.0], [0.0, 1.071]], 5)
+    }
+}
+
+priv fn Spine.rules(s: Spine, mut m: art.Form, h: f64, number: u64, span: [f64; 11]) {
+    let rules: Vec<[f64; 2]> = match number % 4 {
+        0 => [[18.0, 2.8], [h - 19.0, 3.0], [h - 12.0, 1.9]],
+        1 => [[14.0, 3.9], [24.0, 1.8], [h - 25.0, 4.1]],
+        2 => [[0.321 * h, 2.4], [0.798 * h, 2.4]],
+        _ => [[16.0, 5.2], [h - 18.0, 5.2]],
+    }
+    let slot: u64 = if number % 3 == 0 { 5 } else { 1 }
+    for rule in rules {
+        let lo = rule[0]
+        let hi = lo + rule[1]
+        for i in 0..4 {
+            let a = span[2 * i + 1]
+            let b = span[2 * i + 3]
+            m.face([s.arc(a, lo, 0.9), s.arc(b, lo, 0.9), s.arc(b, hi, 0.9), s.arc(a, hi, 0.9)], slot)
+        }
+    }
+}
+
+// The outer arc turns into two board hinges. Walk back along the inside of
+// the cloth to close the spine against the paper.
+priv fn Spine.cover(s: Spine, mut m: art.Form, half: f64, h: f64, d: f64) -> [f64; 11] {
+    let span = [0.0f64; 11]
+    let edge = Vec.with_capacity<[f64; 2]>(30)
+    for i in 0..span.len() {
+        let x = -s.radius + 2.0 * s.radius * i.to_f64() / 10.0
+        span[i] = x
+        edge.push([x, s.arc(x, 0.0)[1]])
+    }
+    let hinge = [
+        [half, 7.0], [half - 0.8, 10.1], [half - 0.8, 14.2],
+        [half - 3.1, 14.2], [half - 3.1, 7.3],
+    ]
+    for p in hinge { edge.push(p) }
+    for i in 1..10 {
+        let x = span[10 - i]
+        edge.push([x, s.arc(x, 0.0)[1] + 2.7])
+    }
+    for i in 0..hinge.len() {
+        let p = hinge[hinge.len() - 1 - i]
+        edge.push([-p[0], p[1]])
+    }
+
+    let sections = Vec.with_capacity<Vec<[f64; 3]>>(4)
+    let shoulders: [(f64, f64); 4] = [(0.977, 0.85), (1.0, 2.2), (1.0, h - 2.2), (0.977, h - 0.85)]
+    for (scale, z) in shoulders {
+        let row: Vec<[f64; 3]> = [[p[0] * scale, p[1], z] for p in edge]
+        sections.push(move row)
+    }
+    m.loft(sections)
+
+    for sign in art.SIDES {
+        let outer = sign * half
+        let inner = sign * (half - 3.1)
+        let a = inner.min(outer)
+        let b = inner.max(outer)
+        m.plate([[a, 11.6], [b, 11.6], [b, d], [a, d]], 0.0, h, 0, 0.76)
+    }
+    span
+}
+
+// The boards stand 3.7 mm proud of the paper. Keep a slight concavity
+// at the fore edge, and braid the band between the sheets and the spine.
+priv fn pages(mut m: art.Form, page: f64, h: f64, d: f64) {
+    let block = [[-page, 8.0], [page, 8.0], [page, d - 3.7], [0.0, d - 5.3], [-page, d - 3.7]]
+    let bottom: Vec<[f64; 3]> = [[p[0], p[1], 3.7] for p in block]
+    let top: Vec<[f64; 3]> = [[p[0], p[1], h - 3.7] for p in block]
+    m.loft([move bottom, move top], 2)
+
+    for side in art.SIDES {
+        let edge = if side > 0.0 { h - 3.21 } else { 3.21 }
+        for i in 1..6 {
+            let x = page * (i.to_f64() / 3.0 - 1.0)
+            let y = d - 5.34 + 1.6 * (x / page).abs()
+            let strip: Vec<[f64; 3]> = [
+                [x - 0.58, 12.0, edge], [x + 0.58, 12.0, edge],
+                [x + 0.58, y, edge], [x - 0.58, y, edge],
+            ]
+            if side < 0.0 { strip.reverse() }
+            m.face(strip, 3)
+        }
+        let z = if side > 0.0 { h - 3.63 } else { 3.63 }
+        m.turn([0.0, 8.78, z], art.X, [[-page, 1.91], [page, 1.91]], 6, 4)
+        for k in 0..5 {
+            let x = page * (k.to_f64() - 2.0) / 3.0
+            m.turn([x, 8.78, z], art.X, [[-0.74, 2.24], [0.74, 2.24]], 4, 2, false)
+        }
+    }
+}
+
+priv fn ink(mut m: art.Form, half: f64, slot: u64, path: [[f64; 2]]) {
+    let points: Vec<[f64; 3]> = [[half, p[0], p[1]] for p in path]
+    m.face(points, slot)
+}
+
+priv fn illustration(mut m: art.Form, half: f64, h: f64, d: f64, mut press: Press) {
+    // Sink the board just below the foil without raising the book's upper face.
+    for face in mut m.faces {
+        for p in mut face.points {
+            if p[0] > half - 0.48 { p[0] -= 0.97 }
+        }
+    }
+    for y in [28.0f64, d - 14.0] {
+        ink(mut m, half, 5, [[y, 19.0], [y + 2.0, 19.0], [y + 2.0, h - 19.0], [y, h - 19.0]])
+    }
+    for z in [16.0f64, h - 18.0] {
+        ink(mut m, half, 5, [[28.0, z], [d - 12.0, z], [d - 12.0, z + 2.0], [28.0, z + 2.0]])
+    }
+
+    // A fan from the centre preserves the dimple under the stem.
+    let apple: [[f64; 2]; 14] = [
+        [0.0, -43.0], [19.0, -49.0], [38.0, -36.0], [54.0, -3.0], [55.0, 27.0],
+        [45.0, 45.0], [27.0, 51.0], [0.0, 42.0], [-17.0, 48.0], [-36.0, 44.0],
+        [-51.0, 28.0], [-54.0, -4.0], [-46.0, -24.0], [-23.0, -48.0],
+    ]
+    let last = apple[apple.len() - 1]
+    for p in apple {
+        ink(mut m, half, 6, [[111.0, 128.0], [111.0 + last[0], 128.0 + last[1]], [111.0 + p[0], 128.0 + p[1]]])
+        last = p
+    }
+    ink(mut m, half, 1, [[109.0, 172.0], [116.0, 172.0], [122.0, 190.0], [131.0, 198.0], [121.0, 199.0]])
+    ink(mut m, half, 7, [[106.0, 201.0], [96.0, 206.0], [71.0, 208.0], [88.0, 186.0], [112.0, 181.0]])
+    for corners in press.title("MUST") {
+        let path: Vec<[f64; 2]> = [[58.0 + 4.7 * p[0], 227.0 + 4.7 * p[1]] for p in corners]
+        ink(mut m, half, 1, path)
+    }
+    ink(mut m, half, 5, [[76.0, 51.0], [155.0, 51.0], [155.0, 54.0], [76.0, 54.0]])
+}
+
+// Fold a cloth marker over the head of the book, with a dovetail at its
+// loose end. The cut strip shows the same fabric on the front and back.
+priv fn ribbon(mut m: art.Form, h: f64) {
+    let stations: [(f64, f64, f64); 7] = [
+        (2.0, 84.0, -7.0), (2.0, 84.0, 2.0), (1.7, 85.0, 6.0), (-0.3, 86.0, 10.0),
+        (-3.4, 87.0, 13.0), (-9.5, 88.0, 15.0), (-16.0, 88.0, 16.0),
+    ]
+    let last = [art.ZERO; 3]
+    for i in 0..stations.len() {
+        let (x, y, z) = stations[i]
+        let row = [art.ZERO; 3]
+        for j in 0..3 {
+            let n = j.to_f64() - 1.0
+            let tip: f64 = if i + 1 == stations.len() && j != 1 { -3.1 } else { 0.0 }
+            row[j] = [x + tip, y + n * 5.7, h + z + 0.69 * n]
+        }
+        if i > 0 {
+            for j in 0..2 {
+                m.face([last[j], last[j + 1], row[j + 1], row[j]], 6)
+                m.face([row[j], row[j + 1], last[j + 1], last[j]], 6)
+            }
+        }
+        last = row
+    }
+}
+
+priv fn binding(book: art.kokbok.Volume, number: u64, mut press: Press) -> art.Form {
+    let m = art.Form { name: book.title.clone() }
+    let half = book.width * 0.5
+    let h = book.height
+    let d = book.depth
+    let spine = Spine { radius: half - 1.6, bow: 3.3 + 0.69 * number.to_f64().sin() }
+    let span = spine.cover(mut m, half, h, d)
+    pages(mut m, half - 3.14, h, d)
+    spine.rules(mut m, h, number, span)
+    spine.lettering(mut m, book, mut press)
+    spine.ornament(mut m, book)
+
+    if book.title == "MUST" {
+        illustration(mut m, half, h, d, mut press)
+        ribbon(mut m, h)
+    }
+    m.scale(0.001)
+    move m
+}
+
+pub fn build() -> Vec<art.Form> {
+    let titles = art.kokbok.library()
+    let press = Press {}
+    let forms = Vec.with_capacity<art.Form>(titles.len())
+    for i in 0..titles.len() {
+        forms.push(binding(titles[i], i, mut press))
+    }
+    move forms
+}
+
+test "the apple print rests at the original stack height above the recessed cloth" {
+    let volumes = art.kokbok.library()
+    let last = volumes.len() - 1
+    let press = Press {}
+    let book = binding(volumes[last], last, mut press)
+    assert book.name == "MUST"
+    let top = volumes[last].width * 0.0005
+    let cloth = 0.0f64
+    let slices: u64 = 0
+    let ribbon_sides: u64 = 0
+    for face in book.faces {
+        if face.slot == 0 {
+            // The rounded shoulders and the chamfer around the boards stand
+            // slightly higher than the flat panel carrying the illustration.
+            let x = face.points[0][0]
+            let flat = true
+            let reaches_print = false
+            for p in face.points {
+                assert p[0] < top
+                flat = flat && p[0] == x
+                reaches_print = reaches_print || p[1] > 0.111
+            }
+            if flat && reaches_print { cloth = cloth.max(x) }
+        } else if face.slot == 6 {
+            if face.points.len() == 3 {
+                for p in face.points { assert (p[0] - top).abs() < 1.0e-8 }
+                slices += 1
+            } else {
+                assert face.points.len() == 4
+                ribbon_sides += 1
+            }
+        }
+    }
+    assert (top - cloth - 0.00097).abs() < 1.0e-8
+    assert slices == 14 && ribbon_sides == 24
+}

@@ -1,0 +1,10 @@
+Package {
+    name: "frottle-lighting"
+    caps: [.Fs, .Scheduler]
+    test_caps: [.Stdio, .Env, .Clock]
+    deps: [
+        Dep { name: "frottle-flight", caps: [] }
+        Dep { name: "frottle-world", caps: [.Fs] }
+        Dep { name: "frottle-workers", caps: [.Fs] }
+    ]
+}

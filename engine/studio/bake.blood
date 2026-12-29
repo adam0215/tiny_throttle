@@ -1,0 +1,119 @@
+namespace studio
+
+/// A pending bake carries only the data the CPU worker needs. A camera move,
+/// selection change or hover does not invalidate a result already in progress.
+pub struct Rebuild {
+    pub place: world.Place
+    pub quality: Bake
+    priv settings: render.Options
+    priv placement: Placement
+}
+
+pub fn Rebuild.new(p: Preview, quality: Bake) -> Rebuild {
+    let settings = p.gpu()
+    Rebuild { place: p.active.place, quality, settings, placement: p.active.placement.clone() }
+}
+
+pub fn Rebuild.matches(job: Rebuild, p: Preview, quality: Bake) -> bool {
+    let a = job.settings.day
+    let b = p.active.settings.day
+    job.quality == quality && job.place == p.active.place && job.placement.same_objects(p.active.placement)
+        && a.azimuth == b.azimuth && a.elevation == b.elevation && a.temperature == b.temperature
+}
+
+pub struct Loaded {
+    pub data: render.Prepared
+    pub elapsed: f32
+}
+
+pub fn Rebuild.run(job: Rebuild, move source: Option<world.Scene>) -> Loaded
+    needs { std.sys.Fs, std.tasks.Tasks, std.sys.Clock } fails { workers.Invalid } {
+    let start = std.sys.Clock.now()
+    let scene = match move source { .Some(scene) => move scene, .None => job.place.scene()? }
+    for i in 0..job.placement.count {
+        let o = job.placement.objects[i]
+        scene.place_module(o.kind, o.center, o.size, o.rotation())?
+    }
+    let data = render.prepare_with(scene, job.settings, job.quality == .Quick)?
+    let elapsed = (std.sys.Clock.now() - start).to_f32() * 0.000001
+    Loaded { data: move data, elapsed }
+}
+
+/// One active request bounds both memory use and queued work. The window
+/// keeps painting during a rebuild and checks the latest draft on completion.
+pub struct Baker {
+    priv work: std.sync.Channel<(Rebuild, Option<world.Scene>)>
+    priv results: std.sync.Channel<Result<Loaded, workers.Invalid>>
+}
+
+pub fn Baker.new() -> Baker {
+    Baker {
+        work: std.sync.Channel.new<(Rebuild, Option<world.Scene>)>(1)
+        results: std.sync.Channel.new<Result<Loaded, workers.Invalid>>(1)
+    }
+}
+
+pub fn Baker.stop(q: Baker) {
+    q.work.close()
+    q.results.close()
+}
+
+pub fn Baker.close(move q: Baker) {
+    let Baker { work, results } = move q
+    std.sync.Channel.release(move work)
+    std.sync.Channel.release(move results)
+}
+
+pub fn Baker.run(q: Baker) needs { std.sys.Fs, std.tasks.Tasks, std.sys.Clock } {
+    loop {
+        let (job, scene) = q.work.recv() catch { std.sync.ChannelClosed {} => return }
+        let result = try job.run(move scene)
+        if q.results.try_send(move result).is_err() { return }
+    }
+}
+
+pub fn Baker.submit(q: Baker, job: Rebuild, move source: Option<world.Scene>) fails { workers.Invalid } {
+    if q.work.try_send((job.clone(), move source)).is_err() { fail workers.Invalid { message: "Scene worker unavailable" } }
+}
+
+pub fn Baker.completed(q: Baker) -> Option<Result<Loaded, workers.Invalid>> {
+    match q.results.try_recv() { .Ok(done) => .Some(move done), .Err(_) => .None }
+}
+
+test "a pending bake follows geometry and light while the camera remains interactive" {
+    let p = Preview.new()
+    let c = Catalog.new()
+    p.command(c, "place Gate 6 8 3; place Deck 9 10 5")?
+    let job = Rebuild.new(p, .Quick)
+    p.command(c, "select 1; focus; zoom 1.6; workspace lighting; probe 3 6 8 4 1.4")?
+    assert job.matches(p, .Quick)
+    assert !job.matches(p, .Final)
+    p.command(c, "set width 2.4")?
+    assert !job.matches(p, .Quick)
+    p.command(c, "undo")?
+    assert job.matches(p, .Quick)
+    p.command(c, "sun 30 55")?
+    assert !job.matches(p, .Quick)
+    p.command(c, "world varvet")?
+    assert !job.matches(p, .Quick)
+}
+
+test "Studio captures and scene bakes retain the same runtime flags across reset and world switches" {
+    let p = Preview.new()
+    let inspector = Inspector {}
+    let runtime = Runtime { cache: false, distance: false, occlusion: false, smoke: true }
+    p.runtime = runtime
+    p.set_world(.Skaret)
+    p.reset()
+    assert p.runtime == runtime
+    for place in world.PLACES {
+        p.set_world(place)
+        let job = Rebuild.new(p, .Quick)
+        let draw = inspector.settings(p)
+        assert !job.settings.cache && !job.settings.occlusion && !job.settings.distance
+        assert !draw.cache && !draw.occlusion && !draw.distance
+        assert draw.stove == (place == .Skaret) && job.settings.stove == draw.stove
+    }
+    p.set_world(.Skaret)
+    assert p.gpu().stove
+}

@@ -1,0 +1,60 @@
+namespace flight
+
+test "parallel ray slabs match closed contacts at faces, edges and corners down to signed zero" {
+    let lo = V.splat(-1.0)
+    let hi = V.splat(1.0)
+    let before = std.f32.from_bits(0x3f7fffff)
+    let after = std.f32.from_bits(0x3f800001)
+    let negative_zero = std.f32.from_bits(0x80000000)
+    let positions = [-2.0f32, -after, -1.0, -before, 0.0, before, 1.0, after, 2.0]
+    for x in positions {
+        for y in positions {
+            for z in [-1.0f32, 0.0, 1.0] {
+                let p = v(x, y, z)
+                for d in [V {}, X, Y.neg(), Z, v(1.0, negative_zero, 1.0), v(-2.0, 2.0, -1.0),
+                    v(-x, -y, -z), v(-after, -before, 1.0), v(std.f32.from_bits(1), 1.0, -1.0)] {
+                    let expected = scalar_time(p, d, lo, hi)
+                    assert box_time(p, d, lo, hi).to_bits() == expected.to_bits()
+                }
+            }
+        }
+    }
+
+    // Subtracting two finite endpoints may still overflow in local space.
+    let p = X.scale(-std.f32.MAX)
+    let far = X.scale(std.f32.MAX)
+    assert box_time(p, X, lo, far).to_bits() == scalar_time(p, X, lo, far).to_bits()
+}
+
+test "direct sound stops at the first blocker and reflections retain the nearest material" {
+    let .Some(wall) = Fixture.new(v(4.0, 0.0, 1.0), V.splat(2.0), Q {}, false) else { assert false; return }
+    let .Some(post) = Fixture.new(v(2.0, 0.0, 1.0), V.splat(1.0), Q {}, true) else { assert false; return }
+    let parts = [Fixture { material: .Glass, ..wall }, Fixture { material: .Wood, ..post },
+        Fixture { material: .Metal, ..post }]
+    let cells = [Cell {}; 2]
+    assert partition(parts, mut cells)
+    let c = Course { parts, cells }
+    assert !c.blocked(Z, v(1.5, 0.0, 1.0))
+    assert c.blocked(Z, v(1.5001, 0.0, 1.0))
+    assert c.acoustic_ray(Z, v(6.0, 0.0, 1.0)) == (0.25, Material.Wood)
+    assert c.blocked(post.origin, v(6.0, 0.0, 1.0))
+    assert c.acoustic_ray(post.origin, v(6.0, 0.0, 1.0)) == (0.25, Material.Glass)
+}
+
+test "binary occlusion agrees with clearance through water, land and solids" {
+    let cells = [WaterCell { depth: 0.5, amplitude: 0.7 }; 4]
+    let heights = [-1.0f32, 0.55, -0.5, 0.15]
+    let box = Obstacle { low: v(0.75, -0.42, 0.25), high: v(1.25, 0.42, 1.45) }
+    let .Some(rail) = Fixture.new(v(-0.3, 0.2, 0.6), v(0.12, 1.9, 0.3), Q.axis(Z, 0.58), false)
+        else { assert false; return }
+    let c = Course { boxes: [box], parts: [rail], terrain: Field { heights, width: 2, pitch: 3.0 },
+        water: Water { rows: cells, width: 2, chop: true }, time: 0.712 }
+    for p in [Z, v(-0.9, 0.7, 0.1), v(0.0, 0.0, -0.3), v(0.5, 0.7, 0.6), rail.origin] {
+        for x in [-2.0f32, -0.25, 0.0, 0.75, 1.0, 1.7] {
+            for z in [-0.5f32, 0.0, 0.2, 0.63, 1.0, 2.5] {
+                let q = v(x, -0.28, z)
+                assert c.blocked(p, q) == (c.clearance(p, q, 0.0) < 1.0)
+            }
+        }
+    }
+}

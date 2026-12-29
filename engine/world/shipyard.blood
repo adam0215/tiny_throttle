@@ -1,0 +1,130 @@
+namespace world
+
+// Varvet. Quay level is seven metres above the harbour. The old hull
+// assembly shed and the dry dock share the same east–west slipway axis.
+//
+// Swatches are sRGB. Cast iron stays darker than weathered paint so the
+// cut-outs and the shadows along the riveted flanges read at speed.
+priv const YARD_IRON: [f32; 4] = [0.20, 0.24, 0.25, 19.0]
+priv const YARD_RUST: [f32; 4] = [0.54, 0.255, 0.148, 19.0]
+priv const YARD_OXIDE: [f32; 4] = [0.68, 0.246, 0.119, 19.0]
+priv const YARD_BRICK: [f32; 4] = [0.645, 0.342, 0.245, 18.0]
+priv const YARD_LIGHT_BRICK: [f32; 4] = [0.79, 0.59, 0.36, 18.0]
+priv const YARD_CREAM: [f32; 4] = [0.86, 0.825, 0.702, 4.0]
+priv const YARD_SEA_GREEN: [f32; 4] = [0.145, 0.385, 0.361, 19.0]
+priv const YARD_TEAL: [f32; 4] = [0.156, 0.287, 0.307, 19.0]
+priv const YARD_CRANE: [f32; 4] = [0.95, 0.55, 0.097, 19.0]
+priv const YARD_YELLOW: [f32; 4] = [0.99, 0.695, 0.18, 4.0]
+priv const YARD_RED: [f32; 4] = [0.73, 0.193, 0.091, 4.0]
+priv const YARD_BEACON: [f32; 4] = [1.0, 0.15, 0.036, 2.0]
+priv const YARD_WARM: [f32; 4] = [1.0, 0.78, 0.466, 2.0]
+priv const YARD_CEMENT: [f32; 4] = [0.58, 0.565, 0.536, 6.0]
+priv const YARD_SLIP: [f32; 4] = [0.36, 0.361, 0.343, 6.0]
+priv const YARD_ROAD: [f32; 4] = [0.289, 0.295, 0.305, 20.0]
+priv const YARD_OAK: [f32; 4] = [0.478, 0.323, 0.215, 17.0]
+priv const YARD_ROOF: [f32; 4] = [0.302, 0.323, 0.349, 10.0]
+priv const YARD_MOSS: [f32; 4] = [0.36, 0.425, 0.21, 22.0]
+priv const YARD_PANE: [f32; 4] = [0.122, 0.306, 0.345, 29.0]
+
+priv const UNIT_SCALE: flight.V = flight.V { x: 1.0, y: 1.0, z: 1.0 }
+
+priv fn uniform_size(k: f32) -> flight.V { xyz(k, k, k) }
+
+priv fn yard_size(model: u16) -> flight.V {
+    let (_, size) = model_preset(model.to_u64())
+    flight.V.from_array(size)
+}
+
+priv fn yard_weathered(paint: [f32; 4], k: f32) -> [f32; 4] {
+    [paint[0] * k, paint[1] * k, paint[2] * k, paint[3]]
+}
+
+// Service lines hang between two fixed cleats. The parabolic arc preserves
+// both end points exactly, even when a cable crosses a slope.
+priv fn yard_catenary(mut s: Scene, a: flight.V, b: flight.V, sag: f32, gauge: f32, paint: [f32; 4]) {
+    let segments: u64 = if sag < 0.24 { 4 } else if sag < 1.38 { 7 } else { 11 }
+    let last = a
+    for i in 1..(segments + 1) {
+        let u = i.to_f32() / segments.to_f32()
+        let next = lerp_point(a, b, u).sub(flight.Z.scale(4.0 * sag * u * (1.0 - u)))
+        yard_wire(mut s, last, next, gauge, paint)
+        last = next
+    }
+}
+
+priv fn yard_girder(mut s: Scene, a: flight.V, b: flight.V, width: f32, paint: [f32; 4]) {
+    let v = b.sub(a)
+    s.obb(a.add(b).scale(0.5), xyz(width, width, v.length()), arc(flight.Z, v.unit()), paint)
+}
+
+priv fn yard_pipe(mut s: Scene, a: flight.V, b: flight.V, diameter: f32, paint: [f32; 4]) {
+    let v = b.sub(a)
+    s.pillar(a.add(b).scale(0.5), xyz(diameter, diameter, v.length()), arc(flight.Z, v.unit()), paint)
+}
+
+// Braids, cables and trim below the frame clearance stay passable.
+priv fn yard_wire(mut s: Scene, a: flight.V, b: flight.V, diameter: f32, paint: [f32; 4]) {
+    let v = b.sub(a)
+    s.cylinder(a.add(b).scale(0.5), xyz(diameter, diameter, v.length()), arc(flight.Z, v.unit()), paint)
+}
+
+priv fn yard_column(mut s: Scene, center: flight.V, radius: f32, height: f32, paint: [f32; 4]) {
+    s.cylinder(center, xyz(2.0 * radius, 2.0 * radius, height), flight.Q {}, paint)
+}
+
+priv fn yard_handrail(mut s: Scene, start: flight.V, end: flight.V, n: u64, paint: [f32; 4]) {
+    let top = flight.Z.scale(1.05)
+    let mid = top.scale(0.5)
+    yard_pipe(mut s, start.add(top), end.add(top), 0.067, paint)
+    yard_wire(mut s, start.add(mid), end.add(mid), 0.043, paint)
+    for j in 0..(n + 1) {
+        let p = lerp_point(start, end, j.to_f32() / n.to_f32())
+        yard_wire(mut s, p, p.add(top), 0.062, paint)
+    }
+}
+
+priv fn yard_mullions(mut s: Scene, at: flight.V, w: f32,
+    h: f32, along_x: bool, bars: u64, paint: [f32; 4]) {
+    yard_window(mut s, at, [w, h], along_x, bars, paint, BLUE_GLASS)
+}
+
+priv fn window_extent(along_x: bool, a: f32, b: f32, c: f32) -> flight.V {
+    if along_x { xyz(a, b, c) } else { xyz(b, a, c) }
+}
+
+priv fn yard_window(mut s: Scene, at: flight.V, size: [f32; 2],
+    along_x: bool, bars: u64, paint: [f32; 4], pane: [f32; 4]) {
+    let axis = if along_x { flight.X } else { flight.Y }
+    let w = size[0]
+    let h = size[1]
+    let thickness: f32 = if pane == YARD_PANE { 0.018 } else { 0.12 }
+    s.solid(at.array(), window_extent(along_x, w, thickness, h).array(), pane)
+    for i in 0..(bars + 1) {
+        let t = i.to_f32() / bars.to_f32() - 0.5
+        s.block(at.add(axis.scale(t * w)), window_extent(along_x, 0.083, 0.21, h), paint)
+    }
+    for t in [-0.5f32, 0.0, 0.5] {
+        s.block(at.add(flight.Z.scale(t * h)), window_extent(along_x, w + 0.12, 0.23, 0.09), paint)
+    }
+}
+
+/// Assemble the working harbour in survey order. Draw groups and collision
+/// proxies share the model cache only until the last installation.
+pub fn shipyard() -> Scene needs { std.sys.Fs } fails { workers.Invalid } {
+    let s = Scene {
+        place: .Varvet
+        surfaces: Vec.with_capacity<Surface>(22000)
+        boxes: Vec.with_capacity<flight.Obstacle>(600)
+        fixtures: Vec.with_capacity<flight.Fixture>(5800)
+    }
+    quay_build(mut s)?
+    berth_build(mut s)?
+    hall_build(mut s)?
+    dock_build(mut s)?
+    bridge_build(mut s)
+    crane_build(mut s)?
+    works_build(mut s)?
+    islets_build(mut s)
+    s.forget_placements()
+    move s
+}

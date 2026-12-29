@@ -1,0 +1,338 @@
+namespace world
+
+// The heavy lift gantry follows the two dockside rails. The two
+// slewing cranes face different ways and carry different boom angles.
+
+priv fn crane_build(mut s: Scene) needs { std.sys.Fs } fails { workers.Invalid } {
+    crane_gantry(mut s, 6.0)?
+    for sign in BOTH {
+        let y = YARD_QUAY + sign * YARD_GAUGE
+
+        // Flush crane roads cross the loading apron. Short fishplates
+        // leave the steel running surface clear of the asphalt joints.
+        s.trim([1.0, y, 7.008], [274.0, 0.593, 0.018], YARD_IRON)
+        s.trim([1.0, y, 7.023], [274.0, 0.162, 0.021], ZINC)
+        for i in -10i64..11i64 {
+            let x = i.to_f32() * 12.9 + sign * 2.35
+            s.trim([x, y + sign * 0.158, 7.018], [0.728, 0.141, 0.018], YARD_RUST)
+        }
+    }
+    slewing_crane(mut s, xyz(-89.0, YARD_QUAY, 7.0), 0.86, 0.51, YARD_OXIDE)?
+    slewing_crane(mut s, xyz(106.0, YARD_QUAY, 7.0), 3.92, 0.87, YARD_CRANE)?
+}
+
+priv const YARD_QUAY: f32 = -65.0
+priv const YARD_GAUGE: f32 = 4.46
+
+// A pair of these beams carries the hook trolley. Each nine-metre
+// fabrication comes with four true openings and separately shaped contacts.
+priv fn crane_span(mut s: Scene, center: flight.V, size: flight.V, n: u64)
+    needs { std.sys.Fs } fails { workers.Invalid } {
+    let pitch = size.x / n.to_f32()
+    let extent = xyz(pitch, size.y, size.z)
+    let orient = turn_z(std.f32.HALF_PI)
+    for j in 0..n {
+        let y = (j.to_f32() + 0.5) * pitch - size.x * 0.5
+        let tint = yard_weathered([0.882, 0.489, 0.119, 4.0], 0.961 + (y * 2.35).cos() * 0.066)
+        s.variant(GIRDER_ID.to_u64(), center.add(flight.Y.scale(y)), extent, orient, .Some(tint))?
+    }
+}
+
+priv fn crane_gantry(mut s: Scene, x: f32) needs { std.sys.Fs } fails { workers.Invalid } {
+    for sign in BOTH {
+        let y = -33.0 + 21.35 * sign
+        let base = xyz(x, y, 7.0)
+        for face in BOTH {
+            let at = base.add(flight.X.scale(7.9).scale(face))
+            let _ = s.on_base(BOGIE_ID.to_u64(), at, UNIT_SCALE, flight.Q {})?
+            let low = at.add(flight.Z.scale(2.19))
+            let high = xyz(x + face * 2.21, y, 51.58)
+            let incline = high.sub(low)
+            let size = yard_size(STANCHION_ID)
+            s.place_model(STANCHION_ID.to_u64(), low.add(high).scale(0.5),
+                xyz(size.x, size.y, incline.length()), arc(flight.Z, incline.unit()))?
+            yard_girder(mut s, high.sub(flight.Z.scale(6.0)),
+                high.add(flight.Y.scale(sign).scale(6.0)), 1.21, YARD_CRANE)
+            yard_girder(mut s, high.sub(flight.Z.scale(6.0)),
+                high.sub(flight.Y.scale(sign).scale(6.0)), 1.21, YARD_CRANE)
+        }
+        let apex = xyz(x, y, 40.0)
+        s.solid(apex.array(), [8.3, 1.72, 1.21], YARD_CRANE)
+        for side in BOTH {
+            yard_girder(mut s, apex.add(flight.X.scale(side).scale(3.67)),
+                xyz(x - side * 2.3, y, 51.7), 0.567, YARD_CRANE)
+        }
+
+        // Three rest landings on the ladder side. Keep the centre of the
+        // portal open right up to the knee brace.
+        for n in 0..3 {
+            let foot = xyz(x + 7.82 - n.to_f32() * 1.39, y + 1.37, 9.25 + 10.0 * n.to_f32())
+            let head = foot.add(xyz(-1.39, 0.0, 10.0))
+            for dx in [-0.38f32, 0.38] {
+                yard_wire(mut s, foot.add(flight.X.scale(dx)),
+                    head.add(flight.X.scale(dx)), 0.088, YARD_CREAM)
+            }
+            for i in 0..29 {
+                let p = lerp_point(foot, head, i.to_f32() / 29.0)
+                s.block(p, xyz(0.82, 0.059, 0.058), YARD_CREAM)
+            }
+            s.trim(head.add(flight.Y.scale(0.35)).array(), [2.37, 1.39, 0.15], YARD_IRON)
+            yard_handrail(mut s, head.add(xyz(-1.14, 0.97, 0.0)),
+                head.add(xyz(1.14, 0.97, 0.0)), 2, YARD_YELLOW)
+        }
+    }
+
+    for side in BOTH {
+        let girder_x = x + side * 2.21
+        crane_span(mut s, xyz(girder_x, -33.0, 53.7), xyz(59.0, 2.12, 4.7), 6)?
+        for i in -5i64..6i64 {
+            let y = -33.0 + i.to_f32() * 4.912
+            s.trim([girder_x, y, 51.29], [0.61, 1.61, 0.17], YARD_IRON)
+            s.trim([girder_x, y, 51.19], [0.413, 1.26, 0.072], YARD_WARM)
+        }
+        for y in [-62.2f32, -3.8] {
+            s.trim([girder_x, y, 56.35], [0.41, 0.41, 0.68], YARD_IRON)
+            yard_column(mut s, xyz(girder_x, y, 56.78), 0.162, 0.221, YARD_BEACON)
+        }
+        let path = girder_x + side * 1.72
+        s.solid([path, -33.0, 52.31], [1.68, 58.8, 0.21], YARD_TEAL)
+        yard_handrail(mut s, xyz(path + side * 0.714, -62.0, 52.41),
+            xyz(path + side * 0.714, -4.0, 52.41), 29, YARD_CREAM)
+        let letter = xyz(girder_x + side * 1.049, -33.0, 55.483)
+        s.block(letter, xyz(0.19, 9.75, 0.928), YARD_OXIDE)
+
+        // Faded chevrons, visible from both ends of the dock.
+        for i in -2i64..3i64 {
+            let p = letter.add(xyz(side * 0.108, i.to_f32() * 1.68, 0.0))
+            for sign in BOTH {
+                s.oriented(p.add(flight.Z.scale(0.174).scale(sign)),
+                    xyz(0.077, 0.261, 0.463), turn_x(sign * 0.64 * side), YARD_CREAM)
+            }
+        }
+    }
+    let y: f32 = -40.0
+    s.solid([x, y, 56.61], [7.13, 7.24, 1.06], YARD_IRON)
+    let _ = s.on_base(MACHINERY_ID.to_u64(), xyz(x, y, 57.14), uniform_size(0.691), flight.Q {})?
+    let _ = s.on_base(CABIN_ID.to_u64(), xyz(x - 3.98, y, 47.33),
+        uniform_size(1.093), turn_z(std.f32.HALF_PI))?
+    yard_girder(mut s, xyz(x - 3.98, y, 50.74), xyz(x - 3.98, y, 52.26), 1.07, YARD_RUST)
+    crane_pulley(mut s, xyz(x, y, 56.59), 23.0, flight.Q {}, turn_z(0.041), 1.46)?
+}
+
+// Tie four wire-rope falls to the actual sheave grooves. A yawing block is
+// free to twist a little relative to the drum. Fairleads stay on its axis.
+priv fn crane_pulley(mut s: Scene, top: flight.V, bottom: f32,
+    drum_axis: flight.Q, yaw: flight.Q, scale: f32)
+    needs { std.sys.Fs } fails { workers.Invalid } {
+    let base = xyz(top.x, top.y, bottom)
+    let span = s.on_base(HOIST_ID.to_u64(), base, uniform_size(scale), yaw)?
+    for sign in BOTH {
+        for side in BOTH {
+            let slot = xyz(0.15 * sign, 0.5 * side, -0.536).scale(scale)
+            let tangent = base.add(flight.Z.scale(span.z)).add(yaw.rotate_fused(slot))
+            let above = top.add(drum_axis.rotate_fused(xyz(0.52 * sign, 0.548 * side, -0.031)).scale(scale))
+            yard_wire(mut s, tangent, above, 0.05 * scale, [0.425, 0.462, 0.49, 10.0])
+            let delta = above.sub(tangent)
+            let unit = delta.unit().scale(scale)
+            let guide = tangent.add(delta.scale(0.929))
+            yard_wire(mut s, guide, guide.add(unit.scale(0.177)), 0.107 * scale, YARD_IRON)
+            yard_wire(mut s, guide, guide.add(unit.scale(0.053)), 0.121 * scale, YARD_CRANE)
+        }
+    }
+}
+
+// The axle housings sit outboard of the portal. A short equalising beam
+// links both journals and supports the trunnion under the inclined leg.
+priv fn crane_truck(mut s: Scene, foot: flight.V, face: f32, paint: [f32; 4]) {
+    let up = flight.Z
+    let out = flight.Y.scale(face)
+    let spin = turn_x(std.f32.HALF_PI)
+    s.solid(foot.add(up.scale(0.825)).array(), [3.42, 1.218, 0.81], YARD_IRON)
+    s.block(foot.add(up.scale(1.186)), xyz(3.55, 1.381, 0.132), paint)
+    s.block(foot.add(up.scale(1.292)), xyz(1.69, 1.471, 0.112), ZINC)
+    for dx in [-1.079f32, 1.079] {
+        let axle = foot.add(xyz(dx, 0.0, 0.55))
+        s.pillar(axle, xyz(1.048, 1.048, 0.76), spin, YARD_ROOF)
+        let hub = axle.add(out.scale(0.693))
+        s.cylinder(hub, xyz(0.949, 0.949, 0.234), spin, paint)
+        s.cylinder(hub.add(out.scale(0.128)), xyz(0.691, 0.691, 0.074), spin, YARD_IRON)
+        s.hex(hub.add(out.scale(0.23)), xyz(0.358, 0.358, 0.184), spin, ZINC)
+        let stop = axle.add(flight.X.scale(dx).scale(0.624)).add(up.scale(0.33))
+        s.block(stop, xyz(0.212, 1.15, 0.588), YARD_YELLOW)
+        s.block(stop.add(flight.X.scale(dx).scale(0.161)), xyz(0.168, 0.846, 0.418), RUBBER)
+    }
+
+    // Folded returns catch the light even when the axle faces are in shade.
+    for h in [0.62f32, 1.04] {
+        s.block(foot.add(out.scale(0.626)).add(up.scale(h)), xyz(1.34, 0.168, 0.079), paint)
+    }
+}
+
+// A trapezoidal tower with a narrowing four-chord box lattice. The
+// counterweight always points aft, opposite the suspended hook.
+priv fn slewing_crane(mut s: Scene, p: flight.V, yaw: f32, elevation: f32, paint: [f32; 4])
+    needs { std.sys.Fs } fails { workers.Invalid } {
+    let rotation = turn_z(yaw)
+    let radial = rotation.rotate_fused(flight.X)
+    let across = rotation.rotate_fused(flight.Y)
+    for side in BOTH {
+        for end in BOTH {
+            let foot = p.add(xyz(side * 4.88, end * YARD_GAUGE, 0.0))
+            let head = p.add(xyz(side * 2.99, end * 2.79, 10.26))
+            crane_truck(mut s, foot, end, paint)
+            let low = foot.add(flight.Z.scale(1.26))
+            let axis = head.sub(low)
+            let angle = arc(flight.Z, axis.unit())
+            let mid = lerp_point(low, head, 0.5)
+            yard_girder(mut s, low, head, 1.379, paint)
+            for f in BOTH {
+                s.oriented(mid.add(angle.rotate_fused(flight.Y).scale(f).scale(0.691)),
+                    xyz(1.588, 0.116, axis.length()), angle, yard_weathered(paint, 0.86))
+            }
+            for (t, mat) in [(0.064f32, YARD_IRON), (0.413, paint), (0.928, YARD_RUST)] {
+                s.oriented(lerp_point(low, head, t), xyz(1.694, 1.586, 0.192), angle, mat)
+            }
+            let knee = lerp_point(low, head, 0.413)
+            yard_girder(mut s, knee, head.sub(flight.X.scale(side).scale(3.41)), 0.61, paint)
+            yard_girder(mut s, knee, head.sub(flight.Y.scale(end).scale(2.78)),
+                0.47, yard_weathered(paint, 0.83))
+        }
+    }
+    s.solid(p.add(flight.Z.scale(10.79)).array(), [10.23, 9.71, 1.3], paint)
+    for sign in BOTH {
+        for z in [10.2f32, 11.39] {
+            s.trim(p.add(xyz(0.0, sign * 4.86, z)).array(), [10.25, 0.238, 0.137], YARD_IRON)
+            s.trim(p.add(xyz(sign * 5.12, 0.0, z)).array(), [0.232, 9.92, 0.137], YARD_IRON)
+        }
+        for i in -3i64..4i64 {
+            let offset = i.to_f32() * 1.45
+            s.trim(p.add(xyz(offset, sign * 4.91, 10.79)).array(), [0.138, 0.132, 1.09], paint)
+            s.trim(p.add(xyz(sign * 5.17, offset, 10.79)).array(), [0.132, 0.138, 1.09], paint)
+        }
+    }
+    for z in [11.53f32, 12.41] {
+        yard_column(mut s, p.add(flight.Z.scale(z)), 4.59, 0.28, YARD_IRON)
+    }
+    yard_pipe(mut s, p.add(flight.Z.scale(11.54)), p.add(flight.Z.scale(12.61)), 8.52, YARD_TEAL)
+
+    s.obb(crane_point(p, rotation, -2.62, 0.0, 13.18), xyz(19.86, 9.63, 1.41), rotation, paint)
+    for side in BOTH {
+        for z in [12.56f32, 13.82] {
+            s.oriented(crane_point(p, rotation, -2.62, 4.85 * side, z),
+                xyz(19.95, 0.23, 0.157), rotation, YARD_IRON)
+        }
+        for j in -5i64..3i64 {
+            let x = j.to_f32() * 2.33
+            s.oriented(crane_point(p, rotation, x, 4.873 * side, 13.19),
+                xyz(0.184, 0.194, 1.174), rotation, yard_weathered(paint, 0.812))
+        }
+        for x in [-12.76f32, -11.31] {
+            s.oriented(crane_point(p, rotation, x, 4.413 * side, 15.6),
+                xyz(0.239, 0.184, 3.786), rotation, YARD_IRON)
+            s.oriented(crane_point(p, rotation, x, 4.454 * side, 17.45),
+                xyz(0.428, 0.31, 0.223), rotation, ZINC)
+        }
+    }
+    let _ = s.on_base(MACHINERY_ID.to_u64(),
+        crane_point(p, rotation, -6.71, 0.0, 13.885), xyz(0.919, 0.934, 1.017), rotation)?
+    for i in 0..4 {
+        s.obb(crane_point(p, rotation, -12.0, 0.0, 14.35 + i.to_f32() * 0.88),
+            xyz(2.37, 8.71, 0.839), rotation, YARD_CEMENT)
+    }
+    for side in BOTH {
+        yard_handrail(mut s, crane_point(p, rotation, -12.2, 4.62 * side, 13.89),
+            crane_point(p, rotation, 7.16, 4.62 * side, 13.89), 11, YARD_CREAM)
+        let apex = crane_point(p, rotation, -3.33, side * 1.64, 36.57)
+        let front = crane_point(p, rotation, 3.0, side * 3.11, 14.0)
+        let aft = crane_point(p, rotation, -10.68, side * 2.94, 18.3)
+        yard_girder(mut s, front, apex, 1.01, paint)
+        yard_girder(mut s, aft, apex, 0.79, paint)
+        for j in 0..5 {
+            let t = 0.16 * j.to_f32()
+            yard_girder(mut s, lerp_point(front, apex, t + 0.17), lerp_point(aft, apex, t), 0.31, paint)
+            yard_girder(mut s, lerp_point(front, apex, t + 0.17),
+                lerp_point(aft, apex, t + 0.16), 0.31, paint)
+        }
+    }
+    let pivot = crane_point(p, rotation, -3.33, 0.0, 36.57)
+    yard_pipe(mut s, pivot.sub(across.scale(2.14)), pivot.add(across.scale(2.14)), 1.72, YARD_IRON)
+    s.block(pivot.add(flight.Z.scale(1.1)), xyz(0.31, 0.31, 0.55), YARD_BEACON)
+
+    let scale = yard_size(CABIN_ID).scale(1.21)
+    s.variant(CABIN_ID.to_u64(), crane_point(p, rotation, 4.52, 3.09, 13.89 + scale.z * 0.5),
+        scale, rotation, .Some(paint))?
+
+    let heel = crane_point(p, rotation, 5.0, -1.11, 15.2)
+    let axis = radial.scale(elevation.cos()).add(flight.Z.scale(elevation.sin()))
+    let up = axis.cross(across)
+    let head = heel.add(axis.scale(49.0))
+    let boom = Boom { heel, head, up, across }
+    for side in BOTH {
+        for j in 0..12 {
+            for sign in BOTH {
+                yard_girder(mut s, boom.node(j, side, sign), boom.node(j + 1, side, sign), 0.27, paint)
+            }
+            let d: f32 = if j % 2 == 0 { 1.0 } else { -1.0 }
+            yard_girder(mut s, boom.node(j, side, d), boom.node(j + 1, side, -d), 0.16, paint)
+            yard_girder(mut s, boom.node(j, d, side), boom.node(j + 1, -d, side), 0.16, paint)
+            yard_girder(mut s, boom.node(j, side, -1.0), boom.node(j, side, 1.0), 0.159, paint)
+            if j % 2 == 0 {
+                yard_girder(mut s, boom.node(j, -1.0, side), boom.node(j, 1.0, side), 0.139, paint)
+            }
+        }
+        let top = pivot.add(across.scale(side).scale(1.21))
+        yard_wire(mut s, top, boom.node(10, side, 1.0), 0.113, YARD_IRON)
+        yard_wire(mut s, top, boom.node(12, side, 1.0), 0.096, YARD_IRON)
+        yard_wire(mut s, crane_point(p, rotation, -11.0, 2.8 * side, 16.97), top, 0.139, YARD_IRON)
+    }
+    yard_pipe(mut s, head.sub(across.scale(1.42)), head.add(across.scale(1.42)), 2.56, YARD_IRON)
+    yard_column(mut s, head.add(flight.Z.scale(1.48)), 0.131, 0.422, YARD_BEACON)
+    crane_pulley(mut s, head, head.z - 18.0, rotation, rotation, 1.19)?
+}
+
+priv fn crane_point(p: flight.V, q: flight.Q, x: f32, y: f32, z: f32) -> flight.V {
+    p.add(q.rotate_fused(xyz(x, y, z)))
+}
+
+@derive(Copy)
+priv struct Boom { priv heel: flight.V, priv head: flight.V, priv up: flight.V, priv across: flight.V }
+
+priv fn Boom.node(b: Boom, i: u64, y: f32, z: f32) -> flight.V {
+    let t = i.to_f32() / 12.0
+    let radius = 1.1 + 0.96 * (t * std.f32.PI).sin()
+    lerp_point(b.heel, b.head, t).add(b.up.scale(z).add(b.across.scale(y)).scale(radius))
+}
+
+test "both slewing cranes stand on rails with room for a crossing" {
+    provide { std.sys.Host } {
+        let s = Scene { place: .Varvet }
+        crane_build(mut s)?
+        let c = flight.Course { boxes: s.boxes.view_of(), parts: s.fixtures.view_of() }
+        for x in [-89.0f32, 106.0] {
+            assert c.clearance(xyz(x - 9.0, YARD_QUAY, 10.0), xyz(x + 9.0, YARD_QUAY, 10.0), 0.46) == 1.0
+            assert c.clearance(xyz(x, YARD_QUAY - 8.0, 10.0), xyz(x, YARD_QUAY + 8.0, 10.0), 0.46) == 1.0
+            for y in [YARD_QUAY - YARD_GAUGE, YARD_QUAY + YARD_GAUGE] {
+                let hit = c.clearance(xyz(x - 10.0, y, 7.26), xyz(x, y, 7.26), 0.1)
+                assert hit >= 0.31 && hit < 0.39
+                let hub = x - 4.88
+                assert c.clearance(xyz(hub, y - 2.0, 7.24), xyz(hub, y + 2.0, 7.24), 0.1) == 1.0
+            }
+        }
+    }
+}
+
+test "all twenty-four openings cross both gantry webs" {
+    provide { std.sys.Host } {
+        let s = Scene { place: .Varvet }
+        for x in [-2.21f32, 2.21] { crane_span(mut s, xyz(x, -33.0, 53.7), xyz(59.0, 2.12, 4.7), 6)? }
+        let c = flight.Course { boxes: s.boxes.view_of(), parts: s.fixtures.view_of() }
+        let pitch: f32 = 59.0 / 24.0
+        for slot in 0..24 {
+            let at = -62.5 + pitch * slot.to_f32()
+            let y = at + 0.5 * pitch
+            assert c.clearance(xyz(-5.0, y, 53.7), xyz(5.0, y, 53.7), 0.17) == 1.0
+            assert c.clearance(xyz(-5.0, at, 53.7), xyz(5.0, at, 53.7), 0.17) < 1.0
+            assert c.clearance(xyz(-5.0, y, 55.74), xyz(5.0, y, 55.74), 0.17) < 1.0
+        }
+    }
+}

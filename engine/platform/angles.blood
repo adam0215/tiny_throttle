@@ -1,0 +1,30 @@
+namespace mac
+
+@repr(C) @derive(Copy)
+pub struct UnitCircle { pub sine: f32, pub cosine: f32 }
+
+// The recorded pilot closes a feedback loop. Use the same Apple single-precision
+// rounding as the original camera tracks for the tangent and wrapped heading.
+pub shareable extern service Angles {
+    fn tangent(x: f32) -> f32 = "tanf"
+    fn angle(y: f32, x: f32) -> f32 = "atan2f"
+    fn unit(x: f32) -> UnitCircle = "__sincosf_stret"
+    fn sine(phase: f32) -> f32 = "sinf"
+    fn decay(exponent: f32) -> f32 = "expf"
+}
+
+pub fn circle(x: f32) -> (f32, f32) needs { Angles } {
+    let p = Angles.unit(x)
+    (p.sine, p.cosine)
+}
+pub fn shortest(angle: f32) -> f32 needs { Angles } {
+    let p = Angles.unit(angle)
+    Angles.angle(p.sine, p.cosine)
+}
+
+// Preserve the Apple Silicon reference mix by using the same functions on
+// environmental voices and room decay.
+pub layer AudioMath.Apple: workers.AudioMath needs { Angles } {
+    fn sine(phase: f32) -> f32 { Angles.sine(phase) }
+    fn decay(exponent: f32) -> f32 { Angles.decay(exponent) }
+}

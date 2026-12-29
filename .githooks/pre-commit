@@ -1,0 +1,8 @@
+#!/bin/sh
+set -eu
+. ./scripts/blood-env
+blood --frozen build tools.main -o target/tools
+target/tools check-paths
+target/tools check-boundaries
+target/tools check-realtime
+exec blood --frozen lint

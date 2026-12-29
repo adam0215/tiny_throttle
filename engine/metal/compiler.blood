@@ -1,0 +1,42 @@
+namespace metal
+
+// Compiler tasks create private descriptors and immutable state on a
+// shared MTLDevice. Drawables, command encoders and queue submission
+// remain in the host-only Metal service.
+pub shareable extern service Compiler {
+    fn push() -> Id = "objc_autoreleasePoolPush"
+    fn pop(pool: Id) = "objc_autoreleasePoolPop"
+    @objc("release") fn release(id: Id)
+    @objc("UTF8String") fn utf8(text: Id) -> std.ffi.CStr
+    @objc("setPixelFormat:") fn pixel_format(desc: Id, format: u64)
+    @objc_class("NSString") fn string_class() -> Id
+    @objc("alloc") fn alloc(cls: Id) -> Id
+    @objc("new") fn create(cls: Id) -> Id
+    @objc("initWithBytes:length:encoding:") fn string(obj: Id, @ptr src: [u8], n: u64, encoding: u64) -> Id
+    @objc("localizedDescription") fn description(err: Id) -> Id
+    @objc("newLibraryWithSource:options:error:")
+    fn library(device: Id, text: Id, options: Option<Id>, mut error: Failure) -> Option<Id>
+    @objc("newFunctionWithName:") fn shader(lib: Id, name: Id) -> Option<Id>
+    @objc_class("MTLRenderPipelineDescriptor") fn pipeline_descriptor() -> Id
+    @objc("setVertexFunction:") fn vertex_fn(desc: Id, shader: Id)
+    @objc("setFragmentFunction:") fn fragment_fn(desc: Id, shader: Id)
+    @objc("setDepthAttachmentPixelFormat:") fn depth_format(desc: Id, format: u64)
+    @objc("setRasterSampleCount:") fn raster_samples(desc: Id, count: u64)
+    @objc("setAlphaToCoverageEnabled:") fn alpha_coverage(desc: Id, enabled: bool)
+    @objc("colorAttachments") fn colors(desc: Id) -> Id
+    @objc("objectAtIndexedSubscript:") fn item(array: Id, index: u64) -> Id
+    @objc("setBlendingEnabled:") fn blend(desc: Id, enabled: bool)
+    @objc("setSourceRGBBlendFactor:") fn source_rgb(desc: Id, factor: u64)
+    @objc("setDestinationRGBBlendFactor:") fn dest_rgb(desc: Id, factor: u64)
+    @objc("setSourceAlphaBlendFactor:") fn source_a(desc: Id, factor: u64)
+    @objc("setDestinationAlphaBlendFactor:") fn dest_a(desc: Id, factor: u64)
+    @objc("newRenderPipelineStateWithDescriptor:error:")
+    fn pipeline(device: Id, desc: Id, mut error: Failure) -> Option<Id>
+    @objc_class("MTLDepthStencilDescriptor") fn depth_descriptor() -> Id
+    @objc("setDepthCompareFunction:") fn compare(desc: Id, compare: u64)
+    @objc("setDepthWriteEnabled:") fn write_depth(desc: Id, enabled: bool)
+    @objc("newDepthStencilStateWithDescriptor:") fn depth_state(device: Id, desc: Id) -> Option<Id>
+
+    @objc("newComputePipelineStateWithFunction:error:")
+    fn compute_state(device: Id, kernel: Id, mut error: Failure) -> Option<Id>
+}

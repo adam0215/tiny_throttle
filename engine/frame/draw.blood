@@ -1,0 +1,90 @@
+namespace frame
+
+@derive(Copy)
+pub struct Mesh {
+    pub first: u64 = 0
+    pub count: u64 = 0
+    pub base: u64 = 0
+}
+
+@derive(Copy)
+pub struct Batch {
+    pub layer: u32
+    pub levels: [Mesh; 3]
+    pub shadow: Mesh = Mesh {}
+    pub factor: f32
+    pub first: u64
+    pub count: u64
+    pub node: u64
+    pub adaptive_detail: bool = false
+}
+
+@derive(Copy)
+pub struct Draw {
+    pub mesh: Mesh = Mesh {}
+    pub layer: u32 = 0
+    pub start: u64 = 0
+    pub count: u64 = 0
+    pub detail: u64 = 0
+}
+
+@derive(Copy)
+pub struct Visible {
+    pub draws: u64 = 0
+    pub instances: u64 = 0
+    pub triangles: u64 = 0
+}
+
+/// Keep immutable transforms resident on the GPU. Only 32-bit references change per view.
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+pub fn Frustum.draws(f: Frustum, batches: [Batch], parts: [Part<u32>], clusters: [Cluster],
+                     mut ids: [u32], mut commands: [Draw]) -> Visible fails { CapacityExceeded } {
+    f.draw_layers(batches, parts, clusters, mut ids, mut commands) { _ => true }?
+}
+
+/// Selecting whole batches keeps the compacted transform IDs, counts
+/// and draw offsets in step, even for disjoint material groups.
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+pub fn Frustum.draw_layers(f: Frustum, batches: [Batch], parts: [Part<u32>], clusters: [Cluster],
+                           mut ids: [u32], mut commands: [Draw], include: u32 -> bool)
+    -> Visible fails { CapacityExceeded } {
+    let v = Visible {}
+    let camera = f
+    if ids.len() < parts.len() { fail CapacityExceeded {} }
+    for g in batches {
+        let n = g.count
+        let k = cluster_count(n)
+        if g.first > parts.len() || n > parts.len() - g.first || g.node > clusters.len()
+           || k > clusters.len() - g.node || n > ids.len() - v.instances {
+            fail CapacityExceeded {}
+        }
+        if !include(g.layer) { continue }
+        // A projected leaf or distant card still needs its own handoff
+        // thresholds when a capture requests full resolution elsewhere.
+        camera.full_detail = f.full_detail && !g.adaptive_detail
+        let source = v.instances
+        let visible = camera.collect(parts[g.first..(g.first + n)], clusters[g.node..(g.node + k)],
+                                     mut ids[v.instances..(v.instances + n)], g.factor)?
+        for i in 0..3 {
+            let count = visible[i]
+            let mesh = g.levels[i]
+            if count == 0 { continue }
+            if mesh.count == 0 {
+                source += count
+                continue
+            }
+            // Empty levels do not occupy GPU instance slots. Move only the
+            // live suffix down over that gap, with overlap-safe forward writes.
+            if source != v.instances {
+                for j in 0..count { ids[v.instances + j] = ids[source + j] }
+            }
+            if v.draws >= commands.len() { fail CapacityExceeded {} }
+            commands[v.draws] = Draw { mesh, layer: g.layer, start: v.instances, count, detail: i }
+            v.draws += 1
+            v.triangles += count * (mesh.count / 3)
+            v.instances += count
+            source += count
+        }
+    }
+    v
+}

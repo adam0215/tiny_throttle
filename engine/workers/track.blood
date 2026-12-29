@@ -1,0 +1,298 @@
+namespace workers
+
+@derive(std.Json, Eq)
+pub struct Selection {
+    pub page: str
+    pub row: u64
+    pub item: str
+    pub value: Option<f32>
+    pub preview: Option<str>
+    pub tuning: bool
+}
+
+@derive(Copy, std.Json, Eq) @std.Json(rename_all: "snake_case")
+pub enum Stage { Loading, Bench, Flight { fpv: bool, showcase: bool } }
+
+/// The block timestamp is stored separately from the sample channels.
+/// Older flight samples end just before the four rotor angles.
+pub const ROTOR_OFFSET: u64 = 40
+pub const FLIGHT_CHANNELS: u64 = ROTOR_OFFSET + 4
+
+pub fn Stage.accepts_channels(stage: Stage, count: u64) -> bool {
+    match stage {
+        .Loading => count == 14,
+        .Bench => count == 74,
+        .Flight { .. } => count == ROTOR_OFFSET || count == FLIGHT_CHANNELS,
+    }
+}
+
+test "motion reports and the player share the same bounds for each stage" {
+    let flight = Stage.Flight { fpv: true, showcase: false }
+    for n in 0..=96 {
+        assert Stage.Loading.accepts_channels(n) == (n == 14)
+        assert Stage.Bench.accepts_channels(n) == (n == 74)
+        assert flight.accepts_channels(n) == (n == 40 || n == 44)
+    }
+}
+
+@derive(std.Json, Eq)
+pub struct Context {
+    pub world: str
+    pub hour: f32
+    pub drone: str
+    pub size: Vec<u32>
+    pub menu: Option<Selection>
+    pub rewind: bool
+    pub crashed: bool
+    pub stage: Stage
+}
+
+@derive(std.Json)
+priv struct Header { format: str, clock: str }
+
+@derive(std.Json)
+pub struct Block {
+    pub us: u64
+    priv offset: u64
+    priv bytes: u64
+    pub frames: u64
+    priv columns: u64
+    pub state: Context
+}
+
+@derive(Copy, std.Json)
+pub struct End { pub end_us: u64, pub dropped_frames: u64, pub voice_error: bool }
+
+priv const LINE_LIMIT: u64 = 65536
+
+pub linear struct Track {
+    priv log: std.os.Fd
+    priv motion: std.os.Fd
+    priv offset: u64 = 0
+    priv start: u64 = 0
+    priv width: u64 = 0
+    priv state: Option<Context> = .None
+    priv rows: Vec<i32>
+    priv planes: Vec<u8> = []
+    priv gzip: Vec<u8> = []
+    priv scratch: std.compress.deflate.CompressScratch
+}
+
+pub fn new_file(path: str) -> std.os.Fd needs { std.sys.Fs } fails { Invalid } {
+    std.sys.Fs.open(path, .CreateNew) catch { _ => fail Invalid { message: "Cannot create $path" } }
+}
+
+pub fn write_bytes(file: std.os.Fd, bytes: [u8]) needs { std.sys.Fs } fails { Invalid } {
+    std.sys.Fs.write_all(file, bytes) catch { _ => fail Invalid { message: "Cannot write recording" } }
+}
+
+pub fn Track.open(folder: str) -> Track needs { std.sys.Fs } fails { Invalid } {
+    std.sys.Fs.create_dir_mode(folder, 448) catch { _ => fail Invalid { message: "Cannot create recording folder $folder" } }
+    let log = new_file("$folder/timeline.jsonl")?
+    errdefer std.sys.Fs.close_quiet(move log)
+    let header = Header { format: "tiny-throttle-1", clock: "monotonic_us" }
+    write_bytes(log, "${std.json.encode(header)}\n")?
+    let motion = new_file("$folder/motion.gz")?
+    Track {
+        log: move log, motion: move motion, rows: Vec.with_capacity(MAX_FRAMES * MAX_CHANNELS)
+        scratch: std.compress.deflate.CompressScratch.new()
+    }
+}
+
+pub fn Track.close(move t: Track) needs { std.sys.Fs } fails { Invalid } {
+    let Track { log, motion, offset: _, start: _, width: _, state: _, rows: _, planes: _, gzip: _, scratch: _ } = move t
+    let a = try std.sys.Fs.close(move motion)
+    let b = try std.sys.Fs.close(move log)
+    if a is .Err(_) || b is .Err(_) { fail Invalid { message: "Cannot close recording files" } }
+}
+
+pub fn Track.flush(mut t: Track) needs { std.sys.Fs } fails { Invalid } {
+    let .Some(state) = t.state else { return }
+    transpose(t.rows, t.width, mut t.planes)
+    t.gzip.clear()
+    let bytes = std.compress.gzip.compress_level_with_scratch_into(t.planes, 4, mut t.scratch, mut t.gzip)
+    let block = Block {
+        us: t.start, offset: t.offset, bytes
+        frames: t.rows.len() / t.width, columns: t.width, state: state.clone()
+    }
+    let line = "${std.json.encode(block)}\n"
+    if line.len() > LINE_LIMIT { fail Invalid { message: "Recording index line exceeds 64 KiB" } }
+
+    // Only publish an index line once its member can be read in full.
+    write_bytes(t.motion, t.gzip)?
+    write_bytes(t.log, line)?
+    t.offset += bytes
+    t.state = .None
+    t.rows.clear()
+}
+
+pub fn Track.append(mut t: Track, us: u64, move state: Context, channels: [i32]) needs { std.sys.Fs } fails { Invalid } {
+    let width = channels.len() + 1
+    if width > MAX_CHANNELS { fail Invalid { message: "Too many motion channels" } }
+    if t.state is .Some(previous) {
+        if us < t.start { fail Invalid { message: "Recording clock moved backwards" } }
+        if previous != state || t.width != width || t.rows.len() == width * MAX_FRAMES || us - t.start >= 5000000 {
+            t.flush()?
+        }
+    }
+    if t.state.is_none() {
+        t.state = .Some(move state)
+        t.start = us
+        t.width = width
+    }
+    t.rows.push((us - t.start).to_i32())
+    for i in 0..channels.len() { t.rows.push(channels[i]) }
+}
+
+pub fn Track.end(mut t: Track, end_us: u64, dropped_frames: u64, voice_error: bool)
+    needs { std.sys.Fs } fails { Invalid } {
+    t.flush()?
+    let end = End { end_us, dropped_frames, voice_error }
+    write_bytes(t.log, "${std.json.encode(end)}\n")?
+}
+
+@derive(Copy, std.Json)
+priv struct Timestamp { us: Option<u64>, end_us: Option<u64> }
+
+priv fn read_file(path: str) -> std.os.Fd needs { std.sys.Fs } fails { Invalid } {
+    std.sys.Fs.open(path, .ReadNonBlockNoFollow) catch { _ => fail Invalid { message: "Cannot open $path" } }
+}
+
+/// Motion and microphone logs publish a row only after its newline.
+/// A crash may leave an incomplete final UTF-8 scalar.
+pub linear struct Index {
+    priv file: std.os.Fd
+    priv buffer: std.bytes.Bytes
+    priv offset: u64 = 0
+}
+
+pub fn Index.open(path: str) -> Index needs { std.sys.Fs } fails { Invalid } {
+    Index { file: read_file(path)?, buffer: std.bytes.Bytes.new() }
+}
+
+pub fn Index.close(move index: Index) needs { std.sys.Fs } {
+    let Index { file, buffer: _, offset: _ } = move index
+    std.sys.Fs.close_quiet(move file)
+}
+
+pub fn Index.line(mut r: Index) -> Option<Vec<u8>> needs { std.sys.Fs } fails { Invalid } {
+    loop {
+        if std.bytes.find_byte_opt(r.buffer.view_of(), 10) is .Some(n) {
+            let line = r.buffer.view_range(0, n).to_vec()
+            r.buffer.consume(n + 1)
+            return .Some(move line)
+        }
+        if r.buffer.len() == LINE_LIMIT { fail Invalid { message: "Recording index line exceeds 64 KiB" } }
+        let room = LINE_LIMIT - r.buffer.len()
+        let count = std.sys.Fs.read_at(r.file, r.offset, room, mut r.buffer) catch {
+            _ => fail Invalid { message: "Cannot read recording index" }
+        }
+        if count == 0 { return .None }
+        r.offset += count
+    }
+}
+
+pub fn Index.timeline(folder: str) -> Index needs { std.sys.Fs } fails { Invalid } {
+    let r = Index.open("$folder/timeline.jsonl")?
+    errdefer Index.close(move r)
+    let .Some(line) = r.line()? else { fail Invalid { message: "Missing recording header" } }
+    let h = std.json.decode_bytes<Header>(line) catch { _ => fail Invalid { message: "Invalid recording header" } }
+    if h.format != "tiny-throttle-1" || h.clock != "monotonic_us" {
+        fail Invalid { message: "Unknown recording format" }
+    }
+    move r
+}
+
+pub enum Event { Motion(Block), End(End) }
+
+pub fn Index.event(mut r: Index) -> Option<Event> needs { std.sys.Fs } fails { Invalid } {
+    let .Some(line) = r.line()? else { return .None }
+    let time = std.json.decode_bytes<Timestamp>(line) catch { _ => fail Invalid { message: "Invalid recording index" } }
+    if time.end_us.is_some() {
+        let end = std.json.decode_bytes<End>(line) catch { _ => fail Invalid { message: "Invalid recording end" } }
+        return .Some(.End(move end))
+    }
+    let block = std.json.decode_bytes<Block>(line) catch { _ => fail Invalid { message: "Invalid motion block" } }
+    .Some(.Motion(move block))
+}
+
+priv fn select_block(mut log: Index, us: u64) -> Block needs { std.sys.Fs } fails { Invalid } {
+    let selected: Vec<u8> = []
+    while log.line()? is .Some(line) {
+        let time = std.json.decode_bytes<Timestamp>(line) catch { _ => fail Invalid { message: "Invalid recording index" } }
+        if time.end_us is .Some(end) {
+            if us > end { fail Invalid { message: "Past the end of the recording" } }
+            break
+        }
+        if time.us is .Some(start) {
+            if start > us && !selected.is_empty() { break }
+            selected = move line
+        }
+    }
+    std.json.decode_bytes<Block>(selected) catch { _ => fail Invalid { message: "Missing or invalid motion block" } }
+}
+
+pub fn Block.sample(block: Block, folder: str, us: u64) -> (u64, Vec<i32>) needs { std.sys.Fs } fails { Invalid } {
+    if block.bytes == 0 || block.bytes > 131072 || block.state.size.len() != 2 || block.offset > std.i64.MAX.to_u64() - block.bytes {
+        fail Invalid { message: "Invalid motion block size" }
+    }
+    let file = read_file("$folder/motion.gz")?
+    defer std.sys.Fs.close_quiet(move file)
+    let data = std.sys.Fs.read_exact_at(file, block.offset, block.bytes) catch {
+        _ => fail Invalid { message: "Incomplete motion block" }
+    }
+    let (elapsed, row) = select_motion(data, block.columns, block.frames, us.saturating_sub(block.us))?
+    if elapsed > std.u64.MAX - block.us { fail Invalid { message: "Invalid motion timestamp" } }
+    (block.us + elapsed, move row)
+}
+
+pub fn read_frame(folder: str, us: u64) -> (Context, u64, Vec<i32>) needs { std.sys.Fs } fails { Invalid } {
+    let log = Index.timeline(folder)?
+    defer Index.close(move log)
+    let block = select_block(mut log, us)?
+    let (time, row) = block.sample(folder, us)?
+    (move block.state, time, move row)
+}
+
+pub fn read_at(folder: str, us: u64) -> (Context, Vec<i32>) needs { std.sys.Fs } fails { Invalid } {
+    let (state, _, row) = read_frame(folder, us)?
+    (move state, move row)
+}
+
+test "recording follows monotonic time through rewinds, pauses and incomplete final writes" {
+    provide { std.sys.MemFs() } {
+        let take = "visit"
+        let t = Track.open(take)?
+        defer { let _ = try Track.close(move t) }
+        let state = Context {
+            world: "koket", drone: "scout", size: [2560, 1440], hour: 15.5
+            menu: .None, rewind: false, crashed: false, stage: .Flight { fpv: true, showcase: false }
+        }
+        t.append(1000, state.clone(), [120])?
+        t.append(1000000, state.clone(), [130])?
+        t.append(2000000, state.clone(), [10])?
+        state.stage = .Loading
+        t.append(3000000, move state, [0])?
+        t.end(8000000, 0, false)?
+        let (first, timestamp, a) = read_frame(take, 2500000)?
+        assert timestamp == 2000000
+        let (last, b) = read_at(take, 5000000)?
+        assert first.stage == .Flight { fpv: true, showcase: false } && a[0] == 10
+        assert last.stage == .Loading && b[0] == 0
+        assert (try read_at(take, 9000000)) is .Err(_)
+        let log = std.sys.Fs.read("visit/timeline.jsonl")?
+        let n = std.bytes.rfind(log, r#"{"end_us""#) ?? 0
+        assert n > 0
+        let broken = log.view_range(0, n).to_vec()
+        broken.push_bytes(r#"{"us":"#)
+        broken.push(195)
+        std.sys.Fs.write("visit/timeline.jsonl", broken)?
+        let (_, c) = read_at(take, 5000000)?
+        assert c[0] == 0
+        let data = std.sys.Fs.read("visit/motion.gz")?
+        let _ = data.pop()?
+        std.sys.Fs.write("visit/motion.gz", data)?
+        assert (try read_at(take, 5000000)) is .Err(_)
+        assert (try read_at(take, 2500000)) is .Ok(_)
+    }
+}

@@ -1,0 +1,56 @@
+namespace lab
+
+@derive(std.Json)
+priv struct Budget {
+    priv ok: bool
+    priv samples: u64
+    priv mean_ns: u64
+    priv p95_ns: u64
+    priv internal_fps: u64 = 70
+    priv public_fps: u64 = 60
+    priv public_pass: bool
+}
+
+priv fn meets(mean: u64, remainder: u64, n: u64, p95: u64, fps: u64) -> bool {
+    let limit = 1000000000u64 / fps
+    if p95 > limit || mean > limit { return false }
+    if mean < limit { return true }
+
+    // At the integer boundary, compare the part of a nanosecond left
+    // over in the mean with the exact fractional frame time.
+    let fraction = 1000000000u64 % fps
+    remainder <= (n / fps) * fraction + ((n % fps) * fraction) / fps
+}
+
+priv fn measure(mut frames: Vec<u64>) -> Budget fails { Invalid } {
+    let n = frames.len()
+    if n < 600 || frames.contains(0) {
+        fail Invalid { message: "supply at least 600 positive frame intervals in nanoseconds" }
+    }
+    frames.sort()
+    let p95 = frames[n - n / 20 - 1]
+
+    // Accumulate the total in base n so even n copies of u64.MAX fit.
+    let mean: u64 = 0
+    let remainder: u64 = 0
+    for t in frames {
+        mean += t / n
+        let part = t % n
+        if remainder >= n - part {
+            mean += 1
+            remainder -= n - part
+        } else { remainder += part }
+    }
+    Budget {
+        ok: meets(mean, remainder, n, p95, 70), samples: n, mean_ns: mean
+        p95_ns: p95, public_pass: meets(mean, remainder, n, p95, 60)
+    }
+}
+
+test "the 70 Hz gate checks both the mean and nearest-rank p95" {
+    let frames = Vec.filled<u64>(600, 14285714)
+    assert measure(mut frames)?.ok
+    frames[599] = 16000000
+    let b = measure(mut frames)?
+    assert !b.ok && b.public_pass && b.p95_ns == 14285714
+}

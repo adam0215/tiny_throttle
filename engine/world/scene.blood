@@ -1,0 +1,133 @@
+namespace world
+
+/// Studio and the game keep the authored shape separate from its draw proxy.
+/// The two 16-bit part codes select an imported material group, species or reed head.
+@derive(Copy)
+pub struct Surface {
+    pub center: flight.V
+    pub size: flight.V
+    pub rotation: flight.Q
+    pub paint: [f32; 4]
+    pub shape: u32
+    pub model: u16
+    pub group: u16
+}
+
+pub struct Scene {
+    pub place: Place
+    pub surfaces: Vec<Surface> = []
+    pub boxes: Vec<flight.Obstacle> = []
+    pub fixtures: Vec<flight.Fixture> = []
+    pub placements: Vec<Placement> = []
+}
+
+priv fn triple(b: [u8], at: u64) -> flight.V {
+    flight.v(workers.scalar(b, at), workers.scalar(b, at + 4), workers.scalar(b, at + 8))
+}
+
+priv fn quad(b: [u8], at: u64) -> [f32; 4] {
+    [workers.scalar(b, at), workers.scalar(b, at + 4), workers.scalar(b, at + 8), workers.scalar(b, at + 12)]
+}
+
+pub fn Surface.valid(s: Surface) -> bool {
+    for x in s.center.array() { if !(x.abs() < 10000.0) { return false } }
+    for x in s.size.array() { if !(x > 0.0 && x < 10000.0) { return false } }
+    for i in 0..3 {
+        if !(s.paint[i] >= 0.0 && s.paint[i] <= 1.0) { return false }
+    }
+    let kind = s.paint[3]
+    if !(kind >= 0.0 && kind <= 29.0 && kind == kind.floor()) { return false }
+    if !((s.rotation.dot(s.rotation) - 1.0).abs() <= 0.0001) { return false }
+    match s.shape {
+        6 => model_group(s.model, s.group),
+        7 => s.group == 0 && s.model < 9,
+        11 => s.group == 0 && s.model <= 1,
+        _ => s.shape <= 10 && s.group == 0 && s.model == 0,
+    }
+}
+
+priv fn read_surface(b: [u8]) -> Surface fails { workers.Invalid } {
+    let s = Surface {
+        center: triple(b, 0), size: triple(b, 12), rotation: flight.Q.from_array(quad(b, 24))
+        paint: quad(b, 40), shape: std.bytes.load_u32_le(b, 56)
+        model: std.bytes.load_u16_le(b, 60), group: std.bytes.load_u16_le(b, 62)
+    }
+    if !s.valid() { fail workers.Invalid { message: "Invalid shape ${s.shape} (${s.model}, ${s.group})" } }
+    s
+}
+
+priv fn read_fixture(b: [u8]) -> flight.Fixture fails { workers.Invalid } {
+    let c = triple(b, 0)
+    let size = triple(b, 12)
+    let q = flight.Q.from_array(quad(b, 24))
+    for value in c.array() {
+        if !(value.abs() < 10000.0) { fail workers.Invalid { message: "Invalid fixture origin" } }
+    }
+    for value in size.array() {
+        if !(value > 0.0 && value < 10000.0) { fail workers.Invalid { message: "Invalid fixture extent" } }
+    }
+    if b[40] > 1 || b[42] != 0 || b[43] != 0 {
+        fail workers.Invalid { message: "Invalid collision flags" }
+    }
+    let .Some(fixture) = flight.Fixture.new(c, size, q, b[40] == 1) else {
+        fail workers.Invalid { message: "Invalid collision shape" }
+    }
+    fixture.material = match b[41] {
+        0 => .Hard, 1 => .Metal, 2 => .Wood, 3 => .Glass, 4 => .Soft,
+        _ => fail workers.Invalid { message: "Unknown collision material" },
+    }
+    fixture
+}
+
+pub fn read_scene(mut r: std.bytes.Reader, place: Place) -> Scene fails { workers.Invalid } {
+    workers.magic(mut r, "FRS2")?
+    let id = workers.word(mut r)?
+    let faces = workers.word(mut r)?
+    let boxes = workers.word(mut r)?
+    let fixtures = workers.word(mut r)?
+    if id != place.id() || faces == 0 || faces > 100000 || boxes > faces || fixtures > faces {
+        fail workers.Invalid { message: "Invalid scenery counts for ${place.name()}" }
+    }
+    if r.remaining() < faces * 64 + boxes * 24 + fixtures * 44 {
+        fail workers.Invalid { message: "Truncated scenery for ${place.name()}" }
+    }
+    let scene = Scene {
+        place, surfaces: Vec.with_capacity(faces), boxes: Vec.with_capacity(boxes), fixtures: Vec.with_capacity(fixtures)
+    }
+    for _ in 0..faces {
+        scene.surfaces.push(read_surface(workers.take(mut r, 64)?)?)
+    }
+    for _ in 0..boxes {
+        let b = workers.take(mut r, 24)?
+        let low = triple(b, 0)
+        let high = triple(b, 12)
+        let extent = low.abs().max(high.abs())
+        if !low.finite() || !high.finite() || extent.x.max(extent.y).max(extent.z) >= 10000.0
+            || low.x >= high.x || low.y >= high.y || low.z >= high.z {
+            fail workers.Invalid { message: "Invalid scenery box" }
+        }
+        scene.boxes.push(flight.Obstacle { low, high })
+    }
+    for _ in 0..fixtures {
+        let b = workers.take(mut r, 44)?
+        scene.fixtures.push(read_fixture(b)?)
+    }
+    move scene
+}
+
+pub fn Scene.decode(place: Place, data: [u8]) -> Scene fails { workers.Invalid } {
+    let r = std.bytes.Reader.new(data)
+    let scene = read_scene(mut r, place)?
+    workers.end(r)?
+    move scene
+}
+
+pub fn Place.scene(p: Place) -> Scene needs { std.sys.Fs } fails { workers.Invalid } {
+    match p {
+        .Blueprint => blueprint(),
+        .Varvet => shipyard()?,
+        .Appelbacken => farmstead()?,
+        .Skaret => archipelago()?,
+        .Koket => kitchen()?,
+    }
+}

@@ -1,0 +1,61 @@
+namespace render
+
+@derive(Copy)
+pub struct Fleet {
+    pub craft: [Craft; 3]
+    pub volumes: metal.Id
+}
+
+pub fn Fleet.select(f: Fleet, d: flight.Drone) -> Craft {
+    f.craft[match d { .Freestyle => 0u64, .Whoop => 1u64, .Scout => 2u64 }]
+}
+
+priv fn append_ranges(mut target: Vec<u8>, source: [u8], spans: [workers.Span]) -> workers.Span {
+    let start = target.len() / 4
+    for span in spans {
+        target.push_bytes(source[(span.start * 4)..(span.end * 4)])
+    }
+    workers.Span { start, front: start, end: target.len() / 4 }
+}
+
+/// The flying, parked and shadow draws share vertices. Store each parked
+/// layer contiguously to submit it once even when many details are visible.
+priv fn install(mut r: metal.Resources, ctx: metal.Context, mut volumes: Vec<u8>, drone: flight.Drone,
+                model: workers.Aircraft) -> Craft needs { metal.Metal } fails { metal.Error } {
+    let layers = model.layers()
+    let spans = models.parked(model, layers.ordered)
+    let extra: Vec<u8> = Vec.with_capacity(layers.ordered.len())
+    let solid = append_ranges(mut extra, layers.ordered, spans[0])
+    let clear = append_ranges(mut extra, layers.ordered, spans[1])
+    let base = layers.ordered.len() / 4
+    layers.ordered.push_bytes(extra)
+    let start = layers.ordered.len() / 4
+    layers.ordered.push_bytes(models.silhouette(drone, model))
+    volumes.push_bytes(models.volume(drone, model))
+    Craft {
+        vertices: r.data(ctx, model.points)?
+        indices: r.data(ctx, layers.ordered)?
+        opaque: layers.opaque, clear: layers.clear
+        silhouette: workers.Span { start, front: start, end: layers.ordered.len() / 4 }
+        parked: [
+            workers.Span { start: solid.start + base, front: solid.front + base, end: solid.end + base },
+            workers.Span { start: clear.start + base, front: clear.front + base, end: clear.end + base },
+        ]
+    }
+}
+
+pub fn Fleet.upload(mut r: metal.Resources, ctx: metal.Context, plane: [workers.Aircraft; 3]) -> Fleet
+    needs { metal.Metal } fails { metal.Error } {
+    let size = [models.WIDTH, models.WIDTH, models.DEPTH * 3]
+    let volumes: Vec<u8> = Vec.with_capacity(4 * size[0] * size[1] * size[2])
+    let craft = [
+        install(mut r, ctx, mut volumes, .Freestyle, plane[0])?,
+        install(mut r, ctx, mut volumes, .Whoop, plane[1])?,
+        install(mut r, ctx, mut volumes, .Scout, plane[2])?,
+    ]
+    Fleet { craft, volumes: volume_map(mut r, ctx, size, volumes)? }
+}
+
+pub fn Fleet.new(mut r: metal.Resources, ctx: metal.Context) -> Fleet needs { metal.Metal } fails { metal.Error } {
+    Fleet.upload(mut r, ctx, [models.aircraft(.Freestyle), models.aircraft(.Whoop), models.aircraft(.Scout)])?
+}

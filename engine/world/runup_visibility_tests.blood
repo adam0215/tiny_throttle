@@ -1,0 +1,27 @@
+namespace world
+
+test "a quay wall splits a run of breakers without hiding the two edges" {
+    let coast = Coast {}
+    for i in 0..4 {
+        let center = flat(7.5, (i.to_f32() - 0.5) * RUNUP_TILE)
+        let half = flight.v(2.75, 2.75, 0.5)
+        let .Some(bounds) = frame.Bounds.new(center.sub(half).array(), center.add(half).array())
+            else { assert false; return }
+        coast.patches.push(CoastPatch { center, bounds, first: 2 * i, last: 2 * i + 2, source: 0, end: 0 })
+    }
+
+    let eye = flat(0.0, 1.5)
+    let lens = Lens.look(eye, flight.X, flight.Z, 1.1, 1.8)
+    let draws: Vec<[u64; 2]> = []
+    coast.visible(lens) { first, count => draws.push([first, count]) }
+    assert draws.len() == 1 && draws[0] == [0, 8]
+
+    let .Some(wall) = frame.Panel.new([3.0, 1.5, 0.0], [0.0, 1.9, 0.0], [0.0, 0.0, 0.6])
+        else { assert false; return }
+    let camera = lens.frustum()
+    camera.cover([wall])
+    assert !camera.intersects(coast.patches[1].bounds)
+    draws.clear()
+    coast.visible_in(eye, camera) { first, count => draws.push([first, count]) }
+    assert draws.len() == 2 && draws[0] == [0, 2] && draws[1] == [4, 4]
+}

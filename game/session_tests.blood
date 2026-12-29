@@ -1,0 +1,201 @@
+namespace tiny_throttle
+
+priv fn press(key: u16) -> Buttons { Buttons { held: key, pressed: key } }
+
+priv fn airborne(d: flight.Drone, height: f32) -> Session {
+    let settings = Settings {
+        drone: d, spawn: .Some(Spawn { position: flight.Z.scale(height) }), wind_mps: 4.0
+        ..Settings.defaults()
+    }
+    let s = Session.new(settings)
+    assert s.update(0, press(A), .None, flight.Course {}) == .Fly
+    let _ = s.update(0, Buttons {}, .None, flight.Course {})
+    move s
+}
+
+test "rewind then refly restores rotors controller weather and exact pose" {
+    let c = flight.Course {}
+    for d in flight.DRONES {
+        let s = airborne(d, 20.0)
+        let b = Buttons { input: flight.Input { throttle: d.profile().hover, axes: flight.v(0.07, 0.18, 0.05) } }
+        for _ in 0..50 { let _ = s.update(10000000, b, .None, c) }
+        let halfway = s.quad
+        for _ in 0..50 { let _ = s.update(10000000, b, .None, c) }
+        let finish = s.quad
+        let phase = s.phase
+        for _ in 0..50 { let _ = s.update(10000000, press(REWIND), .None, c) }
+        assert s.rewinding() && s.airflow() is .None
+        assert s.quad.ticks == halfway.ticks
+        assert s.quad.wind.velocity == halfway.wind.velocity
+        assert s.quad.body.position == halfway.body.position
+        for _ in 0..50 { let _ = s.update(10000000, b, .None, c) }
+        assert !s.rewinding() && s.quad.body.position == finish.body.position
+        assert s.quad.body.orientation == finish.body.orientation
+        assert s.quad.rpm() == finish.rpm() && s.quad.omega == finish.omega
+        assert s.phase == phase
+    }
+}
+
+test "history stops at eight seconds and never replays the discarded future" {
+    let s = airborne(.Freestyle, 350.0)
+    let c = flight.Course {}
+    let b = Buttons { input: flight.Input { throttle: 0.30 } }
+    for _ in 0..430 { let _ = s.update(20000000, b, .None, c) }
+    assert s.quad.ticks == 4300
+    for _ in 0..450 { let _ = s.update(20000000, press(REWIND), .None, c) }
+    assert s.quad.ticks == 300
+    let _ = s.update(20000000, Buttons {}, .None, c)
+    assert s.quad.ticks == 310
+    let _ = s.update(32000000, press(REWIND), .None, c)
+    assert s.quad.ticks == 300
+}
+
+test "disconnect cancels rewind and requires a real idle sample on resume" {
+    let s = airborne(.Scout, 5.0)
+    let c = flight.Course {}
+    let high = Buttons { input: flight.Input { throttle: 0.4 } }
+    let _ = s.update(30000000, high, .None, c)
+    let _ = s.update(10000000, press(REWIND), .None, c)
+    assert s.rewinding()
+    s.pause(.Disconnected)
+    assert s.awaiting_idle && !s.rewinding()
+    let ticks = s.quad.ticks
+    let _ = s.update(1000000000, press(MENU), .None, c)
+    let _ = s.update(10000000, high, .None, c)
+    assert s.awaiting_idle && s.notice == .Lock && s.quad.ticks == ticks
+    let _ = s.update(10000000, Buttons {}, .None, c)
+    assert !s.awaiting_idle && s.quad.ticks == ticks + 5
+}
+
+test "a masked menu gesture cannot unlock the throttle after reconnect" {
+    let s = airborne(.Whoop, 2.0)
+    let controls = Controls {}
+    let c = flight.Course {}
+    let idle = workers.Pad {}
+    let high = workers.Pad { axes: [0.0, 0.81, 0.0, 0.0] }
+    let partial = workers.Pad { axes: [0.0, 0.27, 0.0, 0.0] }
+    s.pause(.Disconnected)
+    let cal = s.settings.calibration
+    let _ = controls.sample(.Some(idle), 0, cal, 0.01, true)
+    let button = controls.sample(.Some(high), MENU, cal, 0.01, true)
+    assert button.pressed & UP != 0
+    assert s.update(0, button, .Some(high.axes), c) == .Fly
+    let ticks = s.quad.ticks
+    let masked = controls.sample(.Some(high), 0, cal, 0.01, false)
+    assert masked.input.throttle == 0.0
+    let _ = s.update(10000000, masked, .Some(high.axes), c)
+    assert s.awaiting_idle && s.quad.ticks == ticks
+    let released = controls.sample(.Some(partial), 0, cal, 0.01, false)
+    assert released.input.throttle > 0.20
+    let _ = s.update(10000000, released, .Some(partial.axes), c)
+    assert s.notice == .Lock && s.awaiting_idle && s.quad.ticks == ticks
+    let centered = controls.sample(.Some(idle), 0, cal, 0.01, false)
+    let _ = s.update(10000000, centered, .Some(idle.axes), c)
+    assert !s.awaiting_idle && s.quad.ticks == ticks + 5
+}
+
+test "pause freezes crash timer and rewind recovers before an impact" {
+    let s = airborne(.Freestyle, 8.0)
+    let c = flight.Course {}
+    for _ in 0..250 {
+        let _ = s.update(10000000, Buttons {}, .None, c)
+        if s.quad.crashed { break }
+    }
+    assert s.crash > 0.0
+    let timer = s.crash
+    let _ = s.update(20000000, press(MENU), .None, c)
+    let _ = s.update(2000000000, Buttons {}, .None, c)
+    assert s.crash == timer
+    let _ = s.update(0, press(A), .None, c)
+    let _ = s.update(20000000, press(REWIND), .None, c)
+    assert !s.quad.crashed && s.crash == 0.0
+    assert s.quad.body.velocity.z < -6.0
+}
+
+test "three seconds at mixed display rates respawn into a throttle lock" {
+    let c = flight.Course {}
+    let s = airborne(.Freestyle, 8.0)
+    for _ in 0..110 {
+        let _ = s.update(16000000, Buttons {}, .None, c)
+        if s.quad.crashed { break }
+    }
+    assert s.quad.crashed && s.crash == RESPAWN_SECONDS
+
+    // Round timestamps, then take differences so each second is exact.
+    let high = Buttons { input: flight.Input { throttle: 0.4 } }
+    for hz in [59u64, 60, 60] {
+        let previous = 0u64
+        for i in 1..=hz {
+            assert s.quad.crashed
+            let now = (i * 1000000000 + hz / 2) / hz
+            let _ = s.update(now - previous, high, .None, c)
+            previous = now
+        }
+    }
+    assert !s.quad.crashed && s.crash == 0.0 && s.height == 8.0
+    assert s.awaiting_idle && s.notice == .Lock
+}
+
+test "water splash survives substeps and is cleared by rewind" {
+    let s = airborne(.Whoop, 1.3)
+    let cells = [flight.WaterCell { depth: 3.0, amplitude: 1.0 }; 4]
+    let c = flight.Course { sea: true, water: flight.Water { rows: cells, width: 2, pitch: 50.0, chop: true } }
+    for _ in 0..80 {
+        let _ = s.update(24000000, Buttons {}, .None, c)
+        if s.quad.crashed { break }
+    }
+    assert s.water_impact > 1.0 && s.splash.is_some()
+    let _ = s.update(30000000, press(REWIND), .None, c)
+    assert s.splash is .None && !s.quad.flooded
+}
+
+test "a held camera key gives five repeats in seven tenths of a second" {
+    let c = flight.Course {}
+    let s = airborne(.Freestyle, 20.0)
+    let controls = Controls {}
+    let interval: u64 = 16666667
+    let initial = s.settings.profile().camera.tilt
+    controls.key(0x40000052, true) // Up
+    for frame in 0..=42 {
+        let b = controls.sample(.None, 0, s.settings.calibration, control_seconds(interval), false)
+        let _ = s.update(interval, b, .None, c)
+        if frame == 0 { assert s.settings.profile().camera.tilt == initial + 1.0 }
+        if frame == 41 { assert s.settings.profile().camera.tilt == initial + 5.0 }
+    }
+    // The fifth repeat falls exactly at 360 ms + 4 × 85 ms.
+    assert s.settings.profile().camera.tilt == initial + 6.0
+}
+
+test "a 70 Hz spawn hold saves on frame seventy and survives release" {
+    let c = flight.Course {}
+    let interval: u64 = 1000000000 / 70
+    for frames in [69u64, 70] {
+        let s = airborne(.Scout, 20.0)
+        let original = s.settings.departure()
+        for i in 0..frames {
+            let b = if i == 0 { press(A) } else { Buttons { held: A } }
+            let _ = s.update(interval, b, .None, c)
+        }
+        let _ = s.update(interval, Buttons {}, .None, c)
+        assert s.save_hold == 0.0 && !s.quad.crashed
+        if frames == 69 {
+            assert s.settings.departure() == original && s.notice != .Saved
+        } else {
+            assert s.notice == .Saved && s.settings.departure().position.z < original.position.z
+        }
+    }
+}
+
+test "hold saves a level launch, rewind preserves it and manual reset uses it" {
+    let c = flight.Course {}
+    let s = airborne(.Scout, 15.0)
+    let b = press(A)
+    b.input.throttle = 0.45
+    for _ in 0..51 { let _ = s.update(20000000, b, .None, c) }
+    assert s.notice == .Saved
+    let pad = s.settings.departure()
+    assert pad.position != flight.Z.scale(15.0)
+    let _ = s.update(32000000, press(REWIND), .None, c)
+    let _ = s.update(0, press(X), .None, c)
+    assert s.quad.body.position == pad.position && !s.rewinding()
+}

@@ -1,0 +1,121 @@
+namespace world
+
+/// Field boundaries remain open wherever they cross the old cart tracks.
+priv fn farm_meadow(mut s: Scene) needs { std.sys.Fs } fails { workers.Invalid } {
+    mill_creek(mut s)
+    mill_bridge(mut s)
+    let rails: [([f32; 2], [f32; 2]); 9] = [
+        ([-47.81, -36.0], [-44.12, -5.2]), ([-43.77, 5.0], [-44.68, 31.7]),
+        ([-128.0, 30.97], [-7.0, 34.0]), ([5.0, 34.0], [46.0, 37.18]),
+        ([-116.0, 101.0], [-64.0, 96.0]), ([-47.0, 95.48], [18.0, 93.37]),
+        ([43.0, -46.0], [46.17, -14.0]), ([-152.0, 32.0], [-149.0, 48.0]),
+        ([-149.0, 60.0], [-153.0, 110.0]),
+    ]
+    for (a, b) in rails { paddock_rails(mut s, farm_xy(a), farm_xy(b)) }
+
+    let walls: [([f32; 2], [f32; 2]); 6] = [
+        ([-125.0, -32.73], [-55.0, -28.42]), ([-53.0, -46.6], [12.0, -42.37]),
+        ([49.4, -33.0], [51.51, -6.0]), ([51.91, 5.0], [48.0, 26.0]),
+        ([-55.0, 21.0], [-13.0, 25.56]), ([134.0, -82.0], [129.0, -18.0]),
+    ]
+    for (a, b) in walls {
+        dry_stone(mut s, farm_xy(a), farm_xy(b))
+        thicket(mut s, farm_xy(a), farm_xy(b))
+    }
+    hay_bales(mut s)?
+
+    // Different yaw and blade phase make each turbine a readable landmark.
+    turbine(mut s, farm_earth(-327.0, -320.0), 0.7, 0.23)
+    turbine(mut s, farm_earth(-234.0, -377.0), 0.64, 1.4)
+    turbine(mut s, farm_earth(-102.0, -389.0), 0.72, 0.77)
+}
+
+priv fn farm_perp(v: flight.V) -> flight.V { flight.v(-v.y, v.x, 0.0) }
+
+/// Follow the local ridge between survey marks. A buckled section changes
+/// both the visible rail and its physical contact normal.
+priv fn field_boundary(a: flight.V, b: flight.V, d: f32) -> flight.V {
+    let v = b.sub(a).unit()
+    let fade = smooth01(d.min(a.sub(b).length() - d) * 0.277)
+    let at = a.add(v.scale(d))
+    let bend = workers.survey_sin(at.x * 0.166 + at.y * 0.234) * 0.691 + workers.survey_cos(at.y * 0.317 - at.x * 0.279) * 0.415
+    let p = at.add(farm_perp(v).scale(bend).scale(fade))
+    farm_earth(p.x, p.y)
+}
+
+priv fn paddock_rails(mut s: Scene, a: flight.V, b: flight.V) {
+    let last = field_boundary(a, b, 0.0)
+    let seed = LeafSeed { state: a.x.to_bits().rotate_left(11) ^ b.y.to_bits() }
+    let d: f32 = 0.0
+    let length = a.sub(b).length()
+    let last_height: f32 = 1.103
+    loop {
+        let at = field_boundary(a, b, d)
+        let height = seed.range(1.014, 1.173)
+        let lean = turn_x(seed.range(-0.066, 0.071))
+        let grain = tint(SILVER_WOOD, seed.range(0.82, 1.08))
+        s.obb(at.add(flight.Z.scale(height * 0.54)), flight.v(0.126, 0.127, height + 0.298), lean, grain)
+        if d > 0.0 {
+            let brace = d < 3.64 || d == length
+            for (f, g) in [(0.427f32, 0.427f32), (1.0, 1.0), (0.427, 1.0)] {
+                if f != g && !brace { continue }
+                let start = last.add(flight.Z.scale(f * last_height))
+                let end = at.add(flight.Z.scale(g * height))
+                let dir = end.sub(start)
+                let q = arc(flight.X, dir.unit())
+                s.obb(start.add(end).scale(0.5), flight.v(dir.length(), 0.079, 0.118), q, grain)
+            }
+        }
+        if d == length { break }
+        last = at
+        last_height = height
+        d += seed.range(2.62, 3.54)
+        if length - d < 1.5 { d = length }
+    }
+}
+
+priv fn dry_stone(mut s: Scene, a: flight.V, b: flight.V) {
+    let seed = LeafSeed { state: a.y.to_bits().rotate_left(13) ^ b.x.to_bits() }
+    let d: f32 = 0.0
+    let len = a.sub(b).length()
+    while d < len {
+        let next = d + seed.range(0.994, 1.508)
+        if len - next < 0.585 { next = len }
+        let start = field_boundary(a, b, d)
+        let end = field_boundary(a, b, next)
+        let at = start.add(end).scale(0.5)
+        let q = arc(flight.X, end.sub(start).unit())
+        let span = start.sub(end).length()
+        let h = seed.range(0.59, 0.816)
+        let size = flight.v(span + 0.008, seed.range(0.488, 0.583), h)
+        s.obb(at.add(flight.Z.scale(0.218)), size, q, tint(SHALE, seed.range(0.73, 1.08)))
+        let stones: u64 = if span < 1.149 { 2 } else { 3 }
+        let unit = span / stones.to_f32()
+        for i in 0..stones {
+            let x = (i.to_f32() + 0.5) * unit - span * 0.5
+            let block = at.add(q.rotate_fused(flight.v(x, seed.range(-0.085, 0.085), h - 0.085)))
+            let rot = q.mul(turn_y(seed.range(-0.23, 0.23))).mul(turn_z(seed.range(-0.36, 0.36)))
+            let cap = flight.v(unit + 0.055, seed.range(0.42, 0.61), seed.range(0.246, 0.421))
+            s.obb(block, cap, rot, tint(LICHEN, seed.range(0.74, 1.13)))
+        }
+        d = next
+    }
+}
+
+priv fn turbine(mut s: Scene, foot: flight.V, angle: f32, phase: f32) {
+    let tower = [0.865f32, 0.861, 0.799, 4.0]
+    let q = turn_z(angle)
+    let hub = foot.add(flight.Z.scale(32.0))
+    s.pillar(foot.add(flight.Z.scale(15.64)), flight.v(1.47, 1.47, 32.89), flight.Q {}, tower)
+    s.pillar(foot.add(flight.Z.scale(4.3)), flight.v(1.87, 1.87, 10.36), flight.Q {}, tower)
+    s.obb(hub, flight.v(5.15, 2.25, 2.15), q, tower)
+    let cap = hub.add(q.rotate_fused(flight.X).scale(3.0))
+    s.sphere(cap, flight.v(2.09, 2.03, 2.03), tower)
+    for i in 0..3 {
+        let blade = q.mul(turn_x(phase + i.to_f32() * std.f32.TAU / 3.0))
+        for (height, chord, offset) in [(3.1f32, 0.82f32, 0.0f32), (8.55, 0.68, 0.11), (14.0, 0.48, 0.24)] {
+            let at = cap.add(blade.rotate_fused(flight.v(0.0, offset, height)))
+            s.obb(at, flight.v(0.204, chord, 5.57), blade, tower)
+        }
+    }
+}

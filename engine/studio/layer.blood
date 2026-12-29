@@ -1,0 +1,48 @@
+namespace studio
+
+pub struct Layer {
+    priv inspector: overlay.Layer
+    priv present: metal.Id
+    priv guide: metal.Id
+    priv last: Option<PanelKey> = .None
+}
+
+pub fn Layer.source() -> str needs { std.sys.Fs } fails { metal.Error } {
+    std.sys.Fs.read_text("shaders/studio.metal") catch {
+        _ => fail metal.Error { message: "Cannot read shaders/studio.metal" },
+    }
+}
+
+pub fn Layer.new(mut r: metal.Resources, ctx: metal.Context, lib: metal.Id, source: str) -> Layer
+    needs { metal.Compiler, metal.Metal, overlay.Quartz } fails { metal.Error } {
+    let shader = r.compile(ctx, source)?
+    Layer {
+        inspector: overlay.Layer.new(mut r, ctx, lib, metal.DISPLAY_BGRA)?
+        present: r.pipeline(ctx, shader, "studio_screen", "studio_present", metal.Target {})?
+        guide: r.pipeline(ctx, shader, "studio_guide", "studio_highlight", metal.Target { blend: .Alpha })?
+    }
+}
+
+pub fn Layer.update(mut l: Layer, panel: Panel, catalog: Catalog, screen: Screen) {
+    let key = panel.key(screen)
+    if l.last is .Some(previous) && previous == key { return }
+    panel.paint(mut l.inspector.batch, l.inspector.atlas, catalog, screen)
+    l.last = .Some(move key)
+}
+
+pub fn Layer.draw(l: Layer, p: Preview, screen: Screen, slot: u64, cmd: metal.Id, image: metal.Id, target: metal.Id)
+    needs { metal.Metal } fails { metal.Error } {
+    let pass = metal.Pass { color: .Some(target) }
+    let enc = pass.begin(cmd)
+    metal.Metal.set_pipeline(enc.id, l.present)
+    metal.Metal.fragment_texture(enc.id, image, 0)
+    metal.Metal.draw(enc.id, 3, 0, 3)
+    let g = p.guides(screen)
+    if g.count != 0 {
+        metal.Metal.set_pipeline(enc.id, l.guide)
+        metal.Metal.vertex_uniform(enc.id, g.data, g.count * 20, 0)
+        metal.Metal.draw(enc.id, 1, 0, g.count)
+    }
+    enc.end()
+    l.inspector.submit(slot, cmd, target, false)?
+}

@@ -1,0 +1,66 @@
+namespace models
+
+priv fn size(m: workers.Aircraft) -> u64 { 16 + m.points.len() + m.faces.len() }
+
+priv fn header(mut bytes: Vec<u8>, m: workers.Aircraft) {
+    bytes.push_bytes("FRO2")
+    bytes.push_u32_le(m.front.to_u32())
+    bytes.push_u64_le(m.points.len() / 52)
+}
+
+priv fn fleet_header(mut bytes: Vec<u8>, drone: flight.Drone, m: workers.Aircraft) {
+    bytes.push_bytes(drone.id())
+    bytes.push_u64_le(size(m))
+    header(mut bytes, m)
+}
+
+priv fn encode(m: workers.Aircraft) -> Vec<u8> {
+    let bytes: Vec<u8> = Vec.with_capacity(size(m))
+    header(mut bytes, m)
+    bytes.push_bytes(m.points)
+    bytes.push_bytes(m.faces)
+    move bytes
+}
+
+priv fn export_all() -> Vec<u8> {
+    let bytes: Vec<u8> = Vec.with_capacity(18 * 1024 * 1024)
+    for drone in flight.DRONES {
+        let m = aircraft(drone)
+        fleet_header(mut bytes, drone, m)
+        bytes.push_bytes(m.points)
+        bytes.push_bytes(m.faces)
+    }
+    move bytes
+}
+
+priv fn read_model(mut r: std.bytes.Reader, drone: flight.Drone) -> workers.Aircraft fails { workers.Invalid } {
+    workers.magic(mut r, drone.id())?
+    let .Some(n) = r.u64_le() else { fail workers.Invalid { message: "Missing length for ${drone.id()}" } }
+    workers.aircraft(workers.take(mut r, n)?)?
+}
+
+/// Validate the entire revision before Studio can replace any part of the fleet.
+pub fn decode_all(data: [u8]) -> [workers.Aircraft; 3] fails { workers.Invalid } {
+    let r = std.bytes.Reader.new(data)
+    let fleet = [
+        read_model(mut r, flight.DRONES[0])?,
+        read_model(mut r, flight.DRONES[1])?,
+        read_model(mut r, flight.DRONES[2])?,
+    ]
+    workers.end(r)?
+    move fleet
+}
+
+/// Stream directly from the two draw buffers, keeping a single model live at a time.
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let prefix: Vec<u8> = Vec.with_capacity(48)
+    for drone in flight.DRONES {
+        let m = aircraft(drone)
+        prefix.clear()
+        fleet_header(mut prefix, drone, m)
+        std.sys.Stdio.write_out(prefix)?
+        std.sys.Stdio.write_out(m.points)?
+        std.sys.Stdio.write_out(m.faces)?
+    }
+    0
+}

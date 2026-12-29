@@ -1,0 +1,170 @@
+namespace tiny_throttle
+
+// Reflect the predicted aircraft centre in the actual receiving plane.
+// The glazed oven door is vertical. The quay and harbour share one atlas
+// but sit seven metres apart.
+priv fn mirror_height(p: flight.V, plane: f32) -> flight.V {
+    flight.v(p.x, p.y, 2.0 * plane - p.z)
+}
+
+priv fn attitude(yaw: f32, pitch: f32, roll: f32) -> flight.Q {
+    flight.Q.axis(flight.Z, yaw).mul(flight.Q.axis(flight.Y, pitch)).mul(flight.Q.axis(flight.X, roll))
+}
+
+priv fn stream_point(y: f32, z: f32) -> flight.V {
+    let point = world.Route.Willows.at((53.0 + y) / 98.0, flight.Field {})
+    point.z = z
+    point
+}
+
+priv fn mirror_views(place: world.Place, visit: (render.View, flight.V, str) -> () fails E) fails E {
+    match place {
+        .Skaret => {
+            for (shift, speed, name) in [(-0.25f32, 0.0f32, "idle"), (0.25, 22000.0, "hover")] {
+                let v = observer(flight.v(-60.26, -9.75, 0.34), flight.v(-59.0, -9.0, 0.02), 0.67, 0.0)
+                v.body = flight.v(-59.0, -9.0 + shift, 0.209)
+                v.orientation = flight.Q.axis(flight.Z, 2.7)
+                v.rpm = [speed; 4]
+                visit(v, mirror_height(v.body, 0.0), name)?
+            }
+        },
+        .Appelbacken => {
+            for (y, name) in [(-25.0f32, "south"), (42.0, "north")] {
+                let v = observer(stream_point(y - 1.42, 10.29), stream_point(y, 10.027), 0.825, 4.0)
+                v.body = stream_point(y, 10.216)
+                v.orientation = attitude(1.56, 0.04, 0.04)
+                v.rpm = [17800.0; 4]
+                visit(v, mirror_height(v.body, 10.0), name)?
+            }
+        },
+        .Varvet => {
+            for (x, y, name) in [(-27.4f32, 13.8f32, "rails"), (-36.6, -11.0, "road")] {
+                let eye = flight.v(x - 0.89, y - 0.335, 7.24)
+                let v = observer(eye, flight.v(x + 0.83, y + 0.317, 7.005), 0.698, 4.0)
+                v.body = flight.v(x + 0.816, y + 0.31, 7.219)
+                v.orientation = attitude(2.4, 0.052, -0.026)
+                v.rpm = [16000.0; 4]
+                visit(v, mirror_height(v.body, 7.0), name)?
+            }
+        },
+        .Blueprint => {
+            let at = flight.v(2.477, 1.131, 0.161)
+            let image = mirror_height(at, 0.0)
+            let v = observer(flight.v(1.272, 1.121, 0.194), image, 0.616, 4.0)
+            v.body = at
+            v.orientation = flight.Q.axis(flight.Z, 2.696)
+            v.rpm = [15000.0; 4]
+            visit(v, image, "apron")?
+        },
+        .Koket => {
+            let at = flight.v(1.588, -0.17, 0.975)
+            let stone = mirror_height(at, 0.925)
+            let v = observer(flight.v(0.85, -0.16, 0.986), stone, 0.40, 4.0)
+            v.drone = .Scout
+            v.body = at
+            v.orientation = attitude(2.21, 0.078, 0.029)
+            v.rpm = [14000.0; 4]
+            visit(v, stone, "stone")?
+
+            let body = flight.v(0.595, 2.47, 0.95)
+            let rotation = flight.Q.axis(flight.Z, std.f32.HALF_PI)
+            let oven = flight.v(body.x, 2.0 * 2.6085 - body.y, body.z)
+            for drone in [flight.Drone.Whoop, .Scout] {
+                let eye = body.add(rotation.rotate_fused(drone.profile().camera))
+                let camera = observer(eye, oven, 0.71, 0.0)
+                camera.drone = drone
+                camera.body = body
+                camera.orientation = rotation
+                camera.fpv = true
+                visit(camera, oven, drone.id())?
+            }
+        }
+    }
+}
+
+priv fn check_reflections(mut t: Take, place: world.Place, images: bool)
+    needs { metal.Metal, std.sys.Fs, std.sys.Stdio } fails { metal.Error, workers.Invalid } {
+    let w = t.canvas.width
+    let h = t.canvas.height
+    mirror_views(place) { view, image, name =>
+        let path = "target/${place.slug()}-reflection-$name"
+        let .Some(center) = view.lens.project(image)
+            else { fail workers.Invalid { message: "Reflection behind the camera in $path" } }
+        let full = check_frame(mut t, view, render.FULL)?
+        if images { workers.capture("$path.png", full, w, h)? }
+        let bare = check_frame(mut t, view, render.FULL | render.OMIT_AIRFRAME_REFLECTION)?
+        if images { workers.capture("$path-control.png", bare, w, h)? }
+        let changed = changed_near(full, bare, w, h, center, 8)
+        std.sys.Stdio.eprintln("${place.name()} $name · $changed reflected pixels at (${center.x}, ${center.y})")
+        verify_view(changed > 500, "Aircraft missing from $path.png")?
+    }?
+}
+
+// The eastern bank hides the sky at frame 140. Coarse reflected riverbed
+// geometry used to let a bright blue strip show through. Allow a few glints.
+priv fn bank_sky(rgba: [u8], width: u64, height: u64) -> (u64, u64) {
+    let top = height / 7
+    let bottom = height * 2 / 5
+    let left = width * 2 / 3
+    let sky = 0u64
+    for y in top..bottom {
+        for x in left..width {
+            let i = (y * width + x) * 4
+            let red = rgba[i]
+            if red > 120 && rgba[i + 1] > red && rgba[i + 2] > red.saturating_add(16) {
+                sky += 1
+            }
+        }
+    }
+    (sky, (bottom - top) * (width - left))
+}
+
+priv fn check_bank(ctx: metal.Context)
+    needs { metal.Compiler, std.tasks.Tasks, overlay.Quartz, metal.Metal, std.sys.Env, std.sys.Fs, std.sys.Stdio }
+    fails { metal.Error, workers.Invalid } {
+    let pool = metal.Metal.push()
+    defer metal.Metal.pop(pool)
+    let resources = metal.Resources.new()
+    defer resources.clear()
+    let light = reference_options(.Appelbacken)?
+    light.time = .Some(world.AFTERNOON)
+    let t = Take.fixed(mut resources, ctx, .Appelbacken, 1920, 1080, light)?
+    let pixels = check_frame(mut t, reflection(.Appelbacken, 2.0), render.FULL)?
+    let (sky, area) = bank_sky(pixels, t.canvas.width, t.canvas.height)
+    std.sys.Stdio.eprintln("Eastern bank · $sky of $area pixels")
+    verify_view(sky * 400 < area, "Sky visible under the river bank")?
+}
+
+test "ten reflected aircraft land within their reference camera frusta" {
+    let total = 0u64
+    for place in world.PLACES {
+        mirror_views(place) { view, image, _ =>
+            let .Some(p) = view.lens.project(image) else { assert false; return }
+            assert p.x.abs() < 1.0 && p.y.abs() < 1.0 && p.z > 0.0
+            total += 1
+        }
+    }
+    assert total == 10
+}
+
+test "reflection counts require eight levels near the expected footprint" {
+    let a = [0u8; 400]
+    let b = a
+    b[0] = 100
+    b[4 * 55] = 8
+    b[4 * 55 + 1] = 11
+    b[4 * 56 + 2] = 7
+    assert changed_near(a, b, 10, 10, flight.V {}, 8) == 1
+    assert changed_near(b, a, 10, 10, flight.V {}, 8) == 1
+}
+
+test "stream bank check excludes the sky above the trees" {
+    let rgba = [0u8; 400]
+    for i in [8u64, 18, 19, 25, 38, 48] {
+        rgba[i * 4] = if i == 19 { 245 } else { 145 }
+        rgba[i * 4 + 1] = 250
+        rgba[i * 4 + 2] = 255
+    }
+    let (sky, area) = bank_sky(rgba, 10, 10)
+    assert sky == 2 && area == 12
+}

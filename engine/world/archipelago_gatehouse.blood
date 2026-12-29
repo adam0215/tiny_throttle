@@ -1,0 +1,98 @@
+namespace world
+
+priv fn arch_point(sign: f32, angle: f32) -> flight.V {
+    flight.v(0.0, sign * (angle.cos() - 1.0) * 1.275, 1.739 + 1.276 * angle.sin())
+}
+
+// The curved timber knees carry the upper floor. Keep the centre of the
+// passage full height, with iron anchors and moulded edges on both faces.
+priv fn gate_arch(mut s: Scene, gate: CoastalSite) {
+    let ends: [f32; 2] = [-3.649, 3.682]
+    let courses: [(f32, f32, f32); 3] = [
+        (0.235, 0.431, 0.488), (0.483, 0.492, 0.092), (1.835, 0.387, 0.118),
+    ]
+    let bolts: [f32; 2] = [1.223, 1.999]
+    for x in ends {
+        for sign in COAST_SIDES {
+            let at = gate.shifted(flight.v(x, sign * 2.406, 0.0), 0.0)
+            at.solid(mut s, flight.v(0.0, 0.0, 0.981), flight.v(0.311, 0.276, 1.99), TAR)
+            for (z, w, h) in courses {
+                at.trim(mut s, flight.v(0.0, 0.0, z), flight.v(w, w, h), GRANITE)
+            }
+            for i in 0..8 {
+                let t = std.f32.HALF_PI * i.to_f32() / 8.0
+                let a = arch_point(sign, t)
+                let b = arch_point(sign, t + std.f32.HALF_PI / 8.0)
+                let delta = b.sub(a)
+                let q = at.yaw.mul(turn_x(workers.survey_atan2((-delta.y), delta.z)))
+                s.obb(at.at(a.add(b).scale(0.5)), flight.v(0.319, 0.223, delta.length() + 0.044), q, TAR)
+                let lip = flight.X.scale(x.signum() * 0.162)
+                at.rod(mut s, a.add(lip), b.add(lip), 0.064, LIMEWASH)
+                let height = 3.204 - b.z
+                let center = flight.v(0.0, b.y, b.z + height * 0.5)
+                at.trim(mut s, center, flight.v(0.247, 0.216, height + 0.057), tint(TAR, 1.186))
+            }
+            for z in bolts {
+                let p = flight.Z.scale(z)
+                at.rod(mut s, p, p.add(flight.X.scale(x.signum() * 0.197)), 0.084, ZINC)
+            }
+        }
+    }
+}
+
+// Bridge a clear 5 m archway with an inhabited upper floor. Set the windows
+// back from its cheeks so the public lane reads clearly from the water.
+priv fn gatehouse(mut s: Scene) needs { std.sys.Fs } fails { workers.Invalid } {
+    let gate = coastal(flight.v(5.0, 17.65, 2.22), std.f32.HALF_PI)
+    gate_arch(mut s, gate)
+    let posts: [f32; 3] = [-3.23, 0.0, 3.23]
+    for side in COAST_SIDES {
+        let flank = gate.shifted(flight.Y.scale(side * 4.64), 0.0)
+        // The north face of the western pier was cut back for the shop.
+        let recess: f32 = if side > 0.0 { 1.1 } else { 0.0 }
+        flank.solid(mut s, flight.v(-0.5 * recess, 0.0, 1.467), flight.v(7.46 - recess, 4.223, 3.376), GRANITE)
+        for end in COAST_SIDES {
+            if end > 0.0 {
+                let face = flank.shifted(flight.X.scale(3.73), -std.f32.HALF_PI)
+                face.solid(mut s, flight.v(0.0, 0.56, -0.162), flight.v(4.369, 1.49, 0.324), VILLAGE_SETTS)
+                if side > 0.0 {
+                    face.model(mut s, HANDEL_ID, flight.v(-0.0355, 0.142, 0.0))?
+                    chandler(mut s, face.shifted(flight.v(1.37, 0.959, 0.0), -0.084))
+                    continue
+                }
+                face.shifted(flight.v(0.327, 0.589, 0.0), std.f32.PI + 0.053).bench(mut s)?
+            }
+            let turn = if end < 0.0 { 0.0 } else { std.f32.PI }
+            let opening = flank.shifted(flight.v(end * 3.731, 0.0, 1.476), turn)
+            coastal_sash(mut s, opening, 1.519, 1.68)
+        }
+        for y in posts {
+            gate.trim(mut s, flight.v(y, side * 2.514, 1.508), flight.v(0.183, 0.138, 3.119), TAR)
+        }
+    }
+
+    let top = gate.shifted(flight.v(0.0, 0.0, 3.167), -std.f32.HALF_PI)
+    top.solid(mut s, flight.Z.scale(1.635), flight.v(13.697, 7.605, 3.284), LIMEWASH)
+    let ridge = top.shifted(flight.Z.scale(3.27), 0.0)
+    coastal_roof(mut s, ridge, flight.v(13.697, 7.605, 2.69), LIMEWASH, ROOF_TILE)
+    let windows: [f32; 5] = [-5.19, -2.61, 0.0, 2.61, 5.19]
+    for side in COAST_SIDES {
+        top.trim(mut s, flight.v(0.0, side * 3.821, 0.059), flight.v(13.762, 0.147, 0.182), SNOW)
+        for sign in COAST_SIDES {
+            top.trim(mut s, flight.v(sign * 6.774, side * 3.804, 1.634), flight.v(0.161, 0.084, 3.261), SNOW)
+        }
+        for x in windows {
+            let opening = top.shifted(flight.v(x, side * 3.805, 1.676), -side * std.f32.HALF_PI)
+            coastal_sash(mut s, opening, 1.335, 1.747)
+        }
+        let turn = if side < 0.0 { 0.0 } else { std.f32.PI }
+        let end = top.shifted(flight.v(side * 6.849, 0.0, 3.937), turn)
+        coastal_sash(mut s, end, 1.031, 1.293)
+        top.trim(mut s, flight.v(side * 6.138, 0.0, -0.123), flight.v(0.225, 7.67, 0.26), TAR)
+    }
+    let beams: [f32; 3] = [-2.7, 0.0, 2.7]
+    for y in beams {
+        top.trim(mut s, flight.v(0.0, y, -0.113), flight.v(5.11, 0.167, 0.232), TIMBER)
+        top.trim(mut s, flight.v(0.0, y, -0.255), flight.v(0.518, 0.151, 0.079), LAMPLIGHT)
+    }
+}

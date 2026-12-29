@@ -1,0 +1,294 @@
+namespace tiny_throttle
+
+// Fixed eye and clock. Camera motion can then be described by a single
+// homography for every depth, including the sky. Columns act on (x, y, w).
+@derive(Copy, Eq)
+pub struct Warp {
+    priv x: flight.V = flight.X
+    priv y: flight.V = flight.Y
+    priv w: flight.V = flight.Z
+}
+
+pub fn Warp.offset(dx: f32, dy: f32) -> Warp { Warp { w: flight.v(dx, dy, 1.0) } }
+
+priv fn Warp.apply(m: Warp, p: flight.V) -> flight.V {
+    m.x.scale(p.x).add(m.y.scale(p.y)).add(m.w.scale(p.z))
+}
+
+priv fn Warp.mul(m: Warp, n: Warp) -> Warp {
+    Warp { x: m.apply(n.x), y: m.apply(n.y), w: m.apply(n.w) }
+}
+
+priv fn Warp.turn(tan_y: f32, aspect: f32, yaw: f32, roll: f32) -> Warp {
+    let q = flight.Q.axis(flight.Z, roll * flight.RAD).mul(flight.Q.axis(flight.Y, yaw * flight.RAD))
+    let clip = flight.v(1.0 / (tan_y * aspect), 1.0 / tan_y, -1.0)
+    Warp {
+        x: q.rotate(flight.X).scale(tan_y * aspect).mul(clip)
+        y: q.rotate(flight.Y).scale(tan_y).mul(clip)
+        w: q.rotate(flight.Z.neg()).mul(clip)
+    }
+}
+
+pub fn Warp.project(m: Warp, lens: world.Lens) -> world.Lens fails { workers.Invalid } {
+    if m == (Warp {}) { return lens }
+    let rows = lens.rows()
+    for i in 0..4 {
+        let v = m.apply(flight.v(rows[0][i], rows[1][i], rows[3][i]))
+        rows[0][i] = v.x
+        rows[1][i] = v.y
+        rows[3][i] = v.z
+    }
+    let .Some(shifted) = world.Lens.from_rows(lens.eye, rows) else {
+        fail workers.Invalid { message: "Invalid camera transform" }
+    }
+    shifted
+}
+
+priv fn Warp.pixel_map(m: Warp, width: u64, height: u64) -> Warp {
+    // The top-left pixel must survive an exact repeat, even at the border.
+    if m == (Warp {}) { return m }
+    let a = width.to_f32() * 0.5
+    let b = height.to_f32() * 0.5
+    let screen = Warp { x: flight.X.scale(a), y: flight.Y.scale(-b), w: flight.v(a - 0.5, b - 0.5, 1.0) }
+    let clip = Warp { x: flight.X.div(a), y: flight.Y.div(-b), w: flight.v((0.5 - a) / a, (b - 0.5) / b, 1.0) }
+    screen.mul(m).mul(clip)
+}
+
+// At 70 Hz these turns correspond to 560 and 770 degrees per second.
+priv fn motions(lens: world.Lens, width: u64, height: u64) -> [(str, Warp); 6] {
+    let x = 2.0 / width.to_f32()
+    let y = -2.0 / height.to_f32()
+    [
+        ("repeat", Warp {}),
+        ("subpixel-a", Warp.offset(0.375 * x, -0.25 * y)),
+        ("subpixel-b", Warp.offset(-0.25 * x, 0.375 * y)),
+        ("yaw", Warp.turn(lens.tan_y, lens.aspect, 8.0, 0.0)),
+        ("roll", Warp.turn(lens.tan_y, lens.aspect, 0.0, 11.0)),
+        ("bank", Warp.turn(lens.tan_y, lens.aspect, -8.0, -11.0)),
+    ]
+}
+
+/// Work in displayed 8-bit luma so thresholds remain interpretable as code values.
+priv fn luminance(rgba: [u8]) -> Vec<u8> {
+    let gray = Vec.filled<u8>(rgba.len() / 4, 0)
+    let bias = std.simd.u32x4.splat(128)
+    let weights = std.simd.u8x16.from_array([54, 183, 19, 0, 54, 183, 19, 0, 54, 183, 19, 0, 54, 183, 19, 0])
+    let groups = gray.len() / 4
+    for i in 0..groups {
+        let block = std.simd.u8x16.load(rgba, i * 16)
+        let y = std.simd.u32x4.to_array(std.simd.u8x16.udot(bias, block, weights))
+        for lane in 0..4 { gray[4 * i + lane] = (y[lane] >> 8).to_u8() }
+    }
+    for i in (groups * 4)..gray.len() {
+        let offset = i * 4
+        let r = rgba[offset].to_u32()
+        let g = rgba[offset + 1].to_u32()
+        let b = rgba[offset + 2].to_u32()
+        gray[i] = ((54 * r + 183 * g + 19 * b + 128) >> 8).to_u8()
+    }
+    move gray
+}
+
+priv fn heatmap(width: u64, height: u64) -> Vec<u8> {
+    let pixels = Vec.filled<u8>(width * height * 4, 0)
+    for i in 0..(width * height) { pixels[4 * i + 3] = 255 }
+    move pixels
+}
+
+pub struct Residual {
+    priv count: u64 = 0
+    priv sum: u64 = 0
+    priv histogram: [u64; 256] = [0; 256]
+    priv flicker: u64 = 0
+}
+
+pub fn Residual.percentile(s: Residual, rank: u64) -> u64 {
+    let goal = (s.count * rank + 99) / 100
+    let n: u64 = 0
+    for i in 0..256 {
+        n += s.histogram[i]
+        if n >= goal { return i }
+    }
+    255
+}
+
+pub fn Residual.outside(s: Residual) -> str {
+    std.text.fmt_f64_fixed(100.0 * s.flicker.to_f64() / s.count.to_f64(), 5)
+}
+
+priv fn Residual.show(s: Residual, place: str, shot: str, motion: str) needs { std.sys.Stdio } fails { workers.Invalid } {
+    let mean = std.text.fmt_f64_fixed(s.sum.to_f64() / s.count.to_f64(), 4)
+    say("{\"world\":\"$place\",\"view\":\"$shot\",\"motion\":\"$motion\",\"pixels\":${s.count},\"mean\":$mean,\"p95\":${s.percentile(95)},\"p99\":${s.percentile(99)},\"outside_8_pct\":${s.outside()}}")?
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn compare(width: u64, height: u64, reference: [u8], current: [u8], warp: Warp, mut heat: [u8]) -> Residual {
+    let sample = Residual {}
+    let map = warp.pixel_map(width, height)
+    let right = (width - 1).to_f32()
+    let bottom = (height - 1).to_f32()
+    for y in 0..height {
+        let origin = map.y.scale(y.to_f32()).add(map.w)
+        for x in 0..width {
+            let p = origin.add(map.x.scale(x.to_f32()))
+            if p.z <= 0.0 { continue }
+            let u = p.x / p.z
+            let v = p.y / p.z
+            if !(u >= 0.0 && u < right && v >= 0.0 && v < bottom) { continue }
+
+            let col = u.to_u64()
+            let row = v.to_u64()
+            let i = row * width + col
+            let a = current[i]
+            let b = current[i + 1]
+            let c = current[i + width]
+            let d = current[i + width + 1]
+            let dx = u - col.to_f32()
+            let dy = v - row.to_f32()
+            let above = a.to_f32() + (b.to_f32() - a.to_f32()) * dx
+            let below = c.to_f32() + (d.to_f32() - c.to_f32()) * dx
+            let predicted = above + (below - above) * dy
+            let index = y * width + x
+            let source = reference[index]
+            let delta = (source.to_f32() - predicted).abs().round().to_u8()
+
+            // A correctly antialiased edge can have a large resampling error.
+            // Count only excursions beyond all four neighbouring taps.
+            let low = std.num.min(std.num.min(a, b), std.num.min(c, d))
+            let high = std.num.max(std.num.max(a, b), std.num.max(c, d))
+            let excess = if source < low { low - source } else if source > high { source - high } else { 0u8 }
+            sample.count += 1
+            sample.sum += delta.to_u64()
+            sample.histogram[delta.to_u64()] += 1
+            if excess > 8 { sample.flicker += 1 }
+            heat[index * 4] = std.num.max(heat[index * 4], std.num.min(excess.to_u32() * 8, 255).to_u8())
+            heat[index * 4 + 1] = std.num.max(heat[index * 4 + 1], std.num.min(delta.to_u32() * 4, 255).to_u8())
+        }
+    }
+    move sample
+}
+
+priv fn stability_shot(place: world.Place, requested: Option<str>) -> world.Shot fails { workers.Invalid } {
+    let name = requested ?? match place {
+        .Skaret => "tide", .Koket => "kitchen", .Appelbacken => "orchard", .Blueprint => "launch", .Varvet => "quay"
+    }
+    for shot in place.gallery() {
+        if shot.name == name {
+            return world.Shot { name: name.clone(), eye: shot.eye, target: shot.target, fov: shot.fov }
+        }
+    }
+    fail workers.Invalid { message: "Unknown view $name for ${place.name()}" }
+}
+
+pub fn Take.probe(mut t: Take, view: render.View, reference: [u8], warp: Warp, mut heat: [u8]) -> Residual
+    needs { std.tasks.Tasks, metal.Metal } fails { metal.Error, workers.Invalid } {
+    let moved = render.View { lens: warp.project(view.lens)?, ..view }
+    let image = luminance(t.picture(moved)?)
+    let sample = compare(t.canvas.width, t.canvas.height, reference, image, warp, mut heat)
+    if sample.count == 0 { fail workers.Invalid { message: "No pixels in the overlapping fields of view" } }
+    move sample
+}
+
+// Named stills, sequences and stability probes share the flight controls
+// for light and exposure, with all aircraft draws disabled.
+priv fn scenery_options(place: world.Place) -> render.Options needs { std.sys.Env } fails { workers.Invalid } {
+    render.Options { mode: 2, ..options(place)? }
+}
+
+priv fn stability(ctx: metal.Context, mut r: metal.Resources, place: world.Place, requested: Option<str>)
+    needs { metal.Compiler, metal.Metal, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, overlay.Quartz } fails { metal.Error, workers.Invalid } {
+    let shot = stability_shot(place, requested)?
+    let (w, h) = if enabled("TT_PREVIEW") { (960u64, 540u64) } else { (TRACK_WIDTH, TRACK_HEIGHT) }
+    let t = Take.fixed(mut r, ctx, place, w, h, scenery_options(place)?)?
+    let view = gallery_view(shot, TAKE_ASPECT, t.scene.map.site, mut t.scene.lists.plumes)
+    let stem = "target/${place.slug()}-${shot.name}-stability"
+    let rgba = t.picture(view)?
+    workers.capture("$stem.png", rgba, w, h)?
+    let reference = luminance(rgba)
+    let peaks = heatmap(w, h)
+    for (name, warp) in motions(view.lens, w, h) {
+        let sample = t.probe(view, reference, warp, mut peaks)?
+        sample.show(place.slug(), shot.name, name)?
+    }
+    workers.capture("$stem-residual.png", peaks, w, h)?
+    std.sys.Stdio.eprintln("Wrote $stem.png and $stem-residual.png")
+}
+
+test "reproducible stability defaults keep tide fifteen centimetres above the water" {
+    for place in WORLDS {
+        let shot = stability_shot(place, .None)?
+        let again = stability_shot(place, .Some(shot.name.clone()))?
+        assert again.eye == shot.eye && again.target == shot.target && again.fov == shot.fov
+        assert (try stability_shot(place, .Some("../outside"))) is .Err(_)
+        if place == .Skaret { assert shot.eye.z == 0.15 }
+        let lens = shot.lens(TAKE_ASPECT)
+        for (_, warp) in motions(lens, TRACK_WIDTH, TRACK_HEIGHT) {
+            let target = warp.project(lens)?
+            assert target.eye == lens.eye
+            let .Some(hit) = target.project(shot.target) else { assert false; return }
+            let expected = warp.apply(flight.Z)
+            assert (hit.x - expected.x / expected.z).abs() < 0.0001
+            assert (hit.y - expected.y / expected.z).abs() < 0.0001
+        }
+    }
+}
+
+test "fractional shifts preserve luma on a ramp despite the vertical axis inversion" {
+    let source = [0u8; 32]
+    let current = [0u8; 32]
+    for i in 0..32 {
+        source[i] = (i % 8 * 8 + i / 8 * 16).to_u8()
+        current[i] = source[i] + 1
+    }
+    let heat = heatmap(8, 4)
+    let warp = Warp.offset(0.75 / 8.0, 0.5 / 4.0)
+    let sample = compare(8, 4, source, current, warp, mut heat)
+    assert sample.count == 21 && sample.sum == 0
+}
+
+test "quarter roll compensates without depth" {
+    let source = [0u8; 64]
+    let current = [0u8; 64]
+    for i in 0..64 {
+        source[i] = (i % 8 * 8 + i / 8 * 16).to_u8()
+        current[i] = ((7 - i / 8) * 8 + i % 8 * 16).to_u8()
+    }
+    let heat = heatmap(8, 8)
+    let sample = compare(8, 8, source, current, Warp.turn(1.0, 1.0, 0.0, 90.0), mut heat)
+    assert sample.count >= 36 && sample.sum == 0
+}
+
+test "flicker is distinct from edge contrast and reports upper percentiles" {
+    let source = [10u8; 121]
+    source[0] = 18
+    source[1] = 19
+    source[2] = 55
+    let heat = heatmap(11, 11)
+    let current = [10u8; 121]
+    let flat = compare(11, 11, source, current, Warp {}, mut heat)
+    assert flat.count == 100 && flat.flicker == 2
+    assert flat.percentile(95) == 0 && flat.percentile(99) == 9
+    assert heat[8] == 255 && heat[9] == 180 && heat[10] == 0 && heat[11] == 255
+    current[12] = 55
+    current[13] = 55
+    let edge = compare(11, 11, source, current, Warp {}, mut heat)
+    assert edge.flicker == 0 && edge.sum > 0
+}
+
+test "8-bit luma uses the display primaries and ignores alpha" {
+    let y = luminance([255, 0, 0, 0, 0, 255, 0, 9, 0, 0, 255, 5, 255, 255, 255, 190])
+    assert y[0] == 54 && y[1] == 182 && y[2] == 19 && y[3] == 255
+}
+
+test "named views isolate scenery while preserving flight lighting" {
+    let env = std.sys.EnvMap.from([("TT_HOUR", "9.25"), ("TT_WATER", "1"), ("TT_BLOOM", "0")])?
+    provide { std.sys.Env.Fixed(move env) } {
+        let flight_view = options(.Skaret)?
+        let image = scenery_options(.Skaret)?
+        assert image.mode == 2 && flight_view.mode == 0
+        assert image.time == .Some(9.25) && image.time == flight_view.time
+        assert image.water == 1 && image.water == flight_view.water
+        assert image.bloom == 0.0 && image.bloom == flight_view.bloom
+        assert image.day.sun() == flight_view.day.sun()
+    }
+}

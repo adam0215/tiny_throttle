@@ -1,0 +1,36 @@
+namespace tiny_throttle
+
+priv fn gauge_line(values: [f32]) -> str {
+    let line = std.text.Builder.new()
+    for i in 0..values.len() {
+        if i > 0 { line.push_str(" ") }
+        line.push_str(std.text.fmt_f32_fixed(values[i], 8))
+    }
+    line.finish()
+}
+
+priv fn check_alignment(ctx: metal.Context, place: world.Place)
+    needs { metal.Compiler, metal.Metal, std.sys.Fs, std.sys.Env, std.sys.Stdio }
+    fails { metal.Error, workers.Invalid } {
+    let pool = metal.Metal.push()
+    defer metal.Metal.pop(pool)
+    let r = metal.Resources.new()
+    defer r.clear()
+    let cache = workers.Cache { root: if number("TT_CACHE", 1, 1)? == 1 { "target/lighting" } else { "" } }
+    let site = place.scene()?.site_cached(cache)?
+    let wake = world.Wake.new(site)
+    let cmd = metal.Metal.command(ctx.queue)
+    let field = render.gauge(mut r, ctx, cmd, site, mut wake)?
+    complete(cmd)?
+    let data = pixels(field, world.GAUGE_WIDTH, world.GAUGE_HEIGHT)
+    let name = place.name()
+    let peak = wake.measure(site, data) catch {
+        workers.Invalid { message } => fail workers.Invalid { message: "$name · $message" }
+    }
+    if place == .Skaret {
+        std.sys.Stdio.eprintln("Peak foam travel ${peak.excursion} m · maximum interpolation error ${peak.travel} m")
+        std.sys.Stdio.eprintln("${peak.retained} retained marks · maximum elevation error ${peak.film} m")
+        std.sys.Stdio.eprintln("Wake dx, dy, height, air at nodes and cell centres · ${gauge_line(peak.transient)}")
+    }
+    std.sys.Stdio.eprintln("$name · maximum errors dx, dy, height, marks, crest/rise, film/lift · ${gauge_line(peak.waves)}")
+}

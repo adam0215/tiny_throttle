@@ -1,0 +1,112 @@
+namespace world
+
+priv const BLOCK_SIDE: u64 = 16
+priv const BLOCKS: u64 = 12
+priv const BLOCK_INDICES: u64 = BLOCK_SIDE * BLOCK_SIDE * 6
+pub const SEA_SIDE: u64 = BLOCK_SIDE * BLOCKS + 1
+
+/// Both the GPU and the bounds test read these paired x and y cuts.
+/// Rotating the camera leaves the grid still. Moving it a whole cell
+/// renumbers the near vertices without translating the water.
+@derive(Copy)
+pub struct Lattice {
+    pub cuts: [[f32; 4]; 97] = [[0.0; 4]; 97]
+}
+
+pub fn Lattice.indices() -> Vec<u8> {
+    let grid = Vec.with_capacity<u8>(BLOCKS * BLOCKS * BLOCK_INDICES * 2)
+    for y in 0..BLOCKS {
+        for x in 0..BLOCKS {
+            for row in 0..BLOCK_SIDE {
+                for col in 0..BLOCK_SIDE {
+                    let a = (y * BLOCK_SIDE + row) * SEA_SIDE + x * BLOCK_SIDE + col
+                    let b = a + SEA_SIDE
+                    pack_triangle(mut grid, a, a + 1, b + 1)
+                    pack_triangle(mut grid, a, b + 1, b)
+                }
+            }
+        }
+    }
+    move grid
+}
+
+priv fn sea_cut(origin: f32, eye: f32, position: f32, high: f32, extent: f32) -> f32 {
+    let point = origin + (position - 96.0) * FLUID_DX
+    let r = point - eye
+    let t = (r.abs() / FLUID_DX - extent).max(0.0) / (96.0 - extent)
+    let t2 = t * t
+    let t4 = t2 * t2
+    let t8 = t4 * t4
+    let reach = (4.8 + 6.0 * high) * t2 + (13.0 + 31.0 * high) * t4 + 1772.0 * t8 * t8 * t8
+    if r < 0.0 { point - reach } else { point + reach }
+}
+
+pub fn Lattice.around(eye: flight.V, level: f32) -> Lattice {
+    let x = (eye.x / FLUID_DX).round() * FLUID_DX
+    let y = (eye.y / FLUID_DX).round() * FLUID_DX
+    let h = (((eye.z - level).abs() - 1.6) / 6.4).clamp(0.0, 1.0)
+    let high = h * h * (3.0 - 2.0 * h)
+    let extent = 56.0 * (1.0 - high)
+    let grid = Lattice {}
+    for i in 0..grid.cuts.len() {
+        let n = (i * 2).to_f32()
+        grid.cuts[i] = [
+            sea_cut(x, eye.x, n, high, extent), sea_cut(y, eye.y, n, high, extent),
+            sea_cut(x, eye.x, n + 1.0, high, extent), sea_cut(y, eye.y, n + 1.0, high, extent),
+        ]
+    }
+    grid
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+pub fn Lattice.visible(grid: Lattice, f: frame.Frustum, level: f32, emit: (u64, u64) -> ()) {
+    let start: u64 = 0
+    let end: u64 = 0
+    for y in 0..BLOCKS {
+        for x in 0..BLOCKS {
+            let lo = [grid.cuts[8 * x][0] - 0.001, grid.cuts[8 * y][1] - 0.001, level - WATER_EXCURSION - 0.001]
+            let hi = [grid.cuts[8 * x + 8][0] + 0.001, grid.cuts[8 * y + 8][1] + 0.001, level + WATER_EXCURSION + 0.001]
+            if frame.Bounds.new(lo, hi) is .Some(bounds) && !f.intersects(bounds) {
+                if start != end { emit(start, end - start) }
+                start = end + BLOCK_INDICES
+            }
+            end += BLOCK_INDICES
+        }
+    }
+    if start != end { emit(start, end - start) }
+}
+
+priv fn sea_xy(l: Lattice, i: u64) -> flight.V {
+    let pair = l.cuts[i / 2]
+    let at = i % 2 * 2
+    flat(pair[at], pair[at + 1])
+}
+
+test "cell crossings keep the water directly below the aircraft stationary" {
+    let boundary = flight.v(-48.0 + FLUID_DX * 0.5, FLUID_DX * 0.5, 0.6)
+    let a = Lattice.around(boundary.sub(flight.V.splat(0.00001)), 0.0)
+    let b = Lattice.around(boundary.add(flight.V.splat(0.00001)), 0.0)
+    for i in 0..(SEA_SIDE - 1) {
+        let p = sea_xy(a, i)
+        let q = sea_xy(a, i + 1)
+        let next = sea_xy(b, i)
+        assert p.x < q.x && p.y < q.y
+        let distance = q.sub(horizontal(boundary)).length()
+        if distance < 4.8 { assert q == next }
+        if distance < 26.0 { assert q.sub(next).length() < 0.005 }
+    }
+}
+
+test "ocean blocks visit every charted quad exactly once" {
+    let indices = Lattice.indices()
+    assert indices.len() == 192 * 192 * 12
+    let seen = Vec.filled(SEA_SIDE * SEA_SIDE, false)
+    for i in 0..(indices.len() / 12) {
+        let a = std.bytes.load_u16_le(indices, i * 12).to_u64()
+        let b = a + SEA_SIDE
+        assert a % SEA_SIDE < 192 && a / SEA_SIDE < 192 && !seen[a]
+        seen[a] = true
+        let expected = [a, a + 1, b + 1, a, b + 1, b]
+        for j in 0..6 { assert std.bytes.load_u16_le(indices, i * 12 + j * 2).to_u64() == expected[j] }
+    }
+}

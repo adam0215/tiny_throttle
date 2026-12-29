@@ -1,0 +1,64 @@
+namespace surfaces
+
+// Grow the material first, then differentiate. Cracks therefore agree in
+// albedo, specular response and normal, including across tile boundaries.
+priv fn material(layer: u64, x: u64, y: u64) -> flight.V {
+    let p = centre(x, y)
+    let dust = noise(x + 57, y + 91)
+    match layer {
+        1 => brush(p, dust)
+        2 => concrete(p, dust)
+        3 => epoxy(p, dust)
+        4 => trim(x, y)
+        BARK => bark(p, dust)
+        CRYSTALS => mineral(p, dust)
+        GRAVEL => aggregate(p, dust)
+        VESSELS => vessels(p, dust)
+        RINGS => rings(p, dust)
+        WEAVE => cloth(p, dust)
+        HIDE => leather(p, dust)
+        STRAW => straw(p, dust)
+        BOARDS => boards(p, dust)
+        FLASHING => flashing(p, dust)
+        SETTS => sett(p)
+        GLAZE => glaze(p, dust)
+        MARBLE => marble(p, dust)
+        _ => {
+            assert layer >= ASPHALT && layer <= STUBBLE
+            bed(layer, x, y)
+        }
+    }
+}
+
+priv fn encode(layer: u64, m: flight.V, du: f32, dv: f32) -> [u8; 4] {
+    // Bark and trim have V running up the branch or strip.
+    if layer == BARK { return rgba(0.5 + du * 0.83, 0.5 - dv * 0.73, m.y, m.z) }
+    if layer == 4 { return rgba(0.5 + du * 0.5, 0.5 - dv * 0.5, m.y, m.z) }
+    let u = du * 0.25
+    let v = dv * 0.25
+    if layer == SETTS { return rgba(0.5 + 0.1 * m.x, m.y, 0.5 + u, 0.5 + v) }
+
+    // Subtract the squared filtered slope in the shader to recover variance.
+    let moment = if layer >= ASPHALT && layer <= STUBBLE {
+        m.y * m.y + 0.42 * point(du * 0.5, dv * 0.5).norm2()
+    } else {
+        m.y + 0.72 * (u * u + v * v)
+    }
+    rgba(0.5 + u, 0.5 + v, moment, m.z)
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn relief(mut data: [u8], layer: u64, mut heights: [flight.V]) {
+    for i in 0..PIXELS {
+        heights[i] = material(layer, i % SIDE, i / SIDE)
+    }
+    if layer >= ASPHALT && layer <= STUBBLE { scatter(layer, mut heights) }
+    for y in 0..SIDE {
+        for x in 0..SIDE {
+            let i = tile(x, y)
+            let du = heights[tile(x + SIDE - 1, y)].x - heights[tile(x + 1, y)].x
+            let dv = heights[tile(x, y + 1)].x - heights[tile(x, y + SIDE - 1)].x
+            put(mut data, i, encode(layer, heights[i], du, dv))
+        }
+    }
+}

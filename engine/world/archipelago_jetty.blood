@@ -1,0 +1,105 @@
+namespace world
+
+// Local X runs along the boards. Edges and bearer beams matter from below.
+priv fn jetty(mut s: Scene, site: CoastalSite, len: f32, width: f32, bays: u64) {
+    site.solid(mut s, flight.v(0.0, 0.0, -0.108), flight.v(len, width, 0.216), DECKING)
+    for sign in COAST_SIDES {
+        let y = sign * (width * 0.5 - 0.177)
+        site.solid(mut s, flight.v(0.0, y, -0.293), flight.v(len, 0.208, 0.176), TAR)
+        site.trim(mut s, flight.v(0.0, sign * width * 0.5, -0.061), flight.v(len, 0.064, 0.179), TIMBER)
+        for n in 0..=bays {
+            let x = (n.to_f32() / bays.to_f32() - 0.5) * (len - 0.44)
+            let foot = flight.v(x, y, -site.origin.z - 0.46)
+            let cap = flight.v(x, y, -0.219)
+            site.pile(mut s, foot, cap, 0.264, TAR)
+            site.rod(mut s, cap.sub(flight.Z.scale(0.39)), cap.sub(flight.Z.scale(0.31)), 0.272, IRON)
+        }
+    }
+}
+
+priv fn swim_ladder(mut s: Scene, site: CoastalSite) {
+    for sign in COAST_SIDES {
+        let x = sign * 0.227
+        let top = flight.v(x, -0.171, 0.714)
+        let back = flight.v(x, 0.2, 0.714)
+        site.rod(mut s, top, flight.v(x, -0.171, -site.origin.z - 0.34), 0.06, ZINC)
+        site.rod(mut s, top, back, 0.06, ZINC)
+        site.rod(mut s, back, flight.v(x, 0.2, 0.0), 0.06, ZINC)
+    }
+    for i in 0..7 {
+        let z = 0.034 - i.to_f32() * 0.314
+        site.trim(mut s, flight.v(0.0, -0.16, z), flight.v(0.463, 0.103, 0.044), DECKING)
+    }
+}
+
+priv fn lobster_pot(mut s: Scene, site: CoastalSite) needs { std.sys.Fs } fails { workers.Invalid } {
+    site.model(mut s, TINA_ID, flight.V {})?
+}
+
+priv fn lifering(mut s: Scene, site: CoastalSite) needs { std.sys.Fs } fails { workers.Invalid } {
+    // The survey records the centre of the ring. Its grab line hangs slightly lower.
+    site.model(mut s, KRANS_ID, flight.v(0.0, 0.0, -0.4309))?
+}
+
+priv fn wheel_arc(i: u64) -> flight.V {
+    let (sn, cs) = (std.f32.TAU * i.to_f32() / 16.0).sin_cos()
+    flight.v(cs * 0.277, 0.0, sn * 0.277)
+}
+
+// Piles project past the deck at the exposed end. The outside wales
+// shelter the frame and give the ladders and fenders a firm fixing.
+priv fn wharf(mut s: Scene, edge: CoastalSite, width: f32, serial: u64) {
+    let half = width * 0.5
+    let height = 0.411 + 0.147 * workers.survey_cos(serial.to_f32() * 1.83)
+    for sign in COAST_SIDES {
+        let x = sign * (half - 0.218)
+        let post = edge.shifted(flight.v(x, 0.091, 0.0), 0.0)
+        post.pile(mut s, flight.Z.scale(-2.307), flight.Z.scale(height), 0.264, TAR)
+        for z in [height - 0.178, height - 0.062, -0.241] {
+            post.rod(mut s, flight.Z.scale(z), flight.Z.scale(z + 0.053), 0.282, IRON)
+        }
+        post.rod(mut s, flight.Z.scale(height), flight.Z.scale(height + 0.036), 0.287, ZINC)
+        let pivot = flight.v(x, -0.083, -0.358)
+        edge.rod(mut s, pivot, pivot.add(flight.v(-sign * 0.918, 0.0, -0.717)), 0.103, TIMBER)
+        let end = pivot.sub(flight.X.scale(sign * 0.918))
+        edge.pile(mut s, flight.v(end.x, end.y, -2.486), end, 0.192, tint(TAR, 0.764))
+    }
+    let rails: [(f32, f32); 2] = [(-0.2, 0.184), (-0.444, 0.128)]
+    let bolts: [f32; 5] = [-0.89, -0.55, 0.0, 0.55, 0.89]
+    for (z, w) in rails {
+        edge.solid(mut s, flight.v(0.0, -0.099, z), flight.v(width - 0.053, 0.129, w), TIMBER)
+        for t in bolts {
+            let p = flight.v(half * t, -0.134, z)
+            edge.rod(mut s, p, p.sub(flight.Y.scale(0.051)), 0.044, IRON)
+        }
+    }
+    if serial % 3 != 0 {
+        let x: f32 = if serial % 2 == 1 { -1.36 } else { 1.417 }
+        let wheel = edge.shifted(flight.v(x, -0.31, -0.607), 0.028 * height)
+        for i in 0..16 {
+            let p = wheel_arc(i)
+            let q = wheel_arc(i + 1)
+            let lip = q.sub(p).scale(0.154)
+            wheel.rod(mut s, p.sub(lip), q.add(lip), 0.146, CABLE)
+        }
+        for sign in COAST_SIDES {
+            let a = flight.v(sign * 0.184, 0.0, 0.189)
+            let b = flight.v(sign * 0.248, 0.416, 0.603)
+            wheel.rod(mut s, a, b, 0.029, TAR)
+        }
+    }
+}
+
+priv fn bathing_jetty(mut s: Scene) needs { std.sys.Fs } fails { workers.Invalid } {
+    let walkway = coastal(flight.v(82.0, -9.0, 1.8), std.f32.HALF_PI)
+    jetty(mut s, walkway, 27.92, 2.61, 7)
+    let pool = coastal(flight.v(83.0, -26.87, 1.8), 0.0)
+    jetty(mut s, pool, 15.3, 7.83, 4)
+    pool.shifted(flight.X.scale(3.43), 0.0).model(mut s, BADHUS_ID, flight.V {})?
+    let tower = pool.shifted(flight.v(-3.43, -2.482, 0.0), 0.0)
+    tower.model(mut s, HOPPTORN_ID, flight.v(0.0, -0.9985, -0.012291))?
+    let ladders: [f32; 2] = [76.56, 82.0]
+    for x in ladders { swim_ladder(mut s, coastal(flight.v(x, -30.79, 1.8), 0.0)) }
+    pool.rod(mut s, flight.v(-4.577, -3.594, 1.735), flight.v(-4.556, -3.888, 1.797), 0.054, ZINC)
+    lifering(mut s, pool.shifted(flight.v(-4.556, -3.808, 1.49), 0.0))?
+}

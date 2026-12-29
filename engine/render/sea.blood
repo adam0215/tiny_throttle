@@ -1,0 +1,179 @@
+namespace render
+
+/// The workers lay out the static line drawings for both reflectors before
+/// the first Metal encoder needs them. Varvet's wet quay has a second plane.
+pub struct Shore {
+    coverage: world.WaterCoverage
+    indices: Vec<u8>
+    sections: Vec<f32>
+    mirrors: Vec<world.Reflection>
+    sheet: Vec<u8>
+}
+
+priv fn shoreline(site: world.Site, g: world.Geometry) -> Option<Shore> {
+    let p = site.place
+    if !p.wet() { return .None }
+    let mirrors = Vec.with_capacity<world.Reflection>(2)
+    mirrors.push(g.reflection(p.level()))
+    if p == .Varvet { mirrors.push(g.reflection(7.0)) }
+    let channel = p == .Appelbacken
+    let indices = if p == .Skaret { world.Lattice.indices() } else { world.water_grid(channel) }
+    let sections = if channel { world.channel_sections() } else { Vec.filled<f32>(3, 0.0) }
+    .Some(Shore {
+        coverage: world.WaterCoverage.new(site), indices: move indices, sections: move sections
+        mirrors: move mirrors, sheet: world.water_sheet()
+    })
+}
+
+priv struct Silhouettes {
+    indices: world.Reflection
+    transforms: metal.Id
+}
+
+pub struct Basin {
+    coverage: world.WaterCoverage
+    bed: metal.Id
+    surface: metal.Id
+    samples: metal.Id
+    depth: metal.Id
+    width: u64
+    height: u64
+    indices: metal.Id
+    sections: metal.Id
+    mirrors: Vec<Silhouettes>
+    updates: metal.Stream
+}
+
+priv const STRIDE: u64 = world.SHORE * 4
+priv const PAGE: u64 = STRIDE * world.SHORE
+priv const WAVE_ROW: u64 = 2 * world.SHORE
+priv const WAKE_BYTES: u64 = world.FLUID_CELLS * 4
+priv const FILM_BYTES: u64 = world.PUFFS * 12
+
+priv fn send_page(bed: metal.Id, y: u64, bytes: [u8]) -> u64 needs { metal.Metal } {
+    if bytes.is_empty() { return y }
+    let height = bytes.len() / STRIDE
+    let area = metal.Region { y, width: world.SHORE, height }
+    metal.Metal.upload(bed, area, 0, 0, bytes, STRIDE, bytes.len())
+    y + height
+}
+
+/// Append the immutable survey, contacts, foam, echoes and traffic chart
+/// directly to their own rows. Each avoids an intermediate atlas-sized copy.
+priv fn seabed(mut r: metal.Resources, ctx: metal.Context, s: world.Site, sheet: [u8], feet: [u8])
+    -> metal.Id needs { metal.Metal } fails { metal.Error } {
+    if s.atlas.len() != PAGE || (feet.len() != PAGE && feet.len() != 2 * PAGE)
+       || sheet.len() != 128 * STRIDE || s.echoes.len() % world.SHORE != 0 || s.boundary.len() % STRIDE != 0 {
+        fail metal.Error { message: "Invalid shore atlas dimensions" }
+    }
+    let echo_rows = s.echoes.len() / world.SHORE
+    let height = world.SHORE + feet.len() / STRIDE + 128 + echo_rows + s.boundary.len() / STRIDE
+    let bed = r.texture(ctx, metal.Texture { width: world.SHORE, height })?
+    let y = send_page(bed, 0, s.atlas)
+    y = send_page(bed, y, feet[0..PAGE])
+    y = send_page(bed, y, sheet)
+    if echo_rows > 0 {
+        let area = metal.Region { y, width: world.SHORE, height: echo_rows }
+        metal.Metal.upload_rgba(bed, area, 0, 0, s.echoes, STRIDE, STRIDE * echo_rows)
+        y += echo_rows
+    }
+    y = send_page(bed, y, s.boundary)
+    y = send_page(bed, y, feet[PAGE..])
+    assert y == height
+    bed
+}
+
+priv fn install_shore(mut r: metal.Resources, ctx: metal.Context, site: world.Site, feet: [u8], move shore: Option<Shore>)
+    -> Option<Basin> needs { metal.Metal } fails { metal.Error } {
+    let .Some(s) = move shore else { return .None }
+    let Shore { coverage, sheet, sections, indices, mirrors } = move s
+    let width: u64 = if site.place.sea() { 960 } else { 576 }
+    let height: u64 = if site.place.sea() { 540 } else { 324 }
+    let total = height * mirrors.len()
+    let bed = seabed(mut r, ctx, site, sheet, feet)?
+    let plans = Vec.with_capacity<Silhouettes>(mirrors.len())
+    for plan in move mirrors {
+        let transforms = r.data(ctx, plan.transforms)?
+        plan.transforms = []
+        plans.push(Silhouettes { transforms, indices: move plan })
+    }
+    let image = metal.Texture { width, height: total, usage: 5, storage: 2, format: metal.RGBA16F }
+    let samples = metal.Texture { usage: 4, storage: 3, samples: 4, ..image }
+    .Some(Basin {
+        width, height, coverage: move coverage, bed
+        surface: r.texture(ctx, image)?, samples: r.texture(ctx, samples)?
+        depth: r.texture(ctx, metal.Texture { format: metal.DEPTH, ..samples })?
+        indices: r.data(ctx, indices)?, sections: r.floats(ctx, sections)?
+        mirrors: move plans, updates: metal.Stream.new(mut r, ctx, WAKE_BYTES + FILM_BYTES)?
+    })
+}
+
+/// The trailed height field is also sampled by older frames in flight.
+/// Stage it in the current submission's slot and order both patches on
+/// the GPU queue before any pass that can read them.
+priv fn stream_wake(cmd: metal.Id, bed: metal.Id, upload: metal.Id, wake: world.Wake) needs { metal.Metal } {
+    metal.upload_bytes(upload, 0, wake.pixels)
+    metal.upload_bytes(upload, WAKE_BYTES, wake.film)
+    let e = metal.Encoder.blit(cmd)
+    let n = world.FLUID_SIZE
+    let size = metal.Extent { width: n, height: n }
+    metal.Metal.copy_image(e.id, upload, 0, 4 * n, 0, size, bed, 0, 0, metal.Origin { y: WAVE_ROW })
+    let step = world.MATERIAL_SIDE
+    let film = metal.Extent { width: step, height: 3 * step }
+    metal.Metal.copy_image(e.id, upload, WAKE_BYTES, 4 * step, 0, film, bed, 0, 0, metal.Origin { x: n, y: WAVE_ROW })
+    e.end()
+}
+
+priv fn disturb(cmd: metal.Id, map: Map, basin: Basin, mut wake: world.Wake, slot: u64,
+                v: View, s: Options, mut u: Uniforms) -> world.Lattice needs { metal.Metal } {
+    let level = map.place.level()
+    let weight = basin.coverage.weight(v.lens)
+    u.values[287] = weight
+    let rotors = v.rotors()
+    wake.set_paddles(s.tank)
+    map.site.with_course() { course =>
+        let disks = rotors.rings(course)
+        for i in 0..4 { row(mut u.values, 86 + i, disks[i]) }
+        if !s.includes(OMIT_WAKE) {
+            let at = wake.update(rotors, course)
+            row(mut u.values, 84, at)
+            if at[3] > 0.0 {
+                wake.correct_poses(v.seconds, mut u.values[FLEET_START..FLEET_END])
+            }
+            if v.lens.eye.z < level + world.WATER_EXCURSION {
+                row(mut u.values, 85, wake.immersion(course, v.lens.eye, v.seconds))
+            }
+            let column = wake.rebound(v.seconds)
+            row(mut u.values, 22, column[0])
+            row(mut u.values, 23, column[1])
+        }
+    }
+    if !s.includes(OMIT_WAKE) && wake.changed { stream_wake(cmd, basin.bed, basin.updates.slot(slot), wake) }
+    if map.place == .Skaret && weight >= 0.0 {
+        let grid = world.Lattice.around(v.lens.eye, level)
+        for i in 0..97 { row(mut u.values, 154 + i, grid.cuts[i]) }
+        return grid
+    }
+    world.Lattice {}
+}
+
+priv fn ocean(enc: metal.Id, stage: metal.Id, basin: Basin, p: world.Place, eye: flight.V,
+              f: frame.Frustum, grid: world.Lattice) needs { metal.Metal } {
+    metal.Metal.set_pipeline(enc, stage)
+    metal.Metal.culling(enc, 0)
+    metal.Metal.vertex_buffer(enc, basin.sections, 0, 1)
+    if p == .Appelbacken {
+        let (start, end) = world.dense_sections(eye.y)
+        let sparse = frame.Mesh { count: 6 }
+        let dense = frame.Mesh { first: 6, count: world.CHANNEL_WIDTH * world.CHANNEL_ROWS * 6 }
+        draw(enc, basin.indices, sparse, 0, start)
+        draw(enc, basin.indices, sparse, end, world.CHANNEL_LENGTH - end)
+        draw(enc, basin.indices, dense, start, end - start)
+    } else if p == .Skaret {
+        grid.visible(f, p.level()) { first, count =>
+            draw(enc, basin.indices, frame.Mesh { first, count }, 0, 1)
+        }
+    } else {
+        draw(enc, basin.indices, frame.Mesh { count: world.HARBOUR_EDGE * world.HARBOUR_EDGE * 6 }, 0, 1)
+    }
+}

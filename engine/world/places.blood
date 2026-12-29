@@ -1,0 +1,128 @@
+namespace world
+
+@derive(Copy, Eq, Show)
+pub enum Place { Blueprint, Varvet, Appelbacken, Skaret, Koket }
+
+pub const PLACES: [Place; 5] = [.Blueprint, .Varvet, .Appelbacken, .Skaret, .Koket]
+
+pub fn Place.named(name: str) -> Option<Place> {
+    for p in PLACES {
+        if p.slug() == name || p.name() == name { return .Some(p) }
+    }
+    .None
+}
+
+pub fn Place.id(p: Place) -> u64 {
+    match p { .Blueprint => 0, .Varvet => 1, .Appelbacken => 2, .Skaret => 3, .Koket => 4 }
+}
+
+pub fn Place.sea(p: Place) -> bool { p == .Varvet || p == .Skaret }
+pub fn Place.wet(p: Place) -> bool { p.sea() || p == .Appelbacken }
+pub fn Place.level(p: Place) -> f32 { if p == .Appelbacken { 10.0 } else { 0.0 } }
+
+@derive(Copy)
+pub struct Day {
+    pub azimuth: f32, pub elevation: f32, pub temperature: f32, pub fog: f32, pub exposure: f32
+}
+
+priv fn day(azimuth: f32, elevation: f32, temperature: f32, fog: f32, exposure: f32) -> Day {
+    Day { azimuth, elevation, temperature, fog, exposure }
+}
+
+pub struct Launch { pub name: str, pub at: flight.V }
+
+pub fn Place.launch(p: Place, index: u64) -> flight.V {
+    let list = p.launches()
+    list[if index < list.len() { index } else { 0 }].at
+}
+
+pub struct Shot {
+    pub name: str, pub eye: flight.V, pub target: flight.V, pub fov: f32
+}
+
+priv fn shot(move name: str, eye: flight.V, target: flight.V, fov: f32) -> Shot {
+    Shot { name: move name, eye, target, fov }
+}
+
+@derive(Copy, Eq, Show)
+pub enum Ambient { Transformer, Rigging, Gull, Thrush, Fridge }
+
+@derive(Copy)
+pub struct Emitter { pub source: Ambient, pub at: flight.V, pub radius: f32 }
+
+pub fn Place.slug(p: Place) -> str {
+    match p {
+        .Blueprint => "blueprint",
+        .Varvet => "varvet",
+        .Appelbacken => "appelbacken",
+        .Skaret => "skaret",
+        .Koket => "koket",
+    }
+}
+
+pub fn Place.name(p: Place) -> str {
+    match p {
+        .Blueprint => "Blueprint",
+        .Varvet => "Varvet",
+        .Appelbacken => "Äppelbacken",
+        .Skaret => "Skäret",
+        .Koket => "Köket",
+    }
+}
+
+pub fn Place.lighting(p: Place) -> Day {
+    match p {
+        .Blueprint => day(32.0, 16.0, 4800.0, 1.0, 1.0),
+        .Varvet => day(318.0, 14.0, 4160.0, 0.51, 1.08),
+        .Appelbacken => day(140.0, 18.0, 4400.0, 0.36, 1.09),
+        .Skaret => day(320.0, 25.0, 5100.0, 0.42, 1.09),
+        .Koket => day(311.0, 21.0, 4300.0, 0.25, 1.29),
+    }
+}
+
+pub fn Place.pitch(p: Place) -> f32 {
+    match p {
+        .Blueprint => 1.0,
+        .Varvet => 1.5,
+        .Appelbacken => 2.0,
+        .Skaret => 1.0,
+        .Koket => 1.0,
+    }
+}
+
+pub fn Place.launches(p: Place) -> Vec<Launch> {
+    match p {
+        .Blueprint => [
+            Launch { name: "Runway", at: flight.v(0.0, 0.0, 0.12) },
+            Launch { name: "Open decks", at: flight.v(-11.0, 23.0, 0.12) },
+            Launch { name: "Tower", at: flight.v(8.0, -22.0, 0.12) },
+        ],
+        .Varvet => [
+            Launch { name: "Quay", at: flight.v(-91.0, -4.0, 7.12) },
+            Launch { name: "Assembly hall", at: flight.v(-34.0, 20.0, 7.12) },
+            Launch { name: "Dry dock", at: flight.v(-98.0, -33.0, 0.47) },
+            Launch { name: "Container run", at: flight.v(-154.0, 35.0, 7.12) },
+        ],
+        .Appelbacken => [
+            Launch { name: "Barn", at: flight.v(-24.0, 0.0, 24.12) },
+            Launch { name: "Orchard", at: flight.v(-132.0, 54.0, 39.12) },
+            Launch { name: "Circuit", at: flight.v(-62.0, -90.0, 18.17) },
+            Launch { name: "Woodland", at: flight.v(-266.0, 56.0, 36.57) },
+            Launch { name: "Mill bridge", at: flight.v(91.0, 0.0, 12.71) },
+        ],
+        .Skaret => [
+            Launch { name: "Private pier", at: flight.v(-65.0, 0.0, 1.52) },
+            Launch { name: "Promenade", at: flight.v(-76.0, 6.8, 1.92) },
+            Launch { name: "Village", at: flight.v(-9.0, 25.0, 2.34) },
+        ],
+        .Koket => [
+            Launch { name: "Garden doors", at: flight.v(-2.84, -1.98, 0.12) },
+            Launch { name: "Dining table", at: flight.v(-2.5, -0.15, 0.87) },
+            Launch { name: "Island", at: flight.v(0.61, 0.08, 1.045) },
+        ],
+    }
+}
+
+pub fn Place.start_count(p: Place) -> u64 {
+    match p { .Blueprint | .Skaret | .Koket => 3, .Varvet => 4, .Appelbacken => 5 }
+}

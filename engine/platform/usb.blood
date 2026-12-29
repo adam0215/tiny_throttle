@@ -1,0 +1,149 @@
+namespace mac
+
+pub shareable extern service Usb {
+    fn version() -> Handle = "libusb_get_version"
+    fn read_version(@ptr mut dst: [u16], src: Handle, len: u64) -> u64 = "memcpy"
+    fn init(@ptr mut context: [u64]) -> i32 = "libusb_init"
+    fn exit(context: u64) = "libusb_exit"
+    fn devices(context: u64, @ptr mut list: [u64]) -> i64 = "libusb_get_device_list"
+    fn copy_devices(@ptr mut dst: [u64], src: u64, len: u64) -> u64 = "memcpy"
+    fn free_devices(list: u64, unref: i32) = "libusb_free_device_list"
+    fn describe(device: u64, @ptr mut descriptor: [u16]) -> i32 = "libusb_get_device_descriptor"
+    fn open(device: u64, @ptr mut handle: [u64]) -> i32 = "libusb_open"
+    fn close(device: Handle) = "libusb_close"
+    fn active(device: Handle, @ptr mut configuration: [i32]) -> i32 = "libusb_get_configuration"
+    fn select(device: Handle, configuration: i32) -> i32 = "libusb_set_configuration"
+    fn control(device: Handle, kind: u8, request: u8, value: u16, index: u16,
+               @ptr mut bytes: [u8], n: u16, ms: u32) -> i32 = "libusb_control_transfer"
+    fn claim(device: Handle, interface: i32) -> i32 = "libusb_claim_interface"
+    fn alternate(device: Handle, interface: i32, setting: i32) -> i32 = "libusb_set_interface_alt_setting"
+    fn release(device: Handle, interface: i32) -> i32 = "libusb_release_interface"
+    fn transfer(device: Handle, pipe: u8, @ptr mut data: [u8], n: i32, @ptr mut count: [i32], ms: u32) -> i32 = "libusb_interrupt_transfer"
+    fn ticks() -> u64 = "SDL_GetTicksNS"
+}
+
+/// The first three fields of the immutable libusb_version are uint16_t.
+/// The version probe does not enumerate, claim or open a controller.
+pub fn usb_version() -> [u16; 3] needs { Usb } {
+    let v: [u16; 3] = [0; 3]
+    let _ = Usb.read_version(mut v, Usb.version(), 6)
+    v
+}
+
+@derive(Copy, Eq, Show)
+pub struct UsbError { pub code: i32 }
+
+pub linear struct Bus { priv context: u64 }
+pub linear struct Xbox { priv device: Handle, priv pipes: workers.Pipes, priv sequence: u8 }
+
+pub fn Bus.open() -> Bus needs { Usb } fails { UsbError } {
+    let ptr: [u64; 1] = [0]
+    let status = Usb.init(mut ptr)
+    if status < 0 || ptr[0] == 0 { fail UsbError { code: status } }
+    Bus { context: ptr[0] }
+}
+
+pub fn Bus.close(move b: Bus) needs { Usb } {
+    let Bus { context } = move b
+    Usb.exit(context)
+}
+
+priv fn checked(code: i32) fails { UsbError } {
+    if code < 0 { fail UsbError { code } }
+}
+
+priv fn opened(status: i32, handle: u64) -> Handle fails { UsbError } {
+    checked(status)?
+    if handle == 0 { fail UsbError { code: -4 } }
+    Handle { raw: handle }
+}
+
+/// Enumerate explicitly to distinguish a busy device from an absent one.
+/// The handle owns its own reference after the device list is released.
+priv fn Bus.xbox(b: Bus) -> Handle needs { Usb } fails { UsbError } {
+    let list: [u64; 1] = [0]
+    let count = Usb.devices(b.context, mut list)
+    if count < 0 { fail UsbError { code: count.to_i32() } }
+    if list[0] == 0 { fail UsbError { code: -4 } }
+    defer Usb.free_devices(list[0], 1)
+    let n = count.to_u64()
+    let entries = Vec.filled<u64>(n, 0)
+    if n > 0 { let _ = Usb.copy_devices(mut entries, list[0], n * 8) }
+    for candidate in entries {
+        // libusb_device_descriptor is 18 bytes. VID and PID are host-endian at offsets 8 and 10.
+        let info: [u16; 9] = [0; 9]
+        if Usb.describe(candidate, mut info) < 0 || info[4] != 0x045e || info[5] != 0x02dd { continue }
+        let handle: [u64; 1] = [0]
+        let status = Usb.open(candidate, mut handle)
+        return opened(status, handle[0])?
+    }
+    fail UsbError { code: -4 }
+}
+
+priv fn send(device: Handle, output: u8, mut data: [u8], timeout: u32) needs { Usb } fails { UsbError } {
+    let count: [i32; 1] = [0]
+    let length = data.len().to_i32()
+    checked(Usb.transfer(device, output, mut data, length, mut count, timeout))?
+    if count[0] != length { fail UsbError { code: -1 } }
+}
+
+priv fn configuration(device: Handle) -> workers.Pipes needs { Usb } fails { UsbError } {
+    // The configuration header carries the full length, including alternate interfaces.
+    let header: [u8; 9] = [0; 9]
+    let n = Usb.control(device, 0x80, 6, 0x0200, 0, mut header, 9, 250)
+    checked(n)?
+    if n != 9 { fail UsbError { code: -5 } }
+    let .Some(size) = workers.configuration_size(header) else { fail UsbError { code: -5 } }
+    let bytes = Vec.filled<u8>(size.to_u64(), 0)
+    let read = Usb.control(device, 0x80, 6, 0x0200, 0, mut bytes, size, 250)
+    checked(read)?
+    if read != size.to_i32() { fail UsbError { code: -5 } }
+    let .Some(pipes) = workers.gip_interface(bytes) else { fail UsbError { code: -5 } }
+    pipes
+}
+
+pub fn Bus.connect(b: Bus) -> Xbox needs { Usb } fails { UsbError } {
+    let device = b.xbox()?
+    errdefer Usb.close(device)
+    let pipes = configuration(device)?
+    let active: [i32; 1] = [0]
+    checked(Usb.active(device, mut active))?
+    if active[0] != pipes.configuration.to_i32() { checked(Usb.select(device, pipes.configuration.to_i32()))? }
+    checked(Usb.claim(device, 0))?
+    errdefer { let _ = Usb.release(device, 0) }
+    if pipes.alternate != 0 { checked(Usb.alternate(device, 0, pipes.alternate.to_i32()))? }
+    let power: [u8; 5] = [5, 32, 1, 1, 0]
+    send(device, pipes.output, mut power, 250)?
+    Xbox { device, pipes, sequence: 2 }
+}
+
+pub fn Xbox.close(move pad: Xbox) needs { Usb } {
+    let Xbox { device, pipes: _, sequence: _ } = move pad
+    let _ = Usb.release(device, 0)
+    Usb.close(device)
+}
+
+pub fn Xbox.read(pad: Xbox) -> Option<workers.Pad> needs { Usb } fails { UsbError } {
+    let packet: [u8; 64] = [0; 64]
+    let count: [i32; 1] = [0]
+    let code = Usb.transfer(pad.device, pad.pipes.input, mut packet, 64, mut count, 12)
+    if code == -7 || code == -10 { return .None }
+    checked(code)?
+    if count[0] < 0 || count[0] > 64 { fail UsbError { code: -8 } }
+    workers.xbox(packet[0..count[0].to_u64()], Usb.ticks())
+}
+
+pub fn Xbox.rumble(mut pad: Xbox, force: [u8; 2]) needs { Usb } {
+    let packet = workers.vibration(force, pad.sequence)
+    pad.sequence = std.num.max(1, pad.sequence.wrapping_add(1))
+    // A controller without haptics still provides valid flight inputs.
+    send(pad.device, pad.pipes.output, mut packet, 12) catch { UsbError { .. } => return }
+}
+
+test "libusb access and claim failures survive a null handle for owner lookup" {
+    for code in [-3i32, -6, -4] {
+        assert (try opened(code, 0)) == .Err(UsbError { code })
+    }
+    assert (try opened(0, 0)) == .Err(UsbError { code: -4 })
+    assert opened(0, 17)?.raw == 17
+}

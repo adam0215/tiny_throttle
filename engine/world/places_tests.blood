@@ -1,0 +1,24 @@
+namespace world
+
+test "gallery cameras, launch sites and ambience are complete" {
+    let count: u64 = 0
+    let starts: u64 = 0
+    for p in PLACES {
+        assert PLACES[p.id()] == p
+        assert Place.named(p.slug()) == .Some(p)
+        let sounds: u64 = 0
+        p.emitters() { e =>
+            assert e.radius > 0.0 && e.radius.is_finite()
+            sounds += 1
+        }
+        assert sounds > 0
+        starts += p.launches().len()
+        for view in p.gallery() {
+            assert view.fov > 0.0 && view.fov < std.f32.PI
+            assert view.target.sub(view.eye).norm2() > 0.000001
+            count += 1
+        }
+    }
+    assert count == 169
+    assert starts == 18
+}

@@ -1,0 +1,4 @@
+#!/bin/sh
+. "$(dirname "$0")/blood-env"
+blood --frozen build tools.main -o target/tools >&2
+exec target/tools assembly "$@"

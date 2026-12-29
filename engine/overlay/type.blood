@@ -1,0 +1,144 @@
+namespace overlay
+
+@repr(C) @derive(Copy)
+pub struct Point { pub x: f64, pub y: f64 }
+
+@repr(C) @derive(Copy)
+pub struct Bounds { pub x: f64, pub y: f64, pub width: f64, pub height: f64 }
+
+pub extern service Quartz {
+    fn data(allocator: u64, @ptr bytes: [u8], n: i64) -> Option<metal.Id> = "CFDataCreate"
+    fn provider(data: metal.Id) -> Option<metal.Id> = "CGDataProviderCreateWithCFData"
+    fn face(provider: metal.Id) -> Option<metal.Id> = "CGFontCreateWithDataProvider"
+    fn sized(face: metal.Id, size: f64, transform: u64, descriptor: u64) -> Option<metal.Id> = "CTFontCreateWithGraphicsFont"
+    fn font(name: metal.Id, size: f64, transform: u64) -> Option<metal.Id> = "CTFontCreateWithName"
+    fn glyph(font: metal.Id, @ptr codes: [u16], @ptr mut glyphs: [u16], n: i64) -> bool = "CTFontGetGlyphsForCharacters"
+    fn advance(font: metal.Id, mode: u32, @ptr glyphs: [u16], out: u64, n: i64) -> f64 = "CTFontGetAdvancesForGlyphs"
+    fn bounds(font: metal.Id, mode: u32, @ptr glyphs: [u16], out: u64, n: i64) -> Bounds = "CTFontGetBoundingRectsForGlyphs"
+    fn draw(font: metal.Id, @ptr glyphs: [u16], p: Point, n: i64, context: metal.Id) = "CTFontDrawGlyphs"
+    fn release(id: metal.Id) = "CFRelease"
+    fn gray() -> Option<metal.Id> = "CGColorSpaceCreateDeviceGray"
+    fn bitmap(data: u64, w: u64, h: u64, bits: u64, stride: u64, space: metal.Id, flags: u32) -> Option<metal.Id> = "CGBitmapContextCreate"
+    fn ink(context: metal.Id, value: f64, alpha: f64) = "CGContextSetGrayFillColor"
+    fn pixels(context: metal.Id) -> u64 = "CGBitmapContextGetData"
+    fn copy(@ptr mut out: [u8], src: u64, n: u64) -> u64 = "memcpy"
+}
+
+pub const WIDTH: u64 = 2048
+pub const HEIGHT: u64 = 3072
+
+@derive(Copy, Eq)
+pub enum Face { Display, Instrument, Text }
+
+pub fn Face.base(f: Face) -> u64 { match f { .Display => 0, .Instrument => 128, .Text => 256 } }
+pub fn Face.size(f: Face) -> f32 { match f { .Display => 96.0, .Instrument => 64.0, .Text => 48.0 } }
+
+@derive(Copy)
+pub struct Glyph {
+    pub uv: [f32; 4] = [0.0; 4]
+    pub left: f32 = 0.0
+    pub top: f32 = 0.0
+    pub advance: f32 = 0.0
+}
+
+pub struct Atlas {
+    pub glyphs: Vec<Glyph>
+}
+
+priv const EXTRA: [u16; 33] = [
+    176, 196, 197, 214, 228, 229, 246, 233, 201, 252, 220, 215, 8211, 8212, 8230, 8226,
+    8592, 8593, 8594, 8595, 10003, 8722, 183, 181, 178, 179, 216, 248, 198, 230, 160, 177, 8217,
+]
+
+pub fn slot(code: u32) -> u64 {
+    if code >= 32 && code <= 126 { return code.to_u64() - 32 }
+    for i in 0..EXTRA.len() { if code == EXTRA[i].to_u32() { return i + 95 } }
+    31
+}
+
+priv fn open_font(name: str, size: f32) -> metal.Id needs { Quartz, metal.Metal } fails { metal.Error } {
+    let title = metal.Metal.string(metal.Metal.alloc(metal.Metal.string_class()), name, name.len(), 4)
+    defer metal.Metal.release(title)
+    let .Some(font) = Quartz.font(title, size.to_f64(), 0) else { fail metal.Error { message: "Missing font $name" } }
+    font
+}
+
+// Build a private font from the same Inter face as the Rune menu. No
+// system registration, so a different installed version cannot replace it.
+priv fn bundled_font(bytes: [u8], size: f32) -> metal.Id needs { Quartz } fails { metal.Error } {
+    let .Some(data) = Quartz.data(0, bytes, bytes.len().to_i64())
+        else { fail metal.Error { message: "Cannot copy menu font" } }
+    defer Quartz.release(data)
+    let .Some(provider) = Quartz.provider(data)
+        else { fail metal.Error { message: "Cannot read menu font" } }
+    defer Quartz.release(provider)
+    let .Some(face) = Quartz.face(provider)
+        else { fail metal.Error { message: "Invalid menu font" } }
+    defer Quartz.release(face)
+    let .Some(font) = Quartz.sized(face, size.to_f64(), 0, 0)
+        else { fail metal.Error { message: "Cannot size menu font" } }
+    font
+}
+
+pub fn check_menu_font(bytes: [u8]) needs { Quartz } fails { metal.Error } {
+    let primary = bundled_font(bytes, Face.Text.size())?
+    Quartz.release(primary)
+}
+
+priv fn raster(mut table: Vec<Glyph>, bitmap: metal.Id, face: Face, bytes: [u8] = [])
+    needs { Quartz, metal.Metal } fails { metal.Error } {
+    let name = match face { .Display => "DINCondensed-Bold", .Instrument => "DINAlternate-Bold", .Text => "HelveticaNeue-Medium" }
+    let primary = if bytes.is_empty() { open_font(name, face.size())? } else { bundled_font(bytes, face.size())? }
+    defer Quartz.release(primary)
+    let fallback = open_font("AppleSymbols", face.size())?
+    defer Quartz.release(fallback)
+    for i in 0..128 {
+        let code: [u16; 1] = [if i < 95 { (i + 32).to_u16() } else { EXTRA[i - 95] }]
+        let glyph: [u16; 1] = [0]
+        let font = primary
+        if !Quartz.glyph(font, code, mut glyph, 1) {
+            font = fallback
+            if !Quartz.glyph(font, code, mut glyph, 1) { table.push(Glyph {}); continue }
+        }
+        let bounds = Quartz.bounds(font, 1, glyph, 0, 1)
+        let advance = Quartz.advance(font, 1, glyph, 0, 1).to_f32()
+        if bounds.width <= 0.0 || bounds.height <= 0.0 { table.push(Glyph { advance }); continue }
+        let left = bounds.x.floor() - 2.0
+        let top = (bounds.y + bounds.height).ceil() + 2.0
+        let width = (bounds.x + bounds.width).ceil() - left + 2.0
+        let height = top - bounds.y.floor() + 2.0
+        if width > 126.0 || height > 126.0 { fail metal.Error { message: "Oversized glyph $i in face ${face.base()}" } }
+        let index = face.base() + i
+        let x = (index % 16 * 128 + 1).to_f64()
+        let y = (index / 16 * 128 + 1).to_f64()
+        let origin = Point { x: x - left, y: HEIGHT.to_f64() - y - top }
+        Quartz.draw(font, glyph, origin, 1, bitmap)
+        table.push(Glyph {
+            uv: [x.to_f32(), y.to_f32(), width.to_f32(), height.to_f32()]
+            left: left.to_f32(), top: -top.to_f32(), advance
+        })
+    }
+}
+
+/// Rasterize the repertoire once at startup. No CoreText calls while flying.
+priv fn atlas(mut r: metal.Resources, ctx: metal.Context, ui_font: [u8]) -> (Atlas, metal.Id)
+    needs { Quartz, metal.Metal } fails { metal.Error } {
+    let .Some(gray) = Quartz.gray() else { fail metal.Error { message: "Cannot create grayscale space" } }
+    defer Quartz.release(gray)
+    let .Some(bitmap) = Quartz.bitmap(0, WIDTH, HEIGHT, 8, WIDTH, gray, 0) else {
+        fail metal.Error { message: "Cannot draw font atlas" }
+    }
+    defer Quartz.release(bitmap)
+    Quartz.ink(bitmap, 1.0, 1.0)
+    let glyphs: Vec<Glyph> = Vec.with_capacity(384)
+    raster(mut glyphs, bitmap, .Display)?
+    raster(mut glyphs, bitmap, .Instrument)?
+    raster(mut glyphs, bitmap, .Text, ui_font)?
+    let pixels = Quartz.pixels(bitmap)
+    if pixels == 0 { fail metal.Error { message: "Cannot read font atlas" } }
+    let data = Vec.filled<u8>(WIDTH * HEIGHT, 0)
+    let _ = Quartz.copy(mut data, pixels, WIDTH * HEIGHT)
+    let texture = r.texture(ctx, metal.Texture { format: metal.R8, width: WIDTH, height: HEIGHT })?
+    metal.Metal.upload(texture, metal.Region { width: WIDTH, height: HEIGHT }, 0, 0, data, WIDTH, data.len())
+    (Atlas { glyphs: move glyphs }, texture)
+}

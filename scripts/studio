@@ -1,0 +1,12 @@
+#!/bin/sh
+. "$(dirname "$0")/blood-env"
+
+# Keep a running editor addressable even when a source edit fails to build.
+case "${1:-}" in
+    ""|--window-test|--panels|proof|"proof "*|render|"render "*) ;;
+    *) if [ -S target/frottle-studio.sock ] && [ -x target/frottle-studio ]; then
+        exec target/frottle-studio "$@"
+    fi ;;
+esac
+blood --frozen build studio.main -o target/frottle-studio >&2
+exec target/frottle-studio "$@"

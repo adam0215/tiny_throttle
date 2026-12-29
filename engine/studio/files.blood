@@ -1,0 +1,126 @@
+namespace studio
+
+pub const SOCKET: str = "target/frottle-studio.sock"
+pub const SCENE: str = "target/studio.scene"
+pub const EDIT: str = "target/studio.edit"
+pub const MAX_EDIT: u64 = 65536
+pub const TOO_LONG: str = "Studio edit exceeds 64 KiB"
+
+pub fn read_script(path: str) -> str needs { std.sys.Fs } fails { Error } {
+    let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow) catch {
+        _ => fail Error { message: "Cannot open $path" },
+    }
+    defer std.sys.Fs.close_quiet(move fd)
+    let before = std.sys.Fs.stat_fd(fd) catch { _ => fail Error { message: "Cannot inspect $path" } }
+    if before.kind != .File { fail Error { message: "Expected a regular file at $path" } }
+    if before.len > MAX_EDIT { fail Error { message: TOO_LONG } }
+    let bytes = std.sys.Fs.read_exact_at(fd, 0, before.len) catch { _ => fail Error { message: "Cannot read $path" } }
+    let after = std.sys.Fs.stat_fd(fd) catch { _ => fail Error { message: "Cannot inspect $path" } }
+    if after != before { fail Error { message: "Changed while reading $path" } }
+    std.text.from_utf8(bytes) catch { _ => fail Error { message: "Expected UTF-8 in $path" } }
+}
+
+pub fn save_script(path: str, text: str) needs { std.sys.Fs } fails { Error } {
+    if text.len() > MAX_EDIT { fail Error { message: TOO_LONG } }
+    workers.replace(path) { fd =>
+        try {
+            std.sys.Fs.write_all(fd, text)?
+            std.sys.Fs.sync(fd, .Stable)?
+            .Ok(())
+        } catch { _ => .Err(workers.Invalid { message: "Cannot write $path" }) }
+    } catch { workers.Invalid { message } => fail Error { message: move message } }
+}
+
+test "script files are bounded UTF-8 data and a failed save retains the previous scene" {
+    provide { std.sys.MemFs() } {
+        let path = "/saved.scene"
+        let text = ""
+        for _ in 0..(MAX_EDIT / 4) { text.push("get\n") }
+        save_script(path, text)?
+        assert read_script(path)? == text
+        assert (try save_script(path, "${text}reset")).is_err()
+        assert read_script(path)? == text
+        std.sys.write_text(path, "${text}reset")?
+        assert (try read_script(path)).is_err()
+        std.sys.Fs.write(path, [255u8])?
+        assert (try read_script(path)).is_err()
+        save_script(path, "quit")?
+        let p = Preview.new()
+        assert (try p.command(Catalog.new(), read_script(path)?)).is_err()
+    }
+}
+
+priv fn run_file(q: Inbox, move job: FileJob) -> str needs { std.sys.Fs } fails { Error } {
+    match move job {
+        .Save(text) => {
+            if text.len() > MAX_EDIT { fail Error { message: TOO_LONG } }
+            // A generated script must replay before replacing a working scene.
+            let restored = Preview.new()
+            restored.command(Catalog.new(), text)?
+            save_script(SCENE, text)?
+            SCENE.clone()
+        }
+        .Load => q.dispatch(Action.script(read_script(SCENE)?))?,
+    }
+}
+
+/// A single queue orders panel and socket transactions. The compiler cannot
+/// delay a save. Channel closure drains accepted writes before the task exits.
+pub fn serve_files(q: Inbox) needs { std.sys.Fs, std.sys.Stdio } {
+    loop {
+        let .Some(request) = q.next_file() else { return }
+        let FileRequest { job, reply } = move request
+        let saving = job is .Save(_)
+        let result = try run_file(q, move job)
+        match move reply {
+            .Some(sink) => match move result {
+                .Ok(value) => answer(move sink, .Ok(move value)),
+                .Err(Error { message }) => answer(move sink, .Failure(move message)),
+            },
+            .None => {
+                let notice = match move result {
+                    .Ok(_) => if saving { Notice.Saved } else { Notice.Loaded },
+                    .Err(Error { message }) => {
+                        std.sys.Stdio.eprintln("Studio scene · $message")
+                        if saving { Notice.SaveError } else { Notice.LoadError }
+                    }
+                }
+                if !q.stopped() { q.notify(notice) }
+            }
+        }
+    }
+}
+
+test "accepted panel saves survive closing while a source build was running" {
+    provide { std.sys.Host } {
+        provide { std.sys.MemFs() } {
+            std.sys.Fs.make_dir_all("target")?
+            let q = Inbox.new()
+            defer Inbox.close(move q)
+            assert q.file(.Save("reset; world koket"), .None)
+            q.stop()
+            serve_files(q)
+            assert read_script(SCENE)? == "reset; world koket"
+        }
+    }
+}
+
+test "panel and socket saves keep order and a bad snapshot preserves the previous scene" {
+    provide { std.sys.Host } {
+        provide { std.sys.MemFs() } {
+            std.sys.Fs.make_dir_all("target")?
+            let q = Inbox.new()
+            defer Inbox.close(move q)
+            let replies = std.sync.Channel.new<Reply>(2)
+            defer std.sync.Channel.release(move replies)
+            assert q.file(.Save("reset; world varvet"), .None)
+            assert q.file(.Save("reset; world koket"), .Some(replies.sink()))
+            assert q.file(.Save("reset; world koket; place 13.16 2"), .Some(replies.sink()))
+            q.stop()
+            serve_files(q)
+            assert read_script(SCENE)? == "reset; world koket"
+            assert replies.try_recv() is .Ok(.Ok(path)) && path == SCENE
+            assert replies.try_recv() is .Ok(.Failure(message)) && message.contains("13.16")
+        }
+    }
+}

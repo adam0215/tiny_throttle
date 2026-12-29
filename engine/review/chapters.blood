@@ -1,0 +1,109 @@
+namespace review
+
+priv const ROUTES: [str; 12] = [
+    "flight", "svall", "hamn", "branning", "boj", "rotor",
+    "dyk", "korssjo", "pale", "dyning", "smoke", "still"
+]
+priv const SECONDS: u64 = 11
+priv const RATE: u64 = 60
+
+// The offline players use ordered arrays for each view, hour and chapter.
+priv const VIEWS: [[str; 3]; 6] = [
+    ["tide", "Vattenlinjen",
+     "Kameran står 15 cm över havets medelnivå. Lägg märke till hur husen speglas i vågornas framsidor medan himlen syns mellan dem."],
+    ["piles", "Under bryggan",
+     "Pålarna ligger i skugga hela dagen. Reflexerna från öppet vatten visar var solen står. Följ det vita skummet runt den närmaste pålen."],
+    ["snipa", "Snipan",
+     "Jämför ljuset på skrovet med den smala kanten av skum. När solen når ned mellan sjöbodarna syns ljusmönster på bordläggningen."],
+    ["cutter", "Fiskebåten",
+     "Följ speglingen av den mörkgröna bordläggningen. I skymningen tänds ljuset ombord och på bryggan."],
+    ["sail", "Segelbåten",
+     "I morgonens motljus är masten mörk mot himlen. På natten syns månens reflexer i de små vågorna till höger om båten."],
+    ["cove", "Viken",
+     "Från höjden går det att följa skiftet mellan vindskyddat och öppet vatten. De minsta vågorna påverkar glittrets bredd."]
+]
+
+priv const HOURS: [[str; 3]; 5] = [
+    ["6.5", "06.30", "Morgon"],
+    ["12", "12.00", "Mitt på dagen"],
+    ["15.5", "15.30", "Eftermiddag"],
+    ["18.25", "18.15", "Skymning"],
+    ["21", "21.00", "Natt"]
+]
+
+priv struct Chapter {
+    route: str
+    title: str
+    caption: str
+    poster: f64
+    description: str
+    stops: Vec<(f64, str)>
+}
+
+priv fn chapters() -> Vec<Chapter> {
+    [
+        Chapter {
+            route: "rotor", title: "Rotorvinden", caption: "Fyra tryckfält", poster: 4.32
+            description: "När drönaren sjunker trycker varje rotor en egen grop i ytan. Följ ringarna när den glider åt sidan och stiger."
+            stops: [(1.18, "Inflygning"), (4.35, "Vid ytan"), (7.47, "Lyft"), (9.18, "Eftervågor")]
+        },
+        Chapter {
+            route: "svall", title: "Nedslaget", caption: "Fritt fall", poster: 8.1
+            description: "Efter klippet vid 7,5 s faller drönaren med avstängda motorer. Vatten trängs undan i en krona. När gropen sluts reser sig en stråle ur mitten."
+            stops: [(4.38, "Hovring"), (7.5, "Fritt fall"), (8.1, "Krona"), (8.33, "Återstuds"), (8.85, "Skum")]
+        },
+        Chapter {
+            route: "korssjo", title: "Mötande vågor", caption: "Två vågmaskiner", poster: 6.05
+            description: "Jämför en våg från varje sida med två som möts. Den brantare fronten bryts, luft blandas in och de största topparna kastar upp droppar."
+            stops: [(1.92, "Vänster"), (3.92, "Höger"), (6.08, "Möte"), (8.36, "Andra paret")]
+        },
+        Chapter {
+            route: "pale", title: "Under bryggan", caption: "Fast hinder", poster: 6.2
+            description: "Samma vågor träffar pålen och badstegen. Se hur ytan stiger mot träet och hur vattenmärket blir kvar när vågen drar sig tillbaka."
+            stops: [(1.74, "Första vågen"), (4.65, "Närbild"), (6.12, "Påslag"), (8.32, "Återflöde")]
+        },
+        Chapter {
+            route: "dyning", title: "Röda snipan", caption: "Rörligt skrov", poster: 6.12
+            description: "När vågen tar i långsidan börjar snipan rulla. Rörelsen lyfter och sänker även båtens kollisionsytor och skrovet förskjuter vatten tillbaka."
+            stops: [(1.95, "Långsida"), (5.0, "Akterifrån"), (6.18, "Rullning"), (8.46, "Nästa våg")]
+        },
+        Chapter {
+            route: "boj", title: "Runt bojen", caption: "Rörlig källa", poster: 5.86
+            description: "Drönaren passerar nära bojen. Ytan sjunker under rotorerna. När drönaren stiger fortsätter vågorna bort från platsen."
+            stops: [(2.56, "Passage"), (5.91, "Nära bojen"), (6.64, "Stigning"), (9.32, "Kvarvarande spår")]
+        },
+        Chapter {
+            route: "branning", title: "Längs skäret", caption: "Klippa och köl", poster: 5.83
+            description: "Följ det brutna solljuset över grunden, skummet runt bojen och vågorna mot segelbåtens skrov. Här driver den vanliga sjön förloppet."
+            stops: [(1.72, "Klippan"), (5.84, "Bojen"), (8.71, "Segelbåten")]
+        },
+        Chapter {
+            route: "hamn", title: "I hamnen", caption: "Sjöbodarna", poster: 1.65
+            description: "Vid vattenlinjen syns hur vågorna bryter upp spegelbilderna. Under bryggan passerar de mellan pålarna och återvänder från kajen."
+            stops: [(1.46, "Sjöbodar"), (5.22, "Brygga"), (9.15, "Förtöjning")]
+        },
+        Chapter {
+            route: "dyk", title: "Under ytan", caption: "Ett nedslag, tre vinklar", poster: 5.25
+            description: "Samma styrsignaler driver tre inflygningar. Se först förloppet på håll, gå nära nedslaget och följ sedan med ombord när ljuset bryts genom vattenytan."
+            stops: [(1.48, "Översikt"), (5.24, "Nedslag"), (5.67, "Glidspår"), (8.7, "Ombord"), (9.42, "Under ytan")]
+        },
+        Chapter {
+            route: "smoke", title: "Genom röken", caption: "Skorstenen", poster: 6.48
+            description: "Varm rök stiger ur skorstenen. Drönaren trycker ned plymen och böjer den i sidled. I kontrollfilmen är kamera, tid och vind desamma."
+            stops: [(4.62, "Före"), (6.45, "Passage"), (7.36, "Virvel"), (9.35, "Återhämtning")]
+        }
+    ]
+}
+
+priv fn labels(takes: [Chapter]) -> Map<str, str> {
+    let names = Map.new<str, str>()
+    names.insert("flight", "Flygvarv med instrument")
+    for take in takes { names.insert(take.route.clone(), take.title.clone()) }
+    names.insert("still", "Rök utan drönare")
+    move names
+}
+
+priv fn known_route(name: str) -> bool {
+    for route in ROUTES { if name == route { return true } }
+    false
+}

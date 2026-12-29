@@ -1,0 +1,116 @@
+namespace tools
+
+priv fn assembly(args: [str]) needs { std.sys.Fs, std.sys.Stdio, art.Angles } fails { workers.Invalid } {
+    let usage = "Usage  scripts/assembly NAME [OUTPUT.glb|OUTPUT.blend]\n${std.text.join([s.clone() for s in art.ASSEMBLIES], ", ")}"
+    if args.len() == 1 && (args[0] == "--help" || args[0] == "-h") { return say(usage)? }
+    if args.is_empty() || args.len() > 2 { fail error(usage) }
+    let name = args[0]
+    let file = if args.len() == 1 { "target/$name-assembly.glb" } else { args[1] }
+    let preview = if std.text.ascii_lower_str(file).ends_with(".blend") {
+        forge.distinct([art.LAYOUT_FILE, file.clone()])?
+        art.blend_assembly(name)?
+    } else { art.assembly(name)? }
+    forge.write(file, preview)?
+    say("$file · ${preview.len()} bytes")?
+}
+
+priv fn part_summary(result: art.Workbench) -> str {
+    let unit = if result.count == 1 { "part" } else { "parts" }
+    "${result.count} $unit · ${result.triangles} triangles"
+}
+
+priv fn check_fittings(name: str, procedural: bool) needs { std.sys.Fs, std.sys.Stdio } fails { workers.Invalid } {
+    let result = art.workbench(name, [], [], procedural)?
+    publish("art/$name.obj", result.source, true)?
+    say("$name · ${part_summary(result)} · byte-for-byte match")?
+}
+
+priv fn fitting_input(path: str, limit: u64) -> Vec<u8> needs { std.sys.Fs } fails { workers.Invalid } {
+    if path == "" { return [] }
+    let data = forge.read_bounded(path, limit)?
+    if data.is_empty() { fail error("Empty input $path") }
+    move data
+}
+
+priv struct FittingOptions {
+    stem: str = ""
+    procedural: bool = false
+    check: bool = false
+    blend: bool = false
+    model: str = ""
+    adjustments: str = ""
+}
+
+priv fn fitting_usage() -> str {
+    let names = std.text.join([s.clone() for s in art.WORKBENCHES], ", ")
+    "Usage  scripts/fittings [--recipe] [--blend] NAME [--from EDITED.glb] [--edit CHANGES.json]\n       scripts/fittings --check [--recipe] [NAME]\n$names"
+}
+
+priv fn fitting_options(args: [str]) -> FittingOptions fails { workers.Invalid } {
+    let options = FittingOptions {}
+    let i: u64 = 0
+    while i < args.len() {
+        let arg = args[i]
+        i += 1
+        match arg {
+            "--recipe" if !options.procedural => options.procedural = true
+            "--blend" if !options.blend => options.blend = true
+            "--check" if !options.check => options.check = true
+            "--from" | "--edit" if i < args.len() && args[i] != "" && !args[i].starts_with("--") => {
+                if arg == "--from" && options.model == "" { options.model = args[i].clone() }
+                else if arg == "--edit" && options.adjustments == "" { options.adjustments = args[i].clone() }
+                else { fail error(fitting_usage()) }
+                i += 1
+            }
+            _ if !arg.starts_with("-") && arg != "" && options.stem == "" => options.stem = arg.clone()
+            _ => fail error(fitting_usage())
+        }
+    }
+    if options.check {
+        if options.blend || options.model != "" || options.adjustments != "" { fail error(fitting_usage()) }
+    } else if options.stem == "" { fail error(fitting_usage()) }
+    move options
+}
+
+priv fn fittings(args: [str]) needs { std.sys.Fs, std.sys.Stdio } fails { workers.Invalid } {
+    if args.len() == 1 && (args[0] == "--help" || args[0] == "-h") { say(fitting_usage())?; return }
+    let opts = fitting_options(args)?
+    if opts.check {
+        if opts.stem == "" { for name in art.WORKBENCHES { check_fittings(name, opts.procedural)? } }
+        else { check_fittings(opts.stem, opts.procedural)? }
+        return
+    }
+
+    let glb = fitting_input(opts.model, 128*1024*1024)?
+    let changes = fitting_input(opts.adjustments, 1024*1024)?
+    let result = art.workbench(opts.stem, glb, changes, opts.procedural)?
+    let folder = if opts.adjustments != "" || opts.model != "" { "target/edited" }
+                 else if opts.procedural { "target/recipes" }
+                 else { "target/fittings" }
+    let base = "$folder/${opts.stem}"
+    ensure_dir(std.path.parent(base) catch { _ => fail error("Missing output folder") })?
+    let extra = if opts.blend { "$base.blend" } else { "" }
+    forge.distinct([opts.model, opts.adjustments, "$base.glb", "$base.obj", extra.clone()])?
+    if opts.blend {
+        let project = art.blend_workbench(opts.stem, glb, changes, opts.procedural)?
+        forge.write(extra, project)?
+    }
+    forge.write("$base.glb", result.preview)?
+    forge.write("$base.obj", result.source)?
+    let suffix = if opts.blend { " + $extra" } else { "" }
+    say("$base.glb + $base.obj$suffix · ${part_summary(result)}")?
+}
+
+test "fitting recipes can be checked together or previewed with independent edits" {
+    assert fitting_options(["--blend", "--recipe", "bale"])?.blend
+    assert (try fitting_options(["--check", "--blend", "bale"])) is .Err(_)
+    assert (try fitting_options(["--blend", "--blend", "bale"])) is .Err(_)
+    let all = fitting_options(["--check", "--recipe"])?
+    assert all.check && all.procedural && all.stem.is_empty()
+    let bench = fitting_options(["--recipe", "farm/cycle", "--edit", "lower saddle.json"])?
+    assert bench.procedural && !bench.check && bench.stem == "farm/cycle" && bench.adjustments == "lower saddle.json"
+    assert (try fitting_options(["--recipe"])) is .Err(_)
+    assert (try fitting_options(["--check", "--edit", "a.json"])) is .Err(_)
+    assert (try fitting_options(["a", "--recipe", "--recipe"])) is .Err(_)
+    assert (try fitting_options(["--from", "--recipe", "a"])) is .Err(_)
+}

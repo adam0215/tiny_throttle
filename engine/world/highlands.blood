@@ -1,0 +1,113 @@
+namespace world
+
+priv fn hill_hash(bits: u32) -> f32 {
+    let v = (bits ^ (bits >> 16)).wrapping_mul(0x7feb352d)
+    v = (v ^ (v >> 15)).wrapping_mul(0x846ca68b)
+    std.f32.from_bits(0x3f800000 | (v >> 9)) - 1.0
+}
+
+priv fn hill_noise(p: flight.V) -> f32 {
+    let ix = p.x.floor()
+    let iy = p.y.floor()
+    let x = ease(p.x - ix)
+    let y = ease(p.y - iy)
+    let a = iy.to_i32().cast_unsigned().wrapping_mul(8191).wrapping_add(ix.to_i32().cast_unsigned())
+    let b = a.wrapping_add(8191)
+    let low = (1.0 - x) * hill_hash(a) + x * hill_hash(a.wrapping_add(1))
+    let high = (1.0 - x) * hill_hash(b) + x * hill_hash(b.wrapping_add(1))
+    (1.0 - y) * low + y * high
+}
+
+@derive(Copy)
+priv struct Highland {
+    altitude: f32
+    wood: f32
+    relief: f32
+}
+
+@derive(Copy)
+priv struct Region {
+    place: Place
+    rim: f32
+    sky: Daylight
+    diffuse: [[f32; 4]; 4]
+    offset: flight.V
+}
+
+priv fn horizon_region(place: Place, sky: Daylight, diffuse: [[f32; 4]; 4]) -> Region {
+    let offset = match place {
+        .Varvet => flat(417.3, -928.7),
+        .Skaret => flat(-639.8, 267.9),
+        _ => flight.V {},
+    }
+    Region { place, rim: 256.0 * place.pitch(), sky, diffuse, offset }
+}
+
+/// Keep long folds, low ledges and fine glacial striations parallel.
+priv fn highland(r: Region, p: flight.V) -> Highland {
+    let edge = (p.x.abs().max(p.y.abs()) - r.rim).max(0.0)
+    let q = p.add(r.offset)
+    let bed = flat(q.dot(flat(0.866, -0.5)) * 0.63, q.dot(flat(0.5, 0.866)))
+    let grain = 2.0 * hill_noise(bed.div(43.0)) - 1.0
+    let ledge = 2.0 * hill_noise(flat_offset(bed, grain * 14.0).div(103.0)) - 1.0
+    let folds = 2.0 * hill_noise(flat_offset(bed, ledge * 34.0).div(305.0)) - 1.0
+    let hill = 2.0 * hill_noise(flat_offset(q, folds * 90.0).div(562.0)) - 1.0
+    let far = ease((edge - 185.0) / 975.0)
+    let tree_line = hill_noise(q.div(84.0)) + 0.35 * ledge + 0.16 * grain
+
+    if r.place == .Appelbacken {
+        let crest = 42.0 + 13.0 * folds + 6.0 * ledge + 2.7 * grain + (15.0 + 42.0 * far) * hill
+        let outer = 8.0 + 0.5 * ((crest - 8.0) + ((crest - 8.0) * (crest - 8.0) + 16.0).sqrt())
+        let blend = ease(edge / 167.0)
+        let z = if blend == 1.0 { outer } else { r.place.ground(p.x, p.y) * (1.0 - blend) + outer * blend }
+        let wood = ease(edge / 70.0) * ease((tree_line - 0.18 + 0.25 * far) / 0.49)
+        return Highland { altitude: z + wood * 11.0, wood, relief: grain }
+    }
+
+    // Open sea faces southeast. The northern coast closes into woodland.
+    let range = p.length().max(1.0)
+    let sea = (p.x * 0.68 - p.y * 0.73) / range
+    let open = ease((sea - 0.62) / 0.33)
+    let mainland = ease((p.y / range - 0.12) * 1.6)
+    let shoals = 14.5 * folds + 9.3 * ledge + 4.4 * grain
+    let shore = 9.4 * mainland - 6.0 - open * 8.6
+    let coast = shoals + shore + hill * 6.0 + far * (45.0 * hill + 22.0 * mainland - 17.0 * open)
+    let rock = -5.0 + (coast + 5.0).max(0.0) * ease(edge / 29.0)
+    let wood = ease((rock - 3.1) / 16.0) * ease((tree_line + mainland * 0.42 - 0.21) / 0.7)
+    Highland { altitude: rock + wood * 8.0, wood, relief: grain }
+}
+
+priv fn hill_ambient(r: Region, n: flight.V) -> flight.V {
+    let basis = std.simd.f32x4.from_array([1.0, n.x, n.y, n.z])
+    let rgb: [f32; 3] = [0.0; 3]
+    for i in 0..3 {
+        let channel = std.simd.f32x4.from_array(r.diffuse[i])
+        rgb[i] = (channel * basis).reduce_add().max(0.025)
+    }
+    flight.V.from_array(rgb)
+}
+
+priv fn hill_light(r: Region, p: flight.V, soil: Highland) -> flight.V {
+    let dx = flight.X.scale(3.1)
+    let dy = flight.Y.scale(3.1)
+    let x = highland(r, p.sub(dx)).altitude - highland(r, p.add(dx)).altitude
+    let y = highland(r, p.sub(dy)).altitude - highland(r, p.add(dy)).altitude
+    let normal = flight.v(x, y, 6.2).unit()
+    let cloud = 0.73 + 0.27 * hill_noise(p.add(r.offset).div(187.0))
+    let direct = r.sky.direct.scale(1.72 * normal.dot(r.sky.direction).max(0.0) * cloud)
+    let base = if r.place == .Appelbacken {
+        let far = flight.v(0.143, 0.154, 0.053).scale(1.0 + soil.relief * 0.27)
+        let blend = ease((p.x.abs().max(p.y.abs()) - r.rim) / 54.0)
+        if blend == 1.0 { far } else {
+            let biome = r.place.biome(p.x, p.y)
+            let near = flight.v(biome[0].pow(2.2), biome[1].pow(2.2), biome[2].pow(2.2))
+            mix_vector(near, far, blend)
+        }
+    } else {
+        let heath = ease((normal.z + 0.1 * soil.relief - 0.87) / 0.11) * ease(soil.altitude / 6.0)
+        let rock = flight.v(0.195, 0.159, 0.144).scale(1.0 + soil.relief * 0.16)
+        mix_vector(rock, flight.v(0.104, 0.116, 0.043), heath).scale(0.58 + 0.42 * ease((soil.altitude + 0.33) / 2.8))
+    }
+    let spruce = flight.v(0.022, 0.049, 0.031).scale(1.0 + soil.relief * 0.36)
+    mix_vector(base, spruce, soil.wood).mul(hill_ambient(r, normal).add(direct))
+}

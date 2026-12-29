@@ -1,0 +1,145 @@
+namespace tiny_throttle
+
+priv const STREAM_LAP: u64 = WARMUP + SAMPLES
+
+@derive(Copy)
+priv struct StreamFrame {
+    release: u64 = 0
+    submitted: u64 = 0
+    observed: u64 = 0
+    mask: u32 = 0
+    start: u64 = 0
+    finish: u64 = 0
+}
+
+priv fn gpu_delta(from: u64, to: u64, period: f64) -> u64 fails { workers.Invalid } {
+    let ns = to.saturating_sub(from).to_f64() * period
+    if from == 0 || to <= from || to == std.u64.MAX || !(ns >= 0.5 && ns < 18446744073709551616.0) {
+        fail workers.Invalid { message: "Invalid GPU stamps $from → $to" }
+    }
+    ns.round().to_u64()
+}
+
+priv fn intervals(frames: [StreamFrame], period: f64) -> (Vec<u64>, str) fails { workers.Invalid } {
+    if frames.is_empty() || frames.len() % STREAM_LAP != 0 {
+        fail workers.Invalid { message: "Incomplete timing lap" }
+    }
+    let times = Vec.with_capacity<u64>(frames.len() / STREAM_LAP * SAMPLES)
+    let trace = std.text.Builder.new()
+    trace.push_str("interval_ns,gpu_ns,release_ns,through_submit_ns,observed_ns\n")
+    for i in 1..frames.len() {
+        if i % STREAM_LAP < WARMUP { continue }
+        let f = frames[i]
+        let delta = gpu_delta(frames[i - 1].finish, f.finish, period)?
+        let gpu = gpu_delta(f.start, f.finish, period)?
+        if f.observed < f.release || f.observed - f.release < f.submitted {
+            fail workers.Invalid { message: "Missing GPU completion" }
+        }
+        times.push(delta)
+        trace.push_str("$delta,$gpu,${f.release},${f.submitted},${f.observed}\n")
+    }
+    (move times, trace.finish())
+}
+
+priv fn stream_camera(mut t: Take, mut s: Session, frame: u64, mut camera: Option<NamedPass>)
+    -> render.View needs { mac.Angles } fails { workers.Invalid } {
+    if camera.take() is .Some(pass) {
+        let v = pass.view(mut t.scene, frame)?
+        camera = .Some(move pass)
+        return v
+    }
+    t.replay(mut s, frame)?
+    view_at(t.scene.map.site, mut t.scene.lists, mut s, TAKE_ASPECT, DELTA)
+}
+
+priv fn stream_draw(mut t: Take, session: Session, view: render.View, target: metal.Id, instruments: bool,
+                    index: u64, timers: ProfileTimers) -> (metal.Id, u32) needs { std.tasks.Tasks, metal.Metal } fails { metal.Error } {
+    let row = timers.row(index)
+    t.canvas.slot = index % 2
+    t.canvas.samples = .Some(row)
+    let cmd = metal.Metal.command(t.renderer.ctx.queue)
+    let canvas = if instruments { t.hud.compose(t.canvas, session)? } else { t.canvas }
+    let _ = t.scene.show(t.renderer, mut cmd, canvas, target, view, session.settings.hour)?
+    let shadow = view.aircraft && !view.showcase && t.scene.options.mode == 0
+    (cmd, counter_pairs(.Hud, shadow, false))
+}
+
+/// Two independent targets let the CPU prepare one frame while the previous
+/// one is in flight. All readback and text formatting follow the final lap.
+priv fn stream(ctx: metal.Context, mut r: metal.Resources, args: [str])
+    needs { metal.Compiler, mac.Angles, std.tasks.Tasks, overlay.Quartz, metal.Metal, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock }
+    fails { metal.Error, workers.Invalid } {
+    if args.len() > 2 { fail workers.Invalid { message: "Use --bench [PASS]" } }
+    let place = location()?
+    let runs = laps()?
+    let name = if args.len() == 1 { "flight" } else { args[1].clone() }
+    let camera: Option<NamedPass> = if args.len() == 1 { .None } else { .Some(NamedPass.new(name, place)?) }
+    if (std.os.env("TT_PACE") ?? "") == "60" || (camera is .Some(pass) && !pass.fluid()) {
+        fail workers.Invalid { message: "TT_STREAM requires unpaced flight or a fluid experiment" }
+    }
+
+    let startup = std.sys.Clock.now()
+    let count = runs * STREAM_LAP
+    let .Some(timers) = ProfileTimers.open(mut r, ctx, count)? else {
+        fail workers.Invalid { message: "TT_STREAM requires Metal stage timestamps" }
+    }
+    let t = Take.new(mut r, ctx, place, TRACK_WIDTH, TRACK_HEIGHT)?
+    if camera.take() is .Some(pass) {
+        pass.setup(mut t.scene)?
+        camera = .Some(move pass)
+    }
+    let other = r.texture(ctx, metal.Texture { format: metal.DISPLAY_RGBA, width: TRACK_WIDTH, height: TRACK_HEIGHT, usage: 5 })?
+    let targets = [t.target, other]
+    let frames = Vec.filled(count, StreamFrame {})
+    let settings = lap_settings(place)
+    settings.hour = t.scene.options.time ?? world.AFTERNOON
+    profile_ready(ctx, startup)?
+    let epoch = std.sys.Clock.now()
+    for lap in 0..runs {
+        stream_lap(mut t, settings, mut camera, targets, timers, mut frames, epoch, lap * STREAM_LAP)?
+    }
+
+    let .Some(period) = timers.period(ctx) else { fail workers.Invalid { message: "Missing GPU timestamp period" } }
+    for i in 0..count {
+        let pool = metal.Metal.push()
+        defer metal.Metal.pop(pool)
+        let mask = frames[i].mask
+        let tick = read_profile_row(timers, i, mask)?
+        frames[i].start = if (mask & 2) != 0 { tick[2] } else { tick[0] }
+        frames[i].finish = tick[7]
+    }
+    let (times, trace) = intervals(frames, period)?
+    let stem = "target/${place.slug()}-$name-stream"
+    report("$stem.json", std.json.encode(times))?
+    report("$stem.csv", trace)?
+    say("${times.len()} GPU finish intervals at ${TRACK_WIDTH}×${TRACK_HEIGHT}, two targets. $period ns/tick.")?
+}
+
+test "each lap measures its first post-warmup interval and ignores the clock reset" {
+    let frames: Vec<StreamFrame> = []
+    for _ in 0..2 {
+        let end = 50u64
+        for i in 0..STREAM_LAP {
+            end += if i == WARMUP { 70 } else { 40 }
+            frames.push(StreamFrame { start: end - 32, finish: end, observed: end })
+        }
+    }
+    let (times, trace) = intervals(frames, 2.5)?
+    assert times.len() == 2 * SAMPLES
+    for i in 0..times.len() { assert times[i] == (if i % SAMPLES == 0 { 175 } else { 100 }) }
+    let lines = 0u64
+    for line in trace.split("\n") { if line != "" { lines += 1 } }
+    assert lines == 1 + 2 * SAMPLES
+    frames[STREAM_LAP - 1].finish = 0
+    assert (try intervals(frames, 2.5)) is .Err(_)
+    assert (try intervals(frames.view_of()[1..], 2.5)) is .Err(_)
+}
+
+test "frame completion must be observed after submission" {
+    let frames = Vec.filled(STREAM_LAP, StreamFrame { start: 50, finish: 60 })
+    frames[WARMUP] = StreamFrame { release: 40, submitted: 14, observed: 53, start: 70, finish: 90 }
+    assert (try intervals(frames, 1.0)) is .Err(_)
+    assert (try gpu_delta(0, 100, 1.0)) is .Err(_)
+    assert (try gpu_delta(1, 100, 0.0)) is .Err(_)
+    assert (try gpu_delta(1, std.u64.MAX, 1.0)) is .Err(_)
+}

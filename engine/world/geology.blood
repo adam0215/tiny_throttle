@@ -1,0 +1,133 @@
+namespace world
+
+/// Centre, half lengths in metres, crown elevation and long axis.
+@derive(Copy)
+priv struct Slab {
+    x: f32, y: f32, length: f32, width: f32, height: f32, axis: [f32; 2]
+}
+
+priv fn Slab.surface(s: Slab, x: f32, y: f32, floor: f32) -> f32 {
+    let a = s.axis[0]
+    let b = s.axis[1]
+    let dx = x - s.x
+    let dy = y - s.y
+    if dx.abs() >= a.abs() * s.length + b.abs() * s.width
+        || dy.abs() >= b.abs() * s.length + a.abs() * s.width { return floor }
+    let u = dx * (a / s.length) + dy * (b / s.length)
+    let v = dx * (-b / s.width) + dy * (a / s.width)
+    if u.abs() >= 1.0 || v.abs() >= 1.0 { return floor }
+
+    // Glacial polish rounds the upstream face. The broken lee side
+    // drops steeply into the sea.
+    let p = u * u
+    let q = v * v
+    let r = p + q - 0.748 * p * q
+    let face = 0.368 + 0.256 * u - 0.123 * v
+    let profile = (1.0 - r) * (1.0 + r * (1.0 - face))
+    let tilt = (0.124 * u - 0.071 * v) * (1.0 - r)
+    floor.max(floor + (s.height - floor) * (profile + tilt))
+}
+
+/// Apply the same warp to every intersecting slab so that a joint
+/// continues from one ridge to the next.
+@derive(Copy)
+priv struct Joints {
+    x: f32, y: f32, relief: f32, dip: f32, seam: f32
+}
+
+priv fn gap(coord: f32, period: f32, width: f32) -> f32 {
+    let nearest = (coord / period).round() * period
+    1.0 - ease(((coord - nearest) / width).abs())
+}
+
+priv fn joints(x: f32, y: f32, strike: [f32; 2]) -> Joints {
+    let a = strike[0]
+    let b = strike[1]
+    let along = x * a + y * b
+    let across = x * -b + y * a
+    let drift = workers.survey_sin(along * 0.096 + across * 0.052)
+    let swell = workers.survey_cos(across * 0.137 - along * 0.034)
+    let wrinkle = workers.survey_sin(along * 0.397 + across * 0.244)
+    let s = along + 1.18 * swell + 0.381 * wrinkle
+    let t = across + 2.337 * drift - 0.382 * wrinkle
+    let cleft = gap(t + 4.945 + 3.377 * swell, 28.161, 4.715)
+    let seam = gap(t + 1.625 * swell, 9.758, 1.688)
+    let cross = gap(s + 0.218 * t - 2.458 * drift, 17.293, 2.529)
+    let rib = workers.survey_cos(s * 0.126 - t * 0.244)
+    let relief = 1.583 * drift + 0.924 * swell + 0.458 * wrinkle + 0.671 * rib
+        - cleft * (4.183 + 1.873 * rib) - seam * 1.182 - cross * (1.412 + 0.714 * swell)
+    Joints {
+        x: x + a * (s - along) - b * (t - across)
+        y: y + b * (s - along) + a * (t - across)
+        relief
+        dip: 0.068 * along - 0.164 * across + 0.419 * swell + 0.116 * wrinkle
+        seam: seam.max(cross).max(cleft * 0.71)
+    }
+}
+
+priv fn raise(j: Joints, level: f32, floor: f32, slabs: [Slab]) -> f32 {
+    let top = level
+    for s in slabs { top = top.max(s.surface(j.x, j.y, floor)) }
+    top
+}
+
+priv fn break_up(j: Joints, level: f32, strength: f32) -> f32 {
+    let z = level + j.relief * strength
+    let t = ((z + j.dip) / 4.285 + 0.5).rem_euclid(1.0)
+    let step = ease((t - 0.267) / 0.466) - t
+    z + strength * 4.285 * step * 0.871
+}
+
+/// Skip open water before computing the warped beds. The dredged
+/// approach between the eastern reefs stays open to the dry dock.
+priv fn granite(x: f32, y: f32) -> Option<(f32, f32)> {
+    let north = y > 148.0 && y < 267.0 && x.abs() < 282.0
+    let south = y < -166.0 && y > -366.0 && x.abs() < 261.0
+    let west = x < -196.0 && x > -283.0 && y >= -166.0 && y < -77.0
+    let east = x > 188.0 && x < 309.0 && y >= -152.0 && y < 69.0
+    if !(north || south || west || east) { return .None }
+
+    let j = joints(x, y, WORKS_STRIKE)
+    let z = if north { raise(j, -5.0, -5.0, WORKS_NORTH) }
+        else if south { raise(j, -5.0, -5.0, WORKS_SOUTH) }
+        else if west { raise(j, -5.0, -5.0, WORKS_WEST) }
+        else { raise(j, -5.0, -5.0, WORKS_EAST) }
+    if z <= -5.0 { return .None }
+    let relief = (0.193 * (z + 5.0)).min(1.0)
+    .Some((break_up(j, z, relief * 0.91).max(-5.0), j.seam))
+}
+
+priv fn granite_cover(x: f32, y: f32) -> [f32; 4] {
+    let .Some((z, seam)) = granite(x, y) else { return [0.19, 0.196, 0.174, 0.0] }
+    let salt = (0.87 * z + 0.075).clamp(0.0, 1.0)
+    let iron = 0.44 + 0.26 * workers.survey_sin(0.138 * x + 0.291 * y) + 0.23 * workers.survey_cos(0.353 * x - 0.064 * y)
+    let mineral = soil_tint(swatch(0.474, 0.473, 0.461, 0.0), swatch(0.667, 0.489, 0.405, 0.0), iron)
+    let shelter = ((z - 1.67) * 0.23).clamp(0.0, 1.0)
+    let heather = shelter * (0.66 * seam + 0.59 * iron - 0.19).clamp(0.0, 1.0)
+    let albedo = soil_tint(mineral, swatch(0.361, 0.392, 0.194, 0.0), heather)
+        * shade(0.55 + 0.45 * salt) * shade(1.0 - 0.28 * seam)
+    let cover = std.simd.f32x4.to_array(albedo)
+    cover[3] = heather
+    cover
+}
+
+priv fn headlands(x: f32, y: f32, land: f32) -> (f32, f32) {
+    let j = joints(x, y, CAPE_STRIKE)
+    let z = land
+    let village = ease((y - 43.0) / 6.0) * (1.0 - ease((y - 85.0) / 12.0))
+        * (1.0 - ease((x.abs() - 69.0) / 11.0))
+    if village > 0.0 { z = raise(j, z, 2.0, CAPE_VILLAGE) }
+    if x < -78.0 && y >= -94.0 && y < 70.0 { z = raise(j, z, -5.0, CAPE_WEST) }
+    if x > 86.0 && y >= -70.0 && y < 62.0 { z = raise(j, z, -5.0, CAPE_EAST) }
+    if y < -60.0 { z = raise(j, z, -5.0, CAPE_SOUTH) }
+    if x.abs() > 99.0 || y.abs() > 89.0 { z = raise(j, z, -5.0, CAPE_OUTER) }
+
+    let relief = ease((x.abs() - 82.0) / 14.0).max(0.68 * village)
+        .max(0.633 * ease((y - 81.0) / 15.0)).max(ease((-y - 59.0) / 28.0))
+    let exposed = ease((z + 4.9) / 5.0) * (0.328 + 0.672 * ease((z - 0.8) / 10.0))
+    z = break_up(j, z, relief * exposed)
+    let mast = (x + 119.0).hypot(y - 4.0)
+    z += (23.65 - z) * (1.0 - ease((mast - 3.77) / 5.89))
+    let margin = (256.0 - x.abs().max(y.abs())) / 12.0
+    (-5.0 + (z + 5.0) * ease(margin), j.seam)
+}

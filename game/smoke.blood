@@ -1,0 +1,95 @@
+namespace tiny_throttle
+
+/// The portable check and --smoke both take one frame through the real
+/// menu, controller sampler and flight session before touching a device.
+priv fn synthetic_frame() -> str fails { workers.Invalid } {
+    let s = Session.new(Settings.defaults())
+    let .Some(menu) = s.menu else { fail workers.Invalid { message: "Missing startup menu" } }
+    let panel = menu.panel(s.settings, s.started)
+    if panel.layout != .Home || panel.rows.is_empty() || menu.current(s.settings) != .Play
+       || !s.awaiting_idle || !s.audio_mix().silent() {
+        fail workers.Invalid { message: "Expected a silent, disarmed start on Play" }
+    }
+
+    // A quick Return tap must survive until the next sample. Only the
+    // subsequent idle reading may unlock a flight started from the menu.
+    let reports = workers.Reports.new()
+    let (sample, pressed) = reports.poll()
+    if sample.is_some() || pressed != 0 { fail workers.Invalid { message: "Unexpected controller input" } }
+    let controls = Controls {}
+    controls.key(13, true)
+    controls.key(13, false)
+    let course = flight.Course {}
+    let start = controls.sample(sample, pressed, s.settings.calibration, 0.0, true)
+    if s.update(0, start, .None, course) != .Fly || s.menu.is_some() || !s.awaiting_idle {
+        fail workers.Invalid { message: "Play did not close the menu with throttle locked" }
+    }
+    let (latest, edges) = reports.poll()
+    let input = controls.sample(latest, edges, s.settings.calibration, 1.0 / 60.0, false)
+    let _ = s.update(1000000000 / 60, input, .None, course)
+    let steps = s.quad.ticks
+    let sticks = s.sticks
+    if steps != 8 || s.dropped_ns != 0 || !s.quad.body.finite() || s.awaiting_idle
+       || input.pressed != 0 || sticks != [0.0; 4] {
+        fail workers.Invalid { message: "Unexpected first flight frame" }
+    }
+
+    let center = s.quad.body.position
+    let .Some(view) = frame.Bounds.around(center.array(), 1.0) else { fail workers.Invalid { message: "Invalid view" } }
+    let .Some(box) = frame.Bounds.around(center.array(), s.quad.drone.profile().radius) else {
+        fail workers.Invalid { message: "Invalid aircraft bounds" }
+    }
+    let .Some(outside) = frame.Bounds.around(center.add(flight.X.scale(4.0)).array(), 0.5) else {
+        fail workers.Invalid { message: "Invalid distant bounds" }
+    }
+    let scene = [frame.Instance { id: 2, bounds: outside }, frame.Instance { id: 1, bounds: box }]
+    let ids = [0u32; 1]
+    let visible = frame.visible(view, scene, mut ids) catch { _ => fail workers.Invalid { message: "Frame overflow" } }
+    if visible != 1 || ids[0] != 1 { fail workers.Invalid { message: "Visibility rejected the aircraft" } }
+    let state = if s.menu.is_some() { "on" } else { "off" }
+    "Tiny Throttle · synthetic frame · $steps steps · $visible visible · menu $state · sticks [${sticks[0]}, ${sticks[1]}, ${sticks[2]}, ${sticks[3]}]"
+}
+
+priv fn smoke_test() needs { mac.SDL, mac.Usb, std.sys.Stdio } fails { workers.Invalid } {
+    say(synthetic_frame()?)?
+    let sdl = mac.SDL.version()
+    let usb = mac.usb_version()
+    say("SDL ${sdl / 1000000}.${sdl / 1000 % 1000}.${sdl % 1000} · Metal · libusb ${usb[0]}.${usb[1]}.${usb[2]}")?
+}
+
+@tag("headless")
+test "synthetic frame checks a disarmed startup without opening any device" {
+    provide { std.sys.Host } {
+        let frame = synthetic_frame()?
+        assert frame.contains("8 steps · 1 visible · menu off")
+        say(frame)?
+    }
+}
+
+@tag("headless")
+test "a decoded stick deflection moves the startup menu exactly once" {
+    let packet: [u8; 18] = [32, 0, 1, 14, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let reports = workers.Reports.new()
+    let controls = Controls {}
+    let s = Session.new(Settings.defaults())
+
+    // Navigation requires one neutral reading after connection.
+    let .Some(center) = workers.xbox(packet, 0) else { assert false; return }
+    reports.publish(center)
+    let (first, taps) = reports.poll()
+    let idle = controls.sample(first, taps, s.settings.calibration, 1.0 / 60.0, true)
+    assert idle.sticks == [0.0; 4] && idle.pressed == 0
+
+    packet[13] = 128 // Left stick fully down, signed little-endian LY.
+    let .Some(pad) = workers.xbox(packet, 1) else { assert false; return }
+    reports.publish(pad)
+    for i in 0..2 {
+        let (sample, edges) = reports.poll()
+        let b = controls.sample(sample, edges, s.settings.calibration, 1.0 / 60.0, true)
+        assert b.sticks == [0.0, -1.0, 0.0, 0.0] && b.held == DOWN
+        assert b.pressed == (if i == 0 { DOWN } else { 0 })
+        assert s.update(0, b, .Some(pad.axes), flight.Course {}) == .Stay
+        assert s.menu is .Some(m) && m.current(s.settings) == .Open(.Worlds)
+        assert s.awaiting_idle && s.quad.ticks == 0
+    }
+}

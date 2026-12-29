@@ -1,0 +1,89 @@
+namespace models
+
+priv fn lens(mut b: Builder, center: flight.V, q: flight.Q, r: f32) {
+    // Layered aperture, dark grooves and bezel in fractions of the outside radius.
+    let rings: [(f32, f32, f32, f32, [f32; 4]); 8] = [
+        (-0.07, 1.0, 0.89, 0.24, GUN),
+        (0.03, 0.96, 0.93, 0.04, [0.304, 0.32, 0.33, 2.0]),
+        (-0.078, 0.90, 0.77, 0.18, RUBBER),
+        (-0.02, 0.80, 0.775, 0.04, [0.31, 0.116, 0.099, 2.0]),
+        (-0.08, 0.77, 0.56, 0.14, OPTIC),
+        (-0.05, 0.57, 0.53, 0.05, GUN),
+        (-0.067, 0.53, 0.38, 0.05, OPTIC),
+        (-0.075, 0.385, 0.37, 0.04, [0.358, 0.248, 0.116, 2.0]),
+    ]
+    let axis = q.rotate_fused(Z)
+    for (z, outer, inner, depth, color) in rings {
+        b.ring(center.add(axis.scale(r * z)), q, r * outer, r * inner, r * depth, color)
+    }
+    b.disc(center.sub(axis.scale(r * 0.14)), q, r * 0.41, r * 0.12, [0.012, 0.018, 0.035, 6.0])
+}
+
+priv fn cover(mut b: Builder, p: flight.V, q: flight.Q, r: f32) {
+    b.loft(48, 12, GLASS) { i, j =>
+        let t = 1.0 - j.to_f32() / 12.0
+        let offset = radial(i, 48).scale(t)
+        let n = offset.scale(0.72).add(Z).unit()
+        let curved = offset.add(Z.scale(0.026 + 0.31 * (1.0 - t * t)))
+        (p.add(q.rotate_fused(curved).scale(r)), q.rotate_fused(n))
+    }
+}
+
+priv fn cameras(mut b: Builder, frame: flight.Profile) {
+    let mount = frame.payload[0]
+    let q = ry(-mount.tilt_deg * flight.RAD)
+    let axis = q.mul(ry(RIGHT_ANGLE))
+    let fpv = frame.camera.scale(1000.0)
+    let sensor = fpv.sub(q.rotate_fused(X).scale(17.0))
+    b.slab(sensor, q, v(18.0, 21.0, 21.0), 3.0, TPU)
+    b.disc(fpv.sub(q.rotate_fused(X).scale(7.0)), axis, 8.0, 11.0, GUN)
+    let bolt = rx(RIGHT_ANGLE)
+    for side in SIDES {
+        let p = v(48.0, side * 12.7, -9.0)
+        b.slab(p, bolt, v(26.0, 29.0, 3.0), 4.0, CARBON)
+        b.screw(p.add(v(2.0, side * 2.0, -1.0)), rx(-side * RIGHT_ANGLE), 2.6)
+        let pivot = v(39.0, side * 14.0, 16.0)
+        b.slab(pivot.add(v(3.0, 0.0, 4.0)), bolt.mul(rz(-0.49)), v(13.0, 17.0, 4.0), 4.0, TPU)
+        b.disc(pivot, bolt, 5.4, 4.2, RED)
+        b.disc(pivot.add(Y.scale(side * 2.35)), bolt, 4.1, 0.64, TITANIUM)
+    }
+    let center = mount.center.scale(1000.0)
+    let face = Mount { center, rotation: q }
+    let front = mount.half.x * 1000.0
+    b.slab(v(39.0, 0.0, 9.0), I, v(29.0, 34.0, 5.0), 2.0, TPU)
+    b.slab(v(39.0, 0.0, 16.0), I, v(13.0, 24.0, 13.0), 3.0, RUBBER)
+    b.disc(v(39.0, 0.0, 16.0), bolt, 3.3, 36.0, GUN)
+    b.screw(v(39.0, -18.0, 16.0), bolt, 3.1)
+
+    // The soft lip grips the camera around its corners and leaves its port open.
+    b.slab(center, axis, mount.half.scale(2000.0), 5.0, RUBBER)
+    b.slab(face.at(-4.0, 0.0, 0.0), axis, v(42.0, 42.0, 16.0), 6.0, TPU)
+    b.slab(face.at(-4.0, 0.0, -20.0), q, v(22.0, 35.0, 5.0), 2.0, TPU)
+    b.slab(face.at(front - 1.72, 0.0, 0.0), axis, v(42.0, 42.0, 4.67), 5.79, TPU)
+    for x in SIDES {
+        for z in SIDES {
+            b.slab(face.at(10.0, x * 18.0, z * 15.3), q, v(19.2, 5.94, 7.14), 1.81, TPU)
+            b.disc(face.at(front + 0.64, x * 17.34, z * 17.34), axis, 1.31, 0.27, RUBBER)
+        }
+    }
+    b.slab(face.at(front, 0.0, 0.0), axis, v(36.0, 36.0, 2.5), 4.3, GUN)
+    b.slab(face.at(front + 1.0, 0.0, 0.0), axis, v(34.5, 34.5, 1.8), 4.0, RUBBER)
+    for side in SIDES {
+        for t in SIDES { b.screw(face.at(front + 2.0, side * 13.9, t * 13.9), axis, 1.22) }
+        b.screw(face.at(front + 2.0, side * 15.6, 0.0), axis, 1.05)
+        b.screw(face.at(front + 2.0, 0.0, side * 15.6), axis, 1.05)
+        b.slab(face.at(-3.0, side * 21.0, -4.0), q, v(11.0, 0.6, 8.0), 0.28, RUBBER)
+        for j in 0..5 {
+            let at = face.at(-3.0 + (j.to_f32() - 2.0) * 1.8, side * 21.35, -4.0)
+            b.slab(at, q, v(0.72, 0.4, 6.6), 0.16, PLASTIC)
+        }
+    }
+    b.disc(face.at(-4.0, 0.0, 21.1), q, 6.0, 0.85, RUBBER)
+    b.ring(face.at(-4.0, 0.0, 21.6), q, 4.4, 3.75, 0.5, RED)
+
+    let action = face.at(front + 3.0, 0.0, 0.0)
+    lens(mut b, fpv, axis, 7.9)
+    lens(mut b, action, axis, 13.0)
+    cover(mut b, fpv, axis, 7.2)
+    cover(mut b, action, axis, 12.0)
+}

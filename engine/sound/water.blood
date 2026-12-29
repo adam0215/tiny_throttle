@@ -1,0 +1,163 @@
+namespace sound
+
+@derive(Copy)
+priv struct Patch { priv at: flight.V = flight.V {}, priv power: f32 = 0.0 }
+
+priv fn Patch.offer(mut patch: Patch, at: flight.V, power: f32) {
+    if power > patch.power { patch = Patch { at, power } }
+}
+
+@derive(Copy)
+priv struct Side { priv laps: Patch = Patch {}, priv swash: Patch = Patch {}, priv stream: Patch = Patch {} }
+
+priv fn threshold(value: f32, low: f32, high: f32) -> f32 {
+    let t = ((value - low) / (high - low)).clamp(0.0, 1.0)
+    t * t * (3.0 - 2.0 * t)
+}
+
+priv fn Side.sample(mut s: Side, w: flight.WaterSample, at: flight.V, distance: f32, mut peak: Patch) {
+    let near = distance_gain(distance, 16.0)
+    let running = threshold(w.current.length(), 0.18, 0.65)
+    let wet = threshold(w.depth, 0.0, 0.12)
+    s.stream.offer(at, near * running * wet * (0.39 + 0.29 * w.breaking))
+    if w.shore >= 2.4 || w.amplitude <= 0.0 { return }
+
+    let edge = 1.0 - threshold(w.shore, 0.0, 2.4)
+    let shallow = 1.0 - threshold(w.depth, 0.12, 1.52)
+    let rise = w.rise.max(0.0)
+    let wash = (0.85 * w.breaking + edge * (1.9 * w.velocity.z.abs() + 0.08 * w.amplitude)).min(1.0)
+    let surge = wet * (1.0 - running * 0.85)
+    let strength = near * surge
+    s.laps.offer(at, strength * (1.0 - shallow) * wash)
+    s.swash.offer(at, strength * shallow * (wash + edge * rise))
+    if distance < 12.0 { peak.offer(at, surge * (0.55 * w.breaking + edge * rise * 2.85)) }
+}
+
+@derive(Copy)
+pub struct Crest {
+    priv burst: Patch = Patch {}
+    priv start: f32 = 0.0, priv ready: f32 = 0.0
+    priv spent: bool = false, priv impact: bool = false
+}
+
+pub fn Crest.new() -> Crest { Crest {} }
+
+priv fn Crest.strike(mut c: Crest, now: f32, peak: Patch, quad: flight.V, impact: f32) {
+    if peak.power < 0.24 { c.spent = false }
+    if impact >= 1.2 && !c.impact {
+        c.start = now
+        c.ready = now + 1.6
+        c.burst = Patch { at: quad, power: 0.31 + 0.69 * threshold(impact, 1.2, 9.0) }
+    } else if peak.power > 0.38 && !c.spent && now >= c.ready {
+        c.start = now
+        c.ready = now + 1.6
+        c.spent = true
+        c.burst = Patch { at: peak.at, power: 0.24 + 0.49 * threshold(peak.power, 0.38, 0.62) }
+    }
+    c.impact = impact >= 1.2
+}
+
+priv fn consider(mut sides: [Side; 2], mut peak: Patch, ear: Ear, xy: flight.V, wave: flight.WaterSample) {
+    if wave.depth <= 0.0 { return }
+    let point = flight.v(xy.x, xy.y, wave.height + 0.071)
+    let dir = point.sub(ear.at)
+    let index: u64 = if dir.dot(ear.left) > 0.0 { 0 } else { 1 }
+    sides[index].sample(wave, point, dir.length(), mut peak)
+}
+
+/// Sample a metre-aligned grid. Each ear tracks only the strongest patch per layer.
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+pub fn Crest.listen(mut crest: Crest, mut f: Field, ear: Ear, course: flight.Course, volume: f32, impact: f32) {
+    let water = course.water
+    if water.width == 0 { return }
+    let center = flight.v(ear.at.x.round(), ear.at.y.round(), 0.0)
+    let local = water.sample(center, ear.time)
+    if (ear.at.z - local.height).abs() > 16.0 && impact <= 0.0 { return }
+    let sides: [Side; 2] = [Side {}; 2]
+    let peak = Patch {}
+    consider(mut sides, mut peak, ear, center, local)
+    let radii: [f32; 4] = [1.0, 3.0, 7.0, 11.0]
+    for r in radii {
+        for d in [flight.X, flight.X.neg(), flight.Y, flight.Y.neg()] {
+            let diagonal = d.add(flight.v(-d.y, d.x, 0.0))
+            for p in [center.add(d.scale(r)), center.add(diagonal.scale(r))] {
+                consider(mut sides, mut peak, ear, p, water.sample(p, ear.time))
+            }
+        }
+    }
+    for side in sides {
+        ear.place(mut f, course, .Lap, side.laps.at, volume * side.laps.power)
+        ear.place(mut f, course, .Shore, side.swash.at, volume * side.swash.power)
+        ear.place(mut f, course, .Stream, side.stream.at, volume * side.stream.power)
+    }
+    peak.power = peak.power.sqrt()
+    crest.strike(ear.time, peak, ear.quad, impact)
+    let age = (ear.time - crest.start) / 0.48
+    if crest.burst.power > 0.0 && age >= 0.0 && age < 1.0 {
+        let gain = distance_gain(ear.at.sub(crest.burst.at).length(), 16.0)
+        let energy = volume * gain * crest.burst.power * ((1.0 - age) * (1.0 - age))
+        ear.place(mut f, course, .Splash, crest.burst.at, energy)
+    }
+}
+
+priv fn water_at(mut crest: Crest, sample: flight.WaterCell, time: f32) -> Field {
+    let cells = [sample; 4]
+    let water = flight.Water { rows: cells, width: 2, pitch: 40.0 }
+    let ear = Ear { at: flight.Z, quad: flight.Z, left: flight.Y, ahead: flight.X, time }
+    let field = Field {}
+    crest.listen(mut field, ear, flight.Course { water }, 1.0, 0.0)
+    field
+}
+
+priv fn listen_at(depth: f32, shore: f32, amplitude: f32, flow: f32) -> Field {
+    let crest = Crest.new()
+    water_at(mut crest, flight.WaterCell { depth, shore, amplitude, current: [0.0, -flow] }, 0.471)
+}
+
+test "depth, shelter and stream velocity excite different voices" {
+    let silence = Field {}
+    assert listen_at(-1.0, 0.0, 1.0, 0.65) == silence
+    assert listen_at(4.0, 12.0, 1.0, 0.02) == silence
+    assert listen_at(4.0, 0.35, 0.0, 0.02) == silence
+    let deep = listen_at(4.0, 0.35, 0.9, 0.06)
+    let lee = listen_at(4.0, 0.35, 0.08, 0.06)
+    let thin = listen_at(0.28, 0.35, 0.9, 0.06)
+    let river = listen_at(0.61, 1.0, 0.0, 0.57)
+    assert deep.level(.Lap).l > 5.0 * lee.level(.Lap).l
+    assert deep.level(.Shore) == mono(0.0)
+    assert thin.level(.Shore).l > thin.level(.Lap).l
+    assert river.level(.Stream).l > 0.0 && deep.level(.Stream) == mono(0.0)
+}
+
+test "a reflected crest sounds once in exposed water and stays silent in the lee" {
+    let heights: [f32; 2] = [0.08, 0.39]
+    for amplitude in heights {
+        let crest = Crest.new()
+        let count: u64 = 0
+        let sample = flight.WaterCell { amplitude, depth: 5.0, reflected: 0.39, shore: 0.8 }
+        for frame in 0..100 {
+            let f = water_at(mut crest, sample, frame.to_f32() * 0.05)
+            if f.level(.Splash) != mono(0.0) { count += 1 }
+        }
+        if amplitude == 0.08 { assert count == 0 } else { assert count >= 1 && count <= 30 }
+    }
+}
+test "a crest must subside and recover before it can splash again" {
+    let c = Crest.new()
+    let wave = Patch { at: flight.Y, power: 0.66 }
+    c.strike(0.0, Patch { power: 0.38, ..wave }, flight.X, 0.7)
+    assert c.burst.power == 0.0
+    c.strike(0.1, wave, flight.X, 0.0)
+    assert c.start == 0.1 && c.burst.at == flight.Y
+    c.strike(0.5, Patch {}, flight.X, 0.0)
+    c.strike(1.2, Patch { power: 0.72, ..wave }, flight.X, 0.0)
+    assert c.start == 0.1
+    c.strike(1.9, wave, flight.X, 0.0)
+    c.strike(5.0, wave, flight.X, 0.0)
+    assert c.start == 1.9
+
+    // An impact takes precedence, once per entry into the water.
+    c.strike(5.1, wave, flight.X, 7.8)
+    c.strike(5.2, wave, flight.X, 7.8)
+    assert c.start == 5.1 && c.burst.at == flight.X
+}

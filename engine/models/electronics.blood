@@ -1,0 +1,94 @@
+namespace models
+
+priv const BOARD: [f32; 4] = [0.063, 0.091, 0.118, 0.0]
+priv const MASK: [f32; 4] = [0.20, 0.255, 0.265, 0.0]
+priv const IVORY: [f32; 4] = [0.87, 0.855, 0.79, 0.0]
+priv const BLUE: [f32; 4] = [0.085, 0.369, 0.85, 0.0]
+
+priv fn controller(mut b: Builder) {
+    // Each corner rests on a silicone grommet. Three pads face each motor.
+    let board = rz(RIGHT_ANGLE * 0.5)
+    b.slab(Z.neg().scale(3.64), board, v(26.6, 26.6, 0.86), 2.85, BOARD)
+    b.slab(Z.neg().scale(3.98), board, v(26.69, 26.69, 0.11), 2.85, MASK)
+    b.slab(Z.neg().scale(2.84), board, v(5.0, 5.0, 0.88), 0.14, RUBBER)
+    for i in 0..4 {
+        let axis = radial(i, 4)
+        let u = axis.scale(17.9)
+        b.turn(u.sub(Z.scale(3.65)), I, 2.54, 0.88, 18, BOARD)
+        b.turn(u.sub(Z.scale(3.64)), I, 2.03, 3.83, 18, RUBBER)
+        b.turn(u.sub(Z.scale(4.65)), I, 2.3, 0.42, 18, [0.81, 0.59, 0.235, 0.0])
+        b.turn(u.sub(Z.scale(4.67)), I, 1.31, 5.84, 16, GUN)
+
+        let q = rz(axis.y.atan2(axis.x)).mul(board)
+        let a = Mount { center: flight.V {}, rotation: q }
+        for y in [-2.4f32, 0.0, 2.4] {
+            b.slab(a.at(12.1, y, -3.1), q, v(1.91, 1.82, 0.24), 0.27, BRASS)
+            b.slab(a.at(9.14, y, -2.8), q, v(2.48, 1.93, 0.9), 0.19, PLASTIC)
+            for s in SIDES {
+                b.slab(a.at(9.14, y + s * 0.8, -2.98), q, v(2.57, 0.44, 0.38), 0.075, TITANIUM)
+            }
+        }
+
+        // Signal paths, chip packages, passives and edge vias.
+        b.slab(a.at(5.41, -5.95, -2.72), q, v(4.62, 4.3, 1.01), 0.24, RUBBER)
+        b.slab(a.at(6.32, 0.0, -2.62), q, v(2.29, 4.32, 1.24), 0.15, GUN)
+        b.turn(a.at(6.71, -4.64, -2.201), I, 0.22, 0.05, 8, MASK)
+        for x in [8.44f32, 9.79, 11.14] {
+            let p = a.at(x, -5.7, -2.94)
+            b.slab(p, q, v(0.91, 2.4, 0.54), 0.11, TITANIUM)
+            b.slab(p.add(Z.scale(0.034)), q, v(0.94, 1.51, 0.58), 0.11, [0.65, 0.44, 0.23, 0.0])
+        }
+        for k in 0..5 {
+            let y = (k.to_f32() - 2.0) * 0.68
+            b.slab(a.at(7.5, -5.95 + y, -3.13), q, v(0.93, 0.39, 0.18), 0.06, BRASS)
+            b.slab(a.at(4.22, y, -3.17), q, v(2.16, 0.27, 0.1), 0.06, MASK)
+            b.turn(a.at(12.49, 5.95 + y, -3.13), I, 0.18, 0.10, 7, BRASS)
+        }
+        b.slab(a.at(3.2, 9.7, -2.95), q, v(1.28, 1.86, 0.57), 0.14, IVORY)
+        b.slab(a.at(3.2, 9.7, -2.59), q, v(0.96, 1.23, 0.21), 0.1, [0.98, 0.84, 0.18, 0.0])
+        b.slab(a.at(7.0, -4.0, -4.77), q, v(4.26, 4.35, 1.5), 0.31, GUN)
+    }
+
+    // Video coax from a miniature gold connector to the rear whip.
+    let coax = v(-6.48, -9.41, -2.12)
+    b.disc(coax.sub(Z.scale(0.32)), I, 1.51, 1.57, BRASS)
+    b.disc(coax.add(Z.scale(0.49)), I, 1.17, 0.28, TITANIUM)
+    b.hose([coax, v(-11.0, -8.0, 0.9), v(-5.0, 0.22, 7.0), v(-9.0, 0.0, 9.2)], 0.57, RUBBER)
+    let wires = [RED, IVORY, RUBBER]
+    for i in 0..3 {
+        let y = i.to_f32() * 0.72
+        b.hose([
+            v(1.1 + y, 13.0, -2.84), v(-8.0, 10.1 + y, 0.23),
+            v(-7.0, 4.2 + y, 5.11), v(-0.54, 1.72 + y, 4.66),
+        ], 0.29, wires[i])
+    }
+}
+
+priv fn cell(mut b: Builder, frame: flight.Profile) {
+    // 54 × 11 × 6.5 mm 1S pouch. Two saddles carry it level on the mat.
+    let bottom = frame.ground * -1000.0
+    let mid = Z.scale(bottom + 3.66)
+    let wrap = ry(RIGHT_ANGLE)
+    let sleeve: [f32; 4] = [0.12, 0.135, 0.16, -3.0]
+    b.slab(mid, wrap, v(6.4, 11.0, 52.9), 1.81, sleeve)
+    let foil: [f32; 4] = [0.69, 0.72, 0.74, 2.0]
+    for s in SIDES {
+        b.slab(mid.add(X.scale(s).scale(25.69)), wrap, v(6.49, 11.02, 2.41), 1.74, foil)
+        b.slab(mid.add(X.scale(s).scale(23.88)), wrap, v(6.46, 11.09, 2.45), 1.8, [0.87, 0.268, 0.032, 0.0])
+        b.slab(mid.add(Y.scale(5.49).scale(s)), I, v(46.0, 0.08, 0.28), 0.03, foil)
+    }
+    // BT2.0 keyed connector and a pair of curved supply wires.
+    for (s, color) in [(-1.0f32, IVORY), (1.0, BLUE)] {
+        b.hose([
+            v(-9.85, s * 1.59, -4.42), v(-13.3, s * 2.61, -6.8),
+            v(-31.0, s * 2.05, -5.93), v(-33.8, s * 1.7, -8.13),
+        ], 0.78, color)
+        b.slab(v(-11.1, s * 1.59, -4.3), I, v(2.31, 2.09, 0.56), 0.34, TITANIUM)
+        b.disc(v(-33.65, s * 1.73, -8.24), I, 1.43, 2.04, color)
+    }
+    b.slab(v(-33.65, 0.0, -9.57), I, v(4.23, 7.23, 4.6), 1.21, IVORY)
+    b.slab(v(-33.65, 0.0, -12.14), I, v(4.49, 7.44, 1.06), 1.26, IVORY)
+    b.slab(v(-31.42, 0.0, -13.84), I, v(9.74, 7.37, 2.46), 1.25, IVORY)
+    b.slab(v(-30.11, 0.0, -11.82), I, v(5.78, 7.59, 4.79), 1.11, IVORY)
+    b.slab(v(-27.3, 0.0, -12.35), wrap, v(5.65, 9.82, 2.4), 1.79, PLASTIC)
+}

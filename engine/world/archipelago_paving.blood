@@ -1,0 +1,148 @@
+namespace world
+
+// The street drains to the harbour. The house side has a narrow raised
+// walk and the dry stone side keeps a gravel verge between garden gates.
+priv const VILLAGE_SETTS: [f32; 4] = [0.629, 0.622, 0.601, 28.0]
+priv const VILLAGE_GRASS: [f32; 4] = [0.409, 0.491, 0.211, 27.0]
+priv const KERB: [f32; 4] = [0.746, 0.704, 0.641, 21.0]
+priv const GUTTER: [f32; 4] = [0.552, 0.543, 0.519, 28.0]
+priv const WALKWAY: [f32; 4] = [0.647, 0.591, 0.502, 28.0]
+priv const STONE_CHIP: [f32; 4] = [0.551, 0.474, 0.379, 25.0]
+priv const ROAD_PATCH: [f32; 4] = [0.483, 0.461, 0.452, 28.0]
+
+// Kinks at the boat ramps and the cut below the chapel. Keep a straight
+// runout opposite the archway where the three lanes share a level crossing.
+priv const STREET: [(f32, f32); 13] = [
+    (-78.0, 26.19), (-65.1, 25.63), (-53.4, 24.06), (-40.3, 24.54),
+    (-31.0, 25.32), (-23.2, 26.18), (-14.2, 25.0), (9.5, 25.0),
+    (20.2, 23.97), (35.7, 25.12), (47.63, 26.38), (62.56, 24.41), (77.5, 25.53),
+]
+
+priv fn street_at(x: f32) -> CoastalSite {
+    let i: u64 = 1
+    while i < STREET.len() && x > STREET[i].0 { i += 1 }
+    assert i < STREET.len()
+    let a = STREET[i - 1]
+    let b = STREET[i]
+    let slope = (b.1 - a.1) / (b.0 - a.0)
+    coastal(flight.v(x, a.1 + (x - a.0) * slope, 2.22), workers.survey_atan2(slope, 1.0))
+}
+
+priv fn kerb_height(x: f32, side: f32) -> f32 {
+    let hill: [f32; 11] = [-67.0, -55.72, -40.1, -24.0, -13.0, -4.0, 21.0, 36.0, 49.0, 60.66, 67.0]
+    let shore: [f32; 2] = [-31.0, 40.0]
+    let distance = (x - 5.0).abs() - 2.53
+    if side > 0.0 {
+        for access in hill { distance = distance.min((x - access).abs() - 0.681) }
+    } else {
+        for access in shore { distance = distance.min((x - access).abs() - 1.564) }
+    }
+    smooth01((distance + 0.23) / 0.82)
+}
+
+// Cast-iron grate with a rusted frame, recessed bars and two bolts.
+priv fn street_drain(mut s: Scene, at: CoastalSite) {
+    at.trim(mut s, flight.Z.scale(0.003), flight.v(0.633, 0.296, 0.029), IRON)
+    at.trim(mut s, flight.Z.scale(0.017), flight.v(0.552, 0.256, 0.009), CABLE)
+    for slot in 0..9 {
+        let x = 0.061 * (slot.to_f32() - 4.0)
+        at.trim(mut s, flight.v(x, 0.0, 0.027), flight.v(0.023, 0.266, 0.015), SLATE)
+    }
+    for end in COAST_SIDES {
+        let p = flight.X.scale(0.29 * end)
+        at.rod(mut s, p, p.add(flight.Z.scale(0.026)), 0.024, ZINC)
+    }
+}
+
+priv fn grass_verge(mut s: Scene, site: CoastalSite, mut seed: LeafSeed, side: f32) {
+    let shade = seed.range(0.71, 1.14)
+    for _ in 0..4 {
+        let h = seed.range(0.048, 0.198)
+        let y = side * seed.range(0.121, 0.193)
+        let foot = site.at(flight.v(seed.range(-0.174, 0.192), y, 0.0))
+        s.tuft(foot, flight.v(0.168, 0.139, h), turn_z(seed.range(0.0, std.f32.TAU)), tint(VILLAGE_GRASS, shade))
+    }
+}
+
+priv fn street_edge(mut s: Scene, site: CoastalSite, len: f32, side: f32, mut seed: LeafSeed) {
+    let axis = flight.Y.scale(side)
+    let run = site.shifted(axis.scale(2.35), 0.0)
+    let gutter = site.shifted(axis.scale(2.092).sub(flight.Z.scale(0.022)), 0.0)
+    gutter.solid(mut s, flight.Z.scale(-0.064), flight.v(len + 0.445, 0.364, 0.128), GUTTER)
+    street_drain(mut s, gutter.shifted(flight.X.scale(seed.range(-0.36, -0.133) * len), 0.0))
+    let a = -len * 0.5
+    let end = 0.5 * len
+    while a < end - 0.001 {
+        let d = seed.range(0.795, 1.522)
+        let b = if end - a < d + 0.413 { end } else { a + d }
+        let mid = run.shifted(flight.X.scale((a + b) * 0.5), 0.0)
+        let exposure = kerb_height(mid.origin.x, side)
+        let height = 0.013 + 0.079 * exposure + seed.range(-0.005, 0.006)
+        let w = b - a
+        let stone = tint(KERB, seed.range(0.876, 1.069))
+
+        // Each dressed block follows the ramps at the arch and the two driveways.
+        mid.solid(mut s, flight.Z.scale(height - 0.103), flight.v(w - 0.011, 0.199, 0.206), stone)
+        let q = mid.yaw.mul(turn_x(side * 0.65))
+        let bevel = mid.at(flight.v(0.0, -side * 0.098, height - 0.018))
+        s.oriented(bevel, flight.v(w - 0.017, 0.047, 0.039), q, tint(stone, 1.081))
+        let width: f32 = if side > 0.0 { 0.329 } else { 1.226 }
+        let walk = mid.shifted(axis.scale(0.092 + 0.5 * width), 0.0)
+        let surface = if exposure < 0.24 { ROAD_PATCH } else if side > 0.0 { STONE_CHIP } else { WALKWAY }
+        let top = height - 0.011
+        let color = tint(surface, seed.range(0.94, 1.053))
+        walk.solid(mut s, flight.Z.scale(top - 0.087), flight.v(w + 0.009, width, 0.174), color)
+        if exposure > 0.8 && seed.range(0.0, 1.0) > 0.62 {
+            grass_verge(mut s, mid.shifted(flight.Z.scale(top), 0.0), mut seed, side)
+        }
+        a = b
+    }
+}
+
+priv fn manhole_cover(mut s: Scene, site: CoastalSite) {
+    let rim = site.shifted(flight.Z.scale(0.007), 0.189)
+    let rings: [(f32, f32, [f32; 4]); 3] = [(0.0, 0.812, GRANITE), (0.007, 0.721, IRON), (0.014, 0.659, SLATE)]
+    for (z, d, paint) in rings {
+        rim.rod(mut s, flight.Z.scale(z - 0.025), flight.Z.scale(z), d, paint)
+    }
+    for i in 0..9 {
+        let dx = (i.to_f32() - 4.0) * 0.061
+        let len = 2.0 * (0.091 - dx * dx).sqrt()
+        rim.trim(mut s, flight.v(dx, 0.0, 0.016), flight.v(0.023, len, 0.009), IRON)
+    }
+    for sign in COAST_SIDES {
+        rim.trim(mut s, flight.v(0.0, sign * 0.264, 0.022), flight.v(0.085, 0.031, 0.006), CABLE)
+    }
+}
+
+priv fn village_paving(mut s: Scene) {
+    let seed = LeafSeed { state: 28719263 }
+    for i in 0..(STREET.len() - 1) {
+        let a = STREET[i]
+        let b = STREET[i + 1]
+        let line = street_at((a.0 + b.0) * 0.5)
+        let len = (b.0 - a.0).hypot(b.1 - a.1)
+        let z = (i % 2).to_f32() * 0.003
+        let run = line.shifted(flight.Z.scale(z), 0.0)
+        let paint = tint(VILLAGE_SETTS, seed.range(0.93, 1.063))
+        run.solid(mut s, flight.Z.scale(-0.081), flight.v(len + 0.516, 3.858, 0.162), paint)
+        for side in COAST_SIDES { street_edge(mut s, run, len, side, mut seed) }
+    }
+
+    // A row of headers separates the newer infill from the old street.
+    let headers: [(f32, f32); 3] = [(-31.0, 3.06), (5.0, 4.431), (40.0, 2.81)]
+    for (x, w) in headers {
+        let p = street_at(x)
+        p.trim(mut s, flight.Z.scale(0.008), flight.v(w, 4.335, 0.016), WALKWAY)
+        for side in COAST_SIDES {
+            p.trim(mut s, flight.v(0.5 * side * w, 0.0, 0.011), flight.v(0.163, 4.285, 0.027), GUTTER)
+        }
+    }
+    let covers: [(f32, f32); 6] = [
+        (-63.2, 0.625), (-36.27, -0.483), (-7.268, 0.946),
+        (15.651, -1.147), (51.76, 0.53), (69.757, -0.376),
+    ]
+    for (x, y) in covers {
+        manhole_cover(mut s, street_at(x).shifted(flight.Y.scale(y), x * 0.232))
+    }
+}

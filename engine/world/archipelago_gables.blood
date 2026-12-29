@@ -1,0 +1,83 @@
+namespace world
+
+priv fn cottage_gable(mut s: Scene, house: Cottage, rise: f32, tiles: [f32; 4])
+    needs { std.sys.Fs } fails { workers.Invalid } {
+    let foot = house.front.shifted(flight.Z.scale(house.size.z), 0.0)
+    if house.serial is 1 | 2 | 4 | 5 | 8 | 12 | 17 | 22 {
+        let scale = flight.v(house.size.y / 9.0, 0.753, rise / 2.741)
+        let facing = foot.yaw.mul(turn_z(std.f32.HALF_PI))
+        // Bring the lining forward to clear the solid triangular core.
+        let base = foot.at(flight.X.scale(-0.209))
+        foot.trim(mut s, flight.v(-0.129, 0.0, 0.018), flight.v(0.269, house.size.y + 0.091, 0.139), SNOW)
+        let pitch = workers.survey_atan2(rise, house.size.y * 0.5)
+        let half = house.size.y * 0.5 + 0.29
+        for side in COAST_SIDES {
+            let at = foot.at(flight.v(-0.481, side * half * 0.5, rise - half * 0.5 * pitch.tan()))
+            let q = foot.yaw.mul(turn_x(-side * pitch))
+            s.oriented(at, flight.v(0.398, half / pitch.cos(), 0.158), q, tiles)
+        }
+        let center = base.add(facing.rotate_fused(flight.v(0.0, 0.33075, 1.42).mul(scale)))
+        let (_, extent) = model_preset(VERGE_ID.to_u64())
+        let size = flight.V.from_array(extent).mul(scale)
+        s.variant(VERGE_ID.to_u64(), center, size, facing, .Some(house.paint))?
+        let normal = foot.yaw.rotate_fused(flight.X.neg())
+        s.sash(base.add(flight.Z.scale(0.88 * scale.z)), normal, 0.88 * scale.x, 1.13 * scale.z)?
+    } else {
+        let light = foot.shifted(flight.v(0.0, 0.0, rise * 0.341), 0.0)
+        coastal_sash(mut s, light, 1.113, 1.121)
+        if house.serial % 3 == 0 {
+            for sign in COAST_SIDES {
+                let y = sign * 0.846
+                light.trim(mut s, flight.v(-0.081, y, 0.0), flight.v(0.124, 0.412, 1.179), cottage_accent(house))
+                for edge in COAST_SIDES {
+                    light.trim(mut s, flight.v(-0.151, y, edge * 0.443), flight.v(0.033, 0.331, 0.064), IRON)
+                }
+            }
+        }
+    }
+}
+
+priv fn cottage_dormer(mut s: Scene, house: Cottage, site: CoastalSite, rise: f32, tiles: [f32; 4]) {
+    let sign: f32 = if house.serial % 2 == 0 { -1.0 } else { 1.0 }
+    let face = flight.v(house.size.x * 0.154, sign * (house.size.y * 0.5 - 0.117), house.size.z + 0.036)
+    let window = site.shifted(face, -sign * std.f32.HALF_PI)
+    let height = (rise * 0.479).clamp(1.083, 1.493)
+    let depth = height * house.size.y / (2.0 * rise)
+    let skin = tint(house.paint, 0.919)
+    window.solid(mut s, flight.v(depth * 0.5, 0.0, height * 0.5), flight.v(depth, 2.371, height), skin)
+    let top = window.shifted(flight.v(depth * 0.5, 0.0, height), 0.0)
+    coastal_roof(mut s, top, flight.v(depth, 2.371, 0.679), skin, tiles)
+    let glazing = window.shifted(flight.v(0.0, 0.0, height * 0.539), 0.0)
+    coastal_sash(mut s, glazing, 1.466, height * 0.733)
+    for side in COAST_SIDES {
+        window.trim(mut s, flight.v(-0.041, side * 1.132, height * 0.5), flight.v(0.127, 0.143, height), SNOW)
+    }
+}
+
+priv fn cottage_chimney(mut s: Scene, house: Cottage, top: CoastalSite, rise: f32) {
+    let sign: f32 = if house.serial % 2 == 0 { 1.0 } else { -1.0 }
+    let chimney = top.shifted(flight.v(0.269 * house.size.x, sign * 0.114 * house.size.y, rise), 0.0)
+    let brick: [f32; 4] = [0.393, 0.21, 0.149, 18.0]
+    chimney.solid(mut s, flight.V {}, flight.v(0.721, 0.669, 2.446), brick)
+    let courses: [(f32, f32, f32, [f32; 4]); 3] = [
+        (0.878, 0.812, 0.126, brick), (1.053, 0.853, 0.213, brick), (1.211, 0.933, 0.114, SLATE),
+    ]
+    for (z, w, h, paint) in courses {
+        chimney.trim(mut s, flight.Z.scale(z), flight.v(w, w - 0.038, h), paint)
+    }
+    for side in COAST_SIDES {
+        let lip = flight.v(0.0, side * 0.176, 1.429)
+        chimney.rod(mut s, lip.sub(flight.Z.scale(0.188)), lip, 0.261, CLAY_TILE)
+        chimney.rod(mut s, lip, lip.add(flight.Z.scale(0.074)), 0.289, CLAY_TILE)
+        chimney.rod(mut s, lip.add(flight.Z.scale(0.072)), lip.add(flight.Z.scale(0.079)), 0.217, CABLE)
+    }
+    if house.serial % 4 == 0 {
+        let foot = flight.v(-0.409, 0.0, 0.3)
+        chimney.rod(mut s, foot, foot.add(flight.Z.scale(3.1)), 0.044, IRON)
+        chimney.rod(mut s, foot.add(flight.v(-0.5, 0.0, 3.0)), foot.add(flight.v(0.5, 0.0, 3.0)), 0.029, ZINC)
+        let rods: [f32; 3] = [-0.38, 0.0, 0.38]
+        for x in rods {
+            chimney.rod(mut s, foot.add(flight.v(x, -0.48, 3.0)), foot.add(flight.v(x, 0.48, 3.0)), 0.025, ZINC)
+        }
+    }
+}

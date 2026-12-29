@@ -1,0 +1,147 @@
+namespace world
+
+priv const ROOF_SIDE: u64 = 512
+priv const CELL_M: f32 = 0.75
+priv const ROOF_MIDDLE: f32 = 256.0
+
+pub struct Roofs {
+    priv tops: Vec<f32> = []
+}
+
+pub fn Roofs.candidate(s: Surface) -> bool {
+    s.shape == 0 && s.size.x.min(s.size.y) >= 0.91 && s.size.z <= 0.81
+}
+
+priv fn roof_cell(v: f32) -> u64 {
+    (v / CELL_M + ROOF_MIDDLE).clamp(0.0, ROOF_SIDE.to_f32()).to_u64()
+}
+
+/// Rasterize each sloped upper face into a height grid, skylights included.
+/// Inverting its projected axes avoids shelter outside a rotated panel.
+pub fn Roofs.over(surfaces: [Surface], place: Place) -> Roofs {
+    if !place.wet() { return Roofs {} }
+    let tops = Vec.filled(ROOF_SIDE * ROOF_SIDE, -std.f32.INFINITY)
+    for s in surfaces {
+        if !Roofs.candidate(s) { continue }
+        let n = s.rotation.rotate_fused(flight.Z)
+        if n.z < 0.56 { continue }
+        let a = s.rotation.rotate_fused(flight.X).scale(s.size.x * 0.5)
+        let b = s.rotation.rotate_fused(flight.Y).scale(s.size.y * 0.5)
+        let c = s.center.add(n.scale(s.size.z * 0.5))
+        let half = a.abs().add(b.abs())
+        let lo = c.sub(half)
+        let hi = c.add(half)
+        let inv = 1.0 / (a.x * b.y - a.y * b.x)
+        for y in roof_cell(lo.y)..roof_cell(hi.y + CELL_M) {
+            let py = (y.to_f32() + 0.5 - ROOF_MIDDLE) * CELL_M - c.y
+            for x in roof_cell(lo.x)..roof_cell(hi.x + CELL_M) {
+                let px = (x.to_f32() + 0.5 - ROOF_MIDDLE) * CELL_M - c.x
+                let i = (px * b.y - py * b.x) * inv
+                let j = (a.x * py - a.y * px) * inv
+                if i.abs().max(j.abs()) <= 1.0 {
+                    let k = y * ROOF_SIDE + x
+                    tops[k] = tops[k].max(c.z + i * a.z + j * b.z)
+                }
+            }
+        }
+    }
+    Roofs { tops: move tops }
+}
+
+pub fn Roofs.rain(r: Roofs, p: flight.V) -> f32 {
+    if r.tops.is_empty() { return 0.0 }
+    let col = (p.x / CELL_M + ROOF_MIDDLE).floor().to_i64()
+    let row = (p.y / CELL_M + ROOF_MIDDLE).floor().to_i64()
+    let cover: f32 = 0.0
+    let taps: [[i64; 2]; 5] = [[0, 0], [-1, 0], [1, 0], [0, 1], [0, -1]]
+    for d in taps {
+        let x = col + d[0]
+        let y = row + d[1]
+        if x < 0 || y < 0 || x >= ROOF_SIDE.to_i64() || y >= ROOF_SIDE.to_i64() { continue }
+        if r.tops[y.to_u64() * ROOF_SIDE + x.to_u64()] > p.z + 0.38 { cover += 0.2 }
+    }
+    1.0 - cover
+}
+
+// An existing material may represent plaster, flax, or clay. Add the treatment
+// to the instance buffer without changing the saved material list.
+priv const PLAIN: u8 = 0
+priv const BOX_STEEL: u8 = 1
+priv const MACHINERY: u8 = 2
+priv const LINEN: u8 = 3
+priv const HANDLED_METAL: u8 = 4
+priv const POTTERY: u8 = 5
+priv const ROOF_SHEET: u8 = 6
+priv const BOOKBINDING: u8 = 7
+priv const PLANT_POT: u8 = 8
+priv const PAPER: u8 = 9
+priv const VINYL: u8 = 10
+priv const TURF: u8 = 11
+priv const INSET_LAMP: u8 = 12
+
+pub fn treatments() -> str {
+    let code = ""
+    code.push("constant uint PLAIN=${PLAIN}u;\n")
+    code.push("constant uint BOX_STEEL=${BOX_STEEL}u;\n")
+    code.push("constant uint MACHINERY=${MACHINERY}u;\n")
+    code.push("constant uint LINEN=${LINEN}u;\n")
+    code.push("constant uint HANDLED_METAL=${HANDLED_METAL}u;\n")
+    code.push("constant uint POTTERY=${POTTERY}u;\n")
+    code.push("constant uint ROOF_SHEET=${ROOF_SHEET}u;\n")
+    code.push("constant uint BOOKBINDING=${BOOKBINDING}u;\n")
+    code.push("constant uint PLANT_POT=${PLANT_POT}u;\n")
+    code.push("constant uint PAPER=${PAPER}u;\n")
+    code.push("constant uint VINYL=${VINYL}u;\n")
+    code.push("constant uint TURF=${TURF}u;\n")
+    code.push("constant uint INSET_LAMP=${INSET_LAMP}u;\n")
+    move code
+}
+
+priv fn Surface.stock(s: Surface) -> u8 {
+    let red = s.paint[0]
+    let tag = s.paint[3]
+    if s.shape == 6 {
+        if s.model == PARASOL_ID && tag == 8.0 { return LINEN }
+        if (s.model == workers.PAVILION_ID || s.model == HANDEL_ID) && tag == 4.0 { return LINEN }
+        if s.model == FORKLIFT_ID && tag == 7.0 && red > 0.245 { return VINYL }
+        if s.model == KOKBOK_ID && tag == 6.0 { return PAPER }
+        if s.model == KOKBOK_ID && tag == 7.0 { return BOOKBINDING }
+        return match s.model {
+            workers.CONTAINER_ID => BOX_STEEL,
+            workers.BOGIE_ID | workers.HOIST_ID | workers.WINCH_ID | workers.FORKLIFT_ID | workers.TRACTOR_ID | workers.MACHINERY_ID |
+            workers.WELDER_ID | workers.CABIN_ID | workers.HAYLIFT_ID => MACHINERY,
+            workers.HANDDUK_ID | workers.LOPARE_ID | workers.GARDIN_ID => LINEN,
+            workers.SKALKOPP_ID | workers.BLANDARE_ID | workers.BRYGGARE_ID | workers.GRYTA_ID | workers.VATTENKOKARE_ID | workers.UGN_ID |
+            workers.DISKMEDEL_ID | workers.KVARNAR_ID => HANDLED_METAL,
+            workers.KOPP_ID | workers.KRUS_ID | workers.PENDEL_ID | workers.SERVERING_ID | workers.BLOMSTERVAS_ID | workers.REDSKAP_ID => POTTERY,
+            workers.BASILIKA_ID | workers.PELARGON_ID | workers.SYREN_ID => PLANT_POT,
+            _ => PLAIN,
+        }
+    }
+    let longest = s.size.x.max(s.size.y).max(s.size.z)
+    if s.shape == 0 {
+        if tag == 27.0 && s.paint[1] > red { return TURF }
+        if tag == 10.0 && s.size.x.min(s.size.y) > 0.88 { return ROOF_SHEET }
+        if tag == 7.0 && longest < 0.32 { return if red < 0.88 { BOOKBINDING } else { PAPER } }
+    }
+    if s.shape == 1 && s.size.z <= 0.004 && s.size.x >= 0.137 && s.size.x <= 0.25 { return INSET_LAMP }
+    if (s.shape == 1 || s.shape == 2) && tag == 5.0 && longest < 0.088 { return HANDLED_METAL }
+    PLAIN
+}
+
+pub fn Roofs.finish(r: Roofs, s: Surface, place: Option<Place>, terrain: flight.Field) -> u32 {
+    if s.shape == 9 {
+        // Bark carries its own phase. Use this word for the soil datum instead.
+        if place is .None { return 0 }
+        return terrain.sample(s.lower_end()).height.to_bits()
+    }
+    // Hash position so inserting an unrelated object never repaints a scene.
+    let h = s.center.x.to_bits() ^ s.center.y.to_bits().rotate_left(11) ^ s.center.z.to_bits().rotate_left(23)
+    h = (h ^ (h >> 16)).wrapping_mul(0x7feb352d)
+    h = (h ^ (h >> 15)).wrapping_mul(0x846ca68b)
+    let age = ((h >> 8) & 255).to_f32()
+    let rain = r.rain(s.center)
+    let climate = 0.32 + 0.36 * rain + 0.31 * age / 255.0
+    let exposure = if place == .Some(.Koket) && s.shape == 6 { s.foot_mask() } else { coating(rain) }
+    (h & 255) | (exposure.to_u32() << 8) | (coating(climate).to_u32() << 16) | (s.stock().to_u32() << 24)
+}

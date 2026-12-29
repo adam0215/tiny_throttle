@@ -1,0 +1,264 @@
+namespace art.seamarks
+
+// Coastal navigation marks. Beacon foundations and lighthouse plinth at z=0.
+
+priv const RED: str = "Red enamel@0"
+priv const STONE: str = "Rubble@21"
+priv const LIME: str = "Limewash@24"
+priv const WHITE: str = "White timber@26"
+priv const TAR: str = "Tarred oak@17"
+priv const COPPER: str = "Verdigris@9"
+priv const IRON: str = "Wrought iron@19"
+priv const GLASS: str = "Storm glass@15"
+priv const LAMP: str = "Fresnel@16"
+priv const BRASS: str = "Bronze@9"
+
+priv fn radial(a: f64) -> [[f64; 3]; 2] needs { art.Angles } {
+    let n: [f64; 3] = [art.Angles.cos(a), art.Angles.sin(a), 0.0]
+    let t: [f64; 3] = [-art.Angles.sin(a), art.Angles.cos(a), 0.0]
+    return [n, t]
+}
+
+priv fn round_post(mut kit: art.Kit, mat: str, a: [f64; 3], b: [f64; 3], radius: f64) needs { art.Angles } {
+    kit.rod(mat, a, b, radius, 10)
+    kit.proxy(art.mul(art.add(a, b), 0.5), [2.0*radius, 2.0*radius, art.length(art.sub(b, a))], art.sub(b, a), true)
+}
+
+priv fn tower(mut kit: art.Kit) needs { art.Angles } {
+    // The masonry batters by 31 mm per vertical metre. Each string course
+    // is cut back on its underside and bears the next course above it.
+    kit.shell(STONE, art.ZERO, art.Z, [
+        [0.0, 0.0], [0.0, 3.489], [0.321, 3.454], [0.641, 3.267], [0.666, 3.127]
+    ], 56, true)
+    kit.shell(LIME, art.ZERO, art.Z, [
+        [0.666, 3.127], [0.748, 3.159], [1.389, 3.146], [1.538, 3.052], [6.172, 2.911]
+    ], 56, true)
+    kit.shell(RED, art.ZERO, art.Z, [[6.172, 2.911], [9.461, 2.81]], 56, true)
+    kit.shell(LIME, art.ZERO, art.Z, [
+        [9.461, 2.81], [13.031, 2.702], [13.09, 2.804], [13.25, 2.866], [13.264, 3.067]
+    ], 56, true)
+    kit.shell(IRON, art.ZERO, art.Z, [
+        [13.264, 3.067], [13.42, 3.141], [13.45, 3.498], [13.621, 3.528], [13.665, 3.412], [13.665, 0.0]
+    ], 56, true)
+    for row in [
+        [0.0f64, 0.666, 3.421], [0.666, 3.29, 3.081], [3.29, 6.17, 2.951], [6.17, 9.46, 2.876],
+        [9.46, 13.191, 2.767], [13.191, 13.665, 3.479]
+    ] {
+        let lower = row[0]
+        let upper = row[1]
+        let radius = row[2]
+        kit.proxy([0.0, 0.0, 0.5*(upper + lower)], [radius*2.0, radius*2.0, upper - lower], art.Z, true)
+    }
+    for i in 0..16 {
+        let axes = radial(art.TAU*i.to_f64()/16.0)
+        let n = axes[0]
+        let t = axes[1]
+
+        // Repeated iron knees beneath a cantilevered gallery.
+        let profile: [[f64; 2]; 3] = [[2.699, 12.554], [3.49, 13.418], [2.681, 13.418]]
+        kit.plate(IRON, art.ZERO, profile, 0.123, [n, art.Z, art.mul(t, -1.0)], 0.024)
+        let a = art.add(art.mul(n, 3.285), [0.0, 0.0, 13.664])
+        round_post(mut kit, IRON, a, art.add(a, [0.0, 0.0, 1.126]), 0.034)
+        kit.cylinder(BRASS, art.add(a, [0.0, 0.0, 1.138]), art.Z, 0.049, 0.045, 8)
+    }
+    for row in [[13.754f64, 0.049], [14.198, 0.024], [14.77, 0.052]] {
+        let z = row[0]
+        let r = row[1]
+        kit.tube(
+            IRON,
+            [[3.285*art.Angles.cos(i.to_f64()*art.TAU/56.0), 3.285*art.Angles.sin(i.to_f64()*art.TAU/56.0), z, r] for i in 0..56],
+            6, true
+        )
+    }
+}
+
+priv fn arch(mut kit: art.Kit, anchor: [f64; 3], n: [f64; 3], t: [f64; 3],
+             ax: f64, radius: f64, height: f64, thickness: f64, surface: str) needs { art.Angles } {
+    let cap: Vec<[f64; 2]> = [[-radius, 0.0], [radius, 0.0]]
+    for j in 0..17 {
+        let a = j.to_f64()*art.PI/16.0
+        cap.push([radius*art.Angles.cos(a), height + radius*art.Angles.sin(a)])
+    }
+    kit.plate(surface, art.add(anchor, art.mul(n, ax)), cap, thickness, [t, art.Z, n], 0.013)
+}
+
+priv fn opening(mut kit: art.Kit, angle: f64, z: f64, door: bool = false) needs { art.Angles } {
+    // Recessed glass in a masonry surround, offset with the local taper.
+    let axes = radial(angle)
+    let n = axes[0]
+    let t = axes[1]
+    let radius = 3.096 - (z*0.031)
+    let w: f64 = if door { 0.642 } else { 0.371 }
+    let h: f64 = if door { 2.084 } else { 1.197 }
+    let anchor = art.add(art.mul(n, radius), art.mul(art.Z, z))
+    arch(mut kit, anchor, n, t, 0.011, w + 0.149, h, 0.167, if door { STONE } else { LIME })
+    arch(mut kit, anchor, n, t, 0.081, w + 0.066, h, 0.063, WHITE)
+    arch(mut kit, anchor, n, t, 0.111, w, h, 0.036, if door { COPPER } else { GLASS })
+    let origin = art.add(anchor, art.mul(n, 0.154))
+    for j in art.SIDES {
+        let p = art.add(origin, art.mul(t, j*(w + 0.084)))
+        kit.box(LIME, art.add(p, [0.0, 0.0, 0.5*h]), [0.146, h, 0.204], [t, art.Z, n])
+    }
+    if door {
+        for step in 0..9 {
+            let i = step.to_f64() - 4.0
+            kit.box(COPPER, art.add(origin, art.mul(t, i*0.137), [0.0, 0.0, 0.984]), [0.119, 1.968, 0.061], [t, art.Z, n])
+        }
+        for sign in art.SIDES {
+            let p = art.add(origin, [0.0, 0.0, 1.04], art.mul(t, sign*0.138))
+            kit.cylinder(BRASS, p, n, 0.069, 0.203)
+        }
+        for k in 0..4 {
+            let step = art.add(art.mul(n, 3.327 + (k.to_f64()*0.338)), art.mul(art.Z, 0.574 - (0.164*k.to_f64())))
+            kit.box(STONE, step, [0.461, 1.921, 0.178], [n, t, art.Z])
+            kit.proxy(step, [0.461, 1.921, 0.178])
+        }
+    } else {
+        kit.box(WHITE, art.add(origin, [0.0, 0.0, h*0.5]), [0.047, h, 0.044], [t, art.Z, n])
+        for u in [0.49f64, 1.0] {
+            kit.box(WHITE, art.add(origin, [0.0, 0.0, h*u]), [2.0*w, 0.058, 0.094], [t, art.Z, n])
+        }
+    }
+    for k in 1..4 {
+        let direction = art.add(art.mul(t, art.Angles.cos(art.PI*k.to_f64()/4.0)), art.mul(art.Z, art.Angles.sin(art.PI*k.to_f64()/4.0)))
+        let foot = art.add(origin, art.mul(art.Z, h))
+        kit.rod(WHITE, foot, art.add(foot, art.mul(direction, w)), 0.021, 6)
+    }
+    kit.box(LIME, art.add(origin, [0.0, 0.0, -0.042]), [2.0*w + 0.42, 0.112, 0.299], [t, art.Z, n])
+}
+
+priv fn lantern(mut kit: art.Kit) needs { art.Angles } {
+    // The optical stack is exposed between the mullions. A second red
+    // band sits inside the lantern at the base of its storm shutters.
+    kit.shell(RED, art.ZERO, art.Z, [[13.664, 2.239], [14.28, 2.139], [14.419, 2.211], [14.461, 2.201]], 40)
+    kit.shell(IRON, art.ZERO, art.Z, [[14.46, 2.205], [14.547, 2.109], [14.547, 0.0]], 40)
+    kit.proxy([0.0, 0.0, 15.043], [4.247, 4.247, 2.761], art.Z, true)
+    kit.cylinder(GLASS, [0.0, 0.0, 15.477], art.Z, 1.092, 1.886, 32)
+    for i in 0..13 {
+        let z = 14.593 + (i.to_f64()*0.139)
+        let radius = 1.003 + (0.298*art.Angles.sin(i.to_f64()*art.PI/12.0))
+        kit.shell(if i != 0 && i != 12 { LAMP } else { BRASS }, [0.0, 0.0, z], art.Z, [
+            [-0.073, 1.006], [-0.047, radius], [0.035, radius + 0.036], [0.071, 1.058]
+        ], 28)
+    }
+    for i in 0..16 {
+        let axes = radial(art.TAU*i.to_f64()/16.0)
+        let n = axes[0]
+        let t = axes[1]
+        let p = art.mul(n, 2.062)
+        kit.rod(IRON, art.add(p, [0.0, 0.0, 14.462]), art.add(p, [0.0, 0.0, 16.512]), 0.051)
+        for j in [0.0f64, 1.0] {
+            let near = art.add(p, art.mul(t, -0.407), [0.0, 0.0, 14.534 + (0.961*j)])
+            let far = art.add(p, art.mul(t, 0.407), [0.0, 0.0, 15.495 + (0.961*j)])
+            kit.rod(IRON, near, far, 0.018, 6)
+        }
+    }
+    kit.shell(IRON, art.ZERO, art.Z, [
+        [16.385, 0.0], [16.385, 2.161], [16.574, 2.276], [16.631, 2.458], [16.755, 2.466], [16.791, 2.333]
+    ], 48)
+    let dome: [[f64; 2]; 9] = [
+        [16.79, 2.333], [16.983, 2.201], [17.287, 1.982], [17.598, 1.676], [17.914, 1.172], [18.126, 0.66],
+        [18.179, 0.47], [18.239, 0.422], [18.298, 0.0]
+    ]
+    kit.shell(COPPER, art.ZERO, art.Z, dome, 48, true)
+    for i in 0..16 {
+        let ribs = radial(art.TAU*i.to_f64()/16.0)
+        let n = ribs[0]
+        kit.tube(
+            COPPER,
+            [art.sample(art.add(art.mul(n, pair[1] + 0.027), art.mul(art.Z, pair[0])), 0.039) for pair in dome[0..dome.len() - 1]],
+            6
+        )
+    }
+    for row in [
+        [16.706f64, 0.497, 2.311], [17.167, 0.521, 1.979], [17.751, 0.648, 1.343], [18.136, 0.343, 0.601],
+        [19.033, 1.745, 0.106]
+    ] {
+        let z = row[0]
+        let h = row[1]
+        let r = row[2]
+        kit.proxy([0.0, 0.0, z], [2.0*r, 2.0*r, h], art.Z, true)
+    }
+    kit.shell(BRASS, art.ZERO, art.Z, [
+        [18.133, 0.466], [18.368, 0.379], [18.525, 0.173], [18.794, 0.149], [18.852, 0.198],
+        [18.971, 0.149], [19.021, 0.0]
+    ], 16)
+    kit.rod(IRON, [0.0, 0.0, 18.941], [0.0, 0.0, 19.941], 0.042)
+    kit.plate(BRASS, [0.0, 0.0, 19.53], [
+        [-0.977, -0.293], [-0.177, -0.038], [-0.977, 0.293]
+    ], 0.071, [art.X, art.Z, art.mul(art.Y, -1.0)], 0.016)
+    kit.rod(BRASS, [-0.524, 0.0, 19.53], [0.941, 0.0, 19.53], 0.039)
+}
+
+priv fn lighthouse(mut kit: art.Kit) needs { art.Angles } {
+    tower(mut kit)
+    opening(mut kit, art.PI, 0.638, true)
+    for i in 0..4 {
+        for z in [3.381f64, 7.135, 10.807] {
+            opening(mut kit, i.to_f64()*art.PI/2.0, z)
+        }
+    }
+    lantern(mut kit)
+}
+
+priv fn kummel(mut kit: art.Kit) needs { art.Angles } {
+    // A conspicuous daymark with an open trestle, three exposed tiers of
+    // tie beams and separately tensioned stays. The face is visible at sea.
+    let apex: [f64; 3] = [0.0, 0.0, 5.745]
+    for i in 0..4 {
+        let axes = radial(art.PI*i.to_f64()/2.0)
+        let n = axes[0]
+        let t = axes[1]
+        let p = art.mul(n, 1.598)
+        kit.shell(STONE, p, art.Z, [
+            [-0.73, 0.0], [-0.73, 0.402], [0.073, 0.367], [0.232, 0.309], [0.232, 0.0]
+        ], 7)
+        round_post(mut kit, TAR, p, apex, 0.112)
+        kit.cylinder(IRON, art.add(p, [0.0, 0.0, 0.266]), art.Z, 0.147, 0.206, 10)
+        let cable = art.add(art.mul(n, 4.256), [0.0, 0.0, -0.41])
+        kit.tube(
+            IRON,
+            [art.sample(cable, 0.022), art.sample(art.add(art.mul(n, 1.937), [0.0, 0.0, 2.739]), 0.018), [0.0, 0.0, 5.986, 0.019]],
+            7
+        )
+        for z in [1.055f64, 2.359, 3.746] {
+            let r = 1.598*(1.0 - (z/5.745))
+            let a = art.add(art.mul(n, r), [0.0, 0.0, z])
+            let b = art.add(art.mul(t, r), [0.0, 0.0, z])
+            kit.beam(TAR, a, b, 0.126, 0.136)
+            kit.proxy(art.mul(art.add(a, b), 0.5), [0.122, 0.124, art.length(art.sub(b, a))], art.sub(b, a))
+            kit.cylinder(IRON, art.add(a, art.mul(n, 0.116)), n, 0.054, 0.083, 8)
+        }
+    }
+    round_post(mut kit, TAR, [0.0, 0.0, 3.563], [0.0, 0.0, 6.924], 0.143)
+    for i in 0..15 {
+        let w = 3.58 - (0.231*i.to_f64())
+        let z = 4.12 + (i.to_f64()*0.171)
+        for sign in art.SIDES {
+            kit.box(if i < 11 { WHITE } else { RED }, [0.0, 0.302*sign, z], [w, 0.081, 0.153])
+        }
+        kit.proxy([0.0, 0.0, z], [w, 0.648, 0.148])
+    }
+    for j in art.SIDES {
+        let p: [f64; 3] = [1.661*j, 0.0, 4.061]
+        kit.beam(TAR, p, [0.0, 0.0, 6.668], 0.121, 0.47)
+        kit.beam(TAR, p, [0.0, 0.0, 3.431], 0.098, 0.177)
+    }
+    kit.rod(IRON, [-0.436, 0.0, 6.809], [0.436, 0.0, 6.809], 0.034)
+}
+
+pub fn build(mut kit: art.Kit, name: str) needs { art.Angles } {
+    kit.paint(RED, [174, 45, 36])
+    kit.paint(STONE, [112, 98, 86])
+    kit.paint(LIME, [232, 225, 199])
+    kit.paint(WHITE, [240, 234, 216])
+    kit.paint(TAR, [75, 51, 32])
+    kit.paint(COPPER, [64, 121, 117])
+    kit.paint(IRON, [33, 42, 45])
+    kit.paint(GLASS, [38, 65, 84])
+    kit.paint(LAMP, [253, 210, 127])
+    kit.paint(BRASS, [211, 159, 79])
+
+    if name == "fyr" { lighthouse(mut kit) }
+    else { kummel(mut kit) }
+}

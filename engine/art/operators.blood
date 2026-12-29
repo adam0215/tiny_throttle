@@ -1,0 +1,99 @@
+namespace art.operators
+
+// Operator seats and helm controls in the clear parts of the wheelhouses.
+// Local X faces the glass. The visible pedestal starts at the sill.
+@derive(Copy)
+priv struct Seat { origin: [f64; 3], scale: f64 }
+
+priv fn Seat.at(s: Seat, x: f64, y: f64, z: f64) -> [f64; 3] {
+    art.add(s.origin, art.mul([x, y, z], s.scale))
+}
+
+priv fn Seat.slab(s: Seat, mut k: art.Kit, mat: str, x: f64, y: f64, z: f64, size: [f64; 3]) {
+    k.box(mat, s.at(x,y,z), art.mul(size, s.scale))
+}
+
+priv fn Seat.shaft(s: Seat, mut k: art.Kit, mat: str, x: f64, y: f64, start: f64, end: f64, radius: f64)
+    needs { art.Angles } {
+    k.rod(mat, s.at(x, y, start), s.at(x, y, end), s.scale*radius)
+}
+
+priv fn Seat.pad(s: Seat, mut k: art.Kit, mat: str, x: f64, z: f64, outline: [[f64; 3]; 3])
+    needs { art.Angles } {
+    let path: [[f64; 4]; 3] = [[0.0; 4]; 3]
+    for i in 0..3 { path[i] = art.sample(art.mul(outline[i], s.scale)) }
+    k.loft(mat, s.at(x, 0.0, z), path, 0.066*s.scale)
+}
+
+pub struct Finishes {
+    pub frame: str
+    pub trim: str
+    pub rubber: str
+    pub fabric: str
+    pub signal: str
+}
+
+pub fn controls(mut k: art.Kit, origin: [f64; 3], scale: f64, paint: Finishes, crane: bool = false)
+    needs { art.Angles } {
+    let frame = paint.frame
+    let trim = paint.trim
+    let rubber = paint.rubber
+    let fabric = paint.fabric
+    let signal = paint.signal
+    let s = Seat { origin, scale }
+    s.shaft(mut k, frame, 0.0, 0.0, -0.017, 0.102, 0.253)
+    s.shaft(mut k, trim, 0.0, 0.0, 0.102, 0.38, 0.091)
+    s.shaft(mut k, rubber, 0.0, 0.0, 0.335, 0.422, 0.176)
+    s.pad(mut k, fabric, 0.042, 0.415, [[0.0,0.29,0.26], [0.074,0.334,0.31], [0.166,0.296,0.294]])
+    s.pad(mut k, fabric, -0.19, 0.492, [[0.0,0.112,0.297], [0.452,0.092,0.29], [0.588,0.079,0.228]])
+    for y in [-0.127f64, 0.127] { s.shaft(mut k, trim, -0.211, y, 1.048, 1.141, 0.021) }
+    s.pad(mut k, fabric, -0.209, 1.132, [[0.0,0.064,0.196], [0.138,0.084,0.231], [0.194,0.051,0.19]])
+    for side in art.SIDES {
+        let y = side*0.34
+        s.shaft(mut k, frame, -0.062, y, 0.399, 0.719, 0.047)
+        s.slab(mut k, rubber, 0.042, y, 0.745, [0.48,0.148,0.083])
+        k.beam(frame, s.at(0.023, 0.0, 0.398), s.at(-0.062, y, 0.398), 0.058*scale)
+        if crane {
+            k.rod(trim, s.at(0.196, y, 0.754), s.at(0.151, y, 0.982), 0.021*scale, 7)
+            s.shaft(mut k, rubber, 0.151, y, 0.945, 1.054, 0.048)
+            s.shaft(mut k, signal, 0.151, y, 1.054, 1.083, 0.024)
+        }
+    }
+
+    // Pitched display faces sit above the dark tops of the binnacles.
+    s.slab(mut k, frame, 0.942, 0.0, 0.321, [0.42,1.385,0.68])
+    s.slab(mut k, rubber, 0.857, 0.0, 0.651, [0.671,1.455,0.108])
+    for side in art.SIDES {
+        let y = 0.477*side
+        k.beam(frame, s.at(0.921, y, 0.679), s.at(1.015, y, 0.973), 0.149*scale, 0.376*scale)
+        k.beam(rubber, s.at(0.836, y, 0.724), s.at(0.908, y, 0.931), 0.037*scale, 0.302*scale)
+        for i in 0..3 {
+            let at = y + 0.09*(i.to_f64() - 1.0)
+            s.slab(mut k, if i == 0 { signal } else { trim }, 0.691, at, 0.713, [0.047,0.044,0.032])
+        }
+    }
+
+    if crane {
+        s.slab(mut k, frame, 0.91, 0.0, 0.844, [0.27,0.468,0.323])
+        s.slab(mut k, rubber, 0.761, 0.0, 0.886, [0.046,0.378,0.142])
+        for i in 0..5 { s.slab(mut k, signal, 0.727, -0.122 + 0.059*i.to_f64(), 0.885, [0.025,0.025,0.087]) }
+        return
+    }
+
+    // Five polished spokes with a sloping wheel and twin throttles.
+    let hub = s.at(0.574, 0.0, 0.823)
+    k.rod(frame, hub, s.at(0.875, 0.0, 0.586), 0.059*scale)
+    k.cylinder(trim, hub, [0.8, 0.0, -0.6], 0.083*scale, 0.116*scale, 10)
+    let rim: [[f64; 4]; 20] = [[0.0; 4]; 20]
+    for i in 0..20 {
+        let t = art.TAU*i.to_f64()/20.0
+        let c = art.Angles.cos(t)
+        rim[i] = art.sample(s.at(0.574 + 0.144*c, 0.24*art.Angles.sin(t), 0.823 + 0.192*c), 0.023*scale)
+    }
+    k.tube(rubber, rim, 6, true)
+    for i in 0..5 { k.rod(trim, hub, art.point(rim[4*i]), 0.017*scale, 6) }
+    for y in [-0.287f64, -0.353] {
+        k.rod(trim, s.at(0.706, y, 0.692), s.at(0.648, y, 0.894), 0.017*scale, 6)
+        k.cylinder(signal, s.at(0.648, y, 0.894), art.Y, 0.041*scale, 0.057*scale, 9)
+    }
+}

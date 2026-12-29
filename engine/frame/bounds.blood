@@ -1,0 +1,76 @@
+namespace frame
+
+@derive(Copy)
+pub struct Bounds { priv low: [f32; 3], priv high: [f32; 3] }
+
+pub fn Bounds.new(low: [f32; 3], high: [f32; 3]) -> Option<Bounds> {
+    for i in 0..3 {
+        if !low[i].is_finite() || !high[i].is_finite() || low[i] > high[i] { return .None }
+    }
+    .Some(Bounds { low, high })
+}
+
+pub fn Bounds.around(center: [f32; 3], radius: f32) -> Option<Bounds> {
+    let low = center
+    let high = center
+    for i in 0..3 {
+        low[i] -= radius
+        high[i] += radius
+    }
+    Bounds.new(low, high)
+}
+
+pub fn Bounds.overlaps(a: Bounds, b: Bounds) -> bool {
+    for i in 0..3 {
+        if a.low[i] > b.high[i] || b.low[i] > a.high[i] { return false }
+    }
+    true
+}
+
+/// Earliest intersection with the closed box, including grazing paths.
+pub fn Bounds.entry(b: Bounds, start: [f32; 3], end: [f32; 3]) -> Option<f32> {
+    let near: f32 = 0.0
+    let far: f32 = 1.0
+    for i in 0..3 {
+        let d = end[i] - start[i]
+        if !d.is_finite() { return .None }
+        if d == 0.0 {
+            if start[i] < b.low[i] || start[i] > b.high[i] { return .None }
+            continue
+        }
+        let lo = (b.low[i] - start[i]) / d
+        let hi = (b.high[i] - start[i]) / d
+        near = near.max(lo.min(hi))
+        far = far.min(lo.max(hi))
+        if near > far { return .None }
+    }
+    .Some(near)
+}
+
+@derive(Copy)
+pub struct Instance { pub id: u32, pub bounds: Bounds }
+pub struct CapacityExceeded {}
+
+pub fn visible(camera: Bounds, scene: [Instance], mut scratch: [u32]) -> u64 fails { CapacityExceeded } {
+    let used: u64 = 0
+    for item in scene {
+        if camera.overlaps(item.bounds) {
+            if used == scratch.len() { fail CapacityExceeded {} }
+            scratch[used] = item.id
+            used += 1
+        }
+    }
+    used
+}
+
+test "touching faces are visible and overflow is explicit" {
+    let b = Bounds { low: [0.0; 3], high: [1.0; 3] }
+    let items: [Instance; 2] = [Instance { id: 7, bounds: b }, Instance { id: 4, bounds: b }]
+    let one: [u32; 1] = [0]
+    let result = try visible(b, items, mut one)
+    assert result.is_err()
+    assert b.entry([2.0; 3], [-2.0; 3]) == .Some(0.25)
+    assert b.entry([-1.0, 1.0, 0.0], [1.0, 1.0, 0.0]) == .Some(0.5)
+    assert b.entry([0.0; 3], [0.0; 3]) == .Some(0.0)
+    assert b.entry([-1.0; 3], [1.0, -1.0, 0.0]).is_none()
+}

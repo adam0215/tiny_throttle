@@ -1,0 +1,124 @@
+namespace flight
+
+priv const WALL: Obstacle = Obstacle {
+    low: V { x: 0.0, y: -5.0, z: 0.0 }, high: V { x: 0.002, y: 5.0, z: 30.0 }
+}
+
+test "a crest between two clear endpoints counts as a water entry" {
+    let rows = [WaterCell { depth: 1.0, amplitude: 1.0 }; 4]
+    let course = Course { water: Water { rows, width: 2 } }
+    let p = Drone.Freestyle.profile()
+    let start = v(-8.6, 0.0, 0.087)
+    let travel = X.scale(1.7)
+    for endpoint in [start, start.add(travel)] {
+        assert water_hit(p, course, endpoint, V {}, Q {}, 1.0) is .None
+    }
+    let .Some(hit) = water_hit(p, course, start, travel, Q {}, 1.0) else { assert false; return }
+    assert hit.time >= 0.1 && hit.time < 0.5
+}
+
+test "a saved launch must clear the camera, prop guards and pack after settling" {
+    let .Some(shelf) = Fixture.new(Z.scale(0.14), v(1.0, 1.0, 0.06), Q {}, false) else { assert false; return }
+    let parts = [shelf]
+    let under = Course { parts }
+    let whoop = Drone.Whoop.profile()
+    let five = Drone.Freestyle.profile()
+    assert under.can_launch(whoop, Z.scale(0.045), 0.0)
+    assert !under.can_launch(five, Z.scale(0.045), 0.0)
+    assert under.can_launch(whoop, Z.scale(0.184), 0.0)
+    assert !under.can_launch(whoop, Z.scale(0.183), 0.0)
+
+    // Raising the craft clear of the floor cannot lift it through a ceiling.
+    let ceiling = [Obstacle { low: v(-1.0, -1.0, 0.0305), high: V.splat(1.0) }]
+    let narrow = Course { boxes: ceiling }
+    assert !narrow.can_launch(whoop, Z.scale(0.015), 0.0)
+
+    let boxes = [WALL]
+    let near = Course { boxes }
+    let p = v(-0.041, 0.0, 1.0)
+    assert near.can_launch(whoop, p, 0.0)
+    assert !near.can_launch(whoop, p, std.f32.PI * 0.25)
+    assert !near.can_launch(whoop, v(-0.04, 0.0, 1.0), 0.0)
+    assert near.can_launch(whoop, v(-0.041, 0.0, 0.015), 0.0)
+    assert !near.can_launch(whoop, v(-0.04, 0.0, 0.015), 0.0)
+    assert !near.can_launch(five, p, 0.0)
+    assert !near.can_launch(whoop, p, std.f32.NAN)
+    assert !near.can_launch(whoop, V.splat(std.f32.INFINITY), 0.0)
+    let sea = Course { sea: true }
+    assert !sea.can_launch(whoop, Z.scale(0.015), 0.0)
+    assert sea.can_launch(whoop, Z.scale(0.017), 0.0)
+}
+
+test "the camera touches first on an inverted Freestyle" {
+    let p = Drone.Freestyle.profile()
+    let upright = extents(p, Q {})
+    let inverted = extents(p, Q.axis(X, std.f32.PI))
+    assert upright.below.z == p.ground
+    assert (upright.above.z - 0.07225).abs() < 0.000001
+    assert (upright.above.z - inverted.below.z).abs() < 0.000001
+}
+
+test "a 40 metre per second dive loses only the normal component on a glancing pass" {
+    let start = v(-0.046, 0.0, 20.0)
+    let body = Body {
+        position: start.add(v(0.002, 0.0, -0.08)), velocity: v(1.0, 0.0, -40.0)
+        orientation: Q.axis(Y, -std.f32.HALF_PI)
+    }
+    let p = Drone.Freestyle.profile()
+    let boxes = [WALL]
+    let hit = resolve(p, mut body, start, Course { boxes }, .None)
+    assert hit.impact == 1.0 && body.velocity.z < -39.7 && body.position.x <= -p.ground
+}
+
+test "a high speed sweep stops on the near side of a two millimetre wall" {
+    let start = v(-0.3, 0.0, 20.0)
+    let body = Body { position: v(0.3, 0.0, 20.0), velocity: X.scale(300.0) }
+    let boxes = [WALL]
+    let hit = resolve(Drone.Freestyle.profile(), mut body, start, Course { boxes }, .None)
+    assert hit.impact == 300.0 && body.position.x < 0.0 && body.velocity.x == 0.0
+}
+
+priv fn roof_pass(course: Course, x: f32) -> f32 {
+    let delta = Z.scale(-0.08)
+    let start = v(x, 0.0, 9.051)
+    let body = Body { position: start.add(delta), velocity: delta.div(DT) }
+    resolve(Drone.Freestyle.profile(), mut body, start, course, .None).impact
+}
+
+test "a parallel pass clears the end cap while the altimeter can still touch the rim" {
+    for round in [false, true] {
+        let .Some(part) = Fixture.new(Z.scale(8.0), v(0.223, 0.223, 2.0), Q {}, round) else { assert false; return }
+        let parts = [part]
+        let boxes = [part.bounds]
+        for course in [Course { parts }, Course { boxes }] {
+            assert roof_pass(course, 0.25) == 0.0 && roof_pass(course, 0.249) > 39.0
+            assert course.height(v(0.1115, 0.0, 10.0)) == 1.0
+        }
+    }
+}
+
+priv fn pole_ray(course: Course, distance: f32) -> f32 {
+    let d = 0.7071067811865476 * distance
+    course.clearance(v(-64.0 - d, -64.0 + d, 2.0), v(64.0 - d, 64.0 + d, 2.0), 0.0)
+}
+
+test "a long ray resolves both sides of a ten centimetre pile" {
+    let .Some(post) = Fixture.new(Z.scale(2.0), v(0.1, 0.1, 2.0), Q {}, true) else { assert false; return }
+    let parts = [post]
+    let course = Course { parts }
+    // Clear the tangent by 2 mm. At 30 mm the half chord measures 40 mm.
+    assert pole_ray(course, 0.052) == 1.0
+    let half_chord = (0.5 - pole_ray(course, 0.03)) * 128.0 * 1.4142135623730951
+    assert (half_chord - 0.04).abs() < 0.00005
+}
+
+test "an acoustic ray skips the enclosing microphone fixture and reports the next finish" {
+    let .Some(shell) = Fixture.new(Z, V.splat(0.2), Q {}, false) else { assert false; return }
+    let .Some(pane) = Fixture.new(v(3.0, 0.0, 1.0), v(0.02, 2.0, 2.0), Q {}, false) else { assert false; return }
+    let parts = [shell, Fixture { material: .Glass, ..pane }]
+    let course = Course { parts }
+    let end = v(5.0, 0.0, 1.0)
+    assert course.clearance(Z, end, 0.0) == 0.0
+    let (t, finish) = course.acoustic_ray(Z, end)
+    assert finish == .Glass && (t * 5.0 - 2.99).abs() < 0.000001
+}

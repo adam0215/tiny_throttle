@@ -1,0 +1,102 @@
+namespace render
+
+/// Reflect the camera in the water plane, including an off-axis shutter
+/// sample. Overscan must match the fragment shader's distorted lookups.
+priv fn reflected_lens(lens: world.Lens, height: f32) -> ([[f32; 4]; 4], frame.Frustum) {
+    let matrix = lens.rows()
+    for i in 0..4 {
+        matrix[i][3] += matrix[i][2] * 2.0 * height
+        matrix[i][2] = -matrix[i][2]
+        if i < 2 { for j in 0..4 { matrix[i][j] *= APERTURE } }
+    }
+    let eye = lens.eye
+    eye.z = height * 2.0 - eye.z
+    (matrix, frame.Frustum.new(matrix, eye.array()))
+}
+
+priv fn reflected_diameter(matrix: [[f32; 4]; 4], f: frame.Frustum, view: View, height: f32, pixels: u64) -> f32 {
+    let center = view.body
+    let radius = 1.12 * view.drone.profile().reach()
+    if center.z + radius <= height + 0.015 { return 0.0 }
+    let y = matrix[1]
+    let size = pixels.to_f32() * flight.v(y[0], y[1], y[2]).length() * radius
+    let depth = project(matrix[3], plane(center, 1.0))
+    if depth >= size * 0.5 + radius { return 0.0 }
+    let .Some(box) = frame.Bounds.around(center.array(), radius) else { return 0.0 }
+    if !f.intersects(box) { return 0.0 }
+    size / (depth - radius).max(0.001)
+}
+
+priv fn reflected_craft(enc: metal.Id, stage: metal.Id, model: Craft, surface: u64, size: f32) needs { metal.Metal } {
+    if size < 2.0 { return }
+    metal.Metal.set_pipeline(enc, stage)
+    metal.Metal.vertex_buffer(enc, model.vertices, 0, 1)
+    let first = if size > 128.0 { 0u64 } else { model.silhouette.start }
+    let end = if size > 128.0 { model.clear.end } else { model.silhouette.end }
+    metal.Metal.indexed(enc, 3, end - first, 1, model.indices, first * 4, 1, 0, surface)
+}
+
+priv fn reflect_scene(enc: metal.Id, stages: Stages, map: Map, basin: Basin, v: View, model: Option<Craft>, n: u64)
+    needs { metal.Metal } {
+    let quay = n == 1
+    let height = if quay { 7.0f32 } else { map.place.level() }
+    let (matrix, f) = reflected_lens(v.lens, height)
+    let mirror = basin.mirrors[n]
+    let dry = if quay { stages.dry_quay } else { stages.dry }
+    let clipped = if quay { stages.quay } else { stages.mirror }
+    metal.Metal.viewport(enc, metal.Viewport {
+        y: (n * basin.height).to_f64(), width: basin.width.to_f64(), height: basin.height.to_f64()
+    })
+    metal.Metal.vertex_buffer(enc, map.geometry.vertices, 0, 1)
+    metal.Metal.vertex_buffer(enc, mirror.transforms, 0, 2)
+    let previous: Option<bool> = .None
+    mirror.indices.for_visible(f) { mesh, first, count, crossing =>
+        if previous != .Some(crossing) {
+            metal.Metal.set_pipeline(enc, if crossing { clipped } else { dry })
+            previous = .Some(crossing)
+        }
+        draw(enc, map.geometry.indices, mesh, first, count)
+    }
+    if !quay {
+        let _ = terrain_pass(enc, map, stages.bank, f, map.place.sea())
+    }
+    if model is .Some(m) {
+        reflected_craft(enc, stages.airframe, m, n, reflected_diameter(matrix, f, v, height, basin.height))
+    }
+}
+
+priv fn reflect(cmd: metal.Id, p: Pipelines, map: Map, basin: Basin, u: Uniforms, v: View, s: Options, craft: Craft)
+    needs { metal.Metal } {
+    if s.reflection == 0 || s.water < 2 || u.values[340] > 0.0 { return }
+    let water = u.values[287] > 0.0
+    let deck = map.place == .Varvet && v.lens.eye.z > 7.0
+    if !water && !deck { return }
+    let model: Option<Craft> = if s.reflects_craft(v) { .Some(craft) } else { .None }
+    let pass = metal.Pass {
+        color: .Some(basin.samples), depth: .Some(basin.depth), resolve: .Some(basin.surface)
+        clear: metal.Color { alpha: 0.0 }
+    }
+    let e = pass.begin(cmd)
+    metal.uniforms(e.id, u.values)
+    metal.Metal.fragment_texture(e.id, light_maps(map, s.preview_clock).sun.atlas, 1)
+    metal.Metal.set_depth(e.id, p.solid)
+    metal.Metal.winding(e.id, 1)
+    metal.Metal.culling(e.id, 1)
+    if water { reflect_scene(e.id, p.flight, map, basin, v, model, 0) }
+    if deck { reflect_scene(e.id, p.flight, map, basin, v, model, 1) }
+    e.end()
+}
+
+test "reflected aircraft must be above the surface and project at least two pixels" {
+    let eye = flight.v(0.0, 0.0, 0.5)
+    let lens = world.Lens.look(eye, flight.X, flight.Z, 1.0, 1.8)
+    let (matrix, f) = reflected_lens(lens, 0.0)
+    let v = View { lens, body: flight.v(2.0, 0.0, 0.21) }
+    assert reflected_diameter(matrix, f, v, 0.0, 512) >= 2.0
+    v.body.x = -2.0
+    assert reflected_diameter(matrix, f, v, 0.0, 512) == 0.0
+    v.body = flight.v(2.0, 0.0, -0.31)
+    assert reflected_diameter(matrix, f, v, 0.0, 512) == 0.0
+    v.body = flight.v(130.0, 0.0, 0.21)
+    assert reflected_diameter(matrix, f, v, 0.0, 128) < 2.0
+}

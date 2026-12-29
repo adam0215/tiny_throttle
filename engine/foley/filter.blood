@@ -1,0 +1,113 @@
+namespace foley
+
+// A fourth-order Butterworth low-pass maps to four band-pass biquads.
+// Run them forward and backward to avoid moving the impact relative to
+// the trigger. Reflect 3 * (2 * 4 + 1) samples beyond each end first.
+priv const PAD: u64 = 27
+priv const RATE: u64 = 24000
+
+@derive(Copy)
+priv struct Section {
+    priv b0: f64 = 1.0, priv b1: f64 = 0.0
+    priv a1: f64 = 0.0, priv a2: f64 = 0.0
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn band(low: u64, high: u64) -> [Section; 4] {
+    let a = (std.f64.PI * low.to_f64() / RATE.to_f64()).tan()
+    let b = (std.f64.PI * high.to_f64() / RATE.to_f64()).tan()
+    let span = b - a
+    let gain = (span * span) * (span * span)
+    let sections = [Section {}; 4]
+    let used: u64 = 0
+    // Each prototype pole and its conjugate produce two conjugate
+    // pairs. The bilinear transform gives their digital denominators.
+    for i in [5.0f64, 7.0] {
+        let (sin, cos) = (i * std.f64.PI / 8.0).sin_cos()
+        let x = cos * span * 0.5
+        let y = sin * span * 0.5
+        let square = x * x - y * y - a * b
+        let length = square.hypot(2.0 * x * y)
+        let dx = ((length + square) * 0.5).sqrt()
+        let dy = -((length - square) * 0.5).sqrt()
+        for side in [-1.0f64, 1.0] {
+            let r = x + side * dx
+            let s = y + side * dy
+            let den = (1.0 - r) * (1.0 - r) + s * s
+            gain /= den
+            let a1 = 2.0 * (r * r + s * s - 1.0) / den
+            let a2 = ((1.0 + r) * (1.0 + r) + s * s) / den
+            // Put the less resonant sections first to limit internal peaks.
+            let k = used
+            while k > 0 && sections[k - 1].a2 > a2 {
+                sections[k] = sections[k - 1]
+                k -= 1
+            }
+            sections[k] = Section { a1, a2 }
+            used += 1
+        }
+    }
+    // Four zeros at Nyquist and four at DC. b2 always equals b0.
+    sections[0].b0 = gain
+    for i in 0..4 {
+        sections[i].b1 = if i < 2 { 2.0 * sections[i].b0 } else { -2.0 * sections[i].b0 }
+    }
+    sections
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn sweep(mut data: [f64], sections: [Section; 4], reverse: bool) {
+    let last = data.len() - 1
+    let initial = if reverse { data[last] } else { data[0] }
+    for section in sections {
+        let dc = (2.0 * section.b0 + section.b1) / (1.0 + section.a1 + section.a2)
+        let z1 = (dc - section.b0) * initial
+        let z2 = (section.b0 - section.a2 * dc) * initial
+        initial *= dc
+        for j in 0..data.len() {
+            let i = if reverse { last - j } else { j }
+            let x = data[i]
+            let y = section.b0 * x + z1
+            z1 = section.b1 * x - section.a1 * y + z2
+            z2 = section.b0 * x - section.a2 * y
+            data[i] = y
+        }
+    }
+}
+
+priv fn equalize(input: [f32], low: u64, high: u64) -> Vec<f64> {
+    let n = input.len()
+    let data = Vec.filled<f64>(n + 2 * PAD, 0.0)
+    for i in 0..n { data[PAD + i] = input[i].to_f64() }
+    for i in 0..PAD {
+        data[PAD - 1 - i] = (2.0 * input[0] - input[i + 1]).to_f64()
+        data[PAD + n + i] = (2.0 * input[n - 1] - input[n - 2 - i]).to_f64()
+    }
+    let sections = band(low, high)
+    sweep(mut data, sections, false)
+    sweep(mut data, sections, true)
+    move data
+}
+
+test "all four band-pass sections are stable and retain the reference gain" {
+    let bank = band(80, 8900)
+    assert (bank[0].b0 - 0.3239868433083347).abs() < 1.0e-12
+    assert (bank[3].a1 + 1.98376333).abs() < 1.0e-8
+    for section in bank { assert section.a2 > 0.0 && section.a2 < 1.0 }
+    let narrow = band(75, 2300)
+    assert (narrow[0].b0 - 0.003723931605965668).abs() < 1.0e-12
+}
+
+test "zero-phase filtering rejects DC and keeps a centred impulse in place" {
+    let input = [0.5f32; 2049]
+    let quiet = equalize(input, 130, 5200)
+    for x in quiet { assert x.abs() < 1.0e-10 }
+    input[1024] = 1.0
+    let wave = equalize(input, 130, 5200)
+    let mid = 1024 + PAD
+    assert wave[mid] > 0.15
+    for i in 1..160 {
+        assert wave[mid].abs() > wave[mid + i].abs()
+        assert (wave[mid + i] - wave[mid - i]).abs() < 1.0e-9
+    }
+}

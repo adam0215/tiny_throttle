@@ -1,0 +1,203 @@
+namespace world
+
+pub const NEAR: f32 = 0.007
+
+@derive(Copy)
+priv enum Projection {
+    Perspective(f32)
+    Recorded([[f32; 4]; 4])
+}
+
+@derive(Copy)
+pub struct Lens {
+    pub eye: flight.V
+    pub forward: flight.V
+    pub right: flight.V
+    pub up: flight.V
+    pub tan_y: f32
+    pub aspect: f32
+    priv projection: Projection
+}
+
+pub fn Lens.look(eye: flight.V, direction: flight.V, vertical: flight.V, fov: f32, aspect: f32) -> Lens {
+    let forward = direction.unit()
+    let cross = forward.cross(vertical)
+    let right = if cross.norm2() < 0.0000001 { forward.cross(flight.Y).unit() } else { cross.unit() }
+    let (sin, cos) = workers.survey_pair(fov * 0.5)
+    Lens { eye, forward, right, up: right.cross(forward), tan_y: sin / cos, aspect, projection: .Perspective(cos / sin) }
+}
+
+/// Build a camera from its mounting angle and horizontal FOV in radians.
+/// The listener follows the screen axes. Normalize the projected right
+/// vector after scaling, preserving stereo direction during a bank.
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+pub fn Lens.mounted(eye: flight.V, aim: flight.Q, horizontal: f32, aspect: f32) -> Lens {
+    let (sin_h, cos_h) = (horizontal * 0.5).sin_cos()
+    let half = ((sin_h / cos_h) / aspect).atan()
+    let (sin_v, cos_v) = half.sin_cos()
+    let direction = aim.rotate(flight.X)
+    let side = direction.cross(aim.rotate(flight.Z)).unit()
+    let right = side.scale((cos_v / sin_v) / aspect).unit()
+    let forward = direction.unit()
+    Lens {
+        eye, forward, right, up: right.cross(forward), tan_y: sin_v / cos_v, aspect
+        projection: .Perspective(cos_v / sin_v)
+    }
+}
+
+pub fn Shot.lens(s: Shot, aspect: f32) -> Lens {
+    Lens.look(s.eye, s.target.sub(s.eye), flight.Z, s.fov, aspect)
+}
+
+priv fn plane(n: flight.V, eye: flight.V) -> [f32; 4] { [n.x, n.y, n.z, -n.dot(eye)] }
+
+// Match projection × view. Scale the translation after taking the dot
+// product, and use the current axes so the water profile can still roll.
+priv fn projected_plane(axis: flight.V, eye: flight.V, scale: f32) -> [f32; 4] {
+    let row = std.simd.f32x4.from_array(plane(axis, eye))
+    std.simd.f32x4.to_array(row * std.simd.f32x4.splat(scale))
+}
+
+/// Metal clip space uses [0,1] depth. Reversed infinite projection leaves a 7 mm camera clearance.
+pub fn Lens.rows(v: Lens) -> [[f32; 4]; 4] {
+    let (x, y) = match v.projection {
+        .Recorded(matrix) => return matrix,
+        .Perspective(sy) => (projected_plane(v.right, v.eye, sy / v.aspect), projected_plane(v.up, v.eye, sy)),
+    }
+    [x, y, [0.0, 0.0, 0.0, NEAR], plane(v.forward, v.eye)]
+}
+
+priv fn direction(row: [f32; 4]) -> flight.V { flight.v(row[0], row[1], row[2]) }
+
+/// Preserve projection coefficients from recorded tracks, including off-axis
+/// rays used by the shutter and stability probes. Validate the camera basis
+/// before it is used for clipping, inverses, and screen-space ray marching.
+pub fn Lens.from_rows(eye: flight.V, matrix: [[f32; 4]; 4]) -> Option<Lens> {
+    if !eye.finite() { return .None }
+    for row in matrix {
+        for value in row { if !value.is_finite() { return .None } }
+    }
+    let z = matrix[2]
+    let w = direction(matrix[3])
+    if z[0] != 0.0 || z[1] != 0.0 || z[2] != 0.0 || z[3] <= 0.0 || (w.norm2() - 1.0).abs() > 0.0001 {
+        return .None
+    }
+    let forward = w.unit()
+    let x = direction(matrix[0])
+    let y = direction(matrix[1])
+    let side = x.sub(forward.scale(forward.dot(x)))
+    let top = y.sub(forward.scale(forward.dot(y)))
+    let right = side.unit()
+    let up = top.unit()
+    let tan_y = 1.0 / top.length()
+    let aspect = top.length() / side.length()
+    if !(right.cross(forward).dot(up) > 0.99999 && tan_y > 0.0 && aspect > 0.0
+         && tan_y.is_finite() && aspect.is_finite()) { return .None }
+    .Some(Lens { eye, forward, right, up, tan_y, aspect, projection: .Recorded(matrix) })
+}
+
+/// Invert the horizontal, vertical and depth planes together. A recorded
+/// viewport can shear or shift either plane without changing the listener.
+pub fn Lens.rays(v: Lens) -> (flight.V, flight.V, flight.V) {
+    let .Recorded(m) = v.projection else {
+        return (v.right.scale(v.tan_y * v.aspect), v.up.scale(v.tan_y), v.forward)
+    }
+    let a = direction(m[0])
+    let b = direction(m[1])
+    let w = direction(m[3])
+    let side = b.cross(w)
+    let scale = 1.0 / a.dot(side)
+    (side.scale(scale), w.cross(a).scale(scale), a.cross(b).scale(scale))
+}
+
+pub fn Lens.frustum(v: Lens) -> frame.Frustum { frame.Frustum.new(v.rows(), v.eye.array()) }
+
+pub fn Lens.ray(v: Lens, x: f32, y: f32) -> flight.V {
+    let (right, up, center) = v.rays()
+    center.add(right.scale(x)).add(up.scale(y)).unit()
+}
+
+pub fn Lens.project(v: Lens, p: flight.V) -> Option<flight.V> {
+    if v.projection is .Recorded(m) {
+        let w = direction(m[3]).dot(p) + m[3][3]
+        if w < m[2][3] { return .None }
+        let x = direction(m[0]).dot(p) + m[0][3]
+        let y = direction(m[1]).dot(p) + m[1][3]
+        return .Some(flight.v(x, y, m[2][3]).div(w))
+    }
+    let d = p.sub(v.eye)
+    let z = d.dot(v.forward)
+    if z < NEAR { return .None }
+    .Some(flight.v(d.dot(v.right) / (z * v.tan_y * v.aspect), d.dot(v.up) / (z * v.tan_y), NEAR / z))
+}
+
+pub fn Day.sun(day: Day) -> flight.V {
+    let (y, x) = (day.azimuth * flight.RAD).sin_cos()
+    let (z, r) = (day.elevation.clamp(2.0, 89.9) * flight.RAD).sin_cos()
+    flight.v(r * x, r * y, z)
+}
+
+test "all gallery views project their target through the center pixel" {
+    for p in PLACES {
+        for s in p.gallery() {
+            let v = s.lens(16.0 / 9.0)
+            let .Some(q) = v.project(s.target) else { assert false; return }
+            assert q.x.abs() < 0.00001 && q.y.abs() < 0.00001
+            assert v.ray(q.x, q.y).dot(v.forward) > 0.99999
+        }
+    }
+}
+
+test "the stream gallery matches the original camera matrix at 16 by 9" {
+    // Row-major f32 bits derived from glam 0.34.4, DirectX reverse
+    // infinite projection multiplied by the right-handed look-at view.
+    let expected: [[u32; 4]; 4] = [
+        [0x3f74d0cc, 0xbe666a2a, 0x00000000, 0xc2b92fd3],
+        [0x3ce9f3e8, 0x3df89326, 0x3fdefc78, 0xc1c27c12],
+        [0x00000000, 0x00000000, 0x00000000, 0x3be56042],
+        [0x3e69f015, 0x3f788f16, 0xbd92360d, 0x410a19da],
+    ]
+    for s in Place.Appelbacken.gallery() {
+        if s.name != "stream" { continue }
+        let rows = s.lens(16.0 / 9.0).rows()
+        for i in 0..4 {
+            for j in 0..4 { assert rows[i][j].to_bits() == expected[i][j] }
+        }
+        return
+    }
+    assert false
+}
+
+test "off-axis projections move the horizon by the same fraction as the ground" {
+    let lens = Lens.look(flight.v(-5.0, 1.0, 3.0), flight.X, flight.Z, 1.3, 16.0 / 9.0)
+    let m = lens.rows()
+    for i in 0..4 {
+        m[0][i] += 0.003 * m[3][i]
+        m[1][i] -= 0.001 * m[3][i]
+    }
+    let .Some(shifted) = Lens.from_rows(lens.eye, m) else { assert false; return }
+    assert shifted.rows() == m
+    let (_, _, axis) = shifted.rays()
+    let p = shifted.eye.add(axis.scale(200.0))
+    let .Some(uv) = shifted.project(p) else { assert false; return }
+    assert uv.x.abs() < 0.00001 && uv.y.abs() < 0.00001
+    assert shifted.ray(0.003, -0.001).sub(lens.forward).length() < 0.000001
+    m[1] = m[0]
+    assert Lens.from_rows(lens.eye, m).is_none()
+}
+
+test "a sheared recording maps each sky ray back to its own pixel" {
+    let m: [[f32; 4]; 4] = [
+        [1.0, 0.001, 0.0, 0.0],
+        [0.0, 1.0, 0.0, 0.0],
+        [0.0, 0.0, 0.0, NEAR],
+        [0.0, 0.0, -1.0, 0.0],
+    ]
+    let .Some(lens) = Lens.from_rows(flight.V {}, m) else { assert false; return }
+    for x in [-1.0f32, 0.0, 1.0] {
+        for y in [-1.0f32, 0.0, 1.0] {
+            let .Some(pixel) = lens.project(lens.ray(x, y).scale(30.0)) else { assert false; return }
+            assert (pixel.x - x).abs() < 0.000001 && (pixel.y - y).abs() < 0.000001
+        }
+    }
+}

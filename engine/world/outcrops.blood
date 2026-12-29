@@ -1,0 +1,167 @@
+namespace world
+
+// varvet/skerries
+priv const WORKS_STRIKE: [f32; 2] = [0.96, -0.28]
+priv const WORKS_DIP: [f32; 2] = [0.8, -0.6]
+priv const WORKS_CROSS: [f32; 2] = [0.28, 0.96]
+
+priv const WORKS_NORTH: [Slab; 13] = [
+    Slab { x: -203.0, y: 187.0, length: 38.0, width: 21.0, height: 6.0, axis: WORKS_DIP },
+    Slab { x: -167.0, y: 208.0, length: 59.0, width: 26.0, height: 11.0, axis: WORKS_STRIKE },
+    Slab { x: -123.0, y: 180.0, length: 45.0, width: 14.0, height: 9.0, axis: WORKS_STRIKE },
+    Slab { x: -117.0, y: 198.0, length: 24.0, width: 26.0, height: 14.0, axis: WORKS_DIP },
+    Slab { x: -58.0, y: 211.0, length: 49.0, width: 19.0, height: 12.0, axis: WORKS_STRIKE },
+    Slab { x: -17.0, y: 195.0, length: 47.0, width: 26.0, height: 24.0, axis: WORKS_STRIKE },
+    Slab { x: -5.0, y: 174.0, length: 32.0, width: 12.0, height: 10.0, axis: WORKS_STRIKE },
+    Slab { x: 21.0, y: 205.0, length: 19.0, width: 14.0, height: 16.0, axis: WORKS_DIP },
+    Slab { x: 63.0, y: 193.0, length: 47.0, width: 26.0, height: 10.0, axis: WORKS_STRIKE },
+    Slab { x: 91.0, y: 176.0, length: 23.0, width: 10.0, height: 4.0, axis: WORKS_STRIKE },
+    Slab { x: 164.0, y: 199.0, length: 43.0, width: 27.0, height: 15.0, axis: WORKS_DIP },
+    Slab { x: 191.0, y: 174.0, length: 37.0, width: 11.0, height: 6.0, axis: WORKS_STRIKE },
+    Slab { x: 221.0, y: 221.0, length: 47.0, width: 22.0, height: 9.0, axis: WORKS_DIP },
+]
+
+priv const WORKS_SOUTH: [Slab; 13] = [
+    Slab { x: -202.0, y: -242.0, length: 48.0, width: 23.0, height: 8.0, axis: WORKS_STRIKE },
+    Slab { x: -179.0, y: -251.0, length: 29.0, width: 25.0, height: 14.0, axis: WORKS_DIP },
+    Slab { x: -158.0, y: -230.0, length: 39.0, width: 12.0, height: 6.0, axis: WORKS_STRIKE },
+    Slab { x: -103.0, y: -252.0, length: 26.0, width: 14.0, height: 8.0, axis: WORKS_DIP },
+    Slab { x: -75.0, y: -188.0, length: 36.0, width: 10.0, height: 3.0, axis: WORKS_STRIKE },
+    Slab { x: -63.0, y: -201.0, length: 20.0, width: 13.0, height: 7.0, axis: WORKS_DIP },
+    Slab { x: -18.0, y: -211.0, length: 25.0, width: 11.0, height: 5.0, axis: WORKS_CROSS },
+    Slab { x: -5.0, y: -195.0, length: 19.0, width: 8.0, height: 2.0, axis: WORKS_STRIKE },
+    Slab { x: -18.0, y: -302.0, length: 56.0, width: 29.0, height: 11.0, axis: WORKS_DIP },
+    Slab { x: 14.0, y: -316.0, length: 41.0, width: 14.0, height: 5.0, axis: WORKS_STRIKE },
+    Slab { x: 107.0, y: -237.0, length: 32.0, width: 14.0, height: 4.0, axis: WORKS_STRIKE },
+    Slab { x: 144.0, y: -253.0, length: 38.0, width: 16.0, height: 13.0, axis: WORKS_STRIKE },
+    Slab { x: 167.0, y: -277.0, length: 21.0, width: 12.0, height: 6.0, axis: WORKS_DIP },
+]
+
+priv const WORKS_WEST: [Slab; 3] = [
+    Slab { x: -239.0, y: -136.0, length: 32.0, width: 15.0, height: 6.0, axis: WORKS_STRIKE },
+    Slab { x: -227.0, y: -127.0, length: 20.0, width: 11.0, height: 4.0, axis: WORKS_DIP },
+    Slab { x: -249.0, y: -103.0, length: 18.0, width: 9.0, height: 2.0, axis: WORKS_STRIKE },
+]
+
+priv const WORKS_EAST: [Slab; 5] = [
+    Slab { x: 241.0, y: -98.0, length: 41.0, width: 14.0, height: 7.0, axis: WORKS_STRIKE },
+    Slab { x: 268.0, y: -117.0, length: 26.0, width: 13.0, height: 10.0, axis: WORKS_DIP },
+    Slab { x: 236.0, y: -81.0, length: 18.0, width: 7.0, height: 3.0, axis: WORKS_STRIKE },
+    Slab { x: 270.0, y: 23.0, length: 27.0, width: 14.0, height: 6.0, axis: WORKS_STRIKE },
+    Slab { x: 261.0, y: 42.0, length: 15.0, width: 8.0, height: 3.0, axis: WORKS_DIP },
+]
+
+// skaret/foreshore/headlands
+priv const CAPE_STRIKE: [f32; 2] = [0.8660254, -0.5]
+priv const CAPE_SHELF: [f32; 2] = [0.980581, -0.196116]
+priv const CAPE_DIKE: [f32; 2] = [0.948683, 0.316228]
+priv const CAPE_NORTH: [f32; 2] = [0.196116, 0.980581]
+priv const CAPE_GULLY: [f32; 2] = [-0.351123, 0.936329]
+priv const CAPE_DIP: [f32; 2] = [0.5, 0.8660254]
+
+priv const CAPE_VILLAGE: [Slab; 13] = [
+    Slab { x: -63.0, y: 51.0, length: 13.7, width: 5.3, height: 10.37, axis: CAPE_STRIKE },
+    Slab { x: -52.0, y: 54.0, length: 8.7, width: 4.6, height: 11.84, axis: CAPE_DIKE },
+    Slab { x: -34.0, y: 60.0, length: 17.7, width: 5.7, height: 14.2, axis: CAPE_STRIKE },
+    Slab { x: -27.0, y: 51.0, length: 9.9, width: 3.8, height: 11.37, axis: CAPE_SHELF },
+    Slab { x: -4.0, y: 55.8, length: 16.7, width: 6.3, height: 12.28, axis: CAPE_DIKE },
+    Slab { x: 8.0, y: 50.0, length: 6.3, width: 3.8, height: 9.23, axis: CAPE_STRIKE },
+    Slab { x: 29.0, y: 55.4, length: 12.9, width: 5.8, height: 13.12, axis: CAPE_SHELF },
+    Slab { x: 42.4, y: 52.0, length: 8.7, width: 5.2, height: 10.45, axis: CAPE_DIKE },
+    Slab { x: 62.0, y: 53.0, length: 13.7, width: 4.2, height: 11.49, axis: CAPE_DIP },
+    Slab { x: 5.0, y: 82.0, length: 15.0, width: 6.9, height: 20.86, axis: CAPE_STRIKE },
+    Slab { x: 22.0, y: 88.0, length: 11.4, width: 5.3, height: 23.2, axis: CAPE_STRIKE },
+    Slab { x: 55.0, y: 81.0, length: 11.9, width: 5.4, height: 20.53, axis: CAPE_DIKE },
+    Slab { x: 60.0, y: 78.0, length: 8.1, width: 4.7, height: 17.9, axis: CAPE_SHELF },
+]
+
+priv const CAPE_WEST: [Slab; 17] = [
+    // The daymark is on the highest rib. A split runs behind the slip.
+    Slab { x: -119.3, y: 6.7, length: 22.7, width: 15.6, height: 24.62, axis: CAPE_NORTH },
+    Slab { x: -107.1, y: 21.3, length: 19.8, width: 11.6, height: 17.73, axis: CAPE_GULLY },
+    Slab { x: -107.5, y: -1.1, length: 15.8, width: 8.5, height: 16.03, axis: CAPE_STRIKE },
+    Slab { x: -98.83, y: 7.7, length: 10.1, width: 6.7, height: 11.11, axis: CAPE_DIP },
+    Slab { x: -100.4, y: 17.3, length: 11.4, width: 7.6, height: 9.79, axis: CAPE_GULLY },
+    Slab { x: -94.49, y: 17.2, length: 9.6, width: 5.2, height: 6.21, axis: CAPE_DIP },
+    Slab { x: -96.71, y: 0.39, length: 9.1, width: 4.7, height: 6.13, axis: CAPE_NORTH },
+    Slab { x: -97.73, y: -8.7, length: 11.2, width: 6.5, height: 3.63, axis: CAPE_STRIKE },
+    Slab { x: -110.5, y: -11.7, length: 15.8, width: 7.3, height: 7.44, axis: CAPE_SHELF },
+    Slab { x: -104.3, y: -24.4, length: 11.6, width: 6.3, height: 3.16, axis: CAPE_STRIKE },
+    Slab { x: -98.18, y: -16.6, length: 9.2, width: 5.7, height: 1.94, axis: CAPE_STRIKE },
+    Slab { x: -125.4, y: 36.2, length: 22.6, width: 12.3, height: 16.81, axis: CAPE_GULLY },
+    Slab { x: -122.5, y: -23.6, length: 21.9, width: 10.4, height: 9.69, axis: CAPE_NORTH },
+    Slab { x: -137.3, y: -48.9, length: 27.1, width: 11.7, height: 14.72, axis: CAPE_GULLY },
+    Slab { x: -126.6, y: -53.8, length: 23.8, width: 9.1, height: 9.95, axis: CAPE_NORTH },
+    Slab { x: -134.8, y: -73.8, length: 15.3, width: 8.9, height: 5.26, axis: CAPE_STRIKE },
+    Slab { x: -121.8, y: -75.3, length: 13.1, width: 5.4, height: 2.43, axis: CAPE_STRIKE },
+]
+
+priv const CAPE_EAST: [Slab; 20] = [
+    // Three courses of granite descend towards the bathing jetty.
+    Slab { x: 111.9, y: 1.8, length: 23.4, width: 12.1, height: 22.71, axis: CAPE_NORTH },
+    Slab { x: 109.8, y: -9.1, length: 16.5, width: 10.8, height: 19.75, axis: CAPE_GULLY },
+    Slab { x: 112.6, y: -24.4, length: 13.2, width: 8.1, height: 11.08, axis: CAPE_NORTH },
+    Slab { x: 116.8, y: -11.6, length: 10.8, width: 7.9, height: 18.59, axis: CAPE_STRIKE },
+    Slab { x: 115.3, y: 24.1, length: 14.7, width: 9.2, height: 13.28, axis: CAPE_DIP },
+    Slab { x: 103.2, y: 8.4, length: 15.7, width: 8.3, height: 13.47, axis: CAPE_DIP },
+    Slab { x: 102.5, y: -7.5, length: 10.3, width: 6.9, height: 10.08, axis: CAPE_NORTH },
+    Slab { x: 102.6, y: -16.6, length: 10.1, width: 5.7, height: 6.11, axis: CAPE_GULLY },
+    Slab { x: 108.4, y: -26.4, length: 12.4, width: 7.8, height: 5.23, axis: CAPE_STRIKE },
+    Slab { x: 103.7, y: -1.9, length: 9.4, width: 8.2, height: 4.53, axis: CAPE_GULLY },
+    Slab { x: 109.6, y: -30.4, length: 14.8, width: 6.7, height: 3.94, axis: CAPE_STRIKE },
+    Slab { x: 145.5, y: 3.1, length: 27.9, width: 13.3, height: 31.63, axis: CAPE_NORTH },
+    // A lower ledge at the base of the cliff receives the run-up of
+    // incoming waves before the channel narrows beneath the bridge.
+    Slab { x: 132.31, y: -20.47, length: 11.0, width: 4.83, height: 7.94, axis: CAPE_NORTH },
+    Slab { x: 144.7, y: -19.6, length: 17.4, width: 11.1, height: 26.55, axis: CAPE_DIP },
+    Slab { x: 153.1, y: -8.2, length: 27.3, width: 9.4, height: 25.87, axis: CAPE_GULLY },
+    Slab { x: 150.7, y: -32.6, length: 18.4, width: 11.5, height: 17.28, axis: CAPE_GULLY },
+    Slab { x: 145.2, y: -46.5, length: 13.6, width: 6.6, height: 8.93, axis: CAPE_STRIKE },
+    Slab { x: 154.7, y: -47.6, length: 13.1, width: 4.9, height: 4.19, axis: CAPE_STRIKE },
+    Slab { x: 150.3, y: 30.7, length: 17.8, width: 8.2, height: 18.44, axis: CAPE_STRIKE },
+    Slab { x: 134.7, y: 27.5, length: 17.4, width: 8.6, height: 13.09, axis: CAPE_NORTH },
+]
+
+priv const CAPE_SOUTH: [Slab; 26] = [
+    // From the drying sheds the long low shoals overlap, with a second
+    // serrated skyline behind them. Leave a channel by the keeper's island.
+    Slab { x: -82.6, y: -94.8, length: 15.2, width: 6.7, height: 5.93, axis: CAPE_STRIKE },
+    Slab { x: -74.1, y: -94.7, length: 10.1, width: 4.2, height: 3.21, axis: CAPE_STRIKE },
+    Slab { x: -92.4, y: -92.1, length: 14.7, width: 5.1, height: 2.39, axis: CAPE_SHELF },
+    Slab { x: -67.4, y: -102.3, length: 9.8, width: 4.3, height: 1.27, axis: CAPE_SHELF },
+    Slab { x: -54.3, y: -130.2, length: 16.1, width: 4.2, height: 1.43, axis: CAPE_STRIKE },
+    Slab { x: -45.2, y: -147.6, length: 23.4, width: 7.1, height: 5.12, axis: CAPE_SHELF },
+    Slab { x: -39.8, y: -160.9, length: 26.3, width: 11.4, height: 8.73, axis: CAPE_GULLY },
+    Slab { x: -26.1, y: -160.4, length: 17.4, width: 8.4, height: 6.49, axis: CAPE_GULLY },
+    Slab { x: -24.4, y: -146.7, length: 16.7, width: 5.7, height: 2.74, axis: CAPE_STRIKE },
+    Slab { x: -14.9, y: -152.4, length: 10.4, width: 4.5, height: 1.32, axis: CAPE_SHELF },
+    Slab { x: 14.4, y: -143.5, length: 39.9, width: 10.1, height: 6.95, axis: CAPE_SHELF },
+    Slab { x: 20.8, y: -155.3, length: 34.8, width: 13.2, height: 11.54, axis: CAPE_SHELF },
+    Slab { x: 48.5, y: -164.6, length: 25.7, width: 7.7, height: 8.27, axis: CAPE_STRIKE },
+    Slab { x: 44.6, y: -147.8, length: 21.7, width: 9.4, height: 4.63, axis: CAPE_DIKE },
+    Slab { x: 2.6, y: -129.3, length: 13.7, width: 5.4, height: 1.92, axis: CAPE_STRIKE },
+    Slab { x: 59.4, y: -152.8, length: 16.3, width: 4.9, height: 2.71, axis: CAPE_STRIKE },
+    Slab { x: 82.4, y: -141.5, length: 10.2, width: 6.3, height: 1.88, axis: CAPE_STRIKE },
+    Slab { x: 116.6, y: -106.5, length: 25.1, width: 14.8, height: 12.97, axis: CAPE_SHELF },
+    Slab { x: 103.1, y: -112.2, length: 17.4, width: 9.4, height: 9.72, axis: CAPE_STRIKE },
+    Slab { x: 124.7, y: -101.4, length: 18.4, width: 11.3, height: 10.47, axis: CAPE_STRIKE },
+    Slab { x: 124.4, y: -119.1, length: 20.3, width: 7.8, height: 7.11, axis: CAPE_STRIKE },
+    Slab { x: 148.2, y: -107.4, length: 19.4, width: 10.5, height: 7.25, axis: CAPE_STRIKE },
+    Slab { x: 142.2, y: -96.5, length: 13.1, width: 6.7, height: 3.39, axis: CAPE_SHELF },
+    Slab { x: 123.86, y: -95.31, length: 15.71, width: 6.78, height: 5.26, axis: CAPE_STRIKE },
+    Slab { x: 96.6, y: -93.8, length: 13.7, width: 4.8, height: 3.13, axis: CAPE_STRIKE },
+    Slab { x: 102.1, y: -126.4, length: 19.1, width: 5.1, height: 3.13, axis: CAPE_SHELF },
+]
+
+priv const CAPE_OUTER: [Slab; 9] = [
+    Slab { x: -163.0, y: -147.0, length: 61.0, width: 29.0, height: 17.0, axis: CAPE_STRIKE },
+    Slab { x: -141.0, y: -151.0, length: 32.0, width: 12.0, height: 10.0, axis: CAPE_DIKE },
+    Slab { x: -196.0, y: 32.0, length: 71.0, width: 27.0, height: 22.0, axis: CAPE_GULLY },
+    Slab { x: -170.0, y: 122.0, length: 49.0, width: 28.0, height: 29.0, axis: CAPE_DIP },
+    Slab { x: -157.0, y: 103.0, length: 43.0, width: 14.0, height: 21.0, axis: CAPE_STRIKE },
+    Slab { x: 174.0, y: 125.0, length: 48.0, width: 29.0, height: 24.0, axis: CAPE_STRIKE },
+    Slab { x: 206.0, y: -73.0, length: 39.0, width: 17.0, height: 13.0, axis: CAPE_NORTH },
+    Slab { x: 157.0, y: -205.0, length: 74.0, width: 27.0, height: 22.0, axis: CAPE_SHELF },
+    Slab { x: -49.0, y: 209.0, length: 117.0, width: 24.0, height: 16.0, axis: CAPE_SHELF },
+]
+

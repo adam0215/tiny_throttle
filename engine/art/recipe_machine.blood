@@ -1,0 +1,291 @@
+namespace art.recipe_machine
+
+// Castings and mouldings for the Äppelbacken orchard tractor. Each part
+// has its own local origin and material slots for the painted assembly.
+
+@derive(Copy)
+priv struct Tyre { radius: f64, half_width: f64 }
+
+priv fn Tyre.point(t: Tyre, across: f64, angle: f64, r: f64) -> [f64; 3] {
+    let y = t.radius*r*angle.cos()
+    let z = t.radius*r*angle.sin()
+    let h = z/t.radius + 1.01
+    let pressure = (-37.0*(h*h)).exp()
+    [across*t.half_width*(1.0 + pressure*0.046), y, z.max(-t.radius - 0.0049)]
+}
+
+priv fn sidewall(mut m: art.Form, t: Tyre, profile: [[f64; 2]], slot: u64) {
+    let sections = Vec.with_capacity<Vec<[f64; 3]>>(profile.len())
+    for row in profile {
+        sections.push([t.point(row[0], art.TAU*j.to_f64()/36.0, row[1]) for j in 0..36])
+    }
+    m.loft(sections, slot, false)
+}
+
+// The ribs curve around the shoulder. Stagger the two runs so mud can
+// escape between them. The cab sill scuffs just the ends of some lugs.
+priv fn tread(mut m: art.Form, t: Tyre, count: u64) {
+    let stations: [[f64; 3]; 4] = [
+        [-0.062, 1.006, 0.043], [0.320, 1.013, 0.051],
+        [ 0.811, 0.994, 0.059], [0.958, 0.956, 0.052],
+    ]
+    let rib: [[f64; 2]; 6] = [
+        [-1.0, -0.084], [-0.91, -0.014], [-0.69, 0.0],
+        [0.724, 0.0], [0.984, -0.019], [1.16, -0.092],
+    ]
+    for lane in art.SIDES {
+        let stagger = if lane > 0.0 { 0.384f64 } else { 0.0 }
+        for j in 0..count {
+            let angle = art.TAU*((j.to_f64() + stagger)/count.to_f64() - 0.25)
+            let sections = Vec.with_capacity<Vec<[f64; 3]>>(stations.len())
+            for s in stations {
+                let u = s[0]
+                let phi = angle + 0.158*u + 0.048*u*(1.0 - u)
+                let section: Vec<[f64; 3]> = [t.point(lane*u, phi + s[2]*p[0], s[1] + p[1]) for p in rib]
+                if lane < 0.0 { section.reverse() }
+                sections.push(move section)
+            }
+            let scuff: u64 = if j%5 == 1 || j%5 == 2 { 1 } else { 0 }
+            m.loft(sections, 0, true, [0, 0, 0, 0, scuff])
+        }
+    }
+}
+
+priv fn tyre(name: str, radius: f64, half_width: f64, count: u64) -> art.Form {
+    let m = art.Form { name: name.clone() }
+    let t = Tyre { radius, half_width }
+    sidewall(mut m, t, [
+        [-0.740, 0.543], [-0.937, 0.619], [-1.006, 0.711], [-0.981, 0.836],
+        [-0.861, 0.914], [-0.428, 0.948], [0.0, 0.953], [0.428, 0.948],
+        [0.861, 0.914], [0.981, 0.836], [1.006, 0.738], [0.991, 0.659],
+        [0.922, 0.591], [0.806, 0.549],
+    ], 0)
+    // The raised beads follow the load deformation into the contact patch.
+    sidewall(mut m, t, [[0.962, 0.614], [0.973, 0.621], [0.984, 0.632], [0.972, 0.636]], 1)
+    sidewall(mut m, t, [[0.986, 0.813], [1.012, 0.824], [0.976, 0.838]], 1)
+    tread(mut m, t, count)
+    move m
+}
+
+priv fn ballast() -> art.Form {
+    let m = art.Form { name: "ballast" }
+    let outline: [[f64; 2]; 12] = [
+        [-0.145, -0.172], [0.129, -0.172], [0.165, -0.134], [0.173, 0.039],
+        [0.162, 0.099], [0.120, 0.166], [0.103, 0.174], [0.035, 0.174],
+        [-0.082, 0.167], [-0.138, 0.110], [-0.169, 0.041], [-0.173, -0.133],
+    ]
+    let opening: [[f64; 2]; 12] = [
+        [-0.007, 0.081], [0.046, 0.081], [0.092, 0.082], [0.103, 0.090],
+        [0.103, 0.104], [0.096, 0.120], [0.074, 0.121], [0.026, 0.121],
+        [-0.052, 0.121], [-0.063, 0.115], [-0.063, 0.093], [-0.050, 0.081],
+    ]
+    // Trace the outside, through the cast handle and back around the
+    // bevel. Leave the slot open when weights are stacked across the axle.
+    let stations: [(f64, bool, f64); 7] = [
+        (-0.031, false, 1.0), (0.031, false, 1.0), (0.041, false, 0.933),
+        (0.041, true, 1.0), (-0.041, true, 1.0), (-0.041, false, 0.933), (-0.031, false, 1.0),
+    ]
+    let sections = Vec.with_capacity<Vec<[f64; 3]>>(stations.len())
+    for (x, inner, k) in stations {
+        let path = if inner { opening } else { outline }
+        sections.push([[x, p[0]*k, p[1]*k] for p in path])
+    }
+    m.loft(sections, 0, false, [0, 0, 0, 0, 1, 0, 0, 0])
+    move m
+}
+
+priv fn lamp() -> art.Form {
+    let m = art.Form { name: "lamp" }
+    // Spun steel shell, retaining rim, reflector, shield and fluted glass.
+    m.turn(art.ZERO, art.Y, [
+        [-0.132, 0.044], [-0.111, 0.083], [-0.072, 0.113], [-0.021, 0.127],
+        [0.045, 0.127], [0.058, 0.124], [0.064, 0.120], [0.082, 0.122],
+        [0.092, 0.116], [0.091, 0.103], [0.085, 0.099], [0.063, 0.099],
+    ], 22, 0, false, [0, 0, 0, 0, 0, 0, 1, 2, 2, 2, 1, 1, 2])
+    m.turn(art.ZERO, art.Y, [
+        [0.086, 0.099], [0.019, 0.073], [-0.011, 0.038], [-0.021, 0.019],
+    ], 16, 2, false)
+    m.turn(art.ZERO, art.Y, [
+        [-0.012, 0.017], [0.016, 0.016], [0.041, 0.029], [0.055, 0.018],
+    ], 10, 0, true, [4, 4, 4, 1, 1])
+    m.turn(art.ZERO, art.Y, [
+        [0.086, 0.100], [0.096, 0.074], [0.101, 0.029], [0.102, 0.002],
+    ], 16, 3, false)
+    for k in [-2.0f64, -1.0, 1.0, 2.0] {
+        let x = k*0.031
+        let h = (0.095*0.095 - x*x).sqrt()
+        m.pipe([[x, 0.085, -h], [x, 0.097 - 0.002*k*k, 0.0], [x, 0.085, h]], 0.0023, 4, 2, false)
+    }
+    move m
+}
+
+priv fn step() -> art.Form {
+    let m = art.Form { name: "step" }
+    // Turned-down hems reinforce both ends. The grip strips leave open
+    // slots between them and have a polished top face.
+    for side in art.SIDES {
+        let y = side*0.161
+        m.plate([
+            [-0.122, y - 0.014], [0.122, y - 0.014], [0.122, y + 0.014], [-0.122, y + 0.014],
+        ], -0.026, 0.021, 0, 0.005)
+    }
+    for i in 0..6 {
+        let x = -0.111 + i.to_f64()*0.0444
+        let strip: [[f64; 2]; 4] = [
+            [x - 0.013, -0.155], [x + 0.013, -0.155], [x + 0.013, 0.155], [x - 0.013, 0.155],
+        ]
+        m.plate(strip, -0.011, 0.015)
+        m.plate(strip, 0.014, 0.025, 1)
+    }
+    m.plate([[0.114, -0.162], [0.126, -0.162], [0.126, 0.162], [0.114, 0.162]], -0.019, 0.017, 2)
+    move m
+}
+
+priv fn ellipse(center: f64, x: f64, y: f64, z: f64, n: u64) -> Vec<[f64; 3]> {
+    Vec.from_fn(n) { i =>
+        let a = art.TAU*i.to_f64()/n.to_f64()
+        [center + x*a.cos(), y*a.sin(), z]
+    }
+}
+
+priv fn armrest(mut m: art.Form, side: f64) {
+    let arch: [[f64; 2]; 4] = [[0.163, 0.071], [0.211, 0.088], [0.249, 0.064], [0.266, 0.031]]
+    let rolls: Vec<Vec<[f64; 3]>> = [ellipse(side*0.197, a[1]*0.631, a[1]*2.15, a[0], 12) for a in arch]
+    m.loft(rolls, 2)
+    m.pipe([
+        [side*0.197, -0.180, 0.131], [side*0.222, -0.185, 0.291], [side*0.180, -0.253, 0.562],
+    ], 0.018, 6)
+    m.pipe([
+        [side*0.206, -0.185, 0.190], [side*0.259, -0.129, 0.383], [side*0.262, 0.059, 0.391],
+    ], 0.016, 6, 1)
+    let x = 0.259*side
+    m.plate([
+        [x - 0.032, -0.165], [x + 0.032, -0.165], [x + 0.039, 0.083],
+        [x + 0.029, 0.109], [x - 0.029, 0.109], [x - 0.039, 0.083],
+    ], 0.382, 0.428, 1, 0.013)
+}
+
+priv fn backrest(mut m: art.Form) {
+    let shape: Vec<[f64; 2]> = [
+        [0.0, -0.040], [0.432, -0.039], [0.811, -0.012], [1.0, 0.040],
+        [0.957, 0.112], [0.781, 0.131], [0.494, 0.091], [0.0, 0.073],
+    ]
+    let last = shape.len() - 1
+    for i in 1..last {
+        let p = shape[last - i]
+        shape.push([-p[0], p[1]])
+    }
+    let stations: [[f64; 3]; 6] = [
+        [0.219, 0.186, -0.178], [0.254, 0.246, -0.190], [0.403, 0.259, -0.209],
+        [0.573, 0.239, -0.244], [0.629, 0.203, -0.253], [0.644, 0.163, -0.254],
+    ]
+    let rings = Vec.with_capacity<Vec<[f64; 3]>>(stations.len())
+    for s in stations { rings.push([[p[0]*s[1], p[1] + s[2], s[0]] for p in shape]) }
+    m.loft(rings, 0, true, [1, 1, 2, 2, 2, 2, 2])
+    for side in art.SIDES {
+        let seam: Vec<[f64; 3]> = [[0.802*s[1]*side, s[2] + 0.128, s[0]] for s in stations]
+        m.pipe(seam, 0.0055, 5, 3)
+    }
+    for j in 0..4 {
+        let z = 0.285 + 0.082*j.to_f64()
+        let y = -0.126 - 0.018*j.to_f64()
+        m.pipe([
+            [-0.139, y + 0.023, z], [-0.064, y + 0.01, z], [0.0, y, z - 0.009],
+            [0.064, y + 0.01, z], [0.139, y + 0.023, z],
+        ], 0.0075, 5, 1, false)
+    }
+}
+
+priv fn seat() -> art.Form {
+    let m = art.Form { name: "seat" }
+    // The cab faces +Y. The vinyl cushion sits on a sprung scissor base.
+    for x in [-0.147f64, 0.147] {
+        m.pipe([[x, -0.159, 0.012], [x, 0.141, 0.124]], 0.017, 5)
+        m.pipe([[x, -0.159, 0.124], [x, 0.141, 0.012]], 0.017, 5)
+        m.turn([x, -0.005, 0.068], art.X, [[-0.027, 0.021], [0.027, 0.021]], 6, 1)
+    }
+    m.plate([
+        [-0.203, -0.211], [0.203, -0.211], [0.245, -0.178], [0.244, 0.186],
+        [0.213, 0.222], [-0.213, 0.222], [-0.244, 0.186], [-0.245, -0.178],
+    ], 0.116, 0.147, 0, 0.009)
+    let pad: [[f64; 3]; 5] = [
+        [0.136, 0.229, 0.204], [0.158, 0.259, 0.228], [0.213, 0.260, 0.234],
+        [0.234, 0.234, 0.217], [0.229, 0.136, 0.093],
+    ]
+    let rings: Vec<Vec<[f64; 3]>> = [ellipse(0.0, p[1], p[2], p[0], 18) for p in pad]
+    m.loft(rings, 0, true, [1, 1, 2, 2, 2, 2])
+    for side in art.SIDES { armrest(mut m, side) }
+    backrest(mut m)
+    move m
+}
+
+priv fn fob() -> art.Form {
+    // Selector lever, leather gaiter, pressed ring and rounded grip.
+    let m = art.Form { name: "fob" }
+    m.turn(art.ZERO, art.Z, [[0.0, 0.066], [0.019, 0.064]], 12)
+    m.turn(art.ZERO, art.Z, [
+        [0.018, 0.056], [0.033, 0.055], [0.046, 0.041],
+        [0.057, 0.049], [0.071, 0.032], [0.079, 0.043],
+        [0.095, 0.024], [0.108, 0.033], [0.120, 0.013],
+    ], 10, 1)
+    m.pipe([
+        [0.0, 0.0, 0.102], [0.007, 0.012, 0.176], [0.015, 0.027, 0.199], [0.018, 0.110, 0.256],
+    ], 0.011, 7)
+    m.turn([0.018, 0.110, 0.256], [0.06, 0.378, 1.0], [
+        [-0.013, 0.017], [0.004, 0.032], [0.039, 0.035], [0.047, 0.032], [0.052, 0.021],
+    ], 10, 0, true, [1, 1, 2, 2, 1, 1])
+    move m
+}
+
+priv fn latch() -> art.Form {
+    let m = art.Form { name: "latch" }
+    m.plate([
+        [-0.006, -0.079], [0.016, -0.079], [0.021, 0.055], [0.016, 0.076], [-0.006, 0.076],
+    ], -0.029, 0.029, 0, 0.008)
+    m.turn([0.017, -0.055, 0.0], art.X, [[0.0, 0.017], [0.012, 0.016], [0.014, 0.011]], 10, 1)
+    m.pipe([
+        [0.013, 0.021, 0.0], [0.038, 0.018, 0.0], [0.046, 0.035, -0.003],
+        [0.046, 0.132, -0.017], [0.041, 0.159, -0.019],
+    ], 0.014, 7, 2)
+    move m
+}
+
+pub fn build() -> Vec<art.Form> {
+    [
+        tyre("rear", 0.778, 0.214, 21), tyre("front", 0.496, 0.139, 18),
+        seat(), ballast(), lamp(), step(), fob(), latch(),
+    ]
+}
+
+test "the loaded shoulder spreads and the tread meets a flat floor" {
+    let t = Tyre { radius: 0.63, half_width: 0.18 }
+    let top = t.point(1.0, art.PI/2.0, 1.02)
+    let bottom = t.point(1.0, -art.PI/2.0, 1.02)
+    let opposite = t.point(-1.0, -art.PI/2.0, 1.02)
+    assert top[0] == t.half_width && bottom[0] > t.half_width
+    assert opposite == [-bottom[0], bottom[1], bottom[2]]
+    assert bottom[2] == -t.radius - 0.0049
+    assert t.point(1.0, 0.07 - art.PI/2.0, 1.02)[2] == bottom[2]
+    assert t.point(1.0, 0.40 - art.PI/2.0, 1.02)[2] > bottom[2]
+}
+
+test "the ballast slot runs through the whole stack beneath a solid grip" {
+    let m = ballast()
+    // Shoot a ray along the axle through the body, the opening and the grip.
+    for (z, expected) in [(0.0f64, 2u64), (0.100, 0), (0.145, 2)] {
+        let hits = 0u64
+        for face in m.faces {
+            let inside = false
+            let a = face.points[face.points.len() - 1]
+            for b in face.points {
+                if (a[2] > z) != (b[2] > z) {
+                    let y = a[1] + (b[1] - a[1])*(z - a[2])/(b[2] - a[2])
+                    if y > 0.0 { inside = !inside }
+                }
+                a = b
+            }
+            if inside { hits += 1 }
+        }
+        assert hits == expected
+    }
+}

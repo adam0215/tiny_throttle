@@ -1,0 +1,200 @@
+namespace review
+
+priv fn recorded(folder: str) needs { std.sys.Fs } fails { workers.Invalid } {
+    let log = workers.Track.open(folder)?
+    defer { let _ = try workers.Track.close(move log) }
+    let state = workers.Context {
+        world: "skaret", hour: 15.5, drone: "scout", size: [1920, 1080]
+        menu: .None, rewind: false, crashed: false, stage: .Flight { fpv: true, showcase: false }
+    }
+    let row: [i32; 40] = [0; 40]
+    log.append(1000, state.clone(), row)?
+    row[1] = -3210
+    row[5] = 1234
+    row[9] = 100000
+    row[10] = -500
+    row[14] = -123456
+    row[18] = 100000
+    row[30] = 75432
+    row[34] = 4098
+    log.append(1234000, state.clone(), row)?
+    state.stage = .Loading
+    state.menu = .Some(workers.Selection { page: "Värld", row: 1, item: "Skäret", value: .None, preview: .None, tuning: false })
+    log.append(2250000, move state, row[0..14])?
+    log.end(3500000, 2, false)?
+    write("$folder/voice.jsonl", "{\"file\":\"voice-1100000.opus\",\"us\":1100000,\"hz\":48000,\"samples\":48000,\"missing\":3}\n")?
+}
+
+test "adding rotor phase preserves the exact external recording report" {
+    let state = workers.Context {
+        world: "skaret", hour: 15.5, drone: "scout", size: [1920, 1080]
+        menu: .None, rewind: false, crashed: false, stage: .Flight { fpv: false, showcase: false }
+    }
+    let row: [i32; 44] = [0; 44]
+    row[34] = 615
+    row[40] = std.f32.PI.to_bits().cast_signed()
+    let legacy = pose(state, 1234000, row[0..40])?
+    let current = pose(state, 1234000, row)?
+    assert std.json.encode(current) == std.json.encode(legacy)
+    assert (try pose(state, 1234000, row[0..43])) is .Err(_)
+}
+
+test "a full block of flight and phase channels stays seekable in the original container" {
+    provide { std.sys.MemFs() } {
+        let track = workers.Track.open("flight")?
+        defer { let _ = try workers.Track.close(move track) }
+        let state = workers.Context {
+            world: "koket", drone: "whoop", size: [2560, 1440], hour: 15.5
+            menu: .None, rewind: false, crashed: false, stage: .Flight { fpv: false, showcase: false }
+        }
+        let row: [i32; 44] = [0; 44]
+        for i in 0..256 {
+            row[30] = i.to_i32() * 150
+            for motor in 0..4 {
+                let angle = (i * 4 + motor).to_f32() * (std.f32.TAU / 1024.0)
+                row[40 + motor] = angle.to_bits().cast_signed()
+            }
+            track.append(i * 15000, state.clone(), row)?
+        }
+        track.end(3840000, 0, false)?
+        let (saved, time, values) = workers.read_frame("flight", 3839999)?
+        assert time == 3825000 && saved == state && values.len() == row.len()
+        for i in 0..row.len() { assert values[i] == row[i] }
+    }
+}
+
+test "sample the preceding frame but align voice to the exact seek" {
+    provide { std.sys.MemFs(), std.sys.Stdio.Capture } {
+        recorded("visit")?
+        inspect("visit", .Some(1234567))?
+        let text = std.sys.Stdio.Capture.stdout_text()?
+        let p = std.json.decode<Pose>(text)?
+        assert p.us == 1234000 && p.world == "skaret" && p.position_m[1] == -0.321
+        assert p.velocity_mps[2] == 1.234 && p.orientation_xyzw[3] == 1.0 && p.sticks[0] == -0.5
+        assert p.eye_m is .Some(eye) && eye[0] == -1.23456
+        assert p.forward is .Some(axis) && axis[1] == 1.0
+        assert p.rpm is .Some(rpm) && rpm[3] == 4098.0
+        assert p.simulation_s == .Some(7.5432)
+        assert p.voice is .Some(take) && take.offset_s == .Some(0.134567) && take.missing == 3
+
+        std.sys.Stdio.Capture.clear_stdout()
+        inspect("visit", .Some(2250000))?
+        let loading = std.sys.Stdio.Capture.stdout_text()?
+        assert loading.contains("Skäret") && !loading.contains("voice") && !loading.contains("rpm")
+        assert (try inspect("visit", .Some(3500001))) is .Err(_)
+        std.sys.Stdio.Capture.clear_stdout()
+        inspect("visit", .None)?
+        let log = std.sys.Stdio.Capture.stdout_text()?
+        assert log.contains("3 poses") && log.contains("missing=3") && log.contains("Skäret")
+        assert log.lines().len() == 4
+    }
+}
+
+test "local notes map to flight and loading and reject external voice filenames" {
+    provide { std.sys.MemFs(), std.sys.Stdio.Capture, std.sys.Process.Test } {
+        recorded("visit")?
+        let clips = read("visit/voice.jsonl")?
+        write("visit/voice.jsonl", "$clips${clips.replace("1100000", "2450000")}")?
+        notes("visit")?
+        let lines = std.sys.Stdio.Capture.stdout_text()?.lines()
+        assert lines.len() == 2 && lines[0].contains("forward")
+        assert lines[0].contains("\"menu\":null")
+        assert lines[1].contains("Skäret") && !lines[1].contains("forward")
+        write("visit/voice.jsonl", clips.replace("voice-", "../voice-"))?
+        assert (try notes("visit")) is .Err(_)
+        std.sys.Fs.remove("visit/voice.jsonl")?
+        notes("visit")?
+        assert std.sys.Stdio.Capture.stdout_text()?.contains("No microphone takes")
+    }
+}
+
+test "offline silence edges clip at both ends and ignore intervals under 120 ms" {
+    let log = """
+    [silencedetect @ machine] silence_start: -0.08
+    [silencedetect @ machine] silence_end: 5e-1 | silence_duration: 0.5
+    [silencedetect @ machine] silence_start: 0.61
+    [silencedetect @ machine] silence_end: 1.25
+    [silencedetect @ machine] silence_start: 9.0
+    """
+    let spans = audible(log, 2.5)
+    assert spans.len() == 1 && spans[0] == (1.25, 2.5)
+    let tail = audible("silence_start: 0.12\nsilence_end: 0.7", 1.0)
+    assert tail.len() == 2 && tail[0] == (0.0, 0.12) && tail[1] == (0.7, 1.0)
+    assert audible("", 0.1).is_empty() && audible("silence_start: 0", 1.0).is_empty()
+}
+
+test "recording defaults select local sessions with a timeline and reject invalid modes" {
+    provide { std.sys.MemFs(), std.sys.Env.Test } {
+        std.sys.Env.Test.set("HOME", "/home")
+        let root = "/home/Library/Application Support/Tiny Throttle/Recordings"
+        std.sys.Fs.make_dir_all("$root/empty")?
+        assert (try latest()) is .Err(_)
+        recorded("$root/session")?
+        assert latest()? == "$root/session"
+        let current = "/home/Library/Application Support/Tiny Throttle Blood/Recordings"
+        std.sys.Fs.make_dir_all(current)?
+        recorded("$current/session")?
+        assert latest()? == "$current/session"
+        let path = "/home/caller/visit"
+        std.sys.Fs.make_dir_all(path)?
+        std.sys.Env.Test.set("TT_REVIEW_ORIGIN", "/home/caller")
+        assert resolve("visit")? == path && resolve("~/caller/visit")? == path
+    }
+    assert (try parse(["review-recording", "--at", "1.5", "--notes"])) is .Err(_)
+    assert (try parse(["review-recording", "--render"])) is .Err(_)
+    for t in ["-0.1", "nan", "inf", "1e13"] {
+        assert (try parse(["review-recording", "--at", t.clone()])) is .Err(_)
+    }
+}
+
+test "recording logs are bounded and unfinished UTF-8 is ignored" {
+    provide { std.sys.MemFs() } {
+        let line = "x".repeat(65535)
+        let bytes = std.bytes.of_str("$line\n")
+        bytes.push(195)
+        std.sys.Fs.write("partial", bytes)?
+        let log = workers.Index.open("partial")?
+        defer workers.Index.close(move log)
+        assert log.line()? is .Some(first) && first.len() == 65535
+        assert log.line()?.is_none()
+        write("huge", "${line}x\n")?
+        let bad = workers.Index.open("huge")?
+        defer workers.Index.close(move bad)
+        assert (try bad.line()) is .Err(_)
+    }
+}
+
+// An independent gzip member with two little-endian zigzag time deltas
+// and forty channels. It exercises the original tiny-throttle-1 wire format
+// without asking the game's writer to supply the bytes it will later read.
+test "the original two-pose flight format preserves sticks, physical velocity and camera coordinates" {
+    provide { std.sys.MemFs(), std.sys.Stdio.Capture } {
+        std.sys.Fs.make_dir_all("legacy")?
+        let data: Vec<u8> = [
+            0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03, 0x63, 0x70,
+            0x60, 0x70, 0x62, 0xe0, 0x67, 0x60, 0x28, 0xcc, 0x4e, 0x60, 0x62, 0x20,
+            0x02, 0xbc, 0x38, 0x2f, 0x25, 0x85, 0x2e, 0x86, 0x0c, 0x1c, 0xec, 0x79,
+            0x79, 0x99, 0x99, 0xd1, 0x45, 0x11, 0xe0, 0xc5, 0x67, 0x66, 0x46, 0x64,
+            0x7e, 0x03, 0x43, 0x0b, 0x83, 0x1c, 0xb2, 0x00, 0x14, 0x10, 0x32, 0x87,
+            0x52, 0xa0, 0xc0, 0xef, 0xa7, 0x8e, 0x2e, 0x86, 0x0c, 0x0e, 0xec, 0x8f,
+            0x8d, 0x45, 0x17, 0xc3, 0x07, 0x00, 0xb3, 0x83, 0x55, 0xc8, 0x48, 0x01,
+            0x00, 0x00
+        ]
+        let timeline = """
+        {"format":"tiny-throttle-1","clock":"monotonic_us"}
+        {"us":1000000,"offset":0,"bytes":86,"frames":2,"columns":41,"state":{"world":"skaret","hour":15.5,"drone":"scout","size":[1920,1080],"menu":null,"rewind":false,"crashed":false,"stage":{"flight":{"fpv":true,"showcase":false}}}}
+        {"end_us":2000000,"dropped_frames":0,"voice_error":false}
+        """
+        write("legacy/timeline.jsonl", "$timeline\n")?
+        std.sys.Fs.write("legacy/motion.gz", data)?
+        inspect("legacy", .Some(1500123))?
+        let p = std.json.decode<Pose>(std.sys.Stdio.Capture.stdout_text()?)?
+        assert p.us == 1500000 && p.position_m[0] == -2.5
+        assert p.velocity_mps[2] == 3.456 && p.sticks[3] == 0.75
+        assert p.eye_m is .Some(eye) && eye[1] == 20.0
+        assert p.simulation_s == .Some(1.5)
+        assert p.rpm is .Some(rpm) && rpm[3] == 12000.0
+        let (_, first, row) = workers.read_frame("legacy", 1499999)?
+        assert first == 1000000 && row[0] == -12345
+    }
+}

@@ -1,0 +1,146 @@
+namespace studio
+
+priv fn pointer(kind: u32, x: f32, y: f32) -> mac.Event {
+    let e = mac.Event.new()
+    e.kind = kind
+    e.words[2] = 1 | (1 << 16)
+    e.words[3] = x.to_bits()
+    e.words[4] = y.to_bits()
+    e.words[5] = (-30.0f32).to_bits()
+    e.words[6] = 20.0f32.to_bits()
+    e
+}
+
+priv fn send(mut input: Input, catalog: Catalog, event: mac.Event) -> Activity fails { Error } {
+    input.event(event, 1180.0, 720.0, flight.Course {}, catalog)?
+}
+
+priv fn click(mut input: Input, catalog: Catalog, x: f32, y: f32) fails { Error } {
+    let _ = send(mut input, catalog, pointer(mac.DOWN, x, y))?
+}
+
+test "pinch, mouse wheel and double click change only the camera" {
+    let input = Input.new()
+    let catalog = Catalog.new()
+    click(mut input, catalog, 1020.0, 307.0)?
+    assert input.panel.preview.backdrop
+    let before = input.panel.preview.export()
+    let pinch = mac.Event.new()
+    pinch.kind = PINCH
+    pinch.words[0] = 1.6f32.to_bits()
+    let _ = send(mut input, catalog, pinch)?
+    assert input.panel.preview.camera.zoom == 1.6
+    let wheel = mac.Event.new()
+    wheel.kind = mac.WHEEL
+    wheel.words[3] = 1.0f32.to_bits()
+    wheel.words[5] = 970.0f32.to_bits()
+    assert send(mut input, catalog, wheel)? == .Idle && input.panel.preview.camera.zoom == 1.6
+    wheel.words[5] = 320.0f32.to_bits()
+    let _ = send(mut input, catalog, wheel)?
+    assert input.panel.preview.camera.zoom > 1.6
+    let reset = pointer(mac.DOWN, 320.0, 250.0)
+    reset.words[2] = 1 | (2 << 16)
+    let _ = send(mut input, catalog, reset)?
+    assert input.panel.preview.export() == before
+}
+
+test "orbit and sliders retain the pressed control when crossing the viewport boundary" {
+    let input = Input.new()
+    let catalog = Catalog.new()
+    click(mut input, catalog, 810.0, 450.0)?
+    let _ = send(mut input, catalog, pointer(mac.MOTION, 1080.0, 450.0))?
+    assert input.panel.preview.camera.preset.is_none() && input.panel.preview.rpm == 0.0
+    let camera = input.panel.preview.camera
+    let _ = send(mut input, catalog, pointer(mac.UP, 1080.0, 450.0))?
+    click(mut input, catalog, 1012.0, 370.0)?
+    assert input.panel.preview.rpm == 180.0
+    let _ = send(mut input, catalog, pointer(mac.MOTION, 800.0, 450.0))?
+    assert input.panel.preview.rpm == 0.0 && input.panel.preview.camera == camera
+    click(mut input, catalog, 1110.0, 562.0)?
+    assert input.panel.preview.export() == Preview.new().export()
+}
+
+test "a right click drops a block on the foreground and undo removes it" {
+    let input = Input.new()
+    let catalog = Catalog.new()
+    click(mut input, catalog, 1030.0, 120.0)?
+    assert input.panel.preview.workspace == .World
+    let drop = pointer(mac.DOWN, 422.0, 360.0)
+    drop.words[2] = 3
+    let _ = send(mut input, catalog, drop)?
+    assert input.panel.preview.active.placement.count == 1
+    click(mut input, catalog, 1100.0, 205.0)?
+    assert input.panel.preview.active.placement.count == 0
+}
+
+test "clicking a projected probe selects that handle" {
+    let input = Input.new()
+    let catalog = Catalog.new()
+    input.panel.preview.command(catalog, "workspace lighting; probes on; probe 3")?
+    let p = input.panel.preview
+    let w: f32 = 1180.0 - WIDTH
+    let center = probe_center(p.active.settings.probes[0])
+    let .Some(pixel) = p.view(w / 720.0).lens.project(center) else { assert false; return }
+    click(mut input, catalog, (1.0 + pixel.x) * w * 0.5, (1.0 - pixel.y) * 360.0)?
+    assert input.panel.preview.active.probe == 0
+}
+
+test "clicking the same ray selects the nearest rotated module" {
+    let input = Input.new()
+    let catalog = Catalog.new()
+    input.panel.preview.command(catalog, "fly 0 0 3 0 0; place Gate 3 0 3 1 6 6 45; place Deck 28 0")?
+    assert input.panel.preview.active.placement.selected == 1
+    click(mut input, catalog, 422.0, 360.0)?
+    assert input.panel.preview.active.placement.selected == 0
+}
+
+test "free flight uses elapsed time and releases all keys on focus loss" {
+    let input = Input.new()
+    let catalog = Catalog.new()
+    input.panel.preview.command(catalog, "fly 0 0 2 0 0")?
+    let event = mac.Event.new()
+    event.kind = mac.KEY_DOWN
+    event.words[2] = 26
+    let _ = send(mut input, catalog, event)?
+    assert input.travel(0.05)
+    let eye = input.panel.preview.view(4.0 / 3.0).lens.eye
+    assert eye.sub(flight.v(0.45, 0.0, 2.0)).length() < 0.0001
+    event.kind = mac.BLUR
+    let _ = send(mut input, catalog, event)?
+    assert !input.travel(0.05)
+    assert input.panel.preview.view(4.0 / 3.0).lens.eye == eye
+}
+
+test "a long transform drag is one undo operation, an unmoved thumb is none" {
+    let input = Input.new()
+    let catalog = Catalog.new()
+    input.panel.preview.command(catalog, "world blueprint; place 0 3")?
+    let before = input.panel.preview.active.placement.clone()
+    click(mut input, catalog, 1012.0, 286.0)?
+    assert input.placing() && input.panel.preview.active.history.count == 1
+    for i in 0..80 {
+        let _ = send(mut input, catalog, pointer(mac.MOTION, 1013.0 + i.to_f32(), 286.0))?
+    }
+    let _ = send(mut input, catalog, pointer(mac.UP, 1093.0, 286.0))?
+    assert !input.placing() && input.panel.preview.active.history.count == 2
+    input.panel.preview.command(catalog, "undo")?
+    assert input.panel.preview.active.placement == before
+}
+
+test "a draft shortcut closes the active transform before changing its Undo target" {
+    let catalog = Catalog.new()
+    for key in [109u32, 9] {
+        let input = Input.new()
+        input.panel.preview.command(catalog, "world varvet; place 3 2; world blueprint; place 3 2; reference")?
+        click(mut input, catalog, 1050.0, 286.0)?
+        assert input.placing() && input.panel.preview.active.history.count == 2
+        let event = mac.Event.new()
+        event.kind = mac.KEY_DOWN
+        event.words[3] = key
+        let _ = send(mut input, catalog, event)?
+        let _ = send(mut input, catalog, pointer(mac.MOTION, 1100.0, 286.0))?
+        let p = input.panel.preview
+        assert p.active.placement.objects[0].center.x == 3.0
+        assert p.active.history.count == 1 && !input.placing()
+    }
+}

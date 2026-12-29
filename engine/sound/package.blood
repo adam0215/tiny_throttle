@@ -1,0 +1,9 @@
+Package {
+    name: "frottle-sound"
+    caps: [.Fs]
+    test_caps: [.Env, .Clock]
+    deps: [
+        Dep { name: "frottle-flight", caps: [] }
+        Dep { name: "frottle-workers", caps: [.Fs] }
+    ]
+}

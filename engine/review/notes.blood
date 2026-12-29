@@ -1,0 +1,92 @@
+namespace review
+
+// FFmpeg reports silence in seconds. Clamp edges to the source, then retain
+// only intervals of at least 120 ms. Room noise can open an interval too.
+priv fn audible(log: str, duration: f64) -> Vec<(f64, f64)> {
+    let spans: Vec<(f64, f64)> = []
+    let start = 0.0f64
+    let pos = 0u64
+    while (try log.find_from("silence_", pos)) is .Ok(index) {
+        pos = index + 8
+        let opening = log[pos..].starts_with("start: ")
+        if !opening && !log[pos..].starts_with("end: ") { continue }
+        pos += if opening { 7 } else { 5 }
+        let first = pos
+        while pos < log.len() {
+            let b = log.byte(pos)
+            if !((48 <= b && b <= 57) || b == 46 || b == 43 || b == 45 || b == 69 || b == 101) { break }
+            pos += 1
+        }
+        let .Ok(seconds) = try std.num.parse_f64(log[first..pos]) else { continue }
+        let edge = seconds.max(0.0).min(duration)
+        if opening && edge - start >= 0.12 { spans.push((start, edge)) }
+        start = if opening { duration } else { edge }
+    }
+    if duration - start >= 0.12 { spans.push((start, duration)) }
+    move spans
+}
+
+@derive(std.Json)
+priv struct Note {
+    at_s: f64
+    file: str
+    offset_s: f64
+    length_s: f64
+    @std.Json(omit_empty) world: Option<str> = .None
+    @std.Json(omit_empty) menu: Option<Option<workers.Selection>> = .None
+    @std.Json(omit_empty) position_m: Option<Vec<f64>> = .None
+    @std.Json(omit_empty) forward: Option<Vec<f64>> = .None
+}
+
+priv fn next_block(mut index: workers.Index) -> Option<workers.Block> needs { std.sys.Fs } fails { workers.Invalid } {
+    if index.event()? is .Some(.Motion(block)) { return .Some(move block) }
+    .None
+}
+
+// Both logs advance monotonically. Keep two adjacent blocks and inflate
+// only members containing an audible interval, even on an hour-long flight.
+priv fn notes(folder: str) needs { std.sys.Fs, std.sys.Stdio, std.sys.Process } fails { workers.Invalid } {
+    let path = "$folder/voice.jsonl"
+    if !exists(path)? { say("No microphone takes")?; return }
+    let voice = workers.Index.open(path)?
+    defer workers.Index.close(move voice)
+    let log = workers.Index.timeline(folder)?
+    defer workers.Index.close(move log)
+    let next = next_block(mut log)?
+    let active: Option<workers.Block> = .None
+    let found = false
+    while next_segment(mut voice)? is .Some(take) {
+        let result = execute(command("ffmpeg", [
+            "-nostdin", "-hide_banner", "-nostats", "-protocol_whitelist", "file",
+            "-f", "ogg", "-i", "$folder/${take.file}", "-af", "silencedetect=noise=-42dB:d=0.65", "-f", "null", "-"
+        ]))?
+        let duration = take.samples.to_f64() / take.hz.to_f64()
+        for (start, stop) in audible(result.stderr, duration) {
+            let delta = (start * 1e6).round_ties_even()
+            if delta >= 18446744073709551616.0 || delta.to_u64() > std.u64.MAX - take.us {
+                fail error("Invalid voice timestamp")
+            }
+            let at = take.us + delta.to_u64()
+            while next is .Some(block) {
+                if active.is_some() && block.us > at { break }
+                active = next.take()
+                next = next_block(mut log)?
+            }
+            let note = Note {
+                at_s: at.to_f64() / 1e6, file: take.file.clone(), offset_s: start
+                length_s: ((stop - start) * 1000.0).round_ties_even() / 1000.0
+            }
+            if active is .Some(block) {
+                let (us, row) = block.sample(folder, at)?
+                let p = pose(block.state, us, row)?
+                note.world = .Some(move p.world)
+                note.menu = .Some(move p.menu)
+                note.position_m = .Some(move p.position_m)
+                note.forward = move p.forward
+            }
+            say(std.json.encode(note))?
+            found = true
+        }
+    }
+    if !found { say("No audible intervals over the threshold")? }
+}

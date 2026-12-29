@@ -1,0 +1,79 @@
+namespace tiny_throttle
+
+pub fn location() -> world.Place needs { std.sys.Env } fails { workers.Invalid } {
+    let raw = std.os.env("TT_WORLD") ?? "blueprint"
+    let .Some(p) = world.Place.named(raw) else { fail workers.Invalid { message: "Unknown world $raw" } }
+    p
+}
+
+/// A named still has no preceding flight ticks. Gallery and stability
+/// must start from the same plume and impact before moving the camera.
+priv fn gallery_view(shot: world.Shot, aspect: f32, site: world.Site, mut plumes: [world.Smoke]) -> render.View {
+    let view = render.View { lens: shot.lens(aspect), seconds: 4.0 }
+    site.with_course() { course => view.splash = world.Splash.rehearsal(shot, course) }
+    if view.splash is .Some(hit) { view.seconds = hit.preview_time() }
+    for plume in mut plumes { plume.preroll(view.jet(), view.seconds) }
+    view
+}
+
+priv fn gallery(ctx: metal.Context, mut r: metal.Resources, names: str)
+    needs { metal.Compiler, std.tasks.Tasks, metal.Metal, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { metal.Error, workers.Invalid } {
+    let place = location()?
+    let shots = place.gallery()
+    if names != "" {
+        for name in names.split(",") {
+            let found = false
+            for shot in shots {
+                if shot.name == name { found = true }
+            }
+            if !found { fail workers.Invalid { message: "Unknown view $name in ${place.name()}" } }
+        }
+    }
+    let small = (std.os.env("TT_PREVIEW") ?? "0") == "1"
+    let w: u64 = if small { 960 } else { 2560 }
+    let h: u64 = if small { 540 } else { 1440 }
+    let options = scenery_options(place)?
+    let renderer = Renderer.compile(mut r, ctx, metal.DISPLAY_RGBA, .Some((place, options)))?
+    let loaded = render.prepare_with(place.scene()?, options, false)?
+    let map = render.upload(mut r, ctx, move loaded)?
+    let scratch = map.lists_for(options)
+    let canvas = render.canvas(mut r, ctx, w, h)?
+    let target = r.texture(ctx, metal.Texture { format: metal.DISPLAY_RGBA, width: w, height: h, usage: 5 })?
+    let folder = std.os.env("TT_GALLERY_DIR") ?? "target"
+    for shot in shots {
+        let requested = names == ""
+        for name in names.split(",") {
+            if shot.name == name { requested = true }
+        }
+        if !requested { continue }
+        let pool = metal.Metal.push()
+        defer metal.Metal.pop(pool)
+        let view = gallery_view(shot, w.to_f32() / h.to_f32(), map.site, mut scratch.plumes)
+        let cmd = metal.Metal.command(ctx.queue)
+        let stats = render.draw_frame(cmd, renderer.p, canvas, target, map, mut scratch, view, options, renderer.fleet)?
+        complete(cmd)?
+        let rgba = pixels(target, w, h)
+        let path = "$folder/${place.slug()}-${shot.name}.png"
+        workers.capture(path, rgba, w, h)?
+        std.sys.Stdio.eprintln("$path · ${stats.draws} draws · ${stats.instances} instances · ${stats.triangles} triangles")
+    }
+}
+
+test "a fixed chimney still carries the same smoke into every stability camera" {
+    let site = world.Site { place: .Skaret }
+    let source = flight.v(-7.0, 19.7, 12.6)
+    let plumes: Vec<world.Smoke> = []
+    plumes.push(world.Smoke.new(source))
+    let shot = world.Shot { name: "chimney", eye: source.sub(flight.Y.scale(4.0)), target: source, fov: 1.0 }
+    let view = gallery_view(shot, TAKE_ASPECT, site, mut plumes)
+    assert view.seconds == 4.0 && view.splash.is_none()
+    let opacity: f32 = 0.0
+    for i in 0..2 {
+        view.lens.eye.x += i.to_f32() * 0.0004
+        let total: f32 = 0.0
+        plumes[0].draw(view.jet(), view.seconds) { _, color, _ => total += color[3] }
+        assert total > 0.0
+        if i == 1 { assert total == opacity }
+        opacity = total
+    }
+}

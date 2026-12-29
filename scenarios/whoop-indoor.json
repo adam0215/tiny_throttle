@@ -1,0 +1,11 @@
+{
+  "name": "whoop-fine-lift-and-centre-rates",
+  "quad": {"drone": "whoop"},
+  "position_m": [0, 0, 1.5],
+  "segments": [
+    {"ticks": 150, "throttle": 0.44, "expect": {"velocity_mps": [0, 0, -0.20], "tolerance": 0.06}},
+    {"ticks": 150, "throttle": 0.54, "expect": {"velocity_mps": [0, 0, 0.02], "tolerance": 0.07}},
+    {"ticks": 150, "throttle": 0.34, "expect": {"velocity_mps": [0, 0, -0.14], "tolerance": 0.07}},
+    {"ticks": 125, "throttle": 0.44, "axes": [0.15, 0, 0], "expect": {"body_rates_dps": [9.54, 0, 0], "crashed": false, "tolerance": 0.4}}
+  ]
+}

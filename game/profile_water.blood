@@ -1,0 +1,109 @@
+namespace tiny_throttle
+
+// Each mode sees the exact same eye and sea state. Over six frames it
+// occupies each slot twice, with both orders of the other two draws.
+priv const WATER_ORDER: [[u64; 3]; 6] = [
+    [0, 1, 2], [1, 2, 0], [2, 0, 1],
+    [2, 1, 0], [0, 2, 1], [1, 0, 2],
+]
+
+priv fn water_view(shot: world.Shot, frame: u64) -> render.View {
+    let time = frame.to_f32() * DELTA
+    let lens = shot.lens(TAKE_ASPECT)
+    // Rotate in eye space before projection. Keeping the lens basis
+    // consistent also banks the culling and reflection cameras.
+    let (s, c) = (0.12 * (time * 2.7).sin()).sin_cos()
+    let right = lens.right
+    let up = lens.up
+    lens.right = right.scale(c).sub(up.scale(s))
+    lens.up = right.scale(s).add(up.scale(c))
+    render.View { lens, seconds: 4.0 + time }
+}
+
+priv fn water_times(mut t: Take, shot: world.Shot, warmup: u64, count: u64) -> [Vec<u64>; 3]
+    needs { std.tasks.Tasks, metal.Metal, std.sys.Clock } fails { metal.Error } {
+    let samples: [Vec<u64>; 3] = [Vec.with_capacity(count), Vec.with_capacity(count), Vec.with_capacity(count)]
+    let hour = t.scene.options.time ?? world.AFTERNOON
+    for frame in 0..(warmup + count) {
+        let view = water_view(shot, frame)
+        for mode in WATER_ORDER[frame % WATER_ORDER.len()] {
+            t.scene.options.water = mode.to_u32()
+            let pool = metal.Metal.push()
+            defer metal.Metal.pop(pool)
+            let start = std.sys.Clock.now()
+            let cmd = metal.Metal.command(t.renderer.ctx.queue)
+            let _ = t.scene.show(t.renderer, mut cmd, t.canvas, t.target, view, hour)?
+            complete(cmd)?
+            if frame >= warmup { samples[mode].push(std.sys.Clock.now() - start) }
+        }
+    }
+    move samples
+}
+
+priv fn profile_water(ctx: metal.Context, mut r: metal.Resources, place: world.Place, settings: render.Options, name: str)
+    needs { metal.Compiler, std.tasks.Tasks, overlay.Quartz, metal.Metal, std.sys.Fs, std.sys.Stdio, std.sys.Clock }
+    fails { metal.Error, workers.Invalid } {
+    if !place.wet() || settings.reflection == 0 || settings.debug != 0 {
+        fail workers.Invalid { message: "Choose a water location with reflections on and debug off" }
+    }
+    let shot = stability_shot(place, .Some(name.clone()))?
+    let startup = std.sys.Clock.now()
+    let scenery = render.Options { mode: 2, ..settings }
+    let t = Take.fixed(mut r, ctx, place, TRACK_WIDTH, TRACK_HEIGHT, scenery)?
+    profile_ready(ctx, startup)?
+    let traces = water_times(mut t, shot, WARMUP, SAMPLES)?
+    let labels = ["flat", "optics", "planar"]
+    for mode in 0..labels.len() {
+        let trace = traces[mode].view_of()
+        if trace.len() != SAMPLES { fail workers.Invalid { message: "Incomplete paired water profile" } }
+        let path = "target/${place.slug()}-${shot.name}-${labels[mode]}.json"
+        report(path, std.json.encode(traces[mode]))?
+        let values = Vec.from_fn(trace.len()) { i => trace[i].to_f64() / 1000000.0 }
+        let .Some((mean, p95)) = profile_summary(mut values) else {
+            fail workers.Invalid { message: "Empty water profile" }
+        }
+        let avg = std.text.fmt_f64_fixed_ties_even(mean, 3)
+        let tail = std.text.fmt_f64_fixed_ties_even(p95, 3)
+        say("$path  $SAMPLES scenery draws  mean $avg ms  p95 $tail ms")?
+    }
+}
+
+test "water profile balances every mode in every slot with each other order" {
+    let slots = [[0u64; 3]; 3]
+    for i in 0..WATER_ORDER.len() {
+        let order = WATER_ORDER[i]
+        for j in 0..i { assert WATER_ORDER[j] != order }
+        for j in 0..3 {
+            assert order[j] != order[(j + 1) % 3]
+            slots[order[j]][j] += 1
+        }
+    }
+    assert slots == [[2; 3]; 3] && WARMUP % 6 == 0 && SAMPLES % 6 == 0
+}
+
+test "water profile banks a fixed gallery lens and follows the same clock across modes" {
+    let shot = stability_shot(.Skaret, .Some("piles"))?
+    let start = shot.lens(TAKE_ASPECT)
+    let initial = water_view(shot, 0)
+    assert initial.seconds == 4.0 && initial.lens.rows() == start.rows()
+    let bank = water_view(shot, 41)
+    let lens = bank.lens
+    assert !bank.aircraft && bank.splash.is_none()
+    assert lens.eye == start.eye && lens.forward == start.forward
+    assert (lens.right.norm2() - 1.0).abs() < 0.000001 && lens.right.dot(lens.up).abs() < 0.000001
+    assert lens.right.dot(start.up) < -0.119 && lens.up.dot(start.right) > 0.119
+    assert bank.seconds == 4.0 + 41.0 * DELTA
+
+    // In clip space the roll is P × Rz × inverse(P). A frozen gallery
+    // matrix would pass the basis checks above but leave every pixel still.
+    let level = start.rows()
+    let rolled = lens.rows()
+    let (s, c) = (0.12 * (41.0 * DELTA * 2.7).sin()).sin_cos()
+    for i in 0..4 {
+        let x = c * level[0][i] - (s / TAKE_ASPECT) * level[1][i]
+        let y = c * level[1][i] + (s * TAKE_ASPECT) * level[0][i]
+        assert (rolled[0][i] - x).abs() < 0.00001
+        assert (rolled[1][i] - y).abs() < 0.00001
+    }
+    assert rolled[2] == level[2] && rolled[3] == level[3]
+}

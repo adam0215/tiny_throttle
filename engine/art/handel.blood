@@ -1,0 +1,305 @@
+namespace art.handel
+
+// Ship chandler in the west pier of the gatehouse. The street is +Y.
+
+priv const JADE: str = "Bottle green@26"
+priv const LINEN: str = "Old oil paint@26"
+priv const PITCH: str = "Weathered oak@17"
+priv const STRIPE: str = "Dyed canvas@4"
+priv const CLOTH: str = "Sailcloth@4"
+priv const BRASS: str = "Ship brass@5"
+priv const IRON: str = "Black iron@19"
+priv const GLASS: str = "Curved panes@29"
+priv const LAMP: str = "Milk glass@2"
+priv const RED: str = "Port buoy@26"
+
+priv fn counter(mut kit: art.Kit) needs { art.Angles } {
+    kit.box(PITCH, [0.0, -0.54, 0.061], [4.22, 1.15, 0.122])
+    kit.box(PITCH, [0.0, -0.54, 2.92], [4.22, 1.15, 0.461])
+    kit.box(JADE, [0.0, -0.999, 1.42], [4.15, 0.16, 2.64])
+    for x in [-2.02f64, -0.816, 2.02] {
+        kit.box(JADE, [x, -0.42, 1.425], [0.18, 1.28, 2.85])
+        kit.box(LINEN, [x, 0.237, 1.383], [0.123, 0.052, 2.51])
+        for row in [[0.202f64, 0.241], [2.561, 0.228], [2.674, 0.29]] {
+            let z = row[0]
+            let w = row[1]
+            kit.box(PITCH, [x, 0.151, z], [w, 0.261, 0.127])
+        }
+    }
+    let tiers: [(f64, f64, f64, f64, str); 4] = [
+        (2.698, 4.23, 0.373, 0.101, LINEN), (2.871, 4.182, 0.302, 0.259, JADE), (3.027, 4.222, 0.382, 0.062, BRASS),
+        (3.091, 4.23, 0.455, 0.099, JADE)
+    ]
+    for entry in tiers {
+        let (z, w, d, h, finish) = entry
+        kit.box(finish, [0.0, 0.105, z], [w, d, h])
+    }
+
+    // Entrance recessed behind a worn oak step with a brass kick strip.
+    let x: f64 = -1.411
+    kit.box(JADE, [x, -0.133, 1.378], [1.053, 0.131, 2.521])
+    kit.box(PITCH, [x, 0.289, 0.065], [1.17, 0.581, 0.13])
+    kit.box(BRASS, [x, -0.048, 0.216], [0.934, 0.045, 0.134])
+    for row in [[0.614f64, 0.511], [1.55, 1.135], [2.389, 0.29]] {
+        let z = row[0]
+        let h = row[1]
+        kit.box(PITCH, [x, -0.029, z], [0.898, 0.082, h + 0.062])
+        kit.box(if z < 1.0 { JADE } else { GLASS }, [x, 0.029, z], [0.794, 0.044, h])
+    }
+    for off in [-0.166f64, 0.166] {
+        kit.box(LINEN, [x + off, 0.058, 1.55], [0.027, 0.036, 1.141])
+    }
+    for z in [1.362f64, 1.748] {
+        kit.box(LINEN, [x, 0.058, z], [0.815, 0.034, 0.032])
+    }
+    for z in [0.934f64, 1.224] {
+        kit.shell(BRASS, [x - 0.442, 0.0, z], art.Y, [
+            [-0.039, 0.069], [0.031, 0.069], [0.053, 0.037], [0.112, 0.027], [0.128, 0.039],
+            [0.153, 0.021]
+        ], 10, true)
+    }
+    kit.shell(BRASS, [x - 0.442, 0.129, 0.913], art.Z, [
+        [0.0, 0.013], [0.033, 0.031], [0.271, 0.027], [0.332, 0.04], [0.349, 0.019]
+    ], 12, true)
+
+    // Applied half-round mouldings and a cast anchor in the lower panel.
+    for z in [0.418f64, 0.804] {
+        kit.rod(LINEN, [x - 0.321, 0.063, z], [x + 0.321, 0.063, z], 0.013, 6)
+    }
+    for side in art.SIDES {
+        kit.rod(LINEN, [x + (side*0.321), 0.063, 0.418], [x + (side*0.321), 0.063, 0.804], 0.013, 6)
+        kit.tube(
+            BRASS,
+            [[x + (side*pair[0]), 0.079, pair[1], 0.014] for pair in [[0.0f64, 0.49], [0.078, 0.512], [0.14, 0.576], [0.142, 0.606]]],
+            7
+        )
+    }
+    kit.rod(BRASS, [x, 0.079, 0.489], [x, 0.079, 0.701], 0.017, 8)
+    kit.rod(BRASS, [x - 0.107, 0.079, 0.668], [x + 0.107, 0.079, 0.668], 0.013, 8)
+    kit.tube(
+        BRASS,
+        [[
+            x + (0.034*art.Angles.cos(art.TAU*j.to_f64()/10.0)), 0.081,
+            0.72 + (0.034*art.Angles.sin(art.TAU*j.to_f64()/10.0)), 0.01
+        ] for j in 0..10],
+        6, true
+    )
+    kit.proxy([x, -0.536, 1.34], [1.105, 1.032, 2.68])
+    kit.proxy([x, 0.295, 0.066], [1.17, 0.58, 0.132])
+
+    // Five facets bow out from the wall. The shelf, glass and mullions
+    // follow one radius, including the two returns into the recess.
+    let points: Vec<[f64; 2]> = [[-0.802, -0.192]]
+    for i in [-5.0f64, -3.0, -1.0, 1.0, 3.0, 5.0] {
+        let t = i*0.161
+        points.push([0.601 + 1.79*art.Angles.sin(t), -1.203 + 1.79*art.Angles.cos(t)])
+    }
+    points.push([2.004, -0.192])
+    for i in 1..points.len() {
+        let x1 = points[i-1][0]
+        let y1 = points[i-1][1]
+        let x2 = points[i][0]
+        let y2 = points[i][1]
+        let dx = x2 - x1
+        let dy = y2 - y1
+        let length = (dx*dx + (dy*dy)).pow(0.5)
+        let u: [f64; 3] = [dx/length, dy/length, 0.0]
+        let v: [f64; 3] = [-dy/length, dx/length, 0.0]
+        x = (x1 + x2)/2.0
+        let y = (y1 + y2)/2.0
+        let panels: [(f64, f64, f64, str); 6] = [
+            (0.348, 0.142, 0.693, JADE), (0.624, 0.204, 0.091, LINEN), (0.692, 0.223, 0.076, PITCH),
+            (1.654, 0.016, 1.883, GLASS), (2.234, 0.082, 0.05, LINEN), (2.603, 0.234, 0.165, JADE)
+        ]
+        for entry in panels {
+            let (z, d, h, finish) = entry
+            kit.box(finish, [x, y, z], [length + 0.01, d, h], [u, v, art.Z])
+        }
+        if length > 0.4 {
+            let rims: [(f64, f64, f64, f64, str); 2] = [
+                (0.335, 0.395, 0.339, 0.089, PITCH), (0.335, 0.355, 0.293, 0.103, JADE)
+            ]
+            for entry in rims {
+                let (z, w, h, d, finish) = entry
+                kit.box(finish, [x + (d*v[0]), y + (d*v[1]), z], [w, 0.02, h], [u, v, art.Z])
+            }
+        }
+    }
+    for row in points[1..points.len() - 1] {
+        let x = row[0]
+        let y = row[1]
+        kit.cylinder(LINEN, [x, y, 1.654], art.Z, 0.043, 1.921, 12)
+        for z in [0.789f64, 2.48] {
+            kit.cylinder(BRASS, [x, y, z], art.Z, 0.057, 0.093, 12)
+        }
+    }
+    kit.box(PITCH, [0.56, -0.03, 0.635], [2.51, 0.768, 0.112])
+    kit.proxy([0.604, -0.441, 1.343], [2.937, 1.285, 2.686])
+    kit.proxy([0.605, 0.286, 1.318], [2.151, 0.664, 2.636])
+    kit.proxy([0.0, -0.322, 2.909], [4.22, 1.224, 0.485])
+}
+
+priv fn provisions(mut kit: art.Kit, fittings: art.Fittings) needs { art.Angles } fails { workers.Invalid } {
+    // A model sloop on a brass pedestal, between two coils of tarred line.
+    kit.box(PITCH, [0.59, 0.183, 0.721], [0.594, 0.26, 0.059])
+    for x in [0.438f64, 0.741] {
+        kit.shell(BRASS, [x, 0.183, 0.749], art.Z, [
+            [0.0, 0.067], [0.024, 0.053], [0.061, 0.031], [0.109, 0.047]
+        ], 10)
+    }
+    kit.place(fittings, "sloop", [0.59, 0.183, 0.831], [PITCH, STRIPE, BRASS, CLOTH], art.AXES, 0.68)?
+    kit.box(PITCH, [0.59, -0.611, 1.426], [2.676, 0.563, 0.079])
+    for j in 0..7 {
+        let x = -0.441 + (j.to_f64()*0.354)
+        for z in [1.49f64, 1.983] {
+            if (j == 0 || j == 2 || j == 5) && z < 1.5 {
+                kit.place(fittings, "beacon", [x, -0.481, 1.466], [if j == 2 { STRIPE } else { IRON }, CLOTH, BRASS], art.AXES, 0.68)?
+                continue
+            }
+            if (j == 2 || j == 3) && z > 1.5 {
+                continue
+            }
+            let r = 0.083 + (0.043*(0.5 + (0.5*art.Angles.cos(j.to_f64()*3.707 + z))))
+            kit.shell(if j % 3 == 2 { RED } else { LINEN }, [x, -0.443, z], art.Z, [
+                [0.0, 0.06], [0.056, r], [0.224, 0.8*r], [0.272, 0.042], [0.31, 0.035]
+            ], 10)
+            kit.cylinder(BRASS, [x, -0.443, z + 0.139], art.Z, 0.98*r, 0.041, 10)
+        }
+    }
+    kit.box(PITCH, [0.59, -0.611, 1.933], [2.676, 0.563, 0.054])
+    let stacks: [f64; 2] = [-0.182f64, 1.411]
+    for i in 0..stacks.len() {
+        let x = stacks[i]
+        for j in 0..(4 + i) {
+            kit.cylinder(PITCH, [x, -0.024, 0.758 + (j.to_f64()*0.113)], art.Z, 0.231 - (0.011*((j % 3).to_f64())), 0.119, 18)
+        }
+        for z in [1.314f64, 1.349] {
+            kit.cylinder(BRASS, [x, -0.024, z - (0.114*(1.0 - i.to_f64()))], art.Z, 0.239, 0.035, 18)
+        }
+    }
+    for x in [-0.16f64, 1.305] {
+        kit.rod(IRON, [x, -0.131, 2.77], [x, -0.131, 2.389], 0.015)
+        kit.shell(BRASS, [x, -0.131, 2.277], art.Z, [[0.0, 0.171], [0.108, 0.074], [0.161, 0.044]], 16)
+        kit.cylinder(LAMP, [x, -0.131, 2.26], art.Z, 0.122, 0.036, 16)
+    }
+}
+
+priv fn canvas(mut kit: art.Kit) needs { art.Angles } {
+    // Quarter-elliptical canopy. The hanging valance is cut to each stripe.
+    let n: f64 = 17.0
+    let width: f64 = 3.03
+    let start: f64 = -1.037
+    let stripe = width/n
+    for i in 0..n.to_u64() {
+        let paint = if i % 2 == 0 { STRIPE } else { CLOTH }
+        let x = start + ((i.to_f64() + 0.5)*stripe)
+        for j in 0..8 {
+            let u = j.to_f64()*art.PI/16.0
+            let v = (j.to_f64() + 1.0)*art.PI/16.0
+            let p: [f64; 3] = [x, 0.163 + (1.109*art.Angles.sin(u)), 2.361 + (0.611*art.Angles.cos(u))]
+            let q: [f64; 3] = [x, 0.163 + (1.109*art.Angles.sin(v)), 2.361 + (0.611*art.Angles.cos(v))]
+            let length = ((q[1] - p[1]).pow(2.0) + (q[2] - p[2]).pow(2.0)).pow(0.5)
+            let c = (q[1] - p[1])/length
+            let s = (p[2] - q[2])/length
+            kit.box(
+                paint, [x, (p[1] + q[1])/2.0, (p[2] + q[2])/2.0], [stripe, length + 0.006, 0.021],
+                [art.X, [0.0, c, -s], [0.0, s, c]]
+            )
+        }
+        let r = stripe/2.0
+        let arc: Vec<[f64; 2]> = []
+        for j in 0..9 {
+            let a = (8-j).to_f64()*art.PI/8.0
+            arc.push([r*art.Angles.cos(a), -0.095 - r*art.Angles.sin(a)])
+        }
+        arc.append_copy([[r, 0.0], [-r, 0.0]])
+        kit.plate(paint, [x, 1.27, 2.362], arc, 0.022, [art.X, art.Z, [0.0, -1.0, 0.0]])
+    }
+    for x in [start, start + width] {
+        kit.tube(
+            IRON,
+            [[
+                x, 0.163 + (1.109*art.Angles.sin(i.to_f64()*art.PI/20.0)),
+                2.361 + (0.611*art.Angles.cos(i.to_f64()*art.PI/20.0)), 0.022
+            ] for i in 0..11],
+            8
+        )
+        kit.rod(IRON, [x, 0.234, 2.142], [x, 1.27, 2.357], 0.018)
+    }
+    kit.proxy([0.477, 0.914, 2.483], [width, 0.744, 0.465])
+    kit.proxy([0.477, 0.536, 2.851], [width, 0.716, 0.272])
+}
+
+priv fn wheel(mut kit: art.Kit) needs { art.Angles } {
+    // Hung perpendicular to the window so it reads coming up the lane.
+    let x: f64 = -1.83
+    let y: f64 = 0.913
+    let z: f64 = 2.417
+    kit.beam(IRON, [x, 0.171, 3.027], [x, 1.399, 3.027], 0.048)
+    kit.rod(IRON, [x, 0.197, 2.664], [x, 0.635, 3.029], 0.024)
+    for side in art.SIDES {
+        kit.rod(BRASS, [x, y + (side*0.189), 3.036], [x, y + (side*0.189), 2.666], 0.014)
+    }
+    let spokes: [(f64, f64, str); 3] = [(0.0, 0.045, PITCH), (-0.034, 0.009, BRASS), (0.034, 0.009, BRASS)]
+    for entry in spokes {
+        let (dx, r, finish) = entry
+        kit.tube(
+            finish,
+            [[
+                x + dx, y + (0.314*art.Angles.cos(i.to_f64()*art.TAU/32.0)),
+                z + (0.314*art.Angles.sin(i.to_f64()*art.TAU/32.0)), r
+            ] for i in 0..32],
+            8, true
+        )
+    }
+    kit.cylinder(PITCH, [x, y, z], art.X, 0.088, 0.102)
+    kit.cylinder(BRASS, [x, y, z], art.X, 0.062, 0.119)
+    for i in 0..8 {
+        let d: [f64; 3] = [0.0, art.Angles.cos(i.to_f64()*art.PI/4.0 + 0.181), art.Angles.sin(i.to_f64()*art.PI/4.0 + 0.181)]
+        kit.shell(PITCH, [x, y, z], d, [
+            [0.062, 0.031], [0.127, 0.029], [0.196, 0.017], [0.313, 0.025], [0.374, 0.017], [0.404, 0.025],
+            [0.453, 0.02], [0.462, 0.005]
+        ], 8)
+        kit.rod(BRASS, [x, y + (0.36*d[1]), z + (0.36*d[2])], [x, y + (0.38*d[1]), z + (0.38*d[2])], 0.027)
+    }
+    kit.proxy([x, y, z], [0.113, 0.868, 0.874])
+}
+
+priv fn lantern(mut kit: art.Kit) needs { art.Angles } {
+    // Copper cowl, tapered milk glass and cage, hung from the end pilaster.
+    let x: f64 = -2.037
+    let y: f64 = 0.451
+    kit.rod(IRON, [x, 0.11, 2.45], [x, 0.521, 2.45], 0.025)
+    kit.rod(IRON, [x, 0.171, 2.251], [x, 0.421, 2.45], 0.019)
+    kit.rod(IRON, [x, y, 2.301], [x, y, 2.49], 0.025)
+    kit.shell(BRASS, [x, y, 2.181], art.Z, [[0.0, 0.188], [0.036, 0.199], [0.15, 0.043]], 8)
+    kit.shell(LAMP, [x, y, 1.86], art.Z, [[0.0, 0.089], [0.31, 0.144]], 8)
+    for i in 0..4 {
+        let a = i.to_f64()*art.PI/2.0 + (art.PI/4.0)
+        kit.rod(
+            IRON, [x + (0.099*art.Angles.cos(a)), y + (0.099*art.Angles.sin(a)), 1.849],
+            [x + (0.152*art.Angles.cos(a)), y + (0.152*art.Angles.sin(a)), 2.188], 0.014
+        )
+    }
+    kit.shell(IRON, [x, y, 1.812], art.Z, [[-0.041, 0.026], [0.028, 0.102], [0.062, 0.118]], 8)
+}
+
+pub fn build(mut kit: art.Kit) needs { art.Angles, std.sys.Fs } fails { workers.Invalid } {
+    let fittings = art.Fittings.load(["coast/store"])?
+    kit.paint(JADE, [35, 83, 79])
+    kit.paint(LINEN, [232, 214, 174])
+    kit.paint(PITCH, [118, 72, 40])
+    kit.paint(STRIPE, [136, 45, 37])
+    kit.paint(CLOTH, [224, 206, 164])
+    kit.paint(BRASS, [192, 139, 55])
+    kit.paint(IRON, [49, 56, 55])
+    kit.paint(GLASS, [66, 92, 102])
+    kit.paint(LAMP, [255, 194, 109])
+    kit.paint(RED, [189, 57, 34])
+
+    counter(mut kit)
+    provisions(mut kit, fittings)?
+    canvas(mut kit)
+    wheel(mut kit)
+    lantern(mut kit)
+}

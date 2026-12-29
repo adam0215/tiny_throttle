@@ -1,0 +1,122 @@
+namespace world
+
+priv const OAK: [f32; 4] = [0.415, 0.437, 0.167, 22.0]
+priv const GOLD: [f32; 4] = [0.773, 0.488, 0.101, 22.0]
+priv const BIRCH: [f32; 4] = [0.86, 0.724, 0.264, 22.0]
+priv const FIR: [f32; 4] = [0.225, 0.317, 0.212, 22.0]
+
+/// Old rows follow the contour around the machine track. Separate
+/// planting and pruning seeds keep each flight lane independent of the
+/// number of limbs, leaves and ripe apples on an individual tree.
+priv fn farm_grove(mut s: Scene) {
+    let oaks: [(f32, f32, f32, [f32; 4]); 12] = [
+        (-30.0, 10.0, 0.82, GOLD), (-13.0, 14.0, 0.79, OAK), (32.0, -12.0, 1.17, GOLD),
+        (29.0, 17.0, 1.06, OAK), (-38.0, -25.0, 0.95, OAK), (-61.0, 10.0, 1.04, GOLD),
+        (-115.0, -15.0, 1.13, OAK), (-148.0, 69.0, 1.25, GOLD), (17.0, -65.0, 1.23, OAK),
+        (72.0, 19.0, 1.05, OAK), (-113.0, -134.0, 1.14, GOLD), (137.0, 13.0, 1.21, GOLD),
+    ]
+    for (x, y, scale, hue) in oaks { orchard_oak(mut s, farm_earth(x, y), scale, hue) }
+
+    let row = LeafSeed { state: 206 }
+    let rows: [(f32, f32, f32, f32); 7] = [
+        (39.65, -126.0, -12.0, 1.41), (48.31, -116.0, 0.0, -0.96),
+        (59.48, -132.0, -17.0, 1.07), (67.11, -122.0, -13.0, 3.78),
+        (76.17, -114.0, -2.0, 1.76), (83.34, -128.0, -13.0, 3.62),
+        (91.08, -105.0, -35.0, -0.57),
+    ]
+    for (y, start, end, rise) in rows {
+        let x = start
+        while x < end {
+            let bow = 0.846 * workers.survey_sin(x * 0.074 + y * 0.03)
+            let at = y + bow + rise * (x - start) / (end - start) + row.range(-0.49, 0.49)
+            if (x + 58.0 + workers.survey_sin(at * 0.119) * 2.8).abs() > 3.65 && row.range(0.0, 1.0) > 0.123 {
+                let base = farm_earth(x, at)
+                let scale = row.range(0.783, 1.242)
+                let fruit = x > -32.0 || (at < 68.0 && x < -85.0) || row.range(0.0, 1.0) > 0.91
+                apple(mut s, base, scale, fruit, farm_earth)
+            }
+            x += row.range(5.74, 7.89)
+        }
+    }
+    let fruit_trees: [(f32, f32); 5] = [
+        plot_world(FARMHOUSE, -23.1, -21.2), plot_world(FARMHOUSE, -2.44, -33.2),
+        (-53.0, 26.0), (2.0, 38.0), (-82.0, -9.0),
+    ]
+    for (x, y) in fruit_trees { apple(mut s, farm_earth(x, y), 1.15, true, farm_earth) }
+
+    let baskets: [(f32, f32, f32); 4] = [
+        (-54.0, 44.0, 0.476), (-52.79, 43.46, 1.04), (-17.0, 46.0, -0.113), (-49.0, 61.0, 0.714),
+    ]
+    for (x, y, angle) in baskets {
+        let p = farm_earth(x, y)
+        s.group(p, flight.V {}, angle) { mut g => fruit_basket(mut g, p) }
+    }
+    windbreaks(mut s)
+}
+
+priv fn farm_direction(a: f32) -> flight.V {
+    let (s, c) = workers.survey_pair(a)
+    flight.v(c, s, 0.0)
+}
+
+priv fn windbreaks(mut s: Scene) {
+    let seed = LeafSeed { state: 0x720c }
+    // Stagger the skyline and leave a passage between successive copses.
+    let belts: [(f32, f32, f32, f32, u64); 18] = [
+        (-235.0, 104.0, 228.0, 1.64, 51), (-285.0, -152.0, 185.0, 1.27, 45),
+        (44.0, 168.0, 129.0, 1.87, 36), (-189.0, 236.0, 162.0, -0.29, 42),
+        (249.0, 130.0, 141.0, 0.62, 42), (318.0, -279.0, 216.0, 0.13, 51),
+        (-49.0, -302.0, 129.0, 0.24, 34), (-41.0, 285.0, 162.0, 0.8, 41),
+        (152.0, -33.0, 75.0, 1.43, 24), (-80.0, -63.0, 73.0, -0.29, 17),
+        (11.0, -212.0, 57.0, 0.24, 11), (56.0, -44.0, 54.0, 1.42, 11),
+        (-123.0, 130.0, 71.0, 0.09, 14), (74.0, 103.0, 111.0, 1.46, 21),
+        (330.0, 60.0, 390.0, 1.63, 85), (-361.0, 36.0, 369.0, 1.69, 76),
+        (0.0, 405.0, 639.0, 0.1, 142), (-117.0, -427.0, 565.0, 0.11, 116),
+    ]
+    for (x, y, length, angle, count) in belts {
+        let along = farm_direction(angle)
+        let across = farm_perp(along)
+        for i in 0..count {
+            let t = (i.to_f32() + seed.range(-0.39, 0.39)) / count.to_f32() - 0.5
+            let run = length * t
+            let shelter = 0.5 + 0.5 * workers.survey_cos(run * 0.088 + x * 0.037)
+            let wander = workers.survey_sin(run * 0.042 + y) * 7.72 + workers.survey_cos(run * 0.091 + x) * 2.63
+            let drift: f32 = if length < 80.0 { 0.17 } else { 1.0 }
+            let gap = workers.survey_sin(0.117 * run) * 3.17 * drift
+            let width = seed.range(-7.3, 7.3) * (0.673 + shelter * 0.81)
+            let p = flight.v(x, y, 0.0).add(along.scale(run + gap)).add(across.scale(width + drift * wander))
+            if (p.x - stream(p.y)).abs() < 7.0 || wood_verge(p.x, p.y) < 0.0 { continue }
+            shelter_tree(mut s, p, shelter, mut seed)
+        }
+    }
+}
+
+priv fn shelter_tree(mut s: Scene, p: flight.V, shelter: f32, mut seed: LeafSeed) {
+    let age = 0.697 + 0.281 * workers.survey_cos(p.x * 0.096 + p.y * 0.187)
+    let size = seed.range(8.8, 15.1) * (0.508 + 0.86 * age) * (0.67 + 0.47 * shelter)
+    let foot = farm_earth(p.x, p.y)
+    let tip = foot.add(flight.v(seed.range(-0.9, 0.9), seed.range(-0.79, 0.79), size * 0.86))
+    let blend = 0.338 * workers.survey_sin(p.x * 0.08 + p.y * 0.046) + seed.range(0.0, 1.0)
+    let birch = blend < 0.206
+    let trunk = if birch { SILVER_WOOD } else { BARK }
+    s.limb(foot.sub(flight.Z.scale(0.33)), tip, size * 0.033, trunk)
+    if !birch && blend <= 0.836 {
+        let center = lerp_point(foot, tip, 0.662 + 0.117 * shelter)
+        let width = size * seed.range(0.263, 0.591)
+        let crown = flight.v(width, width * 0.947, size * (0.919 - 0.294 * shelter))
+        s.conifer(center, crown, tint(FIR, seed.range(0.82, 1.26)))
+        return
+    }
+    let color = if birch { BIRCH } else { GOLD }
+    let habit: Habit = if birch { .Birch } else { .Oak }
+    let width_scale: f32 = if birch { 0.771 } else { 1.213 }
+    let wind = farm_direction(seed.range(0.0, std.f32.TAU))
+    let spread = size * seed.range(0.061, 0.137)
+    let layers: [(f32, f32, f32); 3] = [(0.529, 0.562, 1.0), (0.753, 0.463, -0.626), (0.922, 0.344, 0.324)]
+    for (height, diameter, shift) in layers {
+        let center = lerp_point(foot, tip, height).add(wind.scale(spread).scale(shift))
+        let width = diameter * size * seed.range(0.806, 1.175) * width_scale
+        let crown = flight.v(width, width * seed.range(0.726, 1.047), size * seed.range(0.451, 0.621))
+        s.foliage(habit, center, crown, tint(color, seed.range(0.431, 0.683) + height * 0.671))
+    }
+}

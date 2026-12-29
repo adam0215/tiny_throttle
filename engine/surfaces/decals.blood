@@ -1,0 +1,185 @@
+namespace surfaces
+
+// Blueprint uses one 128-metre sheet. All geometry is in metres and
+// disappears from the drawing path after this bake.
+priv const WIDTH: u64 = 2048
+priv const MIPS: u64 = 6
+priv const PIXELS_PER_M: f32 = 16.0
+priv const ORIGIN: flight.V = flight.V { x: -50.0, y: -68.0 }
+
+@derive(Copy)
+priv struct Ink { slope: f32, roughness: f32, brightness: f32 }
+
+priv const DUST: Ink = Ink { slope: 0.018, roughness: 0.15, brightness: 0.14 }
+priv const SCUFF: Ink = Ink { slope: -0.07, roughness: 0.16, brightness: 0.21 }
+priv const RUBBER: Ink = Ink { slope: 0.008, roughness: -0.09, brightness: -0.28 }
+priv const CRACK: Ink = Ink { slope: -0.17, roughness: 0.24, brightness: -0.48 }
+priv const REPAIR: Ink = Ink { slope: 0.03, roughness: -0.12, brightness: -0.10 }
+
+@overflow(wrap)
+priv fn grain(x: u64, y: u64) -> f32 {
+    let h = x.to_u32() * 0x9e3779b9 ^ y.to_u32() * 0x85ebca6b
+    h = (h ^ (h >> 16)) * 0x7feb352d
+    0.62 + 0.38 * (h >> 24).to_f32() / 255.0
+}
+
+priv fn bounds(p: flight.V) -> flight.V { p.sub(ORIGIN).scale(PIXELS_PER_M).clamp(0.0, WIDTH.to_f32()) }
+
+// Delta points away from the nearest point of the stroke or patch.
+// Feather coverage analytically at the native texel footprint.
+@inline
+priv fn stamp(mut data: [u8], lo: flight.V, hi: flight.V, radius: f32, ink: Ink, delta: flight.V -> flight.V) {
+    let falloff = radius + 0.5 / PIXELS_PER_M
+    let a = bounds(lo.sub(point(falloff, falloff)))
+    let b = bounds(hi.add(point(falloff, falloff)).add(point(1.0, 1.0).div(PIXELS_PER_M)))
+    for y in a.y.to_u64()..b.y.to_u64() {
+        for x in a.x.to_u64()..b.x.to_u64() {
+            let p = ORIGIN.add(centre(x, y).div(PIXELS_PER_M))
+            let v = delta(p)
+            let d = v.length()
+            if d >= falloff { continue }
+            let edge = d / falloff
+            let weight = (1.0 - edge) * grain(x, y)
+            let slope = v.scale(ink.slope * 4.0 * edge * weight).div(d.max(0.001))
+            let values = [slope.x, slope.y, ink.roughness * weight, ink.brightness * weight]
+            let at = (y * WIDTH + x) * 4
+            for c in 0..4 {
+                // Keep the strongest displacement so joins cannot accumulate dirt.
+                let value = (values[c] * 255.0 + 128.5).clamp(0.0, 255.0).to_u8()
+                if (value.to_i32() - 128).abs() > (data[at + c].to_i32() - 128).abs() {
+                    data[at + c] = value
+                }
+            }
+        }
+    }
+}
+
+priv fn mark(mut data: [u8], a: flight.V, b: flight.V, width: f32, ink: Ink) {
+    let axis = b.sub(a)
+    let inv = 1.0 / axis.norm2().max(0.00000001)
+    stamp(mut data, a.min(b), a.max(b), width * 0.5, ink) { p =>
+        let t = (p.sub(a).dot(axis) * inv).clamp(0.0, 1.0)
+        p.sub(a.add(axis.scale(t)))
+    }
+}
+
+priv fn footprints(mut data: [u8], obstacles: [flight.Obstacle]) {
+    for box in obstacles {
+        let lo = box.low
+        let hi = box.high
+        if lo.z > 0.015 || hi.z < 0.08 { continue }
+        let corners = [point(lo.x, lo.y), point(hi.x, lo.y), point(hi.x, hi.y), point(lo.x, hi.y)]
+        for i in 0..4 { mark(mut data, corners[i], corners[(i + 1) % 4], 0.93, DUST) }
+    }
+}
+
+priv fn details(mut data: [u8]) {
+    // Short fissures branch off a few of the expansion seams.
+    let seams = [point(10.0, -3.5), point(30.0, 4.2), point(50.0, -5.0), point(10.0, 16.0), point(30.0, -23.0)]
+    let steps = [point(0.33, 0.11), point(0.15, -0.06), point(0.37, 0.21), point(0.24, 0.032), point(0.14, 0.16)]
+    for center in seams {
+        let last = center
+        for step in steps {
+            mark(mut data, last, last.add(step), 0.07, CRACK)
+            last = last.add(step)
+        }
+        mark(mut data, center.add(point(0.49, 0.06)), center.add(point(0.73, -0.13)), 0.039, CRACK)
+    }
+
+    // A group of scrapes in the old finish adjoins each recoated patch.
+    let patches = [point(7.5, 2.1), point(21.0, -4.0), point(3.2, -2.8), point(40.0, -17.0), point(-14.0, 13.0)]
+    let offsets: [f32; 3] = [-0.14, -0.025, 0.09]
+    for lo in patches {
+        let hi = lo.add(point(1.34, 0.52))
+        stamp(mut data, lo, hi, 0.04, REPAIR) { p => p.sub(p.max(lo).min(hi)) }
+        for offset in offsets {
+            let start = lo.add(point(-0.88, offset))
+            mark(mut data, start, start.add(point(0.51 + offset, 0.16)), 0.054, SCUFF)
+        }
+    }
+
+    // Keep a consistent wheel track through each turn.
+    let turns: [(flight.V, f32); 4] = [
+        (point(16.0, -8.0), 0.92), (point(-5.0, 11.0), -1.42),
+        (point(38.0, -3.0), 1.81), (point(-14.0, -28.0), 0.27),
+    ]
+    let radii: [f32; 2] = [4.1, 5.25]
+    for turn in turns {
+        let (center, angle) = turn
+        for radius in radii {
+            let last = center.add(heading(angle).scale(radius))
+            for i in 1..=18 {
+                let next = center.add(heading(angle + i.to_f32() * 0.041).scale(radius))
+                let ink = RUBBER
+                ink.brightness *= (i.to_f32() * 0.16).sin()
+                mark(mut data, last, next, 0.17, ink)
+                last = next
+            }
+        }
+    }
+}
+
+priv fn sheet_bytes() -> u64 {
+    let n: u64 = 0
+    for level in 0..MIPS {
+        let edge = WIDTH >> level.to_u32()
+        n += edge * edge * 4
+    }
+    n
+}
+
+// The signed channels have a neutral midpoint. Average all four
+// independently to retain the gradient through the mip chain.
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn reduce_sheet(mut data: [u8]) {
+    let offset: u64 = 0
+    let size = WIDTH
+    for _ in 1..MIPS {
+        let next = offset + size * size
+        let half = size / 2
+        for y in 0..half {
+            for x in 0..half {
+                let src = offset + 2 * (y * size + x)
+                let pixel = averaged(four(data, src, size), 2)
+                put(mut data, next + y * half + x, pixel)
+            }
+        }
+        offset = next
+        size = half
+    }
+}
+
+/// Studio calls this again when a Blueprint obstacle moves. Elsewhere,
+/// supply a neutral single texel for consumers that expect a decal view.
+pub fn floor(scene: world.Scene) -> Atlas {
+    if scene.place != .Blueprint {
+        return Atlas { width: 1, levels: 1, layers: 1, tile: 1, bytes: Vec.filled<u8>(4, 128) }
+    }
+    let bytes = Vec.filled<u8>(sheet_bytes(), 128)
+    footprints(mut bytes, scene.boxes)
+    details(mut bytes)
+    reduce_sheet(mut bytes)
+    Atlas { width: WIDTH, levels: MIPS, layers: 1, tile: 1, bytes: move bytes }
+}
+
+test "Blueprint preserves clean margins, sloped cuts, dark repairs and pale dust" {
+    provide { std.sys.Host } {
+        let place: world.Place = .Blueprint
+        let sheet = floor(place.scene()?)
+        assert sheet.bytes.len() == 22364160
+        let cut = false
+        let patch = false
+        let dust = false
+        for i in 0..(sheet.bytes.len() / 4) {
+            let j = i * 4
+            if i == 0 { for c in 0..4 { assert sheet.bytes[c] == 128 } }
+            let roughness = sheet.bytes[j + 2]
+            let light = sheet.bytes[j + 3]
+            if roughness > 128 && light < 128 && (sheet.bytes[j] != 128 || sheet.bytes[j + 1] != 128) { cut = true }
+            if roughness < 128 && light < 128 { patch = true }
+            if roughness > 128 && light > 128 { dust = true }
+            if cut && patch && dust { break }
+        }
+        assert cut && patch && dust
+    }
+}

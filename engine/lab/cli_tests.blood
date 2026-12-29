@@ -1,0 +1,134 @@
+namespace lab
+
+priv const VALID: str = r#"{"name":"gap","position_m":[0,0,1],"segments":[{"ticks":1,"throttle":0.25,"expect":{"up":[0,0,1]}}]}"#
+
+test "check stops at the first unreadable or malformed scenario" {
+    provide { std.sys.MemFs(), std.sys.Stdio.Capture } {
+        std.sys.Fs.make_dir_all("scenarios")?
+        std.sys.Fs.write_atomic("scenarios/gap.json", VALID)?
+        std.sys.Fs.write_atomic("trasig.json", "{")?
+        for path in ["trasig.json", "missing.json", "a\"b\n.json"] {
+            std.sys.Stdio.Capture.clear_stdout()
+            assert cli(["check", path.clone(), "scenarios/gap.json"]) == 1
+            let lines = std.sys.Stdio.Capture.stdout_text()?.lines()
+            assert lines.len() == 1
+            let failure = std.json.decode<Failure>(lines[0])?
+            assert !failure.ok && failure.error.starts_with("${path}: ")
+            assert std.sys.Stdio.Capture.stderr_text()?.is_empty()
+        }
+    }
+}
+
+test "check keeps earlier successes and never runs a file after a failed assertion" {
+    provide { std.sys.MemFs(), std.sys.Stdio.Capture } {
+        std.sys.Fs.write_atomic("gap.json", VALID)?
+        std.sys.Fs.write_atomic("failed.json", VALID.replace("[0,0,1]", "[0,1,0]"))?
+        assert cli(["check", "gap.json", "failed.json", "gap.json"]) == 1
+        let lines = std.sys.Stdio.Capture.stdout_text()?.lines()
+        assert lines.len() == 2 && lines[0].contains("\"ok\":true")
+        let failure = std.json.decode<Failure>(lines[1])?
+        assert !failure.ok && failure.error.starts_with("failed.json: tick 1")
+    }
+}
+
+test "invalid usage and empty discovery use the same JSON Lines failure contract" {
+    provide { std.sys.MemFs(), std.sys.Stdio.Capture } {
+        for arg in ["bad", "--help", "-h", "budget", "trace", "smoke", "parity"] {
+            std.sys.Stdio.Capture.clear_stdout()
+            assert cli([arg.clone(), "one", "two"]) == 1
+            let failure = std.json.decode<Failure>(std.sys.Stdio.Capture.stdout_text()?)?
+            assert !failure.ok && failure.error.contains("invalid arguments")
+            assert std.sys.Stdio.Capture.stderr_text()?.is_empty()
+        }
+        std.sys.Fs.make_dir_all("scenarios")?
+        std.sys.Stdio.Capture.clear_stdout()
+        assert cli(["check"]) == 1
+        let failure = std.json.decode<Failure>(std.sys.Stdio.Capture.stdout_text()?)?
+        assert !failure.ok && failure.error == "no scenarios found"
+    }
+}
+
+test "a rejected frame budget prints the measurement before the error" {
+    provide { std.sys.MemFs(), std.sys.Stdio.Capture } {
+        let intervals = Vec.filled<u64>(600, 15000000)
+        std.sys.Fs.write_atomic("frames.json", std.json.encode(intervals))?
+        assert cli(["budget", "frames.json"]) == 1
+        let lines = std.sys.Stdio.Capture.stdout_text()?.lines()
+        assert lines.len() == 2
+        let budget = std.json.decode<Budget>(lines[0])?
+        assert !budget.ok && budget.public_pass && budget.p95_ns == 15000000
+        let failure = std.json.decode<Failure>(lines[1])?
+        assert !failure.ok && failure.error == "internal frame budget exceeded"
+        assert std.sys.Stdio.Capture.stderr_text()?.is_empty()
+    }
+}
+
+test "invalid intervals fail before emitting any budget measurement" {
+    provide { std.sys.MemFs(), std.sys.Stdio.Capture } {
+        std.sys.Fs.write_atomic("frames.json", "[]")?
+        assert cli(["budget", "frames.json"]) == 1
+        let failure = std.json.decode<Failure>(std.sys.Stdio.Capture.stdout_text()?)?
+        assert !failure.ok && failure.error == "supply at least 600 positive frame intervals in nanoseconds"
+    }
+}
+
+test "trace checks for assertions up front, then retains all completed ticks on a later failure" {
+    provide { std.sys.MemFs(), std.sys.Stdio.Capture } {
+        let empty = r#"{"name":"empty","position_m":[0,0,1],"segments":[{"ticks":3,"throttle":0}]}"#
+        std.sys.Fs.write_atomic("empty.json", empty)?
+        assert cli(["trace", "empty.json"]) == 1
+        let failure = std.json.decode<Failure>(std.sys.Stdio.Capture.stdout_text()?)?
+        assert !failure.ok && failure.error == "empty.json: no assertions: supply an expectation"
+
+        std.sys.Stdio.Capture.clear_stdout()
+        let invalid = empty.replace("]}", r#",{"ticks":0,"throttle":0,"expect":{"up":[0,0,1]}}]}"#)
+        std.sys.Fs.write_atomic("late.json", invalid)?
+        assert cli(["trace", "late.json"]) == 1
+        let lines = std.sys.Stdio.Capture.stdout_text()?.lines()
+        assert lines.len() == 4 && lines[2].contains("\"tick\":3")
+        let last = std.json.decode<Failure>(lines[3])?
+        assert !last.ok && last.error.starts_with("late.json: expected 1..=1000000 ticks")
+    }
+}
+
+test "a budget accepts the entire range of positive u64 intervals without losing the remainder" {
+    let frames = Vec.filled<u64>(600, std.u64.MAX)
+    let worst = measure(mut frames)?
+    assert !worst.ok && !worst.public_pass && worst.mean_ns == std.u64.MAX
+    let edge = Vec.filled<u64>(600, 14285714)
+    edge[599] += 171
+    assert measure(mut edge)?.ok
+    edge[599] += 1
+    assert !measure(mut edge)?.ok
+}
+
+test "a malformed observation in a later segment fails before the first trace sample" {
+    provide { std.sys.MemFs(), std.sys.Stdio.Capture } {
+        let start = r#"{"name":"arity","position_m":[0,0,1],"segments":[{"ticks":2,"throttle":0},{"ticks":2,"throttle":0,"expect":"#
+        for observation in [r#"{"position_m":[0,1]}"#, r#"{"velocity_mps":[0,0,1,1]}"#, r#"{"rpm":[]}"#] {
+            std.sys.Stdio.Capture.clear_stdout()
+            std.sys.Fs.write_atomic("bad.json", "$start$observation}]}")?
+            assert cli(["trace", "bad.json"]) == 1
+            let failure = std.json.decode<Failure>(std.sys.Stdio.Capture.stdout_text()?)?
+            assert !failure.ok && failure.error.starts_with("bad.json: ")
+        }
+    }
+}
+
+test "a wide tolerance cannot make impossible quad observations valid" {
+    provide { std.sys.MemFs(), std.sys.Stdio.Capture } {
+        let start = r#"{"name":"limits","quad":{},"position_m":[0,0,1],"segments":[{"ticks":1,"throttle":0,"expect":"#
+        for observation in [
+            r#"{"rpm":[-1,0,0,0],"tolerance":100000}"#,
+            r#"{"water_impact_mps":-1,"tolerance":2}"#,
+            r#"{"airflow":[0,1.1],"tolerance":2}"#,
+            r#"{"motor_load":[-1,0,0,0],"tolerance":2}"#,
+        ] {
+            std.sys.Stdio.Capture.clear_stdout()
+            std.sys.Fs.write_atomic("invalid.json", "$start$observation}]}")?
+            assert cli(["check", "invalid.json"]) == 1
+            let failure = std.json.decode<Failure>(std.sys.Stdio.Capture.stdout_text()?)?
+            assert !failure.ok && failure.error.starts_with("invalid.json: tick 1")
+        }
+    }
+}

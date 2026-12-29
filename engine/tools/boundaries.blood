@@ -1,0 +1,243 @@
+namespace tools
+
+// Use identities resolved by Blood. The same check applies to test edges
+// and transitive paths, independent of how symbols are named in source.
+priv const ENGINE: [str; 21] = [
+    "art", "flight", "foley", "forge", "frame", "lab", "lighting", "metal", "models", "overlay",
+    "pilot", "platform", "render", "review", "scenery", "sound", "studio", "surfaces", "tools",
+    "workers", "world"
+]
+
+priv struct Policy {
+    deps: Vec<str> = []
+    caps: Vec<str> = []
+    foreign: bool = false
+}
+
+priv fn policy(name: str) -> Policy fails { workers.Invalid } {
+    match name {
+        "frottle-flight" | "frottle-frame" => Policy {}
+        "frottle-workers" => Policy { caps: ["Fs"] }
+        "frottle-metal" => Policy { foreign: true }
+        "frottle-overlay" => Policy { deps: ["frottle-metal"], foreign: true }
+        "frottle-platform" => Policy { deps: ["frottle-metal", "frottle-workers"], caps: ["Fs"], foreign: true }
+        "frottle-sound" | "frottle-forge" => Policy { deps: ["frottle-flight", "frottle-workers"], caps: ["Fs"] }
+        "frottle-art" => Policy { deps: ["frottle-forge", "frottle-workers"], caps: ["Fs"], foreign: true }
+        "frottle-world" => Policy { deps: ["frottle-flight", "frottle-frame", "frottle-workers"], caps: ["Fs"] }
+        "frottle-surfaces" | "frottle-lighting" => Policy {
+            deps: ["frottle-flight", "frottle-world", "frottle-workers"]
+            caps: ["Fs", "Scheduler"]
+        }
+        "frottle-render" => Policy {
+            deps: [
+                "frottle-flight", "frottle-frame", "frottle-workers", "frottle-world", "frottle-metal",
+                "frottle-lighting", "frottle-surfaces", "frottle-models"
+            ]
+            caps: ["Fs", "Stdio", "Scheduler"]
+        }
+        "frottle-pilot" => Policy { deps: ["bsqlite"], caps: ["Clock", "Fs", "Stdio"] }
+        "bsqlite" => Policy { caps: ["Clock", "Fs", "Stdio"] }
+        "frottle-lab" => Policy { deps: ["frottle-flight", "frottle-frame"], caps: ["Env", "Fs", "Stdio"] }
+        "frottle-models" => Policy { deps: ["frottle-flight", "frottle-workers"], caps: ["Fs", "Stdio"] }
+        "frottle-scenery" => Policy { deps: ["frottle-world", "frottle-workers"], caps: ["Fs", "Stdio"] }
+        "frottle-foley" => Policy { caps: ["Env", "Fs", "Stdio", "Process"] }
+        "frottle-review" => Policy { deps: ["frottle-workers"], caps: ["Env", "Fs", "Stdio", "Process"] }
+        "frottle-tools" => Policy {
+            deps: ["frottle-art", "frottle-forge", "frottle-workers", "frottle-surfaces"]
+            caps: ["Clock", "Env", "Fs", "Process", "Scheduler", "Stdio"]
+        }
+        "frottle-studio" => Policy {
+            deps: [
+                "frottle-flight", "frottle-frame", "frottle-overlay", "frottle-world", "frottle-lighting",
+                "frottle-models", "frottle-render", "frottle-workers", "frottle-metal", "frottle-platform"
+            ]
+            caps: ["Env", "Fs", "Stdio", "Clock", "Scheduler", "Process", "Net"]
+        }
+        "tiny_throttle" => Policy {
+            deps: [
+                "frottle-flight", "frottle-frame", "frottle-pilot", "frottle-overlay", "frottle-world",
+                "frottle-lighting", "frottle-surfaces", "frottle-render", "frottle-workers",
+                "frottle-sound", "frottle-metal", "frottle-platform"
+            ]
+            caps: ["Env", "Fs", "Stdio", "Clock", "Scheduler"]
+        }
+        _ => fail error("Declare the boundary of $name in engine/tools/boundaries.blood")
+    }
+}
+
+@derive(std.Json)
+priv struct Origin {
+    kind: str
+    path: str
+    url: Option<str>
+    tag: Option<str>
+    commit: Option<str>
+    hash: Option<str>
+}
+
+@derive(std.Json)
+priv struct Manifest {
+    name: str
+    source: Origin
+    deps: Vec<str>
+    caps: Vec<str>
+    test_only: bool
+    allow_ffi: bool
+    ffi_summary: Option<str>
+    entry: Option<str>
+}
+
+priv fn manifest(root: str, name: str) -> Manifest needs { std.sys.Process } fails { workers.Invalid } {
+    let cmd = command("blood", ["--json", "--frozen", "pkg", "info", name.clone()])
+    cmd.cwd = root.clone()
+    let info = checked(cmd)?
+    std.json.decode<Manifest>(info.stdout) catch { _ => fail error("Cannot read resolved package metadata for $name") }
+}
+
+priv fn package_dir(name: str) -> str fails { workers.Invalid } {
+    if name == "tiny_throttle" { return "game" }
+    let folder = std.text.strip_prefix(name, "frottle-") catch { _ => fail error("Unknown workspace package $name") }
+    "engine/$folder"
+}
+
+priv fn verify_package(name: str, info: Manifest) fails { workers.Invalid } {
+    let allowed = policy(name)?
+    if info.name != name || info.test_only { fail error("Missing production package $name") }
+    if name == "bsqlite" {
+        if info.source.kind != "git" || info.source.path != "pkg/bsqlite" ||
+           info.source.url != .Some("https://github.com/anomalyco/blood.git") ||
+           info.source.tag != .Some("v0.0.25") ||
+           info.source.commit != .Some("427981f4d5a53da52eaa1f70b75170bd23c2de46") ||
+           info.source.hash != .Some("blake3:0b4426d11974e886ac3b12c4ab2630d7d8eae745d23aa20ae221bdec1ef13e7a") {
+            fail error("Use the locked bsqlite supplied with Blood 0.0.25")
+        }
+    } else {
+        let path = package_dir(name)?
+        if info.source.kind != "workspace" || info.source.path != path {
+            fail error("$name must resolve to $path in this workspace")
+        }
+    }
+    if name == "tiny_throttle" && info.entry != .Some("tiny_throttle.main") {
+        fail error("The game entry must remain tiny_throttle.main")
+    }
+    if info.allow_ffi && !allowed.foreign { fail error("$name cannot declare foreign services") }
+    if info.ffi_summary is .Some(summary) && !summary.starts_with("ffi (0 c_sources,") {
+        fail error("$name must not compile foreign sources")
+    }
+    for dep in info.deps {
+        if !allowed.deps.any({ expected => expected == dep }) {
+            fail error("$name cannot depend on $dep. Pass values across the package boundary.")
+        }
+    }
+    for cap in info.caps {
+        if !allowed.caps.any({ expected => expected == cap }) {
+            fail error("$name cannot request $cap")
+        }
+    }
+}
+
+// Blood 0.0.25 reports production edges in pkg info. Test-only
+// declarations require a separate check in the resolved local manifest.
+priv fn verify_test_edges(name: str, text: str) fails { workers.Invalid } {
+    let source = compact(text)
+    if source.contains("test_deps:") && !source.contains("test_deps:[]") {
+        fail error("$name cannot add test dependencies")
+    }
+    let parts = std.text.splitn(source, "test_caps:[", 2)
+    if parts.len() != 2 { return }
+    let allowed: Vec<str> = match name {
+        "frottle-art" | "frottle-forge" | "frottle-pilot" | "frottle-surfaces" => [".Env"],
+        "frottle-world" => [".Stdio"]
+        "frottle-workers" => [".Scheduler"]
+        "frottle-lighting" => [".Stdio", ".Env", ".Clock"]
+        "frottle-sound" => [".Env", ".Clock"]
+        _ => []
+    }
+    let list = std.text.splitn(parts[1], "]", 2)
+    for cap in list[0].split(",") {
+        if cap != "" && !allowed.contains(cap) { fail error("$name cannot request $cap for tests") }
+    }
+}
+
+priv fn check_member(root: str, name: str) needs { std.sys.Fs, std.sys.Process } fails { workers.Invalid } {
+    verify_package(name, manifest(root, name)?)?
+    if name != "bsqlite" {
+        let path = "$root/${package_dir(name)?}/package.blood"
+        let text = std.sys.Fs.read_text(path) catch { _ => fail error("Cannot read $path") }
+        verify_test_edges(name, text)?
+    }
+}
+
+priv fn validate_members(root: str) needs { std.sys.Fs } fails { workers.Invalid } {
+    let text = std.sys.Fs.read_text("$root/workspace.blood") catch { _ => fail error("Missing workspace.blood") }
+    let workspace = compact(text)
+    if !workspace.contains("members:[\"game\",\"engine/*\"]") {
+        fail error("Review the workspace members in engine/tools/boundaries.blood")
+    }
+    for item in directory("$root/engine")? {
+        if item.kind == .Symlink { fail error("Engine packages must be local directories") }
+        if item.kind != .Dir || !exists("$root/engine/${item.name}/package.blood")? { continue }
+        if !ENGINE.any({ folder => folder == item.name }) {
+            fail error("Declare the boundary of engine/${item.name} in engine/tools/boundaries.blood")
+        }
+    }
+}
+
+priv fn boundaries(root: str) needs { std.sys.Fs, std.sys.Process } fails { workers.Invalid } {
+    validate_members(root)?
+    check_member(root, "tiny_throttle")?
+    check_member(root, "bsqlite")?
+    for folder in ENGINE { check_member(root, "frottle-$folder")? }
+}
+
+priv fn check_boundaries(args: [str]) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { workers.Invalid } {
+    let usage = "Usage  scripts/check-boundaries\nCheck package dependencies, capabilities and Metal readbacks."
+    if help(args, usage)? { return }
+    if !args.is_empty() { fail error(usage) }
+    boundaries(".")?
+    check_readbacks()?
+    say("${ENGINE.len()+1} local packages and locked bsqlite respect their dependency and capability limits.")?
+}
+
+priv fn probe_manifest(name: str) -> Manifest fails { workers.Invalid } {
+    Manifest {
+        name: name.clone()
+        source: Origin { kind: "workspace", path: package_dir(name)?, url: .None, tag: .None, commit: .None, hash: .None }
+        deps: []
+        caps: []
+        test_only: false
+        allow_ffi: false
+        ffi_summary: .None
+        entry: if name == "tiny_throttle" { .Some("tiny_throttle.main") } else { .None }
+    }
+}
+
+test "kernels accept neither worker dependencies nor host capabilities or foreign code" {
+    for name in ["frottle-frame", "frottle-flight"] {
+        let info = probe_manifest(name)?
+        verify_package(name, info)?
+        info.deps.push("frottle-workers")
+        assert (try verify_package(name, info)) is .Err(_)
+        info.deps.clear()
+        info.caps.push("Fs")
+        assert (try verify_package(name, info)) is .Err(_)
+        info.caps.clear()
+        info.allow_ffi = true
+        assert (try verify_package(name, info)) is .Err(_)
+    }
+}
+
+test "packages cannot acquire a codec or database by adding a direct edge" {
+    for name in ["tiny_throttle", "frottle-studio", "frottle-overlay"] {
+        let info = probe_manifest(name)?
+        for dep in ["bsqlite", "opus", "frottle-foley", "frottle-tools"] {
+            info.deps = [dep.clone()]
+            assert (try verify_package(name, info)) is .Err(_)
+        }
+    }
+    let workers = probe_manifest("frottle-workers")?
+    workers.caps.push("Fs")
+    verify_package("frottle-workers", workers)?
+    workers.source.path = "other/workers"
+    assert (try verify_package("frottle-workers", workers)) is .Err(_)
+}

@@ -1,0 +1,87 @@
+namespace lighting
+
+priv const REACH: f32 = 1.2
+
+/// The axis from the nearest point to the cell centre gives a tighter
+/// lower bound on the gap than treating each 4 m cell as a sphere.
+priv fn gap_to_cell(origin: flight.V, s: Solid) -> f32 {
+    let outer = offset(s.lo.sub(origin), -4.0).max(origin.sub(s.hi)).max(flight.V {})
+    let p = offset(origin, 2.0)
+    let axis = p.sub(closest(s, p))
+    let separation = axis.norm2() - 2.0 * sum(axis.abs())
+    outer.length().max(separation / axis.length().max(0.00001))
+}
+
+/// Several small contributors can cross the one-byte threshold together.
+priv fn needs_detail(origin: flight.V, nearby: [u64], solids: [Solid]) -> bool {
+    let visibility: f32 = 0.0
+    for id in nearby {
+        let s = solids[id]
+        if s.lamp { return true }
+        if s.opacity <= 0.72 || largest(s.half) >= 9.0 || smallest(s.half) >= 1.25 { continue }
+        let d = gap_to_cell(origin, s)
+        let gain = square((1.0 - d / REACH).max(0.0))
+        visibility += gain * s.radius * s.opacity / (s.radius + d)
+        if 0.35 * visibility >= 1.0 / 255.0 { return true }
+    }
+    false
+}
+
+priv fn starts(place: world.Place) -> Vec<flight.V> {
+    let points: Vec<flight.V> = []
+    for launch in place.launches() { points.push(launch.at.sub(flight.Z.scale(0.12))) }
+    points
+}
+
+priv fn near_launch(origin: flight.V, points: [flight.V]) -> bool {
+    for at in points {
+        if largest(offset(origin, 2.0).sub(at).abs()) <= 9.0 { return true }
+    }
+    false
+}
+
+priv fn brick_intervals(q: Quality) -> u64 { if q == .Quick { 4 } else { 8 } }
+
+priv fn brick_layout(g: Grid, solids: [Solid], quality: Quality, points: [flight.V]) -> BrickLayout fails { workers.Invalid } {
+    let intervals = brick_intervals(quality)
+    let b = bins(g.volume)
+    let cuts = Vec.filled(g.volume.cells()[2], false)
+    for i in 0..solids.len {
+        let s = solids[i]
+        if s.hi.z < 0.0 { continue }
+        let low = offset(s.lo, -REACH)
+        if largest(s.half) > 15.0 && smallest(s.half) > 2.0 && s.rotation.w == 1.0 {
+            if s.center.z <= 0.0 { continue }
+            low.z = s.hi.z - REACH
+            cuts[cell_of(g.volume, low)[2]] = true
+        }
+        visit(g.volume, low, offset(s.hi, REACH)) { id =>
+            if gap_to_cell(origin_of(g.volume, id), s) <= REACH + 0.0001 {
+                add_to(mut b, id, i)
+            }
+        }
+    }
+    let training = g.place == .Blueprint
+    if !training {
+        for at in points {
+            visit(g.volume, offset(at, -3.0), offset(at, 3.0)) { id =>
+                let _ = reserve(mut b, id)
+            }
+        }
+    }
+
+    let slots = Vec.with_capacity<Slot>(b.rows.len())
+    let used: u64 = 0
+    for row in b.rows {
+        let origin = origin_of(g.volume, row.cell)
+        let fine = training || near_launch(origin, points) || needs_detail(origin, row.items, solids)
+        let n = if fine { intervals } else { intervals / 2 }
+        slots.push(Slot { origin, intervals: n, cut_below: cuts[cell_of(g.volume, origin)[2]] })
+        used += (n + 1) * (n + 1) * (n + 1)
+    }
+    let dims = arrange(mut slots, b.map, g.volume.cells(), intervals)
+    if dims[0] > 256 || dims[1] > 256 || dims[2] > 2048 {
+        fail workers.Invalid { message: "Local irradiance exceeds the 3D atlas" }
+    }
+    BrickLayout { bins: move b, slots: move slots, dims, intervals, used }
+}

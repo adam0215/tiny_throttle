@@ -1,0 +1,188 @@
+namespace art
+
+// Check the actual corner columns. Every edge is undirected, every face
+// follows its own winding and the terminal offset owns no extra corner.
+priv fn verify_edit_mesh(m: EditMesh) -> u64 {
+    assert !m.name.is_empty() && !m.finishes.is_empty() && !m.slots.is_empty()
+    assert m.starts.len() == m.slots.len() + 1 && m.starts[0] == 0
+    assert m.vertices.len() == m.segments.len()
+    assert m.starts[m.slots.len()].to_u64() == m.vertices.len()
+    let edges = Set.new<u64>()
+    for edge in m.edges {
+        assert edge[0] < edge[1] && edge[1].to_u64() < m.points.len()
+        assert edges.insert((edge[0].to_u64() << 32) | edge[1].to_u64())
+    }
+    let used = Vec.filled(m.points.len(), false)
+    for face in 0..m.slots.len() {
+        let start = m.starts[face].to_u64()
+        let end = m.starts[face + 1].to_u64()
+        assert end >= start + 3 && m.slots[face].to_u64() < m.finishes.len()
+        for i in start..end {
+            let a = m.vertices[i]
+            let b = m.vertices[if i + 1 < end { i + 1 } else { start }]
+            let edge = m.edges[m.segments[i].to_u64()]
+            assert (a == edge[0] && b == edge[1]) || (a == edge[1] && b == edge[0])
+            for j in start..i { assert m.vertices[j] != a }
+            used[a.to_u64()] = true
+        }
+    }
+    let loose: u64 = 0
+    for connected in used { if !connected { loose += 1 } }
+    loose
+}
+
+test "editable polygons share reversed edges but retain overprinted faces and loose datums" {
+    let index = EditIndex {}
+    let m = edit_fitting(table("yard/fittings")?, "test", 0)?
+    let far = add(X, Y)
+    EditIndex.face(mut index, mut m, [ZERO, X, far, Y], 0)?
+    EditIndex.face(mut index, mut m, [X, ZERO, Z], 1)?
+    EditIndex.face(mut index, mut m, [Y, far, X, ZERO], 1)?
+    EditMesh.datums(mut m, [ZERO])?
+    assert verify_edit_mesh(m) == 1
+    assert m.points.len() == 10 && m.edges.len() == 10
+    assert m.segments[0] == m.segments[4] && m.starts[3] == 11
+    for i in 0..4 {
+        let opposite = m.vertices[10 - i]
+        assert opposite != m.vertices[i]
+        assert m.points[opposite.to_u64()] == m.points[m.vertices[i].to_u64()]
+    }
+    assert (try EditIndex.face(mut index, mut m, [ZERO, X, Y], 2)) is .Err(_)
+    assert (try EditIndex.face(mut index, mut m, [X, Y, X], 0)) is .Err(_)
+}
+
+test "editable recipes preserve all named tools, original polygons and material slots without files" {
+    let parts: u64 = 0
+    let triangles: u64 = 0
+    for stem in WORKBENCHES {
+        let project = provide { std.sys.Fs.Empty } { edit_workbench(stem, [], [], true)? }
+        assert project.camera.is_none()
+        let forms = recipe(stem)?
+        assert forms.len() == project.meshes.len()
+        for i in 0..forms.len() {
+            let m = project.meshes[i]
+            let source = forms[i]
+            assert m.name == source.name && m.slots.len() == source.faces.len()
+            assert !m.collider && !m.hidden && m.parent.is_none()
+            assert verify_edit_mesh(m) == source.loose.len()
+            for j in 0..source.faces.len() {
+                let patch = source.faces[j]
+                let first = m.starts[j].to_u64()
+                assert m.slots[j].to_u64() == patch.slot
+                assert m.starts[j+1].to_u64() == first + patch.points.len()
+                for k in 0..patch.points.len() {
+                    assert m.points[m.vertices[first+k].to_u64()] == narrow(patch.points[k])
+                }
+                triangles += patch.points.len() - 2
+            }
+            if m.name == "BÄR" {
+                assert m.axes == [Z, Y, mul(X, -1.0)] && m.finishes.len() == 8
+                assert (m.position[2] - 0.363).abs() < 1e-12
+            }
+            parts += 1
+        }
+    }
+    assert parts == 67 && triangles == 68459
+}
+
+test "editable workbenches retain table offsets and move only the selected loose welds" {
+    provide { std.sys.Host } {
+        let stem = "yard/fittings"
+        let obj = edit_workbench(stem, [], [], false)?
+        let glb = workbench(stem, [], [], true)?
+        let changes = r#"[{"shape":"pressing","max_m":[1,1,-0.018],"offset_m":[0,0,-0.002]}]"#
+        let edited = edit_workbench(stem, glb.preview, changes, true)?
+        let before = obj.meshes[1]
+        let after = edited.meshes[1]
+        assert before.name == "pressing" && after.name == before.name
+        assert before.position == [2.35, 0.0, 0.0] && after.position == before.position
+        assert before.vertices.len() == before.slots.len() * 3 && before.vertices == after.vertices
+        assert verify_edit_mesh(before) == 8 && verify_edit_mesh(after) == 8
+        for i in 0..before.points.len() {
+            if i + 8 < before.points.len() { assert before.points[i] == after.points[i] }
+            else { assert before.points[i][2] == -0.019 && after.points[i][2] == -0.021 }
+        }
+        let missing = r#"[{"shape":"absent"}]"#
+        assert (try edit_workbench(stem, [], missing, false)) is .Err(_)
+    }
+}
+
+test "editable assemblies retain their rigs, local contacts and optical finishes" {
+    let count: u64 = 0
+    let glass = false
+    let lamp = false
+    let metal = false
+    let box = false
+    let truck = false
+    let reel = false
+    let tilted = false
+    for name in ASSEMBLIES {
+        let project = provide { std.sys.Host, Angles } { edit_assembly(name)? }
+        let .Some(camera) = project.camera else { assert false; return }
+        assert camera.lens > 0.0 && camera.scale > 0.0
+        let floor = false
+        let posts: u64 = 0
+        let contacts: u64 = 0
+        let names = Set.new<str>()
+        for i in 0..project.meshes.len() {
+            let m = project.meshes[i]
+            assert names.insert(m.name.clone()) && verify_edit_mesh(m) == 0
+            assert dot(cross(m.axes[0], m.axes[1]), m.axes[2]) > 0.999999
+            if m.collider {
+                contacts += 1
+                let .Some(parent) = m.parent else { assert false; return }
+                assert m.hidden && parent < i && !project.meshes[parent].hidden
+                assert m.name.starts_with("COLLIDER_") && m.finishes[0].name == "Contact"
+                if project.meshes[parent].name == "container" {
+                    assert m.position == [0.0, 0.0, 1.2955]
+                    assert length(sub(m.scale, [12.19, 2.438, 2.591])) < 1e-12
+                    assert project.meshes[parent].position == [0.0, -2.32, 0.003]
+                    box = true
+                }
+                if name == "varvet" && m.position == [-0.994, 0.0, 0.789] {
+                    let owner = project.meshes[parent]
+                    assert owner.name == "forklift" && owner.position == [-2.9, 0.68, 0.0]
+                    assert (owner.axes[0][1] - 0.33f64.sin()).abs() < 1e-12
+                    truck = true
+                }
+                if name == "varvet" && m.position == [0.0, 0.0, 0.961] {
+                    let owner = project.meshes[parent]
+                    assert owner.name == "reel" && owner.position == [1.24, 1.75, 0.0]
+                    assert length(sub(m.axes[2], Y)) < 1e-12 && owner.axes[0][1] < 0.0
+                    reel = true
+                }
+                if m.name.starts_with("COLLIDER_cylinder") && length(sub(m.axes[2], X)) < 1e-12 { tilted = true }
+                continue
+            }
+            assert m.parent.is_none()
+            if m.name == "Inspection floor" {
+                assert m.hidden && m.position == [0.0, 0.0, camera.floor - 0.002]
+                floor = true
+            }
+            if m.name.starts_with("Inspection post") { assert m.hidden; posts += 1 }
+            if !m.hidden { count += 1 }
+            for material in m.finishes {
+                let pbr = material.pbr_metallic_roughness
+                if material.name.ends_with("@29") {
+                    assert pbr.roughness_factor == 0.059
+                    assert material.extensions is .Some(optics) && optics.glass.is_some() && optics.refraction.is_some()
+                    glass = true
+                }
+                if material.name.ends_with("@2") {
+                    assert material.emissive_factor.len() == 3
+                    assert material.extensions is .Some(optics) && optics.emission.is_some()
+                    lamp = true
+                }
+                if material.name.ends_with("@5") {
+                    assert pbr.metallic_factor == 0.877 && pbr.roughness_factor == 0.327
+                    metal = true
+                }
+            }
+        }
+        assert floor
+        if name == "books" { assert contacts == 11 && camera.lens == 45.0 }
+        if name == "linen" { assert posts == 2 }
+    }
+    assert count == 22 && glass && lamp && metal
+    assert box && truck && reel && tilted
+}

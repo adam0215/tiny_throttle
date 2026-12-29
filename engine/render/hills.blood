@@ -1,0 +1,49 @@
+namespace render
+
+/// Height and crown placement are independent of the sun. Keep the index
+/// buffer across time changes and upload fresh radiance on the GPU queue.
+pub struct Hills {
+    device: metal.Id
+    vertices: metal.Id
+    indices: metal.Id
+    count: u64
+    coarse: u64
+    initial: world.Daylight
+}
+
+priv fn hills(mut r: metal.Resources, ctx: metal.Context, data: world.Horizon, initial: world.Daylight)
+    -> Option<Hills> needs { metal.Metal } fails { metal.Error } {
+    if data.indices.is_empty() { return .None }
+    .Some(Hills {
+        device: ctx.device, vertices: r.data(ctx, data.vertices)?, indices: r.data(ctx, data.indices)?
+        count: data.indices.len() / 4, coarse: data.coarse, initial
+    })
+}
+
+priv fn refresh_hills(cmd: metal.Id, map: Map, l: world.Daylight, field: [[f32; 4]; 4], fresh: bool)
+    needs { metal.Metal } fails { metal.Error } {
+    let .Some(h) = map.hills else { return }
+    if fresh && l == h.initial { return }
+    let next = map.place.horizon(l, field)
+    let n = next.vertices.len()
+    if n != metal.Metal.length(h.vertices) || next.indices.len() != h.count * 4 {
+        fail metal.Error { message: "Daylight changed the horizon topology" }
+    }
+    let .Some(data) = metal.Metal.data(h.device, next.vertices, n, 0) else {
+        fail metal.Error { message: "Cannot allocate the horizon radiance update" }
+    }
+    defer metal.Metal.release(data)
+    let e = metal.Encoder.blit(cmd)
+    metal.Metal.transfer(e.id, data, 0, h.vertices, 0, n)
+    e.end()
+}
+
+priv fn horizon(enc: metal.Id, map: Map, stage: metal.Id, coarse: bool) needs { metal.Metal } {
+    let .Some(h) = map.hills else { return }
+    let count = if coarse { h.coarse } else { h.count }
+    if count == 0 { return }
+    metal.Metal.culling(enc, 0)
+    metal.Metal.set_pipeline(enc, stage)
+    metal.Metal.vertex_buffer(enc, h.vertices, 0, 1)
+    metal.Metal.indexed(enc, 3, count, 1, h.indices, 0, 1, 0, 0)
+}

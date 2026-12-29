@@ -1,0 +1,219 @@
+namespace sound
+
+priv const DELAY: u64 = 16384
+
+priv struct Line {
+    priv samples: Vec<f32> = Vec.filled<f32>(DELAY, 0.0)
+    priv cursor: u64 = 0, priv valid: u64 = 0
+}
+
+priv fn Line.read(line: Line, age: u64) -> f32 {
+    if age > line.valid { 0.0 } else { line.samples[(line.cursor + DELAY - age) & (DELAY - 1)] }
+}
+
+priv fn Line.push(mut line: Line, value: f32) {
+    line.samples[line.cursor] = value
+    line.cursor = (line.cursor + 1) & (DELAY - 1)
+    if line.valid < DELAY { line.valid += 1 }
+}
+
+@derive(Copy)
+priv struct Tap {
+    priv old: u64 = 1, priv next: u64 = 1, priv fade: f32 = 1.0
+    priv current: Stereo = Stereo {}, priv target: Stereo = Stereo {}
+    priv tone: f32 = 0.0, priv filter: f32 = 1.0
+}
+
+priv fn Tap.set(mut t: Tap, path: Reflection, dt: f32) {
+    let g = path.gain
+    if !path.delay.is_finite() || path.delay < 0.0 || path.delay > 0.16 || !path.cutoff.is_finite()
+        || !g.l.is_finite() || !g.r.is_finite() || g.l.max(g.r) <= 0.0 {
+        t.target = Stereo {}
+        return
+    }
+    let delay = (path.delay / dt).round().clamp(1.0, 16383.0).to_u64()
+    if delay != t.next {
+        t.old = if t.current == mono(0.0) { delay } else { t.next }
+        t.next = delay
+        t.fade = 0.0
+    }
+    t.target = pair(g.l.clamp(0.0, 0.15), g.r.clamp(0.0, 0.15))
+    let omega = std.f32.TAU * path.cutoff.clamp(180.0, 8500.0) * dt
+    t.filter = omega / (1.0 + omega)
+}
+
+priv fn Tap.sample(mut t: Tap, line: Line, ramp: f32, fade: f32) -> Stereo {
+    if t.target == mono(0.0) && t.current == mono(0.0) { return Stereo {} }
+    t.current = t.current.mix(t.target, ramp)
+    if t.target == mono(0.0) && t.current.peak() < 0.000001 {
+        t = Tap {}
+        return Stereo {}
+    }
+    let echo = line.read(t.next)
+    if t.fade < 1.0 {
+        t.fade = (t.fade + fade).min(1.0)
+        echo += (line.read(t.old) - echo) * (1.0 - t.fade)
+    }
+    t.tone += (echo - t.tone) * t.filter
+    t.current.scale(t.tone)
+}
+
+pub struct Returns {
+    priv line: Line = Line {}
+    priv paths: [Tap; 6] = [Tap {}; 6]
+    priv room: Room = Room.new()
+    priv mask: f32 = 0.0, priv target: f32 = 0.0, priv direct: Stereo = Stereo {}
+    priv filter: f32 = 0.0, priv ramp: f32 = 0.0, priv fade: f32 = 0.0
+}
+
+pub fn Returns.new() -> Returns { Returns {} }
+
+pub fn Returns.reset(mut r: Returns) {
+    r.line.valid = 0
+    r.paths = [Tap {}; 6]
+    r.room.clear()
+    r.direct = Stereo {}
+    r.mask = 0.0
+    r.target = 0.0
+}
+
+pub fn Returns.set(mut r: Returns, field: Field, dt: f32) needs { workers.AudioMath } {
+    r.ramp = (dt / 0.018).min(1.0)
+    r.fade = (dt / 0.006).min(1.0)
+    r.filter = 1.0 - workers.AudioMath.decay(-dt * std.f32.TAU * 970.0)
+    r.target = field.motor_mask
+    r.room.set(field.coverage, field.span, dt)
+    for i in 0..6 { r.paths[i].set(field.reflections[i], dt) }
+}
+
+priv fn Returns.reflect(mut r: Returns, dry: Stereo) -> Stereo {
+    let wet = Stereo {}
+    for i in 0..6 { wet = wet.add(r.paths[i].sample(r.line, r.ramp, r.fade)) }
+    r.line.push(0.5 * dry.sum())
+    wet
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+pub fn Returns.render(mut r: Returns, dry: Stereo, ambient: Stereo) -> Stereo {
+    r.mask += (r.target - r.mask) * r.ramp
+    r.direct = r.direct.mix(dry, r.filter)
+    let aircraft = dry.mix(r.direct.scale(0.26), r.mask)
+    let early = r.reflect(dry.add(ambient.scale(0.39)))
+    let send = aircraft.add(early).add(ambient)
+    let signal = send.add(r.room.sample(0.5 * send.sum()))
+    let peak = signal.peak()
+    if peak <= 0.88 { return signal }
+    let over = peak - 0.88
+    signal.scale((0.88 + over / (1.0 + over / 0.116)) / peak)
+}
+
+test "echo delay follows excess distance and resets between rooms" {
+    provide { workers.AudioMath.Native } {
+        let rates: [u64; 3] = [44100, 48000, 96000]
+        for rate in rates {
+            let field = Field {}
+            field.reflections[0] = Reflection { delay: 0.01, gain: pair(0.038, 0.008), cutoff: 3500.0 }
+            let echoes = Returns.new()
+            echoes.set(field, 1.0 / rate.to_f32())
+            let delay = rate / 100
+            assert echoes.reflect(mono(1.0)) == mono(0.0)
+            for _ in 1..delay { assert echoes.reflect(mono(0.0)) == mono(0.0) }
+            let reflection = echoes.reflect(mono(1.0))
+            assert reflection.l > 4.0 * reflection.r && reflection.r > 0.0
+            echoes.reset()
+            echoes.set(field, 1.0 / rate.to_f32())
+            for _ in 0..(delay + 1) { assert echoes.reflect(mono(0.0)) == mono(0.0) }
+        }
+    }
+}
+
+test "a stereo room tail is causal, damped and forgotten on pause at every device rate" {
+    provide { workers.AudioMath.Native } {
+        let rates: [u64; 3] = [44100, 48000, 96000]
+        for rate in rates {
+            let field = Field {}
+            field.room(0.92, 23.0, 0.0)
+            let r = Returns.new()
+            r.set(field, 1.0 / rate.to_f32())
+            let quiet = Stereo {}
+            for _ in 0..(rate / 4) { let _ = r.render(quiet, quiet) }
+            assert r.render(quiet, mono(0.5)) == mono(0.5)
+            let early: f32 = 0.0
+            let late: f32 = 0.0
+            let side: f32 = 0.0
+            for i in 1..rate {
+                let frame = r.render(quiet, quiet)
+                if i < rate * 17 / 1000 { assert frame == quiet }
+                if i < rate / 4 { early += frame.power() }
+                else if i > rate / 2 { late += frame.power() }
+                side += (frame.l - frame.r) * (frame.l - frame.r)
+            }
+            assert early > 0.001 && late / early >= 0.003 && late / early < 0.025
+            assert side > early * 0.15
+            let _ = r.render(mono(0.5), quiet)
+            r.reset()
+            r.set(field, 1.0 / rate.to_f32())
+            for _ in 0..(rate / 8) { assert r.render(quiet, quiet) == quiet }
+        }
+    }
+}
+
+test "leaving a hall preserves the tail but accepts no new excitation outside" {
+    provide { workers.AudioMath.Native } {
+        let hall = Field {}
+        hall.room(1.0, 40.0, 0.0)
+        let room = Returns.new()
+        room.set(hall, DT)
+        let quiet = Stereo {}
+        for _ in 0..12000 { let _ = room.render(quiet, quiet) }
+        let _ = room.render(mono(0.5), quiet)
+        room.set(Field {}, DT)
+        let energy: f32 = 0.0
+        for i in 0..192000 {
+            let frame = room.render(quiet, quiet)
+            if i >= 14400 && i < 24000 { energy += frame.power() }
+        }
+        assert energy > 0.0001
+        assert room.render(mono(0.5), quiet) == mono(0.5)
+        for _ in 0..12000 { assert room.render(quiet, quiet) == quiet }
+    }
+}
+
+test "walls absorb treble until the direct path opens" {
+    provide { workers.AudioMath.Native } {
+        let field = Field {}
+        field.room(0.0, 0.0, 1.0)
+        field.receive(.Gull, mono(0.09), 1.0)
+        field.receive(.Gull, mono(0.63), 0.0)
+        assert (field.masks[Ambient.Gull.id()] - 0.02).abs() < 0.00001
+        let r = Returns.new()
+        r.set(field, DT)
+        let pulse = mono(0.6)
+        let filtered = Stereo {}
+        for _ in 0..7200 { filtered = r.render(pulse, Stereo {}) }
+        let bass = filtered.l
+        for _ in 0..512 {
+            let _ = r.render(mono(-0.6), Stereo {})
+            filtered = r.render(pulse, Stereo {})
+        }
+        assert bass > 0.14 && filtered.l.abs() < bass * 0.1
+        field.room(0.0, 0.0, 0.0)
+        r.set(field, DT)
+        for _ in 0..7200 { filtered = r.render(pulse, Stereo {}) }
+        assert (filtered.l - pulse.l).abs() < 0.001
+    }
+}
+
+test "six reflections and the dry signal share the stereo limiter" {
+    provide { workers.AudioMath.Native } {
+        let f = Field {}
+        f.room(1.0, 31.0, 0.0)
+        f.reflections = [Reflection { delay: 0.009, gain: mono(0.07), cutoff: 6400.0 }; 6]
+        let r = Returns.new()
+        r.set(f, DT)
+        for i in 0..RATE {
+            let v = (i.to_f32() * 0.067).cos()
+            assert r.render(pair(1.13 * v, -v), pair(0.069, 0.071)).peak() < 1.0
+        }
+    }
+}

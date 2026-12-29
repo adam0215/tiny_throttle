@@ -1,0 +1,278 @@
+namespace world
+
+// The scene builder and Studio share model IDs with the offline art pipeline.
+pub const MODELS: u64 = workers.MODELS
+pub const TRACTOR_ID: u16 = workers.TRACTOR_ID
+pub const TUGBOAT_ID: u16 = workers.TUGBOAT_ID
+pub const HOIST_ID: u16 = workers.HOIST_ID
+pub const PLATES_ID: u16 = workers.PLATES_ID
+pub const SLING_ID: u16 = workers.SLING_ID
+pub const LAUNCH_ID: u16 = workers.LAUNCH_ID
+pub const FORKLIFT_ID: u16 = workers.FORKLIFT_ID
+pub const CONTAINER_ID: u16 = workers.CONTAINER_ID
+pub const REEL_ID: u16 = workers.REEL_ID
+pub const FISKARE_ID: u16 = workers.FISKARE_ID
+pub const SNIPA_ID: u16 = workers.SNIPA_ID
+pub const SEGLARE_ID: u16 = workers.SEGLARE_ID
+pub const SASH_ID: u16 = workers.SASH_ID
+pub const VERANDA_ID: u16 = workers.VERANDA_ID
+pub const VERGE_ID: u16 = workers.VERGE_ID
+pub const RIB_ID: u16 = workers.RIB_ID
+pub const PORTAL_ID: u16 = workers.PORTAL_ID
+pub const CABIN_ID: u16 = workers.CABIN_ID
+pub const BOGIE_ID: u16 = workers.BOGIE_ID
+pub const ESTATE_ID: u16 = workers.ESTATE_ID
+pub const CHAPEL_ID: u16 = workers.CHAPEL_ID
+pub const PARASOL_ID: u16 = workers.PARASOL_ID
+pub const PAVILION_ID: u16 = workers.PAVILION_ID
+pub const CUPOLA_ID: u16 = workers.CUPOLA_ID
+pub const HAYLIFT_ID: u16 = workers.HAYLIFT_ID
+pub const PORT_ID: u16 = workers.PORT_ID
+pub const VINDSKIVA_ID: u16 = workers.VINDSKIVA_ID
+pub const GIRDER_ID: u16 = workers.GIRDER_ID
+pub const STANCHION_ID: u16 = workers.STANCHION_ID
+pub const FANLIGHT_ID: u16 = workers.FANLIGHT_ID
+pub const MACHINERY_ID: u16 = workers.MACHINERY_ID
+pub const TIMING_ID: u16 = workers.TIMING_ID
+pub const FYR_ID: u16 = workers.FYR_ID
+pub const KUMMEL_ID: u16 = workers.KUMMEL_ID
+pub const BASTU_ID: u16 = workers.BASTU_ID
+pub const BADHUS_ID: u16 = workers.BADHUS_ID
+pub const HOPPTORN_ID: u16 = workers.HOPPTORN_ID
+pub const KIOSK_ID: u16 = workers.KIOSK_ID
+pub const SLIP_ID: u16 = workers.SLIP_ID
+pub const BANK_ID: u16 = workers.BANK_ID
+pub const BORD_ID: u16 = workers.BORD_ID
+pub const LYKTA_ID: u16 = workers.LYKTA_ID
+pub const WELDER_ID: u16 = workers.WELDER_ID
+pub const WINCH_ID: u16 = workers.WINCH_ID
+pub const HANDEL_ID: u16 = workers.HANDEL_ID
+pub const PINNSTOL_ID: u16 = workers.PINNSTOL_ID
+pub const PALL_ID: u16 = workers.PALL_ID
+pub const PENDEL_ID: u16 = workers.PENDEL_ID
+pub const BRYGGARE_ID: u16 = workers.BRYGGARE_ID
+pub const VATTENKOKARE_ID: u16 = workers.VATTENKOKARE_ID
+pub const GRYTA_ID: u16 = workers.GRYTA_ID
+pub const REDSKAP_ID: u16 = workers.REDSKAP_ID
+pub const KVARNAR_ID: u16 = workers.KVARNAR_ID
+pub const BRADOR_ID: u16 = workers.BRADOR_ID
+pub const BASILIKA_ID: u16 = workers.BASILIKA_ID
+pub const FIKA_ID: u16 = workers.FIKA_ID
+pub const SERVERING_ID: u16 = workers.SERVERING_ID
+pub const DRESSING_ID: u16 = workers.DRESSING_ID
+pub const HANDDUK_ID: u16 = workers.HANDDUK_ID
+pub const KOPP_ID: u16 = workers.KOPP_ID
+pub const BLANDARE_ID: u16 = workers.BLANDARE_ID
+pub const SKALKOPP_ID: u16 = workers.SKALKOPP_ID
+pub const SPISKAPA_ID: u16 = workers.SPISKAPA_ID
+pub const SYREN_ID: u16 = workers.SYREN_ID
+pub const PELARGON_ID: u16 = workers.PELARGON_ID
+pub const APPLEN_ID: u16 = workers.APPLEN_ID
+pub const CITRONER_ID: u16 = workers.CITRONER_ID
+pub const LJUSSTAKAR_ID: u16 = workers.LJUSSTAKAR_ID
+pub const DISKMEDEL_ID: u16 = workers.DISKMEDEL_ID
+pub const BLOMSTERVAS_ID: u16 = workers.BLOMSTERVAS_ID
+pub const GARDIN_ID: u16 = workers.GARDIN_ID
+pub const LOPARE_ID: u16 = workers.LOPARE_ID
+pub const HERBARIUM_ID: u16 = workers.HERBARIUM_ID
+pub const KRUS_ID: u16 = workers.KRUS_ID
+pub const UGN_ID: u16 = workers.UGN_ID
+pub const BALE_ID: u16 = workers.BALE_ID
+pub const KNAP_ID: u16 = workers.KNAP_ID
+pub const TINA_ID: u16 = workers.TINA_ID
+pub const KRANS_ID: u16 = workers.KRANS_ID
+pub const KOKBOK_ID: u16 = workers.KOKBOK_ID
+pub const TVATT_ID: u16 = workers.TVATT_ID
+pub const CYKEL_ID: u16 = workers.CYKEL_ID
+
+pub fn model_preset(id: u64) -> (str, [f32; 3]) {
+    if id >= MODELS { return ("Block", [3.0; 3]) }
+    let (title, _, size, _) = workers.model_meta(id.to_u16())
+    (move title, size)
+}
+
+pub fn model_group(model: u16, group: u16) -> bool {
+    let (_, _, _, count) = workers.model_meta(model)
+    group < count
+}
+
+pub fn model_pack(id: u16) -> workers.Pack needs { std.sys.Fs } fails { workers.Invalid } {
+    let (name, file, size, groups) = workers.model_meta(id)
+    if file == "" { fail workers.Invalid { message: "Unknown model $id" } }
+    let pack = workers.Pack.decode(workers.asset("art/$file.fmp")?)?
+    if pack.size != size || pack.parts.len() != groups.to_u64() {
+        fail workers.Invalid { message: "$name changed bounds or group count. Update the model catalogue." }
+    }
+    move pack
+}
+
+/// A model is decoded once per scene generation and shared by every instance.
+pub struct MeshAsset {
+    pub pack: workers.Pack
+    pub distant: Vec<Option<workers.Mesh>> = []
+    priv outline: std.cell.Cell<Option<f32>> = std.cell.Cell.new(.None)
+}
+
+// Most outdoor models already reach their distance cap at the interior
+// sampling error. Measure a silhouette only when a placement needs it.
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn outline_error(asset: MeshAsset) -> f32 {
+    if asset.outline.get() is .Some(error) { return error }
+    let error = asset.pack.outline_error_m()
+    asset.outline.set(.Some(error))
+    error
+}
+
+pub struct MeshCatalog {
+    pub assets: Vec<MeshAsset> = []
+    pub slots: [u64; 82] = [std.u64.MAX; 82]
+}
+
+priv fn horizon(pack: workers.Pack, id: u64, data: [u8]) -> Vec<Option<workers.Mesh>> fails { workers.Invalid } {
+    let header = 4 * (MODELS + 1)
+    if data.len() < header || id >= MODELS { fail workers.Invalid { message: "Missing distance table" } }
+    let start = std.bytes.load_u32_le(data, 4 * id).to_u64()
+    let end = std.bytes.load_u32_le(data, 4 * (id + 1)).to_u64()
+    if start < header || start > end || end > data.len() {
+        fail workers.Invalid { message: "Invalid distance range for model $id" }
+    }
+    pack.distance_meshes(data[start..end])?
+}
+
+/// Validate each catalogue entry together with the distant representations
+/// indexed by the same part numbers. Hold only one decoded model at a time.
+pub fn check_models() needs { std.sys.Fs } fails { workers.Invalid } {
+    let bytes = workers.asset("art/scans/distance.bin")?
+    for id in 0..MODELS {
+        let pack = model_pack(id.to_u16())?
+        let _ = horizon(pack, id, bytes)?
+    }
+}
+
+pub fn MeshCatalog.load(surfaces: [Surface], distance: bool) -> MeshCatalog
+    needs { std.sys.Fs } fails { workers.Invalid } {
+    let c = MeshCatalog {}
+    let bytes: Vec<u8> = []
+    for s in surfaces {
+        if s.shape != 6 { continue }
+        let id = s.model.to_u64()
+        if id >= MODELS { fail workers.Invalid { message: "Unknown model $id" } }
+        if c.slots[id] == std.u64.MAX {
+            let item = MeshAsset { pack: model_pack(s.model)? }
+            if distance {
+                if bytes.is_empty() { bytes = workers.asset("art/scans/distance.bin")? }
+                item.distant = horizon(item.pack, id, bytes)?
+            }
+            c.slots[id] = c.assets.len()
+            c.assets.push(move item)
+        }
+        if s.group.to_u64() >= c.assets[c.slots[id]].pack.parts.len() {
+            fail workers.Invalid { message: "Model $id has no material ${s.group}" }
+        }
+    }
+    move c
+}
+
+// During construction we need dimensions, paint and contacts. Release the
+// triangle arrays immediately and reuse only these compact placement records.
+@derive(Copy)
+priv struct PlacementGroup {
+    priv center: [f32; 3]
+    priv size: [f32; 3]
+    priv paint: [f32; 4]
+}
+
+pub struct Placement {
+    priv id: u16
+    priv size: [f32; 3]
+    priv parts: Vec<PlacementGroup>
+    priv proxies: Vec<workers.Proxy>
+}
+
+priv fn Scene.placement(mut scene: Scene, model: u16) -> u64 needs { std.sys.Fs } fails { workers.Invalid } {
+    for index in 0..scene.placements.len() {
+        if scene.placements[index].id == model { return index }
+    }
+    let source = model_pack(model)?
+    let parts = Vec.with_capacity<PlacementGroup>(source.parts.len())
+    for part in source.parts {
+        parts.push(PlacementGroup { center: part.center, size: part.size, paint: part.paint })
+    }
+    let slot = scene.placements.len()
+    let proxies = std.mem.take(mut source.proxies)
+    scene.placements.push(Placement { id: model, size: source.size, parts: move parts, proxies: move proxies })
+    slot
+}
+
+/// Entering flight or reloading models in Studio releases the construction cache.
+pub fn Scene.forget_placements(mut scene: Scene) {
+    scene.placements = []
+}
+
+/// Every material and contact moves with the same model frame. A paint
+/// variant replaces just the first swatch, leaving the fixtures unchanged.
+pub fn Scene.variant(mut scene: Scene, id: u64, center: flight.V, size: flight.V, rotation: flight.Q, finish: Option<[f32; 4]>)
+    needs { std.sys.Fs } fails { workers.Invalid } {
+    if id >= MODELS { fail workers.Invalid { message: "Unknown model $id" } }
+    let model = id.to_u16()
+    let slot = scene.placement(model)?
+    let pack: view Placement = scene.placements[slot]
+    let scale = size.quotient(flight.V.from_array(pack.size))
+    let first = scene.surfaces.len()
+    let support_start = scene.fixtures.len()
+    // Append in place, with an atomic rollback across the draw and collision lists.
+    errdefer {
+        scene.surfaces.truncate(first)
+        scene.fixtures.truncate(support_start)
+    }
+    scene.surfaces.reserve(pack.parts.len())
+    scene.fixtures.reserve(pack.proxies.len())
+    for i in 0..pack.parts.len() {
+        let part = pack.parts[i]
+        let origin = scale.mul(flight.V.from_array(part.center))
+        let s = Surface {
+            center: center.add(rotation.rotate_fused(origin)), size: scale.mul(flight.V.from_array(part.size))
+            rotation, paint: if i == 0 { finish ?? part.paint } else { part.paint }
+            shape: 6, model, group: i.to_u16()
+        }
+        if !s.valid() { fail workers.Invalid { message: "Invalid pose for model $id" } }
+        scene.surfaces.push(s)
+    }
+    for proxy in pack.proxies {
+        let shape = support(proxy, center, rotation, scale, [0.0; 4])
+        let .Some(fixture) = flight.Fixture.new(shape.center, shape.size, shape.rotation, shape.uses_round_proxy()) else {
+            fail workers.Invalid { message: "Invalid contact for model $id" }
+        }
+        scene.fixtures.push(fixture)
+    }
+}
+
+pub fn Scene.place_model(mut scene: Scene, id: u64, center: flight.V, size: flight.V, rotation: flight.Q)
+    needs { std.sys.Fs } fails { workers.Invalid } {
+    scene.variant(id, center, size, rotation, .None)?
+}
+
+pub fn Scene.on_base(mut scene: Scene, id: u64, base: flight.V, scale: flight.V, rotation: flight.Q)
+    -> flight.V needs { std.sys.Fs } fails { workers.Invalid } {
+    let (_, source) = model_preset(id)
+    let size = flight.V.from_array(source).mul(scale)
+    let center = base.add(rotation.rotate_fused(flight.Z).scale(0.5 * size.z))
+    scene.place_model(id, center, size, rotation)?
+    size
+}
+
+pub fn Surface.masthead(s: Surface, sailboat: workers.Pack) -> Option<flight.V> {
+    if s.imported() != .Some((SEGLARE_ID, 0)) || sailboat.parts.is_empty() { return .None }
+    let z: f32 = 0.0
+    let tip = flight.V {}
+    for p in sailboat.proxies {
+        if !p.round || p.axes[2][2] <= 0.99 || p.size[2] <= z { continue }
+        z = p.size[2]
+        tip = flight.V.from_array(p.center).add(flight.Z.scale(z * 0.5 - 0.17))
+    }
+    if z == 0.0 { return .None }
+    let hull = sailboat.parts[0]
+    let scale = s.size.quotient(flight.V.from_array(hull.size))
+    let delta = scale.mul(tip.sub(flight.V.from_array(hull.center)))
+    .Some(s.center.add(s.rotation.rotate_fused(delta)))
+}

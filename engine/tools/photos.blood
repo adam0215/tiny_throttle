@@ -1,0 +1,89 @@
+namespace tools
+
+priv fn sinc(t: f64) -> f64 {
+    if t == 0.0 { return 1.0 }
+    let a = t*std.f64.PI
+    a.sin()/a
+}
+
+// Rough linen spans the whole period over 1026 rows. A vertical Lanczos-3
+// pass keeps both edges. Quantise the normalised kernel to 22 fraction bits
+// before applying it to each byte so adjacent channel edges agree.
+priv fn linen(source: [u8]) -> Vec<u8> {
+    let size: u64 = 1024
+    let stride = size*3
+    let scale = 1026.0f64 / 1024.0
+    let radius = 3.0*scale
+    let dest = Vec.filled<u8>(size*stride, 0)
+    for j in 0..size {
+        let center = (j.to_f64()+0.5)*scale
+        let first = (center-radius+0.5).max(0.0).to_u64()
+        let end = (center+radius+0.5).min(1026.0).to_u64()
+        let weights = [0.0f64; 8]
+        let factors = [0i64; 8]
+        let sum: f64 = 0.0
+        for row in first..end {
+            let distance = (row.to_f64()+0.5-center)/scale
+            let w = if distance.abs() < 3.0 { sinc(distance)*sinc(distance/3.0) } else { 0.0 }
+            weights[row-first] = w
+            sum += w
+        }
+        for i in 0..(end-first) { factors[i] = (weights[i]/sum*4194304.0).round().to_i64() }
+        for col in 0..stride {
+            let value: i64 = 2097152
+            for row in first..end { value += source[row*stride+col].to_i64()*factors[row-first] }
+            dest[j*stride+col] = if value <= 0 { 0 } else if value >= 255*4194304 { 255 } else { (value >> 22).to_u8() }
+        }
+    }
+    move dest
+}
+
+// ImageMagick supplies only the image codec. Read a dimensioned PPM
+// stream and reject all unexpected sizes before accessing RGB triplets.
+priv fn scan(path: str, side: u64, allow_linen: bool) -> Vec<u8>
+    needs { std.sys.Fs, std.sys.Process } fails { workers.Invalid } {
+    let source = std.path.resolve(path) catch { _ => fail error("Cannot find $path") }
+    let data = binary("magick", [source, "-strip", "-depth", "8", "ppm:-"], 3*side*(side+2)+256)?
+    let header = "P6\n$side $side\n255\n"
+    if std.bytes.starts_with(data, header) && data.len() == header.len() + 3*side*side {
+        return data.slice(header.len(), data.len())
+    }
+    let oversized = "P6\n1024 1026\n255\n"
+    if allow_linen && std.bytes.starts_with(data, oversized) && data.len() == oversized.len() + 3*1024*1026 {
+        return linen(data[oversized.len()..data.len()])
+    }
+    fail error("Expected ${side}×${side} RGB in $path")
+}
+
+priv fn photo(path: str) -> Vec<simd<f32, 4>>
+    needs { std.sys.Fs, std.sys.Process } fails { workers.Invalid } {
+    let source = std.path.resolve(path) catch { _ => fail error("Cannot find $path") }
+    let size: u64 = 2048
+    let bytes = binary("magick", [source, "-resize", "2048x2048!", "-depth", "8", "rgba:-"], size*size*4)?
+    if bytes.len() != size*size*4 { fail error("Expected a single photograph in $path") }
+    let linear = linear_table()
+    let plane = Vec.with_capacity<simd<f32, 4>>(size*size)
+    for i in 0..(size*size) {
+        let n = 4*i
+        plane.push(pixel(linear[bytes[n].to_u64()], linear[bytes[n+1].to_u64()], linear[bytes[n+2].to_u64()], unit(bytes[n+3])))
+    }
+    move plane
+}
+
+
+priv fn workshop_wood(folder: str) -> Maps needs { std.sys.Fs, std.sys.Process } fails { workers.Invalid } {
+    let color = scan("$folder/wood_table_diff.jpg", 2048, false)?
+    let arm = scan("$folder/wood_table_arm.jpg", 2048, false)?
+    let normal = scan("$folder/wood_table_nor_gl.jpg", 2048, false)?
+    let height = scan("$folder/wood_table_disp.jpg", 2048, false)?
+    let linear = linear_table()
+    let pairs = color.len()/3
+    let a = Vec.with_capacity<simd<f32, 4>>(pairs)
+    let b = Vec.with_capacity<simd<f32, 4>>(pairs)
+    for i in 0..pairs {
+        let n = 3*i
+        a.push(pixel(linear[color[n].to_u64()], linear[color[n+1].to_u64()], linear[color[n+2].to_u64()], unit(arm[n])))
+        b.push(pixel(unit(normal[n]), unit(normal[n+1]), unit(arm[n+1]), unit(height[n])))
+    }
+    Maps { color: move a, detail: move b }
+}

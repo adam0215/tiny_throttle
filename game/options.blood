@@ -1,0 +1,41 @@
+namespace tiny_throttle
+
+pub fn number(name: str, fallback: u32, limit: u32) -> u32 needs { std.sys.Env } fails { workers.Invalid } {
+    let value = std.os.env(name) catch { std.NotFound {} => return fallback }
+    let n = std.num.parse_u32(value) catch { _ => fail workers.Invalid { message: "$name expects 0..$limit, got $value" } }
+    if n > limit { fail workers.Invalid { message: "$name expects 0..$limit, got $value" } }
+    n
+}
+
+pub fn laps() -> u64 needs { std.sys.Env } fails { workers.Invalid } {
+    let n = number("TT_LAPS", 1, 120)?
+    if n == 0 { fail workers.Invalid { message: "TT_LAPS must be positive" } }
+    n.to_u64()
+}
+
+pub fn enabled(key: str) -> bool needs { std.sys.Env } { (std.os.env(key) ?? "") == "1" }
+
+// The interactive host and offscreen jobs must build the same geometry.
+priv fn runtime_options(place: world.Place) -> render.Options needs { std.sys.Env } fails { workers.Invalid } {
+    render.Options {
+        cache: number("TT_CACHE", 1, 1)? == 1
+        occlusion: number("TT_OCCLUSION", 1, 1)? == 1
+        distance: number("TT_DISTANCE", 1, 1)? == 1
+        stove: place == .Skaret && number("TT_SMOKE", 0, 1)? == 1
+        ..render.Options.at(place)
+    }
+}
+
+pub fn options(place: world.Place) -> render.Options needs { std.sys.Env } fails { workers.Invalid } {
+    let s = runtime_options(place)?
+    let hour = std.num.parse_f32(std.os.env("TT_HOUR") ?? "15.5") catch { std.Malformed {} => fail workers.Invalid { message: "TT_HOUR expects a decimal hour from 0 to 24" } }
+    if !(hour >= 0.0 && hour <= 24.0) { fail workers.Invalid { message: "TT_HOUR expects a decimal hour from 0 to 24" } }
+    s.time = .Some(hour)
+    s.reflection = number("TT_REFLECTION", s.reflection, 2)?
+    s.water = number("TT_WATER", s.water, 2)?
+    s.bloom = number("TT_BLOOM", 1, 1)?.to_f32()
+    s.tone = number("TT_TONE", s.tone, 3)?
+    s.stochastic = number("TT_STOCHASTIC", if s.stochastic { 1 } else { 0 }, 1)? == 1
+    s.debug = number("TT_DEBUG", s.debug, 8)?
+    s
+}

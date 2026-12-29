@@ -1,0 +1,105 @@
+namespace art
+
+// A polygon has a canonical first corner but preserves its winding. Sorting
+// by slot and then by the loop gives the same order as the editable OBJ
+// regardless of which end of a tool the recipe visits first.
+priv struct Loop {
+    slot: u64
+    ring: Vec<GridPoint>
+}
+
+priv fn on_grid(p: GridPoint) -> [f64; 3] {
+    [p.x.to_f64()/10000.0, p.y.to_f64()/10000.0, p.z.to_f64()/10000.0]
+}
+
+priv fn polygon(shape: str, face: Patch) -> Loop fails { workers.Invalid } {
+    let count = face.points.len()
+    if count < 3 || face.slot >= 128 { fail invalid("Invalid polygon on $shape") }
+    let ring = Vec.with_capacity<GridPoint>(count)
+    let head: u64 = 0
+    for p in face.points {
+        for v in p {
+            if !v.is_finite() || v.abs() > 8192.0 { fail invalid("Invalid point on $shape") }
+        }
+        let key = grid(single(p))
+        for q in ring {
+            if q == key { fail invalid("A polygon on $shape collapses at 0.1 mm resolution") }
+        }
+        if !ring.is_empty() && key < ring[head] { head = ring.len() }
+        ring.push(key)
+    }
+    let ordered = Vec.with_capacity<GridPoint>(count)
+    for i in 0..count { ordered.push(ring[(i+head)%count]) }
+    Loop { slot: face.slot, ring: move ordered }
+}
+
+priv fn compare_loops(a: Loop, b: Loop) -> std.Ordering {
+    if a.slot != b.slot { return std.Ord.cmp(a.slot, b.slot) }
+    for i in 0..std.num.min(a.ring.len(), b.ring.len()) {
+        if a.ring[i] != b.ring[i] { return std.Ord.cmp(a.ring[i], b.ring[i]) }
+    }
+    std.Ord.cmp(a.ring.len(), b.ring.len())
+}
+
+priv fn mesh_part(form: Form) -> forge.Component fails { workers.Invalid } {
+    if form.name == "" || form.faces.is_empty() { fail invalid("Each fitting needs a name and polygons") }
+    let loops = Vec.with_capacity<Loop>(form.faces.len())
+    for patch in form.faces { loops.push(polygon(form.name, patch)?) }
+    loops.sort_by { a, b => compare_loops(a, b) }
+
+    let count: u64 = 0
+    for face in loops { count += face.ring.len()-2 }
+    let section = forge.Component { name: form.name.clone(), faces: Vec.with_capacity<forge.ComponentFace>(count) }
+    for p in form.loose {
+        for v in p {
+            if !v.is_finite() || v.abs() > 8192.0 { fail invalid("Invalid mounting point on ${form.name}") }
+        }
+        section.loose.push(on_grid(grid(single(p))))
+    }
+    for face in loops { triangulate(mut section, face)? }
+    move section
+}
+
+priv fn sculpted_parts(forms: [Form]) -> Vec<forge.Component> fails { workers.Invalid } {
+    let parts = Vec.with_capacity<forge.Component>(forms.len())
+    let names = Set.new<str>()
+    for form in forms {
+        if !names.insert(form.name.clone()) { fail invalid("Duplicate fitting ${form.name}") }
+        parts.push(mesh_part(form)?)
+    }
+    move parts
+}
+
+/// Generate an editable OBJ from explicit polygons alone. No file service
+/// or pre-existing mesh is needed to choose the diagonals or vertex order.
+pub fn sculpt(forms: [Form], stem: str) -> Vec<u8> fails { workers.Invalid } {
+    let work = table(stem)?
+    let parts = sculpted_parts(forms)?
+    wavefront(work.site, parts)?
+}
+
+test "a changed slot, point or winding survives canonical ordering" {
+    let m = Form { name: "test" }
+    m.face([ZERO, X, [1.0, 1.0, 0.0], Y], 2)
+    let before = mesh_part(m)?
+    let original = m.faces[0].points.clone()
+    m.faces[0].points = [X, [1.0, 1.0, 0.0], Y, ZERO]
+    let rotated = mesh_part(m)?
+    assert before.faces[0].points == rotated.faces[0].points
+    assert before.faces[1].points == rotated.faces[1].points
+
+    m.faces[0].slot = 3
+    let finish = mesh_part(m)?
+    assert finish.faces[0].slot == 3 && finish.faces[1].slot == 3
+    m.faces[0].slot = 2
+    m.faces[0].points = move original
+    m.faces[0].points[0] = [0.0, 0.0, 0.012]
+    let lifted = mesh_part(m)?
+    assert !unchanged(before, lifted)
+    m.faces[0].points[0] = ZERO
+    m.faces[0].points.reverse()
+    let reversed = mesh_part(m)?
+    assert !unchanged(before, reversed)
+    m.faces[0].points[1] = m.faces[0].points[0]
+    assert (try mesh_part(m)) is .Err(_)
+}

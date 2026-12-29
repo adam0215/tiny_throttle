@@ -1,0 +1,219 @@
+namespace forge
+
+// The first pass consumes transformed triangle corners. The next two read
+// indexed FMP vertices directly, with no second triangle soup in memory.
+@derive(Copy)
+priv struct Faces {
+    corners: [[workers.Vertex; 3]] = []
+    vertices: [workers.Vertex] = []
+    triangles: [[u16; 3]] = []
+}
+
+priv fn Faces.len(s: Faces) -> u64 { s.corners.len() + s.triangles.len() }
+
+priv fn Faces.at(s: Faces, i: u64) -> [workers.Vertex; 3] {
+    if !s.corners.is_empty() { return s.corners[i] }
+    let ids = s.triangles[i]
+    [s.vertices[ids[0].to_u64()], s.vertices[ids[1].to_u64()], s.vertices[ids[2].to_u64()]]
+}
+
+priv struct Grid {
+    pitch: f32
+    divisions: Map<Cell, f32> = Map.new()
+}
+
+@derive(Copy, Eq, Hash)
+priv struct Key {
+    point: Cell
+    normal: Cell
+}
+
+priv fn Grid.key(g: Grid, v: workers.Vertex) -> Key {
+    let p = flight.V.from_array(v.point)
+    let k = cell(p, g.pitch)
+    if !g.divisions.is_empty() && g.divisions.lookup(k) is .Some(n) { k = cell(p, g.pitch, n) }
+    let axis = flight.V.from_array(v.normal).add(flight.V.splat(1.0)).scale(1.5)
+    let shade = bits(flight.v(axis.x.round(), axis.y.round(), axis.z.round()))
+    Key { point: k, normal: shade }
+}
+
+priv fn same_outline(a: workers.Mesh, b: workers.Mesh, tolerance: f32) -> bool {
+    for d in workers.directions() {
+        if (a.support(d) - b.support(d)).abs() > tolerance { return false }
+    }
+    true
+}
+
+// Refine only those cells that can restore a missing span. One thin rail
+// should not pull an entire group of distant fasteners back into the view.
+priv fn Grid.refine(mut g: Grid, near: workers.Mesh, far: workers.Mesh, divisions: f32) -> bool {
+    let directions = workers.directions()
+    let edges: [f32; 26] = [0.0; 26]
+    let n: u64 = 0
+    for i in 0..26 {
+        let d = directions[i]
+        let edge = far.support(d)
+        if near.support(d) > edge + g.pitch {
+            directions[n] = d
+            edges[n] = edge
+            n += 1
+        }
+    }
+    if n == 0 { return false }
+    for v in near.vertices {
+        let p = flight.V.from_array(v.point)
+        for i in 0..n {
+            if p.dot(flight.V.from_array(directions[i])) > edges[i] {
+                g.divisions.insert(cell(p, g.pitch), divisions)
+                break
+            }
+        }
+    }
+    true
+}
+
+@derive(Copy)
+priv struct Shading {
+    normal: Average = Average {}
+    visibility: f32 = 0.0
+}
+
+priv struct Samples {
+    positions: Map<Cell, Average> = Map.new()
+    normals: Map<Key, Shading> = Map.new()
+}
+
+priv fn plane(face: [workers.Vertex; 3]) -> flight.V {
+    let a = flight.V.from_array(face[0].point)
+    let b = flight.V.from_array(face[1].point)
+    let c = flight.V.from_array(face[2].point)
+    b.sub(a).cross(c.sub(a))
+}
+
+priv fn samples(faces: Faces, grid: Grid) -> Samples {
+    let out = Samples {}
+    for i in 0..faces.len() {
+        let face = faces.at(i)
+        let area = plane(face).length()
+        if area <= 1.0e-12 { continue }
+        for v in face {
+            let k = grid.key(v)
+            let slot = out.positions.ensure(k.point, Average {})
+            out.positions.with_value_mut(slot) { mut sample =>
+                Average.append(mut sample, flight.V.from_array(v.point), area)
+            }
+            let shade = out.normals.ensure(k, Shading {})
+            out.normals.with_value_mut(shade) { mut sample =>
+                Average.append(mut sample.normal, flight.V.from_array(v.normal), area)
+                sample.visibility += v.ambient * area
+            }
+        }
+    }
+    move out
+}
+
+priv fn fingerprint(ids: [u16; 3]) -> u64 {
+    let a = ids[0].to_u64()
+    let b = ids[1].to_u64()
+    let c = ids[2].to_u64()
+    let lo = std.num.min(std.num.min(a, b), c)
+    let hi = std.num.max(std.num.max(a, b), c)
+    lo | ((a + b + c - lo - hi) << 16) | (hi << 32)
+}
+
+priv fn normal(sample: Shading, face: flight.V) -> flight.V fails { workers.Invalid } {
+    let .Some(n) = unit(Average.center(sample.normal)) else { fail invalid("Degenerate detail normal") }
+    // A very narrow face can turn almost edge-on. Reflect just this corner
+    // into the new hemisphere to preserve detail on adjacent surfaces.
+    let d = face.dot(n)
+    if d < 0.0 { return unit(n.sub(face.scale(2.0 * d))) ?? face }
+    n
+}
+
+priv fn reduce(faces: Faces, grid: Grid, ambient: (flight.V, flight.V, f32) -> f32) -> workers.Mesh
+    fails { workers.Invalid } {
+    let table = samples(faces, grid)
+    let shared = Map.new<Key, u16>()
+    let seen = Set.new<u64>()
+    let output = workers.Mesh {}
+    for i in 0..faces.len() {
+        let face = faces.at(i)
+        let keys = [grid.key(face[0]), grid.key(face[1]), grid.key(face[2])]
+        let points = [flight.V {}; 3]
+        let missing = for j in 0..3 {
+            let .Some(sample) = table.positions.lookup(keys[j].point) else { break true }
+            points[j] = Average.center(sample)
+        } else { false }
+        if missing { continue }
+        let next = points[1].sub(points[0]).cross(points[2].sub(points[0]))
+        if plane(face).dot(next) <= 0.0 { continue }
+        let .Some(axis) = unit(next) else { continue }
+        let ids: [u16; 3] = [0; 3]
+        for j in 0..3 {
+            let k = keys[j]
+            let .Some(sample) = table.normals.lookup(k) else { fail invalid("Missing detail sample") }
+            let n = normal(sample, axis)?
+            let shading = Key { point: k.point, normal: bits(n) }
+            if shared.lookup(shading) is .Some(known) { ids[j] = known; continue }
+            if output.vertices.len() >= 65535 { fail invalid("More than 65535 vertices in one finish") }
+            let value = (sample.visibility / sample.normal.weight).clamp(0.0, 1.0)
+            let v = workers.Vertex { point: points[j].array(), normal: n.array(), ambient: ambient(points[j], n, value) }
+            ids[j] = output.vertices.len().to_u16()
+            shared.insert(shading, ids[j])
+            output.vertices.push(v)
+        }
+        if seen.insert(fingerprint(ids)) { output.triangles.push(ids) }
+    }
+    move output
+}
+
+// Far centroids may lie inside other geometry. Use area-weighted visibility
+// from the near mesh instead of probing again at that centroid.
+priv fn transfer(faces: Faces, grid: Grid) -> workers.Mesh fails { workers.Invalid } {
+    reduce(faces, grid) { _, _, value => value }?
+}
+
+priv fn simplify(near: workers.Mesh, tolerance: f32, wider: Option<f32>) -> workers.Mesh fails { workers.Invalid } {
+    let faces = Faces { vertices: near.vertices.view_of(), triangles: near.triangles.view_of() }
+    let grid = Grid { pitch: tolerance }
+    let far = transfer(faces, grid)?
+    if wider is .Some(pitch) && far.triangles.len() > 768 && far.triangles.len() * 5 > near.triangles.len() * 3 {
+        let coarse = transfer(faces, Grid { pitch })?
+        if !coarse.triangles.is_empty() && coarse.triangles.len() * 4 < far.triangles.len() * 3 &&
+           same_outline(near, coarse, tolerance) {
+            return move coarse
+        }
+    }
+    let levels: [f32; 5] = [2.0, 4.0, 8.0, 16.0, 32.0]
+    for n in levels {
+        if !grid.refine(near, far, n) { break }
+        far = transfer(faces, grid)?
+    }
+    if !same_outline(near, far, tolerance) { return near.clone() }
+    move far
+}
+
+priv fn longest_side(v: [f32; 3]) -> f32 { v[0].max(v[1]).max(v[2]) }
+
+priv fn build(groups: [Source], size: [f32; 3]) -> Vec<workers.Part> fails { workers.Invalid } {
+    let edge = longest_side(size)
+    let field = shell(groups, edge / 46.0)
+    let grid = Grid { pitch: edge / 1427.0 }
+    let parts = Vec.with_capacity<workers.Part>(groups.len())
+    for g in groups {
+        let faces = Faces { corners: g.faces.view_of() }
+        let near = reduce(faces, grid) { p, n, _ => Shell.ambient(field, p, n) }?
+        if near.triangles.is_empty() { fail invalid("A material group has no visible triangles at physical scale") }
+        let far = simplify(near, edge / 38.0, .Some(edge / 21.0))?
+        parts.push(workers.Part.new(g.paint, move near, move far))
+    }
+    move parts
+}
+
+pub fn import_model(data: [u8], folder: str) -> workers.Pack needs { std.sys.Fs } fails { workers.Invalid } {
+    let source = model(data, folder)?
+    let a = assemble(source)?
+    let size = Bounds.size(a.bounds).array()
+    let parts = build(a.groups, size)?
+    workers.Pack { size, parts: move parts, proxies: move a.proxies }
+}

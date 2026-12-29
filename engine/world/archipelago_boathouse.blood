@@ -1,0 +1,112 @@
+namespace world
+
+priv fn shed_gable(mut s: Scene, site: CoastalSite, size: flight.V, wall: [f32; 4], door: [f32; 4])
+    needs { std.sys.Fs } fails { workers.Invalid } {
+    let peak = site.shifted(flight.Z.scale(size.z), 0.0)
+    let scale = flight.v(1.0, size.y / 5.0, size.x / 1.8)
+    let (_, trim) = model_preset(VINDSKIVA_ID.to_u64())
+    let (_, gate) = model_preset(PORT_ID.to_u64())
+    let ridge = peak.at(scale.mul(flight.v(-0.222, 0.0, 0.7773)))
+    let opening = site.at(flight.v(-0.1265, 0.0, 1.2633))
+    s.variant(VINDSKIVA_ID.to_u64(), ridge, flight.V.from_array(trim).mul(scale), site.yaw, .Some(wall))?
+    s.variant(PORT_ID.to_u64(), opening, flight.V.from_array(gate), site.yaw, .Some(door))?
+
+    // Cover strips run above the door but stop at the casings. Vary
+    // exposed end grain of the planks next to the damp sill.
+    for i in 0..35 {
+        let n = i.to_f32() - 17.0
+        let y = n * 0.168
+        if y.abs() >= size.y * 0.5 - 0.09 { continue }
+        let lower = if y.abs() < 1.29 { 2.545 } else { 0.112 + 0.034 * (n * 7.315).sin() }
+        let height = size.z - lower
+        let color = tint(wall, 0.94 + 0.07 * (n * 1.78).cos())
+        site.trim(mut s, flight.v(-0.021, y, lower + height * 0.5), flight.v(0.048, 0.043, height), color)
+    }
+}
+
+priv fn boathouse_casement(mut s: Scene, site: CoastalSite, width: f32, height: f32)
+    needs { std.sys.Fs } fails { workers.Invalid } {
+    let normal = site.yaw.rotate_fused(flight.X.neg())
+    s.sash(site.origin.add(normal.scale(0.213)), normal, width, height)?
+}
+
+priv fn shed_shutter(mut s: Scene, site: CoastalSite, accent: [f32; 4], side: f32, opened: f32) {
+    let hinge = site.shifted(flight.v(-0.121, side * 0.634, 0.0), -side * opened)
+    let at = hinge.shifted(flight.v(0.0, -side * 0.314, 0.0), 0.0)
+    at.solid(mut s, flight.V {}, flight.v(0.063, 0.611, 1.187), accent)
+    for j in 0..5 {
+        let y = (j.to_f32() - 2.0) * 0.121
+        let color = tint(accent, 0.975 + 0.043 * (y * 19.0).sin())
+        at.trim(mut s, flight.v(-0.038, y, 0.0), flight.v(0.02, 0.112, 1.182), color)
+    }
+    for end in COAST_SIDES {
+        let z = end * 0.422
+        at.trim(mut s, flight.v(-0.062, 0.0, z), flight.v(0.041, 0.608, 0.082), accent)
+        at.trim(mut s, flight.v(-0.088, side * 0.157, z), flight.v(0.023, 0.357, 0.047), IRON)
+        hinge.rod(mut s, flight.v(-0.078, 0.0, z - 0.072), flight.v(-0.078, 0.0, z + 0.072), 0.041, IRON)
+    }
+}
+
+priv fn boat_shed(mut s: Scene, site: CoastalSite, size: flight.V, paint: [f32; 4], serial: u64)
+    needs { std.sys.Fs } fails { workers.Invalid } {
+    let accent = match serial {
+        0 | 1 | 2 | 4 | 6 | 7 | 9 | 11 => SNOW
+        3 | 5 | 12 => LIMEWASH
+        8 => tint(paint, 0.66)
+        10 => PINE_GREEN
+        _ => tint(paint, 0.76)
+    }
+    site.solid(mut s, flight.Z.scale(size.z * 0.5), size, paint)
+    coastal_fascia(mut s, site, size)
+    let tiles = match serial {
+        3 | 13 => SLATE
+        0 | 2 | 8 | 12 => CLAY_TILE
+        6 | 9 => tint(ROOF_TILE, 1.21)
+        _ => ROOF_TILE
+    }
+    let rise = size.y * (0.353 + 0.046 * (serial.to_f32() * 1.8).cos())
+    let ridge = site.shifted(flight.Z.scale(size.z), 0.0)
+    coastal_roof(mut s, ridge, flight.v(size.x, size.y, rise), paint, tiles)
+    let front = site.shifted(flight.v(-size.x * 0.5, 0.0, 0.0), 0.0)
+    shed_gable(mut s, front, flight.v(rise, size.y, size.z), paint, accent)?
+    let upper = front.shifted(flight.Z.scale(size.z + 0.42), 0.0)
+    if serial is 1 | 2 | 4 | 6 | 7 | 9 | 12 {
+        let offset: f32 = if serial == 4 { 0.28 } else { 0.0 }
+        let frame = upper.shifted(flight.v(-0.027, offset, 0.0), 0.0)
+        frame.trim(mut s, flight.v(-0.072, 0.0, 0.0), flight.v(0.033, 1.315, 1.252), TAR)
+        for sign in COAST_SIDES {
+            let open: f32 = match serial {
+                2 if sign < 0.0 => 1.25
+                4 => 0.77 + 0.42 * sign
+                7 if sign > 0.0 => 0.503
+                _ => 0.0
+            }
+            shed_shutter(mut s, frame, accent, sign, open)
+        }
+        upper.trim(mut s, flight.v(-0.096, offset, -0.66), flight.v(0.231, 1.57, 0.074), SNOW)
+    } else if serial != 8 {
+        boathouse_casement(mut s, upper, 0.76, 0.72)?
+    }
+    if serial is 0 | 3 | 5 | 8 | 11 | 13 {
+        boathouse_casement(mut s, front.shifted(flight.v(0.0, -1.715, 1.57), 0.0), 0.693, 0.894)?
+    }
+
+    let back = site.shifted(flight.v(size.x * 0.5, 0.0, 0.0), std.f32.PI)
+    shed_vent(mut s, site.shifted(flight.v(size.x * 0.208, 0.0, size.z + rise), 0.0), serial)
+    loft(mut s, front, size.z, serial, accent)
+    if serial % 3 != 2 { awning(mut s, back.shifted(flight.v(0.0, 0.79, 2.565), 0.0), 1.699, .None) }
+    coastal_entrance(mut s, back.shifted(flight.v(0.0, 0.79, 0.0), 0.0), accent)
+    boathouse_casement(mut s, back.shifted(flight.v(0.0, -0.79, 1.61), 0.0), 0.93, 0.94)?
+    for sign in COAST_SIDES {
+        let at = flight.v(sign * size.x * 0.23, sign * size.y * 0.5, 1.75)
+        boathouse_casement(mut s, site.shifted(at, -sign * std.f32.HALF_PI), 1.01, 0.98)?
+    }
+
+    // Lifting beam, iron stay and tackle over the double doors.
+    if serial % 2 == 0 && !(serial is 4 | 12) {
+        front.trim(mut s, flight.v(-0.397, 0.0, 2.85), flight.v(0.929, 0.108, 0.129), TAR)
+        front.rod(mut s, flight.v(-0.731, 0.0, 2.905), flight.v(0.0, 0.0, 3.289), 0.03, IRON)
+        front.rod(mut s, flight.v(-0.731, 0.0, 2.85), flight.v(-0.731, 0.0, 2.36), 0.021, TAR)
+        front.rod(mut s, flight.v(-0.731, -0.046, 2.37), flight.v(-0.731, 0.046, 2.37), 0.175, IRON)
+    }
+}

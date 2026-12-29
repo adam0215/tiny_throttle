@@ -1,0 +1,83 @@
+namespace tiny_throttle
+
+// Use physical thumbstick travel for every measurement, including the first
+// neutral report. Each test crosses the same dead zone and precision curve.
+priv fn xbox_input(mut controls: Controls, s: Settings, lift: f32, roll: f32, pitch: f32) -> flight.Input {
+    let pad = workers.Pad { axes: [0.0, lift, roll, pitch] }
+    let sample = controls.sample(.Some(pad), 0, s.calibration, 0.0, false)
+    let p = s.profile()
+    shape_xbox(sample.input, p.throttle_mid, p.precision)
+}
+
+test "sport thumbstick corrections straddle static hover with fine roll authority" {
+    let s = Settings { drone: .Whoop, ..Settings.defaults() }
+    let controls = Controls {}
+    let p = s.drone.profile()
+    let tune = s.tune()
+    let idle = xbox_input(mut controls, s, 0.0, 0.0, 0.0)
+    assert tune.collective(p, idle.throttle) == 0.0
+    let weight = tune.collective(p, tune.throttle_mid)
+    let full = xbox_input(mut controls, s, 1.0, 0.0, 0.0)
+    assert tune.collective(p, full.throttle) / weight > 6.0
+    let probes: [(f32, f32, f32); 3] = [
+        (0.39, 0.88, 1.0), (0.48, 0.995, 1.005), (0.57, 1.0, 1.12),
+    ]
+    for (travel, lo, hi) in probes {
+        let input = xbox_input(mut controls, s, travel, 0.25, 0.0)
+        let lift = tune.collective(p, input.throttle) / weight
+        let roll = tune.target_dps(input.axes).x
+        assert lift > lo && lift < hi
+        assert roll >= 5.0 && roll < 14.0
+    }
+}
+
+priv fn quarter_tap(d: flight.Drone, course: flight.Course) -> (f32, f32) {
+    let s = Settings { drone: d, ..Settings.defaults() }
+    let controls = Controls {}
+    let _ = xbox_input(mut controls, s, 0.0, 0.0, 0.0)
+    let zone = s.calibration.deadzone
+    let hover = zone + (1.0 - zone) * s.profile().throttle_mid
+    let start = flight.v(-2.84, -1.98, 1.65)
+    let quad = flight.Quad.launch(d, start, 0.0)
+    let tune = s.tune()
+    // At 500 Hz the pitch tap lasts half a second, then Acro holds attitude for a second.
+    for (ticks, pitch) in [(250u64, 0.25f32), (500, 0.0)] {
+        let input = xbox_input(mut controls, s, hover, 0.0, pitch)
+        for _ in 0..ticks { quad.step(input, tune, course) }
+        assert !quad.crashed
+    }
+    (quad.body.position.x - start.x, quad.body.velocity.x * 3.6)
+}
+
+priv fn kitchen_lift(d: flight.Drone, lift: f32, brake: f32, hover: f32, course: flight.Course) {
+    let s = Settings { drone: d, ..Settings.defaults() }
+    let controls = Controls {}
+    let idle = xbox_input(mut controls, s, 0.0, 0.0, 0.0)
+    let tune = s.tune()
+    for pad in world.Place.Koket.launches() {
+        let quad = flight.Quad.launch(d, pad.at, 0.0)
+        for _ in 0..300 { quad.step(idle, tune, course) }
+        let rest = quad.body.position.z
+        for (ticks, travel) in [(300u64, lift), (300, brake), (400, hover)] {
+            let input = xbox_input(mut controls, s, travel, 0.0, 0.0)
+            for _ in 0..ticks { quad.step(input, tune, course) }
+            let rise = quad.body.position.z - rest
+            assert !quad.crashed && rise >= 0.08 && rise < 0.8
+        }
+        assert quad.body.velocity.z.abs() < 0.12
+    }
+}
+
+test "Scout leaves room to level and both micros lift clear of every kitchen pad" {
+    provide { std.sys.Host } {
+        let site = world.kitchen()?.site_cached(workers.Cache { root: "" })?
+        site.with_course() { course =>
+            let (scout, speed) = quarter_tap(.Scout, course)
+            let (sport, fast) = quarter_tap(.Whoop, course)
+            assert scout >= 0.15 && scout < 0.45 && speed >= 0.7 && speed < 2.0
+            assert scout < 0.7 * sport && speed < 0.7 * fast
+            kitchen_lift(.Whoop, 0.57, 0.36, 0.48, course)
+            kitchen_lift(.Scout, 0.58, 0.38, 0.49, course)
+        }
+    }
+}

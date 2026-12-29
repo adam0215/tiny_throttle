@@ -1,0 +1,165 @@
+namespace forge
+
+pub fn read_bounded(path: str, limit: u64) -> Vec<u8> needs { std.sys.Fs } fails { workers.Invalid } {
+    let b = std.sys.Fs.read_regular_bounded(path, limit) catch {
+        _ => fail invalid("Could not read $path as a regular file of at most $limit bytes")
+    }
+    std.bytes.Bytes.into_vec(move b)
+}
+
+priv fn external_buffer(folder: str, uri: str, limit: u64) -> Vec<u8> needs { std.sys.Fs } fails { workers.Invalid } {
+    if !uri.ends_with(".bin") || uri.contains(":") || uri.contains("\\") {
+        fail invalid("Use GLB or relative .bin files next to the glTF")
+    }
+    for component in uri.split("/") {
+        if component == "." || component == ".." || component == "" {
+            fail invalid("Use GLB or relative .bin files next to the glTF")
+        }
+    }
+
+    let root = std.path.resolve(if folder == "" { "." } else { folder }) catch { _ => fail invalid("Missing $folder") }
+    let file = std.path.resolve(std.path.join(root, uri)) catch { _ => fail invalid("Cannot resolve $uri") }
+    if !std.path.is_under_in(.Posix, file, root) { fail invalid("glTF buffers must stay within the source directory") }
+    read_bounded(file, limit)?
+}
+
+// Only GLB's first two chunks have a meaning here. Ignore future extension
+// chunks after checking their lengths and four-byte alignment.
+priv fn chunks(data: [u8]) -> (Document, Option<Vec<u8>>) fails { workers.Invalid } {
+    let r = std.bytes.Reader.new(data)
+    if data.len() < 4 || !std.bytes.eq(data[0..4], "glTF") { return (document(data)?, .None) }
+    workers.magic(mut r, "glTF")?
+    if workers.word(mut r)? != 2 || workers.word(mut r)? != data.len() { fail invalid("Invalid GLB header") }
+    let length = workers.word(mut r)?
+    if length % 4 != 0 { fail invalid("Misaligned GLB JSON") }
+    workers.magic(mut r, "JSON")?
+    let doc = document(workers.take(mut r, length)?)?
+    let blob: Option<Vec<u8>> = .None
+    let extension = false
+    while !r.is_empty() {
+        let n = workers.word(mut r)?
+        let kind = workers.word(mut r)?
+        if n % 4 != 0 { fail invalid("Misaligned GLB chunk") }
+        let bytes = workers.take(mut r, n)?
+        if kind == 0x004e4942 {
+            if blob.is_some() || extension { fail invalid("Unexpected GLB binary chunk") }
+            blob = .Some(workers.copy_bytes(bytes))
+        } else if kind == 0x4e4f534a {
+            fail invalid("Unexpected extra JSON chunk")
+        } else { extension = true }
+    }
+    (move doc, move blob)
+}
+
+@derive(Copy)
+priv struct Stream {
+    buffer: u64
+    start: u64
+    stride: u64
+    count: u64
+    components: u64
+    kind: u64
+    normalized: bool
+}
+
+priv struct Model {
+    doc: Document
+    buffers: Vec<Vec<u8>> = []
+    data: Vec<Stream> = []
+}
+
+priv fn stream(a: Accessor, views: [BufferView]) -> Stream fails { workers.Invalid } {
+    if a.buffer_view >= views.len() || a.sparse.is_some() || a.count == 0 || a.count > MAX_FACES * 3 {
+        fail invalid("Expected dense, nonempty glTF vertex data")
+    }
+    let width: u64 = match a.component_type {
+        5120 | 5121 => 1, 5122 | 5123 => 2, 5125 | 5126 => 4,
+        _ => fail invalid("Unsupported glTF accessor component")
+    }
+    let n: u64 = match a.shape {
+        "SCALAR" => 1, "VEC2" => 2, "VEC3" => 3, "VEC4" | "MAT2" => 4, "MAT3" => 9, "MAT4" => 16,
+        _ => fail invalid("Invalid glTF accessor type")
+    }
+    let record = views[a.buffer_view]
+    let size = n * width
+    let stride = record.byte_stride ?? size
+    if stride < size || stride > 252 || stride % width != 0 || a.byte_offset % width != 0 ||
+       a.byte_offset > record.byte_length || (a.count - 1) * stride + size > record.byte_length - a.byte_offset {
+        fail invalid("Invalid glTF accessor stride or byte range")
+    }
+    Stream {
+        buffer: record.buffer, start: record.byte_offset + a.byte_offset, stride
+        count: a.count, components: n, kind: a.component_type, normalized: a.normalized
+    }
+}
+
+priv fn model(data: [u8], folder: str) -> Model needs { std.sys.Fs } fails { workers.Invalid } {
+    if data.len() > MAX_INPUT { fail invalid("Source model exceeds 128 MiB") }
+    let (doc, blob) = chunks(data)?
+    let m = Model { doc: move doc }
+    let budget = MAX_INPUT
+    for b in m.doc.buffers {
+        if b.byte_length > budget { fail invalid("glTF buffers exceed 128 MiB") }
+        let bytes = if b.uri is .Some(uri) { external_buffer(folder, uri, budget)? } else {
+            let .Some(binary) = std.mem.replace(mut blob, .None) else { fail invalid("Missing GLB binary chunk") }
+            move binary
+        }
+        if bytes.len() < b.byte_length || bytes.len() > budget { fail invalid("Truncated or excessive glTF buffer") }
+        budget -= bytes.len()
+        m.buffers.push(move bytes)
+    }
+    for v in m.doc.buffer_views {
+        if v.buffer >= m.buffers.len() { fail invalid("Missing glTF buffer") }
+        let limit = m.doc.buffers[v.buffer].byte_length
+        if v.byte_offset > limit || v.byte_length > limit - v.byte_offset {
+            fail invalid("Invalid glTF buffer view")
+        }
+    }
+    for a in m.doc.accessors { m.data.push(stream(a, m.doc.buffer_views)?) }
+    move m
+}
+
+pub fn Model.vectors(m: Model, index: u64) -> Stream fails { workers.Invalid } {
+    if index >= m.data.len() { fail invalid("Missing glTF accessor $index") }
+    let item = m.data[index]
+    if item.kind != 5126 || item.components != 3 || item.normalized {
+        fail invalid("Expected VEC3 positions and normals with float components")
+    }
+    item
+}
+
+pub fn Stream.vector(s: Stream, data: [u8], index: u64) -> flight.V {
+    let i = s.start + s.stride * index
+    flight.v(workers.scalar(data, i), workers.scalar(data, i + 4), workers.scalar(data, i + 8))
+}
+
+pub fn Model.indices(m: Model, index: Option<u64>, count: u64) -> Vec<u64> fails { workers.Invalid } {
+    let .Some(id) = index else { return Vec.from_fn(count) { i => i } }
+    if id >= m.data.len() { fail invalid("Missing index buffer") }
+    let item = m.data[id]
+    if item.components != 1 || item.normalized || (item.kind != 5121 && item.kind != 5123 && item.kind != 5125) {
+        fail invalid("Expected unsigned 8-, 16- or 32-bit triangle indices")
+    }
+    let data = m.buffers[item.buffer].view_of()
+    let ids = Vec.with_capacity<u64>(item.count)
+    for i in 0..item.count {
+        let at = item.start + item.stride * i
+        let n = match item.kind {
+            5121 => data[at].to_u64(), 5123 => std.bytes.load_u16_le(data, at).to_u64(),
+            _ => std.bytes.load_u32_le(data, at).to_u64()
+        }
+        if n >= count { fail invalid("Index $n outside $count vertices") }
+        ids.push(n)
+    }
+    move ids
+}
+
+test "relative binary buffers never escape their source directory" {
+    provide { std.sys.Host } {
+        for name in ["../outside.bin", "./outside.bin", "/outside.bin", "data:outside.bin", "sample.py"] {
+            let result = try external_buffer(".", name, 12)
+            let .Err(error) = result else { fail invalid("A disallowed path was accepted") }
+            assert error.message.contains("relative .bin")
+        }
+    }
+}

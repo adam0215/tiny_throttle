@@ -1,0 +1,93 @@
+namespace world
+
+// At low tide the drying shed can be reached over three skerries.
+// The boards follow rock bearing points, turning at each trestle.
+priv const PLANK: [f32; 4] = [0.61, 0.553, 0.472, 17.0]
+priv const WEATHERED: [f32; 4] = [0.411, 0.382, 0.341, 17.0]
+priv const SKERRY_WALK: [(f32, f32); 7] = [
+    (-78.4, -4.78), (-78.7, -11.2), (-74.6, -16.9), (-70.32, -19.3),
+    (-72.4, -26.4), (-82.2, -33.87), (-90.72, -31.94),
+]
+
+priv fn skerry_span(mut s: Scene, a: flight.V, b: flight.V, serial: u64) {
+    let v = b.sub(a)
+    let length = v.length()
+    let yaw = workers.survey_atan2(v.y, v.x)
+    let at = coastal(a.add(b).scale(0.5), yaw)
+    let count: u64 = if serial == 2 { 8 } else { 7 }
+    let width = count.to_f32() * 0.184
+    // A single impact proxy keeps blade tips from catching individual
+    // 6 mm joints while the planks themselves remain separate.
+    at.solid(mut s, flight.v(0.0, 0.0, -0.09), flight.v(length + 0.12, width, 0.135), WEATHERED)
+    for j in 0..count {
+        let n = j.to_f32()
+        let y = 0.184 * (n + 0.5) - 0.5 * width
+        let phase = n * 7.37 + serial.to_f32() * 4.37
+        let dye = if j == 3 && serial == 3 { TIMBER } else { tint(PLANK, 0.95 + 0.102 * phase.sin()) }
+        let z = 0.007 * (phase * 1.6).cos()
+        at.trim(mut s, flight.v(0.0, y, z - 0.021), flight.v(length + 0.081, 0.177, 0.044), dye)
+        for side in COAST_SIDES {
+            let x = side * (0.5 * length - 0.173)
+            at.rod(mut s, flight.v(x, y, z - 0.005), flight.v(x, y, z + 0.005), 0.024, IRON)
+        }
+    }
+    let posts: [f32; 3] = [-0.46, -0.081, 0.435]
+    for side in COAST_SIDES {
+        let y = side * (width * 0.5 - 0.094)
+        at.solid(mut s, flight.v(0.0, y, -0.215), flight.v(length + 0.195, 0.142, 0.173), TAR)
+        for t in posts {
+            let foot = flight.v(length * t, y, -at.origin.z - 0.57)
+            let cap = flight.v(length * t, y, -0.228)
+            at.pile(mut s, foot, cap, 0.174, TAR)
+            at.rod(mut s, cap.sub(flight.Z.scale(0.27)), cap.sub(flight.Z.scale(0.21)), 0.185, ZINC)
+        }
+    }
+    if serial == 0 { return }
+    // A slightly higher cross plank covers the outside of the bend.
+    let landing = coastal(a, yaw - 0.11)
+    landing.solid(mut s, flight.Z.scale(-0.032), flight.v(1.34, width + 0.132, 0.107), WEATHERED)
+    for j in 0..7 {
+        let pos = flight.v(j.to_f32() * 0.191 - 0.573, 0.0, 0.035)
+        landing.trim(mut s, pos, flight.v(0.184, width + 0.141, 0.035), tint(DECKING, 0.91 + j.to_f32() * 0.018))
+    }
+}
+
+priv fn drying_shed(mut s: Scene) needs { std.sys.Fs } fails { workers.Invalid } {
+    for number in 0..(SKERRY_WALK.len() - 1) {
+        let (x, y) = SKERRY_WALK[number]
+        let (u, v) = SKERRY_WALK[number + 1]
+        skerry_span(mut s, flight.v(x, y, 1.411), flight.v(u, v, 1.411), number)
+    }
+    let deck = coastal(flight.v(-94.62, -30.89, 1.396), std.f32.PI - 0.237)
+    jetty(mut s, deck, 8.75, 6.53, 3)
+    let shed = deck.shifted(flight.v(0.789, -0.32, 0.0), 0.0)
+    boat_shed(mut s, shed, flight.v(6.32, 4.117, 3.456), tint(OXIDE, 1.08), 2)?
+    lobster_pot(mut s, deck.shifted(flight.v(-3.59, -1.62, 0.0), 0.134))?
+    swim_ladder(mut s, deck.shifted(flight.v(-1.61, -3.246, 0.0), 0.0))
+    cleat(mut s, deck.shifted(flight.v(-2.51, 2.822, 0.0), 0.23))?
+    tender(mut s, coastal(flight.v(-92.65, -35.99, 0.0), -0.541), 3.94, TIMBER)?
+
+    let point = coastal(flight.v(-73.22, -12.84, contour(-73.22, -12.84).0), 0.54)
+    for i in 0..6 {
+        let phase = i.to_f32() * 2.12
+        let p = point.at(flight.v(phase.cos() * 0.636, phase.sin() * 0.513, 0.0))
+        p.z = contour(p.x, p.y).0
+        if p.z > 0.22 {
+            let top = p.add(flight.Z.scale(0.218))
+            s.tuft(top, flight.v(0.69, 0.45, 0.47), turn_z(phase), [0.65, 0.61, 0.293, 27.0])
+        }
+    }
+
+    // Remnants of the old landing stagger out into the cove.
+    let posts: [(f32, f32, f32, f32); 3] = [
+        (-77.35, -18.7, 1.61, 0.142),
+        (-80.4, -20.4, 1.07, -0.183),
+        (-84.23, -22.3, 0.53, 0.05),
+    ]
+    for (x, y, z, lean) in posts {
+        let at = coastal(flight.v(x, y, 0.0), 0.0)
+        let top = flight.v(lean, lean * 0.42, z)
+        at.pile(mut s, flight.Z.scale(-1.6), top, 0.247, TAR)
+        at.rod(mut s, top.sub(flight.Z.scale(0.14)), top.sub(flight.Z.scale(0.067)), 0.264, IRON)
+    }
+}

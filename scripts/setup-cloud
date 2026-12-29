@@ -1,0 +1,39 @@
+#!/bin/sh
+# A fresh Linux checkout can prepare the toolchain without a window or GPU.
+set -eu
+if [ "$(uname -s)" != Linux ]; then
+    echo 'Use the Mac setup in README.md on Apple Silicon.' >&2
+    exit 1
+fi
+
+command -v cc >/dev/null 2>&1 || { echo 'Install a native linker (cc) first.' >&2; exit 1; }
+export PATH="$HOME/.blood/bin:$PATH"
+if ! command -v blood >/dev/null 2>&1; then
+    # Match the compiler and package.lock. Verify the installer itself
+    # before it can retrieve and check the release for this machine.
+    revision=427981f4d5a53da52eaa1f70b75170bd23c2de46
+    digest=274a4dcb8b763c0f565110f77aa764f26b1d46dd071cbed569ecf195ede8adb3
+    installer=$(mktemp "${TMPDIR:-/tmp}/tiny-throttle-blood.XXXXXXXX")
+    trap 'rm -f -- "$installer"' EXIT
+    curl --proto '=https' --tlsv1.2 --fail --silent --show-error --location \
+        --retry 2 --connect-timeout 10 --max-time 90 --output "$installer" \
+        "https://raw.githubusercontent.com/anomalyco/blood/$revision/tools/install/install.sh"
+    actual=$(sha256sum < "$installer")
+    if [ "${actual%% *}" != "$digest" ]; then
+        echo 'The downloaded Blood installer does not match the pinned revision.' >&2
+        exit 1
+    fi
+    sh "$installer" --repo anomalyco/blood --root "$HOME/.blood" --version 0.0.25
+    rm -f -- "$installer"
+    trap - EXIT
+fi
+
+. "$(dirname "$0")/blood-env"
+blood --version
+blood --frozen pkg fetch
+blood --frozen build tools.main -o target/tools
+target/tools check-boundaries
+blood --frozen build lab.main -o target/lab
+target/lab smoke
+blood --frozen test --engine native --tag headless --show-output game/smoke.blood
+exec target/lab check scenarios/gap.json

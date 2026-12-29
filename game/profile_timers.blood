@@ -1,0 +1,180 @@
+namespace tiny_throttle
+
+@derive(Copy, Eq, Ord)
+pub enum ProfileStage {
+    Clear, Opaque, Foliage, Geometry, Terrain, Water, Grass, Sky, Ground, Aircraft, Post, Hud
+}
+
+pub const PROFILE_STAGES: [ProfileStage; 12] = [
+    .Clear, .Opaque, .Foliage, .Geometry, .Terrain, .Water, .Grass, .Sky, .Ground, .Aircraft, .Post, .Hud,
+]
+
+pub fn ProfileStage.mask(stage: ProfileStage) -> u32 {
+    match stage {
+        .Clear => render.OMIT_POST,
+        .Opaque => render.OMIT_POST | render.OPAQUE,
+        .Foliage => render.OMIT_POST | render.OPAQUE | render.FOLIAGE,
+        .Geometry => render.OMIT_POST | render.GEOMETRY,
+        .Terrain => render.OMIT_POST | render.GEOMETRY | render.TERRAIN,
+        .Water => render.OMIT_POST | render.GEOMETRY | render.TERRAIN | render.WATER,
+        .Grass => render.OMIT_POST | render.GEOMETRY | render.TERRAIN | render.WATER | render.GRASS,
+        .Sky => render.OMIT_POST | render.OMIT_FLOOR | render.SCENERY,
+        .Ground => render.OMIT_POST | render.SCENERY,
+        .Aircraft => render.OMIT_POST | render.FULL,
+        .Post | .Hud => render.FULL,
+    }
+}
+
+// One bit per pair. Counters stay in scene, shadow, overlay, composite
+// order even though compositing runs before the overlay.
+priv fn counter_pairs(stage: ProfileStage, shadow: bool, overlay_drawn: bool) -> u32 {
+    let mask: u32 = 1
+    if shadow && stage >= .Aircraft { mask |= 2 }
+    if overlay_drawn && stage == .Hud { mask |= 4 }
+    if stage >= .Post { mask |= 8 }
+    mask
+}
+
+priv fn counter_ranges(mask: u32, visit: (u64, u64) -> () fails E) fails E {
+    let i: u64 = 0
+    while i < 4 {
+        if (mask & (1u32 << i.to_u32())) == 0 { i += 1; continue }
+        let start = i
+        while i < 4 && (mask & (1u32 << i.to_u32())) != 0 { i += 1 }
+        visit(start * 2, i * 2)?
+    }
+}
+
+// M1 accepts at most 32 KiB of timestamp data in a sample buffer.
+// Split long profiles on a draw boundary, including the two-target run.
+priv const COUNTER_ROWS: u64 = 512
+
+pub struct ProfileTimers {
+    priv pages: Vec<metal.Id>
+    priv rows: u64
+    priv start: [u64; 2]
+}
+
+priv fn clock_pair(ctx: metal.Context) -> [u64; 2] needs { metal.Metal } {
+    let cpu: [u64; 1] = [0]
+    let gpu: [u64; 1] = [0]
+    metal.Metal.timestamps(ctx.device, mut cpu, mut gpu)
+    [cpu[0], gpu[0]]
+}
+
+pub fn ProfileTimers.open(mut r: metal.Resources, ctx: metal.Context, rows: u64) -> Option<ProfileTimers>
+    needs { metal.Metal } fails { metal.Error } {
+    if rows == 0 { return .None }
+    let pages: Vec<metal.Id> = []
+    let remaining = rows
+    while remaining > 0 {
+        let n = std.num.min(remaining, COUNTER_ROWS)
+        let .Some(buffer) = r.timestamp_buffer(ctx, n)? else { return .None }
+        pages.push(buffer)
+        remaining -= n
+    }
+    .Some(ProfileTimers { pages: move pages, rows, start: clock_pair(ctx) })
+}
+
+priv fn counter_address(i: u64) -> (u64, u64) {
+    (i / COUNTER_ROWS, i % COUNTER_ROWS * 8)
+}
+
+pub fn ProfileTimers.row(timers: ProfileTimers, i: u64) -> metal.CounterRow {
+    assert i < timers.rows
+    let (page, first) = counter_address(i)
+    metal.CounterRow { buffer: timers.pages[page], first }
+}
+
+priv fn ns_per_tick(start: [u64; 2], end: [u64; 2]) -> Option<f64> {
+    if end[0] <= start[0] || end[1] <= start[1] { return .None }
+    .Some((end[0] - start[0]).to_f64() / (end[1] - start[1]).to_f64())
+}
+
+/// Correlate both clocks around the whole run, outside measured frames.
+/// Metal's CPU samples are nanoseconds. GPU ticks have device-specific units.
+pub fn ProfileTimers.period(timers: ProfileTimers, ctx: metal.Context) -> Option<f64> needs { metal.Metal } {
+    ns_per_tick(timers.start, clock_pair(ctx))
+}
+
+/// Called only after the measured commands complete. Resolve exactly the
+/// timestamp pairs that the draw wrote. A disabled pass leaves zeroes.
+priv fn read_profile_row(timers: ProfileTimers, i: u64, mask: u32) -> [u64; 8]
+    needs { metal.Metal } fails { metal.Error } {
+    let row = timers.row(i)
+    let ticks: [u64; 8] = [0; 8]
+    counter_ranges(mask) { first, end =>
+        let range = metal.Range { start: row.first + first, count: end - first }
+        let .Some(data) = metal.Metal.resolve_counters(row.buffer, range) else {
+            fail metal.Error { message: "Cannot resolve GPU timestamp row $i" }
+        }
+        let n = 8 * range.count
+        if metal.Metal.length(data) != n { fail metal.Error { message: "Truncated GPU timestamp row $i" } }
+        metal.Metal.counter_ticks(data, mut ticks[first..end], n)
+    }?
+    ticks
+}
+
+pub fn ProfileTimers.ticks(timers: ProfileTimers, i: u64, stage: ProfileStage) -> [u64; 8]
+    needs { metal.Metal } fails { metal.Error } {
+    read_profile_row(timers, i, counter_pairs(stage, true, true))?
+}
+
+test "profile resolves only the timestamp pairs written by each mask" {
+    let expected: [u32; 12] = [1, 1, 1, 1, 1, 1, 1, 1, 1, 3, 11, 15]
+    for i in 0..PROFILE_STAGES.len() {
+        let stage = PROFILE_STAGES[i]
+        let mask = stage.mask()
+        let request = counter_pairs(stage, true, true)
+        assert request == expected[i]
+        let used = [false; 8]
+        counter_ranges(request) { a, b =>
+            assert a < b && a % 2 == 0 && b % 2 == 0
+            for k in a..b {
+                assert !used[k]
+                used[k] = true
+            }
+        }
+        for pass in [metal.CounterPass.Scene, metal.CounterPass.Shadow, metal.CounterPass.Overlay, metal.CounterPass.Composite] {
+            let present = match pass {
+                .Scene => true,
+                .Shadow => (mask & render.AIRCRAFT) != 0,
+                .Overlay => stage == .Hud,
+                .Composite => mask == render.FULL,
+            }
+            assert used[pass.slot()] == present && used[pass.slot() + 1] == present
+        }
+    }
+    assert counter_pairs(.Hud, false, false) == 9
+    let groups = [render.OPAQUE, render.FOLIAGE, render.TRANSLUCENT, render.TERRAIN, render.WATER, render.GRASS]
+    for i in 0..groups.len() {
+        let before = PROFILE_STAGES[i].mask()
+        assert (before & groups[i]) == 0 && (before | groups[i]) == PROFILE_STAGES[i + 1].mask()
+    }
+    assert (ProfileStage.Grass.mask() | render.SKY) == ProfileStage.Ground.mask()
+    assert (ProfileStage.Sky.mask() ^ ProfileStage.Ground.mask()) == render.OMIT_FLOOR
+    assert (ProfileStage.Post.mask() ^ ProfileStage.Aircraft.mask()) == render.OMIT_POST
+}
+
+test "profile timestamp rows fit M1 buffers and clock calibration rejects reversed spans" {
+    assert counter_address(0) == (0, 0)
+    assert counter_address(511) == (0, 4088)
+    assert counter_address(512) == (1, 0)
+    assert counter_address(1031) == (2, 56)
+    assert counter_address(79199) == (154, 2808)
+    assert ns_per_tick([100, 1200], [600, 1400]) == .Some(2.5)
+    assert ns_per_tick([100, 1200], [100, 1400]).is_none()
+    assert ns_per_tick([100, 1200], [600, 1100]).is_none()
+}
+
+/// Offscreen completion only. Keep submission separate from the time
+/// the caller is blocked on command execution.
+priv fn profile_completion(cmd: metal.Id) -> (u64, u64)
+    needs { metal.Metal, std.sys.Clock } fails { metal.Error } {
+    metal.Metal.commit(cmd)
+    let submitted = std.sys.Clock.now()
+    metal.Metal.wait(cmd)
+    let done = std.sys.Clock.now()
+    metal.check(cmd)?
+    (submitted, done)
+}

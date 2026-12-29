@@ -1,0 +1,122 @@
+namespace tiny_throttle
+
+test "single curve migration preserves hand tuning and upgrades old presets per axis" {
+    let source = r#"{
+        "drone":"whoop","camera":{"tilt":14.0,"distance":0.5},
+        "center":[120,120,100],"expo":[0.45,0.65,0.40],
+        "throttle_mid":0.30,"throttle_expo":0.25,
+        "calibration":{"precision":0.55,"deadzone":0.12}
+    }"#
+    let s = Settings.decode(source)?
+    let indoor = Profile.preset(.Whoop)
+    indoor.expo[1] = 0.65
+    indoor.precision = 0.55
+    assert s.drone == .Whoop && s.profile() == indoor
+    assert s.calibration.deadzone == 0.12
+    s.profiles[1].throttle_expo = 0.63
+    s.profiles[1].precision = 0.7
+    s.drone = .Freestyle
+    assert s.profile().expo == [0.45, 0.65, 0.40] && s.profile().camera.distance == 1.6
+    s.profiles[0].camera.tilt = 34.0
+    s.profiles[0].rates = [650.0, 650.0, 450.0]
+    assert Settings.decode(s.encode())? == s
+}
+
+test "all profile settings and saved spawns survive a round trip independently" {
+    let s = Settings.defaults()
+    s.wind_from_deg = 221.0
+    s.hour = 9.0
+    s.wind_mps = 3.0
+    s.drone = .Scout
+    s.profiles[2].camera.boom = 25.0
+    s.profiles[1].camera.fov = 105.0
+    s.calibration.zero = .Some([0.03, -0.02, 0.04, 0.05])
+    for place in world.PLACES {
+        s.launch(place, 1)
+        s.save_position(.Some(Spawn { position: place.launch(0), yaw: place.id().to_f32() }))
+        let copy = Settings.decode(s.encode())?
+        assert copy == s
+    }
+}
+
+test "old map coordinates expire while shorter launch lists and sport custom rates survive" {
+    let data = r#"{
+        "drone":"whoop","location":4,"spawn":[[1,2,3],0],"start":1,
+        "saved_starts":[null,[[1,2,3],1.2]],
+        "profiles":{"whoop":{"rates":[850,827,650],"expo":[0.83,0.83,0.75],"camera":{"tilt":12}}}
+    }"#
+    let s = Settings.decode(data)?
+    assert s.spawn.is_none() && s.start == 0 && s.place == .Koket
+    assert s.saved(.Varvet) == .Some(Spawn { position: flight.v(1.0, 2.0, 3.0), yaw: 1.2 })
+    assert s.profile().rates[1] == 827.0 && s.profile().camera.tilt == 12.0
+    assert s.profile().expo == Profile.preset(.Whoop).expo
+}
+
+test "invalid axis and spawn shapes fail before any settings are written" {
+    assert (try Settings.decode(r#"{"rates":[1,2]}"#)) is .Err(_)
+    assert (try Settings.decode(r#"{"spawn":[[1,2],0]}"#)) is .Err(_)
+    assert (try Settings.decode(r#"{"calibration":{"center":[1,2,3]}}"#)) is .Err(_)
+    let s = Settings.decode(r#"{"wind_mps":-12,"hour":27,"location":91,"drone":"unknown"}"#)?
+    assert s.wind_mps == 0.0 && s.hour <= 24.0 && s.place == .Blueprint && s.drone == .Freestyle
+}
+
+test "sport defaults upgrade once without touching revised or hand-tuned curves" {
+    let old = r#"{"drone":"whoop","profiles":{"whoop":{
+        "rates":[850,850,650],"expo":[0.83,0.83,0.75],"camera":{"tilt":12}
+    }}}"#
+    let current = Settings.decode(old)?
+    let preset = Profile.preset(.Whoop)
+    assert current.profile().rates == preset.rates && current.profile().expo == preset.expo
+    assert current.profile().camera.tilt == 12.0
+    current.profiles[1].rates = [850.0, 850.0, 650.0]
+    current.profiles[1].expo = [0.83, 0.83, 0.75]
+    assert Settings.decode(current.encode())? == current
+    let adjusted = Settings.decode(r#"{"drone":"whoop","profiles":{"whoop":{
+        "rates":[540,850,650],"expo":[0.83,0.53,0.75]
+    }}}"#)?
+    assert adjusted.profile().rates == [540.0, 850.0, 650.0]
+    assert adjusted.profile().expo == [0.83, 0.53, 0.75]
+}
+
+test "durable aircraft IDs survive unknown models and missing settings" {
+    let s = Settings.decode(r#"{
+        "drone":"retired","tuning_revision":1,
+        "profiles":{"retired":{"rates":[510,530,600]},"freestyle":{"throttle_expo":0.42}}
+    }"#)?
+    assert s.drone == .Freestyle
+    assert s.profile() == (Profile { throttle_expo: 0.42, ..Profile.preset(.Freestyle) })
+    assert s.profiles[1] == Profile.preset(.Whoop) && s.profiles[2] == Profile.preset(.Scout)
+    assert Settings.decode("{}")? == Settings.defaults()
+}
+
+test "legacy audio and physical wind remain independent through validation and camera shortcuts" {
+    let s = Settings.decode(r#"{"wind":0.17}"#)?
+    assert s.mean_wind() == (flight.V {})
+    let m = Menu { page: .Weather, selected: 1 }
+    for key in [RIGHT, DOWN, LEFT] { let _ = m.handle(key, mut s, .None) }
+    assert s.wind == 0.17 && s.wind_mps == 0.5 && s.wind_from_deg == 165.0
+    s.wind_from_deg = 270.0
+    assert (s.mean_wind().x - 0.5).abs() < 0.0001 && s.mean_wind().y.abs() < 0.0001
+    s.wind_mps = std.f32.NAN
+    s.ambience = std.f32.NAN
+    s.profiles[0].rates = [1.0, std.f32.NAN, 9999.0]
+    s.profiles[0].camera.tilt = 90.0
+    s.validate()
+    assert s.wind_mps == 0.0 && s.ambience == 0.25 && s.wind == 0.17
+    assert s.profile().rates == [300.0, 850.0, 1500.0] && s.profile().camera.tilt == 65.0
+    s.quick_camera(UP)
+    assert s.profile().camera.tilt == 65.0
+    s.quick_camera(DOWN)
+    assert s.profile().camera.tilt == 64.0
+}
+
+test "the obsolete room loses only its own start and a replacement remains valid" {
+    let s = Settings.decode(r#"{
+        "location":4,"start":2,"spawn":[[25,0,12],0.3],
+        "saved_starts":[null,null,null,[[25,0,12],0.3],[[25,0,12],0.3]]
+    }"#)?
+    assert s.place == .Koket && s.start == 0 && s.saved(.Koket).is_none()
+    assert s.saved(.Skaret) == .Some(Spawn { position: flight.v(25.0, 0.0, 12.0), yaw: 0.3 })
+    s.save_position(.Some(Spawn { position: flight.v(0.0, 0.0, 0.45) }))
+    assert Settings.decode(s.encode())? == s
+}

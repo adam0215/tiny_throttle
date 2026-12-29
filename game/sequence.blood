@@ -1,0 +1,302 @@
+namespace tiny_throttle
+
+// Keep the incoming matrix columns as well as a normalized pose. Re-encoding
+// a camera track never rounds the basis through a second quaternion conversion.
+priv struct Record {
+    priv view: render.View
+    priv basis: [flight.V; 3]
+}
+
+priv fn Record.of(view: render.View) -> Record {
+    let q = view.orientation
+    Record { view, basis: [q.rotate(flight.X), q.rotate(flight.Y), q.rotate(flight.Z)] }
+}
+
+/// Choose the largest quaternion component first, including near 180-degree rolls.
+priv fn camera_rotation(x: flight.V, y: flight.V, z: flight.V) -> flight.Q fails { workers.Invalid } {
+    let tol: f32 = 0.001
+    if !x.finite() || !y.finite() || !z.finite()
+       || (x.norm2() - 1.0).abs() > tol || (y.norm2() - 1.0).abs() > tol || (z.norm2() - 1.0).abs() > tol
+       || x.cross(y).sub(z).norm2() > tol * tol || x.dot(y).abs() > tol {
+        fail workers.Invalid { message: "Invalid camera transform" }
+    }
+    let trace = x.x + y.y + z.z
+    let q = if trace > 0.0 {
+        flight.Q { xyz: flight.v(y.z - z.y, z.x - x.z, x.y - y.x), w: 1.0 + trace }
+    } else if x.x > y.y && x.x > z.z {
+        flight.Q { xyz: flight.v(1.0 + x.x - y.y - z.z, x.y + y.x, z.x + x.z), w: y.z - z.y }
+    } else if y.y > z.z {
+        flight.Q { xyz: flight.v(x.y + y.x, 1.0 + y.y - x.x - z.z, y.z + z.y), w: z.x - x.z }
+    } else {
+        flight.Q { xyz: flight.v(z.x + x.z, y.z + z.y, 1.0 + z.z - x.x - y.y), w: x.y - y.x }
+    }
+    q.normalized()
+}
+
+priv fn append_values(mut out: std.text.Builder, values: [f32]) {
+    for v in values {
+        out.push_byte(32)
+        out.push_show(v)
+    }
+}
+
+priv fn encode_track(place: world.Place, path: [Record]) -> str {
+    let out = std.text.Builder.with_capacity(path.len() * 576)
+    out.push_line("flight-2 ${place.slug()} $TRACK_WIDTH $TRACK_HEIGHT")
+    for record in path {
+        let v = record.view
+        out.push_str(v.drone.id())
+        out.push_str(if v.fpv { " 1 " } else { " 0 " })
+        out.push_show(v.seconds)
+        append_values(mut out, v.lens.eye.array())
+        append_values(mut out, v.rpm)
+        append_values(mut out, v.wind)
+        append_values(mut out, v.airflow)
+        let m = v.lens.rows()
+        for i in 0..4 { append_values(mut out, [m[0][i], m[1][i], m[2][i], m[3][i]]) }
+        for axis in record.basis { append_values(mut out, [axis.x, axis.y, axis.z, 0.0]) }
+        append_values(mut out, [v.body.x, v.body.y, v.body.z, 1.0])
+        out.push_byte(10)
+    }
+    out.finish()
+}
+
+priv fn decode_record(line: str, legacy: bool) -> Record fails { workers.Invalid } {
+    let fields = std.text.split_whitespace(line)
+    let count: u64 = if legacy { 41 } else { 47 }
+    if fields.len() != count { fail workers.Invalid { message: "Expected $count camera fields" } }
+    let drone = flight.Drone.Freestyle
+    if !legacy {
+        let .Some(model) = flight.Drone.from_id(fields[0]) else { fail workers.Invalid { message: "Unknown aircraft" } }
+        drone = model
+    }
+    let index: u64 = if legacy { 0 } else { 1 }
+    let fpv = match fields[index] {
+        "1" => true, "0" => false, _ => fail workers.Invalid { message: "Invalid camera mode" }
+    }
+    index += 1
+    let values = [0.0f32; 45]
+    for i in 0..45 {
+        if legacy && i >= 8 && i < 13 { continue }
+        let v = std.num.parse_f32(fields[index]) catch { _ => fail workers.Invalid { message: "Invalid camera value" } }
+        if !v.is_finite() { fail workers.Invalid { message: "Non-finite camera value" } }
+        values[i] = v
+        index += 1
+    }
+    let eye = flight.v(values[1], values[2], values[3])
+    let rows = [[0.0f32; 4]; 4]
+    for col in 0..4 {
+        for row in 0..4 { rows[row][col] = values[13 + 4 * col + row] }
+    }
+    let .Some(lens) = world.Lens.from_rows(eye, rows) else {
+        fail workers.Invalid { message: "Invalid camera transform" }
+    }
+    if values[32] != 0.0 || values[36] != 0.0 || values[40] != 0.0 || values[44] != 1.0 {
+        fail workers.Invalid { message: "Invalid body transform" }
+    }
+    let x = flight.v(values[29], values[30], values[31])
+    let y = flight.v(values[33], values[34], values[35])
+    let z = flight.v(values[37], values[38], values[39])
+    let view = render.View {
+        lens, drone, fpv, seconds: values[0], orientation: camera_rotation(x, y, z)?
+        body: flight.v(values[41], values[42], values[43])
+        rpm: [values[4], values[5], values[6], values[7]]
+        wind: [values[8], values[9]], airflow: [values[10], values[11], values[12]]
+    }
+    Record { view, basis: [x, y, z] }
+}
+
+priv fn decode_track(place: world.Place, data: str) -> Vec<Record> fails { workers.Invalid } {
+    let lines = std.text.lines_views(data)
+    if lines.len() != WARMUP + SAMPLES + 1 { fail workers.Invalid { message: "Expected one continuous benchmark lap" } }
+    let legacy = data.starts_with("flight-1 ")
+    let version = if legacy { "1" } else { "2" }
+    if lines[0] != "flight-$version ${place.slug()} $TRACK_WIDTH $TRACK_HEIGHT" {
+        fail workers.Invalid { message: "Recording format, world or resolution differs" }
+    }
+    let path: Vec<Record> = Vec.with_capacity(WARMUP + SAMPLES)
+    let previous = -std.f32.INFINITY
+    for i in 1..lines.len() {
+        let record = decode_record(lines[i], legacy)?
+        if record.view.seconds < previous { fail workers.Invalid { message: "Expected one continuous benchmark lap" } }
+        previous = record.view.seconds
+        path.push(move record)
+    }
+    move path
+}
+
+priv fn load_track(place: world.Place, name: str) -> Vec<Record> needs { std.sys.Fs } fails { workers.Invalid } {
+    let data = std.sys.Fs.read_regular_bounded(name, 1048576) catch {
+        e => fail workers.Invalid { message: "Cannot read camera track $name (1 MiB maximum): ${e.kind.message()}" }
+    }
+    let text = data.into_str() catch { _ => fail workers.Invalid { message: "Invalid camera track encoding" } }
+    decode_track(place, text)?
+}
+
+priv fn record_track(site: world.Site) -> Vec<Record> needs { mac.Angles } fails { workers.Invalid } {
+    let session = Session.new(lap_settings(site.place))
+    let path: Vec<Record> = Vec.with_capacity(WARMUP + SAMPLES)
+    site.with_course() { course =>
+        for frame in 0..(WARMUP + SAMPLES) {
+            rehearsal_step(mut session, frame, course)?
+            let view = session.view(TAKE_ASPECT, course, DELTA)
+            view.aircraft = false
+            path.push(Record.of(view))
+        }
+    }?
+    move path
+}
+
+priv const SHOT_STRIDE: u64 = 50
+priv const SHEET_COLS: u64 = 3
+
+// Keep subpixel lines in the contact sheet by averaging entire 4×4 blocks.
+// Group a scanline by channel so one unsigned dot product sums four pixels.
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn thumbnail(width: u64, height: u64, rgba: [u8], mut sheet: [u8], shot: u64) {
+    let order = std.simd.u8x16.from_array([0, 4, 8, 12, 1, 5, 9, 13, 2, 6, 10, 14, 3, 7, 11, 15])
+    let ones = std.simd.u8x16.splat(1)
+    let w = width / 4
+    let h = height / 4
+    let left = (shot % SHEET_COLS) * w
+    let top = (shot / SHEET_COLS) * h
+    for y in 0..h {
+        for x in 0..w {
+            let accum = std.simd.u32x4.splat(8)
+            for row in 0..4 {
+                let i = (4 * y + row) * width * 4 + x * 16
+                let pixels = std.simd.u8x16.load(rgba, i)
+                accum = std.simd.u8x16.udot(accum, std.simd.u8x16.swizzle(pixels, order), ones)
+            }
+            let at = ((top + y) * SHEET_COLS * w + left + x) * 4
+            let sum = std.simd.u32x4.to_array(accum)
+            for channel in 0..4 { sheet[at + channel] = (sum[channel] >> 4).to_u8() }
+        }
+    }
+}
+
+priv fn levels(reference: [u8]) -> str {
+    let sum: u64 = 0
+    let shadows: u64 = 0
+    let highlights: u64 = 0
+    for y in reference {
+        sum += y.to_u64()
+        if y < 5 { shadows += 1 }
+        if y > 250 { highlights += 1 }
+    }
+    let pixels = reference.len().to_f64()
+    let mean = std.text.fmt_f64_fixed(sum.to_f64() / pixels, 3)
+    let black = std.text.fmt_f64_fixed(shadows.to_f64() * 100.0 / pixels, 4)
+    let white = std.text.fmt_f64_fixed(highlights.to_f64() * 100.0 / pixels, 4)
+    "$mean,$black,$white"
+}
+
+priv fn sequence(ctx: metal.Context, mut r: metal.Resources, place: world.Place, file: Option<str>)
+    needs { metal.Compiler, mac.Angles, metal.Metal, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, overlay.Quartz }
+    fails { metal.Error, workers.Invalid } {
+    let base = "target/${place.slug()}-flight"
+    let w = TRACK_WIDTH
+    let h = TRACK_HEIGHT
+    let t = Take.fixed(mut r, ctx, place, w, h, scenery_options(place)?)?
+    let path = if file is .Some(name) { load_track(place, name)? } else { record_track(t.scene.map.site)? }
+
+    let rows = (SAMPLES + SHEET_COLS * SHOT_STRIDE - 1) / (SHEET_COLS * SHOT_STRIDE)
+    let sheet_w = w / 4 * SHEET_COLS
+    let sheet_h = h / 4 * rows
+    let sheet = Vec.filled<u8>(sheet_w * sheet_h * 4, 0)
+    let csv = std.text.Builder.from_str("frame,motion,luma,black_pct,white_pct,p95,outside_8_pct\n")
+    let heat = heatmap(w, h)
+    let clock = SpinClock {}
+    for i in 0..path.len() {
+        let view = path[i].view
+        clock.advance(mut view)
+        if i < WARMUP || (i - WARMUP) % SHOT_STRIDE != 0 {
+            // Keep exposure, rotor and water history continuous between readings.
+            t.expose(view)?
+            continue
+        }
+        let rgba = t.picture(view)?
+        thumbnail(w, h, rgba, mut sheet, (i - WARMUP) / SHOT_STRIDE)
+        let reference = luminance(rgba)
+        let exposure = levels(reference)
+        for (name, warp) in motions(view.lens, w, h) {
+            if name != "subpixel-a" && name != "yaw" && name != "roll" { continue }
+            let probe = t.probe(view, reference, warp, mut heat)?
+            csv.push_line("$i,$name,$exposure,${probe.percentile(95)},${probe.outside()}")
+        }
+    }
+    workers.capture("$base.png", sheet, sheet_w, sheet_h)?
+    if file.is_none() { report("$base.track", encode_track(place, path))? }
+    report("$base.csv", csv.finish())?
+    say("$base.png and $base.csv")?
+}
+
+test "exact camera replay rejects mismatched or damaged tracks" {
+    let place = world.Place.Varvet
+    let shot = stability_shot(place, .None)?
+    let path: Vec<Record> = []
+    for i in 0..(WARMUP + SAMPLES) {
+        let view = render.View {
+            lens: shot.lens(TAKE_ASPECT), seconds: i.to_f32() * DELTA, drone: .Whoop
+            orientation: flight.Q.axis(flight.v(0.0, 0.6, 0.8), i.to_f32() * 0.019)
+            wind: [1.0, -2.0], airflow: [0.2, 0.1, -0.3]
+        }
+        path.push(Record.of(view))
+    }
+    let data = encode_track(place, path)
+    let replayed = decode_track(place, data)?
+    assert data.len() < 1048576 && encode_track(place, replayed) == data
+    for i in 0..path.len() {
+        assert replayed[i].view.orientation.dot(path[i].view.orientation).abs() > 0.99999
+    }
+    assert (try decode_track(.Skaret, data)) is .Err(_)
+    assert (try decode_track(place, "flight-2 varvet 2560 1440\n")) is .Err(_)
+    assert (try decode_track(place, std.text.replace(data, "whoop", "unknown"))) is .Err(_)
+    assert (try decode_record("0 NaN", true)) is .Err(_)
+    assert (try decode_record("0 ".repeat(41), true)) is .Err(_)
+
+    let old = std.text.Builder.new()
+    let rows = std.text.lines_views(data)
+    let fields = std.text.split_whitespace(rows[1])
+    for i in 1..fields.len() {
+        if i > 9 && i < 15 { continue }
+        old.push_str(fields[i])
+        old.push_byte(32)
+    }
+    let legacy = decode_record(old.finish(), true)?
+    assert legacy.view.drone == .Freestyle && legacy.view.wind == [0.0; 2]
+    assert legacy.view.lens.rows() == replayed[0].view.lens.rows()
+}
+
+test "contact sheet tiles average every channel and retain subpixel detail" {
+    let rgba = [0u8; 128]
+    for i in 0..32 {
+        rgba[4 * i] = if i % 8 < 4 { 128 } else { 80 }
+        rgba[4 * i + 1] = if i / 8 == 3 { 255 } else { 0 }
+        rgba[4 * i + 2] = if i == 31 { 255 } else { 0 }
+        rgba[4 * i + 3] = 255
+    }
+    let sheet = [0u8; 48]
+    thumbnail(8, 4, rgba, mut sheet, 4)
+    assert sheet[32] == 128 && sheet[33] == 64 && sheet[34] == 0 && sheet[35] == 255
+    assert sheet[36] == 80 && sheet[37] == 64 && sheet[38] == 16 && sheet[39] == 255
+    assert sheet[31] == 0 && sheet[40] == 0
+    assert levels([0, 5, 250, 255]) == "127.500,25.0000,25.0000"
+}
+
+test "recorded benchmark rays and clocks round-trip exactly in all five worlds" {
+    provide { std.sys.Host, mac.Angles } {
+        for place in WORLDS {
+            let path = record_track(place.scene()?.site()?)?
+            let data = encode_track(place, path)
+            let replayed = decode_track(place, data)?
+            for i in 0..path.len() {
+                let a = path[i].view
+                let b = replayed[i].view
+                assert a.seconds == b.seconds && a.lens.eye == b.lens.eye && a.lens.rows() == b.lens.rows()
+                assert a.fpv == b.fpv && a.drone == b.drone && a.rpm == b.rpm && a.wind == b.wind && a.airflow == b.airflow
+                assert a.body == b.body && a.orientation.dot(b.orientation).abs() > 0.99999
+            }
+        }
+    }
+}

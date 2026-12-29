@@ -1,0 +1,178 @@
+namespace tiny_throttle
+
+@derive(Copy, Eq, Show)
+pub enum Action { Stay, Fly, SelectDrone, ToggleRecording, ToggleMic, Depart, Quit }
+
+@derive(Copy, Eq)
+pub enum Notice {
+    None, Restored, Centered, ReleaseSticks, Connect, PadReset, Connected, Disconnected, Blocked, Saved, NoClearance,
+    Camera, Lock, HoldStill, Rewind, Recorded, RecordFailed, Switched, StorageFailed,
+}
+
+pub fn Notice.text(n: Notice) -> str {
+    match n {
+        .None => "", .Restored => "Default settings restored.", .Centered => "Centers saved.",
+        .ReleaseSticks => "Release both sticks, then try again.", .Connect => "Connect an Xbox One via USB or another supported controller first.",
+        .PadReset => "Launch pad restored. Press X to respawn.", .Connected => "Controller connected", .Disconnected => "Controller disconnected",
+        .Blocked => "Saved position obstructed", .Saved => "Spawn saved",
+        .Camera => "Camera", .Lock => "THROTTLE LOCK",
+        .NoClearance => "Move clear of obstacles", .HoldStill => "Hold still to save",
+        .Rewind => "Rewinding", .Recorded => "Recording saved", .RecordFailed => "Recording failed",
+        .Switched => "Aircraft selected", .StorageFailed => "Could not save settings",
+    }
+}
+
+@derive(Copy, Eq)
+pub struct Menu {
+    pub page: Page = .Home
+    pub selected: u64 = 0
+    pub recording: workers.Status = .Off
+    pub tuning: Option<flight.Drone> = .None
+    pub message: Notice = .None
+}
+
+pub fn Menu.layout(m: Menu) -> overlay.Layout {
+    match m.page {
+        .Home => .Home,
+        .Drones => .Picker { models: 3, parameters: m.tuning.is_some() },
+        .Parameters | .ResetDrone => .Picker { models: 0, parameters: false },
+        .Throttle | .Rates | .Camera => .Tuning,
+        _ => .Settings,
+    }
+}
+
+pub fn Menu.current(m: Menu, s: Settings) -> Item {
+    let list = m.page.items(s)
+    if m.selected < list.count { list.rows[m.selected] } else { .Back }
+}
+
+pub fn Menu.preview(m: Menu, s: Settings) -> Option<flight.Drone> {
+    if !m.page.workshop() { return .None }
+    if m.current(s) is .Aircraft(drone) { return .Some(drone) }
+    .Some(m.tuning ?? s.drone)
+}
+
+pub fn Menu.press(mut m: Menu, s: Settings, x: f32, y: f32) -> (bool, u16) {
+    let list = m.page.items(s)
+    let layout = m.layout()
+    let .Some(row) = layout.hit(list.count, x, y) else { return (false, 0) }
+    let item = list.rows[row]
+    if item is .Note(_) { return (false, 0) }
+    if m.page == .Drones {
+        m.tuning = .None
+        if item is .Aircraft(d) && layout.split(row) is .Some(edge) && x >= edge { m.tuning = .Some(d) }
+    }
+    m.selected = row
+    m.message = .None
+    if item is .Adjust(_) {
+        let v = layout.slider(x)
+        return (v >= -0.05 && v <= 1.05, 0)
+    }
+    (false, A)
+}
+
+pub fn Menu.drag(m: Menu, mut s: Settings, x: f32) {
+    if m.current(s) is .Adjust(control) {
+        let d = m.tuning ?? s.drone
+        control.drag(mut s, d, m.layout().slider(x))
+    }
+}
+
+pub fn Menu.panel(m: Menu, settings: Settings, started: bool) -> overlay.Panel {
+    let s = settings
+    if m.page != .Drones { s.drone = m.tuning ?? s.drone }
+    let title = if started && m.page == .Home { "Paused" }
+                else if m.page == .Parameters { s.drone.name() } else { m.page.title() }
+    let panel = overlay.Panel { title: move title, selected: m.selected, layout: m.layout(), message: m.message.text() }
+    let list = m.page.items(s)
+    for i in 0..list.count { panel.rows.push(list.rows[i].row(s, started, m.recording)) }
+    move panel
+}
+
+priv fn Menu.back(mut m: Menu, s: Settings, d: flight.Drone) -> Action {
+    if m.page == .Home { return .Fly }
+    let parent = m.page.parent()
+    if parent == .Home { m.tuning = .None }
+    m.selected = 0
+    if parent == .Drones {
+        m.selected = drone_index(d)
+    } else {
+        let list = parent.items(s)
+        for i in 0..list.count {
+            if list.rows[i] == .Open(m.page) { m.selected = i; break }
+        }
+    }
+    m.page = parent
+    .Stay
+}
+
+pub fn Menu.handle(mut m: Menu, key: u16, mut s: Settings, raw: Option<[f32; 4]>) -> Action {
+    if key == 0 { return .Stay }
+    m.message = .None
+    if key & MENU != 0 { return .Fly }
+    if m.page == .Home && key == LEFT {
+        m.page = .Developer
+        m.selected = 0
+        return .Stay
+    }
+    if m.page == .Help && key & (A | B) == 0 { return .Stay }
+    let list = m.page.items(s)
+    let n = list.count
+    if key & UP != 0 { m.selected = (m.selected + n - 1) % n }
+    if key & DOWN != 0 { m.selected = (m.selected + 1) % n }
+    let item = if m.selected < n { list.rows[m.selected] } else { Item.Back }
+    if m.page == .Drones {
+        m.tuning = if item is .Aircraft(d) && key & LEFT == 0 && (key & RIGHT != 0 || m.tuning.is_some()) {
+            .Some(d)
+        } else { .None }
+    }
+    let drone = m.tuning ?? s.drone
+    let confirm = key & A != 0
+    if key & B != 0 || (confirm && item == .Back) { return m.back(s, drone) }
+    let adjust = key & (LEFT | RIGHT) != 0 && (item is .Adjust(_) | .Toggle(_))
+    if !confirm && !adjust { return .Stay }
+    match item {
+        .Adjust(p) => p.change(mut s, drone, direction(key, RIGHT, LEFT)),
+        .Toggle(k) => k.change(mut s, drone, key),
+        .Play => return .Fly,
+        .Aircraft(d) => {
+            if m.tuning.is_some() {
+                m.page = .Parameters
+                m.selected = 0
+            } else if d != s.drone {
+                s.drone = d
+                return .SelectDrone
+            }
+        }
+        .Saved(place) => { s.launch(place, 0); return .Depart }
+        .Depart(place, i) => { s.launch(place, i); s.spawn = .None; return .Depart }
+        .Quit => return .Quit,
+        .Record => return .ToggleRecording,
+        .Microphone => return .ToggleMic,
+        .Open(page) => {
+            m.page = page
+            m.selected = match page {
+                .Help => page.items(s).count - 1, .Drones => drone_index(s.drone), _ => 0,
+            }
+        }
+        .ResetProfile => {
+            s.profiles[drone_index(drone)] = Profile.preset(drone)
+            m.page = .Parameters
+            m.selected = 0
+        }
+        .Defaults => {
+            s = Settings { place: s.place, ..Settings.defaults() }
+            m = Menu { message: .Restored }
+            return .SelectDrone
+        }
+        .Calibrate => {
+            m.message = match raw {
+                .Some(v) => if s.calibration.center(v) { .Centered } else { .ReleaseSticks },
+                .None => .Connect,
+            }
+        }
+        .ResetSpawn => { s.save_position(.None); m.message = .PadReset }
+        .Back | .Note(_) => {}
+    }
+    .Stay
+}

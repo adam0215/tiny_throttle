@@ -1,0 +1,151 @@
+namespace lighting
+
+/// Bake once on the CPU during scene preparation. The native renderer
+/// consumes X-fastest linear RGBA8 textures and a separate word table.
+pub fn prepare(scene: world.Scene, site: world.Site, day: world.Day, quality: Quality)
+    -> Bake needs { std.sys.Fs, std.tasks.Tasks } fails { workers.Invalid } {
+    generate(scene, site, day, quality, true, workers.Cache {})?
+}
+
+/// In clock mode, the authored afternoon is the reference sun at every
+/// hour. Electric light remains separate and can fade without rebaking.
+pub fn generate(
+    scene: world.Scene, site: world.Site, day: world.Day, quality: Quality, clock: bool, cache: workers.Cache,
+) -> Bake needs { std.sys.Fs, std.tasks.Tasks } fails { workers.Invalid } {
+    if scene.place != site.place || (!site.heights.is_empty() && site.heights.len() != world.SAMPLES) {
+        fail workers.Invalid { message: "Lighting and terrain must refer to the same site" }
+    }
+    let terrain = flight.Field {
+        heights: site.heights.view_of(), pitch: site.place.pitch()
+        width: if site.heights.is_empty() { 0 } else { world.GRID }
+    }
+    bake_scene(scene, terrain, day.sun(), quality, clock, cache)?
+}
+
+priv fn as_solids(physical: [(u64, world.Surface)]) -> Vec<Solid> {
+    let result = Vec.with_capacity<Solid>(physical.len)
+    for (_, surface) in physical {
+        if as_solid(surface) is .Some(s) { result.push(s) }
+    }
+    result
+}
+
+priv fn shadows(surfaces: [world.Surface]) -> Vec<[f32; 4]> {
+    Vec.from_fn(surfaces.len) { i =>
+        let s = surfaces[i]
+        let priority: f32 = if s.paint[3] == 2.0 { 10.0 } else if smallest(s.size) < 0.1 { 1.0 } else { 0.35 }
+        [s.center.x, s.center.y, s.center.z, priority]
+    }
+}
+
+priv fn ground_pages(
+    scene: world.Scene, physical: [(u64, world.Surface)], terrain: flight.Field, mut s: Stages,
+) -> Vec<u8> needs { std.sys.Fs } {
+    if !scene.place.wet() { return [] }
+    let tracks: Vec<u8> = if scene.place == .Varvet || scene.place == .Appelbacken {
+        let key = traffic_key(scene.surfaces, scene.place)
+        resolve(mut s, 0, key, PAGE_BYTES) { _ =>
+            if scene.place == .Varvet { yard(scene.surfaces) } else { orchard(scene.surfaces) }
+        }
+    } else { [] }
+    contact_atlas(physical, scene.place, terrain, tracks)
+}
+
+priv fn bake_scene(
+    scene: world.Scene, terrain: flight.Field, sunlight: flight.V, quality: Quality, clock: bool, cache: workers.Cache,
+) -> Bake needs { std.sys.Fs, std.tasks.Tasks } fails { workers.Invalid } {
+    let place = scene.place
+    let s = stages(place, quality, clock, cache)
+    let g = grid_for(place, quality)
+    let (physical, feet) = world.receivers(scene.surfaces, place == .Koket)?
+    let solids = as_solids(physical)
+    let lamps: Vec<u32> = if clock {
+        let words = lamp_field(g.volume, solids, mut s)
+        solids.retain { solid => !solid.lamp }
+        words
+    } else { [0] }
+
+    let points = starts(place)
+    scope {
+        // Terrain contacts, reflection candidates and local probe positions
+        // are independent of skylight. Keep each slot on a single worker.
+        let layout = fork { try brick_layout(g, solids, quality, points) }
+        let ground = fork {
+            let branch = stages(place, quality, clock, cache)
+            let pages = ground_pages(scene, physical, terrain, mut branch)
+            let mirrors = reflection_plan(place, scene.surfaces)
+            (move pages, move mirrors, shadows(scene.surfaces), branch.report)
+        }
+
+        let charts = chart_layout(scene.surfaces, quality, g.volume)
+        let surface = columns(g)
+        let sun = sunlight.unit()
+        if sun == (flight.V {}) { sun = flight.Z }
+        let contacts = geometry_key(charts, scene.surfaces, physical)
+        let keys = lighting_keys(g, sun, solids, surface, contacts, feet, points, brick_intervals(quality))
+
+        let count = probes(g)
+        // Resolve independent cache reads together, then compute only the
+        // missing fields in dependency order. A composite hit skips its tiles.
+        let (sky, bounce_field, ground_light, chart_light) = all {
+            prefetch(s, 1, keys.visibility, 5 * count),
+            prefetch(s, 2, keys.irradiance, 4 * count),
+            prefetch(s, 4, keys.composite, 4 * pixels(g)),
+            prefetch(s, 7, keys.charts, charts.size * charts.height * 4),
+        }
+        let direction = materialize(mut s, move sky) { mut cold =>
+            visibility(g, solids, mut cold)
+        }
+        let irradiance = materialize(mut s, move bounce_field) { _ =>
+            bounce(g, surface, solids, direction.view_of()[4 * count..], sun, quality)
+        }
+        direction.truncate(4 * count)
+
+        let floor = materialize(mut s, move ground_light) { mut cold =>
+            if place == .Koket {
+                kitchen_contacts(g.floor, physical, scene.surfaces, feet)
+            } else {
+                let contact = resolve(mut cold, 3, keys.floor, 4 * pixels(g)) { _ => floor_field(g, solids) }
+                compose(g, irradiance, move contact)
+            }
+        }
+
+        let (footprints, reflections, interest, outdoor) = std.tasks.Task.join_ok(move ground)
+        include_stages(mut s, outdoor)
+        let planned = std.tasks.Task.join_ok(move layout)
+        let bricks = planned?
+
+        // The light atlas and the 3D texture only read the completed bounce.
+        let volume = fork {
+            let branch = stages(place, quality, clock, cache)
+            let brick_field = prefetch(branch, 5, keys.bricks, brick_bytes(bricks))
+            let local = materialize(mut branch, move brick_field) { _ =>
+                build_bricks(bricks, g, solids, irradiance, false)
+            }
+            (move local, branch.report)
+        }
+        let faces = materialize(mut s, move chart_light) { mut cold =>
+            let ao = resolve(mut cold, 6, keys.occlusion, charts.texels * 4) { _ => occlusion(charts, physical) }
+            build_charts(charts, g, irradiance, direction, ao, bricks)
+        }
+        let (local, volume_report) = std.tasks.Task.join_ok(move volume)
+        include_stages(mut s, volume_report)
+
+        let brick_dims = bricks.dims
+        append_lamps(g.volume.count(), mut lamps, mut brick_dims, mut local)?
+        let table = addresses(faces, g.volume.count(), scene.surfaces.len(), lamps)
+        let report = s.report
+        report.probes = count + bricks.used
+        report.refined = bricks.used
+        report.bytes = direction.len() + irradiance.len() + floor.len() + local.len()
+            + faces.len() + footprints.len() + table.len() * 4
+
+        return Bake {
+            addresses: move table, reflections: move reflections
+            dims: [g.width, g.width, g.layers], floor_size: g.floor, brick_dims
+            bricks: move local, footprints: move footprints, shadow_interest: move interest
+            chart_size: charts.size, chart_height: charts.height, charts: move faces
+            irradiance: move irradiance, direction: move direction, floor: move floor, report
+        }
+    }
+}

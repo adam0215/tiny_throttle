@@ -1,0 +1,68 @@
+namespace world
+
+pub const CHANNEL_WIDTH: u64 = 84
+pub const CHANNEL_ROWS: u64 = 12
+pub const CHANNEL_LENGTH: u64 = 512
+pub const HARBOUR_EDGE: u64 = 144
+
+priv fn pack_triangle(mut cells: Vec<u8>, a: u64, b: u64, c: u64) {
+    cells.push_u16_le(a.to_u16())
+    cells.push_u16_le(b.to_u16())
+    cells.push_u16_le(c.to_u16())
+}
+
+/// Low resolution sections and the dense channel share their four corners.
+pub fn water_grid(channel: bool) -> Vec<u8> {
+    let cols = if channel { CHANNEL_WIDTH } else { HARBOUR_EDGE }
+    let rows = if channel { CHANNEL_ROWS } else { HARBOUR_EDGE }
+    let cells = Vec.with_capacity<u8>((cols * rows + 1) * 12)
+    if channel {
+        let last = (cols + 1) * rows
+        pack_triangle(mut cells, 0, cols, last + cols)
+        pack_triangle(mut cells, 0, last + cols, last)
+    }
+    for row in 0..rows {
+        for col in 0..cols {
+            let a = row * (cols + 1) + col
+            let b = a + cols + 1
+            pack_triangle(mut cells, a, a + 1, b + 1)
+            pack_triangle(mut cells, a, b + 1, b)
+        }
+    }
+    move cells
+}
+
+pub fn channel_sections() -> Vec<f32> {
+    let result = Vec.with_capacity<f32>(3 * CHANNEL_LENGTH)
+    for i in 0..CHANNEL_LENGTH {
+        let y = 2.0 * (i.to_f32() - 256.0)
+        result.push(stream(y))
+        result.push(stream(y + 2.0))
+        result.push(y)
+    }
+    move result
+}
+
+pub fn dense_sections(y: f32) -> (u64, u64) {
+    let start = (y * 0.5 + 244.0).floor().clamp(0.0, 512.0)
+    let end = (y * 0.5 + 268.0).ceil().clamp(0.0, 512.0)
+    (start.to_u64(), end.to_u64())
+}
+
+test "the shared channel and harbour grid never index a neighbour" {
+    let cells = water_grid(false)
+    assert cells.len() == HARBOUR_EDGE * HARBOUR_EDGE * 12
+    for i in 0..(cells.len() / 2) {
+        assert std.bytes.load_u16_le(cells, i * 2) < 145 * 145
+    }
+    let channel = water_grid(true)
+    assert channel.len() == (CHANNEL_WIDTH * CHANNEL_ROWS + 1) * 12
+    for i in 0..(channel.len() / 2) { assert std.bytes.load_u16_le(channel, i * 2) < 85 * 13 }
+    for i in 0..1041 {
+        let y = (i.to_f32() - 520.0) * 1.125
+        let (start, end) = dense_sections(y)
+        assert start <= end && end <= CHANNEL_LENGTH
+        assert start == 0 || 2.0 * start.to_f32() - 512.0 <= y - 23.0
+        assert end == CHANNEL_LENGTH || 2.0 * end.to_f32() - 512.0 >= y + 23.0
+    }
+}

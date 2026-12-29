@@ -1,0 +1,231 @@
+namespace models
+
+/// Emit millimetre geometry directly into the two Metal streams.
+/// Shaft coordinates share three spare floats with printed labels on the bench.
+pub struct Builder {
+    priv mesh: workers.Aircraft
+    priv shaft: [f32; 3] = [0.0; 3]
+}
+
+pub fn Builder.new(points: u64, indices: u64) -> Builder {
+    let mesh = workers.Aircraft { points: Vec.with_capacity(points * 52), faces: Vec.with_capacity(indices * 4), front: 0 }
+    Builder { mesh: move mesh }
+}
+
+pub fn Builder.finish(move b: Builder) -> workers.Aircraft { move b.mesh }
+
+pub fn Builder.vertex(mut b: Builder, position: flight.V, normal: flight.V, paint: [f32; 4]) {
+    let stream = [position.x, position.y, position.z, normal.x, normal.y, normal.z,
+                  paint[0], paint[1], paint[2], paint[3], b.shaft[0], b.shaft[1], b.shaft[2]]
+    for value in stream { b.mesh.points.push_u32_le(value.to_bits()) }
+}
+
+pub fn Builder.triangle(mut b: Builder, i: u64, j: u64, k: u64) {
+    b.mesh.faces.push_u32_le(i.to_u32())
+    b.mesh.faces.push_u32_le(j.to_u32())
+    b.mesh.faces.push_u32_le(k.to_u32())
+}
+
+priv const I: flight.Q = flight.Q {}
+priv const X: flight.V = flight.X
+priv const Y: flight.V = flight.Y
+priv const Z: flight.V = flight.Z
+priv const SIDES: [f32; 2] = [-1.0, 1.0]
+priv const RIGHT_ANGLE: f32 = std.f32.HALF_PI
+
+priv fn v(x: f32, y: f32, z: f32) -> flight.V { flight.v(x, y, z) }
+priv fn rx(a: f32) -> flight.Q {
+    let (x, w) = (a * 0.5).sin_cos()
+    flight.Q { xyz: flight.V { x }, w }
+}
+priv fn ry(a: f32) -> flight.Q {
+    let (y, w) = (a * 0.5).sin_cos()
+    flight.Q { xyz: flight.V { y }, w }
+}
+priv fn rz(a: f32) -> flight.Q {
+    let (z, w) = (a * 0.5).sin_cos()
+    flight.Q { xyz: flight.V { z }, w }
+}
+
+/// A local datum is useful when every piece of a joint has a different offset.
+@derive(Copy)
+pub struct Mount {
+    pub center: flight.V
+    pub rotation: flight.Q
+}
+
+pub fn Mount.at(m: Mount, x: f32, y: f32, z: f32) -> flight.V {
+    m.center.add(m.rotation.rotate_fused(v(x, y, z)))
+}
+
+priv fn radial(i: u64, sides: u64) -> flight.V {
+    let (s, c) = (std.f32.TAU * i.to_f32() / sides.to_f32()).sin_cos()
+    v(c, s, 0.0)
+}
+
+priv fn from_z(unit: flight.V) -> flight.Q {
+    if unit.z > 0.99999976 { return I }
+    if unit.z < -0.99999976 { return ry(std.f32.PI) }
+    flight.Q { xyz: Z.cross(unit), w: 1.0 + unit.z }.normalized()
+}
+
+priv fn perpendicular(unit: flight.V) -> flight.V {
+    // Duff et al., Building an Orthonormal Basis, Revisited.
+    let sign = std.f32.copysign(1.0, unit.z)
+    let k = -1.0 / (sign + unit.z)
+    v(unit.x * unit.y * k, sign + unit.y * unit.y * k, -unit.y)
+}
+
+priv fn mix(a: flight.V, b: flight.V, t: f32) -> flight.V {
+    a.scale(1.0 - t).add(b.scale(t))
+}
+
+priv fn bezier(path: [flight.V; 4], t: f32) -> (flight.V, flight.V) {
+    let a = mix(path[0], path[1], t)
+    let b = mix(path[1], path[2], t)
+    let c = mix(path[2], path[3], t)
+    let left = mix(a, b, t)
+    let right = mix(b, c, t)
+    (mix(left, right, t), right.sub(left).unit())
+}
+
+/// Connect closed sections wound counterclockwise as seen from the positive axis.
+/// Repeat a section with a different normal for a sharp edge.
+@inline
+pub fn Builder.loft(mut b: Builder, sides: u64, spans: u64, paint: [f32; 4],
+                    sample: (u64, u64) -> (flight.V, flight.V)) {
+    assert sides >= 3 && spans > 0
+    for ring in 0..=spans {
+        let start = b.mesh.points.len() / 52
+        for i in 0..sides {
+            let (position, normal) = sample(i, ring)
+            b.vertex(position, normal, paint)
+            if ring == 0 { continue }
+            let a = start + i
+            let next = start + (i + 1) % sides
+            b.triangle(a - sides, next - sides, a)
+            b.triangle(a, next - sides, next)
+        }
+    }
+}
+
+@inline
+priv fn Builder.cap(mut b: Builder, sides: u64, p: flight.V, q: flight.Q, sign: f32, paint: [f32; 4],
+                    rim: u64 -> flight.V) {
+    let center = b.mesh.points.len() / 52
+    let n = q.rotate_fused(Z).scale(sign)
+    b.vertex(p, n, paint)
+    for i in 0..sides {
+        b.vertex(p.add(q.rotate_fused(rim(i))), n, paint)
+        let a = center + 1 + i
+        let next = center + 1 + (i + 1) % sides
+        if sign > 0.0 { b.triangle(center, a, next) }
+        else { b.triangle(center, next, a) }
+    }
+}
+
+priv fn rounded(half: flight.V, radius: f32, steps: u64, i: u64) -> (flight.V, flight.V) {
+    let quadrant = i / (steps + 1)
+    let angle = (quadrant.to_f32() + (i % (steps + 1)).to_f32() / steps.to_f32()) * RIGHT_ANGLE
+    let (s, c) = angle.sin_cos()
+    let n = v(c, s, 0.0)
+    let x = if quadrant == 0 || quadrant == 3 { half.x - radius } else { radius - half.x }
+    let y = if quadrant < 2 { half.y - radius } else { radius - half.y }
+    (v(x, y, 0.0).add(n.scale(radius)), n)
+}
+
+pub fn Builder.slab(mut b: Builder, p: flight.V, q: flight.Q, size: flight.V, r: f32, paint: [f32; 4]) {
+    let half = size.scale(0.5)
+    let radius = r.min(half.x.min(half.y))
+    let bevel = (radius * 0.42).min(half.z * 0.65).min(0.65)
+    let steps: u64 = if radius > 1.5 { 5 } else { 2 }
+    let sides = 4 * (steps + 1)
+    b.loft(sides, 3, paint) { i, j =>
+        let (pos, n) = rounded(half, radius, steps, i)
+        let side: f32 = if j < 2 { -1.0 } else { 1.0 }
+        let edge = j == 0 || j == 3
+        let d = if edge { pos.sub(n.scale(bevel)) } else { pos }
+        let z = side * if edge { half.z } else { half.z - bevel }
+        let normal = if edge { n.add(Z.scale(side)).unit() } else { n }
+        (p.add(q.rotate_fused(d.add(Z.scale(z)))), q.rotate_fused(normal))
+    }
+    for sign in SIDES {
+        b.cap(sides, p.add(q.rotate_fused(Z).scale(half.z).scale(sign)), q, sign, paint) { i =>
+            let (pos, n) = rounded(half, radius, steps, i)
+            pos.sub(n.scale(bevel))
+        }
+    }
+}
+
+pub fn Builder.disc(mut b: Builder, p: flight.V, q: flight.Q, radius: f32, height: f32, paint: [f32; 4]) {
+    b.turn(p, q, radius, height, if radius < 2.0 { 12 } else { 36 }, paint)
+}
+
+pub fn Builder.turn(mut b: Builder, p: flight.V, q: flight.Q, r: f32, h: f32, sides: u64, paint: [f32; 4]) {
+    let bevel = (r * 0.13).min(h * 0.3).min(0.46)
+    b.loft(sides, 3, paint) { i, j =>
+        let up = Z.scale(if j < 2 { -1.0 } else { 1.0 })
+        let n = radial(i, sides)
+        let (pos, normal) = if j == 0 || j == 3 {
+            (n.scale(r - bevel).add(up.scale(h * 0.5)), n.add(up).unit())
+        } else {
+            (n.scale(r).add(up.scale(h * 0.5 - bevel)), n)
+        }
+        (p.add(q.rotate_fused(pos)), q.rotate_fused(normal))
+    }
+    for sign in SIDES {
+        b.cap(sides, p.add(q.rotate_fused(Z).scale(sign).scale(h * 0.5)), q, sign, paint) { i =>
+            radial(i, sides).scale(r - bevel)
+        }
+    }
+}
+
+pub fn Builder.ring(mut b: Builder, p: flight.V, q: flight.Q, outer: f32, inner: f32, h: f32, paint: [f32; 4]) {
+    let bevel = (h * 0.27).min(0.38).min((outer - inner) * 0.32)
+    let z = h * 0.5
+    b.loft(40, 8, paint) { i, j =>
+        let n = radial(i, 40)
+        let (r, t, normal) = match j {
+            0 | 8 => (outer, -z + bevel, n),
+            1 => (outer, z - bevel, n),
+            2 => (outer - bevel, z, Z),
+            3 => (inner + bevel, z, Z),
+            4 => (inner, z - bevel, n.neg()),
+            5 => (inner, -z + bevel, n.neg()),
+            6 => (inner + bevel, -z, Z.neg()),
+            _ => (outer - bevel, -z, Z.neg()),
+        }
+        (p.add(q.rotate_fused(n.scale(r).add(Z.scale(t)))), q.rotate_fused(normal))
+    }
+}
+
+pub fn Builder.rod(mut b: Builder, a: flight.V, end: flight.V, r: f32, paint: [f32; 4]) {
+    let delta = end.sub(a)
+    b.disc(a.add(end).scale(0.5), from_z(delta.unit()), r, delta.length(), paint)
+}
+
+/// Parallel transport along a cubic keeps the wire round through inflections.
+pub fn Builder.hose(mut b: Builder, path: [flight.V; 4], radius: f32, paint: [f32; 4]) {
+    let u = perpendicular(path[1].sub(path[0]).unit())
+    b.loft(10, 20, paint) { i, j =>
+        let (p, axis) = bezier(path, j.to_f32() / 20.0)
+        let across = axis.cross(u).unit()
+        u = across.cross(axis)
+        let f = radial(i, 10)
+        let n = u.scale(f.x).add(across.scale(f.y))
+        (p.add(n.scale(radius)), n)
+    }
+}
+
+/// A moulded rail follows the same cubic. A fixed normal aligns its flat sides.
+pub fn Builder.rail(mut b: Builder, path: [flight.V; 4], normal: flight.V, width: f32, height: f32, paint: [f32; 4]) {
+    b.loft(8, 12, paint) { i, j =>
+        let (p, tangent) = bezier(path, j.to_f32() / 12.0)
+        let x = normal.cross(tangent).unit()
+        let y = tangent.cross(x)
+        let rim = radial(i, 8)
+        let offset = x.scale(rim.x * width).add(y.scale(rim.y * height))
+        let n = x.scale(rim.x * height).add(y.scale(rim.y * width)).unit()
+        (p.add(offset.scale(0.5)), n)
+    }
+}

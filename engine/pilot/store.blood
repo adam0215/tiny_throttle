@@ -1,0 +1,175 @@
+namespace pilot
+
+pub struct Record {
+    pub preferences: str = ""
+    pub millis: u64 = 0
+}
+
+pub struct Error { pub message: str }
+
+priv fn playtime(mut db: bsqlite.Database, fallback: u64) -> u64 needs { std.sys.Fs } fails { bsqlite.Error } {
+    let rows = db.query("SELECT millis FROM playtime WHERE id=1")?
+    if rows.is_empty() { return fallback }
+    let .Some(.Int(n)) = rows.cell(0, 0) else { fail bsqlite.Error.Mismatch }
+    if n < 0 { fail bsqlite.Error.Corrupt }
+    n.to_u64()
+}
+
+priv fn has_table(mut db: bsqlite.Database, name: str) -> bool needs { std.sys.Fs } fails { bsqlite.Error } {
+    let rows = db.query_params("SELECT name FROM sqlite_master WHERE type='table' AND name=?",
+                               [bsqlite.OwnedVal.text(name)])?
+    !rows.is_empty()
+}
+
+priv fn preferences(mut db: bsqlite.Database) -> str needs { std.sys.Fs } fails { bsqlite.Error } {
+    let rows = db.query("SELECT preferences FROM pilot WHERE id=1")?
+    if rows.is_empty() { return "" }
+    let .Some(.Text(bytes)) = rows.cell(0, 0) else { fail bsqlite.Error.Mismatch }
+    if bytes.len() > 1048576 { fail bsqlite.Error.ResourceLimit }
+    std.text.from_utf8_slice(bytes) catch { _ => fail bsqlite.Error.Corrupt }
+}
+
+priv fn read(path: str) -> Record needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open(path)?
+    defer bsqlite.Database.close(move db)
+    let record = Record {}
+    let _ = db.exec("BEGIN")?
+    if has_table(mut db, "pilot")? { record.preferences = preferences(mut db)? }
+    if has_table(mut db, "playtime")? { record.millis = playtime(mut db, 0)? }
+    let _ = db.exec("COMMIT")?
+    move record
+}
+
+/// Prefer this edition's own database. An older installation is only ever opened as a reader.
+pub fn load(path: str, previous: str) -> Record needs { std.sys.Fs } fails { Error } {
+    let found = std.sys.Fs.exists(path) catch { _ => fail Error { message: "Cannot access $path" } }
+    let source = if found { path } else { previous }
+    if !found {
+        if previous == "" { return Record {} }
+        let old = std.sys.Fs.exists(previous) catch { _ => fail Error { message: "Cannot access $previous" } }
+        if !old { return Record {} }
+    }
+    read(source) catch { e => fail Error { message: "Cannot read $source · ${bsqlite.error_text(e)}" } }
+}
+
+priv const SCHEMA: str = r#"
+    CREATE TABLE IF NOT EXISTS pilot (id INTEGER PRIMARY KEY, preferences TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS playtime (id INTEGER PRIMARY KEY, millis INTEGER NOT NULL);
+"#
+
+/// Other windows can save between checkpoints. Only add the time this session
+/// has accrued since its last successful commit. Seed older pilots once.
+pub struct Progress {
+    priv initial_ms: u64 = 0
+    priv credited_ms: u64 = 0
+}
+
+pub fn Progress.new(initial_ms: u64) -> Progress { Progress { initial_ms } }
+
+priv fn commit(path: str, json: str, changed: bool, initial: u64, elapsed: u64) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw(path)?
+    defer bsqlite.Database.close(move db)
+    db.set_busy_timeout(std.time.millis(5000))
+    db.transaction_immediate() { mut tx =>
+        let _ = tx.exec(SCHEMA)?
+        let total = playtime(mut tx, initial)?.saturating_add(elapsed)
+        if total > 9223372036854775807 { fail bsqlite.Error.IntegerOverflow }
+        let write = if changed { "INSERT OR REPLACE INTO pilot(id, preferences) VALUES (1, ?)" }
+                    else { "INSERT OR IGNORE INTO pilot(id, preferences) VALUES (1, ?)" }
+        let _ = tx.exec_params(write, [bsqlite.OwnedVal.text(json)])?
+        let _ = tx.exec_params("INSERT OR REPLACE INTO playtime(id, millis) VALUES (1, ?)", [bsqlite.OwnedVal.Int(total.to_i64())])?
+    }?
+}
+
+pub fn Progress.save(mut p: Progress, path: str, json: str, elapsed_ms: u64, changed: bool) needs { std.sys.Fs } fails { Error } {
+    let elapsed = elapsed_ms.saturating_sub(p.credited_ms)
+    commit(path, json, changed, p.initial_ms, elapsed) catch {
+        e => fail Error { message: "Cannot save $path · ${bsqlite.error_text(e)}" }
+    }
+    p.credited_ms = std.num.max(p.credited_ms, elapsed_ms)
+}
+
+test "first launch reads the older pilot without changing its SQLite file" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("pilot")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = "${dir.join("new install")?}/pilot.sqlite"
+        let old = dir.join("older.sqlite")?
+        assert load(path, old)?.preferences == ""
+        let original = r#"{"name":"Köket's test","motors":0.2}"#
+        let previous = Progress {}
+        previous.save(old, original, 21000, true)?
+        let bytes = std.sys.Fs.read(old)?
+        let snapshot = load(path, old)?
+        assert snapshot.preferences == original && snapshot.millis == 21000
+        let active = Progress.new(snapshot.millis)
+        active.save(path, snapshot.preferences, 10000, false)?
+        active.save(path, "{}", 20000, true)?
+        let next = load(path, old)?
+        assert next.preferences == "{}" && next.millis == 41000
+        assert bytes == std.sys.Fs.read(old)?
+    }
+}
+
+test "a playtime-only database keeps elapsed time when preferences are first stored" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("tt-incomplete")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = dir.join("pilot.sqlite")?
+        let db = bsqlite.Database.open_rw(path)?
+        let setup = try db.exec(r#"
+            CREATE TABLE playtime (id INTEGER PRIMARY KEY, millis INTEGER NOT NULL);
+            INSERT INTO playtime VALUES (1, 12000);
+        "#)
+        bsqlite.Database.close(move db)
+        let _ = setup?
+
+        let before = std.sys.Fs.read(path)?
+        let r = load(path, "")?
+        assert r.preferences == "" && r.millis == 12000
+        assert std.sys.Fs.read(path)? == before
+
+        let next = Progress.new(r.millis)
+        next.save(path, "{}", 85, false)?
+        let saved = load(path, "")?
+        assert saved.preferences == "{}" && saved.millis == 12085
+    }
+}
+
+test "an existing pilot table with an invalid record is never mistaken for a new pilot" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("tt-invalid")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = dir.join("pilot.sqlite")?
+        let db = bsqlite.Database.open_rw(path)?
+        let setup = try db.exec(r#"
+            CREATE TABLE pilot (id INTEGER PRIMARY KEY, preferences BLOB NOT NULL);
+            INSERT INTO pilot VALUES (1, X'80');
+        "#)
+        bsqlite.Database.close(move db)
+        let _ = setup?
+        let before = std.sys.Fs.read(path)?
+        assert (try load(path, "")) is .Err(_)
+        assert before == std.sys.Fs.read(path)?
+    }
+}
+
+test "interleaved saves add each window's time and keep the last explicit settings change" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("tt-checkpoints")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = dir.join("pilot.sqlite")?
+        let first = Progress.new(2000)
+        let second = Progress.new(2000)
+        first.save(path, "old", 100, true)?
+        second.save(path, "new", 250, true)?
+        first.save(path, "old", 900, false)?
+        second.save(path, "new", 250, false)?
+        let r = load(path, "")?
+        assert r.preferences == "new" && r.millis == 3150
+        assert (try first.save(path, "lost", std.u64.MAX, true)) is .Err(_)
+        first.save(path, "old", 1200, false)?
+        let retry = load(path, "")?
+        assert retry.preferences == "new" && retry.millis == 3450
+    }
+}

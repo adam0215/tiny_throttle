@@ -1,0 +1,103 @@
+namespace world
+
+test "mesh proxy quads share a single chart face per triangle" {
+    let mesh = Profiles {}
+    mesh.block(false)
+    mesh.optimize(.Block, false)
+    let count = [0u64; 6]
+    for triangle in 0..(mesh.indices.len() / 3) {
+        let first = 3 * triangle
+        let v = mesh.vertices[mesh.indices[first].to_u64()]
+        let face = ((-v.bevel[3] - 1.125) * 8.0).to_u64()
+        let sign: f32 = if face % 2 == 0 { -1.0 } else { 1.0 }
+        count[face] += 1
+        for i in first..(first + 3) {
+            let q = mesh.vertices[mesh.indices[i].to_u64()]
+            assert q.bevel[3] == v.bevel[3]
+            assert q.position.array()[face / 2] == sign * 0.5
+            assert q.normal.array()[face / 2] == sign
+        }
+    }
+    assert count == [2; 6]
+}
+
+test "mesh deck partitions split only level top faces" {
+    for near in [true, false] {
+        let m = Profiles {}
+        m.block(near)
+        m.optimize(.Block, near)
+        let n = m.indices.len()
+        let copy = Profiles { vertices: m.vertices.clone(), indices: m.indices.clone() }
+        m.select_deck(true)
+        copy.select_deck(false)
+        assert m.indices.len() == 6 && m.indices.len() + copy.indices.len() == n
+        for id in m.indices {
+            let p = m.vertices[id.to_u64()]
+            assert p.position.z == 0.5 && p.bevel[2] == 0.0
+        }
+    }
+}
+
+test "mesh profiles use each vertex once before reuse and preserve outward winding" {
+    let catalog = MeshCatalog {}
+    let shapes: [Shape; 9] = [.Block, .Cylinder, .Sphere, .Hex, .Gable, .Crown, .Bough, .Leaves(.Broadleaf), .Needles]
+    for shape in shapes {
+        for near in [true, false] {
+            let mesh = Profiles.unit(shape, near, catalog)
+            assert !mesh.indices.is_empty() && mesh.indices.len() % 3 == 0
+            let next: u64 = 0
+            for face in 0..(mesh.indices.len() / 3) {
+                let p = [flight.V {}; 3]
+                let pole: f32 = 0.0
+                for j in 0..3 {
+                    let i = mesh.indices[3 * face + j].to_u64()
+                    assert i <= next
+                    if i == next { next += 1 }
+                    let v = mesh.vertices[i]
+                    assert (v.normal.norm2() - 1.0).abs() < 0.0001
+                    if shape != .Needles { assert v.normal.dot(v.position) > 0.0 }
+                    assert (v.bevel[3] < 0.0) == !near
+                    assert (v.bevel[3] < -1.0 && v.bevel[3] > -2.0) == (!near && shape == .Block)
+                    for x in v.position.array() { assert x.abs() <= 0.50001 }
+                    p[j] = if v.bevel[3].abs() >= 2.0 { v.position } else { v.fillet(0.03) }
+                    if v.position.x == 0.0 && v.position.y == 0.0 { pole = v.normal.z }
+                }
+                let area = p[1].sub(p[0]).cross(p[2].sub(p[0]))
+                if shape == .Needles { assert pole * area.z > 0.0 }
+                else { assert area.dot(p[0]) > 0.0 }
+            }
+            assert next == mesh.vertices.len()
+        }
+    }
+}
+
+
+test "mesh distant projections address each atlas face and keep its signed depth" {
+    let point = flight.v(0.25, -0.25, 0.0)
+    let size = flight.V.splat(1.0)
+    let normals = [flight.X, flight.X.neg(), flight.Y, flight.Y.neg(), flight.Z, flight.Z.neg()]
+    let target: [[f32; 3]; 3] = [[0.25, 0.5, 0.75], [0.5, 0.75, 0.25], [0.75, 0.25, 0.5]]
+    for i in 0..6 {
+        let q = target[i / 2]
+        let depth = if i % 2 == 0 { q[2] } else { 1.0 - q[2] }
+        let uvw = projection(74, point, normals[i], size)
+        assert uvw == flight.v(q[0], q[1], 32.0 + 2.0 * (444 + i).to_f32() + depth)
+    }
+    provide { std.sys.Host } {
+        let scene = Scene { place: .Appelbacken }
+        let _ = scene.on_base(TRACTOR_ID.to_u64(), flight.V {}, size, flight.Q {})?
+        let catalog = MeshCatalog.load(scene.surfaces, true)?
+        let count: u64 = 0
+        for s in scene.surfaces {
+            let shape = s.profile_shape()
+            let .Some(level) = Profiles.third(shape, catalog) else { continue }
+            let (distant, _) = move level
+            for v in distant.vertices {
+                assert v.bevel[2] >= 32.0 && v.bevel[2] <= 43.0
+                assert v.bevel[3] <= -2.0 && v.bevel[3] >= -3.0
+                count += 1
+            }
+        }
+        assert count > 0
+    }
+}

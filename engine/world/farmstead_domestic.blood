@@ -1,0 +1,125 @@
+namespace world
+
+priv const PORCH_ENAMEL: [f32; 4] = [0.163, 0.324, 0.37, 26.0]
+priv const PORCH_LINEN: [f32; 4] = [0.895, 0.852, 0.756, 24.0]
+
+priv fn farmhouse_props(mut s: Scene) needs { std.sys.Fs } fails { workers.Invalid } {
+    s.group(flight.V {}, flight.v(-12.72, -10.751, YARD), 0.047, garden_bicycle)?
+    s.group(flight.V {}, flight.v(-15.27, -33.28, YARD), -0.108, garden_laundry)?
+    farm_postbox(mut s, flight.v(-6.624, -10.72, YARD))
+    farm_porch(mut s, flight.v(-6.55, -18.814, YARD + 0.444))
+    rain_barrel(mut s, flight.v(-15.616, -19.001, YARD))
+    garden_tap(mut s, flight.v(-16.1, -23.592, YARD + 0.764))
+
+    let pots: [(f32, f32, f32); 3] = [
+        (-14.55, -19.031, 0.934), (-14.046, -19.145, 0.625), (-3.151, -18.903, 1.146),
+    ]
+    for (x, y, scale) in pots {
+        let p = flight.v(x, y, YARD)
+        let at = p.add(flight.Z.scale(0.254 * scale))
+        s.pillar(at, flight.v(0.522, 0.522, 0.501).scale(scale), flight.Q {}, TERRACOTTA)
+        let lip = p.add(flight.Z.scale(0.451 * scale))
+        s.cylinder(lip, flight.v(0.582, 0.582, 0.092).scale(scale), flight.Q {}, tint(TERRACOTTA, 1.182))
+        for n in 0..7 {
+            let f = n.to_f32() * 2.399 + scale
+            let tip = p.add(flight.v(f.cos() * 0.22, f.sin() * 0.231, 0.733 + 0.132 * (f * 6.442).cos()).scale(scale))
+            rod(mut s, p.add(flight.Z.scale(0.47 * scale)), tip, 0.024, GARDEN_LEAF)
+            let leaves = tint(GARDEN_LEAF, 1.1 + f.sin() * 0.187)
+            s.crown(tip, flight.v(0.297, 0.254, 0.297).scale(scale), leaves)
+            let hue = if n % 4 == 0 { PORCH_LINEN } else { FALU }
+            s.crown(tip.add(flight.Z.scale(0.109 * scale)), flight.V.splat(0.191 * scale), hue)
+        }
+    }
+}
+
+priv fn farm_postbox(mut s: Scene, p: flight.V) {
+    let at = p.add(flight.Z.scale(1.252))
+    s.solid(p.add(flight.Z.scale(0.628)).array(), [0.128, 0.119, 1.286], SILVER_WOOD)
+    s.solid(at.array(), [0.445, 0.312, 0.571], PORCH_ENAMEL)
+    let lid = at.add(flight.v(0.0, 0.023, 0.288))
+    s.oriented(lid, flight.v(0.467, 0.361, 0.041), turn_x(-0.177), tint(PORCH_ENAMEL, 1.176))
+    s.block(at.add(flight.v(0.0, 0.168, 0.162)), flight.v(0.349, 0.027, 0.051), FARM_TAR)
+    s.block(at.add(flight.v(0.0, 0.162, 0.071)), flight.v(0.171, 0.019, 0.067), LINSEED)
+    s.block(at.add(flight.v(-0.241, 0.052, 0.184)), flight.v(0.033, 0.023, 0.393), ZINC)
+    s.block(at.add(flight.v(-0.241, 0.123, 0.339)), flight.v(0.03, 0.155, 0.094), FALU)
+}
+
+priv fn garden_bicycle(mut s: Scene) needs { std.sys.Fs } fails { workers.Invalid } {
+    s.collider(flight.v(0.0, 0.0, 0.543), flight.v(1.792, 0.26, 1.082))
+    let (_, size) = model_preset(CYKEL_ID.to_u64())
+    s.place_model(CYKEL_ID.to_u64(), flight.v(-0.01435, 0.0003, 0.53545), flight.V.from_array(size), flight.Q {})?
+}
+
+priv fn garden_laundry(mut s: Scene) needs { std.sys.Fs } fails { workers.Invalid } {
+    for x in [-4.0f32, 4.0] {
+        s.pillar(flight.v(x, 0.0, 1.214), flight.v(0.107, 0.107, 2.528), flight.Q {}, SILVER_WOOD)
+    }
+    let (_, size) = model_preset(TVATT_ID.to_u64())
+    s.place_model(TVATT_ID.to_u64(), WASH_LINE, flight.V.from_array(size), flight.Q {})?
+}
+
+priv fn farm_porch(mut s: Scene, p: flight.V) {
+    s.solid(p.add(flight.Z.scale(0.716)).array(), [1.16, 0.653, 0.073], SILVER_WOOD)
+    for side in FARM_SIDES {
+        for y in [-0.241f32, 0.257] {
+            let low = p.add(flight.v(side * 0.536, y, 0.017))
+            let high = p.add(flight.v(-side * 0.442, y, 0.71))
+            farm_beam(mut s, low, high, 0.041, LINSEED)
+        }
+        let offset = flight.v(side * 0.98, 0.11, 0.0)
+        s.group(flight.V {}, p.add(offset), -0.937 * side, porch_chair)
+    }
+    let pot = p.add(flight.v(-0.143, -0.092, 0.761))
+    let parts: [(f32, f32, f32, [f32; 4]); 3] = [
+        (0.136, 0.141, 0.274, PORCH_ENAMEL), (0.259, 0.156, 0.023, FARM_TAR), (0.297, 0.075, 0.045, RUBBER),
+    ]
+    for (h, d, length, paint) in parts {
+        s.cylinder(pot.add(flight.Z.scale(h)), flight.v(d, d, length), flight.Q {}, paint)
+    }
+    let spout = pot.add(flight.v(-0.158, 0.0, 0.234))
+    rod(mut s, pot.add(flight.v(-0.061, 0.0, 0.105)), spout, 0.038, PORCH_ENAMEL)
+    for d in [flight.v(0.232, 0.087, 0.0), flight.v(-0.342, 0.199, 0.0)] {
+        let at = p.add(d)
+        s.cylinder(at.add(flight.Z.scale(0.802)), flight.v(0.096, 0.096, 0.103), flight.Q {}, PORCH_LINEN)
+        s.cylinder(at.add(flight.Z.scale(0.857)), flight.v(0.076, 0.076, 0.008), flight.Q {}, BARK)
+    }
+}
+
+priv fn porch_chair(mut s: Scene) {
+    s.collider(flight.Z.scale(0.44), flight.v(0.517, 0.559, 0.889))
+    for sign in FARM_SIDES {
+        let foot = flight.X.scale(0.212 * sign)
+        let back = foot.add(flight.v(0.0, -0.317, 0.889))
+        farm_beam(mut s, foot.add(flight.Y.scale(0.262)), back, 0.041, LINSEED)
+        let front = foot.add(flight.v(0.0, 0.19, 0.453))
+        farm_beam(mut s, foot.sub(flight.Y.scale(0.259)), front, 0.043, LINSEED)
+    }
+    for i in -2i32..=2 { s.trim([0.0, i.to_f32() * 0.091, 0.456], [0.51, 0.084, 0.033], LINSEED) }
+    for h in [0.791f32, 0.882] { s.trim([0.0, -0.288, h], [0.511, 0.037, 0.069], LINSEED) }
+}
+
+priv fn rain_barrel(mut s: Scene, p: flight.V) {
+    s.pillar(p.add(flight.Z.scale(0.476)), flight.v(0.729, 0.729, 0.938), flight.Q {}, FARM_TIMBER)
+    for z in [0.127f32, 0.739, 0.926] {
+        s.cylinder(p.add(flight.Z.scale(z)), flight.v(0.744, 0.744, 0.064), flight.Q {}, GARDEN_IRON)
+    }
+    let water: [f32; 4] = [0.106, 0.136, 0.139, 15.0]
+    s.cylinder(p.add(flight.Z.scale(0.962)), flight.v(0.67, 0.67, 0.012), flight.Q {}, water)
+}
+
+priv fn hose_point(center: flight.V, i: u64) -> flight.V {
+    let a = i.to_f32() * std.f32.TAU / 18.0
+    center.add(flight.v(i.to_f32() * 0.00169, 0.28 * a.cos(), 0.319 * a.sin()))
+}
+
+priv fn garden_tap(mut s: Scene, p: flight.V) {
+    let valve = p.sub(flight.X.scale(0.19))
+    rod(mut s, p, p.sub(flight.X.scale(0.21)), 0.038, ZINC)
+    rod(mut s, valve, valve.add(flight.Z.scale(0.117)), 0.023, ZINC)
+    s.cylinder(p.add(flight.v(-0.191, 0.0, 0.121)), flight.v(0.101, 0.101, 0.023), flight.Q {}, FALU)
+    let center = p.add(flight.v(-0.191, 0.287, -0.311))
+    let hose = [0.166f32, 0.292, 0.121, 4.0]
+    for i in 0..54 { rod(mut s, hose_point(center, i), hose_point(center, i + 1), 0.037, hose) }
+    rod(mut s, valve, center.sub(flight.Y.scale(0.28)), 0.036, hose)
+    rod(mut s, center.sub(flight.Y.scale(0.28)), center.add(flight.Y.scale(0.28)), 0.038, ZINC)
+}

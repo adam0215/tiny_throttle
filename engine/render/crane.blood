@@ -1,0 +1,257 @@
+namespace render
+
+pub const APPROACH: f32 = 2.25
+priv const SWEEP: f32 = 0.44
+priv const HALF_EXPOSURE: f32 = 1.0 / 96.0
+
+pub fn stand(drone: flight.Drone) -> flight.V {
+    let (x, y): (f32, f32) = match drone {
+        .Freestyle => (0.0, 0.0), .Whoop => (226.0, -32.0), .Scout => (374.0, 42.0),
+    }
+    flight.v(x, y, 3.0 + drone.profile().ground * 1000.0).scale(0.001)
+}
+
+priv fn splat(value: f32) -> simd<f32, 4> { std.simd.f32x4.splat(value) }
+
+// Lanes 0..2 track the focus in metres. Lane 3 tracks its radius.
+priv fn framing(drone: flight.Drone) -> simd<f32, 4> {
+    let p = stand(drone)
+    std.simd.f32x4.from_array([p.x, p.y, p.z, drone.profile().reach()])
+}
+
+@derive(Copy)
+priv struct Pan {
+    from: simd<f32, 4> = splat(0.0)
+    velocity: simd<f32, 4> = splat(0.0)
+    target: flight.Drone = .Freestyle
+    time: f32 = SWEEP
+}
+
+priv fn Pan.sample(p: Pan, dt: f32) -> (simd<f32, 4>, simd<f32, 4>) {
+    let t = ((p.time + dt) / SWEEP).clamp(0.0, 1.0)
+    let end = framing(p.target)
+    if t >= 1.0 { return (end, splat(0.0)) }
+    let u = 1.0 - t
+    let d = end - p.from
+    let a = std.simd.f32x4.to_array(d)
+    let arc = std.simd.f32x4.from_array([0.0, 0.0, 0.0, 0.13 * flight.v(a[0], a[1], a[2]).length()])
+    let glide = t * t * t * (10.0 - t * (15.0 - 6.0 * t))
+    let point = p.from + d * splat(glide) + arc * splat(16.0 * t * t * u * u) + p.velocity * splat(SWEEP * t * u * u * u)
+    let speed = (d * splat(30.0 * t * t * u * u) + arc * splat(32.0 * t * u * (1.0 - 2.0 * t))) / splat(SWEEP)
+              + p.velocity * splat(u * u * (1.0 - 4.0 * t))
+    (point, speed)
+}
+
+priv fn Pan.advance(mut p: Pan, dt: f32, request: flight.Drone) {
+    p.time = (p.time + dt).min(SWEEP)
+    if p.target != request {
+        let (point, velocity) = p.sample(0.0)
+        p = Pan { from: point, velocity, target: request, time: 0.0 }
+    }
+}
+
+@derive(Copy)
+pub struct Crane {
+    priv pan: Pan = Pan {}
+    priv confirmed: Option<f32> = .None
+    priv checked: bool = false
+    priv last: Option<f32> = .None
+    priv yaw: f32 = 0.0
+}
+
+pub fn Crane.new() -> Crane { Crane {} }
+
+priv fn ease(t: f32) -> f32 {
+    let x = t.clamp(0.0, 1.0)
+    x * x * (3.0 - 2.0 * x)
+}
+
+priv fn mix(a: f32, b: f32, t: f32) -> f32 { a + (b - a) * t }
+
+@derive(Copy)
+priv struct Rail {
+    pan: Pan
+    travel: f32
+    sweep: f32
+    yaw: f32
+    pitch: f32
+    dolly: f32
+    x: f32
+    y: f32
+    half_y: f32
+    aspect: f32
+}
+
+@derive(Copy)
+priv struct Projection {
+    eye: flight.V
+    distance: f32
+    matrix: [[f32; 4]; 4]
+    inverse: [[f32; 4]; 4]
+}
+
+priv fn extend(v: flight.V, w: f32) -> [f32; 4] { [v.x, v.y, v.z, w] }
+
+priv fn Rail.take(r: Rail, dt: f32) -> Projection {
+    let pose = std.simd.f32x4.to_array(r.pan.sample(dt).0)
+    let center = flight.v(0.0, 0.0, 0.18).lerp(flight.v(pose[0], pose[1], pose[2]), r.travel)
+    let radius = pose[3].max(0.035)
+    let azimuth = (-54.0 + 54.0 * pose[0] + r.yaw).clamp(-86.0, -12.0)
+    let angle = mix(-94.0, azimuth, r.travel) - 5.0 * r.sweep
+    let (sy, cy) = (angle * flight.RAD).sin_cos()
+    let (sp, cp) = (r.pitch * flight.RAD).sin_cos()
+    let direction = flight.v(cy * cp, sy * cp, sp)
+    let distance = mix(2.15f32.ln(), (radius * r.dolly).ln(), r.travel).exp()
+    let eye = center.add(direction.scale(distance))
+
+    let lens = world.Lens.look(eye, direction.neg(), flight.Z, 2.0 * r.half_y.atan(), r.aspect)
+    let matrix = lens.rows()
+    let dx = 2.0 * r.x - 1.0
+    let dy = 1.0 - 2.0 * r.y
+    for i in 0..4 {
+        matrix[0][i] += dx * matrix[3][i]
+        matrix[1][i] += dy * matrix[3][i]
+    }
+    // Analytic inverse of the shifted, reverse-infinite projection. Its columns
+    // unproject a homogeneous point without inverting a general 4×4 matrix.
+    let right = lens.right.scale(lens.tan_y * r.aspect)
+    let up = lens.up.scale(lens.tan_y)
+    let forward = lens.forward.sub(right.scale(dx)).sub(up.scale(dy))
+    let inverse = [
+        extend(right, 0.0), extend(up, 0.0),
+        extend(eye.div(world.NEAR), 1.0 / world.NEAR), extend(forward, 0.0),
+    ]
+    Projection { eye, distance, matrix, inverse }
+}
+
+priv fn reproject(mut output: [f32], at: u64, base: Projection, endpoint: Projection) {
+    for column in 0..4 {
+        let x = base.inverse[column]
+        for row in 0..4 {
+            let y = endpoint.matrix[row]
+            output[at + 4 * column + row] = (x[0] * y[0] + x[1] * y[1]) + (x[2] * y[2] + x[3] * y[3])
+        }
+    }
+}
+
+/// Camera, eye, framing, animation and both exposure matrices in the original
+/// column-major recording layout. Wall time is independent of flight and rewind.
+pub fn Crane.frame(mut c: Crane, requested: flight.Drone, selected: bool, orbit: f32, aspect: f32, time: f32) -> [f32; 60] {
+    let dt = time - (c.last ?? time)
+    if c.last.is_none() || time == 0.0 || dt < 0.0 {
+        c = Crane { pan: Pan { target: requested }, checked: selected }
+        dt = 0.0
+    }
+    c.last = .Some(time)
+    if requested != c.pan.target { c.confirmed = .None }
+    else if selected && !c.checked { c.confirmed = .Some(time) }
+    c.checked = selected
+    c.pan.advance(dt, requested)
+    let pulse: f32 = if c.confirmed is .Some(start) {
+        let age = time - start
+        ease(age / 0.09) * (1.0 - ease((age - 0.09) / 0.6))
+    } else { 0.0 }
+    let travel = ease(time / APPROACH)
+    let idle = time - APPROACH
+    c.yaw += (22.0 * orbit.clamp(-1.0, 1.0) - c.yaw) * (1.0 - (-6.5 * dt.clamp(0.0, 0.1)).exp())
+    let sweep = (std.f32.PI * travel).sin()
+    let narrow = ((1.38 - aspect) / 0.6).clamp(0.0, 1.0)
+    let r = Rail {
+        pan: c.pan, travel, sweep, aspect
+        yaw: c.yaw + 12.0 * (idle * 0.39).sin()
+        pitch: mix(9.0, 29.0 + 7.0 * (idle * 0.44 - 0.38).sin(), travel) - 4.0 * sweep
+        dolly: 3.58 + 0.15 * (idle * 0.51).sin() - 0.046 * pulse
+        x: 0.635 + 0.06 * narrow, y: 0.53 + 0.19 * ((1.0 - aspect) * 2.5).clamp(0.0, 1.0)
+        half_y: mix(0.405, 0.288, travel).max((0.536 + 0.04 * narrow) / aspect)
+    }
+    let p = r.take(0.0)
+    let moving = c.pan.time < SWEEP
+    let camera: [f32; 60] = [0.0; 60]
+    for i in 0..16 { camera[i] = p.matrix[i % 4][i / 4] }
+    let params: [f32; 12] = [p.eye.x, p.eye.y, p.eye.z, 1.0, r.x, r.y, r.half_y * aspect, travel,
+                             time, if moving { 1.0 } else { 0.0 }, p.distance, pulse]
+    for i in 0..12 { camera[16 + i] = params[i] }
+    if moving {
+        reproject(mut camera, 28, p, r.take(-HALF_EXPOSURE))
+        reproject(mut camera, 44, p, r.take(HALF_EXPOSURE))
+    } else {
+        for i in 0..4 { camera[28 + 5 * i] = 1.0; camera[44 + 5 * i] = 1.0 }
+    }
+    camera
+}
+
+priv fn project_at(camera: [f32], start: u64, p: flight.V) -> flight.V {
+    let v: [f32; 4] = [0.0; 4]
+    for i in 0..4 {
+        let k = start + i
+        v[i] = p.x * camera[k] + p.y * camera[k + 4] + p.z * camera[k + 8] + camera[k + 12]
+    }
+    flight.v(v[0], v[1], v[2]).div(v[3])
+}
+
+test "interrupting a crane move preserves position, radius and their velocities" {
+    let p = Pan {}
+    let choices: [flight.Drone; 4] = [.Scout, .Whoop, .Freestyle, .Scout]
+    for drone in choices {
+        let target = p.target
+        p.advance(SWEEP * 0.47, target)
+        let before = p.sample(0.0)
+        p.advance(0.0, drone)
+        let after = p.sample(0.0)
+        assert std.simd.f32x4.to_array(before.0) == std.simd.f32x4.to_array(after.0)
+        assert std.simd.f32x4.to_array(before.1) == std.simd.f32x4.to_array(after.1)
+    }
+    p.advance(SWEEP, .Scout)
+    assert std.simd.f32x4.to_array(p.sample(0.0).0) == std.simd.f32x4.to_array(framing(.Scout))
+}
+
+test "the three airframes rest on the mat and the picker stays clear of every rim" {
+    let aspects: [f32; 6] = [0.75, 1.0, 1.25, 1.6, 16.0 / 9.0, 2.4]
+    for drone in flight.DRONES {
+        let radius = drone.profile().reach()
+        let p = stand(drone)
+        assert (p.x - 0.095).abs() + radius < 0.365 && p.y.abs() + radius < 0.185
+        assert (p.z - drone.profile().ground - 0.003).abs() < 0.000001
+        for other in flight.DRONES {
+            if other == drone { continue }
+            let d = p.sub(stand(other))
+            assert (d.x * d.x + d.y * d.y).sqrt() > radius + other.profile().reach()
+        }
+        for aspect in aspects {
+            let c = Crane.new()
+            for i in 0..48 {
+                let t = APPROACH + i.to_f32() * 0.51
+                let camera = c.frame(drone, true, 0.0, aspect, t)
+                for k in 0..32 {
+                    let (sn, cs) = (std.f32.TAU * k.to_f32() / 32.0).sin_cos()
+                    let clip = project_at(camera, 0, p.add(flight.v(cs, sn, 0.0).scale(radius)))
+                    assert clip.x > -0.31 && clip.x < 0.99 && clip.y.abs() < 0.98 && clip.z > 0.0
+                }
+            }
+        }
+    }
+}
+
+test "both exposure endpoints follow the same worktop point without a jump" {
+    let point = flight.v(0.167, 0.005, 0.003)
+    for start in flight.DRONES {
+        for end in flight.DRONES {
+            if start == end { continue }
+            let c = Crane.new()
+            let _ = c.frame(start, false, 0.0, 1.6, 0.0)
+            let first = c.frame(end, false, 0.0, 1.6, 3.0)
+            let last = project_at(first, 0, point)
+            let max_path: f32 = 0.0
+            for i in 0..441 {
+                let v = c.frame(end, false, 0.0, 1.6, 3.0 + i.to_f32() * 0.001)
+                let clip = project_at(v, 0, point)
+                assert clip.sub(last).length() < 0.064
+                last = clip
+                let a = project_at(v, 28, clip)
+                let b = project_at(v, 44, clip)
+                max_path = max_path.max(b.sub(a).length())
+            }
+            assert max_path > 0.045
+        }
+    }
+}

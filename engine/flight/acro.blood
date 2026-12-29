@@ -1,0 +1,127 @@
+namespace flight
+
+@derive(Copy, Show)
+pub struct Input {
+    pub throttle: f32 = 0.0
+    pub axes: V = V {}
+}
+
+@derive(Copy)
+pub struct Gains {
+    pub p: V
+    pub i: V
+    pub d: V
+    pub feedforward: V
+}
+
+@derive(Copy)
+pub struct Tune {
+    pub rates: V
+    pub expo: V
+    pub center: V
+    pub throttle_mid: f32
+    pub throttle_expo: f32
+    pub gains: Gains
+}
+
+pub fn Drone.tune(d: Drone) -> Tune {
+    let feedforward = v(0.32, 0.32, 0.15)
+    let gains = if d == .Freestyle {
+        Gains { p: v(82.0, 82.0, 55.0), i: v(250.0, 250.0, 130.0), d: v(0.86, 0.86, 0.50), feedforward }
+    } else {
+        Gains { p: v(180.0, 180.0, 85.0), i: v(540.0, 540.0, 200.0), d: v(1.70, 1.70, 0.80), feedforward }
+    }
+    let throttle_mid = d.profile().hover
+    match d {
+        .Freestyle => Tune {
+            rates: v(850.0, 850.0, 650.0), center: v(120.0, 120.0, 100.0)
+            expo: v(0.45, 0.45, 0.40), throttle_mid, throttle_expo: 0.25, gains
+        }
+        .Whoop => Tune {
+            rates: v(870.0, 870.0, 670.0), center: v(45.0, 45.0, 55.0)
+            expo: v(0.85, 0.85, 0.77), throttle_mid, throttle_expo: 0.80, gains
+        }
+        .Scout => Tune {
+            rates: v(850.0, 850.0, 650.0), center: v(30.0, 30.0, 40.0)
+            expo: v(0.91, 0.91, 0.85), throttle_mid, throttle_expo: 0.77, gains
+        }
+    }
+}
+
+priv fn finite(x: f32) -> f32 { if x.is_finite() { x } else { 0.0 } }
+
+/// Actual Rates. Center is the derivative at neutral and rates sets full deflection.
+pub fn Tune.target_dps(t: Tune, axes: V) -> V {
+    let stick = axes.array()
+    for i in 0..3 {
+        let x = finite(stick[i]).clamp(-1.0, 1.0)
+        let limit = finite(t.rates.array()[i]).clamp(0.0, 2000.0)
+        let center = finite(t.center.array()[i]).clamp(0.0, limit)
+        let expo = finite(t.expo.array()[i]).clamp(0.0, 1.0)
+        let square = x * x
+        let bend: f32 = 1.0 + expo * (square * square - 1.0)
+        stick[i] = x * (center + (limit - center) * x.abs() * bend)
+    }
+    V.from_array(stick)
+}
+
+pub fn Tune.collective(tune: Tune, p: Profile, throttle: f32) -> f32 {
+    let stick = finite(throttle).clamp(0.0, 1.0)
+    if stick == 0.0 || stick == 1.0 { return stick }
+    let mid = finite(tune.throttle_mid).clamp(0.2, 0.5)
+    let expo = finite(tune.throttle_expo).clamp(0.0, 0.85)
+    let hover = p.mass * GRAVITY / (4.0 * p.motor.max_force())
+    let slope = hover / mid * (1.0 - expo)
+    if stick <= mid {
+        let t: f32 = 1.0 - stick / mid
+        return hover - slope * mid * t - hover * expo * t * t * t
+    }
+    let t = (stick - mid) / (1.0 - mid)
+    let start = slope * (1.0 - mid) / (1.0 - hover)
+    let end: f32 = 0.72
+    let hermite = t * (start + t * (3.0 - 2.0 * start - end + t * (start + end - 2.0)))
+    let reserve = ((expo - 0.25) / (0.85 - 0.25)).max(0.0)
+    let fine = t * start + (1.0 - start) * (t * t) * (t * t)
+    hover + (1.0 - hover) * (hermite + (fine - hermite) * reserve)
+}
+
+@derive(Copy)
+priv struct Controller {
+    priv setpoint: V = V {}
+    priv integral: V = V {}
+    priv last_gyro: V = V {}
+    priv gyro_slope: V = V {}
+}
+
+priv fn command(mut pid: Controller, input: Input, tune: Tune, gyro: V, saturated: bool) -> V {
+    let target = tune.target_dps(input.axes).scale(RAD)
+    let ff = target.sub(pid.setpoint).div(0.008 + DT)
+    pid.setpoint = pid.setpoint.add(ff.scale(DT))
+    let error = pid.setpoint.sub(gyro)
+    if !saturated {
+        let weight = v(1.0, 1.0, 1.0).sub(error.abs().scale(0.5)).max(V {})
+        pid.integral = pid.integral.add(weight.mul(error).scale(DT)).clamp(-0.15, 0.15)
+    }
+    let slope = gyro.sub(pid.last_gyro).div(DT)
+    pid.gyro_slope = pid.gyro_slope.lerp(slope, DT / (0.004 + DT))
+    pid.last_gyro = gyro
+    let g = tune.gains
+    g.p.mul(error).add(g.i.mul(pid.integral)).sub(g.d.mul(pid.gyro_slope)).add(g.feedforward.mul(ff))
+}
+
+test "all three throttle curves balance the loaded aircraft at the chosen midpoint" {
+    for d in DRONES {
+        let p = d.profile()
+        let tune = d.tune()
+        let thrust: f32 = 4.0 * p.motor.max_force() * tune.collective(p, p.hover)
+        assert (thrust - p.mass * GRAVITY).abs() < 0.00001
+        assert tune.target_dps(X).x == tune.rates.x
+        assert tune.target_dps(V {}) == V {}
+        let previous: f32 = 0.0
+        for i in 1..=1000 {
+            let force = tune.collective(p, i.to_f32() / 1000.0)
+            assert force > previous
+            previous = force
+        }
+    }
+}

@@ -1,0 +1,13 @@
+{
+  "name": "skids-transfer-tangential-momentum-to-the-water",
+  "quad": {},
+  "water": { "level_m": 2, "depth_m": 2, "amplitude": 0 },
+  "position_m": [0, 0, 2.043],
+  "velocity_mps": [3, 0, -0.2],
+  "segments": [
+    {
+      "ticks": 1, "throttle": 0,
+      "expect": {"crashed": true, "water_drag_ns": [0.022245, 0, 0], "tolerance": 0.00006}
+    }
+  ]
+}

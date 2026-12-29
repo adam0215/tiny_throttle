@@ -1,0 +1,170 @@
+namespace flight
+
+@derive(Copy, Eq, Show)
+pub enum Material { Hard, Metal, Wood, Glass, Soft }
+
+@derive(Copy)
+pub struct Obstacle { pub low: V, pub high: V }
+
+pub fn V.splat(x: f32) -> V { v(x, x, x) }
+pub fn V.limited(a: V, limit: f32) -> V {
+    if a.norm2() > limit * limit { a.scale(limit / a.length()) } else { a }
+}
+pub fn V.quotient(a: V, b: V) -> V { v(a.x / b.x, a.y / b.y, a.z / b.z) }
+
+pub fn Obstacle.intersects(b: Obstacle, low: V, high: V) -> bool {
+    b.low.x <= high.x && b.low.y <= high.y && b.low.z <= high.z
+        && b.high.x >= low.x && b.high.y >= low.y && b.high.z >= low.z
+}
+
+@derive(Copy)
+pub struct Fixture {
+    pub material: Material = .Hard
+    pub bounds: Obstacle
+    pub origin: V
+    pub half: V
+    pub inverse: Q
+    pub round: bool = false
+    pub mooring: Option<u64> = .None
+}
+
+pub fn Fixture.new(origin: V, size: V, q: Q, round: bool) -> Option<Fixture> {
+    let half = size.scale(0.5)
+    if !origin.finite() || !half.finite() || half.x <= 0.0 || half.y <= 0.0 || half.z <= 0.0
+       || !((q.dot(q) - 1.0).abs() <= 0.0001) { return .None }
+    let extent = q.rotate(X).abs().scale(half.x)
+        .add(q.rotate(Y).abs().scale(half.y)).add(q.rotate(Z).abs().scale(half.z))
+    let bounds = Obstacle { low: origin.sub(extent), high: origin.add(extent) }
+    .Some(Fixture { bounds, origin, half, inverse: q.inverse(), round })
+}
+
+@derive(Copy)
+pub struct Cell {
+    pub bounds: Obstacle = Obstacle { low: V {}, high: V {} }
+    pub start: u64 = 0
+    pub count: u64 = 0
+    pub skip: u64 = 0
+}
+
+priv fn cover(parts: [Fixture], start: u64, count: u64, skip: u64) -> Cell {
+    let low = V.splat(std.f32.INFINITY)
+    let high = V.splat(std.f32.NEG_INFINITY)
+    for i in start..(start + count) {
+        low = low.min(parts[i].bounds.low)
+        high = high.max(parts[i].bounds.high)
+    }
+    Cell { bounds: Obstacle { low, high }, start, count, skip }
+}
+
+pub fn cells_needed(n: u64) -> u64 {
+    if n == 0 { 0 } else { 2 + (n - 1) / 128 + (n - 1) / 8 }
+}
+
+/// Two levels of bounds over spatially sorted fixtures. Parents skip up to sixteen leaves.
+pub fn partition(parts: [Fixture], mut cells: [Cell]) -> bool {
+    if cells.len() != cells_needed(parts.len()) { return false }
+    let i: u64 = 0
+    let at: u64 = 0
+    while i < parts.len() {
+        let run = std.num.min(128, parts.len() - i)
+        cells[at] = cover(parts, i, run, (run + 7) / 8)
+        at += 1
+        let end = i + run
+        while i < end {
+            let count = std.num.min(8, end - i)
+            cells[at] = cover(parts, i, count, 0)
+            i += count
+            at += 1
+        }
+    }
+    true
+}
+
+@derive(Copy)
+pub struct Course {
+    pub boxes: [Obstacle] = []
+    pub parts: [Fixture] = []
+    pub cells: [Cell] = []
+    pub canopies: [Canopy] = []
+    pub moorings: [Mooring] = []
+    pub terrain: Field = Field {}
+    pub sea: bool = false
+    pub water: Water = Water {}
+    pub time: f32 = 0.0
+}
+
+pub fn Course.at(c: Course, seconds: f32) -> Course { Course { time: finite(seconds), ..c } }
+
+pub fn Course.ground(c: Course, p: V) -> Option<Plane> {
+    if c.terrain.width > 0 { return .Some(c.terrain.sample(p)) }
+    if c.sea || c.water.width > 0 { return .None }
+    .Some(Plane {})
+}
+
+pub fn Course.surface(c: Course, p: V, dt: f32) -> Option<WaterSample> {
+    if c.water.width > 0 {
+        let s = c.water.sample(p, c.time + dt)
+        if s.depth > 0.0 { return .Some(s) }
+    } else if c.sea {
+        return .Some(WaterSample { depth: std.f32.MAX })
+    }
+    .None
+}
+
+pub fn Course.land(c: Course, p: V) -> Plane {
+    let dry = c.ground(p)
+    if c.surface(p, 0.0) is .Some(w) {
+        if dry.is_none() || (dry ?? Plane {}).height < w.height {
+            return Plane { height: w.height, normal: w.normal() }
+        }
+    }
+    dry ?? Plane {}
+}
+
+pub fn Course.nearby(c: Course, low: V, high: V, visit: Fixture -> ()) {
+    let _ = visit_until(c, low, high) { f =>
+        visit(f)
+        false
+    }
+}
+
+@inline(always)
+priv fn visit_until(c: Course, low: V, high: V, done: Fixture -> bool) -> bool {
+    let index: u64 = 0
+    let last: Option<u64> = .None
+    let pose = Pose {}
+    while index < c.cells.len() || (index == 0 && c.cells.len() == 0) {
+        let start: u64 = 0
+        let end = c.parts.len()
+        if c.cells.len() > 0 {
+            let cell = c.cells[index]
+            index += 1
+            if !cell.bounds.intersects(low, high) {
+                index = index.saturating_add(cell.skip)
+                continue
+            }
+            if cell.skip != 0 { continue }
+            // A leaf from a different fixture revision cannot be visited safely.
+            start = cell.start
+            end = start.saturating_add(cell.count)
+            if end > c.parts.len() { continue }
+        } else {
+            index += 1
+        }
+        for i in start..end {
+            let f = c.parts[i]
+            if !f.bounds.intersects(low, high) { continue }
+            if f.mooring is .Some(id) {
+                if id < c.moorings.len() && c.water.width > 0 {
+                    if last != .Some(id) {
+                        pose = c.moorings[id].pose(c.water, c.time)
+                        last = .Some(id)
+                    }
+                    f = pose.apply(f)
+                }
+            }
+            if done(f) { return true }
+        }
+    }
+    false
+}

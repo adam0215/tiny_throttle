@@ -1,0 +1,22 @@
+namespace render
+
+/// Camera scenery excludes the separate ground grid. Glass has one set
+/// of transforms, with a draw on each side of the pane.
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn scenery_stats(objects: frame.Visible, glass: [frame.Draw]) -> Stats {
+    let triangles = objects.triangles
+    for pane in glass { triangles += pane.mesh.count / 3 * pane.count }
+    Stats { draws: objects.draws + glass.len(), instances: objects.instances, triangles }
+}
+
+test "profile load counts the second pane pass without duplicating transforms" {
+    let objects = frame.Visible { draws: 3, instances: 18, triangles: 164 }
+    let glass = [
+        frame.Draw { mesh: frame.Mesh { count: 36 }, layer: world.GLASS, count: 4 },
+        frame.Draw { mesh: frame.Mesh { count: 18 }, layer: world.GLASS, count: 3 },
+    ]
+    let stats = scenery_stats(objects, glass)
+    assert stats.draws == 5 && stats.instances == 18 && stats.triangles == 230
+    let opaque = scenery_stats(objects, [])
+    assert opaque.draws == 3 && opaque.instances == 18 && opaque.triangles == 164
+}

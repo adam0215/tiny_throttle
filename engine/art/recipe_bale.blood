@@ -1,0 +1,191 @@
+namespace art.recipe_bale
+
+// A hay roll on the chamber's vertical spindle. Stations are mirrored
+// about the crown, with a dip at each binding and a rounded shoulder.
+priv const SPOKES: u64 = 24
+priv const PITCH: f64 = 0.12
+priv const STATIONS: [[f64; 2]; 8] = [
+    [0.0, 0.719], [0.214, 0.716], [0.311, 0.719], [0.338, 0.701],
+    [0.373, 0.716], [0.539, 0.704], [0.591, 0.697], [0.618, 0.670],
+]
+
+priv fn angle(i: u64) -> f64 { art.TAU * (i % SPOKES).to_f64() / SPOKES.to_f64() }
+
+priv fn polar(a: f64, radius: f64, z: f64) -> [f64; 3] {
+    art.single([radius * a.cos(), radius * a.sin(), z])
+}
+
+priv fn barrel(mut m: art.Form) -> Vec<Vec<[f64; 3]>> {
+    let half = STATIONS.len() - 1
+    let rings: Vec<Vec<[f64; 3]>> = []
+    for j in 0..=2 * half {
+        let station = STATIONS[if j < half { half - j } else { j - half }]
+        let z = if j < half { -station[0] } else { station[0] }
+        let ring = Vec.with_capacity<[f64; 3]>(SPOKES)
+        for i in 0..SPOKES {
+            let a = angle(i)
+            let r = station[1] + 0.005 * (4.0*a + 5.0*z).sin() + 0.004 * (9.0*a - 2.0*z).cos()
+            if j == half && i % (SPOKES/4) == 0 { r = 0.725 }
+            let ripple = 0.003 * (5.0*a + 2.0*z).sin() + 0.002 * (9.0*a - 3.0*z).cos()
+            ring.push(polar(a, r.min(0.725), z + ripple))
+        }
+        rings.push(move ring)
+    }
+    m.loft(rings, 0, false)
+    move rings
+}
+
+// Adjacent turns share the spoke at 2π. Both collars clamp the radius,
+// so any seam vertices beyond the winding meet exactly on the same ring.
+priv fn wound(a: f64, radius: f64, side: f64, groove: bool) -> [f64; 3] {
+    let r = (radius.clamp(0.034, 0.644) * 1000000.0).round_ties_even() / 1000000.0
+    let z = if r == 0.034 {
+        0.614 + 0.005 * (3.0*a).cos()
+    } else if r == 0.644 {
+        0.629 + 0.005 * (5.0*a).sin()
+    } else {
+        let h = 0.639 + 0.004 * (3.0*a + 9.0*radius).sin() + 0.003 * (7.0*a - 6.0*radius).cos()
+        if groove { h - 0.009 - 0.004 * (5.0*a + 7.0*radius).cos() } else { h }
+    }
+    let wobble = 0.004 * (4.0*a + 8.0*r).cos() + 0.003 * (9.0*a - 4.0*r).sin()
+    polar(a, r + wobble, side * z)
+}
+
+priv fn fan(mut m: art.Form, points: [[f64; 3]], side: f64) {
+    let path: Vec<[f64; 3]> = []
+    for p in points { if !path.contains(p) { path.push(p) } }
+    if path.len() < 3 { return }
+    if side < 0.0 { path.reverse() }
+    m.face(path)
+}
+
+priv fn winding(mut m: art.Form, rim: [[f64; 3]], side: f64) {
+    let center: [f64; 3] = [0.0, 0.0, side * 0.598]
+    let before: Vec<[f64; 3]> = []
+    for i in 0..=SPOKES {
+        let a = angle(i)
+        let ray = Vec.with_capacity<[f64; 3]>(21)
+        ray.push(wound(a, 0.0, side, false))
+        for turn in 0..6 {
+            let r = (turn.to_f64() + i.to_f64() / SPOKES.to_f64()) * PITCH
+            ray.push(wound(a, r - 0.010, side, false))
+            ray.push(wound(a, r, side, true))
+            ray.push(wound(a, r + 0.014, side, false))
+        }
+        ray.push(wound(a, 1.0, side, false))
+        ray.push(rim[i % SPOKES])
+        if i > 0 {
+            fan(mut m, [center, before[0], ray[0]], side)
+            for k in 1..ray.len() {
+                fan(mut m, [before[k-1], before[k], ray[k], ray[k-1]], side)
+            }
+        }
+        before = move ray
+    }
+}
+
+priv fn lerp(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
+    art.combined(art.scaled(a, 1.0 - t), art.scaled(b, t))
+}
+
+// Follow the actual flats beneath the rope. A circular binding would
+// float off the straw halfway between every pair of spokes.
+priv fn twine(mut m: art.Form, groove: [[f64; 3]], side: f64) {
+    let rings: Vec<Vec<[f64; 3]>> = Vec.from_fn(4) { _ => [] }
+    for i in 0..2 * SPOKES {
+        let a = art.narrow(groove[i/2])
+        let b = art.narrow(groove[(i/2 + 1) % SPOKES])
+        let p = lerp(a, b, (i%2).to_f32() * 0.5)
+        let out = art.normalized([p[0], p[1], 0.0])
+        let lay = 0.0057 * (i.to_f64() * art.TAU * 17.0 / (2*SPOKES).to_f64() + side).sin()
+        let braid: [[f64; 2]; 4] = [
+            [-0.013, 0.008], [lay - 0.002, 0.015], [lay + 0.002, 0.015], [0.013, 0.008],
+        ]
+        for k in 0..4 {
+            let v = art.combined(p, art.scaled(out, braid[k][1].to_f32()))
+            v[2] += braid[k][0].to_f32()
+            rings[k].push(art.wide(v))
+        }
+    }
+    m.loft(rings, 0, false, [0, 1, 0, 1, 0])
+}
+
+// A bent triangular bundle with pointed ends. The root disappears in
+// the core and the tip catches light from either side.
+priv fn stem(mut m: art.Form, root: [f64; 3], tip: [f64; 3], width: f64) {
+    let a = art.narrow(root)
+    let b = art.narrow(tip)
+    let axis = art.normalized(art.combined(b, art.scaled(a, -1.0)))
+    let right = art.first_spoke(axis)
+    let away = art.perpendicular(axis, right)
+    let middle = art.combined(lerp(a, b, 0.66), art.scaled(away, width.to_f32()))
+    let ring = [art.ZERO; 3]
+    for i in 0..3 {
+        let phase = art.TAU * i.to_f64() / 3.0
+        let v = art.combined(art.scaled(right, phase.cos().to_f32()), art.scaled(away, phase.sin().to_f32()))
+        ring[i] = art.wide(art.combined(middle, art.scaled(v, width.to_f32())))
+    }
+    for i in 0..3 {
+        let j = (i + 1) % 3
+        m.face([root, ring[j], ring[i]])
+        m.face([tip, ring[i], ring[j]])
+    }
+}
+
+priv fn flyaways(mut m: art.Form, side: f64) {
+    let rng = art.Grain.seed(if side < 0.0 { 212 } else { 214 })
+    for i in 0..23 {
+        let phase = rng.uniform(0.0, art.TAU)
+        let z = side * rng.uniform(0.42, 0.583)
+        for _ in 0..2 + i%2 {
+            let a = phase + rng.uniform(-0.025, 0.025)
+            let sweep = a + rng.uniform(0.03, 0.133)
+            let r = rng.uniform(0.708, 0.724)
+            let tip = polar(sweep, r, z + side * rng.uniform(-0.016, 0.056))
+            stem(mut m, polar(a, 0.684, z), tip, rng.uniform(0.002, 0.005))
+        }
+    }
+    for i in 0..28 {
+        let a = rng.uniform(0.0, art.TAU)
+        let r = rng.uniform(0.126, 0.65)
+        let sweep = a + rng.uniform(0.081, 0.239)
+        let reach = r + rng.uniform(-0.027, 0.018)
+        let z = if i == 0 { 0.655 } else { rng.uniform(0.645, 0.654) }
+        let tip = polar(sweep, reach, side * z)
+        stem(mut m, polar(a, r, side * 0.613), tip, rng.uniform(0.002, 0.004))
+    }
+}
+
+pub fn build() -> Vec<art.Form> {
+    let m = art.Form { name: "Bale" }
+    let rings = barrel(mut m)
+    let half = STATIONS.len() - 1
+    for side in art.SIDES {
+        winding(mut m, rings[if side < 0.0 { 0 } else { 2*half }], side)
+        twine(mut m, rings[if side < 0.0 { half - 3 } else { half + 3 }], side)
+        flyaways(mut m, side)
+    }
+    [move m]
+}
+
+@derive(Copy, Eq, Hash)
+priv struct Edge { a: [u64; 3], b: [u64; 3] }
+
+test "the end spirals weld to the barrel and leave only the two edges of each binding open" {
+    let shapes = build()
+    let triangles = [0u64; 2]
+    let border = Set.new<Edge>()
+    for face in shapes[0].faces {
+        triangles[face.slot] += face.points.len() - 2
+        let last = face.points[face.points.len() - 1]
+        for p in face.points {
+            let a = [last[0].to_bits(), last[1].to_bits(), last[2].to_bits()]
+            let b = [p[0].to_bits(), p[1].to_bits(), p[2].to_bits()]
+            assert a != b
+            if !border.remove(Edge { a: b, b: a }) { assert border.insert(Edge { a, b }) }
+            last = p
+        }
+    }
+    assert triangles == [3584, 384]
+    assert border.len() == 2 * 2 * (2 * SPOKES)
+}

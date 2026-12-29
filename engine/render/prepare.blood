@@ -1,0 +1,123 @@
+namespace render
+
+/// Only immutable inputs cross the worker boundary. No window and no GPU
+/// handles are needed to regenerate an entire site, including Studio edits.
+pub struct Prepared {
+    pub site: world.Site
+    pub chimney: Option<flight.V>
+    pub sources: Sources
+    pub scenery: world.Geometry
+    pub swatch: Option<world.Geometry> = .None
+    pub contacts: Option<world.Geometry> = .None
+    pub shore: Option<Shore>
+    pub horizon: world.Horizon
+    pub field: Sky
+    pub initial: world.Daylight
+    pub land: world.Land
+    pub meadow: world.Meadow
+    pub coast: world.Coast
+    pub light: lighting.Bake
+    pub material: surfaces.Materials
+    pub panorama: Vec<u8>
+    pub lut: Vec<u8>
+}
+
+priv fn sky_name(place: world.Place) -> str {
+    match place {
+        .Blueprint => "",
+        .Varvet => "industrial_sunset",
+        .Appelbacken => "evening_road_01",
+        .Skaret | .Koket => "kloppenheim_06",
+    }
+}
+
+priv fn panorama(name: str) -> Vec<u8> needs { std.sys.Fs } fails { workers.Invalid } {
+    if name == "" { return [] }
+    let bytes = workers.asset("art/skies/$name.sky")?
+    let r = std.bytes.Reader.new(bytes)
+    workers.magic(mut r, "FSK2")?
+    if bytes.len() != 1654792 || !(workers.scalar(bytes, 4) > 0.0 && workers.scalar(bytes, 4) < 1.0) {
+        fail workers.Invalid { message: "Invalid sky panorama" }
+    }
+    move bytes
+}
+
+/// Exercise the same parsers used when entering each world, before
+/// allocating any Metal resources or building a lighting cache.
+pub fn check_assets() needs { std.sys.Fs } fails { workers.Invalid, metal.Error } {
+    let source = gauge_source()?
+    let _ = source.to_str() catch { _ => fail metal.Error { message: "Invalid shader source" } }
+    let _ = color_lut()?
+    let _ = bench_material()?
+    let _ = surfaces.scans(true, .Astc)?
+    let skies = Set.new<str>()
+    for p in world.PLACES {
+        let name = sky_name(p)
+        if skies.insert(name.clone()) { let _ = panorama(name)? }
+    }
+}
+
+priv fn swatch(site: world.Site) -> world.Geometry needs { std.sys.Fs } fails { workers.Invalid } {
+    let sample = world.Scene { place: site.place }
+    sample.sphere(flight.V {}, flight.V.splat(1.2), [0.8, 0.8, 0.8, 0.0])
+    sample.block(flight.v(0.0, 0.0, -0.66), flight.v(2.6, 2.6, 0.1), [0.8, 0.8, 0.8, 0.0])
+    sample.geometry_with(site, world.MeshOptions { occlusion: false, distance: false, preview: true })?
+}
+
+pub fn prepare(place: world.Place) -> Prepared needs { std.sys.Fs, std.tasks.Tasks } fails { workers.Invalid } {
+    let settings = Options { time: .Some(world.AFTERNOON), ..Options.at(place) }
+    prepare_with(place.scene()?, settings, false)?
+}
+
+pub fn prepare_with(scene: world.Scene, settings: Options, quick: bool) -> Prepared
+    needs { std.sys.Fs, std.tasks.Tasks } fails { workers.Invalid } {
+    prepare_cached(scene, settings, quick, workers.Cache {})?
+}
+
+pub fn prepare_cached(scene: world.Scene, settings: Options, quick: bool, location: workers.Cache) -> Prepared
+    needs { std.sys.Fs, std.tasks.Tasks } fails { workers.Invalid } {
+    let quality = if quick { lighting.Quality.Quick } else { lighting.Quality.Final }
+    let cache = if settings.cache { location.clone() } else { workers.Cache { root: "" } }
+    let site = scene.site_cached(cache)?
+    let light: Option<lighting.Bake> = .None
+    let texture: Option<surfaces.Materials> = .None
+    let geometry: Option<world.Geometry> = .None
+    scope {
+        let lighting_job = fork { try lighting.generate(scene, site, settings.day, quality, settings.time.is_some(), cache) }
+        let material_job = fork { try surfaces.for_cache(scene, settings.studio, cache) }
+        let mesh = try scene.geometry_with(site, world.MeshOptions { occlusion: settings.occlusion, distance: settings.distance })
+        let illumination = std.tasks.Task.join_ok(move lighting_job)
+        let grain = std.tasks.Task.join_ok(move material_job)
+        light = .Some(illumination?)
+        texture = .Some(grain?)
+        geometry = .Some(mesh?)
+    }
+    let .Some(bake) = move light else { fail workers.Invalid { message: "Missing lighting" } }
+    let .Some(material) = move texture else { fail workers.Invalid { message: "Missing material layers" } }
+    let .Some(scenery) = move geometry else { fail workers.Invalid { message: "Missing geometry" } }
+    scenery.classify(bake.addresses.view_of()[2..])
+
+    let samples: Option<world.Geometry> = .None
+    let debug: Option<world.Geometry> = .None
+    if settings.studio || settings.mode == 1 { samples = .Some(swatch(site)?) }
+    if (settings.studio || settings.debug == 7) && (!site.parts.is_empty() || !site.boxes.is_empty()) {
+        debug = .Some(scene.geometry_with(site, world.MeshOptions {
+            collision: true, distance: false, occlusion: false
+        })?)
+    }
+    let land = site.land()
+    let meadow = scene.meadow(site)
+    let coast = world.Coast.new(site)
+    let shore = shoreline(site, scenery)
+    let photo = panorama(sky_name(scene.place))?
+    let field = Sky.decode(photo)
+    let initial = settings.day.light(settings.time)
+    let horizon = scene.place.horizon(initial, field.field(initial.solar))
+    Prepared {
+        sources: sources(scene, site)?, meadow: move meadow, coast: move coast
+        chimney: scene.chimney(), shore: move shore, site: move site, scenery: move scenery, land: move land
+        swatch: move samples, contacts: move debug, light: move bake, material: move material
+        horizon: move horizon, field: move field, initial
+        panorama: move photo, lut: color_lut()?
+    }
+}

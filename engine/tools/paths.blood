@@ -1,0 +1,160 @@
+namespace tools
+
+priv fn local_dir(name: str) -> bool {
+    match name {
+        "docs" | "references" | "target" | ".codex" | ".agents" | ".idea" | ".vscode" => true
+        _ => false
+    }
+}
+
+priv fn local_file(name: str) -> bool {
+    if name == ".ds_store" || name == "references" || name == ".env" ||
+       (name.starts_with(".env.") && name != ".env.example") ||
+       name.contains(".sqlite-") || name.contains(".db-") {
+        return true
+    }
+    for suffix in [".pem", ".key", ".p12", ".pfx", ".log", ".sqlite", ".db"] {
+        if name.ends_with(suffix) { return true }
+    }
+    false
+}
+
+priv fn forbidden(path: str) -> bool {
+    let components = std.text.ascii_lower_str(path).split("/")
+    for i in 0..components.len() {
+        let part = components[i]
+        if i+1 == components.len() { return local_file(part) }
+        if local_dir(part) { return true }
+    }
+    false
+}
+
+// Git's NUL-delimited names may themselves contain tabs and newlines.
+// Case-fold ASCII only so an undecodable byte cannot hide a local suffix.
+priv fn tracked(label: str, data: [u8]) fails { workers.Invalid } {
+    let start: u64 = 0
+    for i in 0..data.len() {
+        if data[i] != 0 { continue }
+        let path = std.text.from_utf8_lossy(data[start..i])
+        if forbidden(path) { fail error("$label contains forbidden path ${std.text.fmt_quoted(path)}") }
+        start = i+1
+    }
+    if start != data.len() { fail error("Incomplete Git path list in $label") }
+}
+
+priv fn directory(path: str) -> Vec<std.sys.DirEntry> needs { std.sys.Fs } fails { workers.Invalid } {
+    std.sys.Fs.list(path) catch { _ => fail error("Cannot list $path") }
+}
+
+priv fn working_tree() needs { std.sys.Fs } fails { workers.Invalid } {
+    let folders: Vec<str> = ["."]
+    while !folders.is_empty() {
+        let parent = folders.pop() catch { std.NotFound {} => break }
+        for item in directory(parent)? {
+            if item.kind != .Dir && item.kind != .Symlink { continue }
+            let name = std.text.ascii_lower_str(item.name)
+            if parent == "." && (name == ".git" || name == "target") { continue }
+            let path = "$parent/${item.name}"
+            if name == "docs" {
+                // Classify a link by its target without walking the linked tree.
+                if item.kind == .Symlink {
+                    let .Ok(target) = try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) else { continue }
+                    if target.kind != .Dir { continue }
+                }
+                fail error("$path is forbidden. Keep guidance next to the code.")
+            }
+            if item.kind == .Dir { folders.push(move path) }
+        }
+    }
+}
+
+priv fn oid(value: str) -> bool {
+    let data: [u8] = value
+    if data.len() != 40 && data.len() != 64 { return false }
+    for b in data { if !std.text.is_ascii_hexdigit(b) { return false } }
+    true
+}
+
+priv fn deleted(value: str) -> bool {
+    let data: [u8] = value
+    for b in data { if b != '0' { return false } }
+    true
+}
+
+priv fn outgoing(previous: str, next: str) needs { std.sys.Process } fails { workers.Invalid } {
+    if !oid(previous) || !oid(next) { fail error("Expected complete Git object names on standard input") }
+    if deleted(next) { return }
+    let args: Vec<str> = ["rev-list", next.clone()]
+    if !deleted(previous) {
+        let status = std.sys.Process.run_status(command("git", ["cat-file", "-e", previous.clone()])) catch {
+            _ => fail error("Cannot query the previous Git object")
+        }
+        if status.status == .Code(0) { args.push("^$previous") }
+    }
+    let commits = output("git", args)?
+    for id in commits.lines() {
+        if !oid(id) { fail error("Unexpected Git revision in outgoing history") }
+        let paths = binary("git", ["ls-tree", "-rz", "--name-only", id.clone()], 64*1024*1024)?
+        tracked(id, paths)?
+    }
+}
+
+priv fn push_input() -> str needs { std.sys.Stdio } fails { workers.Invalid } {
+    let data = std.bytes.Bytes.new()
+    loop {
+        let count = std.sys.Stdio.read_in(mut data) catch { _ => fail error("Cannot read pre-push references") }
+        if count == 0 { break }
+        if data.len() > 16*1024*1024 { fail error("Pre-push input exceeds 16 MiB") }
+    }
+    std.bytes.Bytes.into_str(move data) catch { _ => fail error("Malformed pre-push input") }
+}
+
+priv fn check_paths(args: [str]) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { workers.Invalid } {
+    let usage = "Usage  scripts/check-paths [--push]\nInspect local paths or read outgoing Git references from stdin."
+    if help(args, usage)? { return }
+    if args.is_empty() {
+        // A fresh local copy need not live in a repository yet. Never
+        // inspect an unrelated repository that happens to contain it.
+        if exists(".git")? {
+            tracked("index", binary("git", ["ls-files", "-z"], 64*1024*1024)?)?
+        }
+        working_tree()?
+    } else if args.len() == 1 && args[0] == "--push" {
+        for line in push_input()?.lines() {
+            let fields = std.text.split_whitespace(line)
+            if fields.len() != 4 { fail error("Expected four fields per pre-push reference") }
+            outgoing(fields[3], fields[1])?
+        }
+    } else {
+        fail error(usage)
+    }
+}
+
+test "tracked path policy checks nested names and preserves example configuration files" {
+    assert !forbidden(".env.example") && !forbidden("engine/lab/package.blood")
+    for path in ["references/test", "local/References/preview.png", ".env.local", "target/studio.scene",
+                 "pilot.sqlite-wal", ".codex/state", "local.key", "Nested/DoCs/value", "space and\nline.DB"] {
+        assert forbidden(path)
+    }
+    assert (try tracked("fixture", ['.', 'd', 'b', 0])) is .Err(_)
+    assert (try tracked("fixture", ['o', 'k'])) is .Err(_)
+}
+
+test "only links to directories count as forbidden documentation folders" {
+    provide { std.sys.MemFs() } {
+        std.sys.Fs.make_dir_all("guide")?
+        std.sys.Fs.write_atomic("guide/note", "instructions")?
+        std.sys.Fs.symlink("note", "guide/docs")?
+        std.sys.Fs.symlink("guide", "manual")?
+        working_tree()?
+
+        std.sys.Fs.symlink("guide", "DoCs")?
+        assert (try working_tree()) is .Err(e) && e.message.contains("DoCs")
+    }
+}
+
+test "push ranges distinguish deleted references and reject Git option injection" {
+    let zero = "0000000000000000000000000000000000000000"
+    assert oid(zero) && deleted(zero)
+    assert !oid("--all") && !oid("HEAD") && !oid("f123")
+}

@@ -1,0 +1,54 @@
+namespace tiny_throttle
+
+test "bake defaults use the flight clock and the authored afternoon in every world" {
+    for place in world.PLACES {
+        for b in [bake_settings(place, [])?, bake_settings(place, ["final"])?] {
+            assert b.place == place && b.quality == .Final && b.clock
+            assert b.day.sun() == place.lighting().sun()
+        }
+        assert bake_settings(place, ["quick"])?.clock
+    }
+    let b = bake_settings(.Blueprint, ["quick", "70", "12"])?
+    assert b.quality == .Quick && !b.clock
+    assert b.day.azimuth == 70.0 && b.day.elevation == 12.0
+    assert bake_settings(.Varvet, ["final", "-90", "2"])?.day.azimuth == -90.0
+    assert bake_settings(.Koket, ["final", "360", "89.9"])?.day.elevation == 89.9
+}
+
+test "bake rejects unknown quality, partial angles, nonfinite values and trailing input" {
+    assert (try bake_settings(.Blueprint, ["bad"])) is .Err(_)
+    assert (try bake_settings(.Blueprint, ["final", "32"])) is .Err(_)
+    assert (try bake_settings(.Blueprint, ["quick", "32", "16", "extra"])) is .Err(_)
+    for azimuth in ["", "west", "NaN", "inf", "1e90"] {
+        assert (try bake_settings(.Blueprint, ["quick", azimuth.clone(), "10"])) is .Err(_)
+    }
+    for elevation in ["", "NaN", "inf", "0", "1.999", "89.91", "90"] {
+        assert (try bake_settings(.Blueprint, ["final", "32", elevation.clone()])) is .Err(_)
+    }
+}
+
+test "bake verifies lighting and materials from cold and fully warm caches" {
+    provide { std.sys.Env.Test, std.sys.MemFs(), std.sys.Clock.Test, std.sys.Stdio.Capture, std.tasks.PoolTasks } {
+        std.sys.Env.Test.set("TT_WORLD", "blueprint")
+        prewarm(["--bake", "quick", "32", "16"])?
+        prewarm(["--bake", "quick", "32", "16"])?
+        prewarm(["--bake"])?
+        let out = std.sys.Stdio.Capture.stdout_text()?
+        let lines = out.trim().lines()
+        assert lines.len() == 6
+        assert lines[0].contains("Quick") && lines[0].contains("0/8 cached")
+        assert lines[1].starts_with("Verified cache") && lines[1].contains("6/6 cached")
+        assert lines[2].contains("6/6 cached") && lines[3] == lines[1]
+        assert lines[4].contains("Final") && lines[4].contains("1/")
+        assert lines[5].starts_with("Verified cache") && lines[5].contains("refined")
+    }
+}
+
+test "bake fails clearly when the cache directory cannot be created" {
+    provide { std.sys.Env.Test, std.sys.MemFs(), std.sys.Clock.Test, std.sys.Stdio.Capture, std.tasks.PoolTasks } {
+        std.sys.Fs.write("target", std.bytes.of_str("occupied"))?
+        let .Err(error) = try prewarm(["--bake", "quick"]) else { assert false; return }
+        assert error.message.contains("target/lighting")
+        assert std.sys.Stdio.Capture.stdout_text()? == ""
+    }
+}

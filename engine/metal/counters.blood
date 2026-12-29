@@ -1,0 +1,51 @@
+namespace metal
+
+/// Each profiled draw owns a fresh row. It remains readable after the
+/// command finishes, so resolving timestamps never enters a measured pass.
+@derive(Copy)
+pub struct CounterRow { pub buffer: Id, pub first: u64 }
+
+@derive(Copy, Eq)
+pub enum CounterPass { Scene, Shadow, Overlay, Composite }
+
+pub fn CounterPass.slot(p: CounterPass) -> u64 {
+    match p { .Scene => 0, .Shadow => 2, .Overlay => 4, .Composite => 6 }
+}
+
+pub fn Resources.timestamp_buffer(mut r: Resources, ctx: Context, rows: u64) -> Option<Id>
+    needs { Metal } fails { Error } {
+    // MTLCounterSamplingPointAtStageBoundary is the first enum value.
+    if rows == 0 || !Metal.supports_counter(ctx.device, 0) { return .None }
+    let .Some(sets) = Metal.counter_sets(ctx.device) else { return .None }
+    for i in 0..Metal.count(sets) {
+        let set = Metal.item(sets, i)
+        let name = Metal.utf8(Metal.name(set)).to_str() ?? ""
+        if !std.text.eq_ignore_ascii_case(name, "timestamp") { continue }
+        let desc = Metal.create(Metal.counter_descriptor())
+        defer Metal.release(desc)
+        Metal.counter_set(desc, set)
+        Metal.storage(desc, 0)
+        Metal.samples(desc, rows * 8)
+        let error = Failure {}
+        let .Some(buffer) = Metal.counter_buffer(ctx.device, desc, mut error) else {
+            fail error.error("Metal timestamp buffer")
+        }
+        return .Some(r.keep(buffer))
+    }
+    .None
+}
+
+pub fn Pass.begin_sampled(p: Pass, command: Id, samples: Option<CounterRow>, stage: CounterPass) -> Encoder
+    needs { Metal } {
+    let .Some(row) = samples else { return p.begin(command) }
+    let desc = pass_descriptor(p)
+    defer Metal.release(desc)
+    let attachment = Metal.item(Metal.counter_attachments(desc), 0)
+    let slot = row.first + stage.slot()
+    Metal.sample_buffer(attachment, row.buffer)
+    Metal.vertex_start(attachment, slot)
+    Metal.vertex_end(attachment, std.u64.MAX)
+    Metal.fragment_start(attachment, std.u64.MAX)
+    Metal.fragment_end(attachment, slot + 1)
+    Encoder { id: Metal.encoder(command, desc) }
+}

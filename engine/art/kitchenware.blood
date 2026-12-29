@@ -1,0 +1,916 @@
+namespace art.kitchenware
+
+// Köket. Turned ware, appliances and small joinery drawn in millimetres.
+// Front is -Y. Serve each group as one palette item, with an independent
+// contact for each solid and a separate finish for glazing.
+
+priv const FRONT: [[f64; 3]; 3] = [art.X, art.Z, [0.0, -1.0, 0.0]]
+priv const ALMOND: str = "Porcelain@4"
+priv const GOLD: str = "Brass@5"
+priv const COBALT: str = "Cobalt glaze@4"
+priv const SAGE: str = "Glazed sage@4"
+priv const OCHRE: str = "Ochre enamel@4"
+priv const STEEL: str = "Brushed stainless@5"
+priv const BLACK: str = "Bakelite@0"
+priv const INK: str = "Charcoal glaze@4"
+priv const OAK: str = "Beech@17"
+pub const WALNUT: str = "Oiled walnut@17"
+pub const GLASS: str = "Clear glass@29"
+pub const TEA: str = "Tea@4"
+pub const RUST: str = "Terracotta@6"
+pub const CLAY: str = "Unglazed clay@6"
+priv const PAPRIKA: str = "Paprika@4"
+priv const WINE: str = "Oxblood@4"
+pub const PESTO: str = "Basil@6"
+pub const MINT: str = "New leaves@6"
+priv const FLAX: str = "Flax@6"
+priv const INDIGO: str = "Indigo@6"
+priv const FLAME: str = "Flame@16"
+pub const STONEWARE: str = "Speckled stoneware@6"
+pub const SAND: str = "Raw clay@6"
+priv const WAX: str = "Wax@6"
+priv const CREMA: str = "Crema@4"
+priv const GROUNDS: str = "Spent grounds@6"
+
+pub fn m(p: [f64; 3]) -> [f64; 3] { art.mul(p, 0.001) }
+
+priv fn metres(s: [f64; 4]) -> [f64; 4] {
+    [s[0]*0.001, s[1]*0.001, s[2]*0.001, s[3]*0.001]
+}
+
+priv fn fitting(mut kit: art.Kit, fittings: art.Fittings, name: str, p: [f64; 3],
+                finishes: [str], axes: [[f64; 3]; 3] = art.AXES) fails { workers.Invalid } {
+    kit.place(fittings, name, m(p), finishes, axes, 0.68)?
+}
+
+pub fn turn(mut kit: art.Kit, paint: str, p: [f64; 3], profile: [[f64; 2]], n: u64 = 32,
+            smooth: bool = false, axis: [f64; 3] = art.Z) needs { art.Angles } {
+    kit.shell(paint, m(p), axis, [[v[0]*0.001, v[1]*0.001] for v in profile], n, smooth)
+}
+
+pub fn pin(mut kit: art.Kit, paint: str, p: [f64; 3], radius: f64, depth: f64,
+           axis: [f64; 3] = art.Z, n: u64 = 24) needs { art.Angles } {
+    kit.cylinder(paint, m(p), axis, radius*0.001, depth*0.001, n)
+}
+
+pub fn wire(mut kit: art.Kit, paint: str, a: [f64; 3], b: [f64; 3],
+            radius: f64, n: u64 = 10) needs { art.Angles } {
+    kit.rod(paint, m(a), m(b), radius*0.001, n)
+}
+
+pub fn pipe(mut kit: art.Kit, paint: str, path: [[f64; 4]],
+            n: u64 = 10, aspect: f64 = 1.0) needs { art.Angles } {
+    kit.tube(paint, [metres(sample) for sample in path], n, false, aspect)
+}
+
+priv fn rounded(
+    mut kit: art.Kit, paint: str, p: [f64; 3], size: [f64; 3], r: f64, bevel: f64 = 0.0,
+    axes: [[f64; 3]; 3] = art.AXES
+) needs { art.Angles } {
+    let w = size[0]
+    let d = size[1]
+    let h = size[2]
+    let points: Vec<[f64; 2]> = []
+    let corners: [[f64; 2]; 4] = [[1.0f64, 1.0], [-1.0, 1.0], [-1.0, -1.0], [1.0, -1.0]]
+    for side in 0..corners.len() {
+        let x = corners[side][0]
+        let y = corners[side][1]
+        for j in 0..6 {
+            let a = (side.to_f64() + (j.to_f64()/5.0))*art.PI/2.0
+            points.push([((w/2.0 - r)*x + r*art.Angles.cos(a))*0.001,
+                         ((d/2.0 - r)*y + r*art.Angles.sin(a))*0.001])
+        }
+    }
+    kit.plate(paint, m(p), points, h*0.001, axes, bevel*0.001)
+}
+
+priv fn block(mut kit: art.Kit, paint: str, p: [f64; 3], size: [f64; 3], axes: [[f64; 3]; 3] = art.AXES)
+    needs { art.Angles } {
+    kit.box(paint, m(p), m(size), axes)
+}
+
+priv fn contact(mut kit: art.Kit, p: [f64; 3], size: [f64; 3], axis: [f64; 3] = art.Z, cylinder: bool = false)
+    needs { art.Angles } {
+    kit.proxy(m(p), m(size), axis, cylinder)
+}
+
+pub fn round_contact(mut kit: art.Kit, p: [f64; 3], diameter: f64, height: f64, axis: [f64; 3] = art.Z)
+    needs { art.Angles } {
+    contact(mut kit, p, [diameter, diameter, height], axis, true)
+}
+
+priv fn socket(mut kit: art.Kit, x: f64, y: f64, z: f64) needs { art.Angles } {
+    // Recessed single socket, rim, plug and moulded cable strain relief.
+    rounded(mut kit, ALMOND, [x, y - 5.0, z], [81.0, 81.0, 10.0], 8.0, 2.0, FRONT)
+    let collars: [(f64, f64, f64, str); 4] = [(11.0, 26.0, 4.0, ALMOND), (13.0, 21.0, 2.0, INK), (26.0, 18.0, 27.0, ALMOND), (41.0, 12.0, 4.0, ALMOND)]
+    for entry in collars {
+        let (offset, r, depth, color) = entry
+        pin(mut kit, color, [x, y - offset, z], r, depth, art.Y)
+    }
+    for i in 0..5 {
+        pin(mut kit, BLACK, [x, y - 44.0 - (2.0*i.to_f64()), z], 6.0 - (0.35*i.to_f64()), 1.7, art.Y, 12)
+    }
+}
+
+priv fn mark(r: f64, a: f64, h: f64) -> [f64; 3] needs { art.Angles } {
+    m([56.0 + r*art.Angles.sin(a), -r*art.Angles.cos(a), h])
+}
+
+priv fn bryggare(mut kit: art.Kit, fittings: art.Fittings) needs { art.Angles } fails { workers.Invalid } {
+    // The aluminium boiler sits alongside a glass pot. The feed pipe rises
+    // inside the reservoir, then turns into the perforated shower bar.
+    let tower: [f64; 3] = [-95.0, 0.0, 0.0]
+    let pot: [f64; 3] = [56.0, 0.0, 0.0]
+    rounded(mut kit, BLACK, [-22.0, 0.0, 10.0], [275.0, 136.0, 20.0], 27.0, 3.0)
+    rounded(mut kit, INK, [-22.0, 0.0, 20.0], [269.0, 131.0, 7.0], 26.0, 1.7)
+    for x in [-123.0f64, 77.0] {
+        for y in [-47.0f64, 47.0] {
+            pin(mut kit, BLACK, [x, y, 2.0], 10.0, 4.0)
+        }
+    }
+    rounded(mut kit, OCHRE, [-95.0, 0.0, 125.0], [121.0, 142.0, 212.0], 34.0, 3.0)
+    rounded(mut kit, BLACK, [-95.0, 0.0, 231.0], [124.0, 145.0, 8.0], 35.0, 1.5)
+    rounded(mut kit, STEEL, [-95.0, 0.0, 235.0], [122.0, 143.0, 3.0], 34.0, 1.0)
+
+    // Two rocker switches, an inset foil badge and narrow stamped ribs.
+    rounded(mut kit, BLACK, [-95.0, -71.0, 44.0], [66.0, 39.0, 5.0], 6.0, 1.0, FRONT)
+    for x in [-109.0f64, -82.0] {
+        rounded(mut kit, INK, [x, -74.0, 44.0], [21.0, 29.0, 6.0], 3.0, 1.0, FRONT)
+        rounded(mut kit, if x < -90.0 { PAPRIKA } else { BLACK }, [x, -78.0, 44.0], [17.0, 24.0, 6.0], 2.0, 1.0, FRONT)
+        block(mut kit, ALMOND, [x, -81.2, 51.0], [2.0, 0.5, 5.0])
+        pin(mut kit, ALMOND, [x, -81.0, 37.0], 2.0, 1.0, art.Y, 10)
+        pin(mut kit, INK, [x, -81.7, 37.0], 1.2, 0.5, art.Y, 10)
+    }
+    rounded(mut kit, STEEL, [-95.0, -71.5, 193.0], [46.0, 16.0, 2.0], 3.0, 0.5, FRONT)
+    let badge = art.decal(m([-95.0, -73.3, 193.0]), art.X, art.Z)
+    badge.patch(mut kit, BLACK, [
+        [-0.005, -0.003], [-0.003, -0.005], [0.004, -0.004], [0.007, 0.001], [0.001, 0.0],
+        [-0.002, -0.003]
+    ])
+    badge.patch(mut kit, BLACK, [
+        [-0.003, -0.001], [0.0, 0.002], [0.006, 0.003], [0.001, 0.005], [-0.004, 0.004], [-0.007, -0.001]
+    ])
+    for sign in art.SIDES {
+        badge.stripe(mut kit, INK, 0.014*sign, 0.0, 0.009, 0.0018)
+        block(mut kit, INK, [-95.0 + (38.0*sign), -71.0, 125.0], [1.42, 0.9, 185.0])
+    }
+    for sign in art.SIDES {
+        for j in 0..8 {
+            block(mut kit, BLACK, [-95.0 + (60.6*sign), -25.0 + (7.0*j.to_f64()), 30.0], [1.2, 3.0, 12.0])
+        }
+    }
+
+    // Clear lid and tank with graduated half-cup marks on the face.
+    kit.loft(GLASS, m(tower), [metres(k) for k in [
+        [235.0f64, 58.0, 69.0, 0.0], [342.0, 61.0, 72.0, 0.0]]
+    ], 0.031, art.AXES, false)
+    rounded(mut kit, BLACK, [-95.0, 0.0, 347.0], [128.0, 150.0, 11.0], 33.0, 2.0)
+    rounded(mut kit, INK, [-95.0, 0.0, 353.0], [62.0, 16.0, 6.0], 6.0, 1.5)
+    pin(mut kit, STEEL, [-78.0, 1.0, 295.0], 7.0, 125.0, art.Z, 18)
+    pin(mut kit, INK, [-78.0, 1.0, 239.0], 13.0, 7.0)
+    for i in 1..11 {
+        let z = 237.0 + (i.to_f64()*9.5)
+        let w: f64 = if i % 2 == 0 { 17.0 } else { 8.0 }
+        block(mut kit, BLACK, [-114.0 + (w/2.0), -69.6 - (0.266*i.to_f64()), z], [w, 1.1, 1.35])
+    }
+    let gauge = art.decal(m([-123.0, -70.5, 237.0]), art.X, [0.0, -0.028, 1.0])
+    for k in [2.0f64, 4.0, 10.0] {
+        gauge.stencil(mut kit, BLACK, [0.0, k*0.0095], "${k.to_u64()}", 0.008)
+    }
+    rounded(mut kit, STEEL, [-9.0, 0.0, 357.0], [151.0, 25.0, 6.0], 8.0, 1.0)
+    rounded(mut kit, STEEL, [62.0, 0.0, 355.0], [36.0, 77.0, 7.0], 10.0, 1.0)
+    for i in 0..9 {
+        pin(mut kit, BLACK, [62.0, -30.0 + (i.to_f64()*7.5), 351.0], 1.4, 1.5, art.Z, 8)
+    }
+
+    // Ceramic hotplate and partly filled glass carafe with an indented neck.
+    turn(mut kit, BLACK, pot, [
+        [0.0, 0.0], [0.0, 73.0], [3.0, 81.0], [24.0, 81.0], [31.0, 76.0], [31.0, 0.0]
+    ], 40)
+    pin(mut kit, STEEL, [56.0, 0.0, 32.0], 71.0, 3.0, art.Z, 40)
+    pin(mut kit, INK, [56.0, 0.0, 33.0], 66.0, 3.0, art.Z, 40)
+    turn(mut kit, GLASS, pot, [
+        [34.0, 49.0], [36.0, 60.0], [43.0, 69.0], [52.0, 72.0], [72.0, 75.0], [109.0, 72.0], [142.0, 63.0],
+        [156.0, 55.0], [164.0, 52.0], [180.0, 51.0]
+    ], 48, true)
+    turn(mut kit, TEA, pot, [
+        [35.0, 0.0], [35.0, 50.0], [39.0, 60.0], [47.0, 67.0], [62.0, 71.0], [92.0, 71.0], [94.0, 70.0],
+        [92.0, 68.0], [92.0, 0.0]
+    ], 44)
+    pin(mut kit, STEEL, [56.0, 0.0, 155.0], 57.0, 7.0, art.Z, 40)
+    turn(mut kit, BLACK, pot, [
+        [158.0, 53.0], [160.0, 56.0], [178.0, 56.0], [181.0, 60.0], [184.0, 60.0], [187.0, 39.0],
+        [185.0, 0.0]
+    ], 40)
+    pipe(mut kit, BLACK, art.bezier([100.0, 0.0, 169.0, 10.0], [
+        art.span([156.0, 0.0, 169.0, 11.0], [174.0, 0.0, 160.0, 13.0], [171.0, 0.0, 131.0, 12.0], 9),
+        art.span([166.0, 0.0, 68.0, 11.0], [160.0, 0.0, 55.0, 10.0], [126.0, 0.0, 55.0, 8.0], 10)
+    ]), 14, 1.12)
+    fitting(mut kit, fittings, "hinge", pot, [GLASS, BLACK, STEEL])?
+
+    // Mark the curved wall of the pot, interrupted by longer graduations.
+    let sections: [f64; 6] = [75.0f64, 74.2, 73.0, 70.9, 67.7, 64.5]
+    for i in 0..sections.len() {
+        let radius = sections[i]
+        let z = 68.0 + (14.0*i.to_f64())
+        let r = radius + 1.05
+        let count: u64 = if i % 2 != 0 { 3 } else { 1 }
+        for j in 0..count {
+            let a = -0.171 + (0.082*j.to_f64())
+            kit.face(ALMOND, [mark(r, a, z), mark(r, a + 0.082, z),
+                              mark(r, a + 0.082, z + 1.7), mark(r, a, z + 1.7)])
+        }
+    }
+
+    // Removable filter basket, drip-stop lever and folded paper cone.
+    rounded(mut kit, INK, [-13.0, 0.0, 212.0], [104.0, 57.0, 16.0], 13.0, 3.0)
+    turn(mut kit, BLACK, pot, [
+        [186.0, 0.0], [186.0, 14.0], [198.0, 14.0], [202.0, 42.0], [212.0, 46.0], [289.0, 73.0],
+        [319.0, 73.0], [321.0, 76.0], [327.0, 76.0], [327.0, 71.0], [297.0, 70.0], [217.0, 43.0],
+        [212.0, 0.0]
+    ], 40)
+    fitting(mut kit, fittings, "paper", pot, [FLAX, GROUNDS, TEA])?
+    rounded(mut kit, BLACK, [145.0, 0.0, 309.0], [57.0, 26.0, 22.0], 6.0, 2.4)
+    rounded(mut kit, INK, [155.0, 0.0, 320.0], [47.0, 19.0, 4.0], 5.0, 1.0)
+    rounded(mut kit, INK, [57.0, -42.0, 206.0], [23.0, 35.0, 7.0], 6.0, 1.0)
+    for i in 0..24 {
+        let a = art.TAU*i.to_f64()/24.0
+        wire(
+            mut kit, INK, [56.0 + (46.0*art.Angles.cos(a)), 46.0*art.Angles.sin(a), 213.0],
+            [56.0 + (73.0*art.Angles.cos(a)), 73.0*art.Angles.sin(a), 289.0], 1.1, 6
+        )
+    }
+    socket(mut kit, -130.0, 240.0, 186.0)
+    pipe(mut kit, BLACK, art.bezier([-97.0, 63.0, 23.0, 3.2], [
+        art.span([-124.0, 133.0, 34.0, 3.2], [39.0, 117.0, 5.0, 3.2], [49.0, 157.0, 4.0, 3.2], 9),
+        art.span([62.0, 200.0, 3.5, 3.2], [-116.0, 167.0, 3.5, 3.2], [-142.0, 151.0, 44.0, 3.2], 11),
+        art.span([-161.0, 130.0, 90.0, 3.2], [-124.0, 113.0, 179.0, 3.2], [-130.0, 187.0, 186.0, 3.2], 11)
+    ]), 10)
+    contact(mut kit, [-95.0, 0.0, 177.0], [121.0, 142.0, 354.0])
+    round_contact(mut kit, [56.0, 0.0, 16.0], 161.0, 32.0)
+    round_contact(mut kit, [56.0, 0.0, 94.0], 147.0, 121.0)
+    round_contact(mut kit, [56.0, 0.0, 184.0], 109.0, 58.0)
+    round_contact(mut kit, [56.0, 0.0, 268.0], 142.0, 115.0)
+    contact(mut kit, [0.0, 0.0, 353.0], [147.0, 27.0, 14.0])
+    contact(mut kit, [164.0, 0.0, 111.0], [23.0, 23.0, 109.0])
+    contact(mut kit, [132.0, 0.0, 166.0], [65.0, 24.0, 19.0])
+    contact(mut kit, [144.0, 0.0, 307.0], [57.0, 25.0, 25.0])
+    contact(mut kit, [-130.0, 215.0, 186.0], [48.0, 47.0, 48.0])
+}
+
+priv fn gryta(mut kit: art.Kit, fittings: art.Fittings) needs { art.Angles } fails { workers.Invalid } {
+    // Low, flared foot. The lid's concentric steps catch a window reflection.
+    let p: [f64; 3] = [0.0, 0.0, 0.0]
+    turn(mut kit, WINE, p, [
+        [0.0, 0.0], [0.0, 92.0], [2.0, 100.0], [7.0, 108.0], [14.0, 113.0], [29.0, 116.0]
+    ], 48)
+    turn(mut kit, PAPRIKA, p, [
+        [28.0, 115.9], [57.0, 119.0], [93.0, 121.0], [98.0, 125.0], [103.0, 125.0], [104.0, 122.0],
+        [104.0, 0.0]
+    ], 48)
+    pin(mut kit, INK, [0.0, 0.0, 104.0], 123.0, 2.0, art.Z, 48)
+    let profile: Vec<[f64; 2]> = [
+        [105.0, 117.0], [106.0, 125.0], [109.0, 126.0], [114.0, 125.0], [116.0, 121.0]
+    ]
+    for row in [[115.0f64, 117.0], [104.0, 119.0], [92.0, 121.0], [80.0, 123.0]] {
+        let r = row[0]
+        let z = row[1]
+        profile.append_copy([[z, r], [z + 2.0, r - 2.0], [z + 2.0, r - 5.0], [z + 1.0, r - 7.0]])
+    }
+    profile.append_copy([[129.0, 50.0], [132.0, 27.0], [132.0, 0.0]])
+    turn(mut kit, PAPRIKA, p, profile, 48)
+    fitting(mut kit, fittings, "knob", p, [GOLD, INK])?
+    for side in art.SIDES {
+        fitting(mut kit, fittings, "ears", p, [PAPRIKA], [art.mul(art.X, side), art.Y, art.Z])?
+        pipe(mut kit, PAPRIKA, art.bezier([113.0*side, -43.0, 91.0, 8.0], [
+            art.span([150.0*side, -44.0, 96.0, 7.0], [156.0*side, -44.0, 98.0, 6.0], [156.0*side, -24.0, 98.0, 6.0], 8),
+            art.span([156.0*side, -8.0, 98.0, 6.0], [156.0*side, 8.0, 98.0, 6.0], [156.0*side, 24.0, 98.0, 6.0], 4),
+            art.span([156.0*side, 44.0, 98.0, 6.0], [150.0*side, 44.0, 96.0, 7.0], [113.0*side, 43.0, 91.0, 8.0], 8)
+        ]), 12, 1.27)
+        contact(mut kit, [137.0*side, 0.0, 96.0], [51.0, 97.0, 13.0])
+    }
+    round_contact(mut kit, [0.0, 0.0, 58.0], 238.0, 116.0)
+    round_contact(mut kit, [0.0, 0.0, 122.0], 162.0, 16.0)
+    round_contact(mut kit, [0.0, 0.0, 148.0], 43.0, 34.0)
+}
+
+priv fn vattenkokare(mut kit: art.Kit) needs { art.Angles } {
+    let p: [f64; 3] = [0.0, 0.0, 0.0]
+    turn(mut kit, INK, p, [[0.0, 0.0], [0.0, 77.0], [4.0, 82.0], [16.0, 82.0], [18.0, 79.0], [18.0, 0.0]], 40)
+    turn(mut kit, GOLD, p, [[18.0, 78.0], [20.0, 84.0], [23.0, 86.0], [28.0, 86.0], [31.0, 84.0]], 40)
+    turn(mut kit, ALMOND, p, [
+        [29.0, 83.0], [33.0, 88.0], [44.0, 91.0], [65.0, 92.0], [93.0, 89.0], [147.0, 74.0], [164.0, 64.0],
+        [170.0, 53.0], [173.0, 47.0], [173.0, 0.0]
+    ], 48, true)
+    turn(mut kit, STEEL, p, [
+        [170.0, 48.0], [174.0, 52.0], [177.0, 52.0], [179.0, 49.0], [189.0, 30.0], [191.0, 19.0],
+        [191.0, 0.0]
+    ], 36)
+    turn(mut kit, WALNUT, p, [
+        [190.0, 8.0], [195.0, 10.0], [200.0, 17.0], [205.0, 18.0], [209.0, 14.0], [210.0, 0.0]
+    ], 24, true)
+
+    // A rolled lip and a hollow tapered spout emerge from the shoulder.
+    let throat: [f64; 3] = [-75.0, 0.0, 104.0]
+    let axis = art.unit([-51.0, 0.0, 70.0])
+    turn(mut kit, STEEL, throat, [
+        [-15.0, 30.0], [0.0, 30.0], [43.0, 18.0], [74.0, 16.0], [87.0, 18.0], [89.0, 18.0], [89.0, 16.0],
+        [87.0, 16.0], [74.0, 14.0], [26.0, 19.0]
+    ], 28, false, axis)
+    pin(mut kit, INK, art.add(throat, art.mul(axis, 40.0)), 16.0, 3.0, axis)
+    round_contact(mut kit, art.add(throat, art.mul(axis, 40.0)), 38.0, 90.0, axis)
+    pipe(mut kit, WALNUT, art.bezier([60.0, 0.0, 156.0, 13.0], [
+        art.span([112.0, 0.0, 175.0, 13.0], [137.0, 0.0, 155.0, 11.0], [132.0, 0.0, 124.0, 11.0], 9),
+        art.span([125.0, 0.0, 64.0, 11.0], [115.0, 0.0, 51.0, 10.0], [88.0, 0.0, 52.0, 9.0], 10)
+    ]), 14, 1.1)
+    for row in [[76.0f64, 161.0], [97.0, 52.0]] {
+        let x = row[0]
+        let z = row[1]
+        pin(mut kit, GOLD, [x, 0.0, z], 14.0, 14.0, art.X, 16)
+    }
+
+    // Front dial. The tiny black marks follow a 240 degree arc.
+    pin(mut kit, GOLD, [0.0, -89.0, 93.0], 21.0, 10.0, art.Y, 32)
+    pin(mut kit, ALMOND, [0.0, -95.0, 93.0], 18.0, 2.0, art.Y, 32)
+    for step in 0..9 {
+        let i = step.to_f64() - 4.0
+        let a = i*art.PI/6.0
+        wire(
+            mut kit, INK, [14.0*art.Angles.sin(a), -96.5, 93.0 + (14.0*art.Angles.cos(a))],
+            [17.0*art.Angles.sin(a), -96.5, 93.0 + (17.0*art.Angles.cos(a))], 0.7, 5
+        )
+    }
+    wire(mut kit, WINE, [0.0, -97.0, 93.0], [-11.0, -97.0, 98.0], 1.2)
+    pin(mut kit, GOLD, [0.0, -98.0, 93.0], 2.8, 3.0, art.Y, 12)
+    rounded(mut kit, WALNUT, [92.0, 0.0, 13.0], [35.0, 18.0, 7.0], 7.0, 1.0)
+    socket(mut kit, -73.0, 240.0, 179.0)
+    pipe(mut kit, BLACK, art.bezier([12.0, 72.0, 10.0, 3.0], [
+        art.span([20.0, 95.0, 7.0, 3.0], [111.0, 95.0, 3.0, 3.0], [91.0, 145.0, 3.0, 3.0], 9),
+        art.span([64.0, 213.0, 3.0, 3.0], [-80.0, 183.0, 3.0, 3.0], [-90.0, 150.0, 73.0, 3.0], 10),
+        art.span([-93.0, 130.0, 110.0, 3.0], [-79.0, 131.0, 173.0, 3.0], [-73.0, 188.0, 179.0, 3.0], 9)
+    ]), 10)
+    round_contact(mut kit, [0.0, 0.0, 54.0], 178.0, 108.0)
+    round_contact(mut kit, [0.0, 0.0, 130.0], 150.0, 50.0)
+    round_contact(mut kit, [0.0, 0.0, 171.0], 108.0, 34.0)
+    round_contact(mut kit, [0.0, 0.0, 199.0], 35.0, 20.0)
+    contact(mut kit, [122.0, 0.0, 117.0], [26.0, 25.0, 82.0])
+    contact(mut kit, [98.0, 0.0, 154.0], [64.0, 26.0, 25.0])
+    contact(mut kit, [-73.0, 215.0, 179.0], [47.0, 47.0, 47.0])
+}
+
+priv fn loop_point(hub: [f64; 3], radial: [f64; 3], w: [f64; 3], r: f64, height: f64) -> [f64; 4] {
+    art.sample(art.add(art.add(hub, art.mul(radial, r)), art.mul(w, height)), 0.91)
+}
+
+priv fn redskap(mut kit: art.Kit, fittings: art.Fittings) needs { art.Angles } fails { workers.Invalid } {
+    // Wheel thrown crock with an iron-blue slip stripe and an exposed foot.
+    let p: [f64; 3] = [0.0, 0.0, 0.0]
+    pin(mut kit, CLAY, [0.0, 0.0, 3.0], 52.0, 6.0, art.Z, 36)
+    turn(mut kit, ALMOND, p, [
+        [6.0, 48.0], [8.0, 57.0], [12.0, 60.0], [143.0, 64.0], [148.0, 66.0], [152.0, 64.0], [152.0, 60.0],
+        [149.0, 59.0], [15.0, 54.0], [12.0, 51.0], [12.0, 0.0]
+    ], 40)
+    for row in [[18.0f64, 3.0], [130.0, 1.5], [136.0, 4.0]] {
+        let z = row[0]
+        let h = row[1]
+        let radius = 60.6 + ((z - 12.0)*4.0/131.0)
+        turn(mut kit, COBALT, p, [[z, radius], [z + h, radius]], 40)
+    }
+    round_contact(mut kit, [0.0, 0.0, 76.0], 125.0, 152.0)
+    let spoons: [(f64, f64, f64, f64, str); 2] = [(20.0, 14.0, 303.0, 0.7, WALNUT), (-31.0, 2.0, 279.0, -0.5, OAK)]
+    for entry in spoons {
+        let (x, y, h, roll, color) = entry
+        let axis = art.unit([x, y, 120.0])
+        let stem: [f64; 3] = [x*0.35, y*0.6, 24.0]
+        let handle = art.add(stem, art.mul(axis, h - 90.0))
+        wire(mut kit, color, stem, handle, 6.7, 14)
+
+        // A dished wooden spoon, wider and flatter at its tip.
+        let spoon_axes = art.frame(axis)
+        let u = spoon_axes[0]
+        let v = spoon_axes[1]
+        let w = spoon_axes[2]
+        let x_axis = art.add(art.mul(u, art.Angles.cos(roll)), art.mul(v, art.Angles.sin(roll)))
+        let y_axis = art.cross(w, x_axis)
+
+        // A narrower beech bowl keeps the original left edge of the crock
+        // at −96.53191 mm, including the tilt of the spoon.
+        let width: f64 = if x < 0.0 { 0.86992404 } else { 1.0 }
+        fitting(mut kit, fittings, "spoon", handle, [color.clone(), WALNUT, GOLD], [art.mul(x_axis, width), y_axis, w])?
+        round_contact(mut kit, art.add(handle, art.mul(axis, 41.0)), 39.0, 78.0, axis)
+    }
+
+    // Steel whisk with individually looped wires in a turned ferrule.
+    let axis = art.unit([0.02, -0.24, 1.0])
+    let whisk_axes = art.frame(axis)
+    let u = whisk_axes[0]
+    let v = whisk_axes[1]
+    let w = whisk_axes[2]
+    let hub: [f64; 3] = [2.0, -48.0, 210.0]
+    turn(mut kit, OAK, hub, [
+        [-173.0, 7.0], [-167.0, 10.0], [-50.0, 9.0], [-14.0, 10.0], [-11.0, 10.0]
+    ], 18, false, axis)
+    pin(mut kit, STEEL, art.add(hub, art.mul(w, -6.0)), 11.0, 14.0, axis)
+    for i in 0..6 {
+        let a = i.to_f64()*art.PI/6.0
+        let radial = art.add(art.mul(u, art.Angles.cos(a)), art.mul(v, art.Angles.sin(a)))
+        pipe(mut kit, STEEL, art.bezier(loop_point(hub, radial, w, 5.0, 0.0), [
+            art.span(
+                loop_point(hub, radial, w, 19.0, 53.0), loop_point(hub, radial, w, 68.0, 87.0),
+                loop_point(hub, radial, w, 0.0, 103.0 + (i.to_f64()*1.25)), 14
+            ),
+            art.span(
+                loop_point(hub, radial, w, -68.0, 87.0), loop_point(hub, radial, w, -19.0, 53.0),
+                loop_point(hub, radial, w, -5.0, 0.0), 14
+            )
+        ]), 6)
+    }
+    round_contact(mut kit, art.add(hub, art.mul(w, 60.0)), 44.0, 92.0, axis)
+
+    // Broad silicone spatula and the end of a brass ladle.
+    axis = art.unit([0.26, -0.12, 1.0])
+    let head: [f64; 3] = [76.0, -26.0, 235.0]
+    wire(mut kit, OAK, art.sub(head, art.mul(axis, 184.0)), head, 6.0)
+    let blade_axes = art.frame(axis)
+    u = blade_axes[0]
+    v = blade_axes[1]
+    w = blade_axes[2]
+    rounded(mut kit, SAGE, art.add(head, art.mul(w, 31.0)), [44.0, 83.0, 10.0], 14.0, 2.0, [u, w, art.mul(v, -1.0)])
+    contact(mut kit, art.add(head, art.mul(w, 31.0)), [44.0, 11.0, 83.0], axis)
+    wire(mut kit, GOLD, [-5.0, 11.0, 32.0], [-25.0, 49.0, 307.0], 4.7)
+    turn(mut kit, GOLD, [-25.0, 50.0, 310.0], [
+        [0.0, 0.0], [2.0, 10.0], [7.0, 21.0], [15.0, 30.0], [27.0, 35.0], [29.0, 34.0], [19.0, 30.0],
+        [11.0, 23.0], [4.0, 8.0], [3.0, 0.0]
+    ], 24, true, [0.0, -1.0, 0.14])
+    round_contact(mut kit, [-25.0, 36.0, 310.0], 67.0, 29.0, art.Y)
+}
+
+priv fn kvarnar(mut kit: art.Kit) needs { art.Angles } {
+    let grinders: [(f64, f64, f64, str); 2] = [(-41.0, 12.0, 1.0, WALNUT), (38.0, -11.0, 0.77, ALMOND)]
+    for entry in grinders {
+        let (x, y, scale, paint) = entry
+        let p: [f64; 3] = [x, y, 0.0]
+        let profile: Vec<[f64; 2]> = [
+            [0.0, 0.0], [0.0, 29.0], [3.0, 31.0], [7.0, 31.0], [9.0, 27.0], [12.0, 27.0], [15.0, 31.0],
+            [21.0, 32.0], [25.0, 29.0], [47.0, 22.0], [94.0, 15.0], [118.0, 17.0], [134.0, 24.0],
+            [139.0, 29.0], [146.0, 28.0], [149.0, 21.0], [151.0, 24.0], [154.0, 25.0], [157.0, 21.0],
+            [158.0, 16.0], [161.0, 17.0], [166.0, 25.0], [173.0, 30.0], [181.0, 32.0], [192.0, 31.0],
+            [200.0, 26.0], [207.0, 16.0], [210.0, 8.0], [211.0, 0.0]
+        ]
+        turn(mut kit, paint, p, [[k[0]*scale, k[1]*scale] for k in profile], 32, true)
+        for row in [[11.0f64, 28.0, 2.0], [159.0, 20.0, 2.0], [211.0, 9.0, 4.0], [216.0, 6.0, 7.0]] {
+            let z = row[0]
+            let radius = row[1]
+            let h = row[2]
+            pin(mut kit, GOLD, [x, y, z*scale], radius*scale, h*scale)
+        }
+        for row in [[25.0f64, 30.0, 50.0], [86.0, 19.0, 75.0], [167.0, 30.0, 89.0]] {
+            let z = row[0]
+            let radius = row[1]
+            let height = row[2]
+            round_contact(mut kit, [x, y, z*scale], 2.0*radius*scale, height*scale)
+        }
+    }
+}
+
+priv fn board(origin: [f64; 3], frame: [[f64; 3]; 3], dx: f64, dy: f64, dz: f64) -> [f64; 3] {
+    art.add(origin, art.oriented(frame, [dx, dy, dz]))
+}
+
+priv fn brador(mut kit: art.Kit, fittings: art.Fittings) needs { art.Angles } fails { workers.Invalid } {
+    // Two laminated oak boards against the backsplash with a knotted leather loop.
+    let boards: [(f64, f64, f64, f64, f64, str); 2] = [
+        (-41.0, 0.0, 0.14, 226.0, 318.0, OAK), (83.0, -65.0, 0.24, 159.0, 223.0, WALNUT)
+    ]
+    for entry in boards {
+        let (x, y, angle, width, height, paint) = entry
+        let board_axes = art.frame([0.0, art.Angles.sin(angle), art.Angles.cos(angle)])
+        let u = board_axes[0]
+        let v = board_axes[1]
+        let w = board_axes[2]
+        let side: [[f64; 3]; 3] = [u, w, art.mul(v, -1.0)]
+        let origin: [f64; 3] = [x, y, 12.0*art.Angles.sin(angle)]
+        rounded(mut kit, paint, board(origin, board_axes, 0.0, 0.0, height/2.0), [width, height, 24.0], 37.0, 3.4, side)
+        for f in [-0.34f64, -0.31, 0.31, 0.34] {
+            block(
+                mut kit, if paint == OAK { WALNUT } else { OAK },
+                board(origin, board_axes, f*width, -12.1, height/2.0), [2.1, height - 28.0, 0.5], side
+            )
+        }
+        contact(mut kit, board(origin, board_axes, 0.0, 0.0, height/2.0), [width, 23.0, height], w)
+        fitting(mut kit, fittings, "board", board(origin, board_axes, 0.0, 0.0, height + 60.0), [paint.clone(), TEA], [u, v, w])?
+        contact(mut kit, board(origin, board_axes, 0.0, 0.0, height + 40.0), [41.0, 23.0, 81.0], w)
+        pipe(mut kit, WALNUT, art.bezier(art.sample(board(origin, board_axes, 0.0, -15.0, height + 60.0), 2.3), [
+            art.span(
+                art.sample(board(origin, board_axes, -36.0, -22.0, height + 98.0), 2.3),
+                art.sample(board(origin, board_axes, 4.0, -2.0, height + 131.0), 2.3),
+                art.sample(board(origin, board_axes, 6.0, 15.0, height + 67.0), 2.3), 18
+            )
+        ]), 7)
+    }
+}
+
+priv fn basilika(mut kit: art.Kit) needs { art.Angles } {
+    let p: [f64; 3] = [0.0, 0.0, 0.0]
+    turn(mut kit, CLAY, p, [
+        [0.0, 0.0], [0.0, 62.0], [2.0, 67.0], [17.0, 74.0], [20.0, 72.0], [19.0, 68.0], [8.0, 63.0],
+        [5.0, 58.0], [5.0, 0.0]
+    ], 32)
+    turn(mut kit, RUST, p, [
+        [5.0, 48.0], [9.0, 52.0], [93.0, 66.0], [96.0, 71.0], [117.0, 71.0], [118.0, 68.0], [118.0, 64.0],
+        [115.0, 63.0], [96.0, 60.0]
+    ], 32)
+    pin(mut kit, TEA, [0.0, 0.0, 102.0], 62.0, 6.0, art.Z, 30)
+    round_contact(mut kit, [0.0, 0.0, 57.0], 128.0, 113.0)
+    let rng = art.Grain.seed(21)
+    for i in 0..13 {
+        let angle = i.to_f64()*2.4
+        let reach = 18.0 + (i.to_f64()*5.0)
+        let h = 339.0 - (i.to_f64()*11.0) + rng.uniform(-12.0, 12.0)
+        let top: [f64; 3] = [reach*art.Angles.cos(angle), reach*art.Angles.sin(angle), h]
+        let bottom: [f64; 3] = [reach*0.49*art.Angles.cos(angle), reach*0.49*art.Angles.sin(angle), 104.0]
+        wire(mut kit, PESTO, bottom, top, 1.65, 6)
+        for j in 0..4 {
+            let t = 1.0 - (0.176*j.to_f64())
+            let root = art.add(bottom, art.mul(art.sub(top, bottom), t))
+            let direction = angle + (j.to_f64()*1.88)
+            let size = 40.0 + (j.to_f64()*7.0) + rng.uniform(-6.0, 8.0)
+            for sign in art.SIDES {
+                let a = direction + (sign*art.PI/2.0)
+                let out: [f64; 3] = [art.Angles.cos(a), art.Angles.sin(a), 0.0]
+                let side: [f64; 3] = [-art.Angles.sin(a), art.Angles.cos(a), 0.0]
+                let color = if j == 0 || rng.random() < 0.22 { MINT } else { PESTO }
+                let slope = rng.uniform(0.26, 0.68) - (0.1*j.to_f64())
+                let fall = rng.uniform(0.31, 0.75)
+                let last = [art.ZERO; 3]
+                for k in 0..7 {
+                    let f = k.to_f64()/6.0
+                    let rise = f*slope - (f*f*fall)
+                    let middle = art.add(root, art.mul(out, f*size), [0.0, 0.0, rise*size])
+                    let width = size*0.016f64.max(0.39*art.Angles.sin(art.PI*f).pow(0.83)*(1.12 - (0.29*f)))
+                    let drop: [f64; 3] = [0.0, 0.0, -0.33*width]
+                    let row = [m(art.add(middle, art.mul(side, -width), drop)), m(middle),
+                               m(art.add(middle, art.mul(side, width), drop))]
+                    if k > 0 {
+                        for col in 0..2 {
+                            let face = [last[col], row[col], row[col + 1], last[col + 1]]
+                            kit.face(color, face)
+                            kit.wound(color, face, true)
+                        }
+                    }
+                    last = row
+                }
+            }
+        }
+    }
+}
+
+priv fn brush(p: [f64; 3], side: [f64; 3], radial: [f64; 3], d: f64, z: f64) -> [f64; 3] {
+    // The rack positions the cups on whole millimetres along X. Apply
+    // the brush offset there before projecting onto the curved surface.
+    let at = [p[0] + side[0]*d, p[1], p[2]]
+    m(art.add(at, [0.0, side[1]*d, 0.0], art.mul(radial, 36.4 + (z - 19.0)*0.081), [0.0, 0.0, z]))
+}
+
+priv fn handle(p: [f64; 3], u: [f64; 3], offset: f64, z: f64, r: f64) -> [f64; 4] {
+    [p[0] + offset*u[0], p[1] + offset*u[1], z, r]
+}
+
+priv fn kopp(mut kit: art.Kit, fittings: art.Fittings, x: f64 = 0.0, y: f64 = 0.0, angle: f64 = 0.0, filled: bool = false)
+    needs { art.Angles } fails { workers.Invalid } {
+    let p: [f64; 3] = [x, y, 0.0]
+    turn(mut kit, ALMOND, p, [
+        [0.0, 0.0], [0.0, 24.0], [2.0, 26.0], [4.0, 26.0], [6.0, 30.0], [8.0, 33.0], [19.0, 36.0],
+        [81.0, 41.0], [85.0, 40.0], [85.0, 38.0], [81.0, 37.0], [17.0, 32.0], [11.0, 26.0], [10.0, 0.0]
+    ], 28)
+    for row in [[13.0f64, 1.4], [70.0, 2.6], [76.0, 1.4]] {
+        let z = row[0]
+        let h = row[1]
+        let radius = 36.3 + ((z - 19.0)*0.081)
+        turn(mut kit, COBALT, p, [[z, radius], [z + h, radius + (h*0.081)]], 28)
+    }
+
+    // A hand-painted row of paired blue leaves below the rim.
+    for i in 0..16 {
+        let a = i.to_f64()*art.TAU/16.0
+        let side: [f64; 3] = [-art.Angles.sin(a), art.Angles.cos(a), 0.0]
+        let radial: [f64; 3] = [art.Angles.cos(a), art.Angles.sin(a), 0.0]
+        for sign in art.SIDES {
+            let leaf = [brush(p, side, radial, 0.0, 43.0), brush(p, side, radial, 5.0*sign, 48.0),
+                        brush(p, side, radial, 6.0*sign, 59.0), brush(p, side, radial, sign, 54.0)]
+            kit.wound(COBALT, leaf, sign < 0.0)
+        }
+    }
+    let u: [f64; 3] = [art.Angles.cos(angle), art.Angles.sin(angle), 0.0]
+    pipe(mut kit, ALMOND, art.bezier(handle(p, u, 36.0, 67.0, 6.0), [
+        art.span(handle(p, u, 74.0, 81.0, 6.0), handle(p, u, 75.0, 35.0, 5.0),
+                 handle(p, u, 35.0, 22.0, 6.0), 15)
+    ]), 10)
+    if filled {
+        fitting(mut kit, fittings, "crema", p, [TEA, CREMA, ALMOND])?
+    }
+    round_contact(mut kit, [x, y, 42.0], 78.0, 84.0)
+    contact(mut kit, art.point(handle(p, u, 50.0, 48.0, 0.0)), [24.0, 16.0, 43.0])
+}
+
+priv fn burk(mut kit: art.Kit, fittings: art.Fittings, x: f64, y: f64, radius: f64, h: f64, color: str)
+    needs { art.Angles } fails { workers.Invalid } {
+    let p: [f64; 3] = [x, y, 0.0]
+    turn(mut kit, color, p, [
+        [0.0, 0.0], [0.0, radius - 8.0], [2.0, radius - 4.0], [7.0, radius], [h - 15.0, radius],
+        [h - 12.0, radius - 3.0], [h - 12.0, 0.0]
+    ], 28)
+    turn(mut kit, OAK, p, [
+        [h - 12.0, radius - 3.0], [h - 10.0, radius + 1.0], [h - 4.0, radius + 1.0], [h, radius - 2.0],
+        [h, 0.0]
+    ], 28)
+    turn(mut kit, GOLD, p, [[h, 8.0], [h + 5.0, 6.0], [h + 11.0, 12.0], [h + 14.0, 11.0], [h + 14.0, 0.0]], 16)
+    let angle: f64 = if h > 160.0 { -0.51 } else { if h < 130.0 { 0.714 } else { 0.128 } }
+    let along: [f64; 3] = [art.Angles.cos(angle), art.Angles.sin(angle), 0.0]
+    let back: [f64; 3] = [-art.Angles.sin(angle), art.Angles.cos(angle), 0.0]
+    fitting(mut kit, fittings, "clasp", art.add([x, y, h], art.mul(back, 1.0 - radius)), [GOLD, WALNUT], [along, back, art.Z])?
+    let rim = if color == ALMOND { COBALT } else { ALMOND }
+    turn(mut kit, rim, p, [[11.0, radius + 0.58], [14.0, radius + 0.58]], 28)
+    turn(mut kit, rim, p, [[h - 21.0, radius + 0.42], [h - 19.0, radius + 0.42]], 28)
+
+    // Each house mark follows the cylindrical wall. The tall tin bears a
+    // sheaf, the medium tin a striped seed pod and the small one a sprig.
+    let marks = art.decal(m([x, y - radius - 0.94, h*0.426]), art.X, art.Z)
+    let count: f64 = if h > 160.0 { 4.0 } else { if h < 130.0 { 2.0 } else { 3.0 } }
+    for step in 0..count.to_u64() {
+        let z = (step.to_f64() - (count*0.5))*0.008
+        let width = 0.013 + (0.004*art.Angles.cos(step.to_f64() - 1.0))
+        for sign in art.SIDES {
+            let points: Vec<[f64; 2]> = [
+                [sign*0.001, z], [sign*width*0.83, z + 0.004], [sign*width, z + 0.011],
+                [sign*0.005, z + 0.007]
+            ]
+            for j in 1..3 {
+                let path = [points[0], points[j], points[j + 1]]
+                let pigment: Vec<[f64; 3]> = [
+                    marks.point(t[0], t[1], -t[0]*t[0]/(0.002*radius)) for t in path
+                ]
+                kit.wound(rim, pigment, sign < 0.0)
+            }
+        }
+    }
+    round_contact(mut kit, [x, y, h/2.0], 2.0*radius, h)
+}
+
+priv fn fika(mut kit: art.Kit, fittings: art.Fittings) needs { art.Angles } fails { workers.Invalid } {
+    burk(mut kit, fittings, -326.0, 16.0, 66.0, 185.0, SAGE)?
+    burk(mut kit, fittings, -193.0, 13.0, 57.0, 153.0, ALMOND)?
+    burk(mut kit, fittings, -84.0, -19.0, 46.0, 118.0, SAGE)?
+    let angles: [f64; 4] = [0.17f64, -0.66, -0.18, 0.4]
+    for i in 0..angles.len() {
+        let angle = angles[i]
+        kopp(mut kit, fittings, 39.0 + (i.to_f64()*126.0), 5.0*art.Angles.sin(i.to_f64()*3.6), angle)?
+    }
+}
+
+priv fn servering(mut kit: art.Kit) needs { art.Angles } {
+    // Nest the dishes on tall foot rings. Their top faces remain visible.
+    let dishes: [(f64, f64, f64, f64, f64, str); 3] = [
+        (-379.0, 3.0, 73.0, 82.0, 25.0, SAGE), (-180.0, 5.0, 26.0, 101.0, 12.0, ALMOND),
+        (305.0, 4.0, 63.0, 76.0, 23.0, ALMOND)
+    ]
+    for entry in dishes {
+        let (x, count, h, radius, layer, paint) = entry
+        for i in 0..count.to_u64() {
+            let z = layer*i.to_f64()
+            turn(mut kit, paint, [x, 0.0, z], [
+                [0.0, 0.0], [0.0, 0.42*radius], [6.0, 0.43*radius], [0.36*h, 0.74*radius],
+                [0.95*h, radius], [h, radius], [h, radius - 4.0], [0.44*h, 0.72*radius],
+                [0.22*h, 0.43*radius], [0.22*h, 0.0]
+            ], 28)
+            if paint == ALMOND {
+                turn(mut kit, COBALT, [x, 0.0, z], [[h - 2.0, radius + 0.4], [h, radius + 0.4]], 28)
+            }
+        }
+        let top = (count - 1.0)*layer + h
+        round_contact(mut kit, [x, 0.0, top/2.0], radius*2.0, top)
+    }
+
+    // A glazed water jug with a low shoulder and dark interior.
+    let p: [f64; 3] = [77.0, 0.0, 0.0]
+    turn(mut kit, ALMOND, p, [
+        [0.0, 0.0], [0.0, 51.0], [4.0, 55.0], [11.0, 59.0], [41.0, 71.0], [75.0, 73.0], [111.0, 66.0],
+        [160.0, 47.0], [179.0, 44.0], [191.0, 47.0], [194.0, 48.0], [195.0, 44.0], [184.0, 41.0],
+        [163.0, 42.0], [108.0, 61.0], [94.0, 0.0]
+    ], 36, true)
+    turn(mut kit, COBALT, p, [[183.0, 46.0], [192.0, 48.5], [195.0, 48.0], [195.5, 43.0]], 36)
+    pipe(mut kit, ALMOND, art.bezier([122.0, 0.0, 164.0, 8.0], [
+        art.span([211.0, 0.0, 174.0, 9.0], [195.0, 0.0, 84.0, 7.0], [139.0, 0.0, 53.0, 12.0], 19)
+    ]), 12)
+    kit.loft(ALMOND, m([26.0, 0.0, 179.0]), [metres(k) for k in [
+        [-8.0f64, 6.0, 12.0, 0.0], [4.0, 9.0, 19.0, 0.0], [15.0, 19.0, 16.0, 0.0],
+        [19.0, 21.0, 14.0, 0.0]]
+    ], 0.004)
+    round_contact(mut kit, [77.0, 0.0, 61.0], 141.0, 122.0)
+    round_contact(mut kit, [77.0, 0.0, 159.0], 96.0, 73.0)
+    contact(mut kit, [168.0, 0.0, 115.0], [21.0, 19.0, 88.0])
+}
+
+priv fn dressing(mut kit: art.Kit) needs { art.Angles } {
+    let bottles: [(f64, f64, f64, f64, str); 2] = [(-38.0, 13.0, 223.0, 32.0, PESTO), (27.0, -13.0, 177.0, 28.0, TEA)]
+    for entry in bottles {
+        let (x, y, h, radius, paint) = entry
+        let p: [f64; 3] = [x, y, 0.0]
+        turn(mut kit, paint, p, [
+            [0.0, 0.0], [0.0, radius - 5.0], [2.0, radius - 2.0], [7.0, radius], [h - 77.0, radius],
+            [h - 66.0, radius - 5.0], [h - 60.0, 17.0], [h - 53.0, 11.0], [h - 12.0, 10.0],
+            [h - 12.0, 0.0]
+        ], 28, true)
+        turn(mut kit, GLASS, p, [
+            [3.0, radius], [8.0, radius + 1.0], [h - 77.0, radius + 1.0], [h - 66.0, radius - 4.0],
+            [h - 59.0, 18.0], [h - 52.0, 12.0], [h - 12.0, 11.0]
+        ], 28)
+        pin(mut kit, GOLD, [x, y, h - 11.0], 13.0, 17.0)
+        pin(mut kit, OAK, [x, y, h + 2.0], 11.0, 9.0)
+        turn(mut kit, ALMOND, p, [[29.0, radius + 2.0], [h - 99.0, radius + 2.0]], 28)
+        for z in [35.0f64, h - 107.0] {
+            turn(mut kit, WINE, p, [[z, radius + 2.6], [z + 2.0, radius + 2.6]], 28)
+        }
+        pin(mut kit, PESTO, [x, y - radius - 2.0, h/2.0 - 35.0], 9.0, 3.0, art.Y, 14)
+        round_contact(mut kit, [x, y, h*0.35], 2.0*radius, h*0.7)
+        round_contact(mut kit, [x, y, h*0.84], 26.0, h*0.32)
+    }
+}
+
+priv fn handduk(mut kit: art.Kit) needs { art.Angles } {
+    // Woven bands turn over the stone edge with the fabric. The two
+    // thicknesses fold differently, exposing the narrow return at the hem.
+    // Gather the loose end to one side where the cloth lies on the stone.
+    let path: [[f64; 2]; 19] = [
+        [-12.0, -145.0], [-10.0, -139.0], [-9.0, -132.0], [-8.0, -90.0], [-6.0, -32.0], [-6.0, -12.0],
+        [-5.0, -4.0], [0.0, 3.0], [6.0, 6.0], [19.0, 5.0], [42.0, 4.0], [75.0, 4.0], [106.0, 5.0],
+        [146.0, 6.0], [189.0, 4.0], [225.0, 4.0], [267.0, 6.0], [294.0, 4.0], [302.0, 4.0]
+    ]
+    for layer in 0..2 {
+        let rows: Vec<Vec<[f64; 3]>> = []
+        for knot in path {
+            let y = knot[0]
+            let z = knot[1]
+            let row: Vec<[f64; 3]> = []
+            for i in 0..39 {
+                let u = (i.to_f64() - 19.0)/19.0
+                let v = 0.0f64.max(y/302.0)
+                let drape = 1.0f64.min(0.0f64.max((5.0 - z)/13.0))
+                let drop = 0.0f64.max(-z/145.0)
+                let x = u*(122.0 - (17.0*v)) + (38.0*v) + (layer.to_f64()*8.0) + (5.0*art.Angles.sin(u + (v*5.0)))
+                let fold = (1.0 + art.Angles.sin(u*8.6 + (v*6.0) + (0.5*drop)))*6.0 + ((1.0 + art.Angles.sin(u*16.5 + (v*3.0)))*2.4)
+                fold += 16.0*art.Angles.sin(u*8.0 + (v*4.0)).pow(6.0)*v + (layer.to_f64()*(5.0 + (4.0*v)))
+                let hem = drop*(u*27.0 + (layer.to_f64()*17.0) + (art.Angles.cos(u*9.0)*7.0))
+                let skew = v*v*(19.0*art.Angles.cos(u*3.0) - (48.0*layer.to_f64()) + (17.0*u))
+                row.push(m([x, y - (drape*fold) + skew, z + ((1.0 - drape)*fold) + hem]))
+            }
+            rows.push(move row)
+        }
+        for i in 0..(rows.len() - 1) {
+            for j in 0..38 {
+                let edge = j == 2 || j == 4 || j == 5 || j == 32 || j == 33 || j == 35
+                let color = if edge || i == 1 { INDIGO } else { FLAX }
+                let q = [rows[i][j], rows[i][j + 1], rows[i + 1][j + 1], rows[i + 1][j]]
+                kit.face(color, q)
+                kit.wound(color, q, true)
+            }
+        }
+    }
+    contact(mut kit, [4.0, 149.0, 5.0], [231.0, 298.0, 10.0])
+}
+
+priv fn ljusstakar(mut kit: art.Kit) needs { art.Angles } {
+    // Turned brass candlesticks with rolled drip pans. Emitters stay
+    // disconnected so the lamp bake sees the two individual flames.
+    for row in [[-44.0f64, 14.0, 203.0], [44.0, -14.0, 186.0]] {
+        let x = row[0]
+        let y = row[1]
+        let z = row[2]
+        let p: [f64; 3] = [x, y, 0.0]
+        turn(mut kit, GOLD, p, [
+            [0.0, 0.0], [0.0, 36.0], [1.0, 38.0], [5.0, 38.0], [8.0, 36.0], [9.0, 29.0], [10.0, 25.0],
+            [14.0, 17.0], [18.0, 14.0], [22.0, 10.0], [26.0, 10.0], [28.0, 13.0], [31.0, 12.0],
+            [34.0, 8.0], [39.0, 8.0], [45.0, 13.0], [47.0, 21.0], [48.0, 24.0], [51.0, 24.0], [52.0, 23.0],
+            [49.0, 18.0], [49.0, 14.0], [54.0, 14.0], [63.0, 17.0], [66.0, 17.0], [66.0, 0.0]
+        ], 32, true)
+        turn(mut kit, WAX, p, [
+            [65.0, 11.0], [z - 22.0, 10.8], [z - 6.0, 10.0], [z - 2.0, 9.6], [z, 8.0], [z - 2.0, 5.0],
+            [z - 4.0, 0.0]
+        ], 24, true)
+        pipe(mut kit, WAX, art.bezier([x, y - 9.0, z - 3.0, 1.6], [
+            art.span(
+                [x + 1.0, y - 11.0, z - 8.0, 1.8], [x + 3.0, y - 11.0, z - 14.0, 1.2],
+                [x + 4.0, y - 11.0, z - 18.0, 2.2], 8
+            )
+        ]), 10)
+        wire(mut kit, BLACK, [x, y, z - 4.0], [x + 1.0, y, z + 5.0], 1.1, 8)
+        turn(mut kit, FLAME, [x, y, z + 2.0], [
+            [0.0, 0.0], [2.0, 3.0], [6.0, 4.0], [12.0, 3.0], [23.0, 0.0]
+        ], 14, true, [0.08, 0.03, 1.0])
+        round_contact(mut kit, [x, y, 5.0], 73.0, 10.0)
+        round_contact(mut kit, [x, y, 37.0], 25.0, 55.0)
+        round_contact(mut kit, [x, y, (z + 65.0)/2.0], 22.0, z - 65.0)
+    }
+}
+
+priv fn label(width: f64, j: f64, height: f64) -> [f64; 3] needs { art.Angles } {
+    let a = width*j/284.0
+    m([36.0*art.Angles.sin(a), -36.0*art.Angles.cos(a), height])
+}
+
+priv fn diskmedel(mut kit: art.Kit) needs { art.Angles } {
+    // A refillable amber bottle and black soap pump on an oiled oak saucer.
+    let p: [f64; 3] = [0.0, 0.0, 0.0]
+    turn(mut kit, OAK, p, [
+        [0.0, 0.0], [0.0, 53.0], [2.0, 61.0], [10.0, 64.0], [14.0, 63.0], [15.0, 59.0], [11.0, 55.0],
+        [9.0, 50.0], [9.0, 0.0]
+    ], 40, true)
+    turn(mut kit, TEA, p, [
+        [9.0, 0.0], [9.0, 27.0], [10.0, 30.0], [13.0, 33.0], [17.0, 34.0], [121.0, 34.0], [130.0, 32.0],
+        [138.0, 25.0], [142.0, 17.0], [146.0, 12.0], [152.0, 12.0]
+    ], 32, true)
+    turn(mut kit, GLASS, p, [
+        [12.0, 33.0], [17.0, 35.0], [121.0, 35.0], [130.0, 33.0], [139.0, 25.0], [143.0, 17.0]
+    ], 32, true)
+    turn(mut kit, FLAX, p, [[32.0, 35.4], [107.0, 35.4]])
+    for row in [
+        [47.0f64, 2.0, 32.0], [52.0, 1.0, 28.0], [57.0, 1.0, 34.0], [66.0, 2.0, 16.0], [90.0, 2.0, 13.0]
+    ] {
+        let z = row[0]
+        let h = row[1]
+        let width = row[2]
+
+        // Follow the label around the bottle.
+        for step in 0..8 {
+            let i = step.to_f64() - 4.0
+            kit.face(INK, [label(width, i, z), label(width, i + 1.0, z),
+                           label(width, i + 1.0, z + h), label(width, i, z + h)])
+        }
+    }
+    turn(mut kit, PESTO, [0.0, -36.0, 78.0], [
+        [-6.0, 0.0], [-4.0, 3.0], [0.0, 4.0], [6.0, 0.0]
+    ], 12, false, [0.48, 0.0, 1.0])
+    turn(mut kit, BLACK, p, [
+        [145.0, 0.0], [145.0, 13.0], [147.0, 16.0], [163.0, 16.0], [165.0, 14.0], [165.0, 6.0],
+        [178.0, 6.0], [178.0, 10.0], [187.0, 10.0], [188.0, 0.0]
+    ], 24)
+    pin(mut kit, GOLD, [0.0, 0.0, 149.0], 16.3, 2.0)
+    pipe(mut kit, BLACK, art.bezier([-5.0, 0.0, 183.0, 5.0], [
+        art.span([19.0, 0.0, 184.0, 4.0], [35.0, 0.0, 185.0, 3.0], [38.0, 0.0, 176.0, 3.0], 9)
+    ]), 10)
+    round_contact(mut kit, [0.0, 0.0, 6.0], 122.0, 12.0)
+    round_contact(mut kit, [0.0, 0.0, 69.0], 69.0, 122.0)
+    round_contact(mut kit, [0.0, 0.0, 158.0], 31.0, 56.0)
+}
+
+pub fn palette(mut kit: art.Kit) {
+    kit.paint(SAND, [160, 111, 73])
+    kit.paint(STONEWARE, [229, 210, 178])
+    kit.paint(BLACK, [34, 36, 36])
+    kit.paint(INK, [52, 60, 63])
+    kit.paint(OCHRE, [224, 138, 50])
+    kit.paint(STEEL, [201, 202, 193])
+    kit.paint(PAPRIKA, [183, 54, 35])
+    kit.paint(ALMOND, [244, 237, 215])
+    kit.paint(GLASS, [183, 199, 193])
+    kit.paint(TEA, [71, 37, 19])
+    kit.paint(FLAX, [239, 230, 207])
+    kit.paint(GROUNDS, [56, 32, 18])
+    kit.paint(GOLD, [235, 182, 98])
+    kit.paint(WALNUT, [123, 75, 43])
+    kit.paint(WINE, [115, 31, 26])
+    kit.paint(CLAY, [220, 136, 92])
+    kit.paint(COBALT, [39, 72, 118])
+    kit.paint(OAK, [208, 164, 112])
+    kit.paint(SAGE, [136, 166, 152])
+    kit.paint(RUST, [177, 82, 50])
+    kit.paint(PESTO, [56, 106, 34])
+    kit.paint(MINT, [109, 151, 59])
+    kit.paint(INDIGO, [67, 87, 107])
+    kit.paint(CREMA, [189, 117, 61])
+    kit.paint(WAX, [250, 243, 220])
+    kit.paint(FLAME, [255, 169, 60])
+}
+    
+pub fn build(mut kit: art.Kit, name: str) needs { art.Angles, std.sys.Fs } fails { workers.Invalid } {
+    let fittings = art.Fittings.load(["home/appliances"])?
+    palette(mut kit)
+    match name {
+        "bryggare" => bryggare(mut kit, fittings)?
+        "vattenkokare" => vattenkokare(mut kit)
+        "gryta" => gryta(mut kit, fittings)?
+        "redskap" => redskap(mut kit, fittings)?
+        "kvarnar" => kvarnar(mut kit)
+        "brador" => brador(mut kit, fittings)?
+        "basilika" => basilika(mut kit)
+        "fika" => fika(mut kit, fittings)?
+        "servering" => servering(mut kit)
+        "dressing" => dressing(mut kit)
+        "handduk" => handduk(mut kit)
+        "kopp" => kopp(mut kit, fittings, 0.0, 0.0, 0.0, true)?
+        "ljusstakar" => ljusstakar(mut kit)
+        "diskmedel" => diskmedel(mut kit)
+        _ => fail workers.Invalid { message: "Unknown kitchenware $name" }
+    }
+    kit.order_by_use()
+}

@@ -1,0 +1,209 @@
+namespace frame
+
+pub const CLUSTER_WIDTH: u64 = 32
+pub fn cluster_count(n: u64) -> u64 { (n + CLUSTER_WIDTH - 1) / CLUSTER_WIDTH }
+
+@derive(Copy)
+pub struct Part<T: Copy> {
+    pub bounds: Bounds
+    pub detail_m: f32
+    pub limit_m: f32
+    pub payload: T
+}
+
+@derive(Copy)
+pub struct Cluster {
+    pub bounds: Bounds
+    pub limit_m: f32
+}
+
+pub fn cluster<T: Copy>(items: [Part<T>]) -> Cluster {
+    let low: [f32; 3] = [std.f32.INFINITY; 3]
+    let high: [f32; 3] = [std.f32.NEG_INFINITY; 3]
+    let limit: f32 = 0.0
+    for part in items {
+        limit = limit.max(part.limit_m)
+        for i in 0..3 {
+            low[i] = low[i].min(part.bounds.low[i])
+            high[i] = high[i].max(part.bounds.high[i])
+        }
+    }
+    Cluster { bounds: Bounds { low, high }, limit_m: limit }
+}
+
+@derive(Copy)
+priv struct Plane {
+    priv n: [f32; 3] = [0.0; 3]
+    priv w: f32 = 0.0
+}
+
+priv fn plane(w: [f32; 4], row: [f32; 4], sign: f32) -> Plane {
+    Plane {
+        n: [w[0] + sign * row[0], w[1] + sign * row[1], w[2] + sign * row[2]]
+        w: w[3] + sign * row[3]
+    }
+}
+
+priv fn support(p: Plane, a: [f32; 3], b: [f32; 3]) -> f32 {
+    let n = p.n
+    let x = if n[0] >= 0.0 { b[0] } else { a[0] }
+    let y = if n[1] >= 0.0 { b[1] } else { a[1] }
+    let z = if n[2] >= 0.0 { b[2] } else { a[2] }
+    n[0] * x + n[1] * y + n[2] * z + p.w
+}
+
+@derive(Copy)
+pub struct Frustum {
+    priv planes: [Plane; 6]
+    priv eye: [f32; 3]
+    priv zoom2: f32
+    priv masks: [Shadow; 4] = [Shadow {}; 4]
+    priv count: u64 = 0
+    pub full_detail: bool = false
+}
+
+pub fn Frustum.new(rows: [[f32; 4]; 4], eye: [f32; 3]) -> Frustum {
+    let x = rows[0]
+    let y = rows[1]
+    let z = rows[2]
+    let w = rows[3]
+    Frustum {
+        planes: [
+            plane(w, x, 1.0), plane(w, x, -1.0), plane(w, y, 1.0), plane(w, y, -1.0),
+            Plane { n: [z[0], z[1], z[2]], w: z[3] }, plane(w, z, -1.0),
+        ]
+        eye, zoom2: y[0] * y[0] + y[1] * y[1] + y[2] * y[2]
+    }
+}
+
+pub fn Frustum.extend_detail(mut f: Frustum, scale: f32) { f.zoom2 *= scale * scale }
+
+pub fn Frustum.distance2(f: Frustum, b: Bounds) -> f32 {
+    if f.full_detail { return 0.0 }
+    let sum: f32 = 0.0
+    for i in 0..3 {
+        let d = f.eye[i] - f.eye[i].max(b.low[i]).min(b.high[i])
+        sum += d * d
+    }
+    sum
+}
+
+priv fn clip(f: Frustum, b: Bounds) -> Option<u32> {
+    let mask: u32 = 0
+    for i in 0..6 {
+        let p = f.planes[i]
+        if support(p, b.low, b.high) < -0.0001 { return .None }
+        if support(p, b.high, b.low) < -0.0001 { mask |= 1 << i.to_u32() }
+    }
+    .Some(mask)
+}
+
+priv fn passes(f: Frustum, b: Bounds, mask: u32, blockers: u32) -> bool {
+    let planes = mask
+    while planes != 0 {
+        let i = planes.trailing_zeros().to_u64()
+        if support(f.planes[i], b.low, b.high) < -0.0001 { return false }
+        planes &= planes - 1
+    }
+    let shadows = blockers
+    while shadows != 0 {
+        let i = shadows.trailing_zeros().to_u64()
+        if covers(f.masks[i], b.low, b.high) { return false }
+        shadows &= shadows - 1
+    }
+    true
+}
+
+pub fn Frustum.intersects(f: Frustum, b: Bounds) -> bool {
+    passes(f, b, 63, (1u32 << f.count.to_u32()) - 1)
+}
+
+pub fn Frustum.ranges(f: Frustum, nodes: [Cluster], count: u64, emit: (u64, u64) -> ()) {
+    let start = count
+    for i in 0..nodes.len() {
+        let offset = std.num.min(count, i * CLUSTER_WIDTH)
+        if offset == count { break }
+        let node = nodes[i]
+        if f.distance2(node.bounds) <= f.zoom2 * node.limit_m * node.limit_m && f.intersects(node.bounds) {
+            start = std.num.min(start, offset)
+        } else if start < offset {
+            emit(start, offset)
+            start = count
+        }
+    }
+    if start < count { emit(start, count) }
+}
+
+@derive(Copy)
+priv struct DetailBins { near: u64 = 0, front: u64 = 0, tail: u64 }
+
+/// The near bin displaces the first middle item to the front cursor.
+/// Distant items grow backwards, in the same order as the scalar tail.
+@inline(always)
+priv fn keep<T: Copy>(mut bins: DetailBins, mut out: [T], item: T, close: bool, far: bool) {
+    if far {
+        bins.tail -= 1
+        out[bins.tail] = item
+    } else {
+        if close {
+            if bins.near != bins.front { out[bins.front] = out[bins.near] }
+            out[bins.near] = item
+            bins.near += 1
+        } else { out[bins.front] = item }
+        bins.front += 1
+    }
+}
+
+/// Compact in one pass into caller-owned storage. A zero factor selects the two-LOD path.
+pub fn Frustum.collect<T: Copy>(f: Frustum, items: [Part<T>], nodes: [Cluster], mut out: [T], factor: f32)
+    -> [u64; 3] fails { CapacityExceeded } {
+    let n = items.len()
+    let groups = cluster_count(n)
+    if out.len() < n || (nodes.len() != 0 && nodes.len() != groups) { fail CapacityExceeded {} }
+    let bins = DetailBins { tail: n }
+    let factor2 = if factor == 0.0 { 1.0 } else { factor * factor }
+    for i in 0..groups {
+        let mask: u32 = 63
+        let blockers = (1u32 << f.count.to_u32()) - 1
+        if nodes.len() > 0 {
+            let node = nodes[i]
+            if f.distance2(node.bounds) > f.zoom2 * node.limit_m * node.limit_m { continue }
+            let .Some(planes) = clip(f, node.bounds) else { continue }
+            let .Some(screens) = screens_for(f, node.bounds) else { continue }
+            mask = planes
+            blockers = screens
+        }
+        let start = i * CLUSTER_WIDTH
+        let end = std.num.min(n, start + CLUSTER_WIDTH)
+        // Visit the low set bit first so compaction never changes
+        // draw order. A partial batch can end on any lane.
+        let bulk = start + (end - start) / 4 * 4
+        let at = start
+        while at < bulk {
+            let (live, close, distant) = visible_lanes(f, items, at, mask, blockers, factor2)
+            while live != 0 {
+                let lane = live.trailing_zeros()
+                let payload = items[at + lane.to_u64()].payload
+                let bit = 1u32 << lane
+                keep(mut bins, mut out, payload, (close & bit) != 0, (distant & bit) != 0)
+                live &= live - 1
+            }
+            at += 4
+        }
+        for j in bulk..end {
+            let item = items[j]
+            let d = f.distance2(item.bounds)
+            if d > f.zoom2 * item.limit_m * item.limit_m || !passes(f, item.bounds, mask, blockers) { continue }
+            let threshold = f.zoom2 * item.detail_m * item.detail_m
+            keep(mut bins, mut out, item.payload, d <= threshold, d > threshold * factor2)
+        }
+    }
+    let near = bins.near
+    let front = bins.front
+    let tail = bins.tail
+    let far = n - tail
+    if tail > front {
+        for i in 0..far { out[front + i] = out[tail + i] }
+    }
+    if factor == 0.0 { [near, far, 0] } else { [near, front - near, far] }
+}

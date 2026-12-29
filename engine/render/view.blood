@@ -1,0 +1,93 @@
+namespace render
+
+@derive(Copy)
+pub struct Options {
+    pub day: world.Day
+    pub cache: bool = true
+
+    pub mode: u32 = 0
+    pub probes: [[f32; 4]; 6] = [[0.0; 4]; 6]
+    pub diameter_scale: f32 = 1.0
+    pub studio: bool = false
+    pub detail: f32 = 1.0
+    pub full_detail: bool = false
+    pub tank: Option<[f32; 2]> = .None
+    pub stove: bool = false
+    pub passes: u32 = FULL
+    pub time: Option<f32> = .None
+    pub preview_clock: bool = false
+    pub bloom: f32 = 1.0
+    pub indirect: f32 = 1.0
+    pub softness: f32 = 1.0
+    pub reflection: u32 = 2
+    pub water: u32 = 2
+    pub stochastic: bool = true
+    pub tone: u32 = 3
+    pub debug: u32 = 0
+    pub occlusion: bool = true
+    pub distance: bool = true
+    pub material: u32 = 0
+    pub tint: flight.V = flight.V { x: 1.0, y: 1.0, z: 1.0 }
+    pub roughness: f32 = -1.0
+    pub metallic: f32 = 0.0
+    pub normal: f32 = 1.0
+    pub scale: f32 = 1.0
+    pub wear: f32 = 0.25
+}
+
+pub fn Options.at(place: world.Place) -> Options { Options { day: place.lighting(), probes: place.probes() } }
+
+@derive(Copy)
+pub struct View {
+    pub lens: world.Lens
+    pub drone: flight.Drone = .Freestyle
+    pub body: flight.V = flight.V {}
+    pub orientation: flight.Q = flight.Q {}
+    pub phase: [f32; 4] = [0.0; 4]
+    pub rpm: [f32; 4] = [0.0; 4]
+    pub wind: [f32; 2] = [0.0; 2]
+    pub airflow: [f32; 3] = [0.0; 3]
+    pub fpv: bool = false
+    pub aircraft: bool = false
+    pub splash: Option<world.Splash> = .None
+    pub showcase: bool = false
+    pub seconds: f32 = 0.0
+}
+
+@derive(Copy)
+pub struct LightMap { pub center: flight.V, pub x: f32, pub y: f32, pub range: f32 }
+
+priv fn region_light(span: f32) -> LightMap {
+    LightMap { center: flight.v(0.0, 0.0, 18.0), x: span, y: span * 0.58, range: span * 2.8 }
+}
+
+pub fn LightMap.at(p: world.Place) -> LightMap {
+    match p {
+        .Blueprint => LightMap { center: flight.v(12.0, 0.0, 8.0), x: 108.0, y: 92.0, range: 410.0 },
+        .Varvet => region_light(245.0),
+        .Appelbacken => region_light(380.0),
+        .Skaret => region_light(208.0),
+        .Koket => LightMap { center: flight.v(0.0, 0.0, 1.5), x: 8.0, y: 7.0, range: 48.0 },
+    }
+}
+
+priv fn vector(mut values: [f32], slot: u64, v: flight.V, w: f32) {
+    let first = slot * 4
+    values[first] = v.x
+    values[first + 1] = v.y
+    values[first + 2] = v.z
+    values[first + 3] = w
+}
+
+priv fn row(mut values: [f32], slot: u64, data: [f32; 4]) {
+    for i in 0..4 { values[slot * 4 + i] = data[i] }
+}
+
+pub fn View.rotors(v: View) -> world.Rotors {
+    world.Rotors {
+        drone: v.drone, body: v.body, orientation: v.orientation
+        rpm: v.rpm, seconds: v.seconds, splash: v.splash
+    }
+}
+
+pub fn View.jet(v: View) -> world.Jet { world.Jet.from_rotors(v.rotors(), v.airflow) }

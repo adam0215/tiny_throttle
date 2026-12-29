@@ -1,0 +1,155 @@
+namespace tiny_throttle
+
+priv fn picker_input(frame: u64, motion: bool) -> (u16, f32) {
+    if motion {
+        let key = match frame {
+            105 | 149 => DOWN, 174 | 193 => A, 184 => RIGHT, 209 => B, 215 => LEFT, 224 | 247 => UP, _ => 0,
+        }
+        return (key, if frame >= 123 && frame < 140 { 1.0 } else { 0.0 })
+    }
+    let key = match frame {
+        168 | 237 | 330 | 446 | 471 | 530 => DOWN,
+        302 | 332 | 409 | 520 | 559 | 604 => UP,
+        265 | 363 | 381 => A, 350 => RIGHT, 393 | 401 => B, 405 => LEFT,
+        _ => 0,
+    }
+    let orbit: f32 = if frame >= 269 && frame < 300 { 1.0 } else if frame >= 481 && frame < 518 { -1.0 } else { 0.0 }
+    (key, orbit)
+}
+
+priv struct Workshop {
+    take: Take
+    bench: Bench
+    targets: metal.Resources
+}
+
+priv fn Workshop.press(w: Workshop, mut s: Session, key: u16) {
+    w.take.scene.map.site.with_course() { c => let _ = s.update(0, Buttons { pressed: key }, .None, c) }
+}
+
+priv fn Workshop.enter(w: Workshop) -> Session {
+    let s = Session.new(Settings.defaults())
+    for key in [DOWN, DOWN, A] { w.press(mut s, key) }
+    move s
+}
+
+priv fn Workshop.render(mut w: Workshop, mut s: Session, rec: Recorder, time: f32, orbit: f32)
+    -> metal.Id needs { std.sys.Clock, metal.Metal } fails { metal.Error } {
+    let _ = rec.update(mut s)
+    let renderer = w.take.renderer
+    let cmd = metal.Metal.command(renderer.ctx.queue)
+    let picture = w.bench.render(mut w.targets, renderer, cmd, w.take.canvas, w.take.target, s, orbit, time)?
+    rec.sample(s, w.take.canvas, picture)
+    w.take.hud.draw(cmd, w.take.target, w.take.canvas, s)?
+    cmd
+}
+
+priv fn Workshop.shot(mut w: Workshop, mut s: Session, rec: Recorder, time: f32, name: str)
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio, metal.Metal } fails { workers.Invalid, metal.Error } {
+    let pool = metal.Metal.push()
+    defer metal.Metal.pop(pool)
+    let cmd = w.render(mut s, rec, time, 0.0)?
+    complete(cmd)?
+    w.take.snapshot("workshop-$name")?
+}
+
+priv fn Workshop.photos(mut w: Workshop, rec: Recorder)
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio, metal.Metal } fails { workers.Invalid, metal.Error } {
+    let s = w.enter()
+    w.shot(mut s, rec, 0.0, "entry")?
+    w.shot(mut s, rec, 0.65, "pan")?
+    for i in 0..3 {
+        let drone = flight.DRONES[i]
+        let t = render.APPROACH + i.to_f32() * 1.5
+        if i != 0 {
+            w.press(mut s, DOWN)
+            w.shot(mut s, rec, t - 0.9, "before-switch")?
+            w.shot(mut s, rec, t - 0.74, "switch")?
+        }
+        w.press(mut s, A)
+        if s.quad.drone != drone { fail workers.Invalid { message: "Workshop selected the wrong aircraft" } }
+        w.shot(mut s, rec, t, drone.id())?
+    }
+    let time = render.APPROACH + 4.5
+    w.press(mut s, RIGHT)
+    w.shot(mut s, rec, time, "button")?
+    w.press(mut s, A)
+    w.shot(mut s, rec, time, "parameters")?
+    let checks: [(Page, str); 3] = [(.Throttle, "throttle"), (.Rates, "rates"), (.Camera, "camera")]
+    for pair in checks {
+        let (page, name) = pair
+        w.press(mut s, A)
+        if !(s.menu is .Some(m) && m.page == page) { fail workers.Invalid { message: "Missing $name page" } }
+        w.shot(mut s, rec, time, name)?
+        w.press(mut s, B)
+        w.press(mut s, DOWN)
+    }
+}
+
+priv fn Workshop.run(mut w: Workshop, rec: Recorder, mode: str)
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.sys.Env, metal.Metal } fails { workers.Invalid, metal.Error } {
+    if mode == "" { return w.photos(rec)? }
+    let motion = mode == "motion"
+    let benchmark = mode == "bench"
+    let runs = if benchmark { laps()? } else { 1 }
+    let timer = Timings.new(SAMPLES * runs)
+    let frames: u64 = if motion { 270 } else { SAMPLES + WARMUP }
+    let rate: f32 = if motion { 30.0 } else { 70.0 }
+    for lap in 0..runs {
+        if lap != 0 { w.bench.leave(mut w.targets) }
+        let s = w.enter()
+        for frame in 0..frames {
+            let pool = metal.Metal.push()
+            defer metal.Metal.pop(pool)
+            if benchmark { timer.release(frame) }
+            let start = std.sys.Clock.now()
+            let (key, orbit) = picker_input(frame, motion)
+            if key != 0 { w.press(mut s, key) }
+            let cmd = w.render(mut s, rec, frame.to_f32() / rate, orbit)?
+            if benchmark {
+                wait_frame(cmd, mut timer, frame)?
+                if frame == 0 {
+                    let ms = (std.sys.Clock.now() - start).to_f32() * 1.0e-6
+                    std.sys.Stdio.eprintln("Workshop entry ${fixed(ms, 2)} ms")
+                }
+            } else {
+                complete(cmd)?
+                if !w.take.send()? { return }
+            }
+        }
+    }
+    if benchmark { timer.save("target/workshop-frames")? }
+}
+
+pub fn workshop(ctx: metal.Context, mut r: metal.Resources, args: [str])
+    needs { metal.Compiler, std.tasks.Tasks, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.sys.Env, metal.Metal, overlay.Quartz, mac.Audio, mac.Opus }
+    fails { workers.Invalid, metal.Error } {
+    let mode = if args.len() > 1 { args[1].clone() } else { "" }
+    if mode != "" && mode != "bench" && mode != "motion" && mode != "replay" {
+        fail workers.Invalid { message: "Use --workshop [motion|bench|replay]" }
+    }
+    let video = mode == "motion" || mode == "replay"
+    let (x, y): (u64, u64) = if video { (1920, 1080) } else if mode == "" && enabled("TT_PREVIEW") { (1280, 720) }
+                             else { (2560, 1440) }
+    let take = Take.new(mut r, ctx, .Blueprint, x, y)?
+    let bench = Bench.open(mut r, take.renderer, metal.DISPLAY_RGBA, render.Furnishings.load()?)?
+    let w = Workshop { take: move take, bench: move bench, targets: metal.Resources.new() }
+    defer w.targets.clear()
+    let rec = Recorder.new()
+    defer Recorder.close(move rec)
+    scope {
+        let job = fork { rec.run("target/recordings-test") }
+        if enabled("TT_RECORD") { rec.toggle() }
+        let result: Result<(), workers.Invalid> = try {
+            w.run(rec, mode)?
+            .Ok(())
+        } catch {
+            metal.Error { message } => .Err(workers.Invalid { message: move message })
+            workers.Invalid { message } => .Err(workers.Invalid { message: move message })
+        }
+        rec.shutdown()
+        let _ = std.tasks.Task.join_ok(move job)
+        result?
+        if rec.status() == .Failed { fail workers.Invalid { message: "Failed to write the workshop recording" } }
+    }
+}

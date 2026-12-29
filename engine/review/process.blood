@@ -1,0 +1,80 @@
+namespace review
+
+priv const GAME: str = "target/tiny_throttle"
+priv const OUT: str = "target/fluids"
+
+priv fn say(message: str) needs { std.sys.Stdio } fails { workers.Invalid } {
+    std.sys.Stdio.write_out("$message\n") catch { _ => fail error("Cannot write to stdout") }
+}
+
+priv fn command(program: str, args: [str]) -> std.sys.Command {
+    let cmd = std.sys.command(program)
+    for arg in args { cmd.args.push(arg.clone()) }
+    move cmd
+}
+
+priv fn execute(cmd: std.sys.Command) -> std.sys.Output needs { std.sys.Process } fails { workers.Invalid } {
+    std.sys.Process.run(cmd) catch {
+        std.sys.Nonzero { output } => fail error("${cmd.program} failed\n${output.stderr}${output.stdout}")
+        _ => fail error("Cannot run ${cmd.program}")
+    }
+}
+
+priv fn read(path: str) -> str needs { std.sys.Fs } fails { workers.Invalid } {
+    std.sys.Fs.read_text(path) catch { _ => fail error("Cannot read $path") }
+}
+
+priv fn write(path: str, text: str) needs { std.sys.Fs } fails { workers.Invalid } {
+    std.sys.Fs.write_atomic(path, text) catch { _ => fail error("Cannot write $path") }
+}
+
+priv fn exists(path: str) -> bool needs { std.sys.Fs } fails { workers.Invalid } {
+    std.sys.Fs.exists(path) catch { _ => fail error("Cannot inspect $path") }
+}
+
+priv fn folder(path: str) needs { std.sys.Fs } fails { workers.Invalid } {
+    std.sys.Fs.create_dir_mode(path, 0o755) catch { _ => fail error("Cannot create $path. Use a fresh name.") }
+}
+
+priv fn game(args: [str], overrides: [(str, str)]) -> std.sys.Command needs { std.sys.Env } fails { workers.Invalid } {
+    let cmd = command(GAME, args)
+    let env = std.sys.Env.snapshot()
+    for (name, value) in overrides {
+        env = std.sys.EnvMap.set(move env, name, value) catch { _ => fail error("Invalid setting $name") }
+    }
+    let entries: Vec<str> = []
+    for entry in env.entries_bytes() {
+        let .Ok(key) = try entry.key.to_str() else { continue }
+        let .Ok(value) = try entry.value.to_str() else { continue }
+        entries.push("$key=$value")
+    }
+    cmd.env = .Some(move entries)
+    move cmd
+}
+
+priv fn logged(move cmd: std.sys.Command, log: str) needs { std.sys.Process } fails { workers.Invalid } {
+    cmd.stdout = .File { path: log.clone() }
+    cmd.stderr = .MergeStdout
+    let _ = std.sys.Process.run(cmd) catch {
+        std.sys.Nonzero { .. } => fail error("${cmd.program} failed. See $log")
+        _ => fail error("Cannot run ${cmd.program}")
+    }
+}
+
+priv fn copy(from: str, to: str) needs { std.sys.Fs } fails { workers.Invalid } {
+    let _ = std.sys.Fs.copy_file(from, to) catch { _ => fail error("Cannot copy $from to $to") }
+}
+
+priv fn build() needs { std.sys.Process, std.sys.Stdio } fails { workers.Invalid } {
+    let output = execute(command("blood", ["--frozen", "build", "tiny_throttle.main", "--release", "-o", GAME]))?
+    if output.stderr != "" { std.sys.Stdio.eprintln(output.stderr.trim()) }
+}
+
+priv fn resolve(path: str) -> str needs { std.sys.Env, std.sys.Fs } fails { workers.Invalid } {
+    let from = std.os.env("TT_REVIEW_ORIGIN") ?? "."
+    let user = if path == "~" || path.starts_with("~/") {
+        let home = std.os.env("HOME") catch { _ => fail error("Missing home directory") }
+        if path == "~" { home.clone() } else { std.path.join(home, path[2..].clone()) }
+    } else if path.starts_with("/") { path.clone() } else { std.path.join(from, path) }
+    std.sys.Fs.resolve(user) catch { _ => fail error("Cannot resolve $path") }
+}

@@ -1,0 +1,118 @@
+namespace art
+
+pub struct Span {
+    a: [f64; 4]
+    b: [f64; 4]
+    end: [f64; 4]
+    count: u64
+}
+
+pub fn span(a: [f64; 4], b: [f64; 4], end: [f64; 4], count: u64) -> Span { Span { a, b, end, count } }
+
+pub fn sample(p: [f64; 3], radius: f64 = 0.0) -> [f64; 4] { [p[0], p[1], p[2], radius] }
+pub fn point(p: [f64; 4]) -> [f64; 3] { [p[0], p[1], p[2]] }
+
+/// A chain of cubic spans. A fourth coordinate, usually the shaft radius,
+/// follows the curve with exactly the same endpoint tangents.
+pub fn bezier(start: [f64; 4], spans: [Span]) -> Vec<[f64; 4]> {
+    let points: Vec<[f64; 4]> = [start]
+    let origin = start
+    for s in spans {
+        for i in 0..s.count {
+            let t = (i + 1).to_f64() / s.count.to_f64()
+            let u = 1.0 - t
+            let a = u.pow(3.0)
+            let b = 3.0*u*u*t
+            let c = 3.0*u*t*t
+            let d = t.pow(3.0)
+            let v: [f64; 4] = [0.0; 4]
+            for j in 0..4 { v[j] = sum(origin[j]*a, s.a[j]*b, s.b[j]*c, s.end[j]*d) }
+            points.push(v)
+        }
+        origin = s.end
+    }
+    move points
+}
+
+priv fn previous(i: u64, count: u64, closed: bool = true) -> u64 {
+    if i != 0 { i - 1 } else if closed { count - 1 } else { 0 }
+}
+
+priv fn following(i: u64, count: u64, closed: bool) -> u64 {
+    if i + 1 < count { i + 1 } else if closed { 0 } else { i }
+}
+
+priv fn cap(mut k: Kit, mat: str, rings: [[f64; 3]], segments: u64) {
+    let bottom = Vec.with_capacity<[f64; 3]>(segments)
+    for i in 0..segments { bottom.push(rings[segments - i - 1]) }
+    k.face(mat, bottom)
+    k.face(mat, rings[rings.len() - segments..rings.len()])
+}
+
+/// Sweep (x,y,z,radius) samples using a minimally twisting local frame. The
+/// next normal plane keeps as much of the previous U direction as possible.
+pub fn Kit.tube(mut k: Kit, mat: str, points: [[f64; 4]], segments: u64 = 10,
+                closed: bool = false, aspect: f64 = 1.0) needs { Angles } {
+    let count = points.len()
+    assert count >= 2 && segments >= 3
+    let rings = Vec.with_capacity<[f64; 3]>(count * segments)
+    let u = ZERO
+    let v = ZERO
+    for i in 0..count {
+        let a = point(points[previous(i, count, closed)])
+        let b = point(points[following(i, count, closed)])
+        let w = unit(sub(b, a))
+        if i == 0 {
+            let axes = frame(w)
+            u = axes[0]
+            v = axes[1]
+        } else {
+            v = unit(cross(w, u))
+            u = cross(v, w)
+        }
+        let p = point(points[i])
+        let r = points[i][3]
+        for j in 0..segments {
+            let phi = TAU * j.to_f64() / segments.to_f64()
+            rings.push(add(p, mul(u, r*Angles.cos(phi)), mul(v, r*aspect*Angles.sin(phi))))
+        }
+    }
+
+    let normals = Vec.with_capacity<[f64; 3]>(rings.len())
+    for i in 0..count {
+        let before = previous(i, count, closed) * segments
+        let after = following(i, count, closed) * segments
+        for j in 0..segments {
+            let a = rings[i*segments + previous(j, segments)]
+            let b = rings[i*segments + (j + 1) % segments]
+            normals.push(unit(cross(sub(b, a), sub(rings[after + j], rings[before + j]))))
+        }
+    }
+
+    for i in 0..count {
+        if i == 0 && !closed { continue }
+        let lower = previous(i, count) * segments
+        let upper = i * segments
+        for j in 0..segments {
+            let before = previous(j, segments)
+            let a = lower + before
+            let b = lower + j
+            let c = upper + j
+            let d = upper + before
+            k.face(mat, [rings[a], rings[b], rings[c], rings[d]], [normals[a], normals[b], normals[c], normals[d]])
+        }
+    }
+    if !closed { cap(mut k, mat, rings, segments) }
+}
+
+test "cubic shafts carry diameter to the endpoint and produce solid caps" {
+    provide { Angles } {
+        let path = bezier([0.0, 0.0, 0.0, 0.1], [
+            span([0.0, 0.0, 0.5, 0.1], [0.0, 0.5, 0.5, 0.07], [0.0, 0.5, 1.0, 0.06], 10)
+        ])
+        assert path.len() == 11 && path[10][3] == 0.06
+        let k = Kit {}
+        k.tube("Hook", path, 12, false, 1.2)
+        assert k.sections.get_view("Hook") is .Some(part) && part.indices.len() == (10 * 12 * 2 + 20) * 3
+    }
+}

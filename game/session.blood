@@ -1,0 +1,205 @@
+namespace tiny_throttle
+
+pub const RESPAWN_SECONDS: f32 = 3.0
+
+/// Cap input and UI timers at 100 ms per frame. Rounding the reciprocal
+/// first delays key repeats at 60 Hz and one-second holds at 70 Hz.
+pub fn control_seconds(ns: u64) -> f32 {
+    std.num.min(ns, 100000000).to_f32() / 1000000000.0
+}
+
+pub struct Session {
+    pub settings: Settings
+    pub controller_owner: str = ""
+    pub menu: Option<Menu> = .Some(Menu {})
+    pub recording: workers.Status = .Off
+    pub started: bool = false
+    pub quad: flight.Quad
+    pub phase: [f32; 4] = [0.0; 4]
+    pub crash: f32 = 0.0
+    pub save_hold: f32 = 0.0
+    pub notice: Notice = .None
+    pub notice_s: f32 = 0.0
+    pub sticks: [f32; 4] = [0.0; 4]
+    pub feedback: Feedback = Feedback {}
+    pub acoustics: Acoustics = Acoustics {}
+    pub water_impact: f32 = 0.0
+    pub splash: Option<world.Splash> = .None
+    pub dropped_ns: u64 = 0
+    pub height: f32 = 0.12
+    pub awaiting_idle: bool = true
+    priv saving: bool = false
+    priv history: History
+    priv clock: flight.Clock
+    priv previous: Pose
+    priv rig: Rig = Rig {}
+    priv filtered: [f32; 2] = [0.0; 2]
+}
+
+priv fn spawn(settings: Settings) -> flight.Quad {
+    let pad = settings.departure()
+    let q = flight.Quad.launch(settings.drone, pad.position, pad.yaw)
+    q.wind.set(settings.mean_wind())
+    q
+}
+
+pub fn Session.new(input: Settings) -> Session {
+    let settings = input
+    settings.validate()
+    let quad = spawn(settings)
+    Session { settings, quad, clock: flight.Clock.new(), previous: Pose.of(quad), history: history() }
+}
+
+pub fn Session.suspend_input(mut s: Session) {
+    s.saving = false
+    s.save_hold = 0.0
+    s.feedback.reset()
+    s.acoustics = Acoustics {}
+}
+
+pub fn Session.pause(mut s: Session, reason: Notice) {
+    s.history.active = false
+    s.suspend_input()
+    if reason != .None { s.awaiting_idle = true }
+    if s.menu is .None || reason != .None { s.menu = .Some(Menu { message: reason, recording: s.recording }) }
+}
+
+pub fn Session.airflow(s: Session) -> Option<[f32; 2]> {
+    if s.menu.is_some() || s.awaiting_idle || s.rewinding() { return .None }
+    .Some(if s.quad.crashed { [0.0; 2] } else { s.filtered })
+}
+
+pub fn Session.notify(mut s: Session, n: Notice) {
+    s.notice = n
+    s.notice_s = 1.5
+}
+
+priv fn Session.reset_controls(mut s: Session) {
+    s.water_impact = 0.0
+    s.splash = .None
+    s.previous = Pose.of(s.quad)
+    s.clock = flight.Clock.new()
+    s.rig = Rig {}
+    s.filtered = [0.0; 2]
+    s.feedback.reset()
+    s.acoustics = Acoustics {}
+    s.height = s.quad.body.position.z
+    s.crash = 0.0
+    s.phase = [0.0; 4]
+    s.awaiting_idle = true
+    s.save_hold = 0.0
+    s.saving = false
+    s.notice = .None
+}
+
+priv fn Session.reset_position(mut s: Session, obstructed: bool) {
+    let launch = s.settings.departure()
+    s.quad.respawn(launch.position, launch.yaw)
+    s.reset_controls()
+    if obstructed { s.notify(.Blocked) }
+}
+
+priv fn Session.respawn(mut s: Session, c: flight.Course) {
+    let obstructed = s.settings.reject_obstructed(c.at(s.quad.elapsed()))
+    s.reset_position(obstructed)
+}
+
+priv fn Session.save(mut s: Session, c: flight.Course) {
+    let pose = Pose.of(s.quad)
+    let p = pose.position
+    let d = s.quad.drone.profile()
+    p.z = p.z.max(d.ground)
+    if !c.at(s.quad.elapsed()).can_launch(d, p, pose.yaw()) {
+        s.notify(.NoClearance)
+    } else {
+        s.settings.save_position(.Some(Spawn { position: p, yaw: pose.yaw() }))
+        s.notify(.Saved)
+    }
+}
+
+priv fn Session.navigate(mut s: Session, m: Menu, key: u16, raw: Option<[f32; 4]>, c: flight.Course) -> Action {
+    let menu = m
+    let action = menu.handle(key, mut s.settings, raw)
+    menu.recording = s.recording
+    s.menu = .Some(menu)
+    match action {
+        .Depart => {
+            s.clear_history()
+            s.quad = spawn(s.settings)
+            s.reset_controls()
+            s.menu = .None
+            s.started = true
+            s.height = 0.12
+        }
+        .SelectDrone => {
+            if s.quad.drone != s.settings.drone {
+                let _ = s.settings.reject_obstructed(c.at(0.0))
+                s.quad = spawn(s.settings)
+                s.clear_history()
+                s.reset_controls()
+            }
+        }
+        .Fly => {
+            s.quad.wind.set(s.settings.mean_wind())
+            s.menu = .None
+            s.started = true
+        }
+        _ => {}
+    }
+    action
+}
+
+pub fn Session.update(mut s: Session, ns: u64, b: Buttons, raw: Option<[f32; 4]>, c: flight.Course) -> Action {
+    let still = render.Lists.dry()
+    s.update_in(ns, b, raw, c, mut still)
+}
+
+pub fn Session.update_in(mut s: Session, ns: u64, b: Buttons, raw: Option<[f32; 4]>, c: flight.Course,
+                         mut lists: render.Lists) -> Action {
+    s.feedback.touch = 0.0
+    s.water_impact = 0.0
+    s.dropped_ns = 0
+    let key = b.pressed
+    if s.menu is .Some(menu) { return s.navigate(menu, key, raw, c) }
+    if key & MENU != 0 { s.pause(.None); return .Stay }
+    if key & X != 0 { s.clear_history(); s.respawn(c) }
+    let elapsed = control_seconds(ns)
+    s.sticks = b.sticks
+    s.notice_s -= elapsed
+    if s.notice_s <= 0.0 { s.notice = .None }
+    if key & VIEW != 0 { s.settings.hud = !s.settings.hud }
+    if key & Y != 0 {
+        let i = drone_index(s.settings.drone)
+        s.settings.profiles[i].camera.chase = !s.settings.profiles[i].camera.chase
+    }
+    if key & (Y | UP | DOWN) != 0 || (s.settings.profile().camera.chase && key & (LEFT | RIGHT) != 0) {
+        s.settings.quick_camera(key)
+        s.notify(.Camera)
+    }
+    if s.rewind(ns, b, c) { return .Stay }
+    if key & A != 0 { s.saving = true }
+    if b.held & A == 0 || s.quad.crashed { s.saving = false; s.save_hold = 0.0 }
+    if s.saving {
+        s.save_hold += elapsed
+        if s.save_hold >= 1.0 {
+            s.save(c)
+            s.saving = false
+            s.save_hold = 0.0
+        }
+    }
+    if s.crash > 0.0 {
+        s.crash -= elapsed
+        if s.crash <= 0.0 { s.respawn(c) }
+    }
+    if s.awaiting_idle {
+        if !b.idle() {
+            s.notice = .Lock
+            s.notice_s = 0.15
+            return .Stay
+        }
+        if s.quad.ticks == 0 && s.settings.reject_obstructed(c.at(0.0)) { s.reset_position(true) }
+        s.awaiting_idle = false
+    }
+    s.fly(ns, b.input, c, mut lists)
+    .Stay
+}

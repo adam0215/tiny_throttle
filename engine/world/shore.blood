@@ -1,0 +1,196 @@
+namespace world
+
+priv const SHORE_LIMIT: f32 = 16.0
+priv const SQRT_TWO: f32 = 1.4142135623730951
+
+pub fn Place.water_wind(p: Place) -> f32 {
+    match p { .Varvet => 0.72, .Appelbacken => 0.21, .Skaret => 1.0, _ => 0.0 }
+}
+
+pub fn Place.drift(p: Place) -> flight.V {
+    match p {
+        .Varvet => flight.v(0.02, 0.07, 0.0),
+        .Skaret => flight.v(0.048, 0.036, 0.0),
+        .Appelbacken => flight.v(0.0, -0.58, 0.0),
+        _ => flight.V {},
+    }
+}
+
+@derive(Copy)
+priv struct Bank {
+    depth: f32
+    distance: f32
+    structure: f32 = 0.0
+    shelter: f32 = 0.0
+    obstruction_top: f32 = 0.0
+    overhang_base: f32 = SHORE_LIMIT
+}
+
+priv fn bottom_profile(place: Place, heights: [f32]) -> Vec<Bank> {
+    let pitch = place.pitch()
+    let level = place.level()
+    let banks: Vec<Bank> = Vec.with_capacity(SAMPLES)
+    for y in 0..GRID {
+        let river = if place == .Appelbacken { stream(grid_point(y, pitch)) } else { 0.0 }
+        for x in 0..GRID {
+            let outside = place == .Appelbacken && (grid_point(x, pitch) - river).abs() > 9.0
+            let depth = if outside { -8.0 } else { level - heights[y * GRID + x] }
+            banks.push(Bank { depth, distance: if depth <= 0.0 { 0.0 } else { SHORE_LIMIT } })
+        }
+    }
+    move banks
+}
+
+/// Physical extent before adding the broad-phase margin for a moving hull.
+priv fn water_extent(f: flight.Fixture) -> flight.V {
+    let q = f.inverse.inverse()
+    let p = q.xyz
+    let d = p.scale(2.0)
+    let xx = p.x * d.x
+    let xy = p.x * d.y
+    let xz = p.x * d.z
+    let yy = p.y * d.y
+    let yz = p.y * d.z
+    let zz = p.z * d.z
+    let w = d.scale(q.w)
+    let x = flight.v(1.0 - (yy + zz), xy + w.z, xz - w.y)
+    let y = flight.v(xy - w.z, 1.0 - (xx + zz), yz + w.x)
+    let z = flight.v(xz + w.y, yz - w.x, 1.0 - (xx + yy))
+    x.abs().scale(f.half.x).add(y.abs().scale(f.half.y)).add(z.abs().scale(f.half.z))
+}
+
+priv fn post_distance(f: flight.Fixture, local: flight.V) -> f32 {
+    if f.round { (local.x * local.x + local.y * local.y).sqrt() - f.half.x }
+    else { (local.x.abs() - f.half.x).max(local.y.abs() - f.half.y) }
+}
+
+/// A bridge shelters wind waves while allowing swell under its deck.
+/// Piles and hulls at water level also block flux and cast a wake.
+priv fn mark_bank(mut field: [Bank], pitch: f32, level: f32, f: flight.Fixture) {
+    let size = water_extent(f)
+    let center = f.origin
+    let bottom = center.z - size.z - level
+    if bottom > 9.0 || center.z + size.z < level - 0.15 { return }
+    let c = center.div(pitch).add(flight.V.splat(256.0))
+    let radius = size.div(pitch).add(flight.V.splat(1.0))
+    let lo = c.sub(radius).max(flight.V {})
+    let hi = c.add(radius).min(flight.V.splat(512.0))
+    if lo.x > hi.x || lo.y > hi.y { return }
+    for y in lo.y.to_u64()..=hi.y.to_u64() {
+        for x in lo.x.to_u64()..=hi.x.to_u64() {
+            let i = y * GRID + x
+            let p = flight.v(grid_point(x, pitch), grid_point(y, pitch), level)
+            let local = f.inverse.rotate_fused(p.sub(center))
+            let edge = post_distance(f, local)
+            let cover = (1.0 - edge / pitch).clamp(0.0, 1.0)
+            let cell = field[i]
+            if bottom <= 0.06 && local.z.abs() < f.half.z + 0.12 {
+                cell.structure = cell.structure.max(cover)
+                cell.distance = cell.distance.min(edge.abs())
+                cell.obstruction_top = cell.obstruction_top.max((center.z + size.z - level) * cover)
+            } else if bottom > 0.06 && cover > 0.2 {
+                cell.overhang_base = cell.overhang_base.min(bottom)
+            }
+            cell.shelter = cell.shelter.max(cover * (1.0 - bottom.max(0.0) * 0.092))
+            field[i] = cell
+        }
+    }
+}
+
+priv fn bank_distances(mut field: [Bank], pitch: f32) {
+    let diag = pitch * SQRT_TWO
+    for reverse in [false, true] {
+        for j in 0..SAMPLES {
+            let i = if reverse { SAMPLES - j - 1 } else { j }
+            let d = field[i].distance
+            if d < 0.01 { continue }
+            let x = i % GRID
+            if reverse && x + 1 < GRID { d = d.min(pitch + field[i + 1].distance) }
+            if !reverse && x > 0 { d = d.min(pitch + field[i - 1].distance) }
+            if (reverse && i + GRID < SAMPLES) || (!reverse && i >= GRID) {
+                let row = if reverse { i + GRID } else { i - GRID }
+                d = d.min(pitch + field[row].distance)
+                if x > 0 { d = d.min(diag + field[row - 1].distance) }
+                if x + 1 < GRID { d = d.min(diag + field[row + 1].distance) }
+            }
+            field[i].distance = d
+        }
+    }
+}
+
+priv fn bank_slope(field: [Bank], i: u64, pitch: f32, key: Bank -> f32) -> flight.V {
+    let west = if i % GRID == 0 { i } else { i - 1 }
+    let east = if (i + 1) % GRID == 0 { i } else { i + 1 }
+    let south = i.saturating_sub(GRID)
+    let north = std.num.min(i + GRID, SAMPLES - 1)
+    flight.v(key(field[east]) - key(field[west]), key(field[north]) - key(field[south]), 0.0).div(2.0 * pitch)
+}
+
+priv const FETCH: [(i64, i64); 8] = [
+    (1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1), (0, -1), (1, -1),
+]
+priv const REACH: [i64; 8] = [1, 2, 3, 5, 8, 12, 17, 23]
+
+priv fn wind_lobe(cosine: f32) -> f32 {
+    let c = cosine.max(0.0)
+    c * c * c
+}
+
+/// Resolve upwind fetch in eight directions. A sheltered bay changes
+/// both the amplitude and the phase of a train reaching the beach.
+priv fn bank_response(field: [Bank], i: u64, place: Place) -> [u8; 8] {
+    let bank = field[i]
+    if bank.depth < -0.5 { return [0, 128, 0, 0, 128, 128, 0, 0] }
+    let swell: f32 = 0.0
+    let cross: f32 = 0.0
+    let echo: f32 = 0.0
+    let open: f32 = 0.0
+    let pitch = place.pitch()
+    let x = i % GRID
+    let y = i / GRID
+    for (dx, dy) in FETCH {
+        let axis = flight.v(dx.to_f32(), dy.to_f32(), 0.0).unit()
+        let light: f32 = 1.0
+        for r in REACH {
+            let u = x.to_i64() + r * dx
+            let v = y.to_i64() + r * dy
+            if u < 0 || v < 0 || u >= GRID.to_i64() || v >= GRID.to_i64() { break }
+            let b = field[v.to_u64() * GRID + u.to_u64()]
+            let obstacle = if b.depth <= 0.0 { 1.0 } else { b.structure.max(0.52 * b.shelter) }
+            light = light.min(1.0 - obstacle * (1.0 - r.to_f32() / 32.0))
+        }
+        open += light
+        let facing = axis.dot(flight.v(-0.8, -0.6, 0.0))
+        swell += light * wind_lobe(facing)
+        cross += light * wind_lobe(axis.dot(flight.v(0.385, -0.923, 0.0)))
+        echo += (1.0 - light) * wind_lobe(-facing)
+    }
+
+    let exposure = 0.589 * (swell * 0.82 + cross * 0.18)
+    let impact = (1.0 - bank.distance / 5.0).max(0.0)
+    let shallow = (1.0 - bank.depth / 1.26).clamp(0.0, 1.0)
+    let damping = 1.0 - bank.structure * 0.65 - bank.shelter * 0.23
+    let px = grid_point(x, pitch)
+    let py = grid_point(y, pitch)
+    let spreading = (open * 0.125) * (open * 0.125)
+    let bay = 0.18 + 0.82 * spreading
+    let group = (px * 0.095 + py * 0.193).sin()
+    let turn = (px * 0.308 - py * 0.081).cos()
+    let skew = (px * 0.23 + py * 0.261 + 2.0 * turn).sin()
+    let spread = 0.78 + 0.15 * group - 0.069 * turn
+    let amplitude = place.water_wind() * (0.14 + 0.86 * exposure) * damping
+        * (1.0 - shallow * 0.19) * bay * spread
+    let phase = 0.22 * impact + 0.11 * (swell - cross) + 0.32 * shallow
+        + 0.29 * group + 0.22 * turn + 0.17 * skew
+    let reflection = 0.32 * echo * (0.27 + 0.73 * impact)
+    let gradient = bank_slope(field, i, pitch) { c => c.distance }.unit()
+    let drift = place.drift()
+    if place == .Appelbacken { drift.x = 0.5 * (stream(py + 1.0) - stream(py - 1.0)) * drift.y }
+    drift = drift.sub(gradient.scale(drift.dot(gradient).min(0.0)).scale(impact))
+    drift = drift.add(flight.v(-gradient.y, gradient.x, 0.0).scale(bank.structure).scale(0.068))
+    drift = drift.scale(1.0 - 0.45 * bank.shelter)
+    [
+        soil_byte(amplitude), soil_byte(0.5 + 0.5 * phase), soil_byte(reflection), soil_byte(bank.distance / SHORE_LIMIT),
+        soil_byte(0.5 + drift.x * 0.5), soil_byte(0.5 + drift.y * 0.5), soil_byte(bank.structure), soil_byte(bank.shelter),
+    ]
+}

@@ -1,0 +1,71 @@
+namespace world
+
+priv fn window_box(mut s: Scene, container: CoastalSite, n: u64, sign: f32, color: [f32; 4]) {
+    container.solid(mut s, flight.V {}, flight.v(0.322, 1.306, 0.186), color)
+    container.trim(mut s, flight.Z.scale(0.088), flight.v(0.362, 1.343, 0.057), tint(color, 1.263))
+    container.trim(mut s, flight.Z.scale(0.121), flight.v(0.288, 1.249, 0.031), TAR)
+    for side in COAST_SIDES {
+        let y = side * 0.444
+        container.rod(mut s, flight.v(-0.154, y, -0.089), flight.v(0.316, y, -0.266), 0.046, IRON)
+    }
+    let flower: [f32; 4] = match n % 3 {
+        0 => [0.926, 0.379, 0.441, 22.0]
+        1 => [0.864, 0.847, 0.684, 22.0]
+        _ => [0.606, 0.642, 0.879, 22.0]
+    }
+    for j in 0..7 {
+        let f = j.to_f32() - 3.0
+        let phase = sign * f * 2.15 + n.to_f32()
+        let stem = flight.v(0.053 * phase.sin(), f * 0.184, 0.184 + 0.041 * phase.cos())
+        s.foliage(.Shrub, container.at(stem), flight.v(0.317, 0.243, 0.196), [0.243, 0.412, 0.181, 22.0])
+        if j % 2 == 1 {
+            let blossom = container.at(stem.add(flight.v(-0.069, 0.0, 0.116)))
+            s.foliage(.Blossom, blossom, flight.V.splat(0.141), flower)
+        }
+    }
+}
+
+// Kitchen doors open onto the back lane. Continue the paving beneath
+// their worn thresholds to cover the bedrock at the foot of the stairs.
+priv fn lane_door(mut s: Scene, back: CoastalSite, house: Cottage) {
+    let n = house.serial
+    let color = cottage_accent(house)
+    coastal_entrance(mut s, back, color)
+    awning(mut s, back.shifted(flight.Z.scale(2.589), 0.0), 1.856, .None)
+    let panels: [f32; 2] = [0.382, 0.852]
+    for side in COAST_SIDES {
+        for z in panels {
+            let p = flight.v(-0.109, side * 0.202, z)
+            back.trim(mut s, p, flight.v(0.054, 0.352, 0.374), tint(color, 1.116))
+        }
+    }
+    let mullions: [f32; 3] = [-0.186, 0.0, 0.186]
+    for y in mullions {
+        back.trim(mut s, flight.v(-0.146, y, 1.62), flight.v(0.034, 0.034, 0.563), LIMEWASH)
+    }
+    let steps: [(f32, f32, f32, f32); 2] = [(-0.347, 0.0, 0.733, 1.62), (-0.909, -0.165, 0.419, 1.846)]
+    for (x, z, run, w) in steps {
+        let depth = 0.514 + z
+        back.solid(mut s, flight.v(x, 0.0, z - 0.5 * depth), flight.v(run, w, depth), GRANITE)
+        let cap = flight.v(x - 0.041, 0.0, z + 0.009)
+        back.trim(mut s, cap, flight.v(run + 0.043, w + 0.042, 0.052), tint(GRANITE, 1.24))
+    }
+    let apron: [f32; 4] = [0.581, 0.554, 0.507, 28.0]
+    back.solid(mut s, flight.v(-1.116, 0.0, -0.432), flight.v(2.329, 2.214, 0.167), apron)
+    for sign in COAST_SIDES {
+        let sill = back.shifted(flight.v(0.0, sign * house.size.y * 0.29, 0.0), 0.0)
+        if n is 2 | 5 | 6 | 8 {
+            let shade = if n == 5 || n == 6 { PINE_GREEN } else { FALUN }
+            awning(mut s, sill.shifted(flight.Z.scale(2.58), 0.0), 1.753, .Some(shade))
+        }
+        if n % 3 == 1 && sign < 0.0 { continue }
+        window_box(mut s, sill.shifted(flight.v(-0.313, 0.0, 0.585), 0.0), n, sign, color)
+    }
+    if upper_floor(house) {
+        let upper: [f32; 3] = [-0.244, 0.0, 0.244]
+        for y in upper {
+            coastal_sash(mut s, back.shifted(flight.v(0.0, y * house.size.y, 4.259), 0.0), 1.24, 1.229)
+        }
+        back.trim(mut s, flight.v(-0.051, 0.0, 2.941), flight.v(0.121, house.size.y, 0.101), LIMEWASH)
+    }
+}

@@ -1,0 +1,138 @@
+namespace world
+
+// A metre of ledge may catch soil just above a near-vertical drop.
+priv fn ledge_grade_squared(x: f32, y: f32, z: f32) -> f32 {
+    let dx = contour(x + 1.0, y).0 - z
+    let dy = contour(x, y + 1.0).0 - z
+    dx * dx + dy * dy
+}
+
+priv fn coast_pine(mut s: Scene, p: flight.V, height: f32, seed: f32) {
+    if ledge_grade_squared(p.x, p.y, p.z) > 1.736 { return }
+    let foot = flight.v(p.x, p.y, Place.Skaret.footing(p.x, p.y))
+    let site = coastal(foot, seed * 0.281)
+    let elbow = flight.v(0.055, 0.043, 0.438).scale(height)
+    let top = flight.v(0.233 + 0.076 * seed.cos(), -0.085, 0.891).scale(height)
+    s.limb(site.at(flight.Z.scale(-0.45)), site.at(elbow), 0.041 * height, TAR)
+    s.limb(site.at(elbow), site.at(top), 0.028 * height, TAR)
+    for j in 0..6 {
+        let n = j.to_f32()
+        let (sn, cs) = (n * 2.39 + seed).sin_cos()
+        let limb = lerp_point(elbow, top, n / 6.0)
+        let tip = limb.add(flight.v(cs * 0.244 + 0.09, sn * 0.21, 0.156).scale(height))
+        site.rod(mut s, limb, tip, height * 0.013, TAR)
+        let paint = tint([0.188, 0.294, 0.152, 22.0], 0.95 + 0.216 * workers.survey_sin(n * 7.0 + seed))
+        s.foliage(.Pine, site.at(tip), flight.v(0.426, 0.437, 0.251).scale(height), paint)
+    }
+}
+
+// Use all 24 leading bits for the large-scale planting survey. Rounding
+// to the 23 bits in LeafSeed.range can put a pine on the other side of a cut.
+priv fn shore_sample(mut seq: u32) -> f32 {
+    seq = seq.wrapping_mul(1664525).wrapping_add(1013904223)
+    (seq >> 8).to_f32() * (1.0 / 16777216.0)
+}
+
+priv fn coast_shelter(mut s: Scene) {
+    let seq = 9627053u32
+    for _ in 0..610 {
+        let x = shore_sample(mut seq) * 404.0 - 202.0
+        let y = shore_sample(mut seq) * 373.0 - 175.0
+        let z = contour(x, y).0
+        if z < 1.339 || (y < 92.0 && y > -67.0 && x.abs() < 156.0) || (x > 76.0 && y < -72.0) { continue }
+        let height = 3.12 + shore_sample(mut seq) * 5.277
+        coast_pine(mut s, flight.v(x, y, z), height, shore_sample(mut seq) * std.f32.TAU)
+    }
+
+    // The lee of each outcrop shelters a group of trees. Leave room
+    // above the crest, sea slot, roofs and start lanes.
+    let stands: [(f32, f32, f32, u64); 13] = [
+        (-119.0, 20.0, 9.0, 8), (107.0, 12.0, 7.0, 6), (155.0, -24.0, 8.0, 5),
+        (-92.0, 57.0, 13.0, 12), (88.0, 58.0, 9.0, 9), (-63.0, 95.0, 21.0, 17),
+        (-29.0, 93.0, 11.0, 11), (18.0, 95.0, 9.0, 11), (76.0, 90.0, 11.0, 8),
+        (58.0, 51.0, 6.0, 4), (-44.0, 52.0, 5.0, 4), (-19.0, 56.0, 2.0, 3),
+        (4.0, -151.0, 9.0, 5),
+    ]
+    for (cx, cy, radius, count) in stands {
+        for _ in 0..count {
+            let x = cx + radius * (2.0 * shore_sample(mut seq) - 1.0)
+            let y = cy + radius * (2.0 * shore_sample(mut seq) - 1.0)
+            let z = contour(x, y).0
+            if z > 1.653 {
+                let height = 4.5 + shore_sample(mut seq) * 4.1
+                coast_pine(mut s, flight.v(x, y, z), height, shore_sample(mut seq) * std.f32.TAU)
+            }
+        }
+    }
+
+    for _ in 0..1659 {
+        let x = shore_sample(mut seq) * 336.0 - 168.0
+        let y = shore_sample(mut seq) * 311.0 - 171.0
+        let z = contour(x, y).0
+        if z < 0.438 || (x.abs() < 88.0 && y < 86.0 && y > -64.0)
+            || ((x - 121.0).abs() < 19.0 && (y + 108.0).abs() < 11.0) { continue }
+        let leaf = shore_sample(mut seq) < 0.67
+        let width = 0.837 + 2.417 * shore_sample(mut seq)
+        let brightness = 0.78 + 0.35 * shore_sample(mut seq)
+        let tuft_angle: Option<f32> = if leaf && shore_sample(mut seq) < 0.611 {
+            .Some(shore_sample(mut seq) * std.f32.TAU)
+        } else { .None }
+        if ledge_grade_squared(x, y, z) > 1.81 { continue }
+
+        let floor = Place.Skaret.footing(x, y)
+        let center = flight.v(x, y, floor - 0.104)
+        let size = flight.v(width, width * 0.69, width * 0.49)
+        if leaf {
+            s.foliage(.Shrub, center, size, tint([0.266, 0.363, 0.149, 22.0], brightness))
+        } else {
+            s.crown(center, size, tint(GRANITE, brightness))
+        }
+        if tuft_angle is .Some(angle) {
+            let tuft = coastal(flight.v(x - 0.21, y + 0.165, floor), angle)
+            for j in 0..5 {
+                let k = j.to_f32() - 2.0
+                let stem = tuft.at(flight.v(0.136 * k, 0.0, 0.34))
+                let blade = flight.v(0.059, 0.082, 0.863 - 0.062 * k.abs())
+                s.oriented(stem, blade, tuft.yaw.mul(turn_y(0.27 * k)), [0.694, 0.618, 0.289, 27.0])
+            }
+        }
+    }
+}
+
+// Compact windward juniper alternating with drifts of flowering heather.
+// Anchor every offshoot separately so one clump can span a sloping ledge.
+priv fn coastal_heath(mut s: Scene) {
+    let rng = LeafSeed { state: 0xa32f6d17 }
+    let drifts: [(f32, f32); 16] = [
+        (-64.0, 51.0), (-48.0, 56.0), (-31.0, 52.0), (-16.0, 58.0),
+        (-3.0, 52.0), (16.0, 51.0), (30.0, 55.0), (41.0, 50.0),
+        (60.0, 56.0), (70.0, 53.0), (-39.0, 83.0), (-21.0, 80.0),
+        (12.0, 84.0), (30.0, 88.0), (52.0, 85.0), (61.0, 78.0),
+    ]
+    for (x, y) in drifts {
+        for _ in 0..15 {
+            let a = x + rng.range(-6.3, 6.3)
+            let b = y + rng.range(-3.0, 3.0) - 0.29 * (a - x)
+            if ledge_grade_squared(a, b, contour(a, b).0) > 0.88 { continue }
+            let juniper = rng.range(0.0, 1.0) < 0.29
+            let w = rng.range(0.57, 1.71)
+            let hue: [f32; 4] = if juniper { [0.229, 0.323, 0.202, 22.0] } else { [0.406, 0.376, 0.172, 22.0] }
+            let h = w * if juniper { 0.754 } else { 0.389 }
+            for j in 0..3 {
+                let t = j.to_f32() - 1.0
+                let u = a + t * w * 0.422
+                let v = b - t * w * 0.178 + rng.range(-0.15, 0.15)
+                let foot = Place.Skaret.footing(u, v)
+                let size = h * rng.range(0.53, 0.89)
+                let root = flight.v(u, v, foot)
+                let habit: Habit = if juniper { .Pine } else { .Shrub }
+                s.foliage(habit, root.add(flight.Z.scale(size * 0.226)),
+                    flight.v(w * 0.787, w * 0.536, size), tint(hue, rng.range(0.81, 1.22)))
+                if !juniper && j == 2 && rng.range(0.0, 1.0) > 0.45 {
+                    s.foliage(.Shrub, root.add(flight.Z.scale(size * 0.561)),
+                        flight.v(w * 0.66, w * 0.463, size * 0.41), [0.624, 0.337, 0.468, 22.0])
+                }
+            }
+        }
+    }
+}

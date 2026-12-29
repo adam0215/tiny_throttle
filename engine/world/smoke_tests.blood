@@ -1,0 +1,134 @@
+namespace world
+
+priv fn smoke_jet(point: flight.V, rpm: f32) -> Jet {
+    Jet.from_rotors(Rotors { body: point, rpm: [rpm; 4] }, [0.0; 3])
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn chimney_pass(mut s: Smoke) {
+    let peak = 0u64
+    for t in 0..=460 {
+        let seconds = t.to_f32() * FLUID_DT
+        let jet = smoke_jet(flight.v((seconds - 6.1) * 1.32, 0.0, 1.84), 21800.0)
+        let count = 0u64
+        s.draw(jet, seconds) { point, color, motion =>
+            assert point[3] >= 0.235 && point[3] <= 0.411
+            assert color[3] > 0.0 && color[3] <= 0.31 && motion[2] == seconds * 0.46
+            count += 1
+        }
+        peak = std.num.max(peak, count)
+    }
+    assert peak > 5 && peak <= PUFFS
+}
+
+test "hot smoke and a passing quad stay within the card budget" {
+    let smoke = Smoke.new(flight.V {})
+    chimney_pass(mut smoke)
+}
+
+priv fn coast_through_smoke(y: f32) -> Smoke {
+    let s = Smoke.new(flight.V {})
+    for t in 0..=218 {
+        let x = 0.39 + 3.4 * (t.to_f32() - 211.0) * FLUID_DT
+        advance_smoke(mut s, Jet { center: flight.v(x, y, 1.35), up: flight.Z, scale: 1.0 }, t.to_u32())
+    }
+    move s
+}
+
+priv fn displaced_dye(a: Smoke, b: Smoke) -> f32 {
+    let total: f32 = 0.0
+    let difference: f32 = 0.0
+    for i in 0..FLUID_CELLS {
+        total += a.field.cells[i].dye
+        difference += (a.field.cells[i].dye - b.field.cells[i].dye).abs()
+    }
+    assert total > 1.0
+    difference / total
+}
+
+test "a coasting airframe moves smoke with its rotors stopped" {
+    let far = coast_through_smoke(2.0)
+    let close = coast_through_smoke(0.0)
+    assert displaced_dye(far, close) > 0.0001
+    let idle = Jet { scale: 1.0 }
+    assert swept_passage(idle, Jet { center: flight.X, ..idle }).is_none()
+    assert swept_passage(idle, Jet { center: flight.X.scale(0.05), scale: 0.5 }).is_none()
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn smoke_crossing(mut s: Smoke, draw: u64) {
+    for step in 0..=1750 {
+        let time = step.to_f32() * 0.002
+        let jet = smoke_jet(flight.v((time - 2.85) * 2.4, 0.11, 1.57), 21800.0)
+        s.drive(jet, time)
+        if step % draw == 0 || step == 1750 {
+            s.draw(jet, (time - 0.002).max(0.0)) { _, _, _ => () }
+        }
+    }
+}
+
+test "delayed or skipped views preserve both the air and its suspended smoke" {
+    let frequent = Smoke.new(flight.V {})
+    let sparse = Smoke.new(flight.V {})
+    smoke_crossing(mut frequent, 8)
+    smoke_crossing(mut sparse, 39)
+    assert std.slice.any(frequent.field.cells) { a => a.dye > 0.12 }
+    assert frequent.bend != (TracerMap {})
+    assert std.slice.eq(frequent.field.cells, sparse.field.cells) && frequent.bend == sparse.bend
+}
+
+test "rewinding a plume restores the original density and transverse velocity" {
+    let s = Smoke.new(flight.V {})
+    let jet = Jet { wind: flight.Y }
+    for t in 0..=27 { advance_smoke(mut s, jet, t.to_u32()) }
+    let first = Vec.from_fn(FLUID_CELLS) { i => s.field.cells[i] }
+    let bend = s.bend
+    assert bend != (TracerMap {})
+    assert std.slice.any(first) { a => a.dye > 0.2 }
+    for t in 28..42 { advance_smoke(mut s, jet, t.to_u32()) }
+    advance_smoke(mut s, jet, 27)
+    assert std.slice.eq(first, s.field.cells) && s.bend == bend
+}
+
+priv fn smoke_centroid(offset: f32) -> f32 {
+    let s = Smoke.new(flight.V {})
+    let jet = smoke_jet(flight.v(0.35, offset, 1.64), 12000.0)
+    for t in 0..=240 {
+        advance_smoke(mut s, if t > 214 { jet } else { Jet {} }, t.to_u32())
+    }
+    let moment: f32 = 0.0
+    let mass: f32 = 0.0
+    s.draw(Jet {}, 4.0) { position, color, _ =>
+        if position[2] >= 0.75 && position[2] < 1.6 {
+            moment += position[1] * color[3]
+            mass += color[3]
+        }
+    }
+    assert mass > 0.0
+    moment / mass
+}
+
+test "opposite passes push a plume in opposite directions" {
+    let left = smoke_centroid(-0.23)
+    let right = smoke_centroid(0.23)
+    let control = smoke_centroid(2.0)
+    assert left > control + 0.025 && right < control - 0.025
+    assert (left + right - 2.0 * control).abs() < 0.01
+}
+
+test "rotors divert the smoke above the nearest Skäret cottage" {
+    provide { std.sys.Host } {
+        let scene = Place.Skaret.scene()?
+        let .Some(source) = scene.chimney() else { assert false; return }
+        let idle = Smoke.new(source)
+        let wake = Smoke.new(source)
+        let jet = Jet {
+            center: source.add(flight.v(0.44, 0.0, 1.62)), up: flight.Z, scale: 1.0, pressure: 0.91
+        }
+        for t in 0..280 {
+            emit_smoke(mut idle, Jet {}, t.to_u32())
+            emit_smoke(mut wake, if t > 215 { jet } else { Jet {} }, t.to_u32())
+        }
+        assert displaced_dye(idle, wake) > 0.08
+    }
+}

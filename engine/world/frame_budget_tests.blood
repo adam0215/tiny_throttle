@@ -1,0 +1,161 @@
+namespace world
+
+// The world package brings both kernels and controller reports together
+// without a window or graphics driver. Each preparation gets 500 µs at p95.
+priv const CPU_LIMIT_NS: u64 = 500000
+priv const INSTANCES: u64 = 10000
+
+priv fn frame_cost(label: str, run: () -> () fails E) needs { std.sys.Stdio } fails E {
+    for _ in 0..16 { run()? }
+    // Exercise every preparation repeatedly inside its own allocation budget.
+    for _ in 0..60 { run()? }
+    let times = [0u64; 101]
+    for i in 0..times.len() {
+        let start = std.perf.now_ns()
+        run()?
+        times[i] = std.perf.now_ns() - start
+    }
+    std.slice.sort_u64(mut times)
+    let p95 = times[95]
+    std.sys.Stdio.eprintln("$label · p95 $p95 ns · budget $CPU_LIMIT_NS ns")
+    assert p95 > 0 && p95 < CPU_LIMIT_NS
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn preparation(camera: frame.Bounds, objects: [frame.Instance], mut scratch: [u32],
+                    mut clock: flight.Clock, mut body: flight.Body, input: flight.Control,
+                    reports: std.sync.Mutex<workers.Reports>) fails { frame.CapacityExceeded } {
+    let report = reports.try_with() { mut state => state.poll() }
+    let .Some((sample, edges)) = report else { assert false; return }
+    let .Some(pad) = sample else { assert false; return }
+    assert edges == 0 && pad.axes == [-1.0, 1.0, -1.0 / 32768.0, 0.0]
+    for _ in 0..clock.advance(17000000u64.black_box()).count() { body.step(input) }
+    let _ = body.position.z.black_box()
+    let count = frame.visible(camera, objects, mut scratch)?
+    assert count.black_box() == 2200
+}
+
+@tag("cpu_budget")
+test "CPU preparation samples input, ticks the body and culls ten thousand instances" {
+    provide { std.sys.Host } {
+        let .Some(view) = frame.Bounds.new([-10.0; 3], [10.0; 3]) else { assert false; return }
+        let objects = Vec.with_capacity<frame.Instance>(INSTANCES)
+        for id in 0..INSTANCES {
+            let x = (id % 100).to_f32() - 50.0
+            let .Some(box) = frame.Bounds.new([x; 3], [x + 1.0; 3]) else { assert false; return }
+            objects.push(frame.Instance { id: id.to_u32(), bounds: box })
+        }
+        let scratch = Vec.filled<u32>(INSTANCES, 0)
+        // The worker has published a complete GIP packet before the frame.
+        // Sample through the same nonblocking mutex used by the window host.
+        let packet: [u8; 18] = [32, 0, 1, 14, 0, 0, 0, 0, 0, 0, 0, 128, 255, 127, 255, 255, 0, 0]
+        let .Some(pad) = workers.xbox(packet, 0) else { assert false; return }
+        let samples = workers.Reports.new()
+        samples.publish(pad)
+        let reports = std.sync.Mutex.new(samples)
+        defer { let _ = std.sync.Mutex.into_inner(move reports) }
+        let clock = flight.Clock.new()
+        let body = flight.Body {}
+        let .Some(input) = flight.Control.ideal(0.25, flight.v(60.0, 10.0, 0.0)) else { assert false; return }
+        frame_cost("10,000 instances") {
+            preparation(view, objects, mut scratch, mut clock, mut body, input, reports)?
+        }?
+        assert body.finite()
+        // The closed view intersects x = -11 through +10 in each row.
+        for i in 0..2200 { assert scratch[i].to_u64() == i / 22 * 100 + 39 + i % 22 }
+    }
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn catch_up_frame(initial: flight.Quad, tune: flight.Tune, input: flight.Input, course: flight.Course) {
+    let q = initial
+    q.body.position.x = q.body.position.x.black_box()
+    let peak = 0.0f32
+    for _ in 0..flight.MAX_STEPS {
+        q.step(input, tune, course)
+        peak = peak.max(q.impact)
+    }
+    assert q.ticks == initial.ticks + flight.MAX_STEPS
+    if course.canopies.is_empty() {
+        assert peak > 0.9 && !q.crashed
+    } else {
+        assert q.wind.velocity.x >= 0.0 && q.wind.velocity.x < 7.0
+        assert flight.lanes(q.motors.rotor_loss)[2] > 0.0
+    }
+    let _ = q.body.position.z.black_box()
+}
+
+@tag("cpu_budget")
+test "CPU preparation advances a full catch-up batch among 128 columns" {
+    provide { std.sys.Host } {
+        let boxes = Vec.from_fn(128) { i =>
+            let x = i.to_f32() * 2.0
+            flight.Obstacle { low: flight.v(x, -2.0, 0.0), high: flight.v(x + 1.0, 2.0, 40.0) }
+        }
+        let body = flight.Body { position: flight.v(-0.15, 0.0, 30.0), velocity: flight.v(1.0, 0.0, -35.0) }
+        let q = flight.Quad.from_body(.Freestyle, body)
+        let input = flight.Input { throttle: 0.4, axes: flight.v(0.2, 0.1, -0.08) }
+        let tune = q.drone.tune()
+        frame_cost("Quad, 128 columns") {
+            catch_up_frame(q, tune, input, flight.Course { boxes })
+        }
+    }
+}
+
+@tag("cpu_budget")
+test "CPU preparation samples gusts and rotor wakes through 4096 crowns" {
+    provide { std.sys.Host } {
+        let .Some(tree) = flight.Canopy.new(flight.V {}, flight.v(3.0, 4.0, 5.0), flight.Q {}, 0.18)
+            else { assert false; return }
+        let trees = Vec.from_fn(4096) { i =>
+            let x = (i / 64).to_f32() * 4.0 - 128.0
+            let y = (i % 64).to_f32() * 4.0 - 128.0
+            flight.Canopy { center: flight.v(x, y, 10.0), ..tree }
+        }
+        let body = flight.Body { position: flight.v(1.0, 0.0, 10.0), velocity: flight.X.scale(30.0) }
+        let q = flight.Quad.from_body(.Freestyle, body)
+        q.wind.set(flight.X.scale(8.0))
+        let input = flight.Input { throttle: 1.0, axes: flight.Y.scale(0.1) }
+        let tune = q.drone.tune()
+        frame_cost("Quad, 4,096 crowns") {
+            catch_up_frame(q, tune, input, flight.Course { canopies: trees })
+        }
+    }
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn compact_frame(f: frame.Frustum, parts: [frame.Part<[u32; 17]>], clusters: [frame.Cluster], mut scratch: [[u32; 17]])
+    fails { frame.CapacityExceeded } {
+    let counts = f.collect(parts, clusters, mut scratch, 2.0)?
+    for count in counts { assert count.black_box() == 2500 }
+}
+
+@tag("cpu_budget")
+test "CPU preparation compacts ten thousand 68-byte records into three LODs" {
+    provide { std.sys.Host } {
+        let camera = frame.Frustum.new([
+            [0.0, -1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0],
+            [0.0, 0.0, 0.0, 0.01], [1.0, 0.0, 0.0, 0.0],
+        ], [0.0; 3])
+        let parts = Vec.with_capacity<frame.Part<[u32; 17]>>(INSTANCES)
+        for i in 0..INSTANCES {
+            let x = (i % 4).to_f32() * 10.0 + 5.0
+            let .Some(bounds) = frame.Bounds.around([x, 0.0, 0.0], 0.5) else { assert false; return }
+            parts.push(frame.Part { bounds, detail_m: 10.0, limit_m: 30.0, payload: [i.to_u32(); 17] })
+        }
+        let clusters = Vec.from_fn(frame.cluster_count(INSTANCES)) { i =>
+            let first = frame.CLUSTER_WIDTH * i
+            frame.cluster(parts.view_of()[first..std.num.min(INSTANCES, first + frame.CLUSTER_WIDTH)])
+        }
+        let scratch = Vec.filled<[u32; 17]>(INSTANCES, [0; 17])
+        frame_cost("10,000 scenery instances, three LODs") {
+            compact_frame(camera, parts, clusters, mut scratch)?
+        }?
+        let seen = Vec.filled(INSTANCES, false)
+        for i in 0..7500 {
+            let id = scratch[i][0].to_u64()
+            assert id < INSTANCES && id % 4 == i / 2500 && !seen[id]
+            seen[id] = true
+        }
+    }
+}

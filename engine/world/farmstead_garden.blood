@@ -1,0 +1,144 @@
+namespace world
+
+priv const OCHRE: [f32; 4] = [0.83, 0.62, 0.305, 26.0]
+priv const GARDEN_LEAF: [f32; 4] = [0.29, 0.41, 0.14, 22.0]
+priv const PLINTH: [f32; 4] = [0.515, 0.49, 0.455, 21.0]
+priv const GARDEN_IRON: [f32; 4] = [0.21, 0.21, 0.19, 19.0]
+
+priv fn farm_garden(mut s: Scene) needs { std.sys.Fs } fails { workers.Invalid } {
+    farm_group(mut s, FARMHOUSE, garden_plot)?
+    farm_group(mut s, GARAGE, farm_garage)?
+    let (_, bounds) = model_preset(TRACTOR_ID.to_u64())
+    let size = flight.V.from_array(bounds)
+    let at = flight.v(7.0, -16.0, YARD).add(flight.Z.scale(size.z * 0.5))
+    s.place_model(TRACTOR_ID.to_u64(), at, size, turn_z(0.39))?
+}
+
+priv fn garden_plot(mut s: Scene) needs { std.sys.Fs } fails { workers.Invalid } {
+    yellow_house(mut s)?
+    let runs: [[f32; 4]; 7] = [
+        [-25.0, -37.0, -25.0, -19.0], [-25.0, -15.0, -25.0, -11.0],
+        [-25.0, -11.0, -11.0, -11.0], [-7.0, -11.0, 4.0, -11.0],
+        [4.0, -11.0, 4.0, -15.0], [4.0, -19.0, 4.0, -37.0], [4.0, -37.0, -25.0, -37.0],
+    ]
+    for wall in runs {
+        pickets(mut s, farm_earth(wall[0], wall[1]), farm_earth(wall[2], wall[3]))
+    }
+    flowerbeds(mut s)
+    farmhouse_props(mut s)?
+    woodpile(mut s, flight.v(-9.0, -30.4, YARD))
+}
+
+priv fn yellow_house(mut s: Scene) needs { std.sys.Fs } fails { workers.Invalid } {
+    let p = flight.v(-9.0, -24.0, YARD)
+    s.solid(p.add(flight.Z.scale(2.92)).array(), [13.548, 8.548, 5.84], OCHRE)
+    s.block(p.add(flight.Z.scale(0.23)), flight.v(14.24, 9.24, 0.46), PLINTH)
+    s.block(p.add(flight.Z.scale(3.21)), flight.v(14.13, 9.13, 0.19), LINSEED)
+    s.gable(p.add(flight.Z.scale(7.19)), flight.v(13.54, 9.0, 2.74), flight.Q {}, OCHRE)
+    let across = turn_y(std.f32.HALF_PI)
+    for side in FARM_SIDES {
+        let q = turn_x(-side * 0.547)
+        let roof = p.add(flight.v(0.0, side * 2.51, 7.10))
+        s.obb(roof, flight.v(15.15, 5.96, 0.20), q, TERRACOTTA)
+        s.block(p.add(flight.v(0.0, side * 4.89, 5.49)), flight.v(15.11, 0.13, 0.19), LINSEED)
+        s.cylinder(p.add(flight.v(0.0, side * 5.037, 5.47)), flight.v(0.13, 0.13, 15.15), across, FARM_TAR)
+        for end in FARM_SIDES {
+            let at = p.add(flight.v(end * 6.96, side * 4.45, 3.13))
+            s.block(at, flight.v(0.22, 0.22, 5.39), LINSEED)
+            let down = p.add(flight.v(end * 6.62, side * 4.59, 2.65))
+            s.cylinder(down, flight.v(0.093, 0.093, 5.24), flight.Q {}, FARM_TAR)
+            let top = down.add(flight.v(0.0, side * 0.45, 2.81))
+            farm_beam(mut s, down.add(flight.Z.scale(2.6)), top, 0.09, FARM_TAR)
+        }
+
+        let gable = flight.X.scale(side)
+        house_facade(mut s, p, gable, 4.27, [-2.38, 2.38])?
+        house_facade(mut s, p, flight.Y.scale(side), 7.0, [-5.16, -2.94, 0.0, 2.94, 5.16])?
+        s.verge(p.add(gable.scale(7.0)).add(flight.Z.scale(5.84)), gable)?
+    }
+
+    s.cylinder(p.add(flight.Z.scale(8.67)), flight.v(0.234, 0.234, 15.17), across, tint(TERRACOTTA, 0.9))
+    let chimney = p.add(flight.v(3.12, -0.6, 8.45))
+    s.solid(chimney.array(), [0.92, 0.83, 2.62], [0.47, 0.26, 0.17, 18.0])
+    s.block(p.add(flight.v(3.12, -0.6, 9.6)), flight.v(1.05, 0.96, 0.22), FARM_TAR)
+    for x in [2.93f32, 3.33] {
+        s.cylinder(p.add(flight.v(x, -0.6, 9.84)), flight.v(0.284, 0.284, 0.47), flight.Q {}, GARDEN_IRON)
+    }
+    house_roof(mut s, p)?
+    s.veranda(p.add(flight.v(0.0, 4.51, 0.0)), flight.Q {}, 1.0)?
+}
+
+/// End each run of furring strips at the window reveal.
+priv fn house_band(
+    mut s: Scene, face: flight.V, normal: flight.V, left: f32, edge: f32, low: f32, high: f32,
+) {
+    let right = normal.cross(flight.Z)
+    let height = flight.Z.scale((low + high) * 0.5)
+    let middle = face.add(right.scale((left + edge) * 0.5)).add(height)
+    let size = right.abs().scale(edge - left).add(normal.abs().scale(0.227)).add(flight.Z.scale(high - low))
+    s.solid(middle.sub(normal.scale(0.1135)).array(), size.array(), OCHRE)
+    let strip = right.abs().scale(0.033).add(normal.abs().scale(0.025)).add(flight.Z.scale(high - low))
+    let x = left + 0.107
+    while x < edge - 0.028 {
+        let p = face.add(right.scale(x)).add(normal.scale(0.009)).add(height)
+        s.block(p, strip, tint(OCHRE, 1.042))
+        x += 0.199
+    }
+}
+
+priv fn house_facade(mut s: Scene, center: flight.V, normal: flight.V, half: f32, windows: [f32])
+    needs { std.sys.Fs } fails { workers.Invalid } {
+    let front = normal.y > 0.0
+    let right = normal.cross(flight.Z)
+    let face = center.add(normal.scale(if normal.x == 0.0 { 4.5 } else { 7.0 }))
+    let bottom: f32 = 0.0
+    for z in [1.761f32, 4.421] {
+        let low = z - 0.785
+        let high = z + 0.785
+        house_band(mut s, face, normal, -half, half, bottom, low)
+        let previous = -half
+        for x in windows {
+            if front && x == 0.0 && z < 2.0 { continue }
+            house_band(mut s, face, normal, previous, x - 0.575, low, high)
+            previous = x + 0.575
+            let at = face.add(right.scale(x)).add(flight.Z.scale(z))
+            s.sash(at, normal, 1.15, 1.57)?
+            if front && z < 2.0 && x.abs() > 5.0 {
+                geraniums(mut s, at.add(flight.v(0.0, 0.221, -0.973)))
+            }
+        }
+        house_band(mut s, face, normal, previous, half, low, high)
+        bottom = high
+    }
+    house_band(mut s, face, normal, -half, half, bottom, 5.84)
+}
+
+priv fn farm_garage(mut s: Scene) needs { std.sys.Fs } fails { workers.Invalid } {
+    let p = flight.v(15.0, -25.0, YARD)
+    farm_workshop(mut s, p)
+    garage_roof(mut s, p)
+    for side in FARM_SIDES {
+        let normal = flight.X.scale(side)
+        boarded_wall(mut s, p.add(normal.scale(6.0)), normal, [7.72, 3.68], [-1.88, 1.88], 1.1, [[2.07, 0.9]])?
+        s.solid(p.add(flight.v(6.0 * side, 3.76, 1.84)).array(), [0.22, 0.22, 3.68], LINSEED)
+        let roof = p.add(flight.v(3.26 * side, 0.0, 4.68))
+        s.obb(roof, flight.v(6.92, 8.65, 0.172), turn_y(side * 0.33), tint(GARDEN_IRON, 1.5))
+        s.gable(p.add(flight.v(0.0, 3.75 * side, 4.7)), flight.v(0.21, 12.0, 2.1), turn_z(std.f32.HALF_PI), FALU)
+
+        // Step contacts back at each course so pilots can skim the roof.
+        for n in 0..14 {
+            let t = n.to_f32() / 14.0
+            let at = p.add(flight.v(0.0, 3.75 * side, 3.724 + t * 2.1))
+            s.collider(at, flight.v(12.0 * (1.0 - t) - 0.42, 0.21, 0.151))
+        }
+        s.block(p.add(flight.v(0.0, side * 3.74, 3.63)), flight.v(12.1, 0.31, 0.24), LINSEED)
+        s.block(p.add(flight.v(0.0, side * 3.78, 4.49)), flight.v(1.19, 0.35, 0.61), OXBLOOD)
+        if side < 0.0 {
+            for x in [-3.6f32, -1.6] {
+                s.block(p.add(flight.v(x, side * 3.64, 2.21)), flight.v(0.14, 0.19, 2.85), FARM_TIMBER)
+            }
+        }
+    }
+    s.solid(p.add(flight.v(0.0, 3.76, 1.84)).array(), [0.22, 0.22, 3.68], LINSEED)
+    s.solid(p.add(flight.Z.scale(0.02)).array(), [12.0, 7.6, 0.08], [0.455, 0.434, 0.387, 6.0])
+}

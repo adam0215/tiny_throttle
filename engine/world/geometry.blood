@@ -1,0 +1,38 @@
+namespace world
+
+pub const FOLIAGE: u32 = 32
+pub const SPRIGS: u32 = 33
+pub const GLASS: u32 = 34
+pub const CARDS: u32 = 35
+
+pub struct Plan {
+    pub reflected: Vec<ReflectedLimit> = []
+    pub panels: Vec<frame.Panel> = []
+    pub batches: Vec<frame.Batch> = []
+    pub parts: Vec<frame.Part<u32>> = []
+    pub clusters: Vec<frame.Cluster> = []
+}
+
+pub struct Geometry {
+    pub vertices: Vec<u8> = []
+    pub indices: Vec<u8> = []
+    pub transforms: Vec<u8> = []
+    pub plan: Plan = Plan {}
+}
+
+pub struct Scratch {
+    pub ids: Vec<u32>
+    pub commands: Vec<frame.Draw>
+}
+
+pub fn Plan.scratch(p: Plan) -> Scratch {
+    Scratch { ids: Vec.filled(p.parts.len(), 0), commands: Vec.filled(3 * p.batches.len(), frame.Draw {}) }
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+pub fn Plan.visible(p: Plan, view: frame.Frustum, occlusion: bool, mut out: Scratch)
+    -> frame.Visible fails { frame.CapacityExceeded } {
+    let f = view
+    if occlusion { f.cover(p.panels) }
+    f.draws(p.batches, p.parts, p.clusters, mut out.ids, mut out.commands)?
+}

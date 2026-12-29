@@ -1,0 +1,302 @@
+namespace art.recipe_coast
+
+// Cast cleat. The splayed legs leave a clear eye below the raised horns.
+priv fn knap(distant: bool) -> art.Form {
+    let m = art.Form { name: if distant { "knap_far" } else { "knap" } }
+    let shoe: [[f64; 2]; 8] = [
+        [-0.109, -0.024], [-0.093, -0.050], [0.093, -0.050], [0.109, -0.024],
+        [0.109, 0.024], [0.093, 0.050], [-0.093, 0.050], [-0.109, 0.024],
+    ]
+    m.plate(shoe, 0.0, 0.009, 1)
+    m.plate(shoe, 0.008, 0.025, 0, if distant { 0.0 } else { 0.004 })
+    let legs: [(f64, f64, f64, f64); 4] = [
+        (0.023, 0.051, 0.021, 0.031), (0.030, 0.049, 0.016, 0.026),
+        (0.074, 0.040, 0.014, 0.020), (0.094, 0.045, 0.027, 0.024),
+    ]
+    for side in art.SIDES {
+        for y in [-0.025f64, 0.025] {
+            if distant {
+                m.turn([side*0.079, y, 0.027], art.Z, [[0.0, 0.009], [0.006, 0.008]], 4, 2)
+            } else {
+                let p = [side*0.079, y, 0.025]
+                m.turn(p, art.Z, [[0.0, 0.012], [0.003, 0.012]], 8, 1)
+                m.turn(p, art.Z, [[0.003, 0.009], [0.009, 0.009], [0.011, 0.007]], 6, 2)
+            }
+        }
+        let span: u64 = if distant { 4 } else { 8 }
+        let sections: Vec<Vec<[f64; 3]>> = []
+        for j in 0..legs.len() {
+            if distant && j != 0 && j != legs.len() - 1 { continue }
+            let (z, x, r, w) = legs[j]
+            sections.push(Vec.from_fn(span) { i =>
+                let t = art.TAU * i.to_f64() / span.to_f64()
+                [x*side + r*t.cos(), w*t.sin(), z]
+            })
+        }
+        m.loft(sections, 0, false)
+    }
+
+    let half: Vec<(f64, f64, f64, f64)> = if distant {
+        [(0.055, 0.095, 0.026, 0.022), (0.153, 0.109, 0.021, 0.012), (0.176, 0.113, 0.016, 0.011)]
+    } else {
+        [
+            (0.055, 0.095, 0.027, 0.024), (0.082, 0.096, 0.022, 0.017),
+            (0.153, 0.109, 0.021, 0.016), (0.170, 0.113, 0.018, 0.015), (0.177, 0.113, 0.010, 0.009),
+        ]
+    }
+    let span: u64 = if distant { 4 } else { 10 }
+    let horns: Vec<Vec<[f64; 3]>> = []
+    for side in art.SIDES {
+        for j in 0..half.len() {
+            let at = if side < 0.0 { half.len() - 1 - j } else { j }
+            let (x, z, w, h) = half[at]
+            horns.push(Vec.from_fn(span) { i =>
+                let t = art.TAU * i.to_f64() / span.to_f64()
+                [side*x, w*t.cos(), z + h*t.sin()]
+            })
+        }
+    }
+    m.loft(horns)
+    move m
+}
+
+@derive(Copy)
+priv struct Hoop { y: f64, z: f64, angle: f64 }
+
+priv fn Hoop.point(h: Hoop, x: f64, r: f64) -> [f64; 3] {
+    [x, h.y + r*h.angle.cos(), h.z + r*h.angle.sin()]
+}
+
+priv fn arch() -> Vec<Hoop> {
+    let path = Vec.with_capacity<Hoop>(21)
+    for z in [0.046f64, 0.153] { path.push(Hoop { y: 0.271, z, angle: 0.0 }) }
+    for i in 0..17 {
+        let angle = i.to_f64() * art.PI / 16.0
+        path.push(Hoop { y: 0.271*angle.cos(), z: 0.228 + 0.208*angle.sin(), angle })
+    }
+    for z in [0.153f64, 0.046] { path.push(Hoop { y: -0.271, z, angle: art.PI }) }
+    move path
+}
+
+priv fn ribs(mut m: art.Form, path: [Hoop]) {
+    let shape: [(f64, f64); 4] = [(-0.019, -0.009), (0.019, -0.009), (0.019, 0.009), (-0.019, 0.009)]
+    for x in [-0.448f64, -0.16, 0.16, 0.448] {
+        let frame: Vec<Vec<[f64; 3]>> = []
+        for hoop in path {
+            let station: Vec<[f64; 3]> = []
+            for (dx, r) in shape { station.push(hoop.point(x + dx, r)) }
+            frame.push(move station)
+        }
+        m.loft(frame)
+        for side in art.SIDES {
+            m.turn([x, side*0.279, 0.064], [0.0, side, 0.0], [[0.0, 0.012], [0.006, 0.009]], 7, 2)
+        }
+    }
+    for i in [1u64, 4, 8, 12, 16, 19] {
+        m.pipe([path[i].point(-0.468, 0.011), path[i].point(0.468, 0.011)], 0.011, 6, 1)
+    }
+}
+
+// Two layers of tarred twine follow the same hoop stations as the ash
+// frame. Each strip has a face visible through the opposite side.
+priv fn net(mut m: art.Form, path: [Hoop]) {
+    for direction in art.SIDES {
+        let r = 0.009 + 0.002*direction
+        for i in 0..(path.len() - 1) {
+            for j in 0..12 {
+                let x = -0.448 + j.to_f64()*0.896/12.0
+                let next = x + 0.896/12.0
+                let (a, b) = if direction > 0.0 { (x, next) } else { (next, x) }
+                let strip = [
+                    path[i].point(a - 0.0045, r), path[i].point(a + 0.0045, r),
+                    path[i + 1].point(b + 0.0045, r), path[i + 1].point(b - 0.0045, r),
+                ]
+                m.face([strip[3], strip[2], strip[1], strip[0]], 2)
+                m.face(strip, 2)
+            }
+        }
+    }
+}
+
+// A radial thread meets the elliptical crown above the entrance and
+// either the runner or the straight side below it.
+priv fn reach(y: f64, z: f64) -> f64 {
+    if z <= 0.0 {
+        return (0.271/(y.abs() + 0.00001)).min(0.169/(z.abs() + 0.00001))
+    }
+    let u = y/0.271
+    let v = z/0.208
+    let offset = 0.014f64/0.208
+    let outer = u*u + v*v
+    let rise = 0.014*z/(0.208*0.208)
+    ((rise*rise + outer*(1.0 - offset*offset)).sqrt() - rise)/outer
+}
+
+priv fn entrance(mut m: art.Form, x: f64) {
+    m.turn([x, 0.0, 0.242], art.X, [
+        [-0.014, 0.142], [-0.010, 0.146], [0.010, 0.146], [0.014, 0.142],
+        [0.014, 0.120], [-0.014, 0.120], [-0.014, 0.142],
+    ], 24, 0, false)
+    for i in 0..18 {
+        let a = art.TAU*i.to_f64()/18.0
+        let y = a.cos()
+        let z = a.sin()
+        let r = reach(y, z)
+        m.pipe([[x, y*0.14, 0.242 + z*0.14], [x, y*r, 0.242 + z*r]], 0.0045, 4, 2, false)
+        m.pipe([
+            [x, 0.131*y, 0.242 + 0.131*z], [x*0.45, 0.063*y, 0.226 + 0.063*z],
+        ], 0.004, 4, 2, false)
+    }
+    m.turn([x*0.45, 0.0, 0.226], art.X, [[-0.012, 0.064], [0.012, 0.064]], 12, 2, false)
+}
+
+priv fn marker(mut m: art.Form, distant: bool) {
+    let at = [0.176f64, 0.016, 0.544]
+    let axis = [1.0f64, 0.277, 0.0]
+    if distant {
+        m.turn(at, axis, [
+            [-0.134, 0.015], [-0.046, 0.099], [0.016, 0.098], [0.130, 0.020],
+        ], 7, 3, true, [3, 3, 4, 3, 3])
+        m.pipe([
+            [0.031, -0.026, 0.532], [-0.074, -0.09, 0.436],
+            [-0.154, -0.108, 0.44], [-0.176, -0.214, 0.377],
+        ], 0.009, 4, 5, false)
+        return
+    }
+    m.turn(at, axis, [
+        [-0.146, 0.018], [-0.120, 0.031], [-0.098, 0.067], [-0.072, 0.094], [-0.048, 0.107],
+        [0.018, 0.107], [0.051, 0.104], [0.086, 0.089], [0.113, 0.057], [0.138, 0.018],
+    ], 16, 3, true, [3, 3, 3, 3, 3, 4, 3, 3, 3, 3, 3])
+
+    // The slack rests on the ribbing below the neck of the float.
+    m.pipe([
+        [0.038, -0.021, 0.544], [0.018, -0.027, 0.543], [-0.011, -0.035, 0.527],
+        [-0.033, -0.046, 0.488], [-0.049, -0.070, 0.454], [-0.066, -0.087, 0.440],
+        [-0.091, -0.097, 0.438], [-0.120, -0.103, 0.445], [-0.149, -0.110, 0.451],
+    ], 0.007, 6, 5)
+    let snub = Vec.from_fn(23) { i =>
+        let t = i.to_f64()
+        let a = art.TAU*t/10.0
+        [-0.158 + 0.026*a.cos(), -0.108 - 0.00072*t, 0.430 + 0.021*a.sin()]
+    }
+    snub.push([-0.148, -0.147, 0.429])
+    snub.push([-0.156, -0.190, 0.397])
+    snub.push([-0.181, -0.222, 0.371])
+    m.pipe(snub, 0.007, 5, 5)
+    m.turn([0.028, -0.023, 0.544], axis, [[-0.013, 0.008], [-0.009, 0.013], [0.011, 0.013]], 8, 5)
+}
+
+priv fn tina() -> art.Form {
+    let m = art.Form { name: "tina" }
+    for y in [-0.246f64, 0.0, 0.246] {
+        m.plate([
+            [-0.475, y - 0.032], [0.475, y - 0.032], [0.475, y + 0.032], [-0.475, y + 0.032],
+        ], 0.0, 0.069, 1, 0.005)
+    }
+    for i in 0..9 {
+        let x = (i.to_f64() - 4.0)*0.103
+        m.plate([
+            [x - 0.044, -0.267], [x + 0.044, -0.267], [x + 0.044, 0.267], [x - 0.044, 0.267],
+        ], 0.065, 0.081)
+    }
+    let path = arch()
+    ribs(mut m, path)
+    net(mut m, path)
+    for x in [-0.453f64, 0.453] { entrance(mut m, x) }
+    marker(mut m, false)
+    move m
+}
+
+// Keep the open ends and the stripe when the net shrinks below a pixel.
+priv fn tina_far() -> art.Form {
+    let m = art.Form { name: "tina_far" }
+    m.plate([[-0.47, -0.268], [0.47, -0.268], [0.47, 0.268], [-0.47, 0.268]], 0.0, 0.063, 1)
+    let path: [[f64; 2]; 7] = [
+        [0.265, 0.062], [0.265, 0.244], [0.177, 0.388], [0.0, 0.426],
+        [-0.177, 0.388], [-0.265, 0.244], [-0.265, 0.062],
+    ]
+    for x in [-0.444f64, 0.0, 0.444] {
+        m.pipe([[x, p[0], p[1]] for p in path], 0.016, 4, 0, false)
+    }
+    for p in path {
+        m.pipe([[-0.455, p[0], p[1]], [0.455, p[0], p[1]]], 0.012, 4, 2, false)
+    }
+    for (y, z) in [(0.214f64, 0.327f64), (0.0, 0.426), (-0.214, 0.327)] {
+        m.pipe([[-0.455, y, z], [0.455, y, z]], 0.013, 4, 1, false)
+    }
+    for x in [-0.45f64, 0.45] {
+        m.turn([x, 0.0, 0.242], art.X,
+            [[-0.012, 0.143], [0.012, 0.143], [0.012, 0.108], [-0.012, 0.108]], 8, 0, false)
+        m.turn([x, 0.0, 0.242], art.X, [[0.0, 0.105], [0.0, 0.057]], 8, 2, false)
+    }
+    marker(mut m, true)
+    move m
+}
+
+// Reflective bands stand proud of the moulded ring. The hanging line
+// sags between the sockets on the underside of each band.
+priv fn krans(distant: bool) -> art.Form {
+    let m = art.Form { name: if distant { "krans_far" } else { "krans" } }
+    let span: u64 = if distant { 6 } else { 10 }
+    let radius: f64 = if distant { 0.337 } else { 0.344 }
+    let previous: Vec<[f64; 3]> = []
+    for i in 0..49 {
+        let section = i % 12
+        let raised = section == 0 || section == 1 || section == 11
+        if distant && !raised && section % 3 != 0 { continue }
+        let a = i.to_f64()*art.TAU/48.0
+        let width: f64 = if raised { 0.063 } else { 0.059 }
+        let band = Vec.from_fn(span) { j =>
+            let t = j.to_f64()*art.TAU/span.to_f64()
+            let r = radius + width*t.cos()
+            [a.cos()*r, width*t.sin(), a.sin()*r]
+        }
+        if i > 0 { m.bridge(previous, band, if section < 2 { 1 } else { 0 }) }
+        previous = move band
+    }
+    let steps: u64 = if distant { 4 } else { 9 }
+    let rope: f64 = if distant { 0.388 } else { 0.393 }
+    for k in 0..4 {
+        let curve = Vec.from_fn(steps + 1) { j =>
+            let a = art.TAU * (k.to_f64() + j.to_f64()/steps.to_f64()) / 4.0
+            let sag = (art.PI*j.to_f64()/steps.to_f64()).sin()
+            let r = rope + 0.058*sag
+            [r*a.cos(), -0.024*sag, r*a.sin() - 0.025*sag]
+        }
+        m.pipe(curve, 0.011, if distant { 4 } else { 6 }, 2, false)
+        if distant { continue }
+        let angle = art.TAU*k.to_f64()/4.0
+        let radial = [angle.cos(), 0.0, angle.sin()]
+        let tangent = [-radial[2], 0.0, radial[0]]
+        m.turn(art.mul(radial, 0.398), tangent,
+            [[-0.027, 0.018], [-0.021, 0.022], [0.021, 0.022], [0.027, 0.018]], 7, 1)
+    }
+    move m
+}
+
+pub fn build() -> Vec<art.Form> {
+    [knap(false), tina(), krans(false), knap(true), tina_far(), krans(true)]
+}
+
+test "coastal recipe keeps both faces of the interlaced net and the same finish slots at distance" {
+    let twine = art.Form { name: "twine" }
+    net(mut twine, arch())
+    assert !twine.faces.is_empty() && twine.faces.len() % 2 == 0
+    for i in 0..(twine.faces.len() / 2) {
+        let a = twine.faces[2*i].points.view_of()
+        let b = twine.faces[2*i + 1].points.view_of()
+        assert a.len() == 4 && b.len() == 4
+        for j in 0..4 { assert a[j] == b[3 - j] }
+    }
+
+    let forms = build()
+    for i in 0..3 {
+        assert forms[i + 3].name == "${forms[i].name}_far"
+        assert forms[i].faces.len() > forms[i + 3].faces.len()
+        let near = [false; 6]
+        let far = [false; 6]
+        for face in forms[i].faces { near[face.slot] = true }
+        for face in forms[i + 3].faces { far[face.slot] = true }
+        assert near == far
+    }
+}

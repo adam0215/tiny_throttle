@@ -1,0 +1,328 @@
+namespace render
+
+@derive(Copy)
+pub struct Stats {
+    pub draws: u64 = 0, pub instances: u64 = 0, pub triangles: u64 = 0
+}
+
+priv fn draw(enc: metal.Id, indices: metal.Id, mesh: frame.Mesh, first: u64, count: u64) needs { metal.Metal } {
+    if mesh.count > 0 && count > 0 {
+        metal.Metal.indexed(enc, 3, mesh.count, 0, indices, mesh.first * 2, count, mesh.base.to_i64(), first)
+    }
+}
+
+priv fn draw_craft(enc: metal.Id, pipeline: metal.Id, model: Craft, span: workers.Span, fpv: bool) needs { metal.Metal } {
+    let first = if fpv { span.front } else { span.start }
+    if first >= span.end { return }
+    metal.Metal.set_pipeline(enc, pipeline)
+    metal.Metal.vertex_buffer(enc, model.vertices, 0, 1)
+    metal.Metal.indexed(enc, 3, span.end - first, 1, model.indices, first * 4, 1, 0, 0)
+}
+
+priv fn bind(enc: metal.Id, buffers: SurfaceBuffers) needs { metal.Metal } {
+    metal.Metal.vertex_buffer(enc, buffers.vertices, 0, 1)
+    metal.Metal.vertex_buffer(enc, buffers.transforms, 0, 2)
+}
+
+priv fn composite(cmd: metal.Id, p: Pipelines, canvas: Canvas, target: metal.Id, params: [f32],
+                  lut: metal.Id, bloom: bool) needs { metal.Metal } {
+    if bloom {
+        let stages = [p.extract, p.spread, p.gather]
+        let image = canvas.hdr
+        for i in 0..3 {
+            let pass = metal.Pass { color: .Some(canvas.bloom[i]) }
+            let enc = pass.begin(cmd)
+            metal.Metal.set_pipeline(enc.id, stages[i])
+            metal.Metal.fragment_texture(enc.id, image, 0)
+            metal.Metal.draw(enc.id, 3, 0, 3)
+            enc.end()
+            image = canvas.bloom[i]
+        }
+    }
+    let pass = metal.Pass { color: .Some(target) }
+    let e = pass.begin_sampled(cmd, canvas.samples, .Composite)
+    metal.Metal.set_pipeline(e.id, p.post)
+    metal.Metal.fragment_texture(e.id, canvas.hdr, 0)
+    metal.Metal.fragment_texture(e.id, canvas.bloom[2], 1)
+    metal.Metal.fragment_texture(e.id, lut, 2)
+    metal.Metal.fragment_uniform(e.id, params, 4 * params.len(), 0)
+    metal.Metal.draw(e.id, 3, 0, 3)
+    if canvas.sprites is .Some(batch) { batch.draw(e.id) }
+    e.end()
+}
+
+
+priv fn flight_maps(enc: metal.Id, map: Map, fleet: Fleet, slot: u64, lists: Lists, preview: bool) needs { metal.Metal } {
+    let light = map.lights
+    let maps = light_maps(map, preview)
+    let floor = light.floor ?? map.sun.runway
+    let plane = map.sun.runway
+    if map.water is .Some(basin) { floor = basin.bed; plane = basin.surface }
+    let regions = map.probes.regions.words(slot, lists.regions)
+    metal.Metal.vertex_buffer(enc, light.addresses, 0, 4)
+    metal.Metal.fragment_buffer(enc, light.addresses, 0, 4)
+    metal.Metal.fragment_buffer(enc, regions, 0, 5)
+    metal.Metal.fragment_words(enc, lists.cells, 1024, 6)
+
+    metal.Metal.vertex_texture(enc, maps.sun.atlas, 1)
+    metal.Metal.vertex_texture(enc, light.indirect, 5)
+    metal.Metal.vertex_texture(enc, light.normals, 6)
+    metal.Metal.vertex_texture(enc, floor, 7)
+    metal.Metal.vertex_texture(enc, maps.dome, 11)
+    metal.Metal.vertex_texture(enc, map.sun.volume, 15)
+    metal.Metal.vertex_texture(enc, light.bricks, 16)
+    metal.Metal.vertex_texture(enc, light.charts, 17)
+    metal.Metal.vertex_texture(enc, light.decals, 20)
+
+    metal.Metal.fragment_texture(enc, maps.sun.atlas, 1)
+    metal.Metal.fragment_texture(enc, fleet.volumes, 3)
+    metal.Metal.fragment_texture(enc, light.indirect, 5)
+    metal.Metal.fragment_texture(enc, light.normals, 6)
+    metal.Metal.fragment_texture(enc, floor, 7)
+    metal.Metal.fragment_texture(enc, light.grain, 8)
+    metal.Metal.fragment_texture(enc, maps.local, 10)
+    metal.Metal.fragment_texture(enc, maps.dome, 11)
+    metal.Metal.fragment_texture(enc, plane, 12)
+    metal.Metal.fragment_texture(enc, map.sun.silhouette, 13)
+    metal.Metal.fragment_texture(enc, maps.sun.floor, 14)
+    metal.Metal.fragment_texture(enc, map.sun.volume, 15)
+    metal.Metal.fragment_texture(enc, light.bricks, 16)
+    metal.Metal.fragment_texture(enc, light.charts, 17)
+    metal.Metal.fragment_texture(enc, map.sun.tiles, 19)
+    metal.Metal.fragment_texture(enc, light.decals, 20)
+    metal.Metal.fragment_texture(enc, map.sky, 25)
+    metal.Metal.fragment_texture(enc, map.sun.key, 27)
+}
+
+priv fn cast(cmd: metal.Id, p: Pipelines, sun: Sun, model: Craft, showcase: bool, u: Uniforms,
+             samples: Option<metal.CounterRow>) needs { metal.Metal } {
+    let target = if showcase { sun.key } else { sun.silhouette }
+    let pass = metal.Pass { depth: .Some(target), far: 1.0, save_depth: true }
+    let e = pass.begin_sampled(cmd, samples, .Shadow)
+    shadow_setup(e.id, p.sun)
+    metal.Metal.vertex_uniform(e.id, u.values, 4064, 0)
+    if showcase {
+        draw_craft(e.id, p.flight.cast_key, model, model.opaque, false)
+        draw_craft(e.id, p.flight.cast_key, model, model.clear, false)
+    } else {
+        draw_craft(e.id, p.flight.cast_sun, model, model.silhouette, false)
+    }
+    e.end()
+}
+
+priv fn haze(cmd: metal.Id, pipeline: metal.Id, sun: Sun, u: Uniforms) needs { metal.Metal } {
+    let e = metal.Encoder.compute(cmd, pipeline)
+    metal.Metal.compute_uniform(e.id, u.values, 4064, 0)
+    metal.Metal.compute_texture(e.id, sun.atlas, 1)
+    metal.Metal.compute_texture(e.id, sun.volume, 28)
+    metal.Metal.dispatch(e.id, metal.Extent { width: 30, height: 17 }, metal.Extent { width: 8, height: 8 })
+    e.end()
+}
+
+priv fn solids(enc: metal.Id, stages: Stages, buffers: SurfaceBuffers, ids: metal.Id, commands: [frame.Draw],
+               specialized: bool) -> u64 needs { metal.Metal } {
+    bind(enc, buffers)
+    metal.Metal.vertex_buffer(enc, ids, 0, 3)
+    let active: u64 = 32
+    let k: u64 = 0
+    while k < commands.len() && commands[k].layer < world.FOLIAGE {
+        let d = commands[k]
+        let layer = if specialized { d.layer.to_u64() } else { 0 }
+        if layer != active {
+            metal.Metal.set_pipeline(enc, stages.finishes[layer])
+            active = layer
+        }
+        draw(enc, buffers.indices, d.mesh, d.start, d.count)
+        k += 1
+    }
+    k
+}
+
+priv fn leaves(enc: metal.Id, stages: Stages, buffers: SurfaceBuffers, ids: metal.Id, commands: [frame.Draw])
+    -> u64 needs { metal.Metal } {
+    if commands.is_empty() { return 0 }
+    bind(enc, buffers)
+    metal.Metal.vertex_buffer(enc, ids, 0, 3)
+    let active: u32 = 0
+    for i in 0..commands.len() {
+        let d = commands[i]
+        if d.layer == world.GLASS { return i }
+        if d.layer != active {
+            let twigs = d.layer == world.SPRIGS
+            metal.Metal.culling(enc, if twigs { 0 } else { 2 })
+            metal.Metal.set_pipeline(enc, if twigs { stages.sprigs } else { stages.leaves })
+            active = d.layer
+        }
+        draw(enc, buffers.indices, d.mesh, d.start, d.count)
+    }
+    commands.len()
+}
+
+priv fn plants(enc: metal.Id, pipeline: metal.Id, beds: GroundBuffers, commands: [frame.Draw]) needs { metal.Metal } {
+    if commands.is_empty() { return }
+    metal.Metal.culling(enc, 0)
+    metal.Metal.set_pipeline(enc, pipeline)
+    metal.Metal.vertex_buffer(enc, beds.vertices, 0, 1)
+    for d in commands { draw(enc, beds.indices, d.mesh, d.start, d.count) }
+}
+
+priv fn crests(enc: metal.Id, p: Pipelines, surf: GroundBuffers, coast: world.Coast,
+               eye: flight.V, f: frame.Frustum) needs { metal.Metal } {
+    metal.Metal.set_depth(enc, p.solid)
+    metal.Metal.culling(enc, 0)
+    metal.Metal.set_pipeline(enc, p.flight.runup)
+    metal.Metal.vertex_buffer(enc, surf.vertices, 0, 1)
+    coast.visible_in(eye, f) { first, count =>
+        draw(enc, surf.indices, frame.Mesh { count: world.RUNUP_INDICES }, first, count)
+    }
+}
+
+priv fn panes(enc: metal.Id, stages: Stages, buffers: SurfaceBuffers, ids: metal.Id, commands: [frame.Draw])
+    needs { metal.Metal } {
+    if commands.is_empty() { return }
+    bind(enc, buffers)
+    metal.Metal.vertex_buffer(enc, ids, 0, 3)
+    for side in 1..=2 {
+        metal.Metal.culling(enc, side)
+        metal.Metal.set_pipeline(enc, if side == 1 { stages.inside } else { stages.pane })
+        for d in commands { draw(enc, buffers.indices, d.mesh, d.start, d.count) }
+    }
+}
+
+priv fn prepare_frame(cmd: metal.Id, p: Pipelines, canvas: Canvas, m: Map, mut lists: Lists, v: View, s: Options)
+    -> Uniforms needs { metal.Metal } fails { metal.Error } {
+    relight(cmd, p, m, mut lists, s)?
+    let u = Uniforms {}
+    m.site.with_course() { course =>
+        let cover = lists.eye.adapt(v, m.place, course)
+        u = Uniforms.view(m.place, v, s, course, lists.field, cover, canvas.width, canvas.height)
+        if drifting(m, s, v) {
+            advance(mut lists.drift, v.seconds, v.jet(), m.place, m.sources.trees, course)
+            let traces = lists.drift.frames[latest(lists.drift)].traces
+            for i in 0..3 { row(mut u.values, 251 + i, traces[i]) }
+        }
+    }
+    u
+}
+
+/// One caller-owned slot covers the moving frame. The host can submit it
+/// without a wait, and an offscreen rehearsal can use the same commands.
+pub fn draw_frame(cmd: metal.Id, p: Pipelines, canvas: Canvas, target: metal.Id,
+                  m: Map, mut lists: Lists, v: View, s: Options, fleet: Fleet)
+    -> Stats needs { metal.Metal } fails { metal.Error } {
+    let frame = prepare_maps(cmd, p, canvas, m, mut lists, v, s, fleet)?
+    draw_scene(cmd, p, canvas, target, m, mut lists, v, s, fleet, frame)?
+}
+
+pub struct Frame {
+    priv u: Uniforms
+    priv grid: world.Lattice
+    priv integrated: Option<Rays>
+    pub early: bool
+}
+
+/// Publish a cached volume only after the host has committed its command
+/// buffer. Studio and single-buffer inspectors can discard a prepared frame.
+pub fn Frame.submitted(f: Frame, mut lists: Lists) {
+    if f.integrated is .Some(rays) { lists.rays = .Some(rays) }
+}
+
+pub fn prepare_maps(cmd: metal.Id, p: Pipelines, canvas: Canvas, m: Map, mut lists: Lists, v: View, s: Options, fleet: Fleet)
+    -> Frame needs { metal.Metal } fails { metal.Error } {
+    let airframe = v.aircraft && s.mode == 0 && s.includes(AIRCRAFT)
+    let craft = fleet.select(v.drone)
+    let u = prepare_frame(cmd, p, canvas, m, mut lists, v, s)?
+    let grid = world.Lattice {}
+    if s.scenery(v) && s.includes(WATER) && m.water is .Some(basin) {
+        grid = disturb(cmd, m, basin, mut lists.waves[0], canvas.slot, v, s, mut u)
+    }
+    if airframe && (!v.showcase || lists.showcase != .Some(v.drone)) {
+        cast(cmd, p, m.sun, craft, v.showcase, u, canvas.samples)
+        if v.showcase { lists.showcase = .Some(v.drone) }
+    }
+    let integrated: Option<Rays> = .None
+    if !v.showcase && s.mode != 1 && s.includes(SCENERY) && m.place != .Blueprint {
+        let rays = air_rays(u)
+        if lists.rays != .Some(rays) {
+            lists.rays = .None
+            haze(cmd, p.flight.haze, light_maps(m, s.preview_clock).sun, u)
+            integrated = .Some(rays)
+        }
+    }
+
+    if s.scenery(v) && s.includes(WATER) && m.water is .Some(basin) {
+        reflect(cmd, p, m, basin, u, v, s, craft)
+    }
+    let early = s.passes == FULL && s.scenery(v) && m.place != .Blueprint &&
+                (integrated.is_some() || u.values[287] > 0.0)
+    Frame { u, grid, integrated, early }
+}
+
+priv fn main_pass(cmd: metal.Id, p: Pipelines, canvas: Canvas, target: metal.Id, m: Map, lists: Lists,
+                  v: View, s: Options, fleet: Fleet, prepared: Frame, active: Selection) -> Stats needs { metal.Metal } {
+    let water = s.includes(WATER)
+    let scenery = s.scenery(v)
+    let airframe = v.aircraft && s.mode == 0 && s.includes(AIRCRAFT)
+    let craft = fleet.select(v.drone)
+    let u = prepared.u
+    let buildings = active.buildings
+    let buffers = active.buffers
+    let f = active.camera
+    let count = active.shoots
+    let ids = m.ids.words(canvas.slot, lists.objects.ids.view_of()[0..buildings.instances])
+    let commands = lists.objects.commands.view_of()[0..buildings.draws]
+    let pass = metal.Pass { color: .Some(canvas.msaa), depth: .Some(canvas.depth), resolve: .Some(canvas.hdr) }
+    let e = pass.begin_sampled(cmd, canvas.samples, .Scene)
+    let enc = e.id
+    metal.uniforms(enc, u.values)
+    flight_maps(enc, m, fleet, canvas.slot, lists, s.preview_clock)
+    metal.Metal.set_depth(enc, p.solid)
+    metal.Metal.winding(enc, 1)
+    metal.Metal.culling(enc, 2)
+    // Draw the opaque aircraft with the other solid surfaces. Foliage
+    // uses alpha-to-coverage and the clear parts blend with the scenery.
+    if airframe && !v.showcase {
+        draw_craft(enc, p.flight.craft, craft, craft.opaque, v.fpv)
+    }
+    let end = solids(enc, p.flight, buffers, ids, commands, m.place != .Blueprint && s.mode != 1 && s.debug != 7)
+    if scenery && s.includes(TERRAIN) { let _ = terrain_pass(enc, m, p.flight.terrain, f, false) }
+    if scenery && water && u.values[287] >= 0.0 && m.water is .Some(basin) {
+        ocean(enc, p.flight.ocean, basin, m.place, v.lens.eye, f, prepared.grid)
+    }
+    let glass = end + leaves(enc, p.flight, buffers, ids, commands[end..])
+    if count > 0 && m.beds is .Some(beds) {
+        plants(enc, p.flight.grass, beds, lists.plants.commands.view_of()[0..count])
+    }
+    if s.includes(SKY) {
+        if scenery { horizon(enc, m, p.flight.hills, false) }
+        metal.Metal.set_depth(enc, p.transparent)
+        metal.Metal.culling(enc, 2)
+        metal.Metal.set_pipeline(enc, p.flight.sky)
+        metal.Metal.draw(enc, 3, 0, 3)
+    }
+    if airframe {
+        metal.Metal.set_depth(enc, p.solid)
+        metal.Metal.culling(enc, 2)
+        let clear = if v.showcase { p.flight.showcase } else { p.flight.canopy }
+        if v.showcase { draw_craft(enc, p.flight.showcase, craft, craft.opaque, v.fpv) }
+        draw_craft(enc, clear, craft, craft.clear, v.fpv)
+    }
+    if scenery && water && s.water > 0 && u.values[287] >= 0.0 && u.values[340] == 0.0 && m.surf is .Some(surf) {
+        crests(enc, p, surf, m.coast, v.lens.eye, f)
+    }
+    metal.Metal.set_depth(enc, p.transparent)
+    if scenery && water && u.values[340] == 0.0 && u.values[79] > 0.0 && u.values[75] < 0.93 {
+        metal.Metal.culling(enc, 0)
+        metal.Metal.set_pipeline(enc, p.flight.spray)
+        metal.Metal.instanced(enc, 3, 0, 6, world.SPLASH_INSTANCES + if u.values[95] > 0.0 { world.SPLASH_COLUMN } else { 0 })
+    }
+    if drifting(m, s, v) && m.air is .Some(stream) {
+        draw_cards(enc, p.flight.drift, stream, canvas.slot, lists.cards)
+    }
+    panes(enc, p.flight, buffers, ids, commands[glass..])
+    e.end()
+    if !s.includes(OMIT_POST) {
+        composite(cmd, p, canvas, target, u.values, m.tony, s.bloom > 0.0 && !v.showcase && s.debug == 0)
+    }
+    scenery_stats(buildings, commands[glass..])
+}

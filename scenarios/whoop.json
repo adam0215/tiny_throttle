@@ -1,0 +1,10 @@
+{
+  "name": "whoop-one-cell-spool-and-trim",
+  "quad": {"drone": "whoop"},
+  "position_m": [0, 0, 2],
+  "segments": [
+    {"ticks": 1, "throttle": 0, "expect": {"current_a": 0, "voltage_v": 4.35, "tolerance": 0.00001}},
+    {"ticks": 1, "throttle": 0.44, "expect": {"rpm": [2026.42, 2026.42, 2010.83, 2010.83], "tolerance": 0.02}},
+    {"ticks": 199, "throttle": 0.44, "expect": {"rpm": [32593, 32593, 32343, 32343], "tolerance": 1, "crashed": false}}
+  ]
+}

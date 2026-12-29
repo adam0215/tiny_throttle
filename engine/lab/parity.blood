@@ -1,0 +1,38 @@
+namespace lab
+
+/// Check the complete sequence independently of JSON decimal formatting. The reference
+/// comes from the Apple Silicon baseline captured before the port (see scenarios/README.md).
+@derive(std.Json) @std.Json(deny_unknown_fields)
+priv struct Reference {
+    priv path: str
+    priv ticks: u64
+    priv crc32: u32
+}
+
+priv fn append_floats(mut bytes: std.bytes.Bytes, values: [f32]) {
+    for x in values { bytes.push_u32_le(if x == 0.0 { 0 } else { x.to_bits() }) }
+}
+
+priv fn fingerprint(mut bytes: std.bytes.Bytes, q: flight.Quad, c: flight.Course, peak: f32,
+                    physical: bool, first: [Option<u32>]) {
+    append_floats(mut bytes, q.body.position.array())
+    append_floats(mut bytes, q.body.velocity.array())
+    append_floats(mut bytes, q.body.orientation.array())
+    if !physical {
+        for tick in first { bytes.push_u32_le(tick ?? 0) }
+        return
+    }
+    append_floats(mut bytes, q.omega.scale(flight.DEG).array())
+    append_floats(mut bytes, q.rpm())
+    append_floats(mut bytes, q.motors.airflow)
+    append_floats(mut bytes, q.wind.velocity.array())
+    append_floats(mut bytes, flight.lanes(q.motors.rotor_loss))
+    append_floats(mut bytes, flight.lanes(q.motors.pack.load))
+    append_floats(mut bytes, q.water_drag.array())
+    let scalars: [f32; 7] = [
+        q.airspeed(), q.volts(), q.motors.pack.amps, q.impact, peak, q.water_impact,
+        c.at(q.elapsed()).height(q.body.position),
+    ]
+    append_floats(mut bytes, scalars)
+    bytes.push_byte(if q.crashed { 1 } else { 0 })
+}

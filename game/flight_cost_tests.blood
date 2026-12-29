@@ -1,0 +1,87 @@
+namespace tiny_throttle
+
+// Run in isolation without a window or device.
+// BLOOD_NO_VERDICT_CACHE=1 blood test --release --tag profile --show-output game/flight_cost_tests.blood
+priv const CPU_LAPS: u64 = 6
+
+// Keep the exact spatial order of the loaded fixtures. The alternative
+// index has no parent cells and a single bound per sixteen fixtures.
+priv fn flat_cells(parts: [flight.Fixture]) -> Vec<flight.Cell> {
+    Vec.from_fn((parts.len() + 15) / 16) { i =>
+        let start = 16 * i
+        let count = std.num.min(16, parts.len() - start)
+        let bounds = parts[start].bounds
+        for j in (start + 1)..(start + count) {
+            bounds.low = bounds.low.min(parts[j].bounds.low)
+            bounds.high = bounds.high.max(parts[j].bounds.high)
+        }
+        flight.Cell { bounds, start, count }
+    }
+}
+
+priv fn report_flight_cost(place: world.Place, method: str, phase: str, mut samples: [u64]) needs { std.sys.Stdio } {
+    let n = samples.len()
+    assert n == CPU_LAPS * SAMPLES
+    std.slice.sort_u64(mut samples)
+    let sum = 0u64
+    for ns in samples { sum += ns }
+    let mean = std.text.fmt_f64_fixed_ties_even(sum.to_f64() / n.to_f64() / 1000.0, 2)
+    let p95 = std.text.fmt_f64_fixed_ties_even(samples[n * 95 / 100 - 1].to_f64() / 1000.0, 3)
+    std.sys.Stdio.eprintln("${place.name()} $method $phase  mean $mean µs  p95 $p95 µs  n=$n")
+}
+
+priv fn profile_laps(place: world.Place, course: flight.Course, method: str, mut poses: Vec<Pose>)
+    needs { mac.Angles, std.sys.Stdio } fails { workers.Invalid } {
+    let simulation = Vec.with_capacity<u64>(CPU_LAPS * SAMPLES)
+    let camera = Vec.with_capacity<u64>(CPU_LAPS * SAMPLES)
+    let aspect = TRACK_WIDTH.to_f32() / TRACK_HEIGHT.to_f32()
+    for lap in 0..CPU_LAPS {
+        let session = Session.new(lap_settings(place))
+        let lists = render.Lists.dry()
+        for frame in 0..(WARMUP + SAMPLES) {
+            let start = std.perf.now_ns()
+            rehearsal_in(mut session, frame, course, mut lists)?
+            let updated = std.perf.now_ns()
+            let view = session.view(aspect, course, DELTA)
+            let _ = view.lens.eye.x.black_box()
+            let _ = session.acoustics.field.coverage.black_box()
+            let viewed = std.perf.now_ns()
+
+            // The first flat lap supplies every reference pose, including
+            // warmup. Keep all comparisons and bookkeeping outside both timers.
+            let pose = Pose.of(session.quad)
+            if frame == poses.len() {
+                poses.push(pose)
+            } else if pose.position != poses[frame].position || pose.rotation != poses[frame].rotation {
+                fail workers.Invalid { message: "${place.name()} $method diverged on lap ${lap + 1} at frame $frame" }
+            }
+            if frame >= WARMUP {
+                simulation.push(updated - start)
+                camera.push(viewed - updated)
+            }
+        }
+    }
+    report_flight_cost(place, method, "pilot and simulation", mut simulation)
+    report_flight_cost(place, method, "camera and acoustics", mut camera)
+}
+
+@tag("profile")
+@timeout(ms: 180000)
+test "profile_flight_cpu" {
+    provide { std.sys.Host, mac.Angles } {
+        for place in world.PLACES {
+            let site = place.scene()?.site()?
+            let poses = Vec.with_capacity<Pose>(WARMUP + SAMPLES)
+            site.with_course() { tree =>
+                let cells = flat_cells(tree.parts)
+                let flat = flight.Course { cells: cells.view_of(), ..tree }
+                // Reverse the order halfway through to balance warm caches.
+                profile_laps(place, flat, "flat", mut poses)?
+                profile_laps(place, tree, "tree", mut poses)?
+                profile_laps(place, tree, "tree", mut poses)?
+                profile_laps(place, flat, "flat", mut poses)?
+            }?
+            assert poses.len() == WARMUP + SAMPLES
+        }
+    }
+}

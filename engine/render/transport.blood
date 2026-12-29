@@ -1,0 +1,186 @@
+namespace render
+
+/// Immutable scene data. Keep the CPU-side selection scores and room boxes
+/// so the sun and the reflection cameras can move without rebaking geometry.
+pub struct Transport {
+    pub indirect: metal.Id
+    pub normals: metal.Id
+    pub bricks: metal.Id
+    pub charts: metal.Id
+    pub addresses: metal.Id
+    pub grain: metal.Id
+    pub decals: metal.Id
+    pub floor: Option<metal.Id>
+    pub shadows: Vec<[f32; 4]>
+    pub reflections: lighting.Reflections
+    pub report: lighting.Report
+    pub cached: bool
+    pub cache_warning: Option<str>
+}
+
+priv fn volume_map(mut r: metal.Resources, ctx: metal.Context, dims: [u64; 3], pixels: [u8])
+    -> metal.Id needs { metal.Metal } fails { metal.Error } {
+    let area = metal.Region { width: dims[0], height: dims[1], depth: dims[2] }
+    let stride = dims[0] * 4
+    let plane = stride * dims[1]
+    if plane * dims[2] != pixels.len() || plane == 0 || dims[2] == 0 {
+        fail metal.Error { message: "Invalid volume dimensions" }
+    }
+    let tex = r.texture(ctx, metal.Texture { width: dims[0], height: dims[1], depth: dims[2], volume: true })?
+    metal.Metal.upload(tex, area, 0, 0, pixels, stride, plane)
+    tex
+}
+
+pub fn surface_atlas(mut r: metal.Resources, ctx: metal.Context, a: surfaces.Atlas)
+    -> metal.Id needs { metal.Metal } fails { metal.Error } {
+    let desc = metal.Texture {
+        width: a.width, height: a.width, levels: a.levels, layers: a.layers, array: true
+        format: if a.tile == 1 { metal.RGBA8 } else { metal.ASTC8 }
+    }
+    r.atlas(ctx, a.bytes, desc, a.tile)?
+}
+
+pub fn Transport.upload(mut r: metal.Resources, ctx: metal.Context, move data: lighting.Bake, move atlas: surfaces.Materials)
+    -> Transport needs { metal.Metal } fails { metal.Error } {
+    let lighting.Bake {
+        dims, irradiance, direction, chart_size, chart_height, charts, floor_size, floor,
+        brick_dims, bricks, addresses, reflections, report, shadow_interest, footprints: _
+    } = move data
+    let surfaces.Materials { grain, decals, cached, cache_warning } = move atlas
+    let base: Option<metal.Id> = if reflections.place.wet() { .None } else {
+        .Some(r.atlas(ctx, floor, metal.Texture { width: floor_size, height: floor_size }, 1)?)
+    }
+    Transport {
+        indirect: volume_map(mut r, ctx, dims, irradiance)?
+        normals: volume_map(mut r, ctx, dims, direction)?
+        bricks: volume_map(mut r, ctx, brick_dims, bricks)?
+        charts: r.atlas(ctx, charts, metal.Texture { width: chart_size, height: chart_height }, 1)?
+        addresses: r.words(ctx, addresses)?
+        grain: surface_atlas(mut r, ctx, grain)?
+        decals: surface_atlas(mut r, ctx, decals)?
+        floor: base
+        shadows: move shadow_interest
+        reflections: move reflections
+        report, cached, cache_warning: move cache_warning
+    }
+}
+
+priv fn depth_image(mut r: metal.Resources, ctx: metal.Context, width: u64) -> metal.Id
+    needs { metal.Metal } fails { metal.Error } {
+    r.texture(ctx, metal.Texture { width, height: width, format: metal.DEPTH, storage: 2, usage: 5 })?
+}
+
+priv fn floor_image(mut r: metal.Resources, ctx: metal.Context, p: world.Place, runway: metal.Id, k: u64)
+    -> metal.Id needs { metal.Metal } fails { metal.Error } {
+    if p == .Appelbacken { return runway }
+    r.texture(ctx, metal.Texture { width: 1536 * k, height: 1536 * k, format: metal.R8, storage: 2, usage: 5 })?
+}
+
+priv fn sky_image(mut r: metal.Resources, ctx: metal.Context, size: u64)
+    -> metal.Id needs { metal.Metal } fails { metal.Error } {
+    r.texture(ctx, metal.Texture {
+        width: size, height: size, format: metal.RGBA16F, cube: true, storage: 2, usage: 5
+    })?
+}
+
+/// The global and detail atlases live as long as the course. An edit changes
+/// their contents on the command queue, never a texture in use by the GPU.
+@derive(Copy)
+pub struct Sun {
+    pub atlas: metal.Id
+    pub tiles: metal.Id
+    pub tile_size: u64
+    pub key: metal.Id
+    pub silhouette: metal.Id
+    pub volume: metal.Id
+    pub runway: metal.Id
+    pub floor: metal.Id
+}
+
+pub fn Sun.new(mut r: metal.Resources, ctx: metal.Context, p: world.Place, high: bool)
+    -> Sun needs { metal.Metal } fails { metal.Error } {
+    let k: u64 = if high { 2 } else { 1 }
+    let size: u64 = 384 * k
+    let runway = r.texture(ctx, metal.Texture {
+        width: 512, height: 144, format: metal.RGBA16F, storage: 2, usage: 5
+    })?
+    let floor = floor_image(mut r, ctx, p, runway, k)?
+    let air = if p == .Blueprint { metal.Texture { width: 1, height: 1, volume: true } }
+              else { metal.Texture { width: 240, height: 136, depth: 20 } }
+    Sun {
+        atlas: depth_image(mut r, ctx, 2048 * k)?
+        tiles: depth_image(mut r, ctx, 3 * size)?
+        tile_size: size
+        key: depth_image(mut r, ctx, 1536)?
+        silhouette: depth_image(mut r, ctx, 256)?
+        volume: r.texture(ctx, metal.Texture { format: metal.RGBA16F, usage: 3, storage: 2, ..air })?
+        runway, floor
+    }
+}
+
+@derive(Copy)
+pub struct ReflectionMaps {
+    pub dome: metal.Id
+    pub color: metal.Id
+    pub depth: metal.Id
+    pub regions: metal.Stream
+    pub size: u64
+    pub count: u64
+    pub source: [metal.Id; 6]
+    pub output: [metal.Id; 6]
+}
+
+// Twelve projection boxes, then one 1024-word visibility mask per axis.
+priv const REGION_WORDS: u64 = lighting.LIMIT * 8 + 1024 * 3
+
+pub fn ReflectionMaps.new(mut r: metal.Resources, ctx: metal.Context, field: lighting.Reflections, high: bool)
+    -> ReflectionMaps needs { metal.Metal } fails { metal.Error } {
+    let sky: u64 = if high { 768 } else { 384 }
+    let size: u64 = if high { 128 } else { 64 }
+    let count = 6 + field.auto.len()
+    let dome = sky_image(mut r, ctx, sky)?
+    let color = r.texture(ctx, metal.Texture {
+        width: size, height: size, cube: true, layers: count, levels: 7, format: metal.RGBA16F, storage: 2, usage: 7
+    })?
+    let depth = r.texture(ctx, metal.Texture {
+        width: size, height: size, format: metal.DEPTH, storage: 3, usage: 4
+    })?
+    let source = [color; 6]
+    let output = [color; 6]
+    let faces = metal.Range { count: 6 * count }
+    for i in 0..6 {
+        source[i] = r.view(color, metal.RGBA16F, 6, metal.Range { start: i }, faces)?
+        output[i] = r.view(color, metal.RGBA16F, 3, metal.Range { start: i + 1 }, faces)?
+    }
+    let regions = metal.Stream.new(mut r, ctx, REGION_WORDS * 4)?
+    ReflectionMaps { dome, color, depth, regions, size, count, source, output }
+}
+
+@derive(Copy)
+pub struct LightMaps {
+    pub sun: Sun
+    pub dome: metal.Id
+    pub local: metal.Id
+}
+
+/// A clock gesture samples the sky as probe zero. A view of the same
+/// six faces serves the cube-array slot, with no copy or mip generation.
+/// Allocate on the first edit and retain the targets for this visit.
+pub fn Map.prepare_clock(mut m: Map, mut r: metal.Resources, ctx: metal.Context)
+    needs { metal.Metal } fails { metal.Error } {
+    if m.clock_maps.is_some() { return }
+    let sun = m.sun
+    let dome = m.probes.dome
+    if m.lights.report.quality == .Final {
+        sun.atlas = depth_image(mut r, ctx, 2048)?
+        sun.floor = floor_image(mut r, ctx, m.place, sun.runway, 1)?
+        dome = sky_image(mut r, ctx, 384)?
+    }
+    let local = r.view(dome, metal.RGBA16F, 6, metal.Range {}, metal.Range { count: 6 })?
+    m.clock_maps = .Some(LightMaps { sun, dome, local })
+}
+
+priv fn light_maps(m: Map, preview: bool) -> LightMaps {
+    if preview && m.clock_maps is .Some(maps) { return maps }
+    LightMaps { sun: m.sun, dome: m.probes.dome, local: m.probes.color }
+}

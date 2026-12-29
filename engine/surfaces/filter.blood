@@ -1,0 +1,61 @@
+namespace surfaces
+
+// One lane per channel. Each full-resolution texel is widened once and
+// contributes to a maximum sum of 255 * 256², below 2²⁴.
+priv fn widen(bytes: [u8], i: u64) -> simd<u32, 4> {
+    let n = 4 * i
+    std.simd.u32x4.from_array([bytes[n].to_u32(), bytes[n + 1].to_u32(), bytes[n + 2].to_u32(), bytes[n + 3].to_u32()])
+}
+
+priv fn four(bytes: [u8], i: u64, pitch: u64) -> simd<u32, 4> {
+    widen(bytes, i) + widen(bytes, i + 1) + widen(bytes, i + pitch) + widen(bytes, i + pitch + 1)
+}
+
+priv fn averaged(sum: simd<u32, 4>, shift: u32) -> [u8; 4] {
+    let half = std.simd.u32x4.splat(1 << (shift - 1))
+    let channels = std.simd.u32x4.to_array(sum + half)
+    [(channels[0] >> shift).to_u8(), (channels[1] >> shift).to_u8(),
+     (channels[2] >> shift).to_u8(), (channels[3] >> shift).to_u8()]
+}
+
+/// The sum for output i only reads entries starting at 2i or later. This
+/// lets all eight levels share a quarter-resolution scratch buffer. Preserve
+/// exact sums until the final division for each texel, including the 1×1 mip.
+priv fn filter(mut bytes: [u8], mut sums: [simd<u32, 4>]) {
+    let width = SIDE
+    let at = PIXELS
+    for level in 1..LEVELS {
+        let half = width / 2
+        let shift = (level * 2).to_u32()
+        for y in 0..half {
+            for x in 0..half {
+                let i = y * half + x
+                let src = (y * width + x) * 2
+                let sum = if level == 1 { four(bytes, src, width) } else {
+                    sums[src] + sums[src + 1] + sums[src + width] + sums[src + width + 1]
+                }
+                sums[i] = sum
+                put(mut bytes, at + i, averaged(sum, shift))
+            }
+        }
+        at += half * half
+        width = half
+    }
+    assert at * 4 == bytes.len()
+}
+
+test "mip reduction rounds once even when earlier levels round upward" {
+    let data = Vec.filled<u8>(LAYER_BYTES, 0)
+    let sums = Vec.filled(PIXELS / 4, std.simd.u32x4.splat(0))
+    for k in 0..(SIDE / 2) {
+        for j in 0..(SIDE / 2) {
+            let at = 2 * k * SIDE + 2 * j
+            put(mut data, at, [255, 254, 1, 0])
+            put(mut data, at + 1, [255, 255, 0, 0])
+        }
+    }
+    filter(mut data, mut sums)
+    for i in PIXELS..(LAYER_BYTES / 4) {
+        assert data[4 * i] == 128 && data[4 * i + 1] == 127 && data[4 * i + 2] == 0
+    }
+}

@@ -1,0 +1,200 @@
+namespace world
+
+priv fn rim_volume(rim: Rim) {
+    let line = rim.line
+    let shift = flight.v(0.0015, -0.0007, 0.008)
+    let origin = flat(
+        (line.pivot.x / FLUID_DX).round() - 256.0,
+        (line.pivot.y / FLUID_DX).round() - 256.0,
+    ).scale(FLUID_DX)
+    let reference: f64 = 0.0
+    line.stamp(origin, FLUID_DX, 512, 512, 0.0) { i =>
+        let p = origin.add(flat((i % 512).to_f32(), (i / 512).to_f32()).scale(FLUID_DX))
+        let arm = p.sub(line.pivot).add(flight.Z)
+        reference += (arm.dot(shift) * FLUID_DX * FLUID_DX).to_f64()
+    }
+    let amount: f64 = 0.0
+    assert !rim.taps.is_empty()
+    for t in rim.taps {
+        assert t.weight.is_finite() && t.weight >= 0.0
+        amount += (t.weight * t.arm.dot(shift) * FLUID_DX * FLUID_DX).to_f64()
+    }
+    assert (amount - reference).abs() < 0.000001
+}
+
+priv fn signed_volume(g: FlowGrid) -> f64 {
+    let sum: f64 = 0.0
+    for cell in g.cells { sum += cell.head.to_f64() }
+    sum * (FLUID_DX * FLUID_DX).to_f64()
+}
+
+priv fn rising_marker(mut rim: Rim) {
+    let g = flow_grid()
+    move_grid(mut g, rim.line.pivot, true)
+    let moment = flight.V {}
+    let origin = g.origin
+    rim.line.stamp(origin, FLUID_DX, FLUID_SIZE, FLUID_SIZE, 0.0) { i =>
+        moment = moment.add(origin.add(flow_cell_point(i)).sub(rim.line.pivot).add(flight.Z))
+        g.open[i] = false
+    }
+    locate_rim(mut rim, g)
+    for (i, k) in rim.wet { g.cells[i].head = 0.021 + 0.034 * rim.taps[k].arm.x }
+    let initial = signed_volume(g)
+    let buoy = HullMotion {}
+    for _ in 0..15 {
+        float_hull(rim, mut g, mut buoy)
+        let displaced = (moment.dot(buoy.position) * FLUID_DX * FLUID_DX).to_f64()
+        assert (signed_volume(g) - initial + displaced).abs() < 0.00000001
+    }
+    assert buoy.position.z > 0.002 && buoy.position.x > 0.002 && buoy.position.y.abs() < 0.000001
+    for _ in 0..180 {
+        step_grid(mut g, .Water, flight.V {})
+        float_hull(rim, mut g, mut buoy)
+    }
+    assert buoy.position.length() < 0.002
+}
+
+priv fn fixture_origins(c: flight.Course, pivot: flight.V, slot: u64) -> Vec<flight.V> {
+    let out: Vec<flight.V> = []
+    c.nearby(pivot.sub(flight.V.splat(4.0)), pivot.add(flight.V.splat(4.0))) { f =>
+        if f.mooring == .Some(slot) { out.push(f.origin) }
+    }
+    move out
+}
+
+priv fn tender_proxies(c: flight.Course, slot: u64, driven: flight.Mooring, now: f32) {
+    let fleet = Vec.from_fn(c.moorings.len()) { i => c.moorings[i] }
+    fleet[slot] = driven
+    let rest = flight.Course { water: flight.Water {}, ..c }
+    let live = flight.Course { moorings: fleet.view_of(), time: now, ..c }
+    let pivot = driven.pivot
+    let originals = fixture_origins(rest, pivot, slot)
+    let actual = fixture_origins(live, pivot, slot)
+    assert originals.len() > 0 && originals.len() == actual.len()
+    let (at, tilt) = driven.surface(c.water, now)
+    let up = flight.v(-tilt.x, -tilt.y, 1.0).unit()
+    let turn = flight.Q.axis(flight.Z.cross(up).unit(), flight.Z.dot(up).clamp(-1.0, 1.0).acos())
+    for i in 0..originals.len() {
+        let expected = at.add(turn.rotate(originals[i].sub(pivot)))
+        assert expected.sub(actual[i]).length() < 0.00015
+    }
+}
+
+priv fn roll_tender(mut w: Wake, c: flight.Course, slot: u64) {
+    let pivot = w.rims[slot].line.pivot
+    move_grid(mut w.grid, pivot, true)
+    fluid_boundaries(mut w.grid, c, mut w.rims)
+    assert w.rims[slot].wet.len() == w.rims[slot].taps.len()
+    let motion = HullMotion {}
+    let peak = flight.V {}
+    let gain: f32 = 0.0
+    let checked = false
+    for i in 0..660 {
+        drive_paddles(mut w.grid, i.to_u32())
+        step_grid(mut w.grid, .Water, flight.V {})
+        float_hull(w.rims[slot], mut w.grid, mut motion)
+        peak = peak.max(motion.position.abs())
+        let now = i.to_f32() * FLUID_DT
+        let hull = c.moorings[slot]
+        let driven = driven_hull(motion, hull, now, 1.0)
+        let (a, _) = hull.surface(c.water, now)
+        let (b, _) = driven.surface(c.water, now)
+        gain = gain.max((a.z - b.z).abs())
+        if !checked && motion.position.x.abs() > 0.003 {
+            tender_proxies(c, slot, driven, now)
+            checked = true
+        }
+        if i < 49 { assert motion.position.z.abs() < 0.0001 }
+    }
+    assert checked && peak.x > 0.001 && gain > 0.001 && peak.x.max(peak.y).max(peak.z) < 0.04
+    assert motion.position.length() < 0.002
+}
+
+test "all twenty-four inclined hulls return their displaced water and carry their proxies" {
+    provide { std.sys.Host } {
+        let site = Place.Skaret.scene()?.site()?
+        let w = Wake.new(site)
+        assert w.rims.len() == 24
+        let buoy = false
+        let tender = false
+        for i in 0..w.rims.len() {
+            rim_volume(w.rims[i])
+            if !buoy && w.rims[i].line.buoy {
+                rising_marker(mut w.rims[i])
+                buoy = true
+            }
+            if w.rims[i].line.pivot.sub(flat(-49.461, -12.254)).length() < 0.01 {
+                site.with_course() { c => roll_tender(mut w, c, i) }
+                tender = true
+            }
+        }
+        assert buoy && tender
+    }
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn follow_marker(mut w: Wake, c: flight.Course, start: u64, end: u64) {
+    for tick in start..=end {
+        let r = hover_load(tick, 0.0, 21300.0)
+        r.body = flight.v(-52.0 + 1.8 * (tick.to_f32() * 0.024).sin(), -23.7, 0.22)
+        let _ = w.update(r, c)
+        if tick % 10 == 0 {
+            let poses = [0.0f32; 256]
+            floating_poses(c, r.seconds, mut poses)
+            w.correct_poses(r.seconds, mut poses)
+            for i in 0..8 { assert poses[i] == 0.0 }
+            for i in 0..c.moorings.len() {
+                let at = 8 * (i + 1)
+                assert poses[at + 3] == 1.0 && poses[at + 6] == 0.0 && poses[at + 7] == 0.0
+            }
+        }
+    }
+}
+
+test "a long tracking shot rewinds the fleet film and all breaking crests" {
+    provide { std.sys.Host } {
+        let site = Place.Skaret.scene()?.site()?
+        let w = Wake.new(site)
+        site.with_course() { c =>
+            follow_marker(mut w, c, 0, 615)
+            let end = workers.copy_bytes(w.pixels)
+            let film = workers.copy_bytes(w.film)
+            let state = w.surface.view_of()[0]
+            let active = false
+            for i in 0..FLUID_CELLS { if end[4 * i + 3] != 0 { active = true } }
+            assert active
+            follow_marker(mut w, c, 143, 615)
+            assert w.pixels == end && w.film == film
+            assert state == w.surface.view_of()[0]
+        }
+    }
+}
+
+test "a wake adds only the short-wave motion to the single background hull fit" {
+    let water = [flight.WaterCell { amplitude: 0.68, phase: -0.75, reflected: 0.25, depth: 2.6 }; 4]
+    let sea = flight.Water { rows: water[..], width: 2, pitch: 8.0, chop: true }
+    let hull = flight.Mooring { pivot: flat(0.6, -0.7), along: flight.X, across: flight.Y.scale(0.4) }
+    let boats = [hull]
+    let course = flight.Course { water: sea, moorings: boats[..] }
+    let t: f32 = 1.6875
+    let moving = hull.responding(t - 0.006, flight.v(0.009, -0.015, 0.027), flight.v(0.063, 0.075, 0.17))
+    let wake = Wake.new(Site { place: .Skaret })
+    wake.fleet.push(moving)
+    wake.tick = .Some(101)
+    wake.until = 102
+
+    let rows = [0.0f32; 256]
+    floating_poses(course, t, mut rows)
+    let rest = rows
+    wake.correct_poses(t, mut rows)
+    let (p, tilt) = moving.surface(sea, t)
+    assert rows[10] > rest[10] + 0.027
+    assert rows[10] == p.z && rows[12] == tilt.x && rows[13] == tilt.y
+    for i in 0..FLEET_WORDS {
+        if i != 10 && i != 12 && i != 13 { assert rows[i] == rest[i] }
+    }
+    wake.tick = .Some(102)
+    rows = rest
+    wake.correct_poses(t, mut rows)
+    assert rows == rest
+}

@@ -1,0 +1,25 @@
+namespace art
+
+// Editable geometry stays in metres, Z up. Connections use local point
+// indices. Face offsets contain a terminal entry so n-gons need no padding.
+priv struct EditMesh {
+    name: str
+    position: [f64; 3] = ZERO
+    axes: [[f64; 3]; 3] = AXES
+    scale: [f64; 3] = [1.0; 3]
+    parent: Option<u64> = .None
+    hidden: bool = false
+    collider: bool = false
+    points: Vec<[f32; 3]> = []
+    edges: Vec<[u32; 2]> = []
+    vertices: Vec<u32> = []
+    segments: Vec<u32> = []
+    starts: Vec<u32> = [0]
+    slots: Vec<u32> = []
+    finishes: Vec<Material> = []
+}
+
+priv struct EditProject {
+    meshes: Vec<EditMesh> = []
+    camera: Option<CameraRig> = .None
+}

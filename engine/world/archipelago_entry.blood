@@ -1,0 +1,128 @@
+namespace world
+
+// The stringers fall from the landing to the ground under the outer tread.
+priv fn cottage_stair(mut s: Scene, front: CoastalSite, run: f32, width: f32) {
+    let at = front.at(flight.v(-run, 0.0, 0.0))
+    let fall = (at.z - contour(at.x, at.y).0).max(0.1)
+    let steps: u64 = 1
+    while steps < 18 && steps.to_f32() * 0.208 < fall { steps += 1 }
+    let h = fall / steps.to_f32()
+    let d = run / steps.to_f32()
+    for i in 0..steps {
+        let n = i.to_f32() + 0.5
+        let tread = flight.v(-n * d - 0.026, 0.0, -(n - 0.44) * h)
+        front.solid(mut s, flight.v(-n * d, 0.0, -n * h), flight.v(d + 0.024, width, h + 0.009), TIMBER)
+        front.trim(mut s, tread, flight.v(d, width + 0.031, 0.032), DECKING)
+    }
+    for sign in COAST_SIDES {
+        let y = sign * (width * 0.5 - 0.071)
+        let a = flight.v(0.0, y, 0.0)
+        let b = flight.v(-run, y, -fall)
+        let mid = front.at(flight.v(-0.5 * run, y, -0.5 * fall - 0.098))
+        let q = front.yaw.mul(turn_y(-workers.survey_atan2(fall, run)))
+        s.oriented(mid, flight.v(run.hypot(fall), 0.127, 0.217), q, TAR)
+        for n in 0..5 {
+            let t = 0.039 + 0.227 * n.to_f32()
+            let p = flight.v(-t * run, y, -t * fall)
+            front.solid(mut s, p.add(flight.Z.scale(0.49)), flight.v(0.095, 0.095, 1.062), SNOW)
+            front.trim(mut s, p.add(flight.Z.scale(1.055)), flight.v(0.137, 0.137, 0.049), PINE_GREEN)
+        }
+        front.pile(mut s, a.add(flight.Z), b.add(flight.Z), 0.067, PINE_GREEN)
+        front.rod(mut s, a.add(flight.Z.scale(0.54)), b.add(flight.Z.scale(0.54)), 0.042, SNOW)
+    }
+}
+
+priv fn brace_arc(sign: f32, angle: f32) -> flight.V {
+    flight.v(0.0, -sign * (0.597 - 0.574 * angle.cos()), 1.852 + 0.575 * angle.sin())
+}
+
+priv fn porch_braces(mut s: Scene, front: CoastalSite) {
+    let parts: [(f32, f32, f32); 4] = [
+        (0.287, 0.574, 0.208), (0.589, 0.065, 0.241),
+        (1.975, 0.081, 0.198), (2.391, 0.211, 0.235),
+    ]
+    for sign in COAST_SIDES {
+        let at = front.shifted(flight.v(-1.75, sign * 1.603, 0.0), 0.0)
+        for (h, d, w) in parts {
+            at.trim(mut s, flight.Z.scale(h), flight.v(w, w, d), SNOW)
+        }
+        for i in 0..4 {
+            let a = i.to_f32() * std.f32.HALF_PI * 0.25
+            at.rod(mut s, brace_arc(sign, a), brace_arc(sign, a + std.f32.HALF_PI * 0.25), 0.055, SNOW)
+        }
+    }
+    front.trim(mut s, flight.v(-1.75, 0.0, 2.484), flight.v(0.163, 3.519, 0.154), SNOW)
+}
+
+priv fn villa_entry(mut s: Scene, house: Cottage) needs { std.sys.Fs } fails { workers.Invalid } {
+    let front = house.front
+    let scale = (house.size.y / 9.18).min(1.0)
+    let base = front.at(flight.v(-0.016, 0.0, -0.44 * scale))
+    s.veranda(base, front.yaw.mul(turn_z(std.f32.HALF_PI)), scale)?
+    let sill = front.shifted(flight.v(-4.201 * scale, 0.0, -0.434 * scale), 0.0)
+    let foot = sill.origin
+    let gap = foot.z - contour(foot.x, foot.y).0
+    // At the keeper's cottage, continue the three modelled steps down to
+    // the wave-scoured shelf below the veranda.
+    if gap > 0.23 {
+        let spans: [(f32, f32, f32); 2] = [(1.568, 8.514, 3.126), (3.667, 2.489, 1.121)]
+        for (offset, width, run) in spans {
+            let at = front.shifted(flight.v(-offset, 0.0, -0.44).scale(scale), 0.0)
+            coastal_plinth(mut s, at, run * scale, width * scale)
+        }
+        cottage_stair(mut s, sill, (gap * 1.383).clamp(0.86, 3.751), 2.436 * scale)
+    }
+}
+
+priv fn cottage_entry(mut s: Scene, house: Cottage) needs { std.sys.Fs } fails { workers.Invalid } {
+    if villa(house) { return villa_entry(mut s, house)? }
+    let front = house.front
+    let accent = cottage_accent(house)
+    coastal_entrance(mut s, front, accent)
+    let panels: [f32; 2] = [0.341, 0.803]
+    for z in panels {
+        for sign in COAST_SIDES {
+            let p = flight.v(-0.109, sign * 0.214, z)
+            front.trim(mut s, p, flight.v(0.043, 0.372, 0.378), tint(accent, 1.134))
+        }
+    }
+
+    // Three glazed upper lights and the lintel drip.
+    for sign in COAST_SIDES {
+        front.trim(mut s, flight.v(-0.126, sign * 0.137, 1.619), flight.v(0.025, 0.041, 0.557), SNOW)
+    }
+    front.trim(mut s, flight.v(-0.136, 0.0, 2.22), flight.v(0.269, 1.412, 0.067), ZINC)
+    let uphill = house.serial >= 12 && house.serial <= 18
+    if !uphill && house.serial % 3 != 1 {
+        let sill = coastal_porch(mut s, front)
+        porch_braces(mut s, front)
+        for side in COAST_SIDES {
+            let p = flight.v(-1.746, side * 1.591, -0.241)
+            let at = front.at(p)
+            let drop = (at.z - contour(at.x, at.y).0 + 0.14).max(0.06)
+            front.solid(mut s, p.sub(flight.Z.scale(0.5 * drop)), flight.v(0.214, 0.215, drop), GRANITE)
+        }
+        cottage_stair(mut s, sill, if house.serial >= 21 { 2.567 } else { 0.931 }, 1.62)
+        return
+    }
+
+    if uphill || house.serial >= 21 {
+        cottage_stair(mut s, front, if uphill { 3.218 } else { 1.982 }, 1.893)
+    } else {
+        for i in 0..3 {
+            let n = i.to_f32()
+            let p = flight.v(-0.299 - n * 0.381, 0.0, -0.115 - n * 0.147)
+            front.solid(mut s, p, flight.v(0.608, 1.803 + 0.151 * n, 0.229), GRANITE)
+        }
+    }
+
+    // Small swept canopy below the attic, supported on both cheeks.
+    let top = front.at(flight.v(-0.481, 0.0, 2.661))
+    s.obb(top, flight.v(1.123, 1.979, 0.102), front.yaw.mul(turn_y(-0.227)), SLATE)
+    for sign in COAST_SIDES {
+        let y = sign * 0.786
+        let anchor = flight.v(-0.039, y, 1.966)
+        front.rod(mut s, anchor, flight.v(-0.876, y, 2.52), 0.076, SNOW)
+        front.trim(mut s, flight.v(-0.463, y, 2.506), flight.v(0.972, 0.131, 0.124), SNOW)
+    }
+}

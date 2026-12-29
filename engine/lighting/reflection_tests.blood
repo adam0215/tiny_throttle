@@ -1,0 +1,61 @@
+namespace lighting
+
+priv fn corner(mask: u64, i: u64) -> f32 { if (mask & i) == 0 { -0.999 } else { 0.999 } }
+
+test "projection boxes retain every corner under the shader's normalization" {
+    for place in world.PLACES {
+        let v = Volume.at(place)
+        let plan = Reflections { place, volume: v }
+        let probes = place.probes()
+        let data = plan.clusters(probes)
+        let list = plan.list(probes)
+        for id in 0..list.len() {
+            let (at, half) = list[id]
+            for mask in 0..8 {
+                let sign = flight.v(corner(mask, 1), corner(mask, 2), corner(mask, 4))
+                let unit = at.add(half.mul(sign)).sub(v.origin).quotient(v.extent())
+                let cell = unit.mul(flight.v(1024.0, 1024.0, 512.0)).clamp(0.0, 1023.0).array()
+                for axis in 0..3 {
+                    let i = HEADER + axis * SLICES + cell[axis].to_u64()
+                    assert (data[i] & (1 << id.to_u32())) != 0
+                }
+            }
+        }
+    }
+}
+
+test "a cabinet 2.8 m above the kitchen floor uses slice 179" {
+    let plan = Reflections { place: .Koket, volume: Volume.at(.Koket) }
+    let probes = plan.place.probes()
+    probes[0] = [0.0, 0.0, 1.5, 1.0]
+    let data = plan.clusters(probes)
+    for k in [512u64, SLICES + 512, SLICES * 2 + 179] { assert (data[HEADER + k] & 1) == 1 }
+}
+
+test "changing one capture only changes its bit" {
+    let plan = Reflections { place: .Blueprint, volume: Volume.at(.Blueprint) }
+    let probes = plan.place.probes()
+    let original = plan.clusters(probes)
+    probes[1] = [62.0, 38.0, 2.0, 2.0]
+    let edited = plan.clusters(probes)
+    let diff: u32 = 0
+    for i in HEADER..edited.len() { diff |= original[i] ^ edited[i] }
+    assert diff == 2
+}
+
+test "automatic probes fill uncovered neighbourhoods in deterministic order" {
+    provide { std.sys.Host } {
+        for place in [world.Place.Varvet, world.Place.Appelbacken, world.Place.Skaret] {
+            let scene = place.scene()?
+            let a = reflection_plan(place, scene.surfaces)
+            let b = reflection_plan(place, scene.surfaces)
+            assert !a.auto.is_empty() && a.auto.len() + MANUAL <= LIMIT && a.auto == b.auto
+            let data = a.clusters(place.probes())
+            assert data.len() * 4 <= 16384
+            let active: u32 = 0
+            for i in HEADER..data.len() { active |= data[i] }
+            assert active == (1 << (a.auto.len() + MANUAL).to_u32()) - 1
+            for p in a.auto { assert p.z >= 1.6 && p.z > place.ground(p.x, p.y) }
+        }
+    }
+}

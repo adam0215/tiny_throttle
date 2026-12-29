@@ -1,0 +1,64 @@
+namespace tools
+
+// Use the compiler's service caller list to scope this check. In Blood
+// 0.0.25 an extern service is one definition, so its individual operations
+// are selected here from the source of each caller.
+@derive(std.Json)
+priv struct Caller { file: str }
+
+@derive(std.Json)
+priv struct Callers { callers: Vec<Caller> }
+
+priv fn compact(text: str) -> str {
+    let source = std.bytes.Bytes.with_capacity(text.len())
+    for line in text.lines_views() {
+        let bytes: [u8] = line
+        for i in 0..bytes.len() {
+            if bytes[i] == '/' && i+1 < bytes.len() && bytes[i+1] == '/' { break }
+            if bytes[i] > 32 { source.push_byte(bytes[i]) }
+        }
+    }
+    std.text.from_utf8_lossy(source.view_of())
+}
+
+priv fn check_operations(file: str, text: str) fails { workers.Invalid } {
+    let offline = file == "game/rehearsal.blood" || file == "engine/studio/rehearsal.blood"
+    let timestamps = file == "game/profile_timers.blood"
+    let source = compact(text)
+    if (!offline && !timestamps && source.contains("Metal.wait(")) || (!offline && source.contains("Metal.read(")) {
+        fail error("Keep GPU waits and image readbacks in rehearsal.blood. Found one in $file")
+    }
+    if !timestamps && (source.contains("Metal.resolve_counters(") || source.contains("Metal.counter_ticks(")) {
+        fail error("Keep timestamp readbacks in game/profile_timers.blood. Found one in $file")
+    }
+}
+
+priv fn check_readbacks() needs { std.sys.Process, std.sys.Fs } fails { workers.Invalid } {
+    let json = output("blood", ["--json", "--frozen", "show", "--callers", "--kind", "all", "metal.Metal"])?
+    let report = std.json.decode<Callers>(json) catch { _ => fail error("Cannot read the Metal caller list") }
+    if report.callers.is_empty() { fail error("Missing callers of the Metal service") }
+    let seen = Set.new<str>()
+    for caller in report.callers {
+        if !seen.insert(caller.file.clone()) { continue }
+        let source = std.sys.Fs.read_text(caller.file) catch { _ => fail error("Cannot read ${caller.file}") }
+        check_operations(caller.file, source)?
+    }
+}
+
+test "device completion, image reads and timestamp copies stay with their offline owners" {
+    let wait = "metal.Metal . wait  // complete offline\n(cmd)"
+    check_operations("game/rehearsal.blood", wait)?
+    check_operations("game/profile_timers.blood", wait)?
+    check_operations("engine/studio/rehearsal.blood", "metal.Metal.read(tex, bytes)")?
+    check_operations("game/host.blood", "// metal.Metal.wait(cmd)")?
+    assert (try check_operations("game/host.blood", wait)) is .Err(_)
+    assert (try check_operations("game/profile_timers.blood", "metal.Metal.read(tex)")) is .Err(_)
+    assert (try check_operations("game/host.blood", "Metal.counter_ticks(row)")) is .Err(_)
+}
+
+test "test manifests cannot broaden production kernel authority" {
+    verify_test_edges("frottle-frame", "Package { name: \"frottle-frame\", caps: [] }")?
+    verify_test_edges("frottle-art", "test_caps: [.Env]")?
+    assert (try verify_test_edges("frottle-frame", "test_caps: [.Env]")) is .Err(_)
+    assert (try verify_test_edges("frottle-flight", "test_deps: [Dep {}]")) is .Err(_)
+}

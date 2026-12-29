@@ -1,0 +1,171 @@
+namespace world
+
+/// Place the glazing and contacts from a shared schedule of wall openings.
+priv fn stud_panel(
+    mut s: Scene, base: flight.V, normal: flight.V, left: f32, right: f32, lower: f32, upper: f32,
+) {
+    let cross = normal.cross(flight.Z).abs()
+    let p = base.add(cross.scale((left + right) * 0.5)).add(flight.Z.scale((lower + upper) * 0.5))
+    let size = cross.scale(right - left).add(flight.Z.scale(upper - lower)).add(normal.abs().scale(0.25))
+    s.solid(p.array(), size.array(), FALU)
+}
+
+priv fn boarded_wall(
+    mut s: Scene, base: flight.V, normal: flight.V, size: [f32; 2], columns: [f32], width: f32, rows: [[f32; 2]],
+) needs { std.sys.Fs } fails { workers.Invalid } {
+    let cross = normal.cross(flight.Z).abs()
+    let x = -size[0] * 0.5
+    for offset in columns {
+        let left = offset - width * 0.5
+        let right = offset + width * 0.5
+        stud_panel(mut s, base, normal, x, left, 0.0, size[1])
+        let bottom: f32 = 0.0
+        for row in rows {
+            let h = row[1]
+            stud_panel(mut s, base, normal, left, right, bottom, row[0] - h * 0.5)
+            let sill = base.add(cross.scale(offset)).add(flight.Z.scale(row[0])).add(normal.scale(0.125))
+            s.sash(sill, normal, width, h)?
+            bottom = row[0] + h * 0.5
+        }
+        stud_panel(mut s, base, normal, left, right, bottom, size[1])
+        x = right
+    }
+    stud_panel(mut s, base, normal, x, size[0] * 0.5, 0.0, size[1])
+}
+
+priv fn barn_facade(mut s: Scene, sign: f32) needs { std.sys.Fs } fails { workers.Invalid } {
+    let x = 12.0 + sign * 12.0
+    let outside = x + sign * 0.17
+    let normal = flight.X.scale(sign)
+    for side in FARM_SIDES {
+        let wall = flight.v(x, side * 5.35, YARD)
+        boarded_wall(mut s, wall, normal, [5.3, 7.0], [side * 1.29], 1.12, [[2.28, 1.5], [5.96, 1.07]])?
+        barn_lantern(mut s, flight.v(outside, side * 6.638, YARD + 4.108), normal)
+        s.solid([x, side * 2.275, YARD + 5.715], [0.25, 0.85, 2.57], FALU)
+        s.trim([x, side * 5.35, YARD + 0.185], [0.33, 5.3, 0.37], SHALE)
+        s.trim([outside, side * 7.92, YARD + 3.5], [0.14, 0.22, 7.06], LINSEED)
+
+        let doors: [[f32; 4]; 2] = [[2.7, 2.9, 0.13, 4.11], [1.85, 1.98, 4.69, 3.68]]
+        for door in doors {
+            let width = door[1]
+            let height = door[3]
+            let center = flight.v(outside, side * (door[0] + width * 0.51), YARD + door[2] + height * 0.5)
+            barn_shutter(mut s, center, width, height, side, sign)
+        }
+
+        // Split the gable at the upper opening, clear of the hay hatch.
+        let outer = (PEAK - 8.5) * HALF_BARN / RISE
+        let mid = side * (1.85 + outer) * 0.5
+        s.solid([x, mid, YARD + 7.75], [0.25, outer - 1.85, 1.5], FALU)
+        for j in 0..12 {
+            let w = (HALF_BARN - outer) / 12.0
+            let y = outer + w * (j.to_f32() + 0.5)
+            let h = RISE * (1.0 - y / HALF_BARN)
+            s.solid([x, side * y, YARD + EAVES + h * 0.5], [0.249, w + 0.002, h], FALU)
+        }
+        for i in 0..=23 {
+            let y = 2.78 + i.to_f32() * 0.22
+            if (y - 6.64).abs() < 0.592 { continue }
+            let h = PEAK - y * RISE / HALF_BARN
+            s.trim([x + sign * 0.133, side * y, YARD + h * 0.5], [0.037, 0.047, h], tint(FALU, 0.94))
+        }
+    }
+
+    let top = flight.v(x, 0.0, YARD + (8.5 + PEAK) * 0.5)
+    let size = flight.v(0.25, 2.0 * HALF_BARN * (PEAK - 8.5) / RISE, PEAK - 8.5)
+    s.gable(top, size, flight.Q {}, FALU)
+    for tier in 0..16 {
+        let h = (PEAK - 8.5) / 16.0
+        let dz = h * (tier.to_f32() + 0.5)
+        let width = 2.0 * HALF_BARN * (PEAK - 8.5 - dz) / RISE
+        s.collider(flight.v(x, 0.0, YARD + 8.5 + dz), flight.v(0.25, width, h))
+    }
+    for (z, length) in [(4.36f32, 11.96f32), (8.5, 8.34)] {
+        s.trim([outside, 0.0, YARD + z], [0.16, length, 0.13], FARM_TAR)
+        s.trim([outside + sign * 0.05, 0.0, YARD + z + 0.115], [0.38, length + 0.04, 0.11], LINSEED)
+    }
+
+    let anchor = flight.v(outside, 0.0, YARD + 9.49)
+    let q = turn_z(-sign * std.f32.HALF_PI)
+    let center = anchor.add(q.rotate_fused(flight.v(0.0, 0.66425, 0.235628)))
+    let (_, bounds) = model_preset(HAYLIFT_ID.to_u64())
+    s.place_model(HAYLIFT_ID.to_u64(), center, flight.V.from_array(bounds), q)?
+}
+
+priv fn barn_shutter(mut s: Scene, center: flight.V, width: f32, height: f32, side: f32, sign: f32) {
+    let face = center.add(flight.X.scale(sign * 0.079))
+    let dy = flight.Y.scale(side * (width * 0.5 - 0.09))
+    let dz = flight.Z.scale(height * 0.5 - 0.115)
+    s.obb(center, flight.v(0.14, width, height), flight.Q {}, OXBLOOD)
+    barn_latch(mut s, face, side, sign, width, height)
+    for dir in FARM_SIDES {
+        s.block(face.add(dz.scale(dir)), flight.v(0.089, width, 0.134), FALU)
+        s.block(face.add(dy.scale(dir)), flight.v(0.091, 0.14, height), FALU)
+        farm_beam(mut s, face.sub(dy).add(dz.scale(dir)), face.add(dy).sub(dz.scale(dir)), 0.122, FALU)
+        let wheel = face.add(dy.scale(dir * 0.79)).add(dz).add(flight.Z.scale(0.247))
+        s.block(wheel.sub(flight.Z.scale(0.17)), flight.v(0.113, 0.1, 0.33), FARM_TAR)
+        s.cylinder(wheel, flight.v(0.147, 0.147, 0.14), turn_y(std.f32.HALF_PI), FARM_TAR)
+    }
+    s.block(face.add(flight.Y.scale(-side * width * 0.48)), flight.v(0.21, 0.154, height + 0.09), LINSEED)
+}
+
+priv fn barn_latch(mut s: Scene, face: flight.V, side: f32, outward: f32, span: f32, height: f32) {
+    let out = flight.X.scale(outward)
+    let along = flight.Y.scale(side)
+    let anchor = face.add(out.scale(0.103)).sub(along.scale(span * 0.5 - 0.234)).sub(flight.Z.scale(height * 0.24))
+    s.block(anchor, flight.v(0.027, 0.101, 0.391), FARM_TAR)
+    let end = anchor.add(out.scale(0.089))
+    for z in [0.131f32, -0.131] {
+        let shift = flight.Z.scale(z)
+        rod(mut s, anchor.add(shift), end.add(shift), 0.035, BARN_IRON)
+    }
+    rod(mut s, end.sub(flight.Z.scale(0.129)), end.add(flight.Z.scale(0.129)), 0.039, BARN_IRON)
+    let hinge = face.add(out.scale(0.079)).add(along.scale(span * 0.5 - 0.452))
+    for f in [-0.38f32, 0.38] {
+        let at = hinge.add(flight.Z.scale(height * f))
+        s.block(at, flight.v(0.034, 0.872, 0.082), FARM_TAR)
+        for offset in [-0.368f32, -0.048, 0.269] {
+            let screw = at.add(along.scale(offset))
+            rod(mut s, screw, screw.add(out.scale(0.043)), 0.034, ZINC)
+        }
+    }
+}
+
+priv fn barn_lantern(mut s: Scene, mount: flight.V, normal: flight.V) {
+    let end = mount.add(normal.scale(0.512))
+    let bulb = end.sub(flight.Z.scale(0.283))
+    rod(mut s, mount.sub(normal.scale(0.034)), end, 0.049, BARN_IRON)
+    rod(mut s, mount.sub(flight.Z.scale(0.234)), end.sub(normal.scale(0.103)), 0.026, BARN_IRON)
+    rod(mut s, end, bulb, 0.058, FARM_TAR)
+    for (z, r) in [(0.136f32, 0.154f32), (0.115, 0.234), (0.094, 0.294), (0.081, 0.339)] {
+        s.cylinder(bulb.add(flight.Z.scale(z)), flight.v(r, r, 0.024), flight.Q {}, FARM_TAR)
+    }
+    s.sphere(bulb, flight.v(0.167, 0.167, 0.207), [1.0, 0.756, 0.413, 2.0])
+}
+
+priv fn barn_flank(mut s: Scene, side: f32) needs { std.sys.Fs } fails { workers.Invalid } {
+    let y = side * HALF_BARN
+    let normal = flight.Y.scale(side)
+    for end in FARM_SIDES {
+        let x = 12.0 + 7.5 * end
+        let base = flight.v(x, y, YARD)
+        let windows = [-2.8f32, 0.0, 2.8]
+        boarded_wall(mut s, base, normal, [9.0, 7.0], windows, 1.31, [[2.47, 1.74]])?
+        s.trim([x, y, YARD + 0.3], [9.0, 0.38, 0.6], SHALE)
+        s.trim([x, y + side * 0.16, YARD + 4.49], [9.03, 0.18, 0.22], LINSEED)
+        for i in -18i32..=18 {
+            let dx = i.to_f32() * 0.24
+            if dx.abs() < 0.705 || (dx.abs() - 2.8).abs() < 0.704 { continue }
+            s.trim([x + dx, y + side * 0.124, YARD + 3.78], [0.043, 0.035, 6.44], tint(FALU, 0.93))
+        }
+        for dx in windows {
+            for dy in [-0.5f32, -0.3, -0.1, 0.1, 0.3, 0.5] {
+                s.trim([x + dx + dy, y + side * 0.145, YARD + 5.87], [0.085, 0.033, 0.94], OXBLOOD)
+            }
+        }
+        s.trim([x - end * 4.48, y + side * 0.076, YARD + 3.5], [0.19, 0.27, 7.0], LINSEED)
+    }
+    let base = flight.v(12.0, y, YARD + 4.46)
+    boarded_wall(mut s, base, normal, [6.0, 2.54], [-1.4, 1.4], 1.81, [[1.34, 1.23]])?
+    s.trim([12.0, y, YARD + 4.47], [6.32, 0.42, 0.24], LINSEED)
+}

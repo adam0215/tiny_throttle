@@ -1,0 +1,144 @@
+namespace lighting
+
+/// The optional second ground page stores optical depth and tyre
+/// coordinates. Its axes agree with the YARD_MAP and FARM_MAP uniforms.
+@derive(Copy)
+priv struct Projection { x: f32, y: f32, dx: f32, dy: f32 }
+
+priv const HARBOUR: Projection = Projection { x: -8.0, y: 35.0, dx: 2.625, dy: 4.0 }
+priv const VALLEY: Projection = Projection { x: 12.0, y: 0.0, dx: 3.0, dy: 4.0 }
+
+priv fn road_x(g: Projection, col: u64) -> f32 { g.x + (col.to_f32() - ORIGIN) / g.dx }
+priv fn road_y(g: Projection, row: u64) -> f32 { g.y + (row.to_f32() - ORIGIN) / g.dy }
+
+priv fn road_cell(g: Projection, x: f32, y: f32) -> (u64, u64) {
+    let edge = CONTACT_SIDE.to_f32()
+    let x0 = ((x - g.x) * g.dx + edge * 0.5).clamp(0.0, edge)
+    let y0 = ((y - g.y) * g.dy + edge * 0.5).clamp(0.0, edge)
+    (x0.to_u64(), y0.to_u64())
+}
+
+priv fn leaks(s: world.Surface) -> bool {
+    if s.shape != 6 || s.group != 0 || (s.center.z - 7.0).abs() >= 3.0 { return false }
+    s.model == world.FORKLIFT_ID || s.model == world.TRACTOR_ID || s.model == world.BOGIE_ID || s.model == world.WINCH_ID
+}
+
+priv fn traffic_key(surfaces: [world.Surface], place: world.Place) -> u64 {
+    let h = digest("traffic-v5")
+    if place == .Appelbacken { h.update("wheel-frame-v2") }
+    hash_word(mut h, place.id())
+    for s in surfaces {
+        let contributes = match place {
+            .Varvet => world.Roofs.candidate(s) || leaks(s),
+            .Appelbacken => s.is_foliage() || s.shape == 9,
+            _ => false,
+        }
+        if !contributes { continue }
+        hash_word(mut h, s.shape.to_u64() | (s.model.to_u64() << 32) | (s.group.to_u64() << 48))
+        hash_vec(mut h, s.center)
+        hash_vec(mut h, s.size)
+        hash_quat(mut h, s.rotation)
+    }
+    h.finish()
+}
+
+priv fn ramp(x: f32) -> f32 {
+    let t = x.clamp(0.0, 1.0)
+    t * t * (3.0 - 2.0 * t)
+}
+
+priv fn cover(g: Projection, mut values: [f32], x: f32, y: f32, rx: f32, ry: f32, gain: f32) {
+    let (x0, y0) = road_cell(g, x - rx, y - ry)
+    let (x1, y1) = road_cell(g, x + rx + 1.0 / g.dx, y + ry + 1.0 / g.dy)
+    for row in y0..y1 {
+        let dy = (road_y(g, row) - y) / ry
+        for col in x0..x1 {
+            let dx = (road_x(g, col) - x) / rx
+            let i = row * CONTACT_SIDE + col
+            let w = gain * ramp(1.0 - (square(dx) + square(dy)))
+            values[i] += w * (1.0 - values[i])
+        }
+    }
+}
+
+/// Canopies shed litter across their footprint. Only branches near the
+/// ground raise the soil underneath. Preserve both sides of each wheel rut.
+priv fn orchard(surfaces: [world.Surface]) -> Vec<u8> {
+    let litter = Vec.filled<f32>(CONTACT_SIDE * CONTACT_SIDE, 0.0)
+    let height = Vec.filled<f32>(CONTACT_SIDE * CONTACT_SIDE, 0.0)
+    for s in surfaces {
+        if s.is_foliage() && largest(s.size) > 0.51 {
+            let x = s.center.x + 0.13 * s.size.z
+            let y = s.center.y - 0.05 * s.size.z
+            cover(VALLEY, mut litter, x, y, s.size.x * 0.72 + 0.37, s.size.y * 0.72 + 0.37, 0.42)
+        } else if s.shape == 9 && s.size.x > 0.082 {
+            let p = s.lower_end()
+            if (p.z - world.Place.Appelbacken.footing(p.x, p.y)).abs() > 0.69 { continue }
+            let radius = 0.63 + s.size.x.min(1.1) * 1.37
+            cover(VALLEY, mut litter, p.x, p.y, radius * 1.37, radius * 1.37, 0.92)
+            cover(VALLEY, mut height, p.x, p.y, radius, radius, 0.048)
+        }
+    }
+
+    let page = Vec.filled<u8>(PAGE_BYTES, 0)
+    for row in 0..CONTACT_SIDE {
+        let y = road_y(VALLEY, row)
+        let river = world.stream(y)
+        for col in 0..CONTACT_SIDE {
+            let i = row * CONTACT_SIDE + col
+            let (depth, wheel) = world.wheel_imprint(road_x(VALLEY, col), y, river)
+            let bed = height[i].min(0.0625) + depth
+            page[i * 4] = unorm(litter[i])
+            page[i * 4 + 1] = unorm(0.5 - bed * 8.0)
+            page[i * 4 + 2] = unorm(0.5 + wheel[0])
+            page[i * 4 + 3] = unorm(0.5 + 0.5 * wheel[1])
+        }
+    }
+    page
+}
+
+priv fn wheels(distance: f32) -> f32 { ramp((0.42 - (distance - 0.91).abs()) * 3.46) }
+
+priv fn yard(surfaces: [world.Surface]) -> Vec<u8> {
+    let sky = world.Roofs.over(surfaces, .Varvet)
+    let grease = Vec.filled<f32>(CONTACT_SIDE * CONTACT_SIDE, 0.0)
+    for s in surfaces {
+        if !leaks(s) { continue }
+        for (d, r) in [(0.0f32, 1.13f32), (0.74, 0.57), (-0.63, 0.37)] {
+            let leak = s.center.add(s.rotation.rotate_fused(flight.v(d, d * 0.41, 0.0)))
+            cover(HARBOUR, mut grease, leak.x, leak.y, r, r * 0.74, 0.93)
+        }
+    }
+
+    let columns = Vec.from_fn(CONTACT_SIDE) { i =>
+        let x = road_x(HARBOUR, i)
+        let shift = (x * 0.065).sin() * 0.33
+        let bay = (x / 17.0).round()
+        let dx = (x - bay * 17.0).abs()
+        let offset = 1.37 * (bay * 4.23).sin()
+        let width = ramp((2.1 + 0.82 * (bay * 1.89).cos() - dx) * 4.0)
+        (x, shift, offset, width)
+    }
+
+    let page = Vec.filled<u8>(PAGE_BYTES, 0)
+    for row in 0..CONTACT_SIDE {
+        let y = road_y(HARBOUR, row)
+        let road = (y + 6.9).abs().min((y - 49.5).abs())
+        for col in 0..CONTACT_SIDE {
+            let (x, shift, repair, width) = columns[col]
+            let lane = (road - 2.57 + shift).abs()
+            let door = (y - 20.0 + shift).abs()
+            let turn = if x >= -64.0 && x < -47.0 && y >= 5.0 && y < 22.0 {
+                wheels(((square(x + 47.0) + square(y - 5.0)).sqrt() - 15.0).abs())
+            } else { 0.0 }
+            let track = wheels(lane).max(wheels(door) * 0.68).max(turn)
+            let patch = width * ramp((0.96 - (road - 2.61 - repair).abs()) * 4.0)
+            let i = row * CONTACT_SIDE + col
+            page[i * 4] = unorm(sky.rain(flight.v(x, y, 7.0)))
+            page[i * 4 + 1] = unorm(track)
+            page[i * 4 + 2] = unorm(patch)
+            page[i * 4 + 3] = unorm(grease[i])
+        }
+    }
+    page
+}

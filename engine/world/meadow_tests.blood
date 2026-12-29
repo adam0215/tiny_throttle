@@ -1,0 +1,129 @@
+namespace world
+
+test "individual stalks share their index prefix with distant silhouettes" {
+    let indices = planting_indices()
+    assert indices.len() == 2 * (GRASS_FULL + REED_INDICES)
+    for i in 0..GRASS_DETAIL {
+        let v = std.bytes.load_u16_le(indices, i * 2).to_u64()
+        assert v < STALK_BASE
+        if i < GRASS_DISTANT { assert v >= 8 && v < 40 }
+    }
+    for i in 0..SHOOTS {
+        let first = STALK_BASE + i * STALK_VERTICES
+        let start = GRASS_DETAIL + i * STALK_INDICES
+        let seen = [false; 64]
+        for j in start..(start + STALK_INDICES) {
+            let v = std.bytes.load_u16_le(indices, j * 2).to_u64()
+            assert v >= first && v < first + STALK_VERTICES
+            seen[v - first] = true
+        }
+        for found in seen { assert found }
+    }
+    for i in GRASS_FULL..(GRASS_FULL + REED_INDICES) {
+        let v = std.bytes.load_u16_le(indices, i * 2).to_u64()
+        assert v >= REED_BASE && v < REED_BASE + 8 * BLADES + 30
+    }
+}
+
+test "packed wheel gradients keep flattened stems aligned with the terrain" {
+    let offsets: [f32; 3] = [-1.0, 0.0, 1.0]
+    for center in [flat(-270.0, -240.0), flat(-279.0, -213.0), flat(-93.0, 17.0)] {
+        let packed = wheel_phase(center)
+        let dx = (((packed >> 8) & 63).to_f32() - 32.0) / 448.0
+        let dy = (((packed >> 14) & 63).to_f32() - 32.0) / 448.0
+        for x in offsets {
+            for y in offsets {
+                let phase = (packed & 255).to_f32() / 255.0 + (dx * x + dy * y)
+                let .Some(pass) = tracks(center.x + x, center.y + y) else { assert false; return }
+                let error = pass - phase
+                assert (error - error.round()).abs() * 15.86 < 0.075
+            }
+        }
+    }
+}
+
+test "adjacent meadow beds share their edges and merge in both orders" {
+    let line = Vec.from_fn(GRID + 3) { i => (i % 16).to_u8() }
+    assert sow(line, 0) == 0x2110 && sow(line, 1) == 0x3221
+    let tiles: [[u32; 3]; 8] = [
+        [2, 4, 0], [4, 7, 0], [7, 9, SEAM], [9, 10, SEAM],
+        [14, 15, 0], [12, 14, 0], [16, 20, OATS], [20, 21, REEDS]
+    ]
+    let commands = [frame.Draw {}; 8]
+    assert merge_beds(tiles[..], 0, mut commands[..]) == 5
+    assert commands[0].start == 2 && commands[0].count == 5 && commands[0].mesh.count == GRASS_DETAIL
+    assert commands[1].start == 7 && commands[1].count == 3 && commands[1].mesh.count == 12
+    assert commands[2].start == 12 && commands[2].count == 3
+    assert commands[3].mesh.count == GRASS_FULL
+    assert commands[4].mesh.first == GRASS_FULL && commands[4].mesh.count == REED_INDICES
+}
+
+priv fn meadow_lens(z: f32) -> frame.Frustum {
+    Lens.look(flight.v(-24.0, 0.0, z), flight.X, flight.Z, 1.31, 16.0 / 9.0).frustum()
+}
+
+test "planting clears the barn and kart track and preserves the open field" {
+    provide { std.sys.Host } {
+        let scene = Place.Appelbacken.scene()?
+        let site = scene.site()?
+        let field = flight.Field { heights: site.heights.view_of(), width: GRID, pitch: site.place.pitch() }
+        let live = occupancy(site, field)
+        assert live[256 * MEADOW_EDGE + 262] == 0
+        assert live[211 * MEADOW_EDGE + 225] == 0
+        assert live[351 * MEADOW_EDGE + 300] == ALL_SITES
+        let m = scene.meadow(site)
+        let beds = bed_count(m)
+        assert beds > MEADOW_EDGE * MEADOW_EDGE / 2 && m.beds.len() == 40 * beds
+        let scratch = m.scratch()
+        m.uploaded()
+        assert m.beds.is_empty() && m.indices.is_empty()
+        let count = m.visible(meadow_lens(25.0), mut scratch)
+        let detail = false
+        let far = false
+        for i in 0..count {
+            let d = scratch.commands[i]
+            assert d.start + d.count <= beds
+            assert d.count > 0 && d.mesh.first + d.mesh.count <= GRASS_FULL + REED_INDICES
+            if d.detail == 0 { detail = true }
+            if d.detail == 2 { far = true }
+        }
+        assert detail && far
+        assert m.visible(meadow_lens(195.0), mut scratch) == 0
+        let empty = (Meadow {}).scratch()
+        let overflow = m.try_visible(meadow_lens(25.0), mut empty) catch { frame.CapacityExceeded {} => std.u64.MAX }
+        assert overflow == std.u64.MAX
+    }
+}
+
+test "bank reeds retain fans and separate brown seed heads" {
+    provide { std.sys.Host } {
+        let scene = Place.Appelbacken.scene()?
+        let m = scene.meadow(Site { place: .Appelbacken })
+        let counts = [0u64; 2]
+        for i in 0..bed_count(m) {
+            let at = i * BED_STRIDE
+            let flags = std.bytes.load_u32_le(m.beds, at + 36) >> 16
+            if flags >= 2 { continue }
+            assert workers.scalar(m.beds, at + 8) < 0.0
+            assert workers.scalar(m.beds, at + 4).abs() < 85.0
+            assert workers.scalar(m.beds, at + 12) >= 9.81
+            assert workers.scalar(m.beds, at + 24) > 0.3
+            counts[flags.to_u64()] += 1
+        }
+        assert counts[0] > 90 && counts[1] > 15
+    }
+}
+
+test "a raised seam follows the authored root instead of sea level" {
+    let scene = Scene { place: .Blueprint }
+    let root = flight.v(1.5, 2.1, 7.0)
+    let q = flight.Q.axis(flight.X, 0.422)
+    let axis = q.rotate_fused(flight.Z).scale(0.428)
+    scene.tuft(root.add(axis.scale(0.5)), flight.v(0.35, 0.31, 0.428), q, [0.25, 0.41, 0.16, 27.0])
+    let m = scene.meadow(Site { place: .Blueprint })
+    assert bed_count(m) == 1
+    let p = flight.v(workers.scalar(m.beds, 0), workers.scalar(m.beds, 4), workers.scalar(m.beds, 12))
+    let a = flight.v(workers.scalar(m.beds, 16), workers.scalar(m.beds, 20), workers.scalar(m.beds, 24))
+    assert p.sub(root).length() < 0.00001 && a.sub(axis).length() < 0.00001
+    assert workers.scalar(m.beds, 8) == -0.35
+}

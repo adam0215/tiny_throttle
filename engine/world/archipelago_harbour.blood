@@ -1,0 +1,97 @@
+namespace world
+
+// The west end follows the parcel edges above the slip. Three short sheds
+// share the later landing. The last two turn toward the bathing cove.
+// X, width, length, eaves, angle, setback, old sill height and finish.
+priv fn painted_row(mut s: Scene) needs { std.sys.Fs } fails { workers.Invalid } {
+    let chalk_blue: [f32; 4] = [0.35, 0.54, 0.67, 26.0]
+    let pear: [f32; 4] = [0.495, 0.661, 0.515, 26.0]
+    let yellow: [f32; 4] = [0.93, 0.716, 0.336, 26.0]
+    let dusk: [f32; 4] = [0.275, 0.425, 0.492, 26.0]
+    let sheds: [(f32, f32, f32, f32, f32, f32, f32, [f32; 4]); 14] = [
+        (-49.1, 5.48, 8.64, 3.54, -0.123, 0.0, 0.0, FALUN),
+        (-42.83, 5.37, 8.97, 3.20, -0.083, 0.0, -0.082, pear),
+        (-36.45, 5.12, 8.35, 3.36, -0.067, 0.0, -0.056, OXIDE),
+        (-30.43, 4.76, 8.38, 3.03, -0.04, 0.0, 0.028, chalk_blue),
+        (-22.96, 5.28, 7.44, 3.56, 0.124, -0.18, 0.084, SNOW),
+        (-16.06, 5.88, 7.13, 4.19, 0.079, 0.0, 0.0, FALUN),
+        (-9.41, 5.09, 8.09, 3.16, 0.112, -0.48, -0.059, yellow),
+        (11.42, 5.64, 8.55, 3.41, 0.135, -0.41, 0.062, dusk),
+        (17.91, 5.81, 8.01, 3.72, 0.088, 0.0, 0.084, OXIDE),
+        (24.47, 5.16, 7.26, 3.11, 0.069, -0.61, 0.0, FALUN),
+        (30.26, 4.14, 6.53, 3.17, -0.014, -0.18, 0.092, LIMEWASH),
+        (52.22, 5.33, 7.06, 3.07, -0.191, 0.0, 0.0, FALUN),
+        (58.99, 5.60, 9.23, 3.13, -0.165, -0.12, 0.061, tint(FALUN, 0.84)),
+        (67.31, 5.96, 9.56, 4.18, -0.036, -0.24, 0.0, OXIDE),
+    ]
+    for serial in 0..sheds.len() {
+        let (x, w, len, h, yaw, dy, dz, paint) = sheds[serial]
+        let hinge = flight.v(x, 4.94, 1.8)
+        s.group(hinge, flight.v(0.0, dy, dz), yaw) { batch =>
+            let deck_width = w + 0.69
+            let y = 4.94 - (len + 1.984) * 0.5
+            let platform = coastal(flight.v(x, y, 1.8), 0.0)
+            jetty(mut batch, platform, deck_width, len + 1.984, 2)
+
+            // Keep the batten lines below the house separate from the seawall.
+            let feet: [f32; 2] = [-2.119, 2.117]
+            for sign in COAST_SIDES {
+                let u = sign * (w * 0.5 - 0.1)
+                for v in feet {
+                    platform.pile(mut batch, flight.v(u, v, -2.16), flight.v(u, v, -0.206), 0.261, TAR)
+                }
+                platform.solid(mut batch, flight.v(u, 0.0, -0.31), flight.v(0.221, len + 1.1, 0.194), TIMBER)
+            }
+            let facade = coastal(flight.v(x, 4.62 - len * 0.5, 1.8), std.f32.HALF_PI)
+            boat_shed(mut batch, facade, flight.v(len, w, h), paint, serial)?
+            let edge = 4.94 - len - 1.984
+            let landing = coastal(flight.v(x, edge, 1.8), 0.0)
+            wharf(mut batch, landing, deck_width, serial)
+            alongside(mut batch, serial, landing, dz)?
+            cleat(mut batch, coastal(flight.v(x - 1.9, edge + 0.21, 1.8), 0.0))?
+            if serial % 3 == 0 {
+                swim_ladder(mut batch, coastal(flight.v(x + 1.47, edge, 1.8), 0.0))
+            } else {
+                lobster_pot(mut batch, coastal(flight.v(x + 1.72, edge + 0.799, 1.8), -0.25))?
+            }
+            if serial % 4 == 1 {
+                lifering(mut batch, coastal(flight.v(x - 1.919, 4.62 - len - 0.13, 3.407), 0.0))?
+            }
+            // Keep pitched braces outside the central flight line.
+            for side in COAST_SIDES {
+                let lower = flight.v(side * (w * 0.5 - 0.11), -2.117, -1.301)
+                platform.rod(mut batch, lower, lower.add(flight.v(-side * 0.735, 0.0, 1.005)), 0.105, TAR)
+            }
+
+            // The newer walk bridges the setback at each old sill.
+            let sill = coastal(hinge, 0.0)
+            let pos = flight.v(0.0, 0.24 - dy * 0.5, -0.061)
+            sill.solid(mut batch, pos, flight.v(1.63, 0.66 - dy, 0.11), tint(DECKING, 0.91))
+            let repair = if serial % 3 == 0 { tint(TIMBER, 1.23) } else { tint(DECKING, 0.93) }
+            for j in 0..3 {
+                let stripe = -0.38 + j.to_f32() * 0.154
+                let strip = flight.v(stripe + 0.5, -(len + 1.984) * 0.5 + 0.64, 0.006)
+                platform.trim(mut batch, strip, flight.v(0.142, 1.05, 0.012), repair)
+            }
+        }?
+    }
+}
+
+// The open strip along Y=0 links the private pier, main quay, marina
+// and cleft in the eastern headland. No rail crosses the launch point.
+priv fn coastal_harbour(mut s: Scene) needs { std.sys.Fs } fails { workers.Invalid } {
+    promenade(mut s)?
+    painted_row(mut s)?
+    bathing_jetty(mut s)?
+    jetty(mut s, coastal(flight.v(-68.52, 0.0, 1.4), 0.0), 10.281, 2.921, 3)
+    jetty(mut s, coastal(flight.v(-77.23, -0.017, 1.4), std.f32.HALF_PI), 10.0, 7.14, 3)
+    let sauna = coastal(flight.v(-77.0, 0.0, 1.4), std.f32.HALF_PI)
+    sauna.model(mut s, BASTU_ID, flight.v(0.0, 0.005, 0.0))?
+    swim_ladder(mut s, coastal(flight.v(-66.9, -1.461, 1.4), 0.0))
+    cleat(mut s, coastal(flight.v(-64.124, -1.143, 1.4), 0.0))?
+    cleat(mut s, coastal(flight.v(-64.124, 1.143, 1.4), 0.0))?
+    lobster_pot(mut s, coastal(flight.v(-69.62, 0.937, 1.4), 0.26))?
+    cafe_terrace(mut s)?
+    moored_boats(mut s)?
+    drying_shed(mut s)?
+}

@@ -1,0 +1,89 @@
+namespace lighting
+
+priv fn brick_read(data: Bake, cell: u64, dx: u64, n: u64) -> u32 {
+    let index = cell + 48 * 24
+    let brick = std.bytes.load_u32_le(data.charts, 4 * index)
+    assert data.addresses[2 + 6 + index] == brick
+    let bits = brick.to_u64()
+    assert bits >> 28 == n
+    let x = (bits & 255) + dx
+    let y = ((bits >> 8) & 255) + n / 2
+    let z = ((bits >> 16) & 4095) + n / 2
+    let i = x + data.brick_dims[0] * (y + data.brick_dims[1] * z)
+    std.bytes.load_u32_le(data.bricks, 4 * i)
+}
+
+test "the atlas resolves the same sample on either side of a brick boundary" {
+    provide { std.sys.MemFs(), std.tasks.PoolTasks } {
+        let scene = world.Scene { place: .Blueprint }
+        scene.surfaces.push(fixture(flight.v(0.0, 2.0, 2.0), flight.V.splat(1.0), 0, 1.0))
+        for (q, n) in [(Quality.Quick, 4u64), (Quality.Final, 8)] {
+            let data = dry_run(scene, flight.Z, q)?
+            assert data.report.refined == 2 * (n + 1) * (n + 1) * (n + 1)
+            assert std.bytes.load_u32_le(data.charts, 0) == 0
+            let left = brick_read(data, 19, n, n)
+            assert left == brick_read(data, 20, 0, n)
+            assert left >> 24 > 40 && brick_read(data, 20, n, n) >> 24 == 0
+        }
+    }
+}
+
+priv fn washer_read(data: Bake, side: u64, dx: u64) -> u32 {
+    let index = Volume.at(.Blueprint).count() + 4 + side
+    let word = std.bytes.load_u32_le(data.charts, index * 4)
+    assert data.addresses[2 + 4 + side] == word
+    let bits = word.to_u64()
+    let w = 1 + ((bits >> 22) & 31)
+    let h = 1 + (bits >> 27)
+    let x = (bits & 2047) + w + w / 2 + dx
+    let y = ((bits >> 11) & 2047) + h / 2
+    std.bytes.load_u32_le(data.charts, 4 * (y * data.chart_size + x))
+}
+
+test "a washer darkens only the face beneath it" {
+    provide { std.sys.MemFs(), std.tasks.PoolTasks } {
+        let scene = world.Scene { place: .Blueprint }
+        scene.surfaces.push(fixture(flight.v(0.0, 0.0, 1.0), flight.v(0.5, 0.5, 0.048), 0, 1.0))
+        let bare = dry_run(scene, flight.Z, .Final)?
+        scene.surfaces.push(fixture(flight.v(0.0, 0.0, 1.027), flight.v(0.067, 0.067, 0.006), 1, 1.0))
+        let fitted = dry_run(scene, flight.Z, .Final)?
+        let a = washer_read(bare, 1, 0) >> 24
+        let b = washer_read(fitted, 1, 0) >> 24
+        let c = washer_read(fitted, 1, 7) >> 24
+        assert b + 70 < a && c == a
+        assert washer_read(bare, 0, 0) == washer_read(fitted, 0, 0)
+        assert (washer_read(fitted, 1, 1) & 255) > 150
+    }
+}
+
+// Validate the full field capacities and the shader-visible descriptors
+// without tracing millions of probes in every local test run.
+test "the final atlases fit every world and refine every outdoor and kitchen launch" {
+    provide { std.sys.Host } {
+        for p in world.PLACES {
+            let scene = p.scene()?
+            let (parts, _) = world.receivers(scene.surfaces, false)?
+            let grid = grid_for(p, .Final)
+            let v = grid.volume
+            let points = starts(p)
+            let layout = brick_layout(grid, as_solids(parts), .Final, points)?
+            assert brick_bytes(layout) < 100 * 1024 * 1024
+            for edge in layout.dims { assert edge <= 2048 }
+
+            let charts = chart_layout(scene.surfaces, .Final, v)
+            assert charts.size <= 2048 && charts.height <= 2048
+            assert charts.size * charts.height >= v.count() + 6 * scene.surfaces.len()
+            if p == .Blueprint { continue }
+
+            let table = Vec.filled<u8>(v.count() * 4, 0)
+            brick_table(layout, mut table)
+            for at in points {
+                let found = false
+                visit(v, offset(at, -0.18), offset(at, 0.18)) { i =>
+                    if table[i * 4 + 3] >> 4 == 8 { found = true }
+                }
+                assert found
+            }
+        }
+    }
+}

@@ -1,0 +1,45 @@
+namespace world
+
+priv fn cable_apex(i: u64, y: f32) -> flight.V {
+    let u = i.to_f32() / 16.0
+    let offset = 2.0 * u - 1.0
+    flight.v(119.0 + 15.88 * u, y, 22.386 + 3.312 * (offset * offset))
+}
+
+priv fn suspension_bridge(mut s: Scene) {
+    let west = BRIDGE_WEST
+    let east = BRIDGE_EAST
+    let rail = flight.Y.scale(rail_offset(2.61))
+    walkway_span(mut s, west, east, 2.61, [rail, rail])
+    let run = coastal(flight.V {}, 0.0)
+    let towers: [f32; 2] = [119.0, 134.88]
+    for y in [-13.202f32, -10.798] {
+        for x in towers {
+            let foot = flight.v(x, y, contour(x, y).0 - 0.81)
+            let top = flight.v(x, y, 25.745)
+            run.pile(mut s, foot, top, 0.283, SLATE)
+            run.pile(mut s, foot, foot.add(flight.Z.scale(1.181)), 0.585, GRANITE)
+            run.rod(mut s, top, top.add(flight.Z.scale(0.127)), 0.349, ZINC)
+        }
+        for i in 0..16 {
+            let p = cable_apex(i, y)
+            let t = (p.x - west.x) / (east.x - west.x)
+            let deck = flight.v(p.x, p.y, lerp_point(west, east, t).z - 0.071)
+            run.rod(mut s, p, cable_apex(i + 1, y), 0.086, SLATE)
+            run.rod(mut s, p, deck, 0.043, IRON)
+        }
+        run.pile(mut s, cable_apex(0, y), flight.v(west.x, y, west.z), 0.081, IRON)
+        run.pile(mut s, cable_apex(16, y), flight.v(east.x, y, east.z), 0.081, IRON)
+    }
+    for x in towers {
+        run.pile(mut s, flight.v(x, -13.391, 25.215), flight.v(x, -10.609, 25.215), 0.209, SLATE)
+    }
+
+    let platform = east.add(flight.X.scale(1.727))
+    walk_landing(mut s, platform, 3.454, 4.217)
+    for side in COAST_SIDES {
+        let at = platform.add(flight.Y.scale(side * 1.989))
+        walkway_rail(mut s, at.sub(flight.X.scale(1.588)), at.add(flight.X.scale(1.587)))
+    }
+    walkway_rail(mut s, east.add(flight.v(3.314, -1.989, 0.0)), east.add(flight.v(3.314, 1.989, 0.0)))
+}

@@ -1,0 +1,17 @@
+{
+  "name": "roll-and-hold",
+  "position_m": [0, 0, 20],
+  "segments": [
+    {
+      "ticks": 125,
+      "throttle": 0,
+      "rates_dps": [360, 0, 0],
+      "expect": {"up": [0, -1, 0], "tolerance": 0.0001}
+    },
+    {
+      "ticks": 500,
+      "throttle": 0.25,
+      "expect": {"up": [0, -1, 0], "velocity_mps": [0, -9.80665, -12.2583125], "tolerance": 0.001}
+    }
+  ]
+}

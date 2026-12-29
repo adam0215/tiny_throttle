@@ -1,0 +1,139 @@
+namespace world
+
+// Finished floor is z=0. The street face lies at x=0 on the porch frame.
+// The front wall stops behind each window so its glazed leaves sit in shade.
+priv const REVEAL: f32 = 0.226
+
+@derive(Copy)
+priv struct Cottage {
+    size: flight.V
+    paint: [f32; 4]
+    serial: u64
+    front: CoastalSite
+}
+
+priv fn villa(h: Cottage) -> bool { h.serial is 1 | 3 | 7 | 9 | 24 }
+priv fn upper_floor(h: Cottage) -> bool { h.size.z > 5.0 }
+
+priv fn cottage_accent(h: Cottage) -> [f32; 4] {
+    match h.serial % 4 { 0 => OXIDE, 1 => PINE_GREEN, 2 => SEA_BLUE, _ => COAST_SAGE }
+}
+
+// Follow the lowest part of a sloping lot. Sample at about one metre,
+// then key the entire granite plinth into bedrock below that contour.
+priv fn coastal_plinth(mut s: Scene, site: CoastalSite, length: f32, width: f32) {
+    let bottom: f32 = -0.342
+    for i in 0..11 {
+        let u = 0.1 * (i.to_f32() - 5.0)
+        for sign in COAST_SIDES {
+            let side = sign * 0.5
+            for (x, y) in [(side, u), (u, side)] {
+                let p = site.at(flight.v(x * length, y * width, 0.0))
+                bottom = bottom.min(contour(p.x, p.y).0 - p.z - 0.48)
+            }
+        }
+    }
+    site.solid(mut s, flight.Z.scale(0.5 * bottom), flight.v(length, width, -bottom), GRANITE)
+}
+
+priv fn wall_fill(mut s: Scene, house: Cottage, y: f32, span: f32, low: f32, high: f32) {
+    let center = flight.v(REVEAL * 0.5, y, (low + high) * 0.5)
+    house.front.solid(mut s, center, flight.v(REVEAL, span, high - low), house.paint)
+}
+
+priv fn street_wall(mut s: Scene, house: Cottage) needs { std.sys.Fs } fails { workers.Invalid } {
+    let w = house.size.y
+    let h = house.size.z
+    let facade = house.front
+    let offset = w * if villa(house) { 0.307 } else { 0.291 }
+    let width: f32 = if upper_floor(house) { 1.164 } else { 1.114 }
+    let left = offset - width * 0.5
+    let right = offset + width * 0.5
+    let bottom: f32 = 0.814
+    let head: f32 = 2.371
+    wall_fill(mut s, house, 0.0, left * 2.0, 0.0, h)
+    let outward = facade.yaw.rotate_fused(flight.X.neg())
+    for sign in COAST_SIDES {
+        let outer = w * 0.5 - right
+        wall_fill(mut s, house, sign * (right + outer * 0.5), outer, 0.0, h)
+        let y = sign * offset
+        wall_fill(mut s, house, y, width, 0.0, bottom)
+        let lower = facade.at(flight.v(0.0, y, (bottom + head) * 0.5))
+        s.sash(lower, outward, width, head - bottom)?
+        if upper_floor(house) {
+            let top = h - 0.557
+            let sill = top - 1.294
+            wall_fill(mut s, house, y, width, head, sill)
+            wall_fill(mut s, house, y, width, top, h)
+            let upper = facade.at(flight.v(0.0, y, (top + sill) * 0.5))
+            s.sash(upper, outward, width, top - sill)?
+        } else {
+            wall_fill(mut s, house, y, width, head, h)
+        }
+
+        // Stop the battens behind the projecting sill and head cap.
+        // Leave the gaps open to shadows.
+        let lane = (w * 0.5 - 0.124) / 18.0
+        for i in 1..=18 {
+            let at = sign * lane * i.to_f32()
+            let near_light = (at - y).abs() < 0.751
+            let low: f32 = if near_light && upper_floor(house) { h - 0.312 }
+                else if near_light { head + 0.281 }
+                else if at.abs() < 0.966 { 2.47 }
+                else { 0.129 }
+            if h > low {
+                let p = flight.v(-0.022, at, (h + low) * 0.5)
+                facade.trim(mut s, p, flight.v(0.048, 0.043, h - low), tint(house.paint, 1.027))
+            }
+            if near_light {
+                facade.trim(mut s, flight.v(-0.022, at, 0.376), flight.v(0.048, 0.045, 0.507), house.paint)
+            }
+        }
+    }
+    facade.trim(mut s, flight.v(-0.044, 0.0, 0.063), flight.v(0.147, w + 0.143, 0.131), SNOW)
+    if upper_floor(house) {
+        let bands: [(f32, f32, f32); 2] = [(2.989, 0.149, 0.167), (3.076, 0.189, 0.039)]
+        for (height, depth, thick) in bands {
+            facade.trim(mut s, flight.v(-0.04, 0.0, height), flight.v(depth, w + 0.132, thick), SNOW)
+        }
+    }
+}
+
+priv fn cottage(mut s: Scene, site: CoastalSite, size: flight.V, paint: [f32; 4], serial: u64)
+    needs { std.sys.Fs } fails { workers.Invalid } {
+    let front = site.shifted(flight.X.scale(-size.x * 0.5), 0.0)
+    let house = Cottage { size, paint, serial, front }
+    let wall = size.z
+    let rise = size.y * (0.283 + 0.043 * (serial % 3).to_f32())
+    let tiles = match serial % 7 { 0 => SLATE, 1 | 2 | 3 => ROOF_TILE, _ => CLAY_TILE }
+    coastal_plinth(mut s, site, size.x + 0.096, size.y + 0.118)
+    site.solid(mut s, flight.v(REVEAL * 0.5, 0.0, wall * 0.5), size.sub(flight.X.scale(REVEAL)), paint)
+    coastal_fascia(mut s, site, size)
+    let top = site.shifted(flight.Z.scale(wall), 0.0)
+    coastal_roof(mut s, top, flight.v(size.x, size.y, rise), paint, tiles)
+    street_wall(mut s, house)?
+    cottage_entry(mut s, house)?
+    cottage_gable(mut s, house, rise, tiles)?
+    cottage_chimney(mut s, house, top, rise)
+    if serial is 1 | 3 | 5 | 6 | 8 | 9 | 13 | 14 | 17 | 21 | 24 | 29 {
+        cottage_dormer(mut s, house, site, rise, tiles)
+    }
+
+    let back = site.shifted(flight.X.scale(size.x * 0.5), std.f32.PI)
+    if serial <= 10 && site.origin.y > 10.0 { lane_door(mut s, back, house) }
+    coastal_sash(mut s, back.shifted(flight.Z.scale(wall + 0.56), 0.0), 1.13, 1.244)
+    let windows: [f32; 3] = [-0.335, 0.0, 0.335]
+    for sign in COAST_SIDES {
+        let opening = back.shifted(flight.v(0.0, sign * size.y * 0.29, 1.566), 0.0)
+        coastal_sash(mut s, opening, 1.24, 1.496)
+        let side = site.shifted(flight.Y.scale(size.y * 0.5 * sign), -sign * std.f32.HALF_PI)
+        for y in windows {
+            let lower = side.shifted(flight.v(0.0, y * size.x, 1.566), 0.0)
+            coastal_sash(mut s, lower, 1.248, 1.496)
+            if upper_floor(house) {
+                let upper = side.shifted(flight.v(0.0, y * size.x, 4.259), 0.0)
+                coastal_sash(mut s, upper, 1.249, 1.199)
+            }
+        }
+    }
+}

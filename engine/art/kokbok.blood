@@ -1,0 +1,102 @@
+namespace art.kokbok
+
+// The eleven volumes of the island bookcase, measured in millimetres.
+priv const MARINE: str = "Indigo buckram@7"
+priv const MUSTARD: str = "Ochre linen@7"
+priv const TOMATO: str = "Lacquered poppy@4"
+priv const LINEN: str = "Cloth of flax@7"
+priv const BAY: str = "Sage buckram@7"
+priv const GILT: str = "Stamped foil@5"
+priv const IVORY: str = "Velin@6"
+priv const PULP: str = "Wood pulp@6"
+priv const BROWN: str = "Exposed signatures@6"
+priv const INK: str = "Indigo ink@4"
+
+pub struct Volume {
+    pub title: str
+    x: f64
+    pub height: f64 = 301.0
+    pub width: f64 = 42.0
+    pub depth: f64 = 217.0
+    // Cloth, lettering, paper, exposed edge and ribbon.
+    colors: [str; 5]
+    pub shelf: u64 = 0
+}
+
+priv fn fit(book: Volume) -> ([f64; 3], [f64; 3], [f64; 3], [[f64; 3]; 3], Vec<str>) {
+    let size = [book.width, book.depth, book.height]
+    let center = [book.x, 281.0 - book.depth/2.0, 180.0 + book.height/2.0]
+    let base = [book.x, 281.0 - book.depth, 180.0]
+    let axes = art.AXES
+    if book.shelf > 0 {
+        // Turn the front cover up so that the titles read left to right.
+        size = [book.height, book.depth, book.width]
+        center = [book.x, 172.0, 543.0 + 42.0*(book.shelf-1).to_f64()]
+        base = art.add(center, [book.height/2.0, -book.depth/2.0, 0.0])
+        axes = [art.Z, art.Y, art.mul(art.X, -1.0)]
+    }
+    let colors: Vec<str> = [c.clone() for c in book.colors]
+    colors.push(GILT.clone())
+    colors.push(TOMATO.clone())
+    colors.push(BAY.clone())
+    (art.mul(center, 0.001), art.mul(size, 0.001), art.mul(base, 0.001), axes, move colors)
+}
+
+pub fn palette(mut kit: art.Kit) {
+    kit.paint(MARINE, [40, 66, 83])
+    kit.paint(MUSTARD, [206, 154, 79])
+    kit.paint(TOMATO, [166, 57, 34])
+    kit.paint(LINEN, [232, 220, 187])
+    kit.paint(BAY, [89, 123, 108])
+    kit.paint(GILT, [244, 191, 102])
+    kit.paint(IVORY, [244, 235, 211])
+    kit.paint(PULP, [218, 198, 161])
+    kit.paint(BROWN, [184, 155, 110])
+    kit.paint(INK, [43, 61, 69])
+}
+
+pub fn library() -> Vec<Volume> {
+    let volumes: Vec<Volume> = [
+        Volume { title: "HAV", x: -285.0, height: 299.0, width: 55.0, depth: 212.0, colors: [MARINE, GILT, PULP, BROWN, TOMATO] },
+        Volume { title: "BRÖD", x: -231.0, height: 282.0, width: 47.0, depth: 223.0, colors: [MUSTARD, INK, PULP, BROWN, MARINE] },
+        Volume { title: "MAT", x: -185.0, height: 275.0, width: 41.0, depth: 201.0, colors: [TOMATO, IVORY, IVORY, PULP, LINEN] },
+        Volume { title: "KÖK", x: -134.0, height: 298.0, width: 55.0, depth: 246.0, colors: [LINEN, TOMATO, PULP, BROWN, TOMATO] },
+        Volume { title: "ÖRT", x: -78.0, height: 246.0, width: 48.0, depth: 186.0, colors: [BAY, IVORY, IVORY, PULP, MARINE] },
+        Volume { title: "FIKA", x: -32.0, height: 241.0, width: 38.0, depth: 191.0, colors: [MARINE, IVORY, IVORY, PULP, TOMATO] },
+        Volume { title: "SALT", x: 6.0, height: 236.0, width: 31.0, depth: 186.0, colors: [LINEN, INK, PULP, BROWN, BAY] }
+    ]
+
+    let stack: [(str, [str; 5]); 4] = [
+        ("BÄR", [TOMATO, GILT, PULP, BROWN, BAY]),
+        ("SMÖR", [LINEN, INK, IVORY, PULP, MUSTARD]),
+        ("RÖK", [MARINE, TOMATO, PULP, BROWN, TOMATO]),
+        ("MUST", [MUSTARD, INK, IVORY, PULP, BAY])
+    ]
+    for i in 0..stack.len() {
+        let (title, colors) = stack[i]
+        let x = -137.0 + 13.0 * (i.to_f64() * 2.5).sin()
+        let book = Volume { title: title.clone(), x, colors: colors.clone(), shelf: i+1 }
+        volumes.push(move book)
+    }
+    move volumes
+}
+
+pub fn binding(title: str) -> ([f64; 3], [[f64; 3]; 3], Vec<str>) fails { workers.Invalid } {
+    for book in library() {
+        if book.title == title {
+            let (_, _, base, axes, colors) = fit(book)
+            return (art.sub(base, [0.0, 0.0, 0.18]), axes, move colors)
+        }
+    }
+    fail workers.Invalid { message: "Unknown binding $title" }
+}
+
+pub fn build(mut kit: art.Kit) needs { std.sys.Fs } fails { workers.Invalid } {
+    palette(mut kit)
+    let bindings = art.Fittings.load(["home/books"])?
+    for book in library() {
+        let (center, size, base, axes, colors) = fit(book)
+        kit.proxy(center, size)
+        kit.place(bindings, book.title, base, colors, axes, 0.73)?
+    }
+}

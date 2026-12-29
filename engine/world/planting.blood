@@ -1,0 +1,104 @@
+namespace world
+
+priv fn wood_verge(x: f32, y: f32) -> f32 {
+    if x > -143.0 || y < 27.0 || y >= 106.0 { return 64.0 }
+    let haul = (y - ride(x)).abs() - 6.0
+    haul.min((y - bridleway(x)).abs() - 3.2)
+}
+
+priv fn stand(x: f32, y: f32, cx: f32, cy: f32, rx: f32, ry: f32) -> f32 {
+    let a = (x - cx) / rx
+    let b = (y - cy) / ry
+    (1.0 - (a * a + b * b)) * (0.5 * rx.min(ry))
+}
+
+priv fn wood_edge(x: f32, y: f32) -> f32 {
+    if (x >= -213.0 && x < 69.0 && y >= -257.0 && y < -78.0)
+        || (x >= -152.0 && x < 31.0 && y >= -45.0 && y < 99.0) {
+        return -24.0
+    }
+    let u = x + 7.61 * workers.survey_sin(0.047 * y + 0.021 * x) + 2.71 * workers.survey_cos(0.147 * y - 0.089 * x)
+    let v = y + 6.43 * workers.survey_cos(0.042 * x - 0.026 * y) + 2.67 * workers.survey_sin(0.163 * x + 0.078 * y)
+    let d: f32 = -24.0
+    if x < -122.0 {
+        d = d.max(stand(u, v, -191.0, 39.0, 23.0, 101.0))
+            .max(stand(u, v, -172.0, 45.0, 18.0, 49.0))
+            .max(stand(u, v, -223.0, 67.0, 43.0, 28.0))
+            .max(stand(u, v, -254.0, 37.0, 17.0, 30.0))
+            .max(stand(u, v, -228.0, 126.0, 54.0, 37.0))
+            .max(stand(u, v, -247.0, -92.0, 24.0, 78.0))
+            .max(stand(u, v, -304.0, -157.0, 64.0, 25.0))
+            .max(stand(u, v, -367.0, 103.0, 32.0, 149.0))
+            .min(wood_verge(x, y))
+    }
+    if y > 87.0 {
+        d = d.max(stand(u, v, -105.0, 129.0, 68.0, 17.0))
+            .max(stand(u, v, 34.0, 165.0, 28.0, 78.0))
+            .max(stand(u, v, -31.0, 208.0, 51.0, 29.0))
+            .max(stand(u, v, -144.0, 249.0, 87.0, 22.0))
+    }
+    if x > 26.0 {
+        d = d.max(stand(u, v, 63.0, 75.0, 11.0, 52.0))
+            .max(stand(u, v, 143.0, -53.0, 14.0, 42.0))
+            .max(stand(u, v, 208.0, 13.0, 41.0, 12.0))
+            .max(stand(u, v, 237.0, -82.0, 21.0, 45.0))
+            .max(stand(u, v, 159.0, 169.0, 25.0, 49.0))
+            .max(stand(u, v, 172.0, 86.0, 49.0, 18.0))
+            .max(stand(u, v, 247.0, 122.0, 33.0, 61.0))
+            .max(stand(u, v, 307.0, -49.0, 52.0, 32.0))
+            .max(stand(u, v, 334.0, 53.0, 20.0, 101.0))
+            .max(stand(u, v, 228.0, -236.0, 94.0, 28.0))
+    }
+    if y < -40.0 {
+        d = d.max(stand(u, v, -102.0, -61.0, 38.0, 11.0))
+            .max(stand(u, v, -157.0, -63.0, 23.0, 18.0))
+            .max(stand(u, v, 57.0, -57.0, 12.0, 17.0))
+            .max(stand(u, v, -68.0, -308.0, 139.0, 24.0))
+            .max(stand(u, v, -233.0, -245.0, 18.0, 63.0))
+    }
+    if x >= 65.0 && x < 128.0 { d = d.min((x - stream(y)).abs() - 9.0) }
+    d
+}
+
+priv fn wood_floor(x: f32, y: f32, crop: simd<f32, 4>, variation: f32, bur: f32) -> (simd<f32, 4>, f32) {
+    let d = wood_edge(x, y)
+    if d < -8.0 { return (crop, 0.0) }
+    let litter = swatch(0.36, 0.323, 0.171, 0.492) + swatch(0.084, 0.06, 0.027, 0.227) * shade(variation)
+    let fern = swatch(0.295, 0.389, 0.139, 0.988) + swatch(0.071, 0.048, 0.029, 0.026) * shade(bur)
+    let deep = ease((d + 0.6 - 1.75 * bur) * 0.086)
+    let verge = ease((d + 7.8 + bur) * 0.169)
+    (soil_tint(crop, soil_tint(fern, litter, deep), verge), deep * verge)
+}
+
+/// Return surface tint and cover, forest litter and standing grain.
+/// Terrain vertices and instanced plants share the same boundaries.
+priv fn orchard_planting(x: f32, y: f32) -> ([f32; 4], f32, f32) {
+    let (rolls, variation) = swath(x, y)
+    let mowing = workers.survey_cos(y * 0.87 + x * 0.144 + rolls * 1.711 + variation)
+    let bur = workers.survey_cos(x * 0.29 - y * 0.351 + mowing) + workers.survey_sin(y * 0.271 + x * 0.488)
+    let dry = ease(0.29 + variation * 0.923 + 0.233 * bur)
+    let orchard = clearing(x, y, -68.0, 66.0, 62.0, 26.0, 12.0)
+    let river = stream(y)
+    let bank = 1.0 - ease(((x - river).abs() - 3.0) / 3.0)
+    let distance = (y - 54.0 + 0.86 * workers.survey_sin(x * 0.096)).abs()
+    let strip = (1.0 - ease(distance * 0.86)) * orchard * ease((x + 58.0).abs() * 0.143)
+    let worn = (dirt(x, y) * (1.0 - strip * 0.597)).max(bank)
+    let mown = clearing(x, y, -74.0, -167.0, 136.0, 87.0, 10.0)
+    let (u, v) = plot_local(FARMHOUSE, x, y)
+    let garden = clearing(u, v, -10.0, -24.0, 13.71, 12.41, 2.72)
+    let growth = (1.0 - 0.105 * orchard) * (1.0 - 0.381 * garden)
+        * (1.0 - mown * 0.627) * (0.979 - 0.117 * dry + 0.104 * bur + 0.098 * mowing)
+    let turf = swatch(0.441, 0.486, 0.222, growth.min(1.0))
+        + swatch(0.054, 0.048, 0.026, 0.0) * shade(variation)
+        + swatch(0.122, 0.042, 0.039, 0.0) * shade(dry)
+        + swatch(-0.069, -0.048, -0.037, 0.0) * shade(orchard)
+        + swatch(0.023, 0.023, 0.023, 0.0) * shade(mowing)
+    let gravel = swatch(0.595, 0.50, 0.395, 0.0)
+        + swatch(1.0, 1.0, 1.0, 0.0) * shade(variation * 0.055 - orchard * 0.061)
+    let (plot, grain) = cut_field(x, y, river, turf, variation, bur)
+    let (floor, litter) = wood_floor(x, y, plot, variation, bur)
+    let colour = std.simd.f32x4.clamp(soil_tint(floor, gravel, worn), 0.0, 1.0)
+    let ground = std.simd.f32x4.to_array(floor)
+    let ripe = grain * (1.0 - worn) * ease((ground[0] - ground[1]) / 0.12)
+    (std.simd.f32x4.to_array(colour), litter * (1.0 - worn), ripe)
+}

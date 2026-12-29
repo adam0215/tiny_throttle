@@ -1,0 +1,110 @@
+namespace art
+
+// Blender 5.3's large-file header carries four type bytes followed by a
+// DNA structure index, a link identifier, length and element count. Keep
+// the original DNA, workspace and render properties with the layout.
+priv const BLEND_HEADER: str = "BLENDER17-01v0503"
+pub const LAYOUT_FILE: str = "art/workshop/layout.blend"
+
+pub struct BlendBlock {
+    code: u32
+    kind: u32
+    id: u64
+    count: u64
+    data: Vec<u8>
+}
+
+priv fn read_layout(bytes: [u8]) -> Vec<BlendBlock> fails { workers.Invalid } {
+    // All field locations below belong to this particular DNA. Never
+    // interpret a user-supplied project using the template's offsets.
+    if bytes.len() != 501964 || std.hash.xxh64(bytes, 0) != 0xb3167975b12f08fc {
+        fail invalid("Restore the Blender 5.3 layout at $LAYOUT_FILE")
+    }
+    let blocks = Vec.with_capacity<BlendBlock>(1299)
+    let offset = BLEND_HEADER.len()
+    while offset < bytes.len() {
+        let start = offset + 32
+        if start > bytes.len() { fail invalid("Incomplete layout header") }
+        let size = std.bytes.load_u64_le(bytes, offset + 16)
+        if size > bytes.len() - start { fail invalid("Incomplete layout block") }
+        blocks.push(BlendBlock {
+            code: std.bytes.load_u32_le(bytes, offset)
+            kind: std.bytes.load_u32_le(bytes, offset + 4)
+            id: std.bytes.load_u64_le(bytes, offset + 8)
+            count: std.bytes.load_u64_le(bytes, offset + 24)
+            data: bytes[start..start+size].to_vec()
+        })
+        offset = start + size
+    }
+    move blocks
+}
+
+pub fn BlendBlock.emit(b: BlendBlock, mut out: std.bytes.Bytes) {
+    out.push_u32_le(b.code)
+    out.push_u32_le(b.kind)
+    out.push_u64_le(b.id)
+    out.push_u64_le(b.data.len())
+    out.push_u64_le(b.count)
+    out.push_bytes(b.data)
+}
+
+pub fn BlendBlock.pointer(mut b: BlendBlock, at: u64, id: u64) {
+    std.bytes.store_u64_le_slice(mut b.data, at, id)
+}
+
+pub fn BlendBlock.number(mut b: BlendBlock, at: u64, n: u64) {
+    std.bytes.store_u32_le_slice(mut b.data, at, n.to_u32())
+}
+
+pub fn BlendBlock.scalar(mut b: BlendBlock, at: u64, x: f64) {
+    std.bytes.store_u32_le_slice(mut b.data, at, x.to_f32().to_bits())
+}
+
+pub fn BlendBlock.vector(mut b: BlendBlock, at: u64, values: [f64]) {
+    for i in 0..values.len() { b.scalar(at+4*i, values[i]) }
+}
+
+pub fn BlendBlock.named(mut b: BlendBlock, label: str) fails { workers.Invalid } {
+    // ID.name includes the two-character prefix already in the template.
+    if label == "" || label.len() > 255 || label.contains("\0") { fail invalid("Invalid Blender name $label") }
+    let bytes: [u8] = label
+    for i in 0..256 { b.data[42+i] = if i < bytes.len() { bytes[i] } else { 0 } }
+}
+
+// A fixed layout has disjoint IDs. New objects occupy a separate range.
+// These numbers describe links in a file, never addresses in the process.
+priv fn blend_id(owner: u64, block: u64) -> u64 {
+    0x4000000000000000 + (owner << 20) + (block << 4)
+}
+
+priv fn copy_block(layout: [BlendBlock], owner: u64, index: u64) -> BlendBlock {
+    let b = layout[index].clone()
+    b.id = blend_id(owner, index)
+    move b
+}
+
+priv fn payload(layout: [BlendBlock], mut out: std.bytes.Bytes, owner: u64, index: u64, move data: Vec<u8>) {
+    let b = copy_block(layout, owner, index)
+    b.data = move data
+    b.emit(mut out)
+}
+
+test "the Blender layout retains its exact DNA and rejects a different workspace" {
+    provide { std.sys.Host } {
+        let bytes = forge.read_bounded(LAYOUT_FILE, 1024*1024)?
+        let blocks = read_layout(bytes)?
+        assert blocks.len() == 1299
+        assert bytes[0..17] == std.bytes.of_str(BLEND_HEADER)
+        assert blocks[1297].data[0..4] == std.bytes.of_str("SDNA")
+        let out = std.bytes.Bytes.new()
+        out.push_bytes(BLEND_HEADER)
+        for block in blocks {
+            assert block.id >> 48 != 0x4000
+            block.emit(mut out)
+        }
+        assert std.bytes.eq(bytes, std.bytes.Bytes.into_vec(move out))
+        bytes[13] = '3'
+        assert (try read_layout(bytes)) is .Err(_)
+        assert (try read_layout([])) is .Err(_)
+    }
+}

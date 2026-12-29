@@ -1,0 +1,37 @@
+namespace workers
+
+// Retain the original failure even if an interrupted write leaves a
+// temporary file that the filesystem refuses to remove.
+priv fn aborted(temp: std.path.OsPath, reason: str) -> Invalid needs { std.sys.Fs } {
+    std.sys.Fs.remove_os(temp) catch {
+        std.sys.IoError { path, kind, .. } => return Invalid { message: "$reason. Cannot remove $path (${kind.message()})" }
+    }
+    Invalid { message: reason.clone() }
+}
+
+/// Write and backpatch an arbitrarily long recording. The linear descriptor must be
+/// consumed even on a failed producer, close, or rename. Keep the prior take intact.
+@inline
+pub fn replace<T>(path: str, produce: (std.os.Fd) -> Result<T, Invalid>) -> T
+    needs { std.sys.Fs } fails { Invalid } {
+    let output = std.sys.AtomicFile.create(path, 384) catch {
+        _ => fail Invalid { message: "Cannot create a temporary file beside $path" }
+    }
+    let (temp, fd) = std.sys.AtomicFile.into_parts(move output)
+    let result = produce(fd)
+    let closed = try std.sys.Fs.close(move fd)
+    match move result {
+        .Err(reason) => {
+            fail aborted(temp, reason.message)
+        },
+        .Ok(value) => {
+            if closed is .Err(_) {
+                fail aborted(temp, "Cannot close the new $path")
+            }
+            std.sys.Fs.rename_os(temp, std.path.OsPath.from_str(path)) catch { _ => {
+                fail aborted(temp, "Cannot publish $path")
+            } }
+            move value
+        },
+    }
+}

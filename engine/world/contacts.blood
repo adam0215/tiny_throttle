@@ -1,0 +1,98 @@
+namespace world
+
+@derive(Copy, Eq, Hash)
+priv struct ContactKey {
+    x: i32, y: i32, z: i32
+    width: i32, depth: i32, height: i32
+}
+
+priv fn millimetres(m: f32) -> i32 { (m * 1000.0).round().to_i32() }
+
+priv fn contact_key(at: flight.V, size: flight.V) -> ContactKey {
+    ContactKey {
+        x: millimetres(at.x), y: millimetres(at.y), z: millimetres(at.z)
+        width: millimetres(size.x), depth: millimetres(size.y), height: millimetres(size.z)
+    }
+}
+
+priv fn finish(id: f32) -> Option<flight.Material> {
+    if id == 3.0 || id == 5.0 || id == 10.0 || id == 19.0 { return .Some(.Metal) }
+    if id == 17.0 || id == 26.0 { return .Some(.Wood) }
+    if id == 15.0 || id == 29.0 { return .Some(.Glass) }
+    if id == 7.0 || id == 22.0 || id == 27.0 { return .Some(.Soft) }
+    .None
+}
+
+/// Join only the collision proxies to their visible finish, once grouping
+/// and Studio edits are complete. Decorative trim has no contact volume.
+priv fn fixtures(scene: Scene) -> Site fails { workers.Invalid } {
+    let place = scene.place
+    let site = Site { place, parts: Vec.with_capacity(scene.fixtures.len() + scene.boxes.len()) }
+    site.parts.append_copy(scene.fixtures)
+    if place == .Blueprint {
+        site.boxes.append_copy(scene.boxes)
+    } else {
+        for b in scene.boxes {
+            let at = b.low.add(b.high).scale(0.5)
+            let .Some(f) = flight.Fixture.new(at, b.high.sub(b.low), flight.Q {}, false) else {
+                fail workers.Invalid { message: "Invalid collision box at $at" }
+            }
+            site.parts.push(f)
+        }
+    }
+
+    let lookup: Map<ContactKey, u64> = Map.with_capacity(site.parts.len())
+    for i in 0..site.parts.len() {
+        let f = site.parts[i]
+        lookup.insert(contact_key(f.origin, f.half.scale(2.0)), i)
+    }
+    for s in scene.surfaces {
+        if s.is_foliage() {
+            let density: f32 = if s.is_broadleaf() { 0.18 } else { 0.26 }
+            if flight.Canopy.new(s.center, s.size, s.rotation, density) is .Some(canopy) {
+                site.canopies.push(canopy)
+            }
+        }
+        let .Some(material) = finish(s.paint[3]) else { continue }
+        if lookup.lookup(contact_key(s.center, s.size)) is .Some(i) {
+            site.parts[i].material = material
+        }
+    }
+    move site
+}
+
+@derive(Copy, Eq, Ord)
+priv struct BlockIndex { x: i32, y: i32, z: i32 }
+
+/// Keep the author's order within each eight-metre block. Shared-edge
+/// contacts then resolve deterministically even after a Studio reload.
+priv fn partition_site(mut site: Site) {
+    site.parts.sort_by_key() { f =>
+        let cell = f.bounds.low.add(f.bounds.high).scale(1.0 / 16.0)
+        BlockIndex { x: cell.x.floor().to_i32(), y: cell.y.floor().to_i32(), z: cell.z.floor().to_i32() }
+    }
+    site.cells = Vec.filled(flight.cells_needed(site.parts.len()), flight.Cell {})
+    assert flight.partition(site.parts, mut site.cells)
+}
+
+test "a Studio box inherits a repainted finish without adding trim to the course" {
+    let scene = Scene { place: .Koket }
+    let at = flight.v(2.0, -3.0, 0.1)
+    let half = flight.v(0.25, 1.0, 0.08)
+    let face = Surface {
+        center: at, size: half.scale(2.0), rotation: flight.Q {}
+        shape: 0, model: 0, group: 0, paint: [0.8, 0.8, 0.8, 17.0]
+    }
+    scene.boxes.push(flight.Obstacle { low: at.sub(half), high: at.add(half) })
+    scene.surfaces.push(face)
+    scene.surfaces.push(Surface { center: at.add(flight.Z), ..face })
+    let painted = fixtures(scene)?
+    partition_site(mut painted)
+    assert painted.parts.len() == 1 && painted.parts[0].material == .Wood
+    assert painted.boxes.is_empty() && painted.cells.len() == 2
+    scene.surfaces[0].paint[3] = 3.0
+    assert fixtures(scene)?.parts[0].material == .Metal
+    scene.place = .Blueprint
+    let trainer = fixtures(scene)?
+    assert trainer.boxes.len() == 1 && trainer.parts.is_empty()
+}

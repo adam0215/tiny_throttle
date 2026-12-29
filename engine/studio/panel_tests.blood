@@ -1,0 +1,123 @@
+namespace studio
+
+priv fn verify_hits(layout: Layout) {
+    for i in 0..layout.count {
+        let c = layout.cells[i]
+        assert c.x >= 0.0 && c.x + c.width <= WIDTH && c.y >= 0.0 && c.y + 29.0 <= HEIGHT
+        assert layout.hit(c.x + c.width * 0.5, c.y + 14.0) == .Some(c.id)
+        for j in 0..i {
+            let previous = layout.cells[j]
+            assert previous.id != c.id
+            assert c.x + c.width <= previous.x || previous.x + previous.width <= c.x
+                || c.y + 29.0 <= previous.y || previous.y + 29.0 <= c.y
+        }
+    }
+}
+
+priv fn visible_control(p: Preview, catalog: Catalog, id: Control) -> bool {
+    let l = p.layout(catalog)
+    for i in 0..l.count { if l.cells[i].id == id { return true } }
+    false
+}
+
+test "all visible controls hit one target in every workspace" {
+    let catalog = Catalog.new()
+    for workspace in WORKSPACES {
+        let p = Preview.new()
+        p.enter(workspace)
+        verify_hits(p.layout(catalog))
+        p.add_near_view()?
+        verify_hits(p.layout(catalog))
+        p.editing_probes = true
+        p.palette_open = workspace == .World || workspace == .Material
+        verify_hits(p.layout(catalog))
+    }
+}
+
+test "material buttons and scripts visit the same twenty-six finishes" {
+    let catalog = Catalog.new()
+    let p = Preview.new()
+    p.enter(.Material)
+    for name in render.MATERIALS {
+        let copy = Preview.new()
+        copy.command(catalog, "material $name")?
+        let s = p.active.settings
+        assert copy.active.settings.material == s.material && render.MATERIALS[s.material.to_u64()] == name
+        let _ = Control.Material(true).apply(mut p, catalog, 0.0)?
+    }
+    assert p.active.settings.material == 0
+    let _ = Control.Material(false).apply(mut p, catalog, 0.0)?
+    assert render.MATERIALS[p.active.settings.material.to_u64()] == "Water"
+    let _ = Control.Palette.apply(mut p, catalog, 0.0)?
+    let authored = Control.Choice(render.MATERIALS.len())
+    assert visible_control(p, catalog, authored)
+    let _ = authored.apply(mut p, catalog, 0.0)?
+    assert p.active.settings.roughness < 0.0 && !p.palette_open
+}
+
+test "every gallery view has a clickable target above the footer" {
+    let catalog = Catalog.new()
+    let p = Preview.new()
+    p.enter(.World)
+    for place in world.PLACES {
+        p.set_world(place)
+        let n = catalog.shots[place.id()].len()
+        let count: u64 = 0
+        for page in 0..((n + SHOTS - 1) / SHOTS) {
+            if page != 0 {
+                assert visible_control(p, catalog, .Gallery(page))
+                let _ = Control.Gallery(page).apply(mut p, catalog, 0.0)?
+            }
+            let l = p.layout(catalog)
+            verify_hits(l)
+            for i in 0..l.count {
+                let c = l.cells[i]
+                if c.id is .Shot(index) {
+                    assert index == count && c.y + 29.0 <= 438.0 && c.width > 70.0
+                    assert !c.id.caption(p, catalog).is_empty()
+                    count += 1
+                }
+            }
+        }
+        assert count == n
+    }
+}
+
+test "all modules can be selected and the palette reopens on the current page" {
+    let catalog = Catalog.new()
+    let p = Preview.new()
+    p.enter(.World)
+    let _ = Control.Palette.apply(mut p, catalog, 0.0)?
+    let count: u64 = 0
+    for page in 0..PAGES {
+        assert visible_control(p, catalog, .Group(page))
+        let _ = Control.Group(page).apply(mut p, catalog, 0.0)?
+        let l = p.layout(catalog)
+        verify_hits(l)
+        for i in 0..l.count {
+            let c = l.cells[i]
+            if c.id is .Choice(index) {
+                assert index == count && c.y + 29.0 < 466.0
+                let _ = c.id.apply(mut p, catalog, 0.0)?
+                assert !p.palette_open && p.active.placement.palette == index
+                let _ = Control.Palette.apply(mut p, catalog, 0.0)?
+                assert p.palette_page == page
+                count += 1
+            }
+        }
+    }
+    assert count == world.MODULES
+}
+
+test "undo re-enables placement after a full scene" {
+    let catalog = Catalog.new()
+    let p = Preview.new()
+    p.enter(.World)
+    for _ in 0..CAPACITY { let _ = Control.Add.apply(mut p, catalog, 0.0)? }
+    assert Control.Add.disabled(p)
+    assert (try p.command(catalog, "place Gate 1 1")).is_err()
+    let _ = Control.Undo.apply(mut p, catalog, 0.0)?
+    assert !Control.Add.disabled(p)
+    p.command(catalog, "place Gate 3 4")?
+    assert Control.Add.disabled(p)
+}

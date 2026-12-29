@@ -1,0 +1,24 @@
+namespace render
+
+/// Pure input replay and offline audio can borrow the unmodified course
+/// without constructing render resources or a fluid history.
+pub fn Lists.dry() -> Lists {
+    Lists {
+        objects: world.Scratch { ids: [], commands: [] }, plants: world.Meadow {}.scratch()
+    }
+}
+
+pub fn Lists.contact(mut lists: Lists, q: flight.Quad, splash: Option<world.Splash>, c: flight.Course) {
+    if !lists.plumes.is_empty() {
+        let jet = world.Jet.from_rotors(world.Rotors.flying(q, .None), q.wind.velocity.array())
+        lists.plumes[0].drive(jet, q.elapsed())
+    }
+    if !lists.waves.is_empty() { lists.waves[0].contact(q, splash, c) }
+}
+
+pub fn Lists.at(mut lists: Lists, q: flight.Quad, splash: Option<world.Splash>, c: flight.Course,
+                step: flight.Course -> () fails E) fails E {
+    lists.contact(q, splash, c)
+    if lists.waves.is_empty() { step(c)? }
+    else { lists.waves[0].with_course(c, step)? }
+}

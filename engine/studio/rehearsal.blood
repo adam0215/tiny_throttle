@@ -1,0 +1,140 @@
+namespace studio
+
+/// The live swapchain uses slots 0 and 1. Slot 2 and explicit completion are
+/// reserved for a requested capture or an offscreen render.
+pub fn Studio.pixels(mut s: Studio, panel: Panel, catalog: Catalog, frame: Frame) -> Vec<u8>
+    needs { metal.Metal } fails { metal.Error } {
+    let width = frame.screen.width
+    let height = frame.screen.height
+    let r = metal.Resources.new()
+    defer r.clear()
+    let target = r.texture(s.ctx, metal.Texture { width, height, format: metal.DISPLAY_BGRA, usage: 5 })?
+    let cmd = s.draw(panel.preview, panel, catalog, frame, 2, target)?
+    rgba(cmd, target, width, height)?
+}
+
+priv fn rgba(cmd: metal.Id, target: metal.Id, width: u64, height: u64) -> Vec<u8>
+    needs { metal.Metal } fails { metal.Error } {
+    metal.Metal.commit(cmd)
+    metal.Metal.wait(cmd)
+    metal.check(cmd)?
+
+    let bytes = Vec.filled<u8>(width * height * 4, 0)
+    metal.Metal.read(target, mut bytes, width * 4, metal.Region { width, height }, 0)
+    for i in 0..(width * height) {
+        let j = 4 * i
+        let blue = bytes[j]
+        bytes[j] = bytes[j + 2]
+        bytes[j + 2] = blue
+    }
+    move bytes
+}
+
+/// Render each inspector at twice its logical size using exactly the sprites,
+/// type and controls submitted by the live window. No scene bake is required.
+pub fn inspect_panels(ctx: metal.Context)
+    needs { metal.Compiler, metal.Metal, overlay.Quartz, std.sys.Fs, std.sys.Stdio }
+    fails { Error, workers.Invalid, metal.Error, std.sys.IoError } {
+    let width = (WIDTH * 2.0).to_u64()
+    let height = (HEIGHT * 2.0).to_u64()
+    let screen = Screen { width, height, panel: width }
+    let catalog = Catalog.new()
+    let r = metal.Resources.new()
+    defer r.clear()
+    let lib = render.library(mut r, ctx)?
+    let layer = overlay.Layer.new(mut r, ctx, lib, metal.DISPLAY_BGRA)?
+    let target = r.texture(ctx, metal.Texture { width, height, format: metal.DISPLAY_BGRA, usage: 5 })?
+    for workspace in WORKSPACES {
+        let panel = Panel.new()
+        panel.preview.enter(workspace)
+        if workspace == .World { panel.preview.add_near_view()? }
+        panel.paint(mut layer.batch, layer.atlas, catalog, screen)
+        let cmd = metal.Metal.command(ctx.queue)
+        layer.submit(0, cmd, target, true)?
+        let path = "target/studio-panel-${workspace.name()}.png"
+        workers.capture(path, rgba(cmd, target, width, height)?, width, height)?
+        std.sys.Stdio.write_out("$path\n")?
+    }
+}
+
+pub fn Studio.capture(mut s: Studio, panel: Panel, catalog: Catalog, frame: Frame, path: str)
+    needs { metal.Metal, std.sys.Fs } fails { metal.Error, workers.Invalid } {
+    let pixels = s.pixels(panel, catalog, frame)?
+    workers.capture(path, pixels, frame.screen.width, frame.screen.height)?
+}
+
+priv fn edits(text: str) -> str needs { std.sys.Fs } fails { Error } {
+    if text.len() > MAX_EDIT { fail Error { message: TOO_LONG } }
+    let words = std.text.split_whitespace(text)
+    if words.len() == 1 && words[0] == "load" { return read_script(SCENE)? }
+    if words.len() == 3 && (try std.num.parse_f32(words[0])).is_ok() {
+        return "orbit ${words[0]} ${words[1]}; zoom ${words[2]}"
+    }
+    text.clone()
+}
+
+@derive(Copy, Eq)
+pub enum Output { Proof, Render }
+
+pub fn offline(ctx: metal.Context, output: Output, input: str, runtime: Runtime)
+    needs { metal.Compiler, metal.Metal, overlay.Quartz, std.tasks.Tasks, std.sys.Clock, std.sys.Fs, std.sys.Stdio }
+    fails { Error, workers.Invalid, metal.Error, std.sys.IoError } {
+    let proof = output == .Proof
+    let script = edits(input)?
+    let catalog = Catalog.new()
+    let panel = Panel.new()
+    panel.preview.runtime = runtime
+    panel.preview.command(catalog, script)?
+    let stage = Studio.open(ctx, mut panel.preview)?
+    defer Studio.close(move stage)
+    panel.preview.resolve_drop(catalog, stage.map.site)
+    panel.readout = stage.inspector.readout
+    let screen = if proof { Screen { width: 1770, height: 1080, panel: 504 } }
+                 else { Screen { width: 1920, height: 1440, panel: 0 } }
+    let r = metal.Resources.new()
+    defer r.clear()
+    let frame = Frame.new(mut r, ctx, screen)?
+    let path = if proof { "target/studio-proof.png" } else { "target/model.png" }
+    stage.capture(panel, catalog, frame, path)?
+    std.sys.Stdio.write_out("$path\n")?
+    if proof {
+        let report = panel.preview.report(catalog, stage.revision, panel.readout)
+        std.sys.Stdio.write_out("$report\n")?
+    }
+}
+
+test "offline camera shorthand and saved edits use the same validated interpreter" {
+    provide { std.sys.MemFs() } {
+        std.sys.Fs.make_dir_all("target")?
+        let p = Preview.new()
+        let catalog = Catalog.new()
+        p.command(catalog, edits("45 -10 1.25")?)?
+        assert p.camera.zoom == 1.25 && p.camera.elevation == -10.0 * flight.RAD
+        p.command(catalog, edits("world skaret; launch 1")?)?
+        save_script(SCENE, p.export())?
+        p.reset()
+        p.command(catalog, edits("load")?)?
+        assert p.active.place == .Skaret && p.active.launch == 0
+    }
+}
+
+/// Compile a broken inspector in memory. An invalid edit must leave the image,
+/// scene and revision intact. Reinstalling the same source must be lossless.
+pub fn Studio.check_shaders(mut s: Studio, panel: Panel, catalog: Catalog)
+    needs { metal.Compiler, std.sys.Fs, metal.Metal, overlay.Quartz } fails { metal.Error } {
+    let r = metal.Resources.new()
+    defer r.clear()
+    let frame = Frame.new(mut r, s.ctx, Screen { width: 840, height: 640, panel: 336 })?
+    let source = Layer.source()?
+    let revision = s.revision
+    let before = s.pixels(panel, catalog, frame)?
+    let broken = "$source\nfragment float4 unfinished("
+    if (try s.replace_shaders(panel.preview, broken)).is_ok() || !s.inspector.readout.shader_error
+       || s.revision != revision || s.pixels(panel, catalog, frame)? != before {
+        fail metal.Error { message: "A rejected edit changed Studio's image or shader revision" }
+    }
+    s.replace_shaders(panel.preview, source)?
+    if s.inspector.readout.shader_error || s.revision != revision + 1 || s.pixels(panel, catalog, frame)? != before {
+        fail metal.Error { message: "Reinstalling the original shader changed Studio's image" }
+    }
+}

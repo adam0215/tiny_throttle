@@ -1,0 +1,77 @@
+namespace surfaces
+
+priv const SIDE: u64 = 256
+priv const PIXELS: u64 = SIDE * SIDE
+priv const LEVELS: u64 = 9
+priv const LAYER_BYTES: u64 = (PIXELS * 4 - 1) / 3 * 4
+
+priv fn point(x: f32, y: f32) -> flight.V { flight.v(x, y, 0.0) }
+
+priv fn centre(x: u64, y: u64) -> flight.V {
+    point(x.to_f32() + 0.5, y.to_f32() + 0.5)
+}
+
+priv fn heading(angle: f32) -> flight.V {
+    let (sin, cos) = angle.sin_cos()
+    point(cos, sin)
+}
+
+priv fn normal(p: flight.V) -> flight.V { point(-p.y, p.x) }
+
+// Interpolate at single precision, including a deliberate extrapolation at
+// the tips of the plants. The ordering controls rounding at the UNORM edges.
+priv fn blend(a: f32, b: f32, t: f32) -> f32 { a * (1.0 - t) + b * t }
+priv fn between(a: flight.V, b: flight.V, t: f32) -> flight.V { a.scale(1.0 - t).add(b.scale(t)) }
+
+priv fn unorm(x: f32) -> u8 { (255.0 * x.clamp(0.0, 1.0)).round().to_u8() }
+priv fn rgba(a: f32, b: f32, c: f32, d: f32) -> [u8; 4] {
+    [unorm(a), unorm(b), unorm(c), unorm(d)]
+}
+
+priv fn put(mut bytes: [u8], i: u64, pixel: [u8; 4]) {
+    let offset = i * 4
+    for channel in 0..4 { bytes[offset + channel] = pixel[channel] }
+}
+
+priv fn wrap(x: i32, width: i32) -> u64 {
+    let m = x % width
+    (if m < 0 { m + width } else { m }).to_u64()
+}
+
+priv fn tile(x: u64, y: u64) -> u64 { (y % SIDE) * SIDE + x % SIDE }
+
+@overflow(wrap)
+priv fn noise(x: u64, y: u64) -> f32 {
+    let n = (x % SIDE).to_u32() * 0x1f1f1f1f ^ (y % SIDE).to_u32() * 0x753a17bd
+    n = (n ^ (n >> 16)) * 0x7feb352d
+    n = (n ^ (n >> 15)) * 0x846ca68b
+    (n >> 24).to_f32() / 255.0 - 0.5
+}
+
+priv fn ramp(x: f32) -> f32 {
+    let t = x.clamp(0.0, 1.0)
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// A periodic lattice with signed coordinates. Displaced points can cross the origin.
+priv fn field(p: flight.V, u: i32, v: i32) -> f32 {
+    let a = p.x * u.to_f32() / SIDE.to_f32()
+    let b = p.y * v.to_f32() / SIDE.to_f32()
+    let x = a.floor().to_i32()
+    let y = b.floor().to_i32()
+    let x0 = wrap(x, u)
+    let x1 = wrap(x + 1, u)
+    let y0 = wrap(y, v)
+    let y1 = wrap(y + 1, v)
+    let t = ramp(a - a.floor())
+    let low = blend(noise(x0, y0), noise(x1, y0), t)
+    let high = blend(noise(x0, y1), noise(x1, y1), t)
+    blend(low, high, ramp(b - b.floor()))
+}
+
+test "periodic field remains continuous when a sample crosses the origin" {
+    assert wrap(-31, 15) == 14 && wrap(15, 15) == 0
+    assert unorm(0.5) == 128 && unorm(-1.0) == 0 && unorm(5.0) == 255
+    let a = point(-3.125, -17.5)
+    assert field(a, 21, 19) == field(a.add(point(256.0, 512.0)), 21, 19)
+}

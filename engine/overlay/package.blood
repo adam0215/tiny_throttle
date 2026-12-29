@@ -1,0 +1,15 @@
+Package {
+    name: "frottle-overlay"
+    caps: []
+    deps: [Dep { name: "frottle-metal", caps: [], allow_ffi: true }]
+    ffi: Ffi {
+        symbols: [
+            "CFDataCreate", "CGDataProviderCreateWithCFData", "CGFontCreateWithDataProvider",
+            "CTFontCreateWithGraphicsFont", "CTFontCreateWithName", "CTFontGetGlyphsForCharacters", "CTFontGetAdvancesForGlyphs",
+            "CTFontGetBoundingRectsForGlyphs", "CTFontDrawGlyphs", "CFRelease",
+            "CGColorSpaceCreateDeviceGray", "CGBitmapContextCreate", "CGBitmapContextGetData",
+            "CGContextSetGrayFillColor", "memcpy",
+        ]
+        macos: Link { frameworks: ["CoreText", "CoreGraphics", "CoreFoundation"] }
+    }
+}

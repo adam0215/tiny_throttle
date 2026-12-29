@@ -1,0 +1,125 @@
+namespace flight
+
+@derive(Copy)
+priv struct Surface {
+    priv ceiling: f32 = 0.0
+    priv wall: f32 = 0.0
+    priv draw: V = V {}
+}
+
+priv fn inspect(mut s: Surface, radius: f32, p: V, up: V, b: Obstacle, part: Option<Fixture>) {
+    let reach: f32 = 4.0 * radius
+    let delta = p.sub(p.max(b.low).min(b.high))
+    if delta.norm2() >= reach * reach { return }
+    if part is .Some(f) {
+        let at = f.inverse.rotate(p.sub(f.origin))
+        let nearest = at.max(f.half.neg()).min(f.half)
+        if f.round {
+            let r = v(at.x / f.half.x, at.y / f.half.y, 0.0).limited(1.0)
+            nearest = v(r.x * f.half.x, r.y * f.half.y, nearest.z)
+        }
+        delta = f.inverse.inverse().rotate(at.sub(nearest))
+    }
+    let gap = delta.length()
+    if gap < 0.000001 || gap >= reach { return }
+    let n = delta.div(gap)
+    let cosine = n.dot(up)
+    let axial = (-cosine).max(0.0) * (1.0 - gap / reach)
+    s.ceiling = s.ceiling.max(axial * axial)
+    let side = (1.0f32 - 4.0 * cosine * cosine).max(0.0)
+    let rim = ((reach - gap) / (reach - radius)).min(1.0)
+    let wall = side * rim * rim
+    if wall > s.wall {
+        s.wall = wall
+        s.draw = up.scale(cosine).sub(n).scale(wall * 0.042)
+    }
+}
+
+@derive(Copy)
+priv struct Supports {
+    priv gap: [f32; 4] = [0.0; 4]
+    priv normal: [V; 4] = [V {}; 4]
+    priv flow: [Surface; 4] = [Surface {}; 4]
+}
+
+priv fn probe(mut hits: Supports, points: [V], up: V, radius: f32, b: Obstacle, f: Option<Fixture>) {
+    for i in 0..points.len() {
+        let p = points[i]
+        if radius > 0.0 { inspect(mut hits.flow[i], radius, p, up, b, f) }
+        if p.x < b.low.x || p.x > b.high.x || p.y < b.low.y || p.y > b.high.y
+            || p.z < b.low.z || p.z - hits.gap[i] > b.high.z { continue }
+        if f is .Some(part) {
+            if sweep(part, p, Z.scale(-hits.gap[i]), V {}, V {}, .Closed) is .Some(hit) {
+                hits.gap[i] *= hit.time
+                hits.normal[i] = hit.normal
+            }
+        } else if b.high.z <= p.z {
+            hits.gap[i] = p.z - b.high.z
+            hits.normal[i] = Z
+        }
+    }
+}
+
+/// A single bounds traversal serves all four rotors. The altimeter supplies one point.
+priv fn supports(points: [V], c: Course, up: V, radius: f32) -> Supports {
+    let reach: f32 = if radius == 0.0 { std.f32.INFINITY } else { 8.0 * radius }
+    let low = V.splat(std.f32.INFINITY)
+    let high = V.splat(std.f32.NEG_INFINITY)
+    let hits = Supports {}
+    for i in 0..points.len() {
+        let p = points[i]
+        let floor = if c.water.width > 0 && p.z - reach > c.water.crest() {
+            c.ground(p) ?? Plane { height: c.water.level }
+        } else { c.land(p) }
+        let gap = (p.z - floor.height).max(0.0)
+        low = low.min(p.sub(Z.scale(gap.min(reach))))
+        high = high.max(p)
+        hits.gap[i] = gap.min(reach)
+        if gap <= reach { hits.normal[i] = floor.normal }
+    }
+    let pad = V.splat(radius * 4.0)
+    low = low.sub(v(pad.x, pad.y, 0.0))
+    high = high.add(pad)
+    for b in c.boxes {
+        if b.intersects(low, high) { probe(mut hits, points, up, radius, b, .None) }
+    }
+    c.nearby(low, high) { f =>
+        probe(mut hits, points, up, radius, f.bounds, .Some(f))
+    }
+    hits
+}
+
+pub fn Course.height(c: Course, p: V) -> f32 {
+    let points: [V; 1] = [p]
+    supports(points, c, Z, 0.0).gap[0]
+}
+
+priv fn cushion(p: Profile, pos: V, q: Q, c: Course) -> Boundary {
+    let forward = q.rotate(X).scale(p.arm_x)
+    let left = q.rotate(Y).scale(p.arm_y)
+    let up = q.rotate(Z)
+    let points: [V; 4] = [
+        pos.add(forward).add(left), pos.add(forward).sub(left),
+        pos.sub(forward).add(left), pos.sub(forward).sub(left),
+    ]
+    let hit = supports(points, c, up, p.radius)
+    let factor: [f32; 4] = [0.0; 4]
+    let draw: [V; 4] = [V {}; 4]
+    for i in 0..4 {
+        let flow = hit.flow[i]
+        let n = hit.normal[i]
+        let distance = hit.gap[i] * n.z
+        let proximity = (1.0f32 - distance / (4.0 * p.radius)).clamp(0.0, 1.0)
+        let ground: f32 = 1.0 + 0.20 * proximity * proximity * up.dot(n).clamp(0.0, 1.0)
+        factor[i] = ground * (1.0 + 0.231 * flow.ceiling - 0.085 * flow.wall)
+        draw[i] = q.inverse().rotate(flow.draw)
+    }
+    Boundary { factor: rotors(factor), draw }
+}
+
+test "all rotors gain lift close to a flat deck" {
+    let p = Drone.Freestyle.profile()
+    let deck = Course {}
+    assert least(cushion(p, Z.scale(p.ground), Q {}, deck).factor) > 1.1
+    assert peak(cushion(p, Z, Q {}, deck).factor) == 1.0
+}

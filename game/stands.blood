@@ -1,0 +1,137 @@
+namespace tiny_throttle
+
+pub fn observer(eye: flight.V, aim: flight.V, fov: f32, seconds: f32) -> render.View {
+    let lens = world.Lens.look(eye, aim.sub(eye), flight.Z, fov, TAKE_ASPECT)
+    render.View { lens, seconds, aircraft: true }
+}
+
+/// The fixed camera and motor height isolate downwash from vehicle motion.
+pub fn wake_stand(place: world.Place) -> (render.View, f32) fails { workers.Invalid } {
+    let (point, offset, bearing) = match place {
+        .Koket => (flight.v(1.32, -0.24, 0.925), flight.v(-0.213, -0.179, 0.098), 4.15f32),
+        .Appelbacken => (flight.v(-31.88, 9.84, 24.0), flight.v(-0.57, -1.15, 0.66), 3.54f32),
+        .Varvet => (flight.v(-34.0, 20.0, 7.0), flight.v(-1.37, 0.56, 0.51), 3.8f32),
+        .Skaret => (flight.v(-59.0, -9.0, 0.0), flight.v(-1.26, -0.75, 0.34), 2.7f32),
+        .Blueprint => fail workers.Invalid { message: "Set TT_WORLD to a location with loose material or water" }
+    }
+    let micro = place == .Koket
+    let height: f32 = if micro { 0.061 } else { 0.209 }
+    let view = observer(point.add(offset), point.add(flight.Z.scale(height * 0.88)), 0.63, 0.0)
+    if micro { view.drone = .Whoop }
+    view.body = point.add(flight.Z.scale(height))
+    view.orientation = flight.Q.axis(flight.Z, bearing)
+    (view, if micro { 64000.0 } else { 22000.0 })
+}
+
+pub fn stand_speed(speed: f32, seconds: f32) -> f32 {
+    speed * ((seconds - 0.2) * 9.0).min((2.1 - seconds) * 5.0).clamp(0.0, 1.0)
+}
+
+priv fn mirror(place: world.Place, seconds: f32) -> (flight.V, flight.V, f32, f32, f32) {
+    match place {
+        .Skaret => (flight.v(-59.0, -9.0, 0.0), flight.v(-1.26, -0.75, 0.34), 0.204, 2.7, 0.59),
+        .Varvet => (flight.v(-26.584, 14.11, 7.0), flight.v(-1.706, -0.645, 0.24), 0.214, 2.4, 0.53),
+        .Blueprint => (flight.v(2.477, 1.131, 0.0), flight.v(-1.205, -0.01, 0.194), 0.16, 2.696, 0.56),
+        .Koket => (flight.v(1.588, -0.17, 0.925), flight.v(-0.738, 0.01, 0.081), 0.058, 2.21, 0.32),
+        .Appelbacken => {
+            let channel = world.Route.Willows
+            let along = (19.0 + seconds * 4.2) / 98.0
+            let floor = channel.at(along, flight.Field {})
+            floor.z = place.level()
+            let boom = channel.at(along - 1.42 / 98.0, flight.Field {}).sub(floor)
+            boom.z = 0.33
+            (floor, boom, 0.204, (-boom.y).atan2(-boom.x), 0.65)
+        }
+    }
+}
+
+/// Follow the airframe and its image through changes of incidence and clearance.
+pub fn reflection(place: world.Place, seconds: f32) -> render.View {
+    let phase = std.f32.TAU * seconds / 5.0
+    let (sway, lift) = phase.sin_cos()
+    let turn = (phase * 0.5).cos()
+    let (floor, boom, clearance, yaw, fov) = mirror(place, seconds)
+    let pan = flight.Q.axis(flight.Z, 0.26 * turn).rotate(boom)
+    let offset = pan.cross(flight.Z).unit().scale(0.86 * clearance * sway)
+    let eye = floor.add(pan).add(offset.scale(0.24))
+    let aim = floor.add(offset.scale(0.63)).add(flight.Z.scale(clearance * 0.115))
+    let view = observer(eye, aim, fov, seconds + 4.0)
+    view.body = floor.add(offset).add(flight.Z.scale(clearance * (1.0 - 0.195 * lift)))
+    let pitch = if place == .Appelbacken { 0.09f32 } else { 0.012 * lift }
+    view.orientation = flight.Q.axis(flight.Z, yaw + 0.72 * turn)
+        .mul(flight.Q.axis(flight.Y, pitch)).mul(flight.Q.axis(flight.X, 0.029 * sway))
+    if place == .Koket { view.drone = .Scout }
+    view.rpm = [17800.0 + 800.0 * lift; 4]
+    view
+}
+
+@derive(Copy)
+pub struct SpinClock {
+    priv drone: flight.Drone = .Freestyle
+    priv seconds: f32 = 0.0
+    priv rpm: [f32; 4] = [0.0; 4]
+    priv phase: [f32; 4] = [0.0; 4]
+}
+
+/// Camera tracks only carry speed. Use the later sample in both directions
+/// so reversing a cut undoes the same angular distance during acceleration.
+pub fn SpinClock.advance(mut c: SpinClock, mut view: render.View) {
+    let dt = view.seconds - c.seconds
+    if view.drone != c.drone || view.seconds == 0.0 {
+        c = SpinClock { drone: view.drone, seconds: view.seconds, rpm: view.rpm }
+    } else if dt != 0.0 {
+        let speeds = if dt < 0.0 { c.rpm } else { view.rpm }
+        for i in 0..4 {
+            let angle = c.phase[i] + dt * speeds[i] * (std.f32.TAU / 60.0)
+            c.phase[i] = angle - std.f32.TAU * (angle / std.f32.TAU).floor()
+        }
+        c.seconds = view.seconds
+        c.rpm = view.rpm
+    }
+    view.phase = c.phase
+}
+
+test "accelerating rotors pause and rewind with the flight clock" {
+    let clock = SpinClock {}
+    let v = observer(flight.X, flight.Y, 0.8, 10.0)
+    clock.advance(mut v)
+    v.seconds = 10.25
+    v.rpm = [60.0, 120.0, 180.0, 240.0]
+    clock.advance(mut v)
+    let phase = v.phase
+    for i in 0..4 { assert (phase[i] - (i + 1).to_f32() * std.f32.TAU * 0.25).sin().abs() < 0.00001 }
+    v.rpm = [9600.0; 4]
+    clock.advance(mut v)
+    assert v.phase == phase
+    v.seconds = 10.0
+    v.rpm = [0.0; 4]
+    clock.advance(mut v)
+    for angle in v.phase { assert angle.sin().abs() < 0.00001 }
+    v.drone = .Whoop
+    v.seconds = 10.25
+    clock.advance(mut v)
+    assert v.phase == [0.0; 4]
+}
+
+test "reflection take frames the airframe and its mirror image in every location" {
+    for place in WORLDS {
+        for frame in 0..350 {
+            let seconds = frame.to_f32() / 70.0
+            let v = reflection(place, seconds)
+            let (floor, _, _, _, _) = mirror(place, seconds)
+            let image = flight.v(v.body.x, v.body.y, floor.z * 2.0 - v.body.z)
+            for p in [v.body, image] {
+                assert v.lens.project(p) is .Some(q) && q.x.abs() < 1.0 && q.y.abs() < 1.0
+            }
+        }
+    }
+}
+
+test "wake stand runs up to rated speed and spins down" {
+    for p in [world.Place.Koket, world.Place.Varvet, world.Place.Skaret, world.Place.Appelbacken] {
+        let (_, speed) = wake_stand(p)?
+        assert stand_speed(speed, 0.2) == 0.0 && stand_speed(speed, 1.75) == speed
+        assert (stand_speed(speed, 1.9) - speed).abs() < 0.1
+        assert stand_speed(speed, 2.1) == 0.0
+    }
+}

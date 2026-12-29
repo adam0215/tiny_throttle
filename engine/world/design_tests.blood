@@ -1,0 +1,72 @@
+namespace world
+
+test "Blueprint preserves the complete production layout and the three metre launch lane" {
+    let s = blueprint()
+    assert s.surfaces.len() == 5148 && s.boxes.len() == 74 && s.fixtures.is_empty()
+    // The Studio packet holds 64 bytes per visible primitive, then 24 per box.
+    let packet = s.encode()
+    let split = 20 + 64 * s.surfaces.len()
+    assert std.hash.crc32(packet.view_of()[20..split]) == 0x927c4aa9
+    assert std.hash.crc32(packet.view_of()[split..packet.len()]) == 0xd584f592
+    for box in s.boxes {
+        let lo = box.low
+        let hi = box.high
+        assert lo.x < hi.x && lo.y < hi.y && lo.z < hi.z && lo.z >= -0.0001
+        assert hi.x < 0.0 || lo.x > 64.0 || lo.y >= 1.5 || hi.y <= -1.5 || lo.z >= 3.0
+    }
+}
+
+test "Blueprint trim keeps the straight, deck gaps and tower dive open" {
+    let s = blueprint()
+    let gaps = [
+        (xyz(0.0, 0.0, 1.5), xyz(64.0, 0.0, 1.5)),
+        (xyz(7.5, 12.0, 2.0), xyz(7.5, 34.0, 2.0)),
+        (xyz(16.5, 12.0, 6.5), xyz(16.5, 34.0, 6.5)),
+        (xyz(40.0, -22.0, 42.0), xyz(40.0, -22.0, 0.2)),
+    ]
+    for part in s.surfaces {
+        assert part.valid()
+        let half = part.size.scale(0.5)
+        let .Some(bounds) = frame.Bounds.new(half.neg().array(), half.array()) else { assert false; return }
+        let q = part.rotation.inverse()
+        for (start, end) in gaps {
+            let a = q.rotate_fused(start.sub(part.center))
+            let b = q.rotate_fused(end.sub(part.center))
+            assert bounds.entry(a.array(), b.array()) is .None
+        }
+    }
+}
+
+test "Blueprint recessed lights and inlays add no contacts and leave each lens clear" {
+    let s = Scene { place: .Blueprint }
+    s.ground_inlays()
+    for part in s.surfaces {
+        assert part.center.z + part.size.z * 0.5 > 0.0
+        for line in LAMPS {
+            for x in line {
+                let d = part.center.sub(xyz(x, 1.4 * part.center.y.signum(), 0.0))
+                let half = xyz(part.size.x, part.size.y, 0.0).length() * 0.5
+                assert xyz(d.x, d.y, 0.0).length() - half > 0.125
+            }
+        }
+    }
+    runway_lights(mut s)
+    assert s.boxes.is_empty() && s.fixtures.is_empty()
+}
+
+test "Blueprint Studio modules share native dimensions and centred contact volumes" {
+    for id in 1..IMPORTS {
+        let s = module(id)
+        let (_, dims) = module_preset(id)
+        assert !s.surfaces.is_empty() && !s.boxes.is_empty()
+        for face in s.surfaces { assert face.valid() }
+        let low = flight.V.splat(std.f32.INFINITY)
+        let high = flight.V.splat(std.f32.NEG_INFINITY)
+        for box in s.boxes {
+            low = low.min(box.low)
+            high = high.max(box.high)
+        }
+        assert low.add(high).length() < 0.00001
+        assert high.sub(low).sub(flight.V.from_array(dims)).length() < 0.00001
+    }
+}

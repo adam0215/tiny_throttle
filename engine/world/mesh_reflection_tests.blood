@@ -1,0 +1,38 @@
+namespace world
+
+test "mesh reflection keeps masts and floating hulls but drops submerged trim" {
+    assert clip_at_water([0.0, 0.0, 0.8, -0.2], 0, 800.0, 0.0) == .Some(true)
+    assert clip_at_water([0.0, 0.0, 5.0, 2.0], 0, 32.0, 0.0) == .Some(true)
+    assert clip_at_water([0.0, 0.0, 5.0, 4.0], 0, 32.0, 0.0) == .Some(false)
+    assert clip_at_water([0.0, 0.0, 5.0, 4.0], 0, 32.0, 1.5) == .Some(true)
+    assert clip_at_water([0.0, 0.0, 0.8, -1.0], 0, 800.0, 0.0).is_none()
+    assert clip_at_water([0.0, 0.0, 0.04, 2.0], 0, 64.0, 0.0).is_none()
+    assert clip_at_water([0.0, 0.0, 0.4, -0.42], 1 << 24, 800.0, 0.0) == .Some(true)
+}
+
+test "mesh reflection merges finishes and emits clipped and dry instance ranges in order" {
+    provide { std.sys.Host } {
+        let scene = Scene { place: .Varvet }
+        for i in 0..96 {
+            let z: f32 = if i < 32 { 0.2 } else { 2.0 }
+            let finish: f32 = if i % 2 == 0 { 4.0 } else { 10.0 }
+            scene.surfaces.push(Surface {
+                center: flight.v(5.0 + i.to_f32(), 0.0, z), size: flight.V.splat(1.0), rotation: flight.Q {}
+                paint: [0.2, 0.1, 0.05, finish], shape: 0, model: 0, group: 0
+            })
+        }
+        let g = scene.geometry(Site { place: .Varvet })?
+        let r = g.reflection(0.0)
+        let f = Lens.look(flight.V {}, flight.X, flight.Z, 1.57, 1.0).frustum()
+        let dry: u64 = 0
+        let wet: u64 = 0
+        let runs: u64 = 0
+        r.for_visible(f) { mesh, first, count, crossing =>
+            assert mesh.count == 36 && first == dry + wet
+            if crossing { wet += count } else { dry += count }
+            runs += 1
+        }
+        assert dry == 64 && wet == 32 && runs == 2
+        assert r.transforms.len() == 96 * 64
+    }
+}

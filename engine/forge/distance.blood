@@ -1,0 +1,70 @@
+namespace forge
+
+priv fn verify_replacement(source: workers.Part, other: workers.Part, tolerance: f32) -> bool {
+    for i in 0..4 {
+        if (source.paint[i] - other.paint[i]).abs() > 1.1920929e-7 { return false }
+    }
+    for v in other.near.vertices {
+        for j in 0..3 {
+            if (v.point[j] - source.center[j]).abs() > 0.5001 * source.size[j] { return false }
+        }
+    }
+    same_outline(source.near, other.near, tolerance) && same_outline(source.far, other.near, tolerance)
+}
+
+priv fn put_profile(mut out: std.bytes.Bytes, part: workers.Part, mesh: workers.Mesh) fails { workers.Invalid } {
+    // A zero flag keeps the renderer on the existing mid-range GPU buffer.
+    if !mesh.triangles.is_empty() && mesh.triangles.len() * 5 < part.far.triangles.len() * 4 {
+        out.push_byte(1)
+        put_mesh(mut out, mesh)?
+    } else { out.push_byte(0) }
+}
+
+/// The horizon is a third, optional profile. Authored low-poly variants
+/// must retain every original finish, material bound and support plane.
+pub fn bake_distance(pack: workers.Pack, authored: Option<workers.Pack> = .None) -> Vec<u8>
+    fails { workers.Invalid } {
+    if authored is .Some(other) && other.parts.len() != pack.parts.len() {
+        fail invalid("Distance profile must retain every material")
+    }
+    let tolerance = longest_side(pack.size) / 16.0
+    let bytes = std.bytes.Bytes.new()
+    for i in 0..pack.parts.len() {
+        let part = pack.parts[i]
+        if authored is .Some(other) {
+            if !verify_replacement(part, other.parts[i], tolerance) {
+                fail invalid("Distance material $i changed finish, bounds or silhouette")
+            }
+            put_profile(mut bytes, part, other.parts[i].near)?
+        } else {
+            let mesh = simplify(part.near, tolerance, .None)?
+            put_profile(mut bytes, part, mesh)?
+        }
+    }
+    let _ = pack.distance_meshes(bytes.view_of())?
+    std.bytes.Bytes.into_vec(move bytes)
+}
+
+pub struct Distance {
+    offsets: Vec<u64> = []
+    data: std.bytes.Bytes = std.bytes.Bytes.new()
+}
+
+pub fn Distance.add(mut d: Distance, pack: workers.Pack, authored: Option<workers.Pack> = .None)
+    fails { workers.Invalid } {
+    let encoded = bake_distance(pack, authored)?
+    if d.data.len() + encoded.len() + (d.offsets.len() + 2) * 4 > 0xffffffff {
+        fail invalid("Distance table exceeds 32-bit file offsets")
+    }
+    d.offsets.push(d.data.len())
+    d.data.push_bytes(encoded)
+}
+
+pub fn Distance.finish(move d: Distance) -> Vec<u8> {
+    let header = (d.offsets.len() + 1) * 4
+    let out = std.bytes.Bytes.with_capacity(header + d.data.len())
+    for start in d.offsets { out.push_u32_le((start + header).to_u32()) }
+    out.push_u32_le((header + d.data.len()).to_u32())
+    out.push_bytes(d.data.view_of())
+    std.bytes.Bytes.into_vec(move out)
+}

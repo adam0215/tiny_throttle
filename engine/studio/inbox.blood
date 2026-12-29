@@ -1,0 +1,151 @@
+namespace studio
+
+/// Scene changes and captures need a current GPU scene. A query can inspect
+/// the live draft without committing a drag, rebuilding maps or clearing input.
+pub enum Operation {
+    Edit(str)
+    Capture
+    Shaders
+    Fleet([workers.Aircraft; 3])
+    Scenery(world.Revision)
+}
+
+pub enum Action {
+    Preview(Operation)
+    Report
+    Export
+    File(FileAction)
+    Notify(Notice)
+    Quit
+}
+
+pub enum FileJob { Save(str), Load }
+pub enum Reply { Ok(str), Failure(str) }
+
+pub linear struct FileRequest {
+    pub job: FileJob
+    pub reply: Option<std.sync.Sink<Reply>>
+}
+
+pub linear struct Request {
+    pub action: Action
+    pub reply: std.sync.Sink<Reply>
+}
+
+pub struct Inbox {
+    priv work: std.sync.Channel<Request>
+    priv files: std.sync.Channel<FileRequest>
+    priv stopping: std.sync.Atomic<bool>
+}
+
+pub fn Inbox.new() -> Inbox {
+    Inbox {
+        work: std.sync.Channel.new<Request>(4)
+        files: std.sync.Channel.new<FileRequest>(4)
+        stopping: std.sync.Atomic.new(false)
+    }
+}
+
+pub fn answer(move sink: std.sync.Sink<Reply>, move response: Reply) {
+    let _ = sink.try_send(move response)
+    std.sync.Sink.release(move sink)
+}
+
+priv fn discard_request(move request: Request) {
+    let Request { action, reply } = move request
+    let _ = move action
+    std.sync.Sink.release(move reply)
+}
+
+pub fn Inbox.stop(q: Inbox) {
+    q.stopping.store(true, .Release)
+    q.files.close()
+    q.work.close()
+}
+
+pub fn Inbox.stopped(q: Inbox) -> bool { q.stopping.load(.Acquire) }
+
+pub fn Inbox.close(move q: Inbox) {
+    let Inbox { work, files, stopping } = move q
+    let _ = std.sync.Atomic.into_inner(move stopping)
+    std.sync.Channel.close_drain(move files) { move request => reject_file(move request) }
+    std.sync.Channel.close_drain(move work) { move request => discard_request(move request) }
+}
+
+priv fn reject_file(move request: FileRequest) {
+    let FileRequest { job, reply } = move request
+    let _ = move job
+    if move reply is .Some(sink) { answer(move sink, .Failure("Studio file queue unavailable")) }
+}
+
+pub fn Inbox.file(q: Inbox, move job: FileJob, move reply: Option<std.sync.Sink<Reply>>) -> bool {
+    let request = FileRequest { job: move job, reply: move reply }
+    match q.files.try_send(move request) {
+        .Ok(_) => true,
+        .Err(.Full { item }) | .Err(.Closed { item }) => {
+            reject_file(move item)
+            false
+        }
+    }
+}
+
+pub fn Inbox.next_file(q: Inbox) -> Option<FileRequest> {
+    let request = q.files.recv() catch { std.sync.ChannelClosed {} => return .None }
+    .Some(move request)
+}
+
+pub fn Inbox.next(q: Inbox, wait_ns: u64) -> Option<Request> {
+    match q.work.recv_timeout(wait_ns) { .Ok(request) => .Some(move request), .Err(_) => .None }
+}
+
+/// One reply channel per request prevents a delayed response being consumed
+/// by a later client after an earlier client disconnects or times out.
+pub fn Inbox.dispatch(q: Inbox, move action: Action) -> str fails { Error } {
+    let channel = std.sync.Channel.new<Reply>(1)
+    defer std.sync.Channel.release(move channel)
+    let request = Request { action: move action, reply: channel.sink() }
+    match q.work.send(move request) {
+        .Ok(_) => {}
+        .Err(.Full { item }) | .Err(.Closed { item }) => {
+            discard_request(move item)
+            fail Error { message: "Studio is closed" }
+        }
+    }
+    for _ in 0..900 {
+        match channel.recv_timeout(100000000) {
+            .Ok(.Ok(text)) => return move text,
+            .Ok(.Failure(message)) => fail Error { message: move message },
+            .Err(.Closed) => fail Error { message: "Studio is closed" },
+            .Err(.Timeout) => {
+                if q.stopped() { fail Error { message: "Studio is closing" } }
+            }
+        }
+    }
+    fail Error { message: "Studio did not reply within 90 seconds" }
+}
+
+test "concurrent clients receive only their own replies and a closed queue rejects requests" {
+    provide { std.tasks.PoolTasks } {
+        let q = Inbox.new()
+        defer Inbox.close(move q)
+        scope {
+            let client = fork { try q.dispatch(.Preview(.Edit("first"))) }
+            let watcher = fork { try q.dispatch(.Preview(.Edit("second"))) }
+            for _ in 0..2 {
+                let .Some(request) = q.next(1000000000) else { break }
+                let Request { action, reply } = move request
+                match move action {
+                    .Preview(.Edit(text)) => answer(move reply, .Ok(move text)),
+                    _ => answer(move reply, .Failure("Unexpected request")),
+                }
+            }
+            let first = std.tasks.Task.join_ok(move client)
+            let second = std.tasks.Task.join_ok(move watcher)
+            assert first is .Ok(value) && value == "first"
+            assert second is .Ok(value) && value == "second"
+        }
+        q.stop()
+        assert (try q.dispatch(.Export)).is_err()
+        assert !q.file(.Load, .None)
+    }
+}

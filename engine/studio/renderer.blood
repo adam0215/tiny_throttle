@@ -1,0 +1,221 @@
+namespace studio
+
+/// A display slot belongs to a complete frame. The inspector composites the
+/// viewport at its actual pixel size and never resamples the scene.
+pub struct Frame {
+    pub screen: Screen
+    priv canvas: render.Canvas
+    priv image: Option<metal.Id> = .None
+}
+
+pub fn Frame.new(mut r: metal.Resources, ctx: metal.Context, screen: Screen) -> Frame
+    needs { metal.Metal } fails { metal.Error } {
+    let width = screen.viewport()
+    let height = screen.height
+    let frame = Frame { screen, canvas: render.canvas(mut r, ctx, width, height)? }
+    if screen.panel > 0 {
+        let t = metal.Texture { width, height, storage: 2, format: metal.DISPLAY_BGRA, usage: 5 }
+        frame.image = .Some(r.texture(ctx, t)?)
+    }
+    move frame
+}
+
+priv struct Shaders {
+    steps: render.Pipelines
+    layer: Layer
+}
+
+priv fn Shaders.compile(mut r: metal.Resources, ctx: metal.Context, source: str) -> Shaders
+    needs { metal.Compiler, std.sys.Fs, metal.Metal, overlay.Quartz } fails { metal.Error } {
+    let lib = render.library(mut r, ctx)?
+    Shaders {
+        steps: render.pipelines(mut r, ctx, lib, metal.DISPLAY_BGRA, .None)?
+        layer: Layer.new(mut r, ctx, lib, source)?
+    }
+}
+
+priv fn Inspector.measure(mut i: Inspector, site: world.Site, report: lighting.Report, elapsed: f32) {
+    i.readout.bake_ms = elapsed
+    i.readout.hits = report.hits
+    i.readout.stages = report.stages
+    i.readout.objects = site.boxes.len() + site.parts.len()
+}
+
+/// Only a successful upload replaces an active resource set. A frame already
+/// submitted to the Metal queue retains the objects it still needs.
+pub linear struct Studio {
+    pub ctx: metal.Context
+    pub inspector: Inspector
+    pub revision: u64 = 0
+    pub map: render.Map
+    priv pending: Option<Rebuild> = .None
+    priv scenery: Option<world.Revision> = .None
+    priv lists: render.Lists
+    priv fleet: render.Fleet
+    priv shaders: Shaders
+    priv world_objects: metal.Resources
+    priv aircraft_objects: metal.Resources
+    priv shader_objects: metal.Resources
+}
+
+pub fn Studio.open(ctx: metal.Context, mut p: Preview) -> Studio
+    needs { metal.Compiler, std.sys.Fs, std.tasks.Tasks, std.sys.Clock, metal.Metal, overlay.Quartz } fails { metal.Error, workers.Invalid } {
+    let world_objects = metal.Resources.new()
+    let aircraft_objects = metal.Resources.new()
+    let shader_objects = metal.Resources.new()
+    errdefer world_objects.clear()
+    errdefer aircraft_objects.clear()
+    errdefer shader_objects.clear()
+    let quality = p.bake ?? Bake.Quick
+    let source = Layer.source()?
+
+    // CPU baking and Metal compilation are independent. All graphics resources
+    // are still created and released on the window thread.
+    scope {
+        let job = Rebuild.new(p, quality)
+        let bake = fork { try job.run(.None) }
+        let compiler = try Shaders.compile(mut shader_objects, ctx, source)
+        let planes = try render.Fleet.new(mut aircraft_objects, ctx)
+        let ready = std.tasks.Task.join_ok(move bake)
+        let shaders = compiler?
+        let fleet = planes?
+        let loaded = ready?
+        let inspector = Inspector {}
+        inspector.measure(loaded.data.site, loaded.data.light.report, loaded.elapsed)
+        let map = render.upload(mut world_objects, ctx, move loaded.data)?
+        let lists = map.lists_for(p.gpu())
+        inspector.commit(mut p, .Some(quality))
+        Studio {
+            ctx, inspector: move inspector, map: move map, lists: move lists, fleet, shaders: move shaders
+            world_objects: move world_objects, aircraft_objects: move aircraft_objects, shader_objects: move shader_objects
+        }
+    }
+}
+
+pub fn Studio.close(move s: Studio) needs { metal.Metal } {
+    let Studio { world_objects, aircraft_objects, shader_objects, .. } = move s
+    world_objects.clear()
+    aircraft_objects.clear()
+    shader_objects.clear()
+}
+
+priv fn Studio.install(mut s: Studio, mut p: Preview, quality: Bake, move loaded: Loaded)
+    needs { metal.Metal } fails { metal.Error } {
+    let r = metal.Resources.new()
+    defer r.clear()
+    let report = loaded.data.light.report
+    let elapsed = loaded.elapsed
+    let map = render.upload(mut r, s.ctx, move loaded.data)?
+    let lists = map.lists_for(p.gpu())
+    std.mem.swap(mut s.world_objects, mut r)
+    s.map = move map
+    s.lists = move lists
+    s.inspector.measure(s.map.site, report, elapsed)
+    s.inspector.commit(mut p, .Some(quality))
+}
+
+priv fn Studio.source(s: Studio, place: world.Place) -> Option<world.Scene>
+    needs { std.sys.Fs } fails { workers.Invalid } {
+    if s.scenery is .Some(revision) { .Some(revision.scene(place)?) } else { .None }
+}
+
+/// Explicit automation is synchronous. The reply confirms that the new
+/// collision course, illumination and GPU resources are all visible.
+pub fn Studio.sync(mut s: Studio, mut p: Preview)
+    needs { std.sys.Fs, std.tasks.Tasks, std.sys.Clock, metal.Metal } fails { metal.Error, workers.Invalid } {
+    let .Some(quality) = s.inspector.pending(p, false) else { return }
+    let job = Rebuild.new(p, quality)
+    let loaded = job.run(s.source(job.place)?)?
+    s.install(mut p, quality, move loaded)?
+}
+
+pub fn Studio.busy(s: Studio) -> bool { s.pending.is_some() }
+
+/// Interactive edits keep their guides live while a worker prepares a new
+/// scene. If several edits arrive, discard obsolete results before uploading.
+pub fn Studio.poll(mut s: Studio, mut p: Preview, dragging: bool, q: Baker) -> bool
+    needs { std.sys.Fs, metal.Metal } fails { metal.Error, workers.Invalid } {
+    let needed = s.inspector.pending(p, dragging)
+    let changed = false
+    if s.pending.is_some() {
+        let .Some(result) = q.completed() else { return false }
+        let .Some(job) = std.mem.take(mut s.pending) else { return false }
+        s.inspector.readout.preparing = .None
+        if needed is .Some(quality) && job.matches(p, quality) && !dragging {
+            let loaded = result?
+            s.install(mut p, quality, move loaded)?
+            return true
+        }
+        changed = true
+    }
+    if needed is .Some(quality) && !dragging {
+        let job = Rebuild.new(p, quality)
+        q.submit(job, s.source(job.place)?)?
+        s.pending = .Some(move job)
+        s.inspector.readout.preparing = needed
+        changed = true
+    }
+    changed
+}
+
+pub fn Studio.replace_scene(mut s: Studio, mut p: Preview, move source: world.Revision)
+    needs { std.sys.Fs, std.tasks.Tasks, std.sys.Clock, metal.Metal } fails { metal.Error, workers.Invalid } {
+    let quality = s.inspector.readout.quality ?? Bake.Quick
+    let job = Rebuild.new(p, quality)
+    let loaded = job.run(.Some(source.scene(job.place)?))?
+    s.install(mut p, quality, move loaded)?
+    s.scenery = .Some(move source)
+    s.revision += 1
+}
+
+pub fn Studio.replace_shaders(mut s: Studio, p: Preview, source: str)
+    needs { metal.Compiler, std.sys.Fs, metal.Metal, overlay.Quartz } fails { metal.Error } {
+    let r = metal.Resources.new()
+    defer r.clear()
+    s.inspector.readout.shader_error = true
+    let next = Shaders.compile(mut r, s.ctx, source)?
+    std.mem.swap(mut s.shader_objects, mut r)
+    s.shaders = move next
+    s.lists = s.map.lists_for(p.gpu())
+    s.inspector.readout.shader_error = false
+    s.revision += 1
+}
+
+pub fn Studio.replace_fleet(mut s: Studio, fleet: [workers.Aircraft; 3]) needs { metal.Metal } fails { metal.Error } {
+    let r = metal.Resources.new()
+    defer r.clear()
+    let next = render.Fleet.upload(mut r, s.ctx, fleet)?
+    std.mem.swap(mut s.aircraft_objects, mut r)
+    s.fleet = next
+    s.lists.showcase = .None
+    s.revision += 1
+}
+
+pub fn Studio.draw(mut s: Studio, p: Preview, panel: Panel, catalog: Catalog, frame: Frame, slot: u64, target: metal.Id)
+    -> metal.Id needs { metal.Metal } fails { metal.Error } {
+    let v = p.view(frame.screen.aspect())
+    if !p.playing && !v.showcase && p.subject() != .Swatch {
+        for plume in mut s.lists.plumes { plume.preroll(v.jet(), v.seconds) }
+    }
+    let canvas = render.Canvas { slot, ..frame.canvas }
+    let cmd = metal.Metal.command(s.ctx.queue)
+    let image = frame.image ?? target
+    let _ = render.draw_frame(cmd, s.shaders.steps, canvas, image, s.map, mut s.lists, v, s.inspector.settings(p), s.fleet)?
+    if frame.image.is_some() {
+        s.shaders.layer.update(panel, catalog, frame.screen)
+        s.shaders.layer.draw(p, frame.screen, slot, cmd, image, target)?
+    }
+    cmd
+}
+
+test "the material swatch and placement guides compile with the same validated scenery as the game" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let p = Preview.new()
+        p.command(Catalog.new(), "place Gate 5 4 3; workspace material; material steel")?
+        p.runtime.cache = false
+        let ready = Rebuild.new(p, .Quick).run(.None)?
+        assert ready.data.swatch is .Some(sample) && !sample.plan.parts.is_empty()
+        assert ready.data.contacts is .Some(proxy) && !proxy.plan.parts.is_empty()
+        assert !ready.data.scenery.plan.parts.is_empty()
+    }
+}

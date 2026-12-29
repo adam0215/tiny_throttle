@@ -1,0 +1,75 @@
+namespace models
+
+// The bench and aircraft use the same millimetre builder. Finishes 10–26
+// belong to the bench shader. The mat sets the resting plane of a parked aircraft.
+pub const PAD_MM: f32 = 3.0
+priv const OAK: [f32; 4] = [0.78, 0.54, 0.335, 10.0]
+priv const MAT: [f32; 4] = [0.18, 0.39, 0.44, 11.0]
+priv const STEEL: [f32; 4] = [0.71, 0.74, 0.76, 12.0]
+priv const WARM_BRASS: [f32; 4] = [0.9, 0.65, 0.28, 12.0]
+priv const GRAPHITE: [f32; 4] = [0.20, 0.23, 0.25, 12.0]
+priv const DARK_RUBBER: [f32; 4] = [0.075, 0.079, 0.085, 13.0]
+priv const INK: [f32; 4] = [0.12, 0.16, 0.19, 13.0]
+priv const TEAL: [f32; 4] = [0.12, 0.32, 0.34, 13.0]
+priv const CREAM: [f32; 4] = [0.85, 0.83, 0.72, 13.0]
+priv const VERMILION: [f32; 4] = [0.76, 0.085, 0.095, 13.0]
+priv const ORANGE: [f32; 4] = [0.99, 0.41, 0.037, 13.0]
+priv const SHADE: [f32; 4] = [0.107, 0.093, 0.086, 14.0]
+priv const JACKET: [f32; 4] = [0.101, 0.109, 0.121, 25.0]
+priv const NICKEL: [f32; 4] = [0.38, 0.359, 0.35, 12.0]
+priv const GLOW: [f32; 4] = [1.0, 0.88, 0.68, 15.0]
+priv const BACKDROP: [f32; 4] = [1.0, 1.0, 1.0, 17.0]
+priv const LABEL: [f32; 4] = [0.89, 0.89, 0.83, 19.0]
+priv const RIBBED: [f32; 4] = [0.195, 0.25, 0.26, 20.0]
+
+@derive(Copy, Eq)
+priv enum Print { SixCell, SingleCell, Display, Case, Solder }
+
+// The silkscreen rectangles use the 1024-pixel design space of labels.svg.
+// The solder reel uses a 48-sided fan with an explicit seam.
+priv fn sticker(mut b: Builder, center: flight.V, q: flight.Q, w: f32, h: f32, label: Print) {
+    let (x, y, width, height): (f32, f32, f32, f32) = match label {
+        .SixCell => (2.0, 2.0, 491.0, 492.0),
+        .SingleCell => (517.0, 5.0, 500.0, 500.0),
+        .Display => (3.0, 515.0, 490.0, 240.0),
+        .Case => (4.0, 787.0, 487.0, 232.0),
+        .Solder => (516.0, 516.0, 504.0, 504.0),
+    }
+    let kind: f32 = if label == .Display { 22.0 } else { 21.0 }
+    let first = b.mesh.points.len() / 52
+    let fan = label == .Solder
+    let count: u64 = if fan { 50 } else { 4 }
+    for i in 0..count {
+        let (u, t): (f32, f32) = if fan {
+            let at = if i == 0 { flight.V {} } else { radial(i - 1, 48).scale(0.492) }
+            (0.5 + at.x, 0.5 + at.y)
+        } else {
+            match i { 0 => (0.0, 0.0), 1 => (1.0, 0.0), 2 => (1.0, 1.0), _ => (0.0, 1.0) }
+        }
+        let p = center.add(q.rotate_fused(v(w * (u - 0.5), h * (t - 0.5), 0.0)))
+        b.shaft = [(x + width * u) / 1024.0, (y + height * (1.0 - t)) / 1024.0, 0.0]
+        b.vertex(p, q.rotate_fused(Z), [1.0, 1.0, 1.0, kind])
+        if i >= 2 { b.triangle(first, first + i - 1, first + i) }
+    }
+    b.shaft = [0.0; 3]
+}
+
+priv fn cap_screw(mut b: Builder, p: flight.V, q: flight.Q, r: f32) {
+    b.turn(p, q, r, 0.44 * r, 12, STEEL)
+    b.turn(p.add(q.rotate_fused(Z).scale(0.223 * r)), q, 0.47 * r, 0.03 * r, 6, DARK_RUBBER)
+}
+
+// Wire for the iron cradle, the lamp tension springs and the test lead eyelets.
+priv fn coil(mut b: Builder, a: flight.V, z: flight.V, radius: f32, gauge: f32, turns: u64) {
+    let axis = z.sub(a).unit()
+    let t = perpendicular(axis)
+    let other = axis.cross(t)
+    b.loft(7, turns * 18, STEEL) { i, j =>
+        let rim = radial(j, 18)
+        let away = t.scale(rim.x).add(other.scale(rim.y))
+        let pos = mix(a, z, j.to_f32() / (turns * 18).to_f32()).add(away.scale(radius))
+        let d = radial(i, 7)
+        let n = away.scale(d.x).sub(axis.scale(d.y))
+        (pos.add(n.scale(gauge)), n)
+    }
+}

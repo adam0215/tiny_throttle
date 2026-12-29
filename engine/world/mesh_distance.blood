@@ -1,0 +1,73 @@
+namespace world
+
+// The atlas contains twelve azimuths for each intact building. A moved,
+// tinted, missing or stretched swatch must continue to draw as geometry.
+priv const CARD_MODELS: [u16; 5] = [HANDEL_ID, BASTU_ID, BADHUS_ID, KIOSK_ID, MACHINERY_ID]
+
+priv fn building(run: [Surface], catalog: MeshCatalog) -> Option<(u64, frame.Part<MeshInstance>)>
+    fails { workers.Invalid } {
+    if run.is_empty() || run[0].shape != 6 || run[0].group != 0 { return .None }
+    let first = run[0]
+    let slot: u64 = 0
+    while slot < CARD_MODELS.len() && CARD_MODELS[slot] != first.model { slot += 1 }
+    if slot == CARD_MODELS.len() { return .None }
+
+    let pack: view workers.Pack = catalog.assets[catalog.slots[first.model.to_u64()]].pack
+    if run.len() < pack.parts.len() { return .None }
+    let scale = first.size.quotient(flight.V.from_array(pack.parts[0].size))
+    if longest_size(scale) > scale.x.min(scale.y).min(scale.z) * 1.08 { return .None }
+    let origin = scale.mul(flight.V.from_array(pack.parts[0].center))
+    let center = first.center.sub(first.rotation.rotate_fused(origin))
+    let size = scale.mul(flight.V.from_array(pack.size))
+    // At 1440 lines even the longest side must occupy at most ten pixels.
+    let cut = 72.0 * longest_size(size)
+    if cut >= 800.0 { return .None }
+    for i in 0..pack.parts.len() {
+        let s = run[i]
+        let part: view workers.Part = pack.parts[i]
+        if s.imported() != .Some((first.model, i.to_u16())) || s.rotation != first.rotation || s.paint != part.paint {
+            return .None
+        }
+        let offset = scale.mul(flight.V.from_array(part.center))
+        let expected = center.add(first.rotation.rotate_fused(offset))
+        if longest_size(s.center.sub(expected).abs()) > 0.001 ||
+           longest_size(s.size.sub(scale.mul(flight.V.from_array(part.size))).abs()) > 0.001 {
+            return .None
+        }
+    }
+
+    let card = Surface {
+        center, size, rotation: first.rotation, shape: 4, model: 0, group: 0
+        paint: [1.0, 1.0, 1.0, 450.0 + 12.0 * slot.to_f32()]
+    }
+    let part = card.draw_part(0, catalog)?
+    part.detail_m = cut
+    part.limit_m = 800.0
+    .Some((pack.parts.len(), part))
+}
+
+/// Only the eye switches from the individual materials to a shared card.
+/// The reflection keeps each original bound and draw distance.
+@derive(Copy)
+pub struct ReflectedLimit {
+    pub id: u32
+    pub bounds: frame.Bounds
+    pub limit_m: f32
+}
+
+priv fn sprig_part(part: frame.Part<MeshInstance>, band: Spread, width: f32) -> frame.Part<MeshInstance>
+    fails { workers.Invalid } {
+    let ranges = Spread.ranges(width)
+    let instance = part.payload
+    let half = [0.0f32; 3]
+    for k in 0..3 {
+        let r = instance.rows[k]
+        half[k] = flight.v(r[0], r[1], r[2]).length() * band.radius() + 0.067
+    }
+    let extent = flight.V.from_array(half)
+    let center = instance.center()
+    let .Some(bounds) = frame.Bounds.new(center.sub(extent).array(), center.add(extent).array()) else {
+        fail workers.Invalid { message: "Invalid plant bounds" }
+    }
+    frame.Part { bounds, detail_m: ranges[0], limit_m: ranges[1], payload: instance }
+}

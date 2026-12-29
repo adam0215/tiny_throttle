@@ -1,0 +1,133 @@
+namespace studio
+
+@derive(Copy, Eq)
+pub enum Angle { ThreeQuarter, Front, Side, Top }
+
+pub const ANGLES: [Angle; 4] = [.ThreeQuarter, .Front, .Side, .Top]
+pub const CENTER: flight.V = flight.V { x: 14.0, z: 5.0 }
+pub const DISTANCE: f32 = 44.0
+pub const EYE_LIMIT: f32 = 10000.0
+// Free cameras store the target relative to CENTER. Leave room for the
+// complete view arm when looking outwards at the flight boundary.
+pub const FOCUS_LIMIT: f32 = EYE_LIMIT + DISTANCE + CENTER.x
+
+pub fn Angle.name(a: Angle) -> str {
+    match a { .ThreeQuarter => "three-quarter", .Front => "front", .Side => "side", .Top => "top" }
+}
+
+@derive(Copy, Eq)
+pub enum Subject { Model, Swatch, World }
+
+pub fn Subject.name(s: Subject) -> str {
+    match s { .Model => "model", .Swatch => "swatch", .World => "world" }
+}
+
+@derive(Copy, Eq)
+pub struct Camera {
+    pub preset: Option<Angle> = .Some(.ThreeQuarter)
+    pub yaw: f32
+    pub elevation: f32
+    pub zoom: f32 = 1.0
+    pub focus: flight.V = flight.V {}
+    pub free: bool = false
+}
+
+pub fn Camera.at(a: Angle) -> Camera {
+    let (yaw, elevation): (f32, f32) = match a {
+        .ThreeQuarter => (-55.0, 37.0), .Front => (0.0, 0.0), .Side => (-90.0, 0.0), .Top => (0.0, 90.0),
+    }
+    Camera { preset: .Some(a), yaw: yaw * flight.RAD, elevation: elevation * flight.RAD }
+}
+
+pub fn Camera.overview(place: world.Place, a: Angle) -> Camera {
+    let (focus, yaw, elevation): (flight.V, f32, f32) = match place {
+        .Blueprint => (CENTER, -132.0, 36.0),
+        .Varvet => (flight.v(-37.0, 9.0, 10.0), -145.0, 29.0),
+        .Appelbacken => (flight.v(-4.0, -1.0, 28.0), -151.0, 28.0),
+        .Skaret => (flight.v(-15.0, 3.0, 3.0), -117.0, 19.0),
+        .Koket => (flight.v(-2.78, -2.72, 1.47), -141.0, 3.0),
+    }
+    let camera = Camera.at(a)
+    camera.focus = focus.sub(CENTER)
+    if a == .ThreeQuarter {
+        camera.yaw = yaw * flight.RAD
+        camera.elevation = elevation * flight.RAD
+    }
+    if place == .Koket {
+        camera.free = true
+        camera.focus = camera.focus.sub(camera.direction().scale(DISTANCE))
+    }
+    camera
+}
+
+pub fn Camera.direction(c: Camera) -> flight.V {
+    let (s, r) = c.elevation.sin_cos()
+    let (y, x) = c.yaw.sin_cos()
+    flight.v(r * x, r * y, s)
+}
+
+priv fn Camera.right(c: Camera) -> flight.V {
+    let (s, r) = c.yaw.sin_cos()
+    flight.v(-s, r, 0.0)
+}
+
+pub fn Camera.point(mut c: Camera, eye: flight.V, yaw: f32, elevation: f32) {
+    c.preset = .None
+    c.free = true
+    c.yaw = yaw % std.f32.TAU
+    c.elevation = elevation
+    c.focus = eye.sub(CENTER).sub(c.direction().scale(DISTANCE))
+}
+
+/// In free flight, rotate the line of sight about the eye.
+pub fn Camera.orbit(mut c: Camera, dx: f32, dy: f32) {
+    let previous = c.direction()
+    c.preset = .None
+    c.yaw = (c.yaw - dx * 0.009) % std.f32.TAU
+    c.elevation = (c.elevation + dy * 0.009).clamp(-std.f32.HALF_PI, std.f32.HALF_PI)
+    if c.free {
+        let offset = previous.sub(c.direction()).scale(DISTANCE)
+        c.focus = c.focus.add(offset).clamp(-FOCUS_LIMIT, FOCUS_LIMIT)
+    }
+}
+
+pub fn Camera.magnify(mut c: Camera, factor: f32) { c.zoom = (c.zoom * factor).clamp(0.52, 5.0) }
+
+pub fn Camera.translate(mut c: Camera, right: f32, forward: f32, up: f32) {
+    let next = c.focus.add(c.right().scale(right)).sub(c.direction().scale(forward)).add(flight.Z.scale(up))
+    c.focus = next.clamp(-FOCUS_LIMIT, FOCUS_LIMIT)
+}
+
+pub fn Camera.lens(c: Camera, aspect: f32, subject: Subject, drone: flight.Drone, body: flight.V) -> world.Lens {
+    let (focus, distance, tan_y) = match subject {
+        .Model => {
+            let reach = drone.profile().reach() / flight.Drone.Freestyle.profile().reach()
+            (body, 0.62 * reach, (0.208 / aspect).max(0.183) / 0.62)
+        }
+        .Swatch => (flight.V {}, 2.6f32, 0.42f32.tan()),
+        .World => (CENTER, DISTANCE, 0.52f32.tan()),
+    }
+    let back = c.direction()
+    let eye = focus.add(c.focus).add(back.scale(distance))
+    let right = c.right()
+    world.Lens.look(eye, back.neg(), back.cross(right), 2.0 * tan_y.atan2(c.zoom), aspect)
+}
+
+test "all four disc edges fit every preset in portrait and landscape" {
+    for drone in flight.DRONES {
+        let p = drone.profile()
+        for angle in ANGLES {
+            for aspect in [520.0f32 / 900.0, 940.0f32 / 720.0, 1450.0f32 / 560.0] {
+                let lens = Camera.at(angle).lens(aspect, .Model, drone, flight.V {})
+                for hub in p.hubs() {
+                    for i in 0..36 {
+                        let (s, c) = (i.to_f32() * std.f32.TAU / 36.0).sin_cos()
+                        let tip = hub.add(flight.v(c, s, 0.32).scale(p.rim))
+                        let .Some(pixel) = lens.project(tip) else { assert false; return }
+                        assert pixel.x.abs().max(pixel.y.abs()) < 1.0
+                    }
+                }
+            }
+        }
+    }
+}

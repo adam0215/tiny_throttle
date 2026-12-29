@@ -1,0 +1,78 @@
+namespace world
+
+/// The gallery, motion proofs and Studio all look ahead on the same curves.
+/// Time is normalized over one pass and deliberately extends past both ends.
+@derive(Copy, Eq, Show)
+pub enum Route { Ride, Birches, Oats, Willows, Harvest, Upland, Canopy, Underleaf, Freight, Reels, Tunnel }
+
+pub const ROUTES: [Route; 11] = [
+    .Ride, .Birches, .Oats, .Willows, .Harvest, .Upland, .Canopy, .Underleaf, .Freight, .Reels, .Tunnel,
+]
+
+pub fn Route.name(route: Route) -> str {
+    match route {
+        .Ride => "ride", .Birches => "birches", .Oats => "oats", .Willows => "willows"
+        .Harvest => "harvest", .Upland => "upland", .Canopy => "canopy", .Underleaf => "underleaf"
+        .Freight => "freight", .Reels => "reels", .Tunnel => "tunnel"
+    }
+}
+
+pub fn Route.named(name: str) -> Option<Route> {
+    for route in ROUTES {
+        if route.name() == name { return .Some(route) }
+    }
+    .None
+}
+
+pub fn Route.place(route: Route) -> Place {
+    if route is .Freight | .Reels | .Tunnel { .Varvet } else { .Appelbacken }
+}
+
+priv fn climb(value: f32) -> f32 {
+    let t = value.clamp(0.0, 1.0)
+    t * t * (3.0 - 2.0 * t)
+}
+
+priv fn above(field: flight.Field, x: f32, y: f32, height: f32) -> flight.V {
+    let ground = field.sample(flight.v(x, y, 0.0)).height
+    flight.v(x, y, ground + height)
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+pub fn Route.at(route: Route, t: f32, ground: flight.Field) -> flight.V {
+    let phase = std.f32.TAU * t
+    match route {
+        .Ride => {
+            let x = -139.0 - 128.0 * t
+            above(ground, x, ride(x), 1.68)
+        }
+        .Birches => {
+            let x = -143.0 - 124.0 * t
+            above(ground, x, bridleway(x), 1.83)
+        }
+        .Willows => {
+            let y = -53.0 + 98.0 * t
+            flight.v(stream(y), y, Place.Appelbacken.level() + 0.285 + 0.109 * phase.sin())
+        }
+        .Oats => above(ground, -63.0 - 72.0 * t, 16.0 + 3.78 * phase.sin(),
+                       1.55 + 7.3 * climb((t - 0.62) * 2.45)),
+        .Harvest => above(ground, -266.0 - 36.0 * t + 5.0 * phase.sin(), -336.0 + 224.0 * t,
+                          1.49 + 21.0 * climb((t - 0.535) / 0.226)),
+        .Upland => flight.v(-382.0 + 222.0 * t, -302.0 + 113.0 * t, 80.0 - 7.0 * phase.sin()),
+        .Canopy => flight.v(-2.1 + t * 7.2, 38.32, 28.72 + 0.13 * phase.sin()),
+        .Underleaf => flight.v(6.11 - 2.59 * t, 35.83 + 1.12 * t, 25.43 + 1.11 * t),
+        .Freight => flight.v(-99.8 + 50.0 * t, 1.37 + 0.94 * (phase - 0.7).sin(), 8.28 + 0.61 * phase.cos()),
+        .Reels => flight.v(-85.8 + 16.0 * t, -6.57 + 0.91 * phase.cos(), 8.1 + 0.44 * (phase + 1.8).cos()),
+        .Tunnel => flight.v(-154.0 + 54.0 * t, 35.0 - 0.33 * (2.0 * phase).sin(), 8.275 + 0.421 * (phase + 1.9).cos()),
+    }
+}
+
+test "all routes include camera lead-in and look-ahead" {
+    for route in ROUTES {
+        assert Route.named(route.name()) == .Some(route)
+        for t in [-0.041f32, 0.0, 0.5, 1.0, 1.041] {
+            assert route.at(t, flight.Field {}).finite()
+        }
+    }
+    assert Route.named("havrest").is_none()
+}

@@ -1,0 +1,123 @@
+namespace world
+
+/// Drive-through tractor bay with a sheltered bench on the western wall.
+priv fn farm_workshop(mut s: Scene, p: flight.V) {
+    let rear = p.sub(flight.Y.scale(3.76))
+    let runs: [(f32, f32, f32, f32); 3] = [
+        (-2.70, 6.60, 1.84, 3.68), (5.49, 1.02, 1.84, 3.68), (2.79, 4.38, 3.42, 0.52),
+    ]
+    for (x, span, z, h) in runs {
+        s.solid(rear.add(flight.v(x, 0.0, z)).array(), [span, 0.19, h], FALU)
+    }
+    garage_shutter(mut s, rear)
+    garage_bench(mut s, rear.add(flight.v(-2.87, 0.573, 0.0)))
+    garage_drum(mut s, rear.add(flight.v(-0.41, 0.91, 0.069)))
+    for x in [-3.1f32, 2.79] {
+        let ridge = p.add(flight.v(x, -0.41, 3.483))
+        for span in [-1.22f32, 1.22] {
+            let tip = ridge.add(flight.Y.scale(span))
+            rod(mut s, tip, tip.add(flight.Z.scale(1.262)), 0.018, FARM_TAR)
+        }
+        s.solid(ridge.array(), [0.229, 2.613, 0.116], ZINC)
+        let warm = [1.0f32, 0.884, 0.687, 2.0]
+        for offset in [-0.054f32, 0.054] {
+            let tube = ridge.add(flight.v(offset, 0.0, -0.059))
+            rod(mut s, tube.sub(flight.Y.scale(1.21)), tube.add(flight.Y.scale(1.21)), 0.046, warm)
+        }
+    }
+}
+
+priv fn garage_shutter(mut s: Scene, rear: flight.V) {
+    for x in [0.53f32, 5.05] {
+        s.block(rear.add(flight.v(x, 0.0, 1.564)), flight.v(0.167, 0.297, 3.128), LINSEED)
+        s.block(rear.add(flight.v(x, 0.172, 1.564)), flight.v(0.092, 0.054, 3.128), GARDEN_IRON)
+        s.block(rear.add(flight.v(x, 0.243, 3.21)), flight.v(0.054, 0.416, 0.362), GARDEN_IRON)
+    }
+    let drum = rear.add(flight.v(2.79, 0.238, 3.22))
+    let sideways = turn_y(std.f32.HALF_PI)
+    s.pillar(drum, flight.v(0.326, 0.326, 4.423), sideways, ZINC)
+    for dx in [-1.62f32, -0.417, 1.84] {
+        s.cylinder(drum.add(flight.X.scale(dx)), flight.v(0.342, 0.342, 0.045), sideways, GARDEN_IRON)
+    }
+    s.solid(drum.sub(flight.v(0.0, 0.154, 0.322)).array(), [4.32, 0.052, 0.613], tint(SAGE, 0.84))
+    for n in 0..7 {
+        let rib = drum.sub(flight.v(0.0, 0.151, 0.169 + n.to_f32() * 0.0731))
+        s.block(rib, flight.v(4.32, 0.071, 0.024), SAGE)
+    }
+    s.block(drum.sub(flight.v(0.0, 0.151, 0.639)), flight.v(4.32, 0.072, 0.048), RUBBER)
+}
+
+priv fn garage_bench(mut s: Scene, p: flight.V) {
+    let birch = [0.649f32, 0.47, 0.267, 17.0]
+    let enamel = [0.184f32, 0.333, 0.372, 19.0]
+    let board = p.add(flight.v(0.0, -0.304, 1.718))
+    s.solid(p.add(flight.Z.scale(0.539)).array(), [3.51, 0.782, 0.941], enamel)
+    s.block(p.add(flight.Z.scale(0.964)), flight.v(3.622, 0.877, 0.138), birch)
+    s.block(board, flight.v(3.517, 0.081, 1.269), tint(FARM_TIMBER, 1.127))
+    for h in [-0.484f32, 0.021, 0.484] {
+        s.block(board.add(flight.v(0.0, 0.057, h)), flight.v(3.524, 0.059, 0.076), GARDEN_IRON)
+    }
+    for (x, width) in [(-1.11f32, 1.17f32), (-0.014, 0.932), (1.09, 1.172)] {
+        for (z, h) in [(0.287f32, 0.301f32), (0.569, 0.191), (0.787, 0.15)] {
+            let open: f32 = if x < -1.0 && z > 0.7 { 0.165 } else { 0.0 }
+            let front = p.add(flight.v(x, 0.412 + open, z))
+            if open > 0.0 {
+                s.block(front.sub(flight.Y.scale(0.084)), flight.v(width, 0.191, 0.135), GARDEN_IRON)
+            }
+            s.block(front, flight.v(width, 0.058, h), tint(enamel, 1.21 - z * 0.347))
+            s.block(front.add(flight.v(0.0, 0.065, 0.021)), flight.v(0.373, 0.089, 0.029), ZINC)
+        }
+    }
+
+    let rack = board.add(flight.v(-1.399, 0.114, 0.392))
+    for i in 0..7 {
+        let span = 0.371 - i.to_f32() * 0.0229
+        let hook = rack.add(flight.X.scale(i.to_f32() * 0.131))
+        let jaw = hook.add(flight.v(0.067, 0.0, -span))
+        rod(mut s, hook.sub(flight.Y.scale(0.079)), hook.add(flight.Y.scale(0.063)), 0.021, GARDEN_IRON)
+        rod(mut s, hook, jaw, 0.027, ZINC)
+        for sign in FARM_SIDES {
+            farm_beam(mut s, jaw, jaw.add(flight.v(0.032 * sign, 0.0, -0.034)), 0.024, ZINC)
+        }
+    }
+
+    let tins: [(f32, f32, f32, [f32; 4]); 3] = [
+        (-0.943, 0.021, 0.226, SAGE), (-1.133, -0.078, 0.172, FALU), (-0.771, -0.048, 0.196, OCHRE),
+    ]
+    for (x, y, h, coat) in tins {
+        let at = p.add(flight.v(x, y, 1.035))
+        let layers: [(f32, f32, f32, [f32; 4]); 4] = [
+            (h * 0.5, 0.122, h, coat), (h * 0.589, 0.124, 0.057, LINSEED),
+            (h, 0.073, 0.048, ZINC), (h + 0.028, 0.069, 0.027, FARM_TAR),
+        ]
+        for (z, r, depth, finish) in layers {
+            s.cylinder(at.add(flight.Z.scale(z)), flight.v(r, r, depth), flight.Q {}, finish)
+        }
+    }
+
+    let vice = p.add(flight.v(1.34, 0.204, 1.124))
+    s.block(vice, flight.v(0.312, 0.398, 0.184), FALU)
+    for sign in FARM_SIDES {
+        s.block(vice.add(flight.v(0.0, sign * 0.131, 0.092)), flight.v(0.201, 0.062, 0.133), GARDEN_IRON)
+    }
+    rod(mut s, vice, vice.add(flight.Y.scale(0.262)), 0.051, ZINC)
+    let grip = vice.add(flight.v(-0.109, 0.261, -0.096))
+    rod(mut s, grip, vice.add(flight.v(0.094, 0.261, 0.082)), 0.016, ZINC)
+}
+
+priv fn garage_drum(mut s: Scene, foot: flight.V) {
+    let blue = [0.136f32, 0.302, 0.449, 19.0]
+    let center = foot.add(flight.Z.scale(0.444))
+    s.pillar(center, flight.v(0.579, 0.579, 0.888), flight.Q {}, blue)
+    for dz in [-0.431f32, -0.154, 0.154, 0.431] {
+        s.cylinder(center.add(flight.Z.scale(dz)), flight.v(0.607, 0.607, 0.038), flight.Q {}, tint(blue, 1.213))
+    }
+    s.cylinder(center, flight.v(0.58, 0.58, 0.253), flight.Q {}, LINSEED)
+    let tap = foot.add(flight.v(0.12, -0.122, 0.89))
+    let spout = tap.add(flight.Z.scale(0.339))
+    rod(mut s, tap, spout, 0.061, ZINC)
+    rod(mut s, spout, spout.add(flight.Y.scale(0.27)), 0.037, FARM_TAR)
+    let rim = spout.add(flight.v(0.09, -0.091, 0.023))
+    rod(mut s, spout, rim, 0.021, FALU)
+    rod(mut s, rim, rim.add(flight.Z.scale(0.079)), 0.033, RUBBER)
+}

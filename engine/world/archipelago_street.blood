@@ -1,0 +1,107 @@
+namespace world
+
+// The chandler displays cork floats in a slatted fish box. Keep the
+// feet on the stone apron and the upper fittings behind the kerb.
+priv fn chandler(mut s: Scene, site: CoastalSite) {
+    site.solid(mut s, flight.Z.scale(0.232), flight.v(0.701, 0.419, 0.294), TAR)
+    let slats: [(f32, [f32; 4]); 4] = [(0.117, DECKING), (0.201, TIMBER), (0.285, DECKING), (0.369, LIMEWASH)]
+    for side in COAST_SIDES {
+        for other in COAST_SIDES {
+            let at = flight.v(0.328 * side, 0.188 * other, 0.217)
+            site.trim(mut s, at, flight.v(0.06, 0.062, 0.434), TIMBER)
+        }
+        for (z, finish) in slats {
+            let at = flight.v(0.0, 0.225 * side, z)
+            site.trim(mut s, at, flight.v(0.736, 0.025, 0.073), finish)
+            site.trim(mut s, flight.v(0.364 * side, 0.0, z), flight.v(0.026, 0.449, 0.073), finish)
+            for end in COAST_SIDES {
+                let nail = at.add(flight.X.scale(end * 0.323))
+                site.rod(mut s, nail, nail.add(flight.Y.scale(side * 0.015)), 0.011, IRON)
+            }
+        }
+        let grip = flight.v(0.381 * side, 0.0, 0.34)
+        let mid = grip.add(flight.v(0.03 * side, 0.0, -0.073))
+        for end in COAST_SIDES {
+            site.rod(mut s, mid, grip.add(flight.Y.scale(end * 0.104)), 0.016, COAST_CHALK)
+        }
+    }
+
+    let paints = [BUOY, PINE_GREEN, COAST_OCHRE, FALUN, LIMEWASH, SEA_BLUE]
+    for i in 0..paints.len() {
+        let c = flight.v(((i % 3).to_f32() - 1.0) * 0.208, ((i / 3).to_f32() - 0.5) * 0.183, 0.431)
+        let q = site.yaw.mul(turn_y(0.51 * (1.7 * i.to_f32()).sin()))
+        let center = site.at(c)
+        // Keep the curved shoulders clear of the rectangular crate proxy.
+        s.fixture(center, flight.v(0.152, 0.152, 0.23), q, true)
+        s.ellipsoid(center, flight.v(0.167, 0.164, 0.247), q, paints[i])
+        s.cylinder(center, flight.v(0.169, 0.166, 0.026), q, SNOW)
+        let cap = center.add(q.rotate_fused(flight.Z).scale(0.127))
+        s.cylinder(cap, flight.v(0.052, 0.052, 0.041), q, TAR)
+    }
+}
+
+priv fn washing_line(mut s: Scene, site: CoastalSite) {
+    for sign in COAST_SIDES {
+        let x = sign * 2.84
+        site.pile(mut s, flight.v(x, 0.0, -0.121), flight.v(x, 0.0, 2.124), 0.073, TAR)
+        site.rod(mut s, flight.v(x, -0.329, 2.018), flight.v(x, 0.329, 2.018), 0.066, TAR)
+        site.rod(mut s, flight.v(x, 0.0, 2.018), flight.v(0.0, 0.0, 1.891), 0.017, CABLE)
+    }
+    let laundry: [(f32, f32, [f32; 4]); 5] = [
+        (-2.0, 1.126, SNOW), (-0.981, 0.712, FALUN), (0.0, 0.863, LIMEWASH),
+        (1.082, 1.091, SEA_BLUE), (2.074, 0.571, SNOW),
+    ]
+    for (x, size, color) in laundry {
+        let p = flight.v(x, 0.023, 1.889 - 0.5 * size + 0.046 * x.abs())
+        s.oriented(site.at(p), flight.v(size * 0.875, 0.032, size), site.yaw.mul(turn_x(0.076)), color)
+    }
+}
+
+priv fn bicycle_rim(x: f32, i: u64) -> flight.V {
+    let (sn, cs) = (i.to_f32() * std.f32.TAU / 14.0).sin_cos()
+    flight.v(x + cs * 0.327, 0.0, 0.341 + sn * 0.327)
+}
+
+priv fn street_cycle(mut s: Scene, site: CoastalSite) {
+    for sign in COAST_SIDES {
+        let x = sign * 0.551
+        for n in 0..14 {
+            let p = bicycle_rim(x, n)
+            site.rod(mut s, p, bicycle_rim(x, n + 1), 0.041, CABLE)
+            if n % 2 == 0 { site.rod(mut s, flight.v(x, 0.0, 0.341), p, 0.011, ZINC) }
+        }
+    }
+    let front = flight.v(0.551, 0.0, 0.34)
+    let saddle = flight.v(-0.123, 0.0, 0.918)
+    let rear = flight.v(-0.551, 0.0, 0.34)
+    let crank = flight.v(-0.032, 0.0, 0.299)
+    let steer = flight.v(0.363, 0.0, 0.921)
+    let frame = [(front, steer), (rear, saddle), (saddle, crank), (rear, crank), (crank, steer), (steer, saddle)]
+    for (a, b) in frame { site.rod(mut s, a, b, 0.051, PINE_GREEN) }
+    site.rod(mut s, steer.sub(flight.Y.scale(0.293)), steer.add(flight.Y.scale(0.293)), 0.035, ZINC)
+    site.trim(mut s, saddle, flight.v(0.213, 0.149, 0.089), CABLE)
+}
+
+priv fn parked_estate(mut s: Scene, site: CoastalSite, color: [f32; 4])
+    needs { std.sys.Fs } fails { workers.Invalid } {
+    let (_, extent) = model_preset(ESTATE_ID.to_u64())
+    let size = flight.V.from_array(extent)
+    let center = site.at(flight.Z.scale(size.z * 0.5))
+    s.variant(ESTATE_ID.to_u64(), center, size, site.yaw, .Some([color[0], color[1], color[2], 0.0]))?
+}
+
+priv fn street_props(mut s: Scene) needs { std.sys.Fs } fails { workers.Invalid } {
+    washing_line(mut s, coastal(flight.v(-17.0, 17.3, 2.16), std.f32.HALF_PI))
+    washing_line(mut s, coastal(flight.v(30.2, 29.782, 2.16), 0.181))
+    street_cycle(mut s, coastal(flight.v(9.69, 13.512, 2.16), 0.172))
+    street_cycle(mut s, coastal(flight.v(-38.51, 22.012, 2.16), -0.111))
+    parked_estate(mut s, coastal(flight.v(-31.906, 20.051, 2.219), std.f32.HALF_PI - 0.10), PINE_GREEN)?
+    parked_estate(mut s, coastal(flight.v(40.218, 15.804, 2.21), std.f32.HALF_PI + 0.04), OXIDE)?
+    let locations: [f32; 7] = [-61.0, -33.38, -14.0, 13.0, 26.63, 51.0, 72.26]
+    for x in locations {
+        let lamp = street_at(x).shifted(flight.v(0.0, 2.14, 0.037), 0.0)
+        lamp.rod(mut s, flight.Z.scale(-0.128), flight.V {}, 0.419, GRANITE)
+        lamp.rod(mut s, flight.Z.scale(-0.036), flight.Z.scale(0.008), 0.323, IRON)
+        lamp.model(mut s, LYKTA_ID, flight.V {})?
+    }
+}

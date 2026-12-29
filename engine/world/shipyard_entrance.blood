@@ -1,0 +1,241 @@
+namespace world
+
+// Seaward face of the caisson. The service crossing is stopped midway
+// through a lift. Between the two leaves the full height of the cut is open.
+
+priv const YARD_SPAN_X: f32 = 160.0
+priv const YARD_OLD_GREEN: [f32; 4] = [0.185, 0.342, 0.279, 19.0]
+priv const YARD_TREATED: [f32; 4] = [0.246, 0.221, 0.173, 17.0]
+
+priv fn bridge_build(mut s: Scene) {
+    for (side, angle) in [(-1.0f32, 0.93f32), (1.0, 0.496)] {
+        let edge = xyz(YARD_SPAN_X, -33.0 + side * 12.0, 7.0)
+        bridge_bank(mut s, edge, side)
+        bridge_leaf(mut s, edge, side, angle)
+    }
+    bridge_house(mut s, xyz(152.4, -49.7, 7.0))
+    bridge_white_marks(mut s)
+}
+
+// The sheet pile runs independently of the stone coping. Newer lengths
+// overlap repairs to the original timber rubbing strakes.
+priv fn bridge_bank(mut s: Scene, edge: flight.V, side: f32) {
+    let bank = BankLine { y: edge.y, side }
+    s.obb(bank.at(141.0, 0.097, 3.21), xyz(54.0, 0.244, 6.52), flight.Q {}, YARD_IRON)
+    s.solid(bank.at(141.0, 0.082, 6.767).array(), [54.0, 1.05, 0.468], YARD_CEMENT)
+    s.trim(bank.at(141.0, 0.24, 0.65).array(), [54.0, 0.13, 1.31], YARD_TREATED)
+    for j in 0..31 {
+        let n = j.to_f32()
+        let x = 114.81 + 1.732 * n
+        let tint = yard_weathered(YARD_RUST, 0.752 + 0.20 * (1.71 * n + side).cos())
+        s.trim(bank.at(x, 0.253, 3.29).array(), [0.79, 0.314, 6.52], tint)
+    }
+    for (x, height, tint) in [
+        (118.0f32, 5.6f32, YARD_OAK),
+        (122.1, 5.31, YARD_TREATED),
+        (128.7, 5.96, YARD_OAK),
+        (134.0, 5.7, YARD_TREATED),
+        (142.4, 5.16, YARD_OAK),
+        (150.0, 5.17, YARD_TREATED),
+        (154.4, 5.8, YARD_OAK),
+        (165.7, 5.41, YARD_TREATED),
+    ] {
+        let height = height + 0.15 * side
+        let two = x == 118.0 || x == 128.7 || x == 165.7
+        let center = bank.at(x, 0.53, 6.32 - height * 0.5)
+        let width: f32 = if two { 1.24 } else { 0.552 }
+        s.solid(center.array(), [width, 0.502, height], tint)
+        for dz in [0.352f32, 1.122, height - 0.64] {
+            let at = center.add(flight.Z.scale(height * 0.5 - dz))
+            s.block(at, xyz(width + 0.081, 0.625, 0.136), YARD_IRON)
+            yard_wire(mut s, at, at.sub(flight.Y.scale(side).scale(0.386)), 0.091, ZINC)
+        }
+        if two {
+            for dx in [-0.46f32, 0.46] {
+                let base = bank.at(x + dx, -1.23, 7.0)
+                yard_pipe(mut s, base, base.add(flight.Z.scale(0.721)), 0.526, YARD_IRON)
+                yard_column(mut s, base.add(flight.Z.scale(0.71)), 0.349, 0.142, YARD_YELLOW)
+            }
+        }
+    }
+
+    // Chafing rails take the impact of an incoming ship.
+    for sign in BOTH {
+        let p = edge.add(xyz(sign * 2.49, -0.503 * side, -4.07))
+        s.solid(p.array(), [1.13, 1.2, 5.85], YARD_SLIP)
+        for dx in [-0.381f32, 0.0, 0.381] {
+            s.trim(p.add(xyz(dx, -side * 0.696, 0.279)).array(), [0.355, 0.413, 4.59], RUBBER)
+        }
+    }
+}
+
+priv fn bridge_leaf(mut s: Scene, edge: flight.V, side: f32, angle: f32) {
+    let q = turn_x(-side * angle)
+    let pivot = edge.add(xyz(0.0, 0.389 * side, 0.024))
+    let leaf = BridgeLeaf { pivot, side, q }
+    let steel = if side > 0.0 { YARD_OLD_GREEN } else { YARD_TEAL }
+    s.obb(leaf.at(0.0, 6.15, 0.21), xyz(4.96, 12.33, 0.234), q, YARD_ROAD)
+    for t in BOTH {
+        let x = t * 2.527
+        let hub = pivot.add(flight.X.scale(x))
+        s.solid(hub.add(xyz(0.0, 0.36 * side, -0.81)).array(), [1.84, 2.4, 1.69], YARD_CEMENT)
+        yard_pipe(mut s, hub.sub(flight.X.scale(0.89)), hub.add(flight.X.scale(0.89)), 1.23, YARD_IRON)
+        yard_wire(mut s, hub.add(flight.X.scale(0.89).scale(t)),
+            hub.add(flight.X.scale(1.014).scale(t)), 0.786, YARD_YELLOW)
+        yard_wire(mut s, hub.add(flight.X.scale(1.014).scale(t)),
+            hub.add(flight.X.scale(1.148).scale(t)), 0.381, YARD_RUST)
+        s.obb(leaf.at(x, 6.11, -0.051), xyz(0.278, 12.32, 0.8), q, steel)
+        for h in [-0.48f32, 0.34] {
+            s.oriented(leaf.at(x, 6.11, h), xyz(0.416, 12.37, 0.115), q, YARD_SEA_GREEN)
+        }
+        s.oriented(leaf.at(t * 2.078, 6.12, 0.34), xyz(0.148, 12.23, 0.032), q, YARD_CREAM)
+        for h in [0.992f32, 1.571] {
+            yard_wire(mut s, leaf.at(x, 0.0, h), leaf.at(x, 12.15, h), 0.103, YARD_CREAM)
+        }
+        for j in 0..7 {
+            let a = 2.025 * j.to_f32()
+            yard_wire(mut s, leaf.at(x, a, 0.32), leaf.at(x, a, 1.59), 0.089, steel)
+        }
+        let ram = hub.add(xyz(0.0, -side * 2.343, -4.4))
+        bridge_hydraulic(mut s, ram, leaf.at(x, 5.61, -0.536), side, t)
+        for p in [leaf.at(x, 12.15, 1.62), hub.add(flight.Z.scale(1.25))] {
+            yard_column(mut s, p, 0.134, 0.291, YARD_BEACON)
+        }
+    }
+    for n in 0..10 {
+        let along = n.to_f32() * 1.345
+        s.obb(leaf.at(0.0, along, -0.128), xyz(5.0, 0.143, 0.387), q, steel)
+        if n < 9 {
+            let t: f32 = if n % 2 == 0 { -1.0 } else { 1.0 }
+            yard_girder(mut s, leaf.at(2.35 * t, along, -0.42),
+                leaf.at(-2.35 * t, along + 1.345, -0.42), 0.126, steel)
+        }
+    }
+    let barrier = edge.add(flight.Y.scale(side * 3.1))
+    let p = barrier.add(flight.X.scale(2.61))
+    s.solid(p.add(flight.Z.scale(0.629)).array(), [0.591, 0.61, 1.258], YARD_YELLOW)
+    let axle = p.add(flight.Z.scale(1.14))
+    yard_wire(mut s, axle, axle.sub(flight.X.scale(5.31)), 0.188, YARD_CREAM)
+    for i in 0..5 {
+        let a = axle.sub(flight.X.scale(0.62 + 1.04 * i.to_f32()))
+        yard_wire(mut s, a, a.sub(flight.X.scale(0.461)), 0.192, YARD_RED)
+    }
+    let lamp = p.add(xyz(0.11, side * 0.651, 0.0))
+    yard_pipe(mut s, lamp, lamp.add(flight.Z.scale(2.84)), 0.126, YARD_IRON)
+    s.trim(lamp.add(flight.Z.scale(2.682)).array(), [0.477, 0.358, 0.878], YARD_IRON)
+    for (h, paint) in [(2.479f32, RUBBER), (2.87, YARD_BEACON)] {
+        yard_wire(mut s, lamp.add(flight.Z.scale(h)), lamp.add(xyz(0.0, side * 0.233, h)), 0.294, paint)
+    }
+}
+
+// Paired trunnions bolt to the concrete toes of the crossing. The bearing
+// eyes carry the pins and leave clearance for each cylinder to pivot.
+priv fn bridge_hydraulic(mut s: Scene, heel: flight.V, tip: flight.V, bank: f32, outer: f32) {
+    let up = tip.sub(heel).unit()
+    let axis = flight.X.scale(outer)
+    let wall = flight.Y.scale(bank)
+    let body = lerp_point(heel, tip, 0.541)
+    s.solid(heel.add(wall.scale(0.989)).array(), [1.71, 0.481, 1.633], YARD_SLIP)
+    s.trim(heel.add(wall.scale(0.756)).array(), [1.617, 0.131, 1.441], YARD_IRON)
+    for sign in BOTH {
+        let lug = heel.add(flight.X.scale(0.532 * sign))
+        yard_wire(mut s, lug.sub(axis.scale(0.084)), lug.add(axis.scale(0.084)), 0.947, YARD_TEAL)
+        s.solid(lug.add(wall.scale(0.382)).array(), [0.169, 0.819, 0.938], YARD_TEAL)
+        yard_girder(mut s, lug.sub(flight.Z.scale(0.221)),
+            lug.add(wall.scale(0.747)).sub(flight.Z.scale(0.662)), 0.136, YARD_IRON)
+        for z in [-0.516f32, 0.0, 0.516] {
+            let bolt = heel.add(wall.scale(0.692)).add(xyz(0.71 * sign, 0.0, z))
+            yard_wire(mut s, bolt, bolt.sub(wall.scale(0.102)), 0.133, ZINC)
+        }
+    }
+    yard_pipe(mut s, heel, body, 0.7, YARD_OXIDE)
+    yard_pipe(mut s, body, tip, 0.427, ZINC)
+    for ring in [heel.add(up.scale(0.553)), body.sub(up.scale(0.237)), body] {
+        yard_wire(mut s, ring.sub(up.scale(0.061)), ring.add(up.scale(0.064)), 0.805, YARD_IRON)
+        yard_wire(mut s, ring.add(up.scale(0.067)), ring.add(up.scale(0.089)), 0.749, ZINC)
+    }
+    for p in [heel, tip] {
+        yard_wire(mut s, p.sub(axis.scale(0.678)), p.add(axis.scale(0.678)), 0.497, YARD_IRON)
+        yard_wire(mut s, p.add(axis.scale(0.615)), p.add(axis.scale(0.719)), 0.644, YARD_RUST)
+        yard_wire(mut s, p.add(axis.scale(0.709)), p.add(axis.scale(0.767)), 0.375, ZINC)
+        yard_wire(mut s, p.add(axis.scale(0.759)), p.add(axis.scale(0.828)), 0.227, YARD_IRON)
+    }
+    for sign in BOTH {
+        let inlet = heel.add(up.scale(0.804)).add(axis.scale(0.374 * sign))
+        let outlet = body.sub(up.scale(0.457)).add(axis.scale(0.374 * sign))
+        yard_wire(mut s, inlet, outlet, 0.059, ZINC)
+        for port in [inlet, outlet] {
+            yard_wire(mut s, port.sub(axis.scale(0.147 * sign)),
+                port.add(axis.scale(0.087 * sign)), 0.122, YARD_IRON)
+        }
+        yard_catenary(mut s, inlet,
+            heel.add(wall.scale(0.897)).add(axis.scale(0.64 * sign)), 0.879, 0.072, RUBBER)
+    }
+}
+
+// Timber watch room above the oil pump. The balcony looks down both banks.
+priv fn bridge_house(mut s: Scene, p: flight.V) {
+    let wall: [f32; 4] = [0.61, 0.195, 0.143, 26.0]
+    let room = p.add(flight.Z.scale(2.71))
+    s.solid(p.add(flight.Z.scale(1.287)).array(), [4.18, 3.54, 2.574], YARD_BRICK)
+    s.solid(room.array(), [5.46, 5.091, 0.285], YARD_CEMENT)
+    s.solid(room.add(flight.Z.scale(0.674)).array(), [4.47, 3.45, 1.072], wall)
+    s.solid(room.add(flight.Z.scale(3.013)).array(), [4.78, 3.73, 0.305], wall)
+    let top = room.add(flight.Z.scale(3.276))
+    s.obb(top, xyz(5.347, 4.497, 0.183), turn_x(-0.087), YARD_ROOF)
+    for side in BOTH {
+        yard_mullions(mut s, room.add(xyz(0.0, side * 1.72, 2.04)), 4.47, 1.66, true, 5, YARD_CREAM)
+        yard_mullions(mut s, room.add(xyz(side * 2.235, 0.0, 2.04)), 3.45, 1.66, false, 3, YARD_CREAM)
+        yard_handrail(mut s, room.add(xyz(side * 2.57, -2.36, 0.14)),
+            room.add(xyz(side * 2.57, 2.36, 0.14)), 4, YARD_CREAM)
+    }
+    yard_handrail(mut s, room.add(xyz(-2.57, 2.36, 0.14)),
+        room.add(xyz(2.57, 2.36, 0.14)), 4, YARD_CREAM)
+    let mast = top.add(xyz(-1.26, -0.71, 0.0))
+    yard_wire(mut s, mast, mast.add(flight.Z.scale(3.76)), 0.075, YARD_IRON)
+    for z in [2.4f32, 3.35] {
+        let t = mast.add(flight.Z.scale(z))
+        yard_wire(mut s, t.sub(flight.X.scale(0.783)), t.add(flight.X.scale(0.783)), 0.065, ZINC)
+    }
+    yard_catenary(mut s, mast.add(flight.Z.scale(2.41)),
+        room.add(xyz(-2.44, -1.09, 0.14)), 1.81, 0.041, RUBBER)
+    s.trim(p.add(xyz(0.0, 1.81, 1.11)).array(), [1.14, 0.161, 2.22], YARD_TEAL)
+    s.trim(p.add(xyz(0.0, 1.888, 1.659)).array(), [0.76, 0.091, 0.61], BLUE_GLASS)
+    for x in [-0.42f32, 0.42] {
+        let a = p.add(xyz(x, -2.511, 0.0))
+        yard_wire(mut s, a, a.add(flight.Z.scale(3.76)), 0.083, YARD_YELLOW)
+    }
+    for i in 0..10 {
+        let a = p.add(xyz(0.0, -2.511, 0.23 + 0.29 * i.to_f32()))
+        yard_wire(mut s, a.sub(flight.X.scale(0.422)), a.add(flight.X.scale(0.422)), 0.053, YARD_YELLOW)
+    }
+}
+
+priv fn bridge_white_marks(mut s: Scene) {
+    // Replaceable tide board, alternating 10 cm bars and solid metre bands.
+    for (x, sign) in [(138.6f32, -1.0f32), (122.9, 1.0)] {
+        let at = xyz(x, -33.0 + sign * 11.53, 0.0)
+        s.trim(at.add(flight.Z.scale(2.781)).array(), [0.49, 0.189, 5.87], YARD_CREAM)
+        for i in 0..28 {
+            let h = i.to_f32() * 0.2
+            let long = i % 5 == 0
+            let mark: f32 = if long { 0.471 } else { 0.222 }
+            let center = at.add(xyz((mark - 0.47) * 0.5, -sign * 0.095, h))
+            s.trim(center.array(), [mark, 0.024, 0.1], if long { YARD_RED } else { YARD_IRON })
+        }
+    }
+}
+
+@derive(Copy)
+priv struct BankLine { priv y: f32, priv side: f32 }
+
+priv fn BankLine.at(bank: BankLine, x: f32, y: f32, z: f32) -> flight.V {
+    xyz(x, bank.y - y * bank.side, z)
+}
+
+@derive(Copy)
+priv struct BridgeLeaf { priv pivot: flight.V, priv side: f32, priv q: flight.Q }
+
+priv fn BridgeLeaf.at(leaf: BridgeLeaf, x: f32, along: f32, above: f32) -> flight.V {
+    leaf.pivot.add(leaf.q.rotate_fused(xyz(x, -leaf.side * along, above)))
+}

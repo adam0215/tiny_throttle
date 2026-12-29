@@ -1,0 +1,154 @@
+namespace world
+
+priv const COURANT: f32 = 0.59
+priv const LOSS: f32 = 0.925
+priv const PERIODS: u64 = 88
+
+@derive(Copy)
+priv struct Reflector {
+    index: u64
+    count: f32
+    force: [f32; 4]
+}
+
+priv fn basin_faces(distance: [f32], mut weights: [f32], source: (u64, u64) -> simd<f32, 4>) -> Vec<Reflector> {
+    let faces: Vec<Reflector> = []
+    for i in (SHORE + 1)..(HARBOR - SHORE - 1) {
+        let x = i % SHORE
+        let y = i / SHORE
+        let rim = std.num.min(std.num.min(x, SHORE - 1 - x), std.num.min(y, HARBOR_ROWS - 1 - y))
+        if distance[i] <= 0.0 || rim == 0 { continue }
+        let sponge = (1.0 - rim.to_f32() / 16.0).max(0.0)
+        let weight = 1.0 - 0.18 * sponge * sponge
+        weights[2 * i] = weight
+        weights[2 * i + 1] = weight
+        let force = std.simd.f32x4.splat(0.0)
+        let count: f32 = 0.0
+        for j in [i - 1, i + 1, i - SHORE, i + SHORE] {
+            if distance[j] <= 0.0 {
+                force = force + source(i, j)
+                count += 1.0
+            }
+        }
+        if count > 0.0 {
+            faces.push(Reflector { index: i * 2, count, force: std.simd.f32x4.to_array(force) })
+        }
+    }
+    move faces
+}
+
+/// One vector spans two adjacent samples of two independent frequencies.
+/// Ghost cells on all sides carry zero weight. The five-point stencil
+/// advances both bands with the same Courant number at different speeds.
+priv fn basin_step(now: [f32], mut old: [f32], weights: [f32]) {
+    let c2 = std.simd.f32x4.splat(COURANT * COURANT)
+    let loss = std.simd.f32x4.splat(LOSS)
+    let four = std.simd.f32x4.splat(4.0)
+    for pair in 0..((HARBOR - 2 * SHORE) / 2) {
+        let i = SHORE * 2 + pair * 4
+        let value = std.simd.f32x4.load_slice(now, i)
+        let prev = std.simd.f32x4.load_slice(old, i)
+        let weight = std.simd.f32x4.load_slice(weights, i)
+        let lap = std.simd.f32x4.load_slice(now, i - 2) + std.simd.f32x4.load_slice(now, i + 2)
+            + std.simd.f32x4.load_slice(now, i - 2 * SHORE) + std.simd.f32x4.load_slice(now, i + 2 * SHORE)
+            - four * value
+        let advanced = (value + loss * (value - prev) + c2 * lap) * weight
+        std.simd.f32x4.store_slice(advanced, mut old, i)
+    }
+}
+
+/// Preserve the phase at a steep return. Compress only the top 3 mm
+/// of the radial amplitude before packing the signed coefficients.
+priv fn echo_band(a: f32, prev: f32, sin: f32, cos: f32) -> (u8, u8) {
+    let b = (a * cos - prev) / sin
+    let magnitude = (a * a + b * b).sqrt()
+    let excess = (magnitude - 0.01275).max(0.0)
+    let ratio = (0.01275 + 0.003 * excess / (excess + 0.003)) / magnitude.max(0.01275)
+    let x = soil_byte((128.0 + a * ratio / RETURN_METRES) / 255.0)
+    let y = soil_byte((128.0 + b * ratio / RETURN_METRES) / 255.0)
+    (x, y)
+}
+
+/// Recover complex amplitudes from the final two samples. Extend one
+/// cell into each wall to keep a bilinear sample at its edge reflective.
+priv fn echo_field(distance: [f32], now: [f32], old: [f32], x: f32, y: f32) -> Vec<[u8; 4]> {
+    let (sx, cx) = x.sin_cos()
+    let (sy, cy) = y.sin_cos()
+    let echoes: Vec<[u8; 4]> = Vec.filled(HARBOR, [128; 4])
+    for i in (SHORE + 1)..(HARBOR - SHORE - 1) {
+        if i % SHORE == 0 || (i + 1) % SHORE == 0 { continue }
+        let a = now[2 * i]
+        let b = now[2 * i + 1]
+        let c = old[2 * i]
+        let d = old[2 * i + 1]
+        if distance[i] <= 0.0 {
+            let count: f32 = 0.0
+            for j in [i - 1, i + 1, i - SHORE, i + SHORE] {
+                if distance[j] > 0.0 {
+                    a += now[2 * j]
+                    b += now[2 * j + 1]
+                    c += old[2 * j]
+                    d += old[2 * j + 1]
+                    count += 1.0
+                }
+            }
+            if count > 1.0 {
+                a /= count
+                b /= count
+                c /= count
+                d /= count
+            }
+        }
+        let (ax, bx) = echo_band(a, c, sx, cx)
+        let (ay, by) = echo_band(b, d, sy, cy)
+        echoes[i] = [ax, bx, ay, by]
+    }
+    move echoes
+}
+
+/// Subtract the incoming difference at each solid face, so the total
+/// wave has zero flux through it. A second wall then reflects the return.
+priv fn scatter_waves(distance: [f32], source: (u64, u64) -> simd<f32, 4>) -> Vec<[u8; 4]> {
+    assert distance.len() == HARBOR
+    let weights: Vec<f32> = Vec.filled(2 * HARBOR, 0.0)
+    let faces = basin_faces(distance, mut weights, source)
+    let x = COURANT * HARBOR_STEP * flight.WAVES[0].k
+    let y = COURANT * HARBOR_STEP * flight.WAVES[2].k
+    let now: Vec<f32> = Vec.filled(2 * HARBOR, 0.0)
+    let old: Vec<f32> = Vec.filled(2 * HARBOR, 0.0)
+    for step in 0..PERIODS {
+        basin_step(now, mut old, weights)
+        let t = -(PERIODS - step).to_f32()
+        let (sx, cx) = (t * x).sin_cos()
+        let (sy, cy) = (t * y).sin_cos()
+        let ramp = (step.to_f32() / 16.0).min(1.0)
+        for f in faces {
+            let i = f.index
+            let a = f.force[0] * cx + f.force[2] * sx
+            let b = f.force[1] * cy + f.force[3] * sy
+            let gain = COURANT * COURANT * weights[i]
+            old[i] += gain * (f.count * now[i] + ramp * a)
+            old[i + 1] += gain * (f.count * now[i + 1] + ramp * b)
+        }
+        std.mem.swap(mut now, mut old)
+    }
+    echo_field(distance, now, old, x, y)
+}
+
+test "one wall returns a single band and leaves its lee quiet" {
+    let wall = SHORE / 2
+    let distance: Vec<f32> = Vec.filled(HARBOR, 4.0)
+    for y in 0..HARBOR_ROWS { distance[y * SHORE + wall] = 0.0 }
+    let field = scatter_waves(distance) { wet, _ =>
+        let a: f32 = if wet % SHORE < wall { 0.002 } else { 0.0 }
+        std.simd.f32x4.from_array([a, 0.0, 0.0, 0.0])
+    }
+    let mid = HARBOR_ROWS / 2 * SHORE + wall
+    assert basin_exposure(field[mid - 1]) > basin_exposure(field[mid - 13])
+    assert basin_exposure(field[mid - 13]) > 0.00025
+    for i in 0..HARBOR {
+        let p = field[i]
+        if i % SHORE == 0 || i % SHORE > wall { assert p == [128; 4] }
+        assert p[2] == 128 && p[3] == 128
+    }
+}

@@ -1,0 +1,158 @@
+namespace render
+
+priv fn jet(z: f32) -> world.Jet {
+    world.Jet { center: flight.Z.scale(z), up: flight.Z, pressure: 0.7, scale: 1.0 }
+}
+
+priv fn period(mut h: Drift, first: u64, last: u64, source: world.Jet, place: world.Place,
+               trees: [Bough], course: flight.Course) {
+    for tick in first..=last {
+        advance(mut h, (tick.to_f32() + 0.01) * DRIFT_DT, source, place, trees, course)
+    }
+}
+
+priv fn hover(source: world.Jet, place: world.Place, course: flight.Course, ticks: u64) -> DriftFrame {
+    let h = history()
+    period(mut h, 0, ticks, source, place, [], course)
+    h.frames[latest(h)]
+}
+
+priv fn amount(f: DriftFrame, kind: Kind) -> u64 {
+    let n = 0u64
+    for i in 0..f.count { if f.material[i].kind == kind { n += 1 } }
+    n
+}
+
+test "only a low powered jet lifts grit and glass never sheds dust" {
+    let c = flight.Course {}
+    assert hover(jet(1.05), .Varvet, c, 48).count == 0
+    assert hover(world.Jet { pressure: 0.0, ..jet(0.13) }, .Varvet, c, 48).count == 0
+    assert hover(world.Jet { up: flight.Z.neg(), ..jet(0.13) }, .Varvet, c, 48).count == 0
+    let .Some(glass) = flight.Fixture.new(flight.Z.scale(0.08), flight.v(2.0, 2.0, 0.04), flight.Q {}, false)
+        else { assert false; return }
+    glass.material = .Glass
+    let parts = [glass]
+    assert hover(jet(0.25), .Varvet, flight.Course { parts }, 48).count == 0
+    let f = hover(jet(0.18), .Varvet, c, 48)
+    assert amount(f, .Cloud) > 0 && amount(f, .Mote) > 0 && amount(f, .Drop) == 0
+}
+
+priv fn tip_speed(drone: flight.Drone, rpm: f32) -> world.Jet {
+    let r = world.Rotors { drone, body: flight.Z.scale(0.38), rpm: [rpm; 4] }
+    world.Jet.from_rotors(r, [0.0; 3])
+}
+
+test "equal tip speed gives the Whoop a smaller footprint" {
+    let big = tip_speed(.Freestyle, 12000.0)
+    let small = tip_speed(.Whoop, 12000.0 * flight.Drone.Freestyle.profile().radius / flight.Drone.Whoop.profile().radius)
+    assert (big.pressure - small.pressure).abs() < 0.00001
+    let c = flight.Course {}
+    assert hover(big, .Varvet, c, 48).count > 10
+    assert hover(small, .Varvet, c, 48).count == 0
+    small.center = flight.Z.scale(0.06)
+    assert hover(small, .Varvet, c, 48).count > 0
+}
+
+test "a deck screens the spray and the sediment beneath it" {
+    let rows = [flight.WaterCell { depth: 1.0, amplitude: 0.4 }; 4]
+    let sea = flight.Course { sea: true, water: flight.Water { rows, width: 2, pitch: 4.0, level: 0.2 } }
+    let f = hover(jet(0.44), .Skaret, sea, 80)
+    assert f.count != 0 && amount(f, .Drop) == f.count
+    assert f.traces[0][3] == 0.0
+    let .Some(deck) = flight.Fixture.new(flight.Z.scale(0.35), flight.v(5.0, 5.0, 0.04), flight.Q {}, false)
+        else { assert false; return }
+    deck.material = .Wood
+    let parts = [deck]
+    let g = hover(jet(0.44), .Skaret, flight.Course { parts, ..sea }, 80)
+    assert g.count > 0 && amount(g, .Cloud) + amount(g, .Mote) == g.count
+    assert g.traces[0][3] > 0.0
+}
+
+test "the eight second history seeks, holds and branches across a ring wrap" {
+    let c = flight.Course {}
+    let h = history()
+    let power = jet(0.17)
+    period(mut h, 0, 699, power, .Varvet, [], c)
+    assert h.count == DRIFT_FRAMES
+    let last = h.frames[latest(h)]
+    let prior = h.frames[(h.next + 300) % DRIFT_FRAMES]
+    let n = prior.tick.to_u64()
+    assert n == 519
+    for _ in 0..60 { period(mut h, n, n, power, .Varvet, [], c) }
+    assert h.count == 301 && h.frames[latest(h)] == prior
+    period(mut h, n + 1, 699, power, .Varvet, [], c)
+    assert h.frames[latest(h)] == last
+    period(mut h, n, n, power, .Varvet, [], c)
+    let stopped = world.Jet { pressure: 0.0, ..power }
+    period(mut h, n + 1, n + 150, stopped, .Varvet, [], c)
+    assert h.frames[latest(h)].count == 0
+}
+
+test "deciduous crowns leave ground litter to lift and settle again" {
+    let h = history()
+    let trees = [Bough { center: flight.Z, radius: 0.23, color: flight.v(0.61, 0.48, 0.094) }]
+    let heights = [0.0f32; 4]
+    let c = flight.Course { terrain: flight.Field { heights, width: 2, pitch: 10.0 } }
+    let still = world.Jet { pressure: 0.0, ..jet(0.24) }
+    period(mut h, 0, 15, still, .Appelbacken, trees, c)
+    let leaves = amount(h.frames[latest(h)], .Leaf)
+    assert leaves >= 5 && leaves <= 24
+    period(mut h, 16, 31, jet(0.24), .Appelbacken, trees, c)
+    let f = h.frames[latest(h)]
+    let flying = false
+    for i in 0..f.count {
+        if f.material[i].kind == .Leaf && f.material[i].position.z > 0.08 { flying = true }
+    }
+    assert flying && amount(f, .Cloud) > 0
+    period(mut h, 32, 147, still, .Appelbacken, trees, c)
+    let g = h.frames[latest(h)]
+    for i in 0..g.count { assert g.material[i].position.z < 0.01 }
+}
+
+priv fn downwind(speed: f32) -> f32 {
+    let source = world.Jet { wind: flight.X.scale(speed), ..jet(0.19) }
+    let f = hover(source, .Varvet, flight.Course {}, 48)
+    let x = 0.0f32
+    for i in 0..f.count { x += f.material[i].position.x }
+    x / f.count.to_f32()
+}
+
+test "grit travels with local wind" { assert downwind(4.0) - downwind(-4.0) > 0.8 }
+
+test "cleared dust stays on its receiver, fades and rewinds" {
+    let c = flight.Course {}
+    let h = history()
+    let power = jet(0.27)
+    let stopped = world.Jet { pressure: 0.0, ..power }
+    period(mut h, 0, 42, power, .Varvet, [], c)
+    let full = h.frames[latest(h)].traces[0]
+    assert full[2].abs() < 0.001 && full[3] > 0.9
+    period(mut h, 43, 180, stopped, .Varvet, [], c)
+    assert h.frames[latest(h)].traces[0][3] == 0.0
+    period(mut h, 42, 42, power, .Varvet, [], c)
+    assert h.frames[latest(h)].traces[0] == full
+    period(mut h, 0, 0, stopped, .Varvet, [], c)
+    assert h.frames[latest(h)].traces[0][3] == 0.0
+}
+
+test "four telltales stay anchored to moving mast colliders" {
+    provide { std.sys.Host } {
+        let scene = world.Place.Skaret.scene()?
+        let site = scene.site()?
+        let src = sources(scene, site)?
+        assert src.masts.len() == 4
+        site.with_course() { course =>
+            for mast in src.masts {
+                assert mast.head.z > 10.0 && mast.slot > 0
+                let boat = course.moorings[mast.slot.to_u64() - 1]
+                for t in [0.0f32, 0.37, 1.52, 4.92, 12.0] {
+                    let pose = boat.pose(course.water, t)
+                    let p = pose.rotation.rotate(mast.head).add(pose.offset)
+                    let above = p.add(flight.Z.scale(0.35))
+                    assert course.at(t).clearance(p.sub(flight.X), p.add(flight.X), 0.0) < 1.0
+                    assert course.at(t).clearance(above.sub(flight.X), above.add(flight.X), 0.0) == 1.0
+                }
+            }
+        }
+    }
+}

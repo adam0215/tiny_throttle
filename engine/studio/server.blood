@@ -1,0 +1,132 @@
+namespace studio
+
+priv fn execute(command: str, q: Inbox, compiler: Compiler) -> str
+    needs { std.sys.Fs, std.sys.Process } fails { Error } {
+    match command {
+        "reload" => Source.Fleet.reload(q, compiler)?,
+        "scenery" => Source.Scenery.reload(q, compiler)?,
+        "shaders" => q.dispatch(.Preview(.Shaders))?,
+        "save" => q.dispatch(.File(.Save))?,
+        "load" => q.dispatch(.File(.Load))?,
+        "export" => q.dispatch(.Export)?,
+        "capture" => q.dispatch(.Preview(.Capture))?,
+        "quit" => q.dispatch(.Quit)?,
+        _ => q.dispatch(Action.script(command.clone()))?,
+    }
+}
+
+priv fn serve_client(move fd: std.os.Fd, q: Inbox, compiler: Compiler)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock } fails { Error } {
+    defer std.sys.Net.close_quiet(move fd)
+    let command = read_command(fd) catch {
+        Error { message } => { send_reply(fd, message)?; return }
+    }
+    if command.is_empty() { return }
+    let text = execute(command, q, compiler) catch {
+        Error { message } => { send_reply(fd, message)?; return }
+    }
+    send_reply(fd, "OK $text")?
+}
+
+priv fn listen(path: str, q: Inbox, compiler: Compiler, ready: std.sync.Channel<Reply>)
+    needs { std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Process, std.sys.Stdio } {
+    provide { std.sys.Unix.Live } {
+        let endpoint = Endpoint.open(path) catch {
+            Error { message } => {
+                let _ = ready.try_send(.Failure(move message))
+                return
+            }
+        }
+        defer Endpoint.close(move endpoint)
+        let _ = ready.try_send(.Ok(""))
+        while !q.stopped() {
+            let client = endpoint.accept() catch {
+                Error { message } => {
+                    std.sys.Stdio.eprintln(message)
+                    std.sys.Clock.sleep(std.time.millis(100))
+                    continue
+                }
+            }
+            match move client {
+                .None => std.sys.Clock.sleep(std.time.millis(15)),
+                .Some(fd) => serve_client(move fd, q, compiler) catch {
+                    Error { message } => std.sys.Stdio.eprintln("Studio client · $message"),
+                },
+            }
+        }
+    }
+}
+
+/// The listener, file owner and compiler share the editor's lifetime.
+/// Closing the inbox stops new requests and drains accepted saves.
+@inline
+pub fn with_server(path: str, session: (Inbox) -> Result<(), Error>)
+    needs { std.tasks.Tasks, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Process, std.sys.Stdio } fails { Error } {
+    let q = Inbox.new()
+    defer Inbox.close(move q)
+    let compiler = Compiler.new()
+    defer Compiler.close(move compiler)
+    let ready = std.sync.Channel.new<Reply>(1)
+    defer std.sync.Channel.release(move ready)
+    scope {
+        let server = fork { listen(path, q, compiler, ready) }
+        let result: Result<(), Error> = match ready.recv_timeout(3000000000) {
+            .Ok(.Ok(_)) => {
+                let files = fork { serve_files(q) }
+                let watcher = fork { if path == SOCKET { watch(q, compiler) } }
+                let outcome = session(q)
+                q.stop()
+                std.tasks.Task.join_ok(move files)
+                std.tasks.Task.join_ok(move watcher)
+                move outcome
+            }
+            .Ok(.Failure(message)) => .Err(Error { message: move message }),
+            .Err(_) => .Err(Error { message: "Failed to start Studio listener" }),
+        }
+        q.stop()
+        std.tasks.Task.join_ok(move server)
+        result?
+    }
+}
+
+test "socket instructions are separate from file data and edit batches" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let q = Inbox.new()
+        defer Inbox.close(move q)
+        let compiler = Compiler.new()
+        defer Compiler.close(move compiler)
+        scope {
+            let client = fork { try execute("reset; quit", q, compiler) }
+            let valid = false
+            if q.next(1000000000) is .Some(request) {
+                let Request { action, reply } = move request
+                valid = action is .Preview(.Edit(text)) && text == "reset; quit"
+                answer(move reply, .Failure("Rejected"))
+            }
+            q.stop()
+            let reply = std.tasks.Task.join_ok(move client)
+            assert valid && reply is .Err(_)
+        }
+    }
+}
+
+test "a JSON query bypasses the edit and input release path" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let q = Inbox.new()
+        defer Inbox.close(move q)
+        let compiler = Compiler.new()
+        defer Compiler.close(move compiler)
+        scope {
+            let client = fork { try execute("get", q, compiler) }
+            let read_only = false
+            if q.next(1000000000) is .Some(request) {
+                let Request { action, reply } = move request
+                read_only = action is .Report
+                answer(move reply, .Ok("{}"))
+            }
+            q.stop()
+            let reply = std.tasks.Task.join_ok(move client)
+            assert read_only && reply is .Ok(value) && value == "{}"
+        }
+    }
+}

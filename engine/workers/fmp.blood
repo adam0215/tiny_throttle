@@ -1,0 +1,255 @@
+namespace workers
+
+/// FMP1 keeps every material in model metres. The near and mid profiles
+/// share a bounding box so a detail switch never moves an edge.
+@derive(Copy, Eq)
+pub struct Vertex {
+    pub point: [f32; 3]
+    pub normal: [f32; 3]
+    pub ambient: f32
+}
+
+pub struct Mesh {
+    pub vertices: Vec<Vertex> = []
+    pub triangles: Vec<[u16; 3]> = []
+}
+
+pub struct Part {
+    pub center: [f32; 3]
+    pub size: [f32; 3]
+    pub paint: [f32; 4]
+    pub near: Mesh
+    pub far: Mesh
+}
+
+@derive(Copy, Eq)
+pub struct Proxy {
+    pub center: [f32; 3]
+    pub size: [f32; 3]
+    pub axes: [[f32; 3]; 3]
+    pub round: bool
+}
+
+pub struct Pack {
+    pub size: [f32; 3]
+    pub parts: Vec<Part>
+    pub proxies: Vec<Proxy>
+}
+
+priv fn extend_box(mut low: [f32; 3], mut high: [f32; 3], mesh: Mesh) {
+    for v in mesh.vertices {
+        for i in 0..3 {
+            low[i] = low[i].min(v.point[i])
+            high[i] = high[i].max(v.point[i])
+        }
+    }
+}
+
+pub fn Part.new(paint: [f32; 4], move near: Mesh, move far: Mesh) -> Part {
+    assert !near.vertices.is_empty() || !far.vertices.is_empty()
+    let low = [std.f32.INFINITY; 3]
+    let high = [std.f32.NEG_INFINITY; 3]
+    extend_box(mut low, mut high, near)
+    extend_box(mut low, mut high, far)
+    let center: [f32; 3] = [0.0; 3]
+    let size: [f32; 3] = [0.0; 3]
+    for i in 0..3 {
+        center[i] = (high[i] + low[i]) * 0.5
+        // Enclose a thin stencil even if its rounded centre is off by an ulp.
+        let half = (center[i] - low[i]).max(high[i] - center[i])
+        size[i] = (high[i] - low[i]).max(0.001).max(2.0 * half)
+    }
+    Part { center, size, paint, near: move near, far: move far }
+}
+
+priv fn fmp_dot(a: [f32; 3], b: [f32; 3]) -> f32 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+priv fn fmp_cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+}
+
+pub fn directions() -> [[f32; 3]; 26] {
+    let list: [[f32; 3]; 26] = [[0.0; 3]; 26]
+    let i: u64 = 0
+    let axes: [f32; 3] = [-1.0, 0.0, 1.0]
+    for x in axes {
+        for y in axes {
+            for z in axes {
+                let length = (x * x + y * y + z * z).sqrt()
+                if length > 0.0 {
+                    list[i] = [x / length, y / length, z / length]
+                    i += 1
+                }
+            }
+        }
+    }
+    list
+}
+
+pub fn Mesh.support(m: Mesh, d: [f32; 3]) -> f32 {
+    let peak = std.f32.NEG_INFINITY
+    for v in m.vertices { peak = peak.max(fmp_dot(v.point, d)) }
+    peak
+}
+
+// Each projection gives both directions along an axis. A single pass
+// over the vertices resolves four such intervals on Apple Silicon.
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn projected_extents(mesh: Mesh, x: simd<f32, 4>, y: simd<f32, 4>, z: simd<f32, 4>)
+    -> (simd<f32, 4>, simd<f32, 4>) {
+    let low = std.simd.f32x4.splat(std.f32.INFINITY)
+    let high = std.simd.f32x4.splat(std.f32.NEG_INFINITY)
+    for vertex in mesh.vertices {
+        let p = vertex.point
+        let d = x * std.simd.f32x4.splat(p[0]) + y * std.simd.f32x4.splat(p[1]) + z * std.simd.f32x4.splat(p[2])
+        low = std.simd.f32x4.min(low, d)
+        high = std.simd.f32x4.max(high, d)
+    }
+    (low, high)
+}
+
+/// A single error budget over all swatches keeps them on the same LOD.
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+pub fn Pack.outline_error_m(p: Pack) -> f32 {
+    let rays = directions()
+    let error = std.simd.f32x4.splat(0.0)
+    // The last thirteen rays are the negations of the first thirteen.
+    // Repeating the last axis in spare lanes leaves the maximum unchanged.
+    for block in 0..4 {
+        let basis = [[0.0f32; 4]; 3]
+        for lane in 0..4 {
+            let d = rays[std.num.min(4 * block + lane, 12)]
+            for k in 0..3 { basis[k][lane] = d[k] }
+        }
+        let x = std.simd.f32x4.from_array(basis[0])
+        let y = std.simd.f32x4.from_array(basis[1])
+        let z = std.simd.f32x4.from_array(basis[2])
+        for part in p.parts {
+            let (a, b) = projected_extents(part.near, x, y, z)
+            let (c, d) = projected_extents(part.far, x, y, z)
+            error = std.simd.f32x4.max(error, std.simd.f32x4.abs(a - c))
+            error = std.simd.f32x4.max(error, std.simd.f32x4.abs(b - d))
+        }
+    }
+    std.simd.f32x4.reduce_max(error)
+}
+
+priv fn fmp_vector(bytes: [u8], at: u64) -> [f32; 3] {
+    [scalar(bytes, at), scalar(bytes, at + 4), scalar(bytes, at + 8)]
+}
+
+priv fn fmp_point(mut r: std.bytes.Reader) -> [f32; 3] fails { Invalid } {
+    let v = fmp_vector(take(mut r, 12)?, 0)
+    for x in v {
+        if !(x.abs() <= 8192.0) { fail Invalid { message: "Invalid model coordinate" } }
+    }
+    v
+}
+
+priv fn fmp_extent(mut r: std.bytes.Reader) -> [f32; 3] fails { Invalid } {
+    let size = fmp_point(mut r)?
+    for x in size {
+        if x < 0.0001 { fail Invalid { message: "Empty model bounds" } }
+    }
+    size
+}
+
+priv fn fmp_normal(n: [f32; 3]) -> [f32; 3] fails { Invalid } {
+    if !((fmp_dot(n, n) - 1.0).abs() < 0.00001) { fail Invalid { message: "Invalid model normal" } }
+    n
+}
+
+priv fn fmp_unit(x: f32) -> f32 fails { Invalid } {
+    if !(x >= 0.0 && x <= 1.0) { fail Invalid { message: "Invalid model colour or exposure" } }
+    x
+}
+
+priv fn fmp_mesh(mut r: std.bytes.Reader, size: [f32; 3]) -> Mesh fails { Invalid } {
+    let nv = word(mut r)?
+    let nt = word(mut r)?
+    if nv < 3 || nv > 65535 || nt == 0 || nt > 1048576 {
+        fail Invalid { message: "Invalid model counts · $nv vertices · $nt triangles" }
+    }
+    let bytes = take(mut r, 28 * nv + 6 * nt)?
+    let m = Mesh { vertices: Vec.with_capacity(nv), triangles: Vec.with_capacity(nt) }
+    for i in 0..nv {
+        let at = i * 28
+        let point = fmp_vector(bytes, at)
+        for k in 0..3 {
+            if !(point[k].abs() <= 0.5 * size[k] + 0.0001) {
+                fail Invalid { message: "Model vertex $i outside bounds" }
+            }
+        }
+        let normal = fmp_normal(fmp_vector(bytes, at + 12))?
+        let ambient = fmp_unit(scalar(bytes, at + 24))?
+        m.vertices.push(Vertex { point, normal, ambient })
+    }
+    for i in 0..nt {
+        let at = nv * 28 + i * 6
+        let a = std.bytes.load_u16_le(bytes, at)
+        let b = std.bytes.load_u16_le(bytes, at + 2)
+        let c = std.bytes.load_u16_le(bytes, at + 4)
+        if a == b || b == c || c == a || std.num.max(a, std.num.max(b, c)).to_u64() >= nv {
+            fail Invalid { message: "Invalid indices on model triangle $i" }
+        }
+        m.triangles.push([a, b, c])
+    }
+    move m
+}
+
+priv fn fmp_proxy(mut r: std.bytes.Reader) -> Proxy fails { Invalid } {
+    let kind = word(mut r)?
+    if kind > 1 { fail Invalid { message: "Unknown model proxy" } }
+    let center = fmp_point(mut r)?
+    let size = fmp_extent(mut r)?
+    let x = fmp_normal(fmp_point(mut r)?)?
+    let y = fmp_normal(fmp_point(mut r)?)?
+    let z = fmp_normal(fmp_point(mut r)?)?
+    let skew = fmp_dot(x, y).abs().max(fmp_dot(x, z).abs()).max(fmp_dot(y, z).abs())
+    if fmp_dot(fmp_cross(x, y), z) < 0.99999 || skew > 0.0001 {
+        fail Invalid { message: "Model proxy needs a right-handed orthogonal basis" }
+    }
+    Proxy { center, size, axes: [x, y, z], round: kind != 0 }
+}
+
+pub fn Pack.decode(bytes: [u8]) -> Pack fails { Invalid } {
+    if bytes.len() > 67108864 { fail Invalid { message: "Model exceeds 64 MiB" } }
+    let r = std.bytes.Reader.new(bytes)
+    magic(mut r, "FMP1")?
+    let size = fmp_extent(mut r)?
+    let parts = word(mut r)?
+    let shapes = word(mut r)?
+    if parts == 0 || parts > 128 || shapes > 512 {
+        fail Invalid { message: "Invalid material or proxy count" }
+    }
+    let pack = Pack { size, parts: Vec.with_capacity(parts), proxies: Vec.with_capacity(shapes) }
+    for _ in 0..parts {
+        let b = take(mut r, 16)?
+        let finish = scalar(b, 12)
+        if !(finish >= 0.0 && finish <= 29.0 && finish == finish.floor()) || (finish >= 11.0 && finish <= 14.0) {
+            fail Invalid { message: "Invalid model finish" }
+        }
+        let paint = [fmp_unit(scalar(b, 0))?, fmp_unit(scalar(b, 4))?, fmp_unit(scalar(b, 8))?, finish]
+        let near = fmp_mesh(mut r, size)?
+        let far = fmp_mesh(mut r, size)?
+        pack.parts.push(Part.new(paint, move near, move far))
+    }
+    for _ in 0..shapes { pack.proxies.push(fmp_proxy(mut r)?) }
+    end(r)?
+    move pack
+}
+
+pub fn Pack.distance_meshes(p: Pack, bytes: [u8]) -> Vec<Option<Mesh>> fails { Invalid } {
+    let r = std.bytes.Reader.new(bytes)
+    let list = Vec.with_capacity<Option<Mesh>>(p.parts.len())
+    for _ in 0..p.parts.len() {
+        let flag = take(mut r, 1)?[0]
+        if flag == 0 { list.push(.None) }
+        else if flag == 1 { list.push(.Some(fmp_mesh(mut r, p.size)?)) }
+        else { fail Invalid { message: "Invalid distant model flag" } }
+    }
+    end(r)?
+    move list
+}

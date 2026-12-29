@@ -1,0 +1,411 @@
+namespace art.blomster
+
+// Köket. The kitchen garden, cut lilacs and fruit bowls, in millimetres.
+
+priv const LIME: str = "Veins@6"
+priv const IVY: str = "Ivy@6"
+priv const ROSE: str = "Mårbacka@6"
+priv const BLUSH: str = "Rosewater@6"
+priv const CORAL: str = "Coral@6"
+priv const VIOLET: str = "Violet@6"
+priv const HEATHER: str = "Heather@6"
+priv const MAUVE: str = "Mauve@6"
+priv const LILAC: str = "Lilac@6"
+priv const POLLEN: str = "Pollen@6"
+priv const RUSSET: str = "Russet apple@4"
+priv const RED: str = "Red apple@4"
+priv const HONEY: str = "Honey apple@4"
+priv const LEMON: str = "Lemon@6"
+priv const CITRON: str = "Citron@6"
+
+priv fn radial(angle: f64) -> [f64; 3] needs { art.Angles } {
+    return [art.Angles.cos(angle), art.Angles.sin(angle), 0.0]
+}
+
+priv fn thin(mut kit: art.Kit, color: str, vertices: [[f64; 3]]) {
+    // Both sides of a blade are visible, including from below the sill.
+    let face: Vec<[f64; 3]> = [art.kitchenware.m(v) for v in vertices]
+    kit.face(color, face)
+    kit.wound(color, face, true)
+}
+
+priv fn leaf(mut kit: art.Kit, p: [f64; 3], direction: [f64; 3], size: f64, paint: str, heart: bool = false)
+    needs { art.Angles } {
+    // Lilac blades have basal lobes. Lemon leaves narrow into the petiole.
+    let d = art.unit(direction)
+    let side = art.unit(art.cross(art.Z, d))
+    let normal = art.cross(d, side)
+    let sections: Vec<[f64; 2]> = if heart { [
+        [0.0, 0.015], [-0.065, 0.18], [0.13, 0.36], [0.34, 0.395], [0.57, 0.29], [0.81, 0.14],
+        [1.0, 0.003]] } else { [[0.0, 0.01], [0.14, 0.12], [0.42, 0.2], [0.72, 0.15], [1.0, 0.004]
+    ] }
+    let last = [art.ZERO; 3]
+    for i in 0..sections.len() {
+        let f = sections[i][0]
+        let width = sections[i][1]
+        let rise = 0.34*f - (0.61*f*f)
+        let axis = art.add(p, art.mul(d, size*f), art.mul(normal, size*rise))
+        let row = [axis; 3]
+        if i == 1 && heart { row[1] = p }
+        for j in 0..2 {
+            let sign = art.SIDES[j]
+            let curve = -(1.0 + sign*f)*width*size*0.34
+            row[j*2] = art.add(axis, art.mul(side, sign*width*size), art.mul(normal, curve))
+        }
+        if i > 0 {
+            for j in 0..2 {
+                thin(mut kit, paint, [last[j], row[j], row[j + 1], last[j + 1]])
+            }
+        }
+        last = row
+    }
+    art.kitchenware.wire(mut kit, LIME, p, art.add(p, art.mul(d, size*0.39), art.mul(normal, 0.042*size)), 0.49, 4)
+}
+
+priv fn flower(mut kit: art.Kit, p: [f64; 3], direction: [f64; 3], size: f64, color: str, petals: u64, phase: f64)
+    needs { art.Angles } {
+    // A cupped corolla, with a second, paler ring of tips in the cluster
+    // provided by overlapping the next flower on the spiral.
+    let petal_axes = art.frame(direction)
+    let u = petal_axes[0]
+    let v = petal_axes[1]
+    let w = petal_axes[2]
+    for i in 0..petals {
+        let angle = phase + (i.to_f64()*art.TAU/petals.to_f64())
+        let along = art.add(art.mul(u, art.Angles.cos(angle)), art.mul(v, art.Angles.sin(angle)))
+        let side = art.cross(w, along)
+        let outline = [
+            [0.58f64, -0.41, 0.32], [0.95, -0.25, 0.48], [1.0, 0.16, 0.5], [0.66, 0.43, 0.32]
+        ]
+        let petal = [p; 5]
+        for j in 0..outline.len() {
+            let q = outline[j]
+            petal[j+1] = art.add(p, art.mul(along, size*q[0]), art.mul(side, size*q[1]), art.mul(w, size*q[2]))
+        }
+        thin(mut kit, color, petal)
+    }
+    let eye = if petals == 4 { LILAC } else { POLLEN }
+    let center = art.add(p, art.mul(w, size*0.125))
+    let tip = art.mul(u, size*0.135)
+    thin(
+        mut kit, eye,
+        [art.add(center, tip), art.add(center, art.mul(v, size*0.155)), art.sub(center, tip), art.add(center, art.mul(v, -size*0.155))]
+    )
+}
+
+priv fn syren(mut kit: art.Kit) needs { art.Angles } {
+    // Cut stems cross below the water line inside a waisted blown-glass jar.
+    art.kitchenware.turn(mut kit, art.kitchenware.GLASS, art.ZERO, [
+        [0.0, 0.0], [0.0, 52.0], [2.0, 60.0], [6.0, 65.0], [15.0, 67.0], [118.0, 67.0], [130.0, 65.0],
+        [146.0, 54.0], [152.0, 49.0], [161.0, 47.0], [178.0, 52.0], [181.0, 54.0], [184.0, 54.0],
+        [185.0, 51.0], [181.0, 49.0]
+    ], 48, true)
+    art.kitchenware.turn(mut kit, art.kitchenware.GLASS, art.ZERO, [
+        [12.0, 0.0], [12.0, 61.0], [16.0, 63.0], [103.0, 63.0], [106.0, 62.0], [104.0, 59.0], [104.0, 0.0]
+    ], 40)
+    art.kitchenware.round_contact(mut kit, [0.0, 0.0, 69.0], 133.0, 138.0)
+    art.kitchenware.round_contact(mut kit, [0.0, 0.0, 161.0], 101.0, 46.0)
+    let rng = art.Grain.seed(237)
+
+    // A couple of new shoots stand above the flowers, still in leaf.
+    for row in [[76.0f64, -71.0, 441.0], [-78.0, 42.0, 402.0]] {
+        let x = row[0]
+        let y = row[1]
+        let z = row[2]
+        let stem: [f64; 3] = [x*0.25, y*0.25, 173.0]
+        let top: [f64; 3] = [x, y, z]
+        art.kitchenware.wire(mut kit, art.kitchenware.MINT, [-x*0.49, -y*0.49, 17.0], stem, 2.8, 7)
+        art.kitchenware.wire(mut kit, art.kitchenware.PESTO, stem, top, 2.4, 7)
+        for i in 0..5 {
+            let p = art.add(top, art.mul(art.sub(stem, top), i.to_f64()*0.157))
+            for sign in art.SIDES {
+                let d = art.add(art.mul(radial(i.to_f64()*2.39), sign), [0.0, 0.0, 0.6 - (0.17*i.to_f64())])
+                leaf(
+                    mut kit, p, d, 54.0 + (6.0*i.to_f64()),
+                    if i < 2 { art.kitchenware.MINT } else { art.kitchenware.PESTO }, true
+                )
+            }
+        }
+    }
+    let clusters: [[f64; 4]; 8] = [
+        [-126.0f64, -21.0, 331.0, 107.0], [93.0, -96.0, 330.0, 123.0], [-62.0, 92.0, 337.0, 128.0],
+        [-36.0, -106.0, 285.0, 114.0], [138.0, 12.0, 277.0, 111.0], [92.0, 93.0, 311.0, 100.0],
+        [18.0, 19.0, 389.0, 122.0], [-108.0, 48.0, 263.0, 95.0]
+    ]
+    for i in 0..clusters.len() {
+        let x = clusters[i][0]
+        let y = clusters[i][1]
+        let z = clusters[i][2]
+        let size = clusters[i][3]
+        let p: [f64; 3] = [x, y, z]
+        let root: [f64; 3] = [-0.34*x, -0.34*y, rng.uniform(11.0, 31.0)]
+        let neck: [f64; 3] = [0.218*x, 0.218*y, 172.0]
+        let start = art.add(art.mul(neck, 0.65), art.mul(p, 0.35))
+        art.kitchenware.pipe(mut kit, if i % 2 != 0 { art.kitchenware.MINT } else { art.kitchenware.PESTO }, art.bezier(art.sample(root, 2.8), [
+            art.span(art.sample(neck, 2.7), art.sample(neck, 2.6), art.sample(start, 2.3), 5),
+            art.span(art.sample(start, 2.3), art.sample(p, 2.1), art.sample(p, 2.0), 3)
+        ]), 6)
+
+        // Alternate pairs of heart-shaped leaves and a terminal panicle.
+        for j in 0..4 {
+            let t = (j.to_f64() + 1.0)*0.19
+            let branch = art.add(neck, art.mul(art.sub(p, neck), t))
+            for sign in art.SIDES {
+                let d = art.add(
+                    art.mul(art.unit([x, y, 0.0]), 0.6), art.mul(radial(i.to_f64()*2.4 + (j.to_f64()*1.77)), sign),
+                    [0.0, 0.0, rng.uniform(-0.45, 0.49)]
+                )
+                let petiole = art.add(branch, art.mul(d, 18.0))
+                art.kitchenware.wire(mut kit, art.kitchenware.MINT, branch, petiole, 1.1, 5)
+                leaf(
+                    mut kit, petiole, d, rng.uniform(58.0, 89.0),
+                    rng.choice([art.kitchenware.MINT, art.kitchenware.PESTO, IVY, art.kitchenware.PESTO]), true
+                )
+            }
+        }
+        let flower_axes = art.frame([x, y, (z - 206.0)*0.67])
+        let u = flower_axes[0]
+        let v = flower_axes[1]
+        let w = flower_axes[2]
+        art.kitchenware.turn(mut kit, VIOLET, p, [
+            [0.0, 3.0], [0.13*size, 24.0], [0.37*size, 25.0], [0.82*size, 15.0], [size, 1.0]
+        ], 10, true, w)
+        for j in 0..66 {
+            let f = j.to_f64()/66.0
+            let a = j.to_f64()*2.4 + rng.uniform(-0.22, 0.22)
+            let along = art.add(art.mul(u, art.Angles.cos(a)), art.mul(v, art.Angles.sin(a)))
+            let width = (26.0 + (6.0*art.Angles.sin(art.PI*f)) - (25.0*f.pow(2.0)))*rng.uniform(0.82, 1.16)
+            let bud = art.add(p, art.mul(w, size*f), art.mul(along, width))
+            let color = rng.choice([HEATHER, MAUVE, MAUVE, LILAC, if i % 2 != 0 { LILAC } else { VIOLET }])
+            flower(mut kit, bud, art.add(along, art.mul(w, f + 0.1)), rng.uniform(8.5, 12.5), color, 4, a)
+        }
+    }
+
+    // The loose outer leaves yield to the prop guards. The woody centre
+    // above the mouth of the jar remains solid.
+    art.kitchenware.round_contact(mut kit, [0.0, 0.0, 238.0], 103.0, 110.0)
+}
+
+priv fn round_leaf(mut kit: art.Kit, p: [f64; 3], a: f64, slope: f64, radius: f64, paint: str) needs { art.Angles } {
+    // A pelargonium's blades cup around the petiole. The dark horseshoe
+    // marking follows the scalloped outline across the top of each leaf.
+    let d = radial(a)
+    let u = art.cross(art.Z, d)
+    let v = art.unit(art.add(d, art.mul(art.Z, slope)))
+    let normal = art.cross(v, u)
+    let last = [art.ZERO; 3]
+    for i in 0..25 {
+        let phi = (i.to_f64()/24.0 - 0.5)*5.35
+        let ray = art.add(art.mul(u, art.Angles.sin(phi)), art.mul(v, art.Angles.cos(phi)))
+        let r = radius*(1.0 + (0.21*art.Angles.cos(phi)) + (0.075*art.Angles.cos(7.0*phi)) + (0.03*art.Angles.cos(13.0*phi)))
+        let row = [art.ZERO; 3]
+        let radii: [f64; 3] = [0.57, 0.71, 1.0]
+        for j in 0..radii.len() {
+            let f = radii[j]
+            let h = (0.44*f - 0.75*f*f + 0.06*art.Angles.cos(7.0*phi)*f)*radius
+            row[j] = art.add(p, art.mul(ray, r*f), art.mul(normal, h))
+        }
+        if i > 0 {
+            thin(mut kit, paint, [p, last[0], row[0]])
+            thin(mut kit, IVY, [last[0], last[1], row[1], row[0]])
+            thin(mut kit, paint, [last[1], last[2], row[2], row[1]])
+        }
+        last = row
+    }
+}
+
+priv fn pelargon(mut kit: art.Kit) needs { art.Angles } {
+    art.kitchenware.turn(mut kit, art.kitchenware.CLAY, art.ZERO, [
+        [0.0, 0.0], [0.0, 68.0], [2.0, 72.0], [19.0, 82.0], [22.0, 81.0], [22.0, 76.0], [8.0, 67.0],
+        [6.0, 60.0], [6.0, 0.0]
+    ], 36)
+    art.kitchenware.turn(mut kit, art.kitchenware.RUST, art.ZERO, [
+        [6.0, 48.0], [9.0, 54.0], [10.0, 58.0], [98.0, 76.0], [102.0, 80.0], [104.0, 86.0], [131.0, 87.0],
+        [134.0, 83.0], [134.0, 77.0], [116.0, 74.0]
+    ], 36)
+    art.kitchenware.turn(mut kit, art.kitchenware.CLAY, art.ZERO, [
+        [100.0, 79.0], [102.0, 85.0], [104.0, 85.0], [106.0, 86.0]
+    ], 36)
+    art.kitchenware.pin(mut kit, art.kitchenware.TEA, [0.0, 0.0, 119.0], 75.0, 5.0, art.Z, 36)
+    art.kitchenware.round_contact(mut kit, [0.0, 0.0, 68.0], 146.0, 133.0)
+    let rng = art.Grain.seed(21)
+    for i in 0..29 {
+        let a = i.to_f64()*2.4
+        let reach = 33.0 + (3.2*i.to_f64())
+        let z = 267.0 - (i.to_f64()*3.47) + rng.uniform(-22.0, 16.0)
+        let tip = art.add(art.mul(radial(a), reach), [0.0, 0.0, z])
+        let root = art.add(art.mul(radial(a + 0.12), 21.0), [0.0, 0.0, 119.0])
+        let elbow = art.add(art.mul(radial(a - 0.26), 0.51*reach), [0.0, 0.0, z + 13.0])
+        art.kitchenware.pipe(mut kit, art.kitchenware.PESTO, art.bezier(art.sample(root, 3.0), [
+            art.span(art.sample(elbow, 2.8), art.sample(elbow, 2.0), art.sample(tip, 1.8), 6)
+        ]), 5)
+        round_leaf(
+            mut kit, tip, a, rng.uniform(0.12, 1.1) - (i.to_f64()*0.029), rng.uniform(34.0, 49.0),
+            if i < 13 && i % 2 == 0 { art.kitchenware.MINT } else { art.kitchenware.PESTO }
+        )
+    }
+
+    // Upright flower trusses, small asymmetrical umbels of five-petal florets.
+    for row in [
+        [-74.0f64, -41.0, 318.0, 35.0], [70.0, -5.0, 352.0, 41.0], [-27.0, 55.0, 295.0, 33.0],
+        [36.0, -88.0, 271.0, 28.0]
+    ] {
+        let x = row[0]
+        let y = row[1]
+        let z = row[2]
+        let radius = row[3]
+        let p: [f64; 3] = [x, y, z]
+        let stem_axes = art.frame([x, y, 150.0])
+        let u = stem_axes[0]
+        let v = stem_axes[1]
+        let w = stem_axes[2]
+        art.kitchenware.pipe(mut kit, art.kitchenware.MINT, art.bezier([0.0, 0.0, 118.0, 3.0], [
+            art.span([x*0.35, y*0.7, 188.0, 3.0], [x, y, z - 47.0, 2.4], art.sample(p, 1.8), 7)
+        ]), 6)
+        art.kitchenware.turn(mut kit, CORAL, p, [
+            [-15.0, 11.0], [-8.0, radius*0.77], [12.0, radius*0.7], [22.0, 0.0]
+        ], 10, false, w)
+        for j in 0..23 {
+            let a = 2.4*j.to_f64()
+            let height = 1.0 - (j.to_f64()/17.0)
+            let d = art.add(
+                art.mul(w, height),
+                art.mul(art.add(art.mul(u, art.Angles.cos(a)), art.mul(v, art.Angles.sin(a))), (1.0 - height.pow(2.0)).sqrt())
+            )
+            let bud = art.add(p, art.mul(d, radius*rng.uniform(0.72, 1.0)))
+            let color = rng.choice([BLUSH, ROSE, ROSE, if j < 15 { BLUSH } else { CORAL }])
+            flower(mut kit, bud, d, rng.uniform(13.0, 17.0), color, 5, a)
+        }
+    }
+}
+
+priv fn bowl(mut kit: art.Kit, radius: f64, high: f64) needs { art.Angles } {
+    // A hand-thrown stoneware bowl. Scatter iron speckles on the outer
+    // wall only, and leave the foot and top bead unglazed.
+    let contour: [[f64; 2]; 9] = [
+        [0.0, 0.39], [0.055, 0.39], [0.11, 0.43], [0.16, 0.55], [0.23, 0.66], [0.34, 0.78], [0.49, 0.88],
+        [0.74, 0.96], [0.965, 1.0]
+    ]
+    let profile: Vec<[f64; 2]> = [[q[0]*high, q[1]*radius] for q in contour]
+    profile.append_copy([
+        [high, radius - 1.0], [high, radius - 6.0], [high - 3.0, radius - 8.0],
+        [0.76*high, 0.9*radius], [0.54*high, 0.8*radius], [0.39*high, 0.7*radius],
+        [0.27*high, 0.52*radius], [0.22*high, 0.4*radius], [0.22*high, 0.0]
+    ])
+    art.kitchenware.turn(mut kit, art.kitchenware.STONEWARE, art.ZERO, profile, 48, true)
+    art.kitchenware.pin(mut kit, art.kitchenware.SAND, [0.0, 0.0, 3.0], radius*0.405, 6.0, art.Z, 48)
+    art.kitchenware.turn(mut kit, art.kitchenware.SAND, art.ZERO, [
+        [high - 4.0, radius], [high - 2.0, radius + 1.0], [high, radius], [high + 0.5, radius - 4.0],
+        [high - 1.0, radius - 7.0]
+    ], 48)
+    let rng = art.Grain.seed(107)
+    for _ in 0..255 {
+        let j = 3 + rng.index(contour.len() - 4)
+        let start_pair = contour[j]
+        let z = start_pair[0]
+        let r = start_pair[1]
+        let end_pair = contour[j + 1]
+        let z1 = end_pair[0]
+        let r1 = end_pair[1]
+        let t = rng.random()
+        let n = radial(art.TAU*rng.random())
+        let p = art.add(art.mul(n, (r + ((r1 - r)*t))*radius + 0.42), art.mul(art.Z, (z + ((z1 - z)*t))*high))
+        let along = art.mul(art.cross(art.Z, n), rng.uniform(0.46, 1.26))
+        let up = art.mul(art.unit(art.add(art.mul(n, (r1 - r)*radius), art.mul(art.Z, (z1 - z)*high))), rng.uniform(0.45, 1.1))
+        kit.face(art.kitchenware.SAND, [art.kitchenware.m(q) for q in [
+            art.sub(p, along), art.sub(p, up), art.add(p, along), art.add(p, up)
+        ]])
+    }
+    art.kitchenware.round_contact(mut kit, [0.0, 0.0, high*0.24], radius*1.52, high*0.48)
+    art.kitchenware.round_contact(mut kit, [0.0, 0.0, high*0.74], radius*1.92, high*0.52)
+}
+
+priv fn citroner(mut kit: art.Kit) needs { art.Angles } {
+    bowl(mut kit, 141.0, 92.0)
+
+    // Tangential lemons around a centre fruit support the top layer.
+    let lemons: [(f64, f64, f64, [f64; 3]); 8] = [
+        (0.0, 0.0, 53.0, [1.0, 0.2, 0.28]), (-71.0, 2.0, 73.0, [0.1, 1.0, 0.43]),
+        (-18.0, 74.0, 77.0, [1.0, 0.13, -0.2]), (63.0, 49.0, 74.0, [0.31, -0.72, 0.6]),
+        (66.0, -41.0, 71.0, [0.35, 0.9, 0.18]), (-18.0, -74.0, 78.0, [1.0, 0.06, -0.24]),
+        (-26.0, 22.0, 126.0, [0.6, 0.9, 0.08]), (35.0, -20.0, 127.0, [0.5, 0.82, -0.21])
+    ]
+    for i in 0..lemons.len() {
+        let (x, y, z, direction) = lemons[i]
+        let p: [f64; 3] = [x, y, z]
+        let axis = art.unit(direction)
+        art.kitchenware.turn(mut kit, if i % 3 != 0 { LEMON } else { CITRON }, p, [
+            [-47.0, 0.0], [-45.0, 5.0], [-40.0, 8.0], [-35.0, 18.0], [-26.0, 26.0], [-14.0, 31.0],
+            [1.0, 33.0], [17.0, 30.0], [29.0, 24.0], [37.0, 14.0], [39.0, 5.0], [38.0, 0.0]
+        ], 24, true, axis)
+        art.kitchenware.pin(mut kit, art.kitchenware.PESTO, art.add(p, art.mul(axis, 40.0)), 4.7, 4.0, axis, 8)
+    }
+    let leaves: [[[f64; 3]; 2]; 5] = [
+        [[-61.0f64, 32.0, 99.0], [-1.0, -0.02, 0.87]], [[-54.0, 41.0, 105.0], [-0.4, 0.62, 1.5]],
+        [[18.0, 36.0, 112.0], [0.25, 0.6, 0.55]], [[42.0, 3.0, 104.0], [0.9, 0.18, 0.66]],
+        [[-51.0, -38.0, 115.0], [-0.84, -0.32, 0.3]]
+    ]
+    for i in 0..leaves.len() {
+        let base = leaves[i][0]
+        let d = leaves[i][1]
+        leaf(mut kit, base, d, 81.0, if i % 2 != 0 { art.kitchenware.MINT } else { art.kitchenware.PESTO })
+    }
+    art.kitchenware.round_contact(mut kit, [0.0, 0.0, 120.0], 148.0, 57.0)
+}
+
+priv fn applen(mut kit: art.Kit) needs { art.Angles } {
+    bowl(mut kit, 127.0, 55.0)
+
+    // The shoulders curl back into a dimple around the stem.
+    let apples: [(f64, f64, f64, str, [f64; 3]); 3] = [
+        (-41.0, -38.0, 53.0, RUSSET, [-0.34, 0.13, 1.0]), (43.0, -30.0, 52.0, HONEY, [0.27, -0.19, 1.0]),
+        (-5.0, 37.0, 51.0, RED, [0.08, 0.27, 1.0])
+    ]
+    for entry in apples {
+        let (x, y, z, color, axis) = entry
+        let p: [f64; 3] = [x, y, z]
+        art.kitchenware.turn(mut kit, color, p, [
+            [-26.0, 0.0], [-31.0, 10.0], [-32.0, 18.0], [-26.0, 25.0], [-17.0, 31.0], [-5.0, 36.0],
+            [8.0, 39.0], [16.0, 38.0], [25.0, 34.0], [31.0, 27.0], [33.0, 18.0], [32.0, 12.0], [28.0, 8.0],
+            [24.0, 4.0], [24.0, 0.0]
+        ], 28, true, axis)
+        let stem = art.add(p, art.mul(axis, 23.0))
+        let tip = art.add(p, art.mul(axis, 42.0), [5.0, 1.0, 0.0])
+        art.kitchenware.wire(mut kit, art.kitchenware.WALNUT, stem, tip, 1.5, 7)
+        art.kitchenware.round_contact(mut kit, p, 73.0, 58.0, axis)
+        if color == RED {
+            leaf(mut kit, tip, [0.7, 0.8, -0.3], 49.0, art.kitchenware.MINT)
+        }
+    }
+}
+
+pub fn build(mut kit: art.Kit, name: str) needs { art.Angles } {
+    art.kitchenware.palette(mut kit)
+    kit.paint(art.kitchenware.MINT, [130, 173, 54])
+    kit.paint(art.kitchenware.PESTO, [80, 129, 35])
+    kit.paint(LIME, [172, 190, 79])
+    kit.paint(IVY, [50, 93, 26])
+    kit.paint(VIOLET, [127, 69, 134])
+    kit.paint(MAUVE, [216, 159, 210])
+    kit.paint(LILAC, [255, 208, 236])
+    kit.paint(HEATHER, [184, 116, 179])
+    kit.paint(art.kitchenware.CLAY, [228, 142, 98])
+    kit.paint(art.kitchenware.RUST, [209, 113, 72])
+    kit.paint(CORAL, [242, 92, 120])
+    kit.paint(BLUSH, [255, 201, 202])
+    kit.paint(POLLEN, [255, 212, 130])
+    kit.paint(ROSE, [255, 154, 171])
+    kit.paint(RUSSET, [143, 41, 28])
+    kit.paint(HONEY, [221, 165, 65])
+    kit.paint(RED, [189, 40, 25])
+    kit.paint(CITRON, [236, 164, 8])
+    kit.paint(LEMON, [249, 198, 29])
+
+    match name {
+        "pelargon" => pelargon(mut kit)
+        "syren" => syren(mut kit)
+        "citroner" => citroner(mut kit)
+        _ => applen(mut kit)
+    }
+    kit.order_by_use()
+}

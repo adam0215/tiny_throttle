@@ -1,0 +1,115 @@
+namespace surfaces
+
+// One square metre of dry leaves. Wrap each leaf, its stem and contact
+// shadow as a single unit before box filtering the premultiplied borders.
+priv fn litter(mut data: [u8]) {
+    let middle = point(128.0, 128.0)
+    for i in 0..178 {
+        let at = point(vary(i + 23), vary(i + 91)).scale(128.0).add(middle)
+        let wind = heading(vary(i + 5) * std.f32.PI + 0.38)
+        let blade = wind.scale(19.5 + 8.1 * vary(i + 39))
+        let width = 4.2 + 1.86 * vary(i + 32)
+        let light = 0.56 + 0.32 * vary(i + 8)
+        let offsets: [f32; 3] = [-256.0, 0.0, 256.0]
+        for u in offsets {
+            for v in offsets {
+                let p = at.add(point(u, v))
+                let d = p.sub(middle).abs()
+                if d.x.max(d.y) > 168.0 { continue }
+                let tip = p.add(blade)
+                let shift = point(0.7, -1.34)
+                stroke(mut data, p.add(shift), tip.add(shift), width + 0.52, 0.038, true, 0.0)
+                stroke(mut data, p.sub(wind.scale(4.0)), p.add(blade.scale(0.19)), 0.67, 0.33, false, 0.0)
+                stroke(mut data, p, tip, width, light, true, 0.0)
+            }
+        }
+    }
+}
+
+priv fn broadleaf(mut data: [u8]) {
+    let root = point(128.0, 3.0)
+    let tip = point(124.0, 233.0)
+    twig(mut data, root, tip, 2.8, 0.38)
+    for i in 0..16 {
+        let start = between(root, tip, 0.044 + 0.047 * i.to_f32())
+        let y = start.y + 43.0 + vary(i) * 13.0
+        let end = point(128.0 + alternating(i) * (109.0 - (128.0 - y).abs()) * 0.89, y)
+        twig(mut data, start, end, 1.66, 0.443)
+        let unit = end.sub(start).unit()
+        for j in 0..7 {
+            let key = i * 7 + j
+            let origin = between(start, end, j.to_f32() / 6.0)
+            let turn: f32 = match j { 6 => 0.0, 0 | 2 | 4 => -0.977, _ => 0.924 }
+            let h = heading(turn + vary(key + 5) * 0.409)
+            let axis = unit.scale(h.x).add(normal(unit).scale(h.y))
+            let blade = origin.add(axis.scale(26.0 + 8.0 * vary(key + 14)))
+            leaf(mut data, origin, blade, 7.84 + 3.5 * vary(key), 0.613 + 0.255 * vary(key + 2))
+        }
+    }
+    leaf(mut data, tip.sub(flight.Y.scale(31.0)), tip.add(flight.Y.scale(17.0)), 11.6, 0.812)
+}
+
+priv fn spruce(mut data: [u8]) {
+    for i in 0..13 {
+        let x = i.to_f32() / 6.0 - 1.0
+        let start = point(128.0 + x * 35.0, -20.0)
+        let end = point(126.0 + x * 125.0, 221.0 + 21.0 * vary(i))
+        twig(mut data, start, end, 4.1, 0.36)
+        for j in 0..42 {
+            let key = i * 42 + j
+            let origin = between(start, end, j.to_f32() / 42.0)
+            let delta = point(12.0 * alternating(j) + x * 7.0 + vary(key) * 5.0, 19.0 + vary(key + 4) * 8.0)
+            leaf(mut data, origin, origin.add(delta), 4.1 + 1.82 * vary(key), 0.62 + 0.214 * vary(key + 5))
+        }
+    }
+}
+
+// As individual leaves shrink to a few pixels, two cuts on the same
+// twig carry their integral. Keep the two open ends on the branch axis.
+priv fn shoot(mut data: [u8], corner: flight.V, count: u64, width: f32) {
+    let a = corner.add(point(64.0, 3.0))
+    let b = corner.add(point(65.5, 98.0))
+    twig(mut data, a, b, 1.6, 0.396)
+    for i in 0..count {
+        let t = (i.to_f32() + 0.38) / count.to_f32()
+        let j = count * 7 + i
+        let stem = between(a, b, t)
+        let dx = (92.0 + vary(j) * 22.0) * (1.0 - 0.19 * t)
+        let dy = 36.0 + vary(j + 17) * 21.0 + 13.0 * t
+        let end = stem.add(point(dx * alternating(i), dy).scale(0.49))
+        let heel = between(stem, end, 0.099)
+        twig(mut data, stem, heel, 0.85, 0.403)
+        leaf(mut data, heel, end, width * 0.5 * (0.984 + vary(j + 31) * 0.184), 0.692 + vary(j + 37) * 0.152)
+    }
+    leaf(mut data, b.sub(point(0.0, 9.0)), corner.add(point(59.0, 124.0)), width * 0.606, 0.801)
+}
+
+// Two world-space cuts through a whole tree break up the distant skyline.
+priv fn tree(mut data: [u8], birch: bool) {
+    let root = point(128.0, 1.0)
+    let top = point(126.0, if birch { 226.0 } else { 249.0 })
+    twig(mut data, root, top, 4.1, 0.32)
+    for i in 0..72 {
+        let sign = alternating(i)
+        let t = 0.112 + i.to_f32() * 0.01235
+        let stem = between(root, top, t)
+        let arm = if birch {
+            let r = (t - 0.488) * 1.84
+            let width = (1.0 - r * r).max(0.0).sqrt()
+            point((88.0 + vary(i) * 18.0) * width, 54.0 - t * 43.0 + vary(i + 6) * 22.0)
+        } else {
+            point((1.0 - t).pow(0.66) * (99.0 + 18.0 * vary(i)), 33.0 * t - 17.0 + vary(i + 93) * 10.0)
+        }
+        let end = stem.add(point(arm.x * sign, arm.y))
+        let reach = if birch { point(4.0 * sign, 8.0) } else { point((1.0 - t) * 11.0 * sign, t * 9.0) }
+        twig(mut data, stem, end, 1.9, 0.42)
+        for j in 0..21 {
+            let key = i * 21 + j
+            let origin = between(stem, end, (j.to_f32() + 0.4) / 21.0)
+            let offset = point(12.0 * vary(key), 14.0 * vary(key + 6))
+            let tip = origin.add(offset).add(reach)
+            let light = 0.47 + 0.20 * t + 0.20 * vary(key + 13)
+            leaf(mut data, origin, tip, if birch { 6.1 } else { 4.7 }, light)
+        }
+    }
+}

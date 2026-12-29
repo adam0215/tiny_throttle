@@ -1,0 +1,105 @@
+namespace world
+
+/// Scene packets store a shape code, a model or species, and a part.
+pub fn Shape.packet(shape: Shape) -> (u32, u16, u16) {
+    match shape {
+        .Block => (0, 0, 0),
+        .Cylinder => (1, 0, 0),
+        .Sphere => (2, 0, 0),
+        .Hex => (3, 0, 0),
+        .Gable => (4, 0, 0),
+        .Crown => (5, 0, 0),
+        .Imported(id, part) => (6, id, part),
+        .Leaves(habit) => (7, habit.id(), 0),
+        .Needles => (8, 0, 0),
+        .Bough => (9, 0, 0),
+        .Tuft => (10, 0, 0),
+        .Reed(head) => (11, if head { 1 } else { 0 }, 0),
+    }
+}
+
+/// Shortest rotation between two unit vectors. At a half turn choose a
+/// perpendicular from Duff et al.'s stable orthonormal basis.
+pub fn arc(source: flight.V, target: flight.V) -> flight.Q {
+    let aligned: f32 = 1.0 - 2.0 * std.f32.EPSILON
+    let dot = source.dot(target)
+    if dot > aligned { return flight.Q {} }
+    if dot < -aligned {
+        let sign: f32 = if source.z < 0.0 { -1.0 } else { 1.0 }
+        let k = -1.0 / (sign + source.z)
+        let axis = flight.v(source.x * source.y * k, sign + source.y * source.y * k, -source.y)
+        return flight.Q.axis(axis, std.f32.PI)
+    }
+    flight.Q { xyz: source.cross(target), w: 1.0 + dot }.normalized()
+}
+
+pub fn Scene.primitive(mut s: Scene, profile: Shape, center: flight.V, size: flight.V, rotation: flight.Q, paint: [f32; 4]) {
+    let (shape, model, group) = profile.packet()
+    s.surfaces.push(Surface { center, size, rotation, paint, shape, model, group })
+}
+
+pub fn Scene.block(mut s: Scene, center: flight.V, size: flight.V, paint: [f32; 4]) {
+    s.primitive(.Block, center, size, flight.Q {}, paint)
+}
+
+pub fn Scene.oriented(mut s: Scene, center: flight.V, size: flight.V, rotation: flight.Q, paint: [f32; 4]) {
+    s.primitive(.Block, center, size, rotation, paint)
+}
+
+pub fn Scene.cylinder(mut s: Scene, center: flight.V, size: flight.V, rotation: flight.Q, paint: [f32; 4]) {
+    s.primitive(.Cylinder, center, size, rotation, paint)
+}
+
+pub fn Scene.hex(mut s: Scene, center: flight.V, size: flight.V, rotation: flight.Q, paint: [f32; 4]) {
+    s.primitive(.Hex, center, size, rotation, paint)
+}
+
+pub fn Scene.gable(mut s: Scene, center: flight.V, size: flight.V, rotation: flight.Q, paint: [f32; 4]) {
+    s.primitive(.Gable, center, size, rotation, paint)
+}
+
+pub fn Scene.sphere(mut s: Scene, center: flight.V, size: flight.V, paint: [f32; 4]) {
+    s.primitive(.Sphere, center, size, flight.Q {}, paint)
+}
+
+pub fn Scene.ellipsoid(mut s: Scene, center: flight.V, size: flight.V, rotation: flight.Q, paint: [f32; 4]) {
+    s.primitive(.Sphere, center, size, rotation, paint)
+}
+
+priv fn Scene.clump(mut s: Scene, shape: Shape, center: flight.V, size: flight.V, paint: [f32; 4]) {
+    let rotation = turn_z(center.x * 0.671 + center.y * 1.711 + center.z)
+    let bend: f32 = match shape { .Leaves(_) => 0.498, .Needles => 0.087, _ => 0.0 }
+    if bend != 0.0 {
+        let lean = bend * workers.survey_sin(center.y * 0.713 + center.x * 1.879)
+        rotation = rotation.mul(turn_x(lean))
+    }
+    s.primitive(shape, center, size, rotation, paint)
+}
+
+pub fn Scene.crown(mut s: Scene, center: flight.V, size: flight.V, paint: [f32; 4]) {
+    let shape: Shape = if paint[3] == 22.0 { .Leaves(.Broadleaf) } else { .Crown }
+    s.clump(shape, center, size, paint)
+}
+
+pub fn Scene.foliage(mut s: Scene, habit: Habit, center: flight.V, size: flight.V, paint: [f32; 4]) {
+    s.clump(.Leaves(habit), center, size, paint)
+}
+
+pub fn Scene.conifer(mut s: Scene, center: flight.V, size: flight.V, paint: [f32; 4]) {
+    s.clump(.Needles, center, size, paint)
+}
+
+pub fn Scene.bough(mut s: Scene, center: flight.V, size: flight.V, rotation: flight.Q, paint: [f32; 4]) {
+    let twist = turn_z(center.dot(flight.v(0.792, -0.371, 0.563)))
+    s.primitive(.Bough, center, size, rotation.mul(twist), paint)
+}
+
+pub fn Scene.tuft(mut s: Scene, center: flight.V, size: flight.V, rotation: flight.Q, paint: [f32; 4]) {
+    s.primitive(.Tuft, center, size, rotation, paint)
+}
+
+pub fn Scene.reed(mut s: Scene, root: flight.V, axis: flight.V, paint: [f32; 4], head: bool) {
+    let center = root.add(axis.scale(0.5))
+    let size = flight.v(0.623, 0.511, axis.length())
+    s.primitive(.Reed(head), center, size, arc(flight.Z, axis.unit()), paint)
+}

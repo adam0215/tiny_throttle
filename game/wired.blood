@@ -1,0 +1,142 @@
+namespace tiny_throttle
+
+priv struct PadState {
+    priv reports: workers.Reports = workers.Reports.new()
+    priv owner: str = ""
+}
+
+pub struct Wire {
+    priv state: std.sync.Mutex<PadState>
+    priv force: std.sync.Atomic<u32>
+    priv stop: std.sync.WaitFlag
+}
+
+pub fn Wire.new() -> Wire {
+    Wire {
+        state: std.sync.Mutex.new(PadState {})
+        force: std.sync.Atomic.new<u32>(0), stop: std.sync.WaitFlag.new()
+    }
+}
+
+pub fn Wire.stop(w: Wire) { w.stop.notify_all() }
+
+pub fn Wire.close(move wire: Wire) {
+    let Wire { state, force: _, stop } = move wire
+    let _ = std.sync.Mutex.into_inner(move state)
+    std.sync.WaitFlag.close(move stop)
+}
+
+priv fn Wire.publish(w: Wire, p: workers.Pad) {
+    w.state.with() { mut state => state.reports.publish(p) }
+}
+
+priv fn Wire.disconnect(w: Wire) {
+    w.force.store(0, .Release)
+    w.state.with() { mut state => state.reports.disconnect() }
+}
+
+priv fn Wire.busy(w: Wire, owner: str) {
+    w.state.with() { mut state => state.owner = owner.clone() }
+}
+
+/// A frame can reuse the previous whole sample if it arrives during publication.
+pub fn Wire.poll(w: Wire) -> Option<(Option<workers.Pad>, u16, str)> {
+    w.state.try_with() { mut state =>
+        let (p, presses) = state.reports.poll()
+        (p, presses, state.owner.clone())
+    }
+}
+
+pub fn Wire.feedback(w: Wire, force: [u8; 2]) {
+    w.force.store(0x10000 | (force[1].to_u32() << 8) | force[0].to_u32(), .Release)
+}
+
+priv fn Wire.next_force(w: Wire) -> Option<[u8; 2]> {
+    let request = w.force.swap(0, .AcqRel)
+    if request == 0 { .None } else { .Some([(request & 255).to_u8(), ((request >> 8) & 255).to_u8()]) }
+}
+
+priv fn Wire.read(w: Wire, bus: mac.Bus, mut connected: bool) needs { mac.Usb } fails { mac.UsbError } {
+    let pad = bus.connect()?
+    defer mac.Xbox.close(move pad)
+    w.force.store(0, .Release)
+    while !w.stop.is_set() {
+        if pad.read()? is .Some(sample) {
+            w.publish(sample)
+            connected = true
+        }
+        if w.next_force() is .Some(force) { pad.rumble(force) }
+    }
+    pad.rumble([0, 0])
+}
+
+priv fn Wire.monitor(w: Wire, bus: mac.Bus) needs { mac.Usb, mac.Registry, std.sys.Stdio } {
+    let previous: i32 = 0
+    while !w.stop.is_set() {
+        let connected = false
+        let result = try w.read(bus, mut connected)
+        if connected { w.disconnect(); previous = 0 }
+        let .Err(error) = result else { return }
+        let code = error.code
+        if code != previous && code != -4 { std.sys.Stdio.eprintln("Xbox USB · libusb $code") }
+        previous = code
+        if code == -3 || code == -6 {
+            let last = ""
+            while !w.stop.is_set() && mac.xbox_owner() is .Some(name) {
+                if name != last {
+                    std.sys.Stdio.eprintln("Xbox controller in use by $name")
+                    w.busy(name)
+                    last = name.clone()
+                }
+                if w.stop.wait_timeout(2000000000) { return }
+            }
+            if last != "" { w.busy(""); continue }
+        }
+        if w.stop.wait_timeout(750000000) { break }
+    }
+}
+
+pub fn Wire.run(w: Wire) needs { mac.Usb, mac.Registry, std.sys.Stdio } {
+    let previous: i32 = 0
+    while !w.stop.is_set() {
+        let bus = mac.Bus.open() catch {
+            mac.UsbError { code } => {
+                if code != previous { std.sys.Stdio.eprintln("USB controller unavailable ($code)") }
+                previous = code
+                if w.stop.wait_timeout(750000000) { return }
+                continue
+            }
+        }
+        defer mac.Bus.close(move bus)
+        w.monitor(bus)
+        return
+    }
+}
+
+test "USB taps survive a render interval and disconnect is visible through a fast reconnect" {
+    let wire = Wire.new()
+    defer Wire.close(move wire)
+    wire.busy("Example Browser")
+    assert wire.poll() == .Some((.None, 0, "Example Browser"))
+    wire.busy("")
+    let pressed = workers.Pad { buttons: X | A, sampled_ns: 150 }
+    wire.publish(pressed)
+    assert wire.poll() == .Some((.Some(pressed), 0, ""))
+    wire.publish(workers.Pad {})
+    wire.publish(pressed)
+    wire.publish(workers.Pad {})
+    assert wire.poll() == .Some((.Some(workers.Pad {}), X | A, ""))
+    assert wire.poll() == .Some((.Some(workers.Pad {}), 0, ""))
+    wire.feedback([73, 33])
+    assert wire.next_force() == .Some([73, 33]) && wire.next_force() is .None
+    wire.feedback([0, 0])
+    assert wire.next_force() == .Some([0, 0])
+    wire.feedback([50, 25])
+    wire.publish(pressed)
+    wire.disconnect()
+    wire.publish(pressed)
+    assert wire.poll() == .Some((.None, 0, ""))
+    assert wire.poll() == .Some((.Some(pressed), 0, ""))
+    assert wire.next_force() is .None
+    wire.stop()
+}

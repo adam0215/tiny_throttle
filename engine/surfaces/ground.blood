@@ -1,0 +1,121 @@
+namespace surfaces
+
+// These five layers keep the mean squared roughness and the unresolved
+// slope energy in B. Dense ground cover reuses the same textures as terrain.
+priv const ASPHALT: u64 = 15
+priv const CONCRETE: u64 = 16
+priv const SAND: u64 = 17
+priv const LITTER: u64 = 18
+priv const STUBBLE: u64 = 19
+
+priv fn bed(layer: u64, x: u64, y: u64) -> flight.V {
+    let n = noise(x + (layer - ASPHALT) * 19, y)
+    let fleck = noise(x, y + 71)
+    match layer {
+        ASPHALT => flight.v(0.43 * n, 0.77 + 0.12 * fleck, 0.41 + 0.21 * n)
+        CONCRETE => {
+            let streak = noise(x / 32, y)
+            flight.v(0.19 * n + 0.09 * streak, 0.78 + 0.13 * n, 0.515 + 0.13 * fleck + 0.057 * streak)
+        }
+        SAND => {
+            let u = x.to_f32() * std.f32.TAU / SIDE.to_f32()
+            let v = y.to_f32() * std.f32.TAU / SIDE.to_f32()
+            let phase = v * 7.0 + (u * 2.0 + v).sin() * 1.14 + (u * 5.0 - v * 2.0).sin() * 0.32
+            let ridge = phase.sin() + 0.28 * (2.0 * phase + 0.73).sin()
+            let shell = (fleck - 0.47).max(0.0) * 9.0
+            flight.v(0.98 * ridge + 0.31 * n + shell, 0.85 - 0.27 * shell + 0.11 * n,
+                     0.49 + 0.046 * ridge + 0.25 * n + shell)
+        }
+        LITTER => flight.v(0.31 * n, 0.88 + 0.09 * fleck, 0.455 + 0.19 * n)
+        _ => flight.v(0.13 * n, 0.86 + fleck * 0.09, 0.21 + 0.21 * n)
+    }
+}
+
+@overflow(wrap)
+priv fn advance(mut state: u32) -> u32 {
+    state = state * 1664525 + 1013904223
+    state
+}
+
+priv fn random(mut state: u32) -> f32 { (advance(mut state) >> 8).to_f32() / 16777216.0 }
+
+priv fn fleck(layer: u64, u: f32, v: f32, size: f32, shade: f32) -> (f32, flight.V) {
+    match layer {
+        ASPHALT => {
+            let d = u.abs().max(1.37 * v.abs()).max(0.77 * (u + v).abs()).max(0.93 * (u - v).abs())
+            let h = 0.32 + 0.54 * size + 0.052 * u
+            (1.2 + 2.9 * size - d, flight.v(h, 0.64 + 0.18 * shade, 0.37 + 0.42 * shade))
+        }
+        CONCRETE => {
+            let d = (u * u + 1.67 * v * v).sqrt()
+            let pit = 0.28 + size * size * 0.83
+            (0.83 + 2.1 * size * size - d, flight.v(-pit, 0.92, 0.36 - 0.21 * size))
+        }
+        LITTER => {
+            // The oldest needles bow the most. Feather their tapered ends.
+            let t = u / (4.8 + 5.4 * size)
+            let d = (v + (1.8 * shade - 0.45) * t * t).abs()
+            let taper = (1.0 - t).min(0.68)
+            let w = (0.63 + 0.59 * taper - d).min(3.2 * (1.0 - t.abs()))
+            (w, flight.v(0.54 + 0.23 * shade, 0.69, 0.53 + 0.41 * shade))
+        }
+        _ => {
+            let t = u / (7.5 + 16.0 * size)
+            let d = (v + (4.7 * shade - 2.4) * t * t).abs()
+            let radius = 0.78 + size * 0.62 - 0.21 * t
+            let ridge = (1.0 - d / radius).clamp(0.0, 1.0)
+            let w = (radius + 0.45 - d).min(5.0 * (1.0 - t.abs()))
+            let light = 0.308 + 0.397 * shade + 0.157 * ridge
+            (w, flight.v(0.19 * shade + 0.82 * ridge, 0.87 - 0.14 * ridge, light))
+        }
+    }
+}
+
+// Wrap stone facets, air voids and bowed stems before taking gradients.
+priv fn scatter(layer: u64, mut heights: [flight.V]) {
+    let (count, radius): (u64, u64) = match layer {
+        ASPHALT => (2800, 5), CONCRETE => (690, 4), LITTER => (580, 12), STUBBLE => (2350, 25), _ => return,
+    }
+    let rows = if layer == STUBBLE { 9 } else { radius }
+    let state: u32 = 0xa82e6471 ^ (layer - ASPHALT).to_u32()
+    for _ in 0..count {
+        let coords = advance(mut state)
+        let cx = (coords >> 24).to_u64()
+        let cy = ((coords >> 16) & 255).to_u64()
+        let angle = random(mut state)
+        let axis = heading(if layer == STUBBLE { (angle - 0.5) * 0.45 } else { std.f32.TAU * angle })
+        let size = random(mut state)
+        let shade = random(mut state)
+        let center = point(random(mut state) - 0.5, random(mut state) - 0.5)
+        for j in 0..(2 * rows + 1) {
+            let y = j.to_f32() - rows.to_f32()
+            for i in 0..(2 * radius + 1) {
+                let x = i.to_f32() - radius.to_f32()
+                let p = point(x, y).sub(center)
+                let (weight, target) = fleck(layer, p.dot(axis), p.x * axis.y - p.y * axis.x, size, shade)
+                if weight > 0.0 {
+                    let k = tile(cx + SIDE + i - radius, cy + SIDE + j - rows)
+                    heights[k] = between(heights[k], target, weight.min(1.0))
+                }
+            }
+        }
+    }
+}
+
+test "straw direction survives the tile seam" {
+    let h = Vec.from_fn(PIXELS) { i => bed(STUBBLE, i % SIDE, i / SIDE) }
+    scatter(STUBBLE, mut h)
+    let across: f32 = 0.0
+    let along: f32 = 0.0
+    let seam: f32 = 0.0
+    for y in 0..SIDE {
+        for x in 0..SIDE {
+            let light = h[tile(x, y)].z
+            across += (light - h[tile(x, y + 1)].z).abs()
+            along += (light - h[tile(x + 1, y)].z).abs()
+        }
+        seam += (h[tile(SIDE - 1, y)].z - h[tile(0, y)].z).abs()
+    }
+    assert across > along * 2.0 && along * 255.0 > 4.0 * PIXELS.to_f32()
+    assert seam * SIDE.to_f32() < 2.0 * along
+}

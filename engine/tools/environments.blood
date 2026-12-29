@@ -1,0 +1,281 @@
+namespace tools
+
+priv const LOCATIONS: [str; 5] = ["varvet", "skaret", "appelbacken", "koket", "blueprint"]
+priv const FLIGHTS: str = "target/flights"
+priv const RUN_USAGE: str = """
+Usage  scripts/check-environments NAME [--against NAME] [--world WORLD]... [--laps 1..120]
+Record a flight and independent timing laps under target/flights/NAME.
+  --against NAME  Replay the camera tracks from a previous run.
+  --world WORLD   Select varvet, skaret, appelbacken, koket or blueprint. Repeat for several.
+  --laps N        Time N complete laps per world. The default is one.
+"""
+
+priv struct Run {
+    name: str = ""
+    against: str = ""
+    worlds: Vec<str> = []
+    laps: u64 = 1
+}
+
+priv fn run_name(value: str) -> str fails { workers.Invalid } {
+    let bytes: [u8] = value
+    if value == "" || value == "." || value == ".." || value.contains("/") || value.contains("\\") {
+        fail error("Use a single run name")
+    }
+    for byte in bytes { if byte < 32 { fail error("Run names cannot contain control characters") } }
+    value.clone()
+}
+
+priv fn run_options(args: [str]) -> Run fails { workers.Invalid } {
+    let plan = Run {}
+    for arg in arguments(args, ["--against", "--world", "--laps"])? {
+        let value = arg.value
+        match arg.name {
+            "" if plan.name == "" => plan.name = run_name(value)?
+            "--against" => plan.against = run_name(value)?
+            "--laps" => {
+                let laps = std.num.parse_u64(value) catch { _ => fail error(RUN_USAGE.clone()) }
+                if laps < 1 || laps > 120 { fail error("Use 1 to 120 complete laps") }
+                plan.laps = laps
+            }
+            "--world" => {
+                let known = false
+                for location in LOCATIONS { if value == location { known = true } }
+                if !known || plan.worlds.contains(value) { fail error("Unknown or repeated world $value") }
+                plan.worlds.push(value.clone())
+            }
+            _ => fail error(RUN_USAGE.clone())
+        }
+    }
+    if plan.name == "" { fail error(RUN_USAGE.clone()) }
+    if plan.worlds.is_empty() { for location in LOCATIONS { plan.worlds.push(location.clone()) } }
+    move plan
+}
+
+@derive(Copy)
+priv struct Reading { luma: f64, outside: f64 }
+
+priv struct Trial {
+    metrics: Map<str, f64> = Map.new()
+    poses: Map<str, Reading> = Map.new()
+    within_budget: bool
+}
+
+@derive(std.Json)
+priv struct Summary {
+    laps: u64
+    measurements: Map<str, f64>
+    @std.Json(omit_empty) difference: Option<Map<str, f64>> = .None
+    @std.Json(omit_empty) largest_luma_change: Option<Map<str, f64>> = .None
+    @std.Json(omit_empty) largest_outside_8_pct_change: Option<Map<str, f64>> = .None
+    within_budget: bool
+}
+
+priv fn frame_times(move frames: Vec<u64>, expected_laps: u64) -> Trial fails { workers.Invalid } {
+    let n = frames.len()
+    if n == 0 || n%600 != 0 || frames.contains(0) { fail error("Incomplete 600-frame lap") }
+    if expected_laps > 0 && n != expected_laps*600 { fail error("Expected $expected_laps complete laps") }
+    let ordered = move frames
+    ordered.sort()
+    let sum: u64 = 0
+    for value in ordered { sum = sum.checked_add(value) catch { _ => fail error("Frame time sum overflow") } }
+    let p95 = ordered[n-n/20-1]
+    let trial = Trial { within_budget: p95 <= 1000000000/70 && sum <= n*1000000000/70 }
+    trial.metrics.insert("mean_ms", sum.to_f64()/n.to_f64()/1000000.0)
+    trial.metrics.insert("p95_ms", p95.to_f64()/1000000.0)
+    move trial
+}
+
+priv fn finite_number(value: str) -> f64 fails { workers.Invalid } {
+    let number = std.num.parse_f64(value) catch { _ => fail error("Invalid camera measurement $value") }
+    if !number.is_finite() { fail error("Non-finite camera measurement") }
+    number
+}
+
+@derive(Copy)
+priv struct Samples { count: u64 = 0, sum: f64 = 0.0 }
+
+priv fn read_views(mut t: Trial, csv: str) fails { workers.Invalid } {
+    let lines = csv.lines()
+    if lines.is_empty() || lines[0].trim() != "frame,motion,luma,black_pct,white_pct,p95,outside_8_pct" {
+        fail error("Unexpected view columns. Regenerate the camera sequence.")
+    }
+    let luma: f64 = 0.0
+    let black: f64 = 0.0
+    let white: f64 = 0.0
+    let motions = Map.new<str, Samples>()
+    for row in lines[1..lines.len()] {
+        if row.trim() == "" { continue }
+        let fields = row.trim().split(",")
+        if fields.len() != 7 || fields[1] == "" { fail error("Incomplete camera measurement") }
+        let frame = std.num.parse_u64(fields[0]) catch { _ => fail error("Invalid camera frame") }
+        let key = "$frame ${fields[1]}"
+        if t.poses.lookup(key) is .Some(_) { fail error("Repeated camera pose $key") }
+        let reading = Reading { luma: finite_number(fields[2])?, outside: finite_number(fields[6])? }
+        luma += reading.luma
+        black += finite_number(fields[3])?
+        white += finite_number(fields[4])?
+        let _ = finite_number(fields[5])?
+        t.poses.insert(move key, reading)
+        let samples = motions.lookup(fields[1]) ?? Samples {}
+        samples.count += 1
+        samples.sum += reading.outside
+        motions.insert(fields[1].clone(), samples)
+    }
+    if t.poses.is_empty() { fail error("Missing camera measurements") }
+    let n = t.poses.len().to_f64()
+    t.metrics.insert("luma", luma/n)
+    t.metrics.insert("black_pct", black/n)
+    t.metrics.insert("white_pct", white/n)
+    for name in motions.keys_view() {
+        let values = motions.lookup(name) ?? Samples {}
+        t.metrics.insert("${name}_pct", values.sum/values.count.to_f64())
+    }
+}
+
+priv fn trial_from(folder: str, laps: u64) -> Trial needs { std.sys.Fs } fails { workers.Invalid } {
+    let bytes = forge.read_bounded("$folder/frames.json", 16*1024*1024)?
+    let frames = std.json.decode_bytes<Vec<u64>>(bytes) catch { _ => fail error("Invalid $folder/frames.json") }
+    let trial = frame_times(move frames, laps)?
+    let data = forge.read_bounded("$folder/views.csv", 16*1024*1024)?
+    let csv = std.text.from_utf8(data) catch { _ => fail error("Invalid $folder/views.csv") }
+    read_views(mut trial, csv)?
+    move trial
+}
+
+priv fn largest(current: Trial, previous: Trial, luma: bool) -> Map<str, f64> fails { workers.Invalid } {
+    if current.poses.len() != previous.poses.len() { fail error("Measurement poses changed between runs") }
+    let key = ""
+    let worst: f64 = 0.0
+    for name in current.poses.keys_view() {
+        let .Some(a) = current.poses.lookup(name) else { fail error("Missing current pose $name") }
+        let .Some(b) = previous.poses.lookup(name) else { fail error("Reference lacks pose $name") }
+        let delta = if luma { a.luma - b.luma } else { a.outside - b.outside }
+        if key == "" || delta.abs() > worst.abs() { key = name.clone(); worst = delta }
+    }
+    let pair = Map.new<str, f64>()
+    pair.insert(move key, worst)
+    move pair
+}
+
+priv fn summary(move current: Trial, reference: Option<Trial>, laps: u64) -> Summary fails { workers.Invalid } {
+    let difference: Option<Map<str, f64>> = .None
+    let luma: Option<Map<str, f64>> = .None
+    let outside: Option<Map<str, f64>> = .None
+    if reference is .Some(previous) {
+        luma = .Some(largest(current, previous, true)?)
+        outside = .Some(largest(current, previous, false)?)
+        let deltas = Map.new<str, f64>()
+        for key in current.metrics.keys_view() {
+            let .Some(a) = current.metrics.lookup(key) else { fail error("Missing measurement $key") }
+            let .Some(b) = previous.metrics.lookup(key) else { fail error("Reference lacks measurement $key") }
+            deltas.insert(key.clone(), a-b)
+        }
+        difference = .Some(move deltas)
+    }
+    Summary {
+        laps, measurements: move current.metrics, difference: move difference
+        largest_luma_change: move luma
+        largest_outside_8_pct_change: move outside
+        within_budget: current.within_budget
+    }
+}
+
+// Child-only settings preserve the caller's environment. Keep measurements
+// serial through GPU completion even if another run used the streaming probe.
+priv fn fly(args: [str], overrides: [(str, str)]) needs { std.sys.Env, std.sys.Process, std.sys.Stdio }
+    fails { workers.Invalid } {
+    let env: Vec<str> = ["TT_STREAM=0"]
+    for entry in std.sys.Env.vars() {
+        let (key, value) = entry
+        let inherit = key != "TT_STREAM"
+        for override in overrides {
+            let (field, _) = override
+            if key == field { inherit = false }
+        }
+        if inherit { env.push("$key=$value") }
+    }
+    for entry in overrides {
+        let (key, value) = entry
+        env.push("$key=$value")
+    }
+    let cmd = command("target/tiny_throttle", args)
+    cmd.env = .Some(move env)
+    let result = checked(cmd)?
+    if result.stdout != "" { say(result.stdout.trim())? }
+    if result.stderr != "" { std.sys.Stdio.eprintln(result.stderr.trim()) }
+}
+
+priv fn compare_world(plan: Run, world: str, dest: str)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { workers.Invalid } {
+    let folder = "$dest/$world"
+    ensure_dir(folder)?
+    // No image readback, file I/O or diagnostic rotations during lap timing.
+    fly(["--bench"], [("TT_WORLD", world.clone()), ("TT_LAPS", "${plan.laps}")])?
+    copy_file("target/$world-frames.json", "$folder/frames.json")?
+    let base = "target/$world-flight"
+    let previous: Option<Trial> = .None
+    let settings = [("TT_WORLD", world.clone()), ("TT_LAPS", "1")]
+    if plan.against == "" {
+        fly(["--sequence"], settings)?
+        copy_file("$base.track", "$folder/camera.track")?
+    } else {
+        let old = "$FLIGHTS/${plan.against}/$world"
+        let tape = "$old/camera.track"
+        fly(["--sequence", tape.clone()], settings)?
+        copy_file(tape, "$folder/camera.track")?
+        previous = .Some(trial_from(old, 0)?)
+    }
+    copy_file("$base.png", "$folder/views.png")?
+    copy_file("$base.csv", "$folder/views.csv")?
+    let report = summary(trial_from(folder, plan.laps)?, previous, plan.laps)?
+    let json = std.json.encode_pretty(report)
+    forge.write("$folder/summary.json", "$json\n")?
+    say("$folder\n$json")?
+}
+
+priv fn check_environments(args: [str])
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { workers.Invalid } {
+    if help(args, RUN_USAGE)? { return }
+    let plan = run_options(args)?
+    if plan.against != "" {
+        for world in plan.worlds {
+            let folder = "$FLIGHTS/${plan.against}/$world"
+            let _ = trial_from(folder, 0)?
+            if !exists("$folder/camera.track")? { fail error("Missing $folder/camera.track") }
+        }
+    }
+    let _ = output("blood", ["build", "tiny_throttle.main", "--release", "-o", "target/tiny_throttle"])?
+    ensure_dir(FLIGHTS)?
+    let dest = "$FLIGHTS/${plan.name}"
+    std.sys.Fs.create_dir(dest) catch { _ => fail error("Use a fresh run name. Cannot create $dest") }
+    for world in plan.worlds { compare_world(plan, world, dest)? }
+}
+
+priv fn check_lighting(args: [str])
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { workers.Invalid } {
+    let usage = "Usage  scripts/check-lighting\nCompare light sampling over six timing runs."
+    if help(args, usage)? { return }
+    if !args.is_empty() { fail error(usage) }
+    let _ = output("blood", ["build", "tiny_throttle.main", "--release", "-o", "target/tiny_throttle"])?
+    let _ = output("blood", ["build", "lab.main", "-o", "target/lab"])?
+    ensure_dir("target/lighting")?
+    let failures: u64 = 0
+    // Reverse the middle pair to distribute warm-up and thermal drift.
+    for trial in ["a0", "a1", "b1", "b0", "c0", "c1"] {
+        say(trial)?
+        let mode = if trial.ends_with("1") { "1" } else { "0" }
+        fly(["--bench"], [
+            ("TT_HOUR", "0"), ("TT_STOCHASTIC", mode), ("TT_REFLECTION", "2"), ("TT_TONE", "0"), ("TT_DEBUG", "0")
+        ])?
+        let path = "target/lighting/$trial.json"
+        copy_file("target/frames.json", path)?
+        let result = std.sys.Process.run_status(command("target/lab", ["budget", path])) catch {
+            _ => fail error("Cannot check the frame budget")
+        }
+        if result.stdout != "" { say(result.stdout.trim())? }
+        if result.stderr != "" { std.sys.Stdio.eprintln(result.stderr.trim()) }
+        if result.status != .Code(0) { failures += 1 }
+    }
+    if failures > 0 { fail error("$failures lighting runs exceeded the frame budget") }
+}

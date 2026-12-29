@@ -1,0 +1,204 @@
+namespace art
+
+/// A workbench recipe keeps its polygons until the final 0.1 mm snap.
+/// Vertex coordinates are local to the named part. Adjacent polygons use
+/// exact copies of their common edge, so tools may also generate open sheets.
+pub struct Patch {
+    pub slot: u64
+    pub points: Vec<[f64; 3]>
+}
+
+pub struct Form {
+    pub name: str
+    pub faces: Vec<Patch> = []
+    pub loose: Vec<[f64; 3]> = []
+}
+
+pub fn narrow(p: [f64; 3]) -> [f32; 3] { [p[0].to_f32(), p[1].to_f32(), p[2].to_f32()] }
+pub fn wide(p: [f32; 3]) -> [f64; 3] { [p[0].to_f64(), p[1].to_f64(), p[2].to_f64()] }
+
+/// Blender stores local vertices as singles before their coordinates are
+/// rounded for OBJ export. This boundary also applies to hand-made corners.
+pub fn single(p: [f64; 3]) -> [f64; 3] { wide(narrow(p)) }
+
+pub fn scaled(p: [f32; 3], k: f32) -> [f32; 3] { [p[0]*k, p[1]*k, p[2]*k] }
+
+pub fn combined(p: [f32; 3], q: [f32; 3]) -> [f32; 3] {
+    [p[0]+q[0], p[1]+q[1], p[2]+q[2]]
+}
+
+pub fn perpendicular(p: [f32; 3], q: [f32; 3]) -> [f32; 3] {
+    [p[1]*q[2]-p[2]*q[1], p[2]*q[0]-p[0]*q[2], p[0]*q[1]-p[1]*q[0]]
+}
+
+pub fn normalized(p: [f32; 3]) -> [f32; 3] {
+    let square = p[0]*p[0] + p[1]*p[1] + p[2]*p[2]
+    assert square > 0.0 && square.is_finite()
+    scaled(p, 1.0/square.sqrt())
+}
+
+// Pick a first spoke using the dominant component of the spindle. Its
+// angular phase matters for coarse threads and three-sided wheel spokes.
+pub fn first_spoke(w: [f32; 3]) -> [f32; 3] {
+    let x = w[0].abs()
+    let y = w[1].abs()
+    let z = w[2].abs()
+    let i: u64 = if x > y && x > z { 0 } else if y > z { 1 } else { 2 }
+    let p = [w[i]; 3]
+    p[i] = -w[(i+1)%3] - w[(i+2)%3]
+    normalized(p)
+}
+
+pub fn Form.face(mut m: Form, points: [[f64; 3]], slot: u64 = 0) {
+    assert points.len() >= 3
+    let row = Vec.with_capacity<[f64; 3]>(points.len())
+    for p in points { row.push(single(p)) }
+    m.faces.push(Patch { points: move row, slot })
+}
+
+pub fn Form.scale(mut m: Form, factor: f64) {
+    let k = factor.to_f32()
+    for face in mut m.faces {
+        for p in mut face.points { p = wide(scaled(narrow(p), k)) }
+    }
+    for p in mut m.loose { p = wide(scaled(narrow(p), k)) }
+}
+
+pub fn Form.bridge(mut m: Form, a: [[f64; 3]], b: [[f64; 3]], slot: u64 = 0) {
+    assert a.len() == b.len() && a.len() >= 3
+    let last = a.len()-1
+    for i in 0..a.len() {
+        m.face([a[last], a[i], b[i], b[last]], slot)
+        last = i
+    }
+}
+
+priv fn band(slots: [u64], fixed: u64, index: u64) -> u64 {
+    if slots.is_empty() { fixed } else { slots[index] }
+}
+
+/// View the first section counterclockwise from the last. A custom finish
+/// list addresses the bottom cap, each bridge and the top cap in order.
+pub fn Form.loft(mut m: Form, sections: [Vec<[f64; 3]>], slot: u64 = 0, caps: bool = true, slots: [u64] = []) {
+    let count = sections.len()
+    assert count >= 2 && (slots.is_empty() || slots.len() == count+1)
+    if caps {
+        let start = sections[0].clone()
+        start.reverse()
+        m.face(start, band(slots, slot, 0))
+    }
+    for i in 1..count { m.bridge(sections[i-1], sections[i], band(slots, slot, i)) }
+    if caps { m.face(sections[count-1], band(slots, slot, count)) }
+}
+
+priv fn spokes(u: [f32; 3], v: [f32; 3], n: u64) -> Vec<[f32; 3]> {
+    assert n >= 3
+    let row = Vec.with_capacity<[f32; 3]>(n)
+    for i in 0..n {
+        let theta = i.to_f64()*TAU/n.to_f64()
+        row.push(combined(scaled(u, theta.cos().to_f32()), scaled(v, theta.sin().to_f32())))
+    }
+    move row
+}
+
+priv fn rim(center: [f32; 3], rays: [[f32; 3]], radius: f64) -> Vec<[f64; 3]> {
+    let points = Vec.with_capacity<[f64; 3]>(rays.len())
+    for ray in rays { points.push(wide(combined(center, scaled(ray, radius.to_f32())))) }
+    move points
+}
+
+pub fn Form.turn(mut m: Form, center: [f64; 3], axis: [f64; 3], profile: [[f64; 2]],
+                 n: u64, slot: u64 = 0, caps: bool = true, slots: [u64] = []) {
+    let w = normalized(narrow(axis))
+    let u = first_spoke(w)
+    let rays = spokes(u, perpendicular(w, u), n)
+    let sections = Vec.with_capacity<Vec<[f64; 3]>>(profile.len())
+    for station in profile {
+        let p = combined(narrow(center), scaled(w, station[0].to_f32()))
+        sections.push(rim(p, rays, station[1]))
+    }
+    m.loft(sections, slot, caps, slots)
+}
+
+/// Carry the previous binormal across each bend so a changing tangent
+/// cannot spin the tube when the dominant component crosses a boundary.
+pub fn Form.pipe(mut m: Form, path: [[f64; 3]], radius: f64, n: u64, slot: u64 = 0,
+                 caps: bool = true, radii: [f64] = [], slots: [u64] = []) {
+    assert path.len() >= 2 && (radii.is_empty() || path.len() == radii.len())
+    let v = [0.0f32; 3]
+    let sections = Vec.with_capacity<Vec<[f64; 3]>>(path.len())
+    for i in 0..path.len() {
+        let before = narrow(path[if i == 0 { 0 } else { i-1 }])
+        let after = narrow(path[std.num.min(i+1, path.len()-1)])
+        let w = normalized(combined(after, scaled(before, -1.0)))
+        let u = if i == 0 { first_spoke(w) } else { normalized(perpendicular(v, w)) }
+        v = perpendicular(w, u)
+        let r = if radii.is_empty() { radius } else { radii[i] }
+        sections.push(rim(narrow(path[i]), spokes(u, v, n), r))
+    }
+    m.loft(sections, slot, caps, slots)
+}
+
+priv fn along_edge(p: [f64; 2], q: [f64; 2], r: f64, z: f64) -> [f64; 3] {
+    let dx = q[0] - p[0]
+    let dy = q[1] - p[1]
+    let distance = r / (dx*dx + dy*dy).sqrt()
+    [p[0] + dx*distance, p[1] + dy*distance, z]
+}
+
+/// A bevel trims the vertical edges as well as both rims. Each original
+/// corner leaves a triangle where the three new chamfers meet.
+pub fn Form.plate(mut m: Form, path: [[f64; 2]], bottom: f64, top: f64,
+                  slot: u64 = 0, bevel: f64 = 0.0) {
+    let n = path.len()
+    assert n >= 3 && top > bottom && 0.0 <= bevel && 2.0*bevel < top-bottom
+    let floor = Vec.with_capacity<[f64; 3]>(n)
+    let ceiling = Vec.with_capacity<[f64; 3]>(n)
+    let lower = Vec.with_capacity<[f64; 3]>(2*n)
+    let upper = Vec.with_capacity<[f64; 3]>(2*n)
+    for i in 0..n {
+        let p = if bevel == 0.0 { path[i] } else { inset(path, i, bevel) }
+        floor.push([p[0], p[1], bottom])
+        ceiling.push([p[0], p[1], top])
+        if bevel > 0.0 {
+            for j in [(i+n-1)%n, (i+1)%n] {
+                lower.push(along_edge(path[i], path[j], bevel, bottom+bevel))
+                upper.push(along_edge(path[i], path[j], bevel, top-bevel))
+            }
+        }
+    }
+    if bevel == 0.0 { m.bridge(floor, ceiling, slot) }
+    else {
+        m.bridge(lower, upper, slot)
+        for i in 0..n {
+            let j = (i+1)%n
+            m.face([floor[i], lower[2*i+1], lower[2*i]], slot)
+            m.face([ceiling[i], upper[2*i], upper[2*i+1]], slot)
+            m.face([floor[i], floor[j], lower[2*j], lower[2*i+1]], slot)
+            m.face([ceiling[i], upper[2*i+1], upper[2*j], ceiling[j]], slot)
+        }
+    }
+    floor.reverse()
+    m.face(floor, slot)
+    m.face(ceiling, slot)
+}
+
+test "a bent pipe transports its first spoke and keeps different cap and wall finishes" {
+    let m = Form { name: "pipe" }
+    m.pipe([ZERO, X, [1.0, 0.0, 1.0]], 0.1, 5, 0, true, [0.11, 0.13, 0.12], [1, 2, 3, 4])
+    assert m.faces.len() == 12 && m.faces[0].slot == 1 && m.faces[11].slot == 4
+    assert m.faces[1].slot == 2 && m.faces[6].slot == 3
+    assert (length(m.faces[0].points[0])-0.11).abs() < 0.000001
+    assert (length(sub(m.faces[11].points[0], [1.0, 0.0, 1.0]))-0.12).abs() < 0.000001
+    m.scale(0.001)
+    assert (length(m.faces[0].points[0])-0.00011).abs() < 0.00000001
+}
+
+test "a bevel makes one distinct three-way junction at each corner" {
+    let m = Form { name: "pedal" }
+    m.plate([[0.0, 0.0], [2.0, 0.0], [2.0, 1.0], [0.0, 1.0]], 0.0, 0.5, 0, 0.1)
+    assert m.faces.len() == 26
+    let split: u64 = 0
+    for patch in m.faces { if patch.points.len() == 3 { split += 1 } }
+    assert split == 8
+}

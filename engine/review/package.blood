@@ -1,0 +1,6 @@
+Package {
+    name: "frottle-review"
+    entry: "review.main"
+    caps: [.Env, .Fs, .Stdio, .Process]
+    deps: [Dep { name: "frottle-workers", caps: [.Fs] }]
+}

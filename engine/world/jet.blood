@@ -1,0 +1,129 @@
+namespace world
+
+/// The same rotor load drives a recorded flight, a paused inspector
+/// and a gallery take. No camera or projection enters the calculation.
+@derive(Copy)
+pub struct Rotors {
+    pub drone: flight.Drone = .Freestyle
+    pub body: flight.V = flight.V {}
+    pub orientation: flight.Q = flight.Q {}
+    pub rpm: [f32; 4] = [0.0; 4]
+    pub seconds: f32 = 0.0
+    pub splash: Option<Splash> = .None
+}
+
+pub fn Rotors.flying(quad: flight.Quad, splash: Option<Splash>) -> Rotors {
+    Rotors {
+        drone: quad.drone, body: quad.body.position, orientation: quad.body.orientation
+        rpm: quad.rpm(), seconds: quad.elapsed(), splash
+    }
+}
+
+pub fn Rotors.scale(r: Rotors) -> f32 { r.drone.profile().radius / flight.Drone.Freestyle.profile().radius }
+
+pub fn Rotors.pressure(r: Rotors) -> f32 {
+    let square: f32 = 0.0
+    for rpm in r.rpm { square += rpm * rpm }
+    let scale = r.scale()
+    (square * 0.25 * scale * scale / (21000.0 * 21000.0)).min(1.0)
+}
+
+@derive(Copy)
+pub struct Jet {
+    pub center: flight.V = flight.V {}
+    pub up: flight.V = flight.V {}
+    pub wind: flight.V = flight.V {}
+    pub scale: f32 = 0.0
+    pub pressure: f32 = 0.0
+}
+
+pub fn Jet.from_rotors(r: Rotors, wind: [f32; 3]) -> Jet {
+    Jet {
+        center: r.body, up: r.orientation.rotate_fused(flight.Z)
+        wind: flight.V.from_array(wind), scale: r.scale(), pressure: r.pressure()
+    }
+}
+
+pub fn Jet.uniform(j: Jet, wind: [f32; 2]) -> [f32; 4] {
+    [wind[0], wind[1], if j.scale > 0.0 { 1.0 / j.scale } else { 0.0 }, j.pressure]
+}
+
+pub fn Jet.local(j: Jet, p: flight.V) -> (flight.V, f32) {
+    if j.up.z <= 0.06 || p.z >= j.center.z || j.pressure <= 0.0 || j.scale <= 0.0 {
+        return (flight.V {}, 0.0)
+    }
+    let offset = p.sub(j.center).div(j.scale)
+    let travel = -offset.z / j.up.z
+    let radial = offset.add(j.up.scale(travel))
+    radial.z = 0.0
+    let load = j.pressure * j.up.z * (1.0 - ease((travel - 0.02) / 1.02))
+    let reach = 1.0 - ease((radial.length() - 0.13) / 0.58)
+    (radial, load * reach)
+}
+
+@derive(Copy)
+pub struct Footprint { pub at: flight.V, pub radius: f32, pub head: f32 }
+
+/// Trace each disc independently. A post or plank can shield the water
+/// from just two rotors. The profile integrates to pi R² / 3, conserving
+/// the load even when a small rotor covers only a handful of cells.
+pub fn Rotors.water_load(r: Rotors, course: flight.Course) -> [Option<Footprint>; 4] {
+    let props: [Option<Footprint>; 4] = [.None; 4]
+    if course.water.width == 0 { return props }
+    let profile = r.drone.profile()
+    let scale = r.scale()
+    let range = 1.04 * scale
+    let up = r.orientation.rotate_fused(flight.Z)
+    if r.pressure() < 0.001 || up.z <= 0.06
+        || (r.body.z - course.water.level).abs() > range + profile.reach() + 0.13 {
+        return props
+    }
+
+    let timed = course.at(r.seconds)
+    let motors = profile.hubs()
+    for i in 0..4 {
+        let thrust = profile.motor.thrust * r.rpm[i] * r.rpm[i]
+        if thrust < 0.008 { continue }
+        let hub = r.body.add(r.orientation.rotate_fused(motors[i]))
+        let end = hub.sub(up.scale(range))
+        let (fraction, _) = timed.acoustic_ray(hub, end)
+        if fraction <= 0.0 || fraction >= 1.0 { continue }
+        let p = hub.scale(1.0 - fraction).add(end.scale(fraction))
+        let sample = timed.water.sample(p, r.seconds)
+        if sample.depth <= 0.0 || (sample.height - p.z).abs() > 0.005 { continue }
+
+        let travel = fraction * range
+        let decay = 1.0 - ease((travel / scale - 0.02) / 1.02)
+        let radius = (profile.radius * 1.64 + 0.25 * travel).max(0.10)
+        let volume = thrust * up.z * decay / (1000.0 * flight.GRAVITY)
+        let head = 3.0 * volume / (std.f32.PI * radius * radius)
+        if head > 0.00005 { props[i] = .Some(Footprint { at: flight.v(p.x, p.y, 0.0), radius, head }) }
+    }
+    props
+}
+
+pub fn Rotors.rings(r: Rotors, course: flight.Course) -> [[f32; 4]; 4] {
+    let discs = r.water_load(course)
+    let rings: [[f32; 4]; 4] = [[0.0; 4]; 4]
+    for i in 0..4 {
+        if discs[i] is .Some(p) {
+            rings[i] = [p.at.x, p.at.y, 1.0 / p.radius, (p.head / 0.009).min(1.7)]
+        }
+    }
+    rings
+}
+
+test "individual rotor discs respect a partial jetty and airframe scale" {
+    let water = [flight.WaterCell { depth: 5.0 }; 4]
+    let deck = [flight.Obstacle { low: flight.v(0.01, -1.0, 0.07), high: flight.v(2.0, 1.0, 0.12) }]
+    let open = flight.Course { water: flight.Water { rows: water[..], width: 2 } }
+    let sheltered = flight.Course { boxes: deck[..], ..open }
+    let r = Rotors { body: flight.v(0.0, 0.0, 0.26), rpm: [18000.0; 4] }
+    let discs = r.water_load(open)
+    for d in discs { assert d.is_some() }
+    let partial = r.water_load(sheltered)
+    assert partial[0].is_none() && partial[1].is_none()
+    assert partial[2].is_some() && partial[3].is_some()
+    let tiny = Rotors { drone: .Whoop, ..r }
+    assert tiny.scale() < 1.0 && tiny.pressure() < r.pressure()
+}

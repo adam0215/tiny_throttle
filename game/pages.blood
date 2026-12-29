@@ -1,0 +1,156 @@
+namespace tiny_throttle
+
+@derive(Copy, Eq, Show)
+pub enum Page {
+    Home, Worlds, Drones, Parameters, Throttle, ResetDrone, Launch(world.Place), Settings
+    Rates, Camera, Input, Display, Weather, Developer, Help, Reset
+}
+
+@derive(Copy, Eq)
+pub enum Item {
+    Play, Aircraft(flight.Drone), Depart(world.Place, u64), Saved(world.Place), Open(Page), Quit
+    Defaults, ResetProfile, ResetSpawn, Calibrate, Record, Microphone, Back, Note(u64)
+    Adjust(Parameter), Toggle(Switch)
+}
+
+pub const WORLDS: [world.Place; 5] = [.Varvet, .Appelbacken, .Skaret, .Koket, .Blueprint]
+
+pub fn Page.title(p: Page) -> str {
+    match p {
+        .Home => "Tiny Throttle", .Worlds => "Worlds", .Drones => "Drones", .Parameters => "Tuning",
+        .Throttle => "Throttle & sticks", .ResetDrone => "Reset tuning?", .Launch(place) => place.name(),
+        .Settings => "Settings", .Rates => "Actual rates", .Camera => "Camera", .Input => "Controller",
+        .Display => "Display & sound", .Weather => "Time of day", .Developer => "Developer",
+        .Help => "Controls", .Reset => "Restore defaults?",
+    }
+}
+
+pub fn Page.parent(p: Page) -> Page {
+    match p {
+        .Launch(_) => .Worlds, .Parameters => .Drones,
+        .Rates | .Camera | .Throttle | .ResetDrone => .Parameters,
+        .Display | .Input | .Reset => .Settings,
+        _ => .Home,
+    }
+}
+
+pub fn Page.workshop(p: Page) -> bool {
+    p is .Drones | .Parameters | .Throttle | .Rates | .Camera | .ResetDrone
+}
+
+@derive(Copy)
+pub struct Items {
+    pub rows: [Item; 11] = [.Back; 11]
+    pub count: u64 = 0
+}
+
+priv fn items(list: [Item]) -> Items {
+    let result = Items { count: list.len() }
+    for i in 0..list.len() { result.rows[i] = list[i] }
+    result
+}
+
+pub fn Page.items(p: Page, s: Settings) -> Items {
+    match p {
+        .Home => items([.Play, .Open(.Worlds), .Open(.Drones), .Open(.Weather), .Open(.Settings), .Open(.Help), .Quit]),
+        .Worlds => {
+            let result = Items { count: 6 }
+            for i in 0..5 { result.rows[i] = .Open(.Launch(WORLDS[i])) }
+            result
+        }
+        .Drones => items([.Aircraft(.Freestyle), .Aircraft(.Whoop), .Aircraft(.Scout), .Back]),
+        .Launch(place) => {
+            let n = place.start_count()
+            let result = Items { count: n + 1 }
+            for i in 0..n { result.rows[i] = .Depart(place, i) }
+            if s.saved(place).is_some() {
+                result.rows[n] = .Saved(place)
+                result.count += 1
+            }
+            result
+        }
+        .Parameters => items([.Open(.Throttle), .Open(.Rates), .Open(.Camera), .Open(.ResetDrone), .Back]),
+        .Settings => items([.Open(.Input), .Open(.Display), .Open(.Reset), .Back]),
+        .Rates => items([
+            .Adjust(.Roll), .Adjust(.Pitch), .Adjust(.Yaw),
+            .Adjust(.RollCenter), .Adjust(.PitchCenter), .Adjust(.YawCenter),
+            .Adjust(.RollExpo), .Adjust(.PitchExpo), .Adjust(.YawExpo), .Back,
+        ]),
+        .Camera => items([.Toggle(.Chase), .Adjust(.Tilt), .Adjust(.Fov), .Adjust(.Boom), .Adjust(.Length), .Back]),
+        .Throttle => items([.Adjust(.ThrottleMid), .Adjust(.ThrottleExpo), .Adjust(.Precision), .Back]),
+        .Input => items([.Adjust(.Zone), .Toggle(.Invert), .Adjust(.Rumble), .Calibrate, .ResetSpawn, .Back]),
+        .Weather => items([.Adjust(.Hour), .Adjust(.WindSpeed), .Adjust(.WindFrom), .Back]),
+        .Display => items([
+            .Toggle(.Full), .Toggle(.Hud), .Toggle(.Sticks), .Adjust(.Motor), .Adjust(.Wind), .Adjust(.Ambience), .Back,
+        ]),
+        .Developer => items([.Record, .Microphone, .Toggle(.Debug), .Back]),
+        .Help => items([.Note(0), .Note(1), .Note(2), .Note(3), .Note(4), .Note(5), .Note(6), .Note(7), .Note(8), .Note(9), .Back]),
+        .Reset => items([.Back, .Defaults]),
+        .ResetDrone => items([.Back, .ResetProfile]),
+    }
+}
+
+priv fn note(index: u64) -> (str, str) {
+    match index {
+        0 => ("Throttle / Yaw", "LS     /     W S A D"),
+        1 => ("Pitch / Roll", "RS     /     I K J L"),
+        2 => ("Camera", "Y"),
+        3 => ("Tilt / Arm length", "D-pad   /   Arrows"),
+        4 => ("Toggle HUD", "View   V"),
+        5 => ("Respawn", "X"),
+        6 => ("Rewind", "Hold LB   /   R"),
+        7 => ("Save spawn", "Hold A   /   Space"),
+        8 => ("Pause", "Menu   Esc"),
+        _ => ("Fullscreen", "F"),
+    }
+}
+
+pub fn two_digits(n: u64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+pub fn Slider.text(a: Slider) -> str {
+    let value = a.value
+    if a.unit == "%" { return "${std.text.fmt_f32_fixed_ties_even(100.0 * value, 0)}%" }
+    if a.unit == "" { return std.text.fmt_f32_fixed_ties_even(value, 2) }
+    if a.unit == "hour" {
+        let minutes = (value * 60.0).round().to_u64()
+        return "${two_digits(minutes / 60)}:${two_digits(minutes % 60)}"
+    }
+    if a.unit == "bearing" {
+        let compass: [str; 8] = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"]
+        let index = (value / 45.0).round().to_u64() % 8
+        return "${std.text.fmt_f32_fixed_ties_even(value, 0)}° ${compass[index]}"
+    }
+    if a.unit == "m/s" && value == 0.0 { return "Off" }
+    if a.unit == "m/s" || a.unit == "m" { return "${std.text.fmt_f32_fixed_ties_even(value, 1)} ${a.unit}" }
+    "${std.text.fmt_f32_fixed_ties_even(value, 0)}${a.unit}"
+}
+
+pub fn Item.row(item: Item, s: Settings, started: bool, status: workers.Status) -> overlay.Row {
+    let (name, value) = match item {
+        .Adjust(p) => {
+            let a = p.slider(s, s.drone)
+            return overlay.Row { name: a.name.clone(), value: a.text(), progress: .Some(a.progress) }
+        }
+        .Toggle(k) => {
+            let (label, on) = k.read(s, s.drone)
+            (move label, if on { "On" } else { "Off" })
+        }
+        .Aircraft(d) => (d.name(), if d == s.drone { "✓" } else { "" }),
+        .Saved(_) => ("Saved position", ""),
+        .Depart(p, i) => (p.launches()[i].name.clone(), ""),
+        .Play => (if started { "Resume" } else { "Fly" }, ""),
+        .Quit => ("Quit", ""),
+        .Record => ("Debug recording", status.label()),
+        .Microphone => ("Microphone", status.mic()),
+        .Open(.ResetDrone) => ("Reset tuning", ""),
+        .ResetProfile => ("Reset this drone", ""),
+        .Open(.Reset) => ("Restore defaults", ""),
+        .Open(p) => (p.title(), ""),
+        .Back => ("Back", ""),
+        .Defaults => ("Reset everything", ""),
+        .ResetSpawn => ("Reset spawn", if s.saved(s.place).is_some() { "Custom" } else { "Origin" }),
+        .Calibrate => ("Center sticks", ""),
+        .Note(i) => note(i),
+    }
+    overlay.Row { name: move name, value: move value }
+}

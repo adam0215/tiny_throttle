@@ -1,0 +1,148 @@
+namespace lighting
+
+/// XY spacing is uniform, Z is quadratic for finer detail near the floor.
+@derive(Copy)
+priv struct Grid {
+    volume: Volume
+    place: world.Place
+    width: u64
+    layers: u64
+    floor: u64
+}
+
+priv fn grid_for(place: world.Place, quality: Quality) -> Grid {
+    let (width, layers): (u64, u64) = match (place, quality) {
+        (.Blueprint, .Quick) => (96, 24),
+        (.Blueprint, .Final) => (160, 36),
+        (.Appelbacken, .Final) => (224, 44),
+        (_, .Quick) => (112, 24),
+        (_, .Final) => (192, 40),
+    }
+    let floor: u64 = if quality == .Quick { 512 } else { 1024 }
+    Grid { volume: Volume.at(place), place, width, layers, floor }
+}
+
+priv fn probes(g: Grid) -> u64 { g.width * g.width * g.layers }
+priv fn pixels(g: Grid) -> u64 { g.floor * g.floor }
+
+priv fn grid_point(g: Grid, q: flight.V) -> flight.V {
+    let width = g.width.to_f32()
+    flight.v(
+        q.x * width / g.volume.span,
+        q.y * width / g.volume.span,
+        (q.z / g.volume.height).sqrt() * g.layers.to_f32(),
+    )
+}
+
+priv fn grid_coords(g: Grid, p: flight.V) -> [u64; 3] {
+    let v = grid_point(g, p.sub(g.volume.origin).max(flight.V {}))
+    [
+        std.num.min(g.width - 1, v.x.to_u64()),
+        std.num.min(g.width - 1, v.y.to_u64()),
+        std.num.min(g.layers - 1, v.z.to_u64()),
+    ]
+}
+
+priv fn nearest(g: Grid, p: flight.V) -> u64 {
+    let c = grid_coords(g, p)
+    c[0] + g.width * (c[1] + g.width * c[2])
+}
+
+priv fn ground(g: Grid, x: u64, y: u64) -> flight.V {
+    let step = g.volume.span / g.width.to_f32()
+    g.volume.origin.add(flight.v(x.to_f32() + 0.5, y.to_f32() + 0.5, 0.0).scale(step))
+}
+
+priv fn neighbors(value: f32, limit: u64) -> [(u64, f32); 2] {
+    let q = (value - 0.5).clamp(0.0, (limit - 1).to_f32())
+    let f = q - q.floor()
+    [(q.to_u64(), 1.0 - f), (q.ceil().to_u64(), f)]
+}
+
+/// Reject trilinear taps behind the shell. The caller divides by the
+/// remaining weight, so one thin panel cannot pull light through a wall.
+priv fn interpolate(g: Grid, p: flight.V, normal: flight.V, accum: (u64, f32) -> ()) -> f32 {
+    let q = p.sub(g.volume.origin).max(flight.V {})
+    let point = grid_point(g, q)
+    let step = g.volume.span / g.width.to_f32()
+    let plane = normal.dot(q) - 0.12
+    let total: f32 = 0.0
+    let xs = neighbors(point.x, g.width)
+    let ys = neighbors(point.y, g.width)
+    for (z, tz) in neighbors(point.z, g.layers) {
+        let nz = normal.z * g.volume.height * square((z.to_f32() + 0.5) / g.layers.to_f32())
+        for (y, ty) in ys {
+            let nyz = normal.y * (y.to_f32() + 0.5) * step + nz
+            for (x, tx) in xs {
+                if normal.x * (x.to_f32() + 0.5) * step + nyz < plane { continue }
+                let weight = tx * ty * tz
+                total += weight
+                accum(x + g.width * (y + g.width * z), weight)
+            }
+        }
+    }
+    if total < 0.00001 {
+        accum(nearest(g, p), 1.0)
+        total += 1.0
+    }
+    total
+}
+
+@derive(Copy)
+priv struct Tile {
+    x: u64 = 0
+    y: u64 = 0
+    width: u64
+    first: u64 = 0
+    last: u64 = std.u64.MAX
+}
+
+@inline
+priv fn stamp(
+    g: Grid, solid: Solid, reach: f32, tile: Tile,
+    sample: (u64, flight.V, flight.V, flight.V, f32) -> (),
+) {
+    let step = g.volume.span / g.width.to_f32()
+    let lo = grid_coords(g, offset(solid.lo, -reach))
+    let hi = grid_coords(g, offset(solid.hi, reach))
+    let x0 = std.num.max(tile.x, lo[0])
+    let x1 = std.num.min(tile.x + tile.width - 1, hi[0])
+    let y0 = std.num.max(tile.y, lo[1])
+    let y1 = std.num.min(tile.y + tile.width - 1, hi[1])
+    if y0 > y1 || x0 > x1 { return }
+
+    let z0 = std.num.max(tile.first, lo[2])
+    let z1 = std.num.min(tile.last, hi[2])
+    if z0 > z1 { return }
+    for z in z0..=z1 {
+        let layer = (z.to_f32() + 0.5) / g.layers.to_f32()
+        let height = g.volume.height * layer * layer
+        let stride = flight.v(step, step, 2.0 * g.volume.height * layer / g.layers.to_f32())
+        for y in y0..=y1 {
+            let row = tile.width * (y - tile.y + tile.width * (z - tile.first))
+            let py = g.volume.origin.y + (y.to_f32() + 0.5) * step
+            // Drain the lanes from left to right. Links and lighting sums
+            // retain the scalar order even in the final partial group.
+            let x = x0
+            while x <= x1 {
+                let offset = splat(x.to_f32()) + std.simd.f32x4.from_array([0.5, 1.5, 2.5, 3.5])
+                let px = splat(g.volume.origin.x) + offset * splat(step)
+                let p = Probes4 { x: px, y: splat(py), z: splat(height) }
+                let near = closest4(solid, p)
+                let dx = p.x - near.x
+                let dy = p.y - near.y
+                let dz = p.z - near.z
+                let d = std.simd.f32x4.sqrt(dx * dx + dy * dy + dz * dz)
+                let active = std.simd.boolx4.bitmask(d <= splat(reach))
+                while active != 0 {
+                    let i = active.trailing_zeros().to_u64()
+                    if x + i > x1 { break }
+                    let gap = std.simd.f32x4.to_array(d)[i]
+                    sample(row + x + i - tile.x, point4(p, i), stride, point4(near, i), gap)
+                    active &= active - 1
+                }
+                x += 4
+            }
+        }
+    }
+}

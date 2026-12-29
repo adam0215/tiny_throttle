@@ -1,0 +1,151 @@
+namespace tools
+
+// A 256-strip normal ziggurat. Derive the strip boundaries from the
+// equal-area recurrence instead of storing a table of magic samples.
+priv const TAIL: f64 = 3.654152885361009
+priv const AREA: f64 = 0.00492867323399
+
+priv struct Bands {
+    edge: [f64; 256] = [0.0; 256]
+    density: [f64; 256] = [0.0; 256]
+}
+
+priv fn bands() -> Bands {
+    let z = Bands {}
+    z.edge[255] = TAIL
+    z.density[255] = (-0.5 * TAIL * TAIL).exp()
+    z.edge[0] = AREA / z.density[255]
+    z.density[0] = 1.0
+    for n in 1..255 {
+        let i = 255 - n
+        z.density[i] = AREA / z.edge[i+1] + z.density[i+1]
+        z.edge[i] = (-2.0 * z.density[i].ln()).sqrt()
+    }
+    move z
+}
+
+priv fn normal(mut stream: Pcg, z: Bands) -> f64 {
+    loop {
+        let bits = Pcg.next(mut stream)
+        let i = bits & 255
+        let sign: f64 = if (bits & 256) == 0 { 1.0 } else { -1.0 }
+        let fraction = (bits >> 9) & 0xfffffffffffff
+        let x = z.edge[i] * fraction.to_f64() / 4503599627370496.0
+        if i == 0 {
+            if x < TAIL { return x * sign }
+            loop {
+                let t = -(-Pcg.unit(mut stream)).log1p() / TAIL
+                let h = -(-Pcg.unit(mut stream)).log1p()
+                if 2.0*h > t*t {
+                    return if (fraction & 256) == 0 { TAIL + t } else { -TAIL - t }
+                }
+            }
+        }
+        if i > 1 && x < z.edge[i-1] { return x * sign }
+        let y = Pcg.uniform(mut stream, z.density[i], z.density[i-1])
+        if y < (-0.5 * x*x).exp() { return x * sign }
+    }
+}
+
+priv fn residual(x: i64, y: i64, w2: i64, h2: i64) -> i64 {
+    (x*x*h2 + y*y*w2 - w2*h2).abs()
+}
+
+// Step around one quadrant in doubled pixel coordinates. At each step
+// follow the neighbour nearest the implicit ellipse. Mirroring the span
+// keeps even and odd diameters centred on the same sampling convention.
+priv fn leaf_disc(mut pixels: [u8], left: u64, top: u64, w: u64, h: u64, light: u8) {
+    let w2 = (w*w).to_i64()
+    let h2 = (h*h).to_i64()
+    let x = w.to_i64()
+    let y = (h%2).to_i64()
+    let last: i64 = -1
+    loop {
+        if y != last {
+            let from = left + (w-x.to_u64())/2
+            let rows = [top + (h-y.to_u64())/2, top + (h+y.to_u64())/2]
+            for row in rows {
+                let p = row*256 + from
+                for i in p..(p+x.to_u64()+1) { pixels[i] = light }
+            }
+            last = y
+        }
+        if y+2 > h.to_i64() { return }
+        let up = residual(x, y+2, w2, h2)
+        if x < 2 { y += 2; continue }
+        let across = residual(x-2, y, w2, h2)
+        let diagonal = residual(x-2, y+2, w2, h2)
+        if across <= diagonal && across <= up { x -= 2 }
+        else {
+            if diagonal <= up { x -= 2 }
+            y += 2
+        }
+    }
+}
+
+@derive(Copy)
+priv struct Shade { light: u64 = 0, alpha: u64 = 0 }
+
+priv fn Shade.box(s: Shade) -> Shade {
+    Shade { light: (s.light+2) / 4, alpha: (s.alpha+2) / 4 }
+}
+
+priv fn downsample(pixels: [u8], x: u64, y: u64) -> Shade {
+    let total = Shade {}
+    for j in 0..4 {
+        let row = Shade {}
+        let at = (4*y+j)*256 + 4*x
+        for i in 0..4 {
+            let light = pixels[at+i].to_u64()
+            row.light += light
+            if light != 0 { row.alpha += 255 }
+        }
+        let filtered = row.box()
+        total.light += filtered.light
+        total.alpha += filtered.alpha
+    }
+    let result = total.box()
+    if result.alpha > 0 && result.alpha < 255 {
+        let raw = result.light * 255 / result.alpha
+        let straight = if raw > 255 { 255 } else { raw }
+        result.light = (straight*result.alpha + 127) / 255
+    }
+    result
+}
+
+// The atlas stores premultiplied grey and coverage. Species tint is
+// supplied by the instance, so one tile serves every deciduous crown.
+priv fn canopy(pine: bool) -> Vec<u8> {
+    let pixels = Vec.filled<u8>(256*256, 0)
+    let z = bands()
+    let stream = Pcg.foliage()
+    for _ in 0..1250 {
+        let y = Pcg.uniform(mut stream, -0.86, 0.86)
+        let width = if pine { (0.86-y)*0.49 } else { 0.85*(1.0-(y/0.86).pow(2.0)).sqrt() }
+        let x = Pcg.uniform(mut stream, -width, width)
+        let a = 128.0 + x*112.0
+        let b = 128.0 + y*112.0
+        let r = Pcg.uniform(mut stream, 2.0, 11.0)
+        let light = (180.0 + 54.0*y + 23.0*normal(mut stream, z)).clamp(72.0, 254.0)
+        let left = (a-r).to_u64()
+        let top = (b-r).to_u64()
+        leaf_disc(mut pixels, left, top, (a+r).to_u64()-left, (b+r).to_u64()-top, light.to_u8())
+    }
+
+    let tile = Vec.with_capacity<u8>(64*64*4)
+    for y in 0..64 {
+        for x in 0..64 {
+            let value = downsample(pixels, x, y)
+            let light = value.light.to_u8()
+            tile.append_copy([light, light, light, value.alpha.to_u8()])
+        }
+    }
+    move tile
+}
+
+test "two crowns keep their surveyed shadows through half-covered edge texels" {
+    let broad = canopy(false)
+    let spruce = canopy(true)
+    assert std.enc.hex_32(std.crypto.sha256(broad)) == "929cb93aaeee31da0dbe2cb8fe2f713dc42adf01decba026eebf1cef65fb6f82"
+    assert std.enc.hex_32(std.crypto.sha256(spruce)) == "b0d4eec3c600e83cbc87f3eba188b496642cf04da2a81a0c103521ab239beb38"
+}

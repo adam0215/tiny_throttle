@@ -1,0 +1,119 @@
+namespace mac
+
+// SDL face, back, guide, start, sticks, shoulders and D-pad in GIP bit order.
+priv const FLAGS: [u16; 15] = [
+    16, 32, 64, 128, 8, 0, 4, 16384, 32768, 4096, 8192, 256, 512, 1024, 2048,
+]
+
+pub struct Controller {
+    priv id: u32 = 0
+    priv handle: Option<Handle> = .None
+    priv waiting: Vec<u32> = []
+    priv reports: workers.Reports = workers.Reports.new()
+    priv taps: u16 = 0
+    priv ready: bool = false
+}
+
+pub fn Controller.close(mut c: Controller) needs { SDL } {
+    if c.handle is .Some(pad) { SDL.close_pad(pad) }
+    c.handle = .None
+    c.id = 0
+    c.ready = false
+    c.taps = 0
+    c.reports.disconnect()
+}
+
+// SDL sends one ADDED per device. Keep spare IDs in insertion order without
+// claiming them. A replacement becomes active only after an offline sample.
+priv fn Controller.track(mut c: Controller, e: Event) -> bool {
+    let id = e.words[0]
+    if id == 0 { return false }
+    if e.kind == 0x653 {
+        if id != c.id && !c.waiting.contains(id) { c.waiting.push(id) }
+    } else if e.kind == 0x654 {
+        if id == c.id { return true }
+        c.waiting = c.waiting.filter { other => other != id }
+    } else if id == c.id && c.ready && e.kind == 0x651 {
+        let button = (e.words[1] & 255).to_u64()
+        if button < FLAGS.len() { c.taps |= FLAGS[button] }
+    }
+    false
+}
+
+pub fn Controller.event(mut c: Controller, e: Event) needs { SDL } {
+    if c.track(e) { c.close() }
+}
+
+priv fn Controller.next_pad(mut c: Controller) -> Option<u32> {
+    if c.waiting.is_empty() { return .None }
+    let id = c.waiting[0]
+    c.waiting = c.waiting[1..c.waiting.len()].to_vec()
+    .Some(id)
+}
+
+pub fn Controller.poll(mut c: Controller) -> (Option<workers.Pad>, u16) needs { SDL } {
+    if c.handle is .Some(current) && !SDL.connected(current) { c.close() }
+    while c.handle.is_none() && c.next_pad() is .Some(id) {
+        c.handle = SDL.gamepad(id)
+        if c.handle.is_some() { c.id = id }
+    }
+    if c.handle is .Some(pad) {
+        let p = workers.Pad { sampled_ns: SDL.ticks() }
+        for i in 0..4 {
+            let value = workers.axis(SDL.axis(pad, i.to_i32()).to_i32())
+            p.axes[i] = if i % 2 == 0 { value } else { -value }
+        }
+        for i in 0..FLAGS.len() {
+            if FLAGS[i] != 0 && SDL.button(pad, i.to_i32()) { p.buttons |= FLAGS[i] }
+        }
+        c.reports.publish(p)
+        c.ready = true
+    }
+    let (sample, pressed) = c.reports.poll()
+    let edges = pressed | c.taps
+    c.taps = 0
+    (sample, edges)
+}
+
+pub fn Controller.feedback(c: Controller, force: [u8; 2]) needs { SDL } {
+    if c.handle is .Some(pad) {
+        let a = (force[0].to_u32() * 65535 / 100).to_u16()
+        let b = (force[1].to_u32() * 65535 / 100).to_u16()
+        let _ = SDL.rumble(pad, a, b, 80)
+    }
+}
+
+pub fn Controller.new() -> Controller { Controller {} }
+
+test "SDL remembers standby devices and ignores button taps from other pads" {
+    let c = Controller { id: 41, ready: true }
+    let e = Event { kind: 0x653 }
+    for id in [41u32, 42, 42, 43, 44] {
+        e.words[0] = id
+        assert !c.track(e)
+    }
+    e.kind = 0x651
+    e.words[1] = 9
+    assert !c.track(e) && c.taps == 0
+    e.words[0] = 41
+    assert !c.track(e) && c.taps == 4096
+    e.kind = 0x654
+    e.words[0] = 43
+    assert !c.track(e)
+    e.words[0] = 41
+    assert c.track(e)
+    assert c.next_pad() == .Some(42)
+    assert c.next_pad() == .Some(44)
+    assert c.next_pad() is .None
+}
+
+test "SDL covers all fourteen Xbox GIP controls in matching bit positions" {
+    let bits: u16 = 0
+    for flag in FLAGS {
+        assert bits & flag == 0
+        bits |= flag
+    }
+    assert bits == 0xfffc
+    assert FLAGS[7] == 1 << 14 && FLAGS[8] == 1 << 15
+    assert FLAGS[9] == 1 << 12 && FLAGS[10] == 1 << 13
+}

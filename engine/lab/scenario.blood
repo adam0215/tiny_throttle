@@ -1,0 +1,164 @@
+namespace lab
+
+@derive(std.Json) @std.Json(deny_unknown_fields)
+priv struct Scenario {
+    priv name: str
+    priv quad: Option<Setup>
+    priv wind_mps: Option<Vec<f32>>
+    priv water: Option<Water>
+    priv terrain: Option<Terrain>
+    priv position_m: Vec<f32>
+    priv velocity_mps: Vec<f32> = [0.0, 0.0, 0.0]
+    priv boxes: Vec<BoxSpec> = []
+    priv fixtures: Vec<FixtureSpec> = []
+    priv canopies: Vec<CanopySpec> = []
+    priv segments: Vec<Segment>
+}
+
+@derive(std.Json) @std.Json(deny_unknown_fields)
+priv struct CanopySpec {
+    priv center_m: Vec<f32>
+    priv size_m: Vec<f32>
+    priv rotation_xyzw: Option<Vec<f32>>
+    priv drag_per_m: f32
+}
+
+@derive(std.Json) @std.Json(deny_unknown_fields)
+priv struct Terrain {
+    priv width: u64
+    priv pitch_m: f32
+    priv heights_m: Vec<f32>
+}
+
+@derive(std.Json) @std.Json(deny_unknown_fields)
+priv struct FixtureSpec {
+    priv shape: str
+    priv center_m: Vec<f32>
+    priv size_m: Vec<f32>
+    priv rotation_xyzw: Option<Vec<f32>>
+    priv floating: bool = false
+}
+
+@derive(std.Json) @std.Json(deny_unknown_fields)
+priv struct Water {
+    priv level_m: f32
+    priv depth_m: f32
+    priv amplitude: f32
+    priv chop: bool = false
+    priv current_mps: Vec<f32> = [0.0, 0.0]
+    priv reflected: f32 = 0.0
+    priv response: Option<Vec<u8>>
+    priv wake: Option<Wake>
+}
+
+@derive(std.Json) @std.Json(deny_unknown_fields)
+priv struct Wake {
+    priv height_m: f32
+    priv rise_mps: f32
+}
+
+@derive(std.Json) @std.Json(deny_unknown_fields)
+priv struct Setup {
+    priv drone: Option<str>
+    priv rates_dps: Option<Vec<f32>>
+    priv center_dps: Option<Vec<f32>>
+    priv expo: Option<Vec<f32>>
+    priv throttle_mid: Option<f32>
+    priv throttle_expo: Option<f32>
+}
+
+@derive(std.Json) @std.Json(deny_unknown_fields)
+priv struct BoxSpec {
+    priv id: u32
+    priv min_m: Vec<f32>
+    priv max_m: Vec<f32>
+    priv first_contact_tick: Option<u32>
+}
+
+@derive(std.Json) @std.Json(deny_unknown_fields)
+priv struct Segment {
+    priv ticks: u32
+    priv throttle: f32
+    priv rates_dps: Option<Vec<f32>>
+    priv axes: Option<Vec<f32>>
+    priv expect: Option<Expected>
+}
+
+@derive(std.Json) @std.Json(deny_unknown_fields)
+priv struct Expected {
+    priv position_m: Option<Vec<f32>>
+    priv velocity_mps: Option<Vec<f32>>
+    priv body_rates_dps: Option<Vec<f32>>
+    priv rpm: Option<Vec<f32>>
+    priv airflow: Option<Vec<f32>>
+    priv wind_mps: Option<Vec<f32>>
+    priv airspeed_mps: Option<f32>
+    priv current_a: Option<f32>
+    priv voltage_v: Option<f32>
+    priv rotor_loss: Option<Vec<f32>>
+    priv motor_load: Option<Vec<f32>>
+    priv crashed: Option<bool>
+    priv peak_impact_mps: Option<f32>
+    priv water_impact_mps: Option<f32>
+    priv water_drag_ns: Option<Vec<f32>>
+    priv height_agl_m: Option<f32>
+    priv clearance: Option<Clearance>
+    priv up: Option<Vec<f32>>
+    priv forward: Option<Vec<f32>>
+    priv r#view: Option<View>
+    priv tolerance: f32 = 0.0
+}
+
+@derive(std.Json) @std.Json(deny_unknown_fields)
+priv struct View {
+    priv radius_m: f32
+    priv visible_ids: Vec<u32>
+}
+
+@derive(std.Json) @std.Json(deny_unknown_fields)
+priv struct Clearance {
+    priv offset_m: Vec<f32>
+    priv radius_m: f32 = 0.0
+    priv free_fraction: f32
+}
+
+priv fn channels(name: str, values: Option<Vec<f32>>, count: u64) fails { Invalid } {
+    if values is .Some(v) && v.len() != count {
+        fail Invalid { message: "$name requires $count values" }
+    }
+}
+
+// Decode the whole recording before emitting a trace. Segment inputs and
+// observations have fixed widths even when a later segment never runs.
+priv fn assertions(s: Scenario) fails { Invalid } {
+    let checked = s.quad.is_none() && !s.boxes.is_empty()
+    for segment in s.segments {
+        channels("rates_dps", segment.rates_dps, 3)?
+        channels("axes", segment.axes, 3)?
+        let .Some(e) = segment.expect else { continue }
+        checked = true
+        channels("position_m", e.position_m, 3)?
+        channels("velocity_mps", e.velocity_mps, 3)?
+        channels("body_rates_dps", e.body_rates_dps, 3)?
+        channels("rpm", e.rpm, 4)?
+        channels("airflow", e.airflow, 2)?
+        channels("wind_mps", e.wind_mps, 3)?
+        channels("rotor_loss", e.rotor_loss, 4)?
+        channels("motor_load", e.motor_load, 4)?
+        channels("water_drag_ns", e.water_drag_ns, 3)?
+        channels("up", e.up, 3)?
+        channels("forward", e.forward, 3)?
+        if e.clearance is .Some(ray) && ray.offset_m.len() != 3 {
+            fail Invalid { message: "offset_m requires 3 values" }
+        }
+    }
+    if !checked { fail Invalid { message: "no assertions: supply an expectation" } }
+}
+
+test "strict decoding accepts triples and rejects misspelled fields" {
+    let source = r#"{"name":"hover","position_m":[1,2,3],"segments":[{"ticks":1,"throttle":0.25,"expect":{"up":[0,0,1]}}]}"#
+    let scene = std.json.decode<Scenario>(source)?
+    assert scene.position_m[1] == 2.0
+    let bad = try std.json.decode<Scenario>(source.replace("up", "upp"))
+    assert bad.is_err()
+}

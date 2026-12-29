@@ -1,0 +1,129 @@
+namespace lighting
+
+/// Outdoor contact page. RG holds premultiplied 16-bit support height,
+/// B the coverage and A the warm tint. A single filtered fetch recovers
+/// both the height and the weight without casting rays during rendering.
+pub const CONTACT_SIDE: u64 = world.SHORE
+priv const PAGE_BYTES: u64 = CONTACT_SIDE * CONTACT_SIDE * 4
+priv const METRE: f32 = 4.0
+priv const ORIGIN: f32 = 512.5
+priv const HALO: f32 = 1.15
+
+priv fn on_deck(receiver: Option<f32>, z: f32) -> bool {
+    match receiver { .Some(level) => (level - z).abs() < 0.025, .None => false }
+}
+
+priv fn support_height(page: [u8], at: u64) -> f32 {
+    let code = std.bytes.load_u16_be(page, at)
+    code.to_f32() * 64.0 / (257.0 * page[at + 2].to_f32().max(1.0)) - 4.0
+}
+
+priv fn coat(mut page: [u8], at: u64, receiver: Option<f32>, foot: f32, w: f32, warmth: f32) {
+    if foot < -4.0 || foot >= 60.0 { return }
+    let weight = unorm(w)
+    if weight == 0 { return }
+
+    if page[at + 2] > 0 {
+        let old = support_height(page, at)
+        // The post above a jetty takes priority over a buried pile.
+        if on_deck(receiver, old) == on_deck(receiver, foot) {
+            if old < foot - 0.25 || (old < foot + 0.25 && page[at + 2] >= weight) { return }
+        } else if on_deck(receiver, old) { return }
+    }
+    let code = (weight.to_f32() * 257.0 * (foot + 4.0) / 64.0).round().to_u16()
+    std.bytes.store_u16_be_slice(mut page, at, code)
+    page[at + 2] = weight
+    page[at + 3] = (warmth * w * 255.0).to_u8()
+}
+
+priv fn swatch_channel(c: f32) -> f32 { (c.clamp(0.0, 1.0) * 65535.0).round() / 65535.0 }
+
+priv fn footprint(mut page: [u8], s: world.Surface, receiver: Option<f32>, slope: flight.V) {
+    // Use the scaled rotation columns as they are packed for the GPU.
+    let q = s.rotation
+    let a = q.xyz
+    let b = a.scale(2.0)
+    let u = flight.v(1.0 - (a.y * b.y + a.z * b.z), a.x * b.y + q.w * b.z, a.x * b.z - q.w * b.y).scale(s.size.x)
+    let v = flight.v(a.x * b.y - q.w * b.z, 1.0 - (a.x * b.x + a.z * b.z), a.y * b.z + q.w * b.x).scale(s.size.y)
+    let height = ((1.0 - (a.x * b.x + a.y * b.y)) * s.size.z).abs()
+    let foot = s.center.z - height * 0.5
+    let hu = 0.5 * (square(u.x) + square(u.y)).sqrt()
+    let hv = 0.5 * (square(v.x) + square(v.y)).sqrt()
+    let radius = hu.min(hv)
+    if u.z.abs() + v.z.abs() > 0.11 || height < 0.065 || radius < 0.035
+        || hu * hv > 105.0 || foot < -3.9 || foot >= 60.0 { return }
+
+    let sx = 0.5 * (u.x.abs() + v.x.abs()) + HALO
+    let sy = 0.5 * (u.y.abs() + v.y.abs()) + HALO
+    let limit = (CONTACT_SIDE - 1).to_f32()
+    let x0 = ((s.center.x - sx) * METRE + ORIGIN).max(0.0)
+    let y0 = ((s.center.y - sy) * METRE + ORIGIN).max(0.0)
+    let x1 = ((s.center.x + sx) * METRE + ORIGIN).min(limit)
+    let y1 = ((s.center.y + sy) * METRE + ORIGIN).min(limit)
+    if x0 > x1 || y0 > y1 { return }
+
+    let right = flight.v(u.x, u.y, 0.0).unit()
+    let up = flight.v(v.x, v.y, 0.0).unit()
+    let reach = (radius * 1.7 + 0.23).min(HALO).min(height + 0.25)
+    let fine = (1.0 - radius * 4.0).clamp(0.0, 1.0)
+    let density = (height * 3.0).min(1.0) * (radius * 3.0 + 0.66).min(1.0)
+    let warmth = (0.5 + swatch_channel(s.paint[0]) - swatch_channel(s.paint[2])).clamp(0.0, 1.0)
+    for row in y0.to_u64()..=y1.to_u64() {
+        let y = (row.to_f32() - ORIGIN) / METRE - s.center.y
+        for col in x0.to_u64()..=x1.to_u64() {
+            let at = flight.v((col.to_f32() - ORIGIN) / METRE - s.center.x, y, 0.0)
+            let dx = (right.dot(at).abs() - hu).max(0.0)
+            let dy = (up.dot(at).abs() - hv).max(0.0)
+            let f = (1.0 - (square(dx) + square(dy)).sqrt() / reach).max(0.0)
+            let w = f * f * (f + fine * (1.0 - f)) * density
+            coat(mut page, (row * CONTACT_SIDE + col) * 4, receiver, foot + at.dot(slope), w, warmth)
+        }
+    }
+}
+
+priv fn cylinder_contact(
+    s: world.Surface, receiver: Option<f32>, terrain: flight.Field, place: world.Place,
+) -> (world.Surface, flight.V) {
+    let diameter = s.size.x
+    let axis = s.rotation.rotate_fused(flight.Z)
+    let foot = s.center.z - diameter * 0.5
+    let height = foot
+    let slope = flight.V {}
+    if receiver is .Some(level) {
+        if (foot - level).abs() >= 0.06 || axis.z.abs() * s.size.z >= 0.005 { return (s, slope) }
+    } else {
+        if axis.z.abs() >= 0.6 || s.size.z <= 0.18 { return (s, slope) }
+        let plane = if terrain.width > 1 { terrain.sample(s.center) } else { place.ground_triangle(s.center.x, s.center.y) }
+        let n = plane.normal
+        if (foot - plane.height).abs() >= 0.08 || axis.dot(n).abs() * s.size.z >= 0.11 { return (s, slope) }
+        slope = flight.v(-n.x / n.z, -n.y / n.z, 0.0)
+        height = plane.height
+    }
+
+    // The chord 25 mm above the deck defines a tyre's narrow contact.
+    let chord = 2.0 * (0.025 * (diameter - 0.025)).sqrt()
+    let span = s.size.z * (square(axis.x) + square(axis.y)).sqrt()
+    let patch = s
+    patch.center.z = height + diameter * 0.5
+    patch.size = flight.v(span, chord, diameter)
+    patch.rotation = flight.Q.axis(flight.Z, axis.y.atan2(axis.x))
+    (patch, slope)
+}
+
+priv fn contact_atlas(parts: [(u64, world.Surface)], place: world.Place, terrain: flight.Field, traffic: [u8]) -> Vec<u8> {
+    let receiver: Option<f32> = match place {
+        .Varvet => .Some(7.0), .Skaret => .Some(1.8), .Appelbacken => .None, _ => .Some(0.0),
+    }
+    let atlas = Vec.filled<u8>(PAGE_BYTES + traffic.len, 0)
+    for (_, s) in parts {
+        if s.is_tuft() || s.is_foliage() || s.paint[3] == 2.0 || s.paint[3] == 16.0 { continue }
+        if s.uses_round_proxy() && (s.size.x - s.size.y).abs() < 0.001 && s.size.x > 0.14 {
+            let (patch, slope) = cylinder_contact(s, receiver, terrain, place)
+            footprint(mut atlas, patch, receiver, slope)
+        } else {
+            footprint(mut atlas, s, receiver, flight.V {})
+        }
+    }
+    atlas.copy_from_slice(PAGE_BYTES, traffic, 0, traffic.len)
+    atlas
+}

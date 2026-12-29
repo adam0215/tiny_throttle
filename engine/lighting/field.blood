@@ -1,0 +1,186 @@
+namespace lighting
+
+priv const FLOOR_REACH: f32 = 3.0
+
+priv fn support(s: Solid) -> f32 { (s.radius * 2.0 + 2.0).min(12.0) }
+
+priv fn visibility_tile(g: Grid, solids: [Solid], items: [u64], tile: Tile) -> Vec<u8> {
+    let count = tile.width * tile.width * g.layers
+    let moments = Vec.filled(count, splat(0.0))
+    for id in items {
+        let solid = solids[id]
+        let reach = support(solid)
+        stamp(g, solid, reach, tile) { i, p, step, patch, d =>
+            if d < 0.85 * largest(step) {
+                let delta = step.scale(0.25)
+                let value = moments[i]
+                for x in [-delta.x, delta.x] {
+                    for y in [-delta.y, delta.y] {
+                        for z in [-delta.z, delta.z] {
+                            let tap = p.add(flight.v(x, y, z))
+                            let v = tap.sub(closest(solid, tap))
+                            value += blocking(solid, v, v.length(), reach) * splat(0.125)
+                        }
+                    }
+                }
+                moments[i] = value
+            } else {
+                moments[i] += blocking(solid, p.sub(patch), d, reach)
+            }
+        }
+    }
+
+    let bytes = Vec.filled<u8>(5 * count, 0)
+    for i in 0..count {
+        let block = rgb(moments[i])
+        let weight = alpha(moments[i])
+        let bent = flight.Z.add(block.scale(0.8)).unit()
+        let ao = 1.0 / (1.0 + 0.83 * weight)
+        let visible = 1.0 / (1.0 + 1.8 * (weight * 0.52 - block.z * 0.48).max(0.0))
+        store(mut bytes, i, rgba(offset(bent.scale(0.5), 0.5), ao))
+        bytes[4 * count + i] = unorm(visible)
+    }
+    bytes
+}
+
+/// Five orthographic views account for skylight above tall buildings.
+/// The local falloff alone misses the roof in the middle of a large hall.
+priv fn skylight(g: Grid, solids: [Solid], mut data: [u8]) needs { std.tasks.Tasks } {
+    let count = probes(g)
+    let open = Vec.filled(count, splat(0.0))
+    let step = g.volume.span / g.width.to_f32()
+    let directions = [
+        flight.Z, flight.v(1.3, 0.0, 1.0), flight.v(-1.3, 0.0, 1.0),
+        flight.v(0.0, 1.3, 1.0), flight.v(0.0, -1.3, 1.0),
+    ]
+    for d in directions {
+        let dir = d.unit()
+        let depth = raster(dir, g.floor, solids, g.volume)
+        let energy = rgba(dir, 1.0) * splat(if d == flight.Z { 0.32 } else { 0.17 })
+        std.tasks.par_for_chunks_mut(mut open, g.width * g.width) { z, mut layer =>
+            let h = g.volume.height * square((z.to_f32() + 0.5) / g.layers.to_f32())
+            for y in 0..g.width {
+                let p = ground(g, 0, y).add(flight.Z.scale(h))
+                let row = g.width * y
+                for x in 0..g.width {
+                    if visible(depth, p.add(flight.X.scale(x.to_f32() * step))) { layer[row + x] += energy }
+                }
+            }
+        }
+    }
+    for i in 0..count {
+        let dir = texel(data, i)
+        let normal = offset(rgb(dir).scale(2.0), -1.0)
+        let bent = normal.add(rgb(open[i]).scale(0.87)).unit()
+        store(mut data, i, rgba(offset(bent.scale(0.5), 0.5), alpha(dir)))
+        let j = 4 * count + i
+        data[j] = unorm(data[j].to_f32() / 255.0 * (0.14 + 0.86 * alpha(open[i])))
+    }
+}
+
+priv fn place_tile(g: Grid, tile: Tile, data: [u8], mut output: Vec<u8>) {
+    let side = tile.width
+    let count = side * side * g.layers
+    let sky = 4 * probes(g)
+    for z in 0..g.layers {
+        let base = tile.x + g.width * (tile.y + z * g.width)
+        for y in 0..side {
+            let src = side * (y + side * z)
+            let dst = base + y * g.width
+            output.copy_from_slice(dst * 4, data, src * 4, side * 4)
+            output.copy_from_slice(sky + dst, data, count * 4 + src, side)
+        }
+    }
+}
+
+/// Each edit invalidates every local tile touched by the whole falloff
+/// kernel, while the full-field key also covers the five sky projections.
+priv fn visibility(g: Grid, solids: [Solid], mut s: Stages) -> Vec<u8> needs { std.sys.Fs, std.tasks.Tasks } {
+    let count: u64 = if g.place == .Blueprint { 1 } else { 8 }
+    let side = g.width / count
+    let tiles: Vec<Vec<u64>> = Vec.from_fn(count * count) { _ => [] }
+    for id in 0..solids.len {
+        let solid = solids[id]
+        if solid.lamp { continue }
+        let reach = support(solid)
+        let lo = grid_coords(g, offset(solid.lo, -reach))
+        let hi = grid_coords(g, offset(solid.hi, reach))
+        for y in lo[1] / side..=hi[1] / side {
+            for x in lo[0] / side..=hi[0] / side { tiles[y * count + x].push(id) }
+        }
+    }
+
+    if count == 1 { return visibility_tile(g, solids, tiles[0], Tile { width: side }) }
+    let output = Vec.filled<u8>(5 * probes(g), 0)
+    let size = 5 * side * side * g.layers
+    let missing: Vec<(u64, Tile, u64)> = []
+    for i in 0..tiles.len() {
+        let tile = Tile { x: (i % count) * side, y: (i / count) * side, width: side }
+        let key = digest("local-visibility-v1")
+        hash_word(mut key, i)
+        hash_word(mut key, g.width)
+        hash_word(mut key, g.layers)
+        hash_float(mut key, g.volume.span)
+        hash_float(mut key, g.volume.height)
+        for id in tiles[i] { hash_shape(mut key, solids[id]) }
+
+        let stamp = key.finish()
+        if lookup(mut s, 8 + i, stamp, size) is .Some(source) {
+            place_tile(g, tile, source, mut output)
+        } else {
+            missing.push((i, tile, stamp))
+        }
+    }
+
+    // Only missed tiles enter the pool. Publish in spatial order so a
+    // partial rebuild has the same output as an initial offline bake.
+    let rebuilt = std.tasks.par_map_dynamic(missing, 1) { job =>
+        let (i, tile, _) = job
+        visibility_tile(g, solids, tiles[i], tile)
+    }
+    for j in 0..missing.len() {
+        let (i, tile, key) = missing[j]
+        assert rebuilt[j].len() == size
+        publish(mut s, 8 + i, key, rebuilt[j])
+        place_tile(g, tile, rebuilt[j], mut output)
+    }
+    skylight(g, solids, mut output)
+    output
+}
+
+priv fn field_uv(g: Grid, p: flight.V, step: f32) -> (u64, u64) {
+    let uv = p.sub(g.volume.origin).div(step)
+    (pixel_coord(uv.x, g.floor), pixel_coord(uv.y, g.floor))
+}
+
+/// Sub-probe floor contacts and low emissive strips, including the
+/// runway's recessed lamps when the sun is manually positioned.
+priv fn floor_field(g: Grid, solids: [Solid]) -> Vec<u8> {
+    let step = g.volume.span / g.floor.to_f32()
+    let field = Vec.filled(pixels(g), splat(0.0))
+    for solid in solids {
+        if solid.lo.z >= FLOOR_REACH { continue }
+        let (x0, y0) = field_uv(g, offset(solid.lo, -FLOOR_REACH), step)
+        let (x1, y1) = field_uv(g, offset(solid.hi, FLOOR_REACH), step)
+        for y in y0..=y1 {
+            for x in x0..=x1 {
+                let xy = flight.v(x.to_f32() + 0.5, y.to_f32() + 0.5, 0.0)
+                let p = g.volume.origin.add(xy.scale(step))
+                let d = p.sub(closest(solid, p)).length()
+                if d >= FLOOR_REACH { continue }
+                let falloff = square(1.0 - d / FLOOR_REACH)
+                let i = y * g.floor + x
+                if solid.lamp {
+                    field[i] += rgba(solid.color.scale(0.25 * falloff / (1.0 + 5.0 * d * d)), 0.0)
+                } else {
+                    field[i] += rgba(flight.V {}, 1.8 * falloff / (1.0 + 3.0 * d))
+                }
+            }
+        }
+    }
+    let bytes = Vec.filled<u8>(pixels(g) * 4, 0)
+    for i in 0..field.len() {
+        store(mut bytes, i, rgba(rgb(field[i]), 1.0 / (1.0 + alpha(field[i]))))
+    }
+    bytes
+}

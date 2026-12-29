@@ -1,0 +1,113 @@
+namespace lighting
+
+@derive(Copy, Eq, Show)
+pub enum Quality { Quick, Final }
+
+/// Shared by the coarse field, local 4 m bricks and reflection probes.
+/// Origin is the lower south-west corner in metres. X varies fastest.
+@derive(Copy)
+pub struct Volume {
+    pub origin: flight.V
+    pub span: f32
+    pub height: f32
+}
+
+pub fn Volume.at(place: world.Place) -> Volume {
+    let (x, y, span, height): (f32, f32, f32, f32) = match place {
+        .Blueprint => (-80.0, -96.0, 192.0, 48.0),
+        .Varvet | .Skaret => (-208.0, -208.0, 416.0, 80.0),
+        .Appelbacken => (-400.0, -400.0, 800.0, 96.0),
+        .Koket => (-12.0, -12.0, 24.0, 8.0),
+    }
+    Volume { origin: flight.v(x, y, 0.0), span, height }
+}
+
+pub fn Volume.extent(v: Volume) -> flight.V { flight.v(v.span, v.span, v.height) }
+
+pub fn Volume.cells(v: Volume) -> [u64; 3] {
+    let side = v.span.to_u64() / 4
+    [side, side, v.height.to_u64() / 4]
+}
+
+pub fn Volume.count(v: Volume) -> u64 {
+    let dims = v.cells()
+    dims[0] * dims[1] * dims[2]
+}
+
+priv fn cell_of(v: Volume, p: flight.V) -> [u64; 3] {
+    let q = p.sub(v.origin).max(flight.V {}).scale(0.25)
+    let dims = v.cells()
+    [
+        std.num.min(dims[0] - 1, q.x.to_u64()),
+        std.num.min(dims[1] - 1, q.y.to_u64()),
+        std.num.min(dims[2] - 1, q.z.to_u64()),
+    ]
+}
+
+priv fn index_at(v: Volume, p: flight.V) -> u64 {
+    let cell = cell_of(v, p)
+    let d = v.cells()
+    cell[0] + d[0] * (cell[1] + d[1] * cell[2])
+}
+
+priv fn coords(i: u64, d: [u64; 3]) -> [u64; 3] { [i % d[0], i / d[0] % d[1], i / (d[0] * d[1])] }
+
+priv fn origin_of(v: Volume, cell: u64) -> flight.V {
+    let c = coords(cell, v.cells())
+    v.origin.add(flight.v(c[0].to_f32(), c[1].to_f32(), c[2].to_f32()).scale(4.0))
+}
+
+@inline
+priv fn visit(v: Volume, low: flight.V, high: flight.V, add: u64 -> ()) {
+    if smallest(high.sub(v.origin)) < 0.0 || largest(low.sub(v.origin.add(v.extent()))) > 0.0 { return }
+    let lo = cell_of(v, low)
+    let hi = cell_of(v, high)
+    let d = v.cells()
+    for z in lo[2]..=hi[2] {
+        for y in lo[1]..=hi[1] {
+            let row = d[0] * (y + d[1] * z)
+            for x in lo[0]..=hi[0] { add(row + x) }
+        }
+    }
+}
+
+/// One compact index covers the whole volume. Only occupied cells
+/// acquire a list of objects, even for the 960,000-cell valley.
+priv struct Bin {
+    cell: u64
+    items: Vec<u64> = []
+}
+
+priv struct Bins {
+    map: Vec<u32>
+    rows: Vec<Bin> = []
+}
+
+priv fn bins(v: Volume) -> Bins { Bins { map: Vec.filled(v.count(), 0) } }
+
+priv fn reserve(mut b: Bins, cell: u64) -> u64 {
+    if b.map[cell] == 0 {
+        b.rows.push(Bin { cell })
+        b.map[cell] = b.rows.len().to_u32()
+    }
+    b.map[cell].to_u64() - 1
+}
+
+priv fn add_to(mut b: Bins, cell: u64, item: u64) {
+    let i = reserve(mut b, cell)
+    b.rows[i].items.push(item)
+}
+
+test "lighting volumes cover all valid cells and conservatively clamp endpoints" {
+    assert Volume.at(.Appelbacken).count() == 960000
+    for place in world.PLACES {
+        let v = Volume.at(place)
+        let n: u64 = 0
+        visit(v, offset(v.origin, -2.0), v.origin.add(v.extent())) { i =>
+            assert i == n && index_at(v, offset(origin_of(v, i), 2.0)) == i
+            n += 1
+        }
+        assert n == v.count()
+        visit(v, offset(v.origin, -8.0), offset(v.origin, -0.5)) { _ => assert false }
+    }
+}

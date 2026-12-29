@@ -1,0 +1,9 @@
+Package {
+    name: "frottle-forge"
+    caps: [.Fs]
+    test_caps: [.Env]
+    deps: [
+        Dep { name: "frottle-workers", caps: [.Fs] }
+        Dep { name: "frottle-flight", caps: [] }
+    ]
+}

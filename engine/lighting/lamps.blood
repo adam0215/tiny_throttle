@@ -1,0 +1,138 @@
+namespace lighting
+
+/// Broad horizontal diffusers have room for a downward reflector. Use
+/// the narrow axis to distinguish them from long LED strips.
+priv fn aperture(lamp: Solid) -> f32 {
+    let width = lamp.half.x.min(lamp.half.y)
+    if lamp.hi.z - lamp.lo.z > width * 0.5 { return 0.0 }
+    ((width - 0.2) * 8.0).clamp(0.0, 1.0)
+}
+
+priv fn energy(lamp: Solid, p: flight.V, walls: Partitions) -> flight.V {
+    let source = closest(lamp, p)
+    let delta = source.sub(p)
+    let d2 = delta.norm2()
+    let size = largest(lamp.half).min(1.5)
+    let radius = (4.5 + 6.0 * size).min(8.0)
+    let edge = (1.0 - d2 / square(radius)).max(0.0)
+    let beam = if delta.z > 0.0 && d2 < 1024.0 {
+        let cone = (4.0 * delta.z * delta.z / (0.25 + d2) - 3.0).max(0.0)
+        let taper = 1.0 - square(d2 / 1024.0)
+        aperture(lamp) * square(cone * taper) * 60.0 / (100.0 + d2)
+    } else { 0.0 }
+    if edge == 0.0 && beam == 0.0 { return flight.V {} }
+    let shadow = if d2 <= 64.0 { blocked(walls, p, source) } else { beam_blocked(walls, p, source) }
+    if shadow { return flight.V {} }
+    let down = (delta.z / (0.25 + d2).sqrt()).max(0.0)
+    let flux = (1.35 + size * 9.0) * (0.23 + 0.77 * down)
+    lamp.color.scale(flux * edge * edge / (1.0 + d2) + beam)
+}
+
+priv const LAMP_TILE_BYTES: u64 = 125 * 4
+priv const LAMP_BATCH: u64 = 16
+
+/// Each 4 m cell owns a 5³ tile including its high edges. Tiles are
+/// independent, but the order of summation inside each texel is fixed.
+priv fn lamp_tiles(volume: Volume, solids: [Solid], rows: [Bin]) -> Vec<u8> needs { std.tasks.Tasks } {
+    let walls = partitions(volume, solids)
+    let bytes = Vec.filled<u8>(rows.len * LAMP_TILE_BYTES, 0)
+    std.tasks.par_for_chunks_mut(mut bytes, LAMP_BATCH * LAMP_TILE_BYTES) { batch, mut out =>
+        for j in 0..out.len / LAMP_TILE_BYTES {
+            let bin = rows[batch * LAMP_BATCH + j]
+            let origin = origin_of(volume, bin.cell)
+            for k in 0..125 {
+                let at = flight.v((k % 5).to_f32(), (k / 5 % 5).to_f32(), (k / 25).to_f32())
+                let p = origin.add(at)
+                let sum = flight.V {}
+                for i in bin.items { sum = sum.add(energy(solids[i], p, walls)) }
+                // Encode amplitude to preserve dim tails in an eight-bit texture.
+                let c = sum.scale(0.5)
+                let pixel = pack(rgba(flight.v(c.x.sqrt(), c.y.sqrt(), c.z.sqrt()), 0.0))
+                std.bytes.store_u32_le_slice(mut out, j * LAMP_TILE_BYTES + k * 4, pixel)
+            }
+        }
+    }
+    bytes
+}
+
+/// Electric lighting is independent of the sun and diffuse colours.
+/// Cache only its texels. Reconstruct the address table from validated
+/// geometry, so cache data can never supply an unchecked array index.
+priv fn lamp_field(volume: Volume, solids: [Solid], mut stages: Stages)
+    -> Vec<u32> needs { std.tasks.Tasks, std.sys.Fs } {
+    let b = bins(volume)
+    let key = digest("electric-cells-v1")
+    hash_vec(mut key, volume.origin)
+    hash_float(mut key, volume.span)
+    hash_float(mut key, volume.height)
+    for i in 0..solids.len {
+        let s = solids[i]
+        if !s.lamp {
+            if partition(s).is_some() {
+                hash_word(mut key, 0)
+                hash_shape(mut key, s)
+            }
+            continue
+        }
+        hash_word(mut key, 1)
+        hash_shape(mut key, s)
+        hash_vec(mut key, s.color)
+        let (lo, hi) = if aperture(s) > 0.0 {
+            (s.lo.sub(flight.v(16.0, 16.0, 32.0)), s.hi.add(flight.v(16.0, 16.0, 8.0)))
+        } else {
+            (offset(s.lo, -8.0), offset(s.hi, 8.0))
+        }
+        visit(volume, lo, hi) { cell => add_to(mut b, cell, i) }
+    }
+    let words = Vec.filled<u32>(volume.count(), 0)
+    if b.rows.is_empty() { return words }
+    // Slots 8 through 71 belong to the visibility tiles.
+    let tiles = resolve(mut stages, 72, key.finish(), LAMP_TILE_BYTES * b.rows.len()) { _ =>
+        lamp_tiles(volume, solids, b.rows)
+    }
+    for i in 0..b.rows.len() {
+        let start = words.len()
+        let combined: u32 = 0
+        for k in 0..125 {
+            let pixel = std.bytes.load_u32_le(tiles, i * LAMP_TILE_BYTES + k * 4)
+            combined |= pixel
+            words.push(pixel)
+        }
+        if combined == 0 { words.truncate(start) } else { words[b.rows[i].cell] = start.to_u32() }
+    }
+    words
+}
+
+/// Append after the daylight cache lookup, so moving a lamp cannot
+/// invalidate the daylight tiles or offset the addresses in the cache.
+priv fn append_lamps(cells: u64, mut words: Vec<u32>, mut dims: [u64; 3], mut texels: Vec<u8>)
+    fails { workers.Invalid } {
+    if words.len() < cells { return }
+    let width = dims[0]
+    let height = dims[1]
+    let depth = dims[2]
+    let columns = width / 5
+    let layer = columns * (height / 5)
+    let used = (words.len() - cells) / 125
+    let total = depth + 5 * ((used + layer - 1) / layer)
+    if total > 2048 { fail workers.Invalid { message: "Electric light exceeds the 3D atlas" } }
+
+    texels.resize_u8(width * height * total * 4, 0)
+    for i in 0..cells {
+        let start = words[i].to_u64()
+        if start == 0 { continue }
+        let slot = (start - cells) / 125
+        let x = 5 * (slot % columns)
+        let y = 5 * (slot % layer / columns)
+        let z = depth + 5 * (slot / layer)
+        for row in 0..25 {
+            let at = x + width * (y + row % 5 + height * (z + row / 5))
+            for k in 0..5 {
+                std.bytes.store_u32_le_slice(mut texels, (at + k) * 4, words[start + row * 5 + k])
+            }
+        }
+        words[i] = (x | (y << 8) | (z << 16)).to_u32()
+    }
+    words.truncate(cells)
+    dims[2] = total
+}

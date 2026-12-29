@@ -1,0 +1,95 @@
+namespace world
+
+@derive(Copy)
+pub struct Cargo {
+    pub center: flight.V
+    pub size: flight.V
+    pub rotation: flight.Q
+    pub paint: [f32; 4]
+}
+
+/// Stable yard numbers serve both painted stencils and voice-note picking.
+/// The order is independent of culling, lighting and draw submission.
+pub fn freight(visit: (u16, Cargo) -> () fails E) fails E {
+    let rows: [(f32, f32, u64, f32, bool); 33] = [
+        (-155.0, -62.0, 2, 0.194, false),
+        (-172.0, -62.0, 1, -0.721, true),
+        (-158.0, -42.0, 3, 0.073, false),
+        (-144.0, -41.7, 2, 0.077, false),
+        (-131.0, -40.99, 1, 0.129, false),
+        (-166.0, -36.1, 1, -0.387, true),
+        (-137.0, -27.0, 2, -0.021, false),
+        (-149.4, -26.63, 2, -0.02, false),
+        (-153.0, -18.0, 1, -0.157, true),
+        (-119.0, -18.0, 1, 0.355, true),
+        (123.0, -56.0, 2, 0.096, false),
+        (136.0, -56.0, 1, 0.028, true),
+        (150.0, -69.0, 2, 0.176, false),
+        (141.0, -62.0, 2, -0.039, false),
+        (125.0, -63.0, 1, 0.366, false),
+        (-85.4, 5.84, 1, 0.041, false),
+        (-72.48, 6.09, 2, 0.037, false),
+        (-74.0, 10.1, 1, -0.266, true),
+        (-65.0, 39.0, 2, 0.044, false),
+        (-50.5, 39.0, 1, -0.293, false),
+        (95.0, 7.68, 1, 0.166, true),
+        (95.0, 12.0, 2, 0.067, false),
+        (108.0, 12.0, 1, -0.138, false),
+        (87.0, 27.0, 2, -0.471, false),
+        (75.0, 32.0, 1, 0.665, true),
+        (-130.0, 111.0, 2, 0.545, false),
+        (-92.0, 111.0, 2, -0.195, false),
+        (-78.0, 111.0, 1, 0.334, true),
+        (-84.0, 118.0, 1, -0.356, true),
+        (-14.0, 107.0, 1, 0.272, true),
+        (55.0, 114.0, 1, 0.012, false),
+        (68.0, 114.0, 2, 0.014, false),
+        (71.0, 118.0, 2, -0.062, false),
+    ]
+    let paints: [[f32; 4]; 6] = [
+        [0.145, 0.385, 0.361, 19.0], [0.68, 0.246, 0.119, 19.0], [0.125, 0.278, 0.443, 19.0],
+        [0.498, 0.181, 0.114, 19.0], [0.691, 0.68, 0.569, 19.0], [0.407, 0.459, 0.346, 19.0]
+    ]
+    let number: u16 = 11
+    for row in rows {
+        let (x, y, height, yaw, short) = row
+        let size = flight.v(if short { 6.058 } else { 12.19 }, 2.441, 2.596)
+        for tier in 0..height {
+            let t = tier.to_f32()
+            let phase = (x * 0.57 + y * 1.07 + t * 7.68).rem_euclid(6.0)
+            let paint = paints[std.num.min(phase.to_u64(), 5)]
+            let center = flight.v(x, y, 7.0 + (t + 0.5) * size.z)
+            let flip = if phase.sin() < -0.328 { std.f32.PI } else { 0.0 }
+            let rotation = turn_z(yaw + flip)
+            visit(number, Cargo { center, size, rotation, paint })?
+            number += 1
+        }
+    }
+}
+
+pub fn Scene.freight_at(s: Scene, p: flight.V) -> Option<u16> {
+    if s.place != .Varvet { return .None }
+    let found: Option<u16> = .None
+    freight { number, cargo =>
+        if found.is_none() {
+            let local = cargo.rotation.inverse().rotate_fused(p.sub(cargo.center))
+            let d = local.abs().sub(cargo.size.scale(0.5))
+            let edge = d.x.max(d.y).max(d.z)
+            if edge >= -0.097 && edge <= 0.024 { found = .Some(number) }
+        }
+    }
+    found
+}
+
+test "mesh both container doors carry the same yard number" {
+    let scene = Scene { place: .Varvet }
+    freight { number, cargo =>
+        assert number < 100
+        for side in [-1.0f32, 1.0f32] {
+            let local = flight.v(0.403 * cargo.size.x, side * 1.229, 0.657)
+            let point = cargo.center.add(cargo.rotation.rotate_fused(local))
+            assert scene.freight_at(point) == .Some(number)
+        }
+    }
+    assert scene.freight_at(flight.V {}).is_none()
+}

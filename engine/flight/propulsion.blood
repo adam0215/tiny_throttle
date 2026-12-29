@@ -1,0 +1,160 @@
+namespace flight
+
+priv const AIR_DENSITY: f32 = 1.225
+priv const ROLL: [f32; 4] = [1.0, -1.0, 1.0, -1.0]
+priv const PITCH: [f32; 4] = [-1.0, -1.0, 1.0, 1.0]
+priv const YAW: [f32; 4] = [1.0, -1.0, -1.0, 1.0]
+
+@derive(Copy)
+pub struct Motors {
+    pub rpm: simd<f32, 4> = all(0.0)
+    pub pack: Pack = Pack {}
+    pub saturated: bool = false
+    pub airflow: [f32; 2] = [0.0, 0.0]
+    pub rotor_loss: simd<f32, 4> = all(0.0)
+    priv transport: Transport = Transport {}
+    priv wake: simd<f32, 4> = all(0.0)
+    priv seed: u32 = 0
+}
+
+@derive(Copy)
+priv struct Boundary {
+    priv factor: simd<f32, 4> = all(1.0)
+    priv draw: [V; 4] = [V {}; 4]
+}
+
+priv fn mix(p: Profile, collective: f32, torque: V) -> (simd<f32, 4>, bool) {
+    let arm = p.arms().scale(4.0 * p.motor.max_force())
+    let delta = rotors(ROLL) * all(torque.x / arm.x)
+              + rotors(PITCH) * all(torque.y / arm.y)
+              + rotors(YAW) * all(torque.z / arm.z)
+    let balance = trim(p)
+    let low = -least(delta / balance)
+    let high = least((all(1.0) - delta) / balance)
+    let request = delta + balance * all(collective.min(high).max(low))
+    (std.simd.f32x4.max(request, all(0.0)) / all(peak(request).max(1.0)), low > high)
+}
+
+priv fn propel(mut m: Motors, p: Profile, collective: f32, torque: V, local: V, boundary: Boundary) -> (V, V) {
+    let supply = match p.motor.esc {
+        .Limited(_) => m.pack.volts(p.battery)
+        .FullDuty(amps) => m.pack.at_load(p.battery, 4.0 * amps)
+    }
+    let rail = (supply / p.battery.nominal).min(1.0)
+    let available = rail * rail
+    let (request, saturated) = mix(p, collective / available, torque.div(available))
+    m.saturated = saturated
+    let target = roots(request) * all(rail * p.motor.max_rpm)
+    let previous = m.rpm * m.rpm * all(p.motor.thrust)
+    let coupling = transport(mut m.transport, p, local, previous, m.wake)
+    m.rotor_loss = all(1.0) - coupling
+    let axial: f32 = 1.0 - (local.z * 0.004).clamp(-0.126, 0.053)
+    m.rpm = spin(p, mut m.pack, m.rpm, target, coupling * all(axial))
+
+    let force = m.rpm * m.rpm * all(p.motor.thrust)
+    let total = sum(force)
+    let (wash, exposure) = prop_wash(mut m, p, local, total)
+    let lift = force * wash * coupling * boundary.factor
+    let thrust = sum(lift)
+    let weight = p.mass * GRAVITY
+    m.airflow = [
+        exposure * (total / weight).min(1.0),
+        (-local.z * thrust / (30.0 * weight)).clamp(0.0, 1.0),
+    ]
+    let lateral = V {}
+    let loads = lanes(lift)
+    for i in 0..4 {
+        lateral = lateral.add(boundary.draw[i].scale(loads[i]))
+    }
+    let reaction = shaft_torque(p.motor, force) * coupling * all(axial) * wash
+    let moment = v(sum(rotors(ROLL) * lift) * p.arm_y, sum(rotors(PITCH) * lift) * p.arm_x,
+                   sum(rotors(YAW) * reaction))
+    (Z.scale(thrust).add(lateral), moment.sub(p.center.cross(Z.scale(thrust))))
+}
+
+priv fn prop_wash(mut m: Motors, p: Profile, velocity: V, thrust: f32) -> (simd<f32, 4>, f32) {
+    let descent = (-velocity.z - 1.5).clamp(0.0, 5.0) * 0.2
+    let sideways2 = velocity.x * velocity.x + velocity.y * velocity.y
+    let induced2 = thrust / (2.0 * AIR_DENSITY * p.discs())
+    let axial2 = velocity.z * velocity.z
+    let retained: f32 = if axial2 >= 4.0 * induced2 {
+        0.0
+    } else if axial2 <= 2.25 * induced2 {
+        1.0
+    } else {
+        let t: f32 = (4.0 - axial2 / induced2) / 1.75
+        t * t * (3.0 - 2.0 * t)
+    }
+    let exposure = descent * retained / (1.0 + sideways2 / 16.0)
+    let noise: [f32; 4] = [0.0; 4]
+    for sample in mut noise {
+        m.seed = m.seed.wrapping_mul(1664525).wrapping_add(1013904223)
+        sample = (m.seed >> 24).to_f32() * (2.0 / 255.0) - 1.0
+    }
+    m.wake += (rotors(noise) - m.wake) * all(0.18)
+    (all(1.0) + all(exposure) * (all(0.32) * m.wake - all(0.1)), exposure)
+}
+
+priv fn drag(p: Profile, velocity: V) -> V {
+    let planar = v(velocity.x, velocity.y, 0.0)
+    p.area_cd.scale(-0.5 * AIR_DENSITY).mul(velocity).mul(velocity.abs()).sub(planar.scale(p.planar_drag))
+}
+
+@derive(Copy)
+priv struct Transport {
+    priv pending: [[f32; 4]; 32] = [[0.0; 4]; 32]
+    priv cursor: u64 = 0
+}
+
+/// Advect each gust from the donor disk. Split arrival across adjacent ticks.
+priv fn transport(mut t: Transport, p: Profile, vel: V, force: simd<f32, 4>, eddies: simd<f32, 4>) -> simd<f32, 4> {
+    let arriving = rotors(t.pending[t.cursor])
+    t.pending[t.cursor] = [0.0; 4]
+    let planar = v(vel.x, vel.y, 0.0)
+    let speed2 = planar.norm2()
+    if speed2 > 1.0 && peak(force) > 0.0 {
+        let induced = lanes(roots(force * all(4.0 / (2.0 * AIR_DENSITY * p.discs()))))
+        let strength = lanes(force / (force + all(p.wake_load)) * (all(1.0) + eddies * all(0.32)))
+        let x = X.scale(2.0 * p.arm_x)
+        let y = Y.scale(2.0 * p.arm_y)
+        // Sum longitudinal, lateral, then diagonal wakes in that order.
+        // Overlapping arrivals can differ by one f32 bit if reordered.
+        let pairs: [(u64, u64, V); 6] = [
+            (0, 2, x), (1, 3, x),
+            (0, 1, y), (2, 3, y),
+            (0, 3, x.add(y)), (1, 2, x.sub(y)),
+        ]
+        for (a, b, span) in pairs {
+            let seconds = span.dot(planar) / speed2
+            let ticks = seconds.abs() / DT
+            if ticks >= 31.0 { continue }
+            let miss = span.sub(planar.scale(seconds))
+            let overlap: f32 = 1.0 - miss.norm2() / (4.0 * p.radius * p.radius)
+            if overlap <= 0.0 { continue }
+            let (donor, receiver) = if seconds > 0.0 { (a, b) } else { (b, a) }
+            let drop = seconds * (vel.z + induced[donor]) / (2.0 * p.radius)
+            let reach = overlap / (1.0 + drop * drop)
+            let fade: f32 = ((31.0f32 - ticks) * 0.2).min(1.0)
+            let loss: f32 = 0.036 * reach * reach * strength[donor] * fade
+            let delay = ticks.max(1.0)
+            let whole = delay.floor()
+            let fraction = delay - whole
+            let i = (t.cursor + whole.to_u64()) % 32
+            t.pending[i][receiver] += loss * (1.0 - fraction)
+            t.pending[(i + 1) % 32][receiver] += loss * fraction
+        }
+    }
+    t.cursor = (t.cursor + 1) % 32
+    all(1.0) - std.simd.f32x4.min(arriving, all(0.12))
+}
+
+test "rear rotors enter the front pair's wake after the transport delay" {
+    let m = Motors {}
+    let p = Drone.Freestyle.profile()
+    for i in 0..5 {
+        let _ = propel(mut m, p, 1.0, V {}, v(30.0, 0.0, 0.0), Boundary {})
+        let loss = lanes(m.rotor_loss)
+        assert loss[0] == 0.0 && loss[1] == 0.0
+        if i < 3 { assert loss[2] == 0.0 } else { assert loss[2] > 0.0 }
+    }
+}

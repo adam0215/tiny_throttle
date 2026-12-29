@@ -1,0 +1,108 @@
+namespace world
+
+priv fn launch_lane(x: f32, y: f32, z: f32) -> flight.V {
+    YARD_ORIGIN.add(turn_z(YARD_YAW).rotate_fused(xyz(x, y, z)))
+}
+
+priv fn workshop_lane(shop: YardShop, length: f32) -> (flight.V, flight.V) {
+    let v = turn_z(shop.yaw).rotate_fused(flight.X).scale(length)
+    let mid = shop.center.add(flight.Z.scale(9.84))
+    (mid.sub(v), mid.add(v))
+}
+
+priv fn berth_window(course: flight.Course, x: f32) -> f32 {
+    course.clearance(launch_lane(x, -4.6, 5.61), launch_lane(x, -8.57, 5.61), 0.14)
+}
+
+priv fn berth_winch(course: flight.Course, z: f32) -> f32 {
+    course.clearance(launch_lane(39.1, -4.83, z), launch_lane(42.7, -4.83, z), 0.14)
+}
+
+priv fn hall_welder(course: flight.Course, z: f32) -> f32 {
+    course.clearance(xyz(-26.64, 4.2, z), xyz(-30.59, 4.2, z), 0.14)
+}
+
+test "the repair bay stays open beside the glass and above the tools" {
+    provide { std.sys.Host } {
+        let scene = shipyard()?
+        let course = flight.Course { boxes: scene.boxes.view_of(), parts: scene.fixtures.view_of() }
+        assert berth_window(course, 29.0) == 1.0
+        let pane = berth_window(course, 23.0)
+        assert pane >= 0.52 && pane < 0.64
+        assert berth_winch(course, 3.92) == 1.0
+        let winch = berth_winch(course, 2.74)
+        assert winch >= 0.29 && winch < 0.48
+        assert hall_welder(course, 9.26) == 1.0
+        let welder = hall_welder(course, 7.53)
+        assert welder >= 0.3 && welder < 0.6
+    }
+}
+
+test "fourteen through lines clear every drawn part by half a metre" {
+    provide { std.sys.Host } {
+        let scene = shipyard()?
+        let routes = [
+            (xyz(-91.0, -4.0, 8.0), xyz(118.0, -4.0, 8.0)),
+            (xyz(-58.0, 20.0, 9.0), xyz(86.0, 20.0, 9.0)),
+            (xyz(38.0, -5.0, 12.0), xyz(38.0, 47.0, 12.0)),
+            (xyz(14.0, 27.0, 12.0), xyz(14.0, 27.0, 43.0)),
+            (xyz(-93.0, -33.0, 6.0), xyz(106.0, -33.0, 6.0)),
+            (xyz(-134.0, -149.0, 3.0), xyz(-134.0, -79.0, 3.0)),
+            (xyz(-151.0, 35.0, 8.3), xyz(-107.0, 35.0, 8.3)),
+            workshop_lane(YARD_RAIL, 35.0),
+            workshop_lane(YARD_FOUNDRY, 28.0),
+
+            // Follow the launch into the repair berth or skim below the wharf.
+            (launch_lane(4.0, 0.0, 3.17), launch_lane(54.0, 0.0, 3.17)),
+            (launch_lane(11.0, 5.84, 0.73), launch_lane(46.0, 5.84, 0.73)),
+            (launch_lane(8.0, -5.84, 0.73), launch_lane(51.0, -5.84, 0.73)),
+
+            // Cross below both bascule leaves and between their tips.
+            (xyz(116.0, -33.0, 1.1), xyz(215.0, -33.0, 1.1)),
+            (xyz(160.0, -33.0, 0.8), xyz(160.0, -33.0, 34.0)),
+        ]
+
+        assert scene.surfaces.len() == 21725
+        assert scene.boxes.len() == 550
+        assert scene.fixtures.len() == 5690
+        assert scene.placements.is_empty()
+        for part in scene.surfaces {
+            assert part.valid()
+            let half = part.size.scale(0.5).add(uniform_size(0.5))
+            let .Some(bounds) = frame.Bounds.new(half.neg().array(), half.array())
+                else { assert false; return }
+            let inverse = part.rotation.inverse()
+            for (a, b) in routes {
+                let start = inverse.rotate_fused(a.sub(part.center))
+                let end = inverse.rotate_fused(b.sub(part.center))
+                assert bounds.entry(start.array(), end.array()).is_none()
+            }
+        }
+    }
+}
+
+test "the daymark cut reaches the quay between breakers" {
+    provide { std.sys.Host } {
+        let scene = shipyard()?
+        let site = scene.site()?
+        site.with_course { course =>
+            assert course.terrain.width > 0 && course.water.width > 0
+            let at = course.at(0.271)
+            assert at.clearance(xyz(-36.0, -226.0, 1.7), xyz(-36.0, -91.0, 1.7), 0.62) == 1.0
+
+            let y: f32 = -201.0
+            let offshore = course.water.sample(xyz(-36.0, y, 0.0), 0.271)
+            let breaker = course.water.sample(xyz(-48.0, y, 0.0), 0.271)
+            assert offshore.depth > 4.5 && offshore.shore > 9.0
+            assert breaker.depth >= 0.2 && breaker.depth < 1.1 && breaker.shore < 2.0
+            assert breaker.amplitude > 0.0 && breaker.amplitude < offshore.amplitude
+            let cliff = xyz(-52.0, y, 0.0)
+            let ridge = course.terrain.sample(cliff)
+            assert ridge.height > 4.0 && ridge.normal.z < 0.7
+            assert ridge.height == Place.Varvet.footing(-52.0, y)
+            assert course.water.sample(cliff, 0.271).depth < -3.0
+            let hit = at.clearance(xyz(-52.0, y, 9.0), xyz(-52.0, y, -1.0), 0.0)
+            assert (9.0 - 10.0 * hit - ridge.height).abs() < 0.001
+        }
+    }
+}

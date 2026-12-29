@@ -1,0 +1,426 @@
+namespace world
+
+priv const PATCH_BYTES: u64 = 4 * FLUID_CELLS
+priv const FILM_BYTES: u64 = 12 * PUFFS
+priv const WAKE_LIFE: u32 = 216
+
+@derive(Copy)
+priv struct Skim {
+    at: flight.V
+    impulse: flight.V
+}
+
+@derive(Copy)
+priv struct WaterLoad {
+    props: [Option<Footprint>; 4] = [.None; 4]
+    skim: Option<Skim> = .None
+    aircraft: flight.V = flight.V {}
+    splash: Option<Splash> = .None
+}
+
+@derive(Copy, Eq)
+priv struct WaterSurface {
+    motions: [HullMotion; 32] = [HullMotion {}; 32]
+    film: Film = Film {}
+    crests: Crests = Crests {}
+    rebound: Rebound = Rebound {}
+}
+
+/// A six-metre moving patch on top of the analytical tide. A quiet
+/// surface needs no solver passes, array copies or texture writes.
+pub struct Wake {
+    grid: FlowGrid = flow_grid()
+    rims: Vec<Rim>
+    bank_gauges: Vec<flight.WaveGauge>
+    wall_gauges: Vec<flight.WaveGauge>
+    fleet: Vec<flight.Mooring> = Vec.with_capacity(FLEET_CAPACITY)
+    tick: Option<u32> = .None
+    pilot: Option<u32> = .None
+    drag: flight.V = flight.V {}
+    pending: bool = false
+    nodes: Vec<flight.Ripple> = Vec.filled(FLUID_CELLS, flight.Ripple {})
+    until: u32 = 0
+    history: FlowLog<WaterLoad, WaterSurface> = flow_log(WaterLoad {}, WaterSurface {})
+    surface: std.Box<WaterSurface> = std.Box.new(WaterSurface {})
+    paddles: Option<flight.V> = .None
+
+    pub changed: bool = false
+    pub pixels: Vec<u8> = Vec.filled(PATCH_BYTES, 0)
+    pub film: Vec<u8> = Vec.filled(FILM_BYTES, 0)
+}
+
+pub fn Wake.new(site: Site) -> Wake {
+    let rims: Vec<Rim> = Vec.with_capacity(site.hulls.len())
+    for line in site.hulls { rims.push(hull_rim(line)) }
+    // Each nearby source maps to a fixed slot. Sharing a slot only
+    // causes a fresh sample, so even one slot is valid on a new course.
+    let banks: u64 = if site.place.sea() { 1024 } else { 1 }
+    let walls: u64 = if site.walls.cells.is_empty() { 1 } else { 512 }
+    Wake {
+        rims: move rims
+        bank_gauges: Vec.filled(banks, flight.WaveGauge {})
+        wall_gauges: Vec.filled(walls, flight.WaveGauge {})
+    }
+}
+
+pub fn Wake.set_paddles(mut w: Wake, tank: Option<[f32; 2]>) {
+    let center: Option<flight.V> = match tank { .Some(p) => .Some(flat(p[0], p[1])), .None => .None }
+    if center == w.paddles { return }
+    w.paddles = center
+    w.tick = .None
+    w.pilot = .None
+    w.pending = false
+}
+
+priv fn entrainment(head: f32, radius: f32) -> f32 {
+    let steepness = 1.54 * (head - 0.00272).max(0.0) / radius
+    let shear = (5.7 * steepness).min(1.35)
+    0.052 * shear * shear
+}
+
+/// Intersect the actual contact shape at the mean waterline. A valid
+/// hull outline supersedes the often disjoint flight proxies of a vessel.
+priv fn fluid_boundaries(mut g: FlowGrid, c: flight.Course, mut rims: [Rim]) {
+    let level = c.water.level
+    let origin = g.origin
+    let end = flat_offset(origin, FLUID_SIZE.to_f32() * FLUID_DX)
+    if c.terrain.width > 0 {
+        for i in 0..FLUID_CELLS {
+            if g.open[i] { g.open[i] = c.terrain.sample(origin.add(flow_cell_point(i))).height < level }
+        }
+    }
+    for rim in rims {
+        rim.line.stamp(origin, FLUID_DX, FLUID_SIZE, FLUID_SIZE, 0.0) { i => g.open[i] = false }
+    }
+    c.nearby(flight.v(origin.x, origin.y, level), flight.v(end.x, end.y, level)) { f =>
+        let slot = f.mooring ?? rims.len()
+        if slot >= rims.len() || !rims[slot].line.valid() {
+            let lo = horizontal(f.bounds.low).sub(origin).div(FLUID_DX)
+            let hi = horizontal(f.bounds.high).sub(origin).div(FLUID_DX)
+            fluid_rect(lo, hi) { i, _ =>
+                let p = origin.add(flow_cell_point(i))
+                let local = f.inverse.rotate_fused(flight.v(p.x, p.y, level).sub(f.origin))
+                let inside = if f.round { horizontal(local).norm2() <= f.half.x * f.half.x }
+                    else { local.x.abs() <= f.half.x && local.y.abs() <= f.half.y }
+                if inside && local.z.abs() <= f.half.z { g.open[i] = false }
+            }
+        }
+    }
+    for rim in mut rims { locate_rim(mut rim, g) }
+}
+
+priv fn wake_source(paddles: Option<flight.V>, load: WaterLoad, impact: bool) -> Option<flight.V> {
+    if paddles.is_some() { return paddles }
+    if impact { if load.splash is .Some(s) { return .Some(horizontal(s.origin)) } }
+    if load.skim is .Some(s) { return .Some(s.at) }
+    for prop in load.props { if prop is .Some(p) { return .Some(p.at) } }
+    .None
+}
+
+priv fn surface_forces(mut grid: FlowGrid, load: WaterLoad, previous: f32, now: f32) {
+    for i in 0..4 {
+        let .Some(prop) = load.props[i] else { continue }
+        let phase = i.to_f32() * 2.4
+        let flutter = 1.0 + 0.21 * (31.0 * now + phase).sin() + 0.15 * (49.0 * now - phase).sin()
+        let pressure = prop.head * flutter
+        fluid_press(mut grid, prop.at, prop.radius, pressure, entrainment(pressure, prop.radius))
+    }
+    if load.skim is .Some(s) { fluid_drag(mut grid, s.at, s.impulse) }
+    if load.splash is .Some(s) {
+        enter_water(s, previous, now, mut grid)
+        reentry(s, previous, now) { at, speed =>
+            let strength = (speed * 0.45).min(1.25) * s.scale()
+            fluid_press(mut grid, at, 0.067 + strength * 0.025, strength * 0.016, strength * 0.128)
+        }
+    }
+}
+
+priv fn water_step(mut w: Wake, course: flight.Course, tick: u32, load: WaterLoad) {
+    let previous = (tick - 1).to_f32() * FLUID_DT
+    let now = tick.to_f32() * FLUID_DT
+    let impact = match load.splash { .Some(s) => s.strike(previous, now), .None => false }
+    if wake_source(w.paddles, load, impact) is .Some(point) {
+        let delta = flat_offset(point.sub(w.grid.origin), -FLOW_HALF)
+        let reset = tick >= w.until || delta.norm2() > 25.0
+        if reset || delta.x.abs().max(delta.y.abs()) > 1.1 {
+            let center = point
+            if reset {
+                w.surface.set(WaterSurface {})
+            } else {
+                let surface = w.surface.view_of_mut()
+                let shift = scroll_film(mut surface[0].film, delta)
+                center = point.sub(delta).add(shift)
+            }
+            move_grid(mut w.grid, center, reset)
+            fluid_boundaries(mut w.grid, course, mut w.rims)
+        }
+        w.until = tick.saturating_add(WAKE_LIFE)
+    }
+    if w.until <= tick { return }
+    if w.paddles.is_some() { drive_paddles(mut w.grid, tick) }
+    surface_forces(mut w.grid, load, previous, now)
+    let center = flat_offset(w.grid.origin, FLOW_HALF)
+    let current = horizontal(course.water.sample(center, now).velocity).limited(0.76)
+    let surface = w.surface.view_of_mut()
+    step_crests(mut surface[0].crests, mut w.grid, course.water, tick, current)
+    if load.splash is .Some(s) {
+        if impact { surface[0].rebound = Rebound {} }
+        observe_cavity(mut surface[0].rebound, s, now, w.grid, course.water)
+    }
+    advect_foam(mut surface[0].film, w.grid, tick)
+    for i in 0..w.rims.len() { float_hull(w.rims[i], mut w.grid, mut surface[0].motions[i]) }
+    wet_film(mut surface[0].film, w.grid, course.water, now)
+}
+
+priv fn restore_water(mut w: Wake, course: flight.Course, tick: u32) -> bool {
+    let .Some((base, until, surface)) = rewind_flow(mut w.history, mut w.grid, tick) else { return false }
+    w.until = until
+    w.surface.set(move surface)
+    if until > base { fluid_boundaries(mut w.grid, course, mut w.rims) }
+    for i in base..tick {
+        let load = flow_input(w.history, i + 1)
+        water_step(mut w, course, i + 1, load)
+    }
+    true
+}
+
+priv fn advance_water(mut w: Wake, r: Rotors, course: flight.Course, skim: Option<Skim>) -> bool {
+    let tick = fluid_tick(r.seconds)
+    let previous = w.tick
+    w.tick = .Some(tick)
+    if previous == .Some(tick) { return false }
+    let old = previous ?? 0
+    if tick < old && restore_water(mut w, course, tick) && (w.until > tick || r.splash.is_none()) {
+        return true
+    }
+    let start = old
+    if previous.is_none() || tick < old || tick - old > 12 {
+        w.until = 0
+        w.surface.set(WaterSurface {})
+        // An isolated gallery frame can already lie inside a real splash.
+        let age = match r.splash { .Some(s) => s.parameters(r.seconds)[0][3], .None => 0.0 }
+        start = if age > 0.0 { tick.saturating_sub((age * 60.0).to_u32() + 1) } else { tick }
+        begin_flow(mut w.history, start)
+    }
+    if start == tick { return true }
+    let latest = r.water_load(course)
+    let earlier = flow_input(w.history, start).props
+    for i in start..tick {
+        let t = i + 1
+        let blend = (t - start).to_f32() / (tick - start).to_f32()
+        let props = latest
+        for j in 0..4 {
+            let .Some(a) = earlier[j] else { continue }
+            let .Some(b) = latest[j] else { continue }
+            if a.at.sub(b.at).norm2() < 4.0 {
+                props[j] = .Some(Footprint {
+                    at: mix_vector(a.at, b.at, blend)
+                    radius: a.radius + blend * (b.radius - a.radius)
+                    head: a.head + blend * (b.head - a.head)
+                })
+            }
+        }
+        let load = WaterLoad {
+            props, skim: if t == tick { skim } else { .None }, aircraft: r.body, splash: r.splash
+        }
+        water_step(mut w, course, t, load)
+        remember(mut w.history, t, load, w.grid, w.until, w.surface.view_of()[0])
+    }
+    true
+}
+
+priv fn wake_weight(w: Wake, tick: u32) -> f32 {
+    (w.until.saturating_sub(tick).to_f32() / 30.0).min(1.0)
+}
+
+priv fn follow_fleet(mut w: Wake, c: flight.Course) {
+    w.fleet.clear()
+    if c.water.width == 0 { return }
+    let tick = w.tick ?? 0
+    let weight = wake_weight(w, tick)
+    let motions = w.surface.view_of()
+    for i in 0..std.num.min(c.moorings.len(), FLEET_CAPACITY - 1) {
+        w.fleet.push(driven_hull(motions[0].motions[i], c.moorings[i], tick.to_f32() * FLUID_DT, weight))
+    }
+}
+
+/// Sum the impulse of the eight or nine flight steps between water
+/// samples exactly once. Repeated reads by the pilot, camera and listener
+/// borrow the same result, even if a draw has been skipped.
+pub fn Wake.contact(mut w: Wake, q: flight.Quad, splash: Option<Splash>, c: flight.Course) {
+    let tick = fluid_tick(q.elapsed())
+    if !q.crashed { w.drag = flight.V {} }
+    if w.pilot == .Some(tick) { return }
+    let drag = horizontal(q.water_drag)
+    let impulse = drag.sub(w.drag)
+    w.drag = drag
+    let skim: Option<Skim> = .None
+    if tick > 0 && w.pilot == .Some(tick - 1) && impulse.norm2() > 0.0004 * 0.0004 {
+        let factor = ((q.body.position.z - c.water.level + 0.45) / 0.30).clamp(0.0, 1.0)
+        if factor > 0.0 {
+            skim = .Some(Skim {
+                at: horizontal(q.body.position.sub(q.body.velocity.scale(0.5 * FLUID_DT)))
+                impulse: impulse.scale(factor)
+            })
+        }
+    }
+    let _ = advance_water(mut w, Rotors.flying(q, splash), c, skim)
+    w.pilot = .Some(tick)
+    w.pending = w.until > tick
+    if w.pending {
+        let weight = wake_weight(w, tick)
+        sample_ripples(w.grid, mut w.nodes, weight)
+        follow_fleet(mut w, c)
+    }
+}
+
+/// Borrow the corrected flight field and collision proxies together.
+/// The lifetime of the samples cannot outlive this solver step.
+pub fn Wake.with_course(w: Wake, c: flight.Course, run: flight.Course -> () fails E) fails E {
+    let tick = w.tick ?? 0
+    if w.until <= tick || w.pilot != .Some(tick) {
+        run(c)?
+        return
+    }
+    let water = flight.Water {
+        wake: flight.Patch { width: FLUID_SIZE, origin: w.grid.origin, pitch: FLUID_DX }
+        ripples: w.nodes.view_of(), wake_time: tick.to_f32() * FLUID_DT, ..c.water
+    }
+    run(flight.Course { water, moorings: w.fleet.view_of(), ..c })?
+}
+
+pub fn Wake.immersion(w: Wake, c: flight.Course, eye: flight.V, seconds: f32) -> [f32; 4] {
+    let result: [f32; 4] = [0.0; 4]
+    w.with_course(c) { active =>
+        let wave = active.water.sample(eye, seconds)
+        if wave.depth > 0.0 && eye.z < wave.height {
+            result = [wave.height - eye.z, wave.depth, wave.slope.x, wave.slope.y]
+        }
+    }
+    result
+}
+
+pub const FLEET_WORDS: u64 = 8 * FLEET_CAPACITY
+
+/// Two rows per mooring in the zeroed frame block. Leave slot zero
+/// untouched for static meshes. Fit the six waterline stations once.
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+pub fn floating_poses(c: flight.Course, seconds: f32, mut rows: [f32]) {
+    assert rows.len() == FLEET_WORDS
+    if c.water.width == 0 { return }
+    for i in 0..std.num.min(c.moorings.len(), FLEET_CAPACITY - 1) {
+        let (p, tilt) = c.moorings[i].surface(c.water, seconds)
+        let at = 8 * (i + 1)
+        rows[at] = p.x
+        rows[at + 1] = p.y
+        rows[at + 2] = p.z
+        rows[at + 3] = 1.0
+        rows[at + 4] = tilt.x
+        rows[at + 5] = tilt.y
+    }
+}
+
+/// The local wake only contributes heave, pitch and roll. Apply the
+/// same short-wave response as the collision proxies to the fitted pose.
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+pub fn Wake.correct_poses(w: Wake, seconds: f32, mut rows: [f32]) {
+    assert rows.len() == FLEET_WORDS
+    if w.until <= (w.tick ?? 0) { return }
+    for i in 0..w.fleet.len() {
+        let at = 8 * (i + 1)
+        let base = flight.v(rows[at], rows[at + 1], rows[at + 2])
+        let slope = flat(rows[at + 4], rows[at + 5])
+        let (p, tilt) = w.fleet[i].correct((base, slope), seconds)
+        rows[at + 2] = p.z
+        rows[at + 4] = tilt.x
+        rows[at + 5] = tilt.y
+    }
+}
+
+pub fn Wake.rebound(w: Wake, seconds: f32) -> [[f32; 4]; 2] {
+    column_parameters(w.surface.view_of()[0].rebound, seconds)
+}
+
+pub fn Wake.trail(
+    w: Wake, splash: Option<Splash>, seconds: f32, release: (u32, flight.V, f32) -> () fails E,
+) fails E {
+    if splash.is_none() { return }
+    let last = w.tick ?? 0
+    for tick in last.saturating_sub(47)..=last {
+        let input = flow_input(w.history, tick)
+        let at = tick.to_f32() * FLUID_DT
+        if input.splash == splash && at <= seconds {
+            release(tick, input.aircraft, seconds - at)?
+        }
+    }
+}
+
+priv fn present_water(mut w: Wake, r: Rotors, c: flight.Course) -> bool {
+    if w.pilot is .Some(tick) {
+        // The camera interpolates up to one 2 ms flight tick behind the
+        // pilot. A sub-frame difference must never rewind the solver.
+        let now = fluid_tick(r.seconds)
+        if std.num.max(tick, now) - std.num.min(tick, now) <= 1 {
+            let changed = w.pending
+            w.pending = false
+            return changed
+        }
+    }
+    w.pilot = .None
+    let changed = advance_water(mut w, r, c, .None)
+    if changed && w.until > (w.tick ?? 0) { follow_fleet(mut w, c) }
+    changed
+}
+
+/// Each lane carries a texture channel. Twice the nonnegative code
+/// truncates to an integer whose low bit is the rounding decision.
+@inline(always)
+priv fn pack_wake(mut pixels: [u8], i: u64, x: f32, y: f32, h: f32, dye: f32) {
+    let v = std.simd.f32x4.from_array([x, y, h / flight.RIPPLE_LIMIT, dye])
+    let bias = std.simd.f32x4.from_array([128.0, 128.0, 128.0, 0.0])
+    let scale = std.simd.f32x4.from_array([127.0, 127.0, 127.0, 1.0])
+    let divisor = std.simd.f32x4.from_array([255.0, 255.0, 255.0, 1.0])
+    let rgba = ((bias + v * scale) / divisor).clamp(0.0, 1.0)
+    let twice = std.simd.f32x4.to_u32(rgba * std.simd.f32x4.splat(510.0))
+    let channels = std.simd.u32x4.wrapping_add(twice, std.simd.u32x4.splat(1)).to_array()
+    let packed = (channels[0] >> 1) | ((channels[1] >> 1) << 8)
+        | ((channels[2] >> 1) << 16) | ((channels[3] >> 1) << 24)
+    std.bytes.store_u32_le_slice(mut pixels, 4 * i, packed)
+}
+
+priv fn neighbour_head(g: FlowGrid, i: u64, h: f32) -> f32 {
+    if g.open[i] { g.cells[i].head } else { h }
+}
+
+priv fn wake_pixels(g: FlowGrid, mut pixels: [u8]) {
+    for i in 0..FLUID_CELLS {
+        if !g.open[i] {
+            if fluid_bank(g, i) is .Some((a, b)) {
+                let head = 0.5 * (g.cells[a].head + g.cells[b].head)
+                let foam = 0.5 * (g.cells[a].dye + g.cells[b].dye)
+                pack_wake(mut pixels, i, 0.0, 0.0, head, foam)
+            } else {
+                water_pixel(mut pixels, i, 128, 128, 128, 0)
+            }
+            continue
+        }
+        let h = g.cells[i].head
+        let dx = (neighbour_head(g, i + 1, h) - neighbour_head(g, i - 1, h)) / (2.0 * FLUID_DX)
+        let dy = (neighbour_head(g, i + FLUID_SIZE, h) - neighbour_head(g, i - FLUID_SIZE, h)) / (2.0 * FLUID_DX)
+        pack_wake(mut pixels, i, dx * 2.0, dy * 2.0, h, g.cells[i].dye)
+    }
+}
+
+/// Only a visible revision requires a texture write. Read pixels and
+/// film when changed is true. Both regions start on row 2052 of the atlas.
+pub fn Wake.update(mut w: Wake, r: Rotors, c: flight.Course) -> [f32; 4] {
+    let changed = present_water(mut w, r, c)
+    let weight = wake_weight(w, w.tick ?? 0)
+    w.changed = changed && weight > 0.0
+    if weight == 0.0 { return [0.0; 4] }
+    if w.changed {
+        wake_pixels(w.grid, mut w.pixels)
+        film_pixels(w.surface.view_of()[0].film, mut w.film)
+    }
+    [w.grid.origin.x, w.grid.origin.y, 1.0 / FLUID_DX, weight]
+}

@@ -1,0 +1,50 @@
+namespace lighting
+
+priv fn road_read(page: [u8], g: Projection, x: f32, y: f32) -> [u8; 4] {
+    let (col, row) = road_cell(g, x, y)
+    let i = contact_at(col, row)
+    [page[i], page[i + 1], page[i + 2], page[i + 3]]
+}
+
+test "the ends of all roads fit inside the unfaded region" {
+    for (g, x, y) in [
+        (HARBOUR, -184.0f32, -75.0f32), (HARBOUR, 168.0, 145.0),
+        (VALLEY, -144.0, -99.0), (VALLEY, 169.0, 97.0),
+    ] {
+        let bound = 0.46 * CONTACT_SIDE.to_f32()
+        assert ((x - g.x) * g.dx).abs().max(((y - g.y) * g.dy).abs()) < bound
+        let (col, row) = road_cell(g, x, y)
+        assert ((x - road_x(g, col)) * g.dx).abs() <= 0.501
+        assert ((y - road_y(g, row)) * g.dy).abs() <= 0.501
+    }
+}
+
+test "shelter, tyre repairs and grease use independent channels" {
+    let roof = fixture(flight.v(-24.0, 0.0, 12.0), flight.v(15.0, 13.0, 0.26), 0, 0.0)
+    let forklift = fixture(flight.v(-24.0, 0.0, 8.0), flight.V.splat(1.0), 6, 0.0)
+    forklift.model = world.FORKLIFT_ID
+    let key = traffic_key([roof], .Varvet)
+    assert key != traffic_key([], .Varvet) && key != traffic_key([roof, forklift], .Varvet)
+    let page = yard([roof, forklift])
+    assert page.len() == PAGE_BYTES
+    let sheltered = road_read(page, HARBOUR, -24.0, 0.0)
+    let clear = road_read(page, HARBOUR, -14.0, 0.0)
+    assert sheltered[0] == 0 && sheltered[3] > 198
+    assert clear[0] == 255 && clear[3] == 0
+    assert road_read(page, HARBOUR, 0.0, -4.29)[2] > 193
+}
+
+test "wheel coordinates, root height and leaf cover are registered in metres" {
+    let height = world.Place.Appelbacken.ground(-32.0, 10.0)
+    let trunk = fixture(flight.v(-32.0, 10.0, height + 1.0), flight.v(0.42, 0.42, 2.0), 9, 0.0)
+    let branch = fixture(flight.v(11.0, 12.0, 32.0), flight.v(0.39, 0.41, 2.0), 9, 0.0)
+    assert traffic_key([], .Appelbacken) != traffic_key([trunk], .Appelbacken)
+    let page = orchard([trunk, branch])
+    assert page.len() == PAGE_BYTES
+    let tree = road_read(page, VALLEY, -32.0, 10.0)
+    let air = road_read(page, VALLEY, 11.0, 12.0)
+    let bed = road_read(page, VALLEY, 0.0, 0.93)
+    assert tree[0] > 195 && tree[1] < 60 && air[1] >= 127 && air[1] <= 129
+    assert bed[1] > 169 && bed[3] > 244
+    assert road_read(page, VALLEY, 0.0, 0.69)[2] < road_read(page, VALLEY, 0.0, 1.19)[2]
+}

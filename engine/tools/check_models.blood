@@ -1,0 +1,120 @@
+namespace tools
+
+priv fn model_names() -> Vec<str> fails { workers.Invalid } {
+    let names = Vec.with_capacity<str>(workers.MODELS)
+    let seen = Set.new<str>()
+    for i in 0..workers.MODELS {
+        let (_, name, _, _) = workers.model_meta(i.to_u16())
+        if name == "" || !seen.insert(name.clone()) { fail error("Empty or duplicate model name at $i") }
+        names.push(move name)
+    }
+    move names
+}
+
+priv fn check_catalog(names: [str]) needs { std.sys.Fs } fails { workers.Invalid } {
+    let expected = Set.new<str>()
+    for name in names { expected.insert("$name.fmp") }
+    let entries = std.sys.Fs.list("art") catch { _ => fail error("Cannot list art") }
+    for e in entries {
+        if e.name.ends_with(".fmp") && !expected.remove(e.name) { fail error("Unlisted pack ${e.name}") }
+    }
+    if !expected.is_empty() { fail error("Missing ${expected.len()} scenery packs") }
+}
+
+priv fn fingerprint(path: str) -> str needs { std.sys.Fs } fails { workers.Invalid } {
+    std.enc.hex_32(std.crypto.sha256(forge.read_bounded(path, 64*1024*1024)?))
+}
+
+// Keep the ordered file list and all three distant products in one stamp.
+// A silhouette may change without changing the near geometry.
+priv fn distance_stamp(names: [str]) -> str needs { std.sys.Fs } fails { workers.Invalid } {
+    let bytes = std.bytes.Bytes.new()
+    for name in names { bytes.push_str(fingerprint("art/$name.fmp")?) }
+    for file in ["engine/art/bale.blood", "engine/art/coast.blood", "art/coast/fittings.obj",
+                 "art/scans/distance.bin", "art/scans/distance.blocks", "art/scans/distance.rgba"] {
+        bytes.push_str(fingerprint(file)?)
+    }
+    let digest = std.enc.hex_32(std.crypto.sha256(bytes.view_of()))
+    "$digest\n"
+}
+
+priv fn check_stamp(names: [str]) needs { std.sys.Fs } fails { workers.Invalid } {
+    let stamp = forge.read_bounded("art/scans/distance.sha256", 128)?
+    if !std.bytes.eq(stamp, distance_stamp(names)?) {
+        fail error("Stale distance meshes or textures. Run scripts/pack-distance after rebuilding models.")
+    }
+}
+
+priv fn reproduce(name: str, portable: bool) -> bool needs { std.sys.Fs, art.Angles } fails { workers.Invalid } {
+    let source = art.generate(name)?
+    let model = forge.import_model(source, ".")?
+    let actual = forge.encode(model)?
+    let expected = forge.read_bounded("art/$name.fmp", 64*1024*1024)?
+    if std.bytes.eq(actual, expected) { return true }
+    if portable && forge.same(model, workers.Pack.decode(expected)?, true) { return false }
+    fail error("Stale pack")
+}
+
+priv struct Comparison {
+    exact: u64 = 0
+    rounded: u64 = 0
+    errors: Vec<str> = []
+}
+
+priv fn compare(names: [str], first: u64, portable: bool) -> Comparison needs { std.sys.Fs, art.Angles } {
+    let result = Comparison {}
+    let i = first
+    while i < names.len() {
+        let name = names[i]
+        match try reproduce(name, portable) {
+            .Ok(true) => result.exact += 1
+            .Ok(false) => result.rounded += 1
+            .Err(e) => result.errors.push("$name · ${e.message}")
+        }
+        i += 4
+    }
+    move result
+}
+
+priv fn Comparison.combine(mut c: Comparison, batch: Comparison) {
+    c.exact += batch.exact
+    c.rounded += batch.rounded
+    for message in batch.errors { c.errors.push(message.clone()) }
+}
+
+priv fn check_models(args: [str]) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, art.Angles } fails { workers.Invalid } {
+    let usage = "Usage  scripts/check-models [--portable] [NAME ...]\nRebuild selected scenery and compare it with the checked in packs."
+    if help(args, usage)? { return }
+    let portable = false
+    let requested: Vec<str> = []
+    let catalog = model_names()?
+    for arg in args {
+        if arg == "--portable" { portable = true }
+        else if catalog.any({ name => name == arg }) { requested.push(arg.clone()) }
+        else { fail error(usage) }
+    }
+    if requested.is_empty() {
+        check_catalog(catalog)?
+        check_stamp(catalog)?
+        requested = move catalog
+    }
+
+    // Four independent batches bound peak scratch use. Each GLB is built
+    // and verified entirely in memory. All failures survive the join.
+    let result = Comparison {}
+    scope {
+        let a = fork { compare(requested, 0, portable) }
+        let b = fork { compare(requested, 1, portable) }
+        let c = fork { compare(requested, 2, portable) }
+        result.combine(compare(requested, 3, portable))
+        result.combine(std.tasks.Task.join_ok(move a))
+        result.combine(std.tasks.Task.join_ok(move b))
+        result.combine(std.tasks.Task.join_ok(move c))
+    }
+    say("${result.exact} scenery packs reproduce byte for byte.")?
+    if result.rounded > 0 { say("${result.rounded} more match within portable colour and normal tolerances.")? }
+    if !result.errors.is_empty() {
+        result.errors.sort()
+        fail error(std.text.join(result.errors, "\n"))
+    }
+}

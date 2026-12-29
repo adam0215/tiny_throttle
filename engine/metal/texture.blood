@@ -1,0 +1,113 @@
+namespace metal
+
+pub const RGB11F: u64 = 92
+pub const RGB9E5: u64 = 93
+pub const R16F: u64 = 25
+pub const ASTC8: u64 = 212
+pub const R8: u64 = 10
+pub const RGBA8: u64 = 70
+/// Metal encodes the final surface after blending the linear scene, instruments and text.
+pub const DISPLAY_RGBA: u64 = 71
+pub const DISPLAY_BGRA: u64 = 81
+pub const RGBA16F: u64 = 115
+pub const DEPTH: u64 = 252
+
+@repr(C) @derive(Copy)
+pub struct Region {
+    pub x: u64 = 0, pub y: u64 = 0, pub z: u64 = 0
+    pub width: u64, pub height: u64, pub depth: u64 = 1
+}
+
+@derive(Copy)
+pub struct Texture {
+    pub width: u64, pub height: u64
+    pub format: u64 = RGBA8
+    pub samples: u64 = 1
+    pub depth: u64 = 1
+    pub layers: u64 = 1
+    pub array: bool = false
+    pub cube: bool = false
+    pub volume: bool = false
+    pub levels: u64 = 1
+    pub storage: u64 = 0
+    pub usage: u64 = 1
+}
+
+pub fn Resources.texture(mut r: Resources, ctx: Context, t: Texture) -> Id needs { Metal } fails { Error } {
+    if t.width == 0 || t.height == 0 || t.width > 16384 || t.height > 16384 {
+        fail Error { message: "Invalid texture size ${t.width}×${t.height}" }
+    }
+    let desc = Metal.create(Metal.texture_descriptor())
+    defer Metal.release(desc)
+    let kind: u64 = if t.cube { if t.array || t.layers > 1 { 6 } else { 5 } }
+                    else if t.samples > 1 { 4 } else if t.volume || t.depth > 1 { 7 }
+                    else if t.layers > 1 || t.array { 3 } else { 2 }
+    Metal.texture_type(desc, kind)
+    Metal.pixel_format(desc, t.format)
+    Metal.width(desc, t.width)
+    Metal.height(desc, t.height)
+    Metal.depth(desc, t.depth)
+    Metal.samples(desc, t.samples)
+    Metal.storage(desc, t.storage)
+    Metal.usage(desc, t.usage)
+    Metal.slices(desc, t.layers)
+    Metal.mips(desc, t.levels)
+    let .Some(tex) = Metal.texture(ctx.device, desc) else { fail Error { message: "Cannot allocate texture" } }
+    r.keep(tex)
+}
+
+pub fn Resources.data(mut r: Resources, ctx: Context, bytes: [u8]) -> Id needs { Metal } fails { Error } {
+    if bytes.is_empty() { fail Error { message: "Empty Metal buffer" } }
+    let .Some(id) = Metal.data(ctx.device, bytes, bytes.len(), 0) else {
+        fail Error { message: "Cannot upload ${bytes.len()} bytes" }
+    }
+    r.keep(id)
+}
+
+pub fn Resources.buffer(mut r: Resources, ctx: Context, size: u64) -> Id needs { Metal } fails { Error } {
+    let .Some(id) = Metal.buffer(ctx.device, size, 0) else {
+        fail Error { message: "Cannot allocate $size bytes" }
+    }
+    r.keep(id)
+}
+
+pub fn upload_words(buffer: Id, offset: u64, src: [u32]) needs { Metal } {
+    if src.is_empty() { return }
+    let n = 4 * src.len()
+    let cap = Metal.length(buffer)
+    assert offset <= cap && n <= cap - offset
+    let _ = Metal.copy_words(Metal.contents(buffer) + offset, src, n)
+}
+
+pub fn upload_bytes(buffer: Id, offset: u64, src: [u8]) needs { Metal } {
+    if src.is_empty() { return }
+    let cap = Metal.length(buffer)
+    assert offset <= cap && src.len() <= cap - offset
+    let _ = Metal.copy_bytes(Metal.contents(buffer) + offset, src, src.len())
+}
+
+/// ASTC blocks are always 16 bytes. Even the last 1×1 level occupies one block.
+/// Validate the full chain before passing a borrowed slice to Metal.
+pub fn Resources.atlas(mut r: Resources, ctx: Context, data: [u8], texture: Texture, tile: u64)
+    -> Id needs { Metal } fails { Error } {
+    if tile == 0 || tile > 12 || texture.levels > 15 || texture.layers > 2048 || texture.depth != 1 {
+        fail Error { message: "Invalid atlas layout" }
+    }
+    let tex = r.texture(ctx, texture)?
+    let at: u64 = 0
+    for layer in 0..texture.layers {
+        let w = texture.width
+        let h = texture.height
+        for mip in 0..texture.levels {
+            let stride = ((w + tile - 1) / tile) * (if tile == 1 { 4 } else { 16 })
+            let size = stride * ((h + tile - 1) / tile)
+            if at + size > data.len() { fail Error { message: "Truncated atlas level $mip" } }
+            Metal.upload(tex, Region { width: w, height: h }, mip, layer, data[at..(at + size)], stride, size)
+            at += size
+            w = std.num.max(1, w / 2)
+            h = std.num.max(1, h / 2)
+        }
+    }
+    if at != data.len() { fail Error { message: "Unexpected bytes after the atlas mip chain" } }
+    tex
+}

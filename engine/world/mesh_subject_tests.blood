@@ -1,0 +1,35 @@
+namespace world
+
+test "mesh center ray finds the front face through a gap" {
+    provide { std.sys.Host } {
+        let scene = Scene { place: .Blueprint }
+        let site = Site { place: .Blueprint }
+        for center in [flight.v(1.0, -1.0, 0.0), flight.v(1.0, 1.0, 0.0), flight.v(4.0, 0.0, 0.0)] {
+            scene.surfaces.push(Surface {
+                center, size: flight.V.splat(1.0), rotation: flight.Q {}, paint: [1.0, 1.0, 1.0, 17.0]
+                shape: 0, model: 0, group: 0
+            })
+        }
+        assert nearest_subject(scene, flight.V {}, flight.X, 3.0)?.is_none()
+        let name = scene.subject(site, flight.V {}, flight.X.scale(2.0))?
+        assert name == .Some("Block (timber) #2 · finish 17 · hit [3.500, 0.000, 0.000] m · part centre [4.000, 0.000, 0.000] m")
+        assert scene.subject(site, flight.V {}, flight.V {})?.is_none()
+        assert scene.subject(site, flight.Z, flight.Z.neg())? == .Some("Ground or water at [0.000, 0.000, 0.000] m")
+        assert scene.subject(site, flight.Z, flight.Z)?.is_none()
+    }
+}
+
+test "mesh cargo camera identifies the number painted on the plate" {
+    provide { std.sys.Host } {
+        let scene = Place.Varvet.scene()?
+        let site = scene.site()?
+        let seen = false
+        for shot in Place.Varvet.gallery() {
+            if shot.name != "cargo" { continue }
+            let name = scene.subject(site, shot.eye, shot.target.sub(shot.eye))? ?? ""
+            assert name.starts_with("Container 35 #")
+            seen = true
+        }
+        assert seen
+    }
+}

@@ -1,0 +1,170 @@
+namespace world
+
+/// Rigid displacement about the mooring. Store just slopes, heave and
+/// their rates in a checkpoint. Perimeter samples stay in the local grid.
+@derive(Copy, Eq)
+priv struct HullMotion {
+    position: flight.V = flight.V {}
+    velocity: flight.V = flight.V {}
+}
+
+priv fn driven_hull(motion: HullMotion, hull: flight.Mooring, time: f32, weight: f32) -> flight.Mooring {
+    hull.responding(time, motion.position.scale(weight), motion.velocity.scale(weight))
+}
+
+@derive(Copy)
+priv struct Tap {
+    arm: flight.V
+    weight: f32 = 0.0
+}
+
+priv struct Rim {
+    line: Outline
+    span: f32 = 0.0
+    frequency: flight.V = flight.V {}
+    inverse: [flight.V; 3] = [flight.V {}; 3]
+    taps: Vec<Tap> = []
+    wet: Vec<(u64, u64)> = []
+}
+
+/// The symmetric moment matrix has only six coefficients. Use double
+/// precision during construction, where opposite moments nearly cancel.
+@derive(Copy)
+priv struct Moments {
+    xx: f64 = 0.0, xy: f64 = 0.0, xz: f64 = 0.0
+    yy: f64 = 0.0, yz: f64 = 0.0, zz: f64 = 0.0
+}
+
+priv fn Moments.include(mut m: Moments, arm: flight.V) {
+    let x = arm.x.to_f64()
+    let y = arm.y.to_f64()
+    m.xx += x * x
+    m.xy += x * y
+    m.xz += x
+    m.yy += y * y
+    m.yz += y
+    m.zz += 1.0
+}
+
+priv fn Moments.invert(m: Moments) -> Option<Moments> {
+    let xx = m.yy * m.zz - m.yz * m.yz
+    let xy = m.xz * m.yz - m.xy * m.zz
+    let xz = m.xy * m.yz - m.xz * m.yy
+    let determinant = m.xx * xx + m.xy * xy + m.xz * xz
+    if determinant.abs() < 0.0000001 { return .None }
+    let factor = 1.0 / determinant
+    .Some(Moments {
+        xx: xx * factor, xy: xy * factor, xz: xz * factor
+        yy: (m.xx * m.zz - m.xz * m.xz) * factor
+        yz: (m.xy * m.xz - m.xx * m.yz) * factor
+        zz: (m.xx * m.yy - m.xy * m.xy) * factor
+    })
+}
+
+priv fn rim_arm(i: u64, width: u64, origin: flight.V, pivot: flight.V) -> flight.V {
+    let x = origin.x + (i % width).to_f32() * FLUID_DX
+    let y = origin.y + (i / width).to_f32() * FLUID_DX
+    flight.v(x - pivot.x, y - pivot.y, 1.0)
+}
+
+priv fn hull_rim(line: Outline) -> Rim {
+    let edges = Vec.from_fn(line.edges.len()) { i => line.edges[i] }
+    let rim = Rim { line: Outline {
+        low: line.low, high: line.high, pivot: line.pivot, buoy: line.buoy, edges: move edges
+    } }
+    if !line.valid() { return move rim }
+    let base = flat((line.low.x / FLUID_DX).floor() - 4.0, (line.low.y / FLUID_DX).floor() - 4.0)
+    let w = (line.high.x / FLUID_DX - base.x + 5.0).ceil().to_u64()
+    let h = (line.high.y / FLUID_DX - base.y + 5.0).ceil().to_u64()
+    // Oversized edited hulls still block waves but have no local response.
+    if w > 512 || h > 512 { return move rim }
+    let origin = base.scale(FLUID_DX)
+    let dry = Vec.filled(w * h, false)
+    let x: f64 = 0.0
+    let y: f64 = 0.0
+    let z: f64 = 0.0
+    line.stamp(origin, FLUID_DX, w, h, 0.0) { i =>
+        dry[i] = true
+        let arm = rim_arm(i, w, origin, line.pivot)
+        x += arm.x.to_f64()
+        y += arm.y.to_f64()
+        z += 1.0
+    }
+    let gram = Moments {}
+    let taps: Vec<Tap> = []
+    let width: f32 = if line.buoy { 1.65 } else { 3.0 }
+    line.stamp(origin, FLUID_DX, w, h, width * FLUID_DX) { i =>
+        if !dry[i] {
+            let arm = rim_arm(i, w, origin, line.pivot)
+            gram.include(arm)
+            taps.push(Tap { arm })
+        }
+    }
+    if z < 1.0 { return move rim }
+    let .Some(m) = gram.invert() else { return move rim }
+    // Fit area, pitch and roll simultaneously, including asymmetric bows.
+    let coefficient = flight.v(
+        (m.xx * x + m.xy * y + m.xz * z).to_f32(),
+        (m.xy * x + m.yy * y + m.yz * z).to_f32(),
+        (m.xz * x + m.yz * y + m.zz * z).to_f32(),
+    )
+    for t in mut taps { t.weight = t.arm.dot(coefficient) }
+    rim.inverse = [
+        flight.v(m.xx.to_f32(), m.xy.to_f32(), m.xz.to_f32()),
+        flight.v(m.xy.to_f32(), m.yy.to_f32(), m.yz.to_f32()),
+        flight.v(m.xz.to_f32(), m.yz.to_f32(), m.zz.to_f32()),
+    ]
+    rim.span = line.high.sub(line.low).length()
+    rim.frequency = if line.buoy { flight.v(8.7, 8.7, 5.3) }
+        else if rim.span < 6.0 { flight.v(5.8, 5.8, 5.1) }
+        else { flight.v(2.5, 2.5, 2.9) }
+    rim.wet = Vec.with_capacity(taps.len())
+    rim.taps = move taps
+    move rim
+}
+
+/// Only recompute addresses after moving the patch.
+priv fn locate_rim(mut rim: Rim, g: FlowGrid) {
+    rim.wet.clear()
+    let distance = rim.line.pivot.sub(flat_offset(g.origin, FLOW_HALF)).abs()
+    if distance.x.max(distance.y) > rim.span + FLOW_HALF + 4.0 * FLUID_DX { return }
+    for k in 0..rim.taps.len() {
+        let p = rim.line.pivot.add(horizontal(rim.taps[k].arm)).sub(g.origin).div(FLUID_DX)
+        let x = p.x.round()
+        let y = p.y.round()
+        if x.min(y) < 1.0 || x.max(y) > (FLUID_SIZE - 2).to_f32() { continue }
+        let i = y.to_u64() * FLUID_SIZE + x.to_u64()
+        if g.open[i] { rim.wet.push((i, k)) }
+    }
+}
+
+priv fn float_hull(rim: Rim, mut g: FlowGrid, mut motion: HullMotion) {
+    if rim.wet.is_empty() && motion == (HullMotion {}) { return }
+    let moment = flight.V {}
+    for (i, k) in rim.wet { moment = moment.add(rim.taps[k].arm.scale(g.cells[i].head)) }
+    let target = rim.inverse[0].scale(moment.x).add(rim.inverse[1].scale(moment.y))
+        .add(rim.inverse[2].scale(moment.z)).mul(flight.v(0.74, 0.74, 1.0))
+    let omega = rim.frequency
+    let force = target.sub(motion.position).mul(omega).sub(motion.velocity.scale(1.28))
+    motion.velocity = motion.velocity.add(force.mul(omega).scale(FLUID_DT))
+    let tilt = (0.062 / rim.span.max(1.0)).min(0.052)
+    let limits = flight.v(tilt, tilt, flight.MAX_HEAVE)
+    let next = motion.position.add(motion.velocity.scale(FLUID_DT)).max(limits.neg()).min(limits)
+    let step = next.sub(motion.position)
+
+    // Limit a whole rigid step at once. Clipping individual cells would
+    // lose part of the displaced water when a steep wave meets the hull.
+    let fraction: f32 = 1.0
+    for (i, k) in rim.wet {
+        let t = rim.taps[k]
+        let displaced = t.weight * step.dot(t.arm)
+        let room = (flight.RIPPLE_LIMIT + std.f32.copysign(1.0, displaced) * g.cells[i].head).max(0.0)
+        if displaced.abs() > room { fraction = fraction.min(room / displaced.abs()) }
+    }
+    motion.velocity = step.scale(fraction / FLUID_DT)
+    motion.position = motion.position.add(step.scale(fraction))
+    for (i, k) in rim.wet {
+        let t = rim.taps[k]
+        g.cells[i].head -= t.weight * fraction * step.dot(t.arm)
+    }
+}

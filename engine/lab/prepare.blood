@@ -1,0 +1,189 @@
+namespace lab
+
+priv struct Invalid { priv message: str }
+
+priv fn triple(a: [f32]) -> flight.V fails { Invalid } {
+    if a.len() != 3 { fail Invalid { message: "expected a triple" } }
+    let p = flight.v(a[0], a[1], a[2])
+    if !p.finite() { fail Invalid { message: "non-finite coordinate" } }
+    p
+}
+
+priv fn rotation(a: Option<Vec<f32>>) -> flight.Q fails { Invalid } {
+    let .Some(q) = a else { return flight.Q {} }
+    if q.len() != 4 { fail Invalid { message: "expected an XYZW quaternion" } }
+    flight.Q.from_array([q[0], q[1], q[2], q[3]])
+}
+
+priv fn tuning(spec: Option<Setup>) -> (flight.Drone, flight.Tune) fails { Invalid } {
+    let drone = flight.Drone.Freestyle
+    let .Some(setup) = spec else { return (drone, drone.tune()) }
+    if setup.drone is .Some(id) {
+        let .Some(d) = flight.Drone.from_id(id) else { fail Invalid { message: "unknown drone $id" } }
+        drone = d
+    }
+    let tune = drone.tune()
+    if setup.rates_dps is .Some(values) { tune.rates = triple(values)? }
+    if setup.center_dps is .Some(values) { tune.center = triple(values)? }
+    if setup.expo is .Some(values) { tune.expo = triple(values)? }
+    tune.throttle_mid = setup.throttle_mid ?? tune.throttle_mid
+    tune.throttle_expo = setup.throttle_expo ?? tune.throttle_expo
+    for i in 0..3 {
+        let rate = tune.rates.array()[i]
+        let center = tune.center.array()[i]
+        let expo = tune.expo.array()[i]
+        if rate < 0.0 || rate > 2000.0 || center < 0.0 || center > rate || expo < 0.0 || expo > 1.0 {
+            fail Invalid { message: "invalid quad rates, centre sensitivity or expo" }
+        }
+    }
+    if tune.throttle_mid < 0.2 || tune.throttle_mid > 0.5 || tune.throttle_expo < 0.0 || tune.throttle_expo > 0.85 {
+        fail Invalid { message: "invalid throttle mid or expo" }
+    }
+    (drone, tune)
+}
+
+priv struct Scene {
+    priv spawn: flight.Quad
+    priv tune: flight.Tune
+    priv boxes: Vec<flight.Obstacle> = []
+    priv objects: Vec<frame.Instance> = []
+    priv parts: Vec<flight.Fixture> = []
+    priv moorings: Vec<flight.Mooring> = []
+    priv canopies: Vec<flight.Canopy> = []
+    priv heights: Vec<f32> = []
+    priv width: u64 = 0
+    priv pitch: f32 = 1.0
+    priv water: Vec<flight.WaterCell> = []
+    priv level: f32 = 0.0
+    priv chop: bool = false
+    priv response: Vec<[u8; 4]> = []
+    priv ripples: Vec<flight.Ripple> = []
+}
+
+priv fn prepare_water(mut s: Scene, w: Water) fails { Invalid } {
+    if w.depth_m < 0.0 || w.depth_m > 10000.0 || w.amplitude < 0.0 || w.amplitude > 1.0
+        || w.reflected < 0.0 || w.reflected > 1.0 || !w.level_m.is_finite()
+        || w.current_mps.len() != 2 || !w.current_mps[0].is_finite() || !w.current_mps[1].is_finite() {
+        fail Invalid { message: "invalid water level, depth, amplitude, reflection or current" }
+    }
+    s.water = Vec.filled(4, flight.WaterCell {
+        depth: w.depth_m, amplitude: w.amplitude, reflected: w.reflected
+        current: [w.current_mps[0], w.current_mps[1]]
+    })
+    s.level = w.level_m
+    s.chop = w.chop
+    let center: [u64; 4] = [5, 6, 9, 10]
+    if w.response is .Some(value) {
+        if value.len() != 4 { fail Invalid { message: "expected two pairs of wave coefficients" } }
+        s.response = Vec.filled(16, [128; 4])
+        for i in center {
+            s.response[i] = [value[0], value[1], value[2], value[3]]
+        }
+    }
+    if w.wake is .Some(wake) {
+        if wake.height_m.abs() > flight.RIPPLE_LIMIT || wake.rise_mps.abs() > 5.0 {
+            fail Invalid { message: "invalid wave height or rate" }
+        }
+        s.ripples = Vec.filled(16, flight.Ripple {})
+        for i in center {
+            s.ripples[i] = flight.Ripple { height: wake.height_m, rise: wake.rise_mps }
+        }
+    }
+}
+
+priv fn prepare(input: Scenario) -> Scene fails { Invalid } {
+    if input.name.trim().is_empty() || input.segments.is_empty() {
+        fail Invalid { message: "supply a name and at least one segment" }
+    }
+    assertions(input)?
+    let physical = input.quad.is_some()
+    let body = flight.Body { position: triple(input.position_m)?, velocity: triple(input.velocity_mps)? }
+    let (drone, tune) = tuning(input.quad)?
+    let spawn = flight.Quad.from_body(drone, body)
+    if input.wind_mps is .Some(values) {
+        let mean = triple(values)?
+        if mean.norm2() > 1600.0 { fail Invalid { message: "mean wind exceeds 40 m/s" } }
+        if !physical { fail Invalid { message: "wind requires a quad setup" } }
+        spawn.wind.set(mean)
+    }
+
+    let s = Scene { spawn, tune }
+    let ids = Set.new<u32>()
+    for box in input.boxes {
+        if !ids.insert(box.id) { fail Invalid { message: "duplicate box id" } }
+        let low = triple(box.min_m)?
+        let high = triple(box.max_m)?
+        let .Some(bounds) = frame.Bounds.new(low.array(), high.array()) else {
+            fail Invalid { message: "invalid box" }
+        }
+        s.objects.push(frame.Instance { id: box.id, bounds })
+        if physical {
+            if box.first_contact_tick.is_some() { fail Invalid { message: "use peak_impact_mps or crashed with a quad" } }
+            s.boxes.push(flight.Obstacle { low, high })
+        }
+    }
+    if !physical && (!input.fixtures.is_empty() || !input.canopies.is_empty() || input.terrain.is_some()) {
+        fail Invalid { message: "terrain, canopies and fixtures require a quad setup" }
+    }
+    for f in input.fixtures {
+        if f.shape != "box" && f.shape != "cylinder" { fail Invalid { message: "unknown fixture shape" } }
+        let pos = triple(f.center_m)?
+        let size = triple(f.size_m)?
+        let .Some(part) = flight.Fixture.new(pos, size, rotation(f.rotation_xyzw)?, f.shape == "cylinder") else {
+            fail Invalid { message: "expected positive fixture extents and a unit rotation" }
+        }
+        if f.floating {
+            let m = flight.Mooring {
+                pivot: flight.v(pos.x, pos.y, 0.0)
+                along: flight.X.scale(size.x * 0.4), across: flight.Y.scale(size.y * 0.4)
+            }
+            if !m.valid() { fail Invalid { message: "invalid floating waterplane" } }
+            if s.moorings.len() > 255 { fail Invalid { message: "too many floating fixtures" } }
+            s.parts.push(m.attach(part, s.moorings.len()))
+            s.moorings.push(m)
+        } else { s.parts.push(part) }
+    }
+    if !s.moorings.is_empty() && input.water.is_none() {
+        fail Invalid { message: "floating fixtures require water" }
+    }
+    for a in input.canopies {
+        let .Some(crown) = flight.Canopy.new(triple(a.center_m)?, triple(a.size_m)?, rotation(a.rotation_xyzw)?, a.drag_per_m)
+            else { fail Invalid { message: "invalid canopy" } }
+        s.canopies.push(crown)
+    }
+    if input.terrain is .Some(g) {
+        let field = flight.Field { heights: g.heights_m, width: g.width, pitch: g.pitch_m }
+        if !field.valid() { fail Invalid { message: "expected a square, finite terrain grid with positive spacing" } }
+        s.width = g.width
+        s.pitch = g.pitch_m
+        s.heights = g.heights_m.clone()
+    }
+    if input.water is .Some(w) {
+        if !physical { fail Invalid { message: "water requires a quad setup" } }
+        prepare_water(mut s, w)?
+    }
+    s
+}
+
+priv fn with_course(s: Scene, run: flight.Course -> () fails E) fails E {
+    let patch = flight.Patch { width: 4, origin: flight.v(-1.5, -1.5, 0.0) }
+    let c = flight.Course {
+        boxes: s.boxes.view_of(), parts: s.parts.view_of(), canopies: s.canopies.view_of(), moorings: s.moorings.view_of()
+        terrain: flight.Field { heights: s.heights.view_of(), width: s.width, pitch: s.pitch }
+        water: flight.Water {
+            rows: s.water.view_of(), width: if s.water.is_empty() { 0 } else { 2 }, level: s.level, chop: s.chop
+            echoes: if s.response.is_empty() { flight.Patch {} } else { patch }, response: s.response.view_of()
+            wake: if s.ripples.is_empty() { flight.Patch {} } else { patch }, ripples: s.ripples.view_of()
+        }
+    }
+    run(c)?
+}
+
+test "scenario check rejects bodies without valid fixtures" {
+    let source = r#"{"name":"bad","position_m":[1,2,3],"quad":{},"fixtures":[{"shape":"cylinder","size_m":[0,1,1],"center_m":[0,0,1]}],"segments":[{"ticks":1,"throttle":0.0,"expect":{"up":[0,0,1]}}]}"#
+    let scene = std.json.decode<Scenario>(source)?
+    let result = try prepare(scene)
+    assert result.is_err()
+    let repaired = prepare(std.json.decode<Scenario>(source.replace("[0,1,1]", "[1,1,1]"))?)?
+    with_course(repaired) { c => assert c.parts.len() == 1 }
+}

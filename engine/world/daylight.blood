@@ -1,0 +1,77 @@
+namespace world
+
+pub const AFTERNOON: f32 = 15.5
+
+@derive(Copy, Eq)
+pub struct Daylight {
+    pub direction: flight.V
+    pub direct: flight.V
+    pub ambient: flight.V
+    pub solar: flight.V
+    pub night: f32
+    pub lamps: f32
+}
+
+priv fn smooth(low: f32, high: f32, x: f32) -> f32 {
+    if low >= high { return 0.0 }
+    let t = ((x - low) / (high - low)).clamp(0.0, 1.0)
+    t * t * (3.0 - 2.0 * t)
+}
+
+priv fn orbit(hour: f32, peak: f32) -> flight.V {
+    let (west, noon) = ((hour - 12.0) * (std.f32.TAU / 24.0)).sin_cos()
+    flight.v(noon * (1.0 - peak * peak).sqrt(), -west, peak * noon)
+}
+
+pub fn Day.light(d: Day, time: Option<f32>) -> Daylight {
+    let w = ((6500.0 - d.temperature) / 4000.0).clamp(-0.5, 1.0)
+    let key = flight.v(1.0 - 0.33 * (-w).max(0.0), 1.0 - 0.37 * w.abs(), 1.0 - 0.78 * w.max(0.0))
+    let sun = d.sun()
+    let .Some(selected) = time else {
+        return Daylight {
+            direction: sun, direct: key, ambient: flight.V.splat(1.0), solar: sun, night: 0.0, lamps: -1.0
+        }
+    }
+    // Both slider endpoints describe one instant, even at f32 precision.
+    let hour = if selected == 24.0 { 0.0 } else { selected }
+    let peak = (sun.z / orbit(AFTERNOON, 1.0).z).min(0.99)
+    let anchor = orbit(AFTERNOON, peak)
+    let north = d.azimuth * flight.RAD - anchor.y.atan2(anchor.x)
+    let solar = if hour == AFTERNOON { sun } else {
+        flight.Q.axis(flight.Z, north).rotate(orbit(hour, peak))
+    }
+    let altitude = solar.z.clamp(-1.0, 1.0).asin() * flight.DEG
+    let night = 1.0 - smooth(-12.0, 0.0, altitude)
+    let lamps = 1.0 - smooth(-4.0, 5.0, altitude)
+    let daylight = smooth(-4.0, 13.0, altitude)
+    let ambient = flight.v(0.32, 0.36, 0.44).lerp(flight.V.splat(1.0), daylight)
+        .lerp(flight.v(0.063, 0.103, 0.176), night)
+    let (source, direct) = if altitude >= 0.0 {
+        let noon = smooth(sun.z, peak, solar.z)
+        let white = key.lerp(flight.v(1.0, 0.97, 0.92), noon)
+        let color = flight.v(1.0, 0.32, 0.095).lerp(white, smooth(0.0, 13.0, altitude))
+        (solar, color.scale(smooth(0.0, 7.0, altitude)))
+    } else {
+        let moon = flight.Q.axis(flight.Z, north + 0.49).rotate(orbit(hour + 12.0, 0.57))
+        (moon, flight.v(0.077, 0.119, 0.192).scale(smooth(0.0, 9.0, -altitude)))
+    }
+    let direction = flight.v(source.x, source.y, source.z.max(0.002)).unit()
+    Daylight { direction, direct, ambient, solar, night, lamps }
+}
+
+test "local solar time preserves authored afternoon and changes light source at dusk" {
+    for p in PLACES {
+        let day = p.lighting()
+        assert day.light(.Some(AFTERNOON)).direction.dot(day.sun()) > 0.99999
+        let midnight = day.light(.Some(0.0))
+        assert midnight.night > 0.99 && midnight.lamps > 0.99 && midnight.direction.z > 0.5
+        assert day.light(.Some(12.0)).solar.z > 0.1
+    }
+}
+
+test "both midnight endpoints produce identical daylight and shadow keys" {
+    for p in PLACES {
+        let day = p.lighting()
+        assert day.light(.Some(0.0)) == day.light(.Some(24.0))
+    }
+}

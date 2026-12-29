@@ -1,0 +1,104 @@
+namespace lighting
+
+/// A material change reuses geometric visibility. A sun change also
+/// reuses floor contacts and face occlusion. Traffic has its own inputs.
+@derive(Copy)
+priv struct Keys {
+    visibility: u64
+    irradiance: u64
+    floor: u64
+    composite: u64
+    bricks: u64
+    occlusion: u64
+    charts: u64
+}
+
+priv fn hash_pixels(mut h: std.hash.Xxh64, samples: [[f32; 4]]) {
+    let bytes = [0u8; 16]
+    for v in samples {
+        for j in 0..4 { std.bytes.store_u32_le_slice(mut bytes, j * 4, v[j].to_bits()) }
+        h.update(bytes)
+    }
+}
+
+priv fn geometry_key(layout: ChartLayout, draw: [world.Surface], physical: [(u64, world.Surface)]) -> u64 {
+    let h = digest("directional-face-ao-v7")
+    hash_float(mut h, layout.volume.span)
+    hash_word(mut h, layout.size)
+    hash_word(mut h, layout.height)
+    hash_word(mut h, draw.len)
+    for (id, s) in physical {
+        hash_word(mut h, id)
+        hash_vec(mut h, s.center)
+        hash_vec(mut h, s.size)
+        hash_quat(mut h, s.rotation)
+        hash_word(mut h, if s.uses_round_proxy() { 1 } else { 0 })
+    }
+    // A material group can share physical proxies with another draw.
+    // Include the ordered face addresses so a new shelf fit cannot read
+    // an old occlusion buffer of the same length.
+    for f in layout.faces {
+        hash_word(mut h, f.key)
+        hash_word(mut h, descriptor(f).to_u64())
+    }
+    h.finish()
+}
+
+priv fn lighting_keys(
+    g: Grid, sun: flight.V, solids: [Solid], surface: [[f32; 4]], contacts: u64,
+    feet: [Vec<[f32; 4]>; 4], points: [flight.V], intervals: u64,
+) -> Keys {
+    let shapes = digest("probe-layout-v5")
+    hash_float(mut shapes, g.volume.span)
+    hash_float(mut shapes, g.volume.height)
+    hash_word(mut shapes, g.width)
+    hash_word(mut shapes, g.layers)
+    let floor = digest("contact-v4")
+    hash_word(mut floor, g.floor)
+    let material = digest("diffuse-v9")
+    hash_pixels(mut material, surface)
+    for solid in solids {
+        if !solid.lamp {
+            hash_shape(mut shapes, solid)
+            hash_float(mut shapes, solid.radius)
+        }
+        let lamp: u64 = if solid.lamp { 1 } else { 0 }
+        hash_shape(mut material, solid)
+        hash_word(mut material, lamp)
+        hash_vec(mut material, solid.color)
+        if solid.lo.z < FLOOR_REACH {
+            hash_shape(mut floor, solid)
+            hash_word(mut floor, lamp)
+            if solid.lamp { hash_vec(mut floor, solid.color) }
+        }
+    }
+
+    let visibility = shapes.finish()
+    hash_word(mut material, visibility)
+    hash_vec(mut material, sun)
+    let irradiance = material.finish()
+    let composite = digest("ground-v2")
+    if g.place == .Koket {
+        composite.update("interior-planes-v4")
+        hash_word(mut composite, contacts)
+        for plane in feet {
+            hash_word(mut composite, plane.len())
+            hash_pixels(mut composite, plane)
+        }
+    } else {
+        hash_word(mut composite, floor.finish())
+        hash_word(mut composite, irradiance)
+    }
+
+    let local = digest("near-field-v7")
+    hash_word(mut local, irradiance)
+    hash_word(mut local, intervals)
+    for p in points { hash_vec(mut local, p) }
+    let bricks = local.finish()
+    local.update("packed-atlas-v6")
+    hash_word(mut local, contacts)
+    Keys {
+        visibility, irradiance, floor: floor.finish(), composite: composite.finish()
+        bricks, occlusion: contacts, charts: local.finish()
+    }
+}

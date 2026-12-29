@@ -1,0 +1,246 @@
+namespace art.recipe_appliances
+
+// All profiles on the kitchen bench are measured in millimetres.
+priv fn paper() -> art.Form {
+    let m = art.Form { name: "paper" }
+
+    // Follow the outside up to the open rim and fold back down the inside.
+    // The filter pleats soften as the paper narrows towards the drip valve.
+    let profile: [(f64, f64, f64); 8] = [
+        (234.0, 21.0, 0.0), (279.0, 53.0, 1.6), (311.0, 65.0, 3.8), (330.0, 66.0, 4.1),
+        (330.0, 65.2, 4.1), (311.0, 64.2, 3.8), (279.0, 52.2, 1.6), (234.0, 20.2, 0.0),
+    ]
+    let pleats: Vec<Vec<[f64; 3]>> = []
+    for (z, r, ripple) in profile {
+        let rim = Vec.with_capacity<[f64; 3]>(52)
+        for i in 0..52 {
+            let a = art.TAU * i.to_f64() / 52.0
+            let radius = r + ripple * ((i % 2).to_f64() - 0.5 + 0.261 * (6.0 * a).sin())
+            let height = z + ripple * 0.422 * (3.0 * a + 0.4).sin()
+            rim.push([radius * a.cos(), radius * a.sin(), height])
+        }
+        pleats.push(move rim)
+    }
+    m.loft(pleats, 0, false)
+
+    // The wet grounds sink in the middle, leaving a lighter stain at the edge.
+    let bed: [(f64, f64); 6] = [
+        (258.0, 40.0), (276.0, 51.0), (277.0, 44.0), (271.0, 31.0), (267.0, 18.0), (264.0, 6.0),
+    ]
+    let grounds: Vec<Vec<[f64; 3]>> = []
+    for (z, r) in bed {
+        let row = Vec.with_capacity<[f64; 3]>(24)
+        for i in 0..24 {
+            let a = art.TAU * i.to_f64() / 24.0
+            let uneven = 1.2 * (3.0 * a + 0.52 * r).sin() + 0.73 * (8.0 * a + 0.27 * z).sin()
+            row.push([r * a.cos(), r * a.sin(), z + uneven])
+        }
+        grounds.push(move row)
+    }
+    m.loft(grounds, 0, true, [1, 2, 2, 1, 1, 1, 1])
+    move m
+}
+
+priv fn hinge() -> art.Form {
+    let m = art.Form { name: "hinge" }
+
+    // Two walls meet in the rolled lip of the carafe.
+    let stations: [(f64, f64, f64); 4] = [
+        (-77.0, 7.0, 177.0), (-72.0, 12.0, 174.0), (-64.0, 16.0, 166.0), (-49.0, 22.0, 158.0),
+    ]
+    let wall: [(f64, f64); 9] = [
+        (-1.0, 1.0), (-0.95, 0.65), (-0.71, 0.23), (-0.36, 0.06), (0.0, 0.0),
+        (0.36, 0.06), (0.71, 0.23), (0.95, 0.65), (1.0, 1.0),
+    ]
+    let spout: Vec<Vec<[f64; 3]>> = []
+    for (x, width, z) in stations {
+        let section = Vec.with_capacity<[f64; 3]>(2 * wall.len())
+        for (y, t) in wall { section.push([x, y * width, z + t * (184.0 - z)]) }
+        for i in 0..wall.len() {
+            let (y, t) = wall[wall.len() - 1 - i]
+            section.push([x, 0.846 * y * width, z + (0.78 * t + 0.22) * (184.0 - z)])
+        }
+        spout.push(move section)
+    }
+    m.loft(spout)
+    for sign in art.SIDES {
+        let edge: Vec<[f64; 3]> = []
+        for (x, width, _) in stations { edge.push([x, sign * width * 0.913, 183.5]) }
+        m.pipe(edge, 1.33, 6, 1)
+    }
+
+    // Hinge plates straddle a through pin under the ridged thumb rest.
+    for sign in art.SIDES {
+        let y = 10.0 * sign
+        m.plate([[41.0, y - 2.0], [62.0, y - 2.0], [62.0, y + 2.0], [41.0, y + 2.0]],
+                167.0, 190.0, 1, 1.2)
+    }
+    m.turn([57.0, 0.0, 183.0], art.Y, [[-14.0, 3.1], [-12.0, 4.2], [12.0, 4.2], [14.0, 3.1]], 10, 2)
+    m.plate([[51.0, -7.0], [78.0, -10.0], [85.0, -7.0], [85.0, 7.0], [78.0, 10.0], [51.0, 7.0]],
+            180.0, 187.0, 1, 1.7)
+    for i in 0..4 {
+        let x = 68.0 + 3.7 * i.to_f64()
+        m.pipe([[x, -7.0, 187.0], [x, 7.0, 187.0]], 0.87, 5, 1)
+    }
+    move m
+}
+
+priv fn crema() -> art.Form {
+    let m = art.Form { name: "crema" }
+    let profile: [(f64, f64, f64); 7] = [
+        (36.0, 68.0, 0.0), (36.2, 70.7, 0.0), (34.0, 69.8, 0.21), (31.0, 69.4, 1.0),
+        (26.0, 69.2, 1.0), (13.0, 69.1, 0.41), (3.0, 69.1, 0.0),
+    ]
+    let sections: Vec<Vec<[f64; 3]>> = []
+    for (r, h, spread) in profile {
+        let row = Vec.with_capacity<[f64; 3]>(48)
+        for i in 0..48 {
+            let a = art.TAU * i.to_f64() / 48.0
+            let variation = 1.3 * (5.0 * a + 0.71).sin() + 0.77 * (9.0 * a).sin() + 0.42 * (16.0 * a).sin()
+            let radius = r + variation * spread
+            row.push([radius * a.cos(), radius * a.sin(), h])
+        }
+        sections.push(move row)
+    }
+    m.loft(sections, 0, true, [1, 1, 1, 1, 0, 0, 0, 0])
+
+    // Two small groups of bubbles caught against the glaze.
+    let bubbles: [f64; 10] = [0.71, 1.22, 0.58, 1.02, 0.71, 0.68, 0.94, 1.2, 0.76, 0.63]
+    for i in 0..bubbles.len() {
+        let a = 1.83 + 0.076 * i.to_f64() + if i > 5 { 0.842 } else { 0.0 }
+        let r = 33.6 + 0.61 * (i.to_f64() * 1.52).sin()
+        let size = bubbles[i]
+        m.turn([a.cos() * r, a.sin() * r, 69.6], art.Z,
+               [[0.0, size], [0.57, size * 0.88], [size + 0.211, size * 0.46]], 7, 0, true, [1, 1, 1, 2])
+    }
+    move m
+}
+
+priv fn ears() -> art.Form {
+    let m = art.Form { name: "ears" }
+    for side in art.SIDES {
+        let lug: Vec<[f64; 2]> = [
+            [102.0, side * 27.0], [121.0, side * 29.0], [137.0, side * 37.0],
+            [137.0, side * 47.0], [120.0, side * 52.0], [102.0, side * 48.0],
+        ]
+        if side < 0.0 { lug.reverse() }
+        m.plate(lug, 85.0, 98.0, 0, 3.0)
+        m.turn([120.0, side * 41.0, 91.0], [0.91, side * 0.37, 0.0],
+               [[-12.0, 7.7], [-7.0, 10.0], [2.0, 9.0], [7.0, 6.0]], 9)
+    }
+    move m
+}
+
+priv fn knob() -> art.Form {
+    let m = art.Form { name: "knob" }
+
+    // Turn the dished lid button with a recessed enamel band.
+    m.turn(art.ZERO, art.Z, [
+        [132.0, 16.0], [134.0, 21.0], [136.0, 17.5], [138.0, 12.0], [144.0, 12.0],
+        [148.0, 17.0], [153.0, 24.0], [157.0, 26.0], [162.0, 26.0], [165.0, 24.0],
+        [166.0, 18.0], [166.0, 14.0], [163.8, 13.0], [163.7, 4.0],
+    ], 24, 0, true, [0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 1, 1, 1])
+    m.plate([[7.0, -5.0], [9.0, 4.0], [4.0, -1.0], [0.0, 6.0],
+             [-4.0, -1.0], [-9.0, 4.0], [-7.0, -5.0]], 163.6, 165.4, 0, 0.46)
+    move m
+}
+
+// The elliptical sections curl back at the tip. Their centres bow forward
+// to hollow out the face of the spoon without flattening the underside.
+priv fn spoon() -> art.Form {
+    let m = art.Form { name: "spoon" }
+    let sections: [(f64, f64, f64, f64, f64); 12] = [
+        (-5.0, 6.0, 6.0, 0.0, 0.0), (6.0, 7.0, 6.0, 0.0, 0.0), (14.0, 12.0, 5.0, -1.0, 1.3),
+        (21.0, 18.0, 4.1, -3.0, 3.8), (31.0, 24.0, 3.0, -4.0, 7.3), (43.0, 28.0, 2.8, -5.0, 9.0),
+        (56.0, 27.0, 2.6, -7.0, 9.2), (66.0, 24.0, 2.3, -9.0, 7.6), (74.0, 19.0, 2.2, -10.0, 5.0),
+        (80.0, 13.0, 2.0, -10.0, 2.1), (83.0, 7.0, 1.8, -10.0, 0.6), (84.0, 2.0, 1.4, -10.0, 0.0),
+    ]
+    let bowl: Vec<Vec<[f64; 3]>> = []
+    for (z, width, thickness, back, bow) in sections {
+        let row = Vec.with_capacity<[f64; 3]>(16)
+        for i in 0..16 {
+            let (y, x) = (i.to_f64() * art.TAU / 16.0).sin_cos()
+            row.push([width * x, back + bow * (1.0 - x * x) + thickness * y, z])
+        }
+        bowl.push(move row)
+    }
+    m.loft(bowl)
+    m.turn(art.ZERO, art.Z, [[-42.0, 6.6], [-39.0, 7.2], [-25.0, 7.3], [-21.0, 6.7]], 12)
+    m.turn(art.ZERO, art.Z, [[-39.0, 7.5], [-34.0, 7.6]], 12, 2, false)
+    m.turn(art.ZERO, art.Z, [[-28.0, 7.6], [-26.0, 7.6]], 12, 1, false)
+    move m
+}
+
+// Use the same rays for the hole and the surrounding contour. Adjacent
+// faces then meet along the whole chamfer, even at the square shoulders.
+priv fn outline(bevel: f64, y: f64, eye: f64 = 0.0) -> Vec<[f64; 3]> {
+    let r = 20.5 - bevel
+    let row = Vec.with_capacity<[f64; 3]>(20)
+    for i in 0..13 {
+        let (sin, cos) = (i.to_f64() * art.TAU / 24.0).sin_cos()
+        row.push([r * cos, y, r * sin])
+    }
+    let shoulders: [(f64, f64); 7] = [
+        (-r, -13.0), (-r, -28.0), (-r, -69.0), (0.0, -69.0), (r, -69.0), (r, -28.0), (r, -13.0),
+    ]
+    for (x, z) in shoulders {
+        row.push([x, y, z])
+    }
+    if eye > 0.0 {
+        for p in mut row {
+            let k = eye / (p[0] * p[0] + p[2] * p[2]).sqrt()
+            p[0] *= k
+            p[2] *= k
+        }
+    }
+    move row
+}
+
+priv fn board() -> art.Form {
+    let m = art.Form { name: "board" }
+    m.loft([
+        outline(1.9, -11.5), outline(1.5, -11.5, 8.9), outline(1.5, -9.6, 7.0),
+        outline(1.5, 9.6, 7.0), outline(1.5, 11.5, 8.9), outline(1.9, 11.5),
+        outline(0.0, 9.6), outline(0.0, -9.6), outline(1.9, -11.5),
+    ], 0, false, [0, 0, 1, 1, 1, 0, 0, 0, 0, 0])
+
+    // Thread the leather tag through the eye and knot its free end.
+    m.pipe([[4.0, 14.8, 7.0], [2.0, 14.7, 3.0], [0.0, 13.0, 1.0], [0.0, 8.0, 1.0],
+            [0.0, -9.0, 1.0], [0.0, -14.0, 3.0], [-2.0, -16.0, 8.0]], 2.28, 7, 1)
+    m.turn([-2.0, -16.0, 7.0], [0.28, 0.0, 1.0],
+           [[-6.0, 1.9], [-4.0, 3.7], [0.0, 4.3], [3.0, 3.1], [5.0, 1.8]], 8, 1)
+    move m
+}
+
+priv fn clasp() -> art.Form {
+    let m = art.Form { name: "clasp" }
+    m.turn([-8.0, -3.2, -8.0], art.X, [[-2.0, 2.4], [0.0, 3.1], [16.0, 3.1], [18.0, 2.4]], 8, 1)
+    for sign in art.SIDES {
+        let a = sign * 6.8
+        m.pipe([[a, -2.0, -7.0], [a, -5.0, -10.0], [a, -5.0, -25.0],
+                [a, -4.0, -28.0], [0.0, -4.0, -28.0]], 1.1, 6)
+    }
+    m.plate([[-5.0, -4.0], [5.0, -4.0], [5.0, 1.0], [-5.0, 1.0]], -40.0, -21.0, 0, 1.1)
+    m.turn([0.0, -4.0, -23.0], art.X, [[-8.0, 1.8], [8.0, 1.8]], 8)
+    m.turn([0.0, 0.0, -35.0], [0.0, -1.0, 0.0], [[0.0, 2.1], [5.0, 2.1], [5.9, 1.7]], 7, 1)
+    move m
+}
+
+pub fn build() -> Vec<art.Form> {
+    let fittings: Vec<art.Form> = [paper(), hinge(), crema(), ears(), knob(), spoon(), board(), clasp()]
+    for m in mut fittings { m.scale(0.001) }
+    move fittings
+}
+
+test "the cutting board leaves the chamfered eye open around the leather tag" {
+    let m = board()
+    // Twenty quads connect the two inner rings. No face crosses the eye.
+    for i in 40..60 {
+        let wall = m.faces[i]
+        assert wall.slot == 1 && wall.points.len() == 4
+        for p in wall.points {
+            assert (p[0] * p[0] + p[2] * p[2] - 49.0).abs() < 0.00001
+            assert (p[1].abs() - 9.6).abs() < 0.00001
+        }
+    }
+}

@@ -1,0 +1,261 @@
+namespace studio
+
+priv fn dimensions(window: mac.Window) -> Option<Screen> needs { mac.SDL } {
+    let (width, height) = window.dimensions(true)
+    let (points, _) = window.dimensions(false)
+    if width == 0 || height == 0 || points == 0 { return .None }
+    let panel = (WIDTH * width.to_f32() / points.to_f32()).round().to_u64()
+    if panel >= width || panel == 0 { return .None }
+    .Some(Screen { width, height, panel })
+}
+
+/// Capture both UI and socket saves on the window thread in edit order.
+/// One worker performs the filesystem work and acknowledges the commit.
+priv fn file(q: Inbox, mut panel: Panel, task: FileAction, move reply: Option<std.sync.Sink<Reply>>) {
+    let job = match task { .Save => FileJob.Save(panel.preview.export()), .Load => FileJob.Load }
+    if !q.file(move job, move reply) {
+        panel.notice = .Some(if task == .Save { Notice.SaveError } else { Notice.LoadError })
+    }
+}
+
+priv fn events(mut input: Input, window: mac.Window, site: world.Site, catalog: Catalog, q: Inbox, mut dirty: bool)
+    -> bool needs { mac.SDL, std.sys.Stdio } {
+    let e = mac.Event.new()
+    while mac.SDL.poll(mut e) {
+        let (w, h) = window.dimensions(false)
+        // Until the new collision course arrives, keep viewport picks on the
+        // visible world and allow panel edits to supersede the pending bake.
+        if site.place != input.panel.preview.active.place && e.kind == mac.DOWN && e.xy().0 < w.to_f32() - WIDTH {
+            continue
+        }
+        let activity = Activity.Idle
+        site.with_course() { course =>
+            activity = input.event(e, w.to_f32(), h.to_f32(), course, catalog) catch {
+                Error { message } => {
+                    std.sys.Stdio.eprintln(message)
+                    input.panel.notice = .Some(.EditError)
+                    Activity.Redraw
+                }
+            }
+        }
+        match activity {
+            .Quit => return false,
+            .Idle => continue,
+            .File(task) => file(q, mut input.panel, task, .None),
+            .Redraw => {}
+        }
+        dirty = true
+    }
+    true
+}
+
+priv fn Studio.apply(mut s: Studio, mut panel: Panel, catalog: Catalog, frame: Frame, move action: Operation)
+    -> str needs { metal.Compiler, std.tasks.Tasks, std.sys.Clock, std.sys.Fs, metal.Metal, overlay.Quartz }
+    fails { Error, metal.Error, workers.Invalid } {
+    let preview = if action is .Edit(text) { panel.preview.edited(catalog, text)? } else { panel.preview.clone() }
+    let capture = action is .Capture
+    match move action {
+        .Fleet(fleet) => s.replace_fleet(fleet)?,
+        .Scenery(source) => s.replace_scene(mut preview, move source)?,
+        .Shaders => {
+            s.inspector.readout.shader_error = true
+            s.replace_shaders(preview, Layer.source()?)?
+        }
+        .Capture | .Edit(_) => {}
+    }
+    s.sync(mut preview)?
+    preview.resolve_drop(catalog, s.map.site)
+    panel.preview = move preview
+    panel.readout = s.inspector.readout
+    panel.notice = .None
+    if capture {
+        let path = "target/studio.png"
+        s.capture(panel, catalog, frame, path)?
+        return move path
+    }
+    panel.preview.report(catalog, s.revision, panel.readout)
+}
+
+priv fn Studio.request(mut s: Studio, mut input: Input, catalog: Catalog, frame: Frame, q: Inbox, move request: Request)
+    -> Activity needs { metal.Compiler, std.tasks.Tasks, std.sys.Clock, std.sys.Fs, metal.Metal, overlay.Quartz } {
+    let Request { action, reply } = move request
+    match move action {
+        .Quit => {
+            answer(move reply, .Ok("Closed"))
+            return .Quit
+        }
+        .File(task) => file(q, mut input.panel, task, .Some(move reply)),
+        .Notify(notice) => {
+            input.panel.notice = .Some(notice)
+            answer(move reply, .Ok(""))
+        }
+        .Report => {
+            let state = input.panel.preview.report(catalog, s.revision, input.panel.readout)
+            answer(move reply, .Ok(move state))
+            return .Idle
+        }
+        .Export => {
+            answer(move reply, .Ok(input.panel.preview.export()))
+            return .Idle
+        }
+        .Preview(operation) => {
+            let edit = operation is .Edit(_)
+            let response: Reply = try {
+                let value = s.apply(mut input.panel, catalog, frame, move operation)?
+                if edit { input.release() }
+                .Ok(move value)
+            } catch {
+                Error { message } => .Failure(move message),
+                metal.Error { message } => .Failure(move message),
+                workers.Invalid { message } => .Failure(move message),
+            }
+            input.panel.readout = s.inspector.readout
+            answer(move reply, move response)
+        }
+    }
+    .Redraw
+}
+
+priv fn Studio.refresh(mut s: Studio, mut input: Input, stable: Preview, catalog: Catalog, worker: Baker) -> bool
+    needs { std.sys.Fs, std.sys.Stdio, metal.Metal } {
+    let dragging = input.placing()
+    let rebuilt = s.poll(mut input.panel.preview, dragging, worker) catch {
+        metal.Error { message } | workers.Invalid { message } => {
+            std.sys.Stdio.eprintln("Keeping the previous scene. $message")
+            input.release()
+            input.panel.preview = stable.clone()
+            input.panel.notice = .Some(.SceneryError)
+            s.inspector.readout.placing = false
+            true
+        }
+    }
+    if !s.inspector.readout.placing && !s.busy() {
+        input.panel.preview.resolve_drop(catalog, s.map.site)
+    }
+    input.panel.readout = s.inspector.readout
+    rebuilt
+}
+
+priv fn window_loop(ctx: metal.Context, q: Inbox, runtime: Runtime, scripted: bool, worker: Baker)
+    needs { metal.Compiler, std.tasks.Tasks, std.sys.Clock, std.sys.Fs, std.sys.Stdio, metal.Metal, overlay.Quartz, mac.SDL }
+    fails { metal.Error, workers.Invalid } {
+    if !mac.SDL.init(0x20) { fail mac.error("Initialize video") }
+    defer mac.SDL.quit()
+    let window = mac.Window.sized(ctx, c"Frottle Studio", .Double, [1180, 720], [840, 640], scripted)?
+    defer window.close()
+    let input = Input.new()
+    input.panel.preview.runtime = runtime
+    let catalog = Catalog.new()
+    let stage = Studio.open(ctx, mut input.panel.preview)?
+    defer Studio.close(move stage)
+
+    if scripted { stage.check_shaders(input.panel, catalog)? }
+
+    let frames = metal.Presentations.new(true)
+    defer frames.close()
+    let targets = metal.Resources.new()
+    defer targets.clear()
+    let initial = dimensions(window) ?? Screen { width: 1180, height: 720, panel: 336 }
+    let frame = Frame.new(mut targets, ctx, initial)?
+    window.resize(initial.width, initial.height)
+
+    let stable = input.panel.preview.clone()
+    if scripted { input.panel.preview.bake = .Some(.Quick) }
+    let dirty = true
+    let previous = mac.SDL.ticks()
+    let submitted: Option<u64> = .None
+    let notice: Option<Notice> = .None
+    let notified: u64 = 0
+
+    while !q.stopped() {
+        let pool = metal.Metal.push()
+        defer metal.Metal.pop(pool)
+        let now = mac.SDL.ticks()
+        let dt = (now - previous).to_f32() * 0.000000001
+        previous = now
+        if input.panel.preview.playing { dirty = true }
+        input.panel.preview.advance(dt)
+        let edited = false
+        if !scripted {
+            if !events(mut input, window, stage.map.site, catalog, q, mut edited) { return }
+            if mac.SDL.flags(window.id) & 0x200 != 0 && input.travel(dt) { dirty = true }
+        }
+        if stage.refresh(mut input, stable, catalog, worker) || edited {
+            // Save one rollback point per committed edit. Orbital animation,
+            // idle frames and pending slider drags need no snapshots.
+            if !stage.inspector.readout.placing && !stage.busy() { stable = input.panel.preview.clone() }
+            dirty = true
+        }
+
+        let screen = dimensions(window)
+        if screen is .Some(next) && next != frame.screen {
+            let r = metal.Resources.new()
+            defer r.clear()
+            frame = Frame.new(mut r, ctx, next)?
+            std.mem.swap(mut targets, mut r)
+            window.resize(next.width, next.height)
+            dirty = true
+        }
+        if !stage.busy() && q.next(0) is .Some(request) {
+            let activity = stage.request(mut input, catalog, frame, q, move request)
+            if activity == .Quit { return }
+            if activity == .Redraw {
+                if !stage.inspector.readout.placing { stable = input.panel.preview.clone() }
+                notified = now
+                dirty = true
+            }
+        }
+
+        if input.panel.notice != notice {
+            notice = input.panel.notice
+            notified = now
+        } else if notice.is_some() && now - notified > 3000000000 {
+            input.panel.notice = .None
+            notice = .None
+            dirty = true
+        }
+
+        let p = input.panel.preview
+        if !p.profile { submitted = .None }
+        if p.profile || (p.rpm > 0.0 && p.subject() == .Model) { dirty = true }
+        if screen.is_none() || !dirty { mac.SDL.delay(20); continue }
+        let .Some(slot) = frames.available()? else { mac.SDL.delay(1); continue }
+        let .Some(drawable) = metal.Metal.drawable(window.layer) else { mac.SDL.delay(10); continue }
+        let start = mac.SDL.ticks()
+        let target = metal.Metal.drawable_texture(drawable)
+        let visible = if stage.map.place == p.active.place { p } else { stable }
+        let cmd = stage.draw(visible, input.panel, catalog, frame, slot, target)?
+        frames.send(cmd, drawable)
+        if p.profile {
+            let end = mac.SDL.ticks()
+            if submitted is .Some(last) {
+                stage.inspector.frame((end - last).to_f32() * 0.000001, (end - start).to_f32() * 0.000001)
+            }
+            submitted = .Some(end)
+        }
+        dirty = false
+    }
+}
+
+@derive(Copy, Eq)
+pub enum Window { Editor, Test }
+
+pub fn interactive(ctx: metal.Context, q: Inbox, runtime: Runtime, mode: Window)
+    needs { metal.Compiler, std.tasks.Tasks, std.sys.Clock, std.sys.Fs, std.sys.Stdio, metal.Metal, overlay.Quartz, mac.SDL }
+    fails { Error } {
+    let worker = Baker.new()
+    defer Baker.close(move worker)
+    scope {
+        let task = fork { worker.run() }
+        let result: Result<(), Error> = try {
+            window_loop(ctx, q, runtime, mode == .Test, worker)?
+            .Ok(())
+        } catch {
+            metal.Error { message } => .Err(Error { message: move message }),
+            workers.Invalid { message } => .Err(Error { message: move message }),
+        }
+        worker.stop()
+        std.tasks.Task.join_ok(move task)
+        result?
+    }
+}

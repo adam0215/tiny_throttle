@@ -1,0 +1,227 @@
+namespace studio
+
+pub const MOUSE_LEAVE: u32 = 0x20d
+pub const PINCH: u32 = 0x711
+
+@derive(Copy, Eq)
+pub enum Activity { Idle, Redraw, File(FileAction), Quit }
+
+@derive(Copy, Eq)
+priv enum Drag { Orbit, Pan, Slider(Slider, bool) }
+
+pub struct Input {
+    pub panel: Panel
+    priv drag: Option<Drag> = .None
+    priv keys: [bool; 8] = [false; 8]
+}
+
+pub fn Input.new() -> Input { Input { panel: Panel.new() } }
+
+pub fn Input.release(mut input: Input) {
+    input.drag = .None
+    input.panel.hover = .None
+    input.keys = [false; 8]
+}
+
+pub fn Input.placing(input: Input) -> bool {
+    let p = input.panel.preview
+    (p.workspace == .World || (p.workspace == .Lighting && p.editing_probes)) && input.drag is .Some(.Slider(_, _))
+}
+
+priv fn Input.key(mut input: Input, scancode: u32, down: bool) {
+    // SDL physical scancodes for W S A D Q E and both shift keys.
+    let keys: [u32; 8] = [26, 22, 4, 7, 20, 8, 225, 229]
+    for i in 0..keys.len() {
+        if scancode == keys[i] { input.keys[i] = down }
+    }
+}
+
+priv fn difference(a: bool, b: bool) -> f32 {
+    if a == b { 0.0 } else if a { 1.0 } else { -1.0 }
+}
+
+pub fn Input.travel(mut input: Input, dt: f32) -> bool {
+    if !input.panel.preview.camera.free || input.panel.preview.subject() != .World { return false }
+    let k = input.keys
+    let step = dt.clamp(0.0, 0.06) * if k[6] || k[7] { 32.0 } else { 9.0 }
+    let dx = difference(k[3], k[2]) * step
+    let dy = difference(k[0], k[1]) * step
+    let dz = difference(k[5], k[4]) * step
+    if dx == 0.0 && dy == 0.0 && dz == 0.0 { return false }
+    input.panel.preview.playing = false
+    input.panel.preview.camera.translate(dx, dy, dz)
+    true
+}
+
+pub fn probe_center(probe: [f32; 4]) -> flight.V { flight.v(probe[0], probe[1], probe[2]) }
+
+priv fn Preview.pick_probe(mut p: Preview, x: f32, y: f32, w: f32, h: f32) {
+    let lens = p.view(w / h).lens
+    let best: f32 = 144.0
+    for i in 0..6 {
+        let .Some(pixel) = lens.project(probe_center(p.active.settings.probes[i])) else { continue }
+        let dx = x - (1.0 + pixel.x) * w * 0.5
+        let dy = y - (1.0 - pixel.y) * h * 0.5
+        let squared = dx * dx + dy * dy
+        if squared <= best {
+            best = squared
+            p.active.probe = i
+        }
+    }
+}
+
+/// Pick in the same logical viewport as the rendered guides. Short sweeps
+/// preserve foreground contacts even when an entire hill fits in one pixel.
+priv fn Preview.pick(mut p: Preview, x: f32, y: f32, w: f32, h: f32, place: bool, course: flight.Course) fails { Error } {
+    let lens = p.view(w / h).lens
+    let ray = lens.ray(2.0 * x / w - 1.0, 1.0 - 2.0 * y / h)
+    if !place {
+        let nearest = std.f32.INFINITY
+        for i in 0..p.active.placement.count {
+            let .Some(hit) = p.active.placement.objects[i].hit(lens.eye, ray) else { continue }
+            if hit < nearest {
+                nearest = hit
+                p.active.placement.selected = i
+            }
+        }
+        return
+    }
+    if ray.z >= -0.001 || lens.eye.z <= 0.0 || p.active.placement.count == CAPACITY { return }
+    let start = lens.eye
+    for _ in 0..64 {
+        let end = start.add(ray.scale(16.0))
+        let t = course.clearance(start, end, 0.0)
+        if t < 1.0 {
+            let ground = start.lerp(end, t)
+            ground.z = ground.z.max(0.0)
+            if ground.finite() && ground.x.abs().max(ground.y.abs()) <= limit(p.active.place) && ground.z <= 90.0 {
+                p.active.placement.add(mut p.active.history, ground)?
+            }
+            return
+        }
+        if end.z < 0.0 { return }
+        start = end
+    }
+}
+
+priv fn Preview.shortcut(mut p: Preview, key: u32, catalog: Catalog) -> Activity fails { Error } {
+    // SDL translates printable shortcuts (F, M, L, T, P, R, 1..4 and B)
+    // to lowercase Unicode keycodes. Movement uses physical positions instead.
+    let world_view = p.subject() == .World
+    match key {
+        27 => return .Quit,
+        102 if world_view => { let _ = Control.Fly.apply(mut p, catalog, 0.0)? }
+        109 if world_view => p.next_world(),
+        108 if world_view => { let _ = Control.Launch.apply(mut p, catalog, 0.0)? }
+        116 if world_view => { let _ = Control.Tour.apply(mut p, catalog, 0.0)? }
+        112 => p.profile = !p.profile,
+        9 => p.compare(),
+        114 | 49 => p.preset(.ThreeQuarter),
+        50 => p.preset(.Front),
+        51 => p.preset(.Side),
+        52 => p.preset(.Top),
+        98 => p.backdrop = !p.backdrop,
+        8 => p.reset(),
+        _ => return .Idle,
+    }
+    .Redraw
+}
+
+/// Record one transform per drag, including a press that moves the slider
+/// immediately, but leave undo untouched when the thumb has not moved.
+priv fn Input.adjust(mut input: Input, slider: Slider, remembered: bool, x: f32) {
+    let before = input.panel.preview.active.placement.selection()
+    slider.drag(mut input.panel.preview, (x - INSET - 8.0) / BAR)
+    let recorded = remembered || input.panel.preview.active.history.remember(input.panel.preview.active.placement, before)
+    input.drag = .Some(.Slider(slider, recorded))
+}
+
+priv fn Input.press(mut input: Input, e: mac.Event, catalog: Catalog, w: f32, h: f32, course: flight.Course)
+    -> Activity fails { Error } {
+    let (x, y) = e.xy()
+    input.drag = .None
+    if x < w {
+        let workspace = input.panel.preview.workspace
+        input.panel.hover = .None
+        match e.button() {
+            1 => {
+                input.panel.preview.playing = false
+                if e.clicks() == 2 { input.panel.preview.preset(.ThreeQuarter) }
+                else {
+                    if workspace == .World { input.panel.preview.pick(x, y, w, h, false, course)? }
+                    else if workspace == .Lighting && input.panel.preview.editing_probes {
+                        input.panel.preview.pick_probe(x, y, w, h)
+                    }
+                    input.drag = .Some(.Orbit)
+                }
+            }
+            2 => {
+                input.panel.preview.playing = false
+                input.drag = .Some(.Pan)
+            }
+            3 if workspace == .World => input.panel.preview.pick(x, y, w, h, true, course)?,
+            _ => return .Idle,
+        }
+        return .Redraw
+    }
+    if e.button() != 1 { return .Idle }
+    let layout = input.panel.preview.layout(catalog)
+    let .Some(control) = layout.hit(x - w, y - (h - HEIGHT) * 0.5) else { return .Idle }
+    if control is .Adjust(k) { input.adjust(k, false, x - w) }
+    else if control.apply(mut input.panel.preview, catalog, x - w)? is .Some(action) { return .File(action) }
+    .Redraw
+}
+
+priv fn Input.motion(mut input: Input, e: mac.Event, catalog: Catalog, w: f32, h: f32) -> Activity {
+    let (x, y) = e.xy()
+    let previous = input.panel.hover
+    input.panel.hover = if x < w { .None } else { input.panel.preview.layout(catalog).hit(x - w, y - (h - HEIGHT) * 0.5) }
+    let dx = std.f32.from_bits(e.words[5])
+    let dy = std.f32.from_bits(e.words[6])
+    match input.drag {
+        .Some(.Orbit) => input.panel.preview.camera.orbit(dx, dy),
+        .Some(.Pan) => {
+            let speed: f32 = match input.panel.preview.subject() { .Model => 0.0005, .Swatch => 0.003, .World => 0.065 }
+            input.panel.preview.camera.translate(-dx * speed, 0.0, dy * speed)
+        }
+        .Some(.Slider(k, remembered)) => input.adjust(k, remembered, x - w),
+        .None if previous == input.panel.hover => return .Idle,
+        .None => {}
+    }
+    .Redraw
+}
+
+pub fn Input.event(mut input: Input, e: mac.Event, width: f32, height: f32, course: flight.Course, catalog: Catalog)
+    -> Activity fails { Error } {
+    let w = (width - WIDTH).max(1.0)
+    let h = height.max(1.0)
+    match e.kind {
+        mac.QUIT | mac.CLOSE => return .Quit,
+        mac.BLUR => input.release(),
+        MOUSE_LEAVE => input.panel.hover = .None,
+        mac.DOWN => return input.press(e, catalog, w, h, course)?,
+        mac.UP => input.drag = .None,
+        mac.MOTION => return input.motion(e, catalog, w, h),
+        mac.WHEEL => {
+            if std.f32.from_bits(e.words[5]) >= w { return .Idle }
+            let dy = std.f32.from_bits(e.words[3])
+            input.panel.preview.camera.magnify((dy * 0.095).exp())
+        }
+        PINCH => input.panel.preview.camera.magnify(std.f32.from_bits(e.words[0])),
+        mac.KEY_DOWN | mac.KEY_UP => {
+            input.key(e.words[2], e.kind == mac.KEY_DOWN)
+            if e.kind != mac.KEY_DOWN || e.repeat() { return .Idle }
+            let key = e.key()
+            // Reset, A/B and location changes replace the draft that owns
+            // the drag's undo record. The next draft starts with no drag.
+            if key == 8 || key == 9 || (key == 109 && input.panel.preview.subject() == .World) {
+                input.drag = .None
+                input.panel.hover = .None
+            }
+            return input.panel.preview.shortcut(key, catalog)?
+        }
+        _ if e.kind < 0x202 || e.kind >= 0x300 => return .Idle,
+        _ => {}
+    }
+    .Redraw
+}

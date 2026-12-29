@@ -1,0 +1,20 @@
+{
+  "name": "a-returning-wave-lifts-a-floating-deck-into-the-skids",
+  "quad": {},
+  "water": {
+    "level_m": 0, "depth_m": 2, "amplitude": 0,
+    "response": [168, 128, 168, 128]
+  },
+  "fixtures": [
+    {"shape": "box", "center_m": [0, 0, 0.25], "size_m": [1, 0.8, 0.5], "floating": true}
+  ],
+  "position_m": [0, 0, 0.556],
+  "velocity_mps": [0, 0, -1],
+  "segments": [
+    {
+      "ticks": 1, "throttle": 0,
+      "expect": {"crashed": false, "water_impact_mps": 0, "peak_impact_mps": 1.02,
+                 "position_m": [0, 0, 0.5551], "tolerance": 0.001}
+    }
+  ]
+}

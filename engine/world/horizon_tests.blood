@@ -1,0 +1,92 @@
+namespace world
+
+priv fn summit(h: Horizon, i: u64) -> flight.V {
+    let at = i * 32
+    flight.v(workers.scalar(h.vertices, at), workers.scalar(h.vertices, at + 4), workers.scalar(h.vertices, at + 8))
+}
+
+priv fn hill_index(h: Horizon, i: u64) -> u64 { std.bytes.load_u32_le(h.indices, i * 4).to_u64() }
+
+test "the alpine peaks and birch silhouettes stay outside the calibration course" {
+    let p = Place.Blueprint
+    let day = p.lighting().light(.None)
+    let h = p.horizon(day)
+    assert h.coarse == 3 * 384 * 8 * 6
+    assert h.indices.len() / 4 == h.coarse + 3 * 384 * 18
+    assert h.vertices.len() / 32 == h.coarse + 3 * 384 * 9
+    let silhouette = false
+    let peak: f32 = 0.0
+    for i in 0..(h.vertices.len() / 32) {
+        let v = summit(h, i)
+        assert v.finite() && horizontal(v).length() > 220.0
+        peak = peak.max(v.z)
+        if workers.scalar(h.vertices, i * 32 + 24) > 9.0 { silhouette = true }
+    }
+    assert peak > 160.0 && silhouette
+    let garden = Place.Koket.horizon(day)
+    assert garden.vertices.is_empty() && garden.indices.is_empty() && garden.coarse == 0
+}
+
+priv fn on_hill(root: flight.V, a: flight.V, b: flight.V, c: flight.V) -> bool {
+    let u = b.sub(a)
+    let v = c.sub(a)
+    let p = root.sub(a)
+    let area = u.cross(v).z
+    if area.abs() < 0.01 { return false }
+    let x = p.cross(v).z / area
+    let y = u.cross(p).z / area
+    x >= -0.0001 && y >= -0.0001 && x + y <= 1.0001 && (p.z - u.z * x - v.z * y).abs() < 0.002
+}
+
+priv fn rooted(h: Horizon, trunk: u64) -> bool {
+    let root = summit(h, trunk).add(flight.Z)
+    for i in 0..(h.coarse / 3) {
+        let a = summit(h, hill_index(h, i * 3))
+        let b = summit(h, hill_index(h, i * 3 + 1))
+        let c = summit(h, hill_index(h, i * 3 + 2))
+        if on_hill(root, a, b, c) { return true }
+    }
+    false
+}
+
+test "outer bands meet the farm perimeter and root the forest on real triangles" {
+    let places: [Place; 3] = [.Appelbacken, .Varvet, .Skaret]
+    for place in places {
+        let day = place.lighting().light(.None)
+        let h = place.horizon(day)
+        let margin = 256.0 * place.pitch()
+        if place == .Appelbacken {
+            for i in 0..=2048 {
+                let v = summit(h, i)
+                assert horizontal(v) == ring_point(i, 512, 512.0)
+                assert v.z == place.ground(v.x, v.y)
+            }
+        }
+        let count = h.vertices.len() / 32
+        let indices = h.indices.len() / 4
+        assert indices > h.coarse && (indices - h.coarse) % 18 == 0
+        for i in 0..count {
+            let v = summit(h, i)
+            assert v.x.abs().max(v.y.abs()) >= margin && v.z >= -6.0 && v.z < 161.0
+            for k in 0..3 {
+                let channel = workers.scalar(h.vertices, i * 32 + 12 + k * 4)
+                assert channel.is_finite() && channel >= 0.0
+            }
+        }
+        for i in 0..indices { assert hill_index(h, i) < count }
+        let trees = (indices - h.coarse) / 18
+        for i in 0..trees {
+            if i % 67 == 0 { assert rooted(h, hill_index(h, h.coarse + i * 18)) }
+        }
+    }
+}
+
+test "changing the photographed sky only relights distant geometry" {
+    let p = Place.Skaret
+    let day = p.lighting().light(.None)
+    let clear = p.horizon(day)
+    let cloud = p.horizon(day, [[0.08, 0.0, 0.02, 0.0]; 4])
+    assert clear.vertices.len() == cloud.vertices.len()
+    assert clear.indices == cloud.indices && clear.vertices != cloud.vertices
+    for i in 0..(clear.vertices.len() / 32) { assert summit(clear, i) == summit(cloud, i) }
+}

@@ -1,0 +1,77 @@
+namespace tiny_throttle
+
+pub fn scout_session() -> Session {
+    let settings = Settings.defaults()
+    settings.drone = .Scout
+    settings.launch(.Koket, 1)
+    Session.new(settings)
+}
+
+// Physical travel from centre, before calibration, dead zone and expo.
+// Each row holds the duration at 70 Hz followed by lift, roll and pitch.
+priv const HOVER: f32 = 0.489
+priv const GESTURES: [(u64, f32, f32, f32); 14] = [
+    // Settle on the table, lift off and brake.
+    (35, 0.0, 0.0, 0.0),
+    (56, 0.62, 0.0, 0.0),
+    (55, 0.355, 0.0, 0.0),
+
+    // Tap forward, coast, then level out.
+    (35, HOVER, 0.0, 0.25),
+    (70, HOVER, 0.0, 0.0),
+    (70, HOVER, 0.0, -0.25),
+    (20, HOVER, 0.0, 0.0),
+    (35, HOVER, 0.0, 0.25),
+    (50, HOVER, 0.0, 0.0),
+
+    // Punch, roll, ease the last two frames and arrest the fall.
+    (14, 1.0, 0.0, 0.0),
+    (28, HOVER, 1.0, 0.0),
+    (2, HOVER, 0.972, 0.0),
+    (13, 1.0, 0.0, 0.0),
+    (177, HOVER, 0.0, 0.0),
+]
+
+pub fn stick_step(mut s: Session, mut controls: Controls, frame: u64, course: flight.Course) fails { workers.Invalid } {
+    let end: u64 = 0
+    for (count, lift, roll, pitch) in GESTURES {
+        end += count
+        if frame >= end { continue }
+        let raw = workers.Pad { axes: [0.0, lift, roll, pitch], buttons: if frame == 0 { A } else { 0 } }
+        let b = controls.sample(.Some(raw), raw.buttons, s.settings.calibration, DELTA, s.menu.is_some())
+        let profile = s.settings.profile()
+        b.input = shape_xbox(b.input, profile.throttle_mid, profile.precision)
+        let _ = s.update(STEP, b, .Some(raw.axes), course)
+        if s.quad.crashed { fail workers.Invalid { message: "Scout hit an obstacle on frame $frame" } }
+        return
+    }
+    fail workers.Invalid { message: "End of Scout controls at frame $end" }
+}
+
+test "Scout tap and roll above the dining table" {
+    provide { std.sys.Host } {
+        let site = world.Place.Koket.scene()?.site()?
+        let s = scout_session()
+        let controls = Controls {}
+        let inverted = false
+        let recovered = false
+        site.with_course() { course =>
+            for frame in 0..(WARMUP + SAMPLES) {
+                stick_step(mut s, mut controls, frame, course)?
+                let body = s.quad.body
+                let up = body.orientation.rotate(flight.Z)
+                let v = body.velocity
+                if frame >= 145 { assert body.position.z >= 1.2 && body.position.z < 2.6 }
+                // A 2.6 degree nose-down tilt gives roughly 0.45 m/s² before drag.
+                if frame == 250 { assert v.x >= 0.3 && v.x < 0.5 }
+                if frame == 425 { assert v.length() < 0.15 && up.z > 0.99 }
+                if up.z < -0.98 { inverted = true }
+                if frame >= 490 {
+                    assert inverted && up.z > 0.99 && v.length() < 0.2
+                    recovered = true
+                }
+            }
+        }?
+        assert recovered
+    }
+}

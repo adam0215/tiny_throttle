@@ -1,0 +1,9 @@
+Package {
+    name: "frottle-lab"
+    entry: "lab.main"
+    caps: [.Fs, .Stdio, .Env]
+    deps: [
+        Dep { name: "frottle-flight", caps: [] }
+        Dep { name: "frottle-frame", caps: [] }
+    ]
+}

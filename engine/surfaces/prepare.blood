@@ -1,0 +1,80 @@
+namespace surfaces
+
+priv fn assemble(count: u64, move decals: Atlas, cache: workers.Cache) -> Materials
+    needs { std.sys.Fs, std.tasks.Tasks } {
+    let (bytes, cached, warning) = detail(cache)
+    bytes.truncate(count * LAYER_BYTES)
+    let grain = Atlas { width: SIDE, levels: LEVELS, layers: count, tile: 1, bytes: move bytes }
+    Materials { grain: move grain, decals: move decals, cached, cache_warning: move warning }
+}
+
+priv fn overlay(scene: world.Scene, studio: bool) -> Atlas needs { std.sys.Fs } fails { workers.Invalid } {
+    if scene.place == .Blueprint { return floor(scene) }
+    scans(studio || scene.place == .Koket, .Astc)?
+}
+
+/// Use the same cache as the terrain and lighting stages. An empty root
+/// skips both reading and publishing, including nested asset tasks.
+pub fn for_cache(scene: world.Scene, studio: bool, cache: workers.Cache) -> Materials
+    needs { std.sys.Fs, std.tasks.Tasks } fails { workers.Invalid } {
+    let decals = overlay(scene, studio)?
+    let count = if studio { LAYERS } else { layers(scene.place) }
+    assemble(count, move decals, cache)
+}
+
+/// Flight uploads only the portion of the library addressed by this place.
+pub fn for_scene(scene: world.Scene) -> Materials needs { std.sys.Fs, std.tasks.Tasks } fails { workers.Invalid } {
+    for_cache(scene, false, workers.Cache {})?
+}
+
+/// Retain the full material library when the pilot can switch scenes.
+pub fn for_studio(scene: world.Scene) -> Materials needs { std.sys.Fs, std.tasks.Tasks } fails { workers.Invalid } {
+    for_cache(scene, true, workers.Cache {})?
+}
+
+/// The Blueprint floor is the only texture that depends on actual obstacles.
+pub fn prepare(place: world.Place) -> Materials needs { std.sys.Fs, std.tasks.Tasks } fails { workers.Invalid } {
+    if place == .Blueprint { return for_scene(place.scene()?)? }
+    let decals = scans(place == .Koket, .Astc)?
+    assemble(layers(place), move decals, workers.Cache {})
+}
+
+test "a bake inside an asset task is byte-identical to the shipping atlas" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("tt-grain")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let cache = workers.Cache { root: dir.path() }
+        scope {
+            let job = fork { detail(cache) }
+            let (bytes, cached, warning) = std.tasks.Task.join_ok(move job)
+            assert !cached && warning.is_none() && bytes.len() == 13980960
+            assert std.hash.crc32(bytes) == 0x056d3e7f
+        }
+        let scene = world.Scene { place: .Skaret }
+        let result = for_cache(scene, false, cache)?
+        assert result.cached && result.cache_warning.is_none()
+        assert result.grain.layers == 38 && result.grain.bytes.len() == 38 * LAYER_BYTES
+        assert result.decals.layers == 26 && result.decals.tile == 8
+    }
+}
+
+test "Studio can bypass the cache and retain all material layers" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let scene = world.Scene { place: .Skaret }
+        let result = for_cache(scene, true, workers.Cache { root: "" })?
+        assert !result.cached && result.cache_warning.is_none()
+        assert result.grain.layers == LAYERS && std.hash.crc32(result.grain.bytes) == 0x056d3e7f
+        assert result.decals.layers > 26 && result.decals.tile == 8
+    }
+}
+
+test "an unwritable cache preserves a usable atlas and reports the failed path" {
+    provide { std.sys.MemFs(), std.tasks.PoolTasks } {
+        std.sys.Fs.write("/occupied", std.bytes.of_str("already a file"))?
+        let cache = workers.Cache { root: "/occupied/subdir" }
+        let (bytes, cached, warning) = detail(cache)
+        assert !cached && bytes.len() == BYTES
+        let .Some(reason) = warning else { assert false; return }
+        assert reason.contains("/occupied/subdir")
+    }
+}

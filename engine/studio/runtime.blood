@@ -1,0 +1,61 @@
+namespace studio
+
+/// A checkout can host a live editor and independent offscreen jobs. Each
+/// process reads its own flags once. Saving a scene never captures these flags.
+@derive(Copy, Eq)
+pub struct Runtime {
+    pub cache: bool = true
+    pub occlusion: bool = true
+    pub distance: bool = true
+    pub smoke: bool = false
+    pub radiance: u64 = metal.RGB11F
+}
+
+priv fn flag(name: str, fallback: bool) -> bool needs { std.sys.Env } fails { Error } {
+    let value = std.os.env(name) catch { std.NotFound {} => return fallback }
+    match value {
+        "0" => false,
+        "1" => true,
+        _ => fail Error { message: "$name expects 0 or 1, got $value" },
+    }
+}
+
+pub fn Runtime.read() -> Runtime needs { std.sys.Env } fails { Error } {
+    Runtime {
+        cache: flag("TT_CACHE", true)?
+        occlusion: flag("TT_OCCLUSION", true)?
+        distance: flag("TT_DISTANCE", true)?
+        smoke: flag("TT_SMOKE", false)?
+        radiance: metal.radiance_format(std.os.env("TT_HDR") ?? "")
+    }
+}
+
+pub fn Runtime.hdr(r: Runtime) -> str {
+    if r.radiance == metal.RGBA16F { "rgba16f" } else { "rg11b10f" }
+}
+
+test "Studio selects the same internal HDR format as flight" {
+    provide { std.sys.Env.Test } {
+        assert Runtime.read()?.radiance == metal.RGB11F
+        std.sys.Env.Test.set("TT_HDR", "16")
+        assert Runtime.read()?.radiance == metal.RGBA16F
+        std.sys.Env.Test.set("TT_HDR", "11")
+        assert Runtime.read()?.radiance == metal.RGB11F
+    }
+}
+
+test "Studio defaults match flight and each override accepts only zero or one" {
+    provide { std.sys.Env.Test } {
+        assert Runtime.read()? == (Runtime {})
+        for key in ["TT_CACHE", "TT_OCCLUSION", "TT_DISTANCE", "TT_SMOKE"] {
+            for invalid in ["-1", "2", "1.5", ""] {
+                std.sys.Env.Test.set(key, invalid)
+                assert (try Runtime.read()) is .Err(e) && e.message.contains(key)
+            }
+            std.sys.Env.Test.set(key, "0")
+        }
+        std.sys.Env.Test.set("TT_SMOKE", "1")
+        let r = Runtime.read()?
+        assert !r.cache && !r.occlusion && !r.distance && r.smoke
+    }
+}

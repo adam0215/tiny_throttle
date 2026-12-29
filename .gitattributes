@@ -1,0 +1,9 @@
+* text=auto eol=lf
+*.blocks binary
+*.blend binary
+*.rgba binary
+*.fmp binary
+*.pcm binary
+*.dds binary
+*.sky binary
+*.bin binary

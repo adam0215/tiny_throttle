@@ -1,0 +1,46 @@
+namespace world
+
+test "a high-water mark outlasts the crest and stays on the piling" {
+    let pool = flow_grid()
+    let film = Film {}
+    let shore = MATERIAL_SIDE / 2 * (MATERIAL_SIDE + 1)
+    let speed: f32 = 0.35
+    pool.cells[FLOW_MID - 1].head = 0.032
+    pool.cells[FLOW_MID - 2].vx = speed
+    wet_film(mut film, pool, flight.Water {}, 0.0)
+    for z in film.marks { assert z == DRY_MARK }
+    pool.open[FLOW_MID] = false
+    wet_film(mut film, pool, flight.Water {}, FLUID_DT)
+    let mark = 0.032 + speed * speed / (2.0 * flight.GRAVITY)
+    assert (film.marks[shore] - mark).abs() < 0.00001
+    pool.cells[FLOW_MID - 1].head = -0.01
+    for i in 0..30 { wet_film(mut film, pool, flight.Water {}, (i + 2).to_f32() * FLUID_DT) }
+    assert scroll_film(mut film, flat(0.39, -0.17)) == flat(6.0, -3.0).scale(FLUID_DX)
+    assert (film.marks[shore + MATERIAL_SIDE - 2] - (mark - 0.012)).abs() < 0.00001
+    assert film.marks[shore] == DRY_MARK
+}
+
+test "bubble origins remember the outward trip during flow reversal" {
+    let pool = flow_grid()
+    let film = Film {}
+    let center = MATERIAL_SIDE / 2 * (MATERIAL_SIDE + 1)
+    let speed = flat(0.39, -0.21)
+    let bytes: Vec<u8> = Vec.filled(12 * PUFFS, 0)
+    for i in 1..=FOAM_PERIOD.to_u64() {
+        let tick = i.to_u32()
+        step_grid(mut pool, .Water, if tick <= 15 { speed } else { speed.neg() })
+        advect_foam(mut film, pool, tick)
+        film_pixels(film, mut bytes)
+        let steps = if tick == FOAM_PERIOD { 0.0 } else { 15.0 - (15.0 - tick.to_f32()).abs() }
+        let k = 4 * (PUFFS + center)
+        let packed = flat(bytes[k].to_f32() * 256.0 + bytes[k + 2].to_f32(),
+            bytes[k + 1].to_f32() * 256.0 + bytes[k + 3].to_f32())
+        let displacement = flat_offset(packed.div(65536.0), -0.5)
+        assert displacement.sub(speed.scale(steps * FLUID_DT)).length() < 0.00002
+    }
+    assert film.foam[0].values[center] == (flight.V {})
+    let before = film.foam[1].values[center]
+    assert before.add(speed.scale(18.0 * FLUID_DT)).length() < 0.00002
+    let _ = scroll_film(mut film, flat(2.0, -1.0).scale(MATERIAL_PITCH))
+    assert film.foam[1].values[center + MATERIAL_SIDE - 2] == before
+}

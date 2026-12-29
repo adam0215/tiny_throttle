@@ -1,0 +1,53 @@
+namespace frame
+
+priv fn camera() -> Frustum {
+    Frustum.new([
+        [0.0, -1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0],
+        [1.1, 0.0, 0.0, -1.1], [1.0, 0.0, 0.0, 0.0],
+    ], [0.0; 3])
+}
+
+priv fn point(x: f32, y: f32, z: f32) -> Bounds {
+    Bounds { low: [x, y, z], high: [x, y, z] }
+}
+
+test "all six clip planes respect Metal depth" {
+    let f = camera()
+    for b in [point(0.5, 0.0, 0.0), point(12.0, 0.0, 0.0), point(4.0, 5.0, 0.0),
+              point(4.0, -5.0, 0.0), point(4.0, 0.0, 5.0), point(4.0, 0.0, -5.0)] {
+        assert !f.intersects(b)
+    }
+    assert f.intersects(point(1.0, 0.0, 0.0))
+}
+
+test "three levels retain thresholds and conserve each visible ID" {
+    let xs: [f32; 7] = [7.0, -4.0, 2.0, 9.0, 6.0, 3.0, 8.0]
+    let items = Vec.new<Part<f32>>()
+    for x in xs {
+        items.push(Part { bounds: point(x, 0.0, 0.0), detail_m: 3.0, limit_m: 8.0, payload: x })
+    }
+    let f = camera()
+    let nodes: [Cluster; 1] = [cluster(items)]
+    let out: [f32; 7] = [0.0; 7]
+    let counts = f.collect(items, nodes, mut out, 2.0)?
+    assert counts[0] == 2 && counts[1] == 1 && counts[2] == 2
+    assert out[0] == 2.0 && out[1] == 3.0 && out[2] == 6.0 && out[3] == 8.0 && out[4] == 7.0
+    let short: [f32; 6] = [0.0; 6]
+    let result = try f.collect(items, nodes, mut short, 2.0)
+    assert result.is_err()
+    let two = f.collect(items, nodes, mut out, 0.0)?
+    assert two[0] == 2 && two[1] == 3 && two[2] == 0
+}
+
+test "grazing a panel leaves the target visible" {
+    let f = camera()
+    let panels = Vec.new<Panel>()
+    let ys: [f32; 2] = [-1.0, 1.5]
+    for y in ys {
+        if Panel.new([3.0, y, 0.0], [0.0, 0.5, 0.0], [0.0, 0.0, 0.5]) is .Some(p) { panels.push(p) }
+    }
+    f.cover(panels)
+    assert !f.intersects(point(6.0, 3.0, 0.0))
+    assert f.intersects(point(6.0, 4.0, 0.0))
+    assert f.intersects(point(3.0, 1.0, 0.0))
+}

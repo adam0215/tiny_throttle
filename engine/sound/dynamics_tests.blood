@@ -1,0 +1,211 @@
+namespace sound
+
+priv const RATES: [u64; 3] = [44100, 48000, 96000]
+
+priv fn peak(block: [f32]) -> f32 {
+    let high: f32 = 0.0
+    for v in block { high = high.max(v.abs()) }
+    high
+}
+
+priv fn power(bank: Bank, rate: u64, rpm: f32, radius: f32) -> (f32, f32) needs { workers.AudioMath } {
+    let dt = 1.0 / rate.to_f32()
+    let synth = Synth.new()
+    let mix = Mix.new([rpm, 0.0, 0.0, 0.0], 1.0, 0.0, false, [0.0; 2])
+    mix.radius(radius)
+    synth.set(mix, dt)
+    let out = Vec.filled<f32>(rate / 5, 0.0)
+    synth.render(bank, mut out, dt)
+    synth.render(bank, mut out, dt)
+    let energy: f32 = 0.0
+    let cycles: f32 = 0.0
+    for i in 0..(rate / 10) {
+        let v = out[i * 2]
+        energy += v * v
+        if i > 0 && out[i * 2 - 2] < 0.0 && v >= 0.0 { cycles += 1.0 }
+    }
+    (energy, cycles)
+}
+
+test "small propellers retain pitch and dynamics above sixty thousand rpm" {
+    provide { std.sys.Host, workers.AudioMath.Native } {
+        let bank = Bank.load()?
+        for rate in RATES {
+            let (hover, low) = power(bank, rate, 32000.0, 0.0155)
+            let (climb, high) = power(bank, rate, 72000.0, 0.0155)
+            let (full, reference) = power(bank, rate, 32000.0, 0.0635)
+            assert (low - 160.0).abs() <= 1.0 && (high - 360.0).abs() <= 1.0 && (reference - 160.0).abs() <= 1.0
+            assert hover > 0.0 && climb > 2.0 * hover && climb < full * 0.4
+        }
+    }
+}
+
+test "liftoff releases the scrape and pausing clears the recorded layers" {
+    provide { std.sys.Host, workers.AudioMath.Native } {
+        let bank = Bank.load()?
+        let block: [f32; 1024] = [0.0; 1024]
+        for rate in RATES {
+            let dt = 1.0 / rate.to_f32()
+            let synth = Synth.new()
+            let base = Mix.new([0.0; 4], 0.38, 0.0, false, [0.0; 2])
+            let skid = base
+            skid.impact = Impact { finish: .Wood, friction: 0.8 }
+            for _ in 0..20 { synth.set(skid, dt); synth.render(bank, mut block, dt) }
+            assert peak(block) > 0.001
+            synth.set(base, dt)
+            for _ in 0..22 { synth.render(bank, mut block, dt) }
+            assert peak(block) < 0.0002
+            synth.set(skid, dt)
+            synth.render(bank, mut block, dt)
+            synth.set(Mix {}, dt)
+            for _ in 0..10 { synth.render(bank, mut block, dt) }
+            assert peak(block) == 0.0
+            synth.set(base, dt)
+            synth.render(bank, mut block, dt)
+            assert peak(block) == 0.0
+        }
+    }
+}
+
+test "silent start, invalid samples, stereo headroom and suspended host" {
+    provide { std.sys.Host, workers.AudioMath.Native } {
+        let bank = Bank.load()?
+        let synth = Synth.new()
+        let block: [f32; 960] = [0.0; 960]
+        synth.render(bank, mut block, DT)
+        assert peak(block) == 0.0
+        let rpm: [f32; 4] = [std.f32.from_bits(0x7fc00000), 1.0e9, 28000.0, 15000.0]
+        synth.set(Mix.new(rpm, 2.0, 1.0, false, [1.0; 2]), DT)
+        for _ in 0..20 {
+            synth.render(bank, mut block, DT)
+            let stereo = false
+            for i in 0..480 {
+                let frame = pair(block[i * 2], block[i * 2 + 1])
+                assert frame.l.abs() < 1.0 && frame.r.abs() < 1.0
+                stereo = stereo || frame.l != frame.r
+            }
+            assert stereo
+        }
+        for _ in 0..25 { synth.render(bank, mut block, DT) }
+        assert peak(block) == 0.0
+    }
+}
+
+test "only extreme manoeuvres and fast air activate pressure" {
+    let rpm: [f32; 4] = [12000.0; 4]
+    assert Mix.new(rpm, 0.0, 1.0, false, [0.0; 2]).silent()
+    assert Mix.new(rpm, 0.0, 1.0, false, [0.8; 2]).silent()
+    let loudest = Mix.new(rpm, 0.0, 1.0, false, [1.0; 2])
+    assert loudest.wash + loudest.brake < 0.3
+    let wake = Mix.new(rpm, 0.0, 1.0, false, [0.92, 0.0])
+    let brake = Mix.new(rpm, 0.0, 1.0, false, [0.0, 0.92])
+    assert wake.wash > 0.0 && wake.wash < 0.1 && brake.brake > 0.0 && brake.brake < 0.1
+    let nan = std.f32.from_bits(0x7fc00000)
+    let air = Mix.new(rpm, 0.0, 1.0, false, [0.0; 2])
+    for speed in [nan, -5.0, 0.0, 32.0] { air.dynamics(speed, [nan; 4]); assert air.silent() }
+    air.dynamics(40.0, [nan; 4])
+    let pass = air.rush
+    air.dynamics(60.0, [nan; 4])
+    assert pass > 0.0 && pass < air.rush && air.load == [0.0; 4]
+    let mute = Mix.new(rpm, 0.0, 0.0, false, [1.0; 2])
+    mute.dynamics(80.0, [0.0; 4])
+    assert mute.silent()
+}
+
+priv fn pressure(bank: Bank, rate: u64, flow: [f32; 2], wind: f32) -> (f32, f32, f32) needs { workers.AudioMath } {
+    let dt = 1.0 / rate.to_f32()
+    let s = Synth.new()
+    let mix = Mix.new([22000.0; 4], 0.0, wind, false, flow)
+    mix.dynamics(28.0, [1.0; 4])
+    s.set(mix, dt)
+    let out = Vec.filled<f32>(16384, 0.0)
+    s.render(bank, mut out, dt)
+    let energy: f32 = 0.0
+    let width: f32 = 0.0
+    let changes: f32 = 0.0
+    let last: f32 = 0.0
+    for i in 0..8192 {
+        let v = out[i * 2]
+        let side = v - out[i * 2 + 1]
+        energy += v * v
+        width += side * side
+        changes += (v - last) * (v - last)
+        last = v
+    }
+    s.set(Mix {}, dt)
+    s.render(bank, mut out, dt)
+    s.render(bank, mut out, dt)
+    assert peak(out) == 0.0
+    (energy, width, changes)
+}
+
+test "pressure is stereo and smooth with more high frequencies under braking" {
+    provide { std.sys.Host, workers.AudioMath.Native } {
+        let bank = Bank.load()?
+        assert pressure(bank, RATE, [1.0, 1.0], 0.0) == (0.0, 0.0, 0.0)
+        assert pressure(bank, RATE, [0.0, 0.0], 1.0) == (0.0, 0.0, 0.0)
+        for rate in RATES {
+            let wake = pressure(bank, rate, [1.0, 0.0], 1.0)
+            let brake = pressure(bank, rate, [0.0, 1.0], 1.0)
+            let previous: f32 = 0.0
+            for result in [wake, brake] {
+                let (energy, width, changes) = result
+                let scale = 44100.0 / rate.to_f32()
+                assert energy > 0.01 && width / energy >= 0.05 && width / energy < 1.2
+                assert changes / energy < 0.006 * scale * scale
+                assert changes / energy > previous
+                previous = changes / energy
+            }
+        }
+    }
+}
+
+test "every ambient voice is audible on the selected side and fades out on mute" {
+    provide { std.sys.Host, workers.AudioMath.Native } {
+        let bank = Bank.load()?
+        let block: [f32; 960] = [0.0; 960]
+        for kind in SOURCES {
+            let f = Field {}
+            f.set(kind, pair(1.0, 0.0))
+            let m = Mix {}
+            m.listen(f)
+            let synth = Synth.new()
+            let high: f32 = 0.0
+            for _ in 0..200 {
+                synth.set(m, DT)
+                synth.render(bank, mut block, DT)
+                for i in 0..480 { assert block[i * 2 + 1] == 0.0 }
+                high = high.max(peak(block))
+            }
+            assert high > 0.001
+            synth.set(Mix {}, DT)
+            for _ in 0..6 { synth.render(bank, mut block, DT) }
+            assert peak(block) == 0.0
+        }
+    }
+}
+
+priv fn strike_tail(bank: Bank, finish: flight.Material, rate: u64) -> f32 needs { workers.AudioMath } {
+    let voice = Contact.new()
+    let dt = 1.0 / rate.to_f32()
+    let tail: f32 = 0.0
+    for i in 0..(rate / 2) {
+        if i % 512 == 0 { voice.set(Impact { finish, strike: 1, normal: 6.0 }, dt) }
+        let v = voice.sample(bank, dt)
+        if i > rate / 5 { tail += v * v }
+    }
+    tail / rate.to_f32()
+}
+
+test "sheet metal rings out after the wood and hard surface strikes decay" {
+    provide { std.sys.Host, workers.AudioMath.Native } {
+        let bank = Bank.load()?
+        for rate in RATES {
+            let metal = strike_tail(bank, .Metal, rate)
+            let wood = strike_tail(bank, .Wood, rate)
+            let hard = strike_tail(bank, .Hard, rate)
+            assert metal > 0.0001 && metal > wood.max(hard) * 100.0
+            assert wood < 0.000005 && hard < 0.000005
+        }
+    }
+}

@@ -1,0 +1,82 @@
+namespace art
+
+/// A recipe owns its random stream. The original patina placements use the
+/// MT19937 recurrence seeded from a single 32-bit word, with 53-bit draws.
+pub struct Grain {
+    words: [u32; 624] = [0; 624]
+    cursor: u64 = 624
+}
+
+pub fn Grain.seed(seed: u32) -> Grain {
+    let g = Grain {}
+    g.words[0] = 19650218
+    for i in 1..624 {
+        let v = g.words[i-1]
+        g.words[i] = (v ^ (v >> 30)).wrapping_mul(1812433253).wrapping_add(i.to_u32())
+    }
+    let at: u64 = 1
+    for _ in 0..624 {
+        let v = g.words[at-1]
+        let mix = (v ^ (v >> 30)).wrapping_mul(1664525)
+        g.words[at] = (g.words[at] ^ mix).wrapping_add(seed)
+        at += 1
+        if at == 624 { g.words[0] = g.words[623]; at = 1 }
+    }
+    for _ in 0..623 {
+        let v = g.words[at-1]
+        let mix = (v ^ (v >> 30)).wrapping_mul(1566083941)
+        g.words[at] = (g.words[at] ^ mix).wrapping_sub(at.to_u32())
+        at += 1
+        if at == 624 { g.words[0] = g.words[623]; at = 1 }
+    }
+    g.words[0] = 0x80000000
+    move g
+}
+
+priv fn Grain.draw(mut g: Grain) -> u32 {
+    if g.cursor == 624 {
+        for i in 0..624 {
+            let y = (g.words[i] & 0x80000000) | (g.words[(i+1) % 624] & 0x7fffffff)
+            let v = g.words[(i+397) % 624] ^ (y >> 1)
+            if (y & 1) != 0 { v ^= 0x9908b0df }
+            g.words[i] = v
+        }
+        g.cursor = 0
+    }
+    let v = g.words[g.cursor]
+    g.cursor += 1
+    v ^= v >> 11
+    v ^= (v << 7) & 0x9d2c5680
+    v ^= (v << 15) & 0xefc60000
+    v ^ (v >> 18)
+}
+
+pub fn Grain.random(mut g: Grain) -> f64 {
+    let a = g.draw() >> 5
+    let b = g.draw() >> 6
+    (a.to_f64() * 67108864.0 + b.to_f64()) / 9007199254740992.0
+}
+
+pub fn Grain.uniform(mut g: Grain, a: f64, b: f64) -> f64 { a + (b-a)*g.random() }
+
+pub fn Grain.index(mut g: Grain, count: u64) -> u64 {
+    assert count > 0 && count <= 0xffffffff
+    let shift = count.to_u32().leading_zeros()
+    loop {
+        let i = (g.draw() >> shift).to_u64()
+        if i < count { return i }
+    }
+}
+
+pub fn Grain.choice(mut g: Grain, colors: [str]) -> str { colors[g.index(colors.len())].clone() }
+
+pub fn Grain.side(mut g: Grain) -> f64 { SIDES[g.index(2)] }
+
+test "a patina seed reproduces mixed continuous and discrete samples across twists" {
+    let g = Grain.seed(1977)
+    assert g.random() == 0.4604344534597493
+    assert g.uniform(-0.31, 0.31) == 0.031911852611208436
+    assert g.index(3) == 2 && g.index(7) == 6
+    for _ in 0..625 { let _ = g.random() }
+    assert g.random() == 0.5234154498842684
+}

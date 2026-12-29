@@ -1,0 +1,89 @@
+namespace flight
+
+/// Added mass, partial buoyancy and quadratic drag after the initial surface impact.
+priv fn immerse(p: Profile, mut body: Body, start: V, before: V, c: Course) -> V {
+    let .Some(wave) = c.surface(start, 0.0) else { return V {} }
+    let n = wave.normal()
+    let shape = extents(p, align(n, body.orientation))
+    let depth = shape.below.z - (start.z - wave.height) * n.z
+    let attached = (1.0f32 + depth / 0.002).clamp(0.0, 1.0)
+    if attached == 0.0 { return V {} }
+    let fraction = (depth / (shape.below.z + shape.above.z)).clamp(0.0, 1.0)
+    let added = attached * (1.12 - 0.49 * fraction)
+    let relative = body.velocity.sub(wave.velocity)
+    let normal = relative.dot(n)
+    let tangent = relative.sub(n.scale(normal))
+    let span: f32 = 4.0 * (p.arm_x + p.rim) * (p.arm_y + p.rim)
+    let broadside: f32 = 0.24 * span * 500.0 / p.mass
+    let lift: f32 = 0.63 * fraction * GRAVITY * n.z * DT
+    let approach = normal + (lift - added * body.velocity.sub(before).dot(n)) / (1.0 + added)
+    let k = broadside * (0.18 * attached + 0.82 * fraction) / (1.0 + added)
+    let plunge = approach / (1.0 + k * approach.abs() * DT)
+    let resistance: f32 = 1.8 * attached + 0.14 * fraction * broadside
+    let slip = tangent.div(1.0 + resistance * tangent.length() * DT)
+    let change = n.scale(plunge - normal).add(slip.sub(tangent))
+    body.velocity = body.velocity.add(change)
+    body.position = body.position.add(change.scale(0.5 * DT))
+    tangent.sub(slip).scale(p.mass)
+}
+
+priv fn resolve(p: Profile, mut body: Body, start: V, c: Course, flooded: Option<V>) -> Contacts {
+    let contacts = Contacts {}
+    if flooded is .Some(before) { contacts.drag = immerse(p, mut body, start, before, c) }
+    let shape = extents(p, body.orientation)
+    let delta = body.position.sub(start)
+    let pos = start
+    let remaining: f32 = 1.0
+    for _ in 0..3 {
+        let first: Option<Hit> = .None
+        let earliest = std.f32.INFINITY
+        solid_hits(p, c, body.orientation, shape, pos, delta, remaining) { hit =>
+            if hit.time < earliest {
+                first = .Some(hit)
+                earliest = hit.time
+            }
+        }
+        let wet = false
+        if flooded.is_none() {
+            if water_hit(p, c, pos, delta, body.orientation, remaining) is .Some(hit) {
+                if hit.time <= earliest {
+                    first = .Some(hit)
+                    wet = true
+                }
+            }
+        }
+        let .Some(hit) = first else {
+            pos = pos.add(delta)
+            break
+        }
+        let n = hit.normal
+        let carrier = hit.carrier
+        let travel = carrier.scale(remaining * DT)
+        let incoming = carrier.sub(body.velocity).dot(n).max(0.0)
+        contacts.impact = contacts.impact.max(incoming)
+        remaining *= 1.0 - hit.time
+        pos = pos.add(delta.scale(hit.time).add(n.scale(hit.depth + SKIN)))
+        body.velocity = body.velocity.add(n.scale(incoming))
+        let relative = body.velocity.sub(carrier)
+        if wet {
+            contacts.water = .Some((contacts.water ?? 0.0).max(incoming))
+            let dt = remaining * DT
+            let before = body.velocity
+            body.velocity = carrier.add(relative.div(1.0 + dt * relative.length() * 1.8))
+            contacts.drag = contacts.drag.add(before.sub(body.velocity).scale(p.mass))
+            delta = body.velocity.scale(dt)
+            continue
+        }
+        let slide = relative.length()
+        if incoming > contacts.solid.normal_mps {
+            contacts.solid = SurfaceContact { normal_mps: incoming, slide_mps: slide, material: hit.material }
+        }
+        let friction = (FRICTION * incoming / slide.max(0.00001)).min(1.0)
+        body.velocity = carrier.add(relative.scale(1.0 - friction))
+        let slip = delta.sub(travel)
+        delta = travel.scale(1.0 - hit.time)
+            .add(slip.sub(n.scale(slip.dot(n).min(0.0))).scale((1.0 - hit.time) * (1.0 - friction)))
+    }
+    body.position = pos
+    contacts
+}

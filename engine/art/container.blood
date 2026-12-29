@@ -1,0 +1,237 @@
+namespace art.container
+
+// A corrugated 40-foot dry-freight box. Doors face local +X.
+// Only the shell receives the instance colour. Recesses, locking gear, rust
+// trails and corner castings retain their own responses across the yard.
+
+priv const SHELL: str = "Marine paint@19"
+priv const EDGE: str = "Casting@10"
+priv const BLACK: str = "Gasket@7"
+priv const RUST: str = "Rust trails@4"
+priv const LABEL: str = "Weight card@4"
+priv const STRIPE: str = "Amber@0"
+
+/// Break an edge into flat troughs, flanks and ribs. Portal leaves and
+/// cargo boxes share the pitch convention, with different profile depths.
+pub fn fold(start: f64, end: f64, count: u64, rise: f64) -> Vec<[f64; 2]> {
+    let pitch = (end - start) / count.to_f64()
+    let profile = Vec.with_capacity<[f64; 2]>(count*4 + 1)
+    for i in 0..count {
+        for row in [[0.0f64, 0.0], [0.32, 0.0], [0.441, rise], [0.88, rise]] {
+            profile.push([start + pitch*(i.to_f64() + row[0]), row[1]])
+        }
+    }
+    profile.push([end, 0.0])
+    move profile
+}
+
+pub fn panel(mut kit: art.Kit, finish: str, a: [f64; 2], b: [f64; 2], side: f64, depth: f64, low: f64, high: f64) {
+    let y = side*(depth + a[1])
+    let z = side*(depth + b[1])
+    kit.wound(finish, [[a[0], y, low], [a[0], y, high], [b[0], z, high], [b[0], z, low]], side < 0.0)
+}
+
+priv struct Stroke { paint: str, a: [f64; 3], b: [f64; 3] }
+
+priv fn insignia(mut kit: art.Kit, side: f64, folds: [[f64; 2]]) {
+    // A prow breaking the waves. Clip each stroke to each fold so the
+    // transfer touches the valleys even at glancing angles.
+    let scale: f64 = if side > 0.0 { 1.0 } else { 0.53 }
+    let start: f64 = if side > 0.0 { 2.26 } else { -3.4 }
+    let strokes = [
+        Stroke { paint: LABEL,  a: [-0.81, -0.084, -0.059], b: [-0.096, -0.084, 0.636] },
+        Stroke { paint: LABEL,  a: [0.008, -0.084, 0.526], b: [0.631, -0.084, 0.016] },
+        Stroke { paint: STRIPE, a: [-1.02, -0.18, -0.159], b: [0.89, -0.435, -0.159] },
+        Stroke { paint: LABEL,  a: [-0.743, -0.389, -0.293], b: [0.517, -0.544, -0.509] }
+    ]
+    for i in 1..folds.len() {
+        let a = folds[i - 1]
+        let b = folds[i]
+        for s in strokes {
+            let left = start - side*scale*s.a[0]
+            let right = start - side*scale*s.b[0]
+            let low = a[0].max(left.min(right))
+            let high = b[0].min(left.max(right))
+            if high - low < 0.006 { continue }
+            let path = [art.ZERO; 4]
+            for j in 0..4 {
+                let x = if j < 2 { low } else { high }
+                let index: u64 = if j == 0 || j == 3 { 1 } else { 2 }
+                let height = a[1] + (b[1] - a[1])*(x - a[0])/(b[0] - a[0])
+                let z = s.a[index] + (s.b[index] - s.a[index])*(x - left)/(right - left)
+                path[j] = [x, side*(1.154 + height), 1.414 + scale*z]
+            }
+            kit.wound(s.paint, path, side < 0.0)
+        }
+    }
+}
+
+priv fn serial(mut kit: art.Kit, side: f64, face: art.Decal) {
+    // The world applies the individual yard number, even on the short boxes.
+    // Fold the edge of the card over a dark backing, then rivet the ends.
+    let x = -side*4.912
+    kit.box(BLACK, [4.912, side*1.191, 1.95], [1.375, 0.012, 0.486])
+    kit.box(LABEL, [4.912, side*1.196, 1.952], [1.32, 0.019, 0.44])
+    for edge in art.SIDES {
+        face.stripe(mut kit, STRIPE, x + (edge*0.536), 1.952, 0.086, 0.419, 0.0, 0.012)
+        for z in [1.791f64, 2.113] {
+            face.stripe(mut kit, BLACK, x + (edge*0.614), z, 0.024, 0.024, 0.0, 0.012)
+            face.stripe(mut kit, BLACK, x + (edge*0.536), z, 0.097, 0.036, 0.025, 0.012)
+        }
+    }
+
+    // The next inspection stamp sits on a separate aluminium tab. Its
+    // short bars break up specular highlights without an alpha texture.
+    kit.box(EDGE, [4.912, side*1.196, 1.55], [0.64, 0.016, 0.221])
+    let bars: [f64; 3] = [0.232, 0.176, 0.109]
+    for i in 0..bars.len() {
+        let length = bars[i]
+        let z = 1.617 - i.to_f64()*0.063
+        face.stripe(mut kit, BLACK, x - 0.155, z, 0.2, 0.026, 0.0, 0.01)
+        face.stripe(mut kit, BLACK, x + 0.031 + (length*0.5), z, length, 0.029, 0.0, 0.01)
+    }
+    for shift in [-5.58f64, -1.42, 1.42, 5.58] {
+        face.stripe(mut kit, LABEL, shift, 0.087, 0.214, 0.067, 0.0, 0.0195)
+        face.stripe(mut kit, STRIPE, shift + 0.156, 0.087, 0.096, 0.067, 0.0, 0.0195)
+    }
+}
+
+priv fn corrugation(mut kit: art.Kit, mut grain: art.Grain, fittings: art.Fittings)
+    needs { art.Angles } fails { workers.Invalid } {
+    let folds = fold(-5.911, 5.911, 37, 0.051)
+    for side in art.SIDES {
+        // The folded side replaces vertical strips on top of a solid slab.
+        for i in 1..folds.len() {
+            panel(mut kit, SHELL, folds[i-1], folds[i], side, 1.145, 0.166, 2.463)
+        }
+        for row in [[0.081f64, 0.163], [2.513, 0.121]] {
+            let z = row[0]
+            let h = row[1]
+            kit.box(SHELL, [0.0, side*1.152, z], [11.796, 0.124, h])
+        }
+        for x in [-5.996f64, 5.947] {
+            kit.box(SHELL, [x, side*1.146, 1.295], [0.172, 0.143, 2.255])
+            let end: f64 = if x > 0.0 { 1.0 } else { -1.0 }
+            for top in art.SIDES {
+                let p: [f64; 3] = [end*5.996, side*1.136, 1.295 + (top*1.212)]
+                kit.place(fittings, "casting", p, [EDGE, BLACK], [art.mul(art.X, end), art.mul(art.Y, side), art.mul(art.Z, top)])?
+            }
+            kit.box(STRIPE, [x, side*1.219, 2.196], [0.078, 0.009, 0.223])
+        }
+        let face = art.decal([0.0, side*1.204, 0.0], art.mul(art.X, -side), art.Z)
+
+        // Abrasion starts on the proud folds below the bottom rail.
+        for j in 0..37 {
+            if grain.random() < 0.48 {
+                continue
+            }
+            let x = -side*(-5.911 + ((j.to_f64() + 0.66)*11.822/37.0))
+            face.wear(mut kit, RUST, x, 0.23, grain.uniform(0.06, 0.145), grain.uniform(0.08, 0.24), mut grain, 0.0, 5)
+            if j % 3 == 1 {
+                face.wear(mut kit, RUST, x, 2.298, 0.067, 0.34, mut grain, 0.0, 7)
+            }
+        }
+        serial(mut kit, side, face)
+        insignia(mut kit, side, folds)
+
+        // Recessed inlet with a folded rain hood on the opposite end.
+        kit.box(BLACK, [-4.882, side*1.196, 2.237], [0.312, 0.014, 0.196])
+        for k in 0..4 {
+            let z = 2.295 - (0.042*k.to_f64())
+            kit.box(
+                SHELL, [-4.882, side*1.211, z], [0.33, 0.013, 0.027],
+                [art.X, [0.0, 0.928, side*0.373], [0.0, -side*0.373, 0.928]]
+            )
+        }
+    }
+    kit.box(BLACK, [0.0, 0.0, 0.136], [11.972, 2.327, 0.061])
+    kit.box(SHELL, [0.0, 0.0, 2.484], [11.914, 2.324, 0.057])
+    let roof = fold(-5.92, 5.92, 25, 0.047)
+    for i in 1..roof.len() {
+        let a = roof[i - 1]
+        let b = roof[i]
+        kit.face(SHELL, [
+            [a[0], -1.104, 2.512 + a[1]], [b[0], -1.104, 2.512 + b[1]],
+            [b[0],  1.104, 2.512 + b[1]], [a[0],  1.104, 2.512 + a[1]]
+        ])
+    }
+    let end = fold(-1.121, 1.121, 7, 0.078)
+    for i in 1..end.len() {
+        let a = end[i - 1]
+        let b = end[i]
+        kit.face(SHELL, [
+            [-5.986 - a[1], a[0], 0.114], [-5.986 - a[1], a[0], 2.489],
+            [-5.986 - b[1], b[0], 2.489], [-5.986 - b[1], b[0], 0.114]
+        ])
+    }
+}
+
+priv fn doors(mut kit: art.Kit, fittings: art.Fittings) needs { art.Angles } fails { workers.Invalid } {
+    for x in [-5.987f64, 5.916] {
+        kit.box(SHELL, [x, 0.0, 0.07], [0.171, 2.105, 0.14])
+        kit.box(SHELL, [x, 0.0, 2.518], [0.17, 2.105, 0.125])
+    }
+    kit.box(BLACK, [5.919, 0.0, 1.299], [0.042, 2.271, 2.391])
+    for sign in art.SIDES {
+        let y = 0.556*sign
+        kit.box(SHELL, [5.95, y, 1.291], [0.058, 1.069, 2.276])
+        for k in 0..5 {
+            kit.place(fittings, "pressing", [5.958, y, 0.431 + (0.432*k.to_f64())], [SHELL], [art.Y, art.mul(art.Z, 1.255), art.X])?
+        }
+        for k in 0..4 {
+            let z = 0.262 + (k.to_f64()*0.684)
+            kit.box(EDGE, [6.012, 1.007*sign, z], [0.059, 0.201, 0.079])
+            kit.cylinder(EDGE, [6.035, 1.109*sign, z], art.Z, 0.042, 0.178, 8)
+        }
+        for dy in [-0.276f64, 0.276] {
+            let latch: [f64; 3] = [6.049, y + dy, 1.288]
+            kit.cylinder(EDGE, latch, art.Z, 0.025, 2.378, 7)
+            for z in [0.205f64, 0.662, 1.554, 2.341] {
+                kit.box(EDGE, [6.033, y + dy, z], [0.106, 0.087, 0.073])
+            }
+            kit.box(BLACK, [6.019, y + dy - (0.189*sign), 0.841], [0.044, 0.112, 0.164])
+            kit.place(fittings, "latch", [6.087, y + dy, 0.854], [EDGE, STRIPE], [[0.0, -sign, -0.092], art.Z, art.X])?
+            kit.box(EDGE, [6.077, y + dy - (0.186*sign), 0.837], [0.031, 0.038, 0.138])
+        }
+        let face = art.decal([6.028, y, 0.0], art.Y, art.Z)
+        if sign > 0.0 {
+            face.stripe(mut kit, BLACK, 0.0, 0.426, 0.465, 0.264)
+            face.stencil(mut kit, LABEL, [0.0, 0.426], "24t", 0.159, 0.014)
+            face.stripe(mut kit, LABEL, 0.0, 2.16, 0.432, 0.222)
+            for j in 0..11 {
+                face.stripe(
+                    mut kit, BLACK, -0.173 + (0.034*j.to_f64()), 2.161, if j % 3 != 0 { 0.024 } else { 0.012 },
+                    0.166, 0.0, 0.011
+                )
+            }
+        } else {
+            for i in 0..4 {
+                face.stripe(mut kit, LABEL, -0.143, 1.842 - (0.073*i.to_f64()), 0.134, 0.039)
+                face.stripe(mut kit, LABEL, 0.109, 1.842 - (0.073*i.to_f64()), 0.197 - (0.018*((i % 3).to_f64())), 0.039)
+            }
+            face.patch(mut kit, STRIPE, [[-0.199, 1.286], [0.0, 1.087], [0.199, 1.286], [0.0, 1.485]])
+            face.stripe(mut kit, BLACK, 0.0, 1.319, 0.041, 0.132, 0.0, 0.011)
+            face.stripe(mut kit, BLACK, 0.0, 1.2, 0.041, 0.045, 0.0, 0.011)
+        }
+        let header = art.decal([6.013, y, 2.52], art.Y, art.Z)
+        for step in 0..5 {
+            let i = step.to_f64() - 2.0
+            header.stripe(mut kit, STRIPE, i*0.151, 0.0, 0.082, 0.094, 0.087)
+        }
+    }
+}
+
+pub fn build(mut kit: art.Kit) needs { art.Angles, std.sys.Fs } fails { workers.Invalid } {
+    kit.paint(SHELL, [165, 69, 37])
+    kit.paint(EDGE, [134, 133, 119])
+    kit.paint(BLACK, [41, 46, 49])
+    kit.paint(RUST, [108, 57, 34])
+    kit.paint(LABEL, [215, 210, 184])
+    kit.paint(STRIPE, [254, 185, 71])
+
+    let grain = art.Grain.seed(8807)
+    let pieces = art.Fittings.load(["yard/fittings"])?
+    corrugation(mut kit, mut grain, pieces)?
+    doors(mut kit, pieces)?
+    kit.proxy([0.0, 0.0, 1.2955], [12.19, 2.438, 2.591])
+}

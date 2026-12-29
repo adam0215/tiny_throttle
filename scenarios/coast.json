@@ -1,0 +1,13 @@
+{
+  "name": "level-coast-from-20-mps",
+  "quad": {},
+  "position_m": [0, 0, 60],
+  "velocity_mps": [20, 0, 0],
+  "segments": [
+    {
+      "ticks": 1000,
+      "throttle": 0,
+      "expect": {"position_m": [24.847, 0, 42.773], "velocity_mps": [7.608, 0, -15.282], "tolerance": 0.04, "crashed": false}
+    }
+  ]
+}

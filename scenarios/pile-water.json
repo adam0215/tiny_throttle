@@ -1,0 +1,23 @@
+{
+  "name": "glance-off-a-pile-before-entering-water",
+  "quad": {},
+  "water": {
+    "level_m": 10, "depth_m": 0.5,
+    "amplitude": 0, "current_mps": [0, 0.6]
+  },
+  "position_m": [-0.2505, 0, 10.051],
+  "velocity_mps": [1, 0, -4],
+  "fixtures": [
+    {"shape": "cylinder", "center_m": [0, 0, 10], "size_m": [0.223, 0.223, 2]}
+  ],
+  "segments": [
+    {
+      "ticks": 1, "throttle": 0,
+      "expect": {
+        "crashed": true,
+        "water_impact_mps": 3.779, "peak_impact_mps": 3.779,
+        "velocity_mps": [0, 0.00028, 0], "tolerance": 0.0001
+      }
+    }
+  ]
+}

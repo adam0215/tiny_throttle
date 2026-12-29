@@ -1,0 +1,326 @@
+namespace world
+
+// Two slipway aprons enclose the dry dock. Split the ground at the
+// perimeter of the pit so pilots can follow the keel down to the blocks.
+
+priv fn quay_build(mut s: Scene) needs { std.sys.Fs } fails { workers.Invalid } {
+    // The channel outside the dry dock must remain open to the sea.
+    for (a, b, c, d, material) in [
+        (-184.0f32, 168.0f32, -75.0f32, -52.0f32, YARD_CEMENT),
+        (-184.0, -106.0, -52.0, -14.0, YARD_ROAD),
+        (114.0, 168.0, -52.0, -45.0, YARD_CEMENT),
+        (114.0, 168.0, -21.0, -14.0, YARD_CEMENT),
+        (-184.0, 168.0, -14.0, 0.0, YARD_ROAD),
+        (-184.0, 168.0, 0.0, 41.0, YARD_CEMENT),
+        (-184.0, 168.0, 41.0, 145.0, YARD_ROAD),
+    ] {
+        s.solid([(a + b) * 0.5, (c + d) * 0.5, 3.5], [b - a, d - c, 7.0], material)
+    }
+    s.solid([4.0, -33.0, 0.175], [220.0, 38.0, 0.35], YARD_SLIP)
+    for j in -9i64..9i64 {
+        let x = j.to_f32() * 19.0
+        quay_wall(mut s, x, j)
+        if j % 3 == 0 {
+            quay_ladder(mut s, x + 6.0)
+            quay_rescue(mut s, x + 4.65)
+        }
+        if j == -7 || j == -5 || j == -3 || j == -2 || j == 2 || j == 5 || j == 7 {
+            quay_scupper(mut s, x - 4.7)
+        }
+        let p = xyz(x, -73.72, 7.0)
+        quay_bollard(mut s, p)
+        if j % 2 == 0 {
+            quay_bollard(mut s, p.add(flight.X.scale(4.0)))
+        }
+    }
+    quay_lane(mut s)
+    quay_jetty(mut s)
+    quay_tug(mut s)?
+}
+
+priv fn quay_wall(mut s: Scene, x: f32, berth: i64) {
+    // Steel sheet piling. The oxidized belt just above the waterline
+    // wraps the wooden rub strips at the front of the coping.
+    s.trim([x, -75.12, 3.25], [19.0, 0.29, 6.5], YARD_RUST)
+    s.trim([x, -75.25, 0.72], [19.0, 0.26, 1.44], YARD_SLIP)
+    for j in -5i64..6i64 {
+        let dx = j.to_f32() * 1.726
+        let salt = 0.5 + 0.5 * workers.survey_sin(dx * 6.33 + x * 8.199)
+        let finish = yard_weathered(YARD_IRON, 0.894 + 0.263 * salt)
+        s.trim([x + dx, -75.32, 3.25], [0.83, 0.49, 6.5], finish)
+
+        // Sheet piling rolls inward on both edges. Follow the projected
+        // width of the tie-back instead of capping it with a flat face.
+        for sign in BOTH {
+            s.oriented(xyz(x + dx + sign * 0.523, -75.388, 3.239), xyz(0.431, 0.074, 6.472),
+                turn_z(sign * 0.953), yard_weathered(finish, 0.742))
+        }
+        let h = 0.941 + salt * 0.653
+        s.trim([x + dx, -75.569, h * 0.5], [0.817, 0.021, h],
+            yard_weathered([0.213, 0.251, 0.176, 19.0], 1.0 - salt * 0.164))
+    }
+    s.trim([x, -75.18, 6.75], [19.0, 1.24, 0.52], YARD_SLIP)
+    for dx in [-7.5f32, -1.7, 1.7] {
+        s.trim([x + dx, -75.67, 3.68], [0.52, 0.39, 5.78], YARD_OAK)
+        for z in [1.73f32, 6.17] {
+            s.trim([x + dx, -75.67, z], [0.54, 0.49, 0.21], YARD_IRON)
+        }
+    }
+
+    // Alternate laminated ship fenders with the older bolted oak shoes.
+    // Offset the lower edge on the tug berths to follow the smaller hull.
+    let oak = berth == -8 || berth == -7 || berth == -4 || berth == -2
+        || berth == 1 || berth == 2 || berth == 6 || berth == 7
+    let z: f32 = if berth == -3 || berth == -2 { 3.06 } else { 3.77 }
+    s.solid([x, -75.91, z], [2.0, 0.72, 3.67], RUBBER)
+    if oak {
+        for i in -2i64..3i64 {
+            let dx = i.to_f32() * 0.392
+            let grain = (x + 5.3 * dx).cos()
+            s.trim([x + dx, -76.33, z + grain * 0.042], [0.372, 0.196, 3.508 + grain * 0.136],
+                yard_weathered(YARD_OAK, 0.822 + grain * 0.15))
+        }
+        for h in [z - 1.32, z + 1.32] {
+            s.trim([x, -76.459, h], [1.971, 0.095, 0.184], YARD_RUST)
+            for dx in [-0.771f32, 0.771] {
+                s.hex(xyz(x + dx, -76.515, h), xyz(0.127, 0.127, 0.072),
+                    turn_x(std.f32.HALF_PI), YARD_IRON)
+            }
+        }
+    } else {
+        for dx in [-0.71f32, 0.0, 0.71] {
+            s.trim([x + dx, -76.29, z], [0.37, 0.23, 3.53], RUBBER)
+        }
+        for sign in BOTH {
+            s.trim([x, -76.282, z + sign * 1.733], [1.91, 0.14, 0.111], YARD_IRON)
+        }
+    }
+    for sign in BOTH {
+        let shoe = xyz(x + sign * 1.74, -75.89, 6.14)
+        s.block(shoe, xyz(0.273, 0.109, 0.342), YARD_RUST)
+        yard_wire(mut s, shoe, xyz(x + sign * 0.71, -76.19, z + 1.268), 0.082, ZINC)
+    }
+}
+
+// A cast storm outlet with a hinged, slightly open tidal flap. The grating
+// above sits on the apron, behind the overhanging concrete coping.
+priv fn quay_scupper(mut s: Scene, x: f32) {
+    let at = xyz(x, -75.745, 2.19)
+    let out = flight.Y.neg()
+    yard_wire(mut s, at.sub(out.scale(0.613)), at, 0.802, YARD_IRON)
+    yard_wire(mut s, at.sub(out.scale(0.054)), at.add(out.scale(0.045)), 1.028, YARD_RUST)
+    yard_wire(mut s, at, at.add(out.scale(0.058)), 0.673, RUBBER)
+    let hinge = at.add(xyz(0.0, -0.162, 0.387))
+    yard_wire(mut s, hinge.sub(flight.X.scale(0.414)), hinge.add(flight.X.scale(0.414)), 0.105, ZINC)
+    for sign in BOTH {
+        s.block(hinge.add(xyz(sign * 0.283, 0.082, 0.0)), xyz(0.091, 0.219, 0.18), YARD_IRON)
+    }
+    let angle = -0.46 - 0.28 * x.sin()
+    let flap = turn_x(angle)
+    let center = hinge.sub(flap.rotate_fused(flight.Z).scale(0.374))
+    s.cylinder(center, xyz(0.787, 0.787, 0.08),
+        flap.mul(turn_x(std.f32.HALF_PI)), yard_weathered(YARD_TEAL, 0.781))
+    s.oriented(center.add(flap.rotate_fused(out).scale(0.046)),
+        xyz(0.097, 0.074, 0.698), flap, YARD_IRON)
+    s.drain(xyz(x, -73.067, 7.003))
+}
+
+// A lifebuoy on a galvanised fork beside each escape ladder. The opening
+// is real, including when approaching at a grazing angle along the wall.
+priv fn quay_rescue(mut s: Scene, x: f32) {
+    let centre = xyz(x, -75.514, 8.19)
+    let post = centre.add(flight.Y.scale(0.234))
+    yard_pipe(mut s, post.sub(flight.Z.scale(1.19)), post.sub(flight.Z.scale(0.328)), 0.088, ZINC)
+    for side in BOTH {
+        let bar = centre.add(xyz(side * 0.246, 0.0, -0.281))
+        yard_wire(mut s, post.sub(flight.Z.scale(0.477)),
+            bar.add(flight.Y.scale(0.095)), 0.05, YARD_IRON)
+        yard_wire(mut s, bar.add(flight.Y.scale(0.116)),
+            bar.sub(flight.Y.scale(0.099)), 0.05, YARD_IRON)
+    }
+    let next = std.f32.TAU / 16.0
+    for i in 0..16 {
+        let turn = turn_y((i.to_f32() + 0.5) * next)
+        let color: [f32; 4] = if i % 4 == 0 {
+            YARD_CREAM
+        } else {
+            [0.97, 0.261, 0.054, 4.0]
+        }
+        s.oriented(centre.add(turn.rotate_fused(flight.Z).scale(0.356)),
+            xyz(0.171, 0.102, 0.114), turn, color)
+    }
+}
+
+priv fn quay_ladder(mut s: Scene, x: f32) {
+    for dx in [-0.36f32, 0.36] {
+        let foot = xyz(x + dx, -76.12, 0.4)
+        yard_wire(mut s, foot, foot.add(flight.Z.scale(7.52)), 0.091, YARD_YELLOW)
+        yard_wire(mut s, foot.add(flight.Z.scale(7.52)),
+            foot.add(xyz(0.0, 1.52, 7.52)), 0.091, YARD_YELLOW)
+        yard_wire(mut s, foot.add(xyz(0.0, 1.52, 7.52)),
+            foot.add(xyz(0.0, 1.52, 6.6)), 0.091, YARD_YELLOW)
+    }
+    for j in 0..21 {
+        let p = xyz(x, -76.12, 0.53 + j.to_f32() * 0.32)
+        yard_wire(mut s, p.sub(flight.X.scale(0.36)), p.add(flight.X.scale(0.36)), 0.057, YARD_YELLOW)
+    }
+}
+
+priv fn quay_bollard(mut s: Scene, p: flight.V) {
+    s.block(p.add(flight.Z.scale(0.07)), xyz(1.47, 1.04, 0.14), YARD_IRON)
+    for sign in BOTH {
+        let center = p.add(flight.X.scale(sign).scale(0.37))
+        yard_pipe(mut s, center.add(flight.Z.scale(0.14)),
+            center.add(flight.Z.scale(0.77)), 0.43, YARD_IRON)
+        yard_column(mut s, center.add(flight.Z.scale(0.77)), 0.307, 0.112, YARD_CRANE)
+        yard_column(mut s, center.add(flight.Z.scale(0.237)), 0.281, 0.134, YARD_RUST)
+        yard_column(mut s, center.add(flight.Z.scale(0.408)), 0.219, 0.124, ZINC)
+        for dy in [-0.38f32, 0.38] {
+            yard_column(mut s, center.add(xyz(sign * 0.246, dy, 0.153)), 0.07, 0.066, ZINC)
+        }
+    }
+}
+
+priv fn quay_lane(mut s: Scene) {
+    for y in [-12.19f32, -1.66, 44.0, 55.1] {
+        s.trim([-7.0, y, 7.002], [304.0, 0.144, 0.005], YARD_CREAM)
+    }
+    for i in -28i64..26i64 {
+        let x = i.to_f32() * 5.5
+        for y in [-6.9f32, 49.5] {
+            let age = 0.5 + 0.5 * (x * 9.137 + y * 2.983).cos()
+            let tint = yard_weathered(YARD_CREAM, 0.806 + 0.194 * age)
+            if age > 0.842 {
+                s.trim([x - 0.761, y, 7.002], [0.614, 0.143, 0.005], tint)
+                s.trim([x + 0.719, y, 7.002], [0.701, 0.147, 0.005], tint)
+                s.oriented(xyz(x - 0.113, y, 7.004), xyz(0.767, 0.616, 0.008),
+                    turn_z(0.168 + x.sin() * 0.147), yard_weathered(YARD_ROAD, 0.756))
+            } else {
+                s.trim([x, y, 7.002], [2.12, 0.146, 0.005], tint)
+            }
+        }
+        if i % 2 == 0 {
+            s.drain(xyz(x, -12.63, 7.003))
+        }
+    }
+    for x in [-111.0f32, -49.0, 66.0, 125.0] {
+        for y in [-4.6f32, -9.1] {
+            s.trim([x, y, 7.003], [1.92, 0.19, 0.006], YARD_CREAM)
+            for sign in BOTH {
+                let d: f32 = if y < -6.0 { -1.0 } else { 1.0 }
+                s.oriented(xyz(x + d * 0.61, y + sign * 0.21, 7.004),
+                    xyz(0.9, 0.192, 0.008), turn_z(-sign * d * 0.55), YARD_CREAM)
+            }
+        }
+        for y in [-10.91f32, -3.07] {
+            for dx in [-1.4f32, 1.4] {
+                s.trim([x + dx, y, 7.003], [0.19, 1.41, 0.005], YARD_CREAM)
+            }
+        }
+    }
+    for x in [-139.0f32, -103.0, -70.0, -46.0, 62.0, 89.0, 120.0, 151.0] {
+        let foot = xyz(x, 0.96, 7.0)
+        let head = foot.add(xyz(0.0, -2.95, 9.12))
+        yard_pipe(mut s, foot, foot.add(flight.Z.scale(8.6)), 0.169, ZINC)
+        yard_column(mut s, foot.add(flight.Z.scale(0.63)), 0.214, 1.26, YARD_IRON)
+        for dz in [1.32f32, 5.91, 8.48] {
+            yard_column(mut s, foot.add(flight.Z.scale(dz)), 0.118, 0.096, YARD_IRON)
+        }
+        s.block(foot.add(xyz(0.0, -0.199, 0.684)), xyz(0.211, 0.098, 0.491), ZINC)
+        let neck = foot.add(xyz(0.0, -0.46, 8.867))
+        yard_wire(mut s, foot.add(flight.Z.scale(8.55)), neck, 0.147, ZINC)
+        yard_wire(mut s, neck, head, 0.131, ZINC)
+        yard_wire(mut s, foot.add(flight.Z.scale(7.884)),
+            foot.add(xyz(0.0, -1.312, 8.951)), 0.079, YARD_IRON)
+
+        // Cast aluminium hoods have a short finned driver at the heel.
+        s.block(head, xyz(0.559, 0.84, 0.164), YARD_IRON)
+        for side in BOTH {
+            yard_column(mut s, head.add(flight.Y.scale(side).scale(0.421)), 0.283, 0.166, YARD_IRON)
+            s.oriented(head.add(xyz(side * 0.175, 0.0, 0.079)),
+                xyz(0.212, 0.831, 0.128), turn_y(side * 0.473), ZINC)
+        }
+        for j in -2i64..3i64 {
+            s.block(head.add(xyz(0.0, 0.233 + j.to_f32() * 0.112, 0.141)),
+                xyz(0.261, 0.062, 0.101), YARD_IRON)
+        }
+        let light = if x == 89.0 { YARD_SLIP } else { YARD_WARM }
+        s.sphere(head.sub(flight.Z.scale(0.083)), xyz(0.479, 1.176, 0.168), light)
+    }
+    for (x, y) in [
+        (-94.0f32, -8.8f32),
+        (-82.0, -2.3),
+        (-78.0, -10.2),
+        (-58.0, -2.2),
+        (-46.0, -7.0),
+        (8.0, -10.3),
+        (62.0, -7.0),
+    ] {
+        let p = xyz(x, y, 7.006)
+        yard_column(mut s, p, 0.417, 0.013, YARD_IRON)
+        yard_column(mut s, p.add(flight.Z.scale(0.008)), 0.373, 0.011, YARD_SLIP)
+        for i in -3i64..4i64 {
+            s.block(p.add(xyz(i.to_f32() * 0.08, 0.0, 0.017)), xyz(0.031, 0.41, 0.009), YARD_IRON)
+        }
+    }
+}
+
+// Cross-braced timber landing. Leave both centre lanes open below the deck.
+priv fn quay_jetty(mut s: Scene) {
+    s.solid([-134.0, -105.0, 6.719], [10.0, 60.0, 0.562], YARD_OAK)
+    s.solid([-134.0, -140.0, 6.719], [45.0, 10.0, 0.562], YARD_OAK)
+    for sign in BOTH {
+        let x = -134.0 + 4.48 * sign
+        s.solid([x, -105.0, 6.06], [0.47, 60.0, 0.76], YARD_IRON)
+        for i in 0..9 {
+            let at = xyz(x, -78.0 - 7.0 * i.to_f32(), 0.0)
+            yard_pipe(mut s, at, at.add(flight.Z.scale(5.96)), 0.68, YARD_OAK)
+            for z in [1.32f32, 5.31] {
+                yard_column(mut s, at.add(flight.Z.scale(z)), 0.39, 0.21, YARD_IRON)
+            }
+            if i == 8 {
+                continue
+            }
+            yard_girder(mut s, at.add(flight.Z.scale(1.44)),
+                at.add(xyz(0.0, -7.0, 5.42)), 0.22, YARD_TEAL)
+            yard_girder(mut s, at.add(xyz(0.0, -7.0, 1.44)),
+                at.add(flight.Z.scale(5.42)), 0.22, YARD_TEAL)
+        }
+        for y in [-144.0f32, -136.0] {
+            s.solid([-134.0, y, 6.06], [45.0, 0.47, 0.76], YARD_IRON)
+            for dx in [4.1f32, 12.0, 20.0] {
+                let at = xyz(-134.0 + dx * sign, y, 0.0)
+                yard_pipe(mut s, at, at.add(flight.Z.scale(5.96)), 0.76, YARD_OAK)
+                quay_bollard(mut s, at.add(flight.Z.scale(7.0)))
+            }
+        }
+    }
+    for x in [-155.7f32, -112.3] {
+        yard_handrail(mut s, xyz(x, -144.75, 7.0), xyz(x, -135.25, 7.0), 6, YARD_RED)
+        yard_column(mut s, xyz(x, -140.0, 8.09), 0.113, 2.18, YARD_CREAM)
+        yard_column(mut s, xyz(x, -140.0, 9.26), 0.192, 0.21, YARD_BEACON)
+    }
+}
+
+// Workboat's authoring origin is the waterline. The pack, like all
+// imported scenery, is centred on its bounds. Mooring lines end on the
+// existing pair of quay bitts so the hull sits clear of the fenders.
+priv fn quay_tug(mut s: Scene) needs { std.sys.Fs } fails { workers.Invalid } {
+    let size = yard_size(TUGBOAT_ID)
+    let at = xyz(-45.0, -81.8, 0.0)
+    let yaw = turn_z(-0.109)
+
+    // Account for the rubber roller projecting beyond the fair bow.
+    let center = at.add(yaw.rotate_fused(xyz(0.193841, 0.0, size.z * 0.5 - 1.78)))
+    s.place_model(TUGBOAT_ID.to_u64(), center, size, yaw)?
+    for (x, rail, bollard, h, sag) in [
+        (-8.205f32, 3.113f32, -57.37f32, 2.297f32, 0.87f32),
+        (5.876, 2.684, -37.63, 2.301, 0.523),
+    ] {
+        let start = at.add(yaw.rotate_fused(xyz(x, 1.953, h)))
+        let edge = at.add(yaw.rotate_fused(xyz(x, rail, h + 0.288)))
+        let end = xyz(bollard, -73.72, 7.56)
+        yard_wire(mut s, start, edge, 0.093, YARD_OAK)
+        yard_catenary(mut s, edge, end, sag, 0.092, YARD_OAK)
+    }
+}

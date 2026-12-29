@@ -1,0 +1,209 @@
+namespace art.rib
+
+// A rolled and drilled 13 m half-frame for the open hull in the graving dock.
+// The four lofting marks are the turn of the bilge, first and second stringers
+// and the sheer. A feed distance along the curve controls lightening cuts,
+// welds and the doubler plates that carry the temporary upper cross-brace.
+
+priv const OXIDE: str = "Red lead@19"
+priv const BACK: str = "Inner flange@19"
+priv const SCAR: str = "Hot edge@10"
+priv const WEB: str = "Sweep-blasted web@19"
+priv const IRON: str = "Cut edge@10"
+priv const BURN: str = "Weld heat@19"
+priv const LIP: str = "Top coat@4"
+priv const CHALK: str = "Soapstone@4"
+
+// Coordinates in the mould loft, before narrowing the frames at the ends.
+priv struct Spine {
+    points: [[f64; 3]; 44] = [art.ZERO; 44]
+    stations: [f64; 44] = [0.0; 44]
+}
+
+priv fn spine() -> Spine {
+    let curve = art.bezier([0.0, 5.981, 2.52, 0.0], [
+        art.span([0.0,7.041,2.809,0.0], [0.0,8.035,3.43,0.0], [0.0,8.651,4.36,0.0], 12),
+        art.span([0.0,9.519,5.661,0.0], [0.0,9.991,6.787,0.0], [0.0,10.253,8.35,0.0], 16),
+        art.span([0.0,10.572,10.232,0.0], [0.0,10.649,13.214,0.0], [0.0,10.68,15.46,0.0], 15)
+    ])
+    let s = Spine {}
+    for i in 0..curve.len() {
+        s.points[i] = art.point(curve[i])
+        if i > 0 {
+            let span = art.length(art.sub(s.points[i-1], s.points[i]))
+            s.stations[i] = s.stations[i-1] + span
+        }
+    }
+    move s
+}
+
+priv struct Station {
+    p: [f64; 3]
+    tangent: [f64; 3]
+    n: [f64; 3]
+}
+
+priv fn Spine.at(s: Spine, d: f64) -> Station {
+    let i: u64 = 0
+    while i + 2 < s.stations.len() && s.stations[i+1] <= d { i += 1 }
+    let u = (d - s.stations[i]) / (s.stations[i+1] - s.stations[i])
+    let p = art.add(art.mul(s.points[i], 1.0-u), art.mul(s.points[i+1], u))
+    let previous = if i > 0 { i-1 } else { i }
+    let next = std.num.min(s.points.len()-1, i+2)
+    let a = art.unit(art.sub(s.points[i+1], s.points[previous]))
+    let b = art.unit(art.sub(s.points[next], s.points[i]))
+    let tangent = art.unit(art.add(art.mul(a, 1.0-u), art.mul(b, u)))
+    Station { p, tangent, n: art.cross(art.X, tangent) }
+}
+
+priv fn Station.point(h: Station, x: f64, r: f64) -> [f64; 3] {
+    art.add(h.p, art.mul(art.X, x), art.mul(h.n, r))
+}
+
+priv fn Spine.section(s: Spine, d: f64, path: [[f64; 2]]) -> Vec<[f64; 3]> {
+    let frame = s.at(d)
+    [frame.point(row[0], row[1]) for row in path]
+}
+
+priv fn sweep(mut kit: art.Kit, mat: str, rings: [Vec<[f64; 3]>], edges: [str] = []) {
+    for j in 1..rings.len() {
+        let a = rings[j-1]
+        let b = rings[j]
+        for i in 0..a.len() {
+            let before = (i + a.len() - 1) % a.len()
+            let face = if edges.is_empty() { mat } else { edges[i] }
+            kit.face(face, [a[before], b[before], b[i], a[i]])
+        }
+    }
+    kit.face(mat, rings[0])
+    kit.wound(mat, rings[rings.len() - 1], true)
+}
+
+priv fn Spine.web_section(s: Spine, d: f64, low: f64, high: f64) -> Vec<[f64; 3]> {
+    s.section(d, [[-0.041, low], [0.041, low], [0.041, high], [-0.041, high]])
+}
+
+priv fn Spine.solid(s: Spine, mut kit: art.Kit, a: f64, b: f64) {
+    let rings: Vec<Vec<[f64; 3]>> = [s.web_section(a, -0.354, 0.354)]
+    for d in s.stations {
+        if a < d && d < b { rings.push(s.web_section(d, -0.354, 0.354)) }
+    }
+    rings.push(s.web_section(b, -0.354, 0.354))
+    sweep(mut kit, WEB, rings)
+}
+
+priv fn Spine.web(s: Spine, mut kit: art.Kit) needs { art.Angles } {
+    // At the keel, hard points and cap retain a solid web. Each rounded cut
+    // passes all the way through and exposes dark machined inner walls.
+    let start: f64 = 0.0
+    let cuts: [[f64; 2]; 6] = [
+        [1.33,1.33], [4.38,1.25], [6.19,1.54], [8.64,1.32], [10.56,1.69], [12.31,1.32]
+    ]
+    for row in cuts {
+        let lo = row[0] - row[1]/2.0
+        let hi = row[0] + row[1]/2.0
+        s.solid(mut kit, start, lo)
+        start = hi
+        for sign in art.SIDES {
+            let rings: Vec<Vec<[f64; 3]>> = []
+            for j in 0..12 {
+                let t = if j < 6 { j } else { 11-j }
+                let a = t.to_f64()*art.PI/10.0
+                let offset = 0.221*(1.0-art.Angles.cos(a))
+                let radius = 0.194*art.Angles.sin(a)
+                let d = if j < 6 { lo + offset } else { hi - offset }
+                let r = sign*radius
+                rings.push(s.web_section(d, r.min(sign*0.354), r.max(sign*0.354)))
+            }
+            sweep(mut kit, WEB, rings, [WEB, IRON, WEB, IRON])
+        }
+    }
+    s.solid(mut kit, start, s.stations[43])
+}
+
+priv fn Spine.flanges(s: Spine, mut kit: art.Kit, mut grain: art.Grain) needs { art.Angles } {
+    // A shallow radius catches low sun. The free edge runs continuously
+    // around the turn of the bilge.
+    for row in [[1.0f64,0.251], [-1.0,0.229]] {
+        let sign = row[0]
+        let w = row[1]
+        let a = (0.342*sign).min(0.414*sign)
+        let b = (0.342*sign).max(0.414*sign)
+        let profile = [
+            [-w+0.018,a], [w-0.018,a], [w,a+0.018], [w,b-0.018],
+            [w-0.018,b], [-w+0.018,b], [-w,b-0.018], [-w,a+0.018]
+        ]
+        let rings: Vec<Vec<[f64; 3]>> = [s.section(d, profile) for d in s.stations]
+        sweep(mut kit, IRON, rings, [SCAR, OXIDE, SCAR, BACK, SCAR, OXIDE, SCAR, BACK])
+        for side in art.SIDES {
+            let beads: Vec<[f64; 4]> = []
+            for j in 0..22 {
+                let p = s.at(s.stations[2*j]).point(side*0.049, sign*0.344)
+                beads.push(art.sample(p, 0.022))
+            }
+            kit.tube(BURN, beads, 5)
+        }
+    }
+    for j in 0..22 {
+        let f = s.at(grain.uniform(0.43, s.stations[43] - 0.55))
+        let mark = art.decal(art.add(f.p, art.mul(f.n, 0.430)), art.X, f.tangent)
+        let side: f64 = if j % 3 != 0 { -1.0 } else { 1.0 }
+        mark.wear(mut kit, BURN, side*0.188, 0.0, 0.108, grain.uniform(0.168, 0.61), mut grain, 0.0, 7)
+    }
+    for d in [2.91f64, 7.57, s.stations[43]-0.84] {
+        let f = s.at(d)
+        let mark = art.decal(art.add(f.p, art.mul(f.n, 0.431)), art.X, f.tangent)
+        mark.stripe(mut kit, CHALK, 0.0, 0.255, 0.397, 0.026)
+        mark.stencil(mut kit, CHALK, [0.0,0.0], "12", 0.248)
+    }
+}
+
+priv fn Spine.brackets(s: Spine, mut kit: art.Kit) needs { art.Angles } {
+    let mounts: [f64; 4] = [0.19, s.stations[12], s.stations[28], s.stations[43]-0.379]
+    for i in 0..4 {
+        let f = s.at(mounts[i])
+        let half: f64 = if i != 3 { 0.335 } else { 0.405 }
+        let corners: [[f64; 2]; 8] = [
+            [-0.31,-half+0.094], [-0.215,-half], [0.224,-half], [0.31,-half+0.08],
+            [0.31,half-0.1], [0.24,half], [-0.22,half], [-0.31,half-0.137]
+        ]
+        for sign in art.SIDES {
+            let outward = art.mul(art.X, sign)
+            let axes = [f.tangent, art.mul(f.n, sign), outward]
+            kit.plate(BACK, art.add(f.p, art.mul(outward, 0.074)), corners, 0.077, axes, 0.019, IRON, SCAR)
+            for x in [-0.188f64,0.188] {
+                for h in [-0.149f64,0.149] {
+                    let tip = art.add(f.p, art.mul(outward, 0.141), art.mul(f.tangent, x), art.mul(f.n, h))
+                    kit.cylinder(SCAR, tip, outward, 0.058, 0.081, 6)
+                }
+            }
+        }
+        let width: f64 = if i != 3 { 0.188 } else { 0.305 }
+        let patch = art.decal(art.add(f.p, art.mul(f.n, 0.431)), art.X, f.tangent)
+        for side in art.SIDES { patch.stripe(mut kit, LIP, 0.0, side*width, 0.489, 0.032) }
+    }
+    let spans: [u64; 9] = [0,4,8,12,17,22,28,35,43]
+    for i in 1..spans.len() {
+        let a = s.points[spans[i-1]]
+        let b = s.points[spans[i]]
+        let d = art.sub(b, a)
+        kit.proxy(art.mul(art.add(a,b), 0.5), [0.485,0.824,art.length(d)+0.041], d)
+    }
+}
+
+pub fn build(mut kit: art.Kit) needs { art.Angles } {
+    kit.paint(OXIDE, [173, 74, 43])
+    kit.paint(BACK, [123, 61, 43])
+    kit.paint(SCAR, [153, 138, 108])
+    kit.paint(WEB, [152, 72, 48])
+    kit.paint(IRON, [49, 48, 47])
+    kit.paint(BURN, [91, 51, 35])
+    kit.paint(LIP, [236, 154, 72])
+    kit.paint(CHALK, [218, 204, 174])
+
+    let grain = art.Grain.seed(749)
+    let curve = spine()
+    curve.web(mut kit)
+    curve.flanges(mut kit, mut grain)
+    curve.brackets(mut kit)
+}

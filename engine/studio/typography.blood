@@ -1,0 +1,226 @@
+namespace studio
+
+// Linear RGBA. The sRGB target encodes these back to the original swatches.
+priv const MUTED: [f32; 4] = [0.473531496, 0.558340390, 0.644479682, 1.0] // #b7c5d2
+priv const FAINT: [f32; 4] = [0.124771818, 0.184474995, 0.242281122, 1.0] // #637787
+priv const DARK: [f32; 4] = [0.004776953, 0.008568126, 0.014443844, 1.0]  // #0f1720
+priv const EDGE: [f32; 4] = [0.031896033, 0.051269458, 0.074213568, 1.0]  // #32404d
+priv const ALERT: [f32; 4] = [1.0, 0.323143209, 0.107023103, 1.0]          // #ff9a5c
+
+/// Only visible inspector state participates. Spinning blades, free flight
+/// and camera orbits can reuse the same shaped text and sprite buffer.
+@derive(Eq)
+pub struct PanelKey {
+    screen: Screen
+    hover: Option<Control>
+    readout: Readout
+    notice: Option<Notice>
+    place: world.Place
+    workspace: Workspace
+    sample: Subject
+    aircraft: flight.Drone
+    view: Option<Angle>
+    block: Object
+    switches: [bool; 13]
+    choices: [u64; 7]
+    modes: [u32; 4]
+    paint: [f32; 8]
+    light: [f32; 8]
+    probe: [f32; 4]
+    diameter: f32
+    rpm: f32
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+pub fn Panel.key(panel: Panel, screen: Screen) -> PanelKey {
+    let p = panel.preview
+    let a = p.active
+    let o = a.placement
+    let s = a.settings
+    PanelKey {
+        screen, hover: panel.hover, readout: panel.readout, notice: panel.notice
+        place: a.place, workspace: p.workspace, sample: p.sample, aircraft: p.drone, view: p.camera.preset
+        block: o.objects[o.selected], diameter: p.diameter, rpm: p.rpm
+        switches: [p.camera.free, p.backdrop, p.editing_probes, p.playing, p.palette_open, p.profile,
+                   p.showing_a, p.has_reference(), p.saved[0].is_some(), p.saved[1].is_some(),
+                   a.history.count != 0, s.stochastic, o.count == CAPACITY]
+        choices: [a.launch, a.probe, o.count, o.selected, o.palette, p.gallery_page, p.palette_page]
+        modes: [s.debug, s.tone, s.reflection, s.material]
+        paint: [s.tint.x, s.tint.y, s.tint.z, s.roughness, s.metallic, s.normal, s.scale, s.wear]
+        light: [s.day.azimuth, s.day.elevation, s.day.temperature, s.day.exposure, s.day.fog, s.indirect, s.softness, s.bloom]
+        probe: s.probes[a.probe]
+    }
+}
+
+priv fn decimal(value: f32, places: u8) -> str {
+    let text = ""
+    std.text.push_f32(mut text, value, places)
+    move text
+}
+
+priv fn Preview.heading(p: Preview) -> str {
+    let s = p.active.settings
+    let o = p.active.placement
+    match p.workspace {
+        .Model => "AIRCRAFT",
+        .Material if s.roughness < 0.0 => "AUTHORED",
+        .Material => std.text.upper(render.MATERIALS[s.material.to_u64()]),
+        .World if o.selected < o.count => {
+            let name = std.text.upper(module_name(o.objects[o.selected].kind))
+            "$name ${o.selected + 1} / ${o.count}"
+        }
+        .World => std.text.upper(p.active.place.name()),
+        .Lighting if p.editing_probes => "PROBE ${p.active.probe + 1} / 6",
+        .Lighting => "SUN & SKY",
+    }
+}
+
+priv fn Panel.status(panel: Panel) -> (str, [f32; 4]) {
+    let r = panel.readout
+    if panel.notice is .Some(message) {
+        return match message {
+            .Saved => ("Scene saved", MUTED),
+            .Loaded => ("Scene loaded", MUTED),
+            .SaveError => ("Could not save this scene", ALERT),
+            .LoadError => ("Could not load the saved scene", ALERT),
+            .EditError => ("Edit failed    ·    Scene unchanged", ALERT),
+            .ModelError => ("Model error    ·    Previous aircraft active", ALERT),
+            .SceneryError => ("Scenery error    ·    Previous world active", ALERT),
+            .Restart => ("Restart Studio to load this change", ALERT),
+        }
+    }
+    if r.shader_error { return ("Metal error    ·    Previous shaders active", ALERT) }
+    if r.preparing is .Some(bake) {
+        let label = if bake == .Quick { "Quick bake" } else { "Final bake" }
+        return ("$label    ·    Preparing ${panel.preview.active.place.name()}…", MUTED)
+    }
+    if r.placing {
+        let probes = panel.preview.workspace == .Lighting && panel.preview.editing_probes
+        return (if probes { "Release to update reflections" } else { "Release to rebuild shadows" }, MUTED)
+    }
+    if panel.preview.profile && r.samples != 0 {
+        let cost = if r.frame_p95 > 1000.0 / 70.0 || r.fps < 70.0 { ALERT } else { MUTED }
+        return ("${decimal(r.fps, 0)} fps     P95 ${decimal(r.frame_p95, 1)} ms     CPU ${decimal(r.cpu_ms, 1)} ms", cost)
+    }
+    if r.stale { return ("Lighting changed    ·    Bake to update", MUTED) }
+    let quality = match r.quality { .Some(.Quick) => "Quick", .Some(.Final) => "Final", .None => "Bake" }
+    ("$quality  ${decimal(r.bake_ms, 0)} ms   ·   ${r.hits}/${r.stages} cached   ·   14.29 ms", MUTED)
+}
+
+priv fn label(mut b: overlay.Batch, font: overlay.Atlas, x: f32, y: f32, width: f32, style: overlay.Type, text: str) {
+    let measured = font.measure(style, text)
+    let size = if measured > width { style.size * width / measured } else { style.size }
+    let baseline = y - (style.size - size) * 0.35
+    let _ = b.text(font, x, baseline, overlay.Type { size, ..style }, text)
+}
+
+priv fn Cell.draw(c: Cell, mut b: overlay.Batch, font: overlay.Atlas, panel: Panel, catalog: Catalog, x0: f32, y0: f32) {
+    let x = x0 + c.x
+    let y = y0 + c.y
+    let id = c.id
+    let p = panel.preview
+    let active = id.active(p)
+    let hover = panel.hover == .Some(id)
+    let disabled = id.disabled(p)
+    let ink = if disabled { FAINT } else if active { DARK } else if hover { overlay.WHITE } else { MUTED }
+    let body = overlay.Type { size: 13.0, face: .Text, color: ink }
+    if active || (hover && !disabled) {
+        b.fill([x, y, c.width, 29.0], if active { overlay.WHITE } else { EDGE }, 0.0)
+    }
+    if id is .Adjust(slider) {
+        let .Some(binding) = slider.bind(p) else { return }
+        let t = ((binding.value - binding.low) / (binding.high - binding.low)).clamp(0.0, 1.0)
+        let value = decimal(binding.value, if binding.whole() { 0 } else { 2 })
+        value.push(binding.unit)
+        let small = overlay.Type { size: 12.0, face: .Text }
+        let _ = b.text(font, x + 8.0, y + 16.0, body, binding.name)
+        let _ = b.text(font, x + 8.0 + BAR - font.measure(small, value), y + 16.0, small, value)
+        b.fill([x + 8.0, y + 23.0, BAR, 2.0], EDGE, 0.0)
+        b.fill([x + 8.0, y + 23.0, BAR * t, 2.0], MUTED, 0.0)
+        b.fill([x + 6.0 + BAR * t, y + 21.0, 4.0, 6.0], overlay.WHITE, 0.0)
+        return
+    }
+    let available = c.width - if id.more() { 27.0 } else { 14.0 }
+    label(mut b, font, x + 7.0, y + 19.0, available, body, id.caption(p, catalog))
+    if id.more() { let _ = b.text(font, x + c.width - 18.0, y + 19.0, body, "→") }
+}
+
+pub fn Panel.paint(panel: Panel, mut b: overlay.Batch, font: overlay.Atlas, catalog: Catalog, screen: Screen) {
+    b.start(screen.width, screen.height)
+    let scale = screen.scale()
+    b.scale = scale
+    b.width = screen.width.to_f32() / scale
+    b.height = screen.height.to_f32() / scale
+    let left = b.width - WIDTH
+    let top = (b.height - HEIGHT) * 0.5
+    let h = b.height
+    b.fill([left, 0.0, WIDTH, h], DARK, 0.0)
+    let p = panel.preview
+    let offset: f32 = 0.0
+    if p.workspace == .Material {
+        let rgb = p.active.settings.tint
+        b.fill([left + INSET, top + 20.0, 20.0, 20.0], [rgb.x, rgb.y, rgb.z, 1.0], 10.0)
+        offset = 30.0
+    }
+    let title = overlay.Type { size: 30.0, face: .Display }
+    label(mut b, font, left + INSET + offset, top + 41.0, 182.0 - offset, title, p.heading())
+    for y in [96.0f32, 454.0, 540.0] { b.fill([left + INSET, top + y, SPAN, 1.0], EDGE, 0.0) }
+    let layout = p.layout(catalog)
+    for i in 0..layout.count { layout.cells[i].draw(mut b, font, panel, catalog, left, top) }
+    let x = left + INSET + 8.0
+    let small = overlay.Type { size: 12.0, face: .Text, color: MUTED }
+    if p.workspace == .Model {
+        let section = overlay.Type { size: 19.0, face: .Display }
+        let _ = b.text(font, x, top + 157.0, section, "CAMERA")
+        let _ = b.text(font, x, top + 300.0, section, "PROPELLERS")
+    }
+    if p.workspace == .World && !p.palette_open && p.active.placement.count == 0 {
+        if catalog.shots[p.active.place.id()].len() <= SHOTS {
+            let _ = b.text(font, x, top + 249.0, small, "CAMERAS")
+        }
+        let _ = b.text(font, x, top + 451.0, small, "${panel.readout.objects} colliders")
+    }
+    let (status, color) = panel.status()
+    label(mut b, font, x, top + 601.0, BAR, overlay.Type { color, ..small }, status)
+}
+
+test "free-flight motion and spinning blades reuse the cached panel" {
+    let screen = Screen { width: 1770, height: 1080, panel: 504 }
+    let panel = Panel.new()
+    panel.preview.rpm = 32.0
+    let before = panel.key(screen)
+    panel.preview.advance(0.1)
+    panel.preview.camera.magnify(1.2)
+    assert panel.key(screen) == before
+    panel.preview.camera.orbit(2.0, 1.0)
+    assert panel.key(screen) != before
+    let orbit = panel.key(screen)
+    panel.preview.camera.orbit(4.0, -2.0)
+    assert panel.key(screen) == orbit
+    panel.hover = .Some(.Reset)
+    assert panel.key(screen) != orbit
+}
+
+test "the placement hint follows the active workspace" {
+    let panel = Panel.new()
+    panel.preview.command(Catalog.new(), "workspace lighting; probes on; workspace world; place 1 2")?
+    panel.readout.placing = true
+    assert panel.status().0.contains("shadows")
+    panel.preview.enter(.Lighting)
+    assert panel.status().0.contains("reflections")
+}
+
+test "Studio's linear palette encodes to the original display colours" {
+    let swatches = [MUTED, FAINT, DARK, EDGE, ALERT]
+    let rgb = [0xb7c5d2u32, 0x637787, 0x0f1720, 0x32404d, 0xff9a5c]
+    for i in 0..swatches.len() {
+        let color = swatches[i]
+        let bytes: u32 = 0
+        for c in 0..3 {
+            let v = color[c]
+            let s = if v <= 0.0031308 { 12.92 * v } else { 1.055 * v.pow(1.0 / 2.4) - 0.055 }
+            bytes = (bytes << 8) | (s * 255.0).round().to_u32()
+        }
+        assert bytes == rgb[i] && color[3] == 1.0
+    }
+}

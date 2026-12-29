@@ -1,0 +1,249 @@
+namespace workers
+
+/// Each slot retains at most one revision. Cache misses include interrupted
+/// writes, changes in exact byte count and changes in the stage's inputs.
+pub struct Cache { pub root: str = "target/lighting" }
+
+// A payload shorter than the requested field is a Zstandard stream.
+priv const CACHE_VERSION: str = "FRTLITE3"
+priv const HEADER_BYTES: u64 = 24
+priv const FIELD_CHUNK: u64 = 1048576
+priv const TILED_MIN: u64 = 2 * FIELD_CHUNK
+
+priv fn Cache.path(c: Cache, slot: u64) -> str { "${c.root}/stage-$slot.bin" }
+
+pub fn Cache.read(c: Cache, slot: u64, key: u64, size: u64) -> Option<Vec<u8>> needs { std.sys.Fs } {
+    c.read_with(slot, key, size) { source, expected => unpack(source, expected) }
+}
+
+priv fn unpack(source: [u8], expected: u64) -> Option<Vec<u8>> {
+    let .Ok(data) = try std.compress.zstd.decompress(source, expected) else { return .None }
+    .Some(move data)
+}
+
+@inline
+priv fn Cache.read_with(c: Cache, slot: u64, key: u64, size: u64, decode: ([u8], u64) -> Option<Vec<u8>>)
+    -> Option<Vec<u8>> needs { std.sys.Fs } {
+    if c.root == "" || size > std.sys.MAX_FILE_LEN - HEADER_BYTES { return .None }
+    let file = std.sys.Fs.open(c.path(slot), .ReadNonBlockNoFollow) catch { std.sys.IoError { .. } => return .None }
+    defer std.sys.Fs.close_quiet(move file)
+    let info = std.sys.Fs.stat_fd(file) catch { std.sys.IoError { .. } => return .None }
+    if info.kind != .File || info.len < HEADER_BYTES || info.len > size + HEADER_BYTES { return .None }
+    let stored = info.len - HEADER_BYTES
+
+    let header = std.sys.Fs.read_exact_at(file, 0, HEADER_BYTES) catch { std.sys.IoError { .. } => return .None }
+    let r = std.bytes.Reader.new(header)
+    magic(mut r, CACHE_VERSION) catch { Invalid { .. } => return .None }
+    if r.u64_le() != .Some(key) { return .None }
+
+    let payload = std.sys.Fs.read_exact_at(file, HEADER_BYTES, stored) catch { std.sys.IoError { .. } => return .None }
+    let data = if stored == size {
+        move payload
+    } else {
+        let .Some(field) = decode(payload, size) else { return .None }
+        move field
+    }
+    if data.len() != size || r.u64_le() != .Some(std.hash.xxh64(data, key)) { return .None }
+    .Some(move data)
+}
+
+pub fn Cache.read_field(c: Cache, slot: u64, key: u64, size: u64)
+    -> Option<Vec<u8>> needs { std.sys.Fs, std.tasks.Tasks } {
+    c.read_with(slot, key, size) { source, expected => unpack_field(source, expected) }
+}
+
+priv fn unpack_field(data: [u8], size: u64) -> Option<Vec<u8>> needs { std.tasks.Tasks } {
+    if size < TILED_MIN { return unpack(data, size) }
+    // Check every frame boundary before allocating the destination. Each
+    // task then owns one disjoint range, including the final short tail.
+    let spans: Vec<(u64, u64)> = []
+    let at = 0u64
+    let remaining = size
+    while remaining > 0 {
+        let .Ok((header, length)) = try std.compress.zstd.scan_frame(data[at..]) else { return .None }
+        if length == data.len() && header.content_size == .Some(size) {
+            return unpack(data, size)
+        }
+        let count = std.num.min(FIELD_CHUNK, remaining)
+        if header.content_size != .Some(count) { return .None }
+        spans.push((at, at + length))
+        at += length
+        remaining -= count
+    }
+    if at != data.len() { return .None }
+
+    let dest = Vec.filled<u8>(size, 0)
+    let invalid = std.sync.Atomic.new(false)
+    std.tasks.par_for_chunks_mut(mut dest, FIELD_CHUNK) { i, mut block =>
+        let (first, end) = spans[i]
+        if unpack(data[first..end], block.len()) is .Some(bytes) && bytes.len() == block.len() {
+            let _ = std.slice.copy_from(mut block, bytes)
+        } else { invalid.store(true, .Release) }
+    }
+    if invalid.load(.Acquire) { return .None }
+    .Some(move dest)
+}
+
+// Each frame has its own decoder and the entire field has one checksum.
+priv fn pack_field(data: [u8]) -> Vec<u8> needs { std.tasks.Tasks } {
+    if data.len() < TILED_MIN { return std.compress.zstd.compress(data) }
+    let chunks = Vec.from_fn((data.len() + FIELD_CHUNK - 1) / FIELD_CHUNK) { i => i * FIELD_CHUNK }
+    let frames = std.tasks.par_map_dynamic(chunks, 1) { at =>
+        std.compress.zstd.compress(data[at..std.num.min(at + FIELD_CHUNK, data.len())])
+    }
+    let total = 0u64
+    for part in frames { total += part.len() }
+    let packed = Vec.with_capacity<u8>(total)
+    for part in frames { packed.push_bytes(part) }
+    packed
+}
+
+pub fn Cache.write_field(c: Cache, slot: u64, key: u64, data: [u8])
+    needs { std.sys.Fs, std.tasks.Tasks } fails { Invalid } {
+    c.write_with(slot, key, data) { source => pack_field(source) }?
+}
+
+/// Publish the completed header and payload together. A parallel reader
+/// always sees a consistent descriptor, even as the file is replaced.
+pub fn Cache.write(c: Cache, slot: u64, key: u64, data: [u8]) needs { std.sys.Fs } fails { Invalid } {
+    c.write_with(slot, key, data) { source => std.compress.zstd.compress(source) }?
+}
+
+@inline
+priv fn Cache.write_with(c: Cache, slot: u64, key: u64, data: [u8], encode: ([u8]) -> Vec<u8>)
+    needs { std.sys.Fs } fails { Invalid } {
+    if c.root == "" { return }
+    std.sys.Fs.make_dir_all(c.root) catch { _ => fail Invalid { message: "Cannot create ${c.root}" } }
+
+    // Leave small tiles and noisy textures in their original format.
+    // The slot key and checksum always describe the uncompressed field.
+    let packed = if data.len() >= 16384 { encode(data) } else { [] }
+    let compact = !packed.is_empty() && packed.len() <= data.len() - (data.len() + 7) / 8
+    let header = std.bytes.Bytes.with_capacity(HEADER_BYTES)
+    header.push_str(CACHE_VERSION)
+    header.push_u64_le(key)
+    header.push_u64_le(std.hash.xxh64(data, key))
+    replace(c.path(slot)) { file =>
+        try {
+            std.sys.Fs.write_all(file, header)?
+            if compact {
+                std.sys.Fs.write_all(file, packed)?
+            } else {
+                std.sys.Fs.write_all(file, data)?
+            }
+            .Ok(())
+        } catch {
+            _ => .Err(Invalid { message: "Cannot write cache slot $slot" })
+        }
+    }?
+}
+
+test "a cache slot survives stale, short, corrupt and oversized requests independently" {
+    provide { std.sys.MemFs() } {
+        let c = Cache { root: "/bake" }
+        assert c.read(1, 42, 5).is_none()
+        c.write(1, 42, "probe")?
+        c.write(2, 42, "floor")?
+        assert c.read(1, 43, 5).is_none() && c.read(1, 42, 4).is_none()
+        assert c.read(1, 42, std.u64.MAX).is_none()
+        let .Some(s) = c.read(1, 42, 5) else { assert false; return }
+        assert s == std.bytes.of_str("probe")
+        let path = c.path(1)
+        let damaged = std.sys.Fs.read(path)?
+        damaged[7] ^= 1
+        std.sys.Fs.write(path, damaged)?
+        assert c.read(1, 42, 5).is_none()
+        damaged[7] ^= 1
+        damaged[HEADER_BYTES] ^= 0x80
+        std.sys.Fs.write(path, damaged)?
+        assert c.read(1, 42, 5).is_none()
+        assert c.read(2, 42, 5) == .Some(std.bytes.of_str("floor"))
+        c.write(1, 43, "new")?
+        assert c.read(1, 43, 3) == .Some(std.bytes.of_str("new"))
+    }
+}
+
+test "a compressed lighting field stays bounded and rejects damaged frames" {
+    provide { std.sys.MemFs() } {
+        let c = Cache { root: "/bake" }
+        let bytes = Vec.filled<u8>(115200, 0)
+        for i in 0..400 { bytes[288 * i] = (i % 251).to_u8() }
+        c.write(3, 188, bytes)?
+        let path = c.path(3)
+        let stored = std.sys.Fs.read(path)?
+        assert stored.len() < bytes.len() / 4
+        let .Some(full) = c.read(3, 188, bytes.len()) else { assert false; return }
+        assert full == bytes
+        assert c.read(3, 189, bytes.len()).is_none()
+        assert c.read(3, 188, bytes.len() - 1).is_none()
+        assert c.read(3, 188, bytes.len() + 1).is_none()
+
+        std.sys.Fs.write(path, copy_bytes(stored[..stored.len() - 1]))?
+        assert c.read(3, 188, bytes.len()).is_none()
+        stored[HEADER_BYTES] ^= 0x80
+        std.sys.Fs.write(path, stored)?
+        assert c.read(3, 188, bytes.len()).is_none()
+    }
+}
+
+test "noisy textures keep their original bytes without compression overhead" {
+    provide { std.sys.MemFs() } {
+        let c = Cache { root: "/bake" }
+        let field = Vec.filled<u8>(32768, 0)
+        for i in 0..(field.len() / 8) {
+            std.bytes.store_u64_le_slice(mut field, 8 * i, std.hash.xxh64("texture", i))
+        }
+        c.write(17, 42, field)?
+        assert std.sys.Fs.stat(c.path(17))?.len == HEADER_BYTES + field.len()
+        assert c.read(17, 42, field.len() + 1).is_none()
+        assert c.read(17, 42, field.len()) == .Some(field)
+    }
+}
+
+test "parallel field reads reject reordered, missing and trailing frames" {
+    provide { std.sys.MemFs(), std.tasks.PoolTasks } {
+        let c = Cache { root: "/volume" }
+        let bytes = Vec.filled<u8>(2 * FIELD_CHUNK + 89, 11)
+        bytes[FIELD_CHUNK + 7] = 23
+        bytes[2 * FIELD_CHUNK + 88] = 41
+        c.write_field(3, 91, bytes)?
+        let path = c.path(3)
+        let stored = std.sys.Fs.read(path)?
+        let payload = stored.view_of()[HEADER_BYTES..]
+        let (first, a) = std.compress.zstd.scan_frame(payload)?
+        let (second, b) = std.compress.zstd.scan_frame(payload[a..])?
+        let (last, z) = std.compress.zstd.scan_frame(payload[(a + b)..])?
+        assert first.content_size == .Some(FIELD_CHUNK) && second.content_size == .Some(FIELD_CHUNK)
+        assert last.content_size == .Some(89) && a + b + z == payload.len()
+        let .Some(read_field_bytes) = c.read_field(3, 91, bytes.len()) else { assert false; return }
+        assert read_field_bytes == bytes
+        let .Some(read_bytes) = c.read(3, 91, bytes.len()) else { assert false; return }
+        assert read_bytes == bytes
+
+        let changed = Vec.with_capacity<u8>(stored.len() + z)
+        changed.push_bytes(stored.view_of()[..HEADER_BYTES])
+        changed.push_bytes(payload[a..(a + b)])
+        changed.push_bytes(payload[..a])
+        changed.push_bytes(payload[(a + b)..])
+        std.sys.Fs.write(path, changed)?
+        assert c.read_field(3, 91, bytes.len()).is_none()
+        std.sys.Fs.write(path, copy_bytes(stored[..(stored.len() - z)]))?
+        assert c.read_field(3, 91, bytes.len()).is_none()
+        changed.clear()
+        changed.push_bytes(stored)
+        changed.push_bytes(payload[(a + b)..])
+        std.sys.Fs.write(path, changed)?
+        assert c.read_field(3, 91, bytes.len()).is_none()
+    }
+}
+
+test "a field written by a serial worker can also be loaded in parallel" {
+    provide { std.sys.MemFs(), std.tasks.PoolTasks } {
+        let c = Cache { root: "/volume" }
+        let bytes = Vec.filled<u8>(2 * FIELD_CHUNK, 9)
+        c.write(3, 17, bytes)?
+        let .Some(read_field_bytes) = c.read_field(3, 17, bytes.len()) else { assert false; return }
+        assert read_field_bytes == bytes
+        assert c.read_field(3, 17, bytes.len() + 1).is_none()
+    }
+}

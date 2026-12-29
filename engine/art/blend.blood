@@ -1,0 +1,148 @@
+namespace art
+
+// These ranges are consecutive records in the pinned workspace, including
+// each ID's private DATA blocks. The original workspace and its DNA stay
+// byte-for-byte intact around the rebuilt scene.
+priv const VIEWPORT: u64 = 355
+priv const SCENE_BLOCK: u64 = 770
+priv const VIEW_LAYER: u64 = 1034
+priv const LAYER_BASE: u64 = 1035
+priv const MASTER_COLLECTION: u64 = 1047
+priv const COLLECTION_ENTRY: u64 = 1048
+priv const CAMERA_OBJECT: u64 = 1052
+priv const CAMERA_DATA: u64 = 1058
+priv const WORLD_DATA: u64 = 1121
+priv const DNA_BLOCK: u64 = 1297
+
+priv fn emit_members(layout: [BlendBlock], mut out: std.bytes.Bytes, project: EditProject,
+                     index: u64, field: u64) {
+    let n = project.meshes.len()
+    let count = if project.camera.is_some() { n+3 } else { n }
+    let base = index+1
+    let list = layout[index].clone()
+    list.pointer(field, blend_id(0, base))
+    list.pointer(field+8, blend_id(count-1, base))
+    list.emit(mut out)
+
+    for i in 0..count {
+        let hidden = i >= n || project.meshes[i].hidden
+        let sample = if base == LAYER_BASE && hidden { base+1 } else { base }
+        let entry = layout[sample].clone()
+        entry.id = blend_id(i, base)
+        entry.pointer(0, if i+1 < count { blend_id(i+1, base) } else { 0 })
+        entry.pointer(8, if i > 0 { blend_id(i-1, base) } else { 0 })
+        let object = if i < n { blend_id(i, OBJECT_BLOCK) } else { layout[CAMERA_OBJECT + (i-n)].id }
+        entry.pointer(16, object)
+        entry.emit(mut out)
+    }
+}
+
+priv fn emit_object(layout: [BlendBlock], mut out: std.bytes.Bytes, owner: u64, m: EditMesh)
+    fails { workers.Invalid } {
+    let obj = copy_block(layout, owner, OBJECT_BLOCK)
+    obj.named(m.name)?
+    if m.parent is .Some(parent) { obj.pointer(496, blend_id(parent, OBJECT_BLOCK)) }
+    obj.pointer(560, blend_id(owner, MESH_BLOCK))
+    obj.pointer(720, blend_id(owner, OBJECT_BLOCK+1))
+    obj.pointer(728, blend_id(owner, OBJECT_BLOCK+2))
+    obj.number(736, m.finishes.len())
+    obj.vector(744, m.position)
+    obj.vector(768, m.scale)
+    obj.vector(828, editor_rotation(m.axes))
+    if m.hidden {
+        let flags = std.bytes.load_u16_le(layout[CAMERA_OBJECT].data, 1040)
+        std.bytes.store_u16_le_slice(mut obj.data, 1040, flags)
+    }
+    if m.collider {
+        obj.data[1054] = 2 // Wire display when revealed
+        obj.number(1084, 4) // Exclude the contact proxy from final renders
+    }
+    obj.emit(mut out)
+
+    // Every slot is attached to the mesh and can be overridden on the
+    // object later. The override pointers and their presence bits start clear.
+    payload(layout, mut out, owner, OBJECT_BLOCK+1, Vec.filled<u8>(8*m.finishes.len(), 0))
+    payload(layout, mut out, owner, OBJECT_BLOCK+2, Vec.filled<u8>(m.finishes.len(), 0))
+}
+
+priv fn emit_rig(layout: [BlendBlock], mut out: std.bytes.Bytes, view: CameraRig, start: u64, end: u64) {
+    for i in start..end {
+        let block = layout[i].clone()
+        inspect_scene(mut block, i, view)
+        block.emit(mut out)
+    }
+}
+
+priv fn blend_file(project: EditProject) -> Vec<u8> needs { std.sys.Fs } fails { workers.Invalid } {
+    if project.meshes.is_empty() { fail invalid("The Blender scene is empty") }
+    let layout = read_layout(forge.read_bounded(LAYOUT_FILE, 1024*1024)?)?
+    let colors = PaintBox.for_meshes(project.meshes)
+    let out = std.bytes.Bytes.with_capacity(512*1024)
+    out.push_bytes(BLEND_HEADER)
+
+    for i in 0..VIEW_LAYER {
+        if i == VIEWPORT {
+            let viewport = layout[i].clone()
+            if project.camera is .Some(view) { inspect_scene(mut viewport, i, view) }
+            else { focus_bench(mut viewport, project.meshes) }
+            viewport.emit(mut out)
+        } else if i == SCENE_BLOCK && project.camera.is_none() {
+            let scene = layout[i].clone()
+            scene.pointer(416, 0)
+            scene.emit(mut out)
+        } else { layout[i].emit(mut out) }
+    }
+    emit_members(layout, mut out, project, VIEW_LAYER, 88)
+    for i in LAYER_BASE+4..MASTER_COLLECTION { layout[i].emit(mut out) }
+    emit_members(layout, mut out, project, MASTER_COLLECTION, 416)
+
+    if project.camera is .Some(view) { emit_rig(layout, mut out, view, CAMERA_OBJECT, OBJECT_BLOCK) }
+    for i in 0..project.meshes.len() { emit_object(layout, mut out, i, project.meshes[i])? }
+    if project.camera is .Some(view) { emit_rig(layout, mut out, view, CAMERA_DATA, MESH_BLOCK) }
+    for i in 0..project.meshes.len() { emit_mesh(layout, mut out, i, project.meshes[i], colors.slots[i])? }
+
+    for i in WORLD_DATA..MATERIAL_BLOCK { layout[i].emit(mut out) }
+    let links = finish_links(layout)
+    for i in 0..colors.paints.len() { emit_finish(layout, mut out, links, i, colors.paints[i], colors.labels[i])? }
+    for i in DNA_BLOCK..layout.len() { layout[i].emit(mut out) }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+pub fn blend_workbench(stem: str, replacement: [u8], changes: [u8], procedural: bool) -> Vec<u8>
+    needs { std.sys.Fs } fails { workers.Invalid } {
+    blend_file(edit_workbench(stem, replacement, changes, procedural)?)?
+}
+
+pub fn blend_assembly(name: str) -> Vec<u8> needs { std.sys.Fs, Angles } fails { workers.Invalid } {
+    blend_file(edit_assembly(name)?)?
+}
+
+test "the editable file links every mesh once and keeps the original schema after the last material" {
+    provide { std.sys.Host } {
+        let bytes = blend_workbench("farm/cycle", [], [], true)?
+        let names = recipe("farm/cycle")?
+        let ids = Set.new<u64>()
+        let targets: Vec<u64> = []
+        let at = BLEND_HEADER.len()
+        let schema = false
+        while at < bytes.len() {
+            let id = std.bytes.load_u64_le(bytes, at+8)
+            let n = std.bytes.load_u64_le(bytes, at+16)
+            let code = bytes[at..at+4]
+            at += 32
+            assert n <= bytes.len()-at
+            // REND and GLOB share the layout's reserved identifier 16.
+            if id != 0 && code != std.bytes.of_str("REND") { assert ids.insert(id) }
+            if code[0..2] == std.bytes.of_str("OB") {
+                targets.push(std.bytes.load_u64_le(bytes, at+560))
+            }
+            if code == std.bytes.of_str("DNA1") { schema = bytes[at..at+4] == std.bytes.of_str("SDNA") }
+            if code == std.bytes.of_str("ENDB") { assert schema && n == 0 && at == bytes.len() }
+            at += n
+        }
+        assert schema && targets.len() == names.len()
+        for i in 0..targets.len() {
+            assert targets[i] == blend_id(i, MESH_BLOCK) && ids.contains(targets[i])
+        }
+    }
+}

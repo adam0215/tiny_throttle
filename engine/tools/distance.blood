@@ -1,0 +1,130 @@
+namespace tools
+
+priv fn profiles(names: [str]) -> Vec<u8> needs { std.sys.Fs, art.Angles } fails { workers.Invalid } {
+    let table = forge.Distance {}
+    for name in names {
+        let pack = forge.read_pack("art/$name.fmp")?
+        if art.has_horizon(name) {
+            let glb = art.generate(name, true)?
+            let horizon = forge.import_model(glb, ".")?
+            table.add(pack, .Some(move horizon))?
+        } else {
+            table.add(pack)?
+        }
+    }
+    forge.Distance.finish(move table)
+}
+
+priv fn page(tiles: [u8], index: u64, across: u64) -> Vec<u8> {
+    let width = across*TILE
+    let out = Vec.filled<u8>(4*width*width, 0)
+    for row in 0..across {
+        for col in 0..across {
+            let tile = (index*across+row)*across+col
+            for y in 0..TILE {
+                let from = tile*TILE_BYTES + y*TILE*4
+                let to = ((row*TILE+y)*width + col*TILE)*4
+                out.copy_from_slice(to, tiles, from, TILE*4)
+            }
+        }
+    }
+    move out
+}
+
+// Height occupies the alpha channel. Every component has its own mean.
+// Retain the old compact atlas's truncation when writing its 32² tiles.
+priv fn half_size(pixels: [u8], side: u64, round: bool) -> Vec<u8> {
+    let n = side/2
+    let next = Vec.filled<u8>(n*n*4, 0)
+    let bias: u64 = if round { 2 } else { 0 }
+    for y in 0..n {
+        for x in 0..n {
+            for c in 0..4 {
+                let a = 8*(y*side+x)+c
+                let b = a + 4*side
+                let total = pixels[a].to_u64() + pixels[a+4].to_u64() + pixels[b].to_u64() + pixels[b+4].to_u64()
+                next[4*(y*n+x)+c] = ((total+bias)/4).to_u8()
+            }
+        }
+    }
+    move next
+}
+
+priv fn miniature(tiles: [u8]) -> Vec<u8> {
+    let data = Vec.with_capacity<u8>(128*21844)
+    for index in 0..128 {
+        let width = TILE*2
+        let image = page(tiles, index, 2)
+        while width > 1 {
+            image = half_size(image, width, false)
+            data.append_copy(image)
+            width /= 2
+        }
+    }
+    move data
+}
+
+priv fn atlas_blocks(tiles: [u8], codec: Encoder) -> Vec<u8>
+    needs { std.sys.Fs, std.sys.Process } fails { workers.Invalid } {
+    let data = std.bytes.Bytes.with_capacity(2*349568)
+    for index in 0..2 {
+        let width = TILE*16
+        let image = page(tiles, index, 16)
+        loop {
+            Encoder.compress(codec, image, width, width, mut data)?
+            if width == 1 { break }
+            image = half_size(image, width, true)
+            width /= 2
+        }
+    }
+    std.bytes.Bytes.into_vec(move data)
+}
+
+priv fn distance_data(names: [str]) -> (Vec<u8>, Vec<u8>)
+    needs { std.sys.Fs, std.tasks.Tasks, art.Angles } fails { workers.Invalid } {
+    // The simplifier and rasteriser consume the same immutable FMPs.
+    // Each task owns its output. Never publish only half a successful bake.
+    scope {
+        let job = fork { try profiles(names) }
+        let views = try relief_tiles(names)
+        let baked = std.tasks.Task.join_ok(move job)
+        let data = match baked { .Ok(v) => move v, .Err(e) => fail move e }
+        let tiles = match views { .Ok(v) => move v, .Err(e) => fail move e }
+        (move data, move tiles)
+    }
+}
+
+priv fn publish(path: str, data: [u8], verify: bool) needs { std.sys.Fs } fails { workers.Invalid } {
+    if exists(path)? {
+        let current = forge.read_bounded(path, 256*1024*1024)?
+        if std.bytes.eq(current, data) { return }
+    }
+    if verify { fail error("$path differs from the offline bake") }
+    forge.write(path, data)?
+}
+
+priv fn pack_distance(args: [str]) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks, art.Angles }
+    fails { workers.Invalid } {
+    if help(args, texture_usage(.Distance))? { return }
+    let input = source_paths(args, .Distance)?
+    let names = model_names()?
+    check_catalog(names)?
+    let codec = Encoder.open(input.encoder)?
+    defer Encoder.close(move codec)
+    let (data, tiles) = distance_data(names)?
+    let small = miniature(tiles)
+    let encoded = atlas_blocks(tiles, codec)?
+    if small.len() != 128*21844 || encoded.len() != 2*349568 { fail error("Unexpected distance atlas layout") }
+
+    publish("art/scans/distance.bin", data, input.verify)?
+    publish("art/scans/distance.blocks", encoded, input.verify)?
+    publish("art/scans/distance.rgba", small, input.verify)?
+    publish("art/scans/distance.sha256", distance_stamp(names)?, input.verify)?
+    say("${names.len()} profiles · 450 relief views · 60 building views · 2 crowns")?
+}
+
+test "relief mip levels average height numerically and keep the two rounding conventions" {
+    let image: [u8; 16] = [255, 0, 0, 0, 255, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0]
+    assert std.bytes.eq(half_size(image, 2, false), [127, 0, 0, 0])
+    assert std.bytes.eq(half_size(image, 2, true), [128, 0, 0, 1])
+}

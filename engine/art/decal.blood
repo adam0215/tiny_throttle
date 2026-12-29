@@ -1,0 +1,120 @@
+namespace art
+
+/// Opaque markings share the same draw as the plate they sit on. Leave
+/// about one near vertex cell (longest edge / 1427) between raised layers.
+pub struct Decal {
+    p: [f64; 3]
+    right: [f64; 3]
+    up: [f64; 3]
+    pub normal: [f64; 3]
+}
+
+pub fn decal(p: [f64; 3], right: [f64; 3], up: [f64; 3]) -> Decal {
+    let x = unit(right)
+    let y = unit(up)
+    Decal { p, right: x, up: y, normal: cross(x, y) }
+}
+
+pub fn Decal.point(d: Decal, x: f64, y: f64, depth: f64 = 0.0) -> [f64; 3] {
+    add(d.p, mul(d.right, x), mul(d.up, y), mul(d.normal, depth))
+}
+
+pub fn Decal.patch(d: Decal, mut k: Kit, mat: str, path: [[f64; 2]], depth: f64 = 0.0) {
+    let corners = Vec.with_capacity<[f64; 3]>(path.len())
+    for p in path { corners.push(d.point(p[0], p[1], depth)) }
+    k.face(mat, corners)
+}
+
+pub fn Decal.stripe(d: Decal, mut k: Kit, mat: str, x: f64, y: f64, width: f64, height: f64,
+                    slant: f64 = 0.0, depth: f64 = 0.0) {
+    let a = width/2.0
+    let b = height/2.0
+    let s = slant/2.0
+    d.patch(mut k, mat, [[x-a-s,y-b], [x+a-s,y-b], [x+a+s,y+b], [x-a+s,y+b]], depth)
+}
+
+/// Independent radial triangles keep the concave edge of a torn paint chip.
+pub fn Decal.wear(d: Decal, mut k: Kit, mat: str, x: f64, y: f64, width: f64, height: f64,
+                  mut grain: Grain, depth: f64 = 0.0, vertices: u64 = 9, angle: f64 = 0.0) needs { Angles } {
+    let center = d.point(x, y, depth)
+    let outline = Vec.with_capacity<[f64; 3]>(vertices)
+    for i in 0..vertices {
+        let phi = TAU * (i.to_f64() + grain.uniform(-0.31, 0.31)) / vertices.to_f64()
+        let u = width * grain.uniform(0.19, 0.51) * Angles.cos(phi)
+        let v = height * grain.uniform(0.19, 0.51) * Angles.sin(phi)
+        let a = x + u*Angles.cos(angle) - v*Angles.sin(angle)
+        let b = y + v*Angles.cos(angle) + u*Angles.sin(angle)
+        outline.push(d.point(a, b, depth))
+    }
+    for i in 0..vertices { k.face(mat, [center, outline[previous(i, vertices)], outline[i]]) }
+}
+
+priv fn Decal.mark(d: Decal, mut k: Kit, mat: str, origin: [f64; 2], scale: f64, depth: f64,
+                   path: [[f64; 2]]) {
+    let corners = Vec.with_capacity<[f64; 3]>(path.len())
+    for p in path { corners.push(d.point(origin[0] + p[0]*scale, origin[1] + p[1]*scale, depth)) }
+    k.face(mat, corners)
+}
+
+priv fn bar(x: f64, y: f64, end: f64, top: f64) -> [[f64; 2]; 4] {
+    [[x, y], [end, y], [end, top], [x, top]]
+}
+
+/// Machine identification stencils in sixths of the cap height.
+pub fn Decal.stencil(d: Decal, mut k: Kit, mat: str, center: [f64; 2], text: str, height: f64,
+                     depth: f64 = 0.0) {
+    let u = height/6.0
+    let x = center[0] - (4.8*text.len().to_f64() - 0.8)*u/2.0
+    let bytes: [u8] = text
+    for ch in bytes {
+        let p = [x, center[1] - height/2.0]
+        match ch {
+            '1' => {
+                d.mark(mut k, mat, p, u, depth, bar(1.59, 0.0, 2.71, 6.0))
+                d.mark(mut k, mat, p, u, depth, [[0.34,3.9], [1.59,4.72], [1.59,6.0], [0.34,5.12]])
+            }
+            '0' => {
+                d.mark(mut k, mat, p, u, depth, bar(0.0, 1.0, 1.0, 5.0))
+                d.mark(mut k, mat, p, u, depth, bar(3.0, 1.0, 4.0, 5.0))
+                d.mark(mut k, mat, p, u, depth, [[0.0,1.0], [1.0,0.0], [1.82,0.0], [1.82,1.0]])
+                d.mark(mut k, mat, p, u, depth, [[2.18,0.0], [3.0,0.0], [4.0,1.0], [2.18,1.0]])
+                d.mark(mut k, mat, p, u, depth, [[0.0,5.0], [1.82,5.0], [1.82,6.0], [1.0,6.0]])
+                d.mark(mut k, mat, p, u, depth, [[2.18,5.0], [4.0,5.0], [3.0,6.0], [2.18,6.0]])
+            }
+            '2' => {
+                d.mark(mut k, mat, p, u, depth, bar(0.0, 0.0, 4.0, 1.0))
+                d.mark(mut k, mat, p, u, depth, bar(0.0, 5.0, 4.0, 6.0))
+                d.mark(mut k, mat, p, u, depth, bar(3.0, 3.87, 4.0, 5.0))
+                d.mark(mut k, mat, p, u, depth, [[0.0,1.0], [1.4,1.0], [4.0,3.87], [3.0,4.2], [0.0,1.53]])
+            }
+            '4' => {
+                d.mark(mut k, mat, p, u, depth, bar(2.34, 0.0, 3.39, 6.0))
+                d.mark(mut k, mat, p, u, depth, bar(0.0, 1.49, 2.34, 2.46))
+                d.mark(mut k, mat, p, u, depth, bar(3.39, 1.49, 4.0, 2.46))
+                d.mark(mut k, mat, p, u, depth, [[0.0,2.46], [1.03,2.46], [2.17,6.0], [1.11,6.0]])
+            }
+            '7' => {
+                d.mark(mut k, mat, p, u, depth, bar(0.0, 5.0, 4.0, 6.0))
+                d.mark(mut k, mat, p, u, depth, [[0.38,0.0], [1.55,0.0], [4.0,5.0], [2.88,5.0]])
+            }
+            't' => {
+                d.mark(mut k, mat, p, u, depth, bar(1.21, 0.74, 2.3, 5.4))
+                d.mark(mut k, mat, p, u, depth, bar(0.32, 3.3, 1.21, 4.19))
+                d.mark(mut k, mat, p, u, depth, bar(2.3, 3.3, 3.32, 4.19))
+                d.mark(mut k, mat, p, u, depth, [[1.21,0.74], [2.0,0.0], [3.4,0.0], [3.4,0.74]])
+            }
+            _ => assert ch == ' '
+        }
+        x += 4.8*u
+    }
+}
+
+test "all machine stencils fit in one section with a second layer of wear" {
+    let k = Kit {}
+    let d = decal(ZERO, X, Z)
+    d.stencil(mut k, "Transfer", [0.0; 2], "10247 t", 0.11)
+    assert k.sections.get_view("Transfer") is .Some(s) && s.indices.len() == 135
+    let grain = Grain.seed(107)
+    provide { Angles } { d.wear(mut k, "Rust", 0.0, 0.0, 0.075, 0.02, mut grain, 0.001) }
+    assert k.sections.get_view("Rust") is .Some(r) && r.indices.len() == 27
+}

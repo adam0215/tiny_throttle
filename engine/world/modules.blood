@@ -1,0 +1,28 @@
+namespace world
+
+/// Palette order is shared by the construction tools and saved scenes.
+pub const IMPORTS: u64 = 17
+pub const MODULES: u64 = IMPORTS + MODELS
+
+pub fn module_preset(id: u64) -> (str, [f32; 3]) {
+    match id {
+        0 => ("Block", [3.0; 3]),
+        1 => ("Gate", [0.72, 8.92, 5.94]),
+        2 => ("Deck", [20.0, 12.0, 13.5]),
+        3 => ("Tower", [7.0, 9.0, 27.0]),
+        4 => ("Rail", [10.0, 0.22, 1.6]),
+        5 => ("Practice", [3.0; 3]),
+        6 => ("Light", [1.5, 0.15, 0.035]),
+        7 => ("Drain", [1.23, 0.22, 0.005]),
+        8 => ("Pillar", [0.85, 0.85, 4.0]),
+        9 => ("Grate", [2.4, 1.2, 0.045]),
+        10 => ("Beam", [6.0, 0.24, 0.32]),
+        11 => ("Truss", [6.0, 0.102, 0.32]),
+        12 => ("Vent", [0.82, 0.05, 0.43]),
+        13 => ("Spot", [0.21, 0.21, 0.24]),
+        14 => ("Plate", [0.75, 0.48, 0.056]),
+        15 => ("Channel", [4.0, 0.18, 0.086]),
+        16 => ("Tube", [4.0, 0.18, 0.18]),
+        _ => model_preset(id - IMPORTS),
+    }
+}

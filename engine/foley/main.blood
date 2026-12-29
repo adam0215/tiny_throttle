@@ -1,0 +1,103 @@
+namespace foley
+
+priv fn master(entries: [std.sys.DirEntry], id: u64) -> str fails { Invalid } {
+    let name = ""
+    for entry in entries {
+        if entry.kind != .File && entry.kind != .Symlink { continue }
+        if !entry.name.starts_with("${id}__") { continue }
+        if name.len() > 0 {
+            fail Invalid { message: "Duplicate master $id. Keep one original file per ID." }
+        }
+        name = entry.name.clone()
+    }
+    if name.len() == 0 { fail Invalid { message: "Missing master ${id}__*" } }
+    move name
+}
+
+// FFmpeg handles the original containers and resampling. Cap the decoded
+// prefix by the last cut on this master, so a long field recording costs
+// the same memory as a short one.
+priv fn decode(path: str, end: u64) -> Vec<u8> needs { std.sys.Process } fails { Invalid } {
+    let seconds = end / 1000 + 1
+    let cmd = std.sys.command("ffmpeg")
+    cmd.args = [
+        "-nostdin", "-v", "error", "-xerror", "-protocol_whitelist", "file",
+        "-i", path.clone(), "-ac", "1", "-ar", "$RATE", "-t", "$seconds", "-f", "f32le", "-",
+    ]
+    let output = std.sys.run_bytes(cmd, (seconds + 1) * RATE * 4) catch {
+        _ => fail Invalid { message: "Cannot run ffmpeg. Install FFmpeg to recut the sound bank." }
+    }
+    if output.truncated || output.timed_out || output.status != .Code(0) {
+        let detail = std.text.from_utf8_lossy(output.stderr)
+        fail Invalid { message: "Cannot decode $path\n$detail" }
+    }
+    if output.stdout.len() < 4 * frames(end) || output.stdout.len() % 4 != 0 {
+        fail Invalid { message: "Incomplete recording $path. Expected at least $end ms." }
+    }
+    move output.stdout
+}
+
+priv fn report(name: str, clip: Clip) -> str {
+    let duration = (clip.bytes.len() / 2).to_f64() / RATE.to_f64()
+    let seconds = std.text.fmt_f64_fixed_ties_even(duration, 3)
+    let top = std.text.fmt_f64_fixed_ties_even(clip.top, 2)
+    let rms = std.text.fmt_f64_fixed_ties_even(clip.rms, 3)
+    let space = " ".repeat(12 - name.len())
+    "$name$space ${seconds}s  peak $top  RMS $rms\n"
+}
+
+priv fn recut(folder: str) needs { std.sys.Fs, std.sys.Stdio, std.sys.Process } fails { Invalid, std.sys.IoError } {
+    let entries = std.sys.Fs.list(folder)?
+    let bank = Vec.filled<Option<Clip>>(CUTS.len(), .None)
+    for i in 0..CUTS.len() {
+        if bank[i].is_some() { continue }
+        let source = CUTS[i].source
+        let name = master(entries, source)?
+        let path = std.sys.Fs.resolve("$folder/$name")?
+        let end: u64 = 0
+        for cut in CUTS {
+            if cut.source == source && cut.end > end { end = cut.end }
+        }
+        let raw = decode(path, end)?
+        for j in i..CUTS.len() {
+            let cut = CUTS[j]
+            if cut.source != source { continue }
+            let input = Vec.with_capacity<f32>(frames(cut.end - cut.start))
+            for k in frames(cut.start)..frames(cut.end) {
+                input.push(std.f32.from_bits(std.bytes.load_u32_le(raw, 4 * k)))
+            }
+            bank[j] = .Some(bake(cut, input)?)
+        }
+    }
+
+    // Validate all six masters before replacing any shipped samples.
+    for i in 0..CUTS.len() {
+        let name = CUTS[i].name
+        let .Some(clip) = bank[i] else { fail Invalid { message: "Missing output $name" } }
+        std.sys.Fs.write_atomic("art/samples/$name.pcm", clip.bytes)?
+        std.sys.Stdio.write_out(report(name, clip))?
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process } fails { std.sys.IoError } {
+    let args = std.os.args()
+    if args.len() == 1 && (args[0] == "--help" || args[0] == "-h") {
+        std.sys.Stdio.write_out("Usage: scripts/bake-audio MASTERS\nCut the local CC0 masters into mono 24 kHz PCM for the mixer.\n")?
+        return 0
+    }
+    if args.len() != 1 {
+        std.sys.Stdio.eprintln("Usage: scripts/bake-audio MASTERS")
+        return 2
+    }
+    recut(args[0]) catch {
+        Invalid { message } => {
+            std.sys.Stdio.eprintln(message)
+            return 1
+        }
+        std.sys.IoError { path, .. } => {
+            std.sys.Stdio.eprintln("Cannot read or write $path")
+            return 1
+        }
+    }
+    0
+}

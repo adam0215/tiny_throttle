@@ -1,0 +1,181 @@
+namespace metal
+
+@repr(transparent) @derive(Copy, Eq)
+pub struct Id { priv raw: u64 }
+
+pub extern service Metal {
+    fn push() -> Id = "objc_autoreleasePoolPush"
+    fn pop(pool: Id) = "objc_autoreleasePoolPop"
+    fn device() -> Option<Id> = "MTLCreateSystemDefaultDevice"
+    @objc("release") fn release(id: Id)
+    @objc("retain") fn retain(id: Id) -> Id
+    @objc("name") fn name(device: Id) -> Id
+    @objc("UTF8String") fn utf8(text: Id) -> std.ffi.CStr
+    @objc("newCommandQueue") fn queue(device: Id) -> Option<Id>
+    @objc_class("NSString") fn string_class() -> Id
+    @objc("alloc") fn alloc(cls: Id) -> Id
+    @objc("new") fn create(cls: Id) -> Id
+    @objc("initWithBytes:length:encoding:") fn string(obj: Id, @ptr src: [u8], n: u64, encoding: u64) -> Id
+    @objc("localizedDescription") fn description(err: Id) -> Id
+    @objc("supportsTextureSampleCount:") fn supports_samples(device: Id, samples: u64) -> bool
+
+    @objc_class("MTLTextureDescriptor") fn texture_descriptor() -> Id
+    @objc("setTextureType:") fn texture_type(desc: Id, kind: u64)
+    @objc("setPixelFormat:") fn pixel_format(desc: Id, format: u64)
+    @objc("setStorageMode:") fn storage(desc: Id, mode: u64)
+    @objc("setWidth:") fn width(desc: Id, w: u64)
+    @objc("setHeight:") fn height(desc: Id, h: u64)
+    @objc("setDepth:") fn depth(desc: Id, n: u64)
+    @objc("setUsage:") fn usage(desc: Id, flags: u64)
+    @objc("setArrayLength:") fn slices(desc: Id, n: u64)
+    @objc("setMipmapLevelCount:") fn mips(desc: Id, n: u64)
+    @objc("setSampleCount:") fn samples(desc: Id, n: u64)
+    @objc("newTextureWithDescriptor:") fn texture(device: Id, desc: Id) -> Option<Id>
+    @objc("newBufferWithLength:options:") fn buffer(device: Id, len: u64, options: u64) -> Option<Id>
+    @objc("newBufferWithBytes:length:options:")
+    fn data(device: Id, @ptr bytes: [u8], len: u64, options: u64) -> Option<Id>
+    @objc("newBufferWithBytes:length:options:")
+    fn words(device: Id, @ptr bytes: [u32], len: u64, options: u64) -> Option<Id>
+    @objc("replaceRegion:mipmapLevel:slice:withBytes:bytesPerRow:bytesPerImage:")
+    fn upload(tex: Id, move area: Region, mip: u64, slice: u64, @ptr bytes: [u8], row: u64, image: u64)
+    @objc("getBytes:bytesPerRow:fromRegion:mipmapLevel:")
+    fn read(tex: Id, @ptr mut bytes: [u8], row: u64, move area: Region, mip: u64)
+    @objc("contents") fn contents(buffer: Id) -> u64
+    @objc("length") fn length(buffer: Id) -> u64
+    fn copy_bytes(dest: u64, @ptr src: [u8], len: u64) -> u64 = "memcpy"
+    fn copy_words(dest: u64, @ptr src: [u32], len: u64) -> u64 = "memcpy"
+
+    @objc("colorAttachments") fn colors(desc: Id) -> Id
+    @objc("objectAtIndexedSubscript:") fn item(array: Id, index: u64) -> Id
+    @objc("commandBuffer") fn command(queue: Id) -> Id
+    @objc("commit") fn commit(command: Id)
+    @objc("waitUntilCompleted") fn wait(command: Id)
+    @objc("status") fn status(command: Id) -> u64
+    @objc("error") fn error(command: Id) -> Option<Id>
+    @objc("GPUStartTime") fn gpu_start(command: Id) -> f64
+    @objc("GPUEndTime") fn gpu_end(command: Id) -> f64
+
+    // Optional Metal stage-boundary counters for offscreen profiling.
+    @objc("supportsCounterSampling:") fn supports_counter(device: Id, boundary: u64) -> bool
+    @objc("counterSets") fn counter_sets(device: Id) -> Option<Id>
+    @objc("count") fn count(array: Id) -> u64
+    @objc_class("MTLCounterSampleBufferDescriptor") fn counter_descriptor() -> Id
+    @objc("setCounterSet:") fn counter_set(desc: Id, set: Id)
+    @objc("newCounterSampleBufferWithDescriptor:error:")
+    fn counter_buffer(device: Id, desc: Id, mut error: Failure) -> Option<Id>
+    @objc("sampleTimestamps:gpuTimestamp:")
+    fn timestamps(device: Id, @ptr mut cpu: [u64], @ptr mut gpu: [u64])
+    @objc("sampleBufferAttachments") fn counter_attachments(desc: Id) -> Id
+    @objc("setSampleBuffer:") fn sample_buffer(attachment: Id, buffer: Id)
+    @objc("setStartOfVertexSampleIndex:") fn vertex_start(attachment: Id, index: u64)
+    @objc("setEndOfVertexSampleIndex:") fn vertex_end(attachment: Id, index: u64)
+    @objc("setStartOfFragmentSampleIndex:") fn fragment_start(attachment: Id, index: u64)
+    @objc("setEndOfFragmentSampleIndex:") fn fragment_end(attachment: Id, index: u64)
+    @objc("resolveCounterRange:") fn resolve_counters(buffer: Id, move range: Range) -> Option<Id>
+    @objc("getBytes:length:") fn counter_ticks(data: Id, @ptr mut ticks: [u64], bytes: u64)
+
+    @objc_class("MTLRenderPassDescriptor") fn pass_descriptor() -> Id
+    @objc("depthAttachment") fn depth_attachment(desc: Id) -> Id
+    @objc("setTexture:") fn target(attachment: Id, texture: Id)
+    @objc("setResolveTexture:") fn resolve(attachment: Id, texture: Id)
+    @objc("setClearColor:") fn clear_color(attachment: Id, move clear: Color)
+    @objc("setClearDepth:") fn clear_depth(attachment: Id, clear: f64)
+    @objc("setLoadAction:") fn load_action(attachment: Id, action: u64)
+    @objc("setStoreAction:") fn store_action(attachment: Id, action: u64)
+    @objc("renderCommandEncoderWithDescriptor:") fn encoder(cmd: Id, desc: Id) -> Id
+    @objc("endEncoding") fn end_encoding(encoder: Id)
+    @objc("setRenderPipelineState:") fn set_pipeline(enc: Id, pipeline: Id)
+    @objc("setDepthStencilState:") fn set_depth(enc: Id, state: Id)
+    @objc("setDepthBias:slopeScale:clamp:") fn depth_bias(enc: Id, bias: f32, scale: f32, limit: f32)
+    @objc("setCullMode:") fn culling(enc: Id, mode: u64)
+    @objc("setFrontFacingWinding:") fn winding(enc: Id, direction: u64)
+    @objc("setVertexBuffer:offset:atIndex:") fn vertex_buffer(enc: Id, buf: Id, offset: u64, index: u64)
+    @objc("setVertexBufferOffset:atIndex:") fn vertex_offset(enc: Id, offset: u64, index: u64)
+    @objc("setFragmentBuffer:offset:atIndex:") fn fragment_buffer(enc: Id, buf: Id, offset: u64, index: u64)
+    @objc("setVertexTexture:atIndex:") fn vertex_texture(enc: Id, tex: Id, index: u64)
+    @objc("setFragmentTexture:atIndex:") fn fragment_texture(enc: Id, tex: Id, index: u64)
+    @objc("setVertexBytes:length:atIndex:") fn vertex_uniform(enc: Id, @ptr data: [f32], len: u64, index: u64)
+    @objc("setFragmentBytes:length:atIndex:") fn fragment_uniform(enc: Id, @ptr data: [f32], len: u64, index: u64)
+    @objc("drawPrimitives:vertexStart:vertexCount:") fn draw(enc: Id, mode: u64, start: u64, count: u64)
+    @objc("drawPrimitives:vertexStart:vertexCount:instanceCount:")
+    fn instanced(enc: Id, mode: u64, start: u64, count: u64, instances: u64)
+    @objc("drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:instanceCount:baseVertex:baseInstance:")
+    fn indexed(enc: Id, mode: u64, count: u64, kind: u64, data: Id, offset: u64, n: u64, base: i64, first: u64)
+    @objc("blitCommandEncoder") fn blit(cmd: Id) -> Id
+    @objc("generateMipmapsForTexture:") fn generate_mips(enc: Id, tex: Id)
+
+    @objc("setDevice:") fn layer_device(layer: Id, device: Id)
+    @objc("setDrawableSize:") fn drawable_size(layer: Id, move size: Size)
+    @objc("setMaximumDrawableCount:") fn drawable_count(layer: Id, count: u64)
+    @objc("setDisplaySyncEnabled:") fn vsync(layer: Id, enabled: bool)
+    @objc("nextDrawable") fn drawable(layer: Id) -> Option<Id>
+    @objc("texture") fn drawable_texture(drawable: Id) -> Id
+    @objc("presentDrawable:") fn present(cmd: Id, drawable: Id)
+
+    @objc("newBufferWithBytes:length:options:")
+    fn floats(device: Id, @ptr data: [f32], len: u64, options: u64) -> Option<Id>
+
+    fn now() -> f64 = "CACurrentMediaTime"
+
+    fn copy_floats(dest: u64, @ptr src: [f32], len: u64) -> u64 = "memcpy"
+
+    @objc("computeCommandEncoder") fn compute_encoder(cmd: Id) -> Id
+    @objc("setComputePipelineState:") fn set_compute(enc: Id, pipeline: Id)
+    @objc("setTexture:atIndex:") fn compute_texture(enc: Id, tex: Id, index: u64)
+    @objc("setBuffer:offset:atIndex:") fn compute_buffer(enc: Id, buf: Id, offset: u64, index: u64)
+    @objc("setBytes:length:atIndex:") fn compute_uniform(enc: Id, @ptr data: [f32], len: u64, index: u64)
+    @objc("dispatchThreadgroups:threadsPerThreadgroup:")
+    fn dispatch(enc: Id, move groups: Extent, move threads: Extent)
+
+    @objc("setSlice:") fn slice(attachment: Id, index: u64)
+    @objc("setLevel:") fn level(attachment: Id, level: u64)
+    @objc("newTextureViewWithPixelFormat:textureType:levels:slices:")
+    fn view(tex: Id, format: u64, kind: u64, move levels: Range, move slices: Range) -> Option<Id>
+    @objc("setScissorRect:") fn scissor(enc: Id, move rect: Rect)
+    @objc("setViewport:") fn viewport(enc: Id, move view: Viewport)
+    @objc("drawPrimitives:vertexStart:vertexCount:instanceCount:baseInstance:")
+    fn draw_range(enc: Id, mode: u64, start: u64, count: u64, n: u64, first: u64)
+    @objc("copyFromBuffer:sourceOffset:sourceBytesPerRow:sourceBytesPerImage:sourceSize:toTexture:destinationSlice:destinationLevel:destinationOrigin:")
+    fn copy_image(enc: Id, buffer: Id, offset: u64, stride: u64, plane: u64, move size: Extent,
+                  tex: Id, slice: u64, level: u64, move position: Origin)
+
+    @objc("setFragmentBytes:length:atIndex:")
+    fn fragment_words(enc: Id, @ptr data: [u32], len: u64, index: u64)
+    @objc("setVertexBytes:length:atIndex:")
+    fn vertex_words(enc: Id, @ptr data: [u32], len: u64, index: u64)
+
+    @objc("replaceRegion:mipmapLevel:slice:withBytes:bytesPerRow:bytesPerImage:")
+    fn upload_rgba(tex: Id, move area: Region, mip: u64, slice: u64, @ptr pixels: [[u8; 4]], row: u64, image: u64)
+
+    @objc("copyFromBuffer:sourceOffset:toBuffer:destinationOffset:size:")
+    fn transfer(enc: Id, source: Id, offset: u64, dest: Id, start: u64, size: u64)
+}
+
+pub struct Error { pub message: str }
+
+pub fn device_name(device: Id) -> str needs { Metal } {
+    Metal.utf8(Metal.name(device)).to_str() catch { std.Malformed {} => "Metal" }
+}
+
+@derive(Copy)
+pub struct Context {
+    pub device: Id
+    pub queue: Id
+    pub radiance: u64 = RGB11F
+}
+
+pub fn radiance_format(hdr: str) -> u64 { if hdr == "16" { RGBA16F } else { RGB11F } }
+
+pub fn Context.open(radiance: u64) -> Context needs { Metal } fails { Error } {
+    let .Some(device) = Metal.device() else { fail Error { message: "No Metal device available" } }
+    let .Some(queue) = Metal.queue(device) else {
+        Metal.release(device)
+        fail Error { message: "Cannot create a Metal command queue" }
+    }
+    Context { device, queue, radiance }
+}
+
+pub fn Context.close(ctx: Context) needs { Metal } {
+    Metal.release(ctx.queue)
+    Metal.release(ctx.device)
+}

@@ -1,0 +1,512 @@
+namespace art.workboat
+
+// A 20.7 m harbour tug. Positive X points to the bow, Z=0 is the waterline.
+// The half-breadth curve and the moulded sections drive the hull plating,
+// deck, fenders and rub rails together. Dimensions and paint are in SI and
+// display RGB.
+
+priv const NAVY: str = "Baltic blue@0"
+priv const OXIDE: str = "Antifouling@19"
+priv const RED: str = "Signal red@4"
+priv const IVORY: str = "Wheelhouse@4"
+priv const DECK: str = "Deck grey@3"
+priv const GLASS: str = "Smoke blue@15"
+priv const PANE: str = "Wheelhouse glazing@29"
+priv const IRON: str = "Cast iron@19"
+priv const STEEL: str = "Galvanized@10"
+priv const BLACK: str = "Rubber@7"
+priv const LINE: str = "Hemp@17"
+priv const LAMP: str = "Warm white@2"
+
+priv fn breadths() -> Vec<[f64; 4]> {
+    // Tighten the station spacing at both ends where the flare changes.
+    art.bezier([-10.21, 0.21, 0.0, 0.0], [
+        art.span([-10.18, 2.45, 0.0, 0.0], [-9.03, 3.17, 0.0, 0.0], [-6.77, 3.25, 0.0, 0.0], 11),
+        art.span([-4.45, 3.34, 0.0, 0.0], [1.36, 3.46, 0.0, 0.0], [4.11, 3.12, 0.0, 0.0], 10),
+        art.span([6.72, 2.797, 0.0, 0.0], [9.13, 1.17, 0.0, 0.0], [10.35, 0.073, 0.0, 0.0], 13)
+    ])
+}
+
+priv fn deck(x: f64) -> f64 {
+    1.58 + 0.36*(x/10.0).pow(2.0) + 0.37*0.0f64.max(x/10.0).pow(3.0)
+}
+
+priv fn moulding(x: f64, width: f64, sign: f64) -> art.marine.Frame {
+    // Canted sides, turn of bilge, flat boot stripe and an inward roll at the rubbing rail.
+    let z = deck(x)
+    let aft = 0.0f64.max(-x/10.0).pow(4.0)
+    let fore = 0.0f64.max(x/10.0).pow(3.0)
+    let f = art.marine.Frame { x, half: sign*width, flare: fore - aft*0.57 }
+    f.mark(-1.78, 0.38, -1.32, OXIDE)
+    f.mark(-1.58, 0.65, -1.19, OXIDE)
+    f.mark(-1.16, 0.83, -0.75, OXIDE)
+    f.mark(-0.52, 0.927, -0.47, OXIDE)
+    f.mark(0.117, 0.967, -0.34, OXIDE)
+    f.mark(0.241, 0.976, -0.31, IVORY)
+    f.mark(z - 0.427, 0.994, -0.134, NAVY)
+    f.mark(z - 0.353, 1.018, -0.129, IRON)
+    f.mark(z - 0.177, 1.018, -0.105, BLACK)
+    f.mark(z - 0.126, 1.0, -0.034, IRON)
+    f.mark(z, 1.0, 0.0, NAVY)
+    f.mark(z + 0.596, 0.982, 0.054, NAVY)
+    f.mark(z + 0.667, 0.989, 0.064, IVORY)
+    f.mark(z + 0.667, 0.949, 0.064, IVORY)
+    f.mark(z + 0.582, 0.949, 0.054, NAVY)
+    f.mark(z, 0.963, 0.0, DECK)
+    move f
+}
+
+priv fn hull(mut kit: art.Kit) needs { art.Angles } {
+    let stations = breadths()
+    let halves: Vec<Vec<art.marine.Frame>> = []
+    for sign in art.SIDES {
+        let frames: Vec<art.marine.Frame> = [moulding(s[0], s[1], sign) for s in stations]
+        art.marine.plate(mut kit, frames, sign)
+        for end in [0u64, frames.len()-1] {
+            let points = frames[end].points
+            let facing = if end == 0 { -sign } else { sign }
+            for i in 1..points.len() {
+                let a = points[i-1]
+                let b = points[i]
+                let u = [a[0], 0.0, a[2]]
+                let v = [b[0], 0.0, b[2]]
+                kit.wound(frames[end].finishes[i], [u, a, b, v], facing < 0.0)
+            }
+        }
+        halves.push(move frames)
+
+        // Oval scuppers cut the dark line below the cream gunwale.
+        for x in [-7.81f64, -6.27, -4.76, -1.34, 1.08, 3.38, 5.31] {
+            let j: u64 = 1
+            for i in 2..(stations.len()-1) {
+                if (stations[i][0] - x).abs() < (stations[j][0] - x).abs() { j = i }
+            }
+            let px = stations[j][0]
+            let py = stations[j][1]
+            let a = stations[j-1]
+            let b = stations[j+1]
+            let axis = art.unit([b[0] - a[0], sign*(b[1] - a[1]), 0.0])
+            let out = art.mul(art.cross(art.Z, axis), sign)
+            let p: [f64; 3] = [px, sign*py, deck(px) + 0.183]
+            kit.box(BLACK, p, [0.54, 0.039, 0.135], [axis, art.cross(art.Z, axis), art.Z])
+            for side in art.SIDES {
+                kit.cylinder(BLACK, art.add(p, art.mul(axis, side*0.27)), out, 0.067, 0.038, 10)
+            }
+        }
+    }
+    let last = halves[0][0].points.len()-1
+    for i in 1..stations.len() { art.marine.close(mut kit, halves, i, last, DECK, false) }
+    for i in 1..stations.len() { art.marine.close(mut kit, halves, i, 0, OXIDE, true) }
+
+    // The hull narrows rapidly at the bow. Short proxies leave the two
+    // open water passages alongside it clear instead of boxing in the beam.
+    for row in [
+        [-10.05f64, -9.41, 3.74], [-9.41, -8.6, 5.36], [-8.6, -6.88, 6.12], [-6.88, 3.74, 6.64],
+        [3.74, 5.03, 6.07], [5.03, 6.14, 5.49], [6.14, 7.48, 4.52], [7.48, 8.49, 3.42], [8.49, 9.43, 2.24],
+        [9.43, 10.36, 0.89]
+    ] {
+        let left = row[0]
+        let right = row[1]
+        let width = row[2]
+        let x = (left + right)*0.5
+        let h = deck(x)
+        kit.proxy([x, 0.0, h*0.5 - 0.44], [right - left, width, h + 0.88])
+        for side in art.SIDES {
+            kit.proxy([x, side*(width*0.5 - 0.12), h + 0.305], [right - left, 0.23, 0.62])
+        }
+    }
+}
+
+priv fn fenders(mut kit: art.Kit) needs { art.Angles } {
+    // Hollow tyre fenders are hung from shackles with unequal chain lengths.
+    for side in art.SIDES {
+        let positions: [[f64; 3]; 7] = [
+            [-8.18f64, 3.056, 0.645], [-6.07, 3.29, 0.74], [-3.92, 3.33, 0.683], [-1.34, 3.359, 0.728],
+            [1.36, 3.32, 0.62], [3.48, 3.2, 0.686], [5.64, 2.84, 0.607]
+        ]
+        for i in 0..positions.len() {
+            let x = positions[i][0]
+            let beam = positions[i][1]
+            let radius = positions[i][2]
+            let p: [f64; 3] = [x, side*(beam + 0.243), 1.01 + (0.127*art.Angles.sin(1.43*i.to_f64() + side))]
+            let normal = art.unit([if i == 6 { 0.273 } else { if i == 0 { -0.19 } else { 0.0 } }, side, -0.098])
+            let profile: [[f64; 2]; 8] = [
+                [-0.184, 0.53], [-0.219, 0.79], [-0.142, 0.975], [0.135, 1.0], [0.217, 0.899],
+                [0.233, 0.662], [0.179, 0.523], [-0.184, 0.53]
+            ]
+            kit.shell(BLACK, p, normal, [[pair[0], pair[1]*radius] for pair in profile], 22, true)
+            kit.proxy(p, [radius*2.0, radius*2.0, 0.411], normal, true)
+
+            // Two raised bead rings and the daub of old sidewall paint.
+            kit.shell(IRON, p, normal, [
+                [0.221, 0.701*radius], [0.236, 0.727*radius], [0.223, 0.771*radius]
+            ], 22, true)
+            for s in art.SIDES {
+                let q: [f64; 3] = [x + (s*0.52), side*beam, deck(x) + 0.514]
+                let tie = art.add(p, [0.318*s, 0.0, 0.59*radius])
+                kit.rod(IRON, q, tie, 0.039, 6)
+                kit.cylinder(STEEL, q, art.Y, 0.078, 0.246, 8)
+                kit.cylinder(IRON, art.add(q, [0.0, side*0.124, 0.0]), art.Y, 0.056, 0.073, 6)
+                kit.tube(
+                    STEEL,
+                    [art.sample(art.add(tie, [0.081*art.Angles.cos(t), 0.042*side, 0.142*art.Angles.sin(t)]), 0.019) for t in [art.TAU*j.to_f64()/10.0 for j in 0..10]],
+                    5, true
+                )
+            }
+        }
+    }
+
+    // Bow rubber stack. A braided line keeps the rolls on their saddles.
+    for d in [0.0f64, 0.488] {
+        for s in art.SIDES {
+            let a: [f64; 3] = [10.42, 0.0, 1.279 + d]
+            let b: [f64; 3] = [9.39, 1.227*s, 1.253 + d]
+            let c: [f64; 3] = [8.16, 2.081*s, 1.121 + d]
+            kit.rod(BLACK, a, b, 0.289, 14)
+            kit.rod(BLACK, b, c, 0.271, 14)
+
+            // Steel cheeks behind the rollers and a captive end washer.
+            kit.rod(IRON, art.add(b, [-0.03, 0.0, 0.0]), [8.829, 0.614*s, 1.51 + d], 0.161)
+            kit.rod(IRON, c, [7.891, 1.211*s, 1.484 + d], 0.163)
+            kit.cylinder(IRON, c, art.sub(c, b), 0.231, 0.087, 16)
+            kit.cylinder(BLACK, art.add(c, art.mul(art.unit(art.sub(c, b)), 0.066)), art.sub(c, b), 0.118, 0.063, 10)
+            for j in 0..4 {
+                let u = 0.18 + (j.to_f64()*0.208)
+                let center = art.add(art.mul(a, u), art.mul(b, 1.0 - u))
+                kit.cylinder(IRON, center, art.sub(a, b), 0.302, 0.047, 12)
+            }
+        }
+    }
+}
+
+priv fn portholes(mut kit: art.Kit) needs { art.Angles } {
+    for side in art.SIDES {
+        let out = art.mul(art.Y, side)
+        for x in [0.22f64, 1.409, 2.68, 3.901] {
+            let p: [f64; 3] = [x, side*2.087, 2.959]
+            kit.shell(IRON, p, out, [[-0.07, 0.316], [0.066, 0.307], [0.098, 0.263], [0.094, 0.219]], 19)
+            kit.cylinder(GLASS, art.add(p, art.mul(out, 0.054)), out, 0.229, 0.056, 19)
+        }
+        let p: [f64; 3] = [-0.825, side*2.106, 2.546]
+        kit.box(STEEL, p, [0.981, 0.077, 1.832])
+        kit.box(IVORY, art.add(p, art.mul(out, 0.084)), [0.854, 0.103, 1.703])
+        kit.box(GLASS, art.add(p, [-0.037, side*0.145, 0.431]), [0.429, 0.041, 0.437])
+        for z in [-0.61f64, 0.51] {
+            kit.cylinder(IRON, art.add(p, [0.448, side*0.151, z]), art.Z, 0.076, 0.18, 8)
+        }
+        kit.box(IRON, art.add(p, [-0.237, side*0.193, -0.067]), [0.22, 0.071, 0.068])
+    }
+}
+
+priv fn bridge(mut kit: art.Kit) needs { art.Angles } {
+    // Rounded deckhouse with an overhanging spray lip. The upper panes
+    // rake outwards to keep the bridge instruments out of the reflection.
+    kit.loft(IVORY, [1.57, 0.0, 0.0], [
+        [1.48, 3.15, 2.103, 0.0], [3.51, 3.15, 2.103, 0.0], [3.75, 3.08, 2.02, 0.0]
+    ], 0.327)
+    kit.proxy([1.57, 0.0, 2.62], [6.16, 4.16, 2.28])
+    portholes(mut kit)
+    kit.loft(RED, [1.57, 0.0, 0.0], [[3.582, 3.32, 2.267, 0.0], [3.783, 3.32, 2.267, 0.0]], 0.285)
+    kit.loft(DECK, [1.57, 0.0, 0.0], [[3.783, 3.27, 2.244, 0.0], [3.84, 3.267, 2.244, 0.0]], 0.285)
+    let at: [f64; 3] = [1.971, 0.0, 0.0]
+    kit.loft(IVORY, at, [[3.83, 2.16, 1.82, 0.0], [4.56, 2.17, 1.84, 0.0], [4.678, 2.21, 1.868, 0.0]], 0.39)
+    kit.loft(PANE, at, [[4.656, 2.19, 1.862, 0.0], [6.009, 2.461, 2.002, 0.0]], 0.376, art.AXES, false)
+    art.operators.controls(mut kit, [2.176, 0.0, 4.666], 0.936, art.operators.Finishes {
+        frame: NAVY, trim: STEEL, rubber: BLACK, fabric: DECK, signal: RED
+    })
+
+    // Chart drawers against the rear partition. Keep daylight between
+    // their top and the distribution panel mounted under the brow.
+    kit.loft(NAVY, [0.52, 0.0, 4.657], [[0.0, 0.41, 1.465, 0.0], [0.433, 0.407, 1.492, 0.0]], 0.117)
+    kit.box(IRON, [0.444, 0.0, 5.855], [0.467, 2.807, 0.297])
+    for y in [-1.036f64, -0.474, 0.167, 0.758] {
+        kit.box(STEEL, [0.703, y, 5.827], [0.057, 0.447, 0.116])
+        for z in [4.758f64, 4.918] {
+            kit.box(DECK, [0.94, y, z], [0.089, 0.539, 0.142])
+            kit.box(IVORY, [1.001, y, z], [0.044, 0.217, 0.042])
+        }
+    }
+    for side in art.SIDES {
+        kit.rod(IRON, [1.495, side*1.464, 4.66], [1.495, side*1.464, 6.042], 0.044)
+        kit.box(DECK, [3.362, side*1.177, 4.89], [0.718, 0.693, 0.482])
+        kit.cylinder(IVORY, [3.362, side*1.177, 5.178], art.Z, 0.151, 0.117)
+        kit.cylinder(BLACK, [3.362, side*1.177, 5.223], art.Z, 0.111, 0.074)
+    }
+    kit.loft(RED, at, [
+        [5.989, 2.486, 2.041, 0.0], [6.074, 2.652, 2.172, 0.0], [6.223, 2.66, 2.192, 0.0],
+        [6.266, 2.52, 2.11, 0.0]
+    ], 0.421)
+    kit.loft(IVORY, at, [[6.246, 2.507, 2.094, 0.0], [6.319, 2.449, 2.03, 0.0]], 0.367)
+    kit.proxy([1.971, 0.0, 5.03], [4.706, 3.94, 2.421])
+    for side in art.SIDES {
+        for u in [-1.0f64, -0.51, 0.0, 0.51, 1.0] {
+            let a = art.add(at, [u*1.83, side*1.86, 4.596])
+            let b = art.add(at, [u*2.105, side*2.012, 6.052])
+            kit.beam(IVORY, a, b, 0.094)
+        }
+        for v in [-1.0f64, -0.33, 0.33, 1.0] {
+            let a = art.add(at, [side*2.189, v*1.499, 4.596])
+            let b = art.add(at, [side*2.469, v*1.647, 6.052])
+            kit.beam(IVORY, a, b, 0.094)
+        }
+        kit.box(BLACK, art.add(at, [0.0, 1.853*side, 4.658]), [3.673, 0.136, 0.109])
+        kit.box(BLACK, art.add(at, [2.21*side, 0.0, 4.658]), [0.155, 3.031, 0.109])
+        for facing in art.SIDES {
+            let a = art.add(at, [1.976*facing, 1.766*side, 4.625])
+            let b = art.add(at, [2.27*facing, 1.927*side, 6.016])
+            kit.beam(IVORY, a, b, 0.152)
+        }
+        let binacle: [f64; 3] = [3.061, side*2.105, 6.293]
+        kit.box(IRON, binacle, [0.781, 0.31, 0.219])
+        kit.cylinder(if side > 0.0 { RED } else { NAVY }, art.add(binacle, [0.23, 0.0, 0.161]), art.Z, 0.11, 0.19, 10)
+    }
+    for y in [-1.0f64, 0.0, 1.0] {
+        kit.rod(BLACK, [4.479, y - 0.24, 5.959], [4.296, y + 0.199, 5.164], 0.024, 6)
+        kit.rod(BLACK, [4.266, y - 0.173, 5.007], [4.318, y + 0.334, 5.21], 0.028, 6)
+    }
+}
+
+priv fn mast(mut kit: art.Kit) needs { art.Angles } {
+    let foot: [f64; 3] = [1.092, 0.0, 6.291]
+    let crown: [f64; 3] = [0.672, 0.0, 10.73]
+    let direction = art.sub(crown, foot)
+    kit.rod(IVORY, foot, crown, 0.112, 12)
+    kit.proxy(art.mul(art.add(foot, crown), 0.5), [0.216, 0.216, 4.473], direction, true)
+    kit.cylinder(IVORY, [1.089, 0.0, 6.468], art.Z, 0.37, 0.316)
+    for row in [[7.242f64, 1.58], [8.731, 0.899], [9.624, 0.611]] {
+        let z = row[0]
+        let span = row[1]
+        let x = foot[0] - (0.094*(z - foot[2]))
+        kit.rod(IVORY, [x, -span, z], [x, span, z], 0.076, 9)
+        for side in art.SIDES {
+            let p: [f64; 3] = [x, side*span, z]
+            kit.rod(STEEL, p, [x + 0.048, 0.0, z - 0.554], 0.038, 6)
+            kit.cylinder(IRON, art.add(p, [0.0, 0.0, 0.097]), art.Z, 0.106, 0.093, 9)
+            kit.cylinder(LAMP, art.add(p, [0.0, 0.0, 0.204]), art.Z, 0.077, 0.148, 9)
+        }
+    }
+    for side in art.SIDES {
+        let a: [f64; 3] = [0.126, 1.617*side, 6.29]
+        let b: [f64; 3] = [0.847, 0.0, 8.78]
+        kit.rod(IVORY, a, b, 0.062, 8)
+        kit.rod(IRON, [0.046, side*1.882, 6.29], art.add(crown, [0.0, 0.0, -0.23]), 0.019, 5)
+        let light: [f64; 3] = [4.132, side*1.48, 6.505]
+        kit.beam(IRON, light, [4.132, side*1.48, 6.267], 0.111)
+        kit.cylinder(STEEL, light, art.X, 0.188, 0.274)
+        kit.cylinder(LAMP, art.add(light, [0.146, 0.0, 0.0]), art.X, 0.153, 0.049)
+        kit.cylinder(IRON, [3.749, side*1.817, 6.99], art.Z, 0.027, 1.439, 6)
+    }
+    kit.cylinder(RED, crown, art.Z, 0.148, 0.142, 9)
+    kit.cylinder(LAMP, art.add(crown, [0.0, 0.0, 0.183]), art.Z, 0.106, 0.236, 9)
+    kit.cylinder(IRON, [0.679, 0.0, 11.467], art.Z, 0.033, 1.37, 6)
+    kit.cylinder(DECK, [2.568, 0.0, 6.549], art.Z, 0.309, 0.583)
+    kit.cylinder(IVORY, [2.568, 0.0, 6.867], art.Z, 0.391, 0.194)
+    kit.box(IVORY, [2.568, 0.0, 7.037], [0.282, 2.4, 0.148])
+}
+
+priv fn stack(mut kit: art.Kit, side: f64) needs { art.Angles } {
+    let foot: [f64; 3] = [-2.332, side*1.73, 1.572]
+    let axis: [f64; 3] = [-0.183, 0.0, 1.0]
+    kit.shell(IRON, foot, axis, [
+        [0.0, 0.42], [3.266, 0.43], [4.113, 0.344], [4.113, 0.282], [3.687, 0.282]
+    ], 17)
+    kit.shell(RED, foot, axis, [[2.297, 0.461], [3.044, 0.461], [3.371, 0.441]], 17)
+    kit.shell(IVORY, foot, axis, [[2.552, 0.469], [2.973, 0.469]], 17)
+    for z in [0.17f64, 1.26, 2.162] {
+        kit.cylinder(STEEL, art.add(foot, art.mul(art.unit(axis), z)), axis, 0.456, 0.124, 16)
+    }
+    kit.proxy(art.add(foot, art.mul(art.unit(axis), 2.06)), [0.876, 0.876, 4.12], axis, true)
+    for j in 0..7 {
+        kit.box(IRON, [-1.212, side*2.206, 2.22 + (0.138*j.to_f64())], [0.377, 0.091, 0.061])
+    }
+}
+
+priv fn ring_point(p: [f64; 3], a: f64) -> [f64; 3] needs { art.Angles } {
+    art.add(p, [0.389*art.Angles.cos(a), 0.0, 0.389*art.Angles.sin(a)])
+}
+
+priv fn life_ring(mut kit: art.Kit, p: [f64; 3], side: f64) needs { art.Angles } {
+    for i in 0..24 {
+        let mat = if i % 6 < 2 { IVORY } else { RED }
+        kit.rod(mat, ring_point(p, i.to_f64()*art.TAU/24.0), ring_point(p, (i.to_f64() + 1.0)*art.TAU/24.0), 0.087, 7)
+    }
+    for dy in [-0.232f64, 0.232] {
+        kit.box(IRON, art.add(p, [dy, -0.133*side, 0.0]), [0.07, 0.064, 0.801])
+    }
+}
+
+priv fn tow_gear(mut kit: art.Kit) needs { art.Angles } {
+    // Brake drums, dog clutch, wound towline, bitts and a towing staple.
+    let center: [f64; 3] = [-5.703, 0.0, 2.463]
+    let base = art.add(center, [0.0, 0.0, -0.675])
+    kit.box(IRON, base, [1.951, 3.722, 0.417])
+    kit.proxy(center, [1.837, 3.5, 1.672])
+    kit.cylinder(IRON, center, art.Y, 0.41, 3.84, 18)
+    for side in art.SIDES {
+        let pivot = art.add(center, [0.0, side*1.677, 0.0])
+        kit.box(NAVY, art.add(pivot, [0.0, 0.0, -0.345]), [1.134, 0.357, 0.94])
+        kit.cylinder(RED, pivot, art.Y, 0.558, 0.371, 18)
+        kit.cylinder(IRON, pivot, art.Y, 0.411, 0.396, 16)
+        kit.cylinder(STEEL, pivot, art.Y, 0.197, 0.573, 10)
+        kit.cylinder(RED, art.add(center, [0.0, side*1.385, 0.0]), art.Y, 0.817, 0.091, 22)
+        let p0: [f64; 3] = [-4.362, side*1.91, 1.667]
+        let p1: [f64; 3] = [-4.362, side*1.39, 3.795]
+        kit.rod(IVORY, p0, p1, 0.127, 9)
+        kit.proxy(art.mul(art.add(p0, p1), 0.5), [0.253, 0.253, 2.192], art.sub(p1, p0), true)
+    }
+    let a: [f64; 3] = [-4.362, -1.39, 3.795]
+    let b: [f64; 3] = [-4.362, 1.39, 3.795]
+    kit.rod(IVORY, a, b, 0.132, 10)
+    kit.cylinder(LINE, center, art.Y, 0.628, 2.71, 20)
+    for step in 0..19 {
+        let i = step.to_f64() - 9.0
+        kit.cylinder(LINE, art.add(center, [0.0, 0.142*i, 0.0]), art.Y, 0.663, 0.09, 16)
+    }
+
+    // A ladder and handrail for the engine-room catwalk.
+    for side in art.SIDES {
+        let top: [f64; 3] = [-1.89, side*0.387, 4.71]
+        let bottom: [f64; 3] = [-2.33, side*0.387, 1.612]
+        kit.rod(IVORY, bottom, top, 0.047, 7)
+    }
+    for j in 0..8 {
+        let x = -2.307 + (0.037*j.to_f64())
+        let z = 1.88 + (j.to_f64()*0.267)
+        kit.rod(STEEL, [x, -0.364, z], [x, 0.364, z], 0.04, 7)
+    }
+    for x in [-7.886f64, 6.195] {
+        for side in art.SIDES {
+            let p: [f64; 3] = [x, side*1.953, deck(x)]
+            kit.box(IRON, art.add(p, [0.0, 0.0, 0.063]), [1.28, 0.429, 0.169])
+            for dx in [-0.319f64, 0.319] {
+                let post = art.add(p, [dx, 0.0, 0.31])
+                kit.cylinder(IRON, post, art.Z, 0.139, 0.488, 12)
+                kit.cylinder(IVORY, art.add(post, [0.0, 0.0, 0.261]), art.Z, 0.172, 0.071, 12)
+            }
+        }
+    }
+    kit.shell(IRON, [7.61, 0.0, deck(7.61)], art.Z, [
+        [0.0, 0.589], [0.191, 0.548], [0.27, 0.32], [0.546, 0.284], [0.59, 0.408], [0.681, 0.418],
+        [0.681, 0.0]
+    ], 16)
+}
+
+priv fn railing(mut kit: art.Kit, side: f64, points: [[f64; 2]]) needs { art.Angles } {
+    let last = art.ZERO
+    for i in 0..points.len() {
+        let x = points[i][0]
+        let p = [x, points[i][1]*side, deck(x)]
+        kit.rod(IVORY, p, art.add(p, [0.0, 0.0, 1.091]), 0.038, 7)
+        if i > 0 {
+            for z in [0.676f64, 1.091] {
+                kit.rod(IVORY, art.add(last, art.mul(art.Z, z)), art.add(p, art.mul(art.Z, z)), 0.033, 6)
+            }
+        }
+        last = p
+    }
+}
+
+priv fn railings(mut kit: art.Kit) needs { art.Angles } {
+    for side in art.SIDES {
+        // Foredeck wraps around the bow. At the stern the fairlead opens
+        // through a two metre break in the safety rails.
+        railing(mut kit, side, [
+            [-8.98, 2.527], [-7.6, 2.91], [-6.07, 3.11], [-4.68, 3.14], [-3.17, 3.14]
+        ])
+        railing(mut kit, side, [
+            [-1.34, 3.113], [0.124, 3.127], [1.691, 3.113], [3.12, 3.076], [4.49, 2.839],
+            [5.72, 2.567], [6.92, 2.067], [8.244, 1.407], [9.226, 0.74]
+        ])
+        let a: [f64; 3] = [-1.44, 2.121*side, 3.801]
+        let b: [f64; 3] = [-1.44, 2.121*side, 4.82]
+        kit.rod(IVORY, a, b, 0.036, 7)
+        kit.rod(IVORY, b, [-0.141, 2.121*side, 4.82], 0.036, 7)
+        life_ring(mut kit, [-0.758, 2.201*side, 4.233], side)
+    }
+}
+
+priv fn fittings(mut kit: art.Kit) needs { art.Angles } {
+    // Keep the ship's number on the flat coaming below the bridge glass.
+    for side in art.SIDES {
+        let middle: [f64; 3] = [2.577, side*1.854, 4.193]
+        let name = art.decal(middle, art.mul(art.X, -side), art.Z)
+        name.stripe(mut kit, NAVY, 0.0, 0.0, 0.931, 0.486)
+        name.stencil(mut kit, IVORY, [0.0, 0.0], "21", 0.337, 0.021)
+        for z in [-0.242f64, 0.242] {
+            name.stripe(mut kit, RED, 0.0, z, 1.21, 0.041, 0.0, 0.018)
+        }
+        for x in [0.184f64, 3.54] {
+            kit.tube(
+                IVORY,
+                [[x, side*pair[0], pair[1], 0.038] for pair in [
+                    [1.81f64, 4.084], [1.942, 4.084], [1.974, 4.12], [1.974, 4.46], [1.944, 4.493], [1.812, 4.493]
+                ]],
+                7
+            )
+        }
+
+        // A low wire guard follows the outside of the bridge roof.
+        let posts: [[f64; 2]; 4] = [[0.148, 1.582], [1.52, 1.773], [2.776, 1.773], [3.897, 1.556]]
+        for row in posts {
+            let x = row[0]
+            let y = row[1]
+            kit.rod(IVORY, [x, y*side, 6.279], [x, y*side, 6.682], 0.028, 7)
+            kit.cylinder(IRON, [x, y*side, 6.347], art.Z, 0.062, 0.059, 10)
+        }
+        for i in 1..posts.len() {
+            let a = posts[i-1]
+            let b = posts[i]
+            kit.rod(IVORY, [a[0], a[1]*side, 6.661], [b[0], b[1]*side, 6.661], 0.028, 7)
+        }
+        for x in [0.22f64, 1.409, 2.68, 3.901] {
+            for j in 0..6 {
+                let t = art.TAU*j.to_f64()/6.0
+                let p: [f64; 3] = [x + (0.258*art.Angles.cos(t)), side*2.186, 2.959 + (0.258*art.Angles.sin(t))]
+                kit.cylinder(STEEL, p, art.Y, 0.027, 0.049, 6)
+            }
+        }
+
+        // Guard the two working lines where they pass over the bulwark.
+        for row in [[-8.205f64, 3.113, 2.585], [5.876, 2.684, 2.589]] {
+            let x = row[0]
+            let y = row[1]
+            let h = row[2]
+            let x0 = x - 0.217
+            let x1 = x + 0.217
+            for a in [x0, x1] {
+                kit.rod(IRON, [a, (y - 0.201)*side, h - 0.329], [a, y*side, h + 0.169], 0.068)
+            }
+            kit.rod(STEEL, [x0, y*side, h - 0.087], [x1, y*side, h - 0.087], 0.061)
+        }
+    }
+
+    // A mooring warp taken up in overlapping turns on the foredeck.
+    let warp: Vec<[f64; 4]> = [[6.171 + (0.61*art.Angles.cos(t)), 0.326 + (0.441*art.Angles.sin(t)), 1.85 + (0.0061*t), 0.049] for t in [art.TAU*i.to_f64()/20.0 for i in 0..81]]
+    kit.tube(LINE, warp, 7)
+}
+
+pub fn build(mut kit: art.Kit) needs { art.Angles } {
+    kit.paint(NAVY, [27, 73, 83])
+    kit.paint(OXIDE, [153, 55, 37])
+    kit.paint(RED, [218, 68, 34])
+    kit.paint(IVORY, [239, 230, 200])
+    kit.paint(DECK, [89, 113, 109])
+    kit.paint(GLASS, [53, 89, 97])
+    kit.paint(PANE, [31, 78, 88])
+    kit.paint(IRON, [61, 64, 69])
+    kit.paint(STEEL, [161, 168, 165])
+    kit.paint(BLACK, [27, 29, 30])
+    kit.paint(LINE, [159, 126, 84])
+    kit.paint(LAMP, [255, 195, 110])
+
+    hull(mut kit)
+    fenders(mut kit)
+    bridge(mut kit)
+    mast(mut kit)
+    for side in art.SIDES {
+        stack(mut kit, side)
+    }
+    tow_gear(mut kit)
+    railings(mut kit)
+    fittings(mut kit)
+}

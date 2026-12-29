@@ -1,0 +1,173 @@
+namespace studio
+
+@derive(Copy, Eq)
+pub enum Slider {
+    Speed, Diameter, Red, Green, Blue, Roughness, Metallic, Normal, Scale, Wear,
+    Azimuth, Elevation, Temperature, Exposure, Fog, Indirect, Softness, Bloom,
+    ProbeX, ProbeY, ProbeZ, Radius, X, Y, Z, Width, Depth, Height, Yaw,
+}
+
+pub const TRANSFORM: [Slider; 7] = [.X, .Y, .Z, .Width, .Depth, .Height, .Yaw]
+pub const PROBE: [Slider; 4] = [.ProbeX, .ProbeY, .ProbeZ, .Radius]
+pub const COLOR: [Slider; 8] = [.Red, .Green, .Blue, .Roughness, .Metallic, .Normal, .Scale, .Wear]
+pub const LIGHT: [Slider; 8] = [.Azimuth, .Elevation, .Temperature, .Exposure, .Fog, .Indirect, .Softness, .Bloom]
+
+pub fn limit(place: world.Place) -> f32 {
+    match place { .Blueprint => 100.0, .Appelbacken => 512.0, .Koket => 12.0, .Varvet | .Skaret => 256.0 }
+}
+
+pub struct Binding {
+    pub name: str
+    pub value: f32
+    pub low: f32
+    pub high: f32
+    pub unit: str
+}
+
+pub fn Binding.whole(b: Binding) -> bool {
+    b.unit == "°" || b.unit == " K" || b.unit == " mm" || b.unit == " RPM"
+}
+
+priv fn binding(move name: str, value: f32, low: f32, high: f32, move unit: str) -> Binding {
+    Binding { name: move name, value, low, high, unit: move unit }
+}
+
+/// Inspector and command language use one source of truth for units and bounds.
+pub fn Slider.bind(k: Slider, p: Preview) -> Option<Binding> {
+    let a = p.active
+    let s = a.settings
+    let span = limit(a.place)
+    let probe = s.probes[a.probe]
+    let value = match k {
+        .Speed => binding("Speed", p.rpm, 0.0, MAX_RPM, " RPM"),
+        .Diameter => {
+            let max = stock_mm(p.drone)
+            binding("Diameter", p.diameter, (0.6 * max).round(), max, " mm")
+        }
+        .Red => binding("Red", s.tint.x, 0.0, 1.0, ""),
+        .Green => binding("Green", s.tint.y, 0.0, 1.0, ""),
+        .Blue => binding("Blue", s.tint.z, 0.0, 1.0, ""),
+        .Roughness => binding("Roughness", s.roughness, 0.0, 1.0, ""),
+        .Metallic => binding("Metallic", s.metallic, 0.0, 1.0, ""),
+        .Normal => binding("Normal", s.normal, 0.0, 2.0, ""),
+        .Scale => binding("Scale", s.scale, 0.1, 8.0, "×"),
+        .Wear => binding("Wear", s.wear, 0.0, 1.0, ""),
+        .Azimuth => binding("Azimuth", s.day.azimuth, -180.0, 360.0, "°"),
+        .Elevation => binding("Elevation", s.day.elevation, 2.0, 89.0, "°"),
+        .Temperature => binding("Temperature", s.day.temperature, 2000.0, 10000.0, " K"),
+        .Exposure => binding("Exposure", s.day.exposure, 0.1, 4.0, "×"),
+        .Fog => binding("Fog", s.day.fog, 0.0, 4.0, "×"),
+        .Indirect => binding("Indirect", s.indirect, 0.0, 3.0, "×"),
+        .Softness => binding("Softness", s.softness, 0.0, 4.0, "×"),
+        .Bloom => binding("Bloom", s.bloom, 0.0, 3.0, "×"),
+        .ProbeX => binding("Probe-X", probe[0], -span, span, " m"),
+        .ProbeY => binding("Probe-Y", probe[1], -span, span, " m"),
+        .ProbeZ => binding("Probe-Z", probe[2], 0.1, 120.0, " m"),
+        .Radius => binding("Radius", probe[3], 0.1, 4.0, "×"),
+        _ => {
+            let i = a.placement.selected
+            if i >= a.placement.count { return .None }
+            let obj = a.placement.objects[i]
+            match k {
+                .X => binding("X", obj.center.x, -span, span, " m"),
+                .Y => binding("Y", obj.center.y, -span, span, " m"),
+                .Z => binding("Z", obj.center.z, 0.0, 120.0, " m"),
+                .Width => binding("Width", obj.size.x, 0.005, 60.0, " m"),
+                .Depth => binding("Depth", obj.size.y, 0.005, 60.0, " m"),
+                .Height => binding("Height", obj.size.z, 0.005, 60.0, " m"),
+                .Yaw => binding("Yaw", obj.yaw, -180.0, 180.0, "°"),
+                _ => return .None,
+            }
+        }
+    }
+    .Some(move value)
+}
+
+priv fn Slider.write(k: Slider, mut p: Preview, v: f32) {
+    let i = p.active.placement.selected
+    let probe = p.active.probe
+    match k {
+        .Speed => p.rpm = v,
+        .Diameter => p.diameter = v,
+        .Red => p.active.settings.tint.x = v,
+        .Green => p.active.settings.tint.y = v,
+        .Blue => p.active.settings.tint.z = v,
+        .Roughness => p.active.settings.roughness = v,
+        .Metallic => p.active.settings.metallic = v,
+        .Normal => p.active.settings.normal = v,
+        .Scale => p.active.settings.scale = v,
+        .Wear => p.active.settings.wear = v,
+        .Azimuth => p.active.settings.day.azimuth = v,
+        .Elevation => p.active.settings.day.elevation = v,
+        .Temperature => p.active.settings.day.temperature = v,
+        .Exposure => p.active.settings.day.exposure = v,
+        .Fog => p.active.settings.day.fog = v,
+        .Indirect => p.active.settings.indirect = v,
+        .Softness => p.active.settings.softness = v,
+        .Bloom => p.active.settings.bloom = v,
+        .ProbeX => p.active.settings.probes[probe][0] = v,
+        .ProbeY => p.active.settings.probes[probe][1] = v,
+        .ProbeZ => p.active.settings.probes[probe][2] = v,
+        .Radius => p.active.settings.probes[probe][3] = v,
+        .X => p.active.placement.objects[i].center.x = v,
+        .Y => p.active.placement.objects[i].center.y = v,
+        .Z => p.active.placement.objects[i].center.z = v,
+        .Width => p.active.placement.objects[i].size.x = v,
+        .Depth => p.active.placement.objects[i].size.y = v,
+        .Height => p.active.placement.objects[i].size.z = v,
+        .Yaw => p.active.placement.objects[i].yaw = v,
+    }
+}
+
+pub fn Slider.drag(k: Slider, mut p: Preview, t: f32) {
+    let .Some(b) = k.bind(p) else { return }
+    let v = b.low + (b.high - b.low) * t.clamp(0.0, 1.0)
+    let scale: f32 = if b.whole() { 1.0 } else { 100.0 }
+    k.write(mut p, ((v * scale).round() / scale).clamp(b.low, b.high))
+}
+
+pub fn number(input: str, low: f32, high: f32) -> f32 fails { Error } {
+    let v = std.num.parse_f32(input) catch { _ => fail Error { message: "Expected a number from $low to $high" } }
+    if !(v >= low && v <= high) { fail Error { message: "Expected a number from $low to $high" } }
+    v
+}
+
+pub fn Slider.set(k: Slider, mut p: Preview, input: str) fails { Error } {
+    let .Some(b) = k.bind(p) else { fail Error { message: "Select an object first" } }
+    k.write(mut p, number(input, b.low, b.high)?)
+}
+
+priv fn lookup(p: Preview, name: str, candidates: [Slider]) -> Option<Slider> {
+    for k in candidates {
+        if k.bind(p) is .Some(b) && std.text.lower(b.name) == name { return .Some(k) }
+    }
+    .None
+}
+
+pub fn Slider.named(p: Preview, name: str) -> Slider fails { Error } {
+    let key = std.text.lower(name)
+    if lookup(p, key, [.Speed, .Diameter]) is .Some(k) { return k }
+    if lookup(p, key, COLOR) is .Some(k) { return k }
+    if lookup(p, key, LIGHT) is .Some(k) { return k }
+    if lookup(p, key, TRANSFORM) is .Some(k) { return k }
+    if lookup(p, key, PROBE) is .Some(k) { return k }
+    fail Error { message: "Unknown or unavailable slider $name" }
+}
+
+test "legal slider endpoints are shared by scripts and pointer edits" {
+    let p = Preview.new()
+    p.add_near_view()?
+    for k in TRANSFORM {
+        let .Some(b) = k.bind(p) else { assert false; return }
+        assert Slider.named(p, b.name)? == k
+        k.drag(mut p, -1.0)
+        let .Some(lo) = k.bind(p) else { assert false; return }
+        assert lo.value >= b.low
+        k.drag(mut p, 2.0)
+        let .Some(hi) = k.bind(p) else { assert false; return }
+        assert hi.value == b.high
+    }
+    assert (try Slider.Height.set(mut p, "NaN")).is_err()
+    assert (try Slider.Width.set(mut p, "-2")).is_err()
+    assert (try Slider.Z.set(mut p, "inf")).is_err()
+}

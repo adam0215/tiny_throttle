@@ -1,0 +1,81 @@
+namespace tiny_throttle
+
+pub const TAKE_ASPECT: f32 = 16.0 / 9.0
+
+priv fn framing(route: world.Route, t: f32) -> (f32, f32) {
+    match route {
+        // Keep the near hardware in the frame while crossing the load face.
+        .Freight => (0.77 + 0.38 * (std.f32.TAU * t - 0.68).cos(), 78.0),
+        .Reels => (-1.29 + 0.79 * (t * std.f32.PI).cos(), 75.0),
+        .Underleaf => (-0.12, 108.0),
+        .Canopy => (0.03, 103.0),
+        .Upland => (-0.13, 98.0),
+        .Tunnel => {
+            let exit = ((t - 0.762) / 0.238).clamp(0.0, 1.0)
+            (-0.31 * exit * exit * (3.0 - 2.0 * exit), 91.0)
+        }
+        _ => (0.0, 91.0)
+    }
+}
+
+/// A symmetric filter keeps the eye smooth across heightfield triangle edges.
+/// Look further ahead than behind to lead the aircraft into each turn.
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+pub fn landscape(route: world.Route, mut rig: Rig, course: flight.Course, frame: u64) -> render.View {
+    if frame == 0 { rig = Rig {} }
+    let t = frame.to_f32() / (WARMUP + SAMPLES).to_f32()
+    let dt: f32 = 1.0 / 70.0
+    let field = course.terrain
+    let position = route.at(t - 0.012, field).add(route.at(t, field).scale(2.0))
+        .add(route.at(t + 0.012, field)).scale(0.25)
+    let before = position.sub(route.at(t - 0.041, field))
+    let after = route.at(t + 0.041, field).sub(position)
+    let forward = before.add(after.scale(1.86)).unit()
+    let (pan, fov) = framing(route, t)
+    let yaw = forward.y.atan2(forward.x) + pan
+    let bend = before.cross(after).z.atan2(before.x * after.x + before.y * after.y)
+    let camera = Camera { chase: route == .Willows, tilt: 14.0, boom: 8.0, distance: 1.6, fov }
+    let pitch = match route {
+        .Upland => 0.63 + 0.19 * (std.f32.TAU * t).sin(),
+        .Harvest => 0.13 - 0.52 * forward.z.asin(),
+        .Underleaf => -0.48 - 0.36 * t,
+        .Canopy => 0.16 - forward.z.asin(),
+        _ => -forward.z.asin()
+    }
+    let rotation = flight.Q.axis(flight.Z, yaw).mul(flight.Q.axis(flight.Y, pitch))
+        .mul(flight.Q.axis(flight.X, (-1.12 * bend).clamp(-0.49, 0.49)))
+        .mul(flight.Q.axis(flight.Y, camera.tilt * flight.RAD))
+    let lens = rig.view(camera, .Freestyle, Pose { position, rotation }, course, TAKE_ASPECT, dt)
+    render.View {
+        lens, aircraft: true, fpv: !camera.chase, body: position, orientation: rotation
+        rpm: [18500.0; 4], wind: [1.71, -0.65], seconds: frame.to_f32() * dt
+    }
+}
+
+test "scenic passes fit the aircraft and camera through the gaps" {
+    provide { std.sys.Host } {
+        for place in [world.Place.Varvet, world.Place.Appelbacken] {
+            let site = place.scene()?.site()?
+            site.with_course() { course =>
+                for route in world.ROUTES {
+                    if route.place() != place { continue }
+                    let rig = Rig {}
+                    let from = route.at(0.0, course.terrain)
+                    for frame in 0..(WARMUP + SAMPLES) {
+                        let view = landscape(route, mut rig, course, frame)
+                        let to = view.body
+                        if route == .Willows {
+                            // Even around the bridge the mirror image must stay in the shot.
+                            let reflected = flight.v(to.x, to.y, 2.0 * place.level() - to.z)
+                            let hit = view.lens.project(reflected)
+                            assert hit is .Some(q) && q.z > 0.0 && q.y.abs() < 0.90
+                        }
+                        assert course.clearance(from, to, 0.14) == 1.0
+                        assert course.clearance(to, view.lens.eye, 0.018) == 1.0
+                        from = to
+                    }
+                }
+            }
+        }
+    }
+}

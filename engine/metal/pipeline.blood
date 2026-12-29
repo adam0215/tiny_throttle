@@ -1,0 +1,56 @@
+namespace metal
+
+@derive(Copy, Eq)
+pub enum Blend { Opaque, Alpha, Premultiplied, Additive, Coverage }
+
+@derive(Copy)
+pub struct Target {
+    pub format: u64 = DISPLAY_BGRA
+    pub aux: u64 = 0
+    pub depth: bool = false
+    pub samples: u64 = 1
+    pub blend: Blend = .Opaque
+}
+
+pub fn Resources.pipeline(mut r: Resources, ctx: Context, library: Id, vs: str, fs: str, t: Target)
+    -> Id needs { Compiler } fails { Error } {
+    let d = Compiler.create(Compiler.pipeline_descriptor())
+    defer Compiler.release(d)
+    let vertex = shader(library, vs)?
+    defer Compiler.release(vertex)
+    Compiler.vertex_fn(d, vertex)
+    if fs != "" {
+        let fragment = shader(library, fs)?
+        Compiler.fragment_fn(d, fragment)
+        Compiler.release(fragment)
+    }
+    if t.depth { Compiler.depth_format(d, DEPTH) }
+    Compiler.raster_samples(d, t.samples)
+    if t.format != 0 {
+        let color = Compiler.item(Compiler.colors(d), 0)
+        Compiler.pixel_format(color, t.format)
+        if t.blend == .Coverage {
+            Compiler.alpha_coverage(d, true)
+        } else if t.blend != .Opaque {
+            Compiler.blend(color, true)
+            Compiler.source_rgb(color, if t.blend == .Alpha { 4 } else { 1 })
+            Compiler.dest_rgb(color, if t.blend == .Additive { 1 } else { 5 })
+            Compiler.source_a(color, 1)
+            Compiler.dest_a(color, 5)
+        }
+    }
+    if t.aux != 0 { Compiler.pixel_format(Compiler.item(Compiler.colors(d), 1), t.aux) }
+    let e = Failure {}
+    let .Some(state) = Compiler.pipeline(ctx.device, d, mut e) else { fail diagnostic(e, "$vs / $fs") }
+    r.keep(state)
+}
+
+pub fn Resources.depth(mut r: Resources, ctx: Context, compare: u64, write: bool)
+    -> Id needs { Compiler } fails { Error } {
+    let desc = Compiler.create(Compiler.depth_descriptor())
+    defer Compiler.release(desc)
+    Compiler.compare(desc, compare)
+    Compiler.write_depth(desc, write)
+    let .Some(state) = Compiler.depth_state(ctx.device, desc) else { fail Error { message: "Invalid depth state" } }
+    r.keep(state)
+}

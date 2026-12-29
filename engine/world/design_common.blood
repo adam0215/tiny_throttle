@@ -1,0 +1,61 @@
+namespace world
+
+// Surface colours in display space, with the physical finish in the fourth component.
+priv const ENAMEL: [f32; 4] = [0.26, 0.53, 0.84, 0.0]
+priv const STEEL: [f32; 4] = [0.18, 0.32, 0.54, 3.0]
+priv const WHITE: [f32; 4] = [0.91, 0.93, 0.96, 4.0]
+priv const ALUMINIUM: [f32; 4] = [0.78, 0.81, 0.85, 5.0]
+priv const CONCRETE: [f32; 4] = [0.68, 0.71, 0.74, 6.0]
+priv const RUBBER: [f32; 4] = [0.11, 0.15, 0.19, 7.0]
+priv const ZINC: [f32; 4] = [0.63, 0.67, 0.70, 10.0]
+priv const BLUE_GLASS: [f32; 4] = [0.095, 0.22, 0.31, 15.0]
+priv const SIGNAL: [f32; 4] = [1.0, 0.45, 0.13, 1.0]
+priv const LIGHT: [f32; 4] = [0.67, 1.0, 1.0, 2.0]
+priv const BARK: [f32; 4] = [0.275, 0.225, 0.17, 17.0]
+pub const LAMPS: [[f32; 4]; 2] = [[3.0, 6.0, 9.0, 12.0], [16.0, 20.0, 24.0, 28.0]]
+
+priv fn tint(paint: [f32; 4], k: f32) -> [f32; 4] {
+    [(paint[0] * k).min(1.0), (paint[1] * k).min(1.0), (paint[2] * k).min(1.0), paint[3]]
+}
+
+priv fn smooth01(t: f32) -> f32 {
+    let v = t.clamp(0.0, 1.0)
+    v * v * (3.0 - 2.0 * v)
+}
+
+priv fn mix(a: f32, b: f32, t: f32) -> f32 { a + (b - a) * t }
+
+// Preserve the same rounding on both sides of mirrored joints.
+priv fn lerp_point(a: flight.V, b: flight.V, t: f32) -> flight.V {
+    a.scale(1.0 - t).add(b.scale(t))
+}
+
+priv fn turn_x(angle: f32) -> flight.Q {
+    let (x, w) = workers.survey_pair(angle * 0.5)
+    flight.Q { xyz: flight.V { x }, w }
+}
+
+priv fn turn_y(angle: f32) -> flight.Q {
+    let (y, w) = workers.survey_pair(angle * 0.5)
+    flight.Q { xyz: flight.V { y }, w }
+}
+
+priv fn turn_z(angle: f32) -> flight.Q {
+    let (z, w) = workers.survey_pair(angle * 0.5)
+    flight.Q { xyz: flight.V { z }, w }
+}
+
+priv fn rod(mut s: Scene, a: flight.V, b: flight.V, diameter: f32, paint: [f32; 4]) {
+    let dir = b.sub(a)
+    s.cylinder(a.add(b).scale(0.5), flight.v(diameter, diameter, dir.length()), arc(flight.Z, dir.unit()), paint)
+}
+
+// Leave narrow shoots permeable so a pilot can still pass through the crown.
+priv fn offshoot(mut s: Scene, a: flight.V, b: flight.V, diameter: f32, paint: [f32; 4]) {
+    let dir = b.sub(a)
+    s.bough(a.add(b).scale(0.5), flight.v(diameter, diameter, dir.length()), arc(flight.Z, dir.unit()), paint)
+}
+
+priv const BOTH: [f32; 2] = [-1.0, 1.0]
+priv const OPAL: [f32; 4] = [0.87, 0.94, 1.0, 16.0]
+priv fn xyz(x: f32, y: f32, z: f32) -> flight.V { flight.v(x, y, z) }

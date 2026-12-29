@@ -1,0 +1,31 @@
+namespace tools
+
+// A cache key includes input digests, the exact packer and encoder
+// version. A separate content digest detects a truncated or edited cache.
+priv fn cache_read(path: str, expected: u64) -> Option<Vec<u8>> needs { std.sys.Fs } {
+    let saved = forge.read_bounded("$path.sha256", 64) catch { workers.Invalid { .. } => return .None }
+    let bytes = forge.read_bounded(path, expected) catch { workers.Invalid { .. } => return .None }
+    if bytes.len() != expected || !std.bytes.eq(saved, std.enc.hex_32(std.crypto.sha256(bytes))) {
+        return .None
+    }
+    .Some(move bytes)
+}
+
+priv fn cache_write(path: str, data: [u8]) needs { std.sys.Fs } fails { workers.Invalid } {
+    forge.write(path, data)?
+    forge.write("$path.sha256", std.enc.hex_32(std.crypto.sha256(data)))?
+}
+
+priv fn cache_key(inputs: [str]) -> str {
+    let key = std.bytes.Bytes.new()
+    for part in inputs {
+        key.push_u64_le(part.len())
+        key.push_str(part)
+    }
+    std.enc.hex_32(std.crypto.sha256(key.view_of()))
+}
+
+test "cache fingerprints keep file boundaries unambiguous" {
+    assert cache_key(["a", "bc"]) != cache_key(["ab", "c"])
+    assert cache_key(["a", "b"]) != cache_key(["b", "a"])
+}

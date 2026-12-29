@@ -1,0 +1,189 @@
+namespace render
+
+// The profiler adds the same draw groups used for a complete frame.
+// A combined mask matches when at least one of its groups is requested.
+pub const OPAQUE: u32 = 1
+pub const FOLIAGE: u32 = 2
+pub const TRANSLUCENT: u32 = 4
+pub const TERRAIN: u32 = 8
+pub const WATER: u32 = 16
+pub const GRASS: u32 = 32
+pub const SKY: u32 = 64
+pub const AIRCRAFT: u32 = 128
+pub const GEOMETRY: u32 = OPAQUE | FOLIAGE | TRANSLUCENT
+pub const LANDSCAPE: u32 = TERRAIN | WATER | GRASS | SKY
+pub const SCENERY: u32 = GEOMETRY | LANDSCAPE
+pub const FULL: u32 = SCENERY | AIRCRAFT
+
+pub const OMIT_AIRFRAME_REFLECTION: u32 = 256
+pub const OMIT_FLOOR: u32 = 512
+pub const OMIT_POST: u32 = 1024
+pub const OMIT_DRIFT: u32 = 2048
+pub const OMIT_WAKE: u32 = 4096
+
+pub fn Options.includes(s: Options, layer: u32) -> bool { (s.passes & layer) != 0 }
+pub fn Options.scenery(s: Options, v: View) -> bool { !v.showcase && s.mode != 1 && s.debug == 0 }
+pub fn Options.reflects_craft(s: Options, v: View) -> bool {
+    v.aircraft && !v.showcase && s.mode == 0 && s.reflection != 0
+        && s.includes(AIRCRAFT) && !s.includes(OMIT_AIRFRAME_REFLECTION)
+}
+
+priv fn flag(value: bool) -> f32 { if value { 1.0 } else { 0.0 } }
+
+priv fn switches(mut data: [f32], slot: u64, values: [u32; 4]) {
+    for i in 0..4 { data[slot * 4 + i] = std.f32.from_bits(values[i]) }
+}
+
+priv fn columns(mut data: [f32], slot: u64, rows: [[f32; 4]; 4]) {
+    for x in 0..4 {
+        for y in 0..4 { data[(slot + x) * 4 + y] = rows[y][x] }
+    }
+}
+
+priv fn plane(v: flight.V, w: f32) -> [f32; 4] { [v.x, v.y, v.z, w] }
+
+priv fn camera(mut data: [f32], lens: world.Lens) {
+    let matrix = lens.rows()
+    columns(mut data, 0, matrix)
+    let (right, up, center) = lens.rays()
+    vector(mut data, 4, right, 0.0)
+    vector(mut data, 5, up, 0.0)
+    vector(mut data, 6, flight.V {}, 1.0 / matrix[2][3])
+    vector(mut data, 7, center, 0.0)
+    vector(mut data, 24, lens.eye, 0.0)
+}
+
+/// Conventional orthographic depth for the two shadow atlases. The camera
+/// and water mirror use reversed depth, with the origin on the near plane.
+priv fn sun_projection(mut data: [f32], p: world.Place, sun: flight.V) {
+    let l = LightMap.at(p)
+    let distance = if p == .Blueprint { 200.0 } else { l.range * 0.5 }
+    let from = l.center.add(sun.scale(distance))
+    let axis = from.sub(l.center).unit()
+    let right = flight.Z.cross(axis).unit()
+    let up = axis.cross(right)
+    let depth = l.range - 1.0
+    columns(mut data, 12, [
+        plane(right.div(l.x), -right.dot(from) / l.x),
+        plane(up.div(l.y), -up.dot(from) / l.y),
+        plane(axis.neg().div(depth), (axis.dot(from) - 1.0) / depth),
+        [0.0, 0.0, 0.0, 1.0],
+    ])
+    row(mut data, 16, [0.5 / l.x, 0.5 / l.y, depth, 0.0])
+    let receiver: [f32; 4] = match p {
+        .Blueprint => [16.0, 0.0, 0.0, 192.0],
+        .Varvet => [-12.0, 6.0, 7.0, 192.0],
+        .Skaret => [0.0, 6.881, 1.8, 32.0],
+        .Koket => [0.0, 0.0, 0.0, 10.0],
+        .Appelbacken => [0.0; 4],
+    }
+    row(mut data, 17, receiver)
+}
+
+priv fn daylight(mut data: [f32], place: world.Place, s: Options, l: world.Daylight, field: [[f32; 4]; 4]) {
+    sun_projection(mut data, place, l.direction)
+    vector(mut data, 25, l.direction, 0.0)
+    vector(mut data, 30, l.direct, s.day.exposure)
+    row(mut data, 31, [s.day.fog, s.indirect, s.softness, s.tone.to_f32()])
+    switches(mut data, 32, [s.mode, s.debug, s.reflection, if s.stochastic { 1 } else { 0 }])
+    vector(mut data, 33, s.tint, s.roughness)
+    row(mut data, 34, [s.metallic, s.normal, s.scale, s.wear])
+    switches(mut data, 35, [s.material, if s.full_detail { 1 } else { 0 }, 0, 0])
+    for i in 0..6 { row(mut data, 36 + i, s.probes[i]) }
+    let table = palette()
+    for i in 0..26 { row(mut data, 42 + i, table[i]) }
+    row(mut data, 68, [3.0, 6.0, 9.0, 12.0])
+    row(mut data, 69, [16.0, 20.0, 24.0, 28.0])
+    for i in 0..4 { row(mut data, 77 + i, field[i]) }
+    vector(mut data, 82, l.ambient, l.lamps)
+    vector(mut data, 83, l.solar, l.night)
+}
+
+priv const FLEET_START: u64 = 90 * 4
+priv const FLEET_END: u64 = FLEET_START + world.FLEET_WORDS
+
+priv fn hulls(mut data: [f32], p: world.Place, course: flight.Course, seconds: f32) {
+    if !p.wet() { return }
+    row(mut data, 72, [p.level(), p.pitch(), p.water_wind(), if p == .Varvet { 7.0 } else { -100.0 }])
+    let scatter: [f32; 4] = match p {
+        .Varvet => [0.018, 0.05, 0.063, 0.0],
+        .Skaret => [0.009, 0.065, 0.089, 0.0],
+        _ => [0.043, 0.069, 0.035, 1.0],
+    }
+    row(mut data, 73, scatter)
+    world.floating_poses(course, seconds, mut data[FLEET_START..FLEET_END])
+}
+
+/// Exactly 254 sixteen-byte slots. Fits a single Metal constant block
+/// including contact spray, all moorings and the adaptive sea lattice.
+@derive(Copy)
+pub struct Uniforms { pub values: [f32; 1016] = [0.0; 1016] }
+
+test "static light captures ignore the aircraft, gusts, simulated time and mooring motion" {
+    let p = world.Place.Skaret
+    let options = Options { time: .Some(0.0), ..Options.at(p) }
+    let sky = options.day.light(options.time)
+    let field = (Sky {}).field(sky.solar)
+    let u = capture_uniforms(p, options, sky, field)
+    assert u.values[284] == p.id().to_f32() && u.values[285] == 0.0
+    assert u.values[120] == sky.direct.x && u.values[331] == sky.lamps && u.values[335] == sky.night
+    assert u.values[288] == p.level() && u.values[289] == p.pitch()
+    for i in 32..48 { assert u.values[i] == 0.0 }
+    for i in 324..328 { assert u.values[i] == 0.0 }
+    for i in 360..616 { assert u.values[i] == 0.0 }
+}
+
+/// Shadows and local probes persist across frames. Bake the resting poses
+/// so the flight that first visited a location cannot leave its wake here.
+priv fn capture_uniforms(p: world.Place, s: Options, l: world.Daylight, field: [[f32; 4]; 4]) -> Uniforms {
+    let u = Uniforms {}
+    daylight(mut u.values, p, s, l, field)
+    u.values[112] = 1.0
+    u.values[284] = p.id().to_f32()
+    hulls(mut u.values, p, flight.Course {}, 0.0)
+    u
+}
+
+pub fn Uniforms.view(p: world.Place, v: View, s: Options, c: flight.Course, field: [[f32; 4]; 4],
+                     cover: f32, width: u64, height: u64) -> Uniforms {
+    let data: [f32; 1016] = [0.0; 1016]
+    camera(mut data, v.lens)
+    if v.showcase {
+        data[99] = if s.studio { 2.0 } else { 1.0 }
+        if s.studio {
+            for i in 0..16 { data[16 + i] = flag(i % 5 == 0) }
+        }
+    }
+    vector(mut data, 8, v.orientation.rotate(flight.X), 0.0)
+    vector(mut data, 9, v.orientation.rotate(flight.Y), 0.0)
+    vector(mut data, 10, v.orientation.rotate(flight.Z), 0.0)
+    vector(mut data, 11, v.body, 1.0)
+    let light = s.day.light(s.time)
+    daylight(mut data, p, s, light, field)
+    data[123] *= 1.0 + 0.77 * cover
+    if !v.aircraft || !s.includes(AIRCRAFT) { data[142] = std.f32.from_bits(1) }
+    if v.splash is .Some(hit) {
+        let age = v.seconds - hit.start
+        if age >= 0.0 && age < 1.35 {
+            vector(mut data, 18, hit.origin, age)
+            vector(mut data, 19, hit.normal, hit.lift())
+            vector(mut data, 20, hit.motion, flight.GRAVITY)
+            vector(mut data, 21, hit.axis(), hit.scale())
+        }
+    }
+    let drone = v.drone.profile()
+    row(mut data, 26, v.phase)
+    row(mut data, 27, v.rpm)
+    row(mut data, 28, [s.diameter_scale, drone.radius * 1000.0, drone.battery.cells.to_f32(), drone.battery.capacity_mah.to_f32()])
+    row(mut data, 29, models.mirror(v.drone, s.reflects_craft(v)))
+    row(mut data, 70, [s.bloom, flag(s.includes(OMIT_FLOOR)), drone.arm_x, drone.arm_y])
+    row(mut data, 71, [p.id().to_f32(), v.seconds, s.water.to_f32(), if p.wet() { 1.0 } else { -1.0 }])
+    hulls(mut data, p, c, v.seconds)
+    let (center, box, density) = airborne(p, v.lens.eye)
+    let shafts = s.scenery(v) && s.includes(GEOMETRY) && density > 0.0
+    vector(mut data, 74, center, density)
+    vector(mut data, 75, box, if shafts { air_weight(v.lens.eye, center, box, v.lens.frustum()) } else { 0.0 })
+    row(mut data, 76, air_grid(p, width, height))
+    row(mut data, 81, v.jet().uniform(v.wind))
+    Uniforms { values: data }
+}

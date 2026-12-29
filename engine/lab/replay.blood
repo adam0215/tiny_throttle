@@ -1,0 +1,120 @@
+namespace lab
+
+priv fn vector(mut writer: std.json.Writer, name: str, values: [f32]) {
+    writer.field_array(name) { out =>
+        for x in values { out.f32(x) }
+    }
+}
+
+priv fn telemetry(mut w: std.json.Writer, q: flight.Quad, c: flight.Course, peak: f32) {
+    w.field_str("drone", q.drone.id())
+    vector(mut w, "body_rates_dps", q.omega.scale(flight.DEG).array())
+    vector(mut w, "rpm", q.rpm())
+    vector(mut w, "airflow", q.motors.airflow)
+    vector(mut w, "wind_mps", q.wind.velocity.array())
+    vector(mut w, "rotor_loss", flight.lanes(q.motors.rotor_loss))
+    w.field_f32("airspeed_mps", q.airspeed())
+    vector(mut w, "motor_load", flight.lanes(q.motors.pack.load))
+    w.field_f32("voltage_v", q.volts())
+    w.field_f32("current_a", q.motors.pack.amps)
+    w.field_f32("impact_mps", q.impact)
+    w.field_f32("peak_impact_mps", peak)
+    w.field_f32("water_impact_mps", q.water_impact)
+    vector(mut w, "water_drag_ns", q.water_drag.array())
+    w.field_f32("height_agl_m", c.height(q.body.position))
+    w.field_bool("crashed", q.crashed)
+}
+
+priv fn record(mut w: std.json.Writer, s: Scenario, q: flight.Quad, c: flight.Course,
+               peak: f32, first: Vec<Option<u32>>, final: bool) {
+    w.begin_object()
+    if final {
+        w.field_bool("ok", true)
+        w.field_str("name", s.name)
+        w.field_u64("ticks", q.ticks)
+    } else { w.field_u64("tick", q.ticks) }
+    vector(mut w, "position_m", q.body.position.array())
+    vector(mut w, "velocity_mps", q.body.velocity.array())
+    vector(mut w, "orientation_xyzw", q.body.orientation.array())
+    if s.quad.is_some() {
+        w.field_object("quad") { out => telemetry(mut out, q, c.at(q.elapsed()), peak) }
+    } else { w.field("first_contact_ticks", first) }
+    w.end_object()
+    w.newline()
+}
+
+priv fn flush(mut w: std.json.Writer) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out(w.view_of())?
+    w.clear()
+}
+
+priv fn replay(s: Scenario, scene: Scene, c: flight.Course, trace: bool, reference: Option<Reference>)
+    needs { std.sys.Stdio } fails { Invalid, std.sys.IoError } {
+    let physical = s.quad.is_some()
+    let q = scene.spawn
+    let peak: f32 = 0.0
+    let first = Vec.filled<Option<u32>>(s.boxes.len(), .None)
+    let out = std.json.Writer.with_capacity(if trace { 65536 } else { 1024 })
+    let samples = std.bytes.Bytes.new()
+    for segment in s.segments {
+        if segment.ticks == 0 || segment.ticks.to_u64() > 1000000 - q.ticks {
+            fail Invalid { message: "expected 1..=1000000 ticks in total and nonempty segments" }
+        }
+        if (!physical && segment.axes.is_some()) || (physical && segment.rates_dps.is_some()) {
+            fail Invalid { message: "use axes for a quad and rates_dps for ideal motion" }
+        }
+        let rates = if segment.rates_dps is .Some(values) { triple(values)? } else { flight.V {} }
+        let .Some(control) = flight.Control.ideal(segment.throttle, rates)
+            else { fail Invalid { message: "invalid controls" } }
+        let axes = if segment.axes is .Some(values) { triple(values)? } else { flight.V {} }
+        for axis in axes.array() {
+            if axis.abs() > 1.0 { fail Invalid { message: "stick axes must be in [-1, 1]" } }
+        }
+        let input = flight.Input { throttle: segment.throttle, axes }
+        peak = 0.0
+        for _ in 0..segment.ticks.to_u64() {
+            if physical {
+                q.step(input, scene.tune, c)
+                peak = peak.max(q.impact)
+            } else {
+                let start = q.body.position.array()
+                q.body.step(control)
+                q.ticks += 1
+                for i in 0..scene.objects.len() {
+                    if first[i].is_none() && scene.objects[i].bounds.entry(start, q.body.position.array()).is_some() {
+                        first[i] = .Some(q.ticks.to_u32())
+                    }
+                }
+            }
+            if !q.body.finite() {
+                if trace && out.len() > 0 { flush(mut out)? }
+                fail Invalid { message: "non-finite state at tick ${q.ticks}" }
+            }
+            if reference.is_some() { fingerprint(mut samples, q, c, peak, physical, first) }
+            if trace {
+                record(mut out, s, q, c, peak, first, false)
+                if out.len() > 64000 { flush(mut out)? }
+            }
+        }
+        // A subsequent control error or contact mismatch must follow every
+        // completed tick, including segments without an expectation.
+        if trace && out.len() > 0 { flush(mut out)? }
+        if segment.expect is .Some(e) {
+            verify(e, q, physical, peak, scene.objects, c.at(q.elapsed()))?
+        }
+    }
+    for i in 0..s.boxes.len() {
+        if s.boxes[i].first_contact_tick != first[i] {
+            fail Invalid { message: "box ${s.boxes[i].id}: first contact expected ${s.boxes[i].first_contact_tick}, got ${first[i]}" }
+        }
+    }
+    if reference is .Some(r) {
+        let crc = std.hash.crc32(samples.view_of())
+        if q.ticks != r.ticks || crc != r.crc32 {
+            fail Invalid { message: "trajectory changed over ${q.ticks} ticks (expected ${r.crc32}, got $crc)" }
+        }
+        return
+    }
+    record(mut out, s, q, c, peak, first, true)
+    flush(mut out)?
+}

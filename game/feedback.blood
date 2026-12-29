@@ -1,0 +1,45 @@
+namespace tiny_throttle
+
+@derive(Copy)
+pub struct Feedback {
+    pub generation: u32 = 0
+    pub touch: f32 = 0.0, pub rub: f32 = 0.0
+    pub flow: [f32; 2] = [0.0; 2]
+    pub sound: sound.Impact = sound.Impact {}
+    priv hold: f32 = 0.0
+}
+
+pub fn Feedback.reset(mut f: Feedback) {
+    f = Feedback { generation: f.generation.wrapping_add(1), sound: sound.Impact { strike: f.sound.strike } }
+}
+
+priv fn decay(old: f32, value: f32, time: f32) -> f32 {
+    let v = (old * (1.0 - flight.DT / time)).max(value)
+    if v < 0.001 { 0.0 } else { v }
+}
+
+pub fn Feedback.step(mut f: Feedback, q: flight.Quad) {
+    for i in 0..2 {
+        let load = q.motors.airflow[i]
+        let time: f32 = if load > f.flow[i] { 0.016 } else { 0.078 }
+        f.flow[i] += flight.DT / time * (load - f.flow[i])
+    }
+    if q.crashed { f.flow = [0.0; 2] }
+    let hit = q.solid
+    f.hold -= flight.DT
+    if f.hold <= 0.0 { f.sound.normal = 0.0 }
+    if hit.normal_mps >= 0.22 && hit.normal_mps > f.sound.normal * 1.3 {
+        f.hold = 0.08
+        f.sound.strike = std.num.max(1, f.sound.strike.wrapping_add(1))
+        f.sound.normal = hit.normal_mps
+        f.touch = f.touch.max(hit.normal_mps)
+    }
+    f.touch = f.touch.max(q.water_impact)
+    let slip = ((hit.slide_mps - 0.35) / 14.0).clamp(0.0, 1.0).sqrt()
+    let pressure = (hit.normal_mps / 0.055).clamp(0.0, 1.0)
+    f.rub = decay(f.rub, slip * pressure, 0.042)
+    f.sound.friction = decay(f.sound.friction, slip * pressure, 0.021)
+    if hit.normal_mps > 0.0 && (f.hold <= 0.0 || hit.normal_mps >= f.sound.normal) {
+        f.sound.finish = hit.material
+    }
+}

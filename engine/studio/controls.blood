@@ -1,0 +1,188 @@
+namespace studio
+
+@derive(Copy, Eq)
+pub enum FileAction { Save, Load }
+
+pub fn Control.disabled(id: Control, p: Preview) -> bool {
+    match id {
+        .Compare => !p.has_reference(),
+        .Recall(slot) => p.saved[slot].is_none(),
+        .Undo => p.active.history.count == 0,
+        .Add => p.active.placement.count == CAPACITY,
+        _ => false,
+    }
+}
+
+pub fn Control.active(id: Control, p: Preview) -> bool {
+    let a = p.active
+    match id {
+        .Choice(i) if p.workspace == .Material => {
+            if a.settings.roughness < 0.0 { i == render.MATERIALS.len() } else { i == a.settings.material.to_u64() }
+        }
+        .Choice(i) => i == a.placement.palette,
+        .Tab(w) => w == p.workspace,
+        .Group(i) => i == p.palette_page,
+        .Gallery(i) => i == p.gallery_page,
+        .Palette => p.palette_open,
+        .View(angle) => p.camera.preset == .Some(angle),
+        .Sample(subject) => subject == p.sample,
+        .ToggleDebug(mode) => mode == a.settings.debug,
+        .Fly => p.camera.free && !p.playing,
+        .Tour => p.playing,
+        .Profile => p.profile,
+        _ => false,
+    }
+}
+
+priv fn cycle(i: u64, count: u64, next: bool) -> u64 {
+    (i + if next { 1 } else { count - 1 }) % count
+}
+
+pub fn Control.apply(id: Control, mut p: Preview, catalog: Catalog, x: f32) -> Option<FileAction> fails { Error } {
+    if id.disabled(p) { return .None }
+    match id {
+        .Tab(workspace) => p.enter(workspace),
+        .View(angle) => p.preset(angle),
+        .Aircraft => {
+            for i in 0..flight.DRONES.len() {
+                if p.drone == flight.DRONES[i] {
+                    p.select_drone(flight.DRONES[(i + 1) % flight.DRONES.len()])
+                    break
+                }
+            }
+        }
+        .Scene => p.backdrop = !p.backdrop,
+        .Reset => p.reset(),
+        .Profile => p.profile = !p.profile,
+        .Debug => p.active.settings.debug = (p.active.settings.debug + 1) % DEBUG.len().to_u32(),
+        .ToggleDebug(mode) => p.active.settings.debug = if p.active.settings.debug == mode { 0 } else { mode },
+        .Adjust(slider) => slider.drag(mut p, (x - INSET - 8.0) / BAR),
+        .Sample(subject) => p.switch(.Material, subject),
+        .Material(next) => {
+            let at = cycle(p.active.settings.material.to_u64(), render.MATERIALS.len(), next)
+            p.active.settings.select_material(at.to_u32())
+        }
+        .Environment => p.next_world(),
+        .Launch => {
+            let i = (p.active.launch + 1) % p.active.place.start_count()
+            p.launch(catalog, i)?
+        }
+        .Tour => {
+            let play = !p.playing
+            p.play(play)
+        }
+        .Gallery(page) => p.gallery_page = page,
+        .Shot(index) => p.shot(catalog, index),
+        .Fly => {
+            p.playing = false
+            p.camera.free = !p.camera.free
+        }
+        .SaveScene => return .Some(.Save),
+        .LoadScene => return .Some(.Load),
+        .Palette => {
+            p.palette_open = !p.palette_open
+            p.palette_page = palette_page(p.active.placement.palette)
+        }
+        .Group(page) => p.palette_page = page,
+        .Choice(i) => {
+            if p.workspace == .Material {
+                if i < render.MATERIALS.len() { p.active.settings.select_material(i.to_u32()) }
+                else { p.authored() }
+            } else { p.active.placement.palette = i }
+            p.palette_open = false
+        }
+        .Add => {
+            p.palette_open = false
+            p.add_near_view()?
+        }
+        .Undo => p.active.history.undo(mut p.active.placement),
+        .Delete => p.active.placement.remove(mut p.active.history),
+        .Probes => p.editing_probes = !p.editing_probes,
+        .Probe(next) => p.active.probe = cycle(p.active.probe, 6, next),
+        .ResetProbe => p.reset_probe(),
+        .BloomOn => p.active.settings.bloom = if p.active.settings.bloom == 0.0 { 1.0 } else { 0.0 },
+        .Block(next) => p.active.placement.cycle(next),
+        .Focus => p.focus_block()?,
+        .Tone => p.active.settings.tone = (p.active.settings.tone + 1) % TONES.len().to_u32(),
+        .Reflection => p.active.settings.reflection = (p.active.settings.reflection + 1) % REFLECTIONS.len().to_u32(),
+        .Stochastic => p.active.settings.stochastic = !p.active.settings.stochastic,
+        .BakeScene(quality) => p.bake = .Some(quality),
+        .Save(slot) => p.bookmark(slot, true)?,
+        .Recall(slot) => p.bookmark(slot, false)?,
+        .Pin => p.pin(),
+        .Compare => p.compare(),
+    }
+    .None
+}
+
+pub fn Control.more(id: Control) -> bool {
+    match id {
+        .Debug | .Aircraft | .Tone | .Reflection | .Scene | .Stochastic | .Fly | .Palette | .Probes | .Environment => true,
+        _ => false,
+    }
+}
+
+priv fn initial(name: str) -> str {
+    if name.is_empty() || name.byte(0) >= 128 { return name.clone() }
+    "${std.text.upper(name[0..1])}${name[1..]}"
+}
+
+pub fn Control.caption(id: Control, p: Preview, catalog: Catalog) -> str {
+    let a = p.active
+    let s = a.settings
+    match id {
+        .Tab(.Model) | .Sample(.Model) => "Model",
+        .Tab(.Material) => "Material",
+        .Tab(.World) | .Sample(.World) => "World",
+        .Tab(.Lighting) => "Lighting",
+        .Aircraft => p.drone.name(),
+        .View(.ThreeQuarter) => "Three-quarter",
+        .View(.Front) => "Front",
+        .View(.Side) => "Side",
+        .View(.Top) => "Top",
+        .Scene => if p.backdrop { a.place.name() } else { "Scene    /    Studio" },
+        .Debug => DEBUG[s.debug.to_u64()].clone(),
+        .Sample(.Swatch) => "Swatch",
+        .Material(false) | .Probe(false) => "←  Previous",
+        .Material(true) | .Probe(true) => "Next  →",
+        .Environment => a.place.name(),
+        .Shot(i) => initial(catalog.shots[a.place.id()][i].name),
+        .Gallery(i) => "Cameras ${i + 1}",
+        .Launch => p.launch_title(catalog),
+        .Tour => if p.playing { "Pause tour" } else { "Tour" },
+        .Fly => if p.camera.free { "Free flight" } else { "Orbit" },
+        .ToggleDebug(6) => "Probe field",
+        .ToggleDebug(7) => "Collision",
+        .ToggleDebug(_) => "LOD",
+        .Palette if p.workspace == .Material => "Finishes",
+        .Palette => module_name(a.placement.palette),
+        .Choice(i) if p.workspace == .Material => {
+            if i < render.MATERIALS.len() { render.MATERIALS[i].clone() } else { "Authored" }
+        }
+        .Choice(i) => module_name(i),
+        .Group(i) if i < STRUCTURES => if STRUCTURES > 1 { "Structures ${i + 1}" } else { "Structures" },
+        .Group(i) => if PAGES - STRUCTURES > 1 { "Models ${i - STRUCTURES + 1}" } else { "Models" },
+        .Add => "Add",
+        .Undo => "Undo",
+        .Delete => "Delete",
+        .Probes => if p.editing_probes { "Sun & sky" } else { "Probes" },
+        .ResetProbe => "Reset",
+        .BloomOn => if s.bloom == 0.0 { "Bloom off" } else { "Bloom on" },
+        .SaveScene => "Save scene",
+        .LoadScene => "Load scene",
+        .Focus => "Focus",
+        .Block(next) => if next { "Next  →" } else { "←  Prev" },
+        .Tone => TONES[s.tone.to_u64()].clone(),
+        .Reflection => match s.reflection { 0 => "Probes off", 1 => "Single probe", _ => "Local probes" },
+        .Stochastic => if s.stochastic { "Local lights    /    Stochastic" } else { "Local lights    /    Standard" },
+        .BakeScene(.Quick) => "Quick bake",
+        .BakeScene(.Final) => "Final bake",
+        .Save(slot) => "Save ${slot + 1}",
+        .Recall(slot) => "View ${slot + 1}",
+        .Pin => "Set A",
+        .Compare => if p.showing_a { "Show B" } else { "Show A" },
+        .Reset => "Reset all",
+        .Profile => if p.profile { "Pause" } else { "Profile" },
+        .Adjust(_) => "",
+    }
+}

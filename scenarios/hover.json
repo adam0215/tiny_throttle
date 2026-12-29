@@ -1,0 +1,11 @@
+{
+  "name": "hover",
+  "position_m": [0, 0, 2],
+  "segments": [
+    {
+      "ticks": 5000,
+      "throttle": 0.25,
+      "expect": {"position_m": [0, 0, 2], "velocity_mps": [0, 0, 0], "tolerance": 0.0001}
+    }
+  ]
+}

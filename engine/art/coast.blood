@@ -1,0 +1,36 @@
+namespace art.coast
+
+pub const ZINC: str = "Dull galvanising@19"
+pub const POLISH: str = "Worn nickel@10"
+pub const TAR: str = "Tarred line@7"
+pub const WOOD: str = "Bleached ash@17"
+pub const PITCH: str = "Oiled oak@17"
+pub const RED: str = "Rescue orange@0"
+pub const WHITE: str = "Reflective stripe@0"
+pub const ROPE: str = "Sisal@17"
+pub const NET: str = "Treated hemp@7"
+
+pub fn palette(mut k: art.Kit) {
+    k.paint(ZINC, [108,108,99])
+    k.paint(POLISH, [181,185,184])
+    k.paint(TAR, [48,47,42])
+    k.paint(WOOD, [184,146,98])
+    k.paint(PITCH, [92,63,45])
+    k.paint(RED, [239,77,29])
+    k.paint(WHITE, [231,228,213])
+    k.paint(ROPE, [189,154,117])
+    k.paint(NET, [81,80,63])
+}
+
+pub fn fitting(mut k: art.Kit, name: str, horizon: bool) needs { std.sys.Fs } fails { workers.Invalid } {
+    palette(mut k)
+    let pieces = art.Fittings.load(["coast/fittings"])?
+    let shape = if horizon { "${name}_far" } else { name }
+    let finishes: Vec<str> = match name {
+        "knap" => [ZINC, TAR, POLISH]
+        "tina" => [WOOD, PITCH, NET, RED, WHITE, ROPE]
+        "krans" => [RED, WHITE, ROPE]
+        _ => fail workers.Invalid { message: "Unknown coastal fitting $name" }
+    }
+    k.place(pieces, shape, art.ZERO, finishes, art.AXES, 0.68)?
+}

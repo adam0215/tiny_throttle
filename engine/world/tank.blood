@@ -1,0 +1,62 @@
+namespace world
+
+priv fn paddle_stroke(tick: u32, start: u32, period: u32) -> f32 {
+    let fraction = tick.saturating_sub(start).to_f32() / period.to_f32()
+    if fraction >= 1.0 { return 0.0 }
+    let phase = fraction * std.f32.PI
+    0.96 * phase.sin() * (2.0 * phase).sin()
+}
+
+/// Drive opposing rows of normal velocities. The interior sees only
+/// fluxes, so the interacting crests and trapped air arise in the solver.
+priv fn drive_paddles(mut g: FlowGrid, tick: u32) {
+    let t = tick % 660
+    let pair = paddle_stroke(t, 262, 56)
+    let left = paddle_stroke(t, 20, 56) + pair + paddle_stroke(t, 388, 46) + paddle_stroke(t, 434, 46)
+    let right = paddle_stroke(t, 141, 56) + pair + paddle_stroke(t, 405, 61)
+    for (x, speed) in [(13u64, left), (FLUID_SIZE - 15, -right)] {
+        if speed == 0.0 { continue }
+        for y in 1..(FLUID_SIZE - 1) {
+            let at = y * FLUID_SIZE + x
+            let distance = (y.to_f32() - (FLUID_SIZE / 2).to_f32()).abs() * FLUID_DX
+            let r = distance / 2.26
+            let weight = (1.0 - (r * r) * (r * r)).max(0.0)
+            g.cells[at].vx += weight * (speed - g.cells[at].vx)
+        }
+    }
+}
+
+test "paddle return strokes cancel the displacement of the piston" {
+    for period in [46u32, 56u32, 61u32] {
+        let net: f32 = 0.0
+        for t in 0..100 { net += paddle_stroke(t.to_u32(), 5, period) }
+        assert net.abs() < 0.00001
+    }
+}
+
+test "paddles produce intersecting free crests with trapped air" {
+    let g = flow_grid()
+    let peaks: [f32; 3] = [0.0; 3]
+    let foam: [f32; 3] = [0.0; 3]
+    let times: [u64; 3] = [0; 3]
+    let starts: [u64; 3] = [20, 141, 262]
+    for t in 0..388 {
+        drive_paddles(mut g, t.to_u32())
+        step_grid(mut g, .Water, flight.V {})
+        let probe = g.cells[FLOW_MID]
+        assert probe.head.abs() <= flight.RIPPLE_LIMIT
+        for k in 0..3 {
+            if t >= starts[k] && t < starts[k] + 121 {
+                if probe.head > peaks[k] {
+                    peaks[k] = probe.head
+                    times[k] = t - starts[k]
+                }
+                foam[k] = foam[k].max(probe.dye)
+            }
+        }
+    }
+    for time in times { assert time >= 57 && time < 121 }
+    assert peaks[0] > 0.005 && peaks[1] > 0.005
+    assert peaks[2] > 1.2 * peaks[0].max(peaks[1]) && peaks[2] < peaks[0] + peaks[1]
+    assert foam[0].max(foam[1]) < 0.01 && foam[2] > 0.12
+}

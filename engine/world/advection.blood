@@ -1,0 +1,81 @@
+namespace world
+
+priv const MATERIAL_STRIDE: u64 = 3
+pub const MATERIAL_SIDE: u64 = FLUID_SIZE / MATERIAL_STRIDE
+pub const PUFFS: u64 = MATERIAL_SIDE * MATERIAL_SIDE
+priv const MATERIAL_PITCH: f32 = 3.0 * FLUID_DX
+
+@derive(Copy, Eq)
+priv struct TracerMap { values: [flight.V; 1024] = [flight.V {}; 1024] }
+
+@derive(Copy)
+priv struct TracerPatch {
+    slot: u64
+    center: flight.V
+    step: flight.V
+}
+
+priv fn material_index(i: u64) -> u64 {
+    i / FLUID_SIZE / MATERIAL_STRIDE * MATERIAL_SIDE + i % FLUID_SIZE / MATERIAL_STRIDE
+}
+
+priv fn shift_material<T: Copy>(mut map: [T; 1024], dx: i64, dy: i64, empty: T) {
+    let before = map
+    for i in 0..PUFFS {
+        let x = (i % MATERIAL_SIDE).to_i64() + dx
+        let y = (i / MATERIAL_SIDE).to_i64() + dy
+        if x >= 0 && y >= 0 && x < MATERIAL_SIDE.to_i64() && y < MATERIAL_SIDE.to_i64() {
+            map[i] = before[y.to_u64() * MATERIAL_SIDE + x.to_u64()]
+        } else {
+            map[i] = empty
+        }
+    }
+}
+
+/// A 3 by 3 patch carries foam coordinates or transverse smoke depth.
+/// The outer patch ring supplies inflow at exposed boundaries.
+priv fn tracer_patches(g: FlowGrid, visit: TracerPatch -> ()) {
+    for y in 1..(MATERIAL_SIDE - 1) {
+        for x in 1..(MATERIAL_SIDE - 1) {
+            let u = x * MATERIAL_STRIDE + 1
+            let v = y * MATERIAL_STRIDE + 1
+            let i = v * FLUID_SIZE + u
+            let west = g.flux[(i - 1) / 4].east.flow.to_array()[(i - 1) % 4]
+            let south = g.flux[(i - FLUID_SIZE) / 4].north.flow.to_array()[i % 4]
+            let incoming = flat(west, south)
+            let east = g.flux[i / 4].east.flow.to_array()[i % 4]
+            let north = g.flux[i / 4].north.flow.to_array()[i % 4]
+            let outgoing = flat(east, north)
+            visit(TracerPatch {
+                slot: y * MATERIAL_SIDE + x, center: flow_cell_point(i)
+                step: incoming.add(outgoing).scale(0.5 * FLUID_DT)
+            })
+        }
+    }
+}
+
+priv fn tracer_sample(p: TracerPatch, map: TracerMap) -> flight.V {
+    let i = p.slot
+    let x = if p.step.x > 0.0 { i - 1 } else { i + 1 }
+    let y = if p.step.y > 0.0 { i - MATERIAL_SIDE } else { i + MATERIAL_SIDE }
+    let d = p.step.abs().div(MATERIAL_PITCH)
+    let a = mix_vector(map.values[i], map.values[x], d.x)
+    let b = mix_vector(map.values[y], map.values[x + y - i], d.x)
+    mix_vector(a, b, d.y)
+}
+
+test "material advection backtraces a linear field without drift" {
+    let grid = flow_grid()
+    let wind = flat(0.37, -0.22)
+    let ramp = TracerMap {}
+    for i in 0..PUFFS { ramp.values[i] = flat((i % MATERIAL_SIDE).to_f32(), (i / MATERIAL_SIDE).to_f32()) }
+    step_grid(mut grid, .Water, wind)
+    let visited: u64 = 0
+    tracer_patches(grid) { p =>
+        visited += 1
+        let at = flat_offset(p.center.div(FLUID_DX), -1.0).div(MATERIAL_STRIDE.to_f32())
+        let expected = at.sub(wind.scale(FLUID_DT / MATERIAL_PITCH))
+        assert tracer_sample(p, ramp).sub(expected).length() < 0.00001
+    }
+    assert visited == (MATERIAL_SIDE - 2) * (MATERIAL_SIDE - 2)
+}

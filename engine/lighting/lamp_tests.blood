@@ -1,0 +1,84 @@
+namespace lighting
+
+priv fn fixture(at: flight.V, size: flight.V, shape: u32, kind: f32) -> world.Surface {
+    world.Surface {
+        center: at, size, rotation: flight.Q {}, paint: [1.0, 0.8, 0.5, kind]
+        shape, model: 0, group: 0
+    }
+}
+
+test "electric cubes preserve the daylight prefix and every edge across rows and layers" {
+    let dims = [11u64, 12, 1]
+    let atlas = Vec.filled<u8>(11 * 12 * 4, 47)
+    let words: Vec<u32> = [6, 0, 131, 256, 381, 506]
+    for i in 1..=625 { words.push(i.to_u32()) }
+    append_lamps(6, mut words, mut dims, mut atlas)?
+    assert dims == [11, 12, 11] && words.len() == 6 && words[1] == 0
+    for i in 0..11 * 12 * 4 { assert atlas[i] == 47 }
+    let n: u64 = 0
+    for word in words {
+        if word == 0 { continue }
+        let w = word.to_u64()
+        let x = w & 255
+        let y = (w >> 8) & 255
+        let z = w >> 16
+        for k in 0..125 {
+            let i = x + k % 5 + 11 * (y + k / 5 % 5 + 12 * (z + k / 25))
+            assert std.bytes.load_u32_le(atlas, i * 4).to_u64() == n * 125 + k + 1
+        }
+        n += 1
+    }
+    assert n == 5
+}
+
+test "workshop reflector reaches the ground through open space and stops at the mezzanine" {
+    let p = flight.v(8.0, 10.0, 7.0)
+    let fitting = fixture(p.add(flight.Z.scale(19.73)), flight.v(0.768, 0.768, 0.062), 1, 2.0)
+    let floor = fixture(p.add(flight.Z.scale(2.0)), flight.v(8.0, 8.0, 0.25), 0, 0.0)
+    let .Some(lamp) = as_solid(fitting) else { assert false; return }
+    let .Some(slab) = as_solid(floor) else { assert false; return }
+    let v = Volume.at(.Varvet)
+    let open = partitions(v, [])
+    let under = energy(lamp, p, open)
+    assert under.x >= 0.05 && under.x < 0.25
+    assert energy(lamp, p.add(flight.X.scale(10.0)), open).x < under.x * 0.25
+    let fixtures = [lamp, slab]
+    assert energy(fixtures[0], p, partitions(v, fixtures)) == (flight.V {})
+}
+
+test "shades direct the strongest light down and walls block spill" {
+    let p = flight.v(0.0, 0.0, 3.0)
+    let fitting = fixture(p, flight.V.splat(0.35), 0, 2.0)
+    let panel = fixture(p.add(flight.X), flight.v(0.2, 6.0, 6.0), 0, 0.0)
+    let .Some(lamp) = as_solid(fitting) else { assert false; return }
+    let .Some(slab) = as_solid(panel) else { assert false; return }
+    let fixtures = [lamp, slab]
+    let walls = partitions(Volume.at(.Blueprint), fixtures)
+    let down = energy(fixtures[0], p.sub(flight.Z), walls)
+    assert down.x > 3.0 * energy(fixtures[0], p.add(flight.Z), walls).x
+    assert down.y > energy(fixtures[0], p.sub(flight.Z.scale(3.0)), walls).y
+    assert energy(fixtures[0], p.add(flight.X.scale(2.0)), walls) == (flight.V {})
+    assert energy(fixtures[0], p.add(flight.Y.scale(9.0)), walls) == (flight.V {})
+}
+
+// The unoptimised suite visits the lamp volume of all five worlds.
+@timeout(ms: 120000)
+test "every course has both illuminated and dark cells" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        for place in world.PLACES {
+            let scene = place.scene()?
+            let (surfaces, _) = world.receivers(scene.surfaces, false)?
+            let solids: Vec<Solid> = []
+            for (_, surface) in surfaces {
+                if as_solid(surface) is .Some(s) { solids.push(s) }
+            }
+            let volume = Volume.at(place)
+            let state = stages(place, .Quick, true, workers.Cache { root: "" })
+            let words = lamp_field(volume, solids, mut state)
+            let cells: u64 = 0
+            for i in 0..volume.count() { if words[i] != 0 { cells += 1 } }
+            assert cells > 0 && cells < volume.count() / 2
+            assert words.len() == volume.count() + cells * 125
+        }
+    }
+}

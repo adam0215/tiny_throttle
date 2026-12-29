@@ -1,0 +1,111 @@
+namespace world
+
+priv fn house_roof(mut s: Scene, p: flight.V) needs { std.sys.Fs } fails { workers.Invalid } {
+    for (x, side) in [(-3.52f32, 1.0f32), (3.52, 1.0), (-1.48, -1.0)] {
+        dormer(mut s, p.add(flight.X.scale(x)), side)?
+    }
+    for side in FARM_SIDES {
+        for span in -9i32..=9 {
+            let at = p.add(flight.v(span.to_f32() * 0.763, 4.479 * side, 5.51))
+            let tail = at.add(flight.v(0.0, 0.478 * side, -0.287))
+            farm_beam(mut s, at, tail, 0.118, LINSEED)
+            s.cylinder(tail, flight.v(0.134, 0.134, 0.119), turn_y(std.f32.HALF_PI), LINSEED)
+        }
+        let down = p.add(flight.v(side * 6.62, 4.59, 0.0))
+        for z in [0.59f32, 2.88, 5.01] {
+            s.cylinder(down.add(flight.Z.scale(z)), flight.v(0.121, 0.121, 0.053), flight.Q {}, ZINC)
+        }
+        rod(mut s, down.add(flight.Z.scale(0.2)), down.add(flight.v(0.0, 0.317, 0.062)), 0.108, FARM_TAR)
+        s.block(down.add(flight.v(0.0, 0.526, 0.03)), flight.v(0.338, 0.762, 0.086), PLINTH)
+    }
+}
+
+priv fn dormer(mut s: Scene, p: flight.V, side: f32) needs { std.sys.Fs } fails { workers.Invalid } {
+    let n = flight.Y.scale(side)
+    let face = p.add(n.scale(3.294))
+    let wood = tint(OCHRE, 0.946)
+    let top = face.sub(n.scale(0.061)).add(flight.Z.scale(8.15))
+    s.gable(top, flight.v(0.146, 1.936, 0.612), turn_z(std.f32.HALF_PI), wood)
+    let base = face.sub(n.scale(0.093))
+    s.solid(base.add(flight.Z.scale(6.686)).array(), [1.932, 0.18, 0.272], wood)
+    s.solid(base.add(flight.Z.scale(7.849)).array(), [1.932, 0.18, 0.11], wood)
+    s.sash(face.add(flight.Z.scale(7.308)), n, 1.148, 0.988)?
+    for end in FARM_SIDES {
+        let q = turn_y(end * 0.56)
+        s.solid(base.add(flight.v(end * 0.765, 0.0, 7.313)).array(), [0.381, 0.18, 0.988], wood)
+        let wall = p.add(n.scale(2.174)).add(flight.v(end * 0.889, 0.0, 7.244))
+        s.solid(wall.array(), [0.141, 2.153, 1.231], wood)
+        s.block(face.add(flight.v(end * 0.922, 0.0, 7.254)), flight.v(0.094, 0.104, 1.298), LINSEED)
+        let at = p.add(n.scale(1.961)).add(flight.v(end * 0.585, 0.0, 8.132))
+        s.obb(at, flight.v(1.397, 3.346, 0.116), q, TERRACOTTA)
+        let cap = at.add(n.scale(1.674)).sub(flight.Z.scale(0.054))
+        s.oriented(cap, flight.v(1.42, 0.085, 0.182), q, LINSEED)
+        let tie = face.add(n.scale(0.084)).add(flight.v(end * 0.932, 0.0, 7.877))
+        farm_beam(mut s, tie, tie.sub(flight.v(end * 0.483, 0.0, -0.017)), 0.09, LINSEED)
+        farm_beam(mut s, tie, tie.add(flight.v(0.0, side * 0.253, -0.182)), 0.067, LINSEED)
+        for i in 0..3 {
+            let rail = face.add(n.scale(0.029)).add(flight.v(end * (0.667 + 0.098 * i.to_f32()), 0.0, 7.301))
+            s.block(rail, flight.v(0.029, 0.028, 0.914), OCHRE)
+        }
+    }
+
+    let ridge = p.add(n.scale(1.961)).add(flight.Z.scale(8.522))
+    s.cylinder(ridge, flight.v(0.164, 0.164, 3.418), turn_x(std.f32.HALF_PI), tint(TERRACOTTA, 0.833))
+    s.block(face.add(n.scale(0.047)).add(flight.Z.scale(7.88)), flight.v(1.87, 0.098, 0.073), LINSEED)
+    for end in FARM_SIDES {
+        let a = face.add(n.scale(0.074)).add(flight.Z.scale(8.356))
+        let b = face.add(n.scale(0.074)).add(flight.v(end * 0.388, 0.0, 7.886))
+        farm_beam(mut s, a, b, 0.061, LINSEED)
+    }
+}
+
+priv fn garage_roof(mut s: Scene, p: flight.V) {
+    let steel = tint(GARDEN_IRON, 1.677)
+    rod(mut s, p.add(flight.v(0.0, -4.39, 5.86)), p.add(flight.v(0.0, 4.39, 5.86)), 0.221, steel)
+    for side in FARM_SIDES {
+        let slope = turn_y(side * 0.33)
+        let roof = p.add(flight.v(3.26 * side, 0.0, 4.68))
+        for i in -7i32..=7 {
+            let seam = roof.add(slope.rotate_fused(flight.v(0.0, i.to_f32() * 0.572, 0.107)))
+            s.oriented(seam, flight.v(6.96, 0.033, 0.062), slope, steel)
+        }
+        for y in [-4.298f32, 4.298] {
+            s.oriented(roof.add(flight.v(0.0, y, -0.069)), flight.v(6.93, 0.129, 0.272), slope, LINSEED)
+            let soffit = p.add(flight.v(side * 5.96, y, 3.737))
+            farm_beam(mut s, soffit, soffit.add(flight.v(-side * 0.497, 0.0, 0.694)), 0.118, SILVER_WOOD)
+        }
+        let drain = p.add(flight.v(6.59 * side, 0.0, 3.515))
+        rod(mut s, drain.sub(flight.Y.scale(4.33)), drain.add(flight.Y.scale(4.33)), 0.167, ZINC)
+        let joint = drain.sub(flight.Y.scale(3.49))
+        let shoe = p.add(flight.v(6.17 * side, -3.49, 0.198))
+        let top = shoe.add(flight.Z.scale(3.031))
+        rod(mut s, joint, top, 0.113, GARDEN_IRON)
+        rod(mut s, top, shoe, 0.113, GARDEN_IRON)
+        rod(mut s, shoe, shoe.add(flight.v(0.0, -0.385, -0.117)), 0.122, GARDEN_IRON)
+
+        let vent = p.add(flight.v(0.0, 3.956 * side, 4.49))
+        s.block(vent, flight.v(1.128, 0.064, 0.564), FARM_TAR)
+        for x in [-0.604f32, 0.604] {
+            s.block(vent.add(flight.X.scale(x)), flight.v(0.071, 0.157, 0.733), SILVER_WOOD)
+        }
+        for i in -2i32..=2 {
+            let at = vent.add(flight.v(0.0, 0.061 * side, 0.118 * i.to_f32()))
+            s.oriented(at, flight.v(1.126, 0.149, 0.042), turn_x(-side * 0.649), OXBLOOD)
+        }
+        for z in [-0.334f32, 0.334] {
+            s.block(vent.add(flight.Z.scale(z)), flight.v(1.327, 0.184, 0.073), LINSEED)
+        }
+        let mount = p.add(flight.v(side * 5.895, 4.014, 3.599))
+        farm_beam(mut s, mount, mount.add(flight.v(-1.167 * side, 0.0, 0.548)), 0.107, FARM_TIMBER)
+    }
+    let flue = p.add(flight.v(-3.77, -1.337, 4.509))
+    s.oriented(flue, flight.v(0.728, 0.644, 0.199), turn_y(-0.33), FARM_TAR)
+    s.pillar(flue.add(flight.Z.scale(0.821)), flight.v(0.237, 0.237, 1.822), flight.Q {}, ZINC)
+    for z in [0.213f32, 1.499] {
+        s.cylinder(flue.add(flight.Z.scale(z)), flight.v(0.284, 0.284, 0.073), flight.Q {}, GARDEN_IRON)
+    }
+    for x in [-0.11f32, 0.11] {
+        rod(mut s, flue.add(flight.v(x, 0.0, 1.677)), flue.add(flight.v(x, 0.0, 1.84)), 0.019, FARM_TAR)
+    }
+    s.cylinder(flue.add(flight.Z.scale(1.844)), flight.v(0.367, 0.367, 0.048), flight.Q {}, GARDEN_IRON)
+}

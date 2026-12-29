@@ -1,0 +1,53 @@
+namespace flight
+
+pub const DT: f32 = 0.002
+pub const TICK_NS: u64 = 2000000
+pub const MAX_STEPS: u64 = 16
+priv const BUDGET: u64 = TICK_NS * MAX_STEPS
+
+pub struct Clock { priv remainder: u64 = 0 }
+
+pub fn Clock.new() -> Clock { Clock {} }
+
+/// Consume each batch exactly once, including empty display frames.
+pub linear struct Steps {
+    priv pending: u64
+    pub dropped_ns: u64
+}
+
+pub fn Steps.count(move s: Steps) -> u64 { let Steps { pending, dropped_ns: _ } = move s; pending }
+
+/// Match the seconds used for pose interpolation in recorded flights.
+pub fn Clock.alpha(c: Clock) -> f32 { (c.remainder.to_f32() / 1000000000.0) / DT }
+
+pub fn Clock.advance(mut c: Clock, elapsed_ns: u64) -> Steps {
+    let total = c.remainder.saturating_add(elapsed_ns)
+    let available = std.num.min(BUDGET, total)
+    c.remainder = available % TICK_NS
+    Steps { pending: available / TICK_NS, dropped_ns: total - available }
+}
+
+pub fn Clock.rewind(mut c: Clock, elapsed_ns: u64) -> Steps {
+    let available = std.num.min(BUDGET, elapsed_ns)
+    let pending = (available.saturating_sub(c.remainder) + TICK_NS - 1) / TICK_NS
+    c.remainder = c.remainder + pending * TICK_NS - available
+    Steps { pending, dropped_ns: elapsed_ns - available }
+}
+
+@tag("vm")
+test "direction changes retain the same sub-tick position" (seed: u64, mut random: std.Tape) {
+    let elapsed = random.pick(BUDGET)
+    let c = Clock {}
+    let forward = c.advance(elapsed).count()
+    assert c.alpha() >= 0.0 && c.alpha() < 1.0
+    assert c.rewind(elapsed).count() == forward
+    assert c.alpha() == 0.0
+}
+
+test "a stall drops excess time and never creates debt" {
+    let c = Clock {}
+    let s = c.advance(std.u64.MAX)
+    assert s.dropped_ns == std.u64.MAX - BUDGET
+    assert s.count() == MAX_STEPS
+    assert c.advance(0).count() == 0
+}

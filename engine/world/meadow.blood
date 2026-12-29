@@ -1,0 +1,237 @@
+namespace world
+
+priv const MEADOW_EDGE: u64 = GRID - 1
+priv const BED_STRIDE: u64 = 40
+priv const MEADOW_TILE: u64 = 4
+priv const MEADOW_CLOSE: f32 = 16.0
+priv const MEADOW_RANGE: f32 = 40.0
+priv const GRAIN_RANGE: f32 = 720.0 * 0.8 / 7.2
+priv const PANICLE: f32 = 720.0 * 0.032 / 5.0
+priv const SEAM: u32 = 1
+priv const OATS: u32 = 2
+priv const REEDS: u32 = 3
+priv const ALL_SITES: u32 = 0xffff
+priv const TIDAL: u32 = 1 << 31
+
+/// Immutable instance records and shared index prefixes. A payload names
+/// the first bed, one past the last, and the plant family.
+pub struct Meadow {
+    pub beds: Vec<u8> = []
+    pub indices: Vec<u8> = []
+    patches: Vec<frame.Part<[u32; 3]>> = []
+    clusters: Vec<frame.Cluster> = []
+}
+
+priv fn bed_count(m: Meadow) -> u64 { m.beds.len() / BED_STRIDE }
+
+/// Preserve a continuous pass across a two-metre cell, including narrow
+/// flattened strips. Pack phase and two signed six-bit gradients.
+priv fn wheel_phase(center: flight.V) -> u32 {
+    let .Some(u) = tracks(center.x, center.y) else { return 128 | (32 << 8) | (32 << 14) }
+    let phase = soil_byte(u - u.floor()).to_u32()
+    for (axis, shift) in [(flight.X, 8u32), (flight.Y, 14u32)] {
+        let a = tracks(center.x - axis.x, center.y - axis.y) ?? u
+        let b = tracks(center.x + axis.x, center.y + axis.y) ?? u
+        let slope = soil_byte((32.0 + 224.0 * (b - a)).clamp(0.0, 63.0) / 255.0)
+        phase |= slope.to_u32() << shift
+    }
+    phase
+}
+
+/// The terrain pigment already contains the exact UNORM8 biome density.
+/// Reuse it instead of sampling every field boundary a second time.
+priv fn corner_growth(site: Site) -> Vec<u8> {
+    let stored = site.ground.len() == 24 * SAMPLES
+    let pitch = site.place.pitch()
+    Vec.from_fn(SAMPLES) { i =>
+        let q = if stored { site.ground[24 * i + 23] } else {
+            soil_byte(site.place.biome(grid_point(i % GRID, pitch), grid_point(i / GRID, pitch))[3])
+        }
+        q.saturating_add(8) / 17
+    }
+}
+
+priv fn sow(grid: [u8], i: u64) -> u32 {
+    grid[i].to_u32() | (grid[i + 1].to_u32() << 4)
+        | (grid[i + GRID].to_u32() << 8) | (grid[i + GRID + 1].to_u32() << 12)
+}
+
+priv fn planting_cell(x: f32, pitch: f32) -> u64 {
+    (x / pitch + 256.0).clamp(0.0, MEADOW_EDGE.to_f32()).to_u64()
+}
+
+priv fn bed_corner(x: u64, y: u64, pitch: f32) -> flight.V {
+    flat(grid_point(x, pitch), grid_point(y, pitch))
+}
+
+/// Sixteen independent planting sites per cell. Collision geometry may
+/// cover just part of a bed, as on a bank or beside a barn foundation.
+priv fn occupancy(site: Site, field: flight.Field) -> Vec<u32> {
+    let pitch = field.pitch
+    let live = Vec.filled(MEADOW_EDGE * MEADOW_EDGE, ALL_SITES)
+    let margin = 0.103 + 0.091 * pitch
+    for f in site.parts {
+        let lower = f.bounds.low
+        let upper = f.bounds.high
+        let x0 = planting_cell(lower.x - 0.14, pitch)
+        let y0 = planting_cell(lower.y - 0.14, pitch)
+        let x1 = std.num.min(planting_cell(upper.x + 0.14, pitch) + 1, MEADOW_EDGE)
+        let y1 = std.num.min(planting_cell(upper.y + 0.14, pitch) + 1, MEADOW_EDGE)
+        let extent = f.half.add(flight.v(margin, margin, 0.22))
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let i = y * MEADOW_EDGE + x
+                let bits = live[i]
+                if bits == 0 { continue }
+                let corner = bed_corner(x, y, pitch)
+                let z = field.sample(flat_offset(corner, pitch * 0.5)).height
+                if lower.z > z + pitch + 0.42 || upper.z < z - pitch - 0.06 { continue }
+                for k in 0..16 {
+                    let mask = 1u32 << k.to_u32()
+                    if (bits & mask) == 0 { continue }
+                    let offset = flat((k & 3).to_f32() + 0.5, (k >> 2).to_f32() + 0.5)
+                    let p = corner.add(offset.scale(pitch * 0.25))
+                    p.z = field.sample(p).height + 0.152
+                    let local = f.inverse.rotate_fused(p.sub(f.origin)).abs()
+                    if local.x <= extent.x && local.y <= extent.y && local.z <= extent.z { bits &= ~mask }
+                }
+                live[i] = bits
+            }
+        }
+    }
+    move live
+}
+
+priv fn add_bed(
+    mut m: Meadow, origin_pitch: flight.V, elevation: [f32; 4], pigment: [f32; 4], seed: u32, live: u32,
+) {
+    for v in origin_pitch.array() { m.beds.push_u32_le(v.to_bits()) }
+    for h in elevation { m.beds.push_u32_le(h.to_bits()) }
+    for c in pigment { m.beds.push(soil_byte(c)) }
+    m.beds.push_u32_le(seed)
+    m.beds.push_u32_le(live)
+}
+
+priv fn meadow_patch(mut m: Meadow, start: u64, lo: flight.V, hi: flight.V, kind: u32, range: f32) {
+    let last = bed_count(m)
+    if start == last { return }
+    let .Some(bounds) = frame.Bounds.new(lo.array(), hi.array()) else { assert false; return }
+    m.patches.push(frame.Part {
+        bounds, detail_m: PANICLE, limit_m: range, payload: [start.to_u32(), last.to_u32(), kind]
+    })
+}
+
+priv fn sow_tile(mut m: Meadow, site: Site, live: [u32], growth: [u8], column: u64, row: u64) {
+    let pitch = site.place.pitch()
+    let waterline = if site.place.wet() { site.place.level() } else { std.f32.NEG_INFINITY }
+    let start = bed_count(m)
+    let low = std.f32.INFINITY
+    let high = std.f32.NEG_INFINITY
+    let range = MEADOW_RANGE
+    for y in row..(row + MEADOW_TILE) {
+        for x in column..(column + MEADOW_TILE) {
+            let bits = live[y * MEADOW_EDGE + x]
+            if bits == 0 { continue }
+            let i = y * GRID + x
+            let h = [site.heights[i], site.heights[i + 1], site.heights[i + GRID], site.heights[i + GRID + 1]]
+            let a = h[0].min(h[1]).min(h[2]).min(h[3])
+            let b = h[0].max(h[1]).max(h[2]).max(h[3])
+            let tidal = a <= waterline + 0.055 && i < site.water.len() && site.water[i].depth > -3.4
+            if (tidal && b <= waterline + 0.041) || b - a > pitch * 0.806 { continue }
+            let p = bed_corner(x, y, pitch)
+            let center = flat_offset(p, pitch * 0.5)
+            let (rgba, litter, grain) = planting(site.place, center.x, center.y)
+            let seed = x.to_u32().wrapping_mul(0x071a47d9) ^ y.to_u32().wrapping_mul(0x95d3acfb)
+            let corners = sow(growth, i)
+            if rgba[3] < 0.087 && corners == 0 && (seed >> 28) > 4 { continue }
+            let stage = if litter > 0.27 { 8u32 } else { soil_byte(grain).to_u32() >> 5 }
+            if stage >= 1 && stage <= 7 {
+                range = GRAIN_RANGE
+                seed = (seed & 0xff000000) | (stage << 20) | wheel_phase(center)
+            } else if site.place == .Appelbacken {
+                seed = (seed & ~(15u32 << 20)) | (stage << 20)
+            }
+            if site.place == .Appelbacken { bits = wheel_clearance(p.x, p.y, pitch, bits) }
+            seed = (seed & ~TIDAL) | if tidal { TIDAL } else { 0 }
+            low = low.min(a)
+            high = high.max(b)
+            add_bed(mut m, flight.v(p.x, p.y, pitch), h, rgba, seed, bits | (corners << 16))
+        }
+    }
+    // Reserve room for bent seed heads beyond the last corner.
+    let lo = flat_offset(bed_corner(column, row, pitch), -0.97)
+    let hi = flat_offset(bed_corner(column + MEADOW_TILE, row + MEADOW_TILE, pitch), 0.97)
+    let kind = if range > MEADOW_RANGE { OATS } else { 0 }
+    meadow_patch(mut m, start, flight.v(lo.x, lo.y, low - 0.077), flight.v(hi.x, hi.y, high + 1.36), kind, range)
+}
+
+/// Authored seams may sit above paving. Carry their actual root and
+/// orientation with the instance, including the catkin flag for reeds.
+priv fn seam_beds(mut m: Meadow, scene: Scene) {
+    let start = bed_count(m)
+    let lo = flight.V.splat(std.f32.INFINITY)
+    let hi = lo.neg()
+    let kind = SEAM
+    for marker in scene.surfaces {
+        if !marker.is_tuft() { continue }
+        let head = marker.reed_head()
+        let next = if head.is_some() { REEDS } else { SEAM }
+        let axis = marker.rotation.rotate_fused(flight.Z).scale(marker.size.z)
+        let root = marker.center.sub(axis.scale(0.5))
+        let width = marker.size.x.max(marker.size.y)
+        let half = flight.V.splat(width + 0.23).add(axis.abs())
+        let count = bed_count(m)
+        if count > start && (kind != next || count - start == 24 || root.max(lo).min(hi).sub(root).norm2() > 100.0) {
+            meadow_patch(mut m, start, lo, hi, kind, MEADOW_RANGE)
+            start = count
+            lo = flight.V.splat(std.f32.INFINITY)
+            hi = lo.neg()
+        }
+        kind = next
+        lo = lo.min(root.sub(half))
+        hi = hi.max(root.add(half))
+        let pigment = marker.paint
+        pigment[3] = 1.0
+        let seed = (root.x.to_bits().rotate_left(11) ^ root.y.to_bits()) & ~TIDAL
+        let bits = match head {
+            .None => std.u32.MAX,
+            .Some(true) => ALL_SITES | (1 << 16),
+            .Some(false) => ALL_SITES,
+        }
+        add_bed(mut m, flight.v(root.x, root.y, -width), [root.z, axis.x, axis.y, axis.z], pigment, seed, bits)
+    }
+    meadow_patch(mut m, start, lo, hi, kind, MEADOW_RANGE)
+}
+
+pub fn Scene.meadow(s: Scene, site: Site) -> Meadow {
+    let m = Meadow {}
+    if site.heights.len() == SAMPLES {
+        let field = flight.Field { heights: site.heights.view_of(), width: GRID, pitch: site.place.pitch() }
+        let live = occupancy(site, field)
+        let growth = corner_growth(site)
+        let tiles = MEADOW_EDGE / MEADOW_TILE
+        let reserve: u64 = if site.place == .Appelbacken { MEADOW_EDGE * MEADOW_EDGE } else { 65536 }
+        m.beds.reserve(reserve * BED_STRIDE)
+        m.patches.reserve(tiles * tiles)
+        for row in 0..tiles {
+            for column in 0..tiles {
+                sow_tile(mut m, site, live, growth, column * MEADOW_TILE, row * MEADOW_TILE)
+            }
+        }
+    }
+    seam_beds(mut m, s)
+    if !m.beds.is_empty() {
+        m.indices = planting_indices()
+        for i in 0..frame.cluster_count(m.patches.len()) {
+            let start = i * frame.CLUSTER_WIDTH
+            let end = std.num.min(start + frame.CLUSTER_WIDTH, m.patches.len())
+            m.clusters.push(frame.cluster(m.patches.view_of()[start..end]))
+        }
+    }
+    move m
+}
+
+pub fn Meadow.uploaded(mut m: Meadow) {
+    m.beds = []
+    m.indices = []
+}

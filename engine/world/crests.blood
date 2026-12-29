@@ -1,0 +1,204 @@
+namespace world
+
+@derive(Copy, Eq)
+pub struct Droplet {
+    pub point: flight.V
+    pub velocity: flight.V
+    pub radius: f32
+    pub age: f32
+    pub life: f32
+}
+
+@derive(Copy, Eq)
+priv struct CrestJet {
+    at: flight.V = flight.V {}
+    velocity: flight.V = flight.V {}
+    time: f32 = 0.0
+    seed: u32 = 0
+}
+
+priv const SPRAY_REACH: f32 = 7.5
+priv const SPRAY_LIFE: f32 = 16.0 * FLUID_DT
+priv const SPRAY_SPEED: f32 = 1.19
+priv const BEAD_DELAY: f32 = 0.003
+
+priv fn crest_noise(seed: u32) -> f32 {
+    let v = (seed ^ (seed >> 16)).wrapping_mul(0x9e3779b9)
+    std.f32.from_bits(0x3f800000 | (v >> 9)) - 1.0
+}
+
+/// Subtract complete periods with one rounding. When division rounds
+/// across a period boundary, use the general remainder instead.
+@inline
+priv fn crest_age(clock: f32, period: f32) -> f32 {
+    if clock <= 0.0 { return clock.rem_euclid(period) }
+    let n = (clock / period).trunc()
+    let age = (-n).fma(period, clock)
+    if age >= 0.0 && age < period { age } else { clock.rem_euclid(period) }
+}
+
+priv fn bead_noise(mut seed: u32) -> f32 {
+    seed = seed.wrapping_mul(1664525).wrapping_add(1013904223)
+    crest_noise(seed)
+}
+
+/// No bead is launched later than 9 ms after the crest and none
+/// has greater upward speed than the first.
+priv fn can_shed(age: f32, speed: f32) -> bool {
+    age > 0.0 && age < SPRAY_LIFE && age - BEAD_DELAY * 3.0 < 2.0 * speed / flight.GRAVITY
+}
+
+/// Four droplets break off each crest. The leading bead is largest.
+priv fn shed_drops(jet: CrestJet, now: f32, emit: Droplet -> () fails E) fails E {
+    let age = now - jet.time
+    if !can_shed(age, jet.velocity.z) || jet.velocity.z <= 0.0 { return }
+    let seed = jet.seed
+    for i in 0..4 {
+        let n = i.to_f32()
+        let t = age - BEAD_DELAY * n
+        if t <= 0.0 { break }
+        // Advance the same three random draws even for a bead that has landed.
+        let angle = std.f32.TAU * bead_noise(mut seed)
+        let spread = 0.03 + 0.18 * bead_noise(mut seed)
+        let up = jet.velocity.z * (1.0 - 0.11 * n)
+        let life = 2.0 * up / flight.GRAVITY
+        let radius = (0.0016 + bead_noise(mut seed) * 0.0026) * (1.0 - 0.13 * n)
+        if t < life {
+            let (sin, cos) = angle.sin_cos()
+            let lateral = horizontal(jet.velocity).add(flat(cos, sin).scale(spread))
+            let velocity = flight.v(lateral.x, lateral.y, up)
+            let gravity = flight.Z.scale(flight.GRAVITY * t)
+            emit(Droplet {
+                point: jet.at.add(velocity.sub(gravity.scale(0.5)).scale(t))
+                velocity: velocity.sub(gravity), radius, age: t, life
+            })?
+        }
+    }
+}
+
+@derive(Copy, Eq)
+priv struct Crests {
+    launches: [[CrestJet; 4]; 16] = [[CrestJet {}; 4]; 16]
+}
+
+/// Retain four strongest local launches in each of sixteen time slots.
+/// The minimum slot lifetime exceeds the longest permitted flight.
+priv fn step_crests(mut crests: Crests, mut g: FlowGrid, sea: flight.Water, tick: u32, current: flight.V) {
+    let row = [CrestJet {}; 4]
+    let time = tick.to_f32() * FLUID_DT
+    let origin = g.origin
+    step_spill(mut g, .Water, current) { i, head, velocity, spill =>
+        if spill >= 0.055 && head >= 0.16 * FLUID_DX {
+            let seed = i.to_u32().wrapping_mul(0x85ebca6b) ^ tick.wrapping_mul(0x9e3779b9)
+            let k = seed.to_u64() % 4
+            let speed = (0.28 + 1.54 * spill.sqrt()) * (0.72 + 0.28 * crest_noise(seed))
+            if speed > row[k].velocity.z {
+                let p = origin.add(flow_cell_point(i))
+                let v = velocity.add(current)
+                row[k] = CrestJet { at: flight.v(p.x, p.y, head), velocity: flight.v(v.x, v.y, speed), time, seed }
+            }
+        }
+    }
+    if sea.width > 0 {
+        for jet in mut row {
+            if jet.velocity.z <= 0.0 { continue }
+            jet.at.z += sea.sample(jet.at, time).height
+            jet.velocity.z = jet.velocity.z.min(SPRAY_SPEED)
+        }
+    }
+    crests.launches[tick.to_u64() % 16] = row
+}
+
+priv fn breaking_drops(crests: Crests, now: f32, emit: Droplet -> () fails E) fails E {
+    for row in crests.launches {
+        for jet in row { shed_drops(jet, now, emit)? }
+    }
+}
+
+/// Only exposed wet texels can launch spray. Store those in atlas order
+/// so launch order survives the GPU upload that releases the texture.
+@derive(Copy)
+priv struct WallSource {
+    x: u32
+    seed: u32
+    point: flight.V
+    normal: flight.V
+    period: f32
+    phase: f32
+    threshold: f32
+}
+
+priv struct WallSpray {
+    rows: Vec<u64> = []
+    cells: Vec<WallSource> = []
+}
+
+priv fn wall_sources(boundary: [u8]) -> WallSpray {
+    assert boundary.len() == HARBOR * 4
+    let walls = WallSpray { rows: Vec.with_capacity(HARBOR_ROWS + 1) }
+    for y in 0..HARBOR_ROWS {
+        walls.rows.push(walls.cells.len())
+        for x in 0..SHORE {
+            let i = y * SHORE + x
+            let offset = i * 4
+            let d = boundary[offset + 2]
+            if d == 0 || d > 16 || boundary[offset + 3] < 12 { continue }
+            let seed = i.to_u32().wrapping_mul(0x85ebca6b)
+            let period = 0.51 + 0.4 * crest_noise(seed.rotate_left(11))
+            let n = flat(boundary[offset].to_f32() - 127.5, boundary[offset + 1].to_f32() - 127.5)
+                .div(127.5).unit()
+            let p = basin_point(i)
+                .sub(n.scale(d.to_f32() * (4.0 / 255.0) - 0.087))
+                .add(flat(-n.y, n.x).scale(crest_noise(seed.rotate_left(7)) - 0.5).scale(0.122))
+            walls.cells.push(WallSource {
+                x: x.to_u32(), seed, point: p, normal: n, period, phase: period * crest_noise(seed)
+                threshold: 0.058 + 0.054 * crest_noise(seed.rotate_right(8))
+            })
+        }
+    }
+    walls.rows.push(walls.cells.len())
+    move walls
+}
+
+/// Sample each wave at its original launch time, including on rewind.
+priv fn wall_spray(
+    mut gauges: [flight.WaveGauge], site: Site, sea: flight.Water, eye: flight.V, now: f32,
+    emit: Droplet -> () fails E,
+) fails E {
+    if site.walls.cells.is_empty() || eye.z.abs() >= SPRAY_REACH { return }
+    let centre = horizontal(eye).sub(HARBOR_ORIGIN).div(HARBOR_STEP)
+    let low = flat_offset(centre, -SPRAY_REACH / HARBOR_STEP).max(flight.V.splat(1.0))
+    let hi = flat_offset(centre, SPRAY_REACH / HARBOR_STEP)
+        .min(flat((SHORE - 2).to_f32(), (HARBOR_ROWS - 2).to_f32()))
+    if low.x > hi.x || low.y > hi.y { return }
+    let slots = gauges.len()
+    let left = low.x.to_u32()
+    let right = hi.x.to_u32()
+    for y in low.y.to_u64()..=hi.y.to_u64() {
+        for i in site.walls.rows[y]..site.walls.rows[y + 1] {
+            let s = site.walls.cells[i]
+            if s.x < left { continue }
+            if s.x > right { break }
+            let p = s.point
+            if p.sub(horizontal(eye)).norm2() > SPRAY_REACH * SPRAY_REACH { continue }
+            let age = crest_age(now + s.phase, s.period)
+            if age >= SPRAY_LIFE { continue }
+            let time = now - age
+            if !can_shed(now - time, SPRAY_SPEED) { continue }
+            let wave = gauges[i % slots].sample(sea, p, time)
+            if wave.depth <= 0.0 || wave.rise <= 0.016 { continue }
+            let flow = horizontal(wave.velocity)
+            let approach = (-flow.dot(s.normal)).max(0.0)
+            let strength = wave.rise + 0.42 * approach + 0.054 * wave.breaking
+            if strength < s.threshold { continue }
+            let speed = (strength * 6.2).min(SPRAY_SPEED)
+            let velocity = flow.add(s.normal.scale(1.6 * approach + 0.18 * speed))
+            let jet = CrestJet {
+                at: flight.v(p.x, p.y, wave.height), velocity: flight.v(velocity.x, velocity.y, speed)
+                time, seed: s.seed
+            }
+            shed_drops(jet, now, emit)?
+        }
+    }
+}
+

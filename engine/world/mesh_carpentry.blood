@@ -1,0 +1,41 @@
+namespace world
+
+// Offsets run from a construction datum to the measured center of the
+// compiled pinework. A wall's outward normal points along local +Y.
+priv fn wall_facing(normal: flight.V) -> flight.Q {
+    // The authored wall poses use the last f32 inside the ±π seam.
+    // Keep the same side of the seam for signed-zero wall normals.
+    let limit = std.f32.from_bits(std.f32.PI.to_bits() - 1)
+    turn_z(workers.survey_atan2(-normal.x, normal.y).clamp(-limit, limit))
+}
+
+/// Six panes set into a rough opening. Allow 210 mm behind the outer face.
+pub fn Scene.sash(mut s: Scene, opening: flight.V, normal: flight.V, width: f32, height: f32)
+    needs { std.sys.Fs } fails { workers.Invalid } {
+    let q = wall_facing(normal)
+    let scale = flight.v(width / 1.15, 1.0, height / 1.57)
+    let offset = flight.v(0.0, 0.0335, 0.0445)
+    let (_, extent) = model_preset(SASH_ID.to_u64())
+    let center = opening.add(q.rotate_fused(scale.mul(offset)))
+    s.place_model(SASH_ID.to_u64(), center, flight.V.from_array(extent).mul(scale), q)?
+}
+
+/// Anchor the front wall at finished ground level. Steps project towards +Y.
+pub fn Scene.veranda(mut s: Scene, base: flight.V, rotation: flight.Q, scale: f32)
+    needs { std.sys.Fs } fails { workers.Invalid } {
+    let offset = flight.v(0.0, 2.06925, 1.985)
+    let (_, extent) = model_preset(VERANDA_ID.to_u64())
+    let center = base.add(rotation.rotate_fused(offset).scale(scale))
+    s.place_model(VERANDA_ID.to_u64(), center, flight.V.from_array(extent).scale(scale), rotation)?
+}
+
+/// The upper wall plate sets the gable and sash datums.
+pub fn Scene.verge(mut s: Scene, base: flight.V, normal: flight.V)
+    needs { std.sys.Fs } fails { workers.Invalid } {
+    let q = wall_facing(normal)
+    let offset = flight.v(0.0, 0.33075, 1.42)
+    let (_, extent) = model_preset(VERGE_ID.to_u64())
+    let center = base.add(q.rotate_fused(offset))
+    s.place_model(VERGE_ID.to_u64(), center, flight.V.from_array(extent), q)?
+    s.sash(base.add(flight.Z.scale(0.88)), normal, 0.88, 1.13)?
+}

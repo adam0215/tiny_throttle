@@ -1,0 +1,215 @@
+namespace tools
+
+priv const PANORAMAS: [str; 3] = ["industrial_sunset", "evening_road_01", "kloppenheim_06"]
+priv const SKY_WIDTH: u64 = 4096
+priv const SKY_HEIGHT: u64 = 1024
+priv const SKY_SIZE: u64 = 1654792
+priv const RADIANS: f32 = std.f32.TAU / 4096.0
+
+priv fn read_line(mut r: std.bytes.Reader) -> str fails { workers.Invalid } {
+    let line = std.bytes.Bytes.new()
+    while line.len() < 4096 {
+        let .Some(byte) = r.u8() else { break }
+        if byte == 10 {
+            let text = std.bytes.Bytes.into_str(move line) catch { _ => fail error("Invalid Radiance header text") }
+            return text.trim()
+        }
+        line.push_byte(byte)
+    }
+    fail error("Unterminated Radiance header")
+}
+
+priv fn header(mut r: std.bytes.Reader) fails { workers.Invalid } {
+    let format = false
+    loop {
+        if r.pos() > 65536 { fail error("Radiance header exceeds 64 KiB") }
+        let line = read_line(mut r)?
+        if line == "" { break }
+        if line == "FORMAT=32-bit_rle_rgbe" { format = true }
+    }
+    if !format || read_line(mut r)? != "-Y 2048 +X 4096" {
+        fail error("Expected a 4096×2048 Radiance RGBE panorama, top row first")
+    }
+}
+
+// Decode one planar RLE row. Refuse zero runs, malformed widths and a
+// run crossing a channel boundary before writing any out-of-range byte.
+priv fn scanline(mut r: std.bytes.Reader, mut channels: [u8], width: u64) fails { workers.Invalid } {
+    let mark = workers.take(mut r, 4)?
+    if mark[0] != 2 || mark[1] != 2 || mark[2].to_u64()*256 + mark[3].to_u64() != width {
+        fail error("Invalid Radiance scanline marker")
+    }
+    for channel in 0..4 {
+        let at = channel*width
+        let end = at + width
+        while at < end {
+            let .Some(code) = r.u8() else { fail error("Truncated Radiance scanline") }
+            let n = if code > 128 { (code-128).to_u64() } else { code.to_u64() }
+            if n == 0 || n > end-at { fail error("Radiance run crosses the end of a channel") }
+            if code > 128 {
+                let .Some(value) = r.u8() else { fail error("Missing Radiance run value") }
+                for j in at..(at+n) { channels[j] = value }
+            } else {
+                let bytes = workers.take(mut r, n)?
+                for j in 0..n { channels[at+j] = bytes[j] }
+            }
+            at += n
+        }
+    }
+}
+
+priv fn hemisphere(data: [u8]) -> Vec<[f32; 3]> fails { workers.Invalid } {
+    let r = std.bytes.Reader.new(data)
+    header(mut r)?
+    let scale = [0.0f32; 256]
+    for n in 1..256 { scale[n] = (n.to_f32()-136.0).exp2() }
+    let row = Vec.filled<u8>(4*SKY_WIDTH, 0)
+    let pixels = Vec.with_capacity<[f32; 3]>(SKY_WIDTH*SKY_HEIGHT)
+    for _ in 0..SKY_HEIGHT {
+        scanline(mut r, mut row, SKY_WIDTH)?
+        for x in 0..SKY_WIDTH {
+            let factor = scale[row[3*SKY_WIDTH+x].to_u64()]
+            pixels.push([
+                (row[x].to_f32()+0.5)*factor,
+                (row[SKY_WIDTH+x].to_f32()+0.5)*factor,
+                (row[2*SKY_WIDTH+x].to_f32()+0.5)*factor
+            ])
+        }
+    }
+    move pixels
+}
+
+priv fn sky_angle(y: u64) -> f32 { (SKY_HEIGHT.to_f32() - y.to_f32() - 0.5)*RADIANS }
+
+// Match hemispheres by diffuse irradiance. Cap only the contribution to
+// this estimate, since flight supplies its own analytic solar disc.
+priv fn expose(mut pixels: [[f32; 3]]) -> (f32, f32) fails { workers.Invalid } {
+    let peak: f32 = 0.0
+    let sun: u64 = 0
+    let energy: f64 = 0.0
+    let weight: f64 = 0.0
+    for y in 0..SKY_HEIGHT {
+        let angle = sky_angle(y)
+        let w = (angle.sin()*angle.cos()).to_f64()
+        for x in 0..SKY_WIDTH {
+            let at = y*SKY_WIDTH+x
+            let rgb = pixels[at]
+            let luma = 0.2126*rgb[0] + 0.7152*rgb[1] + 0.0722*rgb[2]
+            if !luma.is_finite() { fail error("Non-finite sky radiance") }
+            if luma > peak { peak = luma; sun = at }
+            energy += w*luma.min(4.0).to_f64()
+            weight += w
+        }
+    }
+    if energy <= 0.0 { fail error("The upper hemisphere is black") }
+    let factor = (0.68*weight/energy).to_f32()
+    if !(factor*peak).is_finite() { fail error("Sky exposure exceeds the RGBE range") }
+    let shift = (sun%SKY_WIDTH + SKY_WIDTH/2)%SKY_WIDTH
+    let row = Vec.filled<[f32; 3]>(SKY_WIDTH, [0.0; 3])
+    for y in 0..SKY_HEIGHT {
+        let start = y*SKY_WIDTH
+        for x in 0..SKY_WIDTH { row[x] = pixels[start+(x+shift)%SKY_WIDTH] }
+        for x in 0..SKY_WIDTH {
+            let rgb = row[x]
+            let p = rgb[0].max(rgb[1]).max(rgb[2])*factor
+            let gain = if p > 2.0 { factor*(2.0+(p-2.0)/(1.0+(p-2.0)/7.0))/p } else { factor }
+            pixels[start+x] = [rgb[0]*gain, rgb[1]*gain, rgb[2]*gain]
+        }
+    }
+    (sky_angle(sun/SKY_WIDTH), factor)
+}
+
+priv fn sky_pixel(v: f32) -> u8 { ((1.0 + 7.0*v).log2()*(255.0/6.0)).round().clamp(0.0, 255.0).to_u8() }
+
+priv fn radiance_bytes(pixels: [[f32; 3]]) -> Vec<u8> {
+    let data = Vec.filled<u8>(4*pixels.len(), 0)
+    for i in 0..pixels.len() {
+        let rgb = pixels[i]
+        for j in 0..3 { data[4*i+j] = sky_pixel(rgb[j]) }
+        data[4*i+3] = 255
+    }
+    move data
+}
+
+// Average scene-linear energy before the per-channel logarithmic curve.
+// The final level is also stored verbatim for CPU irradiance quadrature.
+priv fn dimmer(pixels: [[f32; 3]], width: u64) -> Vec<[f32; 3]> {
+    let next = Vec.with_capacity<[f32; 3]>(pixels.len()/4)
+    for y in 0..(pixels.len()/(width*2)) {
+        for x in 0..(width/2) {
+            let a = 2*(y*width+x)
+            let b = a+width
+            let color = [0.0f32; 3]
+            for i in 0..3 {
+                color[i] = (pixels[a][i]+pixels[a+1][i]+pixels[b][i]+pixels[b+1][i])*0.25
+            }
+            next.push(color)
+        }
+    }
+    move next
+}
+
+priv fn bake_sky(input: [u8], codec: Encoder) -> Vec<u8>
+    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { workers.Invalid } {
+    let pixels = hemisphere(input)?
+    let (angle, gain) = expose(mut pixels)?
+    let degrees = std.text.fmt_f32_fixed(angle*(180.0/std.f32.PI), 2)
+    let exposure = std.text.fmt_f32_fixed(gain, 4)
+    say("Solar elevation $degrees° · radiance scale $exposure")?
+    let data = std.bytes.Bytes.with_capacity(SKY_SIZE)
+    data.push_str("FSK2")
+    data.push_u32_le(angle.sin().to_bits())
+    for width in [4096u64, 2048, 1024, 512] {
+        let bytes = radiance_bytes(pixels)
+        Encoder.compress(codec, bytes, width, width/4, mut data)?
+        if width == 512 { data.push_bytes(bytes) }
+        else { pixels = dimmer(pixels, width) }
+    }
+    if data.len() != SKY_SIZE { fail error("Unexpected sky mip layout") }
+    std.bytes.Bytes.into_vec(move data)
+}
+
+priv fn pack_skies(args: [str]) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { workers.Invalid } {
+    if help(args, texture_usage(.Skies))? { return }
+    let input = sources(args, .Skies)?
+    let codec = Encoder.open(input.encoder)?
+    defer Encoder.close(move codec)
+    ensure_dir("target/sky-cache")?
+    let recipe = fingerprint("engine/tools/skies.blood")?
+    let container = fingerprint("engine/tools/astc.blood")?
+    let skies: Vec<Vec<u8>> = []
+    for name in PANORAMAS {
+        let source = "${input.folder}/${name}_puresky_4k.hdr"
+        let bytes = forge.read_bounded(source, 64*1024*1024)?
+        let hash = std.enc.hex_32(std.crypto.sha256(bytes))
+        let key = cache_key([recipe.clone(), container.clone(), codec.version.clone(), hash])
+        let path = "target/sky-cache/$key.sky"
+        if cache_read(path, SKY_SIZE) is .Some(data) {
+            skies.push(move data)
+        } else {
+            say(name)?
+            let data = bake_sky(bytes, codec)?
+            cache_write(path, data)?
+            skies.push(move data)
+        }
+    }
+    for i in 0..PANORAMAS.len() { publish("art/skies/${PANORAMAS[i]}.sky", skies[i], input.verify)? }
+}
+
+test "Radiance run lengths are bounded independently for each color and exponent" {
+    let bytes = [2u8, 2, 0, 4, 132, 30, 2, 1, 2, 130, 9, 132, 80, 132, 129]
+    let r = std.bytes.Reader.new(bytes)
+    let channels = [0u8; 16]
+    scanline(mut r, mut channels, 4)?
+    assert channels == [30, 30, 30, 30, 1, 2, 9, 9, 80, 80, 80, 80, 129, 129, 129, 129]
+    bytes[4] = 133
+    let invalid = std.bytes.Reader.new(bytes)
+    assert (try scanline(mut invalid, mut channels, 4)) is .Err(_)
+}
+
+test "sky mips average linear radiance before encoding with a fixed maximum" {
+    let pixels = [[0.0f32; 3], [4.0; 3], [0.0; 3], [0.0; 3]]
+    let small = dimmer(pixels, 2)
+    assert small[0] == [1.0, 1.0, 1.0]
+    assert sky_pixel(0.0) == 0 && sky_pixel(9.0) == 255 && sky_pixel(1.0) == 128
+}

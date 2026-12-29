@@ -1,0 +1,141 @@
+namespace world
+
+/// The convex waterline at mean level. Every edge stores its outward
+/// unit normal in xy and the signed support distance in z.
+pub struct Outline {
+    pub pivot: flight.V
+    pub buoy: bool
+    pub low: flight.V = flight.V {}
+    pub high: flight.V = flight.V {}
+    priv edges: Vec<flight.V> = []
+}
+
+pub fn Outline.valid(line: Outline) -> bool { line.edges.len() >= 3 }
+
+priv fn hull_chain(points: [flight.V], reverse: bool, mut hull: Vec<flight.V>) {
+    let first = hull.len()
+    for i in 0..points.len() {
+        let p = if reverse { points[points.len() - i - 1] } else { points[i] }
+        while hull.len() >= first + 2 {
+            let a = hull[hull.len() - 2]
+            let b = hull[hull.len() - 1]
+            if b.sub(a).cross(p.sub(b)).z > 0.0 { break }
+            let _ = hull.try_pop()
+        }
+        hull.push(p)
+    }
+    if hull.len() > first { let _ = hull.try_pop() }
+}
+
+/// Intersect all trim, plank and keel meshes before closing a single
+/// hull. A multi-hull vessel needs an independent cut for each hull.
+priv fn waterline(move points: Vec<flight.V>, pivot: flight.V, buoy: bool) -> Outline {
+    points.sort_unstable_by() { a, b =>
+        if a.x < b.x || (a.x == b.x && a.y < b.y) { .Less }
+        else if a.x > b.x || (a.x == b.x && a.y > b.y) { .Greater }
+        else { .Equal }
+    }
+    points.dedup()
+    let hull: Vec<flight.V> = Vec.with_capacity(points.len())
+    hull_chain(points, false, mut hull)
+    hull_chain(points, true, mut hull)
+    if hull.len() < 3 { return Outline { pivot, buoy } }
+    let line = Outline {
+        pivot, buoy, low: hull[0], high: hull[0], edges: Vec.with_capacity(hull.len())
+    }
+    for i in 0..hull.len() {
+        let a = hull[i]
+        let b = hull[(i + 1) % hull.len()]
+        line.low = line.low.min(a)
+        line.high = line.high.max(a)
+        let n = flight.v(b.y - a.y, a.x - b.x, 0.0).unit()
+        line.edges.push(flight.v(n.x, n.y, n.dot(a)))
+    }
+    move line
+}
+
+priv fn crossing(u: flight.V, v: flight.V, mut points: Vec<flight.V>) {
+    if (u.z < 0.0) == (v.z < 0.0) { return }
+    let t = u.z / (u.z - v.z)
+    let p = u.scale(1.0 - t).add(v.scale(t))
+    points.push(flight.v(p.x, p.y, 0.0))
+}
+
+priv fn vessel_line(pack: workers.Pack, surfaces: [Surface], pivot: flight.V) -> Outline {
+    let points: Vec<flight.V> = []
+    let transformed: Vec<flight.V> = []
+    for s in surfaces {
+        let i = s.group.to_u64()
+        if s.shape != 6 || i >= pack.parts.len() { continue }
+        let size = flight.V.from_array(pack.parts[i].size)
+        let scale = s.size.quotient(size)
+        let center = flight.V.from_array(pack.parts[i].center)
+        transformed.clear()
+        for v in pack.parts[i].near.vertices {
+            let local = flight.V.from_array(v.point).sub(center).mul(scale)
+            transformed.push(s.center.add(s.rotation.rotate_fused(local)))
+        }
+        for tri in pack.parts[i].near.triangles {
+            let a = transformed[tri[0].to_u64()]
+            let b = transformed[tri[1].to_u64()]
+            let c = transformed[tri[2].to_u64()]
+            crossing(a, b, mut points)
+            crossing(b, c, mut points)
+            crossing(c, a, mut points)
+        }
+    }
+    waterline(move points, pivot, false)
+}
+
+priv fn buoy_line(pivot: flight.V) -> Outline {
+    let points = Vec.from_fn(24) { i =>
+        let (s, c) = (i.to_f32() * std.f32.TAU / 24.0).sin_cos()
+        pivot.add(flight.v(c, s, 0.0).scale(BUOY_SIZE.x * 0.5))
+    }
+    waterline(move points, pivot, true)
+}
+
+/// Clip each row against the half-planes once, independent of how many
+/// samples lie inside the vessel. Roundoff margin at 100 m is under 0.05 mm.
+pub fn Outline.stamp(
+    line: Outline, origin: flight.V, pitch: f32, width: u64, height: u64, padding: f32,
+    visit: u64 -> () fails E,
+) fails E {
+    if !line.valid() || width == 0 || height == 0 || pitch <= 0.0 { return }
+    let radius = padding + 4.0 * std.f32.EPSILON * origin.x.abs().max(origin.y.abs()).max(1.0)
+    let lo = line.low.sub(origin).sub(flight.V.splat(radius)).div(pitch).max(flight.V {})
+    let hi = line.high.sub(origin).add(flight.V.splat(radius)).div(pitch)
+        .min(flight.v(width.to_f32() - 1.0, height.to_f32() - 1.0, 0.0))
+    if !(lo.x <= hi.x && lo.y <= hi.y) { return }
+    for y in lo.y.ceil().to_u64()..=hi.y.to_u64() {
+        let at = origin.y + y.to_f32() * pitch
+        let left = lo.x
+        let right = hi.x
+        for n in line.edges {
+            let b = n.z + radius - at * n.y - origin.x * n.x
+            if n.x > 0.0 { right = right.min(b / (pitch * n.x)) }
+            else if n.x < 0.0 { left = left.max(b / (pitch * n.x)) }
+            else if b < 0.0 { left = std.f32.INFINITY }
+            if left > right { break }
+        }
+        if left <= right {
+            for x in left.ceil().to_u64()..=right.to_u64() { visit(x + y * width)? }
+        }
+    }
+}
+
+test "slanted waterlines preserve adjacent gaps even when clipped by the grid" {
+    let points: Vec<flight.V> = [flight.X.neg(), flight.Y, flight.X, flight.Y.neg(), flight.V {}, flight.X]
+    let line = waterline(move points, flight.V {}, false)
+    let starts: [f32; 4] = [-1.25, -0.75, 0.625, 2.5]
+    for offset in starts {
+        let origin = flight.v(offset, -1.125, 0.0)
+        let result = [false; 255]
+        line.stamp(origin, 0.125, 17, 15, 0.0) { i => result[i] = true }
+        for i in 0..result.len() {
+            let x = origin.x + (i % 17).to_f32() * 0.125
+            let y = origin.y + (i / 17).to_f32() * 0.125
+            assert result[i] == (x.abs() + y.abs() <= 1.0)
+        }
+    }
+}

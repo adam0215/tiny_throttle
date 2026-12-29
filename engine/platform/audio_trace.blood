@@ -1,0 +1,82 @@
+namespace mac
+
+@derive(Copy)
+pub struct Delivery {
+    pub frames: u64 = 0
+    pub audible: u64 = 0
+    pub changed: u64 = 0
+    pub callbacks: u64 = 0
+    pub longest_ns: u64 = 0
+}
+
+// Equality is meaningful only on a device with the game's channel layout
+// and sample rate. Refuse partial blocks and route changes. A queued tail
+// after shutdown has never reached the output and is outside the comparison.
+pub fn compare_output(sent: [u8], played: [u8]) -> Option<Delivery> {
+    let r = std.bytes.Reader.new(played)
+    let result = Delivery {}
+    let last: u64 = 0
+    if sent.len() % 8 != 0 { return .None }
+    while !r.is_empty() {
+        let .Some(now) = r.u64_le() else { return .None }
+        let .Some(bytes) = r.u64_le() else { return .None }
+        if now < last || bytes == 0 || bytes % 8 != 0 { return .None }
+        if r.u32_le() != .Some(0x8120) || r.u32_le() != .Some(2) || r.u32_le() != .Some(48000) { return .None }
+        let .Some(samples) = r.take(bytes) else { return .None }
+        if bytes > sent.len() - result.frames * 8 { return .None }
+        if result.callbacks != 0 { result.longest_ns = std.num.max(result.longest_ns, now - last) }
+        result.callbacks += 1
+        last = now
+        for i in 0..(bytes / 8) {
+            let frame = std.bytes.load_u64_le(sent, result.frames * 8)
+            if frame != 0 { result.audible += 1 }
+            if std.bytes.load_u64_le(samples, i * 8) != frame { result.changed += 1 }
+            result.frames += 1
+        }
+    }
+    if result.frames == 0 { return .None }
+    .Some(result)
+}
+
+priv fn header(mut bytes: std.bytes.Bytes, now: u64, count: u64, rate: u32) {
+    bytes.push_u64_le(now)
+    bytes.push_u64_le(count * 8)
+    bytes.push_u32_le(0x8120)
+    bytes.push_u32_le(2)
+    bytes.push_u32_le(rate)
+}
+
+test "postmix detects one missing quarter of every 1024 frames at 48 kHz" {
+    let sent = std.bytes.Bytes.new()
+    let full = std.bytes.Bytes.new()
+    let gaps = std.bytes.Bytes.new()
+    for block in 0..12 {
+        let time = block * 1024000000000 / 48000
+        header(mut full, time, 1024, 48000)
+        header(mut gaps, time, 1024, 48000)
+        for i in 0..1024 {
+            let frame = 0xbe0000003e000000u64 + block * 1024 + i
+            sent.push_u64_le(frame)
+            full.push_u64_le(frame)
+            gaps.push_u64_le(if i < 768 { frame } else { 0 })
+        }
+    }
+    let .Some(a) = compare_output(sent.view_of(), full.view_of()) else { assert false; return }
+    let .Some(b) = compare_output(sent.view_of(), gaps.view_of()) else { assert false; return }
+    assert a.frames == 12288 && a.audible == 12288 && a.changed == 0
+    assert a.callbacks == 12 && a.longest_ns == 21333334
+    assert b.changed == 3072 && b.frames == a.frames
+}
+
+test "postmix rejects incomplete frames and a change of output format" {
+    let sent: [u8; 8] = [0; 8]
+    let captured = std.bytes.Bytes.new()
+    header(mut captured, 1, 1, 48000)
+    assert compare_output(sent, captured.view_of()).is_none()
+    captured.push_u64_le(0)
+    assert compare_output(sent, captured.view_of()) is .Some(d) && d.audible == 0
+    header(mut captured, 2, 1, 44100)
+    captured.push_u64_le(0)
+    let extended: [u8; 16] = [0; 16]
+    assert compare_output(extended, captured.view_of()).is_none()
+}

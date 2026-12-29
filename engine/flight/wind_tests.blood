@@ -1,0 +1,69 @@
+namespace flight
+
+test "a rotated porous crown damps upwind gusts while admitting a camera sweep" {
+    let center = v(-4.0, 0.0, 10.0)
+    let size = v(1.0, 4.0, 4.0)
+    let .Some(crown) = Canopy.new(center, size, Q.axis(Z, std.f32.HALF_PI), 0.25) else { assert false; return }
+    let p = Z.scale(10.0)
+    let ray = X.scale(-16.0)
+    assert (depth(crown, p, ray, 1.0) - 0.75).abs() < 0.00001
+    assert depth(crown, p.add(X.scale(8.0)), ray, 1.0) < 0.3
+    assert depth(crown, p, ray, 0.1) == 0.0
+    let canopies = [crown]
+    let course = Course { canopies }
+    assert course.clearance(p, p.add(ray), 0.1) == 1.0
+    assert shelter(p, X.neg(), Y, course) == 1.0
+}
+
+test "a ridge shadows the lee and turns the incoming wind uphill" {
+    // At x = 0 the five metre ridge blocks every upstream ray at z = 2.
+    let heights: [f32; 9] = [0.0, 5.0, 0.0, 0.0, 5.0, 0.0, 0.0, 5.0, 0.0]
+    let ridge = Course { terrain: Field { heights, width: 3, pitch: 5.0 } }
+    let lee = v(5.0, 0.0, 2.0)
+    assert shelter(lee, X, Y, ridge) < 0.26
+    assert shelter(lee, X.neg(), Y, ridge) == 1.0
+    let wind = Wind {}
+    wind.set(X.scale(9.0))
+    let uphill = wind.sample(v(-3.0, 0.0, 2.2), ridge)
+    assert uphill.z > 0.5 && uphill.z < uphill.x
+}
+
+test "repeated settings preserve gusts and wind phase follows time across a respawn" {
+    let first = Quad.launch(.Freestyle, Z.scale(40.0), 0.0)
+    let mean = X.scale(9.0)
+    first.wind.set(mean)
+    let other = first
+    let tune = first.drone.tune()
+    for _ in 0..400 {
+        other.wind.set(mean)
+        first.step(Input {}, tune, Course {})
+        other.step(Input {}, tune, Course {})
+        assert first.wind.velocity == other.wind.velocity
+        assert first.body.velocity == other.body.velocity
+    }
+    let at = Z.scale(10.0)
+    let time = first.elapsed()
+    first.respawn(at, 0.0)
+    first.step(Input {}, tune, Course {})
+    let wind = Wind {}
+    wind.set(mean)
+    let flow = wind.sample(at, Course { time })
+    assert first.wind.velocity == flow
+    assert flow.y.abs() > 0.05 && (flow.x - 9.0).abs() > 0.1
+    first.wind.set(v(std.f32.NAN, 0.0, 0.0))
+    assert first.wind.velocity == V {}
+}
+
+test "wind entry bounds vector speed and rejects invalid canopy dimensions" {
+    let wind = Wind {}
+    wind.set(v(120.0, 120.0, 120.0))
+    assert (wind.mean.length() - 40.0).abs() < 0.00001
+    wind.set(v(5.0, 0.0, std.f32.INFINITY))
+    assert wind.mean == V {}
+    let size = V.splat(1.0)
+    assert Canopy.new(V {}, size, Q {}, std.f32.NAN) is .None
+    assert Canopy.new(V {}, size, Q { w: 0.5 }, 0.25) is .None
+    for z in [0.0009f32, 100.01, std.f32.INFINITY] {
+        assert Canopy.new(V {}, v(1.0, 1.0, z), Q {}, 0.25) is .None
+    }
+}

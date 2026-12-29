@@ -1,0 +1,112 @@
+namespace flight
+
+/// Physical order on the four SIMD lanes is FL, FR, RL, RR for every subsystem.
+pub fn rotors(a: [f32; 4]) -> simd<f32, 4> { std.simd.f32x4.from_array(a) }
+pub fn lanes(a: simd<f32, 4>) -> [f32; 4] { std.simd.f32x4.to_array(a) }
+priv fn all(x: f32) -> simd<f32, 4> { std.simd.f32x4.splat(x) }
+priv fn least(a: simd<f32, 4>) -> f32 { std.simd.f32x4.reduce_min(a) }
+priv fn peak(a: simd<f32, 4>) -> f32 { std.simd.f32x4.reduce_max(a) }
+priv fn sum(a: simd<f32, 4>) -> f32 {
+    let x = lanes(a)
+    (x[0] + x[1]) + (x[2] + x[3])
+}
+priv fn roots(a: simd<f32, 4>) -> simd<f32, 4> { std.simd.f32x4.sqrt(a) }
+priv fn bounded(a: simd<f32, 4>, low: f32, high: f32) -> simd<f32, 4> { std.simd.f32x4.clamp(a, low, high) }
+
+@derive(Copy)
+pub struct Pack {
+    pub load: simd<f32, 4> = all(0.0)
+    pub amps: f32 = 0.0
+    priv polarization: f32 = 0.0
+}
+
+pub fn Pack.at_load(p: Pack, b: Battery, amps: f32) -> f32 {
+    b.open_v - b.ohms * amps - p.polarization
+}
+
+pub fn Pack.volts(p: Pack, b: Battery) -> f32 { p.at_load(b, p.amps) }
+
+/// Solve for the shared supply rail. Braking current cannot charge this training pack.
+priv fn drive(mut pack: Pack, b: Battery, emf: simd<f32, 4>, request: simd<f32, 4>, resistance: f32, duty: f32) -> simd<f32, 4> {
+    let desired = emf + request * all(resistance)
+    let open = b.open_v - pack.polarization
+    let volts = open
+    let phase = request
+    for _ in 0..6 {
+        let applied = bounded(desired, 0.0, volts * duty)
+        phase = (applied - emf) / all(resistance)
+        let watts = sum(applied * std.simd.f32x4.max(phase, all(0.0)))
+        let root = (open * open - 4.0 * b.ohms * watts).max(0.0).sqrt()
+        pack.amps = 2.0 * watts / (open + root)
+        let terminal = pack.volts(b)
+        if peak(desired) <= duty * terminal.min(volts) || (terminal - volts).abs() < 0.0001 { break }
+        volts += 0.8 * (terminal - volts)
+    }
+    pack.polarization += (b.polarization * pack.amps - pack.polarization) * (DT / (b.relax + DT))
+    phase
+}
+
+priv fn fraction(force: simd<f32, 4>, start: f32, width: f32) -> simd<f32, 4> {
+    bounded((force - all(start)) / all(width), 0.0, 1.0)
+}
+
+priv fn shaft_torque(m: Motor, f: simd<f32, 4>) -> simd<f32, 4> {
+    match m.prop {
+        .Gf51466 => {
+            let arm = all(0.007939) + all(0.00238) * fraction(f, 8.473, 4.658)
+                       + all(0.000639) * fraction(f, 13.131, 3.393)
+            f * arm
+        }
+        .Gf1219s => {
+            // Fit shaft torque itself. A falling torque-to-thrust ratio
+            // would otherwise reverse yaw response between bench samples.
+            let gf = GRAVITY * 0.001
+            all(0.0012543) * fraction(f, 0.0, 18.75 * gf)
+                + all(0.0001393) * fraction(f, 18.75 * gf, 9.85 * gf)
+                + all(0.0002457) * fraction(f, 28.6 * gf, 8.6 * gf)
+        }
+    }
+}
+
+priv fn trim(p: Profile) -> simd<f32, 4> {
+    let pitch = p.center.x / p.arm_x
+    let roll = p.center.y / p.arm_y
+    rotors([1.0 + pitch + roll, 1.0 + pitch - roll, 1.0 - pitch + roll, 1.0 - pitch - roll])
+}
+
+priv fn spin(p: Profile, mut pack: Pack, rpm: simd<f32, 4>, target: simd<f32, 4>, inflow: simd<f32, 4>) -> simd<f32, 4> {
+    let m = p.motor
+    let gain = m.kt() * DT * 60.0 / (std.f32.TAU * m.inertia)
+    let force = rpm * rpm * all(m.thrust)
+    let drag = (shaft_torque(m, force) / all(m.kt())) * inflow
+    let acceleration = (target - rpm) * all(DT / (m.spin_up + DT) / gain)
+    let emf = rpm / all(m.kv)
+    let (request, duty) = match m.esc {
+        .Limited(limit) => {
+            let scale = least((all(m.burst) - drag) / std.simd.f32x4.max(acceleration, all(0.001)))
+            (drag + acceleration * all(scale.clamp(0.0, 1.0)), limit)
+        }
+        .FullDuty(_) => {
+            let wanted = drag + acceleration
+            let load = sum(bounded(wanted, 0.0, m.burst))
+            let volts = pack.at_load(p.battery, load)
+            let cap = std.simd.f32x4.min((all(volts) - emf) / all(m.ohms), all(m.burst))
+            let balance = roots(trim(p))
+            let excess = peak((wanted - cap) / balance).max(0.0)
+            (wanted - balance * all(excess), 1.0f32)
+        }
+    }
+    let phase = drive(mut pack, p.battery, emf, bounded(request, -m.burst, m.burst), m.ohms, duty)
+    let full = shaft_torque(m, all(m.max_force())) / all(m.kt())
+    pack.load = bounded(phase / full, 0.0, 1.0)
+    bounded(rpm + (phase - drag) * all(gain), 0.0, m.max_rpm)
+}
+
+test "burst current bounds the first spool-up tick" {
+    let p = Drone.Freestyle.profile()
+    let pack = Pack {}
+    let rpm = spin(p, mut pack, all(0.0), all(p.motor.max_rpm), all(1.0))
+    assert (peak(rpm) - 1971.66).abs() < 0.1
+    assert pack.amps > 0.0
+    assert pack.volts(p.battery) < p.battery.open_v
+}

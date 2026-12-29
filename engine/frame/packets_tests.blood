@@ -1,0 +1,79 @@
+namespace frame
+
+// The scalar reference visits every part and every plane, independently
+// of cluster masks, SIMD lane boundaries and the compacted output path.
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn verify_selection(
+    f: Frustum, items: [Part<u32>], nodes: [Cluster], factor: f32,
+) fails { CapacityExceeded } {
+    let want = [0u32; 103]
+    let got = [0u32; 103]
+    let near = 0u64
+    let front = 0u64
+    let tail = items.len()
+    let factor2 = if factor == 0.0 { 1.0 } else { factor * factor }
+    for p in items {
+        let d = f.distance2(p.bounds)
+        if d > f.zoom2 * p.limit_m * p.limit_m || !f.intersects(p.bounds) { continue }
+        let limit = f.zoom2 * p.detail_m * p.detail_m
+        if d > limit * factor2 {
+            tail -= 1
+            want[tail] = p.payload
+        } else {
+            if d <= limit {
+                want[front] = want[near]
+                want[near] = p.payload
+                near += 1
+            } else { want[front] = p.payload }
+            front += 1
+        }
+    }
+    let far = items.len() - tail
+    let runs = f.collect(items, nodes, mut got, factor)?
+    assert runs[0] == near
+    if factor == 0.0 { assert runs[1] == far && runs[2] == 0 }
+    else { assert runs[1] == front - near && runs[2] == far }
+    for i in 0..front { assert got[i] == want[i] }
+    for i in 0..far { assert got[front + i] == want[tail + i] }
+}
+
+test "packed culling preserves every LOD run with panels, partial clusters and scalar tails" {
+    let f = Frustum.new([
+        [0.0, -1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0],
+        [1.1, 0.0, 0.0, -1.1], [1.0, 0.0, 0.0, 0.0],
+    ], [0.0; 3])
+    let panels: Vec<Panel> = []
+    for i in 0..4 {
+        let y = i.to_f32() * 1.25 - 2.0
+        let .Some(p) = Panel.new([3.0, y, 0.0], [0.0, 0.31, 0.0], [0.0, 0.0, 0.85])
+            else { assert false; return }
+        panels.push(p)
+    }
+    let parts: Vec<Part<u32>> = []
+    for i in 0..103 {
+        let x = (i * 13 % 25).to_f32() * 0.5
+        let y = (i * 19 % 35).to_f32() * 0.25 - 4.0
+        let radius = (i % 5).to_f32() * 0.125
+        let .Some(b) = Bounds.around([x, y, 0.0], radius) else { assert false; return }
+        parts.push(Part { bounds: b, detail_m: 3.0, limit_m: 9.0, payload: i.to_u32() + 1 })
+    }
+    let factors: [f32; 3] = [0.0, 0.75, 2.0]
+    for count in 0..=4 {
+        f.cover(panels.view_of()[0..count])
+        assert f.count == count
+        for n in 96..104 {
+            let items = parts.view_of()[0..n]
+            let nodes = Vec.from_fn(cluster_count(n)) { j =>
+                let start = j * CLUSTER_WIDTH
+                cluster(items[start..std.num.min(n, start + CLUSTER_WIDTH)])
+            }
+            for full in [false, true] {
+                f.full_detail = full
+                for factor in factors {
+                    verify_selection(f, items, nodes, factor)?
+                    verify_selection(f, items, [], factor)?
+                }
+            }
+        }
+    }
+}

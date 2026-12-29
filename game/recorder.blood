@@ -1,0 +1,230 @@
+namespace tiny_throttle
+
+priv const OFF: u8 = 0
+priv const ACTIVE: u8 = 1
+priv const SAVING: u8 = 2
+priv const SAVED: u8 = 3
+priv const FAILED: u8 = 4
+
+priv const MUTED: u64 = 0
+priv const OPENING: u64 = 1
+priv const LIVE: u64 = 2
+priv const UNAVAILABLE: u64 = 3
+
+@derive(Copy)
+priv struct EventFrame { origin: u64, note: Note }
+
+pub struct Recorder {
+    priv starts: std.sync.Channel<u64>
+    priv frames: std.sync.Channel<EventFrame>
+    priv state: std.sync.Atomic<u8>
+    priv gate: std.sync.Atomic<u64>
+    priv origin: std.sync.Atomic<u64>
+    priv end_us: std.sync.Atomic<u64>
+    priv dropped: std.sync.Atomic<u64>
+}
+
+pub fn Recorder.new() -> Recorder {
+    Recorder {
+        starts: std.sync.Channel.new<u64>(1), frames: std.sync.Channel.new<EventFrame>(256)
+        state: std.sync.Atomic.new(OFF), gate: std.sync.Atomic.new(MUTED)
+        origin: std.sync.Atomic.new<u64>(0), end_us: std.sync.Atomic.new<u64>(0), dropped: std.sync.Atomic.new<u64>(0)
+    }
+}
+
+pub fn Recorder.close(move recorder: Recorder) {
+    let Recorder { starts, frames, state: _, gate: _, origin: _, end_us: _, dropped: _ } = move recorder
+    std.sync.Channel.release(move starts)
+    std.sync.Channel.release(move frames)
+}
+
+pub fn Recorder.status(r: Recorder) -> workers.Status {
+    match r.state.load(.Acquire) {
+        1 => .Active(match r.gate.load(.Acquire) % 4 {
+            1 => .Opening, 2 => .Live, 3 => .Unavailable, _ => .Muted,
+        }),
+        2 => .Saving, 3 => .Saved, 4 => .Failed, _ => .Off,
+    }
+}
+
+priv fn Recorder.begin(r: Recorder, origin: u64) {
+    let state = r.state.load(.Acquire)
+    if state == ACTIVE || state == SAVING { return }
+    // A failed writer may have left its queue full. It has returned
+    // before FAILED is published, so the next take owns every slot.
+    if state == FAILED { while r.frames.try_recv() is .Ok(_) {} }
+    r.gate.store(MUTED, .Release)
+    r.dropped.store(0, .Release)
+    r.end_us.store(0, .Release)
+    r.origin.store(origin, .Release)
+    r.state.store(ACTIVE, .Release)
+    if r.starts.try_send(origin) is .Err(_) { r.state.store(FAILED, .Release) }
+}
+
+priv fn elapsed_us(origin: u64) -> u64 needs { std.sys.Clock } {
+    std.sys.Clock.now().saturating_sub(origin) / 1000
+}
+
+pub fn Recorder.stop(r: Recorder) needs { std.sys.Clock } {
+    let (_, changed) = r.state.compare_exchange(ACTIVE, SAVING, .AcqRel, .Acquire)
+    if !changed { return }
+    r.gate.store(MUTED, .Release)
+    r.end_us.store(std.num.max(1, elapsed_us(r.origin.load(.Acquire))), .Release)
+}
+
+pub fn Recorder.shutdown(r: Recorder) needs { std.sys.Clock } {
+    r.stop()
+    r.starts.close()
+    r.frames.close()
+}
+
+pub fn Recorder.toggle(r: Recorder) needs { std.sys.Clock } {
+    if r.state.load(.Acquire) == ACTIVE { r.stop() }
+    else { r.begin(std.sys.Clock.now()) }
+}
+
+// Every explicit unmute gets a distinct ticket. An old permission prompt
+// cannot re-open the gate after a mute or a second request.
+pub fn Recorder.microphone(r: Recorder) {
+    loop {
+        let old = r.gate.load(.Acquire)
+        if r.state.load(.Acquire) != ACTIVE || r.end_us.load(.Acquire) != 0 { return }
+        let request = old % 4 == MUTED || old % 4 == UNAVAILABLE
+        let next = (old / 4 + 1) * 4 + if request { OPENING } else { MUTED }
+        let (_, changed) = r.gate.compare_exchange(old, next, .AcqRel, .Acquire)
+        if changed { return }
+    }
+}
+
+pub fn Recorder.sample(r: Recorder, s: Session, canvas: render.Canvas, picture: Picture) needs { std.sys.Clock } {
+    if r.state.load(.Acquire) != ACTIVE { return }
+    let origin = r.origin.load(.Acquire)
+    let note = s.note(elapsed_us(origin), canvas.width, canvas.height, picture)
+    if r.frames.try_send(EventFrame { origin, note }) is .Err(_) { let _ = r.dropped.fetch_add(1, .Relaxed) }
+}
+
+pub fn Recorder.update(r: Recorder, mut s: Session) -> bool {
+    let status = r.status()
+    if s.recording == status { return false }
+    s.recording = status
+    if s.menu is .Some(m) { s.menu = .Some(Menu { recording: status, ..m }) }
+    else if status == .Saved { s.notify(.Recorded) }
+    else if status == .Failed { s.notify(.RecordFailed) }
+    true
+}
+
+priv fn Recorder.consume(r: Recorder, origin: u64, mut track: workers.Track)
+    needs { std.sys.Clock, std.sys.Fs } fails { workers.Invalid } {
+    let line = Vec.with_capacity<i32>(96)
+    let last: u64 = 0
+    loop {
+        if r.end_us.load(.Acquire) != 0 && r.frames.len() == 0 { break }
+        match r.frames.recv_timeout(40000000) {
+            .Ok(frame) => {
+                if frame.origin != origin { continue }
+                let context = frame.note.pack(mut line)
+                track.append(frame.note.us, move context, line)?
+                last = std.sys.Clock.now()
+            }
+            .Err(.Timeout) => {
+                if last > 0 && std.sys.Clock.now().saturating_sub(last) >= 1000000000 {
+                    track.flush()?
+                    last = 0
+                }
+            }
+            .Err(.Closed) => break,
+        }
+    }
+    track.flush()?
+}
+
+priv fn Recorder.save(r: Recorder, root: str, origin: u64)
+    needs { std.sys.Clock, std.sys.Fs, std.tasks.Tasks, std.sys.Stdio, mac.Audio, mac.Opus } fails { workers.Invalid } {
+    std.sys.Fs.make_dir_all(root) catch { _ => fail workers.Invalid { message: "Cannot create $root" } }
+    let ms = std.sys.Clock.wall().ns / 1000000
+    let (pid, _) = std.sys.Fs.temp_seed("recording")
+    let folder = "$root/$ms-$pid"
+    let track = workers.Track.open(folder)?
+    let failed = false
+    let frames: Result<(), workers.Invalid> = .Ok(())
+    scope {
+        let voice = fork { r.listen(folder, origin) }
+        frames = try r.consume(origin, mut track)
+        // A disk error ends the visit before we wait for a pending microphone prompt.
+        if frames is .Err(_) { r.stop() }
+        failed = !std.tasks.Task.join_ok(move voice)
+    }
+    if frames is .Ok(_) {
+        frames = try track.end(r.end_us.load(.Acquire), r.dropped.load(.Acquire), failed)
+    }
+    let done = try workers.Track.close(move track)
+    if frames is .Err(e) { fail e }
+    if done is .Err(e) { fail e }
+    if failed { fail workers.Invalid { message: "Saved motion in $folder but could not save all voice notes" } }
+    std.sys.Stdio.eprintln("Saved debug recording · $folder")
+}
+
+pub fn Recorder.run(r: Recorder, root: str)
+    needs { std.sys.Clock, std.sys.Fs, std.tasks.Tasks, std.sys.Stdio, mac.Audio, mac.Opus } {
+    while (try r.starts.recv()) is .Ok(origin) {
+        let result = try r.save(root, origin)
+        if result is .Err(e) {
+            r.gate.store(MUTED, .Release)
+            std.sys.Stdio.eprintln("Cannot save debug recording · ${e.message}")
+            r.state.store(FAILED, .Release)
+        } else { r.state.store(SAVED, .Release) }
+    }
+}
+
+test "pressing M outside a recording cannot open a device, even while saving" {
+    provide { std.sys.Clock.Fixed } {
+        let r = Recorder.new()
+        defer Recorder.close(move r)
+        r.microphone()
+        assert r.status() == .Off && r.gate.load(.Acquire) == MUTED
+        r.toggle()
+        assert r.status() == .Active(.Muted)
+        r.microphone()
+        let ticket = r.gate.load(.Acquire)
+        assert r.status() == .Active(.Opening)
+        r.microphone()
+        r.microphone()
+        let (_, stale) = r.gate.compare_exchange(ticket, ticket + 1, .AcqRel, .Acquire)
+        assert !stale && r.status() == .Active(.Opening)
+        r.stop()
+        r.microphone()
+        assert r.status() == .Saving && r.gate.load(.Acquire) == MUTED
+        r.shutdown()
+    }
+}
+
+test "a recording after a disk error has room for its first frame" {
+    let r = Recorder.new()
+    defer Recorder.close(move r)
+    let session = Session.new(Settings.defaults())
+    let note = session.note(0, 2560, 1440, .Loading)
+    for _ in 0..256 {
+        assert r.frames.try_send(EventFrame { origin: 1, note }) is .Ok(_)
+    }
+    r.state.store(FAILED, .Release)
+    r.begin(2)
+    assert r.frames.try_send(EventFrame { origin: 2, note }) is .Ok(_)
+    assert r.frames.try_recv() is .Ok(frame) && frame.origin == 2
+    assert r.frames.len() == 0
+}
+
+test "a motion write failure cannot revive an earlier microphone request" {
+    let r = Recorder.new()
+    defer Recorder.close(move r)
+    r.begin(100)
+    r.microphone()
+    let first = r.gate.load(.Acquire)
+    assert r.status() == .Active(.Opening)
+
+    // The failed writer has signalled the end but is still joining the input task.
+    r.gate.store(MUTED, .Release)
+    r.end_us.store(5000, .Release)
+    r.microphone()
+    let (_, resumed) = r.gate.compare_exchange(first, first + 1, .AcqRel, .Acquire)
+    assert !resumed && r.gate.load(.Acquire) == MUTED
+}

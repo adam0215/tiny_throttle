@@ -1,0 +1,81 @@
+namespace sound
+
+priv const WIDTH: u64 = 4096
+priv const LENGTHS: [f32; 4] = [859.0, 1151.0, 1429.0, 1879.0]
+
+@derive(Copy)
+priv struct Path {
+    priv cursor: u64 = 0, priv valid: u64 = 0, priv length: u64 = 1
+    priv low: f32 = 0.0, priv decay: f32 = 0.0, priv target: f32 = 0.0
+}
+
+priv fn Path.configure(mut p: Path, seconds: f32, dt: f32, rt60: f32) needs { workers.AudioMath } {
+    let n = (seconds / dt).round().clamp(1.0, 4095.0).to_u64()
+    if p.length != n { p = Path { length: n } }
+    p.target = workers.AudioMath.decay(-6.907755 * dt * n.to_f32() / rt60).min(0.97)
+}
+
+priv fn Path.read(mut p: Path, samples: [f32], base: u64, pole: f32) -> f32 {
+    let sample = if p.valid >= p.length { samples[base + p.cursor] } else { 0.0 }
+    p.low += pole * (sample - p.low)
+    p.low
+}
+
+priv fn Path.write(mut p: Path, mut samples: [f32], base: u64, input: f32, feedback: f32, attack: f32, release: f32) {
+    let ramp = if p.target < p.decay { release } else { attack }
+    p.decay += ramp * (p.target - p.decay)
+    samples[base + p.cursor] = input + p.decay * feedback
+    if p.valid < p.length { p.valid += 1 }
+    p.cursor += 1
+    if p.cursor >= p.length { p.cursor = 0 }
+}
+
+pub struct Room {
+    priv samples: Vec<f32>
+    priv paths: [Path; 4] = [Path {}; 4]
+    priv gain: f32 = 0.0, priv target: f32 = 0.0, priv ramp: f32 = 0.0
+    priv pole: f32 = 0.0, priv release: f32 = 0.0, priv tail: f32 = 0.0
+}
+
+pub fn Room.new() -> Room { Room { samples: Vec.filled<f32>(4 * WIDTH, 0.0) } }
+
+pub fn Room.clear(mut room: Room) {
+    room.paths = [Path {}; 4]
+    room.gain = 0.0
+    room.tail = 0.0
+    room.target = 0.0
+}
+
+/// Fix the path lengths for a given device rate. A doorway changes excitation, damping and decay.
+pub fn Room.set(mut room: Room, coverage: f32, span: f32, dt: f32) needs { workers.AudioMath } {
+    let scale = (span / 30.0).min(1.0)
+    room.target = coverage * (0.11 + 0.24 * scale)
+    room.ramp = (dt / 0.034).min(1.0)
+    if coverage == 0.0 { return }
+    let rt60 = 0.18 + coverage * (0.26 + 2.19 * scale)
+    room.release = (dt / 0.65).min(1.0)
+    room.pole = 1.0 - workers.AudioMath.decay(-dt * std.f32.TAU * (4900.0 + scale * 2600.0))
+    for i in 0..4 { room.paths[i].configure(LENGTHS[i] / 48000.0, dt, rt60) }
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+pub fn Room.sample(mut room: Room, input: f32) -> Stereo {
+    if room.target > 0.0 { room.tail = 1.0 }
+    else if room.tail == 0.0 { return Stereo {} }
+    else {
+        room.tail -= room.tail * room.release
+        if room.tail < 0.004 { room.clear(); return Stereo {} }
+    }
+    room.gain += (room.target - room.gain) * room.ramp
+
+    // Orthogonal Householder scattering. Four distinct prime delays decorrelate the ears.
+    let x: [f32; 4] = [0.0; 4]
+    for i in 0..4 { x[i] = room.paths[i].read(room.samples, WIDTH * i, room.pole) }
+    let sum = 0.5 * (x[0] + x[1] + x[2] + x[3])
+    let send = 0.5 * input * room.gain
+    for i in 0..4 {
+        let signal = if i == 1 { -send } else { send }
+        room.paths[i].write(mut room.samples, WIDTH * i, signal, sum - x[i], room.ramp, room.release)
+    }
+    pair(x[0] + x[2] - x[1] - x[3], x[0] + x[1] + x[3] - x[2]).scale(0.5)
+}

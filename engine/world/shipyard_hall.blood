@@ -1,0 +1,437 @@
+namespace world
+
+// A 96 × 40 m plate shop. The workshop uses 12 m bays. The portals in
+// opposite walls, the gap in the monitors and the split crane rails all
+// stay open even when viewed along a line through several bays.
+
+priv fn hall_build(mut s: Scene) needs { std.sys.Fs } fails { workers.Invalid } {
+    for wall in [0.0f32, 40.0] {
+        hall_long_wall(mut s, wall)?
+    }
+    for end in [-40.0f32, 56.0] {
+        hall_end_wall(mut s, end)?
+    }
+    for index in 0..9 {
+        let x = -40.0 + 12.0 * index.to_f32()
+        hall_roof_frame(mut s, x)
+        if index < 8 {
+            hall_roof_bay(mut s, x + 6.0, index)
+        }
+    }
+    hall_crane(mut s, -17.0, 30.0, 10.4)?
+    hall_crane(mut s, 32.0, 9.0, 15.7)?
+    hall_floor(mut s)?
+    hall_mezzanine(mut s)
+}
+
+priv fn hall_fanlight(mut s: Scene, center: flight.V, extent: flight.V, yaw: f32)
+    needs { std.sys.Fs } fails { workers.Invalid } {
+    // The full sill and the outward opening hopper lights face away from
+    // the crane rails. Vary only the enamel on the load-bearing stiles.
+    let finish = yard_weathered([0.212, 0.371, 0.339, 19.0],
+        1.0 + 0.119 * (center.x + center.y * 2.35).sin())
+    s.variant(FANLIGHT_ID.to_u64(), center, extent, turn_z(yaw), .Some(finish))?
+}
+
+priv fn hall_long_wall(mut s: Scene, y: f32) needs { std.sys.Fs } fails { workers.Invalid } {
+    let outer: f32 = if y == 0.0 { -1.0 } else { 1.0 }
+    let yaw = if outer < 0.0 { 0.0 } else { std.f32.PI }
+    for bay in 0..8 {
+        let x = -34.0 + 12.0 * bay.to_f32()
+        let frame: [f32; 4] = [0.265, 0.31, 0.293, 3.0]
+        if hall_open_bay(bay) {
+            // Rolled shutter, housing, runners and yellow protective uprights.
+            s.solid([x, y, 17.55], [12.0, 0.46, 1.9], YARD_BRICK)
+            s.trim([x, y + 0.28 * outer, 16.97], [11.45, 0.42, 0.68], YARD_ROOF)
+            hall_shutter(mut s, x, y, outer, bay)
+            for sign in BOTH {
+                let xx = x + sign * 5.45
+                s.solid([xx, y, 11.8], [0.59, 0.57, 9.6], frame)
+                s.trim([xx, y, 8.17], [0.64, 0.62, 2.34], YARD_CRANE)
+                for i in 0..3 {
+                    s.trim([xx, y, 7.56 + i.to_f32() * 0.45], [0.656, 0.634, 0.16], YARD_IRON)
+                }
+            }
+        } else {
+            s.solid([x, y, 7.9], [12.0, 0.55, 1.8], YARD_CEMENT)
+            s.solid([x, y, 9.93], [12.0, 0.43, 2.26], YARD_BRICK)
+            s.solid([x, y, 17.13], [12.0, 0.43, 2.74], YARD_BRICK)
+            hall_fanlight(mut s, xyz(x, y, 13.41), xyz(11.6, 0.678, 4.7), yaw)?
+            s.trim([x, y, 11.06], [11.5, 0.7, 0.19], YARD_SLIP)
+            for z in [8.78f32, 15.87, 17.89] {
+                s.trim([x, y, z], [12.0, 0.493, 0.11], YARD_LIGHT_BRICK)
+            }
+            hall_services(mut s, x, y, outer, bay)
+
+            // Oversized riveted rainwater hoppers and pipes.
+            let p = xyz(x - 5.26, y + outer * 0.52, 0.0)
+            yard_wire(mut s, p.add(flight.Z.scale(7.32)), p.add(flight.Z.scale(28.3)), 0.209, ZINC)
+            for z in [8.7f32, 11.1, 16.2, 21.1, 27.0] {
+                yard_column(mut s, p.add(flight.Z.scale(z)), 0.14, 0.104, YARD_IRON)
+            }
+            s.block(p.add(flight.Z.scale(28.55)), xyz(0.48, 0.47, 0.52), ZINC)
+            yard_wire(mut s, p.add(flight.Z.scale(7.34)),
+                p.add(xyz(0.0, 0.43 * outer, 7.08)), 0.212, ZINC)
+        }
+
+        // Some panes have been removed from the high monitor.
+        s.solid([x, y, 19.65], [12.0, 0.392, 2.3], YARD_TEAL)
+        if (bay == 2 || bay == 5) && y == 0.0 {
+            for dx in [-4.7f32, 4.7] {
+                yard_window(mut s, xyz(x + dx, y, 24.0), [2.3, 6.4], true, 2, frame, YARD_PANE)
+            }
+        } else {
+            hall_fanlight(mut s, xyz(x, y, 24.0), xyz(11.6, 0.731, 6.4), yaw)?
+        }
+        s.solid([x, y, 28.09], [12.0, 0.43, 1.78], YARD_SEA_GREEN)
+        for z in [18.6f32, 20.7, 27.28, 28.88] {
+            s.trim([x, y, z], [12.0, 0.66, 0.18], frame)
+        }
+    }
+    for j in 0..9 {
+        let x = -40.0 + j.to_f32() * 12.0
+        let p = xyz(x, y - outer * 0.72, 7.0)
+        s.solid([x, y, 18.0], [0.68, 0.79, 22.0], YARD_BRICK)
+        s.collider(p.add(flight.Z.scale(10.86)), xyz(0.66, 0.81, 21.72))
+        s.block(p.add(flight.Z.scale(10.86)), xyz(0.115, 0.7, 21.72), YARD_IRON)
+        for dy in [-0.35f32, 0.35] {
+            s.block(p.add(xyz(0.0, dy, 10.86)), xyz(0.66, 0.085, 21.72), YARD_SEA_GREEN)
+        }
+        s.block(p.add(flight.Z.scale(0.42)), xyz(0.86, 1.0, 0.84), YARD_SLIP)
+        yard_girder(mut s, p.add(flight.Z.scale(10.9)),
+            p.add(xyz(0.0, -outer * 2.0, 13.41)), 0.24, YARD_IRON)
+        s.block(p.add(xyz(0.0, -outer, 13.43)), xyz(0.7, 2.5, 0.35), YARD_TEAL)
+        for dz in [0.92f32, 1.76, 13.16, 18.2, 21.27] {
+            s.block(p.add(flight.Z.scale(dz)), xyz(0.706, 0.855, 0.139), ZINC)
+        }
+    }
+
+    // Longitudinal crane track.
+    let inside = y - outer * 2.35
+    s.solid([8.0, inside, 21.0], [96.0, 0.59, 0.86], YARD_TEAL)
+    for z in [20.58f32, 21.42] {
+        s.trim([8.0, inside, z], [96.0, 0.86, 0.1], YARD_SEA_GREEN)
+    }
+    s.trim([8.0, inside, 21.56], [96.0, 0.148, 0.18], ZINC)
+
+    // Keep skylights open. The gutter projects just beyond its last post.
+    s.trim([8.0, y + outer * 0.51, 28.88], [97.0, 0.48, 0.22], YARD_IRON)
+}
+
+// The three active bays stop their shutters at different heights. A
+// counterweight chain runs behind the guides and meets the drive sprocket.
+priv fn hall_shutter(mut s: Scene, x: f32, y: f32, outer: f32, bay: u64) {
+    let inside = y - outer * 0.491
+    let drum = xyz(x, inside, 16.949)
+    yard_pipe(mut s, drum.sub(flight.X.scale(5.41)), drum.add(flight.X.scale(5.41)), 0.846, YARD_IRON)
+    let height: f32 = match bay {
+        1 => 0.621,
+        4 => 1.497,
+        _ => 0.184,
+    }
+    let lip = xyz(x, inside - outer * 0.358, 16.834 - height)
+    s.solid(lip.add(flight.Z.scale(height).scale(0.5)).array(), [10.47, 0.098, height], YARD_TEAL)
+    s.trim(lip.array(), [10.58, 0.178, 0.111], YARD_YELLOW)
+    for i in 1..11 {
+        let dz = i.to_f32() * 0.128
+        if dz < height {
+            s.trim(lip.add(flight.Z.scale(dz)).array(), [10.464, 0.156, 0.043], YARD_SEA_GREEN)
+        }
+    }
+    for side in BOTH {
+        let p = drum.add(flight.X.scale(side).scale(5.301))
+        yard_wire(mut s, p.sub(flight.X.scale(0.091)),
+            p.add(flight.X.scale(0.091)), 1.022, YARD_SEA_GREEN)
+        s.trim([p.x, lip.y, 12.002], [0.151, 0.142, 9.883], YARD_IRON)
+        for z in [8.92f32, 12.579, 15.531] {
+            s.trim([p.x, inside, z], [0.207, 0.908, 0.076], YARD_TEAL)
+            yard_wire(mut s, xyz(p.x, lip.y, z), xyz(p.x, lip.y - outer * 0.171, z), 0.097, ZINC)
+        }
+        let foot = xyz(p.x + 0.32 * side, inside - 0.717 * outer, 7.0)
+        yard_pipe(mut s, foot, foot.add(flight.Z.scale(1.07)), 0.224, YARD_CRANE)
+        yard_column(mut s, foot.add(flight.Z.scale(0.073)), 0.194, 0.145, YARD_IRON)
+        yard_column(mut s, foot.add(flight.Z.scale(0.887)), 0.117, 0.133, RUBBER)
+        yard_column(mut s, foot.add(flight.Z.scale(1.08)), 0.128, 0.052, YARD_CREAM)
+    }
+    let drive = drum.add(flight.X.scale(outer).scale(4.913))
+    yard_wire(mut s, drive.sub(flight.X.scale(0.093)),
+        drive.add(flight.X.scale(0.093)), 1.167, YARD_RUST)
+    let box_at = xyz(x + outer * 5.566, inside, 8.43)
+    s.trim(box_at.array(), [0.247, 0.371, 0.753], YARD_SEA_GREEN)
+    for sign in BOTH {
+        let stem = box_at.add(flight.X.scale(0.087).scale(sign))
+        let guide = xyz(stem.x, stem.y, 16.2)
+        yard_wire(mut s, stem, guide, 0.043, RUBBER)
+        yard_wire(mut s, guide, drive.add(flight.Y.scale(sign).scale(0.529)), 0.043, RUBBER)
+        let lamp = box_at.add(flight.Z.scale(sign).scale(0.126))
+        yard_wire(mut s, lamp, lamp.sub(flight.Y.scale(outer).scale(0.212)),
+            0.097, if sign > 0.0 { YARD_CRANE } else { YARD_RED })
+    }
+}
+
+priv fn hall_services(mut s: Scene, x: f32, y: f32, outer: f32, bay: u64) {
+    let inward = flight.Y.neg().scale(outer)
+    let inside = y - outer * 0.387
+    for (z, diameter, paint) in [(9.018f32, 0.18f32, YARD_IRON), (9.286, 0.111, YARD_RUST)] {
+        let a = xyz(x - 5.641, inside, z)
+        let b = xyz(x + 5.641, inside, z)
+        yard_wire(mut s, a, b, diameter, paint)
+        for dx in [-4.71f32, 0.288, 4.622] {
+            let p = xyz(x + dx, inside, z)
+            yard_wire(mut s, p.sub(flight.X.scale(0.072)),
+                p.add(flight.X.scale(0.068)), diameter + 0.057, ZINC)
+            s.trim(p.sub(inward.scale(0.103)).array(), [0.088, 0.22, 0.09], YARD_IRON)
+        }
+    }
+    if bay == 3 || (bay == 0 && outer > 0.0) || (bay == 5 && outer < 0.0) {
+        return
+    }
+    let end: f32 = if outer < 0.0 { 3.386 } else { -3.272 }
+    let tap = xyz(x + end, inside, 9.27)
+    let base = xyz(x + end, inside, 8.159)
+    yard_wire(mut s, tap, base, 0.114, YARD_RUST)
+    yard_wire(mut s, base.sub(inward.scale(0.192)), base.add(inward.scale(0.387)), 0.211, YARD_IRON)
+    let centre = base.add(inward.scale(0.35))
+    for i in 0..12 {
+        let a = valve_rim(centre, i)
+        let b = valve_rim(centre, i + 1)
+        yard_wire(mut s, lerp_point(a, b, -0.07), lerp_point(a, b, 1.07), 0.058, YARD_RED)
+        if i % 3 == 0 {
+            yard_wire(mut s, a, centre, 0.048, YARD_RED)
+        }
+    }
+    let cabinet = xyz(x + (end + outer * 0.964), inside, 8.223)
+    s.solid(cabinet.array(), [0.871, 0.317, 1.54], YARD_SEA_GREEN)
+    s.trim(cabinet.add(inward.scale(0.156)).array(), [0.741, 0.082, 1.382], YARD_TEAL)
+    for i in 0..6 {
+        let vent = cabinet.add(inward.scale(0.198)).add(flight.Z.scale(i.to_f32() * 0.065 - 0.529))
+        s.trim(vent.array(), [0.643, 0.068, 0.037], YARD_IRON)
+    }
+    yard_catenary(mut s, cabinet.add(flight.Z.scale(0.413)), tap, 0.675, 0.06, RUBBER)
+}
+
+priv fn hall_end_wall(mut s: Scene, x: f32) needs { std.sys.Fs } fails { workers.Invalid } {
+    let outer: f32 = if x < 0.0 { -1.0 } else { 1.0 }
+    for side in BOTH {
+        let y = 20.0 + side * 14.75
+        s.solid([x, y, 14.4], [0.48, 10.5, 14.8], YARD_BRICK)
+        s.solid([x, y, 8.0], [0.61, 10.5, 2.0], YARD_SLIP)
+        let door = xyz(x + outer * 0.62, 20.0 + side * 12.98, 7.0)
+        let _ = s.on_base(PORTAL_ID.to_u64(), door, UNIT_SCALE, turn_z(outer * std.f32.HALF_PI))?
+        portal_apron(mut s, x, outer, side)
+
+        // The small personnel door gives the hanging leaves human scale.
+        let door_y = 20.0 + side * 18.6
+        s.trim([x + outer * 0.34, door_y, 8.2], [0.16, 1.28, 2.4], YARD_TEAL)
+        s.trim([x + outer * 0.43, door_y, 8.73], [0.054, 0.8, 0.62], BLUE_GLASS)
+        s.trim([x + outer * 0.45, door_y + 0.411, 8.07], [0.073, 0.231, 0.052], ZINC)
+        s.trim([x + outer * 0.47, door_y, 9.81], [0.52, 1.41, 0.18], YARD_IRON)
+        s.trim([x + outer * 0.5, door_y, 9.71], [0.28, 0.85, 0.055], YARD_WARM)
+    }
+    s.solid([x, 20.0, 22.86], [0.52, 40.0, 2.12], YARD_TEAL)
+    s.trim([x + outer * 0.64, 20.0, 21.92], [0.36, 39.6, 0.39], YARD_IRON)
+    for dy in [-15.0f32, -5.0, 5.0, 15.0] {
+        hall_fanlight(mut s, xyz(x, 20.0 + dy, 26.42), xyz(10.0, 0.693, 5.0), outer * std.f32.HALF_PI)?
+    }
+
+    // Vertical sheeting cut to the pitch of the roof.
+    for i in -19i64..20i64 {
+        let dy = i.to_f32() * 1.01
+        let h = (20.0 - dy.abs()) * 0.30
+        s.solid([x, 20.0 + dy, 28.92 + 0.5 * h], [0.35, 1.01, h],
+            if i % 7 == 0 { YARD_TEAL } else { YARD_SEA_GREEN })
+    }
+    for side in BOTH {
+        yard_girder(mut s, xyz(x, 20.0, 35.0), xyz(x, 20.0 + 20.0 * side, 29.0), 0.4, YARD_TEAL)
+    }
+    portal_extractor(mut s, x, outer)
+
+    // Enamel lettering on a weathered timber sign above the rolling doors.
+    for sign in BOTH {
+        let center = xyz(x + outer * 0.286, 20.0 + sign * 6.0, 22.94)
+        for i in 0..9 {
+            s.block(center.add(xyz(0.0, (i.to_f32() - 4.0) * 0.89, 0.0)),
+                xyz(0.12, 0.31, 0.204), YARD_CREAM)
+        }
+    }
+    let center = xyz(x + outer * 0.305, 20.0, 22.89)
+    s.block(center, xyz(0.12, 2.8, 1.8), YARD_IRON)
+
+    // Stencil 02 is visible from both ends of the building.
+    for digit in [0u64, 2] {
+        for j in 0..7 {
+            let segment: u64 = if digit == 0 { 0b1110111 } else { 0b1011101 }
+            if segment & (1u64 << j) == 0 {
+                continue
+            }
+            let dx: f32 = if digit == 0 { -0.61 } else { 0.61 }
+            let (y, z, w, h): (f32, f32, f32, f32) = match j {
+                0 => (0.0, 0.64, 0.94, 0.164),
+                1 => (-0.39, 0.32, 0.16, 0.64),
+                2 => (0.39, 0.32, 0.16, 0.64),
+                3 => (0.0, 0.0, 0.94, 0.164),
+                4 => (-0.39, -0.32, 0.16, 0.64),
+                5 => (0.39, -0.32, 0.16, 0.64),
+                _ => (0.0, -0.64, 0.94, 0.164),
+            }
+            s.block(center.add(xyz(outer * 0.071, (dx + y) * outer, z)), xyz(0.035, w, h), YARD_CREAM)
+        }
+    }
+}
+
+priv fn hall_roof_frame(mut s: Scene, x: f32) {
+    s.solid([x, 20.0, 28.72], [0.37, 40.0, 0.35], YARD_TEAL)
+    for sign in BOTH {
+        let a = xyz(x, 20.0, 34.89)
+        let b = xyz(x, 20.0 + 20.0 * sign, 28.89)
+        yard_girder(mut s, a, b, 0.33, YARD_SEA_GREEN)
+        for i in 0..5 {
+            let u = i.to_f32() / 5.0
+            let p = lerp_point(a, b, u)
+            let q = lerp_point(a, b, u + 0.2)
+            let foot = xyz(x, p.y, 28.79)
+            if i > 0 || sign > 0.0 {
+                yard_girder(mut s, foot, p, 0.203, YARD_TEAL)
+            }
+            yard_girder(mut s, p, xyz(x, q.y, 28.79), 0.165, YARD_TEAL)
+            s.block(foot, xyz(0.42, 0.71, 0.57), YARD_SEA_GREEN)
+            for side in BOTH {
+                s.block(foot.add(flight.X.scale(side).scale(0.223)), xyz(0.052, 0.5, 0.369), YARD_IRON)
+            }
+        }
+        let lamp = xyz(x, 20.0 + sign * 10.0, 27.04)
+        yard_wire(mut s, lamp, lamp.add(flight.Z.scale(1.6)), 0.055, YARD_IRON)
+        yard_column(mut s, lamp, 0.267, 0.16, YARD_IRON)
+        yard_column(mut s, lamp.sub(flight.Z.scale(0.18)), 0.47, 0.22, YARD_SEA_GREEN)
+        yard_column(mut s, lamp.sub(flight.Z.scale(0.31)), 0.384, 0.062, YARD_WARM)
+    }
+}
+
+priv fn hall_roof_bay(mut s: Scene, x: f32, bay: u64) {
+    for side in BOTH {
+        let slope = turn_x(-side * 0.3f32.atan())
+        let stretch = 1.09f32.sqrt()
+        let length: f32 = if bay == 0 || bay == 7 { 12.65 } else { 12.0 }
+        let offset: f32 = if bay == 0 {
+            -0.325
+        } else if bay == 7 {
+            0.325
+        } else {
+            0.0
+        }
+        for (start, end) in [(0.0f32, 4.0f32), (10.0, 20.58)] {
+            let y = (start + end) * 0.5
+            s.obb(hall_roof(x, side, y).add(flight.X.scale(offset)),
+                xyz(length, (end - start) * stretch, 0.235), slope, YARD_ROOF)
+            for j in -4i64..5i64 {
+                let at = hall_roof(x, side, y).add(xyz(j.to_f32() * 1.32, 0.0, 0.132))
+                s.oriented(at, xyz(0.083, (end - start) * stretch, 0.082), slope, ZINC)
+            }
+        }
+        if !hall_open_bay(bay) {
+            s.obb(hall_roof(x, side, 7.0), xyz(length, 6.0 * stretch, 0.085), slope, BLUE_GLASS)
+            for j in -4i64..5i64 {
+                s.oriented(hall_roof(x, side, 7.0).add(flight.X.scale(1.33).scale(j.to_f32())),
+                    xyz(0.098, 6.0 * stretch, 0.178), slope, YARD_TEAL)
+            }
+        }
+        for y in [4.0f32, 10.0] {
+            s.oriented(hall_roof(x, side, y), xyz(12.0, 0.235, 0.41), slope, YARD_IRON)
+        }
+
+        // Purlins sit below the weather skin. The upper catwalk line can
+        // rise through the full width of each missing skylight.
+        for y in [2.0f32, 13.0, 16.0, 19.0] {
+            s.oriented(hall_roof(x, side, y).sub(flight.Z.scale(0.224)),
+                xyz(12.0, 0.144, 0.236), slope, YARD_IRON)
+        }
+    }
+}
+
+priv fn hall_crane(mut s: Scene, x: f32, y: f32, bottom: f32)
+    needs { std.sys.Fs } fails { workers.Invalid } {
+    for side in BOTH {
+        let xx = x + side * 1.34
+        crane_span(mut s, xyz(xx, 20.0, 22.69), xyz(37.25, 1.08, 1.96), 4)?
+        for yy in [2.35f32, 37.65] {
+            let axle = xyz(xx, yy, 21.8)
+            yard_wire(mut s, axle.sub(flight.X.scale(0.697)),
+                axle.add(flight.X.scale(0.697)), 0.65, YARD_IRON)
+            s.trim([xx, yy, 22.11], [1.1, 1.58, 0.86], YARD_CRANE)
+        }
+    }
+    rigging_trolley(mut s, x, y, bottom)?
+    let _ = s.on_base(CABIN_ID.to_u64(), xyz(x, 4.08, 19.22),
+        uniform_size(0.742), turn_z(std.f32.HALF_PI))?
+}
+
+priv fn hall_floor(mut s: Scene) needs { std.sys.Fs } fails { workers.Invalid } {
+    for side in BOTH {
+        let track = 20.0 + side * 5.0
+        s.trim([8.0, track, 7.004], [134.0, 0.25, 0.009], YARD_IRON)
+        s.trim([8.0, track, 7.012], [134.0, 0.104, 0.012], ZINC)
+        s.trim([8.0, track + 0.43 * side, 7.004], [105.0, 0.13, 0.009], YARD_YELLOW)
+        for j in -13i64..14i64 {
+            let x = 8.0 + j.to_f32() * 3.58
+            s.trim([x, track, 7.01], [0.4, 0.52, 0.012], YARD_IRON)
+            s.trim([x, track + side * 0.97, 7.006], [1.12, 0.14, 0.013], YARD_CREAM)
+        }
+    }
+    rigging_stock(mut s)?
+}
+
+priv fn hall_mezzanine(mut s: Scene) {
+    // Suspended inspection office. A passage runs under and around it.
+    s.solid([1.0, 36.3, 13.22], [17.0, 6.6, 0.45], YARD_TEAL)
+    for x in [-7.0f32, 1.0, 9.0] {
+        for y in [33.7f32, 39.0] {
+            s.solid([x, y, 10.15], [0.28, 0.28, 6.3], YARD_IRON)
+            s.trim([x, y, 7.36], [0.58, 0.58, 0.72], YARD_CEMENT)
+        }
+    }
+    s.solid([1.0, 37.48, 14.23], [14.0, 3.84, 1.6], YARD_CREAM)
+    s.solid([1.0, 37.48, 17.89], [14.5, 4.19, 0.416], YARD_ROOF)
+    yard_window(mut s, xyz(1.0, 35.56, 16.35), [14.0, 2.65], true, 11, YARD_TEAL, YARD_PANE)
+    for x in [-6.0f32, 8.0] {
+        yard_window(mut s, xyz(x, 37.46, 16.35), [3.81, 2.65], false, 3, YARD_TEAL, YARD_PANE)
+    }
+    s.solid([1.0, 39.32, 16.35], [14.0, 0.124, 2.65], YARD_CREAM)
+    for x in [-3.16f32, 1.218, 5.722] {
+        s.trim([x, 36.663, 15.182], [2.667, 1.278, 0.324], YARD_OAK)
+        let monitor = xyz(x + 0.155, 36.376, 15.772)
+        s.trim(monitor.array(), [0.855, 0.125, 0.554], RUBBER)
+        yard_column(mut s, monitor.sub(flight.Z.scale(0.342)), 0.053, 0.237, ZINC)
+        s.trim([x - 0.127, 37.544, 15.495], [0.614, 0.128, 0.891], YARD_TEAL)
+        for dx in [-0.231f32, 0.231] {
+            let p = xyz(x - 0.127 + dx, 37.544, 15.949)
+            yard_wire(mut s, p, p.add(flight.Z.scale(0.179)), 0.045, ZINC)
+        }
+        s.trim([x - 0.127, 37.544, 16.184], [0.523, 0.157, 0.177], YARD_TEAL)
+        s.trim([x, 37.42, 17.521], [2.074, 0.237, 0.342], YARD_IRON)
+        s.trim([x, 37.42, 17.336], [1.971, 0.214, 0.048], YARD_WARM)
+    }
+    s.trim([6.901, 35.485, 14.772], [1.218, 0.132, 2.647], YARD_TEAL)
+    s.trim([6.901, 35.41, 15.399], [0.879, 0.059, 0.829], BLUE_GLASS)
+    s.trim([6.537, 35.389, 14.529], [0.231, 0.145, 0.069], ZINC)
+    yard_handrail(mut s, xyz(-7.5, 33.13, 13.45), xyz(9.43, 33.13, 13.45), 8, YARD_CRANE)
+    let at = xyz(13.45, 34.0, 10.21)
+    s.obb(at, xyz(10.21, 1.53, 0.218), turn_y(0.677), YARD_IRON)
+    for n in 0..31 {
+        let t = n.to_f32() / 31.0
+        s.trim([9.44 + t * 8.0, 34.0, 13.394 - t * 6.37], [0.31, 1.5, 0.139], ZINC)
+    }
+    for y in [33.29f32, 34.71] {
+        yard_handrail(mut s, xyz(9.44, y, 13.43), xyz(17.44, y, 7.0), 5, YARD_CRANE)
+    }
+}
+
+priv fn hall_open_bay(bay: u64) -> bool { bay == 1 || bay == 4 || bay == 6 }
+
+priv fn hall_roof(x: f32, side: f32, y: f32) -> flight.V {
+    xyz(x, 20.0 + side * y, 35.18 - 0.3 * y)
+}
+
+priv fn valve_rim(centre: flight.V, i: u64) -> flight.V {
+    let (sn, cs) = (std.f32.TAU * i.to_f32() / 12.0).sin_cos()
+    centre.add(xyz(sn * 0.312, 0.0, cs * 0.312))
+}

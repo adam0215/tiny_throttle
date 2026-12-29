@@ -1,0 +1,208 @@
+namespace world
+
+/// Curl lives at the north-east corner. Reuse the retired head plane,
+/// distributing each vorticity kick over its two adjoining faces.
+priv fn confine(mut g: FlowGrid) {
+    for i in FLUID_SIZE..(FLUID_CELLS - FLUID_SIZE) {
+        let c = g.cells[i]
+        g.scratch[i].head = g.cells[i + 1].vy - c.vy - (g.cells[i + FLUID_SIZE].vx - c.vx)
+    }
+    for i in FLUID_SIZE..(FLUID_CELLS - FLUID_SIZE) {
+        let curl = g.scratch[i].head
+        if curl.abs() < 0.0007 || g.cells[i].dye < 0.001
+            || !(g.open[i] && g.open[i + 1] && g.open[i + FLUID_SIZE] && g.open[i + FLUID_SIZE + 1]) {
+            continue
+        }
+        let x = g.scratch[i + FLUID_SIZE].head.abs() - g.scratch[i - FLUID_SIZE].head.abs()
+        let y = g.scratch[i - 1].head.abs() - g.scratch[i + 1].head.abs()
+        let rate = 4.65 * FLUID_DT * curl * 0.5
+        let strength = rate / (x * x + y * y + 0.0001).sqrt()
+        g.cells[i].vx += x * strength
+        g.cells[i].vy += y * strength
+        g.cells[i + FLUID_SIZE].vx += x * strength
+        g.cells[i + 1].vy += y * strength
+    }
+}
+
+@derive(Copy)
+priv struct FlowLanes {
+    head: simd<f32, 4>
+    vx: simd<f32, 4>
+    vy: simd<f32, 4>
+    dye: simd<f32, 4>
+}
+
+@inline(always)
+priv fn flow4(value: f32) -> simd<f32, 4> { std.simd.f32x4.splat(value) }
+
+/// The grid stays in cell order for the flight, smoke and spray samplers.
+/// Gather four adjacent columns into lanes for the stencil alone.
+@inline(always)
+priv fn flow_columns(cells: [FlowCell], i: u64) -> FlowLanes {
+    let a = cells[i]
+    let b = cells[i + 1]
+    let c = cells[i + 2]
+    let d = cells[i + 3]
+    FlowLanes {
+        head: std.simd.f32x4.from_array([a.head, b.head, c.head, d.head])
+        vx: std.simd.f32x4.from_array([a.vx, b.vx, c.vx, d.vx])
+        vy: std.simd.f32x4.from_array([a.vy, b.vy, c.vy, d.vy])
+        dye: std.simd.f32x4.from_array([a.dye, b.dye, c.dye, d.dye])
+    }
+}
+
+@inline(always)
+priv fn face_mask(open: [bool], i: u64, step: u64) -> simd<bool, 4> {
+    let j = i + step
+    std.simd.boolx4.from_array([
+        open[i] && open[j], open[i + 1] && open[j + 1],
+        open[i + 2] && open[j + 2], open[i + 3] && open[j + 3],
+    ])
+}
+
+@inline(always)
+priv fn upwind(rate: simd<f32, 4>, a: simd<f32, 4>, b: simd<f32, 4>) -> simd<f32, 4> {
+    std.simd.f32x4.select(rate >= flow4(0.0), a, b)
+}
+
+@inline(always)
+priv fn transport_face(
+    a: FlowLanes, b: FlowLanes, velocity: simd<f32, 4>, current: f32,
+    pressure: simd<f32, 4>, open: simd<bool, 4>, smoke: bool,
+) -> FaceFlow {
+    // Surface bubbles can slip outwards even at equilibrium.
+    let skin = (pressure * flow4(32.0)).clamp(-0.24, 0.24)
+    let flow = (velocity + flow4(current) + skin).clamp(-0.84, 0.84)
+    flow = std.simd.f32x4.select(open, flow, flow4(0.0))
+    let tracer = flow * upwind(flow, a.dye, b.dye)
+    let mass = velocity * flow4(FLOW_DEPTH)
+    if !smoke {
+        let depth = flow4(FLOW_DEPTH) + flow4(0.5) * (b.head + a.head)
+        let surface = if current >= 0.0 { a.head } else { b.head }
+        mass = velocity * depth + flow4(current) * surface
+        // Every face may spend a quarter of the donor's available column
+        // and the receiver's freeboard. Limit the shared flux once.
+        let spare = flow4(flight.RIPPLE_LIMIT)
+        let out = (spare + a.head).min(spare - b.head).max(flow4(0.0))
+        let back = (spare - a.head).min(spare + b.head).max(flow4(0.0))
+        let bound = flow4(0.25 / FLOW_RATIO)
+        mass = std.simd.f32x4.select(open, mass.max(-back * bound).min(out * bound), flow4(0.0))
+    }
+    FaceFlow { flow, mass, dye: tracer }
+}
+
+/// Read all velocities at one time level. Interpolate transverse wind
+/// from the four staggered faces that bracket each normal.
+priv fn face_fluxes(mut g: FlowGrid, smoke: bool, current: flight.V) {
+    let drag = flow4(if smoke { 0.982 } else { 0.989 })
+    let gravity = flow4(FLOW_GRAVITY * FLOW_RATIO)
+    for group in 0..((FLUID_CELLS - 2 * FLUID_SIZE) / 4) {
+        let i = FLUID_SIZE + group * 4
+        let a = flow_columns(g.cells, i)
+        let b = flow_columns(g.cells, i + 1)
+        let c = flow_columns(g.cells, i + FLUID_SIZE)
+        let west = flow_columns(g.cells, i - 1)
+        let south = flow_columns(g.cells, i - FLUID_SIZE)
+        let p = std.simd.f32x4.load_slice(g.pressure, i)
+        let east = std.simd.f32x4.load_slice(g.pressure, i + 1)
+        let north = std.simd.f32x4.load_slice(g.pressure, i + FLUID_SIZE)
+        let u = a.vx * drag + (a.head + p - b.head - east) * gravity
+        let v = a.vy * drag + (a.head + p - c.head - north) * gravity
+        let across = flow4(0.25) * (a.vx + west.vx + c.vx + flow_columns(g.cells, i + FLUID_SIZE - 1).vx)
+        let along = flow4(0.25) * (a.vy + south.vy + b.vy + flow_columns(g.cells, i - FLUID_SIZE + 1).vy)
+        let wx = a.vx + flow4(current.x)
+        let wy = across + flow4(current.x)
+        let sx = along + flow4(current.y)
+        let sy = a.vy + flow4(current.y)
+        let ux = upwind(wx, west.vx, b.vx)
+        let uy = upwind(wy, west.vy, b.vy)
+        let vx = upwind(sx, south.vx, c.vx)
+        let vy = upwind(sy, south.vy, c.vy)
+        u = u + ((ux - a.vx) * wx.abs() + (vx - a.vx) * sx.abs()) * flow4(FLOW_RATIO)
+        v = v + ((uy - a.vy) * wy.abs() + (vy - a.vy) * sy.abs()) * flow4(FLOW_RATIO)
+        if smoke { v = v + flow4(FLUID_DT * 2.7) * (a.dye + c.dye) }
+
+        // At 0.84 m/s at most 90 percent of the tracer can leave one
+        // cell through its four faces during the step.
+        let open_x = face_mask(g.open, i, 1)
+        let open_y = face_mask(g.open, i, FLUID_SIZE)
+        let sponge = std.simd.f32x4.load_slice(g.sponge, i)
+        u = std.simd.f32x4.select(open_x, u.clamp(-0.84, 0.84) * sponge, flow4(0.0))
+        v = std.simd.f32x4.select(open_y, v.clamp(-0.84, 0.84) * sponge, flow4(0.0))
+        g.flux[i / 4] = Flux {
+            east: transport_face(a, b, u, current.x, p - east, open_x, smoke)
+            north: transport_face(a, c, v, current.y, p - north, open_y, smoke)
+        }
+        let x = u.to_array()
+        let y = v.to_array()
+        for lane in 0..4 {
+            let at = i + lane
+            g.scratch[at] = if g.open[at] { FlowCell { vx: x[lane], vy: y[lane], ..g.cells[at] } }
+                else { FlowCell {} }
+        }
+    }
+    std.mem.swap(mut g.cells, mut g.scratch)
+    std.slice.fill(mut g.pressure, 0.0)
+}
+
+/// The first west face falls in the preceding packet. Subsequent
+/// lanes read the east face already computed for the adjacent cell.
+@inline(always)
+priv fn west_faces(prev: simd<f32, 4>, here: simd<f32, 4>) -> simd<f32, 4> {
+    let v = here.to_array()
+    std.simd.f32x4.from_array([prev.lane(3), v[0], v[1], v[2]])
+}
+
+/// Every open face contributes equal and opposite fluxes to the two
+/// cells it joins. Smoke retains the same transport with buoyant dye.
+priv fn step_spill(
+    mut g: FlowGrid, medium: Medium, current: flight.V,
+    spill: (u64, f32, flight.V, f32) -> (),
+) {
+    let smoke = medium == .Smoke
+    if smoke { confine(mut g) }
+    face_fluxes(mut g, smoke, current)
+    let decay = flow4(if smoke { 0.991 } else { 0.984 })
+    for group in 0..((FLUID_CELLS - 2 * FLUID_SIZE) / 4) {
+        let i = FLUID_SIZE + group * 4
+        let east = g.flux[i / 4].east
+        let north = g.flux[i / 4].north
+        let prev = g.flux[i / 4 - 1].east
+        let south = g.flux[(i - FLUID_SIZE) / 4].north
+        let incoming = west_faces(prev.mass, east.mass) + south.mass
+        let tracer_in = west_faces(prev.dye, east.dye) + south.dye
+        let rise = (incoming - (east.mass + north.mass)) * flow4(FLOW_RATIO)
+        let dye = (tracer_in - (east.dye + north.dye)) * flow4(FLOW_RATIO)
+        let cells = flow_columns(g.cells, i)
+        let level = cells.head + rise
+        let breaking = if smoke { flow4(0.0) }
+            else { (rise * flow4(155.0) - flow4(0.50)).clamp(0.0, 1.0) * (level * flow4(42.0)).clamp(0.0, 1.0) }
+        let sponge = std.simd.f32x4.load_slice(g.sponge, i)
+        let color = ((cells.dye + dye) * decay + breaking * flow4(0.43)).clamp(0.0, 1.0)
+        let heads = ((if smoke { flow4(0.91) * level.clamp(-0.069, 0.069) } else { level }) * sponge).to_array()
+        let tracer = (color * sponge).to_array()
+        let crests = breaking.to_array()
+        // Preserve row order when emitting droplets. Each crest slows
+        // both outward faces and both incoming faces of the same cell.
+        for lane in 0..4 {
+            let at = i + lane
+            if !g.open[at] { continue }
+            let cell = g.cells[at]
+            cell.dye = tracer[lane]
+            cell.head = heads[lane]
+            if crests[lane] > 0.0 {
+                spill(at, cell.head, flat(cell.vx, cell.vy), crests[lane])
+                let loss = 1.0 - 0.13 * crests[lane]
+                cell.vx *= loss
+                cell.vy *= loss
+                g.cells[at - 1].vx *= loss
+                g.cells[at - FLUID_SIZE].vy *= loss
+            }
+            g.cells[at] = cell
+        }
+    }
+}
+
+priv fn step_grid(mut g: FlowGrid, medium: Medium, current: flight.V) {
+    step_spill(mut g, medium, current) { _, _, _, _ => () }
+}

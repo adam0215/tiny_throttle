@@ -1,0 +1,172 @@
+namespace world
+
+// The low boardwalk climbs via five switchbacks to the suspension bridge.
+// BOARDWALK is shared with the ledge cut in the terrain survey.
+priv const WALK_WIDTH: f32 = 1.53
+priv const WALK_RUN: f32 = 5.146
+priv const BRIDGE_WEST: flight.V = flight.V { x: 115.664, y: -12.0, z: 20.428 }
+priv const BRIDGE_EAST: flight.V = flight.V { x: 136.68, y: -12.0, z: 21.054 }
+
+priv fn boardwalk_pier(mut s: Scene, head: flight.V, width: f32) -> f32 {
+    let bed = Place.Skaret.footing(head.x, head.y)
+    let toe = flight.v(head.x, head.y, (bed - 0.614).min(head.z - 0.24))
+    coastal(flight.V {}, 0.0).pile(mut s, toe, head, width, TAR)
+    head.z - bed
+}
+
+priv fn rail_offset(width: f32) -> f32 { width * 0.5 - 0.122 }
+
+priv fn walkway_span(mut s: Scene, a: flight.V, b: flight.V, width: f32, joints: [flight.V; 2]) {
+    let run = b.sub(a)
+    let len = run.length()
+    let horizontal = (run.x * run.x + run.y * run.y).sqrt()
+    let q = turn_z(workers.survey_atan2(run.y, run.x)).mul(turn_y(-workers.survey_atan2(run.z, horizontal)))
+    let mid = a.add(b).scale(0.5)
+    let center = mid.sub(q.rotate_fused(flight.Z).scale(0.14))
+    s.obb(center, flight.v(len + 0.449, width, 0.28), q, DECKING)
+
+    let site = coastal(flight.V {}, 0.0)
+    for side in COAST_SIDES {
+        let dy = side * rail_offset(width)
+        let beam = mid.add(q.rotate_fused(flight.v(0.0, dy, -0.36)))
+        s.oriented(beam, flight.v(len + 0.24, 0.151, 0.194), q, TAR)
+        let left = a.add(joints[0].scale(side))
+        let right = b.add(joints[1].scale(side))
+        for h in [0.485f32, 0.984] {
+            let edge = flight.Z.scale(h)
+            site.pile(mut s, left.add(edge), right.add(edge), 0.061, ZINC)
+        }
+        for i in 0..4 {
+            let at = lerp_point(left, right, 0.25 * i.to_f32())
+            site.pile(mut s, at, at.add(flight.Z.scale(0.989)), 0.084, ZINC)
+            if i % 2 == 0 && mid.z < 6.0 {
+                let _ = boardwalk_pier(mut s, at.sub(flight.Z.scale(0.202)), 0.231)
+            }
+        }
+    }
+}
+
+priv fn walkway_rail(mut s: Scene, a: flight.V, b: flight.V) {
+    let site = coastal(flight.V {}, 0.0)
+    for p in [a, b] {
+        site.pile(mut s, p.sub(flight.Z.scale(0.132)), p.add(flight.Z.scale(1.024)), 0.072, ZINC)
+    }
+    for z in [0.512f32, 1.008] {
+        let edge = flight.Z.scale(z)
+        site.pile(mut s, a.add(edge), b.add(edge), 0.053, ZINC)
+    }
+}
+
+priv fn walk_landing(mut s: Scene, mid: flight.V, width: f32, depth: f32) {
+    s.solid(mid.sub(flight.Z.scale(0.111)).array(), [width, depth, 0.222], DECKING)
+    for side in COAST_SIDES {
+        let beam = mid.add(flight.Y.scale((0.5 * depth - 0.13) * side)).sub(flight.Z.scale(0.283))
+        s.solid(beam.array(), [width, 0.186, 0.18], TAR)
+        let half = 0.5 * width - 0.141
+        let dx = flight.X.scale(half)
+        let left = boardwalk_pier(mut s, beam.sub(dx), 0.228)
+        let clear = left.min(boardwalk_pier(mut s, beam.add(dx), 0.228))
+        if clear <= 1.29 { continue }
+
+        // Stays transfer the outward loads to each pair of piles while
+        // keeping a low flight line beneath the first flight of stairs.
+        let brace = coastal(beam, 0.0)
+        let drop = (clear - 0.31).min(2.732).min(width * 1.14)
+        for sign in COAST_SIDES {
+            let top = flight.v(half * sign, 0.093 * sign, -0.196)
+            let toe = flight.v(-top.x, top.y, -drop)
+            brace.pile(mut s, top, toe, 0.119, TAR)
+            for anchor in [top, toe] {
+                let bolt = flight.Y.scale(0.097)
+                brace.rod(mut s, anchor.sub(bolt), anchor.add(bolt), 0.065, ZINC)
+            }
+        }
+    }
+}
+
+priv fn switchbacks(mut s: Scene) {
+    let start = flight.V.from_array(BOARDWALK[10])
+    let rise = (BRIDGE_WEST.z - start.z) / 5.0
+    let pitch = workers.survey_atan2(rise, WALK_RUN)
+    for leg in 0..5 {
+        let sign: f32 = if leg % 2 == 0 { 1.0 } else { -1.0 }
+        let low = start.add(flight.v(-WALK_WIDTH * leg.to_f32(), 0.5 * (1.0 - sign) * WALK_RUN, rise * leg.to_f32()))
+        let high = low.add(flight.v(0.0, sign * WALK_RUN, rise))
+        for i in 0..18 {
+            let at = lerp_point(low, high, (i.to_f32() + 0.5) / 18.0)
+            s.solid(at.array(), [WALK_WIDTH - 0.026, WALK_RUN / 18.0 + 0.021, rise / 18.0 + 0.006], DECKING)
+        }
+        let q = turn_x(sign * pitch)
+        for side in COAST_SIDES {
+            let dx = flight.X.scale((0.5 * WALK_WIDTH - 0.092) * side)
+            let center = low.add(high).scale(0.5).add(dx).sub(flight.Z.scale(0.146))
+            s.obb(center, flight.v(0.137, WALK_RUN.hypot(rise) + 0.19, 0.196), q, TAR)
+            walkway_rail(mut s, low.add(dx), high.add(dx))
+            for t in [1.0f32 / 3.0, 2.0 / 3.0] {
+                let foot = lerp_point(low, high, t).add(dx)
+                coastal(foot, 0.0).pile(mut s, flight.Z.scale(-0.134), flight.Z.scale(1.024), 0.072, ZINC)
+            }
+        }
+        if leg == 4 { continue }
+        let mid = high.add(flight.v(-WALK_WIDTH * 0.5, sign * WALK_WIDTH * 0.5, 0.0))
+        walk_landing(mut s, mid, 2.0 * WALK_WIDTH, WALK_WIDTH)
+        let edge = mid.add(flight.Y.scale(sign * (0.5 * WALK_WIDTH - 0.091)))
+        let dx = flight.X.scale(WALK_WIDTH - 0.092)
+        walkway_rail(mut s, edge.sub(dx), edge.add(dx))
+        for side in COAST_SIDES {
+            let p = edge.add(dx.scale(side))
+            walkway_rail(mut s, p, p.sub(flight.Y.scale(sign * (WALK_WIDTH - 0.091))))
+        }
+    }
+    bridge_approach(mut s, start)
+}
+
+priv fn bridge_approach(mut s: Scene, low: flight.V) {
+    // Turn the top landing west. Both entrances stay open at rail height.
+    let x = low.x - 4.0 * WALK_WIDTH
+    let y = low.y + WALK_RUN
+    let west = BRIDGE_WEST.x - 1.621
+    let east = x + WALK_WIDTH * 0.5
+    let mid = flight.v((east + west) * 0.5, y + 0.5 * WALK_WIDTH, BRIDGE_WEST.z)
+    walk_landing(mut s, mid, east - west, WALK_WIDTH)
+
+    let a = flight.v(west + 0.101, y + 0.079, BRIDGE_WEST.z)
+    let b = flight.v(east - 0.101, y + 0.079, BRIDGE_WEST.z)
+    let offset = flight.Y.scale(WALK_WIDTH - 0.158)
+    walkway_rail(mut s, a, b.sub(flight.X.scale(WALK_WIDTH)))
+    walkway_rail(mut s, b, b.add(offset))
+    walkway_rail(mut s, b.add(offset), a.add(offset).add(flight.X.scale(WALK_WIDTH)))
+
+    let start = flight.v(west, y + WALK_WIDTH, BRIDGE_WEST.z)
+    let corner = flight.v(west, -10.709, BRIDGE_WEST.z)
+    let turn = start.add(flight.v(BRIDGE_WEST.x, corner.y, BRIDGE_WEST.z)).scale(0.5)
+    walk_landing(mut s, turn, BRIDGE_WEST.x - west, corner.y - start.y)
+    walkway_rail(mut s, a, corner.add(flight.X.scale(0.101)))
+    walkway_rail(mut s, corner, BRIDGE_WEST.add(flight.Y.scale(1.291)))
+    walkway_rail(mut s, flight.v(BRIDGE_WEST.x, start.y, start.z), BRIDGE_WEST.sub(flight.Y.scale(1.291)))
+}
+
+priv fn walk_width(i: u64) -> f32 {
+    if i + 3 >= BOARDWALK.len() { WALK_WIDTH } else { 2.43 }
+}
+
+priv fn coastal_walk(mut s: Scene) {
+    // Intersect adjoining rail lines at each bend. A square-ended rail
+    // would cut across the previous deck when rounding the headland.
+    let previous = flight.Y.scale(rail_offset(walk_width(0)))
+    for i in 0..(BOARDWALK.len() - 1) {
+        let a = flight.V.from_array(BOARDWALK[i])
+        let b = flight.V.from_array(BOARDWALK[i + 1])
+        let normal = flight.Z.cross(b.sub(a)).unit()
+        let next = if i + 2 < BOARDWALK.len() {
+            flight.Z.cross(flight.V.from_array(BOARDWALK[i + 2]).sub(b)).unit()
+        } else { flight.X.neg() }
+        let dot = normal.dot(next)
+        let joint = normal.add(next).scale(rail_offset(walk_width(i + 1)) / (1.0 + dot))
+        walkway_span(mut s, a, b, walk_width(i), [previous, joint])
+        if dot < 0.51 { walk_landing(mut s, b, walk_width(i), walk_width(i)) }
+        previous = joint
+    }
+    switchbacks(mut s)
+    suspension_bridge(mut s)
+}

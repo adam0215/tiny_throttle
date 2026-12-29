@@ -1,0 +1,105 @@
+namespace world
+
+priv fn put_floats(mut out: Vec<u8>, values: [f32]) {
+    for value in values { out.push_u32_le(value.to_bits()) }
+}
+
+priv fn put_pose(mut out: Vec<u8>, center: flight.V, size: flight.V, rotation: flight.Q) {
+    put_floats(mut out, center.array())
+    put_floats(mut out, size.array())
+    put_floats(mut out, rotation.array())
+}
+
+priv fn contact_finish(material: flight.Material) -> u8 {
+    match material { .Hard => 0, .Metal => 1, .Wood => 2, .Glass => 3, .Soft => 4 }
+}
+
+/// A packet holds only the authored surfaces and colliders. Triangle buffers,
+/// terrain and all derived acceleration structures belong to the receiving app.
+pub fn Scene.encode(s: Scene) -> Vec<u8> {
+    let size = 20 + s.surfaces.len() * 64 + s.boxes.len() * 24 + s.fixtures.len() * 44
+    let out: Vec<u8> = Vec.with_capacity(size)
+    out.push_bytes("FRS2")
+    out.push_u32_le(s.place.id().to_u32())
+    out.push_u32_le(s.surfaces.len().to_u32())
+    out.push_u32_le(s.boxes.len().to_u32())
+    out.push_u32_le(s.fixtures.len().to_u32())
+    for face in s.surfaces {
+        put_pose(mut out, face.center, face.size, face.rotation)
+        put_floats(mut out, face.paint)
+        out.push_u32_le(face.shape)
+        out.push_u16_le(face.model)
+        out.push_u16_le(face.group)
+    }
+    for box in s.boxes {
+        put_floats(mut out, box.low.array())
+        put_floats(mut out, box.high.array())
+    }
+    for f in s.fixtures {
+        put_pose(mut out, f.origin, f.half.scale(2.0), f.inverse.inverse())
+        out.push(if f.round { 1 } else { 0 })
+        out.push(contact_finish(f.material))
+        out.push_u16_le(0)
+    }
+    move out
+}
+
+/// Evaluate on the compiler worker and once on the first live edit. A
+/// geometry reload cannot safely change the ground beneath an active course.
+pub fn base_revision() -> u64 {
+    let hash = std.hash.Xxh64.new(0)
+    let row: Vec<u8> = Vec.with_capacity(GRID * 20)
+    let half = (GRID / 2).to_f32()
+    for place in PLACES {
+        row.clear()
+        row.push_u32_le(place.id().to_u32())
+        row.push_u32_le(place.pitch().to_bits())
+        for launch in place.launches() { put_floats(mut row, launch.at.array()) }
+        for probe in place.probes() { put_floats(mut row, probe) }
+        hash.update(row)
+        if place == .Blueprint { continue }
+        for j in 0..GRID {
+            row.clear()
+            let y = (j.to_f32() - half) * place.pitch()
+            for i in 0..GRID {
+                let x = (i.to_f32() - half) * place.pitch()
+                row.push_u32_le(place.ground(x, y).to_bits())
+                put_floats(mut row, place.biome(x, y))
+            }
+            hash.update(row)
+        }
+    }
+    hash.finish()
+}
+
+pub struct Revision {
+    priv scenes: Vec<Scene> = []
+}
+
+pub fn revision_header(base: u64) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(12)
+    out.push_bytes("FRS2")
+    out.push_u64_le(base)
+    move out
+}
+
+/// Validate every world before making any scene in a revision visible.
+pub fn Revision.decode(data: [u8], base: u64) -> Revision fails { workers.Invalid } {
+    let r = std.bytes.Reader.new(data)
+    workers.magic(mut r, "FRS2")?
+    if r.u64_le() != .Some(base) {
+        fail workers.Invalid { message: "Terrain, launches or probes changed. Restart Studio to load this revision." }
+    }
+    let revision = Revision {}
+    for place in PLACES { revision.scenes.push(read_scene(mut r, place)?) }
+    workers.end(r)?
+    move revision
+}
+
+pub fn Revision.scene(revision: Revision, place: Place) -> Scene needs { std.sys.Fs } fails { workers.Invalid } {
+    if revision.scenes.is_empty() { return place.scene()? }
+    let s = revision.scenes[place.id()]
+    Scene {
+        place, surfaces: s.surfaces.clone(), boxes: s.boxes.clone(), fixtures: s.fixtures.clone()
+    }
+}

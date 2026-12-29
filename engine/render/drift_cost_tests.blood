@@ -1,0 +1,52 @@
+namespace render
+
+// BLOOD_NO_VERDICT_CACHE=1 blood test --release --show-output --tag profile -k cost_of_a_sustained_low_hover
+priv const HOVER_STEPS: u64 = 600
+
+// Tick zero establishes the timeline. Include it in the first interval
+// so the total spans the same 601 calls as the original ten-second hover.
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn measure_hover(mut h: Drift, source: world.Jet, place: world.Place, trees: [Bough],
+                      course: flight.Course, mut times: [u64]) -> u64 {
+    assert times.len() == HOVER_STEPS
+    let previous = std.perf.now_ns()
+    for tick in 0..=HOVER_STEPS {
+        let seconds = (tick.to_f32() + 0.01) * DRIFT_DT
+        advance(mut h, seconds, source, place, trees, course)
+        if tick == 0 { continue }
+        let now = std.perf.now_ns()
+        times[tick - 1] = now - previous
+        previous = now
+    }
+    let i = latest(h)
+    assert h.count == DRIFT_FRAMES && h.frames[i].tick.to_u64() == HOVER_STEPS
+    h.frames[i].count.black_box()
+}
+
+@tag("profile")
+@timeout(ms: 120000)
+test "cost_of_a_sustained_low_hover" {
+    provide { std.sys.Host } {
+        let launches: [(world.Place, u64); 4] = [(.Appelbacken, 1), (.Varvet, 1), (.Skaret, 1), (.Koket, 0)]
+        for (place, index) in launches {
+            let scene = place.scene()?
+            let site = scene.site_cached(workers.Cache { root: "" })?
+            let wind = sources(scene, site)?
+            let source = world.Jet { center: place.launch(index), up: flight.Z, pressure: 0.7, scale: 1.0 }
+            let h = history()
+            let times = [0u64; 600]
+            let active = 0u64
+            site.with_course { course =>
+                active = measure_hover(mut h, source, place, wind.trees, course, mut times)
+            }
+            assert active > 0 && active <= MATERIAL_LIMIT
+            let total = 0u64
+            for ns in times { total += ns }
+            assert total > 0
+            std.slice.sort_u64(mut times)
+            let mean = std.text.fmt_f64_fixed_ties_even(total.to_f64() / HOVER_STEPS.to_f64() / 1000.0, 1)
+            let p95 = std.text.fmt_f64_fixed_ties_even(times[HOVER_STEPS * 95 / 100 - 1].to_f64() / 1000.0, 1)
+            std.sys.Stdio.eprintln("${place.name()} · $active active · $mean µs/frame · p95 $p95 µs")
+        }
+    }
+}

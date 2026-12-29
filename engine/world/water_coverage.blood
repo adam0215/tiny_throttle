@@ -1,0 +1,215 @@
+namespace world
+
+pub const WATER_EXCURSION: f32 = flight.MAX_RISE + flight.RIPPLE_LIMIT
+priv const RIDGE_STEP: u64 = 4
+priv const RIDGE_WIDTH: u64 = (GRID - 1) / RIDGE_STEP
+priv const INLAND_CONES: u64 = 20
+
+priv struct Ridge {
+    blocks: Vec<[f32; 2]>
+    scale: f32
+}
+
+@derive(Copy)
+priv struct WaterPatch {
+    bounds: frame.Bounds
+    center: flight.V
+    half: f32
+}
+
+/// Grid extrema bound both triangles of every coarse quad, including
+/// the stitches along the detailed neighbours.
+priv fn Ridge.new(s: Site) -> Ridge {
+    let blocks = Vec.with_capacity<[f32; 2]>(RIDGE_WIDTH * RIDGE_WIDTH)
+    for y in 0..RIDGE_WIDTH {
+        for x in 0..RIDGE_WIDTH {
+            let low = std.f32.INFINITY
+            let high = std.f32.NEG_INFINITY
+            for line in (y * RIDGE_STEP)..=(y * RIDGE_STEP + RIDGE_STEP) {
+                let start = line * GRID + x * RIDGE_STEP
+                for i in start..=(start + RIDGE_STEP) {
+                    let h = s.heights[i]
+                    low = low.min(h)
+                    high = high.max(h)
+                }
+            }
+            blocks.push([low, high])
+        }
+    }
+    Ridge { blocks: move blocks, scale: 1.0 / (RIDGE_STEP.to_f32() * s.place.pitch()) }
+}
+
+priv fn Ridge.covers(r: Ridge, lo: flight.V, hi: flight.V, floor: f32, ceiling: f32) -> bool {
+    let side = RIDGE_WIDTH.to_f32()
+    let x0 = (lo.x - 0.035) * r.scale + side * 0.5
+    let y0 = (lo.y - 0.035) * r.scale + side * 0.5
+    let x1 = (hi.x + 0.035) * r.scale + side * 0.5
+    let y1 = (hi.y + 0.035) * r.scale + side * 0.5
+    if !(x0 >= 0.0 && y0 >= 0.0 && x1 < side && y1 < side) { return false }
+    for y in y0.to_u64()..=y1.to_u64() {
+        for x in x0.to_u64()..=x1.to_u64() {
+            let b = r.blocks[y * RIDGE_WIDTH + x]
+            if !(b[0] > floor && b[1] < ceiling) { return false }
+        }
+    }
+    true
+}
+
+priv fn Ridge.blocks_sea(r: Ridge, lens: Lens, crest: f32) -> bool {
+    let eye = lens.eye
+    let near = flight.V.splat(0.14)
+    if eye.z < crest + 2.0 || !r.covers(eye.sub(near), eye.add(near), crest, eye.z - 0.14) { return false }
+    let count = INLAND_CONES.to_f32()
+    let (right, up, axis) = lens.rays()
+    let dx = right.div(count)
+    let dy = up.div(count)
+    let spread = dx.abs().add(dy.abs()).add(flight.V.splat(0.0001))
+    if spread.x.max(spread.y).max(spread.z) * count > 6.24 { return false }
+    for y in 0..INLAND_CONES {
+        for x in 0..INLAND_CONES {
+            let ray = axis.add(dx.scale(2.0 * x.to_f32() + 1.0 - count)).add(dy.scale(2.0 * y.to_f32() + 1.0 - count))
+            let bottom = ray.sub(spread)
+            if bottom.z >= 0.0 { continue }
+            let top = ray.add(spread)
+            let first = (eye.z - crest - 0.04) / -bottom.z
+            let hidden = for d in [first.min(110.0), 32.0, 48.0, 66.0, 84.0, 96.0] {
+                if d > first { continue }
+                let ceiling = eye.z + top.z.min(0.0) * d + 0.04
+                if r.covers(eye.add(bottom.scale(d)), eye.add(top.scale(d)), ceiling, std.f32.INFINITY) {
+                    break true
+                }
+            } else { false }
+            if !hidden { return false }
+        }
+    }
+    true
+}
+
+pub struct WaterCoverage {
+    priv patches: Vec<WaterPatch> = []
+    priv height: f32
+    priv open: bool
+    priv ridge: Option<Ridge> = .None
+}
+
+priv fn wet_patch(s: Site, x: u64, y: u64) -> bool {
+    for j in y..=(y + 8) {
+        let start = j * GRID + x
+        for i in start..=(start + 8) {
+            if s.water[i].depth > -1.0 { return true }
+        }
+    }
+    false
+}
+
+pub fn WaterCoverage.new(s: Site) -> WaterCoverage {
+    let height = s.place.level()
+    let coverage = WaterCoverage { height, open: s.place.sea() }
+    if s.place == .Skaret { coverage.ridge = .Some(Ridge.new(s)) }
+    if coverage.open || s.water.is_empty() { return move coverage }
+    let pitch = s.place.pitch()
+    let half = pitch * 5.0
+    let extent = flight.v(half, half, WATER_EXCURSION)
+    for row in 0..((GRID - 1) / 8) {
+        for col in 0..((GRID - 1) / 8) {
+            if !wet_patch(s, col * 8, row * 8) { continue }
+            let x = ((col * 8).to_f32() - 252.0) * pitch
+            let y = ((row * 8).to_f32() - 252.0) * pitch
+            let center = flight.v(x, y, height)
+            if frame.Bounds.new(center.sub(extent).array(), center.add(extent).array()) is .Some(bounds) {
+                coverage.patches.push(WaterPatch { bounds, center, half })
+            }
+        }
+    }
+    move coverage
+}
+
+/// A negative result skips the entire water pass. Zero keeps the surface
+/// but only reflects the sky. Nearby water also samples the planar image.
+pub fn WaterCoverage.weight(c: WaterCoverage, lens: Lens) -> f32 {
+    let top = c.height + WATER_EXCURSION + if c.open { 0.18 } else { 0.0 }
+    let eye = lens.eye
+    let (right, up, axis) = lens.rays()
+    if eye.z > top && axis.z > right.z.abs() + up.z.abs() { return -1.0 }
+    let altitude = (eye.z - c.height).abs()
+    if c.open {
+        if c.ridge is .Some(r) && r.blocks_sea(lens, top) { return -1.0 }
+        return ((218.0 - altitude) / 70.0).clamp(0.0, 1.0)
+    }
+    let f = lens.frustum()
+    let near = std.f32.INFINITY
+    for patch in c.patches {
+        if !f.intersects(patch.bounds) { continue }
+        let p = eye.sub(patch.center).abs()
+        let delta = flight.v((p.x - patch.half).max(0.0), (p.y - patch.half).max(0.0), altitude)
+        near = near.min(delta.norm2())
+        if near < 42.0 * 42.0 { return 1.0 }
+    }
+    if !near.is_finite() { return -1.0 }
+    ((82.0 - near.sqrt()) / 40.0).clamp(0.0, 1.0)
+}
+
+test "water visibility culls inland views and preserves the pier" {
+    provide { std.sys.Host } {
+        let s = Place.Skaret.scene()?.site()?
+        let area = WaterCoverage.new(s)
+        let eye = flight.v(-5.586, 14.527, 14.99)
+        let sea = Lens.look(eye, flight.v(-6.0, -28.0, 0.0).sub(eye), flight.Z, 0.72, 16.0 / 9.0)
+        let hill = Lens.look(eye, flight.v(-6.356, 19.747, 13.92).sub(eye), flight.Z, 0.72, 16.0 / 9.0)
+        assert area.weight(sea) == 1.0 && area.weight(hill) == -1.0
+    }
+}
+
+test "water visibility agrees with independent height field intersections" {
+    provide { std.sys.Host } {
+        let s = Place.Skaret.scene()?.site()?
+        let land = flight.Field { heights: s.heights.view_of(), width: GRID, pitch: s.place.pitch() }
+        let course = flight.Course { terrain: land }
+        let ridge = Ridge.new(s)
+        let hidden: u64 = 0
+        let checked: u64 = 0
+        for i in 0..192 {
+            let at = flat(-48.0 + 13.0 * (i % 8).to_f32(), 16.0 + 7.0 * (i / 8 % 6).to_f32())
+            let eye = at.add(flight.Z.scale(land.sample(at).height + 5.0 + 0.6 * (i % 15).to_f32()))
+            let t = i.to_f32()
+            let aim = flight.v(0.52 * t.sin(), 1.0, -0.15 - (0.32 * t).cos() * 0.35)
+            let up = flight.v((0.31 * t).cos(), 0.0, 1.0)
+            let lens = Lens.look(eye, aim, up, 0.66 + 0.2 * (0.77 * t).sin(), 1.77)
+            if !ridge.blocks_sea(lens, WATER_EXCURSION) { continue }
+            hidden += 1
+            for y in 0..9 {
+                for x in 0..13 {
+                    let ray = lens.ray(x.to_f32() / 6.0 - 1.0, y.to_f32() / 4.0 - 1.0)
+                    if ray.z >= -0.025 { continue }
+                    let end = eye.add(ray.scale((WATER_EXCURSION - eye.z) / ray.z))
+                    let (hit, _) = course.acoustic_ray(eye, end)
+                    assert hit < 1.0
+                    checked += 1
+                }
+            }
+        }
+        assert hidden >= 10 && checked > 500
+    }
+}
+
+test "water visibility covers the valley stream but not the barn" {
+    provide { std.sys.Host } {
+        let area = WaterCoverage.new(Place.Appelbacken.scene()?.site()?)
+        let river = false
+        assert !area.open
+        for patch in area.patches {
+            let c = patch.center
+            assert c.x.abs() > patch.half || c.y.abs() > patch.half
+            if (c.x - 96.0).abs().max(c.y.abs()) <= patch.half { river = true }
+        }
+        assert river
+    }
+}
+
+test "water visibility rejects sky even with a banked horizon" {
+    let area = WaterCoverage { height: 0.0, open: true }
+    let eye = flight.Z.scale(5.0)
+    assert area.weight(Lens.look(eye, flight.Z, flight.Y, 1.2, 1.8)) == -1.0
+    assert area.weight(Lens.look(eye, flight.Z.neg(), flight.Y, 1.2, 1.8)) == 1.0
+    assert area.weight(Lens.look(eye, flight.X, flight.Y, 1.2, 1.8)) == 1.0
+}

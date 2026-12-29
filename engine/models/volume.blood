@@ -1,0 +1,96 @@
+namespace models
+
+// In FPV the aircraft sits behind the eye. A body-space distance field
+// supplies close reflections on glazing and metal where a screen trace misses.
+pub const WIDTH: u64 = 80
+pub const DEPTH: u64 = WIDTH / 2
+priv const SLICE: u64 = WIDTH * WIDTH
+priv const CELLS: u64 = DEPTH * SLICE
+priv const CENTER: flight.V = flight.V { x: 40.0, y: 40.0, z: 15.0 }
+priv const STEP: u32 = 1 << 24
+
+pub fn mirror(drone: flight.Drone, enabled: bool) -> [f32; 4] {
+    let radius = drone.profile().reach()
+    let slot: u64 = match drone { .Freestyle => 0, .Whoop => 1, .Scout => 2 }
+    [radius, CENTER.x / radius, (slot * DEPTH).to_f32(), if enabled { 1.0 } else { 0.0 }]
+}
+
+priv fn address(p: flight.V) -> Option<u64> {
+    if p.x >= 0.0 && p.x < WIDTH.to_f32() && p.y >= 0.0 && p.y < WIDTH.to_f32()
+        && p.z >= 0.0 && p.z < DEPTH.to_f32() {
+        return .Some(p.x.to_u64() + p.y.to_u64() * WIDTH + p.z.to_u64() * SLICE)
+    }
+    .None
+}
+
+priv fn unorm(value: f32) -> u32 { (value.clamp(0.0, 1.0) * 255.0).round().to_u32() }
+
+priv fn nearest(a: u32, b: u32) -> u32 { if a < b { a } else { b } }
+
+// The high byte stores Manhattan distance, the other three the nearest paint.
+// Sweep in both directions without copying, reversing or wrapping between rows.
+@inline
+priv fn sweep(mut grid: Vec<u32>, back: bool) {
+    for step in 0..CELLS {
+        let i = if back { CELLS - 1 - step } else { step }
+        let best = grid[i]
+        if step % WIDTH > 0 {
+            let neighbor = if back { i + 1 } else { i - 1 }
+            best = nearest(best, grid[neighbor].saturating_add(STEP))
+        }
+        if step % SLICE >= WIDTH {
+            let neighbor = if back { i + WIDTH } else { i - WIDTH }
+            best = nearest(best, grid[neighbor].saturating_add(STEP))
+        }
+        if step >= SLICE {
+            let neighbor = if back { i + SLICE } else { i - SLICE }
+            best = nearest(best, grid[neighbor].saturating_add(STEP))
+        }
+        grid[i] = best
+    }
+}
+
+priv fn bake(drone: flight.Drone, mesh: workers.Aircraft) -> Vec<u32> {
+    let grid = Vec.filled<u32>(CELLS, std.u32.MAX)
+    let scale = CENTER.x * 0.001 / drone.profile().reach()
+    for face in 0..(mesh.faces.len() / 12) {
+        let offset = face * 12
+        let a = vertex_id(mesh.faces, offset) * 52
+        let finish = workers.scalar(mesh.points, a + 36)
+        // The spinning blades and their swept discs are not solid.
+        if finish == 3.0 || finish == -2.0 || finish == 7.0 { continue }
+        let color = point(mesh.points, a + 24)
+        let paint = unorm(color.x) | (unorm(color.y) << 8) | (unorm(color.z) << 16)
+        let p = point(mesh.points, a).scale(scale).add(CENTER)
+        let q = point(mesh.points, vertex_id(mesh.faces, offset + 4) * 52).scale(scale).add(CENTER)
+        let r = point(mesh.points, vertex_id(mesh.faces, offset + 8) * 52).scale(scale).add(CENTER)
+        let edge = p.sub(q).length().max(p.sub(r).length()).max(q.sub(r).length())
+        // Cap subdivision even for an oversized live Studio edit.
+        let n = (edge * 1.5).ceil().clamp(1.0, 128.0).to_u64()
+        let du = q.sub(p).div(n.to_f32())
+        let dv = r.sub(p).div(n.to_f32())
+        for i in 0..=n {
+            let row = p.add(du.scale(i.to_f32()))
+            for j in 0..=(n - i) {
+                let .Some(cell) = address(row.add(dv.scale(j.to_f32()))) else { continue }
+                grid[cell] = nearest(grid[cell], paint)
+            }
+        }
+    }
+    sweep(mut grid, false)
+    sweep(mut grid, true)
+    move grid
+}
+
+/// RGBA8 slices. The lower half of alpha resolves occupancy across a cell.
+/// The upper half encodes a conservative skip through empty space.
+pub fn volume(drone: flight.Drone, mesh: workers.Aircraft) -> Vec<u8> {
+    let grid = bake(drone, mesh)
+    let out: Vec<u8> = Vec.with_capacity(CELLS * 4)
+    for cell in grid {
+        let d = cell >> 24
+        let alpha: u32 = if d == 0 { 0 } else if d >= 33 { 255 } else { 124 + 4 * d }
+        out.push_u32_le((cell & 0x00ff_ffff) | (alpha << 24))
+    }
+    move out
+}

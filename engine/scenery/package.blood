@@ -1,0 +1,9 @@
+Package {
+    name: "frottle-scenery"
+    entry: "scenery.main"
+    caps: [.Fs, .Stdio]
+    deps: [
+        Dep { name: "frottle-world", caps: [.Fs] }
+        Dep { name: "frottle-workers", caps: [.Fs] }
+    ]
+}

@@ -1,0 +1,103 @@
+namespace studio
+
+priv fn vector(mut writer: std.json.Writer, name: str, values: [f32]) {
+    writer.field_array(name) { out => for x in values { out.f32(x) } }
+}
+
+priv fn Placement.write(p: Placement, mut w: std.json.Writer) {
+    w.field_str("palette", module_name(p.palette))
+    w.field_u64("selected", if p.count == 0 { 0 } else { p.selected + 1 })
+    w.field_array("placements") { list =>
+        for i in 0..p.count {
+            let o = p.objects[i]
+            let c = o.center
+            let e = o.size
+            list.begin_object()
+            list.field_str("kind", module_name(o.kind))
+            vector(mut list, "bounds", [c.x, c.y, c.z, e.x, e.y, e.z])
+            list.field_f32("yaw", o.yaw)
+            list.end_object()
+        }
+    }
+}
+
+priv fn Draft.write(d: Draft, mut w: std.json.Writer) {
+    let s = d.settings
+    w.field_str("world", d.place.slug())
+    w.field_u64("launch", d.launch + 1)
+    w.field_f32("time", d.time)
+    w.field_str("material", render.MATERIALS[s.material.to_u64()])
+    vector(mut w, "tint", s.tint.array())
+    w.field_f32("roughness", s.roughness)
+    w.field_f32("metallic", s.metallic)
+    w.field_f32("normal", s.normal)
+    w.field_f32("wear", s.wear)
+    w.field_f32("scale", s.scale)
+    vector(mut w, "sun", [s.day.azimuth, s.day.elevation])
+    w.field_f32("temperature", s.day.temperature)
+    w.field_f32("exposure", s.day.exposure)
+    w.field_f32("fog", s.day.fog)
+    w.field_f32("indirect", s.indirect)
+    w.field_f32("softness", s.softness)
+    w.field_str("tone", TONES[s.tone.to_u64()])
+    w.field_str("reflection", REFLECTIONS[s.reflection.to_u64()])
+    w.field_bool("stochastic", s.stochastic)
+    w.field_str("debug", DEBUG[s.debug.to_u64()])
+    w.field_f32("bloom", s.bloom)
+    w.field_u64("probe", d.probe + 1)
+    w.field_array("probes") { list =>
+        for probe in s.probes {
+            list.begin_array()
+            for v in probe { list.f32(v) }
+            list.end_array()
+        }
+    }
+    d.placement.write(mut w)
+}
+
+priv fn Readout.write(r: Readout, mut w: std.json.Writer) {
+    w.field_bool("shader_error", r.shader_error)
+    w.field_u64("colliders", r.objects)
+    w.field_str("bake", if r.quality is .Some(q) { q.name() } else { "startup" })
+    w.field_bool("stale", r.stale)
+    w.field_f32("bake_ms", r.bake_ms)
+    w.field_u64("cache_hits", r.hits)
+    w.field_u64("stages", r.stages)
+    w.field_u64("samples", r.samples)
+    w.field_f32("fps", r.fps)
+    w.field_f32("p95_ms", r.frame_p95)
+    w.field_f32("cpu_ms", r.cpu_ms)
+    w.field_f32("budget_ms", 14.286)
+}
+
+pub fn Preview.report(p: Preview, catalog: Catalog, revision: u64, readout: Readout) -> str {
+    let w = std.json.Writer.with_capacity(1280 + p.active.placement.count * 96)
+    let c = p.camera
+    w.begin_object()
+    w.field_str("model", p.drone.id())
+    w.field_u64("revision", revision)
+    w.field_str("scene", p.scene())
+    w.field_f32("yaw", c.yaw * flight.DEG)
+    w.field_f32("elevation", c.elevation * flight.DEG)
+    w.field_f32("zoom", c.zoom)
+    w.field_f32("rpm", p.rpm)
+    w.field_f32("diameter_mm", p.diameter)
+    w.field_f32("phase", p.phase * flight.DEG)
+    w.field_str("launch_name", p.launch_title(catalog))
+    w.field_bool("playing", p.playing)
+    w.field_str("workspace", p.workspace.name())
+    w.field_str("subject", p.subject().name())
+    w.field_bool("free", c.free)
+    vector(mut w, "offset", c.focus.array())
+    w.field_bool("profile", p.profile)
+    let options = p.gpu()
+    w.field_str("hdr", p.runtime.hdr())
+    w.field_bool("cache", options.cache)
+    w.field_bool("occlusion", options.occlusion)
+    w.field_bool("distance", options.distance)
+    w.field_bool("smoke", options.stove)
+    p.active.write(mut w)
+    readout.write(mut w)
+    w.end_object()
+    w.finish()
+}

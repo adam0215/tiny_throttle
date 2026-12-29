@@ -1,0 +1,173 @@
+namespace art.winch
+
+// A quay winch with a cast frame, hand brake and exposed reduction gear.
+
+priv const BODY: str = "Cast enamel@4"
+priv const IRON: str = "Outer flange@19"
+priv const WEAR: str = "Primer@19"
+priv const STEEL: str = "Axle@10"
+priv const LINE: str = "Hawser@17"
+priv const OIL: str = "Black lead@7"
+priv const RED: str = "Brake wheel@4"
+priv const BRASS: str = "Bushing@10"
+priv const WHITE: str = "Stencil@4"
+priv const AXLE: [f64; 3] = [0.0, 0.0, 0.756]
+
+priv fn frame(mut kit: art.Kit, mut grain: art.Grain) needs { art.Angles } {
+    kit.loft(IRON, [0.0, 0.0, 0.0], [
+        [0.0, 0.764, 0.861, 0.0], [0.091, 0.764, 0.861, 0.0], [0.123, 0.749, 0.838, 0.0]
+    ], 0.064)
+    kit.proxy([0.0, 0.0, 0.061], [1.486, 1.671, 0.122])
+    for y in [-0.717f64, 0.717] {
+        for x in [-0.661f64, 0.661] {
+            kit.cylinder(OIL, [x, y, 0.127], art.Z, 0.068, 0.017, 10)
+            kit.cylinder(STEEL, [x, y, 0.157], art.Z, 0.049, 0.048, 6)
+            kit.cylinder(WEAR, [x, y, 0.183], art.Z, 0.027, 0.039, 8)
+        }
+    }
+
+    // Curved cast cheeks with three-web reinforcement. The bearing and
+    // winding drum rest on the same axis no matter how the winch is placed.
+    for s in art.SIDES {
+        let axis = art.mul(art.Y, s)
+        let p = art.add(AXLE, art.mul(axis, 0.622))
+        let pose: [[f64; 3]; 3] = [art.mul(art.X, -s), art.Z, axis]
+        let outline: [[f64; 2]; 10] = [
+            [-0.604, -0.641], [0.612, -0.641], [0.612, -0.529], [0.224, 0.083], [0.147, 0.174],
+            [0.073, 0.213], [-0.068, 0.213], [-0.155, 0.183], [-0.219, 0.106], [-0.604, -0.542]
+        ]
+        kit.plate(BODY, p, outline, 0.159, pose, 0.024, IRON, BODY)
+        kit.proxy(art.add(p, [0.0, 0.0, -0.268]), [1.052, 0.148, 0.739])
+        for x in [-0.534f64, 0.0, 0.534] {
+            kit.beam(BODY, art.add(p, [x, s*0.079, -0.612]), art.add(p, [0.0, s*0.081, -0.042]), 0.089)
+        }
+        kit.box(IRON, [0.0, s*0.621, 0.176], [1.282, 0.282, 0.112])
+        kit.cylinder(OIL, p, axis, 0.192, 0.204, 18)
+        kit.cylinder(BRASS, art.add(p, art.mul(axis, 0.108)), axis, 0.142, 0.054, 17)
+        kit.cylinder(STEEL, art.add(p, art.mul(axis, 0.152)), axis, 0.092, 0.183, 16)
+        for j in 0..6 {
+            let a = art.TAU*j.to_f64()/6.0
+            kit.cylinder(
+                STEEL, art.add(p, [0.169*art.Angles.cos(a), s*0.109, 0.169*art.Angles.sin(a)]), axis, 0.017, 0.041,
+                6
+            )
+        }
+        let decal = art.decal(art.add(p, art.mul(axis, 0.087)), pose[0], art.Z)
+        for _ in 0..18 {
+            let x = grain.uniform(-0.457, 0.442)
+            let z = -0.583 + (0.287*grain.random()*(1.0 - (x/0.5).abs()))
+            decal.wear(mut kit, WEAR, x, z, grain.uniform(0.062, 0.149), grain.uniform(0.032, 0.118), mut grain, 0.0, 6)
+        }
+    }
+}
+
+priv fn spool(mut kit: art.Kit) needs { art.Angles } {
+    kit.cylinder(OIL, AXLE, art.Y, 0.292, 1.182, 28)
+    kit.proxy(AXLE, [0.756, 0.756, 0.918], art.Y, true)
+    for s in art.SIDES {
+        let axis = art.mul(art.Y, s)
+        let p = art.add(AXLE, art.mul(axis, 0.477))
+        kit.shell(BODY, p, axis, [
+            [-0.036, 0.227], [-0.036, 0.491], [-0.021, 0.512], [0.025, 0.512], [0.056, 0.467],
+            [0.056, 0.137], [0.037, 0.095]
+        ], 28)
+        kit.cylinder(IRON, p, axis, 0.524, 0.029, 28)
+        for i in 0..7 {
+            let t = art.TAU*i.to_f64()/7.0
+            let a = art.add(p, art.mul(axis, 0.057))
+            kit.beam(BODY, a, art.add(a, [0.446*art.Angles.cos(t), 0.0, 0.446*art.Angles.sin(t)]), 0.046)
+        }
+        kit.proxy(p, [1.026, 1.026, 0.092], axis, true)
+    }
+
+    // A continuous helix pays out through a roller fairlead, then
+    // doubles back onto a pin in the bedplate.
+    kit.cylinder(LINE, AXLE, art.Y, 0.326, 0.867, 24)
+    let rope = Vec.with_capacity<[f64; 4]>(289)
+    for i in 0..289 {
+        let angle = art.TAU*i.to_f64()/24.0
+        let y = -0.393 + 0.796*i.to_f64()/288.0
+        rope.push([0.329*art.Angles.sin(angle), y, 0.756 + 0.329*art.Angles.cos(angle), 0.037])
+    }
+    kit.tube(LINE, rope, 6)
+    kit.tube(LINE, art.bezier(rope[rope.len() - 1], [
+        art.span([0.391, 0.414, 1.107, 0.037], [0.486, 0.056, 0.523, 0.036], [0.649, 0.063, 0.382, 0.036], 10),
+        art.span([0.813, 0.075, 0.216, 0.036], [0.498, -0.266, 0.191, 0.036], [0.543, -0.371, 0.277, 0.037], 10),
+        art.span([0.546, -0.445, 0.332, 0.037], [0.761, -0.425, 0.323, 0.037], [0.656, -0.289, 0.209, 0.037], 8)
+    ]), 7)
+    kit.cylinder(STEEL, [0.604, -0.363, 0.247], art.Z, 0.053, 0.272, 12)
+    kit.cylinder(IRON, [0.604, -0.363, 0.38], art.Z, 0.086, 0.036, 10)
+    for s in art.SIDES {
+        let p: [f64; 3] = [0.641, 0.069 + (s*0.187), 0.243]
+        kit.cylinder(IRON, p, art.Z, 0.061, 0.266)
+        kit.cylinder(STEEL, art.add(p, [0.0, 0.0, 0.119]), art.Z, 0.073, 0.043, 12)
+    }
+    kit.cylinder(WEAR, [0.64, 0.069, 0.28], art.Y, 0.068, 0.374)
+}
+
+priv fn gear(mut kit: art.Kit, center: [f64; 3], teeth: u64, radius: f64) needs { art.Angles } {
+    let p = center
+    kit.cylinder(IRON, p, art.Y, radius*0.58, 0.078, teeth)
+    kit.shell(OIL, p, art.Y, [
+        [-0.049, radius*0.789], [-0.049, radius], [0.049, radius], [0.049, radius*0.789],
+        [-0.049, radius*0.789]
+    ], teeth)
+    for j in 0..teeth {
+        let a = art.TAU*j.to_f64()/teeth.to_f64()
+        let out: [f64; 3] = [art.Angles.cos(a), 0.0, art.Angles.sin(a)]
+        let radial: [[f64; 3]; 3] = [out, art.Y, [-art.Angles.sin(a), 0.0, art.Angles.cos(a)]]
+        kit.box(STEEL, art.add(p, art.mul(out, radius + 0.013)), [0.049, 0.084, 0.041], radial)
+        if j % 4 == 0 {
+            kit.beam(IRON, art.add(p, art.mul(out, radius*0.476)), art.add(p, art.mul(out, radius*0.868)), 0.063, 0.068)
+        }
+    }
+    kit.cylinder(WEAR, p, art.Y, radius*0.422, 0.109, 16)
+    kit.cylinder(BRASS, p, art.Y, radius*0.233, 0.122, 13)
+    kit.cylinder(STEEL, p, art.Y, radius*0.137, 0.158, 8)
+}
+
+priv fn brake(mut kit: art.Kit) needs { art.Angles } {
+    gear(mut kit, [0.0, -0.911, 0.756], 24, 0.316)
+    gear(mut kit, [-0.473, -0.911, 0.616], 12, 0.144)
+    kit.rod(STEEL, [-0.473, -0.911, 0.616], [-0.473, -0.576, 0.616], 0.054)
+    kit.beam(BODY, [-0.561, -0.616, 0.203], [-0.473, -0.616, 0.616], 0.131)
+    kit.cylinder(IRON, [-0.473, -0.626, 0.616], art.Y, 0.111, 0.193, 14)
+    kit.proxy([0.0, -0.904, 0.756], [0.681, 0.681, 0.124], art.Y, true)
+    let arm: [f64; 3] = [-0.473, -1.012, 0.616]
+    let up = art.add(arm, [-0.228, 0.0, 0.249])
+    kit.rod(RED, arm, up, 0.039, 8)
+    kit.rod(IRON, arm, art.add(arm, [0.0, 0.089, 0.0]), 0.064, 8)
+    kit.rod(OIL, up, art.add(up, [0.0, -0.221, 0.0]), 0.047)
+    let wheel: [f64; 3] = [0.0, 0.961, 0.756]
+    kit.rod(STEEL, wheel, [0.0, 0.772, 0.756], 0.056)
+    let rim: [[f64; 4]; 24] = [[0.0; 4]; 24]
+    for j in 0..24 {
+        let t = art.TAU*j.to_f64()/24.0
+        let p = art.add(wheel, [0.332*art.Angles.cos(t), 0.0, 0.332*art.Angles.sin(t)])
+        rim[j] = art.sample(p, 0.038)
+    }
+    kit.tube(RED, rim, 9, true)
+    for i in 0..6 { kit.beam(RED, wheel, art.point(rim[4*i]), 0.039, 0.037) }
+    kit.cylinder(BRASS, wheel, art.Y, 0.089, 0.092, 10)
+    kit.proxy(wheel, [0.702, 0.702, 0.069], art.Y, true)
+    let face = art.decal([0.773, 0.0, 0.059], art.Y, art.Z)
+    face.stripe(mut kit, OIL, 0.0, 0.0, 0.36, 0.094)
+    face.stencil(mut kit, WHITE, [0.0, 0.0], "2 t", 0.076, 0.009)
+}
+
+pub fn build(mut kit: art.Kit) needs { art.Angles } {
+    kit.paint(BODY, [31, 99, 91])
+    kit.paint(IRON, [92, 83, 72])
+    kit.paint(WEAR, [139, 66, 42])
+    kit.paint(STEEL, [144, 153, 143])
+    kit.paint(LINE, [168, 139, 99])
+    kit.paint(OIL, [45, 50, 49])
+    kit.paint(RED, [189, 58, 31])
+    kit.paint(BRASS, [168, 124, 54])
+    kit.paint(WHITE, [218, 210, 192])
+
+    let grain = art.Grain.seed(1978)
+    frame(mut kit, mut grain)
+    spool(mut kit)
+    brake(mut kit)
+}

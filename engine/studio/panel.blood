@@ -1,0 +1,169 @@
+namespace studio
+
+pub const WIDTH: f32 = 336.0
+pub const HEIGHT: f32 = 626.0
+pub const INSET: f32 = 20.0
+pub const SPAN: f32 = WIDTH - 2.0 * INSET
+pub const BAR: f32 = SPAN - 16.0
+pub const PAGE: u64 = 24
+pub const SHOTS: u64 = 18
+pub const STRUCTURES: u64 = (world.IMPORTS + PAGE - 1) / PAGE
+pub const PAGES: u64 = STRUCTURES + (world.MODELS + PAGE - 1) / PAGE
+
+@derive(Copy, Eq)
+pub enum Control {
+    Tab(Workspace), View(Angle), Aircraft, Scene, Adjust(Slider), Debug, Reset, Profile,
+    Sample(Subject), Material(bool), Environment, Launch, Tour, Shot(u64), Gallery(u64), Fly,
+    Palette, Choice(u64), Group(u64), Add, Delete, Probes, Probe(bool), ResetProbe, BloomOn,
+    SaveScene, LoadScene, Undo, Focus, Block(bool), ToggleDebug(u32), Tone, Reflection,
+    Stochastic, BakeScene(Bake), Save(u64), Recall(u64), Pin, Compare,
+}
+
+@derive(Copy, Eq)
+pub enum Notice { Saved, Loaded, SaveError, LoadError, EditError, ModelError, SceneryError, Restart }
+
+pub struct Panel {
+    pub preview: Preview
+    pub hover: Option<Control> = .None
+    pub readout: Readout = Readout {}
+    pub notice: Option<Notice> = .None
+}
+
+pub fn Panel.new() -> Panel { Panel { preview: Preview.new() } }
+
+@derive(Copy)
+pub struct Cell {
+    pub id: Control = .Debug
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+    pub width: f32 = 0.0
+}
+
+/// All workspaces fit 48 controls including the open material palette. Use
+/// the same logical rectangles for rendering and hit testing at every scale.
+pub struct Layout {
+    pub cells: [Cell; 48] = [Cell {}; 48]
+    pub count: u64 = 0
+}
+
+priv fn Layout.add(mut l: Layout, id: Control, x: f32, y: f32, width: f32) {
+    assert l.count < l.cells.len()
+    l.cells[l.count] = Cell { id, x, y, width }
+    l.count += 1
+}
+
+priv fn Layout.row(mut l: Layout, y: f32, controls: [Control]) {
+    let pitch = (SPAN + 4.0) / controls.len().to_f32()
+    for i in 0..controls.len() { l.add(controls[i], INSET + pitch * i.to_f32(), y, pitch - 4.0) }
+}
+
+priv fn Layout.sliders(mut l: Layout, y: f32, values: [Slider]) {
+    for i in 0..values.len() { l.add(.Adjust(values[i]), INSET, y + 32.0 * i.to_f32(), SPAN) }
+}
+
+pub fn palette_page(id: u64) -> u64 {
+    if id < world.IMPORTS { id / PAGE } else { STRUCTURES + (id - world.IMPORTS) / PAGE }
+}
+
+priv fn page_items(page: u64) -> (u64, u64) {
+    let (first, end) = if page < STRUCTURES { (page * PAGE, world.IMPORTS) }
+        else { (world.IMPORTS + (page - STRUCTURES) * PAGE, world.MODULES) }
+    (first, std.num.min(first + PAGE, end))
+}
+
+priv fn Layout.tabs(mut l: Layout, y: f32, page: u64, pages: u64, gallery: bool) {
+    let first = std.num.min(page.saturating_sub(1), pages.saturating_sub(3))
+    let ids: [Control; 3] = [.Debug; 3]
+    for i in 0..3 {
+        ids[i] = if gallery { .Gallery(first + i) } else { .Group(first + i) }
+    }
+    l.row(y, ids[0..std.num.min(pages, 3)])
+}
+
+priv fn Layout.gallery(mut l: Layout, shots: u64, gallery_page: u64) {
+    let columns: u64 = if shots > 10 { 3 } else { 2 }
+    let pages = (shots + SHOTS - 1) / SHOTS
+    let page = std.num.min(gallery_page, pages.saturating_sub(1))
+    if pages > 1 { l.tabs(229.0, page, pages, true) }
+    let i = page * SHOTS
+    let end = std.num.min(i + SHOTS, shots)
+    let y: f32 = if pages > 1 { 259.0 } else { 256.0 }
+    while i < end {
+        let ids: [Control; 3] = [.Shot(i), .Shot(i + 1), .Shot(i + 2)]
+        l.row(y, ids[0..std.num.min(end - i, columns)])
+        i += columns
+        y += 30.0
+    }
+}
+
+priv fn Layout.palette(mut l: Layout, p: Preview) {
+    let material = p.workspace == .Material
+    let (first, end) = if material { (0u64, render.MATERIALS.len() + 1) } else { page_items(p.palette_page) }
+    if !material { l.tabs(175.0, p.palette_page, PAGES, false) }
+    let i = first
+    let y: f32 = if material { 182.0 } else { 211.0 }
+    while i < end {
+        let ids: [Control; 3] = [.Choice(i), .Choice(i + 1), .Choice(i + 2)]
+        l.row(y, ids[0..std.num.min(end - i, 3)])
+        i += 3
+        y += 30.0
+    }
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+pub fn Preview.layout(p: Preview, catalog: Catalog) -> Layout {
+    let l = Layout {}
+    l.add(.Debug, WIDTH - 126.0, 16.0, 106.0)
+    l.row(60.0, [.Tab(.Model), .Tab(.Material), .Tab(.World), .Tab(.Lighting)])
+    match p.workspace {
+        .Model => {
+            l.row(103.0, [.Aircraft])
+            l.row(164.0, [.View(.ThreeQuarter), .View(.Front)])
+            l.row(197.0, [.View(.Side), .View(.Top)])
+            l.row(246.0, [.Scene])
+            l.sliders(306.0, [.Speed, .Diameter])
+        }
+        .Material => {
+            l.row(108.0, [.Material(false), .Palette, .Material(true)])
+            l.row(146.0, [.Sample(.Swatch), .Sample(.Model), .Sample(.World)])
+            if !p.palette_open { l.sliders(189.0, COLOR) }
+        }
+        .World => {
+            l.row(104.0, [.Environment, .Launch, .Tour])
+            l.row(136.0, [.Palette, .Add, .Undo])
+            if !p.palette_open {
+                l.row(197.0, [.Fly, .ToggleDebug(7), .ToggleDebug(8)])
+                if p.active.placement.count == 0 {
+                    l.row(168.0, [.View(.ThreeQuarter), .View(.Top)])
+                    l.gallery(catalog.shots[p.active.place.id()].len(), p.gallery_page)
+                } else {
+                    l.row(168.0, [.Block(false), .Focus, .Delete, .Block(true)])
+                    l.sliders(226.0, TRANSFORM)
+                }
+            }
+        }
+        .Lighting => {
+            l.row(104.0, [.Tone, .BloomOn, .Probes])
+            if p.editing_probes {
+                l.row(139.0, [.Probe(false), .ResetProbe, .Probe(true)])
+                l.sliders(191.0, PROBE)
+                l.row(338.0, [.ToggleDebug(6), .Reflection])
+                l.row(371.0, [.Stochastic])
+            } else { l.sliders(138.0, LIGHT) }
+            l.row(409.0, [.BakeScene(.Quick), .BakeScene(.Final)])
+        }
+    }
+    if p.palette_open && (p.workspace == .World || p.workspace == .Material) { l.palette(p) }
+    l.row(466.0, [.Save(0), .Recall(0), .Save(1), .Recall(1)])
+    l.row(501.0, [.Pin, .Compare, .Reset])
+    l.row(548.0, [.Profile, .SaveScene, .LoadScene])
+    l
+}
+
+pub fn Layout.hit(l: Layout, x: f32, y: f32) -> Option<Control> {
+    for i in 0..l.count {
+        let c = l.cells[i]
+        if x >= c.x && x < c.x + c.width && y >= c.y && y < c.y + 29.0 { return .Some(c.id) }
+    }
+    .None
+}

@@ -1,0 +1,163 @@
+namespace forge
+
+priv fn glb(json: str, points: [f32], ids: [u32] = []) -> Vec<u8> {
+    let text: [u8] = json
+    let n = ((text.len() + 3) / 4) * 4
+    let size = (points.len() + ids.len()) * 4
+    let buf = std.bytes.Bytes.new()
+    buf.push_str("glTF")
+    buf.push_u32_le(2)
+    buf.push_u32_le((n + size + 28).to_u32())
+    buf.push_u32_le(n.to_u32())
+    buf.push_str("JSON")
+    buf.push_str(json)
+    while buf.len() % 4 != 0 { buf.push_byte(' ') }
+    buf.push_u32_le(size.to_u32())
+    buf.push_u32_le(0x004e4942)
+    put_floats(mut buf, points)
+    for id in ids { buf.push_u32_le(id) }
+    std.bytes.Bytes.into_vec(move buf)
+}
+
+priv fn triangle_source() -> Vec<u8> {
+    let json = r#"{
+        "asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],
+        "nodes":[{"translation":[1,2,3],"children":[1,2]},
+                 {"mesh":0,"scale":[2,1,-1]},
+                 {"mesh":0,"name":"COLLIDER_box_01"}],
+        "meshes":[{"primitives":[{"attributes":{"POSITION":0},"material":0}]}],
+        "materials":[{"name":"timber@17","pbrMetallicRoughness":{"baseColorFactor":[1,0.5,0.25,1]}}],
+        "buffers":[{"byteLength":36}],
+        "bufferViews":[{"buffer":0,"byteLength":36}],
+        "accessors":[{"bufferView":0,"componentType":5126,"count":3,
+            "type":"VEC3","min":[0,0,0],"max":[1,1,1]}]
+    }"#
+    glb(json, [0.0,0.0,0.0, 1.0,0.0,0.0, 0.0,1.0,1.0])
+}
+
+test "import, verify, annotate and reuse a static GLB with a separate collider" {
+    provide { std.sys.Host } {
+        let data = triangle_source()
+        let pack = import_model(data, ".")?
+        let bytes = encode(pack)?
+        assert same(pack, workers.Pack.decode(bytes)?)
+        assert pack.size == [2.0, 1.0, 1.0] && pack.proxies.len() == 1
+        assert pack.parts.len() == 1 && pack.parts[0].paint[3] == 17.0
+        assert pack.parts[0].near.triangles.len() == 1 && pack.parts[0].far.triangles.len() == 1
+        let charts = atlas(pack)
+        assert charts.resolution == 32 && charts.charts.len() == 1
+        let preview = std.bytes.Bytes.into_str(std.bytes.Bytes.from_vec(obj(pack, charts)?))?
+        assert preview.split("vt ").len() == 4 && preview.contains("f 1/1/1 2/2/2 3/3/3")
+        assert (try import_model(data[0..data.len() - 3], ".")) is .Err(_)
+        let profiles = bake_distance(pack)?
+        assert profiles.len() == 1 && profiles[0] == 0
+        let table = Distance {}
+        table.add(pack)?
+        table.add(pack, .Some(pack.clone()))?
+        let out = Distance.finish(move table)
+        assert out.len() == 14 && out[0] == 12 && out[4] == 13 && out[8] == 14
+
+        let changed = pack.clone()
+        changed.parts[0].paint[3] = 18.0
+        assert !same(pack, changed, true)
+        assert (try bake_distance(pack, .Some(move changed))) is .Err(_)
+    }
+}
+
+test "unreferenced positions do not rescale the model or the collision proxy" {
+    let json = r#"{
+        "asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0,1]}],
+        "nodes":[{"mesh":0},{"mesh":0,"name":"COLLIDER_box_01"}],
+        "meshes":[{"primitives":[{"attributes":{"POSITION":0},"indices":1}]}],
+        "buffers":[{"byteLength":60}],
+        "bufferViews":[{"buffer":0,"byteLength":48},{"buffer":0,"byteOffset":48,"byteLength":12}],
+        "accessors":[{"bufferView":0,"componentType":5126,"count":4,
+            "type":"VEC3","min":[0,0,0],"max":[81,67,49]},
+            {"bufferView":1,"componentType":5125,"count":3,"type":"SCALAR"}]
+    }"#
+    let points: [f32; 12] = [0.0,0.0,0.0, 1.0,0.0,0.0, 0.0,1.0,1.0, 81.0,67.0,49.0]
+    provide { std.sys.Host } {
+        let pack = import_model(glb(json, points, [0,1,2]), ".")?
+        assert pack.size == [1.0; 3] && pack.proxies.len() == 1
+        assert pack.proxies[0].center == [0.0; 3] && pack.proxies[0].size == [1.0; 3]
+        assert (try import_model(glb(json, points, [0,1,4]), ".")) is .Err(_)
+    }
+}
+
+priv fn xy(x: f32, y: f32, ambient: f32 = 1.0, normal: flight.V = flight.Z) -> workers.Vertex {
+    workers.Vertex { point: [x, y, 0.0], normal: normal.array(), ambient }
+}
+
+priv fn strip(mut g: Source, x: f32, y: f32, width: f32, height: f32) {
+    let a = xy(x, y)
+    let b = xy(x + width, y + height)
+    g.faces.push([a, xy(x + width, y), b])
+    g.faces.push([a, b, xy(x, y + height)])
+}
+
+test "both LOD profiles keep transferred normals facing the visible side" {
+    let a = xy(0.0, 0.0, 1.0, flight.Z.neg())
+    let b = workers.Vertex { point: [1.0, 0.0, 0.0], ..a }
+    let c = workers.Vertex { point: [0.0, 1.0, 0.0], ..a }
+    let g = Source { paint: [1.0; 4], faces: [[a,b,c]] }
+    let parts = build([move g], [1.0, 1.0, 0.001])?
+    for v in parts[0].near.vertices { assert v.normal[2] > 0.0 }
+    for v in parts[0].far.vertices { assert v.normal[2] > 0.0 }
+}
+
+test "distant visibility transfers by area from each near face" {
+    let mesh = workers.Mesh { triangles: [[0,1,2],[3,4,5]] }
+    let offsets: [f32; 2] = [0.007, 0.012]
+    let ambient: [f32; 2] = [0.3, 0.8]
+    for i in 0..2 {
+        let p = offsets[i]
+        mesh.vertices.push(xy(p, p, ambient[i]))
+        mesh.vertices.push(xy(1.0 + p, p, ambient[i]))
+        mesh.vertices.push(xy(p, 1.0 + p, ambient[i]))
+    }
+    let far = simplify(mesh, 2.0 / 38.0, .Some(2.0 / 21.0))?
+    assert far.triangles.len() == 1
+    for v in far.vertices { assert (v.ambient - 0.55).abs() < 1.0e-5 }
+}
+
+test "adaptive refinements preserve thin rails without retaining every grid cell" {
+    let g = Source { paint: [1.0; 4] }
+    strip(mut g, -1.0, -0.5, 0.45, 1.0)
+    strip(mut g, 0.13, 0.011, 0.87, 0.004)
+    let parts = build([move g], [2.0, 1.0, 0.001])?
+    assert same_outline(parts[0].near, parts[0].far, 2.0 / 38.0)
+
+    let grid = Source { paint: [1.0; 4] }
+    for i in 0..32 {
+        for j in 0..32 {
+            strip(mut grid, (i.to_f32() - 16.0)/32.0, (j.to_f32() - 16.0)/32.0, 1.0/32.0, 1.0/32.0)
+        }
+    }
+    let sheet = build([move grid], [1.0, 1.0, 0.001])?
+    assert sheet[0].near.triangles.len() == 2048 && sheet[0].far.triangles.len() < 1024
+    assert same_outline(sheet[0].near, sheet[0].far, 1.0 / 38.0)
+}
+
+test "fine normals blend by area but preserve a perpendicular seam" {
+    let a = xy(0.0, 0.0)
+    let b = xy(1.0, 0.0)
+    let c = xy(0.0, 1.0)
+    let side = workers.Vertex { point: [0.0, 0.0, 1.0], normal: flight.X.array(), ..a }
+    let tilt = flight.v(0.16, 0.0, 1.0).unit()
+    let g = Source { paint: [1.0; 4] }
+    g.faces.push([a,b,c])
+    g.faces.push([xy(0.0, 0.0, 1.0, tilt), c, xy(-1.0, 0.0, 1.0, tilt)])
+    g.faces.push([xy(0.0, 0.0, 1.0, flight.X), xy(0.0, 1.0, 1.0, flight.X), side])
+    let parts = build([move g], [2.0, 1.0, 1.0])?
+    let origins: u64 = 0
+    let blended = false
+    let crisp = false
+    for v in parts[0].near.vertices {
+        if v.point == a.point {
+            origins += 1
+            if v.normal[0] >= 0.07 && v.normal[0] < 0.09 { blended = true }
+            if v.normal == side.normal { crisp = true }
+        }
+    }
+    assert origins == 2 && blended && crisp
+}

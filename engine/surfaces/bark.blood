@@ -1,0 +1,47 @@
+namespace surfaces
+
+priv fn furrow(uv: flight.V, width: u64, height: u64) -> f32 {
+    let p = point((uv.x + 1.0) * width.to_f32(), (uv.y + 1.0) * height.to_f32())
+    let ax = p.x.floor().to_u64()
+    let ay = p.y.floor().to_u64()
+    let inside = point(p.x.fract(), p.y.fract())
+    let closest: f32 = 4.0
+    let next: f32 = 4.0
+    for j in 0..3 {
+        for i in 0..3 {
+            let u = (ax + i) % width
+            let v = (ay + j) % height
+            let offset = point(noise(u, v), noise(v + 73, u + 91)).scale(0.854)
+            let ray = point(i.to_f32() - 0.5, j.to_f32() - 0.5).add(offset).sub(inside)
+            let d = ray.norm2()
+            next = next.min(closest.max(d))
+            closest = closest.min(d)
+        }
+    }
+    (next.sqrt() - closest.sqrt()).min(0.55)
+}
+
+priv fn bark_height(p: flight.V) -> f32 {
+    let uv = p.div(SIDE.to_f32())
+    let q = uv.scale(std.f32.TAU)
+    let drift = (q.y * 3.0 + (q.x * 2.0).cos()).sin() + 0.32 * (q.y * 7.0 + q.x * 5.0).sin()
+    let bent = uv.add(point(drift * 0.012, (q.x * 6.0 + q.y * 2.0).cos() * 0.017))
+    let coarse = (furrow(bent, 12, 4) * 3.91).min(1.0).sqrt()
+    let fine = (furrow(bent, 29, 11) * 6.2).min(1.0)
+    let grain = (q.x * 87.0 + drift * 4.0 + q.y * 2.0).cos()
+    let flake = (furrow(bent, 42, 17) * 7.6).min(1.0) * (0.14 - 0.073 * coarse)
+    (0.081 + coarse * 0.637 + fine * 0.218 + grain * 0.039 + flake).min(1.0)
+}
+
+priv fn bark(p: flight.V, dust: f32) -> flight.V {
+    let h = bark_height(p)
+    let fibre = noise(p.x.to_u64() + 11, p.y.to_u64() / 3)
+    flight.v(h, h * 0.815 + fibre * 0.231 + dust * 0.196, h)
+}
+
+test "bark furrows meet around the trunk" {
+    for y in 0..SIDE {
+        let p = point(0.0, y.to_f32())
+        assert (bark_height(p) - bark_height(p.add(point(256.0, 0.0)))).abs() < 0.001
+    }
+}

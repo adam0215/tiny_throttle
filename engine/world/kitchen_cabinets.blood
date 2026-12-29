@@ -1,0 +1,202 @@
+namespace world
+
+priv const GROUT: [f32; 4] = [0.71, 0.68, 0.62, 6.0]
+priv const TILE: [f32; 4] = [0.917, 0.894, 0.84, 23.0]
+priv const STAINLESS: [f32; 4] = [0.71, 0.73, 0.71, 5.0]
+priv const OVEN_GLASS: [f32; 4] = [0.16, 0.162, 0.154, 29.0]
+priv const BAY: f32 = 0.65
+priv const RANGE: f32 = 2.22
+
+// Model each bank along local X. The return rotates the entire assembly,
+// including all contacts, with the worktop just in front of y=0.
+priv fn cabinets(mut s: Scene) needs { std.sys.Fs } fails { workers.Invalid } {
+    s.group(flight.V {}, xyz(0.0, 2.62, 0.0), 0.0, range_wall)?
+    s.group(flight.V {}, xyz(4.17, 0.0, 0.0), -std.f32.HALF_PI, sink_wall)?
+}
+
+// Inset centre, 19 mm rails and stiles. The inner bevel catches window light.
+priv fn panel(mut s: Scene, c: flight.V, w: f32, h: f32, color: [f32; 4]) {
+    let rim = (h * 0.26).min(0.055)
+    let inner_w = w - 2.0 * rim
+    let inner_h = h - 2.0 * rim
+    let core = xyz(inner_w + 0.006, 0.012, inner_h + 0.006)
+    s.block(c.add(flight.Y.scale(0.007)), core, tint(color, 0.988))
+    for d in BOTH {
+        let x = flight.X.scale(d)
+        let z = flight.Z.scale(d)
+        s.block(c.add(x.scale(w - rim).scale(0.5)), xyz(rim, 0.019, h), color)
+        s.block(c.add(z.scale(h - rim).scale(0.5)), xyz(inner_w + 0.002, 0.019, rim), color)
+        let side = c.add(x.scale(inner_w - 0.005).scale(0.5))
+        let lip = c.add(z.scale(inner_h - 0.005).scale(0.5))
+        s.oriented(side, xyz(0.011, 0.006, inner_h + 0.015), turn_z(-d * 0.65), tint(color, 0.975))
+        s.oriented(lip, xyz(inner_w - 0.006, 0.006, 0.011), turn_x(d * 0.65), tint(color, 0.975))
+    }
+}
+
+priv fn knob(mut s: Scene, p: flight.V) {
+    // Patinated backplate and turned shoulders around the brass spindle.
+    let parts: [(f32, f32, f32, [f32; 4]); 4] = [
+        (0.010, 0.0016, 0.038, tint(BRASS, 0.48)), (0.012, 0.003, 0.035, BRASS),
+        (0.015, 0.004, 0.026, tint(BRASS, 0.81)), (0.031, 0.004, 0.023, BRASS),
+    ]
+    for (y, depth, width, finish) in parts {
+        let a = p.sub(flight.Y.scale(y - depth * 0.5))
+        let b = p.sub(flight.Y.scale(y + depth * 0.5))
+        rod(mut s, a, b, width, finish)
+    }
+    bar(mut s, p.sub(flight.Y.scale(0.011)), p.sub(flight.Y.scale(0.039)), 0.019, BRASS)
+    s.sphere(p.sub(flight.Y.scale(0.039)), xyz(0.034, 0.017, 0.034), BRASS)
+}
+
+priv fn pull(mut s: Scene, p: flight.V) needs { std.sys.Fs } fails { workers.Invalid } {
+    let base = p.sub(xyz(0.0, 0.024, 0.021))
+    let _ = s.on_base(SKALKOPP_ID.to_u64(), base, flight.V.splat(1.0), flight.Q {})?
+}
+
+priv fn cabinet_door(mut s: Scene, x: f32, y: f32, base: f32, top: f32, side: f32) {
+    panel(mut s, xyz(x, y, (base + top) * 0.5), BAY - 0.021, top - base - 0.008, KITCHEN_SAGE)
+    let h = if base > 1.3 { base + 0.083 } else { top - 0.082 }
+    knob(mut s, xyz(x + 0.242 * side, y, h))
+}
+
+priv fn drawer(mut s: Scene, x: f32, z: f32, h: f32) needs { std.sys.Fs } fails { workers.Invalid } {
+    panel(mut s, xyz(x, 0.0, z), BAY - 0.021, h, KITCHEN_SAGE)
+    pull(mut s, xyz(x, 0.0, z + 0.5 * h - 0.031))?
+}
+
+priv fn drawers(mut s: Scene, x: f32) needs { std.sys.Fs } fails { workers.Invalid } {
+    for (z, h) in [(0.261f32, 0.29f32), (0.555, 0.284), (0.799, 0.19)] { drawer(mut s, x, z, h)? }
+}
+
+priv fn base_unit(mut s: Scene, x: f32, w: f32) {
+    s.solid([x, 0.351, 0.055], [w, 0.556, 0.11], tint(KITCHEN_SAGE, 0.68))
+    s.solid([x, 0.319, 0.503], [w, 0.624, 0.786], tint(KITCHEN_SAGE, 0.76))
+    for side in BOTH {
+        let end = x + (w * 0.5 - 0.009) * side
+        s.trim([end, 0.026, 0.5], [0.017, 0.071, 0.792], KITCHEN_SAGE)
+    }
+}
+
+priv fn range_wall(mut s: Scene) needs { std.sys.Fs } fails { workers.Invalid } {
+    // Full-height integrated fridge, freezer and oven to the left.
+    s.solid([-0.38, 0.317, 1.254], [1.30, 0.624, 2.508], tint(KITCHEN_SAGE, 0.75))
+    s.trim([-0.055, 0.31, 2.516], [2.011, 0.688, 0.052], KITCHEN_SAGE)
+    s.trim([-0.055, 0.308, 2.553], [2.055, 0.711, 0.024], tint(KITCHEN_SAGE, 1.08))
+    s.group(flight.V {}, xyz(-1.03, 0.317, 0.0), -std.f32.HALF_PI) { end =>
+        panel(mut end, xyz(0.0, 0.0, 1.29), 0.604, 2.35, KITCHEN_SAGE)
+        for z in [0.704f32, 1.859] {
+            end.trim([0.0, -0.001, z], [0.539, 0.016, 0.041], KITCHEN_SAGE)
+        }
+    }
+    for (x, side) in [(-0.705f32, 1.0f32), (-0.055, -1.0)] {
+        for (z, h) in [(0.403f32, 0.571f32), (1.392, 1.383)] {
+            panel(mut s, xyz(x, 0.0, z), BAY - 0.021, h, KITCHEN_SAGE)
+        }
+        let grip = x + side * 0.235
+        knob(mut s, xyz(grip, 0.0, 1.024))
+        knob(mut s, xyz(grip, 0.0, 0.602))
+        cabinet_door(mut s, x, 0.0, 2.087, 2.49, side)
+    }
+    oven(mut s, 0.595)?
+    let run: f32 = 3.88
+    let middle = 0.92 + run * 0.5
+    base_unit(mut s, middle, run)
+    s.solid([middle, 0.297, 0.910], [run, 0.658, 0.03], STONE)
+    for i in 0..5 { drawers(mut s, 1.245 + BAY * i.to_f32())? }
+
+    // Thin pressed glaze on cream tiles set into a continuous mortar bed.
+    s.solid([2.554, 0.61, 1.439], [3.268, 0.032, 1.028], GROUT)
+    s.trim([2.554, 0.570, 0.961], [3.268, 0.037, 0.072], STONE)
+    for j in 0..7 {
+        for i in 0..22 {
+            let x = 0.920 + 0.148 * (i.to_f32() + 0.5)
+            let z = WORKTOP + 0.146 * (j.to_f32() + 0.5)
+            let shade = 1.0 + 0.022 * (7 * i + 11 * j).to_f32().sin()
+            s.trim([x, 0.593, z], [0.145, 0.009, 0.143], tint(TILE, shade))
+        }
+    }
+    for (x, side) in [(1.245f32, 1.0f32), (3.195, 1.0), (3.845, -1.0)] {
+        s.solid([x, 0.456, 1.98], [BAY, 0.34, 1.02], tint(KITCHEN_SAGE, 0.76))
+        cabinet_door(mut s, x, 0.278, 1.47, 2.49, side)
+        s.trim([x, 0.433, 1.46], [BAY, 0.354, 0.02], KITCHEN_SAGE)
+        s.trim([x, 0.384, 1.446], [0.61, 0.029, 0.007], BULB)
+        s.trim([x, 0.437, 2.51], [BAY, 0.379, 0.04], KITCHEN_SAGE)
+        s.trim([x, 0.423, 2.542], [BAY, 0.412, 0.027], tint(KITCHEN_SAGE, 1.08))
+    }
+    hob(mut s)?
+}
+
+priv fn oven(mut s: Scene, x: f32) needs { std.sys.Fs } fails { workers.Invalid } {
+    for (z, h) in [(0.27f32, 0.298f32), (0.57, 0.286)] { drawer(mut s, x, z, h)? }
+    // The rack, walls and fan extend 447 mm into this bay. Smoked glass seals the cavity.
+    for (z, h) in [(0.36f32, 0.72f32), (1.922, 1.172)] {
+        s.solid([x, 0.317, z], [BAY, 0.624, h], tint(KITCHEN_SAGE, 0.75))
+    }
+    for dx in [-0.314f32, 0.314] {
+        s.solid([x + dx, 0.317, 1.028], [0.022, 0.624, 0.616], KITCHEN_SAGE)
+    }
+    s.solid([x, 0.534, 1.028], [0.61, 0.19, 0.616], INK)
+    let _ = s.on_base(UGN_ID.to_u64(), xyz(x, 0.18325, 0.72), flight.V.splat(1.0), flight.Q {})?
+    s.trim([x, -0.009, 0.957], [0.483, 0.005, 0.343], OVEN_GLASS)
+    cabinet_door(mut s, x, 0.0, 1.345, 2.492, 1.0)
+}
+
+priv fn hob(mut s: Scene) needs { std.sys.Fs } fails { workers.Invalid } {
+    s.solid([RANGE, 0.262, 0.932], [0.905, 0.533, 0.014], INK)
+    for x in [-0.254f32, 0.254] {
+        for y in [0.144f32, 0.39] {
+            disc(mut s, xyz(RANGE + x, y, 0.939), 0.222, 0.0012, tint(INK, 1.56))
+            disc(mut s, xyz(RANGE + x, y, 0.940), 0.217, 0.0012, INK)
+        }
+    }
+    for i in 0..7 {
+        disc(mut s, xyz(RANGE + (i.to_f32() - 3.0) * 0.024, 0.076, 0.94), 0.007, 0.0016, STAINLESS)
+    }
+    let _ = s.on_base(SPISKAPA_ID.to_u64(), xyz(RANGE, 0.3135, 1.608), flight.V.splat(1.0), flight.Q {})?
+}
+
+priv fn sink_wall(mut s: Scene) needs { std.sys.Fs } fails { workers.Invalid } {
+    for center in [-1.625f32, 1.625] {
+        base_unit(mut s, center, 1.95)
+        s.solid([center, 0.297, 0.91], [1.95, 0.658, 0.03], STONE)
+    }
+    // A whoop can touch down inside the bowl and strike either side of the mixer.
+    s.solid([0.0, 0.308, 0.349], [1.30, 0.603, 0.698], tint(KITCHEN_SAGE, 0.76))
+    s.solid([0.0, 0.044, 0.791], [1.30, 0.07, 0.211], KITCHEN_SAGE)
+    for side in BOTH {
+        cabinet_door(mut s, side * 0.325, 0.0, 0.113, 0.895, -side)
+        cabinet_door(mut s, side * 0.975, 0.0, 0.113, 0.895, side)
+        for x in [side * 1.625, side * 2.275] { drawers(mut s, x)? }
+        s.solid([side * 0.5025, 0.297, 0.91], [0.295, 0.658, 0.03], STONE)
+        s.solid([side * 0.50, 0.303, 0.794], [0.301, 0.566, 0.202], KITCHEN_SAGE)
+        s.trim([side * 0.35, 0.289, 0.786], [0.012, 0.443, 0.211], STAINLESS)
+        s.solid([0.0, 0.283 + side * 0.207, 0.79], [0.71, 0.016, 0.218], STAINLESS)
+    }
+    s.solid([0.0, 0.024, 0.91], [0.711, 0.112, 0.03], STONE)
+    s.solid([0.0, 0.556, 0.91], [0.711, 0.14, 0.03], STONE)
+    s.solid([0.0, 0.282, 0.702], [0.724, 0.462, 0.018], STAINLESS)
+
+    // Raised basket strainer with radial slots, centre screw and gasket.
+    disc(mut s, xyz(0.0, 0.334, 0.713), 0.109, 0.006, INK)
+    disc(mut s, xyz(0.0, 0.334, 0.717), 0.084, 0.004, BRASS)
+    disc(mut s, xyz(0.0, 0.334, 0.721), 0.024, 0.004, STAINLESS)
+    s.trim([0.0, 0.334, 0.723], [0.015, 0.002, 0.001], INK)
+    for i in 0..16 {
+        let q = turn_z(i.to_f32() * (std.f32.TAU / 16.0))
+        let p = xyz(0.0, 0.334, 0.719).add(q.rotate_fused(flight.X).scale(0.027))
+        s.ellipsoid(p, xyz(0.018, 0.006, 0.001), q, INK)
+    }
+
+    // Rolled rim under the stone. The grille stays clear of the landing in the bowl.
+    for side in BOTH {
+        rod(mut s, xyz(0.341 * side, 0.085, 0.891), xyz(0.341 * side, 0.479, 0.891), 0.012, STAINLESS)
+        let y = 0.282 + 0.196 * side
+        rod(mut s, xyz(-0.342, y, 0.891), xyz(0.342, y, 0.891), 0.012, STAINLESS)
+    }
+    s.trim([0.0, 0.481, 0.849], [0.133, 0.006, 0.046], STAINLESS)
+    for i in 0..7 {
+        s.trim([0.016 * (i.to_f32() - 3.0), 0.477, 0.849], [0.006, 0.003, 0.024], INK)
+    }
+    // The arch is a real opening, with a chain of round contacts mirroring the tube.
+    let _ = s.on_base(BLANDARE_ID.to_u64(), xyz(0.0, 0.427, WORKTOP), flight.V.splat(1.0), flight.Q {})?
+}

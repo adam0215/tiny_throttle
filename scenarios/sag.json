@@ -1,0 +1,10 @@
+{
+  "name": "six-cell-punch-and-recovery",
+  "quad": {},
+  "position_m": [0, 0, 5],
+  "segments": [
+    {"ticks":1, "throttle":0, "expect":{"motor_load":[0,0,0,0], "current_a":0, "voltage_v":23.7, "tolerance":0.00001}},
+    {"ticks":500, "throttle":1, "expect":{"voltage_v":22.2, "tolerance":0.2}},
+    {"ticks":1000, "throttle":0, "expect":{"voltage_v":23.7, "current_a":0, "tolerance":0.001}}
+  ]
+}

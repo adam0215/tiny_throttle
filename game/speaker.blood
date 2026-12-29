@@ -1,0 +1,157 @@
+namespace tiny_throttle
+
+/// Never stall presentation or play a backlog of old frames after a device reconnect.
+pub fn publish_audio(queue: std.sync.Channel<sound.Mix>, mix: sound.Mix) {
+    if queue.try_send(mix) is .Err(_) {
+        let _ = queue.try_recv()
+        let _ = queue.try_send(mix)
+    }
+}
+
+// Count sound in input frames. Recheck the device once per second because
+// a default stream can move between outputs without closing.
+pub struct Playback {
+    synth: sound.Synth = sound.Synth.new()
+    buffer: [f32; 512] = [0.0; 512]
+    goal: i32
+    extra: i32 = 0
+    misses: u32 = 0
+    blocks: u32 = 0
+}
+
+priv fn Playback.refresh(mut p: Playback, goal: i32, misses: u32, drained: bool) {
+    if goal != p.goal { p.extra = 0 }
+    p.goal = goal
+    if misses != p.misses {
+        // A delayed report can arrive after new audio is already playing.
+        // Leave that signal alone. Only fade in across a live gap.
+        if drained { p.synth.resume() }
+        p.extra = std.num.min(p.extra + 1024, 3072)
+        p.misses = misses
+    } else if p.blocks >= 192 {
+        p.extra = std.num.max(p.extra - 256, 0)
+    }
+    p.blocks = 0
+}
+
+pub fn Playback.ready(mut p: Playback, device: mac.Speaker, queued: i32) -> bool needs { mac.Audio } {
+    let misses = device.shortfalls()
+    if p.blocks >= 192 || misses != p.misses || queued == 0 {
+        p.refresh(device.target(), misses, queued == 0)
+    }
+    queued < p.goal + p.extra
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+pub fn Playback.render(mut p: Playback, bank: sound.Bank) needs { workers.AudioMath } {
+    p.synth.render(bank, mut p.buffer, sound.DT)
+    p.blocks += 1
+}
+
+priv fn pump(device: mac.Speaker, bank: sound.Bank, queue: std.sync.Channel<sound.Mix>, mut report: AudioReport)
+    needs { mac.Audio, workers.AudioMath } {
+    let output = Playback { goal: device.target() }
+    while !queue.is_closed() {
+        let queued = device.frames()
+        if queued < 0 { break }
+        if !output.ready(device, queued) {
+            device.wait()
+            continue
+        }
+        let latest = queue.try_recv()
+        while queue.try_recv() is .Ok(next) { latest = .Ok(next) }
+        if latest is .Ok(mix) { output.synth.set(mix, sound.DT) }
+        output.render(bank)
+        if !device.push(output.buffer) { break }
+        report.frames += 256
+    }
+}
+
+test "only a real short read extends the queue and healthy playback sheds the extra delay" {
+    let output = Playback { goal: 1536 }
+    output.refresh(1536, 0, true)
+    assert output.extra == 0
+    output.refresh(1536, 1, true)
+    output.refresh(1536, 1, true)
+    assert output.extra == 1024
+    for _ in 0..4 {
+        output.blocks = 192
+        output.refresh(1536, 1, true)
+    }
+    assert output.extra == 0
+    for n in 2..12 { output.refresh(1536, n.to_u32(), true) }
+    assert output.extra == 3072
+    output.refresh(2048, 11, true)
+    assert output.goal == 2048 && output.extra == 0
+}
+
+test "a late starvation count cannot cut a recovered motor tone back to zero" {
+    provide { std.sys.Host, workers.AudioMath.Native } {
+        let bank = sound.Bank.load()?
+        let mix = sound.Mix.new([18000.0; 4], 0.4, 0.0, false, [0.0; 2])
+        let reference = Playback { goal: 2048 }
+        let playing = Playback { goal: 2048 }
+        reference.synth.set(mix, sound.DT)
+        playing.synth.set(mix, sound.DT)
+        for _ in 0..8 {
+            reference.render(bank)
+            playing.render(bank)
+        }
+        playing.refresh(2048, 1, false)
+        reference.render(bank)
+        playing.render(bank)
+        assert playing.extra == 1024 && playing.buffer == reference.buffer
+    }
+}
+
+@derive(Copy)
+pub struct AudioReport {
+    pub frames: u64 = 0
+    pub shortfalls: u64 = 0
+    pub connected: bool = false
+    pub faults: u64 = 0
+    pub delivery: Option<mac.Delivery> = .None
+}
+
+pub fn playback(enabled: bool, queue: std.sync.Channel<sound.Mix>, monitor: bool) -> AudioReport
+    needs { mac.Audio, workers.AudioMath, std.sys.Fs, std.tasks.Tasks, std.sys.Stdio } {
+    let report = AudioReport {}
+    if !enabled { return report }
+    let bank = sound.Bank.load() catch {
+        workers.Invalid { message } => { std.sys.Stdio.eprintln(message); return report }
+    }
+    while !queue.is_closed() {
+        let stream = mac.Speaker.open(monitor)
+        match move stream {
+            .Some(device) => {
+                pump(device, bank, queue, mut report)
+                report.shortfalls += device.shortfalls().to_u64()
+                report.connected = queue.is_closed()
+                report.delivery = mac.Speaker.finish(move device)
+            }
+            .None => {}
+        }
+        if !queue.is_closed() { report.faults += 1 }
+        // Keep retry latency independent of shutdown. Discard stale updates during a disconnect.
+        for _ in 0..40 {
+            if queue.is_closed() { return report }
+            while queue.try_recv() is .Ok(_) {}
+            std.tasks.sleep(std.time.nanos(50000000)) catch { std.tasks.Cancelled {} => return report }
+        }
+    }
+    report
+}
+
+test "a suspended speaker receives the latest complete mix after a full queue" {
+    let queue = std.sync.Channel.new<sound.Mix>(2)
+    defer std.sync.Channel.release(move queue)
+    for i in 0..2000 {
+        let m = sound.Mix { generation: i.to_u32(), speed: i.to_f32() }
+        publish_audio(queue, m)
+    }
+    assert queue.len() == 2
+    let a = queue.try_recv()
+    let b = queue.try_recv()
+    assert a is .Ok(previous) && previous.generation == 1998
+    assert b is .Ok(latest) && latest.generation == 1999 && latest.speed == 1999.0
+}

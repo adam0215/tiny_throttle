@@ -1,0 +1,76 @@
+namespace frame
+
+// One lane per item, in its original batch order. No persistent
+// transposition of the scene or additional per-view storage is needed.
+priv struct Corners {
+    low: [simd<f32, 4>; 3]
+    high: [simd<f32, 4>; 3]
+}
+
+@inline(always)
+priv fn broadcast(v: f32) -> simd<f32, 4> { std.simd.f32x4.splat(v) }
+
+@inline(always)
+priv fn gather(a: [f32; 3], b: [f32; 3], c: [f32; 3], d: [f32; 3]) -> [simd<f32, 4>; 3] {
+    [
+        std.simd.f32x4.from_array([a[0], b[0], c[0], d[0]]),
+        std.simd.f32x4.from_array([a[1], b[1], c[1], d[1]]),
+        std.simd.f32x4.from_array([a[2], b[2], c[2], d[2]]),
+    ]
+}
+
+@inline(always)
+priv fn plane_support(p: Plane, b: Corners, farthest: bool) -> simd<f32, 4> {
+    let n = p.n
+    let x = if (n[0] >= 0.0) == farthest { b.high[0] } else { b.low[0] }
+    let y = if (n[1] >= 0.0) == farthest { b.high[1] } else { b.low[1] }
+    let z = if (n[2] >= 0.0) == farthest { b.high[2] } else { b.low[2] }
+    broadcast(n[0]) * x + broadcast(n[1]) * y + broadcast(n[2]) * z + broadcast(p.w)
+}
+
+@inline(always)
+priv fn visible_lanes<T: Copy>(
+    f: Frustum, items: [Part<T>], at: u64, mask: u32, blockers: u32, factor2: f32,
+) -> (u32, u32, u32) {
+    let a = items[at]
+    let b = items[at + 1]
+    let c = items[at + 2]
+    let d = items[at + 3]
+    let box = Corners {
+        low: gather(a.bounds.low, b.bounds.low, c.bounds.low, d.bounds.low)
+        high: gather(a.bounds.high, b.bounds.high, c.bounds.high, d.bounds.high)
+    }
+    let distance = broadcast(0.0)
+    if !f.full_detail {
+        for axis in 0..3 {
+            let eye = broadcast(f.eye[axis])
+            let delta = eye - eye.max(box.low[axis]).min(box.high[axis])
+            distance = distance + delta * delta
+        }
+    }
+    let limit = std.simd.f32x4.from_array([a.limit_m, b.limit_m, c.limit_m, d.limit_m])
+    let live = 15u32 ^ std.simd.boolx4.bitmask(distance > broadcast(f.zoom2) * limit * limit)
+    let planes = mask
+    while live != 0 && planes != 0 {
+        let i = planes.trailing_zeros().to_u64()
+        let outside = plane_support(f.planes[i], box, true) < broadcast(-0.0001)
+        live &= 15 ^ std.simd.boolx4.bitmask(outside)
+        planes &= planes - 1
+    }
+    // A panel hides a part only when the entire box lies behind
+    // all five faces. Exposure through any one face keeps it live.
+    let shadows = blockers
+    while live != 0 && shadows != 0 {
+        let i = shadows.trailing_zeros().to_u64()
+        let exposed: u32 = 0
+        for face in f.masks[i].faces {
+            exposed |= std.simd.boolx4.bitmask(plane_support(face, box, false) <= broadcast(0.0))
+            if (exposed & live) == live { break }
+        }
+        live &= exposed
+        shadows &= shadows - 1
+    }
+    let detail = std.simd.f32x4.from_array([a.detail_m, b.detail_m, c.detail_m, d.detail_m])
+    let threshold = broadcast(f.zoom2) * detail * detail
+    (live, std.simd.boolx4.bitmask(distance <= threshold), std.simd.boolx4.bitmask(distance > threshold * broadcast(factor2)))
+}

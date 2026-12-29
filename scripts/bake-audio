@@ -1,0 +1,9 @@
+#!/bin/sh
+# Preserve a relative masters path when blood-env enters the workspace.
+case ${1-} in
+    /*|-*) ;;
+    ?*) masters="$PWD/$1"; shift; set -- "$masters" "$@" ;;
+esac
+. "$(dirname "$0")/blood-env"
+blood --frozen build foley.main -o target/foley >&2
+exec target/foley "$@"

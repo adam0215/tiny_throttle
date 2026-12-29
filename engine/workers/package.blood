@@ -1,0 +1,5 @@
+Package {
+    name: "frottle-workers"
+    caps: [.Fs]
+    test_caps: [.Scheduler]
+}

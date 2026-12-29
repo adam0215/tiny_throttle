@@ -1,0 +1,146 @@
+namespace sound
+
+@derive(Copy, Show)
+pub struct Report {
+    pub frames: u64 = 0
+    pub rms: [f32; 2] = [0.0; 2]
+    pub peak: f32 = 0.0
+}
+
+priv fn header(frames: u64) -> Vec<u8> {
+    let payload = (frames * 4).to_u32()
+    let h: Vec<u8> = []
+    h.push_bytes("RIFF")
+    h.push_u32_le(36 + payload)
+    h.push_bytes("WAVEfmt ")
+    h.push_u32_le(16)
+    h.push_u16_le(1)
+    h.push_u16_le(2)
+    h.push_u32_le(48000)
+    h.push_u32_le(192000)
+    h.push_u16_le(4)
+    h.push_u16_le(16)
+    h.push_bytes("data")
+    h.push_u32_le(payload)
+    move h
+}
+
+priv fn flush(fd: std.os.Fd, mut bytes: Vec<u8>) needs { std.sys.Fs } fails { workers.Invalid } {
+    std.sys.Fs.write_all(fd, bytes) catch { _ => fail workers.Invalid { message: "Cannot write audio" } }
+    bytes.clear()
+}
+
+priv fn Report.collect(mut report: Report, samples: [f32], mut bytes: Vec<u8>) fails { workers.Invalid } {
+    for i in 0..samples.len() {
+        let v = samples[i]
+        if !v.is_finite() || v.abs() > 1.0 { fail workers.Invalid { message: "Invalid or clipped audio sample" } }
+        report.peak = report.peak.max(v.abs())
+        report.rms[i % 2] += v * v
+        let integer = (v * 32767.0).round().to_i32()
+        bytes.push_u16_le((if integer < 0 { integer + 65536 } else { integer }).to_u16())
+    }
+    report.frames += samples.len() / 2
+}
+
+@inline
+priv fn encode(fd: std.os.Fd, bank: Bank, period_ns: u64, next: () -> Result<Option<Mix>, workers.Invalid>)
+    -> Report needs { std.sys.Fs, workers.AudioMath } fails { workers.Invalid } {
+    if period_ns == 0 || period_ns > 60000000000 {
+        fail workers.Invalid { message: "Invalid audio interval" }
+    }
+    let synth = Synth.new()
+    let report = Report {}
+    let bytes = Vec.with_capacity<u8>(65536 + 2048)
+    bytes.push_bytes(header(0))
+    let out = Vec.filled<f32>(1024, 0.0)
+    let remainder: u64 = 0
+    loop {
+        let update = next()
+        let mix = match move update {
+            .Err(e) => fail workers.Invalid { message: e.message.clone() }, .Ok(.None) => break, .Ok(.Some(m)) => m,
+        }
+        synth.set(mix, DT)
+        let clock = remainder + period_ns * RATE
+        let end = report.frames + clock / 1000000000
+        remainder = clock % 1000000000
+        if end > 1073741814 { fail workers.Invalid { message: "Audio exceeds the RIFF size limit" } }
+        while report.frames < end {
+            let count = if end - report.frames > 512 { 512 } else { end - report.frames }
+            let block = out.slice_mut(0, 2 * count)
+            synth.render(bank, mut block, DT)
+            report.collect(block, mut bytes)?
+            if bytes.len() >= 65536 { flush(fd, mut bytes)? }
+        }
+    }
+    flush(fd, mut bytes)?
+    let _ = std.sys.Fs.write_at(fd, 0, header(report.frames)) catch {
+        _ => fail workers.Invalid { message: "Cannot finalize audio header" }
+    }
+    for i in 0..2 { report.rms[i] = (report.rms[i] / report.frames.to_f32().max(1.0)).sqrt() }
+    report
+}
+
+@inline
+pub fn write_stream(path: str, period_ns: u64, next: () -> Result<Option<Mix>, workers.Invalid>)
+    -> Report needs { std.sys.Fs, workers.AudioMath } fails { workers.Invalid } {
+    let bank = Bank.load()?
+    workers.replace<Report>(path) { fd => try encode(fd, bank, period_ns, next) }?
+}
+
+pub fn write_audio(path: str, updates: [Mix], period_ns: u64) -> Report needs { std.sys.Fs, workers.AudioMath } fails { workers.Invalid } {
+    let i: u64 = 0
+    write_stream(path, period_ns) {
+        if i >= updates.len() { .Ok(.None) }
+        else { i += 1; .Ok(.Some(updates[i - 1])) }
+    }?
+}
+
+test "fractional samples, stereo and trailing silence survive an atomic recording" {
+    provide { std.sys.Host, workers.AudioMath.Native } {
+        let dir = std.r#test.TempDir.with_prefix("tt-sound")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = dir.join("take.wav")?
+        let field = Field {}
+        field.set(.Stream, pair(0.65, 0.12))
+        let mix = Mix {}
+        mix.listen(field)
+        let input = Vec.filled<Mix>(70, mix)
+        for i in 56..70 { input[i] = Mix {} }
+        let report = write_audio(path, input, 14286000)?
+        assert report.frames == 48000 && report.peak > 0.0 && report.rms[0] > report.rms[1] * 4.0
+        let bytes = std.sys.Fs.read(path)?
+        assert bytes.len() == 44 + 4 * report.frames && bytes.to_str_range(0, 4)? == "RIFF"
+        assert std.bytes.load_u32_le(bytes, 40) == 192000
+        for i in (bytes.len() - 19200)..bytes.len() { assert bytes[i] == 0 }
+
+        let first = true
+        let result = try write_stream(path, 100000000) {
+            if first { first = false; .Ok(.Some(Mix {})) }
+            else { .Err(workers.Invalid { message: "Missing row" }) }
+        }
+        assert result is .Err(_)
+        assert std.sys.Fs.read(path)? == bytes
+    }
+}
+
+test "simultaneous maximum inputs leave headroom for a hard metal impact" {
+    provide { std.sys.Host, workers.AudioMath.Native } {
+        let dir = std.r#test.TempDir.with_prefix("tt-limiter")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = dir.join("peak.wav")?
+        let field = Field {}
+        field.reflections = [Reflection { delay: 0.01, gain: mono(1.0), cutoff: 9900.0 }; 6]
+        for kind in SOURCES { field.set(kind, mono(1.0)) }
+        field.room(1.0, 38.0, 0.0)
+        let mix = Mix.new([32400.0; 4], 1.0, 1.0, false, [1.0; 2])
+        mix.dynamics(52.0, [1.0; 4])
+        mix.listen(field)
+        let updates = Vec.with_capacity<Mix>(120)
+        for i in 0..120 {
+            mix.impact = Impact { finish: .Metal, strike: (i / 5 + 1).to_u32(), normal: 20.0, friction: 1.0 }
+            updates.push(mix)
+        }
+        let report = write_audio(path, updates, 16000000)?
+        assert report.peak < 1.0 && report.peak > 0.88
+    }
+}

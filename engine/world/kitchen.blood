@@ -1,0 +1,38 @@
+namespace world
+
+// Köket. +X looks from the oak table to the sink. Afternoon light enters from −Y.
+priv const KITCHEN_OAK: [f32; 4] = [0.797, 0.652, 0.467, 17.0]
+priv const LINEN_PAINT: [f32; 4] = [0.94, 0.91, 0.85, 26.0]
+priv const BRASS: [f32; 4] = [0.98, 0.79, 0.43, 5.0]
+priv const INK: [f32; 4] = [0.105, 0.126, 0.132, 0.0]
+priv const KITCHEN_SAGE: [f32; 4] = [0.554, 0.585, 0.463, 26.0]
+priv const STONE: [f32; 4] = [0.918, 0.893, 0.834, 21.0]
+priv const BULB: [f32; 4] = [1.0, 0.836, 0.632, 16.0]
+
+priv fn disc(mut s: Scene, p: flight.V, d: f32, h: f32, paint: [f32; 4]) {
+    s.cylinder(p, xyz(d, d, h), flight.Q {}, paint)
+}
+
+// Rails and legs have a cylindrical contact along their entire length.
+priv fn bar(mut s: Scene, a: flight.V, b: flight.V, diameter: f32, paint: [f32; 4]) {
+    let v = b.sub(a)
+    s.pillar(a.add(b).scale(0.5), xyz(diameter, diameter, v.length()), arc(flight.Z, v.unit()), paint)
+}
+
+/// Assemble the room first, then its fitted pieces, freestanding furniture and garden.
+/// Retain the compact mesh placement cache only while the scene is being built.
+pub fn kitchen() -> Scene needs { std.sys.Fs } fails { workers.Invalid } {
+    let s = Scene {
+        place: .Koket,
+        surfaces: Vec.with_capacity(3200),
+        boxes: Vec.with_capacity(16),
+        fixtures: Vec.with_capacity(650),
+    }
+    kitchen_room(mut s)?
+    cabinets(mut s)?
+    counter(mut s)?
+    furniture(mut s)?
+    kitchen_garden(mut s)
+    s.forget_placements()
+    move s
+}

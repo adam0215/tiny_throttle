@@ -1,0 +1,77 @@
+namespace tiny_throttle
+
+// These are the four surveyed views from the runway inspection. Its close
+// view is deliberately different from the public gallery's low detail shot.
+priv fn lab_views() -> [(str, flight.V, flight.V, f32); 4] {
+    [
+        ("launch", flight.v(1.0, 0.6, 1.35), flight.v(13.0, 0.0, 2.8), 1.08),
+        ("detail", flight.v(10.95, 3.54, 0.87), flight.v(12.0, 4.18, 0.83), 1.12),
+        ("structure", flight.v(0.0, 14.0, 2.7), flight.v(15.0, 22.0, 5.2), 1.16),
+        ("roofs", flight.v(-4.0, -7.0, 22.0), flight.v(27.0, -3.0, 6.0), 1.05),
+    ]
+}
+
+priv fn check_resize(mut t: Take, mut targets: metal.Resources, width: u64, height: u64)
+    needs { metal.Metal } fails { metal.Error, workers.Invalid } {
+    let ctx = t.renderer.ctx
+    targets.clear()
+    t.canvas = render.canvas(mut targets, ctx, width, height)?
+    t.target = targets.texture(ctx, metal.Texture { format: metal.DISPLAY_RGBA, width, height, usage: 5 })?
+    let eye = flight.v(-1.5, 0.0, 1.4)
+    let view = render.View {
+        lens: world.Lens.look(eye, flight.X, flight.Z, 1.2, width.to_f32() / height.to_f32())
+        body: flight.Z, rpm: [8500.0; 4], seconds: 1.0, aircraft: true
+    }
+    let bytes = check_frame(mut t, view, render.FULL)?
+    verify_view(bytes.len() == 4 * width * height, "Unexpected offscreen dimensions")?
+    let low = 255u8
+    let high = 0u8
+    for i in 0..(width * height) {
+        low = std.num.min(low, bytes[i * 4 + 1])
+        high = std.num.max(high, bytes[i * 4 + 1])
+    }
+    verify_view(high - low > 32, "Blank offscreen image after resize")?
+}
+
+priv fn check_lab(ctx: metal.Context, mut r: metal.Resources, settings: render.Options, images: bool)
+    needs { metal.Compiler, metal.Metal, std.sys.Fs, std.tasks.Tasks, std.sys.Stdio, overlay.Quartz }
+    fails { metal.Error, workers.Invalid } {
+    // Studio's dynamic switches let the two filters share a single scene.
+    let renderer = Renderer.compile(mut r, ctx, metal.DISPLAY_RGBA, .None)?
+    let t = Take.using(mut r, renderer, world.Place.Blueprint.scene()?, 1600, 900, settings)?
+    let canvas = t.canvas
+    let target = t.target
+    let surfaces = metal.Resources.new()
+    defer surfaces.clear()
+    check_resize(mut t, mut surfaces, 320, 240)?
+    check_resize(mut t, mut surfaces, 640, 360)?
+    t.canvas = canvas
+    t.target = target
+    for (name, eye, aim, fov) in lab_views() {
+        let v = render.View {
+            fpv: true, body: eye.sub(flight.X)
+            ..observer(eye, aim, fov, 0.0)
+        }
+        let base = check_frame(mut t, v, render.FULL)?
+        if name == "launch" {
+            t.scene.options.stochastic = !settings.stochastic
+            let alternate = check_frame(mut t, v, render.FULL)?
+            let peak = largest_gap(base, alternate)
+            verify_view(peak >= 1 && peak <= 12, "Runway lighting A/B peak $peak/255")?
+            t.scene.options.stochastic = settings.stochastic
+            let restored = check_frame(mut t, v, render.FULL)?
+            verify_view(restored == base, "Runway lighting did not return to the original image")?
+            std.sys.Stdio.eprintln("Blueprint · runway light difference $peak/255 · restored all bytes")
+        }
+        if images { workers.capture("target/lab-$name.png", base, canvas.width, canvas.height)? }
+    }
+
+    // A manual bake has one sentinel where the clock would index a full
+    // lamp table. Reject the mode change before submitting any work.
+    let night = render.Options { time: .Some(0.0), ..settings }
+    let cmd = metal.Metal.command(ctx.queue)
+    let view = observer(flight.Z, flight.X, 1.0, 0.0)
+    let frame = try render.prepare_maps(cmd, renderer.p, canvas, t.scene.map,
+        mut t.scene.lists, view, night, renderer.fleet)
+    verify_view(frame is .Err(_), "Clock enabled on a manual light field")?
+}

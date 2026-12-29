@@ -1,0 +1,242 @@
+namespace studio
+
+@derive(Copy, Eq)
+pub enum Source { Edit, Shaders, Fleet, Scenery }
+
+/// These definitions are consumed directly by the editor. The live scenery
+/// packet carries only surfaces and contact shapes, so the receiver cannot
+/// install changes to a gallery camera or a placement constructor.
+priv const CATALOGUE: str = "engine/workers/fmp_catalog.blood"
+priv const RESIDENT: [str; 6] = [
+    "engine/world/gallery.blood", "engine/world/places.blood", "engine/world/modules.blood",
+    "engine/world/design_library.blood", "engine/world/module_placement.blood", CATALOGUE,
+]
+
+pub struct Compiler {
+    priv slot: std.sync.Mutex<Option<u64>>
+    priv resident: Vec<Option<u64>> = []
+}
+
+priv fn fingerprint(path: str) -> Option<u64> needs { std.sys.Fs } {
+    let source = std.sys.Fs.read(path) catch { std.sys.IoError { .. } => return .None }
+    .Some(std.hash.xxh64(source, 0))
+}
+
+pub fn Compiler.new() -> Compiler needs { std.sys.Fs } {
+    let c = Compiler { slot: std.sync.Mutex.new<Option<u64>>(.None) }
+    for path in RESIDENT { c.resident.push(fingerprint(path)) }
+    move c
+}
+
+pub fn Compiler.close(move compiler: Compiler) {
+    let Compiler { slot, .. } = move compiler
+    let _ = std.sync.Mutex.into_inner(move slot)
+}
+
+priv fn Compiler.verify(c: Compiler) needs { std.sys.Fs } fails { Error } {
+    for i in 0..RESIDENT.len() {
+        let path = RESIDENT[i]
+        if fingerprint(path) != c.resident[i] {
+            fail Error { message: "Restart Studio to pick up changes to $path" }
+        }
+    }
+}
+
+@derive(Eq)
+priv struct Stamp {
+    path: str
+    stat: std.sys.Stat
+}
+
+/// A file may disappear between listing and inspection during an atomic save.
+/// Leave that observation out and compare the entire list again after debounce.
+priv fn collect(mut paths: Vec<str>, dir: str, suffix: str) needs { std.sys.Fs } {
+    let root = std.sys.Fs.lstat(dir) catch { std.sys.IoError { .. } => return }
+    if root.kind != .Dir { return }
+    let entries = std.sys.Fs.list(dir) catch { std.sys.IoError { .. } => return }
+    for e in entries {
+        if e.hidden || e.name.starts_with(".") { continue }
+        match e.kind {
+            .Dir => collect(mut paths, "$dir/${e.name}", suffix),
+            .File if e.name.ends_with(suffix) && !e.name.ends_with("_tests.blood") => {
+                paths.push("$dir/${e.name}")
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Keep exact file identities, including renames and deletions. The filesystem
+/// may return the same entries in a different order between two scans.
+priv fn Source.stamp(source: Source) -> Vec<Stamp> needs { std.sys.Fs } {
+    let paths: Vec<str> = []
+    match source {
+        .Edit => paths.push(EDIT.clone()),
+        .Shaders => collect(mut paths, "shaders", ".metal"),
+        .Fleet => {
+            collect(mut paths, "engine/models", ".blood")
+            paths.push("engine/flight/drone.blood")
+        }
+        .Scenery => {
+            collect(mut paths, "engine/world", ".blood")
+            collect(mut paths, "engine/scenery", ".blood")
+            paths.push(CATALOGUE.clone())
+        }
+    }
+    paths.sort()
+    let stamps: Vec<Stamp> = []
+    for path in paths {
+        let stat = std.sys.Fs.lstat(path) catch { std.sys.IoError { .. } => continue }
+        if stat.kind == .File { stamps.push(Stamp { path: path.clone(), stat }) }
+    }
+    move stamps
+}
+
+priv fn export_command(entry: str) -> std.sys.Command {
+    let cmd = std.sys.command("blood")
+    cmd.args = ["--frozen", "run", entry.clone()]
+    cmd.timeout_ns = 80000000000
+    move cmd
+}
+
+test "Studio reloads scenery and aircraft with the checked-in dependency lock" {
+    for entry in ["scenery.main", "models.main"] {
+        let cmd = export_command(entry)
+        assert cmd.program == "blood" && cmd.args.len() == 3
+        assert cmd.args[0] == "--frozen" && cmd.args[1] == "run" && cmd.args[2] == entry
+    }
+}
+
+priv fn compile(entry: str) -> Vec<u8> needs { std.sys.Process } fails { Error } {
+    let cmd = export_command(entry)
+    let child = std.sys.run_bytes(cmd, 64 * 1024 * 1024) catch {
+        _ => fail Error { message: "Failed to run blood --frozen run $entry" },
+    }
+    if child.truncated { fail Error { message: "Export exceeded 64 MiB from $entry" } }
+    if child.timed_out { fail Error { message: "Timed out compiling $entry" } }
+    if child.status != (.Code { code: 0 }) {
+        let n = std.num.min(child.stderr.len(), 16384)
+        if n == 0 { fail Error { message: "Failed to compile $entry" } }
+        fail Error { message: std.text.from_utf8_lossy(child.stderr[0..n]) }
+    }
+    move child.stdout
+}
+
+/// A manual reload and the file watcher share one compiler slot. Publishing
+/// follows validation of all aircraft or all five scenes as a single revision.
+pub fn Source.reload(source: Source, q: Inbox, compiler: Compiler) -> str
+    needs { std.sys.Fs, std.sys.Process } fails { Error } {
+    if source == .Edit { return q.dispatch(Action.script(read_script(EDIT)?))? }
+    if source == .Shaders { return q.dispatch(.Preview(.Shaders))? }
+    compiler.slot.with { mut base =>
+        if q.stopped() { fail Error { message: "Studio is closing" } }
+        let before = source.stamp()
+        let action: Operation = try {
+            if source == .Fleet {
+                let data = compile("models.main")?
+                Operation.Fleet(models.decode_all(data)?)
+            } else {
+                compiler.verify()?
+                if base.is_none() { base = .Some(world.base_revision()) }
+                let data = compile("scenery.main")?
+                Operation.Scenery(world.Revision.decode(data, base ?? 0)?)
+            }
+        } catch { workers.Invalid { message } => fail Error { message: move message }, _ => ? }
+        if source.stamp() != before { fail Error { message: "Source changed during compilation" } }
+        q.dispatch(.Preview(move action))?
+    }
+}
+
+pub fn Inbox.notify(q: Inbox, notice: Notice) needs { std.sys.Stdio } {
+    let _ = q.dispatch(.Notify(notice)) catch {
+        Error { message } => {
+            if !q.stopped() { std.sys.Stdio.eprintln("Studio notification · $message") }
+            return
+        }
+    }
+}
+
+priv fn Source.scan(source: Source, mut previous: Vec<Stamp>, q: Inbox, compiler: Compiler)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } {
+    let next = source.stamp()
+    if next == previous || q.stopped() { return }
+    if source == .Edit && next.is_empty() { previous.clear(); return }
+    std.sys.Clock.sleep(std.time.millis(if source == .Edit || source == .Shaders { 120 } else { 180 }))
+    if source.stamp() != next || q.stopped() { return }
+    previous = move next
+    let reply = source.reload(q, compiler) catch {
+        Error { message } => {
+            if q.stopped() { return }
+            std.sys.Stdio.eprintln("Keeping the previous preview. $message")
+            let notice = match source {
+                .Edit => Notice.EditError,
+                .Shaders => return,
+                .Fleet => Notice.ModelError,
+                .Scenery => if message.contains("Restart Studio") { Notice.Restart } else { Notice.SceneryError },
+            }
+            q.notify(notice)
+            return
+        }
+    }
+    if source != .Edit { std.sys.Stdio.eprintln("Updated $reply") }
+}
+
+pub fn watch(q: Inbox, compiler: Compiler)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } {
+    let edit = Source.Edit.stamp()
+    let shaders = Source.Shaders.stamp()
+    let fleet = Source.Fleet.stamp()
+    let scenes = Source.Scenery.stamp()
+    while !q.stopped() {
+        std.sys.Clock.sleep(std.time.millis(400))
+        if q.stopped() { break }
+        Source.Edit.scan(mut edit, q, compiler)
+        Source.Shaders.scan(mut shaders, q, compiler)
+        Source.Fleet.scan(mut fleet, q, compiler)
+        Source.Scenery.scan(mut scenes, q, compiler)
+    }
+}
+
+test "source snapshots detect edits, nested shader changes and deletions" {
+    provide { std.sys.MemFs() } {
+        std.sys.Fs.make_dir_all("shaders/flight")?
+        let empty = Source.Shaders.stamp()
+        std.sys.write_text("shaders/flight/blade.metal", "vertex")?
+        let one = Source.Shaders.stamp()
+        assert one != empty
+        std.sys.write_text("shaders/notes.md", "shader")?
+        assert Source.Shaders.stamp() == one
+        std.sys.write_text("shaders/flight/blade.metal", "fragment")?
+        assert Source.Shaders.stamp() != one
+        std.sys.Fs.remove("shaders/flight/blade.metal")?
+        assert Source.Shaders.stamp() == empty
+    }
+}
+
+
+test "a compiled catalogue change invalidates the scenery source snapshot" {
+    provide { std.sys.MemFs() } {
+        std.sys.Fs.make_dir_all("engine/workers")?
+        let before = Source.Scenery.stamp()
+        std.sys.write_text("engine/workers/fmp_catalog.blood", "updated model sizes")?
+        assert Source.Scenery.stamp() != before
+    }
+}
+
+test "camera and constructor changes require a restart until the original source is restored" {
+    provide { std.sys.MemFs() } {
+        std.sys.Fs.make_dir_all("engine/world")?
+        std.sys.Fs.make_dir_all("engine/workers")?
+        for path in RESIDENT { std.sys.write_text(path, "compiled")? }
+        let compiler = Compiler.new()
+        defer Compiler.close(move compiler)
+        for path in RESIDENT {
+            std.sys.write_text(path, "changed")?
+            assert (try compiler.verify()) is .Err(e) && e.message.contains(path)
+            std.sys.write_text(path, "compiled")?
+            compiler.verify()?
+        }
+        std.sys.write_text("engine/world/kitchen_room.blood", "changed")?
+        compiler.verify()?
+    }
+}

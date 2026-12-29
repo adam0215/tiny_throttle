@@ -1,0 +1,92 @@
+namespace tiny_throttle
+
+@derive(Copy, Eq, std.Json)
+pub struct Camera {
+    pub chase: bool = false
+    pub tilt: f32 = 25.0
+    pub boom: f32 = 18.0
+    pub distance: f32 = 1.6
+    pub fov: f32 = 110.0
+}
+
+@derive(Copy)
+pub struct Pose {
+    pub position: flight.V = flight.V {}
+    pub rotation: flight.Q = flight.Q {}
+}
+
+pub fn Pose.of(q: flight.Quad) -> Pose { Pose { position: q.body.position, rotation: q.body.orientation } }
+
+pub fn Pose.yaw(p: Pose) -> f32 {
+    let forward = p.rotation.rotate(flight.X)
+    forward.y.atan2(forward.x)
+}
+
+pub fn Pose.blend(p: Pose, q: Pose, alpha: f32) -> Pose {
+    Pose { position: p.position.scale(1.0 - alpha).add(q.position.scale(alpha)), rotation: p.rotation.slerp(q.rotation, alpha) }
+}
+
+@derive(Copy)
+priv struct Follow {
+    priv yaw: f32
+    priv previous: flight.V
+    priv length: f32
+    priv lag: flight.V = flight.V {}
+}
+
+@derive(Copy)
+pub struct Rig { priv chase: Option<Follow> = .None }
+
+priv fn Follow.advance(mut f: Follow, p: Pose, camera: Camera, course: flight.Course, dt: f32) -> (flight.V, flight.Q) {
+    if dt > 0.0 {
+        let nose = p.rotation.rotate(flight.X)
+        let authority = (p.rotation.rotate(flight.Z).z * 2.0).clamp(0.0, 1.0)
+        let (s, c) = f.yaw.sin_cos()
+        let heading = flight.v(c, s, 0.0)
+        let delta = heading.cross(nose).z.atan2(heading.dot(nose))
+        let turn = delta * (1.0 - (-10.0 * authority * dt).exp())
+        f.yaw += turn.clamp(-5.0 * dt, 5.0 * dt)
+        if f.yaw.abs() > std.f32.PI { f.yaw -= std.f32.TAU.copysign(f.yaw) }
+
+        let decay = (-14.0 * dt).exp()
+        let movement = p.position.sub(f.previous)
+        f.lag = f.lag.scale(decay).add(movement.scale((1.0 - decay) / (14.0 * dt)))
+    }
+    f.previous = p.position
+    let aim = flight.Q.axis(flight.Z, f.yaw).mul(flight.Q.axis(flight.Y, camera.boom * flight.RAD))
+    let drift = f.lag.mul(flight.v(0.23, 0.23, 0.14))
+    let bound = 0.127 * camera.distance
+    let offset = drift.scale(bound / (bound * bound + drift.norm2()).sqrt())
+    let arm = aim.rotate(flight.X.neg()).scale(camera.distance).sub(offset)
+    let back = arm.unit()
+    let limit = arm.length() * course.clearance(p.position, p.position.add(back.scale(arm.length())), 0.018)
+    f.length = limit + (f.length.min(limit) - limit) * (-9.0 * dt).exp()
+    (p.position.add(back.scale(f.length)), aim)
+}
+
+pub fn Rig.view(mut r: Rig, camera: Camera, drone: flight.Drone, p: Pose, course: flight.Course, aspect: f32,
+                dt: f32) -> world.Lens {
+    let center = p.position
+    let (eye, aim, horizontal) = if camera.chase {
+        let follow = r.chase ?? Follow { yaw: p.yaw(), previous: center, length: camera.distance }
+        let (eye, aim) = follow.advance(p, camera, course, dt)
+        r.chase = .Some(follow)
+        (eye, aim, 82.0f32)
+    } else {
+        r.chase = .None
+        let mount = p.rotation.rotate_fused(drone.profile().camera)
+        let aim = p.rotation.mul(flight.Q.axis(flight.Y, -camera.tilt * flight.RAD))
+        (center.add(mount), aim, camera.fov)
+    }
+    world.Lens.mounted(eye, aim, horizontal * flight.RAD, aspect)
+}
+
+test "chase retracts immediately at a wall and holds the horizon inverted" {
+    let boxes = [flight.Obstacle { low: flight.v(-1.0, -1.0, 0.0), high: flight.v(-0.5, 1.0, 2.0) }]
+    let c = flight.Course { boxes }
+    let rig = Rig {}
+    let p = Pose { position: flight.Z, rotation: flight.Q.axis(flight.X, std.f32.PI) }
+    let cam = Camera { chase: true, boom: 0.0 }
+    let v = rig.view(cam, .Freestyle, p, c, 1.0, 0.016)
+    assert (v.eye.x + 0.482).abs() < 0.001 && v.up.z > 0.99
+}

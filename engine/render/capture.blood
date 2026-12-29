@@ -1,0 +1,228 @@
+namespace render
+
+/// A cube face is left-handed. The same projection and inverse are used
+/// for the panorama and for the local capture at a reflected point.
+priv fn cube_camera(mut u: Uniforms, side: u64, eye: flight.V) {
+    let (front, up) = match side {
+        0 => (flight.X, flight.Y), 1 => (flight.X.neg(), flight.Y),
+        2 => (flight.Y, flight.Z.neg()), 3 => (flight.Y.neg(), flight.Z),
+        4 => (flight.Z, flight.Y), _ => (flight.Z.neg(), flight.Y),
+    }
+    let right = up.cross(front)
+    columns(mut u.values, 0, [
+        plane(right, -right.dot(eye)), plane(up, -up.dot(eye)),
+        [0.0, 0.0, 0.0, 0.08], plane(front, -front.dot(eye)),
+    ])
+    vector(mut u.values, 4, right, 0.0)
+    vector(mut u.values, 5, up, 0.0)
+    vector(mut u.values, 6, flight.V {}, 12.5)
+    vector(mut u.values, 7, front, 0.0)
+    vector(mut u.values, 24, eye, 0.0)
+}
+
+priv fn capture_sky(cmd: metal.Id, map: Map, dome: metal.Id, stage: metal.Id, u: Uniforms) needs { metal.Metal } {
+    let sky = u
+    for side in 0..6 {
+        cube_camera(mut sky, side, flight.V {})
+        let pass = metal.Pass { color: .Some(dome), slice: side }
+        let e = pass.begin(cmd)
+        metal.uniforms(e.id, sky.values)
+        metal.Metal.set_pipeline(e.id, stage)
+        metal.Metal.fragment_texture(e.id, map.sky, 25)
+        metal.Metal.draw(e.id, 3, 0, 3)
+        e.end()
+    }
+}
+
+priv fn terrain_pass(enc: metal.Id, map: Map, stage: metal.Id, f: frame.Frustum, coarse: bool)
+    -> frame.Visible needs { metal.Metal } {
+    let .Some(land) = map.land else { return frame.Visible {} }
+    metal.Metal.set_pipeline(enc, stage)
+    metal.Metal.vertex_buffer(enc, land.vertices, 0, 1)
+    map.terrain.for_ground(f, coarse) { mesh => draw(enc, land.indices, mesh, 0, 1) }
+}
+
+priv fn probe_face(cmd: metal.Id, map: Map, p: Pipelines, u: Uniforms, eye: flight.V, face: u64, high: bool)
+    needs { metal.Metal } {
+    let pass = metal.Pass { color: .Some(map.probes.color), slice: face, depth: .Some(map.probes.depth) }
+    let e = pass.begin(cmd)
+    let enc = e.id
+    metal.uniforms(enc, u.values)
+    metal.Metal.fragment_buffer(enc, map.lights.addresses, 0, 4)
+    metal.Metal.fragment_texture(enc, map.sun.atlas, 1)
+    metal.Metal.fragment_texture(enc, map.lights.indirect, 5)
+    metal.Metal.fragment_texture(enc, map.lights.normals, 6)
+    metal.Metal.fragment_texture(enc, map.probes.dome, 11)
+    metal.Metal.fragment_texture(enc, map.lights.bricks, 16)
+
+    metal.Metal.set_depth(enc, p.solid)
+    metal.Metal.winding(enc, 1)
+    metal.Metal.culling(enc, 1)
+    metal.Metal.set_pipeline(enc, p.flight.probe)
+    solid_scene(enc, map, if high && map.place == .Blueprint { .Probe } else { .Coarse })
+    let _ = terrain_pass(enc, map, p.flight.ground, frame.Frustum.new(rows(u.values, 0), eye.array()), false)
+
+    horizon(enc, map, p.flight.ridge, true)
+    metal.Metal.set_depth(enc, p.transparent)
+    metal.Metal.culling(enc, 2)
+    metal.Metal.set_pipeline(enc, p.flight.background)
+    metal.Metal.draw(enc, 3, 0, 3)
+    e.end()
+}
+
+priv fn capture_local(cmd: metal.Id, map: Map, p: Pipelines, u: Uniforms, settings: Options, high: bool)
+    needs { metal.Metal } {
+    let boxes = map.lights.reflections.list(settings.probes)
+    let view = u
+    for i in 0..boxes.len() {
+        let (eye, _) = boxes[i]
+        for side in 0..6 {
+            cube_camera(mut view, side, eye)
+            probe_face(cmd, map, p, view, eye, i * 6 + side, high)
+        }
+    }
+    // Each encoder consumes the preceding level. Distinct texture views
+    // constrain both reads and writes to their own subresources.
+    let probes = map.probes
+    for i in 0..6 {
+        let e = metal.Encoder.compute(cmd, p.flight.filter)
+        metal.Metal.compute_uniform(e.id, u.values, 4064, 0)
+        metal.Metal.compute_texture(e.id, probes.source[i], 10)
+        metal.Metal.compute_texture(e.id, probes.output[i], 29)
+        let groups = ((probes.size >> (i + 1)) + 7) / 8
+        metal.Metal.dispatch(e.id, metal.Extent { width: groups, height: groups, depth: probes.count * 6 },
+                             metal.Extent { width: 8, height: 8 })
+        e.end()
+    }
+}
+
+priv fn runway_light(cmd: metal.Id, p: Stages, sun: Sun, u: Uniforms) needs { metal.Metal } {
+    let runway = metal.Pass { color: .Some(sun.runway) }
+    let lamps = runway.begin(cmd)
+    metal.uniforms(lamps.id, u.values)
+    metal.Metal.set_pipeline(lamps.id, p.runway)
+    metal.Metal.draw(lamps.id, 3, 0, 3)
+    lamps.end()
+}
+
+priv fn floor_light(cmd: metal.Id, p: Stages, sun: Sun, u: Uniforms, cells: [u32]) needs { metal.Metal } {
+    if sun.floor == sun.runway { return }
+
+    let floor = metal.Pass { color: .Some(sun.floor) }
+    let shadows = floor.begin(cmd)
+    metal.uniforms(shadows.id, u.values)
+    metal.Metal.fragment_words(shadows.id, cells, 1024, 6)
+    metal.Metal.fragment_texture(shadows.id, sun.atlas, 1)
+    metal.Metal.fragment_texture(shadows.id, sun.tiles, 19)
+    metal.Metal.set_pipeline(shadows.id, p.floor)
+    metal.Metal.draw(shadows.id, 3, 0, 3)
+    shadows.end()
+}
+
+test "clock preview and full capture have distinct keys even at the same hour" {
+    let s = Options { time: .Some(18.0), ..Options.at(.Skaret) }
+    let full = s.light_key()
+    s.preview_clock = true
+    let preview = s.light_key()
+    assert preview != full && preview.day == full.day
+    assert preview.changes(.Some(full)).shadows && !preview.changes(.Some(full)).local
+    let work = full.changes(.Some(preview))
+    assert work.shadows && work.sky && work.local && work.regions && !work.hills
+    assert !full.changes(.Some(full)).local
+}
+
+test "probe captures track fog and indirect light independently of live penumbra width" {
+    let s = Options.at(.Skaret)
+    let previous = s.light_key()
+    s.softness = 2.0
+    assert s.light_key() == previous
+    s.day.fog += 0.1
+    let fog = s.light_key().changes(.Some(previous))
+    assert fog.local && !fog.sky && !fog.hills && !fog.shadows && !fog.regions
+    let revised = s.light_key()
+    s.indirect = 0.5
+    assert s.light_key().changes(.Some(revised)).local
+    s.probes[0][0] += 0.5
+    let moved = s.light_key().changes(.Some(revised))
+    assert moved.local && moved.regions && !moved.shadows && !moved.hills
+}
+
+priv fn Options.light_key(s: Options) -> LightKey {
+    LightKey {
+        day: s.day.light(s.time), indirect: s.indirect, fog: s.day.fog
+        probes: s.probes, preview: s.preview_clock
+    }
+}
+
+@derive(Copy)
+priv struct LightChanges {
+    shadows: bool
+    sky: bool
+    hills: bool
+    regions: bool
+    local: bool
+}
+
+/// A preview has its own global shadow and sky. On release the same sun
+/// must still restore detailed shadows and all local reflection samples.
+priv fn LightKey.changes(k: LightKey, previous: Option<LightKey>) -> LightChanges {
+    let before = previous ?? k
+    let targets = previous.is_none() || before.preview != k.preview
+    let light = before.day != k.day
+    LightChanges {
+        shadows: targets || before.day.direction != k.day.direction
+        sky: targets || light
+        hills: previous.is_none() || light
+        regions: targets || before.probes != k.probes
+        local: !k.preview && previous != .Some(k)
+    }
+}
+
+priv fn relight(cmd: metal.Id, p: Pipelines, map: Map, mut scratch: Lists, s: Options)
+    needs { metal.Metal } fails { metal.Error } {
+    // Only the clock bake reserves the full address table for electric lights.
+    if s.time.is_some() && !map.lights.report.clock {
+        fail metal.Error { message: "Rebuild the manual light field before enabling the clock" }
+    }
+    let key = s.light_key()
+    if scratch.lit == .Some(key) { return }
+    if key.preview && map.clock_maps.is_none() {
+        fail metal.Error { message: "Missing clock preview targets" }
+    }
+    let work = key.changes(scratch.lit)
+    let fresh = scratch.lit.is_none()
+    if work.hills {
+        scratch.field = map.field.field(key.day.solar)
+        refresh_hills(cmd, map, key.day, scratch.field, fresh)?
+    }
+    let u = capture_uniforms(map.place, s, key.day, scratch.field)
+    let light = light_maps(map, key.preview)
+    let high = map.lights.report.quality == .Final && !key.preview
+    if fresh { runway_light(cmd, p.flight, light.sun, u) }
+    if work.shadows {
+        scratch.rays = .None
+        let interest: [[f32; 4]] = if key.preview { [] } else { map.lights.shadows.view_of() }
+        scratch.cells = shadow_maps(cmd, p.flight, p.sun, map, light.sun, u, interest, high)
+        floor_light(cmd, p.flight, light.sun, u, scratch.cells)
+    }
+    if work.sky { capture_sky(cmd, map, light.dome, p.flight.atmosphere, u) }
+    if work.regions {
+        scratch.regions = if key.preview { Vec.filled(REGION_WORDS, 0u32) }
+                          else { map.lights.reflections.clusters(s.probes) }
+    }
+    if work.local { capture_local(cmd, map, p, u, s, high) }
+    scratch.lit = .Some(key)
+}
+
+test "all six left-handed light cameras preserve the ray through the centre" {
+    let pos = flight.v(2.0, -4.0, 15.0)
+    let u = Uniforms {}
+    for side in 0..6 {
+        cube_camera(mut u, side, pos)
+        let vp = rows(u.values, 0)
+        let ray = flight.v(u.values[28], u.values[29], u.values[30])
+        let target = plane(pos.add(ray), 1.0)
+        assert project(vp[0], target) == 0.0 && project(vp[1], target) == 0.0
+        assert project(vp[2], target) == 0.08 && project(vp[3], target) == 1.0
+    }
+}

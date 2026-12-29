@@ -1,0 +1,68 @@
+namespace tools
+
+/// PCG XSL RR 128/64. Keep the two original streams at their surveyed
+/// starting states, after mixing seeds 42 (foliage) and 41319 (granite).
+@derive(Copy)
+priv struct Pcg {
+    high: u64
+    low: u64
+    add_high: u64
+    add_low: u64
+    spare: Option<u64> = .None
+}
+
+pub fn Pcg.foliage() -> Pcg {
+    Pcg {
+        high: 0xcea44f6798798f2a, low: 0xacbc7c9d68860ac8,
+        add_high: 0xfa505436c9a8416e, add_low: 0x66caf2e28d25abff
+    }
+}
+
+pub fn Pcg.granite() -> Pcg {
+    Pcg {
+        high: 0x3edb10d235be352a, low: 0xa362b5da97fe9fe2,
+        add_high: 0xb43546e526488133, add_low: 0xf00e5374c3230eb9
+    }
+}
+
+@overflow(wrap)
+pub fn Pcg.next(mut g: Pcg) -> u64 {
+    let a: u64 = 0x2360ed051fc65da4
+    let b: u64 = 0x4385df649fccf645
+    let low = g.low * b + g.add_low
+    let carry: u64 = if low < g.add_low { 1 } else { 0 }
+    g.high = g.low.mul_hi(b) + g.high*b + g.low*a + g.add_high + carry
+    g.low = low
+    (g.high ^ g.low).rotate_right(g.high >> 58)
+}
+
+pub fn Pcg.unit(mut g: Pcg) -> f64 { (g.next() >> 11).to_f64() / 9007199254740992.0 }
+
+pub fn Pcg.uniform(mut g: Pcg, low: f64, high: f64) -> f64 { low + (high-low)*g.unit() }
+
+priv fn Pcg.word(mut g: Pcg) -> u64 {
+    if g.spare is .Some(n) { g.spare = .None; return n }
+    let n = g.next()
+    g.spare = .Some(n >> 32)
+    n & 0xffffffff
+}
+
+// One head joint per stone. Use both halves of a draw, rejecting the
+// incomplete final range to keep every course length equally likely.
+pub fn Pcg.joints(mut g: Pcg) -> u64 {
+    loop {
+        let w = g.word()*9
+        if (w & 0xffffffff) >= (1u64 << 32) % 9 { return 25 + (w >> 32) }
+    }
+}
+
+test "individual grain streams retain both 53-bit values and half-word order" {
+    let leaves = Pcg.foliage()
+    let stones = Pcg.granite()
+    assert leaves.unit() == 0.7739560485559633
+    assert stones.unit() == 0.7406903221100568
+    for expected in [25u64, 31, 28, 30, 26, 31, 33, 33, 29, 26, 30] {
+        assert stones.joints() == expected
+    }
+    assert stones.unit() == 0.8712499398387284
+}

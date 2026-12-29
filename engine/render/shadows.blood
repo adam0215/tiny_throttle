@@ -1,0 +1,134 @@
+namespace render
+
+/// Rank projected cells by the amount of small geometry and the number
+/// of luminaires. Ties use scan order so repeat runs keep the same tiles.
+@derive(Copy)
+priv struct Crops {
+    cells: [u64; 9] = [0; 9]
+    addresses: [u32; 256] = [0; 256]
+    count: u64 = 0
+}
+
+priv fn rows(data: [f32], slot: u64) -> [[f32; 4]; 4] {
+    let a: [[f32; 4]; 4] = [[0.0; 4]; 4]
+    for x in 0..4 {
+        for y in 0..4 { a[y][x] = data[(slot + x) * 4 + y] }
+    }
+    a
+}
+
+priv fn project(row: [f32; 4], p: [f32; 4]) -> f32 {
+    row[0] * p[0] + row[1] * p[1] + row[2] * p[2] + row[3]
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn priority(light: [[f32; 4]; 4], features: [[f32; 4]]) -> Crops {
+    let weights: [f32; 256] = [0.0; 256]
+    for f in features {
+        let x = project(light[0], f)
+        let y = project(light[1], f)
+        if x.abs() >= 1.0 || y.abs() >= 1.0 { continue }
+        let cell = ((x + 1.0) * 8.0).to_u64() + ((1.0 - y) * 8.0).to_u64() * 16
+        if cell < 256 { weights[cell] += f[3] }
+    }
+    let crops = Crops {}
+    for i in 0..9 {
+        let best: u64 = 0
+        for j in 1..256 {
+            if weights[j] > weights[best] { best = j }
+        }
+        if weights[best] <= 0.0 { break }
+        crops.cells[i] = best
+        crops.addresses[best] = i.to_u32() + 1
+        crops.count += 1
+        weights[best] = 0.0
+    }
+    crops
+}
+
+priv fn crop(light: [[f32; 4]; 4], cell: u64) -> [[f32; 4]; 4] {
+    let out = light
+    for i in 0..4 {
+        out[0][i] *= 16.0 * 0.88
+        out[1][i] *= 16.0 * 0.88
+    }
+    out[0][3] += (15.0 - 2.0 * (cell % 16).to_f32()) * 0.88
+    out[1][3] += (2.0 * (cell / 16).to_f32() - 15.0) * 0.88
+    out
+}
+
+priv fn solid_scene(enc: metal.Id, map: Map, view: world.StaticView) needs { metal.Metal } {
+    bind(enc, map.geometry)
+    for batch in map.objects.batches {
+        let mesh = world.static_mesh(batch, view)
+        draw(enc, map.geometry.indices, mesh, batch.first, batch.count)
+    }
+}
+
+priv fn shadow_setup(enc: metal.Id, depth: metal.Id) needs { metal.Metal } {
+    metal.Metal.winding(enc, 1)
+    metal.Metal.culling(enc, 2)
+    metal.Metal.set_depth(enc, depth)
+    metal.Metal.depth_bias(enc, 2.0, 1.6, 0.0)
+}
+
+priv fn shadow_view(enc: metal.Id, stages: Stages, map: Map, data: [f32], kind: world.StaticView)
+    needs { metal.Metal } {
+    metal.Metal.vertex_uniform(enc, data, data.len() * 4, 0)
+    metal.Metal.set_pipeline(enc, stages.shadow)
+    solid_scene(enc, map, kind)
+    let .Some(land) = map.land else { return }
+    metal.Metal.set_pipeline(enc, stages.shadow_land)
+    metal.Metal.vertex_buffer(enc, land.vertices, 0, 1)
+    let view = frame.Frustum.new(rows(data, 12), [0.0; 3])
+    let patch = map.terrain.batches[0].levels[0]
+    for tile in map.terrain.parts {
+        if view.intersects(tile.bounds) {
+            draw(enc, land.indices, frame.Mesh { base: tile.payload.to_u64(), ..patch }, 0, 1)
+        }
+    }
+}
+
+priv fn shadow_maps(cmd: metal.Id, stages: Stages, depth: metal.Id, map: Map, sun: Sun, u: Uniforms,
+                    interest: [[f32; 4]], high: bool) -> [u32; 256] needs { metal.Metal } {
+    let global = metal.Pass { depth: .Some(sun.atlas), far: 1.0, save_depth: true }
+    let full = global.begin(cmd)
+    shadow_setup(full.id, depth)
+    shadow_view(full.id, stages, map, u.values, if high { .Sun } else { .Coarse })
+    full.end()
+
+    if interest.is_empty() { return [0; 256] }
+    let light = rows(u.values, 12)
+    let crops = priority(light, interest)
+    let pass = metal.Pass { depth: .Some(sun.tiles), ..global }
+    let e = pass.begin(cmd)
+    shadow_setup(e.id, depth)
+    let size = sun.tile_size
+    let data = u.values
+    for slot in 0..crops.count {
+        columns(mut data, 12, crop(light, crops.cells[slot]))
+        let x = (slot % 3) * size
+        let y = (slot / 3) * size
+        metal.Metal.viewport(e.id, metal.Viewport { x: x.to_f64(), y: y.to_f64(), width: size.to_f64(), height: size.to_f64() })
+        metal.Metal.scissor(e.id, metal.Rect { x, y, width: size, height: size })
+        shadow_view(e.id, stages, map, data, .Sun)
+    }
+    e.end()
+    crops.addresses
+}
+
+test "sun crops rank tiny details first, reject the horizon and preserve depth" {
+    let view = [[1.0f32, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]]
+    let crops = priority(view, [
+        [0.3, 0.3, 0.0, 5.0], [-0.5, 0.0, 1.0, 6.0],
+        [0.3, 0.3, 0.0, 2.0], [1.01, 0.4, 0.0, 100.0],
+    ])
+    assert crops.count == 2 && crops.addresses[90] == 1 && crops.addresses[132] == 2
+    for i in 0..256 {
+        let local = crop(view, i)
+        let p: [f32; 4] = [((i % 16).to_f32() + 0.5) / 8.0 - 1.0, 1.0 - ((i / 16).to_f32() + 0.5) / 8.0, 0.65, 1.0]
+        assert project(local[0], p).abs() < 0.000002 && project(local[1], p).abs() < 0.000002
+        assert project(local[2], p) == p[2]
+    }
+}

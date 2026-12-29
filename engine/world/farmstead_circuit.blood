@@ -1,0 +1,112 @@
+namespace world
+
+/// The disused kart track gives the pilot a fast line through the floodplain.
+priv const PAVING: f32 = 0.05
+priv const ASPHALT: [f32; 4] = [0.31, 0.298, 0.282, 20.0]
+priv const CHALK: [f32; 4] = [0.81, 0.777, 0.68, 6.0]
+priv const KERB_RED: [f32; 4] = [0.665, 0.27, 0.19, 6.0]
+
+priv fn kart_circuit(mut s: Scene) needs { std.sys.Fs } fails { workers.Invalid } {
+    // Smooth cubic joins. Each row gives two controls, the turn exit, the
+    // subdivision count and which side gets the red and white kerb.
+    let route: [([f32; 2], [f32; 2], [f32; 2], u64, f32); 10] = [
+        ([-156.0, -90.0], [-47.0, -90.0], [9.0, -90.0], 11, 0.0),
+        ([68.0, -90.0], [78.0, -161.0], [9.0, -161.0], 21, -1.0),
+        ([-36.0, -161.0], [-20.0, -120.0], [-74.0, -120.0], 14, 1.0),
+        ([-116.0, -120.0], [-116.0, -175.0], [-59.0, -175.0], 13, -1.0),
+        ([-2.0, -175.0], [67.0, -199.0], [29.0, -231.0], 16, -1.0),
+        ([-9.0, -263.0], [-57.0, -212.0], [-93.0, -212.0], 16, 0.0),
+        ([-129.0, -212.0], [-112.0, -248.0], [-160.0, -248.0], 12, 1.0),
+        ([-208.0, -248.0], [-221.0, -186.0], [-164.0, -181.0], 17, -1.0),
+        ([-107.0, -176.0], [-110.0, -154.0], [-163.0, -154.0], 14, 1.0),
+        ([-216.0, -154.0], [-214.0, -90.0], [-156.0, -90.0], 18, -1.0),
+    ]
+    let corner = flight.v(-156.0, -90.0, 0.0)
+    for (b, c, d, steps, kerb) in route {
+        let start = corner
+        for i in 1..steps + 1 {
+            let t = i.to_f32() / steps.to_f32()
+            let u = 1.0 - t
+            let next = start.scale(u * u * u)
+                .add(farm_xy(b).scale(3.0 * u * u * t))
+                .add(farm_xy(c).scale(3.0 * u * t * t))
+                .add(farm_xy(d).scale(t * t * t))
+            kart_section(mut s, corner, next, kerb, i)
+            corner = next
+        }
+    }
+    let top = PADDOCK + PAVING
+    for i in 0..9 {
+        let x = -43.0 + (i.to_f32() - 4.0) * 9.0
+        let y: f32 = if i % 2 == 0 { -88.3 } else { -91.7 }
+        s.trim([x, y, top + 0.006], [0.134, 1.7, 0.01], CHALK)
+        for side in FARM_SIDES {
+            s.trim([x - 0.357, y + 0.81 * side, top + 0.007], [0.78, 0.079, 0.009], CHALK)
+        }
+    }
+    for i in 0..15 {
+        let y = -90.0 + 0.46 * (i.to_f32() - 7.0)
+        let x: f32 = if i % 2 == 1 { -2.0 } else { -2.46 }
+        s.trim([x, y, top + 0.007], [0.46, 0.46, 0.014], CHALK)
+    }
+    kart_tyres(mut s)
+    kart_timing(mut s, flight.v(-15.0, -102.0, PADDOCK))?
+}
+
+priv fn kart_section(mut s: Scene, a: flight.V, b: flight.V, kerb: f32, index: u64) {
+    let dir = b.sub(a)
+    let len = dir.length()
+    let at = a.add(b).scale(0.5).add(flight.Z.scale(PADDOCK + PAVING))
+    let q = turn_z(workers.survey_atan2(dir.y, dir.x))
+    let along = q.rotate_fused(flight.X)
+    let across = q.rotate_fused(flight.Y)
+    // Alternate the top by a millimetre where the rolled joints overlap.
+    let offset = (index % 2).to_f32() * 0.001
+    s.obb(at.sub(flight.Z.scale(0.082 + offset)), flight.v(len + 1.18, 7.5, 0.164), q, ASPHALT)
+    for side in FARM_SIDES {
+        let p = at.add(across.scale(side * 3.32)).add(flight.Z.scale(0.006))
+        s.oriented(p, flight.v(len * 0.96, 0.082, 0.01), q, CHALK)
+    }
+    if kerb != 0.0 {
+        for sign in FARM_SIDES {
+            let p = at.add(across.scale(kerb * 3.68)).add(along.scale(len * 0.25 * sign))
+            s.obb(p, flight.v(len * 0.5, 0.493, 0.102), q, if sign < 0.0 { KERB_RED } else { CHALK })
+        }
+    }
+}
+
+priv fn kart_tyres(mut s: Scene) {
+    let stacks: [(f32, f32, u64, f32); 6] = [
+        (31.0, -85.0, 13, -0.5), (-85.0, -112.0, 17, 0.37), (-139.0, -173.0, 9, 0.13),
+        (16.0, -239.0, 12, 0.25), (-158.0, -100.0, 12, 0.21), (-52.0, -166.0, 8, 0.14),
+    ]
+    for (x, y, count, turn) in stacks {
+        let along = turn_z(turn).rotate_fused(flight.X)
+        let origin = farm_earth(x, y)
+        for i in 0..count {
+            let base = origin.add(along.scale(0.734 * i.to_f32()))
+            s.pillar(base.add(flight.Z.scale(0.305)), flight.v(0.744, 0.744, 0.61), flight.Q {}, RUBBER)
+            let color = if (i / 3) % 2 == 0 { RUBBER } else { CHALK }
+            for j in 0..3 {
+                let at = base.add(flight.Z.scale(0.11 + 0.21 * j.to_f32()))
+                s.cylinder(at, flight.v(0.751, 0.751, 0.193), flight.Q {}, color)
+            }
+            s.cylinder(base.add(flight.Z.scale(0.624)), flight.v(0.412, 0.412, 0.009), flight.Q {}, RUBBER)
+        }
+    }
+}
+
+priv fn kart_timing(mut s: Scene, p: flight.V) needs { std.sys.Fs } fails { workers.Invalid } {
+    // Offset the asymmetrical stairway so the corner still meets the gantry.
+    let center = p.add(flight.v(-2.209781, 0.19035, 3.9145))
+    let (_, bounds) = model_preset(TIMING_ID.to_u64())
+    s.place_model(TIMING_ID.to_u64(), center, flight.V.from_array(bounds), flight.Q {})?
+
+    s.solid(p.add(flight.v(0.0, 7.32, 4.17)).array(), [0.32, 12.52, 0.31], FARM_TAR)
+    s.truss(p.add(flight.v(0.0, 7.32, 4.58)), flight.Y, 12.52, 18, FARM_TAR)
+    s.solid(p.add(flight.v(0.0, 12.0, 3.73)).array(), [0.4, 3.26, 0.68], RUBBER)
+    for i in 0..5 {
+        let at = p.add(flight.v(-0.2, 12.0 + (i.to_f32() - 2.0) * 0.59, 3.71))
+        s.cylinder(at, flight.v(0.435, 0.435, 0.18), turn_y(std.f32.HALF_PI), [0.36, 0.047, 0.03, 15.0])
+    }
+}

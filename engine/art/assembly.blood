@@ -1,0 +1,119 @@
+namespace art
+
+pub const ASSEMBLIES: [str; 9] = [
+    "varvet", "skaret", "brygga", "handel", "books", "tractor", "cycle", "linen", "kitchen"
+]
+
+priv struct Arrangement {
+    writer: Writer
+    models: Scene = Scene { name: "Inspection" }
+    contacts: Scene = Scene { name: "Contacts" }
+}
+
+priv fn Arrangement.add(mut a: Arrangement, name: str, position: [f64; 3], yaw: f64 = 0.0)
+    needs { std.sys.Fs, Angles } fails { workers.Invalid } {
+    let k = build(name)?
+    let (s, c) = yaw.sin_cos()
+    let matrix = placement(position, [[c, s, 0.0], [-s, c, 0.0], Z])
+    mount(mut a.writer, mut a.models, name, k, matrix.clone())?
+    if k.colliders.is_empty() { return }
+
+    // Contacts have a separate scene so the default view is unobstructed.
+    // Use the same parent transform for visible parts and collision shapes.
+    let first = a.writer.doc.nodes.len()
+    Writer.shapes(mut a.writer, k.colliders)?
+    let parent = Node { name: "$name contacts", matrix: move matrix }
+    for i in first..a.writer.doc.nodes.len() { parent.children.push(i) }
+    node(mut a.writer, mut a.contacts, move parent)
+}
+
+priv fn Arrangement.table(mut a: Arrangement, name: str, at: [f64; 3], size: [f64; 3]) fails { workers.Invalid } {
+    let part = Kit {}
+    part.paint("Stand", [202, 202, 202])
+    part.box("Stand", ZERO, size)
+    mount(mut a.writer, mut a.models, name, part, placement(at))?
+}
+
+pub fn Arrangement.layout(mut a: Arrangement, name: str) -> CameraRig
+    needs { std.sys.Fs, Angles } fails { workers.Invalid } {
+    match name {
+        "varvet" => {
+            a.add("container", [0.0, -2.32, 0.003])?
+            a.add("forklift", [-2.9, 0.68, 0.0], 0.33)?
+            a.add("reel", [1.24, 1.75, 0.0], -0.17)?
+            CameraRig { aim: [0.95, -0.73, 1.18], eye: [12.0, 18.0, 7.6], lens: 57.0, scale: 1.0 }
+        }
+        "skaret" => {
+            a.add("fiskare", [-0.554, -1.019, 0.0], -0.113)?
+            a.add("seglare", [1.12, 4.07, 0.0], 0.157)?
+            a.add("snipa", [-0.052, -4.619, 0.0], 0.234)?
+            CameraRig { aim: [0.0, 0.0, 3.548], eye: [13.25, -21.6, 9.21], lens: 33.0, scale: 1.53, floor: -1.185 }
+        }
+        "brygga" => {
+            a.add("tina", [0.418, 0.061, 0.0], 0.368)?
+            a.add("knap", [-0.384, -0.436, 0.0], -0.216)?
+            a.add("krans", [-0.473, 0.227, 0.431], -0.25)?
+            CameraRig { aim: [0.0, 0.0, 0.366], eye: [-2.18, -3.39, 1.516], lens: 67.0, scale: 0.172 }
+        }
+        "handel" => {
+            a.add("kiosk", [0.0, 0.0, 0.0005])?
+            a.add("handel", [-5.11, -0.996, 0.0], PI)?
+            a.add("port", [4.23, -1.73, 0.002], PI/2.0)?
+            CameraRig { aim: [-0.665, -1.08, 1.52], eye: [-5.53, -18.48, 5.78], lens: 40.0, scale: 0.899 }
+        }
+        "books" => {
+            a.add("kokbok", [0.143403, -0.158, -0.18])?
+            a.table("Inspection shelf", [0.0, 0.0, 0.328], [0.435, 0.319, 0.028])?
+            CameraRig { aim: [0.0, 0.0, 0.237], eye: [0.446, -1.26, 0.785], lens: 45.0, scale: 0.073 }
+        }
+        "tractor" => {
+            a.add("tractor", [0.0, 0.0, 0.004877])?
+            CameraRig { aim: [0.0, 0.0, 1.33], eye: [-5.76, 8.311, 3.481], lens: 56.0, scale: 0.571 }
+        }
+        "cycle" => {
+            a.add("cykel", [0.0, 0.0, 0.0001])?
+            CameraRig { aim: [0.0, 0.0, 0.508], eye: [1.76, 3.439, 1.482], lens: 62.0, scale: 0.207 }
+        }
+        "linen" => {
+            a.add("tvatt", ZERO)?
+            for side in SIDES { a.table("Inspection post", [4.0*side, 0.0, 1.214], [0.107, 0.107, 2.528])? }
+            CameraRig { aim: [0.0, 0.0, 1.51], eye: [-3.937, 8.648, 2.787], lens: 36.0, scale: 0.611 }
+        }
+        "kitchen" => {
+            a.add("bryggare", [-0.345, 0.03, 0.0], 0.04)?
+            a.add("kopp", [-0.311, -0.182, 0.0], -0.242)?
+            a.add("gryta", [0.042, -0.052, 0.0], 0.241)?
+            a.add("redskap", [0.298, 0.129, 0.0], -0.23)?
+            a.add("brador", [0.542, 0.178, -0.00047], -0.428)?
+            a.add("fika", [-0.006, -0.378, 0.0])?
+            CameraRig { aim: [0.073, 0.0, 0.139], eye: [0.437, -1.781, 1.197], lens: 53.0, scale: 0.129 }
+        }
+        _ => fail invalid("Choose an assembly from ${std.text.join([item.clone() for item in ASSEMBLIES], ", ")}")
+    }
+}
+
+pub fn assembly(name: str) -> Vec<u8> needs { std.sys.Fs, Angles } fails { workers.Invalid } {
+    let asset = Asset { generator: "Tiny Throttle / $name inspection" }
+    let a = Arrangement { writer: Writer { doc: Document { asset: move asset } } }
+    let view = a.layout(name)?
+    rig(mut a.writer, mut a.models, view)?
+    a.writer.doc.scenes.push(move a.models)
+    if !a.contacts.nodes.is_empty() { a.writer.doc.scenes.push(move a.contacts) }
+    Writer.finish(move a.writer)?
+}
+
+test "an assembly preserves camera calibration and separates contacts from visible parts" {
+    provide { std.sys.Host, Angles } {
+        let data = assembly("books")?
+        let n = std.bytes.load_u32_le(data, 12).to_u64()
+        let doc = std.json.decode_bytes<Document>(data[20..20+n])?
+        assert doc.scenes.len() == 2 && doc.cameras.len() == 1
+        assert doc.scenes[0].name == "Inspection" && doc.scenes[1].name == "Contacts"
+        assert doc.extensions is .Some(lamps) && lamps.light_set.lights.len() == 8
+        let shot = doc.cameras[0].perspective
+        assert (shot.yfov - 2.0 * 0.225f64.atan()).abs() < 1e-10
+        let group = doc.nodes[doc.scenes[1].nodes[0]]
+        assert group.children.len() == 11 && group.matrix == doc.nodes[doc.scenes[0].nodes[0]].matrix
+        for index in doc.scenes[0].nodes { assert !doc.nodes[index].name.starts_with("COLLIDER_") }
+    }
+}

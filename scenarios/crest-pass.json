@@ -1,0 +1,19 @@
+{
+  "name": "clear-a-crest-without-hitting-the-slope-beyond-it",
+  "quad": {},
+  "position_m": [-0.048, 0, 1.08],
+  "velocity_mps": [20, 0, 0],
+  "terrain": {
+    "width": 3, "pitch_m": 1,
+    "heights_m": [0.5, 1, 0.5, 0.5, 1, 0.5, 0.5, 1, 0.5]
+  },
+  "segments": [
+    {
+      "ticks": 3, "throttle": 0,
+      "expect": {
+        "velocity_mps": [19.9278, 0, -0.05884],
+        "peak_impact_mps": 0, "crashed": false, "tolerance": 0.001
+      }
+    }
+  ]
+}

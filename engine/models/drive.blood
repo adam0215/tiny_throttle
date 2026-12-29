@@ -1,0 +1,122 @@
+namespace models
+
+// 0702 II motors, direct-soldered three-phase leads and 31 mm tri-blades.
+// https://betafpv.com/products/0702-ii-brushless-motors
+priv const CLEAR: [f32; 4] = [0.655, 0.706, 0.75, -2.0]
+priv const HUB: [f32; 4] = [0.522, 0.585, 0.65, -4.0]
+
+priv fn micro_motor(mut b: Builder, c: flight.V, index: u64, frame: flight.Profile) {
+    let inward = c.unit().neg()
+    let across = Z.cross(inward)
+    let q = rz(inward.y.atan2(inward.x))
+    b.disc(c.sub(Z.scale(9.95)), I, 3.92, 1.3, GUN)
+    b.disc(c.sub(Z.scale(7.07)), I, 2.01, 5.94, GUN)
+
+    // Three PEEK screws on a 6.6 mm bolt circle.
+    for i in 0..3 {
+        let p = c.add(q.rotate_fused(radial(i, 3)).scale(3.3)).sub(Z.scale(11.93))
+        b.turn(p, I, 1.04, 0.72, 10, [0.64, 0.49, 0.32, 0.0])
+        b.turn(p.sub(Z.scale(0.36)), I, 0.54, 0.05, 6, RUBBER)
+    }
+    for i in [-1.0f32, 0.0, 1.0] {
+        let side = across.scale(i)
+        let start = c.add(side.scale(0.76))
+        let pad = c.add(inward.scale(20.25)).add(side.scale(2.4))
+        b.hose([
+            start.add(inward.scale(3.0)).sub(Z.scale(8.6)),
+            start.add(inward.scale(9.0)).sub(Z.scale(10.1)),
+            pad.sub(inward.scale(4.3)).sub(Z.scale(8.4)),
+            pad.sub(Z.scale(2.8)),
+        ], 0.31, RUBBER)
+        b.turn(pad.sub(Z.scale(2.8)), I, 0.61, 0.47, 10, TITANIUM)
+    }
+    b.slab(c.add(inward.scale(4.66)).sub(Z.scale(9.1)), q, v(1.7, 3.7, 2.1), 0.35, GUN)
+
+    // Fixed copper windings are visible through the top of the bell.
+    for tooth in 0..9 {
+        let axis = radial(tooth, 9)
+        let tangent = Z.cross(axis)
+        for offset in [-0.38f32, 0.0, 0.38] {
+            let center = c.add(axis.scale(2.65 + offset)).sub(Z.scale(6.51))
+            b.loft(5, 10, COPPER) { i, j =>
+                let p = radial(j, 10)
+                let ring = radial(i, 5)
+                let n = axis.scale(ring.x).add(tangent.scale(p.x).add(Z.scale(p.y)).scale(ring.y))
+                let point = center.add(tangent.scale(p.x).scale(0.74)).add(Z.scale(p.y).scale(1.71))
+                (point.add(n.scale(0.205)), n)
+            }
+        }
+    }
+
+    let sign = shaft(mut b, c, index)
+    // Only the Champion bell carries the 30,000 KV laser engraving.
+    let (bell, cap): ([f32; 4], [f32; 4]) = if frame.drone == .Scout {
+        ([0.116, 0.44, 0.47, 2.0], [0.954, 0.451, 0.088, 2.0])
+    } else {
+        ([0.31, 0.33, 0.36, 9.0], ANODIZED)
+    }
+    b.ring(c.sub(Z.scale(6.54)), I, 4.47, 3.86, 4.79, bell)
+    b.ring(c.sub(Z.scale(4.19)), I, 4.50, 3.79, 0.65, cap)
+    b.ring(c.sub(Z.scale(8.77)), I, 4.49, 4.12, 0.18, GUN)
+    for i in 0..5 {
+        let a = radial(i, 5)
+        let rot = rz(a.y.atan2(a.x) + 0.24 * sign).mul(ry(0.35))
+        b.slab(c.add(a.scale(2.71)).sub(Z.scale(3.64)), rot, v(3.21, 0.78, 0.50), 0.3, cap)
+    }
+    b.disc(c.sub(Z.scale(3.71)), I, 1.96, 1.79, GUN)
+    b.disc(c.sub(Z.scale(2.54)), I, 1.35, 0.98, TITANIUM)
+    b.disc(c.add(Z.scale(0.05)), I, 0.5, 4.2, TITANIUM)
+    b.shaft = [0.0; 3]
+}
+
+priv fn micro_prop(mut b: Builder, c: flight.V, index: u64, frame: flight.Profile) {
+    let radius = frame.radius * 1000.0
+    let (hub, blade): ([f32; 4], [f32; 4]) = if frame.drone == .Scout {
+        ([0.12, 0.71, 0.72, -4.0], [0.156, 0.725, 0.768, -2.0])
+    } else {
+        (HUB, CLEAR)
+    }
+    let sign = shaft(mut b, c, index)
+    // Recesses in both faces of the press fit reveal the 1 mm steel shaft.
+    b.loft(36, 12, hub) { i, j =>
+        let n = radial(i, 36)
+        let (r, z, slope): (f32, f32, flight.V) = match j {
+            0 | 12 => (1.69, -1.83, n.sub(Z)),
+            1 => (1.92, -1.36, n.sub(Z.scale(0.35))),
+            2 => (2.03, -0.57, n),
+            3 => (2.03, 1.34, n),
+            4 => (1.93, 1.76, n.add(Z.scale(0.49))),
+            5 => (1.68, 1.98, Z),
+            6 => (1.36, 1.98, Z.sub(n.scale(0.42))),
+            7 => (1.18, 1.67, n.neg().add(Z.scale(0.38))),
+            8 => (0.69, 1.67, Z),
+            9 => (0.51, 1.56, n.neg()),
+            10 => (0.51, -1.81, n.neg()),
+            _ => (0.71, -2.06, Z.neg()),
+        }
+        (c.add(n.scale(r)).add(Z.scale(z)), slope.unit())
+    }
+    for k in 0..3 {
+        let angle = k.to_f32() * std.f32.TAU / 3.0 + index.to_f32() * 0.98 + 0.28
+        foil(mut b, c, rz(angle), blade) { t, theta =>
+            // Express the chord as an arc so the squared tips clear the guard.
+            let station = 1.84 + t * (radius - 1.84)
+            let slope = 1.9 * 25.4 / (std.f32.TAU * station)
+            let pitch = (if slope > 1.0 { slope.atan() } else { workers.survey_atan2(slope, 1.0) }).min(0.89)
+            let t36 = fourth(t) * square(fourth(fourth(t)))
+            let taper = (1.0 - t36).max(0.0).sqrt()
+            let chord = (1.21 + 2.23 * (std.f32.PI * t * 0.88).sin()) * taper
+            let x = theta.cos()
+            let thickness = (0.12 + 0.19 * cube(1.0 - t)) * taper
+            let camber = 0.42 * (1.0 - x * x) * taper
+            let section = rx(sign * pitch).rotate_fused(v(0.0, x * chord, camber + theta.sin() * thickness))
+            let sweep = sign * (0.18 * (t * std.f32.PI).sin() - 0.26 * cube(t))
+            let (s, cos) = workers.survey_pair(sweep + section.y / station)
+            v(station * cos, station * s, section.z - 0.46 * cube(t))
+        }
+    }
+    envelope(mut b, c, blade) { t =>
+        (2.0 + t * (radius - 2.0), -0.46 * cube(t), 0.26 + 1.1 * (t * RIGHT_ANGLE).cos())
+    }
+    b.shaft = [0.0; 3]
+}

@@ -1,0 +1,232 @@
+namespace models
+
+// Colours are display swatches. Component 4 selects a physical finish in aircraft.metal.
+priv const RUBBER: [f32; 4] = [0.076, 0.082, 0.094, 0.0]
+priv const PLASTIC: [f32; 4] = [0.16, 0.17, 0.19, 0.0]
+priv const RED: [f32; 4] = [0.78, 0.058, 0.082, 0.0]
+priv const TPU: [f32; 4] = [0.78, 0.058, 0.082, -6.0]
+priv const CARBON: [f32; 4] = [0.205, 0.225, 0.245, 1.0]
+priv const TITANIUM: [f32; 4] = [0.68, 0.7, 0.74, 2.0]
+priv const GUN: [f32; 4] = [0.235, 0.26, 0.30, 2.0]
+priv const COPPER: [f32; 4] = [0.98, 0.435, 0.112, 2.0]
+priv const BRASS: [f32; 4] = [0.91, 0.64, 0.215, 2.0]
+priv const ANODIZED: [f32; 4] = [0.81, 0.066, 0.095, 2.0]
+priv const BLADE: [f32; 4] = [0.74, 0.035, 0.088, 3.0]
+priv const STRAP: [f32; 4] = [0.145, 0.15, 0.172, 4.0]
+priv const GLASS: [f32; 4] = [0.15, 0.34, 0.57, 5.0]
+priv const OPTIC: [f32; 4] = [0.031, 0.067, 0.135, 6.0]
+
+/// A domed flange with a six-sided socket. Four samples per flat keep the
+/// outer edge smooth under the inspection camera.
+pub fn Builder.screw(mut b: Builder, p: flight.V, q: flight.Q, r: f32) {
+    b.loft(24, 6, [0.58, 0.60, 0.61, 2.0]) { i, j =>
+        let n = radial(i, 24)
+        let socket = mix(radial(i / 4, 6), radial(i / 4 + 1, 6), (i % 4).to_f32() * 0.25)
+        let (rim, z, slope): (flight.V, f32, flight.V) = match j {
+            0 => (n.scale(1.14), -0.32, n),
+            1 => (n.scale(1.14), -0.18, n.add(Z)),
+            2 => (n, -0.13, n),
+            3 => (n.scale(0.93), 0.13, n.add(Z.scale(0.77))),
+            4 => (n.scale(0.71), 0.29, Z.add(n.scale(0.36))),
+            5 => (socket.scale(0.51), 0.29, Z),
+            _ => (socket.scale(0.45), 0.21, Z.sub(n)),
+        }
+        let offset = q.rotate_fused(rim.add(Z.scale(z))).scale(r)
+        (p.add(offset), q.rotate_fused(slope.unit()))
+    }
+    b.turn(p.add(q.rotate_fused(Z).scale(0.093 * r)), q, r * 0.45, r * 0.23, 6, RUBBER)
+}
+
+priv fn arm(mut b: Builder, hub: flight.V) {
+    let root = v(hub.x.signum() * 11.0, hub.y.signum() * 9.0, 0.0)
+    let mid = root.add(hub).scale(0.5)
+    let span = hub.sub(root)
+    let q = rz(span.y.atan2(span.x))
+    let foot = Mount { center: root, rotation: q }
+    let len = span.length()
+    b.slab(mid.sub(Z.scale(27.0)), q, v(len + 9.0, 14.0, 6.0), 3.0, CARBON)
+    for side in SIDES {
+        let swivel = q.mul(rz(0.28 * side))
+        b.slab(foot.at(len - 11.0, side * 6.0, -27.0), swivel, v(29.0, 6.0, 5.96), 2.7, CARBON)
+    }
+    b.disc(hub.sub(Z.scale(27.0)), I, 15.6, 6.0, CARBON)
+    b.ring(hub.sub(Z.scale(30.8)), I, 16.0, 8.0, 1.8, RED)
+    for i in 0..4 {
+        let p = hub.add(radial(i, 4).scale(8.0)).sub(Z.scale(31.5))
+        b.screw(p, rx(std.f32.PI), 2.4)
+    }
+    for y in [-2.2f32, 0.0, 2.2] {
+        let lead = [
+            foot.at(4.0, y, -16.0), foot.at(28.0, y, -27.0),
+            foot.at(len - 21.0, y, -24.0), foot.at(len - 8.0, y, -19.0),
+        ]
+        b.hose(lead, 0.97, if y == 0.0 { RED } else { RUBBER })
+    }
+    for x in [36.0f32, 69.0] {
+        b.slab(foot.at(x, 0.0, -25.6), q, v(4.05, 14.9, 9.7), 0.75, RED)
+        b.slab(foot.at(x, -6.62, -23.31), q, v(4.47, 3.64, 3.87), 0.54, RED)
+        b.slab(foot.at(x, -8.42, -23.31), q, v(2.31, 0.24, 0.89), 0.13, RUBBER)
+    }
+}
+
+priv fn chassis(mut b: Builder) {
+    for side in SIDES {
+        // The rails and diagonal webs leave slots for straps and cooling.
+        for (z, width) in [(5.0f32, 7.0f32), (-22.5, 9.0)] {
+            b.slab(v(-3.0, side * 15.0, z), I, v(127.0, width, 2.9), 3.0, CARBON)
+            for x in [-47.0f32, -13.0, 21.0, 46.0] {
+                b.slab(v(x, side * 7.0, z - 0.04), rz(0.56 * side), v(25.0, 5.5, 2.7), 2.0, CARBON)
+            }
+        }
+        for x in [-61.0f32, -20.0, 26.0, 52.0] {
+            let p = v(x, side * 15.0, -8.8)
+            b.disc(p, I, 2.6, 25.0, ANODIZED)
+            for sign in SIDES {
+                b.disc(p.add(Z.scale(sign * 10.4)), I, 3.05, 3.7, TITANIUM)
+                b.ring(p.add(Z.scale(sign * 8.3)), I, 2.82, 2.3, 0.6, ANODIZED)
+            }
+            b.screw(p.add(Z.scale(15.86)), I, 2.63)
+        }
+        b.slab(v(0.0, side * 12.0, -39.0), I, v(42.0, 6.0, 12.0), 2.8, RUBBER)
+    }
+    let plates: [(f32, f32, f32); 5] = [
+        (0.0, -22.5, 49.0), (0.0, -31.55, 54.0), (48.0, -22.5, 25.0), (-54.0, 5.0, 22.0), (39.0, 5.0, 30.0),
+    ]
+    for (x, z, w) in plates {
+        b.slab(v(x, 0.0, z), I, v(w, 35.0, 3.0), 4.0, CARBON)
+    }
+    for x in [-18.0f32, 18.0] {
+        for y in [-12.0f32, 12.0] { b.screw(v(x, y, -33.5), rx(std.f32.PI), 2.7) }
+    }
+}
+
+priv fn avionics(mut b: Builder) {
+    for x in [-55.6f32, -26.4, -14.6, 14.6] {
+        for y in [-14.6f32, 14.6] { b.disc(v(x, y, -9.0), I, 1.3, 25.0, BRASS) }
+    }
+    let pcb: [f32; 4] = [0.032, 0.16, 0.15, 0.0]
+    // ESC, flight controller and video transmitter.
+    for (x, z) in [(0.0f32, -17.0f32), (0.0, -7.0), (-41.0, -12.0)] {
+        b.slab(v(x, 0.0, z), I, v(34.0, 35.0, 1.6), 2.3, pcb)
+        b.slab(v(x, 0.0, z + 1.0), rz(0.78), v(12.0, 12.0, 1.6), 0.4, RUBBER)
+        for side in SIDES {
+            for i in 0..7 {
+                let p = v(x + (i.to_f32() - 3.0) * 3.65, 14.4 * side, z + 1.0)
+                b.slab(p, I, v(2.9, 4.2, 1.4), 0.18, GUN)
+                b.slab(p.add(v(0.0, side * 2.7, -0.36)), I, v(2.3, 1.0, 0.36), 0.2, BRASS)
+            }
+            for sign in SIDES {
+                let p = v(x + 14.6 * sign, 14.6 * side, z)
+                b.disc(p, I, 2.1, 7.4, RUBBER)
+                b.disc(p.add(Z.scale(3.7)), I, 1.65, 1.25, BRASS)
+            }
+        }
+    }
+    let power = [RED, BRASS, PLASTIC, RUBBER]
+    for slot in 0..power.len() {
+        let i = slot.to_f32()
+        b.hose([
+            v(-42.0, -12.0, -11.0 + i), v(-32.0, -29.0, -13.0 + i),
+            v(-15.0, -22.0, -18.0 + i), v(-9.0, -12.0, -6.0 + i),
+        ], 0.63, power[slot])
+    }
+    // A loose service loop lets the camera pivot without pulling a joint.
+    let lead = [RUBBER, RED, [0.98, 0.69, 0.07, 0.0]]
+    for slot in 0..lead.len() {
+        let k = slot.to_f32()
+        b.hose([
+            v(6.0 + 2.3 * k, -15.0, -5.7), v(13.4 + 2.0 * k, -27.1, -6.3 - k * 1.67),
+            v(34.1 - k * 1.21, -20.7, -13.1 - k * 1.31), v(44.0, -5.0, -9.0 + k),
+        ], 0.83, lead[slot])
+    }
+    b.slab(v(-3.0, -17.0, -4.0), I, v(9.0, 6.0, 3.2), 1.1, TITANIUM)
+    b.slab(v(-3.0, -20.1, -4.0), I, v(7.5, 0.35, 2.0), 0.8, RUBBER)
+
+    let q = ry(-0.65)
+    let p = v(-63.0, 0.0, 1.0)
+    b.slab(p, I, v(12.0, 25.0, 14.0), 3.0, RED)
+    let antenna: [(f32, f32, f32, [f32; 4]); 6] = [
+        (9.0, 4.0, 8.0, BRASS), (38.0, 1.48, 58.0, RUBBER), (63.0, 3.3, 6.0, GUN),
+        (71.0, 7.3, 15.0, RUBBER), (76.0, 7.45, 1.4, RED), (79.0, 5.9, 1.2, PLASTIC),
+    ]
+    for (d, r, h, color) in antenna {
+        b.disc(p.add(q.rotate_fused(Z).scale(d)), q, r, h, color)
+    }
+    for side in SIDES {
+        let a = v(-69.0, side * 6.0, -6.0)
+        b.rod(a, a.add(v(-12.0, side * 34.0, -7.0)), 0.89, RUBBER)
+        b.rod(a, p, 1.4, RUBBER)
+    }
+}
+
+priv fn power_pack(mut b: Builder) {
+    let p = v(-24.0, 0.0, 28.0)
+    let shrink: [f32; 4] = [0.139, 0.137, 0.145, -5.0]
+    b.slab(p.sub(Z.scale(20.0)), I, v(76.0, 36.0, 3.4), 4.0, RUBBER)
+    b.slab(p, I, v(74.38, 37.22, 38.0), 4.2, shrink)
+    for i in 0..6 {
+        b.slab(p.add(Z.scale(i.to_f32() * 6.06 - 15.15)), I, v(74.6, 37.5, 5.88), 3.7, shrink)
+    }
+    b.slab(p.add(Z.scale(18.6)), I, v(70.0, 33.0, 1.6), 2.0, [0.163, 0.157, 0.166, 8.0])
+    // Closed webbing around both ends of the six-cell pack.
+    for x in [-46.0f32, -4.0] {
+        b.slab(v(x, 0.0, 27.0), ry(RIGHT_ANGLE), v(44.0, 40.0, 13.46), 5.0, STRAP)
+        b.slab(v(x, -16.5, 46.0), I, v(16.0, 5.2, 4.2), 1.0, GUN)
+        b.slab(v(x, -2.0, 49.46), I, v(12.91, 24.7, 1.12), 0.64, STRAP)
+        b.slab(v(x, 8.67, 50.03), I, v(12.14, 1.12, 0.34), 0.29, RUBBER)
+        for dx in [-5.47f32, 5.47] {
+            b.slab(v(x + dx, 0.0, 50.07), I, v(0.55, 20.2, 0.22), 0.14, STRAP)
+            b.slab(v(x + dx, 20.0, 27.0), I, v(0.55, 0.23, 32.0), 0.11, STRAP)
+        }
+    }
+    for side in SIDES {
+        b.slab(v(-24.0, side * 18.91, 28.0), I, v(29.0, 0.46, 33.0), 0.22, RUBBER)
+        for x in [-31.0f32, -26.0, -21.0] {
+            let color = if x == -21.0 { RED } else { TITANIUM }
+            b.slab(v(x, side * 19.22, 34.0), ry(0.38), v(3.0, 0.34, 14.0), 0.16, color)
+        }
+        for j in 0..6 {
+            let f = j.to_f32()
+            b.slab(v(-24.0, side * 19.22, 23.0 - f * 1.3), I, v(19.0 - f, 0.35, 0.58), 0.16, PLASTIC)
+        }
+    }
+    for y in [-3.0f32, 3.0] {
+        let color = if y < 0.0 { RED } else { RUBBER }
+        b.hose([
+            v(-57.0, y, 33.0), v(-91.0, -11.0 + y, 50.0),
+            v(-85.0, -24.0 + y, 14.0), v(-63.0, -24.0 + y, 14.0),
+        ], 2.08, color)
+        b.hose([
+            v(-45.0, -24.0 + y, 14.0), v(-28.0, -25.0 + y, 14.0),
+            v(-19.0, -23.0 + y, -16.0), v(-12.0, -13.0 + y, -16.0),
+        ], 2.08, color)
+    }
+    let plug = v(-54.0, -24.0, 14.0)
+    b.slab(plug, I, v(20.0, 13.0, 8.0), 1.8, [1.0, 0.54, 0.025, 0.0])
+    b.slab(plug, I, v(2.0, 13.6, 8.6), 1.6, RUBBER)
+    for side in SIDES {
+        b.slab(plug.add(X.scale(8.6 * side)), I, v(2.6, 13.24, 8.48), 1.27, [0.95, 0.51, 0.024, 0.0])
+        let q = ry(RIGHT_ANGLE * side)
+        for y in [-3.0f32, 3.0] {
+            b.disc(plug.add(v(10.21 * side, y, 0.0)), q, 2.38, 1.67, RUBBER)
+        }
+    }
+}
+
+/// Five-inch wide X. Keep the front propellers together at the end of the stream.
+priv fn freestyle(frame: flight.Profile) -> workers.Aircraft {
+    let b = Builder.new(110000, 525000)
+    let hubs = frame.hubs()
+    for i in 0..4 { motor(mut b, hubs[i].scale(1000.0), i) }
+    for hub in hubs { arm(mut b, hub.scale(1000.0)) }
+    chassis(mut b)
+    avionics(mut b)
+    power_pack(mut b)
+    cameras(mut b, frame)
+    for n in 0..4 {
+        let i = 3 - n
+        if i == 1 { b.mesh.front = b.mesh.faces.len() / 4 }
+        propeller(mut b, hubs[i].scale(1000.0), i, frame.radius * 1000.0)
+    }
+    Builder.finish(move b)
+}

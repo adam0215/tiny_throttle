@@ -1,0 +1,20 @@
+Package {
+    name: "tiny_throttle"
+    version: "0.1.0"
+    entry: "tiny_throttle.main"
+    caps: [.Env, .Fs, .Stdio, .Clock, .Scheduler]
+    deps: [
+        Dep { name: "frottle-pilot", caps: [.Clock, .Fs, .Stdio] }
+        Dep { name: "frottle-flight", caps: [] }
+        Dep { name: "frottle-frame", caps: [] }
+        Dep { name: "frottle-overlay", caps: [], allow_ffi: true }
+        Dep { name: "frottle-world", caps: [.Fs] }
+        Dep { name: "frottle-lighting", caps: [.Fs, .Scheduler] }
+        Dep { name: "frottle-surfaces", caps: [.Fs, .Scheduler] }
+        Dep { name: "frottle-render", caps: [.Fs, .Scheduler, .Stdio], allow_ffi: true }
+        Dep { name: "frottle-workers", caps: [.Fs] }
+        Dep { name: "frottle-sound", caps: [.Fs] }
+        Dep { name: "frottle-metal", caps: [], allow_ffi: true }
+        Dep { name: "frottle-platform", caps: [.Fs], allow_ffi: true }
+    ]
+}

@@ -1,0 +1,102 @@
+namespace flight
+
+/// Everything affecting the next tick fits in one value, including wake history and PID state.
+@derive(Copy)
+pub struct Quad {
+    pub drone: Drone = .Freestyle
+    pub body: Body = Body {}
+    pub wind: Wind = Wind {}
+    pub omega: V = V {}
+    priv pid: Controller = Controller {}
+    pub motors: Motors = Motors {}
+    pub crashed: bool = false
+    pub solid: SurfaceContact = SurfaceContact {}
+    pub impact: f32 = 0.0
+    pub water_impact: f32 = 0.0
+    pub water_drag: V = V {}
+    pub flooded: bool = false
+    pub ticks: u64 = 0
+}
+
+pub fn Quad.launch(drone: Drone, pos: V, yaw: f32) -> Quad {
+    let position = v(finite(pos.x), finite(pos.y), finite(pos.z).max(drone.profile().ground))
+    Quad { drone, body: Body { position, orientation: Q.axis(Z, finite(yaw)) } }
+}
+
+pub fn Quad.from_body(drone: Drone, body: Body) -> Quad { Quad { drone, body } }
+
+pub fn Quad.respawn(mut q: Quad, position: V, yaw: f32) {
+    let next = Quad.launch(q.drone, position, yaw)
+    q = Quad { ticks: q.ticks, wind: Wind { mean: q.wind.mean }, ..next }
+}
+
+pub fn Quad.elapsed(q: Quad) -> f32 {
+    (q.ticks / 500).to_f32() + (q.ticks % 500).to_f32() / 500.0
+}
+pub fn Quad.airspeed(q: Quad) -> f32 { q.body.velocity.sub(q.wind.velocity).length() }
+pub fn Quad.volts(q: Quad) -> f32 { q.motors.pack.volts(q.drone.profile().battery) }
+pub fn Quad.rpm(q: Quad) -> [f32; 4] { lanes(q.motors.rpm) }
+
+pub fn Quad.step(mut q: Quad, input: Input, tune: Tune, world: Course) {
+    let c = world.at(q.elapsed())
+    q.ticks = q.ticks.saturating_add(1)
+    let start = q.body.position
+    let flooded: Option<V> = if q.flooded { .Some(q.body.velocity) } else { .None }
+    let wind = q.wind.sample(start, c)
+    let orientation = q.body.orientation
+    let local = orientation.inverse().rotate(q.body.velocity.sub(wind))
+    let p = q.drone.profile()
+    let drag_moment = q.omega.scale(p.angular_drag).mul(q.omega.abs())
+    let precession = q.omega.cross(p.inertia.apply(q.omega))
+    let throttle: f32 = 0.0
+    let request = V {}
+    if !q.crashed {
+        let angular = command(mut q.pid, input, tune, q.omega, q.motors.saturated)
+        throttle = tune.collective(p, input.throttle)
+        request = p.inertia.apply(angular).add(precession)
+    }
+    let flow = cushion(p, start, orientation, c)
+    let (force, torque) = propel(mut q.motors, p, throttle, request, local, flow)
+    let angular = p.inertia.solve(torque.sub(precession).sub(drag_moment))
+    let change = angular.scale(DT)
+    let accel = force.add(drag(p, local)).div(p.mass)
+    let offset = orientation.rotate(p.center)
+    q.body.step(Control.dynamics(accel, q.omega.add(change.scale(0.5))))
+    q.body.position = q.body.position.add(offset.sub(q.body.orientation.rotate(p.center)))
+    q.omega = q.omega.add(change)
+
+    let hit = resolve(p, mut q.body, start, c, flooded)
+    q.solid = hit.solid
+    q.impact = hit.impact
+    q.water_impact = hit.water ?? 0.0
+    q.water_drag = q.water_drag.add(hit.drag)
+    q.flooded = q.flooded || hit.water.is_some()
+    q.crashed = q.crashed || q.solid.normal_mps >= p.crash || hit.water.is_some()
+    if q.flooded {
+        q.omega = q.omega.scale(0.966)
+    } else if q.crashed && q.impact > 0.0 {
+        q.omega = q.omega.scale(0.9)
+    }
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn fly_second(mut q: Quad, c: Course) {
+    let tune = q.drone.tune()
+    let sticks = Input { throttle: tune.throttle_mid }
+    for _ in 0..500 { q.step(sticks, tune, c) }
+}
+
+test "all builds fly and rewind without allocations or buffer copies" {
+    let c = Course {}
+    for d in DRONES {
+        let q = Quad.launch(d, Z.scale(5.0), 0.0)
+        let saved = q
+        fly_second(mut q, c)
+        let position = q.body.position
+        assert position.z > 4.0 && position.z < 5.2
+        assert q.body.finite() && !q.crashed && q.elapsed() == 1.0
+        q = saved
+        fly_second(mut q, c)
+        assert q.body.position == position
+    }
+}

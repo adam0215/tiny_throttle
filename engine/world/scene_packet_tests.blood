@@ -1,0 +1,60 @@
+namespace world
+
+priv fn example_scene(place: Place) -> Scene {
+    let s = Scene { place }
+    let paint: [f32; 4] = [0.74, 0.58, 0.51, 17.0]
+    s.solid([1.0, 0.0, 0.0], [1.0, 2.0, 3.0], paint)
+    s.pillar(flight.Z, flight.v(0.1, 0.1, 1.0), flight.Q.axis(flight.Y, 0.35), paint)
+    move s
+}
+
+test "scene packets preserve all five contact finishes" {
+    let s = example_scene(.Koket)
+    let materials = [flight.Material.Hard, .Metal, .Wood, .Glass, .Soft]
+    for code in 0..materials.len() {
+        let material = materials[code]
+        s.fixtures[0].material = material
+        let packet = s.encode()
+        let copy = Scene.decode(.Koket, packet)?
+        let f = copy.fixtures[0]
+        assert f.material == material && f.round && f.inverse == s.fixtures[0].inverse
+        assert packet.len() == 20 + 128 + 24 + 44
+        assert packet[packet.len() - 3] == code.to_u8()
+    }
+}
+
+test "scenery validates shape, counts, materials and every byte before commit" {
+    let original = example_scene(.Varvet).encode()
+    for i in 0..original.len() { assert (try Scene.decode(.Varvet, original[0..i])).is_err() }
+    let mismatched = original.clone()
+    mismatched[3] = 49
+    assert (try Scene.decode(.Varvet, mismatched)).is_err()
+    for i in [3u64, 4, 8, 12, 16, 76, 80, 212, 213, 214, 215] {
+        let data = original.clone()
+        data[i] = 255
+        assert (try Scene.decode(.Varvet, data)).is_err()
+    }
+    let data = original.clone()
+    data[76] = 6
+    data[82] = 255
+    assert (try Scene.decode(.Varvet, data)).is_err()
+    data = original.clone()
+    data.push(0)
+    assert (try Scene.decode(.Varvet, data)).is_err()
+}
+
+test "a revision never combines worlds built against different terrain or launch data" {
+    let data = revision_header(191)
+    for p in PLACES { data.push_bytes(example_scene(p).encode()) }
+    let revision = Revision.decode(data, 191)?
+    provide { std.sys.Host } {
+        for p in PLACES {
+            let s = revision.scene(p)?
+            assert s.place == p && s.surfaces.len() == 2 && s.fixtures[0].round
+        }
+    }
+    assert (try Revision.decode(data, 192)).is_err()
+    assert (try Revision.decode(data[0..(data.len() - 1)], 191)).is_err()
+    data.push(0)
+    assert (try Revision.decode(data, 191)).is_err()
+}

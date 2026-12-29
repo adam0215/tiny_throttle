@@ -1,0 +1,257 @@
+namespace tiny_throttle
+
+pub fn play(ctx: metal.Context, mut r: metal.Resources, scripted: bool)
+    needs { metal.Compiler, workers.AudioMath, std.tasks.Tasks, std.sys.Clock, overlay.Quartz, mac.SDL, mac.Audio, mac.Opus, mac.Usb, mac.Registry, metal.Metal, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { metal.Error, workers.Invalid } {
+    if !mac.SDL.init(0x2020) { fail mac.error("Initialize video and controllers") }
+    defer mac.SDL.quit()
+    let fast = (std.os.env("TT_LOW_LATENCY") ?? "") == "1"
+    let window = mac.Window.open(ctx, c"Tiny Throttle", fast)?
+    defer window.close()
+    let library = render.overlay_library(mut r, ctx)?
+    let hud = Hud.from_library(mut r, ctx, library, metal.DISPLAY_BGRA)?
+    let fleet = render.Fleet.new(mut r, ctx)?
+    let archive = Archive.open(scripted)?
+    let surfaces = metal.Resources.new()
+    let maps = metal.Resources.new()
+    let events = Events {}
+    defer surfaces.clear()
+    defer maps.clear()
+    defer events.controller.close()
+    let queue = std.sync.Channel.new<sound.Mix>(2)
+    defer std.sync.Channel.release(move queue)
+    let wire = Wire.new()
+    defer Wire.close(move wire)
+    let audio = mac.start_audio()
+    let rec = Recorder.new()
+    defer Recorder.close(move rec)
+    let folder = if scripted { "target/recordings-test" } else {
+        let home = std.os.env("HOME") catch { _ => fail workers.Invalid { message: "Missing home directory" } }
+        "$home/Library/Application Support/Tiny Throttle Blood/Recordings"
+    }
+    scope {
+        let recording = fork { rec.run(folder) }
+        if scripted && enabled("TT_RECORD") { rec.toggle() }
+        let input = fork { wire.run() }
+        let monitor = scripted && enabled("TT_AUDIO_CHECK")
+        let speaker = fork { playback(audio, queue, monitor) }
+        let result = try archive.with_writer() { mut pending, saves, failed =>
+            try {
+                host(window, ctx, fleet, mut hud, mut events, mut surfaces, mut maps, scripted, archive, mut pending,
+                     saves, failed, queue, wire, rec)?
+                .Ok(())
+            } catch {
+                metal.Error { message } => .Err(workers.Invalid { message: move message })
+                workers.Invalid { message } => .Err(workers.Invalid { message: move message })
+            }
+        }
+        rec.shutdown()
+        wire.stop()
+        queue.close()
+        let _ = std.tasks.Task.join_ok(move input)
+        let report = std.tasks.Task.join_ok(move speaker)
+        let _ = std.tasks.Task.join_ok(move recording)
+        if scripted && rec.status() == .Failed { fail workers.Invalid { message: "Recording failed" } }
+        if scripted {
+            std.sys.Stdio.eprintln("Audio ${report.connected} · ${report.frames} stereo frames · ${report.shortfalls} shortfalls · ${report.faults} device faults")
+            if monitor {
+                let .Some(d) = report.delivery else {
+                    fail workers.Invalid { message: "Output comparison needs a complete 48 kHz stereo stream" }
+                }
+                std.sys.Stdio.eprintln("Postmix ${d.frames} frames · ${d.audible} active · ${d.changed} changed · ${d.callbacks} callbacks · longest ${d.longest_ns} ns")
+                if !report.connected || report.faults != 0 || report.shortfalls != 0 || d.audible == 0 || d.changed != 0 {
+                    fail workers.Invalid { message: "Flight audio did not reach the device intact" }
+                }
+            }
+        }
+        if result is .Err(e) { fail e }
+    }
+}
+
+priv fn host(window: mac.Window, ctx: metal.Context, fleet: render.Fleet, mut hud: Hud, mut state: Events, mut surfaces: metal.Resources,
+             mut maps: metal.Resources, scripted: bool, archive: Archive, mut pending: Pending,
+             saves: std.sync.Channel<Settings>, failed: std.sync.Atomic<bool>, audio: std.sync.Channel<sound.Mix>, wire: Wire, rec: Recorder)
+    needs { metal.Compiler, std.tasks.Tasks, mac.SDL, metal.Metal, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock }
+    fails { metal.Error, workers.Invalid } {
+    let destination = if scripted { location()? } else { world.Place.Blueprint }
+    let grounded = scripted && (std.os.env("TT_GROUNDED") ?? "") == "1"
+    let adaptive = (std.os.env("TT_PACING") ?? "") != "0"
+    let s = Session.new(archive.settings)
+    if scripted { s.settings.debug = true }
+    let fpv = scripted && enabled("TT_AUDIO_FPV")
+    if fpv { s.settings.motors = 0.33; s.settings.hour = 6.25 }
+    if scripted && enabled("TT_WINDOW_FULLSCREEN") { s.settings.fullscreen = true }
+    let frames = metal.Presentations.new(enabled("TT_LOW_LATENCY"))
+    defer frames.close()
+    let metrics = Metrics {}
+    defer metrics.close()
+    let .Some((initial, renderer, fittings)) = arrive(window, ctx, fleet, mut hud, mut state, mut s, mut maps, mut frames, wire, rec, scripted, .Startup)? else { return }
+    let .Some(assets) = move fittings else { fail workers.Invalid { message: "Missing workshop models" } }
+    let furniture = metal.Resources.new()
+    let targets = metal.Resources.new()
+    defer furniture.clear()
+    defer targets.clear()
+    let bench = Bench.open(mut furniture, renderer, metal.DISPLAY_BGRA, assets)?
+    let scene = move initial
+    let (w, h) = window.dimensions(true)
+    if w == 0 || h == 0 { fail mac.error("Get initial window size") }
+    window.resize(w, h)
+    let canvas = render.canvas(mut surfaces, ctx, w, h)?
+    let pacing = Pacing {}
+    let previous = mac.SDL.ticks()
+    let start = previous
+    let last_input = previous
+    let count: u64 = 0
+    let prelude = if scripted && enabled("TT_PICKER") { 0 } else { PICKER_FRAMES }
+    let intervals: Vec<u64> = Vec.with_capacity(120)
+    let resumed = false
+    let warned = false
+    // Close the capture gate before waiting for final settings or GPU cleanup.
+    defer rec.stop()
+    loop {
+        if scripted && count == 180 { break }
+        if scene.map.place != s.settings.place {
+            let entering = mac.SDL.ticks()
+            let .Some((next, program, _)) = arrive(window, ctx, fleet, mut hud, mut state, mut s, mut maps, mut frames, wire, rec, scripted, .Switch)? else { break }
+            scene = move next
+            renderer = program
+            metrics.close()
+            metrics = Metrics {}
+            hud.debug = ["", "", ""]
+            pacing = Pacing {}
+            previous = mac.SDL.ticks()
+            start += previous - entering
+            last_input = previous
+            resumed = true
+        }
+        let pool = metal.Metal.push()
+        defer metal.Metal.pop(pool)
+        let moving = bench.entered.is_some()
+        if state.focused && (s.menu.is_none() || moving) {
+            let delay = pacing.remaining_ms(mac.SDL.ticks() - previous)
+            if delay != 0 { mac.SDL.delay(delay) }
+        }
+        if !state.poll(window, mut s, wire, scripted) { break }
+        state.silence_audio(audio)
+        if state.toggle_mic { rec.microphone() }
+        if rec.update(mut s) { state.dirty = true }
+        if !scripted {
+            pending.update(saves, s.settings)
+            let problem = failed.load(.Acquire)
+            if problem && !warned {
+                if s.menu is .Some(m) { s.menu = .Some(Menu { message: .StorageFailed, ..m }) }
+                else { s.notify(.StorageFailed) }
+                state.dirty = true
+            }
+            warned = problem
+            if s.menu is .Some(m) && m.page == .Home {
+                let elapsed = archive.playtime()
+                if elapsed / 60000 != (hud.playtime_ms ?? 0) / 60000 { state.dirty = true }
+                hud.playtime_ms = .Some(elapsed)
+            }
+        }
+        let .Some(slot) = frames.available()? else {
+            // Keep pumping SDL. Button edges stay latched until the next sample.
+            mac.SDL.delay(1)
+            continue
+        }
+        let sampled = mac.SDL.ticks()
+        let (b, raw) = state.sample(mut s, wire, control_seconds(sampled - last_input), scripted)
+        state.silence_audio(audio)
+        last_input = sampled
+        let paused = s.menu.is_some()
+        if scene.update_clock(s.settings.hour, paused, sampled) { state.dirty = true }
+        if scripted {
+            if sampled - start > 12000000000 { fail workers.Invalid { message: "Window test timed out" } }
+            b = if prelude < PICKER_FRAMES { picker_script(prelude) } else { window_input(count, grounded, destination, s.menu) }
+            if fpv && count == 38 { b.pressed = 0 }
+        } else if paused && !state.dirty && !(moving && state.focused) {
+            mac.SDL.delay(if state.focused { 8 } else { 50 })
+            continue
+        }
+        let (width, height) = window.dimensions(true)
+        if width == 0 || height == 0 { mac.SDL.delay(50); continue }
+        if width != canvas.width || height != canvas.height {
+            window.resize(width, height)
+            surfaces.clear()
+            canvas = render.canvas(mut surfaces, ctx, width, height)?
+            pacing = Pacing {}
+        }
+        canvas.slot = slot
+        let requested = mac.SDL.ticks()
+        let .Some(drawable) = metal.Metal.drawable(window.layer) else { continue }
+        let now = mac.SDL.ticks()
+        let interval = now - previous
+        previous = now
+        if adaptive && (!paused || moving) && !resumed { pacing.observe(interval, now - requested) }
+        if scripted && count >= 60 { intervals.push(interval) }
+        let ns = if paused || resumed { 0 } else if scripted { WINDOW_STEP } else { interval }
+        resumed = false
+        if raw.is_some() && !paused && !scripted {
+            let (fresh, axes) = state.sample(mut s, wire, 0.0, false)
+            state.silence_audio(audio)
+            if s.menu.is_none() { fresh.pressed |= b.pressed } else { fresh = Buttons {} }
+            b = fresh
+            raw = axes
+            let profile = s.settings.profile()
+            b.input = shape_xbox(b.input, profile.throttle_mid, profile.precision)
+        }
+        let diagnostics = s.settings.debug && (!paused || (s.menu is .Some(m) && m.page.workshop()))
+        let before = if diagnostics { mac.SDL.ticks() } else { 0 }
+        let action = scene.advance(mut s, ns, b, raw)
+        if scene.update_clock(s.settings.hour, s.menu.is_some(), now) && s.menu.is_none() { resumed = true }
+        let simulated = if diagnostics { mac.SDL.ticks() } else { 0 }
+        if !scripted { pending.update(saves, s.settings) }
+        if action == .Quit { break }
+        if action == .ToggleRecording { rec.toggle() }
+        if action == .ToggleMic { rec.microphone() }
+        let _ = rec.update(mut s)
+        if scene.map.place != s.settings.place {
+            rec.sample(s, canvas, .Loading)
+            publish_audio(audio, sound.Mix {})
+            state.haptics(wire, [0, 0])
+            continue
+        }
+        if !scripted { state.feedback(s, wire, now) }
+        let cmd = metal.Metal.command(ctx.queue)
+        let target = metal.Metal.drawable_texture(drawable)
+        let inspecting = s.menu is .Some(m) && m.page.workshop()
+        if inspecting != moving {
+            metrics.close()
+            metrics = Metrics {}
+            hud.debug = ["", "", ""]
+            pacing = Pacing {}
+        }
+        if s.menu is .Some(m) && m.page.workshop() {
+            let since = bench.entered ?? now
+            bench.entered = .Some(since)
+            let orbit = if m.page == .Drones { b.sticks[2] } else { 0.0 }
+            let elapsed = (now - since).to_f32() * 1.0e-9
+            scene.picture = bench.render(mut targets, renderer, cmd, canvas, target, s, orbit, elapsed)?
+            hud.draw(cmd, target, canvas, s)?
+        } else {
+            if moving { bench.leave(mut targets) }
+            scene.prepare_clock(mut maps, ctx)?
+            let _ = scene.draw(renderer, mut cmd, canvas, target, mut s, ns.to_f32() * 1.0e-9, mut hud)?
+        }
+        rec.sample(s, canvas, scene.picture)
+        publish_audio(audio, s.audio_mix())
+        let sent = if diagnostics { metal.Metal.now() } else { 0.0 }
+        frames.send(cmd, drawable)
+        if diagnostics && inspecting == moving {
+            let submitted = mac.SDL.ticks()
+            metrics.observe(cmd, sent, submitted)
+            metrics.record(mut hud.debug, interval, s.dropped_ns, state.report, before, simulated, submitted)
+        }
+        if prelude < PICKER_FRAMES { prelude += 1 } else { count += 1 }
+        state.dirty = false
+        if state.fullscreen != s.settings.fullscreen {
+            if !mac.SDL.fullscreen(window.id, s.settings.fullscreen) { fail mac.error("Change fullscreen") }
+            state.fullscreen = s.settings.fullscreen
+            state.dirty = true
+        }
+    }
+    if scripted {
+        window_report(s, destination, grounded, state, canvas, count, mut intervals, fpv)?
+        for line in hud.debug { std.sys.Stdio.eprintln(line) }
+    }
+}

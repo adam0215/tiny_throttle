@@ -1,0 +1,9 @@
+Package {
+    name: "frottle-models"
+    entry: "models.main"
+    caps: [.Fs, .Stdio]
+    deps: [
+        Dep { name: "frottle-flight", caps: [] }
+        Dep { name: "frottle-workers", caps: [.Fs] }
+    ]
+}

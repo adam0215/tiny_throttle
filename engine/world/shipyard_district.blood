@@ -1,0 +1,426 @@
+namespace world
+
+// Shared steam and electrical services tie the old brick workshops into
+// the active quay. The north side follows the original mill boundaries.
+
+// The rail shop follows the original track, the foundry follows the newer
+// chimney line. Service pipes and the flight harness use these same axes.
+@derive(Copy)
+priv struct YardShop { center: flight.V, yaw: f32 }
+
+priv const YARD_RAIL: YardShop = YardShop {
+    center: flight.V { x: -125.0, y: 81.68 }, yaw: 0.146,
+}
+priv const YARD_FOUNDRY: YardShop = YardShop {
+    center: flight.V { x: 74.0, y: 89.31 }, yaw: -0.216,
+}
+
+priv fn shop_south_wall(shop: YardShop, x: f32) -> f32 {
+    shop.center.y + ((x - shop.center.x) * shop.yaw.sin() - 12.5) / shop.yaw.cos()
+}
+
+priv fn YardShop.build(shop: YardShop, mut s: Scene, bays: u64, paint: [f32; 4], foundry: bool)
+    needs { std.sys.Fs } fails { workers.Invalid } {
+    s.group(flight.V {}, shop.center, shop.yaw) { mut work =>
+        workshop_row(mut work, bays, paint, foundry)?
+    }?
+}
+
+priv fn works_build(mut s: Scene) needs { std.sys.Fs } fails { workers.Invalid } {
+    YARD_RAIL.build(mut s, 6, YARD_BRICK, false)?
+
+    // The later machine shop attaches directly to the enclosed footbridge.
+    let machine_shop = YardShop { center: xyz(-33.0, 89.0, 0.0), yaw: 0.0 }
+    machine_shop.build(mut s, 4, YARD_LIGHT_BRICK, false)?
+    YARD_FOUNDRY.build(mut s, 5, [0.488, 0.273, 0.203, 18.0], true)?
+    works_offices(mut s)
+    works_footbridge(mut s)
+    power_build(mut s)
+    cargo_build(mut s)?
+    works_verge(mut s)
+}
+
+priv fn workshop_row(mut s: Scene, n: u64, paint: [f32; 4], foundry: bool)
+    needs { std.sys.Fs } fails { workers.Invalid } {
+    let (x, y) = (0.0f32, 0.0f32)
+    let width = n.to_f32() * 9.0
+    let west = x - width * 0.5
+    if foundry {
+        works_foundry_roof(mut s, width)
+    }
+    let pitch = 0.5f32.atan()
+    let w = 9.0 * 1.25f32.sqrt()
+    for bay in 0..n {
+        let xx = west + bay.to_f32() * 9.0 + 4.5
+        let patina = 0.907 + 0.145 * (xx * 2.834).sin()
+        if !foundry {
+            let roof = xyz(xx, y, 19.41)
+            let q = turn_y(pitch)
+            s.obb(roof, xyz(w + 0.12, 26.0, 0.21), q, yard_weathered(YARD_ROOF, patina))
+            for j in -5i64..6i64 {
+                s.oriented(roof.add(xyz(0.0, 2.34 * j.to_f32(), 0.127)), xyz(w, 0.071, 0.078), q, ZINC)
+            }
+            if bay % 3 != 1 {
+                yard_mullions(mut s, xyz(xx - 4.5, y, 19.37), 25.0, 4.51, false, 16, YARD_SEA_GREEN)
+            }
+            let gutter = xyz(xx - 4.5, y, 17.22)
+            if bay % 3 == 1 {
+                for sign in BOTH {
+                    let frame = gutter.add(flight.Y.scale(sign).scale(11.94))
+                    yard_girder(mut s, frame, frame.add(flight.Z.scale(4.44)), 0.154, YARD_IRON)
+                    for i in 1..5 {
+                        let offset = flight.Y.scale(sign).scale(i.to_f32() - 0.5).scale(1.07)
+                        let p = frame.sub(offset).add(flight.Z.scale(2.15))
+                        let finish = yard_weathered(YARD_SEA_GREEN, 0.9 + 0.095 * i.to_f32())
+                        s.trim(p.array(), [0.144, 1.065, 4.29], if i == 2 { ZINC } else { finish })
+                    }
+                }
+            }
+            yard_pipe(mut s, gutter.sub(flight.Y.scale(12.98)),
+                gutter.add(flight.Y.scale(12.98)), 0.286, YARD_IRON)
+        }
+        s.solid([xx - 4.5, y, 17.15], [0.236, 25.9, 0.26], YARD_TEAL)
+        for sign in BOTH {
+            let wall = y + 12.5 * sign
+            let footing = xyz(xx - 4.5, wall, 7.0)
+            s.solid([xx, wall, 7.83], [9.0, 0.52, 1.66], YARD_CEMENT)
+            s.solid([xx, wall, 9.98], [9.0, 0.391, 2.64], paint)
+            yard_mullions(mut s, xyz(xx, wall, 13.43), 9.0, 4.26, true, 7, YARD_TEAL)
+            s.solid([xx, wall, 16.35], [9.0, 0.39, 1.58], paint)
+            s.solid(footing.add(flight.Z.scale(5.25)).array(), [0.54, 0.61, 10.5], paint)
+            for h in [8.6f32, 11.31, 15.59, 17.0] {
+                s.trim([xx, wall, h], [9.0, 0.56, 0.17],
+                    if h == 17.0 { YARD_IRON } else { YARD_LIGHT_BRICK })
+            }
+            let face: u64 = if sign > 0.0 { 1 } else { 0 }
+            if (bay + face) % 3 == 1 {
+                let board = xyz(xx - 1.29, wall + sign * 0.17, 14.48)
+                s.block(board, xyz(1.235, 0.077, 2.035), yard_weathered(YARD_OAK, patina))
+                for z in [-0.76f32, 0.77] {
+                    s.block(board.add(xyz(0.0, sign * 0.06, z)), xyz(1.34, 0.072, 0.112), YARD_OAK)
+                }
+            }
+            if !foundry {
+                // Infill follows the sawtooth instead of blocking the roof exit.
+                for j in 0..9 {
+                    let height = (8.5 - j.to_f32()) * 0.5
+                    s.solid([xx - 4.0 + j.to_f32(), wall, 17.14 + height * 0.5],
+                        [1.0, 0.29, height], yard_weathered(YARD_SEA_GREEN, patina))
+                }
+                let top = footing.add(flight.Z.scale(14.64))
+                yard_girder(mut s, top, xyz(xx + 4.5, wall, 17.14), 0.176, YARD_TEAL)
+                let down = footing.add(xyz(0.0, 0.193 * sign, 10.47))
+                let low = footing.add(xyz(0.52, 0.44 * sign, 10.19))
+                yard_wire(mut s, down, low, 0.198, ZINC)
+            }
+            let rail = footing.add(xyz(0.52, 0.44 * sign, 0.0))
+            yard_wire(mut s, rail, rail.add(flight.Z.scale(10.19)), 0.169, ZINC)
+            for h in [0.6f32, 3.8, 7.26, 9.78] {
+                yard_column(mut s, rail.add(flight.Z.scale(h)), 0.108, 0.124, YARD_IRON)
+            }
+            if sign < 0.0 {
+                let mount = rail.add(xyz(0.0, -0.153, 8.978))
+                let next = mount.add(flight.X.scale(9.0))
+                yard_catenary(mut s, mount, next, 0.22 + 0.71 * patina, 0.042, RUBBER)
+                let lamp = mount.add(xyz(0.144, -0.515, -0.124))
+                yard_wire(mut s, mount, lamp, 0.062, YARD_IRON)
+                yard_column(mut s, lamp, 0.307, 0.134, YARD_TEAL)
+                yard_column(mut s, lamp.sub(flight.Z.scale(0.076)), 0.218, 0.072, YARD_WARM)
+            }
+            s.trim([xx, wall + sign * 0.43, 17.13], [9.0, 0.36, 0.23], YARD_IRON)
+        }
+        s.solid([xx - 4.5, y, 16.64], [0.278, 25.51, 0.4], YARD_SEA_GREEN)
+        for dir in BOTH {
+            yard_girder(mut s, xyz(xx - 4.5, y + dir * 11.97, 13.2),
+                xyz(xx - 4.5, y + dir * 8.9, 16.59), 0.25, YARD_SEA_GREEN)
+        }
+        let lamp = xyz(xx - 4.5, y, 16.21)
+        s.block(lamp, xyz(0.483, 2.34, 0.23), YARD_IRON)
+        s.block(lamp.sub(flight.Z.scale(0.143)), xyz(0.307, 2.245, 0.078), YARD_WARM)
+    }
+    for end in BOTH {
+        let xx = x + end * width * 0.5
+        s.solid([xx, y, 16.13], [0.46, 25.0, 2.02], paint)
+        for sign in BOTH {
+            let yy = y + 8.61 * sign
+            s.solid([xx, yy, 11.06], [0.46, 7.81, 8.12], paint)
+            s.solid([xx + end * 0.34, yy - 1.09 * sign, 11.08], [0.24, 5.64, 8.16], YARD_TEAL)
+            for delta in -3i64..4i64 {
+                s.trim([xx + end * 0.497, yy - 1.09 * sign + delta.to_f32() * 0.822, 11.08],
+                    [0.071, 0.156, 8.06], YARD_SEA_GREEN)
+            }
+            s.trim([xx + end * 0.427, yy + 1.94 * sign, 13.6], [0.479, 0.824, 0.52], YARD_IRON)
+            s.trim([xx + end * 0.671, yy + 1.94 * sign, 13.57], [0.058, 0.676, 0.34], YARD_WARM)
+        }
+        s.trim([xx + end * 0.41, y, 15.34], [0.38, 23.12, 0.31], YARD_IRON)
+    }
+
+    // Clear centre aisle between the two rack lines.
+    for side in BOTH {
+        for j in 0..n {
+            let x0 = west + 4.5 + j.to_f32() * 9.0
+            let y0 = y + side * 9.36
+            let p = xyz(x0, y0, 7.0)
+            let angle = ((x0 + side * 7.61) * 3.1).cos() * 0.13
+            let offset: u64 = if side > 0.0 { 3 } else { 0 }
+            match (j + n + offset) % 7 {
+                0 | 4 => {
+                    let rot = turn_z(angle)
+                    let _ = s.on_base(PLATES_ID.to_u64(), p, uniform_size(0.884), rot)?
+                },
+                1 => {},
+                2 | 5 => {
+                    for dx in [-2.14f32, 0.11, 2.31] {
+                        s.solid([x0 + dx, y0, 7.274], [0.267, 2.96, 0.548], YARD_OAK)
+                    }
+                    for k in -2i64..3i64 {
+                        let p = xyz(x0, y0 + 0.55 * k.to_f32(), 7.813)
+                        let len = 3.447 + (k.to_f32() * 2.87 + x0).cos() * 0.355
+                        yard_pipe(mut s, p.sub(flight.X.scale(len)),
+                            p.add(flight.X.scale(len)), 0.53, YARD_RUST)
+                        for d in BOTH {
+                            let end = p.add(flight.X.scale(d).scale(len))
+                            yard_wire(mut s, end,
+                                end.add(flight.X.scale(d).scale(0.013)), 0.451, RUBBER)
+                        }
+                    }
+                },
+                _ => {
+                    let scale = uniform_size(0.93)
+                    let _ = s.on_base(REEL_ID.to_u64(), p, scale, turn_z(angle + 0.29))?
+                },
+            }
+        }
+        s.trim([x, y + side * 4.12, 7.005], [width - 0.1, 0.131, 0.011], YARD_YELLOW)
+    }
+}
+
+priv fn works_foundry_roof(mut s: Scene, width: f32) {
+    let height: f32 = 5.2
+    let angle = (height / 12.5).atan()
+    for sign in BOTH {
+        let roof = xyz(0.0, sign * 6.25, 17.14 + height * 0.5)
+        let q = turn_x(-sign * angle)
+        let run = 13.012 / angle.cos()
+        s.obb(roof, xyz(width + 1.79, run, 0.251), q, [0.468, 0.291, 0.19, 19.0])
+        for i in -18i64..19i64 {
+            let at = roof.add(xyz(i.to_f32() * 1.272, 0.0, 0.172))
+            s.oriented(at, xyz(0.059, run, 0.111), q, YARD_IRON)
+        }
+        let end = flight.X.scale(sign).scale(width).scale(0.5)
+        s.gable(end.add(flight.Z.scale(19.74)), xyz(0.462, 25.0, height), flight.Q {}, YARD_BRICK)
+        for j in 0..10 {
+            let t = (j.to_f32() + 0.5) * 0.1
+            s.collider(end.add(flight.Z.scale(17.14 + t * height)), xyz(0.462, 25.0 * (1.0 - t), 0.52))
+        }
+    }
+    for (x, rise, extent) in [(-14.18f32, 3.12f32, 12.58f32), (2.43, 2.36, 9.57)] {
+        let z = 22.26 + rise
+        s.solid([x, 0.0, z - rise * 0.5 - 0.45], [extent, 4.33, rise + 0.9], YARD_TEAL)
+        s.solid([x, 0.0, z], [extent + 1.29, 5.34, 0.247], YARD_IRON)
+        for sign in BOTH {
+            for i in 1..7 {
+                let p = xyz(x, sign * 2.321, z - 0.286 * i.to_f32())
+                s.oriented(p, xyz(extent - 0.54, 0.411, 0.082), turn_x(-sign * 0.558), ZINC)
+            }
+        }
+    }
+    for (x, h) in [(12.45f32, 8.1f32), (16.71, 7.11), (19.16, 7.12)] {
+        let foot = xyz(x, -3.69, 20.33)
+        let top = foot.add(flight.Z.scale(h))
+        yard_pipe(mut s, foot, top, 0.889, YARD_IRON)
+        for dz in [0.0f32, 1.22, h - 0.71] {
+            yard_column(mut s, top.sub(flight.Z.scale(dz)), 0.526, 0.189, ZINC)
+        }
+        yard_column(mut s, top.add(flight.Z.scale(0.105)), 0.381, 0.042, RUBBER)
+    }
+}
+
+priv fn works_offices(mut s: Scene) {
+    // A newer three-storey brick administration block on columns.
+    let x: f32 = 11.0
+    let y: f32 = 87.0
+    for i in -3i64..4i64 {
+        for dy in [-5.64f32, 5.64] {
+            let p = xyz(x + i.to_f32() * 5.82, y + dy, 7.0)
+            s.solid(p.add(flight.Z.scale(2.39)).array(), [0.62, 0.62, 4.78], YARD_CEMENT)
+            s.trim(p.add(flight.Z.scale(0.53)).array(), [0.654, 0.654, 1.06], YARD_TEAL)
+        }
+    }
+    for i in 0i64..3i64 {
+        let z = 11.47 + i.to_f32() * 3.54
+        s.solid([x, y, z + 1.77], [38.0, 13.75, 3.54], YARD_BRICK)
+        s.trim([x, y, z + 0.18], [38.44, 14.01, 0.36], YARD_CEMENT)
+        for sign in BOTH {
+            let delta = sign * 6.92
+            for j in -5i64..6i64 {
+                let center = xyz(x + j.to_f32() * 3.33, y + delta, z + 2.01)
+                let tint: [f32; 4] = if (j + i) % 5 == 1 && sign < 0.0 {
+                    [0.78, 0.61, 0.33, 15.0]
+                } else {
+                    BLUE_GLASS
+                }
+                s.block(center, xyz(2.64, 0.16, 1.73), tint)
+                s.block(center.add(flight.Y.scale(sign).scale(0.073)),
+                    xyz(0.097, 0.147, 1.84), YARD_CREAM)
+                s.block(center.sub(flight.Z.scale(0.913)), xyz(2.82, 0.37, 0.105), YARD_CREAM)
+                for dx in [-1.34f32, 1.34] {
+                    s.block(center.add(flight.X.scale(dx)), xyz(0.085, 0.196, 1.84), YARD_CREAM)
+                }
+            }
+        }
+    }
+    s.solid([x, y, 22.26], [38.96, 14.61, 0.37], YARD_ROOF)
+    for dx in [-11.0f32, 4.0, 11.0] {
+        s.solid([x + dx, y, 23.43], [3.57, 3.51, 2.0], ZINC)
+        for d in [-0.93f32, 0.0, 0.93] {
+            s.vent(xyz(x + dx + d, y - 1.77, 23.73))
+            s.vent(xyz(x + dx + d, y - 1.77, 23.03))
+        }
+    }
+    let core = xyz(28.0, 87.0, 9.2)
+    s.solid(core.array(), [4.0, 9.0, 4.4], YARD_TEAL)
+    yard_mullions(mut s, core.sub(flight.Y.scale(4.56)), 4.0, 4.35, true, 4, YARD_IRON)
+}
+
+priv fn works_footbridge(mut s: Scene) {
+    // Factory walkway from the long wall to the machine shop.
+    let x: f32 = -34.0
+    let y: f32 = 58.25
+    s.solid([x, y, 14.79], [4.0, 36.5, 0.36], YARD_TEAL)
+    s.solid([x, y, 18.42], [4.32, 36.64, 0.17], YARD_ROOF)
+    for sign in BOTH {
+        let xx = x + sign * 1.89
+        s.solid([xx, y, 15.45], [0.229, 36.5, 1.04], YARD_SEA_GREEN)
+        s.solid([xx, y, 18.19], [0.24, 36.5, 0.36], YARD_SEA_GREEN)
+        for j in 0..6 {
+            let yy = 40.19 + j.to_f32() * 6.0
+            s.solid([xx, yy, 16.68], [0.257, 0.257, 3.58], YARD_TEAL)
+            if j == 0 || j == 3 || j == 5 {
+                yard_mullions(mut s, xyz(xx, yy + 3.0, 16.988), 5.91, 2.066, false, 5, YARD_TEAL)
+            }
+            if j == 0 || j == 2 || j == 5 {
+                s.solid([xx, yy + 0.69, 10.91], [0.37, 0.52, 7.82], YARD_TEAL)
+                yard_girder(mut s, xyz(xx, yy + 0.69, 12.41),
+                    xyz(xx, yy + 3.0, 14.63), 0.237, YARD_TEAL)
+            }
+        }
+    }
+}
+
+priv fn works_verge(mut s: Scene) {
+    // Grasses follow the abandoned track bed and the expansion joints.
+    for (x, y, l) in [
+        (-82.0f32, -0.13f32, 32.0f32),
+        (-158.0, 42.0, 58.0),
+        (-140.0, -52.0, 45.0),
+        (-32.0, 40.8, 82.0),
+        (79.0, 41.14, 52.0),
+        (35.0, -0.45, 17.0),
+        (-8.0, -0.45, 5.0),
+        (-141.0, 123.0, 277.0),
+    ] {
+        let span: u64 = if l < 10.0 {
+            12
+        } else if l < 50.0 {
+            38
+        } else {
+            75
+        }
+        for i in 0..span {
+            let u = i.to_f32()
+            let phase = u * 7.38 + x * 1.18
+            let dry = 0.5 + 0.5 * workers.survey_cos(phase * 2.538)
+            let p = xyz(x + l * (u + 0.42 * phase.sin()) / span.to_f32(), y + 0.371 * phase.cos(), 7.0)
+            if (phase * 0.86).sin() > 0.66 {
+                let size = xyz(0.23, 0.14, 0.16).scale(0.32 + dry)
+                s.sphere(p.add(flight.Z.scale(size.z).scale(0.29)),
+                    size, yard_weathered(YARD_SLIP, 0.6 + dry))
+                continue
+            }
+            let color = [0.255 + 0.32 * dry, 0.341 + 0.159 * dry, 0.138 + 0.103 * dry, 27.0]
+            let count: u64 = if phase.sin() < 0.32 { 2 } else { 1 }
+            for j in 0..count {
+                let angle = phase + 1.62 * j.to_f32()
+                let q = turn_z(angle).mul(turn_y(0.22 * angle.sin()))
+                let base = p.add(xyz(0.24 * angle.sin(), 0.173 * angle.cos(), 0.0))
+                let height = 0.349 + 0.16 * workers.survey_sin(angle * 8.53)
+                s.tuft(base.add(q.rotate_fused(flight.Z).scale(height * 0.5)),
+                    xyz(0.489 + 0.14 * angle.cos(), 0.394, height), q, color)
+            }
+        }
+    }
+
+    // Tidal exposure and the old truck crossings break this line into
+    // pockets. Keep bare gaps at the access roads behind the workshops.
+    for (x, y, width, depth, n, seed) in [
+        (-155.0f32, 128.0f32, 42.0f32, 16.0f32, 9u64, 8.122f32),
+        (-102.0, 134.0, 24.0, 16.0, 5, 7.931),
+        (-41.0, 131.0, 53.0, 21.0, 10, 0.294),
+        (16.0, 133.0, 17.0, 12.0, 4, 5.673),
+        (54.0, 134.0, 31.0, 16.0, 7, 2.447),
+        (132.0, 129.0, 53.0, 22.0, 11, 9.801),
+    ] {
+        let center = xyz(x, y, 7.0)
+        for i in 0..n {
+            let t = i.to_f32() + seed
+            let turn = t * 2.399963
+            let spread = 0.473 * ((i.to_f32() + 0.311) / n.to_f32()).sqrt()
+            let at = center.add(xyz(width * turn.cos() * spread, depth * turn.sin() * spread, 0.0))
+            let height = 4.12 + 1.243 * (t * 2.645).sin() + 0.838 * (t * 4.183).cos()
+            works_windbreak(mut s, at, height, turn)
+        }
+    }
+}
+
+priv fn works_windbreak(mut s: Scene, at: flight.V, h: f32, angle: f32) {
+    let light = (angle * 2.31).cos()
+    let ground = xyz(h * 2.44, h * 1.613, 0.413)
+    let earth = yard_weathered([0.316, 0.311, 0.229, 25.0], 0.87 + 0.138 * light)
+    s.sphere(at.sub(flight.Z.scale(0.153)), ground, earth)
+    for j in 0..6 {
+        let a = angle + j.to_f32() * 2.399
+        let p = at.add(xyz(h * a.cos() * 0.694, h * a.sin() * 0.415, 0.0))
+        let height = 0.397 + 0.161 * workers.survey_sin(a * 2.457)
+        s.tuft(p.add(flight.Z.scale(height).scale(0.5)), xyz(1.069, 0.83, height),
+            turn_z(a), yard_weathered([0.341, 0.402, 0.189, 27.0], 1.0 + 0.277 * light))
+        if j == 0 {
+            let size = xyz(1.871, 1.497, 1.164).scale(h).scale(0.331)
+            s.foliage(Habit.Shrub, p.add(flight.Z.scale(size.z).scale(0.483)),
+                size, yard_weathered(YARD_MOSS, 1.04 + 0.221 * light))
+        }
+    }
+    let top = at.add(xyz(-0.219 * h, 0.313 * light, h))
+    let evergreen = angle.sin() > 0.445
+    let bark: [f32; 4] = if evergreen {
+        YARD_OAK
+    } else {
+        [0.693, 0.651, 0.559, 17.0]
+    }
+    yard_pipe(mut s, at, top, 0.063 * h, bark)
+    if evergreen {
+        let up = top.add(flight.Z.scale(h * 0.811))
+        yard_pipe(mut s, top, up, 0.037 * h, YARD_OAK)
+        for j in 0..4 {
+            let t = j.to_f32()
+            let tint = yard_weathered([0.208, 0.302, 0.183, 22.0], 0.94 + 0.076 * t + 0.098 * light)
+            let width = (1.089 - 0.127 * t) * h
+            s.conifer(top.add(flight.Z.scale(h * (t * 0.291 - 0.069))),
+                xyz(width, width * 0.838, h * 0.892), tint)
+        }
+    } else {
+        for j in 0..6 {
+            let phase = j.to_f32() * 2.399 + angle
+            let offset = xyz(phase.cos() * 0.373, phase.sin() * 0.426, j.to_f32() * 0.111)
+            let branch = top.add(offset.scale(h))
+            yard_wire(mut s, lerp_point(at, top, 0.559), branch, 0.023 * h, bark)
+            let size = xyz(0.881, 0.791, 0.841 + 0.132 * light).scale(h)
+            let tint: [f32; 4] = if j % 3 == 0 || light < 0.238 {
+                YARD_MOSS
+            } else {
+                [0.566, 0.412, 0.173, 22.0]
+            }
+            s.foliage(Habit.Birch, branch, size, yard_weathered(tint, 1.01 + phase.cos() * 0.176))
+        }
+    }
+}

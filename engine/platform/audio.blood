@@ -1,0 +1,290 @@
+namespace mac
+
+/// Request a short Core Audio period. Playback sizes the queue for the actual one.
+pub fn start_audio() -> bool needs { SDL } {
+    let _ = SDL.hint(c"SDL_AUDIO_DEVICE_SAMPLE_FRAMES", c"512")
+    SDL.subsystem(0x10)
+}
+
+/// SDL's audio stream owns the logical device. SDL converts from the game's 48 kHz
+/// float mix to the actual output rate and speaker layout.
+pub shareable extern service Audio {
+    @c_symbol("frottle_audio_postmix")
+    fn tap() -> std.ffi.CFn<Postmix>
+    fn observe(device: u32, cb: std.ffi.CFn<Postmix>, data: Handle) -> bool = "SDL_SetAudioPostmixCallback"
+    fn clock() -> u64 = "SDL_GetTicksNS"
+    fn memory(@ptr mut dst: [u8], len: u64) -> Option<Handle> = "SDL_IOFromMem"
+    fn mark(dest: Handle, @ptr data: [u64], len: u64) -> u64 = "SDL_WriteIO"
+    fn append(dest: Handle, data: Handle, len: u64) -> u64 = "SDL_WriteIO"
+    fn capture(dest: Handle, @ptr data: [f32], len: u64) -> u64 = "SDL_WriteIO"
+    fn length(dest: Handle) -> i64 = "SDL_TellIO"
+    fn finish(dest: Handle) -> bool = "SDL_CloseIO"
+    fn open(device: u32, @ptr spec: [i32], callback: u64, user: u64) -> Option<Handle> = "SDL_OpenAudioDeviceStream"
+    fn convert(@ptr input: [i32], @ptr output: [i32]) -> Option<Handle> = "SDL_CreateAudioStream"
+    fn device(stream: Handle) -> u32 = "SDL_GetAudioStreamDevice"
+    fn format(device: u32, @ptr mut spec: [i32], @ptr mut frames: [i32]) -> bool = "SDL_GetAudioDeviceFormat"
+    @c_symbol("frottle_audio_pull")
+    fn callback() -> std.ffi.CFn<PullCallback>
+    fn on_get(stream: Handle, cb: std.ffi.CFn<PullCallback>, @ptr data: [Signals]) -> bool = "SDL_SetAudioStreamGetCallback"
+    fn semaphore(initial: u32) -> Option<Handle> = "SDL_CreateSemaphore"
+    fn wait(wake: Handle, ms: i32) -> bool = "SDL_WaitSemaphoreTimeout"
+    fn count(wake: Handle) -> u32 = "SDL_GetSemaphoreValue"
+    fn signal(wake: Handle) = "SDL_SignalSemaphore"
+    fn release(wake: Handle) = "SDL_DestroySemaphore"
+    fn queued(stream: Handle) -> i32 = "SDL_GetAudioStreamQueued"
+    fn put(stream: Handle, @ptr samples: [f32], size: i32) -> bool = "SDL_PutAudioStreamData"
+    fn available(stream: Handle) -> i32 = "SDL_GetAudioStreamAvailable"
+    fn read(stream: Handle, @ptr mut samples: [i16], size: i32) -> i32 = "SDL_GetAudioStreamData"
+    fn resume(stream: Handle) -> bool = "SDL_ResumeAudioStreamDevice"
+    fn destroy(stream: Handle) = "SDL_DestroyAudioStream"
+}
+
+@repr(C) @derive(Copy)
+pub struct Signals { priv wake: Handle, priv short: Handle }
+
+// The audio thread owns the stream lock. Signal a native semaphore and
+// return immediately. Mixing, allocation and I/O stay on the worker.
+@repr(C) @derive(Copy)
+pub struct PullCallback { priv tag: u8 }
+
+@c_fn("frottle_audio_pull", signal_safe: true)
+pub fn on_pull(data: Signals, _stream: Handle, missing: i32, _total: i32) needs { Audio } {
+    if missing > 0 { Audio.signal(data.short) }
+    Audio.signal(data.wake)
+}
+
+/// SDL reports the hardware period in output frames, but its stream queue
+/// counts input bytes. Keep at least one full pull and 21 ms of scheduling
+/// margin at 48 kHz. A 44.1 kHz device needs a fractional number of inputs.
+pub fn queue_depth(rate: i32, period: i32) -> i32 {
+    if rate < 8000 || rate > 768000 || period <= 0 || period > 32768 { return 2048 }
+    let pull = (period * 48000 + rate - 1) / rate
+    let reserve = std.num.max(pull, 1024)
+    ((pull + reserve + 255) / 256) * 256
+}
+
+test "a stereo callback always leaves time to render the next hardware period" {
+    assert queue_depth(48000, 1024) == 2048
+    assert queue_depth(48000, 512) == 1536
+    assert queue_depth(48000, 256) == 1280
+    assert queue_depth(44100, 1024) == 2304
+    assert queue_depth(96000, 2048) == 2048
+    assert queue_depth(0, 0) == 2048
+    let rates: [i32; 6] = [32000, 44100, 48000, 88200, 96000, 192000]
+    let periods: [i32; 9] = [64, 128, 256, 480, 512, 960, 1024, 2048, 4096]
+    for rate in rates {
+        for period in periods {
+            let goal = queue_depth(rate, period)
+            assert goal % 256 == 0
+            assert goal * rate >= 2 * period * 48000
+            assert (goal - 1024) * rate >= period * 48000
+        }
+    }
+}
+
+pub fn Speaker.target(s: Speaker) -> i32 needs { Audio } {
+    let (rate, period) = s.period()
+    queue_depth(rate, period)
+}
+
+pub linear struct Speaker {
+    priv stream: Handle
+    priv signals: Vec<Signals>
+    priv trace: Option<AudioTrace>
+}
+
+priv fn Speaker.bind(stream: Handle, check: bool) -> Option<Speaker> needs { Audio } {
+    let .Some(wake) = Audio.semaphore(0) else { Audio.destroy(stream); return .None }
+    let .Some(short) = Audio.semaphore(0) else { Audio.destroy(stream); Audio.release(wake); return .None }
+    // A one-element, immutable heap buffer keeps the callback address stable
+    // across moves. The linear owner closes the stream before dropping it.
+    let device = Speaker {
+        stream, signals: Vec.filled<Signals>(1, Signals { wake, short })
+        trace: AudioTrace.open(stream, check)
+    }
+    if !Audio.on_get(stream, Audio.callback(), device.signals) { Speaker.close(move device); return .None }
+    .Some(move device)
+}
+
+pub fn Speaker.open(check: bool) -> Option<Speaker> needs { Audio } {
+    let spec: [i32; 3] = [0x8120, 2, 48000]
+    let .Some(stream) = Audio.open(0xffffffff, spec, 0, 0) else { return .None }
+    let .Some(device) = Speaker.bind(stream, check) else { return .None }
+    let silence: [f32; 512] = [0.0; 512]
+    let blocks = device.target() / 256
+    for _ in 0..blocks.to_u64() {
+        if !device.push(silence) { Speaker.close(move device); return .None }
+    }
+    if !Audio.resume(stream) { Speaker.close(move device); return .None }
+    .Some(move device)
+}
+
+pub fn Speaker.close(move s: Speaker) needs { Audio } {
+    let _ = Speaker.finish(move s)
+}
+
+pub fn Speaker.finish(move s: Speaker) -> Option<Delivery> needs { Audio } {
+    let Speaker { stream, signals, trace } = move s
+    Audio.destroy(stream)
+    Audio.release(signals[0].wake)
+    Audio.release(signals[0].short)
+    match move trace {
+        .Some(t) => AudioTrace.finish(move t),
+        .None => .None,
+    }
+}
+
+/// Check for shutdown even when a device stops pulling audio.
+pub fn Speaker.wait(s: Speaker) needs { Audio } {
+    let _ = Audio.wait(s.signals[0].wake, 25)
+}
+
+/// SDL requested more input than was queued. An exactly drained queue is fine.
+pub fn Speaker.shortfalls(s: Speaker) -> u32 needs { Audio } {
+    Audio.count(s.signals[0].short)
+}
+
+pub fn Speaker.period(s: Speaker) -> (i32, i32) needs { Audio } {
+    let spec: [i32; 3] = [0; 3]
+    let frames: [i32; 1] = [0]
+    if !Audio.format(Audio.device(s.stream), mut spec, mut frames) { return (0,0) }
+    (spec[2], frames[0])
+}
+
+pub fn Speaker.frames(s: Speaker) -> i32 needs { Audio } {
+    let bytes = Audio.queued(s.stream)
+    if bytes < 0 { -1 } else { bytes / 8 }
+}
+
+pub fn Speaker.push(s: Speaker, samples: [f32]) -> bool needs { Audio } {
+    if samples.len() > 524288 || samples.len() % 2 != 0 { return false }
+    if !Audio.put(s.stream, samples, (samples.len() * 4).to_i32()) { return false }
+    if s.trace is .Some(t) { t.sent(samples) }
+    true
+}
+
+// A stream without a device lets the test request a fixed number of frames.
+// Reproduce the original 768 / 1024 shortage, distinguish an exact fit,
+// then consume the new depth for many periods without a physical speaker.
+test "the SDL callback distinguishes a short read from an exactly drained stream" {
+    provide { Audio } {
+        let input: [i32; 3] = [0x8120, 2, 48000]
+        let output: [i32; 3] = [0x8010, 2, 48000]
+        let .Some(stream) = Audio.convert(input, output) else { assert false; return }
+        let .Some(s) = Speaker.bind(stream, false) else { assert false; return }
+        defer Speaker.close(move s)
+        let block: [f32; 512] = [0.125; 512]
+        let samples: [i16; 2048] = [0; 2048]
+        for i in 0..256 { block[i*2+1] = -0.125 }
+
+        for _ in 0..3 { assert s.push(block) }
+        assert s.frames() == 768
+        assert Audio.read(stream, mut samples, 4096) == 3072
+        assert s.frames() == 0 && s.shortfalls() == 1
+
+        for _ in 0..4 { assert s.push(block) }
+        assert Audio.read(stream, mut samples, 4096) == 4096
+        assert s.frames() == 0 && s.shortfalls() == 1
+        assert Audio.wait(s.signals[0].wake, 0)
+        assert Audio.wait(s.signals[0].wake, 0)
+        assert !Audio.wait(s.signals[0].wake, 0)
+
+        let goal = queue_depth(48000, 1024)
+        for _ in 0..128 {
+            while s.frames() < goal { assert s.push(block) }
+            assert Audio.read(stream, mut samples, 4096) == 4096
+            assert s.frames() == 1024 && s.shortfalls() == 1
+            assert Audio.wait(s.signals[0].wake, 0)
+            for i in 0..1024 {
+                assert samples[i*2] >= 4094 && samples[i*2] <= 4097
+                assert samples[i*2+1] <= -4094 && samples[i*2+1] >= -4097
+            }
+        }
+    }
+}
+
+// Opt-in for the scripted window check only. Both memory streams are fixed
+// before registration. No filesystem calls or allocations in the callback.
+@repr(C) @derive(Copy)
+pub struct Postmix { priv tag: u8 }
+
+@c_fn("frottle_audio_postmix", signal_safe: true)
+pub fn on_mix(dest: Handle, spec: Handle, data: Handle, size: i32) needs { Audio } {
+    if size <= 0 { return }
+    let bytes = size.to_u64()
+    let record: [u64; 2] = [Audio.clock(), bytes]
+    let _ = Audio.mark(dest, record, 16)
+    let _ = Audio.append(dest, spec, 12)
+    let _ = Audio.append(dest, data, bytes)
+}
+
+priv const CAPACITY: u64 = 16 * 1024 * 1024
+
+priv linear struct AudioTrace {
+    priv before: Vec<u8>
+    priv after: Vec<u8>
+    priv worker: Handle
+    priv output: Handle
+}
+
+priv fn AudioTrace.open(stream: Handle, enabled: bool) -> Option<AudioTrace> needs { Audio } {
+    if !enabled { return .None }
+    let before = Vec.filled<u8>(CAPACITY, 0)
+    let after = Vec.filled<u8>(CAPACITY, 0)
+    let .Some(worker) = Audio.memory(mut before, CAPACITY) else { return .None }
+    let .Some(output) = Audio.memory(mut after, CAPACITY) else {
+        let _ = Audio.finish(worker)
+        return .None
+    }
+    if !Audio.observe(Audio.device(stream), Audio.tap(), output) {
+        let _ = Audio.finish(output)
+        let _ = Audio.finish(worker)
+        return .None
+    }
+    .Some(AudioTrace { before: move before, after: move after, worker, output })
+}
+
+priv fn AudioTrace.sent(t: AudioTrace, samples: [f32]) needs { Audio } {
+    let _ = Audio.capture(t.worker, samples, samples.len() * 4)
+}
+
+// The speaker owns both streams until SDL stops calling on_mix. Compare
+// complete stereo frames, including priming silence, before releasing memory.
+priv fn AudioTrace.finish(move t: AudioTrace) -> Option<Delivery> needs { Audio } {
+    let AudioTrace { before, after, worker, output } = move t
+    let a = Audio.length(worker)
+    let b = Audio.length(output)
+    let good = Audio.finish(worker)
+    if !Audio.finish(output) || !good || a <= 0 || b <= 0 { return .None }
+    if a.to_u64() >= CAPACITY || b.to_u64() >= CAPACITY { return .None }
+    compare_output(before[0..a.to_u64()], after[0..b.to_u64()])
+}
+
+pub linear struct Microphone { priv stream: Handle }
+
+/// Leave the stream paused until the caller has checked that the player
+/// still wants this take. SDL converts each read to the encoder format.
+pub fn Microphone.open() -> Option<Microphone> needs { Audio } {
+    let spec: [i32; 3] = [0x8010, 1, 48000]
+    let .Some(stream) = Audio.open(0xfffffffe, spec, 0, 0) else { return .None }
+    .Some(Microphone { stream })
+}
+
+pub fn Microphone.resume(m: Microphone) -> bool needs { Audio } { Audio.resume(m.stream) }
+
+pub fn Microphone.close(move m: Microphone) needs { Audio } {
+    let Microphone { stream } = move m
+    Audio.destroy(stream)
+}
+
+pub fn Microphone.available(m: Microphone) -> i32 needs { Audio } {
+    let n = Audio.available(m.stream)
+    if n < 0 { -1 } else { n / 2 }
+}
+
+pub fn Microphone.read(m: Microphone, mut samples: [i16]) -> i32 needs { Audio } {
+    if samples.len() > 262144 { return -1 }
+    let bytes = (samples.len() * 2).to_i32()
+    let got = Audio.read(m.stream, mut samples, bytes)
+    if got < 0 || got > bytes || got % 2 != 0 { -1 } else { got / 2 }
+}

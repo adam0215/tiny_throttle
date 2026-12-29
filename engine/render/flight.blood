@@ -1,0 +1,142 @@
+namespace render
+
+/// A scene and all its captures share one compile. The index of a finish is
+/// the layer in the draw list, zero being the general material.
+@derive(Copy)
+pub struct Stages {
+    pub shadow: metal.Id
+    pub shadow_land: metal.Id
+    pub cast_key: metal.Id
+    pub cast_sun: metal.Id
+    pub sky: metal.Id
+    pub hills: metal.Id
+    pub terrain: metal.Id
+    pub grass: metal.Id
+    pub leaves: metal.Id
+    pub sprigs: metal.Id
+    pub pane: metal.Id
+    pub inside: metal.Id
+    pub ocean: metal.Id
+    pub runup: metal.Id
+    pub spray: metal.Id
+    pub drift: metal.Id
+    pub craft: metal.Id
+    pub canopy: metal.Id
+    pub showcase: metal.Id
+    pub mirror: metal.Id
+    pub dry: metal.Id
+    pub quay: metal.Id
+    pub dry_quay: metal.Id
+    pub airframe: metal.Id
+    pub bank: metal.Id
+    pub atmosphere: metal.Id
+    pub probe: metal.Id
+    pub ground: metal.Id
+    pub ridge: metal.Id
+    pub background: metal.Id
+    pub runway: metal.Id
+    pub floor: metal.Id
+    pub haze: metal.Id
+    pub filter: metal.Id
+    pub finishes: [metal.Id; 32]
+}
+
+// Compile only the finishes reachable by this camera. Studio keeps the
+// complete set because its site and inspector can change between frames.
+priv fn material_pass(fixed: Option<(world.Place, Options)>, layer: u32) -> str {
+    if layer == 0 {
+        if fixed is .Some((place, s)) && place == .Koket && s.mode != 1 && s.debug != 7 && s.roughness < 0.0 {
+            return "furnishings"
+        }
+        return "paint"
+    }
+    if fixed is .Some((place, s)) && (s.mode == 1 || s.debug == 7 || !place.uses_finish(layer)) {
+        return ""
+    }
+    world.finish_name(layer)
+}
+
+priv fn finish_source(mut text: std.bytes.Bytes, fixed: Option<(world.Place, Options)>) {
+    for layer in 0..world.FOLIAGE {
+        let name = material_pass(fixed, layer)
+        if !name.is_empty() { text.push_str("MATERIAL_PASS($name)\n") }
+    }
+    text.push_str("#undef MATERIAL_PASS\n")
+}
+
+pub fn stages(mut r: metal.Resources, ctx: metal.Context, lib: metal.Id, fixed: Option<(world.Place, Options)>)
+    -> Stages needs { metal.Compiler } fails { metal.Error } {
+    let depth = metal.Target { format: 0, depth: true }
+    let hdr = metal.Target { format: ctx.radiance, depth: true, samples: 4 }
+    let cover = metal.Target { blend: .Coverage, ..hdr }
+    let alpha = metal.Target { blend: .Alpha, ..hdr }
+    let color = metal.Target { format: metal.RGBA16F }
+    let probe = metal.Target { depth: true, ..color }
+    let mirror = metal.Target { samples: 4, ..probe }
+
+    let base = material_pass(fixed, 0)
+    let general = r.pipeline(ctx, lib, "tt_lit_mesh", "tt_$base", hdr)?
+    let finishes = [general; 32]
+    for layer in 1..world.FOLIAGE {
+        let name = material_pass(fixed, layer)
+        if name.is_empty() { continue }
+        let vs = if world.level_finish(layer) { "tt_level_mesh" } else { "tt_lit_mesh" }
+        finishes[layer.to_u64()] = r.pipeline(ctx, lib, vs, "tt_$name", hdr)?
+    }
+    Stages {
+        shadow: r.pipeline(ctx, lib, "tt_shadow", "", depth)?
+        shadow_land: r.pipeline(ctx, lib, "tt_hill_shadow", "", depth)?
+        cast_key: r.pipeline(ctx, lib, "tt_cast_key", "", depth)?
+        cast_sun: r.pipeline(ctx, lib, "tt_cast_sun", "", depth)?
+        sky: r.pipeline(ctx, lib, "tt_screen", "tt_landscape", hdr)?
+        hills: r.pipeline(ctx, lib, "tt_ridge", "tt_peaks", cover)?
+        terrain: r.pipeline(ctx, lib, "tt_relief", "tt_soil", hdr)?
+        grass: r.pipeline(ctx, lib, "tt_meadow", "tt_grass", cover)?
+        leaves: r.pipeline(ctx, lib, "tt_branch", "tt_foliage", cover)?
+        sprigs: r.pipeline(ctx, lib, "tt_sprig", "tt_leaf", cover)?
+        pane: r.pipeline(ctx, lib, "tt_mesh", "tt_outside_pane", alpha)?
+        inside: r.pipeline(ctx, lib, "tt_mesh", "tt_inside_pane", alpha)?
+        ocean: r.pipeline(ctx, lib, "tt_ocean", "tt_sea_surface", hdr)?
+        runup: r.pipeline(ctx, lib, "tt_runup", "tt_white_water", hdr)?
+        spray: r.pipeline(ctx, lib, "tt_eject", "tt_spray", alpha)?
+        drift: r.pipeline(ctx, lib, "tt_drift", "tt_airborne", alpha)?
+        craft: r.pipeline(ctx, lib, "tt_craft", "tt_shell", hdr)?
+        canopy: r.pipeline(ctx, lib, "tt_craft", "tt_finish", alpha)?
+        showcase: r.pipeline(ctx, lib, "tt_craft", "tt_showcase", alpha)?
+        mirror: r.pipeline(ctx, lib, "tt_mirror_model", "tt_reflection_radiance", mirror)?
+        dry: r.pipeline(ctx, lib, "tt_mirror_model", "tt_dry_reflection", mirror)?
+        quay: r.pipeline(ctx, lib, "tt_mirror_quay", "tt_reflection_radiance", mirror)?
+        dry_quay: r.pipeline(ctx, lib, "tt_mirror_quay", "tt_dry_reflection", mirror)?
+        airframe: r.pipeline(ctx, lib, "tt_mirror_airframe", "tt_aircraft_light", mirror)?
+        bank: r.pipeline(ctx, lib, "tt_relief_mirror", "tt_reflection_radiance", mirror)?
+        atmosphere: r.pipeline(ctx, lib, "tt_screen", "tt_atmosphere", color)?
+        probe: r.pipeline(ctx, lib, "tt_probe_model", "tt_capture_surface", probe)?
+        ground: r.pipeline(ctx, lib, "tt_probe_land", "tt_capture_ground", probe)?
+        ridge: r.pipeline(ctx, lib, "tt_ridge", "tt_capture_peaks", probe)?
+        background: r.pipeline(ctx, lib, "tt_screen", "tt_capture_background", probe)?
+        runway: r.pipeline(ctx, lib, "tt_reduce", "tt_tile_lights", color)?
+        floor: r.pipeline(ctx, lib, "tt_reduce", "tt_resolve_floor", metal.Target { format: metal.R8 })?
+        haze: r.compute(ctx, lib, "tt_shaft_field")?
+        filter: r.compute(ctx, lib, "tt_prefilter")?
+        finishes
+    }
+}
+
+test "material selection preserves live inspection and omits unreachable render pipelines" {
+    let kitchen = Options.at(.Koket)
+    let fixed: Option<(world.Place, Options)> = .Some((.Koket, kitchen))
+    assert material_pass(fixed, 0) == "furnishings"
+    assert material_pass(.None, 0) == "paint"
+    for s in [Options { mode: 1, ..kitchen }, Options { debug: 7, ..kitchen }, Options { roughness: 0.1, ..kitchen }] {
+        assert material_pass(.Some((.Koket, s)), 0) == "paint"
+    }
+    for i in 1..world.FOLIAGE {
+        assert material_pass(.None, i) == world.finish_name(i)
+        assert material_pass(.Some((.Blueprint, Options.at(.Blueprint))), i).is_empty()
+        assert material_pass(.Some((.Varvet, Options { debug: 7, ..Options.at(.Varvet) })), i).is_empty()
+    }
+    assert material_pass(fixed, 31) == "level_timber"
+    assert material_pass(fixed, 22).is_empty()
+    assert material_pass(.Some((.Varvet, Options.at(.Varvet))), 22) == "quay"
+    assert material_pass(.Some((.Skaret, Options.at(.Skaret))), 0) == "paint"
+}

@@ -1,0 +1,109 @@
+namespace tools
+
+// Inspect the IR emitted by the pinned toolchain for the production
+// kernel probe. Symbols are already resolved, so renaming an import
+// cannot conceal a call into the allocator or a host service.
+@derive(Copy)
+priv struct Reach {
+    probe: bool = false
+    step: bool = false
+    body: bool = false
+    draws: bool = false
+}
+
+priv fn kernel(name: str) -> bool {
+    name.starts_with(r"blood$frottle_flight_flight.") ||
+    name.starts_with(r"blood$frottle_frame_frame.") ||
+    name.starts_with(r"blood$frottle_lab_lab.kernel_probe$")
+}
+
+priv fn direct_call(name: str) -> bool {
+    if kernel(name) || name == "memcmp" || name.starts_with("llvm.") || name.starts_with("__blood_trap_") {
+        return true
+    }
+    for prefix in [
+        r"blood$std.f32.", r"blood$std.f64.", r"blood$std.u64.", r"blood$std.u32.",
+        r"blood$std.i64.", r"blood$std.i32.", r"blood$std.num.", r"blood$std.simd.",
+        r"blood$std.Eq_for_", r"blood$std.Option.", r"blood$std.Ord."
+    ] {
+        if name.starts_with(prefix) { return true }
+    }
+    false
+}
+
+priv fn symbol(line: str) -> str {
+    let parts = std.text.splitn(line, "@", 2)
+    if parts.len() != 2 { return "" }
+    std.text.splitn(parts[1], "(", 2)[0].clone()
+}
+
+priv fn Reach.inspect(mut r: Reach, text: str) fails { workers.Invalid } {
+    let active = ""
+    for line in text.lines() {
+        if line.starts_with("define ") {
+            let name = symbol(line)
+            if !kernel(name) { active = ""; continue }
+            if name.contains(r".kernel_probe$") { r.probe = true }
+            if name.contains(r".Quad.step$") { r.step = true }
+            if name.contains(r".Body.step$") { r.body = true }
+            if name.contains(r".Frustum.draws$") { r.draws = true }
+            active = move name
+        } else if line.starts_with("}") {
+            active = ""
+        } else if active != "" && line.contains(" call ") {
+            let target = symbol(line)
+            if target != "" && !direct_call(target) {
+                fail error("$active reaches $target. Keep heap allocation, copies of owned buffers and host services outside kernels.")
+            }
+        }
+    }
+}
+
+priv fn inspect_ir(folder: str) needs { std.sys.Fs } fails { workers.Invalid } {
+    let reached = Reach {}
+    for item in directory(folder)? {
+        if !item.name.ends_with(".ll") { continue }
+        let path = "$folder/${item.name}"
+        let shard = std.sys.Fs.read_text(path) catch { _ => fail error("Cannot read $path") }
+        reached.inspect(shard)?
+    }
+    if !reached.probe || !reached.step || !reached.body || !reached.draws {
+        fail error("The realtime probe did not reach all of Quad.step, Body.step and Frustum.draws")
+    }
+}
+
+priv fn check_realtime(args: [str]) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { workers.Invalid } {
+    let usage = "Usage  scripts/check-realtime\nInspect the flight and frame kernels and test them in both build profiles."
+    if help(args, usage)? { return }
+    if !args.is_empty() { fail error(usage) }
+    for kernel in ["frottle-flight", "frottle-frame"] { check_member(".", kernel)? }
+    for profile in ["--dev", "--release"] {
+        let temp = Scratch.new()?
+        defer Scratch.close(move temp)
+        let path = "${temp.folder}/probe"
+        let _ = output("blood", ["build", "lab.kernel_probe", profile.clone(), "--emit=ir", "-o", path.clone()])?
+        inspect_ir(path)?
+        // Complement the static edge audit with budgeted executions in
+        // both optimisation modes. Include explicit capacity-error paths.
+        let suite: Vec<str> = ["test", profile.clone(), "engine/flight", "engine/frame", "engine/lab/kernel_probe.blood"]
+        // Tape-driven property tests run in the VM with the first suite.
+        // Blood 0.0.25 refuses those tests in a native release executable.
+        if profile == "--release" {
+            suite.push("--skip-tag")
+            suite.push("vm")
+        }
+        let result = checked(command("blood", suite))?
+        say("$profile · ${result.stdout.trim()}")?
+        if result.stderr != "" { std.sys.Stdio.eprintln(result.stderr.trim()) }
+    }
+}
+
+test "resolved allocator and process edges are rejected regardless of source spelling" {
+    let reach = Reach {}
+    for name in ["malloc", "__blood_cell_alloc", r"blood$std.Vec.new$0", r"blood$std.sys.Clock.sleep$9"] {
+        let head = r"define void @blood$frottle_frame_frame.Frustum.draws$123() {"
+        let source = "$head\n  call ptr @$name()\n}\n"
+        assert (try reach.inspect(source)) is .Err(_)
+    }
+    assert direct_call(r"blood$std.simd.f32x4.sqrt$0") && direct_call("llvm.memcpy.p0.p0.i64")
+}

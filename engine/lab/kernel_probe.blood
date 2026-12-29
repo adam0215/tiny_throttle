@@ -1,0 +1,46 @@
+namespace lab
+
+/// A freestanding entry into the production kernels for scripts/check-realtime.
+/// It requests no host services and gives both kernels caller-owned scratch.
+/// Keep the values observable so the compiler follows flight into visibility.
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+pub fn kernel_probe() -> u8 {
+    let clock = flight.Clock.new()
+    let steps = clock.advance(1000000000 / 60)
+    let dropped = steps.dropped_ns
+    let ticks = steps.count()
+    if ticks != 8 || dropped != 0 { return 1 }
+
+    let course = flight.Course {}
+    let drone = flight.Quad.launch(.Freestyle, flight.v(4.0, 0.0, 2.0), 0.0)
+    let tune = drone.drone.tune()
+    for _ in 0..ticks {
+        drone.step(flight.Input { throttle: tune.throttle_mid }, tune, course)
+    }
+    let position = drone.body.position
+    if drone.ticks != ticks || !drone.body.finite() { return 1 }
+    if course.clearance(position, flight.v(5.0, 0.0, 2.0), 0.1) <= 0.0 { return 1 }
+
+    let camera = frame.Frustum.new([
+        [0.0, -1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0],
+        [1.1, 0.0, 0.0, -1.1], [1.0, 0.0, 0.0, 0.0]
+    ], [0.0; 3])
+    let .Some(panel) = frame.Panel.new([8.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]) else { return 2 }
+    camera.cover([panel])
+    let .Some(bounds) = frame.Bounds.around(position.array(), 0.15) else { return 3 }
+    let parts: [frame.Part<u32>; 1] = [
+        frame.Part { bounds, detail_m: 2.0, limit_m: 80.0, payload: 17 }
+    ]
+    let mesh = frame.Mesh { count: 6 }
+    let batch = frame.Batch { layer: 0, levels: [mesh; 3], factor: 1.0, first: 0, count: 1, node: 0 }
+    let ids = [0u32; 1]
+    let commands = [frame.Draw {}; 3]
+    let nodes = [frame.cluster(parts)]
+    let visible = camera.draws([batch], parts, nodes, mut ids, mut commands) catch { frame.CapacityExceeded {} => return 4 }
+    if visible.instances != 1 || visible.triangles != 2 || ids[0] != 17 { return 5 }
+    0
+}
+
+test "a 60 Hz frame advances the quad on its own clock and emits its visible draw" {
+    assert kernel_probe() == 0
+}

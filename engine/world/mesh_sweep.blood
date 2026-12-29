@@ -1,0 +1,76 @@
+namespace world
+
+@derive(Copy)
+priv struct SegmentProbe {
+    priv start: [f32; 3]
+    priv end: [f32; 3]
+    priv margin: flight.V
+}
+
+priv fn SegmentProbe.crosses(ray: SegmentProbe, low: flight.V, high: flight.V) -> bool {
+    let .Some(box) = frame.Bounds.new(low.sub(ray.margin).array(), high.add(ray.margin).array()) else { return true }
+    box.entry(ray.start, ray.end).is_some()
+}
+
+priv fn SegmentProbe.blocked(ray: SegmentProbe, mesh: workers.Mesh, center: flight.V, scale: flight.V) -> bool {
+    for triangle in mesh.triangles {
+        let low = flight.V.splat(std.f32.INFINITY)
+        let high = flight.V.splat(-std.f32.INFINITY)
+        for id in triangle {
+            let v = mesh.vertices[id.to_u64()]
+            let p = flight.V.from_array(v.point).sub(center).mul(scale)
+            low = low.min(p)
+            high = high.max(p)
+        }
+        if ray.crosses(low, high) { return true }
+    }
+    false
+}
+
+/// Check rendered trim on both sides of every detail handoff. A material
+/// can span a lintel and two posts, so its combined bounds cannot decide
+/// whether the opening between them is clear.
+pub fn Surface.blocks_line(s: Surface, start: flight.V, end: flight.V, pad: f32, catalog: MeshCatalog) -> bool {
+    let inverse = s.rotation.inverse()
+    let ray = SegmentProbe {
+        start: inverse.rotate_fused(start.sub(s.center)).array()
+        end: inverse.rotate_fused(end.sub(s.center)).array()
+        margin: flight.V.splat(pad)
+    }
+    let half = s.size.scale(0.5)
+    if !ray.crosses(half.neg(), half) { return false }
+    if s.shape != 6 || s.model.to_u64() >= MODELS { return true }
+    let slot = catalog.slots[s.model.to_u64()]
+    if slot >= catalog.assets.len() { return true }
+    let asset: view MeshAsset = catalog.assets[slot]
+    let index = s.group.to_u64()
+    if index >= asset.pack.parts.len() { return true }
+    let part: view workers.Part = asset.pack.parts[index]
+    let scale = s.size.quotient(flight.V.from_array(part.size))
+    let center = flight.V.from_array(part.center)
+    if ray.blocked(part.near, center, scale) || ray.blocked(part.far, center, scale) { return true }
+    if index < asset.distant.len() {
+        if asset.distant[index] is .Some(extra) { return ray.blocked(extra, center, scale) }
+    }
+    false
+}
+
+test "mesh visual clearance follows rotated material openings through three detail levels" {
+    provide { std.sys.Host } {
+        let scene = Scene { place: .Skaret }
+        let base = flight.v(13.0, 6.0, 2.0)
+        let q = flight.Q.axis(flight.Z, 1.219)
+        scene.veranda(base, q, 1.0)?
+        let catalog = MeshCatalog.load(scene.surfaces, true)?
+        let start = base.add(q.rotate_fused(flight.v(-6.0, 1.78, 1.8)))
+        let end = base.add(q.rotate_fused(flight.v(6.0, 1.78, 1.8)))
+        let low = base.add(q.rotate_fused(flight.v(-2.47, 6.0, 0.954)))
+        let high = base.add(q.rotate_fused(flight.v(-2.47, 0.74, 0.954)))
+        let found = false
+        for part in scene.surfaces {
+            assert !part.blocks_line(start, end, 0.175, catalog)
+            if part.blocks_line(low, high, 0.175, catalog) { found = true }
+        }
+        assert found
+    }
+}

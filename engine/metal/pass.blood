@@ -1,0 +1,80 @@
+namespace metal
+
+@repr(C) @derive(Copy)
+pub struct Size { pub width: f64, pub height: f64 }
+
+@repr(C) @derive(Copy)
+pub struct Color {
+    pub red: f64 = 0.0, pub green: f64 = 0.0, pub blue: f64 = 0.0, pub alpha: f64 = 1.0
+}
+
+@derive(Copy)
+pub struct Pass {
+    pub color: Option<Id> = .None
+    pub slice: u64 = 0
+    pub level: u64 = 0
+    pub resolve: Option<Id> = .None
+    pub aux: Option<(Id, Id)> = .None
+    pub depth: Option<Id> = .None
+    pub clear: Color = Color {}
+    pub far: f64 = 0.0
+    pub load: bool = false
+    pub save_depth: bool = false
+}
+
+pub linear struct Encoder { pub id: Id }
+
+priv fn pass_descriptor(p: Pass) -> Id needs { Metal } {
+    let desc = Metal.create(Metal.pass_descriptor())
+    if p.color is .Some(target) {
+        let c = Metal.item(Metal.colors(desc), 0)
+        Metal.target(c, target)
+        if p.slice != 0 { Metal.slice(c, p.slice) }
+        if p.level != 0 { Metal.level(c, p.level) }
+        Metal.load_action(c, if p.load { 1 } else { 2 })
+        Metal.clear_color(c, p.clear)
+        if p.resolve is .Some(tex) {
+            Metal.resolve(c, tex)
+            Metal.store_action(c, 2)
+        } else { Metal.store_action(c, 1) }
+    }
+    if p.aux is .Some(pair) {
+        let (samples, resolved) = pair
+        let a = Metal.item(Metal.colors(desc), 1)
+        Metal.target(a, samples)
+        Metal.resolve(a, resolved)
+        Metal.clear_color(a, Color {})
+        Metal.load_action(a, 2)
+        Metal.store_action(a, 2)
+    }
+    if p.depth is .Some(target) {
+        let d = Metal.depth_attachment(desc)
+        Metal.target(d, target)
+        Metal.load_action(d, if p.load { 1 } else { 2 })
+        Metal.clear_depth(d, p.far)
+        Metal.store_action(d, if p.save_depth { 1 } else { 0 })
+    }
+    desc
+}
+
+pub fn Pass.begin(p: Pass, command: Id) -> Encoder needs { Metal } {
+    let desc = pass_descriptor(p)
+    defer Metal.release(desc)
+    Encoder { id: Metal.encoder(command, desc) }
+}
+
+pub fn Encoder.end(move e: Encoder) needs { Metal } {
+    let Encoder { id } = move e
+    Metal.end_encoding(id)
+}
+
+pub fn uniforms(enc: Id, data: [f32]) needs { Metal } {
+    let n = 4 * data.len()
+    assert n > 0 && n <= 4096
+    Metal.vertex_uniform(enc, data, n, 0)
+    Metal.fragment_uniform(enc, data, n, 0)
+}
+
+pub fn check(command: Id) needs { Metal } fails { Error } {
+    if Metal.error(command) is .Some(e) { fail Failure { value: e.raw }.error("Metal submission") }
+}

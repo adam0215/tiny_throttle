@@ -1,0 +1,137 @@
+namespace sound
+
+pub const RATE: u64 = 48000
+pub const DT: f32 = 1.0 / 48000.0
+
+@derive(Copy, Eq, Show)
+pub struct Stereo { pub l: f32 = 0.0, pub r: f32 = 0.0 }
+
+pub fn pair(left: f32, right: f32) -> Stereo { Stereo { l: left, r: right } }
+pub fn mono(x: f32) -> Stereo { pair(x, x) }
+pub fn Stereo.add(a: Stereo, b: Stereo) -> Stereo { pair(a.l + b.l, a.r + b.r) }
+pub fn Stereo.sub(a: Stereo, b: Stereo) -> Stereo { pair(a.l - b.l, a.r - b.r) }
+pub fn Stereo.scale(a: Stereo, x: f32) -> Stereo { pair(a.l * x, a.r * x) }
+pub fn Stereo.mul(a: Stereo, b: Stereo) -> Stereo { pair(a.l * b.l, a.r * b.r) }
+pub fn Stereo.sum(a: Stereo) -> f32 { a.l + a.r }
+pub fn Stereo.power(a: Stereo) -> f32 { a.l * a.l + a.r * a.r }
+pub fn Stereo.mix(a: Stereo, b: Stereo, t: f32) -> Stereo { a.add(b.sub(a).scale(t)) }
+pub fn Stereo.peak(a: Stereo) -> f32 { a.l.abs().max(a.r.abs()) }
+
+pub fn limit(x: f32, hi: f32) -> f32 { if x.is_finite() { x.clamp(0.0, hi) } else { 0.0 } }
+
+@derive(Copy, Eq, Show)
+pub enum Ambient { Transformer, Rigging, Gull, Thrush, Lap, Shore, Stream, Splash, Fridge }
+
+pub const SOURCES: [Ambient; 9] = [.Transformer, .Rigging, .Gull, .Thrush, .Lap, .Shore, .Stream, .Splash, .Fridge]
+
+pub fn Ambient.id(a: Ambient) -> u64 {
+    match a {
+        .Transformer => 0, .Rigging => 1, .Gull => 2, .Thrush => 3, .Lap => 4,
+        .Shore => 5, .Stream => 6, .Splash => 7, .Fridge => 8,
+    }
+}
+
+@derive(Copy, Eq)
+pub struct Reflection {
+    pub delay: f32 = 0.0
+    pub gain: Stereo = Stereo {}
+    pub cutoff: f32 = 0.0
+}
+
+@derive(Copy, Eq)
+pub struct Field {
+    pub reflections: [Reflection; 6] = [Reflection {}; 6]
+    pub levels: [Stereo; 9] = [Stereo {}; 9]
+    pub masks: [f32; 9] = [0.0; 9]
+    pub motor_mask: f32 = 0.0
+    pub coverage: f32 = 0.0
+    pub span: f32 = 0.0
+}
+
+pub fn Field.room(mut f: Field, coverage: f32, span: f32, mask: f32) {
+    f.coverage = limit(coverage, 1.0)
+    f.span = limit(span, 80.0)
+    f.motor_mask = limit(mask, 1.0)
+}
+
+pub fn Field.set(mut f: Field, kind: Ambient, level: Stereo) {
+    f.levels[kind.id()] = pair(limit(level.l, 1.0), limit(level.r, 1.0))
+}
+
+pub fn Field.level(f: Field, kind: Ambient) -> Stereo { f.levels[kind.id()] }
+
+/// Combine independent emitters in power. Weight lost treble by each source's contribution.
+pub fn Field.receive(mut f: Field, kind: Ambient, level: Stereo, mask: f32) {
+    if !level.l.is_finite() || !level.r.is_finite() || !mask.is_finite() { return }
+    let old = f.level(kind)
+    let weight = level.power() / (old.power() + level.power()).max(0.00000011920929)
+    let i = kind.id()
+    f.masks[i] += (limit(mask, 1.0) - f.masks[i]) * weight
+    f.set(kind, pair(old.l.hypot(level.l), old.r.hypot(level.r)))
+}
+
+pub fn Field.audible(f: Field) -> bool {
+    for v in f.levels { if v.l > 0.0 || v.r > 0.0 { return true } }
+    false
+}
+
+@derive(Copy)
+pub struct Impact {
+    pub strike: u32 = 0
+    pub normal: f32 = 0.0
+    pub friction: f32 = 0.0
+    pub finish: flight.Material = .Hard
+}
+
+@derive(Copy)
+pub struct Mix {
+    pub shaft: [f32; 4] = [0.0; 4]
+    pub tip: f32 = 0.0
+    pub motor: f32 = 0.0
+    pub load: [f32; 4] = [0.0; 4]
+    pub air: f32 = 0.0
+    pub speed: f32 = 0.0
+    pub rush: f32 = 0.0
+    pub wash: f32 = 0.0
+    pub brake: f32 = 0.0
+    pub ambience: f32 = 0.0
+    pub field: Field = Field {}
+    pub impact: Impact = Impact {}
+    pub generation: u32 = 0
+}
+
+pub fn Mix.new(rpm: [f32; 4], motors: f32, wind: f32, chase: bool, flow: [f32; 2]) -> Mix {
+    let air = limit(wind, 1.0) * (if chase { 0.46 } else { 1.0 })
+    let m = Mix {
+        air, tip: 1.0, motor: limit(motors, 1.0) * (if chase { 0.13 } else { 0.20 })
+        wash: 0.040 * workers.feedback(flow[0], 0.85) * air, brake: 0.042 * workers.feedback(flow[1], 0.85) * air
+    }
+    for i in 0..4 { m.shaft[i] = limit(rpm[i], 120000.0) / 60.0 }
+    m
+}
+
+pub fn Mix.radius(mut m: Mix, r: f32) {
+    m.tip = limit(r / 0.0635, 1.0)
+    m.motor *= m.tip.sqrt().sqrt()
+}
+
+pub fn Mix.dynamics(mut m: Mix, airspeed: f32, load: [f32; 4]) {
+    for i in 0..4 { m.load[i] = limit(load[i], 1.0) }
+    m.speed = limit(airspeed, 90.0)
+    m.rush = m.air * 0.014 * workers.feedback(m.speed / 53.0, 32.0 / 53.0)
+}
+
+pub fn Mix.listen(mut m: Mix, field: Field) {
+    m.field = field
+    m.ambience = if field.audible() { 1.0 } else { 0.0 }
+}
+
+pub fn Mix.silent(m: Mix) -> bool { m.motor + m.rush + m.wash + m.brake + m.ambience == 0.0 }
+
+test "ambient masking is weighted by power and survives invalid sources" {
+    let f = Field {}
+    f.receive(.Gull, pair(0.3, 0.4), 0.0)
+    f.receive(.Gull, pair(0.4, 0.3), 1.0)
+    f.receive(.Gull, mono(std.f32.from_bits(0x7fc00000)), 0.1)
+    assert f.level(.Gull) == mono(0.5) && (f.masks[2] - 0.5).abs() < 0.00001
+}

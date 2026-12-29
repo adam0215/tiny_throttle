@@ -1,0 +1,126 @@
+namespace world
+
+// Bridge-crane equipment. The same bronze sheave centres drive the four
+// rope tangencies and the lower hook block at every lifting height.
+
+priv fn rigging_trolley(mut s: Scene, x: f32, y: f32, bottom: f32)
+    needs { std.sys.Fs } fails { workers.Invalid } {
+    // Open trolley frame. The rope falls run through the centre to the drum.
+    for side in BOTH {
+        let xx = x + side * 1.34
+        s.solid([xx, y, 24.03], [0.52, 4.12, 0.63], YARD_TEAL)
+        s.trim([xx, y, 23.79], [0.71, 4.15, 0.12], YARD_IRON)
+        s.trim([xx, y, 24.34], [0.74, 4.23, 0.125], YARD_SEA_GREEN)
+        for dy in [-1.57f32, 1.57] {
+            let at = xyz(xx, y + dy, 24.01)
+            yard_wire(mut s, at.sub(flight.X.scale(0.39)),
+                at.add(flight.X.scale(0.39)), 0.74, YARD_IRON)
+            yard_wire(mut s, at.sub(flight.X.scale(0.45)), at.add(flight.X.scale(0.45)), 0.47, ZINC)
+            s.trim([xx, y + dy, 24.32], [0.951, 0.93, 0.31], YARD_CRANE)
+        }
+        let yy = y + side * 1.504
+        s.solid([x, yy, 24.11], [2.26, 0.36, 0.48], YARD_SEA_GREEN)
+        s.trim([x, yy, 24.37], [2.26, 0.547, 0.097], YARD_IRON)
+    }
+
+    let drum = xyz(x, y, 24.657)
+    yard_pipe(mut s, drum.sub(flight.X), drum.add(flight.X), 1.06, YARD_IRON)
+    for sign in BOTH {
+        let end = drum.add(flight.X.scale(0.945 * sign))
+        yard_wire(mut s, end.sub(flight.X.scale(0.062)),
+            end.add(flight.X.scale(0.062)), 1.42, YARD_CRANE)
+        let motor = end.add(flight.X.scale(0.58 * sign))
+        yard_wire(mut s, motor.sub(flight.X.scale(0.51)),
+            motor.add(flight.X.scale(0.51)), 0.89, YARD_SEA_GREEN)
+        for j in -2i64..3i64 {
+            let p = motor.add(flight.X.scale(j.to_f32() * 0.118))
+            yard_wire(mut s, p.sub(flight.X.scale(0.023)),
+                p.add(flight.X.scale(0.023)), 0.958, YARD_TEAL)
+        }
+    }
+    for i in -12i64..13i64 {
+        let p = drum.add(flight.X.scale(i.to_f32() * 0.069))
+        yard_wire(mut s, p.sub(flight.X.scale(0.026)),
+            p.add(flight.X.scale(0.026)), 1.114, [0.352, 0.361, 0.375, 3.0])
+    }
+
+    // Festoon cable loops follow the trolley. Most carriers nest at the
+    // service end when the travelling winch is at the near end of the bay.
+    let support = x + 1.954
+    s.trim([support, 20.0, 23.448], [0.113, 36.0, 0.157], YARD_IRON)
+    let last = xyz(support, 37.51, 23.31)
+    for j in 1..13 {
+        let t = j.to_f32() / 12.0
+        let end = xyz(support, 37.51 + (y - 37.51) * t.pow(1.11), 23.31)
+        let drop = 1.52 - (end.y - last.y).abs() * 0.293
+        s.block(last, xyz(0.236, 0.265, 0.207), YARD_CRANE)
+        yard_catenary(mut s, last, end, drop, 0.062, RUBBER)
+        last = end
+    }
+    s.solid([support, y, 24.02], [0.472, 1.51, 0.962], YARD_SEA_GREEN)
+    for k in -3i64..4i64 {
+        s.trim([support + 0.24, y, 24.02 + k.to_f32() * 0.084], [0.037, 1.16, 0.046], YARD_IRON)
+    }
+
+    let base = xyz(x, y, bottom)
+    let yaw = turn_z(if y > 20.0 { 0.182 } else { -0.212 })
+    crane_pulley(mut s, drum, bottom, flight.Q {}, yaw, 1.0)?
+    if y > 20.0 {
+        // The red master link sits across the throat of the forged hook.
+        let hang = base.add(flight.Z.scale(0.418 - yard_size(SLING_ID).z))
+        let _ = s.on_base(SLING_ID.to_u64(), hang, UNIT_SCALE, yaw.mul(turn_z(-0.351)))?
+    }
+}
+
+// Profiles from the rolling mill kept on separate bearers. The open webs
+// distinguish these sections from the flat plate blanks beside them.
+priv fn rigging_rolled_beams(mut s: Scene, x: f32, y: f32, yaw: f32, height: u64) {
+    s.group(flight.V {}, xyz(x, y, 7.0), yaw) { mut work =>
+        for level in 0..height {
+            let n = level.to_f32()
+            let width = 3.0 / (1.0 + 0.41 * n)
+            let base = n * 0.57
+            for dx in [-3.61f32, -1.02, 2.92] {
+                work.solid([dx, 0.0, base + 0.069], [0.213, width, 0.138], YARD_OAK)
+            }
+            for i in 0..(5 - level) {
+                let v = i.to_f32()
+                let centre = xyz(0.394 * (v * 8.105 + x).sin(),
+                    0.466 * (v - 2.0 + n * 0.5), base + 0.354)
+                let length = 9.289 + 0.528 * (v * 4.6 + y).cos()
+                let paint = match (level + i) % 4 {
+                    0 => YARD_TEAL,
+                    2 => YARD_RUST,
+                    _ => YARD_IRON,
+                }
+                work.block(centre, xyz(length, 0.041, 0.383), paint)
+                for edge in BOTH {
+                    let p = centre.add(flight.Z.scale(edge).scale(0.192))
+                    work.block(p, xyz(length, 0.356, 0.048), paint)
+                    work.block(p.sub(flight.Y.scale(0.177)), xyz(length, 0.008, 0.029), YARD_SLIP)
+                    for side in BOTH {
+                        let end = p.add(flight.X.scale(length * 0.5 * side))
+                        let finish = if i % 2 == 0 { YARD_OXIDE } else { YARD_SLIP }
+                        work.block(end, xyz(0.019, 0.357, 0.047), finish)
+                    }
+                }
+                work.collider(centre, xyz(length, 0.349, 0.429))
+            }
+        }
+    }
+}
+
+priv fn rigging_stock(mut s: Scene) needs { std.sys.Fs } fails { workers.Invalid } {
+    for (x, y, yaw, scale) in [
+        (-10.73f32, 35.98f32, 0.063f32, xyz(1.0f32, 1.0f32, 1.0f32)),
+        (-34.29, 6.01, -0.17, xyz(0.82, 0.94, 0.88)),
+        (25.31, 31.71, 2.836, xyz(1.13, 1.0, 0.74)),
+    ] {
+        let _ = s.on_base(PLATES_ID.to_u64(), xyz(x, y, 7.0), scale, turn_z(yaw))?
+    }
+    rigging_rolled_beams(mut s, 1.7, 5.54, 0.051, 2)
+    rigging_rolled_beams(mut s, 47.83, 7.61, -0.135, 3)
+    for (x, y, yaw) in [(-14.73f32, 32.61f32, -1.865f32), (-29.0, 4.2, -0.114)] {
+        let _ = s.on_base(WELDER_ID.to_u64(), xyz(x, y, 7.0), UNIT_SCALE, turn_z(yaw))?
+    }
+}

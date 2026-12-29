@@ -1,0 +1,211 @@
+namespace tiny_throttle
+
+// Samples are stored in canonical stage order inside each pose, even
+// though command submission rotates the order to share cold starts.
+priv struct ProfileSample {
+    priv wall: f64 = 0.0
+    priv encode: f64 = 0.0
+    priv submit: f64 = 0.0
+    priv pairs: u32 = 0
+    priv ticks: [u64; 8] = [0; 8]
+}
+
+@derive(Copy, Eq)
+priv enum ProfileMetric { Wall, Encode, Submit, Wait, Scene, Shadow, PostTail, Composite, HudTail, Gpu }
+
+priv fn gpu_ms(start: u64, end: u64, period: f64) -> Option<f64> {
+    if start == 0 || end <= start || end == std.u64.MAX || !period.is_finite() || period <= 0.0 {
+        return .None
+    }
+    .Some((end - start).to_f64() * period / 1000000.0)
+}
+
+priv fn profile_value(s: ProfileSample, stage: ProfileStage, metric: ProfileMetric, period: f64) -> Option<f64> {
+    let t = s.ticks
+    match metric {
+        .Wall => return .Some(s.wall),
+        .Encode => return .Some(s.encode),
+        .Submit => return .Some(s.submit),
+        .Wait => return .Some(s.wall - s.submit - s.encode),
+        .Scene => return gpu_ms(t[0], t[1], period),
+        _ => {}
+    }
+    if stage < .Aircraft { return .None }
+    let shadow = gpu_ms(t[2], t[3], period)
+    if metric == .Shadow { return shadow }
+    if stage < .Post { return .None }
+    let post = gpu_ms(t[6], t[7], period)
+    if metric == .Composite { return post }
+    // Vertex work may overlap the previous pass. Its fragments must finish
+    // before compositing or the HUD can consume the previous colour.
+    if metric == .PostTail && post.is_some() && gpu_ms(t[0], t[1], period).is_some() {
+        return gpu_ms(t[1], t[7], period)
+    }
+    if stage != .Hud || gpu_ms(t[4], t[5], period).is_none() { return .None }
+    if metric == .HudTail && post.is_some() { return gpu_ms(t[7], t[5], period) }
+    if metric == .Gpu && shadow.is_some() { return gpu_ms(t[2], t[5], period) }
+    .None
+}
+
+priv const COLUMNS: [(str, ProfileMetric, ProfileStage, Option<ProfileStage>); 39] = [
+    ("Wall full", .Wall, .Hud, .None),
+    ("CPU encode", .Encode, .Hud, .None),
+    ("CPU clear", .Encode, .Clear, .None),
+    ("CPU + geometry", .Encode, .Geometry, .Some(.Clear)),
+    ("CPU + sky, land and water", .Encode, .Sky, .Some(.Geometry)),
+    ("CPU + aircraft and shadow", .Encode, .Aircraft, .Some(.Ground)),
+    ("CPU + post and HUD", .Encode, .Hud, .Some(.Aircraft)),
+    ("CPU submit", .Submit, .Hud, .None),
+    ("Wait for completion", .Wait, .Hud, .None),
+    ("Wall clear", .Wall, .Clear, .None),
+    ("Wall + opaque", .Wall, .Opaque, .Some(.Clear)),
+    ("Wall + foliage", .Wall, .Foliage, .Some(.Opaque)),
+    ("Wall + glass and drift", .Wall, .Geometry, .Some(.Foliage)),
+    ("Wall + geometry", .Wall, .Geometry, .Some(.Clear)),
+    ("Wall + terrain", .Wall, .Terrain, .Some(.Geometry)),
+    ("Wall + water", .Wall, .Water, .Some(.Terrain)),
+    ("Wall + grass", .Wall, .Grass, .Some(.Water)),
+    ("Wall + sky and hills", .Wall, .Sky, .Some(.Grass)),
+    ("Wall + background floor", .Wall, .Ground, .Some(.Sky)),
+    ("Wall + aircraft and shadow", .Wall, .Aircraft, .Some(.Ground)),
+    ("Wall + bloom and post", .Wall, .Post, .Some(.Aircraft)),
+    ("Wall + HUD", .Wall, .Hud, .Some(.Post)),
+    ("GPU full", .Gpu, .Hud, .None),
+    ("GPU main pass", .Scene, .Hud, .None),
+    ("GPU clear", .Scene, .Clear, .None),
+    ("GPU + opaque", .Scene, .Opaque, .Some(.Clear)),
+    ("GPU + foliage", .Scene, .Foliage, .Some(.Opaque)),
+    ("GPU + glass and drift", .Scene, .Geometry, .Some(.Foliage)),
+    ("GPU + geometry", .Scene, .Geometry, .Some(.Clear)),
+    ("GPU + terrain", .Scene, .Terrain, .Some(.Geometry)),
+    ("GPU + water", .Scene, .Water, .Some(.Terrain)),
+    ("GPU + grass", .Scene, .Grass, .Some(.Water)),
+    ("GPU + sky and hills", .Scene, .Sky, .Some(.Grass)),
+    ("GPU + background floor", .Scene, .Ground, .Some(.Sky)),
+    ("GPU + aircraft", .Scene, .Aircraft, .Some(.Ground)),
+    ("GPU shadow pass", .Shadow, .Hud, .None),
+    ("GPU bloom and post tail", .PostTail, .Hud, .None),
+    ("GPU composite pass", .Composite, .Hud, .None),
+    ("GPU HUD after post", .HudTail, .Hud, .None),
+]
+
+priv fn stage_offset(stage: ProfileStage) -> u64 {
+    match stage {
+        .Clear => 0, .Opaque => 1, .Foliage => 2, .Geometry => 3, .Terrain => 4, .Water => 5,
+        .Grass => 6, .Sky => 7, .Ground => 8, .Aircraft => 9, .Post => 10, .Hud => 11,
+    }
+}
+
+priv fn marginal(pair: [ProfileSample], column: u64, period: f64) -> Option<f64> {
+    let metric = COLUMNS[column].1
+    let stage = COLUMNS[column].2
+    let .Some(value) = profile_value(pair[stage_offset(stage)], stage, metric, period) else { return .None }
+    let .Some(base) = COLUMNS[column].3 else { return .Some(value) }
+    let .Some(previous) = profile_value(pair[stage_offset(base)], base, metric, period) else { return .None }
+    .Some(value - previous)
+}
+
+priv fn profile_summary(mut values: Vec<f64>) -> Option<(f64, f64)> {
+    let n = values.len()
+    if n == 0 { return .None }
+    values.sort_by { a, b =>
+        if a < b { .Less } else if a > b { .Greater } else { .Equal }
+    }
+    let total: f64 = 0.0
+    for value in values { total += value }
+    .Some((total / n.to_f64(), values[n - 1 - n / 20]))
+}
+
+priv fn pad_column(text: str, width: u64) -> str {
+    let spaces = "                                "
+    spaces[0..width.saturating_sub(text.len())].clone()
+}
+
+priv fn profile_number(value: f64) -> str {
+    let s = std.text.fmt_f64_fixed_ties_even(value, 3)
+    "${pad_column(s, 7)}$s"
+}
+
+priv fn report_profile(samples: [ProfileSample], period: f64, load: [render.Stats])
+    needs { std.sys.Stdio } fails { workers.Invalid } {
+    let size = PROFILE_STAGES.len()
+    let poses = samples.len() / size
+    if poses == 0 || poses != load.len() || poses * size != samples.len() {
+        fail workers.Invalid { message: "Incomplete paired profile" }
+    }
+    say("Signed differences between paired draws. Passes may overlap. Wall includes encode, submit and wait.")?
+    let values = Vec.with_capacity<f64>(poses)
+    for k in 0..COLUMNS.len() {
+        values.clear()
+        for i in 0..poses {
+            let pair = samples[(i * size)..((i + 1) * size)]
+            if marginal(pair, k, period) is .Some(value) { values.push(value) }
+        }
+        let .Some(summary) = profile_summary(mut values) else { continue }
+        let (mean, p95) = summary
+        let label = COLUMNS[k].0
+        say("$label${pad_column(label, 26)} mean ${profile_number(mean)} ms   p95 ${profile_number(p95)} ms   n=${values.len()}")?
+    }
+    let labels = ["draws", "instances", "triangles"]
+    let counts = Vec.with_capacity<u64>(poses)
+    for k in 0..3 {
+        counts.clear()
+        let total: u64 = 0
+        for row in load {
+            let n = match k { 0 => row.draws, 1 => row.instances, _ => row.triangles }
+            counts.push(n)
+            total += n
+        }
+        counts.sort()
+        let label = labels[k]
+        let average = "${total / poses}"
+        let high = "${counts[poses - 1 - poses / 20]}"
+        say("Main scenery $label${pad_column(label, 12)} mean ${pad_column(average, 7)}$average      p95 ${pad_column(high, 7)}$high")?
+    }
+}
+
+test "profile overlapping fragments are charged once and omitted stages cannot reuse timestamps" {
+    let s = ProfileSample { ticks: [2, 10, 1, 3, 4, 16, 8, 15] }
+    let period: f64 = 1000000.0
+    assert profile_value(s, .Hud, .Scene, period) == .Some(8.0)
+    assert profile_value(s, .Hud, .Shadow, period) == .Some(2.0)
+    assert profile_value(s, .Hud, .HudTail, period) == .Some(1.0)
+    assert profile_value(s, .Hud, .Composite, period) == .Some(7.0)
+    assert profile_value(s, .Hud, .PostTail, period) == .Some(5.0)
+    assert profile_value(s, .Hud, .Gpu, period) == .Some(15.0)
+    assert profile_value(s, .Post, .PostTail, period) == .Some(5.0)
+    assert profile_value(s, .Post, .HudTail, period).is_none()
+    assert profile_value(s, .Post, .Gpu, period).is_none()
+    assert profile_value(s, .Sky, .Shadow, period).is_none()
+    assert profile_value(s, .Sky, .Composite, period).is_none()
+    assert gpu_ms(1000, 501000, 2.0) == .Some(1.0)
+    assert gpu_ms(0, 700, 2.0).is_none()
+    assert gpu_ms(500, 300, 1.0).is_none()
+    assert gpu_ms(1, std.u64.MAX, 1.0).is_none()
+}
+
+test "profile keeps signed costs and nearest-rank p95 with and without counters" {
+    let times = Vec.from_fn(20) { i => 9.0f64 - i.to_f64() }
+    assert profile_summary(mut times) == .Some((-0.5, 8.0))
+    times.clear()
+    assert profile_summary(mut times).is_none()
+    let samples = Vec.from_fn(PROFILE_STAGES.len()) { i =>
+        ProfileSample { wall: 10.0 - i.to_f64(), encode: 1.0, submit: 0.5, ticks: [2, 10, 1, 3, 4, 16, 8, 15] }
+    }
+    let load = [render.Stats { draws: 7, instances: 2, triangles: 4 }]
+    assert marginal(samples, 10, 1.0) == .Some(-1.0)
+    provide { std.sys.Stdio.Capture } {
+        report_profile(samples, 0.0, load)?
+        let text = std.sys.Stdio.Capture.stdout_text()?
+        assert text.contains("Wall + geometry") && text.contains("-1.000") && !text.contains("GPU full")
+        assert text.contains("Main scenery triangles")
+    }
+    provide { std.sys.Stdio.Capture } {
+        report_profile(samples, 1000000.0, load)?
+        let text = std.sys.Stdio.Capture.stdout_text()?
+        assert text.contains("GPU full") && text.contains("15.000") && text.contains("GPU HUD after post")
+        for stage in ["opaque", "foliage", "glass and drift", "terrain", "water", "grass", "sky and hills", "background floor"] {
+            assert text.contains("GPU + $stage") && text.contains("Wall + $stage")
+        }
+    }
+}

@@ -1,0 +1,176 @@
+namespace flight
+
+priv const SKIN: f32 = 0.0001
+priv const FRICTION: f32 = 0.24
+
+@derive(Copy)
+pub struct SurfaceContact {
+    pub normal_mps: f32 = 0.0
+    pub slide_mps: f32 = 0.0
+    pub material: Material = .Hard
+}
+
+@derive(Copy)
+priv struct Contacts {
+    priv solid: SurfaceContact = SurfaceContact {}
+    priv impact: f32 = 0.0
+    priv water: Option<f32> = .None
+    priv drag: V = V {}
+}
+
+@derive(Copy)
+priv struct Envelope { priv below: V, priv above: V }
+
+priv fn extents(p: Profile, q: Q) -> Envelope {
+    let forward = q.rotate(X).abs()
+    let left = q.rotate(Y).abs()
+    let up = q.rotate(Z)
+    let axes = V.splat(1.0).sub(up.mul(up)).max(V {})
+    let disc = v(axes.x.sqrt(), axes.y.sqrt(), axes.z.sqrt())
+    let arms = forward.scale(p.arm_x).add(left.scale(p.arm_y))
+    let rim = arms.add(disc.scale(p.rim))
+    let bottom = up.scale(p.rim_z[0])
+    let top = up.scale(p.rim_z[1])
+    let hub = arms.add(disc.scale(p.foot[0]))
+    let below = rim.sub(bottom.min(top)).max(hub.sub(up.scale(p.foot[1])))
+    let above = rim.add(bottom.max(top)).max(hub.add(up.scale(p.foot[1])))
+    for item in p.payload {
+        if item.half.x == 0.0 { continue }
+        let offset = q.rotate(item.center)
+        let h = item.half
+        let span = if item.tilt_deg == 0.0 {
+            forward.scale(h.x).add(left.scale(h.y)).add(up.abs().scale(h.z))
+        } else {
+            let mount = q.mul(Q.axis(Y, -item.tilt_deg * RAD))
+            mount.rotate(X).abs().scale(h.x).add(left.scale(h.y)).add(mount.rotate(Z).abs().scale(h.z))
+        }
+        below = below.max(span.sub(offset))
+        above = above.max(span.add(offset))
+    }
+    Envelope { below, above }
+}
+
+priv fn align(n: V, q: Q) -> Q {
+    if n.z > 1.0 - 2.0 * std.f32.EPSILON { return q }
+    Q { xyz: n.cross(Z), w: 1.0 + n.z }.normalized().mul(q)
+}
+
+priv fn ground_hit(p: Profile, start: V, delta: V, q: Q, c: Course, low: V, high: V) -> Option<Hit> {
+    let end = start.add(delta)
+    let .Some(land) = c.ground(end) else { return .None }
+    let n = land.normal
+    if low.z >= land.height && (c.terrain.width == 0 || c.terrain.below(low, high)) { return .None }
+    let support = extents(p, align(n, q)).below.z
+    let remaining = (end.z - land.height) * n.z - support
+    if remaining >= 0.0 { return .None }
+    let gap = remaining - delta.dot(n)
+    .Some(Hit {
+        time: if gap > 0.0 { gap / (gap - remaining) } else { 0.0 }
+        normal: n, depth: (-gap).max(0.0)
+        material: if c.terrain.width > 0 { .Soft } else { .Hard }
+    })
+}
+
+priv fn solid_hits(p: Profile, c: Course, q: Q, shape: Envelope, pos: V, delta: V, remaining: f32, visit: Hit -> ()) {
+    let end = pos.add(delta)
+    let low = pos.min(end).sub(shape.below)
+    let high = pos.max(end).add(shape.above)
+    if ground_hit(p, pos, delta, q, c, low, high) is .Some(hit) { visit(hit) }
+    let last: Option<u64> = .None
+    let velocity = V {}
+    c.nearby(low, high) { part =>
+        let carrier = V {}
+        if part.mooring is .Some(id) {
+            if remaining > 0.0 && id < c.moorings.len() && c.water.width > 0 {
+                if last != .Some(id) {
+                    velocity = c.moorings[id].carrier(c.water, c.time, pos)
+                    last = .Some(id)
+                }
+                carrier = velocity
+            }
+        }
+        let local = extents(p, part.inverse.mul(q))
+        let start = pos.sub(carrier.scale(DT * (1.0 - remaining)))
+        let travel = delta.sub(carrier.scale(DT * remaining))
+        if sweep(part, start, travel, local.below, local.above, .Interior) is .Some(hit) {
+            visit(Hit { carrier, ..hit })
+        }
+    }
+    for b in c.boxes {
+        if !b.intersects(low, high) { continue }
+        if slab(pos, delta, b.low.sub(shape.above), b.high.add(shape.below), .Interior) is .Some(hit) {
+            visit(hit)
+        }
+    }
+}
+
+priv fn immersion_at(p: Profile, c: Course, pos: V, q: Q, remaining: f32, t: f32) -> Option<Hit> {
+    let dt = DT * (1.0 - remaining * (1.0 - t))
+    let .Some(wave) = c.surface(pos, dt) else { return .None }
+    if c.ground(pos) is .Some(plane) {
+        if plane.height >= wave.height { return .None }
+    }
+    let n = wave.normal()
+    let support = extents(p, align(n, q)).below.z
+    let depth = support - (pos.z - wave.height) * n.z
+    if depth < 0.0 { return .None }
+    .Some(Hit { time: t, normal: n, depth, carrier: wave.velocity })
+}
+
+priv fn water_hit(p: Profile, c: Course, start: V, delta: V, q: Q, remaining: f32) -> Option<Hit> {
+    if c.water.width == 0 && !c.sea { return .None }
+    let level: f32 = if c.water.width == 0 { 0.0 } else { c.water.level }
+    if start.z.min(start.z + delta.z) > level + 0.35 + RIPPLE_LIMIT { return .None }
+    if immersion_at(p, c, start, q, remaining, 0.0) is .Some(hit) { return .Some(hit) }
+    let count: u64 = if c.water.width == 0 { 2 } else { std.num.max(2, c.water.intervals(delta)) }
+    let lo: f32 = 0.0
+    for i in 1..=count {
+        let hi = i.to_f32() / count.to_f32()
+        if immersion_at(p, c, start.add(delta.scale(hi)), q, remaining, hi) is .Some(first) {
+            let contact = first
+            for _ in 0..8 {
+                let mid: f32 = 0.5 * (lo + hi)
+                if immersion_at(p, c, start.add(delta.scale(mid)), q, remaining, mid) is .Some(hit) {
+                    contact = hit
+                    hi = mid
+                } else { lo = mid }
+            }
+            return .Some(contact)
+        }
+        lo = hi
+    }
+    .None
+}
+
+pub fn Course.can_launch(c: Course, p: Profile, start: V, yaw: f32) -> bool {
+    if !start.finite() || !yaw.is_finite() { return false }
+    if c.water.width > 0 && !c.water.valid() { return false }
+    let q = Q.axis(Z, yaw)
+    let shape = extents(p, q)
+    let lift: f32 = 0.0
+    for _ in 0..2 {
+        let at = start.add(Z.scale(lift))
+        if water_hit(p, c, at, V {}, q, 1.0).is_some() { return false }
+        let rise: f32 = 0.0
+        solid_hits(p, c, q, shape, at, V {}, 0.0) { hit =>
+            if hit.normal.z < 0.70710678 {
+                rise = std.f32.INFINITY
+            } else {
+                rise = rise.max((hit.depth + SKIN) / hit.normal.z)
+            }
+        }
+        if rise == 0.0 { return true }
+        if rise > 0.002 + SKIN + 0.000001 { return false }
+        lift = rise
+    }
+    false
+}
+
+test "a saved launch may settle a millimetre onto a deck but cannot start underwater" {
+    let p = Drone.Whoop.profile()
+    let deck = Course {}
+    let sea = Course { sea: true }
+    let start = Z.scale(p.ground - 0.001)
+    assert deck.can_launch(p, start, 0.0)
+    assert !sea.can_launch(p, start, 0.0)
+}

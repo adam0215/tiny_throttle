@@ -1,0 +1,406 @@
+namespace tiny_throttle
+
+// Skäret cameras run at 60 Hz. The wave tank, rotor wash and chimney all
+// use the same scene as the pilot. Only the two drops advance the aircraft.
+priv const MARK: flight.V = flight.V { x: -52.0, y: -23.0 }
+priv const PILE: flight.V = flight.V { x: -50.382, y: -5.428 }
+priv const TENDER: flight.V = flight.V { x: -49.461, y: -12.254 }
+priv const ORIGIN: flight.V = flight.V { x: -59.0, y: -9.0 }
+priv const BREEZE: [f32; 2] = [1.57, 0.84]
+
+priv fn hovering_speed() -> f32 {
+    let model = flight.Drone.Freestyle.profile()
+    (0.25 * model.mass * flight.GRAVITY / model.motor.thrust).sqrt()
+}
+
+priv fn water_shot(eye: flight.V, aim: flight.V, fov: f32, seconds: f32) -> render.View {
+    let view = observer(eye, aim, fov, seconds)
+    view.wind = BREEZE
+    view.body = flight.v(0.0, 0.0, -50.0)
+    view
+}
+
+priv fn harbour(t: f32) -> render.View {
+    if t < 3.8 {
+        water_shot(flight.v(-59.0 + t * 0.52, -9.0 + 0.19 * t, 0.21), flight.v(-38.0, -5.0, 1.61), 0.73, t + 4.0)
+    } else if t < 7.4 {
+        let s = t - 3.8
+        water_shot(flight.v(-48.0 + s * 0.64, -0.51, 0.57), flight.v(-43.0 + s * 0.53, -1.23, 0.06), 0.72, t + 4.0)
+    } else {
+        let s = t - 7.4
+        water_shot(flight.v(-34.69 + 0.46 * s, -14.38, 1.12 + 0.21 * s), flight.v(-31.23, -9.59, 0.32), 0.66, t + 4.0)
+    }
+}
+
+priv fn breakers(t: f32) -> render.View {
+    if t < 3.75 {
+        let s = t - 1.8
+        water_shot(flight.v(-61.35 - 0.51 * s, -21.96, 1.08 + 0.09 * s), flight.v(-64.59, -18.48, -0.16), 0.76, t + 3.2)
+    } else if t < 7.6 {
+        let s = t - 5.7
+        water_shot(flight.v(-53.13 + 0.48 * s, -25.72, 0.46), flight.v(-52.0, -23.0, 0.38), 0.68, t + 3.2)
+    } else {
+        let s = t - 9.3
+        water_shot(flight.v(59.68 + 0.61 * s, -36.11, 0.58 + 0.07 * s), flight.v(53.08, -31.93, 0.19), 0.72, t + 3.2)
+    }
+}
+
+priv fn smoke(source: flight.V, t: f32, active: bool) -> render.View {
+    let eye = source.add(flight.v(1.19, -3.76, 2.11))
+    let scene = water_shot(eye, source.add(flight.v(0.57, 0.0, 1.15)), 0.704, t)
+    if active {
+        let x = (t - 6.1) * 1.32
+        scene.body = source.add(flight.v(x, 0.16 * (1.7 * x - 0.75).cos(), 1.46 + 0.075 * (t * 2.7).sin()))
+        scene.orientation = flight.Q.axis(flight.Y, 0.115)
+        scene.rpm = [1.035 * hovering_speed(); 4]
+    }
+    scene
+}
+
+// Track the wet seam in ordinary swell without paddles or rotor wash.
+priv fn waterline(t: f32) -> render.View {
+    if t < 5.5 {
+        let s = t - 2.75
+        let eye = PILE.add(flight.v(0.82 - 0.156 * s, -1.03 - 0.082 * s, 0.235 - 0.026 * s))
+        water_shot(eye, PILE.add(flight.v(-0.09, -0.07, 0.063)), 0.58, t + 3.2)
+    } else {
+        let s = t - 8.25
+        water_shot(flight.v(-61.27 - 0.32 * s, -20.48, 0.42 - 0.071 * s),
+                   flight.v(-62.67 - 0.10 * s, -18.49, 0.044), 0.5, t + 3.2)
+    }
+}
+
+priv fn piling(t: f32) -> render.View {
+    if t < 4.65 {
+        water_shot(PILE.add(flight.v(-1.48, -1.35, 0.47)), PILE.add(flight.v(0.26, -0.07, 0.126)), 0.72, t)
+    } else {
+        water_shot(PILE.add(flight.v(0.87, -0.96, 0.22)), PILE.add(flight.v(-0.15, -0.05, 0.052)), 0.66, t)
+    }
+}
+
+priv fn tender(t: f32) -> render.View {
+    if t < 5.0 {
+        water_shot(TENDER.add(flight.v(-3.16, -0.97, 0.51)), TENDER.add(flight.v(0.0, -0.18, 0.24)), 0.84, t)
+    } else {
+        water_shot(TENDER.add(flight.v(-1.83, -2.61, 1.14)), TENDER.add(flight.v(-0.41, -0.73, 0.07)), 0.72, t)
+    }
+}
+
+// Descend in open water, slide across the surface and climb out of the rings.
+priv fn rotors(t: f32) -> render.View {
+    let origin = MARK.add(flight.v(-1.28, -2.36, 0.0))
+    let down = ((t - 0.92) / 3.42).clamp(0.0, 1.0)
+    let slide = ((t - 4.12) / 3.4).clamp(0.0, 1.0)
+    let rise = (t - 7.47).max(0.0)
+    let x = -0.28 + 0.32 * down + 0.39 * slide * slide
+    let pulse = (t * 3.43).cos()
+    let z = 0.121 + 0.43 * ((1.0 - down) * (1.0 - down)) + 0.023 * pulse + 0.79 * rise * rise
+    let eye = origin.add(flight.v(-0.74 + t * 0.052, -1.32, 0.51))
+    let scene = water_shot(eye, origin.add(flight.v(0.0, 0.08, 0.092)), 0.61, t)
+    scene.body = origin.add(flight.v(x, 0.11 * (1.72 * t).cos(), z))
+    scene.orientation = flight.Q.axis(flight.Z, 1.02 + 0.29 * t).mul(flight.Q.axis(flight.Y, 0.05 * (2.31 * t).cos()))
+    let lift = if rise > 0.0 { 1.09f32 } else { 1.0 - 0.015 * pulse }
+    scene.rpm = [lift * hovering_speed(); 4]
+    scene
+}
+
+priv fn buoy(t: f32) -> render.View {
+    let scene = water_shot(MARK.add(flight.v(-0.74, -3.47, 1.81)), MARK.add(flight.v(0.0, -0.45, 0.12)), 0.76, t)
+    let at = t - 5.0
+    let rise = (t - 6.64).max(0.0)
+    scene.body = MARK.add(flight.v(
+        (at * 0.68).min(0.13) + rise * 0.48,
+        -0.83 + 0.12 * (at * 1.52).cos(),
+        0.21 + 0.04 * (at * 2.7).sin() + 0.99 * rise * rise,
+    ))
+    scene.orientation = flight.Q.axis(flight.Z, 0.14 * at).mul(flight.Q.axis(flight.Y, 0.117))
+    let climb: f32 = if rise > 0.0 { 1.10 } else { 1.0 }
+    scene.rpm = [climb * hovering_speed(); 4]
+    scene
+}
+
+@derive(Copy, Eq)
+priv enum Experiment {
+    Scenery { route: world.Route }
+    Harbour, Breakers, Waterline, Buoy, Rotors, Crossing, Piling, Tender
+    Smoke { active: bool }
+    Swell, Dive
+}
+
+priv fn experiment(name: str) -> Option<Experiment> {
+    match name {
+        "hamn" => .Some(.Harbour),
+        "branning" => .Some(.Breakers),
+        "strand" => .Some(.Waterline),
+        "boj" => .Some(.Buoy),
+        "rotor" => .Some(.Rotors),
+        "korssjo" => .Some(.Crossing),
+        "pale" => .Some(.Piling),
+        "dyning" => .Some(.Tender),
+        "smoke" | "still" => .Some(.Smoke { active: name == "smoke" }),
+        "svall" => .Some(.Swell),
+        "dyk" => .Some(.Dive),
+        _ => .None
+    }
+}
+
+pub struct NamedPass {
+    priv kind: Experiment
+    priv rig: Rig = Rig {}
+    priv clock: SpinClock = SpinClock {}
+    priv quad: flight.Quad = launch_drop()
+    priv source: flight.V = flight.V {}
+    priv splash: Option<world.Splash> = .None
+}
+
+pub fn NamedPass.new(name: str, place: world.Place) -> NamedPass fails { workers.Invalid } {
+    if place == .Skaret && experiment(name) is .Some(kind) { return NamedPass { kind } }
+    let .Some(route) = world.Route.named(name) else { fail workers.Invalid { message: "Unknown scenery pass $name" } }
+    if route.place() != place { fail workers.Invalid { message: "Set TT_WORLD=${route.place().slug()} for this pass" } }
+    NamedPass { kind: .Scenery { route } }
+}
+
+pub fn NamedPass.fluid(p: NamedPass) -> bool { !(p.kind is .Scenery { route: _ }) }
+
+priv fn NamedPass.configure(mut p: NamedPass, mut options: render.Options, chimney: Option<flight.V>) fails { workers.Invalid } {
+    options.tank = match p.kind {
+        .Crossing => .Some([MARK.x, MARK.y - 0.5625]),
+        .Piling => .Some([PILE.x, PILE.y]),
+        .Tender => .Some([TENDER.x, TENDER.y]),
+        _ => .None
+    }
+    options.stove = options.stove || p.kind is .Smoke { active: _ }
+    if options.stove {
+        let .Some(mouth) = chimney else { fail workers.Invalid { message: "Missing chimney" } }
+        p.source = mouth
+    }
+}
+
+pub fn NamedPass.setup(mut p: NamedPass, mut scene: Scene) fails { workers.Invalid } {
+    p.configure(mut scene.options, scene.map.chimney)?
+    scene.lists.plumes.clear()
+    if scene.options.stove { scene.lists.plumes.push(world.Smoke.new(p.source)) }
+    if !scene.lists.waves.is_empty() { scene.lists.waves[0].set_paddles(scene.options.tank) }
+}
+
+priv fn launch_drop() -> flight.Quad {
+    flight.Quad.launch(.Freestyle, ORIGIN.add(flight.Z.scale(1.159)), 0.28)
+}
+
+priv fn NamedPass.tick(mut p: NamedPass, course: flight.Course) fails { workers.Invalid } {
+    let time = p.quad.elapsed()
+    let input = flight.Input {}
+    if p.kind == .Dive {
+        input.throttle = 0.21
+        if time >= 0.72 && time < 1.26 { input.axes = flight.v(0.038, 0.056, 0.0) }
+    }
+    p.quad.step(input, flight.Drone.Freestyle.tune(), course)
+    if p.splash.is_none() && p.quad.water_impact > 0.0 {
+        if course.water.width == 0 { fail workers.Invalid { message: "no water" } }
+        p.splash = world.Splash.from_contact(p.quad, course.water)
+    }
+}
+
+// A headless replay may carry just the sampled course. In a wet scene
+// the pilot and renderer share the same patch, including the final tick.
+priv fn NamedPass.advance(mut p: NamedPass, course: flight.Course, mut lists: render.Lists, target: f32)
+    fails { workers.Invalid } {
+    while p.quad.elapsed() < target {
+        let q = p.quad
+        let hit = p.splash
+        lists.at(q, hit, course) { active => p.tick(active)? }?
+    }
+    lists.contact(p.quad, p.splash, course)
+}
+
+priv fn NamedPass.pose(p: NamedPass, view: render.View) -> render.View {
+    let q = p.quad
+    render.View {
+        seconds: q.elapsed(), body: q.body.position, orientation: q.body.orientation
+        rpm: q.rpm(), airflow: q.wind.velocity.array(), splash: p.splash, ..view
+    }
+}
+
+priv fn NamedPass.swell(mut p: NamedPass, course: flight.Course, mut lists: render.Lists, t: f32)
+    -> render.View fails { workers.Invalid } {
+    if t == 0.0 { p.quad = launch_drop(); p.splash = .None }
+    if t < 3.0 {
+        return water_shot(flight.v(-34.28 + 0.38 * t, -13.21, 0.54), flight.v(-31.21, -10.07, 0.14), 0.66, t + 2.0)
+    }
+    if t < 7.5 {
+        let at = t - 3.0
+        let eye = ORIGIN.add(flight.v(-1.41, -1.98, 0.84))
+        let view = water_shot(eye, ORIGIN.add(flight.Z.scale(0.094)), 0.63, t + 2.0)
+        view.body = ORIGIN.add(flight.v((at - 2.2) * 0.68, 0.13 * (at * 2.0).sin(), 0.22 + 0.047 * (at * 2.7).cos()))
+        view.orientation = flight.Q.axis(flight.Y, 0.12).mul(flight.Q.axis(flight.Z, 0.28))
+        view.rpm = [hovering_speed(); 4]
+        return view
+    }
+    // Hold the sea and camera on the actual impact clock after the cut.
+    let age = t - 7.5
+    p.advance(course, mut lists, age)?
+    let eye = ORIGIN.add(flight.v(-1.26, -1.52, 0.81))
+    let aim = ORIGIN.add(flight.Z.scale(0.14 + 0.26 * (1.0 - age * 2.0).max(0.0)))
+    p.pose(water_shot(eye, aim, 0.68, p.quad.elapsed()))
+}
+
+// Repeat one approach from the quay, a tracking camera and the real FPV mount.
+priv fn NamedPass.dive(mut p: NamedPass, course: flight.Course, mut lists: render.Lists, frame: u64)
+    -> render.View fails { workers.Invalid } {
+    let angle = frame / 220
+    let index = frame % 220
+    if index == 0 {
+        let position = MARK.add(flight.v(-4.81, -0.91, 2.71))
+        let body = flight.Body { position, velocity: flight.v(3.32, 0.0, 0.0) }
+        p.quad = flight.Quad.from_body(.Freestyle, body)
+        p.quad.wind.set(flight.v(BREEZE[0], BREEZE[1], 0.0))
+        p.splash = .None
+    }
+    p.advance(course, mut lists, index.to_f32() / 60.0)?
+    let at = p.quad.body.position
+    let z = at.z.max(0.0)
+    let focus = flight.v(at.x, at.y, (z * z + 0.26 * 0.26).sqrt() - 0.26 + 0.158)
+    let time = p.quad.elapsed()
+    let view = if angle == 2 {
+        let drone = p.quad.drone
+        let lens = p.rig.view(Camera {}, drone, Pose.of(p.quad), course, TAKE_ASPECT, 0.0)
+        render.View { lens, drone, aircraft: true, fpv: true, wind: BREEZE }
+    } else if angle == 1 {
+        water_shot(focus.add(flight.v(-0.74, -1.32, 0.41)), focus.sub(flight.X.scale(0.094)), 0.605, time)
+    } else {
+        water_shot(focus.add(flight.v(1.82, -3.27, 1.54)), focus.add(flight.v(0.29, 0.48, 0.0)), 0.68, time)
+    }
+    p.pose(view)
+}
+
+priv fn NamedPass.camera(mut p: NamedPass, course: flight.Course, mut lists: render.Lists, frame: u64)
+    -> render.View fails { workers.Invalid } {
+    let t = frame.to_f32() / 60.0
+    let view = match p.kind {
+        .Scenery { route } => landscape(route, mut p.rig, course, frame),
+        .Harbour => harbour(t),
+        .Breakers => breakers(t),
+        .Waterline => waterline(t),
+        .Buoy => buoy(t),
+        .Rotors => rotors(t),
+        .Crossing => water_shot(MARK.add(flight.v(-0.15, -3.08, 0.78)), MARK.add(flight.v(0.0, -0.78, 0.066)), 0.68, t),
+        .Tender => tender(t),
+        .Piling => piling(t),
+        .Smoke { active } => smoke(p.source, t, active),
+        .Swell => p.swell(course, mut lists, t)?,
+        .Dive => p.dive(course, mut lists, frame)?
+    }
+    if frame == 0 { p.clock = SpinClock {} }
+    p.clock.advance(mut view)
+    view
+}
+
+pub fn NamedPass.view(mut p: NamedPass, mut scene: Scene, frame: u64) -> render.View fails { workers.Invalid } {
+    p.sample(scene.map.site, mut scene.lists, frame)?
+}
+
+priv fn NamedPass.sample(mut p: NamedPass, site: world.Site, mut lists: render.Lists, frame: u64)
+    -> render.View fails { workers.Invalid } {
+    let result: Option<render.View> = .None
+    site.with_course() { course =>
+        result = .Some(p.camera(course, mut lists, frame)?)
+    }?
+    let .Some(view) = result else { fail workers.Invalid { message: "Missing camera" } }
+    view
+}
+
+test "misspelling a pass cannot silently run the standard lap" {
+    assert (try NamedPass.new("havrest", .Appelbacken)) is .Err(_)
+    assert (try NamedPass.new("harvest", .Varvet)) is .Err(_)
+    assert (try NamedPass.new("dyk", .Varvet)) is .Err(_)
+    assert !NamedPass.new("harvest", .Appelbacken)?.fluid()
+}
+
+test "three cameras share the same water entry and the actual FPV mount" {
+    let cells = [flight.WaterCell { depth: 4.0 }; 4]
+    let course = flight.Course { water: flight.Water { rows: cells, width: 2 } }
+    let p = NamedPass.new("dyk", .Skaret)?
+    let lists = render.Lists.dry()
+    let trace: Vec<render.View> = []
+    let entry: Option<u64> = .None
+    let wet: Option<u64> = .None
+    for frame in 0..660 {
+        let view = p.camera(course, mut lists, frame)?
+        if frame < 220 {
+            trace.push(view)
+            if view.splash.is_some() && entry.is_none() { entry = .Some(frame) }
+        } else {
+            let prev = trace[frame % 220]
+            assert prev.seconds == view.seconds && prev.body == view.body && prev.orientation == view.orientation
+            assert prev.rpm == view.rpm && prev.phase == view.phase
+            assert prev.splash == view.splash
+        }
+        assert view.fpv == (frame >= 440)
+        if view.fpv {
+            let mount = view.body.add(view.orientation.rotate(view.drone.profile().camera))
+            assert mount.sub(view.lens.eye).length() < 0.00001
+            if view.lens.eye.z < 0.0 && wet.is_none() { wet = .Some(frame - 440) }
+        } else {
+            assert view.lens.eye.z > 0.3
+        }
+    }
+    let .Some(hit) = entry else { assert false; return }
+    let .Some(lens) = wet else { assert false; return }
+    assert hit >= 72 && hit < 101 && lens > hit && lens < hit + 35
+    assert p.quad.body.position.z < -0.75
+    assert p.quad.water_drag.x > 0.22
+}
+
+test "only tank passes set paddles and only chimney passes light a stove" {
+    let lists = render.Lists.dry()
+    let cells = [flight.WaterCell { depth: 4.0 }; 4]
+    let c = flight.Course { water: flight.Water { rows: cells, width: 2 } }
+    for name in ["hamn", "branning", "strand", "boj", "rotor", "korssjo", "pale", "dyning", "smoke", "still", "svall", "dyk"] {
+        let knobs = render.Options.at(.Skaret)
+        let p = NamedPass.new(name, .Skaret)?
+        assert p.fluid()
+        p.configure(mut knobs, .Some(flight.Z))?
+        assert knobs.tank.is_some() == (name == "korssjo" || name == "pale" || name == "dyning")
+        assert knobs.stove == (name == "smoke" || name == "still")
+        if knobs.stove { assert (try p.configure(mut knobs, .None)) is .Err(_) }
+        for i in 0..(WARMUP + SAMPLES) {
+            let view = p.camera(c, mut lists, i)?
+            assert view.lens.eye.finite() && view.body.finite() && view.wind == BREEZE
+        }
+        if name == "svall" || name == "dyk" { assert p.splash.is_some() }
+    }
+}
+
+test "the three dive angles replay one live water patch without skipping impact" {
+    let cells = [flight.WaterCell { depth: 4.0 }; 4]
+    let course = flight.Course { water: flight.Water { rows: cells, width: 2, pitch: 256.0 } }
+    let lists = render.Lists.dry()
+    lists.waves.push(world.Wake.new(world.Site { place: .Skaret }))
+
+    let pass = NamedPass.new("dyk", .Skaret)?
+    let track: Vec<(flight.V, Option<world.Splash>, [f32; 4])> = []
+    let active = 0u64
+    for frame in 0..660 {
+        let view = pass.camera(course, mut lists, frame)?
+        let rotors = world.Rotors.flying(pass.quad, pass.splash)
+        let field = lists.waves[0].update(rotors, course)
+        if field[3] > 0.0 && view.splash.is_some() {
+            assert lists.waves[0].changed
+            active += 1
+        }
+        let sample = (view.body, view.splash, field)
+        if frame < 220 {
+            track.push(sample)
+        } else {
+            assert track[frame % 220] == sample
+        }
+    }
+    assert active > 300
+}
+
+test "an explicitly lit stove survives the harbour camera path" {
+    let p = NamedPass.new("hamn", .Skaret)?
+    let s = render.Options { stove: true, ..render.Options.at(.Skaret) }
+    p.configure(mut s, .Some(flight.Z))?
+    assert s.stove && p.source == flight.Z
+}

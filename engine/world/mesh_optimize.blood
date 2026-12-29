@@ -1,0 +1,126 @@
+namespace world
+
+pub fn ProfileVertex.fillet(v: ProfileVertex, scale: f32) -> flight.V {
+    v.position.add(flight.v(v.bevel[0], v.bevel[1], v.bevel[2]).scale(scale))
+}
+
+/// Blend the analytic tangent with the area-weighted normal. A broad panel
+/// outweighs a tiny corner triangle without flattening its rounded edge.
+priv fn Profiles.weighted(mut m: Profiles) {
+    let normals = Vec.filled(m.vertices.len(), flight.V {})
+    for face in 0..(m.indices.len() / 3) {
+        let start = 3 * face
+        let a = m.vertices[m.indices[start].to_u64()].fillet(0.035)
+        let b = m.vertices[m.indices[start + 1].to_u64()].fillet(0.035)
+        let c = m.vertices[m.indices[start + 2].to_u64()].fillet(0.035)
+        let area = b.sub(a).cross(c.sub(a))
+        for k in start..(start + 3) {
+            let i = m.indices[k].to_u64()
+            normals[i] = normals[i].add(area)
+        }
+    }
+    for i in 0..m.vertices.len() {
+        let n = m.vertices[i].normal
+        let u = n.abs()
+        let blend: f32 = if u.x.max(u.y).max(u.z) > 0.99 { 0.85 } else { 0.25 }
+        m.vertices[i].normal = n.scale(1.0 - blend).add(normals[i].unit().scale(blend)).unit()
+    }
+}
+
+@derive(Copy)
+priv struct VertexCache {
+    priv recent: [u16; 16] = [std.u16.MAX; 16]
+    priv misses: u64 = 0
+}
+
+@budget(max_heap_allocs: 0)
+priv fn VertexCache.touch(mut cache: VertexCache, id: u16) {
+    let next = id
+    for i in 0..16 {
+        let old = cache.recent[i]
+        cache.recent[i] = next
+        if id == old { return }
+        next = old
+    }
+    cache.misses += 1
+}
+
+priv fn VertexCache.matches(cache: VertexCache, id: u16) -> u64 {
+    for old in cache.recent { if old == id { return 1 } }
+    0
+}
+
+/// A contiguous adjacency table replaces an allocation per vertex. Preserve
+/// winding and keep the original index order if it uses the cache better.
+priv fn Profiles.reorder(mut m: Profiles) {
+    let count = m.indices.len()
+    let edges = Vec.filled(m.vertices.len() + 1, 0u64)
+    let candidate = VertexCache {}
+    let previous = VertexCache {}
+    for id in m.indices {
+        edges[id.to_u64() + 1] += 1
+        previous.touch(id)
+    }
+    for k in 1..edges.len() { edges[k] += edges[k - 1] }
+    let heads = edges.clone()
+    let adjacent = Vec.filled(count, 0u64)
+    for k in 0..count {
+        let id = m.indices[k].to_u64()
+        adjacent[heads[id]] = k / 3
+        heads[id] += 1
+    }
+    let seen = Vec.filled(count / 3, false)
+    let order = Vec.with_capacity<u16>(count)
+    for first in 0..seen.len() {
+        let face = first
+        while face < seen.len() && !seen[face] {
+            seen[face] = true
+            let start = 3 * face
+            for k in start..(start + 3) {
+                let v = m.indices[k]
+                order.push(v)
+                candidate.touch(v)
+            }
+            face = seen.len()
+            let best: u64 = 0
+            for k in start..(start + 3) {
+                let id = m.indices[k].to_u64()
+                for edge in edges[id]..edges[id + 1] {
+                    let neighbor = adjacent[edge]
+                    if seen[neighbor] { continue }
+                    let i = 3 * neighbor
+                    let score = candidate.matches(m.indices[i]) + candidate.matches(m.indices[i + 1]) +
+                                candidate.matches(m.indices[i + 2])
+                    if score >= best {
+                        face = neighbor
+                        best = score
+                    }
+                }
+            }
+        }
+    }
+    if candidate.misses < previous.misses { m.indices = move order }
+
+    // First-use vertex order also keeps fetches local on a cold cache.
+    let original = m.vertices.clone()
+    let remap = Vec.filled(original.len(), std.u16.MAX)
+    let next: u64 = 0
+    for i in 0..count {
+        let id = m.indices[i].to_u64()
+        if remap[id] == std.u16.MAX {
+            remap[id] = next.to_u16()
+            m.vertices[next] = original[id]
+            next += 1
+        }
+        m.indices[i] = remap[id]
+    }
+}
+
+pub fn Profiles.optimize(mut m: Profiles, shape: Shape, near: bool) {
+    if !near {
+        for i in 0..m.vertices.len() {
+            m.vertices[i].bevel[3] = -m.vertices[i].bevel[3].max(1.0)
+        }
+    } else if shape == .Block { m.weighted() }
+    m.reorder()
+}

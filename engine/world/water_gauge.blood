@@ -1,0 +1,176 @@
+namespace world
+
+// Each group of eight R32 pixels is one observation. The final ten rows
+// sample the material grid and the traffic page independently of the sea.
+priv const GAUGE_SIDE: u64 = 128
+priv const GAUGE_WAKE: u64 = GAUGE_SIDE + 64
+priv const GAUGE_FILM: u64 = GAUGE_WAKE + GAUGE_SIDE
+pub const GAUGE_WIDTH: u64 = GAUGE_SIDE * 8
+pub const GAUGE_HEIGHT: u64 = GAUGE_FILM + 10
+
+pub struct GaugeErrors {
+    pub waves: [f32; 8] = [0.0; 8]
+    pub transient: [f32; 8] = [0.0; 8]
+    pub signal: f32 = 0.0
+    pub travel: f32 = 0.0
+    pub excursion: f32 = 0.0
+    pub film: f32 = 0.0
+    pub retained: u64 = 0
+}
+
+priv fn gauge_error(data: [u8], pixel: u64, expected: f32, limit: f32) -> f32 fails { workers.Invalid } {
+    let v = workers.scalar(data, pixel * 4)
+    let e = (v - expected).abs()
+    if !e.is_finite() || e >= limit {
+        let x = pixel % GAUGE_WIDTH
+        let y = pixel / GAUGE_WIDTH
+        fail workers.Invalid { message: "Water gauge ($x, $y) measured $v, expected $expected with error below $limit" }
+    }
+    e
+}
+
+// First cover the full terrain. A second, denser pass picks up responses
+// between the harbour posts and the time derivative of their standing wave.
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn wave_reference(w: flight.Water, x: u64, y: u64) -> [f32; 8] {
+    let col = x.to_f32()
+    let row = (y % GAUGE_SIDE).to_f32()
+    let dense = y >= GAUGE_SIDE
+    let at = if dense {
+        flat(col * 1.25 - 79.9375, row * 0.75 - 38.0625)
+    } else {
+        flat(col * 4.0 - 255.6875, row * 4.0 - 254.3125).scale(w.pitch)
+    }
+    let node = flat(col * 4.0 - 256.0, row * 4.0 - 256.0).scale(w.pitch)
+    let t = ((x * 3 + (y % GAUGE_SIDE) * 7) % 23).to_f32() * 0.28125
+    let p = w.sample(at, t)
+    let h = p.height - w.level
+    let values: [f32; 8] = [
+        p.slope.x, p.slope.y, h,
+        w.sample(node, t).height - w.level,
+        w.sample(node, t - 0.42).height - w.level,
+        w.sample(node, t - 1.11).height - w.level,
+        0.0, 0.0
+    ]
+    if dense {
+        let post = x % 2 == 0
+        let force = incident_load(h, p.rise, p.slope.x, 0.63, post)
+        values[6] = p.rise
+        values[7] = breaker_head(1.0 - (-51.0 * force).exp2(), post)
+    }
+    values
+}
+
+// Reconstruct the derivative from raw solver cells, without ever decoding
+// the uploaded wake texture. A reflecting face has zero normal gradient.
+priv fn gauge_node(g: FlowGrid, i: u64) -> simd<f32, 4> {
+    if !g.open[i] {
+        let .Some((a, b)) = fluid_bank(g, i) else { return std.simd.f32x4.splat(0.0) }
+        return std.simd.f32x4.from_array([
+            0.0, 0.0, (g.cells[a].head + g.cells[b].head) * 0.5, (g.cells[a].dye + g.cells[b].dye) * 0.5
+        ])
+    }
+    let h = g.cells[i].head
+    let east = if g.open[i + 1] { g.cells[i + 1].head } else { h }
+    let west = if g.open[i - 1] { g.cells[i - 1].head } else { h }
+    let north = if g.open[i + FLUID_SIZE] { g.cells[i + FLUID_SIZE].head } else { h }
+    let south = if g.open[i - FLUID_SIZE] { g.cells[i - FLUID_SIZE].head } else { h }
+    std.simd.f32x4.from_array([
+        (east - west) / (2.0 * FLUID_DX), (north - south) / (2.0 * FLUID_DX), h, g.cells[i].dye
+    ])
+}
+
+/// Probe the margin outside the map as well as dry nodes, wet nodes and
+/// bilinear cell centres. The last half-texel on either axis lies outside.
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn wake_reference(g: FlowGrid, col: u64, row: u64) -> [f32; 8] {
+    let border = (GAUGE_SIDE - FLUID_SIZE) / 2
+    if row < border || col < border { return [0.0; 8] }
+    let x = col - border
+    let y = row - border
+    if x >= FLUID_SIZE || y >= FLUID_SIZE { return [0.0; 8] }
+    let i = y * FLUID_SIZE + x
+    let node = gauge_node(g, i)
+    let centre = if x + 1 < FLUID_SIZE && y + 1 < FLUID_SIZE {
+        (node + gauge_node(g, i + 1) + gauge_node(g, i + FLUID_SIZE) + gauge_node(g, i + FLUID_SIZE + 1))
+            * std.simd.f32x4.splat(0.25)
+    } else { std.simd.f32x4.splat(0.0) }
+    let a = node.to_array()
+    let b = centre.to_array()
+    [a[0], a[1], a[2], a[3], b[0], b[1], b[2], b[3]]
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn foam_reference(film: Film, i: u64, lane: u64) -> f32 {
+    let k = lane / 2 % 2
+    let x: u64 = if lane >= 4 && i % MATERIAL_SIDE + 1 < MATERIAL_SIDE { 1 } else { 0 }
+    let y: u64 = if lane >= 4 && i / MATERIAL_SIDE + 1 < MATERIAL_SIDE { MATERIAL_SIDE } else { 0 }
+    let sum = flight.V {}
+    for j in [i, i + x, i + y, i + x + y] {
+        sum = sum.add(film.foam[k].values[j])
+    }
+    0.25 * if lane % 2 == 0 { sum.x } else { sum.y }
+}
+
+priv fn gauge_material(film: Film, place: Place, data: [u8], mut result: GaugeErrors) fails { workers.Invalid } {
+    let start = GAUGE_FILM * GAUGE_WIDTH
+    for i in 0..PUFFS {
+        let h = film.marks[i]
+        let error = gauge_error(data, start + i, h, 0.0011)?
+        result.film = result.film.max(error)
+        if h > DRY_MARK { result.retained += 1 }
+        for lane in 0..8 {
+            let value = foam_reference(film, i, lane)
+            let delta = gauge_error(data, start + (lane + 1) * GAUGE_WIDTH + i, value, 0.00015)?
+            result.travel = result.travel.max(delta)
+            result.excursion = result.excursion.max(value.abs())
+        }
+        if place == .Varvet || place == .Appelbacken {
+            let stripe = workers.scalar(data, (start + 9 * GAUGE_WIDTH + i) * 4)
+            if !stripe.is_finite() || stripe <= 0.999 {
+                fail workers.Invalid { message: "Missing traffic stripe at column $i, found $stripe" }
+            }
+        }
+    }
+}
+
+priv fn gauge_samples(water: flight.Water, wake: Wake, place: Place, data: [u8]) -> GaugeErrors fails { workers.Invalid } {
+    if data.len() != GAUGE_WIDTH * GAUGE_HEIGHT * 4 || !water.valid() || !place.wet() {
+        fail workers.Invalid { message: "Invalid water gauge inputs" }
+    }
+    let result = GaugeErrors {}
+    gauge_material(wake.surface.view_of()[0].film, place, data, mut result)?
+    let limits = [0.003f32, 0.003, 0.00035, 0.003]
+    for y in 0..GAUGE_FILM {
+        let local = y >= GAUGE_WAKE
+        for x in 0..GAUGE_SIDE {
+            let start = y * GAUGE_WIDTH + x * 8
+            let values = if local {
+                wake_reference(wake.grid, x, y - GAUGE_WAKE)
+            } else { wave_reference(water, x, y) }
+            for k in 0..8 {
+                let limit = if local { limits[k % 4] } else { 0.00015 }
+                let error = gauge_error(data, start + k, values[k], limit)?
+                if local {
+                    result.transient[k] = result.transient[k].max(error)
+                    result.signal = result.signal.max(values[k].abs())
+                } else {
+                    result.waves[k] = result.waves[k].max(error)
+                }
+            }
+        }
+    }
+    if place == .Skaret && (result.excursion <= 0.002 || result.retained == 0 || result.signal <= 0.02) {
+        fail workers.Invalid { message: "The tank must move the foam, leave a wet mark and drive a measurable wake" }
+    }
+    move result
+}
+
+pub fn Wake.measure(wake: Wake, site: Site, data: [u8]) -> GaugeErrors fails { workers.Invalid } {
+    let result: Option<GaugeErrors> = .None
+    site.with_course { course =>
+        result = .Some(gauge_samples(course.water, wake, site.place, data)?)
+    }?
+    let .Some(errors) = move result else { fail workers.Invalid { message: "Missing gauge samples" } }
+    move errors
+}

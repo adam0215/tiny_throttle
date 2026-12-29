@@ -1,0 +1,114 @@
+namespace lab
+
+@derive(std.Json) @std.Json(deny_unknown_fields)
+priv struct Failure {
+    priv ok: bool
+    priv error: str
+}
+
+priv fn reject(message: str, status: u8) -> u8 needs { std.sys.Stdio } {
+    let line = std.json.encode(Failure { ok: false, error: message.clone() })
+    std.sys.Stdio.write_out("$line\n") catch {
+        std.sys.IoError { kind, .. } => {
+            std.sys.Stdio.eprintln("Cannot write lab result · ${kind.message()}")
+            return 1
+        }
+    }
+    status
+}
+
+priv fn run(path: str, trace: bool, reference: Option<Reference>) needs { std.sys.Fs, std.sys.Stdio }
+    fails { std.sys.IoError, std.json.Bad, Invalid } {
+    let data = std.sys.Fs.read(path) catch {
+        std.sys.IoError { kind, .. } => fail Invalid { message: kind.message() }
+    }
+    let input = std.json.decode_bytes<Scenario>(data)?
+    let scene = prepare(input)?
+    with_course(scene) { c => replay(input, scene, c, trace, reference)? }?
+}
+
+priv fn execute(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio }
+    fails { std.sys.IoError, std.json.Bad, Invalid } {
+    if args.is_empty() || (args.len() == 1 && (args[0] == "--help" || args[0] == "-h" || args[0].is_empty())) {
+        std.sys.Stdio.write_out("lab check [scenario.json ...]\nlab trace scenario.json\nlab smoke\nlab parity\nlab budget frames.json\n")?
+        return 0
+    }
+
+    let cmd = args[0]
+    if cmd == "smoke" && args.len() == 1 {
+        let status = kernel_probe()
+        if status != 0 {
+            let failed = match status {
+                1 => "body motion or swept clearance"
+                2 => "occlusion panel"
+                3 => "moving bounds"
+                4 => "draw capacity"
+                _ => "instance or triangle count"
+            }
+            return reject("Kernel smoke check failed at $failed", status)
+        }
+        std.sys.Stdio.write_out("8 simulation ticks · 1 visible instance · 2 triangles\n")?
+        return 0
+    }
+
+    if cmd == "budget" && args.len() == 2 {
+        let frames = std.json.decode_bytes<Vec<u64>>(std.sys.Fs.read(args[1])?)?
+        let b = measure(mut frames)?
+        std.sys.Stdio.write_out("${std.json.encode(b)}\n")?
+        if !b.ok { fail Invalid { message: "internal frame budget exceeded" } }
+        return 0
+    }
+
+    let refs: Vec<Reference> = []
+    let files: Vec<str> = []
+    if cmd == "parity" && args.len() == 1 {
+        refs = std.json.decode_bytes<Vec<Reference>>(std.sys.Fs.read("engine/lab/reference.json")?) catch {
+            std.json.Bad { at, expected, .. } => fail Invalid { message: "engine/lab/reference.json: byte $at, expected $expected" }
+            _ => ?
+        }
+        for r in refs { files.push(r.path.clone()) }
+    } else if cmd == "check" && args.len() == 1 {
+        let entries = std.sys.Fs.list("scenarios")?
+        for e in entries {
+            if e.name.len() > 5 && e.name.ends_with(".json") { files.push("scenarios/${e.name}") }
+        }
+        files.sort()
+    } else if cmd == "check" || (cmd == "trace" && args.len() == 2) {
+        for i in 1..args.len() { files.push(args[i].clone()) }
+    } else {
+        fail Invalid { message: "invalid arguments, see scripts/lab --help" }
+    }
+    if files.is_empty() { fail Invalid { message: "no scenarios found" } }
+
+    let ticks: u64 = 0
+    for i in 0..files.len() {
+        let path = files[i]
+        let reference = refs.get_cloned(i)
+        run(path, cmd == "trace", reference) catch {
+            Invalid { message } => fail Invalid { message: "${path}: $message" }
+            std.json.Bad { at, expected, field, .. } => fail Invalid {
+                message: "${path}: byte $at, expected $expected at $field"
+            }
+            _ => ?
+        }
+        if reference is .Some(r) { ticks += r.ticks }
+    }
+    if cmd == "parity" {
+        std.sys.Stdio.write_out("${refs.len()} trajectories · $ticks ticks · all observations match\n")?
+    }
+    0
+}
+
+// Turn failures into a single escaped line here, after any complete records
+// already written by a trace or a budget measurement.
+priv fn cli(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    execute(args) catch {
+        Invalid { message } => reject(message, 1)
+        std.sys.IoError { path, kind, .. } => reject("${path}: ${kind.message()}", 1)
+        std.json.Bad { at, expected, field, .. } => reject("byte $at, expected $expected at $field", 1)
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    cli(std.os.args())
+}

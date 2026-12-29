@@ -1,0 +1,172 @@
+namespace world
+
+pub fn Scene.tower(mut s: Scene, x: f32, y: f32, h: f32, number: f32) {
+    let core = xyz(x, y, h * 0.5)
+    let panel = ENAMEL
+    panel[3] = 10.0 + number
+    s.solid(core.array(), [7.0, 9.0, h], panel)
+
+    // Framed vertical risers and recessed glazing flank the numbered panels.
+    for sign in BOTH {
+        for other in BOTH {
+            s.block(core.add(xyz(sign * 3.415, other * 4.415, 0.0)), xyz(0.223, 0.222, h - 0.01), WHITE)
+            s.block(core.add(xyz(sign * 3.503, other * 3.72, 0.0)), xyz(0.025, 0.99, h - 0.06), BLUE_GLASS)
+            s.block(core.add(xyz(sign * 3.5, other * 3.146, 0.0)), xyz(0.046, 0.126, h - 0.055), WHITE)
+            s.block(core.add(xyz(sign * 2.868, other * 4.504, 0.0)), xyz(0.806, 0.039, h - 0.05), BLUE_GLASS)
+        }
+    }
+
+    let bands: [(f32, f32, [f32; 4]); 4] = [
+        (0.456, 0.912, CONCRETE), (h - 0.64, 1.08, SIGNAL),
+        (h - 1.315, 0.091, LIGHT), (h - 0.043, 0.086, ZINC),
+    ]
+    for (z, w, paint) in bands { rainscreen(mut s, xyz(x, y, z), 7.105, 9.105, w, paint) }
+    let z: f32 = 3.0
+    while z < h - 1.5 {
+        rainscreen(mut s, xyz(x, y, z), 7.077, 9.077, 0.069, ALUMINIUM)
+        z += 3.0
+    }
+
+    // Flush roof markings cue orientation when entering a vertical dive.
+    let roof = xyz(x, y, h)
+    s.block(roof, xyz(6.76, 8.76, 0.015), WHITE)
+    s.cylinder(roof.add(flight.Z.scale(0.009)), xyz(3.42, 3.42, 0.004), flight.Q {}, ENAMEL)
+    for sign in BOTH {
+        s.block(roof.add(xyz(sign * 2.96, 0.0, 0.008)), xyz(0.11, 7.92, 0.005), SIGNAL)
+        s.block(roof.add(xyz(0.0, sign * 3.91, 0.008)), xyz(5.77, 0.11, 0.005), SIGNAL)
+        let arrow = roof.add(xyz(0.0, sign * 0.439, 0.012))
+        s.oriented(arrow, xyz(1.43, 0.23, 0.004), turn_z(-sign * 0.72), WHITE)
+        s.block(roof.add(xyz(0.0, sign * 2.7, 0.008)), xyz(0.14, 1.02, 0.005), STEEL)
+        s.block(roof.add(xyz(sign * 2.37, 0.0, 0.008)), xyz(0.83, 0.14, 0.005), STEEL)
+    }
+}
+
+priv fn rainscreen(mut s: Scene, center: flight.V, x: f32, y: f32, h: f32, color: [f32; 4]) {
+    for sign in BOTH {
+        s.block(center.add(xyz(0.0, sign * (y * 0.5 - 0.03), 0.0)), xyz(x, 0.06, h), color)
+        s.block(center.add(xyz(sign * (x * 0.5 - 0.03), 0.0, 0.0)), xyz(0.06, y - 0.12, h), color)
+    }
+}
+
+pub fn Scene.deck(mut s: Scene, x: f32, y: f32, levels: u64) {
+    let h = levels.to_f32() * 4.5
+    for dx in [-9.0f32, 0.0, 9.0] {
+        for dy in [-5.0f32, 5.0] {
+            let base = xyz(x + dx, y + dy, 0.0)
+            s.collider(base.add(flight.Z.scale(h).scale(0.5)), xyz(0.6, 0.6, h))
+            if dx == 0.0 {
+                s.column(base, 0.6, h - 0.16)
+                continue
+            }
+            s.post(base, 0.6, 0.6, h - 0.16)
+            s.block(base.add(flight.Z.scale(0.91)), xyz(0.612, 0.61, 0.34), SIGNAL)
+            s.block(base.add(flight.Z.scale(1.14)), xyz(0.613, 0.612, 0.042), WHITE)
+        }
+    }
+    for level in 1..=levels {
+        let ceiling = xyz(x, y, level.to_f32() * 4.5)
+        s.collider(ceiling.sub(flight.Z.scale(0.23)), xyz(20.0, 12.0, 0.46))
+        // Precast deck spanning three inverted I-beams. The anti-slip top is
+        // continuous, with all lighting and cross-bracing beneath it.
+        s.block(ceiling.sub(flight.Z.scale(0.08)), xyz(20.0, 12.0, 0.16), CONCRETE)
+        if level == levels {
+            for side in BOTH {
+                s.block(ceiling.add(xyz(0.0, side * 5.34, 0.001)), xyz(18.9, 0.12, 0.003), ENAMEL)
+                s.block(ceiling.add(xyz(side * 9.39, 0.0, 0.001)), xyz(0.12, 10.56, 0.003), ENAMEL)
+                for i in [-1.0f32, 0.0, 1.0] {
+                    let mark = ceiling.add(xyz(side * 8.6, i * 0.66, 0.001))
+                    s.oriented(mark, xyz(0.91, 0.24, 0.003), turn_z(0.64), SIGNAL)
+                }
+            }
+        }
+        for dx in [-9.0f32, 0.0, 9.0] {
+            let axis = ceiling.add(xyz(dx, 0.0, -0.3))
+            s.block(axis, xyz(0.081, 11.67, 0.29), STEEL)
+            for side in BOTH {
+                s.block(axis.add(flight.Z.scale(side * 0.139)), xyz(0.442, 11.69, 0.041), WHITE)
+            }
+        }
+        for side in BOTH {
+            let front = ceiling.add(xyz(0.0, side * 5.908, -0.30))
+            s.truss(front, flight.X, 19.97, 24, WHITE)
+            // A colour code on the long edges and a lighting return on the ends.
+            let color = if level == levels { SIGNAL } else { ENAMEL }
+            s.block(front.add(xyz(0.0, side * 0.098, 0.235)), xyz(19.9, 0.018, 0.103), color)
+            let end = ceiling.add(xyz(side * 9.944, 0.0, -0.30))
+            s.block(end, xyz(0.105, 11.69, 0.32), WHITE)
+            let direction = turn_y(side * std.f32.HALF_PI).mul(turn_z(std.f32.HALF_PI))
+            s.strip(end.add(flight.X.scale(side * 0.05)), direction, 9.2, 0.13)
+            s.spotlight(ceiling.add(xyz(side * 7.9, 0.0, -0.279)), side * 0.26)
+            for dx in [-4.5f32, 4.5] {
+                let light = ceiling.add(xyz(dx, side * 3.0, -0.16))
+                s.strip(light, turn_x(std.f32.PI), 6.0, 0.18)
+            }
+
+            // Maintenance conduit in a folded U channel under the slab.
+            let duct = ceiling.add(xyz(0.0, side * 4.12, -0.181))
+            s.block(duct, xyz(19.64, 0.236, 0.06), ZINC)
+            for edge in BOTH {
+                s.block(duct.add(xyz(0.0, edge * 0.11, -0.066)), xyz(19.64, 0.019, 0.082), ALUMINIUM)
+                let wire = duct.add(xyz(0.0, edge * 0.047, -0.061))
+                s.cylinder(wire, xyz(0.061, 0.061, 19.57), turn_y(std.f32.HALF_PI), RUBBER)
+            }
+        }
+    }
+}
+
+pub fn Scene.practice_block(mut s: Scene, x: f32, y: f32, d: f32) {
+    let center = xyz(x, y, d * 0.5)
+    s.solid(center.array(), [d; 3], ENAMEL)
+    s.vent(center.add(xyz(0.0, -0.5 * d - 0.020, -0.17 * d)))
+
+    // Hinged side hatches with orange latches and a louvred exhaust on top.
+    let w = (0.51 * d).min(1.63)
+    let h = (0.53 * d).min(2.07)
+    for side in BOTH {
+        let at = center.add(xyz(side * (0.5 * d + 0.003), 0.0, -0.052 * d))
+        let out = flight.X.scale(side)
+        s.block(at, xyz(0.012, w, h), STEEL)
+        s.block(at.add(out.scale(0.007)), xyz(0.012, w - 0.057, h - 0.063), [0.311, 0.541, 0.767, 0.0])
+        for z in [-0.337f32, 0.337] {
+            let pivot = at.add(xyz(side * 0.015, side * (0.5 * w - 0.032), h * z))
+            s.cylinder(pivot, xyz(0.044, 0.044, 0.168), flight.Q {}, ALUMINIUM)
+        }
+        let handle = at.add(xyz(side * 0.019, side * (0.105 - 0.5 * w), 0.0))
+        s.block(handle, xyz(0.012, 0.106, 0.238), RUBBER)
+        s.block(handle.add(out.scale(0.012)), xyz(0.024, 0.042, 0.17), SIGNAL)
+    }
+    let roof = xyz(x, y, d + 0.004)
+    s.block(roof, xyz(w, w * 0.84, 0.01), RUBBER)
+    for slot in 0..9 {
+        let at = roof.add(xyz(0.0, (slot.to_f32() - 4.0) * 0.087 * w, 0.011))
+        s.oriented(at, xyz(0.946 * w, 0.056 * w, 0.014), turn_x(0.324), ZINC)
+    }
+    rainscreen(mut s, xyz(x, y, 0.091), d + 0.026, d + 0.026, 0.182, STEEL)
+    rainscreen(mut s, xyz(x, y, d * 0.815), d + 0.023, d + 0.023, 0.052, LIGHT)
+    rainscreen(mut s, xyz(x, y, d - 0.047), d + 0.02, d + 0.02, 0.094, WHITE)
+    for sign in BOTH {
+        for cross in BOTH {
+            let corner = center.add(xyz(sign * (d * 0.5 - 0.034), cross * (d * 0.5 - 0.034), 0.0))
+            s.block(corner, xyz(0.082, 0.082, d - 0.04), WHITE)
+        }
+    }
+}
+
+pub fn Scene.rail(mut s: Scene, y: f32) {
+    for x in [15.0f32, 23.0] {
+        let foot = xyz(x, y, 0.0)
+        s.collider(foot.add(flight.Z.scale(0.7)), xyz(0.2, 0.2, 1.4))
+        s.block(foot.add(flight.Z.scale(0.053)), xyz(0.21, 0.21, 0.106), STEEL)
+        s.block(foot.add(flight.Z.scale(0.758)), xyz(0.184, 0.184, 1.308), WHITE)
+        s.block(foot.add(flight.Z.scale(1.24)), xyz(0.19, 0.19, 0.116), SIGNAL)
+    }
+    // Hollow steel tube with visible cut ends and a powder-coated saddle.
+    let at = xyz(19.0, y, 1.5)
+    s.collider(at, xyz(10.0, 0.22, 0.2))
+    for sign in BOTH {
+        s.block(at.add(flight.Y.scale(0.095 * sign)), xyz(10.0, 0.03, 0.14), STEEL)
+        s.block(at.add(flight.Z.scale(0.085 * sign)), xyz(10.0, 0.22, 0.03), SIGNAL)
+        s.block(at.add(flight.X.scale(4.78 * sign)), xyz(0.028, 0.18, 0.15), RUBBER)
+        s.block(at.add(flight.X.scale(4.0 * sign)), xyz(0.265, 0.24, 0.195), ZINC)
+    }
+}

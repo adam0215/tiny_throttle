@@ -1,0 +1,210 @@
+namespace tiny_throttle
+
+@derive(Copy)
+priv struct ChangedPixels {
+    count: u64 = 0
+    columns: u64 = 0
+    first: u64
+    end: u64 = 0
+}
+
+priv fn ChangedPixels.center(changed: ChangedPixels) -> f32 {
+    changed.columns.to_f32() / std.num.max(changed.count, 1).to_f32()
+}
+
+// All masks are compared at the same clock and projection. An empty set
+// has no extent and is safe to compare to either screen edge.
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn changes(a: [u8], b: [u8], width: u64) -> ChangedPixels {
+    assert a.len() == b.len() && a.len() % 4 == 0 && width > 0
+    let changed = ChangedPixels { first: a.len() / 4 }
+    for i in 0..(a.len() / 4) {
+        if std.bytes.load_u32_le(a, i * 4) == std.bytes.load_u32_le(b, i * 4) { continue }
+        changed.count += 1
+        changed.columns += i % width
+        changed.first = std.num.min(changed.first, i)
+        changed.end = i + 1
+    }
+    changed
+}
+
+priv fn check_receiver(point: flight.V, height: f32, rpm: f32, roll: f32, wind: f32) -> render.View {
+    // Roll about the sightline's horizontal projection. A positive roll
+    // tilts thrust to the right, moving its footprint towards screen left.
+    let eye = point.add(flight.v(-2.2, -1.6, 3.5))
+    let axis = point.sub(eye)
+    axis.z = 0.0
+    let view = observer(eye, point, 0.91, 4.0)
+    view.body = point.add(flight.Z.scale(height))
+    view.orientation = flight.Q.axis(axis.unit(), roll)
+    view.rpm = [rpm; 4]
+    view.wind = [wind, 0.0]
+    view
+}
+
+priv fn lift_frame(mut take: Take, at: flight.V, height: f32, rpm: f32, roll: f32, wind: f32)
+    -> Vec<u8> needs { metal.Metal } fails { metal.Error } {
+    check_frame(mut take, check_receiver(at, height, rpm, roll, wind), render.SCENERY)?
+}
+
+priv fn lift_area(mut t: Take, at: flight.V, height: f32) -> u64 needs { metal.Metal } fails { metal.Error } {
+    let idle = lift_frame(mut t, at, height, 0.0, 0.0, 0.0)?
+    let wake = lift_frame(mut t, at, height, 24000.0, 0.0, 0.0)?
+    changes(idle, wake, t.canvas.width).count
+}
+
+priv fn check_downwash(mut t: Take, place: world.Place)
+    needs { metal.Metal, std.sys.Stdio } fails { metal.Error, workers.Invalid } {
+    let target = if place == .Appelbacken {
+        flight.v(-125.4, 57.1, place.footing(-125.4, 57.1))
+    } else {
+        stability_shot(place, .Some("splash"))?.target
+    }
+    let w = t.canvas.width
+    let idle = lift_frame(mut t, target, 0.35, 0.0, 0.0, 0.0)?
+    let wake = lift_frame(mut t, target, 0.35, 24000.0, 0.0, 0.0)?
+    let count = changes(idle, wake, w).count
+    std.sys.Stdio.eprintln("${place.name()} · $count pixels responding to downwash")
+    verify_view(count >= 20 && count < w * t.canvas.height / 3, "Downwash outside the expected footprint")?
+    verify_view(wake == lift_frame(mut t, target, 0.35, 24000.0, 0.0, 0.0)?, "Moving wake at a fixed clock")?
+    verify_view(idle == lift_frame(mut t, target, 0.35, 0.0, 0.0, 0.0)?, "Residual wake after idle")?
+
+    if place == .Appelbacken {
+        // At two metres over this patch thrust reaches an overhanging
+        // bough. Keep an open-ground control on the far field margin.
+        let open = flight.v(-127.4, 51.11, place.footing(-127.4, 51.11))
+        verify_view(lift_area(mut t, open, 0.35)? > 20, "Near grass is still")?
+        verify_view(lift_area(mut t, open, 2.0)? == 0, "Downwash reaches distant grass")?
+        verify_view(lift_area(mut t, target, 2.0)? > 20, "Overhanging bough is still")?
+        verify_view(lift_area(mut t, target, 8.0)? == 0, "Downwash reaches a distant bough")?
+        let east = lift_frame(mut t, target, 0.35, 0.0, 0.0, 7.0)?
+        let west = lift_frame(mut t, target, 0.35, 0.0, 0.0, -7.0)?
+        verify_view(changes(east, idle, w).count > 500, "Wind does not move the meadow")?
+        verify_view(changes(east, west, w).count > 500, "Meadow ignores wind direction")?
+        verify_view(east == lift_frame(mut t, target, 0.35, 0.0, 0.0, 7.0)?, "Unstable gust")?
+    } else {
+        verify_view(lift_area(mut t, target, 2.0)? == 0, "Downwash reaches distant water")?
+        let left = changes(idle, lift_frame(mut t, target, 0.35, 24000.0, 0.73, 0.0)?, w).center()
+        let right = changes(idle, lift_frame(mut t, target, 0.35, 24000.0, -0.73, 0.0)?, w).center()
+        verify_view(left > 0.0 && right - left > w.to_f32() * 0.04, "Water jet missed the roll axis")?
+        let east = lift_frame(mut t, target, 2.0, 0.0, 0.0, 7.0)?
+        let west = lift_frame(mut t, target, 2.0, 0.0, 0.0, -7.0)?
+        verify_view(changes(east, west, w).count > 500, "Water ignores wind direction")?
+    }
+}
+
+priv fn lilacs(mut t: Take, height: f32, speed: f32) -> Vec<u8>
+    needs { metal.Metal } fails { metal.Error } {
+    let eye = flight.v(1.29, -1.02, 1.18)
+    let view = observer(eye, flight.v(1.29, 0.164, 1.18), 0.68, 4.0)
+    view.drone = .Whoop
+    view.body = flight.v(1.29, 0.164, height)
+    view.rpm = [speed; 4]
+    check_frame(mut t, view, render.SCENERY | render.OMIT_DRIFT)?
+}
+
+priv fn check_lilacs(mut t: Take, images: bool)
+    needs { metal.Metal, std.sys.Stdio, std.sys.Fs } fails { metal.Error, workers.Invalid } {
+    let bloom = t.scene.options.bloom
+    t.scene.options.bloom = 0.0
+    let idle = lilacs(mut t, 1.526, 0.0)?
+    let wake = lilacs(mut t, 1.526, 64000.0)?
+    let w = t.canvas.width
+    let h = t.canvas.height
+    let moved = changes(idle, wake, w)
+    std.sys.Stdio.eprintln("Köket · ${moved.count} pixels of lilacs reacting to a Whoop")
+    verify_view(moved.count > 140, "Lilacs are still")?
+    verify_view(moved.end <= w * h * 2 / 3, "Vase moved with the flowers")?
+    verify_view(wake == lilacs(mut t, 1.526, 64000.0)?, "Lilacs moving while paused")?
+    verify_view(idle == lilacs(mut t, 2.0, 64000.0)?, "Downwash reached distant flowers")?
+    verify_view(idle == lilacs(mut t, 1.526, 0.0)?, "Lilacs did not settle")?
+    t.scene.options.bloom = bloom
+    if images { workers.capture("target/koket-lilac.png", wake, w, h)? }
+}
+
+priv fn wake_frame(camera: render.View, speed: f32, frame: u64) -> render.View {
+    let rpm: f32 = if frame < 12 { 0.0 } else { speed }
+    render.View { seconds: (frame.to_f32() + 0.01) / 60.0, rpm: [rpm; 4], ..camera }
+}
+
+// Hover over dry asphalt and standing water until the jet reaches full strength.
+// Both frames include the aircraft, its cast shadow and its reflection.
+priv fn check_quay(mut t: Take, images: bool)
+    needs { metal.Metal, std.sys.Stdio, std.sys.Fs } fails { metal.Error, workers.Invalid } {
+    let w = t.canvas.width
+    let h = t.canvas.height
+    for (point, name) in [(flight.v(-91.0, -4.0, 7.0), "launch"), (flight.v(-27.4, 13.8, 7.0), "puddle")] {
+        let v = observer(point.add(flight.v(-1.52, 0.0, 0.71)), point, 0.92, 0.0)
+        v.body = point.add(flight.Z.scale(0.21))
+        v.rpm = [16000.0; 4]
+        for i in 0..4 {
+            v.seconds = i.to_f32() * 0.1
+            render_check(mut t, v, render.FULL)?
+        }
+        v.seconds = 0.4
+        let hover = check_frame(mut t, v, render.FULL)?
+        let bare = check_frame(mut t, v, render.FULL | render.OMIT_DRIFT)?
+        if images {
+            workers.capture("target/quay-$name.png", hover, w, h)?
+            workers.capture("target/quay-$name-control.png", bare, w, h)?
+        }
+        // The lens points at the ground directly below the aircraft. Allow dust
+        // to obscure up to a third of the central window (4% of the frame).
+        let changed = changed_near(hover, bare, w, h, flight.V {}, 3)
+        std.sys.Stdio.eprintln("Quay $name · $changed pixels")
+        verify_view(changed < w * h / 75, "Rotor wash paints a disc on the quay")?
+    }
+}
+
+priv fn check_wake(mut t: Take, place: world.Place, images: bool)
+    needs { metal.Metal, std.sys.Stdio, std.sys.Fs } fails { metal.Error, workers.Invalid } {
+    if place == .Appelbacken || place == .Skaret { check_downwash(mut t, place)? }
+    if place == .Varvet { check_quay(mut t, images)? }
+    if place == .Koket { check_lilacs(mut t, images)? }
+
+    let (camera, speed) = wake_stand(place)?
+    let sample: u64 = if place == .Appelbacken { 26 } else { 50 }
+    let w = t.canvas.width
+    let h = t.canvas.height
+    for i in 0..sample { render_check(mut t, wake_frame(camera, speed, i), render.FULL)? }
+    let view = wake_frame(camera, speed, sample)
+    let current = check_frame(mut t, view, render.FULL)?
+    if images { workers.capture("target/${place.slug()}-wake.png", current, w, h)? }
+    verify_view(current == check_frame(mut t, view, render.FULL)?, "Wake changes while paused")?
+
+    // Keep only receivers for comparison. Propeller phase deliberately
+    // belongs to the viewer and is independent of particle history.
+    let disturbed = check_frame(mut t, view, render.SCENERY)?
+    render_check(mut t, wake_frame(camera, speed, sample + 8), render.SCENERY)?
+    verify_view(disturbed == check_frame(mut t, view, render.SCENERY)?, "Wake did not rewind")?
+    let fixed = render.SCENERY | render.OMIT_DRIFT
+    let surface = check_frame(mut t, view, fixed)?
+    let loose = changes(disturbed, surface, w)
+    std.sys.Stdio.eprintln("${place.name()} · ${loose.count} pixels of displaced material")
+    verify_view(loose.count >= 140 && loose.count < w * h / 3, "Unexpected particle coverage")?
+
+    // Isolate the wave, then seek through zero and a long gap.
+    let empty = check_frame(mut t, view, fixed | render.OMIT_WAKE)?
+    let waves = changes(surface, empty, w)
+    std.sys.Stdio.eprintln("${place.name()} · ${waves.count} pixels of propagated waves")
+    if place == .Skaret {
+        verify_view(waves.count > 10000, "Water disturbance did not propagate")?
+        verify_view(waves.first >= w * 32, "Water jet displaced the sky above the jetty")?
+    } else {
+        verify_view(waves.count == 0, "Distant water moved with a land-based wake")?
+    }
+    render_check(mut t, wake_frame(camera, speed, 0), render.SCENERY)?
+    verify_view(empty == check_frame(mut t, view, render.SCENERY)?, "Residual plume or wave after a seek")?
+}
+
+test "changed pixel statistics retain the screen edges and horizontal centre" {
+    let a = [0u8; 64]
+    let b = a
+    b[4 * 5 + 2] = 4
+    b[4 * 5 + 3] = 10
+    b[4 * 11] = 1
+    let c = changes(a, b, 4)
+    assert c.count == 2 && c.first == 5 && c.end == 12 && c.center() == 2.0
+    let empty = changes(b, b, 4)
+    assert empty.count == 0 && empty.center() == 0.0 && empty.first == 16 && empty.end == 0
+}

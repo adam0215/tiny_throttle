@@ -1,0 +1,5 @@
+#!/bin/sh
+export TT_ASSET_ORIGIN="$PWD"
+. "$(dirname "$0")/blood-env"
+blood --frozen build tools.main -o target/tools >&2
+exec target/tools pack-distance "$@"

@@ -1,0 +1,7 @@
+#!/bin/sh
+origin=$PWD
+. "$(dirname "$0")/blood-env"
+blood --frozen build tools.main -o target/tools >&2
+tools=$PWD/target/tools
+cd "$origin"
+exec "$tools" compile-model "$@"

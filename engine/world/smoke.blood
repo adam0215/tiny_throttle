@@ -1,0 +1,196 @@
+namespace world
+
+priv const FLUE: flight.V = flight.V { x: 1.5, y: 0.875 }
+
+/// A coasting airframe still moves smoke. Distribute its cross section
+/// over the swept capsule, skipping discontinuities at a cut or reset.
+@derive(Copy)
+priv struct Passage {
+    start: flight.V
+    delta: flight.V
+    along: flight.V
+    impulse: flight.V
+    radius: f32
+}
+
+priv fn swept_passage(last: Jet, jet: Jet) -> Option<Passage> {
+    let delta = jet.center.sub(last.center)
+    let length = delta.length()
+    if last.scale <= 0.0 || last.scale != jet.scale || length < 0.0001 || length >= 0.85 {
+        return .None
+    }
+    let radius = (jet.scale * 0.17).max(2.0 * FLUID_DX)
+    let area = 0.008 * jet.scale * jet.scale
+    let fraction = area * 3.0 / (std.f32.PI * radius * radius)
+    let impulse = delta.div(FLUID_DT).limited(6.0).scale(fraction).scale((length / radius).min(1.0))
+    .Some(Passage { start: last.center, delta, along: delta.div(delta.norm2()), impulse, radius })
+}
+
+priv fn Passage.at(s: Passage, point: flight.V) -> flight.V {
+    let p = point.sub(s.start)
+    let offset = p.sub(s.delta.scale(p.dot(s.along).clamp(0.0, 1.0)))
+    let w = (1.0 - offset.norm2() / (s.radius * s.radius)).max(0.0)
+    s.impulse.scale(w * w)
+}
+
+/// The vertical XZ section transports two extra values per visible
+/// patch, its depth along Y and the transverse speed of that sheet.
+pub struct Smoke {
+    source: flight.V
+    last: Option<u32> = .None
+    pilot: Option<u32> = .None
+    bend: TracerMap = TracerMap {}
+    history: FlowLog<Jet, TracerMap> = flow_log(Jet {}, TracerMap {})
+    field: FlowGrid = flow_grid()
+}
+
+pub fn Smoke.new(source: flight.V) -> Smoke { Smoke { source } }
+
+priv fn bend_plume(mut bend: TracerMap, g: FlowGrid, jet: Jet, source: flight.V, frame: Option<Passage>) {
+    let old = bend
+    let crosswind = jet.wind.y.clamp(-2.0, 2.0) * 0.21
+    tracer_patches(g) { patch =>
+        let at = patch.center.sub(FLUE)
+        let last = tracer_sample(patch, old)
+        let free = (at.y * 3.3).clamp(0.0, 1.0)
+        let point = source.add(flight.v(at.x, last.x, at.y))
+        let (r, p) = jet.local(point)
+        let body = match frame { .Some(f) => f.at(point).y, .None => 0.0 }
+        let impulse = (5.0 * r.y - jet.up.y) * p * 0.64 + body
+        let speed = (0.945 * last.y + 0.055 * crosswind + impulse).clamp(-1.25, 1.25)
+        let depth = (0.998 * last.x + FLUID_DT * speed).clamp(-1.5, 1.5)
+        bend.values[patch.slot] = flat(depth, speed).scale(free)
+    }
+}
+
+priv fn flue_heat(mut g: FlowGrid, t: f32) {
+    let outlet = FLUE.add(flat(0.035 * (t * 7.0).sin(), 0.11))
+    let thrust = 0.82 + 0.12 * (t * 8.0).cos() + 0.06 * (t * 15.0).sin()
+    let flow = flat(0.19 * (6.4 * t).sin(), 0.42)
+    fluid_rect(flat_offset(outlet, -0.15).div(FLUID_DX), flat_offset(outlet, 0.15).div(FLUID_DX)) { i, uv =>
+        let delta = uv.scale(FLUID_DX).sub(outlet)
+        let v = (1.0 - delta.norm2() / 0.0225).max(0.0)
+        let source = v * v * thrust
+        g.cells[i].dye = (g.cells[i].dye + source * 0.54).min(1.0)
+        g.cells[i].vx += flow.x * source
+        g.cells[i].vy += flow.y * source
+    }
+}
+
+priv fn chimney_grid(v: flight.V) -> flight.V { flat(v.x, v.z).add(FLUE).div(FLUID_DX) }
+
+priv fn plume_point(s: Smoke, i: u64, uv: flight.V) -> flight.V {
+    let at = uv.scale(FLUID_DX).sub(FLUE)
+    s.source.add(flight.v(at.x, s.bend.values[material_index(i)].x, at.y))
+}
+
+priv fn emit_smoke(mut s: Smoke, jet: Jet, tick: u32) {
+    let t = tick.to_f32() * FLUID_DT
+    flue_heat(mut s.field, t)
+    let frame = swept_passage(flow_input(s.history, tick.saturating_sub(1)), jet)
+    if frame is .Some(body) {
+        let start = body.start.sub(s.source)
+        let end = jet.center.sub(s.source)
+        let lo = start.min(end).sub(flight.V.splat(body.radius)).sub(flight.V.splat(FLUID_DX))
+        let hi = start.max(end).add(flight.V.splat(body.radius))
+        fluid_rect(chimney_grid(lo), chimney_grid(hi)) { i, uv =>
+            let p = plume_point(s, i, uv)
+            s.field.cells[i].vx += body.at(p.add(flight.X.scale(0.5 * FLUID_DX))).x
+            s.field.cells[i].vy += body.at(p.add(flight.Z.scale(0.5 * FLUID_DX))).z
+        }
+    }
+
+    // Visit the projection of the swept cylinder. Jet.local still tests
+    // full 3D distance from the tilted rotor axis.
+    if jet.pressure > 0.0 && jet.up.z > 0.06 {
+        let a = jet.center.sub(s.source)
+        let b = a.sub(jet.up.scale(1.04 * jet.scale))
+        let r = flat(0.71 * jet.scale, 0.71 * jet.scale)
+        let lo = a.min(b).sub(r)
+        let hi = a.max(b).add(r)
+        if lo.y <= 1.5 && hi.y >= -1.5 {
+            fluid_rect(chimney_grid(lo), chimney_grid(hi)) { i, uv =>
+                let (radial, pressure) = jet.local(plume_point(s, i, uv))
+                if pressure > 0.0 {
+                    let draft = flat(radial.x * 5.0 - jet.up.x, -jet.up.z).scale(pressure * 0.64)
+                    s.field.cells[i].vx += draft.x
+                    s.field.cells[i].vy += draft.y
+                }
+            }
+        }
+    }
+    let wind = flat(0.25 + 0.067 * (2.1 * t).cos() + 0.21 * jet.wind.x.clamp(-2.0, 2.0), 0.23)
+    step_grid(mut s.field, .Smoke, wind)
+    bend_plume(mut s.bend, s.field, jet, s.source, frame)
+}
+
+priv fn advance_smoke(mut s: Smoke, jet: Jet, tick: u32) {
+    let previous = s.last
+    s.last = .Some(tick)
+    if previous is .Some(last) {
+        if tick >= last && tick - last <= 12 {
+            for i in last..tick {
+                emit_smoke(mut s, jet, i + 1)
+                remember(mut s.history, i + 1, jet, s.field, std.u32.MAX, s.bend)
+            }
+            return
+        }
+        if tick < last {
+            if rewind_flow(mut s.history, mut s.field, tick) is .Some((base, _, bend)) {
+                s.bend = bend
+                for i in base..tick {
+                    let input = flow_input(s.history, i + 1)
+                    emit_smoke(mut s, input, i + 1)
+                }
+                return
+            }
+        }
+    }
+    s.bend = TracerMap {}
+    std.slice.fill(mut s.field.cells, FlowCell {})
+    begin_flow(mut s.history, tick)
+}
+
+pub fn Smoke.drive(mut s: Smoke, jet: Jet, seconds: f32) {
+    let tick = fluid_tick(seconds)
+    if s.pilot != .Some(tick) {
+        advance_smoke(mut s, jet, tick)
+        s.pilot = .Some(tick)
+    }
+}
+
+/// Integrate each 3 × 3 patch into a single soft card. The plume widens
+/// as it rises, while its projected density follows the simulation.
+pub fn Smoke.draw(
+    mut s: Smoke, jet: Jet, seconds: f32, emit: ([f32; 4], [f32; 4], [f32; 4]) -> () fails E,
+) fails E {
+    let tick = fluid_tick(seconds)
+    let pilot = s.pilot ?? 0
+    if s.pilot.is_none() || std.num.max(pilot, tick) - std.num.min(pilot, tick) > 1 {
+        s.pilot = .None
+        advance_smoke(mut s, jet, tick)
+    }
+    for i in 0..PUFFS {
+        let x = i % MATERIAL_SIDE * MATERIAL_STRIDE + 1
+        let y = i / MATERIAL_SIDE * MATERIAL_STRIDE + 1
+        let density: f32 = 0.0
+        let centroid = flight.V {}
+        for v in (y - 1)..=(y + 1) {
+            for u in (x - 1)..=(x + 1) {
+                let dye = s.field.cells[v * FLUID_SIZE + u].dye
+                density += dye
+                centroid = centroid.add(flat(u.to_f32(), v.to_f32()).scale(dye))
+            }
+        }
+        if density < 0.008 { continue }
+        let at = centroid.scale(FLUID_DX / density).sub(FLUE)
+        let phase = (x * 17 + y * 67).to_f32()
+        let side = (0.17 * phase + seconds * 0.29).sin()
+        let height = (at.y * 0.41).clamp(0.0, 1.0)
+        let depth = s.bend.values[i].x + side * (0.035 + 0.115 * height)
+        let p = s.source.add(flight.v(at.x, depth, at.y))
+        let radius = 0.235 + 0.175 * height
+        let opacity = (0.076 * density).min(0.31) * (1.0 - 0.51 * height)
+        emit(spray_vector(p, radius), [0.59, 0.61, 0.65, opacity], [phase, side, seconds * 0.46, 0.0])?
+    }
+}

@@ -1,0 +1,115 @@
+namespace world
+
+test "four-corner footing agrees with the flight field across tile boundaries" {
+    for p in PLACES {
+        let heights = elevations(p)
+        let field = flight.Field {
+            heights: heights.view_of(), width: if heights.is_empty() { 0 } else { GRID }, pitch: p.pitch()
+        }
+        let samples: [f32; 9] = [-521.29, -157.71, -32.0, -0.02, 0.0, 0.25, 16.0, 137.4, 516.0]
+        for x in samples {
+            for y in samples {
+                let face = p.ground_triangle(x, y)
+                let measured = field.sample(flight.v(x, y, 0.0))
+                assert (face.height - measured.height).abs() < 0.0001
+                if x.abs() <= 256.0 && y.abs() <= 256.0 {
+                    assert face.normal.sub(measured.normal).norm2() < 0.000001
+                }
+            }
+        }
+    }
+}
+
+priv fn check_radiation(site: Site) {
+    let distance: Vec<f32> = Vec.filled(HARBOR, 4.0)
+    let driver = radiation(mut distance, site)
+    let moving: u64 = 0
+    for hull in driver.hulls { if hull.faces > 0.0 { moving += 1 } }
+    let response = scatter_waves(distance) { _, j => hull_force(driver, j) }
+    let excited: u64 = 0
+    let peak: f32 = 0.0
+    for i in 0..HARBOR {
+        if distance[i] > 0.0 && response[i] != [128; 4] { excited += 1 }
+        let p = site.echoes[i]
+        for byte in p { assert byte > 0 && byte < 255 }
+        peak = peak.max(basin_exposure(p))
+    }
+    assert moving >= 10 && excited > 300
+    assert peak > 0.004 && peak < 0.046
+}
+
+priv fn check_motion(hull: flight.Mooring, water: flight.Water) {
+    let lo = std.f32.INFINITY
+    let hi = std.f32.NEG_INFINITY
+    for i in 0..120 {
+        let (p, q) = hull.frame(water, i.to_f32() / 30.0)
+        let normal = q.rotate(flight.Z)
+        assert normal.x.hypot(normal.y) < 0.053 && p.z.abs() < 0.1
+        lo = lo.min(p.z)
+        hi = hi.max(p.z)
+    }
+    assert hi - lo > 0.002
+}
+
+test "Skäret has twenty-four moving assemblies, four tied bows and bounded hull radiation" {
+    provide { std.sys.Host } {
+        let scene = Place.Skaret.scene()?
+        let site = scene.site()?
+        assert site.moorings.len() == 24 && site.hulls.len() == 24
+        assert site.echoes.len() == HARBOR && site.boundary.len() == HARBOR * 4
+        // At (-55.5, 4 1/6) the first reflected band lies just below
+        // half a packing step. A rounded incident phase shifts the byte.
+        assert site.echoes[259 * SHORE + 180] == [128, 123, 130, 129]
+        for line in site.hulls { assert line.valid() }
+        let travel: f32 = 0.0
+        let lines: u64 = 0
+        let attached: u64 = 0
+        for i in 0..scene.surfaces.len() {
+            let tag = site.tags[i]
+            if (tag & LINE_TAG) != 0 { lines += 1 }
+            let slot = (tag >> 24).to_u64() & 31
+            if slot == 0 { continue }
+            let s = scene.surfaces[i]
+            let hull = site.moorings[slot - 1]
+            let arm = s.center.sub(hull.pivot).length() + 0.5 * s.size.length()
+            travel = travel.max(hull.excursion(arm))
+        }
+        for f in site.parts { if f.mooring.is_some() { attached += 1 } }
+        assert lines == 4 && attached == 485
+        assert travel > 0.0 && travel <= 0.48
+        site.with_course() { c =>
+            for hull in c.moorings { check_motion(hull, c.water) }
+        }
+        check_radiation(site)
+    }
+}
+
+test "bridge decks shelter wind while leaving water underneath" {
+    let heights: Vec<f32> = Vec.filled(SAMPLES, -5.0)
+    let field = bottom_profile(.Varvet, heights)
+    let center = SAMPLES / 2
+    let .Some(deck) = flight.Fixture.new(flight.Z.scale(3.0), flight.v(5.0, 5.0, 1.0), flight.Q {}, false)
+        else { assert false; return }
+    mark_bank(mut field, 1.0, 0.0, deck)
+    assert field[center].shelter > 0.7 && field[center].overhang_base == 2.5
+    assert field[center].structure == 0.0 && field[center].distance == SHORE_LIMIT
+    let .Some(post) = flight.Fixture.new(flight.V {}, flight.v(0.4, 0.4, 8.0), flight.Q {}, true)
+        else { assert false; return }
+    mark_bank(mut field, 1.0, 0.0, post)
+    bank_distances(mut field, 1.0)
+    assert field[center].structure == 1.0 && field[center].obstruction_top == 4.0
+    assert (field[center + 3].distance - 2.8).abs() < 0.001
+}
+
+test "a read-only cache reports skipped writes and preserves the whole shore" {
+    provide { std.sys.Fs.Empty } {
+        let scene = Scene { place: .Varvet }
+        let cached = scene.site_cached(workers.Cache {})?
+        let direct = scene.site_cached(workers.Cache { root: "" })?
+        let tiles = (GRID + BANK_TILE - 1) / BANK_TILE
+        assert cached.cache_write_failures == 1 + tiles * tiles
+        assert direct.cache_write_failures == 0
+        assert cached.ground == direct.ground && cached.atlas == direct.atlas
+        assert cached.ground.len() == SAMPLES * 24 && cached.atlas.len() == SAMPLES * 16
+    }
+}

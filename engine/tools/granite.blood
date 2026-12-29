@@ -1,0 +1,234 @@
+namespace tools
+
+// A 6.4 m tile filled with 41 irregular courses of split granite. Each
+// course has its own pitch, bond and number of stones. Joint displacements
+// belong to the joint itself so adjacent stones cannot open a crack.
+priv const SPAN: f64 = 6.4
+priv const COURSES: u64 = 41
+priv const STRIDE: u64 = 34
+
+@derive(Copy)
+priv struct Phase { a: u64, b: u64, t: f32 }
+
+priv fn coordinate(i: u64) -> f32 { (i.to_f32()+0.5)*(SPAN/1024.0).to_f32() }
+
+priv fn eased(t: f32) -> f32 { t*t*(3.0-2.0*t) }
+
+priv fn ramp(start: f64, end: f64, value: f64) -> f64 {
+    let t = ((value-start)/(end-start)).clamp(0.0, 1.0)
+    t*t*(3.0-2.0*t)
+}
+
+priv struct Noise {
+    period: u64
+    samples: Vec<f32>
+    phase: Vec<Phase>
+}
+
+priv fn random_values(mut g: Pcg, n: u64) -> Vec<f32> {
+    let data = Vec.with_capacity<f32>(n)
+    for _ in 0..n { data.push(Pcg.uniform(mut g, -1.0, 1.0).to_f32()) }
+    move data
+}
+
+priv fn field(mut g: Pcg, period: u64) -> Noise {
+    let scale = (period.to_f64()/SPAN).to_f32()
+    let phase = Vec.with_capacity<Phase>(SCAN)
+    for i in 0..SCAN {
+        let u = coordinate(i)*scale
+        let a = u.to_u64()
+        phase.push(Phase { a, b: (a+1)%period, t: eased(u-u.floor()) })
+    }
+    Noise { period, samples: random_values(mut g, period*period), phase: move phase }
+}
+
+priv fn Noise.at(n: Noise, x: u64, y: u64) -> f32 {
+    let u = n.phase[x]
+    let v = n.phase[y]
+    let first = n.period*v.a
+    let last = n.period*v.b
+    let a = n.samples[first+u.a]*(1.0-u.t) + n.samples[first+u.b]*u.t
+    let b = n.samples[last+u.a]*(1.0-u.t) + n.samples[last+u.b]*u.t
+    a*(1.0-v.t) + b*v.t
+}
+
+priv fn per_stone(mut g: Pcg, limit: f64 = 1.0) -> Vec<f64> {
+    let values = Vec.with_capacity<f64>(COURSES*STRIDE)
+    for _ in 0..(COURSES*STRIDE) { values.push(Pcg.uniform(mut g, -limit, limit)) }
+    move values
+}
+
+priv struct Paving {
+    cuts: [f64; 42]
+    across: [Noise; 3]
+    counts: [u64; 41]
+    bond: [f64; 41]
+    along: [Noise; 3]
+    offsets: Vec<f64>
+    grain: Vec<f32>
+    veins: Noise
+    chips: Noise
+    radius: Vec<f64>
+    rise: Vec<f64>
+    tilt_x: Vec<f64>
+    tilt_y: Vec<f64>
+    tone: Vec<f64>
+    weather: Noise
+    warmth: Vec<f64>
+    rough: Vec<f64>
+}
+
+priv fn paving() -> Paving {
+    let rng = Pcg.granite()
+    let cuts = [0.0f64; 42]
+    for i in 1..42 { cuts[i] = cuts[i-1]+Pcg.uniform(mut rng, 0.126, 0.183) }
+    let factor = SPAN / cuts[41]
+    for cut in mut cuts { cut *= factor }
+
+    let across = [field(mut rng, 5), field(mut rng, 31), field(mut rng, 134)]
+    let counts = [0u64; 41]
+    let bond = [0.0f64; 41]
+    for n in mut counts { n = Pcg.joints(mut rng) }
+    for v in mut bond { v = Pcg.unit(mut rng)*SPAN }
+    let along = [field(mut rng, 19), field(mut rng, 58), field(mut rng, 205)]
+
+    Paving {
+        cuts, across: move across, counts, bond, along: move along,
+        offsets: per_stone(mut rng, 0.28)
+        grain: random_values(mut rng, TEXELS)
+        veins: field(mut rng, 132)
+        chips: field(mut rng, 344)
+        radius: per_stone(mut rng)
+        rise: per_stone(mut rng)
+        tilt_x: per_stone(mut rng)
+        tilt_y: per_stone(mut rng)
+        tone: per_stone(mut rng)
+        weather: field(mut rng, 24)
+        warmth: per_stone(mut rng)
+        rough: per_stone(mut rng)
+    }
+}
+
+@derive(Copy)
+priv struct Stone {
+    id: u64
+    dx: f64
+    dy: f64
+    half_x: f64
+    half_y: f64
+}
+
+priv fn Paving.stone(s: Paving, x: u64, y: u64) -> Stone {
+    let across = coordinate(x) + 0.016*s.across[0].at(x, y)
+    across += 0.006*s.across[1].at(x, y)
+    across += 0.003*s.across[2].at(x, y)
+    let u = across.rem_euclid(6.4).to_f64()
+    let course: u64 = 0
+    while course+1 < COURSES && u >= s.cuts[course+1] { course += 1 }
+    let half_x = (s.cuts[course+1] - s.cuts[course])*0.5
+    let dx = u - s.cuts[course] - half_x
+
+    let count = s.counts[course]
+    let pitch = SPAN/count.to_f64()
+    let along = coordinate(y).to_f64() + s.bond[course]
+    along += (0.031*s.along[0].at(x, y)).to_f64()
+    along += (0.008*s.along[1].at(x, y)).to_f64()
+    along += (0.003*s.along[2].at(x, y)).to_f64()
+    along = along.rem_euclid(SPAN)
+
+    let position = along/pitch
+    let cell = position.floor().to_u64()
+    let t = position-cell.to_f64()
+    let row = course*STRIDE
+    let wrapped = cell+count
+    if t > 1.0+s.offsets[row+(wrapped+1)%count] { wrapped += 1 }
+    if t < s.offsets[row+wrapped%count] { wrapped -= 1 }
+    let id = row+wrapped%count
+    let index = wrapped.to_f64()-count.to_f64()
+    let lo = index+s.offsets[id]
+    let hi = index+1.0+s.offsets[row+(wrapped+1)%count]
+    let dy = along-pitch*(lo+hi)*0.5
+    Stone { id, dx, dy, half_x, half_y: pitch*(hi-lo)*0.5 }
+}
+
+priv fn Stone.edge(stone: Stone, radius: f64) -> f64 {
+    let qx = stone.dx.abs()-stone.half_x+radius
+    let qy = stone.dy.abs()-stone.half_y+radius
+    radius-qx.max(0.0).hypot(qy.max(0.0))-qx.max(qy).min(0.0)
+}
+
+priv fn mineral(sand: f32, granite: f64, amount: f64) -> f32 {
+    let base = sand.to_f64()
+    (base+(granite-base)*amount).pow(2.2).to_f32()
+}
+
+priv fn Paving.sample(s: Paving, x: u64, y: u64) -> (simd<f32, 4>, f64, f32) {
+    let stone = s.stone(x, y)
+    let i = stone.id
+    let grain = s.grain[y*SCAN+x]
+    let veins = s.veins.at(x, y)
+    let chips = s.chips.at(x, y)
+    let worn = eased(((veins-0.38)/0.5).clamp(0.0, 1.0))
+    let variation = 0.004*chips + 0.002*grain - 0.010*worn
+    let edge = stone.edge(0.019 + 0.010*s.radius[i]) + variation.to_f64()
+    let crown = ramp(-0.003, 0.013, edge)
+    let crest = ramp(0.0, 0.029, edge)
+    let rise = 0.54 + 0.09*s.rise[i] + 0.19*stone.dx*s.tilt_x[i] + 0.23*stone.dy*s.tilt_y[i]
+    let height = 0.17 + crown*(rise - 0.17 + 0.08*crest) + (0.032*veins).to_f64()
+    height += (0.023*chips).to_f64() + (0.018*grain).to_f64()
+    let ao = 0.61 + 0.32*crown + 0.06*crest + (0.038*chips).to_f64()
+    let tone = 0.51 + 0.080*s.tone[i] + (0.022*s.weather.at(x, y)).to_f64()
+    tone += (0.041*veins).to_f64() + (0.043*chips).to_f64() + (0.051*grain).to_f64()
+    let warm = 0.031*s.warmth[i] + (0.018*veins).to_f64()
+    let sand = 0.342 + 0.046*grain
+    let coverage = ramp(0.0, 0.007, edge)
+    let color = pixel(
+        mineral(sand+0.024, tone+warm, coverage),
+        mineral(sand, tone-0.007, coverage),
+        mineral(sand-0.035, tone-0.014-0.86*warm, coverage),
+        ao.to_f32()
+    )
+    let rough = 0.89 - 0.25*crown + 0.072*s.rough[i] + (0.048*chips).to_f64()
+    (color, height, rough.clamp(0.0, 1.0).to_f32())
+}
+
+// Keep height at authoring precision until both adjacent samples are
+// available. Derivatives use the same physical depth as relief projection.
+priv fn granite() -> Maps {
+    let s = paving()
+    let color = Vec.with_capacity<simd<f32, 4>>(TEXELS)
+    let heights = Vec.with_capacity<f64>(TEXELS)
+    let rough = Vec.with_capacity<f32>(TEXELS)
+    for y in 0..SCAN {
+        for x in 0..SCAN {
+            let (rgb, h, r) = s.sample(x, y)
+            color.push(rgb)
+            heights.push(h)
+            rough.push(r)
+        }
+    }
+    let detail = Vec.with_capacity<simd<f32, 4>>(TEXELS)
+    for y in 0..SCAN {
+        let row = y*SCAN
+        for x in 0..SCAN {
+            let i = row+x
+            let dx = heights[row+(x+1)%SCAN] - heights[row+(x+SCAN-1)%SCAN]
+            let dy = heights[(i+SCAN)%TEXELS] - heights[(i+TEXELS-SCAN)%TEXELS]
+            let sx = dx*0.016*SCAN.to_f64()/(2.0*SPAN)
+            let sy = dy*0.016*SCAN.to_f64()/(2.0*SPAN)
+            detail.push(pixel(
+                (0.5-0.5*sx).clamp(0.0, 1.0).to_f32(),
+                (0.5+0.5*sy).clamp(0.0, 1.0).to_f32(),
+                rough[i], heights[i].clamp(0.0, 1.0).to_f32()
+            ))
+        }
+    }
+    Maps { color: move color, detail: move detail }
+}
+
+test "rounded paving corners meet the straight joint without a height step" {
+    let stone = Stone { id: 0, dx: 0.1, dy: 0.0, half_x: 0.1, half_y: 0.1 }
+    assert stone.edge(0.017).abs() < 1.0e-12
+    stone.dy = 0.1
+    assert stone.edge(0.017) < 0.0
+}

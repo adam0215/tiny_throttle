@@ -1,0 +1,118 @@
+namespace world
+
+priv fn pulse(mut q: flight.Quad, c: flight.Course, ticks: u64, throttle: f32, pitch: f32) {
+    let tune = flight.Drone.Freestyle.tune()
+    let input = flight.Input { throttle, axes: flight.v(0.0, pitch, 0.0) }
+    for _ in 0..ticks { q.step(input, tune, c) }
+}
+
+priv fn depart(c: flight.Course, start: flight.V, drone: flight.Drone, indoor: bool) {
+    assert (c.height(start) - 0.12).abs() < 0.01
+    let angle = 18.0 * flight.RAD
+    let chase = start.add(flight.v(-1.6 * angle.cos(), 0.0, 1.6 * angle.sin()))
+    assert c.clearance(start, chase, 0.05) == 1.0
+
+    let q = flight.Quad.launch(drone, start, 0.0)
+    pulse(mut q, c, 150, 0.0, 0.0)
+    let rest = start.z - 0.12 + drone.profile().ground
+    assert (q.body.position.z - rest).abs() < 0.012
+    if indoor {
+        pulse(mut q, c, 105, drone.profile().hover * 1.85, 0.0)
+        assert q.body.position.z > rest + 0.08 && q.body.velocity.z > 0.0
+        return
+    }
+
+    assert c.clearance(start, start.add(flight.Z.scale(1.36)), 0.08) == 1.0
+    let a = start.add(flight.Z.scale(1.23))
+    assert c.clearance(a, a.add(flight.X.scale(10.0)), 0.227) == 1.0
+    pulse(mut q, c, 87, 0.55, 0.0)
+    pulse(mut q, c, 64, 0.061, 0.524)
+    pulse(mut q, c, 98, 0.061, 0.0)
+    pulse(mut q, c, 1150, 0.319, 0.0)
+    let delta = q.body.position.sub(start)
+    assert !q.crashed && delta.x > 8.0 && q.body.velocity.x > 5.0
+    assert delta.y.abs() < 0.3 && q.body.position.z - rest > 0.25 && q.body.position.z - rest < 3.2
+}
+
+// Each Place.id() indexes the original TFL1 survey's XXH64 pair with
+// seed zero, packed ground vertices first and the shore atlas second.
+// For an intentional edit, inspect the affected scene and its launch
+// checks before replacing only the changed value printed by the test.
+priv fn verify_survey(site: Site) {
+    let empty: u64 = 17241709254077376921
+    let expected: [(u64, u64); 5] = [
+        (empty, empty),                                // Blueprint
+        (9177046549014890524, 4238875514574540008),    // Varvet
+        (10424343205362662337, 8267287314850125884),   // Äppelbacken
+        (7531488540154240667, 2688574252542175281),    // Skäret
+        (11198923624412830751, empty),                 // Köket
+    ]
+    let (ground, atlas) = expected[site.place.id()]
+    assert std.hash.xxh64(site.ground, 0) == ground
+    assert std.hash.xxh64(site.atlas, 0) == atlas
+}
+
+test "all eighteen launch sites settle and fly free of scenery" {
+    provide { std.sys.Host } {
+        let faces: u64 = 0
+        let parts: u64 = 0
+        for p in PLACES {
+            let scene = p.scene()?
+            let site = scene.site()?
+            verify_survey(site)
+            faces += scene.surfaces.len()
+            parts += site.parts.len() + site.boxes.len()
+            site.with_course() { c =>
+                for launch in p.launches() {
+                    if p == .Koket {
+                        for d in flight.DRONES { depart(c, launch.at, d, true) }
+                    } else { depart(c, launch.at, .Freestyle, false) }
+                }
+            }
+        }
+        assert faces == 100062
+        assert parts == 25229
+    }
+}
+
+priv fn drop_test(c: flight.Course, p: flight.V) {
+    let low = std.f32.INFINITY
+    let high = std.f32.NEG_INFINITY
+    let at = p.add(flight.Z.scale(0.407))
+    for i in 0..24 {
+        let t = i.to_f32() * 0.083
+        let w = c.water.sample(p, t)
+        assert w.depth > 0.2 && w.amplitude > 0.0
+        let timed = c.at(t)
+        let h = at.z - timed.height(at)
+        assert (w.height - h).abs() < 0.00001
+        let distance = timed.clearance(at, at.sub(flight.Z), 0.018)
+        assert (at.z - distance - 0.018 - w.height).abs() < 0.00001
+        low = low.min(h)
+        high = high.max(h)
+    }
+    assert high - low > 0.0001
+    let q = flight.Quad.launch(.Freestyle, p.add(flight.Z.scale(1.159)), 0.0)
+    for _ in 0..340 {
+        q.step(flight.Input {}, q.drone.tune(), c)
+        if q.crashed { break }
+    }
+    assert q.crashed && q.water_impact >= 3.85 && q.water_impact < 5.2
+    let h = c.water.sample(p, q.elapsed()).height
+    assert (q.body.position.z - h - q.drone.profile().ground).abs() < 0.019
+}
+
+test "camera and collision follow the same wave under the bridge and at sea" {
+    provide { std.sys.Host } {
+        for p in PLACES {
+            let point = match p {
+                .Varvet => flight.v(-102.0, -108.0, 0.0),
+                .Skaret => flight.v(-59.0, -9.0, 0.0),
+                .Appelbacken => flight.v(96.0, 0.0, 10.0),
+                _ => continue,
+            }
+            let site = p.scene()?.site()?
+            site.with_course() { c => drop_test(c, point) }
+        }
+    }
+}

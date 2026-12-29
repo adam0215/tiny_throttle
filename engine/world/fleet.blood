@@ -1,0 +1,109 @@
+namespace world
+
+priv const BUOY_SIZE: flight.V = flight.V { x: 0.716, y: 0.716, z: 0.895 }
+priv const STEM: flight.V = flight.V { x: 2.191, z: 0.618 }
+priv const PAINTER_DIAMETER: f32 = 0.024
+priv const LINE_TAG: u32 = 1 << 29
+
+/// Slot zero denotes a static object. Reserve it even when Studio imports
+/// more assemblies than the Metal uniform can carry.
+pub const FLEET_CAPACITY: u64 = 32
+
+priv fn mooring_tag(i: u64) -> u32 {
+    assert i + 1 < FLEET_CAPACITY
+    (i + 1).to_u32() << 24
+}
+
+priv fn vessel(s: Surface) -> bool {
+    s.shape == 6 && s.group == 0 && (s.model == SNIPA_ID || s.model == SEGLARE_ID || s.model == FISKARE_ID)
+}
+
+/// A model and its proxies can have undergone several group transforms.
+/// Match equal poses to within a fraction of a millimetre.
+priv fn attach_hull(
+    pack: workers.Pack, center: flight.V, q: flight.Q, scale: flight.V,
+    mooring: flight.Mooring, slot: u64, mut parts: [flight.Fixture],
+) {
+    for proxy in pack.proxies {
+        let shape = support(proxy, center, q, scale, [0.0; 4])
+        for f in mut parts {
+            if f.mooring.is_some() || f.round != shape.uses_round_proxy() { continue }
+            if f.origin.sub(shape.center).norm2() < 0.0000001
+                && f.half.scale(2.0).sub(shape.size).norm2() < 0.0000001
+                && f.inverse.inverse().dot(shape.rotation).abs() > 0.99999 {
+                f = mooring.attach(f, slot)
+                break
+            }
+        }
+    }
+}
+
+priv fn mooring(at: flight.V, axis: flight.V, x: f32, y: f32, lag: f32) -> flight.Mooring {
+    let dir = flight.v(axis.x, axis.y, 0.0).unit()
+    flight.Mooring {
+        pivot: flight.v(at.x, at.y, 0.0)
+        along: dir.scale(x)
+        across: flight.v(-dir.y, dir.x, 0.0).scale(y)
+        lag, max_slope: if lag > 0.15 { 0.016 } else { 0.052 }
+    }
+}
+
+priv fn boat(
+    pack: workers.Pack, surfaces: [Surface], i: u64, mut site: Site,
+    mut stems: Vec<(flight.V, u64)>,
+) {
+    let count = pack.parts.len()
+    if count == 0 || i + count > surfaces.len() { return }
+    let s = surfaces[i]
+    let scale = s.size.quotient(flight.V.from_array(pack.parts[0].size))
+    let origin = scale.mul(flight.V.from_array(pack.parts[0].center))
+    let center = s.center.sub(s.rotation.rotate_fused(origin))
+    let span = scale.mul(flight.V.from_array(pack.size))
+    let axis = s.rotation.rotate_fused(flight.X)
+    let lag: f32 = if s.model == SNIPA_ID { 0.09 } else { 0.21 }
+    let hull = mooring(center, axis, span.x * 0.325, span.y * 0.42, lag)
+    if !hull.valid() { return }
+    let slot = site.moorings.len()
+    for j in i..(i + count) { site.tags[j] = mooring_tag(slot) }
+    if s.model == SNIPA_ID {
+        stems.push((hull.pivot.add(s.rotation.rotate_fused(STEM.mul(scale))), slot))
+    }
+    attach_hull(pack, center, s.rotation, scale, hull, slot, mut site.parts)
+    site.moorings.push(hull)
+    site.hulls.push(vessel_line(pack, surfaces[i..(i + count)], hull.pivot))
+}
+
+/// Reconstruct one waterplane per authored boat. All material groups,
+/// levels of detail, pennants, lines and flight proxies share the pose.
+priv fn fleet(scene: Scene, mut site: Site) needs { std.sys.Fs } fails { workers.Invalid } {
+    let vessels: Vec<Surface> = []
+    for s in scene.surfaces { if vessel(s) { vessels.push(s) } }
+    let boats = MeshCatalog.load(vessels, false)?
+    let stems: Vec<(flight.V, u64)> = []
+    site.tags = Vec.filled(scene.surfaces.len(), 0)
+    for i in 0..scene.surfaces.len() {
+        let s = scene.surfaces[i]
+        if s.shape == 1 && s.size.x == PAINTER_DIAMETER {
+            let foot = s.center.sub(s.rotation.rotate_fused(flight.Z).scale(s.size.z * 0.5))
+            for (p, slot) in stems {
+                if p.sub(foot).norm2() < 0.000001 {
+                    site.tags[i] = mooring_tag(slot) | LINE_TAG
+                    break
+                }
+            }
+            continue
+        }
+        let slot = site.moorings.len()
+        if slot + 1 >= FLEET_CAPACITY { continue }
+        if vessel(s) {
+            let id = boats.slots[s.model.to_u64()]
+            boat(boats.assets[id].pack, scene.surfaces, i, mut site, mut stems)
+        } else if s.shape == 2 && s.center.z == 0.0 && s.size == BUOY_SIZE && i + 3 <= scene.surfaces.len() {
+            let hull = mooring(s.center, s.rotation.rotate_fused(flight.X), 0.235, 0.235, 0.035)
+            if !hull.valid() { continue }
+            for j in i..(i + 3) { site.tags[j] = mooring_tag(slot) }
+            site.moorings.push(hull)
+            site.hulls.push(buoy_line(hull.pivot))
+        }
+    }
+}

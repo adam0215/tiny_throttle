@@ -1,0 +1,178 @@
+namespace tools
+
+priv const TILE: u64 = 64
+priv const TILE_BYTES: u64 = TILE * TILE * 4
+priv const PROJECTED: u64 = 75
+priv const BUILDINGS: [str; 5] = ["handel", "bastu", "badhus", "kiosk", "enginehouse"]
+
+priv struct Projection {
+    basis: [[f64; 3]; 3]
+    extent: [f64; 3]
+    sprite: bool
+}
+
+priv fn widen(v: [f32; 3]) -> [f64; 3] {
+    [v[0].to_f64(), v[1].to_f64(), v[2].to_f64()]
+}
+
+priv fn relief_view(size: [f64; 3], index: u64) -> Projection {
+    let z = index / 2
+    let x = (z+1)%3
+    let y = (z+2)%3
+    let forward = art.mul(art.AXES[z], if index%2 == 0 { 1.0 } else { -1.0 })
+    Projection {
+        basis: [art.AXES[x], art.AXES[y], forward]
+        extent: [size[x], size[y], size[z]]
+        sprite: false
+    }
+}
+
+priv fn building_view(size: [f64; 3], index: u64) -> Projection needs { art.Angles } {
+    let yaw = index.to_f64()*art.PI / if index < 8 { 4.0 } else { 2.0 }
+    let elevation = if index < 8 { 0.0 } else { art.PI/3.0 }
+    let c = art.Angles.cos(yaw)
+    let s = art.Angles.sin(yaw)
+    let e = art.Angles.cos(elevation)
+    let right: [f64; 3] = [-s, c, 0.0]
+    let view = [c*e, s*e, art.Angles.sin(elevation)]
+    let span = (size[0]*size[0] + size[1]*size[1] + size[2]*size[2]).sqrt()
+    Projection { basis: [right, art.cross(view, right), view], extent: [span; 3], sprite: true }
+}
+
+priv fn projection(p: [f64; 3], axis: [f64; 3]) -> f64 {
+    // The survey used fused dot products. The final bit can decide
+    // which of two coplanar faces wins a depth tie at an oblique angle.
+    let xy = std.f64.fma(p[1], axis[1], p[0]*axis[0])
+    std.f64.fma(p[2], axis[2], xy)
+}
+
+// One texel of guard space plus a half-pixel centre offset. The gutter
+// keeps opposite silhouettes from touching in the coarser atlas levels.
+priv fn Projection.project(camera: Projection, vertex: workers.Vertex) -> [f64; 3] {
+    let p = widen(vertex.point)
+    let x = projection(p, camera.basis[0]) / camera.extent[0] + 0.5
+    let y = projection(p, camera.basis[1]) / camera.extent[1] + 0.5
+    let z = projection(p, camera.basis[2]) / camera.extent[2] + 0.5
+    [x*60.0 + 1.5, y*60.0 + 1.5, z]
+}
+
+priv fn mix3(weights: [f64; 3], a: f32, b: f32, c: f32) -> f64 {
+    weights[0]*a.to_f64() + weights[1]*b.to_f64() + weights[2]*c.to_f64()
+}
+
+priv fn texel(x: f64) -> u8 { (x.clamp(0.0, 1.0)*255.0 + 0.5).to_u8() }
+
+priv fn Projection.sample(camera: Projection, part: workers.Part, face: [u16; 3],
+                          weights: [f64; 3], depth: f64) -> [u8; 4] {
+    let a = part.near.vertices[face[0].to_u64()]
+    let b = part.near.vertices[face[1].to_u64()]
+    let c = part.near.vertices[face[2].to_u64()]
+    let normal = [0.0f64; 3]
+    for i in 0..3 {
+        normal[i] = mix3(weights, a.normal[i], b.normal[i], c.normal[i])
+    }
+    let y = projection(normal, camera.basis[1])
+    let ambient = mix3(weights, a.ambient, b.ambient, c.ambient)
+    if camera.sprite {
+        let light = (0.77 + 0.21*y.clamp(-1.0, 1.0))*ambient
+        let color = [255u8; 4]
+        for j in 0..3 {
+            let paint = part.paint[j]
+            color[j] = texel(mix3(weights, paint, paint, paint)*light)
+        }
+        return color
+    }
+    let x = projection(normal, camera.basis[0])
+    [texel(0.5+0.5*x), texel(0.5+0.5*y), texel(ambient), texel(depth)]
+}
+
+priv struct Relief {
+    rgba: Vec<u8>
+    z: Vec<f64>
+}
+
+priv fn lower(a: f64, b: f64, c: f64) -> u64 { a.min(b).min(c).ceil().clamp(0.0, 64.0).to_u64() }
+priv fn upper(a: f64, b: f64, c: f64) -> u64 { (a.max(b).max(c).floor()+1.0).clamp(0.0, 64.0).to_u64() }
+
+// Fill bounded scan rectangles in file order. A tie goes to the last
+// triangle, including at a seam shared by two different finishes.
+priv fn Relief.draw(mut tile: Relief, camera: Projection, part: workers.Part, points: [[f64; 3]]) {
+    for face in part.near.triangles {
+        let a = points[face[0].to_u64()]
+        let b = points[face[1].to_u64()]
+        let c = points[face[2].to_u64()]
+        let u = art.sub(b, a)
+        let v = art.sub(c, a)
+        let det = u[0]*v[1] - u[1]*v[0]
+        if det.abs() <= 1.0e-8 { continue }
+        let x0 = lower(a[0], b[0], c[0])
+        let x1 = upper(a[0], b[0], c[0])
+        if x0 >= x1 { continue }
+        for y in lower(a[1], b[1], c[1])..upper(a[1], b[1], c[1]) {
+            let dy = y.to_f64() - a[1]
+            for x in x0..x1 {
+                let dx = x.to_f64() - a[0]
+                let j = (dx*v[1] - dy*v[0])/det
+                let k = (dy*u[0] - dx*u[1])/det
+                let i = 1.0-j-k
+                if i < 0.0 || j < 0.0 || k < 0.0 { continue }
+                let z = a[2]*i + b[2]*j + c[2]*k
+                let at = y*TILE+x
+                if tile.z[at] > z { continue }
+                tile.z[at] = z
+                let pixel = camera.sample(part, face, [i, j, k], z)
+                for channel in 0..4 { tile.rgba[4*at+channel] = pixel[channel] }
+            }
+        }
+    }
+}
+
+priv fn render_tile(pack: workers.Pack, camera: Projection) -> Vec<u8> {
+    let tile = Relief { rgba: Vec.filled<u8>(TILE_BYTES, 0), z: Vec.filled<f64>(TILE*TILE, -1.0) }
+    for part in pack.parts {
+        let points = Vec.with_capacity<[f64; 3]>(part.near.vertices.len())
+        for vertex in part.near.vertices { points.push(camera.project(vertex)) }
+        tile.draw(camera, part, points)
+    }
+    move tile.rgba
+}
+
+// Six relief views per model fill 0..450. Twelve views of each building
+// occupy 450..510. Later packs use the occlusion baked into their vertices.
+priv fn relief_tiles(names: [str]) -> Vec<u8> needs { std.sys.Fs, art.Angles } fails { workers.Invalid } {
+    if names.len() <= PROJECTED || names[PROJECTED] != "bale" {
+        fail error("Check the six-view range and building atlas offsets in the model catalog")
+    }
+    let tiles = Vec.filled<u8>(TILE_BYTES*512, 0)
+    let buildings: u64 = 0
+    for i in 0..PROJECTED {
+        let name = names[i]
+        let pack = forge.read_pack("art/$name.fmp")?
+        let size = widen(pack.size)
+        for j in 0..6 {
+            let view = relief_view(size, j)
+            tiles.copy_from_slice((i*6+j)*TILE_BYTES, render_tile(pack, view), 0, TILE_BYTES)
+        }
+        for k in 0..BUILDINGS.len() {
+            if name != BUILDINGS[k] { continue }
+            buildings += 1
+            for j in 0..12 {
+                let view = building_view(size, j)
+                tiles.copy_from_slice((450+k*12+j)*TILE_BYTES, render_tile(pack, view), 0, TILE_BYTES)
+            }
+        }
+    }
+    if buildings != BUILDINGS.len() { fail error("A projected building is missing from the first 75 models") }
+    tiles.copy_from_slice(510*TILE_BYTES, canopy(false), 0, TILE_BYTES)
+    tiles.copy_from_slice(511*TILE_BYTES, canopy(true), 0, TILE_BYTES)
+    move tiles
+}
+
+test "opposed views preserve relief coordinates and invert only height" {
+    let size: [f64; 3] = [3.0, 4.0, 5.0]
+    let vertex = workers.Vertex { point: [0.75, -2.0, 2.5], normal: [0.0, 0.0, 1.0], ambient: 1.0 }
+    let a = relief_view(size, 0)
+    let b = relief_view(size, 1)
+    assert a.project(vertex) == [1.5, 61.5, 0.75]
+    assert b.project(vertex) == [1.5, 61.5, 0.25]
+}

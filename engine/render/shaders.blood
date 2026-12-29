@@ -1,0 +1,130 @@
+namespace render
+
+/// Constants shared by the water mesh, generated spray and the reflected scene.
+pub const APERTURE: f32 = 0.88
+pub const SEA_SIDE: u64 = world.SEA_SIDE
+
+/// Specialize the steady state. Studio reads the same fields from the uniform
+/// block so a change to the material or lighting does not recompile a shader.
+priv fn variant(fixed: Option<(world.Place, Options)>) -> str {
+    let (p, s) = fixed ?? (.Blueprint, Options.at(.Blueprint))
+    let live = fixed is .None
+    let mask: u32 = 0
+    let table = palette()
+    for i in 0..table.len() {
+        if table[i][1] > 0.0 { mask |= 1u32 << i.to_u32() }
+    }
+    let stochastic: u32 = if s.stochastic { 1 } else { 0 }
+    let source = ""
+    source.push("constant bool LIVE = $live;\n")
+    source.push("constant float PLACE = ${p.id()}.0;\n")
+    source.push("constant bool CLIP_CHANNEL = ${live || p == .Appelbacken};\n")
+    source.push("constant bool WET_DECK = ${p == .Varvet};\n")
+    source.push("constant float WATER_MODE = ${s.water}.0;\n")
+    source.push("constant bool FLOOR_MAP = ${p != .Appelbacken};\n")
+    source.push("constant bool UNIT_SOFTNESS = ${!live && s.softness == 1.0};\n")
+    source.push("constant float MIRROR_APERTURE = $APERTURE;\n")
+    source.push("constant uint METALS = ${mask}u;\n")
+    source.push("constant uint TONE = ${s.tone}u;\n")
+    source.push("constant uint4 PRESET(${s.mode}u, ${s.debug}u, ${s.reflection}u, ${stochastic}u);\n")
+    move source
+}
+
+priv fn spectrum() -> str {
+    let ax = flight.WARP_X
+    let ay = flight.WARP_Y
+    let m = flight.REFRACTION
+    let source = ""
+    source.push("constant float2 WARP_X(${ax.x}, ${ax.y}), WARP_Y(${ay.x}, ${ay.y}), WARP_SIZE(${m[0]}, ${m[1]});\n")
+    source.push("constant float MAX_RISE = ${flight.MAX_SWELL};\n")
+    source.push("constant uint SEA_SIDE = ${SEA_SIDE}u;\n")
+
+    let lags = ""
+    source.push("constant GravityWave BANDS[] = {\n")
+    for band in flight.WAVES {
+        let speed = (band.k * 9.81).sqrt()
+        let (s1, c1) = (speed * 0.42).sin_cos()
+        let (s2, c2) = (speed * 1.11).sin_cos()
+        let height = band.mm * 0.001
+        source.push("    {float2(${band.x},${band.y}),${band.k},$speed,$height,${band.delay},${band.echo}},\n")
+        lags.push("    float4($c1,$c2,$s1,$s2),\n")
+    }
+    source.push("};\nconstant float4 LAGS[] = {\n$lags};\n")
+    let low = (flight.WAVES[0].k * 9.81).sqrt()
+    let high = (flight.WAVES[2].k * 9.81).sqrt()
+    source.push("constant float2 RETURN_RATE($low,$high);\n")
+    source.push("constant float RETURN_STEP = ${flight.RESPONSE_UNIT}, RETURN_LIMIT = ${flight.MAX_RETURN};\n")
+    source.push("constant float2 BASIN_ORIGIN(${world.HARBOR_ORIGIN.x},${world.HARBOR_ORIGIN.y});\n")
+    source.push("constant float BASIN_GRID = ${world.HARBOR_STEP};\n")
+    source.push("constant int2 BASIN_SIZE(${world.SHORE},${world.HARBOR_ROWS});\n")
+    source.push("constant uint BREAKER_ROWS = ${world.RUNUP_ROWS}, SHEET_SAMPLES = 4;\n")
+    source.push("constant float BREAKER_REACH = ${world.RUNUP_REACH}, BREAK_DELAY = ${world.RUNUP_DELAY};\n")
+    source.push("constant float POST_GAUGE = ${world.RUNUP_POST_GAUGE}, BANK_GAUGE = ${world.RUNUP_BANK_GAUGE};\n")
+    source.push("constant uint CROWN_SECTIONS = ${world.SPLASH_SECTORS}, CROWN_ROWS = ${world.SPLASH_ROWS}, SPRAY_COUNT = ${world.SPLASH_INSTANCES}u;\n")
+    move source
+}
+
+priv fn shader_file(mut text: std.bytes.Bytes, name: str) needs { std.sys.Fs } fails { metal.Error } {
+    let path = "shaders/$name.metal"
+    let part = std.sys.Fs.read(path) catch { _ => fail metal.Error { message: "Cannot read $path" } }
+    if part.is_empty() { fail metal.Error { message: "Empty shader $path" } }
+    text.push_bytes("#line 1 \"$path\"\n")
+    text.push_bytes(part)
+    text.push_byte(10)
+}
+
+priv fn flight_source(fixed: Option<(world.Place, Options)>) -> std.bytes.Bytes needs { std.sys.Fs } fails { metal.Error } {
+    let text = std.bytes.Bytes.new()
+    shader_file(mut text, "flight/layout")?
+    text.push_bytes("namespace scene {\n")
+    text.push_bytes(variant(fixed))
+    text.push_bytes(world.treatments())
+    text.push_bytes(surfaces.shader_layers())
+    text.push_bytes(spectrum())
+    text.push_bytes("}\n")
+    let flight_files: [str; 26] = [
+        "forward", "blueprint", "lighting", "transport", "atmosphere", "environment",
+        "craft", "materials", "terrain", "interior", "penumbra", "stock", "paving",
+        "regional", "airflow", "foliage", "meadow", "spray", "drift", "water", "runup",
+        "haze", "decals", "spectrum", "passes", "finishes",
+    ]
+    for file in flight_files { shader_file(mut text, "flight/$file")? }
+    finish_source(mut text, fixed)
+    let files: [str; 6] = ["shared", "scenery", "aircraft", "display", "overlay", "workshop"]
+    for file in files { shader_file(mut text, file)? }
+    move text
+}
+
+pub fn library_for(mut r: metal.Resources, ctx: metal.Context, fixed: Option<(world.Place, Options)>)
+    -> metal.Id needs { std.sys.Fs, metal.Compiler } fails { metal.Error } {
+    let text = flight_source(fixed)?
+    let source = text.to_str() catch { _ => fail metal.Error { message: "Invalid shader source" } }
+    r.compile(ctx, source)?
+}
+
+/// The first loading frame needs only text and shapes. Its library stays
+/// resident when a new set of flight pipelines replaces the previous one.
+pub fn overlay_library(mut r: metal.Resources, ctx: metal.Context)
+    -> metal.Id needs { std.sys.Fs, metal.Compiler } fails { metal.Error } {
+    let text = std.bytes.Bytes.new()
+    text.push_str("#include <metal_stdlib>\nusing namespace metal;\n")
+    shader_file(mut text, "shared")?
+    shader_file(mut text, "overlay")?
+    let source = text.to_str() catch { _ => fail metal.Error { message: "Invalid overlay source" } }
+    r.compile(ctx, source)?
+}
+
+pub fn library(mut r: metal.Resources, ctx: metal.Context)
+    -> metal.Id needs { std.sys.Fs, metal.Compiler } fails { metal.Error } {
+    library_for(mut r, ctx, .None)?
+}
+
+test "a zero length shader is rejected with the source path before Metal compilation" {
+    provide { std.sys.MemFs() } {
+        std.sys.Fs.make_dir_all("shaders/flight")?
+        std.sys.write_text("shaders/flight/layout.metal", "")?
+        let text = std.bytes.Bytes.new()
+        assert (try shader_file(mut text, "flight/layout")) is .Err(e) && e.message.contains("layout.metal")
+        assert text.view_of().is_empty()
+    }
+}

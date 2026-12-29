@@ -1,0 +1,72 @@
+namespace surfaces
+
+// Spatial frequencies are integers. The two moving ripple sheets can
+// cross the texture seam without a phase jump in slope or curvature.
+priv const HARMONICS: [(f32, f32); 14] = [
+    (2.0, 3.0), (6.0, -3.0), (1.0, 8.0), (10.0, 7.0), (9.0, -14.0), (-6.0, 21.0),
+    (11.0, 27.0), (22.0, -19.0), (32.0, 11.0), (27.0, 40.0), (-29.0, 46.0),
+    (48.0, 57.0), (76.0, -43.0), (19.0, 87.0),
+]
+
+priv fn ripples(mut result: [u8]) {
+    let field = Vec.filled(PIXELS, std.simd.f32x4.splat(0.0))
+    let angle = std.f32.TAU / SIDE.to_f32()
+    let phases: [(f32, f32); 256] = [(0.0, 0.0); 256]
+    for j in 0..HARMONICS.len() {
+        let (x, y) = HARMONICS[j]
+        let direction = point(x, y).unit()
+        let weight = 0.105 / (1.0 + j.to_f32() * 0.058)
+        for k in 0..SIDE {
+            phases[k] = (k.to_f32() * angle * x + j.to_f32() * 1.918).sin_cos()
+        }
+        for row in 0..SIDE {
+            let (s, c) = (angle * row.to_f32() * y).sin_cos()
+            for col in 0..SIDE {
+                let (a, b) = phases[col]
+                let slope = weight * (b * c - a * s)
+                let bend = (a * c + b * s) * weight
+                let i = row * SIDE + col
+                field[i] += std.simd.f32x4.from_array([direction.x * slope, direction.y * slope, bend, 0.0])
+            }
+        }
+    }
+    // Keep squared gradient independent of slope. The variance remaining
+    // after filtering broadens the highlights on distant water.
+    let width = SIDE
+    let at: u64 = 0
+    for level in 0..LEVELS {
+        if level != 0 {
+            let edge = width * 2
+            let quarter = std.simd.f32x4.splat(0.25)
+            for y in 0..width {
+                for x in 0..width {
+                    let i = 2 * (y * edge + x)
+                    field[y * width + x] = quarter * field[i] + quarter * field[i + 1]
+                        + quarter * field[i + edge] + quarter * field[i + edge + 1]
+                }
+            }
+        }
+        for i in 0..(width * width) {
+            let sample = std.simd.f32x4.to_array(field[i])
+            let u = sample[0]
+            let v = sample[1]
+            if level == 0 {
+                sample[3] = u * u + v * v
+                field[i] = std.simd.f32x4.from_array(sample)
+            }
+            let variance = (sample[3] - u * u - v * v) * 9.0
+            put(mut result, at + i, rgba(0.5 + u, 0.5 + v, 0.5 + sample[2], variance))
+        }
+        at += width * width
+        width /= 2
+    }
+    assert at * 4 == result.len()
+}
+
+test "the ripple tail loses the slope but retains the energy" {
+    let data = Vec.filled<u8>(LAYER_BYTES, 0)
+    ripples(mut data)
+    let tail = data.len() - 4
+    for i in tail..(tail + 3) { assert data[i] == 128 }
+    assert data[tail + 3] == 102
+}

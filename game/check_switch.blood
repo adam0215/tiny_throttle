@@ -1,0 +1,153 @@
+namespace tiny_throttle
+
+// Keep the window's ownership split. A single device, overlay, recorder
+// and flight target survive every switch. The compiled world and its maps
+// share a lifetime, just as they do during an interactive arrival.
+priv fn switch_take(mut device: metal.Resources, mut maps: metal.Resources,
+                    ctx: metal.Context, settings: Settings)
+    -> Take needs { metal.Compiler, std.tasks.Tasks, overlay.Quartz, metal.Metal, std.sys.Env, std.sys.Fs }
+    fails { metal.Error, workers.Invalid } {
+    let library = render.overlay_library(mut device, ctx)?
+    let hud = Hud.from_library(mut device, ctx, library, metal.DISPLAY_RGBA)?
+    let fleet = render.Fleet.new(mut device, ctx)?
+    let canvas = render.canvas(mut device, ctx, TRACK_WIDTH, TRACK_HEIGHT)?
+    let target = device.texture(ctx, metal.Texture { format: metal.DISPLAY_RGBA, width: TRACK_WIDTH, height: TRACK_HEIGHT, usage: 5 })?
+    let options = render.Options { time: .Some(settings.hour), ..reference_options(settings.place)? }
+    let renderer = Renderer.with_fleet(mut maps, ctx, metal.DISPLAY_RGBA, .Some((settings.place, options)), fleet)?
+    let data = render.prepare_with(settings.place.scene()?, options, false)?
+    let scene = Scene.upload(mut maps, ctx, move data, options)?
+    Take { renderer, hud: move hud, scene: move scene, canvas, target }
+}
+
+priv fn switch_frame(mut t: Take, mut s: Session, recorder: Recorder, dt: f32)
+    needs { std.tasks.Tasks, metal.Metal, std.sys.Clock } fails { metal.Error } {
+    let pool = metal.Metal.push()
+    defer metal.Metal.pop(pool)
+    complete(t.draw(mut s, dt, recorder)?)?
+}
+
+priv fn visit_workshop(mut t: Take, mut s: Session, recorder: Recorder)
+    needs { std.tasks.Tasks, metal.Compiler, metal.Metal, std.sys.Clock, std.sys.Fs } fails { metal.Error, workers.Invalid } {
+    let room = metal.Resources.new()
+    let targets = metal.Resources.new()
+    defer room.clear()
+    defer targets.clear()
+    let bench = Bench.open(mut room, t.renderer, metal.DISPLAY_RGBA, render.Furnishings.load()?)?
+    let _ = recorder.update(mut s)
+    for key in [DOWN, DOWN, A, DOWN, B, B] {
+        let _ = t.scene.advance(mut s, 0, Buttons { pressed: key }, .None)
+        let workshop = s.menu is .Some(m) && m.page.workshop()
+        if key == A { verify_view(workshop, "Drone picker did not open")? }
+        if workshop {
+            let cmd = metal.Metal.command(t.renderer.ctx.queue)
+            let picture = bench.render(mut targets, t.renderer, cmd, t.canvas, t.target, s, 0.0, 0.0)?
+            recorder.sample(s, t.canvas, picture)
+            t.hud.draw(cmd, t.target, t.canvas, s)?
+            complete(cmd)?
+        } else {
+            switch_frame(mut t, mut s, recorder, 1.0 / 60.0)?
+        }
+    }
+    verify_view(s.menu.is_none(), "Workshop did not return to flight")?
+}
+
+priv fn loading_image(mut t: Take, s: Session, time: f32) -> Vec<u8>
+    needs { metal.Metal } fails { metal.Error } {
+    let cmd = metal.Metal.command(t.renderer.ctx.queue)
+    let c = t.canvas
+    t.hud.loading(cmd, t.target, c.slot, c.width, c.height, time, s.settings.place, s.recording)?
+    complete(cmd)?
+    pixels(t.target, c.width, c.height)
+}
+
+priv fn pause_loading(mut t: Take, mut s: Session) -> (u64, u64)
+    needs { metal.Metal } fails { metal.Error } {
+    let first = loading_image(mut t, s, 0.0)?
+    s.pause(.None)
+    let second = loading_image(mut t, s, 0.45)?
+    let ink = 0u64
+    for i in 0..(first.len() / 4) {
+        if first[i * 4] > 220 { ink += 1 }
+    }
+    (ink, changes(first, second, t.canvas.width).count)
+}
+
+priv fn switch_assets(place: world.Place, options: render.Options)
+    -> render.Prepared needs { std.tasks.Tasks, std.sys.Fs } fails { workers.Invalid } {
+    render.prepare_with(place.scene()?, options, false)?
+}
+
+priv fn switch_visit(mut t: Take, mut maps: metal.Resources, mut s: Session, recorder: Recorder, place: world.Place)
+    needs { metal.Compiler, metal.Metal, std.sys.Clock, std.sys.Fs, std.tasks.Tasks, std.sys.Env, std.sys.Stdio }
+    fails { metal.Error, workers.Invalid } {
+    let pool = metal.Metal.push()
+    defer metal.Metal.pop(pool)
+    let status = recorder.status()
+    s.pause(.None)
+    for frame in 1..16 {
+        if s.menu.is_none() { break }
+        switch_frame(mut t, mut s, recorder, 0.0)?
+        let key = window_input(frame, false, place, s.menu)
+        let _ = t.scene.advance(mut s, 0, key, .None)
+    }
+    verify_view(s.menu.is_none() && s.settings.place == place, "Menu failed to select ${place.name()}")?
+
+    let options = render.Options { time: .Some(s.settings.hour), ..reference_options(place)? }
+    let ctx = t.renderer.ctx
+    let fleet = t.renderer.fleet
+    maps.clear()
+    scope {
+        let shaders = fork { compile_visit(ctx, fleet, place, options, metal.DISPLAY_RGBA) }
+        let worker = fork { try switch_assets(place, options) }
+        recorder.sample(s, t.canvas, .Loading)
+        let proof = try pause_loading(mut t, mut s)
+        let data = std.tasks.Task.join_ok(move worker)
+        let (objects, compiled) = std.tasks.Task.join_ok(move shaders)
+        maps = move objects
+        t.renderer = compiled?
+        let (ink, dots) = proof?
+        verify_view(ink > 200, "Missing title on the loading screen")?
+        verify_view(dots >= 10 && dots < 500, "Expected only the loading dots to move, $dots pixels changed")?
+        t.scene = Scene.upload(mut maps, ctx, data?, options)?
+    }
+    verify_view(t.scene.map.place == place && t.scene.options.time == .Some(s.settings.hour), "Wrong map or hour after loading")?
+    verify_view(s.recording == status && recorder.status() == status, "Recording changed across a map switch")?
+    verify_view(s.menu.is_some() && s.quad.elapsed() == 0.0, "Flight advanced while loading")?
+
+    let _ = t.scene.advance(mut s, 0, Buttons { pressed: A }, .None)
+    let chase = s.settings.profile().camera.chase
+    for frame in 0..180 {
+        let input = window_input(frame, false, place, .None)
+        let _ = t.scene.advance(mut s, WINDOW_STEP, input, .None)
+        if frame == 0 || frame == 37 || frame == 38 || frame == 179 {
+            switch_frame(mut t, mut s, recorder, 1.0 / 60.0)?
+        }
+    }
+    verify_view(s.height > 1.0 && !s.quad.crashed, "Takeoff failed in ${place.name()}")?
+    verify_view(s.settings.profile().camera.chase != chase, "Camera did not change in ${place.name()}")?
+    std.sys.Stdio.eprintln("${place.name()} · resumed at ${s.settings.hour} h · altitude ${fixed(s.height, 2)} m")
+}
+
+priv fn check_switch(ctx: metal.Context)
+    needs { metal.Compiler, std.tasks.Tasks, overlay.Quartz, metal.Metal, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio }
+    fails { metal.Error, workers.Invalid } {
+    let pool = metal.Metal.push()
+    defer metal.Metal.pop(pool)
+    let device = metal.Resources.new()
+    let maps = metal.Resources.new()
+    defer device.clear()
+    defer maps.clear()
+    let s = Session.new(Settings { hour: 21.25, ..Settings.defaults() })
+    let t = switch_take(mut device, mut maps, ctx, s.settings)?
+
+    // Keep this recorder detached. Its bounded channel can hold every
+    // selected frame without a writer, filesystem activity or audio input.
+    let recorder = Recorder.new()
+    defer Recorder.close(move recorder)
+    defer recorder.shutdown()
+    recorder.toggle()
+    visit_workshop(mut t, mut s, recorder)?
+    for place in [world.Place.Varvet, .Appelbacken, .Skaret, .Koket, .Blueprint] {
+        switch_visit(mut t, mut maps, mut s, recorder, place)?
+    }
+}

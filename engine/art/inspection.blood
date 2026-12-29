@@ -1,0 +1,190 @@
+namespace art
+
+// Inspection scenes add a perspective camera, glass and lights. Standard
+// game exports remain plain glTF, with none of these extensions required.
+@derive(Copy, std.Json)
+priv struct Perspective {
+    @std.Json(rename: "aspectRatio") aspect: f64
+    yfov: f64
+    znear: f64
+}
+
+@derive(std.Json)
+priv struct Camera {
+    name: str = "Inspection"
+    @std.Json(rename: "type") kind: str = "perspective"
+    perspective: Perspective
+}
+
+@derive(std.Json)
+priv struct Lamp {
+    @std.Json(rename: "type") kind: str = "point"
+    color: Vec<f64>
+    intensity: f64
+}
+
+@derive(std.Json)
+priv struct LightSet { lights: Vec<Lamp> = [] }
+
+@derive(std.Json)
+priv struct Lamps { @std.Json(rename: "KHR_lights_punctual") light_set: LightSet }
+
+@derive(Copy, std.Json)
+priv struct LightRef { light: u64 }
+
+@derive(Copy, std.Json)
+priv struct LampNode { @std.Json(rename: "KHR_lights_punctual") lamp: LightRef }
+
+@derive(Copy, std.Json)
+priv struct Transmission { @std.Json(rename: "transmissionFactor") transmission: f64 = 0.919 }
+
+@derive(Copy, std.Json)
+priv struct Refraction { ior: f64 = 1.21 }
+
+@derive(Copy, std.Json)
+priv struct Emission { @std.Json(rename: "emissiveStrength") strength: f64 = 1.817 }
+
+@derive(Copy, std.Json)
+priv struct Optics {
+    @std.Json(rename: "KHR_materials_transmission", omit_empty) glass: Option<Transmission> = .None
+    @std.Json(rename: "KHR_materials_ior", omit_empty) refraction: Option<Refraction> = .None
+    @std.Json(rename: "KHR_materials_emissive_strength", omit_empty) emission: Option<Emission> = .None
+}
+
+priv fn transform(x: [f64; 3], y: [f64; 3], z: [f64; 3], point: [f64; 3]) -> Vec<f64> {
+    let a = gltf(x)
+    let b = gltf(y)
+    let c = gltf(z)
+    let d = gltf(point)
+    [
+        a[0], a[1], a[2], 0.0, b[0], b[1], b[2], 0.0,
+        c[0], c[1], c[2], 0.0, d[0], d[1], d[2], 1.0
+    ]
+}
+
+// Mesh vertices are already in glTF coordinates. Conjugate the placement
+// by the change of basis to exchange local Y and minus Z exactly once.
+priv fn placement(point: [f64; 3], axes: [[f64; 3]; 3] = AXES) -> Vec<f64> {
+    transform(axes[0], axes[2], mul(axes[1], -1.0), point)
+}
+
+priv fn camera_axes(eye: [f64; 3], center: [f64; 3]) -> [[f64; 3]; 3] {
+    let back = unit(sub(eye, center))
+    let right = unit(cross(Z, back))
+    [right, cross(back, right), back]
+}
+
+priv fn inspection_finish(swatch: Swatch) -> Material {
+    let material = finish_for(swatch)
+    let label = swatch.name
+    if label.ends_with("@29") {
+        material.pbr_metallic_roughness.base_color_factor = [0.83, 0.921, 0.977, 1.0]
+        material.pbr_metallic_roughness.roughness_factor = 0.059
+        material.extensions = .Some(Optics { glass: .Some(Transmission {}), refraction: .Some(Refraction {}) })
+    } else if label.ends_with("@2") || label.ends_with("@16") {
+        let c = material.pbr_metallic_roughness.base_color_factor
+        material.emissive_factor = [c[0], c[1], c[2]]
+        material.extensions = .Some(Optics { emission: .Some(Emission {}) })
+    } else if label.ends_with("@3") || label.ends_with("@5") || label.ends_with("@10") {
+        material.pbr_metallic_roughness.metallic_factor = 0.877
+        material.pbr_metallic_roughness.roughness_factor = 0.327
+    }
+    move material
+}
+
+priv fn node(mut w: Writer, mut scene: Scene, move item: Node) {
+    scene.nodes.push(w.doc.nodes.len())
+    w.doc.nodes.push(move item)
+}
+
+priv fn model_node(mut w: Writer, mut scene: Scene, name: str, move matrix: Vec<f64>, move primitives: Vec<Primitive>)
+    fails { workers.Invalid } {
+    if primitives.is_empty() { fail invalid("No visible parts for $name") }
+    let id = w.doc.meshes.len()
+    w.doc.meshes.push(Mesh { name: name.clone(), primitives: move primitives })
+    node(mut w, mut scene, Node { name: name.clone(), mesh: .Some(id), matrix: move matrix })
+}
+
+priv fn mount(mut w: Writer, mut scene: Scene, name: str, k: Kit, move matrix: Vec<f64>) fails { workers.Invalid } {
+    let primitives: Vec<Primitive> = []
+    for swatch in k.swatches {
+        let .Some(s) = k.sections.get_view(swatch.name) else { continue }
+        if s.indices.is_empty() { continue }
+        let material = w.doc.materials.len()
+        w.doc.materials.push(inspection_finish(swatch))
+        primitives.push(Writer.primitive(mut w, s, .Some(material)))
+    }
+    model_node(mut w, mut scene, name, move matrix, move primitives)?
+}
+
+priv struct CameraRig {
+    aim: [f64; 3]
+    eye: [f64; 3]
+    lens: f64
+    scale: f64
+    floor: f64 = 0.0
+}
+
+priv fn rig(mut w: Writer, mut scene: Scene, view: CameraRig) fails { workers.Invalid } {
+    let axes = camera_axes(view.eye, view.aim)
+    let aspect: f64 = 16.0 / 9.0
+    let perspective = Perspective {
+        aspect, yfov: 2.0 * (18.0 / aspect / view.lens).atan(), znear: 0.01 * view.scale
+    }
+    w.doc.cameras.push(Camera { perspective })
+    node(mut w, mut scene, Node {
+        name: "Inspection", camera: .Some(0), matrix: transform(axes[0], axes[1], axes[2], view.eye)
+    })
+
+    // glTF has no rectangular light source. Distribute each softbox over
+    // four samples of its luminous area, conserving total luminous flux.
+    let lights = LightSet {}
+    let boxes: [([f64; 3], f64, f64, [f64; 3]); 2] = [
+        ([6.0, 6.0, 8.0], 6.0, 2000.0, [1.0, 0.86, 0.74]),
+        ([-4.0, -6.0, 6.0], 4.0, 1200.0, [0.73, 0.83, 1.0])
+    ]
+    for box in boxes {
+        let (point, width, power, rgb) = box
+        let p = mul(point, view.scale)
+        let basis = camera_axes(p, view.aim)
+        let radius = width * view.scale / 4.0
+        let intensity = 683.0 * power * view.scale * view.scale / (16.0 * PI)
+        for u in SIDES {
+            for v in SIDES {
+                let position = add(p, mul(basis[0], u * radius), mul(basis[1], v * radius))
+                let light = lights.lights.len()
+                let ext = LampNode { lamp: LightRef { light } }
+                lights.lights.push(Lamp { color: [rgb[0], rgb[1], rgb[2]], intensity })
+                node(mut w, mut scene, Node {
+                    name: "Light $light", extensions: .Some(move ext), matrix: placement(position)
+                })
+            }
+        }
+    }
+    w.doc.extensions = .Some(Lamps { light_set: move lights })
+    w.doc.extensions_used = ["KHR_lights_punctual"]
+    for material in w.doc.materials {
+        if material.extensions is .Some(ext) {
+            if ext.glass.is_some() && !w.doc.extensions_used.contains("KHR_materials_transmission") {
+                w.doc.extensions_used.push("KHR_materials_transmission")
+                w.doc.extensions_used.push("KHR_materials_ior")
+            }
+            if ext.emission.is_some() && !w.doc.extensions_used.contains("KHR_materials_emissive_strength") {
+                w.doc.extensions_used.push("KHR_materials_emissive_strength")
+            }
+        }
+    }
+    let floor = Kit {}
+    floor.paint("Slate", [95, 103, 112])
+    let r = 100.0 * view.scale
+    floor.face("Slate", [[-r,-r,0.0], [r,-r,0.0], [r,r,0.0], [-r,r,0.0]])
+    mount(mut w, mut scene, "Inspection floor", floor, placement([0.0, 0.0, view.floor-0.002]))?
+}
+
+test "inspection matrices carry local up to glTF Y and point a camera along minus Z" {
+    let basis = camera_axes([3.0, 4.0, 0.0], ZERO)
+    assert length(sub(cross(basis[0], basis[1]), basis[2])) < 1e-12
+    let m = placement([4.0, 12.0, 15.0], [Y, mul(X, -1.0), Z])
+    assert m[2] == -1.0 && m[5] == 1.0 && m[8] == 1.0
+    assert m[12] == 4.0 && m[13] == 15.0 && m[14] == -12.0
+}

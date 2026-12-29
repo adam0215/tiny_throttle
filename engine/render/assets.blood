@@ -1,0 +1,210 @@
+namespace render
+
+// Tony McMapface, Tomasz Stachowiak, revision 0f249d36. The DX10 header
+// specifies three nine-bit mantissas and one shared exponent per texel.
+pub fn color_lut() -> Vec<u8> needs { std.sys.Fs } fails { workers.Invalid } {
+    let b = workers.asset("art/color/tony.dds")?
+    if b.len() != 148 + 48 * 48 * 48 * 4 || std.bytes.load_u32_le(b, 84) != 0x30315844
+       || std.bytes.load_u32_le(b, 128) != 67 {
+        fail workers.Invalid { message: "Invalid shared-exponent colour table" }
+    }
+    move b
+}
+
+priv fn sky(mut r: metal.Resources, ctx: metal.Context, bytes: [u8]) -> metal.Id
+    needs { metal.Metal } fails { metal.Error } {
+    if bytes.is_empty() {
+        let t = r.texture(ctx, metal.Texture { width: 1, height: 1 })?
+        let black: [u8; 4] = [0; 4]
+        metal.Metal.upload(t, metal.Region { width: 1, height: 1 }, 0, 0, black, 4, 4)
+        return t
+    }
+    let image = r.texture(ctx, metal.Texture { width: 4096, height: 1024, format: 212, levels: 4 })?
+    let at: u64 = 8
+    for level in 0..4 {
+        let width = 4096u64 >> level
+        let height = 1024u64 >> level
+        let row = width / 8 * 16
+        let size = row * (height / 8)
+        let area = metal.Region { width, height }
+        metal.Metal.upload(image, area, level, 0, bytes[at..(at + size)], row, size)
+        at += size
+    }
+    image
+}
+
+@derive(Copy)
+pub struct SurfaceBuffers {
+    pub vertices: metal.Id
+    pub indices: metal.Id
+    pub transforms: metal.Id
+}
+
+@derive(Copy)
+pub struct GroundBuffers {
+    pub vertices: metal.Id
+    pub indices: metal.Id
+}
+
+pub struct Inspection {
+    pub buffers: SurfaceBuffers
+    pub plan: world.Plan
+}
+
+pub struct Map {
+    pub place: world.Place
+    pub site: world.Site
+    pub chimney: Option<flight.V>
+    pub sources: Sources
+    pub air: Option<metal.Stream>
+    pub geometry: SurfaceBuffers
+    pub hills: Option<Hills>
+    pub meadow: world.Meadow
+    pub coast: world.Coast
+    pub beds: Option<GroundBuffers>
+    pub surf: Option<GroundBuffers>
+    pub water: Option<Basin>
+    pub land: Option<GroundBuffers> = .None
+    pub swatch: Option<Inspection>
+    pub contacts: Option<Inspection>
+    pub ids: metal.Stream
+    pub objects: world.Plan
+    pub terrain: world.Plan
+    pub sky: metal.Id
+    pub field: Sky
+    pub tony: metal.Id
+    pub lights: Transport
+    pub sun: Sun
+    pub probes: ReflectionMaps
+    pub clock_maps: Option<LightMaps> = .None
+}
+
+pub struct Lists {
+    rays: Option<Rays> = .None
+    drift: Drift = Drift {}
+    cards: Cards = Cards {}
+    pub waves: Vec<world.Wake> = []
+    pub plumes: Vec<world.Smoke> = []
+    pub objects: world.Scratch
+    pub plants: world.MeadowScratch
+    pub eye: Eye = Eye {}
+    pub lit: Option<LightKey> = .None
+    pub field: [[f32; 4]; 4] = [[0.0; 4]; 4]
+    pub cells: [u32; 256] = [0; 256]
+    pub regions: Vec<u32> = []
+    pub showcase: Option<flight.Drone> = .None
+}
+
+@derive(Copy, Eq)
+pub struct LightKey {
+    pub day: world.Daylight
+    pub indirect: f32
+    pub fog: f32
+    pub probes: [[f32; 4]; 6]
+    pub preview: bool
+}
+
+pub fn Map.lists_for(m: Map, options: Options) -> Lists {
+    let lists = m.lists()
+    if options.stove && m.chimney is .Some(mouth) { lists.plumes.push(world.Smoke.new(mouth)) }
+    move lists
+}
+
+pub fn Map.lists(m: Map) -> Lists {
+    let objects = m.objects.scratch()
+    if m.swatch is .Some(shape) { enlarge(mut objects, shape.plan) }
+    if m.contacts is .Some(scene) { enlarge(mut objects, scene.plan) }
+    let lists = Lists { objects: move objects, plants: m.meadow.scratch() }
+    if m.air.is_some() {
+        lists.drift = history()
+        lists.cards = empty_cards()
+    }
+    if m.place.wet() { lists.waves.push(world.Wake.new(m.site)) }
+    move lists
+}
+
+priv fn enlarge(mut s: world.Scratch, plan: world.Plan) {
+    if plan.parts.len() > s.ids.len() { s.ids = Vec.filled(plan.parts.len(), 0) }
+    if plan.batches.len() * 3 > s.commands.len() { s.commands = Vec.filled(plan.batches.len() * 3, frame.Draw {}) }
+}
+
+priv fn inspection(mut r: metal.Resources, ctx: metal.Context, move data: world.Geometry)
+    -> Inspection needs { metal.Metal } fails { metal.Error } {
+    let world.Geometry { vertices, indices, transforms, plan } = move data
+    let buffers = SurfaceBuffers {
+        vertices: r.data(ctx, vertices)?, indices: r.data(ctx, indices)?, transforms: r.data(ctx, transforms)?
+    }
+    Inspection { buffers, plan: move plan }
+}
+
+priv fn indexed_layer(mut r: metal.Resources, ctx: metal.Context, vertices: [u8], indices: [u8])
+    -> Option<GroundBuffers> needs { metal.Metal } fails { metal.Error } {
+    if vertices.is_empty() || indices.is_empty() { return .None }
+    .Some(GroundBuffers { vertices: r.data(ctx, vertices)?, indices: r.data(ctx, indices)? })
+}
+
+pub fn upload(mut r: metal.Resources, ctx: metal.Context, move data: Prepared)
+    -> Map needs { metal.Metal } fails { metal.Error } {
+    let Prepared {
+        chimney, site, scenery, land, shore, light, material, panorama, lut, swatch, contacts
+        initial, field, horizon, meadow, coast, sources
+    } = move data
+    let high = light.report.quality == .Final
+    let water = install_shore(mut r, ctx, site, light.footprints, move shore)?
+    site.atlas = []
+    site.boundary = []
+    let lights = Transport.upload(mut r, ctx, move light, move material)?
+    let main = inspection(mut r, ctx, move scenery)?
+    let Inspection { buffers: geometry, plan } = move main
+    let amount = plan.parts.len()
+    let sample: Option<Inspection> = .None
+    let debug: Option<Inspection> = .None
+    if move swatch is .Some(g) {
+        amount = std.num.max(amount, g.plan.parts.len())
+        sample = .Some(inspection(mut r, ctx, move g)?)
+    }
+    if move contacts is .Some(g) {
+        amount = std.num.max(amount, g.plan.parts.len())
+        debug = .Some(inspection(mut r, ctx, move g)?)
+    }
+    let world.Land { indices: grid, plan: terrain } = move land
+    let ground = indexed_layer(mut r, ctx, site.ground, grid)?
+    site.ground = []
+    let beds = indexed_layer(mut r, ctx, meadow.beds, meadow.indices)?
+    meadow.uploaded()
+    let surf = indexed_layer(mut r, ctx, coast.spans, coast.indices)?
+    coast.uploaded()
+    let tony = r.texture(ctx, metal.Texture { width: 48, height: 48, depth: 48, format: metal.RGB9E5 })?
+    metal.Metal.upload(tony, metal.Region { width: 48, height: 48, depth: 48 }, 0, 0, lut.view_of()[148..], 192, 9216)
+    let photo = sky(mut r, ctx, panorama)?
+    let sun = Sun.new(mut r, ctx, site.place, high)?
+    let probes = ReflectionMaps.new(mut r, ctx, lights.reflections, high)?
+    let ids = metal.Stream.new(mut r, ctx, amount * 4)?
+    let air: Option<metal.Stream> = .None
+    if site.place != .Blueprint { air = .Some(metal.Stream.new(mut r, ctx, CARD_LIMIT * CARD_FLOATS * 4)?) }
+    Map {
+        air, sources: move sources
+        meadow: move meadow, coast: move coast, beds, surf
+        chimney, ids, water: move water, place: site.place, site: move site, geometry, land: ground, objects: move plan, terrain: move terrain
+        hills: hills(mut r, ctx, horizon, initial)?
+        sky: photo, field: move field, lights: move lights, sun, probes, tony
+        swatch: move sample, contacts: move debug
+    }
+}
+
+@derive(Copy)
+pub struct Craft {
+    pub vertices: metal.Id, pub indices: metal.Id
+    pub opaque: workers.Span, pub clear: workers.Span
+    pub silhouette: workers.Span = workers.Span {}
+    pub parked: [workers.Span; 2] = [workers.Span {}; 2]
+}
+
+pub fn aircraft(mut r: metal.Resources, ctx: metal.Context, model: workers.Aircraft)
+    -> Craft needs { metal.Metal } fails { metal.Error } {
+    let layers = model.layers()
+    Craft {
+        vertices: r.data(ctx, model.points)?, indices: r.data(ctx, layers.ordered)?
+        opaque: layers.opaque, clear: layers.clear
+    }
+}

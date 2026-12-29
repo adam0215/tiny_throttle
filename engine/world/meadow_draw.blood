@@ -1,0 +1,114 @@
+namespace world
+
+priv const SHOOTS: u64 = 32
+priv const GRASS_DETAIL: u64 = SHOOTS * 6 + 12
+priv const GRASS_DISTANT: u64 = 8 * 6
+priv const STALK_BASE: u64 = 8 + SHOOTS * 4
+priv const STALK_VERTICES: u64 = 64
+priv const STALK_INDICES: u64 = (6 + 4 + 8 * 4) * 3
+priv const GRASS_FULL: u64 = GRASS_DETAIL + STALK_INDICES * SHOOTS
+priv const REED_BASE: u64 = STALK_BASE + SHOOTS * STALK_VERTICES
+priv const BLADES: u64 = 11
+priv const REED_INDICES: u64 = BLADES * 18 + 5 * 5 * 6
+
+priv fn stem_quad(mut bytes: Vec<u8>, a: u64) {
+    pack_triangle(mut bytes, a, a + 1, a + 2)
+    pack_triangle(mut bytes, a + 2, a + 1, a + 3)
+}
+
+/// The first eight shoots survive at distance. A closer bed reveals
+/// all stems, curling flags and eight nodding spikelets per stalk.
+priv fn planting_indices() -> Vec<u8> {
+    let indices: Vec<u8> = Vec.with_capacity(2 * (GRASS_FULL + REED_INDICES))
+    for i in 0..SHOOTS {
+        let a = 8 + i * 4
+        pack_triangle(mut indices, a, a + 1, a + 2)
+        pack_triangle(mut indices, a, a + 2, a + 3)
+    }
+    for i in 0..4 { pack_triangle(mut indices, i, (i + 1) % 4, 4) }
+    for i in 0..SHOOTS {
+        let stem = STALK_BASE + i * STALK_VERTICES
+        for offset in [0u64, 2u64, 4u64, 8u64, 12u64] { stem_quad(mut indices, stem + offset) }
+        for branch in 0..8 {
+            let b = stem + 16 + branch * 6
+            stem_quad(mut indices, b)
+            stem_quad(mut indices, b + 2)
+        }
+    }
+    for leaf in 0..BLADES {
+        for row in 0..3 { stem_quad(mut indices, REED_BASE + leaf * 8 + row * 2) }
+    }
+    for row in 0..5 {
+        let first = REED_BASE + BLADES * 8 + row * 5
+        for column in 0..5 {
+            let a = first + column
+            let b = first + (column + 1) % 5
+            pack_triangle(mut indices, a, b, a + 5)
+            pack_triangle(mut indices, b, b + 5, a + 5)
+        }
+    }
+    move indices
+}
+
+pub struct MeadowScratch {
+    pub commands: Vec<frame.Draw>
+    ranges: Vec<[u32; 3]>
+}
+
+pub fn Meadow.scratch(m: Meadow) -> MeadowScratch {
+    MeadowScratch {
+        commands: Vec.filled(m.patches.len(), frame.Draw {})
+        ranges: Vec.filled(m.patches.len(), [0; 3])
+    }
+}
+
+/// The far partition is filled backwards. Join either ordering without
+/// sorting or exposing hidden beds across an occluded row.
+priv fn merge_beds(ranges: [[u32; 3]], detail: u64, mut commands: [frame.Draw]) -> u64 {
+    let levels = [GRASS_FULL, GRASS_DETAIL, GRASS_DISTANT]
+    let i: u64 = 0
+    let emitted: u64 = 0
+    while i < ranges.len() {
+        let span = ranges[i]
+        let kind = span[2]
+        i += 1
+        while i < ranges.len() {
+            let next = ranges[i]
+            if next[2] != kind || (next[1] != span[0] && next[0] != span[1]) { break }
+            span[0] = std.num.min(span[0], next[0])
+            span[1] = std.num.max(span[1], next[1])
+            i += 1
+        }
+        let count = levels[detail]
+        let mesh = if kind == REEDS { frame.Mesh { first: GRASS_FULL, count: REED_INDICES } }
+            else if kind == SEAM { frame.Mesh { count: 12 } }
+            else if kind == OATS { frame.Mesh { count } }
+            else { frame.Mesh { count: std.num.min(count, GRASS_DETAIL) } }
+        commands[emitted] = frame.Draw {
+            mesh, start: span[0].to_u64(), count: (span[1] - span[0]).to_u64(), detail
+        }
+        emitted += 1
+    }
+    emitted
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+pub fn Meadow.try_visible(m: Meadow, camera: frame.Frustum, mut scratch: MeadowScratch)
+    -> u64 fails { frame.CapacityExceeded } {
+    if scratch.commands.len() < m.patches.len() { fail frame.CapacityExceeded {} }
+    let counts = camera.collect(m.patches, m.clusters, mut scratch.ranges, MEADOW_CLOSE / PANICLE)?
+    let start: u64 = 0
+    let draws: u64 = 0
+    for detail in 0..3 {
+        let end = start + counts[detail]
+        let n = merge_beds(scratch.ranges.view_of()[start..end], detail, mut scratch.commands[draws..])
+        draws += n
+        start = end
+    }
+    draws
+}
+
+/// Scratch from this meadow holds one command per patch before merging.
+pub fn Meadow.visible(m: Meadow, camera: frame.Frustum, mut scratch: MeadowScratch) -> u64 {
+    m.try_visible(camera, mut scratch) catch { _ => { assert false; 0 } }
+}

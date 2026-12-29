@@ -1,0 +1,33 @@
+namespace world
+
+test "mesh sloping roofs shelter the floor and leave the ridge exposed" {
+    let roof = Surface {
+        center: flight.v(0.0, 0.0, 4.0), size: flight.v(12.0, 6.0, 0.17)
+        rotation: flight.Q.axis(flight.X, 0.35), paint: [0.5; 4], shape: 0, model: 0, group: 0
+    }
+    let grid = Roofs.over([roof], .Varvet)
+    assert grid.rain(flight.V {}) < 0.01
+    assert grid.rain(flight.v(0.0, 0.0, 4.7)) > 0.99
+    assert grid.rain(flight.v(0.0, 5.0, 1.0)) > 0.99
+    assert grid.rain(flight.v(-305.0, 1.0, 0.0)) > 0.99
+}
+
+test "mesh treatments match the shader palette across all five sites" {
+    provide { std.sys.Host } {
+        let seen = [false; 13]
+        let code = treatments()
+        assert code.contains("constant uint PLAIN=0u;") && code.contains("constant uint INSET_LAMP=12u;")
+        for place in PLACES {
+            let scene = place.scene()?
+            let roofs = Roofs.over(scene.surfaces, place)
+            for s in scene.surfaces {
+                if s.shape == 9 { continue }
+                let bits = roofs.finish(s, .Some(place), flight.Field {})
+                let age = (bits >> 16) & 255
+                assert age >= 81 && age <= 253
+                seen[(bits >> 24).to_u64()] = true
+            }
+        }
+        for found in seen { assert found }
+    }
+}

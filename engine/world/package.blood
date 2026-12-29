@@ -1,0 +1,10 @@
+Package {
+    name: "frottle-world"
+    test_caps: [.Stdio]
+    caps: [.Fs]
+    deps: [
+        Dep { name: "frottle-flight", caps: [] }
+        Dep { name: "frottle-frame", caps: [] }
+        Dep { name: "frottle-workers", caps: [.Fs] }
+    ]
+}

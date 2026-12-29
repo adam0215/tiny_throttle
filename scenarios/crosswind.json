@@ -1,0 +1,12 @@
+{
+  "name": "open-air-crosswind",
+  "quad": {},
+  "wind_mps": [8, 0, 0],
+  "position_m": [0, 0, 10],
+  "segments": [
+    {
+      "ticks": 1, "throttle": 0,
+      "expect": {"wind_mps": [8, 0, 0], "velocity_mps": [0.006608, 0, -0.0196133], "airspeed_mps": 7.99342, "tolerance": 0.00001}
+    }
+  ]
+}

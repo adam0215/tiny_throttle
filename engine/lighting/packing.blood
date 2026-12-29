@@ -1,0 +1,139 @@
+namespace lighting
+
+/// Up to 2 × 2 × 3 consecutive bricks share their boundary samples.
+/// A cut through a large quay must never share samples with its underside.
+priv struct Slot {
+    origin: flight.V
+    intervals: u64
+    position: [u64; 3] = [0; 3]
+    skip: [u64; 3] = [0; 3]
+    cut_below: bool
+    placed: bool = false
+}
+
+@derive(Copy)
+priv struct BrickTile {
+    first: u64
+    span: [u64; 3] = [1; 3]
+    intervals: u64
+}
+
+priv struct BrickLayout {
+    bins: Bins
+    slots: Vec<Slot>
+    dims: [u64; 3]
+    intervals: u64
+    used: u64
+}
+
+priv fn extent(tile: BrickTile) -> [u64; 3] {
+    [
+        1 + tile.span[0] * tile.intervals,
+        1 + tile.span[1] * tile.intervals,
+        1 + tile.span[2] * tile.intervals,
+    ]
+}
+
+@inline
+priv fn members(tile: BrickTile, dims: [u64; 3], add: (u64, [u64; 3]) -> ()) {
+    for z in 0..tile.span[2] {
+        for y in 0..tile.span[1] {
+            for x in 0..tile.span[0] {
+                let cell = tile.first + x + dims[0] * (y + dims[1] * z)
+                add(cell, [x, y, z])
+            }
+        }
+    }
+}
+
+priv fn fits(tile: BrickTile, slots: [Slot], map: [u32], dims: [u64; 3]) -> bool {
+    let ok = true
+    members(tile, dims) { cell, delta =>
+        let id = map[cell].to_u64()
+        if id == 0 { ok = false } else {
+            let item = slots[id - 1]
+            if item.placed || item.intervals != tile.intervals || (delta[2] != 0 && item.cut_below) {
+                ok = false
+            }
+        }
+    }
+    ok
+}
+
+priv fn tile_key(tile: BrickTile) -> u64 {
+    let e = extent(tile)
+    e[0] + (e[1] << 8) + (e[2] << 16)
+}
+
+priv fn arrange(mut slots: [Slot], map: [u32], dims: [u64; 3], intervals: u64) -> [u64; 3] {
+    let tiles: Vec<BrickTile> = []
+    for first in 0..map.len {
+        let index = map[first].to_u64()
+        if index == 0 || slots[index - 1].placed { continue }
+        let tile = BrickTile { first, intervals: slots[index - 1].intervals }
+        let start = coords(first, dims)
+        for axis in [0u64, 1, 2, 2] {
+            if start[axis] + tile.span[axis] >= dims[axis] { continue }
+            let next = tile
+            next.span[axis] += 1
+            if fits(next, slots, map, dims) { tile = next }
+        }
+        members(tile, dims) { cell, delta =>
+            let i = map[cell].to_u64() - 1
+            slots[i].placed = true
+            for axis in 0..3 {
+                slots[i].position[axis] = delta[axis] * tile.intervals
+                slots[i].skip[axis] = std.num.min(1, delta[axis])
+            }
+        }
+        tiles.push(tile)
+    }
+
+    // The row width is a multiple of both possible fine brick widths.
+    let side = (intervals + 1) * (2 * intervals + 1) * (if intervals == 8 { 1 } else { 3 })
+    tiles.sort_by { a, b =>
+        let x = tile_key(a)
+        let y = tile_key(b)
+        if x > y || (x == y && a.first < b.first) { .Less }
+        else if a.first == b.first { .Equal }
+        else { .Greater }
+    }
+
+    let corner = [0u64; 3]
+    let row: u64 = 0
+    let layer: u64 = 0
+    for tile in tiles {
+        let size = extent(tile)
+        if corner[0] + size[0] > side {
+            corner[0] = 0
+            corner[1] += row
+            row = 0
+        }
+        if corner[1] + size[1] > side {
+            corner = [0, 0, corner[2] + layer]
+            row = 0
+            layer = 0
+        }
+        members(tile, dims) { cell, _ =>
+            let i = map[cell].to_u64() - 1
+            for axis in 0..3 { slots[i].position[axis] += corner[axis] }
+        }
+        corner[0] += size[0]
+        row = std.num.max(row, size[1])
+        layer = std.num.max(layer, size[2])
+    }
+    [side, side, std.num.max(1, corner[2] + layer)]
+}
+
+priv fn brick_table(layout: BrickLayout, mut atlas: [u8]) {
+    for i in 0..layout.slots.len() {
+        let slot = layout.slots[i]
+        let p = slot.position
+        let bits = p[0] | (p[1] << 8) | (p[2] << 16) | (slot.intervals << 28)
+        std.bytes.store_u32_le_slice(mut atlas, layout.bins.rows[i].cell * 4, bits.to_u32())
+    }
+}
+
+priv fn brick_bytes(layout: BrickLayout) -> u64 {
+    layout.dims[0] * layout.dims[1] * layout.dims[2] * 4
+}

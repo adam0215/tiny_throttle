@@ -1,0 +1,78 @@
+namespace workers
+
+/// Ogg's CRC feeds the most significant bit first, with no initial or final XOR.
+priv fn ogg_crc(page: [u8]) -> u32 {
+    let crc: u32 = 0
+    for i in 0..page.len() {
+        crc ^= page[i].to_u32() << 24
+        for _ in 0..8 {
+            let high = (crc >> 31) != 0
+            crc = crc << 1
+            if high { crc ^= 0x04c11db7 }
+        }
+    }
+    crc
+}
+
+pub struct Ogg {
+    priv page: Vec<u8> = []
+    priv lacing: Vec<u8> = []
+    priv payload: Vec<u8> = []
+    priv sequence: u32 = 0
+}
+
+pub fn Ogg.new() -> Ogg { Ogg {} }
+
+pub fn Ogg.packet(mut o: Ogg, packet: [u8]) fails { Invalid } {
+    let n = packet.len()
+    if o.lacing.len() + n / 255 + 1 > 255 { fail Invalid { message: "Too many packets on one Ogg page" } }
+    for _ in 0..n / 255 { o.lacing.push(255) }
+    o.lacing.push((n % 255).to_u8())
+    o.payload.push_bytes(packet)
+}
+
+pub fn Ogg.flush(mut o: Ogg, file: std.os.Fd, granule: u64, final: bool) needs { std.sys.Fs } fails { Invalid } {
+    let flags: u8 = if o.sequence == 0 { 2 } else if final { 4 } else { 0 }
+    o.page.clear()
+    o.page.push_bytes("OggS")
+    o.page.push(0)
+    o.page.push(flags)
+    o.page.push_u64_le(granule)
+    o.page.push_u32_le(1)
+    o.page.push_u32_le(o.sequence)
+    o.page.push_u32_le(0)
+    o.page.push(o.lacing.len().to_u8())
+    o.page.push_bytes(o.lacing)
+    o.page.push_bytes(o.payload)
+    let crc = ogg_crc(o.page)
+    std.bytes.store_u32_le_slice(mut o.page, 22, crc)
+    write_bytes(file, o.page)?
+    o.sequence += 1
+    o.lacing.clear()
+    o.payload.clear()
+}
+
+pub fn Ogg.headers(mut o: Ogg, file: std.os.Fd, delay: u16) needs { std.sys.Fs } fails { Invalid } {
+    let bytes: Vec<u8> = []
+    bytes.push_bytes("OpusHead")
+    bytes.push_bytes([1, 1])
+    bytes.push_u16_le(delay)
+    bytes.push_u32_le(48000)
+    bytes.push_bytes([0, 0, 0])
+    o.packet(bytes)?
+    o.flush(file, 0, false)?
+    bytes.clear()
+    bytes.push_bytes("OpusTags")
+    bytes.push_u32_le(13)
+    bytes.push_bytes("Tiny Throttle")
+    bytes.push_u32_le(0)
+    o.packet(bytes)?
+    o.flush(file, 0, false)?
+}
+
+test "Ogg lacing terminates an exact multiple of 255 bytes" {
+    let o = Ogg {}
+    o.packet([0; 510])?
+    assert o.lacing.len() == 3 && o.lacing[0] == 255 && o.lacing[1] == 255 && o.lacing[2] == 0
+    assert ogg_crc("123456789") == 0x89a1897f
+}

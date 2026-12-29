@@ -1,0 +1,173 @@
+namespace flight
+
+/// +X forward, +Y left and +Z up. SI units throughout the flight kernel.
+@derive(Copy, Eq, Show)
+pub struct V {
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+    pub z: f32 = 0.0
+}
+
+pub const X: V = V { x: 1.0 }
+pub const Y: V = V { y: 1.0 }
+pub const Z: V = V { z: 1.0 }
+pub const RAD: f32 = std.f32.PI / 180.0
+pub const DEG: f32 = 57.29577951308232
+
+pub fn v(x: f32, y: f32, z: f32) -> V { V { x, y, z } }
+pub fn V.from_array(a: [f32; 3]) -> V { v(a[0], a[1], a[2]) }
+pub fn V.array(a: V) -> [f32; 3] { [a.x, a.y, a.z] }
+pub fn V.add(a: V, b: V) -> V { v(a.x + b.x, a.y + b.y, a.z + b.z) }
+pub fn V.sub(a: V, b: V) -> V { v(a.x - b.x, a.y - b.y, a.z - b.z) }
+pub fn V.mul(a: V, b: V) -> V { v(a.x * b.x, a.y * b.y, a.z * b.z) }
+pub fn V.scale(a: V, k: f32) -> V { v(a.x * k, a.y * k, a.z * k) }
+pub fn V.div(a: V, k: f32) -> V { v(a.x / k, a.y / k, a.z / k) }
+pub fn V.neg(a: V) -> V { v(-a.x, -a.y, -a.z) }
+pub fn V.abs(a: V) -> V { v(a.x.abs(), a.y.abs(), a.z.abs()) }
+pub fn V.min(a: V, b: V) -> V { v(a.x.min(b.x), a.y.min(b.y), a.z.min(b.z)) }
+pub fn V.max(a: V, b: V) -> V { v(a.x.max(b.x), a.y.max(b.y), a.z.max(b.z)) }
+pub fn V.clamp(a: V, lo: f32, hi: f32) -> V {
+    v(a.x.clamp(lo, hi), a.y.clamp(lo, hi), a.z.clamp(lo, hi))
+}
+
+pub fn V.finite(a: V) -> bool { a.x.is_finite() && a.y.is_finite() && a.z.is_finite() }
+pub fn V.dot(a: V, b: V) -> f32 { a.x * b.x + a.y * b.y + a.z * b.z }
+pub fn V.cross(a: V, b: V) -> V {
+    v(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x)
+}
+
+pub fn V.norm2(a: V) -> f32 { a.dot(a) }
+pub fn V.length(a: V) -> f32 { a.norm2().sqrt() }
+pub fn V.unit(a: V) -> V {
+    let n: f32 = 1.0 / a.length()
+    if n.is_finite() && n > 0.0 { a.scale(n) } else { V {} }
+}
+pub fn V.lerp(a: V, b: V, t: f32) -> V { a.add(b.sub(a).scale(t)) }
+
+@derive(Copy, Eq, Show)
+pub struct Q {
+    pub xyz: V = V {}
+    pub w: f32 = 1.0
+}
+
+pub fn Q.from_array(a: [f32; 4]) -> Q { Q { xyz: v(a[0], a[1], a[2]), w: a[3] } }
+pub fn Q.array(q: Q) -> [f32; 4] { [q.xyz.x, q.xyz.y, q.xyz.z, q.w] }
+pub fn Q.axis(axis: V, angle: f32) -> Q {
+    let (s, c) = (angle * 0.5).sin_cos()
+    Q { xyz: axis.scale(s), w: c }
+}
+pub fn Q.scaled_axis(a: V) -> Q {
+    let angle = a.length()
+    if angle == 0.0 { Q {} } else { Q.axis(a.div(angle), angle) }
+}
+pub fn Q.inverse(q: Q) -> Q { Q { xyz: q.xyz.neg(), w: q.w } }
+pub fn Q.dot(a: Q, b: Q) -> f32 { (a.xyz.x * b.xyz.x + a.xyz.y * b.xyz.y) + (a.xyz.z * b.xyz.z + a.w * b.w) }
+pub fn Q.normalized(q: Q) -> Q {
+    let k: f32 = 1.0 / q.dot(q).sqrt()
+    Q { xyz: q.xyz.scale(k), w: q.w * k }
+}
+pub fn Q.mul(a: Q, b: Q) -> Q {
+    let u = a.xyz
+    let t = b.xyz
+    Q {
+        xyz: v(a.w * t.x + u.x * b.w + (u.y * t.z - u.z * t.y),
+               a.w * t.y - u.x * t.z + (u.y * b.w + u.z * t.x),
+               a.w * t.z + u.x * t.y + (u.z * b.w - u.y * t.x))
+        w: a.w * b.w - u.x * t.x - (u.y * t.y + u.z * t.z)
+    }
+}
+pub fn Q.rotate(q: Q, a: V) -> V {
+    let u = q.xyz
+    a.scale(q.w * q.w - u.dot(u)).add(u.scale(a.dot(u) * 2.0)).add(u.cross(a).scale(q.w * 2.0))
+}
+/// Fuse the last product of each cross component when tracking a visual target.
+/// The flight integrator keeps its own replay-stable rounding in rotate().
+pub fn Q.rotate_fused(q: Q, a: V) -> V {
+    let u = q.xyz
+    let cross = v(
+        std.f32.fma(-u.z, a.y, u.y * a.z),
+        std.f32.fma(-u.x, a.z, u.z * a.x),
+        std.f32.fma(-u.y, a.x, u.x * a.y),
+    )
+    a.scale(q.w * q.w - u.dot(u)).add(u.scale(a.dot(u) * 2.0)).add(cross.scale(q.w * 2.0))
+}
+
+pub fn Q.lerp(a: Q, b: Q, t: f32) -> Q {
+    let f = if a.dot(b) < 0.0 { -t } else { t }
+    Q { xyz: a.xyz.scale(1.0 - t).add(b.xyz.scale(f)), w: a.w * (1.0 - t) + b.w * f }.normalized()
+}
+
+/// Symmetric inertia tensor. All builds have left-right symmetry and may couple roll and yaw.
+@derive(Copy)
+pub struct Inertia { pub diagonal: V, pub xz: f32 }
+
+pub fn Inertia.apply(i: Inertia, a: V) -> V {
+    i.diagonal.mul(a).add(v(i.xz * a.z, 0.0, i.xz * a.x))
+}
+pub fn Inertia.solve(i: Inertia, a: V) -> V {
+    let d = i.diagonal
+    let xz = -i.xz * d.y
+    let inverse: f32 = 1.0 / (i.xz * xz + d.z * (d.x * d.y))
+    let adjugate = v(d.y * d.z, d.z * d.x - i.xz * i.xz, d.x * d.y)
+    Inertia { diagonal: adjugate.scale(inverse), xz: xz * inverse }.apply(a)
+}
+
+test "positive rotations follow the body convention" {
+    let q = Q.axis(Z, std.f32.HALF_PI)
+    assert q.rotate(X).sub(Y).length() < 0.000001
+    assert q.inverse().rotate(Y).sub(X).length() < 0.000001
+}
+
+/// Interpolate along the shorter arc. The camera and its six acoustic
+/// paths share these orientations between simulation ticks.
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+pub fn Q.slerp(a: Q, b: Q, t: f32) -> Q {
+    let dot = a.dot(b)
+    if dot.abs() > 1.0 - std.f32.EPSILON { return a.lerp(b, t) }
+    // DirectXMath minimax coefficients (XMScalarACos and XMVectorSin).
+    // For the shorter arc, theta and both interpolation angles are all
+    // in [0, pi/2]. Evaluate their sines together in one SIMD register.
+    let x = dot.abs()
+    let p = -0.0012624911 * x + 0.00667009
+    p = (p * x - 0.017088126) * x + 0.03089188
+    p = (p * x - 0.050174303) * x + 0.08897899
+    p = (p * x - 0.2145988) * x + 1.5707963
+    let theta = p * (1.0 - x).sqrt()
+
+    let weights = if t >= 0.0 && t <= 1.0 {
+        let terms = std.simd.f32x4.from_array([1.0 - t, t, 1.0, 0.0])
+        let phase = terms * std.simd.f32x4.splat(theta)
+        let square = phase * phase
+        let sine = std.simd.f32x4.splat(-2.3889859e-8)
+        for k in [2.7525562e-6f32, -0.00019840874, 0.008333331, -0.16666667, 1.0] {
+            sine = std.simd.f32x4.fma(sine, square, std.simd.f32x4.splat(k))
+        }
+        lanes(sine * phase)
+    } else {
+        // Extrapolation may extend beyond the polynomial's domain.
+        [((1.0 - t) * theta).sin(), (t * theta).sin(), theta.sin(), 0.0]
+    }
+    let wa = std.simd.f32x4.splat(weights[0])
+    let wb = std.simd.f32x4.splat(if dot < 0.0 { -weights[1] } else { weights[1] })
+    let first = std.simd.f32x4.from_array(a.array())
+    let last = std.simd.f32x4.from_array(b.array())
+    let blend = std.simd.f32x4.fma(last, wb, first * wa)
+    Q.from_array(lanes(blend / std.simd.f32x4.splat(weights[2])))
+}
+test "spherical interpolation preserves angular speed and takes the shorter arc" {
+    let start = Q.axis(Z, -0.5)
+    let finish = Q.axis(Z, 2.5)
+    let opposite = Q { xyz: finish.xyz.neg(), w: -finish.w }
+    for i in 0..=128 {
+        let t = i.to_f32() / 128.0
+        let actual = start.slerp(finish, t)
+        let expected = Q.axis(Z, -0.5 + t * 3.0).rotate(X)
+        assert (actual.dot(actual) - 1.0).abs() < 0.000002
+        assert actual.rotate(X).sub(expected).norm2() < 0.00000000001
+        assert start.slerp(opposite, t).rotate(X).sub(expected).norm2() < 0.00000000001
+    }
+    let same = finish.slerp(opposite, 0.37)
+    assert same.rotate(X).sub(finish.rotate(X)).norm2() < 0.00000000001
+    let extended = start.slerp(finish, 1.5)
+    assert extended.rotate(X).sub(Q.axis(Z, 4.0).rotate(X)).norm2() < 0.00000000001
+}

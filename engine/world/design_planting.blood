@@ -1,0 +1,111 @@
+namespace world
+
+/// The caller supplies the finished ground under roots and fallen fruit,
+/// including raised garden beds and sloping orchard rows.
+priv fn apple(mut s: Scene, base: flight.V, scale: f32, fruit: bool, earth: (f32, f32) -> flight.V) {
+    let seed = LeafSeed { state: base.x.to_bits().rotate_left(9) ^ base.y.to_bits() }
+    let fork = base.add(flight.v(
+        seed.range(-0.327, 0.253), seed.range(-0.239, 0.242), seed.range(0.98, 1.54),
+    ).scale(scale))
+    let flare = flight.v(seed.range(-0.08, 0.106), seed.range(-0.083, 0.081), 0.0)
+    s.limb(base.sub(flight.Z.scale(0.176)), fork.add(flight.Z.scale(0.052)), 0.266 * scale, BARK)
+    let rotation = seed.range(0.0, std.f32.TAU)
+    // Keep the cut aligned with the trunk without advancing the random sequence.
+    if fruit {
+        let start = lerp_point(base, fork, 0.592 + 0.154 * rotation.cos())
+        let axis = flight.v(rotation.cos(), rotation.sin(), 0.493).unit()
+        let rim = start.add(axis.scale(0.157 * scale))
+        let q = arc(flight.Z, axis)
+        rod(mut s, start, rim, 0.098 * scale, tint(BARK, 1.15))
+        let layers: [(f32, f32, [f32; 4]); 2] = [
+            (0.0, 0.086, [0.431, 0.313, 0.216, 17.0]),
+            (0.002, 0.059, [0.602, 0.447, 0.308, 17.0]),
+        ]
+        for (z, width, colour) in layers {
+            s.cylinder(rim.add(axis.scale(z * scale)), flight.v(width, width, 0.003).scale(scale), q, colour)
+        }
+    }
+
+    // End trees get more sun. Propagate the spread to limbs and leaf clusters.
+    let age = workers.survey_sin(base.y * 0.531 + base.x * 0.035)
+    let spread = 1.0 + 0.274 * age
+    let rise = 1.0 - 0.208 * age
+    let rust = smooth01(workers.survey_cos(base.x * 0.166 - base.y * 0.212) * 1.33 - 0.55)
+    let shade = tint([0.361 + 0.258 * rust, 0.459 - 0.037 * rust, 0.146, 22.0], seed.range(0.876, 1.153))
+    let limbs: u64 = match seed.state % 4 { 0 => 4, 1 => 6, _ => 5 }
+    for i in 0..limbs {
+        let r = i.to_f32() * (std.f32.TAU / limbs.to_f32()) + rotation + seed.range(-0.19, 0.27)
+        let axis = flight.v(r.cos(), r.sin(), 0.0).scale(spread)
+        let across = axis.cross(flight.Z)
+        let junction = lerp_point(base, fork, 0.867 + 0.131 * (r * 2.713).sin())
+        let lower = axis.scale(seed.range(0.462, 0.938)).add(flight.Z.scale(seed.range(0.231, 0.82)))
+        let bent = junction.add(lower.scale(scale))
+        let upper = axis.scale(seed.range(0.378, 0.832))
+            .add(across.scale(seed.range(-0.48, 0.44))).add(flight.Z.scale(rise * seed.range(0.528, 1.546)))
+        let top = bent.add(upper.scale(scale))
+        s.limb(junction, bent, 0.14 * scale, BARK)
+        s.limb(bent, top, 0.088 * scale, tint(BARK, 0.92))
+        let size = flight.v(
+            seed.range(1.71, 2.49) * spread,
+            seed.range(1.732, 2.455) * spread,
+            seed.range(1.42, 2.21) * rise,
+        ).scale(scale)
+        s.foliage(.Apple, top, size, tint(shade, seed.range(0.91, 1.112)))
+        let shoot = axis.scale(seed.range(0.481, 0.744))
+            .add(across.scale(seed.range(-0.471, 0.53))).add(flight.Z.scale(seed.range(-0.443, 0.68)))
+        let spur = top.add(shoot.scale(scale))
+        offshoot(mut s, lerp_point(bent, top, 0.464), spur, 0.049 * scale, tint(BARK, 1.15))
+        s.foliage(.Apple, spur, size.scale(seed.range(0.466, 0.713)), tint(shade, seed.range(0.91, 1.22)))
+        if !fruit { continue }
+
+        let bark = tint(BARK, seed.range(0.89, 1.27))
+        let outward = base.add(flare).add(axis.scale(scale).scale(seed.range(0.299, 0.617)))
+        let root = earth(outward.x, outward.y).sub(flight.Z.scale(0.089))
+        s.limb(lerp_point(base, fork, 0.113), root, 0.149 * scale, bark)
+        if seed.range(0.0, 1.0) > 0.24 {
+            let limb = spur.sub(flight.Z.scale(0.394).scale(scale))
+            offshoot(mut s, spur, limb, 0.024, BARK)
+            for j in [-1.0f32, 0.0, 1.0] {
+                let branch = across.scale(j).scale(0.168)
+                    .add(axis.scale(seed.range(-0.077, 0.068))).sub(flight.Z.scale(seed.range(0.047, 0.203)))
+                let twig = limb.add(branch.scale(scale))
+                offshoot(mut s, limb, twig, 0.011, BARK)
+                apple_at(mut s, twig, false, mut seed)
+            }
+        }
+        if seed.range(0.0, 1.0) > 0.45 {
+            let p = base.add(axis.scale(seed.range(0.61, 1.991)))
+            apple_at(mut s, earth(p.x, p.y), true, mut seed)
+        }
+    }
+    // Only the central leader blocks flight, leaving the crown gaps open.
+    let center = fork.add(flight.Z.scale(2.137).scale(scale))
+    let bend = lerp_point(fork, center, 0.487).add(flare.scale(1.36 * scale))
+    s.limb(fork, bend, 0.129 * scale, BARK)
+    s.limb(bend, center, 0.081 * scale, tint(BARK, 1.09))
+    s.foliage(.Apple, center, flight.v(2.61, 2.72, 1.92).scale(scale), tint(shade, 1.096))
+}
+
+priv fn apple_at(mut s: Scene, p: flight.V, fallen: bool, mut seed: LeafSeed) {
+    let paint: [f32; 4] = if seed.range(0.0, 1.0) < 0.281 {
+        [0.882, 0.653, 0.164, 4.0]
+    } else {
+        [0.738, 0.163, 0.068, 4.0]
+    }
+    let size = seed.range(0.071, 0.105)
+    let turn = p.x * 2.691 + p.y * 1.143
+    let height = size * (0.903 + 0.061 * turn.cos())
+    let offset: f32 = if fallen { 0.437 } else { -0.57 }
+    let center = p.add(flight.Z.scale(height).scale(offset))
+    let lean = turn_z(turn).mul(turn_y(if fallen { 0.84 } else { 0.17 }))
+    let shape = flight.v(size, size * 0.937, height)
+    s.ellipsoid(center, shape, lean, tint(paint, seed.range(0.858, 1.173)))
+    let shoulder = center.add(lean.rotate_fused(flight.Z).scale(height * 0.383))
+    let bud = if fallen { center.add(lean.rotate_fused(flight.Z).scale(height * 0.674)) } else { p }
+    rod(mut s, shoulder, bud, 0.0057, BARK)
+    if turn.sin() > 0.18 {
+        let q = lean.mul(turn_y(-0.49)).mul(turn_x(0.35))
+        let leaf = bud.add(q.rotate_fused(flight.X).scale(size * 0.324))
+        s.ellipsoid(leaf, flight.v(0.77, 0.356, 0.051).scale(size), q, [0.309, 0.468, 0.105, 22.0])
+    }
+}

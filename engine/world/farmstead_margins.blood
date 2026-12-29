@@ -1,0 +1,196 @@
+namespace world
+
+/// Set the feet first, then seed each crown independently. Changing
+/// the pruning on one side of a ride keeps the other trunks in place.
+priv fn ride_margins(mut s: Scene) {
+    let row = LeafSeed { state: 0xa32c8515 }
+    for side in FARM_SIDES {
+        let x: f32 = -151.0
+        while x > -254.0 {
+            x -= row.range(5.2, 10.1)
+            let y = ride(x) + side * row.range(4.26, 6.92)
+            if (y - bridleway(x)).abs() > 3.9 {
+                let kind: WoodKind = if row.range(0.0, 1.0) > 0.63 { .Lime } else { .Alder }
+                pollard(mut s, farm_earth(x, y), flight.Y.neg().scale(side), row.range(7.5, 14.0), kind)
+            }
+        }
+    }
+
+    // White trunks trace the narrow, higher branch. Keep both junctions open.
+    let upper: [(f32, f32); 23] = [
+        (-159.0, 4.9), (-165.0, 3.6), (-171.0, 4.7), (-174.0, -3.1), (-179.0, 3.9),
+        (-183.0, -3.5), (-186.0, 4.2), (-190.0, -3.9), (-193.0, 3.8), (-198.0, 3.3),
+        (-201.0, -3.2), (-204.0, 4.6), (-210.0, -4.5), (-212.0, 3.4), (-217.0, -3.2),
+        (-223.0, 3.7), (-228.0, -4.3), (-230.0, 3.9), (-238.0, -3.4), (-240.0, 3.1),
+        (-247.0, 4.6), (-253.0, 3.8), (-262.0, 5.3),
+    ]
+    for (x, offset) in upper {
+        let y = bridleway(x) + offset
+        if (y - ride(x)).abs() > 3.0 {
+            let kind: WoodKind = if x < -218.0 { .Lime } else { .Birch }
+            pollard(mut s, farm_earth(x, y), flight.Y.scale(-offset.signum()), row.range(8.7, 13.9), kind)
+        }
+    }
+
+    // The avenue between the hay and oats lines up with the threshing barn.
+    let avenue: [(f32, f32); 12] = [
+        (-68.0, 3.52), (-73.0, -4.39), (-81.0, 3.51), (-89.0, 4.23),
+        (-92.0, -3.81), (-98.0, -4.39), (-107.0, 4.84), (-111.0, -3.91),
+        (-116.0, 3.97), (-124.0, -4.19), (-131.0, 3.87), (-138.0, 4.63),
+    ]
+    for (x, y) in avenue {
+        let kind: WoodKind = if x < -97.0 { .Birch } else { .Lime }
+        pollard(mut s, farm_earth(x, y), flight.Y.scale(-y.signum()), row.range(6.7, 10.4), kind)
+    }
+
+    // Leave sunlit pools and a sightline through the bridge from the south.
+    let banks: [(f32, f32); 24] = [
+        (-133.0, -7.3), (-111.0, 5.8), (-103.0, 7.3), (-96.0, -5.9),
+        (-82.0, -6.1), (-63.0, 5.4), (-59.0, 6.9), (-51.0, -6.7),
+        (-30.0, 5.8), (-22.0, 6.1), (-17.0, -6.2), (-11.0, -7.4),
+        (14.0, 6.2), (23.0, -6.8), (31.0, -7.6), (48.0, 5.8),
+        (54.0, 6.7), (69.0, -5.7), (76.0, -6.8), (84.0, 5.6),
+        (97.0, -7.3), (108.0, -6.6), (129.0, 5.9), (133.0, 7.4),
+    ]
+    for (y, bank) in banks {
+        let at = farm_earth(stream(y) + bank, y)
+        pollard(mut s, at, flight.X.scale(-bank.signum()), row.range(6.4, 10.9), .Willow)
+    }
+}
+
+priv fn pollard(mut s: Scene, foot: flight.V, reach: flight.V, height: f32, kind: WoodKind) {
+    let rng = LeafSeed { state: foot.x.to_bits().rotate_left(17) ^ foot.y.to_bits() }
+    let pale = kind == .Birch
+    let habit = wood_habit(kind)
+    let bark = if pale { WHITE_BARK } else { tint(BARK, rng.range(0.82, 1.18)) }
+    let gauge: f32 = match kind { .Willow => 0.066, .Birch => 0.028, _ => 0.043 }
+    let diameter = height * gauge
+    let along = farm_perp(reach)
+    let lean = reach.scale(rng.range(-0.15, 0.51)).add(along.scale(rng.range(-0.56, 0.67)))
+    let crook = foot.add(lean.scale(0.28)).add(flight.Z.scale(height * rng.range(0.113, 0.194)))
+    let fork = foot.add(lean).add(flight.Z.scale((height * rng.range(0.217, 0.342)).max(2.28)))
+    let heel = foot.sub(flight.Z.scale(0.22))
+    // The buttress flares into the roots. Keep each offset smaller than
+    // the joint so the taper meets both neighbours from underneath.
+    let butt = lerp_point(heel, crook, 0.34).sub(reach.scale(diameter).scale(0.198))
+    s.limb(heel, butt, diameter * 1.57, tint(bark, if pale { 0.49 } else { 0.78 }))
+    s.limb(butt, crook, diameter * 1.23, tint(bark, if pale { 0.87 } else { 0.94 }))
+    s.limb(crook, fork, diameter, bark)
+    let angle = rng.range(0.0, std.f32.TAU)
+    for i in 0..5 {
+        let v = farm_direction(angle + 1.267 * i.to_f32())
+        let base = foot.add(v.scale(diameter).scale(rng.range(1.33, 2.26)))
+        let root = farm_earth(base.x, base.y).sub(flight.Z.scale(diameter * 0.09))
+        let knee = lerp_point(foot, crook, rng.range(0.19, 0.42)).add(v.scale(diameter).scale(0.26))
+        s.limb(knee, root, diameter * rng.range(0.34, 0.53), tint(BARK, 0.91))
+    }
+
+    // Each scaffold leaves the stem at a different node, winding towards
+    // the light above the open lane.
+    let crown = tint(wood_hue(kind), rng.range(0.799, 1.057))
+    let leader = lean.scale(1.38).add(along.scale(rng.range(-0.78, 0.73)))
+    let shoulder = foot.add(leader).add(flight.Z.scale(height * rng.range(0.55, 0.604)))
+    let head = foot.add(leader.scale(1.61)).add(reach.scale(rng.range(-0.86, 0.85))).add(flight.Z.scale(height * 0.836))
+    s.limb(fork, shoulder, diameter * 0.799, bark)
+    s.limb(shoulder, head, diameter * 0.453, tint(bark, 0.883))
+    let spread: f32 = if pale { 0.351 } else { 0.492 }
+    let width = height * spread * rng.range(0.935, 1.147)
+    s.foliage(habit, head, flight.v(width, width * 0.891, height * 0.43), crown)
+    let middle = lerp_point(shoulder, head, 0.31)
+    s.foliage(habit, middle, flight.v(width * 1.12, width, height * 0.416), tint(crown, 0.819))
+
+    let tree = Pollard { foot, reach, along, height, diameter, width, bark, crown, habit }
+    let start = angle + rng.range(-0.23, 0.35)
+    let nodes = [0.0f32, 0.218, 0.561, 0.855]
+    for i in 0..nodes.len() {
+        let at = nodes[i]
+        let node = lerp_point(fork, shoulder, at)
+        let turn = start + i.to_f32() * 2.399 + rng.range(-0.362, 0.284)
+        tree.branch(mut s, node, i, at, turn, mut rng)
+    }
+    tree.understory(mut s, mut rng)
+}
+
+priv struct Pollard {
+    foot: flight.V
+    reach: flight.V
+    along: flight.V
+    height: f32
+    diameter: f32
+    width: f32
+    bark: [f32; 4]
+    crown: [f32; 4]
+    habit: Habit
+}
+
+priv fn Pollard.branch(
+    tree: Pollard, mut s: Scene, node: flight.V, i: u64, at: f32, turn: f32, mut rng: LeafSeed,
+) {
+    let pale = tree.habit == .Birch
+    let willow = tree.habit == .Willow
+    let out = tree.reach.scale(turn.cos()).add(tree.along.scale(turn.sin()))
+    let side = out.cross(flight.Z).scale(rng.range(-0.71, 0.795))
+    let span = tree.width * rng.range(0.371, 0.722) * (1.0 - 0.263 * at)
+    let lift = tree.height * if pale { rng.range(0.23, 0.356) } else { rng.range(0.124, 0.287) }
+    let elbow = node.add(out.scale(0.497).add(side.scale(0.213)).scale(span))
+        .add(flight.Z.scale(lift * rng.range(0.218, 0.564)))
+    let tip = node.add(out.add(side.scale(0.458)).scale(span)).add(flight.Z.scale(lift))
+    let wood = tint(tree.bark, rng.range(0.662, 0.913))
+    let girth = tree.diameter * rng.range(0.396, 0.569) * (1.0 - 0.32 * at)
+    s.limb(node, elbow, girth, wood)
+    s.limb(elbow, tip, girth * 0.587, wood)
+    let w = tree.width * rng.range(0.568, 0.944)
+    let mass = flight.v(w, w * rng.range(0.75, 1.31), lift * rng.range(0.974, 1.491))
+    s.foliage(tree.habit, tip, mass, tint(tree.crown, rng.range(0.831, 1.071)))
+
+    let spur = elbow.add(out.scale(0.329).sub(side).scale(span)).add(flight.Z.scale(lift * rng.range(0.036, 0.377)))
+    let twig = lerp_point(elbow, tip, 0.619).add(side.scale(span).scale(0.481)).add(flight.Z.scale(lift * 0.39))
+    offshoot(mut s, elbow, spur, girth * 0.279, wood)
+    offshoot(mut s, lerp_point(elbow, tip, 0.47), twig, girth * 0.197, wood)
+    s.foliage(tree.habit, spur, mass.scale(rng.range(0.411, 0.717)), tint(tree.crown, 0.817))
+
+    if i < 2 && !willow {
+        // Birch twigs hang below their parent. Alders turn upwards at the tip.
+        let origin = lerp_point(node, elbow, 0.64)
+        let split = origin.add(out.scale(0.297).sub(side.scale(0.58)).scale(span)).add(flight.Z.scale(0.117 * lift))
+        let droop: f32 = if pale { -0.165 } else { 0.146 }
+        let end = split.add(out.scale(0.331).sub(side.scale(0.113)).scale(span)).add(flight.Z.scale(droop * lift))
+        let bud = split.add(out.scale(0.243).add(side.scale(0.56)).scale(span)).add(flight.Z.scale(0.274 * lift))
+        let bark = tint(BARK, 0.773)
+        offshoot(mut s, origin, split, girth * 0.281, wood)
+        offshoot(mut s, split, end, girth * 0.151, bark)
+        offshoot(mut s, split, bud, girth * 0.122, bark)
+        let fringe = flight.v(w * 0.369, w * 0.397, w * if pale { 0.447 } else { 0.246 })
+        s.foliage(tree.habit, end, fringe, tint(tree.crown, 0.739))
+        s.foliage(tree.habit, bud, fringe.scale(0.619), tint(tree.crown, 0.817))
+    }
+    if willow {
+        for (root, sign) in [(spur, -1.0f32), (tip, 1.0)] {
+            let fall = (tree.height * rng.range(0.199, 0.418)).min(root.z - tree.foot.z - 0.91)
+            let end = root.add(out.scale(0.421)).add(side.scale(0.419).scale(sign)).sub(flight.Z.scale(fall * 0.421))
+            offshoot(mut s, root, end, 0.032, wood)
+            let shape = flight.v(w * 0.34, w * 0.407, fall)
+            s.foliage(tree.habit, end, shape, tint(tree.crown, rng.range(0.897, 1.116)))
+        }
+    } else if i == 0 || pale {
+        s.foliage(tree.habit, twig, mass.scale(0.437), tint(tree.crown, 0.965))
+    }
+}
+
+/// Suckers and bracken grow on the sheltered side of the root plate.
+priv fn Pollard.understory(tree: Pollard, mut s: Scene, mut rng: LeafSeed) {
+    for i in 0..7 {
+        let p = tree.foot.sub(tree.reach.scale(rng.range(0.42, 1.86))).add(tree.along.scale(rng.range(-1.6, 1.6)))
+        let bed = farm_earth(p.x, p.y)
+        let h = rng.range(0.38, 0.98)
+        if i < 2 {
+            let color = tint(wood_hue(.Alder), rng.range(0.714, 1.0))
+            s.foliage(.Shrub, bed.add(flight.Z.scale(h * 0.25)), flight.v(1.8, 1.41, 1.1).scale(h), color)
+        } else {
+            let tilt = arc(flight.Z, flight.Z.add(tree.along.scale(rng.range(-0.47, 0.57))).unit())
+            let axis = tilt.rotate_fused(flight.Z).scale(h)
+            let at = bed.sub(flight.Z.scale(0.085)).add(axis.scale(0.5))
+            s.tuft(at, flight.v(0.72, 0.59, h), tilt, [0.401, 0.488, 0.149, 27.0])
+        }
+    }
+}

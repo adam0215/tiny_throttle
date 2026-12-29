@@ -1,0 +1,50 @@
+namespace workers
+
+priv fn chunk(mut out: Vec<u8>, kind: str, payload: [u8]) {
+    out.push_u32_be(payload.len().to_u32())
+    let start = out.len()
+    out.push_bytes(kind)
+    out.push_bytes(payload)
+    let check = std.hash.crc32(out.view_range(start, out.len()))
+    out.push_u32_be(check)
+}
+
+/// PNG with row-local Sub filtering. Snapshots are written atomically after the GPU has completed.
+pub fn png(rgba: [u8], width: u64, height: u64) -> Vec<u8> fails { Invalid } {
+    if width == 0 || height == 0 || width > 16384 || height > 16384 || rgba.len() != width * height * 4 {
+        fail Invalid { message: "Invalid capture dimensions" }
+    }
+    let out: Vec<u8> = [137, 80, 78, 71, 13, 10, 26, 10]
+    let header: Vec<u8> = []
+    header.push_u32_be(width.to_u32())
+    header.push_u32_be(height.to_u32())
+    header.push_bytes([8, 6, 0, 0, 0])
+    chunk(mut out, "IHDR", header)
+    let stride = width * 4
+    let filtered = Vec.filled<u8>(rgba.len() + height, 0)
+    for y in 0..height {
+        let start = y * stride
+        let offset = start + y
+        filtered[offset] = 1
+        for i in 0..4 { filtered[offset + 1 + i] = rgba[start + i] }
+        for i in 4..stride {
+            filtered[offset + 1 + i] = rgba[start + i].wrapping_sub(rgba[start + i - 4])
+        }
+    }
+    let compressed = std.compress.deflate.deflate_zlib_level(filtered, 1)
+    chunk(mut out, "IDAT", compressed)
+    chunk(mut out, "IEND", [])
+    move out
+}
+
+pub fn capture(path: str, rgba: [u8], width: u64, height: u64) needs { std.sys.Fs } fails { Invalid } {
+    let output = png(rgba, width, height)?
+    std.sys.Fs.write_atomic(path, output) catch { _ => fail Invalid { message: "Cannot write $path" } }
+}
+
+test "PNG rejects misaligned pixel rows" {
+    let error = try png([255, 0, 0, 255], 2, 1)
+    assert error is .Err(_)
+    let bytes = png([255, 0, 0, 255], 1, 1)?
+    assert bytes[0] == 137 && bytes[15] == 82 && bytes[bytes.len() - 1] == 130
+}

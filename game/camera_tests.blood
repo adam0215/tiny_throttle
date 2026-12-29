@@ -1,0 +1,74 @@
+namespace tiny_throttle
+
+priv fn chase(mut rig: Rig, position: flight.V, rotation: flight.Q, dt: f32) -> world.Lens {
+    rig.view(Camera { chase: true }, .Freestyle, Pose { position, rotation }, flight.Course {}, 1.6, dt)
+}
+
+test "a full loop never overturns the chase camera" {
+    let rig = Rig {}
+    let p = flight.Z.scale(8.0)
+    for i in 0..121 {
+        let v = chase(mut rig, p, flight.Q.axis(flight.Y, i.to_f32() * 3.0 * flight.RAD), 1.0 / 60.0)
+        assert v.eye.z > p.z && v.eye.x < -1.4 && v.eye.y.abs() < 0.001
+    }
+}
+
+test "the chase arm trails a turn, stays fixed on pause and then settles" {
+    let rig = Rig {}
+    let p = flight.Z.scale(8.0)
+    let yaw = flight.Q.axis(flight.Z, 90.0 * flight.RAD)
+    let _ = chase(mut rig, p, flight.Q {}, 0.0)
+    let turn = chase(mut rig, p, yaw, 1.0 / 60.0)
+    assert turn.eye.x < -1.4 && turn.eye.y < 0.0
+    let paused = chase(mut rig, p, yaw, 0.0)
+    assert turn.eye.sub(paused.eye).length() < 0.00001
+    for _ in 0..100 { let _ = chase(mut rig, p, yaw, 1.0 / 60.0) }
+    let final = chase(mut rig, p, yaw, 1.0 / 60.0)
+    assert final.eye.x.abs() < 0.001 && final.eye.y < -1.4
+}
+
+test "sideways slip stays in frame and converges at both 30 and 144 Hz" {
+    let reference = flight.V {}
+    for rate in [30u64, 144] {
+        let rig = Rig {}
+        let dt: f32 = 1.0 / rate.to_f32()
+        let v = chase(mut rig, flight.Z.scale(12.0), flight.Q {}, 0.0)
+        for i in 1..(rate + 1) {
+            let p = flight.v(0.0, 26.0 * i.to_f32() * dt, 12.0)
+            v = chase(mut rig, p, flight.Q {}, dt)
+            let .Some(q) = v.project(p) else { assert false; return }
+            assert q.x * q.x + q.y * q.y < 0.19 * 0.19
+        }
+        assert v.eye.y < 25.94
+        if rate == 30 { reference = v.eye } else { assert v.eye.sub(reference).length() < 0.001 }
+    }
+}
+
+test "chase takes the short arc across north and retracts immediately at a wall" {
+    let rig = Rig {}
+    let p = flight.Z.scale(5.0)
+    let rotation = flight.Q.axis(flight.Z, -179.0 * flight.RAD)
+    let _ = chase(mut rig, p, flight.Q.axis(flight.Z, 179.0 * flight.RAD), 0.0)
+    let v = chase(mut rig, p, rotation, 1.0 / 60.0)
+    assert v.eye.x > 1.4 && v.eye.y.abs() < 0.03
+    let wall = flight.Obstacle { low: flight.v(0.5, -1.0, 4.0), high: flight.v(1.0, 1.0, 6.0) }
+    let clipped = rig.view(Camera { chase: true }, .Freestyle, Pose { position: p, rotation },
+                           flight.Course { boxes: [wall] }, 1.6, 1.0 / 60.0)
+    assert (clipped.eye.x - 0.482).abs() < 0.001
+    let next = chase(mut rig, p, rotation, 1.0 / 60.0)
+    assert next.eye.x >= 0.5 && next.eye.x < 0.75
+}
+
+test "FPV uses the rolled Whoop mount and clears all chase motion" {
+    let rig = Rig {}
+    let p = flight.Z.scale(2.0)
+    let _ = chase(mut rig, p, flight.Q {}, 0.0)
+    let rotation = flight.Q.axis(flight.Z, 1.7).mul(flight.Q.axis(flight.X, 2.4))
+    let v = rig.view(Camera {}, .Whoop, Pose { position: p, rotation }, flight.Course {}, 1.6, 1.0 / 60.0)
+    assert rig.chase.is_none()
+    assert v.eye == p.add(rotation.rotate_fused(flight.Drone.Whoop.profile().camera))
+    let point = v.eye.add(rotation.rotate(flight.X.add(flight.Z)))
+    let .Some(q) = v.project(point) else { assert false; return }
+    assert q.y > 0.0
+    assert chase(mut rig, p, rotation, 0.0).eye.y < -1.4
+}

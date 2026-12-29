@@ -1,0 +1,18 @@
+namespace metal
+
+/// The caller owns the stream slot until its command buffer completes.
+/// Drawing into the active colour attachment avoids a store and reload.
+@derive(Copy)
+pub struct Sprites {
+    pub pipeline: Id
+    pub vertices: Id
+    pub atlas: Id
+    pub count: u64
+}
+
+pub fn Sprites.draw(s: Sprites, encoder: Id) needs { Metal } {
+    Metal.set_pipeline(encoder, s.pipeline)
+    Metal.vertex_buffer(encoder, s.vertices, 0, 0)
+    Metal.fragment_texture(encoder, s.atlas, 0)
+    Metal.instanced(encoder, 4, 0, 4, s.count)
+}

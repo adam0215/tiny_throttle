@@ -1,0 +1,126 @@
+namespace sound
+
+@derive(Copy)
+priv struct Mode {
+    priv x: f32 = 0.0, priv y: f32 = 0.0
+    priv cosine: f32 = 0.0, priv sine: f32 = 0.0, priv drive: f32 = 0.0
+}
+
+priv fn Mode.tune(mut m: Mode, hz: f32, seconds: f32, dt: f32) needs { workers.AudioMath } {
+    let decay = workers.AudioMath.decay(-dt / seconds)
+    let (sin, cos) = (std.f32.TAU * hz * dt).sin_cos()
+    m.cosine = decay * cos
+    m.sine = decay * sin
+    m.drive = (1.0 - decay * decay).sqrt()
+}
+
+priv fn Mode.ring(mut m: Mode, impulse: f32, grain: f32) -> f32 {
+    let x = m.x + impulse + m.drive * grain
+    m.x = x * m.cosine - m.y * m.sine
+    m.y = x * m.sine + m.y * m.cosine
+    m.y
+}
+
+pub struct Contact {
+    priv foley: Foley = Foley.new()
+    priv last: u32 = 0
+    priv tuned: Option<(flight.Material, f32)> = .None
+    priv modes: [Mode; 3] = [Mode {}; 3], priv sheet: [Mode; 3] = [Mode {}; 3]
+    priv ridge: f32 = 0.0, priv texture: f32 = 0.0, priv roughness: f32 = 0.0
+    priv kick: f32 = 0.0, priv knock: f32 = 0.0, priv runout: f32 = 0.0
+    priv grit: f32 = 0.0, priv low: f32 = 0.0, priv envelope: f32 = 0.0
+    priv target: f32 = 0.0, priv remaining: f32 = 0.0, priv brightness: f32 = 0.0
+    priv seed: u32 = 0
+}
+
+pub fn Contact.new() -> Contact { Contact {} }
+
+priv fn Contact.tune(mut c: Contact, finish: flight.Material, dt: f32) needs { workers.AudioMath } {
+    let (hz, decay, brightness): ([f32; 3], [f32; 3], f32) = match finish {
+        .Metal => ([143.0, 513.0, 2071.0], [0.038, 0.121, 0.051], 1.0),
+        .Glass => ([249.0, 1511.0, 3257.0], [0.023, 0.081, 0.055], 0.83),
+        .Hard => ([155.0, 391.0, 1229.0], [0.029, 0.021, 0.013], 0.69),
+        .Wood => ([118.0, 264.0, 586.0], [0.041, 0.029, 0.019], 0.46),
+        .Soft => ([89.0, 175.0, 297.0], [0.018, 0.012, 0.008], 0.19),
+    }
+    for i in 0..3 { c.modes[i].tune(hz[i], decay[i], dt) }
+    if finish == .Metal {
+        c.sheet[0].tune(321.0, 0.094, dt)
+        c.sheet[1].tune(854.0, 0.135, dt)
+        c.sheet[2].tune(1486.0, 0.073, dt)
+    } else { c.sheet = [Mode {}; 3] }
+    c.brightness = brightness
+    c.tuned = .Some((finish, dt))
+}
+
+pub fn Contact.set(mut c: Contact, hit: Impact, dt: f32) needs { workers.AudioMath } {
+    c.target = limit(hit.friction, 1.0)
+    let speed = limit(hit.normal, 24.0)
+    let strike = speed > 0.0 && c.last != hit.strike
+    if !strike && c.target == 0.0 { return }
+    if c.tuned != .Some((hit.finish, dt)) { c.tune(hit.finish, dt) }
+    if strike {
+        c.foley.strike(hit, speed)
+        c.last = hit.strike
+        c.kick = (speed / 7.0).sqrt().min(1.38)
+        c.knock = c.kick
+        c.runout = c.kick
+    }
+    c.remaining = 1.4
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+pub fn Contact.sample(mut c: Contact, bank: Bank, dt: f32) -> f32 {
+    if c.remaining <= 0.0 { return 0.0 }
+    c.remaining -= dt
+    c.envelope += (c.target - c.envelope) * (dt / 0.006).min(1.0)
+    c.seed = c.seed.wrapping_mul(1664525).wrapping_add(1013904223)
+    let noise = std.f32.from_bits(0x3f800000 | (c.seed >> 9)) * 2.0 - 3.0
+    c.low += (noise - c.low) * (dt * 1950.0).min(1.0)
+    c.grit += (noise - c.grit) * (dt * (5300.0 + 16500.0 * c.brightness)).min(1.0)
+    let grain = (c.grit - c.low) * (0.65 + 3.0 * c.grit.abs())
+    c.ridge -= dt * (19.0 + 152.0 * (c.envelope * c.envelope))
+    if c.ridge <= 0.0 {
+        c.ridge += 0.75 + noise.abs()
+        let square = noise * noise
+        c.roughness = 0.14 + (square * square) * 1.65
+    }
+    c.texture += (c.roughness - c.texture) * (dt * 630.0).min(1.0)
+    let scrape = c.envelope * c.texture * grain
+    c.runout *= 1.0 - (dt / 0.042).min(1.0)
+    let rattle = c.runout * c.texture * grain
+    let kick = c.kick
+    c.kick = 0.0
+    let drive = scrape * 0.29 + rattle * 0.48
+    let body = c.modes[0].ring(kick, drive)
+    let mid = c.modes[1].ring(kick, drive)
+    let high = c.modes[2].ring(kick, drive)
+    let ring = body + c.brightness * (0.47 * mid + 0.33 * high)
+    let finish = if c.tuned is .Some((m, _)) { m } else { flight.Material.Hard }
+    if finish == .Metal {
+        for i in 0..3 { ring += 0.39 * c.sheet[i].ring(kick, drive) }
+    }
+    let attack = c.knock * (grain + 2.0 * c.low)
+    c.knock *= 1.0 - (dt / 0.012).min(1.0)
+    let recorded = c.foley.read(bank, finish, c.envelope, dt)
+    recorded + 0.49 * ring + 0.42 * attack + 0.33 * scrape + 0.37 * rattle
+}
+
+test "holding a strike across several video frames does not replay the attack" {
+    provide { std.sys.Host, workers.AudioMath.Native } {
+        let bank = Bank.load()?
+        let a = Contact.new()
+        let b = Contact.new()
+        let impact = Impact { finish: .Metal, strike: 7, normal: 4.0 }
+        a.set(impact, DT)
+        b.set(impact, DT)
+        let peak: f32 = 0.0
+        for i in 0..9600 {
+            if i % 800 == 0 { a.set(impact, DT) }
+            let x = a.sample(bank, DT)
+            assert x == b.sample(bank, DT)
+            peak = peak.max(x.abs())
+        }
+        assert peak > 0.2
+    }
+}

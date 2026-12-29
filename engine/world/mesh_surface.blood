@@ -1,0 +1,95 @@
+namespace world
+
+/// The IDs match the scene packet. Round proxies use volume lighting. Only a
+/// block can occlude another object or split off a level receiver chart.
+pub fn Surface.uses_round_proxy(s: Surface) -> bool {
+    match s.shape { 1 | 3 | 5 | 6 | 7 | 8 | 9 => true, _ => false }
+}
+
+pub fn Surface.imported(s: Surface) -> Option<(u16, u16)> {
+    if s.shape == 6 { .Some((s.model, s.group)) } else { .None }
+}
+
+pub fn Surface.is_tuft(s: Surface) -> bool { s.shape == 10 || s.shape == 11 }
+pub fn Surface.is_foliage(s: Surface) -> bool { s.shape == 7 || s.shape == 8 }
+pub fn Surface.is_broadleaf(s: Surface) -> bool { s.shape == 7 }
+pub fn Surface.reed_head(s: Surface) -> Option<bool> {
+    if s.shape == 11 { .Some(s.model == 1) } else { .None }
+}
+
+pub fn Surface.lower_end(s: Surface) -> flight.V {
+    let axis = s.rotation.rotate_fused(flight.Z)
+    let height = 0.5 * s.size.z
+    s.center.sub(axis.scale(if axis.z < 0.0 { -height } else { height }))
+}
+
+pub fn Surface.deck(s: Surface, place: Place) -> bool {
+    if s.shape != 0 || s.rotation != (flight.Q {}) { return false }
+    let top = s.center.z + s.size.z * 0.5
+    let finish = s.paint[3]
+    if place == .Koket && finish == 17.0 {
+        return s.size.x >= 9.0 && s.size.y > 5.0 && top.abs() < 0.001
+    }
+    if place == .Skaret && finish == 17.0 {
+        let edge = (s.center.y - 6.881).abs() + s.size.y * 0.5
+        return s.size.x >= 32.0 && edge < 32.0 / 12.0 - 0.1 && (top - 1.8).abs() < 0.001
+    }
+    place == .Varvet && (finish == 6.0 || finish == 20.0) && s.size.x.min(s.size.y) > 5.0 && (top - 7.0).abs() < 0.001
+}
+
+pub fn Surface.panel(s: Surface, place: Place) -> Option<frame.Panel> {
+    let room = place == .Koket
+    let thin = s.size.x.min(s.size.y).min(s.size.z)
+    if s.shape != 0 || s.paint[3] == 29.0 || thin < (if room { 0.032 } else { 0.045 }) { return .None }
+    let (a, b) = if thin == s.size.x { (flight.Y, flight.Z) }
+                 else if thin == s.size.y { (flight.X, flight.Z) } else { (flight.X, flight.Y) }
+    // Leave room for fillets at the outer edge even on a door jamb.
+    let half = s.size.scale(0.5).sub(flight.V.splat(0.05))
+    let u = half.dot(a)
+    let v = half.dot(b)
+    if u.min(v) < (if room { 0.17 } else { 1.0 }) || u * v < (if room { 0.06 } else { 3.0 }) { return .None }
+    frame.Panel.new(s.center.array(), s.rotation.rotate_fused(a.scale(u)).array(), s.rotation.rotate_fused(b.scale(v)).array())
+}
+
+/// Reconstruct the rotation by the dominant component, stable at a half turn.
+pub fn proxy_basis(x: flight.V, y: flight.V, z: flight.V) -> flight.Q {
+    let a = y.y - x.x
+    let b = y.y + x.x
+    let (square, q) = if z.z <= 0.0 {
+        if a <= 0.0 {
+            let t = (1.0 - z.z) - a
+            (t, [t, x.y + y.x, x.z + z.x, y.z - z.y])
+        } else {
+            let t = (1.0 - z.z) + a
+            (t, [x.y + y.x, t, y.z + z.y, z.x - x.z])
+        }
+    } else if b <= 0.0 {
+        let t = (1.0 + z.z) - b
+        (t, [x.z + z.x, y.z + z.y, t, x.y - y.x])
+    } else {
+        let t = (1.0 + z.z) + b
+        (t, [y.z - z.y, z.x - x.z, x.y - y.x, t])
+    }
+    let k = 0.5 / square.sqrt()
+    flight.Q.from_array([q[0] * k, q[1] * k, q[2] * k, q[3] * k]).normalized()
+}
+
+pub fn support(proxy: workers.Proxy, center: flight.V, rotation: flight.Q, scale: flight.V, paint: [f32; 4]) -> Surface {
+    let x = flight.V.from_array(proxy.axes[0]).mul(scale)
+    let y = flight.V.from_array(proxy.axes[1]).mul(scale)
+    let z = flight.V.from_array(proxy.axes[2]).mul(scale)
+    let right = x.unit()
+    let up = x.cross(y).unit()
+    let pose = proxy_basis(right, up.cross(right), up)
+    let direction = rotation.mul(pose)
+    // An exact half-turn has no preferred sense. Keep one zero sign
+    // so equivalent scaled frames produce the same packet and cache key.
+    if direction.w == 0.0 { direction.w = 0.0 }
+    let origin = scale.mul(flight.V.from_array(proxy.center))
+    let extent = flight.v(x.length(), y.length(), z.length())
+    Surface {
+        center: center.add(rotation.rotate_fused(origin))
+        size: flight.V.from_array(proxy.size).mul(extent)
+        rotation: direction, paint, shape: if proxy.round { 1 } else { 0 }, model: 0, group: 0
+    }
+}

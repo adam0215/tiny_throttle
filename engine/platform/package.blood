@@ -1,0 +1,23 @@
+Package {
+    name: "frottle-platform"
+    caps: [.Fs]
+    deps: [
+        Dep { name: "frottle-metal", caps: [], allow_ffi: true }
+        Dep { name: "frottle-workers", caps: [.Fs] }
+    ]
+    ffi: Ffi {
+        symbols: [
+            "opus_encoder_create", "opus_encoder_ctl", "opus_encode", "opus_encoder_destroy",
+            "SDL_*", "frottle_audio_pull", "frottle_audio_postmix", "atan2f", "tanf", "__sincosf_stret", "sinf", "expf",
+            "libusb_get_version", "memcpy",
+            "libusb_init", "libusb_exit", "libusb_get_device_list", "libusb_free_device_list",
+            "libusb_get_device_descriptor", "libusb_open", "libusb_close", "libusb_set_interface_alt_setting",
+            "libusb_get_configuration", "libusb_set_configuration", "libusb_control_transfer",
+            "libusb_claim_interface", "libusb_release_interface", "libusb_interrupt_transfer",
+            "IOServiceMatching", "IOServiceGetMatchingServices", "IOIteratorNext", "IOObjectRelease",
+            "IORegistryEntryCreateCFProperty", "CFStringCreateWithCString", "CFGetTypeID", "CFNumberGetTypeID",
+            "CFStringGetTypeID", "CFNumberGetValue", "CFStringGetCString", "CFRelease",
+        ]
+        macos: Link { ld_flags: ["-L/opt/homebrew/lib"], libs: ["SDL3", "usb-1.0", "opus"], frameworks: ["CoreFoundation", "IOKit"] }
+    }
+}

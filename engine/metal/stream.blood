@@ -1,0 +1,68 @@
+namespace metal
+
+/// A display submission owns one entire slot, including all its visibility lists
+/// and overlay data. Some compositors return another drawable immediately.
+pub struct Presentations {
+    priv commands: [Option<Id>; 3] = [.None; 3]
+    priv next: u64 = 0
+    priv depth: u64
+}
+
+pub fn Presentations.new(fast: bool) -> Presentations {
+    Presentations { depth: if fast { 2 } else { 3 } }
+}
+
+pub fn Presentations.close(mut p: Presentations) needs { Metal } {
+    for i in 0..p.depth {
+        if p.commands[i] is .Some(cmd) { Metal.release(cmd); p.commands[i] = .None }
+    }
+}
+
+pub fn Presentations.available(mut p: Presentations) -> Option<u64> needs { Metal } fails { Error } {
+    if p.commands[p.next] is .Some(cmd) {
+        let status = Metal.status(cmd)
+        if status < 4 { return .None }
+        if status > 4 { check(cmd)? }
+        Metal.release(cmd)
+        p.commands[p.next] = .None
+    }
+    .Some(p.next)
+}
+
+pub fn Presentations.send(mut p: Presentations, cmd: Id, drawable: Id) needs { Metal } {
+    assert p.commands[p.next].is_none()
+    p.commands[p.next] = .Some(Metal.retain(cmd))
+    p.next = (p.next + 1) % p.depth
+    Metal.present(cmd, drawable)
+    Metal.commit(cmd)
+}
+
+/// Shared storage on Apple Silicon. Only the free slot returned by the host
+/// may be updated. Serial offscreen captures reuse slot zero.
+@derive(Copy)
+pub struct Stream {
+    priv ids: [Id; 3]
+    priv capacity: u64
+}
+
+pub fn Stream.new(mut r: Resources, ctx: Context, bytes: u64) -> Stream needs { Metal } fails { Error } {
+    let n = std.num.max(4, bytes)
+    Stream { capacity: n, ids: [r.buffer(ctx, n)?, r.buffer(ctx, n)?, r.buffer(ctx, n)?] }
+}
+
+pub fn Stream.slot(s: Stream, slot: u64) -> Id { s.ids[slot] }
+
+pub fn Stream.words(s: Stream, slot: u64, values: [u32]) -> Id needs { Metal } {
+    let id = s.ids[slot]
+    assert values.len() * 4 <= s.capacity
+    upload_words(id, 0, values)
+    id
+}
+
+pub fn Stream.floats(s: Stream, slot: u64, values: [f32]) -> Id needs { Metal } {
+    let id = s.ids[slot]
+    let n = values.len() * 4
+    assert n <= s.capacity
+    if n > 0 { let _ = Metal.copy_floats(Metal.contents(id), values, n) }
+    id
+}

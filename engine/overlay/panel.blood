@@ -1,0 +1,86 @@
+namespace overlay
+
+@derive(Copy, Eq)
+pub enum Layout { Home, Settings, Picker { models: u64, parameters: bool }, Tuning }
+
+pub struct Row {
+    pub name: str
+    pub value: str = ""
+    pub progress: Option<f32> = .None
+}
+
+pub struct Panel {
+    pub title: str
+    pub layout: Layout
+    pub selected: u64
+    pub rows: Vec<Row> = []
+    pub message: str = ""
+    pub playtime_ms: Option<u64> = .None
+}
+
+@derive(Copy)
+pub struct Rect { pub x: f32, pub y: f32, pub width: f32, pub height: f32 }
+
+pub fn Rect.inside(r: Rect, x: f32, y: f32) -> bool {
+    x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height
+}
+
+pub fn Layout.row(l: Layout, index: u64) -> Rect {
+    let (top, stride, width): (f32, f32, f32) = match l {
+        .Home => (211.0, 52.0, 248.0),
+        .Settings => (119.0, 46.0, 552.0),
+        .Picker { .. } => (119.0, 50.0, 272.0),
+        .Tuning => (119.0, 46.0, 400.0),
+    }
+    let y = top + index.to_f32() * stride
+    if l is .Picker { models, .. } && models != 0 && index >= models { y += 20.0 }
+    Rect { x: 0.0, y, width, height: stride - 2.0 }
+}
+
+pub fn Layout.split(l: Layout, index: u64) -> Option<f32> {
+    if l is .Picker { models, .. } && index < models {
+        let r = l.row(index)
+        return .Some(r.width - r.height)
+    }
+    .None
+}
+
+pub fn Layout.hit(l: Layout, rows: u64, x: f32, y: f32) -> Option<u64> {
+    for i in 0..rows {
+        if !l.row(i).inside(x, y) { continue }
+        if l.split(i) is .Some(edge) && x >= edge - 2.0 && x < edge { return .None }
+        return .Some(i)
+    }
+    .None
+}
+
+pub fn Layout.track(l: Layout) -> (f32, f32) {
+    if l == .Tuning { (171.0, 122.0) } else { (230.0, 184.0) }
+}
+
+pub fn Layout.slider(l: Layout, x: f32) -> f32 {
+    let (start, width) = l.track()
+    (x - start) / width
+}
+
+@derive(Copy)
+pub struct Area { pub x: f32, pub y: f32, pub scale: f32 }
+
+pub fn area(width: f32, height: f32) -> Area {
+    let base = (height / 720.0).min(width / 960.0)
+    let factor = if width < 1100.0 * base { 0.92f32 } else { 1.0f32 }
+    let scale = base * factor
+    Area { x: width * 0.055, y: (height - 640.0 * scale) * 0.5, scale }
+}
+
+pub fn Area.pointer(a: Area, x: f32, y: f32) -> (f32, f32) { ((x - a.x) / a.scale, (y - a.y) / a.scale) }
+
+test "picker hit testing excludes gaps even at retina scale" {
+    let picker = Layout.Picker { models: 3, parameters: false }
+    let a = area(2560.0, 1440.0)
+    let (x, y) = a.pointer(a.x + 450.0, a.y + 252.0)
+    assert picker.hit(4, x, y) == .Some(0)
+    assert picker.hit(4, 223.0, y) is .None
+    assert picker.hit(4, 20.0, 276.0) is .None
+    assert picker.hit(4, 20.0, 290.0) == .Some(3)
+}

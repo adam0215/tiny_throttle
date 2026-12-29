@@ -1,0 +1,88 @@
+namespace world
+
+test "gauge covers all three wave ages and the denser harbour coordinates" {
+    let water = [flight.WaterCell { amplitude: 0.68, phase: -0.75, reflected: 0.25, depth: 2.6 }; 4]
+    let w = flight.Water { rows: water[..], width: 2, pitch: 2.0, level: 10.0, chop: true }
+    let a = wave_reference(w, 42, 19)
+    let b = wave_reference(w, 42, 147)
+    let t: f32 = 1.6875
+    let sea = w.sample(flat(-175.375, -356.625), t)
+    let harbour = w.sample(flat(-27.4375, -23.8125), t)
+    assert a[0] == sea.slope.x && a[1] == sea.slope.y && a[2] == sea.height - w.level
+    assert b[0] == harbour.slope.x && b[1] == harbour.slope.y && b[2] == harbour.height - w.level
+    let times = [t, t - 0.42, t - 1.11]
+    for k in 0..3 {
+        let mark = w.sample(flat(-176.0, -360.0), times[k]).height - w.level
+        assert a[3 + k] == mark && b[3 + k] == mark
+    }
+    assert a[6] == 0.0 && a[7] == 0.0 && b[6] == harbour.rise
+    let load = incident_load(harbour.height - w.level, harbour.rise, harbour.slope.x, 0.63, true)
+    assert b[7] == breaker_head(1.0 - (-51.0 * load).exp2(), true)
+}
+
+test "gauge reconstructs raw wake gradients without leaking through a wall" {
+    let g = flow_grid()
+    let i = 40 * FLUID_SIZE + 30
+    g.cells[i] = FlowCell { head: 0.5, dye: 0.125 }
+    g.cells[i - 1] = FlowCell { head: 0.125, dye: 0.125 }
+    g.cells[i + 1] = FlowCell { head: 0.25, dye: 0.25 }
+    g.cells[i - FLUID_SIZE] = FlowCell { head: -0.25, dye: 0.375 }
+    g.cells[i + FLUID_SIZE] = FlowCell { head: -0.125, dye: 0.5 }
+    g.cells[i + FLUID_SIZE + 1] = FlowCell { head: 0.375, dye: 0.125 }
+    let wave = wake_reference(g, 46, 56)
+    assert wave[0] == 1.0 && wave[1] == 1.0 && wave[2] == 0.5 && wave[3] == 0.125
+    assert wave[6] == 0.25 && wave[7] == 0.25
+
+    g.open[i] = false
+    g.open[i + 1] = false
+    g.open[i + FLUID_SIZE] = false
+    let bank = wake_reference(g, 46, 56)
+    assert bank[0] == 0.0 && bank[1] == 0.0 && bank[2] == -0.0625 && bank[3] == 0.25
+    g.open[i + 1] = true
+    let wall = wake_reference(g, 46, 56)
+    for k in 0..4 { assert wall[k] == 0.0 }
+    for j in [0u64, 15, 111, 112, 127] {
+        assert wake_reference(g, j, 56) == [0.0; 8]
+        assert wake_reference(g, 46, j) == [0.0; 8]
+    }
+}
+
+test "gauge checks both foam maps at texels, halfway points and clamped edges" {
+    let film = Film {}
+    for i in 0..PUFFS {
+        let p = flat((i % 32).to_f32(), (i / 32).to_f32())
+        film.foam[0].values[i] = p
+        film.foam[1].values[i] = p.add(flat(100.0, -100.0))
+    }
+    let values = [9.0f32, 16.0, 109.0, -84.0, 9.5, 16.5, 109.5, -83.5]
+    for lane in 0..8 {
+        assert foam_reference(film, 521, lane) == values[lane]
+        assert foam_reference(film, 1023, lane) == foam_reference(film, 1023, lane % 4)
+    }
+    assert foam_reference(film, 31, 4) == 31.0 && foam_reference(film, 31, 5) == 0.5
+    assert foam_reference(film, 992, 4) == 0.5 && foam_reference(film, 992, 5) == 31.0
+}
+
+test "gauge rejects nonfinite readings, truncated rows, damaged stripes and a silent tank" {
+    assert GAUGE_WIDTH == 1024 && GAUGE_HEIGHT == 330 && PUFFS == GAUGE_WIDTH
+    let data = Vec.filled<u8>(GAUGE_WIDTH * GAUGE_HEIGHT * 4, 0)
+    let cells = [flight.WaterCell { depth: 2.0 }; 4]
+    let water = flight.Water { rows: cells[..], width: 2, level: 10.0 }
+    let wake = Wake.new(Site { place: .Appelbacken })
+    for x in 0..GAUGE_WIDTH {
+        std.bytes.store_u32_le_slice(mut data, 4 * (320 * GAUGE_WIDTH + x), DRY_MARK.to_bits())
+        std.bytes.store_u32_le_slice(mut data, 4 * (329 * GAUGE_WIDTH + x), 1.0f32.to_bits())
+    }
+    let peak = gauge_samples(water, wake, .Appelbacken, data)?
+    assert peak.waves == [0.0; 8] && peak.transient == [0.0; 8]
+    assert peak.film == 0.0 && peak.retained == 0 && peak.travel == 0.0
+    assert (try gauge_samples(water, wake, .Skaret, data)) is .Err(_)
+    std.bytes.store_u32_le_slice(mut data, 0, 0x7fc00000)
+    assert (try gauge_samples(water, wake, .Appelbacken, data)) is .Err(_)
+    std.bytes.store_u32_le_slice(mut data, 0, 0)
+    let stripe = 4 * (329 * GAUGE_WIDTH + 255)
+    std.bytes.store_u32_le_slice(mut data, stripe, 0.999f32.to_bits())
+    assert (try gauge_samples(water, wake, .Varvet, data)) is .Err(_)
+    data.truncate(4 * 329 * GAUGE_WIDTH)
+    assert (try gauge_samples(water, wake, .Appelbacken, data)) is .Err(_)
+}

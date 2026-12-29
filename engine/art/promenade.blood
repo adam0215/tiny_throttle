@@ -1,0 +1,108 @@
+namespace art.promenade
+
+// Painted cast iron supports, laminated seat slats and a small harbour lantern.
+
+priv const GREEN: str = "Green iron@9"
+priv const IRON: str = "Iron fittings@19"
+priv const WOOD: str = "Oiled ash@17"
+priv const STEEL: str = "Bolts@9"
+priv const GOLD: str = "Brass@9"
+priv const LAMP: str = "Milk glass@16"
+
+priv fn bench(mut kit: art.Kit) needs { art.Angles } {
+    for side in art.SIDES {
+        let x = 0.717*side
+
+        // The back legs continue through the seat to the top rail.
+        kit.tube(GREEN, [
+            [x, 0.228, 0.039, 0.037], [x, 0.146, 0.271, 0.039], [x, 0.16, 0.403, 0.043],
+            [x, 0.204, 0.509, 0.031], [x, 0.314, 0.939, 0.027]
+        ], 10)
+        kit.tube(GREEN, [
+            [x, -0.219, 0.037, 0.036], [x, -0.18, 0.143, 0.032], [x, -0.148, 0.237, 0.026],
+            [x, -0.089, 0.347, 0.024], [x, -0.009, 0.388, 0.034]
+        ], 10)
+        kit.box(GREEN, [x, -0.022, 0.398], [0.081, 0.496, 0.061])
+        for sign in art.SIDES {
+            kit.box(GREEN, [x, sign*0.221, 0.021], [0.122, 0.171, 0.042])
+            for dy in [-0.06f64, 0.06] {
+                kit.cylinder(STEEL, [x, sign*0.221 + dy, 0.047], art.Z, 0.012, 0.023, 6)
+            }
+        }
+        kit.rod(GREEN, [x, -0.156, 0.136], [x, 0.161, 0.136], 0.018, 7)
+        kit.tube(GREEN, [
+            [x, 0.243, 0.657, 0.029], [x, 0.167, 0.662, 0.029], [x, -0.104, 0.662, 0.032],
+            [x, -0.173, 0.652, 0.032], [x, -0.213, 0.621, 0.031], [x, -0.221, 0.567, 0.028],
+            [x, -0.206, 0.537, 0.027], [x, -0.154, 0.524, 0.026], [x, -0.069, 0.393, 0.029]
+        ], 10)
+        for y in [-0.155f64, 0.171] {
+            kit.proxy([x, y, 0.218], [0.091, 0.141, 0.428])
+        }
+        kit.proxy([x, 0.016, 0.567], [0.072, 0.453, 0.188])
+    }
+    kit.rod(GREEN, [-0.716, 0.029, 0.267], [0.716, 0.029, 0.267], 0.021, 8)
+    for i in 0..5 {
+        let y = -0.212 + (i.to_f64()*0.099)
+        let z = 0.452 + (0.021*((i.to_f64() - 2.0)/2.0).pow(2.0))
+        kit.plate(WOOD, [0.0, y, z], [
+            [-0.978, -0.045], [0.978, -0.045], [0.978, 0.045], [-0.978, 0.045]
+        ], 0.047, art.AXES, 0.007)
+        for x in [-0.717f64, 0.717] {
+            kit.cylinder(STEEL, [x, y, z + 0.024], art.Z, 0.012, 0.009, 7)
+        }
+    }
+    kit.proxy([0.0, -0.013, 0.454], [1.956, 0.498, 0.079])
+    for j in 0..4 {
+        let z = 0.565 + (j.to_f64()*0.108)
+        kit.box(WOOD, [0.0, 0.179 + (j.to_f64()*0.027), z], [1.963, 0.046, 0.097], [
+            [1.0, 0.0, 0.0], [0.0, 0.97, -0.243], [0.0, 0.243, 0.97]
+        ])
+        for x in [-0.717f64, 0.717] {
+            kit.cylinder(STEEL, [x, 0.155 + (j.to_f64()*0.027), z], [0.0, -0.97, 0.243], 0.012, 0.011, 7)
+        }
+    }
+    kit.proxy([0.0, 0.222, 0.727], [1.963, 0.137, 0.439])
+}
+
+priv fn lantern(mut kit: art.Kit) needs { art.Angles } {
+    // Pole and rolled castings in a single meridian profile. Keep the
+    // luminous centre inside the open-sided frame for correct occlusion.
+    kit.shell(GREEN, art.ZERO, art.Z, [
+        [0.0, 0.0], [0.0, 0.159], [0.061, 0.154], [0.083, 0.136], [0.093, 0.14], [0.168, 0.117],
+        [0.378, 0.114], [0.43, 0.101], [0.451, 0.119], [0.474, 0.118], [0.497, 0.087], [0.589, 0.068],
+        [2.796, 0.047], [2.845, 0.062], [2.893, 0.048], [2.971, 0.078], [3.099, 0.19], [3.139, 0.18],
+        [3.139, 0.0]
+    ], 14)
+    for row in [
+        [0.127f64, 0.151, 0.041], [0.439, 0.119, 0.024], [2.829, 0.063, 0.029], [3.111, 0.199, 0.027],
+        [3.529, 0.243, 0.062]
+    ] {
+        let z = row[0]
+        let r = row[1]
+        let h = row[2]
+        kit.cylinder(GOLD, [0.0, 0.0, z], art.Z, r, h, 12)
+    }
+    kit.shell(LAMP, art.ZERO, art.Z, [[3.139, 0.121], [3.486, 0.174], [3.517, 0.169]], 8)
+    for i in 0..8 {
+        let d: [f64; 2] = [art.Angles.cos(art.TAU*i.to_f64()/8.0), art.Angles.sin(art.TAU*i.to_f64()/8.0)]
+        kit.rod(IRON, [d[0]*0.173, d[1]*0.173, 3.126], [d[0]*0.233, d[1]*0.233, 3.52], 0.013, 6)
+    }
+    kit.shell(GREEN, art.ZERO, art.Z, [
+        [3.536, 0.0], [3.536, 0.271], [3.568, 0.267], [3.698, 0.091], [3.722, 0.067], [3.759, 0.073],
+        [3.819, 0.024], [3.846, 0.0]
+    ], 8)
+    kit.proxy([0.0, 0.0, 0.222], [0.263, 0.263, 0.444], art.Z, true)
+    kit.proxy([0.0, 0.0, 1.663], [0.124, 0.124, 2.781], art.Z, true)
+    kit.proxy([0.0, 0.0, 3.378], [0.442, 0.442, 0.769], art.Z, true)
+}
+
+pub fn build(mut kit: art.Kit, name: str) needs { art.Angles } {
+    kit.paint(GREEN, [37, 73, 71])
+    kit.paint(IRON, [38, 44, 47])
+    kit.paint(WOOD, [161, 126, 82])
+    kit.paint(STEEL, [141, 148, 143])
+    kit.paint(GOLD, [166, 139, 92])
+    kit.paint(LAMP, [253, 197, 118])
+    if name == "bank" { bench(mut kit) }
+    else { lantern(mut kit) }
+}

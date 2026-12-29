@@ -1,0 +1,146 @@
+namespace tools
+
+priv const KTX: [u8; 12] = [0xab, 'K', 'T', 'X', ' ', '1', '1', 0xbb, 13, 10, 26, 10]
+
+priv fn texture(pixels: [u8], width: u64, height: u64) -> Vec<u8> {
+    assert width > 0 && height > 0 && pixels.len() == width * height * 4
+    let bytes = std.bytes.Bytes.with_capacity(68 + pixels.len())
+    bytes.push_bytes(KTX)
+    for word in [
+        0x04030201u32, 0x1401, 1, 0x1908, 0x8058, 0x1908, width.to_u32(), height.to_u32(),
+        0, 0, 1, 1, 0, pixels.len().to_u32()
+    ] { bytes.push_u32_le(word) }
+    bytes.push_bytes(pixels)
+    std.bytes.Bytes.into_vec(move bytes)
+}
+
+priv fn extent(data: [u8], start: u64) -> u64 {
+    data[start].to_u64() | (data[start+1].to_u64() << 8) | (data[start+2].to_u64() << 16)
+}
+
+priv fn blocks(width: u64, height: u64, tile: u64) -> u64 {
+    ((width + tile - 1) / tile) * ((height + tile - 1) / tile) * 16
+}
+
+priv fn validate_astc(data: [u8], width: u64, height: u64, tile: u64) fails { workers.Invalid } {
+    if data.len() != 16 + blocks(width, height, tile) || std.bytes.load_u32_le(data, 0) != 0x5ca1ab13 ||
+       data[4].to_u64() != tile || data[5].to_u64() != tile || data[6] != 1 ||
+       extent(data, 7) != width || extent(data, 10) != height || extent(data, 13) != 1 {
+        fail error("Invalid ASTC payload for ${width}×${height} texture with ${tile}×${tile} blocks")
+    }
+}
+
+priv fn decoded(data: [u8], size: u64) -> Vec<u8> fails { workers.Invalid } {
+    if data.len() < 68 || !std.bytes.eq(data[0..12], KTX) || std.bytes.load_u32_le(data, 12) != 0x04030201 ||
+       std.bytes.load_u32_le(data, 16) != 0x1401 || std.bytes.load_u32_le(data, 20) != 1 ||
+       std.bytes.load_u32_le(data, 36).to_u64() != size || std.bytes.load_u32_le(data, 40).to_u64() != size ||
+       std.bytes.load_u32_le(data, 60) != 0 {
+        fail error("Unexpected decoded KTX layout at ${size}×${size}")
+    }
+    let channels: u64 = match std.bytes.load_u32_le(data, 24) {
+        0x1903 => 1
+        0x8227 => 2
+        0x1907 => 3
+        0x1908 => 4
+        _ => fail error("Unknown KTX channel layout")
+    }
+    let length = std.bytes.load_u32_le(data, 64).to_u64()
+    let pitch = length / size
+    if length + 68 > data.len() || pitch*size != length || pitch < size*channels || pitch > size*channels + 3 {
+        fail error("Invalid KTX row pitch")
+    }
+
+    // Some encoders omit opaque alpha or return a single grey sample.
+    // Respect row padding and expand both cases back to RGBA.
+    let result = Vec.with_capacity<u8>(size*size*4)
+    for y in 0..size {
+        for x in 0..size {
+            let at = 68 + y*pitch + x*channels
+            let red = data[at]
+            let green = if channels < 3 { red } else { data[at+1] }
+            let blue = if channels < 3 { red } else { data[at+2] }
+            let alpha = if channels == 4 || channels == 2 { data[at+channels-1] } else { 255 }
+            result.append_copy([red, green, blue, alpha])
+        }
+    }
+    move result
+}
+
+priv linear struct Encoder {
+    exe: str
+    version: str
+    scratch: Scratch
+}
+
+pub fn Encoder.identify(exe: str) -> str needs { std.sys.Process } fails { workers.Invalid } {
+    let text = output(exe, ["-version"])?
+    let version = text.split("\n")[0].trim()
+    if version == "" { fail error("$exe did not report an encoder version") }
+    move version
+}
+
+pub fn Encoder.reserve(exe: str, version: str) -> Encoder needs { std.sys.Fs } fails { workers.Invalid } {
+    Encoder { exe: exe.clone(), version: version.clone(), scratch: Scratch.new()? }
+}
+
+pub fn Encoder.open(exe: str) -> Encoder needs { std.sys.Fs, std.sys.Process } fails { workers.Invalid } {
+    Encoder.reserve(exe, Encoder.identify(exe)?)?
+}
+
+pub fn Encoder.close(move codec: Encoder) needs { std.sys.Fs, std.sys.Stdio } {
+    let Encoder { exe: _, version: _, scratch } = move codec
+    Scratch.close(move scratch)
+}
+
+// KTX avoids colour conversion and keeps all four lanes independent.
+// One compressed 1×1 level still costs exactly one complete ASTC block.
+pub fn Encoder.compress(codec: Encoder, pixels: [u8], width: u64, height: u64, mut out: std.bytes.Bytes,
+                        audit: bool = false) needs { std.sys.Fs, std.sys.Process } fails { workers.Invalid } {
+    let tile: u64 = if audit { 4 } else { 8 }
+    let preset = if audit { "-thorough" } else { "-medium" }
+    let jobs = if audit { "1" } else { "2" }
+    let source = "${codec.scratch.folder}/source.ktx"
+    let result = "${codec.scratch.folder}/layer.astc"
+    if exists(result)? {
+        std.sys.Fs.remove(result) catch { _ => fail error("Cannot clear $result") }
+    }
+    forge.write(source, texture(pixels, width, height))?
+    let _ = output(codec.exe, ["-cl", source, result.clone(), "${tile}x$tile", preset, "-j", jobs, "-silent"])?
+    let data = forge.read_bounded(result, 16 + blocks(width, height, tile))?
+    validate_astc(data, width, height, tile)?
+    out.push_bytes(data[16..data.len()])
+}
+
+pub fn Encoder.restore(codec: Encoder, size: u64) -> Vec<u8> needs { std.sys.Fs, std.sys.Process } fails { workers.Invalid } {
+    let from = "${codec.scratch.folder}/layer.astc"
+    let result = "${codec.scratch.folder}/decoded.ktx"
+    if exists(result)? {
+        std.sys.Fs.remove(result) catch { _ => fail error("Cannot clear $result") }
+    }
+    let _ = output(codec.exe, ["-dl", from, result.clone(), "-j", "1", "-silent"])?
+    decoded(forge.read_bounded(result, 68 + 4*size*size + 4)?, size)?
+}
+
+test "KTX expands grayscale, alpha and padded rows without changing byte order" {
+    let pixels: [u8; 4] = [17, 35, 91, 188]
+    let file = texture(pixels, 1, 1)
+    assert std.bytes.eq(decoded(file, 1)?, pixels)
+    file[24] = 0x27
+    file[25] = 0x82
+    assert std.bytes.eq(decoded(file, 1)?, [17, 17, 17, 35])
+    file[24] = 0x03
+    file[25] = 0x19
+    assert std.bytes.eq(decoded(file, 1)?, [17, 17, 17, 255])
+    file[64] = 5
+    assert (try decoded(file, 1)) is .Err(_)
+}
+
+test "ASTC validates block count and the dimensions encoded in the header" {
+    let block = Vec.filled<u8>(32, 0)
+    for i in 0..16 { block[i] = [0x13u8, 0xab, 0xa1, 0x5c, 8, 8, 1, 2, 0, 0, 2, 0, 0, 1, 0, 0][i] }
+    validate_astc(block, 2, 2, 8)?
+    assert (try validate_astc(block, 1, 1, 8)) is .Err(_)
+    assert (try validate_astc(block, 2, 2, 4)) is .Err(_)
+    assert (try validate_astc(block[0..16], 2, 2, 8)) is .Err(_)
+    assert blocks(9, 17, 8) == 96
+}

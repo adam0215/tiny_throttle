@@ -1,0 +1,132 @@
+namespace world
+
+/// Rescale a local basis, keeping a diagonal brace pinned to its joints and
+/// restoring a right-handed frame even under non-uniform stretches.
+priv fn stretch(size: flight.V, q: flight.Q, scale: flight.V) -> (flight.V, flight.Q) {
+    if q == (flight.Q {}) { return (size.mul(scale), q) }
+    if scale.x == scale.y && scale.y == scale.z { return (size.mul(scale), q) }
+    let x = q.rotate_fused(flight.X).mul(scale)
+    let y = q.rotate_fused(flight.Y).mul(scale)
+    let z = q.rotate_fused(flight.Z).mul(scale)
+    let up = x.cross(y).unit()
+    let right = x.unit()
+    let extents = size.mul(flight.v(x.length(), y.length(), z.length()))
+    (extents, proxy_basis(right, up.cross(right), up))
+}
+
+priv fn Scene.place_box(mut s: Scene, center: flight.V, size: flight.V, q: flight.Q) {
+    // At exact quarter turns retain a single axis-aligned sweep. Other angles
+    // must keep the original face normal and leave the gap beside a rail open.
+    if q.xyz.x == 0.0 && q.xyz.y == 0.0 {
+        if q.xyz.z == 0.0 || q.w.abs() < 0.0000001 {
+            s.collider(center, size)
+            return
+        }
+        if q.xyz.z.abs() == q.w.abs() {
+            s.collider(center, flight.v(size.y, size.x, size.z))
+            return
+        }
+    }
+    s.fixture(center, size, q, false)
+}
+
+priv fn Scene.assemble(mut s: Scene, local: Scene, center: flight.V, scale: flight.V, q: flight.Q) {
+    for surface in local.surfaces {
+        let part = surface
+        part.center = center.add(q.rotate_fused(part.center.mul(scale)))
+        let (size, orientation) = stretch(part.size, part.rotation, scale)
+        part.rotation = q.mul(orientation)
+        part.size = size
+        s.surfaces.push(part)
+    }
+    for box in local.boxes {
+        let origin = box.low.add(box.high).scale(0.5).mul(scale)
+        s.place_box(center.add(q.rotate_fused(origin)), box.high.sub(box.low).mul(scale), q)
+    }
+    for fixture in local.fixtures {
+        let at = center.add(q.rotate_fused(fixture.origin.mul(scale)))
+        let (size, orientation) = stretch(fixture.half.scale(2.0), fixture.inverse.inverse(), scale)
+        s.fixture(at, size, q.mul(orientation), fixture.round)
+    }
+}
+
+test "quarter turns preserve exact extents and rotate colliders with the paint" {
+    let scene = Scene { place: .Blueprint }
+    let local = Scene { place: .Blueprint }
+    local.solid([0.0; 3], [3.0; 3], WHITE)
+    let at = flight.v(4.0, 7.0, 3.0)
+    let q = flight.Q.axis(flight.Z, std.f32.HALF_PI)
+    scene.assemble(local, at, flight.v(2.0, 2.0 / 3.0, 4.0 / 3.0), q)
+    assert scene.boxes.len() == 1 && scene.fixtures.is_empty()
+    assert scene.boxes[0].low == flight.v(3.0, 4.0, 1.0)
+    assert scene.boxes[0].high == flight.v(5.0, 10.0, 5.0)
+    assert scene.surfaces[0].center == at && scene.surfaces[0].rotation == q
+}
+
+test "non-uniform transforms retain the attachment points of a diagonal brace" {
+    let s = Scene { place: .Blueprint }
+    let q = arc(flight.X, flight.v(1.0, 0.0, 1.0).unit())
+    let size = flight.v(3.0, 0.12, 0.1)
+    let local = Scene { place: .Blueprint }
+    local.obb(flight.V {}, size, q, WHITE)
+    let turn = flight.Q.axis(flight.Z, 0.7)
+    let scale = flight.v(0.5, 1.0, 2.0)
+    s.assemble(local, flight.X, scale, turn)
+    let part = s.surfaces[0]
+    let axis = turn.rotate_fused(q.rotate_fused(flight.X.scale(size.x)).mul(scale))
+    let actual = part.rotation.rotate_fused(flight.X.scale(part.size.x))
+    assert axis.sub(actual).length() < 0.00001
+    assert s.fixtures[0].inverse == part.rotation.inverse()
+    assert s.fixtures[0].origin == part.center && s.fixtures[0].half.scale(2.0) == part.size
+}
+
+/// Studio uses full extents in each module's local axes. Imported meshes
+/// retain their own contact shapes and their authored material split.
+pub fn Scene.place_module(mut s: Scene, id: u64, center: flight.V, size: flight.V, rotation: flight.Q)
+    needs { std.sys.Fs } fails { workers.Invalid } {
+    if id >= MODULES || !center.finite() || !size.finite() || size.x.min(size.y).min(size.z) <= 0.0
+        || !((rotation.dot(rotation) - 1.0).abs() <= 0.0001) {
+        fail workers.Invalid { message: "Invalid module or transform" }
+    }
+    if id >= IMPORTS {
+        s.place_model(id - IMPORTS, center, size, rotation)?
+    } else if id == 0 {
+        s.oriented(center, size, rotation, WHITE)
+        s.place_box(center, size, rotation)
+    } else {
+        let (_, extents) = module_preset(id)
+        let local = module(id)
+        s.assemble(local, center, size.quotient(flight.V.from_array(extents)), rotation)
+    }
+}
+
+test "all palette entries produce finite geometry in their native frame" {
+    provide { std.sys.Host } {
+        for id in 0..MODULES {
+            let scene = Scene { place: .Blueprint }
+            let (_, extents) = module_preset(id)
+            let size = flight.V.from_array(extents)
+            scene.place_module(id, flight.Z.scale(size.z * 0.5), size, flight.Q.axis(flight.Z, 30.0 * flight.RAD))?
+            assert !scene.surfaces.is_empty()
+            for surface in scene.surfaces { assert surface.valid() }
+        }
+    }
+}
+
+test "an oblique rail leaves space for a grazing flight along its long side" {
+    provide { std.sys.Host } {
+        let scene = Scene { place: .Blueprint }
+        let q = flight.Q.axis(flight.Z, 32.0 * flight.RAD)
+        scene.place_module(0, flight.v(0.0, 0.0, 3.0), flight.v(20.0, 0.2, 1.0), q)?
+        assert scene.boxes.is_empty() && scene.fixtures.len() == 1
+        let site = scene.site()?
+        site.with_course() { course =>
+            let a = q.rotate(flight.v(-11.0, 0.22, 3.0))
+            let b = q.rotate(flight.v(11.0, 0.22, 3.0))
+            assert course.clearance(a, b, 0.1) == 1.0
+            let c = q.rotate(flight.v(1.0, 1.0, 3.0))
+            let d = q.rotate(flight.v(1.0, -1.0, 3.0))
+            assert course.clearance(c, d, 0.1) < 0.41
+        }
+    }
+}

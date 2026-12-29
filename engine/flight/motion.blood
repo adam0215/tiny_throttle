@@ -1,0 +1,42 @@
+namespace flight
+
+pub const GRAVITY: f32 = 9.80665
+
+@derive(Copy)
+pub struct Control {
+    priv acceleration: V
+    priv rotation: Q
+}
+
+pub fn Control.ideal(throttle: f32, rates_dps: V) -> Option<Control> {
+    if !(throttle >= 0.0 && throttle <= 1.0) || !rates_dps.finite() { return .None }
+    for rate in rates_dps.array() {
+        if rate.abs() > 2000.0 { return .None }
+    }
+    .Some(Control.dynamics(Z.scale(throttle * (4.0 * GRAVITY)), rates_dps.scale(RAD)))
+}
+
+pub fn Control.dynamics(acceleration: V, gyro: V) -> Control {
+    Control { acceleration, rotation: Q.scaled_axis(gyro.scale(DT)) }
+}
+
+@derive(Copy, Show)
+pub struct Body {
+    pub position: V = V {}
+    pub velocity: V = V {}
+    pub orientation: Q = Q {}
+}
+
+pub fn Body.step(mut b: Body, control: Control) {
+    b.orientation = b.orientation.mul(control.rotation).normalized()
+    let a = b.orientation.rotate(control.acceleration).sub(Z.scale(GRAVITY))
+    b.position = b.position.add(b.velocity.add(a.scale(0.5 * DT)).scale(DT))
+    b.velocity = b.velocity.add(a.scale(DT))
+}
+
+pub fn Body.finite(b: Body) -> bool {
+    b.position.finite() && b.velocity.finite() && b.orientation.xyz.finite() && b.orientation.w.is_finite()
+}
+
+pub fn Body.forward(b: Body) -> V { b.orientation.rotate(X) }
+pub fn Body.up(b: Body) -> V { b.orientation.rotate(Z) }

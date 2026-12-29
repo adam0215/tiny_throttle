@@ -1,0 +1,103 @@
+namespace studio
+
+@derive(Copy, Eq)
+pub struct Screen {
+    pub width: u64
+    pub height: u64
+    pub panel: u64
+}
+
+pub fn Screen.scale(s: Screen) -> f32 { s.panel.to_f32() / WIDTH }
+pub fn Screen.viewport(s: Screen) -> u64 { s.width.saturating_sub(s.panel) }
+pub fn Screen.aspect(s: Screen) -> f32 { s.viewport().to_f32() / s.height.to_f32() }
+
+/// At most 24 box vertices and eight per probe handle. Clip in homogeneous
+/// coordinates so the guide stays intact as the camera passes through a face.
+pub struct Guides {
+    pub data: [f32; 360] = [0.0; 360]
+    pub count: u64 = 0
+    priv fraction: f32
+}
+
+priv fn Guides.vertex(mut g: Guides, clip: flight.V, accent: f32) {
+    let i = g.count * 5
+    g.data[i] = (clip.x + clip.z) * g.fraction - clip.z
+    g.data[i + 1] = clip.y
+    g.data[i + 2] = world.NEAR
+    g.data[i + 3] = clip.z
+    g.data[i + 4] = accent
+    g.count += 1
+}
+
+priv fn project(v: world.Lens, point: flight.V) -> flight.V {
+    let d = point.sub(v.eye)
+    flight.v(d.dot(v.right) / (v.tan_y * v.aspect), d.dot(v.up) / v.tan_y, d.dot(v.forward))
+}
+
+priv fn Guides.handle(mut g: Guides, point: flight.V, screen: Screen, selected: bool) {
+    let radius = screen.scale() * (if selected { 10.0 } else { 7.0 })
+    let delta = 2.0 * radius * point.z
+    let x = flight.X.scale(delta / screen.viewport().to_f32())
+    let y = flight.Y.scale(delta / screen.height.to_f32())
+    let corners = [x, y, x.neg(), y.neg()]
+    let accent: f32 = if selected { 1.0 } else { 0.0 }
+    for i in 0..4 {
+        g.vertex(point.add(corners[i]), accent)
+        g.vertex(point.add(corners[(i + 1) % 4]), accent)
+    }
+}
+
+priv fn Guides.box(mut g: Guides, v: world.Lens, center: flight.V, half: flight.V, rotation: flight.Q) {
+    let axes = [
+        rotation.rotate(flight.X.scale(half.x)),
+        rotation.rotate(flight.Y.scale(half.y)),
+        rotation.rotate(flight.Z.scale(half.z)),
+    ]
+    for i in 0..3 {
+        let x = axes[i]
+        let y = axes[(i + 1) % 3]
+        let z = axes[(i + 2) % 3]
+        for edge in [x.add(y), x.sub(y), y.sub(x), x.add(y).neg()] {
+            let at = center.add(edge)
+            g.vertex(project(v, at.sub(z)), 0.55)
+            g.vertex(project(v, at.add(z)), 0.55)
+        }
+    }
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+pub fn Preview.guides(p: Preview, screen: Screen) -> Guides {
+    let g = Guides { fraction: screen.viewport().to_f32() / screen.width.to_f32() }
+    let v = p.view(screen.aspect()).lens
+    let a = p.active
+    if p.workspace == .Lighting && p.editing_probes {
+        for i in 0..6 {
+            let center = probe_center(a.settings.probes[i])
+            g.handle(project(v, center), screen, i == a.probe)
+        }
+        let current = a.settings.probes[a.probe]
+        let half = lighting.probe_half_extents(a.place, a.probe, current[3])
+        g.box(v, probe_center(current), half, flight.Q {})
+    } else if p.workspace == .World && a.placement.selected < a.placement.count {
+        let object = a.placement.objects[a.placement.selected]
+        g.box(v, object.center, object.size.scale(0.5), object.rotation())
+    }
+    move g
+}
+
+test "selection guides share the visible camera and Retina point scale" {
+    let screen = Screen { width: 1770, height: 1080, panel: 504 }
+    let p = Preview.new()
+    let catalog = Catalog.new()
+    assert p.guides(screen).count == 0
+    p.command(catalog, "workspace lighting; probes on; probe 1")?
+    let g = p.guides(screen)
+    assert g.count == 72 && g.data[4] == 1.0 && g.data[44] == 0.0
+    let lens = p.view(screen.aspect()).lens
+    let .Some(pixel) = lens.project(probe_center(p.active.settings.probes[0])) else { assert false; return }
+    let x = (1.0 + g.data[0] / g.data[3]) * 0.5 * screen.width.to_f32()
+    let center = (1.0 + pixel.x) * 0.5 * screen.viewport().to_f32()
+    assert (x - center - 15.0).abs() < 0.001
+    p.command(catalog, "workspace world; place Gate 3 4; set yaw 30")?
+    assert p.guides(screen).count == 24
+}

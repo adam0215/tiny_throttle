@@ -1,0 +1,37 @@
+namespace art
+
+/// A recipe builds a fresh set of named local parts. Changes to forms need
+/// no editor, cache or source meshes until the exported OBJ is checked.
+pub fn recipe(stem: str) -> Vec<Form> fails { workers.Invalid } {
+    match stem {
+        "farm/machine" => art.recipe_machine.build()
+        "farm/linen" => art.recipe_linen.build()
+        "farm/cycle" => art.recipe_cycle.build()
+        "home/appliances" => art.recipe_appliances.build()
+        "home/books" => art.recipe_books.build()
+        "coast/store" => art.recipe_store.build()
+        "coast/fittings" => art.recipe_coast.build()
+        "coast/craft" => art.recipe_craft.build()
+        "bale" => art.recipe_bale.build()
+        "yard/fittings" => art.recipe_yard.build()
+        _ => fail invalid("Unknown fitting recipe $stem")
+    }
+}
+
+test "all procedural workbenches reproduce their authored OBJ files without inputs" {
+    let n: u64 = 0
+    let triangles: u64 = 0
+    for stem in WORKBENCHES {
+        let forms = recipe(stem)?
+        for form in forms {
+            for patch in form.faces { triangles += patch.points.len()-2 }
+        }
+        let bytes = sculpt(forms, stem)?
+        let source = provide { std.sys.Host } { forge.read_bounded("art/$stem.obj", 8*1024*1024)? }
+        if !std.bytes.eq(bytes, source) {
+            fail invalid("Recipe $stem no longer matches art/$stem.obj")
+        }
+        n += forms.len()
+    }
+    assert n == 67 && triangles == 68459
+}

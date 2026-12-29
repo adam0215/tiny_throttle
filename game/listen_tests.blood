@@ -1,0 +1,149 @@
+namespace tiny_throttle
+
+test "listen proof reaches high blade passage rates in the Whoop climb" {
+    provide { std.sys.Host } {
+        let updates = Vec.with_capacity<sound.Mix>(355)
+        let rpm = whoop_take(mut updates)?
+        assert updates.len() == 355
+        assert rpm > 60000.0 && rpm <= flight.Drone.Whoop.profile().motor.max_rpm
+    }
+}
+
+test "listen proof separates climb, prop wash and hard braking" {
+    let updates = Vec.with_capacity<sound.Mix>(441)
+    let peaks = airflow_take(mut updates)?
+    assert updates.len() == 441
+    assert peaks[0] == [0.0, 0.0]
+    assert peaks[1][0] > 0.9 && peaks[1][1] < 0.6
+    assert peaks[2][0] < 0.6 && peaks[2][1] > 0.9
+}
+
+// Camera lookup and site construction finish before the real-time loop.
+// The compiler enforces its allocation budget across the entire call chain.
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn ambient_peak(shot: world.Shot, place: world.Place, c: flight.Course, voice: sound.Ambient) -> f32 {
+    let listener = Acoustics {}
+    let view = microphone(shot)
+    let peak: f32 = 0.0
+    for i in 0..60 {
+        view.seconds = i.to_f32() * 0.067
+        let field = listener.listen(view, c, place, true, 1.0, 0.0)
+        peak = peak.max(field.level(voice).peak())
+    }
+    peak
+}
+
+priv fn check_surf(c: flight.Course) {
+    let lens = world.Lens.look(flight.v(-25.0, -67.0, 1.0), flight.v(5.0, 2.0, 0.0), flight.Z, 1.0, 16.0 / 9.0)
+    let listener = Acoustics {}
+    let count: u64 = 0
+    for i in 0..500 {
+        let view = render.View { lens, seconds: i.to_f32() * 0.05 }
+        let field = listener.listen(view, c, .Skaret, false, 0.25, 0.0)
+        if field.level(.Splash).peak() > 0.0 { count += 1 }
+    }
+    assert count > 0 && count < 150
+}
+
+test "listen proof hears each location and exposed water breaks in short bursts" {
+    provide { std.sys.Host } {
+        let checks: [(world.Place, [(str, sound.Ambient); 2]); 4] = [
+            (.Skaret, [("piles", .Lap), ("sound", .Shore)]),
+            (.Appelbacken, [("orchard", .Thrush), ("stream", .Stream)]),
+            (.Varvet, [("hall", .Rigging), ("tug", .Rigging)]),
+            (.Koket, [("island", .Fridge), ("garden", .Thrush)]),
+        ]
+        for (place, sources) in checks {
+            let site = place.scene()?.site()?
+            let gallery = place.gallery()
+            site.with_course() { course =>
+                for (name, voice) in sources {
+                    let peak: f32 = 0.0
+                    for shot in gallery {
+                        if shot.name == name { peak = ambient_peak(shot, place, course, voice) }
+                    }
+                    assert peak > 0.005
+                }
+                if place == .Skaret { check_surf(course) }
+            }
+        }
+    }
+}
+
+test "listen proof counts CR and LF in the 4096 byte trailer row limit" {
+    let pad = " ".repeat(4088)
+    let line = "0 0 0 0$pad"
+    provide { std.sys.Stdio.Capture } {
+        std.sys.Stdio.Capture.feed_text("$line\r\n")
+        let input = TrailerInput {}
+        assert (try rotor_row(mut input)) is .Err(_)
+    }
+    provide { std.sys.Stdio.Capture } {
+        std.sys.Stdio.Capture.feed_text("$line\n$line ")
+        let input = TrailerInput {}
+        for _ in 0..2 {
+            assert rotor_row(mut input)? is .Some(mix) && mix.silent()
+        }
+        assert rotor_row(mut input)?.is_none()
+    }
+}
+
+// Independent checksums of the 48 kHz stereo proofs on Apple Silicon.
+// The full PCM stream covers long modal decays and subframe transitions.
+test "listen proof preserves the reference contacts, airflow and doorway samples" {
+    provide { std.sys.Host, mac.Angles, mac.AudioMath.Apple } {
+        let directory = std.r#test.TempDir.with_prefix("tt-listen")?
+        defer std.r#test.TempDir.close_quiet(move directory)
+        let path = directory.join("proof.wav")?
+        let updates = Vec.with_capacity<sound.Mix>(528)
+        contact_take(mut updates)?
+        let contacts = sound.write_audio(path, updates, STEP)?
+        assert contacts.frames == 362064 && std.hash.crc32(std.sys.Fs.read(path)?) == 0xc544982b
+
+        updates.clear()
+        let _ = airflow_take(mut updates)?
+        let air = sound.write_audio(path, updates, STEP)?
+        assert air.frames == 302406 && std.hash.crc32(std.sys.Fs.read(path)?) == 0x31461b3e
+
+        updates.clear()
+        doorway_take(mut updates)?
+        let room = sound.write_audio(path, updates, STEP)?
+        assert room.frames == 288005 && std.hash.crc32(std.sys.Fs.read(path)?) == 0x6aeeff81
+    }
+}
+
+test "listen proof preserves each stereo sample of every flight, the stream and the Whoop climb" {
+    provide { std.sys.Host, mac.Angles, mac.AudioMath.Apple } {
+        let directory = std.r#test.TempDir.with_prefix("tt-flight-audio")?
+        defer std.r#test.TempDir.close_quiet(move directory)
+        let path = directory.join("flight.wav")?
+        let updates = Vec.with_capacity<sound.Mix>(665)
+        let expected: [u32; 5] = [
+            0x712e9f7d, 0xc391c3f9, 0x1aa8d333, 0xf43c7ddf, 0x9c141d5e,
+        ]
+        for place in world.PLACES {
+            updates.clear()
+            location_take(mut updates, place, "")?
+            let _ = sound.write_audio(path, updates, STEP)?
+            assert std.hash.crc32(std.sys.Fs.read(path)?) == expected[place.id()]
+        }
+
+        updates.clear()
+        location_take(mut updates, .Appelbacken, "stream")?
+        let _ = sound.write_audio(path, updates, STEP)?
+        assert std.hash.crc32(std.sys.Fs.read(path)?) == 0x72899237
+
+        updates.clear()
+        let _ = whoop_take(mut updates)?
+        let _ = sound.write_audio(path, updates, STEP)?
+        assert std.hash.crc32(std.sys.Fs.read(path)?) == 0xeb0881b6
+    }
+}
+
+test "listen proof keeps fixed precision for airflow and gallery reports" {
+    let report = sound.Report { frames: 48000, rms: [0.125, 0.25], peak: 0.5 }
+    assert air_levels([0.75, 0.0]) == "[0.750, 0.000]"
+    assert mix_summary(report, .None) == "48000 samples · peak 0.50000 · RMS 0.12500 L 0.25000 R"
+    assert mix_summary(report, .Some("")) == "peak 0.50000"
+    assert mix_summary(report, .Some(" · 75432 rpm")) == "peak 0.50000 · 75432 rpm"
+}

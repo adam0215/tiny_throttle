@@ -1,0 +1,126 @@
+namespace tools
+
+// Scout seen from overhead. The four mirrored ducts share one mould.
+// Colours are in display space, with the transparent shadow kept black.
+priv fn radius(x: f32, y: f32) -> f32 { (x * x + y * y).sqrt() }
+
+priv fn tint(ink: simd<f32, 4>, light: f32) -> simd<f32, 4> {
+    ink * pixel(light, light, light, 1.0)
+}
+
+priv fn tile_edge(x: f32, y: f32) -> f32 {
+    let a = (x.abs() - 0.166).max(0.0)
+    let b = (y.abs() - 0.166).max(0.0)
+    (a*a*a + b*b*b).pow(1.0 / 3.0) - 0.236
+}
+
+priv fn camera_glass(u: f32, v: f32, r: f32) -> simd<f32, 4> {
+    let edge = (0.080 - r) / 0.009
+    let light = 0.97 - 1.5 * (u + v)
+    if r > 0.064 {
+        return tint(pixel(0.147, 0.196, 0.222, 1.0), light * edge.clamp(0.45, 1.0))
+    }
+    if r > 0.058 { return tint(pixel(0.54, 0.61, 0.63, 1.0), light) }
+    if r > 0.050 { return pixel(0.05, 0.065, 0.09, 1.0) }
+
+    let gleam = radius(u + 0.017, v + 0.020)
+    if gleam < 0.006 { return pixel(0.86, 0.98, 1.0, 1.0) }
+    let caustic = (1.0 - radius(u - 0.013, v - 0.042) * 31.0).max(0.0)
+    let glass = (1.0 - gleam * 28.0).max(0.0)
+    pixel(0.034 + 0.21 * glass, 0.066 + 0.56 * caustic + 0.23 * glass,
+          0.115 + 0.54 * caustic + 0.37 * glass, 1.0)
+}
+
+priv fn rotor(x: f32, y: f32, r: f32, light: f32) -> simd<f32, 4> {
+    if r < 0.011 { return tint(pixel(0.87, 0.92, 0.89, 1.0), light) }
+    if r < 0.026 { return tint(pixel(0.065, 0.69, 0.71, 1.0), light) }
+
+    // Fold the three blades into one sector. The trailing edge curves
+    // out towards the tip, leaving a continuous gap inside the duct.
+    if r < 0.107 {
+        let a = 0.966 * x + 0.259 * y
+        let b = 0.966 * y - 0.259 * x
+        let along = a.max(-0.5 * a + 0.8660254 * b.abs())
+        let across = if along == a { b } else if b > 0.0 { -0.5 * b - 0.8660254 * a } else { -0.5 * b + 0.8660254 * a }
+        let t = along / 0.107
+        let chord = 0.014 + 0.014 * (1.0 - (t - 0.68) * (t - 0.68) * 2.8)
+        let bend = (across - t * (t - 0.56) * 0.045) / chord
+        if bend.abs() < 1.0 && along + 0.005 * bend * bend < 0.106 {
+            return tint(pixel(0.14, 0.85, 0.855, 1.0), light * (1.02 - 0.17 * bend))
+        }
+    }
+    tint(pixel(0.073, 0.131, 0.17, 1.0), light * (1.55 - 5.0 * r))
+}
+
+priv fn scout_icon(x: f32, y: f32) -> simd<f32, 4> {
+    let edge = tile_edge(x, y)
+    if edge > 0.0 {
+        let a = (1.0 - tile_edge(x, y - 0.012) * 19.0).clamp(0.0, 1.0)
+        return pixel(0.0, 0.0, 0.0, 0.22 * a * a)
+    }
+
+    let u = 0.9781476 * x + 0.2079117 * y
+    let v = 0.9781476 * y - 0.2079117 * x
+    let dx = u.abs() - 0.148
+    let dy = v.abs() - 0.148
+    let r = radius(dx, dy)
+    let body = r.min(u.abs().max(v.abs()) + 0.004) - 0.150
+    if body > 0.0 {
+        let du = (u - 0.005).abs() - 0.148
+        let dv = (v - 0.023).abs() - 0.148
+        let shadow = (1.0 - (radius(du, dv) - 0.142) * 22.0).clamp(0.0, 1.0)
+        let glow = (1.0 + edge * 230.0).max(0.0) * (0.10 - y * 0.22)
+        let base = pixel(1.0, 0.375 - y * 0.38, 0.138 - 0.125 * y, 1.0)
+        return tint(base, 0.979 - 0.28 * shadow + glow)
+    }
+
+    let lens = radius(u, v)
+    if lens < 0.080 { return camera_glass(u, v, lens) }
+    let light = 1.0 - 0.096 * x - 0.18 * y
+    if r < 0.119 { return rotor(dx, dy, r, light) }
+
+    let rim = (1.0 + body * 78.0).max(0.0) * 0.19
+    let lip = (1.0 - (r - 0.119).abs() * 110.0).max(0.0) * 0.24
+    tint(pixel(0.986, 0.966, 0.90, 1.0), light - rim - lip)
+}
+
+priv fn icon_level(size: u64) -> Vec<simd<f32, 4>> needs { std.tasks.Tasks } {
+    let pixels = Vec.filled(size * size, pixel(0.0, 0.0, 0.0, 0.0))
+    std.tasks.par_for_chunks_mut(mut pixels, size) { y, mut row =>
+        let v = (y.to_f32() + 0.5) / size.to_f32() - 0.5
+        for x in 0..size {
+            row[x] = scout_icon((x.to_f32() + 0.5) / size.to_f32() - 0.5, v)
+        }
+    }
+    move pixels
+}
+
+priv fn icon_set(folder: str) needs { std.sys.Fs, std.tasks.Tasks } fails { workers.Invalid } {
+    ensure_dir(folder)?
+    let layer = icon_level(2048)
+    for size in [1024u64, 512, 256, 128, 64, 32, 16] {
+        layer = smaller(layer, size * 2, true)
+        let rgba = pack_plane(layer, false)
+        let bytes = workers.png(rgba, size, size)?
+        if size <= 512 && size != 64 {
+            forge.write("$folder/icon_${size}x$size.png", bytes)?
+        }
+        let half = size / 2
+        if half >= 16 && half != 64 {
+            forge.write("$folder/icon_${half}x$half@2x.png", bytes)?
+        }
+    }
+}
+
+test "Scout application mark has four enclosed rotors, an opaque lens and transparent corners" {
+    let mid = scout_icon(0.0, 0.0)
+    assert mid.lane(3) == 1.0 && mid.lane(0) < 0.1
+    for s in [-1.0f32, 1.0] {
+        for t in [-1.0f32, 1.0] {
+            let x = 0.148 * (0.9781476 * s - 0.2079117 * t)
+            let y = 0.148 * (0.2079117 * s + 0.9781476 * t)
+            assert scout_icon(x, y).lane(0) > 0.72
+            assert scout_icon(0.46 * s, 0.46 * t).lane(3) == 0.0
+        }
+    }
+}

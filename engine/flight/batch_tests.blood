@@ -1,0 +1,62 @@
+namespace flight
+
+// The simulation portion of a full catch-up frame gets sixteen ticks and
+// caller-owned scenery. Any per-tick allocation or buffer copy fails this budget.
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn catch_up(initial: Quad, sticks: Input, scene: Course) -> (Quad, f32) {
+    let craft = initial
+    let tune = craft.drone.tune()
+    let impact: f32 = 0.0
+    for _ in 0..MAX_STEPS {
+        craft.step(sticks, tune, scene)
+        impact = impact.max(craft.impact)
+    }
+    (craft, impact)
+}
+
+test "a full catch-up batch grazes one of 128 columns without crashing" {
+    let boxes = [Obstacle { low: V {}, high: V {} }; 128]
+    for i in 0..128 {
+        let x = 2.0 * i.to_f32()
+        boxes[i] = Obstacle { low: v(x, -2.0, 0.0), high: v(x + 1.0, 2.0, 40.0) }
+    }
+    let body = Body { position: v(-0.15, 0.0, 30.0), velocity: v(1.0, 0.0, -35.0) }
+    let initial = Quad.from_body(.Freestyle, body)
+    let input = Input { throttle: 0.4, axes: v(0.2, 0.1, -0.08) }
+    let (craft, impact) = catch_up(initial, input, Course { boxes })
+    assert impact > 0.9 && !craft.crashed
+    assert craft.ticks == MAX_STEPS && initial.ticks == 0
+}
+
+test "a full catch-up batch samples gusts and rotor wakes among 4096 crowns" {
+    let .Some(crown) = Canopy.new(V {}, v(3.0, 4.0, 5.0), Q {}, 0.18) else { assert false; return }
+    let canopies = [crown; 4096]
+    for i in 0..canopies.len() {
+        let x = (i / 64).to_f32() * 4.0 - 128.0
+        let y = (i % 64).to_f32() * 4.0 - 128.0
+        canopies[i].center = v(x, y, 10.0)
+    }
+    let body = Body { position: v(1.0, 0.0, 10.0), velocity: X.scale(30.0) }
+    let initial = Quad.from_body(.Freestyle, body)
+    initial.wind.set(X.scale(8.0))
+    let input = Input { throttle: 1.0, axes: Y.scale(0.1) }
+    let (craft, _) = catch_up(initial, input, Course { canopies })
+    assert craft.wind.velocity.x >= 0.0 && craft.wind.velocity.x < 7.0
+    assert lanes(craft.motors.rotor_loss)[2] > 0.0
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn ideal_frame(mut clock: Clock, mut body: Body, input: Control) -> u64 {
+    let ticks = clock.advance(17000000).count()
+    for _ in 0..ticks { body.step(input) }
+    ticks
+}
+
+test "two 17 ms display frames consume seventeen ideal ticks without allocation" {
+    let .Some(input) = Control.ideal(0.25, v(60.0, 10.0, 0.0)) else { assert false; return }
+    let clock = Clock.new()
+    let body = Body {}
+    assert ideal_frame(mut clock, mut body, input) == 8
+    assert ideal_frame(mut clock, mut body, input) == 9
+    assert clock.alpha() == 0.0 && body.finite()
+}

@@ -1,0 +1,87 @@
+namespace tiny_throttle
+
+pub struct Timings {
+    pub frames: Vec<u64>
+    pub trace: bool
+    pub paced: bool
+    priv splits: Vec<[u64; 4]>
+    priv stages: Vec<[u64; 3]>
+    priv delay: u64 = 0
+    priv previous: u64 = 0
+    priv epoch: u64 = 0
+}
+
+pub fn Timings.new(capacity: u64) -> Timings needs { std.sys.Env } {
+    let paced = (std.os.env("TT_PACE") ?? "") == "60"
+    let trace = paced || enabled("TT_FRAME_TRACE")
+    Timings {
+        paced, trace, frames: Vec.with_capacity(capacity)
+        splits: Vec.with_capacity(if trace { capacity } else { 0 })
+        stages: Vec.with_capacity(if trace { capacity } else { 0 })
+    }
+}
+
+/// Each deadline belongs to the original epoch, even after a late frame.
+pub fn Timings.release(mut clock: Timings, frame: u64) needs { std.sys.Clock } {
+    if frame == 0 { clock.epoch = std.sys.Clock.now(); clock.previous = clock.epoch }
+    if !clock.paced { return }
+    clock.previous = clock.epoch + (frame * 1000000000 + 30) / 60
+    for attempt in 0..4 {
+        let now = std.sys.Clock.now()
+        if now >= clock.previous { break }
+        let wait = clock.previous - now
+        if attempt == 3 || wait <= 90000 {
+            std.sys.Clock.sleep(std.time.nanos(wait))
+            break
+        }
+        std.sys.Clock.sleep(std.time.nanos(wait * 3 / 5))
+    }
+    clock.delay = std.sys.Clock.now().saturating_sub(clock.previous)
+}
+
+pub fn Timings.finish(mut clock: Timings, measured: bool, submitted: u64) needs { std.sys.Clock } {
+    let done = std.sys.Clock.now()
+    if measured {
+        clock.frames.push(done - clock.previous)
+        if clock.trace {
+            clock.splits.push([clock.previous - clock.epoch, clock.delay, submitted - clock.previous, done - submitted])
+        }
+    }
+    clock.previous = done
+}
+
+// Stamp the final command buffer only. Earlier maps can still be active
+// when the host submits the scene, so this queue time may include work.
+priv fn gpu_stages(sent: f64, start: f64, end: f64, observed: f64) -> [u64; 3] {
+    if !(sent > 0.0 && start >= sent && end >= start && observed >= end) { return [0; 3] }
+    [((start - sent) * 1.0e9).round().to_u64(), ((end - start) * 1.0e9).round().to_u64(),
+     ((observed - end) * 1.0e9).round().to_u64()]
+}
+
+pub fn Timings.gpu(mut clock: Timings, sent: f64, start: f64, end: f64, observed: f64) {
+    clock.stages.push(gpu_stages(sent, start, end, observed))
+}
+
+pub fn report(path: str, value: str) needs { std.sys.Fs } fails { workers.Invalid } {
+    std.sys.Fs.write_atomic(path, value) catch { _ => fail workers.Invalid { message: "Cannot write $path" } }
+}
+
+pub fn Timings.save(clock: Timings, stem: str) needs { std.sys.Fs } fails { workers.Invalid } {
+    report("$stem.json", std.json.encode(clock.frames))?
+    if clock.trace {
+        let out = std.text.Builder.new()
+        out.push_str("release_ns,start_delay_ns,through_submit_ns,wait_ns\n")
+        for t in clock.splits { out.push_str("${t[0]},${t[1]},${t[2]},${t[3]}\n") }
+        report("$stem.csv", out.finish())?
+        let gpu = std.text.Builder.new()
+        gpu.push_str("queue_ns,final_buffer_ns,completion_ns\n")
+        for t in clock.stages { gpu.push_str("${t[0]},${t[1]},${t[2]}\n") }
+        report("$stem-gpu.csv", gpu.finish())?
+    }
+}
+
+test "GPU trace separates queued work, execution and wakeup without manufacturing missing timestamps" {
+    assert gpu_stages(5.0, 5.00025, 5.00975, 5.0098) == [250000, 9500000, 50000]
+    assert gpu_stages(2.0, 0.0, 0.0, 3.0) == [0; 3]
+    assert gpu_stages(2.0, 2.1, 2.05, 2.3) == [0; 3]
+}

@@ -1,0 +1,107 @@
+namespace tools
+
+priv const SCAN: u64 = 1024
+priv const TEXELS: u64 = SCAN*SCAN
+
+// Fixed pairwise reduction keeps the last step independent of SIMD width
+// or core count. The input is one or two channels of a 1024² tile.
+priv fn moment(values: [f32], center: f32, square: bool) -> f32 {
+    assert values.len() == TEXELS || values.len() == 2*TEXELS
+    let partial = Vec.filled<f32>(values.len()/128, 0.0)
+    let offset = std.simd.f32x8.splat(center)
+    for i in 0..partial.len() {
+        let lanes = std.simd.f32x8.splat(0.0)
+        for j in 0..16 {
+            let v = std.simd.f32x8.load_slice(values, i*128+j*8) - offset
+            lanes += if square { v*v } else { v }
+        }
+        let a = std.simd.f32x8.to_array(lanes)
+        let first = (a[0]+a[1]) + (a[2]+a[3])
+        let last = (a[4]+a[5]) + (a[6]+a[7])
+        partial[i] = first+last
+    }
+    let count = partial.len()
+    while count > 1 {
+        count /= 2
+        for i in 0..count { partial[i] = partial[2*i] + partial[2*i+1] }
+    }
+    partial[0] / values.len().to_f32()
+}
+
+priv fn statistics(values: [f32]) -> (f32, f32) {
+    let mean = moment(values, 0.0, false)
+    (mean, moment(values, mean, true).sqrt())
+}
+
+priv fn elevation_map(image: [u8]) -> Vec<f32> {
+    let heights = Vec.filled<f32>(TEXELS, 0.0)
+    for i in 0..TEXELS { heights[i] = unit(image[i*3]) }
+    let (mean, sigma) = statistics(heights)
+    let gain = (0.155 / sigma.to_f64().max(0.055)).to_f32()
+    for h in mut heights { h = 0.5 + (h-mean)*gain }
+    move heights
+}
+
+priv fn slope_map(image: [u8]) -> Vec<f32> {
+    let slopes = Vec.filled<f32>(2*TEXELS, 0.0)
+    for i in 0..TEXELS {
+        slopes[2*i] = unit(image[3*i]) - 0.5
+        slopes[2*i+1] = unit(image[3*i+1]) - 0.5
+    }
+    let (_, sigma) = statistics(slopes)
+    let gain = (0.104/sigma.to_f64().max(0.01)).clamp(1.0, 3.55).to_f32()
+    for slope in mut slopes { slope = (0.5 + slope*gain).clamp(0.0, 1.0) }
+    move slopes
+}
+
+// The four neighbouring taps in each dimension wrap at the texture
+// boundary. Only fine cavities affect ambient visibility here.
+priv fn cavity(h: [f32], i: u64) -> f32 {
+    let x = i%SCAN
+    let row = i-x
+    let v = h[(i+4*SCAN)%TEXELS] + h[(i+SCAN)%TEXELS]
+    v += h[(i+TEXELS-SCAN)%TEXELS]
+    v += h[(i+TEXELS-4*SCAN)%TEXELS]
+    v += h[row+(x+4)%SCAN]
+    v += h[row+(x+1)%SCAN]
+    v += h[row+(x+SCAN-1)%SCAN]
+    v += h[row+(x+SCAN-4)%SCAN]
+    (1.0 + 0.95*(h[i]-v/8.0)).clamp(0.50, 1.08)
+}
+
+priv fn scanned_maps(folder: str, name: str) -> Maps needs { std.sys.Fs, std.sys.Process } fails { workers.Invalid } {
+    let source = "$folder/$name"
+    let oversized = name == "rough_linen"
+    let flat = name == "white_marble"
+    let albedo = scan("${source}_diff.jpg", SCAN, oversized)?
+    let arm = scan("${source}_arm.jpg", SCAN, oversized)?
+    let height: Vec<f32> = if flat { [] } else { elevation_map(scan("${source}_disp.jpg", SCAN, oversized)?) }
+    let slopes: Vec<f32> = if flat { [] } else { slope_map(scan("${source}_nor_gl.jpg", SCAN, oversized)?) }
+    let linear = linear_table()
+    let color = Vec.with_capacity<simd<f32, 4>>(TEXELS)
+    let detail = Vec.with_capacity<simd<f32, 4>>(TEXELS)
+    for i in 0..TEXELS {
+        let at = 3*i
+        let ao = unit(arm[at])
+        let rough = unit(arm[at+1])
+        if flat {
+            // Polished marble keeps the scan's colour and roughness only.
+            detail.push(pixel(0.5, 0.5, rough, 0.5))
+        } else {
+            ao = (ao*cavity(height, i)).clamp(0.0, 1.0)
+            detail.push(pixel(slopes[2*i], slopes[2*i+1], rough, height[i].clamp(0.0, 1.0)))
+        }
+        color.push(pixel(
+            linear[albedo[at].to_u64()], linear[albedo[at+1].to_u64()], linear[albedo[at+2].to_u64()], ao
+        ))
+    }
+    Maps { color: move color, detail: move detail }
+}
+
+test "cavity neighbours wrap across both tile seams" {
+    let h = Vec.filled<f32>(TEXELS, 0.5)
+    assert cavity(h, 0) == 1.0
+    h[SCAN-1] = 1.0
+    h[TEXELS-SCAN] = 1.0
+    assert (cavity(h, 0) - 0.88125).abs() < 1.0e-6
+}

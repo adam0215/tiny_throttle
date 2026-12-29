@@ -1,0 +1,111 @@
+namespace world
+
+/// The old oaks at the field boundaries have clear forks and stepped
+/// boughs for dives and reversals. The surveyed leader stays solid.
+priv fn orchard_oak(mut s: Scene, base: flight.V, scale: f32, hue: [f32; 4]) {
+    let seed = LeafSeed { state: base.x.to_bits().rotate_left(13) ^ base.y.to_bits() }
+    let heading = seed.range(0.0, std.f32.TAU)
+    let wind = farm_direction(heading)
+    let fork = base.add(wind.scale(seed.range(-0.541, 0.263)).add(flight.Z.scale(seed.range(3.21, 4.24))).scale(scale))
+    let leader = fork.add(wind.scale(seed.range(0.624, 1.385)).add(flight.Z.scale(2.613)).scale(scale))
+    let high = leader.add(farm_direction(heading + 1.175).scale(1.464).add(flight.Z.scale(3.294)).scale(scale))
+    let knee = lerp_point(base, fork, 0.477)
+    s.limb(base.sub(flight.Z.scale(0.294 * scale)), fork, 1.647 * scale, BARK)
+    s.limb(fork, leader, 0.883 * scale, tint(BARK, 0.95))
+    s.limb(leader, high, 0.534 * scale, tint(BARK, 1.13))
+
+    for i in 0..7 {
+        let out = farm_direction(heading + i.to_f32() * 2.399 + seed.range(-0.14, 0.188))
+        let p = base.add(out.scale(scale).scale(seed.range(0.981, 1.854)))
+        let exposed = farm_earth(p.x, p.y).sub(flight.Z.scale(0.075))
+        let buttress = lerp_point(base, knee, seed.range(0.334, 0.653)).add(out.scale(0.379).scale(scale))
+        let thickness = scale * seed.range(0.469, 0.683)
+        let bark = tint(BARK, seed.range(0.812, 1.047))
+        // A broad root flares against the trunk, then bends along the turf.
+        let side = out.cross(flight.Z)
+        let bend = (heading + i.to_f32() * 1.974).sin()
+        let root = lerp_point(base, p, 0.581).add(side.scale(scale).scale(bend).scale(0.126))
+        let shoulder = farm_earth(root.x, root.y).add(flight.Z.scale(thickness * 0.053))
+        s.limb(buttress, shoulder, thickness, bark)
+        s.limb(shoulder, exposed, thickness * 0.657, bark)
+        if i % 2 == 0 {
+            let toe = p.add(out.scale(0.314).add(side.scale(0.521)).scale(scale))
+            s.limb(shoulder, farm_earth(toe.x, toe.y).sub(flight.Z.scale(0.083)), thickness * 0.412, bark)
+        }
+    }
+
+    // Stagger the forks up the leader. Broken older limbs and the youngest
+    // shoots near the top give each tree a different centre of gravity.
+    for i in 0..11 {
+        let t = i.to_f32() * 0.1
+        let axis = farm_direction(heading + i.to_f32() * 2.399 + seed.range(-0.27, 0.28))
+        let root = if i < 5 {
+            lerp_point(knee, fork, 0.427 + 1.31 * t)
+        } else if i < 9 {
+            lerp_point(fork, leader, (t - 0.412) * 2.457)
+        } else {
+            lerp_point(leader, high, 0.329 + (t - 0.901) * 4.68)
+        }
+        oak_fork(mut s, root, axis, t, scale, hue, mut seed)
+    }
+    for i in 0..4 {
+        let dir = farm_direction(heading + i.to_f32() * 1.6)
+        let step = dir.scale(seed.range(1.07, 2.822)).add(flight.Z.scale(seed.range(1.671, 3.55)))
+        let crown = high.add(step.scale(scale))
+        s.limb(high, crown, 0.244 * scale, BARK)
+        let width = scale * seed.range(3.97, 5.51)
+        oak_cluster(mut s, crown, width, tint(hue, 1.084), mut seed)
+    }
+}
+
+priv fn oak_fork(
+    mut s: Scene, root: flight.V, axis: flight.V, t: f32, scale: f32, hue: [f32; 4], mut seed: LeafSeed,
+) {
+    let side = axis.cross(flight.Z)
+    let length = seed.range(4.946, 7.982) * (1.0 - 0.562 * t * t)
+    let along = axis.scale(length)
+    let elbow = root.add(along.scale(0.392)
+        .add(side.scale(seed.range(-0.541, 0.434)))
+        .add(flight.Z.scale(seed.range(0.622, 2.327))).scale(scale))
+    let reach = elbow.add(along.scale(0.317)
+        .add(side.scale(seed.range(-0.86, 0.988)))
+        .add(flight.Z.scale(seed.range(-0.285, 1.812))).scale(scale))
+    let thickness = scale * seed.range(0.431, 0.641) * (1.0 - 0.346 * t)
+    let bark = tint(BARK, seed.range(0.842, 1.141))
+    s.limb(root, elbow, thickness, bark)
+    s.limb(elbow, reach, thickness * 0.661, bark)
+    let bud = reach.add(along.scale(0.293).add(flight.Z.scale(seed.range(0.684, 2.005))).scale(scale))
+    s.limb(reach, bud, thickness * 0.372, bark)
+    let bloom = tint(hue, seed.range(0.81, 1.1))
+    let width = scale * seed.range(3.152, 4.53)
+    oak_cluster(mut s, bud, width, bloom, mut seed)
+    for sign in FARM_SIDES {
+        let shoot = elbow.add(side.scale(sign).scale(seed.range(1.054, 2.48))
+            .add(axis.scale(seed.range(0.933, 2.553)))
+            .add(flight.Z.scale(seed.range(1.49, 4.193))).scale(scale))
+        let woody = lerp_point(elbow, reach, seed.range(0.1, 0.65))
+        if seed.range(0.0, 1.0) < 0.12 {
+            s.limb(woody, lerp_point(woody, shoot, 0.39), thickness * 0.385, tint(SILVER_WOOD, 0.8))
+            continue
+        }
+        s.limb(woody, shoot, thickness * 0.316, bark)
+        let sprout = shoot.add(side.scale(sign).scale(seed.range(0.457, 1.176))
+            .add(flight.Z.scale(seed.range(-0.216, 1.197))).scale(scale))
+        offshoot(mut s, shoot, sprout, 0.057 * scale, bark)
+        s.foliage(.Oak, sprout, flight.v(3.43, 2.748, 2.96).scale(scale), tint(bloom, seed.range(0.906, 1.082)))
+        s.foliage(.Oak, shoot, flight.v(2.952, 3.349, 2.318).scale(scale), tint(bloom, seed.range(0.817, 1.024)))
+    }
+}
+
+priv fn oak_cluster(mut s: Scene, p: flight.V, width: f32, hue: [f32; 4], mut seed: LeafSeed) {
+    let outer = flight.v(1.0, 0.87, 0.764).scale(width)
+    s.foliage(.Oak, p, outer, tint(hue, 0.82))
+    // The woody centre has contact. The fringe is soft.
+    s.collider(p, outer.scale(0.395))
+    for i in 0..4 {
+        let a = std.f32.TAU * i.to_f32() * 0.25 + seed.range(-0.452, 0.413)
+        let offset = flight.v(a.cos() * 0.33, a.sin() * 0.32, seed.range(-0.18, 0.274))
+        let color = tint(hue, seed.range(0.81, 1.14) + offset.z * 0.35)
+        s.foliage(.Oak, p.add(offset.scale(width)), outer.scale(seed.range(0.45, 0.82)), color)
+    }
+}

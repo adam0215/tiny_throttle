@@ -1,0 +1,62 @@
+namespace studio
+
+priv fn expect(path: str, command: str, part: str)
+    needs { std.sys.Unix, std.sys.Net, std.sys.Clock } fails { Error } {
+    let value = send_command(path, command)?
+    if !value.contains(part) { fail Error { message: "Unexpected reply for $command · $value" } }
+}
+
+priv fn check_client(path: str, compile: bool, runtime: Runtime)
+    needs { std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock } fails { Error } {
+    let entry = std.sys.Fs.lstat(path) catch { _ => fail Error { message: "Studio listener was not published" } }
+    if entry.mode & 511 != 384 { fail Error { message: "Studio socket must be private" } }
+    expect(path, "drone whoop; orbit -45 34; zoom 1.12", r#""model":"whoop""#)?
+    expect(path, "workspace material; material steel; set wear 0.6", r#""subject":"swatch""#)?
+    expect(path, "world blueprint; place Gate 5 4 3 0.8 9 6 -23; focus; debug collision", r#""kind":"Gate""#)?
+    let setup = send_command(path, "export")?
+    if (try send_command(path, "clear; world missing")).is_ok() || send_command(path, "export")? != setup {
+        fail Error { message: "Rejected edit changed the active scene" }
+    }
+    expect(path, "workspace lighting; probes on; probe 3 6 8 4 1.4", r#""probe":3"#)?
+    expect(path, "shaders", r#""shader_error":false"#)?
+    if compile {
+        expect(path, "reload", r#""model":"whoop""#)?
+        expect(path, "scenery", r#""kind":"Gate""#)?
+    }
+    for place in world.PLACES {
+        let slug = place.slug()
+        expect(path, "world $slug; launch 1; tour 3.5", "\"world\":\"$slug\"")?
+        let smoke = runtime.smoke && place == .Skaret
+        expect(path, "get", "\"smoke\":$smoke")?
+    }
+    expect(path, setup, r#""kind":"Gate""#)?
+    expect(path, "get", "\"distance\":${runtime.distance}")?
+    expect(path, "get", "\"occlusion\":${runtime.occlusion}")?
+    expect(path, "get", "\"hdr\":\"${runtime.hdr()}\"")?
+    expect(path, "get", r#""cache":false"#)?
+    expect(path, "quit", "Closed")?
+}
+
+/// Exercise a private listener without touching the live editor's socket,
+/// scene, edit file or settings. The hidden window never polls human input.
+pub fn check_window(ctx: metal.Context, q: Inbox, path: str, compile: bool, runtime: Runtime)
+    needs { metal.Compiler, std.tasks.Tasks, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.sys.Net, metal.Metal, overlay.Quartz, mac.SDL }
+    fails { Error } {
+    if ctx.radiance != runtime.radiance { fail Error { message: "Studio HDR format differs from the launch setting" } }
+    scope {
+        let client = fork {
+            provide { std.sys.Unix.Live } {
+                let result = try check_client(path, compile, runtime)
+                q.stop()
+                move result
+            }
+        }
+        let isolated = Runtime { cache: false, ..runtime }
+        let host = try interactive(ctx, q, isolated, .Test)
+        q.stop()
+        let replies = std.tasks.Task.join_ok(move client)
+        host?
+        replies?
+        std.sys.Stdio.eprintln("Studio · 4 workspaces · 5 worlds · shader recovery · private socket")
+    }
+}

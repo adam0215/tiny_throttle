@@ -1,0 +1,66 @@
+namespace world
+
+pub const GRID: u64 = 513
+pub const SAMPLES: u64 = GRID * GRID
+pub const SHORE: u64 = GRID * 2
+pub const HARBOR: u64 = SHORE * HARBOR_ROWS
+
+pub struct Site {
+    pub place: Place
+    /// A read-only cache must still produce a complete, playable site.
+    pub cache_write_failures: u64 = 0
+    pub boxes: Vec<flight.Obstacle> = []
+    pub parts: Vec<flight.Fixture> = []
+    pub cells: Vec<flight.Cell> = []
+    pub canopies: Vec<flight.Canopy> = []
+    pub moorings: Vec<flight.Mooring> = []
+    pub tags: Vec<u32> = []
+    pub hulls: Vec<Outline> = []
+    pub heights: Vec<f32> = []
+    pub ground: Vec<u8> = []
+    pub water: Vec<flight.WaterCell> = []
+    pub atlas: Vec<u8> = []
+    pub echoes: Vec<[u8; 4]> = []
+    pub boundary: Vec<u8> = []
+    walls: WallSpray = WallSpray {}
+}
+
+pub fn Site.with_course(s: Site, run: flight.Course -> () fails E) fails E {
+    let patch = if s.echoes.is_empty() { flight.Patch {} } else {
+        flight.Patch { width: SHORE, origin: HARBOR_ORIGIN, pitch: HARBOR_STEP }
+    }
+    let p = s.place
+    let course = flight.Course {
+        boxes: s.boxes.view_of(), parts: s.parts.view_of(), cells: s.cells.view_of()
+        canopies: s.canopies.view_of(), moorings: s.moorings.view_of(), sea: p.sea()
+        terrain: flight.Field {
+            heights: s.heights.view_of(), width: if s.heights.is_empty() { 0 } else { GRID }, pitch: p.pitch()
+        }
+        water: flight.Water {
+            rows: s.water.view_of(), width: if s.water.is_empty() { 0 } else { GRID }, pitch: p.pitch()
+            level: p.level(), chop: p.sea(), echoes: patch, response: s.echoes.view_of()
+        }
+    }
+    run(course)?
+}
+
+/// The same construction path serves authored places and edited Studio
+/// scenes. Moving proxies are attached before sorting and partitioning.
+pub fn Scene.site_cached(scene: Scene, cache: workers.Cache) -> Site needs { std.sys.Fs } fails { workers.Invalid } {
+    let site = fixtures(scene)?
+    let place = scene.place
+    if place == .Skaret { fleet(scene, mut site)? }
+    partition_site(mut site)
+    if place == .Blueprint { return move site }
+
+    site.heights = elevations(place)
+    let sediment = drainage(place, site.heights, cache, mut site.cache_write_failures)
+    site.ground = soil(place, site.heights, sediment)
+    if place.wet() { bathymetry(mut site, cache) }
+    if place == .Skaret { harbour(mut site) }
+    move site
+}
+
+pub fn Scene.site(scene: Scene) -> Site needs { std.sys.Fs } fails { workers.Invalid } {
+    scene.site_cached(workers.Cache {})?
+}

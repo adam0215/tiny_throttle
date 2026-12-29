@@ -1,0 +1,177 @@
+namespace art.plates
+
+// Ship plate stock, including the cut blanks and chalk marks for frame 214.
+
+priv const BLUE: str = "Mill scale@19"
+priv const GREY: str = "Primer@4"
+priv const RAW: str = "Bare cut@10"
+priv const RED: str = "Shop primer@19"
+priv const RUST: str = "Oxidised@19"
+priv const HEAT: str = "Heat affected@10"
+priv const PINE: str = "Packers@17"
+priv const OAK: str = "Cribbing@17"
+priv const CHALK: str = "Soapstone@4"
+priv const BAND: str = "Binding@3"
+
+priv fn axes(yaw: f64) -> [[f64; 3]; 3] needs { art.Angles } {
+    return [[art.Angles.cos(yaw), art.Angles.sin(yaw), 0.0], [-art.Angles.sin(yaw), art.Angles.cos(yaw), 0.0], art.Z]
+}
+
+priv fn dunnage(mut kit: art.Kit, mut grain: art.Grain, z: f64, depth: f64, width: f64, x_locations: [f64])
+    -> f64 needs { art.Angles } {
+    for x in x_locations {
+        let w = grain.uniform(0.167, 0.254)
+        let half = width/2.0 + grain.uniform(-0.141, 0.18)
+        let origin: [f64; 3] = [x, grain.uniform(-0.103, 0.123), z + (depth/2.0)]
+        let frame = axes(grain.uniform(-0.08, 0.075))
+        let u = frame[0]
+        let v = frame[1]
+        let n = frame[2]
+        let outline: [[f64; 2]; 6] = [
+            [-w/2.0, -half + 0.052], [-w/3.0, -half], [w/2.0, -half + 0.018], [w/2.0, half - 0.017],
+            [w*0.4, half], [-w/2.0, half - 0.029]
+        ]
+        kit.plate(grain.choice([OAK, PINE]), origin, outline, depth, [u, v, n], 0.009, "", PINE)
+
+        // Axes of the proxy follow the full length of this bearer.
+        kit.proxy(origin, [w, depth, 2.0*half], v)
+        for side in art.SIDES {
+            let face = art.decal(art.add(origin, art.mul(v, side*(half + 0.009))), art.mul(u, -side), n)
+            let angle = grain.uniform(-0.31, 0.31)
+            face.wear(mut kit, BAND, -0.02, 0.0, 0.043, depth*0.7, mut grain, 0.0, 5, angle)
+            if grain.random() < 0.47 {
+                face.stripe(mut kit, RED, 0.04, 0.0, 0.025, depth*0.82)
+            }
+        }
+    }
+    return z + depth
+}
+
+priv fn marks(mut kit: art.Kit, mut grain: art.Grain, face: art.Decal, x: f64, y: f64, detail: bool) needs { art.Angles } {
+    let count: u64 = if detail { 13 } else { 4 }
+    for _ in 0..count {
+        // Exposed cut edges show rolling scars and oxide bleeds.
+        let u = grain.uniform(-0.75*x, 0.75*x)
+        let v = (y - grain.uniform(0.035, 0.167))*grain.side()
+        face.wear(
+            mut kit, grain.choice([HEAT, RUST, BLUE]), u, v, grain.uniform(0.106, 0.75),
+            grain.uniform(0.017, 0.082), mut grain, 0.0, 7
+        )
+    }
+    if !detail {
+        return
+    }
+    for _ in 0..23 {
+        let u = grain.uniform(-0.59*x, 0.75*x)
+        let v = grain.uniform(-0.67*y, 0.55*y)
+        let finish = grain.choice([HEAT, RUST, RAW])
+        let width = grain.uniform(0.06, 0.81)
+        let height = grain.uniform(0.018, 0.102)
+        let angle = grain.uniform(-0.75, 0.75)
+        face.wear(mut kit, finish, u, v, width, height, mut grain, 0.001, 8, angle)
+    }
+
+    // Chalk stations, scribed datum and a pair of alignment marks.
+    face.stencil(mut kit, CHALK, [-x*0.69, -y*0.63], "214", 0.268, 0.008)
+    face.stripe(mut kit, CHALK, -x*0.69, -y*0.63 - 0.177, 0.707, 0.017, 0.0, 0.008)
+    for u in [-1.22f64, 1.68] {
+        face.stripe(mut kit, CHALK, u, 0.0, 0.016, y*1.94, 0.095, 0.007)
+        face.stripe(mut kit, CHALK, u, -y*0.57, 0.21, 0.018, 0.0, 0.007)
+    }
+}
+
+priv fn pack(mut kit: art.Kit, mut grain: art.Grain, base: f64, length: f64, width: f64, offset: [f64; 2],
+             yaw: f64, gauges: [f64], finish: str, bound: bool = false, cut: bool = false)
+    -> f64 needs { art.Angles } {
+    // Individual plate gauges are in millimetres. Keep stack heights cumulative.
+    let z = base
+    for j in 0..gauges.len() {
+        let t = gauges[j]/1000.0
+        let top = j + 1 == gauges.len()
+        let half = length/2.0 + grain.uniform(-0.073, 0.031)
+        let span = width/2.0 + grain.uniform(-0.038, 0.044)
+        let origin: [f64; 3] = [offset[0] + grain.uniform(-0.062, 0.081), offset[1] + grain.uniform(-0.058, 0.021), z + (t/2.0)]
+        let frame = axes(yaw + grain.uniform(-0.0085, 0.0085))
+        let u = frame[0]
+        let v = frame[1]
+        let n = frame[2]
+        let h = half
+        let d = span
+        let outline: Vec<[f64; 2]> = if cut && top {
+            // Splayed bow-panel blank, waiting to be rolled.
+            [
+                [-h, -0.55*d], [-0.89*h, -d], [0.694*h, -d], [h, -0.073*d], [h, 0.44*d], [0.86*h, d],
+                [-0.61*h, d], [-h, 0.46*d]
+            ]
+        } else {
+            let c = grain.uniform(0.013, 0.073)
+            [
+                [-h + c, -d], [h - 0.072, -d], [h, -d + 0.072], [h, d - c], [h - c, d], [-h, d]
+            ]
+        }
+        let edge = grain.choice([RUST, HEAT, BLUE, RUST])
+        let paint = if top { finish } else { grain.choice([BLUE, GREY, BLUE, HEAT]) }
+        let lip = if j % 3 == 0 { RAW } else { HEAT }
+        kit.plate(paint, origin, outline, t, frame, (t*0.3).min(0.009), edge, lip)
+        if top {
+            let face = art.decal(art.add(origin, art.mul(art.Z, t/2.0 + 0.008)), u, v)
+            marks(mut kit, mut grain, face, h*(if cut { 0.8 } else { 1.0 }), d*(if cut { 0.88 } else { 1.0 }), cut)
+        }
+        for side in art.SIDES {
+            let face = art.decal(art.add(origin, art.mul(u, side*(h + 0.008))), art.mul(v, side), n)
+            let limit: f64 = if cut && top { 0.21 } else { 0.44 }
+            for _ in 0..2 {
+                face.wear(
+                    mut kit, if edge != RUST { RUST } else { RAW }, grain.uniform(-limit*d, limit*d), 0.0, 0.54,
+                    t*0.69, mut grain, 0.0, 6
+                )
+            }
+        }
+        z += t
+    }
+
+    // Straight contact faces preserve the gaps between bundles at either end.
+    let center = [offset[0], offset[1], (base + z)/2.0]
+    kit.proxy(center, [z - base, width, length], axes(yaw)[0])
+    if bound {
+        for x in [-2.23f64, 1.76] {
+            let ax = axes(yaw)
+            for side in art.SIDES {
+                let p = art.add(center, art.oriented(ax, [x, side*(width/2.0 + 0.074), 0.0]))
+                kit.box(BAND, p, [0.061, 0.013, z - base + 0.032], ax)
+                let buckle = art.add(p, art.mul(ax[1], side*0.017))
+                kit.box(RAW, buckle, [0.079, 0.029, 0.07], ax)
+                p = art.add(center, art.oriented(ax, [x, 0.0, side*((z - base)/2.0 + 0.012)]))
+                kit.box(BAND, p, [0.061, width + 0.155, 0.011], ax)
+            }
+        }
+    }
+    return z
+}
+
+priv fn stock(mut kit: art.Kit, mut grain: art.Grain) needs { art.Angles } {
+    let z = dunnage(mut kit, mut grain, 0.0, 0.219, 3.68, [-3.02, -0.93, 1.42, 3.25])
+    z = pack(mut kit, mut grain, z, 8.32, 3.447, [0.0, 0.0], 0.0, [42.0, 42.0, 42.0, 35.0, 35.0], GREY, true)
+    z = dunnage(mut kit, mut grain, z + 0.018, 0.133, 3.47, [-2.845, -0.675, 1.148, 3.08])
+    z = pack(mut kit, mut grain, z, 7.916, 3.251, [-0.168, 0.119], 0.013, [30.0, 30.0, 30.0, 30.0, 30.0], RED)
+    z = dunnage(mut kit, mut grain, z, 0.14, 3.164, [-2.93, -0.415, 2.571])
+    z = pack(mut kit, mut grain, z, 7.42, 2.974, [0.217, -0.088], -0.044, [49.0, 49.0, 49.0], BLUE)
+    z = dunnage(mut kit, mut grain, z, 0.096, 2.927, [-2.51, -0.114, 2.1])
+    let _ = pack(mut kit, mut grain, z, 6.896, 2.732, [-0.449, -0.029], -0.113, [31.0, 31.0, 31.0], GREY, false, true)
+}
+
+pub fn build(mut kit: art.Kit) needs { art.Angles } {
+    kit.paint(BLUE, [77, 95, 106])
+    kit.paint(GREY, [120, 134, 139])
+    kit.paint(RAW, [155, 151, 137])
+    kit.paint(RED, [147, 74, 49])
+    kit.paint(RUST, [132, 75, 43])
+    kit.paint(HEAT, [55, 60, 63])
+    kit.paint(PINE, [166, 121, 85])
+    kit.paint(OAK, [115, 82, 59])
+    kit.paint(CHALK, [219, 217, 183])
+    kit.paint(BAND, [47, 49, 45])
+
+    let grain = art.Grain.seed(107)
+    stock(mut kit, mut grain)
+}

@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <rect width="1024" height="1024" fill="#12171b"/>
+  <g font-family="Arial" font-weight="bold">
+    <g transform="translate(0 0)">
+      <path d="M0 0H496L354 130H0Z" fill="#ed4931"/>
+      <path d="M496 20L363 148H0V157H371L496 36Z" fill="#eeefe9"/>
+      <text x="26" y="58" font-size="44" fill="#12171b">FROTTLE</text>
+      <text x="30" y="96" font-size="21" fill="#12171b">FREESTYLE    //    RACING</text>
+      <path d="M22 182H473V348H22Z" fill="#e2e4da"/>
+      <text x="26" y="321" font-size="170" fill="#161c22">1400</text>
+      <text x="402" y="317" font-size="26" fill="#161c22">mAh</text>
+      <text x="22" y="422" font-size="65" fill="#e2492f">6S</text>
+      <text x="133" y="418" font-size="42" fill="#e5e6df">22.2V</text>
+      <text x="315" y="418" font-size="42" fill="#e5e6df">120C</text>
+      <path d="M22 439H473V443H22Z" fill="#e2492f"/>
+      <text x="24" y="476" font-size="22" fill="#b9c5c6">LiPo    31.08 Wh   /   6S1P    /    FL-1406</text>
+    </g>
+    <g transform="translate(512 0)">
+      <rect width="512" height="512" fill="#eee9d9"/>
+      <path d="M0 0H512V106H0ZM0 408H512V512H0Z" fill="#123031"/>
+      <text x="32" y="75" font-size="51" fill="#eee9d9">FROTTLE</text>
+      <path d="M0 110H512V123H0Z" fill="#e55a32"/>
+      <text x="20" y="311" font-size="192" fill="#151d22">260</text>
+      <text x="354" y="299" font-size="38" fill="#151d22">mAh</text>
+      <text x="30" y="380" font-size="48" fill="#16383c">1S   3.8V   LiHV</text>
+      <text x="31" y="479" font-size="44" fill="#e9e9da">80C   /   0.988 Wh</text>
+      <rect x="417" y="0" width="45" height="106" fill="#ed6729"/>
+    </g>
+    <g transform="translate(0 512)">
+      <rect width="496" height="248" fill="#0c1416"/>
+      <text x="35" y="47" fill="#9ea5a4" font-size="26">TEMP</text>
+      <text x="323" y="47" fill="#92d7b6" font-size="26">HEATING</text>
+      <text x="38" y="203" fill="#f57b32" font-size="162">350</text>
+      <text x="329" y="135" fill="#f57b32" font-size="57">°C</text>
+      <path d="M338 187H372M376 187H419M423 187H455" stroke="#f57b32" stroke-width="15"/>
+    </g>
+    <g transform="translate(0 784)">
+      <rect width="496" height="240" fill="#303c3c"/>
+      <path d="M0 0H78L0 120ZM0 240L160 0H206L46 240Z" fill="#e5b340"/>
+      <text x="180" y="119" fill="#f3f4db" font-size="78">TS-85</text>
+      <text x="150" y="167" fill="#f3f4db" font-size="22">SOLDERING STATION</text>
+    </g>
+    <g transform="translate(512 512)">
+      <rect width="512" height="512" fill="#a58859"/>
+      <circle cx="256" cy="256" r="248" fill="#e5e4d7"/>
+      <circle cx="256" cy="256" r="237" fill="none" stroke="#177473" stroke-width="10"/>
+      <circle cx="256" cy="256" r="103" fill="#0e4145"/>
+      <text x="112" y="123" font-size="68" fill="#102c30">SAC305</text>
+      <text x="121" y="420" font-size="55" fill="#102c30">0.6 mm</text>
+      <text x="50" y="264" font-size="31" fill="#102c30">100g</text>
+      <text x="373" y="264" font-size="31" fill="#102c30">Sn</text>
+    </g>
+  </g>
+</svg>

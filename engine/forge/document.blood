@@ -1,0 +1,136 @@
+namespace forge
+
+// The importer reads static Blender exports. Preserve optional metadata by
+// ignoring unrelated fields while rejecting unsupported animated geometry.
+@derive(std.Json)
+priv struct Asset { version: str }
+
+@derive(std.Json)
+priv struct Scene { nodes: Vec<u64> = [] }
+
+@derive(std.Json)
+priv struct Node {
+    name: Option<str>
+    mesh: Option<u64>
+    children: Vec<u64> = []
+    matrix: Option<Vec<f32>>
+    translation: Option<Vec<f32>>
+    rotation: Option<Vec<f32>>
+    scale: Option<Vec<f32>>
+}
+
+@derive(Copy, std.Json)
+priv struct Property {}
+
+@derive(Copy, std.Json)
+priv struct Attributes {
+    @std.Json(rename: "POSITION") position: u64
+    @std.Json(rename: "NORMAL") normal: Option<u64>
+}
+
+@derive(std.Json)
+priv struct Primitive {
+    attributes: Attributes
+    indices: Option<u64>
+    mode: u64 = 4
+    material: Option<u64>
+    targets: Vec<Property> = []
+}
+
+@derive(std.Json)
+priv struct Mesh {
+    name: str = ""
+    primitives: Vec<Primitive>
+}
+
+@derive(std.Json) @std.Json(rename_all: "camelCase")
+priv struct Buffer {
+    byte_length: u64
+    uri: Option<str>
+}
+
+@derive(Copy, std.Json) @std.Json(rename_all: "camelCase")
+priv struct BufferView {
+    buffer: u64
+    byte_offset: u64 = 0
+    byte_length: u64
+    byte_stride: Option<u64>
+}
+
+@derive(std.Json) @std.Json(rename_all: "camelCase")
+priv struct Accessor {
+    buffer_view: u64
+    byte_offset: u64 = 0
+    component_type: u64
+    count: u64
+    @std.Json(rename: "type") shape: str
+    sparse: Option<Property>
+    normalized: bool = false
+}
+
+@derive(std.Json) @std.Json(rename_all: "camelCase")
+priv struct Finish {
+    base_color_factor: Vec<f32> = [1.0, 1.0, 1.0, 1.0]
+    metallic_factor: f32 = 1.0
+    roughness_factor: f32 = 1.0
+    base_color_texture: Option<Property>
+    metallic_roughness_texture: Option<Property>
+}
+
+@derive(std.Json) @std.Json(rename_all: "camelCase")
+priv struct Material {
+    name: str = ""
+    pbr_metallic_roughness: Finish = Finish { base_color_texture: .None, metallic_roughness_texture: .None }
+    emissive_factor: Vec<f32> = [0.0, 0.0, 0.0]
+    normal_texture: Option<Property>
+    emissive_texture: Option<Property>
+    occlusion_texture: Option<Property>
+}
+
+@derive(std.Json) @std.Json(rename_all: "camelCase")
+priv struct Document {
+    asset: Asset
+    buffers: Vec<Buffer> = []
+    buffer_views: Vec<BufferView> = []
+    accessors: Vec<Accessor> = []
+    materials: Vec<Material> = []
+    animations: Vec<Property> = []
+    skins: Vec<Property> = []
+    nodes: Vec<Node> = []
+    meshes: Vec<Mesh> = []
+    scenes: Vec<Scene> = []
+    scene: u64 = 0
+}
+
+priv fn invalid(move message: str) -> workers.Invalid { workers.Invalid { message: move message } }
+
+priv const MAX_BYTES: u64 = 64 * 1024 * 1024
+priv const MAX_INPUT: u64 = 2 * MAX_BYTES
+priv const MAX_FACES: u64 = 1048576
+
+priv fn document(data: [u8]) -> Document fails { workers.Invalid } {
+    let source = std.json.decode_bytes<Document>(data) catch {
+        error => fail invalid("Invalid glTF · ${error.format_in(data)}")
+    }
+    if source.asset.version != "2.0" { fail invalid("Expected glTF 2.0") }
+    if !source.skins.is_empty() || !source.animations.is_empty() {
+        fail invalid("Export a static scene without animations or armatures")
+    }
+    move source
+}
+
+test "glTF names use camel case and exported semantic names" {
+    let data = r#"{
+        "asset":{"version":"2.0","generator":"workbench"},
+        "buffers":[{"byteLength":12}],
+        "bufferViews":[{"buffer":0,"byteLength":12}],
+        "accessors":[{"bufferView":0,"type":"VEC3","componentType":5126,"count":1}],
+        "meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],
+        "materials":[{"pbrMetallicRoughness":{"metallicFactor":0.2}}]
+    }"#
+    let scene = document(data)?
+    assert scene.asset.version == "2.0" && scene.buffers[0].byte_length == 12
+    assert scene.buffer_views[0].byte_offset == 0 && scene.accessors[0].shape == "VEC3"
+    assert scene.meshes[0].primitives[0].attributes.position == 0
+    assert scene.materials[0].pbr_metallic_roughness.metallic_factor == 0.2
+}

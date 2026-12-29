@@ -1,0 +1,179 @@
+namespace world
+
+priv fn test_block(size: flight.V, finish: f32) -> Surface {
+    Surface {
+        center: flight.X, size, rotation: flight.Q {}, paint: [0.4, 0.3, 0.2, finish]
+        shape: 0, model: 0, group: 0
+    }
+}
+
+test "mesh receiver rebakes replace chart hints without losing moorings or fixed line flags" {
+    let g = Geometry {}
+    let table = [0u32; 84]
+    let id: u32 = 13 | (5 << 24) | (1 << 29)
+    let face = test_block(flight.V.splat(1.0), 17.0)
+    MeshInstance.new(face, id).write(mut g.transforms)
+    assert g.transforms.len() == 64
+    g.classify(table)
+    assert std.bytes.load_u32_le(g.transforms, 56) == (id | VOLUME)
+    for k in 78..84 { table[k] = 0x02000000 }
+    g.classify(table)
+    assert std.bytes.load_u32_le(g.transforms, 56) == (id | CHARTS)
+    table[79] = 0
+    g.classify(table)
+    assert std.bytes.load_u32_le(g.transforms, 56) == id
+    g.classify([])
+    assert std.bytes.load_u32_le(g.transforms, 56) == id
+}
+
+test "mesh sloping boards retain wet ends at both water levels" {
+    for h in [0.0f32, 10.0f32] {
+        let board = test_block(flight.v(8.0, 0.6, 0.12), 17.0)
+        board.center = flight.Z.scale(h + 5.0)
+        assert exposure(MeshInstance.new(board, 0), .Some(h)) == .Dry
+        board.center.z -= 2.0
+        assert exposure(MeshInstance.new(board, 0), .Some(h)) == .Caustics
+        board.rotation = flight.Q.axis(flight.Y, 0.7)
+        assert exposure(MeshInstance.new(board, 0), .Some(h)) == .Shore
+    }
+}
+
+test "mesh detail thresholds match fillet radii, chord error and slender rails" {
+    let catalog = MeshCatalog {}
+    let samples: [[f32; 2]; 4] = [[3.0, 0.004], [4.0, 0.012], [6.0, 0.016], [7.0, 0.022]]
+    for sample in samples {
+        let surface = test_block(flight.v(0.1, 4.0, 0.4), sample[0])
+        let distance = surface.draw_part(0, catalog)?.detail_m
+        let change = (3.0f32.sqrt() - 1.0) * sample[1] * 720.0 / distance
+        assert change >= 0.59 && change < 0.60
+    }
+    let post = test_block(flight.v(0.1, 0.1, 10.0), 0.0)
+    post.shape = 1
+    let rail = post.draw_part(0, catalog)?
+    assert rail.limit_m > 110.0 && rail.detail_m > 5.5 && rail.detail_m < 6.0
+    let globe = test_block(flight.V.splat(1.0), 0.0)
+    globe.shape = 2
+    let ball = globe.draw_part(0, catalog)?
+    let rounds = [(0.05f32, rail.detail_m, CYLINDER_SIDES), (0.5f32, ball.detail_m, SPHERE_SIDES)]
+    for sample in rounds {
+        let (radius, cut, sides) = sample
+        let sagitta = radius * (1.0 - (std.f32.PI / sides.to_f32()).cos())
+        assert (720.0 * sagitta / cut - 0.48).abs() < 0.00001
+    }
+}
+
+test "mesh cabinet core hides an object but leaves its bevel and glass open" {
+    let door = test_block(flight.v(0.038, 0.64, 0.72), 26.0)
+    assert door.panel(.Varvet).is_none()
+    let .Some(panel) = door.panel(.Koket) else { fail workers.Invalid { message: "Missing kitchen occluder" } }
+    let glass = Surface { paint: [0.5, 0.5, 0.5, 29.0], ..door }
+    assert glass.panel(.Koket).is_none() && family(glass, .Dry) == GLASS
+    let f = Lens.look(flight.V {}, flight.X, flight.Z, 1.0, 16.0 / 9.0).frustum()
+    let .Some(behind) = frame.Bounds.around([2.0, 0.0, 0.0], 0.01) else { fail workers.Invalid { message: "Invalid test target" } }
+    let .Some(front) = frame.Bounds.around([0.9, 0.0, 0.0], 0.01) else { fail workers.Invalid { message: "Invalid test target" } }
+    let .Some(edge) = frame.Bounds.around([2.0, 0.55, 0.0], 0.01) else { fail workers.Invalid { message: "Invalid test target" } }
+    assert f.intersects(behind)
+    f.cover([panel])
+    assert !f.intersects(behind) && f.intersects(front) && f.intersects(edge)
+}
+
+test "mesh collision inspection retains every rotated beam and pillar including motion tags" {
+    provide { std.sys.Host } {
+        let scene = Scene { place: .Varvet }
+        let site = Site { place: .Varvet }
+        let size = flight.v(0.4, 0.4, 6.0)
+        let q = flight.Q.axis(flight.Y, 0.39)
+        for round in [false, true] {
+            let at = if round { flight.Y } else { flight.X }
+            let .Some(fixture) = flight.Fixture.new(at, size, q, round) else {
+                fail workers.Invalid { message: "Missing fixture" }
+            }
+            if round { fixture.mooring = .Some(2) }
+            site.parts.push(fixture)
+        }
+        let debug = scene.geometry_with(site, MeshOptions { collision: true })?
+        assert debug.plan.parts.len() == 2 && debug.plan.batches.len() == 2
+        for i in 0..2 {
+            let s = test_block(size, 1.0)
+            s.center = if i == 0 { flight.X } else { flight.Y }
+            s.rotation = q
+            s.shape = i.to_u32()
+            let rows = s.draw_rows()
+            for k in 0..3 {
+                assert quad(debug.transforms, i * 64 + k * 16) == rows[k]
+            }
+            let id = std.bytes.load_u32_le(debug.transforms, i * 64 + 56)
+            if i == 0 { assert id == 0 && debug.plan.batches[i].levels[1].count == 36 }
+            else { assert id == 0x03000001 && debug.plan.batches[i].levels[1].count == 96 }
+        }
+    }
+}
+
+test "mesh distant cards require complete unedited buildings and preserve 16-bit tile IDs" {
+    provide { std.sys.Host } {
+        for k in 0..CARD_MODELS.len() {
+            let scene = Scene { place: .Varvet }
+            let unit = flight.V.splat(1.0)
+            let size = scene.on_base(CARD_MODELS[k].to_u64(), unit, unit, flight.Q.axis(flight.Z, 1.0))?
+            let catalog = MeshCatalog.load(scene.surfaces, false)?
+            let .Some(candidate) = building(scene.surfaces, catalog)? else {
+                fail workers.Invalid { message: "Missing building handoff" }
+            }
+            let (n, card) = candidate
+            assert n == scene.surfaces.len() && card.detail_m < card.limit_m
+            assert card.payload.paint[3] == 450 + 12 * k.to_u16()
+            assert 720.0 * longest_size(size) / card.detail_m <= 10.01
+            let original = scene.surfaces[0]
+            scene.surfaces[0].center.z += 0.1
+            assert building(scene.surfaces, catalog)?.is_none()
+            scene.surfaces[0] = original
+            scene.surfaces[0].paint[0] = 1.0 - original.paint[0] * 0.5
+            assert building(scene.surfaces, catalog)?.is_none()
+            scene.surfaces[0] = original
+            let _ = scene.surfaces.pop()?
+            assert building(scene.surfaces, catalog)?.is_none()
+        }
+    }
+}
+
+test "mesh preview and live edits select the requested detail and occlusion policy" {
+    provide { std.sys.Host } {
+        let scene = Scene { place: .Varvet }
+        let site = Site { place: .Varvet }
+        let deck = test_block(flight.v(352.0, 14.0, 7.0), 20.0)
+        deck.center = flight.Z.scale(3.5)
+        let post = test_block(flight.v(0.2, 0.2, 2.0), 3.0)
+        post.shape = 1
+        scene.surfaces.push(deck)
+        scene.surfaces.push(post)
+        let live = scene.geometry(site)?
+        assert live.plan.parts.len() == 3 && live.plan.panels.len() == 1
+        let regional = false
+        for b in live.plan.batches { if b.factor > 0.0 { regional = true } }
+        assert regional
+        let simple = scene.geometry_with(site, MeshOptions { occlusion: false, distance: false })?
+        assert simple.plan.parts.len() == 3 && simple.plan.panels.is_empty()
+        for b in simple.plan.batches { assert b.factor == 0.0 }
+        let sample = scene.geometry_with(site, MeshOptions { preview: true })?
+        assert sample.plan.parts.len() == 2
+        scene.surfaces[0].rotation = flight.Q.axis(flight.X, 0.01)
+        assert scene.geometry(site)?.plan.parts.len() == 2
+        scene.surfaces[0].size.z = 0.0
+        assert (try scene.geometry(site)).is_err()
+    }
+}
+
+test "mesh finishes select one shared shader label and exposure per layer" {
+    let labels = Set.new<str>()
+    for i in 0..FINISHES.len() {
+        let layer = i.to_u32() + 1
+        let paint = FINISHES[i].0.to_f32()
+        let block = test_block(flight.V.splat(1.0), paint)
+        assert family(block, FINISHES[i].1) == layer
+        let label = finish_name(layer)
+        assert !label.is_empty() && labels.insert(move label)
+    }
+    assert finish_name(0).is_empty() && finish_name(FOLIAGE).is_empty()
+    assert family(test_block(flight.X, 29.0), .Dry) == GLASS
+    assert family(test_block(flight.X, 22.0), .Dry) == 0
+}

@@ -1,0 +1,215 @@
+namespace world
+
+priv fn closed_pool() -> FlowGrid {
+    let pool = flow_grid()
+    std.slice.fill(mut pool.sponge, 1.0)
+    move pool
+}
+
+priv fn volume_error(g: FlowGrid) -> f64 {
+    let volume: f64 = 0.0
+    for c in g.cells { volume += c.head.to_f64() }
+    volume.abs() * (FLUID_DX * FLUID_DX).to_f64()
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn exercise_flow(mut g: FlowGrid) {
+    step_grid(mut g, .Water, flight.V {})
+}
+
+test "skimming transfers the full impulse without crossing a wall" {
+    let impulse = flat(0.127, -0.035)
+    let shifts: [f32; 6] = [0.0, 0.125, 0.47, 0.5, 0.75, 0.997]
+    for shift in shifts {
+        let g = flow_grid()
+        for i in 0..FLUID_CELLS { g.cells[i].head = (i.to_f32() * 0.17).cos() * 0.023 }
+        let p = flow_position(g, FLOW_MID).add(flat(shift, 1.0 - shift).scale(FLUID_DX))
+        fluid_drag(mut g, p, impulse)
+        let received = flight.V {}
+        for i in 0..FLUID_CELLS {
+            if !g.open[i] { continue }
+            let a = g.cells[i]
+            let mass: f32 = 1000.0 * FLUID_DX * FLUID_DX
+            received.x += mass * (FLOW_DEPTH + (g.cells[i + 1].head + a.head) * 0.5) * a.vx
+            received.y += mass * (FLOW_DEPTH + (g.cells[i + FLUID_SIZE].head + a.head) * 0.5) * a.vy
+        }
+        assert received.sub(impulse).length() < 0.000001
+    }
+    let g = closed_pool()
+    for y in 0..FLUID_SIZE { g.open[y * FLUID_SIZE + FLUID_SIZE / 2 + 1] = false }
+    let p = flow_position(g, FLOW_MID).sub(flight.X.scale(0.5 * FLUID_DX))
+    fluid_drag(mut g, p, impulse)
+    assert g.cells[FLOW_MID].vx == 0.0
+    for _ in 0..72 { exercise_flow(mut g) }
+    assert volume_error(g) < 0.00000001
+    for i in 0..FLUID_CELLS { assert i % FLUID_SIZE <= FLUID_SIZE / 2 || g.cells[i].head == 0.0 }
+}
+
+test "pressure creates a trough and conserves water in a closed tank" {
+    let g = closed_pool()
+    let p = flow_position(g, FLOW_MID)
+    fluid_press(mut g, p, 0.28, 0.024, 0.0)
+    exercise_flow(mut g)
+    assert g.cells[FLOW_MID].head < 0.0 && g.cells[FLOW_MID + 4].head > 0.0
+    for _ in 0..180 {
+        exercise_flow(mut g)
+        assert volume_error(g) < 0.00000001
+    }
+}
+
+test "a solid wall reflects and a gap transmits" {
+    let peak: [f32; 3] = [0.0; 3]
+    for k in 0..3 {
+        let g = flow_grid()
+        let p = flow_position(g, FLOW_MID - 10)
+        for y in 1..(FLUID_SIZE - 1) {
+            g.open[y * FLUID_SIZE + FLUID_SIZE / 2] = k == 0 || (k == 2 && y >= 46 && y <= 50)
+        }
+        fluid_press(mut g, p, 0.22, 0.024, 0.12)
+        for _ in 0..65 {
+            exercise_flow(mut g)
+            peak[k] = peak[k].max(g.cells[FLOW_MID + 4].head.abs())
+        }
+        if k == 1 {
+            for i in 0..FLUID_CELLS {
+                if i % FLUID_SIZE >= FLUID_SIZE / 2 { assert g.cells[i] == (FlowCell {}) }
+            }
+        }
+    }
+    assert peak[1] == 0.0 && peak[0] > 0.00005 && peak[2] > 0.00001
+}
+
+test "opposing fronts raise the centre and cancel horizontal momentum" {
+    let heights: [f32; 2] = [0.0; 2]
+    for k in 0..2 {
+        let g = flow_grid()
+        let left = flow_position(g, FLOW_MID - 9)
+        let right = flow_position(g, FLOW_MID + 9)
+        fluid_press(mut g, left, 0.23, 0.028, 0.0)
+        if k > 0 { fluid_press(mut g, right, 0.23, 0.028, 0.0) }
+        for _ in 0..38 {
+            exercise_flow(mut g)
+            heights[k] = heights[k].max(g.cells[FLOW_MID].head)
+            if k > 0 { assert (g.cells[FLOW_MID].vx + g.cells[FLOW_MID - 1].vx).abs() < 0.000001 }
+        }
+    }
+    assert heights[0] > 0.0 && heights[1] > 1.8 * heights[0]
+}
+
+test "intersecting breakers release air without losing water" {
+    let g = closed_pool()
+    let air: f32 = 0.0
+    let peak: f32 = 0.0
+    for tick in 0..180 {
+        if tick < 4 {
+            for j in [FLOW_MID - 6, FLOW_MID + 6] {
+                let p = flow_position(g, j)
+                fluid_press(mut g, p, 0.31, 0.22, 0.0)
+            }
+        }
+        exercise_flow(mut g)
+        for c in g.cells {
+            air = air.max(c.dye)
+            peak = peak.max(c.head.abs())
+        }
+        assert volume_error(g) < 0.00000002
+    }
+    assert air > 0.1 && peak <= 0.062501
+}
+
+test "scrolling a patch preserves stationary world coordinates" {
+    let g = flow_grid()
+    let marker = flow_position(g, FLOW_MID)
+    let original = FlowCell { head: 0.01, dye: 0.5 }
+    g.cells[FLOW_MID] = original
+    move_grid(mut g, marker.add(flat(1.1875, -0.75)), false)
+    let found = false
+    for i in 0..FLUID_CELLS {
+        if g.cells[i] == original {
+            found = true
+            assert flow_position(g, i) == marker
+        }
+    }
+    assert found
+    move_grid(mut g, marker.add(flight.X.scale(7.0)), false)
+    for c in g.cells { assert c == (FlowCell {}) }
+}
+
+test "confinement follows spin and preserves uniform flow" {
+    let g = flow_grid()
+    let center = flat_offset(flow_position(g, FLOW_MID), 0.5 * FLUID_DX)
+    let spins: [f32; 2] = [-1.0, 1.0]
+    for spin in spins {
+        for i in 0..FLUID_CELLS {
+            let v = flow_position(g, i).sub(center).div(FLUID_DX)
+            let x = v.add(flat(0.5, 0.0))
+            let y = v.add(flat(0.0, 0.5))
+            g.cells[i] = FlowCell {
+                vx: spin * (-x.y * (-0.17 * x.norm2()).exp()) * 0.23
+                vy: spin * (y.x * (-0.17 * y.norm2()).exp()) * 0.23
+                dye: 0.2
+            }
+        }
+        let a = g.cells[FLOW_MID]
+        confine(mut g)
+        let x = (g.cells[FLOW_MID].vx - a.vx) * spin
+        let y = (g.cells[FLOW_MID].vy - a.vy) * spin
+        assert x > 0.001 && y < -0.001 && (x + y).abs() < 0.000001
+    }
+    for c in mut g.cells {
+        c.vx = 0.12
+        c.vy = -0.13
+    }
+    confine(mut g)
+    for c in g.cells { assert c.vx == 0.12 && c.vy == -0.13 }
+}
+
+test "a tracer rises in air and follows current in water" {
+    for medium in [Medium.Water, Medium.Smoke] {
+        let g = flow_grid()
+        g.cells[FLOW_MID].dye = 0.7
+        let flow = if medium == .Water { flat(0.25, 0.0) } else { flight.V {} }
+        for _ in 0..60 { step_grid(mut g, medium, flow) }
+        let moment = flight.V {}
+        let total: f32 = 0.0
+        for i in 0..FLUID_CELLS {
+            let dye = g.cells[i].dye
+            moment = moment.add(flow_position(g, i).scale(dye))
+            total += dye
+        }
+        let drift = moment.div(total).sub(flow_position(g, FLOW_MID))
+        if medium == .Water { assert drift.sub(flow).length() < 0.0001 } else { assert drift.y > 0.04 }
+        assert total > 0.0 && total < 0.7
+    }
+}
+
+// Sequence captured from the scalar stencil. The wall crosses each
+// lane and has a gap, so one shift or sign error reaches the far side.
+priv fn mixed_patch(medium: Medium) -> u64 {
+    let grid = flow_grid()
+    for i in 0..FLUID_CELLS {
+        let x = i % FLUID_SIZE
+        let y = i / FLUID_SIZE
+        if x == 35 + y / 6 && (y < 43 || y > 48) { grid.open[i] = false }
+    }
+    for tick in 0..36 {
+        let direction: f32 = if tick < 17 { -1.0 } else { 1.0 }
+        fluid_press(mut grid, flat(2.5, 2.5), 0.21, 0.013, 0.07)
+        step_grid(mut grid, medium, flat(direction * 0.38, -direction * 0.31))
+    }
+    let pixels = Vec.filled(PATCH_BYTES, 0u8)
+    wake_pixels(grid, mut pixels)
+    let field: Vec<u8> = Vec.with_capacity(16 * FLUID_CELLS)
+    for cell in grid.cells {
+        field.push_u32_le(cell.head.to_bits())
+        field.push_u32_le(cell.vx.to_bits())
+        field.push_u32_le(cell.vy.to_bits())
+        field.push_u32_le(cell.dye.to_bits())
+    }
+    std.hash.xxh64(pixels, std.hash.xxh64(field, 0))
+}
+
+test "water and smoke retain scalar grid and texture bits around a sloped wall" {
+    assert mixed_patch(.Water) == 2783569500668987286
+    assert mixed_patch(.Smoke) == 16120277643627411688
+}

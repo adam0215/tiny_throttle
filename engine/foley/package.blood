@@ -1,0 +1,6 @@
+Package {
+    name: "frottle-foley"
+    entry: "foley.main"
+    caps: [.Env, .Fs, .Stdio, .Process]
+    deps: []
+}

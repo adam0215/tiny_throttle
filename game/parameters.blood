@@ -1,0 +1,128 @@
+namespace tiny_throttle
+
+@derive(Copy, Eq)
+pub enum Parameter {
+    Roll, Pitch, Yaw, RollCenter, PitchCenter, YawCenter, RollExpo, PitchExpo, YawExpo
+    Tilt, Boom, Length, Fov, Precision, ThrottleMid, ThrottleExpo
+    Motor, Hour, WindSpeed, WindFrom, Wind, Ambience, Rumble, Zone
+}
+
+priv const TUNING_PARAMS: [Parameter; 16] = [
+    .Roll, .Pitch, .Yaw, .RollCenter, .PitchCenter, .YawCenter, .RollExpo, .PitchExpo, .YawExpo,
+    .Tilt, .Boom, .Length, .Fov, .Precision, .ThrottleMid, .ThrottleExpo,
+]
+priv const GLOBAL_PARAMS: [Parameter; 8] = [.Motor, .Hour, .WindSpeed, .WindFrom, .Wind, .Ambience, .Rumble, .Zone]
+
+/// One binding for rendering, persisted value validation, pointer drift and key steps.
+priv fn Parameter.bind(p: Parameter, mut s: Settings, d: flight.Drone,
+                       f: (str, mut f32, f32, f32, f32, str) -> ()) {
+    let i = drone_index(d)
+    match p {
+        .Roll => f("Roll", mut s.profiles[i].rates[0], 300.0, 1500.0, 25.0, "°/s"),
+        .Pitch => f("Pitch", mut s.profiles[i].rates[1], 300.0, 1500.0, 25.0, "°/s"),
+        .Yaw => f("Yaw", mut s.profiles[i].rates[2], 300.0, 1500.0, 25.0, "°/s"),
+        .RollCenter => f("Roll center", mut s.profiles[i].center[0], 10.0, 300.0, 5.0, "°/s"),
+        .PitchCenter => f("Pitch center", mut s.profiles[i].center[1], 10.0, 300.0, 5.0, "°/s"),
+        .YawCenter => f("Yaw center", mut s.profiles[i].center[2], 10.0, 300.0, 5.0, "°/s"),
+        .RollExpo => f("Roll expo", mut s.profiles[i].expo[0], 0.0, 1.0, 0.01, ""),
+        .PitchExpo => f("Pitch expo", mut s.profiles[i].expo[1], 0.0, 1.0, 0.01, ""),
+        .YawExpo => f("Yaw expo", mut s.profiles[i].expo[2], 0.0, 1.0, 0.01, ""),
+        .Tilt => f("FPV tilt", mut s.profiles[i].camera.tilt, 0.0, 65.0, 1.0, "°"),
+        .Boom => f("Arm angle", mut s.profiles[i].camera.boom, 0.0, 80.0, 1.0, "°"),
+        .Length => f("Arm length", mut s.profiles[i].camera.distance, 0.5, 5.0, 0.1, "m"),
+        .Fov => f("Horizontal FOV", mut s.profiles[i].camera.fov, 80.0, 140.0, 1.0, "°"),
+        .Precision => f("Xbox precision", mut s.profiles[i].precision, 0.0, 0.8, 0.05, "%"),
+        .ThrottleMid => f("Throttle mid", mut s.profiles[i].throttle_mid, 0.20, 0.50, 0.01, "%"),
+        .ThrottleExpo => f("Throttle expo", mut s.profiles[i].throttle_expo, 0.0, 0.85, 0.01, "%"),
+        .Motor => f("Motors", mut s.motors, 0.0, 1.0, 0.05, "%"),
+        .Hour => f("Time of day", mut s.hour, 0.0, 24.0, 0.25, "hour"),
+        .WindSpeed => f("Wind speed", mut s.wind_mps, 0.0, 15.0, 0.5, "m/s"),
+        .WindFrom => f("Wind from", mut s.wind_from_deg, 0.0, 360.0, 15.0, "bearing"),
+        .Wind => f("Airflow", mut s.wind, 0.0, 1.0, 0.05, "%"),
+        .Ambience => f("Ambience", mut s.ambience, 0.0, 1.0, 0.05, "%"),
+        .Rumble => f("Vibration", mut s.rumble, 0.0, 1.0, 0.05, "%"),
+        .Zone => f("Dead zone", mut s.calibration.deadzone, 0.0, 0.4, 0.01, "%"),
+    }
+}
+
+pub struct Slider {
+    pub name: str = "", pub unit: str = ""
+    pub value: f32 = 0.0, pub progress: f32 = 0.0
+}
+
+pub fn Parameter.slider(p: Parameter, settings: Settings, d: flight.Drone) -> Slider {
+    let s = settings
+    let row = Slider {}
+    p.bind(mut s, d) { name, mut value, lo, hi, _, unit =>
+        row = Slider { name: name.clone(), unit: unit.clone(), value, progress: (value - lo) / (hi - lo) }
+    }
+    move row
+}
+
+pub fn Parameter.change(p: Parameter, mut s: Settings, d: flight.Drone, delta: f32) {
+    p.bind(mut s, d) { _, mut value, lo, hi, step, _ => value = (value + delta * step).clamp(lo, hi) }
+}
+
+pub fn Parameter.drag(p: Parameter, mut s: Settings, d: flight.Drone, ratio: f32) {
+    p.bind(mut s, d) { _, mut value, lo, hi, step, _ =>
+        let steps = ratio.clamp(0.0, 1.0) * (hi - lo) / step
+        value = (lo + steps.round() * step).clamp(lo, hi)
+    }
+}
+
+pub fn Parameter.validate(p: Parameter, mut s: Settings, defaults: Settings, d: flight.Drone) {
+    p.bind(mut s, d) { _, mut value, lo, hi, _, _ =>
+        value = if value.is_finite() { value.clamp(lo, hi) } else { p.slider(defaults, d).value }
+    }
+}
+
+pub fn direction(key: u16, positive: u16, negative: u16) -> f32 {
+    if (key & positive != 0) == (key & negative != 0) { 0.0 } else if key & positive != 0 { 1.0 } else { -1.0 }
+}
+
+pub fn Settings.quick_camera(mut s: Settings, key: u16) {
+    let d = s.drone
+    let chase = s.profile().camera.chase
+    let angle: Parameter = if chase { .Boom } else { .Tilt }
+    angle.change(mut s, d, direction(key, UP, DOWN))
+    if chase { Parameter.Length.change(mut s, d, direction(key, RIGHT, LEFT)) }
+}
+
+@derive(Copy, Eq)
+pub enum Switch { Chase, Full, Hud, Sticks, Debug, Invert }
+
+priv fn Switch.bind(k: Switch, mut s: Settings, d: flight.Drone, f: (str, mut bool) -> ()) {
+    match k {
+        .Chase => f("Chase camera", mut s.profiles[drone_index(d)].camera.chase),
+        .Full => f("Fullscreen", mut s.fullscreen),
+        .Hud => f("HUD", mut s.hud),
+        .Sticks => f("Show sticks", mut s.sticks),
+        .Debug => f("FPS overlay", mut s.debug),
+        .Invert => f("Invert pitch", mut s.calibration.invert_pitch),
+    }
+}
+
+pub fn Switch.read(k: Switch, s: Settings, d: flight.Drone) -> (str, bool) {
+    let temp = s
+    let label = ""
+    let on = false
+    k.bind(mut temp, d) { name, mut v => label = name.clone(); on = v }
+    (move label, on)
+}
+
+pub fn Switch.change(k: Switch, mut s: Settings, d: flight.Drone, key: u16) {
+    k.bind(mut s, d) { _, mut v => v = if key & A != 0 { !v } else { key & RIGHT != 0 } }
+}
+
+test "independent tuning profiles share slider and migration limits" {
+    let s = Settings.defaults()
+    Parameter.Tilt.change(mut s, .Whoop, 1.0)
+    Parameter.Precision.drag(mut s, .Scout, 0.75)
+    s.hour = 26.0
+    s.profiles[2].rates[0] = std.f32.NAN
+    s.validate()
+    assert s.profile().camera.tilt == 25.0 && s.profiles[1].camera.tilt == 9.0
+    assert s.hour == 24.0 && s.profiles[2].rates[0] == 850.0
+    assert (s.profiles[2].precision - 0.6).abs() < 0.0001
+    assert Parameter.Hour.slider(s, .Freestyle).progress == 1.0
+}

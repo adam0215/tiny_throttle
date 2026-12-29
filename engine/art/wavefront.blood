@@ -1,0 +1,109 @@
+namespace art
+
+// Fix vertex identity at the authoring precision of one tenth of a
+// millimetre. Use integers for ordering, adjacency and round trips.
+@derive(Copy, Eq, Ord, Hash)
+priv struct GridPoint { x: i64, y: i64, z: i64 }
+
+priv fn grid(p: [f64; 3]) -> GridPoint {
+    GridPoint {
+        x: (p[0] * 10000.0).round_ties_even().to_i64()
+        y: (p[1] * 10000.0).round_ties_even().to_i64()
+        z: (p[2] * 10000.0).round_ties_even().to_i64()
+    }
+}
+
+priv fn meters(n: i64) -> str { std.text.fmt_f64_fixed(n.to_f64()/10000.0, 4) }
+
+@derive(Eq, Hash)
+priv struct RegionFace {
+    slot: u64
+    points: [GridPoint; 3]
+}
+
+// Moving a start corner around a triangle leaves its winding unchanged.
+// A reversed face, a lost triangle or a material reassignment must count.
+priv fn region_face(face: forge.ComponentFace) -> RegionFace {
+    let a = grid(face.points[0])
+    let b = grid(face.points[1])
+    let c = grid(face.points[2])
+    let points = if b < a && b < c { [b, c, a] } else if c < a && c < b { [c, a, b] } else { [a, b, c] }
+    RegionFace { slot: face.slot, points }
+}
+
+priv fn unchanged(before: forge.Component, after: forge.Component) -> bool {
+    if before.name != after.name || before.faces.len() != after.faces.len() { return false }
+    let counts = Map.new<RegionFace, u64>()
+    for face in before.faces {
+        let key = region_face(face)
+        let count = counts.lookup(key) ?? 0
+        counts.insert(key, count+1)
+    }
+    for face in after.faces {
+        let key = region_face(face)
+        let count = counts.lookup(key) ?? 0
+        if count == 0 { return false }
+        counts.insert(key, count-1)
+    }
+    true
+}
+
+priv struct Obj {
+    text: std.bytes.Bytes = std.bytes.Bytes.new()
+    offset: u64 = 1
+}
+
+priv fn Obj.append(mut out: Obj, part: forge.Component) fails { workers.Invalid } {
+    let index = Map.new<GridPoint, u64>()
+    for face in part.faces { for v in face.points { index.insert(grid(v), 0) } }
+
+    for p in part.loose { index.insert(grid(p), 0) }
+
+    out.text.push_str("o ${part.name}\n")
+    let points: Vec<GridPoint> = []
+    for p in index.keys_view() { points.push(p) }
+    points.sort()
+    for p in points {
+        out.text.push_str("v ${meters(p.x)} ${meters(p.y)} ${meters(p.z)}\n")
+        index.insert(p, out.offset)
+        out.offset += 1
+    }
+    let slot: Option<u64> = .None
+    for face in part.faces {
+        if slot != .Some(face.slot) {
+            slot = .Some(face.slot)
+            out.text.push_str("usemtl ${face.slot}\n")
+        }
+        let ids = [0u64; 3]
+        for j in 0..3 {
+            ids[j] = index.lookup(grid(face.points[j])) ?? 0
+            if ids[j] == 0 { fail invalid("Missing vertex in ${part.name}") }
+        }
+        if ids[0] == ids[1] || ids[0] == ids[2] || ids[1] == ids[2] {
+            fail invalid("Face on ${part.name} collapses at 0.1 mm resolution")
+        }
+        out.text.push_str("f ${ids[0]} ${ids[1]} ${ids[2]}\n")
+    }
+}
+
+priv fn wavefront(site: str, parts: [forge.Component]) -> Vec<u8> fails { workers.Invalid } {
+    let out = Obj {}
+    out.text.push_str("# Tiny Throttle | $site | metres Z up | Blender fittings\n")
+    for part in parts { out.append(part)? }
+    std.bytes.Bytes.into_vec(move out.text)
+}
+
+test "matching workbench faces forgives cyclic indexing while retaining winding and multiplicity" {
+    let face = forge.ComponentFace { slot: 2, points: [X, Y, Z] }
+    let a = forge.Component { name: "cut", faces: [face.clone(), face.clone()] }
+    let b = forge.Component { name: "cut", faces: [face.clone(), face.clone()] }
+    b.faces[0].points = [Y, Z, X]
+    assert unchanged(a, b)
+    b.faces[1].points = [X, Z, Y]
+    assert !unchanged(a, b)
+    b.faces[1].points = [X, Y, Z]
+    b.faces[1].slot = 3
+    assert !unchanged(a, b)
+    b.faces[1].points[0] = add(Y, mul(Z, 0.00001))
+    assert (try wavefront("Test", [move b])) is .Err(_)
+}

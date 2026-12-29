@@ -1,0 +1,146 @@
+namespace world
+
+@derive(Copy, Eq)
+pub struct Splash {
+    pub start: f32, pub origin: flight.V, pub normal: flight.V, pub motion: flight.V
+    pub speed: f32, pub drone: flight.Drone, pub rotation: flight.Q
+}
+
+pub fn Splash.from_contact(q: flight.Quad, w: flight.Water) -> Option<Splash> {
+    if q.water_impact < 0.65 || w.width == 0 { return .None }
+    let p = q.body.position
+    let sample = w.sample(p, q.elapsed())
+    let n = sample.normal()
+    let relative = q.body.velocity.sub(sample.velocity)
+    let tangent = relative.sub(n.scale(relative.dot(n)))
+    .Some(Splash {
+        start: q.elapsed(), origin: flight.v(p.x, p.y, sample.height), normal: n
+        motion: sample.velocity.add(tangent.scale(0.17).limited(1.7))
+        speed: q.water_impact, drone: q.drone, rotation: q.body.orientation
+    })
+}
+
+pub fn Splash.scale(s: Splash) -> f32 { s.drone.profile().reach() / flight.Drone.Freestyle.profile().reach() }
+pub fn Splash.lift(s: Splash) -> f32 { (s.speed * 0.39 * s.scale().sqrt()).min(3.9) }
+pub fn Splash.axis(s: Splash) -> flight.V {
+    let front = s.rotation.rotate(flight.X)
+    let tangent = front.sub(s.normal.scale(front.dot(s.normal)))
+    if tangent.norm2() > 0.0001 { tangent.unit() } else { flight.Y.cross(s.normal).unit() }
+}
+
+pub fn Splash.rehearsal(shot: Shot, course: flight.Course) -> Option<Splash> {
+    if shot.name != "splash" || course.water.width == 0 { return .None }
+    let q = flight.Quad.launch(.Freestyle, shot.target.add(flight.v(0.0, 0.0, 1.159)), 0.0)
+    let tune = q.drone.tune()
+    for _ in 0..340 {
+        q.step(flight.Input {}, tune, course)
+        if q.crashed { return Splash.from_contact(q, course.water) }
+    }
+    .None
+}
+
+pub fn Splash.preview_time(s: Splash) -> f32 { s.start + 0.118 }
+
+pub fn Splash.strike(s: Splash, previous: f32, now: f32) -> bool { previous < s.start && s.start <= now }
+
+pub const SPLASH_DROPS: u64 = 352
+pub const SPLASH_SECTORS: u64 = 192
+pub const SPLASH_ROWS: u64 = 3
+pub const SPLASH_INSTANCES: u64 = SPLASH_SECTORS * SPLASH_ROWS + SPLASH_DROPS
+pub const SPLASH_COLUMN: u64 = 16 * 9 + 56
+
+/// CPU re-entry and GPU launch use identical four-byte seeds. Restarting
+/// the generator costs one multiply-add per drop and needs no scratch.
+priv fn launch_beads(emit: (u64, u32) -> ()) {
+    let seed: u32 = 0x5eed31f4
+    for i in 0..SPLASH_DROPS {
+        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223)
+        emit(i, seed)
+    }
+}
+
+pub fn Splash.launch() -> Vec<u8> {
+    let bytes = Vec.filled(4 * SPLASH_DROPS, 0u8)
+    launch_beads { i, seed => std.bytes.store_u32_le_slice(mut bytes, 4 * i, seed) }
+    move bytes
+}
+
+pub fn Splash.air_remaining(s: Splash, seconds: f32) -> f32 {
+    (-(seconds - s.start).max(0.0) / 0.74).exp2()
+}
+
+priv fn remaining_impulse(time: f32, delay: f32, duration: f32) -> f32 {
+    let t = 1.0 - ((time - delay) / duration).clamp(0.0, 1.0)
+    t * t * t
+}
+
+/// Each motor bell and the centre of mass meet the surface at a different
+/// time in a bank. Integrating across partial steps conserves momentum.
+priv fn enter_water(s: Splash, previous: f32, now: f32, mut g: FlowGrid) {
+    let age = now - s.start
+    if age <= 0.0 || previous - s.start > 0.18 { return }
+    let profile = s.drone.profile()
+    let momentum = profile.mass * s.speed * s.normal.z
+    let radius = profile.reach()
+    let duration = (1.48 * radius / s.speed).clamp(0.022, 0.081)
+    let hubs = profile.hubs()
+    let base: f32 = 0.0
+    for hub in mut hubs {
+        hub = s.rotation.rotate_fused(hub)
+        base = base.min(hub.dot(s.normal))
+    }
+    for i in 0..5 {
+        let arm = if i == 0 { flight.V {} } else { hubs[i - 1] }
+        let span = radius * if i == 0 { 1.58 } else { 0.97 }
+        let fraction: f32 = if i == 0 { 0.68 } else { 0.08 }
+        let delay = ((arm.dot(s.normal) - base) / s.speed).clamp(0.0, 0.074)
+        let load = remaining_impulse(previous - s.start, delay, duration) - remaining_impulse(age, delay, duration)
+        if load > 0.0 {
+            let at = s.origin.add(arm).add(s.motion.scale((age - 0.5 * (now - previous)).max(0.0)))
+            let air = load * fraction * (s.speed * 0.34).min(1.7) * s.scale()
+            fluid_impulse(mut g, at, span.max(0.085), momentum * fraction * load, air)
+        }
+    }
+}
+
+/// A bead returns once, on the falling branch of the ballistic arc.
+priv fn reentry(s: Splash, previous: f32, now: f32, land: (flight.V, f32) -> ()) {
+    let age = now - s.start
+    if age < 0.0 || age >= 1.35 { return }
+    let x = s.axis()
+    let y = s.normal.cross(x)
+    let lift = s.lift()
+    let radius = 0.086 * s.scale()
+    launch_beads { _, seed =>
+        let a = (seed & 255).to_f32() / 255.0
+        let b = ((seed >> 8) & 255).to_f32() / 255.0
+        let c = ((seed >> 16) & 255).to_f32() / 255.0
+        let delay = (seed >> 24).to_f32() / 255.0
+        let (sin, cos) = (std.f32.TAU * a).sin_cos()
+        let dir = x.scale(cos).add(y.scale(sin))
+        let up = 0.4 + 0.6 * b
+        let speed = lift * (0.61 + 0.69 * c)
+        let v = s.motion.add(s.normal.scale(up).add(dir.scale((1.0 - up * up).sqrt())).scale(speed))
+        let start = dir.scale(radius)
+        let discriminant = v.z * v.z + 2.0 * flight.GRAVITY * start.z
+        if discriminant > 0.0 {
+            let fall = discriminant.sqrt()
+            let t = (v.z + fall) / flight.GRAVITY
+            let arrival = s.start + 0.058 * delay + t
+            if t > 0.0 && previous < arrival && arrival <= now {
+                land(horizontal(s.origin.add(start).add(v.scale(t))), fall)
+            }
+        }
+    }
+}
+
+priv fn spray_vector(v: flight.V, w: f32) -> [f32; 4] { [v.x, v.y, v.z, w] }
+
+pub fn Splash.parameters(s: Splash, seconds: f32) -> [[f32; 4]; 4] {
+    let age = seconds - s.start
+    if age < 0.0 || age >= 1.35 { return [[0.0; 4]; 4] }
+    [
+        spray_vector(s.origin, age), spray_vector(s.normal, s.lift()),
+        spray_vector(s.motion, flight.GRAVITY), spray_vector(s.axis(), s.scale())
+    ]
+}

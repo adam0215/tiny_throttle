@@ -1,0 +1,82 @@
+namespace metal
+
+@repr(C) @derive(Copy)
+pub struct Extent {
+    pub width: u64
+    pub height: u64
+    pub depth: u64 = 1
+}
+
+@repr(C) @derive(Copy)
+pub struct Origin {
+    pub x: u64 = 0
+    pub y: u64 = 0
+    pub z: u64 = 0
+}
+
+@repr(C) @derive(Copy)
+pub struct Range {
+    pub start: u64 = 0
+    pub count: u64 = 1
+}
+
+@repr(C) @derive(Copy)
+pub struct Rect {
+    pub x: u64 = 0
+    pub y: u64 = 0
+    pub width: u64
+    pub height: u64
+}
+
+@repr(C) @derive(Copy)
+pub struct Viewport {
+    pub x: f64 = 0.0
+    pub y: f64 = 0.0
+    pub width: f64
+    pub height: f64
+    pub near: f64 = 0.0
+    pub far: f64 = 1.0
+}
+
+pub fn Resources.view(mut r: Resources, tex: Id, format: u64, kind: u64, levels: Range, slices: Range)
+    -> Id needs { Metal } fails { Error } {
+    let .Some(v) = Metal.view(tex, format, kind, levels, slices) else {
+        fail Error { message: "Invalid texture view at mip ${levels.start}, slice ${slices.start}" }
+    }
+    r.keep(v)
+}
+
+pub fn Resources.compute(mut r: Resources, ctx: Context, lib: Id, name: str)
+    -> Id needs { Compiler } fails { Error } {
+    let kernel = shader(lib, name)?
+    defer Compiler.release(kernel)
+    let e = Failure {}
+    let .Some(state) = Compiler.compute_state(ctx.device, kernel, mut e) else { fail diagnostic(e, name) }
+    r.keep(state)
+}
+
+pub fn Encoder.compute(cmd: Id, pipeline: Id) -> Encoder needs { Metal } {
+    let id = Metal.compute_encoder(cmd)
+    Metal.set_compute(id, pipeline)
+    Encoder { id }
+}
+
+pub fn Encoder.blit(cmd: Id) -> Encoder needs { Metal } {
+    Encoder { id: Metal.blit(cmd) }
+}
+
+pub fn Resources.words(mut r: Resources, ctx: Context, words: [u32])
+    -> Id needs { Metal } fails { Error } {
+    let .Some(id) = Metal.words(ctx.device, words, words.len() * 4, 0) else {
+        fail Error { message: "Cannot upload ${words.len()} words" }
+    }
+    r.keep(id)
+}
+
+pub fn Resources.floats(mut r: Resources, ctx: Context, values: [f32])
+    -> Id needs { Metal } fails { Error } {
+    let .Some(id) = Metal.floats(ctx.device, values, values.len() * 4, 0) else {
+        fail Error { message: "Cannot upload ${values.len()} floats" }
+    }
+    r.keep(id)
+}

@@ -1,0 +1,100 @@
+namespace world
+
+// Run this CPU trace separately from Metal and other performance tests.
+// BLOOD_NO_VERDICT_CACHE=1 blood test --release --show-output --tag profile engine/world/fluid_cost_tests.blood
+priv const FLOW_STEPS: u64 = 1800
+// Coprime to the fleet, grid and both texture sizes.
+priv const FLOW_STRIDE: u64 = 197
+
+priv struct FlowTimings {
+    physics: Vec<u64> = Vec.filled(FLOW_STEPS, 0)
+    fleet: Vec<u64> = Vec.filled(FLOW_STEPS, 0)
+    samples: Vec<u64> = Vec.filled(FLOW_STEPS, 0)
+    pixels: Vec<u64> = Vec.filled(FLOW_STEPS, 0)
+}
+
+priv fn report_flow_cost(label: str, mut values: [u64]) needs { std.sys.Stdio } {
+    let count = values.len()
+    assert count == FLOW_STEPS
+    std.slice.sort_u64(mut values)
+    assert values[count - 1] > 0
+    let total: u64 = 0
+    for ns in values { total += ns }
+    let mean = std.text.fmt_f64_fixed_ties_even(total.to_f64() / count.to_f64() / 1000.0, 2)
+    let high = std.text.fmt_f64_fixed_ties_even(values[count * 95 / 100 - 1].to_f64() / 1000.0, 2)
+    let peak = std.text.fmt_f64_fixed_ties_even(values[count - 1].to_f64() / 1000.0, 2)
+    std.sys.Stdio.eprintln("$label  mean $mean µs  p95 $high µs  max $peak µs")
+}
+
+// Tick zero establishes the timeline. Every later sample advances one
+// 60 Hz step and observes a different element of each published field.
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn measure_wake(mut w: Wake, c: flight.Course, mut times: FlowTimings) {
+    for tick in 0..=FLOW_STEPS {
+        let seconds = (tick.to_f32() + 0.001) * FLUID_DT
+        let r = Rotors {
+            seconds, rpm: [10760.0; 4]
+            body: flight.v(-52.0 + 1.7 * seconds.sin(), -23.0 - 0.78, 0.15)
+        }
+        let probe = (tick * FLOW_STRIDE).black_box()
+        let start = std.perf.now_ns()
+        let advanced = advance_water(mut w, r, c, .None)
+        let afloat = std.perf.now_ns()
+        follow_fleet(mut w, c)
+        let _ = w.fleet[probe % w.fleet.len()].plane.z.black_box()
+        let gather = std.perf.now_ns()
+        sample_ripples(w.grid, mut w.nodes, 1.0)
+        let _ = w.nodes[probe % FLUID_CELLS].height.black_box()
+        let ready = std.perf.now_ns()
+        wake_pixels(w.grid, mut w.pixels)
+        film_pixels(w.surface.view_of()[0].film, mut w.film)
+        let _ = w.pixels[probe % PATCH_BYTES].black_box()
+        let _ = w.film[probe % FILM_BYTES].black_box()
+        let finish = std.perf.now_ns()
+
+        if tick == 0 { continue }
+        assert advanced && w.tick == .Some(tick.to_u32()) && w.until > tick.to_u32()
+        times.physics[tick - 1] = afloat - start
+        times.fleet[tick - 1] = gather - afloat
+        times.samples[tick - 1] = ready - gather
+        times.pixels[tick - 1] = finish - ready
+    }
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn measure_kernel(mut grid: FlowGrid, medium: Medium, mut times: [u64]) {
+    for i in 0..times.len() {
+        fluid_press(mut grid, flat(2.5, 2.5), 0.21, 0.013, 0.07)
+        let probe = (i * FLOW_STRIDE).black_box() % FLUID_CELLS
+        let before = std.perf.now_ns()
+        step_grid(mut grid, medium, flat(0.071, 0.046))
+        let _ = grid.cells[probe].head.black_box()
+        times[i] = std.perf.now_ns() - before
+    }
+}
+
+@tag("profile")
+@timeout(ms: 120000)
+test "fluid_cost" {
+    provide { std.sys.Host } {
+        let site = Place.Skaret.scene()?.site()?
+        let wake = Wake.new(site)
+        let times = FlowTimings {}
+        site.with_course() { c =>
+            assert c.moorings.len() == 24
+            measure_wake(mut wake, c, mut times)
+        }
+        std.sys.Stdio.eprintln("Skäret CPU · $FLOW_STEPS samples per stage")
+        report_flow_cost("Rotors, water and hulls", mut times.physics)
+        report_flow_cost("Publish hull motion", mut times.fleet)
+        report_flow_cost("Flight samples", mut times.samples)
+        report_flow_cost("Pixel packing", mut times.pixels)
+        for medium in [Medium.Water, Medium.Smoke] {
+            let grid = flow_grid()
+            let samples: Vec<u64> = Vec.filled(FLOW_STEPS, 0)
+            measure_kernel(mut grid, medium, mut samples)
+            let label = if medium == .Water { "Water kernel alone" } else { "Smoke kernel alone" }
+            report_flow_cost(label, mut samples)
+        }
+    }
+}

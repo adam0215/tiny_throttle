@@ -1,0 +1,109 @@
+namespace world
+
+priv const LOG_STEPS: u64 = 512
+priv const SNAP_STRIDE: u64 = 8
+
+@derive(Copy)
+priv struct Logged<I: Copy> {
+    tick: Option<u32> = .None
+    input: I
+}
+
+priv struct Checkpoint<S: Copy> {
+    tick: Option<u32> = .None
+    until: u32 = 0
+    origin: flight.V = flight.V {}
+    state: S
+    cells: Vec<FlowCell> = Vec.filled(FLUID_CELLS, FlowCell {})
+}
+
+/// The water and smoke solvers have different inputs and state, but
+/// share the same 60 Hz clock. Retain eight seconds of inputs and one
+/// full snapshot per eight steps, replaying at most seven on a seek.
+priv struct FlowLog<I: Copy, S: Copy> {
+    frames: Vec<Checkpoint<S>>
+    inputs: Vec<Logged<I>>
+    idle: I
+    initial: std.Box<S>
+}
+
+priv fn flow_log<I: Copy, S: Copy>(idle: I, initial: S) -> FlowLog<I, S> {
+    let frames: Vec<Checkpoint<S>> = Vec.with_capacity(LOG_STEPS / SNAP_STRIDE)
+    for _ in 0..(LOG_STEPS / SNAP_STRIDE) { frames.push(Checkpoint { state: initial }) }
+    let inputs = Vec.filled(LOG_STEPS, Logged { input: idle })
+    let baseline = initial
+    FlowLog { frames: move frames, inputs: move inputs, idle, initial: std.Box.new(move baseline) }
+}
+
+priv fn snapshot_slot(tick: u32) -> u64 { tick.to_u64() % LOG_STEPS / SNAP_STRIDE }
+
+priv fn begin_flow<I: Copy, S: Copy>(mut log: FlowLog<I, S>, tick: u32) {
+    for frame in mut log.frames { frame.tick = .None }
+    for saved in mut log.inputs { saved.tick = .None }
+    let i = snapshot_slot(tick)
+    log.frames[i].tick = .Some(tick)
+    log.frames[i].until = 0
+    log.frames[i].state = log.initial.view_of()[0]
+}
+
+priv fn remember<I: Copy, S: Copy>(
+    mut log: FlowLog<I, S>, tick: u32, input: I, grid: FlowGrid, until: u32, state: S,
+) {
+    log.inputs[tick.to_u64() % LOG_STEPS] = Logged { tick: .Some(tick), input }
+    if tick.to_u64() % SNAP_STRIDE != 0 { return }
+    let i = snapshot_slot(tick)
+    log.frames[i].tick = .Some(tick)
+    log.frames[i].until = until
+    log.frames[i].state = state
+    if until > tick {
+        log.frames[i].origin = grid.origin
+        let _ = std.slice.copy_from(mut log.frames[i].cells, grid.cells)
+    }
+}
+
+priv fn flow_input<I: Copy, S: Copy>(log: FlowLog<I, S>, tick: u32) -> I {
+    let saved = log.inputs[tick.to_u64() % LOG_STEPS]
+    if saved.tick == .Some(tick) { saved.input } else { log.idle }
+}
+
+/// A backward seek drops later inputs and checkpoints so a new branch
+/// never inherits the old future, even when it fills the ring again.
+priv fn rewind_flow<I: Copy, S: Copy>(mut log: FlowLog<I, S>, mut g: FlowGrid, tick: u32)
+    -> Option<(u32, u32, S)> {
+    let i = snapshot_slot(tick)
+    let .Some(base) = log.frames[i].tick else { return .None }
+    if base > tick || (tick - base).to_u64() >= SNAP_STRIDE { return .None }
+    let until = log.frames[i].until
+    if until > base {
+        move_grid(mut g, flat_offset(log.frames[i].origin, FLOW_HALF), true)
+        let _ = std.slice.copy_from(mut g.cells, log.frames[i].cells)
+    } else {
+        std.slice.fill(mut g.cells, FlowCell {})
+    }
+    for frame in mut log.frames {
+        if frame.tick is .Some(t) { if t > tick { frame.tick = .None } }
+    }
+    for entry in mut log.inputs {
+        if entry.tick is .Some(t) { if t > tick { entry.tick = .None } }
+    }
+    .Some((base, until, log.frames[i].state))
+}
+
+test "unlabelled slots wrapped inputs and retired futures never replay" {
+    let g = flow_grid()
+    let history = flow_log(0u32, -1i32)
+    begin_flow(mut history, 3)
+    assert rewind_flow(mut history, mut g, 2).is_none()
+    for i in 4..530 {
+        let tick = i.to_u32()
+        g.cells[100].head = i.to_f32() * 0.001
+        remember(mut history, tick, tick + 10, g, tick + 20, i.to_i32())
+    }
+    assert flow_input(history, 4) == 0
+    assert rewind_flow(mut history, mut g, 7).is_none()
+    let .Some((base, until, state)) = rewind_flow(mut history, mut g, 517) else { assert false; return }
+    assert base == 512 && until == 532 && state == 512
+    assert g.cells[100].head == 512.0 * 0.001
+    assert flow_input(history, 517) == 527 && flow_input(history, 518) == 0
+    assert rewind_flow(mut history, mut g, 528).is_none()
+}

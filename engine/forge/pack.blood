@@ -1,0 +1,135 @@
+namespace forge
+
+priv fn put_count(mut data: std.bytes.Bytes, count: u64) fails { workers.Invalid } {
+    if count > 0xffffffff { fail invalid("Scenery model exceeds the per-pack limit") }
+    data.push_u32_le(count.to_u32())
+}
+
+priv fn put_floats(mut data: std.bytes.Bytes, values: [f32]) {
+    for v in values { data.push_u32_le(v.to_bits()) }
+}
+
+priv fn put_mesh(mut data: std.bytes.Bytes, mesh: workers.Mesh) fails { workers.Invalid } {
+    if mesh.vertices.len() > 65535 || mesh.triangles.len() > MAX_FACES ||
+       data.len() + 8 + mesh.vertices.len() * 28 + mesh.triangles.len() * 6 > MAX_BYTES {
+        fail invalid("Scenery model exceeds the per-pack limit")
+    }
+    put_count(mut data, mesh.vertices.len())?
+    put_count(mut data, mesh.triangles.len())?
+    for v in mesh.vertices {
+        put_floats(mut data, v.point)
+        put_floats(mut data, v.normal)
+        data.push_u32_le(v.ambient.to_bits())
+    }
+    for ids in mesh.triangles {
+        for id in ids { data.push_u16_le(id) }
+    }
+}
+
+priv fn same_mesh(a: workers.Mesh, b: workers.Mesh, portable: bool) -> bool {
+    if a.triangles != b.triangles || a.vertices.len() != b.vertices.len() { return false }
+    for i in 0..a.vertices.len() {
+        let v = a.vertices[i]
+        let w = b.vertices[i]
+        if v == w { continue }
+        if !portable || v.ambient != w.ambient || v.point != w.point { return false }
+        for j in 0..3 {
+            if v.normal[j] != w.normal[j] && v.normal[j].abs().max(w.normal[j].abs()) >= 1.0e-13 { return false }
+        }
+    }
+    true
+}
+
+/// On other platforms allow only one-bit rounding at sRGB conversion, plus
+/// sub-1e-13 components of nominally axis-aligned normals.
+pub fn same(a: workers.Pack, b: workers.Pack, portable: bool = false) -> bool {
+    if a.size != b.size || a.proxies != b.proxies || a.parts.len() != b.parts.len() { return false }
+    for i in 0..a.parts.len() {
+        let left = a.parts[i]
+        let right = b.parts[i]
+        if left.center != right.center || left.size != right.size { return false }
+        for j in 0..4 {
+            if left.paint[j] == right.paint[j] { continue }
+            let x = left.paint[j].to_bits().to_u64()
+            let y = right.paint[j].to_bits().to_u64()
+            if !portable || j == 3 || (x + 1 != y && y + 1 != x) { return false }
+        }
+        if !same_mesh(left.near, right.near, portable) || !same_mesh(left.far, right.far, portable) { return false }
+    }
+    true
+}
+
+/// Check the packet against the runtime decoder before replacing a live
+/// asset. This also catches bounds or material rules that have drifted.
+pub fn encode(pack: workers.Pack) -> Vec<u8> fails { workers.Invalid } {
+    let data = std.bytes.Bytes.new()
+    data.push_str("FMP1")
+    put_floats(mut data, pack.size)
+    put_count(mut data, pack.parts.len())?
+    put_count(mut data, pack.proxies.len())?
+    for part in pack.parts {
+        put_floats(mut data, part.paint)
+        put_mesh(mut data, part.near)?
+        put_mesh(mut data, part.far)?
+    }
+    for proxy in pack.proxies {
+        data.push_u32_le(if proxy.round { 1 } else { 0 })
+        put_floats(mut data, proxy.center)
+        put_floats(mut data, proxy.size)
+        for axis in proxy.axes { put_floats(mut data, axis) }
+    }
+    if !same(pack, workers.Pack.decode(data.view_of())?) { fail invalid("Could not verify the compiled model") }
+    std.bytes.Bytes.into_vec(move data)
+}
+
+pub fn read_pack(path: str) -> workers.Pack needs { std.sys.Fs } fails { workers.Invalid } {
+    workers.Pack.decode(read_bounded(path, MAX_BYTES)?)?
+}
+
+pub fn write(path: str, data: [u8]) needs { std.sys.Fs } fails { workers.Invalid } {
+    std.sys.Fs.write_atomic(path, data) catch { _ => fail invalid("Could not write $path") }
+}
+
+priv fn resolved(path: str) -> str needs { std.sys.Fs } fails { workers.Invalid } {
+    let parent = std.path.parent(path) catch { std.NotFound {} => "." }
+    let dir = std.path.resolve(if parent == "" { "." } else { parent }) catch {
+        _ => fail invalid("Missing folder for $path")
+    }
+    let name = std.path.file_name(path) catch { _ => fail invalid("Missing filename") }
+    std.path.resolve(path) catch {
+        std.sys.IoError { kind: .NotFound, .. } => std.path.join(dir, name)
+        _ => fail invalid("Cannot inspect $path")
+    }
+}
+
+/// Protect original sources and optional companion files even when one
+/// name reaches the other through a symlink or a relative parent.
+pub fn distinct(paths: [str]) needs { std.sys.Fs } fails { workers.Invalid } {
+    let used = Set.new<str>()
+    for path in paths {
+        if path != "" && !used.insert(resolved(path)?) {
+            fail invalid("Choose distinct input and output files for $path")
+        }
+    }
+}
+
+pub fn compile(input: str, output: str, audit: Option<str> = .None) -> workers.Pack
+    needs { std.sys.Fs } fails { workers.Invalid } {
+    distinct([input.clone(), output.clone(), (audit ?? "").clone()])?
+    let folder = std.path.parent(input) catch { std.NotFound {} => "." }
+    let data = read_bounded(input, MAX_INPUT)?
+    let pack = import_model(data, folder)?
+    let encoded = encode(pack)?
+    if audit is .Some(path) { write(path, obj(pack, atlas(pack))?)? }
+    write(output, encoded)?
+    move pack
+}
+
+pub fn report(pack: workers.Pack) -> str {
+    let near: u64 = 0
+    let far: u64 = 0
+    for part in pack.parts { near += part.near.triangles.len(); far += part.far.triangles.len() }
+    let bounds = "[${pack.size[0]}, ${pack.size[1]}, ${pack.size[2]}]"
+    let counts = "${pack.parts.len()} material groups, ${pack.proxies.len()} proxies, $near → $far triangles"
+    "$counts, ${atlas(pack).resolution} px UV atlas, bounds $bounds m"
+}

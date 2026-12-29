@@ -1,0 +1,218 @@
+namespace render
+
+pub struct Furnishings {
+    priv room: workers.Aircraft
+    priv tools: workers.Aircraft
+    priv micro: workers.Aircraft
+    priv material: Vec<u8>
+}
+
+priv fn bench_material() -> Vec<u8> needs { std.sys.Fs } fails { workers.Invalid } {
+    let bytes = workers.asset("art/workshop/bench.blocks")?
+    // Five 2048 × 2048 layers, each with a full twelve-level ASTC 8×8 chain.
+    if bytes.len() != 5 * 1398144 {
+        fail workers.Invalid { message: "Incomplete mip chain in art/workshop/bench.blocks" }
+    }
+    move bytes
+}
+
+pub fn Furnishings.load() -> Furnishings needs { std.sys.Fs } fails { workers.Invalid } {
+    Furnishings {
+        room: models.garage(), tools: models.tools(), micro: models.micro()
+        material: bench_material()?
+    }
+}
+
+@derive(Copy)
+pub struct Workbench {
+    priv room: Craft
+    priv tools: Craft
+    priv micro: Craft
+    priv material: metal.Id
+    priv table: metal.Id
+    priv shadows: [metal.Id; 3]
+    priv rims: [metal.Id; 3]
+    priv cast: metal.Id
+    priv parked: metal.Id
+    priv imprint: metal.Id
+    priv paint: metal.Id
+    priv finish: metal.Id
+    priv glass: metal.Id
+    priv dust: metal.Id
+    priv prefilter: metal.Id
+    priv lens: metal.Id
+    priv ready: bool = false
+}
+
+@derive(Copy)
+pub struct Focus {
+    priv depth: metal.Id
+    priv samples: metal.Id
+    priv soft: metal.Id
+    pub width: u64
+    pub height: u64
+}
+
+pub fn Focus.new(mut r: metal.Resources, ctx: metal.Context, c: Canvas) -> Focus needs { metal.Metal } fails { metal.Error } {
+    let width = c.width
+    let height = c.height
+    let image = metal.Texture { width, height, format: metal.R16F, storage: 2, usage: 5 }
+    Focus {
+        width, height
+        depth: r.texture(ctx, image)?
+        samples: r.texture(ctx, metal.Texture { samples: 4, storage: 3, usage: 4, ..image })?
+        soft: r.texture(ctx, metal.Texture {
+            width: (width + 2) / 3, height: (height + 2) / 3, format: metal.RGBA16F, ..image
+        })?
+    }
+}
+
+pub fn Workbench.new(mut r: metal.Resources, ctx: metal.Context, lib: metal.Id, format: u64, assets: Furnishings)
+    -> Workbench needs { metal.Compiler, metal.Metal } fails { metal.Error } {
+    let lamp = metal.Texture { width: 2048, height: 1024, format: metal.DEPTH, storage: 2, usage: 5 }
+    let small = metal.Texture { width: 1536, height: 1536, ..lamp }
+    let opaque = metal.Target { format: ctx.radiance, aux: metal.R16F, samples: 4, depth: true }
+    let shadow = metal.Target { format: 0, depth: true }
+    let atlas = metal.Texture { width: 2048, height: 2048, levels: 12, layers: 5, format: metal.ASTC8 }
+    Workbench {
+        room: aircraft(mut r, ctx, assets.room)?
+        tools: aircraft(mut r, ctx, assets.tools)?
+        micro: aircraft(mut r, ctx, assets.micro)?
+        material: r.atlas(ctx, assets.material, atlas, 8)?
+        table: r.texture(ctx, metal.Texture { format: metal.RGBA8, ..lamp })?
+        shadows: [r.texture(ctx, lamp)?, r.texture(ctx, lamp)?, r.texture(ctx, lamp)?]
+        rims: [r.texture(ctx, small)?, r.texture(ctx, small)?, r.texture(ctx, small)?]
+        cast: r.pipeline(ctx, lib, "bench_cast", "", shadow)?
+        parked: r.pipeline(ctx, lib, "parked_cast", "", shadow)?
+        imprint: r.pipeline(ctx, lib, "fullscreen", "bench_imprint", metal.Target { format: metal.RGBA8 })?
+        paint: r.pipeline(ctx, lib, "bench_room", "bench_paint", opaque)?
+        finish: r.pipeline(ctx, lib, "bench_drone", "bench_coating", opaque)?
+        glass: r.pipeline(ctx, lib, "bench_drone", "bench_coating", metal.Target { blend: .Alpha, ..opaque })?
+        dust: r.pipeline(ctx, lib, "bench_dust", "bench_particle", metal.Target { blend: .Alpha, ..opaque })?
+        prefilter: r.pipeline(ctx, lib, "fullscreen", "bench_prefilter", metal.Target { format: metal.RGBA16F })?
+        lens: r.pipeline(ctx, lib, "fullscreen", "bench_focus", metal.Target { format })?
+    }
+}
+
+priv fn mount(d: flight.Drone) -> [f32; 8] {
+    let c = stand(d)
+    let p = d.profile()
+    [c.x, c.y, c.z, 1.0, 1.0, p.radius * 1000.0, p.battery.cells.to_f32(), p.battery.capacity_mah.to_f32()]
+}
+
+priv fn whole(enc: metal.Id, model: Craft, copies: u64) needs { metal.Metal } {
+    metal.Metal.vertex_buffer(enc, model.vertices, 0, 1)
+    metal.Metal.indexed(enc, 3, model.clear.end, 1, model.indices, 0, copies, 0, 0)
+}
+
+priv fn projector(enc: metal.Id, pos: flight.V, light: u64) needs { metal.Metal } {
+    let p = pos.scale(1000.0)
+    metal.Metal.vertex_uniform(enc, [p.x, p.y, p.z, light.to_f32()], 16, 0)
+}
+
+priv fn lights(enc: metal.Id, b: Workbench) needs { metal.Metal } {
+    for k in 0..3 { metal.Metal.fragment_texture(enc, b.shadows[k], k) }
+}
+
+// These projections depend only on the bench geometry. Resizing or moving
+// the lens does not invalidate them, nor does switching outdoor locations.
+pub fn Workbench.prepare(mut b: Workbench, cmd: metal.Id, p: Pipelines, fleet: [Craft; 3]) needs { metal.Metal } {
+    if b.ready { return }
+    for i in 0..3 {
+        let pass = metal.Pass { depth: .Some(b.rims[i]), far: 1.0, save_depth: true }
+        let e = pass.begin(cmd)
+        metal.Metal.set_pipeline(e.id, b.parked)
+        metal.Metal.set_depth(e.id, p.sun)
+        metal.Metal.vertex_uniform(e.id, mount(flight.DRONES[i]), 32, 2)
+        whole(e.id, fleet[i], 4)
+        e.end()
+    }
+    for k in 0..3 {
+        let pass = metal.Pass { depth: .Some(b.shadows[k]), far: 1.0, save_depth: true }
+        let e = pass.begin(cmd)
+        metal.Metal.set_pipeline(e.id, b.cast)
+        metal.Metal.set_depth(e.id, p.sun)
+        projector(e.id, flight.V {}, k)
+        whole(e.id, b.tools, 1)
+        whole(e.id, b.micro, 1)
+        for i in 0..3 {
+            projector(e.id, stand(flight.DRONES[i]), k)
+            whole(e.id, fleet[i], 1)
+        }
+        e.end()
+    }
+    let pass = metal.Pass { color: .Some(b.table) }
+    let e = pass.begin(cmd)
+    metal.Metal.set_pipeline(e.id, b.imprint)
+    lights(e.id, b)
+    metal.Metal.draw(e.id, 3, 0, 3)
+    e.end()
+    b.ready = true
+}
+
+priv fn exhibit(enc: metal.Id, b: Workbench, fleet: [Craft; 3], glass: bool) needs { metal.Metal } {
+    for i in 0..3 {
+        let at = mount(flight.DRONES[i])
+        metal.Metal.vertex_uniform(enc, at, 32, 2)
+        metal.Metal.fragment_uniform(enc, at, 32, 2)
+        metal.Metal.fragment_texture(enc, b.rims[i], 5)
+        let model = fleet[i]
+        let span = model.parked[if glass { 1u64 } else { 0u64 }]
+        draw_craft(enc, if glass { b.glass } else { b.finish }, model, span, false)
+    }
+}
+
+priv fn Workbench.expose(b: Workbench, cmd: metal.Id, c: Canvas, f: Focus, camera: [f32; 60], target: metal.Id)
+    needs { metal.Metal } {
+    let reduction = metal.Pass { color: .Some(f.soft) }
+    let pre = reduction.begin(cmd)
+    metal.Metal.set_pipeline(pre.id, b.prefilter)
+    metal.Metal.fragment_texture(pre.id, c.hdr, 0)
+    metal.Metal.draw(pre.id, 3, 0, 3)
+    pre.end()
+
+    let pass = metal.Pass { color: .Some(target) }
+    let e = pass.begin(cmd)
+    metal.Metal.set_pipeline(e.id, b.lens)
+    metal.Metal.fragment_texture(e.id, c.hdr, 0)
+    metal.Metal.fragment_texture(e.id, f.depth, 1)
+    metal.Metal.fragment_texture(e.id, f.soft, 2)
+    metal.Metal.fragment_uniform(e.id, camera, 240, 0)
+    metal.Metal.draw(e.id, 3, 0, 3)
+    e.end()
+}
+
+pub fn Workbench.draw(mut b: Workbench, cmd: metal.Id, p: Pipelines, fleet: [Craft; 3], c: Canvas, f: Focus,
+                      camera: [f32; 60], target: metal.Id) needs { metal.Metal } {
+    b.prepare(cmd, p, fleet)
+    let pass = metal.Pass {
+        color: .Some(c.msaa), resolve: .Some(c.hdr), depth: .Some(c.depth)
+        aux: .Some((f.samples, f.depth))
+    }
+    let e = pass.begin(cmd)
+    let enc = e.id
+    metal.uniforms(enc, camera)
+    metal.Metal.set_depth(enc, p.solid)
+    exhibit(enc, b, fleet, false)
+    metal.Metal.set_pipeline(enc, b.paint)
+    lights(enc, b)
+    metal.Metal.fragment_texture(enc, b.material, 3)
+    metal.Metal.fragment_texture(enc, b.table, 4)
+    whole(enc, b.tools, 1)
+    whole(enc, b.micro, 1)
+    whole(enc, b.room, 1)
+    metal.Metal.set_depth(enc, p.transparent)
+    exhibit(enc, b, fleet, true)
+    metal.Metal.set_pipeline(enc, b.dust)
+    metal.Metal.instanced(enc, 3, 0, 6, 2100)
+    e.end()
+    b.expose(cmd, c, f, camera, target)
+}
+
+test "the material used on the workbench must contain all five complete ASTC chains" {
+    provide { std.sys.MemFs() } {
+        std.sys.Fs.make_dir_all("art/workshop")?
+        std.sys.write_text("art/workshop/bench.blocks", "not a complete material")?
+        assert (try Furnishings.load()) is .Err(e) && e.message.contains("bench.blocks")
+    }
+}

@@ -1,0 +1,243 @@
+namespace world
+
+// The two generations of storage have different footprints. Containers
+// line up with the crane tracks, loose stock follows the truck approach.
+
+priv fn cargo_build(mut s: Scene) needs { std.sys.Fs } fails { workers.Invalid } {
+    cargo_stacks(mut s)?
+    cargo_reels(mut s)?
+    cargo_corridor(mut s)
+    cargo_trucks(mut s)?
+}
+
+priv fn cargo_stacks(mut s: Scene) needs { std.sys.Fs } fails { workers.Invalid } {
+    freight { number, cargo =>
+        let center = cargo.center
+        let size = cargo.size
+        let rotation = cargo.rotation
+        let paint = cargo.paint
+        s.variant(CONTAINER_ID.to_u64(), center, size, rotation, .Some(paint))?
+        for side in BOTH {
+            // The short model scales along X only.
+            let offset = xyz(0.403 * size.x, side * 1.215, 0.657)
+            let face = center.add(rotation.rotate_fused(offset))
+            let right = rotation.rotate_fused(flight.X).scale(-side)
+            for (shift, n) in [(-0.122f32, number / 10), (0.122, number % 10)] {
+                cargo_stencil(mut s, face.add(right.scale(shift)), rotation, right, n.to_u64())
+            }
+        }
+    }?
+}
+
+priv fn cargo_stencil(mut s: Scene, p: flight.V, q: flight.Q, right: flight.V, digit: u64) {
+    if digit == 1 {
+        s.oriented(p, xyz(0.046, 0.004, 0.29), q, RUBBER)
+        s.oriented(p.sub(flight.Z.scale(0.142)), xyz(0.14, 0.004, 0.038), q, RUBBER)
+        let direction = right.add(flight.Z).unit()
+        s.oriented(p.sub(right.scale(0.037)).add(flight.Z.scale(0.106)),
+            xyz(0.106, 0.004, 0.036), arc(right, direction).mul(q), RUBBER)
+        return
+    }
+    let symbols = [63u64, 6, 91, 79, 102, 109, 125, 7, 127, 111]
+    if digit >= symbols.len() { return }
+    let bits = symbols[digit]
+    let strokes: [(f32, f32); 7] = [
+        (0.0, 2.0), (1.0, 1.0), (1.0, -1.0), (0.0, -2.0),
+        (-1.0, -1.0), (-1.0, 1.0), (0.0, 0.0),
+    ]
+    for bit in 0..strokes.len() {
+        let (x, z) = strokes[bit]
+        if bits & (1u64 << bit) != 0 {
+            let at = p.add(right.scale(x).add(flight.Z.scale(z)).scale(0.073))
+            let span = if x == 0.0 {
+                xyz(0.13, 0.004, 0.035)
+            } else {
+                xyz(0.035, 0.004, 0.119)
+            }
+            s.oriented(at, span, q, RUBBER)
+        }
+    }
+}
+
+priv fn cargo_corridor(mut s: Scene) {
+    for i in 0..3 {
+        let x = -117.0 - i.to_f32() * 12.19
+        let paint = match i {
+            0 => YARD_OXIDE,
+            1 => YARD_SEA_GREEN,
+            _ => YARD_RUST,
+        }
+        let lining = yard_weathered(YARD_CREAM, 0.81 + i.to_f32() * 0.064)
+
+        // A partly unstuffed, end-opening container. No collision box
+        // or other detail may close this 2.25 m through passage.
+        s.solid([x, 35.0, 7.055], [12.19, 2.43, 0.109], YARD_OAK)
+        s.solid([x, 35.0, 9.535], [12.19, 2.43, 0.109], lining)
+        for k in -4i64..5i64 {
+            let seam = x + 1.31 * k.to_f32()
+            s.trim([seam, 35.0, 9.48], [0.126, 2.28, 0.026], ZINC)
+            s.trim([seam, 35.0, 7.11], [0.014, 2.25, 0.007], YARD_IRON)
+        }
+        for sign in BOTH {
+            let y = 35.0 + 1.174 * sign
+            s.collider(xyz(x, y, 8.295), xyz(12.19, 0.092, 2.59))
+            s.trim([x, y + sign * 0.023, 8.295], [12.19, 0.079, 2.59], lining)
+            s.trim([x, y + sign * 0.062, 8.295], [12.19, 0.018, 2.59], paint)
+            for k in -11i64..12i64 {
+                s.trim([x + k.to_f32() * 0.51, 35.0 + 1.197 * sign, 8.295], [0.173, 0.144, 2.51], paint)
+            }
+
+            // The threshold wraps around the aperture. Wood runners and
+            // the tie-down strip are flush with the inside of the ribs.
+            for k in -4i64..5i64 {
+                s.trim([x + 1.31 * k.to_f32(), 35.0 + sign * 1.142, 7.242], [1.299, 0.034, 0.183],
+                    yard_weathered(YARD_OAK, 0.865 + 0.117 * k.to_f32().cos()))
+            }
+            s.trim([x + 6.01, 35.0 + sign * 1.21, 8.295], [0.121, 0.17, 2.59], YARD_CRANE)
+            s.trim([x, 35.0 + sign * 0.724, 7.112], [12.18, 0.039, 0.015], YARD_IRON)
+        }
+    }
+    cargo_doors(mut s)
+}
+
+priv fn cargo_doors(mut s: Scene) {
+    for (x, sign) in [(-147.472f32, -1.0f32), (-110.902, 1.0)] {
+        let root = xyz(x, 35.0, 7.0)
+
+        // The gasket and keeper are visible from either approach, even
+        // when the sun is low enough to put the door recess in shadow.
+        s.trim([x, 35.0, 7.057], [0.112, 2.44, 0.114], yard_weathered(YARD_IRON, 1.41))
+        s.trim([x, 35.0, 9.532], [0.113, 2.45, 0.121], YARD_IRON)
+
+        // The folded returns cover the ends of the adhesive stripes.
+        // Their full projected height must fit inside the 121 mm web.
+        for offset in [-0.046f32, 0.046] {
+            s.trim([x + sign * 0.064, 35.0, 9.532 + offset], [0.019, 2.45, 0.029], YARD_IRON)
+        }
+        for k in -6i64..7i64 {
+            s.oriented(xyz(x + sign * 0.06, 35.0 + 0.164 * k.to_f32(), 9.532),
+                xyz(0.007, 0.064, 0.097), turn_x(0.61 * sign), YARD_YELLOW)
+        }
+        for side in BOTH {
+            let pivot = root.add(flight.Y.scale(side).scale(1.166))
+            let angle: f32 = if sign < 0.0 && side > 0.0 { 1.26 } else { 2.182 }
+            s.group(pivot, flight.V {}, side * sign * angle) { mut work =>
+                cargo_door_leaf(mut work, pivot.add(xyz(0.0, -side * 0.555, 1.279)), sign, side)
+            }
+        }
+    }
+}
+
+priv fn cargo_door_leaf(mut s: Scene, p: flight.V, sign: f32, side: f32) {
+    s.solid(p.array(), [0.084, 1.11, 2.528], YARD_OXIDE)
+    let inside = flight.X.neg().scale(sign)
+    let steel: [f32; 4] = [0.294, 0.434, 0.398, 19.0]
+    let skin = p.add(inside.scale(0.05))
+    s.block(skin, xyz(0.019, 1.02, 2.372), steel)
+
+    // Narrow folds run the full height of the leaf behind the riveted
+    // keeper straps. Light grazes the two bends from opposite directions.
+    for k in -2i64..3i64 {
+        let ridge = skin.add(flight.Y.scale(0.184).scale(k.to_f32()))
+        s.block(ridge.add(inside.scale(0.034)), xyz(0.023, 0.075, 2.19), steel)
+        for hand in BOTH {
+            s.oriented(ridge.add(inside.scale(0.024)).add(flight.Y.scale(0.051).scale(hand)),
+                xyz(0.007, 0.052, 2.19), turn_z(-0.783 * sign * hand), steel)
+        }
+    }
+    for z in [-1.093f32, -0.544, 0.532, 1.082] {
+        let hinge = p.add(xyz(0.0, side * 0.531, z))
+        s.block(hinge, xyz(0.156, 0.122, 0.122), ZINC)
+        let strap = p.add(inside.scale(0.095)).add(flight.Z.scale(z))
+        s.block(strap, xyz(0.017, 1.024, 0.068), YARD_IRON)
+        for y in [-0.392f32, 0.0, 0.392] {
+            let bolt = strap.add(inside.scale(0.012)).add(flight.Y.scale(y))
+            s.block(bolt, xyz(0.013, 0.026, 0.026), ZINC)
+        }
+    }
+    let handle = p.add(xyz(-sign * 0.092, -side * 0.405, -0.336))
+    s.block(handle, xyz(0.048, 0.104, 0.417), YARD_IRON)
+    s.block(handle, xyz(0.127, 0.054, 0.256), YARD_CRANE)
+    for dy in [-0.237f32, 0.237] {
+        let lock = p.add(xyz(sign * 0.078, dy, 0.0))
+        yard_wire(mut s, lock.sub(flight.Z.scale(1.193)), lock.add(flight.Z.scale(1.193)), 0.043, ZINC)
+        for z in [-1.184f32, -0.584, 0.328, 1.191] {
+            s.block(lock.add(flight.Z.scale(z)), xyz(0.113, 0.089, 0.048), YARD_IRON)
+        }
+    }
+}
+
+priv fn cargo_trucks(mut s: Scene) needs { std.sys.Fs } fails { workers.Invalid } {
+    for (x, y, yaw) in [
+        (-53.92f32, 4.217f32, -0.695f32),
+        (37.21, -62.08, 2.346),
+        (62.71, 34.58, -1.773),
+        (-33.51, 62.36, 0.346),
+        (-19.51, 33.231, 0.121),
+    ] {
+        let _ = s.on_base(FORKLIFT_ID.to_u64(), xyz(x, y, 7.0), UNIT_SCALE, turn_z(yaw))?
+    }
+}
+
+priv fn cargo_reels(mut s: Scene) needs { std.sys.Fs } fails { workers.Invalid } {
+    for (x, y, n, yaw) in [
+        (-79.0f32, -10.14f32, 3u64, 0.382f32),
+        (-113.0, 24.0, 3, 0.768),
+        (-81.0, 40.0, 1, -0.166),
+        (27.0, -70.0, 4, 0.355),
+        (152.0, -51.0, 2, -0.219),
+        (90.0, 15.92, 2, 0.113),
+        (-23.0, 28.19, 1, -0.54),
+        (23.19, 5.79, 2, 0.29),
+    ] {
+        for j in 0..n {
+            let i = j.to_f32()
+            let phase = i * 3.79 + x * 0.528
+            let scale = 0.842 + 0.139 * phase.sin()
+            let size = yard_size(REEL_ID).scale(scale)
+            let p = xyz(x + i * 2.183, y + 0.263 * phase.cos(), 7.0 + size.z * 0.5)
+            let turn = if j % 2 == 0 { 0.0 } else { std.f32.PI }
+            let q = turn_z(yaw + turn + 0.254 * (phase * 7.34).cos())
+            let cable: [f32; 4] = if j == 1 {
+                [0.51, 0.192, 0.117, 7.0]
+            } else {
+                RUBBER
+            }
+            s.variant(REEL_ID.to_u64(), p, size, q, .Some(cable))?
+        }
+    }
+}
+
+test "diagonal tape stays within the door lintel" {
+    let scene = Scene { place: .Varvet }
+    cargo_doors(mut scene)
+    for sign in BOTH {
+        let count = 0u64
+        for mark in scene.surfaces {
+            if mark.paint != YARD_YELLOW || (mark.center.x + 129.0) * sign <= 0.0 { continue }
+            let vertical = mark.rotation.inverse().rotate_fused(flight.Z)
+            let half = vertical.abs().dot(mark.size) * 0.5
+            assert (mark.center.z - 9.532).abs() + half <= 0.0605
+            count += 1
+        }
+        assert count > 0
+    }
+}
+
+test "open freight keeps both approaches and the folded walls" {
+    let scene = Scene { place: .Varvet }
+    cargo_corridor(mut scene)
+    let course = flight.Course { boxes: scene.boxes.view_of(), parts: scene.fixtures.view_of() }
+    for side in BOTH {
+        let y = 35.0 + side * 0.62
+        let west = xyz(-151.0, y, 7.42)
+        let east = xyz(-107.0, y, 9.155)
+        assert course.clearance(west, east, 0.14) == 1.0
+        assert course.clearance(east, west, 0.14) == 1.0
+
+        // A 140 mm radius hits the wall of a 2.25 m aperture after
+        // 985 mm. Allow the same 3 mm as the paint on the rib crown.
+        let wall = course.clearance(xyz(-129.0, 35.0, 8.3), xyz(-129.0, 35.0 + 2.0 * side, 8.3), 0.14)
+        assert (wall * 2.0 - 0.985).abs() < 0.004
+    }
+}

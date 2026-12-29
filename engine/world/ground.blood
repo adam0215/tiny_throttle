@@ -1,0 +1,76 @@
+namespace world
+
+pub fn Place.ground(p: Place, x: f32, y: f32) -> f32 {
+    match p {
+        .Blueprint => 0.0,
+        .Koket => -0.26,
+        .Appelbacken => orchard_height(x, y),
+        .Skaret => contour(x, y).0,
+        .Varvet => match granite(x, y) { .Some((z, _)) => z, .None => -5.0 },
+    }
+}
+
+priv fn terrain_axis(value: f32, pitch: f32) -> (f32, f32) {
+    let half = (GRID / 2).to_f32()
+    let at = (value / pitch + half).clamp(0.0, 2.0 * half)
+    let low = at.floor().min(2.0 * half - 1.0)
+    ((low - half) * pitch, (at - low - 0.5) * pitch)
+}
+
+/// Before a site exists, sample the same four vertices the flight kernel
+/// will interpolate. This also handles props straddling a tile boundary.
+pub fn Place.ground_triangle(p: Place, x: f32, y: f32) -> flight.Plane {
+    let pitch = p.pitch()
+    let (a, u) = terrain_axis(x, pitch)
+    let (b, v) = terrain_axis(y, pitch)
+    let corners = [
+        p.ground(a, b), p.ground(a + pitch, b),
+        p.ground(a, b + pitch), p.ground(a + pitch, b + pitch),
+    ]
+    let tile = flight.Field { heights: corners[..], width: 2, pitch }
+    tile.sample(flight.v(u, v, 0.0))
+}
+
+pub fn Place.footing(p: Place, x: f32, y: f32) -> f32 { p.ground_triangle(x, y).height }
+
+priv fn garden_cover(x: f32, y: f32) -> [f32; 4] {
+    let v = 0.025 * (x * 1.23 + y * 0.42).sin()
+    let mown = (y >= -9.8 && y < -3.7 && x.abs() < 7.8) || (x >= 5.0 && x < 9.3 && y.abs() < 7.9)
+    let bend = ((y + 5.4) / 0.611).min(0.0)
+    let path = x + 0.2 + 0.037 * (bend * bend)
+    let grass = if x.abs() > 15.0 || y.abs() > 15.0 || (x < 5.3 && y > -3.8)
+        || (path.abs() < 0.71 && y < -3.0 && y > -11.5) { 0.0 }
+        else if mown { 0.207 + v } else { 0.69 }
+    [0.41 + v, 0.52 + v, 0.24, grass]
+}
+
+pub fn Place.biome(p: Place, x: f32, y: f32) -> [f32; 4] {
+    match p {
+        .Blueprint => [0.0; 4],
+        .Koket => garden_cover(x, y),
+        .Appelbacken => orchard_planting(x, y).0,
+        .Skaret => foreshore_cover(x, y),
+        .Varvet => granite_cover(x, y),
+    }
+}
+
+priv fn planting(place: Place, x: f32, y: f32) -> ([f32; 4], f32, f32) {
+    if place == .Appelbacken { orchard_planting(x, y) } else { (place.biome(x, y), 0.0, 0.0) }
+}
+
+priv fn ground_cover(place: Place, at: flight.V, up: f32, runoff: f32) -> ([f32; 4], f32) {
+    if place == .Appelbacken {
+        let (cover, litter, grain) = orchard_planting(at.x, at.y)
+        return (cover, if grain > litter { -grain } else { litter })
+    }
+    let cover = place.biome(at.x, at.y)
+    if place != .Skaret { return (cover, 0.0) }
+    let sand = beach(at.z, up, runoff, cover[3])
+    let rock = 1.0 - sand
+    ([
+        cover[0] * rock + 0.73 * sand,
+        cover[1] * rock + 0.648 * sand,
+        cover[2] * rock + 0.509 * sand,
+        cover[3],
+    ], sand)
+}

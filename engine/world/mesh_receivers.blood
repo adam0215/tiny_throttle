@@ -1,0 +1,138 @@
+namespace world
+
+// The four receiver channels match shaders/flight/interior.metal and the lighting baker.
+// A pendant and a chair can span more than one of these planes.
+pub const COUNTERS: [f32; 4] = [0.0, 0.75, 0.925, 0.18]
+
+priv fn coating(value: f32) -> u8 {
+    (value.clamp(0.0, 1.0) * 255.0).round().to_u8()
+}
+
+pub fn Surface.foot_mask(s: Surface) -> u8 {
+    if s.rotation.rotate_fused(flight.Z).z < 0.999 { return 0 }
+    let bottom = s.center.z - 0.5 * s.size.z
+    for z in COUNTERS {
+        let gap = bottom - z
+        if gap >= -0.002 && gap < 0.024 { return coating(1.0 - gap / 0.024) }
+    }
+    0
+}
+
+priv fn plane_at(p: flight.V) -> u64 {
+    for k in 0..4 {
+        if (p.z - COUNTERS[k]).abs() < 0.003 { return k }
+    }
+    4
+}
+
+/// Sample each swatch once. The silhouette of the collision cylinder includes
+/// the lip of a cup, so only edges of the actual foot shade the counter.
+priv fn feet(s: Surface, part: workers.Part, scale: flight.V,
+             mut points: Vec<(flight.V, u64)>, mut edges: [Vec<[f32; 4]>; 4]) {
+    if s.size.length() > 0.96 { return }
+    let up = s.rotation.inverse().rotate_fused(flight.Z)
+    let reach = up.abs().dot(s.size) * 0.5 + 0.003
+    let close = false
+    for z in COUNTERS { if (s.center.z - z).abs() <= reach { close = true } }
+    if !close { return }
+
+    points.clear()
+    let origin = flight.V.from_array(part.center)
+    for vertex in part.near.vertices {
+        let local = scale.mul(flight.V.from_array(vertex.point).sub(origin))
+        let p = s.center.add(s.rotation.rotate_fused(local))
+        points.push((p, plane_at(p)))
+    }
+    for t in part.near.triangles {
+        for k in 0..3 {
+            let (p, a) = points[t[k].to_u64()]
+            let (q, b) = points[t[(k + 1) % 3].to_u64()]
+            if a == b && a < 4 { edges[a].push([p.x, p.y, q.x, q.y]) }
+        }
+    }
+}
+
+// Adjacent triangles stay in the same lamp even across UV seams. Splitting
+// disconnected fittings keeps the gap between pendants dark.
+priv fn lights(mesh: workers.Mesh) -> Vec<(flight.V, flight.V)> {
+    let boxes: Vec<(flight.V, flight.V)> = []
+    for t in mesh.triangles {
+        let a = flight.V.from_array(mesh.vertices[t[0].to_u64()].point)
+        let b = flight.V.from_array(mesh.vertices[t[1].to_u64()].point)
+        let c = flight.V.from_array(mesh.vertices[t[2].to_u64()].point)
+        let lo = a.min(b).min(c)
+        let hi = a.max(b).max(c)
+        let i: u64 = 0
+        while i < boxes.len() {
+            let (p, q) = boxes[i]
+            let d = p.sub(hi).max(lo.sub(q))
+            if d.x.max(d.y).max(d.z) >= 0.008 {
+                i += 1
+                continue
+            }
+            let last = boxes.len() - 1
+            if i != last { boxes[i] = boxes[last] }
+            boxes.truncate(last)
+            lo = lo.min(p)
+            hi = hi.max(q)
+            i = 0
+        }
+        boxes.push((lo, hi))
+    }
+    move boxes
+}
+
+priv fn solid_paint(paint: [f32; 4]) -> bool {
+    let tag = paint[3]
+    tag != 2.0 && tag != 16.0 && tag != 29.0
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn support_paint(item: Surface, pack: workers.Pack) -> [f32; 4] {
+    if solid_paint(item.paint) { return item.paint }
+    for part in pack.parts { if solid_paint(part.paint) { return part.paint } }
+    [0.45, 0.43, 0.4, 17.0]
+}
+
+/// A material can wrap several windows, lamps or chairs. Recover the full
+/// placement from its material bounds, including after an edit or reload.
+pub fn receivers(surfaces: [Surface], kitchen: bool) -> (Vec<(u64, Surface)>, [Vec<[f32; 4]>; 4])
+    needs { std.sys.Fs } fails { workers.Invalid } {
+    let catalog = MeshCatalog.load(surfaces, false)?
+    let result = Vec.with_capacity<(u64, Surface)>(surfaces.len())
+    let edges: [Vec<[f32; 4]>; 4] = [[], [], [], []]
+    let points: Vec<(flight.V, u64)> = []
+    for id in 0..surfaces.len() {
+        let item = surfaces[id]
+        if item.shape != 6 {
+            result.push((id, item))
+            continue
+        }
+        let pack: view workers.Pack = catalog.assets[catalog.slots[item.model.to_u64()]].pack
+        let part: view workers.Part = pack.parts[item.group.to_u64()]
+        let scale = item.size.quotient(flight.V.from_array(part.size))
+        let origin = scale.mul(flight.V.from_array(part.center))
+        let center = item.center.sub(item.rotation.rotate_fused(origin))
+        if item.group == 0 {
+            // The first swatch owns the structure, with its instance tint.
+            let paint = support_paint(item, pack)
+            for proxy in pack.proxies {
+                result.push((id, support(proxy, center, item.rotation, scale, paint)))
+            }
+        }
+        if item.paint[3] == 2.0 || item.paint[3] == 16.0 {
+            for pair in lights(part.near) {
+                let (lo, hi) = pair
+                let pos = scale.mul(lo.add(hi)).scale(0.5)
+                let lamp = Surface {
+                    center: center.add(item.rotation.rotate_fused(pos))
+                    size: hi.sub(lo).mul(scale).max(flight.V.splat(0.005))
+                    rotation: item.rotation, paint: item.paint, shape: 0, model: 0, group: 0
+                }
+                result.push((id, lamp))
+            }
+        }
+        if kitchen { feet(item, part, scale, mut points, mut edges) }
+    }
+    (move result, move edges)
+}
