@@ -250,8 +250,10 @@ pub(super) fn prewarm() -> Result<(), Error> {
     }
     let [first, hot] = bake_data::prewarm(quality, settings)?;
     println!(
-        "CPU lighting and materials · sun {}° / {}° · {first}",
-        settings.azimuth, settings.elevation
+        "CPU lighting and materials · {} · sun {}° / {}° · {first}",
+        settings.place.name(),
+        settings.azimuth,
+        settings.elevation
     );
     println!("Verified cache · {hot}");
     Ok(())

@@ -112,6 +112,10 @@ impl Cache {
         Self { root }
     }
 
+    pub fn directory(&self) -> &std::path::Path {
+        &self.root
+    }
+
     fn path(&self, slot: u32) -> PathBuf {
         self.root.join(format!("stage-{slot}.bin"))
     }

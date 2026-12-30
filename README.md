@@ -186,7 +186,11 @@ Use `cargo fly --check-views all` for the image comparisons alone.
 To repeat a single pose, run
 `TT_MAP_REPEATS=120 cargo fly --check-views maps koket island`.
 `TT_CHECK_IMAGES=0` skips diagnostic PNGs while retaining every comparison.
-`TT_CACHE=0` bypasses on-disk lighting and material caches.
+`TT_CACHE=0` bypasses on-disk lighting and material caches. To prepare them
+before a flight, run `TT_WORLD=skaret cargo fly --bake final` with caching
+enabled. The second pass reads the published fields and material atlas
+back from disk. `scripts/test-bake` exercises both passes in a temporary
+home directory using the release binary.
 
 Linux checks include the simulation, CPU world tests, asset tools, allocation and timing tests, and dependency guards. Use the Mac for the native game, Studio, Metal rendering, controller and audio checks. Run `scripts/check` on the Mac for full native coverage and measure frame times there with [the release benchmark](AGENTS.md#graphics-checks).
 

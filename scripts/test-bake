@@ -1,0 +1,61 @@
+#!/usr/bin/env python3
+"""Check the real prewarm command without touching the pilot's cache."""
+import argparse
+import os
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+
+
+def verify(game, home):
+    def run(*args, enabled=True, failure=None):
+        env = dict(os.environ, HOME=str(home), TT_WORLD="blueprint", TT_CACHE=str(int(enabled)))
+        result = subprocess.run([game, "--bake", *args], cwd=home, env=env,
+                                text=True, capture_output=True)
+        if failure is not None:
+            if result.returncode == 0 or result.stdout or failure not in result.stderr:
+                raise SystemExit(f"Expected a cache error mentioning {failure}, got {result}")
+            return
+        if result.returncode != 0:
+            raise SystemExit(result.stderr)
+        first, hot = result.stdout.splitlines()
+        if "Blueprint" not in first or not hot.startswith("Verified cache"):
+            raise SystemExit(result.stdout)
+        hits, verified = [(int(a), int(b)) for a, b in re.findall(r"(\d+)/(\d+) cached", result.stdout)]
+        if verified[0] == 0 or verified[0] != verified[1]:
+            raise SystemExit(result.stdout)
+        return hits
+
+    cache = home / "Library/Caches/Tiny Throttle/Lighting"
+    fixed = ("quick", "32", "16")
+    run(*fixed, enabled=False, failure="TT_CACHE")
+    if cache.exists():
+        raise SystemExit("TT_CACHE=0 created a cache")
+    first = run(*fixed)
+    warm = run(*fixed)
+    if first[0] != 0 or warm[0] != warm[1]:
+        raise SystemExit(f"Unexpected cold and warm cache hits {first}, {warm}")
+
+    # The clock and fixed sun have their own fields, but share the material atlas.
+    if run("quick")[0] != 1:
+        raise SystemExit("Expected only the shared material atlas on the first clock bake")
+    if run()[0] != 1:
+        raise SystemExit("The default final bake reused quick lighting")
+    (cache / "stage-500.bin").write_bytes(b"interrupted")
+    if run(*fixed) != (warm[0] - 1, warm[1]):
+        raise SystemExit("A broken atlas should rebuild just the missing stage")
+
+    cache.rename(home / "verified")
+    cache.write_text("occupied")
+    run(*fixed, failure=str(cache))
+    if cache.read_text() != "occupied":
+        raise SystemExit("Prewarm replaced an unrelated file")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("game", type=Path, nargs="?", default=Path("target/release/tiny_throttle"))
+    with tempfile.TemporaryDirectory(prefix="frottle-prewarm-") as directory:
+        verify(parser.parse_args().game.resolve(strict=True), Path(directory))
+    print("Verified cold, warm, damaged, disabled and unavailable lighting caches")

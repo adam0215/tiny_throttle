@@ -119,16 +119,19 @@ fn addresses(charts: &[u8], cells: usize, receivers: usize, lamps: Vec<u32>) -> 
 /// Prewarm the same CPU assets as the renderer and verify them from disk.
 /// The GPU's sun maps, environment captures and shader pipelines remain tied
 /// to the active Metal device and are prepared when the renderer starts.
-pub fn prewarm(
-    quality: Quality,
-    settings: super::StudioSettings,
-) -> Result<[Report; 2], &'static str> {
+pub fn prewarm(quality: Quality, settings: super::StudioSettings) -> Result<[Report; 2], String> {
+    let cache = Cache::local()
+        .ok_or("Prewarming requires a home directory and disk caching. Set TT_CACHE=1.")?;
     let reports = frottle_workers::bake::prepare(move || {
+        let scene = Scene::at(settings.place);
         std::array::from_fn(|_| {
             let start = Instant::now();
-            let baked = for_settings(&Scene::at(settings.place), settings, quality);
-            let mut report = baked.report;
-            let (material, hit) = super::surfaces::detail();
+            // Match flight startup. Drop the textures before reloading the
+            // published files, keeping only the shared scene and the reports.
+            let (mut report, (material, hit)) = rayon::join(
+                || for_settings(&scene, settings, quality).report,
+                super::surfaces::detail,
+            );
             report.hits += u32::from(hit);
             report.stages += 1;
             report.elapsed = start.elapsed();
@@ -139,9 +142,10 @@ pub fn prewarm(
     .finish();
     let [_, hot] = reports;
     if hot.hits != hot.stages {
-        return Err(
-            "Could not verify the lighting cache. Check the user cache directory and any concurrent scene edits.",
-        );
+        return Err(format!(
+            "Could not verify the lighting cache in {}. Check write access and concurrent scene edits.",
+            cache.directory().display()
+        ));
     }
     Ok(reports)
 }
