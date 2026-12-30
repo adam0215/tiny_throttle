@@ -1,7 +1,6 @@
 """Lay out game exports for inspection in Blender. See art/README.md."""
 
 from pathlib import Path
-from math import pi
 import sys
 
 import bpy
@@ -103,82 +102,24 @@ def studio(center, camera, lens, scale, floor_z=0.):
     scene.cycles.samples = 32
 
 
-def varvet():
-    assemble("container", (0., -2.32, 0.003), 0.)
-    assemble("forklift", (-2.90, 0.68, 0.), 0.33)
-    assemble("reel", (1.24, 1.75, 0.), -0.17)
-    studio((0.95, -0.73, 1.18), (12., 18., 7.6), 57., 1.)
-
-
-def skaret():
-    assemble("fiskare", (-0.554, -1.019, 0.), -0.113)
-    assemble("seglare", (1.12, 4.07, 0.), 0.157)
-    assemble("snipa", (-0.052, -4.619, 0.), 0.234)
-    studio((0., 0., 3.548), (13.25, -21.6, 9.21), 33., 1.53, -1.185)
-
-
-def brygga():
-    assemble("tina", (0.418, 0.061, 0.), 0.368)
-    assemble("knap", (-0.384, -0.436, 0.), -0.216)
-    assemble("krans", (-0.473, 0.227, 0.431), -0.25)
-    studio((0., 0., 0.366), (-2.18, -3.39, 1.516), 67., 0.172)
-
-
-def handel():
-    assemble("kiosk", (0., 0., 0.0005), 0.)
-    assemble("handel", (-5.11, -0.996, 0.), pi)
-    assemble("port", (4.23, -1.73, 0.002), pi/2)
-    studio((-0.665, -1.08, 1.52), (-5.53, -18.48, 5.78), 40., 0.899)
-
-
-def books():
-    assemble("kokbok", (0.143403, -0.158, -0.18), 0.)
-    bpy.ops.mesh.primitive_cube_add(size=1., location=(0., 0., 0.328))
-    shelf = bpy.context.object
-    shelf.name = "Inspection shelf"
-    shelf.dimensions = (0.435, 0.319, 0.028)
-    shelf.modifiers.new("Edge", "BEVEL").width = 0.007
-    shelf.hide_set(True)
-    studio((0., 0., 0.237), (0.446, -1.26, 0.785), 45., 0.073)
-
-
-def tractor():
-    assemble("tractor", (0., 0., 0.004877), 0.)
-    studio((0., 0., 1.33), (-5.76, 8.311, 3.481), 56., 0.571)
-
-
-def cycle():
-    assemble("cykel", (0., 0., 0.0001), 0.)
-    studio((0., 0., 0.508), (1.76, 3.439, 1.482), 62., 0.207)
-
-
-def linen():
-    assemble("tvatt", (0., 0., 0.), 0.)
-    for x in (-4., 4.):
-        bpy.ops.mesh.primitive_cube_add(size=1., location=(x, 0., 1.214))
-        post = bpy.context.object
-        post.name = "Inspection post"
-        post.dimensions = (0.107, 0.107, 2.528)
-        post.hide_set(True)
-    studio((0., 0., 1.51), (-3.937, 8.648, 2.787), 36., 0.611)
-
-
-def kitchen():
-    assemble("bryggare", (-0.345, 0.03, 0.), 0.04)
-    assemble("kopp", (-0.311, -0.182, 0.), -0.242)
-    assemble("gryta", (0.042, -0.052, 0.), 0.241)
-    assemble("redskap", (0.298, 0.129, 0.), -0.23)
-    assemble("brador", (0.542, 0.178, -0.00047), -0.428)
-    assemble("fika", (-0.006, -0.378, 0.), 0.)
-    studio((0.073, 0., 0.139), (0.437, -1.781, 1.197), 53., 0.129)
-
-
 if __name__ == "__main__":
-    sets = {"varvet": varvet, "skaret": skaret, "brygga": brygga, "handel": handel,
-            "books": books, "kitchen": kitchen, "tractor": tractor, "linen": linen, "cycle": cycle}
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from layouts import LAYOUTS
+
     name = sys.argv[-1] if "--" in sys.argv else "varvet"
+    layout = LAYOUTS[name]
     bpy.ops.wm.read_factory_settings(use_empty=True)
-    sets[name]()
+    for model in layout.models:
+        assemble(*model)
+    for label, center, size in layout.stands:
+        bpy.ops.mesh.primitive_cube_add(size=1., location=center)
+        stand = bpy.context.object
+        stand.name = label
+        stand.dimensions = size
+        if label == "Inspection shelf":
+            stand.modifiers.new("Edge", "BEVEL").width = 0.007
+        stand.hide_set(True)
+    studio(layout.aim, layout.eye, layout.lens, layout.scale, layout.floor)
     bpy.context.preferences.filepaths.save_version = 0
     bpy.context.preferences.filepaths.file_preview_type = "NONE"
     bpy.ops.wm.save_as_mainfile(filepath=str(ROOT / (name+".blend")), compress=True)

@@ -1,0 +1,25 @@
+#!/usr/bin/env python3
+"""Build a complete inspection scene with a calibrated camera and lighting."""
+import argparse
+from pathlib import Path
+import subprocess
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "art"))
+import glb
+from inspection import assembly
+from layouts import LAYOUTS
+
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("name", choices=LAYOUTS)
+parser.add_argument("path", nargs="?", type=Path, metavar="OUTPUT.glb")
+args = parser.parse_args()
+path = args.path or Path("target") / f"{args.name}-assembly.glb"
+if path.suffix.lower() != ".glb":
+    parser.error("Choose a .glb output file")
+try:
+    data = assembly(args.name)
+    glb.publish(path, data)
+    print(f"{path} · {len(data)} bytes")
+except (ValueError, OSError, subprocess.CalledProcessError) as exc:
+    parser.error(str(exc))

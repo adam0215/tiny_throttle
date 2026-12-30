@@ -21,6 +21,14 @@ components below 1e-13 in magnitude as zero. Positions, indices, finishes,
 ambient shading and collision proxies must match. Keep the byte-for-byte
 check on the Mac before replacing any tracked packs.
 
+## Inspect an assembly
+
+`scripts/assembly varvet` builds the container, forklift and reel together in
+`target/varvet-assembly.glb`. Choose a different path with the second argument.
+The [nine layouts](layouts.py) share camera calibration with [Blender](assembly.py).
+The default scene includes a floor, lights and inspection materials for glass,
+metal and lamps. Switch to the Contacts scene to see the collision proxies.
+
 ## Äppelbacken
 
 The [round baler](baler.py) winds the cut crop around local Z in Blender.

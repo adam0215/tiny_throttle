@@ -4,9 +4,9 @@ Run each generator in its own interpreter. Group by finish in the GLB and
 keep the named contact shapes separate from the visible, detailed mesh.
 """
 from collections import defaultdict
-import json
 from math import cos, sin, sqrt, pi, tau
-import struct
+
+import glb
 
 
 X, Y, Z = (1, 0, 0), (0, 1, 0), (0, 0, 1)
@@ -83,13 +83,17 @@ def proxy(p, size, axis=Z, round_body=False):
 
 
 def box(mat, p, size, axes=(X, Y, Z)):
+    box_faces(parts[mat], p, size, axes)
+
+
+def box_faces(part, p, size, axes=(X, Y, Z)):
     for i in range(3):
         side = mul(axes[i], size[i] / 2)
         u = mul(axes[(i+1) % 3], size[(i+1) % 3] / 2)
         v = mul(axes[(i+2) % 3], size[(i+2) % 3] / 2)
         for sign in (-1, 1):
             face = add(p, mul(side, sign))
-            parts[mat].face([
+            part.face([
                 add(face, mul(u, a), mul(v, b * sign))
                 for a, b in ((-1,-1), (1,-1), (1,1), (-1,1))
             ])
@@ -247,56 +251,21 @@ def loft(mat, p, sections, radius, axes=(X, Y, Z), *, caps=True):
 
 
 def export(path, paints, generator):
-    data = bytearray()
-    scene = {
-        "asset": {"version":"2.0", "generator":generator},
-        "scene": 0, "scenes":[{"nodes":[]}], "nodes": [],
-        "meshes": [], "accessors": [], "bufferViews": [], "materials": [],
-    }
-
-    def append(key, obj):
-        scene[key].append(obj)
-        return len(scene[key])-1
-
-    def accessor(values, indices=False):
-        while len(data)%4:
-            data.append(0)
-        base = len(data)
-        fmt = "<I" if indices else "<3f"
-        for v in values:
-            data.extend(struct.pack(fmt, v) if indices else struct.pack(fmt,*v))
-        view = append("bufferViews", {"buffer":0, "byteOffset":base, "byteLength":len(data)-base})
-        record = {"bufferView":view, "count":len(values),
-                  "type":"SCALAR" if indices else "VEC3", "componentType":5125 if indices else 5126}
-        if not indices:
-            record["min"] = list(map(min, zip(*values)))
-            record["max"] = list(map(max, zip(*values)))
-        return append("accessors",record)
+    writer = glb.Writer(generator)
 
     def mesh(name, source, material=None):
-        prim = {
-            "attributes": {
-                "POSITION":accessor([v[:3] for v in source.vertices]),
-                "NORMAL":accessor([v[3:] for v in source.vertices]),
-            },
-            "indices":accessor(source.indices, True),
-        }
-        if material is not None:
-            prim["material"] = material
-        return append("meshes", {"name":name, "primitives":[prim]})
-
-    def node(**values):
-        scene["scenes"][0]["nodes"].append(append("nodes", values))
+        primitive = writer.primitive(source.vertices, source.indices, material)
+        return writer.append("meshes", {"name": name, "primitives": [primitive]})
 
     for name,color in paints.items():
         factor = [((k/255+0.055)/1.055)**2.4 for k in color]
-        material = append("materials", {
+        material = writer.append("materials", {
             "name":name, "pbrMetallicRoughness":{
                 "baseColorFactor":[*factor,1.0], "metallicFactor":float(name.endswith(("@19","@10"))),
                 "roughnessFactor":0.86 if name.endswith("@7") else 0.37,
             },
         })
-        node(name=name, mesh=mesh(name,parts[name],material))
+        writer.node(name=name, mesh=mesh(name,parts[name],material))
 
     box("Box",ZERO,(1,1,1))
     cylinder("Cylinder",ZERO,Z,0.5,1,16)
@@ -306,16 +275,8 @@ def export(path, paints, generator):
         x,y,z = [mul(a,scale) for a,scale in zip((u,v,w),size)]
         matrix = [*gltf(x),0,*gltf(z),0,*gltf(mul(y,-1)),0,*gltf(p),1]
         shape = "cylinder" if round_body else "box"
-        node(name=f"COLLIDER_{shape}_{i}",mesh=proxies[round_body],matrix=matrix)
+        writer.node(name=f"COLLIDER_{shape}_{i}",mesh=proxies[round_body],matrix=matrix)
 
-    scene["buffers"] = [{"byteLength":len(data)}]
-    text = json.dumps(scene,separators=(",",":")).encode()
-    text += b" " * (-len(text)%4)
-    path.parent.mkdir(parents=True,exist_ok=True)
-    with path.open("wb") as file:
-        file.write(struct.pack("<4sII",b"glTF",2,28+len(data)+len(text)))
-        file.write(struct.pack("<I4s",len(text),b"JSON"))
-        file.write(text)
-        file.write(struct.pack("<I4s",len(data),b"BIN\0"))
-        file.write(data)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(writer.finish())
     print(f"{path} · {sum(len(p.indices) for p in parts.values())//3:,} source triangles")

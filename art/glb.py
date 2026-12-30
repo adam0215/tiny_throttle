@@ -44,3 +44,53 @@ def encode(doc, data):
     return (struct.pack("<4sII", b"glTF", 2, 28 + len(text) + len(body))
             + struct.pack("<I4s", len(text), b"JSON") + text
             + struct.pack("<I4s", len(body), b"BIN\0") + body)
+
+
+class Writer:
+    """One buffer shared by indexed, flat or smooth parts in one or more scenes."""
+
+    def __init__(self, generator, name=None):
+        self.body = bytearray()
+        scene = {"nodes": []}
+        if name:
+            scene["name"] = name
+        self.doc = {
+            "asset": {"version": "2.0", "generator": generator},
+            "scene": 0, "scenes": [scene], "nodes": [],
+            "meshes": [], "accessors": [], "bufferViews": [], "materials": [],
+        }
+
+    def append(self, key, item):
+        items = self.doc[key]
+        items.append(item)
+        return len(items) - 1
+
+    def node(self, scene=0, **values):
+        self.doc["scenes"][scene]["nodes"].append(self.append("nodes", values))
+
+    def accessor(self, values, indices=False):
+        start = len(self.body)
+        if indices:
+            self.body.extend(struct.pack(f"<{len(values)}I", *values))
+        else:
+            lane = struct.Struct("<3f")
+            for point in values:
+                self.body.extend(lane.pack(*point))
+        view = self.append("bufferViews", {"buffer": 0, "byteOffset": start, "byteLength": len(self.body)-start})
+        record = {"bufferView": view, "count": len(values),
+                  "type": "SCALAR" if indices else "VEC3", "componentType": 5125 if indices else 5126}
+        if not indices:
+            record["min"] = list(map(min, zip(*values)))
+            record["max"] = list(map(max, zip(*values)))
+        return self.append("accessors", record)
+
+    def primitive(self, vertices, indices, material=None):
+        attributes = {"POSITION": self.accessor([v[:3] for v in vertices]),
+                      "NORMAL": self.accessor([v[3:] for v in vertices])}
+        part = {"attributes": attributes, "indices": self.accessor(indices, True)}
+        if material is not None:
+            part["material"] = material
+        return part
+
+    def finish(self):
+        return encode(self.doc, self.body)
