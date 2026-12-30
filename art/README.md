@@ -535,7 +535,9 @@ cargo test --locked --features native --bin tiny_throttle rotor_wake_bends -- --
 
 After replacing any FMP files, rebuild the camera-only resources once from
 the workspace root. This step requires Python with NumPy and Pillow, Cargo
-and Arm astcenc (tested with 5.2.0). The game reads the checked-in output.
+and Arm astcenc (verified with 5.7.1). The game reads the checked-in output.
+Add `--verify` to rebuild both the profiles and the relief atlas in scratch
+space and compare all four files without changing them.
 
 ```sh
 scripts/pack-distance --encoder /path/to/astcenc

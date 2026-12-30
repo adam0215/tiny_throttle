@@ -6,7 +6,7 @@ import tempfile
 import unittest
 
 import astc
-from asset_io import publish
+from asset_io import cache_key, cache_read, cache_write, publish
 
 AUDIT = runpy.run_path(str(Path(__file__).resolve().parents[1] / "scripts/check-astc"))
 
@@ -79,6 +79,22 @@ class TextureTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 publish(path, b"b", verify=True)
             self.assertEqual(path.read_bytes(), b"a")
+
+    def test_cache_checks_boundaries_lengths_and_contents(self):
+        self.assertNotEqual(cache_key(b"a", b"bc"), cache_key(b"ab", b"c"))
+        self.assertNotEqual(cache_key(b"a", b"b"), cache_key(b"b", b"a"))
+        with tempfile.TemporaryDirectory() as work:
+            path = Path(work) / "layer"
+            self.assertIsNone(cache_read(path, 3))
+            cache_write(path, b"abc")
+            self.assertEqual(cache_read(path, 3), b"abc")
+            for size in (2, 4):
+                self.assertIsNone(cache_read(path, size))
+            path.write_bytes(b"abd")
+            self.assertIsNone(cache_read(path, 3))
+            cache_write(path, b"abc")
+            path.with_name("layer.sha256").write_bytes(b"0" * 64)
+            self.assertIsNone(cache_read(path, 3))
 
 
 if __name__ == "__main__":

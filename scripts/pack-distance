@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Bake three-level scenery, six orthographic relief maps per model and cutouts."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import struct
 import subprocess
@@ -11,6 +12,8 @@ import numpy as np
 from PIL import Image, ImageDraw
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "art"))
+import astc
+from asset_io import publish
 from catalog import ROOT, SCANS as OUT, HORIZONS, build, distance_stamp, names
 
 NAMES = names()
@@ -135,10 +138,7 @@ def pack(tiles, encoder, folder):
     for page in atlas(tiles, 16):
         image = Image.fromarray(page)
         while True:
-            image.save(folder / "distance.png")
-            subprocess.run([encoder, "-cl", folder / "distance.png", folder / "distance.astc",
-                            "8x8", "-medium", "-silent", "-j", "4"], check=True)
-            blocks.extend((folder / "distance.astc").read_bytes()[16:])
+            blocks.extend(astc.encode(encoder, folder, image.tobytes(), image.width, image.height))
             if image.width == 1:
                 break
             image = Image.merge("RGBA", [lane.reduce(2) for lane in image.split()])
@@ -151,9 +151,9 @@ def pack(tiles, encoder, folder):
                 break
             n = len(page) // 2
             page = page.reshape(n, 2, n, 2, 4).mean(axis=(1, 3)).astype("u1")
-    assert len(raw) == 128 * 21844 and len(blocks) == 2 * 349568
-    (OUT / "distance.blocks").write_bytes(blocks)
-    (OUT / "distance.rgba").write_bytes(raw)
+    if len(raw) != 128 * 21844 or len(blocks) != 2 * 349568:
+        raise ValueError("Unexpected distance atlas layout")
+    return blocks, raw
 
 
 def profiles(folder):
@@ -174,12 +174,19 @@ def profiles(folder):
 if __name__ == "__main__":
     args = argparse.ArgumentParser(description=__doc__)
     args.add_argument("--encoder", default="astcenc")
+    args.add_argument("--verify", action="store_true", help="Compare without changing the shipped arrays")
     options = args.parse_args()
     if NAMES[PROJECTED:PROJECTED+1] != ["bale"] or len(set(NAMES)) != len(NAMES):
         raise SystemExit("Check the six-view tile range and impostor offsets in mesh/distance.rs.")
     with tempfile.TemporaryDirectory() as work:
         folder = Path(work)
-        profiles(folder)
-        pack(bake(), options.encoder, folder)
-        (OUT / "distance.bin").write_bytes((folder / "distance.bin").read_bytes())
-        (OUT / "distance.sha256").write_text(distance_stamp(NAMES))
+        # Profile simplification and the six views read the same immutable models.
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            job = pool.submit(profiles, folder)
+            tiles = bake()
+            job.result()
+        blocks, raw = pack(tiles, options.encoder, folder)
+        publish(OUT / "distance.bin", (folder / "distance.bin").read_bytes(), options.verify)
+        publish(OUT / "distance.blocks", blocks, options.verify)
+        publish(OUT / "distance.rgba", raw, options.verify)
+        publish(OUT / "distance.sha256", distance_stamp(NAMES).encode(), options.verify)

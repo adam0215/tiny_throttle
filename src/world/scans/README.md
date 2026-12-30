@@ -23,3 +23,7 @@ Köket and Studio append three material pairs. Use the same command below with `
 - [rough linen](https://polyhaven.com/a/rough_linen)
 
 Flight and Studio read the included arrays directly. To rebuild with Python, Pillow, NumPy and astcenc 5.7.1, export the 1K JPG diffuse, OpenGL normal, ARM and displacement maps as `{asset}_{diff,nor_gl,arm,disp}.jpg` under a local folder. Run `scripts/pack-surfaces FOLDER --encoder PATH_TO_ASTCENC`. Changed surfaces are compressed separately. The 64-pixel fallback uses the same mip chain.
+
+Use `--verify` to compare either array pair without changing the shipped files. This also works with `--interior` or `--setts`. A cache hit needs both the expected lengths and matching SHA-256 digests. The cache key includes the recipes, source bytes and tool versions.
+
+Run `scripts/check-astc --encoder PATH_TO_ASTCENC` to measure 4×4 block compression of the separate procedural atlas. It exports the same 40 layers and nine mip levels used by Metal. Per-channel errors and combined PSNR go to `target/astc-test/metrics.json`.

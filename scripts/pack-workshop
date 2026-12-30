@@ -2,7 +2,7 @@
 """Pack layer-major workshop texture mip chains for Metal."""
 import argparse
 from pathlib import Path
-import runpy
+import sys
 import subprocess
 import tempfile
 
@@ -11,7 +11,10 @@ from PIL import Image
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / 'src/world/workshop'
-CODEC = runpy.run_path(str(ROOT / 'scripts/pack-surfaces'))
+sys.path.insert(0, str(ROOT / "art"))
+from asset_io import publish
+import mips
+
 SIZE = 2048
 
 
@@ -44,17 +47,17 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('folder', type=Path)
     parser.add_argument('--encoder', default='astcenc')
+    parser.add_argument('--verify', action='store_true', help='Compare without changing the shipped arrays')
     args = parser.parse_args()
     blocks, fallback = bytearray(), bytearray()
     with tempfile.TemporaryDirectory() as work:
         for index, (plane, diffuse) in enumerate(layers(args.folder)):
-            for mip in CODEC['chain'](plane, diffuse):
-                blocks.extend(CODEC['encode'](args.encoder, Path(work), mip))
-                if len(mip) <= 128:
-                    fallback.extend(mip.tobytes())
+            mips.append(args.encoder, Path(work), plane, diffuse, 128, blocks, fallback)
             print(f'Layer {index} ready', flush=True)
-    (OUT / 'bench.blocks').write_bytes(blocks)
-    (OUT / 'bench.rgba').write_bytes(fallback)
+    if (len(blocks), len(fallback)) != (6990720, 436900):
+        raise ValueError('Unexpected workbench layout')
+    publish(OUT / 'bench.blocks', blocks, args.verify)
+    publish(OUT / 'bench.rgba', fallback, args.verify)
 
 
 if __name__ == '__main__':

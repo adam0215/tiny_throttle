@@ -45,4 +45,6 @@ For an art rebuild, put `garage.png`, `mat.png` and the four 2K Poly Haven JPG m
 scripts/pack-workshop references/workshop --encoder /path/to/astcenc
 ```
 
+Add `--verify` to compare all five layers and their fallback mips without updating either file.
+
 The square storage is restored to the dimensions of each surface by its UVs. The 8×8 ASTC file contains 2048-pixel mip chains. The 128-pixel RGBA fallback works on adapters without the optional compression feature.
