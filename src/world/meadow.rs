@@ -18,6 +18,8 @@ use wgpu::{util::DeviceExt, *};
 
 const EDGE: usize = Site::GRID - 1;
 const TILE: usize = 4;
+const BAND: usize = 4 * TILE;
+const _: () = assert!(EDGE.is_multiple_of(BAND));
 const CLOSE: f32 = 16.;
 const RANGE: f32 = 40.;
 // Continue individual clustered heads until a typical oat is 7 pixels tall.
@@ -197,6 +199,8 @@ pub(super) struct Seeds {
 // Adjacent beds share terrain vertices. Use the same quantised
 // density as the ground shader, but still sample narrow ruts at the centre.
 pub(super) fn plant(site: &Site, scene: &Scene) -> (Seeds, Option<Patches>) {
+    use rayon::prelude::*;
+
     let (land, live) = rayon::join(
         || Patches::bake(site),
         || {
@@ -204,16 +208,43 @@ pub(super) fn plant(site: &Site, scene: &Scene) -> (Seeds, Option<Patches>) {
                 .map(|field| occupancy(site, field))
         },
     );
-    let mut seeds = Seeds::default();
-    if let (Some(terrain), Some(live)) = (&land, live) {
-        let growth: Vec<_> = terrain.growth().map(|q| q.saturating_add(8) / 17).collect();
-        seeds.cover(site, &live, &growth);
-    }
-    seeds.seams(scene);
-    (seeds, land)
+    let mut markers = Seeds::default();
+    markers.seams(scene);
+    let (Some(terrain), Some(live)) = (&land, live) else {
+        return (markers, land);
+    };
+
+    let growth: Vec<_> = terrain.growth().map(|q| q.saturating_add(8) / 17).collect();
+    let mut bands: Vec<_> = (0..EDGE)
+        .into_par_iter()
+        .step_by(BAND)
+        .map(|row| Seeds::band(site, &live, &growth, row))
+        .collect();
+    bands.push(markers);
+    (Seeds::join(bands), land)
 }
 
 impl Seeds {
+    // Preserve row and marker order when different bands finish first.
+    // Patch ranges are local until we know the exact count in earlier bands.
+    fn join(bands: Vec<Self>) -> Self {
+        let mut seeds = Self {
+            beds: Vec::with_capacity(bands.iter().map(|b| b.beds.len()).sum()),
+            patches: Vec::with_capacity(bands.iter().map(|b| b.patches.len()).sum()),
+        };
+        for mut band in bands {
+            let base = seeds.count();
+            for patch in &mut band.patches {
+                let [start, end, _] = &mut patch.payload;
+                *start += base;
+                *end += base;
+            }
+            seeds.beds.append(&mut band.beds);
+            seeds.patches.append(&mut band.patches);
+        }
+        seeds
+    }
+
     fn seams(&mut self, scene: &Scene) {
         // Designated seams can grow through elevated surfaces such as paving,
         // so their roots need no second terrain query or hardcoded world ID.
@@ -272,20 +303,18 @@ impl Seeds {
         });
     }
 
-    fn cover(&mut self, site: &Site, live: &[u32], growth: &[u8]) {
-        // Reserve for the planted fraction of each survey. The valley also
-        // has enough individual tufts to overflow a full grid of beds.
-        let tiles = (EDGE / TILE).pow(2);
-        let (beds, patches) = match site.place {
-            Place::Blueprint => (0, 0),
-            Place::Varvet => (EDGE * EDGE / 32, tiles / 8),
-            Place::Appelbacken => (EDGE * EDGE + tiles, tiles + tiles / 16),
-            Place::Skaret => (EDGE * EDGE / 8, tiles / 2),
-            Place::Koket => (EDGE * EDGE / 3, tiles),
+    fn band(site: &Site, live: &[u32], growth: &[u8], first: usize) -> Self {
+        // The farm can cover every cell. Leave room for sparser shoreline
+        // strips to grow without reserving the entire grid of dry land.
+        let cells = BAND * EDGE;
+        let mut seeds = Self {
+            beds: Vec::with_capacity(if site.place == Place::Appelbacken {
+                cells
+            } else {
+                cells / 4
+            }),
+            patches: Vec::with_capacity(cells / (TILE * TILE)),
         };
-        self.beds.reserve(beds);
-        self.patches.reserve(patches);
-
         let waterline = site.place.water().map_or(f32::NEG_INFINITY, |w| w.level);
         let pitch = site.pitch;
         let xy = |x: usize, y: usize| vec2(x as f32 - 256., y as f32 - 256.) * pitch;
@@ -295,9 +324,9 @@ impl Seeds {
                 .copied()
                 .unwrap_or_default()
         };
-        for row in (0..EDGE).step_by(TILE) {
+        for row in (first..first + BAND).step_by(TILE) {
             for column in (0..EDGE).step_by(TILE) {
-                let start = self.count();
+                let start = seeds.count();
                 let mut low = f32::INFINITY;
                 let mut high = f32::NEG_INFINITY;
                 let mut range = RANGE;
@@ -352,7 +381,7 @@ impl Seeds {
                         };
                         low = low.min(a);
                         high = high.max(b);
-                        self.beds.push(Bed {
+                        seeds.beds.push(Bed {
                             origin_pitch: p.extend(pitch).into(),
                             elevation: h,
                             pigment: rgba.map(unorm),
@@ -369,9 +398,10 @@ impl Seeds {
                 // under its far edge before testing against an opaque wall.
                 let lo = (xy(column, row) - 0.97).extend(low - 0.077);
                 let hi = (xy(column + TILE, row + TILE) + 0.97).extend(high + 1.36);
-                self.patch(start, lo, hi, if range > RANGE { OATS } else { 0 }, range);
+                seeds.patch(start, lo, hi, if range > RANGE { OATS } else { 0 }, range);
             }
         }
+        seeds
     }
 
     pub(super) fn upload(self, device: &Device) -> Option<Meadow> {
@@ -603,6 +633,16 @@ mod tests {
         assert_eq!(at(300, 351), Some(ALL), "open field");
         let (seeds, _) = plant(&site, &scene);
         assert!(seeds.beds.len() > EDGE * EDGE / 2);
+
+        let mut next = 0;
+        for patch in &seeds.patches {
+            let [first, end, _] = patch.payload;
+            assert_eq!(first, next);
+            assert!(first < end);
+            next = end;
+        }
+        assert_eq!(next, seeds.count());
+
         let chunks: Vec<_> = Cluster::build(&seeds.patches).collect();
         let mut scratch = vec![[0; 3]; seeds.patches.len()];
         let count = |eye: Vec3, slots: &mut [[u32; 3]]| {
