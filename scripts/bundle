@@ -145,7 +145,10 @@ def stage(app, binary, packages, empty):
     }
     (contents / "Info.plist").write_bytes(plistlib.dumps(metadata))
     run("/usr/bin/plutil", "-lint", contents / "Info.plist")
-    shutil.copyfile(regular(ROOT, f"art/{ICON}"), resources / ICON)
+    iconset = app.with_suffix(".iconset")
+    run("cargo", "run", "--quiet", "--locked", "-p", "frottle-workers",
+        "--features", "lighting,studio", "--example", "icon", "--", iconset)
+    run("/usr/bin/iconutil", "-c", "icns", "-o", resources / ICON, iconset)
     shutil.copyfile(ROOT / "src/world/color/LICENSE-MIT", notices / "Tony-McMapface.txt")
     for package, notice in (("libusb1-sys", "libusb/COPYING"),
                             ("audiopus_sys", "opus/COPYING"),
@@ -184,6 +187,16 @@ def install(app, destination):
         raise OSError(error, os.strerror(error), destination)
 
 
+def shortcut(app):
+    # A relative link keeps Finder and the release folder on the same build.
+    # Leave an existing file or another application's link in the user's hands.
+    link = app.parent / "release" / app.name
+    try:
+        link.symlink_to(Path("..") / app.name, target_is_directory=True)
+    except FileExistsError:
+        pass
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--verify", action="store_true", help="check the installed local build")
@@ -208,6 +221,7 @@ def main():
             app = Path(temp) / destination.name
             stage(app, output / "release" / PROGRAM, packages, empty)
             install(app, destination)
+            shortcut(destination)
     print(destination)
 
 

@@ -69,7 +69,9 @@ cargo fly
 You can also double-click **Tiny Throttle.command** in Finder.
 
 For a standalone Mac app, run `scripts/bundle` and open **target/Tiny Throttle.app**.
-The script signs the app locally and includes a private copy of SDL3. It checks
+The shortcut in `target/release` points to the same build. The script draws
+[Scout's Finder icon](crates/workers/examples/icon.rs) for standard and Retina displays, signs
+the app locally and includes a private copy of SDL3. It checks
 the embedded resources against both the compiler's input list and the SHA-256
 hashes of the source files. A failed check leaves the previous app in place.
 Use `scripts/bundle --verify` to check the app again in this checkout.

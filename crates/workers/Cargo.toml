@@ -47,3 +47,8 @@ required-features = ["studio"]
 [[example]]
 name = "bake-audio"
 test = true
+
+[[example]]
+name = "icon"
+required-features = ["lighting", "studio"]
+test = true

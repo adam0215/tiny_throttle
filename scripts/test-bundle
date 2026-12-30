@@ -12,6 +12,22 @@ MODEL = "art/tractor.fmp"
 
 
 class Resources(unittest.TestCase):
+    def test_release_shortcut_follows_the_app_and_preserves_a_local_file(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp)
+            (path / "release").mkdir()
+            app = path / "Tiny Throttle.app"
+            app.mkdir()
+            link = path / "release" / app.name
+            bundle["shortcut"](app)
+            bundle["shortcut"](app)
+            self.assertTrue(link.samefile(app))
+            self.assertFalse(link.readlink().is_absolute())
+            link.unlink()
+            link.write_text("personal")
+            bundle["shortcut"](app)
+            self.assertEqual(link.read_text(), "personal")
+
     def test_inventory_accepts_only_runtime_files(self):
         parse = bundle["inventory"]
         entry = f"{DIGEST}  {MODEL}\n"
