@@ -51,6 +51,26 @@ def facets(faces):
     return Counter(map(key, faces))
 
 
+def restore_contours(form, faces):
+    # Blender cuts a concave cover before rounding. A valid ear can then
+    # collapse on the OBJ grid. Recut only intact, full-precision contours.
+    from tessellate import corner, local, loops, triangles
+
+    remaining = facets(faces)
+    restored = []
+    for slot, loop in loops(form):
+        if len(loop) <= 4:
+            continue
+        original = facets((slot, tri) for tri in triangles(loop))
+        if all(remaining[face] >= count for face, count in original.items()):
+            remaining.subtract(original)
+            for tri in triangles(tuple(map(corner, loop))):
+                restored.append((slot, tuple(map(local, tri))))
+    if not restored:
+        return faces
+    return restored + list(remaining.elements())
+
+
 def material_slot(doc, primitive):
     material = glb.item(doc["materials"], primitive["material"])
     number = material["name"].split(" ", 1)[0]
@@ -79,26 +99,31 @@ def read_glb(data):
         for primitive in mesh["primitives"]:
             slot = material_slot(doc, primitive)
             for tri in glb.triangles(doc, body, primitive, remaining):
-                faces.append((slot, tuple(map(grid, tri))))
+                faces.append((slot, tri))
                 remaining -= 1
         if not faces:
             raise ValueError(f"Empty fitting {name}")
     return parts
 
 
-def import_parts(parts, data, *, verify=False):
+def import_parts(parts, data, *, verify=False, forms=()):
     try:
         edited = read_glb(data)
     except (KeyError, AttributeError, IndexError, TypeError) as error:
         raise ValueError("Invalid workbench GLB structure") from error
     if not parts or parts.keys() != edited.keys():
         raise ValueError("Preserve all named parts in an edited workbench")
+    models = {form.name: form for form in forms}
     for name, part in parts.items():
+        faces = edited[name]
+        if name in models:
+            faces = restore_contours(models[name], faces)
+        snapped = [(slot, tuple(map(grid, tri))) for slot, tri in faces]
         # Restore the author's loop order whenever an editor only reordered triangles.
-        if facets(part.faces) != facets(edited[name]):
+        if facets(part.faces) != facets(snapped):
             if verify:
                 raise ValueError(f"Export changed {name} beyond 0.1 mm resolution")
-            part.faces = edited[name]
+            part.faces = snapped
 
 
 def wavefront(site, parts):
@@ -172,7 +197,7 @@ def build(stem, *, incoming=None, changes=None, recipe=False):
     else:
         parts = components(stem)
     if incoming is not None:
-        import_parts(parts, incoming)
+        import_parts(parts, incoming, forms=models or ())
     if changes is not None:
         revise(parts, changes)
     if incoming is not None or changes is not None:

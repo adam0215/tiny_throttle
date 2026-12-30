@@ -34,6 +34,29 @@ class FittingTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "slot"):
             fittings.build("yard/fittings", incoming=glb.encode(doc, body))
 
+    def test_blender_cuts_the_curved_book_cover_before_rounding(self):
+        from adjust import grid
+        from tessellate import triangles
+
+        stem = "home/books"
+        bench = fittings.build(stem, recipe=True)
+        cover = next(form for form in bench.forms if form.name == "SALT")
+        cuts = []
+        for slot, path in cover.polygons():
+            first = min(range(len(path)), key=lambda i: grid(path[i]))
+            loop = path[first:] + path[:first]
+            cuts.extend((slot, tri) for tri in triangles(loop))
+        bench.parts["SALT"].faces = cuts
+
+        def reimport():
+            binary = fittings.preview(stem, bench.parts)
+            return fittings.build(stem, recipe=True, incoming=binary).source
+
+        self.assertEqual(reimport(), bench.source)
+        slot, tri = cuts[0]
+        cuts[0] = slot, tri[::-1]
+        self.assertNotEqual(reimport(), bench.source)
+
     def test_material_winding_and_repeated_strokes_are_significant(self):
         a, b, c = (0., 0., 0.), (1., 0., 0.), (1., 1., 0.)
         face = (1, (a, b, c))

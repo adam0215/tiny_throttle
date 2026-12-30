@@ -93,6 +93,12 @@ triangles. The assembly keeps the calibrated camera and two area lights.
 Contact shapes are parented to their models and start hidden. Reveal them
 in the Outliner to inspect their fit.
 
+When returning a recipe project through Blender's GLB exporter, keep
+`--recipe` on import, for example
+`scripts/fittings --recipe home/books --from target/edited-books.glb`.
+This preserves the full-precision contours while editing and cuts intact
+polygons on the OBJ grid when Blender chose a different diagonal.
+
 The [writer](blend_file.py) uses a [fixed Blender 5.3.1 workspace](workshop/layout.blend)
 to build these files without launching Blender. Save your changes under
 a fresh name. The workspace supplies the Blender DNA and reference blocks.

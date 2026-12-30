@@ -8,6 +8,7 @@ from fittings import TABLES, material
 import glb
 from layouts import LAYOUTS
 from scenery import length, unit
+from tessellate import loops
 
 POINT = struct.Struct("<3f")
 
@@ -81,7 +82,7 @@ def workbench(stem, result):
         mesh = Mesh(name, matrix, [material(j, color) for j, color in enumerate(colors)])
         if result.forms:
             shape = result.forms[i]
-            mesh.geometry(shape.polygons(), shape.datums())
+            mesh.geometry(loops(shape), shape.datums())
         else:
             mesh.geometry(part.faces, part.loose)
         meshes.append(mesh)

@@ -62,21 +62,26 @@ def triangles(loop):
     yield tuple(ring)
 
 
-def component(form):
-    from fittings import Component
-
-    loops = []
+def loops(form, *, snap=False):
+    """Keep the same first corner in the editable mesh and the source OBJ."""
     for slot, points in form.polygons():
         vertices = tuple(map(corner, points))
         if len(points) < 3 or len(set(vertices)) != len(points):
             raise ValueError(f"Polygon on {form.name} collapses at 0.1 mm resolution")
         first = vertices.index(min(vertices))
-        loops.append((slot, vertices[first:] + vertices[:first]))
-    if not loops:
+        path = vertices if snap else points
+        yield slot, path[first:] + path[:first]
+
+
+def component(form):
+    from fittings import Component
+
+    ordered = sorted(loops(form, snap=True))
+    if not ordered:
         raise ValueError(f"Missing polygons on {form.name}")
 
     part = Component(loose=[local(corner(p)) for p in form.datums()])
-    for slot, loop in sorted(loops):
+    for slot, loop in ordered:
         for tri in triangles(loop):
             if normal(*tri) == ZERO:
                 raise ValueError(f"Degenerate triangle on {form.name}")
