@@ -113,6 +113,17 @@ pub use storage::{Store, hud_font, read_flight_track, write_flight_report, write
 #[cfg(feature = "studio")]
 pub mod studio;
 
+/// Publish a complete offline report or raw texture export in one rename.
+#[cfg(feature = "lighting")]
+pub fn write_report(path: impl AsRef<std::path::Path>, data: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let path = path.as_ref();
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    crate::atomic_file::replace(path, |file| file.write_all(data))
+}
+
 #[cfg(any(feature = "studio", feature = "native"))]
 pub fn write_capture(
     name: &str,

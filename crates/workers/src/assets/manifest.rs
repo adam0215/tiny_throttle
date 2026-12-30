@@ -4,6 +4,10 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::io::{self, Write};
 
+pub fn sha256(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
+}
+
 #[derive(Default)]
 pub struct Manifest {
     files: BTreeMap<&'static str, &'static [u8]>,
@@ -33,7 +37,7 @@ impl Manifest {
 
     pub fn write(&self, mut target: impl Write) -> io::Result<()> {
         for (path, data) in &self.files {
-            writeln!(target, "{:x}  {path}", Sha256::digest(data))?;
+            writeln!(target, "{}  {path}", sha256(data))?;
         }
         Ok(())
     }

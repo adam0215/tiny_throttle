@@ -2,6 +2,7 @@
 //! Generate once on an asset thread, with per-layer, per-mip filtering before upload.
 use frottle_workers::bake::Cache;
 use glam::{UVec4, Vec2, Vec3, vec2, vec3};
+use rayon::prelude::*;
 use wgpu::{
     TextureDimension, TextureFormat,
     util::{DeviceExt, TextureDataOrder},
@@ -39,7 +40,8 @@ fn layers(place: Option<Place>) -> u32 {
 }
 const BARK: u32 = 11;
 const WAVES: u32 = 8;
-const BYTES: usize = ((RES * RES * 4 - 1) / 3 * 4 * LAYERS) as usize;
+const LAYER_BYTES: usize = ((RES * RES * 4 - 1) / 3 * 4) as usize;
+const BYTES: usize = LAYER_BYTES * LAYERS as usize;
 
 pub(super) fn detail() -> (Vec<u8>, bool) {
     const SLOT: u32 = 500;
@@ -61,59 +63,79 @@ fn bake() -> Vec<u8> {
     const {
         assert!(finish::FIRST == OATS + 6);
     }
-    let mut data = Vec::with_capacity(BYTES);
-    let mut pixels = Vec::with_capacity((RES * RES) as usize);
-    let mut reduced = Vec::with_capacity((RES * RES / 4) as usize);
-    for layer in 0..LAYERS {
-        if layer == WAVES {
-            data.extend(super::water::waves());
-            continue;
+    let mut data = vec![0; BYTES];
+    (0..LAYERS)
+        .into_par_iter()
+        .zip_eq(data.par_chunks_exact_mut(LAYER_BYTES))
+        .for_each(|(layer, bytes)| bake_layer(layer, bytes));
+    data
+}
+
+fn bake_layer(layer: u32, bytes: &mut [u8]) {
+    if layer == WAVES {
+        bytes.copy_from_slice(&super::water::waves());
+        return;
+    }
+    let (base, mut mips) = bytes
+        .as_chunks_mut::<4>()
+        .0
+        .split_at_mut((RES * RES) as usize);
+    if layer > LATTICE && layer < OATS {
+        for (out, pixel) in base.iter_mut().zip(ground::tile(layer - LATTICE - 1)) {
+            *out = pixel;
         }
-        pixels.clear();
-        let mut push = |p: [u8; 4]| {
-            data.extend(p);
-            pixels.push(UVec4::from_array(p.map(u32::from)));
-        };
-        if layer > LATTICE && layer < OATS {
-            for p in ground::tile(layer - LATTICE - 1) {
-                push(p);
+    } else if (1..=3).contains(&layer) || layer == BARK || layer >= finish::FIRST {
+        base.copy_from_slice(&finish::relief(layer));
+    } else if layer == 0 || layer >= 5 && layer != LATTICE {
+        base.copy_from_slice(&foliage::mask(layer));
+    } else {
+        for (y, row) in (0..RES).zip(base.as_chunks_mut::<{ RES as usize }>().0) {
+            for (x, pixel) in (0..RES).zip(row) {
+                *pixel = texel(layer, x, y);
             }
-        } else if (1..=3).contains(&layer) || layer == BARK || layer >= finish::FIRST {
-            for p in finish::relief(layer) {
-                push(p);
-            }
-        } else if layer == 0 || layer >= 5 && layer != LATTICE {
-            for p in foliage::mask(layer) {
-                push(p);
-            }
-        } else {
-            for y in 0..RES {
-                for x in 0..RES {
-                    push(texel(layer, x, y));
-                }
-            }
-        }
-        for level in 1..LEVELS {
-            let size = (RES >> (level - 1)) as usize;
-            let shift = level * 2;
-            let half = 1 << (shift - 1);
-            reduced.clear();
-            for rows in pixels.chunks_exact(2 * size) {
-                let (top, bottom) = rows.split_at(size);
-                for ([a, b], [c, d]) in top.as_chunks::<2>().0.iter().zip(bottom.as_chunks::<2>().0)
-                {
-                    let sum = *a + *b + *c + *d;
-                    reduced.push(sum);
-                    data.extend(
-                        sum.to_array()
-                            .map(|n| u8::try_from((n + half) >> shift).unwrap_or(255)),
-                    );
-                }
-            }
-            std::mem::swap(&mut pixels, &mut reduced);
         }
     }
-    data
+
+    // Expand only the first 2x2 sums to u32. The base level stays in the
+    // output atlas, and later levels reuse the two smaller work buffers.
+    let mut sums = Vec::with_capacity(base.len() / 4);
+    let mut reduced = Vec::with_capacity(base.len() / 16);
+    for level in 1..LEVELS {
+        let size = (RES >> (level - 1)) as usize;
+        if level == 1 {
+            reduce(base, size, &mut sums, |p| {
+                UVec4::from_array(p.map(u32::from))
+            });
+        } else {
+            reduce(&sums, size, &mut reduced, |p| p);
+            std::mem::swap(&mut sums, &mut reduced);
+        }
+        let shift = level * 2;
+        let half = 1 << (shift - 1);
+        let (out, rest) = mips.split_at_mut(sums.len());
+        for (pixel, sum) in out.iter_mut().zip(&sums) {
+            *pixel = sum
+                .to_array()
+                .map(|n| u8::try_from((n + half) >> shift).unwrap_or(255));
+        }
+        mips = rest;
+    }
+    debug_assert!(mips.is_empty());
+}
+
+fn reduce<T: Copy>(
+    input: &[T],
+    width: usize,
+    output: &mut Vec<UVec4>,
+    expand: impl Fn(T) -> UVec4,
+) {
+    output.clear();
+    for rows in input.chunks_exact(2 * width) {
+        let (top, bottom) = rows.split_at(width);
+        for (&[a, b], &[c, d]) in top.as_chunks::<2>().0.iter().zip(bottom.as_chunks::<2>().0) {
+            output.push(expand(a) + expand(b) + expand(c) + expand(d));
+        }
+    }
 }
 
 fn noise(x: u32, y: u32) -> f32 {
@@ -249,7 +271,7 @@ pub(super) fn maps(
     place: Option<Place>,
 ) -> [wgpu::TextureView; 2] {
     let count = layers(place);
-    let (active, _) = data.split_at(BYTES / LAYERS as usize * count as usize);
+    let (active, _) = data.split_at(LAYER_BYTES * count as usize);
     let upload = |label, size, format, dim, mips, bytes: &[u8]| {
         device
             .create_texture_with_data(
@@ -413,14 +435,28 @@ mod tests {
         assert_eq!(super::TONY_FORMAT, super::TextureFormat::Rgb9e5Ufloat);
     }
 
+    // Slot 500, revision 36 on Apple Silicon. The portable tests above
+    // check the filter and geometry independently of floating point math.
+    #[cfg(all(feature = "native", target_os = "macos", target_arch = "aarch64"))]
+    #[test]
+    fn forty_materials_match_the_reference_at_every_level() {
+        let data = super::bake();
+        assert_eq!(data.len(), 13_980_960);
+        assert_eq!(
+            frottle_workers::assets::sha256(&data),
+            "7579c2e0636f70ef426f154b2fcb4d7fe3d75507e37c51dfb8fe5febec7ff45b"
+        );
+    }
+
     /// The offline ASTC experiment consumes exactly the bytes passed to Metal.
     #[test]
     #[ignore = "scripts/check-astc supplies the external encoder"]
     fn export_astc_input() -> std::io::Result<()> {
-        let output = super::Cache::at("target/astc-test".into());
-        let (data, _) = super::detail();
+        let path = std::env::var_os("TT_ASTC_SOURCE")
+            .unwrap_or_else(|| "target/astc-test/input.rgba".into());
+        let data = super::bake();
         assert_eq!(data.len(), super::BYTES);
-        output.write(0, 1, &data)
+        frottle_workers::write_report(path, &data)
     }
 
     #[test]

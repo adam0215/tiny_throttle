@@ -7,7 +7,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "art"))
 import catalog
-import glb
+from asset_io import publish
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("name", choices=catalog.names(), metavar="NAME")
@@ -20,7 +20,7 @@ try:
     data = catalog.build(args.name, args.horizon)
     path = args.output or Path("target") / f"{args.name}.glb"
     report = catalog.summary(data)
-    glb.publish(path, data)
+    publish(path, data)
     print(f"{path} · {report}")
 except (ValueError, OSError, subprocess.CalledProcessError) as exc:
     parser.error(str(exc))

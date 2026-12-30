@@ -1,17 +1,6 @@
 """Small, self-contained glTF 2.0 files for the modelling tools."""
 import json
-from pathlib import Path
 import struct
-import tempfile
-
-
-def publish(path, data):
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=path.parent) as scratch:
-        staged = Path(scratch) / path.name
-        staged.write_bytes(data)
-        staged.replace(path)
 
 
 def decode(data):

@@ -6,7 +6,7 @@ import subprocess
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "art"))
-import glb
+from asset_io import publish
 from inspection import assembly
 from layouts import LAYOUTS
 
@@ -25,7 +25,7 @@ try:
         if path.resolve() == LAYOUT.resolve():
             parser.error("Keep the Blender template intact and choose a different output")
         data = blend.assembly(args.name, data)
-    glb.publish(path, data)
+    publish(path, data)
     print(f"{path} · {len(data)} bytes")
 except (ValueError, OSError, subprocess.CalledProcessError) as exc:
     parser.error(str(exc))
