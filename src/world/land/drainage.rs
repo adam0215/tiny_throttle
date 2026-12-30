@@ -25,8 +25,10 @@ pub(super) fn bake(site: &Site) -> Vec<u8> {
         return data;
     }
     let map = accumulate(&site.heights, Site::GRID, site.pitch);
-    if let Some(cache) = cache {
-        let _ = cache.write(slot, key, &map);
+    if let Some(cache) = cache
+        && let Err(error) = cache.write(slot, key, &map)
+    {
+        eprintln!("Drainage cache unavailable · {error}");
     }
     map
 }

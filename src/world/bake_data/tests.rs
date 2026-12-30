@@ -1,5 +1,19 @@
 use super::*;
 
+#[test]
+fn failed_cache_writes_keep_the_scene_and_warn_the_pilot() -> std::io::Result<()> {
+    // A regular file cannot hold a stage, even when tests run as root.
+    let cache = Cache::at(std::env::current_exe()?);
+    let place = crate::world::Place::Blueprint;
+    let scene = Scene::at(place);
+    let bake = generate(&scene, place.lighting().sun(), Quality::Quick, Some(&cache));
+    assert_eq!(bake.report.hits, 0);
+    assert_eq!(bake.report.write_failures, bake.report.stages);
+    assert!(!bake.irradiance.is_empty());
+    assert!(bake.report.to_string().contains("cache writes failed"));
+    Ok(())
+}
+
 /// Run with TT_CACHE=0 to exclude existing terrain caches as well. Hash one bake
 /// at a time to keep the coastal light field out of memory during the next pass.
 #[test]
@@ -38,6 +52,7 @@ fn compare_cold_and_cached_fields_in_every_world() -> std::io::Result<()> {
                 place.slug()
             );
             assert_eq!(cold.hits, 0);
+            assert_eq!(cold.write_failures + warm.write_failures, 0);
             assert_eq!(warm.stages, warm.hits);
             assert_eq!(before, after);
             std::fs::remove_dir_all(&root)?;

@@ -40,6 +40,7 @@ pub struct Report {
     pub quality: Quality,
     pub hits: u32,
     pub stages: u32,
+    pub write_failures: u32,
     pub elapsed: Duration,
     pub probes: usize,
     pub refined: usize,
@@ -58,7 +59,11 @@ impl fmt::Display for Report {
             self.probes,
             self.refined,
             self.bytes as f64 / 1048576.
-        )
+        )?;
+        if self.write_failures != 0 {
+            write!(out, " · {} cache writes failed", self.write_failures)?;
+        }
+        Ok(())
     }
 }
 
@@ -156,18 +161,19 @@ struct Stages<'a> {
     cache: Option<&'a Cache>,
     hits: AtomicU32,
     reads: AtomicU32,
+    write_failures: AtomicU32,
 }
 
 struct Field<'a> {
-    cache: Option<&'a Cache>,
+    stages: &'a Stages<'a>,
     slot: u32,
     key: u64,
     size: usize,
     bytes: Option<Vec<u8>>,
 }
 
-impl<'a> Stages<'a> {
-    fn read(&self, slot: u32, key: u64, size: usize) -> Field<'a> {
+impl Stages<'_> {
+    fn read(&self, slot: u32, key: u64, size: usize) -> Field<'_> {
         let slot = self.base + slot;
         let bytes = self.cache.and_then(|cache| cache.read(slot, key, size));
         self.reads.fetch_add(1, Ordering::Relaxed);
@@ -175,7 +181,7 @@ impl<'a> Stages<'a> {
             self.hits.fetch_add(1, Ordering::Relaxed);
         }
         Field {
-            cache: self.cache,
+            stages: self,
             slot,
             key,
             size,
@@ -191,9 +197,11 @@ impl Field<'_> {
         }
         let bytes = build();
         debug_assert_eq!(bytes.len(), self.size);
-        if let Some(cache) = self.cache {
-            // The game can always run with an unwritable or absent cache.
-            let _ = cache.write(self.slot, self.key, &bytes);
+        // Keep the baked field usable and report one count across parallel jobs.
+        if let Some(cache) = self.stages.cache
+            && cache.write(self.slot, self.key, &bytes).is_err()
+        {
+            self.stages.write_failures.fetch_add(1, Ordering::Relaxed);
         }
         bytes
     }
@@ -348,6 +356,7 @@ fn prepare_fields(
         quality,
         hits: stages.hits.into_inner(),
         stages: stages.reads.into_inner(),
+        write_failures: stages.write_failures.into_inner(),
     };
     Bake {
         addresses,
@@ -385,7 +394,7 @@ fn daylight<'a>(
     surfaces: &[Surface],
     physical: &[(usize, Surface)],
     sun: Vec3,
-    stages: &Stages<'a>,
+    stages: &'a Stages<'_>,
 ) -> Daylight<'a> {
     let charts = charts::Layout::new(surfaces, quality, grid.volume);
     let mut contacts = DefaultHasher::new();

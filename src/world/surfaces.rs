@@ -51,8 +51,10 @@ pub(super) fn detail() -> (Vec<u8>, bool) {
         return (data, true);
     }
     let data = bake();
-    if let Some(cache) = cache {
-        let _ = cache.write(SLOT, VERSION, &data);
+    if let Some(cache) = cache
+        && let Err(error) = cache.write(SLOT, VERSION, &data)
+    {
+        eprintln!("Material cache unavailable · {error}");
     }
     (data, false)
 }

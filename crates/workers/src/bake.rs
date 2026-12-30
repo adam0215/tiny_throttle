@@ -154,9 +154,9 @@ impl Cache {
 
     /// A concurrent Studio and game read sees the prior or the new file.
     pub fn write(&self, slot: u32, key: u64, data: &[u8]) -> io::Result<()> {
+        fs::create_dir_all(&self.root)?;
         let packed = pack(data)?;
         let digest = xxh64(data, key);
-        fs::create_dir_all(&self.root)?;
         crate::atomic_file::replace(&self.path(slot), |file| {
             file.write_all(&MAGIC)?;
             file.write_all(&key.to_le_bytes())?;
