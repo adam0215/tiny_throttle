@@ -4,7 +4,7 @@ use super::{
     Instance, Part, Shape, Surface, asset,
     profiles::{self, Profiles},
 };
-use frottle_workers::assets::Mesh;
+use frottle_workers::assets::MeshView;
 use glam::Vec3;
 
 pub(super) fn data() -> &'static [u8] {
@@ -19,7 +19,7 @@ pub(super) fn payload(model: usize) -> Option<&'static [u8]> {
     data().get(start..end)
 }
 
-pub(super) fn unpack(model: usize) -> Option<Vec<Option<Mesh>>> {
+pub(super) fn unpack(model: usize) -> Option<Vec<Option<MeshView<'static>>>> {
     asset::CATALOG
         .get(model)?
         .pack
@@ -161,19 +161,19 @@ mod tests {
             let third = unpack(i).unwrap_or_else(|| unreachable!("missing {}", model.title));
             assert_eq!(third.len(), model.pack.parts.len());
             for (part, reduced) in model.pack.parts.iter().zip(third) {
-                original += part.near.triangles.len();
-                mid += part.far.triangles.len();
+                original += part.near.triangles().len();
+                mid += part.far.triangles().len();
                 if let Some(extra) = reduced {
                     optimized += 1;
-                    assert!(extra.triangles.len() * 5 < part.far.triangles.len() * 4);
-                    assert!(extra.vertices.iter().all(|v| {
+                    assert!(extra.triangles().len() * 5 < part.far.triangles().len() * 4);
+                    assert!(extra.vertices().all(|v| {
                         let p = (Vec3::from_array(v.point) - Vec3::from_array(part.center))
                             / Vec3::from_array(part.size);
                         p.abs().max_element() < 0.5001
                     }));
-                    distant += extra.triangles.len();
+                    distant += extra.triangles().len();
                 } else {
-                    distant += part.far.triangles.len();
+                    distant += part.far.triangles().len();
                 }
             }
         }

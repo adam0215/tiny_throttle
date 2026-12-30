@@ -4,7 +4,7 @@
 use super::{Shape, Surface, Vertex, profiles::Profiles};
 use crate::world::blueprint::Scene;
 use frottle_flight::Fixture;
-use frottle_workers::assets::{Embedded, Pack, Part};
+use frottle_workers::assets::{Embedded, MeshView, Pack, Part};
 use glam::{Mat3, Quat, Vec3};
 use std::sync::LazyLock;
 
@@ -17,7 +17,7 @@ pub(in crate::world) struct Model {
     pub(in crate::world) title: &'static str,
     pub(in crate::world) pack: Embedded,
     outline: LazyLock<f32>,
-    pub(super) distance: LazyLock<Vec<Option<frottle_workers::assets::Mesh>>>,
+    pub(super) distance: LazyLock<Vec<Option<MeshView<'static>>>>,
 }
 
 // Save files store the catalogue order. Append entries to preserve references
@@ -29,7 +29,7 @@ macro_rules! catalog {
             pub(in crate::world) static $model: Model = Model {
                 title: stringify!($title),
                 pack: Embedded::new(|| {
-                    Pack::decode(include_bytes!(concat!("../../../art/", $pack, ".fmp")))
+                    Pack::view(include_bytes!(concat!("../../../art/", $pack, ".fmp")))
                         .unwrap_or_else(|_| unreachable!(concat!("verified ", $pack, " pack")))
                 }),
                 distance: LazyLock::new(|| super::distance::unpack($id)
@@ -57,7 +57,7 @@ pub(in crate::world) fn verify(
     files.add(path, super::distance::data())?;
     for (model, (name, bytes)) in packs().enumerate() {
         files.add(name, bytes)?;
-        let pack = Pack::decode(bytes).map_err(|why| format!("{name}: {why}"))?;
+        let pack = Pack::view(bytes).map_err(|why| format!("{name}: {why}"))?;
         let far =
             super::distance::payload(model).ok_or_else(|| format!("{path}: missing {name}"))?;
         pack.distance_meshes(far)
@@ -159,7 +159,7 @@ pub(in crate::world) const WASH_LINE: Vec3 = Vec3::new(0., 0.10815, 1.46045);
 // reserved for buildings and trees. Later models keep their vertex shading.
 const PROJECTED: usize = 450 / 6;
 
-pub(super) fn part(model: u16, group: u16) -> Option<&'static Part> {
+pub(super) fn part(model: u16, group: u16) -> Option<&'static Part<MeshView<'static>>> {
     CATALOG
         .get(usize::from(model))?
         .pack
@@ -214,7 +214,7 @@ pub(super) fn append(profiles: &mut Profiles, model: u16, group: u16, near: bool
 pub(super) enum Level<'a> {
     Near,
     Mid,
-    Distant(&'a frottle_workers::assets::Mesh),
+    Distant(&'a MeshView<'static>),
 }
 
 pub(super) fn append_mesh(profiles: &mut Profiles, model: u16, group: u16, level: Level<'_>) {
@@ -235,7 +235,7 @@ pub(super) fn append_mesh(profiles: &mut Profiles, model: u16, group: u16, level
     };
     let base =
         u16::try_from(profiles.vertices.len()).unwrap_or_else(|_| unreachable!("local profile"));
-    profiles.vertices.extend(mesh.vertices.iter().map(|v| {
+    profiles.vertices.extend(mesh.vertices().map(|v| {
         let local = (Vec3::from_array(v.point) - center) / size;
         // The shared vertex shader applies the inverse-transpose of the
         // unit profile's transform. Undo this normalization for normals.
@@ -291,7 +291,7 @@ pub(super) fn append_mesh(profiles: &mut Profiles, model: u16, group: u16, level
     }));
     profiles
         .indices
-        .extend(mesh.triangles.iter().flatten().map(|&id| base + id));
+        .extend(mesh.triangles().flatten().map(|id| base + id));
 }
 
 /// Place the bottom centre of the compiled bounds on a physical support.
@@ -360,7 +360,7 @@ pub(in crate::world) fn variant(
 }
 
 pub(super) fn supports(
-    pack: &Pack,
+    pack: &Pack<MeshView<'_>>,
     center: Vec3,
     rot: Quat,
     scale: Vec3,
@@ -461,7 +461,7 @@ mod tests {
                     group,
                     Level::Distant(mesh),
                 );
-                triangles += mesh.triangles.len();
+                triangles += mesh.triangles().len();
                 assert!(
                     profile
                         .vertices
@@ -484,7 +484,7 @@ mod tests {
             let horizon = horizon
                 .as_ref()
                 .unwrap_or_else(|| unreachable!("missing bale profile"));
-            budget += horizon.triangles.len();
+            budget += horizon.triangles().len();
             for (level, mesh) in [
                 (Level::Near, &part.near),
                 (Level::Mid, &part.far),
@@ -497,8 +497,8 @@ mod tests {
                     -1.
                 };
                 append_mesh(&mut profile, id, group, level);
-                assert_eq!(profile.vertices.len(), mesh.vertices.len());
-                for (vertex, source) in profile.vertices.iter().zip(&mesh.vertices) {
+                assert_eq!(profile.vertices.len(), mesh.vertices().len());
+                for (vertex, source) in profile.vertices.iter().zip(mesh.vertices()) {
                     let [x, y, _] = source.point;
                     assert_eq!(vertex.bevel, [x, y, 13., sign * (2. + source.ambient)]);
                 }
@@ -685,7 +685,7 @@ mod tests {
             .iter()
             .find(|part| matches!(part.paint, [_, _, _, 29.]))
             .unwrap_or_else(|| unreachable!("missing tractor glazing"));
-        assert!(panes.near.triangles.len() >= 8 && !panes.far.triangles.is_empty());
+        assert!(panes.near.triangles().len() >= 8 && panes.far.triangles().len() > 0);
         let scene = Scene::at(Place::Appelbacken);
         let site = Site::build(&scene);
         let course = site.course(&scene.obstacles);

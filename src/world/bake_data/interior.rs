@@ -64,13 +64,13 @@ pub(super) fn feet(draw: &[Surface]) -> Feet {
         // A vertex can touch at most one plane. Transform each swatch once
         // even when a chair spans the floor and two higher receivers.
         points.clear();
-        points.extend(part.near.vertices.iter().map(|v| {
+        points.extend(part.near.vertices().map(|v| {
             let local = scale * (Vec3::from_array(v.point) - origin);
             let p = surface.center + surface.rotation * local;
             let plane = PLANES.iter().position(|z| (p.z - z).abs() < 0.003);
             (p.truncate(), plane)
         }));
-        for &[a, b, c] in &part.near.triangles {
+        for [a, b, c] in part.near.triangles() {
             for (i, j) in [(a, b), (b, c), (c, a)] {
                 let (Some(&(p, Some(u))), Some(&(q, Some(v)))) =
                     (points.get(usize::from(i)), points.get(usize::from(j)))

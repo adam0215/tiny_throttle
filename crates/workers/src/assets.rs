@@ -11,7 +11,9 @@ mod manifest;
 #[cfg(feature = "native")]
 pub use manifest::{Manifest, sha256};
 
+mod views;
 use std::sync::LazyLock;
+pub use views::MeshView;
 
 pub type Triple = [f32; 3];
 pub type Triangle = [u16; 3];
@@ -39,22 +41,29 @@ pub struct Mesh {
 }
 
 #[derive(Debug, PartialEq)]
-pub struct Part {
+pub struct Part<M = Mesh> {
     pub paint: [f32; 4],
     /// Bounds of both levels. Derive these once on import so instancing and
     /// profile upload share an identical local frame without vertex scans.
     pub center: Triple,
     pub size: Triple,
-    pub near: Mesh,
-    pub far: Mesh,
+    pub near: M,
+    pub far: M,
 }
 
+#[cfg(any(test, feature = "studio"))]
 impl Part {
     fn new(paint: [f32; 4], near: Mesh, far: Mesh) -> Self {
         let mut bounds = math::Bounds::default();
         for vertex in near.vertices.iter().chain(&far.vertices) {
             bounds.extend(vertex.point);
         }
+        Self::with_bounds(paint, near, far, bounds)
+    }
+}
+
+impl<M> Part<M> {
+    fn with_bounds(paint: [f32; 4], near: M, far: M, bounds: math::Bounds) -> Self {
         // A millimetre-thin stencil can sit several metres from zero.
         // Enclose both ends using the centre rounded to the GPU precision.
         let center = bounds.center();
@@ -84,28 +93,39 @@ pub struct Proxy {
 }
 
 #[derive(Debug, PartialEq)]
-pub struct Pack {
+pub struct Pack<M = Mesh> {
     pub size: Triple,
-    pub parts: Vec<Part>,
+    pub parts: Vec<Part<M>>,
     pub proxies: Vec<Proxy>,
 }
 
-/// Decode one catalog entry on first placement. Each subsequent instance
-/// reuses the same immutable vertices, LODs, bounds and contact shapes.
-pub type Embedded = LazyLock<Pack>;
+/// Keep the catalogue's bounds and contacts. The three levels of geometry
+/// remain in the executable even when switching between worlds.
+pub type Embedded = LazyLock<Pack<MeshView<'static>>>;
+
+impl Pack<MeshView<'_>> {
+    pub fn outline_error_m(&self) -> f32 {
+        self.outline(|mesh, d| {
+            mesh.vertices()
+                .map(|v| dot(v.point, d))
+                .fold(f32::NEG_INFINITY, f32::max)
+        })
+    }
+}
 
 impl Pack {
-    /// Largest change in any material silhouette, sampled along the same
-    /// face, edge and corner directions as the offline simplifier.
+    /// Borrow the validated meshes in a compiled pack for scene preparation.
+    pub fn view(bytes: &[u8]) -> Result<Pack<MeshView<'_>>, &'static str> {
+        Pack::read(bytes)
+    }
+
+    /// Materialise an editable pack for Studio's authoring tools.
+    pub fn decode(bytes: &[u8]) -> Result<Self, &'static str> {
+        Self::read(bytes)
+    }
+
     pub fn outline_error_m(&self) -> f32 {
-        self.parts
-            .iter()
-            .map(|part| {
-                directions()
-                    .map(|d| (support(&part.near, d) - support(&part.far, d)).abs())
-                    .fold(0., f32::max)
-            })
-            .fold(0., f32::max)
+        self.outline(support)
     }
 
     /// Optional third profiles. Zero entries share the second profile's GPU range.
@@ -165,14 +185,31 @@ impl Pack {
         }
         Ok(bytes)
     }
+}
 
-    pub fn distance_meshes(&self, bytes: &[u8]) -> Result<Vec<Option<Mesh>>, &'static str> {
+impl<M> Pack<M> {
+    // Sample the same face, edge and corner directions as the simplifier.
+    fn outline(&self, support: impl Fn(&M, Triple) -> f32) -> f32 {
+        self.parts
+            .iter()
+            .map(|part| {
+                directions()
+                    .map(|d| (support(&part.near, d) - support(&part.far, d)).abs())
+                    .fold(0., f32::max)
+            })
+            .fold(0., f32::max)
+    }
+
+    pub fn distance_meshes<'a>(&self, bytes: &'a [u8]) -> Result<Vec<Option<M>>, &'static str>
+    where
+        M: From<MeshView<'a>>,
+    {
         let mut data = Reader(bytes);
         let mut result = Vec::with_capacity(self.parts.len());
         for _ in &self.parts {
             result.push(match data.bytes::<1>()? {
                 [0] => None,
-                [1] => Some(data.mesh(self.size)?),
+                [1] => Some(data.mesh(self.size, &mut math::Bounds::default())?.into()),
                 _ => return Err(INVALID),
             });
         }
@@ -182,7 +219,10 @@ impl Pack {
         Ok(result)
     }
 
-    pub fn decode(bytes: &[u8]) -> Result<Self, &'static str> {
+    fn read<'a>(bytes: &'a [u8]) -> Result<Self, &'static str>
+    where
+        M: From<MeshView<'a>>,
+    {
         if bytes.len() > MAX_BYTES {
             return Err(OVERSIZE);
         }
@@ -207,9 +247,12 @@ impl Pack {
             {
                 return Err(INVALID);
             }
+            let mut bounds = math::Bounds::default();
+            let near = data.mesh(size, &mut bounds)?;
+            let far = data.mesh(size, &mut bounds)?;
             model
                 .parts
-                .push(Part::new(paint, data.mesh(size)?, data.mesh(size)?));
+                .push(Part::with_bounds(paint, near.into(), far.into(), bounds));
         }
         for _ in 0..shapes {
             let round = data.count(1)? != 0;
@@ -241,7 +284,7 @@ pub use atlas::Atlas;
 
 struct Reader<'a>(&'a [u8]);
 
-impl Reader<'_> {
+impl<'a> Reader<'a> {
     fn bytes<const N: usize>(&mut self) -> Result<[u8; N], &'static str> {
         let (word, rest) = self.0.split_first_chunk().ok_or(INVALID)?;
         self.0 = rest;
@@ -277,53 +320,57 @@ impl Reader<'_> {
 
     fn normal(&mut self) -> Result<Triple, &'static str> {
         let v = self.point()?;
-        ((dot(v, v) - 1.).abs() < 0.00001)
-            .then_some(v)
-            .ok_or(INVALID)
+        unit_normal(v).then_some(v).ok_or(INVALID)
     }
 
-    fn mesh(&mut self, bounds: Triple) -> Result<Mesh, &'static str> {
+    fn records<const N: usize, const W: usize>(
+        &mut self,
+        count: usize,
+    ) -> Result<&'a [[[u8; W]; N]], &'static str> {
+        // Counts are capped before we take the two fixed-width tables.
+        let (records, rest) = self.0.split_at_checked(count * N * W).ok_or(INVALID)?;
+        self.0 = rest;
+        Ok(records.as_chunks::<W>().0.as_chunks::<N>().0)
+    }
+
+    fn mesh(
+        &mut self,
+        size: Triple,
+        bounds: &mut math::Bounds,
+    ) -> Result<MeshView<'a>, &'static str> {
         let nv = self.count(usize::from(u16::MAX))?;
         let nt = self.count(1_048_576)?;
-        if nv < 3 || nt == 0 || self.0.len() < 28 * nv + 6 * nt {
+        if nv < 3 || nt == 0 {
             return Err(INVALID);
         }
-        let mut vertices = Vec::with_capacity(nv);
-        let mut triangles = Vec::with_capacity(nt);
-        for _ in 0..nv {
-            let point = self.point()?;
-            if point
+        let mesh = MeshView {
+            vertices: self.records(nv)?,
+            triangles: self.records(nt)?,
+        };
+        for v in mesh.vertices() {
+            if !v
+                .point
                 .into_iter()
-                .zip(bounds)
-                .any(|(x, w)| x.abs() > w * 0.5 + 0.0001)
+                .zip(size)
+                .all(|(x, w)| x.abs() <= w * 0.5 + 0.0001)
+                || !unit_normal(v.normal)
+                || !(0.0..=1.0).contains(&v.ambient)
             {
                 return Err(INVALID);
             }
-            vertices.push(Vertex {
-                point,
-                normal: self.normal()?,
-                ambient: self.unit()?,
-            });
+            bounds.extend(v.point);
         }
-        for _ in 0..nt {
-            let mut ids = [0; 3];
-            for index in &mut ids {
-                *index = u16::from_le_bytes(self.bytes()?);
-                if usize::from(*index) >= nv {
-                    return Err(INVALID);
-                }
-            }
-            let [a, b, c] = ids;
-            if a == b || a == c || b == c {
+        for ids @ [a, b, c] in mesh.triangles() {
+            if a == b || a == c || b == c || ids.into_iter().any(|id| usize::from(id) >= nv) {
                 return Err(INVALID);
             }
-            triangles.push(ids);
         }
-        Ok(Mesh {
-            vertices,
-            triangles,
-        })
+        Ok(mesh)
     }
+}
+
+fn unit_normal(v: Triple) -> bool {
+    (dot(v, v) - 1.).abs() < 0.00001
 }
 
 fn dot([x, y, z]: Triple, [u, v, w]: Triple) -> f32 {

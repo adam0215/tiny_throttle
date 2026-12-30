@@ -53,11 +53,11 @@ pub(in crate::world) fn receivers(draw: &[Surface]) -> Vec<(usize, Surface)> {
 
 // Group touching pieces even at UV seams. Keep the empty span between
 // pendants dark instead of emitting light from their combined bounds.
-fn lights(mesh: &frottle_workers::assets::Mesh) -> Vec<(Vec3, Vec3)> {
+fn lights(mesh: &frottle_workers::assets::MeshView<'_>) -> Vec<(Vec3, Vec3)> {
     let mut boxes = Vec::<(Vec3, Vec3)>::new();
-    for triangle in &mesh.triangles {
+    for triangle in mesh.triangles() {
         let [a, b, c] = triangle.map(|index| {
-            let Some(v) = mesh.vertices.get(usize::from(index)) else {
+            let Some(v) = mesh.vertex(index) else {
                 unreachable!("validated triangle");
             };
             Vec3::from_array(v.point)

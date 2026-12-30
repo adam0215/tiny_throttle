@@ -134,12 +134,11 @@ pub(super) fn outlines(
             let mesh = &part.near;
             let vertex = |i: u16| {
                 let p = mesh
-                    .vertices
-                    .get(usize::from(i))
+                    .vertex(i)
                     .unwrap_or_else(|| unreachable!("verified triangle"));
                 surface.center + surface.rotation * (scale * (Vec3::from_array(p.point) - centre))
             };
-            for triangle in &mesh.triangles {
+            for triangle in mesh.triangles() {
                 let [a, b, c] = triangle.map(vertex);
                 for (u, v) in [(a, b), (b, c), (c, a)] {
                     if (u.z < 0.) != (v.z < 0.) {

@@ -329,11 +329,11 @@ impl Surface {
             .into_iter()
             .chain(third)
             .any(|mesh| {
-                mesh.triangles.iter().any(|triangle| {
+                mesh.triangles().any(|triangle| {
                     let mut lo = Vec3::splat(f32::INFINITY);
                     let mut hi = Vec3::splat(f32::NEG_INFINITY);
-                    for &index in triangle {
-                        let Some(v) = mesh.vertices.get(usize::from(index)) else {
+                    for index in triangle {
+                        let Some(v) = mesh.vertex(index) else {
                             return true;
                         };
                         let p = (Vec3::from_array(v.point) - center) * scale;
