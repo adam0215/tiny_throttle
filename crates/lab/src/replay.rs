@@ -1,12 +1,12 @@
 //! Parse once, replay fixed ticks, compare observations at segment boundaries.
-use crate::Result;
+use crate::{Result, record::Sample};
 use frottle_flight::{
     Body, Control, Course, Drone, Fixture, HeightField, Input, Obstacle, Quad, Tune, WaterCell,
     WaterField,
 };
 use frottle_frame::{Bounds, Instance, InstanceId};
 use serde::Deserialize;
-use serde_json::json;
+use std::io::{self, Write};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -408,31 +408,6 @@ impl Expected {
     }
 }
 
-fn telemetry(
-    quad: Option<&Quad>,
-    course: Course<'_>,
-    peak: f32,
-    first: &[Option<u32>],
-) -> (&'static str, serde_json::Value) {
-    let Some(quad) = quad else {
-        return ("first_contact_ticks", json!(first));
-    };
-    (
-        "quad",
-        json!({
-            "drone": quad.drone().id(),
-            "body_rates_dps": quad.body_rates_dps(), "rpm": quad.rpm(),
-            "airflow": quad.airflow(), "wind_mps":quad.wind_mps(),
-            "rotor_loss":quad.rotor_loss(), "airspeed_mps": quad.airspeed_mps(), "motor_load":quad.motor_load(),
-            "voltage_v":quad.voltage_v(), "current_a":quad.current_a(),
-            "impact_mps": quad.impact_mps(), "peak_impact_mps": peak,
-            "water_impact_mps":quad.water_impact_mps(),
-            "water_drag_ns":quad.water_drag_ns(),
-            "height_agl_m": course.at_time(quad.elapsed_s()).height(quad.position_m()), "crashed": quad.crashed()
-        }),
-    )
-}
-
 #[derive(Clone, Copy)]
 pub(super) enum Output<'a> {
     Check,
@@ -564,6 +539,8 @@ pub(super) fn run(bytes: &[u8], output: Output<'_>) -> Result<()> {
     let mut first = vec![None; objects.len()];
     let mut peak = 0_f32;
     let mut fingerprint = crate::parity::Fingerprint::default();
+    let mut trace = matches!(output, Output::Trace)
+        .then(|| io::BufWriter::with_capacity(64 * 1024, io::stdout().lock()));
     for segment in scenario.segments {
         if segment.ticks == 0 || segment.ticks > 1_000_000 - tick {
             return Err("expected 1..=1000000 ticks in total and nonempty segments".into());
@@ -599,19 +576,30 @@ pub(super) fn run(bytes: &[u8], output: Output<'_>) -> Result<()> {
                 }
             }
             if !body.is_finite() {
+                if let Some(out) = &mut trace {
+                    out.flush()?;
+                }
                 return Err(format!("non-finite state at tick {tick}").into());
             }
             if matches!(output, Output::Parity(_)) {
                 fingerprint.observe(&body, quad.as_ref(), course, peak, &first);
             }
-            if matches!(output, Output::Trace) {
-                let (key, data) = telemetry(quad.as_ref(), course, peak, &first);
-                let sample = json!({"tick":tick, "position_m":body.position_m(),
-                    "velocity_mps":body.velocity_mps(), "orientation_xyzw":body.orientation_xyzw(),
-                    (key):data
-                });
-                println!("{sample}");
+            if let Some(out) = &mut trace {
+                Sample {
+                    tick,
+                    body,
+                    quad: quad.as_ref(),
+                    first: &first,
+                    course,
+                    peak,
+                }
+                .write(out, None)?;
             }
+        }
+        // Every completed tick must reach the stream before a failed assertion
+        // or a malformed control in the next segment is reported.
+        if let Some(out) = &mut trace {
+            out.flush()?;
         }
         if let Some(expected) = segment.expect {
             expected.verify(tick, body, &objects, quad.as_ref(), peak, course)?;
@@ -630,17 +618,21 @@ pub(super) fn run(bytes: &[u8], output: Output<'_>) -> Result<()> {
     if let Output::Parity(expected) = output {
         return fingerprint.verify(tick, expected);
     }
-    let (key, data) = telemetry(quad.as_ref(), course, peak, &first);
-    let summary = json!({"ok":true, "name":scenario.name, "ticks":tick,
-        "position_m":body.position_m(), "velocity_mps":body.velocity_mps(),
-        "orientation_xyzw":body.orientation_xyzw(), (key):data});
-    println!("{summary}");
-    Ok(())
+    Sample {
+        tick,
+        body,
+        quad: quad.as_ref(),
+        first: &first,
+        course,
+        peak,
+    }
+    .write(&mut io::stdout().lock(), Some(&scenario.name))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     fn replay(expect: serde_json::Value, quad: bool) -> Result<()> {
         let scenario = json!({

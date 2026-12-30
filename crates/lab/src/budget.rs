@@ -11,19 +11,19 @@ pub(super) fn check(bytes: &[u8]) -> Result<()> {
     if frames.len() < 600 || frames.contains(&0) {
         return Err("supply at least 600 positive frame intervals in nanoseconds".into());
     }
-    frames.sort_unstable();
     let rank = frames.len() - frames.len() / 20;
-    let p95 = *frames.get(rank - 1).ok_or("no frame times")?;
+    let p95 = *frames.select_nth_unstable(rank - 1).1;
     let count = u128::try_from(frames.len())?;
     let total: u128 = frames.iter().copied().map(u128::from).sum();
+    // Divide the allowed total only after scaling it by the sample count.
+    // The integer mean alone can hide a fractional nanosecond over budget.
     let meets =
-        |fps| p95 <= SECOND_NS / fps && total * u128::from(fps) <= count * u128::from(SECOND_NS);
+        |fps| p95 <= SECOND_NS / fps && total <= count * u128::from(SECOND_NS) / u128::from(fps);
     let ok = meets(INTERNAL_FPS);
-    println!(
-        "{}",
+    crate::report(
         json!({"ok":ok, "samples":frames.len(), "p95_ns":p95, "mean_ns":total/count,
-        "internal_fps": INTERNAL_FPS, "public_fps": PUBLIC_FPS, "public_pass":meets(PUBLIC_FPS)})
-    );
+        "internal_fps": INTERNAL_FPS, "public_fps": PUBLIC_FPS, "public_pass":meets(PUBLIC_FPS)}),
+    )?;
     if !ok {
         return Err("internal frame budget exceeded".into());
     }
@@ -33,6 +33,19 @@ pub(super) fn check(bytes: &[u8]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fractional_boundary_and_largest_intervals_are_exact() -> Result<()> {
+        let mut frames = vec![14_285_714u64; 600];
+        *frames.last_mut().ok_or("last frame")? += 171;
+        check(&serde_json::to_vec(&frames)?)?;
+        *frames.last_mut().ok_or("last frame")? += 1;
+        assert!(check(&serde_json::to_vec(&frames)?).is_err());
+        frames.fill(u64::MAX);
+        assert!(check(&serde_json::to_vec(&frames)?).is_err());
+        Ok(())
+    }
+
     #[test]
     fn distinguishes_margin_from_public_goal() -> Result<()> {
         assert!(check(&serde_json::to_vec(&vec![14_285_714; 600])?).is_ok());

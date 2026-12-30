@@ -86,10 +86,7 @@ pub(super) fn check() -> Result<()> {
             .map_err(|e| format!("{path}: {e}"))?;
         ticks += u64::from(reference.ticks);
     }
-    println!(
-        "{}",
-        serde_json::json!({"ok":true, "trajectories":references.len(), "ticks":ticks})
-    );
+    crate::report(serde_json::json!({"ok":true, "trajectories":references.len(), "ticks":ticks}))?;
     Ok(())
 }
 

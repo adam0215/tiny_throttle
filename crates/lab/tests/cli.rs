@@ -67,3 +67,54 @@ fn freestyle_trace_is_repeatable_and_includes_actuator_data()
     );
     Ok(())
 }
+
+#[test]
+fn closing_the_trace_reader_does_not_panic() -> Result<(), Box<dyn std::error::Error>> {
+    let (reader, writer) = std::io::pipe()?;
+    drop(reader);
+    let output = Command::new(env!("CARGO_BIN_EXE_frottle-lab"))
+        .args(["trace", "../../scenarios/freestyle.json"])
+        .stdout(writer)
+        .output()?;
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stderr.is_empty());
+    Ok(())
+}
+
+#[test]
+fn completed_ticks_precede_a_late_error_but_malformed_data_never_starts()
+-> Result<(), Box<dyn std::error::Error>> {
+    let path = std::env::temp_dir().join(format!("frottle-segment-{}.json", std::process::id()));
+    let trace = |last: &str| -> Result<_, Box<dyn std::error::Error>> {
+        let start = r#"{"name":"late","position_m":[0,0,1],"segments":[{"ticks":3,"throttle":0},"#;
+        std::fs::write(&path, format!("{start}{last}]}}"))?;
+        let result = Command::new(env!("CARGO_BIN_EXE_frottle-lab"))
+            .arg("trace")
+            .arg(&path)
+            .output()?;
+        std::fs::remove_file(&path)?;
+        assert_eq!(result.status.code(), Some(1));
+        let text = String::from_utf8(result.stdout)?;
+        Ok(text
+            .lines()
+            .map(serde_json::from_str::<serde_json::Value>)
+            .collect::<Result<Vec<_>, _>>()?)
+    };
+    let late = trace(r#"{"ticks":0,"throttle":0,"expect":{"up":[0,0,1]}}"#)?;
+    assert_eq!(late.len(), 4);
+    assert_eq!(
+        late.get(2).and_then(|v| v.get("tick")),
+        Some(&serde_json::json!(3))
+    );
+    assert_eq!(
+        late.last().and_then(|v| v.get("ok")),
+        Some(&serde_json::json!(false))
+    );
+    let invalid = trace(r#"{"ticks":1,"throttle":0,"expect":{"up":[0,0]}}"#)?;
+    assert_eq!(invalid.len(), 1);
+    assert_eq!(
+        invalid.first().and_then(|v| v.get("ok")),
+        Some(&serde_json::json!(false))
+    );
+    Ok(())
+}

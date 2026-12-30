@@ -57,10 +57,9 @@ pub(super) fn check() -> Result<()> {
     if visible != 1 || id != 17 || triangles != 2 {
         return Err("expected a visible two-triangle quad".into());
     }
-    println!(
-        "{}",
-        serde_json::json!({"ok":true, "ticks":ticks, "visible":visible, "triangles":triangles})
-    );
+    crate::report(
+        serde_json::json!({"ok":true, "ticks":ticks, "visible":visible, "triangles":triangles}),
+    )?;
     Ok(())
 }
 

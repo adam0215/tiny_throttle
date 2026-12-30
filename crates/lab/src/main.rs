@@ -1,11 +1,17 @@
 //! Offline runner. Stdout is JSON Lines, including failures.
 mod budget;
 mod parity;
+mod record;
 mod replay;
 mod smoke;
 
 use serde_json::json;
-use std::{env, fs, path::PathBuf, process::ExitCode};
+use std::{
+    env, fs,
+    io::{self, Write},
+    path::PathBuf,
+    process::ExitCode,
+};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -13,10 +19,15 @@ fn main() -> ExitCode {
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            println!("{}", json!({"ok":false, "error":error.to_string()}));
+            let _ = report(json!({"ok":false, "error":error.to_string()}));
             ExitCode::FAILURE
         }
     }
+}
+
+fn report(line: impl std::fmt::Display) -> Result<()> {
+    writeln!(io::stdout().lock(), "{line}")?;
+    Ok(())
 }
 
 fn run() -> Result<()> {
@@ -44,10 +55,9 @@ fn run() -> Result<()> {
         }
         ("check", _) => {}
         ("--help" | "-h" | "", []) => {
-            println!(
-                "cargo lab check [scenario.json ...]\ncargo lab trace scenario.json\ncargo lab smoke\ncargo lab parity\ncargo lab budget frame-times.json"
+            return report(
+                "cargo lab check [scenario.json ...]\ncargo lab trace scenario.json\ncargo lab smoke\ncargo lab parity\ncargo lab budget frame-times.json",
             );
-            return Ok(());
         }
         _ => return Err("invalid arguments, see cargo lab --help".into()),
     }
