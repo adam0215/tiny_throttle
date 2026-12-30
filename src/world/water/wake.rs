@@ -3,7 +3,6 @@
 use super::{
     View,
     buoyancy::{Motions, Rims},
-    channel,
     crest::Crests,
     film::Film,
     tank,
@@ -15,7 +14,7 @@ use crate::world::{
     fluid::{CELLS, DT, DX, Grid, N, Timeline, material, tick as clock},
 };
 use frottle_flight::{Course, Mooring, Quad, Ripple, WakePatch};
-use glam::{Quat, Vec2, Vec3};
+use glam::{Quat, Vec2, Vec3, Vec4};
 use std::sync::Arc;
 
 const LIFE: u32 = 216;
@@ -457,18 +456,12 @@ impl Wake {
     )]
     fn encode(&mut self) {
         let cells = &self.grid.cells;
-        let signed = |v: f32| channel((128. + v * 127.) / 255.);
         for (i, pixel) in self.pixels.iter_mut().enumerate() {
             if !self.grid.open[i] {
                 *pixel = if let Some([a, b]) = self.grid.bank(i) {
                     let head = 0.5 * (cells[a].head + cells[b].head);
                     let foam = 0.5 * (cells[a].dye + cells[b].dye);
-                    [
-                        128,
-                        128,
-                        signed(head / crate::world::fluid::EXCURSION),
-                        channel(foam),
-                    ]
+                    wake_pixel(0., 0., head, foam)
                 } else {
                     [128, 128, 128, 0]
                 };
@@ -478,14 +471,20 @@ impl Wake {
             let elevation = |j: usize| if self.grid.open[j] { cells[j].head } else { h };
             let dx = (elevation(i + 1) - elevation(i - 1)) / (2. * DX);
             let dy = (elevation(i + N) - elevation(i - N)) / (2. * DX);
-            *pixel = [
-                signed(dx * 2.),
-                signed(dy * 2.),
-                signed(h / crate::world::fluid::EXCURSION),
-                channel(cells[i].dye),
-            ];
+            *pixel = wake_pixel(dx * 2., dy * 2., h, cells[i].dye);
         }
     }
+}
+
+// Pack directly in byte units. The first three channels are centred at
+// 128, the last spans the full unsigned range. The cast saturates at both ends.
+fn wake_pixel(x: f32, y: f32, head: f32, foam: f32) -> [u8; 4] {
+    const OFFSET: Vec4 = Vec4::new(128., 128., 128., 0.);
+    const SCALE: Vec4 = Vec4::new(127., 127., 127. / Ripple::LIMIT_M, 255.);
+    (OFFSET + SCALE * Vec4::new(x, y, head, foam))
+        .round()
+        .as_u8vec4()
+        .to_array()
 }
 
 pub(super) fn boundaries(grid: &mut Grid, course: Course<'_>, level: f32, hulls: &[Outline]) {
@@ -549,6 +548,32 @@ mod tests {
     use crate::world::{Place, Splash, TestSite};
     use frottle_flight::{Fixture, WaterCell, WaterField};
     use glam::Mat4;
+
+    #[test]
+    fn wake_bytes_preserve_unorm_rounding_at_every_transition() {
+        use crate::world::surfaces::unorm;
+        let signed = |x: f32| unorm((128. + 127. * x) / 255.);
+        for n in 0..255 {
+            let threshold = n as f32 + 0.5;
+            let t = (threshold - 128.) / 127.;
+            for adjust in [f32::next_down, std::convert::identity, f32::next_up] {
+                let x = adjust(t);
+                let y = adjust(-t);
+                let h = adjust(t * Ripple::LIMIT_M);
+                let foam = adjust(threshold / 255.);
+                assert_eq!(
+                    wake_pixel(x, y, h, foam),
+                    [
+                        signed(x),
+                        signed(y),
+                        signed(h / Ripple::LIMIT_M),
+                        unorm(foam)
+                    ]
+                );
+            }
+        }
+        assert_eq!(wake_pixel(-2., 2., 0., 1.5), [0, 255, 128, 255]);
+    }
 
     fn view(tick: u32, x: f32, rpm: f32) -> View {
         View {
