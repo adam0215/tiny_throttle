@@ -18,6 +18,7 @@ scripts/check-paths
 scripts/check-boundaries
 scripts/test-bundle
 scripts/test-review
+scripts/test-environments
 python3 -B art/test_inspection.py
 python3 -B art/test_fittings.py
 python3 -B art/test_forms.py

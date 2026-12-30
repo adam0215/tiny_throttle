@@ -1,0 +1,85 @@
+#!/usr/bin/env python3
+"""Check timing and camera comparisons without a GPU."""
+import argparse
+import contextlib
+import io
+import json
+import os
+from pathlib import Path
+import runpy
+import tempfile
+import unittest
+from unittest.mock import patch
+
+flight = runpy.run_path(str(Path(__file__).with_name("check-environments")))
+COLUMNS = "frame,motion,luma,black_pct,white_pct,p95,outside_8_pct\n"
+FIRST = "9,yaw,90,1,1,0,4\n"
+SECOND = "3,roll,120,0,4,0,5\n"
+
+
+class EnvironmentTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+
+    def series(self, name, frames, rows=FIRST + SECOND):
+        folder = self.root / name
+        folder.mkdir(exist_ok=True)
+        (folder / "frames.json").write_text(json.dumps(frames))
+        (folder / "views.csv").write_text(COLUMNS + rows)
+        return folder
+
+    def summary(self, frames, rows=FIRST + SECOND, against=None):
+        folder = self.series("trial", frames, rows)
+        with contextlib.redirect_stdout(io.StringIO()):
+            flight["compare"](folder, against, 1)
+        return json.loads((folder / "summary.json").read_text())
+
+    def test_require_both_mean_and_nearest_rank_p95(self):
+        times = [16_000_000] * 30 + [14_000_000] * 570
+        result = self.summary(times)
+        self.assertTrue(result["within_budget"])
+        self.assertEqual(result["measurements"]["p95_ms"], 14.)
+        self.assertEqual(result["measurements"]["mean_ms"], 14.1)
+        times[30] = 16_000_000
+        self.assertFalse(self.summary(times)["within_budget"])
+        times[30], times[0] = 14_000_000, 160_000_000
+        self.assertFalse(self.summary(times)["within_budget"])
+
+    def test_reject_incomplete_or_invalid_frames(self):
+        for frames in ([], [1]*599, [1]*1200, [1.5]*600, [True]*600, [0]*600, [2**64-1]*600):
+            with self.subTest(sample=frames[:1], length=len(frames)), self.assertRaises(ValueError):
+                self.summary(frames)
+
+    def test_join_by_frame_and_motion_in_any_order(self):
+        old = self.series("old", [14_000_000]*600)
+        rows = "3,roll,110,1,3,2,7\n9,yaw,92,0,2,2,1\n"
+        result = self.summary([15_000_000]*600, rows, old)
+        self.assertEqual(result["difference"]["luma"], -4.)
+        self.assertEqual(result["largest_luma_change"], {"3 roll": -10.})
+        self.assertEqual(result["largest_outside_8_pct_change"], {"9 yaw": -3.})
+        with self.assertRaises(ValueError):
+            self.summary([1]*600, FIRST, old)
+
+    def test_every_measurement_is_finite_and_unique(self):
+        for rows in ("", FIRST*2, "1,yaw,2,3\n", "1,yaw,1,2,3,NaN,4\n",
+                     "1,yaw,inf,2,3,4,5\n", "3,,1,2,3,4,5\n", "-1,yaw,1,2,3,4,5\n"):
+            with self.subTest(rows=rows), self.assertRaises(ValueError):
+                self.summary([1]*600, rows)
+
+    def test_run_names_and_serial_measurement(self):
+        tag = flight["tag"]
+        self.assertEqual(tag("Test 1"), "Test 1")
+        for value in ("", ".", "..", "a/b", "a\\b", "two\nlines"):
+            with self.subTest(value=value), self.assertRaises(argparse.ArgumentTypeError):
+                tag(value)
+        with patch.dict(os.environ, TT_STREAM="1"), patch("subprocess.run") as request:
+            flight["run"]("varvet", "--bench", laps=3)
+            env = request.call_args.kwargs["env"]
+            self.assertEqual((env["TT_STREAM"], env["TT_LAPS"]), ("0", "3"))
+            self.assertEqual(os.environ["TT_STREAM"], "1")
+
+
+if __name__ == "__main__":
+    unittest.main()

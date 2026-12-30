@@ -2,7 +2,9 @@
 """Replay stored cameras for visual comparison. Time independent full-game laps."""
 import argparse
 import csv
+import io
 import json
+import math
 import os
 from pathlib import Path
 import shutil
@@ -12,32 +14,62 @@ import subprocess
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "target" / "flights"
 WORLDS = ("varvet", "skaret", "appelbacken", "koket", "blueprint")
+COLUMNS = ["frame", "motion", "luma", "black_pct", "white_pct", "p95", "outside_8_pct"]
 
 
 def run(world, *args, laps=1):
-    env = dict(os.environ, TT_WORLD=world, TT_LAPS=str(laps))
+    env = dict(os.environ, TT_WORLD=world, TT_LAPS=str(laps), TT_STREAM="0")
     subprocess.run(["cargo", "fly", *args], cwd=ROOT, env=env, check=True)
 
 
+def bounded_text(path):
+    limit = 16 * 1024 * 1024
+    with path.open("rb") as file:
+        data = file.read(limit + 1)
+    if len(data) > limit:
+        raise ValueError(f"Oversized report in {path}")
+    return data.decode("utf-8")
+
+
+def measurements(path):
+    rows = csv.reader(io.StringIO(bounded_text(path)))
+    if next(rows, []) != COLUMNS:
+        raise ValueError(f"Unexpected camera measurements in {path}")
+    views = {}
+    for row in rows:
+        if not row:
+            continue
+        if len(row) != len(COLUMNS) or not row[0].isascii() or not row[0].isdigit() or not row[1]:
+            raise ValueError(f"Incomplete camera measurement in {path}")
+        pose = int(row[0]), row[1]
+        if pose in views or pose[0] >= 2**64:
+            raise ValueError(f"Duplicate or invalid camera pose {pose} in {path}")
+        reading = dict(zip(COLUMNS[2:], map(float, row[2:]), strict=True))
+        if not all(map(math.isfinite, reading.values())):
+            raise ValueError(f"Non-finite measurement at {pose} in {path}")
+        views[pose] = reading
+    if not views:
+        raise ValueError(f"No camera measurements in {path}")
+    return views
+
+
 def results(folder, laps=None):
-    with (folder / "views.csv").open() as stream:
-        rows = list(csv.DictReader(stream))
-    frames = json.loads((folder / "frames.json").read_text())
-    if not rows or not frames or len(frames) % 600 or min(frames) <= 0:
+    frames = json.loads(bounded_text(folder / "frames.json"))
+    if (not isinstance(frames, list) or not frames or len(frames) % 600
+            or any(type(t) is not int or t <= 0 for t in frames) or sum(frames) >= 2**64):
         raise ValueError(f"Incomplete lap in {folder}")
     if laps is not None and len(frames) != 600 * laps:
         raise ValueError(f"Expected {laps} laps in {folder}")
-    planes = {(int(row["frame"]), row["motion"]): row for row in rows}
+    planes = measurements(folder / "views.csv")
     metrics = {
         "mean_ms": statistics.mean(frames) / 1e6,
         "p95_ms": sorted(frames)[len(frames) - len(frames) // 20 - 1] / 1e6,
-        "luma": statistics.mean(float(r["luma"]) for r in rows),
-        "black_pct": statistics.mean(float(r["black_pct"]) for r in rows),
-        "white_pct": statistics.mean(float(r["white_pct"]) for r in rows),
     }
-    for motion in sorted({row["motion"] for row in rows}):
+    for name in ("luma", "black_pct", "white_pct"):
+        metrics[name] = statistics.mean(row[name] for row in planes.values())
+    for motion in sorted({motion for _, motion in planes}):
         metrics[motion + "_pct"] = statistics.mean(
-            float(row["outside_8_pct"]) for row in rows if row["motion"] == motion
+            row["outside_8_pct"] for (_, name), row in planes.items() if name == motion
         )
     return metrics, planes
 
@@ -52,20 +84,22 @@ def compare(folder, reference, laps):
         report["difference"] = {key: value - baseline[key] for key, value in metrics.items()}
         for name in ("luma", "outside_8_pct"):
             changes = {
-                f"{frame} {motion}": float(row[name]) - float(previous[frame, motion][name])
+                f"{frame} {motion}": row[name] - previous[frame, motion][name]
                 for (frame, motion), row in views.items()
             }
             worst = max(changes, key=lambda pose: abs(changes[pose]))
             report["largest_" + name + "_change"] = {worst: changes[worst]}
     report["within_budget"] = max(metrics["mean_ms"], metrics["p95_ms"]) <= 1000 / 70
-    text = json.dumps(report, indent=2)
+    text = json.dumps(report, indent=2, allow_nan=False)
     (folder / "summary.json").write_text(text + "\n")
     print(folder, text, flush=True)
 
 
 def tag(name):
-    if not name or Path(name).name != name or name in (".", ".."):
+    if not name or Path(name).name != name or name in (".", "..") or "\\" in name:
         raise argparse.ArgumentTypeError("Use a single run name")
+    if any(ord(c) < 32 for c in name):
+        raise argparse.ArgumentTypeError("Remove control characters from the run name")
     return name
 
 
@@ -79,9 +113,14 @@ def main():
     if not 1 <= args.laps <= 120:
         parser.error("--laps must be between 1 and 120")
     worlds = args.world or WORLDS
+    if len(set(worlds)) != len(worlds):
+        parser.error("Select each world once")
     if args.against:
         for world in worlds:
-            results(OUT / args.against / world)
+            source = OUT / args.against / world
+            results(source)
+            if not (source / "camera.track").is_file():
+                parser.error(f"Missing camera track in {source}")
     dest = OUT / args.name
     dest.mkdir(parents=True, exist_ok=False)
     for world in worlds:
