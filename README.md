@@ -86,13 +86,46 @@ Gallery and stability previews use 960 × 540. Flight and workshop stills
 use 1280 × 720 in preview mode. Videos, camera tracks and timing laps keep
 their normal dimensions. Set `TT_GALLERY_DIR` to choose a gallery folder.
 
-To inspect an existing recording, use `scripts/review-recording` or pass a
+### Check playback
+
+`cargo fly --audio-test` runs the mixer for ten seconds and sends silence to
+the default output. It reports the device period, queue depth, shortfalls and
+driver overloads. To check recovery under load, the first command below delays
+the producer by 15 ms twice a second. The second plays the actual flight audio
+and compares the stereo device buffer with the mix frame by frame.
+
+```sh
+TT_AUDIO_STALL_MS=15 cargo fly --audio-test 20
+TT_AUDIO_CHECK=1 TT_AUDIO_FPV=1 TT_WORLD=varvet cargo fly --window-test
+```
+
+`TT_AUDIO_FPV=1` keeps the pilot view, sets motor volume to 33% and starts
+at 06:15. Add `TT_WINDOW_FULLSCREEN=1` to exercise fullscreen. Window tests
+use temporary settings and leave your pilot profile untouched.
+
+### Record and review
+
+Press left on the home page and select **Debug recording**. To add a voice
+note during a recording, press **M** or select **Microphone**. Press **M**
+again to mute. The microphone starts muted.
+
+To inspect an existing recording, run `scripts/review-recording` or pass a
 specific session folder. By default it selects the most recent session from
 Tiny Throttle and Tiny Throttle Blood under `~/Library/Application Support`.
 Use `--at 30` for the pose at 30 seconds, add `--render` for the recorded view
 or use `--notes` to locate audible intervals locally with FFmpeg. New flight
 samples preserve all four propeller angles. The reader also accepts older
 40-channel flight samples without angles.
+
+```sh
+scripts/review-recording --at 7.5 --render
+scripts/review-recording --notes
+TT_RECORD=1 TT_PICKER=1 TT_WORLD=koket cargo fly --window-test
+```
+
+The last command records the workshop, menu and flight in
+`target/recordings-test/`. Pass the resulting session folder to the review
+script to inspect this test separately from your saved flights.
 
 ## Controls
 
