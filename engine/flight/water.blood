@@ -121,7 +121,7 @@ pub fn Water.crest(w: Water) -> f32 {
 
 pub fn Water.intervals(w: Water, delta: V) -> u64 {
     let pitch: f32 = if w.wake.width == 0 { 0.125 } else { (w.wake.pitch * 0.5).min(0.125) }
-    if !w.profile.is_empty() {
+    if w.profile.len() == SHIP_PIXELS {
         for track in w.shipping.tracks {
             if track.hull.is_some() && track.wake_scale > 0.0 {
                 pitch = pitch.min(0.04 * track.wake_scale)
@@ -343,7 +343,7 @@ priv fn surface(w: Water, p: V, seconds: f32, probe: Probe, reuse: bool, mut gau
     }
     let returned = scatter(w, p, seconds)
     let local = ripple(w, p, seconds)
-    let ship = if w.profile.is_empty() { WaterSample {} } else { ship_wave(w, p, seconds, probe != .Height) }
+    let ship = if w.profile.len() == SHIP_PIXELS { ship_wave(w, p, seconds, probe != .Height) } else { WaterSample {} }
     let elevation = h * gain + returned.height + local.height + ship.height
     let depth = deep + elevation
     if probe is .Height { return WaterSample { height: w.level + elevation, depth } }

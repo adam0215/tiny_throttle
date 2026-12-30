@@ -32,7 +32,7 @@ priv fn valid_shipping(w: Water) -> bool {
 }
 
 priv fn shipping_limit(w: Water) -> f32 {
-    if w.profile.is_empty() { 0.0 } else { SHIP_WAKE_LIMIT }
+    if w.profile.len() == SHIP_PIXELS { SHIP_WAKE_LIMIT } else { 0.0 }
 }
 
 priv fn keel(pose: Pose) -> V {
