@@ -26,7 +26,7 @@ python3 -B art/test_forms.py
 python3 -B art/test_blend.py
 python3 -B art/test_astc.py
 cargo fmt --all --check
-rustfmt --edition 2024 --check scripts/no-heap.rs
+rustfmt --edition 2024 --check scripts/no-heap.rs scripts/skies.rs
 scripts/check-realtime
 
 if [ "$mode" = --portable ]; then

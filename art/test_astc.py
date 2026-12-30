@@ -2,6 +2,7 @@
 from pathlib import Path
 import runpy
 import struct
+import subprocess
 import tempfile
 import unittest
 
@@ -12,6 +13,13 @@ AUDIT = runpy.run_path(str(Path(__file__).resolve().parents[1] / "scripts/check-
 
 
 class TextureTests(unittest.TestCase):
+    def test_sky_decoder(self):
+        source = Path(__file__).resolve().parents[1] / "scripts/skies.rs"
+        with tempfile.TemporaryDirectory() as work:
+            program = Path(work) / "skies"
+            subprocess.run(["rustc", "--edition", "2024", "--test", source, "-o", program], check=True)
+            subprocess.run([program, "--quiet"], check=True)
+
     def test_astc_includes_a_full_block_for_tails_and_partial_rows(self):
         for width, height, tile, size in [(1, 1, 4, 16), (17, 7, 8, 48)]:
             data = bytes([0x13, 0xab, 0xa1, 0x5c, tile, tile, 1, width, 0, 0,
