@@ -232,57 +232,83 @@ fn response(field: &[Shoreline], k: usize, pitch: f32, s: Settings) -> [u8; 8] {
     ]
 }
 
-fn tiles(field: &[Shoreline], pitch: f32, s: Settings, region: u32) -> Vec<[u8; 8]> {
-    let cache = Cache::local();
-    let mut data = vec![[0; 8]; AREA];
+// The longest fetch ray samples 23 grid points past its starting cell.
+// A change across a tile boundary must invalidate both sides of that ray.
+fn tile_key(field: &[Shoreline], pitch: f32, s: Settings, x: usize, y: usize) -> u64 {
     const HALO: usize = 23;
-    for y in (0..EDGE).step_by(TILE) {
-        for x in (0..EDGE).step_by(TILE) {
-            let rows = y..(y + TILE).min(EDGE);
-            let cols = x..(x + TILE).min(EDGE);
-            let mut key = DefaultHasher::new();
-            key.write(b"shore-5");
-            key.write_usize(x);
-            key.write_usize(y);
-            for f in [s.level, s.wind, s.drift[0], s.drift[1], pitch] {
-                key.write_u32(f.to_bits());
+    let mut key = DefaultHasher::new();
+    key.write(b"shore-5");
+    key.write_usize(x);
+    key.write_usize(y);
+    for f in [s.level, s.wind, s.drift[0], s.drift[1], pitch] {
+        key.write_u32(f.to_bits());
+    }
+    for v in y.saturating_sub(HALO)..(y + TILE + HALO).min(EDGE) {
+        let bounds = index(x.saturating_sub(HALO), v)..index((x + TILE + HALO).min(EDGE), v);
+        for c in field.get(bounds).unwrap_or_default() {
+            for a in [c.depth, c.structure, c.distance, c.shelter] {
+                key.write_u32(a.to_bits());
             }
-            for v in y.saturating_sub(HALO)..(rows.end + HALO).min(EDGE) {
-                let bounds =
-                    index(x.saturating_sub(HALO), v)..index((cols.end + HALO).min(EDGE), v);
-                for c in field.get(bounds).unwrap_or_default() {
-                    for a in [c.depth, c.structure, c.distance, c.shelter] {
-                        key.write_u32(a.to_bits());
-                    }
-                }
-            }
-            let slot =
-                50000 + region * 100 + u32::try_from((y / TILE) * 9 + x / TILE).unwrap_or_default();
-            let hash = key.finish();
-            let length = rows.len() * cols.len() * 8;
-            let block = cache
-                .as_ref()
-                .and_then(|store| store.read(slot, hash, length))
-                .unwrap_or_else(|| {
+        }
+    }
+    key.finish()
+}
+
+fn tiles(field: &[Shoreline], pitch: f32, s: Settings, region: u32) -> Vec<[u8; 8]> {
+    use rayon::prelude::*;
+
+    let mut data = vec![[0; 8]; AREA];
+    let Some(cache) = Cache::local() else {
+        data.par_iter_mut()
+            .with_min_len(EDGE * 4)
+            .enumerate()
+            .for_each(|(i, cell)| *cell = response(field, i, pitch, s));
+        return data;
+    };
+
+    // Each worker owns complete rows in the result and disjoint cache slots.
+    // The last column and band contain just the far edge of the survey.
+    const COLUMNS: usize = EDGE.div_ceil(TILE);
+    const { assert!(COLUMNS * COLUMNS <= 100) }
+    let (rows, _) = data.as_chunks_mut::<EDGE>();
+    let (failures, first_error) = rows
+        .par_chunks_mut(TILE)
+        .enumerate()
+        .map(|(row, band)| {
+            let y = row * TILE;
+            let mut failed = 0_usize;
+            let mut first = None;
+            for x in (0..EDGE).step_by(TILE) {
+                let cols = x..(x + TILE).min(EDGE);
+                let slot = 50000
+                    + region * 100
+                    + u32::try_from(row * COLUMNS + x / TILE).unwrap_or_else(|_| unreachable!());
+                let hash = tile_key(field, pitch, s, x, y);
+                let length = band.len() * cols.len() * 8;
+                let block = cache.read(slot, hash, length).unwrap_or_else(|| {
                     let mut out = Vec::with_capacity(length);
-                    for row in rows.clone() {
-                        for col in cols.clone() {
-                            out.extend(response(field, index(col, row), pitch, s));
+                    for v in y..y + band.len() {
+                        for u in cols.clone() {
+                            out.extend(response(field, index(u, v), pitch, s));
                         }
                     }
-                    if let Some(store) = &cache
-                        && let Err(e) = store.write(slot, hash, &out)
-                    {
-                        eprintln!("Shore cache unavailable: {e}");
+                    if let Err(error) = cache.write(slot, hash, &out) {
+                        first.get_or_insert(error);
+                        failed += 1;
                     }
                     out
                 });
-            for (row, bytes) in rows.zip(block.chunks_exact(cols.len() * 8)) {
-                if let Some(target) = data.get_mut(index(cols.start, row)..index(cols.end, row)) {
-                    bytemuck::cast_slice_mut(target).copy_from_slice(bytes);
+                for (line, bytes) in band.iter_mut().zip(block.chunks_exact(cols.len() * 8)) {
+                    if let Some(target) = line.get_mut(cols.clone()) {
+                        bytemuck::cast_slice_mut(target).copy_from_slice(bytes);
+                    }
                 }
             }
-        }
+            (failed, first)
+        })
+        .reduce(|| (0, None), |(a, x), (b, y)| (a + b, x.or(y)));
+    if let Some(error) = first_error {
+        eprintln!("Shore cache unavailable · {failures} tiles · {error}");
     }
     data
 }
@@ -378,4 +404,37 @@ impl Shore {
             atlas: atlas.into_flattened(),
         }
     }
+}
+
+#[test]
+fn cache_follows_the_last_wave_sample_across_the_tile_edge() -> Result<(), &'static str> {
+    let place = crate::world::Place::Varvet;
+    let water = place.water().ok_or("missing harbour")?;
+    let open = Shoreline {
+        depth: 2.,
+        distance: MAX_SHORE,
+        ..Default::default()
+    };
+    let mut field = vec![open; AREA];
+    let read = |field: &[Shoreline]| {
+        (
+            tile_key(field, place.pitch(), water, TILE, TILE),
+            response(field, index(TILE, TILE), place.pitch(), water),
+        )
+    };
+
+    let before = read(&field);
+    field
+        .get_mut(index(TILE - 24, TILE))
+        .ok_or("far bank")?
+        .depth = -1.;
+    assert_eq!(read(&field), before);
+    field
+        .get_mut(index(TILE - 23, TILE))
+        .ok_or("near bank")?
+        .depth = -1.;
+    let after = read(&field);
+    assert_ne!(after.0, before.0);
+    assert_ne!(after.1, before.1);
+    Ok(())
 }

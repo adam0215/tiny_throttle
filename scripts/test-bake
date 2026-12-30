@@ -49,6 +49,15 @@ def verify(game, home):
     cache.rename(home / "verified")
     cache.write_text("occupied")
     run(*fixed, failure=str(cache))
+
+    # A flight can use the computed shore even if none of its tiles can
+    # be written. The offline mixer exercises that course without a GPU.
+    (home / "target").mkdir(exist_ok=True)
+    env = dict(os.environ, HOME=str(home), TT_WORLD="varvet", TT_CACHE="1")
+    flight = subprocess.run([game, "--listen"], cwd=home, env=env, text=True, capture_output=True)
+    warnings = [line for line in flight.stderr.splitlines() if "Shore cache" in line]
+    if flight.returncode or len(warnings) != 1 or "81 tiles" not in warnings[0]:
+        raise SystemExit(f"Expected one warning for the whole shore, got {flight.stderr}")
     if cache.read_text() != "occupied":
         raise SystemExit("Prewarm replaced an unrelated file")
 
