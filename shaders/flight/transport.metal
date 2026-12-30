@@ -212,7 +212,8 @@ inline float3 machine_light(float3 p, float3 n) {
         auto pair = strip_irradiance(d, n, 106.) + strip_irradiance(d - float3(0., 9., 0.), n, 106.);
         light += choose(warm, opal, p.x > 0.) * (26. * pair);
     }
-    if (x < 26. && p.y > -38.) {
+    // The spur tubes fade to zero within sqrt(164) metres of their ends.
+    if (p.x > -26. && p.x < 0. && p.y > -38. && p.y < -5.) {
         auto d = float3(-14.5, -18., 7.85) - p;
         auto pair = strip_irradiance(d, n, 164.) + strip_irradiance(d - float3(0., 8., 0.), n, 164.);
         light += opal * (33. * pair);
@@ -279,7 +280,7 @@ inline float3 tunnel_light(thread const Maps &maps, float3 p, float3 n) {
                 light += choose(cool, warm, abs(a) == 28.) * (27. * strip_irradiance(d, n, 106.));
         }
     }
-    if (x < 23. && p.y < 15.) {
+    if (x < 23. && p.y < 15. && p.y > -21.) {
         auto bay = floor((p.x - 5.) / 10.) * 10. + 5.;
         for (int i = 0; i < 2; ++i) {
             auto a = bay + 10. * float(i);
@@ -316,7 +317,8 @@ inline float3 tunnel_light(thread const Maps &maps, float3 p, float3 n) {
         if (crosscut != 0.) pair += strip_irradiance(d - float3(0., 8., 0.), n, 64.);
         light += cool * (13. * pair * (1. - smoothstep(3., 5., abs(p.x - crosscut))));
     }
-    if (p.y < 1.) light += machine_light(p, n);
+    // Only the two portals and the return reach the main tunnel.
+    if (p.y < -5. || (p.y < 1. && x > 40.)) light += machine_light(p, n);
     return 0.82 * light + work_lighting(maps, p + 0.021 * n, n, false);
 }
 

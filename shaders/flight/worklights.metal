@@ -79,26 +79,32 @@ inline float3 beam_light(thread const Maps &maps, uint slot, float3 p, float3 fa
 // Opposed beams only overlap in the three large chambers. The crosscuts
 // and supply tunnels each have one local circuit. The hard region edges
 // are beyond the cones or behind the continuous rock shell.
-inline float3 work_lighting(thread const Maps &maps, float3 p, float3 facing, bool dust) {
+inline uint lighting_circuit(float3 p) {
     auto x = abs(p.x);
-    auto east = choose(0u, 1u, p.x > 0.);
-    if (p.x > 74. && p.y < 0.) { return beam_light(maps, 9u, p, facing, dust); }
+    auto east = uint(p.x > 0.);
+    if (p.x > 74. && p.y < 0.) return 9u;
     if (p.y < -20.) {
-        if (p.y < -52.) { return float3(0.); }
-        if (x > 32.) {
-            auto slot = 2u * east;
-            return beam_light(maps, slot, p, facing, dust) + beam_light(maps, slot + 1u, p, facing, dust);
-        }
-        return beam_light(maps, 12u + east, p, facing, dust);
+        if (p.y < -52.) return 16u;
+        return choose(12u + east, 2u * east, x > 32.);
     }
-    if (p.y > 17.) { return beam_light(maps, 14u + east, p, facing, dust); }
-    if (x < 19.) {
-        return beam_light(maps, 4u, p, facing, dust) + beam_light(maps, 5u, p, facing, dust);
+    if (p.y > 17.) return 14u + east;
+    if (x < 19.) return 4u;
+    if (p.x > 60.) return 16u;
+    if (p.x < -60.) return 8u;
+    return choose(10u + east, 6u + east, x > 37.);
+}
+
+// Keep a single projection path per surface or volume sample. The first
+// six atlas tiles form three pairs. Slot 16 is outside the lit circuits.
+inline float3 work_lighting(thread const Maps &maps, float3 p, float3 facing, bool dust) {
+    auto slot = lighting_circuit(p);
+    if (slot == 16u) return float3(0.);
+    auto end = slot + choose(1u, 2u, slot < 6u);
+    auto light = float3(0.);
+    for (auto i = slot; i < end; i++) {
+        light += beam_light(maps, i, p, facing, dust);
     }
-    if (p.x > 60.) { return float3(0.); }
-    if (p.x < -60.) { return beam_light(maps, 8u, p, facing, dust); }
-    if (x > 37.) { return beam_light(maps, 6u + east, p, facing, dust); }
-    return beam_light(maps, 10u + east, p, facing, dust);
+    return light;
 }
 
 } // namespace scene
