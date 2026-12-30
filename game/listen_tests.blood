@@ -133,7 +133,7 @@ test "listen proof preserves each stereo sample of every flight, the stream and 
         // and reflections in the rising return behind the freight cage.
         // pilot_tests checks the original parked survey independently.
         let expected: [u32; 6] = [
-            0x712e9f7d, 0xf140d10b, 0xe84a2371, 0x618a7f73, 0x14a48073, 0x0ab1f565,
+            0x712e9f7d, 0xf140d10b, 0xe84a2371, 0x8ec189ba, 0x14a48073, 0xa93db4ca,
         ]
         for place in world.PLACES {
             updates.clear()

@@ -102,7 +102,8 @@ test "a notch switches diagonal before a folded crown retracts the shared points
     // shared vertices need one simultaneous step towards the clean cut.
     p[2] = flight.v(-0.2, -0.2, 0.0)
     let repaired = orient_cut(rest, quad, mut p)?
-    assert p[2] == flight.v(0.4, 0.4, 0.0)
+    // Halfway from −0.2 to 1 is 0.4 m, or 26214.4 survey steps.
+    assert p[2] == flight.v(26214.0, 26214.0, 0.0).div(65536.0)
     assert forward_pair(p, quad[0], repaired[0], flight.Z)
 
     let flat = [flight.X; 4]

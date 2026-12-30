@@ -4,6 +4,7 @@ namespace world
 // to the six ground loops around the perimeter and the five rock piers.
 priv fn verify_rock_topology(r: RockMesh) -> f32 {
     let edge = Vec.with_capacity<u64>(r.faces.len() * 3)
+    for point in r.points { assert point == survey_point(point) }
     let ground: u64 = 0
     let smallest = std.f32.INFINITY
     for ids in r.faces {

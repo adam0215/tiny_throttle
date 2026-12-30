@@ -23,8 +23,8 @@ pub struct Traffic {
     pub parts: [Fixture] = []
 }
 
-// The vessel and its trailing wave follow the same closed, unpitched
-// track. Sampling this path must never query the water it displaces.
+// The vessel and its trailing wave follow the same closed track.
+// Sampling this path must never query the water it displaces.
 @inline
 priv fn raw_pose(track: Track, keys: [Pose], time: f32) -> Option<Pose> {
     if track.frames == 0 || track.start.saturating_add(track.frames) > keys.len() { return .None }
@@ -43,8 +43,13 @@ priv fn Track.at(track: Track, keys: [Pose], time: f32, sea: Water) -> Option<Po
     if sea.width > 0 && track.hull is .Some(base) {
         let hull = base
         hull.pivot = pose.offset
-        hull.along = pose.rotation.rotate(hull.along)
-        hull.across = pose.rotation.rotate(hull.across)
+        // The wave sampler needs the horizontal waterplane even when
+        // engine thrust pitches the boat. Keep both support lengths.
+        let forward = keel(pose)
+        if forward.norm2() == 0.0 { return .Some(pose) }
+        let left = Z.cross(forward)
+        hull.along = forward.scale(base.along.x).add(left.scale(base.along.y))
+        hull.across = forward.scale(base.across.x).add(left.scale(base.across.y))
         let (point, tilt) = hull.frame(sea, time)
         return .Some(Pose { offset: point, rotation: tilt.mul(pose.rotation) })
     }

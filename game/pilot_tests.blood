@@ -13,6 +13,25 @@ priv fn floats(mut data: Vec<u8>, values: [f32]) {
     for x in values { data.push_u32_le(x.to_bits()) }
 }
 
+priv fn record_values(mut data: Vec<u8>, input: flight.Input, q: flight.Quad, m: sound.Mix, sources: [sound.Ambient]) {
+    data.push_u32_le(input.throttle.to_bits())
+    floats(mut data, input.axes.array())
+    floats(mut data, q.rpm())
+    floats(mut data, q.body.position.array())
+    floats(mut data, q.body.velocity.array())
+    floats(mut data, q.body.orientation.array())
+    floats(mut data, flight.lanes(q.motors.pack.load))
+    floats(mut data, m.shaft)
+    floats(mut data, [m.motor, m.tip, m.rush, m.wash, m.brake, m.speed, m.field.coverage])
+    for tap in m.field.reflections {
+        floats(mut data, [tap.delay, tap.gain.l, tap.gain.r, tap.cutoff])
+    }
+    for source in sources {
+        let level = m.field.level(source)
+        floats(mut data, [level.l, level.r, m.field.masks[source.id()]])
+    }
+}
+
 test "all 257400 flight and acoustic values in the five closed-loop recordings match" {
     provide { std.sys.Host, mac.Angles } {
         for place in [world.Place.Blueprint, .Varvet, .Appelbacken, .Skaret, .Koket] {
@@ -37,28 +56,38 @@ test "all 257400 flight and acoustic values in the five closed-loop recordings m
                     let state = session.quad
                     let hit = session.splash
                     lists.at(state, hit, course) { c => let _ = session.view(16.0 / 9.0, c, DELTA) }
-                    let q = session.quad
-                    let m = session.audio_mix()
-                    data.push_u32_le(b.input.throttle.to_bits())
-                    floats(mut data, b.input.axes.array())
-                    floats(mut data, q.rpm())
-                    floats(mut data, q.body.position.array())
-                    floats(mut data, q.body.velocity.array())
-                    floats(mut data, q.body.orientation.array())
-                    floats(mut data, flight.lanes(q.motors.pack.load))
-                    floats(mut data, m.shaft)
-                    floats(mut data, [m.motor, m.tip, m.rush, m.wash, m.brake, m.speed, m.field.coverage])
-                    for tap in m.field.reflections {
-                        floats(mut data, [tap.delay, tap.gain.l, tap.gain.r, tap.cutoff])
-                    }
-                    for source in RECORDED {
-                        let level = m.field.level(source)
-                        floats(mut data, [level.l, level.r, m.field.masks[source.id()]])
-                    }
+                    record_values(mut data, b.input, session.quad, session.audio_mix(), RECORDED)
                 }
             }?
             assert data.len() == 660 * LAP_VALUES * 4
             assert std.hash.crc32(data) == LAP_CRC[place.id()]
+        }
+    }
+}
+
+// Match the current playback survey in the Rust port. Each frame has 22
+// pilot and motor values, 11 levels, six echoes, ten voices and engine load.
+test "the six live laps agree on flight, reflections and moving machinery" {
+    provide { std.sys.Host, mac.Angles } {
+        let expected: [u32; 6] = [
+            0xf61e6931, 0xd00234a4, 0x09aba6d9, 0x961587ee, 0xfbe169e6, 0xec054250,
+        ]
+        for place in world.PLACES {
+            let site = place.scene()?.site()?
+            let session = Session.new(lap_settings(place))
+            let data = Vec.with_capacity<u8>(660 * 88 * 4)
+            site.with_course() { course =>
+                for frame in 0..(WARMUP + SAMPLES) {
+                    let b = pilot(frame, session)
+                    rehearsal_step(mut session, frame, course)?
+                    let _ = session.view(16.0 / 9.0, course, DELTA)
+                    let mix = session.audio_mix()
+                    record_values(mut data, b.input, session.quad, mix, sound.SOURCES)
+                    data.push_u32_le(mix.field.drive.to_bits())
+                }
+            }?
+            assert data.len() == 660 * 88 * 4
+            assert std.hash.crc32(data) == expected[place.id()]
         }
     }
 }

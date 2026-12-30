@@ -96,7 +96,11 @@ priv fn CutGrid.cap(mut g: CutGrid, corners: [u64; 4], h: u64, floor: bool) {
 
 priv fn CutGrid.extract(mut g: CutGrid) fails { workers.Invalid } {
     let w = g.stride
-    for i in 0..g.air.len() {
+    // Match the survey's (x, y) order, including the summation order
+    // of adjacent corners during the twenty smoothing passes.
+    let rows = g.air.len() / w
+    for cell in 0..g.air.len() {
+        let i = cell / rows + (cell % rows) * w
         let air = g.air[i]
         if air == 0 { continue }
         // Expose only air against rock. Ceiling winding is clockwise
@@ -114,7 +118,7 @@ priv fn CutGrid.extract(mut g: CutGrid) fails { workers.Invalid } {
         }
 
         let adjacent = [i - 1, i + w, i + 1, i - w]
-        for j in 0..4 {
+        for j in [0u64, 2, 3, 1] {
             let k = (j + 1) % 4
             let side = air & ~g.air[adjacent[j]]
             while side != 0 {
@@ -160,6 +164,13 @@ priv fn round_cut(mut points: Vec<flight.V>, rings: [Neighbours]) {
     }
 }
 
+// A 15 μm step stays exact across section boundaries. Clear signed
+// zeros so the rendering and contact keys agree at the origin.
+priv fn survey_point(p: flight.V) -> flight.V {
+    let v = p.scale(65536.0)
+    flight.v(v.x.round(), v.y.round(), v.z.round()).scale(1.0 / 65536.0).add(flight.V {})
+}
+
 // Check both triangles against the undisturbed crown. The closest pair
 // of opposite corners is usually the better diagonal, but a deep notch
 // at a tight turn can fold that diagonal back through the tunnel wall.
@@ -198,7 +209,7 @@ priv fn orient_cut(rest: [flight.V], quads: [[u64; 4]], mut points: [flight.V])
         // This keeps the result independent of the order of the cuts.
         for i in 0..points.len() {
             if !marked[i] { continue }
-            points[i] = points[i].add(rest[i]).scale(0.5)
+            points[i] = survey_point(points[i].add(rest[i]).scale(0.5))
             marked[i] = false
         }
     }
@@ -236,7 +247,7 @@ priv fn open_cut(move grid: CutGrid, surface: u32, deform: (flight.V, flight.V, 
         let cell = points[i].scale(2.0)
         let n = rock.normals[i].unit()
         let (offset, phase) = split_rock(rock.points[i], n, cell)
-        rock.points[i] = deform(rock.points[i], n, cell, offset)
+        rock.points[i] = survey_point(deform(rock.points[i], n, cell, offset))
         // The shader interpolates the two geological coordinates across
         // each facet, including where a fractured bed turns a corner.
         rock.grain.push([phase[0], phase[1], 18.0, 0.0])

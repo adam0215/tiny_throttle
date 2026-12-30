@@ -47,12 +47,22 @@ priv fn Facet.contains(t: Facet, p: V, n: V) -> bool {
 }
 
 priv fn facet_ray(t: Facet, p: V, delta: V) -> Option<Hit> {
-    let n = t.b.sub(t.a).cross(t.c.sub(t.a)).unit()
+    let ab = t.b.sub(t.a)
+    let ac = t.c.sub(t.a)
+    let n = ab.cross(ac)
     let speed = delta.dot(n)
-    if speed == 0.0 { return .None }
-    let time = t.a.sub(p).dot(n) / speed
-    if time < 0.0 || time > 1.0 || !t.contains(p.add(delta.scale(time)), n) { return .None }
-    .Some(Hit { time, normal: if speed < 0.0 { n } else { n.neg() } })
+    if speed.abs() < 1e-12 { return .None }
+    let v = p.sub(t.a)
+    let time = -n.dot(v) / speed
+    if !(time >= 0.0 && time <= 1.0) { return .None }
+
+    // Test barycentric coordinates directly. Reconstructing the hit in
+    // world space loses precision along a long tunnel or at a shared edge.
+    let w = delta.cross(v).div(speed)
+    let x = w.dot(ac)
+    let y = -w.dot(ab)
+    if !(x.min(y) >= -0.00001 && x + y <= 1.00001) { return .None }
+    .Some(Hit { time, normal: if speed < 0.0 { n.unit() } else { n.unit().neg() } })
 }
 
 priv fn nearest_facet(t: Facet, p: V) -> V {
