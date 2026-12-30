@@ -86,10 +86,16 @@ def series(source, context):
     if json.loads((source / "context.json").read_text()) != context:
         raise ValueError(f"{source.name} was measured with a different build, processor or settings")
     modes = {v: k for k, v in CHECK["MODES"].items()}
-    mode = modes[(source / "mode.txt").read_text().strip()]
+    mode = modes.get((source / "mode.txt").read_text().strip())
+    if mode is None:
+        raise ValueError(f"Unknown timing mode in {source}")
     runs = {}
     with (source / "summary.csv").open() as summary:
-        for record in csv.DictReader(summary):
+        table = csv.DictReader(summary)
+        names = table.fieldnames
+        if not names or "route" not in names or len(set(names)) != len(names):
+            raise ValueError(f"Missing or repeated column in {source}/summary.csv")
+        for record in table:
             name = record["route"]
             if name not in LABELS or name in runs:
                 raise ValueError(f"Unknown or repeated take {name}")
@@ -97,7 +103,7 @@ def series(source, context):
             measured = CHECK["measure"](name, frames)
             if mode == "paced":
                 del measured["fps"], measured["worst_60_fps"]
-            if measured.keys() != record.keys() or any(
+            if measured.keys() != record.keys() or None in record.values() or any(
                 not math.isclose(value, float(record[key])) for key, value in measured.items() if key != "route"
             ):
                 raise ValueError(f"{source.name}/{name} does not match the recorded samples")
@@ -105,6 +111,26 @@ def series(source, context):
     if not runs:
         raise ValueError(f"No measurements in {source}")
     return dict(name=source.name, kind=mode, runs=runs)
+
+
+def pipe_take(args, sink, env, expected):
+    """Keep chapter boundaries exact even if adjacent captures are short and long."""
+    remaining = expected
+    buf = memoryview(bytearray(1024 * 1024))
+    with subprocess.Popen(args, cwd=ROOT, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE) as take:
+        try:
+            while count := take.stdout.readinto(buf):
+                if count > remaining:
+                    raise ValueError(f"Capture exceeded {expected} bytes")
+                sink.write(buf[:count])
+                remaining -= count
+        except BaseException:
+            take.kill()
+            raise
+    if take.returncode:
+        raise subprocess.CalledProcessError(take.returncode, args)
+    if remaining:
+        raise ValueError(f"Short capture, received {expected - remaining} of {expected} bytes")
 
 
 def render(out, title, routes):
@@ -130,8 +156,8 @@ def render(out, title, routes):
         with subprocess.Popen(args, stdin=subprocess.PIPE) as encoder:
             for name in routes:
                 print(f"{out.name} · {LABELS[name]}", flush=True)
-                subprocess.run([CHECK["GAME"], "--capture", name], cwd=ROOT, env=env,
-                               stdout=encoder.stdin, check=True)
+                pipe_take([CHECK["GAME"], "--capture", name], encoder.stdin, env,
+                          SIZE[0] * SIZE[1] * 4 * LENGTH * FPS)
         if encoder.returncode:
             raise subprocess.CalledProcessError(encoder.returncode, args)
     check_film(out, routes)
@@ -139,18 +165,20 @@ def render(out, title, routes):
 
 def check_film(path, routes=None):
     args = [
-        "ffprobe", "-v", "error", "-select_streams", "v",
+        "ffprobe", "-v", "error", "-protocol_whitelist", "file", "-select_streams", "v",
         "-show_entries", "stream=nb_frames,width,height,r_frame_rate:chapter=start_time,end_time:chapter_tags=title",
-        "-of", "json", path,
+        "-of", "json", path.absolute(),
     ]
     info = json.loads(subprocess.check_output(args))
+    if not info.get("streams") or not info.get("chapters"):
+        raise ValueError(f"Missing video or chapters in {path}")
     video = info["streams"][0]
     chapters = info["chapters"]
     if routes is None:
         names = {t[1]: t[0] for t in TAKES}
         routes = [names.get(c["tags"]["title"]) for c in chapters]
-        if not routes or None in routes or len(routes) != len(set(routes)):
-            raise ValueError(f"Unknown or repeated chapters in {path}")
+    if any(name not in LABELS for name in routes) or len(routes) != len(set(routes)):
+        raise ValueError(f"Unknown or repeated chapters in {path}")
     if ((video["width"], video["height"]) != SIZE or video["r_frame_rate"] != f"{FPS}/1"
             or int(video["nb_frames"]) != LENGTH * FPS * len(routes)):
         raise ValueError(f"Unexpected frame count, size or frame rate in {path}")

@@ -1,0 +1,116 @@
+#!/usr/bin/env python3
+"""Exercise the two clocks, the rolling second and the per-take capture pipe."""
+import csv
+import io
+import json
+from pathlib import Path
+import runpy
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+film = runpy.run_path(str(Path(__file__).with_name("review-fluids")))
+check = film["CHECK"]
+
+
+class Measurements(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+
+    def test_sixty_frame_window_never_crosses_a_warmup(self):
+        frames = [10_000_000] * 1200
+        frames[570:630] = [30_000_000] * 60
+        row = check["measure"]("dyk", frames)
+        self.assertEqual(row["worst_60_fps"], 50.)
+        self.assertEqual(row["misses_60hz"], 60)
+        self.assertEqual([row[k] for k in ("mean_ms", "p95_ms", "p99_ms")], [11., 10., 30.])
+        exact = [16_666_666] * 599 + [16_666_667]
+        self.assertEqual(check["measure"]("flight", exact)["misses_60hz"], 1)
+        for t in (0, True, 1.5, 2**64 - 1):
+            with self.subTest(t=t), self.assertRaises(ValueError):
+                check["measure"]("flight", [t] + exact[1:])
+
+    def test_trace_validates_both_clocks_and_every_column(self):
+        frames = [10_000_000] * 1200
+        serial = "release_ns,start_delay_ns,through_submit_ns,wait_ns\n"
+        stream = "interval_ns,gpu_ns,release_ns,through_submit_ns,observed_ns\n"
+        for i in range(len(frames)):
+            start = (i % 600) * 10_000_000
+            serial += f"{start},500,5000000,5000000\n"
+            stream += f"10000000,4000000,{start},5000000,{start + 10000000}\n"
+
+        def verify(text, streamed=False):
+            trace = self.root / "trace.csv"
+            trace.write_text(text)
+            check["verify_trace"](trace, frames, streamed)
+
+        verify(serial)
+        verify(stream, True)
+        for bad in (serial.replace(",500,", ",5100000,"), serial.replace("0,500,", "-1,500,", 1),
+                    serial.replace("wait_ns", "wait_ns,wait_ns"), serial.replace("5000000", "5100000", 1)):
+            with self.assertRaises(ValueError):
+                verify(bad)
+        for bad in (stream.replace(",4000000,", ",0,"), stream.replace("6000000000\n", "6033333334\n"),
+                    stream.replace("10000000,4000000", "10000001,4000000", 1)):
+            with self.assertRaises(ValueError):
+                verify(bad, True)
+
+    def test_summary_needs_unique_columns_and_matching_samples(self):
+        frames = [20_000_000] * 600
+        row = check["measure"]("flight", frames)
+        (self.root / "mode.txt").write_text(check["MODES"]["serial"])
+        (self.root / "context.json").write_text("{}")
+        (self.root / "flight.json").write_text(json.dumps(frames))
+
+        def load(columns):
+            with (self.root / "summary.csv").open("w") as file:
+                writer = csv.DictWriter(file, fieldnames=columns)
+                writer.writeheader()
+                writer.writerow(row)
+            return film["series"](self.root, {})
+
+        names = list(reversed(row))
+        self.assertEqual(load(names)["runs"]["flight"]["misses_60hz"], 600)
+        with self.assertRaises(ValueError):
+            load(names + ["frames"])
+        row["fps"] += 1
+        with self.assertRaises(ValueError):
+            load(names)
+
+
+class Film(unittest.TestCase):
+    def test_check_bytes_per_take_before_starting_the_next(self):
+        for size in (7, 8, 9):
+            sent = io.BytesIO()
+            args = [sys.executable, "-c", f"import sys; sys.stdout.buffer.write(b'x' * {size})"]
+            if size == 8:
+                film["pipe_take"](args, sent, {}, 8)
+                self.assertEqual(sent.getvalue(), b"x" * 8)
+            else:
+                with self.assertRaises(ValueError):
+                    film["pipe_take"](args, sent, {}, 8)
+                self.assertLessEqual(len(sent.getvalue()), 8)
+        with self.assertRaises(subprocess.CalledProcessError):
+            film["pipe_take"]([sys.executable, "-c", "raise SystemExit(4)"], io.BytesIO(), {}, 8)
+
+    def test_old_chapter_order_and_repeated_takes(self):
+        movie = {"streams": [{"width": 1920, "height": 1080, "r_frame_rate": "60/1", "nb_frames": "1320"}],
+                 "chapters": [{"tags": {"title": film["LABELS"][name]},
+                               "start_time": i * 11, "end_time": (i+1) * 11}
+                              for i, name in enumerate(("dyk", "rotor"))]}
+        with patch("subprocess.check_output", return_value=json.dumps(movie)) as probe:
+            self.assertEqual(film["check_film"](Path("test.mp4")), {"dyk": 0, "rotor": 11})
+            args = probe.call_args.args[0]
+            self.assertIn("-protocol_whitelist", args)
+            self.assertEqual(args[args.index("-protocol_whitelist") + 1], "file")
+        movie["chapters"][1]["tags"] = movie["chapters"][0]["tags"]
+        with patch("subprocess.check_output", return_value=json.dumps(movie)), self.assertRaises(ValueError):
+            film["check_film"](Path("test.mp4"))
+
+
+if __name__ == "__main__":
+    unittest.main()

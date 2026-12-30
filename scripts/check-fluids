@@ -42,24 +42,63 @@ def context():
 
 def measure(route, frames):
     """Treat laps as independent, including for the slowest rolling second."""
-    if not frames or len(frames) % SAMPLES or any(type(t) is not int or t <= 0 for t in frames):
+    if not isinstance(frames, list) or not frames or len(frames) % SAMPLES:
         raise ValueError(f"{route} has incomplete or invalid frame times")
+    total = window = worst = 0
+    for i, t in enumerate(frames):
+        if type(t) is not int or t <= 0 or total + t >= 2**64:
+            raise ValueError(f"Invalid frame time in {route} at sample {i}")
+        total += t
+        if i % SAMPLES == 0:
+            window = 0
+        if i % SAMPLES >= 60:
+            window -= frames[i - 60]
+        window += t
+        worst = max(worst, window)
 
     ordered = sorted(frames)
     n = len(frames)
-    worst = max(
-        sum(frames[i:i + 60])
-        for start in range(0, n, SAMPLES)
-        for i in range(start, start + SAMPLES - 59)
-    )
     return dict(
-        route=route, frames=n, fps=n * SECOND / sum(frames),
-        mean_ms=sum(frames) / n / 1e6,
+        route=route, frames=n, fps=n * SECOND / total,
+        mean_ms=total / n / 1e6,
         p95_ms=ordered[n - n // 20 - 1] / 1e6,
         p99_ms=ordered[n - n // 100 - 1] / 1e6,
         max_ms=ordered[-1] / 1e6, worst_60_fps=60 * SECOND / worst,
         misses_60hz=sum(t * 60 > SECOND for t in frames),
     )
+
+
+def verify_trace(path, frames, stream):
+    header = ("interval_ns,gpu_ns,release_ns,through_submit_ns,observed_ns" if stream
+              else "release_ns,start_delay_ns,through_submit_ns,wait_ns")
+    with path.open() as trace:
+        rows = csv.reader(trace)
+        if next(rows, []) != header.split(","):
+            raise ValueError(f"Unexpected timing columns in {path}")
+        for i, (row, frame) in enumerate(zip(rows, frames, strict=True)):
+            if not all(s.isascii() and s.isdecimal() and int(s) < 2**64 for s in row):
+                raise ValueError(f"Invalid nanoseconds in {path} at sample {i}")
+            if stream:
+                interval, busy, release, submitted, observed = map(int, row)
+                if busy == 0 or release + submitted > observed:
+                    raise ValueError(f"Invalid GPU clock or completion in {path}")
+                # The clocks have different origins. Compare durations over a
+                # whole lap, allowing a frame at each end for polling.
+                if i % SAMPLES == 0:
+                    epoch, gpu = observed, 0
+                else:
+                    gpu += interval
+                if (i + 1) % SAMPLES == 0:
+                    wall = observed - epoch
+                    if wall < 0 or abs(wall - gpu) * 30 > SECOND:
+                        raise ValueError(f"GPU and host span disagree in {path}")
+            else:
+                _, delay, submitted, wait = map(int, row)
+                if delay > submitted:
+                    raise ValueError(f"Invalid frame release in {path}")
+                interval = submitted + wait
+            if interval != frame:
+                raise ValueError(f"Trace disagrees with completion times in {path} at sample {i}")
 
 
 def record(route, folder, laps, paced, stream):
@@ -80,29 +119,9 @@ def record(route, folder, laps, paced, stream):
     timeline = folder / f"{route}-stages.csv"
     shutil.copyfile((TARGET / frame_file).with_suffix(".csv"), timeline)
     frames = json.loads(saved.read_text())
-    with timeline.open() as trace:
-        rows = list(csv.DictReader(trace))
-    if stream:
-        traced = [int(r["interval_ns"]) for r in rows]
-        if any(int(r["gpu_ns"]) <= 0 or int(r["release_ns"]) + int(r["through_submit_ns"]) > int(r["observed_ns"])
-               for r in rows):
-            raise ValueError(f"Invalid GPU clock or completion in {timeline}")
-        # The GPU and host clocks have different origins. Compare durations
-        # over a whole lap, allowing a frame at each end for polling.
-        for start in range(0, len(rows), SAMPLES):
-            lap = rows[start:start + SAMPLES]
-            wall = int(lap[-1]["observed_ns"]) - int(lap[0]["observed_ns"])
-            gpu = sum(traced[start + 1:start + SAMPLES])
-            if abs(wall - gpu) * 30 > SECOND:
-                raise ValueError(f"GPU and host span disagree in {timeline}: {gpu} vs {wall} ns")
-    else:
-        traced = [int(r["through_submit_ns"]) + int(r["wait_ns"]) for r in rows]
-        if any(not 0 <= int(r["start_delay_ns"]) <= int(r["through_submit_ns"]) for r in rows):
-            raise ValueError(f"Invalid frame release in {timeline}")
-    if traced != frames:
-        raise ValueError(f"Trace disagrees with completion times in {saved}")
-    if len(frames) != SAMPLES * laps:
+    if not isinstance(frames, list) or len(frames) != SAMPLES * laps:
         raise ValueError(f"Expected {SAMPLES * laps} samples in {saved}")
+    verify_trace(timeline, frames, stream)
     return frames
 
 
