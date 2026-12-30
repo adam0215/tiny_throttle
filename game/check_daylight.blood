@@ -79,7 +79,7 @@ priv fn check_daylight(mut take: Take, mut resources: metal.Resources, images: b
             // A different wave and wind phase at capture time must not
             // imprint a moving boat into the next static shadow atlas.
             let other = render.View { seconds: 17.625, wind: [3.0, 0.6], ..view }
-            render_check(mut take, other, render.GEOMETRY | render.OMIT_DRIFT | render.OMIT_WAKE)?
+            render_check(mut take, other, render.GEOMETRY | render.OMIT_DRIFT | render.OMIT_ROTOR_WAKE)?
         }
         let image = check_frame(mut take, view, render.FULL)?
         verify_view(mapped(take.scene.lists.cells) && mapped(take.scene.lists.regions),

@@ -134,7 +134,7 @@ priv fn disturb(cmd: metal.Id, map: Map, basin: Basin, mut wake: world.Wake, slo
     map.site.with_course() { course =>
         let disks = rotors.rings(course)
         for i in 0..4 { row(mut u.values, 86 + i, disks[i]) }
-        if !s.includes(OMIT_WAKE) {
+        if !s.includes(OMIT_ROTOR_WAKE) {
             let at = wake.update(rotors, course)
             row(mut u.values, 84, at)
             if at[3] > 0.0 {
@@ -148,7 +148,7 @@ priv fn disturb(cmd: metal.Id, map: Map, basin: Basin, mut wake: world.Wake, slo
             row(mut u.values, 23, column[1])
         }
     }
-    if !s.includes(OMIT_WAKE) && wake.changed { stream_wake(cmd, basin.bed, basin.updates.slot(slot), wake) }
+    if !s.includes(OMIT_ROTOR_WAKE) && wake.changed { stream_wake(cmd, basin.bed, basin.updates.slot(slot), wake) }
     if map.place == .Skaret && weight >= 0.0 {
         let grid = world.Lattice.around(v.lens.eye, level)
         for i in 0..97 { row(mut u.values, 154 + i, grid.cuts[i]) }

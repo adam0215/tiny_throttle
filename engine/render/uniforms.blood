@@ -19,7 +19,7 @@ pub const OMIT_AIRFRAME_REFLECTION: u32 = 256
 pub const OMIT_FLOOR: u32 = 512
 pub const OMIT_POST: u32 = 1024
 pub const OMIT_DRIFT: u32 = 2048
-pub const OMIT_WAKE: u32 = 4096
+pub const OMIT_ROTOR_WAKE: u32 = 4096
 
 pub fn Options.includes(s: Options, layer: u32) -> bool { (s.passes & layer) != 0 }
 pub fn Options.scenery(s: Options, v: View) -> bool { !v.showcase && s.mode != 1 && s.debug == 0 }
@@ -204,7 +204,7 @@ pub fn Uniforms.view(p: world.Place, v: View, s: Options, c: flight.Course, fiel
     row(mut data, 70, [s.bloom, flag(s.includes(OMIT_FLOOR)), drone.arm_x, drone.arm_y])
     row(mut data, 71, [p.id().to_f32(), v.seconds, s.water.to_f32(), if p.wet() { 1.0 } else { -1.0 }])
     hulls(mut data, p, c, v.seconds)
-    if p == .Skaret && c.traffic.tracks.len() == 2 && s.includes(OPAQUE) && !s.includes(OMIT_WAKE) {
+    if p == .Skaret && c.traffic.tracks.len() == 2 && s.includes(OPAQUE) {
         // Mooring zero is reserved. The other berths only use two
         // slopes, leaving tilt.zw free even with a full harbour.
         for i in 0..2 {

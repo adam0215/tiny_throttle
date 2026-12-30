@@ -183,8 +183,9 @@ priv fn check_wake(mut t: Take, place: world.Place, images: bool)
     std.sys.Stdio.eprintln("${place.name()} · ${loose.count} pixels of displaced material")
     verify_view(loose.count >= 140 && loose.count < w * h / 3, "Unexpected particle coverage")?
 
-    // Isolate the wave, then seek through zero and a long gap.
-    let empty = check_frame(mut t, view, fixed | render.OMIT_WAKE)?
+    // Remove only the aircraft's wave, then seek through zero and a long
+    // gap. Both frames must retain the same passing boat wakes.
+    let empty = check_frame(mut t, view, fixed | render.OMIT_ROTOR_WAKE)?
     let waves = changes(surface, empty, w)
     std.sys.Stdio.eprintln("${place.name()} · ${waves.count} pixels of propagated waves")
     if place == .Skaret {
