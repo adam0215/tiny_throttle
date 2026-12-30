@@ -766,6 +766,45 @@ mod tests {
         Ok(())
     }
 
+    // Recorded on Apple Silicon before the Blood port. A change in one
+    // observation feeds the pilot's next command in this closed loop.
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    #[test]
+    fn closed_loop_flights_match_the_recorded_motion_and_acoustics() -> Result<(), Error> {
+        for (place, expected) in [
+            (Place::Blueprint, 0x1ee43eda),
+            (Place::Varvet, 0xdef44ecc),
+            (Place::Appelbacken, 0xfe503c61),
+            (Place::Skaret, 0x4a50b558),
+            (Place::Koket, 0xc56bbd51),
+        ] {
+            let site = crate::world::TestSite::for_place(place);
+            let mut s = flight_session(place);
+            let mut crc = crc32fast::Hasher::new();
+            let mut count = 0;
+            for frame in 0..WARMUP + SAMPLES {
+                let input = pilot(frame, &s).input;
+                fly(&mut s, frame, site.course())?;
+                s.view(16. / 9., site.course(), STEP.as_secs_f32());
+                let q = &s.quad;
+                let channels = std::iter::once(input.throttle)
+                    .chain(input.axes)
+                    .chain(q.rpm())
+                    .chain(q.position_m())
+                    .chain(q.velocity_mps())
+                    .chain(q.orientation_xyzw())
+                    .chain(q.motor_load());
+                for value in channels.chain(s.audio_mix().monitor()) {
+                    crc.update(&value.to_le_bytes());
+                    count += 1;
+                }
+            }
+            assert_eq!(count, 660 * 84);
+            assert_eq!(crc.finalize(), expected, "{place:?}");
+        }
+        Ok(())
+    }
+
     #[test]
     fn through_the_opening_gates() -> Result<(), Error> {
         let mut s = Session::new(Settings::default());

@@ -16,6 +16,12 @@ On Apple Silicon, `cargo lab parity` compares the complete trajectories with the
 observations into a CRC32, normalising only the sign of zero. New scenarios and
 other platforms use `cargo lab check` with independent expectations and tolerances.
 
+On the same Mac architecture, `cargo test --locked --features native --bin tiny_throttle closed_loop_flights`
+checks the five benchmark laps without a GPU. The pilot reacts to each new pose.
+Each of the 3,300 frames contributes 84 values covering stick inputs, body motion,
+motors and the sound paths before mixing. The five reference checksums come from
+the original Apple Silicon recordings retained in the Blood port.
+
 Copy the closest JSON file here. The suite discovers every top-level JSON file in name order. Use a short recording, a descriptive name and an expected result derived from the behavior you want.
 
 - [Hover](hover.json) and [free fall](free-fall.json) check motion in SI units. World Z points up. The body starts level, facing +X. Velocity defaults to zero.

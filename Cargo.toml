@@ -91,6 +91,7 @@ fontdue = { version = "0.9", optional = true }
 
 [dev-dependencies]
 allocation-counter = "0.8"
+crc32fast = "1.5"
 
 [profile.dev.package.tiny_throttle]
 opt-level = 2

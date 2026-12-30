@@ -1,12 +1,40 @@
 //! Offline monitor. Feed the same command reader as the speaker callback
 //! and preserve fractional samples between simulation frames.
-use super::{Mix, Synth};
+use super::{Ambient, Mix, Synth};
 use kira::{Frame, command::command_writer_and_reader};
 use std::io::{self, Seek, Write};
 use std::time::Duration;
 
 const RATE: u32 = 48_000;
 const STRIDE: u32 = 4;
+
+impl Mix {
+    /// Ordered channels for comparing a flight before synthesis. Shaft speeds
+    /// and gains precede the six reflections and nine stereo sources.
+    pub fn monitor(&self) -> impl Iterator<Item = f32> {
+        let paths = self.field.reflections.into_iter().flat_map(|tap| {
+            let [left, right] = tap.gain;
+            [tap.delay_s, left, right, tap.cutoff_hz]
+        });
+        let sources = Ambient::ALL.into_iter().flat_map(|source| {
+            let [left, right] = self.field.level(source);
+            [left, right, self.field.obstruction(source)]
+        });
+        self.shaft_hz
+            .into_iter()
+            .chain([
+                self.motor_gain,
+                self.tip_scale,
+                self.rush_gain,
+                self.wash_gain,
+                self.brake_gain,
+                self.airspeed,
+                self.field.enclosure(),
+            ])
+            .chain(paths)
+            .chain(sources)
+    }
+}
 
 #[derive(Default, Debug)]
 pub struct AudioReport {

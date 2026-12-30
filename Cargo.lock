@@ -2687,6 +2687,7 @@ dependencies = [
  "allocation-counter",
  "arrayvec",
  "bytemuck",
+ "crc32fast",
  "fontdue",
  "frottle-flight",
  "frottle-frame",
