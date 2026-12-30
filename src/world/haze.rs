@@ -9,17 +9,35 @@ use wgpu::*;
 const SIZE: [u32; 3] = [240, 136, 20];
 
 // All inputs to shaft_field that can change between relights. The sun
-// matrix, shadow atlas, place and logarithmic spacing live with Haze.
+// matrix, shadow atlas and place live with Haze.
 #[derive(Clone, Copy, PartialEq)]
 struct Rays {
     inverse: [f32; 16],
     eye: [f32; 4],
     dust: [f32; 4],
     volume: [f32; 4],
+    grid: [f32; 4],
     solar: [f32; 4],
     ambient: [f32; 4],
     key: [f32; 3],
     fog: f32,
+}
+
+impl From<&super::Uniforms> for Rays {
+    fn from(frame: &super::Uniforms) -> Self {
+        let [r, g, b, _] = frame.key;
+        Self {
+            inverse: frame.rays,
+            eye: frame.eye_showcase,
+            dust: frame.dust,
+            volume: frame.volume,
+            grid: frame.atmosphere,
+            solar: frame.solar,
+            ambient: frame.ambient,
+            key: [r, g, b],
+            fog: frame.air[0],
+        }
+    }
 }
 
 pub(super) struct Haze {
@@ -86,25 +104,14 @@ impl Haze {
         &self,
         encoder: &mut CommandEncoder,
         frame: &super::Uniforms,
-        submit: bool,
-    ) -> bool {
-        let [r, g, b, _] = frame.key;
-        let rays = Rays {
-            inverse: frame.rays,
-            eye: frame.eye_showcase,
-            dust: frame.dust,
-            volume: frame.volume,
-            solar: frame.solar,
-            ambient: frame.ambient,
-            key: [r, g, b],
-            fog: frame.air[0],
-        };
-        // Only a split flight pass submits the map before returning.
-        // An inspector or a one-buffer proof may still discard its encoder.
+    ) -> Option<impl FnOnce() + use<'_>> {
+        let rays = Rays::from(frame);
         if self.last.get() == Some(rays) {
-            return false;
+            return None;
         }
-        self.last.set(submit.then_some(rays));
+        // A new dispatch can overwrite the texture, but the host can
+        // still discard its encoder. Only publish the rays after submit.
+        self.last.set(None);
 
         let mut pass = encoder.begin_compute_pass(&ComputePassDescriptor {
             label: Some("Air, sunlight and dust"),
@@ -114,8 +121,39 @@ impl Haze {
         pass.set_bind_group(0, &self.group, &[]);
         let [w, h, _] = SIZE;
         pass.dispatch_workgroups(w.div_ceil(8), h.div_ceil(8), 1);
-        true
+        Some(move || self.last.set(Some(rays)))
     }
+}
+
+#[test]
+fn air_rays_track_the_camera_and_lighting_independently_of_motion_and_exposure() {
+    use bytemuck::Zeroable;
+
+    let base = super::Uniforms::zeroed();
+    let rays = Rays::from(&base);
+    let changes = |edit: fn(&mut super::Uniforms)| {
+        let mut frame = base;
+        edit(&mut frame);
+        assert!(Rays::from(&frame) != rays);
+    };
+    changes(|f| f.rays[13] = 1.);
+    changes(|f| f.eye_showcase[0] = 1.);
+    changes(|f| f.key[2] = 1.);
+    changes(|f| f.air[0] = 1.);
+    changes(|f| f.dust[0] = 1.);
+    changes(|f| f.volume[3] = 1.);
+    changes(|f| f.atmosphere[3] = 1.);
+    changes(|f| f.ambient[0] = 1.);
+    changes(|f| f.solar[3] = 1.);
+
+    let mut flight = base;
+    flight.body[12] = 3.;
+    flight.rpm[0] = 6000.;
+    flight.phase[0] = 0.3;
+    flight.key[3] = 0.5;
+    flight.location[1] = 22.;
+    flight.wind[0] = 5.;
+    assert!(Rays::from(&flight) == rays);
 }
 
 #[test]

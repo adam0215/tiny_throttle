@@ -60,6 +60,8 @@ struct Layers {
     scenery: bool,
 }
 
+type SubmitMaps = fn(&mut wgpu::CommandEncoder) -> Option<wgpu::SubmissionIndex>;
+
 enum Submission<F> {
     Together,
     Early(F),
@@ -132,19 +134,20 @@ impl World {
             target,
             view,
             None,
-            Submission::<fn(&mut wgpu::CommandEncoder)>::Together,
+            Submission::<SubmitMaps>::Together,
         )
     }
 
     /// The host can start the GPU on the maps while the CPU collects the
     /// visible instances. Both command buffers use this same camera pose.
+    /// Return the queue submission index, or None when discarding the frame.
     pub fn draw_flight<'a>(
         &self,
         queue: &wgpu::Queue,
         encoder: &'a mut wgpu::CommandEncoder,
         target: &wgpu::TextureView,
         view: &View,
-        submit_maps: impl FnOnce(&mut wgpu::CommandEncoder),
+        submit_maps: impl FnOnce(&mut wgpu::CommandEncoder) -> Option<wgpu::SubmissionIndex>,
     ) -> Option<wgpu::RenderPass<'a>> {
         self.render(
             queue,
@@ -157,13 +160,14 @@ impl World {
     }
 
     /// The offscreen check isolates early map submission from CPU scheduling.
+    /// As in draw_flight, only a submitted map is eligible for reuse.
     pub fn draw_split<'a>(
         &self,
         queue: &wgpu::Queue,
         encoder: &'a mut wgpu::CommandEncoder,
         target: &wgpu::TextureView,
         view: &View,
-        submit_maps: impl FnOnce(&mut wgpu::CommandEncoder),
+        submit_maps: impl FnOnce(&mut wgpu::CommandEncoder) -> Option<wgpu::SubmissionIndex>,
     ) -> Option<wgpu::RenderPass<'a>> {
         self.render(
             queue,
@@ -191,7 +195,7 @@ impl World {
             target,
             view,
             Some((phase, viewport)),
-            Submission::<fn(&mut wgpu::CommandEncoder)>::Together,
+            Submission::<SubmitMaps>::Together,
         ));
     }
 
@@ -329,7 +333,9 @@ impl World {
         view: &View,
         preview: Option<(f32, [f32; 2])>,
         frustum: &Frustum,
-        submission: Submission<impl FnOnce(&mut wgpu::CommandEncoder)>,
+        submission: Submission<
+            impl FnOnce(&mut wgpu::CommandEncoder) -> Option<wgpu::SubmissionIndex>,
+        >,
     ) -> Frame {
         let craft = self.craft(view.drone);
         let Layers {
@@ -381,13 +387,13 @@ impl World {
             }
             Submission::Together => None,
         };
-        let mut integrated = false;
+        let mut integrated = None;
         if !view.showcase
             && self.settings.mode != 1
             && self.profile_mask & passes::SCENERY != 0
             && let Some(haze) = &self.maps.haze
         {
-            integrated = haze.render(encoder, &uniforms, submit_maps.is_some());
+            integrated = haze.render(encoder, &uniforms);
         }
         if scenery
             && draw_water
@@ -408,10 +414,13 @@ impl World {
 
         // Let Metal integrate the air volume while the CPU encodes the
         // main pass. Only the diagnostic splits an unchanged map on purpose.
-        if (force_split || integrated || water_weight > 0.)
+        if (force_split || integrated.is_some() || water_weight > 0.)
             && let Some(submit) = submit_maps
         {
-            submit(encoder);
+            let sent = submit(encoder);
+            if let (Some(_), Some(publish)) = (sent, integrated) {
+                publish();
+            }
         }
 
         Frame {
@@ -430,7 +439,9 @@ impl World {
         target: &wgpu::TextureView,
         view: &View,
         preview: Option<(f32, [f32; 2])>,
-        submission: Submission<impl FnOnce(&mut wgpu::CommandEncoder)>,
+        submission: Submission<
+            impl FnOnce(&mut wgpu::CommandEncoder) -> Option<wgpu::SubmissionIndex>,
+        >,
     ) -> Option<wgpu::RenderPass<'a>> {
         let mut frustum = view.frustum();
         frustum.extend_detail(self.detail_scale);

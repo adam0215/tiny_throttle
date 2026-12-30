@@ -129,16 +129,19 @@ impl Renderer {
     ) -> (Option<wgpu::RenderPass<'a>>, bool) {
         let mut shadow_first = !view.showcase;
         let pass = world.draw_flight(&self.queue, encoder, target, view, |maps| {
-            self.submit_maps(maps);
             shadow_first = false;
+            self.submit_maps(maps)
         });
         (pass, shadow_first)
     }
 
-    pub(super) fn submit_maps(&self, encoder: &mut wgpu::CommandEncoder) {
+    pub(super) fn submit_maps(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+    ) -> Option<wgpu::SubmissionIndex> {
         let next = self.device.create_command_encoder(&Default::default());
         let maps = std::mem::replace(encoder, next);
-        self.queue.submit([maps.finish()]);
+        self.queue.submit([maps.finish()])
     }
 
     pub(super) fn render(
