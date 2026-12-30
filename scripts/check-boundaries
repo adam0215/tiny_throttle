@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Check resolved package identities instead of grepping dependency spellings."""
+"""Check resolved dependencies and the boundary around GPU waits and readbacks."""
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tomllib
@@ -18,6 +19,23 @@ allowed = {
 }
 
 root = Path(__file__).resolve().parents[1]
+
+# The shared readback module is also used by Studio. Look for actual method
+# calls (including Type::method) so comments and shader strings stay harmless.
+noncode = re.compile(r'//[^\n]*|/\*.*?\*/|r(#+)".*?"\1|"(?:[^"\\]|\\.)*"', re.S)
+readbacks = re.compile(
+    r"(?:\.|::)\s*(poll_all|copy_texture_to_buffer|map_async|get_mapped_range|resolve_query_set)\s*\("
+)
+for folder in (root / "src", root / "crates"):
+    for path in folder.rglob("*.rs"):
+        relative = path.relative_to(root)
+        code = noncode.sub(" ", path.read_text())
+        for operation in readbacks.findall(code):
+            if operation == "resolve_query_set" and relative != Path("src/rehearsal/profile.rs"):
+                sys.exit(f"{relative} · keep timestamp readbacks in src/rehearsal/profile.rs")
+            if relative != Path("src/rehearsal.rs") and Path("src/rehearsal") not in relative.parents:
+                sys.exit(f"{relative} · keep GPU waits and readbacks in rehearsal ({operation})")
+
 metadata = json.loads(subprocess.check_output(
     ["cargo", "metadata", "--locked", "--format-version=1", "--no-deps", "--all-features"],
     cwd=root,

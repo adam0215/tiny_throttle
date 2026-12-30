@@ -57,6 +57,17 @@ with tempfile.TemporaryDirectory() as tmp:
         run("git", "rm", "--cached", "-q", "--", path)
 
     run("scripts/check-boundaries")
+    inject("src/host.rs", '// instance.poll_all(true);\nconst MESSAGE: &str = "encoder.resolve_query_set("; ',
+           "scripts/check-boundaries")
+    for path, operation in [
+        ("src/host.rs", "instance . poll_all (true);"),
+        ("src/world/draw.rs", "encoder.copy_texture_to_buffer(image, buffer, size);"),
+        ("crates/studio/src/main.rs", "buffer.slice(..)\n.map_async(mode, callback);"),
+        ("src/world.rs", "wgpu::BufferSlice::get_mapped_range(&view);"),
+    ]:
+        inject(path, operation, "scripts/check-boundaries", reject="GPU waits and readbacks")
+    inject("src/rehearsal.rs", "encoder.resolve_query_set(&queries, 0..2, &buffer, 0);",
+           "scripts/check-boundaries", reject="timestamp readbacks")
     for kernel in ("frame", "flight"):
         inject(f"crates/{kernel}/Cargo.toml",
                """[target.'cfg(windows)'.dependencies]
