@@ -225,6 +225,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn luma_measures_display_primaries_independently_of_alpha() {
+        let rgba = [
+            [255, 0, 0, 0],
+            [0, 255, 0, 9],
+            [0, 0, 255, 5],
+            [255, 255, 255, 190],
+        ];
+        assert_eq!(luminance(rgba.as_flattened()), [54, 182, 19, 255]);
+    }
+
+    #[test]
     fn preview_shifts_are_measured_in_output_pixels() {
         for size in [SIZE, UVec2::new(960, 540)] {
             let (_, shift) = motions(1.2, size)[1];

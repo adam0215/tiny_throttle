@@ -15,7 +15,9 @@ const STRIDE: usize = 50;
 const THUMB: usize = WIDTH as usize / 4;
 
 fn track(place: Place, views: &[View]) -> Result<String, Error> {
-    let mut out = format!("flight-2 {} {WIDTH} {HEIGHT}\n", place.slug());
+    // Reserve about twelve characters per field for each 47-field pose.
+    let mut out = String::with_capacity(views.len() * 576);
+    writeln!(out, "flight-2 {} {WIDTH} {HEIGHT}", place.slug())?;
     for v in views {
         write!(out, "{} {} {}", v.drone.id(), u8::from(v.fpv), v.time)?;
         for value in v
@@ -196,6 +198,30 @@ fn thumbnail(pixels: &[u8], row: &mut [[u8; 4]], column: usize) {
     }
 }
 
+fn levels(reference: &[u8]) -> [f64; 3] {
+    let mut total = [0_u64; 3];
+    // Even an all-white block sums to just 65,280. Narrow partial sums
+    // let the compiler count shadows and highlights in the same SIMD pass.
+    for block in reference.chunks(256) {
+        let (mut sum, mut black, mut white) = (0_u16, 0_u16, 0_u16);
+        for &v in block {
+            sum += u16::from(v);
+            black += u16::from(v < 5);
+            white += u16::from(v > 250);
+        }
+        total[0] += u64::from(sum);
+        total[1] += u64::from(black);
+        total[2] += u64::from(white);
+    }
+    let [sum, black, white] = total;
+    let n = reference.len() as f64;
+    [
+        sum as f64 / n,
+        black as f64 * 100. / n,
+        white as f64 * 100. / n,
+    ]
+}
+
 pub(crate) fn run() -> Result<(), Error> {
     let settings = locations::environment()?;
     let place = settings.place;
@@ -245,10 +271,7 @@ pub(crate) fn run() -> Result<(), Error> {
             .ok_or("Contact sheet overflow")?;
         thumbnail(&rgba, row, shot % 3);
         let reference = luminance(&rgba);
-        let pixels = reference.len() as f64;
-        let mean = reference.iter().map(|&v| u64::from(v)).sum::<u64>() as f64 / pixels;
-        let black = reference.iter().filter(|&&v| v < 5).count() as f64 * 100. / pixels;
-        let white = reference.iter().filter(|&&v| v > 250).count() as f64 * 100. / pixels;
+        let [mean, black, white] = levels(&reference);
         let vp = view.vp;
         let fov = 2. * vp.row(1).truncate().length().recip().atan();
         for (name, warp) in motions(fov, SIZE) {
@@ -284,6 +307,58 @@ pub(crate) fn run() -> Result<(), Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exposure_counts_extremes_in_full_and_partial_blocks() {
+        assert_eq!(levels(&[0, 5, 250, 255]), [127.5, 25., 25.]);
+        assert_eq!(levels(&[255; 513]), [255., 0., 100.]);
+        assert_eq!(levels(&[0; 257]), [0., 100., 0.]);
+    }
+
+    #[test]
+    fn contact_sheet_keeps_single_pixel_highlights_and_neighbouring_tiles() {
+        let pixels: Vec<_> = (0..4 * WIDTH)
+            .map(|i| {
+                let red = if i % WIDTH < 4 { 128 } else { 80 };
+                let green = if i / WIDTH == 3 { 255 } else { 0 };
+                let blue = if i == 3 * WIDTH + 7 { 255 } else { 0 };
+                [red, green, blue, 255]
+            })
+            .collect();
+        let mut row = vec![[0; 4]; 3 * THUMB];
+        thumbnail(pixels.as_flattened(), &mut row, 1);
+        let [left, middle, right] = row.as_chunks::<THUMB>().0 else {
+            unreachable!("one row of three tiles")
+        };
+        assert!(left.iter().chain(right).all(|p| *p == [0; 4]));
+        let [first, second, rest @ ..] = middle;
+        assert_eq!(*first, [128, 64, 0, 255]);
+        assert_eq!(*second, [80, 64, 16, 255]);
+        assert!(rest.iter().all(|p| *p == [80, 64, 0, 255]));
+    }
+
+    #[test]
+    fn every_pilot_track_preserves_all_recorded_rays_and_times() -> Result<(), Error> {
+        for place in Place::ALL {
+            let site = crate::world::TestSite::for_place(place);
+            let path = record(place, site.course())?;
+            let data = track(place, &path)?;
+            let replayed = replay(place, &data)?;
+            assert_eq!(replayed.len(), path.len());
+            for (original, restored) in path.iter().zip(replayed) {
+                assert_eq!(restored.vp, original.vp);
+                assert_eq!(restored.body, original.body);
+                assert_eq!(restored.eye, original.eye);
+                assert_eq!(restored.time, original.time);
+                assert_eq!(restored.fpv, original.fpv);
+                assert_eq!(restored.drone, original.drone);
+                assert_eq!(restored.rpm, original.rpm);
+                assert_eq!(restored.wind, original.wind);
+                assert_eq!(restored.airflow, original.airflow);
+            }
+        }
+        Ok(())
+    }
 
     #[test]
     fn recorded_matrices_keep_skewed_rays_and_reject_non_rigid_poses() -> Result<(), Error> {
