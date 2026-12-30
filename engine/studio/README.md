@@ -49,9 +49,10 @@ These commands start from defaults, render with Metal and replace the previous o
 ```sh
 scripts/studio render -40 24 1.2
 scripts/studio render 'world skaret; shot harbour; time 3'
+scripts/studio render 'world skaret; shot rollers'
 scripts/studio proof 'drone whoop; orbit -45 34; zoom 1.12'
 scripts/studio proof 'world varvet; launch 2; tour 5.25'
-scripts/studio proof 'world bergrummet; launch 4; tour 6.0'
+scripts/studio proof 'world bergrummet; launch 5; tour 6.0'
 scripts/studio proof 'world appelbacken; shot barn; workspace lighting; probes on'
 scripts/studio proof 'workspace world; place Tractor 5 4 1.5 2.4 4 3 -23; focus'
 scripts/studio proof 'world skaret; place Tugboat 38 -50 5.186 20.887 7.762 13.932 8; focus'
@@ -87,7 +88,7 @@ For live edits, write commands to `target/studio.edit` while Studio is open. Sep
 | --- | --- |
 | `get` | Read JSON state including revision, colliders, bake time, cache hits, stale flag and profiling samples |
 | `world koket` | Visit blueprint, varvet, appelbacken, skaret, koket or bergrummet. Swedish spellings work too |
-| `launch 1`, `shot harbour` | Select a numbered start or a named camera. Varvet has `launch 4` (Container run). Äppelbacken has `launch 4` (Woodland) and `launch 5` (Mill bridge) |
+| `launch 1`, `shot harbour` | Select a numbered start or a named camera. Varvet has `launch 4` (Container run). Äppelbacken has `launch 4` (Woodland) and `launch 5` (Mill bridge). Bergrummet has `launch 5` (Turbine hall) and `launch 6` (Lift shaft) |
 | `tour on`, `tour off`, `tour 3.5` | Play, pause or seek to a time from 0 to 12 seconds |
 | `time 4` | Freeze the environment at the specified time in seconds without moving the camera |
 | `workspace model` | Choose model, material, world or lighting |
