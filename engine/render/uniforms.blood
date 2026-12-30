@@ -82,7 +82,9 @@ priv fn sun_projection(mut data: [f32], p: world.Place, sun: flight.V) {
 
 priv fn daylight(mut data: [f32], place: world.Place, s: Options, l: world.Daylight, field: [[f32; 4]; 4]) {
     sun_projection(mut data, place, l.direction)
-    vector(mut data, 25, l.direction, 0.0)
+    // The window and offscreen captures both encode sRGB after blending.
+    // Decode display swatches (including the blurred propellers) once.
+    vector(mut data, 25, l.direction, 1.0)
     vector(mut data, 30, l.direct, s.day.exposure)
     row(mut data, 31, [s.day.fog, s.indirect, s.softness, s.tone.to_f32()])
     switches(mut data, 32, [s.mode, s.debug, s.reflection, if s.stochastic { 1 } else { 0 }])
@@ -118,6 +120,18 @@ priv fn hulls(mut data: [f32], p: world.Place, course: flight.Course, seconds: f
 /// including contact spray, all moorings and the adaptive sea lattice.
 @derive(Copy)
 pub struct Uniforms { pub values: [f32; 1016] = [0.0; 1016] }
+
+test "blurred FPV blades are linear before mixing with the work lights" {
+    let p = world.Place.Bergrummet
+    let camera = View {
+        lens: world.Lens.look(flight.Y, flight.X, flight.Z, 1.0, 1.0)
+        fpv: true, aircraft: true, rpm: [12000.0; 4]
+    }
+    let u = Uniforms.view(p, camera, Options.at(p), flight.Course {}, [[0.0; 4]; 4], 1.0, 320, 180)
+    // The sealed gallery has no direct sun, but still uses an sRGB display.
+    assert u.values[120] == 0.0 && u.values[121] == 0.0 && u.values[122] == 0.0
+    assert u.values[103] == 1.0
+}
 
 test "weather adjusts live uniforms without changing baked light or material selection" {
     let v = View { lens: world.Lens.look(flight.Y, flight.X, flight.Z, 1.0, 1.0) }
