@@ -40,9 +40,9 @@ def forms(stem):
     return parts
 
 
-def components(stem):
+def components(models):
     result = {}
-    for mesh in forms(stem):
+    for mesh in models:
         if mesh.name in result:
             raise ValueError(f"Duplicate fitting {mesh.name}")
         result[mesh.name] = component(mesh)

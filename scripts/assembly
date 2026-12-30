@@ -12,13 +12,19 @@ from layouts import LAYOUTS
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("name", choices=LAYOUTS)
-parser.add_argument("path", nargs="?", type=Path, metavar="OUTPUT.glb")
+parser.add_argument("path", nargs="?", type=Path, metavar="OUTPUT.glb|OUTPUT.blend")
 args = parser.parse_args()
 path = args.path or Path("target") / f"{args.name}-assembly.glb"
-if path.suffix.lower() != ".glb":
-    parser.error("Choose a .glb output file")
+if path.suffix.lower() not in (".glb", ".blend"):
+    parser.error("Choose a .glb or .blend output file")
 try:
     data = assembly(args.name)
+    if path.suffix.lower() == ".blend":
+        import blend
+        from blend_file import LAYOUT
+        if path.resolve() == LAYOUT.resolve():
+            parser.error("Keep the Blender template intact and choose a different output")
+        data = blend.assembly(args.name, data)
     glb.publish(path, data)
     print(f"{path} · {len(data)} bytes")
 except (ValueError, OSError, subprocess.CalledProcessError) as exc:

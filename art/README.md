@@ -79,6 +79,28 @@ Before publishing an edit, carry the change back to the recipe and inspect
 a fresh build. Replace only the reviewed source and affected FMPs, then
 rebuild the distance resources.
 
+## Open a Blender project
+
+```sh
+scripts/fittings --recipe --blend farm/cycle
+scripts/assembly varvet target/varvet.blend
+```
+
+The first command adds `target/recipes/farm/cycle.blend` next to the GLB
+and OBJ. The unedited recipe keeps its original quads and larger polygons.
+With `--from`, `--edit` or an OBJ as the source, Blender gets the edited
+triangles. The assembly keeps the calibrated camera and two area lights.
+Contact shapes are parented to their models and start hidden. Reveal them
+in the Outliner to inspect their fit.
+
+The [writer](blend_file.py) uses a [fixed Blender 5.3.1 workspace](workshop/layout.blend)
+to build these files without launching Blender. Save your changes under
+a fresh name. The workspace supplies the Blender DNA and reference blocks.
+Its SHA-256 must match before the writer uses any field offsets. When
+updating the layout, verify the offsets and open all ten workbenches and
+nine assemblies in Blender before updating the checksum. The game bundle
+excludes this workspace.
+
 ## Äppelbacken
 
 The [round baler](baler.py) winds the cut crop around local Z in Blender.

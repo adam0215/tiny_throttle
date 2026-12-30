@@ -28,9 +28,9 @@ def run(stem, args):
     if args.model or args.edit:
         folder = "edited"
     base = Path("target") / folder / stem
-    model, source = base.with_suffix(".glb"), base.with_suffix(".obj")
+    model, source, project = (base.with_suffix(ext) for ext in (".glb", ".obj", ".blend"))
     for path in (args.model, args.edit):
-        if path and path.resolve() in (model.resolve(), source.resolve()):
+        if path and path.resolve() in (model.resolve(), source.resolve(), project.resolve()):
             raise ValueError("Choose different paths for input and output")
     changes = json.loads(read(args.edit, 1024**2)) if args.edit else None
     if args.edit and not isinstance(changes, list):
@@ -44,9 +44,13 @@ def run(stem, args):
             raise ValueError(f"The export differs from art/{stem}.obj")
         print(f"{stem} · {summary} · byte-for-byte match")
     else:
+        if args.blend:
+            import blend
+            glb.publish(project, blend.workbench(stem, result))
         glb.publish(model, result.preview)
         glb.publish(source, result.source)
-        print(f"{model} + {source} · {summary}")
+        extra = f" + {project}" if args.blend else ""
+        print(f"{model} + {source}{extra} · {summary}")
 
 
 if __name__ == "__main__":
@@ -54,11 +58,15 @@ if __name__ == "__main__":
     parser.add_argument("name", nargs="?", choices=TABLES)
     parser.add_argument("--check", action="store_true", help="Compare one or all workbenches without exporting")
     parser.add_argument("--recipe", action="store_true", help="Generate the local parts without reading an OBJ")
+    parser.add_argument("--blend", action="store_true", help="Also write a Blender 5.3 project")
     parser.add_argument("--from", type=Path, dest="model", metavar="EDITED.glb")
     parser.add_argument("--edit", type=Path, metavar="CHANGES.json")
+    for flag in ("--check", "--blend", "--recipe", "--edit", "--from"):
+        if sum(arg.split("=", 1)[0] == flag for arg in sys.argv[1:]) > 1:
+            parser.error(f"Specify {flag} once")
     args = parser.parse_args()
-    if args.check and (args.model or args.edit):
-        parser.error("Choose either --check or a workbench edit")
+    if args.check and (args.model or args.edit or args.blend):
+        parser.error("Choose either --check or a workbench export")
     if not args.check and not args.name:
         parser.error("Choose a workbench to export")
     try:

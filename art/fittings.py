@@ -28,6 +28,7 @@ class Workbench:
     parts: dict
     preview: bytes
     source: bytes
+    forms: list | None = None
 
     @property
     def triangles(self):
@@ -163,15 +164,19 @@ def preview(stem, parts):
 
 
 def build(stem, *, incoming=None, changes=None, recipe=False):
+    models = None
     if recipe:
         import recipes
-        parts = recipes.components(stem)
+        models = recipes.forms(stem)
+        parts = recipes.components(models)
     else:
         parts = components(stem)
     if incoming is not None:
         import_parts(parts, incoming)
     if changes is not None:
         revise(parts, changes)
+    if incoming is not None or changes is not None:
+        models = None
     binary = preview(stem, parts)
     import_parts(parts, binary, verify=True)
-    return Workbench(parts, binary, wavefront(TABLES[stem].site, parts))
+    return Workbench(parts, binary, wavefront(TABLES[stem].site, parts), models)
