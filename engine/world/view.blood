@@ -148,6 +148,29 @@ test "all gallery views project their target through the center pixel" {
     }
 }
 
+test "shared gallery camera positions and projections" {
+    // Row-major f32, folding signed zeros so the two camera paths
+    // agree even where a basis vector is aligned to a world axis.
+    let sums: [u32; 6] = [
+        0x9f499481, 0xcc6c6820, 0x0defaf40, 0x122071c3, 0xc15c7673, 0xff11efef,
+    ]
+    for p in PLACES {
+        let shots = p.gallery()
+        let bytes = Vec.with_capacity<u8>(112 * shots.len())
+        for s in shots {
+            bytes.push_str(s.name)
+            bytes.push(0)
+            for x in s.eye.array() { bytes.push_u32_le((x + 0.0).to_bits()) }
+            for x in s.target.array() { bytes.push_u32_le((x + 0.0).to_bits()) }
+            bytes.push_u32_le(s.fov.to_bits())
+            for row in s.lens(16.0 / 9.0).rows() {
+                for x in row { bytes.push_u32_le((x + 0.0).to_bits()) }
+            }
+        }
+        assert std.hash.crc32(bytes) == sums[p.id()]
+    }
+}
+
 test "the stream gallery matches the original camera matrix at 16 by 9" {
     // Row-major f32 bits derived from glam 0.34.4, DirectX reverse
     // infinite projection multiplied by the right-handed look-at view.

@@ -17,7 +17,8 @@ pub fn Place.gallery(p: Place) -> Vec<Shot> {
             shot("cabside", flight.v(-55.0, -0.1, 8.902), flight.v(-54.12, 4.355, 8.34), 0.891),
             shot("dock", flight.v(-70.0, -33.0, 7.4), flight.v(32.0, -36.0, 8.0), 1.14),
             shot("hall", flight.v(-29.0, 20.0, 11.0), flight.v(26.0, 23.0, 13.0), 1.18),
-            shot("hoist", flight.v(-21.39, 27.14, 11.49), flight.v(-17.0, 30.0, 10.81), 0.779),
+            shot("hoist", flight.v(-19.12, 27.14, 11.49), flight.v(-14.73, 30.0, 10.81), 0.779),
+            shot("bridge", flight.v(-26.8, 18.3, 17.4), flight.v(-14.73, 25.7, 20.72), 0.853),
             shot("stock", flight.v(-18.57, 31.84, 9.55), flight.v(-11.16, 35.25, 7.77), 0.722),
             shot("cranes", flight.v(-128.0, -83.0, 56.0), flight.v(0.0, -13.0, 9.0), 0.87),
             shot("slipway", flight.v(126.0, -122.0, 37.0), flight.v(22.0, -23.0, 10.0), 0.81),
@@ -49,6 +50,7 @@ pub fn Place.gallery(p: Place) -> Vec<Shot> {
         ],
         .Appelbacken => [
             shot("tractor", flight.v(2.55, -12.45, 25.9), flight.v(7.0, -16.0, 25.27), 0.79),
+            shot("headland", flight.v(-90.8, -2.54, 45.82), flight.v(-96.53, 2.5, 44.16), 0.702),
             shot("barn", flight.v(-24.0, 0.0, 25.7), flight.v(15.0, 0.0, 27.0), 1.04),
             shot("orchard", flight.v(-132.0, 54.0, 40.6), flight.v(-75.0, 54.0, 37.0), 1.0),
             shot("woodland", flight.v(-138.0, 55.0, 44.1), flight.v(-191.0, 59.0, 37.0), 0.91),
@@ -106,7 +108,6 @@ pub fn Place.gallery(p: Place) -> Vec<Shot> {
             shot("litter", flight.v(-31.37, 8.83, 24.37), flight.v(-30.99, 9.25, 24.016), 0.85),
             shot("furrows", flight.v(-128.0, 54.0, 39.66), flight.v(-119.0, 53.35, 38.35), 0.87),
             shot("cleats", flight.v(-131.11, 53.5793, 39.41), flight.v(-129.33, 53.0893, 39.0), 0.807),
-            field_road_view(),
         ],
         .Skaret => [
             shot("pier", flight.v(-66.0, -3.0, 2.7), flight.v(-24.0, 2.0, 3.0), 0.96),
@@ -215,9 +216,4 @@ pub fn Place.gallery(p: Place) -> Vec<Shot> {
             shot("staves", flight.v(-1.72, -0.057, 0.933), flight.v(-1.942, -0.108, 0.75), 0.71),
         ],
     }
-}
-
-priv fn field_road_view() -> Shot {
-    let center = tractor_run(4.0).pose.offset
-    shot("headland", center.add(flight.v(6.7, -4.6, 2.8)), center.add(flight.Z.scale(1.38)), 0.71)
 }
