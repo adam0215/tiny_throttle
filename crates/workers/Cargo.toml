@@ -43,3 +43,7 @@ audio_thread_priority = { version = "0.38", default-features = false, optional =
 [[example]]
 name = "compile-model"
 required-features = ["studio"]
+
+[[example]]
+name = "bake-audio"
+test = true

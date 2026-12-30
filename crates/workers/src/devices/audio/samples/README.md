@@ -11,4 +11,12 @@ These are edited excerpts of [CC0](https://creativecommons.org/publicdomain/zero
 | cement | [Metal scraping on cement](https://freesound.org/people/BehanSean/sounds/422431/) | BehanSean |
 | plank | [Close-miked plank](https://freesound.org/people/RutgerMuller/sounds/104013/) | RutgerMuller |
 
-To recut, run `scripts/bake-audio /path/to/masters` with FFmpeg, Python, NumPy and SciPy installed. Use one original file per ID with the Freesound filename. Keep the masters outside the repository. Normal builds use the checked-in cuts.
+To recut, run `scripts/bake-audio /path/to/masters` with FFmpeg on the path.
+Keep one original Freesound file per ID outside the repository. The
+[cutter](../../../../examples/bake-audio/main.rs) reads each master once up
+to the final cut. All thirteen clips must pass before any PCM file is
+replaced. Normal builds use the checked-in clips.
+
+Run `cargo test --locked -p frottle-workers --example bake-audio` to check
+the filter, onset and crossfades against the original PCM checksums on
+synthetic noise. This needs neither the master recordings nor FFmpeg.
