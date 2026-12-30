@@ -94,29 +94,32 @@ impl Rotors {
         seed: &mut u32,
         dt: f32,
     ) -> Frame {
-        let mut motors = Frame::ZERO;
-        let pan = [(1., 0.36), (0.36, 1.), (0.85, 0.40), (0.40, 0.85)];
-        let mut speed = 0.;
-        for ((((phase, hz), load), drift), (l, r)) in phases
+        // Keep the pressure generators in blade order for the shared seed.
+        // The four independent tones below can then run in SIMD lanes.
+        let mut sources = [[0.; 5]; 4];
+        for ((((phase, hz), load), drift), source) in phases
             .iter_mut()
             .zip(mix.shaft_hz)
             .zip(mix.load)
             .zip(&mut self.blades)
-            .zip(pan)
+            .zip(&mut sources)
         {
-            speed += hz * 0.25;
+            // The fastest shaft turns at 2 kHz. Output starts at 8 kHz.
             *phase += TAU * hz * dt;
             if *phase >= TAU {
-                *phase %= TAU;
+                *phase -= TAU;
             }
             let flutter = drift.flutter.sample(dt * (22. + 0.26 * hz), seed);
             // Each blade meets slightly different inflow. Interpolate one
             // pressure value per passage to broaden the blade tone in
             // proportion to RPM. The shaft phase remains continuous.
             let pressure = drift.passage.sample(dt * 3. * hz, seed);
+            *source = [*phase, hz, load, flutter, pressure];
+        }
+        let [a, b, c, d] = sources.map(|[phase, hz, load, flutter, pressure]| {
             // Load colours each blade passage without retuning its shaft.
             // Generate the overtones by recurrence from a single sin/cos pair.
-            let (s, c) = shaft_sin_cos(*phase);
+            let (s, c) = shaft_sin_cos(phase);
             let blade = s * (3. - 4. * s * s);
             let blade_cos = c * (4. * c * c - 3.);
             let harmonic = 2. * blade * blade_cos;
@@ -129,12 +132,16 @@ impl Rotors {
                 + 0.057 * blade_cos * flutter
                 + pressure * (0.12 + load * 0.070) * (blade_cos + 0.41 * harmonic + 0.25 * c);
             let amplitude = (hz * mix.tip_scale / 540.).min(1.).sqrt() * (0.94 + 0.16 * load);
-            motors += Frame::new(l, r) * (amplitude * tone);
-        }
-        let dry = motors * mix.motor_gain;
+            amplitude * tone
+        });
+        // Sum the panned rotors in the original order.
+        let left = a + 0.36 * b + 0.85 * c + 0.40 * d;
+        let right = 0.36 * a + b + 0.40 * c + 0.85 * d;
+        let dry = Frame::new(left, right) * mix.motor_gain;
         if mix.wash_gain + mix.brake_gain + mix.rush_gain == 0. {
             return dry;
         }
+        let speed = mix.shaft_hz.into_iter().sum::<f32>() * 0.25;
         let burst = self.envelope.sample(dt * (9. + 0.014 * speed), seed);
         // Recirculating wash buffets in the low register. Airbraking adds a
         // shorter, faster pressure front whose rate follows relative airspeed.
@@ -149,6 +156,23 @@ impl Rotors {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_single_wrap_covers_the_fastest_shafts_at_the_lowest_device_rate() {
+        let mix = Mix::new([120_000., 125_000., 51_765., 0.], 1., 0., false, [0.; 2]);
+        let mut rotors = Rotors::default();
+        let mut phases = [TAU.next_down(), 1.7, 4.1, 5.2];
+        let mut expected = phases;
+        let mut seed = 41;
+        let dt = 1. / 8_000.;
+        for _ in 0..4096 {
+            for (p, hz) in expected.iter_mut().zip(mix.shaft_hz) {
+                *p = (*p + TAU * hz * dt) % TAU;
+            }
+            rotors.sample(&mix, &mut phases, &mut seed, dt);
+            assert_eq!(phases, expected);
+        }
+    }
 
     #[test]
     fn shaft_and_blade_tones_track_the_whole_turn() {
