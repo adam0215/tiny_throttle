@@ -103,15 +103,7 @@ pub struct Pack<M = Mesh> {
 /// remain in the executable even when switching between worlds.
 pub type Embedded = LazyLock<Pack<MeshView<'static>>>;
 
-impl Pack<MeshView<'_>> {
-    pub fn outline_error_m(&self) -> f32 {
-        self.outline(|mesh, d| {
-            mesh.vertices()
-                .map(|v| dot(v.point, d))
-                .fold(f32::NEG_INFINITY, f32::max)
-        })
-    }
-}
+mod outline;
 
 impl Pack {
     /// Borrow the validated meshes in a compiled pack for scene preparation.
@@ -122,10 +114,6 @@ impl Pack {
     /// Materialise an editable pack for Studio's authoring tools.
     pub fn decode(bytes: &[u8]) -> Result<Self, &'static str> {
         Self::read(bytes)
-    }
-
-    pub fn outline_error_m(&self) -> f32 {
-        self.outline(support)
     }
 
     /// Optional third profiles. Zero entries share the second profile's GPU range.
@@ -188,18 +176,6 @@ impl Pack {
 }
 
 impl<M> Pack<M> {
-    // Sample the same face, edge and corner directions as the simplifier.
-    fn outline(&self, support: impl Fn(&M, Triple) -> f32) -> f32 {
-        self.parts
-            .iter()
-            .map(|part| {
-                directions()
-                    .map(|d| (support(&part.near, d) - support(&part.far, d)).abs())
-                    .fold(0., f32::max)
-            })
-            .fold(0., f32::max)
-    }
-
     pub fn distance_meshes<'a>(&self, bytes: &'a [u8]) -> Result<Vec<Option<M>>, &'static str>
     where
         M: From<MeshView<'a>>,
@@ -385,6 +361,7 @@ fn directions() -> impl Iterator<Item = Triple> {
     })
 }
 
+#[cfg(any(feature = "studio", test))]
 fn support(mesh: &Mesh, direction: Triple) -> f32 {
     mesh.vertices
         .iter()

@@ -74,6 +74,23 @@ fn embedded_model_is_bounded_and_lods_have_independent_uvs() -> Result<(), &'sta
 }
 
 #[test]
+fn packed_extents_match_all_twenty_six_silhouette_directions() -> Result<(), &'static str> {
+    let bytes = include_bytes!("../../../../art/tractor.fmp");
+    let editable = Pack::decode(bytes)?;
+    let mut worst = 0f32;
+    for part in &editable.parts {
+        for axis in directions() {
+            let change = support(&part.near, axis) - support(&part.far, axis);
+            worst = worst.max(change.abs());
+        }
+    }
+    assert!(worst > 0.);
+    assert_eq!(editable.outline_error_m(), worst);
+    assert_eq!(Pack::view(bytes)?.outline_error_m(), worst);
+    Ok(())
+}
+
+#[test]
 fn invalid_lengths_nan_and_out_of_range_indices_are_rejected() {
     let bytes = include_bytes!("../../../../art/tractor.fmp");
     for size in [0, 4, 19, 64, bytes.len() - 1] {
