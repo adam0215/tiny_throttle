@@ -367,7 +367,13 @@ inline ShipWave ship_wave(thread const Maps &maps, float2 p) {
         auto outboard = across / max(0.001, length(across));
         result.height = wave.r * (0.001 * scale * fade);
         result.slope = (aft * wave.g + outboard * wave.b) * (fade / 160.);
-        result.air = tap.a * fade;
+        // The chord shortens inside a turn. Let the inner whitecap
+        // disperse before it folds back towards the bow. Water still
+        // rises under it, and the propeller plume keeps its full width.
+        auto run = along + 4.43 * scale;
+        auto stretch = dot(delta, delta) / max(0.01, run * run + best);
+        auto flank = smoothstep(2. * scale, 3.84 * scale, metres);
+        result.air = tap.a * fade * mix(1., smoothstep(0.54, 0.94, stretch), flank);
         result.flow = aft * (0.63 - 0.42 * saturate(age)) + 0.29 * outboard;
     }
     return result;
