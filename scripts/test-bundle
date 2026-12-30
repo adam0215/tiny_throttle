@@ -12,6 +12,32 @@ MODEL = "art/tractor.fmp"
 
 
 class Resources(unittest.TestCase):
+    def test_rune_faces_and_notice_must_match_the_build(self):
+        verify = bundle["verify_fonts"]
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            fonts = root / "assets"
+            fonts.mkdir()
+            app = root / "Tiny Throttle.app"
+            binary = app / "Contents/MacOS/tiny_throttle"
+            binary.parent.mkdir(parents=True)
+            notice = app / "Contents/Resources/Notices/Inter-LICENSE.txt"
+            notice.parent.mkdir(parents=True)
+            (fonts / notice.name).write_bytes(b"license")
+            for name in ("Regular", "Medium", "SemiBold"):
+                (fonts / f"Inter-{name}.ttf.deflate").write_text(f"[{name}]")
+            binary.write_bytes(b"game[Regular][Medium][SemiBold]")
+            with self.assertRaisesRegex(ValueError, "Inter-LICENSE"):
+                verify(app, fonts)
+            notice.write_bytes(b"other")
+            with self.assertRaisesRegex(ValueError, "Inter-LICENSE"):
+                verify(app, fonts)
+            notice.write_bytes(b"license")
+            verify(app, fonts)
+            binary.write_bytes(b"game[Regular][SemiBold]")
+            with self.assertRaisesRegex(ValueError, "Inter-Medium"):
+                verify(app, fonts)
+
     def test_release_shortcut_follows_the_app_and_preserves_a_local_file(self):
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp)

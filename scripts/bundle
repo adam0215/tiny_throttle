@@ -4,6 +4,7 @@ import argparse
 import ctypes
 import hashlib
 import json
+import mmap
 import os
 from pathlib import Path
 import plistlib
@@ -20,6 +21,7 @@ TITLE = "Tiny Throttle"
 IDENTIFIER = "local.tinythrottle.rust"
 PROGRAM = "tiny_throttle"
 ICON = "TinyThrottle.icns"
+FONT_NOTICE = "Inter-LICENSE.txt"
 LIBRARY = "libSDL3.0.dylib"
 LOCAL_SDL = f"@loader_path/../Frameworks/{LIBRARY}"
 RESOURCE = re.compile(
@@ -80,6 +82,20 @@ def verify_inputs(root, binary, files):
         raise ValueError(f"Resource inventory differs from build inputs: {sorted(difference)}")
 
 
+def verify_fonts(app, fonts):
+    # Rune embeds the compressed faces in a dependency, outside the game's
+    # dep-info file. Check the faces that actually made it through the linker.
+    notice = regular(app, f"Contents/Resources/Notices/{FONT_NOTICE}")
+    if notice.read_bytes() != regular(fonts, FONT_NOTICE).read_bytes():
+        raise ValueError(f"Bundled {FONT_NOTICE} differs from Rune")
+    binary = regular(app, f"Contents/MacOS/{PROGRAM}")
+    with binary.open("rb") as stream, mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as game:
+        for weight in ("Regular", "Medium", "SemiBold"):
+            face = regular(fonts, f"Inter-{weight}.ttf.deflate")
+            if game.find(face.read_bytes()) < 0:
+                raise ValueError(f"Missing or modified font in the signed game: {face.name}")
+
+
 def linked(path):
     names = []
     for line in run("/usr/bin/otool", "-L", path).splitlines()[1:]:
@@ -118,7 +134,7 @@ def embed_sdl(contents, executable):
     seal(library)
 
 
-def stage(app, binary, packages, empty):
+def stage(app, binary, packages, fonts, empty):
     report = run(binary, "--check-assets", cwd=empty)
     files = inventory(report)
     verify_inputs(ROOT, binary, files)
@@ -149,6 +165,7 @@ def stage(app, binary, packages, empty):
     run("cargo", "run", "--quiet", "--locked", "-p", "frottle-workers",
         "--features", "lighting,studio", "--example", "icon", "--", iconset)
     run("/usr/bin/iconutil", "-c", "icns", "-o", resources / ICON, iconset)
+    shutil.copyfile(regular(fonts, FONT_NOTICE), notices / FONT_NOTICE)
     shutil.copyfile(ROOT / "src/world/color/LICENSE-MIT", notices / "Tony-McMapface.txt")
     for package, notice in (("libusb1-sys", "libusb/COPYING"),
                             ("audiopus_sys", "opus/COPYING"),
@@ -162,6 +179,7 @@ def stage(app, binary, packages, empty):
     embed_sdl(contents, executable)
     seal(app)
     verify_app(app)
+    verify_fonts(app, fonts)
     if run(executable, "--check-assets", cwd=empty) != report:
         raise ValueError("The signed application has different resources")
     verify_sources(ROOT, files)
@@ -208,6 +226,7 @@ def main():
     meta = json.loads(run("cargo", "metadata", "--offline", "--locked", "--format-version", "1",
                           "--features", "native", "--filter-platform", "aarch64-apple-darwin"))
     packages = {p["name"]: p for p in meta["packages"]}
+    fonts = Path(packages["rune-text-fonts"]["manifest_path"]).parent / "assets"
     output = Path(meta["target_directory"])
     destination = output / f"{TITLE}.app"
     with tempfile.TemporaryDirectory(prefix="bundle-", dir=output) as temp:
@@ -215,11 +234,12 @@ def main():
         empty.mkdir()
         if args.verify:
             verify_app(destination)
+            verify_fonts(destination, fonts)
             executable = destination / "Contents/MacOS" / PROGRAM
             verify_sources(ROOT, inventory(run(executable, "--check-assets", cwd=empty)))
         else:
             app = Path(temp) / destination.name
-            stage(app, output / "release" / PROGRAM, packages, empty)
+            stage(app, output / "release" / PROGRAM, packages, fonts, empty)
             install(app, destination)
             shortcut(destination)
     print(destination)
