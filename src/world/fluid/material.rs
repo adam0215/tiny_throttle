@@ -44,17 +44,13 @@ impl Patch {
 }
 
 impl Grid {
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "each patch centre is an interior flow cell"
-    )]
     pub(in crate::world) fn patches(&self) -> impl Iterator<Item = Patch> + '_ {
         (1..SIDE - 1).flat_map(move |y| {
             (1..SIDE - 1).map(move |x| {
                 let (u, v) = (x * STRIDE + 1, y * STRIDE + 1);
                 let i = v * N + u;
-                let incoming = Vec2::new(self.flux[i - 1].flow.x, self.flux[i - N].flow.y);
-                let velocity = (incoming + self.flux[i].flow) * 0.5;
+                let incoming = Vec2::new(self.flow(i - 1).x, self.flow(i - N).y);
+                let velocity = (incoming + self.flow(i)) * 0.5;
                 Patch {
                     slot: y * SIDE + x,
                     centre: Vec2::new(u as f32, v as f32) * DX,

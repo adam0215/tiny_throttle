@@ -1,6 +1,7 @@
 //! Compact free-surface and tracer solver. Store velocity on the east and
 //! north faces, head and density at cell centres. Each open face contributes
 //! equal and opposite fluxes to the two cells it joins. Walls have no flux.
+mod flux;
 mod history;
 pub(super) mod material;
 use glam::Vec2;
@@ -32,13 +33,6 @@ pub(super) struct Cell {
     pub dye: f32,
 }
 
-#[derive(Clone, Copy, Default)]
-struct Flux {
-    flow: Vec2,
-    mass: Vec2,
-    tracer: Vec2,
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Medium {
     Water,
@@ -60,7 +54,7 @@ pub(super) struct Grid {
     pub open: Vec<bool>,
     pub origin: Vec2,
     scratch: Vec<Cell>,
-    flux: Vec<Flux>,
+    flux: Vec<flux::Flux>,
     pressure: Vec<f32>,
     sponge: Vec<f32>,
 }
@@ -81,7 +75,7 @@ impl Grid {
             open,
             origin: Vec2::ZERO,
             scratch: vec![Cell::default(); CELLS],
-            flux: vec![Flux::default(); CELLS],
+            flux: vec![flux::Flux::default(); flux::PACKETS],
             pressure: vec![0.; CELLS],
             sponge,
         }
@@ -285,132 +279,6 @@ impl Grid {
     pub(super) fn step(&mut self, medium: Medium, current: Vec2) {
         self.step_with_spill(medium, current, |_, _, _, _| {});
     }
-
-    // In a vertical smoke section the tracer supplies buoyancy. The same
-    // pressure step transports a weakly compressible carrier instead of a
-    // column of varying depth. Damp acoustic modes at the open boundary.
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "Equal-size preallocated planes with a one-cell ghost ring"
-    )]
-    pub(super) fn step_with_spill(
-        &mut self,
-        medium: Medium,
-        current: Vec2,
-        mut spill: impl FnMut(usize, f32, Vec2, f32),
-    ) {
-        let smoke = medium == Medium::Smoke;
-        if smoke {
-            self.confine();
-        }
-        // Read velocities from a single time level, write into the spare plane.
-        let drag = if smoke { 0.982 } else { 0.989 };
-        let decay = if smoke { 0.991 } else { 0.984 };
-        for i in N..CELLS - N {
-            if !self.open[i] {
-                self.flux[i] = Flux::default();
-                self.scratch[i] = Cell::default();
-                continue;
-            }
-            let a = self.cells[i];
-            let b = self.cells[i + 1];
-            let c = self.cells[i + N];
-            let active = Vec2::new(f32::from(self.open[i + 1]), f32::from(self.open[i + N]));
-            let head = Vec2::new(b.head, c.head);
-            let forced = Vec2::new(self.pressure[i + 1], self.pressure[i + N]);
-            let gradient = (a.head + self.pressure[i]) - head - forced;
-            let mut u = a.velocity * drag + gradient * (G * RATIO);
-            // The two components live half a cell apart. Interpolate the
-            // transverse wind from the four faces bracketing each normal.
-            let west = self.cells[i - 1].velocity;
-            let south = self.cells[i - N].velocity;
-            let across =
-                0.25 * (a.velocity.x + west.x + c.velocity.x + self.cells[i + N - 1].velocity.x);
-            let along =
-                0.25 * (a.velocity.y + south.y + b.velocity.y + self.cells[i - N + 1].velocity.y);
-            let wx = Vec2::new(a.velocity.x, across) + current.x;
-            let wy = Vec2::new(along, a.velocity.y) + current.y;
-            let x = Vec2::select(wx.cmpge(Vec2::ZERO), west, b.velocity);
-            let y = Vec2::select(wy.cmpge(Vec2::ZERO), south, c.velocity);
-            u += ((x - a.velocity) * wx.abs() + (y - a.velocity) * wy.abs()) * RATIO;
-            if smoke {
-                u.y += DT * 2.7 * (a.dye + c.dye);
-            }
-            // With |u| <= 0.84 the upwind tracer can lose at most 90%
-            // of its mass across all four faces during a step.
-            u = u.clamp(Vec2::splat(-0.84), Vec2::splat(0.84)) * active * self.sponge[i];
-            self.scratch[i] = Cell { velocity: u, ..a };
-            let depth = if smoke {
-                Vec2::splat(DEPTH)
-            } else {
-                DEPTH + 0.5 * (head + a.head)
-            };
-            // The turbulent skin slips outward even when the depressed
-            // water underneath reaches equilibrium with a hovering rotor.
-            let skin =
-                ((self.pressure[i] - forced) * 32.).clamp(Vec2::splat(-0.24), Vec2::splat(0.24));
-            let flow = (u + current + skin).clamp(Vec2::splat(-0.84), Vec2::splat(0.84)) * active;
-            let upwind = Vec2::select(
-                flow.cmpge(Vec2::ZERO),
-                Vec2::splat(a.dye),
-                Vec2::new(b.dye, c.dye),
-            );
-            let mut mass = u * depth;
-            if !smoke {
-                // Transport the perturbation with the local orbital velocity.
-                let surface = Vec2::select(current.cmpge(Vec2::ZERO), Vec2::splat(a.head), head);
-                mass += current * surface * active;
-                // Limit the shared flux, not the height after integration.
-                // Each of four faces can spend at most a quarter of both
-                // the donor's available column and the receiver's freeboard.
-                let spare = Vec2::splat(EXCURSION);
-                let out = (spare + a.head).min(spare - head).max(Vec2::ZERO);
-                let back = (spare - a.head).min(spare + head).max(Vec2::ZERO);
-                mass = mass.clamp(-back * (0.25 / RATIO), out * (0.25 / RATIO));
-            }
-            self.flux[i] = Flux {
-                flow,
-                mass,
-                tracer: flow * upwind,
-            };
-        }
-        std::mem::swap(&mut self.cells, &mut self.scratch);
-        self.pressure.fill(0.);
-        for i in N..CELLS - N {
-            if !self.open[i] {
-                continue;
-            }
-            let east = self.flux[i];
-            let west = self.flux[i - 1];
-            let south = self.flux[i - N];
-            let rise = (west.mass.x + south.mass.y - east.mass.element_sum()) * RATIO;
-            let dye = (west.tracer.x + south.tracer.y - east.tracer.element_sum()) * RATIO;
-            let cell = &mut self.cells[i];
-            let level = cell.head + rise;
-            // Under-resolved steep fronts spill kinetic energy into bubbles.
-            // The limiter bounds the effective depth and hence the wave CFL.
-            let breaking = if smoke {
-                0.
-            } else {
-                (rise * 155. - 0.50).clamp(0., 1.) * (level * 42.).clamp(0., 1.)
-            };
-            cell.dye = ((cell.dye + dye) * decay + breaking * 0.43).clamp(0., 1.) * self.sponge[i];
-            cell.head = if smoke {
-                0.91 * level.clamp(-0.069, 0.069)
-            } else {
-                level
-            } * self.sponge[i];
-            if breaking > 0. {
-                spill(i, cell.head, cell.velocity, breaking);
-                // Charge each side of the breaker equally, including the
-                // west and south faces stored in the neighbouring cells.
-                let loss = 1. - 0.13 * breaking;
-                cell.velocity *= loss;
-                self.cells[i - 1].velocity.x *= loss;
-                self.cells[i - N].velocity.y *= loss;
-            }
-        }
-    }
 }
 
 #[cfg(test)]
@@ -421,6 +289,41 @@ impl Grid {
 mod tests {
     use super::*;
     const MID: usize = (N / 2) * N + N / 2;
+
+    #[test]
+    fn neighbouring_columns_exchange_mass_and_dye_once_across_each_face() {
+        // An isolated pair has one open face. Neither column reaches
+        // breaking height and the mean displacement is zero.
+        for left in MID - 4..MID {
+            for (stride, axis) in [(1, Vec2::X), (N, Vec2::Y)] {
+                for medium in [Medium::Water, Medium::Smoke] {
+                    let right = left + stride;
+                    let mut grid = Grid::new();
+                    grid.open.fill(false);
+                    grid.open[left] = true;
+                    grid.open[right] = true;
+                    grid.cells[left].head = 0.012;
+                    grid.cells[right].head = -0.012;
+                    grid.cells[left].dye = 1.;
+                    grid.step(medium, Vec2::ZERO);
+
+                    let smoke = medium == Medium::Smoke;
+                    let lift = if smoke && stride == N { 2.7 * DT } else { 0. };
+                    let speed = 0.024 * (G * RATIO) + lift;
+                    let transferred = speed * RATIO;
+                    let depth = (0.012 - speed * DEPTH * RATIO) * if smoke { 0.91 } else { 1. };
+                    let decay = if smoke { 0.991 } else { 0.984 };
+                    let (a, b) = (grid.cells[left], grid.cells[right]);
+                    assert_eq!(a.head, depth);
+                    assert_eq!(b.head, -depth);
+                    assert_eq!(a.velocity, axis * speed);
+                    assert_eq!(b.velocity, Vec2::ZERO);
+                    assert_eq!(a.dye, (1. - transferred) * decay);
+                    assert_eq!(b.dye, transferred * decay);
+                }
+            }
+        }
+    }
 
     #[test]
     fn skimming_transfers_the_full_impulse_without_crossing_a_wall_or_adding_water() {
