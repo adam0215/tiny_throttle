@@ -15,17 +15,25 @@ pub struct Eye {
 
 pub fn Eye.adapt(mut eye: Eye, view: View, place: world.Place, course: flight.Course) -> f32 {
     if view.showcase || place == .Blueprint { return 0.0 }
+    // Even the high machine halls are sealed. The five rays would
+    // mistake the distance up to the vault for a patch of open sky.
+    if place == .Bergrummet { return 1.0 }
+
     let p = view.lens.eye
     let time = view.seconds
     let dt = (time - eye.last_time).abs()
     let moved = p.sub(eye.sampled_eye).norm2()
     let cut = eye.place != .Some(place) || dt >= 0.35 || moved > 100.0
               || (dt == 0.0 && p.sub(eye.last_eye).norm2() > 0.015)
-    if cut || (moved > 0.015 && ((time - eye.sampled).abs() > 0.045 || moved > 0.81)) {
+    // A passing wheelhouse or crane can change cover while the camera rests.
+    let due = (time - eye.sampled).abs() > 0.045
+    let changing = moved > 0.015 || !course.traffic.tracks.is_empty()
+    if cut || moved > 0.81 || (changing && due) {
+        let scene = course.at(time)
         let covered: f32 = 0.0
         let up = p.add(flight.Z.scale(31.0))
         for side in [flight.V {}, flight.X, flight.X.neg(), flight.Y, flight.Y.neg()] {
-            let hit = course.clearance(p, up.add(side.scale(14.0)), 0.012)
+            let hit = scene.clearance(p, up.add(side.scale(14.0)), 0.012)
             covered += (1.0 - hit).min(0.52) / 0.52
         }
         eye.sampled = time
@@ -92,6 +100,43 @@ test "exposure is continuous on rewind and cuts immediately between gallery shot
     assert eye.adapt(view, .Varvet, course) == 1.0
     view.lens.eye.x = -0.5
     assert eye.adapt(view, .Varvet, course) == 0.0
+}
+
+test "a wheelhouse leaves the light above a stationary camera as it sails past" {
+    let .Some(roof) = flight.Fixture.new(flight.V {}, flight.v(0.4, 0.4, 0.1), flight.Q {}, false) else {
+        assert false
+        return
+    }
+    let parts = [roof]
+    let keys = [flight.Pose {}; 12]
+    for i in 0..keys.len() {
+        let x = i.to_f32().min((keys.len() - i).to_f32()) * 0.1
+        keys[i].offset = flight.v(x, 0.0, 1.2)
+    }
+    let area = flight.Obstacle { low: flight.v(-0.2, -0.2, 1.15), high: flight.v(0.8, 0.2, 1.25) }
+    let tracks = [flight.Track { bounds: area, first: 0, count: 1, start: 0, frames: keys.len() }]
+    let course = flight.Course { traffic: flight.Traffic { tracks, keys, parts } }
+    let view = View { lens: world.Lens.look(flight.Z, flight.X, flight.Z, 1.0, 1.0), seconds: 0.2 }
+
+    // After six frames at 30 Hz, even the outer rays miss the roof.
+    let cut = Eye {}
+    assert cut.adapt(view, .Skaret, course) == 0.0
+    let eye = Eye {}
+    view.seconds = 0.0
+    assert eye.adapt(view, .Skaret, course) == 1.0
+    view.seconds = 0.2
+    let fading = eye.adapt(view, .Skaret, course)
+    assert fading > 0.241 && fading < 0.242
+    assert eye.adapt(view, .Skaret, course) == fading
+    view.seconds = 0.0
+    assert eye.adapt(view, .Skaret, course) > 0.64
+}
+
+test "the high machine hall vault does not admit daylight" {
+    let roof = [flight.Obstacle { low: flight.v(-18.0, -18.0, 19.0), high: flight.v(18.0, 18.0, 20.0) }]
+    let view = View { lens: world.Lens.look(flight.Z, flight.X, flight.Z, 1.0, 1.0) }
+    let eye = Eye {}
+    assert eye.adapt(view, .Bergrummet, flight.Course { boxes: roof }) == 1.0
 }
 
 test "logarithmic haze resolves both near flight and the far shore" {
