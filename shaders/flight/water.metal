@@ -885,7 +885,9 @@ inline float3 water_light(thread const Maps &maps, float3 p, float2 slope, float
         if (wash.air > 0.003) {
             // Entrained air persists below the surface. The white rafts
             // are thinner and collect on the forward lip of each roller.
-            auto boil = short_waves(maps, wet * 1.91 + 0.095 * tap.xy, 1.91 * sx, 1.91 * sy);
+            // The short ripples warp this lookup. Include their stretch in the
+            // sample footprint so pore edges stay together as the eye moves.
+            auto boil = short_waves(maps, wet * 1.91 + 0.055 * tap.xy, 3.65 * sx, 3.65 * sy);
             auto trail = wet + 0.18 * tap.xy + 0.076 * boil.xy;
             auto cell = bubble_patch(maps, trail * 0.131, 0.);
             auto foam = 0.84 * cell.y + 0.48 * cell.x + 0.56 * boil.z + 0.46 * tap.z;
@@ -991,7 +993,10 @@ inline float3 water_light(thread const Maps &maps, float3 p, float2 slope, float
     auto plume = maps.flight.ambient.rgb * float3(0.017, 0.112, 0.138) +
                  maps.flight.key.rgb * float3(0.047, 0.235, 0.265) * incident;
     auto aerated = mix(lit, plume * (0.43 + 0.98 * bright), saturate(0.84 * wash.air));
-    auto color = mix(aerated + veil, mirror, reflectance) + spark;
+    // A grazing ray travels farther through entrained air. Only the
+    // unbroken surface returns a sharp reflection and a solar glint.
+    auto unbroken = exp2(-0.81 * wash.air / max(0.245, abs(dot(ray, n))));
+    auto color = mix(aerated + veil, mirror, reflectance * unbroken) + spark * unbroken;
     auto front = 1. - smoothstep(0.015, 0.46 + 0.18 * tap.z, reach);
     auto load = mix(energy, saturate(9. * length(packet.xy) + 10. * packet.z), smoothstep(11., 17., dist));
     auto across = abs(dot(bank, swell));
