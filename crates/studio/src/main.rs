@@ -20,11 +20,12 @@ fn main() -> Result<(), Error> {
     let command = std::env::args().skip(1).collect::<Vec<_>>().join(" ");
     match command.as_str() {
         "" => run(Mode::Live)?,
+        "--panels" => panel::capture_all("target")?,
         "--window-test" => run(Mode::Test)?,
         "--window-test reload" => run(Mode::Reload)?,
         "render" | "proof" => rehearsal::render(&command)?,
         s if s.starts_with("render ") || s.starts_with("proof ") => rehearsal::render(s)?,
-        "--help" | "help" => println!("{HELP}"),
+        "-h" | "--help" | "help" => println!("{HELP}"),
         _ => println!("{}", studio::send(&command)?),
     }
     Ok(())

@@ -1,6 +1,6 @@
 //! Rasterize Rune only when a visible value or highlight changes.
-use crate::panel::{self, HEIGHT, Panel, WIDTH};
-use rune::{Env, Runtime};
+use crate::panel::{self, Panel, WIDTH};
+use rune::Runtime;
 
 pub(crate) struct Layer {
     runtime: Runtime<Panel>,
@@ -13,12 +13,7 @@ pub(crate) struct Layer {
 
 impl Layer {
     pub(crate) fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
-        let runtime = Runtime::new(
-            Panel::default(),
-            panel::layout,
-            (WIDTH, HEIGHT),
-            Env::new(true, 2.),
-        );
+        let runtime = Panel::default().runtime();
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("Rune inspector"),
             size: wgpu::Extent3d {

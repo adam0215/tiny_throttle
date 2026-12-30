@@ -27,9 +27,10 @@ Use `shot splash` at any water location to inspect a simulated drop. The default
 
 ## Render without opening a window
 
-These commands start from defaults, render with Metal and replace the previous output. They work alongside a running editor.
+These commands start from defaults and replace the previous output. They work alongside a running editor.
 
 ```sh
+cargo studio --panels
 cargo studio render -40 24 1.2
 cargo studio render 'world skaret; shot harbour; time 3'
 cargo studio proof 'drone whoop; orbit -45 34; zoom 1.12'
@@ -42,6 +43,8 @@ cargo studio proof 'workspace world; place Gate 5 4 3 0.8 9 6 -23; focus; debug 
 cargo studio proof 'workspace lighting; probes on; probe 3 6 8 4 1.4; set bloom 0.6'
 cargo studio render 'workspace lighting; tone agx; sun 68 14; bake final'
 ```
+
+`cargo studio --panels` writes each Rune inspector at 2× scale to `target/studio-panel-*.png`. It skips scene loading and lighting.
 
 `render` writes a clean 1920 × 1440 image to `target/model.png`. `proof` includes the Rune panel in `target/studio-proof.png` at 1770 × 1080. Both accept a command script, three camera numbers (yaw, elevation, zoom) or `load` for the last saved setup.
 

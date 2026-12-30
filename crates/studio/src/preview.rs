@@ -178,6 +178,8 @@ pub(crate) enum Workspace {
     Lighting,
 }
 impl Workspace {
+    pub(crate) const ALL: [Self; 4] = [Self::Model, Self::Material, Self::World, Self::Lighting];
+
     pub(crate) fn name(self) -> &'static str {
         match self {
             Self::Model => "model",
@@ -506,7 +508,20 @@ impl Preview {
     }
 }
 
-pub(crate) const HELP: &str = "cargo studio [--window-test [reload] | get | drone freestyle|whoop|scout | world blueprint|varvet|appelbacken|skaret|koket | shot NAME | launch INDEX | tour on|off|SECONDS | time SECONDS | workspace model|material|world|lighting | view three-quarter|front|side|top | orbit YAW ELEVATION | zoom FACTOR | fly X Y Z YAW PITCH | bookmark save|recall a|b | scene studio|WORLD | rpm SPEED | diameter MM | phase DEGREES | material NAME | sample swatch|model|world | tint R G B | set PARAMETER VALUE | sun AZIMUTH ELEVATION | tone neutral|agx|tony | stochastic on|off | reflection off|single|local | palette NAME | place [NAME] X Y Z W D H [YAW] | select INDEX | focus | delete | undo | clear | probe INDEX [X Y Z RADIUS] | bloom on|off | shaders | export | debug MODE | profile on|off | bake quick|final | reference | compare | save | load | reload | scenery | capture | render [SCRIPT] | proof [SCRIPT] | reset | quit]";
+pub(crate) const HELP: &str = concat!(
+    "cargo studio [--panels | --window-test [reload] | get | drone freestyle|whoop|scout | ",
+    "world blueprint|varvet|appelbacken|skaret|koket | shot NAME | launch INDEX | ",
+    "tour on|off|SECONDS | time SECONDS | workspace model|material|world|lighting | ",
+    "view three-quarter|front|side|top | orbit YAW ELEVATION | offset X Y Z | zoom FACTOR | ",
+    "fly X Y Z YAW PITCH | free on|off | bookmark save|recall a|b | scene studio|WORLD | ",
+    "rpm SPEED | diameter MM | phase DEGREES | material NAME|authored | sample swatch|model|world | ",
+    "tint R G B | set PARAMETER VALUE | sun AZIMUTH ELEVATION | tone neutral|agx|tony|film | ",
+    "stochastic on|off | reflection off|single|local | palette NAME | place [NAME] X Y [Z [W D H [YAW]]] | ",
+    "select INDEX | focus | delete | undo | clear | probe INDEX [X Y Z RADIUS] | probe reset | ",
+    "probes on|off | bloom on|off | shaders | export | debug MODE | profile on|off | bake quick|final | ",
+    "reference | compare | save | load | reload | scenery | capture | render [SCRIPT] | proof [SCRIPT] | ",
+    "reset | quit]"
+);
 
 fn number(input: &str, low: f32, high: f32) -> Result<f32, String> {
     input

@@ -96,6 +96,10 @@ fn page_items(page: usize) -> std::ops::Range<usize> {
 }
 
 impl Panel {
+    pub(crate) fn runtime(self) -> rune::Runtime<Self> {
+        rune::Runtime::new(self, layout, (WIDTH, HEIGHT), rune::Env::new(true, 2.))
+    }
+
     /// Camera movement and rotating blades do not invalidate cached typography.
     pub(crate) fn same_layout(self, other: Self) -> bool {
         let (a, b) = (self.preview, other.preview);
@@ -137,15 +141,7 @@ impl Panel {
                 visit(*c, INSET + width * i as f32, y, width - 4.);
             }
         };
-        row(
-            60.,
-            &[
-                Tab(W::Model),
-                Tab(W::Material),
-                Tab(W::World),
-                Tab(W::Lighting),
-            ],
-        );
+        row(60., &W::ALL.map(Tab));
         let mut sliders = |first: f32, values: &[Slider]| {
             for (i, c) in values.iter().enumerate() {
                 row(first + i as f32 * 32., &[Adjust(*c)]);
@@ -525,7 +521,7 @@ impl Control {
     }
 }
 
-pub(crate) fn layout(s: &Panel, _: &mut Cx<Panel>) -> El {
+fn layout(s: &Panel, _: &mut Cx<Panel>) -> El {
     let kit = frottle_overlay::menu_theme(true);
     let mut font = kit.ty.ui_medium;
     font.size = 13.;
@@ -745,6 +741,25 @@ pub(crate) fn layout(s: &Panel, _: &mut Cx<Panel>) -> El {
     )
 }
 
+pub(crate) fn capture_all(directory: &str) -> Result<(), crate::Error> {
+    for workspace in Workspace::ALL {
+        let mut s = Panel::default();
+        s.preview.switch(workspace, Subject::Swatch);
+        if workspace == Workspace::World {
+            Add.apply(&mut s.preview, 0.);
+        }
+        let mut runtime = s.runtime();
+        runtime.frame(0.);
+        let path = format!("{directory}/studio-panel-{}.png", workspace.name());
+        runtime
+            .capture_subtree_pixels("inspector")?
+            .with_rgba(|w, h, bytes| frottle_workers::write_capture(&path, w, h, bytes))
+            .ok_or("Missing panel pixels")??;
+        println!("{path}");
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -848,12 +863,7 @@ mod tests {
 
     #[test]
     fn all_visible_controls_have_distinct_hits() {
-        for workspace in [
-            Workspace::Model,
-            Workspace::Material,
-            Workspace::World,
-            Workspace::Lighting,
-        ] {
+        for workspace in Workspace::ALL {
             let mut s = Panel::default();
             s.preview.switch(workspace, Subject::Swatch);
             Add.apply(&mut s.preview, 0.);
@@ -872,26 +882,6 @@ mod tests {
     #[test]
     #[ignore = "Writes the four Rune inspectors to target/ for visual inspection"]
     fn inspect_panels() -> Result<(), crate::Error> {
-        for workspace in [
-            Workspace::Model,
-            Workspace::Material,
-            Workspace::World,
-            Workspace::Lighting,
-        ] {
-            let mut s = Panel::default();
-            s.preview.switch(workspace, Subject::Swatch);
-            if workspace == Workspace::World {
-                Add.apply(&mut s.preview, 0.);
-            }
-            let mut runtime =
-                rune::Runtime::new(s, layout, (WIDTH, HEIGHT), rune::Env::new(true, 2.));
-            runtime.frame(0.);
-            let path = format!("../../target/studio-panel-{}.png", workspace.name());
-            runtime
-                .capture_subtree_pixels("inspector")?
-                .with_rgba(|w, h, bytes| frottle_workers::write_capture(&path, w, h, bytes))
-                .ok_or("Missing panel pixels")??;
-        }
-        Ok(())
+        capture_all("../../target")
     }
 }
