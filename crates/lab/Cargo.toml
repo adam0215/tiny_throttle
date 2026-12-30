@@ -9,6 +9,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+crc32fast = "1.5"
 frottle-flight.workspace = true
 frottle-frame.workspace = true
 serde = { version = "1", features = ["derive"] }

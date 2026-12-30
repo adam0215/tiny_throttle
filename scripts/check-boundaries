@@ -12,7 +12,7 @@ allowed = {
     "frottle-studio": {"frottle-workers", "tiny_throttle", "frottle-flight", "frottle-overlay", "glam", "pollster", "rune", "sdl3", "wgpu"},
     "tiny_throttle": {"frottle-flight", "frottle-frame", "frottle-overlay", "frottle-workers", "sdl3", "wgpu", "glam", "bytemuck", "send_wrapper", "raw-window-handle", "arrayvec", "serde", "pollster", "fontdue", "rayon"},
     "frottle-flight": {"glam"},
-    "frottle-lab": {"frottle-frame", "frottle-flight", "serde", "serde_json"},
+    "frottle-lab": {"frottle-frame", "frottle-flight", "serde", "serde_json", "crc32fast"},
     "frottle-frame": {"glam"},
     "frottle-overlay": {"rune", "rune-kit"},
     "frottle-workers": {"flate2", "ogg", "opus", "gltf", "kira", "rtrb", "audio_thread_priority", "sha2", "rapier3d", "rusb", "rusqlite", "serde", "serde_json", "png", "sdl3", "libc", "rayon", "xxhash-rust", "zstd"},

@@ -44,7 +44,11 @@ else
     cargo run --locked --features native -- --smoke
     cargo run --locked --features native -- --check-assets >/dev/null
 fi
+cargo lab smoke
 cargo lab check
+if [ "$(uname -sm)" = "Darwin arm64" ]; then
+    cargo lab parity
+fi
 cargo test --locked --release --test frame_budget -- --ignored --nocapture
 scripts/test-guards
 

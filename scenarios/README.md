@@ -2,11 +2,19 @@
 
 ```sh
 cargo lab check
+cargo lab smoke
+cargo lab parity
 cargo lab check scenarios/gap.json
 cargo lab trace scenarios/gap.json > /tmp/gap.jsonl
 ```
 
 The runner uses the production fixed step and geometry queries. Each command writes JSON Lines. A failure returns a nonzero exit code. Trace emits the state after each tick and a final check result. The order of `first_contact_ticks` follows `boxes`.
+
+`cargo lab smoke` advances the quad for one 60 Hz frame and checks its visibility.
+On Apple Silicon, `cargo lab parity` compares the complete trajectories with the
+[pre-port reference](../crates/lab/reference.json). It streams each tick's binary
+observations into a CRC32, normalising only the sign of zero. New scenarios and
+other platforms use `cargo lab check` with independent expectations and tolerances.
 
 Copy the closest JSON file here. The suite discovers every top-level JSON file in name order. Use a short recording, a descriptive name and an expected result derived from the behavior you want.
 

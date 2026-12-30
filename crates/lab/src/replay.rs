@@ -433,7 +433,14 @@ fn telemetry(
     )
 }
 
-pub(super) fn run(bytes: &[u8], trace: bool) -> Result<()> {
+#[derive(Clone, Copy)]
+pub(super) enum Output<'a> {
+    Check,
+    Trace,
+    Parity(&'a crate::parity::Reference),
+}
+
+pub(super) fn run(bytes: &[u8], output: Output<'_>) -> Result<()> {
     let scenario: Scenario = serde_json::from_slice(bytes)?;
     if scenario.name.trim().is_empty() || scenario.segments.is_empty() {
         return Err("supply a name and at least one segment".into());
@@ -556,6 +563,7 @@ pub(super) fn run(bytes: &[u8], trace: bool) -> Result<()> {
     let mut tick = 0_u32;
     let mut first = vec![None; objects.len()];
     let mut peak = 0_f32;
+    let mut fingerprint = crate::parity::Fingerprint::default();
     for segment in scenario.segments {
         if segment.ticks == 0 || segment.ticks > 1_000_000 - tick {
             return Err("expected 1..=1000000 ticks in total and nonempty segments".into());
@@ -593,7 +601,10 @@ pub(super) fn run(bytes: &[u8], trace: bool) -> Result<()> {
             if !body.is_finite() {
                 return Err(format!("non-finite state at tick {tick}").into());
             }
-            if trace {
+            if matches!(output, Output::Parity(_)) {
+                fingerprint.observe(&body, quad.as_ref(), course, peak, &first);
+            }
+            if matches!(output, Output::Trace) {
                 let (key, data) = telemetry(quad.as_ref(), course, peak, &first);
                 let sample = json!({"tick":tick, "position_m":body.position_m(),
                     "velocity_mps":body.velocity_mps(), "orientation_xyzw":body.orientation_xyzw(),
@@ -616,6 +627,9 @@ pub(super) fn run(bytes: &[u8], trace: bool) -> Result<()> {
             .into());
         }
     }
+    if let Output::Parity(expected) = output {
+        return fingerprint.verify(tick, expected);
+    }
     let (key, data) = telemetry(quad.as_ref(), course, peak, &first);
     let summary = json!({"ok":true, "name":scenario.name, "ticks":tick,
         "position_m":body.position_m(), "velocity_mps":body.velocity_mps(),
@@ -634,7 +648,7 @@ mod tests {
             "quad": quad.then(|| json!({})),
             "segments": [{"ticks": 1, "throttle": 0, "expect": expect}]
         });
-        run(&serde_json::to_vec(&scenario)?, false)
+        run(&serde_json::to_vec(&scenario)?, Output::Check)
     }
 
     #[test]

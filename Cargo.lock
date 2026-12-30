@@ -486,6 +486,7 @@ dependencies = [
 name = "frottle-lab"
 version = "0.1.0"
 dependencies = [
+ "crc32fast",
  "frottle-flight",
  "frottle-frame",
  "serde",

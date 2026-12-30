@@ -1,6 +1,8 @@
 //! Offline runner. Stdout is JSON Lines, including failures.
 mod budget;
+mod parity;
 mod replay;
+mod smoke;
 
 use serde_json::json;
 use std::{env, fs, path::PathBuf, process::ExitCode};
@@ -24,6 +26,8 @@ fn run() -> Result<()> {
 
     match (command.as_str(), paths.as_slice()) {
         ("budget", [file]) => return budget::check(&fs::read(file)?),
+        ("parity", []) => return parity::check(),
+        ("smoke", []) => return smoke::check(),
         ("trace", [_]) => {}
         ("check", []) => {
             let folder = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../scenarios");
@@ -41,16 +45,21 @@ fn run() -> Result<()> {
         ("check", _) => {}
         ("--help" | "-h" | "", []) => {
             println!(
-                "cargo lab check [scenario.json ...]\ncargo lab trace scenario.json\ncargo lab budget frame-times.json"
+                "cargo lab check [scenario.json ...]\ncargo lab trace scenario.json\ncargo lab smoke\ncargo lab parity\ncargo lab budget frame-times.json"
             );
             return Ok(());
         }
         _ => return Err("invalid arguments, see cargo lab --help".into()),
     }
 
+    let output = if command == "trace" {
+        replay::Output::Trace
+    } else {
+        replay::Output::Check
+    };
     for file in paths {
         let data = fs::read(&file).map_err(|e| format!("{}: {e}", file.display()))?;
-        replay::run(&data, command == "trace").map_err(|e| format!("{}: {e}", file.display()))?;
+        replay::run(&data, output).map_err(|e| format!("{}: {e}", file.display()))?;
     }
     Ok(())
 }
