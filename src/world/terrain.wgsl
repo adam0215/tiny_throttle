@@ -182,11 +182,12 @@ fn bed_gradient(p:vec2f,track:vec4f,span:f32)->vec2f {
     return g*FARM_MAP.xy*(f32(textureDimensions(ground_light).x)*0.1075*rise);
 }
 
-// Preserve the terrain's sample coverage where rock, water and sky
-// share a pixel. A stationary reflection must keep the same shoreline.
+// Read the rasterizer's coverage at the shoreline. Writing a replacement
+// mask makes Metal shade terrain that the buildings already hide.
 @fragment
-fn soil(i: Field, @builtin(sample_mask) coverage: u32) -> CoveredPixel {
-    return CoveredPixel(soil_color(i), coverage);
+fn soil(i: Field, @builtin(sample_mask) coverage: u32) -> @location(0) vec4f {
+    let color = soil_color(i);
+    return select(color, vec4f(0.), coverage == 0u);
 }
 
 fn soil_color(i: Field) -> vec4f {

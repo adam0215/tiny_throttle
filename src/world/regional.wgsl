@@ -1098,11 +1098,12 @@ fn fixed_finish(s:Surface,id:u32,exposure:u32)->vec4f{
 @fragment fn zinc(s:Surface)->@location(0) vec4f{return fixed_finish(s,10u,DRY);}
 @fragment fn rubber(s:Surface)->@location(0) vec4f{return fixed_finish(s,7u,DRY);}
 @fragment fn beam(s:Surface)->@location(0) vec4f{return fixed_finish(s,13u,CAUSTICS);}
-// The narrow boards beside the stairs in Skäret's street view have the
-// same shared-edge coverage ambiguity as the airframe.
+// As on the shoreline, keep the rasterizer's mask on narrow boards.
+// Compute gradients before testing coverage so the whole quad participates.
 @fragment
-fn weatherboard(s: Surface, @builtin(sample_mask) coverage: u32) -> CoveredPixel {
-    return CoveredPixel(fixed_finish(s,22u,CAUSTICS), coverage);
+fn weatherboard(s: Surface, @builtin(sample_mask) coverage: u32) -> @location(0) vec4f {
+    let color = fixed_finish(s,22u,CAUSTICS);
+    return select(color, vec4f(0.), coverage == 0u);
 }
 @fragment fn buoy_skin(s:Surface)->@location(0) vec4f{return fixed_finish(s,0u,SHORE);}
 @fragment fn wet_steel(s:Surface)->@location(0) vec4f{return fixed_finish(s,3u,SHORE);}
