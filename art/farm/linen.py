@@ -7,7 +7,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from blender_forms import face, loft, pipe, tools, turn
 from blender_mesh import save
-from tvatt import PAINT, SHEETS, wire
+from tvatt import SHEETS, wire
 
 
 def cord(mesh):
@@ -122,6 +122,8 @@ def clips(mesh):
 
 
 if __name__ == "__main__":
-    palette = [(name, tuple((v/255)**2.2 for v in rgb)) for name, rgb in PAINT.items()]
-    models = tools([cord, clips, linen], palette, 8.5)
+    from workbenches import TABLES
+
+    table = TABLES["farm/linen"]
+    models = tools([cord, clips, linen], table.colors, table.pitch)
     save(models, "Äppelbacken", Path(__file__).with_suffix(".obj"), Path("target/varvet-blender/farm"))

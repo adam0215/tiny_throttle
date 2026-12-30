@@ -29,21 +29,45 @@ def place(faces, center, materials, axes=None, *, smooth=None):
 
 
 
-def read(path):
+def read(path, *, loose=None):
     # The source mesh has one local origin per tool and indexed, flat triangles.
     # Material slots are resolved per assembly so nothing splits a game draw.
     vertices = [None]
     shapes = {}
+    unused = {}
+    name = slot = None
     for line in path.read_text().splitlines():
+        if not line.strip() or line.startswith("#"):
+            continue
         key, *args = line.split()
         if key == "o":
-            faces = shapes[args[0]] = []
+            name, = args
+            if name in shapes:
+                raise ValueError(f"Duplicate fitting {name}")
+            faces = shapes[name] = []
+            slot = None
+        elif not name:
+            raise ValueError(f"Missing part name in {path}")
         elif key == "v":
-            vertices.append(tuple(map(float, args)))
+            if loose is not None:
+                unused[len(vertices)] = name
+            x, y, z = map(float, args)
+            vertices.append((x, y, z))
         elif key == "usemtl":
             slot = int(args[0])
         elif key == "f":
-            faces.append((slot, [vertices[int(i)] for i in args]))
+            ids = tuple(map(int, args))
+            if len(ids) != 3 or min(ids) < 1 or max(ids) >= len(vertices) or slot is None:
+                raise ValueError(f"Invalid source triangle in {path}")
+            faces.append((slot, [vertices[i] for i in ids]))
+            if loose is not None:
+                for i in ids:
+                    unused.pop(i, None)
+        else:
+            raise ValueError(f"Unknown fitting record {key} in {path}")
+    if loose is not None:
+        for i, name in unused.items():
+            loose.setdefault(name, []).append(vertices[i])
     return shapes
 
 

@@ -189,8 +189,8 @@ def latch(mesh):
 
 
 if __name__ == "__main__":
-    palette = [("Cast", (0.088, 0.099, 0.107)), ("Detail", (0.153, 0.137, 0.114)),
-               ("Rim", (0.411, 0.209, 0.104)), ("Light", (0.62, 0.572, 0.426)),
-               ("Bulb", (0.951, 0.841, 0.632))]
-    models = tools([rear, front, seat, ballast, lamp, step, fob, latch], palette, 1.6)
+    from workbenches import TABLES
+
+    table = TABLES["farm/machine"]
+    models = tools([rear, front, seat, ballast, lamp, step, fob, latch], table.colors, table.pitch)
     save(models, "Äppelbacken", Path(__file__).with_suffix(".obj"), Path("target/varvet-blender/farm"))

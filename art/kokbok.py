@@ -39,6 +39,21 @@ class Book(NamedTuple):
     ribbon: str
     shelf: int = 0
 
+    def binding(self):
+        if self.shelf:
+            # Turn the front cover up so that the titles read left to right.
+            size = self.height, self.depth, self.width
+            center = self.x, 172, 543 + 42*(self.shelf-1)
+            base = add(center, (self.height/2, -self.depth/2, 0.))
+            axes = Z, Y, mul(X, -1.)
+        else:
+            size = self.width, self.depth, self.height
+            center = self.x, 281-self.depth/2, 180+self.height/2
+            base = self.x, 281-self.depth, 180
+            axes = X, Y, Z
+        finishes = (self.cloth, self.print, self.paper, self.edge, self.ribbon, GILT, TOMATO, BAY)
+        return mul(center, .001), mul(size, .001), mul(base, .001), axes, finishes
+
 
 BOOKS = [
     Book("HAV", -285, 299, 55, 212, MARINE, GILT, PULP, BROWN, TOMATO),
@@ -63,20 +78,9 @@ for layer, finish in enumerate([
 def library():
     bindings = read(Path(__file__).with_name("home") / "books.obj")
     for book in BOOKS:
-        if book.shelf:
-            # Turn the front cover up so that the titles read left to right.
-            size = book.height, book.depth, book.width
-            center = book.x, 172, 543 + 42*(book.shelf-1)
-            base = add(center, (book.height/2, -book.depth/2, 0.))
-            axes = Z, Y, mul(X, -1.)
-        else:
-            size = book.width, book.depth, book.height
-            center = book.x, 281-book.depth/2, 180+book.height/2
-            base = book.x, 281-book.depth, 180
-            axes = X, Y, Z
-        proxy(mul(center, 0.001), mul(size, 0.001))
-        finishes = (book.cloth, book.print, book.paper, book.edge, book.ribbon, GILT, TOMATO, BAY)
-        place(bindings[book.name], mul(base, 0.001), finishes, axes, smooth=0.73)
+        center, size, base, axes, finishes = book.binding()
+        proxy(center, size)
+        place(bindings[book.name], base, finishes, axes, smooth=0.73)
 
 
 if __name__ == "__main__":

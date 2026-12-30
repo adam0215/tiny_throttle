@@ -7,7 +7,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from blender_forms import face, loft, pipe, plate, tools, turn
 from blender_mesh import save
-from cykel import PAINT
 
 
 X, Y, Z = (1., 0., 0.), (0., 1., 0.), (0., 0., 1.)
@@ -197,6 +196,8 @@ def fittings(mesh):
 
 
 if __name__ == "__main__":
-    palette = [(name, tuple((v/255)**2.2 for v in rgb)) for name, rgb in PAINT.items()]
-    models = tools([wheels, steel, seat, controls, drive, fittings], palette, 1.91)
+    from workbenches import TABLES
+
+    table = TABLES["farm/cycle"]
+    models = tools([wheels, steel, seat, controls, drive, fittings], table.colors, table.pitch)
     save(models, "Äppelbacken", Path(__file__).with_suffix(".obj"), Path("target/varvet-blender/farm"))

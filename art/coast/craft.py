@@ -177,8 +177,8 @@ def capstan(mesh):
 
 
 if __name__ == "__main__":
-    palette = [("Enamel", (0.17, 0.224, 0.273)), ("Trim", (0.029, 0.032, 0.044)),
-               ("Rope", (0.624, 0.486, 0.38)), ("Alloy", (0.504, 0.511, 0.519)),
-               ("Canvas", (0.018, 0.06, 0.139))]
-    build = tools([tyre, pilot, oar, locker, boom, capstan, plotter], palette, 4.7)
+    from workbenches import TABLES
+
+    table = TABLES["coast/craft"]
+    build = tools([tyre, pilot, oar, locker, boom, capstan, plotter], table.colors, table.pitch)
     save(build, "Skäret", Path(__file__).with_suffix(".obj"), Path("target/varvet-blender/coast"))

@@ -29,6 +29,34 @@ The [nine layouts](layouts.py) share camera calibration with [Blender](assembly.
 The default scene includes a floor, lights and inspection materials for glass,
 metal and lamps. Switch to the Contacts scene to see the collision proxies.
 
+## Edit a fitting
+
+`scripts/fittings yard/fittings` writes a GLB and a proposed source OBJ under
+`target/fittings/yard/`. Run `scripts/fittings --check` to round-trip all ten
+[workbenches](workbenches.py) in memory. Add a name to check just one.
+
+To change the wooden cheek of the cable drum, save
+`[{"shape":"timber","scale":[1,1,1.05]}]` in `target/cheek.json`, then run
+`scripts/fittings yard/fittings --edit target/cheek.json`. Inspect the result
+under `target/edited/yard/`. The [adjustments](adjust.py) run in file order
+in local metres with Z up. Each shared point moves once per adjustment.
+
+| Field | Effect |
+| --- | --- |
+| `shape` | Select a named part in the OBJ. |
+| `min_m`, `max_m`, `feather_m` | Select an XYZ box and fade the displacement beyond its edges. |
+| `origin_m`, `scale` | Set a pivot and three positive scale factors. |
+| `twist_deg_m`, `taper_per_m` | Vary the Z rotation and radial scale with height above the pivot. |
+| `angles_deg`, `offset_m` | Rotate about X, Y and Z in order, then translate. |
+
+For topology edits, export the whole workbench as an uncompressed Y-up GLB.
+Keep each named part independent, preserve its local origin and keep the
+number at the start of each material name. Run
+`scripts/fittings yard/fittings --from target/modified.glb`. Table positions
+are ignored. Unchanged triangles keep their original ordering, winding and
+multiplicity. An optional `--edit` applies after import. Save your edited
+GLB separately since generated files are replaced on the next export.
+
 ## Äppelbacken
 
 The [round baler](baler.py) winds the cut crop around local Z in Blender.

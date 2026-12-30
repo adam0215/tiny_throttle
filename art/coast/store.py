@@ -209,7 +209,8 @@ def latch(mesh):
 
 
 if __name__ == "__main__":
-    palette = [("Enamel", (0.208, 0.282, 0.237)), ("Red", (0.636, 0.076, 0.044)),
-               ("Brass", (0.667, 0.352, 0.116)), ("Canvas", (0.806, 0.714, 0.526))]
-    assembly = tools([pan, ripple, scoop, churn, server, cone, beacon, sloop, strap, latch], palette, 0.94)
+    from workbenches import TABLES
+
+    table = TABLES["coast/store"]
+    assembly = tools([pan, ripple, scoop, churn, server, cone, beacon, sloop, strap, latch], table.colors, table.pitch)
     save(assembly, "Skäret", Path(__file__).with_suffix(".obj"), Path("target/varvet-blender/coast"))

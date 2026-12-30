@@ -177,9 +177,10 @@ def clasp(mesh):
 
 
 if __name__ == "__main__":
-    palette = [("Nickel", (0.58, 0.62, 0.65)), ("Coffee", (0.046, 0.02, 0.01)),
-               ("Cork", (0.512, 0.256, 0.131))]
-    models = tools([paper, hinge, crema, ears, knob, spoon, board, clasp], palette, 0.27)
+    from workbenches import TABLES
+
+    table = TABLES["home/appliances"]
+    models = tools([paper, hinge, crema, ears, knob, spoon, board, clasp], table.colors, table.pitch)
     for model in models:
         for vertex in model.vertices:
             vertex.co *= 0.001

@@ -94,3 +94,64 @@ class Writer:
 
     def finish(self):
         return encode(self.doc, self.body)
+
+
+def item(records, index):
+    if not isinstance(records, list) or type(index) is not int or not 0 <= index < len(records):
+        raise ValueError(f"Unknown glTF index {index}")
+    return records[index]
+
+
+class Stream:
+    """A bounded view of a dense glTF position or index accessor."""
+
+    def __init__(self, doc, data, index, *, indices=False):
+        accessor = item(doc["accessors"], index)
+        view = item(doc["bufferViews"], accessor["bufferView"])
+        component = accessor["componentType"]
+        if "sparse" in accessor or accessor.get("normalized") or view["buffer"] != 0:
+            raise ValueError("Use dense, uncompressed GLB geometry")
+        if indices and component in (5121, 5123, 5125) and accessor["type"] == "SCALAR":
+            self.lane = struct.Struct({5121: "<B", 5123: "<H", 5125: "<I"}[component])
+        elif not indices and component == 5126 and accessor["type"] == "VEC3":
+            self.lane = struct.Struct("<3f")
+        else:
+            raise ValueError("Expected float32 positions or unsigned indices")
+
+        offset = view.get("byteOffset", 0)
+        length = view["byteLength"]
+        start = accessor.get("byteOffset", 0)
+        self.stride = view.get("byteStride", self.lane.size)
+        self.count = accessor["count"]
+        for n in (offset, length, start, self.stride, self.count):
+            if type(n) is not int or n < 0:
+                raise ValueError("Expected a nonnegative integer for each GLB offset and length")
+        width = self.lane.size if indices else 4
+        if not (0 < self.count <= 3 * 2**20 and self.lane.size <= self.stride <= 252
+                and self.stride % width == start % width == offset % width == 0
+                and offset + length <= len(data)
+                and start + self.stride * (self.count - 1) + self.lane.size <= length):
+            raise ValueError("Invalid GLB accessor range or stride")
+        self.at = offset + start
+        self.data = data
+
+    def __getitem__(self, i):
+        if not 0 <= i < self.count:
+            raise ValueError("Vertex index outside its position stream")
+        return self.lane.unpack_from(self.data, self.at + i * self.stride)
+
+
+def triangles(doc, data, primitive, limit):
+    if primitive.get("mode", 4) != 4 or primitive.get("targets"):
+        raise ValueError("Use a triangulated mesh without morph targets")
+    points = Stream(doc, data, primitive["attributes"]["POSITION"])
+    ids = Stream(doc, data, primitive["indices"], indices=True) if "indices" in primitive else None
+    count = ids.count if ids else points.count
+    if count % 3 or count // 3 > limit:
+        raise ValueError("Invalid or excessive triangle count")
+    for start in range(0, count, 3):
+        triangle = []
+        for i in range(start, start + 3):
+            x, z, y = points[ids[i][0] if ids else i]
+            triangle.append((x, -y, z))
+        yield tuple(triangle)

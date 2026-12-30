@@ -185,8 +185,8 @@ def krans_far(mesh):
 
 
 if __name__ == "__main__":
-    palette = [("Enamel", (0.73, 0.138, 0.033)), ("Trim", (0.784, 0.726, 0.597)),
-               ("Rope", (0.148, 0.146, 0.118)), ("Marker", (0.817, 0.146, 0.026)),
-               ("Stripe", (0.851, 0.783, 0.639)), ("Lead", (0.47, 0.35, 0.211))]
-    build = tools([knap, tina, krans, knap_far, tina_far, krans_far], palette, 1.25)
+    from workbenches import TABLES
+
+    table = TABLES["coast/fittings"]
+    build = tools([knap, tina, krans, knap_far, tina_far, krans_far], table.colors, table.pitch)
     save(build, "Skäret", Path(__file__).with_name("fittings.obj"), Path("target/varvet-blender/coast"))
