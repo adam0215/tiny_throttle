@@ -1,0 +1,46 @@
+"""Small, self-contained glTF 2.0 files for the modelling tools."""
+import json
+from pathlib import Path
+import struct
+import tempfile
+
+
+def publish(path, data):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=path.parent) as scratch:
+        staged = Path(scratch) / path.name
+        staged.write_bytes(data)
+        staged.replace(path)
+
+
+def decode(data):
+    if len(data) < 28 or struct.unpack_from("<4sII", data) != (b"glTF", 2, len(data)):
+        raise ValueError("Expected a complete glTF 2.0 binary")
+    size, kind = struct.unpack_from("<I4s", data, 12)
+    at = 20 + size
+    if kind != b"JSON" or size % 4 or at + 8 > len(data):
+        raise ValueError("Invalid GLB JSON chunk")
+    length, kind = struct.unpack_from("<I4s", data, at)
+    if kind != b"BIN\0" or length % 4 or at + 8 + length != len(data):
+        raise ValueError("Invalid GLB binary chunk")
+    doc = json.loads(data[20:at])
+    if not isinstance(doc, dict) or not isinstance(doc.get("asset"), dict) or doc["asset"].get("version") != "2.0":
+        raise ValueError("Expected a glTF 2.0 asset")
+    buffers = doc.get("buffers")
+    if not isinstance(buffers, list) or len(buffers) != 1 or not isinstance(buffers[0], dict):
+        raise ValueError("Expected a single embedded GLB buffer")
+    span = buffers[0].get("byteLength")
+    if "uri" in buffers[0] or type(span) is not int or not 0 < span <= length or length - span > 3:
+        raise ValueError("Expected a single embedded GLB buffer")
+    return doc, memoryview(data)[at + 8:at + 8 + span]
+
+
+def encode(doc, data):
+    doc = dict(doc, buffers=[{"byteLength": len(data)}])
+    text = json.dumps(doc, allow_nan=False, separators=(",", ":")).encode()
+    text += b" " * (-len(text) % 4)
+    body = bytes(data) + b"\0" * (-len(data) % 4)
+    return (struct.pack("<4sII", b"glTF", 2, 28 + len(text) + len(body))
+            + struct.pack("<I4s", len(text), b"JSON") + text
+            + struct.pack("<I4s", len(body), b"BIN\0") + body)

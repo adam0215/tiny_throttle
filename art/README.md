@@ -4,9 +4,15 @@ The game and Studio share the [model catalog](../src/world/mesh/asset.rs).
 The checked-in generators use the Python standard library. Blender and
 its Python module are optional. Keep intermediate exports in `target/`.
 
-Run `scripts/check-models` to regenerate the catalog in temporary storage and
-compare each FMP pack byte for byte. The check builds the compiler once,
-uses an isolated working directory and preserves local GLB exports.
+Build a single model with `scripts/model tractor`. It writes `target/tractor.glb`
+and reports the visible triangle count and base offset in metres. Supply a
+second path to choose the output. For the four hand-built distant silhouettes
+use `--horizon`, for example `scripts/model knap target/knap-far.glb --horizon`.
+
+Run `scripts/check-models tractor knap` to check only those packs. Omit the
+names to rebuild all 82 and verify the distance meshes, textures and their
+source fingerprints. The check builds the compiler once, runs up to four
+jobs in isolated directories and preserves local GLB exports.
 
 On Linux, use `scripts/check-models --portable` to compare against packs built
 on macOS. It reports exact matches separately. For differing files it compares
