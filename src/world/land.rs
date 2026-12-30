@@ -224,6 +224,10 @@ impl Patches {
         Some(Self { vertices, tiles })
     }
 
+    pub(super) fn growth(&self) -> impl ExactSizeIterator<Item = u8> + '_ {
+        self.vertices.iter().map(|v| v.biome[3])
+    }
+
     pub(super) fn upload(self, device: &Device) -> Land {
         let Self { vertices, tiles } = self;
         let mut indices = Vec::new();

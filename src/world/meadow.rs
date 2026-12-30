@@ -6,6 +6,7 @@ use super::{
     Place,
     blueprint::{Scene, Site},
     foliage::distance,
+    land::Patches,
     surfaces::unorm,
 };
 use bytemuck::{Pod, Zeroable};
@@ -129,30 +130,6 @@ pub(super) fn layout() -> VertexBufferLayout<'static> {
     }
 }
 
-#[expect(
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    reason = "saturated UNORM8 colour and density"
-)]
-fn pigment(rgba: [f32; 4]) -> [u8; 4] {
-    rgba.map(|x| (x.clamp(0., 1.) * 255.).round() as u8)
-}
-
-// Encode the biome at terrain vertices once. Adjacent beds agree on each edge,
-// while the full-precision centre sample retains narrow gullies and wheel ruts.
-fn corners(site: &Site) -> Vec<u8> {
-    let mut density = Vec::with_capacity(Site::GRID * Site::GRID);
-    let metres = |n: usize| (n as f32 - 256.) * site.pitch;
-    for y in 0..Site::GRID {
-        for x in 0..Site::GRID {
-            let growth = site.place.biome(metres(x), metres(y))[3];
-            let q = pigment([growth, 0., 0., 0.])[0];
-            density.push(q.saturating_add(8) / 17);
-        }
-    }
-    density
-}
-
 fn sow(grid: &[u8], x: usize, y: usize) -> u32 {
     let start = y * Site::GRID + x;
     [0, 1, Site::GRID, Site::GRID + 1]
@@ -217,15 +194,30 @@ pub(super) struct Seeds {
     patches: Vec<Part<[u32; 3]>>,
 }
 
+// Adjacent beds share terrain vertices. Use the same quantised
+// density as the ground shader, but still sample narrow ruts at the centre.
+pub(super) fn plant(site: &Site, scene: &Scene) -> (Seeds, Option<Patches>) {
+    let (land, live) = rayon::join(
+        || Patches::bake(site),
+        || {
+            HeightField::new(&site.heights, Site::GRID, site.pitch)
+                .map(|field| occupancy(site, field))
+        },
+    );
+    let mut seeds = Seeds::default();
+    if let (Some(terrain), Some(live)) = (&land, live) {
+        let growth: Vec<_> = terrain.growth().map(|q| q.saturating_add(8) / 17).collect();
+        seeds.cover(site, &live, &growth);
+    }
+    seeds.seams(scene);
+    (seeds, land)
+}
+
 impl Seeds {
-    pub(super) fn bake(site: &Site, scene: &Scene) -> Self {
-        let mut seeds = Self::default();
-        if let Some(field) = HeightField::new(&site.heights, Site::GRID, site.pitch) {
-            seeds.cover(site, field);
-        }
+    fn seams(&mut self, scene: &Scene) {
         // Designated seams can grow through elevated surfaces such as paving,
         // so their roots need no second terrain query or hardcoded world ID.
-        let mut start = seeds.count();
+        let mut start = self.count();
         let mut lo = Vec3::splat(f32::INFINITY);
         let mut hi = -lo;
         let mut kind = SEAM;
@@ -236,13 +228,13 @@ impl Seeds {
             let root = marker.center - axis * 0.5;
             let width = marker.size.x.max(marker.size.y);
             let half = Vec3::splat(width + 0.23) + axis.abs();
-            if seeds.count() > start
+            if self.count() > start
                 && (kind != next
-                    || seeds.count() - start == 24
+                    || self.count() - start == 24
                     || (root.clamp(lo, hi) - root).length_squared() > 100.)
             {
-                seeds.patch(start, lo, hi, kind, RANGE);
-                start = seeds.count();
+                self.patch(start, lo, hi, kind, RANGE);
+                start = self.count();
                 lo = Vec3::splat(f32::INFINITY);
                 hi = -lo;
             }
@@ -250,16 +242,15 @@ impl Seeds {
             lo = lo.min(root - half);
             hi = hi.max(root + half);
             let [r, g, b, _] = marker.paint;
-            seeds.beds.push(Bed {
+            self.beds.push(Bed {
                 origin_pitch: root.with_z(-width).to_array(),
                 elevation: [root.z, axis.x, axis.y, axis.z],
-                pigment: pigment([r, g, b, 1.]),
+                pigment: [r, g, b, 1.].map(unorm),
                 seed: (root.x.to_bits().rotate_left(11) ^ root.y.to_bits()) & !TIDAL,
                 live: head.map_or(u32::MAX, |has_head| ALL | (u32::from(has_head) << 16)),
             });
         }
-        seeds.patch(start, lo, hi, kind, RANGE);
-        seeds
+        self.patch(start, lo, hi, kind, RANGE);
     }
 
     fn count(&self) -> u32 {
@@ -281,9 +272,20 @@ impl Seeds {
         });
     }
 
-    fn cover(&mut self, site: &Site, field: HeightField<'_>) {
-        let live = occupancy(site, field);
-        let growth = corners(site);
+    fn cover(&mut self, site: &Site, live: &[u32], growth: &[u8]) {
+        // Reserve for the planted fraction of each survey. The valley also
+        // has enough individual tufts to overflow a full grid of beds.
+        let tiles = (EDGE / TILE).pow(2);
+        let (beds, patches) = match site.place {
+            Place::Blueprint => (0, 0),
+            Place::Varvet => (EDGE * EDGE / 32, tiles / 8),
+            Place::Appelbacken => (EDGE * EDGE + tiles, tiles + tiles / 16),
+            Place::Skaret => (EDGE * EDGE / 8, tiles / 2),
+            Place::Koket => (EDGE * EDGE / 3, tiles),
+        };
+        self.beds.reserve(beds);
+        self.patches.reserve(patches);
+
         let waterline = site.place.water().map_or(f32::NEG_INFINITY, |w| w.level);
         let pitch = site.pitch;
         let xy = |x: usize, y: usize| vec2(x as f32 - 256., y as f32 - 256.) * pitch;
@@ -331,7 +333,7 @@ impl Seeds {
                             ^ u32::try_from(y)
                                 .unwrap_or_default()
                                 .wrapping_mul(0x95d3acfb);
-                        let corners = sow(&growth, x, y);
+                        let corners = sow(growth, x, y);
                         if rgba[3] < 0.087 && corners == 0 && (seed >> 28) > 4 {
                             continue;
                         }
@@ -353,7 +355,7 @@ impl Seeds {
                         self.beds.push(Bed {
                             origin_pitch: p.extend(pitch).into(),
                             elevation: h,
-                            pigment: pigment(rgba),
+                            pigment: rgba.map(unorm),
                             seed: (seed & !TIDAL) | if tidal { TIDAL } else { 0 },
                             live: if site.place == super::Place::Appelbacken {
                                 super::blueprint::appelbacken::wheel_clearance(p, pitch, bits)
@@ -570,6 +572,26 @@ mod tests {
     }
 
     #[test]
+    fn growth_at_shared_corners_matches_the_biome() -> Result<(), &'static str> {
+        for place in Place::ALL {
+            if place == Place::Blueprint {
+                continue;
+            }
+
+            let site = Site::build(&Scene::at(place));
+            let land = Patches::bake(&site).ok_or("missing terrain")?;
+            let metres = |n: usize| (n as f32 - 256.) * site.pitch;
+            assert_eq!(land.growth().len(), Site::GRID * Site::GRID);
+            for (i, density) in land.growth().enumerate() {
+                let x = metres(i % Site::GRID);
+                let y = metres(i / Site::GRID);
+                assert_eq!(density, unorm(place.biome(x, y)[3]), "{place:?} {x} {y}");
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn planted_sites_clear_the_barn_floor_and_track() -> Result<(), &'static str> {
         let scene = Scene::at(Place::Appelbacken);
         let site = Site::build(&scene);
@@ -579,7 +601,7 @@ mod tests {
         assert_eq!(at(262, 256), Some(0), "centre of the barn");
         assert_eq!(at(225, 211), Some(0), "kart start");
         assert_eq!(at(300, 351), Some(ALL), "open field");
-        let seeds = Seeds::bake(&site, &scene);
+        let (seeds, _) = plant(&site, &scene);
         assert!(seeds.beds.len() > EDGE * EDGE / 2);
         let chunks: Vec<_> = Cluster::build(&seeds.patches).collect();
         let mut scratch = vec![[0; 3]; seeds.patches.len()];
@@ -602,7 +624,7 @@ mod tests {
     #[test]
     fn both_reed_fans_and_brown_seed_heads_are_anchored_to_the_bank() {
         let scene = Scene::at(Place::Appelbacken);
-        let seeds = Seeds::bake(&Site::default(), &scene);
+        let (seeds, _) = plant(&Site::default(), &scene);
         let mut counts = [0; 2];
         for bed in &seeds.beds {
             let [_, y, pitch] = bed.origin_pitch;
@@ -632,7 +654,7 @@ mod tests {
             q,
             [0.25, 0.41, 0.16, 27.],
         );
-        let seeds = Seeds::bake(&Site::default(), &scene);
+        let (seeds, _) = plant(&Site::default(), &scene);
         let [one] = seeds.beds.as_slice() else {
             return Err("authored tuft lost");
         };

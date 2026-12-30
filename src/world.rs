@@ -738,8 +738,9 @@ impl World {
         {
             self.revisions.dirty = false;
             self.site = blueprint::Site::build(&scene);
-            self.cover = meadow::Seeds::bake(&self.site, &scene).upload(device);
-            self.maps.land = land::Patches::bake(&self.site).map(|p| p.upload(device));
+            let (seeds, patches) = meadow::plant(&self.site, &scene);
+            self.cover = seeds.upload(device);
+            self.maps.land = patches.map(|p| p.upload(device));
             self.lighting.location[0] = f32::from(self.settings.place as u8);
             self.placements = placements.to_vec();
             self.collisions = load::collisions(self.site.course(&scene.obstacles))

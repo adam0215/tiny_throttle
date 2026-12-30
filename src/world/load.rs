@@ -48,12 +48,7 @@ impl Assets {
                 let (site, wear) = rayon::join(|| Site::build(&scene), || decals::bake(&scene));
                 let (geometry, (seeds, patches)) = rayon::join(
                     || mesh::Prepared::new(&scene.batch, Some(site.place), &site.fleet.tags),
-                    || {
-                        rayon::join(
-                            || meadow::Seeds::bake(&site, &scene),
-                            || land::Patches::bake(&site),
-                        )
-                    },
+                    || meadow::plant(&site, &scene),
                 );
                 (site, geometry, wear, seeds, patches)
             },
