@@ -11,23 +11,20 @@ pub(super) fn bake(site: &Site) -> Vec<u8> {
     }
     // An upstream edit can affect a distant basin. Keep this stage independent
     // of the sun, props, shoreline and paint, but key the entire height field.
-    let cache = Cache::local();
+    let Some(cache) = Cache::local() else {
+        return accumulate(&site.heights, Site::GRID, site.pitch);
+    };
     let slot = 51000 + u32::from(site.place as u8);
     let mut hash = DefaultHasher::new();
     hash.write(b"drainage-1");
     hash.write_u32(site.pitch.to_bits());
     hash.write(bytemuck::cast_slice(&site.heights));
     let key = hash.finish();
-    if let Some(data) = cache
-        .as_ref()
-        .and_then(|c| c.read(slot, key, site.heights.len()))
-    {
+    if let Some(data) = cache.read(slot, key, site.heights.len()) {
         return data;
     }
     let map = accumulate(&site.heights, Site::GRID, site.pitch);
-    if let Some(cache) = cache
-        && let Err(error) = cache.write(slot, key, &map)
-    {
+    if let Err(error) = cache.write(slot, key, &map) {
         eprintln!("Drainage cache unavailable · {error}");
     }
     map

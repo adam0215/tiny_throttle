@@ -914,15 +914,18 @@ impl Site {
         });
         let cells = Cell::partition(&parts).collect();
         let pitch = place.pitch();
-        let mut heights = Vec::new();
-        if place != Place::Blueprint {
-            heights.reserve_exact(Self::GRID * Self::GRID);
-            for y in -256i16..=256 {
-                for x in -256i16..=256 {
-                    heights.push(place.ground(f32::from(x) * pitch, f32::from(y) * pitch));
-                }
-            }
-        }
+        let heights = if place == Place::Blueprint {
+            Vec::new()
+        } else {
+            use rayon::prelude::*;
+
+            let metres = |i: usize| (i as f32 - (Self::GRID / 2) as f32) * pitch;
+            (0..Self::GRID * Self::GRID)
+                .into_par_iter()
+                .with_min_len(Self::GRID * 4)
+                .map(|i| place.ground(metres(i % Self::GRID), metres(i / Self::GRID)))
+                .collect()
+        };
         let mut site = Self {
             canopies: scene.batch.canopies().collect(),
             shore: Default::default(),

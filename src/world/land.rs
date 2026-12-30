@@ -138,6 +138,8 @@ pub(super) struct Patches {
 
 impl Patches {
     pub(super) fn bake(site: &Site) -> Option<Self> {
+        use rayon::prelude::*;
+
         if site.heights.is_empty() {
             return None;
         }
@@ -150,24 +152,29 @@ impl Patches {
         };
         let xy = |x: u32| (x as f32 - 256.) * pitch;
         let sediment = drainage::bake(site);
-        let mut vertices = Vec::with_capacity(site.heights.len());
-        for y in 0..WIDTH {
-            for x in 0..WIDTH {
+        // The CPU height field, sediment and GPU vertices share row order.
+        // Each normal only reads its neighbours in the finished height field.
+        let vertices: Vec<_> = (0..WIDTH * WIDTH)
+            .into_par_iter()
+            .zip_eq(sediment.get(..(WIDTH * WIDTH) as usize)?)
+            .with_min_len(WIDTH as usize * 4)
+            .map(|(i, &silt)| {
+                let (x, y) = (i % WIDTH, i / WIDTH);
                 let dx = h(x.saturating_sub(1), y) - h((x + 1).min(WIDTH - 1), y);
                 let dy = h(x, y.saturating_sub(1)) - h(x, (y + 1).min(WIDTH - 1));
                 let normal = Vec3::new(dx, dy, 2. * pitch).normalize();
-                let silt = *sediment.get(vertices.len())?;
                 let p = Vec3::new(xy(x), xy(y), h(x, y));
                 let (biome, cover) = site.place.ground_cover(p, normal.z, f32::from(silt) / 255.);
                 let packed = site.place.ground_normal(p, normal);
                 let [nx, ny, nz] = (packed * 32767.).round().as_i16vec3().to_array();
-                vertices.push(Vertex {
+                Vertex {
                     position: p.into(),
                     normal_silt: [nx, ny, nz, packed_soil(silt, cover)],
                     biome: biome.map(unorm),
-                });
-            }
-        }
+                }
+            })
+            .collect();
+
         // The channel of a stream covers only part of its valley. Only an
         // open water plane can hide a whole tile at every possible trough.
         let ocean = site.place.water().filter(|s| s.channel.is_none());
@@ -293,6 +300,46 @@ impl Land {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // CRC32 of the packed vertices and shore bytes verified against the
+    // XXH64 pairs in Blood dfeed62's launch survey. The base offsets and
+    // shared index rows come directly from its terrain culling tests.
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    #[test]
+    #[ignore = "compare the authored terrain and shore against the original survey"]
+    fn archived_terrain_and_shore() -> Result<(), &'static str> {
+        use crate::world::{Place, TestSite};
+
+        for (place, count, bases, ground, water) in [
+            (Place::Varvet, 62, 2505377231, 0x0f12da58, 0x13ba58d0),
+            (Place::Appelbacken, 256, 4153705809, 0x7075c8f2, 0x7a9e1509),
+            (Place::Skaret, 166, 57610685, 0x9fa24501, 0x892c295a),
+            (Place::Koket, 256, 4153705809, 0xdf1adf0e, 0),
+        ] {
+            let site = TestSite::for_place(place);
+            let land = Patches::bake(&site.site).ok_or("missing terrain")?;
+            let offsets: Vec<_> = land.tiles.iter().map(|tile| tile.payload).collect();
+            assert_eq!(offsets.len(), count, "{place:?}");
+            assert_eq!(
+                crc32fast::hash(bytemuck::cast_slice(&offsets)),
+                bases,
+                "{place:?}"
+            );
+            assert_eq!(
+                crc32fast::hash(bytemuck::cast_slice(&land.vertices)),
+                ground,
+                "{place:?}"
+            );
+            assert_eq!(crc32fast::hash(&site.site.shore.atlas), water, "{place:?}");
+        }
+
+        let mut indices = Vec::new();
+        for (step, reverse) in [(1, false), (LOD_STEP, false), (LOD_STEP, true)] {
+            Row::bake(&mut indices, step, reverse);
+        }
+        assert_eq!(crc32fast::hash(bytemuck::cast_slice(&indices)), 1520894777);
+        Ok(())
+    }
 
     #[test]
     fn soil_weights_survive_snorm_vertex_fetch() {
