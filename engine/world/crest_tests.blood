@@ -37,13 +37,14 @@ test "a crest keeps its launch on either side of a rounded period" {
     }
 }
 
-priv fn wall_replay(site: Site) -> Vec<Droplet> {
+priv fn wall_replay(site: Site, shipping: bool) -> Vec<Droplet> {
     let lens = Lens.look(flight.v(-52.0, -25.0, 0.6), flight.v(0.0, 1.0, -0.15), flight.Z, 1.21, 16.0 / 9.0)
     let visible: Vec<Droplet> = []
     let probes = [flight.WaveGauge {}; 4]
     site.with_course() { c =>
+        let sea = if shipping { c.water } else { c.water.background() }
         for step in 1..=120 {
-            wall_spray(mut probes, site, c.water, lens.eye, step.to_f32() * FLUID_DT) { drop =>
+            wall_spray(mut probes, site, sea, lens.eye, step.to_f32() * FLUID_DT) { drop =>
                 if lens.project(drop.point) is .Some(q) {
                     if q.x.abs() < 1.0 && q.y.abs() < 1.0 { visible.push(drop) }
                 }
@@ -56,13 +57,16 @@ priv fn wall_replay(site: Site) -> Vec<Droplet> {
 test "visible wall spray survives the harbour texture upload" {
     provide { std.sys.Host } {
         let site = Place.Skaret.scene()?.site()?
-        let before = wall_replay(site)
-        // The original atlas scan projects 284 beads over these 120 ticks.
-        assert before.len() == 284
+        // The independent atlas scan predates the fishing boats. Keep it
+        // as a control, then rewind the same launches with traffic present.
+        let swell = wall_replay(site, false)
+        let passing = wall_replay(site, true)
+        assert swell.len() == 284
+        assert passing != swell && !passing.is_empty()
         site.atlas = []
         site.boundary = []
-        let after = wall_replay(site)
-        assert before == after
+        assert wall_replay(site, false) == swell
+        assert wall_replay(site, true) == passing
     }
 }
 
