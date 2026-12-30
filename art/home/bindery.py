@@ -5,11 +5,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-import bpy
-import bmesh
-from mathutils import Vector
-
-from blender_forms import face, loft, plate, turn
+from blender_forms import Vector, face, loft, plate, turn
 from blender_mesh import save
 from kokbok import BOOKS, PAINT, GILT, TOMATO, BAY
 
@@ -25,14 +21,17 @@ LETTERS = {
 }
 
 
-def title(text):
+def title(text, overprints):
     """Letter outlines in pen units. Split long downstrokes so they cannot
     disappear inside a curved spine even where the type is at its widest."""
     for k, glyph in enumerate(text):
         char = {"Ö": "O", "Ä": "A"}.get(glyph, glyph)
         paths = LETTERS[char]
         if glyph != char:
-            paths += ["1718", "3738"]
+            # In the original shelf the printing plate kept the dots
+            # from earlier copies. Start with clean plates for each build.
+            overprints[glyph] = overprints.get(glyph, 0) + 1
+            paths = paths + ["1718", "3738"] * overprints[glyph]
         for path in paths:
             nodes = [(int(x), int(y)) for x, y in zip(path[::2], path[1::2])]
             for (x0, y0), (x1, y1) in zip(nodes, nodes[1:]):
@@ -50,17 +49,17 @@ def title(text):
                     previous = section
 
 
-def lettering(mesh, book, arc):
+def lettering(mesh, book, arc, overprints):
     height = min(book.width*0.481, 23.8)
     unit = height/6.
     base = book.height*(0.593 if book.shelf else 0.549)+3.12*unit*len(book.name)
     offset = 3.65 if "Ö" in book.name or "Ä" in book.name else 3.
-    for corners in title(book.name):
+    for corners in title(book.name, overprints):
         points = [arc((y-offset)*unit, base-x*unit, 0.9) for x, y in corners]
         face(mesh, [mesh.verts.new(p) for p in points], 1)
 
 
-def binding(mesh, book, number):
+def binding(mesh, book, number, overprints):
     # Work in the same millimetres as the joinery. The rounded shoulders
     # are continuous into the sides. The hidden inner wall faces the pages.
     half, h, d = book.width/2, book.height, book.depth
@@ -109,7 +108,7 @@ def binding(mesh, book, number):
         for a, b in zip(span[1:-2:2], span[3:-1:2]):
             points = [arc(x, v, 0.9) for x, v in ((a, z), (b, z), (b, z+tall), (a, z+tall))]
             face(mesh, [mesh.verts.new(p) for p in points], 1 if number%3 else 5)
-    lettering(mesh, book, arc)
+    lettering(mesh, book, arc, overprints)
 
     # A printer's ornament under each title. The catch, a grain ear,
     # leaves and a plain lozenge correspond to the series on the shelf.
@@ -154,7 +153,7 @@ def illustration(mesh, half, h, d):
         ink(6, [(111., 128.), *[(111.+x, 128.+y) for x, y in (apples[i-1], current)]])
     ink(1, [(109., 172.), (116., 172.), (122., 190.), (131., 198.), (121., 199.)])
     ink(7, [(112., 181.), (88., 186.), (71., 208.), (96., 206.), (106., 201.)][::-1])
-    for corners in title("MUST"):
+    for corners in title("MUST", {}):
         ink(1, [(58.+4.7*x, 227.+4.7*y) for x, y in corners])
     ink(5, [(76., 51.), (155., 51.), (155., 54.), (76., 54.)])
 
@@ -174,6 +173,9 @@ def illustration(mesh, half, h, d):
 
 
 def books():
+    import bpy
+    import bmesh
+
     bpy.ops.wm.read_factory_settings(use_empty=True)
     colors = {}
     for name, rgb in PAINT.items():
@@ -183,9 +185,10 @@ def books():
 
     scene = bpy.context.scene
     result = []
+    overprints = {}
     for i, book in enumerate(BOOKS):
         mesh = bmesh.new()
-        binding(mesh, book, i)
+        binding(mesh, book, i, overprints)
         for vertex in mesh.verts:
             vertex.co *= 0.001
         mesh.normal_update()

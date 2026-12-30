@@ -5,9 +5,10 @@ from pathlib import Path
 from random import Random
 import sys
 
-import bmesh
-import bpy
-from mathutils import Vector
+try:
+    from mathutils import Vector
+except ImportError:
+    from forms import Vector
 
 
 SPOKES = 24
@@ -152,14 +153,21 @@ def flyaways(mesh, side):
         stem(mesh, root, tip, rng.uniform(0.002, 0.004))
 
 
-def build():
-    bpy.ops.wm.read_factory_settings(use_empty=True)
-    mesh = bmesh.new()
+def bale(mesh):
     rings = barrel(mesh)
     for side in (-1, 1):
         end(mesh, rings[side*0.618], side)
         twine(mesh, rings[side*BIND], side)
         flyaways(mesh, side)
+
+
+def build():
+    import bpy
+    import bmesh
+
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    mesh = bmesh.new()
+    bale(mesh)
     mesh.normal_update()
     data = bpy.data.meshes.new("Bale")
     mesh.to_mesh(data)

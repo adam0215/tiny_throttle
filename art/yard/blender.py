@@ -1,102 +1,167 @@
-"""Model the yard fittings with Blender. See art/README.md for the headless build.
-
-All tools have a local mounting origin. The bench layout in the .blend file
-lets an artist inspect the pressings separately at their actual sizes.
-"""
-
+"""Casting, pressed metal and woodwork for Varvet, in metres."""
+from itertools import product
 from math import cos, sin, sqrt, tau
 from pathlib import Path
 import sys
 
-import bmesh
-import bpy
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from blender_forms import bridge, face, tools
+from forms import single
+from scenery import X, Y, Z, add, cross, dot, length, mul, sub, unit
+from sheet import sheet
 
 
-def bevel(mesh, edges, radius, segments=1):
-    bmesh.ops.bevel(mesh, geom=[*edges], offset=radius, segments=segments,
-                    profile=0.5, affect="EDGES", loop_slide=True, material=-1)
-    mesh.normal_update()
-
-
-def inset(mesh, face, width, depth):
-    bmesh.ops.inset_individual(mesh, faces=[face], thickness=width, depth=depth,
-                              use_even_offset=True)
-    mesh.normal_update()
-
-
-def block(mesh, dimensions):
-    bmesh.ops.create_cube(mesh, size=1.)
-    bmesh.ops.scale(mesh, vec=dimensions, verts=list(mesh.verts))
-    mesh.normal_update()
-
-
-def face_towards(mesh, axis):
-    return max(mesh.faces, key=lambda face: face.normal[axis])
+def press(mesh, path, width, depth, slot=0, normal=Z):
+    """Meet the two offset edge lines at each mitre. Keep the new flat for a second stroke."""
+    points = [tuple(v.co) for v in path]
+    inward = [unit(cross(normal, sub(b, a))) for a, b in zip(points, points[1:] + points[:1])]
+    result = []
+    for i, p in enumerate(points):
+        a, b = inward[i-1], inward[i]
+        inset = mul(add(a, b), width / (1 + dot(a, b)))
+        result.append(mesh.verts.new(add(p, inset, mul(normal, depth))))
+    bridge(mesh, path, result, slot)
+    return result
 
 
 def casting(mesh):
-    # Three punched sockets on the outer faces of an ISO corner. The visible
-    # edge of each hole turns inward before the light dies in the casting.
-    block(mesh, (0.198, 0.174, 0.172))
-    bevel(mesh, mesh.edges, 0.009)
-    for axis, a, b in ((0, 0.037, 0.033), (1, 0.035, 0.052), (2, 0.063, 0.034)):
-        front = face_towards(mesh, axis)
-        center = front.calc_center_median()
-        outside = list(front.verts)
-        mesh.faces.remove(front)
-        # Walk the four flats of the outer casting from the lower left.
-        u = (axis + 1) % 3
-        v = (axis + 2) % 3
-        outside.sort(key=lambda p: (p.co[v] > 0, (p.co[u] > 0) != (p.co[v] > 0)))
+    half = .099, .087, .086
+    sides = (-1, 1)
+    corners = {}
+
+    def local(axis, h, u, v):
+        point = h, u, v
+        return point[-axis:] + point[:-axis]
+
+    def corner(signs, axis):
+        return corners[signs, axis]
+
+    for signs in product(sides, repeat=3):
+        for i in range(3):
+            p = [s * (r if i == j else r-.009) for j, (s, r) in enumerate(zip(signs, half))]
+            corners[signs, i] = mesh.verts.new(p)
+        direction = signs[0]*signs[1]*signs[2]
+        face(mesh, [corner(signs, i) for i in range(3)][::direction])
+
+    # The outer faces of an ISO corner have three different openings.
+    for axis, (a, b) in enumerate(((.037, .033), (.035, .052), (.063, .034))):
+        for x, y in product(sides, repeat=2):
+            lo = local(axis, -1, x, y)
+            hi = local(axis, 1, x, y)
+            u = (axis + (2 if x*y < 0 else 1)) % 3
+            v = 3 - axis - u
+            face(mesh, (corner(lo, u), corner(lo, v), corner(hi, v), corner(hi, u)))
+        frame = ((-1, -1), (1, -1), (1, 1), (-1, 1))
+        outer = [corner(local(axis, 1, x, y), axis) for x, y in frame]
+        face(mesh, [corner(local(axis, -1, x, y), axis) for x, y in reversed(frame)])
         mouth = []
         for j in range(8):
-            angle = tau * (j - 3.5) / 8.
-            p = center.copy()
-            p[u] = a*cos(angle)
-            p[v] = b*sin(angle)
-            mouth.append(mesh.verts.new(p))
-        for k, point in enumerate(outside):
+            angle = tau*(j-3.5)/8
+            mouth.append(mesh.verts.new(local(axis, half[axis], a*cos(angle), b*sin(angle))))
+        for k, point in enumerate(outer):
             i = k*2
-            mesh.faces.new((point, mouth[i+1], mouth[i]))
-            mesh.faces.new((point, outside[(k+1)%4], mouth[(i+2)%8], mouth[i+1]))
-        back = mesh.faces.new(mouth)
-        mesh.normal_update()
-        inset(mesh, back, 0.009, -0.023)
-        back.material_index = 1
+            face(mesh, (point, mouth[i+1], mouth[i]))
+            face(mesh, (point, outer[(k+1)%4], mouth[(i+2)%8], mouth[i+1]))
+        face(mesh, press(mesh, mouth, .009, -.023, normal=(X, Y, Z)[axis]), 1)
 
 
 def pressing(mesh):
-    # A door skin pressed from one side with two bends and a broad face.
-    block(mesh, (0.97, 0.277, 0.038))
-    bevel(mesh, [edge for edge in mesh.edges if abs(edge.verts[0].co.z-edge.verts[1].co.z) > 0.03], 0.038)
-    crest = face_towards(mesh, 2)
-    inset(mesh, crest, 0.013, 0.002)
-    inset(mesh, crest, 0.032, 0.027)
-    inset(mesh, crest, 0.009, 0.002)
-    # The return is spot welded to the door. Never draw buried faces.
-    for face in list(mesh.faces):
-        if face.normal.z < 0.1:
-            mesh.faces.remove(face)
+    w, d, z, r = .97/2, .277/2, .038/2, .038
+    path = [(-w+r, -d), (w-r, -d), (w, -d+r), (w, d-r),
+            (w-r, d), (-w+r, d), (-w, d-r), (-w, -d+r)]
+    skin = [mesh.verts.new((x, y, z)) for x, y in path]
+    # The buried return has eight isolated spot welds and no visible faces.
+    for x, y in path:
+        mesh.verts.new((x, y, -z))
+    for width, depth in ((.013, .002), (.032, .027), (.009, .002)):
+        skin = press(mesh, skin, width, depth)
+    face(mesh, skin)
+
+
+CHAMFER = .006
+
+
+def joint(p, before, after, width=CHAMFER):
+    # Each corner of the curved forging has its own plane.
+    a = unit(sub(before, p))
+    b = unit(sub(after, p))
+    offset = add(mul(b, CHAMFER), mul(a, width))
+    return add(p, mul(offset, 1 / length(cross(a, b))))
+
+
+def horizontal(p):
+    return p[0], p[1], 0.
+
+
+def runout(p, grip, heel, width, wall):
+    # Project the midpoint between two skew bevels onto the heel.
+    u = unit(sub(grip, p))
+    w = sub(heel, p)
+    h = unit(horizontal(w))
+    a = mul(unit(sub(mul(u, dot(w, u)), w)), CHAMFER)
+    b = mul(h, width)
+    e = horizontal(u)
+    t = dot(sub(b, a), e) / dot(e, e)
+    q = add(a, mul(u, t))
+    mid = mul(add(horizontal(q), b), .5)
+    return add(p, mul(h, dot(mid, h)), mul(Z, q[2])) if wall else add(p, mid)
+
+
+def cam(mesh, upper):
+    path = [(-.027, -.034), (.054, -.034), (.101, -.019), (.253, -.019), (.265, -.012),
+            (.265, .013), (.255, .023), (.102, .023), (.047, .035), (-.027, .035)]
+    z = -.014 if upper else -.042
+    p = []
+    for x, y in path:
+        rise = .022*max(0., min(1., (x-.056)/.07))
+        p.append(tuple(map(single, (x, y, z+rise))))
+
+    # Slide the shoulder along the heel to minimise the squared error in
+    # the two bevel widths, favouring continuity over the tool radius 25:1.
+    heel = unit(sub(p[8], p[7]))
+    grip = unit(sub(p[6], p[7]))
+    a = length(cross(heel, grip))
+    b = length(horizontal(heel))
+    distance = CHAMFER*(a+b)/(a*a+b*b)
+    lower = (25*distance*a + CHAMFER)/26
+    vertical = (25*distance*b + CHAMFER)/26
+
+    cap = p.copy()
+    cap[2] = runout(p[2], p[3], p[1], CHAMFER, not upper)
+    cap[7] = runout(p[7], p[6], p[8], vertical, False) if upper else add(p[7], mul(heel, distance))
+    for i in range(3, 7):
+        cap[i] = joint(p[i], p[i-1], p[i+1], lower if i == 6 and not upper else CHAMFER)
+    incoming, outgoing = {}, {}
+    for i in range(2, 8):
+        other = sub(p[i], Z) if upper else add(p[i], Z)
+        if i > 2:
+            incoming[i] = mesh.verts.new(joint(p[i], p[i-1], other))
+        if i < 7:
+            outgoing[i] = mesh.verts.new(joint(p[i], other, p[i+1]))
+    return [mesh.verts.new(point) for point in cap], incoming, outgoing
 
 
 def latch(mesh):
-    # The cam end wraps around the lock rod. The smaller heel of the flat
-    # forging offsets the grip to clear the riveted captive plate.
-    path = [(-0.027, -0.034), (0.054, -0.034), (0.101, -0.019),
-            (0.253, -0.019), (0.265, -0.012), (0.265, 0.013),
-            (0.255, 0.023), (0.102, 0.023), (0.047, 0.035), (-0.027, 0.035)]
-    for x, y in path:
-        mesh.verts.new((x, y, -0.014))
-    face = mesh.faces.new(mesh.verts)
-    mesh.normal_update()
-    bmesh.ops.solidify(mesh, geom=[face], thickness=0.028)
-    for v in mesh.verts:
-        v.co.z += 0.022*max(0., min(1., (v.co.x-0.056)/0.07))
-    bevel(mesh, [e for e in mesh.edges if min(v.co.x for v in e.verts) > 0.09], 0.006)
-    # Assign the grip after bevel. At a shared edge Blender may inherit
-    # the material of either neighbour, depending on allocation order.
-    for face in mesh.faces:
-        face.material_index = int(min(v.co.x for v in face.verts) > 0.09)
+    top, ti, to = cam(mesh, True)
+    bottom, bi, bo = cam(mesh, False)
+    face(mesh, top)
+    face(mesh, bottom[::-1])
+    # Dark bevel around the grip, square edges on the heel.
+    for i in range(len(top)):
+        j = (i+1) % len(top)
+        if 2 <= i < 7:
+            face(mesh, (top[i], to[i], ti[j], top[j]), 1)
+            face(mesh, (bo[i], bi[j], ti[j], to[i]), 1)
+            face(mesh, (bottom[i], bottom[j], bi[j], bo[i]), 1)
+        else:
+            face(mesh, (bottom[i], bottom[j], top[j], top[i]))
+    face(mesh, (top[2], bottom[2], bo[2], to[2]), 1)
+    face(mesh, (bottom[7], top[7], ti[7], bi[7]), 1)
+    for i in range(3, 7):
+        face(mesh, (ti[i], to[i], top[i]), 1)
+        face(mesh, (bi[i], bo[i], to[i], ti[i]), 1)
+        face(mesh, (bottom[i], bo[i], bi[i]), 1)
 
 
 def timber(mesh):
@@ -110,10 +175,9 @@ def timber(mesh):
         steps = 4 if abs(index) == 5 else 2
         edge = [a + (b-a)*t/steps for t in range(steps+1)]
         path = [(x, -height(x)) for x in edge] + [(x, height(x)) for x in reversed(edge)]
-        face = mesh.faces.new([mesh.verts.new((x, y, 0.003*cos(9.4*index))) for x, y in path])
-        face.material_index = int(index in (-4, -2, 1, 2, 5))
-        mesh.normal_update()
-        inset(mesh, face, 0.006, 0.009)
+        rim = [mesh.verts.new((x, y, 0.003*cos(9.4*index))) for x, y in path]
+        slot = int(index in (-4, -2, 1, 2, 5))
+        face(mesh, press(mesh, rim, .006, .009, slot), slot)
 
 
 def boss(mesh):
@@ -127,12 +191,10 @@ def boss(mesh):
         if rings:
             prev = rings[-1]
             for i in range(24):
-                face = mesh.faces.new((prev[i-1], prev[i], ring[i], ring[i-1]))
+                patch = (prev[i-1], prev[i], ring[i], ring[i-1])
                 if len(rings) == 3 and i%4 == 2:
-                    mesh.normal_update()
-                    inset(mesh, face, 0.012, 0.012)
-                if len(rings) == 7:
-                    face.material_index = 1
+                    patch = press(mesh, patch, .012, .012)
+                face(mesh, patch, int(len(rings) == 7))
         rings.append(ring)
 
 
@@ -156,71 +218,32 @@ def seat(mesh):
         (-0.349, 0.511, 0.23, -0.026, 0.008),
         (-0.416, 0.507, 0.226, -0.028, 0.),
     ]
-    previous = []
-    for x, z, width, lift, lean in profile:
-        ring = []
-        for t, factor in [(-1., 0.73), (-0.919, 1.), (-0.769, 0.94),
-                          (-0.613, 0.08), (-0.554, 0.), (0.554, 0.),
-                          (0.613, 0.08), (0.769, 0.94), (0.919, 1.), (1., 0.73)]:
-            ring.append(mesh.verts.new((x+lean*factor, t*width, z+lift*factor)))
-        if previous:
-            for i in range(1, len(ring)):
-                face = mesh.faces.new((previous[i-1], previous[i], ring[i], ring[i-1]))
-                face.material_index = int(i < 4 or i > 6)
-        previous = ring
-    mesh.normal_update()
-    bmesh.ops.solidify(mesh, geom=list(mesh.faces), thickness=0.048)
+    pad = [(-1., 0.73), (-0.919, 1.), (-0.769, 0.94), (-0.613, 0.08), (-0.554, 0.),
+           (0.554, 0.), (0.613, 0.08), (0.769, 0.94), (0.919, 1.), (1., 0.73)]
+    rows = [[(x+lean*factor, t*width, z+lift*factor) for t, factor in pad]
+            for x, z, width, lift, lean in profile]
+    sheet(mesh, rows, .048, [1, 1, 1, 0, 0, 0, 1, 1, 1])
 
 
 def fender(mesh):
     # Formed sheet steel arch with a rolled return above the front tyre.
     # Side elevation uses the wheel radius as the local unit.
-    last = []
+    rows = []
     for x, z in [(-1.06, 0.692), (-0.832, 0.994), (-0.665, 1.105),
                  (-0.48, 1.147), (0.49, 1.147), (0.711, 1.087),
                  (0.847, 0.971), (1.051, 0.679)]:
-        row = [mesh.verts.new((x, y, z+dz)) for y, dz in [
-            (-0.361, -0.073), (-0.358, 0.), (0.311, 0.), (0.349, -0.043), (0.349, -0.145)]]
-        if last:
-            for i in range(1, len(row)):
-                face = mesh.faces.new((last[i-1], row[i-1], row[i], last[i]))
-                face.material_index = int(i == 3)
-        last = row
-    mesh.normal_update()
-    bmesh.ops.solidify(mesh, geom=list(mesh.faces), thickness=0.038)
+        rows.append([(x, y, z+dz) for y, dz in [
+            (.349, -.145), (.349, -.043), (.311, 0.), (-.358, 0.), (-.361, -.073)]])
+    sheet(mesh, rows, .038, [0, 1, 0, 0])
 
 
-def build():
-    bpy.ops.wm.read_factory_settings(use_empty=True)
-    scene = bpy.context.scene
-    scene.unit_settings.system = "METRIC"
-    slots = []
-    for name, color in [("Body", (0.831, 0.42, 0.045, 1.)), ("Trim", (0.076, 0.094, 0.104, 1.))]:
-        material = bpy.data.materials.new(name)
-        material.diffuse_color = color
-        slots.append(material)
-
-    models = []
-    for index, tool in enumerate([casting, pressing, latch, timber, boss, seat, fender]):
-        mesh = bmesh.new()
-        tool(mesh)
-        mesh.normal_update()
-        data = bpy.data.meshes.new(tool.__name__)
-        mesh.to_mesh(data)
-        mesh.free()
-        for material in slots:
-            data.materials.append(material)
-        if data.validate():
-            raise ValueError(f"{tool.__name__} needed repairs")
-        part = bpy.data.objects.new(tool.__name__, data)
-        part.location = (index%3*2.35, index//3*2.35, 0.)
-        scene.collection.objects.link(part)
-        models.append(data)
-    return models
+PARTS = [casting, pressing, latch, timber, boss, seat, fender]
 
 
 if __name__ == "__main__":
-    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     from blender_mesh import save
+    from workbenches import TABLES
 
-    save(build(), "Varvet", Path(__file__).with_name("fittings.obj"), Path("target/varvet-blender"))
+    table = TABLES["yard/fittings"]
+    models = tools(PARTS, table.colors, table.pitch)
+    save(models, table.site, Path(__file__).with_name("fittings.obj"), Path("target/varvet-blender"))

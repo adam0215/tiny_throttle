@@ -176,9 +176,12 @@ def capstan(mesh):
                 for i in range(31)], 0.011, 5, 2)
 
 
+PARTS = [tyre, pilot, oar, locker, boom, capstan, plotter]
+
+
 if __name__ == "__main__":
     from workbenches import TABLES
 
     table = TABLES["coast/craft"]
-    build = tools([tyre, pilot, oar, locker, boom, capstan, plotter], table.colors, table.pitch)
+    build = tools(PARTS, table.colors, table.pitch)
     save(build, "Skäret", Path(__file__).with_suffix(".obj"), Path("target/varvet-blender/coast"))

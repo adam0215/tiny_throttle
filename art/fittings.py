@@ -162,8 +162,12 @@ def preview(stem, parts):
     return writer.finish()
 
 
-def build(stem, *, incoming=None, changes=None):
-    parts = components(stem)
+def build(stem, *, incoming=None, changes=None, recipe=False):
+    if recipe:
+        import recipes
+        parts = recipes.components(stem)
+    else:
+        parts = components(stem)
     if incoming is not None:
         import_parts(parts, incoming)
     if changes is not None:

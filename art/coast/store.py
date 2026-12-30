@@ -74,17 +74,13 @@ def churn(mesh):
 
 def server(mesh):
     # A cupped gelato spade riveted to an oval handle.
+    from sheet import sheet
+
     rows = []
     for y, w, h in [(-0.057, 0.026, 0.), (-0.043, 0.038, -0.009), (-0.016, 0.045, -0.013),
                     (0.028, 0.04, -0.008), (0.059, 0.024, 0.008), (0.073, 0.012, 0.021)]:
-        row = [mesh.verts.new((w*i/3, y, h+0.0016*i*i)) for i in range(-3, 4)]
-        if rows:
-            for i in range(1, len(row)):
-                face(mesh, (rows[-1][i-1], rows[-1][i], row[i], row[i-1]))
-        rows.append(row)
-    import bmesh
-    mesh.normal_update()
-    bmesh.ops.solidify(mesh, geom=list(mesh.faces), thickness=0.004)
+        rows.append([(w*i/3, y, h+0.0016*i*i) for i in range(-3, 4)])
+    sheet(mesh, rows, .004, [0]*6)
     pipe(mesh, [(0., 0.069, 0.027), (0., 0.097, 0.067), (0., 0.153, 0.149)], 0.01, 7, 0)
     turn(mesh, (0., 0.112, 0.087), (0., 0.57, 0.821),
          [(0., 0.012), (0.012, 0.019), (0.099, 0.016), (0.132, 0.021), (0.143, 0.015)],
@@ -208,9 +204,12 @@ def latch(mesh):
                      (-0.009, y+0.007)], -0.028, 0.021, 1)
 
 
+PARTS = [pan, ripple, scoop, churn, server, cone, beacon, sloop, strap, latch]
+
+
 if __name__ == "__main__":
     from workbenches import TABLES
 
     table = TABLES["coast/store"]
-    assembly = tools([pan, ripple, scoop, churn, server, cone, beacon, sloop, strap, latch], table.colors, table.pitch)
+    assembly = tools(PARTS, table.colors, table.pitch)
     save(assembly, "Skäret", Path(__file__).with_suffix(".obj"), Path("target/varvet-blender/coast"))

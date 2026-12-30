@@ -24,7 +24,9 @@ def read(path, limit):
 
 
 def run(stem, args):
-    folder = "edited" if args.model or args.edit else "fittings"
+    folder = "recipes" if args.recipe else "fittings"
+    if args.model or args.edit:
+        folder = "edited"
     base = Path("target") / folder / stem
     model, source = base.with_suffix(".glb"), base.with_suffix(".obj")
     for path in (args.model, args.edit):
@@ -34,7 +36,7 @@ def run(stem, args):
     if args.edit and not isinstance(changes, list):
         raise ValueError("Supply the edits as a JSON list")
     incoming = read(args.model, 128 * 1024**2)
-    result = build(stem, incoming=incoming, changes=changes)
+    result = build(stem, incoming=incoming, changes=changes, recipe=args.recipe)
     count = len(result.parts)
     summary = f"{count} {'part' if count == 1 else 'parts'} · {result.triangles} triangles"
     if args.check:
@@ -51,6 +53,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("name", nargs="?", choices=TABLES)
     parser.add_argument("--check", action="store_true", help="Compare one or all workbenches without exporting")
+    parser.add_argument("--recipe", action="store_true", help="Generate the local parts without reading an OBJ")
     parser.add_argument("--from", type=Path, dest="model", metavar="EDITED.glb")
     parser.add_argument("--edit", type=Path, metavar="CHANGES.json")
     args = parser.parse_args()

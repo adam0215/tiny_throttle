@@ -1,9 +1,10 @@
 """Tools for modelling small fixtures on a metric Blender workbench."""
 from math import cos, sin, tau
 
-import bmesh
-import bpy
-from mathutils import Vector
+try:
+    from mathutils import Vector
+except ImportError:
+    from forms import Vector
 
 
 def face(mesh, points, slot=0):
@@ -56,18 +57,47 @@ def pipe(mesh, path, radius, n, slot=0, caps=True):
 
 def plate(mesh, path, bottom, top, slot=0, bevel=0.):
     """Extrude a CCW outline, optionally easing all exposed corners."""
-    shell = mesh if not bevel else bmesh.new()
-    loft(shell, [[(x, y, z) for x, y in path] for z in (bottom, top)], slot)
     if bevel:
-        shell.normal_update()
-        bmesh.ops.bevel(shell, geom=list(shell.edges), offset=bevel, segments=1, affect="EDGES")
-        copy = {v: mesh.verts.new(v.co) for v in shell.verts}
-        for f in shell.faces:
-            face(mesh, [copy[v] for v in f.verts], slot)
-        shell.free()
+        bevel_plate(mesh, path, bottom, top, slot, bevel)
+    else:
+        loft(mesh, [[(x, y, z) for x, y in path] for z in (bottom, top)], slot)
+
+
+def bevel_plate(mesh, path, bottom, top, slot, bevel):
+    from math import hypot
+    from scenery import inset
+
+    # Trim both rims and the upright edges. Each corner has a small
+    # triangular face where the three chamfers meet.
+    n = len(path)
+    if n < 3 or not 0 < 2*bevel < top-bottom:
+        raise ValueError("Invalid bevel on extruded outline")
+    floor, ceiling, lower, upper = [], [], [], []
+    for i, (x, y) in enumerate(path):
+        point = inset(path, i, bevel)
+        floor.append(mesh.verts.new((*point, bottom)))
+        ceiling.append(mesh.verts.new((*point, top)))
+        for j in (i-1, (i+1) % n):
+            dx, dy = path[j][0]-x, path[j][1]-y
+            fraction = bevel / hypot(dx, dy)
+            edge = (x + dx*fraction, y + dy*fraction)
+            lower.append(mesh.verts.new((*edge, bottom+bevel)))
+            upper.append(mesh.verts.new((*edge, top-bevel)))
+    bridge(mesh, lower, upper, slot)
+    for i in range(n):
+        j = (i+1) % n
+        face(mesh, (floor[i], lower[2*i+1], lower[2*i]), slot)
+        face(mesh, (ceiling[i], upper[2*i], upper[2*i+1]), slot)
+        face(mesh, (floor[i], floor[j], lower[2*j], lower[2*i+1]), slot)
+        face(mesh, (ceiling[i], upper[2*i+1], upper[2*j], ceiling[j]), slot)
+    face(mesh, floor[::-1], slot)
+    face(mesh, ceiling, slot)
 
 
 def tools(entries, palette, step=1.):
+    import bmesh
+    import bpy
+
     bpy.ops.wm.read_factory_settings(use_empty=True)
     scene = bpy.context.scene
     scene.unit_settings.system = "METRIC"

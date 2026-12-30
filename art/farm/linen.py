@@ -121,9 +121,12 @@ def clips(mesh):
             peg(mesh, x+side*w*0.432, 0.09*sin(2.78*i+side))
 
 
+PARTS = [cord, clips, linen]
+
+
 if __name__ == "__main__":
     from workbenches import TABLES
 
     table = TABLES["farm/linen"]
-    models = tools([cord, clips, linen], table.colors, table.pitch)
+    models = tools(PARTS, table.colors, table.pitch)
     save(models, "Äppelbacken", Path(__file__).with_suffix(".obj"), Path("target/varvet-blender/farm"))

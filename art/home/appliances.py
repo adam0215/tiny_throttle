@@ -176,11 +176,14 @@ def clasp(mesh):
          [(0., 2.1), (5., 2.1), (5.9, 1.7)], 7, 1)
 
 
+PARTS = [paper, hinge, crema, ears, knob, spoon, board, clasp]
+
+
 if __name__ == "__main__":
     from workbenches import TABLES
 
     table = TABLES["home/appliances"]
-    models = tools([paper, hinge, crema, ears, knob, spoon, board, clasp], table.colors, table.pitch)
+    models = tools(PARTS, table.colors, table.pitch)
     for model in models:
         for vertex in model.vertices:
             vertex.co *= 0.001

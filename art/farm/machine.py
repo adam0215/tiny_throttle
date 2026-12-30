@@ -188,9 +188,12 @@ def latch(mesh):
                 (0.041, 0.159, -0.019)], 0.014, 7, 2)
 
 
+PARTS = [rear, front, seat, ballast, lamp, step, fob, latch]
+
+
 if __name__ == "__main__":
     from workbenches import TABLES
 
     table = TABLES["farm/machine"]
-    models = tools([rear, front, seat, ballast, lamp, step, fob, latch], table.colors, table.pitch)
+    models = tools(PARTS, table.colors, table.pitch)
     save(models, "Äppelbacken", Path(__file__).with_suffix(".obj"), Path("target/varvet-blender/farm"))

@@ -31,6 +31,10 @@ def cross(a, b):
     return (y * w - z * v, z * u - x * w, x * v - y * u)
 
 
+def dot(a, b):
+    return sum(x*y for x, y in zip(a, b))
+
+
 def length(a):
     return sqrt(sum(x * x for x in a))
 
@@ -202,21 +206,22 @@ def tube(mat, samples, segments=10, *, closed=False, aspect=1.):
         parts[mat].face(rings[-1])
 
 
-def plate(mat, p, outline, thickness, axes=(X, Y, Z), *, bevel=0., edge=None, lip=None):
-    """Extrude a convex CCW outline. Offset each edge at the mitre for uniform wear."""
+def inset(outline, i, bevel):
     def inward(a, b):
         dx, dy = sub(b, a)
         return unit((-dy, dx))
 
-    def inset(i):
-        a = inward(outline[i-1], outline[i])
-        b = inward(outline[i], outline[(i+1) % len(outline)])
-        return add(outline[i], mul(add(a, b), bevel / (1 + a[0]*b[0] + a[1]*b[1])))
+    a = inward(outline[i-1], outline[i])
+    b = inward(outline[i], outline[(i+1) % len(outline)])
+    return add(outline[i], mul(add(a, b), bevel / (1 + a[0]*b[0] + a[1]*b[1])))
 
+
+def plate(mat, p, outline, thickness, axes=(X, Y, Z), *, bevel=0., edge=None, lip=None):
+    """Extrude a convex CCW outline. Offset each edge at the mitre for uniform wear."""
     h = thickness / 2
     if bevel:
         assert 0 < bevel < h
-        roof = [inset(i) for i in range(len(outline))]
+        roof = [inset(outline, i, bevel) for i in range(len(outline))]
         levels = [(-h, roof), (bevel-h, outline), (h-bevel, outline), (h, roof)]
         finishes = (lip or edge or mat, edge or mat, lip or edge or mat)
     else:

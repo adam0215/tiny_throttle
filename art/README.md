@@ -57,6 +57,28 @@ are ignored. Unchanged triangles keep their original ordering, winding and
 multiplicity. An optional `--edit` applies after import. Save your edited
 GLB separately since generated files are replaced on the next export.
 
+## Rebuild from dimensions
+
+Run `scripts/fittings --recipe farm/cycle` to create
+`target/recipes/farm/cycle.glb` and its OBJ from the [cycle recipe](farm/cycle.py).
+This works even if the original OBJ is missing. Run
+`scripts/fittings --check --recipe` to compare all ten fresh builds with
+their checked-in sources. Add a name to compare one. You can also start
+from a recipe when using `--from` or `--edit`.
+
+The [recipes](recipes.py) share their profiles and dimensions with the
+Blender scripts below. [Forms](blender_forms.py) connect sections, turn a
+profile around a spindle or sweep a pipe along a path. [Sheets](sheet.py)
+preserve the outside of a folded grid and close the edge. For each of the
+67 parts, [tessellation](tessellate.py) orders the original polygons by
+material and first corner on a 0.1 mm grid. Winding, repeated lettering and
+loose door welds survive export. The current 33,429 polygons produce 68,459
+triangles. Check intentional topology changes in [the geometry tests](test_forms.py).
+
+Before publishing an edit, carry the change back to the recipe and inspect
+a fresh build. Replace only the reviewed source and affected FMPs, then
+rebuild the distance resources.
+
 ## Äppelbacken
 
 The [round baler](baler.py) winds the cut crop around local Z in Blender.

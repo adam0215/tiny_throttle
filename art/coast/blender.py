@@ -184,9 +184,12 @@ def krans_far(mesh):
     krans(mesh, True)
 
 
+PARTS = [knap, tina, krans, knap_far, tina_far, krans_far]
+
+
 if __name__ == "__main__":
     from workbenches import TABLES
 
     table = TABLES["coast/fittings"]
-    build = tools([knap, tina, krans, knap_far, tina_far, krans_far], table.colors, table.pitch)
+    build = tools(PARTS, table.colors, table.pitch)
     save(build, "Skäret", Path(__file__).with_name("fittings.obj"), Path("target/varvet-blender/coast"))

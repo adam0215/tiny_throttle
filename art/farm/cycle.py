@@ -195,9 +195,12 @@ def fittings(mesh):
                 (-0.24, 0.163, 0.009), (-0.271, 0.176, 0.008)], 0.008, 7, IRON)
 
 
+PARTS = [wheels, steel, seat, controls, drive, fittings]
+
+
 if __name__ == "__main__":
     from workbenches import TABLES
 
     table = TABLES["farm/cycle"]
-    models = tools([wheels, steel, seat, controls, drive, fittings], table.colors, table.pitch)
+    models = tools(PARTS, table.colors, table.pitch)
     save(models, "Äppelbacken", Path(__file__).with_suffix(".obj"), Path("target/varvet-blender/farm"))
