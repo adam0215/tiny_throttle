@@ -428,10 +428,14 @@ impl Geometry {
         &self,
         general: &wgpu::RenderPipeline,
         live: bool,
-        make: impl Fn(&'static str, &'static str) -> wgpu::RenderPipeline,
+        make: impl Fn(&'static str, &'static str) -> wgpu::RenderPipeline + Sync,
     ) -> Finishes {
-        std::array::from_fn(|i| {
-            if (live || self.groups.iter().any(|g| g.pass == Pass::Surface(i)))
+        use rayon::prelude::*;
+
+        let groups = &self.groups;
+        let mut passes = FINISHES.map(|_| general.clone());
+        let compile = |(i, slot): (usize, &mut wgpu::RenderPipeline)| {
+            if (live || groups.iter().any(|g| g.pass == Pass::Surface(i)))
                 && let Some(&(_, exposure, name)) = FINISHES.get(i)
             {
                 let vertex = if exposure == Deck {
@@ -439,11 +443,17 @@ impl Geometry {
                 } else {
                     "lit_mesh"
                 };
-                make(vertex, name)
-            } else {
-                general.clone()
+                *slot = make(vertex, name);
             }
-        })
+        };
+        // Studio captures shader errors on the reloading thread. Flight can
+        // compile independent pipelines concurrently in their final slots.
+        if live {
+            passes.iter_mut().enumerate().for_each(compile);
+        } else {
+            passes.par_iter_mut().enumerate().for_each(compile);
+        }
+        passes
     }
 
     /// Recompute after a Studio rebake, even if the geometry hasn't changed.
