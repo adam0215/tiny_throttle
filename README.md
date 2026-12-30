@@ -88,6 +88,11 @@ their normal dimensions. Set `TT_GALLERY_DIR` to choose a gallery folder.
 
 ### Check playback
 
+On Apple Silicon, `scripts/test-listen` checks the release build against ten
+recorded WAV checksums. It renders all five flight paths, the stream in
+Äppelbacken, a Whoop climb, surface contacts, airflow and a doorway crossing
+in a temporary folder. Pass a different game executable to check that build.
+
 `cargo fly --audio-test` runs the mixer for ten seconds and sends silence to
 the default output. It reports the device period, queue depth, shortfalls and
 driver overloads. To check recovery under load, the first command below delays

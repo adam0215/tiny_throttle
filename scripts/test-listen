@@ -1,0 +1,57 @@
+#!/usr/bin/env python3
+"""Reproduce the original Apple Silicon stereo recordings with the game mixer."""
+
+import argparse
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import zlib
+
+
+# The Blood port retained the checksums of the complete WAVs, including the
+# last partial block and the frame count patched into the RIFF header.
+FLIGHTS = {
+    "blueprint": 0x712E9F7D,
+    "varvet": 0xC391C3F9,
+    "appelbacken": 0x1AA8D333,
+    "skaret": 0xF43C7DDF,
+    "koket": 0x9C141D5E,
+}
+TAKES = {
+    "stream": 0x72899237,
+    "whoop": 0xEB0881B6,
+    "contacts": 0xC544982B,
+    "airflow": 0x31461B3E,
+    "doorway": 0x6AEEFF81,
+}
+
+
+def compare(game, root, place, take, expected):
+    command = [game, "--listen"]
+    if take != "flight":
+        command.append(take)
+    subprocess.run(command, cwd=root, env=dict(os.environ, TT_WORLD=place, TT_CACHE="0"),
+                   check=True)
+    stem = f"{place}-{take}" if take in ("flight", "stream") else take
+    wav = (root / "target" / f"{stem}.wav").read_bytes()
+    actual = zlib.crc32(wav)
+    if actual != expected:
+        raise SystemExit(f"{stem}.wav CRC32 {actual:08x}, expected {expected:08x}")
+    return (len(wav) - 44) // 2
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("game", type=Path, nargs="?", default=Path("target/release/tiny_throttle"))
+    game = parser.parse_args().game.resolve(strict=True)
+    with tempfile.TemporaryDirectory(prefix="frottle-listen-") as folder:
+        root = Path(folder)
+        (root / "target").mkdir()
+        samples = sum(compare(game, root, place, "flight", crc) for place, crc in FLIGHTS.items())
+        samples += sum(compare(game, root, "appelbacken", take, crc) for take, crc in TAKES.items())
+        print(f"{len(FLIGHTS) + len(TAKES)} WAV checksums matched · {samples:,} PCM16 samples")
+
+
+if __name__ == "__main__":
+    main()

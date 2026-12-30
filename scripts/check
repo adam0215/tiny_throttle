@@ -43,6 +43,9 @@ if [ "$mode" = --portable ]; then
 else
     cargo run --locked --features native -- --smoke
     cargo run --locked --features native -- --check-assets >/dev/null
+    if [ "$(uname -sm)" = "Darwin arm64" ]; then
+        scripts/test-listen "${CARGO_TARGET_DIR:-target}/debug/tiny_throttle"
+    fi
 fi
 cargo lab smoke
 cargo lab check
