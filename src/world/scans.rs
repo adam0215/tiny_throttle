@@ -18,15 +18,15 @@ pub(super) fn upload(device: &Device, queue: &Queue, kitchen: bool) -> TextureVi
                 block: AstcBlock::B8x8,
                 channel: AstcChannel::Unorm,
             },
-            resources::COAST,
-            resources::INTERIOR,
+            resources::coast(),
+            resources::interior(),
         )
     } else {
         (
             64,
             TextureFormat::Rgba8Unorm,
-            resources::COAST_RGBA,
-            resources::INTERIOR_RGBA,
+            resources::coast_rgba(),
+            resources::interior_rgba(),
         )
     };
     // Keep base indices stable across Studio scene changes. Outdoor flights
@@ -34,9 +34,9 @@ pub(super) fn upload(device: &Device, queue: &Queue, kitchen: bool) -> TextureVi
     // Two ASTC atlas layers on Apple Silicon. On uncompressed adapters
     // use 2x2 groups of half-size tiles, still below 256 array layers.
     let (extra, distance): (u32, &[u8]) = if size == 1024 {
-        (2, resources::DISTANCE)
+        (2, resources::distance())
     } else {
-        (128, resources::DISTANCE_RGBA)
+        (128, resources::distance_rgba())
     };
     let layers = LAYERS + if kitchen { 6 } else { 0 } + extra;
     let bytes = [coast, if kitchen { interior } else { &[] }, distance].concat();

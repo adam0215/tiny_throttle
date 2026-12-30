@@ -35,9 +35,9 @@ struct Panorama {
 fn panorama(place: Place) -> Option<Panorama> {
     let source: &File = match place {
         Place::Blueprint => return None,
-        Place::Varvet => super::resources::INDUSTRIAL,
-        Place::Appelbacken => super::resources::EVENING,
-        Place::Skaret | Place::Koket => super::resources::KLOPPENHEIM,
+        Place::Varvet => super::resources::industrial(),
+        Place::Appelbacken => super::resources::evening(),
+        Place::Skaret | Place::Koket => super::resources::kloppenheim(),
     };
     let (meta, data) = source.split_at(8);
     let [b'F', b'S', b'K', b'2', a, b, c, d] = *meta else {

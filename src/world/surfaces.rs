@@ -18,7 +18,7 @@ use super::Place;
 pub(super) use finish::SHADER_LAYERS;
 
 // github.com/h3r2tic/tony-mc-mapface @ 0f249d366c9e960aa9828818786a6d5900fd85d9
-use super::resources::TONY;
+use super::resources::tony;
 const TONY_FORMAT: TextureFormat = TextureFormat::Rgb9e5Ufloat;
 
 const RES: u32 = 256;
@@ -309,7 +309,7 @@ pub(super) fn maps(
             TONY_FORMAT,
             TextureDimension::D3,
             1,
-            TONY.split_at(148).1,
+            tony().split_at(148).1,
         ),
     ]
 }
@@ -430,7 +430,7 @@ mod tests {
 
     #[test]
     fn lut_matches_dx10_shared_exponent_header() {
-        let header = super::TONY;
+        let header = super::tony();
         assert_eq!(header.get(84..88), Some(b"DX10".as_slice()));
         // DXGI_FORMAT_R9G9B9E5_SHAREDEXP
         assert_eq!(header.get(128..132), Some(67u32.to_le_bytes().as_slice()));

@@ -40,9 +40,12 @@ macro_rules! catalog {
         )*
         pub(in crate::world) const CATALOG: &[&Model] = &[$(&$model,)*];
         #[cfg(feature = "native")]
-        static PACKS: &[(&str, &[u8])] = &[
-            $((concat!("art/", $pack, ".fmp"), include_bytes!(concat!("../../../art/", $pack, ".fmp"))),)*
-        ];
+        fn packs() -> impl Iterator<Item = (&'static str, &'static [u8])> {
+            [$((
+                concat!("art/", $pack, ".fmp"),
+                include_bytes!(concat!("../../../art/", $pack, ".fmp")).as_slice(),
+            ),)*].into_iter()
+        }
     };
 }
 
@@ -51,8 +54,8 @@ pub(in crate::world) fn verify(
     files: &mut frottle_workers::assets::Manifest,
 ) -> Result<(), String> {
     let path = "src/world/scans/distance.bin";
-    files.add(path, super::distance::DATA)?;
-    for (model, &(name, bytes)) in PACKS.iter().enumerate() {
+    files.add(path, super::distance::data())?;
+    for (model, (name, bytes)) in packs().enumerate() {
         files.add(name, bytes)?;
         let pack = Pack::decode(bytes).map_err(|why| format!("{name}: {why}"))?;
         let far =

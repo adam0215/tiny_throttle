@@ -7,14 +7,16 @@ use super::{
 use frottle_workers::assets::Mesh;
 use glam::Vec3;
 
-pub(super) const DATA: &[u8] = include_bytes!("../scans/distance.bin");
+pub(super) fn data() -> &'static [u8] {
+    include_bytes!("../scans/distance.bin")
+}
 
 pub(super) fn payload(model: usize) -> Option<&'static [u8]> {
-    let offsets = DATA.get(4 * model..)?.first_chunk::<8>()?;
+    let offsets = data().get(4 * model..)?.first_chunk::<8>()?;
     let (a, b) = offsets.split_first_chunk::<4>()?;
     let start = u32::from_le_bytes(*a) as usize;
     let end = u32::from_le_bytes(b.try_into().ok()?) as usize;
-    DATA.get(start..end)
+    data().get(start..end)
 }
 
 pub(super) fn unpack(model: usize) -> Option<Vec<Option<Mesh>>> {

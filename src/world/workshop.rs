@@ -195,10 +195,14 @@ impl Workshop {
                     block: AstcBlock::B8x8,
                     channel: AstcChannel::Unorm,
                 },
-                super::resources::BENCH,
+                super::resources::bench(),
             )
         } else {
-            (128, TextureFormat::Rgba8Unorm, super::resources::BENCH_RGBA)
+            (
+                128,
+                TextureFormat::Rgba8Unorm,
+                super::resources::bench_rgba(),
+            )
         };
         let materials = device
             .create_texture_with_data(

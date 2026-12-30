@@ -1,28 +1,33 @@
 //! Keep the bytes sent to Metal and the release inventory in one place.
 //! Each typed read checks the full mip chain at compile time.
+// A static slice also serialises its bytes into the crate metadata.
+// Keep the literals in function bodies, with one accessor per typed image.
 macro_rules! textures {
     ($($name:ident: $ty:ty = $path:literal;)+) => {
-        $(pub(super) static $name: &$ty = include_bytes!($path);)+
+        $(pub(super) fn $name() -> &'static $ty {
+            include_bytes!($path)
+        })+
+
         #[cfg(feature = "native")]
-        static TEXTURES: &[(&str, &[u8])] = &[
-            $((concat!("src/world/", $path), $name),)+
-        ];
+        fn textures() -> impl Iterator<Item = (&'static str, &'static [u8])> {
+            [$((concat!("src/world/", $path), $name().as_slice()),)+].into_iter()
+        }
     };
 }
 
 textures! {
-    COAST: [u8; 8_389_632] = "scans/coast.blocks";
-    COAST_RGBA: [u8; 524_256] = "scans/coast.rgba";
-    INTERIOR: [u8; 2_097_408] = "scans/interior.blocks";
-    INTERIOR_RGBA: [u8; 131_064] = "scans/interior.rgba";
-    DISTANCE: [u8; 699_136] = "scans/distance.blocks";
-    DISTANCE_RGBA: [u8; 2_796_032] = "scans/distance.rgba";
-    BENCH: [u8; 6_990_720] = "workshop/bench.blocks";
-    BENCH_RGBA: [u8; 436_900] = "workshop/bench.rgba";
-    TONY: [u8; 148 + 48 * 48 * 48 * 4] = "color/tony.dds";
-    INDUSTRIAL: super::sky::File = "skies/industrial_sunset.sky";
-    EVENING: super::sky::File = "skies/evening_road_01.sky";
-    KLOPPENHEIM: super::sky::File = "skies/kloppenheim_06.sky";
+    coast: [u8; 8_389_632] = "scans/coast.blocks";
+    coast_rgba: [u8; 524_256] = "scans/coast.rgba";
+    interior: [u8; 2_097_408] = "scans/interior.blocks";
+    interior_rgba: [u8; 131_064] = "scans/interior.rgba";
+    distance: [u8; 699_136] = "scans/distance.blocks";
+    distance_rgba: [u8; 2_796_032] = "scans/distance.rgba";
+    bench: [u8; 6_990_720] = "workshop/bench.blocks";
+    bench_rgba: [u8; 436_900] = "workshop/bench.rgba";
+    tony: [u8; 148 + 48 * 48 * 48 * 4] = "color/tony.dds";
+    industrial: super::sky::File = "skies/industrial_sunset.sky";
+    evening: super::sky::File = "skies/evening_road_01.sky";
+    kloppenheim: super::sky::File = "skies/kloppenheim_06.sky";
 }
 
 pub(super) const BENCH_SHADER: &str = include_str!("workshop/bench.wgsl");
@@ -39,7 +44,7 @@ pub fn inventory() -> Result<frottle_workers::assets::Manifest, String> {
     let mut files = frottle_workers::assets::Manifest::default();
     files.audio()?;
     super::mesh::asset::verify(&mut files)?;
-    for &(path, bytes) in TEXTURES.iter().chain(super::SOURCES) {
+    for (path, bytes) in textures().chain(super::SOURCES.iter().copied()) {
         files.add(path, bytes)?;
         if path.ends_with(".sky") {
             let Some([b'F', b'S', b'K', b'2', a, b, c, d]) = bytes.first_chunk().copied() else {
@@ -50,9 +55,10 @@ pub fn inventory() -> Result<frottle_workers::assets::Manifest, String> {
             }
         }
     }
-    if !TONY.starts_with(b"DDS ")
-        || TONY.get(84..88) != Some(b"DX10")
-        || TONY.get(128..132) != Some(&67u32.to_le_bytes())
+    let lut = tony();
+    if !lut.starts_with(b"DDS ")
+        || lut.get(84..88) != Some(b"DX10")
+        || lut.get(128..132) != Some(&67u32.to_le_bytes())
     {
         return Err("Invalid shared-exponent LUT in src/world/color/tony.dds".into());
     }
