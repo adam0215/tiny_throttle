@@ -2,7 +2,10 @@
 //! the actual flight triangles, so a change of sea approach or bed height
 //! carries the blocks with it. Leave open water and low sand spits alone.
 use super::{Place, Scene, planting::smooth};
-use crate::world::{foliage::Seed, mesh::Stone};
+use crate::world::{
+    foliage::{Habit, Seed},
+    mesh::Stone,
+};
 use glam::{Quat, Vec2, Vec3, vec2, vec3};
 
 /// In a metre-wide hollow the discrete Laplacian is positive. Trap soil
@@ -48,23 +51,42 @@ fn rock_grass(s: &mut Scene, shape: Stone, center: Vec3, size: Vec3, q: Quat, mu
     for j in -5i16..=5 {
         let t = f32::from(j) * 0.2;
         let u = x + t * 0.29;
-        let v = y + 0.19 * t + rng.range(-0.08, 0.08);
-        let h = shape.cap(u, v, 1.);
-        if h < 0.69 {
+        let line = y + 0.19 * t + rng.range(-0.08, 0.08);
+        let mut nearest = 0.28;
+        let mut seat = None;
+        for offset in [0., 0.12, -0.12, 0.24, -0.24, 0.36, 0.48] {
+            let v = line + offset;
+            let h = shape.cap(u, v, 1.);
+            if h < 0.67 {
+                continue;
+            }
+            let p = center + q * (size * vec3(u, v, h) * 0.5);
+            let gap = p.z - s.place.footing(p.x, p.y);
+            // Prefer a continuous drift along the rock/soil contact.
+            let distance = (gap - 0.035).abs() + 0.19 * offset.abs();
+            if gap >= -0.04 && distance < nearest {
+                nearest = distance;
+                seat = Some((p, vec3(u, v, h) * 0.5));
+            }
+        }
+        let Some((p, local)) = seat else { continue };
+        let up = q * (shape.gradient(local) / size).normalize();
+        if up.z < 0.68 {
             continue;
         }
-        let root = center + q * (size * vec3(u, v, h) * 0.5);
-        let gap = root.z - s.place.footing(root.x, root.y);
-        if !(-0.04..0.83).contains(&gap) {
-            continue;
+        let height = rng.range(0.23, 0.49) * (1. - 0.52 * t.abs());
+        let root = p - Vec3::Z * (0.024 + 0.013 * size.z);
+        let ripe = (dry + 0.23 * t.abs()).min(1.);
+        fescue(s, root, height, ripe);
+        if root.z > 1.41 && size.x > 2. && j % 2 == 0 {
+            let leaves = vec3(0.243, 0.319, 0.129).lerp(vec3(0.527, 0.347, 0.146), ripe);
+            s.batch.foliage(
+                Habit::Shrub,
+                root + Vec3::Z * (height * 0.146),
+                vec3(1.84, 1.36, 0.68) * height,
+                leaves.extend(22.).into(),
+            );
         }
-        let height = rng.range(0.17, 0.41) * (1. - 0.52 * t.abs());
-        fescue(
-            s,
-            root - Vec3::Z * 0.031,
-            height,
-            (dry + 0.23 * t.abs()).min(1.),
-        );
     }
 }
 
@@ -95,6 +117,8 @@ fn shoulder(s: &mut Scene, at: Vec2, strike: f32, pitch: f32, rock: Vec3, mut rn
 /// Wave-washed pockets on low shelves. Lay down the largest clasts first
 /// and fill the interstices at successively smaller sieve diameters.
 pub(super) fn shingle(s: &mut Scene, center: Vec2, radii: Vec2, angle: f32, seed: u32) {
+    let Some(water) = s.place.water() else { return };
+    let min_up = if water.channel.is_some() { 0.69 } else { 0.77 };
     let mut rng = Seed(seed);
     let mut disks: Vec<(Vec2, f32)> = Vec::new();
     let axis = Vec2::from_angle(angle);
@@ -116,14 +140,21 @@ pub(super) fn shingle(s: &mut Scene, center: Vec2, radii: Vec2, angle: f32, seed
                 continue;
             }
             let (z, normal) = s.place.ground_triangle(p.x, p.y);
-            if z < -0.21 * d || z > 1.07 || normal[2] < 0.77 {
+            let above = z - water.level;
+            if above < -0.21 * d || above > 1.07 || normal[2] < min_up {
                 continue;
             }
             disks.push((p, r));
             let h = d * rng.range(0.376, 0.69);
             let width = d * rng.range(0.54, 0.86);
-            let q = Quat::from_rotation_z(angle + rng.range(-1.3, 1.3))
-                * Quat::from_rotation_x(rng.range(-0.61, 0.53));
+            let turn = Quat::from_rotation_z(angle + rng.range(-1.3, 1.3));
+            let roll = rng.range(-0.61, 0.53);
+            let (q, seat) = if water.channel.is_some() {
+                let bed = Quat::from_rotation_arc(Vec3::Z, normal.into());
+                (bed * turn * Quat::from_rotation_x(roll * 0.41), 0.053)
+            } else {
+                (turn * Quat::from_rotation_x(roll), 0.251)
+            };
             let tone = vec3(0.377, 0.397, 0.408).lerp(vec3(0.724, 0.617, 0.493), rng.range(0., 1.));
             let form = if d > 0.47 && at.x < 0. {
                 Stone::Rubble
@@ -132,7 +163,7 @@ pub(super) fn shingle(s: &mut Scene, center: Vec2, radii: Vec2, angle: f32, seed
             };
             s.stone(
                 form,
-                p.extend(z + h * 0.251),
+                p.extend(z + h * seat),
                 vec3(d, width, h),
                 q,
                 tone.extend(21.).into(),
@@ -255,14 +286,17 @@ mod tests {
             place: Place::Skaret,
             ..Scene::default()
         };
-        let center = vec3(-88., -18., 0.741);
+        let exposed = vec3(-88., -18., 0.741);
+        let center = vec3(-84., -34., 0.741);
         let size = vec3(1.3, 1., 0.6);
         let q = Quat::from_rotation_x(0.13);
         let shape = Stone::Skerry;
+        // A low wet seam and a bare roof high above its soil both stay clear.
+        rock_grass(&mut scene, shape, exposed, size, q, Seed(29));
         rock_grass(
             &mut scene,
             shape,
-            center - 0.42 * Vec3::Z,
+            exposed - 0.42 * Vec3::Z,
             size,
             q,
             Seed(29),
@@ -276,6 +310,6 @@ mod tests {
             let depth = (shape.cap(d.x, d.y, 1.) - d.z) * size.z * 0.5;
             assert!(tuft.is_tuft() && root.z >= 0.89 && (0.01..0.06).contains(&depth));
         }
-        assert!(scene.obstacles.is_empty());
+        assert!(scene.obstacles.is_empty() && scene.fixtures.is_empty());
     }
 }

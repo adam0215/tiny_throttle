@@ -209,6 +209,40 @@ mod tests {
     use super::*;
 
     #[test]
+    fn sweeps_follow_the_tilted_roof_and_clear_the_broken_corner() {
+        use crate::world::blueprint::Scene;
+        use frottle_flight::Course;
+
+        let mut scene = Scene::default();
+        let center = vec3(3., -7., 8.);
+        let q = Quat::from_rotation_z(0.39) * Quat::from_rotation_x(0.23);
+        let at = |x, y, z| (center + q * vec3(x, y, z)).to_array();
+        scene.stone(
+            Stone::Plucked,
+            center,
+            vec3(6., 4., 2.),
+            q,
+            [0.5, 0.4, 0.3, 21.],
+        );
+        let c = Course {
+            parts: &scene.fixtures,
+            ..Course::default()
+        };
+
+        // At the pole the sloping plane meets z=1. The smooth maximum
+        // rounds it down by k/4, where k=0.157*0.69 along the unit ray.
+        let roof = 1. / (1. + 0.157 * 0.69 * 0.25);
+        let hit = c.clearance(at(0., 0., 2.), at(0., 0., 0.), 0.);
+        assert!(((2. - 2. * hit) - roof).abs() < 0.036);
+        assert!(c.clearance(at(-4., 0., 0.46), at(4., 0., 0.46), 0.04) < 0.5);
+        assert_eq!(c.clearance(at(-4., 0., 1.15), at(4., 0., 1.15), 0.04), 1.);
+        assert_eq!(
+            c.clearance(at(-2.61, 1.73, 2.), at(-2.61, 1.73, 0.38), 0.04),
+            1.
+        );
+    }
+
+    #[test]
     fn only_a_breaking_wave_above_threshold_can_cut_a_shelf() {
         assert_eq!(scour(0., 0.5, 1., 1.56), 0.);
         assert_eq!(scour(0., -0.5, 0., 1.56), 0.);

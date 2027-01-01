@@ -1,7 +1,7 @@
 //! Low landmarks delineate field boundaries from flight height. At ground
 //! level they leave openings where existing farm tracks cross each boundary.
 use super::*;
-use crate::world::blueprint::planting::offshoot;
+use crate::world::blueprint::{planting::offshoot, shore};
 use crate::world::foliage::Habit;
 use crate::world::mesh::Stone;
 
@@ -76,6 +76,15 @@ pub(super) fn build(s: &mut Scene) {
 }
 
 fn creek(s: &mut Scene) {
+    // Gravel bars on alternating banks, clear of the bridge and channel.
+    for (y, bank, turn, key) in [
+        (-30.7, -3.27, 1.13, 793),
+        (-9.8, 3.55, 1.49, 317),
+        (25.9, -4.27, 1.02, 457),
+    ] {
+        shore::shingle(s, vec2(stream(y) + bank, y), vec2(2.42, 0.67), turn, key);
+    }
+
     let mut seed = Seed(237);
     for side in [-1., 1.] {
         let mut y = -184.;

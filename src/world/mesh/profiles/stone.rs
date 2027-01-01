@@ -34,12 +34,15 @@ impl Stone {
         blend(d, roll * r, k * 0.55)
     }
 
-    fn vertex(self, ray: Vec3) -> Vertex {
-        let p = ray * (0.5 / self.gauge(ray));
+    pub(in crate::world) fn gradient(self, p: Vec3) -> Vec3 {
         let diff = |axis: Vec3| self.gauge(p + axis) - self.gauge(p - axis);
         let h = 0.002;
-        let n = vec3(diff(Vec3::X * h), diff(Vec3::Y * h), diff(Vec3::Z * h));
-        Vertex::new(p, n.normalize())
+        vec3(diff(Vec3::X * h), diff(Vec3::Y * h), diff(Vec3::Z * h))
+    }
+
+    fn vertex(self, ray: Vec3) -> Vertex {
+        let p = ray * (0.5 / self.gauge(ray));
+        Vertex::new(p, self.gradient(p).normalize())
     }
 
     /// Intersect a column through the rock in local half extents.

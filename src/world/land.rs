@@ -318,7 +318,7 @@ mod tests {
 
         for (place, count, bases, ground, water) in [
             (Place::Varvet, 63, 797029019, 0x6f5a9f7e, 0x484f53d3),
-            (Place::Appelbacken, 256, 4153705809, 0x7075c8f2, 0xd743cccf),
+            (Place::Appelbacken, 256, 4153705809, 0x7075c8f2, 0x5c525d22),
             (Place::Skaret, 166, 272504328, 0x50e0d76e, 0x4057d79a),
             (Place::Koket, 256, 4153705809, 0xdf1adf0e, 0),
         ] {

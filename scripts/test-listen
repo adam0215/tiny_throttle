@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Reproduce the original Apple Silicon stereo recordings with the game mixer."""
+"""Reproduce the Apple Silicon stereo recordings with the game mixer."""
 
 import argparse
 import os
@@ -9,17 +9,17 @@ import tempfile
 import zlib
 
 
-# The Blood port retained the checksums of the complete WAVs, including the
-# last partial block and the frame count patched into the RIFF header.
+# Hash each complete WAV, including the partial block and patched length.
+# Äppelbacken and Skäret include reflections off the fitted stone contacts.
 FLIGHTS = {
     "blueprint": 0x712E9F7D,
     "varvet": 0xC391C3F9,
-    "appelbacken": 0x1AA8D333,
-    "skaret": 0xF43C7DDF,
+    "appelbacken": 0x15A7E263,
+    "skaret": 0x7A1F382C,
     "koket": 0x9C141D5E,
 }
 TAKES = {
-    "stream": 0x72899237,
+    "stream": 0x02C23124,
     "whoop": 0xEB0881B6,
     "contacts": 0xC544982B,
     "airflow": 0x31461B3E,
