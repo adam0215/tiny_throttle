@@ -1091,7 +1091,20 @@ fn regional(s:Surface,face:vec3f,id:u32,edit:bool,sample_mode:bool,exposure:u32)
     var gi=vec3f(0.48,0.56,0.70)+0.23*face.z;
     var access=1.;
     if !sample_mode {
-        let contact=min(foot_light(p,face),vec3f(apron_access));
+        var contact=min(foot_light(p,face),vec3f(apron_access));
+        // At a tilted face the ground fills (1 - cos(theta)) / 2 of the
+        // diffuse hemisphere. Limit that occlusion to a patch of bank under
+        // the stone, even beyond the central contact atlas.
+        if bedrock && role==OUTCROP && flight.water.y>0. &&
+           extent.x<2.4 && face.z<0.76 && abs(p.z-mean_level())<7.9 {
+            let bed=bed_at(p.xy);
+            let up=normalize(vec3f(bed.yz,1.));
+            let height=max(0.,p.z-mean_level()+bed.x)*up.z;
+            let radius=max(0.055,0.41*extent.z);
+            let disk=radius*radius/(height*height+radius*radius);
+            let hidden=0.5*(1.-dot(face,up))*disk*(1.-smoothstep(0.31,0.76,face.z));
+            contact=min(contact,vec3f(1.-0.91*hidden));
+        }
         access=contact.g;
         gi=surface_bounce(s,face,n,deck)*contact;
     }
