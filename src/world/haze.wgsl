@@ -15,12 +15,12 @@ fn ray_interval(ray:vec3f)->vec2f{
 
 // Keep the four sunlit distances independent. Cutting the ray at an
 // occluder must also cut scattering from the bright doorway behind it.
-fn sun_path(ray:vec3f,interval:vec2f)->vec4f{
+fn sun_path(ray:vec3f,interval:vec2f,offset:f32)->vec4f{
     if interval.x>=interval.y {return vec4f(0.);}
     let dt=(interval.y-interval.x)/48.;
     let axis=(flight.light*vec4f(ray*dt,0.)).xyz;
     let eye=flight.eye_showcase.xyz;
-    let first=eye+ray*(interval.x+dt*0.5);
+    let first=eye+ray*(interval.x+dt*offset);
     var pos=(flight.light*vec4f(first,1.)).xyz;
     var result=vec4f(0.);
     for(var k=0u;k<4u;k++){
@@ -41,20 +41,50 @@ fn sun_path(ray:vec3f,interval:vec2f)->vec4f{
     return result;
 }
 
+fn view_ray(pixel:vec2f,size:vec2f)->vec3f{
+    let ndc=(pixel+0.5)/size*vec2f(2.,-2.)+vec2f(-1.,1.);
+    return normalize((flight.rays*vec4f(ndc,0.5,1.)).xyz);
+}
+
+// The regular roof trusses can line up with several integration steps.
+// Vary their phase across rays and filter the four distances, leaving
+// geometry sharp. The extra row on each edge joins adjacent workgroups.
+var<workgroup> sunlit:array<vec4f,100>;
+
+fn yard_paths(id:vec2u,local:vec2u,size:vec2f)->vec4f{
+    let origin=vec2f(id-local)-1.;
+    for(var i=local.x+8u*local.y;i<100u;i+=64u){
+        let pixel=origin+vec2f(vec2u(i%10u,i/10u));
+        let ray=view_ray(pixel,size);
+        let jitter=fract(dot(pixel,vec2f(0.75487766,0.5698403)))-0.5;
+        sunlit[i]=sun_path(ray,ray_interval(ray),0.5+0.58*jitter);
+    }
+    workgroupBarrier();
+    let c=11u+local.x+10u*local.y;
+    let sides=sunlit[c-1u]+sunlit[c+1u]+sunlit[c-10u]+sunlit[c+10u];
+    let corners=sunlit[c-11u]+sunlit[c-9u]+sunlit[c+9u]+sunlit[c+11u];
+    return (4.*sunlit[c]+2.*sides+corners)/16.;
+}
+
 // Air is smooth across the screen. Integrate once per view ray and store
 // premultiplied in-scattering and transmittance in a logarithmic depth grid.
 // Every surface samples at its own depth, even along a thin antenna.
 @compute @workgroup_size(8,8,1)
-fn shaft_field(@builtin(global_invocation_id) id:vec3u){
+fn shaft_field(@builtin(global_invocation_id) id:vec3u,@builtin(local_invocation_id) local:vec3u){
     let size=textureDimensions(integral);
-    if any(id.xy>=size.xy) {return;}
-    let ndc=(vec2f(id.xy)+0.5)/vec2f(size.xy)*vec2f(2.,-2.)+vec2f(-1.,1.);
-    let ray=normalize((flight.rays*vec4f(ndc,0.5,1.)).xyz);
-    let haze=airlight(ray);
+    let ray=view_ray(vec2f(id.xy),vec2f(size.xy));
     let span=ray_interval(ray);
     let thickness=flight.dust.w*flight.air.x*flight.volume.w;
     var paths=vec4f(0.);
-    if thickness>0. {paths=sun_path(ray,span);}
+    if thickness>0. {
+        if place_id()==1. {
+            paths=yard_paths(id.xy,local.xy,vec2f(size.xy));
+        }else{
+            paths=sun_path(ray,span,0.5);
+        }
+    }
+    if any(id.xy>=size.xy) {return;}
+    let haze=airlight(ray);
     let forward=saturate(dot(ray,flight.sun.xyz));
     let phase=select(0.46+1.52*forward*forward*forward,0.58+1.12*forward*forward,place_id()==4.);
     // Keep the plate shop readable against the open doors. The density
