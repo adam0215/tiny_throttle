@@ -83,19 +83,103 @@ fn downwash(p:vec3f)->f32 {
     return max(cleared(p,a),max(cleared(p,b),cleared(p,c)));
 }
 
-// A quartz seam and an adjacent darker cleavage belong to the rock mass.
-// The field and section are shared by outcrops and individual boulders.
-fn outcrop(p:vec3f,n:vec3f,field:vec2f,height:f32,dry:f32,span:f32)->vec3f {
-    let bed=dot(p,vec3f(0.241,-0.421,0.884))*0.453+0.38*field.x+0.17*field.y;
-    let section=abs(fract(bed)-0.5);
-    let aa=min(0.23,0.52*span);
-    let spar=(1.-smoothstep(0.003,0.041+aa,section))*0.041/(0.041+aa);
-    let fault=abs(field.y-0.42+0.11*(field.x-0.5));
-    let split=(1.-smoothstep(0.002,0.017+aa,fault))*0.017/(0.017+aa);
-    let growth=field.y+0.32*(1.-height)+0.23*n.z+0.21*(field.x-0.5);
-    let lichen=smoothstep(0.94,1.22,growth)*dry;
-    let mineral=vec3f(0.97,0.99,1.04)+vec3f(0.36,0.32,0.22)*spar-0.39*split;
-    return mix(mineral,vec3f(1.13,1.21,0.69),lichen);
+// A pair of steep joints and a shallower sheet run through the whole
+// rock mass. Retain the area of a fissure as it shrinks below one pixel.
+fn rock_joint(section:f32,spacing:f32,width:f32,footprint:f32)->vec2f {
+    let x=section-spacing*round(section/spacing);
+    let band=width+0.61*footprint;
+    let groove=1.-smoothstep(0.,band,abs(x));
+    let lip=-sign(x)*4.*groove*(1.-groove);
+    return vec2f(groove,lip)*(width/band);
+}
+
+// Project the scan and the striations in world space so that the same
+// vein crosses a sloping crown, a broken face and the blocks at its foot.
+fn outcrop(source:Sampled,p:vec3f,n:vec3f,field:vec2f,
+           px:vec3f,py:vec3f,span:f32,gradient:ptr<function,vec3f>)->Sampled {
+    var a=source;
+    let yard=place_id()==1.;
+    let granite=place_id()==3.;
+    let sea=yard||granite;
+    let grit=1.-smoothstep(0.013,0.049,span);
+    let worn=smoothstep(0.09,0.86,n.z)*select(0.,1.,sea);
+    var mineral=vec2f(0.5);
+    var grain=vec2f(0.68,0.51);
+    (*gradient)*=0.56-0.27*worn;
+    if grit > 0. {
+        mineral=solid_field(p*4.79);
+        // Flat surfaces keep the ice direction. Side cuts expose grains
+        // in section. A single projection would stretch into long lines.
+        var w=max(n*n*n*n-0.004,vec3f(0.));
+        w/=w.x+w.y+w.z;
+        grain=vec2f(0.);
+        var relief=vec3f(0.);
+        if w.z > 0. {
+            let ice=mat2x2f(-0.80,0.60,-0.60,-0.80);
+            let top=microstructure(STRIAE,ice*p.xy,ice*px.xy,ice*py.xy);
+            grain+=w.z*top.zw;
+            relief+=vec3f(vec2f(top.x,-top.y)*ice,0.)*w.z;
+        }
+        if w.x > 0. {
+            let side=microstructure(STRIAE,p.yz,px.yz,py.yz);
+            grain+=w.x*side.zw;
+            relief+=vec3f(0.,side.x,-side.y)*w.x;
+        }
+        if w.y > 0. {
+            let face=microstructure(STRIAE,p.xz,px.xz,py.xz);
+            grain+=w.y*face.zw;
+            relief+=vec3f(face.x,0.,-face.y)*w.y;
+        }
+        (*gradient)+=relief*grit*(0.33+0.58*worn);
+    }
+    let dust=(grain.y-0.51)*grit;
+    let chip=(a.height-0.5)*0.039+(mineral.x-0.5)*0.073*grit;
+    var rough=mix(a.rough,grain.x,0.41+0.29*worn);
+    var tint=mix(vec3f(1.),a.tint,0.53-0.24*worn);
+    tint*=1.+0.88*dust+0.14*(mineral.y-0.5)*grit;
+
+    // Gneiss has inclined bands of mica and quartz. Fewer pale dikes cut
+    // across the warmer, coarser granite. Keep both out of the mine joints.
+    if sea {
+        let strike=select(vec2f(0.8660254,-0.5),vec2f(0.96,-0.28),yard);
+        let steep=vec3f(strike,0.17);
+        let sheet=vec3f(-0.091,0.142,0.977);
+        let crosscut=vec3f(-strike.y,strike.x,-0.109);
+        let warp=(field-0.5)*0.27+(solid_field(p*0.17)-0.5)*1.65;
+        var cut=rock_joint(dot(p,steep)+warp.x+chip,3.47,0.029,span);
+        var cleft=rock_joint(dot(p,crosscut)-warp.y-chip,5.83,0.054,span);
+        var bed=rock_joint(dot(p,sheet)+warp.y+chip,1.93,0.023,span);
+        cut*=smoothstep(0.37,0.79,field.y+0.13*n.z);
+        cleft*=smoothstep(0.42,0.77,field.x-0.09*n.z);
+        bed*=smoothstep(0.22,0.68,field.y-0.32*n.z);
+        let shadow=saturate(cut.x+cleft.x+bed.x);
+        (*gradient)+=0.72*(steep*cut.y+crosscut*cleft.y+sheet*bed.y);
+
+        let fold=dot(p,vec3f(0.265,-0.485,0.829))+0.56*warp.x+0.27*warp.y+chip;
+        let vein=rock_joint(fold,select(4.93,1.87,yard),0.047,span);
+        let mica=rock_joint(fold+0.097,0.639,0.074,span);
+        let spar=vein.x*smoothstep(0.12,0.56,field.y+0.19*a.height);
+        tint+=vec3f(0.335,0.34,0.32)*spar-select(0.,0.146,yard)*mica.x;
+        tint*=1.-0.49*shadow;
+        a.ao*=1.-0.43*shadow;
+        rough+=0.177*shadow-0.13*spar;
+
+        // A black maritime lichen belt above the wave film. Dry crowns
+        // weather pale grey, with isolated ochre patches on rough stone.
+        let z=p.z-mean_level()+0.29*(field.x-0.5)+2.7*chip;
+        let black=1.-smoothstep(0.14-span,0.35+span,z);
+        let crust=smoothstep(0.41,0.91,z)*smoothstep(0.46,0.82,
+            field.y*0.55+mineral.y*0.34+n.z*0.27+dust*0.61);
+        let ochre=smoothstep(0.76,0.97,mineral.x-0.41*dust+0.16*warp.y)*crust;
+        tint*=mix(vec3f(1.),vec3f(0.86,0.96,1.045),crust);
+        tint*=mix(vec3f(1.),vec3f(1.11,0.94,0.56),ochre);
+        tint*=mix(vec3f(1.),vec3f(0.53,0.57,0.58),black);
+        rough+=0.14*crust+0.06*black;
+    }
+    a.tint=tint;
+    a.rough=clamp(rough,0.29,0.94);
+    a.slope=vec2f(0.);
+    return a;
 }
 
 // A thin film on a touched surface broadens its specular lobe. Suppress

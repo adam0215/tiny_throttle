@@ -96,11 +96,11 @@ pub(super) fn biome(x: f32, y: f32) -> Paint {
     if grass > 0.022 {
         grass *= 1. - smooth((grade_squared(x, y, z) - 0.248) / 0.942);
     }
-    let rose = vec3(0.62, 0.521, 0.459) + vec3(0.042, 0.029, 0.022) * seam;
-    let vein = vec3(0.46, 0.459, 0.47) + Vec3::splat(0.069 * fracture);
-    let granite = rose.lerp(vein, smooth(0.533 * wave - 0.246 * seam + 0.48));
+    let rose = vec3(0.716, 0.574, 0.486) + vec3(0.042, 0.029, 0.022) * seam;
+    let vein = vec3(0.562, 0.537, 0.518) + Vec3::splat(0.069 * fracture);
+    let granite = rose.lerp(vein, smooth(0.414 * wave - 0.226 * seam + 0.32));
     let heather = vec3(0.386, 0.431, 0.181) + vec3(0.062, 0.016, 0.035) * wave;
-    let rgb = granite * (0.653 + 0.347 * tide) * (1. - 0.226 * split);
+    let rgb = granite * (0.81 + 0.19 * tide) * (1. - 0.157 * split);
     rgb.lerp(heather, grass).extend(grass).into()
 }
 

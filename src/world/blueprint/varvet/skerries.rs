@@ -92,14 +92,14 @@ pub(in crate::world::blueprint) fn biome(x: f32, y: f32) -> [f32; 4] {
     };
     let salt = (0.87 * z + 0.075).clamp(0., 1.);
     let iron = 0.44 + 0.26 * (0.138 * x + 0.291 * y).sin() + 0.23 * (0.353 * x - 0.064 * y).cos();
-    let mineral = vec3(0.474, 0.473, 0.461).lerp(vec3(0.667, 0.489, 0.405), iron);
+    let mineral = vec3(0.536, 0.552, 0.563).lerp(vec3(0.673, 0.626, 0.568), iron);
     // Fissures retain soil. Above the spray line the same sheltered patches
     // feed the ground colour and the meadow renderer's planting density.
     let shelter = ((z - 1.67) * 0.23).clamp(0., 1.);
     let heather = shelter * (0.66 * joints.seam + 0.59 * iron - 0.19).clamp(0., 1.);
     let albedo = mineral.lerp(vec3(0.361, 0.392, 0.194), heather)
-        * (0.55 + 0.45 * salt)
-        * (1. - 0.28 * joints.seam);
+        * (0.78 + 0.22 * salt)
+        * (1. - 0.125 * joints.seam);
     albedo.extend(heather).into()
 }
 

@@ -26,9 +26,9 @@ fn water_edge(place: Place, at: Vec2, inland: Vec2) -> Option<Vec2> {
 pub(super) fn ledges(s: &mut Scene, lines: &[(f32, f32, f32, f32, u32)]) {
     // Bleached gneiss at the works, warmer feldspar on the outer islands.
     let rock = if s.place == Place::Skaret {
-        vec3(0.696, 0.558, 0.467)
+        vec3(0.644, 0.526, 0.445)
     } else {
-        vec3(0.587, 0.575, 0.551)
+        vec3(0.506, 0.504, 0.491)
     };
     for &(ax, ay, bx, by, seed) in lines {
         let a = vec2(ax, ay);

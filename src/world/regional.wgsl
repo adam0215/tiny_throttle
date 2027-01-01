@@ -400,13 +400,16 @@ fn regional(s:Surface,face:vec3f,id:u32,edit:bool,sample_mode:bool,exposure:u32)
     // Smooth coatings have subpixel displacement. Spend their saved
     // height reads on the layered response of the actual coating.
     let planks=(timber || painted) && (boardwalk || siding);
-    let deep=((timber || painted) && !planks) || id==14u || id==17u || id==19u;
+    let deep=((timber || painted) && !planks) || id==14u || id==19u;
     let depth=select(0.,RELIEF_M[scan]*strength,deep);
     let relief=depth*(1.-smoothstep(0.52,2.4,footprint/max(depth,0.00001)))*(1.-smoothstep(6.,16.,d));
     var a=Sampled(vec3f(1.),1.,vec2f(0.),roughness,0.5);
     let near=1.-smoothstep(0.007,0.039,footprint);
     let micro=micro_weight(footprint);
-    if deck && id==13u {
+    var granite=vec3f(0.);
+    if id==17u {
+        a=stone(p*scale,face,px*scale,py*scale,field,footprint*scale,&granite);
+    }else if deck && id==13u {
         a=jetty_board(offset.xy,dx,dy,footprint);
     }else if cloth {
         // Warp and weft stay attached as the cloth moves. Attenuate each
@@ -544,7 +547,7 @@ fn regional(s:Surface,face:vec3f,id:u32,edit:bool,sample_mode:bool,exposure:u32)
         a.slope*=0.76;
     }
     var metal=metallic;
-    var rough=roughness+(a.rough-0.66)*0.38;
+    var rough=select(roughness+(a.rough-0.66)*0.38,a.rough,id==17u);
     // The green evacuation diffusers share the enamel sheet's bottom row.
     if place_id()==1. && id==2u && s.color.g>2.*s.color.r && extent.x>2.*extent.z && abs(local.y)>0.475 {
         let label=vec2f(0.5+select(local.x,-local.x,local.y>0.),0.5-local.z);
@@ -568,9 +571,6 @@ fn regional(s:Surface,face:vec3f,id:u32,edit:bool,sample_mode:bool,exposure:u32)
     let bottom=max(0.,(local.z+0.5)*extent.z);
     let sky=saturate(0.44+0.41*face.z+0.4*(patina-0.5))*rain;
     let faded=wear*age*sky;
-    if id==17u {
-        tint*=outcrop(p,face,field,a.height,smoothstep(0.23,0.87,p.z-mean_level()),footprint);
-    }
     if !bark && !leaf && !is_glass && id!=2u && id!=12u {
         tint*=1.+(seed-0.5)*0.128*wear;
     }
@@ -864,17 +864,13 @@ fn regional(s:Surface,face:vec3f,id:u32,edit:bool,sample_mode:bool,exposure:u32)
         let grout=smoothstep(0.22,0.49,a.tint.b-a.tint.r+0.43*(1.-a.ao));
         tint=mix(tint,vec3f(0.61,0.56,0.51)*a.tint,grout*0.79);
     }
-    if id==6u || id==16u || id==17u {
+    if id==6u || id==16u {
         // The large aggregate belongs to a solid volume. Varying the
         // section through a cut exposes the same stones on adjoining faces.
-        let mineral=id==6u || id==17u;
+        let mineral=id==6u;
         if near>0. {
             // Coarser road stone, smaller aggregate in a 14 mm mix.
             // Cement buries most of each chip, leaving a broken rim.
-            var grit=vec4f(0.);
-            if id==17u {
-                grit=microstructure(GRAVEL,uv*1.71,dx*1.71,dy*1.71);
-            }else{
             // Rotate the small aggregate away from the underlying scan.
             // One filtered lookup for either material, also on wet decks.
             let r=mat2x2f(0.8,0.6,-0.6,0.8);
@@ -889,12 +885,11 @@ fn regional(s:Surface,face:vec3f,id:u32,edit:bool,sample_mode:bool,exposure:u32)
             let grain_uv=select(uv,painted_surface(p,face)*scale,id==16u);
             let stones=ground_detail(textureSampleLevel(grain_maps,detail_filter,r*grain_uv*rate,layer,lod));
             // OpenGL slopes have inverted V on both sides of the rotation.
-            grit=vec4f(r*stones.xy,stones.z,stones.w+0.5);
-            }
+            let grit=vec4f(r*stones.xy,stones.z,stones.w+0.5);
             let clast=grit.w-0.496;
             // The broad normal of the scan becomes the substrate as its
             // individual pores leave the resolving range of the source.
-            a.slope*=1.-micro*select(0.63,0.31,id==17u);
+            a.slope*=1.-micro*0.63;
             a.slope+=grit.xy*(near*select(0.77,0.43,mineral));
             tint*=1.+near*select(0.94,0.63,mineral)*clast;
             if id==6u {
@@ -920,7 +915,7 @@ fn regional(s:Surface,face:vec3f,id:u32,edit:bool,sample_mode:bool,exposure:u32)
             let fleck=gravel.w-0.5;
             let binder=select(1.,0.53+0.47*smoothstep(0.22,0.82,a.height),id==6u);
             let gain=micro*binder;
-            tint*=1.+gain*fleck*select(0.97,0.68,id==17u);
+            tint*=1.+gain*fleck*0.97;
             a.slope+=gravel.xy*(gain*select(0.81,0.53,mineral));
             rough+=0.41*gain*(gravel.z-0.67);
             let scale_cut=select(0.624,0.96,id==6u);
@@ -1036,7 +1031,7 @@ fn regional(s:Surface,face:vec3f,id:u32,edit:bool,sample_mode:bool,exposure:u32)
         let z=p.z-mean_level()+0.13*(a.height-0.5)+0.17*(field.y-0.5);
         let sea=place_id()==1. || place_id()==3.;
         let algae=(1.-smoothstep(0.083,0.34,z))*smoothstep(0.17,0.75,patina+0.23*(1.-a.ao));
-        let salt=select(0.,1.-smoothstep(0.018,0.137,abs(z-0.32)),sea);
+        let salt=select(0.,1.-smoothstep(0.018,0.137,abs(z-0.32)),sea && id!=17u);
         tint=mix(tint,vec3f(0.184,0.242,0.119)*a.tint,algae*0.84);
         tint+=vec3f(0.239,0.226,0.183)*salt*(1.-0.83*wet)*porous;
         metal*=1.-algae;
@@ -1051,7 +1046,11 @@ fn regional(s:Surface,face:vec3f,id:u32,edit:bool,sample_mode:bool,exposure:u32)
         if reach>0. {rough+=0.36*handling(uv,dx,dy,seed)*reach;}
     }
     let bump=select(0.88,1.22,organic || id==6u || id==16u || bark)*strength*(1.-0.98*wet);
-    let detail_n=from_slope(face,basis,a.slope*bump);
+    var detail_n=from_slope(face,basis,a.slope*bump);
+    if id==17u {
+        let tangent=granite-face*dot(granite,face);
+        detail_n=normalize(detail_n+tangent*bump*(1.-0.31*micro));
+    }
     // Normals facing away from the pilot should not become pinpricks of
     // sky. Fade perturbations close to the geometric horizon.
     let g=smoothstep(0.,0.35,-dot(face,ray));

@@ -113,7 +113,7 @@ fn hill_shadow(i:GroundVertex)->@builtin(position) vec4f{
 }
 // A projection contributes at most its cosine to the fourth power. Skip
 // low-weight axes, with a continuous fade so a bank cannot pop on a roll.
-fn stone(p:vec3f,n:vec3f,px:vec3f,py:vec3f,gradient:ptr<function,vec3f>)->Sampled{
+fn stone(p:vec3f,n:vec3f,px:vec3f,py:vec3f,field:vec2f,span:f32,gradient:ptr<function,vec3f>)->Sampled{
     let w=max(n*n*n*n-0.004,vec3f(0.));
     var total=w.z;
     var a=Sampled(vec3f(1.),1.,vec2f(0.),0.86,0.);
@@ -133,7 +133,7 @@ fn stone(p:vec3f,n:vec3f,px:vec3f,py:vec3f,gradient:ptr<function,vec3f>)->Sample
         a=mix_scan(a,c,w.y/total);
         *gradient=mix(*gradient,vec3f(c.slope.x,0.,-c.slope.y),w.y/total);
     }
-    return a;
+    return outcrop(a,p,n,field,px,py,span,gradient);
 }
 
 // Along the road the imprint is periodic, across it each lug runs
@@ -246,7 +246,7 @@ fn soil_color(i: Field) -> vec4f {
     if lawn<1. {
         if cover<1. {
             if coast {
-                scan=stone(p,face,px,py,&gradient);
+                scan=stone(p,face,px,py,field,span,&gradient);
             }else{
                 scan=sample_scan(8u,p.xy,px.xy,py.xy);
                 gradient=vec3f(scan.slope.x,-scan.slope.y,0.);
@@ -348,14 +348,9 @@ fn soil_color(i: Field) -> vec4f {
         ears=i.tracks.z;
         color*=1.+amount*(rows*0.326-compressed*0.207);
     }
-    if coast && lawn<1. && cover<1. {
-        let rock=outcrop(p,face,field,scan.height,1.-wet,span);
-        color*=mix(vec3f(1.),rock,(1.-lawn)*(1.-cover));
-    }
-    // Shingle remains on sloping banks, sand fills the calmer shelves.
-    // Gravel reflects the same stone as the fractured parent rock.
+    // Gravel is a loose surface. Bedrock already carries its own relief.
     let grit=close*(1.-lawn)*(1.-cover);
-    if grit>0. {
+    if grit>0. && (!coast || cover>0.) {
         let clast=microstructure(GRAVEL,p.xy*1.35,px.xy*1.35,py.xy*1.35);
         let gravel=grit*(1.-max(0.78*silt,0.49*rut));
         gradient+=vec3f(clast.x,-clast.y,0.)*(0.68*gravel);
