@@ -76,6 +76,13 @@ pub(super) fn build(s: &mut Scene) {
             (223.0, -92.0, 235.0, -106.0, 42),
         ],
     );
+    super::shore::shingle(
+        s,
+        glam::vec2(-77.00, -189.00),
+        glam::vec2(3.83, 1.31),
+        0.12,
+        547,
+    );
 }
 
 fn weathered([r, g, b, material]: Paint, scale: f32) -> Paint {

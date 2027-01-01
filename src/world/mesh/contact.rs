@@ -91,6 +91,25 @@ fn stamp(pixels: &mut [[u8; 4]], instance: Instance, receiver: Option<f32>, slop
 }
 
 fn footprint(s: Surface, receiver: Option<f32>, place: crate::world::Place) -> (Instance, Vec2) {
+    if matches!(s.shape, super::Shape::Stone(_)) && s.size.max_element() < 2.4 {
+        // The buried pole of a tilted boulder is below the receiving plane.
+        // Project its embedded cross-section onto the actual flight triangle.
+        let (height, normal) = place.ground_triangle(s.center.x, s.center.y);
+        let n = Vec3::from(normal);
+        let offset = 2. * (s.center.z - height) / s.size.z;
+        if n.z > 0.54 && offset.abs() < 0.98 {
+            let chord = 0.87 * (1. - offset * offset).sqrt();
+            let axis = s.rotation * Vec3::X;
+            let stamp = Instance::new(
+                s.center.with_z(height + s.size.z * 0.5),
+                s.size * Vec3::new(chord, chord, 1.),
+                Quat::from_rotation_z(axis.y.atan2(axis.x)),
+                s.paint,
+                0,
+            );
+            return (stamp, -n.truncate() / n.z);
+        }
+    }
     if s.uses_round_proxy() && (s.size.x - s.size.y).abs() < 0.001 && s.size.x > 0.14 {
         let axis = s.rotation * Vec3::Z;
         let diameter = s.size.x;
@@ -155,6 +174,30 @@ pub(in crate::world) fn atlas(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tilted_shingle_shades_the_beach_at_the_water_edge() -> Result<(), &'static str> {
+        use crate::world::Place;
+        let (x, y) = (-87.875, -17.875);
+        let z = Place::Skaret.footing(x, y);
+        let rock = Surface {
+            center: Vec3::new(x, y, z + 0.077),
+            size: Vec3::new(0.61, 0.44, 0.313),
+            rotation: Quat::from_rotation_x(0.42),
+            paint: [0.48, 0.44, 0.416, 21.],
+            shape: super::super::Shape::Stone(super::super::Stone::Boulder),
+        };
+        let page = atlas(&[(0, rock)], Place::Skaret, &[]);
+        let i = (441 * SIZE + 161) * 4;
+        let &[hi, lo, w, _] = page
+            .get(i..)
+            .and_then(|row| row.first_chunk::<4>())
+            .ok_or("missing contact")?;
+        assert!(w > 96);
+        let foot = f32::from(u16::from_be_bytes([hi, lo])) * RANGE / (257. * f32::from(w)) - 4.;
+        assert!((foot - z).abs() < 0.002);
+        Ok(())
+    }
 
     #[test]
     fn a_roll_on_the_hillside_follows_the_soil_under_both_ends() -> Result<(), &'static str> {

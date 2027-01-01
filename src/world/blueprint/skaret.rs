@@ -57,6 +57,20 @@ pub(super) fn build(s: &mut Scene) {
             (99.0, -24.0, 98.0, -2.0, 915),
         ],
     );
+    super::shore::shingle(
+        s,
+        glam::vec2(-73.82, -10.65),
+        glam::vec2(2.52, 0.96),
+        0.23,
+        752,
+    );
+    super::shore::shingle(
+        s,
+        glam::vec2(-83.62, -31.35),
+        glam::vec2(1.87, 0.72),
+        -0.25,
+        811,
+    );
 }
 
 const RED: Paint = [0.61, 0.165, 0.115, 26.];

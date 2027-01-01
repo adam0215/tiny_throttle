@@ -68,6 +68,80 @@ fn rock_grass(s: &mut Scene, shape: Stone, center: Vec3, size: Vec3, q: Quat, mu
     }
 }
 
+// A gently dipping sheet breaks through the host slope higher up.
+// Do not align it flush with the ground. At a steep lip the same bed
+// presents a plucked wall, on a shallow back just a polished rib.
+fn shoulder(s: &mut Scene, at: Vec2, strike: f32, pitch: f32, rock: Vec3, mut rng: Seed) {
+    let (z, normal) = s.place.ground_triangle(at.x, at.y);
+    if z < 1.34 || normal[2] < 0.39 {
+        return;
+    }
+    let form = Stone::Plucked;
+    let width = rng.range(3.72, 7.52);
+    let depth = width * rng.range(0.49, 0.86);
+    let height = (1.22 - normal[2]) * depth * 0.52 + rng.range(0.61, 1.18);
+    let size = vec3(width, depth, height);
+    let turn = Quat::from_rotation_z(strike + rng.range(-0.15, 0.15));
+    let local = turn.inverse() * Vec3::from_array(normal);
+    let along = (0.88 * local.x).clamp(-0.56, 0.56);
+    let tilt = pitch * 0.31 - 0.61 * local.y;
+    let q = turn * Quat::from_rotation_x(tilt) * Quat::from_rotation_y(along);
+    let center = at.extend(z - height * rng.range(0.21, 0.38));
+    let color = rock * rng.range(0.97, 1.09);
+    s.stone(form, center, size, q, color.extend(21.).into());
+    rock_grass(s, form, center, size, q, rng);
+}
+
+/// Wave-washed pockets on low shelves. Lay down the largest clasts first
+/// and fill the interstices at successively smaller sieve diameters.
+pub(super) fn shingle(s: &mut Scene, center: Vec2, radii: Vec2, angle: f32, seed: u32) {
+    let mut rng = Seed(seed);
+    let mut disks: Vec<(Vec2, f32)> = Vec::new();
+    let axis = Vec2::from_angle(angle);
+    let mut diameter = 0.648;
+    for _ in 0..4 {
+        for _ in 0..54 {
+            let at = vec2(rng.range(-1., 1.), rng.range(-1., 1.));
+            if at.length_squared() > 1. {
+                continue;
+            }
+            let offset = at * radii * (1.13 - 0.59 * diameter);
+            let p = center + axis * offset.x + axis.perp() * offset.y;
+            let d = diameter * rng.range(0.59, 1.31);
+            let r = 0.413 * d;
+            if disks
+                .iter()
+                .any(|&(xy, radius)| p.distance_squared(xy) < (r + radius) * (r + radius))
+            {
+                continue;
+            }
+            let (z, normal) = s.place.ground_triangle(p.x, p.y);
+            if z < -0.21 * d || z > 1.07 || normal[2] < 0.77 {
+                continue;
+            }
+            disks.push((p, r));
+            let h = d * rng.range(0.376, 0.69);
+            let width = d * rng.range(0.54, 0.86);
+            let q = Quat::from_rotation_z(angle + rng.range(-1.3, 1.3))
+                * Quat::from_rotation_x(rng.range(-0.61, 0.53));
+            let tone = vec3(0.377, 0.397, 0.408).lerp(vec3(0.724, 0.617, 0.493), rng.range(0., 1.));
+            let form = if d > 0.47 && at.x < 0. {
+                Stone::Rubble
+            } else {
+                Stone::Boulder
+            };
+            s.stone(
+                form,
+                p.extend(z + h * 0.251),
+                vec3(d, width, h),
+                q,
+                tone.extend(21.).into(),
+            );
+        }
+        diameter *= 0.59;
+    }
+}
+
 fn water_edge(place: Place, at: Vec2, inland: Vec2) -> Option<Vec2> {
     let bed = |p: Vec2| place.footing(p.x, p.y);
     let mut land = at + 4. * inland;
@@ -133,6 +207,9 @@ pub(super) fn ledges(s: &mut Scene, lines: &[(f32, f32, f32, f32, u32)]) {
             let size = vec3(span * rng.range(1.25, 1.83), depth, top - bottom);
             s.stone(shape, center, size, q, swatch.extend(21.).into());
             rock_grass(s, shape, center, size, q, Seed(rng.0 ^ 0x7bc2a5));
+
+            let lip = p + inland * (depth * 0.91) + along * (span * 0.28);
+            shoulder(s, lip, strike, pitch, rock, Seed(rng.0 ^ 0x87a65));
 
             // Break the foot into an apron of slabs or a small pocket of
             // wave-rounded clasts. Sink each one into its own sounding.
