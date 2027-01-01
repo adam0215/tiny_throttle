@@ -380,6 +380,8 @@ inline float4 grass(thread const Maps &maps, Sward s) {
     auto ray = delta / max(span, 1e-8);
     auto forward = saturate(dot(ray, maps.flight.sun.xyz));
     auto scatter = choose(forward * forward * s.uv.y, 0., s.layer == 0u);
+    auto wet_blade = s.layer == 0u ? float2(0.) : plant_water(maps, n, 23u);
+    if (wet_blade.x > 0.) tint = wetted_albedo(tint, wet_blade.x);
     auto lit = tint * (sky + maps.flight.key.rgb * sun * (1.84 * light + float3(0.86, 0.69, 0.33) * scatter));
     if (s.layer == 0u) {
         // The glint on wet shingle shares the same GGX term as the rock.
@@ -392,6 +394,8 @@ inline float4 grass(thread const Maps &maps, Sward s) {
         auto gloss = specular(n, h, saturate(dot(n, h)), max(0.025, -dot(n, ray)), nl, rough * rough, 0.);
         auto f = fresnel(-dot(ray, h), float3(mix(0.04, WATER_F0, rain)));
         lit = lit * (1. - wet * 0.32) + maps.flight.key.rgb * (sun * nl * 1.72 * gloss) * f;
+    } else if (wet_blade.y > 0.) {
+        lit = leaf_sheen(maps, lit, n, -ray, sun, wet_blade.y);
     }
     // Let the same light shafts cross grass, trunks and the ground.
     auto air = air_at(maps, s.clip.xy * maps.flight.atmosphere.xy, span);

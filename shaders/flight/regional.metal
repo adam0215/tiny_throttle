@@ -1401,6 +1401,7 @@ inline float4 regional(thread const Maps &maps, Surface s, float3 face, uint id,
         auto through =
             0.72 * (1. - transmission) * (1. - transmission) * (1. - transmission) * saturate(-light) + 0.12;
         lit = base * (gi + maps.flight.key.rgb * (sun * (1.71 * wrap + through)));
+        if (coating.y > 0.) lit = leaf_sheen(maps, lit, n, -ray, sun, coating.y);
     } else if (is_glass) {
         auto f = fresnel(dot(-ray, n), float3(0.045));
         auto outward = reflect(ray, n);

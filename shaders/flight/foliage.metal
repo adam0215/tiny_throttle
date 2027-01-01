@@ -160,9 +160,18 @@ inline float4 shade_branch(thread const Maps &maps, Frond s, float3 n, float3 ba
     auto light = dot(n, maps.flight.sun.xyz);
     auto wrap = saturate(light * 0.65 + 0.41);
     auto scatter = float3(1.41, 1.16, 0.57) * s.ambient.w * saturate(0.29 - light) + 0.104;
+    // Distant photo cards have no individual leaf normals.
+    auto blades = s.layer < 16u || s.layer == 23u;
+    auto dew = blades ? plant_water(maps, n, 18u) : float2(0.);
+    if (dew.x > 0.) base = wetted_albedo(base, dew.x);
     auto lit = base * (gi + maps.flight.key.rgb * (sun * (1.71 * wrap + scatter)));
+    if (dew.y > 0.) {
+        auto view = normalize(maps.flight.eye_showcase.xyz - p);
+        lit = leaf_sheen(maps, lit, n, view, sun, dew.y);
+    }
     if (choices(maps).y != 0u) {
-        return float4(inspect_surface(maps, p, base, n, 0.79, gi, sun, s.coarse != 0u).rgb, coverage);
+        auto rough = surface_roughness(0.79, dew.y);
+        return float4(inspect_surface(maps, p, base, n, rough, gi, sun, s.coarse != 0u).rgb, coverage);
     }
     return float4(lit * s.air.w + s.air.rgb, coverage);
 }
@@ -352,6 +361,8 @@ inline float4 leaf(thread const Maps &maps, Frond s) {
         auto petal = base * (0.804 + s.uv.y * 0.277 + vein * 0.166);
         base = mix(float3(0.941, 0.553, 0.104), petal, smoothstep(0.026, 0.259, s.uv.y));
     }
+    auto dew = plant_water(maps, n, choose(18u, 13u, wood));
+    if (dew.x > 0.) base = wetted_albedo(base, dew.x);
     auto sun = visibility(maps, p + n * 0.037);
     auto light = dot(n, maps.flight.sun.xyz);
     auto direct = base * (1.72 * saturate(light * 0.71 + 0.286) * sun);
@@ -360,7 +371,7 @@ inline float4 leaf(thread const Maps &maps, Frond s) {
         auto through = saturate(0.41 - light * 0.78) * (0.219 + 1.013 * forward * forward * forward);
         auto wrap = saturate(light * 0.697 + 0.383);
         auto wax = saturate(dot(n, normalize(view + maps.flight.sun.xyz)));
-        auto gloss = 0.034 * pow(wax, 23.) * sun;
+        auto gloss = 0.034 * pow(wax, 23.) * sun * (1. - dew.y);
         auto rim = 1. - saturate(dot(view, n));
         auto thin = s.ambient.w * (0.053 + 0.193 * rim * rim);
         // Diffuse transmission remains visible under the opaque shadow
@@ -369,9 +380,10 @@ inline float4 leaf(thread const Maps &maps, Frond s) {
         direct = base * (light * sun + float3(1.053, 1., 0.417) * thin) + gloss;
     }
     auto lit = base * s.ambient.rgb + maps.flight.key.rgb * direct;
+    if (dew.y > 0.) lit = leaf_sheen(maps, lit, n, view, sun, dew.y);
     if (choices(maps).y != 0u) {
-        return float4(inspect_surface(maps, p, base, n, 0.71, s.ambient.rgb, sun, s.coarse != 0u).rgb,
-                      coverage);
+        auto rough = surface_roughness(0.71, dew.y);
+        return float4(inspect_surface(maps, p, base, n, rough, s.ambient.rgb, sun, s.coarse != 0u).rgb, coverage);
     }
     return float4(lit * s.air.w + s.air.rgb, coverage);
 }

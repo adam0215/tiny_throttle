@@ -41,8 +41,9 @@ constant float SUBMERGED_F0 = 0.00348;
 // pore loses more light than a bright one. A sealed finish has no uptake.
 inline float3 wetted_albedo(float3 dry, float uptake) {
     constexpr float escape = 1. / (1.333 * 1.333);
-    auto saturated = dry * escape / (1. - (1. - escape) * dry);
-    return mix(dry, saturated, uptake);
+    auto pigment = saturate(dry);
+    auto saturated = pigment * escape / (1. - (1. - escape) * pigment);
+    return dry + (saturated - pigment) * uptake;
 }
 
 // Dose includes the rain shadow and the projected collecting area.
@@ -85,6 +86,30 @@ inline float ggx_denominator(float3 n, float3 h, float nh, float a, float brush)
 inline float specular(float3 n, float3 h, float nh, float nv, float nl, float a, float brush) {
     auto smith = max(2. * nl * nv * (1. - a) + a * (nl + nv), 0.0001);
     return (0.5 * a * a) / (smith * ggx_denominator(n, h, nh, a, brush));
+}
+
+// A waxy blade carries scattered water on its upper face. Integrate
+// the droplet normals with a broad GGX lobe instead of resolving points
+// that would blink as a stalk moves between MSAA samples.
+inline float2 plant_water(thread const Maps &maps, float3 n, uint id) {
+    auto rain = saturate(weather_wetness(maps));
+    if (rain == 0. || place_id(maps) < 1. || place_id(maps) > 3.) return float2(0.);
+    auto capture = rain * saturate(0.31 + 0.72 * n.z);
+    return maps.flight.palette[id].zw * float2(capture, capture * capture);
+}
+
+inline float3 leaf_sheen(thread const Maps &maps, float3 lit, float3 n, float3 v, float sun, float film) {
+    auto l = maps.flight.sun.xyz;
+    auto nv = saturate(dot(n, v));
+    auto nl = saturate(dot(n, l));
+    auto cover = film * smoothstep(0., 0.32, nv);
+    auto h = normalize(l + v);
+    auto gloss = specular(n, h, saturate(dot(n, h)), max(0.025, nv), nl, 0.21, 0.);
+    auto sky = maps.flight.ambient.rgb * float3(0.36, 0.43, 0.48);
+    auto rim = WATER_F0 + (1. - WATER_F0) * schlick(nv);
+    auto glint = WATER_F0 + (1. - WATER_F0) * schlick(dot(v, h));
+    auto reflected = maps.flight.key.rgb * (sun * nl * 1.72 * gloss * glint);
+    return mix(lit, sky, cover * rim) + cover * reflected;
 }
 
 inline float3 shade(thread const Maps &maps, float3 p, float3 n, float3 v, float3 base, float rough,
