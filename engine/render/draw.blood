@@ -343,7 +343,7 @@ priv fn main_pass(cmd: metal.Id, p: Pipelines, canvas: Canvas, target: metal.Id,
     if actors is .Some(i) {
         windows = actor_solids(enc, p.flight, canvas.slot, m.actors[i], lists.actors[i], s.debug != 7)
     }
-    if scenery && s.includes(TERRAIN) { let _ = terrain_pass(enc, m, p.flight.terrain, f, false) }
+    if s.terrain(v) { let _ = terrain_pass(enc, m, p.flight.terrain, f, false) }
     if scenery && water && u.values[287] >= 0.0 && m.water is .Some(basin) {
         ocean(enc, p.flight.ocean, basin, m.place, v.lens.eye, f, prepared.grid)
     }

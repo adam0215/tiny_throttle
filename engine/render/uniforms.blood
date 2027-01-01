@@ -23,6 +23,13 @@ pub const OMIT_ROTOR_WAKE: u32 = 4096
 
 pub fn Options.includes(s: Options, layer: u32) -> bool { (s.passes & layer) != 0 }
 pub fn Options.scenery(s: Options, v: View) -> bool { !v.showcase && s.mode != 1 && s.debug == 0 }
+
+// Soil has the same albedo, normal and roughness inspection passes as
+// the rigid surfaces. Keep water, grass and atmospheric effects out of them.
+pub fn Options.terrain(s: Options, v: View) -> bool {
+    !v.showcase && s.mode != 1 && s.debug <= 3 && s.includes(TERRAIN)
+}
+
 pub fn Options.reflects_craft(s: Options, v: View) -> bool {
     v.aircraft && !v.showcase && s.mode == 0 && s.reflection != 0
         && s.includes(AIRCRAFT) && !s.includes(OMIT_AIRFRAME_REFLECTION)
@@ -134,6 +141,25 @@ test "blurred FPV blades are linear before mixing with the work lights" {
     // The sealed gallery has no direct sun, but still uses an sRGB display.
     assert u.values[120] == 0.0 && u.values[121] == 0.0 && u.values[122] == 0.0
     assert u.values[103] == 1.0
+}
+
+test "material inspection includes the soil without obscuring it with scenery" {
+    let v = View { lens: world.Lens.look(flight.Y, flight.X, flight.Z, 1.0, 1.0) }
+    let s = Options.at(.Appelbacken)
+    assert s.terrain(v) && s.scenery(v)
+    for channel in [1u32, 2, 3] {
+        s.debug = channel
+        assert s.terrain(v) && !s.scenery(v)
+        assert !s.terrain(View { showcase: true, ..v })
+    }
+    s.debug = 7
+    assert !s.terrain(v)
+    s.debug = 1
+    s.mode = 1
+    assert !s.terrain(v)
+    s.mode = 2
+    s.passes = GEOMETRY
+    assert !s.terrain(v)
 }
 
 test "weather adjusts live uniforms without changing baked light or material selection" {
