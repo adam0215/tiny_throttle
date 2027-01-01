@@ -7,9 +7,9 @@ test "survey rounding preserves packed heights and the phase of each rotation" {
     assert workers.survey_cos(0.0034612808).to_bits() == 0x3f7fff9c
     assert workers.survey_sin(120.02586364746094).to_bits() == 0x3f19fa18
     assert workers.survey_atan2(8.0, 9.0).to_bits() == 0x3f3a053b
-    assert Place.Varvet.ground(-213.0, -261.0) == -0.2702775
+    assert Place.Varvet.ground(-213.0, -261.0) == 1.7050083
     assert Place.Appelbacken.ground(100.0, -198.0) == 11.854573
-    assert Place.Skaret.ground(-128.0, 74.0) == -1.2339683
-    assert Place.Skaret.ground(-127.0, 151.0) == -1.826776
+    assert Place.Skaret.ground(-128.0, 74.0) == -1.2644377
+    assert Place.Skaret.ground(-127.0, 151.0) == -1.60847
 }
 

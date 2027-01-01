@@ -2,12 +2,27 @@ namespace tiny_throttle
 
 // Read exactly the seven retained stereo channels of the original flight
 // survey in their recording order, independent of the current mixer layout.
-// The reference is the dfeed62 capture with columns 63 through 68 omitted.
+// Original dfeed62 layout with columns 63 through 68 omitted. The creek
+// stones and skerries now reflect sound from the fitted block surfaces.
 priv const RECORDED: [sound.Ambient; 7] = [
     .Transformer, .Rigging, .Lap, .Shore, .Stream, .Splash, .Fridge,
 ]
 priv const LAP_VALUES: u64 = 33 + 6 * 4 + 7 * 3
-priv const LAP_CRC: [u32; 5] = [0xfc9ce743, 0x53aa2d18, 0x09fbefb6, 0xef926794, 0x854b54ff]
+priv const LAP_CRC: [u32; 5] = [0xfc9ce743, 0x53aa2d18, 0x2ce34551, 0x44ecf56b, 0x854b54ff]
+
+// 9d424b5, before the new shore. Keep the 22 input, motion and motor
+// channels independent of any future changes to the acoustic survey.
+priv fn check_motion(place: world.Place, data: [u8], stride: u64) {
+    let motion: [u32; 6] = [
+        0x76399079, 0x23fea4d2, 0x3db50abe, 0x27756fda, 0x871a853f, 0x720b5fe1,
+    ]
+    let bytes = Vec.with_capacity<u8>(660 * 22 * 4)
+    for frame in 0..660 {
+        let start = frame * stride * 4
+        bytes.push_bytes(data[start..(start + 22 * 4)])
+    }
+    assert std.hash.crc32(bytes) == motion[place.id()]
+}
 
 priv fn floats(mut data: Vec<u8>, values: [f32]) {
     for x in values { data.push_u32_le(x.to_bits()) }
@@ -60,6 +75,7 @@ test "all 257400 flight and acoustic values in the five closed-loop recordings m
                 }
             }?
             assert data.len() == 660 * LAP_VALUES * 4
+            check_motion(place, data.view_of(), LAP_VALUES)
             assert std.hash.crc32(data) == LAP_CRC[place.id()]
         }
     }
@@ -70,7 +86,7 @@ test "all 257400 flight and acoustic values in the five closed-loop recordings m
 test "the six live laps agree on flight, reflections and moving machinery" {
     provide { std.sys.Host, mac.Angles } {
         let expected: [u32; 6] = [
-            0xf61e6931, 0xd00234a4, 0x09aba6d9, 0x961587ee, 0xfbe169e6, 0xec054250,
+            0xf61e6931, 0xd00234a4, 0x7a92269c, 0x98ae7695, 0xfbe169e6, 0xec054250,
         ]
         for place in world.PLACES {
             let site = place.scene()?.site()?
@@ -87,6 +103,7 @@ test "the six live laps agree on flight, reflections and moving machinery" {
                 }
             }?
             assert data.len() == 660 * 88 * 4
+            check_motion(place, data.view_of(), 88)
             assert std.hash.crc32(data) == expected[place.id()]
         }
     }

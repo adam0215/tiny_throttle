@@ -128,8 +128,8 @@ priv fn check_ground_view(land: Land, f: frame.Frustum, coarse: bool) fails { fr
 
 test "terrain culling and draw order match individual patches across every gallery lens" {
     provide { std.sys.Host } {
-        let tiles: [u64; 6] = [0, 62, 256, 166, 256, 0]
-        let checksums: [u32; 6] = [0, 2505377231, 4153705809, 57610685, 4153705809, 0]
+        let tiles: [u64; 6] = [0, 63, 256, 166, 256, 0]
+        let checksums: [u32; 6] = [0, 797029019, 4153705809, 272504328, 4153705809, 0]
         for p in PLACES {
             let land = p.scene()?.site()?.land()
             assert land.plan.parts.len() == tiles[p.id()]

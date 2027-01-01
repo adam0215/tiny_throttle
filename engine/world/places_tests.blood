@@ -19,6 +19,6 @@ test "gallery cameras, launch sites and ambience are complete" {
             count += 1
         }
     }
-    assert count == 206
+    assert count == 218
     assert starts == 24
 }
