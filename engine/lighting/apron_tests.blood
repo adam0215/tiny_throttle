@@ -22,3 +22,28 @@ test "clearance follows the rim of a capped pipe" {
     let at = pipe.rotation.rotate_fused(flight.v(0.0, 0.8, 0.65))
     assert (clearance(pipe, at) - 0.5).abs() < 0.00001
 }
+
+test "the floor, a support and a raised shelf leave distinct footprints" {
+    let c = flight.v(0.0625, 0.0625, 7.0)
+    let deck = fixture(c.sub(flight.Z.scale(3.5)), flight.v(100.0, 100.0, 7.0), 0, 0.0)
+    let leg = fixture(c.add(flight.Z), flight.v(0.5, 0.5, 2.0), 0, 0.0)
+    let shelf = fixture(c.add(flight.v(12.0, 0.0, 2.1)), flight.v(3.0, 3.0, 0.12), 0, 0.0)
+    let page = apron([(0, deck), (1, leg), (2, shelf)])
+    let i = (76 * APRON_W + 136) * 8 * 4
+    assert page[i] == 35 && page[i + 1] == 255
+    assert page[i + 12] == 83 && page[i + 13] > 0 && page[i + 13] < 255
+    assert page[i + 128] == 255 && page[i + 129] == 0
+    assert page[i + 384] == 255 && page[i + 385] > 100 && page[i + 385] < 205
+}
+
+test "a 1.5 metre axle polishes the concrete between two distinct tracks" {
+    let page = Vec.filled<u8>(48 * APRON_W * 4, 0)
+    let p = flight.v(-133.9375, -72.9375, 0.0)
+    turn(mut page, p, p.add(flight.X.scale(4.0)), p.add(flight.X.scale(8.0)), 0.75, 0.8)
+    for row in [18u64, 30] {
+        let i = (row * APRON_W + 48) * 4
+        assert page[i + 2] > 155 && page[i + 3] == 255
+    }
+    let i = (24 * APRON_W + 48) * 4
+    assert page[i + 2] == 0 && page[i + 3] > 32 && page[i + 3] < 66
+}

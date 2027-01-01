@@ -1,0 +1,168 @@
+namespace lighting
+
+// The final rows of Varvet's light atlas cover the seven-metre quay.
+// R = signed clearance + 20 cm, G = occlusion, BA = rubber and polish.
+priv const APRON_W: u64 = 2048
+priv const APRON_H: u64 = 1024
+priv const APRON_Z: f32 = 7.0625
+priv const APRON_BYTES: u64 = APRON_W * APRON_H * 4
+
+@inline
+priv fn apron_pixels(step: u64, lo: flight.V, hi: flight.V, stamp: (u64, flight.V) -> ()) {
+    let pitch = step.to_f32() * 0.125
+    let width = APRON_W / step
+    let height = APRON_H / step
+    let x0 = ((lo.x + 136.0) / pitch).clamp(0.0, width.to_f32()).to_u64()
+    let x1 = ((hi.x + 136.0) / pitch + 1.0).clamp(0.0, width.to_f32()).to_u64()
+    let y0 = ((lo.y + 76.0) / pitch).clamp(0.0, height.to_f32()).to_u64()
+    let y1 = ((hi.y + 76.0) / pitch + 1.0).clamp(0.0, height.to_f32()).to_u64()
+    for y in y0..y1 {
+        let v = (y.to_f32() + 0.5) * pitch - 76.0
+        for x in x0..x1 {
+            stamp(y * width + x, flight.v((x.to_f32() + 0.5) * pitch - 136.0, v, 0.0))
+        }
+    }
+}
+
+// Merge each cone slice into the next at double resolution. Two shelves
+// hiding the same sky should not cast twice the shadow.
+@inline
+priv fn spread(mask: [f32], w: u64, write: (u64, f32) -> ()) {
+    let h = mask.len / w
+    for y in 0..h {
+        for x in 0..w {
+            let i = y * w + x
+            for dy in 0..2 {
+                let row = std.num.min(h - 1, std.num.max(1, y + 2 * dy) - 1) * w
+                for dx in 0..2 {
+                    let col = std.num.min(w - 1, std.num.max(1, x + 2 * dx) - 1)
+                    let cross = mask[row + x] + mask[y * w + col]
+                    let value = (9.0 * mask[i] + 3.0 * cross + mask[row + col]) / 16.0
+                    write((2 * y + dy) * 2 * w + 2 * x + dx, value)
+                }
+            }
+        }
+    }
+}
+
+priv fn canopy(parts: [(u64, world.Surface)], step: u64) -> Vec<f32> {
+    let pitch = step.to_f32() * 0.125
+    let low = APRON_Z + 1.75 * pitch
+    let high = APRON_Z + 3.5 * pitch
+    let w = APRON_W / step
+    let h = APRON_H / step
+    let mask = Vec.filled<f32>(w * h, 0.0)
+    for (_, s) in parts {
+        let half = world_half(s.rotation, s.size.abs())
+        let c = s.center
+        if c.z + half.z < low || c.z - half.z >= high { continue }
+        let span = offset(half, pitch)
+        let at = flight.v(c.x, c.y, c.z - c.z.clamp(low, high))
+        apron_pixels(step, c.sub(span), c.add(span)) { i, p =>
+            let d = clearance(s, p.sub(at))
+            mask[i] = mask[i].max((0.71 - d / pitch).min(1.0))
+        }
+    }
+
+    let blurred = Vec.filled<f32>(w * h, 0.0)
+    for y in 0..h {
+        for x in 1..(w - 1) {
+            let i = y * w + x
+            blurred[i] = (mask[i - 1] + 2.0 * mask[i] + mask[i + 1]) * 0.25
+        }
+    }
+    let gain = (0.81 - 0.017 * step.to_f32()) * 0.25
+    for i in w..(w * h - w) {
+        mask[i] = (blurred[i - w] + 2.0 * blurred[i] + blurred[i + w]) * gain
+    }
+    mask
+}
+
+priv fn obstructions(parts: [(u64, world.Surface)], mut page: [u8]) {
+    for (_, s) in parts {
+        let size = s.size.abs()
+        let half = world_half(s.rotation, size)
+        let height = 2.0 * half.z
+        let width = 0.5 * size.x.min(size.y)
+        let reach = (0.32 + 1.68 * width).min(2.4).min(0.35 + height)
+        let z = s.center.z - APRON_Z
+        if z + half.z < 0.012 || z - half.z >= reach || height < 0.047 { continue }
+        let span = offset(half, reach.max(0.8))
+        let opacity = (height * 3.4).min(1.0) * (0.5 + width * 4.0).min(1.0)
+        let at = flight.v(s.center.x, s.center.y, z)
+        apron_pixels(1, s.center.sub(span), s.center.add(span)) { i, p =>
+            let d = clearance(s, p.sub(at))
+            let shade = square((1.0 - d / reach).clamp(0.0, 1.0)) * opacity
+            page[i * 4] = std.num.min(page[i * 4], unorm(d + 0.2))
+            page[i * 4 + 1] = std.num.max(page[i * 4 + 1], unorm(shade))
+        }
+    }
+    let previous = canopy(parts, 16)
+    for step in [8u64, 4, 2] {
+        let next = canopy(parts, step)
+        spread(previous, APRON_W / (step * 2)) { i, value =>
+            next[i] = next[i].max(value)
+        }
+        previous = move next
+    }
+    spread(previous, APRON_W / 2) { i, value =>
+        page[i * 4 + 1] = std.num.max(page[i * 4 + 1], unorm(value))
+    }
+}
+
+priv fn tyre(a: flight.V, b: flight.V, c: flight.V, gauge: f32, t: f32) -> flight.V {
+    let left = a.lerp(b, t)
+    let right = b.lerp(c, t)
+    left.lerp(right, t).add(flight.Z.cross(right.sub(left)).unit().scale(gauge))
+}
+
+priv fn turn(mut page: [u8], a: flight.V, b: flight.V, c: flight.V, gauge: f32, load: f32) {
+    for sign in [-1.0f32, 1.0] {
+        let start = tyre(a, b, c, sign * gauge, 0.0)
+        for k in 1..=48 {
+            let t = k.to_f32() / 48.0
+            let end = tyre(a, b, c, sign * gauge, t)
+            let v = end.sub(start)
+            let reach = v.norm2().max(0.0001)
+            let fade = (4.0 * t * (1.0 - t) * 2.2).min(1.0)
+            let weight = fade * load * (0.91 + 0.09 * (19.0 * t + sign).cos())
+            apron_pixels(1, offset(start.min(end), -1.4), offset(start.max(end), 1.4)) { i, p =>
+                let w = p.sub(start)
+                let d = w.sub(v.scale((w.dot(v) / reach).clamp(0.0, 1.0))).length()
+                let rubber = (1.37 - 6.7 * d).clamp(0.0, 1.0)
+                let polish = square((1.0 - 0.74 * d).max(0.0))
+                page[4 * i + 2] = std.num.max(page[4 * i + 2], unorm(rubber * weight))
+                page[4 * i + 3] = std.num.max(page[4 * i + 3], unorm(polish * fade))
+            }
+            start = end
+        }
+    }
+}
+
+priv fn apron(parts: [(u64, world.Surface)]) -> Vec<u8> {
+    let page = Vec.filled<u8>(APRON_BYTES, 0)
+    for i in 0..(APRON_W * APRON_H) { page[i * 4] = 255 }
+    obstructions(parts, mut page)
+    // Paired wheels follow the approach, rails, side bays and loading dock.
+    let routes: [[f32; 8]; 15] = [
+        [-112.0, -4.8, -68.0, -4.3, -28.0, -5.8, 0.92, 0.63],
+        [-101.0, -8.8, -74.0, -9.3, 34.0, -8.4, 0.91, 0.48],
+        [-76.0, -4.1, -70.0, -7.9, -52.0, 5.6, 0.59, 0.83],
+        [-65.0, -4.3, -55.0, -4.6, -47.0, 11.0, 0.63, 0.54],
+        [-87.0, 18.3, -37.0, 16.8, 48.0, 17.9, 0.74, 0.53],
+        [-71.0, 23.0, -24.0, 21.6, 69.0, 22.9, 0.78, 0.46],
+        [-48.0, 19.0, -20.0, 19.8, -20.9, 34.0, 0.59, 0.87],
+        [-44.0, 19.3, -22.4, 20.2, -21.8, 28.0, 0.59, 0.59],
+        [-55.0, 22.9, -22.1, 22.9, -21.8, -6.8, 0.76, 0.77],
+        [-39.0, 22.8, -22.7, 22.6, -23.2, 7.0, 0.76, 0.43],
+        [-28.0, 35.2, -23.0, 32.6, -18.6, 33.2, 0.57, 0.66],
+        [-21.0, 18.0, 15.7, 18.3, 13.1, -7.3, 0.72, 0.57],
+        [65.0, 21.8, 36.2, 19.5, 38.9, 48.0, 0.81, 0.81],
+        [-101.0, -63.7, -6.0, -61.9, 113.0, -65.4, 0.93, 0.5],
+        [30.0, -56.0, 51.0, -65.4, 28.0, -73.0, 0.64, 0.77],
+    ]
+    for r in routes {
+        turn(mut page, flight.v(r[0], r[1], 0.0), flight.v(r[2], r[3], 0.0), flight.v(r[4], r[5], 0.0), r[6], r[7])
+    }
+    page
+}

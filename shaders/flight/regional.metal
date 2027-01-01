@@ -108,6 +108,17 @@ inline float2 surface_uv(thread const Maps &maps, uint k, float2 st, float2 dx, 
     return st + shift * mix(h, h2, 0.61 * smoothstep(0.16, 0.81, travel));
 }
 
+// Bilinear signed clearance keeps the contact edge stable during a roll.
+// Coordinates match apron_pixels in engine/lighting/apron.blood.
+inline float4 apron_field(thread const Maps &maps, float2 p) {
+    auto xy = (p + float2(136., 76.)) * 8.;
+    auto edge = min(xy, float2(2048., 1024.) - xy);
+    auto coverage = smoothstep(0.5, 12., min(edge.x, edge.y));
+    auto dims = float2(maps.charts.get_width(), maps.charts.get_height());
+    auto uv = (xy + float2(0., dims.y - 1024.)) / dims;
+    return mix(float4(1., 0., 0., 0.), maps.charts.sample(linear_filter, uv, level(0.)), coverage);
+}
+
 // Premultiplying support elevation by visibility keeps filtered contact
 // heights stable at the edge of a footprint and over blank texels.
 inline float3 foot_light(thread const Maps &maps, float3 p, float3 n) {
@@ -331,6 +342,7 @@ inline float4 regional(thread const Maps &maps, Surface s, float3 face, uint id,
     auto is_glass = id == 11u || id == 25u;
     auto mine = place_id(maps) == 5. && id == 17u && local.z < -1.;
     auto passage = place_id(maps) == 5. && id == 6u && face.z > 0.98 && abs(p.z) < 0.02;
+    auto apron_access = 1.;
     auto puddles = passage || ((id == 16u || id == 6u) &&
                    (deck || (wet_deck(maps) && abs(p.z - maps.flight.water.w) < 0.17 && face.z > 0.85)));
     auto turf = id == 23u && role == TURF;
@@ -1090,7 +1102,24 @@ inline float4 regional(thread const Maps &maps, Surface s, float3 face, uint id,
     } else if (puddles) {
         // The rotor jet lifts dust. Drainage still sets the extent of the puddle.
         auto yard = float4(rain, 0., 0., 0.);
+        auto polish = 0.;
+        auto stain = 0.;
         if (place_id(maps) == 1.) {
+            if (!sample_mode && abs(p.z - 7.) < 0.17) {
+                auto apron = apron_field(maps, p.xy);
+                auto support = saturate(1.94 * apron.g);
+                auto foot = 1. - smoothstep(0.177, 0.274 + 0.119 * support, apron.r);
+                apron_access = (1. - 0.76 * apron.g) * (1. - foot * (0.21 + 0.37 * support));
+                auto rail = abs(abs(p.y - 20.) - 5.);
+                auto rust = (1. - smoothstep(0.08, 0.49 + 0.44 * patina, rail)) *
+                            (1. - smoothstep(66., 68., abs(p.x - 8.)));
+                auto edge = 1. - smoothstep(0.2, 0.69, apron.r);
+                stain = saturate(0.53 * edge * (0.43 + 0.57 * support) + rust + 0.14 * apron.g) * (0.41 + patina);
+                auto rubber = apron.b * saturate(0.4 + 0.78 * patina + 0.53 * (a.height - 0.5));
+                polish = 0.38 * apron.a + 0.64 * rubber;
+                tint *= (1. - 0.37 * rubber) * (1. - stain * float3(0.169, 0.298, 0.38));
+                a.slope *= 1. - 0.4 * polish;
+            }
             yard = traffic(maps, p.xy, float4(1., 0., 0., 0.));
         }
         auto track = smoothstep(0.1, 0.89, yard.y + 0.27 * (a.height - 0.5));
@@ -1106,9 +1135,10 @@ inline float4 regional(thread const Maps &maps, Surface s, float3 face, uint id,
         auto basin = dot(field, float2(0.49, 0.31));
         auto supply = mix(yard.x, 1., smoothstep(0.52, 0.61, basin)) * saturate(1. + moisture_delta);
         auto pool = basin + 0.2 * (1. - a.height) + 0.062 * track - 0.084 * repair + 0.175 * moisture_delta;
-        wet = smoothstep(0.606, 0.704, pool) * supply;
+        pool += 0.049 * stain - 0.068 * polish;
+        wet = smoothstep(0.606, 0.704, pool) * supply * smoothstep(0.16, 0.54, apron_access);
         damp = max(smoothstep(0.48, 0.64, pool), 0.7 * moisture_delta) * supply;
-        rough = mix(rough - 0.17 * path - 0.128 * repair, 0.244, oil);
+        rough = mix(rough - 0.14 * polish - 0.17 * path - 0.128 * repair, 0.244, oil);
     } else if (exposure == SHORE && maps.flight.water.y > 0. && abs(p.z - mean_level(maps)) < 0.8 &&
                !sample_mode) {
         auto porous = choose(0.52, 0.94, painted || id == 13u || id == 6u);
@@ -1176,7 +1206,7 @@ inline float4 regional(thread const Maps &maps, Surface s, float3 face, uint id,
     auto gi = float3(0.48, 0.56, 0.70) + 0.23 * face.z;
     auto access = 1.;
     if (!sample_mode) {
-        auto contact = foot_light(maps, p, face);
+        auto contact = min(foot_light(maps, p, face), float3(apron_access));
         access = contact.g;
         gi = surface_bounce(maps, s, face, n, deck) * contact;
     }

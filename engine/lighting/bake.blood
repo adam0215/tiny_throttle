@@ -87,10 +87,11 @@ priv fn bake_scene(
         let count = probes(g)
         // Resolve independent cache reads together, then compute only the
         // missing fields in dependency order. A composite hit skips its tiles.
+        let floor_bytes = if place == .Varvet { APRON_BYTES } else { 4 * pixels(g) }
         let (sky, bounce_field, ground_light, chart_light) = all {
             prefetch(s, 1, keys.visibility, 5 * count),
             prefetch(s, 2, keys.irradiance, 4 * count),
-            prefetch(s, 4, keys.composite, 4 * pixels(g)),
+            prefetch(s, 4, keys.composite, floor_bytes),
             prefetch(s, 7, keys.charts, charts.size * charts.height * 4),
         }
         let direction = materialize(mut s, move sky) { mut cold =>
@@ -102,7 +103,9 @@ priv fn bake_scene(
         direction.truncate(4 * count)
 
         let floor = materialize(mut s, move ground_light) { mut cold =>
-            if place == .Koket {
+            if place == .Varvet {
+                apron(physical)
+            } else if place == .Koket {
                 kitchen_contacts(g.floor, physical, scene.surfaces, feet)
             } else {
                 let contact = resolve(mut cold, 3, keys.floor, 4 * pixels(g)) { _ => floor_field(g, solids) }
@@ -136,6 +139,17 @@ priv fn bake_scene(
         let brick_dims = bricks.dims
         append_lamps(g.volume.count(), mut lamps, mut brick_dims, mut local)?
         let table = addresses(faces, g.volume.count(), scene.surfaces.len(), lamps)
+        // The water atlas already supplies the ordinary footprint page.
+        // Append the apron after the addressable charts, outside the 11-bit rows.
+        let chart_height = charts.height
+        if place == .Varvet {
+            assert charts.size == APRON_W
+            let end = faces.len()
+            faces.resize_u8(end + APRON_BYTES, 0)
+            faces.copy_from_slice(end, floor, 0, APRON_BYTES)
+            floor = []
+            chart_height += APRON_H
+        }
         let report = s.report
         report.probes = count + bricks.used
         report.refined = bricks.used
@@ -146,7 +160,7 @@ priv fn bake_scene(
             addresses: move table, reflections: move reflections
             dims: [g.width, g.width, g.layers], floor_size: g.floor, brick_dims
             bricks: move local, footprints: move footprints, shadow_interest: move interest
-            chart_size: charts.size, chart_height: charts.height, charts: move faces
+            chart_size: charts.size, chart_height, charts: move faces
             irradiance: move irradiance, direction: move direction, floor: move floor, report
         }
     }

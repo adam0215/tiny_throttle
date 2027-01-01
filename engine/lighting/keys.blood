@@ -82,7 +82,10 @@ priv fn lighting_keys(
     hash_vec(mut material, sun)
     let irradiance = material.finish()
     let composite = digest("ground-v2")
-    if g.place == .Koket {
+    if g.place == .Varvet {
+        composite.update("apron-traffic-v1")
+        hash_word(mut composite, geometry)
+    } else if g.place == .Koket {
         composite.update("interior-planes-v4")
         hash_word(mut composite, contacts)
         for plane in feet {

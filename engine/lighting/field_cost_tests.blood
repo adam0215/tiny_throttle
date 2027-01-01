@@ -29,7 +29,8 @@ test "rehearse_all_field_sizes" {
             let faces = 6 * scene.surfaces.len()
             let prefix = volume.count() + faces
             assert r.hits == 0 && r.write_failures == 0 && r.quality == .Final
-            assert data.chart_size <= 2048 && data.chart_height <= 2048
+            let extra = if place == .Varvet { APRON_H } else { 0 }
+            assert data.chart_size <= 2048 && data.chart_height <= 2048 + extra
             assert data.charts.len() == 4 * data.chart_size * data.chart_height
             assert data.charts.len() >= 4 * prefix
             for edge in data.brick_dims { assert edge <= 2048 }
