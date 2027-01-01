@@ -30,7 +30,13 @@ fn sun_path(ray:vec3f,interval:vec2f)->vec4f{
             lit+=textureSampleCompareLevel(atlas,filtering,uv,pos.z-0.00001);
             pos+=axis;
         }
-        result[k]=lit*dt;
+        var density=1.;
+        if place_id()==1. {
+            let center=first+ray*(dt*(5.5+12.*f32(k)));
+            density=0.76+0.17*sin(dot(center,vec3f(0.43,-0.12,0.62)))
+                        +0.10*sin(dot(center,vec3f(-0.818,0.42,0.34)));
+        }
+        result[k]=lit*dt*density;
     }
     return result;
 }
@@ -51,8 +57,11 @@ fn shaft_field(@builtin(global_invocation_id) id:vec3u){
     if thickness>0. {paths=sun_path(ray,span);}
     let forward=saturate(dot(ray,flight.sun.xyz));
     let phase=select(0.46+1.52*forward*forward*forward,0.58+1.12*forward*forward,place_id()==4.);
-    let key=flight.key.rgb*phase;
-    let ambient=flight.ambient.rgb*vec3f(0.18,0.24,0.31);
+    // Keep the plate shop readable against the open doors. The density
+    // field above is fixed in the world and repeats exactly on rewind.
+    let yard=place_id()==1.;
+    let key=flight.key.rgb*select(phase,0.76*phase,yard);
+    let ambient=flight.ambient.rgb*select(vec3f(0.18,0.24,0.31),vec3f(0.072,0.096,0.113),yard);
     let end=max(0.,span.y-span.x);
     let inv=4./max(end,0.001);
     for(var k=0u;k<size.z;k++){

@@ -117,6 +117,44 @@ fn addresses(charts: &[u8], cells: usize, receivers: usize, lamps: Vec<u32>) -> 
     index
 }
 
+// A material group spans many independently modelled parts. Treating it
+// as one fitting undercounts the detail on the two ends of long assemblies.
+// Cast a vote in each outer third along the broad axis. A single extra
+// vote per end is sufficient, even for thousands of hidden chain links.
+pub(super) fn shadow_features(
+    surfaces: &[super::mesh::Surface],
+    place: super::Place,
+) -> Vec<glam::Vec4> {
+    let mut features = Vec::with_capacity(surfaces.len());
+    for &s in surfaces {
+        let weight = if s.paint[3] == 2. {
+            10.
+        } else if s.size.min_element() < 0.1 {
+            1.
+        } else {
+            0.35
+        };
+        features.push(s.center.extend(weight));
+        if place == super::Place::Varvet {
+            // Reserve the extra weight for features lost on the far mesh.
+            // Suppress small groups and favour dense fittings over sheets.
+            let detail = s.fine_triangles().saturating_sub(512);
+            if detail != 0 {
+                let score = 0.5 * (detail as f32 / 192.).powi(2);
+                let wide = if s.size.x >= s.size.y {
+                    Vec3::X
+                } else {
+                    Vec3::Y
+                };
+                let delta = s.rotation * (wide * s.size / 3.);
+                features.push((s.center - delta).extend(score));
+                features.push((s.center + delta).extend(score));
+            }
+        }
+    }
+    features
+}
+
 /// Prewarm the same CPU assets as the renderer and verify them from disk.
 /// The GPU's sun maps, environment captures and shader pipelines remain tied
 /// to the active Metal device and are prepared when the renderer starts.
@@ -226,7 +264,7 @@ pub(super) fn for_settings(
         settings.sun(),
         quality,
         Cache::local().as_ref(),
-        settings.time.is_some(),
+        settings.separate_lights(),
     )
 }
 
@@ -284,21 +322,7 @@ fn prepare_fields(
         } else {
             Vec::new()
         };
-        // Rank projected cells by small fittings and luminous gate strips.
-        // The full geometry is still drawn for every crop to retain distant casters.
-        let shadow_interest = surfaces
-            .iter()
-            .map(|s| {
-                let weight = if s.paint[3] == 2. {
-                    10.
-                } else if s.size.min_element() < 0.1 {
-                    1.
-                } else {
-                    0.35
-                };
-                s.center.extend(weight)
-            })
-            .collect();
+        let shadow_interest = shadow_features(&surfaces, scene.place);
 
         (
             footprints,

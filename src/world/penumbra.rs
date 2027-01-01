@@ -204,4 +204,35 @@ mod tests {
         assert_eq!(a.first(), Some(&(11, 4.)));
         assert_eq!(b.first(), Some(&(244, 4.)));
     }
+
+    #[test]
+    fn yard_crops_cover_the_hook_and_the_two_ends_of_the_tug() {
+        use crate::world::{Place, TimeOfDay, bake_data::shadow_features, blueprint::Scene};
+
+        let place = Place::Varvet;
+        let surfaces = Scene::at(place).batch.surfaces().collect::<Vec<_>>();
+        let features = shadow_features(&surfaces, place);
+        let mut lights = Uniforms::zeroed();
+        for hour in [
+            TimeOfDay::AFTERNOON,
+            TimeOfDay::new(16.75).unwrap_or(TimeOfDay::AFTERNOON),
+        ] {
+            lights.set_sun(place.lighting().at_time(hour));
+            let m = Mat4::from_cols_array(&lights.light);
+            let chosen = priority(m, &features);
+            for p in [
+                Vec3::new(-17., 30., 12.),
+                Vec3::new(-48., -85., 1.),
+                Vec3::new(-41., -85., 1.),
+            ] {
+                assert!(
+                    chosen.iter().take((ROW * ROW) as usize).any(|&(cell, _)| {
+                        let local = crop(m, cell).transform_point3(p).abs();
+                        local.x.max(local.y) <= CROP
+                    }),
+                    "missing shadow detail at {p:?} at {hour:?}"
+                );
+            }
+        }
+    }
 }

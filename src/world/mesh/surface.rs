@@ -236,6 +236,20 @@ impl Surface {
         Some((model, group))
     }
 
+    /// A ship's fenders and chains can share a single draw with its hull.
+    /// Count geometry lost at coarse LOD when ranking sun-atlas receivers.
+    pub(in crate::world) fn fine_triangles(self) -> usize {
+        let Some((model, group)) = self.imported() else {
+            return 0;
+        };
+        asset::part(model, group).map_or(0, |part| {
+            part.near
+                .triangles()
+                .len()
+                .saturating_sub(part.far.triangles().len())
+        })
+    }
+
     pub(in crate::world) fn is_tuft(self) -> bool {
         matches!(self.shape, Shape::Tuft | Shape::Reed { .. })
     }

@@ -939,6 +939,17 @@ fn regional(s:Surface,face:vec3f,id:u32,edit:bool,sample_mode:bool,exposure:u32)
             let spall=saturate(0.64*abrasion+fault+0.22*field.y);
             tint+=vec3f(0.143,0.136,0.114)*(rain*leach);
             tint*=1.-0.37*spall*age;
+            // Poured walls retain formwork seams and rows of tie holes.
+            // Filter both against the projected pixel width on fast passes.
+            if place_id()==1. && max(extent.x,extent.y)>2. && extent.z>=1.55 {
+                let st=painted_surface(p,face);
+                let pitch=vec2f(2.42,0.93);
+                let joints=abs(fract((st-vec2f(0.24,0.11))/pitch+0.5)-0.5)*pitch;
+                let seam=(1.-smoothstep(0.,0.009+footprint,min(joints.x,joints.y)))*min(1.,0.014/max(0.001,footprint));
+                let tie=length(joints-vec2f(0.385,0.213));
+                let hole=(1.-smoothstep(0.009,0.023+footprint,tie))*min(1.,0.025/max(0.001,footprint));
+                tint*=1.-0.19*seam-0.64*hole;
+            }
             rough+=0.12*spall;
         }
         if face.z>0.93 && id==6u && min(extent.x,extent.y)>5. {
@@ -1141,7 +1152,7 @@ fn regional(s:Surface,face:vec3f,id:u32,edit:bool,sample_mode:bool,exposure:u32)
         let film=fresnel(dot(-ray,n),vec3f(0.0204));
         lit=mix(lit,mirror*access,film*wet);
     }
-    if id==12u || id==2u {lit+=base*(1.72*abs(flight.ambient.w));}
+    if id==12u || id==2u {lit+=base*(1.72*lamp_output(p));}
     if sample_mode {return output_light(lit);}
     if exposure==SHORE || exposure==CAUSTICS {lit+=base*reflected_web(p,face,px,py,d);}
     return output_light(mist(lit,ray,d,s.clip.xy));
@@ -1194,6 +1205,38 @@ fn weatherboard(s: Surface, @builtin(sample_mask) coverage: u32) -> @location(0)
 @fragment fn level_paving(s:Surface)->@location(0) vec4f{return fixed_finish(s,16u,DECK);}
 @fragment fn level_timber(s:Surface)->@location(0) vec4f{return fixed_finish(s,13u,DECK);}
 
+struct Glaze {
+    n:vec3f,
+    dirt:f32,
+    age:f32,
+}
+
+// Rolled sheet glass bows gently between the glazing bars. Use the actual
+// three rows and eight leaves of the factory sash (art/fanlight.py), so
+// stains terminate at the sill even where a top light has swung out.
+fn yard_glass(s:Surface,n:vec3f,local:vec3f)->Glaze {
+    var cell=vec2f(0.);
+    var rim=vec2f(1.);
+    if s.size.x>9. && s.size.z>4. && s.size.y<1. {
+        let u=local.x*(11.67/1.425)+4.;
+        let z=local.z*4.74;
+        let row=step(-0.608,z)+step(1.103,z);
+        let sill=select(select(-2.219,-0.527,row>0.),1.17,row>1.);
+        cell=vec2f(floor(u),row);
+        rim=vec2f((0.5-abs(fract(u)-0.5))*1.425,z-sill);
+    }
+    let age=hash(cell+vec2f(0.018,0.247)*f32(receiver_id(s)%1009u));
+    // The long axis follows gravity, independent of the pilot's bank.
+    let st=painted_surface(s.point,n);
+    let film=vec2f(weather_noise(st*1.41),weather_noise(st*vec2f(13.7,1.73)));
+    let rain=smoothstep(0.55,0.91,film.y+0.12*age);
+    let settle=1.-smoothstep(0.06,0.23+0.21*rain,min(rim.y,1.97*rim.x));
+    let dirt=saturate(0.29*age+0.32*rain+0.39*settle+0.26*film.x);
+    let bow=(film.x-0.5)*0.041+(age-0.5)*0.029;
+    let normal=normalize(n+vec3f(n.y*bow,-n.x*bow,0.031*(film.y-0.5)));
+    return Glaze(normal,dirt,age);
+}
+
 // A thin sheet in front of actual geometry. Ordinary sealed windows still
 // use the opaque finish, as do the lower-resolution probe captures. Source
 // alpha encodes Fresnel loss plus extinction on the path through the glass.
@@ -1202,7 +1245,19 @@ fn pane(s:Surface,inside:bool)->vec4f{
     let tint=linear_rgb(select(s.color.rgb,flight.finish.rgb,edit));
     let delta=s.point-flight.eye_showcase.xyz;
     let ray=normalize(delta);
-    let n=normalize(s.normal)*select(1.,-1.,inside);
+    var n=normalize(s.normal)*select(1.,-1.,inside);
+    let yard=place_id()==1. && !edit;
+    var dirt=0.;
+    var density=select(0.195,0.11,inside);
+    var finish=select(flight.palette[11].x,flight.finish.w,edit);
+    if yard {
+        let local=s.local-vec3f(0.,0.,select(0.,2.,s.local.z>1.));
+        let window=yard_glass(s,n,local);
+        n=window.n;
+        dirt=window.dirt;
+        density=0.058+0.29*dirt+0.081*window.age;
+        finish=0.085+0.269*dirt;
+    }
     let cos_i=saturate(dot(-ray,n));
     let uv=painted_surface(s.point,n);
     let dx=dpdx(uv);
@@ -1213,14 +1268,15 @@ fn pane(s:Surface,inside:bool)->vec4f{
         let accessible=1.-smoothstep(1.38,1.91,(s.local.z+0.5)*s.size.z);
         grease=handling(uv,dx,dy,unpack4x8unorm(s.stock).x)*reach*accessible;
     }
-    let rough=clamp(select(flight.palette[11].x,flight.finish.w,edit)+0.47*grease,0.04,0.91);
+    let rough=clamp(finish+0.47*grease,0.04,0.91);
     let fres=fresnel(cos_i,vec3f(0.042)).x;
-    let absorption=(select(0.195,0.11,inside)+0.109*grease)/max(0.51,cos_i);
+    let absorption=(density+0.109*grease)/max(0.51,cos_i);
     let alpha=fres+(1.-fres)*absorption;
     let r=reflect(ray,n);
     let sky=textureSampleLevel(dome,linear_filter,r,rough*3.).rgb;
     let light=mix(radiance(s.point,r,rough),sky,0.44*smoothstep(-0.4,0.6,r.z));
-    let haze=tint*(0.14*flight.ambient.rgb+bounce(s.point+0.12*n,n));
+    let residue=mix(tint,vec3f(0.224,0.205,0.159),0.73*dirt);
+    let haze=residue*(0.14*flight.ambient.rgb+bounce(s.point+0.12*n,n));
     let color=mix(haze,airframe_reflection(s.point,r,rough,light),fres/alpha);
     return vec4f(mist(color,ray,length(delta),s.clip.xy),alpha);
 }

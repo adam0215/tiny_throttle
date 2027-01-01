@@ -25,7 +25,7 @@ fn reflect_model(i:Instance,h:f32)->Mirrored{
     let p=m*vec4f(i.p,1.);
     let n=normalize(m*vec4f(i.normal/(s*s),0.));
     var reflected=reflect_geometry(p,n,i.color.rgb,h);
-    reflected.emission=select(0.,1.72*abs(flight.ambient.w),finish_tag(i)==2. || finish_tag(i)==16.);
+    reflected.emission=select(0.,1.72*lamp_output(p),finish_tag(i)==2. || finish_tag(i)==16.);
     return reflected;
 }
 
@@ -759,7 +759,15 @@ fn water_light(p:vec3f,slope:vec2f,energy:f32,dx:vec2f,dy:vec2f,pixel:vec2f,gain
     let eddy=(bank+current*0.3)*sin(wash_phase)*edge*(0.012+0.035*runup)*calm;
     // The lee surface carries short ripples even between widely spaced swells.
     let steep=saturate(0.46+10.*(p.z-mean_level()));
-    var bend=sample.xy*(0.14*calm+0.035*edge*runup)+swell*(0.86+0.43*steep)+eddy;
+    // Wind streaks break up the short ripples over sheltered water.
+    // Leave the physical wave packet and the returning wake intact.
+    var streak=0.5;
+    if place_id()==1. {
+        let q=wet-current_shift;
+        let lanes=mat2x2f(0.855,-0.519,0.519,0.855)*q;
+        streak=smoothstep(0.37,0.73,weather_noise(lanes*vec2f(0.37,0.101)-vec2f(0.028,0.064)*time)+0.086*sample.z);
+    }
+    var bend=sample.xy*((0.061+0.158*streak)*calm+0.035*edge*runup)+swell*(0.86+0.43*steep)+eddy;
     if flight.wind.w>0. && footprint<0.022 &&
         (flight.discs[0].w+flight.discs[1].w+flight.discs[2].w+flight.discs[3].w)>0. {
         bend+=capillary_rings(p.xy,time,sample.z,footprint);
@@ -792,7 +800,11 @@ fn water_light(p:vec3f,slope:vec2f,energy:f32,dx:vec2f,dy:vec2f,pixel:vec2f,gain
     let travel=mix(4.7,min(4.7,entry),select(0.,near_face,place_id()==3.));
     let mirror=planar_light(p,r,false,travel);
     let incident=direct_shadow(p,vec3f(0.,0.,1.));
-    let sea=flight.scatter.rgb*(1.-0.65*flow.w);
+    var sea=flight.scatter.rgb*(1.-0.65*flow.w);
+    if place_id()==1. {
+        let pool=1.-0.43*edge-0.178*flow.z;
+        sea*=mix(vec3f(0.59,0.796,0.82),vec3f(1.48,1.28,1.012),streak)*pool;
+    }
     var body=sea;
     if bed.x<4.4 {
         let refracted=refract(ray,n,0.7502);

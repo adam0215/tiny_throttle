@@ -22,7 +22,7 @@ fn capture_surface(s: Surface) -> @location(0) vec4f {
     let tag=round(s.color.w);
     if place_id()==4. && tag==16. && s.point.z<2. {return vec4f(base*3.7,1.);}
     let diffuse=capture_diffuse(s.point,normalize(s.normal),base);
-    return vec4f(select(diffuse,mix(diffuse,base*2.7,abs(flight.ambient.w)),tag==2. || tag==16.),1.);
+    return vec4f(select(diffuse,mix(diffuse,base*2.7,min(lamp_output(s.point),1.)),tag==2. || tag==16.),1.);
 }
 
 @fragment

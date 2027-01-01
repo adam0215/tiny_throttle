@@ -41,6 +41,13 @@ fn orbit(hour: f32, peak: f32) -> Vec3 {
 }
 
 impl StudioSettings {
+    // The plate shop keeps its task lights on in daylight. Use the same
+    // separate field for a manual Studio sun and the flight clock, so a
+    // change of sun angle never adds a second copy of the lamp spill.
+    pub(super) fn separate_lights(self) -> bool {
+        self.time.is_some() || self.place == super::Place::Varvet
+    }
+
     pub fn at_time(mut self, time: TimeOfDay) -> Self {
         self.time = Some(time);
         self
@@ -67,7 +74,7 @@ impl StudioSettings {
                 ambient: Vec3::ONE,
                 solar: authored,
                 night: 0.,
-                lamps: -1.,
+                lamps: if self.separate_lights() { 0. } else { -1. },
             };
         };
 
@@ -115,6 +122,23 @@ impl StudioSettings {
 mod tests {
     use super::*;
     use crate::world::Place;
+
+    #[test]
+    fn the_yard_work_lights_match_the_afternoon_with_a_manual_sun() {
+        let s = Place::Varvet.lighting();
+        let flight = s.at_time(TimeOfDay::AFTERNOON);
+        assert!(s.separate_lights() && flight.separate_lights());
+        assert_eq!(s.daylight().lamps, flight.daylight().lamps);
+        assert_eq!(s.daylight().ambient, flight.daylight().ambient);
+        let manual = StudioSettings {
+            azimuth: 32.,
+            elevation: 5.,
+            ..s
+        };
+        assert_eq!(manual.daylight().direction, manual.sun());
+        assert_eq!(manual.daylight().lamps, 0.);
+        assert!(!Place::Skaret.lighting().separate_lights());
+    }
 
     #[test]
     fn orbit_and_twilight_are_continuous_across_midnight_and_both_horizons() {

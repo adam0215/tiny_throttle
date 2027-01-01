@@ -10,7 +10,10 @@ fn penumbra_filter(depth:texture_depth_2d,uv:vec2f,z:f32,softness:f32,scale:f32,
     let radius=clamp((z-blocker)*flight.shadow_scale.z*0.00465,min_width,0.24)*softness;
     // Four bilinear taps on a rotated cross. Moving the old central
     // weight onto the arms shortens them by sqrt(2/3) at equal variance.
-    let w=flight.shadow_scale.xy*(radius*scale);
+    var w=flight.shadow_scale.xy*(radius*scale);
+    // The global shipyard atlas projects to different widths along the
+    // hull and up the gunwale. Filter both axes at contact as well.
+    if place_id()==1. {w=max(w,vec2f(0.843*softness)/vec2f(dim));}
     let a=vec2f(0.743,0.310)*w;
     let b=vec2f(-0.310,0.743)*w;
     return 0.25*(textureSampleCompareLevel(depth,filtering,uv+a,z)
