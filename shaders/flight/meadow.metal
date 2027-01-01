@@ -143,7 +143,7 @@ inline Sward meadow(thread const Maps &maps, Planting i, uint v) {
     }
     auto empty = Sward{float4(0., 0., -1., 1.), float3(0.), float2(0.), float4(0.), 0u};
     auto authored = i.bed.z < 0.;
-    auto pebble = v < 8u;
+    auto pebble = v < PEBBLE_VERTICES;
     // If neither the centre nor any corner supports a shoot, skip
     // interpolation, wind and rotor work for the whole bed.
     if (!pebble && i.tint.a < 0.082 && (i.bits.y >> 16u) == 0u) {
@@ -151,7 +151,7 @@ inline Sward meadow(thread const Maps &maps, Planting i, uint v) {
     }
     auto individual = v >= STALK_BASE;
     auto stalk_vertex = max(v, STALK_BASE) - STALK_BASE;
-    auto group = choose(choose((max(v, 8u) - 8u) >> 2u, 8u, pebble), 32u + (stalk_vertex >> 6u), individual);
+    auto group = choose(choose((max(v, PEBBLE_VERTICES) - PEBBLE_VERTICES) >> 2u, 8u, pebble), 32u + (stalk_vertex >> 6u), individual);
     auto fine = group >= 8u;
     auto slot = (group * 13u + (i.bits.x >> 24u)) & 15u;
     if ((i.bits.y & (1u << slot)) == 0u) {
@@ -193,13 +193,22 @@ inline Sward meadow(thread const Maps &maps, Planting i, uint v) {
     }
 
     if (pebble) {
-        auto corners = array<float2, 5>{float2(-0.88, -1.), float2(1., -0.73), float2(0.73, 1.),
-                                        float2(-1., 0.74), float2(-0.19, 0.158)};
-        auto footprint = corners[v] * float2(0.013 + 0.059 * r.y, 0.018 + 0.043 * r.z) * fade;
+        // Two irregular hexagons and an offset cap. Seat each vertex on the
+        // actual triangle beneath it, including across a cell diagonal.
+        auto side = v % 6u;
+        auto angle = 6.283185 * age.y + 1.047198 * float(side);
+        auto radial = float2(cos(angle), sin(angle));
+        auto crown = (age.zw - 0.5) * 0.31;
+        auto base = radial * (0.86 + 0.13 * cos(angle * 3. + age.z));
+        auto ring = choose(base, 0.73 * base + 0.66 * crown, v >= 6u);
+        auto uv = choose(ring, crown, v == 12u);
+        auto width = (0.023 + 0.054 * r.y) * fade;
+        auto footprint = uv * float2(width, width * (0.56 + 0.49 * r.z));
         auto p = planted(i, offset + footprint / i.bed.z);
-        p.z += choose(-0.009, (0.022 + 0.043 * r.w) * fade, v == 4u);
-        auto rock = mix(float3(0.098, 0.079, 0.068), float3(0.293, 0.271, 0.218), age.x);
-        return Sward{maps.flight.vp * float4(p, 1.), p, corners[v], float4(rock, 1.), 0u};
+        auto height = width * (0.43 + 0.45 * r.w);
+        p.z += choose(-0.009, height * choose(0.71, 1., v == 12u), v >= 6u);
+        auto rock = mix(float3(0.085, 0.073, 0.066), float3(0.317, 0.292, 0.246), age.x);
+        return Sward{maps.flight.vp * float4(p, 1.), p, uv, float4(rock, 1.), 0u};
     }
 
     auto uv = float2(float(((v + 1u) >> 1u) & 1u), float((v >> 1u) & 1u));
@@ -316,6 +325,7 @@ inline float4 grass(thread const Maps &maps, Sward s) {
     auto n = float3(0., 0., 1.);
     auto alpha = 1.;
     auto tint = s.colour.rgb;
+    auto rock_rough = 0.73;
     if (s.layer == HUSK || s.layer == RUSH) {
         auto up = flat * choose(-1., 1., flat.z >= 0.);
         n = normalize(up + float3(0., 0., length(up) * 0.54));
@@ -323,13 +333,14 @@ inline float4 grass(thread const Maps &maps, Sward s) {
         auto face = normalize(flat * choose(-1., 1., flat.z >= 0.));
         auto rim = dot(s.uv, s.uv);
         // Rolled shingle is rounded above the soil and darker at its
-        // embedded foot. Shade the existing four faces as one pebble.
-        n = normalize(float3(s.uv, 0.87) + face * 0.26);
+        // embedded foot. Blend the facets into the rounded crown.
+        n = normalize(float3(s.uv, 0.82 - rim * 0.59) + face * 0.38);
         tint *= 1. - 0.57 * smoothstep(0.052, 1.08, rim);
         auto size = pixel_span(dfdx(s.world), dfdy(s.world));
         auto close = 1. - smoothstep(0.0025, 0.012, size);
         if (close > 0.) {
             auto mineral = crystals(maps, s.world.xy, dfdx(s.world.xy), dfdy(s.world.xy));
+            rock_rough = mix(rock_rough, mineral.z, close);
             tint *= 1. + close * (mineral.w - 0.5) * 1.48;
             n = normalize(n + float3(mineral.x, -mineral.y, 0.) * (0.62 * close));
         }
@@ -370,6 +381,17 @@ inline float4 grass(thread const Maps &maps, Sward s) {
     auto forward = saturate(dot(ray, maps.flight.sun.xyz));
     auto scatter = choose(forward * forward * s.uv.y, 0., s.layer == 0u);
     auto lit = tint * (sky + maps.flight.key.rgb * sun * (1.84 * light + float3(0.86, 0.69, 0.33) * scatter));
+    if (s.layer == 0u) {
+        // The glint on wet shingle shares the same GGX term as the rock.
+        auto wet = 1. - smoothstep(0.027, 0.27, s.world.z - mean_level(maps));
+        auto rough = mix(clamp(rock_rough, 0.49, 0.91), 0.25, wet);
+        auto l = maps.flight.sun.xyz;
+        auto h = normalize(l - ray);
+        auto nl = saturate(dot(n, l));
+        auto gloss = specular(n, h, saturate(dot(n, h)), max(0.025, -dot(n, ray)), nl, rough * rough, 0.);
+        auto f = fresnel(-dot(ray, h), float3(0.04));
+        lit = lit * (1. - wet * 0.32) + maps.flight.key.rgb * (sun * nl * 1.72 * gloss) * f;
+    }
     // Let the same light shafts cross grass, trunks and the ground.
     auto air = air_at(maps, s.clip.xy * maps.flight.atmosphere.xy, span);
     return float4(lit * air.a + air.rgb, alpha * s.colour.a);

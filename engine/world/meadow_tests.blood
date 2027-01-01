@@ -3,11 +3,17 @@ namespace world
 test "individual stalks share their index prefix with distant silhouettes" {
     let indices = planting_indices()
     assert indices.len() == 2 * (GRASS_FULL + REED_INDICES)
+    let pebble = [false; 13]
     for i in 0..GRASS_DETAIL {
         let v = std.bytes.load_u16_le(indices, i * 2).to_u64()
         assert v < STALK_BASE
-        if i < GRASS_DISTANT { assert v >= 8 && v < 40 }
+        if i < GRASS_DISTANT { assert v >= PEBBLE_VERTICES && v < PEBBLE_VERTICES + 32 }
+        if i >= SHOOTS * 6 {
+            assert v < PEBBLE_VERTICES
+            pebble[v] = true
+        }
     }
+    for found in pebble { assert found }
     for i in 0..SHOOTS {
         let first = STALK_BASE + i * STALK_VERTICES
         let start = GRASS_DETAIL + i * STALK_INDICES

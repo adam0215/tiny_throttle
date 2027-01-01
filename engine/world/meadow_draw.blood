@@ -1,9 +1,10 @@
 namespace world
 
 priv const SHOOTS: u64 = 32
-priv const GRASS_DETAIL: u64 = SHOOTS * 6 + 12
+priv const PEBBLE_VERTICES: u64 = 13
+priv const GRASS_DETAIL: u64 = SHOOTS * 6 + 6 * 9
 priv const GRASS_DISTANT: u64 = 8 * 6
-priv const STALK_BASE: u64 = 8 + SHOOTS * 4
+priv const STALK_BASE: u64 = PEBBLE_VERTICES + SHOOTS * 4
 priv const STALK_VERTICES: u64 = 64
 priv const STALK_INDICES: u64 = (6 + 4 + 8 * 4) * 3
 priv const GRASS_FULL: u64 = GRASS_DETAIL + STALK_INDICES * SHOOTS
@@ -21,11 +22,16 @@ priv fn stem_quad(mut bytes: Vec<u8>, a: u64) {
 priv fn planting_indices() -> Vec<u8> {
     let indices: Vec<u8> = Vec.with_capacity(2 * (GRASS_FULL + REED_INDICES))
     for i in 0..SHOOTS {
-        let a = 8 + i * 4
+        let a = PEBBLE_VERTICES + i * 4
         pack_triangle(mut indices, a, a + 1, a + 2)
         pack_triangle(mut indices, a, a + 2, a + 3)
     }
-    for i in 0..4 { pack_triangle(mut indices, i, (i + 1) % 4, 4) }
+    for a in 0..6 {
+        let b = (a + 1) % 6
+        pack_triangle(mut indices, a, b, a + 6)
+        pack_triangle(mut indices, b, b + 6, a + 6)
+        pack_triangle(mut indices, a + 6, b + 6, 12)
+    }
     for i in 0..SHOOTS {
         let stem = STALK_BASE + i * STALK_VERTICES
         for offset in [0u64, 2u64, 4u64, 8u64, 12u64] { stem_quad(mut indices, stem + offset) }

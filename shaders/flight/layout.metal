@@ -375,7 +375,8 @@ constant auto SHORE = 2u;
 constant auto DECK = 3u;
 constant auto HUSK = 1u;
 constant auto RUSH = 2u;
-constant auto STALK_BASE = 8u + 32u * 4u;
+constant auto PEBBLE_VERTICES = 13u;
+constant auto STALK_BASE = PEBBLE_VERTICES + 32u * 4u;
 constant auto REED_BASE = STALK_BASE + 32u * 64u;
 constant auto SECTION = array<float4, 14>{
     float4(-0.117, 0.56, 0., 0.11),   float4(-0.016, 0.81, 0.009, 0.29), float4(0.004, 0.946, 0.045, 0.76),
