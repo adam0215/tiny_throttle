@@ -41,10 +41,13 @@ priv fn Stone.slope(s: Stone, p: flight.V, axis: flight.V) -> f32 {
     s.gauge(p.add(v)) - s.gauge(p.sub(v))
 }
 
+pub fn Stone.gradient(s: Stone, p: flight.V) -> flight.V {
+    flight.v(s.slope(p, flight.X), s.slope(p, flight.Y), s.slope(p, flight.Z))
+}
+
 priv fn Stone.point(s: Stone, ray: flight.V) -> ProfileVertex {
     let p = ray.scale(0.5 / s.gauge(ray))
-    let n = flight.v(s.slope(p, flight.X), s.slope(p, flight.Y), s.slope(p, flight.Z))
-    ProfileVertex { position: p, normal: n.unit() }
+    ProfileVertex { position: p, normal: s.gradient(p).unit() }
 }
 
 /// Intersect the same solid with a contact column in local half extents.
@@ -116,4 +119,25 @@ test "rock rays and contact columns reach the same rounded joint planes" {
         assert form.cap(0.0, 0.0, 1.0) > 0.9 && form.cap(0.0, 0.0, -1.0) < -0.9
         assert form.cap(-0.92, 0.92, 1.0) == 0.0
     }
+}
+
+test "sweeps follow the tilted roof and clear the broken corner" {
+    let scene = Scene { place: .Skaret }
+    let center = flight.v(3.0, -7.0, 8.0)
+    let q = turn_z(0.39).mul(turn_x(0.23))
+    scene.stone(.Plucked, center, flight.v(6.0, 4.0, 2.0), q, [0.5, 0.4, 0.3, 21.0])
+    let c = flight.Course { parts: scene.fixtures.view_of() }
+    let across = q.rotate_fused(flight.X).scale(4.0)
+    let up = q.rotate_fused(flight.Z)
+    // At the pole the sloping plane meets z=1. The smooth maximum
+    // rounds it down by k/4, where k=0.157*0.69 along the unit ray.
+    let roof: f32 = 1.0 / (1.0 + 0.157 * 0.69 * 0.25)
+    let hit = c.clearance(center.add(up.scale(2.0)), center, 0.0)
+    assert ((2.0 - 2.0 * hit) - roof).abs() < 0.036
+    let low = center.add(up.scale(0.46))
+    let high = center.add(up.scale(1.15))
+    assert c.clearance(low.sub(across), low.add(across), 0.04) < 0.5
+    assert c.clearance(high.sub(across), high.add(across), 0.04) == 1.0
+    let corner = center.add(q.rotate_fused(flight.v(-2.61, 1.73, 0.0)))
+    assert c.clearance(corner.add(up.scale(2.0)), corner.add(up.scale(0.38)), 0.04) == 1.0
 }

@@ -61,8 +61,8 @@ priv fn check_woodland_lines(c: flight.Course) {
 test "farmstead has continuous lines through the yard, woodland and mill stream" {
     provide { std.sys.Host } {
         let scene = farmstead()?
-        assert scene.surfaces.len() == 46420
-        assert scene.boxes.len() == 203 && scene.fixtures.len() == 14598
+        assert scene.surfaces.len() == 46486
+        assert scene.boxes.len() == 203 && scene.fixtures.len() == 14664
         assert scene.placements.is_empty()
         let site = scene.site_cached(workers.Cache { root: "" })?
         site.with_course() { course =>

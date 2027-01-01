@@ -36,14 +36,35 @@ priv fn rock_grass(mut s: Scene, shape: Stone, center: flight.V, size: flight.V,
     for j in 0..11 {
         let t = (j.to_f32() - 5.0) * 0.2
         let u = x + t * 0.29
-        let v = y + 0.19 * t + rng.range(-0.08, 0.08)
-        let h = shape.cap(u, v, 1.0)
-        if h < 0.69 { continue }
-        let root = center.add(q.rotate_fused(size.mul(flight.v(u, v, h)).scale(0.5)))
-        let gap = root.z - s.place.footing(root.x, root.y)
-        if gap < -0.04 || gap >= 0.83 { continue }
-        let height = rng.range(0.17, 0.41) * (1.0 - 0.52 * t.abs())
-        fescue(mut s, root.sub(flight.Z.scale(0.031)), height, (dry + 0.23 * t.abs()).min(1.0))
+        let line = y + 0.19 * t + rng.range(-0.08, 0.08)
+        let nearest: f32 = 0.28
+        let seat: Option<(flight.V, flight.V)> = .None
+        for offset in [0.0f32, 0.12, -0.12, 0.24, -0.24, 0.36, 0.48] {
+            let v = line + offset
+            let h = shape.cap(u, v, 1.0)
+            if h < 0.67 { continue }
+            let p = center.add(q.rotate_fused(size.mul(flight.v(u, v, h)).scale(0.5)))
+            let gap = p.z - s.place.footing(p.x, p.y)
+            // Prefer a continuous drift along the rock/soil contact.
+            let distance = (gap - 0.035).abs() + 0.19 * offset.abs()
+            if gap >= -0.04 && distance < nearest {
+                nearest = distance
+                seat = .Some((p, flight.v(u, v, h).scale(0.5)))
+            }
+        }
+        let .Some((p, local)) = seat else { continue }
+        let g = shape.gradient(local)
+        let up = q.rotate_fused(flight.v(g.x / size.x, g.y / size.y, g.z / size.z).unit())
+        if up.z < 0.68 { continue }
+        let height = rng.range(0.23, 0.49) * (1.0 - 0.52 * t.abs())
+        let root = p.sub(flight.Z.scale(0.024 + 0.013 * size.z))
+        let ripe = (dry + 0.23 * t.abs()).min(1.0)
+        fescue(mut s, root, height, ripe)
+        if root.z > 1.41 && size.x > 2.0 && j % 2 == 1 {
+            let leaves = flight.v(0.243, 0.319, 0.129).lerp(flight.v(0.527, 0.347, 0.146), ripe)
+            let at = root.add(flight.Z.scale(height * 0.146))
+            s.foliage(.Shrub, at, flight.v(1.84, 1.36, 0.68).scale(height), [leaves.x, leaves.y, leaves.z, 22.0])
+        }
     }
 }
 
@@ -74,6 +95,7 @@ priv fn shoulder(mut s: Scene, at: flight.V, strike: f32, pitch: f32, rock: flig
 // and fill the interstices at successively smaller sieve diameters.
 priv fn shingle(mut s: Scene, x: f32, y: f32, rx: f32, ry: f32, angle: f32, seed: u32) {
     let rng = LeafSeed { state: seed }
+    let min_up: f32 = if s.place == .Appelbacken { 0.69 } else { 0.77 }
     let disks: Vec<(flight.V, f32)> = []
     let (sn, cs) = workers.survey_pair(angle)
     let diameter: f32 = 0.648
@@ -96,13 +118,21 @@ priv fn shingle(mut s: Scene, x: f32, y: f32, rx: f32, ry: f32, angle: f32, seed
             }
             if overlap { continue }
             let plane = s.place.ground_triangle(p.x, p.y)
-            if plane.height < -0.21 * d || plane.height > 1.07 || plane.normal.z < 0.77 { continue }
+            let z = plane.height - s.place.level()
+            if z < -0.21 * d || z > 1.07 || plane.normal.z < min_up { continue }
             disks.push((p, r))
             let h = d * rng.range(0.376, 0.69)
             let width = d * rng.range(0.54, 0.86)
-            let q = turn_z(angle + rng.range(-1.3, 1.3)).mul(turn_x(rng.range(-0.61, 0.53)))
+            let turn = turn_z(angle + rng.range(-1.3, 1.3))
+            let roll = rng.range(-0.61, 0.53)
+            let (q, seat): (flight.Q, f32) = if s.place == .Appelbacken {
+                let bed = arc(flight.Z, plane.normal)
+                (bed.mul(turn).mul(turn_x(roll * 0.41)), 0.053)
+            } else {
+                (turn.mul(turn_x(roll)), 0.251)
+            }
             let tone = flight.v(0.377, 0.397, 0.408).lerp(flight.v(0.724, 0.617, 0.493), rng.range(0.0, 1.0))
-            let foot = flight.v(p.x, p.y, plane.height + h * 0.251)
+            let foot = flight.v(p.x, p.y, plane.height + h * seat)
             let form: Stone = if d > 0.47 && a < 0.0 { .Rubble } else { .Boulder }
             s.stone(form, foot, flight.v(d, width, h), q, [tone.x, tone.y, tone.z, 21.0])
         }
@@ -183,10 +213,13 @@ priv fn ledges(mut s: Scene, lines: [(f32, f32, f32, f32, u32)]) {
 
 test "fescue takes root inside the tilted stone above the spray" {
     let scene = Scene { place: .Skaret }
-    let center = flight.v(-88.0, -18.0, 0.741)
+    let exposed = flight.v(-88.0, -18.0, 0.741)
+    let center = flight.v(-84.0, -34.0, 0.741)
     let size = flight.v(1.3, 1.0, 0.6)
     let q = turn_x(0.13)
-    rock_grass(mut scene, .Skerry, center.sub(flight.Z.scale(0.42)), size, q, 29)
+    // A low wet seam and a bare roof high above its soil both stay clear.
+    rock_grass(mut scene, .Skerry, exposed, size, q, 29)
+    rock_grass(mut scene, .Skerry, exposed.sub(flight.Z.scale(0.42)), size, q, 29)
     assert scene.surfaces.len() == 0
     rock_grass(mut scene, .Skerry, center, size, q, 29)
     assert scene.surfaces.len() > 2
@@ -197,5 +230,5 @@ test "fescue takes root inside the tilted stone above the spray" {
         let depth = top * size.z * 0.5 - d.z
         assert tuft.is_tuft() && root.z >= 0.89 && depth >= 0.01 && depth < 0.06
     }
-    assert scene.boxes.len() == 0
+    assert scene.boxes.len() == 0 && scene.fixtures.len() == 0
 }

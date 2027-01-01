@@ -126,12 +126,12 @@ test "mesh migration preserves every index stream across all five sites and gall
     provide { std.sys.Host } {
         // Static profiles only. The two travelling bridges moved out of
         // Varvet's atlas into the separately checked moving mesh stream.
-        let vertices: [u64; 5] = [336, 455004, 1006566, 483353, 469536]
-        let indices: [u64; 5] = [924, 1226031, 2822340, 1291194, 1333275]
-        let checksums: [u32; 5] = [1644931085, 2527855019, 644735043, 3200842444, 3805084926]
+        let vertices: [u64; 5] = [336, 458529, 1006566, 483353, 469536]
+        let indices: [u64; 5] = [924, 1237653, 2822340, 1291194, 1333275]
+        let checksums: [u32; 5] = [1644931085, 405764130, 644735043, 3200842444, 3805084926]
         let panels: [u64; 5] = [21, 427, 174, 226, 70]
-        let batches: [u64; 5] = [15, 230, 142, 277, 200]
-        let instances: [u64; 5] = [5148, 21805, 53128, 24940, 3581]
+        let batches: [u64; 5] = [15, 231, 142, 277, 200]
+        let instances: [u64; 5] = [5148, 21935, 53194, 25086, 3581]
         for p in [Place.Blueprint, .Varvet, .Appelbacken, .Skaret, .Koket] {
             let scene = p.scene()?
             let g = scene.geometry(scene.site()?)?

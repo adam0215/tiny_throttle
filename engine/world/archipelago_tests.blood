@@ -118,7 +118,7 @@ priv fn check_boardwalk(c: flight.Course) {
 test "archipelago flight lines clear both contact shapes and visual trim" {
     provide { std.sys.Host } {
         let scene = archipelago()?
-        assert scene.surfaces.len() == 24035 && scene.boxes.len() == 385
+        assert scene.surfaces.len() == 24045 && scene.boxes.len() == 385
         assert scene.fixtures.len() == 8323 && scene.placements.is_empty()
         for part in scene.surfaces { assert part.valid() }
 

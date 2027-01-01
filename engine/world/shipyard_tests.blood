@@ -68,11 +68,11 @@ test "fourteen through lines clear every drawn part by half a metre" {
             (xyz(160.0, -33.0, 0.8), xyz(160.0, -33.0, 34.0)),
         ]
 
-        assert scene.surfaces.len() == 22443
+        assert scene.surfaces.len() == 22485
         assert scene.boxes.len() == 540
         assert scene.fixtures.len() == 6110
         let bridges = Site { place: .Varvet, activity: activity(.Varvet)? }
-        assert scene.surfaces.len() + bridges.activity.surfaces.len() == 22997
+        assert scene.surfaces.len() + bridges.activity.surfaces.len() == 23039
         assert scene.boxes.len() + scene.fixtures.len() + bridges.activity.parts.len() == 550 + 6937
         bridges.with_course { c =>
             for second in 0..44 {

@@ -658,6 +658,24 @@ inline float4 regional(thread const Maps &maps, Surface s, float3 face, uint id,
     }
     auto metalness = metallic;
     auto rough = choose(roughness + (a.rough - 0.66) * 0.38, a.rough, id == 17u);
+    // Root mats follow the contact between an exposed slab and the
+    // hillside. The depth atlas also holds dry land up to eight metres.
+    if (id == 17u && extent.x > 2. && face.z > 0.53 && !sample_mode &&
+        (place_id(maps) == 1. || place_id(maps) == 3.) && maps.flight.water.y > 0. && p.z > 0.83 && p.z < 8.) {
+        auto gap = p.z - mean_level(maps) + bed_at(maps, p.xy).x;
+        if (gap < 0.51) {
+            auto fibre = solid_field(maps, p * 3.47);
+            auto broken = gap + 0.28 * (fibre.x - 0.5) + 0.26 * (a.height - 0.5);
+            auto trap = (1. - smoothstep(0.035, 0.28, broken)) * smoothstep(0.53, 0.79, face.z);
+            auto mat = trap * smoothstep(0.83, 1.56, p.z) * (1. - smoothstep(7.5, 8., p.z));
+            auto dry = smoothstep(0.24, 0.86, field.y + 0.27 * (fibre.y - 0.5));
+            auto earth = mix(float3(0.24, 0.30, 0.116), float3(0.461, 0.375, 0.179), dry);
+            tint = mix(tint, earth * (0.62 + 0.71 * fibre.y + 0.76 * (a.height - 0.5)), mat);
+            a.ao *= 1. - 0.19 * mat;
+            rough = mix(rough, 0.91, mat);
+            granite *= 1. + mat;
+        }
+    }
     if (place_id(maps) == 1. && abs(local.y) > 0.475) {
         auto tag = round(s.color.w);
         if (id == 0u && tag >= 11. && tag <= 14.) {

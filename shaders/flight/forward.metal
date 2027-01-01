@@ -68,6 +68,7 @@ inline float2 breeze(thread const Maps &maps, float2 p);
 inline float3 rotor_jet(thread const Maps &maps, float3 p);
 inline float2x3 linen(thread const Maps &maps, float3 p, float3 along, float3 across, float2 st);
 inline float mean_level(thread const Maps &maps);
+inline float3 bed_at(thread const Maps &maps, float2 p);
 inline float4 reflected_color(thread const Maps &maps, Mirrored i);
 inline float3 planar_light(thread const Maps &maps, float3 p, float3 r, bool quay, float path);
 inline float3 reflected_web(thread const Maps &maps, float3 p, float3 n, float3 dx, float3 dy, float d);
