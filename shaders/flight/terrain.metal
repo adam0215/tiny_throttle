@@ -107,7 +107,7 @@ inline float4 hill_shadow(thread const Maps &maps, GroundVertex i) {
 // A projection contributes at most its cosine to the fourth power. Skip
 // low-weight axes, with a continuous fade so a bank cannot pop on a roll.
 inline Sampled stone(thread const Maps &maps, float3 p, float3 n, float3 px, float3 py,
-                     thread float3 *gradient) {
+                     float2 field, float span, thread float3 *gradient) {
     auto w = max(n * n * n * n - 0.004, float3(0.));
     auto total = w.z;
     auto a = Sampled{float3(1.), 1., float2(0.), 0.86, 0.};
@@ -127,7 +127,7 @@ inline Sampled stone(thread const Maps &maps, float3 p, float3 n, float3 px, flo
         a = mix_scan(a, c, w.y / total);
         *gradient = mix(*gradient, float3(c.slope.x, 0., -c.slope.y), w.y / total);
     }
-    return a;
+    return outcrop(maps, a, p, n, field, px, py, span, gradient);
 }
 
 // Along the road the imprint is periodic, across it each lug runs
@@ -241,7 +241,7 @@ inline float4 soil(thread const Maps &maps, Field i) {
     if (lawn < 1.) {
         if (cover < 1.) {
             if (coast) {
-                scan = stone(maps, p, face, px, py, &gradient);
+                scan = stone(maps, p, face, px, py, field, span, &gradient);
             } else {
                 scan = sample_scan(maps, 8u, p.xy, px.xy, py.xy);
                 gradient = float3(scan.slope.x, -scan.slope.y, 0.);
@@ -352,14 +352,9 @@ inline float4 soil(thread const Maps &maps, Field i) {
         ears = i.tracks.z;
         color *= 1. + amount * (rows * 0.326 - compressed * 0.207);
     }
-    if (coast && lawn < 1. && cover < 1.) {
-        auto rock = outcrop(p, face, field, scan.height, 1. - wet, span);
-        color *= mix(float3(1.), rock, (1. - lawn) * (1. - cover));
-    }
-    // Shingle remains on sloping banks, sand fills the calmer shelves.
-    // Gravel reflects the same stone as the fractured parent rock.
+    // Gravel is a loose surface. Bedrock already carries its own relief.
     auto grit = close * (1. - lawn) * (1. - cover);
-    if (grit > 0.) {
+    if (grit > 0. && (!coast || cover > 0.)) {
         auto clast = microstructure(maps, GRAVEL, p.xy * 1.35, px.xy * 1.35, py.xy * 1.35);
         auto gravel = grit * (1. - max(0.78 * silt, 0.49 * rut));
         gradient += float3(clast.x, -clast.y, 0.) * (0.68 * gravel);

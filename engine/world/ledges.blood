@@ -16,7 +16,7 @@ priv fn water_edge(place: Place, at: flight.V, inland: flight.V) -> Option<fligh
 
 priv fn ledges(mut s: Scene, lines: [(f32, f32, f32, f32, u32)]) {
     // Bleached gneiss at the works, warmer feldspar on the outer islands.
-    let rock = if s.place == .Skaret { flight.v(0.696, 0.558, 0.467) } else { flight.v(0.587, 0.575, 0.551) }
+    let rock = if s.place == .Skaret { flight.v(0.644, 0.526, 0.445) } else { flight.v(0.506, 0.504, 0.491) }
     for (ax, ay, bx, by, seed) in lines {
         let a = flight.v(ax, ay, 0.0)
         let edge = flight.v(bx, by, 0.0).sub(a)

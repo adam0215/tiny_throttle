@@ -143,11 +143,11 @@ priv fn foreshore_cover(x: f32, y: f32) -> [f32; 4] {
         let dy = contour(x, y + 1.0).0 - z
         grass *= 1.0 - ease((dx * dx + dy * dy - 0.248) / 0.942)
     }
-    let rose = swatch(0.62, 0.521, 0.459, 0.0) + swatch(0.042, 0.029, 0.022, 0.0) * shade(seam)
-    let vein = swatch(0.46, 0.459, 0.47, 0.0) + shade(0.069 * fracture)
-    let mineral = soil_tint(rose, vein, ease(0.533 * wave - 0.246 * seam + 0.48))
+    let rose = swatch(0.716, 0.574, 0.486, 0.0) + swatch(0.042, 0.029, 0.022, 0.0) * shade(seam)
+    let vein = swatch(0.562, 0.537, 0.518, 0.0) + shade(0.069 * fracture)
+    let mineral = soil_tint(rose, vein, ease(0.414 * wave - 0.226 * seam + 0.32))
     let heather = swatch(0.386, 0.431, 0.181, 0.0) + swatch(0.062, 0.016, 0.035, 0.0) * shade(wave)
-    let rgb = mineral * shade(0.653 + 0.347 * tide) * shade(1.0 - 0.226 * split)
+    let rgb = mineral * shade(0.81 + 0.19 * tide) * shade(1.0 - 0.157 * split)
     let cover = std.simd.f32x4.to_array(soil_tint(rgb, heather, grass))
     cover[3] = grass
     cover

@@ -91,19 +91,102 @@ inline float downwash(thread const Maps &maps, float3 p) {
     return max(cleared(maps, p, a), max(cleared(maps, p, b), cleared(maps, p, c)));
 }
 
-// A quartz seam and an adjacent darker cleavage belong to the rock mass.
-// The field and section are shared by outcrops and individual boulders.
-inline float3 outcrop(float3 p, float3 n, float2 field, float height, float dry, float span) {
-    auto bed = dot(p, float3(0.241, -0.421, 0.884)) * 0.453 + 0.38 * field.x + 0.17 * field.y;
-    auto section = abs(fract(bed) - 0.5);
-    auto aa = min(0.23, 0.52 * span);
-    auto spar = (1. - smoothstep(0.003, 0.041 + aa, section)) * 0.041 / (0.041 + aa);
-    auto fault = abs(field.y - 0.42 + 0.11 * (field.x - 0.5));
-    auto split = (1. - smoothstep(0.002, 0.017 + aa, fault)) * 0.017 / (0.017 + aa);
-    auto growth = field.y + 0.32 * (1. - height) + 0.23 * n.z + 0.21 * (field.x - 0.5);
-    auto lichen = smoothstep(0.94, 1.22, growth) * dry;
-    auto mineral = float3(0.97, 0.99, 1.04) + float3(0.36, 0.32, 0.22) * spar - 0.39 * split;
-    return mix(mineral, float3(1.13, 1.21, 0.69), lichen);
+// A pair of steep joints and a shallower sheet run through the whole
+// rock mass. Retain the area of a fissure as it shrinks below one pixel.
+inline float2 rock_joint(float section, float spacing, float width, float footprint) {
+    auto x = section - spacing * round(section / spacing);
+    auto band = width + 0.61 * footprint;
+    auto groove = 1. - smoothstep(0., band, abs(x));
+    auto lip = -sign(x) * 4. * groove * (1. - groove);
+    return float2(groove, lip) * (width / band);
+}
+
+// Project the scan and the striations in world space so that the same
+// vein crosses a sloping crown, a broken face and the blocks at its foot.
+inline Sampled outcrop(thread const Maps &maps, Sampled a, float3 p, float3 n, float2 field,
+                       float3 px, float3 py, float span, thread float3 *gradient) {
+    auto yard = place_id(maps) == 1.;
+    auto granite = place_id(maps) == 3.;
+    auto sea = yard || granite;
+    auto grit = 1. - smoothstep(0.013, 0.049, span);
+    auto worn = smoothstep(0.09, 0.86, n.z) * choose(0., 1., sea);
+    auto mineral = float2(0.5);
+    auto grain = float2(0.68, 0.51);
+    *gradient *= 0.56 - 0.27 * worn;
+    if (grit > 0.) {
+        mineral = solid_field(maps, p * 4.79);
+        // Flat surfaces keep the ice direction. Side cuts expose grains
+        // in section. A single projection would stretch into long lines.
+        auto w = max(n * n * n * n - 0.004, float3(0.));
+        w /= w.x + w.y + w.z;
+        grain = float2(0.);
+        auto relief = float3(0.);
+        if (w.z > 0.) {
+            auto ice = float2x2(-0.80, 0.60, -0.60, -0.80);
+            auto top = microstructure(maps, STRIAE, ice * p.xy, ice * px.xy, ice * py.xy);
+            grain += w.z * top.zw;
+            relief += float3(float2(top.x, -top.y) * ice, 0.) * w.z;
+        }
+        if (w.x > 0.) {
+            auto side = microstructure(maps, STRIAE, p.yz, px.yz, py.yz);
+            grain += w.x * side.zw;
+            relief += float3(0., side.x, -side.y) * w.x;
+        }
+        if (w.y > 0.) {
+            auto face = microstructure(maps, STRIAE, p.xz, px.xz, py.xz);
+            grain += w.y * face.zw;
+            relief += float3(face.x, 0., -face.y) * w.y;
+        }
+        *gradient += relief * grit * (0.33 + 0.58 * worn);
+    }
+    auto dust = (grain.y - 0.51) * grit;
+    auto chip = (a.height - 0.5) * 0.039 + (mineral.x - 0.5) * 0.073 * grit;
+    auto rough = mix(a.rough, grain.x, 0.41 + 0.29 * worn);
+    auto tint = mix(float3(1.), a.tint, 0.53 - 0.24 * worn);
+    tint *= 1. + 0.88 * dust + 0.14 * (mineral.y - 0.5) * grit;
+
+    // Gneiss has inclined bands of mica and quartz. Fewer pale dikes cut
+    // across the warmer, coarser granite. Keep both out of the mine joints.
+    if (sea) {
+        auto strike = choose(float2(0.8660254, -0.5), float2(0.96, -0.28), yard);
+        auto steep = float3(strike, 0.17);
+        auto sheet = float3(-0.091, 0.142, 0.977);
+        auto crosscut = float3(-strike.y, strike.x, -0.109);
+        auto warp = (field - 0.5) * 0.27 + (solid_field(maps, p * 0.17) - 0.5) * 1.65;
+        auto cut = rock_joint(dot(p, steep) + warp.x + chip, 3.47, 0.029, span);
+        auto cleft = rock_joint(dot(p, crosscut) - warp.y - chip, 5.83, 0.054, span);
+        auto bed = rock_joint(dot(p, sheet) + warp.y + chip, 1.93, 0.023, span);
+        cut *= smoothstep(0.37, 0.79, field.y + 0.13 * n.z);
+        cleft *= smoothstep(0.42, 0.77, field.x - 0.09 * n.z);
+        bed *= smoothstep(0.22, 0.68, field.y - 0.32 * n.z);
+        auto shadow = saturate(cut.x + cleft.x + bed.x);
+        *gradient += 0.72 * (steep * cut.y + crosscut * cleft.y + sheet * bed.y);
+
+        auto fold = dot(p, float3(0.265, -0.485, 0.829)) + 0.56 * warp.x + 0.27 * warp.y + chip;
+        auto vein = rock_joint(fold, choose(4.93, 1.87, yard), 0.047, span);
+        auto mica = rock_joint(fold + 0.097, 0.639, 0.074, span);
+        auto spar = vein.x * smoothstep(0.12, 0.56, field.y + 0.19 * a.height);
+        tint += float3(0.335, 0.34, 0.32) * spar - choose(0., 0.146, yard) * mica.x;
+        tint *= 1. - 0.49 * shadow;
+        a.ao *= 1. - 0.43 * shadow;
+        rough += 0.177 * shadow - 0.13 * spar;
+
+        // A black maritime lichen belt above the wave film. Dry crowns
+        // weather pale grey, with isolated ochre patches on rough stone.
+        auto z = p.z - mean_level(maps) + 0.29 * (field.x - 0.5) + 2.7 * chip;
+        auto black = 1. - smoothstep(0.14 - span, 0.35 + span, z);
+        auto crust = smoothstep(0.41, 0.91, z) * smoothstep(0.46, 0.82,
+            field.y * 0.55 + mineral.y * 0.34 + n.z * 0.27 + dust * 0.61);
+        auto ochre = smoothstep(0.76, 0.97, mineral.x - 0.41 * dust + 0.16 * warp.y) * crust;
+        tint *= mix(float3(1.), float3(0.86, 0.96, 1.045), crust);
+        tint *= mix(float3(1.), float3(1.11, 0.94, 0.56), ochre);
+        tint *= mix(float3(1.), float3(0.53, 0.57, 0.58), black);
+        rough += 0.14 * crust + 0.06 * black;
+    }
+    a.tint = tint;
+    a.rough = clamp(rough, 0.29, 0.94);
+    a.slope = float2(0.);
+    return a;
 }
 
 // A thin film on a touched surface broadens its specular lobe. Suppress

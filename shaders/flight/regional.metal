@@ -502,7 +502,7 @@ inline float4 regional(thread const Maps &maps, Surface s, float3 face, uint id,
     // Smooth coatings have subpixel displacement. Spend their saved
     // height reads on the layered response of the actual coating.
     auto planks = (timber || painted) && (boardwalk || siding);
-    auto deep = ((timber || painted) && !planks) || id == 14u || id == 17u || id == 19u;
+    auto deep = ((timber || painted) && !planks) || id == 14u || id == 19u;
     auto depth = choose(0., RELIEF_M[scan] * strength, deep);
     auto relief =
         depth * (1. - smoothstep(0.52, 2.4, footprint / max(depth, 0.00001))) * (1. - smoothstep(6., 16., d));
@@ -510,11 +510,10 @@ inline float4 regional(thread const Maps &maps, Surface s, float3 face, uint id,
     auto near = 1. - smoothstep(0.007, 0.039, footprint);
     auto micro = micro_weight(footprint);
     auto granite = float3(0.);
-    if (mine) {
+    if (id == 17u) {
         // The coastal granite scan blends over walls, crown and crosscuts.
         // Keep its world gradient separate from the cuts in the joint chart.
-        a = stone(maps, p * scale, face, px * scale, py * scale, &granite);
-        a.slope = float2(0.);
+        a = stone(maps, p * scale, face, px * scale, py * scale, field, footprint * scale, &granite);
     } else if (deck && id == 13u) {
         a = jetty_board(maps, offset.xy, dx, dy, footprint);
     } else if (cloth) {
@@ -658,7 +657,7 @@ inline float4 regional(thread const Maps &maps, Surface s, float3 face, uint id,
         a.slope *= 0.76;
     }
     auto metalness = metallic;
-    auto rough = roughness + (a.rough - 0.66) * 0.38;
+    auto rough = choose(roughness + (a.rough - 0.66) * 0.38, a.rough, id == 17u);
     if (place_id(maps) == 1. && abs(local.y) > 0.475) {
         auto tag = round(s.color.w);
         if (id == 0u && tag >= 11. && tag <= 14.) {
@@ -702,8 +701,6 @@ inline float4 regional(thread const Maps &maps, Surface s, float3 face, uint id,
         a.slope += cut_slope(0.007 * split, dx, dy);
         rough += 0.14 * split;
         seepage = 0.16 * oxide + 0.09 * lip;
-    } else if (id == 17u) {
-        tint *= outcrop(p, face, field, a.height, smoothstep(0.23, 0.87, p.z - mean_level(maps)), footprint);
     }
     if (!bark && !leaf && !is_glass && id != 2u && id != 12u) {
         tint *= 1. + (seed - 0.5) * 0.128 * wear;
@@ -1011,39 +1008,34 @@ inline float4 regional(thread const Maps &maps, Surface s, float3 face, uint id,
         auto grout = smoothstep(0.22, 0.49, a.tint.b - a.tint.r + 0.43 * (1. - a.ao));
         tint = mix(tint, float3(0.61, 0.56, 0.51) * a.tint, grout * 0.79);
     }
-    if (id == 6u || id == 16u || id == 17u) {
+    if (id == 6u || id == 16u) {
         // The large aggregate belongs to a solid volume. Varying the
         // section through a cut exposes the same stones on adjoining faces.
-        auto mineral = id == 6u || id == 17u;
+        auto mineral = id == 6u;
         if (near > 0.) {
             // Coarser road stone, smaller aggregate in a 14 mm mix.
             // Cement buries most of each chip, leaving a broken rim.
-            auto grit = float4(0.);
-            if (id == 17u) {
-                grit = microstructure(maps, GRAVEL, uv * 1.71, dx * 1.71, dy * 1.71);
-            } else {
-                // Rotate the small aggregate away from the underlying scan.
-                // One filtered lookup for either material, also on wet decks.
-                auto r = float2x2(0.8, 0.6, -0.6, 0.8);
-                auto rate = choose(2.42, 3.31, id == 6u);
-                auto layer = choose(15, 16, id == 6u);
-                auto texels = float(uint2(maps.grain_maps.get_width(), maps.grain_maps.get_height()).x) /
-                              float(uint2(maps.decal_map.get_width(), maps.decal_map.get_height()).x);
-                // The very fine stones on asphalt can cross a pixel in one roll.
-                // Filter a 1.4× wider footprint and retain their normal variance.
-                auto width = choose(1., 1.4, id == 16u);
-                auto area_scale = rate * texels * width;
-                auto lod = 0.5 * log2(max(1., area * area_scale * area_scale));
-                auto grain_uv = choose(uv, painted_surface(p, face) * scale, id == 16u);
-                auto stones = ground_detail(
-                    maps.grain_maps.sample(detail_filter, r * grain_uv * rate, layer, level(lod)));
-                // OpenGL slopes have inverted V on both sides of the rotation.
-                grit = float4(r * stones.xy, stones.z, stones.w + 0.5);
-            }
+            // Rotate the small aggregate away from the underlying scan.
+            // One filtered lookup for either material, also on wet decks.
+            auto r = float2x2(0.8, 0.6, -0.6, 0.8);
+            auto rate = choose(2.42, 3.31, id == 6u);
+            auto layer = choose(15, 16, id == 6u);
+            auto texels = float(uint2(maps.grain_maps.get_width(), maps.grain_maps.get_height()).x) /
+                          float(uint2(maps.decal_map.get_width(), maps.decal_map.get_height()).x);
+            // The very fine stones on asphalt can cross a pixel in one roll.
+            // Filter a 1.4× wider footprint and retain their normal variance.
+            auto width = choose(1., 1.4, id == 16u);
+            auto area_scale = rate * texels * width;
+            auto lod = 0.5 * log2(max(1., area * area_scale * area_scale));
+            auto grain_uv = choose(uv, painted_surface(p, face) * scale, id == 16u);
+            auto stones = ground_detail(
+                maps.grain_maps.sample(detail_filter, r * grain_uv * rate, layer, level(lod)));
+            // OpenGL slopes have inverted V on both sides of the rotation.
+            auto grit = float4(r * stones.xy, stones.z, stones.w + 0.5);
             auto clast = grit.w - 0.496;
             // The broad normal of the scan becomes the substrate as its
             // individual pores leave the resolving range of the source.
-            a.slope *= 1. - micro * choose(0.63, 0.31, id == 17u);
+            a.slope *= 1. - micro * 0.63;
             a.slope += grit.xy * (near * choose(0.77, 0.43, mineral));
             tint *= 1. + near * choose(0.94, 0.63, mineral) * clast;
             if (id == 6u) {
@@ -1069,7 +1061,7 @@ inline float4 regional(thread const Maps &maps, Surface s, float3 face, uint id,
             auto fleck = gravel.w - 0.5;
             auto binder = choose(1., 0.53 + 0.47 * smoothstep(0.22, 0.82, a.height), id == 6u);
             auto gain = micro * binder;
-            tint *= 1. + gain * fleck * choose(0.97, 0.68, id == 17u);
+            tint *= 1. + gain * fleck * 0.97;
             a.slope += gravel.xy * (gain * choose(0.81, 0.53, mineral));
             rough += 0.41 * gain * (gravel.z - 0.67);
             auto scale_cut = choose(0.624, 0.96, id == 6u);
@@ -1205,7 +1197,7 @@ inline float4 regional(thread const Maps &maps, Surface s, float3 face, uint id,
         auto z = p.z - mean_level(maps) + 0.13 * (a.height - 0.5) + 0.17 * (field.y - 0.5);
         auto sea = place_id(maps) == 1. || place_id(maps) == 3.;
         auto algae = (1. - smoothstep(0.083, 0.34, z)) * smoothstep(0.17, 0.75, patina + 0.23 * (1. - a.ao));
-        auto salt = choose(0., 1. - smoothstep(0.018, 0.137, abs(z - 0.32)), sea);
+        auto salt = choose(0., 1. - smoothstep(0.018, 0.137, abs(z - 0.32)), sea && id != 17u);
         tint = mix(tint, float3(0.184, 0.242, 0.119) * a.tint, algae * 0.84);
         tint += float3(0.239, 0.226, 0.183) * salt * (1. - 0.83 * wet) * porous;
         metalness *= 1. - algae;
@@ -1234,7 +1226,7 @@ inline float4 regional(thread const Maps &maps, Surface s, float3 face, uint id,
     }
     auto bump = choose(0.88, 1.22, organic || id == 6u || id == 16u || bark) * strength * (1. - 0.98 * wet);
     auto detail_n = from_slope(face, basis, a.slope * bump);
-    if (mine) {
+    if (id == 17u) {
         auto tangent = granite - face * dot(granite, face);
         detail_n = normalize(detail_n + tangent * bump * (1. - 0.31 * micro));
     }

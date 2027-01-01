@@ -47,7 +47,8 @@ inline float2 log_frame(float3 local, float3 size, float seed);
 inline float2 traffic_uv(thread const Maps &maps, float2 q);
 inline float4 traffic(thread const Maps &maps, float2 p, float4 neutral);
 inline float downwash(thread const Maps &maps, float3 p);
-inline float3 outcrop(float3 p, float3 n, float2 field, float height, float dry, float span);
+inline Sampled outcrop(thread const Maps &maps, Sampled a, float3 p, float3 n, float2 field,
+                       float3 px, float3 py, float span, thread float3 *gradient);
 inline float handling(thread const Maps &maps, float2 uv, float2 x, float2 y, float seed);
 inline float edge_distance(float3 rim);
 inline float4 crystals(thread const Maps &maps, float2 uv, float2 x, float2 y);
