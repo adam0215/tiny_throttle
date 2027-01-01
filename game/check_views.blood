@@ -3,7 +3,7 @@ namespace tiny_throttle
 // These are opt-in Metal checks. The fixed cameras compare two renders of
 // the same frame and tolerate small local differences in material shading.
 @derive(Copy, Eq)
-priv enum ViewCheck { All, Reflection, Wake, Maps, Daylight, Hud, Switch, Alignment, Lab }
+priv enum ViewCheck { All, Reflection, Wake, Maps, Daylight, Wetness, Hud, Switch, Alignment, Lab }
 
 priv fn ViewCheck.parse(name: str) -> ViewCheck fails { workers.Invalid } {
     match name {
@@ -12,11 +12,12 @@ priv fn ViewCheck.parse(name: str) -> ViewCheck fails { workers.Invalid } {
         "wake" => .Wake,
         "maps" => .Maps,
         "daylight" => .Daylight,
+        "wetness" => .Wetness,
         "hud" => .Hud,
         "switch" => .Switch,
         "alignment" => .Alignment,
         "lab" => .Lab,
-        _ => fail workers.Invalid { message: "Expected --check-views [all|reflection|wake|maps|daylight|hud|switch|alignment|lab] [world]" }
+        _ => fail workers.Invalid { message: "Expected --check-views [all|reflection|wake|maps|daylight|wetness|hud|switch|alignment|lab] [world]" }
     }
 }
 
@@ -27,7 +28,7 @@ priv fn ViewCheck.accepts(selected: ViewCheck, kind: ViewCheck, place: world.Pla
         .Wake | .Maps => place != .Blueprint,
         .Daylight => place == .Skaret,
         .Hud => place == .Koket,
-        .Alignment => place.wet(),
+        .Alignment | .Wetness => place.wet(),
         .Lab => place == .Blueprint,
         .All | .Switch => false,
     }
@@ -93,6 +94,7 @@ priv fn check_location(ctx: metal.Context, place: world.Place, kind: ViewCheck, 
     let options = reference_options(place)?
     let images = number("TT_CHECK_IMAGES", 1, 1)? == 1
     if kind == .Lab { return check_lab(ctx, mut resources, options, images)? }
+    if kind == .Wetness { return check_wetness(ctx, mut resources, place, options, images)? }
     if kind == .Daylight { options.mode = 2 }
     if kind == .Daylight || kind == .Hud { options.time = .Some(world.AFTERNOON) }
     let take = Take.fixed(mut resources, ctx, place, TRACK_WIDTH, TRACK_HEIGHT, options)?
@@ -102,7 +104,7 @@ priv fn check_location(ctx: metal.Context, place: world.Place, kind: ViewCheck, 
         .Maps => check_maps(mut take, place, camera, images)?,
         .Daylight => check_daylight(mut take, mut resources, images)?,
         .Hud => check_hud(mut take)?,
-        .All | .Switch | .Alignment | .Lab => fail workers.Invalid { message: "A single proof is required for one target" }
+        .All | .Switch | .Alignment | .Wetness | .Lab => fail workers.Invalid { message: "A single proof is required for one target" }
     }
 }
 
@@ -126,7 +128,7 @@ pub fn check_views(ctx: metal.Context, args: [str])
     let checked = 0u64
     for place in world.PLACES {
         if only.is_some() && only != .Some(place) { continue }
-        for kind in [ViewCheck.Reflection, .Wake, .Maps, .Daylight, .Hud, .Alignment, .Lab] {
+        for kind in [ViewCheck.Reflection, .Wake, .Maps, .Daylight, .Wetness, .Hud, .Alignment, .Lab] {
             if !selected.accepts(kind, place) { continue }
             check_location(ctx, place, kind, camera)?
             if kind == .Reflection && place == .Appelbacken { check_bank(ctx)? }
@@ -150,6 +152,7 @@ test "the Metal checks keep reflections available on the coated practice runway"
     assert ViewCheck.parse("hud")?.accepts(.Hud, .Koket)
     for place in world.PLACES {
         assert ViewCheck.parse("alignment")?.accepts(.Alignment, place) == place.wet()
+        assert ViewCheck.parse("wetness")?.accepts(.Wetness, place) == place.wet()
     }
     assert ViewCheck.parse("lab")?.accepts(.Lab, .Blueprint)
     assert !ViewCheck.parse("lab")?.accepts(.Lab, .Koket)

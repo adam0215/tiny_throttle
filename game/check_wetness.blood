@@ -1,0 +1,63 @@
+namespace tiny_throttle
+
+@derive(Copy, Eq)
+priv enum RainSample { Porous, Sealed, Sheltered }
+
+// Use Studio's dynamic switches to hold the same scene and lens through
+// all three passes. In particular a change of weather must be reversible
+// without rebuilding the light maps, material palette or mesh.
+priv fn check_wetness(ctx: metal.Context, mut r: metal.Resources, place: world.Place,
+                      settings: render.Options, images: bool)
+    needs { metal.Compiler, metal.Metal, std.sys.Fs, std.tasks.Tasks, std.sys.Stdio, overlay.Quartz }
+    fails { metal.Error, workers.Invalid } {
+    let renderer = Renderer.compile(mut r, ctx, metal.DISPLAY_RGBA, .None)?
+    let options = render.Options { mode: 2, time: .Some(world.AFTERNOON), ..settings }
+    let take = Take.using(mut r, renderer, place.scene()?, TRACK_WIDTH, TRACK_HEIGHT, options)?
+    match place {
+        .Varvet => {
+            check_rain(mut take, "patch", flight.v(-0.02, 0.27, 0.0), .Porous, images)?
+            check_rain(mut take, "primer", flight.v(0.47, 0.56, 0.0), .Sealed, images)?
+            check_rain(mut take, "hall", flight.v(0.0, -0.55, 0.0), .Sheltered, images)?
+        },
+        .Skaret => check_rain(mut take, "planks", flight.v(-0.25, -0.2, 0.0), .Porous, images)?,
+        .Appelbacken => check_rain(mut take, "cleats", flight.v(0.11, -0.39, 0.0), .Porous, images)?,
+        _ => fail workers.Invalid { message: "No outdoor rain camera in ${place.name()}" }
+    }
+}
+
+priv fn check_rain(mut t: Take, name: str, center: flight.V, sample: RainSample, images: bool)
+    needs { metal.Metal, std.sys.Stdio, std.sys.Fs } fails { metal.Error, workers.Invalid } {
+    let place = t.scene.map.place
+    let shot = stability_shot(place, .Some(name.clone()))?
+    let view = gallery_view(shot, TAKE_ASPECT, t.scene.map.site, mut t.scene.lists.plumes)
+    let (w, h) = (t.canvas.width, t.canvas.height)
+    for (debug, channel) in [(0u32, "lit"), (1, "albedo"), (3, "roughness")] {
+        t.scene.options.debug = debug
+        t.scene.options.wetness = 0.5
+        let reference = check_frame(mut t, view, render.FULL)?
+        t.scene.options.wetness = 1.0
+        let rain = check_frame(mut t, view, render.FULL)?
+        let count = changed_near(reference, rain, w, h, center, 8)
+        let label = "${place.slug()}-$name-$channel"
+        std.sys.Stdio.eprintln("$label · $count changed pixels")
+        if images {
+            workers.capture("target/$label-normal.png", reference, w, h)?
+            workers.capture("target/$label-wet.png", rain, w, h)?
+        }
+        // Demand a response over at least a third of the 21% × 19%
+        // window. A few rust chips or drops of runoff can cross a
+        // sealed panel or covered floor without wetting the whole area.
+        let area = w * h * 21 * 19 / 10000
+        if sample == .Sheltered || (sample == .Sealed && debug == 1) {
+            verify_view(count < area / 12, "Unexpected rain response at $label")?
+        } else {
+            verify_view(count > area / 3, "Missing rain response at $label")?
+            if debug != 0 {
+                verify_view(mean_green(rain) < mean_green(reference), "Rain increased $label")?
+            }
+        }
+        t.scene.options.wetness = 0.5
+        let restored = check_frame(mut t, view, render.FULL)?
+        verify_view(largest_gap(reference, restored) <= 1, "Retained rain after restoring $label")?
+    }
+}

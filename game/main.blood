@@ -112,6 +112,7 @@ Test and measure
   --window-test                   Run a short flight with temporary settings
   --check-views [CHECK [WORLD]]   Inspect lighting, motion and render passes
   --check-views maps WORLD SHOT   Compare submissions at one gallery camera
+  --check-views wetness [WORLD]   Check rain, absorption and surface reflections
   --stability [SHOT]              Check subpixel shifts, yaw and roll
   --bench [PASS]                  Save completed frame times to target/frames.json
   --profile [PASS]
