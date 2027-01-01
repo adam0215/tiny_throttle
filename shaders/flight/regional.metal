@@ -1279,6 +1279,12 @@ inline float4 regional(thread const Maps &maps, Surface s, float3 face, uint id,
             coating.y = mix(coating.y, 1. - wet, beads * bead.z);
         }
     }
+    if (!sample_mode && place_id(maps) == 5. && moisture_delta > 0. && (id == 17u || id == 6u)) {
+        // Underground the water source is a wet joint or a low point.
+        // Leave the tunnel lights and suspended fittings dry.
+        coating = water_load(response, moisture_delta * damp, saturate(1. - a.height + seepage));
+        coating.y *= 1. - wet;
+    }
     if (edit && (painted || steel)) {
         rough = roughness + (a.rough - 0.66) * 0.38;
         metalness = metallic;

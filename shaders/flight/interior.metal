@@ -172,6 +172,7 @@ inline float4 interior(thread const Maps &maps, Surface s, float3 face, uint id,
     auto tint = s.color.rgb;
     auto n = face;
     auto coat = 0.;
+    auto moisture = float2(0.);
     auto brush = 0.;
     auto stock = unpack4x8unorm(s.stock);
     auto seed = stock.x;
@@ -209,12 +210,14 @@ inline float4 interior(thread const Maps &maps, Surface s, float3 face, uint id,
     if (deck || (id == 13u && face.z > 0.999 && s.size.x >= 9. && abs(p.z) < 0.001)) {
         auto oak = parquet(maps, p.xy, px.xy, py.xy);
         tint *= 1. + oak.w * float3(0.96, 1.09, 1.22);
-        // A damp floor picks up the window while fittings stay dry.
-        auto film = saturate(weather_wetness(maps)) * saturate(0.78 + oak.w);
-        tint *= 1. - 0.112 * film;
-        n = normalize(face + float3(oak.xy * (1. - 0.56 * film), 0.));
-        rough = mix(oak.z, 0.183, film);
-        coat = 0.065 + 0.19 * film;
+        // The varnish closes most pores. A damp floor wets along
+        // stave edges and picks up the window while fittings stay dry.
+        auto joint = saturate(0.36 - 0.81 * oak.w + 0.45 * (oak.z - 0.37));
+        auto finish = mix(maps.flight.palette[4].zw, maps.flight.palette[13].zw, 0.21 + 0.41 * joint);
+        moisture = water_load(finish, saturate(weather_wetness(maps)), joint);
+        n = normalize(face + float3(oak.xy * (1. - 0.56 * moisture.y), 0.));
+        rough = oak.z;
+        coat = 0.065;
     } else if (id == 13u || id == 22u) {
         // Follow a log through all six cut faces of a rail. Veneer adds
         // longitudinal pores to the sides. End grain is the radial field.
@@ -369,6 +372,8 @@ inline float4 interior(thread const Maps &maps, Surface s, float3 face, uint id,
     auto spread = min(0.23, 0.38 * normal_change);
     rough = clamp(max(rough + 0.071 * normal_change, 0.183 + spread), 0.183, 0.93);
     auto base = pigment(clamp(tint, float3(0.), float3(1.)));
+    if (moisture.x > 0.) base = wetted_albedo(base, moisture.x);
+    auto finish = surface_roughness(rough, moisture.y);
     auto contact = 1.;
     if (deck) {
         contact = maps.ground_light.sample(linear_filter, p.xy * 0.1 + 0.5, level(0.)).x;
@@ -396,17 +401,17 @@ inline float4 interior(thread const Maps &maps, Surface s, float3 face, uint id,
         }
     }
     if (choices(maps).y != 0u && choices(maps).y != 7u) {
-        return inspect_surface(maps, p, base, n, rough, gi, sun, reduced_profile(s));
+        return inspect_surface(maps, p, base, n, finish, gi, sun, reduced_profile(s));
     }
     // The supporting plane masks the reflected window near the foot
     // of an object as well as part of the diffuse hemisphere.
     // At a concave join the capture is not representative of the visible
     // hemisphere. Use the occluded room bounce for broad dielectric lobes.
     // Narrow reflections on metal and polished stone keep their direction.
-    auto blocked = (1. - smoothstep(0.57, 0.92, room.w)) * smoothstep(0.22, 0.39, rough);
+    auto blocked = (1. - smoothstep(0.57, 0.92, room.w)) * smoothstep(0.22, 0.39, finish);
     auto visible = (1. - blocked * (1. - metalness)) * contact;
-    auto polished = metalness > 0. || id == 17u || fired || (deck && weather_wetness(maps) > 0. && rough < 0.32);
-    auto lit = shade_layer(maps, p, n, -ray, base, rough, metalness, coat, brush, gi, sun, visible, polished);
+    auto polished = metalness > 0. || id == 17u || fired || (moisture.y > 0. && finish < 0.32);
+    auto lit = shade_layer(maps, p, n, -ray, base, rough, metalness, coat, brush, gi, sun, visible, polished, moisture.y);
     if (plant) {
         lit += base * daylight * (0.27 + 0.39 * saturate(-dot(n, maps.flight.sun.xyz)));
     } else if (textile) {

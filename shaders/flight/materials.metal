@@ -98,9 +98,12 @@ inline float3 shade_layer(thread const Maps &maps, float3 p, float3 n, float3 v,
     auto l = maps.flight.sun.xyz;
     auto nl = saturate(dot(n, l));
     auto nv = max(dot(n, v), 0.025);
-    auto coated = water > 0.;
-    auto layer_f0 = choose(0.04, WATER_F0, coated);
-    auto coverage = max(coat, water);
+    // The dry fraction can still carry varnish or a polished finish.
+    // Replace that interface only where water covers it.
+    auto seal = coat * (1. - water);
+    auto coverage = seal + water;
+    auto front = 0.04 * seal + WATER_F0 * water;
+    auto edge = coverage - front;
     auto f0 = mix(float3(mix(0.04, SUBMERGED_F0, water)), base, metalness);
     auto finish = surface_roughness(rough, water);
     auto a = max(rough * rough, 0.018);
@@ -129,8 +132,8 @@ inline float3 shade_layer(thread const Maps &maps, float3 p, float3 n, float3 v,
         // estimate before skipping the box intersections and cube samples.
         auto gain = max(max(f.x, f.y), f.z) * (1. - 0.62 * rough);
         auto cutoff = 0.011;
-        auto probe =
-            local * smoothstep(cutoff, 2.25 * cutoff, local * access * (gain + coverage * (layer_f0 + (1. - layer_f0) * rim)));
+        auto power = gain + front + edge * rim;
+        auto probe = local * smoothstep(cutoff, 2.25 * cutoff, local * access * power);
         if (probe > 0.) {
             // The fallback already contains cavity shading. Only attenuate
             // radiance from probes that cannot resolve a local contact.
@@ -141,10 +144,10 @@ inline float3 shade_layer(thread const Maps &maps, float3 p, float3 n, float3 v,
                 // The distant window belongs behind the reflected aircraft.
                 // Resolve it before the nearby hit and apply Fresnel once.
                 auto glazing = mix(float3(2.07, 2.01, 1.86), float3(1.35, 1.29, 1.18), metalness);
-                reflected += maps.flight.ambient.rgb * glazing * casement(p, r, rough);
+                reflected += maps.flight.ambient.rgb * glazing * casement(p, r, finish);
             }
-            if (reflect_frame && rough < 0.35) {
-                reflected = airframe_reflection(maps, p, r, rough, reflected);
+            if (reflect_frame && finish < 0.35) {
+                reflected = airframe_reflection(maps, p, r, finish, reflected);
             }
             env = mix(env, reflected * access, probe);
         }
@@ -158,8 +161,9 @@ inline float3 shade_layer(thread const Maps &maps, float3 p, float3 n, float3 v,
     // The sky can still reflect under an awning. Only the key light
     // needs the solar half-vector, masking term and coat highlight.
     auto width = water_roughness(rough, water);
-    auto top = choose(max(0.035, 0.4 * a), max(0.027, width * width), coated);
-    auto sky_weight = coverage * (layer_f0 + (1. - layer_f0) * rim * (1. - top));
+    auto top = max(0.027, width * width);
+    if (coat > 0.) top = mix(top, max(0.035, 0.4 * a), seal / coverage);
+    auto sky_weight = front + edge * rim * (1. - top);
     if (sun * nl <= 0.) {
         return mix(under, env, sky_weight);
     }
@@ -171,7 +175,7 @@ inline float3 shade_layer(thread const Maps &maps, float3 p, float3 n, float3 v,
     if (coverage <= 0.) {
         return lit;
     }
-    auto key_weight = coverage * (layer_f0 + (1. - layer_f0) * grazing);
+    auto key_weight = front + edge * grazing;
     auto layer = specular(n, h, nh, nv, nl, top, 0.);
     return mix(lit, env, sky_weight) + direct * (layer * key_weight);
 }

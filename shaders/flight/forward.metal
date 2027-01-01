@@ -24,6 +24,8 @@ inline float4 in_flight(thread const Maps &maps, Surface s, bool blended);
 inline float3 linear_rgb(float3 c);
 inline float3 pigment(float3 c);
 inline float3 fresnel(float c, float3 f0);
+inline float2 water_load(float2 response, float dose, float hollow);
+inline float surface_roughness(float rough, float film);
 inline float3 shade(thread const Maps &maps, float3 p, float3 n, float3 v, float3 base, float rough,
                     float metalness, float coat, float brush, float3 indirect, float sun);
 inline float3 shade_layer(thread const Maps &maps, float3 p, float3 n, float3 v, float3 base, float rough,

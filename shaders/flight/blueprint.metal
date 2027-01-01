@@ -780,12 +780,14 @@ inline float3 ground(thread const Maps &maps, float2 p, float2 aa, float3 ray, f
     auto bump = decal.xy +
                 ((grain.xy - 0.5) * (0.22 + micro * 0.27) + (broad.xy - 0.5) * 0.027) * float2(1., -1.) -
                 sign(seam) * bevel * 0.091;
-    // A thin film follows the slower variations in the epoxy.
-    auto film = saturate(weather_wetness(maps)) * smoothstep(0.18, 0.72, broad.w + 0.12 * (tile_value - 0.5)) * (1. - joint);
+    // The sealed resin retains water above the pigment. Tile joints
+    // drain the film without changing the colour of the markings.
+    auto hollow = saturate(broad.w + 0.12 * (tile_value - 0.5));
+    auto film = water_load(maps.flight.palette[8].zw, saturate(weather_wetness(maps)), hollow).y * (1. - joint);
     auto n = normalize(float3(bump * choose(1., maps.flight.material.y, edit) * (1. - 0.68 * film), 1.));
     auto variation = 0.928 + 0.144 * tile_value +
                      wear * ((grain.w - 0.5) * (1.12 + 0.97 * micro) + (broad.w - 0.5) * 0.54);
-    auto base = pigment(floor_color) * decal.w * variation * (1. - joint * 0.64) * (1. + edge * 0.052) * (1. - 0.29 * film);
+    auto base = pigment(floor_color) * decal.w * variation * (1. - joint * 0.64) * (1. + edge * 0.052);
     // A maintained strip along the runway still takes a reflection.
     // Keep the lane paint, rubber seals and scuffs substantially duller.
     auto apron = 1. - smoothstep(2.2, 5.1, axis);
@@ -795,13 +797,13 @@ inline float3 ground(thread const Maps &maps, float2 p, float2 aa, float3 ray, f
         clamp(choose(0.504 - 0.248 * polish, maps.flight.finish.w, edit) + 0.085 * ink + paint * 0.19 +
                   (grain.z - 0.5) * 0.32 + (broad.z - 0.5) * 0.19 + 0.12 * joint + decal.z,
               0.17, 0.92);
-    auto rough = mix(dry, 0.12, film);
+    auto rough = surface_roughness(dry, film);
     if (choices(maps).y != 0u && choices(maps).y != 7u) {
         return inspect_surface(maps, point, base, n, rough, indirect, sun, distance > 45.).rgb;
     }
     auto metalness = choose(0., maps.flight.material.x, edit);
-    auto lit = shade_layer(maps, point, n, -ray, base, rough, metalness, 0.102 * polish + 0.14 * film, 0., indirect, sun,
-                           1., rough < 0.35) +
+    auto lit = shade_layer(maps, point, n, -ray, base, dry, metalness, 0.102 * polish, 0., indirect, sun,
+                           1., rough < 0.35, film) +
                abs(maps.flight.ambient.w) * runway(maps, p, -ray) +
                maps.flight.key.rgb * (paint * sun * beads(maps, -ray));
     return mist(maps, lit, ray, distance, float2(0.));
