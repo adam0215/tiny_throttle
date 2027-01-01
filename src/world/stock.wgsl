@@ -157,9 +157,21 @@ fn outcrop(source:Sampled,p:vec3f,n:vec3f,field:vec2f,
 
         let fold=dot(p,vec3f(0.265,-0.485,0.829))+0.56*warp.x+0.27*warp.y+chip;
         let vein=rock_joint(fold,select(4.93,1.87,yard),0.047,span);
-        let mica=rock_joint(fold+0.097,0.639,0.074,span);
         let spar=vein.x*smoothstep(0.12,0.56,field.y+0.19*a.height);
-        tint+=vec3f(0.335,0.34,0.32)*spar-select(0.,0.146,yard)*mica.x;
+        tint+=vec3f(0.335,0.34,0.32)*spar;
+        if yard {
+            // Dark mica lenses taper within a pale quartz and feldspar layer.
+            // Filter each thickness in metres as the camera moves away.
+            let lens=smoothstep(0.33,0.87,field.x-0.24*warp.y+0.091*mineral.y);
+            let lamina=fold+0.213*warp.y+0.195*field.y+1.14*chip;
+            let core=rock_joint(lamina,0.791,0.032+0.129*lens,span);
+            let rim=rock_joint(lamina-0.163*lens-0.047,0.791,0.028+0.113*lens,span);
+            let mica=rock_joint(lamina+0.147*field.x-0.053*warp.x,0.129,0.017,span);
+            let dark=core.x*(0.099+0.168*lens)+mica.x*(0.202*lens);
+            tint*=1.-vec3f(1.05,0.967,0.854)*dark;
+            tint+=vec3f(0.263,0.218,0.162)*(rim.x*(0.37+0.63*lens));
+            rough+=0.18*dark-0.047*rim.x;
+        }
         tint*=1.-0.49*shadow;
         a.ao*=1.-0.43*shadow;
         rough+=0.177*shadow-0.13*spar;
