@@ -1,6 +1,6 @@
 # West coast rock
 
-Use metres and full extents. `Scene.stone` pairs a visible solid with its flight contacts. Choose `Skerry` for smooth backs, `Plucked` for joint blocks, `Boulder` for rolled stones or `Rubble` for broken edges. Finish 21 carries mineral colour. Keep artificial stonework on its own finish.
+Use metres and full extents. `Scene.stone` pairs a visible solid with its flight contacts. Choose `Skerry` for smooth backs, `Plucked` for joint blocks, `Boulder` for rolled stones or `Rubble` for broken edges. Finish 21 carries mineral colour. Stone profiles add the `OUTCROP` treatment. Use a block with the same finish for dressed steps and quay caps. They keep the mineral grains without growing turf or inheriting joints from the hillside.
 
 ## From ridge to waterline
 

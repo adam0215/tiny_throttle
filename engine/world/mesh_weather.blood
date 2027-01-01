@@ -78,6 +78,7 @@ priv const PAPER: u8 = 9
 priv const VINYL: u8 = 10
 priv const TURF: u8 = 11
 priv const INSET_LAMP: u8 = 12
+priv const OUTCROP: u8 = 13
 
 pub fn treatments() -> str {
     let code = ""
@@ -94,12 +95,14 @@ pub fn treatments() -> str {
     code.push("constant uint VINYL=${VINYL}u;\n")
     code.push("constant uint TURF=${TURF}u;\n")
     code.push("constant uint INSET_LAMP=${INSET_LAMP}u;\n")
+    code.push("constant uint OUTCROP=${OUTCROP}u;\n")
     move code
 }
 
 priv fn Surface.stock(s: Surface) -> u8 {
     let red = s.paint[0]
     let tag = s.paint[3]
+    if s.shape == 13 { return OUTCROP }
     if s.shape == 6 {
         if s.model == PARASOL_ID && tag == 8.0 { return LINEN }
         if (s.model == workers.PAVILION_ID || s.model == HANDEL_ID) && tag == 4.0 { return LINEN }

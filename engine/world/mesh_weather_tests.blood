@@ -14,9 +14,10 @@ test "mesh sloping roofs shelter the floor and leave the ridge exposed" {
 
 test "mesh treatments match the shader palette at every site" {
     provide { std.sys.Host } {
-        let seen = [false; 13]
+        let seen = [false; 14]
         let code = treatments()
         assert code.contains("constant uint PLAIN=0u;") && code.contains("constant uint INSET_LAMP=12u;")
+        assert code.contains("constant uint OUTCROP=13u;")
         for place in PLACES {
             let scene = place.scene()?
             let roofs = Roofs.over(scene.surfaces, place)
@@ -25,6 +26,7 @@ test "mesh treatments match the shader palette at every site" {
                 let bits = roofs.finish(s, .Some(place), flight.Field {})
                 let age = (bits >> 16) & 255
                 assert age >= 81 && age <= 253
+                assert ((bits >> 24) == OUTCROP.to_u32()) == (s.shape == 13)
                 seen[(bits >> 24).to_u64()] = true
             }
         }

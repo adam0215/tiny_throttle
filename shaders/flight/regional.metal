@@ -510,10 +510,21 @@ inline float4 regional(thread const Maps &maps, Surface s, float3 face, uint id,
     auto near = 1. - smoothstep(0.007, 0.039, footprint);
     auto micro = micro_weight(footprint);
     auto granite = float3(0.);
-    if (id == 17u) {
+    // Dressed quay caps and stair treads share the granite scan. Only
+    // natural stone carries glacial wear, cross joints and coastal turf.
+    auto bedrock = id == 17u && (role == OUTCROP || mine || edit);
+    if (bedrock) {
         // The coastal granite scan blends over walls, crown and crosscuts.
         // Keep its world gradient separate from the cuts in the joint chart.
         a = stone(maps, p * scale, face, px * scale, py * scale, field, footprint * scale, &granite);
+    } else if (id == 17u) {
+        a = planed_scan(maps, scan, uv, dx, dy);
+        if (near > 0.) {
+            auto chips = microstructure(maps, GRAVEL, uv * 1.71, dx * 1.71, dy * 1.71);
+            a.tint *= 1. + 0.53 * near * (chips.w - 0.5);
+            a.slope += chips.xy * (0.43 * near);
+            a.rough = mix(a.rough, chips.z, 0.41 * near);
+        }
     } else if (deck && id == 13u) {
         a = jetty_board(maps, offset.xy, dx, dy, footprint);
     } else if (cloth) {
@@ -660,7 +671,7 @@ inline float4 regional(thread const Maps &maps, Surface s, float3 face, uint id,
     auto rough = choose(roughness + (a.rough - 0.66) * 0.38, a.rough, id == 17u);
     // Root mats follow the contact between an exposed slab and the
     // hillside. The depth atlas also holds dry land up to eight metres.
-    if (id == 17u && extent.x > 2. && face.z > 0.53 && !sample_mode &&
+    if (bedrock && role == OUTCROP && extent.x > 2. && face.z > 0.53 && !sample_mode &&
         (place_id(maps) == 1. || place_id(maps) == 3.) && maps.flight.water.y > 0. && p.z > 0.83 && p.z < 8.) {
         auto gap = p.z - mean_level(maps) + bed_at(maps, p.xy).x;
         if (gap < 0.51) {
@@ -1215,7 +1226,7 @@ inline float4 regional(thread const Maps &maps, Surface s, float3 face, uint id,
         auto z = p.z - mean_level(maps) + 0.13 * (a.height - 0.5) + 0.17 * (field.y - 0.5);
         auto sea = place_id(maps) == 1. || place_id(maps) == 3.;
         auto algae = (1. - smoothstep(0.083, 0.34, z)) * smoothstep(0.17, 0.75, patina + 0.23 * (1. - a.ao));
-        auto salt = choose(0., 1. - smoothstep(0.018, 0.137, abs(z - 0.32)), sea && id != 17u);
+        auto salt = choose(0., 1. - smoothstep(0.018, 0.137, abs(z - 0.32)), sea && !bedrock);
         tint = mix(tint, float3(0.184, 0.242, 0.119) * a.tint, algae * 0.84);
         tint += float3(0.239, 0.226, 0.183) * salt * (1. - 0.83 * wet) * porous;
         metalness *= 1. - algae;
@@ -1244,7 +1255,7 @@ inline float4 regional(thread const Maps &maps, Surface s, float3 face, uint id,
     }
     auto bump = choose(0.88, 1.22, organic || id == 6u || id == 16u || bark) * strength * (1. - 0.98 * wet);
     auto detail_n = from_slope(face, basis, a.slope * bump);
-    if (id == 17u) {
+    if (bedrock) {
         auto tangent = granite - face * dot(granite, face);
         detail_n = normalize(detail_n + tangent * bump * (1. - 0.31 * micro));
     }
