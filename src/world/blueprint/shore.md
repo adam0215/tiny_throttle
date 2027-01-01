@@ -32,3 +32,15 @@ TT_WORLD=varvet cargo fly --gallery gneiss,brink,cut,shingle
 TT_WORLD=skaret cargo fly --gallery granite,strand,crown,swell,stones,sedge
 TT_WORLD=appelbacken cargo fly --gallery brook,wall
 ```
+
+## Flight check on Apple M1
+
+Use `TT_WORLD=skaret TT_LAPS=1 cargo fly --bench` and `cargo lab budget target/frames.json`. The table shows one release lap per site at 2560 × 1440, 4× MSAA. The timer waited for GPU completion for 600 frames after 60 warmup frames. The measurement build kept symbols (`-C strip=none`). Compare both columns with 14.29 ms for 70 Hz and 16.67 ms for 60 Hz.
+
+| Site | Mean (ms) | p95 (ms) |
+| --- | ---: | ---: |
+| Varvet | 12.45 | 14.33 |
+| Skäret | 13.34 | 16.22 |
+| Äppelbacken | 11.79 | 14.98 |
+
+For a close pass, run `TT_WORLD=varvet cargo fly --stability gneiss`. The tapered layers of dark mica and the lighter quartz and feldspar should thin out with distance. In the residual image, red indicates values outside the local luminance range. Also check Skäret's `granite` and `tide` views.

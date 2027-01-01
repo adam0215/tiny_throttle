@@ -113,23 +113,25 @@ fn hill_shadow(i:GroundVertex)->@builtin(position) vec4f{
 }
 // A projection contributes at most its cosine to the fourth power. Skip
 // low-weight axes, with a continuous fade so a bank cannot pop on a roll.
+// Filter the broad scan by projected area. Fine ice scratches and
+// mineral grains have a separate footprint in outcrop.
 fn stone(p:vec3f,n:vec3f,px:vec3f,py:vec3f,field:vec2f,span:f32,gradient:ptr<function,vec3f>)->Sampled{
     let w=max(n*n*n*n-0.004,vec3f(0.));
     var total=w.z;
     var a=Sampled(vec3f(1.),1.,vec2f(0.),0.86,0.);
     if w.z>0. {
-        a=sample_scan(4u,p.xy,px.xy,py.xy);
+        a=planed_scan(4u,p.xy,px.xy,py.xy);
         *gradient=vec3f(a.slope.x,-a.slope.y,0.);
     }
     if w.x>0. {
         total+=w.x;
-        let b=sample_scan(4u,p.yz,px.yz,py.yz);
+        let b=planed_scan(4u,p.yz,px.yz,py.yz);
         a=mix_scan(a,b,w.x/total);
         *gradient=mix(*gradient,vec3f(0.,b.slope.x,-b.slope.y),w.x/total);
     }
     if w.y>0. {
         total+=w.y;
-        let c=sample_scan(4u,p.xz,px.xz,py.xz);
+        let c=planed_scan(4u,p.xz,px.xz,py.xz);
         a=mix_scan(a,c,w.y/total);
         *gradient=mix(*gradient,vec3f(c.slope.x,0.,-c.slope.y),w.y/total);
     }
