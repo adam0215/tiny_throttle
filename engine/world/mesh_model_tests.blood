@@ -68,7 +68,7 @@ test "mesh hay layers retain their common spindle and exact baked shade at every
             budget += far.triangles.len()
             for level in 0..3 {
                 let mesh: view workers.Mesh = if level == 0 { part.near } else if level == 1 { part.far } else { far }
-                let profile = material_profile(BALE_ID, bale.size, part, mesh, level == 0, level == 2)
+                let profile = material_profile(BALE_ID, bale, part, mesh, level == 0, level == 2)
                 let sign: f32 = if level == 0 { 1.0 } else { -1.0 }
                 assert profile.vertices.len() == mesh.vertices.len()
                 for j in 0..profile.vertices.len() {
@@ -97,11 +97,11 @@ test "mesh linen hangs from the rope and rigid pegs stay fixed over every handof
             for level in 0..3 {
                 let tolerance = if level == 0 { 0.001 } else if level == 1 { range / 720.0 } else { range * 1.95 / 720.0 }
                 let profile = if level == 0 {
-                    material_profile(TVATT_ID, asset.pack.size, part, part.near, true, false)
+                    material_profile(TVATT_ID, asset.pack, part, part.near, true, false)
                 } else if level == 2 && asset.distant[i] is .Some(far) {
-                    material_profile(TVATT_ID, asset.pack.size, part, far, false, true)
+                    material_profile(TVATT_ID, asset.pack, part, far, false, true)
                 } else {
-                    material_profile(TVATT_ID, asset.pack.size, part, part.far, false, false)
+                    material_profile(TVATT_ID, asset.pack, part, part.far, false, false)
                 }
                 let pinned = false
                 let free = false
@@ -134,9 +134,9 @@ test "mesh flower tips bend from the rim without displacing their pots" {
                 let fixed: u64 = 0
                 for part in pack.parts {
                     let profile = if near {
-                        material_profile(model, pack.size, part, part.near, true, false)
+                        material_profile(model, pack, part, part.near, true, false)
                     } else {
-                        material_profile(model, pack.size, part, part.far, false, false)
+                        material_profile(model, pack, part, part.far, false, false)
                     }
                     for v in profile.vertices {
                         let z = v.position.z * part.size[2] + part.center[2] + pack.size[2] * 0.5

@@ -292,6 +292,30 @@ inline float3 tunnel_mirror(thread const Maps &maps, float3 p, float3 r, float r
     return airframe_reflection(maps, p, r, rough, reflected);
 }
 
+// Keep the type legible on either face of a plate. Stop sampling
+// before neighbouring strips bleed together at the smaller mips.
+inline float3 plate_print(thread const Maps &maps, Surface s, float tag, float3 rain, float span, float3 color) {
+    auto uv = float2(0.5 + choose(s.local.x, -s.local.x, s.local.y > 0.), 0.5 - s.local.z);
+    auto size = float2(256., 64.);
+    auto origin = float2(0., (tag - 11.) * 64.);
+    if (tag == 13.) {
+        size.x = 84.;
+        origin.x = 84. * (step(0., s.point.x) + step(26., s.point.x));
+    }
+    if (tag == 14.) size.x = 64.;
+    auto density = size / s.size.xz;
+    auto lod = log2(max(1., span * max(density.x, density.y)));
+    auto st = (origin + 2. + uv * (size - 4.)) / 256.;
+    auto ink = maps.grain_maps.sample(detail_filter, st, PLATES, level(min(2.5, lod)));
+    auto dark = float3(0.081, 0.091, 0.078);
+    auto lettering = choose(float3(0.896, 0.876, 0.774), dark, tag == 12. || tag == 14.);
+    auto accent = choose(dark, float3(0.982, 0.668, 0.115), tag == 14.);
+    auto strength = (1. - 0.29 * rain.z - 0.18 * rain.y) * (1. - smoothstep(3., 5.5, lod));
+    auto panel = mix(color, accent, ink.y * strength);
+    auto printed = mix(panel, lettering, max(ink.x, 0.84 * ink.z) * strength);
+    return mix(printed, float3(0.395, 0.299, 0.225), ink.w) * (0.862 + 0.19 * rain.x);
+}
+
 inline float4 regional(thread const Maps &maps, Surface s, float3 face, uint id, bool edit, bool sample_mode,
                        uint exposure) {
     auto deck = exposure == DECK;
@@ -635,6 +659,19 @@ inline float4 regional(thread const Maps &maps, Surface s, float3 face, uint id,
     }
     auto metalness = metallic;
     auto rough = roughness + (a.rough - 0.66) * 0.38;
+    if (place_id(maps) == 1. && abs(local.y) > 0.475) {
+        auto tag = round(s.color.w);
+        if (id == 0u && tag >= 11. && tag <= 14.) {
+            tint = plate_print(maps, s, tag, float3(patina, field.y, age), footprint, color);
+            rough = 0.361 + 0.24 * field.y;
+        } else if (id == 2u && s.color.g > 2. * s.color.r && extent.x > 2. * extent.z) {
+            auto label = float2(0.5 + choose(local.x, -local.x, local.y > 0.), 0.5 - local.z);
+            auto st = (float2(66., 194.) + label * float2(156., 60.)) / 256.;
+            auto lod = clamp(log2(max(1., footprint * 160. / extent.x)), 0., 4.);
+            auto ink = maps.grain_maps.sample(detail_filter, st, PLATES, level(lod)).x;
+            tint = mix(color, float3(0.971, 1., 0.93), ink);
+        }
+    }
     auto wet = 0.;
     auto damp = 0.;
     auto rim = (0.5 - abs(local)) * extent;

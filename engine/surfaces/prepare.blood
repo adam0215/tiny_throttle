@@ -47,13 +47,13 @@ test "a bake inside an asset task is byte-identical to the shipping atlas" {
         scope {
             let job = fork { detail(cache) }
             let (bytes, cached, warning) = std.tasks.Task.join_ok(move job)
-            assert !cached && warning.is_none() && bytes.len() == 13980960
-            assert std.hash.crc32(bytes) == 0x056d3e7f
+            assert !cached && warning.is_none() && bytes.len() == 14330484
+            assert std.hash.crc32(bytes) == 0xd63512ba
         }
         let scene = world.Scene { place: .Skaret }
         let result = for_cache(scene, false, cache)?
         assert result.cached && result.cache_warning.is_none()
-        assert result.grain.layers == 38 && result.grain.bytes.len() == 38 * LAYER_BYTES
+        assert result.grain.layers == 39 && result.grain.bytes.len() == 39 * LAYER_BYTES
         assert result.decals.layers == 26 && result.decals.tile == 8
     }
 }
@@ -63,7 +63,7 @@ test "Studio can bypass the cache and retain all material layers" {
         let scene = world.Scene { place: .Skaret }
         let result = for_cache(scene, true, workers.Cache { root: "" })?
         assert !result.cached && result.cache_warning.is_none()
-        assert result.grain.layers == LAYERS && std.hash.crc32(result.grain.bytes) == 0x056d3e7f
+        assert result.grain.layers == LAYERS && std.hash.crc32(result.grain.bytes) == 0xd63512ba
         assert result.decals.layers > 26 && result.decals.tile == 8
     }
 }

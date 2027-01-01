@@ -2,7 +2,7 @@ namespace surfaces
 
 priv const BYTES: u64 = LAYER_BYTES * LAYERS
 priv const SLOT: u64 = 500
-priv const VERSION: u64 = 36
+priv const VERSION: u64 = 37
 
 priv fn layer_data(layer: u64, mut data: [u8]) {
     match layer {
@@ -10,11 +10,12 @@ priv fn layer_data(layer: u64, mut data: [u8]) {
             ripples(mut data)
             return
         }
-        LATTICE | SEBUM | FRACTURE => {
+        LATTICE | SEBUM | FRACTURE | PLATES => {
             for i in 0..PIXELS {
                 let x = i % SIDE
                 let y = i / SIDE
                 let pixel = match layer {
+                    PLATES => plate(x, y)
                     LATTICE => planes(x, y)
                     SEBUM => oil(centre(x, y), noise(x + 57, y + 91))
                     _ => crack_profile(centre(x, y))

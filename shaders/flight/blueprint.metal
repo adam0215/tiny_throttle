@@ -281,6 +281,9 @@ inline Surface lit_mesh(thread const Maps &maps, Instance i) {
         }
         if ((s.id & 0x80000000u) != 0u || (i.id & 0x40000000u) == 0u || choices(maps).y == 7u) {
             s.ambient = bounce(maps, s.point + 0.12 * s.normal, s.normal);
+            if (place_id(maps) == 1. && i.bevel.z == 15.) {
+                s.ambient += i.bevel.x * float3(1., 0.649, 0.372) * abs(maps.flight.ambient.w);
+            }
         }
     }
     return s;

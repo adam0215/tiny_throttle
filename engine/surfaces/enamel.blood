@@ -1,0 +1,100 @@
+namespace surfaces
+
+// Four strips share one mip chain. The first two channels are the two
+// inks, followed by the rolled edge and the mounting screws.
+priv fn pen(p: flight.V, path: [[i32; 2]]) -> f32 {
+    let best = 1000000.0f32
+    let a = point(path[0][0].to_f32(), path[0][1].to_f32())
+    for i in 1..path.len {
+        let b = point(path[i][0].to_f32(), path[i][1].to_f32())
+        let v = b.sub(a)
+        let w = p.sub(a)
+        let t = (v.dot(w) / v.norm2()).clamp(0.0, 1.0)
+        best = best.min(w.sub(v.scale(t)).norm2())
+        a = b
+    }
+    best.sqrt()
+}
+
+priv fn glyph(ch: u8, p: flight.V) -> f32 {
+    match ch {
+        'P' => pen(p, [[0, 10], [0, 0], [4, 0], [6, 1], [6, 4], [4, 5], [0, 5]])
+        'L' => pen(p, [[0, 0], [0, 10], [6, 10]])
+        'A' | '@' => {
+            let a = pen(p, [[0, 10], [3, 0], [6, 10]]).min(pen(p, [[1, 7], [5, 7]]))
+            if ch == '@' { a.min((p.sub(point(3.0, -2.42)).length()-0.92).abs()*1.76) } else { a }
+        }
+        'T' => pen(p, [[0, 0], [6, 0]]).min(pen(p, [[3, 0], [3, 10]]))
+        'H' => pen(p, [[0, 0], [0, 10]]).min(pen(p, [[6, 0], [6, 10]])).min(pen(p, [[0, 5], [6, 5]]))
+        '0' => pen(p, [[0, 2], [1, 0], [5, 0], [6, 2], [6, 8], [5, 10], [1, 10], [0, 8], [0, 2]])
+        '1' => pen(p, [[1, 2], [4, 0], [4, 10]])
+        '2' => pen(p, [[0, 2], [1, 0], [5, 0], [6, 2], [6, 4], [0, 10], [6, 10]])
+        '5' => pen(p, [[6, 0], [0, 0], [0, 5], [2, 4], [5, 4], [6, 6], [6, 8], [5, 10], [1, 10], [0, 9]])
+        '7' => pen(p, [[0, 0], [6, 0], [2, 10]])
+        't' => pen(p, [[2, 1], [2, 9], [3, 10], [5, 10]]).min(pen(p, [[0, 4], [5, 4]]))
+        _ => 1000.0
+    }
+}
+
+priv fn label(p: flight.V, sx: f32, sy: f32, text: str) -> f32 {
+    let x = p.x/sx + (5.0*text.len().to_f32()-2.0)
+    for i in 0..text.len() {
+        let u = x - 10.0*i.to_f32()
+        if u < -2.0 || u >= 8.0 { continue }
+        let d = glyph(text.byte(i), point(u, p.y/sy+5.0))
+        return 0.5 + (0.76-d)*sx.min(sy)
+    }
+    0.0
+}
+
+priv fn exit_stencil(p: flight.V) -> f32 {
+    let head = p.sub(point(41.0, 14.5)).length()-5.2
+    let torso = pen(p, [[44, 23], [52, 33]])-4.65
+    let arms = pen(p, [[27, 24], [35, 29], [44, 22], [57, 19], [64, 28]])-2.7
+    let legs = pen(p, [[37, 53], [37, 41], [52, 33], [61, 43], [76, 43]])-3.36
+    let runner = (0.5-head.min(torso).min(arms).min(legs)).clamp(0.0, 1.0)
+    let opening = p.x >= 9.0 && p.x < 46.0 && p.y >= 7.0 && p.y < 57.0
+    let mark = if opening { 1.0-runner } else { runner }
+    if p.x >= 46.0 && p.x < 84.0 && p.y >= 53.0 && p.y < 57.0 { return 1.0 }
+    let stem = pen(p, [[120, 12], [120, 50]])
+    let barb = pen(p.sub(point(120.0, 0.0)), [[-20, 31], [0, 51], [20, 31]])
+    mark.max(4.01-stem.min(barb))
+}
+
+priv fn plate(x: u64, y: u64) -> [u8; 4] {
+    let uv = centre(x, y%64)
+    let p = uv.sub(point(128.0, 32.0))
+    let main = 0.0f32
+    let accent = 0.0f32
+    let half = 128.0f32
+    match y/64 {
+        0 => main = label(p.sub(point(0.0, 2.0)), 1.99, 2.85, "PL@THALL 02")
+        1 => {
+            let stripe = p.x.abs() + 0.58*uv.y
+            if p.x.abs() > 63.0 && p.x.abs() < 118.0 && p.y.abs() < 22.0 && stripe-19.0*(stripe/19.0).floor() < 9.0 {
+                accent = 1.0
+            }
+            main = label(p, 3.43, 3.54, "10t")
+        }
+        2 => {
+            let slot = std.num.min(x/84, 2)
+            half = 42.0
+            p.x = uv.x - (42.0 + 84.0*slot.to_f32())
+            let number = match slot { 0 => "02", 1 => "05", _ => "07" }
+            main = label(p, 3.46, 3.68, number)
+        }
+        _ => {
+            if x >= 64 { return [unorm(exit_stencil(uv.sub(point(64.0, 0.0)))), 0, 0, 0] }
+            half = 32.0
+            p.x = uv.x - 32.0
+            let d = (0.866*p.x.abs() - 0.5*p.y - 9.2).max(p.y-18.0)
+            let bolt = pen(p, [[3, -12], [-4, 2], [3, 0], [-2, 11], [-3, 7]]).min(pen(p, [[-2, 11], [2, 9]]))
+            main = (2.1-d.abs()).max(2.1-bolt)
+            accent = 1.0-d
+        }
+    }
+    let side = point(half, 32.0).sub(p.abs())
+    let rim = 1.45-(side.x.min(side.y)-4.0).abs()
+    let screw = 2.15-side.sub(point(7.0, 7.0)).length()
+    [unorm(main), unorm(accent), unorm(rim), unorm(screw)]
+}

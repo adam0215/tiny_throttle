@@ -104,13 +104,13 @@ test "all filtered layers retain relief, gutters and exact box averages" {
     }
 }
 
-// Baseline from slot 500, revision 36 on Apple Silicon. Keep this explicit
+// Baseline from slot 500, revision 37 on Apple Silicon. Keep this explicit
 // release comparison separate from the portable geometric checks above.
 @tag("profile")
-test "forty materials and all mip levels match the reference atlas" {
+test "forty-one materials and all mip levels match the reference atlas" {
     provide { std.tasks.PoolTasks } {
         let bytes = bake()
-        assert bytes.len() == 13980960
-        assert std.enc.hex_32(std.crypto.sha256(bytes)) == "7579c2e0636f70ef426f154b2fcb4d7fe3d75507e37c51dfb8fe5febec7ff45b"
+        assert bytes.len() == 14330484
+        assert std.enc.hex_32(std.crypto.sha256(bytes)) == "b74894b2116283b7006f2b92091041e085146da11f1f3aaf44b427c9402e5598"
     }
 }

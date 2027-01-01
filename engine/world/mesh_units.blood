@@ -22,11 +22,18 @@ priv fn projection(model: u16, point: flight.V, n: flight.V, size: flight.V) -> 
     flight.v(uvw.x, uvw.y, 32.0 + 2.0 * tile.to_f32() + height.clamp(0.0, 1.0))
 }
 
-priv fn material_profile(model: u16, full: [f32; 3], part: workers.Part, source: workers.Mesh,
+priv fn material_profile(model: u16, pack: workers.Pack, part: workers.Part, source: workers.Mesh,
                          near: bool, transfer: bool) -> Profiles {
     let size = flight.V.from_array(part.size)
     let center = flight.V.from_array(part.center)
+    let full = pack.size
     let stem = plant_lip(model, full[2])
+    let bulb: Option<flight.V> = .None
+    if model == FITTERS_ID {
+        for item in pack.parts {
+            if item.paint[3] == 2.0 { bulb = .Some(flight.V.from_array(item.center)) }
+        }
+    }
     let mesh = Profiles {
         vertices: Vec.with_capacity(source.vertices.len()), indices: Vec.with_capacity(source.triangles.len() * 3)
     }
@@ -37,7 +44,15 @@ priv fn material_profile(model: u16, full: [f32; 3], part: workers.Part, source:
         let local = p.sub(center).quotient(size)
         let normal = n.mul(size).unit()
         let free = p.z - stem
-        let uvw = if model == BALE_ID {
+        let uvw = if bulb is .Some(at) {
+            // The worktop shields the drawers below the angled lamp.
+            let delta = at.sub(p)
+            let light = delta.unit()
+            let axis = xyz(0.46, 0.209, 1.0).unit()
+            let cone = ((light.dot(axis) - 0.59) * 2.85).clamp(0.0, 1.0)
+            let spill = 0.46 * light.dot(n).max(0.0) * cone * cone / (0.17 + delta.norm2())
+            if p.z + full[2] * 0.5 > 0.914 { xyz(spill, 0.0, 15.0) } else { flight.V {} }
+        } else if model == BALE_ID {
             // Both finishes wrap the same spindle.
             flight.v(p.x, p.y, 13.0)
         } else if model == TVATT_ID && part.paint[3] == 24.0 {
@@ -72,8 +87,8 @@ pub fn Profiles.unit(shape: Shape, near: bool, catalog: MeshCatalog) -> Profiles
         .Imported(model, group) => {
             let pack: view workers.Pack = catalog.assets[catalog.slots[model.to_u64()]].pack
             let part: view workers.Part = pack.parts[group.to_u64()]
-            if near { return material_profile(model, pack.size, part, part.near, true, false) }
-            return material_profile(model, pack.size, part, part.far, false, false)
+            if near { return material_profile(model, pack, part, part.near, true, false) }
+            return material_profile(model, pack, part, part.far, false, false)
         },
     }
     mesh.optimize(shape, near)
@@ -104,7 +119,7 @@ pub fn Profiles.third(shape: Shape, catalog: MeshCatalog) -> Option<(Profiles, f
             let index = group.to_u64()
             if index >= asset.distant.len() { return .None }
             let .Some(extra) = asset.distant[index] else { return .None }
-            let profile = material_profile(model, asset.pack.size, asset.pack.parts[index], extra, false, true)
+            let profile = material_profile(model, asset.pack, asset.pack.parts[index], extra, false, true)
             return .Some((move profile, 1.95))
         },
         .Block | .Hex | .Gable | .Crown | .Tuft | .Reed(_) | .Cut => return .None,
