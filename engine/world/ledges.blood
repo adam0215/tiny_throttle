@@ -109,14 +109,10 @@ priv fn shingle(mut s: Scene, x: f32, y: f32, rx: f32, ry: f32, angle: f32, seed
             let p = flight.v(x + cs * u - sn * v, y + sn * u + cs * v, 0.0)
             let d = diameter * rng.range(0.59, 1.31)
             let r = 0.413 * d
-            let overlap = false
-            for (xy, radius) in disks {
-                if p.sub(xy).norm2() < (r + radius) * (r + radius) {
-                    overlap = true
-                    break
-                }
-            }
-            if overlap { continue }
+            let clear = for (xy, radius) in disks {
+                if p.sub(xy).norm2() < (r + radius) * (r + radius) { break false }
+            } else { true }
+            if !clear { continue }
             let plane = s.place.ground_triangle(p.x, p.y)
             let z = plane.height - s.place.level()
             if z < -0.21 * d || z > 1.07 || plane.normal.z < min_up { continue }

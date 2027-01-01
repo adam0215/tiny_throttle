@@ -13,6 +13,8 @@ Start with the [environment principles](../../environments.md). Choose an approa
 
 [Place](places.blood) holds stable IDs, lighting, grid spacing and launch points. [Gallery](gallery.blood) holds camera poses and [probes](probes.blood) supplies the six authored local reflection probes per location. [Place.scene](scene.blood) builds the same scene for the game, [Studio](../studio/README.md) and CPU tests.
 
+See [West coast rock](ledges.md) for glacial profiles, wave erosion, the soil line and close gallery views.
+
 ## Dimensions and contacts
 
 Use metres and full extents. Local +X points forward, +Y left and +Z up. [Scene.solid, obb, pillar and limb](primitives_contact.blood) create physical obstacles alongside their surfaces. `Scene.group` moves and rotates an entire assembly around its pivot. Use `trim` for details that a propeller can brush through. Check the collision view with `TT_DEBUG=7`.
