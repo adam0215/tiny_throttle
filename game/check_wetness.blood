@@ -4,7 +4,7 @@ namespace tiny_throttle
 priv enum RainSample { Porous, Sealed, Sheltered }
 
 // Use Studio's dynamic switches to hold the same scene and lens through
-// all three passes. In particular a change of weather must be reversible
+// each pass. In particular a change of weather must be reversible
 // without rebuilding the light maps, material palette or mesh.
 priv fn check_wetness(ctx: metal.Context, mut r: metal.Resources, place: world.Place,
                       settings: render.Options, images: bool)
@@ -58,6 +58,15 @@ priv fn check_rain(mut t: Take, name: str, center: flight.V, sample: RainSample,
             verify_view(count < area / 12, "Unexpected rain response at $label")?
         } else {
             verify_view(count > area / 3, "Missing rain response at $label")?
+        }
+        // The intermediate slider stop must have a distinct lobe.
+        // Lit pixels may brighten or darken as the highlight narrows.
+        if debug == 3 && !protected {
+            t.scene.options.wetness = 0.8
+            let damp = check_frame(mut t, view, render.FULL)?
+            let early = count_near(reference, damp, w, h, center, 3, true)
+            let late = count_near(damp, rain, w, h, center, 3, true)
+            verify_view(early > area / 4 && late > area / 4, "Abrupt wetness at $label · $early then $late")?
         }
         t.scene.options.wetness = 0.5
         let restored = check_frame(mut t, view, render.FULL)?

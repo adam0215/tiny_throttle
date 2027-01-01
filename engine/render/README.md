@@ -51,7 +51,7 @@ The [optical model](../../shaders/flight/materials.metal) separates absorption f
 
 The air–water boundary reflects about 2% at normal incidence. The water–mineral boundary reflects about 0.35% for a mineral index of 1.5. The film and the underlying finish have separate GGX highlights and share one filtered environment lookup. [Lagarde's real-time shading notes](https://seblagarde.wordpress.com/2013/03/19/water-drop-3a-physically-based-wet-surfaces/) motivate keeping absorption, gloss and standing water distinct. For [small drops](../../shaders/flight/stock.metal), the [Bond number](https://web.mit.edu/nnf/education/wettability/gravity.html) scales the stretch along the projected gravity vector. Filter the caps out as their radii fall below the pixel footprint.
 
-Compare the same camera at `TT_WETNESS=0.5` and `1`. Use `TT_DEBUG=1` for pigment, `2` for normals and `3` for effective roughness. The [Metal check](../../game/check_wetness.blood) restores the midpoint after each change and allows at most one level of residual error per 8-bit channel.
+Compare the same camera at `TT_WETNESS=0.5` and `1`. Use `TT_DEBUG=1` for pigment, `2` for normals and `3` for effective roughness. The [Metal check](../../game/check_wetness.blood) checks the roughness progression through 80%, restores the midpoint and allows at most one level of residual error per 8-bit channel.
 
 ## Record a flight
 
