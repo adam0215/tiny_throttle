@@ -1,5 +1,52 @@
 namespace world
 
+// In a metre-wide hollow the discrete Laplacian is positive. Trap soil
+// there and in open joints, barring steep slopes and the spray zone.
+priv fn coastal_turf(place: Place, p: flight.V, seam: f32, rain: f32) -> f32 {
+    let spray = ease((p.z - 0.79) / 1.53)
+    if spray <= 0.0 { return 0.0 }
+    let east = place.ground(p.x + 1.0, p.y) - p.z
+    let west = place.ground(p.x - 1.0, p.y) - p.z
+    let north = place.ground(p.x, p.y + 1.0) - p.z
+    let south = place.ground(p.x, p.y - 1.0) - p.z
+    let slope = flight.v(east - west, north - south, 0.0).norm2() * 0.25
+    let hollow = (east + west + north + south).clamp(-0.49, 0.81)
+    let soil = ease(rain + 0.94 * seam + 0.53 * hollow)
+    spray * soil * (1.0 - ease((slope - 0.19) / 0.59))
+}
+
+// Soft foliage in the same wind and rotor field as the meadow. The
+// salt-exposed ends of a drift ripen before the sheltered centre.
+priv fn fescue(mut s: Scene, root: flight.V, height: f32, dry: f32) {
+    if root.z < 0.89 { return }
+    let dye = flight.v(0.319, 0.426, 0.169).lerp(flight.v(0.612, 0.516, 0.287), dry)
+    let lean = turn_y(0.21 + 0.23 * dry)
+    let size = flight.v(1.71, 1.43, 1.0).scale(height)
+    let center = root.add(lean.rotate_fused(flight.Z).scale(height * 0.5))
+    s.tuft(center, size, lean, [dye.x, dye.y, dye.z, 27.0])
+}
+
+priv fn rock_grass(mut s: Scene, shape: Stone, center: flight.V, size: flight.V, q: flight.Q, seed: u32) {
+    // Follow the back edge where the roof vanishes into the hillside.
+    // The local cap is the same one used by the collision columns.
+    let rng = LeafSeed { state: seed }
+    let x = rng.range(-0.54, 0.54)
+    let y = rng.range(0.14, 0.48)
+    let dry = rng.range(0.13, 0.84)
+    for j in 0..11 {
+        let t = (j.to_f32() - 5.0) * 0.2
+        let u = x + t * 0.29
+        let v = y + 0.19 * t + rng.range(-0.08, 0.08)
+        let h = shape.cap(u, v, 1.0)
+        if h < 0.69 { continue }
+        let root = center.add(q.rotate_fused(size.mul(flight.v(u, v, h)).scale(0.5)))
+        let gap = root.z - s.place.footing(root.x, root.y)
+        if gap < -0.04 || gap >= 0.83 { continue }
+        let height = rng.range(0.17, 0.41) * (1.0 - 0.52 * t.abs())
+        fescue(mut s, root.sub(flight.Z.scale(0.031)), height, (dry + 0.23 * t.abs()).min(1.0))
+    }
+}
+
 // Trace the sea edge on the actual flight triangles, with land to the
 // left of the survey line. Ignore open water and low sand spits.
 priv fn water_edge(place: Place, at: flight.V, inland: flight.V) -> Option<flight.V> {
@@ -43,7 +90,9 @@ priv fn ledges(mut s: Scene, lines: [(f32, f32, f32, f32, u32)]) {
             let block = p.add(inland.scale(depth * rng.range(0.285, 0.62)))
             block.z = 0.5 * (top + bottom)
             let shape: Stone = if top > 2.07 && rng.range(0.0, 1.0) > 0.38 { .Plucked } else { .Skerry }
-            s.stone(shape, block, flight.v(span * rng.range(1.25, 1.83), depth, top - bottom), q, [color.x, color.y, color.z, 21.0])
+            let size = flight.v(span * rng.range(1.25, 1.83), depth, top - bottom)
+            s.stone(shape, block, size, q, [color.x, color.y, color.z, 21.0])
+            rock_grass(mut s, shape, block, size, q, rng.state ^ 0x7bc2a5)
 
             // Seat the toe stones in the shoal, below the mean waterline.
             let shoal = depth < 3.71
@@ -64,4 +113,23 @@ priv fn ledges(mut s: Scene, lines: [(f32, f32, f32, f32, u32)]) {
             }
         }
     }
+}
+
+test "fescue takes root inside the tilted stone above the spray" {
+    let scene = Scene { place: .Skaret }
+    let center = flight.v(-88.0, -18.0, 0.741)
+    let size = flight.v(1.3, 1.0, 0.6)
+    let q = turn_x(0.13)
+    rock_grass(mut scene, .Skerry, center.sub(flight.Z.scale(0.42)), size, q, 29)
+    assert scene.surfaces.len() == 0
+    rock_grass(mut scene, .Skerry, center, size, q, 29)
+    assert scene.surfaces.len() > 2
+    for tuft in scene.surfaces {
+        let root = tuft.lower_end()
+        let d = turn_x(-0.13).rotate_fused(root.sub(center))
+        let top = Stone.Skerry.cap(2.0 * d.x / size.x, 2.0 * d.y / size.y, 1.0)
+        let depth = top * size.z * 0.5 - d.z
+        assert tuft.is_tuft() && root.z >= 0.89 && depth >= 0.01 && depth < 0.06
+    }
+    assert scene.boxes.len() == 0
 }

@@ -48,7 +48,7 @@ priv fn Stone.point(s: Stone, ray: flight.V) -> ProfileVertex {
 }
 
 /// Intersect the same solid with a contact column in local half extents.
-priv fn Stone.cap(s: Stone, x: f32, y: f32, sign: f32) -> f32 {
+pub fn Stone.cap(s: Stone, x: f32, y: f32, sign: f32) -> f32 {
     let lo: f32 = 0.0
     let hi: f32 = 1.0
     for _ in 0..8 {

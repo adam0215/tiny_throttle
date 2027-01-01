@@ -92,9 +92,12 @@ priv fn coast_shelter(mut s: Scene) {
             let tuft = coastal(flight.v(x - 0.21, y + 0.165, floor), angle)
             for j in 0..5 {
                 let k = j.to_f32() - 2.0
-                let stem = tuft.at(flight.v(0.136 * k, 0.0, 0.34))
-                let blade = flight.v(0.059, 0.082, 0.863 - 0.062 * k.abs())
-                s.oriented(stem, blade, tuft.yaw.mul(turn_y(0.27 * k)), [0.694, 0.618, 0.289, 27.0])
+                let at = tuft.at(flight.v(0.155 * k, 0.0, 0.0))
+                let plane = Place.Skaret.ground_triangle(at.x, at.y)
+                if plane.normal.z > 0.76 {
+                    at.z = plane.height
+                    fescue(mut s, at, 0.342 - 0.067 * k.abs(), 0.31 + 0.29 * k.abs())
+                }
             }
         }
     }
