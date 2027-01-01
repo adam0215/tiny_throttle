@@ -389,7 +389,26 @@ fn rehearse_all_field_sizes() {
             data.chart_size,
             data.chart_height
         );
-        assert!(data.chart_size <= 2048 && data.chart_height <= 2048);
+        let apron_rows = if place == Place::Varvet {
+            assert!(data.floor.is_empty());
+            assert_eq!(data.chart_size, apron::WIDTH);
+            assert!(data.chart_height > apron::HEIGHT);
+            let field = data
+                .charts
+                .rchunks_exact(4)
+                .take((apron::WIDTH * apron::HEIGHT) as usize);
+            let mut peaks = [0u8; 4];
+            for pixel in field {
+                for (peak, &channel) in peaks.iter_mut().zip(pixel) {
+                    *peak = (*peak).max(channel);
+                }
+            }
+            assert!(peaks.into_iter().all(|b| b > 128));
+            apron::HEIGHT
+        } else {
+            0
+        };
+        assert!(data.chart_size <= 2048 && data.chart_height - apron_rows <= 2048);
         assert!(data.charts.len() >= 4 * prefix);
         assert!(data.brick_dims.into_iter().max().is_some_and(|d| d <= 2048));
         assert!(data.bricks.len() < 100 * 1024 * 1024);

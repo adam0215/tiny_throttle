@@ -1,5 +1,6 @@
 //! Static indirect light fields for the game and Studio. All bake work is
 //! confined to scene preparation. Textures are RGBA8 linear, X fastest.
+mod apron;
 mod bricks;
 mod charts;
 mod field;
@@ -321,7 +322,8 @@ fn prepare_fields(
     let count = grid.probes();
 
     // Neither atlas writes the other's texels. Both borrow the finished bounce.
-    let (mut near_light, faces) = rayon::join(
+    let yard = scene.place == super::Place::Varvet;
+    let (mut near_light, mut faces) = rayon::join(
         || {
             stages
                 .read(5, brick_key, bricks.size())
@@ -331,7 +333,7 @@ fn prepare_fields(
             atlas.resolve(|| {
                 let occlusion = stages
                     .read(6, occlusion_key, charts.texels * 4)
-                    .resolve(|| charts.occlusion(&physical));
+                    .resolve(|| charts.occlusion(&physical, yard));
                 charts.build(grid, &irradiance, &direction, &occlusion, &bricks)
             })
         },
@@ -346,6 +348,17 @@ fn prepare_fields(
         &mut near_light,
     );
     let addresses = addresses(&faces, grid.volume.count(), surfaces.len(), lamps);
+    // The directional charts retain their 11-bit addresses. Varvet's
+    // distance field shares their sampler and follows the last chart row.
+    let mut chart_height = charts.height;
+    let floor = if yard {
+        debug_assert_eq!(charts.size, apron::WIDTH);
+        faces.extend_from_slice(&floor);
+        chart_height += apron::HEIGHT;
+        Vec::new()
+    } else {
+        floor
+    };
     let report = Report {
         elapsed: start.elapsed(),
         probes: count + bricks.used,
@@ -372,7 +385,7 @@ fn prepare_fields(
         brick_dims,
         bricks: near_light,
         chart_size: charts.size,
-        chart_height: charts.height,
+        chart_height,
         charts: faces,
         irradiance,
         direction,
@@ -403,6 +416,10 @@ fn daylight<'a>(
     let charts = charts::Layout::new(surfaces, quality, grid.volume);
     let mut contacts = DefaultHasher::new();
     contacts.write(b"directional-face-ao-v6");
+    let yard = grid.place == super::Place::Varvet;
+    if yard {
+        contacts.write(b"oriented-contacts-v1");
+    }
     contacts.write_u32(grid.volume.span.to_bits());
     contacts.write_u32(charts.size);
     contacts.write_u32(charts.height);
@@ -490,7 +507,7 @@ fn daylight<'a>(
         },
         || {
             rayon::join(
-                || stages.read(4, composite.finish(), floor_bytes),
+                || (!yard).then(|| stages.read(4, composite.finish(), floor_bytes)),
                 || {
                     stages.read(
                         7,
@@ -507,15 +524,21 @@ fn daylight<'a>(
         light::bounce(grid, &columns, solids, sky, sun, quality)
     });
     direction.truncate(4 * count);
-    let floor = ground.resolve(|| {
-        if let Some(feet) = &feet {
-            return interior::contacts(grid.floor, physical, surfaces, feet);
-        }
-        let contact = stages
-            .read(3, floor_key.finish(), floor_bytes)
-            .resolve(|| field::floor(grid, solids));
-        light::compose(grid, &irradiance, contact)
-    });
+    let floor = if let Some(ground) = ground {
+        ground.resolve(|| {
+            if let Some(feet) = &feet {
+                return interior::contacts(grid.floor, physical, surfaces, feet);
+            }
+            let contact = stages
+                .read(3, floor_key.finish(), floor_bytes)
+                .resolve(|| field::floor(grid, solids));
+            light::compose(grid, &irradiance, contact)
+        })
+    } else {
+        // The water atlas already carries the regular contact map.
+        // Reuse both floor slots for geometry and traffic on the quay.
+        apron::bake(stages, contacts.clone(), physical)
+    };
     Daylight {
         direction,
         irradiance,

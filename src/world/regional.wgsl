@@ -204,6 +204,18 @@ fn jetty_board(p:vec2f,dx:vec2f,dy:vec2f,foot:f32)->Sampled {
         mix(0.69,wood.rough,fade)+0.08*seam-0.18*fastener,0.5-0.31*seam);
 }
 
+// Last 1024 rows of the chart atlas. Bilinear interpolation of signed
+// distances preserves the location of a thin contact through a bank.
+fn apron_field(p:vec2f)->vec4f {
+    let xy=(p+vec2f(136.,76.))*8.;
+    let dims=vec2f(textureDimensions(charts));
+    let st=(xy+vec2f(0.,dims.y-1024.))/dims;
+    let field=textureSampleLevel(charts,linear_filter,st,0.);
+    let edge=min(xy,vec2f(2048.,1024.)-xy);
+    let coverage=smoothstep(0.5,12.,min(edge.x,edge.y));
+    return mix(vec4f(1.,0.,0.,0.),field,coverage);
+}
+
 // Finishes 11..14 select the rows of the plate sheet. Mirroring the back
 // keeps the enamel legible on either face of a free-standing sign.
 fn plate_print(s:Surface,tag:f32,local:vec3f,rain:vec3f,span:f32,color:vec3f)->vec3f {
@@ -953,11 +965,31 @@ fn regional(s:Surface,face:vec3f,id:u32,edit:bool,sample_mode:bool,exposure:u32)
             rough-=0.16*weight;
         }
     }
+    var apron_access=1.;
     if puddles {
         // The rotor jet lifts dust. Drainage still sets the extent of the puddle.
         var yard=vec4f(rain,0.,0.,0.);
         if place_id()==1. {
             yard=traffic(p.xy,vec4f(1.,0.,0.,0.));
+        }
+        // Preserve the outer roads and their repairs. Tyres leave tighter
+        // curves where the forklifts turn inside the plate shop.
+        var clearance=1.;
+        var polish=0.;
+        var spill=0.;
+        if place_id()==1. && !sample_mode {
+            let apron=apron_field(p.xy);
+            let support=saturate(1.94*apron.g);
+            let foot=1.-smoothstep(0.177,0.274+0.119*support,apron.r);
+            apron_access=(1.-0.76*apron.g)*(1.-foot*(0.21+0.37*support));
+            let rails=abs(abs(p.y-20.)-5.);
+            let rust=(1.-smoothstep(0.08,0.49+0.44*patina,rails))*(1.-smoothstep(66.,68.,abs(p.x-8.)));
+            let edge_stain=1.-smoothstep(0.2,0.69,apron.r);
+            spill=saturate(0.53*edge_stain*(0.43+0.57*support)+rust+0.14*apron.g)*(0.41+patina);
+            tint*=1.-spill*vec3f(0.169,0.298,0.38);
+            clearance=smoothstep(0.23,0.64,apron.r);
+            yard.y=max(yard.y,apron.b);
+            polish=apron.a;
         }
         let track=smoothstep(0.1,0.89,yard.y+0.27*(a.height-0.5));
         let repair=smoothstep(0.26,0.69,yard.z+0.38*(a.height-0.5));
@@ -965,16 +997,16 @@ fn regional(s:Surface,face:vec3f,id:u32,edit:bool,sample_mode:bool,exposure:u32)
         let path=track*(1.-0.42*repair);
         tint*=1.-0.21*path-0.19*repair;
         tint=mix(tint,tint*vec3f(0.29,0.263,0.211),oil);
-        a.slope*=1.-0.39*repair-0.31*path;
+        a.slope*=1.-0.39*repair-0.31*path-0.18*polish;
         // A roof excludes direct rain, but runoff still reaches the
         // deeper basins along the rails. Oil alone never forms a mirror.
         // Tyres compact the aggregate and fresh patches shed water.
         let basin=dot(field,vec2f(0.49,0.31));
         let supply=mix(yard.x,1.,smoothstep(0.52,0.61,basin));
-        let pool=basin+0.2*(1.-a.height)+0.062*track-0.084*repair;
-        wet=smoothstep(0.606,0.704,pool)*supply;
+        let pool=basin+0.2*(1.-a.height)+0.062*track-0.084*repair+0.049*spill-0.068*polish;
+        wet=smoothstep(0.606,0.704,pool)*supply*clearance;
         damp=smoothstep(0.48,0.64,pool)*supply;
-        rough=mix(rough-0.17*path-0.128*repair,0.244,oil);
+        rough=mix(rough-0.17*path-0.128*repair-0.095*polish-0.109*spill,0.244,oil);
     }else if exposure==SHORE && flight.water.y>0. && abs(p.z-mean_level())<0.8 && !sample_mode {
         let porous=select(0.52,0.94,painted || id==13u || id==6u);
         let film=film_at(p,select(porous,0.16,metallic>0.4),patina-a.height*0.19);
@@ -1020,7 +1052,7 @@ fn regional(s:Surface,face:vec3f,id:u32,edit:bool,sample_mode:bool,exposure:u32)
     var gi=vec3f(0.48,0.56,0.70)+0.23*face.z;
     var access=1.;
     if !sample_mode {
-        let contact=foot_light(p,face);
+        let contact=min(foot_light(p,face),vec3f(apron_access));
         access=contact.g;
         gi=surface_bounce(s,face,n,deck)*contact;
     }
