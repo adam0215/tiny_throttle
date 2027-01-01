@@ -768,21 +768,23 @@ mod tests {
         Ok(())
     }
 
-    // Recorded on Apple Silicon before the Blood port. A change in one
-    // observation feeds the pilot's next command in this closed loop.
+    // Each observation feeds the pilot's next command. Keep the 22 input,
+    // motion and motor channels from Blood 9d424b5 separate from the
+    // acoustic survey, which includes reflections off the new stone.
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     #[test]
     fn closed_loop_flights_match_the_recorded_motion_and_acoustics() -> Result<(), Error> {
-        for (place, expected) in [
-            (Place::Blueprint, 0x1ee43eda),
-            (Place::Varvet, 0xdef44ecc),
-            (Place::Appelbacken, 0xfe503c61),
-            (Place::Skaret, 0x4a50b558),
-            (Place::Koket, 0xc56bbd51),
+        for (place, motion, expected) in [
+            (Place::Blueprint, 0x76399079, 0x1ee43eda),
+            (Place::Varvet, 0x23fea4d2, 0xdef44ecc),
+            (Place::Appelbacken, 0x3db50abe, 0xa3708aae),
+            (Place::Skaret, 0x27756fda, 0xdd45e4ca),
+            (Place::Koket, 0x871a853f, 0xc56bbd51),
         ] {
             let site = crate::world::TestSite::for_place(place);
             let mut s = flight_session(place);
             let mut crc = crc32fast::Hasher::new();
+            let mut pilot_crc = crc32fast::Hasher::new();
             let mut count = 0;
             for frame in 0..WARMUP + SAMPLES {
                 let input = pilot(frame, &s).input;
@@ -795,13 +797,15 @@ mod tests {
                     .chain(q.position_m())
                     .chain(q.velocity_mps())
                     .chain(q.orientation_xyzw())
-                    .chain(q.motor_load());
+                    .chain(q.motor_load())
+                    .inspect(|value| pilot_crc.update(&value.to_le_bytes()));
                 for value in channels.chain(s.audio_mix().monitor()) {
                     crc.update(&value.to_le_bytes());
                     count += 1;
                 }
             }
             assert_eq!(count, 660 * 84);
+            assert_eq!(pilot_crc.finalize(), motion, "{place:?}");
             assert_eq!(crc.finalize(), expected, "{place:?}");
         }
         Ok(())

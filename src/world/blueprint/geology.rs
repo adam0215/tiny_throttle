@@ -148,7 +148,12 @@ fn scour(level: f32, offshore: f32, seam: f32, storm: f32) -> f32 {
     let breaker = storm.min(-0.78 * offshore);
     let depth = breaker / 0.78;
     let surf_width = depth / slope.max(0.01);
-    let stress_kpa = 0.5 * 1.025 * 9.81 * depth * (-0.01 * surf_width).exp();
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "Round attenuation in [0, 1] once to the shared terrain vertex precision"
+    )]
+    let attenuation = f64::from(-0.01 * surf_width).exp() as f32;
+    let stress_kpa = 0.5 * 1.025 * 9.81 * depth * attenuation;
     let threshold = 3.8 - 2.7 * seam;
     let retreat = 0.028 * (stress_kpa - threshold).max(0.);
     let reach = if level > 0. { storm } else { 1.1 };

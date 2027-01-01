@@ -309,15 +309,17 @@ mod tests {
     // XXH64 pairs in Blood dfeed62's launch survey. The base offsets and
     // shared index rows come directly from its terrain culling tests.
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    // Blood's packed ground vertices, draw order and four shore atlas
+    // quadrants. The stream floor stays put as its stone obstructions change.
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     #[test]
-    #[ignore = "compare the authored terrain and shore against the original survey"]
-    fn archived_terrain_and_shore() -> Result<(), &'static str> {
+    fn shared_terrain_and_shore() -> Result<(), &'static str> {
         use crate::world::{Place, TestSite};
 
         for (place, count, bases, ground, water) in [
-            (Place::Varvet, 62, 2505377231, 0x0f12da58, 0x13ba58d0),
-            (Place::Appelbacken, 256, 4153705809, 0x7075c8f2, 0x7a9e1509),
-            (Place::Skaret, 166, 57610685, 0x9fa24501, 0x892c295a),
+            (Place::Varvet, 63, 797029019, 0x6f5a9f7e, 0x484f53d3),
+            (Place::Appelbacken, 256, 4153705809, 0x7075c8f2, 0xd743cccf),
+            (Place::Skaret, 166, 272504328, 0x50e0d76e, 0x4057d79a),
             (Place::Koket, 256, 4153705809, 0xdf1adf0e, 0),
         ] {
             let site = TestSite::for_place(place);

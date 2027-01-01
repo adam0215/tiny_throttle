@@ -209,26 +209,21 @@ pub(crate) fn gallery() -> Result<(), Error> {
     Ok(())
 }
 
-// Blood dfeed62, Place.gallery and Lens.rows on Apple Silicon. Keep this
-// opt-in so artists can add shots without revising the historical reference.
+// Blood Lens.rows on the Rust gallery on Apple Silicon. The hoist is
+// parked here, so its eye and aim differ from the moving bridge view.
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 #[test]
-#[ignore = "compare the five galleries with the original Blood revision"]
-fn archived_gallery_cameras() {
+fn shared_gallery_cameras() {
     for (place, count, expected) in [
         (Place::Blueprint, 4, 0x9f499481),
-        (Place::Varvet, 37, 0xd621c488),
-        (Place::Appelbacken, 58, 0xff45adeb),
-        (Place::Skaret, 49, 0x0094f043),
+        (Place::Varvet, 46, 0xe2d4dca2),
+        (Place::Appelbacken, 60, 0xa480636a),
+        (Place::Skaret, 55, 0x4e8f1186),
         (Place::Koket, 21, 0xc15c7673),
     ] {
-        // The archive predates the five views appended for the Varvet workshop.
-        assert_eq!(
-            place.shots().len(),
-            count + if place == Place::Varvet { 5 } else { 0 }
-        );
+        assert_eq!(place.shots().len(), count, "{place:?}");
         let mut crc = crc32fast::Hasher::new();
-        for &shot in place.shots().iter().take(count) {
+        for &shot in place.shots() {
             let (name, eye, target, fov) = shot;
             crc.update(name.as_bytes());
             crc.update(&[0]);
