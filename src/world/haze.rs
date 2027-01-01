@@ -10,15 +10,40 @@ use wgpu::*;
 
 pub(super) struct Haze {
     pub light: TextureView,
+    integrate: Pass,
+    smooth: Option<(TextureView, Pass)>,
+}
+
+struct Pass {
     pass: RenderPipeline,
     group: BindGroup,
 }
 
 impl Haze {
-    pub(super) fn new(info: &Capture<'_>, uniform: &Buffer) -> Self {
+    pub(super) fn new(info: &Capture<'_>, uniform: &Buffer, place: Place) -> Self {
         let d = info.device;
         let format = TextureFormat::Rgba16Float;
-        let light = texture(d, 384, 216, format, 1, TextureUsages::TEXTURE_BINDING);
+        let target = || texture(d, 384, 216, format, 1, TextureUsages::TEXTURE_BINDING);
+        let light = target();
+        let smooth = (place == Place::Varvet).then(|| {
+            let source = target();
+            let pass = pipeline(
+                d,
+                info.shader,
+                "reduce",
+                Some(("shaft_filter", format)),
+                None,
+            );
+            let group = group(
+                d,
+                &pass,
+                &[
+                    (4, BindingResource::Sampler(info.sampler)),
+                    (22, BindingResource::TextureView(&source)),
+                ],
+            );
+            (source, Pass { pass, group })
+        });
         let pass = pipeline(
             d,
             info.shader,
@@ -35,21 +60,28 @@ impl Haze {
                 (2, BindingResource::Sampler(info.comparison)),
             ],
         );
-        Self { light, pass, group }
+        Self {
+            light,
+            integrate: Pass { pass, group },
+            smooth,
+        }
     }
 
     pub(super) fn render(&self, encoder: &mut CommandEncoder) {
+        if let Some((source, smooth)) = &self.smooth {
+            self.integrate.draw(encoder, source);
+            smooth.draw(encoder, &self.light);
+        } else {
+            self.integrate.draw(encoder, &self.light);
+        }
+    }
+}
+
+impl Pass {
+    fn draw(&self, encoder: &mut CommandEncoder, output: &TextureView) {
         let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
             label: Some("Window light and airborne dust"),
-            color_attachments: &[Some(RenderPassColorAttachment {
-                view: &self.light,
-                resolve_target: None,
-                depth_slice: None,
-                ops: Operations {
-                    load: LoadOp::Clear(Color::BLACK),
-                    store: StoreOp::Store,
-                },
-            })],
+            color_attachments: &[super::environment::color(output)],
             ..Default::default()
         });
         pass.set_pipeline(&self.pass);

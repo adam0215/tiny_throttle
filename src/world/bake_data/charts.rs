@@ -41,7 +41,7 @@ impl Face {
         (self.x | self.y << 11 | (self.w - 1) << 22 | (self.h - 1) << 27).to_le_bytes()
     }
 
-    fn contact(&self, other: &Surface, moments: &mut [Vec4]) {
+    fn contact(&self, other: &Surface, moments: &mut [Vec4], oriented: bool) {
         let delta = other.center - self.center;
         let half = 0.5 * other.size.abs();
         let bounds = |d: Vec3| (other.rotation.conjugate() * d).abs().dot(half);
@@ -65,17 +65,22 @@ impl Face {
         for y in lo.y..hi.y {
             for x in lo.x..hi.x {
                 let v = (Vec2::new(x as f32, y as f32) - center) * pitch;
-                let gap = if other.cylinder && (other.rotation * Vec3::Z).dot(self.n).abs() > 0.99 {
-                    v.length() - span.max_element()
+                let tangent = self.u * v.x + self.v * v.y;
+                let d = if oriented {
+                    // The projected bounds above only cull work. An inclined
+                    // stay should darken the wall at its foot, not along its
+                    // entire projected bounding rectangle.
+                    super::apron::distance(other, tangent - self.n * w).max(0.)
+                } else if other.cylinder && (other.rotation * Vec3::Z).dot(self.n).abs() > 0.99 {
+                    separation.max(v.length() - span.max_element())
                 } else {
-                    (v.abs() - span).max(Vec2::ZERO).length()
+                    separation.max((v.abs() - span).max(Vec2::ZERO).length())
                 };
-                let d = separation.max(gap);
                 if d >= reach {
                     continue;
                 }
                 let amount = (1. - d / reach).powi(2) * 0.82;
-                let dir = (self.u * v.x + self.v * v.y).normalize_or_zero();
+                let dir = tangent.normalize_or_zero();
                 if let Some(pixel) = moments.get_mut((x + self.w * y) as usize) {
                     *pixel += dir.extend(1.) * amount;
                 }
@@ -201,7 +206,7 @@ impl Layout {
         }
     }
 
-    pub(super) fn occlusion(&self, surfaces: &[(usize, Surface)]) -> Vec<u8> {
+    pub(super) fn occlusion(&self, surfaces: &[(usize, Surface)], oriented: bool) -> Vec<u8> {
         let mut result = Vec::with_capacity(self.texels * 4);
         // Use the same spatial partition as the near field. A long beam may
         // occupy many cells but contributes at most once to each receiver.
@@ -237,7 +242,7 @@ impl Layout {
                         if let Some((id, s)) = surfaces.get(i)
                             && *id != (face.key - self.volume.count()) / 6
                         {
-                            face.contact(s, &mut moments);
+                            face.contact(s, &mut moments, oriented);
                         }
                     }
                 });
@@ -308,6 +313,44 @@ fn read(data: &[u8], idx: usize) -> Vec4 {
 mod tests {
     use super::*;
     use crate::world::blueprint::Scene;
+
+    #[test]
+    fn a_sloped_stay_darkens_only_its_foot_on_the_receiving_face() -> Result<(), &'static str> {
+        use crate::world::mesh::Batch;
+        use std::f32::consts::{FRAC_PI_4, SQRT_2};
+
+        let face = Face {
+            key: 0,
+            center: Vec3::new(1., -3., 7.),
+            n: Vec3::Z,
+            u: Vec3::X,
+            v: Vec3::Y,
+            size: Vec2::splat(2.),
+            w: 9,
+            h: 9,
+            x: 0,
+            y: 0,
+        };
+        // The ends project to columns 1 and 7, 1.5 m apart. Only the
+        // lower end intersects the face. Mirror the tilt to test both.
+        for (angle, foot, high) in [(FRAC_PI_4, 1, 7), (-FRAC_PI_4, 7, 1)] {
+            let mut batch = Batch::default();
+            batch.oriented(
+                face.center + 0.75 * Vec3::Z,
+                Vec3::new(0.1, 0.1, 1.5 * SQRT_2),
+                glam::Quat::from_rotation_y(angle),
+                [1.; 4],
+            );
+            let stay = batch.surfaces().next().ok_or("missing stay")?;
+            let mut moments = [Vec4::ZERO; 81];
+            face.contact(&stay, &mut moments, true);
+            let row = moments.get(36..45).ok_or("missing central row")?;
+            assert!(row.get(foot).is_some_and(|p| p.w > 0.81));
+            assert_eq!(row.get(4), Some(&Vec4::ZERO));
+            assert_eq!(row.get(high), Some(&Vec4::ZERO));
+        }
+        Ok(())
+    }
 
     #[test]
     fn both_presets_fit_all_eligible_blueprint_faces() {

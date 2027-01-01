@@ -7,12 +7,13 @@ display RGB. Run from the repository root with Python 3.
 """
 from math import cos, sin, tau, pi
 from pathlib import Path
+from random import Random
 import sys
 
 from operators import controls
 from finish import Decals
 from scenery import (
-    X, Y, Z, add, beam, box, cross, cylinder, export, loft, mul, parts,
+    X, Y, Z, add, beam, box, cross, cylinder, export, frame, length, loft, mul, parts,
     proxy, rod, shell, sub, tube, unit,
 )
 
@@ -95,6 +96,7 @@ def moulding(x, width, sign):
 
 def hull():
     stations = list(breadths())
+    rng = Random(21)
     inner = []
     keel = []
     for sign in (-1, 1):
@@ -113,6 +115,26 @@ def hull():
                 corners = [a[j-1][0], a[j][0], b[j][0], b[j-1][0]]
                 u,v = normal(i,j), normal(i+1,j)
                 parts[finish].face(corners[::sign], [u,u,v,v][::sign])
+            # Draught marks and chipped boot topping follow the actual
+            # bevel of each strake, including the flare at the stem.
+            low, high = a[5][0], a[6][0]
+            tangent = sub(b[5][0],low)
+            up = unit(sub(high,low))
+            right = mul(unit(tangent),-sign)
+            outward = unit(cross(right,up))
+            mid = add(low,mul(tangent,.5),mul(outward,.022))
+            marks = Decals(mid,right,up)
+            if low[0] < 7.28 <= b[5][0][0]:
+                for j in range(6):
+                    h = .078+.2*j
+                    marks.stripe(IVORY,0,h,.138 if j%2 else .214,.035)
+                    if j in (0,1,4):
+                        marks.stencil(IVORY,(.19,h),{0:"2",1:"4",4:"10"}[j],.124)
+            if -9.5 < low[0] < 9.9:
+                for _ in range(rng.randint(1,4)):
+                    x = rng.uniform(-.4,.4)*length(tangent)
+                    marks.wear(OXIDE,rng,x,rng.uniform(-.096,.04),
+                               rng.uniform(.049,.291),rng.uniform(.016,.099),vertices=7)
 
         inner.append([row[-1][0] for row in sections])
         keel.append([row[0][0] for row in sections])
@@ -154,6 +176,20 @@ def hull():
             proxy((x,side*(width*0.5-0.12),h+0.305),(right-left,0.23,0.62))
 
 
+def chain(q, tie):
+    """Interlocking ovals from the gunwale pin to a tyre shackle."""
+    u,v,w = frame(sub(tie,q))
+    span = length(sub(tie,q))
+    links = max(3,round(span/.164))
+    pitch = span/links
+    for i in range(links):
+        x = add(q,mul(w,pitch*(i+.5)))
+        axis = u if i%2 else v
+        path = [add(x,mul(axis,.052*cos(t)),mul(w,pitch*.637*sin(t)))+(.018,)
+                for t in (tau*j/8 for j in range(8))]
+        tube(IRON,path,4,closed=True)
+
+
 def fenders():
     # Hollow tyre fenders are hung from shackles with unequal chain lengths.
     for side in (-1,1):
@@ -162,20 +198,39 @@ def fenders():
             (-1.34,3.359,0.728),(1.36,3.32,0.62),(3.48,3.2,0.686),(5.64,2.84,0.607)
         ]):
             p = (x,side*(beam_+0.243),1.01+0.127*sin(1.43*i+side))
-            normal = unit((0.273 if i == 6 else -0.19 if i == 0 else 0.,side,-0.098))
+            normal = unit((0.273 if i == 6 else -0.19 if i == 0 else 0.,
+                           side,-.074-.079*sin(1.95*i+side)))
             profile = [
-                (-0.184,0.53),(-0.219,0.79),(-0.142,0.975),(0.135,1.),
-                (0.217,0.899),(0.233,0.662),(0.179,0.523),(-0.184,0.53),
+                (-.184,.53),(-.219,.79),(-.138,.986),(-.031,1.),
+                (-.008,.964),(.017,1.),(.139,.992),(.213,.91),
+                (.233,.822),(.23,.677),(.179,.523),(-.184,.53),
             ]
             shell(BLACK,p,normal,[(z,r*radius) for z,r in profile],22,True)
             proxy(p,(radius*2,radius*2,0.411),normal,True)
-            # Two raised bead rings and the daub of old sidewall paint.
-            shell(IRON,p,normal,[(.221,.701*radius),(.236,.727*radius),
-                                 (.223,.771*radius)],22,True)
+            shell(BLACK,p,normal,[(.222,.762*radius),(.252,.719*radius),
+                                  (.228,.673*radius)],22)
+            # A worn shoulder. The grooves stop at the two sidewalls.
+            u,v,_ = frame(normal)
+            for j in range(22):
+                angle = tau*(j+.16*i)/22
+                radial = add(mul(u,cos(angle)),mul(v,sin(angle)))
+                tangent = cross(normal,radial)
+                at = add(p,mul(radial,radius*.997))
+                def tread(x,y):
+                    return add(at,mul(tangent,x+.28*y),mul(normal,y))
+                parts[BLACK].face([tread(-.038,-.142),tread(.028,-.142),
+                                   tread(.038,.142),tread(-.037,.142)])
+            if i in (0,3,5):
+                angle = 1.53*i+side
+                up = add(mul(u,cos(angle)),mul(v,sin(angle)))
+                origin = add(p,mul(normal,.244),mul(up,.841*radius))
+                wall = Decals(origin,cross(up,normal),up)
+                wall.stripe(LINE,0,0,.143,.024)
+                wall.stripe(IRON,-.052,-.032,.04,.027)
             for s in (-1,1):
                 q = (x+s*0.52,side*beam_,deck(x)+0.514)
-                tie = add(p,(0.318*s,0.,0.59*radius))
-                rod(IRON,q,tie,0.039,6)
+                tie = add(p,(0.318*s,.171*side,0.733*radius))
+                chain(add(q,mul(Y,.141*side)),tie)
                 cylinder(STEEL,q,Y,0.078,0.246,8)
                 cylinder(IRON,add(q,(0,side*.124,0)),Y,.056,.073,6)
                 tube(STEEL,[add(tie,(.081*cos(t),.042*side,.142*sin(t)))+(.019,)
@@ -218,6 +273,16 @@ def portholes():
         box(IRON,add(p,(-0.237,side*0.193,-0.067)),(0.22,0.071,0.068))
 
 
+def deck_lantern(p):
+    """Caged bulkhead light under the spray lip, clear of the door swing."""
+    cylinder(IRON, add(p, (0,0,.057)), Z, .123, .063, 10)
+    cylinder(LAMP, p, Z, .091, .088, 10)
+    cylinder(STEEL, add(p, (0,0,-.055)), Z, .101, .023, 10)
+    for j in range(5):
+        a = tau*j/5
+        cylinder(IRON, add(p, (.096*cos(a),.096*sin(a),0)), Z, .009, .108, 5)
+
+
 def bridge():
     # Rounded deckhouse with an overhanging spray lip. The upper panes
     # rake outwards to keep the bridge instruments out of the reflection.
@@ -239,12 +304,18 @@ def bridge():
     # their top and the distribution panel mounted under the brow.
     loft(NAVY,(.52,0.,4.657),[(0,.41,1.465,0),(.433,.407,1.492,0)],.117)
     box(IRON,(.444,0.,5.855),(.467,2.807,.297))
+    # Keep the watch light below the distribution panel. The separate
+    # luminous surfaces are also inputs to the game's local light bake.
+    box(IRON,(.598,-.449,5.699),(.189,.539,.063))
+    box(LAMP,(.598,-.449,5.658),(.12,.467,.039))
+    deck_lantern((-1.625,0.,3.501))
     for y in (-1.036,-.474,.167,.758):
         box(STEEL,(.703,y,5.827),(.057,.447,.116))
         for z in (4.758,4.918):
             box(DECK,(.94,y,z),(.089,.539,.142))
             box(IVORY,(1.001,y,z),(.044,.217,.042))
     for side in (-1,1):
+        deck_lantern((-.831,side*2.181,3.501))
         rod(IRON,(1.495,side*1.464,4.66),(1.495,side*1.464,6.042),.044)
         box(DECK,(3.362,side*1.177,4.89),(.718,.693,.482))
         cylinder(IVORY,(3.362,side*1.177,5.178),Z,.151,.117)

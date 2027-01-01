@@ -103,8 +103,21 @@ fn surface_bounce(s:Surface,face_n:vec3f,n:vec3f,deck:bool)->vec3f {
     return chart_light(chart_coordinates(desc,uv),n);
 }
 
+// Workshop fittings stay on through the afternoon shift. Varvet's
+// separate electric field is also available with an explicit Studio sun.
+fn working_lights(p:vec3f)->f32{
+    let off=abs(p-vec3f(8.,20.,17.))-vec3f(45.,17.,10.);
+    return 1.-smoothstep(0.,3.4,max(off.x,max(off.y,off.z)));
+}
+fn lamp_output(p:vec3f)->f32{
+    var power=abs(flight.ambient.w);
+    if place_id()==1. {power=max(power,1.9*working_lights(p));}
+    return power;
+}
 fn electric(p:vec3f)->vec3f {
-    if flight.ambient.w<=0. {return vec3f(0.);}
+    var power=flight.ambient.w;
+    if place_id()==1. && power>=0. {power=max(power,0.37*working_lights(p));}
+    if power<=0. {return vec3f(0.);}
     let point=p-vec3f(field_span().xy,0.);
     let dims=brick_count();
     if any(point<vec3f(0.)) || any(point>=4.*vec3f(dims)) {return vec3f(0.);}
@@ -118,5 +131,5 @@ fn electric(p:vec3f)->vec3f {
     // surfaces in room_light. Only add the diffuse spill from this field,
     // both in the room and in the local reflection captures.
     let spill=select(1.,0.068,place_id()==4.);
-    return amplitude*amplitude*(2.*flight.ambient.w*spill);
+    return amplitude*amplitude*(2.*power*spill);
 }

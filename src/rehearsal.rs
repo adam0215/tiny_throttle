@@ -264,7 +264,7 @@ fn settings() -> Result<StudioSettings, Error> {
         reflection: read("TT_REFLECTION", defaults.reflection, 2)?,
         water_quality: read("TT_WATER", defaults.water_quality, 2)?,
         bloom: f32::from(read("TT_BLOOM", 1, 1)? == 1),
-        tone: read("TT_TONE", defaults.tone, 2)?,
+        tone: read("TT_TONE", defaults.tone, 3)?,
         stochastic: read("TT_STOCHASTIC", u32::from(defaults.stochastic), 1)? == 1,
         debug: read("TT_DEBUG", defaults.debug, 8)?,
         ..defaults
@@ -1061,10 +1061,11 @@ mod tests {
 
     #[test]
     fn overrides_reject_values_outside_the_shader_modes() -> Result<(), Error> {
-        assert_eq!(option("TT_TONE", None, 2, 2)?, 2);
-        assert_eq!(option("TT_TONE", Some("0"), 2, 2)?, 0);
-        for value in ["-1", "3", "1.5", ""] {
-            assert!(option("TT_TONE", Some(value), 2, 2).is_err());
+        assert_eq!(option("TT_TONE", None, 3, 3)?, 3);
+        assert_eq!(option("TT_TONE", Some("0"), 3, 3)?, 0);
+        assert_eq!(option("TT_TONE", Some("3"), 0, 3)?, 3);
+        for value in ["-1", "4", "1.5", ""] {
+            assert!(option("TT_TONE", Some(value), 3, 3).is_err());
         }
         Ok(())
     }

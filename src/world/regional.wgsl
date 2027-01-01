@@ -160,6 +160,7 @@ fn regional(s:Surface,face:vec3f,id:u32,edit:bool,sample_mode:bool,exposure:u32)
     let bark=bough;
     let painted=id==22u;
     let is_glass=id==11u || id==25u;
+    let yard=place_id()==1. && !edit && !sample_mode;
     let puddles=(id==16u || id==6u) && (deck || (wet_deck() && abs(p.z-flight.water.w)<0.17 && face.z>0.85));
     let organic=leaf || id==17u || id==23u;
     let scan=array<u32,26>(7,7,7,2,7,2,10,3,10,7,2,10,7,0,1,2,3,4,5,6,7,8,0,5,9,10)[id];
@@ -197,7 +198,9 @@ fn regional(s:Surface,face:vec3f,id:u32,edit:bool,sample_mode:bool,exposure:u32)
     var occlusion=0.;
     var basis=ReliefFrame(vec3f(scale,0.,0.),vec3f(0.,scale,0.));
     if !deck {basis=relief_frame(face,dx,dy,px,py);}
-    let depth=RELIEF_M[scan]*strength;
+    // Keep the paint skin far thinner than the chipped plaster it samples.
+    let lacquer=yard && (id==0u || id==4u);
+    let depth=select(RELIEF_M[scan],0.0014,lacquer)*strength;
     let relief=depth*(1.-smoothstep(0.52,2.4,footprint/max(depth,0.00001)))*(1.-smoothstep(6.,16.,d));
     var a=Sampled(vec3f(1.),1.,vec2f(0.),roughness,0.5);
     if bark {
@@ -236,8 +239,54 @@ fn regional(s:Surface,face:vec3f,id:u32,edit:bool,sample_mode:bool,exposure:u32)
     var rough=roughness+(a.rough-0.66)*0.38;
     var wet=0.;
     var damp=0.;
+    var contact=1.;
     let rim=(0.5-abs(local))*extent;
     let edge=max(0.,min(max(rim.x,rim.y),min(max(rim.x,rim.z),max(rim.y,rim.z))));
+    // The green evacuation diffusers share the enamel sheet's bottom row.
+    if yard && id==2u && s.color.g>2.*s.color.r && extent.x>2.*extent.z && abs(local.y)>0.475 {
+        let label=vec2f(0.5+select(local.x,-local.x,local.y>0.),0.5-local.z);
+        let uv=(vec2f(66.,194.)+label*vec2f(156.,60.))/256.;
+        let lod=clamp(log2(max(1.,footprint*160./extent.x)),0.,4.);
+        let print=textureSampleLevel(grain_maps,detail_filter,uv,15,lod).x;
+        tint=mix(color,vec3f(0.971,1.,0.93),print);
+    }
+    if yard && scan==2u {
+        // The 1x1 tail of the steel scan is (86,84), a large constant
+        // slope. Restore a level average at every mip before lighting.
+        a.slope+=vec2f(0.328,0.338);
+    }
+    if lacquer {
+        let rain=yard_runoff(p,face,footprint);
+        tint=color*(0.92+0.12*rain.x+0.08*patina-0.115*rain.y)*mix(vec3f(1.),a.tint,0.21);
+        tint=pitted(tint,a,edge,rain,footprint,patina);
+        rough=roughness+0.29*(rain.x-0.5)+0.15*rain.y+0.14*rain.z;
+        a.slope=(a.slope+vec2f(0.046,0.066))*0.31;
+        let tag=round(s.color.w);
+        if id==0u && tag>=11. && tag<=14. && abs(local.y)>0.475 {
+            tint=plate_print(s,tag,local,rain,footprint,color);
+            rough=0.361+0.24*rain.y;
+        }
+        if face.z>0.85 && p.z>7. && p.z<7.045 {
+            let paint=apron_field(p.xy);
+            let flake=weather_noise(p.xy*15.3);
+            let margin=1.-smoothstep(0.,0.029+footprint,edge+0.51*footprint);
+            let abrasion=0.49*a.height+rain.x*0.25+0.26*flake+0.17*paint.b+0.143*margin;
+            let voids=smoothstep(0.538,0.727,abrasion);
+            let crumb=saturate(0.955-0.91*voids-0.75*rain.z-0.218*paint.a);
+            let foundation=select(vec3f(0.282,0.289,0.297),vec3f(0.459,0.453,0.438),p.y>0. && p.y<41.);
+            tint=mix(foundation,color,crumb)*(0.77+rain.x*0.207+0.093*flake);
+            rough=0.58+0.24*voids;
+            contact=1.-0.74*paint.g;
+        }
+    }
+    if yard && id==7u {
+        // Scuffed rubber blooms dusty grey, darkens under spray.
+        let film=yard_runoff(p,face,footprint);
+        let dust=smoothstep(0.31,0.66,film.x-0.143*film.y+0.162*face.z);
+        tint=mix(tint,vec3f(0.243,0.241,0.219),dust*0.44);
+        rough=0.657+0.16*dust+0.11*(a.rough-0.58);
+        a.slope*=0.43;
+    }
     if id==24u {
         // Sand fills low joints. Traffic scours the crowns clean while
         // sheltered joints along the long kerbs collect organic matter.
@@ -266,7 +315,34 @@ fn regional(s:Surface,face:vec3f,id:u32,edit:bool,sample_mode:bool,exposure:u32)
         tint*=mix(vec3f(0.85,0.88,0.97),vec3f(1.14,1.21,1.02),fired);
         tint*=0.79+0.21*a.ao;
     }
-    if steel || painted {
+    if yard && (id==3u || id==5u || id==10u) {
+        let brushed=yard_runoff(p,face,footprint);
+        let polish=saturate(0.53+0.69*(a.height-0.5)+0.73*(patina-0.5)+0.29*face.z);
+        let corrosion=smoothstep(0.44,0.92,0.49*brushed.x+0.61*brushed.y+0.42*brushed.z-0.18*polish);
+        let steel_color=mix(tint,vec3f(0.468,0.496,0.508),polish*0.23);
+        tint=mix(steel_color,vec3f(0.346,0.198,0.113)*a.tint,corrosion);
+        rough=clamp(roughness+0.32*(brushed.x-0.43)+0.32*corrosion-0.15*polish,0.194,0.914);
+        a.slope*=0.34+0.412*corrosion;
+        metal*=0.83-0.71*corrosion;
+        // A wheel keeps a narrow bright crown polished along each rail.
+        if id==10u && extent.x>100. && extent.y<0.24 && abs(p.z-7.)<0.06 {
+            let taper=abs(local.y)*2.;
+            let clean=1.-smoothstep(0.43,0.91,taper+0.21*(brushed.x-0.5));
+            let oxide=vec3f(0.391,0.229,0.143)*mix(0.64,1.12,brushed.x);
+            tint=mix(oxide,vec3f(0.662,0.666,0.654),0.84*clean);
+            rough=mix(0.69,0.316+0.11*brushed.y,clean);
+            metal=mix(0.22,0.83,clean);
+            a.slope*=vec2f(1.-clean*0.91,1.-clean*0.29);
+        }
+    }
+    if yard && steel {
+        let rain=yard_runoff(p,face,footprint);
+        let coat=ship_paint(color,a,rain,patina,edge,footprint,wear);
+        tint=coat.tint;
+        metal=coat.metal;
+        rough=coat.rough;
+        a.slope*=0.71;
+    }else if steel || painted {
         let exposure=saturate(0.38*face.z+0.5+0.8*(patina-0.53));
         let abrasion=1.-smoothstep(0.,0.018+footprint,edge+0.4*footprint);
         let flakes=0.76*(1.-a.ao)+0.54*(1.-a.tint.b)+0.4*exposure+0.45*abrasion;
@@ -284,9 +360,26 @@ fn regional(s:Surface,face:vec3f,id:u32,edit:bool,sample_mode:bool,exposure:u32)
             a.slope*=0.58;
         }
     }
-    if id==14u {
+    if yard && id==14u {
+        let rain=yard_runoff(p,face,footprint);
+        tint=yard_brick(color,a,rain,patina,(0.5-local.z)*extent.z);
+    }else if id==14u {
         let grout=smoothstep(0.22,0.49,a.tint.b-a.tint.r+0.43*(1.-a.ao));
         tint=mix(tint,vec3f(0.61,0.56,0.51)*a.tint,grout*0.79);
+    }
+    if yard && id==6u && abs(face.z)<0.6 {
+        tint=cast_wall(p,face,local,extent,footprint,color,a,patina);
+        a.slope*=0.58;
+    }
+    let apron=deck && yard;
+    if apron {
+        let surface=apron_finish(p.xy,color,a,id==6u,patina,footprint);
+        tint=surface.pigment;
+        rough=surface.rough;
+        a.slope=surface.slope;
+        wet=surface.wet;
+        damp=surface.damp;
+        contact=surface.ambient;
     }
     if id==6u || id==16u || id==24u {
         // Exposed aggregate is much smaller than the parent scan. Project
@@ -300,21 +393,22 @@ fn regional(s:Surface,face:vec3f,id:u32,edit:bool,sample_mode:bool,exposure:u32)
             let grit=textureSampleLevel(decal_map,detail_filter,r*uv,7,lod);
             let aggregate=grit.w-0.5;
             a.slope+=transpose(r)*(grit.xy-0.5)*(close*0.78);
-            tint*=1.+close*0.28*aggregate;
+            tint*=1.+close*select(0.28,0.59,apron)*aggregate;
             rough+=close*0.25*(grit.z-0.6);
         }
-        rough=max(rough,0.79+0.12*(patina-0.5));
+        if !apron {rough=max(rough,0.79+0.12*(patina-0.5));}
         if face.z>0.93 && id==6u && min(extent.x,extent.y)>5. {
             let size=vec2f(6.14,4.52);
             let joint=(fract((p.xy+vec2f(0.71,0.83))/size+0.5)-0.5)*size;
-            let width=0.005+0.012*(1.-a.height);
+            let chip=select(0.,smoothstep(0.44,0.82,1.-a.height),apron);
+            let width=0.005+0.012*(1.-a.height)+0.021*chip*chip;
             let aa=max(footprint,0.002);
             let channel=(1.-smoothstep(vec2f(width-aa),vec2f(width+aa),abs(joint)))*min(1.,width/aa);
-            tint*=1.-0.43*max(channel.x,channel.y);
+            tint*=1.-(0.43+0.29*chip)*max(channel.x,channel.y);
             a.slope-=sign(joint)*channel*0.51;
         }
     }
-    if puddles {
+    if puddles && !apron {
         let pool=patina*0.49+weather_noise(p.xy*vec2f(0.33,0.72))*0.31+0.20*(1.-a.height);
         // Capillary staining extends outside the optically flat part.
         wet=smoothstep(0.606,0.704,pool);
@@ -324,20 +418,40 @@ fn regional(s:Surface,face:vec3f,id:u32,edit:bool,sample_mode:bool,exposure:u32)
         let film=film_at(p,select(porous,0.16,metallic>0.4),patina-a.height*0.19);
         wet=film.x;
         damp=film.y;
+        if yard && abs(face.z)<0.74 {
+            // Persistent staining above the moving wet meniscus. Salt
+            // deposits sit above the algae, following vertical rust runs.
+            let salt=yard_runoff(p,face,footprint);
+            let line=p.z-mean_level()-0.156*(salt.x-0.5)-0.039*a.height-0.071*salt.y;
+            let weed=1.-smoothstep(0.024,0.193,line);
+            let crust=(1.-smoothstep(0.012,0.107,abs(line-0.147)))*salt.y;
+            let tarnish=mix(vec3f(0.16,0.197,0.135),vec3f(0.39,0.328,0.164),salt.x);
+            tint=mix(tint,tarnish,weed*(0.39+0.15*salt.y));
+            tint=mix(tint,vec3f(0.67,0.636,0.502),crust*0.379);
+            rough+=crust*0.36;
+        }
     }
     let bump=select(0.88,1.22,organic || id==6u || id==16u)*strength*(1.-0.98*wet);
     let detail_n=from_slope(face,basis,a.slope*bump);
     // Normals facing away from the pilot should not become pinpricks of
     // sky. Fade perturbations close to the geometric horizon.
     let g=smoothstep(0.,0.35,-dot(face,ray));
-    let n=normalize(mix(face,detail_n,0.24+0.76*g));
+    var n=normalize(mix(face,detail_n,0.24+0.76*g));
+    if yard && is_glass {
+        let window=yard_glass(s,n,local,footprint);
+        n=window.n;
+        rough+=0.24*window.dirt;
+        tint=mix(tint,vec3f(0.447,0.487,0.452),0.53*window.dirt);
+        tint*=0.69+0.41*window.age;
+    }
     rough=clamp(mix(rough-0.14*damp,0.096,wet)+0.24*curvature,0.078,0.98);
     let variance=distant*smoothstep(0.43,0.61,rough)*(1.-saturate(metal*8.));
     rough+=max(0.,0.74-rough)*variance;
     let base=pigment(min(tint,vec3f(1.)))*(1.-damp*0.27)*(1.-wet*0.24);
     var gi=vec3f(0.48,0.56,0.70)+0.23*face.z;
     if !sample_mode {
-        gi=surface_bounce(s,face,face,deck)*foot_light(p,face);
+        gi=surface_bounce(s,face,face,deck);
+        if !apron {gi*=foot_light(p,face);}
     }
     gi*=(0.24+0.76*a.ao)*clamp(1.+0.26*(a.height-0.5),0.81,1.11);
     // Narrow members can straddle two dark volume cells while still
@@ -358,6 +472,11 @@ fn regional(s:Surface,face:vec3f,id:u32,edit:bool,sample_mode:bool,exposure:u32)
     }
     if sun>0.02 {sun*=1.-occlusion;}
     if !sample_mode {gi+=electric(p+face*0.16);}
+    gi*=contact;
+    if yard && !deck {
+        let outdoor=saturate(0.28+0.77*face.z);
+        gi=gi*vec3f(1.09,1.13,1.16)+(0.021+0.038*outdoor)*flight.ambient.rgb;
+    }
     if choices().y!=0u && choices().y!=7u {
         return inspect_surface(p,base,n,rough,gi,sun,abs(s.local.z)>2.99 || s.local.z>1.);
     }
@@ -403,7 +522,8 @@ fn regional(s:Surface,face:vec3f,id:u32,edit:bool,sample_mode:bool,exposure:u32)
         let film=fresnel(dot(-ray,n),vec3f(0.0204));
         lit=mix(lit,mirror,film*wet);
     }
-    if id==12u || id==2u {lit+=base*(1.72*abs(flight.ambient.w));}
+    if apron {lit*=mix(0.27+0.73*contact,1.,sun*0.57);}
+    if id==12u || id==2u {lit+=base*(1.72*lamp_output(p));}
     if sample_mode {return output_light(lit);}
     if exposure==SHORE || exposure==CAUSTICS {lit+=base*reflected_web(p,face,px,py,d);}
     return output_light(mist(lit,ray,d));
@@ -452,16 +572,29 @@ fn pane(s:Surface,inside:bool)->vec4f{
     let tint=linear_rgb(select(s.color.rgb,flight.finish.rgb,edit));
     let delta=s.point-flight.eye_showcase.xyz;
     let ray=normalize(delta);
-    let n=normalize(s.normal)*select(1.,-1.,inside);
+    var n=normalize(s.normal)*select(1.,-1.,inside);
+    let yard=place_id()==1. && !edit;
+    var dirt=0.;
+    var density=select(0.195,0.11,inside);
+    var rough=select(flight.palette[11].x,flight.finish.w,edit);
+    if yard {
+        let local=s.local-vec3f(0.,0.,select(0.,2.,s.local.z>1.));
+        let span=pixel_span(dpdx(s.point),dpdy(s.point));
+        let window=yard_glass(s,n,local,span);
+        n=window.n;
+        dirt=window.dirt;
+        density=0.058+0.29*dirt+0.081*window.age;
+        rough=0.085+0.269*dirt;
+    }
     let cos_i=saturate(dot(-ray,n));
-    let rough=select(flight.palette[11].x,flight.finish.w,edit);
     let fres=fresnel(cos_i,vec3f(0.042)).x;
-    let absorption=select(0.195,0.11,inside)/max(0.51,cos_i);
+    let absorption=density/max(0.51,cos_i);
     let alpha=fres+(1.-fres)*absorption;
     let r=reflect(ray,n);
     let sky=textureSampleLevel(dome,linear_filter,r,rough*3.).rgb;
     let light=mix(radiance(s.point,r,rough),sky,0.44*smoothstep(-0.4,0.6,r.z));
-    let haze=tint*(0.14*flight.ambient.rgb+bounce(s.point+0.12*n,n));
+    let residue=mix(tint,vec3f(0.224,0.205,0.159),0.73*dirt);
+    let haze=residue*(0.14*flight.ambient.rgb+bounce(s.point+0.12*n,n));
     let color=mix(haze,light,fres/alpha);
     return vec4f(mist(color,ray,length(delta)),alpha);
 }

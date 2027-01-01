@@ -9,7 +9,11 @@ fn penumbra_filter(depth:texture_depth_2d,uv:vec2f,z:f32,softness:f32,scale:f32,
         let dim=textureDimensions(depth);
         let blocker=textureLoad(depth,vec2i(uv*vec2f(dim)),0);
         let radius=clamp((z-blocker)*flight.shadow_scale.z*0.00465,min_width,0.24);
-        let w=flight.shadow_scale.xy*(radius*softness*scale);
+        // Keep the same five hardware comparisons. The full Varvet atlas
+        // covers 490 by 284 m. Its texels project to unequal lengths on a
+        // hull, so cover a fraction of a texel on both axes at contact.
+        var w=flight.shadow_scale.xy*(radius*softness*scale);
+        if place_id()==1. {w=max(w,vec2f(0.843*softness)/vec2f(dim));}
         let a=vec2f(0.91,0.38)*w;
         let b=vec2f(-0.38,0.91)*w;
         visible=(visible*2.+textureSampleCompareLevel(depth,filtering,uv+a,z)

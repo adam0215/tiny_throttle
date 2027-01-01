@@ -41,13 +41,31 @@ fn agx(c:vec3f)->vec3f {
 
 fn output_light(hdr:vec3f)->vec4f {return vec4f(max(hdr,vec3f(0.)),1.);}
 
-fn tonemap(hdr:vec3f)->vec4f {
-    let c=max(hdr*flight.key.a,vec3f(0.));
-    var linear=neutral(c);
-    if select(TONE,flight.air.w,LIVE)==1. {linear=agx(c);}
-    if select(TONE,flight.air.w,LIVE)==2. {
+// Film response in linear light. A small mix between colour channels
+// keeps bright paint in gamut. Lens falloff precedes the shoulder so
+// specular highlights survive at the edges of the sensor.
+fn emulsion(rgb:vec3f,uv:vec2f,pixel:vec2f)->vec3f{
+    let luma=dot(rgb,vec3f(0.2126,0.7152,0.0722));
+    let offset=(uv-0.5)*vec2f(1.34,1.);
+    let shadow=1.-smoothstep(0.012,0.31,luma);
+    let wb=mix(vec3f(1.055,1.032,1.002),vec3f(0.973,1.042,1.106),shadow);
+    let c=mix(rgb,vec3f(luma),0.176)*wb*(1.076-0.154*dot(offset,offset));
+    let response=(c*(1.049*c+0.048)+vec3f(0.00027,0.00031,0.00035))/(c*(c+0.294)+0.163);
+    // A fixed sub-code dither breaks up the 8-bit bands in smooth mist.
+    let dither=fract(52.982*fract(dot(pixel,vec2f(0.06711056,0.00583715))))-0.5;
+    return saturate(response+(0.0108*sqrt(response)+0.000075)*dither);
+}
+
+fn tonemap(hdr:vec3f,uv:vec2f,pixel:vec2f)->vec4f {
+    let eye=select(1.,1.+0.48*flight.solar.w,place_id()==1.);
+    let c=max(hdr*(flight.key.a*eye),vec3f(0.));
+    let response=select(TONE,flight.air.w,LIVE);
+    var linear=vec3f(0.);
+    if response==3. {linear=emulsion(c,uv,pixel);}
+    else if response==2. {
         linear=textureSampleLevel(tony,linear_filter,(c/(c+1.))*(47./48.)+0.5/48.,0.).rgb;
-    }
+    }else if response==1. {linear=agx(c);}
+    else {linear=neutral(c);}
     if flight.sun.w==0. {linear=srgb(linear);}
     return vec4f(linear,1.);
 }

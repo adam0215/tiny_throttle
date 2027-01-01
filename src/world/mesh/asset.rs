@@ -115,6 +115,7 @@ catalog! {
     HERBARIUM, HERBARIUM_ID, Herbarium, "herbarium";
     KRUS, KRUS_ID, Krus, "krus";
     UGN, UGN_ID, Ugn, "ugn";
+    FITTERS, FITTERS_ID, Fitters, "fitters";
 }
 
 pub(super) fn part(model: u16, group: u16) -> Option<&'static Part> {
@@ -168,6 +169,19 @@ pub(super) fn append(profiles: &mut Profiles, model: u16, group: u16, near: bool
     let size = Vec3::from_array(part.size);
     let mesh = if near { &part.near } else { &part.far };
     let stem = stem_origin(model);
+    // The angled desk lamp sits less than a metre above the drawings.
+    // Resolve its small pool on the receiving vertices, in model space.
+    // The electric volume handles spill at the scale of the workshop.
+    let task = if usize::from(model) == FITTERS_ID {
+        FITTERS
+            .pack
+            .parts
+            .iter()
+            .find(|p| p.paint[3] == 2.)
+            .map(|p| Vec3::from_array(p.center))
+    } else {
+        None
+    };
     let base =
         u16::try_from(profiles.vertices.len()).unwrap_or_else(|_| unreachable!("local profile"));
     profiles.vertices.extend(mesh.vertices.iter().map(|v| {
@@ -176,6 +190,18 @@ pub(super) fn append(profiles: &mut Profiles, model: u16, group: u16, near: bool
         // unit profile's transform. Undo this normalization for normals.
         let normal = (Vec3::from_array(v.normal) * size).normalize();
         let mut vertex = Vertex::new(local, normal);
+        // The 918 mm beech top masks the drawers and lower shelf.
+        if let Some(bulb) = task
+            && v.point[2] + FITTERS.pack.size[2] * 0.5 > 0.914
+        {
+            let r = bulb - Vec3::from_array(v.point);
+            let l = r.normalize_or_zero();
+            let axis = Vec3::new(0.46, 0.209, 1.).normalize();
+            let cone = ((l.dot(axis) - 0.59) * 2.85).clamp(0., 1.);
+            let cosine = l.dot(Vec3::from_array(v.normal)).max(0.);
+            vertex.bevel[0] = 0.46 * cosine * cone * cone / (0.17 + r.length_squared());
+            vertex.bevel[2] = 13.;
+        }
         if let Some(origin) = stem {
             // Free length squared keeps both position and slope fixed at
             // the lip. Tag 12 in the unused UV lane enables the kitchen jet.

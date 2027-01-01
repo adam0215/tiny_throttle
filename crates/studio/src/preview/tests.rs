@@ -1,6 +1,24 @@
 use super::*;
 
 #[test]
+fn yard_photographs_keep_their_tone_across_location_changes() -> Result<(), String> {
+    let mut p = Preview::default();
+    p.command("world varvet; shot shift; bake final")?;
+    assert_eq!(p.settings.tone, 3);
+    assert_eq!(p.settings.place, Place::Varvet);
+    assert_eq!(p.bake, Some(Bake::Final));
+    p.command("world skaret; tone agx; world varvet; shot moored")?;
+    assert_eq!(p.settings.tone, 3);
+    p.command("tone neutral; shot fitters; tone film")?;
+    assert_eq!(p.settings.tone, 3);
+    let mut copy = Preview::default();
+    copy.command(&p.export())?;
+    assert_eq!(copy.settings.tone, p.settings.tone);
+    assert_eq!(copy.settings.place, Place::Varvet);
+    Ok(())
+}
+
+#[test]
 fn presets_keep_all_rotor_discs_visible() {
     for angle in [Angle::ThreeQuarter, Angle::Front, Angle::Side, Angle::Top] {
         for size in [[520., 900.], [940., 720.], [1450., 560.]] {

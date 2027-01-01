@@ -47,7 +47,7 @@ TT_WORLD=varvet cargo fly --gallery tug
 
 The [pilot launch](launch.py) draws 740 mm and sits beside the pile-supported slipway. The [yard forklift](forklift.py) carries an open mast, two independent fork contacts and steering gear. Use the same build commands with `launch` or `forklift` as the file stem. Check `--gallery pilot`, `--gallery berth` and `--gallery truck` for their placements in Varvet.
 
-The [freight container](container.py) and [cable reel](reel.py) put the replaceable finish first. `asset::variant` can repaint the corrugated steel or cable per instance. Secondary finishes, profiles and collision shapes remain shared. Check the different sizes and finishes with `TT_WORLD=varvet cargo fly --gallery quay`.
+The [freight container](container.py) and [cable reel](reel.py) put the replaceable finish first. `asset::variant` can repaint the corrugated steel or cable per instance. Secondary finishes, profiles and collision shapes remain shared. Check the different sizes and finishes with `TT_WORLD=varvet cargo fly --gallery quay`. Keep the loose end in [cargo.rs](../src/world/blueprint/varvet/district/cargo.rs) tangent to the winding in the shop.
 
 The [hook block](hoist.py), [lifting chain](sling.py) and [plate stock](plates.py) share the same source geometry in the hall, on the quay and in Studio. In the [crane assembly](../src/world/blueprint/varvet/cranes.rs) the four cables meet the machined grooves 536 mm below the top of the block. The chain hangs from its own master link. Every bundle of plates rests on a separate row of wooden bearers.
 
@@ -70,10 +70,10 @@ The [steel fanlight](fanlight.py) uses a mix of fixed panes and tilting hoppers.
 
 The [operator stations](operators.py) share a suspension seat and controls between the crane cab and the two wheelhouses. Rebuild `cabin`, `launch` and `workboat` together after changing the station. The transparent shells use a single layer of glazing without top and bottom caps.
 
-The [wire-feed cart](welder.py) stands beside the rolled steel. The [drum winch](winch.py) sits on the old slipway. The lowest point of each tyre and the bedplate set the respective floor datums. Check both installations and the passage between the workbenches in Studio or through the gallery.
+The [wire-feed cart](welder.py) stands beside the rolled steel. The [drum winch](winch.py) sits on the old slipway. The [fitter's bench](fitters.py) faces into the plate shop. Its task lamp illuminates the subdivided worktop and lines plan. When changing the angle of the shade, match the lamp axis in [asset.rs](../src/world/mesh/asset.rs). Check all three installations and the passage between the workbenches in Studio or through the gallery.
 
 ```sh
-for part in welder winch; do
+for part in welder winch fitters; do
     python3 "art/$part.py"
     scripts/compile-model "target/$part.glb" "art/$part.fmp"
     TT_WORLD=varvet cargo fly --gallery "$part"

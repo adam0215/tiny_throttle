@@ -350,7 +350,7 @@ impl Control {
             Focus => {
                 let _ = p.focus_block();
             }
-            Tone => p.settings.tone = (p.settings.tone + 1) % 3,
+            Tone => p.settings.tone = (p.settings.tone + 1) % 4,
             Reflection => p.settings.reflection = (p.settings.reflection + 1) % 3,
             Stochastic => p.settings.stochastic = !p.settings.stochastic,
             BakeScene(quality) => p.bake = Some(quality),

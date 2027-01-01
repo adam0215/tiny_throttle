@@ -56,7 +56,10 @@ Press **Right** on a drone row and **A** on its sliders icon to tune that aircra
 - **Parallax-corrected reflection probes** — Up to twelve local captures combine six editable probes with positions chosen from scene geometry. A spatial index limits the set sampled at each pixel.
 - **Coastal water** — Shared planar reflections, depth-dependent absorption, shallow-water refraction and moving caustics carry light between the shore and water.
 - **Surface detail** — Compressed scans supply relief, roughness and normal variation. Transparent windows reveal modelled interiors.
+- **Varvet** — A baked distance field grounds the machinery on the wet quay. Follow the tyre marks through the doors to see the light from the high windows reflected between the rails.
 - **Dynamic rotor shadows** — Slow blades cast individual shadows. At high RPM, the renderer estimates how much sunlight the spinning blades block.
+
+Run `TT_WORLD=varvet cargo fly --gallery shift` to save the afternoon view to `target/varvet-shift.png`. Try `running` at rail height, `fitters` at the workbench, or `moored` and `waterline` beside the tug. Set `TT_HOUR=0` for the night shift. Studio and the game share these [camera positions](src/world/places.rs) and Varvet's Film tone curve.
 
 ## Run
 

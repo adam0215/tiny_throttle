@@ -291,10 +291,21 @@ fn decode_display_swatches_before_baking_diffuse_light() {
 #[ignore = "Measure uncached full-sized worlds apart from the hot build"]
 fn rehearse_all_field_sizes() {
     use crate::world::Place;
-    for place in Place::ALL.into_iter().filter(|&p| p != Place::Blueprint) {
+    let presets = Place::ALL
+        .into_iter()
+        .filter(|&p| p != Place::Blueprint)
+        .map(|p| (p, Quality::Quality))
+        .chain([(Place::Varvet, Quality::Quick)]);
+    for (place, quality) in presets {
         let scene = Scene::at(place);
-        let sun = place.lighting().sun();
-        let data = for_scene(&scene, sun, Quality::Quality, false);
+        let settings = place.lighting();
+        let data = prepare_fields(
+            &scene,
+            settings.sun(),
+            quality,
+            None,
+            settings.separate_lights(),
+        );
         let volume = Volume::new(place);
         let prefix = volume.count() + 6 * scene.batch.surfaces().count();
         eprintln!(
@@ -305,10 +316,36 @@ fn rehearse_all_field_sizes() {
             data.chart_size,
             data.chart_height
         );
-        assert!(data.chart_size <= 2048 && data.chart_height <= 2048);
+        let rows = if place == Place::Varvet {
+            assert!(data.floor.is_empty());
+            assert_eq!(data.chart_size, apron::WIDTH);
+            assert!(data.chart_height > apron::HEIGHT);
+            let field = data
+                .charts
+                .rchunks_exact(4)
+                .take((apron::WIDTH * apron::HEIGHT) as usize);
+            // Clearance, occlusion, tyre deposits and wear all survive the
+            // combined upload. The shore atlas owns the generic contacts.
+            let mut peaks = [0u8; 4];
+            for pixel in field {
+                for (peak, &channel) in peaks.iter_mut().zip(pixel) {
+                    *peak = (*peak).max(channel);
+                }
+            }
+            assert!(peaks.into_iter().all(|b| b > 128));
+            apron::HEIGHT
+        } else {
+            0
+        };
+        assert!(data.chart_size <= 2048 && data.chart_height - rows <= 2048);
+        assert_eq!(
+            data.charts.len(),
+            (data.chart_size * data.chart_height * 4) as usize
+        );
         assert!(data.charts.len() >= 4 * prefix);
         assert!(data.brick_dims.into_iter().max().is_some_and(|d| d <= 2048));
         assert!(data.bricks.len() < 100 * 1024 * 1024);
+        let intervals = if quality == Quality::Quick { 4 } else { 8 };
         for at in place.starts() {
             let at = Vec3::from_array(at);
             let mut found = false;
@@ -318,7 +355,7 @@ fn rehearse_all_field_sizes() {
                     .as_chunks::<4>()
                     .0
                     .get(id)
-                    .is_some_and(|v| v[3] >> 4 == 8);
+                    .is_some_and(|v| v[3] >> 4 == intervals);
             });
             assert!(found, "no local refinement around {} {at}", place.name());
         }

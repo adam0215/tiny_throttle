@@ -25,7 +25,7 @@ fn reflect_model(i:Instance,h:f32)->Mirrored{
     let p=m*vec4f(i.p,1.);
     let n=normalize(m*vec4f(i.normal/(s*s),0.));
     var reflected=reflect_geometry(p,n,i.color.rgb,h);
-    reflected.emission=select(0.,1.72*abs(flight.ambient.w),i.color.w==2. || i.color.w==16.);
+    reflected.emission=select(0.,1.72*lamp_output(p),i.color.w==2. || i.color.w==16.);
     return reflected;
 }
 
@@ -390,6 +390,26 @@ fn water_light(p:vec3f,slope:vec2f,energy:f32,dx:vec2f,dy:vec2f)->vec3f{
     let wash_phase=reach*11.7+time*5.61+sample.z*1.72;
     let eddy=(bank+current*0.3)*sin(wash_phase)*edge*0.021*(field.x+length(current));
     var bend=sample.xy*0.096*calm+swell+eddy;
+    let yard=place_id()==1.;
+    var streak=0.;
+    var agitation=0.;
+    if yard {
+        // Capillary slopes travel with the wind, broken up by patches
+        // of oil and sheltered by the sheet piles of the harbour.
+        let crosswind=vec2f(0.855,0.519);
+        let q=p.xy-current_shift;
+        let lanes=vec2f(dot(crosswind,q),dot(vec2f(-crosswind.y,crosswind.x),q));
+        let lane_sample=yard_weather(lanes*vec2f(0.37,0.101)-vec2f(0.028,0.064)*time,footprint*0.37);
+        streak=smoothstep(0.37,0.73,lane_sample.x+0.086*sample.z);
+        let sail=mix(0.43,1.08,saturate(field.x+0.12));
+        let ripple=sample.xy*(0.061+0.159*streak)*sail;
+        let back=vec2f(-bank.y,bank.x);
+        let fade=edge*(1.-smoothstep(0.041,0.128,footprint));
+        let phase=reach*17.53+sin(dot(q,vec2f(1.371,-0.865))+time)+time*3.481+sample.z*2.83;
+        let rebound=(bank*0.019*sin(phase)+back*0.014*sample.z)*fade;
+        bend=swell+eddy+ripple+rebound;
+        agitation=fade*smoothstep(0.29,0.59,sample.z+0.42*lane_sample.y+0.06*sin(phase));
+    }
     let jet=rotor_jet(p);
     if jet.z>0. {
         let radius=length(jet.xy);
@@ -409,6 +429,12 @@ fn water_light(p:vec3f,slope:vec2f,energy:f32,dx:vec2f,dy:vec2f)->vec3f{
     let incident=direct_shadow(p,vec3f(0.,0.,1.));
     let sea=flight.scatter.rgb*(1.-0.65*flow.w);
     var body=sea;
+    if yard {
+        // The sheltered side of a hull sees a smaller patch of sky.
+        let pool=1.-0.43*edge-0.178*flow.z;
+        let colour=mix(vec3f(0.59,0.796,0.82),vec3f(1.48,1.28,1.012),streak);
+        body*=colour*pool;
+    }
     if bed.x<4.4 {
         let refracted=refract(ray,n,0.7502);
         let hit=trace_bed(p,refracted,bed);
@@ -449,6 +475,10 @@ fn water_light(p:vec3f,slope:vec2f,energy:f32,dx:vec2f,dy:vec2f)->vec3f{
         foam*=1.-smoothstep(60.,110.,dist);
     }
     foam=max(foam,impact.z*(0.39+0.52*sample.z));
+    if yard {
+        let froth=(0.028+0.124*edge)*agitation*agitation;
+        foam=max(foam,froth);
+    }
     let bubbles=flight.ambient.rgb*vec3f(0.65,0.76,0.73)*(0.28+0.65*incident);
     return mist(mix(color,bubbles,foam),ray,dist);
 }

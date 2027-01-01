@@ -1,5 +1,6 @@
 //! Static indirect light fields for the game and Studio. All bake work is
 //! confined to scene preparation. Textures are RGBA8 linear, X fastest.
+mod apron;
 mod bricks;
 mod charts;
 mod field;
@@ -108,6 +109,44 @@ fn addresses(charts: &[u8], cells: usize, receivers: usize, lamps: Vec<u32>) -> 
     index
 }
 
+// A material group spans many independently modelled parts. Treating it
+// as one fitting undercounts the detail on the two ends of long assemblies.
+// Cast a vote in each outer third along the broad axis. A single extra
+// vote per end is sufficient, even for thousands of hidden chain links.
+pub(super) fn shadow_features(
+    surfaces: &[super::mesh::Surface],
+    place: super::Place,
+) -> Vec<glam::Vec4> {
+    let mut features = Vec::with_capacity(surfaces.len());
+    for &s in surfaces {
+        let weight = if s.paint[3] == 2. {
+            10.
+        } else if s.size.min_element() < 0.1 {
+            1.
+        } else {
+            0.35
+        };
+        features.push(s.center.extend(weight));
+        if place == super::Place::Varvet {
+            // Reserve the extra weight for features lost on the far mesh.
+            // Suppress small groups and favour dense fittings over sheets.
+            let detail = s.fine_triangles().saturating_sub(512);
+            if detail != 0 {
+                let score = 0.5 * (detail as f32 / 192.).powi(2);
+                let wide = if s.size.x >= s.size.y {
+                    Vec3::X
+                } else {
+                    Vec3::Y
+                };
+                let delta = s.rotation * (wide * s.size / 3.);
+                features.push((s.center - delta).extend(score));
+                features.push((s.center + delta).extend(score));
+            }
+        }
+    }
+    features
+}
+
 /// Prewarm the same CPU assets as the renderer and verify them from disk.
 /// The GPU's sun maps, environment captures and shader pipelines remain tied
 /// to the active Metal device and are prepared when the renderer starts.
@@ -196,7 +235,7 @@ pub(super) fn for_settings(
         settings.sun(),
         quality,
         Cache::local().as_ref(),
-        settings.time.is_some(),
+        settings.separate_lights(),
     )
 }
 
@@ -240,8 +279,12 @@ fn prepare_fields(
     };
     let bricks = bricks::Layout::new(&solids, quality, grid);
     let charts = charts::Layout::new(&surfaces, quality, grid.volume);
+    let yard = scene.place == super::Place::Varvet;
     let mut contacts = DefaultHasher::new();
     contacts.write(b"directional-face-ao-v4");
+    if yard {
+        contacts.write(b"oriented-contacts-v1");
+    }
     contacts.write_u32(grid.volume.span.to_bits());
     contacts.write_u32(charts.size);
     contacts.write_u32(charts.height);
@@ -311,15 +354,21 @@ fn prepare_fields(
     });
     // A cached composite already contains the intermediate contact term.
     // Only read that file when the sun or incident light actually changed.
-    let floor = stages.resolve(4, composite.finish(), floor_bytes, |stages| {
-        if scene.place == super::Place::Koket {
-            return interior::contacts(grid.floor, &physical);
-        }
-        let contact = stages.resolve(3, floor_key.finish(), floor_bytes, |_| {
-            field::floor(grid, &solids)
-        });
-        light::compose(grid, &irradiance, contact)
-    });
+    let floor = if yard {
+        // The water atlas already supplies the generic footprint map.
+        // Use the two floor cache slots for the shipyard's apron instead.
+        Vec::new()
+    } else {
+        stages.resolve(4, composite.finish(), floor_bytes, |stages| {
+            if scene.place == super::Place::Koket {
+                return interior::contacts(grid.floor, &physical);
+            }
+            let contact = stages.resolve(3, floor_key.finish(), floor_bytes, |_| {
+                field::floor(grid, &solids)
+            });
+            light::compose(grid, &irradiance, contact)
+        })
+    };
     let mut local = DefaultHasher::new();
     local.write(b"near-field-v6");
     local.write_u64(material.finish());
@@ -330,13 +379,13 @@ fn prepare_fields(
     });
     local.write(b"packed-atlas-v5");
     local.write_u64(contacts.finish());
-    let faces = stages.resolve(
+    let mut faces = stages.resolve(
         7,
         local.finish(),
         (charts.size * charts.height * 4) as usize,
         |stages| {
             let occlusion = stages.resolve(6, contacts.finish(), charts.texels * 4, |_| {
-                charts.occlusion(&physical)
+                charts.occlusion(&physical, yard)
             });
             charts.build(grid, &irradiance, &direction, &occlusion, &bricks)
         },
@@ -351,6 +400,14 @@ fn prepare_fields(
         &mut near_light,
     );
     let addresses = addresses(&faces, grid.volume.count(), surfaces.len(), lamps);
+    // Keep 11-bit face addresses intact. The apron follows the last row
+    // of charts, sharing their linear sampler and RGBA8 texture in flight.
+    let mut chart_height = charts.height;
+    if yard {
+        debug_assert_eq!(charts.size, apron::WIDTH);
+        faces.append(&mut apron::bake(&mut stages, contacts, &physical));
+        chart_height += apron::HEIGHT;
+    }
     let footprints = if scene.place.water().is_some() {
         contact::atlas(&physical)
     } else {
@@ -369,21 +426,9 @@ fn prepare_fields(
             + addresses.len() * 4,
         ..stages.report
     };
-    // Rank projected cells by small fittings and luminous gate strips.
-    // The full geometry is still drawn for every crop to retain distant casters.
-    let shadow_interest = surfaces
-        .iter()
-        .map(|s| {
-            let weight = if s.paint[3] == 2. {
-                10.
-            } else if s.size.min_element() < 0.1 {
-                1.
-            } else {
-                0.35
-            };
-            s.center.extend(weight)
-        })
-        .collect();
+    // Rank cells before flight. The full geometry is drawn for every
+    // crop to retain distant casters, even when the camera moves.
+    let shadow_interest = shadow_features(&surfaces, scene.place);
     Bake {
         addresses,
         reflections: Reflections::plan(scene.place, &surfaces),
@@ -394,7 +439,7 @@ fn prepare_fields(
         brick_dims,
         bricks: near_light,
         chart_size: charts.size,
-        chart_height: charts.height,
+        chart_height,
         charts: faces,
         irradiance,
         direction,

@@ -8,6 +8,12 @@ pub(super) fn trolley(s: &mut Scene, x: f32, y: f32, bottom: f32) {
     for side in [-1., 1.] {
         let xx = x + side * 1.34;
         s.solid([xx, y, 24.03], [0.52, 4.12, 0.63], TEAL);
+        s.batch.oriented(
+            vec3(xx + side * 0.283, y, 24.045),
+            vec3(2.046, 0.064, 0.363),
+            Quat::from_rotation_z(side * PI * 0.5),
+            LOAD,
+        );
         s.trim([xx, y, 23.79], [0.71, 4.15, 0.12], IRON);
         s.trim([xx, y, 24.34], [0.74, 4.23, 0.125], SEA_GREEN);
         for dy in [-1.57, 1.57] {
@@ -133,7 +139,66 @@ fn rolled_beams(s: &mut Scene, x: f32, y: f32, yaw: f32, height: u16) {
     });
 }
 
+// The rear office is carried on two rows of columns. Drop the strips
+// between the joists, below the tray, with a clear approach on both sides.
+pub(super) fn underfloor(s: &mut Scene) {
+    for y in [33.7, 39.] {
+        s.trim([1., y, 12.924], [16.84, 0.178, 0.146], TEAL);
+        s.trim([1., y, 12.856], [16.84, 0.331, 0.036], IRON);
+    }
+    for x in [-7., -3., 1., 5., 9.] {
+        s.trim([x, 36.35, 12.89], [0.112, 5.41, 0.213], TEAL);
+        s.trim([x, 36.35, 12.79], [0.202, 5.41, 0.04], IRON);
+        let p = vec3(x, 35.293, 12.686);
+        s.trim(p.into(), [0.074, 0.646, 0.056], ZINC);
+        wire(s, p, p + Vec3::Z * 0.14, 0.032, ZINC);
+    }
+    for i in 0..4_u16 {
+        let p = vec3(-7. + f32::from(i) * 4., 35.3, 12.711);
+        for offset in [-0.206, -0.079, 0.046, 0.189] {
+            let a = p + Vec3::Y * offset;
+            catenary(
+                s,
+                a,
+                a + 4. * Vec3::X,
+                0.142 + offset * 0.491,
+                0.049,
+                RUBBER,
+            );
+        }
+    }
+    for x in [-5., -1., 3., 7.] {
+        for shift in [-0.66, 0.66] {
+            let a = vec3(x + shift, 36.498, 12.989);
+            wire(s, a, a - Vec3::Z * 0.481, 0.021, IRON);
+        }
+        let fit = vec3(x, 36.498, 12.449);
+        s.trim(fit.into(), [1.961, 0.428, 0.12], TEAL);
+        s.trim((fit - Vec3::Z * 0.063).into(), [2.023, 0.484, 0.042], ZINC);
+        let diffuser = if x == 3. {
+            SLIP
+        } else {
+            [0.85, 0.91, 0.86, 16.]
+        };
+        s.trim(
+            (fit - Vec3::Z * 0.139).into(),
+            [1.878, 0.352, 0.121],
+            diffuser,
+        );
+        for dx in [-0.83, -0.41, 0., 0.41, 0.83] {
+            s.trim([x + dx, 36.498, 12.314], [0.023, 0.387, 0.151], IRON);
+        }
+    }
+}
+
 pub(super) fn stock(s: &mut Scene) {
+    asset::on_base(
+        s,
+        asset::FITTERS_ID,
+        vec3(-9.56, 1.38, 7.),
+        Vec3::ONE,
+        Quat::from_rotation_z(PI),
+    );
     for (x, y, yaw, scale) in [
         (-10.73, 35.98, 0.063, vec3(1., 1., 1.)),
         (-34.29, 6.01, -0.17, vec3(0.82, 0.94, 0.88)),

@@ -87,7 +87,7 @@ For live edits, write commands to `target/studio.edit` while Studio is open. Sep
 | `probe INDEX`, `probe reset` | Select a probe and restore its authored settings |
 | `bloom off`, `set bloom VALUE` | Toggle bloom with on/off or set its strength from 0× to 3× |
 | `sun AZIMUTH ELEVATION`, `set exposure VALUE` | Set angles in degrees or adjust temperature (K), exposure, fog, indirect or softness |
-| `tone neutral`, `reflection local`, `stochastic off` | Choose neutral, agx or tony. Set reflections to off, single or local. Toggle stochastic local lights with on/off |
+| `tone neutral`, `reflection local`, `stochastic off` | Choose neutral, agx, tony or film. Varvet uses film by default. Set reflections to off, single or local. Toggle stochastic local lights with on/off |
 | `bake quick`, `bake final` | Refresh static lighting |
 | `debug shaded` | Inspect shaded, albedo, normals, roughness, indirect, sun, probes, collision or LOD |
 | `profile on`, `profile off` | Collect or stop frame timing |

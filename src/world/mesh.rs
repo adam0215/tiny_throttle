@@ -305,6 +305,20 @@ mod whoop;
 pub use model::Model;
 
 impl Surface {
+    /// A ship's fenders and chains can share a single draw with its hull.
+    /// Count geometry lost at coarse LOD when ranking sun-atlas receivers.
+    pub(super) fn fine_triangles(self) -> usize {
+        let Shape::Imported(model, group) = self.shape else {
+            return 0;
+        };
+        asset::part(model, group).map_or(0, |part| {
+            part.near
+                .triangles
+                .len()
+                .saturating_sub(part.far.triangles.len())
+        })
+    }
+
     pub(super) fn is_tuft(self) -> bool {
         self.shape == Shape::Tuft
     }

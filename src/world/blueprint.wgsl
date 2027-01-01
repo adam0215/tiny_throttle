@@ -117,7 +117,7 @@ fn distant_normal(s:Surface) -> vec3f {
     let n=normalize(s.normal);
     let local=s.local-vec3f(0.,0.,2.);
     let d=max((0.5-abs(local))*s.size,vec3f(0.));
-    let r=edge_width(s.size,s.color.w);
+    let r=edge_width(s.size,round(s.color.w));
     let inset=max(vec3f(r)-d,vec3f(0.));
     let depth=dot(inset,inset)/(2.*max(r,0.00001));
     let p=dpdx(s.point);
@@ -179,6 +179,9 @@ fn lit_mesh(i:Instance)->Surface {
     // Collision inspection deliberately bypasses the lightmaps.
     if regional_scene() && choices().x!=1u && ((i.id&0x40000000u)==0u || choices().y==7u) {
         s.ambient=bounce(s.point+0.12*s.normal,s.normal);
+        if place_id()==1. && i.bevel.z==13. {
+            s.ambient+=i.bevel.x*vec3f(1.,0.649,0.372);
+        }
     }
     return s;
 }
@@ -222,7 +225,10 @@ fn painted_surface(p:vec3f,n:vec3f)->vec2f {
 fn room_mist(ray:vec3f,d:f32)->f32{
     let h=max(0.,flight.eye_showcase.z+0.5*ray.z*d);
     let density=0.00155+0.0019*exp(-h/13.);
-    return 1.-exp(-d*(density+0.000009*d)*flight.air.x);
+    // Nearby dust in the plate shop is resolved separately by shafts().
+    // Retain the longer, cooler atmospheric perspective across the harbour.
+    let falloff=select(1.,0.315+smoothstep(15.,160.,d),place_id()==1.);
+    return 1.-exp(-d*(density+0.000009*d)*flight.air.x*falloff);
 }
 
 fn airlight(ray:vec3f)->vec3f{
@@ -265,7 +271,9 @@ fn paint(s:Surface)->@location(0) vec4f{
     let view=s.point-flight.eye_showcase.xyz;
     let dist=length(view);
     let ray=normalize(view);
-    let tag=s.color.w;
+    // RGB carries interpolated occlusion. Its fourth component is discrete,
+    // but interpolation can turn e.g. enamel (4) into 3.9999998 (steel).
+    let tag=round(s.color.w);
     let sample_mode=choices().x==1u;
     // Tags 11–14 are numbered towers, 15 and 16 carry the optical finishes.
     let material=select(select(u32(tag),0u,tag>10.),u32(max(0.,tag-4.)),tag>=15.);

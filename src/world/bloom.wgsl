@@ -38,10 +38,24 @@ fn gather(i:Mip)->@location(0) vec4f {
 @fragment
 fn composite(i:Mip)->@location(0) vec4f {
     let uv=bloom_uv(i);
-    var c=textureLoad(hdr_image,vec2i(i.clip.xy),0).rgb;
-    if flight.eye_showcase.w>0. || choices().y!=0u {return vec4f(c,1.);}
-    if flight.effects.x>0. {
-        c+=flight.effects.x*textureSampleLevel(halo,linear_filter,uv,0.).rgb;
+    if flight.eye_showcase.w>0. || choices().y!=0u {
+        return vec4f(textureLoad(hdr_image,vec2i(i.clip.xy),0).rgb,1.);
     }
-    return tonemap(c);
+    var c:vec3f;
+    let film=select(TONE,flight.air.w,LIVE)==3.;
+    // A pair of symmetric bilinear taps calms highlights on fine wires.
+    // Each axis carries 11% of its energy into the neighbours. Fold the
+    // centre into the taps to keep the optical filter to one extra fetch.
+    if film {
+        let d=vec2f(0.11418,0.10208)/vec2f(textureDimensions(hdr_image));
+        c=0.5*(textureSampleLevel(hdr_image,linear_filter,uv+d,0.).rgb+
+               textureSampleLevel(hdr_image,linear_filter,uv-d,0.).rgb);
+    }else{
+        c=textureLoad(hdr_image,vec2i(i.clip.xy),0).rgb;
+    }
+    if flight.effects.x>0. {
+        let fringe=select(vec3f(1.),vec3f(1.245,1.045,0.934),film);
+        c+=flight.effects.x*fringe*textureSampleLevel(halo,linear_filter,uv,0.).rgb;
+    }
+    return tonemap(c,uv,i.clip.xy);
 }

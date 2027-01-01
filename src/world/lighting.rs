@@ -317,7 +317,8 @@ impl Maps {
         let (_, sky) = self
             .sky
             .get_or_insert_with(|| (signature, capture.sky(site.place)));
-        self.haze = (lights.dust[3] > 0.).then(|| super::haze::Haze::new(&capture, &self.uniform));
+        self.haze = (lights.dust[3] > 0.)
+            .then(|| super::haze::Haze::new(&capture, &self.uniform, site.place));
         if let Update::Scene(contacts) = update {
             self.water = super::water::Water::new(&capture, &self.uniform, site, contacts);
         } else if let Some(water) = &mut self.water {
