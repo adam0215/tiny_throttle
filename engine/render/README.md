@@ -33,6 +33,26 @@ While the pilot moves the clock, the [preview](capture.blood) uses one shadow ma
 
 In Varvet the [quay bake](../lighting/apron.blood) reuses the floor cache. The last 1,024 rows of the 2,048-wide chart atlas store signed clearance with a 20 cm offset, overhead shade, rubber and polish. These channels stay fixed to the 7 m deck in world space. The water pages keep their own layout.
 
+## Inspect wet finishes
+
+Use **Weather → Wetness** in flight. The midpoint keeps the authored shoreline, seepage and puddles. Moving towards zero drains low spots. Above the midpoint the [live uniform](uniforms.blood) supplies water without changing the lighting bake. This is a steady state controlled by the slider. It does not integrate rainfall, runoff or drying over time.
+
+```sh
+TT_WORLD=varvet TT_WETNESS=1 scripts/fly --gallery patch,primer,tracks,hall
+TT_WORLD=skaret TT_WETNESS=0.8 scripts/fly --gallery planks,street,granite
+TT_WORLD=appelbacken TT_WETNESS=1 TT_DEBUG=1 scripts/fly --gallery cleats
+TT_WORLD=varvet TT_WETNESS=1 scripts/fly --stability patch
+TT_CHECK_IMAGES=0 scripts/fly --check-views wetness
+```
+
+The last two lanes of each [finish](material.blood) set pore uptake and retained film independently. The [surface shader](../../shaders/flight/regional.metal) combines projected area, roof exposure and local relief. End grain and rust take up water early. Intact paint and bare metal retain the original pigment. On the quay the traffic map and overhead clearance control where water collects. [Loose soil](../../shaders/flight/terrain.metal) absorbs more than a compacted tyre print. The indoor sources are damp varnish, gallery seepage and water on the training floor.
+
+The [optical model](../../shaders/flight/materials.metal) separates absorption from reflection, following [Jensen, Legakis and Dorsey](https://graphics.stanford.edu/~henrik/papers/egwr99/egwr99.pdf). For a diffuse pore under water, the escape cone passes a fraction `q = 1 / 1.333²` of the projected hemisphere. Repeated returns to a pigment of linear reflectance `A` give `A q / (1 − (1 − q) A)` per channel. Interpolate towards this limit with uptake. This approximation neglects the angular variation of transmission inside the pore.
+
+The air–water boundary reflects about 2% at normal incidence. The water–mineral boundary reflects about 0.35% for a mineral index of 1.5. The film and the underlying finish have separate GGX highlights and share one filtered environment lookup. [Lagarde's real-time shading notes](https://seblagarde.wordpress.com/2013/03/19/water-drop-3a-physically-based-wet-surfaces/) motivate keeping absorption, gloss and standing water distinct. For [small drops](../../shaders/flight/stock.metal), the [Bond number](https://web.mit.edu/nnf/education/wettability/gravity.html) scales the stretch along the projected gravity vector. Filter the caps out as their radii fall below the pixel footprint.
+
+Compare the same camera at `TT_WETNESS=0.5` and `1`. Use `TT_DEBUG=1` for pigment, `2` for normals and `3` for effective roughness. The [Metal check](../../game/check_wetness.blood) restores the midpoint after each change and allows at most one level of residual error per 8-bit channel.
+
 ## Record a flight
 
 With FFmpeg on the path, pipe the 1920 × 1080 frames straight to the encoder. Choose a fresh output name for each movie. Motion uses 70 frames per second. The stationary rotor wash experiment uses 60.
@@ -71,7 +91,7 @@ TT_WORLD=koket scripts/fly --window-test
 scripts/studio --window-test
 ```
 
-[View checks](../../game/check_views.blood) accept `reflection`, `wake`, `maps`, `daylight`, `hud`, `switch`, `alignment` and `lab`. Supply a location after the check to restrict it to one eligible world. The switch test visits every world. `maps` compares a single submission, an early submission, the warm cache and the live task path. Supply a gallery camera after `maps WORLD` to hold that exact pose. `TT_MAP_REPEATS` runs the survey or named pose 1 to 120 times. The limit is one level per 8-bit channel. A failure saves the reference and observed images under `target/`. Set `TT_CHECK_IMAGES=0` to skip PNG output for all view checks. The comparisons still run and report the first failed view. For `maps` the report includes the peak difference, number of channels outside tolerance and pixel coordinates. The stability test reprojects the same camera through small shifts and rotations. To inspect distant bevels use `TT_DEBUG=2` for normals, `3` for roughness and `8` for detail levels. The [fillet shader](../../shaders/flight/blueprint.metal) samples both ends of a pixel derivative with the same finish and radius. This keeps thin highlights stable near a material boundary.
+[View checks](../../game/check_views.blood) accept `reflection`, `wake`, `maps`, `daylight`, `wetness`, `hud`, `switch`, `alignment` and `lab`. Supply a location after the check to restrict it to one eligible world. The switch test visits every world. `maps` compares a single submission, an early submission, the warm cache and the live task path. Supply a gallery camera after `maps WORLD` to hold that exact pose. `TT_MAP_REPEATS` runs the survey or named pose 1 to 120 times. The limit is one level per 8-bit channel. A failure saves the reference and observed images under `target/`. Set `TT_CHECK_IMAGES=0` to skip PNG output for all view checks. The comparisons still run and report the first failed view. For `maps` the report includes the peak difference, number of channels outside tolerance and pixel coordinates. The stability test reprojects the same camera through small shifts and rotations. To inspect distant bevels use `TT_DEBUG=2` for normals, `3` for roughness and `8` for detail levels. The [fillet shader](../../shaders/flight/blueprint.metal) samples both ends of a pixel derivative with the same finish and radius. This keeps thin highlights stable near a material boundary.
 
 The window test uses fresh in-memory settings. It selects a location through the menu and reports submission intervals. Display composition, input polling and the offscreen benchmark have different timing boundaries. `TT_PACING=0` disables adaptive window pacing. `TT_LOW_LATENCY=1` requests two drawables.
 
@@ -112,6 +132,7 @@ Choose fresh names for each run. `target/flights/<name>/<world>/` holds the flig
 | `TT_STREAM` | 1 measures GPU completion intervals on two alternating targets during an unpaced benchmark |
 | `TT_TONE` | 0 Khronos Neutral, 1 AgX, 2 Tony McMapface, 3 Film |
 | `TT_REFLECTION` | 0 off, 1 single probe, 2 local probes |
+| `TT_WETNESS` | 0 dry, 0.5 authored weather, 1 fully wet |
 | `TT_WATER` | 0 flat, 1 optics, 2 planar |
 | `TT_STOCHASTIC` | 0 filtered sum, 1 fixed importance sample |
 | `TT_DEBUG` | 0 final, 1 albedo, 2 normals, 3 roughness, 4 indirect light, 5 sun, 6 probes, 7 collisions, 8 detail |
