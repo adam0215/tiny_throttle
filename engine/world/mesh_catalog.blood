@@ -83,6 +83,7 @@ pub const TINA_ID: u16 = workers.TINA_ID
 pub const KRANS_ID: u16 = workers.KRANS_ID
 pub const KOKBOK_ID: u16 = workers.KOKBOK_ID
 pub const TVATT_ID: u16 = workers.TVATT_ID
+pub const FITTERS_ID: u16 = workers.FITTERS_ID
 pub const CYKEL_ID: u16 = workers.CYKEL_ID
 
 pub fn model_preset(id: u64) -> (str, [f32; 3]) {
@@ -125,7 +126,7 @@ priv fn outline_error(asset: MeshAsset) -> f32 {
 
 pub struct MeshCatalog {
     pub assets: Vec<MeshAsset> = []
-    pub slots: [u64; 82] = [std.u64.MAX; 82]
+    pub slots: [u64; 83] = [std.u64.MAX; 83]
 }
 
 priv fn horizon(pack: workers.Pack, id: u64, data: [u8]) -> Vec<Option<workers.Mesh>> fails { workers.Invalid } {

@@ -58,10 +58,40 @@ priv fn moulding(x: f64, width: f64, sign: f64) -> art.marine.Frame {
 
 priv fn hull(mut kit: art.Kit) needs { art.Angles } {
     let stations = breadths()
+    let grain = art.Grain.seed(21)
     let halves: Vec<Vec<art.marine.Frame>> = []
     for sign in art.SIDES {
         let frames: Vec<art.marine.Frame> = [moulding(s[0], s[1], sign) for s in stations]
-        art.marine.plate(mut kit, frames, sign)
+        for i in 1..frames.len() {
+            art.marine.strake(mut kit, frames, sign, i)
+            let low = frames[i-1].points[5]
+            let high = frames[i-1].points[6]
+            let next = frames[i].points[5]
+            let tangent = art.sub(next, low)
+            let up = art.unit(art.sub(high, low))
+            let right = art.mul(art.unit(tangent), -sign)
+            let outward = art.unit(art.cross(right, up))
+            let mid = art.add(low, art.mul(tangent, 0.5), art.mul(outward, 0.022))
+            let marks = art.decal(mid, right, up)
+            if low[0] < 7.28 && next[0] >= 7.28 {
+                for j in 0..6 {
+                    let h = 0.078 + 0.2*j.to_f64()
+                    marks.stripe(mut kit, IVORY, 0.0, h, if j%2 == 1 { 0.138 } else { 0.214 }, 0.035)
+                    let label = match j { 0 => "2", 1 => "4", 4 => "10", _ => "" }
+                    if label != "" { marks.stencil(mut kit, IVORY, [0.19,h], label, 0.124) }
+                }
+            }
+            if low[0] > -9.5 && low[0] < 9.9 {
+                let count = grain.index(4) + 1
+                for _ in 0..count {
+                    let x = grain.uniform(-0.4,0.4)*art.length(tangent)
+                    let y = grain.uniform(-0.096,0.04)
+                    let w = grain.uniform(0.049,0.291)
+                    let h = grain.uniform(0.016,0.099)
+                    marks.wear(mut kit, OXIDE, x, y, w, h, mut grain, 0.0, 7)
+                }
+            }
+        }
         for end in [0u64, frames.len()-1] {
             let points = frames[end].points
             let facing = if end == 0 { -sign } else { sign }
@@ -117,6 +147,25 @@ priv fn hull(mut kit: art.Kit) needs { art.Angles } {
     }
 }
 
+priv fn chain(mut kit: art.Kit, q: [f64; 3], tie: [f64; 3]) needs { art.Angles } {
+    let line = art.sub(tie, q)
+    let axes = art.frame(line)
+    let span = art.length(line)
+    let links = std.num.max(3, (span/0.164).round_ties_even().to_u64())
+    let pitch = span/links.to_f64()
+    for i in 0..links {
+        let center = art.add(q, art.mul(axes[2], pitch*(i.to_f64()+0.5)))
+        let axis = axes[1-i%2]
+        let path = Vec.from_fn(8) { j =>
+            let t = art.TAU*j.to_f64()/8.0
+            let side = art.mul(axis, 0.052*art.Angles.cos(t))
+            let rise = art.mul(axes[2], pitch*0.637*art.Angles.sin(t))
+            art.sample(art.add(center, side, rise), 0.018)
+        }
+        kit.tube(IRON, path, 4, true)
+    }
+}
+
 priv fn fenders(mut kit: art.Kit) needs { art.Angles } {
     // Hollow tyre fenders are hung from shackles with unequal chain lengths.
     for side in art.SIDES {
@@ -129,22 +178,42 @@ priv fn fenders(mut kit: art.Kit) needs { art.Angles } {
             let beam = positions[i][1]
             let radius = positions[i][2]
             let p: [f64; 3] = [x, side*(beam + 0.243), 1.01 + (0.127*art.Angles.sin(1.43*i.to_f64() + side))]
-            let normal = art.unit([if i == 6 { 0.273 } else { if i == 0 { -0.19 } else { 0.0 } }, side, -0.098])
-            let profile: [[f64; 2]; 8] = [
-                [-0.184, 0.53], [-0.219, 0.79], [-0.142, 0.975], [0.135, 1.0], [0.217, 0.899],
-                [0.233, 0.662], [0.179, 0.523], [-0.184, 0.53]
+            let normal = art.unit([if i == 6 { 0.273 } else { if i == 0 { -0.19 } else { 0.0 } }, side, -0.074-0.079*art.Angles.sin(1.95*i.to_f64()+side)])
+            let profile: [[f64; 2]; 12] = [
+                [-0.184,0.53], [-0.219,0.79], [-0.138,0.986], [-0.031,1.0], [-0.008,0.964],
+                [0.017,1.0], [0.139,0.992], [0.213,0.91], [0.233,0.822], [0.23,0.677],
+                [0.179,0.523], [-0.184,0.53]
             ]
             kit.shell(BLACK, p, normal, [[pair[0], pair[1]*radius] for pair in profile], 22, true)
             kit.proxy(p, [radius*2.0, radius*2.0, 0.411], normal, true)
+            kit.shell(BLACK, p, normal, [
+                [0.222,0.762*radius], [0.252,0.719*radius], [0.228,0.673*radius]
+            ], 22)
 
-            // Two raised bead rings and the daub of old sidewall paint.
-            kit.shell(IRON, p, normal, [
-                [0.221, 0.701*radius], [0.236, 0.727*radius], [0.223, 0.771*radius]
-            ], 22, true)
+            let axes = art.frame(normal)
+            for j in 0..22 {
+                let t = art.TAU*(j.to_f64()+0.16*i.to_f64())/22.0
+                let radial = art.add(art.mul(axes[0],art.Angles.cos(t)), art.mul(axes[1],art.Angles.sin(t)))
+                let tangent = art.cross(normal, radial)
+                let at = art.add(p, art.mul(radial, radius*0.997))
+                let tread = Vec.with_capacity<[f64; 3]>(4)
+                for (u,v) in [(-0.038f64,-0.142f64),(0.028,-0.142),(0.038,0.142),(-0.037,0.142)] {
+                    tread.push(art.add(at, art.mul(tangent,u+0.28*v), art.mul(normal,v)))
+                }
+                kit.face(BLACK, tread)
+            }
+            if i == 0 || i == 3 || i == 5 {
+                let angle = 1.53*i.to_f64()+side
+                let up = art.add(art.mul(axes[0],art.Angles.cos(angle)), art.mul(axes[1],art.Angles.sin(angle)))
+                let origin = art.add(p, art.mul(normal,0.244), art.mul(up,0.841*radius))
+                let wall = art.decal(origin, art.cross(up,normal), up)
+                wall.stripe(mut kit, LINE, 0.0, 0.0, 0.143, 0.024)
+                wall.stripe(mut kit, IRON, -0.052, -0.032, 0.04, 0.027)
+            }
             for s in art.SIDES {
                 let q: [f64; 3] = [x + (s*0.52), side*beam, deck(x) + 0.514]
-                let tie = art.add(p, [0.318*s, 0.0, 0.59*radius])
-                kit.rod(IRON, q, tie, 0.039, 6)
+                let tie = art.add(p, [0.318*s, 0.171*side, 0.733*radius])
+                chain(mut kit, art.add(q, art.mul(art.Y, 0.141*side)), tie)
                 kit.cylinder(STEEL, q, art.Y, 0.078, 0.246, 8)
                 kit.cylinder(IRON, art.add(q, [0.0, side*0.124, 0.0]), art.Y, 0.056, 0.073, 6)
                 kit.tube(
@@ -198,6 +267,17 @@ priv fn portholes(mut kit: art.Kit) needs { art.Angles } {
     }
 }
 
+priv fn lantern(mut kit: art.Kit, p: [f64; 3]) needs { art.Angles } {
+    kit.cylinder(IRON, art.add(p,[0.0,0.0,0.057]), art.Z, 0.123, 0.063, 10)
+    kit.cylinder(LAMP, p, art.Z, 0.091, 0.088, 10)
+    kit.cylinder(STEEL, art.add(p,[0.0,0.0,-0.055]), art.Z, 0.101, 0.023, 10)
+    for j in 0..5 {
+        let t = art.TAU*j.to_f64()/5.0
+        let post = art.add(p,[0.096*art.Angles.cos(t),0.096*art.Angles.sin(t),0.0])
+        kit.cylinder(IRON, post, art.Z, 0.009, 0.108, 5)
+    }
+}
+
 priv fn bridge(mut kit: art.Kit) needs { art.Angles } {
     // Rounded deckhouse with an overhanging spray lip. The upper panes
     // rake outwards to keep the bridge instruments out of the reflection.
@@ -219,6 +299,9 @@ priv fn bridge(mut kit: art.Kit) needs { art.Angles } {
     // their top and the distribution panel mounted under the brow.
     kit.loft(NAVY, [0.52, 0.0, 4.657], [[0.0, 0.41, 1.465, 0.0], [0.433, 0.407, 1.492, 0.0]], 0.117)
     kit.box(IRON, [0.444, 0.0, 5.855], [0.467, 2.807, 0.297])
+    kit.box(IRON, [0.598,-0.449,5.699], [0.189,0.539,0.063])
+    kit.box(LAMP, [0.598,-0.449,5.658], [0.12,0.467,0.039])
+    lantern(mut kit, [-1.625,0.0,3.501])
     for y in [-1.036f64, -0.474, 0.167, 0.758] {
         kit.box(STEEL, [0.703, y, 5.827], [0.057, 0.447, 0.116])
         for z in [4.758f64, 4.918] {
@@ -227,6 +310,7 @@ priv fn bridge(mut kit: art.Kit) needs { art.Angles } {
         }
     }
     for side in art.SIDES {
+        lantern(mut kit, [-0.831,side*2.181,3.501])
         kit.rod(IRON, [1.495, side*1.464, 4.66], [1.495, side*1.464, 6.042], 0.044)
         kit.box(DECK, [3.362, side*1.177, 4.89], [0.718, 0.693, 0.482])
         kit.cylinder(IVORY, [3.362, side*1.177, 5.178], art.Z, 0.151, 0.117)

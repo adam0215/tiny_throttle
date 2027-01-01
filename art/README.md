@@ -1,6 +1,6 @@
 # Scenery models
 
-The game and Studio share [82 model IDs](../engine/workers/fmp_catalog.blood).
+The game and Studio share [83 model IDs](../engine/workers/fmp_catalog.blood).
 Each has an [editable Blood recipe](../engine/art/catalog.blood) and a checked-in
 `.fmp` pack. Run these commands from the workspace root with Blood 0.0.25.
 

@@ -26,16 +26,20 @@ priv fn normal(frames: [Frame], i: u64, j: u64, side: f64) -> [f64; 3] {
 
 pub fn plate(mut kit: art.Kit, frames: [Frame], side: f64) {
     for i in 1..frames.len() {
-        let a = frames[i-1].points
-        let b = frames[i].points
-        assert a.len() == b.len()
-        for j in 1..a.len() {
-            let paint = frames[i-1].finishes[j]
-            let u = normal(frames, i-1, j, side)
-            let v = normal(frames, i, j, side)
-            if side > 0.0 { kit.face(paint, [a[j-1], a[j], b[j], b[j-1]], [u, u, v, v]) }
-            else { kit.face(paint, [b[j-1], b[j], a[j], a[j-1]], [v, v, u, u]) }
-        }
+        strake(mut kit, frames, side, i)
+    }
+}
+
+pub fn strake(mut kit: art.Kit, frames: [Frame], side: f64, i: u64) {
+    let a = frames[i-1].points
+    let b = frames[i].points
+    assert a.len() == b.len()
+    for j in 1..a.len() {
+        let paint = frames[i-1].finishes[j]
+        let u = normal(frames, i-1, j, side)
+        let v = normal(frames, i, j, side)
+        if side > 0.0 { kit.face(paint, [a[j-1], a[j], b[j], b[j-1]], [u, u, v, v]) }
+        else { kit.face(paint, [b[j-1], b[j], a[j], a[j-1]], [v, v, u, u]) }
     }
 }
 

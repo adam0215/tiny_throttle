@@ -1,0 +1,220 @@
+namespace art.fitters
+
+priv const GREEN: str = "Pressed steel@4"
+priv const RIM: str = "Bare edges@10"
+priv const FEET: str = "Black enamel@7"
+priv const BOARD: str = "Beech@17"
+priv const VISE: str = "Blue cast iron@4"
+priv const IRON: str = "Oiled steel@19"
+priv const RED: str = "Vermilion@4"
+priv const PAPER: str = "Ivory@4"
+priv const GLOW: str = "Bulb@2"
+
+// Split just the illuminated face to resolve the desk lamp on the worktop.
+priv fn worktop(mut k: art.Kit, mat: str, plane: art.Decal, a: f64, b: f64, h: f64, nx: u64, ny: u64) {
+    for i in 0..nx {
+        for j in 0..ny {
+            let points = Vec.with_capacity<[f64; 3]>(4)
+            for (dx, dy) in [(0u64, 0u64), (1, 0), (1, 1), (0, 1)] {
+                let x = a * ((i + dx).to_f64()/nx.to_f64() - 0.5)
+                let y = b * ((j + dy).to_f64()/ny.to_f64() - 0.5)
+                points.push(plane.point(x, y, h))
+            }
+            k.face(mat, points)
+        }
+    }
+    let corners = [[-0.5f64, -0.5], [0.5, -0.5], [0.5, 0.5], [-0.5, 0.5]]
+    let base = [plane.point(a*c[0], b*c[1]) for c in corners]
+    for i in 0..4 {
+        let p = base[(i+3)%4]
+        let q = base[i]
+        k.face(mat, [p, q, art.add(q, [0.0, 0.0, h]), art.add(p, [0.0, 0.0, h])])
+    }
+    k.wound(mat, base, true)
+}
+
+priv fn cabinet(mut k: art.Kit) needs { art.Angles } {
+    let grain = art.Grain.seed(147)
+    for sign in art.SIDES {
+        let x = sign*0.99
+        for y in [-0.309f64, 0.309] {
+            k.box(GREEN, [x, y, 0.437], [0.082, 0.078, 0.79])
+            k.box(IRON, [x, y, 0.047], [0.098, 0.099, 0.063])
+            k.box(FEET, [x, y, 0.012], [0.108, 0.108, 0.024])
+            k.proxy([x, y, 0.41], [0.088, 0.084, 0.82])
+        }
+        k.box(GREEN, [x, 0.0, 0.186], [0.084, 0.606, 0.072])
+        k.box(GREEN, [x, 0.0, 0.782], [0.092, 0.64, 0.088])
+        for y in [-0.311f64, 0.308] {
+            for z in [0.183f64, 0.779] {
+                k.cylinder(RIM, [x+sign*0.043, y, z], art.X, 0.015, 0.012, 6)
+            }
+        }
+    }
+    k.box(IRON, [0.0, 0.0, 0.21], [1.983, 0.592, 0.038])
+    k.box(GREEN, [0.0, -0.31, 0.203], [1.962, 0.04, 0.063])
+    k.proxy([0.0, 0.0, 0.21], [1.983, 0.615, 0.054])
+    for y in [-0.292f64, 0.292] { k.box(GREEN, [0.0, y, 0.775], [2.062, 0.087, 0.113]) }
+    k.box(GREEN, [-0.59, 0.0, 0.485], [0.698, 0.65, 0.543])
+    k.box(FEET, [-0.59, -0.321, 0.473], [0.657, 0.018, 0.475])
+    k.proxy([-0.59, 0.0, 0.481], [0.698, 0.676, 0.548])
+    let x = -0.59f64
+    for (z, h) in [(0.319f64, 0.074f64), (0.444, 0.046), (0.545, 0.046), (0.646, 0.046)] {
+        let y = if z == 0.545 { -0.376f64 } else { -0.354 }
+        k.plate(GREEN, [x, y+0.018, z], [[-0.316, -h], [0.316, -h], [0.316, h], [-0.316, h]],
+            0.041, [art.X, art.Z, art.mul(art.Y, -1.0)], 0.006)
+        k.box(IRON, [x, y-0.002, z], [0.23, 0.012, 0.044])
+        k.box(RIM, [x, y-0.032, z+0.01], [0.208, 0.018, 0.021])
+        for sign in art.SIDES { k.box(RIM, [x+sign*0.095, y-0.019, z+0.006], [0.016, 0.038, 0.03]) }
+        k.box(RIM, [x+0.221, y-0.005, z], [0.122, 0.013, 0.047])
+        k.box(PAPER, [x+0.221, y-0.012, z], [0.102, 0.006, 0.031])
+        for j in 0..3 {
+            let w = grain.uniform(0.036, 0.079)
+            k.box(IRON, [x+0.179+w*0.5, y-0.016, z+0.008-j.to_f64()*0.007], [w, 0.004, 0.003])
+        }
+    }
+    for j in 0..2 {
+        let t = j.to_f64()
+        let p = [0.61+0.031*t, 0.068-0.063*t, 0.29+0.122*t]
+        k.box(if j == 1 { RED } else { VISE }, p, [0.469, 0.371, 0.12])
+        k.box(IRON, art.add(p, [0.0, 0.0, 0.047]), [0.48, 0.382, 0.018])
+        k.box(PAPER, art.add(p, [0.031, -0.187, 0.0]), [0.215, 0.006, 0.063])
+        let label = art.decal(art.add(p, [0.031, -0.192, 0.0]), art.X, art.Z)
+        label.stencil(mut k, IRON, [0.036, 0.001], if j == 1 { "12" } else { "04" }, 0.041)
+        for i in 0..5 { label.stripe(mut k, IRON, -0.086+i.to_f64()*0.011, 0.0, 0.005, 0.041) }
+    }
+    k.proxy([0.62, 0.04, 0.351], [0.488, 0.413, 0.244])
+    for j in 0..5 {
+        let y = 0.168*(j.to_f64()-2.0)
+        worktop(mut k, BOARD, art.decal([0.0, y, 0.822], art.X, art.Y), 2.276, 0.166, 0.096, 36, 3)
+    }
+    k.proxy([0.0, 0.0, 0.863], [2.276, 0.838, 0.115])
+    let top = art.decal([0.0, 0.0, 0.921], art.X, art.Y)
+    for _ in 0..44 {
+        let a = grain.uniform(-1.06, 1.06)
+        let b = grain.uniform(-0.389, 0.385)
+        let w = grain.uniform(0.012, 0.148)
+        let h = grain.uniform(0.003, 0.018)
+        let angle = grain.uniform(-0.61, 0.39)
+        top.wear(mut k, IRON, a, b, w, h, mut grain, 0.0, 5, angle)
+    }
+    for a in [-0.987f64, 0.987] {
+        for y in [-0.31f64, 0.32] {
+            k.cylinder(IRON, [a, y, 0.92], art.Z, 0.021, 0.005, 8)
+            k.cylinder(RIM, [a, y, 0.925], art.Z, 0.014, 0.009, 6)
+        }
+    }
+}
+
+priv fn vise(mut k: art.Kit) needs { art.Angles } {
+    let v = art.decal([-0.787, -0.239, 0.918], art.X, art.Y)
+    k.cylinder(IRON, v.point(0.0, 0.0, 0.013), art.Z, 0.148, 0.029, 18)
+    k.shell(VISE, v.point(0.0, 0.0), art.Z, [[0.023, 0.124], [0.042, 0.122], [0.066, 0.091], [0.122, 0.084], [0.128, 0.065]], 14, true)
+    for j in 0..4 {
+        let t = art.TAU*(j.to_f64()+0.48)/4.0
+        k.cylinder(RIM, v.point(0.122*art.Angles.cos(t), 0.122*art.Angles.sin(t), 0.036), art.Z, 0.018, 0.021, 6)
+    }
+    k.cylinder(RIM, v.point(0.0, -0.087, 0.116), art.Y, 0.046, 0.388, 12)
+    k.cylinder(VISE, v.point(0.0, -0.035, 0.119), art.Y, 0.067, 0.247, 12)
+    for (y, sign) in [(-0.058f64, 1.0f64), (-0.214, -1.0)] {
+        k.loft(VISE, v.point(0.0, y), [[0.084, 0.055, 0.041, 0.0], [0.139, 0.061, 0.049, 0.0],
+            [0.182, 0.086, 0.04, -sign*0.011], [0.211, 0.089, 0.033, -sign*0.018]], 0.012)
+        k.box(RIM, v.point(0.0, y-0.046*sign, 0.211), [0.183, 0.016, 0.043])
+        for x in [-0.07f64, 0.07] { k.cylinder(IRON, v.point(x, y-0.055*sign, 0.211), art.Y, 0.007, 0.006, 6) }
+    }
+    k.shell(IRON, v.point(0.0, -0.289, 0.117), art.Y, [[-0.013, 0.0], [-0.011, 0.036], [0.003, 0.043], [0.051, 0.042]], 12)
+    for sign in art.SIDES {
+        let knob = v.point(0.036*sign, -0.274, 0.117+0.123*sign)
+        k.rod(RIM, v.point(0.0, -0.274, 0.117), knob, 0.009, 9)
+        k.cylinder(RIM, knob, [0.036, 0.0, 0.123], 0.017, 0.027, 9)
+    }
+    k.proxy(v.point(0.0, -0.084, 0.107), [0.204, 0.374, 0.219])
+}
+
+priv fn lamp(mut k: art.Kit) needs { art.Angles } {
+    k.cylinder(IRON, [0.718, 0.263, 0.943], art.Z, 0.099, 0.043, 15)
+    let p = [0.718f64, 0.263, 0.994]
+    let elbow = [1.011f64, 0.215, 1.426]
+    let neck = [0.578f64, 0.022, 1.617]
+    for o in [p, elbow, neck] {
+        k.cylinder(RED, o, art.Y, 0.045, 0.082, 12)
+        k.cylinder(RIM, o, art.Y, 0.017, 0.103, 6)
+    }
+    for y in [-0.022f64, 0.022] {
+        let shift = art.mul(art.Y, y)
+        for (a, b) in [(p, elbow), (elbow, neck)] {
+            k.beam(IRON, art.add(a, shift), art.add(b, shift), 0.019, 0.025)
+        }
+    }
+    k.tube(FEET, art.bezier([0.818, 0.412, 0.308, 0.008], [
+        art.span([0.806, 0.51, 0.897, 0.008], [0.677, 0.292, 0.831, 0.008], art.sample(p, 0.008), 9),
+        art.span([0.791, 0.263, 1.286, 0.008], [1.189, 0.327, 1.471, 0.008], art.sample(elbow, 0.008), 8),
+        art.span([0.827, 0.114, 1.416, 0.008], [0.566, -0.063, 1.7, 0.008], art.sample(neck, 0.008), 9)
+    ]), 6)
+    let axis = art.unit([-0.46, -0.209, -1.0])
+    k.shell(RED, neck, axis, [[0.012, 0.0], [0.013, 0.052], [0.087, 0.054], [0.12, 0.087],
+        [0.156, 0.121], [0.203, 0.133], [0.211, 0.132]], 18, true)
+    k.shell(PAPER, neck, axis, [[0.208, 0.128], [0.154, 0.114], [0.089, 0.048], [0.088, 0.0]], 18, true)
+    k.shell(RIM, neck, axis, [[0.204, 0.137], [0.216, 0.136], [0.216, 0.126], [0.205, 0.125]], 18)
+    k.shell(GLOW, neck, axis, [[0.092, 0.024], [0.141, 0.036], [0.186, 0.041], [0.206, 0.031], [0.218, 0.0]], 12, true)
+    k.proxy([0.566, 0.005, 1.512], [0.248, 0.229, 0.226])
+    k.proxy([0.865, 0.24, 1.21], [0.089, 0.089, 0.494], [0.293, -0.048, 0.432])
+}
+
+priv fn ordinate(t: f64) -> f64 { 0.106*(1.0-(t.abs()/8.0).pow(3.0)) }
+
+priv fn drawing(mut k: art.Kit) needs { art.Angles } {
+    let a = -0.119f64
+    let u = [art.Angles.cos(a), art.Angles.sin(a), 0.0]
+    let v = [-u[1], u[0], 0.0]
+    worktop(mut k, PAPER, art.decal([0.046, -0.024, 0.923], u, v), 0.782, 0.456, 0.005, 15, 9)
+    let ink = art.decal([0.046, -0.024, 0.931], u, v)
+    for sign in art.SIDES {
+        ink.stripe(mut k, VISE, 0.375*sign, 0.0, 0.0025, 0.431)
+        ink.stripe(mut k, VISE, 0.0, 0.213*sign, 0.75, 0.0025)
+    }
+    ink.stripe(mut k, VISE, 0.0, 0.032, 0.676, 0.0025)
+    for j in 0..15 {
+        let i = j.to_f64()-7.0
+        let x = i*0.043
+        let y = ordinate(i)
+        ink.stripe(mut k, VISE, x, 0.032, 0.0025, 2.0*y+0.023)
+        for side in art.SIDES {
+            for r in [0.64f64, 1.0] {
+                let left = 0.032+side*y*r
+                let right = 0.032+side*ordinate(i+1.0)*r
+                ink.patch(mut k, VISE, [[x, left-0.0016], [x+0.043, right-0.0016],
+                    [x+0.043, right+0.0016], [x, left+0.0016]])
+            }
+        }
+    }
+    ink.stencil(mut k, VISE, [0.288, -0.169], "147", 0.043)
+    for j in 0..3 { ink.stripe(mut k, VISE, -0.185, -0.152-j.to_f64()*0.012, 0.353-j.to_f64()*0.048, 0.004) }
+    let roll = [0.153f64, 0.274, 0.965]
+    let direction = art.unit([1.0, 0.069, 0.0])
+    k.shell(PAPER, roll, direction, [[-0.425, 0.028], [-0.425, 0.046], [0.425, 0.046], [0.425, 0.028], [-0.425, 0.028]], 14)
+    k.cylinder(IRON, roll, direction, 0.048, 0.036, 14)
+    let butt = [-0.316f64, -0.181, 0.936]
+    let tip = [-0.104f64, -0.139, 0.936]
+    let axis = art.unit(art.sub(tip, butt))
+    k.rod(RED, butt, tip, 0.009, 6)
+    k.shell(BOARD, tip, axis, [[0.0, 0.009], [0.022, 0.002]], 6)
+    k.rod(IRON, art.add(tip, art.mul(axis, 0.021)), art.add(tip, art.mul(axis, 0.026)), 0.002, 6)
+}
+
+pub fn build(mut k: art.Kit) needs { art.Angles } {
+    k.paint(GREEN, [55, 107, 96])
+    k.paint(RIM, [176, 175, 158])
+    k.paint(FEET, [32, 34, 32])
+    k.paint(BOARD, [169, 122, 76])
+    k.paint(VISE, [47, 90, 129])
+    k.paint(IRON, [68, 61, 54])
+    k.paint(RED, [185, 67, 39])
+    k.paint(PAPER, [231, 221, 193])
+    k.paint(GLOW, [255, 213, 147])
+
+    cabinet(mut k)
+    vise(mut k)
+    lamp(mut k)
+    drawing(mut k)
+}

@@ -49,6 +49,7 @@ pub fn build(name: str, horizon: bool = false) -> Kit needs { std.sys.Fs, Angles
         "chapel" => art.chapel.build(mut k)
         "pavilion" => art.pavilion.build(mut k)
         "launch" => art.launch.build(mut k)
+        "fitters" => art.fitters.build(mut k)
         "workboat" => art.workboat.build(mut k)
         "snipa" | "seglare" | "fiskare" => art.fishing.build(mut k, name)?
         _ => fail invalid("No model named $name")

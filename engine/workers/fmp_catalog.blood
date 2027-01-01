@@ -1,7 +1,7 @@
 namespace workers
 
 /// Scene packets refer to models by index. Append new models to keep those indices stable.
-pub const MODELS: u64 = 82
+pub const MODELS: u64 = 83
 pub const TRACTOR_ID: u16 = 0
 pub const TUGBOAT_ID: u16 = 1
 pub const HOIST_ID: u16 = 2
@@ -84,12 +84,13 @@ pub const KRANS_ID: u16 = 78
 pub const KOKBOK_ID: u16 = 79
 pub const TVATT_ID: u16 = 80
 pub const CYKEL_ID: u16 = 81
+pub const FITTERS_ID: u16 = 82
 
 /// Share titles, filename stems, bounds and material counts across Studio and the offline tools.
 pub fn model_meta(id: u16) -> (str, str, [f32; 3], u16) {
     match id {
         TRACTOR_ID => ("Tractor", "tractor", [2.338, 4.324958, 2.9488769], 11),
-        TUGBOAT_ID => ("Tugboat", "workboat", [20.886967, 7.7759385, 13.932], 12),
+        TUGBOAT_ID => ("Tugboat", "workboat", [20.886967, 7.781105, 13.932], 12),
         HOIST_ID => ("Hoist", "hoist", [0.931, 1.248, 2.1311665], 9),
         PLATES_ID => ("Plates", "plates", [8.466681, 4.051461, 1.208], 10),
         SLING_ID => ("Sling", "sling", [0.39995104, 0.2023384, 1.7751819], 4),
@@ -170,6 +171,7 @@ pub fn model_meta(id: u16) -> (str, str, [f32; 3], u16) {
         KOKBOK_ID => ("Kokböcker", "kokbok", [0.338194, 0.24599999, 0.51], 10),
         TVATT_ID => ("Gårdstvätt", "tvatt", [8.0012, 0.2873, 1.8999], 7),
         CYKEL_ID => ("Cykel", "cykel", [1.8109, 0.5072, 1.0711], 10),
+        FITTERS_ID => ("Fitters", "fitters", [2.276, 0.9839854, 1.662], 9),
         _ => ("Block", "", [3.0; 3], 0),
     }
 }
