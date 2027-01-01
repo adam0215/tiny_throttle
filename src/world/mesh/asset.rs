@@ -149,6 +149,7 @@ catalog! {
     KOKBOK, KOKBOK_ID, Kokböcker, "kokbok";
     TVATT, TVATT_ID, Gårdstvätt, "tvatt";
     CYKEL, CYKEL_ID, Cykel, "cykel";
+    FITTERS, FITTERS_ID, Fitters, "fitters";
 }
 
 // From the two post centres in farm/linen.py. Keep wind on the same

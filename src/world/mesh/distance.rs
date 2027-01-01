@@ -156,7 +156,7 @@ mod tests {
         let (mut original, mut mid, mut distant) = (0, 0, 0);
         let mut optimized = 0;
         assert_eq!(asset::BALE_ID, 75);
-        assert_eq!(asset::CATALOG.len(), 82);
+        assert_eq!(asset::CATALOG.len(), 83);
         for (i, model) in asset::CATALOG.iter().enumerate() {
             let third = unpack(i).unwrap_or_else(|| unreachable!("missing {}", model.title));
             assert_eq!(third.len(), model.pack.parts.len());

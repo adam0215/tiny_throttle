@@ -10,7 +10,7 @@ second path to choose the output. For the four hand-built distant silhouettes
 use `--horizon`, for example `scripts/model knap target/knap-far.glb --horizon`.
 
 Run `scripts/check-models tractor knap` to check only those packs. Omit the
-names to rebuild all 82 and verify the distance meshes, textures and their
+names to rebuild all 83 and verify the distance meshes, textures and their
 source fingerprints. The check builds the compiler once, runs up to four
 jobs in isolated directories and preserves local GLB exports.
 
@@ -222,6 +222,12 @@ TT_WORLD=appelbacken cargo fly --gallery hayloft
 ```
 
 ## Varvet
+
+The [fitter’s bench](fitters.py) sits against the south wall of Varvet’s
+plate shop. Keep the lamp separate so its bulb drives both local spill and
+the light on the drawings. Rebuild with `python3 art/fitters.py` and
+`scripts/compile-model target/fitters.glb art/fitters.fmp`, then repack
+the distance meshes.
 
 The [harbour tug](workboat.py) uses the same [geometry and export helpers](scenery.py). Edit the half-breadth curve to change the waterline, or the moulded sections to adjust the flare and freeboard. Its keel is 1.78 m below mean level. Keep the placement offset in [Varvet](../src/world/blueprint/varvet/quays.rs) aligned with the draft.
 
