@@ -42,7 +42,7 @@ priv fn verify_survey(site: Site) {
     let empty: u64 = 17241709254077376921
     let expected: [(u64, u64); 6] = [
         (empty, empty),                                // Blueprint
-        (9177046549014890524, 4238875514574540008),    // Varvet
+        (9177046549014890524, 4339403131145987030),    // Varvet
         (10424343205362662337, 8267287314850125884),   // Äppelbacken
         (7531488540154240667, 2688574252542175281),    // Skäret
         (11198923624412830751, empty),                 // Köket
@@ -80,8 +80,8 @@ test "all twenty-four launch sites settle and fly free of scenery" {
                 }
             }
         }
-        assert faces == 100062
-        assert parts == 25229
+        assert faces == 100979
+        assert parts == 25249
     }
 }
 

@@ -30,7 +30,7 @@ test "moving meshes retain every joint through animation and collision inspectio
                     (212, 744, 1592302473, 2, match p { .Varvet => 837, .Skaret => 80, _ => 9 })
                 } else {
                     match p {
-                        .Varvet => (39166, 109722, 2659897774, 37, 550),
+                        .Varvet => (39166, 109722, 829503650, 38, 554),
                         .Skaret => (40884, 131205, 1678984697, 17, 78),
                         _ => (49017, 131373, 2832848031, 13, 35),
                     }

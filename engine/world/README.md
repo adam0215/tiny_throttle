@@ -5,7 +5,7 @@ Start with the [environment principles](../../environments.md). Choose an approa
 | Location | Authoring entry | Useful cameras |
 | --- | --- | --- |
 | Blueprint | [Training course](design.blood) | `launch` |
-| Varvet | [Shipyard](shipyard.blood) | `hall`, `quay`, `splash` |
+| Varvet | [Shipyard](shipyard.blood) | `hall`, `shift`, `running`, `fitters`, `quay`, `splash`, `moored`, `waterline` |
 | Äppelbacken | [Farmstead](farmstead.blood) | `orchard`, `canopy`, `stream` |
 | Skäret | [Archipelago](archipelago.blood) | `street`, `boardwalk`, `tide` |
 | Bergrummet | [Mobilisation store](bergrummet.blood) | `portals`, `turbine`, `hoist`, `race`, `bypass`, `fracture` |

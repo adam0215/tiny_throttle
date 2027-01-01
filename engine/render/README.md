@@ -29,7 +29,9 @@ BLOOD_NO_VERDICT_CACHE=1 blood --frozen test --release --engine native --tag pro
 
 The [display pass](../../shaders/display.metal) and [instrument layer](../../shaders/overlay.metal) output linear colour. Metal blends the two and writes sRGB into either the BGRA window or the RGBA capture. All numeric atlases keep linear formats. An offscreen pixel read therefore sees the same transfer function as a pixel in the window.
 
-While the pilot moves the clock, the [preview](capture.blood) uses one shadow map and the sky. Holding an hour still for 160 ms or leaving the menu restores the detailed shadows and local reflections. Moving foliage, rotor wash and boats stay out of the static capture. Prepare the location with a clock value if it will need electric lights. A manual sun uses a different [lighting table](../lighting/stages.blood) and requires a new bake to change modes.
+While the pilot moves the clock, the [preview](capture.blood) uses one shadow map and the sky. Holding an hour still for 160 ms or leaving the menu restores the detailed shadows and local reflections. Moving foliage, rotor wash and boats stay out of the static capture. Varvet and Bergrummet keep electric lights separate from sunlight even with a manual sun. Elsewhere, prepare the location with a clock value for electric lighting. Switching modes there requires a new [lighting table](../lighting/stages.blood).
+
+In Varvet the [quay bake](../lighting/apron.blood) reuses the floor cache. The last 1,024 rows of the 2,048-wide chart atlas store signed clearance with a 20 cm offset, overhead shade, rubber and polish. These channels stay fixed to the 7 m deck in world space. The water pages keep their own layout.
 
 ## Record a flight
 
@@ -56,7 +58,7 @@ TT_WORLD=skaret scripts/fly --sequence target/skaret-before/skaret-flight.track
 
 ## Check the picture
 
-On Apple Silicon, `blood --frozen test --release --engine native --tag profile engine/surfaces/bake_tests.blood` compares all forty generated materials and nine levels per material to the original uncompressed atlas. See the [material tests](../surfaces/bake_tests.blood).
+On Apple Silicon, `blood --frozen test --release --engine native --tag profile engine/surfaces/bake_tests.blood` compares all 41 generated materials and nine levels per material to the original uncompressed atlas. See the [material tests](../surfaces/bake_tests.blood).
 
 Use `scripts/check --metal` for the full check, a gallery frame from each location and the automated view checks. Set `TT_CACHE=0 TT_CHECK_IMAGES=0` to skip persistent caches and diagnostic PNGs. The gallery still writes one PNG per location.
 

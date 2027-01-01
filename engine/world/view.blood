@@ -152,7 +152,7 @@ test "shared gallery camera positions and projections" {
     // Row-major f32, folding signed zeros so the two camera paths
     // agree even where a basis vector is aligned to a world axis.
     let sums: [u32; 6] = [
-        0x9f499481, 0xcc6c6820, 0x0defaf40, 0x122071c3, 0xc15c7673, 0xff11efef,
+        0x9f499481, 0x65167546, 0x0defaf40, 0x122071c3, 0xc15c7673, 0xff11efef,
     ]
     for p in PLACES {
         let shots = p.gallery()

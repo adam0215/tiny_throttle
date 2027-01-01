@@ -1,11 +1,11 @@
 namespace tools
 
-priv const FINISHES: [str; 40] = [
+priv const FINISHES: [str; 41] = [
     "litter", "brushed", "concrete", "resin", "trim", "broadleaf", "spruce", "grass",
     "waves", "fir_tree", "birch_tree", "bark", "fescue", "herbs", "lattice", "asphalt",
     "cement", "sand", "floor_litter", "stubble", "oats", "bracken", "yarrow", "shoots",
     "blades_a", "blades_b", "crystals", "gravel", "vessels", "rings", "sebum", "weave",
-    "hide", "straw", "boards", "flashing", "fracture", "setts", "glaze", "marble"
+    "hide", "straw", "boards", "flashing", "fracture", "plates", "setts", "glaze", "marble"
 ]
 
 @derive(Copy, std.Json)
@@ -39,7 +39,7 @@ priv struct Histogram {
 }
 
 // Exact integer histograms avoid allocating one error per sample and
-// sorting four temporary planes for each of the 40 materials.
+// sorting four temporary planes for each of the 41 materials.
 priv fn Histogram.measure(mut h: Histogram, raw: [u8], restored: [u8]) {
     assert raw.len() == restored.len() && raw.len()%4 == 0
     h.samples += raw.len()/4

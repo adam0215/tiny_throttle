@@ -263,6 +263,10 @@ scripts/studio render 'workspace world; world appelbacken; fly 2.55 -12.45 25.9 
 
 ### Varvet
 
+* Check the [fitting bench](../engine/art/fitters.blood) in `fitters`.
+  Keep the pool of light on the drawing and leave the flight line above
+  the lamp clear. Inspect the shop from `shift` and the rails in `running`.
+  Use `moored` and `waterline` for the tug's fenders and draught marks.
 * The [tug](../engine/art/workboat.blood) draws 1.78 m. Adjust its
   half-breadth curve for the waterline and its moulded sections for flare.
   The [launch](../engine/art/launch.blood) draws 740 mm. Keep both offsets
@@ -398,7 +402,7 @@ blood test engine/world/mesh_model_tests.blood engine/world/mesh_catalog_tests.b
 ## Measure procedural materials
 
 Run `scripts/check-astc --encoder /path/to/astcenc` with Arm astcenc 5.7.1.
-The [audit](../engine/tools/check_astc.blood) compares all 40 procedural
+The [audit](../engine/tools/check_astc.blood) compares all 41 procedural
 materials across nine mip levels in linear ASTC 4×4. It records PSNR,
 the 95th percentile of each channel's absolute error and the largest
 error in `target/astc-test/metrics.json`.
