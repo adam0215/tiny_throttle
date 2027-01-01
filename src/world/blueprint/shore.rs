@@ -1,3 +1,4 @@
+//! See shore.md for siting, erosion controls and gallery views.
 //! A shore line runs with the land on its left. Project each joint onto
 //! the actual flight triangles, so a change of sea approach or bed height
 //! carries the blocks with it. Leave open water and low sand spits alone.
