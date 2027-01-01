@@ -75,6 +75,7 @@ pub(in crate::world) fn collect(batch: &Batch, parts: &mut [Fixture]) -> Fleet {
             | Shape::Hex
             | Shape::Gable
             | Shape::Crown
+            | Shape::Stone(_)
             | Shape::Bough
             | Shape::Tuft
             | Shape::Reed { .. }

@@ -102,6 +102,13 @@ pub(super) fn third(shape: Shape, mesh: &mut Profiles) -> f32 {
             // Keep the 3D fringe down to eight pixels in the middle axis.
             90. / profiles::SPRAY_RANGE
         }
+        Shape::Stone(form) => {
+            mesh.stone(form, 2);
+            for v in &mut mesh.vertices {
+                v.bevel[3] = -1.;
+            }
+            2.75
+        }
         Shape::Cylinder => {
             mesh.low_round(false);
             2.6

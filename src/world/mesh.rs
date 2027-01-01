@@ -144,7 +144,7 @@ impl Instance {
 
 mod surface;
 use surface::Shape;
-pub(super) use surface::{Batch, Surface};
+pub(super) use surface::{Batch, Stone, Surface};
 
 mod airframe;
 mod airframe_volume;

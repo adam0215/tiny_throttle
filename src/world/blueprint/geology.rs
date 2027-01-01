@@ -1,6 +1,7 @@
 //! Heightfield construction for fractured rock. Work in metres and let
 //! the same surface carry collisions, light, water and vegetation.
-use glam::{Vec2, vec2};
+use super::super::mesh::Stone;
+use glam::{Quat, Vec2, Vec3, vec2, vec3};
 
 fn smooth(t: f32) -> f32 {
     let v = t.clamp(0., 1.);
@@ -116,5 +117,49 @@ impl Joints {
         let t = ((z + self.dip) / scale + 0.5).rem_euclid(1.);
         let step = smooth((t - 0.267) / 0.466) - t;
         z + strength * scale * step * 0.871
+    }
+}
+
+/// Fit contact columns to the same joint planes as the rendered outline.
+/// Low rubble needs only one. Large slabs get a stepped shoulder instead
+/// of a single box hanging out over their rounded rims.
+impl super::Scene {
+    pub(super) fn stone(
+        &mut self,
+        form: Stone,
+        center: Vec3,
+        size: Vec3,
+        q: Quat,
+        paint: super::Paint,
+    ) {
+        self.batch.stone(form, center, size, q, paint);
+        let divisions = |span| {
+            if span < 0.90 {
+                1u16
+            } else if span < 2.45 {
+                3
+            } else {
+                5
+            }
+        };
+        let nx = divisions(size.x);
+        let ny = divisions(size.y);
+        let inset = if form == Stone::Boulder { 0.88 } else { 0.963 };
+        let dx = inset / f32::from(nx);
+        let dy = inset / f32::from(ny);
+        for j in 0..ny {
+            let y = f32::from(2 * j + 1) * dy - inset;
+            for i in 0..nx {
+                let x = f32::from(2 * i + 1) * dx - inset;
+                let top = form.cap(x, y, 1.);
+                let bottom = form.cap(x, y, -1.);
+                if top - bottom < 0.1 {
+                    continue;
+                }
+                let local = size * vec3(0.5 * x, 0.5 * y, 0.25 * (bottom + top));
+                let span = size * vec3(dx, dy, 0.49 * (top - bottom));
+                self.fixture(center + q * local, span, q, false);
+            }
+        }
     }
 }

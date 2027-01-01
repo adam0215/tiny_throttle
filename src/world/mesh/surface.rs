@@ -5,6 +5,19 @@ use frottle_frame::{Bounds, Panel, Part};
 use glam::{Quat, Vec3};
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Hash)]
+pub(in crate::world) enum Stone {
+    Skerry,
+    Plucked,
+    Boulder,
+    Rubble,
+}
+
+impl Stone {
+    pub(in crate::world) const ALL: [Self; 4] =
+        [Self::Skerry, Self::Plucked, Self::Boulder, Self::Rubble];
+}
+
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Hash)]
 pub(super) enum Shape {
     Block,
     Cylinder,
@@ -12,6 +25,7 @@ pub(super) enum Shape {
     Hex,
     Gable,
     Crown,
+    Stone(Stone),
     Bough,
     Tuft,
     Reed { head: bool },
@@ -55,6 +69,7 @@ impl Batch {
                 | Shape::Hex
                 | Shape::Gable
                 | Shape::Crown
+                | Shape::Stone(_)
                 | Shape::Bough
                 | Shape::Tuft
                 | Shape::Reed { .. }
@@ -123,6 +138,17 @@ impl Batch {
         paint: [f32; 4],
     ) {
         self.primitive(Shape::Gable, center, size, rotation, paint);
+    }
+
+    pub(in crate::world) fn stone(
+        &mut self,
+        form: Stone,
+        center: Vec3,
+        size: Vec3,
+        rotation: Quat,
+        paint: [f32; 4],
+    ) {
+        self.primitive(Shape::Stone(form), center, size, rotation, paint);
     }
 
     pub(in crate::world) fn crown(&mut self, center: Vec3, size: Vec3, paint: [f32; 4]) {
@@ -221,6 +247,7 @@ impl Surface {
             self.shape,
             Shape::Cylinder
                 | Shape::Crown
+                | Shape::Stone(_)
                 | Shape::Leaves(_)
                 | Shape::Needles
                 | Shape::Bough
@@ -444,6 +471,7 @@ impl Surface {
             Shape::Sphere => profiles::detail_range(z, profiles::SPHERE_SIDES),
             Shape::Gable | Shape::Tuft | Shape::Reed { .. } => 0.,
             Shape::Imported(model, group) => asset::detail_range(model, group, self.size, width),
+            Shape::Stone(_) => (width * 24.).clamp(9., 126.),
             Shape::Crown => (width * 23.).clamp(12., 100.),
             Shape::Leaves(_) | Shape::Needles => width * profiles::SPRAY_RANGE,
         };

@@ -5,6 +5,7 @@ use std::ops::Range;
 
 mod foliage;
 mod sprigs;
+mod stone;
 
 // A secondary spray retires when the crown spans roughly 55 vertical pixels
 // at a 1440-line output. The same factor travels with its UV layer.
@@ -46,6 +47,7 @@ impl Profiles {
             Shape::Sphere => self.sphere(if near { 32 } else { SPHERE_SIDES }),
             Shape::Gable => self.gable(),
             Shape::Crown => self.crown(near),
+            Shape::Stone(form) => self.stone(form, if near { 8 } else { 4 }),
             Shape::Bough => self.bough(near),
             Shape::Tuft | Shape::Reed { .. } => return start..start,
             Shape::Leaves(_) => self.leaves(near),
@@ -363,6 +365,10 @@ mod tests {
             Shape::Hex,
             Shape::Gable,
             Shape::Crown,
+            Shape::Stone(crate::world::mesh::Stone::Skerry),
+            Shape::Stone(crate::world::mesh::Stone::Plucked),
+            Shape::Stone(crate::world::mesh::Stone::Boulder),
+            Shape::Stone(crate::world::mesh::Stone::Rubble),
             Shape::Bough,
             Shape::Leaves(crate::world::foliage::Habit::Broadleaf),
             Shape::Needles,

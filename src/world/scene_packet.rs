@@ -1,7 +1,7 @@
 //! A Studio reload replaces the authored shapes and their contacts together.
 //! Terrain, start points and probes belong to the executable. Reject a mixed
 //! generation instead of placing new geometry on a stale height field.
-use super::{Batch, Shape, Surface, asset};
+use super::{Batch, Shape, Stone, Surface, asset};
 use crate::world::foliage::Habit;
 use crate::world::{Place, World, blueprint::Scene};
 use bytemuck::{Pod, Zeroable};
@@ -47,6 +47,8 @@ impl From<Surface> for Painted {
             Shape::Hex => (3, [0; 2]),
             Shape::Gable => (4, [0; 2]),
             Shape::Crown => (5, [0; 2]),
+            // 12 is the excavation primitive in the Blood packet.
+            Shape::Stone(form) => (13, [form as u16, 0]),
             Shape::Imported(model, group) => (6, [model, group]),
             Shape::Leaves(habit) => (7, [habit as u16, 0]),
             Shape::Needles => (8, [0; 2]),
@@ -77,6 +79,7 @@ impl Painted {
             3 => Shape::Hex,
             4 => Shape::Gable,
             5 => Shape::Crown,
+            13 if group == 0 => Shape::Stone(*Stone::ALL.get(usize::from(model)).ok_or(INVALID)?),
             6 if asset::part(model, group).is_some() => Shape::Imported(model, group),
             7 if group == 0 => Shape::Leaves(*Habit::ALL.get(usize::from(model)).ok_or(INVALID)?),
             8 => Shape::Needles,

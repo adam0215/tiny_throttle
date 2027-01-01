@@ -244,7 +244,14 @@ fn shelter(s: &mut Scene) {
                 tint([0.266, 0.363, 0.149, 22.], brightness),
             );
         } else {
-            s.batch.crown(center, size, tint(GRANITE, brightness));
+            let turn = Quat::from_rotation_z(-0.524 + 0.26 * (x * 0.3 + y).sin());
+            s.stone(
+                crate::world::mesh::Stone::Skerry,
+                center,
+                size,
+                turn,
+                tint(GRANITE, brightness),
+            );
         }
         if let Some(angle) = tuft_angle {
             let tuft = Site::new(vec3(x - 0.21, y + 0.165, z), angle);

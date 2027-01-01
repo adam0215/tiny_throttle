@@ -136,6 +136,7 @@ fn orchard(batch: &Batch) -> Vec<u8> {
             | Shape::Hex
             | Shape::Gable
             | Shape::Crown
+            | Shape::Stone(_)
             | Shape::Bough
             | Shape::Tuft
             | Shape::Reed { .. }

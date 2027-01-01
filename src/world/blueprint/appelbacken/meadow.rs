@@ -3,6 +3,7 @@
 use super::*;
 use crate::world::blueprint::planting::offshoot;
 use crate::world::foliage::Habit;
+use crate::world::mesh::Stone;
 
 const LICHEN: Paint = [0.49, 0.49, 0.39, 21.];
 
@@ -89,11 +90,14 @@ fn creek(s: &mut Scene) {
             if cluster > -0.624 {
                 let w = seed.range(0.214, 1.623);
                 let outcrop = vec3(w * seed.range(0.72, 1.16), w, w * seed.range(0.451, 0.819));
-                s.batch
-                    .crown(foot, outcrop, tint(LICHEN, seed.range(0.627, 1.131)));
-                if w > 0.71 {
-                    s.collider(foot, outcrop * vec3(0.691, 0.774, 0.693));
-                }
+                let turn = Quat::from_rotation_z(x * 0.671 + y * 1.711 + foot.z);
+                s.stone(
+                    Stone::Boulder,
+                    foot,
+                    outcrop,
+                    turn,
+                    tint(LICHEN, seed.range(0.627, 1.131)),
+                );
             }
             if cluster < 0.24 && y.abs() < 108. {
                 let h = seed.range(0.618, 1.556);
@@ -330,7 +334,8 @@ fn dry_stone(s: &mut Scene, a: Vec2, b: Vec2) {
         let q = Quat::from_rotation_arc(Vec3::X, (to - from).normalize());
         let span = from.distance(to);
         let h = seed.range(0.59, 0.816);
-        s.obb(
+        s.stone(
+            Stone::Plucked,
             at + Vec3::Z * 0.218,
             vec3(span + 0.008, seed.range(0.488, 0.583), h),
             q,
@@ -344,7 +349,8 @@ fn dry_stone(s: &mut Scene, a: Vec2, b: Vec2) {
             let rot = q
                 * Quat::from_rotation_y(seed.range(-0.23, 0.23))
                 * Quat::from_rotation_z(seed.range(-0.36, 0.36));
-            s.obb(
+            s.stone(
+                Stone::Rubble,
                 block,
                 vec3(
                     unit + 0.055,
