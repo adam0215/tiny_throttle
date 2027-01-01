@@ -23,6 +23,8 @@ Storm heights of 1.31 m at Varvet and 1.78 m at Skäret, attenuation, resistance
 
 [Regional geology](https://resource.sgu.se/dokument/publikation/gk/gk3rapport/gk3-rapport.pdf#page=16) and photographs from Vrångö, Orust, Tjörn, Lysekil and Smögen informed the grey banded gneiss at Varvet and the warmer feldspar at Skäret. [Ramsvikslandet](https://www.lansstyrelsen.se/vastra-gotaland/besoksmal/naturreservat/ramsvikslandet.html) and [Stångehuvud](https://stangehuvud.se/Klippstrand07.htm) show how exposed rock, coastal vegetation and lichen meet.
 
+A loose stone also shades its own lower rim. The [diffuse ground view factor](https://pvpmc.sandia.gov/modeling-guide/1-weather-design-inputs/plane-of-array-poa-irradiance/calculating-poa-irradiance/poa-ground-reflected/) is half of one minus the cosine between the two surface normals. We taper this estimate with the projected area of a circular patch beneath the stone, R² / (R² + h²), where h is clearance along the bank normal. This keeps reflected water light from filling a closed gap beyond the central contact atlas.
+
 Use `TT_DEBUG=2` for striations and the normals of the three projections, `3` for roughness and `7` for contacts. Examine the wet belt at grazing angles. Check roots against the soil line above spray. The signed water depth also captures up to eight metres of dry bank. In Bergrummet, inspect `fracture` for mineral relief and seepage without coastal lichen.
 
 ```sh

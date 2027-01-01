@@ -1275,6 +1275,19 @@ inline float4 regional(thread const Maps &maps, Surface s, float3 face, uint id,
     auto access = 1.;
     if (!sample_mode) {
         auto contact = min(foot_light(maps, p, face), float3(apron_access));
+        // At a tilted face the ground fills (1 - cos(theta)) / 2 of the
+        // diffuse hemisphere. Limit that occlusion to a patch of bank under
+        // the stone, even beyond the central contact atlas.
+        if (bedrock && role == OUTCROP && maps.flight.water.y > 0. &&
+            extent.x < 2.4 && face.z < 0.76 && abs(p.z - mean_level(maps)) < 7.9) {
+            auto bed = bed_at(maps, p.xy);
+            auto up = normalize(float3(bed.yz, 1.));
+            auto height = max(0., p.z - mean_level(maps) + bed.x) * up.z;
+            auto radius = max(0.055, 0.41 * extent.z);
+            auto disk = radius * radius / (height * height + radius * radius);
+            auto hidden = 0.5 * (1. - dot(face, up)) * disk * (1. - smoothstep(0.31, 0.76, face.z));
+            contact = min(contact, float3(1. - 0.91 * hidden));
+        }
         access = contact.g;
         gi = surface_bounce(maps, s, face, n, deck) * contact;
     }
