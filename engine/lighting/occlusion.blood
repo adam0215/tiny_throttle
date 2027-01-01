@@ -1,8 +1,21 @@
 namespace lighting
 
+/// Signed Euclidean distance in the part frame. A tilted pipe retains
+/// both its circular cross-section and its flat end caps.
+priv fn clearance(s: world.Surface, delta: flight.V) -> f32 {
+    let v = s.rotation.inverse().rotate_fused(delta)
+    let half = s.size.abs().scale(0.5)
+    let q = v.abs().sub(half)
+    if s.uses_round_proxy() {
+        let radial = (square(v.x) + square(v.y)).sqrt() - half.x.min(half.y)
+        return (square(radial.max(0.0)) + square(q.z.max(0.0))).sqrt() + radial.max(q.z).min(0.0)
+    }
+    q.max(flight.V {}).length() + largest(q).min(0.0)
+}
+
 /// Project a neighbouring proxy onto a chart. Contacts are evaluated in
 /// face coordinates so fine edges survive even on steeply tilted surfaces.
-priv fn face_contact(f: Face, other: world.Surface, mut moments: [simd<f32, 4>]) {
+priv fn face_contact(f: Face, other: world.Surface, oriented: bool, mut moments: [simd<f32, 4>]) {
     let delta = other.center.sub(f.center)
     let half = other.size.abs().scale(0.5)
     let q = other.rotation.inverse()
@@ -31,7 +44,10 @@ priv fn face_contact(f: Face, other: world.Surface, mut moments: [simd<f32, 4>])
         let dy = (y.to_f32() - cy) * py
         for x in x0..x1 {
             let dx = (x.to_f32() - cx) * px
-            let gap = if round {
+            let tangent = f.u.scale(dx).add(f.v.scale(dy))
+            let gap = if oriented {
+                clearance(other, tangent.sub(f.n.scale(w)))
+            } else if round {
                 (square(dx) + square(dy)).sqrt() - sx.max(sy)
             } else {
                 (square((dx.abs() - sx).max(0.0)) + square((dy.abs() - sy).max(0.0))).sqrt()
@@ -39,13 +55,13 @@ priv fn face_contact(f: Face, other: world.Surface, mut moments: [simd<f32, 4>])
             let d = separation.max(gap)
             if d >= reach { continue }
             let amount = square(1.0 - d / reach) * 0.82
-            let dir = f.u.scale(dx).add(f.v.scale(dy)).unit()
+            let dir = tangent.unit()
             moments[x + f.w * y] += rgba(dir, 1.0) * splat(amount)
         }
     }
 }
 
-priv fn occlusion(layout: ChartLayout, surfaces: [(u64, world.Surface)]) -> Vec<u8> {
+priv fn occlusion(layout: ChartLayout, surfaces: [(u64, world.Surface)], oriented: bool) -> Vec<u8> {
     let b = bins(layout.volume)
     for i in 0..surfaces.len {
         let (_, s) = surfaces[i]
@@ -72,7 +88,7 @@ priv fn occlusion(layout: ChartLayout, surfaces: [(u64, world.Surface)]) -> Vec<
                     if seen[i] == f.key { continue }
                     seen[i] = f.key
                     let (id, s) = surfaces[i]
-                    if id != receiver { face_contact(f, s, mut moments) }
+                    if id != receiver { face_contact(f, s, oriented, mut moments) }
                 }
             }
         }

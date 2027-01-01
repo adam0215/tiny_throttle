@@ -48,6 +48,9 @@ priv fn lighting_keys(
     g: Grid, sun: flight.V, solids: [Solid], surface: [[f32; 4]], contacts: u64,
     feet: [Vec<[f32; 4]>; 4], points: [flight.V], intervals: u64,
 ) -> Keys {
+    let contacts_key = digest("oriented-contacts-v1")
+    hash_word(mut contacts_key, contacts)
+    let geometry = if g.place == .Varvet { contacts_key.finish() } else { contacts }
     let shapes = digest("probe-layout-v5")
     hash_float(mut shapes, g.volume.span)
     hash_float(mut shapes, g.volume.height)
@@ -97,9 +100,9 @@ priv fn lighting_keys(
     for p in points { hash_vec(mut local, p) }
     let bricks = local.finish()
     local.update("packed-atlas-v6")
-    hash_word(mut local, contacts)
+    hash_word(mut local, geometry)
     Keys {
         visibility, irradiance, floor: floor.finish(), composite: composite.finish()
-        bricks, occlusion: contacts, charts: local.finish()
+        bricks, occlusion: geometry, charts: local.finish()
     }
 }

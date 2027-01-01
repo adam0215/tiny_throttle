@@ -127,7 +127,7 @@ priv fn bake_scene(
             (move local, branch.report)
         }
         let faces = materialize(mut s, move chart_light) { mut cold =>
-            let ao = resolve(mut cold, 6, keys.occlusion, charts.texels * 4) { _ => occlusion(charts, physical) }
+            let ao = resolve(mut cold, 6, keys.occlusion, charts.texels * 4) { _ => occlusion(charts, physical, place == .Varvet) }
             build_charts(charts, g, irradiance, direction, ao, bricks)
         }
         let (local, volume_report) = std.tasks.Task.join_ok(move volume)

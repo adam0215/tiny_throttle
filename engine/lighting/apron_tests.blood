@@ -1,0 +1,24 @@
+namespace lighting
+
+test "a sloped brace shades its foot and leaves the upper end clear" {
+    let face = Face {
+        key: 0, center: flight.v(1.0, -3.0, 7.0), n: flight.Z, u: flight.X, v: flight.Y
+        width: 2.0, height: 2.0, w: 9, h: 9
+    }
+    for (sign, foot, high) in [(1.0f32, 1u64, 7u64), (-1.0, 7, 1)] {
+        let brace = fixture(face.center.add(flight.Z.scale(0.75)), flight.v(0.1, 0.1, 1.5 * 2.0f32.sqrt()), 0, 0.0)
+        brace.rotation = flight.Q.axis(flight.Y, sign * std.f32.PI / 4.0)
+        let moments = Vec.filled(81, splat(0.0))
+        face_contact(face, brace, true, mut moments)
+        assert alpha(moments[36 + foot]) > 0.81
+        assert alpha(moments[40]) == 0.0 && alpha(moments[36 + high]) == 0.0
+    }
+}
+
+test "clearance follows the rim of a capped pipe" {
+    let pipe = fixture(flight.V {}, flight.v(1.0, 1.0, 0.5), 1, 0.0)
+    pipe.rotation = flight.Q.axis(flight.Y, 0.82)
+    assert clearance(pipe, flight.V {}) == -0.25
+    let at = pipe.rotation.rotate_fused(flight.v(0.0, 0.8, 0.65))
+    assert (clearance(pipe, at) - 0.5).abs() < 0.00001
+}
