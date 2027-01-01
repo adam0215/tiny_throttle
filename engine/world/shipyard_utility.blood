@@ -137,6 +137,27 @@ priv fn power_tank(mut s: Scene, p: flight.V, h: f32, r: f32) {
         s.block(p.add(xyz(0.0, -r - 0.44, (h + 0.91) * i.to_f32() / 43.0)),
             xyz(0.86, 0.068, 0.075), ZINC)
     }
+    let band = if h > 18.0 { YARD_SEA_GREEN } else { YARD_OXIDE }
+    yard_column(mut s, p.add(flight.Z.scale(h * 0.741)), r + 0.052, 0.437, band)
+    if r >= 9.0 {
+        let base = p.sub(flight.X.scale(r + 0.496))
+        let head = base.add(flight.Z.scale(h + 0.968))
+        let elbow = head.add(flight.X.scale(1.69))
+        yard_pipe(mut s, base, head, 0.364, YARD_TEAL)
+        yard_pipe(mut s, head, elbow, 0.364, YARD_TEAL)
+        yard_pipe(mut s, elbow, elbow.sub(flight.Z.scale(0.92)), 0.364, YARD_TEAL)
+        for i in 0..5 {
+            let foot = base.add(flight.Z.scale(1.193 + h * 0.194 * i.to_f32()))
+            yard_column(mut s, foot, 0.293, 0.174, ZINC)
+            s.trim(foot.add(flight.X.scale(0.293)).array(), [0.536, 0.188, 0.126], YARD_IRON)
+        }
+        let valve = base.add(flight.Z.scale(1.726))
+        yard_column(mut s, valve, 0.278, 0.506, YARD_IRON)
+        yard_wire(mut s, valve, valve.sub(flight.X.scale(0.635)), 0.124, ZINC)
+        yard_wire(mut s, valve.sub(flight.X.scale(0.6)), valve.sub(flight.X.scale(0.68)), 0.654, YARD_RED)
+        yard_column(mut s, head, 0.283, 0.474, ZINC)
+        yard_column(mut s, head.add(flight.Z.scale(0.301)), 0.198, 0.206, YARD_BEACON)
+    }
     power_rail(mut s, top, r - 0.29, 20, 1.32, 0.083, 0.082, YARD_IRON)
 }
 

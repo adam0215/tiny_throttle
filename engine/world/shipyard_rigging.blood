@@ -11,6 +11,8 @@ priv fn rigging_trolley(mut s: Scene, x: f32, y: f32, bottom: f32)
         s.solid([xx, y, 24.03], [0.52, 4.12, 0.63], YARD_TEAL)
         s.trim([xx, y, 23.79], [0.71, 4.15, 0.12], YARD_IRON)
         s.trim([xx, y, 24.34], [0.74, 4.23, 0.125], YARD_SEA_GREEN)
+        s.oriented(xyz(xx + side * 0.283, y, 24.045), xyz(2.046, 0.064, 0.363),
+            turn_z(side * std.f32.HALF_PI), YARD_LOAD)
         for dy in [-1.57f32, 1.57] {
             let at = xyz(xx, y + dy, 24.01)
             yard_wire(mut s, at.sub(flight.X.scale(0.39)),
@@ -122,5 +124,37 @@ priv fn rigging_stock(mut s: Scene) needs { std.sys.Fs } fails { workers.Invalid
     rigging_rolled_beams(mut s, 47.83, 7.61, -0.135, 3)
     for (x, y, yaw) in [(-14.73f32, 32.61f32, -1.865f32), (-29.0, 4.2, -0.114)] {
         let _ = s.on_base(WELDER_ID.to_u64(), xyz(x, y, 7.0), UNIT_SCALE, turn_z(yaw))?
+    }
+}
+
+// Drop the strips between the joists, below the cable tray.
+priv fn office_joists(mut s: Scene) {
+    for y in [33.7f32, 39.0] {
+        s.trim([1.0, y, 12.924], [16.84, 0.178, 0.146], YARD_TEAL)
+        s.trim([1.0, y, 12.856], [16.84, 0.331, 0.036], YARD_IRON)
+    }
+    for x in [-7.0f32, -3.0, 1.0, 5.0, 9.0] {
+        s.trim([x, 36.35, 12.89], [0.112, 5.41, 0.213], YARD_TEAL)
+        s.trim([x, 36.35, 12.79], [0.202, 5.41, 0.04], YARD_IRON)
+        let p = xyz(x, 35.293, 12.686)
+        s.trim(p.array(), [0.074, 0.646, 0.056], ZINC)
+        yard_wire(mut s, p, p.add(flight.Z.scale(0.14)), 0.032, ZINC)
+    }
+    for x in [-5.0f32, -1.0, 3.0, 7.0] {
+        for offset in [-0.206f32, -0.079, 0.046, 0.189] {
+            let a = xyz(x - 2.0, 35.3 + offset, 12.711)
+            yard_catenary(mut s, a, a.add(flight.X.scale(4.0)), 0.142 + offset * 0.491, 0.049, RUBBER)
+        }
+        for shift in [-0.66f32, 0.66] {
+            let a = xyz(x + shift, 36.498, 12.989)
+            yard_wire(mut s, a, a.sub(flight.Z.scale(0.481)), 0.021, YARD_IRON)
+        }
+        s.trim([x, 36.498, 12.449], [1.961, 0.428, 0.12], YARD_TEAL)
+        s.trim([x, 36.498, 12.386], [2.023, 0.484, 0.042], ZINC)
+        let diffuser: [f32; 4] = if x == 3.0 { YARD_SLIP } else { [0.85, 0.91, 0.86, 16.0] }
+        s.trim([x, 36.498, 12.31], [1.878, 0.352, 0.121], diffuser)
+        for dx in [-0.83f32, -0.41, 0.0, 0.41, 0.83] {
+            s.trim([x + dx, 36.498, 12.314], [0.023, 0.387, 0.151], YARD_IRON)
+        }
     }
 }

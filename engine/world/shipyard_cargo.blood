@@ -204,6 +204,7 @@ priv fn cargo_reels(mut s: Scene) needs { std.sys.Fs } fails { workers.Invalid }
                 RUBBER
             }
             s.variant(REEL_ID.to_u64(), p, size, q, .Some(cable))?
+            if x == -23.0 { service_loop(mut s, p.sub(flight.Z.scale(size.z * 0.5)), q, scale) }
         }
     }
 }
@@ -239,5 +240,38 @@ test "open freight keeps both approaches and the folded walls" {
         // 985 mm. Allow the same 3 mm as the paint on the rib crown.
         let wall = course.clearance(xyz(-129.0, 35.0, 8.3), xyz(-129.0, 35.0 + 2.0 * side, 8.3), 0.14)
         assert (wall * 2.0 - 0.985).abs() < 0.004
+    }
+}
+
+// The loop crosses over itself before the capped terminal. Evaluate the
+// curve in reel coordinates so a rotation carries the lead with it.
+priv fn service_loop(mut s: Scene, foot: flight.V, q: flight.Q, scale: f32) {
+    let start = xyz(-0.541, -0.33, 1.218)
+    let last = foot.add(q.rotate_fused(start.scale(scale)))
+    for (a, b, end) in [
+        (xyz(-0.92, -0.361, 0.82), xyz(-1.145, -0.428, 0.045), xyz(-1.33, -0.822, 0.045)),
+        (xyz(-1.538, -1.271, 0.045), xyz(-1.542, -2.146, 0.045), xyz(-0.657, -2.14, 0.045)),
+        (xyz(-0.204, -2.135, 0.045), xyz(0.759, -1.463, 0.045), xyz(1.118, -2.139, 0.045)),
+        (xyz(1.531, -2.91, 0.045), xyz(0.204, -3.266, 0.045), xyz(0.317, -2.479, 0.045)),
+        (xyz(0.369, -2.091, 0.045), xyz(0.466, -1.845, 0.166), xyz(0.886, -1.71, 0.108)),
+        (xyz(1.307, -1.582, 0.042), xyz(1.909, -1.819, 0.045), xyz(2.424, -1.461, 0.072)),
+    ] {
+        for j in 1..=8 {
+            let t = j.to_f32() / 8.0
+            let u = 1.0 - t
+            let local = start.scale(u*u*u).add(a.scale(3.0*u*u*t)).add(b.scale(3.0*u*t*t)).add(end.scale(t*t*t))
+            let next = foot.add(q.rotate_fused(local.scale(scale)))
+            yard_wire(mut s, last.lerp(next, -0.058), last.lerp(next, 1.058), 0.086 * scale, RUBBER)
+            last = next
+        }
+        start = end
+    }
+    let dir = q.rotate_fused(xyz(0.818, 0.575, 0.0).scale(scale))
+    for (a, b, width, paint) in [
+        (-0.041f32, 0.253f32, 0.134f32, YARD_IRON),
+        (0.053, 0.116, 0.146, YARD_YELLOW),
+        (0.214, 0.346, 0.154, YARD_RED),
+    ] {
+        yard_wire(mut s, last.add(dir.scale(a)), last.add(dir.scale(b)), width * scale, paint)
     }
 }

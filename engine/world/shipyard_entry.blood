@@ -118,3 +118,50 @@ priv struct Portal { x: f32, outer: f32, side: f32 }
 priv fn Portal.edge(door: Portal, u: f32, v: f32, h: f32) -> flight.V {
     xyz(door.x + door.outer * u, 20.0 + door.side * v, 7.0 + h)
 }
+
+// Reverse the portal normal to detail the inside of the same doorway.
+priv fn portal_inside(mut s: Scene, door: Portal) {
+    let turn = turn_z(door.outer * std.f32.HALF_PI)
+    s.block(door.edge(0.319, 18.6, 1.194), xyz(0.082, 1.28, 2.388), YARD_SEA_GREEN)
+    s.block(door.edge(0.36, 18.6, 1.73), xyz(0.034, 0.8, 0.62), BLUE_GLASS)
+    for y in [17.923f32, 19.277] {
+        s.block(door.edge(0.351, y, 1.22), xyz(0.149, 0.09, 2.44), YARD_IRON)
+    }
+    s.block(door.edge(0.362, 18.6, 2.426), xyz(0.133, 1.45, 0.11), YARD_IRON)
+    s.block(door.edge(0.415, 18.6, 1.021), xyz(0.125, 1.108, 0.122), ZINC)
+    s.block(door.edge(0.364, 18.6, 2.682), xyz(0.218, 0.774, 0.358), YARD_IRON)
+    s.oriented(door.edge(0.476, 18.6, 2.682), xyz(0.694, 0.024, 0.26), turn, [0.077, 0.542, 0.337, 2.0])
+
+    for v in [9.592f32, 10.161] {
+        s.block(door.edge(0.383, v, 7.371), xyz(0.354, 0.095, 14.742), YARD_TEAL)
+    }
+    s.block(door.edge(0.398, 9.876, 7.371), xyz(0.083, 0.519, 14.742), YARD_IRON)
+    for h in [0.217f32, 2.238, 6.788, 10.066, 14.433] {
+        s.block(door.edge(0.417, 9.88, h), xyz(0.376, 0.741, 0.141), ZINC)
+    }
+    s.block(door.edge(0.565, 9.88, 1.066), xyz(0.071, 0.692, 2.129), YARD_CRANE)
+    for h in [0.558f32, 1.061, 1.564] {
+        s.oriented(door.edge(0.606, 9.88, h), xyz(0.027, 0.723, 0.206), turn_x(0.466 * door.side), YARD_IRON)
+    }
+    s.block(door.edge(0.383, 10.974, 1.536), xyz(0.261, 0.832, 1.275), YARD_TEAL)
+    s.block(door.edge(0.526, 10.974, 1.536), xyz(0.045, 0.773, 1.205), YARD_SEA_GREEN)
+    s.oriented(door.edge(0.561, 10.974, 1.662), xyz(0.379, 0.028, 0.379), turn, YARD_VOLTAGE)
+    for (v, paint) in [(10.703f32, YARD_RED), (10.91, YARD_CREAM), (11.117, RUBBER)] {
+        yard_wire(mut s, door.edge(0.549, v, 1.193), door.edge(0.633, v, 1.193), 0.092, paint)
+    }
+    for (v, rise, gauge, paint) in [(10.776f32, 13.79f32, 0.083f32, YARD_IRON), (11.051, 14.06, 0.127, YARD_RUST)] {
+        let joint = door.edge(0.411, v, rise)
+        yard_wire(mut s, door.edge(0.411, v, 2.082), joint, gauge, paint)
+        yard_wire(mut s, joint, door.edge(0.411, 19.571, rise), gauge, paint)
+        for h in [3.18f32, 8.33, 12.944] {
+            yard_column(mut s, door.edge(0.411, v, h), gauge * 0.81, 0.149, ZINC)
+        }
+    }
+    for v in [11.087f32, 14.582, 18.885] {
+        s.block(door.edge(0.302, v, 13.915), xyz(0.167, 0.201, 0.715), YARD_TEAL)
+        s.block(door.edge(0.5, v, 13.915), xyz(0.049, 0.117, 0.481), ZINC)
+    }
+    for (a, b, sag) in [(11.087f32, 14.582f32, 0.502f32), (14.582, 18.885, 0.894)] {
+        yard_catenary(mut s, door.edge(0.461, a, 13.86), door.edge(0.461, b, 13.86), sag, 0.052, RUBBER)
+    }
+}
