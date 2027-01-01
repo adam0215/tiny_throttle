@@ -61,8 +61,23 @@ impl Stone {
 }
 
 impl Profiles {
+    fn stone_point(&self, index: u16) -> Vec3 {
+        let Some(v) = self.vertices.get(usize::from(index)) else {
+            unreachable!("missing rock vertex")
+        };
+        Vec3::from_array(v.position)
+    }
+
     pub(in crate::world::mesh) fn stone(&mut self, form: Stone, steps: u16) {
-        let coord = |i| f32::from(i * 2) / f32::from(steps) - 1.;
+        // Concentrate samples at narrow fillets. The cubic fixes both ends
+        // and the pole, so neighbouring faces still share every edge.
+        let coord = |i| {
+            let t = f32::from(i * 2) / f32::from(steps) - 1.;
+            match form {
+                Stone::Plucked | Stone::Rubble => t + t * (1. - t * t) * 0.125,
+                Stone::Skerry | Stone::Boulder => t,
+            }
+        };
         for (u, v) in [(Vec3::X, Vec3::Y), (Vec3::Y, Vec3::Z), (Vec3::Z, Vec3::X)] {
             for sign in [-1., 1.] {
                 let v = sign * v;
@@ -70,10 +85,17 @@ impl Profiles {
                 for y in 0..=steps {
                     for x in 0..=steps {
                         let ray = axis + u * coord(x) + v * coord(y);
-                        let d = self.vertex(form.vertex(ray));
+                        let c = self.vertex(form.vertex(ray));
                         if x > 0 && y > 0 {
-                            let a = d - steps - 2;
-                            self.quad(a, a + 1, d, d - 1);
+                            let a = c - steps - 2;
+                            let (b, d) = (a + 1, c - 1);
+                            // The outer chord keeps the lip of an oblique cut.
+                            let [p, q, r, s] = [a, b, c, d].map(|i| self.stone_point(i));
+                            if form.gauge(p + r) >= form.gauge(q + s) {
+                                self.quad(a, b, c, d);
+                            } else {
+                                self.quad(b, c, d, a);
+                            }
                         }
                     }
                 }
@@ -85,6 +107,27 @@ impl Profiles {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn chords_track_the_solid_at_every_detail_level() {
+        for form in Stone::ALL {
+            for (steps, limit) in [(8, 0.03), (4, 0.07), (2, 0.14)] {
+                let mut mesh = Profiles::default();
+                mesh.stone(form, steps);
+                for face in mesh.indices.as_chunks::<3>().0 {
+                    let [a, b, c] = face.map(|i| mesh.stone_point(i));
+                    // Twice the edge midpoint is in the gauge's unit frame.
+                    for mid in [a + b, b + c, c + a] {
+                        let deficit = 1. - form.gauge(mid);
+                        assert!(
+                            (-0.00001..limit).contains(&deficit),
+                            "{form:?} {steps} {deficit}"
+                        );
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn each_ray_ends_on_the_same_solid_at_both_resolutions() {
