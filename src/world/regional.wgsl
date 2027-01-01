@@ -407,8 +407,19 @@ fn regional(s:Surface,face:vec3f,id:u32,edit:bool,sample_mode:bool,exposure:u32)
     let near=1.-smoothstep(0.007,0.039,footprint);
     let micro=micro_weight(footprint);
     var granite=vec3f(0.);
-    if id==17u {
+    // Dressed quay caps and stair treads share the granite scan. Only
+    // natural stone carries glacial wear, cross joints and coastal turf.
+    let bedrock=id==17u && (role==OUTCROP || edit);
+    if bedrock {
         a=stone(p*scale,face,px*scale,py*scale,field,footprint*scale,&granite);
+    }else if id==17u {
+        a=planed_scan(scan,uv,dx,dy);
+        if near>0. {
+            let chips=microstructure(GRAVEL,uv*1.71,dx*1.71,dy*1.71);
+            a.tint*=1.+0.53*near*(chips.w-0.5);
+            a.slope+=chips.xy*(0.43*near);
+            a.rough=mix(a.rough,chips.z,0.41*near);
+        }
     }else if deck && id==13u {
         a=jetty_board(offset.xy,dx,dy,footprint);
     }else if cloth {
@@ -550,7 +561,7 @@ fn regional(s:Surface,face:vec3f,id:u32,edit:bool,sample_mode:bool,exposure:u32)
     var rough=select(roughness+(a.rough-0.66)*0.38,a.rough,id==17u);
     // Root mats follow the contact between an exposed slab and the
     // hillside. The depth atlas also holds dry land up to eight metres.
-    if id==17u && extent.x>2. && face.z>0.53 && !sample_mode &&
+    if bedrock && role==OUTCROP && extent.x>2. && face.z>0.53 && !sample_mode &&
        (place_id()==1. || place_id()==3.) && flight.water.y>0. && p.z>0.83 && p.z<8. {
         let gap=p.z-mean_level()+bed_at(p.xy).x;
         if gap<0.51 {
@@ -1049,7 +1060,7 @@ fn regional(s:Surface,face:vec3f,id:u32,edit:bool,sample_mode:bool,exposure:u32)
         let z=p.z-mean_level()+0.13*(a.height-0.5)+0.17*(field.y-0.5);
         let sea=place_id()==1. || place_id()==3.;
         let algae=(1.-smoothstep(0.083,0.34,z))*smoothstep(0.17,0.75,patina+0.23*(1.-a.ao));
-        let salt=select(0.,1.-smoothstep(0.018,0.137,abs(z-0.32)),sea && id!=17u);
+        let salt=select(0.,1.-smoothstep(0.018,0.137,abs(z-0.32)),sea && !bedrock);
         tint=mix(tint,vec3f(0.184,0.242,0.119)*a.tint,algae*0.84);
         tint+=vec3f(0.239,0.226,0.183)*salt*(1.-0.83*wet)*porous;
         metal*=1.-algae;
@@ -1065,7 +1076,7 @@ fn regional(s:Surface,face:vec3f,id:u32,edit:bool,sample_mode:bool,exposure:u32)
     }
     let bump=select(0.88,1.22,organic || id==6u || id==16u || bark)*strength*(1.-0.98*wet);
     var detail_n=from_slope(face,basis,a.slope*bump);
-    if id==17u {
+    if bedrock {
         let tangent=granite-face*dot(granite,face);
         detail_n=normalize(detail_n+tangent*bump*(1.-0.31*micro));
     }

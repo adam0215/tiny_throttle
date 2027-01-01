@@ -143,6 +143,7 @@ treatments! {
     VINYL = 10,
     TURF = 11,
     INSET_LAMP = 12,
+    OUTCROP = 13,
 }
 
 fn stock(s: Surface) -> u8 {
@@ -184,6 +185,7 @@ fn stock(s: Surface) -> u8 {
             asset::BASILIKA_ID | asset::PELARGON_ID | asset::SYREN_ID => PLANT_POT,
             _ => PLAIN,
         },
+        Shape::Stone(_) => OUTCROP,
         // Grass verges and hay both use the same organic finish.
         Shape::Block if tag == 27. && green > red => TURF,
         Shape::Block if tag == 10. && s.size.x.min(s.size.y) > 0.88 => ROOF_SHEET,
@@ -205,7 +207,6 @@ fn stock(s: Surface) -> u8 {
         | Shape::Hex
         | Shape::Gable
         | Shape::Crown
-        | Shape::Stone(_)
         | Shape::Bough
         | Shape::Tuft
         | Shape::Reed { .. }
@@ -222,7 +223,7 @@ mod tests {
     #[test]
     fn treatments_follow_the_stock_across_all_five_sites() {
         use crate::world::blueprint::Scene;
-        let mut seen = [false; INSET_LAMP as usize + 1];
+        let mut seen = [false; OUTCROP as usize + 1];
         for place in Place::ALL {
             let scene = Scene::at(place);
             let roofs = Roofs::over(&scene.batch, Some(place));
@@ -235,6 +236,7 @@ mod tests {
                 }
                 let [_, _, age, treatment] = info.to_le_bytes();
                 assert!((81..=253).contains(&age));
+                assert_eq!(treatment == OUTCROP, matches!(s.shape, Shape::Stone(_)));
                 if let Some(slot) = seen.get_mut(usize::from(treatment)) {
                     *slot = true;
                 }
