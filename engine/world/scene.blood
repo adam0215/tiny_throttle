@@ -44,6 +44,7 @@ pub fn Surface.valid(s: Surface) -> bool {
         7 => s.group == 0 && s.model < 9,
         11 => s.group == 0 && s.model <= 1,
         12 => cut_valid(s),
+        13 => s.group == 0 && s.model.to_u64() < STONES.len(),
         _ => s.shape <= 10 && s.group == 0 && s.model == 0,
     }
 }

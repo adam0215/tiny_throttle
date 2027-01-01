@@ -15,10 +15,8 @@ priv fn mill_creek(mut s: Scene) {
             if cluster > -0.624 {
                 let w = seed.range(0.214, 1.623)
                 let outcrop = flight.v(w * seed.range(0.72, 1.16), w, w * seed.range(0.451, 0.819))
-                s.crown(foot, outcrop, tint(LICHEN, seed.range(0.627, 1.131)))
-                if w > 0.71 {
-                    s.collider(foot, outcrop.mul(flight.v(0.691, 0.774, 0.693)))
-                }
+                let turn = turn_z(x * 0.671 + y * 1.711 + foot.z)
+                s.stone(.Boulder, foot, outcrop, turn, tint(LICHEN, seed.range(0.627, 1.131)))
             }
             if cluster < 0.24 && y.abs() < 108.0 {
                 let h = seed.range(0.618, 1.556)

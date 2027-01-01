@@ -40,7 +40,10 @@ test "mesh deck partitions split only level top faces" {
 
 test "mesh profiles use each vertex once before reuse and preserve outward winding" {
     let catalog = MeshCatalog {}
-    let shapes: [Shape; 9] = [.Block, .Cylinder, .Sphere, .Hex, .Gable, .Crown, .Bough, .Leaves(.Broadleaf), .Needles]
+    let shapes: [Shape; 13] = [
+        .Block, .Cylinder, .Sphere, .Hex, .Gable, .Crown, .Bough, .Leaves(.Broadleaf), .Needles,
+        .Stone(.Skerry), .Stone(.Plucked), .Stone(.Boulder), .Stone(.Rubble),
+    ]
     for shape in shapes {
         for near in [true, false] {
             let mesh = Profiles.unit(shape, near, catalog)

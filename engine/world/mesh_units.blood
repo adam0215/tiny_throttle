@@ -80,6 +80,7 @@ pub fn Profiles.unit(shape: Shape, near: bool, catalog: MeshCatalog) -> Profiles
         .Hex => mesh.hex(near),
         .Gable => mesh.gable(),
         .Crown => mesh.crown(near),
+        .Stone(form) => mesh.stone(form, if near { 8 } else { 4 }),
         .Bough => if near { mesh.wood(16, 7) } else { mesh.wood(8, 2) },
         .Tuft | .Reed(_) | .Cut => return move mesh,
         .Leaves(_) => mesh.leaves(near),
@@ -101,6 +102,10 @@ pub fn Profiles.third(shape: Shape, catalog: MeshCatalog) -> Option<(Profiles, f
         .Leaves(_) | .Needles => {
             mesh.card(if shape == .Needles { 511.0 } else { 510.0 })
             return .Some((move mesh, 90.0 / SPRAY_RANGE))
+        },
+        .Stone(form) => {
+            mesh.stone(form, 2)
+            2.75
         },
         .Cylinder => {
             mesh.cylinder(5)

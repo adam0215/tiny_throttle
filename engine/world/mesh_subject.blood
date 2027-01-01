@@ -107,7 +107,7 @@ priv fn subject_name(scene: Scene, s: Surface, hit: flight.V) -> str {
         .Block => "Block", .Cylinder => "Cylinder", .Sphere => "Sphere", .Hex => "Hex",
         .Gable => "Gable", .Crown => "Crown", .Bough => "Bough", .Needles => "Needles",
         .Leaves(habit) => "Leaves(${leaf_name(habit)})", .Reed(_) => "Reed", .Tuft => "Tuft", .Imported(_, _) => "Model",
-        .Cut => "Blasted rock",
+        .Cut => "Blasted rock", .Stone(_) => "Stone",
     }
     for i in 0..FINISHES.len() {
         if FINISHES[i].0.to_f32() == s.paint[3] { return "$name (${FINISHES[i].2})" }

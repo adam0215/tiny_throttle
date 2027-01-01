@@ -88,7 +88,7 @@ priv fn dry_stone(mut s: Scene, a: flight.V, b: flight.V) {
         let span = start.sub(end).length()
         let h = seed.range(0.59, 0.816)
         let size = flight.v(span + 0.008, seed.range(0.488, 0.583), h)
-        s.obb(at.add(flight.Z.scale(0.218)), size, q, tint(SHALE, seed.range(0.73, 1.08)))
+        s.stone(.Plucked, at.add(flight.Z.scale(0.218)), size, q, tint(SHALE, seed.range(0.73, 1.08)))
         let stones: u64 = if span < 1.149 { 2 } else { 3 }
         let unit = span / stones.to_f32()
         for i in 0..stones {
@@ -96,7 +96,7 @@ priv fn dry_stone(mut s: Scene, a: flight.V, b: flight.V) {
             let block = at.add(q.rotate_fused(flight.v(x, seed.range(-0.085, 0.085), h - 0.085)))
             let rot = q.mul(turn_y(seed.range(-0.23, 0.23))).mul(turn_z(seed.range(-0.36, 0.36)))
             let cap = flight.v(unit + 0.055, seed.range(0.42, 0.61), seed.range(0.246, 0.421))
-            s.obb(block, cap, rot, tint(LICHEN, seed.range(0.74, 1.13)))
+            s.stone(.Rubble, block, cap, rot, tint(LICHEN, seed.range(0.74, 1.13)))
         }
         d = next
     }

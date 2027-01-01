@@ -154,6 +154,7 @@ pub fn Surface.draw_part(s: Surface, id: u32, catalog: MeshCatalog) -> frame.Par
         .Sphere => chord_range(length, SPHERE_SIDES),
         .Gable | .Tuft | .Reed(_) | .Cut => 0.0,
         .Imported(model, group) => asset_range(catalog.assets[catalog.slots[model.to_u64()]], group, s.size, width),
+        .Stone(_) => (width * 24.0).clamp(9.0, 126.0),
         .Crown => (width * 23.0).clamp(12.0, 100.0),
         .Leaves(_) | .Needles => width * SPRAY_RANGE,
     }

@@ -85,7 +85,8 @@ priv fn coast_shelter(mut s: Scene) {
         if leaf {
             s.foliage(.Shrub, center, size, tint([0.266, 0.363, 0.149, 22.0], brightness))
         } else {
-            s.crown(center, size, tint(GRANITE, brightness))
+            let turn = turn_z(-0.524 + 0.26 * (x * 0.3 + y).sin())
+            s.stone(.Skerry, center, size, turn, tint(GRANITE, brightness))
         }
         if tuft_angle is .Some(angle) {
             let tuft = coastal(flight.v(x - 0.21, y + 0.165, floor), angle)
