@@ -9,7 +9,7 @@ test "enclosed floor stays clear through paint and darkens at the command posts"
     provide { std.sys.Host } {
         let scene = world.Place.Bergrummet.scene()?
         let g = grid_for(.Bergrummet, .Quick)
-        let (physical, _) = world.receivers(scene.surfaces, false)?
+        let (physical, _, _) = world.receivers(scene.surfaces, scene.place)?
         let field = floor_field(g, as_solids(physical))
         let step = g.volume.span / g.floor.to_f32()
         let (a, b) = field_uv(g, flight.v(1.75, -6.25, 0.0), step)
@@ -102,7 +102,7 @@ test "an imported awning leaves the aisle clear and retains all three lamps" {
         let at = flight.v(14.1, 21.3, 2.22)
         let base = at.add(q.rotate_fused(flight.v(-0.0355, 0.142, 0.0)))
         let _ = scene.on_base(world.HANDEL_ID.to_u64(), base, flight.V.splat(1.0), q)?
-        let (draw, _) = world.receivers(scene.surfaces, false)?
+        let (draw, _, _) = world.receivers(scene.surfaces, scene.place)?
         let pieces = as_solids(draw)
         let lamps: u64 = 0
         for s in pieces { if s.lamp { lamps += 1 } }

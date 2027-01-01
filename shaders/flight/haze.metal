@@ -14,14 +14,14 @@ inline float2 ray_interval(thread const Maps &maps, float3 ray) {
 
 // Keep the four sunlit distances independent. Cutting the ray at an
 // occluder must also cut scattering from the bright doorway behind it.
-inline float4 sun_path(thread const Maps &maps, float3 ray, float2 interval) {
+inline float4 sun_path(thread const Maps &maps, float3 ray, float2 interval, float offset) {
     if (interval.x >= interval.y) {
         return float4(0.);
     }
     auto dt = (interval.y - interval.x) / 48.;
     auto axis = (maps.flight.light * float4(ray * dt, 0.)).xyz;
     auto eye = maps.flight.eye_showcase.xyz;
-    auto first = eye + ray * (interval.x + dt * 0.5);
+    auto first = eye + ray * (interval.x + dt * offset);
     auto pos = (maps.flight.light * float4(first, 1.)).xyz;
     auto result = float4(0.);
     for (auto k = 0u; k < 4u; k++) {
@@ -31,7 +31,13 @@ inline float4 sun_path(thread const Maps &maps, float3 ray, float2 interval) {
             lit += maps.atlas.sample_compare(filtering, uv, pos.z - 0.00001, level(0));
             pos += axis;
         }
-        result[k] = lit * dt;
+        auto density = 1.;
+        if (place_id(maps) == 1.) {
+            auto center = first + ray * (dt * (5.5 + 12. * float(k)));
+            density = 0.76 + 0.17 * sin(dot(center, float3(0.43, -0.12, 0.62)))
+                           + 0.10 * sin(dot(center, float3(-0.818, 0.42, 0.34)));
+        }
+        result[k] = lit * dt * density;
     }
     return result;
 }
@@ -67,32 +73,52 @@ inline void air_column(thread const Maps &maps, uint2 pixel, uint layers, float3
     }
 }
 
-// Air is smooth across the screen. Integrate once per view ray and store
-// premultiplied in-scattering and transmittance in a logarithmic depth grid.
-// Every surface samples at its own depth, even along a thin antenna.
-inline void shaft_field(thread const Maps &maps, uint3 id) {
+inline float3 shaft_ray(thread const Maps &maps, float2 pixel, float2 size) {
+    auto ndc = (pixel + 0.5) / size * float2(2., -2.) + float2(-1., 1.);
+    return normalize((maps.flight.rays * float4(ndc, 0.5, 1.)).xyz);
+}
+
+// Stagger the samples to avoid lining up with the roof trusses.
+// A one-pixel border lets each 8x8 group filter all four path lengths
+// before integrating, without softening the silhouette of the receiver.
+inline float4 yard_paths(thread const Maps &maps, uint2 id, uint2 local, float2 size,
+                         threadgroup float4 *sunlit) {
+    auto origin = float2(id - local) - 1.;
+    for (uint i = local.x + 8u * local.y; i < 100u; i += 64u) {
+        auto pixel = origin + float2(i % 10u, i / 10u);
+        auto ray = shaft_ray(maps, pixel, size);
+        auto jitter = fract(dot(pixel, float2(0.75487766, 0.5698403))) - 0.5;
+        sunlit[i] = sun_path(maps, ray, ray_interval(maps, ray), 0.5 + 0.58 * jitter);
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    auto c = 11u + local.x + 10u * local.y;
+    auto sides = sunlit[c-1u] + sunlit[c+1u] + sunlit[c-10u] + sunlit[c+10u];
+    auto corners = sunlit[c-11u] + sunlit[c-9u] + sunlit[c+9u] + sunlit[c+11u];
+    return (4. * sunlit[c] + 2. * sides + corners) / 16.;
+}
+
+inline void shaft_field(thread const Maps &maps, uint3 id, uint2 local, threadgroup float4 *sunlit) {
     auto size = uint3(maps.integral.get_width(), maps.integral.get_height(), maps.integral.get_depth());
-    if (any(id.xy >= size.xy)) {
-        return;
-    }
-    auto ndc = (float2(id.xy) + 0.5) / float2(size.xy) * float2(2., -2.) + float2(-1., 1.);
-    auto ray = normalize((maps.flight.rays * float4(ndc, 0.5, 1.)).xyz);
+    auto ray = shaft_ray(maps, float2(id.xy), float2(size.xy));
     if (place_id(maps) == 5.) {
-        air_column(maps, id.xy, size.z, ray);
+        if (all(id.xy < size.xy)) air_column(maps, id.xy, size.z, ray);
         return;
     }
-    auto haze = airlight(maps, ray);
+    auto yard = place_id(maps) == 1.;
     auto span = ray_interval(maps, ray);
     auto thickness = maps.flight.dust.w * maps.flight.air.x * maps.flight.volume.w;
     auto paths = float4(0.);
     if (thickness > 0.) {
-        paths = sun_path(maps, ray, span);
+        if (yard) paths = yard_paths(maps, id.xy, local, float2(size.xy), sunlit);
+        else paths = sun_path(maps, ray, span, 0.5);
     }
+    if (any(id.xy >= size.xy)) return;
+    auto haze = airlight(maps, ray);
     auto forward = saturate(dot(ray, maps.flight.sun.xyz));
     auto phase = choose(0.46 + 1.52 * forward * forward * forward, 0.58 + 1.12 * forward * forward,
                         place_id(maps) == 4.);
-    auto key = maps.flight.key.rgb * phase;
-    auto ambient = maps.flight.ambient.rgb * float3(0.18, 0.24, 0.31);
+    auto key = maps.flight.key.rgb * choose(phase, 0.76 * phase, yard);
+    auto ambient = maps.flight.ambient.rgb * choose(float3(0.18, 0.24, 0.31), float3(0.072, 0.096, 0.113), yard);
     auto end = max(0., span.y - span.x);
     auto inv = 4. / max(end, 0.001);
     for (auto k = 0u; k < size.z; k++) {

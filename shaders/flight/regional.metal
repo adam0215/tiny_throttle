@@ -1089,6 +1089,16 @@ inline float4 regional(thread const Maps &maps, Surface s, float3 face, uint id,
             auto spall = saturate(0.64 * abrasion + fault + 0.22 * field.y);
             tint += float3(0.143, 0.136, 0.114) * (rain * leach);
             tint *= 1. - 0.37 * spall * age;
+            if (place_id(maps) == 1. && max(extent.x, extent.y) > 2. && extent.z >= 1.55) {
+                auto st = painted_surface(p, face);
+                auto pitch = float2(2.42, 0.93);
+                auto joints = abs(fract((st - float2(0.24, 0.11)) / pitch + 0.5) - 0.5) * pitch;
+                auto seam = 1. - smoothstep(0., 0.009 + footprint, min(joints.x, joints.y));
+                auto tie = length(joints - float2(0.385, 0.213));
+                auto hole = 1. - smoothstep(0.009, 0.023 + footprint, tie);
+                auto fade = saturate(float2(0.014, 0.025) / max(0.001, footprint));
+                tint *= 1. - 0.19 * seam * fade.x - 0.64 * hole * fade.y;
+            }
             rough += 0.12 * spall;
         }
         if (face.z > 0.93 && id == 6u && min(extent.x, extent.y) > 5.) {
@@ -1347,7 +1357,7 @@ inline float4 regional(thread const Maps &maps, Surface s, float3 face, uint id,
         lit = mix(lit, mirror * access, film * wet);
     }
     if (id == 12u || id == 2u) {
-        lit += base * (1.72 * abs(maps.flight.ambient.w));
+        lit += base * (1.72 * lamp_output(maps, p));
     }
     if (sample_mode) {
         return output_light(lit);
@@ -1502,6 +1512,32 @@ inline float4 pane(thread const Maps &maps, Surface s, bool inside) {
     auto delta = s.point - maps.flight.eye_showcase.xyz;
     auto ray = normalize(delta);
     auto n = normalize(s.normal) * choose(1., -1., inside);
+    auto density = choose(0.195, 0.11, inside);
+    auto finish = choose(maps.flight.palette[11].x, maps.flight.finish.w, edit);
+    if (place_id(maps) == 1. && !edit) {
+        // Match the eight leaves and three sills of the factory fanlight.
+        auto cell = float2(0.);
+        auto rim = float2(1.);
+        if (s.size.x > 9. && s.size.z > 4. && s.size.y < 1.) {
+            auto u = s.local.x * (11.67 / 1.425) + 4.;
+            auto z = (s.local.z - choose(0., 2., s.local.z > 1.)) * 4.74;
+            auto row = step(-0.608, z) + step(1.103, z);
+            auto sill = choose(choose(-2.219, -0.527, row > 0.), 1.17, row > 1.);
+            cell = float2(floor(u), row);
+            rim = float2((0.5 - abs(fract(u) - 0.5)) * 1.425, z - sill);
+        }
+        auto age = hash(cell + float2(0.018, 0.247) * float(receiver_id(s) % 1009u));
+        auto st = painted_surface(s.point, n);
+        auto film = float2(weather_noise(maps, st * 1.41), weather_noise(maps, st * float2(13.7, 1.73)));
+        auto rain = smoothstep(0.55, 0.91, film.y + 0.12 * age);
+        auto settle = 1. - smoothstep(0.06, 0.23 + 0.21 * rain, min(rim.y, 1.97 * rim.x));
+        auto dirt = saturate(0.29 * age + 0.32 * rain + 0.39 * settle + 0.26 * film.x);
+        auto bow = (film.x - 0.5) * 0.041 + (age - 0.5) * 0.029;
+        n = normalize(n + float3(n.y * bow, -n.x * bow, 0.031 * (film.y - 0.5)));
+        density = 0.058 + 0.29 * dirt + 0.081 * age;
+        finish = 0.085 + 0.269 * dirt;
+        tint = mix(tint, float3(0.224, 0.205, 0.159), 0.73 * dirt);
+    }
     auto cos_i = saturate(dot(-ray, n));
     auto uv = painted_surface(s.point, n);
     auto dx = dfdx(uv);
@@ -1512,10 +1548,9 @@ inline float4 pane(thread const Maps &maps, Surface s, bool inside) {
         auto accessible = 1. - smoothstep(1.38, 1.91, (s.local.z + 0.5) * s.size.z);
         grease = handling(maps, uv, dx, dy, unpack4x8unorm(s.stock).x) * reach * accessible;
     }
-    auto rough =
-        clamp(choose(maps.flight.palette[11].x, maps.flight.finish.w, edit) + 0.47 * grease, 0.04, 0.91);
+    auto rough = clamp(finish + 0.47 * grease, 0.04, 0.91);
     auto fres = fresnel(cos_i, float3(0.042)).x;
-    auto absorption = (choose(0.195, 0.11, inside) + 0.109 * grease) / max(0.51, cos_i);
+    auto absorption = (density + 0.109 * grease) / max(0.51, cos_i);
     auto alpha = fres + (1. - fres) * absorption;
     auto r = reflect(ray, n);
     auto sky = maps.dome.sample(linear_filter, r, level(rough * 3.)).rgb;

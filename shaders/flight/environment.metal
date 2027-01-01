@@ -32,7 +32,7 @@ inline float4 capture_surface(thread const Maps &maps, Surface s) {
     }
     auto diffuse = capture_diffuse(maps, s.point, normalize(s.normal), base);
     return float4(
-        choose(diffuse, mix(diffuse, base * 2.7, abs(maps.flight.ambient.w)), tag == 2. || tag == 16.), 1.);
+        choose(diffuse, mix(diffuse, base * 2.7, min(lamp_output(maps, s.point), 1.)), tag == 2. || tag == 16.), 1.);
 }
 
 inline float4 capture_ground(thread const Maps &maps, Field s) {

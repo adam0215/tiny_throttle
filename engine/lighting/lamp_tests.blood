@@ -67,7 +67,7 @@ test "every course has both illuminated and dark cells" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         for place in world.PLACES {
             let scene = place.scene()?
-            let (surfaces, _) = world.receivers(scene.surfaces, false)?
+            let (surfaces, _, _) = world.receivers(scene.surfaces, scene.place)?
             let solids: Vec<Solid> = []
             for (_, surface) in surfaces {
                 if as_solid(surface) is .Some(s) { solids.push(s) }

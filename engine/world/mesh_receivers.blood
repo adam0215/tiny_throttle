@@ -96,14 +96,20 @@ priv fn support_paint(item: Surface, pack: workers.Pack) -> [f32; 4] {
 
 /// A material can wrap several windows, lamps or chairs. Recover the full
 /// placement from its material bounds, including after an edit or reload.
-pub fn receivers(surfaces: [Surface], kitchen: bool) -> (Vec<(u64, Surface)>, [Vec<[f32; 4]>; 4])
+pub fn receivers(surfaces: [Surface], place: Place)
+    -> (Vec<(u64, Surface)>, [Vec<[f32; 4]>; 4], Vec<[f32; 4]>)
     needs { std.sys.Fs } fails { workers.Invalid } {
     let catalog = MeshCatalog.load(surfaces, false)?
     let result = Vec.with_capacity<(u64, Surface)>(surfaces.len())
+    let interest = Vec.with_capacity<[f32; 4]>(surfaces.len())
     let edges: [Vec<[f32; 4]>; 4] = [[], [], [], []]
     let points: Vec<(flight.V, u64)> = []
     for id in 0..surfaces.len() {
         let item = surfaces[id]
+        let c = item.center
+        let small = item.size.x.min(item.size.y).min(item.size.z) < 0.1
+        let priority: f32 = if item.paint[3] == 2.0 { 10.0 } else if small { 1.0 } else { 0.35 }
+        interest.push([c.x, c.y, c.z, priority])
         // The cut encloses air. Its mesh carries the local cavity term.
         if item.shape == CUT { continue }
         if item.shape != 6 {
@@ -134,7 +140,27 @@ pub fn receivers(surfaces: [Surface], kitchen: bool) -> (Vec<(u64, Surface)>, [V
                 result.push((id, lamp))
             }
         }
-        if kitchen { feet(item, part, scale, mut points, mut edges) }
+        // Vote at both ends of a detailed assembly, using the same pack
+        // that supplied the proxies. A long plain sheet gets no extra vote.
+        if place == .Varvet && part.near.triangles.len() > part.far.triangles.len() + 512 {
+            let detail = part.near.triangles.len() - part.far.triangles.len() - 512
+            let weight = detail.to_f32() / 192.0
+            let axis = if item.size.x >= item.size.y { flight.X } else { flight.Y }
+            let delta = item.rotation.rotate_fused(axis.mul(item.size).div(3.0))
+            for p in [c.sub(delta), c.add(delta)] {
+                interest.push([p.x, p.y, p.z, 0.5 * weight * weight])
+            }
+        }
+        if place == .Koket { feet(item, part, scale, mut points, mut edges) }
     }
-    (move result, move edges)
+
+    // Rank the fine rigging at the parked bridges without baking any
+    // moving steel into the static contact or visibility maps.
+    if place == .Varvet {
+        for i in 0..machines(place) {
+            let at = bridge_hook(i).add(bridge_run(i, 0.0).pose.offset)
+            interest.push([at.x, at.y, at.z + 1.6, 512.0])
+        }
+    }
+    (move result, move edges, move interest)
 }

@@ -17,6 +17,7 @@ inline float3 chart_coordinates(thread const Maps &maps, uint desc, float2 local
 inline float2 face_uv(float3 local, uint axis);
 inline float3 static_bounce(thread const Maps &maps, Surface s, float3 face_n, float3 n);
 inline float3 surface_bounce(thread const Maps &maps, Surface s, float3 face_n, float3 n, bool deck);
+inline float lamp_output(thread const Maps &maps, float3 p);
 inline float3 electric(thread const Maps &maps, float3 p);
 inline float3 radiance(thread const Maps &maps, float3 p, float3 r, float rough);
 inline float4 in_flight(thread const Maps &maps, Surface s, bool blended);

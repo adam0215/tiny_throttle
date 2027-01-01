@@ -13,6 +13,7 @@ inline float penumbra_filter(thread const Maps &maps, depth2d<float> depth, floa
     // Four bilinear taps on a rotated cross. Moving the old central
     // weight onto the arms shortens them by sqrt(2/3) at equal variance.
     auto w = maps.flight.shadow_scale.xy * (radius * scale);
+    if (place_id(maps) == 1.) w = max(w, float2(0.843 * softness) / float2(dim));
     auto a = float2(0.743, 0.310) * w;
     auto b = float2(-0.310, 0.743) * w;
     return 0.25 * (depth.sample_compare(filtering, uv + a, z, level(0)) +

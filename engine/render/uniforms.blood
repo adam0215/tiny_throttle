@@ -97,7 +97,10 @@ priv fn daylight(mut data: [f32], place: world.Place, s: Options, l: world.Dayli
     row(mut data, 68, [3.0, 6.0, 9.0, 12.0])
     row(mut data, 69, [16.0, 20.0, 24.0, 28.0])
     for i in 0..4 { row(mut data, 77 + i, field[i]) }
-    vector(mut data, 82, l.ambient, l.lamps)
+    // The plate shop always bakes a separate electric field, even when
+    // Studio supplies an explicit sun direction instead of a clock time.
+    let lamps = if place == .Varvet { l.lamps.max(0.0) } else { l.lamps }
+    vector(mut data, 82, l.ambient, lamps)
     vector(mut data, 83, l.solar, l.night)
 }
 
@@ -240,4 +243,15 @@ pub fn Uniforms.view(p: world.Place, v: View, s: Options, c: flight.Course, fiel
     row(mut data, 76, air_grid(p, width, height))
     row(mut data, 81, v.jet().uniform(v.wind))
     Uniforms { values: data }
+}
+
+test "the manual yard sun and the afternoon clock use the same lamp field" {
+    let p = world.Place.Varvet
+    let s = Options.at(p)
+    let manual = s.day.light(.None)
+    let afternoon = s.day.light(.Some(world.AFTERNOON))
+    let field = (Sky {}).field(manual.solar)
+    let a = capture_uniforms(p, s, manual, field)
+    let b = capture_uniforms(p, s, afternoon, field)
+    assert a.values[331] == 0.0 && b.values[331] == 0.0
 }

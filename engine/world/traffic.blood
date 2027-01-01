@@ -16,8 +16,8 @@ priv fn assembly(p: Place, i: u64) -> Scene needs { std.sys.Fs } fails { workers
     let model = Scene { place: p }
     match p {
         .Varvet => {
-            if i == 0 { hall_crane(mut model, 0.0, 30.0, 10.4)? }
-            else { hall_crane(mut model, 0.0, 9.0, 15.7)? }
+            let hook = bridge_hook(i)
+            hall_crane(mut model, hook.x, hook.y, hook.z)?
         },
         .Skaret => {
             let at = coastal(flight.V {}, 0.0)

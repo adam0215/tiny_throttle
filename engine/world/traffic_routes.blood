@@ -20,6 +20,10 @@ priv fn route_time(seconds: f32, period: f32) -> f32 {
     seconds - (seconds / period).floor() * period
 }
 
+priv fn bridge_hook(index: u64) -> flight.V {
+    if index == 0 { flight.v(0.0, 30.0, 10.4) } else { flight.v(0.0, 9.0, 15.7) }
+}
+
 /// The two bridges run on the same pair of rails, with a four-second
 /// stop at each end. Their closest approach still leaves a full bay.
 priv fn bridge_run(index: u64, seconds: f32) -> Machine {
@@ -31,7 +35,7 @@ priv fn bridge_run(index: u64, seconds: f32) -> Machine {
     let x = if west { mix(-17.0, 1.0, k) } else { mix(32.0, 18.0, k) }
     Machine {
         pose: flight.Pose { offset: flight.X.scale(x) }
-        sound: flight.v(x, if west { 30.0 } else { 9.0 }, 25.65)
+        sound: flight.v(x, bridge_hook(index).y, 25.65)
         load: 4.0 * u * (1.0 - u)
     }
 }

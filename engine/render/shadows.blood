@@ -151,3 +151,25 @@ test "sun crops rank tiny details first, reject the horizon and preserve depth" 
         assert project(local[2], p) == p[2]
     }
 }
+
+test "the working hook and both ends of the tug retain fine shadow coverage" {
+    provide { std.sys.Host } {
+        let place = world.Place.Varvet
+        let scene = place.scene()?
+        let (_, _, features) = world.receivers(scene.surfaces, place)?
+        for hour in [world.AFTERNOON, 16.75] {
+            let data = [0.0f32; 1016]
+            sun_projection(mut data, place, place.lighting().light(.Some(hour)).direction)
+            let light = rows(data, 12)
+            let crops = priority(light, features)
+            for p in [[-17.0f32, 30.0, 12.0, 1.0], [-48.0, -85.0, 1.0, 1.0], [-41.0, -85.0, 1.0, 1.0]] {
+                let found = false
+                for index in 0..crops.count {
+                    let m = crop(light, crops.cells[index])
+                    if project(m[0], p).abs().max(project(m[1], p).abs()) <= 0.88 { found = true }
+                }
+                assert found
+            }
+        }
+    }
+}

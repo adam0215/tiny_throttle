@@ -53,7 +53,7 @@ test "a local edit invalidates one visibility tile and preserves the road page" 
         let changed = manual(scene, flight.Z, .Quick, cache)?
         let cold = manual(scene, flight.Z, .Quick, workers.Cache { root: "" })?
         let same = manual(scene, flight.Z, .Quick, cache)?.report
-        assert first.stages == 72 && changed.report.hits == 64
+        assert first.stages == 71 && changed.report.hits == 64
         assert same.hits == same.stages && equal_fields(changed, cold)
     }
 }

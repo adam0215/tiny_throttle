@@ -21,7 +21,7 @@ inline Mirrored reflect_model(thread const Maps &maps, Instance i, float h) {
     auto n = normalize(m * float4(i.normal / (s * s), 0.));
     auto reflected = reflect_geometry(maps, p, n, i.color.rgb, h);
     reflected.emission =
-        choose(0., 1.72 * abs(maps.flight.ambient.w), finish_tag(i) == 2. || finish_tag(i) == 16.);
+        choose(0., 1.72 * lamp_output(maps, p), finish_tag(i) == 2. || finish_tag(i) == 16.);
     return reflected;
 }
 
@@ -874,7 +874,14 @@ inline float3 water_light(thread const Maps &maps, float3 p, float2 slope, float
     auto eddy = (bank + current * 0.3) * sin(wash_phase) * edge * (0.012 + 0.035 * runup) * calm;
     // The lee surface carries short ripples even between widely spaced swells.
     auto steep = saturate(0.46 + 10. * (p.z - mean_level(maps)));
-    auto bend = tap.xy * (0.14 * calm + 0.035 * edge * runup) + swell * (0.86 + 0.43 * steep) + eddy;
+    // Wind streaks modulate the short ripples, leaving the wake intact.
+    auto streak = 0.5;
+    if (place_id(maps) == 1.) {
+        auto lanes = float2x2(0.855, -0.519, 0.519, 0.855) * (wet - current_shift);
+        auto wind = weather_noise(maps, lanes * float2(0.37, 0.101) - float2(0.028, 0.064) * time);
+        streak = smoothstep(0.37, 0.73, wind + 0.086 * tap.z);
+    }
+    auto bend = tap.xy * ((0.061 + 0.158 * streak) * calm + 0.035 * edge * runup) + swell * (0.86 + 0.43 * steep) + eddy;
     if (maps.flight.wind.w > 0. && footprint < 0.022 &&
         (maps.flight.discs[0].w + maps.flight.discs[1].w + maps.flight.discs[2].w + maps.flight.discs[3].w) >
             0.) {
@@ -932,6 +939,10 @@ inline float3 water_light(thread const Maps &maps, float3 p, float2 slope, float
     auto mirror = planar_light(maps, p, r, false, travel);
     auto incident = direct_shadow(maps, p, float3(0., 0., 1.));
     auto sea = maps.flight.scatter.rgb * (1. - 0.65 * flow.w);
+    if (place_id(maps) == 1.) {
+        auto pool = 1. - 0.43 * edge - 0.178 * flow.z;
+        sea *= mix(float3(0.59, 0.796, 0.82), float3(1.48, 1.28, 1.012), streak) * pool;
+    }
     auto body = sea;
     if (bed.x < 4.4) {
         auto refracted = refract(ray, n, 0.7502);

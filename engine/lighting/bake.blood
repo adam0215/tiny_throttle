@@ -19,7 +19,7 @@ pub fn generate(
         heights: site.heights.view_of(), pitch: site.place.pitch()
         width: if site.heights.is_empty() { 0 } else { world.GRID }
     }
-    bake_scene(scene, terrain, day.sun(), quality, clock || day.enclosed, cache)?
+    bake_scene(scene, terrain, day.sun(), quality, clock || day.enclosed || scene.place == .Varvet, cache)?
 }
 
 priv fn as_solids(physical: [(u64, world.Surface)]) -> Vec<Solid> {
@@ -28,14 +28,6 @@ priv fn as_solids(physical: [(u64, world.Surface)]) -> Vec<Solid> {
         if as_solid(surface) is .Some(s) { result.push(s) }
     }
     result
-}
-
-priv fn shadows(surfaces: [world.Surface]) -> Vec<[f32; 4]> {
-    Vec.from_fn(surfaces.len) { i =>
-        let s = surfaces[i]
-        let priority: f32 = if s.paint[3] == 2.0 { 10.0 } else if smallest(s.size) < 0.1 { 1.0 } else { 0.35 }
-        [s.center.x, s.center.y, s.center.z, priority]
-    }
 }
 
 priv fn ground_pages(
@@ -57,7 +49,7 @@ priv fn bake_scene(
     let place = scene.place
     let s = stages(place, quality, clock, cache)
     let g = grid_for(place, quality)
-    let (physical, feet) = world.receivers(scene.surfaces, place == .Koket)?
+    let (physical, feet, interest) = world.receivers(scene.surfaces, place)?
     let solids = as_solids(physical)
     let lamps: Vec<u32> = if clock {
         let words = lamp_field(g.volume, solids, mut s)
@@ -74,7 +66,7 @@ priv fn bake_scene(
             let branch = stages(place, quality, clock, cache)
             let pages = ground_pages(scene, physical, terrain, mut branch)
             let mirrors = reflection_plan(place, scene.surfaces)
-            (move pages, move mirrors, shadows(scene.surfaces), branch.report)
+            (move pages, move mirrors, branch.report)
         }
 
         let charts = chart_layout(scene.surfaces, quality, g.volume)
@@ -115,7 +107,7 @@ priv fn bake_scene(
             }
         }
 
-        let (footprints, reflections, interest, outdoor) = std.tasks.Task.join_ok(move ground)
+        let (footprints, reflections, outdoor) = std.tasks.Task.join_ok(move ground)
         include_stages(mut s, outdoor)
         let planned = std.tasks.Task.join_ok(move layout)
         let bricks = planned?

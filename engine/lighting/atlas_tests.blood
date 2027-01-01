@@ -62,7 +62,7 @@ test "the final atlases fit every world and refine every outdoor and kitchen lau
     provide { std.sys.Host } {
         for p in world.PLACES {
             let scene = p.scene()?
-            let (parts, _) = world.receivers(scene.surfaces, false)?
+            let (parts, _, _) = world.receivers(scene.surfaces, scene.place)?
             let grid = grid_for(p, .Final)
             let v = grid.volume
             let points = starts(p)

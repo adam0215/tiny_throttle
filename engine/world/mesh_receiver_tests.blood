@@ -11,7 +11,7 @@ test "mesh receivers reconstruct a cup and trace the foot without shading its li
         cup.center.z += 0.018
         assert cup.foot_mask() == 0
 
-        let (solids, strokes) = receivers(scene.surfaces, true)?
+        let (solids, strokes, _) = receivers(scene.surfaces, .Koket)?
         assert solids.len() == scene.fixtures.len() && !solids.is_empty()
         assert strokes[0].is_empty() && strokes[1].is_empty() && strokes[3].is_empty()
         assert !strokes[2].is_empty()
@@ -19,7 +19,7 @@ test "mesh receivers reconstruct a cup and trace the foot without shading its li
             let (id, s) = pair
             assert id == 0 && s.shape != 6
         }
-        let (_, empty) = receivers(scene.surfaces, false)?
+        let (_, empty, _) = receivers(scene.surfaces, .Blueprint)?
         for edges in empty { assert edges.is_empty() }
     }
 }

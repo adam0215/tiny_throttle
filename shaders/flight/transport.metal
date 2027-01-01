@@ -140,8 +140,21 @@ inline float3 surface_bounce(thread const Maps &maps, Surface s, float3 face_n, 
     return chart_light(maps, chart_coordinates(maps, desc, face_uv(local, axis)), n);
 }
 
+// Task lighting stays on in the plate shop through the afternoon shift.
+inline float working_lights(float3 p) {
+    auto off = abs(p - float3(8., 20., 17.)) - float3(45., 17., 10.);
+    return 1. - smoothstep(0., 3.4, max(off.x, max(off.y, off.z)));
+}
+
+inline float lamp_output(thread const Maps &maps, float3 p) {
+    auto power = abs(maps.flight.ambient.w);
+    return place_id(maps) == 1. ? max(power, 1.9 * working_lights(p)) : power;
+}
+
 inline float3 electric(thread const Maps &maps, float3 p) {
-    if (maps.flight.ambient.w <= 0.) {
+    auto power = maps.flight.ambient.w;
+    if (place_id(maps) == 1. && power >= 0.) power = max(power, 0.37 * working_lights(p));
+    if (power <= 0.) {
         return float3(0.);
     }
     auto point = p - float3(field_span(maps).xy, 0.);
@@ -166,7 +179,7 @@ inline float3 electric(thread const Maps &maps, float3 p) {
     // surfaces in room_light. Only add the diffuse spill from this field,
     // both in the room and in the local reflection captures.
     auto spill = choose(choose(1., 0.29, place_id(maps) == 5.), 0.068, place_id(maps) == 4.);
-    return amplitude * amplitude * (2. * maps.flight.ambient.w * spill);
+    return amplitude * amplitude * (2. * power * spill);
 }
 
 // Both tubes share a broad reflector. The closest point on their 2.36 m

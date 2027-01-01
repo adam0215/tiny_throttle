@@ -3,7 +3,7 @@ namespace lighting
 priv fn room_fixture(model: u16, at: flight.V, q: flight.Q) -> Vec<u8> needs { std.sys.Fs } fails { workers.Invalid } {
     let scene = world.Scene { place: .Koket }
     let _ = scene.on_base(model.to_u64(), at, flight.V.splat(1.0), q)?
-    let (parts, feet) = world.receivers(scene.surfaces, true)?
+    let (parts, feet, _) = world.receivers(scene.surfaces, .Koket)?
     kitchen_contacts(1024, parts, scene.surfaces, feet)
 }
 

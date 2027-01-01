@@ -593,13 +593,15 @@ fragment scene::Sheets tt_white_water(
 }
 
 kernel void tt_shaft_field(uint3 gid [[thread_position_in_grid]],
+                           uint3 local [[thread_position_in_threadgroup]],
                            constant scene::Flight &uniforms [[buffer(0)]],
                            depth2d<float> atlas [[texture(1)]],
                            texture3d<float, access::write> integral [[texture(28)]]) {
     scene::Maps inputs{uniforms};
     inputs.atlas = atlas;
     inputs.integral = integral;
-    scene::shaft_field(inputs, gid);
+    threadgroup float4 sunlit[100];
+    scene::shaft_field(inputs, gid, local.xy, sunlit);
 }
 
 // Cubemaps are static. Draw directly from the immutable packed arrays and
