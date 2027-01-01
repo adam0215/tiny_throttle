@@ -8,34 +8,36 @@ pub const MATERIALS: [str; 26] = [
     "Gravel", "Boards", "Grass", "Cobbles", "Water",
 ]
 
-/// Display RGB, roughness, metallic fraction.
-priv const FINISHES: [[f32; 5]; 26] = [
-    [0.26, 0.53, 0.84, 0.36, 0.0],
-    [1.0, 0.45, 0.13, 0.30, 0.0],
-    [0.67, 1.0, 1.0, 0.23, 0.0],
-    [0.32, 0.43, 0.55, 0.34, 0.82],
-    [0.88, 0.92, 0.96, 0.42, 0.0],
-    [0.78, 0.81, 0.85, 0.28, 0.95],
-    [0.64, 0.68, 0.72, 0.84, 0.0],
-    [0.15, 0.18, 0.22, 0.72, 0.0],
-    [0.12, 0.36, 0.62, 0.39, 0.0],
-    [0.89, 0.95, 0.99, 0.54, 0.0],
-    [0.63, 0.67, 0.7, 0.48, 0.78],
-    [0.095, 0.22, 0.31, 0.125, 0.0],
-    [0.87, 0.94, 1.0, 0.36, 0.0],
-    [0.54, 0.41, 0.30, 0.68, 0.0],
-    [0.62, 0.32, 0.20, 0.78, 0.0],
-    [0.48, 0.35, 0.26, 0.54, 0.62],
-    [0.33, 0.32, 0.31, 0.76, 0.0],
-    [0.59, 0.50, 0.44, 0.81, 0.0],
-    [0.36, 0.49, 0.16, 0.83, 0.0],
-    [0.65, 0.29, 0.19, 0.71, 0.0],
-    [0.84, 0.79, 0.65, 0.86, 0.0],
-    [0.47, 0.42, 0.34, 0.92, 0.0],
-    [0.67, 0.17, 0.11, 0.60, 0.0],
-    [0.69, 0.59, 0.28, 0.73, 0.0],
-    [0.49, 0.47, 0.43, 0.91, 0.0],
-    [0.08, 0.26, 0.29, 0.09, 0.0],
+/// Display RGB, roughness, metallic fraction, pore darkening and retained film.
+/// The last two are independent artist controls for a fully exposed surface.
+/// Glass, water and emitters keep their own optical paths.
+priv const FINISHES: [[f32; 7]; 26] = [
+    [0.26, 0.53, 0.84, 0.36, 0.0, 0.00, 0.88], // Enamel
+    [1.0, 0.45, 0.13, 0.30, 0.0, 0.00, 0.88], // Orange
+    [0.67, 1.0, 1.0, 0.23, 0.0, 0.00, 0.00], // LED
+    [0.32, 0.43, 0.55, 0.34, 0.82, 0.00, 0.88], // Steel
+    [0.88, 0.92, 0.96, 0.42, 0.0, 0.00, 0.90], // Lacquer
+    [0.78, 0.81, 0.85, 0.28, 0.95, 0.00, 0.87], // Aluminium
+    [0.64, 0.68, 0.72, 0.84, 0.0, 0.78, 0.68], // Concrete
+    [0.15, 0.18, 0.22, 0.72, 0.0, 0.06, 0.68], // Rubber
+    [0.12, 0.36, 0.62, 0.39, 0.0, 0.00, 0.90], // Epoxy
+    [0.89, 0.95, 0.99, 0.54, 0.0, 0.00, 0.81], // Reflective
+    [0.63, 0.67, 0.7, 0.48, 0.78, 0.00, 0.87], // Zinc
+    [0.095, 0.22, 0.31, 0.125, 0.0, 0.00, 0.00], // Glass
+    [0.87, 0.94, 1.0, 0.36, 0.0, 0.00, 0.00], // Opal
+    [0.54, 0.41, 0.30, 0.68, 0.0, 0.96, 0.57], // Wood
+    [0.62, 0.32, 0.20, 0.78, 0.0, 0.87, 0.46], // Brick
+    [0.48, 0.35, 0.26, 0.54, 0.62, 0.04, 0.84], // Patina
+    [0.33, 0.32, 0.31, 0.76, 0.0, 0.93, 0.91], // Asphalt
+    [0.59, 0.50, 0.44, 0.81, 0.0, 0.61, 0.77], // Rock
+    [0.36, 0.49, 0.16, 0.83, 0.0, 0.07, 0.22], // Leaves
+    [0.65, 0.29, 0.19, 0.71, 0.0, 0.44, 0.67], // Tiles
+    [0.84, 0.79, 0.65, 0.86, 0.0, 0.81, 0.37], // Plaster
+    [0.47, 0.42, 0.34, 0.92, 0.0, 0.86, 0.43], // Gravel
+    [0.67, 0.17, 0.11, 0.60, 0.0, 0.16, 0.85], // Boards
+    [0.69, 0.59, 0.28, 0.73, 0.0, 0.36, 0.09], // Grass
+    [0.49, 0.47, 0.43, 0.91, 0.0, 0.70, 0.72], // Cobbles
+    [0.08, 0.26, 0.29, 0.09, 0.0, 0.00, 0.00], // Water
 ]
 
 pub fn Options.select_material(mut s: Options, material: u32) {
@@ -49,7 +51,10 @@ pub fn Options.select_material(mut s: Options, material: u32) {
 @budget(max_heap_allocs: 0, max_buffer_copies: 0)
 pub fn palette() -> [[f32; 4]; 26] {
     let output: [[f32; 4]; 26] = [[0.0; 4]; 26]
-    for i in 0..26 { output[i] = [FINISHES[i][3], FINISHES[i][4], 0.0, 0.0] }
+    for i in 0..26 {
+        let f = FINISHES[i]
+        output[i] = [f[3], f[4], f[5], f[6]]
+    }
     output
 }
 
@@ -59,10 +64,25 @@ test "material selection and the flight palette share finish IDs" {
     assert s.roughness < 0.0
     for i in 0..26 {
         s.select_material(i.to_u32())
-        assert presets[i] == [s.roughness, s.metallic, 0.0, 0.0]
+        assert presets[i][0] == s.roughness && presets[i][1] == s.metallic
     }
     s.select_material(3)
     assert MATERIALS[3] == "Steel" && s.metallic == 0.82
     s.select_material(std.u32.MAX)
     assert s.material == 25 && MATERIALS[25] == "Water" && s.roughness == 0.09
+}
+
+test "rain soaks porous finishes and leaves a surface film on exposed metal" {
+    let finish = palette()
+    for f in finish {
+        assert f[2] >= 0.0 && f[2] <= 1.0 && f[3] >= 0.0 && f[3] <= 1.0
+    }
+    // The pore response and the ability to carry a reflective sheet vary independently.
+    for i in [3u64, 5, 10] {
+        assert finish[i][2] == 0.0 && finish[i][3] > 0.0
+    }
+    assert finish[13][2] > finish[22][2] && finish[13][3] < finish[22][3]
+    assert finish[16][2] > 0.0 && finish[16][3] > finish[6][3]
+    assert finish[21][2] > finish[17][2] && finish[21][3] < finish[17][3]
+    for i in [2u64, 11, 12, 25] { assert finish[i][2] == 0.0 && finish[i][3] == 0.0 }
 }
