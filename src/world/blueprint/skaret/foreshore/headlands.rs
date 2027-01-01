@@ -120,7 +120,7 @@ const OUTER: &[Slab] = &[
 ];
 
 pub(super) fn surface(x: f32, y: f32, land: f32) -> (f32, f32) {
-    let joints = Joints::new(x, y, STRIKE);
+    let mut joints = Joints::new(x, y, STRIKE);
     let mut z = land;
     let village = smooth((y - 43.) / 6.)
         * (1. - smooth((y - 85.) / 12.))
@@ -145,7 +145,7 @@ pub(super) fn surface(x: f32, y: f32, land: f32) -> (f32, f32) {
         .max(0.633 * smooth((y - 81.) / 15.))
         .max(smooth((-y - 59.) / 28.));
     let exposed = smooth((z + 4.9) / 5.) * (0.328 + 0.672 * smooth((z - 0.8) / 10.));
-    let mut z = joints.break_up(z, relief * exposed);
+    let mut z = joints.shore(z, relief * exposed, 1.78);
     let mast = (x + 119.).hypot(y - 4.);
     z += (23.65 - z) * (1. - smooth((mast - 3.77) / 5.89));
     let margin = (256. - x.abs().max(y.abs())) / 12.;

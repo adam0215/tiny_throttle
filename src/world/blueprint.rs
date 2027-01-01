@@ -9,6 +9,7 @@ mod koket;
 #[path = "places.rs"]
 mod places;
 mod planting;
+mod shore;
 mod skaret;
 mod varvet;
 pub use appelbacken::orchard_line;

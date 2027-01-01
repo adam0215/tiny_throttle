@@ -14,8 +14,8 @@ impl Stone {
     // puts it on the unit surface, including along shared cube edges.
     fn gauge(self, p: Vec3) -> f32 {
         let (rounding, dip, cut, roll) = match self {
-            Self::Skerry => (0.32, 0.17, 0.54, 0.74),
-            Self::Plucked => (0.113, -0.084, 0.72, 0.63),
+            Self::Skerry => (0.37, 0.238, 0.54, 0.88),
+            Self::Plucked => (0.157, -0.153, 0.76, 0.755),
             Self::Boulder => (0.42, 0.067, 0.52, 0.91),
             Self::Rubble => (0.19, -0.11, 0.60, 0.68),
         };

@@ -34,7 +34,7 @@ const SOUTH: &[Slab] = &[
     Slab::new(-158., -230., 39., 12., 6., STRIKE),
     Slab::new(-103., -252., 26., 14., 8., DIP),
     Slab::new(-75., -188., 36., 10., 3., STRIKE),
-    Slab::new(-63., -201., 20., 13., 7., DIP),
+    Slab::new(-63., -201., 21., 13.4, 9.52, DIP),
     Slab::new(-18., -211., 25., 11., 5., CROSS),
     Slab::new(-5., -195., 19., 8., 2., STRIKE),
     Slab::new(-18., -302., 56., 29., 11., DIP),
@@ -72,13 +72,13 @@ fn granite(x: f32, y: f32) -> Option<(f32, Joints)> {
     } else {
         return None;
     };
-    let joints = Joints::new(x, y, STRIKE);
+    let mut joints = Joints::new(x, y, STRIKE);
     let z = joints.raise(BED, BED, slabs);
     if z <= BED {
         return None;
     }
     let relief = (0.193 * (z - BED)).min(1.);
-    let height = joints.break_up(z, relief * 0.91).max(BED);
+    let height = joints.shore(z, relief * 0.91, 1.31).max(BED);
     Some((height, joints))
 }
 

@@ -16,6 +16,7 @@ pub(super) struct Slab {
     along: Vec2,
     across: Vec2,
     limit: Vec2,
+    ice: Vec2,
     height: f32,
 }
 
@@ -35,6 +36,8 @@ impl Slab {
             along: vec2(axis.x / length, axis.y / length),
             across: vec2(-axis.y / width, axis.x / width),
             limit: vec2(half_x, half_y),
+            // Southwest ice flow in the local frame of each slab.
+            ice: vec2(-0.8 * axis.x - 0.6 * axis.y, 0.8 * axis.y - 0.6 * axis.x),
             height,
         }
     }
@@ -54,9 +57,12 @@ impl Slab {
         let a = u * u;
         let b = v * v;
         let r = a + b - 0.748 * a * b;
-        let face = 0.368 + 0.256 * u - 0.123 * v;
-        let profile = (1. - r) * (1. + r * (1. - face));
-        let tilt = (0.124 * u - 0.071 * v) * (1. - r);
+        let lee = self.ice.dot(vec2(u, v));
+        let plucked = smooth(0.5 + 0.65 * lee);
+        // Abrasion produces a long, shallow ramp into the crown. On the
+        // lee side a joint truncates the upper shoulder before the foot.
+        let profile = (1. - r) * (1. + r * (0.22 + 0.66 * plucked));
+        let tilt = (0.12 * lee - 0.047 * v) * (1. - r);
         floor.max(floor + (self.height - floor) * (profile + tilt))
     }
 }
@@ -65,6 +71,7 @@ impl Slab {
 /// should cross a ridge without changing direction at the next outcrop.
 pub(super) struct Joints {
     point: Vec2,
+    toe: f32,
     relief: f32,
     dip: f32,
     pub(super) seam: f32,
@@ -96,28 +103,56 @@ impl Joints {
             - cross * (1.412 + 0.714 * swell);
         Self {
             point: point + strike * (s - along) + strike.perp() * (t - across),
+            toe: -5.,
             relief,
             dip: 0.068 * along - 0.164 * across + 0.419 * swell + 0.116 * wrinkle,
             seam: seam.max(cross).max(cleft * 0.71),
         }
     }
 
-    pub(super) fn raise(&self, mut level: f32, floor: f32, slabs: &[Slab]) -> f32 {
+    pub(super) fn raise(&mut self, mut level: f32, floor: f32, slabs: &[Slab]) -> f32 {
         for slab in slabs {
             level = level.max(slab.surface(self.point, floor));
+        }
+        if floor < 0. && level < 4. {
+            let offshore = self.point - vec2(1.8, 2.4);
+            for slab in slabs {
+                self.toe = self.toe.max(slab.surface(offshore, floor));
+            }
         }
         level
     }
 
     /// Round the lip of each inclined bed over a fraction of its depth.
     /// Varying the dip prevents terraces following equal-height contours.
-    pub(super) fn break_up(&self, level: f32, strength: f32) -> f32 {
-        let z = level + self.relief * strength;
+    pub(super) fn shore(&self, level: f32, strength: f32, storm: f32) -> f32 {
+        let z = level + self.relief * strength * 0.84;
         let scale = 4.285;
         let t = ((z + self.dip) / scale + 0.5).rem_euclid(1.);
         let step = smooth((t - 0.267) / 0.466) - t;
-        z + strength * scale * step * 0.871
+        let level = z + strength * scale * step * (0.42 + 0.31 * self.seam);
+        level - scour(level, self.toe, self.seam, storm)
     }
+}
+
+/// Trenhaile's excess surf stress model. The cross-shore profile is a
+/// three-metre transect towards open water. Limit the breaker by local
+/// depth, estimate surf width from the bed gradient and project horizontal
+/// retreat onto that gradient. Storm height, threshold and integrated
+/// N*K are art parameters, not a reconstruction of past sea levels.
+fn scour(level: f32, offshore: f32, seam: f32, storm: f32) -> f32 {
+    if level.abs() >= 2.4 || offshore >= 0. || level <= offshore {
+        return 0.;
+    }
+    let slope = ((level - offshore) / 3.).min(2.);
+    let breaker = storm.min(-0.78 * offshore);
+    let depth = breaker / 0.78;
+    let surf_width = depth / slope.max(0.01);
+    let stress_kpa = 0.5 * 1.025 * 9.81 * depth * (-0.01 * surf_width).exp();
+    let threshold = 3.8 - 2.7 * seam;
+    let retreat = 0.028 * (stress_kpa - threshold).max(0.);
+    let reach = if level > 0. { storm } else { 1.1 };
+    retreat * slope * (1. - smooth(level.abs() / reach))
 }
 
 /// Fit contact columns to the same joint planes as the rendered outline.
@@ -161,5 +196,23 @@ impl super::Scene {
                 self.fixture(center + q * local, span, q, false);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_breaking_wave_above_threshold_can_cut_a_shelf() {
+        assert_eq!(scour(0., 0.5, 1., 1.56), 0.);
+        assert_eq!(scour(0., -0.5, 0., 1.56), 0.);
+        assert_eq!(scour(2., -3., 0., 1.56), 0.);
+        // At unit slope the 1.56 m breaker starts 2 m offshore.
+        let expected = 0.028 * (1.025 * 9.81 * (-0.02_f32).exp() - 3.8);
+        let solid = scour(0., -3., 0., 1.56);
+        assert!((solid - expected).abs() < 1e-5);
+        assert!(scour(0., -3., 1., 1.56) > solid);
+        assert!(scour(0., -3., 0., 1.) < solid);
     }
 }
