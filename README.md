@@ -72,7 +72,12 @@ works in both directions.
 
 In **Time & weather**, adjust **Fog** and **Wetness** separately. Zero fog
 keeps the normal visibility. Wetness starts at 50%, preserving each
-surface's original finish. For a misty morning in the shipyard, try
+surface's original finish. Try 80% to see timber and soil darken.
+At 100%, look for droplets on paint and reflections on the asphalt
+between puddles. [Wet finishes](engine/render/README.md#inspect-wet-finishes)
+change the lighting on contact surfaces. Grip stays the same.
+
+For a misty morning in the shipyard, try
 `TT_WORLD=varvet TT_HOUR=6.6 TT_FOG=0.68 TT_WETNESS=0.93` before the
 gallery command.
 

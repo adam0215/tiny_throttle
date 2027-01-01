@@ -35,7 +35,7 @@ In Varvet the [quay bake](../lighting/apron.blood) reuses the floor cache. The l
 
 ## Inspect wet finishes
 
-Use **Weather → Wetness** in flight. The midpoint keeps the authored shoreline, seepage and puddles. Moving towards zero drains low spots. Above the midpoint the [live uniform](uniforms.blood) supplies water without changing the lighting bake. This is a steady state controlled by the slider. It does not integrate rainfall, runoff or drying over time.
+Open **Time & weather → Wetness** from the flight menu. The midpoint keeps the authored shoreline, seepage and puddles. Moving towards zero drains low spots. Above the midpoint the [live uniform](uniforms.blood) supplies water without changing the lighting bake. This is a steady state controlled by the slider. It does not integrate rainfall, runoff or drying over time.
 
 ```sh
 TT_WORLD=varvet TT_WETNESS=1 scripts/fly --gallery patch,primer,tracks,hall
