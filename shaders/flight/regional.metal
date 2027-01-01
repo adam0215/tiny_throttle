@@ -1062,8 +1062,10 @@ inline float4 regional(thread const Maps &maps, Surface s, float3 face, uint id,
             auto texels = float(uint2(maps.grain_maps.get_width(), maps.grain_maps.get_height()).x) /
                           float(uint2(maps.decal_map.get_width(), maps.decal_map.get_height()).x);
             // The very fine stones on asphalt can cross a pixel in one roll.
-            // Filter a 1.4× wider footprint and retain their normal variance.
-            auto width = choose(1., 1.4, id == 16u);
+            // Water bridges the fine grains. Widen their footprint as the
+            // film fills in, keeping the coarser fracture map independent.
+            auto shine = saturate(moisture_delta) * rain;
+            auto width = choose(1., 1.4 + 1.55 * shine, id == 16u);
             auto area_scale = rate * texels * width;
             auto lod = 0.5 * log2(max(1., area * area_scale * area_scale));
             auto grain_uv = choose(uv, painted_surface(p, face) * scale, id == 16u);
@@ -1258,18 +1260,18 @@ inline float4 regional(thread const Maps &maps, Surface s, float3 face, uint id,
         auto shadow = choose(exposed, 1., bark);
         auto dose = moisture_delta * shadow * catchment;
         auto hollow = saturate(0.78 - 0.68 * a.height + 0.31 * (field.y - 0.5) + 0.25 * (1. - a.ao) + wick);
-        if (wall > 0.24 && near > 0. && dose > 0.) {
+        if (!deck && wall > 0.24 && near > 0. && dose > 0.) {
             // Downward streaks follow the same vertical on either side
             // of a corner. Vary their width as the film drains.
             auto column = dot(p.xy, float2(8.43, 9.91)) + 0.41 * patina;
             auto run = weather_noise(maps, float2(column, p.z * 0.72));
-            dose *= 1. + wall * near * (1.43 * smoothstep(0.46, 0.85, run) - 0.34);
+            dose *= 1. + smoothstep(0.24, 1., wall) * near * (1.43 * smoothstep(0.46, 0.85, run) - 0.34);
         }
         coating = water_load(response, dose, hollow);
         coating.x *= 1. - metalness;
         coating.y *= 1. - wet;
         auto beads = micro * (1. - smoothstep(0.11, 0.47, response.x));
-        if (beads > 0. && dose > 0. && !bark && !leaf) {
+        if (beads > 0. && dose > 0. && (painted || conductor || (id < 11u && id != 6u))) {
             auto up = float2(basis.u.z, basis.v.z);
             up *= rsqrt(max(1., dot(up, up)));
             auto bead = bead_cap(uv, up, seed, dose, footprint);
@@ -1288,7 +1290,11 @@ inline float4 regional(thread const Maps &maps, Surface s, float3 face, uint id,
         }
     }
     auto bump = choose(0.88, 1.22, organic || id == 6u || id == 16u || bark) * strength * (1. - 0.98 * wet);
-    auto detail_n = from_slope(face, basis, a.slope * (bump * (1. - 0.39 * coating.y)));
+    // Capillarity levels the film across the small voids between road
+    // stones. Keep their colour and cracks sharp while filtering the
+    // much steeper normal fluctuations that break up a moving highlight.
+    auto bridge = choose(0.39, 0.91, id == 16u || id == 6u);
+    auto detail_n = from_slope(face, basis, a.slope * (bump * (1. - bridge * coating.y)));
     if (bedrock) {
         auto tangent = granite - face * dot(granite, face);
         detail_n = normalize(detail_n + tangent * bump * (1. - 0.31 * micro));
