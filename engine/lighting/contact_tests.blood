@@ -2,6 +2,18 @@ namespace lighting
 
 priv fn contact_at(x: u64, y: u64) -> u64 { (y * CONTACT_SIDE + x) * 4 }
 
+test "tilted shingle shades the beach at the water edge" {
+    let z = world.Place.Skaret.footing(-87.875, -17.875)
+    let rock = fixture(flight.v(-87.875, -17.875, z + 0.077), flight.v(0.61, 0.44, 0.313), 13, 21.0)
+    rock.rotation = flight.Q.axis(flight.X, 0.42)
+    let page = contact_atlas([(0, rock)], .Skaret, flight.Field {}, [])
+    let at = contact_at(161, 441)
+    let w = page[at + 2]
+    assert w > 96
+    let height = std.bytes.load_u16_be(page, at).to_f32() * 64.0 / (257.0 * w.to_f32()) - 4.0
+    assert (height - z).abs() < 0.002
+}
+
 test "a roll on the hillside follows the soil under both ends" {
     let roll = fixture(flight.v(-76.06746, -19.590683, 37.489166), flight.v(1.45, 1.45, 1.31), 1, 27.0)
     let axis = flight.v(-0.26624, 0.55719, 0.21834).unit()

@@ -135,6 +135,7 @@ pub fn shipyard() -> Scene needs { std.sys.Fs } fails { workers.Invalid } {
         (-136.0, 168.0, -106.0, 169.0, 131),
         (223.0, -92.0, 235.0, -106.0, 42),
     ])
+    shingle(mut s, -77.00, -189.00, 3.83, 1.31, 0.12, 547)
     s.forget_placements()
     move s
 }

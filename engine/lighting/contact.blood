@@ -81,6 +81,22 @@ priv fn footprint(mut page: [u8], s: world.Surface, receiver: Option<f32>, slope
     }
 }
 
+// The buried pole of a tilted boulder is below the receiving plane.
+// Project its embedded cross-section onto the actual flight triangle.
+priv fn stone_contact(s: world.Surface, terrain: flight.Field, place: world.Place) -> (world.Surface, flight.V) {
+    let plane = if terrain.width > 1 { terrain.sample(s.center) } else { place.ground_triangle(s.center.x, s.center.y) }
+    let n = plane.normal
+    let offset = 2.0 * (s.center.z - plane.height) / s.size.z
+    if n.z <= 0.54 || offset.abs() >= 0.98 { return (s, flight.V {}) }
+    let chord = 0.87 * (1.0 - offset * offset).sqrt()
+    let axis = s.rotation.rotate_fused(flight.X)
+    let patch = s
+    patch.center.z = plane.height + s.size.z * 0.5
+    patch.size = s.size.mul(flight.v(chord, chord, 1.0))
+    patch.rotation = flight.Q.axis(flight.Z, axis.y.atan2(axis.x))
+    (patch, flight.v(-n.x / n.z, -n.y / n.z, 0.0))
+}
+
 priv fn cylinder_contact(
     s: world.Surface, receiver: Option<f32>, terrain: flight.Field, place: world.Place,
 ) -> (world.Surface, flight.V) {
@@ -117,7 +133,10 @@ priv fn contact_atlas(parts: [(u64, world.Surface)], place: world.Place, terrain
     let atlas = Vec.filled<u8>(PAGE_BYTES + traffic.len, 0)
     for (_, s) in parts {
         if s.is_tuft() || s.is_foliage() || s.paint[3] == 2.0 || s.paint[3] == 16.0 { continue }
-        if s.uses_round_proxy() && (s.size.x - s.size.y).abs() < 0.001 && s.size.x > 0.14 {
+        if s.shape == 13 && s.size.x.max(s.size.y).max(s.size.z) < 2.4 {
+            let (patch, slope) = stone_contact(s, terrain, place)
+            footprint(mut atlas, patch, receiver, slope)
+        } else if s.uses_round_proxy() && (s.size.x - s.size.y).abs() < 0.001 && s.size.x > 0.14 {
             let (patch, slope) = cylinder_contact(s, receiver, terrain, place)
             footprint(mut atlas, patch, receiver, slope)
         } else {

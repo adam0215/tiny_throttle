@@ -100,6 +100,8 @@ pub fn archipelago() -> Scene needs { std.sys.Fs } fails { workers.Invalid } {
         (139.0, -37.0, 145.0, -47.0, 953),
         (99.0, -24.0, 98.0, -2.0, 915),
     ])
+    shingle(mut s, -73.82, -10.65, 2.52, 0.96, 0.23, 752)
+    shingle(mut s, -83.62, -31.35, 1.87, 0.72, -0.25, 811)
     s.forget_placements()
     move s
 }

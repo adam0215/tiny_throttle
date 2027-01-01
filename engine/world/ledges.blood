@@ -47,6 +47,69 @@ priv fn rock_grass(mut s: Scene, shape: Stone, center: flight.V, size: flight.V,
     }
 }
 
+// A gently dipping sheet breaks through the host slope higher up.
+// At a steep lip the same bed presents a plucked wall, on a shallow
+// back just a polished rib.
+priv fn shoulder(mut s: Scene, at: flight.V, strike: f32, pitch: f32, rock: flight.V, seed: u32) {
+    let plane = s.place.ground_triangle(at.x, at.y)
+    if plane.height < 1.34 || plane.normal.z < 0.39 { return }
+    let rng = LeafSeed { state: seed }
+    let form = Stone.Plucked
+    let width = rng.range(3.72, 7.52)
+    let depth = width * rng.range(0.49, 0.86)
+    let height = (1.22 - plane.normal.z) * depth * 0.52 + rng.range(0.61, 1.18)
+    let size = flight.v(width, depth, height)
+    let turn = turn_z(strike + rng.range(-0.15, 0.15))
+    let local = turn.inverse().rotate_fused(plane.normal)
+    let along = (0.88 * local.x).clamp(-0.56, 0.56)
+    let tilt = pitch * 0.31 - 0.61 * local.y
+    let q = turn.mul(turn_x(tilt)).mul(turn_y(along))
+    let center = flight.v(at.x, at.y, plane.height - height * rng.range(0.21, 0.38))
+    let color = rock.scale(rng.range(0.97, 1.09))
+    s.stone(form, center, size, q, [color.x, color.y, color.z, 21.0])
+    rock_grass(mut s, form, center, size, q, rng.state)
+}
+
+// Wave-washed pockets on low shelves. Lay down the largest clasts first
+// and fill the interstices at successively smaller sieve diameters.
+priv fn shingle(mut s: Scene, x: f32, y: f32, rx: f32, ry: f32, angle: f32, seed: u32) {
+    let rng = LeafSeed { state: seed }
+    let disks: Vec<(flight.V, f32)> = []
+    let (sn, cs) = workers.survey_pair(angle)
+    let diameter: f32 = 0.648
+    for _ in 0..4 {
+        for _ in 0..54 {
+            let a = rng.range(-1.0, 1.0)
+            let b = rng.range(-1.0, 1.0)
+            if a*a + b*b > 1.0 { continue }
+            let u = a * rx * (1.13 - 0.59 * diameter)
+            let v = b * ry * (1.13 - 0.59 * diameter)
+            let p = flight.v(x + cs * u - sn * v, y + sn * u + cs * v, 0.0)
+            let d = diameter * rng.range(0.59, 1.31)
+            let r = 0.413 * d
+            let overlap = false
+            for (xy, radius) in disks {
+                if p.sub(xy).norm2() < (r + radius) * (r + radius) {
+                    overlap = true
+                    break
+                }
+            }
+            if overlap { continue }
+            let plane = s.place.ground_triangle(p.x, p.y)
+            if plane.height < -0.21 * d || plane.height > 1.07 || plane.normal.z < 0.77 { continue }
+            disks.push((p, r))
+            let h = d * rng.range(0.376, 0.69)
+            let width = d * rng.range(0.54, 0.86)
+            let q = turn_z(angle + rng.range(-1.3, 1.3)).mul(turn_x(rng.range(-0.61, 0.53)))
+            let tone = flight.v(0.377, 0.397, 0.408).lerp(flight.v(0.724, 0.617, 0.493), rng.range(0.0, 1.0))
+            let foot = flight.v(p.x, p.y, plane.height + h * 0.251)
+            let form: Stone = if d > 0.47 && a < 0.0 { .Rubble } else { .Boulder }
+            s.stone(form, foot, flight.v(d, width, h), q, [tone.x, tone.y, tone.z, 21.0])
+        }
+        diameter *= 0.59
+    }
+}
+
 // Trace the sea edge on the actual flight triangles, with land to the
 // left of the survey line. Ignore open water and low sand spits.
 priv fn water_edge(place: Place, at: flight.V, inland: flight.V) -> Option<flight.V> {
@@ -93,6 +156,9 @@ priv fn ledges(mut s: Scene, lines: [(f32, f32, f32, f32, u32)]) {
             let size = flight.v(span * rng.range(1.25, 1.83), depth, top - bottom)
             s.stone(shape, block, size, q, [color.x, color.y, color.z, 21.0])
             rock_grass(mut s, shape, block, size, q, rng.state ^ 0x7bc2a5)
+
+            let lip = p.add(inland.scale(depth * 0.91)).add(along.scale(span * 0.28))
+            shoulder(mut s, lip, strike, pitch, rock, rng.state ^ 0x87a65)
 
             // Seat the toe stones in the shoal, below the mean waterline.
             let shoal = depth < 3.71
