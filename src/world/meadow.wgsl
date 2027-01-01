@@ -228,6 +228,8 @@ fn meadow(i:Planting,@builtin(vertex_index) v:u32)->Sward{
     let blades=min(0.693,(0.078+0.373*density)*(0.57+age.z*0.719)*stature*tuft);
     let oat_height=(0.504+0.168*age.z+0.178*tuft+0.136*stand)*grain;
     var height=max(blades,oat_height);
+    let coast=place_id()==1. || place_id()==3.;
+    if coast && !authored {height*=0.68+0.19*cover;}
     if fern {height=0.411+0.264*age.w;}
     if flower {height=0.414+0.317*age.w;}
     let lean=select(1.,0.43,flower || oats);
@@ -268,7 +270,12 @@ fn meadow(i:Planting,@builtin(vertex_index) v:u32)->Sward{
     // blade bases towards the soil instead of cutting green cards into it.
     let ripe=saturate(0.39+0.81*(tuft-0.8)+0.39*(age.w-0.5));
     let sheath=mix(green*vec3f(0.994,0.875,0.824),green,uv.y);
-    let tint=mix(sheath,wheat,select(age.w*0.055+ripe*uv.y*0.22,0.14+ripe*0.8*uv.y,panicle));
+    var tint=mix(sheath,wheat,select(age.w*0.055+ripe*uv.y*0.22,0.14+ripe*0.8*uv.y,panicle));
+    if coast {
+        // Salt wind dries the tips first. Keep basal leaves green in deep soil.
+        let dry=smoothstep(0.17,0.91,0.41+0.33*stand+0.39*(1.-cover)+i.tint.r-i.tint.g);
+        tint=mix(tint,vec3f(0.824,0.712,0.458),dry*uv.y*(0.43+0.52*age.w));
+    }
     // Broad bands of bent stems catch the sun together. Smaller variations
     // stay attached to each tuft even through a bank or a rewind.
     let amber=mix(vec3f(0.548,0.504,0.227),vec3f(0.776,0.621,0.312),0.5+0.43*stand);

@@ -32,7 +32,7 @@ pub(super) fn biome(x: f32, y: f32) -> Paint {
 // Sand pockets on gently sloping shelves near mean sea level. Fines
 // collect higher in channels fed by runoff. Retain the turf density.
 pub(super) fn beach(z: f32, up: f32, runoff: f32, grass: f32) -> f32 {
-    let shelf = smooth((z + 0.86) / 0.74) * smooth((1.04 + 0.51 * runoff - z) / 0.73);
+    let shelf = smooth((z + 0.86) / 0.74) * smooth((0.71 + 0.34 * runoff - z) / 0.38);
     let gentle = smooth((up - 0.83) / 0.15);
     shelf * gentle * (1. - smooth(grass * 2.))
 }

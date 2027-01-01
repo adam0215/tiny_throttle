@@ -1,9 +1,72 @@
 //! A shore line runs with the land on its left. Project each joint onto
 //! the actual flight triangles, so a change of sea approach or bed height
 //! carries the blocks with it. Leave open water and low sand spits alone.
-use super::{Place, Scene};
+use super::{Place, Scene, planting::smooth};
 use crate::world::{foliage::Seed, mesh::Stone};
-use glam::{Quat, Vec2, vec2, vec3};
+use glam::{Quat, Vec2, Vec3, vec2, vec3};
+
+/// In a metre-wide hollow the discrete Laplacian is positive. Trap soil
+/// there and in open joints. Exposed slopes shed it even above the spray.
+pub(super) fn turf(place: Place, p: Vec3, seam: f32, rain: f32) -> f32 {
+    let spray = smooth((p.z - 0.79) / 1.53);
+    if spray <= 0. {
+        return 0.;
+    }
+    let east = place.ground(p.x + 1., p.y) - p.z;
+    let west = place.ground(p.x - 1., p.y) - p.z;
+    let north = place.ground(p.x, p.y + 1.) - p.z;
+    let south = place.ground(p.x, p.y - 1.) - p.z;
+    let slope = vec2(east - west, north - south).length_squared() * 0.25;
+    let hollow = (east + west + north + south).clamp(-0.49, 0.81);
+    let soil = smooth(rain + 0.94 * seam + 0.53 * hollow);
+    spray * soil * (1. - smooth((slope - 0.19) / 0.59))
+}
+
+// Soft foliage in the same wind and rotor field as the meadow. The
+// salt-exposed ends of a drift ripen before the sheltered centre.
+pub(super) fn fescue(s: &mut Scene, root: Vec3, height: f32, dry: f32) {
+    if root.z < 0.89 {
+        return;
+    }
+    let dye = vec3(0.319, 0.426, 0.169).lerp(vec3(0.612, 0.516, 0.287), dry);
+    let lean = Quat::from_rotation_y(0.21 + 0.23 * dry);
+    let size = vec3(1.71, 1.43, 1.) * height;
+    s.batch.tuft(
+        root + lean * Vec3::Z * (height * 0.5),
+        size,
+        lean,
+        dye.extend(27.).into(),
+    );
+}
+
+fn rock_grass(s: &mut Scene, shape: Stone, center: Vec3, size: Vec3, q: Quat, mut rng: Seed) {
+    // Follow the back edge where the roof vanishes into the hillside.
+    // The local cap is the same one used by the collision columns.
+    let x = rng.range(-0.54, 0.54);
+    let y = rng.range(0.14, 0.48);
+    let dry = rng.range(0.13, 0.84);
+    for j in -5i16..=5 {
+        let t = f32::from(j) * 0.2;
+        let u = x + t * 0.29;
+        let v = y + 0.19 * t + rng.range(-0.08, 0.08);
+        let h = shape.cap(u, v, 1.);
+        if h < 0.69 {
+            continue;
+        }
+        let root = center + q * (size * vec3(u, v, h) * 0.5);
+        let gap = root.z - s.place.footing(root.x, root.y);
+        if !(-0.04..0.83).contains(&gap) {
+            continue;
+        }
+        let height = rng.range(0.17, 0.41) * (1. - 0.52 * t.abs());
+        fescue(
+            s,
+            root - Vec3::Z * 0.031,
+            height,
+            (dry + 0.23 * t.abs()).min(1.),
+        );
+    }
+}
 
 fn water_edge(place: Place, at: Vec2, inland: Vec2) -> Option<Vec2> {
     let bed = |p: Vec2| place.footing(p.x, p.y);
@@ -66,13 +129,10 @@ pub(super) fn ledges(s: &mut Scene, lines: &[(f32, f32, f32, f32, u32)]) {
             } else {
                 Stone::Skerry
             };
-            s.stone(
-                shape,
-                block.extend(0.5 * (top + bottom)),
-                vec3(span * rng.range(1.25, 1.83), depth, top - bottom),
-                q,
-                swatch.extend(21.).into(),
-            );
+            let center = block.extend(0.5 * (top + bottom));
+            let size = vec3(span * rng.range(1.25, 1.83), depth, top - bottom);
+            s.stone(shape, center, size, q, swatch.extend(21.).into());
+            rock_grass(s, shape, center, size, q, Seed(rng.0 ^ 0x7bc2a5));
 
             // Break the foot into an apron of slabs or a small pocket of
             // wave-rounded clasts. Sink each one into its own sounding.
@@ -105,5 +165,40 @@ pub(super) fn ledges(s: &mut Scene, lines: &[(f32, f32, f32, f32, u32)]) {
                 );
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fescue_takes_root_inside_the_tilted_stone_above_the_spray() {
+        let mut scene = Scene {
+            place: Place::Skaret,
+            ..Scene::default()
+        };
+        let center = vec3(-88., -18., 0.741);
+        let size = vec3(1.3, 1., 0.6);
+        let q = Quat::from_rotation_x(0.13);
+        let shape = Stone::Skerry;
+        rock_grass(
+            &mut scene,
+            shape,
+            center - 0.42 * Vec3::Z,
+            size,
+            q,
+            Seed(29),
+        );
+        assert_eq!(scene.batch.surfaces().count(), 0);
+        rock_grass(&mut scene, shape, center, size, q, Seed(29));
+        assert!(scene.batch.surfaces().count() > 2);
+        for tuft in scene.batch.surfaces() {
+            let root = tuft.center - tuft.rotation * Vec3::Z * (tuft.size.z * 0.5);
+            let d = q.inverse() * (root - center) * 2. / size;
+            let depth = (shape.cap(d.x, d.y, 1.) - d.z) * size.z * 0.5;
+            assert!(tuft.is_tuft() && root.z >= 0.89 && (0.01..0.06).contains(&depth));
+        }
+        assert!(scene.obstacles.is_empty());
     }
 }

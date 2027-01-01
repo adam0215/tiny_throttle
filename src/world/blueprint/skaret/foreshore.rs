@@ -1,3 +1,4 @@
+use super::super::{Place, shore};
 use super::*;
 use crate::world::foliage::Habit;
 
@@ -89,13 +90,8 @@ pub(super) fn biome(x: f32, y: f32) -> Paint {
     let fracture = (0.73 * x + 1.17 * y + 0.113 * z).cos();
     let lee = smooth((y - 19.) / 19.) * (1. - smooth((x.abs() - 67.) / 49.));
     let tide = smooth((z - 0.08) / 1.48);
-    let mut grass = tide
-        * smooth(
-            0.65 * wave + 0.226 * seam + 0.076 * fracture + 1.18 * lee + 0.223 * split - 0.573,
-        );
-    if grass > 0.022 {
-        grass *= 1. - smooth((grade_squared(x, y, z) - 0.248) / 0.942);
-    }
+    let rain = 0.49 * wave + 0.151 * seam + 0.063 * fracture + 1.12 * lee - 0.39;
+    let grass = shore::turf(Place::Skaret, vec3(x, y, z), split, rain);
     let rose = vec3(0.716, 0.574, 0.486) + vec3(0.042, 0.029, 0.022) * seam;
     let vein = vec3(0.562, 0.537, 0.518) + Vec3::splat(0.069 * fracture);
     let granite = rose.lerp(vein, smooth(0.414 * wave - 0.226 * seam + 0.32));
@@ -257,12 +253,16 @@ fn shelter(s: &mut Scene) {
             let tuft = Site::new(vec3(x - 0.21, y + 0.165, z), angle);
             for j in -2i16..=2 {
                 let k = f32::from(j);
-                s.batch.oriented(
-                    tuft.at(vec3(0.136 * k, 0., 0.34)),
-                    vec3(0.059, 0.082, 0.863 - 0.062 * k.abs()),
-                    tuft.yaw * Quat::from_rotation_y(0.27 * k),
-                    [0.694, 0.618, 0.289, 27.],
-                );
+                let at = tuft.at(vec3(0.155 * k, 0., 0.));
+                let (h, up) = Place::Skaret.ground_triangle(at.x, at.y);
+                if up[2] > 0.76 {
+                    shore::fescue(
+                        s,
+                        at.with_z(h),
+                        0.342 - 0.067 * k.abs(),
+                        0.31 + 0.29 * k.abs(),
+                    );
+                }
             }
         }
     }
