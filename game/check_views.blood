@@ -24,11 +24,11 @@ priv fn ViewCheck.parse(name: str) -> ViewCheck fails { workers.Invalid } {
 priv fn ViewCheck.accepts(selected: ViewCheck, kind: ViewCheck, place: world.Place) -> bool {
     if selected != .All && selected != kind { return false }
     match kind {
-        .Reflection => true,
+        .Reflection | .Wetness => true,
         .Wake | .Maps => place != .Blueprint,
         .Daylight => place == .Skaret,
         .Hud => place == .Koket,
-        .Alignment | .Wetness => place.wet(),
+        .Alignment => place.wet(),
         .Lab => place == .Blueprint,
         .All | .Switch => false,
     }
@@ -42,6 +42,11 @@ priv fn channel_gap(a: u8, b: u8) -> u8 { if a > b { a - b } else { b - a } }
 
 // Count each pixel once in a window spanning 21% of the width and 19% of the height.
 priv fn changed_near(a: [u8], b: [u8], width: u64, height: u64, center: flight.V, threshold: u8) -> u64 {
+    count_near(a, b, width, height, center, threshold, false)
+}
+
+priv fn count_near(a: [u8], b: [u8], width: u64, height: u64, center: flight.V, threshold: u8,
+                   darker: bool) -> u64 {
     let count = 0u64
     for row in 0..height {
         let y = 1.0 - 2.0 * row.to_f32() / height.to_f32()
@@ -50,6 +55,11 @@ priv fn changed_near(a: [u8], b: [u8], width: u64, height: u64, center: flight.V
             let x = 2.0 * col.to_f32() / width.to_f32() - 1.0
             if (x - center.x).abs() >= 0.21 { continue }
             let start = (row * width + col) * 4
+            if darker {
+                // Both diagnostic images encode a falling value in green.
+                if a[start + 1].to_u32() >= b[start + 1].to_u32() + threshold.to_u32() { count += 1 }
+                continue
+            }
             for i in start..(start + 4) {
                 if channel_gap(a[i], b[i]) >= threshold { count += 1; break }
             }
@@ -152,7 +162,7 @@ test "the Metal checks keep reflections available on the coated practice runway"
     assert ViewCheck.parse("hud")?.accepts(.Hud, .Koket)
     for place in world.PLACES {
         assert ViewCheck.parse("alignment")?.accepts(.Alignment, place) == place.wet()
-        assert ViewCheck.parse("wetness")?.accepts(.Wetness, place) == place.wet()
+        assert ViewCheck.parse("wetness")?.accepts(.Wetness, place)
     }
     assert ViewCheck.parse("lab")?.accepts(.Lab, .Blueprint)
     assert !ViewCheck.parse("lab")?.accepts(.Lab, .Koket)
