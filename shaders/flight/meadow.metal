@@ -383,13 +383,14 @@ inline float4 grass(thread const Maps &maps, Sward s) {
     auto lit = tint * (sky + maps.flight.key.rgb * sun * (1.84 * light + float3(0.86, 0.69, 0.33) * scatter));
     if (s.layer == 0u) {
         // The glint on wet shingle shares the same GGX term as the rock.
-        auto wet = 1. - smoothstep(0.027, 0.27, s.world.z - mean_level(maps));
+        auto rain = saturate(weather_wetness(maps)) * saturate(0.33 + 0.61 * n.z);
+        auto wet = max(1. - smoothstep(0.027, 0.27, s.world.z - mean_level(maps)), rain);
         auto rough = mix(clamp(rock_rough, 0.49, 0.91), 0.25, wet);
         auto l = maps.flight.sun.xyz;
         auto h = normalize(l - ray);
         auto nl = saturate(dot(n, l));
         auto gloss = specular(n, h, saturate(dot(n, h)), max(0.025, -dot(n, ray)), nl, rough * rough, 0.);
-        auto f = fresnel(-dot(ray, h), float3(0.04));
+        auto f = fresnel(-dot(ray, h), float3(mix(0.04, WATER_F0, rain)));
         lit = lit * (1. - wet * 0.32) + maps.flight.key.rgb * (sun * nl * 1.72 * gloss) * f;
     }
     // Let the same light shafts cross grass, trunks and the ground.

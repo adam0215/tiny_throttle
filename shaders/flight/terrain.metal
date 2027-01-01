@@ -300,11 +300,33 @@ inline float4 soil(thread const Maps &maps, Field i) {
     // river still leaves its own wet mark even when the soil is dry.
     auto weather = weather_wetness(maps);
     auto hollow = tracks.g + 0.33 * field.y + 0.16 * relief + 0.12 * silt + 0.091 * cleat;
-    auto pool = smoothstep(0.991, 1.21, hollow + 0.19 * weather)
+    // Once the soil has taken up rain, leave small pools in the lug
+    // prints before the shoulders of the rut go under water.
+    auto rise = min(0.19 * weather, (0.041 + 0.048 * cleat) * weather);
+    auto pool = smoothstep(0.991, 1.21, hollow + rise)
               * rut * smoothstep(0.93, 0.995, face.z) * saturate(1. + weather);
-    auto soil = saturate(weather) * saturate(0.55 + 0.26 * field.x + 0.19 * relief) * saturate(0.61 + face.z);
-    auto wet = max(max(film.x * 0.71 + film.y * 0.29, pool), soil * (0.39 - 0.31 * lawn));
-    auto moss = wet * smoothstep(0.32, 0.74, weathering + 0.18 * field.x) * (1. - cover);
+    auto shoreline = max(film.x * 0.71 + film.y * 0.29, pool);
+    auto rain = float2(0.);
+    if (weather > 0.) {
+        // Loose earth takes up water readily. Compaction closes pores
+        // and leaves a glossier surface in the wheel tracks and stamps.
+        auto ground = mix(maps.flight.palette[17].zw, maps.flight.palette[21].zw, cover);
+        if (farm) {
+            auto compact = saturate(0.64 * rut + 0.31 * silt + 0.39 * cleat);
+            ground = mix(float2(1., 0.29), float2(0.82, 0.85), compact);
+        }
+        auto response = mix(ground, maps.flight.palette[23].zw, lawn);
+        auto shade = 1. - 0.52 * saturate(canopy) * (1. - rut);
+        auto supply = saturate(0.32 + 0.73 * face.z) * shade;
+        auto pockets = saturate(0.52 * relief + 0.35 * field.y + 0.17 * detail + 0.22 * cleat);
+        rain = water_load(response, weather * supply, pockets);
+    }
+    // Partition a filtered pixel between standing water, rain and
+    // exposed ground. A bank can pass through all three continuously.
+    auto veneer = rain.y * (1. - shoreline);
+    auto wet = shoreline + veneer;
+    // Persistent growth follows the shore, not a change of weather.
+    auto moss = shoreline * smoothstep(0.32, 0.74, weathering + 0.18 * field.x) * (1. - cover);
     auto tint = mix(i.tint.rgb, float3(0.29, 0.32, 0.155), moss * 0.74);
     if (farm) {
         auto clay = mix(float3(0.319, 0.229, 0.167), float3(0.558, 0.435, 0.331), field.x);
@@ -410,9 +432,10 @@ inline float4 soil(thread const Maps &maps, Field i) {
     }
     auto gi = (bounce(maps, p + face * 0.24, n) + electric(maps, p + face * 0.16)) * (0.22 + 0.78 * scan.ao) *
               foot_light(maps, p, face);
-    auto damp = max(max(film.y, soil), max(0.53 * rut, 0.38 * silt) * saturate(1. + weather));
-    auto base =
-        pigment(clamp(color, float3(0.), float3(1.))) * (1. - damp * 0.36 - 0.21 * pool);
+    auto damp = max(film.y, max(0.53 * rut, 0.38 * silt) * saturate(1. + weather));
+    auto dry = pigment(clamp(color, float3(0.), float3(1.)));
+    auto base = dry * (1. - damp * 0.36 - 0.21 * pool);
+    if (rain.x > 0.) base = min(base, wetted_albedo(dry, rain.x));
     auto rough = mix(mix(scan.rough, 0.91, silt), 0.17, wet);
     if (choices(maps).y != 0u) {
         return inspect_surface(maps, p, base, n, rough, gi, sun, dist > 76.);
@@ -445,7 +468,7 @@ inline float4 soil(thread const Maps &maps, Field i) {
         auto nl = saturate(dot(n, maps.flight.sun.xyz));
         auto lobe = specular(n, h, saturate(dot(n, h)), nv, nl, max(0.15, rough * rough), 0.);
         auto f = 0.034 + 0.966 * schlick(dot(-ray, h));
-        lit += light * (lobe * f * cover * (1. - lawn));
+        lit += light * (lobe * f * cover * (1. - lawn) * (1. - veneer));
     }
     if (wet > 0.) {
         // A damp river bank sees the opposite bank under the sky. Mud and
@@ -461,8 +484,19 @@ inline float4 soil(thread const Maps &maps, Field i) {
         auto nv = saturate(-dot(n, ray));
         auto sheet = film.x * (1. - lawn) * choose(0., 1., coast);
         lit *= 1. - 0.21 * sheet;
-        auto sheen = (wet + 0.85 * sheet) * (1. - 0.68 * lawn) * smoothstep(0., 0.17, nv);
+        auto visibility = (1. - 0.68 * lawn) * smoothstep(0., 0.17, nv);
+        auto sheen = (shoreline + 0.85 * sheet) * visibility;
         lit = mix(lit, reflected, saturate(sheen * (0.74 + 0.26 * pool) * fresnel(nv, float3(0.037))));
+        if (veneer > 0.) {
+            // The same air/water interface as the rigid stone beside it.
+            auto h = normalize(maps.flight.sun.xyz - ray);
+            auto alpha = max(0.061, rough * rough);
+            auto lobe = specular(n, h, saturate(dot(n, h)), max(0.025, nv), nl, alpha, 0.);
+            auto glint = WATER_F0 + (1. - WATER_F0) * schlick(-dot(ray, h));
+            auto reflectance = WATER_F0 + (1. - WATER_F0) * schlick(nv) * (1. - rough);
+            lit = mix(lit, mix(gi * 0.24, sky, horizon), veneer * visibility * reflectance);
+            lit += light * (lobe * glint * veneer);
+        }
     }
     return output_light(mist(maps, lit, ray, dist, i.clip.xy));
 }

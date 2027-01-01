@@ -702,6 +702,9 @@ inline float4 regional(thread const Maps &maps, Surface s, float3 face, uint id,
     }
     auto wet = 0.;
     auto damp = 0.;
+    auto response = maps.flight.palette[id].zw;
+    auto exposed = rain;
+    auto wick = 0.;
     auto rim = (0.5 - abs(local)) * extent;
     auto edge = edge_distance(rim);
     auto abrasion = 1. - smoothstep(0., 0.023 + footprint, edge + 0.49 * footprint);
@@ -822,6 +825,7 @@ inline float4 regional(thread const Maps &maps, Surface s, float3 face, uint id,
                 tint *= 1. + near * (grain.w - 0.5) * (1.12 + 0.94 * end);
                 rough += near * (grain.z - 0.54) * 0.37;
                 chip += max(0., 0.45 - grain.w);
+                wick += 0.44 * end * near;
             }
         }
         if (micro > 0.) {
@@ -863,10 +867,14 @@ inline float4 regional(thread const Maps &maps, Surface s, float3 face, uint id,
             a.ao *= 1. - 0.16 * micro * lost;
             tint = mix(tint + (bleach + peel) * float3(0.125, 0.095, 0.072), wood, lost);
             rough = mix(rough, 0.83, lost);
+            response = mix(response, maps.flight.palette[13].zw, lost);
         } else {
             tint = mix(tint, sunwood, bleach);
             rough -= 0.075 * abrasion;
         }
+        // Open vessels and end grain wick first. Leave the nail heads sealed.
+        wick += 0.51 * chip + 0.43 * joint + 0.72 * (1. - wood_tone);
+        response = mix(response, maps.flight.palette[10].zw, pin.head);
         tint *= wood_tone * (1. - 0.465 * joint);
         if (planks) {
             auto head = mix(float3(0.45, 0.469, 0.487), float3(0.271, 0.151, 0.087), age);
@@ -975,6 +983,8 @@ inline float4 regional(thread const Maps &maps, Surface s, float3 face, uint id,
             rough = mix(enamel + 0.13 * loss, 0.314, through);
             rough = mix(rough, 0.879, rust);
             metalness = metallic * max(bright, through) * (1. - rust);
+            response = mix(response, float2(0.82, 0.42), rust);
+            wick += 0.29 * run + 0.34 * leak;
             a.slope *= 0.71;
             if (micro > 0.) {
                 // A lifted perimeter around the thinner, scored centre.
@@ -1202,7 +1212,12 @@ inline float4 regional(thread const Maps &maps, Surface s, float3 face, uint id,
         // Tyres compact the aggregate and fresh patches shed water.
         auto basin = dot(field, float2(0.49, 0.31));
         auto supply = mix(yard.x, 1., smoothstep(0.52, 0.61, basin)) * saturate(1. + moisture_delta);
-        auto pool = basin + 0.2 * (1. - a.height) + 0.062 * track - 0.084 * repair + 0.175 * moisture_delta;
+        // A broad film precedes ponding. Retain the original low-water
+        // drawdown, but let only the deeper basins overflow after rain.
+        auto raise = min(0.175 * moisture_delta, 0.081 * moisture_delta);
+        auto pool = basin + 0.2 * (1. - a.height) + 0.062 * track - 0.084 * repair + raise;
+        exposed = yard.x * smoothstep(0.14, 0.46, apron_access);
+        wick += 0.18 * track - 0.21 * repair + 0.15 * stain;
         pool += 0.049 * stain - 0.068 * polish;
         wet = smoothstep(0.606, 0.704, pool) * supply * smoothstep(0.16, 0.54, apron_access);
         damp = max(smoothstep(0.48, 0.64, pool), 0.7 * moisture_delta) * supply;
@@ -1232,15 +1247,34 @@ inline float4 regional(thread const Maps &maps, Surface s, float3 face, uint id,
         metalness *= 1. - algae;
         rough += 0.15 * salt;
     }
-    // Sealed finishes shed water. Porous timber and stone darken first.
-    // The existing rain shadow protects surfaces under roofs and eaves.
-    if (moisture_delta > 0. && !puddles && !sample_mode && place_id(maps) < 4.) {
-        auto mineral = id == 6u || id == 16u || id == 17u || id == 24u;
-        auto sealed = painted || conductor || container;
-        if (timber || sealed || mineral) {
-            auto film = moisture_delta * sky * saturate(0.84 + 0.31 * field.y - 0.32 * a.height);
-            damp = max(damp, film * choose(1., 0.54, sealed));
-            wet = max(wet, film * choose(0.38, 0.65, sealed));
+    // Do not feed the tide, gallery seepage or a standing pool back
+    // into the rain sampler. They have their own contact and drainage.
+    auto coating = float2(0.);
+    if (moisture_delta > 0. && !sample_mode && place_id(maps) > 0. && place_id(maps) < 4. &&
+        !is_glass && id != 2u && id != 12u) {
+        auto up = saturate(face.z);
+        auto wall = 1. - abs(face.z);
+        auto catchment = up + wall * 0.34;
+        auto shadow = choose(exposed, 1., bark);
+        auto dose = moisture_delta * shadow * catchment;
+        auto hollow = saturate(0.78 - 0.68 * a.height + 0.31 * (field.y - 0.5) + 0.25 * (1. - a.ao) + wick);
+        if (wall > 0.24 && near > 0. && dose > 0.) {
+            // Downward streaks follow the same vertical on either side
+            // of a corner. Vary their width as the film drains.
+            auto column = dot(p.xy, float2(8.43, 9.91)) + 0.41 * patina;
+            auto run = weather_noise(maps, float2(column, p.z * 0.72));
+            dose *= 1. + wall * near * (1.43 * smoothstep(0.46, 0.85, run) - 0.34);
+        }
+        coating = water_load(response, dose, hollow);
+        coating.x *= 1. - metalness;
+        coating.y *= 1. - wet;
+        auto beads = micro * (1. - smoothstep(0.11, 0.47, response.x));
+        if (beads > 0. && dose > 0. && !bark && !leaf) {
+            auto up = float2(basis.u.z, basis.v.z);
+            up *= rsqrt(max(1., dot(up, up)));
+            auto bead = bead_cap(uv, up, seed, dose, footprint);
+            a.slope += bead.xy * (beads * 1.09);
+            coating.y = mix(coating.y, 1. - wet, beads * bead.z);
         }
     }
     if (edit && (painted || steel)) {
@@ -1254,7 +1288,7 @@ inline float4 regional(thread const Maps &maps, Surface s, float3 face, uint id,
         }
     }
     auto bump = choose(0.88, 1.22, organic || id == 6u || id == 16u || bark) * strength * (1. - 0.98 * wet);
-    auto detail_n = from_slope(face, basis, a.slope * bump);
+    auto detail_n = from_slope(face, basis, a.slope * (bump * (1. - 0.39 * coating.y)));
     if (bedrock) {
         auto tangent = granite - face * dot(granite, face);
         detail_n = normalize(detail_n + tangent * bump * (1. - 0.31 * micro));
@@ -1270,7 +1304,9 @@ inline float4 regional(thread const Maps &maps, Surface s, float3 face, uint id,
         auto gray = dot(tint, float3(0.26, 0.63, 0.11));
         tint = mix(tint, float3(gray), choose(0.14, 0.20, steel));
     }
-    auto base = pigment(clamp(tint, float3(0.), float3(1.))) * (1. - damp * 0.27) * (1. - wet * 0.24);
+    auto dry = pigment(clamp(tint, float3(0.), float3(1.)));
+    auto base = dry * (1. - damp * 0.27) * (1. - wet * 0.24);
+    if (coating.x > 0.) base = min(base, wetted_albedo(dry, coating.x));
     auto gi = float3(0.48, 0.56, 0.70) + 0.23 * face.z;
     auto access = 1.;
     if (!sample_mode) {
@@ -1337,7 +1373,7 @@ inline float4 regional(thread const Maps &maps, Surface s, float3 face, uint id,
         if (place_id(maps) == 5.) gi += tunnel_light(maps, p, n) * access * (0.25 + 0.75 * a.ao);
     }
     if (choices(maps).y != 0u && choices(maps).y != 7u) {
-        return inspect_surface(maps, p, base, n, rough, gi, sun, reduced_profile(s));
+        return inspect_surface(maps, p, base, n, surface_roughness(rough, coating.y), gi, sun, reduced_profile(s));
     }
     auto lit = float3(0.);
     if (cloth) {
@@ -1376,7 +1412,7 @@ inline float4 regional(thread const Maps &maps, Surface s, float3 face, uint id,
             lit = base * (gi + direct);
         } else {
             lit = shade_layer(maps, p, n, -ray, base, rough, metalness, 0., 0., gi, sun,
-                              access * (0.24 + 0.76 * a.ao), id == 3u || id == 5u || id == 10u);
+                              access * (0.24 + 0.76 * a.ao), id == 3u || id == 5u || id == 10u, coating.y);
         }
     }
     if (puddles && wet > 0.001 && !sample_mode) {

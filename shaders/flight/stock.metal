@@ -48,6 +48,36 @@ inline float2 cut_slope(float depth, float2 x, float2 y) {
     return clamp(d * (sign(det) / max(1.e-14, abs(det))), float2(-0.74), float2(0.74));
 }
 
+// The capillary length of water is about 2.7 mm. The Bond number
+// (radius / capillary length)^2 sets how much the upper contact line
+// can trail. Project gravity into the actual grain or panel frame.
+inline float3 bead_cap(float2 panel, float2 up, float seed, float load, float footprint) {
+    constexpr float pitch = 98.;
+    auto at = panel * pitch + seed * 23.;
+    auto cell = floor(at);
+    auto rnd = fract(cell.xyx * float3(0.1031, 0.103, 0.0973));
+    rnd += dot(rnd, rnd.yzx + 33.33);
+    auto rand = fract((rnd.xxy + rnd.yzz) * rnd.zyx);
+
+    // Keep the contact point fixed as the drop grows. Even the largest
+    // resolvable cap fits inside the cell after stretching.
+    auto size = 0.036 + 0.205 * rand.z * rand.z;
+    auto margin = size * (1. + 0.83 * abs(up));
+    auto center = mix(margin, 1. - margin, rand.xy);
+    auto radius = size * sqrt(saturate(1.95 * load));
+    auto ratio = radius / (0.0027 * pitch);
+    auto bond = ratio * ratio;
+    auto q = (fract(at) - center) / max(radius, 0.001);
+    auto above = max(0., dot(q, up));
+    auto sag = bond / (1. + bond);
+    q -= up * (sag * above);
+    auto aa = max(0.008, 0.65 * footprint * pitch);
+    auto edge = (1. - smoothstep(radius - aa, radius + aa, radius * length(q))) * smoothstep(aa, 2.3 * aa, radius);
+    auto slope = q * rsqrt(max(0.36, 1.69 - dot(q, q)));
+    slope -= up * (sag * max(0., dot(up, slope)));
+    return float3(slope * float2(1., -1.) * edge, edge);
+}
+
 // Growth direction belongs to the piece. Even the sawn end is sampled in
 // this frame. V follows distance to a tapering, off-centre pith in metres.
 inline float2 log_frame(float3 local, float3 size, float seed) {

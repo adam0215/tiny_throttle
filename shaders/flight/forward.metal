@@ -28,7 +28,7 @@ inline float3 shade(thread const Maps &maps, float3 p, float3 n, float3 v, float
                     float metalness, float coat, float brush, float3 indirect, float sun);
 inline float3 shade_layer(thread const Maps &maps, float3 p, float3 n, float3 v, float3 base, float rough,
                           float metalness, float coat, float brush, float3 indirect, float sun, float access,
-                          bool reflect_frame);
+                          bool reflect_frame, float water = 0.);
 inline float beads(thread const Maps &maps, float3 v);
 inline float4 horizon_light(thread const Maps &maps, Horizon i);
 inline float3 soil_tint(float3 tint, float silt);
