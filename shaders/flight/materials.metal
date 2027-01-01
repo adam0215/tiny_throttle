@@ -41,9 +41,10 @@ constant float SUBMERGED_F0 = 0.00348;
 // pore loses more light than a bright one. A sealed finish has no uptake.
 inline float3 wetted_albedo(float3 dry, float uptake) {
     constexpr float escape = 1. / (1.333 * 1.333);
-    auto pigment = saturate(dry);
-    auto saturated = pigment * escape / (1. - (1. - escape) * pigment);
-    return dry + (saturated - pigment) * uptake;
+    auto dye = half3(saturate(dry));
+    auto trapped = dye * half(1. - escape);
+    auto loss = trapped * (1.h - dye) / (1.h - trapped);
+    return dry - float3(loss) * uptake;
 }
 
 // Dose includes the rain shadow and the projected collecting area.
@@ -129,7 +130,10 @@ inline float3 shade_layer(thread const Maps &maps, float3 p, float3 n, float3 v,
     auto coverage = seal + water;
     auto front = 0.04 * seal + WATER_F0 * water;
     auto edge = coverage - front;
-    auto f0 = mix(float3(mix(0.04, SUBMERGED_F0, water)), base, metalness);
+    // Keep bounded colours compact across the probe walk. Directions
+    // and GGX denominators need full precision at grazing angles.
+    auto dielectric = mix(0.04, SUBMERGED_F0, water);
+    auto f0 = mix(half3(dielectric), half3(base), half(metalness));
     auto finish = surface_roughness(rough, water);
     auto a = max(rough * rough, 0.018);
     auto direct = maps.flight.key.rgb * (sun * nl * 1.72);
@@ -139,23 +143,23 @@ inline float3 shade_layer(thread const Maps &maps, float3 p, float3 n, float3 v,
     auto rim = schlick(nv);
     // Refraction limits grazing angles below water. Reserve the bright
     // silhouette for the outer interface, including on bare aluminium.
-    auto f = f0 + (1. - f0) * (rim * (1. - rough) * (1. - water));
+    auto f = f0 + (1.h - f0) * half(rim * (1. - rough) * (1. - water));
 
     // A broad nonmetal lobe converges towards the cosine convolution
     // already stored for this surface. Transition continuously to it before
     // retiring the local probe walks. Preserve glossy and conductive lobes.
-    auto env = float3(0.);
+    auto env = half3(0.h);
     if (choices(maps).z != 0u) {
         auto broad = smoothstep(0.399, 0.601, finish) * (1. - saturate(metalness * 8.));
         auto local = 1. - broad;
         // The rough reflection sees a wider patch of sky than diffuse light
         // inside a narrow recess. Bound the correction by the same contact.
         auto sky = maps.flight.ambient.rgb * (0.23 * access * (0.71 + 0.29 * n.z));
-        env = max(indirect * 0.72, sky);
+        env = half3(max(indirect * 0.72, sky));
         // Bound the weight of the local environment in every channel,
         // including the coat. Fade its last contribution into the diffuse
         // estimate before skipping the box intersections and cube samples.
-        auto gain = max(max(f.x, f.y), f.z) * (1. - 0.62 * rough);
+        auto gain = float(max(max(f.x, f.y), f.z)) * (1. - 0.62 * rough);
         auto cutoff = 0.011;
         auto power = gain + front + edge * rim;
         auto probe = local * smoothstep(cutoff, 2.25 * cutoff, local * access * power);
@@ -174,11 +178,11 @@ inline float3 shade_layer(thread const Maps &maps, float3 p, float3 n, float3 v,
             if (reflect_frame && finish < 0.35) {
                 reflected = airframe_reflection(maps, p, r, finish, reflected);
             }
-            env = mix(env, reflected * access, probe);
+            env = mix(env, half3(reflected * access), half(probe));
         }
     }
-    auto diffuse = half3((1. - metalness) * base) * half3(1. - f);
-    auto reflected = half3(env) * half3(f * (1. - 0.62 * rough));
+    auto diffuse = half3((1. - metalness) * base) * (1.h - f);
+    auto reflected = env * (f * half(1. - 0.62 * rough));
     // The solar ray also crosses the water surface on its way in.
     auto transmitted = 1. - water * (WATER_F0 + (1. - WATER_F0) * schlick(nl));
     auto through = direct * transmitted;
@@ -190,19 +194,20 @@ inline float3 shade_layer(thread const Maps &maps, float3 p, float3 n, float3 v,
     if (coat > 0.) top = mix(top, max(0.035, 0.4 * a), seal / coverage);
     auto sky_weight = front + edge * rim * (1. - top);
     if (sun * nl <= 0.) {
-        return mix(under, env, sky_weight);
+        return mix(under, float3(env), sky_weight);
     }
     auto h = normalize(v + l);
     auto nh = saturate(dot(n, h));
     auto grazing = schlick(dot(v, h));
-    auto spec = specular(n, h, nh, nv, nl, a, brush) * (f0 + (1. - f0) * (grazing * (1. - water)));
+    auto key_f = f0 + (1.h - f0) * half(grazing * (1. - water));
+    auto spec = specular(n, h, nh, nv, nl, a, brush) * float3(key_f);
     auto lit = under + through * spec;
     if (coverage <= 0.) {
         return lit;
     }
     auto key_weight = front + edge * grazing;
     auto layer = specular(n, h, nh, nv, nl, top, 0.);
-    return mix(lit, env, sky_weight) + direct * (layer * key_weight);
+    return mix(lit, float3(env), sky_weight) + direct * (layer * key_weight);
 }
 
 inline float beads(thread const Maps &maps, float3 v) {
