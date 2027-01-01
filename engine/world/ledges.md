@@ -32,3 +32,16 @@ TT_WORLD=varvet scripts/fly --gallery gneiss,brink,cut,shingle
 TT_WORLD=skaret scripts/fly --gallery granite,strand,crown,swell,stones,sedge
 TT_WORLD=appelbacken scripts/fly --gallery brook,wall
 ```
+
+## Flight check on Apple M1
+
+Use `TT_WORLD=skaret TT_LAPS=1 scripts/fly --bench` and `scripts/lab budget target/frames.json`. The table shows one release lap per site at 2560 × 1440, 4× MSAA. The timer waited for GPU completion for 600 frames after 60 warmup frames. Compare both columns with 14.29 ms for 70 Hz and 16.67 ms for 60 Hz.
+
+| Site | Mean (ms) | p95 (ms) |
+| --- | ---: | ---: |
+| Varvet | 11.96 | 13.96 |
+| Skäret | 12.55 | 15.34 |
+| Äppelbacken | 11.01 | 13.85 |
+| Bergrummet | 11.78 | 13.52 |
+
+For a close pass, run `TT_WORLD=varvet scripts/fly --stability gneiss`. The tapered layers of dark mica and the lighter quartz and feldspar should thin out with distance. In the residual image, red indicates values outside the local luminance range. Also check Skäret's `granite` and `tide` views.

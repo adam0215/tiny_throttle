@@ -106,24 +106,26 @@ inline float4 hill_shadow(thread const Maps &maps, GroundVertex i) {
 
 // A projection contributes at most its cosine to the fourth power. Skip
 // low-weight axes, with a continuous fade so a bank cannot pop on a roll.
+// Filter the broad scan by projected area. Fine ice scratches and
+// mineral grains have a separate footprint in outcrop.
 inline Sampled stone(thread const Maps &maps, float3 p, float3 n, float3 px, float3 py,
                      float2 field, float span, thread float3 *gradient) {
     auto w = max(n * n * n * n - 0.004, float3(0.));
     auto total = w.z;
     auto a = Sampled{float3(1.), 1., float2(0.), 0.86, 0.};
     if (w.z > 0.) {
-        a = sample_scan(maps, 4u, p.xy, px.xy, py.xy);
+        a = planed_scan(maps, 4u, p.xy, px.xy, py.xy);
         *gradient = float3(a.slope.x, -a.slope.y, 0.);
     }
     if (w.x > 0.) {
         total += w.x;
-        auto b = sample_scan(maps, 4u, p.yz, px.yz, py.yz);
+        auto b = planed_scan(maps, 4u, p.yz, px.yz, py.yz);
         a = mix_scan(a, b, w.x / total);
         *gradient = mix(*gradient, float3(0., b.slope.x, -b.slope.y), w.x / total);
     }
     if (w.y > 0.) {
         total += w.y;
-        auto c = sample_scan(maps, 4u, p.xz, px.xz, py.xz);
+        auto c = planed_scan(maps, 4u, p.xz, px.xz, py.xz);
         a = mix_scan(a, c, w.y / total);
         *gradient = mix(*gradient, float3(c.slope.x, 0., -c.slope.y), w.y / total);
     }
