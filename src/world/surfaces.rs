@@ -47,7 +47,7 @@ const BYTES: usize = LAYER_BYTES * LAYERS as usize;
 
 pub(super) fn detail() -> (Vec<u8>, bool) {
     const SLOT: u32 = 500;
-    const VERSION: u64 = 37;
+    const VERSION: u64 = 38;
     let cache = Cache::local();
     if let Some(data) = cache.as_ref().and_then(|c| c.read(SLOT, VERSION, BYTES)) {
         return (data, true);
@@ -439,16 +439,28 @@ mod tests {
         assert_eq!(super::TONY_FORMAT, super::TextureFormat::Rgb9e5Ufloat);
     }
 
-    // Slot 500, revision 37 on Apple Silicon. The portable tests above
+    #[test]
+    fn striations_scatter_more_light_across_ice_flow_than_along_it() {
+        let pixels = super::finish::relief(super::finish::STRIAE);
+        let mut along = 0;
+        let mut across = 0;
+        for [u, v, _, _] in pixels {
+            along += (2 * i64::from(u) - 255).pow(2);
+            across += (2 * i64::from(v) - 255).pow(2);
+        }
+        assert!(along > 0 && across > 2 * along);
+    }
+
+    // Slot 500, revision 38 on Apple Silicon. The portable tests above
     // check the filter and geometry independently of floating point math.
     #[cfg(all(feature = "native", target_os = "macos", target_arch = "aarch64"))]
     #[test]
-    fn forty_one_materials_match_the_reference_at_every_level() {
+    fn forty_two_materials_match_the_reference_at_every_level() {
         let data = super::bake();
-        assert_eq!(data.len(), 14_330_484);
+        assert_eq!(data.len(), 14_680_008);
         assert_eq!(
             frottle_workers::assets::sha256(&data),
-            "b74894b2116283b7006f2b92091041e085146da11f1f3aaf44b427c9402e5598"
+            "9f8a1dcb88d06b150cdebb9b8599aa2275d725d2d9743373d523f5db9091f557"
         );
     }
 
@@ -474,7 +486,9 @@ mod tests {
             if place == Place::Blueprint {
                 continue;
             }
-            assert!(count > finish::FRACTURE);
+            for layer in [finish::STRIAE, finish::FRACTURE] {
+                assert!(count > layer);
+            }
             if place == Place::Varvet {
                 assert!(count > finish::PLATES);
             }

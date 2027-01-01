@@ -27,11 +27,12 @@ layers! {
     STRAW = 33,
     BOARDS = 34,
     FLASHING = 35,
-    FRACTURE = 36,
-    PLATES = 37,
-    SETTS = 38,
-    GLAZE = 39,
-    MARBLE = 40,
+    STRIAE = 36,
+    FRACTURE = 37,
+    PLATES = 38,
+    SETTS = 39,
+    GLAZE = 40,
+    MARBLE = 41,
 }
 
 pub(super) const FIRST: u32 = CRYSTALS;
@@ -39,6 +40,25 @@ pub(super) const FIRST: u32 = CRYSTALS;
 fn ramp(x: f32) -> f32 {
     let a = x.clamp(0., 1.);
     a * a * (3. - 2. * a)
+}
+
+// The long axis follows ice flow. A clast trapped in the ice scores the
+// softer matrix in parallel passes, interrupted by polished quartz grains.
+// Vary hardness on the scale of crystals, wear on the scale of the slab.
+fn striae(p: Vec2, dust: f32) -> Vec3 {
+    let clast = field(p, 103, 137) + 0.39 * dust;
+    let quartz = ramp((clast - 0.15) * 5.3);
+    let mica = ramp((-clast - 0.19) * 6.1);
+    let wear = ramp(0.52 + 1.74 * field(p, 5, 9));
+    let flute = field(p, 3, 43);
+    let scratch = field(p, 6, 191);
+    let groove = ramp((-flute - 0.18 * scratch - 0.173) * 5.8) * (1.0 - 0.76 * quartz);
+    let abrasion = (0.34 + 0.66 * wear) * (0.43 * groove - 0.25 * scratch);
+    vec3(
+        0.15 * clast + 0.09 * dust - abrasion,
+        0.75 - 0.23 * wear + 0.11 * groove - 0.13 * quartz + 0.07 * mica,
+        0.53 + 0.25 * quartz - 0.33 * mica - 0.14 * groove + 0.13 * dust,
+    )
 }
 
 // A periodic lattice. Frequencies are integers along both axes. Displaced
@@ -364,6 +384,7 @@ pub(super) fn relief(layer: u32) -> Vec<[u8; 4]> {
         BARK => bark::relief,
         BOARDS => boards,
         FLASHING => flashing,
+        STRIAE => striae,
         GRAVEL => quarry::aggregate,
         WEAVE => cloth,
         GLAZE => glaze,
