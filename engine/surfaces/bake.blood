@@ -2,7 +2,7 @@ namespace surfaces
 
 priv const BYTES: u64 = LAYER_BYTES * LAYERS
 priv const SLOT: u64 = 500
-priv const VERSION: u64 = 37
+priv const VERSION: u64 = 38
 
 priv fn layer_data(layer: u64, mut data: [u8]) {
     match layer {

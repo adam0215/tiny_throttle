@@ -20,6 +20,7 @@ priv fn material(layer: u64, x: u64, y: u64) -> flight.V {
         STRAW => straw(p, dust)
         BOARDS => boards(p, dust)
         FLASHING => flashing(p, dust)
+        STRIAE => striae(p, dust)
         SETTS => sett(p)
         GLAZE => glaze(p, dust)
         MARBLE => marble(p, dust)

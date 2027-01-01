@@ -48,6 +48,17 @@ priv fn check_joints(base: [u8]) {
 
 priv fn check_relief(base: [u8], layer: u64) {
     if layer == 4 { check_strips(base) }
+    if layer == STRIAE {
+        let along: i64 = 0
+        let across: i64 = 0
+        for i in 0..PIXELS {
+            let u = base[i * 4].to_i64() * 2 - 255
+            let v = base[i * 4 + 1].to_i64() * 2 - 255
+            along += u * u
+            across += v * v
+        }
+        assert along > 0 && across > 2 * along
+    }
     if layer == SETTS { check_joints(base) }
     if layer >= ASPHALT && layer <= STUBBLE {
         let mean = ranges(base, 32)
@@ -104,13 +115,13 @@ test "all filtered layers retain relief, gutters and exact box averages" {
     }
 }
 
-// Baseline from slot 500, revision 37 on Apple Silicon. Keep this explicit
+// Baseline from slot 500, revision 38 on Apple Silicon. Keep this explicit
 // release comparison separate from the portable geometric checks above.
 @tag("profile")
-test "forty-one materials and all mip levels match the reference atlas" {
+test "forty-two materials and all mip levels match the reference atlas" {
     provide { std.tasks.PoolTasks } {
         let bytes = bake()
-        assert bytes.len() == 14330484
-        assert std.enc.hex_32(std.crypto.sha256(bytes)) == "b74894b2116283b7006f2b92091041e085146da11f1f3aaf44b427c9402e5598"
+        assert bytes.len() == 14680008
+        assert std.enc.hex_32(std.crypto.sha256(bytes)) == "9f8a1dcb88d06b150cdebb9b8599aa2275d725d2d9743373d523f5db9091f557"
     }
 }

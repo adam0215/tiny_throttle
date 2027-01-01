@@ -37,18 +37,19 @@ priv const HIDE: u64 = 32
 priv const STRAW: u64 = 33
 priv const BOARDS: u64 = 34
 priv const FLASHING: u64 = 35
-priv const FRACTURE: u64 = 36
-priv const PLATES: u64 = 37
-priv const SETTS: u64 = 38
-priv const GLAZE: u64 = 39
-priv const MARBLE: u64 = 40
+priv const STRIAE: u64 = 36
+priv const FRACTURE: u64 = 37
+priv const PLATES: u64 = 38
+priv const SETTS: u64 = 39
+priv const GLAZE: u64 = 40
+priv const MARBLE: u64 = 41
 pub const LAYERS: u64 = MARBLE + 1
 
 pub fn shader_layers() -> str {
-    let ids: [(str, u64); 15] = [
+    let ids: [(str, u64); 16] = [
         ("CRYSTALS", CRYSTALS), ("GRAVEL", GRAVEL), ("VESSELS", VESSELS),
         ("RINGS", RINGS), ("SEBUM", SEBUM), ("WEAVE", WEAVE), ("HIDE", HIDE),
-        ("STRAW", STRAW), ("BOARDS", BOARDS), ("FLASHING", FLASHING),
+        ("STRAW", STRAW), ("BOARDS", BOARDS), ("FLASHING", FLASHING), ("STRIAE", STRIAE),
         ("FRACTURE", FRACTURE), ("PLATES", PLATES), ("SETTS", SETTS), ("GLAZE", GLAZE), ("MARBLE", MARBLE),
     ]
     let definitions = ""
@@ -112,8 +113,9 @@ test "scan and transfer pages keep the same layer order at both resolutions" {
 test "material constants and layer counts cover the authored surfaces" {
     let src = shader_layers()
     assert src.starts_with("constant uint CRYSTALS = 26u;")
-    assert src.ends_with("constant uint MARBLE = 40u;\n")
+    assert src.ends_with("constant uint MARBLE = 41u;\n")
     assert layers(.Blueprint) > CRYSTALS
+    assert layers(.Bergrummet) > STRIAE && layers(.Appelbacken) > STRIAE
     assert layers(.Varvet) > PLATES && layers(.Appelbacken) > FRACTURE
     assert layers(.Skaret) > SETTS && layers(.Koket) == LAYERS
 }

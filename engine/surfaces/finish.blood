@@ -4,6 +4,25 @@ namespace surfaces
 // Signed distances share these coordinates with the close-up shader.
 priv fn distance(x: f32, pitch: f32) -> f32 { x - (x / pitch).round() * pitch }
 
+// The long axis follows ice flow. A clast trapped in the ice scores the
+// softer matrix in parallel passes, interrupted by polished quartz grains.
+// Vary hardness on the scale of crystals, wear on the scale of the slab.
+priv fn striae(p: flight.V, dust: f32) -> flight.V {
+    let clast = field(p, 103, 137) + 0.39 * dust
+    let quartz = ramp((clast - 0.15) * 5.3)
+    let mica = ramp((-clast - 0.19) * 6.1)
+    let wear = ramp(0.52 + 1.74 * field(p, 5, 9))
+    let flute = field(p, 3, 43)
+    let scratch = field(p, 6, 191)
+    let groove = ramp((-flute - 0.18 * scratch - 0.173) * 5.8) * (1.0 - 0.76 * quartz)
+    let abrasion = (0.34 + 0.66 * wear) * (0.43 * groove - 0.25 * scratch)
+    flight.v(
+        0.15 * clast + 0.09 * dust - abrasion,
+        0.75 - 0.23 * wear + 0.11 * groove - 0.13 * quartz + 0.07 * mica,
+        0.53 + 0.25 * quartz - 0.33 * mica - 0.14 * groove + 0.13 * dust
+    )
+}
+
 // Grinding cuts leave a polished shoulder and a dull, recessed centre.
 priv fn brush(p: flight.V, dust: f32) -> flight.V {
     let pass = field(p, 3, 191)

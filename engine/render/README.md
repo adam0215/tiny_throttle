@@ -58,7 +58,7 @@ TT_WORLD=skaret scripts/fly --sequence target/skaret-before/skaret-flight.track
 
 ## Check the picture
 
-On Apple Silicon, `blood --frozen test --release --engine native --tag profile engine/surfaces/bake_tests.blood` compares all 41 generated materials and nine levels per material to the original uncompressed atlas. See the [material tests](../surfaces/bake_tests.blood).
+On Apple Silicon, `blood --frozen test --release --engine native --tag profile engine/surfaces/bake_tests.blood` compares all 42 generated materials and nine levels per material to the uncompressed reference atlas. See the [material tests](../surfaces/bake_tests.blood).
 
 Use `scripts/check --metal` for the full check, a gallery frame from each location and the automated view checks. Set `TT_CACHE=0 TT_CHECK_IMAGES=0` to skip persistent caches and diagnostic PNGs. The gallery still writes one PNG per location.
 
