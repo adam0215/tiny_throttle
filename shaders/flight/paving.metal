@@ -24,7 +24,8 @@ inline float2 fracture(thread const Maps &maps, float2 uv, float2 x, float2 y, f
 }
 
 inline Sampled cobbles(thread const Maps &maps, float2 uv, float2 x, float2 y, float span, float3 view,
-                       float3 sun, float2 field, float margin, thread float *occlusion) {
+                       float3 sun, float2 field, float margin, float rain,
+                       thread float *occlusion) {
     // The seams need the same 4:1 footprint as the large relief maps.
     auto area = max(abs(x.x * y.y - x.y * y.x), (4. / 17.) * (dot(x, x) + dot(y, y)));
     auto texels = 256. / COURSE;
@@ -42,7 +43,9 @@ inline Sampled cobbles(thread const Maps &maps, float2 uv, float2 x, float2 y, f
     }
     auto chip = 0.00235 * (grit.w - 0.5) * close + 0.00094 * (grain.w - 0.5) * fine;
     auto d = tile.x + chip;
-    auto aa = min(0.008, 0.000108 + 0.56 * span);
+    // A meniscus rounds the optical edge of a flooded joint. Leave
+    // the depth of the sand bed and the crystal sampling rate alone.
+    auto aa = min(0.008 + 0.009 * rain, 0.000108 + (0.56 + 0.32 * rain) * span);
     auto top = smoothstep(-aa, aa, d);
     auto eroded = 0.0059 + 0.0067 * field.y + 0.0031 * (tile.y - grit.w);
     auto wall = 0.;
@@ -110,6 +113,7 @@ inline Sampled cobbles(thread const Maps &maps, float2 uv, float2 x, float2 y, f
     auto chips = fill * (1. + gravel) + float3(0.154, 0.192, 0.23) * smoothstep(0.08, 0.41, gravel);
     auto lip = (1. - smoothstep(-0.001, 0.010 + aa, d)) * top;
     auto rim = tile.zw * (0.49 * lip) + below.zw * (2.44 * wall);
+    rim *= 1. - 0.94 * rain * smoothstep(0.0007, 0.009, span);
     auto broken = grit.xy * close * (0.136 + 0.42 * joint + 0.61 * wall);
     auto facet = mix(grain.xy, sand.xy, joint) * fine * (0.72 + 0.69 * joint);
     auto dark = joint * (0.076 + 0.254 * smoothstep(-0.009, 0., contact) + 0.084 * broad) + 0.225 * wall +

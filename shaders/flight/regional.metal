@@ -552,7 +552,7 @@ inline float4 regional(thread const Maps &maps, Surface s, float3 face, uint id,
         auto sun = float3(projected(basis, maps.flight.sun.xyz), dot(face, maps.flight.sun.xyz));
         auto kerb = choose(0.5 - abs(local.x), 0.5 - abs(local.y), extent.x > extent.y);
         a = cobbles(maps, uv, dx, dy, footprint, view, sun, field, kerb * min(extent.x, extent.y),
-                    &occlusion);
+                    saturate(moisture_delta) * rain * saturate(face.z), &occlusion);
     } else if (bark) {
         // Whole repeats on either side of the cylindrical seam, even on
         // pale, horizontally flaking birch and the finer bark of a limb.
@@ -740,6 +740,7 @@ inline float4 regional(thread const Maps &maps, Surface s, float3 face, uint id,
     if (id == 24u) {
         rough = a.rough;
         auto joint = 1. - smoothstep(0.31, 0.63, a.height);
+        response = mix(response, maps.flight.palette[21].zw, joint);
         if (lane) {
             auto wheel = abs(abs(offset.y + 0.15 * (patina - 0.5)) - 0.725);
             auto traffic = (1. - smoothstep(0.077, 0.368 + footprint, wheel)) * (1. - joint);
@@ -1270,6 +1271,9 @@ inline float4 regional(thread const Maps &maps, Surface s, float3 face, uint id,
         coating = water_load(response, dose, hollow);
         coating.x *= 1. - metalness;
         coating.y *= 1. - wet;
+        // Once a pixel spans a paving joint, the broken meniscus
+        // reflects a smaller part of the directional highlight.
+        if (id == 24u) coating.y *= 1. - 0.39 * smoothstep(0.002, 0.023, footprint);
         auto beads = micro * (1. - smoothstep(0.11, 0.47, response.x));
         if (beads > 0. && dose > 0. && (painted || conductor || (id < 11u && id != 6u))) {
             auto up = float2(basis.u.z, basis.v.z);
@@ -1299,7 +1303,7 @@ inline float4 regional(thread const Maps &maps, Surface s, float3 face, uint id,
     // Capillarity levels the film across the small voids between road
     // stones. Keep their colour and cracks sharp while filtering the
     // much steeper normal fluctuations that break up a moving highlight.
-    auto bridge = choose(0.39, 0.91, id == 16u || id == 6u);
+    auto bridge = choose(0.39, 0.91, id == 16u || id == 6u || id == 24u);
     auto detail_n = from_slope(face, basis, a.slope * (bump * (1. - bridge * coating.y)));
     if (bedrock) {
         auto tangent = granite - face * dot(granite, face);

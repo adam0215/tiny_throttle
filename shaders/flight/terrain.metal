@@ -424,7 +424,10 @@ inline float4 soil(thread const Maps &maps, Field i) {
         gradient *= 1. - 0.46 * root;
     }
     auto tangent = gradient - face * dot(gradient, face);
-    auto n = normalize(face + tangent * (1.28 - 0.47 * wet) * (1. - 0.94 * pool));
+    // A thin sheet bridges the grains in a compacted tread. The two
+    // coverages are disjoint, so the slope never changes sign.
+    auto relief_scale = 1. - 0.94 * (pool + veneer);
+    auto n = normalize(face + tangent * (1.28 - 0.47 * wet) * relief_scale);
     auto sun = 0.;
     auto nl = saturate(dot(n, maps.flight.sun.xyz));
     if (nl > 0. || choices(maps).y == 5u) {
