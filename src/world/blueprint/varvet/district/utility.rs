@@ -134,6 +134,34 @@ fn tank(s: &mut Scene, p: Vec3, h: f32, r: f32) {
     column(s, p + Vec3::Z * 1.66, r + 0.036, 1.81, SEA_GREEN);
     let top = p + Vec3::Z * h;
     column(s, top, r + 0.229, 0.335, ROOF);
+    // Identification bands wrap the shell. A breather and its isolation
+    // valve stand off the west side, visible down the shop's centre line.
+    let band = if h > 18. { SEA_GREEN } else { OXIDE };
+    column(s, p + Vec3::Z * h * 0.741, r + 0.052, 0.437, band);
+    if r >= 9. {
+        let base = p - Vec3::X * (r + 0.496);
+        let head = base + Vec3::Z * (h + 0.968);
+        pipe(s, base, head, 0.364, TEAL);
+        pipe(s, head, head + Vec3::X * 1.69, 0.364, TEAL);
+        pipe(
+            s,
+            head + Vec3::X * 1.69,
+            head + vec3(1.69, 0., -0.92),
+            0.364,
+            TEAL,
+        );
+        for segment in 0..5_u16 {
+            let foot = base + Vec3::Z * (1.193 + h * 0.194 * f32::from(segment));
+            column(s, foot, 0.293, 0.174, ZINC);
+            s.trim((foot + Vec3::X * 0.293).into(), [0.536, 0.188, 0.126], IRON);
+        }
+        let valve = base + Vec3::Z * 1.726;
+        column(s, valve, 0.278, 0.506, IRON);
+        wire(s, valve, valve - Vec3::X * 0.635, 0.124, ZINC);
+        wire(s, valve - Vec3::X * 0.6, valve - Vec3::X * 0.68, 0.654, RED);
+        column(s, head, 0.283, 0.474, ZINC);
+        column(s, head + Vec3::Z * 0.301, 0.198, 0.206, BEACON);
+    }
     for i in 1..=4_u16 {
         column(
             s,

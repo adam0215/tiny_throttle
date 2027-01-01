@@ -9,6 +9,7 @@ use wgpu::{
 };
 
 mod bark;
+mod enamel;
 mod finish;
 mod foliage;
 mod ground;
@@ -33,7 +34,8 @@ const LAYERS: u32 = finish::MARBLE + 1;
 fn layers(place: Option<Place>) -> u32 {
     match place {
         Some(Place::Blueprint) => finish::CRYSTALS + 1,
-        Some(Place::Varvet | Place::Appelbacken) => finish::FRACTURE + 1,
+        Some(Place::Varvet) => finish::PLATES + 1,
+        Some(Place::Appelbacken) => finish::FRACTURE + 1,
         Some(Place::Skaret) => finish::SETTS + 1,
         Some(Place::Koket) | None => LAYERS,
     }
@@ -45,7 +47,7 @@ const BYTES: usize = LAYER_BYTES * LAYERS as usize;
 
 pub(super) fn detail() -> (Vec<u8>, bool) {
     const SLOT: u32 = 500;
-    const VERSION: u64 = 36;
+    const VERSION: u64 = 37;
     let cache = Cache::local();
     if let Some(data) = cache.as_ref().and_then(|c| c.read(SLOT, VERSION, BYTES)) {
         return (data, true);
@@ -437,16 +439,16 @@ mod tests {
         assert_eq!(super::TONY_FORMAT, super::TextureFormat::Rgb9e5Ufloat);
     }
 
-    // Slot 500, revision 36 on Apple Silicon. The portable tests above
+    // Slot 500, revision 37 on Apple Silicon. The portable tests above
     // check the filter and geometry independently of floating point math.
     #[cfg(all(feature = "native", target_os = "macos", target_arch = "aarch64"))]
     #[test]
-    fn forty_materials_match_the_reference_at_every_level() {
+    fn forty_one_materials_match_the_reference_at_every_level() {
         let data = super::bake();
-        assert_eq!(data.len(), 13_980_960);
+        assert_eq!(data.len(), 14_330_484);
         assert_eq!(
             frottle_workers::assets::sha256(&data),
-            "7579c2e0636f70ef426f154b2fcb4d7fe3d75507e37c51dfb8fe5febec7ff45b"
+            "b74894b2116283b7006f2b92091041e085146da11f1f3aaf44b427c9402e5598"
         );
     }
 
@@ -473,6 +475,9 @@ mod tests {
                 continue;
             }
             assert!(count > finish::FRACTURE);
+            if place == Place::Varvet {
+                assert!(count > finish::PLATES);
+            }
             if place == Place::Koket {
                 for layer in [finish::GLAZE, finish::MARBLE] {
                     assert!(count > layer);

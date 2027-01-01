@@ -351,6 +351,9 @@ fn lit_mesh(v: IndexedVertex) -> Surface {
         }
         if (s.id&0x80000000u)!=0u || (i.id&0x40000000u)==0u || choices().y==7u {
             s.ambient=bounce(s.point+0.12*s.normal,s.normal);
+            if place_id()==1. && i.bevel.z==15. {
+                s.ambient+=i.bevel.x*vec3f(1.,0.649,0.372);
+            }
         }
     }
     return s;

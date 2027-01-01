@@ -203,6 +203,9 @@ mod tests {
         let welder = |z| course.clearance([-26.64, 4.2, z], [-30.59, 4.2, z], 0.14);
         assert_eq!(welder(9.26), 1.);
         assert!((0.3..0.6).contains(&welder(7.53)));
+        let bench = |z| course.clearance([-9.56, 4., z], [-9.56, 0.81, z], 0.14);
+        assert_eq!(bench(8.93), 1.);
+        assert!((0.55..0.74).contains(&bench(7.87)));
     }
 
     #[test]

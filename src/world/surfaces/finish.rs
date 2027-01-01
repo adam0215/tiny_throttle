@@ -28,9 +28,10 @@ layers! {
     BOARDS = 34,
     FLASHING = 35,
     FRACTURE = 36,
-    SETTS = 37,
-    GLAZE = 38,
-    MARBLE = 39,
+    PLATES = 37,
+    SETTS = 38,
+    GLAZE = 39,
+    MARBLE = 40,
 }
 
 pub(super) const FIRST: u32 = CRYSTALS;
@@ -334,6 +335,11 @@ fn vessels(p: Vec2, dust: f32) -> Vec3 {
 }
 
 pub(super) fn relief(layer: u32) -> Vec<[u8; 4]> {
+    if layer == PLATES {
+        return (0..RES)
+            .flat_map(|y| (0..RES).map(move |x| super::enamel::plate(x, y)))
+            .collect();
+    }
     if layer == SETTS {
         return quarry::setts();
     }

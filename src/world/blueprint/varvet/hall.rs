@@ -6,6 +6,13 @@ mod rigging;
 use super::*;
 use crate::world::mesh::asset;
 
+// Varvet uses the four numbered plate finishes for enamel signs.
+// See surfaces/enamel.rs for the masks. Keep each plate's X axis horizontal.
+const NAMEPLATE: Paint = [0.104, 0.242, 0.235, 11.];
+const LOAD: Paint = [0.958, 0.664, 0.126, 12.];
+const BAY: Paint = [0.488, 0.144, 0.089, 13.];
+const VOLTAGE: Paint = [0.886, 0.854, 0.73, 14.];
+
 pub(super) fn build(s: &mut Scene) {
     for wall in [0., 40.] {
         long_wall(s, wall);
@@ -147,6 +154,9 @@ fn long_wall(s: &mut Scene, y: f32) {
 // The three active bays stop their shutters at different heights. A
 // counterweight chain runs behind the guides and meets the drive sprocket.
 fn shutter(s: &mut Scene, x: f32, y: f32, outer: f32, bay: u16) {
+    for side in [-1., 1.] {
+        s.trim([x, y + 0.229 * side, 19.541], [1.579, 0.072, 1.047], BAY);
+    }
     let inside = y - outer * 0.491;
     let drum = vec3(x, inside, 16.949);
     pipe(s, drum - Vec3::X * 5.41, drum + Vec3::X * 5.41, 0.846, IRON);
@@ -271,6 +281,11 @@ fn services(s: &mut Scene, x: f32, y: f32, outer: f32, bay: u16) {
         [0.741, 0.082, 1.382],
         TEAL,
     );
+    s.trim(
+        (cabinet + inward * 0.203 + Vec3::Z * 0.214).into(),
+        [0.343, 0.018, 0.347],
+        VOLTAGE,
+    );
     for i in 0..6_u16 {
         let vent = cabinet + inward * 0.198 + Vec3::Z * (f32::from(i) * 0.065 - 0.529);
         s.trim(vent.into(), [0.643, 0.068, 0.037], IRON);
@@ -293,6 +308,7 @@ fn end_wall(s: &mut Scene, x: f32) {
             Quat::from_rotation_z(outer * PI * 0.5),
         );
         entry::apron(s, x, outer, side);
+        entry::inside(s, x, outer, side);
         // The small personnel door gives the hanging leaves human scale.
         let door_y = 20. + side * 18.6;
         s.trim([x + outer * 0.34, door_y, 8.2], [0.16, 1.28, 2.4], TEAL);
@@ -306,6 +322,10 @@ fn end_wall(s: &mut Scene, x: f32) {
         s.trim([x + outer * 0.5, door_y, 9.71], [0.28, 0.85, 0.055], WARM);
     }
     s.solid([x, 20., 22.86], [0.52, 40., 2.12], TEAL);
+    // Both lips of the rolled lintel sit above the full clear opening.
+    for z in [21.91, 23.79] {
+        s.trim([x - outer * 0.369, 20., z], [0.365, 39.51, 0.147], IRON);
+    }
     s.trim([x + outer * 0.64, 20., 21.92], [0.36, 39.6, 0.39], IRON);
     for dy in [-15., -5., 5., 15.] {
         fanlight(
@@ -335,43 +355,15 @@ fn end_wall(s: &mut Scene, x: f32) {
         );
     }
     entry::extractor(s, x, outer);
-    // Enamel lettering on a weathered timber sign above the rolling doors.
-    for sign in [-1., 1.] {
-        let center = vec3(x + outer * 0.286, 20. + sign * 6., 22.94);
-        for i in 0..=8_u16 {
-            s.batch.block(
-                center + vec3(0., (f32::from(i) - 4.) * 0.89, 0.),
-                vec3(0.12, 0.31, 0.204),
-                CREAM,
-            );
-        }
-    }
-    let center = vec3(x + outer * 0.305, 20., 22.89);
-    s.batch.block(center, vec3(0.12, 2.8, 1.8), IRON);
-    // Stencil 02 is visible from both ends of the building.
-    for digit in [0_u16, 2] {
-        for j in 0..7 {
-            let segment = if digit == 0 { 0b1110111 } else { 0b1011101 };
-            if segment & (1 << j) == 0 {
-                continue;
-            }
-            let dx = if digit == 0 { -0.61 } else { 0.61 };
-            let (y, z, w, h) = match j {
-                0 => (0., 0.64, 0.94, 0.164),
-                1 => (-0.39, 0.32, 0.16, 0.64),
-                2 => (0.39, 0.32, 0.16, 0.64),
-                3 => (0., 0., 0.94, 0.164),
-                4 => (-0.39, -0.32, 0.16, 0.64),
-                5 => (0.39, -0.32, 0.16, 0.64),
-                _ => (0., -0.64, 0.94, 0.164),
-            };
-            s.batch.block(
-                center + vec3(outer * 0.071, (dx + y) * outer, z),
-                vec3(0.035, w, h),
-                CREAM,
-            );
-        }
-    }
+    // Pressed steel backing and the enamel nameplate above the head rail.
+    let center = vec3(x + outer * 0.308, 20., 23.019);
+    s.batch.block(center, vec3(0.145, 12.21, 1.68), IRON);
+    s.batch.oriented(
+        center + Vec3::X * (outer * 0.085),
+        vec3(12., 0.056, 1.58),
+        Quat::from_rotation_z(outer * PI * 0.5),
+        NAMEPLATE,
+    );
 }
 
 fn roof_frame(s: &mut Scene, x: f32) {
@@ -380,6 +372,18 @@ fn roof_frame(s: &mut Scene, x: f32) {
         let a = vec3(x, 20., 34.89);
         let b = vec3(x, 20. + 20. * sign, 28.89);
         girder(s, a, b, 0.33, SEA_GREEN);
+        // A glazing bar seats the monitor on the upper chord. Without its
+        // return, the underside of a closed pane shows a sliver of sky.
+        let slope = Quat::from_rotation_x(-sign * 0.3_f32.atan());
+        let seat = a.lerp(b, 0.35) + Vec3::Z * 0.209;
+        s.batch
+            .oriented(seat, vec3(0.158, 6. * 1.09_f32.sqrt(), 0.218), slope, IRON);
+        s.batch.oriented(
+            seat + Vec3::Z * 0.142,
+            vec3(0.256, 6. * 1.09_f32.sqrt(), 0.091),
+            slope,
+            ZINC,
+        );
         for i in 0..5_u16 {
             let u = f32::from(i) / 5.;
             let p = a.lerp(b, u);
@@ -399,6 +403,7 @@ fn roof_frame(s: &mut Scene, x: f32) {
         wire(s, lamp, lamp + Vec3::Z * 1.6, 0.055, IRON);
         column(s, lamp, 0.267, 0.16, IRON);
         column(s, lamp - Vec3::Z * 0.18, 0.47, 0.22, SEA_GREEN);
+        column(s, lamp - Vec3::Z * 0.274, 0.498, 0.048, ZINC);
         column(s, lamp - Vec3::Z * 0.31, 0.384, 0.062, WARM);
     }
 }
@@ -482,17 +487,24 @@ fn crane(s: &mut Scene, x: f32, y: f32, bottom: f32) {
 fn floor(s: &mut Scene) {
     for side in [-1., 1.] {
         let track = 20. + side * 5.;
-        s.trim([8., track, 7.004], [134., 0.25, 0.009], IRON);
-        s.trim([8., track, 7.012], [134., 0.104, 0.012], ZINC);
+        s.trim([8., track, 7.004], [134., 0.25, 0.009], RUBBER);
+        s.trim([8., track, 7.013], [134., 0.162, 0.013], IRON);
+        s.trim([8., track, 7.021], [134., 0.102, 0.011], ZINC);
         s.trim(
-            [8., track + 0.43 * side, 7.004],
-            [105., 0.13, 0.009],
+            [8., track + 0.43 * side, 7.0005],
+            [105., 0.13, 0.002],
             YELLOW,
         );
         for j in -13..=13_i16 {
             let x = 8. + f32::from(j) * 3.58;
-            s.trim([x, track, 7.01], [0.4, 0.52, 0.012], IRON);
-            s.trim([x, track + side * 0.97, 7.006], [1.12, 0.14, 0.013], CREAM);
+            let oxide = weathered(RUST, 0.76 + 0.13 * (x * 1.24 + side).sin());
+            s.trim([x, track, 7.008], [0.367, 0.525, 0.014], oxide);
+            for sign in [-1., 1.] {
+                let seat = vec3(x, track + sign * 0.128, 7.023);
+                s.trim(seat.into(), [0.207, 0.134, 0.019], IRON);
+                column(s, seat + vec3(0., sign * 0.027, 0.014), 0.034, 0.022, ZINC);
+            }
+            s.trim([x, track + side * 0.97, 7.0005], [1.12, 0.14, 0.002], CREAM);
         }
     }
     rigging::stock(s);
@@ -505,8 +517,17 @@ fn mezzanine(s: &mut Scene) {
         for y in [33.7, 39.] {
             s.solid([x, y, 10.15], [0.28, 0.28, 6.3], IRON);
             s.trim([x, y, 7.36], [0.58, 0.58, 0.72], CEMENT);
+            s.trim([x, y, 7.745], [0.546, 0.546, 0.058], RUST);
+            for side in [-1., 1.] {
+                s.trim([x + side * 0.142, y, 10.355], [0.044, 0.426, 5.217], TEAL);
+                for dy in [-0.202, 0.202] {
+                    column(s, vec3(x + side * 0.207, y + dy, 7.79), 0.03, 0.051, ZINC);
+                }
+            }
+            s.trim([x, y, 12.856], [0.468, 0.602, 0.282], TEAL);
         }
     }
+    rigging::underfloor(s);
     s.solid([1., 37.48, 14.23], [14., 3.84, 1.6], CREAM);
     s.solid([1., 37.48, 17.89], [14.5, 4.19, 0.416], ROOF);
     window(s, vec3(1., 35.56, 16.35), [14., 2.65], true, 11, TEAL, PANE);

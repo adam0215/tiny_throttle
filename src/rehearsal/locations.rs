@@ -222,9 +222,13 @@ fn archived_gallery_cameras() {
         (Place::Skaret, 49, 0x0094f043),
         (Place::Koket, 21, 0xc15c7673),
     ] {
-        assert_eq!(place.shots().len(), count);
+        // The archive predates the five views appended for the Varvet workshop.
+        assert_eq!(
+            place.shots().len(),
+            count + if place == Place::Varvet { 5 } else { 0 }
+        );
         let mut crc = crc32fast::Hasher::new();
-        for &shot in place.shots() {
+        for &shot in place.shots().iter().take(count) {
             let (name, eye, target, fov) = shot;
             crc.update(name.as_bytes());
             crc.update(&[0]);

@@ -106,6 +106,104 @@ pub(super) fn apron(s: &mut Scene, x: f32, outer: f32, side: f32) {
     }
 }
 
+// The back of the personnel door lines up with its outside canopy. The
+// service risers, panic bar and motor controls stay on the brick returns,
+// never inside the 19 m opening between the two sliding door jambs.
+pub(super) fn inside(s: &mut Scene, x: f32, outer: f32, side: f32) {
+    let panel = |u: f32, v: f32, h: f32| vec3(x - outer * u, 20. + side * v, 7. + h);
+    let axis = -Vec3::X * outer;
+    let turn = Quat::from_rotation_z(-outer * PI * 0.5);
+    let door = panel(0.319, 18.6, 1.194);
+    s.batch.block(door, vec3(0.082, 1.28, 2.388), SEA_GREEN);
+    s.batch
+        .block(panel(0.36, 18.6, 1.73), vec3(0.034, 0.8, 0.62), GLASS);
+    for y in [17.923, 19.277] {
+        s.batch
+            .block(panel(0.351, y, 1.22), vec3(0.149, 0.09, 2.44), IRON);
+    }
+    s.batch
+        .block(panel(0.362, 18.6, 2.426), vec3(0.133, 1.45, 0.11), IRON);
+    s.batch
+        .block(panel(0.415, 18.6, 1.021), vec3(0.125, 1.108, 0.122), ZINC);
+    let lamp = panel(0.364, 18.6, 2.682);
+    s.batch.block(lamp, vec3(0.218, 0.774, 0.358), IRON);
+    // The oblong green diffuser carries the printed evacuation symbol.
+    s.batch.oriented(
+        lamp + axis * 0.112,
+        vec3(0.694, 0.024, 0.26),
+        turn,
+        [0.077, 0.542, 0.337, 2.],
+    );
+
+    // A flanged steel post takes the load of the head rail. Set the feet
+    // and cover plates back from the swept volume of the door.
+    for v in [9.592, 10.161] {
+        s.batch
+            .block(panel(0.383, v, 7.371), vec3(0.354, 0.095, 14.742), TEAL);
+    }
+    s.batch
+        .block(panel(0.398, 9.876, 7.371), vec3(0.083, 0.519, 14.742), IRON);
+    for h in [0.217, 2.238, 6.788, 10.066, 14.433] {
+        s.batch
+            .block(panel(0.417, 9.88, h), vec3(0.376, 0.741, 0.141), ZINC);
+    }
+    s.batch
+        .block(panel(0.565, 9.88, 1.066), vec3(0.071, 0.692, 2.129), CRANE);
+    for h in [0.558, 1.061, 1.564] {
+        s.batch.oriented(
+            panel(0.606, 9.88, h),
+            vec3(0.027, 0.723, 0.206),
+            Quat::from_rotation_x(0.466 * side),
+            IRON,
+        );
+    }
+    let control = panel(0.383, 10.974, 1.536);
+    s.batch.block(control, vec3(0.261, 0.832, 1.275), TEAL);
+    s.batch
+        .block(control + axis * 0.143, vec3(0.045, 0.773, 1.205), SEA_GREEN);
+    s.batch.oriented(
+        panel(0.561, 10.974, 1.662),
+        vec3(0.379, 0.028, 0.379),
+        turn,
+        VOLTAGE,
+    );
+    for (v, paint) in [(10.703, RED), (10.91, CREAM), (11.117, RUBBER)] {
+        let button = panel(0.549, v, 1.193);
+        wire(s, button, button + axis * 0.084, 0.092, paint);
+    }
+    for (v, rise, gauge, paint) in [(10.776, 13.79, 0.083, IRON), (11.051, 14.06, 0.127, RUST)] {
+        let joint = panel(0.411, v, rise);
+        wire(s, panel(0.411, v, 2.082), joint, gauge, paint);
+        wire(s, joint, panel(0.411, 19.571, rise), gauge, paint);
+        for h in [3.18, 8.33, 12.944] {
+            column(s, panel(0.411, v, h), gauge * 0.81, 0.149, ZINC);
+        }
+    }
+    for v in [11.087, 14.582, 18.885] {
+        let p = panel(0.46, v, 13.915);
+        s.batch
+            .block(p - axis * 0.158, vec3(0.167, 0.201, 0.715), TEAL);
+        s.batch
+            .block(p + axis * 0.04, vec3(0.049, 0.117, 0.481), ZINC);
+    }
+    catenary(
+        s,
+        panel(0.461, 11.087, 13.86),
+        panel(0.461, 14.582, 13.86),
+        0.502,
+        0.052,
+        RUBBER,
+    );
+    catenary(
+        s,
+        panel(0.461, 14.582, 13.86),
+        panel(0.461, 18.885, 13.86),
+        0.894,
+        0.052,
+        RUBBER,
+    );
+}
+
 // Recess the rotor in a turned casing. Flat oblique vanes read in silhouette
 // behind a pair of steel guards even when the gable is backlit.
 pub(super) fn extractor(s: &mut Scene, x: f32, outer: f32) {

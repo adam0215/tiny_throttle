@@ -69,6 +69,12 @@ fn wall(s: &mut Scene, x: f32, berth: i16) {
         );
     }
     s.trim([x, -75.18, 6.75], [19., 1.24, 0.52], SLIP);
+    if berth % 2 == 0 || berth == -3 {
+        berth_lamp(s, x - 2.86, berth % 4 == 0);
+    }
+    if matches!(berth, -7 | -3 | -2 | 4) {
+        gauge(s, x + 3.36);
+    }
     for dx in [-7.5, -1.7, 1.7] {
         s.trim([x + dx, -75.67, 3.68], [0.52, 0.39, 5.78], OAK);
         for z in [1.73, 6.17] {
@@ -119,6 +125,36 @@ fn wall(s: &mut Scene, x: f32, berth: i16) {
             0.082,
             ZINC,
         );
+    }
+}
+
+// Low, hooded lights on the seaward face of the coping. Keep the beam
+// clear of the bollards and the two warps serving the tug.
+fn berth_lamp(s: &mut Scene, x: f32, white: bool) {
+    let head = vec3(x, -76.196, 6.193);
+    let root = vec3(x, -75.72, 6.57);
+    s.trim(root.into(), [0.324, 0.232, 0.489], RUST);
+    wire(s, root, head + Vec3::Z * 0.286, 0.088, IRON);
+    wire(s, head + Vec3::Z * 0.31, head, 0.12, IRON);
+    s.trim(head.into(), [0.936, 0.557, 0.136], TEAL);
+    let glow = if white { [0.788, 0.883, 1., 16.] } else { WARM };
+    s.trim((head - Vec3::Z * 0.13).into(), [0.797, 0.464, 0.132], glow);
+    for dx in [-0.417, -0.216, 0., 0.216, 0.417] {
+        s.trim(
+            (head + vec3(dx, 0., -0.15)).into(),
+            [0.029, 0.499, 0.146],
+            IRON,
+        );
+    }
+}
+
+fn gauge(s: &mut Scene, x: f32) {
+    s.trim([x, -75.642, 1.09], [0.356, 0.214, 2.947], IRON);
+    s.trim([x, -75.756, 1.12], [0.269, 0.066, 2.753], CREAM);
+    for i in 0..12_u16 {
+        let z = 0.087 + f32::from(i) * 0.2;
+        let dx = if i % 5 == 0 { 0. } else { -0.064 };
+        s.trim([x + dx, -75.795, z], [0.27 + 2. * dx, 0.021, 0.099], RED);
     }
 }
 

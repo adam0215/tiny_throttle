@@ -395,6 +395,70 @@ fn reels(s: &mut Scene) {
                 RUBBER
             };
             asset::variant(s, asset::REEL_ID, p, size, q, Some(cable));
+            if x == -23. {
+                let foot = p - Vec3::Z * size.z * 0.5;
+                loose_end(s, foot, q, scale);
+            }
         }
     }
+}
+
+// From the last winding to a capped terminal on the plate-shop floor.
+// The service loop crosses itself once and lies short of the running rail.
+fn loose_end(s: &mut Scene, foot: Vec3, q: Quat, scale: f32) {
+    let at = |v: Vec3| foot + q * (v * scale);
+    let mut start = vec3(-0.541, -0.33, 1.218);
+    for (a, b, end) in [
+        (
+            vec3(-0.92, -0.361, 0.82),
+            vec3(-1.145, -0.428, 0.045),
+            vec3(-1.33, -0.822, 0.045),
+        ),
+        (
+            vec3(-1.538, -1.271, 0.045),
+            vec3(-1.542, -2.146, 0.045),
+            vec3(-0.657, -2.14, 0.045),
+        ),
+        (
+            vec3(-0.204, -2.135, 0.045),
+            vec3(0.759, -1.463, 0.045),
+            vec3(1.118, -2.139, 0.045),
+        ),
+        (
+            vec3(1.531, -2.91, 0.045),
+            vec3(0.204, -3.266, 0.045),
+            vec3(0.317, -2.479, 0.045),
+        ),
+        (
+            vec3(0.369, -2.091, 0.045),
+            vec3(0.466, -1.845, 0.166),
+            vec3(0.886, -1.71, 0.108),
+        ),
+        (
+            vec3(1.307, -1.582, 0.042),
+            vec3(1.909, -1.819, 0.045),
+            vec3(2.424, -1.461, 0.072),
+        ),
+    ] {
+        let mut last = at(start);
+        for i in 1..=8_u16 {
+            let t = f32::from(i) / 8.;
+            let u = 1. - t;
+            let next =
+                at(u * u * u * start + 3. * u * u * t * a + 3. * u * t * t * b + t * t * t * end);
+            wire(
+                s,
+                last.lerp(next, -0.058),
+                last.lerp(next, 1.058),
+                0.086 * scale,
+                [0.196, 0.217, 0.231, 7.],
+            );
+            last = next;
+        }
+        start = end;
+    }
+    let tip = |t| at(start + vec3(0.818, 0.575, 0.) * t);
+    wire(s, tip(-0.041), tip(0.253), 0.134, IRON);
+    wire(s, tip(0.053), tip(0.116), 0.146, YELLOW);
+    wire(s, tip(0.214), tip(0.346), 0.154, RED);
 }

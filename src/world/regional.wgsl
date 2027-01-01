@@ -204,6 +204,32 @@ fn jetty_board(p:vec2f,dx:vec2f,dy:vec2f,foot:f32)->Sampled {
         mix(0.69,wood.rough,fade)+0.08*seam-0.18*fastener,0.5-0.31*seam);
 }
 
+// Finishes 11..14 select the rows of the plate sheet. Mirroring the back
+// keeps the enamel legible on either face of a free-standing sign.
+fn plate_print(s:Surface,tag:f32,local:vec3f,rain:vec3f,span:f32,color:vec3f)->vec3f {
+    let uv=vec2f(0.5+select(local.x,-local.x,local.y>0.),0.5-local.z);
+    var size=vec2f(256.,64.);
+    var origin=vec2f(0.,(tag-11.)*64.);
+    if tag==13. {
+        size.x=84.;
+        origin.x=84.*(step(0.,s.point.x)+step(26.,s.point.x));
+    }
+    if tag==14. {size.x=64.;}
+    let density=size/s.size.xz;
+    let lod=log2(max(1.,span*max(density.x,density.y)));
+    let st=(origin+2.+uv*(size-4.))/256.;
+    let ink=textureSampleLevel(grain_maps,detail_filter,st,PLATES,min(2.5,lod));
+    let ivory=vec3f(0.896,0.876,0.774);
+    let dark=vec3f(0.081,0.091,0.078);
+    let lettering=select(ivory,dark,tag==12. || tag==14.);
+    let accent=select(dark,vec3f(0.982,0.668,0.115),tag==14.);
+    let faded=1.-0.29*rain.z-0.18*rain.y;
+    let strength=faded*(1.-smoothstep(3.,5.5,lod));
+    let sign=mix(color,accent,ink.y*strength);
+    let printed=mix(sign,lettering,max(ink.x,0.84*ink.z)*strength);
+    return mix(printed,vec3f(0.395,0.299,0.225),ink.w)*(0.862+0.19*rain.x);
+}
+
 fn regional(s:Surface,face:vec3f,id:u32,edit:bool,sample_mode:bool,exposure:u32)->vec4f{
     let deck=exposure==DECK;
     // Only timber shares a finish with the bark chart. Keep garden
@@ -507,6 +533,21 @@ fn regional(s:Surface,face:vec3f,id:u32,edit:bool,sample_mode:bool,exposure:u32)
     }
     var metal=metallic;
     var rough=roughness+(a.rough-0.66)*0.38;
+    // The green evacuation diffusers share the enamel sheet's bottom row.
+    if place_id()==1. && id==2u && s.color.g>2.*s.color.r && extent.x>2.*extent.z && abs(local.y)>0.475 {
+        let label=vec2f(0.5+select(local.x,-local.x,local.y>0.),0.5-local.z);
+        let uv=(vec2f(66.,194.)+label*vec2f(156.,60.))/256.;
+        let lod=clamp(log2(max(1.,footprint*160./extent.x)),0.,4.);
+        let print=textureSampleLevel(grain_maps,detail_filter,uv,PLATES,lod).x;
+        tint=mix(color,vec3f(0.971,1.,0.93),print);
+    }
+    if place_id()==1. && id==0u && abs(local.y)>0.475 {
+        let tag=round(s.color.w);
+        if tag>=11. && tag<=14. {
+            tint=plate_print(s,tag,local,vec3f(patina,field.y,age),footprint,color);
+            rough=0.361+0.24*field.y;
+        }
+    }
     var wet=0.;
     var damp=0.;
     let rim=(0.5-abs(local))*extent;

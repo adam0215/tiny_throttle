@@ -22,7 +22,7 @@ LAYERS = [
     "waves", "fir_tree", "birch_tree", "bark", "fescue", "herbs", "lattice",
     "asphalt", "cement", "sand", "floor_litter", "stubble", "oats", "bracken", "yarrow",
     "shoots", "blades_a", "blades_b", "crystals", "gravel", "vessels", "rings", "sebum", "weave", "hide", "straw",
-    "boards", "flashing", "fracture", "setts", "glaze", "marble",
+    "boards", "flashing", "fracture", "plates", "setts", "glaze", "marble",
 ]
 CHANNELS = ["slope_x", "slope_y", "roughness", "coverage"]
 
