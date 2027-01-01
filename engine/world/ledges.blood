@@ -1,0 +1,67 @@
+namespace world
+
+// Trace the sea edge on the actual flight triangles, with land to the
+// left of the survey line. Ignore open water and low sand spits.
+priv fn water_edge(place: Place, at: flight.V, inland: flight.V) -> Option<flight.V> {
+    let land = at.add(inland.scale(4.0))
+    let sea = at.sub(inland.scale(4.0))
+    if place.footing(land.x, land.y) < 0.53 || place.footing(sea.x, sea.y) >= 0.0 { return .None }
+    for _ in 0..8 {
+        let p = land.add(sea).scale(0.5)
+        if place.footing(p.x, p.y) >= 0.0 { land = p }
+        else { sea = p }
+    }
+    .Some(land)
+}
+
+priv fn ledges(mut s: Scene, lines: [(f32, f32, f32, f32, u32)]) {
+    // Bleached gneiss at the works, warmer feldspar on the outer islands.
+    let rock = if s.place == .Skaret { flight.v(0.696, 0.558, 0.467) } else { flight.v(0.587, 0.575, 0.551) }
+    for (ax, ay, bx, by, seed) in lines {
+        let a = flight.v(ax, ay, 0.0)
+        let edge = flight.v(bx, by, 0.0).sub(a)
+        let along = edge.unit()
+        let inland = flight.v(-along.y, along.x, 0.0)
+        let turn = workers.survey_atan2(along.y, along.x)
+        let rng = LeafSeed { state: seed }
+        let pitch = rng.range(0.08, 0.31)
+        let distance: f32 = 0.0
+        while distance < edge.length() {
+            let span = rng.range(2.73, 6.98)
+            let at = a.add(along.scale(distance + 0.5 * span))
+            distance += span
+            let .Some(p) = water_edge(s.place, at, inland) else { continue }
+            let depth = rng.range(2.62, 5.22)
+            let back = p.add(inland.scale(depth * 0.53))
+            let rise = s.place.footing(back.x, back.y)
+            if rise < 0.34 { continue }
+            let top = (0.27 + rise * rng.range(0.51, 1.22)).min(4.29).min(0.78 * span)
+            let bottom = -rng.range(0.51, 1.25)
+            let strike = turn + rng.range(-0.38, 0.31)
+            let q = turn_z(strike).mul(turn_x(pitch + rng.range(-0.15, 0.14)))
+            let color = rock.scale(rng.range(0.93, 1.03))
+            let block = p.add(inland.scale(depth * rng.range(0.285, 0.62)))
+            block.z = 0.5 * (top + bottom)
+            let shape: Stone = if top > 2.07 && rng.range(0.0, 1.0) > 0.38 { .Plucked } else { .Skerry }
+            s.stone(shape, block, flight.v(span * rng.range(1.25, 1.83), depth, top - bottom), q, [color.x, color.y, color.z, 21.0])
+
+            // Seat the toe stones in the shoal, below the mean waterline.
+            let shoal = depth < 3.71
+            let count: u64 = if shoal { 16 } else { 3 }
+            for _ in 0..count {
+                let w = if shoal { rng.range(0.21, 1.16) } else { rng.range(1.32, 3.19) }
+                let xy = p.add(along.scale(span * rng.range(-0.77, 0.77))).sub(inland.scale(rng.range(-0.39, 1.55)))
+                let floor = s.place.footing(xy.x, xy.y)
+                let h = w * rng.range(0.35, 0.72)
+                if floor < -h * 0.62 || floor > 0.95 { continue }
+                let angle = strike + rng.range(-0.95, 0.95)
+                let tilt = rng.range(-0.26, 0.33)
+                let rot = turn_z(angle).mul(turn_y(tilt))
+                let dye = color.lerp(flight.v(0.49, 0.478, 0.452), rng.range(0.0, 0.91))
+                let kind: Stone = if shoal { .Boulder } else { .Skerry }
+                xy.z = floor + h * 0.23
+                s.stone(kind, xy, flight.v(w, w * rng.range(0.57, 0.92), h), rot, [dye.x, dye.y, dye.z, 21.0])
+            }
+        }
+    }
+}

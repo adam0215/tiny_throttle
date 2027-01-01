@@ -27,7 +27,7 @@ priv const WORKS_SOUTH: [Slab; 13] = [
     Slab { x: -158.0, y: -230.0, length: 39.0, width: 12.0, height: 6.0, axis: WORKS_STRIKE },
     Slab { x: -103.0, y: -252.0, length: 26.0, width: 14.0, height: 8.0, axis: WORKS_DIP },
     Slab { x: -75.0, y: -188.0, length: 36.0, width: 10.0, height: 3.0, axis: WORKS_STRIKE },
-    Slab { x: -63.0, y: -201.0, length: 20.0, width: 13.0, height: 7.0, axis: WORKS_DIP },
+    Slab { x: -63.0, y: -201.0, length: 21.0, width: 13.4, height: 9.52, axis: WORKS_DIP },
     Slab { x: -18.0, y: -211.0, length: 25.0, width: 11.0, height: 5.0, axis: WORKS_CROSS },
     Slab { x: -5.0, y: -195.0, length: 19.0, width: 8.0, height: 2.0, axis: WORKS_STRIKE },
     Slab { x: -18.0, y: -302.0, length: 56.0, width: 29.0, height: 11.0, axis: WORKS_DIP },

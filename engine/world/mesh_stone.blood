@@ -20,8 +20,8 @@ priv fn round_joint(a: f32, b: f32, width: f32) -> f32 {
 /// with |p|, so division by the gauge projects a ray onto the solid.
 priv fn Stone.gauge(s: Stone, p: flight.V) -> f32 {
     let (rounding, dip, cut, roll): (f32, f32, f32, f32) = match s {
-        .Skerry => (0.32, 0.17, 0.54, 0.74),
-        .Plucked => (0.113, -0.084, 0.72, 0.63),
+        .Skerry => (0.37, 0.238, 0.54, 0.88),
+        .Plucked => (0.157, -0.153, 0.76, 0.755),
         .Boulder => (0.42, 0.067, 0.52, 0.91),
         .Rubble => (0.19, -0.11, 0.60, 0.68),
     }
@@ -31,7 +31,7 @@ priv fn Stone.gauge(s: Stone, p: flight.V) -> f32 {
     let d = round_joint(p.x.abs(), p.y.abs(), k)
     d = round_joint(d, p.z.abs(), k)
     d = round_joint(d, p.z + dip * p.x - 0.092 * p.y, k * 0.69)
-    d = round_joint(d, p.dot(flight.v(-0.74, cut, 0.318)), k * 0.7)
+    d = round_joint(d, p.dot(flight.v(-0.74, cut, 0.32)), k * 0.7)
     d = round_joint(d, p.dot(flight.v(0.65, -0.46, 0.56)), k * 0.38)
     round_joint(d, roll * r, k * 0.55)
 }

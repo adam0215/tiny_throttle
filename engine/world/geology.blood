@@ -22,9 +22,11 @@ priv fn Slab.surface(s: Slab, x: f32, y: f32, floor: f32) -> f32 {
     let p = u * u
     let q = v * v
     let r = p + q - 0.748 * p * q
-    let face = 0.368 + 0.256 * u - 0.123 * v
-    let profile = (1.0 - r) * (1.0 + r * (1.0 - face))
-    let tilt = (0.124 * u - 0.071 * v) * (1.0 - r)
+    // Express the southwest ice flow in the local frame of each slab.
+    let lee = (-0.8 * a - 0.6 * b) * u + (0.8 * b - 0.6 * a) * v
+    let plucked = ease(0.5 + 0.65 * lee)
+    let profile = (1.0 - r) * (1.0 + r * (0.22 + 0.66 * plucked))
+    let tilt = (0.12 * lee - 0.047 * v) * (1.0 - r)
     floor.max(floor + (s.height - floor) * (profile + tilt))
 }
 
@@ -32,7 +34,7 @@ priv fn Slab.surface(s: Slab, x: f32, y: f32, floor: f32) -> f32 {
 /// continues from one ridge to the next.
 @derive(Copy)
 priv struct Joints {
-    x: f32, y: f32, relief: f32, dip: f32, seam: f32
+    x: f32, y: f32, relief: f32, dip: f32, seam: f32, toe: f32 = -5.0
 }
 
 priv fn gap(coord: f32, period: f32, width: f32) -> f32 {
@@ -65,10 +67,49 @@ priv fn joints(x: f32, y: f32, strike: [f32; 2]) -> Joints {
     }
 }
 
-priv fn raise(j: Joints, level: f32, floor: f32, slabs: [Slab]) -> f32 {
+priv fn raise(mut j: Joints, level: f32, floor: f32, slabs: [Slab]) -> f32 {
     let top = level
     for s in slabs { top = top.max(s.surface(j.x, j.y, floor)) }
+    if floor < 0.0 && top < 4.0 {
+        for s in slabs { j.toe = j.toe.max(s.surface(j.x - 1.8, j.y - 2.4, floor)) }
+    }
     top
+}
+
+// Trenhaile's excess surf stress. Take a three-metre transect towards
+// open water. The threshold and accumulated waves are scene parameters,
+// not a historical calibration. All lengths are metres and stress is kPa.
+priv fn scour(level: f32, offshore: f32, seam: f32, storm: f32) -> f32 {
+    if level.abs() >= 2.4 || offshore >= 0.0 || level <= offshore { return 0.0 }
+    let slope = ((level - offshore) / 3.0).min(2.0)
+    let breaker = storm.min(-0.78 * offshore)
+    let depth = breaker / 0.78
+    let surf_width = depth / slope.max(0.01)
+    let stress_kpa = 0.5 * 1.025 * 9.81 * depth * (-0.01 * surf_width).exp()
+    let threshold = 3.8 - 2.7 * seam
+    let retreat = 0.028 * (stress_kpa - threshold).max(0.0)
+    let reach = if level > 0.0 { storm } else { 1.1 }
+    retreat * slope * (1.0 - ease(level.abs() / reach))
+}
+
+priv fn shore_profile(j: Joints, level: f32, strength: f32, storm: f32) -> f32 {
+    let z = level + j.relief * strength * 0.84
+    let t = ((z + j.dip) / 4.285 + 0.5).rem_euclid(1.0)
+    let step = ease((t - 0.267) / 0.466) - t
+    let lip = z + strength * 4.285 * step * (0.42 + 0.31 * j.seam)
+    lip - scour(lip, j.toe, j.seam, storm)
+}
+
+test "only a breaking wave above threshold can cut a shelf" {
+    assert scour(0.0, 0.5, 1.0, 1.56) == 0.0
+    assert scour(0.0, -0.5, 0.0, 1.56) == 0.0
+    assert scour(2.0, -3.0, 0.0, 1.56) == 0.0
+    // At unit slope the 1.56 m breaker starts 2 m offshore.
+    let expected = 0.028 * (1.025 * 9.81 * (-0.02f32).exp() - 3.8)
+    let solid = scour(0.0, -3.0, 0.0, 1.56)
+    assert (solid - expected).abs() < 0.00001
+    assert scour(0.0, -3.0, 1.0, 1.56) > solid
+    assert scour(0.0, -3.0, 0.0, 1.0) < solid
 }
 
 priv fn break_up(j: Joints, level: f32, strength: f32) -> f32 {
@@ -88,13 +129,13 @@ priv fn granite(x: f32, y: f32) -> Option<(f32, f32)> {
     if !(north || south || west || east) { return .None }
 
     let j = joints(x, y, WORKS_STRIKE)
-    let z = if north { raise(j, -5.0, -5.0, WORKS_NORTH) }
-        else if south { raise(j, -5.0, -5.0, WORKS_SOUTH) }
-        else if west { raise(j, -5.0, -5.0, WORKS_WEST) }
-        else { raise(j, -5.0, -5.0, WORKS_EAST) }
+    let z = if north { raise(mut j, -5.0, -5.0, WORKS_NORTH) }
+        else if south { raise(mut j, -5.0, -5.0, WORKS_SOUTH) }
+        else if west { raise(mut j, -5.0, -5.0, WORKS_WEST) }
+        else { raise(mut j, -5.0, -5.0, WORKS_EAST) }
     if z <= -5.0 { return .None }
     let relief = (0.193 * (z + 5.0)).min(1.0)
-    .Some((break_up(j, z, relief * 0.91).max(-5.0), j.seam))
+    .Some((shore_profile(j, z, relief * 0.91, 1.31).max(-5.0), j.seam))
 }
 
 priv fn granite_cover(x: f32, y: f32) -> [f32; 4] {
@@ -116,16 +157,16 @@ priv fn headlands(x: f32, y: f32, land: f32) -> (f32, f32) {
     let z = land
     let village = ease((y - 43.0) / 6.0) * (1.0 - ease((y - 85.0) / 12.0))
         * (1.0 - ease((x.abs() - 69.0) / 11.0))
-    if village > 0.0 { z = raise(j, z, 2.0, CAPE_VILLAGE) }
-    if x < -78.0 && y >= -94.0 && y < 70.0 { z = raise(j, z, -5.0, CAPE_WEST) }
-    if x > 86.0 && y >= -70.0 && y < 62.0 { z = raise(j, z, -5.0, CAPE_EAST) }
-    if y < -60.0 { z = raise(j, z, -5.0, CAPE_SOUTH) }
-    if x.abs() > 99.0 || y.abs() > 89.0 { z = raise(j, z, -5.0, CAPE_OUTER) }
+    if village > 0.0 { z = raise(mut j, z, 2.0, CAPE_VILLAGE) }
+    if x < -78.0 && y >= -94.0 && y < 70.0 { z = raise(mut j, z, -5.0, CAPE_WEST) }
+    if x > 86.0 && y >= -70.0 && y < 62.0 { z = raise(mut j, z, -5.0, CAPE_EAST) }
+    if y < -60.0 { z = raise(mut j, z, -5.0, CAPE_SOUTH) }
+    if x.abs() > 99.0 || y.abs() > 89.0 { z = raise(mut j, z, -5.0, CAPE_OUTER) }
 
     let relief = ease((x.abs() - 82.0) / 14.0).max(0.68 * village)
         .max(0.633 * ease((y - 81.0) / 15.0)).max(ease((-y - 59.0) / 28.0))
     let exposed = ease((z + 4.9) / 5.0) * (0.328 + 0.672 * ease((z - 0.8) / 10.0))
-    z = break_up(j, z, relief * exposed)
+    z = shore_profile(j, z, relief * exposed, 1.78)
     let mast = (x + 119.0).hypot(y - 4.0)
     z += (23.65 - z) * (1.0 - ease((mast - 3.77) / 5.89))
     let margin = (256.0 - x.abs().max(y.abs())) / 12.0
