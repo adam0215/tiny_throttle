@@ -16,7 +16,8 @@ struct Sward {
 // Zero, one and two identify direct geometry. Higher values index masks.
 const HUSK:u32=1u;
 const RUSH:u32=2u;
-const STALK_BASE:u32=8u+32u*4u;
+const PEBBLE_VERTICES:u32=13u;
+const STALK_BASE:u32=PEBBLE_VERTICES+32u*4u;
 const REED_BASE:u32=STALK_BASE+32u*64u;
 
 // Staggered sword leaves curl out from a common rhizome. The flower
@@ -157,13 +158,13 @@ fn meadow(i:Planting,@builtin(vertex_index) v:u32)->Sward{
     if v>=REED_BASE {return reed(i,v-REED_BASE);}
     let empty=Sward(vec4f(0.,0.,-1.,1.),vec3f(0.),vec2f(0.),vec4f(0.),0u);
     let authored=i.bed.z<0.;
-    let pebble=v<8u;
+    let pebble=v<PEBBLE_VERTICES;
     // If neither the centre nor any corner supports a shoot, skip
     // interpolation, wind and rotor work for the whole bed.
     if !pebble && i.tint.a<0.082 && (i.bits.y>>16u)==0u {return empty;}
     let individual=v>=STALK_BASE;
     let stalk_vertex=max(v,STALK_BASE)-STALK_BASE;
-    let group=select(select((max(v,8u)-8u)>>2u,8u,pebble),32u+(stalk_vertex>>6u),individual);
+    let group=select(select((max(v,PEBBLE_VERTICES)-PEBBLE_VERTICES)>>2u,8u,pebble),32u+(stalk_vertex>>6u),individual);
     let fine=group>=8u;
     let slot=(group*13u+(i.bits.x>>24u))&15u;
     if (i.bits.y&(1u<<slot))==0u {return empty;}
@@ -193,12 +194,22 @@ fn meadow(i:Planting,@builtin(vertex_index) v:u32)->Sward{
     if fade==0. {return empty;}
 
     if pebble {
-        let corners=array<vec2f,5>(vec2f(-0.88,-1.),vec2f(1.,-0.73),vec2f(0.73,1.),vec2f(-1.,0.74),vec2f(-0.19,0.158));
-        let footprint=corners[v]*vec2f(0.013+0.059*r.y,0.018+0.043*r.z)*fade;
+        // Two irregular hexagons and an offset cap. Seat each vertex on the
+        // actual triangle beneath it, including across a cell diagonal.
+        let side=v%6u;
+        let angle=6.283185*age.y+1.047198*f32(side);
+        let radial=vec2f(cos(angle),sin(angle));
+        let crown=(age.zw-0.5)*0.31;
+        let base=radial*(0.86+0.13*cos(angle*3.+age.z));
+        let ring=select(base,0.73*base+0.66*crown,v>=6u);
+        let uv=select(ring,crown,v==12u);
+        let width=(0.023+0.054*r.y)*fade;
+        let footprint=uv*vec2f(width,width*(0.56+0.49*r.z));
         var p=planted(i,offset+footprint/i.bed.z);
-        p.z+=select(-0.009,(0.022+0.043*r.w)*fade,v==4u);
-        let rock=mix(vec3f(0.098,0.079,0.068),vec3f(0.293,0.271,0.218),age.x);
-        return Sward(flight.vp*vec4f(p,1.),p,corners[v],vec4f(rock,1.),0u);
+        let height=width*(0.43+0.45*r.w);
+        p.z+=select(-0.009,height*select(0.71,1.,v==12u),v>=6u);
+        let rock=mix(vec3f(0.085,0.073,0.066),vec3f(0.317,0.292,0.246),age.x);
+        return Sward(flight.vp*vec4f(p,1.),p,uv,vec4f(rock,1.),0u);
     }
 
     let uv=vec2f(f32(((v+1u)>>1u)&1u),f32((v>>1u)&1u));
@@ -298,6 +309,7 @@ fn grass(s:Sward)->@location(0) vec4f{
     var n=vec3f(0.,0.,1.);
     var alpha=1.;
     var tint=s.colour.rgb;
+    var rock_rough=0.73;
     if s.layer==HUSK || s.layer==RUSH {
         let up=flat*select(-1.,1.,flat.z>=0.);
         n=normalize(up+vec3f(0.,0.,length(up)*0.54));
@@ -305,13 +317,14 @@ fn grass(s:Sward)->@location(0) vec4f{
         let face=normalize(flat*select(-1.,1.,flat.z>=0.));
         let rim=dot(s.uv,s.uv);
         // Rolled shingle is rounded above the soil and darker at its
-        // embedded foot. Shade the existing four faces as one pebble.
-        n=normalize(vec3f(s.uv,0.87)+face*0.26);
+        // embedded foot. Blend the facets into the rounded crown.
+        n=normalize(vec3f(s.uv,0.82-rim*0.59)+face*0.38);
         tint*=1.-0.57*smoothstep(0.052,1.08,rim);
         let size=pixel_span(dpdx(s.world),dpdy(s.world));
         let close=1.-smoothstep(0.0025,0.012,size);
         if close>0. {
             let mineral=crystals(s.world.xy,dpdx(s.world.xy),dpdy(s.world.xy));
+            rock_rough=mix(rock_rough,mineral.z,close);
             tint*=1.+close*(mineral.w-0.5)*1.48;
             n=normalize(n+vec3f(mineral.x,-mineral.y,0.)*(0.62*close));
         }
@@ -349,7 +362,18 @@ fn grass(s:Sward)->@location(0) vec4f{
     let ray=delta/max(span,1e-8);
     let forward=saturate(dot(ray,flight.sun.xyz));
     let scatter=select(forward*forward*s.uv.y,0.,s.layer==0u);
-    let lit=tint*(sky+flight.key.rgb*sun*(1.84*light+vec3f(0.86,0.69,0.33)*scatter));
+    var lit=tint*(sky+flight.key.rgb*sun*(1.84*light+vec3f(0.86,0.69,0.33)*scatter));
+    if s.layer==0u {
+        // The glint on wet shingle shares the same GGX term as the rock.
+        let wet=1.-smoothstep(0.027,0.27,s.world.z-mean_level());
+        let rough=mix(clamp(rock_rough,0.49,0.91),0.25,wet);
+        let l=flight.sun.xyz;
+        let h=normalize(l-ray);
+        let nl=saturate(dot(n,l));
+        let gloss=specular(n,h,saturate(dot(n,h)),max(0.025,-dot(n,ray)),nl,rough*rough,0.);
+        let f=fresnel(-dot(ray,h),vec3f(0.04));
+        lit=lit*(1.-wet*0.32)+flight.key.rgb*(sun*nl*1.72*gloss)*f;
+    }
     // Let the same light shafts cross grass, trunks and the ground.
     let air=air_at(s.clip.xy*flight.atmosphere.xy,span);
     return vec4f(lit*air.a+air.rgb,alpha*s.colour.a);

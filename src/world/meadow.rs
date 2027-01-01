@@ -28,9 +28,10 @@ const PANICLE: f32 = distance(0.032, 5.);
 // Two independently seeded shoots per live slot. The first eight survive
 // into the next range. Pebbles use a separate vertex prefix in meadow.wgsl.
 const SHOOTS: u16 = 32;
-const DETAIL: u32 = SHOOTS as u32 * 6 + 12;
+const PEBBLE_VERTICES: u16 = 13;
+const DETAIL: u32 = SHOOTS as u32 * 6 + 6 * 9;
 const DISTANT: u32 = 8 * 6;
-const STALK_BASE: u16 = 8 + SHOOTS * 4;
+const STALK_BASE: u16 = PEBBLE_VERTICES + SHOOTS * 4;
 const STALK_VERTICES: u16 = 64;
 const STALK_INDICES: u32 = (6 + 4 + 8 * 4) * 3;
 const FULL: u32 = DETAIL + STALK_INDICES * SHOOTS as u32;
@@ -74,10 +75,13 @@ fn wheel_phase(place: Place, centre: Vec2) -> u32 {
 fn planting_indices() -> Vec<u16> {
     let mut indices = Vec::with_capacity((FULL + REED_INDICES) as usize);
     for i in 0..SHOOTS {
-        let a = 8 + i * 4;
+        let a = PEBBLE_VERTICES + i * 4;
         indices.extend([a, a + 1, a + 2, a, a + 2, a + 3]);
     }
-    indices.extend([0, 1, 4, 1, 2, 4, 2, 3, 4, 3, 0, 4]);
+    for a in 0..6 {
+        let b = (a + 1) % 6;
+        indices.extend([a, b, a + 6, b, b + 6, a + 6, a + 6, b + 6, 12]);
+    }
     for i in 0..SHOOTS {
         let stem = STALK_BASE + i * STALK_VERTICES;
         for offset in [0, 2, 4, 8, 12] {
@@ -546,8 +550,13 @@ mod tests {
                 .split_at(DISTANT as usize)
                 .0
                 .iter()
-                .all(|&n| (8..40).contains(&n))
+                .all(|&n| (PEBBLE_VERTICES..PEBBLE_VERTICES + 32).contains(&n))
         );
+        let (_, pebble) = short.split_at(usize::from(SHOOTS) * 6);
+        for id in 0..PEBBLE_VERTICES {
+            assert!(pebble.contains(&id));
+        }
+        assert!(pebble.iter().all(|&id| id < PEBBLE_VERTICES));
         let (stems, rest) = stalks.as_chunks::<{ STALK_INDICES as usize }>();
         assert!(rest.is_empty());
         for (i, section) in (0..SHOOTS).zip(stems) {
